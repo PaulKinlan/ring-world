@@ -54,6 +54,7 @@ describe('ring-minimap browser UI', () => {
     const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
     let currentSpec: RingSpec = { ...baseSpec, ends: 'rim' };
     let currentPos = { ts0: 0, s: 0, u: 0, h: 25 };
+    let currentLook: readonly [number, number] | undefined = [0, 0];
     const ringCbs = new Set<(update: { spec: RingSpec }) => void>();
 
     const app = {
@@ -62,10 +63,10 @@ describe('ring-minimap browser UI', () => {
       },
       address: { ring: 'amber-hollow', overrides: {}, flags: [RING_MINIMAP_FLAG] },
       flags: [RING_MINIMAP_FLAG],
-      readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+      readLiveView: () => ({ tick: 1, pos: currentPos, look: currentLook }),
       readCurrentView: () => ({
         pos: currentPos,
-        look: [0, 0] as const,
+        look: currentLook,
         timeS: 0,
         mode: 'fly' as const,
       }),
@@ -95,8 +96,28 @@ describe('ring-minimap browser UI', () => {
     expect(document.querySelectorAll('[data-layer="arcs"] path[data-zone]').length).toBe(24);
     const halfGRing = document.querySelector('[data-guide="half-g-ring"]');
     const radialTether = document.querySelector('[data-marker="radial-tether"]');
+    const activeStrip = document.querySelector('[data-marker="active-strip"]');
+    const stripTicks = document.querySelector('[data-layer="strip-ticks"]');
+    const headingCone = document.querySelector('[data-marker="heading-cone"]');
+    const optionBLegend = document.querySelector<HTMLElement>('[data-minimap-legend="option-b"]');
+    const genCaption = document.querySelector<HTMLElement>('[data-minimap-caption="generator"]');
+    const altCaption = document.querySelector<HTMLElement>('[data-minimap-caption="altitude"]');
     expect(halfGRing ? getComputedStyle(halfGRing).display : '').toBe('none');
     expect(radialTether ? getComputedStyle(radialTether).display : '').toBe('none');
+    expect(activeStrip ? getComputedStyle(activeStrip).display : '').toBe('none');
+    expect(stripTicks ? getComputedStyle(stripTicks).display : '').toBe('none');
+    expect(optionBLegend?.hidden).toBe(true);
+    expect(genCaption?.textContent).toBe(baseSpec.generator ?? 'ring-v1');
+    expect(altCaption?.textContent).toBe('25 m AGL');
+
+    // Live heading cone wedge is visible and rotates dynamically with camera yaw.
+    expect(headingCone ? getComputedStyle(headingCone).display : '').not.toBe('none');
+    const conePath0 = headingCone?.getAttribute('d') ?? '';
+    expect(headingCone?.getAttribute('data-heading-deg')).toBe('0');
+    currentLook = [Math.PI / 2, 0];
+    activeCtrl.refresh();
+    expect(headingCone?.getAttribute('data-heading-deg')).toBe('90');
+    expect(headingCone?.getAttribute('d')).not.toBe(conePath0);
 
     // Switch live to O'Neill Option B (`bands: 6`) and climb to 0g axis (`h = R`).
     currentSpec = {
@@ -104,6 +125,7 @@ describe('ring-minimap browser UI', () => {
       ends: 'caps',
       bands: 6,
       generator: 'oneill-banded-v1',
+      gravityG: 1,
       radiusM: 3200,
       circumferenceM: 20480,
       widthM: 32000,
@@ -111,34 +133,68 @@ describe('ring-minimap browser UI', () => {
     currentPos = { ts0: 0, s: 5120, u: 8000, h: 3200 };
     for (const cb of ringCbs) cb({ spec: currentSpec });
 
-    // Verify 3 land strips + 3 window strips and visible O'Neill guides rendered cleanly in SVG.
+    // Verify 3 land strips + 3 window strips + glass mullions + 6 seam ticks + active strip + legend + footer caption.
     expect(document.querySelectorAll('[data-strip="land"]').length).toBe(3);
     expect(document.querySelectorAll('[data-strip="window"]').length).toBe(3);
+    expect(document.querySelectorAll('[data-strip-glass="window"]').length).toBe(3);
+    expect(document.querySelectorAll('[data-strip-tick]').length).toBe(6);
     expect(halfGRing ? getComputedStyle(halfGRing).display : '').not.toBe('none');
     expect(radialTether ? getComputedStyle(radialTether).display : '').not.toBe('none');
+    expect(activeStrip ? getComputedStyle(activeStrip).display : '').not.toBe('none');
+    expect(activeStrip?.getAttribute('data-active-kind')).toBe('window');
+    expect(optionBLegend?.hidden).toBe(false);
+    expect(genCaption?.textContent).toBe('oneill-banded-v1');
+    expect(altCaption?.textContent).toBe('3.20 km · 0.00g');
 
     // Player dot sits at exact 0g center axis (80.00, 80.00).
     const dot = document.querySelector('[data-marker="player-dot"]');
     expect(dot?.getAttribute('cx')).toBe('80.00');
     expect(dot?.getAttribute('cy')).toBe('80.00');
 
-    // WCAG 2.2 AA contrast >= 4.5:1 over pure white sky backdrop.
+    // Odd Option B spec (`bands: 3`) on Land 1/3 renders identical 3+3 strips & next-window caption.
+    currentSpec = { ...currentSpec, bands: 3 };
+    currentPos = { ts0: 0, s: (20480 * 1) / 12, u: 0, h: 1600 };
+    for (const cb of ringCbs) cb({ spec: currentSpec });
+    expect(document.querySelectorAll('[data-strip="land"]').length).toBe(3);
+    expect(document.querySelectorAll('[data-strip="window"]').length).toBe(3);
+    expect(activeStrip?.getAttribute('data-active-kind')).toBe('land');
+    expect(altCaption?.textContent).toBe('1.60 km · 0.50g');
+    const nextWindowEl = document.querySelector<HTMLElement>(
+      '[data-minimap-caption="next-window"]',
+    );
+    expect(nextWindowEl?.textContent).toBe('Next Window 1.7 km');
+
+    // Missing heading yaw hides heading cone cleanly (`display: none` + `hidden`).
+    currentLook = undefined;
+    activeCtrl.refresh();
+    expect(headingCone?.hasAttribute('hidden')).toBe(true);
+    expect(headingCone ? getComputedStyle(headingCone).display : '').toBe('none');
+    currentLook = [0, 0];
+    activeCtrl.refresh();
+
+    // WCAG 2.2 AA contrast >= 4.5:1 over pure white sky backdrop across trigger, title, readout & v2 captions.
     if (trigger && card) {
       const trigCs = getComputedStyle(trigger);
       expect(contrastRatio(trigCs.color, trigCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
 
       const cardCs = getComputedStyle(card);
-      const title = card.querySelector<HTMLElement>('.aw-rm-title');
-      if (title) {
-        expect(
-          contrastRatio(getComputedStyle(title).color, cardCs.backgroundColor),
-        ).toBeGreaterThanOrEqual(4.5);
+      for (const sel of [
+        '.aw-rm-title',
+        '.aw-rm-readout',
+        '.aw-rm-sub',
+        '.aw-rm-next-window',
+        '.aw-rm-alt',
+      ]) {
+        const el = card.querySelector<HTMLElement>(sel);
+        if (el) {
+          expect(
+            contrastRatio(getComputedStyle(el).color, cardCs.backgroundColor),
+          ).toBeGreaterThanOrEqual(4.5);
+        }
       }
-      const readout = card.querySelector<HTMLElement>('.aw-rm-readout');
-      if (readout) {
-        expect(
-          contrastRatio(getComputedStyle(readout).color, cardCs.backgroundColor),
-        ).toBeGreaterThanOrEqual(4.5);
+      if (genCaption) {
+        const genCs = getComputedStyle(genCaption);
+        expect(contrastRatio(genCs.color, genCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
       }
     }
 

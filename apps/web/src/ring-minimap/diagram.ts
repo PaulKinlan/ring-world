@@ -1,5 +1,5 @@
 // Pure orbital & O'Neill cylinder cross-section math + zero-`innerHTML` SVG diagram renderer
-// for `?flags=ring-minimap` (#3377).
+// for `?flags=ring-minimap` (#3377, v2 #3872).
 import { absS, floorMod, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
@@ -14,6 +14,8 @@ const VIEWBOX_SIZE = 160;
 const CENTER = 80;
 const RING_RADIUS = 56;
 const ORBITAL_SEGMENTS = 24;
+const HEADING_CONE_RADIUS = 18;
+const HEADING_CONE_HALF_SPREAD_RAD = 0.42;
 
 export type MinimapMode = 'orbital' | 'cylinder';
 export type TerminatorZone = 'day' | 'terminator' | 'night';
@@ -40,8 +42,17 @@ export interface MinimapSnapshot {
   readonly isCylinder: boolean;
   readonly bandPairs: number;
   readonly totalBands: number;
+  readonly generatorId: string;
   readonly azimuthFraction: number;
   readonly azimuthDeg: number;
+  /** Live camera heading yaw in radians (`0` = spinward `+s`, `+π/2` = `+u`). */
+  readonly headingYawRad: number;
+  /** Compass heading degrees normalized to `[0, 360)` relative to spinward `+s`. */
+  readonly headingDeg: number;
+  /** Whether a valid finite heading yaw was supplied for the live directional cone. */
+  readonly hasHeading: boolean;
+  /** SVG closed wedge `<path d="...">` centered on `(dotX, dotY)` oriented along live heading. */
+  readonly headingConePathD: string;
   /** Normalized radial position inside the diagram (`1` = rim/ground, `0` = central `0g` axis). */
   readonly radialFraction: number;
   /** Player dot coordinates in SVG `0..160` space. */
@@ -52,8 +63,16 @@ export interface MinimapSnapshot {
   readonly acrossLabel: string;
   readonly distToBoundaryM: number;
   readonly altitudeM: number;
+  readonly altitudeLabel: string;
   readonly effectiveGravityG: number;
   readonly stripLabel: string;
+  /** Active Option B strip index (`0..totalBands-1`), or `-1` on Open Ring / Option A cylinder. */
+  readonly activeStripIndex: number;
+  /** True when the explorer is currently inside an O'Neill Option B 60° Glass Window strip. */
+  readonly onWindowStrip: boolean;
+  /** Forward spinward distance (m) to the next Glass Window strip (`0` if inside one, `null` if non-Option-B). */
+  readonly nextWindowDistanceM: number | null;
+  readonly nextWindowLabel: string | null;
   readonly lightingZone: TerminatorZone;
   readonly orbitalSegments: readonly OrbitalTerminatorSegment[];
   readonly cylinderStrips: readonly CylinderStripSegment[];
@@ -106,6 +125,34 @@ export function buildArcPathD(
   const y1 = cy + radius * Math.sin(a1);
   const largeArc = endRad - startRad > Math.PI ? 1 : 0;
   return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${radius.toFixed(2)} ${radius.toFixed(2)} 0 ${largeArc} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+
+/**
+ * Formats a closed SVG directional heading cone wedge centered at `(cx, cy)` oriented along
+ * `screenRad` (SVG screen radians: `0` = `+x` right, `+π/2` = `+y` down).
+ */
+export function buildHeadingConePathD(
+  cx: number,
+  cy: number,
+  screenRad: number,
+  radius = HEADING_CONE_RADIUS,
+  halfSpreadRad = HEADING_CONE_HALF_SPREAD_RAD,
+): string {
+  const safeCx = Number.isFinite(cx) ? cx : CENTER;
+  const safeCy = Number.isFinite(cy) ? cy : CENTER;
+  const safeRad = Number.isFinite(screenRad) ? screenRad : 0;
+  const safeRadius = Number.isFinite(radius) && radius > 0 ? radius : HEADING_CONE_RADIUS;
+  const safeSpread =
+    Number.isFinite(halfSpreadRad) && halfSpreadRad > 0 && halfSpreadRad < Math.PI / 2
+      ? halfSpreadRad
+      : HEADING_CONE_HALF_SPREAD_RAD;
+  const a0 = safeRad - safeSpread;
+  const a1 = safeRad + safeSpread;
+  const x0 = safeCx + safeRadius * Math.cos(a0);
+  const y0 = safeCy + safeRadius * Math.sin(a0);
+  const x1 = safeCx + safeRadius * Math.cos(a1);
+  const y1 = safeCy + safeRadius * Math.sin(a1);
+  return `M ${safeCx.toFixed(2)} ${safeCy.toFixed(2)} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${safeRadius.toFixed(2)} ${safeRadius.toFixed(2)} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
 }
 
 /** Computes 24 orbital daylight/terminator/night segments around an Open Ringworld. */
@@ -173,11 +220,50 @@ function formatDistanceLabel(meters: number): string {
   return `${Math.round(safe)} m`;
 }
 
-/** Computes the complete deterministic minimap snapshot for the live `RingSpec`, `pos`, and `timeS`. */
+/** Formats signed altitude cleanly as metres (`< 1000 m`) or kilometres (`>= 1000 m`). */
+export function formatAltitudeLabel(altitudeM: number): string {
+  const safe = Number.isFinite(altitudeM) ? altitudeM : 0;
+  const abs = Math.abs(safe);
+  const sign = safe < -0.5 ? '-' : '';
+  if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(2)} km`;
+  return `${sign}${Math.round(abs)} m`;
+}
+
+/** Formats the compact footer altitude/gravity caption (`m` / `km`, plus O'Neill `g(h)` on closed cylinders). */
+export function formatAltitudeGravityCaption(
+  altitudeM: number,
+  isCylinder: boolean,
+  effectiveGravityG: number,
+): string {
+  const alt = formatAltitudeLabel(altitudeM);
+  if (isCylinder) {
+    const g = Number.isFinite(effectiveGravityG) ? Math.max(0, effectiveGravityG) : 0;
+    return `${alt} · ${g.toFixed(2)}g`;
+  }
+  return `${alt} AGL`;
+}
+
+/** Computes forward spinward distance (m) to the next Option B Glass Window strip (`0` if already inside one). */
+export function computeNextWindowDistanceM(
+  azimuthFraction: number,
+  circumferenceM: number,
+  bandPairs: number,
+): number | null {
+  if (bandPairs <= 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return null;
+  const totalBands = bandPairs * 2;
+  const scaled = floorMod(Number.isFinite(azimuthFraction) ? azimuthFraction : 0, 1) * totalBands;
+  const bandIdx = Math.floor(scaled) % totalBands;
+  if (bandIdx % 2 === 1) return 0;
+  const fracToEdge = (bandIdx + 1 - scaled) / totalBands;
+  return Math.max(0, fracToEdge * circumferenceM);
+}
+
+/** Computes the complete deterministic minimap snapshot for the live `RingSpec`, `pos`, `timeS`, and optional `yawRad`. */
 export function computeMinimapSnapshot(
   spec: RingSpec,
   pos: RingPos,
   timeS: number,
+  yawRad?: number,
 ): MinimapSnapshot {
   const isCylinder = spec.ends === 'caps';
   const mode: MinimapMode = isCylinder ? 'cylinder' : 'orbital';
@@ -185,6 +271,10 @@ export function computeMinimapSnapshot(
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
   const radiusM = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : circ / TWO_PI;
   const halfWidthM = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 1;
+  const generatorId =
+    typeof spec.generator === 'string' && spec.generator.trim().length > 0
+      ? spec.generator.trim()
+      : 'ring-v1';
 
   const safeTs0 = Number.isFinite(pos?.ts0) ? pos.ts0 : 0;
   const safeS = Number.isFinite(pos?.s) ? pos.s : 0;
@@ -202,6 +292,7 @@ export function computeMinimapSnapshot(
       : rawMod / circ
     : 0;
   const azimuthDeg = azimuthFraction * 360;
+  const altitudeLabel = formatAltitudeLabel(altitudeM);
 
   // Radial position inside diagram: Open Ring sits on perimeter (1.0); O'Neill moves inward toward 0g center as h -> R.
   const radialFraction = isCylinder ? clamp(1 - altitudeM / radiusM, 0, 1) : 1;
@@ -209,6 +300,13 @@ export function computeMinimapSnapshot(
   const theta = azimuthFraction * TWO_PI - Math.PI / 2;
   const dotX = CENTER + dotRadius * Math.cos(theta);
   const dotY = CENTER + dotRadius * Math.sin(theta);
+
+  // Heading cone wedge: `yaw = 0` looks along spinward tangent (`+s`, screen angle `azimuthFraction * 2π`).
+  const hasHeading = typeof yawRad === 'number' && Number.isFinite(yawRad);
+  const headingYawRad = hasHeading ? yawRad : 0;
+  const headingDeg = (floorMod(headingYawRad, TWO_PI) / TWO_PI) * 360;
+  const headingScreenRad = azimuthFraction * TWO_PI + headingYawRad;
+  const headingConePathD = buildHeadingConePathD(dotX, dotY, headingScreenRad);
 
   const acrossNorm = clamp((uM / halfWidthM + 1) * 0.5, 0, 1);
   const distToBoundaryM = Math.max(0, halfWidthM - Math.abs(uM));
@@ -220,11 +318,21 @@ export function computeMinimapSnapshot(
   const totalBands = bandPairs * 2;
 
   let stripLabel = 'Continuous Land';
+  let activeStripIndex = -1;
+  let onWindowStrip = false;
+  let nextWindowDistanceM: number | null = null;
+  let nextWindowLabel: string | null = null;
   if (isCylinder && bandPairs > 0) {
     const bandIdx = Math.floor(azimuthFraction * totalBands) % totalBands;
+    activeStripIndex = bandIdx;
     const isLand = bandIdx % 2 === 0;
+    onWindowStrip = !isLand;
     const num = Math.floor(bandIdx / 2) + 1;
     stripLabel = isLand ? `Land ${num}/${bandPairs}` : `Window ${num}/${bandPairs}`;
+    nextWindowDistanceM = computeNextWindowDistanceM(azimuthFraction, circ, bandPairs);
+    nextWindowLabel = onWindowStrip
+      ? 'On Glass Window'
+      : `Next Window ${formatDistanceLabel(nextWindowDistanceM ?? 0)}`;
   } else if (!isCylinder) {
     stripLabel = `Az ${azimuthDeg.toFixed(1)}°`;
   }
@@ -245,8 +353,13 @@ export function computeMinimapSnapshot(
     isCylinder,
     bandPairs,
     totalBands,
+    generatorId,
     azimuthFraction,
     azimuthDeg,
+    headingYawRad,
+    headingDeg,
+    hasHeading,
+    headingConePathD,
     radialFraction,
     dotX,
     dotY,
@@ -254,8 +367,13 @@ export function computeMinimapSnapshot(
     acrossLabel,
     distToBoundaryM,
     altitudeM,
+    altitudeLabel,
     effectiveGravityG,
     stripLabel,
+    activeStripIndex,
+    onWindowStrip,
+    nextWindowDistanceM,
+    nextWindowLabel,
     lightingZone,
     orbitalSegments: isCylinder ? [] : computeOrbitalTerminatorSegments(spec, safeTimeS),
     cylinderStrips: isCylinder ? computeCylinderStripSegments(bandPairs) : [],
@@ -313,6 +431,26 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
   const ringsGroup = createSvgNode(doc, 'g', { 'data-layer': 'arcs' });
   svg.appendChild(ringsGroup);
 
+  const activeStripArc = createSvgNode(doc, 'path', {
+    d: '',
+    fill: 'none',
+    stroke: '#a8ffd4',
+    'stroke-width': 9.5,
+    'stroke-opacity': '0.35',
+    'stroke-linecap': 'butt',
+    'data-marker': 'active-strip',
+    hidden: '',
+    display: 'none',
+  });
+  svg.appendChild(activeStripArc);
+
+  const stripTicksGroup = createSvgNode(doc, 'g', {
+    'data-layer': 'strip-ticks',
+    hidden: '',
+    display: 'none',
+  });
+  svg.appendChild(stripTicksGroup);
+
   const guideGroup = createSvgNode(doc, 'g', { 'data-layer': 'guides' });
   const halfGRing = createSvgNode(doc, 'circle', {
     cx: CENTER,
@@ -347,6 +485,18 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
   });
   svg.appendChild(radialTether);
 
+  const headingCone = createSvgNode(doc, 'path', {
+    d: buildHeadingConePathD(CENTER, CENTER - RING_RADIUS, 0),
+    fill: 'rgba(123, 224, 195, 0.34)',
+    stroke: '#b8ffe9',
+    'stroke-width': 1.1,
+    'stroke-linejoin': 'round',
+    'data-marker': 'heading-cone',
+    hidden: '',
+    display: 'none',
+  });
+  svg.appendChild(headingCone);
+
   const playerHalo = createSvgNode(doc, 'circle', {
     cx: CENTER,
     cy: CENTER - RING_RADIUS,
@@ -374,6 +524,16 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
     }
   };
 
+  const setSvgVisible = (el: Element, visible: boolean): void => {
+    if (visible) {
+      el.removeAttribute('hidden');
+      el.removeAttribute('display');
+    } else {
+      el.setAttribute('hidden', '');
+      el.setAttribute('display', 'none');
+    }
+  };
+
   const update = (snap: MinimapSnapshot): void => {
     const key = snap.isCylinder
       ? `cyl:${snap.bandPairs}`
@@ -382,6 +542,7 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
     if (key !== renderedKey) {
       renderedKey = key;
       clearChildren(ringsGroup);
+      clearChildren(stripTicksGroup);
 
       if (snap.isCylinder) {
         if (snap.bandPairs === 0) {
@@ -391,27 +552,59 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
               cy: CENTER,
               r: RING_RADIUS,
               fill: 'none',
-              stroke: '#5ec996',
-              'stroke-width': 6,
+              stroke: '#3fd490',
+              'stroke-width': 6.5,
               'data-strip': 'continuous-land',
             }),
           );
+          setSvgVisible(stripTicksGroup, false);
         } else {
           for (const seg of snap.cylinderStrips) {
             ringsGroup.appendChild(
               createSvgNode(doc, 'path', {
                 d: seg.pathD,
                 fill: 'none',
-                stroke: seg.kind === 'land' ? '#5ec996' : 'rgba(116, 220, 255, 0.78)',
-                'stroke-width': seg.kind === 'land' ? 6.5 : 4.5,
+                stroke: seg.kind === 'land' ? '#3fd490' : '#5ce1ff',
+                'stroke-width': seg.kind === 'land' ? 7.5 : 5,
+                'stroke-opacity': seg.kind === 'land' ? '0.96' : '0.88',
                 'stroke-linecap': 'butt',
                 'data-strip': seg.kind,
+                'data-strip-index': seg.index,
+              }),
+            );
+            if (seg.kind === 'window') {
+              ringsGroup.appendChild(
+                createSvgNode(doc, 'path', {
+                  d: seg.pathD,
+                  fill: 'none',
+                  stroke: '#dffaff',
+                  'stroke-width': 1.5,
+                  'stroke-dasharray': '4 3',
+                  'stroke-linecap': 'butt',
+                  'data-strip-glass': 'window',
+                  'data-strip-index': seg.index,
+                }),
+              );
+            }
+            const seamAngle = seg.startRad - Math.PI / 2;
+            const innerR = RING_RADIUS - 5.5;
+            const outerR = RING_RADIUS + 5.5;
+            stripTicksGroup.appendChild(
+              createSvgNode(doc, 'line', {
+                x1: (CENTER + innerR * Math.cos(seamAngle)).toFixed(2),
+                y1: (CENTER + innerR * Math.sin(seamAngle)).toFixed(2),
+                x2: (CENTER + outerR * Math.cos(seamAngle)).toFixed(2),
+                y2: (CENTER + outerR * Math.sin(seamAngle)).toFixed(2),
+                stroke: '#d8f1ff',
+                'stroke-width': 1.4,
+                'stroke-opacity': '0.78',
+                'data-strip-tick': seg.index,
               }),
             );
           }
+          setSvgVisible(stripTicksGroup, true);
         }
-        halfGRing.removeAttribute('hidden');
-        halfGRing.removeAttribute('display');
+        setSvgVisible(halfGRing, true);
         axisDot.setAttribute('fill', '#9fd0ff');
         axisDot.setAttribute('r', '3');
       } else {
@@ -427,11 +620,26 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
             }),
           );
         }
-        halfGRing.setAttribute('hidden', '');
-        halfGRing.setAttribute('display', 'none');
+        setSvgVisible(stripTicksGroup, false);
+        setSvgVisible(halfGRing, false);
         axisDot.setAttribute('fill', '#f5c96b');
         axisDot.setAttribute('r', '4.5');
       }
+    }
+
+    const activeSeg =
+      snap.isCylinder && snap.bandPairs > 0 && snap.activeStripIndex >= 0
+        ? (snap.cylinderStrips[snap.activeStripIndex] ?? null)
+        : null;
+    if (activeSeg) {
+      activeStripArc.setAttribute('d', activeSeg.pathD);
+      activeStripArc.setAttribute('stroke', activeSeg.kind === 'land' ? '#a8ffd4' : '#bdf4ff');
+      activeStripArc.setAttribute('data-active-kind', activeSeg.kind);
+      setSvgVisible(activeStripArc, true);
+    } else {
+      activeStripArc.setAttribute('d', '');
+      activeStripArc.removeAttribute('data-active-kind');
+      setSvgVisible(activeStripArc, false);
     }
 
     const safeAzimuthFraction = Number.isFinite(snap.azimuthFraction) ? snap.azimuthFraction : 0;
@@ -444,15 +652,24 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
     const rimY = CENTER + RING_RADIUS * Math.sin(theta);
 
     if (snap.isCylinder) {
-      radialTether.removeAttribute('hidden');
-      radialTether.removeAttribute('display');
+      setSvgVisible(radialTether, true);
       radialTether.setAttribute('x1', rimX.toFixed(2));
       radialTether.setAttribute('y1', rimY.toFixed(2));
       radialTether.setAttribute('x2', safeDotX.toFixed(2));
       radialTether.setAttribute('y2', safeDotY.toFixed(2));
     } else {
-      radialTether.setAttribute('hidden', '');
-      radialTether.setAttribute('display', 'none');
+      setSvgVisible(radialTether, false);
+    }
+
+    const safeHeadingDeg = Number.isFinite(snap.headingDeg) ? snap.headingDeg : 0;
+    if (snap.hasHeading) {
+      headingCone.setAttribute('d', snap.headingConePathD);
+      headingCone.setAttribute('data-heading-deg', safeHeadingDeg.toFixed(0));
+      setSvgVisible(headingCone, true);
+    } else {
+      headingCone.setAttribute('d', '');
+      headingCone.removeAttribute('data-heading-deg');
+      setSvgVisible(headingCone, false);
     }
 
     playerHalo.setAttribute('cx', safeDotX.toFixed(2));
@@ -460,11 +677,12 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
     playerDot.setAttribute('cx', safeDotX.toFixed(2));
     playerDot.setAttribute('cy', safeDotY.toFixed(2));
 
+    const headingDesc = snap.hasHeading ? `, heading ${Math.round(safeHeadingDeg)}°` : '';
     svg.setAttribute(
       'aria-label',
       snap.isCylinder
-        ? `O'Neill cylinder cross-section: ${snap.stripLabel}, ${safeGravityG.toFixed(2)} g, ${snap.acrossLabel}`
-        : `Ringworld orbital map: ${snap.stripLabel}, ${snap.lightingZone}, ${snap.acrossLabel}`,
+        ? `O'Neill cylinder cross-section (${snap.generatorId}): ${snap.stripLabel}, ${snap.altitudeLabel}, ${safeGravityG.toFixed(2)} g, ${snap.acrossLabel}${headingDesc}`
+        : `Ringworld orbital map (${snap.generatorId}): ${snap.stripLabel}, ${snap.lightingZone}, ${snap.altitudeLabel}, ${snap.acrossLabel}${headingDesc}`,
     );
   };
 

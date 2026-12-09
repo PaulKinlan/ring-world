@@ -9,11 +9,15 @@ import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachRingMinimap } from './boot.ts';
 import {
   buildArcPathD,
+  buildHeadingConePathD,
   classifyDayZone,
   computeCylinderStripSegments,
   computeMinimapSnapshot,
+  computeNextWindowDistanceM,
   computeOrbitalTerminatorSegments,
   createMinimapDiagram,
+  formatAltitudeGravityCaption,
+  formatAltitudeLabel,
   isRingMinimapCleanViewActive,
   resolveCylinderBandPairs,
   shouldHandleRingMinimapEscape,
@@ -28,6 +32,7 @@ function makeRingSpec(over: Partial<RingSpec> = {}): RingSpec {
 function makeFakeApp(initialSpec: RingSpec) {
   let currentSpec = initialSpec;
   let currentPos = { ts0: 0, s: 0, u: 0, h: 12 };
+  let currentLook: readonly [number, number] | undefined = [0, 0];
   let currentTimeS = 0;
   const ringListeners = new Set<(update: { spec: RingSpec }) => void>();
 
@@ -37,10 +42,10 @@ function makeFakeApp(initialSpec: RingSpec) {
     },
     address: { ring: 'amber-hollow', overrides: {}, flags: [RING_MINIMAP_FLAG] },
     flags: [RING_MINIMAP_FLAG],
-    readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+    readLiveView: () => ({ tick: 1, pos: currentPos, look: currentLook }),
     readCurrentView: () => ({
       pos: currentPos,
-      look: [0, 0] as const,
+      look: currentLook,
       timeS: currentTimeS,
       mode: 'fly' as const,
     }),
@@ -52,9 +57,15 @@ function makeFakeApp(initialSpec: RingSpec) {
 
   return {
     app,
-    setPose(pos: { ts0: number; s: number; u: number; h: number }, timeS = 0) {
+    setPose(
+      pos: { ts0: number; s: number; u: number; h: number },
+      timeS = 0,
+      look?: readonly [number, number] | null,
+    ) {
       currentPos = pos;
       currentTimeS = timeS;
+      if (look === null) currentLook = undefined;
+      else if (look !== undefined) currentLook = look;
     },
     switchRing(next: RingSpec) {
       currentSpec = next;
@@ -413,6 +424,96 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     expect(dom.removedRoot).toBe(true);
     expect(fake.listenerCount).toBe(0);
     expect(dom.winListeners.get('keydown')?.size).toBe(0);
+  });
+
+  it('v2: handles odd & even Option B bands, next-window distance, live heading cone rotation & generator/altitude caption', () => {
+    // Even (`bands: 6`) and odd (`bands: 3`) Option B specs both normalize to 3+3 strips.
+    const oddBanded = makeRingSpec({
+      ends: 'caps',
+      bands: 3,
+      generator: 'oneill-banded-v1',
+      gravityG: 1,
+      radiusM: 3200,
+      circumferenceM: 20480,
+      widthM: 32000,
+    });
+    expect(resolveCylinderBandPairs(oddBanded)).toBe(3);
+
+    // Midpoint of Land 1/3 (f = 1/12) -> half-strip (~1706.7 m) until Window 1/3 begins.
+    expect(computeNextWindowDistanceM(1 / 12, 20480, 3)).toBeCloseTo(20480 / 12, 1);
+    expect(computeNextWindowDistanceM(3 / 12, 20480, 3)).toBe(0);
+    expect(computeNextWindowDistanceM(0.25, 20480, 0)).toBeNull();
+
+    // Altitude & gravity caption formatting (`m` vs `km`, negative submerged, O'Neill g(h)).
+    expect(formatAltitudeLabel(25)).toBe('25 m');
+    expect(formatAltitudeLabel(1600)).toBe('1.60 km');
+    expect(formatAltitudeLabel(-12.4)).toBe('-12 m');
+    expect(formatAltitudeGravityCaption(25, false, 1)).toBe('25 m AGL');
+    expect(formatAltitudeGravityCaption(1600, true, 0.5)).toBe('1.60 km · 0.50g');
+
+    // Heading cone rotates deterministically with camera yaw.
+    const cone0 = buildHeadingConePathD(80, 24, 0);
+    const cone90 = buildHeadingConePathD(80, 24, Math.PI / 2);
+    expect(cone0).toMatch(/^M 80\.00 24\.00 L .+ A 18\.00 18\.00 0 0 1 .+ Z$/);
+    expect(cone90).not.toBe(cone0);
+
+    const landSnap = computeMinimapSnapshot(
+      oddBanded,
+      { ts0: 0, s: (20480 * 1) / 12, u: 0, h: 1600 },
+      0,
+      Math.PI / 2,
+    );
+    expect(landSnap.bandPairs).toBe(3);
+    expect(landSnap.activeStripIndex).toBe(0);
+    expect(landSnap.onWindowStrip).toBe(false);
+    expect(landSnap.nextWindowLabel).toBe('Next Window 1.7 km');
+    expect(landSnap.generatorId).toBe('oneill-banded-v1');
+    expect(landSnap.altitudeLabel).toBe('1.60 km');
+    expect(landSnap.hasHeading).toBe(true);
+    expect(landSnap.headingDeg).toBeCloseTo(90, 1);
+
+    // Default generator fallback when omitted on Open Ring + missing heading flag.
+    const defaultGenSpec = makeRingSpec({ ends: 'rim', generator: undefined });
+    const noHeadingSnap = computeMinimapSnapshot(defaultGenSpec, { ts0: 0, s: 0, u: 0, h: 42 }, 0);
+    expect(noHeadingSnap.generatorId).toBe('ring-v1');
+    expect(noHeadingSnap.hasHeading).toBe(false);
+    expect(noHeadingSnap.activeStripIndex).toBe(-1);
+    expect(noHeadingSnap.nextWindowLabel).toBeNull();
+
+    // Live controller updates generator caption, altitude/g(h) caption, Option B legend & heading cone.
+    const fake = makeFakeApp(defaultGenSpec);
+    const dom = makeStubDom();
+    const ctrl = attachRingMinimap(fake.app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      refreshMs: 10000,
+    });
+    const genEl = dom.createdNodes.find((n) => n.dataset.minimapCaption === 'generator');
+    const altEl = dom.createdNodes.find((n) => n.dataset.minimapCaption === 'altitude');
+    const legendEl = dom.createdNodes.find((n) => n.dataset.minimapLegend === 'option-b');
+    const coneEl = dom.createdNodes.find((n) => n.attrs['data-marker'] === 'heading-cone');
+
+    expect(genEl?.textContent).toBe('ring-v1');
+    expect(altEl?.textContent).toBe('12 m AGL');
+    expect(legendEl?.hidden).toBe(true);
+    expect(coneEl?.attrs.display).toBeUndefined();
+    expect(coneEl?.attrs['data-heading-deg']).toBe('0');
+
+    // Rotate camera yaw + switch to odd-band Option B cylinder at h = 1600 m.
+    fake.setPose({ ts0: 0, s: (20480 * 1) / 12, u: 0, h: 1600 }, 0, [Math.PI, 0]);
+    fake.switchRing(oddBanded);
+    expect(genEl?.textContent).toBe('oneill-banded-v1');
+    expect(altEl?.textContent).toBe('1.60 km · 0.50g');
+    expect(legendEl?.hidden).toBe(false);
+    expect(coneEl?.attrs['data-heading-deg']).toBe('180');
+
+    // Non-finite / missing heading hides cone cleanly with both hidden & display="none".
+    fake.setPose({ ts0: 0, s: (20480 * 1) / 12, u: 0, h: 1600 }, 0, null);
+    ctrl.refresh();
+    expect(coneEl?.hidden).toBe(true);
+    expect(coneEl?.attrs.display).toBe('none');
+
+    ctrl.stop();
   });
 
   it('hardens capture-phase Escape against aria-modal, IME, repeat, modifiers, editable/ARIA targets & Clean View (#2695)', () => {
