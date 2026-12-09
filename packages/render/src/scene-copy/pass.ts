@@ -46,7 +46,7 @@ export class SceneCopyPass implements RenderPass {
     if (!targets) return;
 
     const srcColor = targets.sceneColorTexture;
-    const dstColor = targets.textures.sceneCopy;
+    const dstColor = targets.textures?.sceneCopy;
     if (!srcColor || !dstColor || srcColor === dstColor) return;
 
     const cw = Math.min(srcColor.width, dstColor.width);

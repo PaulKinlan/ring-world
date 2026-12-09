@@ -1,4 +1,7 @@
+import type { FrameContext, Quality } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { AMBIENT_BLIT_WGSL, AMBIENT_PACK_R8_WGSL, AmbientPass, GTAO_SHADER_WGSL } from './pass.ts';
 import { AmbientResources } from './resources.ts';
 
 interface MockCounts {
@@ -139,5 +142,119 @@ describe('AmbientResources lifecycle', () => {
     expect(() => AmbientResources.acquire(device)).toThrow(/simulated texture OOM/);
     expect(counts.buffersCreated).toBe(1);
     expect(counts.buffersDestroyed).toBe(1);
+  });
+
+  it('isolates throwing destroy() in AmbientResources and hardens AmbientPass WGSL, sync pipelines, config whitelist, quality key & blit teardown', async () => {
+    expect(GTAO_SHADER_WGSL).toContain('visSum / max(weightSum, 1e-4)');
+    expect(GTAO_SHADER_WGSL).toContain('let fadeEndSafe = max(fadeEnd, fadeStart + 1.0);');
+    expect(GTAO_SHADER_WGSL).toContain('let gamma = max(cfg.temporalParams.w, 0.0);');
+    expect(AMBIENT_BLIT_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
+    expect(AMBIENT_PACK_R8_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
+
+    const g = globalThis as Record<string, unknown>;
+    g.GPUTextureUsage = {
+      TEXTURE_BINDING: 0x04,
+      COPY_DST: 0x02,
+      COPY_SRC: 0x01,
+      STORAGE_BINDING: 0x08,
+      RENDER_ATTACHMENT: 0x10,
+    };
+    g.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08, STORAGE: 0x80, COPY_SRC: 0x04 };
+    g.GPUShaderStage = { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
+
+    let texDestroyed = 0;
+    let bufDestroyed = 0;
+    const syncDevice = {
+      queue: { writeBuffer() {} },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: () => ({}),
+      createRenderPipeline: () => ({}),
+      createBindGroup: () => ({}),
+      createBuffer: () => ({
+        destroy() {
+          bufDestroyed++;
+          throw new Error('simulated lost-device buffer destroy');
+        },
+      }),
+      createTexture: () => ({
+        createView: () => ({}),
+        destroy() {
+          texDestroyed++;
+          throw new Error('simulated lost-device texture destroy');
+        },
+      }),
+    } as unknown as GPUDevice;
+
+    // AmbientResources.destroy() still destroys fallbackTex even if paramsBuf.destroy() throws.
+    const res = AmbientResources.acquire(syncDevice);
+    expect(() => res.release()).not.toThrow();
+    expect(bufDestroyed).toBe(1);
+    expect(texDestroyed).toBe(1);
+
+    // AmbientPass supports sync pipeline fallback, ignores prototype/unknown keys in setConfig & quality,
+    // falls back from 0/NaN ext/targets dims to ctx.width/height, and clears #blitAttachment.view on end() throw.
+    const pass = new AmbientPass();
+    await pass.init(syncDevice, debugRing());
+    pass.setConfig({
+      radiusM: 2.5,
+      pollutedKey: 123,
+    } as unknown as Parameters<AmbientPass['setConfig']>[0]);
+    expect(pass.config.radiusM).toBe(2.5);
+    expect('pollutedKey' in pass.config).toBe(false);
+
+    // Invalid runtime quality key safely falls back to laptop without throwing.
+    pass.encode({
+      quality: 'toString' as unknown as Quality,
+      width: 1280,
+      height: 720,
+      view: { yaw: 0, pitch: 0, fovRad: 1.0 },
+      encoder: {} as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.stats.tier).toBe('laptop');
+    expect(pass.stats.enabled).toBe(false);
+
+    // 0/NaN ext/targets dims fall back to ctx.width/ctx.height, and throwing rpass.end() clears blit view.
+    pass.setExternalInputs({
+      normalRoughnessView: {} as GPUTextureView,
+      motionView: {} as GPUTextureView,
+      internalWidth: 0,
+      internalHeight: Number.NaN,
+      ambientView: { tag: 'ext-ambient' } as unknown as GPUTextureView,
+    });
+    let blitDesc: GPURenderPassDescriptor | undefined;
+    expect(() =>
+      pass.encode({
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        frameUniforms: {} as GPUBuffer,
+        depthView: {} as GPUTextureView,
+        view: { yaw: 0, pitch: 0, fovRad: 1.0 },
+        encoder: {
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            blitDesc = desc;
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw() {},
+              end() {
+                throw new Error('simulated blit end throw');
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+      } as unknown as FrameContext),
+    ).toThrow(/simulated blit end throw/);
+    expect(Array.from(blitDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(() => pass.destroy()).not.toThrow();
+    expect(() => pass.destroy()).not.toThrow();
   });
 });

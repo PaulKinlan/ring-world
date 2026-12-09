@@ -44,6 +44,14 @@ fn ambientAt(screenUv: vec2<f32>, bakedHorizonAo: f32, linearDepthM: f32) -> f32
 
 const REGISTRY = new WeakMap<GPUDevice, AmbientResources>();
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore lost-device / double-destroy errors during teardown.
+  }
+}
+
 /** Per-device `@group(2)` layout and auto-defaulting cached bind groups updated by `AmbientPass`. */
 export class AmbientResources {
   readonly layout: GPUBindGroupLayout;
@@ -91,8 +99,8 @@ export class AmbientResources {
       this.#fallbackBg = this.#makeBindGroup(this.#fallbackView, 'ambient sample fallback');
       this.#currentBg = this.#fallbackBg;
     } catch (err) {
-      fallbackTex?.destroy();
-      this.#paramsBuf.destroy();
+      safeDestroy(fallbackTex);
+      safeDestroy(this.#paramsBuf);
       throw err;
     }
   }
@@ -165,8 +173,8 @@ export class AmbientResources {
     }
     this.#currentBg = this.#fallbackBg;
     this.#lastStrength = 0;
-    this.#paramsBuf.destroy();
-    this.#fallbackTex.destroy();
+    safeDestroy(this.#paramsBuf);
+    safeDestroy(this.#fallbackTex);
   }
 
   /** Publishes the current frame's half-res packed `(ao, linZ)` view with zero steady-state allocs. */

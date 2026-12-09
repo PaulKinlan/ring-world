@@ -625,8 +625,87 @@ describe('shader-debug pure math', () => {
       expect(SHADER_DEBUG_WGSL).toContain('abs(u.w) > 1e-12');
       expect(SHADER_DEBUG_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
       expect(SHADER_DEBUG_WGSL).toContain('nearM / max(depth, 1e-30)');
+      expect(SHADER_DEBUG_WGSL).toContain('let nearM = max(dbg.config.z, 1e-4);');
       expect(SHADER_DEBUG_PROBE_WGSL).toContain('abs(u.w) > 1e-12');
       expect(SHADER_DEBUG_PROBE_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
+
+      // Throwing pass.end() still clears #color.view, and throwing destroy() is isolated.
+      let endThrowDesc: GPURenderPassDescriptor | null = null;
+      expect(() =>
+        pass.encode({
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              endThrowDesc = desc;
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {},
+                end() {
+                  throw new Error('simulated shader-debug end throw');
+                },
+              };
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: { label: 'end-throw-color' } as unknown as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+        } as unknown as Parameters<ShaderDebugPass['encode']>[0]),
+      ).toThrow('simulated shader-debug end throw');
+      expect(
+        Array.from((endThrowDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [])[0]
+          ?.view,
+      ).toBeUndefined();
+
+      // decodeProbeReadback guards nullish data and clamps normX/normY.
+      const safeNullProbe = decodeProbeReadback(Number.NaN, 5, null as unknown as Float32Array);
+      expect(safeNullProbe.normX).toBe(0.5);
+      expect(safeNullProbe.normY).toBe(1);
+      expect(safeNullProbe.worldPos).toBeNull();
+
+      // Synchronous onSubmittedWorkDone() throw resolves probe to null without wedging #reading,
+      // and #releaseGpuResources isolates per-buffer destroy throws.
+      const prevMap = globalThis.GPUMapMode;
+      (globalThis as { GPUMapMode?: unknown }).GPUMapMode = { READ: 1 };
+      try {
+        let destroyedBufs = 0;
+        const syncThrowDevice = {
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createShaderModule: () => ({}),
+          createComputePipeline: () => ({}),
+          createBindGroup: () => ({}),
+          createBuffer: () => ({
+            mapState: 'unmapped',
+            destroy() {
+              destroyedBufs++;
+              throw new Error('lost device');
+            },
+          }),
+          queue: {
+            writeBuffer() {},
+            onSubmittedWorkDone() {
+              throw new Error('sync workDone throw');
+            },
+          },
+        } as unknown as GPUDevice;
+        const enc = {
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          copyBufferToBuffer() {},
+        } as unknown as GPUCommandEncoder;
+        const sampler = new ShaderDebugProbeSampler();
+        const p = sampler.request(0.5, 0.5);
+        sampler.encode(syncThrowDevice, enc, {} as GPUBuffer, {} as GPUTextureView);
+        expect(await p).toBeNull();
+        expect(() => sampler.destroy()).not.toThrow();
+        expect(destroyedBufs).toBe(3);
+      } finally {
+        (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMap;
+      }
 
       pass.destroy();
     } finally {

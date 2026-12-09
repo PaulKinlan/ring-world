@@ -280,8 +280,9 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     weightSum = weightSum + projNLen;
   }
 
-  let rawAo = select(1.0, clamp(visSum / weightSum, 0.0, 1.0), weightSum > 1e-4);
-  let distFade = smoothstep(fadeStart, fadeEnd, linZ);
+  let rawAo = select(1.0, clamp(visSum / max(weightSum, 1e-4), 0.0, 1.0), weightSum > 1e-4);
+  let fadeEndSafe = max(fadeEnd, fadeStart + 1.0);
+  let distFade = smoothstep(fadeStart, fadeEndSafe, linZ);
   let powAo = select(
     0.0,
     pow(max(rawAo, 1e-6), max(cfg.grading.x, 0.01)),
@@ -396,7 +397,7 @@ fn csTemporalBilateral(
       if (relErr <= max(0.15, centerZ * 0.08)) {
         let mean = m1 * (1.0 / 9.0);
         let sigma = sqrt(max(0.0, m2 * (1.0 / 9.0) - mean * mean));
-        let gamma = cfg.temporalParams.w;
+        let gamma = max(cfg.temporalParams.w, 0.0);
         let prevClamped = clamp(prev.x, max(0.0, mean - gamma * sigma), min(1.0, mean + gamma * sigma));
         finalAo = mix(prevClamped, spatialAo, cfg.temporalParams.z);
       }
