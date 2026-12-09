@@ -239,7 +239,12 @@ const panel: Panel = {
     return {
       render(changed) {
         if (destroyed || !isRelevant(changed)) return;
-        const craft = state.craft ?? defaultCraftTelemetry('none', false);
+        const rawCraft = state.craft && typeof state.craft === 'object' ? state.craft : null;
+        const base = defaultCraftTelemetry(
+          rawCraft?.tier ?? 'none',
+          Boolean(rawCraft?.reducedMotion),
+        );
+        const craft = rawCraft ? { ...base, ...rawCraft, tier: base.tier } : base;
         for (const [id, btn] of tierButtons) {
           setAttr(btn, 'aria-pressed', String(craft.tier === id));
         }
@@ -274,7 +279,10 @@ const panel: Panel = {
         setText(header.summary, `${craftTierLabel(craft.tier)} · ${speedStr} · ${energy.pct}%`);
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
+        tierButtons.clear();
+        el.replaceChildren?.();
       },
     };
   },

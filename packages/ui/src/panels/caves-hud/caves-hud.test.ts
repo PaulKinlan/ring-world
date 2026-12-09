@@ -73,4 +73,32 @@ describe('ui-caves-hud sanitization, hazard derivation & formatting', () => {
     if (!litDeep) return;
     expect(deriveCaveHazard(litDeep)).toBe('deep');
   });
+
+  it('rejects array payloads and guards NaN/Infinity/-0 across cave formatters', () => {
+    expect(normalizeCavesHudDetail([])).toBeNull();
+    const zeroNeg = normalizeCavesHudDetail({ active: true, depthBelowM: -0, shaftBearingDeg: -0 });
+    expect(zeroNeg).not.toBeNull();
+    if (!zeroNeg) return;
+    expect(Object.is(zeroNeg.depthBelowM, 0)).toBe(true);
+    expect(Object.is(zeroNeg.shaftBearingDeg, 0)).toBe(true);
+
+    const poisoned = {
+      active: true,
+      visible: true,
+      depthBelowM: Number.NaN,
+      enclosure: Number.POSITIVE_INFINITY,
+      flooded: false,
+      waterDepthM: Number.NaN,
+      shaftKind: 'constructor' as unknown as 'none',
+      nearestShaftDistM: Number.NaN,
+      shaftBearingDeg: Number.NaN,
+      skylightLux: Number.NaN,
+      headlampOn: true,
+      headlampCharge: Number.NaN,
+    };
+    expect(deriveCaveHazard(poisoned)).toBe('safe');
+    expect(formatCaveDepthReadout(poisoned)).toBe('Surface · 0 m');
+    expect(formatShaftDistance(poisoned)).not.toContain('NaN');
+    expect(formatChamberSummary(poisoned)).not.toContain('NaN');
+  });
 });

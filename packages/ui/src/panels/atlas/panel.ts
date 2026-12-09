@@ -9,6 +9,7 @@ import { h, setAttr, setText, uid } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import { MAX_WAYPOINTS } from '../waypoints/project.ts';
 import {
+  atlasEventTarget,
   FEATURE_KINDS,
   formatFeatureKind,
   isEditableTarget,
@@ -239,6 +240,7 @@ const CSS = `
 }
 @media (forced-colors: active) {
   .aw-panel.aw-p-atlas.aw-atlas-open { background: Canvas; color: CanvasText; }
+  .aw-ui button.aw-atlas-toggle,
   .aw-ui button.aw-atlas-row,
   .aw-ui button.aw-atlas-filter,
   .aw-ui button.aw-atlas-wp-rm {
@@ -250,6 +252,12 @@ const CSS = `
     background: Highlight;
     color: HighlightText;
     border-color: HighlightText;
+  }
+  .aw-ui button.aw-atlas-toggle:focus-visible,
+  .aw-ui button.aw-atlas-row:focus-visible,
+  .aw-ui button.aw-atlas-filter:focus-visible,
+  .aw-ui button.aw-atlas-wp-rm:focus-visible {
+    outline: 2px solid Highlight;
   }
 }
 `;
@@ -375,10 +383,17 @@ const panel: Panel = {
     // entries does zero upfront string formatting work.
     const nameCache = new Map<string, string>();
     const getEntryName = (entry: AtlasEntry): string => {
-      const cacheKey = `${entry.kind}:${entry.nameSeed}`;
+      const safeKind = typeof entry.kind === 'string' && entry.kind ? entry.kind : 'peak';
+      const safeSeed = Number.isFinite(entry.nameSeed) ? entry.nameSeed : 0;
+      const cacheKey = `${safeKind}:${safeSeed}`;
       const hit = nameCache.get(cacheKey);
       if (hit !== undefined) return hit;
-      const computed = featureName(entry.kind, entry.nameSeed);
+      let computed: string;
+      try {
+        computed = featureName(safeKind, safeSeed);
+      } catch {
+        computed = formatFeatureKind(safeKind);
+      }
       if (nameCache.size >= NAME_CACHE_LIMIT) nameCache.clear();
       nameCache.set(cacheKey, computed);
       return computed;
@@ -453,7 +468,8 @@ const panel: Panel = {
     };
 
     const ensureFiltered = () => {
-      const entries = state.atlas?.entries ?? [];
+      const rawEntries = state.atlas?.entries;
+      const entries = Array.isArray(rawEntries) ? rawEntries : [];
       if (entries !== lastEntriesRef) {
         lastEntriesRef = entries;
         sortedEntries = sortNewestFirst(entries);
@@ -473,7 +489,8 @@ const panel: Panel = {
     };
 
     const renderWaypoints = () => {
-      const wps = state.atlas?.waypoints ?? [];
+      const rawWps = state.atlas?.waypoints;
+      const wps = Array.isArray(rawWps) ? rawWps : [];
       if (wps === lastWaypointsRef) return;
       lastWaypointsRef = wps;
       const activeEl = doc.activeElement;
@@ -483,7 +500,9 @@ const panel: Panel = {
               activeEl as HTMLButtonElement,
             )
           : -1;
-      const shown = wps.slice(0, MAX_WAYPOINTS);
+      const shown = wps
+        .filter((wp): wp is Waypoint => Boolean(wp && typeof wp === 'object'))
+        .slice(0, MAX_WAYPOINTS);
       wpSection.hidden = shown.length === 0;
       if (shown.length === 0) {
         wpList.replaceChildren();
@@ -666,11 +685,19 @@ const panel: Panel = {
     });
 
     const isCleanView = (): boolean =>
-      Boolean(el.closest('.aw-ui.aw-clean') || doc.documentElement.classList.contains('aw-clean'));
+      Boolean(
+        el.closest?.('.aw-ui.aw-clean') || doc.documentElement?.classList?.contains('aw-clean'),
+      );
+    const hasOpenModal = (): boolean =>
+      typeof doc.querySelector === 'function' &&
+      (doc.querySelector('dialog[open]') !== null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null);
+    const flagsFor = (): readonly string[] =>
+      Array.isArray(state.address?.flags) ? state.address.flags : [];
 
     const onElKeyDown = (e: KeyboardEvent) => {
-      if (destroyed || e.defaultPrevented) return;
-      if (e.code === 'Escape' && open && !doc.querySelector('dialog[open]')) {
+      if (destroyed || e.isComposing || e.defaultPrevented) return;
+      if (e.code === 'Escape' && open && !hasOpenModal()) {
         e.preventDefault();
         setOpen(false, true);
       }
@@ -688,6 +715,7 @@ const panel: Panel = {
       if (
         destroyed ||
         !mountedDom ||
+        e.isComposing ||
         e.defaultPrevented ||
         e.repeat ||
         e.ctrlKey ||
@@ -697,16 +725,27 @@ const panel: Panel = {
       ) {
         return;
       }
-      if (!isExploreEnabled(api.explore, state.address.flags)) return;
+      if (!isExploreEnabled(api.explore, flagsFor())) return;
       if (e.code === 'Tab') {
-        if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return;
-        if (doc.querySelector('dialog[open]') || isCleanView()) return;
-        // Preserve normal WCAG keyboard Tab traversal while focus is inside the overlay.
-        const host = el.closest('.aw-ui');
-        if (host && e.target instanceof Node && host.contains(e.target)) return;
+        const rawTarget = atlasEventTarget(e);
+        if (isEditableTarget(rawTarget) || isEditableTarget(doc.activeElement)) return;
+        if (hasOpenModal() || isCleanView()) return;
+        // Preserve normal WCAG keyboard Tab traversal while focus is inside the overlay (including shadow roots).
+        const host = el.closest?.('.aw-ui');
+        const targetInHost = (node: EventTarget | null | undefined): boolean =>
+          Boolean(
+            host &&
+              node &&
+              (typeof Node === 'undefined'
+                ? typeof node === 'object' && host.contains(node as Node)
+                : node instanceof Node && host.contains(node)),
+          );
+        if (targetInHost(rawTarget) || targetInHost(e.target)) {
+          return;
+        }
         e.preventDefault();
         setOpen(!open, true);
-      } else if (e.code === 'Escape' && open && !doc.querySelector('dialog[open]')) {
+      } else if (e.code === 'Escape' && open && !hasOpenModal()) {
         e.preventDefault();
         setOpen(false, true);
       }
@@ -719,8 +758,8 @@ const panel: Panel = {
           PAD_VIEW_BUTTON,
           () =>
             !destroyed &&
-            isExploreEnabled(api.explore, state.address.flags) &&
-            !doc.querySelector('dialog[open]') &&
+            isExploreEnabled(api.explore, flagsFor()) &&
+            !hasOpenModal() &&
             !isCleanView(),
           () => setOpen(!open, true),
         )
@@ -743,7 +782,7 @@ const panel: Panel = {
         ) {
           return;
         }
-        if (!isExploreEnabled(api.explore, state.address.flags)) {
+        if (!isExploreEnabled(api.explore, flagsFor())) {
           if (mountedDom) {
             setOpen(false);
             el.replaceChildren();
@@ -759,12 +798,12 @@ const panel: Panel = {
         padWatch?.sync();
 
         const atlas = state.atlas ?? null;
-        const totalSectors = state.ring.totalSectors;
+        const totalSectors = state.ring?.totalSectors;
         if (atlas === lastAtlas && totalSectors === lastTotalSectors) return;
         lastAtlas = atlas;
         lastTotalSectors = totalSectors;
 
-        const found = atlas?.entries.length ?? 0;
+        const found = Array.isArray(atlas?.entries) ? atlas.entries.length : 0;
         const foundText = formatCount(found);
         setText(toggleCount, foundText);
         setText(foundVal, foundText);
@@ -776,11 +815,17 @@ const panel: Panel = {
         }
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
+        open = false;
+        mountedDom = false;
         doc.removeEventListener('keydown', onDocKeyDown);
         el.removeEventListener('keydown', onElKeyDown);
         win?.removeEventListener('resize', onWinResize);
         padWatch?.destroy();
+        nameCache.clear();
+        rowPool.length = 0;
+        el.replaceChildren?.();
       },
     };
   },

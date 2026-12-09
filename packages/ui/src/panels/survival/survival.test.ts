@@ -66,4 +66,23 @@ describe('ui/panels/survival pure helpers (#1330)', () => {
     expect(clean?.hazards.hungry).toBe(true);
     expect(clean?.hazards.chilled).toBe(true);
   });
+
+  it('rejects array payloads/hazards, unknown alert prototype keys, and -0 temps', () => {
+    expect(normalizeSurvivalHudDetail([])).toBeNull();
+    expect(formatSurvivalAlertLabel('constructor' as unknown as 'nominal')).toBe('Nominal');
+    expect(formatSurvivalStatBadge(Number.NaN)).toBe('OK');
+
+    const withBadHazards = normalizeSurvivalHudDetail({
+      active: true,
+      ambientTempC: -0,
+      alert: '__proto__',
+      hazards: [] as unknown as never,
+      respawnCount: Number.POSITIVE_INFINITY,
+    });
+    expect(withBadHazards).not.toBeNull();
+    expect(Object.is(withBadHazards?.ambientTempC, 0)).toBe(true);
+    expect(withBadHazards?.alert).toBe('nominal');
+    expect(withBadHazards?.hazards.chilled).toBe(false);
+    expect(withBadHazards?.respawnCount).toBe(0);
+  });
 });

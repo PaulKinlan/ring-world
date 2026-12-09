@@ -56,6 +56,7 @@ function finiteAtMs(entry: AtlasEntry | undefined): number {
  * arrays so 10,000-entry atlas updates stay well below the 1 ms `ui.update` budget.
  */
 export function sortNewestFirst(entries: readonly AtlasEntry[]): readonly AtlasEntry[] {
+  if (!Array.isArray(entries)) return [];
   const n = entries.length;
   if (n <= 1) return entries;
   let strictlyDecreasing = true;
@@ -93,6 +94,7 @@ export function filterByKind(
   sorted: readonly AtlasEntry[],
   kind: AtlasKindFilter,
 ): readonly AtlasEntry[] {
+  if (!Array.isArray(sorted)) return [];
   if (kind === 'all') return sorted;
   const out: AtlasEntry[] = [];
   for (let i = 0; i < sorted.length; i++) {

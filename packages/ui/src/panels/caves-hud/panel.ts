@@ -171,6 +171,13 @@ button.aw-ch-btn[aria-pressed="true"] {
     color: ButtonText;
     border: 2px solid ButtonText;
   }
+  .aw-ui button.aw-ch-btn[aria-pressed="true"],
+  button.aw-ch-btn[aria-pressed="true"] {
+    background: Highlight;
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
   .aw-ui button.aw-ch-btn:focus-visible,
   button.aw-ch-btn:focus-visible {
     outline: 2px solid Highlight;
@@ -263,6 +270,7 @@ const panel: Panel = {
       ) as HTMLButtonElement;
 
       lampBtn.addEventListener('click', () => {
+        if (destroyed) return;
         headlampOn = !headlampOn;
         if (lampBtn) {
           setAttr(lampBtn, 'aria-pressed', headlampOn ? 'true' : 'false');
@@ -270,7 +278,9 @@ const panel: Panel = {
         }
         emitAction('toggle-headlamp');
       });
-      pingBtn.addEventListener('click', () => emitAction('ping-shaft'));
+      pingBtn.addEventListener('click', () => {
+        if (!destroyed) emitAction('ping-shaft');
+      });
 
       const actions = h('div', { class: 'aw-ch-actions' }, lampBtn, pingBtn);
       liveEl = h('div', { class: 'aw-ch-live', 'aria-live': 'polite', 'aria-atomic': 'true' });
@@ -329,7 +339,7 @@ const panel: Panel = {
     };
 
     const onCavesEvent = (ev: Event): void => {
-      if (destroyed) return;
+      if (destroyed || !ev || typeof ev !== 'object') return;
       const custom = ev as CustomEvent<unknown>;
       const detail = normalizeCavesHudDetail(custom.detail);
       if (!detail) return;
@@ -345,8 +355,11 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        built = false;
         doc.removeEventListener(CAVES_HUD_EVENT, onCavesEvent);
         styleEl?.remove();
+        el.replaceChildren();
+        el.hidden = true;
         styleEl = null;
         depthEl = null;
         statusEl = null;

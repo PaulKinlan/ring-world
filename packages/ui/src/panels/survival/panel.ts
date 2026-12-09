@@ -212,6 +212,13 @@ button.aw-survival-respawn:hover:not(:disabled) {
   background: #ffc872;
   background-color: #ffc872;
 }
+.aw-ui button.aw-survival-btn:focus-visible,
+.aw-ui button.aw-survival-respawn:focus-visible,
+button.aw-survival-btn:focus-visible,
+button.aw-survival-respawn:focus-visible {
+  outline: 2px solid #93e5ff;
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-panel.aw-p-survival,
   .aw-survival-fill,
@@ -228,12 +235,20 @@ button.aw-survival-respawn:hover:not(:disabled) {
     color: CanvasText;
     border: 2px solid ButtonText;
   }
+  .aw-survival-fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
   .aw-ui button.aw-survival-btn,
   .aw-ui button.aw-survival-respawn {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-survival-btn:focus-visible,
+  .aw-ui button.aw-survival-respawn:focus-visible {
+    outline: 2px solid Highlight;
   }
 }
 `;
@@ -246,11 +261,13 @@ interface MeterRowDom {
 }
 
 function injectStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+  if (!doc || typeof doc.getElementById !== 'function') return;
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  (doc.head ?? doc.documentElement).appendChild(style);
+  host.appendChild(style);
 }
 
 const HAZARD_LABELS: ReadonlyArray<readonly [keyof SurvivalHazardFlags, string]> = [
@@ -298,6 +315,7 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
   let healthMeter: MeterRowDom | null = null;
 
   function emitAction(action: SurvivalActionKind): void {
+    if (destroyed) return;
     const detail: SurvivalActionDetail = { action };
     doc.dispatchEvent(new CustomEvent(SURVIVAL_ACTION_EVENT, { detail }));
   }
@@ -409,8 +427,10 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
     host.append(head, envEl, meters, hazardsEl, actionsRow, liveEl);
   }
 
-  function applySnapshot(detail: SurvivalHudDetail): void {
+  function applySnapshot(rawDetail: SurvivalHudDetail): void {
     if (destroyed) return;
+    const detail = normalizeSurvivalHudDetail(rawDetail);
+    if (!detail) return;
     if (!detail.active || detail.visible === false) {
       host.hidden = true;
       return;
@@ -431,7 +451,8 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
     if (envEl) {
       const airPct = Math.round(detail.airDensity * 100);
       const dampLabel = detail.wetness >= 0.4 ? ' · Wet' : detail.wetness >= 0.15 ? ' · Damp' : '';
-      setText(envEl, `${Math.round(detail.ambientTempC)}°C · Air ${airPct}%${dampLabel}`);
+      const tempC = Math.round(detail.ambientTempC) || 0;
+      setText(envEl, `${tempC}°C · Air ${airPct}%${dampLabel}`);
     }
 
     updateMeter(hydrationMeter, detail.hydration);
@@ -483,6 +504,7 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
   }
 
   function onSurvivalEvent(ev: Event): void {
+    if (destroyed || !ev || typeof ev !== 'object') return;
     const clean = normalizeSurvivalHudDetail((ev as CustomEvent).detail);
     if (!clean) return;
     applySnapshot(clean);
@@ -499,6 +521,7 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      built = false;
       doc.removeEventListener(SURVIVAL_HUD_EVENT, onSurvivalEvent);
       host.replaceChildren();
       host.hidden = true;

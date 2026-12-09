@@ -30,11 +30,13 @@ export const FEATURE_KIND_LABELS: Readonly<Record<FeatureKind, string>> = {
 
 /** Safe human-readable label for a feature kind (capitalizes future unknown kinds cleanly). */
 export function formatFeatureKind(kind: string): string {
+  if (typeof kind !== 'string') return 'Feature';
   if (Object.hasOwn(FEATURE_KIND_LABELS, kind)) {
     return FEATURE_KIND_LABELS[kind as FeatureKind];
   }
-  const first = kind[0];
-  return first ? first.toUpperCase() + kind.slice(1) : 'Feature';
+  const trimmed = kind.trim();
+  const first = trimmed[0];
+  return first ? first.toUpperCase() + trimmed.slice(1) : 'Feature';
 }
 
 /**
@@ -42,6 +44,7 @@ export function formatFeatureKind(kind: string): string {
  * persisted or malformed entry carries non-safe-integer coordinates.
  */
 export function safeFeatureRefKey(ref: FeatureRef): string {
+  if (!ref || typeof ref !== 'object') return '0/0/0';
   if (Number.isSafeInteger(ref.i) && Number.isSafeInteger(ref.j) && Number.isSafeInteger(ref.id)) {
     return featureRefKey(ref);
   }
@@ -59,20 +62,48 @@ export function isExploreEnabled(
   exploreOpt: boolean | undefined,
   flags: readonly string[],
 ): boolean {
-  if (exploreOpt !== undefined) return exploreOpt;
-  return flags.includes(EXPLORE_FLAG);
+  if (exploreOpt !== undefined) return Boolean(exploreOpt);
+  return Array.isArray(flags) && flags.includes(EXPLORE_FLAG);
+}
+
+const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+const NON_TEXT_INPUTS = new Set(['range', 'button', 'checkbox', 'radio', 'submit', 'reset']);
+
+interface EditableLike {
+  isContentEditable?: unknown;
+  tagName?: unknown;
+  type?: unknown;
+  getAttribute?(name: string): unknown;
+}
+
+/** Resolves deepest Shadow DOM target via `composedPath()` when available. */
+export function atlasEventTarget(e: Event): EventTarget | null {
+  if (e && typeof e.composedPath === 'function') {
+    const path = e.composedPath();
+    if (Array.isArray(path) && path.length > 0) return path[0] ?? e.target ?? null;
+  }
+  return e?.target ?? null;
 }
 
 /** True when an event target accepts text editing (so panel shortcuts must leave it alone). */
 export function isEditableTarget(target: EventTarget | null): boolean {
-  const t = target as HTMLElement | null;
-  if (!t) return false;
-  if (t.isContentEditable) return true;
-  const tag = t.tagName;
+  if (!target || typeof target !== 'object') return false;
+  const t = target as EditableLike;
+  if (t.isContentEditable === true) return true;
+  const tag = typeof t.tagName === 'string' ? t.tagName.toUpperCase() : '';
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
-    const type = (t as HTMLInputElement).type;
-    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+    const type = typeof t.type === 'string' ? t.type.toLowerCase() : '';
+    return !NON_TEXT_INPUTS.has(type);
+  }
+  if (typeof t.getAttribute === 'function') {
+    const ce = t.getAttribute('contenteditable');
+    if (typeof ce === 'string') {
+      const norm = ce.trim().toLowerCase();
+      if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+    }
+    const role = t.getAttribute('role');
+    if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) return true;
   }
   return false;
 }
@@ -87,9 +118,19 @@ export function watchGamepadButton(
   buttonIndex: number,
   isActive: () => boolean,
   onPress: () => void,
-  getGamepads: () => readonly (Gamepad | null)[] = () =>
-    win.navigator.getGamepads ? win.navigator.getGamepads() : [],
+  getGamepads?: () => readonly (Gamepad | null)[],
 ): { sync(): void; destroy(): void } {
+  if (
+    !win ||
+    typeof win.addEventListener !== 'function' ||
+    typeof win.requestAnimationFrame !== 'function' ||
+    !Number.isInteger(buttonIndex) ||
+    buttonIndex < 0
+  ) {
+    return { sync() {}, destroy() {} };
+  }
+  const readPads =
+    getGamepads ?? (() => (win.navigator?.getGamepads ? win.navigator.getGamepads() : []));
   let rafId = 0;
   let wasDown = false;
   let destroyed = false;
@@ -97,7 +138,7 @@ export function watchGamepadButton(
   const readState = (): { connected: boolean; down: boolean } => {
     let pads: readonly (Gamepad | null)[];
     try {
-      pads = getGamepads();
+      pads = readPads() ?? [];
     } catch {
       return { connected: false, down: false };
     }
@@ -107,7 +148,7 @@ export function watchGamepadButton(
       const p = pads[i];
       if (!p?.connected || p.mapping !== 'standard') continue;
       connected = true;
-      if (p.buttons[buttonIndex]?.pressed) down = true;
+      if (p.buttons?.[buttonIndex]?.pressed) down = true;
     }
     return { connected, down };
   };

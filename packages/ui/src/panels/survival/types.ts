@@ -57,7 +57,8 @@ export const UI_SURVIVAL_ALERT_LABELS: Readonly<Record<SurvivalAlertLevel, strin
 const VALID_ALERTS = new Set<string>(['nominal', 'advisory', 'warning', 'critical']);
 
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+  const c = Math.max(lo, Math.min(hi, v));
+  return c === 0 ? 0 : c;
 }
 
 function finiteClamp(raw: unknown, lo: number, hi: number, fallback: number): number {
@@ -67,25 +68,37 @@ function finiteClamp(raw: unknown, lo: number, hi: number, fallback: number): nu
 
 /** Non-colour status code alongside every meter bar (`docs/design/30-accessibility.md`). */
 export function formatSurvivalStatBadge(value0to100: number): 'OK' | 'LOW' | 'CRIT' {
-  if (!Number.isFinite(value0to100)) return 'OK';
+  if (typeof value0to100 !== 'number' || !Number.isFinite(value0to100)) return 'OK';
   if (value0to100 <= 20) return 'CRIT';
   if (value0to100 <= 45) return 'LOW';
   return 'OK';
 }
 
 export function formatSurvivalAlertLabel(alert: SurvivalAlertLevel): string {
-  return UI_SURVIVAL_ALERT_LABELS[alert];
+  return typeof alert === 'string' && Object.hasOwn(UI_SURVIVAL_ALERT_LABELS, alert)
+    ? UI_SURVIVAL_ALERT_LABELS[alert]
+    : UI_SURVIVAL_ALERT_LABELS.nominal;
 }
 
 export function normalizeSurvivalHudDetail(raw: unknown): SurvivalHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
   const hRaw =
-    d.hazards && typeof d.hazards === 'object' ? (d.hazards as Record<string, unknown>) : {};
+    d.hazards && typeof d.hazards === 'object' && !Array.isArray(d.hazards)
+      ? (d.hazards as Record<string, unknown>)
+      : {};
   const alert: SurvivalAlertLevel =
     typeof d.alert === 'string' && VALID_ALERTS.has(d.alert)
       ? (d.alert as SurvivalAlertLevel)
       : 'nominal';
+  const rawTemp =
+    typeof d.ambientTempC === 'number' && Number.isFinite(d.ambientTempC)
+      ? clamp(d.ambientTempC, -273, 500)
+      : 18;
+  const rawRespawn =
+    typeof d.respawnCount === 'number' && Number.isFinite(d.respawnCount)
+      ? Math.max(0, Math.round(d.respawnCount))
+      : 0;
   return {
     active: Boolean(d.active),
     visible: typeof d.visible === 'boolean' ? d.visible : true,
@@ -94,8 +107,7 @@ export function normalizeSurvivalHudDetail(raw: unknown): SurvivalHudDetail | nu
     warmth: finiteClamp(d.warmth, 0, 100, 100),
     air: finiteClamp(d.air, 0, 100, 100),
     health: finiteClamp(d.health, 0, 100, 100),
-    ambientTempC:
-      typeof d.ambientTempC === 'number' && Number.isFinite(d.ambientTempC) ? d.ambientTempC : 18,
+    ambientTempC: rawTemp === 0 ? 0 : rawTemp,
     airDensity: finiteClamp(d.airDensity, 0, 1, 1),
     wetness: finiteClamp(d.wetness, 0, 1, 0),
     sheltered: Boolean(d.sheltered),
@@ -114,9 +126,6 @@ export function normalizeSurvivalHudDetail(raw: unknown): SurvivalHudDetail | nu
     needsRespawn: Boolean(d.needsRespawn),
     lastFallSpeedMps: finiteClamp(d.lastFallSpeedMps, 0, 10_000, 0),
     lastFallDamage: finiteClamp(d.lastFallDamage, 0, 100, 0),
-    respawnCount:
-      typeof d.respawnCount === 'number' && Number.isFinite(d.respawnCount)
-        ? Math.max(0, Math.round(d.respawnCount))
-        : 0,
+    respawnCount: rawRespawn === 0 ? 0 : rawRespawn,
   };
 }

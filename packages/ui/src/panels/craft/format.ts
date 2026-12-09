@@ -78,6 +78,7 @@ export function nextCraftTier(current: CraftTier): CraftTier {
 
 /** Formats local speed with spinward (`+s`) / anti-spin (`-s`) motion indicator. */
 export function formatCraftSpeed(input: Pick<CraftTelemetry, 'speedMps' | 'velS'>): string {
+  if (!input || typeof input !== 'object') return formatModeSpeed(0);
   const speed = Number.isFinite(input.speedMps) ? Math.max(0, input.speedMps) : 0;
   const base = formatModeSpeed(speed);
   if (speed < 0.5 || !Number.isFinite(input.velS) || Math.abs(input.velS) < 0.5) return base;
@@ -86,21 +87,23 @@ export function formatCraftSpeed(input: Pick<CraftTelemetry, 'speedMps' | 'velS'
 
 /** Formats height above ground level or water surface skim indicator. */
 export function formatCraftAltitude(input: Pick<CraftTelemetry, 'altAglM' | 'overWater'>): string {
+  if (!input || typeof input !== 'object') return `${formatModeAltitude(0)} AGL`;
   const alt = formatModeAltitude(Number.isFinite(input.altAglM) ? Math.max(0, input.altAglM) : 0);
   return input.overWater ? `${alt} · Water` : `${alt} AGL`;
 }
 
 /** Formats apparent outward acceleration (`g`), highlighting orbital spin-cancellation float. */
 export function formatCraftGravity(input: Pick<CraftTelemetry, 'effectiveG' | 'mounted'>): string {
-  const g = Number.isFinite(input.effectiveG) ? Math.max(0, input.effectiveG) : 1;
+  if (!input || typeof input !== 'object') return '1.00 g';
+  const g = Number.isFinite(input.effectiveG) ? Math.min(1000, Math.max(0, input.effectiveG)) : 1;
   if (input.mounted && g < 0.05) return '0.00 g · Orbital float';
-  return `${g.toFixed(2)} g`;
+  return `${(Math.round(g * 100) / 100).toFixed(2)} g`;
 }
 
 /** Formats relative air density cleanly from sea level through upper atmosphere to vacuum. */
 export function formatCraftAtmosphere(airDensity: number): string {
-  if (!Number.isFinite(airDensity)) return '1.00 atm';
-  const rho = Math.max(0, airDensity);
+  if (typeof airDensity !== 'number' || !Number.isFinite(airDensity)) return '1.00 atm';
+  const rho = Math.min(1000, Math.max(0, airDensity));
   if (rho <= 0.001) return 'Vacuum · Ballistic';
   if (rho < 0.25) return `${rho.toFixed(2)} atm · Thin air`;
   return `${rho.toFixed(2)} atm`;

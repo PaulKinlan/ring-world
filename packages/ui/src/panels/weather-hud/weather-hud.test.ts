@@ -73,4 +73,34 @@ describe('ui-weather-hud sanitization & synoptic formatting', () => {
     expect(pressureFraction(BAROMETER_MAX_HPA, 1.2)).toBe(1);
     expect(pressureFraction((BAROMETER_MIN_HPA + BAROMETER_MAX_HPA) / 2, 1.2)).toBeCloseTo(0.5, 4);
   });
+
+  it('rejects array payloads and guards NaN/Infinity/-0 across direct formatter calls', () => {
+    expect(normalizeWeatherHudDetail([])).toBeNull();
+    const negZero = normalizeWeatherHudDetail({
+      active: true,
+      windDirDeg: -0,
+      tempC: -0,
+      windSpeedMps: -0,
+    });
+    expect(negZero).not.toBeNull();
+    if (!negZero) return;
+    expect(Object.is(negZero.windDirDeg, 0)).toBe(true);
+    expect(Object.is(negZero.tempC, 0)).toBe(true);
+
+    const poisoned = {
+      ...negZero,
+      pressureHpa: Number.NaN,
+      windSpeedMps: Number.NaN,
+      windDirDeg: Number.POSITIVE_INFINITY,
+      cloudCover: Number.NaN,
+      visibilityM: Number.NaN,
+      stormCellDistM: Number.NaN,
+      airDensity: Number.NaN,
+    };
+    expect(pressureFraction(Number.NaN, 1.2)).toBeGreaterThanOrEqual(0);
+    expect(deriveStormSeverity(poisoned)).toBe('calm');
+    expect(formatPressureReadout(poisoned)).toBe('1013 hPa →');
+    expect(formatWindReadout(poisoned)).toBe('0 m/s N');
+    expect(formatStormProximity(poisoned)).not.toContain('NaN');
+  });
 });

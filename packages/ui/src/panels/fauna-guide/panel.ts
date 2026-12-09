@@ -258,6 +258,29 @@ button.aw-fguide-card[aria-pressed="true"] {
   font-size: 0.78em;
   color: #cbd7ea;
 }
+.aw-ui button.aw-fguide-open:focus-visible,
+.aw-ui button.aw-fguide-close:focus-visible,
+.aw-ui button.aw-fguide-action:focus-visible,
+.aw-ui button.aw-fguide-card:focus-visible,
+button.aw-fguide-open:focus-visible,
+button.aw-fguide-close:focus-visible,
+button.aw-fguide-action:focus-visible,
+button.aw-fguide-card:focus-visible {
+  outline: 2px solid #93e5ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-ui button.aw-fguide-open,
+  .aw-ui button.aw-fguide-close,
+  .aw-ui button.aw-fguide-action,
+  .aw-ui button.aw-fguide-card,
+  dialog.aw-fguide-dialog,
+  .aw-fguide-list {
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
+  }
+}
 @media (forced-colors: active) {
   .aw-ui button.aw-fguide-open,
   .aw-ui button.aw-fguide-close,
@@ -274,6 +297,12 @@ button.aw-fguide-card[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
   }
+  .aw-ui button.aw-fguide-open:focus-visible,
+  .aw-ui button.aw-fguide-close:focus-visible,
+  .aw-ui button.aw-fguide-action:focus-visible,
+  .aw-ui button.aw-fguide-card:focus-visible {
+    outline: 2px solid Highlight;
+  }
 }
 `;
 
@@ -288,18 +317,19 @@ export interface FaunaGuidePanelHandle {
   destroy(): void;
 }
 
-function injectStyleOnce(): void {
-  if (typeof document === 'undefined' || !document.head) return;
-  if (document.getElementById(STYLE_ID)) return;
-  const style = document.createElement('style');
+function injectStyleOnce(doc: Document): void {
+  if (!doc || typeof doc.getElementById !== 'function') return;
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  document.head.appendChild(style);
+  host.appendChild(style);
 }
 
-function removeStyle(): void {
-  if (typeof document === 'undefined') return;
-  document.getElementById(STYLE_ID)?.remove();
+function removeStyle(doc: Document): void {
+  if (!doc || typeof doc.getElementById !== 'function') return;
+  doc.getElementById(STYLE_ID)?.remove();
 }
 
 export function mountFaunaGuidePanel(
@@ -329,6 +359,7 @@ export function mountFaunaGuidePanel(
   const doc = root.ownerDocument ?? document;
 
   function emitAction(detail: FaunaGuideActionDetail): void {
+    if (destroyed) return;
     initial.onAction?.(detail);
     doc.dispatchEvent(
       new CustomEvent<FaunaGuideActionDetail>(FAUNA_GUIDE_ACTION_EVENT, { detail }),
@@ -339,8 +370,8 @@ export function mountFaunaGuidePanel(
     if (!dialog) return;
     isOpen = true;
     try {
-      if (typeof document !== 'undefined' && document.pointerLockElement) {
-        document.exitPointerLock?.();
+      if (doc.pointerLockElement) {
+        doc.exitPointerLock?.();
       }
     } catch {
       // ignore pointer lock exit failures
@@ -363,9 +394,13 @@ export function mountFaunaGuidePanel(
     isOpen = false;
     if (dialog) {
       if (typeof dialog.close === 'function' && dialog.open) {
-        dialog.close();
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute?.('open');
+        }
       } else {
-        dialog.removeAttribute('open');
+        dialog.removeAttribute?.('open');
       }
     }
     if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
@@ -382,7 +417,7 @@ export function mountFaunaGuidePanel(
   function ensureBuilt(): void {
     if (built) return;
     built = true;
-    injectStyleOnce();
+    injectStyleOnce(doc);
 
     const titleId = 'aw-fguide-title';
     openBtn = h('button', {
@@ -628,8 +663,9 @@ export function mountFaunaGuidePanel(
   }
 
   function onGuideEvent(event: Event): void {
+    if (destroyed || !event || typeof event !== 'object') return;
     const custom = event as CustomEvent<FaunaGuideDetail>;
-    if (!custom.detail || typeof custom.detail !== 'object') return;
+    if (!custom.detail || typeof custom.detail !== 'object' || Array.isArray(custom.detail)) return;
     apply(custom.detail);
   }
 
@@ -646,6 +682,7 @@ export function mountFaunaGuidePanel(
   return {
     apply,
     setOpen(open: boolean) {
+      if (destroyed) return;
       isOpen = open;
       if (state.active) renderDom();
     },
@@ -655,11 +692,26 @@ export function mountFaunaGuidePanel(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      built = false;
       doc.removeEventListener(FAUNA_GUIDE_EVENT, onGuideEvent);
       closeDialog();
       root.hidden = true;
       root.textContent = '';
-      removeStyle();
+      removeStyle(doc);
+      openBtn = null;
+      dialog = null;
+      subtitleEl = null;
+      statDiscoveredEl = null;
+      statHerdsEl = null;
+      statSunEl = null;
+      statScatterWrap = null;
+      statScatterEl = null;
+      listWrap = null;
+      dossierTitleEl = null;
+      dossierKvEl = null;
+      trackBtn = null;
+      quietBtn = null;
+      statusEl = null;
     },
   };
 }
