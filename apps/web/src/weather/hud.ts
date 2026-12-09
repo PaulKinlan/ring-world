@@ -55,6 +55,17 @@ export interface AttachSynopticWeatherHudOptions {
   readonly initialVisible?: boolean;
   readonly initialMuted?: boolean;
   readonly reducedMotion?: boolean;
+  /**
+   * When `true` (default) and `app.flags` also enables `?flags=weather`, yields the duplicate
+   * bottom-left `ui-weather-hud` card to the unified `?flags=weather` telemetry HUD so two
+   * conflicting weather cards never appear simultaneously.
+   */
+  readonly dedupeWithWeatherFlag?: boolean;
+}
+
+/** True when `app.flags` also enables `?flags=weather` (which hosts the unified weather HUD). */
+export function hasWeatherFlag(app: Pick<App, 'flags'> | null | undefined): boolean {
+  return Array.isArray(app?.flags) && app.flags.includes('weather');
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -306,7 +317,11 @@ export function attachSynopticWeatherHud(
   }
 
   let stopped = false;
-  let visible = safeOpts.initialVisible ?? true;
+  const delegatedToUnifiedHud =
+    safeOpts.dedupeWithWeatherFlag !== false &&
+    safeOpts.initialVisible === undefined &&
+    hasWeatherFlag(app);
+  let visible = safeOpts.initialVisible ?? !delegatedToUnifiedHud;
   let muted = safeOpts.initialMuted ?? false;
   let activeSpec: RingSpec | undefined = app.spec;
   let ctx: RingContext | null = safeRingContext(activeSpec);
@@ -352,7 +367,7 @@ export function attachSynopticWeatherHud(
     }
 
     const detail = buildSynopticWeatherDetail(activeSpec, pos, nowScratch, aheadScratch, {
-      active: true,
+      active: visible,
       visible: visible && !isCleanView(doc),
       alertsMuted: muted,
     });
@@ -365,7 +380,7 @@ export function attachSynopticWeatherHud(
     if (latestDetail) {
       const refreshed: NormalizedWeatherHudDetail = {
         ...latestDetail,
-        active: true,
+        active: visible,
         visible: visible && !isCleanView(doc),
         alertsMuted: muted,
       };

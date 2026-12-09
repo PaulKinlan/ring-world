@@ -10,7 +10,13 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
-import { attachWeatherHud, shouldIgnoreWeatherHotkey, WEATHER_HUD_EVENT } from './boot.ts';
+import {
+  attachWeatherHud,
+  shouldIgnoreWeatherHotkey,
+  WEATHER_FLASH_EVENT,
+  WEATHER_HUD_EVENT,
+  type WeatherFlashDetail,
+} from './boot.ts';
 import {
   attachWeatherRenderBridge,
   WEATHER_PORT_FLAG,
@@ -375,5 +381,136 @@ describe('weather/boot (#1369)', () => {
     await flush();
     expect(received.at(-1)).toBeNull();
     channel.port2.close();
+  });
+
+  it('publishes unified synoptic barometer telemetry and fires a clear-sky render + visual flash on Trigger Distant Strike (#2835)', () => {
+    const { app } = makeFakeApp('verdant-halo');
+    const flashesSent: Array<{ ringKey: string; intensity?: number }> = [];
+    const flashEvents: WeatherFlashDetail[] = [];
+
+    const makeFakeEl = (tag: string) => {
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const props = new Map<string, string>();
+      const children: unknown[] = [];
+      let removed = false;
+      const el = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        hidden: false,
+        type: '',
+        children,
+        get removed() {
+          return removed;
+        },
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        style: {
+          setProperty: (k: string, v: string) => props.set(k, v),
+          getPropertyValue: (k: string) => props.get(k) ?? '',
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        append: (...nodes: unknown[]) => children.push(...nodes),
+        remove: () => {
+          removed = true;
+        },
+      };
+      return el;
+    };
+
+    const bodyChildren: ReturnType<typeof makeFakeEl>[] = [];
+    const doc = {
+      head: makeFakeEl('head'),
+      body: {
+        append: (...nodes: ReturnType<typeof makeFakeEl>[]) => bodyChildren.push(...nodes),
+      },
+      createElement: (tag: string) => makeFakeEl(tag),
+      getElementById: () => null,
+      querySelector: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+    } as unknown as Document;
+
+    let reducedMotion = false;
+    const win = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: () => ({
+        get matches() {
+          return reducedMotion;
+        },
+      }),
+      dispatchEvent: (ev: CustomEvent<WeatherFlashDetail>) => {
+        if (ev.type === WEATHER_FLASH_EVENT) flashEvents.push(ev.detail);
+        return true;
+      },
+    } as unknown as Window;
+
+    const ctrl = attachWeatherHud(app, {
+      doc,
+      win,
+      intervalMs: 0,
+      enableAudio: false,
+      renderSender: {
+        send() {},
+        triggerFlash(rk, intensity) {
+          flashesSent.push({ ringKey: rk, intensity });
+        },
+        clear() {},
+        close() {},
+      },
+    });
+
+    const snap = ctrl.sampleNow();
+    expect(snap).not.toBeNull();
+    expect(Number.isFinite(snap?.pressureHpa)).toBe(true);
+    expect(snap?.pressureReadout).toMatch(/hPa/);
+    expect(snap?.forecastSummary.length).toBeGreaterThan(0);
+
+    // Distant strike works even with audio disabled and in clear sky: sends GPU flash + activates overlay.
+    expect(ctrl.triggerThunder(1_400, 0.25, 0.85)).toBe(true);
+    expect(flashesSent).toHaveLength(1);
+    expect(flashesSent[0]?.intensity).toBeCloseTo(0.85, 5);
+    expect(flashEvents).toHaveLength(1);
+    expect(flashEvents[0]?.visualSuppressed).toBe(false);
+    expect(flashEvents[0]?.delayS).toBeCloseTo(1_400 / 343, 3);
+
+    const flashEl = bodyChildren.find((el) => el.className === 'aw-weather-flash');
+    expect(flashEl).toBeDefined();
+    expect(flashEl?.classList.contains('aw-weather-flash-on')).toBe(true);
+
+    // Immediate second strike inside WCAG 1200 ms window suppresses repeat flash.
+    expect(ctrl.triggerThunder(1_400, -0.3, 0.9)).toBe(true);
+    expect(flashEvents.at(-1)?.visualSuppressed).toBe(true);
+
+    // Under prefers-reduced-motion, visual overlay flash is suppressed while event records suppression.
+    reducedMotion = true;
+    expect(ctrl.triggerThunder(1_400, -0.3, 0.9)).toBe(true);
+    expect(flashEvents.at(-1)?.visualSuppressed).toBe(true);
+
+    ctrl.stop();
+    expect(flashEl?.removed).toBe(true);
+
+    // Vacuum ring rejects atmospheric lightning cleanly.
+    const { app: vacApp } = makeFakeApp('verdant-halo');
+    const baseSpec = vacApp.spec;
+    if (!baseSpec) throw new Error('expected spec');
+    const vacSpec = {
+      ...baseSpec,
+      atmosphere: { ...baseSpec.atmosphere, density: 0 },
+    };
+    Object.defineProperty(vacApp, 'spec', { get: () => vacSpec });
+    const vacCtrl = attachWeatherHud(vacApp, { intervalMs: 0, enableAudio: false });
+    expect(vacCtrl.triggerThunder(1_400, 0.25, 0.85)).toBe(false);
+    vacCtrl.stop();
   });
 });
