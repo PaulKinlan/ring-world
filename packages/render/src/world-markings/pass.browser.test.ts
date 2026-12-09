@@ -14,7 +14,11 @@ import { ShadowResources } from '../shadows/resources.ts';
 import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
-import { createWorldMarkingsPass } from './pass.ts';
+import {
+  createWorldMarkingsPass,
+  WORLD_MARKINGS_SHADER_F16_WGSL,
+  WORLD_MARKINGS_SHADER_WGSL,
+} from './pass.ts';
 import {
   MARKING_ATLAS_SIZE,
   MARKING_PIGMENT_IDS,
@@ -171,6 +175,20 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     const ring = makeRing();
     const pass = createWorldMarkingsPass();
     await pass.init(device, ring);
+    const hasF16 = device.features.has('shader-f16');
+    expect(pass.usingF16).toBe(hasF16);
+
+    // Verify both pure-f32 fallback and conditional shader-f16 modules compile cleanly.
+    const f32Info = await device
+      .createShaderModule({ label: 'wm-f32-check', code: WORLD_MARKINGS_SHADER_WGSL })
+      .getCompilationInfo();
+    expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+    if (hasF16) {
+      const f16Info = await device
+        .createShaderModule({ label: 'wm-f16-check', code: WORLD_MARKINGS_SHADER_F16_WGSL })
+        .getCompilationInfo();
+      expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+    }
 
     const colorTex = device.createTexture({
       size: { width: W, height: H },
@@ -461,9 +479,10 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
       expect(shadowedChalk[0]).toBeLessThan(hifiChalk[0] * 0.45);
       expect(shadowedChalk[0]).toBeGreaterThan(baseWall[0] + 0.01);
 
-      // Under dark shadow + full GTAO occlusion, indirect ambient darkens further.
+      // Under dark shadow + full GTAO occlusion, indirect ambient darkens further and WM_HAS_AMBIENT activates.
       ambient.setPacked(darkAoTex.createView(), 1.0);
       const occludedChalk = await renderScenario({ markings: [freshChalk], useNr: true });
+      expect(pass.lastSpecKey).toBe(9);
       expect(occludedChalk[0]).toBeLessThan(shadowedChalk[0] * 0.7);
     } finally {
       shadows.setCloudShadow(null);
