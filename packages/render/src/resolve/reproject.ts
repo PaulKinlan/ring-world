@@ -46,9 +46,12 @@ export function reprojectFromDepth<T extends { [i: number]: number }>(
   const cx = (p[0] ?? 0) * px + (p[4] ?? 0) * py + (p[8] ?? 0) * pz + (p[12] ?? 0) * pw;
   const cy = (p[1] ?? 0) * px + (p[5] ?? 0) * py + (p[9] ?? 0) * pz + (p[13] ?? 0) * pw;
   const cw = (p[3] ?? 0) * px + (p[7] ?? 0) * py + (p[11] ?? 0) * pz + (p[15] ?? 0) * pw;
-  if (!(cw > 0)) return false;
-  out[0] = (cx / cw) * 0.5 + 0.5;
-  out[1] = 0.5 - (cy / cw) * 0.5;
+  if (!Number.isFinite(cw) || !(cw > 0)) return false;
+  const outX = (cx / cw) * 0.5 + 0.5;
+  const outY = 0.5 - (cy / cw) * 0.5;
+  if (!Number.isFinite(outX) || !Number.isFinite(outY)) return false;
+  out[0] = outX;
+  out[1] = outY;
   return true;
 }
 
@@ -89,6 +92,8 @@ export function yCoCgToRgb<T extends { [i: number]: number }>(
 /** Where the blend's tone map levels off, in multiples of the exposed white. Mirrors TONE_KNEE. */
 export const TONE_KNEE = 8;
 
+const scratchRgb: [number, number, number] = [0, 0, 0];
+
 /**
  * The reversible tone map the resolve blends in, so one very bright sample cannot
  * outweigh fifteen ordinary ones (Karis 2014): `c / (1 + max(c) / TONE_KNEE)`, with `c`
@@ -102,7 +107,7 @@ export function toneFwd<T extends { [i: number]: number }>(
   b: number,
   out: T,
 ): T {
-  const k = 1 / (1 + Math.max(r, g, b) / TONE_KNEE);
+  const k = 1 / (1 + Math.max(0, r, g, b) / TONE_KNEE);
   out[0] = r * k;
   out[1] = g * k;
   out[2] = b * k;
@@ -135,9 +140,10 @@ export function toWork<T extends { [i: number]: number }>(
   expNow: number,
   out: T,
 ): T {
-  const s: [number, number, number] = [0, 0, 0];
+  const safeExp = Number.isFinite(expNow) && expNow > 0 ? expNow : 1e-6;
+  const s = scratchRgb;
   sane(r, g, b, s);
-  toneFwd(s[0] * expNow, s[1] * expNow, s[2] * expNow, s);
+  toneFwd(s[0] * safeExp, s[1] * safeExp, s[2] * safeExp, s);
   return rgbToYCoCg(s[0], s[1], s[2], out);
 }
 
@@ -149,14 +155,20 @@ export function fromWork<T extends { [i: number]: number }>(
   invExp: number,
   out: T,
 ): T {
-  const rgb: [number, number, number] = [0, 0, 0];
-  yCoCgToRgb(y, co, cg, rgb);
+  const safeInvExp = Number.isFinite(invExp) && invExp > 0 ? invExp : 0;
+  const rgb = scratchRgb;
+  yCoCgToRgb(
+    Number.isFinite(y) ? y : 0,
+    Number.isFinite(co) ? co : 0,
+    Number.isFinite(cg) ? cg : 0,
+    rgb,
+  );
   const cap = TONE_KNEE * 0.9999;
   const r = Math.min(Math.max(rgb[0], 0), cap);
   const g = Math.min(Math.max(rgb[1], 0), cap);
   const b = Math.min(Math.max(rgb[2], 0), cap);
   toneInv(r, g, b, rgb);
-  return sane(rgb[0] * invExp, rgb[1] * invExp, rgb[2] * invExp, out);
+  return sane(rgb[0] * safeInvExp, rgb[1] * safeInvExp, rgb[2] * safeInvExp, out);
 }
 
 /** The inverse of `toneFwd`: `c / (1 - max(c) / TONE_KNEE)`. Mirrors `toneInv`. */
@@ -192,7 +204,8 @@ export function cubicWeights<T extends { [i: number]: number }>(f: number, c: nu
 
 /** The lobe depth `c` of the history filter for a sharpness of 0..1. Mirrors the call in `fsResolve`. */
 export function historyLobe(sharpness: number): number {
-  return 0.5 + 0.2 * Math.min(1, Math.max(0, sharpness));
+  const s = Number.isFinite(sharpness) ? sharpness : 0;
+  return 0.5 + 0.2 * Math.min(1, Math.max(0, s));
 }
 
 /**
@@ -221,6 +234,8 @@ export function cubicGain(f: number, c: number, cyclesPerPixel: number): number 
  * phase that lands closer. Mirrors `sampleWeight`.
  */
 export function sampleWeight(distanceOutputPx: number, falloff: number): number {
+  if (!Number.isFinite(distanceOutputPx)) return 0;
+  if (!Number.isFinite(falloff) || falloff <= 0) return 1;
   return Math.exp(-falloff * distanceOutputPx * distanceOutputPx);
 }
 
@@ -237,7 +252,10 @@ export function accumulate<T extends { [i: number]: number }>(
   wMax: number,
   out: T,
 ): number {
-  const alpha = s / Math.max(w + s, 1e-6);
-  out[0] = Math.min(w + s, wMax);
+  const sw = Number.isFinite(w) && w > 0 ? w : 0;
+  const ss = Number.isFinite(s) && s > 0 ? s : 0;
+  const sMax = Number.isFinite(wMax) && wMax > 0 ? wMax : 0;
+  const alpha = ss / Math.max(sw + ss, 1e-6);
+  out[0] = Math.min(sw + ss, sMax);
   return alpha;
 }
