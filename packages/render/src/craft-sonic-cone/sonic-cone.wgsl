@@ -38,20 +38,26 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) viewDotN: scf16,
   @location(1) uvPhi: vec2<f32>,
-  @location(2) @interpolate(flat) partMeta: vec2<f32>,
+  @location(2) @interpolate(flat) partMeta: scvec2,
 };
 
 @vertex
 fn vsSonicCone(v: VIn) -> VOut {
   var out: VOut;
+  let partId = v.attrs.z;
+  let subIdx = v.attrs.w;
+  let isDiamond = partId > 1.5;
+
+  // Clip inactive geometry sub-parts (e.g., vapor-only or diamond-only frames) prior to rasterization.
+  if ((isDiamond && sc.mach.z <= 0.005) || (!isDiamond && sc.mach.y <= 0.005)) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+
   let axialPos = v.geom.x;
   let cosT = v.geom.y;
   let sinT = v.geom.z;
   let radialProfile = v.geom.w;
-  let partId = v.attrs.z;
-  let subIdx = v.attrs.w;
-
-  let isDiamond = partId > 1.5;
   let coneLen = max(sc.fwd.w, 1.0);
   let tanAlpha = clamp(sc.right.w, 0.15, 2.0);
   let sinAlpha = clamp(sc.up.w, 0.20, 0.85);
@@ -98,7 +104,7 @@ fn vsSonicCone(v: VIn) -> VOut {
   out.pos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.viewDotN = scf16(absDot);
   out.uvPhi = vec2<f32>(v.attrs.x, v.attrs.y);
-  out.partMeta = vec2<f32>(partId, subIdx);
+  out.partMeta = scvec2(scf16(partId), scf16(subIdx));
   return out;
 }
 
@@ -106,8 +112,8 @@ fn vsSonicCone(v: VIn) -> VOut {
 fn fsSonicCone(in: VOut) -> @location(0) vec4<f32> {
   let phi = in.uvPhi.x;
   let vAxial = clamp(in.uvPhi.y, 0.0, 1.0);
-  let partId = in.partMeta.x;
-  let subIdx = in.partMeta.y;
+  let partId = f32(in.partMeta.x);
+  let subIdx = f32(in.partMeta.y);
 
   let animTime = sc.anim.x;
   let motion = sc.anim.y;
@@ -153,20 +159,22 @@ fn fsSonicCone(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let isInner = partId > 0.5;
+  let vAxF16 = scf16(vAxial);
   // Crisp leading condensation collar softening cleanly to zero at nose apex and trailing edge.
-  let leadIn = smoothstep(0.0, 0.14, vAxial);
-  let trailOut = 1.0 - smoothstep(0.32, 1.0, vAxial);
-  let collarPeak = smoothstep(0.02, 0.18, vAxial) * (1.0 - smoothstep(0.18, 0.56, vAxial));
+  let leadIn = smoothstep(scf16(0.0), scf16(0.14), vAxF16);
+  let trailOut = scf16(1.0) - smoothstep(scf16(0.32), scf16(1.0), vAxF16);
+  let collarPeak =
+    smoothstep(scf16(0.02), scf16(0.18), vAxF16) * (scf16(1.0) - smoothstep(scf16(0.18), scf16(0.56), vAxF16));
 
   // Subtle Prandtl-Glauert helical vapor swirl (frozen bit-exact when motion == 0).
   let swirlPhase1 = phi * 5.0 - vAxial * 8.5 - animTime * 4.2 * motion;
   let swirlPhase2 = phi * 3.0 + vAxial * 5.5 - animTime * 2.8 * motion;
-  let swirlRaw = 0.5 + 0.32 * sin(swirlPhase1) + 0.18 * cos(swirlPhase2);
-  let swirl = scf16(0.68 + 0.32 * clamp(swirlRaw, 0.0, 1.0));
+  let swirlRaw = scf16(0.5) + scf16(0.32) * scf16(sin(swirlPhase1)) + scf16(0.18) * scf16(cos(swirlPhase2));
+  let swirl = scf16(0.68) + scf16(0.32) * clamp(swirlRaw, scf16(0.0), scf16(1.0));
 
   // Grazing Fresnel rim glow makes the shock cone silhouette pop while keeping center translucent.
   let rimWeight = select(scf16(0.18) + scf16(0.92) * fresnelSq, scf16(0.28) + scf16(0.72) * fresnelBase, isInner);
-  let envelope = scf16(leadIn * trailOut * (0.62 + 0.78 * collarPeak));
+  let envelope = leadIn * trailOut * (scf16(0.62) + scf16(0.78) * collarPeak);
   let layerGain = select(scf16(0.68), scf16(0.46), isInner);
 
   let starTint = scvec3(sc.tint.rgb);
@@ -178,7 +186,7 @@ fn fsSonicCone(in: VOut) -> @location(0) vec4<f32> {
   );
   let hotLip = scvec3(1.00, 0.86, 0.52);
   let boostMix = scf16(clamp(boost * 0.55, 0.0, 0.75));
-  let lipMix = scf16(clamp(collarPeak * boost * 0.50, 0.0, 0.65));
+  let lipMix = clamp(collarPeak * scf16(boost) * scf16(0.50), scf16(0.0), scf16(0.65));
   let rgb = mix(mix(vaporBase, ionCol, boostMix), hotLip, lipMix);
 
   let energy = scf16(vIntensity) * envelope * rimWeight * swirl * layerGain;

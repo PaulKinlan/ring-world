@@ -471,6 +471,13 @@ export class CraftSonicConePass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          rp,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
       rp.setPipeline(pipeline);

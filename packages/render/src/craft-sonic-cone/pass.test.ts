@@ -98,6 +98,7 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
     for (const wgsl of [f32Wgsl, f16Wgsl]) {
       expect(wgsl).toContain('cylinderCamRelPos(');
       expect(wgsl).toContain('cylinderRotateNormal(');
+      expect(wgsl).toContain('@interpolate(flat) partMeta: scvec2');
       expect(wgsl).not.toMatch(/\bpow\s*\(/);
       expect(wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       expect(wgsl).not.toMatch(/\b(workgroupBarrier|storageBarrier)\b/);
@@ -340,6 +341,8 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
             setBindGroup: vi.fn(),
             setVertexBuffer: vi.fn(),
             setIndexBuffer: vi.fn(),
+            setViewport: vi.fn(),
+            setScissorRect: vi.fn(),
             drawIndexed: vi.fn(() => {
               throw new Error('draw boom');
             }),

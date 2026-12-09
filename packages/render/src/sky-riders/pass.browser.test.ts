@@ -225,6 +225,7 @@ describe('SkyRidersPass (WebGPU, ?flags=sky-riders)', () => {
     expect(pass.stats.lastPatrolCount).toBeGreaterThanOrEqual(1);
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(true);
+    expect(typeof pass.lastUsedOpaquePipeline).toBe('boolean');
     expect(diffPixels(bareShot, shotT0, 4)).toBeGreaterThan(25);
 
     // 3. Advancing time cruises patrol & flutters cloaks/chevrons; reducedMotion freezes 0 pixels.

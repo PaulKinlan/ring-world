@@ -170,6 +170,19 @@ describe('CraftSonicConePass (WebGPU Metal 3, ?flags=craft-sonic-cone)', () => {
     const transonicSinAlpha = pass.lastSinAlpha;
     expect(sumRgb(transonicFrame.rgba)).toBeGreaterThan(200);
 
+    // 4b. Vapor-only regime (dIntensity == 0, vIntensity > 0) clips shock diamonds in VS cleanly.
+    pass.setCraftState({
+      tier: 'flycycle',
+      pos: { ts0: 0, s: 45, u: 0, h: 60 },
+      velS: 245,
+      velU: 8,
+      velH: 2,
+      boostIntensity: 0,
+    });
+    const vaporOnlyFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(sumRgb(vaporOnlyFrame.rgba)).toBeGreaterThan(40);
+
     // 5. Higher hypersonic speed narrows half-angle sin(alpha) cleanly.
     pass.setCraftState(boostingShipAhead(1100, 1.0));
     const hypersonicFrame = await captureFrame(r);

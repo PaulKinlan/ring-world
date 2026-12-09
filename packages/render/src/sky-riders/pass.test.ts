@@ -332,8 +332,8 @@ describe('SkyRidersPass (Node)', () => {
       await expect(oomPass.init(oomFake.device, ring)).rejects.toThrow('mock OOM');
       expect(oomFake.destroyedBuffers).toBe(2);
 
-      // 2. #initToken preemption when destroy() runs while pipeline compiles.
-      let resolvePipe!: (p: GPURenderPipeline) => void;
+      // 2. #initToken preemption when destroy() runs while pipelines compile.
+      const resolvers: Array<(p: GPURenderPipeline) => void> = [];
       const slowFake = makeFakeDevice();
       (
         slowFake.device as unknown as {
@@ -341,12 +341,12 @@ describe('SkyRidersPass (Node)', () => {
         }
       ).createRenderPipelineAsync = () =>
         new Promise((r) => {
-          resolvePipe = r;
+          resolvers.push(r);
         });
       const preemptPass = new SkyRidersPass();
       const initPromise = preemptPass.init(slowFake.device, ring);
       preemptPass.destroy();
-      resolvePipe({} as GPURenderPipeline);
+      for (const resolvePipe of resolvers) resolvePipe({} as GPURenderPipeline);
       await initPromise;
       expect(slowFake.createdBuffers).toBe(0);
 
@@ -388,15 +388,62 @@ describe('SkyRidersPass (Node)', () => {
       expect(fake.beginPassCount).toBe(0);
       expect(pass.stats.lastBindGroupRebuilds).toBe(1);
 
-      // Refuses read-only sharedColorPass (falls back to standalone pass).
+      // Refuses read-only sharedColorPass (falls back to standalone pass with viewport applied).
       const roCtx: HifiFrameContext = {
         ...hifiCtx,
+        targets: {
+          internalWidth: 1280,
+          internalHeight: 720,
+        } as unknown as HifiFrameContext['targets'],
         sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
       };
       pass.encode(roCtx);
       expect(pass.stats.lastCoalesced).toBe(false);
       expect(fake.beginPassCount).toBe(1);
       expect(pass.stats.lastBindGroupRebuilds).toBe(1);
+
+      // Selects discard-free Early-Z pipeline when all visible craft are inside the 80% solid core,
+      // and switches to SR_ALLOW_DITHER=1 when any visible craft enters the outer 20% IGN fade ring.
+      const tightScratch = createSkyRidersPackScratch();
+      const packedCount = packSkyRidersInto(
+        ring,
+        { ts0: 0, s: 120, u: 0, h: 120 },
+        0,
+        Math.PI * 0.99,
+        2_400,
+        0,
+        tightScratch,
+        () => 25.0,
+      );
+      if (packedCount > 0) {
+        let minDist = Number.POSITIVE_INFINITY;
+        let maxDistInBand = 0;
+        for (let i = 0; i < packedCount; i++) {
+          const o = i * SKY_RIDER_INSTANCE_FLOATS;
+          const ds = tightScratch.instances[o] ?? 0;
+          const du = tightScratch.instances[o + 1] ?? 0;
+          const dh = (tightScratch.instances[o + 2] ?? 120) - 120;
+          const d = Math.hypot(ds, du, dh);
+          minDist = Math.min(minDist, d);
+          if (d >= 270 && d <= 4_050) maxDistInBand = Math.max(maxDistInBand, d);
+        }
+        const wideView = { ...view, s: 120, u: 0, h: 120, fovRad: Math.PI * 0.99 };
+        // With drawDistance >= 1.35 * minDist and small enough to exclude farther patrols,
+        // closest craft is <= 0.74 * drawDistance (solid core, distFade == 1).
+        pass.setDrawDistanceM(Math.max(300, minDist * 1.4));
+        pass.encode({ ...hifiCtx, view: wideView });
+        if (pass.stats.lastVisibleCount > 0) {
+          expect(pass.lastUsedOpaquePipeline).toBe(true);
+        }
+        if (maxDistInBand > 0) {
+          // Placing drawDistance = maxDistInBand / 0.90 puts that craft at 90% range -> distFade < 0.995.
+          pass.setDrawDistanceM(maxDistInBand / 0.9);
+          pass.encode({ ...hifiCtx, view: wideView });
+          expect(pass.lastUsedOpaquePipeline).toBe(false);
+        }
+        pass.setDrawDistanceM(SKY_RIDERS_DEFAULT_DRAW_DIST_M);
+      }
+      pass.encode(hifiCtx);
 
       // Airless ring -> strict 0-draw fast-skip.
       pass.setRing({ ...ring, atmosphere: { ...ring.atmosphere, density: 0.0 } });

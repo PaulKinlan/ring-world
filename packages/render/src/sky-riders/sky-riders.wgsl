@@ -12,6 +12,8 @@
 // - Zero scale shrinking across 2.4 km range (smooth IGN screen-door dither fade in outer 20%);
 //   zero `pow()`, zero `dpdx`/`dpdy`/`fwidth`, zero barriers.
 
+override SR_ALLOW_DITHER: bool = true;
+
 struct SkyRidersParams {
   // x: animTimeS (wrapped [0, 1024)), y: motionScale (0 when reducedMotion, 1 otherwise),
   // z: drawDistanceM, w: reserved
@@ -212,10 +214,14 @@ fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
 @fragment
 fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
-  let distFade = f32(in.normFade.w);
-  if (distFade < 0.995) {
-    if (srIgnDither(in.clipPos.xy) > distFade) {
-      discard;
+  // Statically specialized via SR_ALLOW_DITHER so opaque frames with no far-range crafts
+  // run discard-free with full Apple Metal 3 hardware Early-Z enabled.
+  if (SR_ALLOW_DITHER) {
+    let distFade = f32(in.normFade.w);
+    if (distFade < 0.995) {
+      if (srIgnDither(in.clipPos.xy) > distFade) {
+        discard;
+      }
     }
   }
 
@@ -226,10 +232,11 @@ fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
     rawN * inverseSqrt(max(nLenSq, 1e-12)),
     nLenSq > 1e-12,
   );
-  let albedo = vec3<f32>(in.albedoMetal.rgb);
-  let metallic = clamp(f32(in.albedoMetal.w), 0.0, 1.0);
-  let emissive = vec3<f32>(in.emissiveMask.rgb);
-  let eMask = clamp(f32(in.emissiveMask.w), 0.0, 1.0);
+  let albedo = sr_v3(in.albedoMetal.rgb);
+  let metallicF = clamp(f32(in.albedoMetal.w), 0.0, 1.0);
+  let metallic = sr_f16(metallicF);
+  let emissive = sr_v3(in.emissiveMask.rgb);
+  let eMask = clamp(sr_f16(in.emissiveMask.w), sr_f16(0.0), sr_f16(1.0));
 
   let sunLenSq = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(
@@ -237,8 +244,9 @@ fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
     frame.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
     sunLenSq > 1e-12,
   );
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = max(frame.sunColor.rgb, vec3<f32>(0.0));
+  let sunVisF = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunVis = sr_f16(sunVisF);
+  let sunCol = sr_v3(max(frame.sunColor.rgb, vec3<f32>(0.0)));
 
   let vLenSq = dot(in.camRelPos, in.camRelPos);
   let V = select(
@@ -247,9 +255,11 @@ fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
     vLenSq > 1e-12,
   );
 
-  let ndotl = max(dot(N, L), 0.0);
-  var spec = vec3<f32>(0.0);
-  if (ndotl > 1e-4 && sunVis > 1e-4 && metallic > 0.05) {
+  // Keep Blinn-Phong h16 specular geometry in f32 (prevents 16x pow rounding amplification)
+  // while executing albedo/hemisphere/emissive shading in native f16 registers.
+  let ndotlF = max(dot(N, L), 0.0);
+  var spec = sr_v3(0.0);
+  if (ndotlF > 1e-4 && sunVisF > 1e-4 && metallicF > 0.05) {
     let hVec = L + V;
     let hLenSq = dot(hVec, hVec);
     if (hLenSq > 1e-10) {
@@ -258,20 +268,20 @@ fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
       let h2 = ndoth * ndoth;
       let h4 = h2 * h2;
       let h16 = h4 * h4 * h4 * h4;
-      let specCol = mix(vec3<f32>(0.35), albedo * 1.4 + vec3<f32>(0.25), metallic);
-      spec = specCol * sunCol * (h16 * 0.85 * metallic * sunVis);
+      let specCol = mix(sr_v3(0.35), albedo * sr_f16(1.4) + sr_v3(0.25), metallic);
+      spec = specCol * sunCol * sr_f16(h16 * 0.85 * metallicF * sunVisF);
     }
   }
 
-  let direct = albedo * sunCol * (ndotl * 1.35 * sunVis) + spec;
+  let direct = albedo * sunCol * (sr_f16(ndotlF) * sr_f16(1.35) * sunVis) + spec;
 
-  let upFactor = 0.5 + 0.5 * N.z;
-  let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.055, 0.095));
-  let groundBounce = vec3<f32>(0.085, 0.075, 0.06) * (0.28 + 0.72 * sunVis);
+  let upFactor = sr_f16(0.5) + sr_f16(0.5) * sr_f16(N.z);
+  let skyCol = max(sunCol * (sr_f16(0.28) * sunVis), sr_v3(0.035, 0.055, 0.095));
+  let groundBounce = sr_v3(0.085, 0.075, 0.06) * (sr_f16(0.28) + sr_f16(0.72) * sunVis);
   let hemi = mix(groundBounce, skyCol, upFactor);
 
   // Subtle nocturnal/twilight plasma glow boost so luminescent flycycles shimmer against dark skies.
-  let nightBoost = mix(1.45, 1.0, sunVis);
-  let color = albedo * hemi * (1.0 - 0.5 * eMask) + direct + emissive * nightBoost;
-  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  let nightBoost = mix(sr_f16(1.45), sr_f16(1.0), sunVis);
+  let color = albedo * hemi * (sr_f16(1.0) - sr_f16(0.5) * eMask) + direct + emissive * nightBoost;
+  return vec4<f32>(vec3<f32>(max(color, sr_v3(0.0))), 1.0);
 }
