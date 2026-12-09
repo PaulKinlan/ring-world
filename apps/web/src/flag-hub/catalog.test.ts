@@ -1,6 +1,7 @@
 // Verification tests covering live Flag Hub catalog discovery and zero default `/` overhead (Refs #1413, #1793).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { FLAG_HUB_CATALOG, FLAG_HUB_PRESETS, normalizeFlagHubDetail } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import flagHubFlag, { FLAG_HUB_FLAG } from '../flags/flag-hub.ts';
@@ -140,5 +141,23 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
 
     // Flag registration runs zero pre-boot configure() work and only lazy-imports on apply().
     expect(flagHubFlag.configure).toBeUndefined();
+  });
+
+  it('verifies all Flag Hub showcase presets, catalog entries, and hotkey flags exist in allFlags()', () => {
+    const registeredNames = new Set(allFlags().map((f) => f.name));
+    for (const entry of FLAG_HUB_CATALOG) {
+      expect(registeredNames.has(entry.id)).toBe(true);
+    }
+    for (const preset of FLAG_HUB_PRESETS) {
+      for (const flagName of preset.flags) {
+        expect(registeredNames.has(flagName)).toBe(true);
+      }
+    }
+    const defaultControls = normalizeFlagHubDetail({ visible: true }).controls;
+    for (const ctrl of defaultControls) {
+      if (ctrl.flag !== undefined) {
+        expect(registeredNames.has(ctrl.flag)).toBe(true);
+      }
+    }
   });
 });

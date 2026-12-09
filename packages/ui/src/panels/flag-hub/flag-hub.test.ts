@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyPresetToFlags,
   FLAG_HUB_CATALOG,
+  FLAG_HUB_CONTROLS,
   FLAG_HUB_FLAG,
   FLAG_HUB_MILESTONES,
   FLAG_HUB_PRESETS,
@@ -39,6 +40,7 @@ describe('ui-flag-hub types & flag list helpers', () => {
     }
     for (const required of [
       'craft',
+      'models',
       'chord-drive',
       'digging',
       'arch-sightlines',
@@ -191,20 +193,83 @@ describe('ui-flag-hub types & flag list helpers', () => {
       'fauna',
       'weather',
       'weather-precip',
+      'terminator-weather',
       'caves-lighting',
+      'underground-caves',
       'ecology',
       'micro-life',
       'ring-thermals',
       'sky-delighters',
-      'underground-caves',
     ]);
     expect(matchingPresetId(applied)).toBe('living-ring');
+
+    // Showcase bundles include all live-bridged M2-M6 flags requested across presets.
+    const showcase = FLAG_HUB_PRESETS.find((p) => p.id === 'tonight-showcase');
+    expect(showcase).toBeDefined();
+    for (const required of [
+      'models',
+      'craft',
+      'digging',
+      'underground-caves',
+      'terminator-weather',
+      'signal-cairns',
+      'echo-stones',
+      'ecology',
+      'survival',
+      'transit',
+    ]) {
+      expect(showcase?.flags).toContain(required);
+    }
 
     // Every showcase preset resolves cleanly to its own id even when overlaps exist.
     for (const bundle of FLAG_HUB_PRESETS) {
       const next = applyPresetToFlags(['flag-hub'], bundle, { keepHubFlag: true });
       expect(matchingPresetId(next)).toBe(bundle.id);
     }
+  });
+
+  it('provides valid core bare-/ and active-flag hotkeys metadata with sanitization fallback', () => {
+    const catalogIds = new Set(FLAG_HUB_CATALOG.map((e) => e.id));
+    catalogIds.add(FLAG_HUB_FLAG);
+    const seen = new Set<string>();
+    let coreCount = 0;
+    let flaggedCount = 0;
+
+    for (const ctrl of FLAG_HUB_CONTROLS) {
+      expect(seen.has(ctrl.id)).toBe(false);
+      seen.add(ctrl.id);
+      expect(ctrl.keys.trim().length).toBeGreaterThan(0);
+      expect(ctrl.action.trim().length).toBeGreaterThan(0);
+      expect(ctrl.summary.trim().length).toBeGreaterThan(0);
+      if (ctrl.flag === undefined) {
+        coreCount++;
+      } else {
+        flaggedCount++;
+        expect(catalogIds.has(ctrl.flag)).toBe(true);
+      }
+    }
+    expect(coreCount).toBeGreaterThanOrEqual(6);
+    expect(flaggedCount).toBeGreaterThanOrEqual(20);
+
+    const custom = normalizeFlagHubDetail({
+      visible: true,
+      controls: [
+        { id: '', keys: 'X', action: 'Invalid', summary: 'skip' },
+        {
+          id: 'custom-bind',
+          keys: ' Shift+T ',
+          action: ' Custom ',
+          summary: ' Test ',
+          flag: 'FAUNA',
+        },
+      ],
+    });
+    expect(custom.controls).toEqual([
+      { id: 'custom-bind', keys: 'Shift+T', action: 'Custom', summary: 'Test', flag: 'fauna' },
+    ]);
+
+    const fallback = normalizeFlagHubDetail({ visible: true, controls: [] });
+    expect(fallback.controls).toEqual(FLAG_HUB_CONTROLS);
   });
 
   it('sanitizes malformed event detail payloads and web-flag-hub active/availableFlags bridge cleanly', () => {

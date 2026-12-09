@@ -180,6 +180,9 @@ describe('flag-hub/boot (#1413)', () => {
     const { app, swapRing } = makeFakeApp('amber-reach');
     const navigated: string[] = [];
 
+    const customControls = [
+      { id: 'c1', keys: 'Shift+K', action: 'Guide', summary: 'Beast guide', flag: 'fauna' },
+    ];
     const ctrl = attachFlagHub(app, {
       doc: env.doc as unknown as Document,
       win: env.win as unknown as Window,
@@ -187,6 +190,7 @@ describe('flag-hub/boot (#1413)', () => {
         { name: 'fauna', task: 'sim-fauna', turnsOn: 'Creatures & audio' },
         { name: 'transit', task: 'sim-transit', turnsOn: 'Under-floor tubes' },
       ],
+      controls: customControls,
       navigate: (url) => navigated.push(url),
     });
 
@@ -194,6 +198,7 @@ describe('flag-hub/boot (#1413)', () => {
     expect(initial.active).toBe(true);
     expect(initial.activeFlags).toContain('fauna');
     expect(initial.activeFlags).toContain('flag-hub');
+    expect(initial.controls).toEqual(customControls);
 
     const countBefore = env.events.length;
     env.dispatchReady();

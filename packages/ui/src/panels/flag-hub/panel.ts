@@ -11,6 +11,7 @@ import {
   FLAG_HUB_MILESTONES,
   FLAG_HUB_READY_EVENT,
   type FlagHubApplyDetail,
+  type FlagHubControlEntry,
   type FlagHubEntry,
   type FlagHubPanelDetail,
   type FlagHubPreset,
@@ -330,16 +331,122 @@ a.aw-flaghub-wb:focus-visible {
   line-height: 1.3;
   color: #d1def0;
 }
+.aw-flaghub-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  margin-bottom: 0.45rem;
+}
+.aw-flaghub-controls-summary {
+  font-size: 0.78em;
+  color: #d1def0;
+}
+.aw-ui button.aw-flaghub-ctrl-filter,
+button.aw-flaghub-ctrl-filter {
+  padding: 0.28em 0.6em;
+  border-radius: 0.45em;
+  border: 1px solid #7292c0;
+  background: #1a2438;
+  background-color: #1a2438;
+  color: #f4f7fc;
+  font-size: 0.76em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-flaghub-ctrl-filter[aria-pressed="true"],
+button.aw-flaghub-ctrl-filter[aria-pressed="true"] {
+  border-color: #9be6ff;
+  background: #16425b;
+  background-color: #16425b;
+  color: #f8fcff;
+}
+.aw-flaghub-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+  gap: 0.42rem;
+}
+.aw-flaghub-ctrl {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.22rem;
+  padding: 0.48rem 0.6rem;
+  border-radius: 0.5em;
+  border: 1px solid #485f85;
+  background: #131b2b;
+  background-color: #131b2b;
+  color: #f4f7fc;
+}
+.aw-flaghub-ctrl[data-active="true"] {
+  border-color: #8ce3ff;
+  background: #163a52;
+  background-color: #163a52;
+  color: #f8fcff;
+}
+.aw-flaghub-ctrl[hidden] {
+  display: none;
+}
+.aw-flaghub-ctrl-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+.aw-flaghub-kbd {
+  display: inline-block;
+  padding: 0.1em 0.42em;
+  border-radius: 0.35em;
+  border: 1px solid #6b89b5;
+  background: #0b101b;
+  color: #f4f7fc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78em;
+  font-weight: 700;
+}
+.aw-flaghub-ctrl-badge {
+  font-size: 0.72em;
+  font-weight: 700;
+  padding: 0.1em 0.42em;
+  border-radius: 999px;
+  border: 1px solid #5b7196;
+  background: #0e1420;
+  color: #d1def0;
+}
+.aw-flaghub-ctrl[data-control-kind="core"] .aw-flaghub-ctrl-badge {
+  border-color: #75b4de;
+  background: #141f32;
+  color: #bae6fd;
+}
+.aw-flaghub-ctrl[data-active="true"][data-control-kind="flag"] .aw-flaghub-ctrl-badge {
+  border-color: #8ce3ff;
+  background: #0b2435;
+  color: #bbf7d0;
+}
+.aw-flaghub-ctrl-action {
+  font-size: 0.85em;
+  font-weight: 700;
+  color: inherit;
+}
+.aw-flaghub-ctrl-desc {
+  font-size: 0.76em;
+  line-height: 1.3;
+  color: #d1def0;
+}
 .aw-ui button.aw-flaghub-open:focus-visible,
 .aw-ui button.aw-flaghub-close:focus-visible,
 .aw-ui button.aw-flaghub-clear:focus-visible,
 .aw-ui button.aw-flaghub-keep:focus-visible,
+.aw-ui button.aw-flaghub-ctrl-filter:focus-visible,
 .aw-ui button.aw-flaghub-preset:focus-visible,
 .aw-ui button.aw-flaghub-chip:focus-visible,
 button.aw-flaghub-open:focus-visible,
 button.aw-flaghub-close:focus-visible,
 button.aw-flaghub-clear:focus-visible,
 button.aw-flaghub-keep:focus-visible,
+button.aw-flaghub-ctrl-filter:focus-visible,
 button.aw-flaghub-preset:focus-visible,
 button.aw-flaghub-chip:focus-visible {
   outline: 2px solid #9be6ff;
@@ -355,12 +462,14 @@ button.aw-flaghub-chip:focus-visible {
   .aw-ui button.aw-flaghub-close,
   .aw-ui button.aw-flaghub-clear,
   .aw-ui button.aw-flaghub-keep,
+  .aw-ui button.aw-flaghub-ctrl-filter,
   .aw-ui button.aw-flaghub-preset,
   .aw-ui button.aw-flaghub-chip,
   button.aw-flaghub-open,
   button.aw-flaghub-close,
   button.aw-flaghub-clear,
   button.aw-flaghub-keep,
+  button.aw-flaghub-ctrl-filter,
   button.aw-flaghub-preset,
   button.aw-flaghub-chip {
     forced-color-adjust: auto;
@@ -375,12 +484,25 @@ button.aw-flaghub-chip:focus-visible {
     background: Canvas;
     color: LinkText;
   }
+  .aw-flaghub-ctrl,
+  .aw-flaghub-kbd,
+  .aw-flaghub-ctrl-badge {
+    forced-color-adjust: auto;
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .aw-flaghub-ctrl[data-active="true"] {
+    border: 2px solid Highlight;
+  }
   .aw-ui button.aw-flaghub-preset[aria-pressed="true"],
   .aw-ui button.aw-flaghub-chip[aria-pressed="true"],
   .aw-ui button.aw-flaghub-keep[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-ctrl-filter[aria-pressed="true"],
   button.aw-flaghub-preset[aria-pressed="true"],
   button.aw-flaghub-chip[aria-pressed="true"],
-  button.aw-flaghub-keep[aria-pressed="true"] {
+  button.aw-flaghub-keep[aria-pressed="true"],
+  button.aw-flaghub-ctrl-filter[aria-pressed="true"] {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
@@ -389,6 +511,7 @@ button.aw-flaghub-chip:focus-visible {
   .aw-ui button.aw-flaghub-close:focus-visible,
   .aw-ui button.aw-flaghub-clear:focus-visible,
   .aw-ui button.aw-flaghub-keep:focus-visible,
+  .aw-ui button.aw-flaghub-ctrl-filter:focus-visible,
   .aw-ui button.aw-flaghub-preset:focus-visible,
   .aw-ui button.aw-flaghub-chip:focus-visible,
   .aw-ui a.aw-flaghub-wb:focus-visible,
@@ -396,6 +519,7 @@ button.aw-flaghub-chip:focus-visible {
   button.aw-flaghub-close:focus-visible,
   button.aw-flaghub-clear:focus-visible,
   button.aw-flaghub-keep:focus-visible,
+  button.aw-flaghub-ctrl-filter:focus-visible,
   button.aw-flaghub-preset:focus-visible,
   button.aw-flaghub-chip:focus-visible,
   a.aw-flaghub-wb:focus-visible {
@@ -463,8 +587,10 @@ export function mountFlagHubPanel(
   let entries: readonly FlagHubEntry[] = init.entries;
   let presets: readonly FlagHubPreset[] = init.presets;
   let workbenches: readonly FlagHubWorkbench[] = init.workbenches;
+  let controls: readonly FlagHubControlEntry[] = init.controls;
   let note = init.note;
   let urlPreview = init.urlPreview;
+  let showActiveControlsOnly = false;
   let built = false;
   let styleAcquired = false;
   let destroyed = false;
@@ -478,12 +604,19 @@ export function mountFlagHubPanel(
   let extraEl: HTMLElement | null = null;
   let presetSection: HTMLElement | null = null;
   let milestonesSection: HTMLElement | null = null;
+  let controlsSection: HTMLElement | null = null;
+  let controlsSummaryEl: HTMLElement | null = null;
+  let controlsFilterBtn: HTMLButtonElement | null = null;
   let workbenchSection: HTMLElement | null = null;
 
   const presetButtons = new Map<string, HTMLButtonElement>();
   const chipButtons = new Map<
     string,
     { btn: HTMLButtonElement; badge: HTMLElement; entry: FlagHubEntry }
+  >();
+  const controlRows = new Map<
+    string,
+    { row: HTMLElement; badge: HTMLElement; entry: FlagHubControlEntry }
   >();
 
   const doc = root.ownerDocument ?? document;
@@ -601,8 +734,10 @@ export function mountFlagHubPanel(
     presetSection.textContent = '';
     milestonesSection.textContent = '';
     workbenchSection.textContent = '';
+    if (controlsSection) controlsSection.textContent = '';
     presetButtons.clear();
     chipButtons.clear();
+    controlRows.clear();
 
     for (const preset of presets) {
       const btn = h('button', {
@@ -689,6 +824,31 @@ export function mountFlagHubPanel(
       );
       link.append(topRow, h('span', { class: 'aw-flaghub-wb-desc' }, wb.summary));
       workbenchSection.appendChild(link);
+    }
+
+    if (controlsSection) {
+      for (const ctrl of controls) {
+        const row = h('div', {
+          class: 'aw-flaghub-ctrl',
+          role: 'listitem',
+          'data-flaghub-control': ctrl.id,
+          'data-control-kind': ctrl.flag ? 'flag' : 'core',
+          'data-active': ctrl.flag ? 'false' : 'true',
+        });
+        const topRow = h('div', { class: 'aw-flaghub-ctrl-top' });
+        const kbdEl = h('kbd', { class: 'aw-flaghub-kbd' }, ctrl.keys);
+        const badgeEl = h(
+          'span',
+          { class: 'aw-flaghub-ctrl-badge' },
+          ctrl.flag ? `Flag: ${ctrl.flag}` : 'Core',
+        );
+        topRow.append(kbdEl, badgeEl);
+        const actionEl = h('span', { class: 'aw-flaghub-ctrl-action' }, ctrl.action);
+        const descEl = h('span', { class: 'aw-flaghub-ctrl-desc' }, ctrl.summary);
+        row.append(topRow, actionEl, descEl);
+        controlRows.set(ctrl.id, { row, badge: badgeEl, entry: ctrl });
+        controlsSection.appendChild(row);
+      }
     }
   }
 
@@ -783,6 +943,30 @@ export function mountFlagHubPanel(
       'aria-label': 'Milestone preset bundles',
     });
     milestonesSection = h('div', { class: 'aw-flaghub-milestones' });
+    const controlsBar = h('div', { class: 'aw-flaghub-controls-bar' });
+    controlsSummaryEl = h('span', {
+      class: 'aw-flaghub-controls-summary',
+      'data-flaghub-controls-summary': 'true',
+    });
+    controlsFilterBtn = h('button', {
+      type: 'button',
+      class: 'aw-flaghub-ctrl-filter',
+      'data-flaghub-ctrl-filter': 'true',
+      'aria-pressed': 'false',
+    }) as HTMLButtonElement;
+    setText(controlsFilterBtn, 'Active hotkeys only');
+    controlsFilterBtn.addEventListener('click', () => {
+      showActiveControlsOnly = !showActiveControlsOnly;
+      renderDom();
+    });
+    controlsBar.append(controlsSummaryEl, controlsFilterBtn);
+
+    controlsSection = h('div', {
+      class: 'aw-flaghub-controls-grid',
+      'data-flaghub-controls': 'true',
+      role: 'list',
+      'aria-label': 'Controls and active-flag hotkeys reference',
+    });
     workbenchSection = h('div', {
       class: 'aw-flaghub-workbenches',
       role: 'group',
@@ -797,6 +981,9 @@ export function mountFlagHubPanel(
       presetSection,
       h('div', { class: 'aw-flaghub-section-title' }, 'Flags by Milestone'),
       milestonesSection,
+      h('div', { class: 'aw-flaghub-section-title' }, 'Controls & Active-Flag Hotkeys'),
+      controlsBar,
+      controlsSection,
       h(
         'div',
         { class: 'aw-flaghub-section-title' },
@@ -874,6 +1061,37 @@ export function mountFlagHubPanel(
       setText(ref.badge, on ? 'On' : 'Off');
     }
 
+    let coreCtrlCount = 0;
+    let flagCtrlCount = 0;
+    let activeFlagCtrlCount = 0;
+    for (const ref of controlRows.values()) {
+      const flag = ref.entry.flag;
+      const isCore = flag === undefined;
+      const on = isCore || activeSet.has(flag);
+      if (isCore) {
+        coreCtrlCount++;
+      } else {
+        flagCtrlCount++;
+        if (on) activeFlagCtrlCount++;
+      }
+      setAttr(ref.row, 'data-active', on ? 'true' : 'false');
+      ref.row.hidden = showActiveControlsOnly && !on;
+      setText(ref.badge, isCore ? 'Core' : on ? `Active · ${flag}` : `Flag: ${flag}`);
+    }
+    if (controlsFilterBtn) {
+      setAttr(controlsFilterBtn, 'aria-pressed', showActiveControlsOnly ? 'true' : 'false');
+      setText(
+        controlsFilterBtn,
+        showActiveControlsOnly ? 'Active hotkeys only: On' : 'Active hotkeys only',
+      );
+    }
+    if (controlsSummaryEl) {
+      setText(
+        controlsSummaryEl,
+        `${coreCtrlCount} bare-\`/\` core · ${activeFlagCtrlCount}/${flagCtrlCount} active flag shortcuts`,
+      );
+    }
+
     if (extraEl) {
       const other = activeFlags.filter((f) => f !== FLAG_HUB_FLAG && !knownIds.has(f));
       if (other.length > 0) {
@@ -894,6 +1112,7 @@ export function mountFlagHubPanel(
     const prevEntries = entries;
     const prevPresets = presets;
     const prevWorkbenches = workbenches;
+    const prevControls = controls;
     const norm = normalizeFlagHubDetail(detail);
     visible = norm.visible;
     if (norm.open !== undefined) isOpen = norm.open;
@@ -905,12 +1124,16 @@ export function mountFlagHubPanel(
     }
     if (detail.presets !== undefined) presets = norm.presets;
     if (detail.workbenches !== undefined) workbenches = norm.workbenches;
+    if (detail.controls !== undefined) controls = norm.controls;
     if (detail.note !== undefined) note = norm.note;
     if (detail.urlPreview !== undefined) urlPreview = norm.urlPreview;
     if (detail.keepHubFlag !== undefined) keepHubFlag = norm.keepHubFlag;
     if (
       built &&
-      (entries !== prevEntries || presets !== prevPresets || workbenches !== prevWorkbenches)
+      (entries !== prevEntries ||
+        presets !== prevPresets ||
+        workbenches !== prevWorkbenches ||
+        controls !== prevControls)
     ) {
       rebuildSections();
     }
