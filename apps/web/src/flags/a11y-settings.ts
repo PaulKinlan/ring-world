@@ -1,4 +1,4 @@
-import { A11Y_SETTINGS_FLAG } from '../a11y-settings/mirror.ts';
+import { A11Y_SETTINGS_FLAG } from '@arcward/ui';
 import type { App } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 

@@ -1,5 +1,3 @@
-import { describe, expect, it } from 'vitest';
-import { attachA11ySettings } from '../a11y-settings/boot.ts';
 import {
   A11Y_SETTINGS_CHANGE_EVENT,
   A11Y_SETTINGS_EVENT,
@@ -8,7 +6,9 @@ import {
   A11Y_SETTINGS_STORAGE_KEY,
   type A11yPreferences,
   DEFAULT_A11Y_PREFERENCES,
-} from '../a11y-settings/mirror.ts';
+} from '@arcward/ui';
+import { describe, expect, it } from 'vitest';
+import { attachA11ySettings } from '../a11y-settings/boot.ts';
 import type { App } from '../app.ts';
 import a11ySettingsFlag from './a11y-settings.ts';
 

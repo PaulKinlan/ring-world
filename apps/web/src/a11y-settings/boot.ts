@@ -1,9 +1,7 @@
 // Runtime controller for `?flags=a11y-settings` (`docs/tasks/web-a11y-settings-flag.md`, #1364):
-// hydrates persisted accessibility preferences (`arcward.a11y.v1`), seeds `reducedMotion` from
-// OS `(prefers-reduced-motion: reduce)` when unset, relays `A11Y_SETTINGS_EVENT`, applies
-// live root tokens (`data-aw-reduced-motion`, `data-aw-soften-flashes`, `--aw-caption-scale`),
-// and tears down cleanly on `stop()`.
-import type { App } from '../app.ts';
+// hydrates persisted accessibility preferences (`arcward.a11y.v1`) directly via `@arcward/ui`,
+// seeds `reducedMotion` from OS `(prefers-reduced-motion: reduce)` when unset, relays
+// `A11Y_SETTINGS_EVENT`, applies live root tokens, and tears down cleanly on `stop()`.
 import {
   A11Y_SETTINGS_CHANGE_EVENT,
   A11Y_SETTINGS_EVENT,
@@ -11,7 +9,10 @@ import {
   A11Y_SETTINGS_STORAGE_KEY,
   type A11yPreferences,
   DEFAULT_A11Y_PREFERENCES,
-} from './mirror.ts';
+  loadA11yPreferences,
+  normalizeA11yPreferences,
+} from '@arcward/ui';
+import type { App } from '../app.ts';
 
 export interface AttachA11ySettingsOptions {
   readonly doc?: Document;
@@ -29,14 +30,14 @@ function resolveInitialPreferences(
   win: Window | undefined,
   storage: Pick<Storage, 'getItem'> | null | undefined,
 ): A11yPreferences {
+  let hasStored = false;
   try {
-    const raw = storage?.getItem(A11Y_SETTINGS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<A11yPreferences>;
-      return { ...DEFAULT_A11Y_PREFERENCES, ...parsed };
-    }
+    hasStored = Boolean(storage?.getItem(A11Y_SETTINGS_STORAGE_KEY));
   } catch {
-    // Ignore storage read failures or corrupt JSON.
+    hasStored = false;
+  }
+  if (hasStored) {
+    return loadA11yPreferences(storage);
   }
   const prefersReduced =
     typeof win?.matchMedia === 'function' &&
@@ -108,7 +109,7 @@ export function attachA11ySettings(
     if (stopped) return;
     const detail = (ev as CustomEvent<A11yPreferences> | undefined)?.detail;
     if (!detail || typeof detail !== 'object') return;
-    applyPrefs({ ...DEFAULT_A11Y_PREFERENCES, ...detail });
+    applyPrefs(normalizeA11yPreferences(detail));
   }
 
   const unsubRing = app.onRingChange?.((next) => {

@@ -11,7 +11,7 @@ owns:
   - apps/web/src/flags/a11y-settings.browser.test.ts
 depends_on:
   - core-contracts
-  # Requires ui-a11y-settings (#1335 / PR #1340) once merged onto main
+  - ui-a11y-settings
 critical_path: false
 size: S
 design:
