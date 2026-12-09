@@ -297,5 +297,51 @@ describe('modelSitesFor', () => {
     );
     expect(() => modelSitesFor(ctx, { level: -1, ts: 0, tu: 0 })).toThrow(RangeError);
     expect(() => modelSitesFor(ctx, { level: 2, ts: 0.5, tu: 0 })).toThrow(RangeError);
+    expect(() => modelSitesFor(ctx, null as unknown as TileKey)).toThrow(RangeError);
+  });
+
+  it('guards prototype condition keys, non-finite belt/chance coords, and degenerate RingContext (#1862)', () => {
+    const base = ctxFor('small', 'weathered');
+
+    // 1. Prototype condition key ('toString') falls back to 'weathered' instead of crashing/returning NaN.
+    const protoCtx: RingContext = {
+      ...base,
+      spec: { ...base.spec, condition: 'toString' as unknown as Condition },
+    };
+    const pProto = clusterChanceAt(protoCtx, 0, 0);
+    const pWeathered = clusterChanceAt(base, 0, 0);
+    expect(Number.isFinite(pProto)).toBe(true);
+    expect(pProto).toBe(pWeathered);
+
+    // 2. Non-finite sAbs / cs / cu and extreme float64 overflow stay finite and return 0.
+    expect(settlementBeltAt(base, Number.NaN)).toBe(0);
+    expect(settlementBeltAt(base, Number.POSITIVE_INFINITY)).toBe(0);
+    expect(settlementBeltAt(base, Number.NEGATIVE_INFINITY)).toBe(0);
+    const extremeBelt = settlementBeltAt(base, 1e308);
+    expect(Number.isFinite(extremeBelt)).toBe(true);
+    expect(extremeBelt).toBeGreaterThanOrEqual(0);
+    expect(extremeBelt).toBeLessThanOrEqual(1);
+
+    expect(clusterChanceAt(base, Number.NaN, 0)).toBe(0);
+    expect(clusterChanceAt(base, 0, Number.NaN)).toBe(0);
+    expect(clusterChanceAt(base, 1e308, 0)).toBe(0);
+    expect(clusterChanceAt(base, 0, 1e308)).toBe(0);
+
+    // 3. Degenerate RingContext (zero circumference or halfWidthM) returns empty sites cleanly.
+    const zeroCircCtx: RingContext = {
+      ...base,
+      spec: { ...base.spec, circumferenceM: 0 },
+    };
+    expect(settlementBeltAt(zeroCircCtx, 1000)).toBe(0);
+    expect(clusterChanceAt(zeroCircCtx, 0, 0)).toBe(0);
+    expect(modelSitesFor(zeroCircCtx, { level: 2, ts: 0, tu: 0 }).sites).toEqual([]);
+
+    const zeroWidthCtx: RingContext = {
+      ...base,
+      halfWidthM: 0,
+      invHalfWidthM: Number.POSITIVE_INFINITY,
+    };
+    expect(clusterChanceAt(zeroWidthCtx, 0, 0)).toBe(0);
+    expect(modelSitesFor(zeroWidthCtx, { level: 2, ts: 0, tu: 0 }).sites).toEqual([]);
   });
 });
