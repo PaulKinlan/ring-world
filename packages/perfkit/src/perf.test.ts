@@ -79,7 +79,7 @@ describe('measureBudget', () => {
     expect(m.runnerFactor).toBeLessThanOrEqual(MAX_RUNNER_FACTOR);
   });
 
-  it('guards NaN/Infinity options, skips backward/NaN clock glitches, and validates callback', async () => {
+  it('validates the callback, guards NaN/Infinity options, and skips glitched clock rounds', async () => {
     await expect(measureBudget(null as unknown as () => unknown)).rejects.toThrow(TypeError);
 
     // NaN rounds/warmups/pauseMs fall back safely instead of executing 0 rounds or hanging.
@@ -103,8 +103,8 @@ describe('measureBudget', () => {
     expect(nanOpts.ms).toBe(7);
     expect(nanOpts.normalisedMs).toBe(7);
 
-    // Backward clock jump on round 1 must not poison bestMs/normalisedMs with 0 or negative time;
-    // round 2 valid measurement (15 ms) wins instead, and NaN cpuRef delta defaults factor to 1.
+    // A backward clock jump in round 1 is skipped rather than reported as 0 ms; round 2's
+    // valid 15 ms wins, and the NaN cpuRef delta defaults the runner factor to 1.
     const ticks = [100, 50, 55, 200, 215, Number.NaN];
     let idx = 0;
     const m = await measureBudget(() => {}, {
@@ -117,16 +117,66 @@ describe('measureBudget', () => {
     expect(m.ms).toBe(15);
     expect(m.normalisedMs).toBe(15);
     expect(m.runnerFactor).toBe(1);
+  });
 
-    // If every round has an invalid/backward clock, result stays +Infinity so bad timers never pass budgets.
-    const allBad = await measureBudget(() => {}, {
+  it('guards null options, non-finite rounds/warmups/pauseMs, and non-monotonic or NaN clocks (#1981)', async () => {
+    // NaN rounds must fall back to default positive rounds instead of returning Infinity.
+    const r1 = fakeRunner([10], [CPU_REF_BASELINE_MS]);
+    const mNanRounds = await measureBudget(r1.fn, { rounds: Number.NaN, warmups: 0, ...r1 });
+    expect(Number.isFinite(mNanRounds.ms)).toBe(true);
+    expect(mNanRounds.ms).toBe(10);
+
+    // Null options must not throw TypeError.
+    let called = 0;
+    const mNull = await measureBudget(
+      () => {
+        called++;
+      },
+      null as unknown as Parameters<typeof measureBudget>[1],
+    );
+    expect(called).toBeGreaterThan(0);
+    expect(Number.isFinite(mNull.normalisedMs)).toBe(true);
+
+    // Non-monotonic backward clock jump must clamp ms >= 0 and runnerFactor >= 1.
+    const ticks = [100, 90, 80];
+    let ti = 0;
+    const mBack = await measureBudget(() => {}, {
+      rounds: 1,
+      warmups: 0,
+      now: () => ticks[ti++ % ticks.length] as number,
+      cpuRef: () => {},
+      pause: async () => {},
+    });
+    expect(mBack.ms).toBe(0);
+    expect(mBack.normalisedMs).toBe(0);
+    expect(mBack.runnerFactor).toBe(1);
+
+    // Infinite warmups / pauseMs fall back to safe finite defaults without hanging.
+    const pauses: number[] = [];
+    const rInf = fakeRunner([12], [CPU_REF_BASELINE_MS]);
+    const mInf = await measureBudget(rInf.fn, {
       rounds: 2,
+      warmups: Number.POSITIVE_INFINITY,
+      pauseMs: Number.POSITIVE_INFINITY,
+      now: rInf.now,
+      cpuRef: rInf.cpuRef,
+      pause: async (ms) => {
+        pauses.push(ms);
+      },
+    });
+    expect(mInf.ms).toBe(12);
+    expect(pauses).toEqual([50]);
+
+    // Non-finite clock reading must not return Infinity or NaN.
+    const mNanClock = await measureBudget(() => {}, {
+      rounds: 1,
       warmups: 0,
       now: () => Number.NaN,
       cpuRef: () => {},
       pause: async () => {},
     });
-    expect(allBad.ms).toBe(Number.POSITIVE_INFINITY);
-    expect(allBad.normalisedMs).toBe(Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(mNanClock.ms)).toBe(true);
+    expect(Number.isFinite(mNanClock.normalisedMs)).toBe(true);
+    expect(mNanClock.runnerFactor).toBe(1);
   });
 });

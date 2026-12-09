@@ -5,7 +5,12 @@ import { FAUNA_GUIDE_ACTION_EVENT, FAUNA_GUIDE_EVENT, type FaunaGuideDetail } fr
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachFaunaExperience, FAUNA_STATE_EVENT } from './boot.ts';
-import { attachFaunaRenderBridge, type FaunaRenderBatch } from './render-bridge.ts';
+import { shouldIgnoreFaunaGuideHotkey } from './guide.ts';
+import {
+  attachFaunaRenderBridge,
+  createFaunaBatchPacker,
+  type FaunaRenderBatch,
+} from './render-bridge.ts';
 
 function makeFakeApp(initialName = 'amber-arc') {
   let spec = ringSpecFromName(initialName).spec;
@@ -209,5 +214,136 @@ describe('fauna/boot & render-bridge (#1356)', () => {
     ctrl.stop();
     expect(guideEvents.at(-1)?.active).toBe(false);
     expect(guideEvents.at(-1)?.species).toEqual([]);
+  });
+
+  it('clears departing ringKey on swap, fixes stub-doc hotkey, sanitizes intervalMs/packer/radius, and deduplicates bindPort (#2097)', async () => {
+    // 1. Stub Document lacking querySelector must NOT falsely disable Shift+K; .aw-ui[hidden] must suppress it.
+    const fakeKey = {
+      code: 'KeyK',
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      target: null,
+    } as unknown as KeyboardEvent;
+    expect(
+      shouldIgnoreFaunaGuideHotkey(fakeKey, { activeElement: null } as unknown as Document),
+    ).toBe(false);
+    expect(shouldIgnoreFaunaGuideHotkey(null, { activeElement: null } as unknown as Document)).toBe(
+      true,
+    );
+    expect(
+      shouldIgnoreFaunaGuideHotkey(fakeKey, {
+        activeElement: null,
+        querySelector: (s: string) => (s === '.aw-ui[hidden]' ? {} : null),
+      } as unknown as Document),
+    ).toBe(true);
+
+    // 2. Packer sanitizes non-finite/negative capacity and bounds n to source TypedArray lengths.
+    const emptyPacker = createFaunaBatchPacker(Number.NaN);
+    const shortBatch = emptyPacker.pack(
+      'rk',
+      10,
+      {
+        ts0: new Float64Array(0),
+        s: new Float32Array(0),
+        u: new Float64Array(0),
+        h: new Float32Array(0),
+        yawRad: new Float32Array(0),
+        velS: new Float32Array(0),
+        velU: new Float32Array(0),
+        gaitPhase: new Float32Array(0),
+        speciesId: new Uint16Array(0),
+      },
+      [],
+    );
+    expect(shortBatch.count).toBe(0);
+
+    // 3. Departing ringKey cleared on ring swap + NaN intervalMs & throwing nowMs/teardown isolated.
+    const { app, swapRing } = makeFakeApp('verdant-halo');
+    const postedPayloads: Array<{ type: string; ringKey?: string }> = [];
+    const fakePort = {
+      postMessage(msg: { type: string; ringKey?: string }) {
+        postedPayloads.push(msg);
+      },
+      close() {
+        throw new Error('port close boom');
+      },
+    } as unknown as MessagePort;
+    const intervals: number[] = [];
+    const fakeWin = {
+      setInterval(_fn: () => void, ms: number) {
+        intervals.push(ms);
+        return 1 as unknown as ReturnType<typeof setInterval>;
+      },
+      clearInterval() {
+        throw new Error('clearInterval boom');
+      },
+      addEventListener() {},
+      removeEventListener() {
+        throw new Error('removeEventListener boom');
+      },
+      dispatchEvent() {
+        throw new Error('dispatch boom');
+      },
+    } as unknown as Window;
+
+    const ctrl = attachFaunaExperience(app, {
+      win: fakeWin,
+      renderPort: fakePort,
+      intervalMs: Number.NaN,
+      nowMs: () => {
+        throw new Error('clock boom');
+      },
+      guideStorage: null,
+    });
+    expect(intervals).toEqual([50]);
+    const initialKey = ctrl.snapshot?.ringKey;
+    expect(initialKey).toBeTruthy();
+
+    postedPayloads.length = 0;
+    swapRing('amber-arc');
+    // The clear sent on swap MUST target the departing ring's key, NOT the incoming ring's key!
+    expect(postedPayloads[0]).toEqual({ type: 'clear', ringKey: initialKey });
+    expect(ctrl.triggerScatter(Number.NaN)).toBeGreaterThanOrEqual(0);
+    expect(ctrl.triggerScatter(-10)).toBe(0);
+    expect(() => ctrl.stop()).not.toThrow();
+
+    // 4. Duplicate bindPort(samePort) must not attach duplicate message listeners.
+    const scopeListeners = new Set<(ev: MessageEvent) => void>();
+    const fakeScope = {
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        if (type === 'message') scopeListeners.add(fn);
+      },
+    } as unknown as Pick<WorkerScope, 'addEventListener'>;
+    let setCalls = 0;
+    const pass: RenderPass & { setFaunaBatch(b: FaunaRenderBatch | null): void } = {
+      name: 'fauna',
+      order: 250,
+      setFaunaBatch() {
+        setCalls += 1;
+      },
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+    };
+    const hooks = attachFaunaRenderBridge(fakeScope);
+    const ch = new MessageChannel();
+    const bindEv = { data: { __arcwardFaunaPort: true, port: ch.port2 } } as MessageEvent;
+    for (const fn of scopeListeners) {
+      fn(bindEv);
+      fn(bindEv);
+    }
+    if (!app.spec) throw new Error('expected spec');
+    hooks.onPasses?.([pass], app.spec);
+    setCalls = 0;
+    ch.port1.postMessage({ type: 'clear' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(setCalls).toBe(1);
+    ch.port1.close();
+    ch.port2.close();
   });
 });

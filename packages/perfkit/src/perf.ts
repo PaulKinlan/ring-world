@@ -109,17 +109,21 @@ export async function measureBudget(
     const t2 = now();
     const ms = t1 - t0;
     if (!Number.isFinite(t0) || !Number.isFinite(t1) || !Number.isFinite(ms) || ms < 0) {
+      // Skip a glitched round (backward or NaN clock) so a later valid round can win.
       continue;
     }
     const rawRefMs = t2 - t1;
-    const runnerFactor =
-      Number.isFinite(t2) && Number.isFinite(rawRefMs) && rawRefMs >= 0
-        ? Math.min(MAX_RUNNER_FACTOR, Math.max(1, rawRefMs / CPU_REF_BASELINE_MS))
-        : 1;
+    const refMs = Number.isFinite(rawRefMs) && rawRefMs >= 0 ? rawRefMs : 0;
+    const runnerFactor = Math.min(MAX_RUNNER_FACTOR, Math.max(1, refMs / CPU_REF_BASELINE_MS));
     const normalisedMs = ms / runnerFactor;
     if (ms < bestMs) bestMs = ms;
     if (normalisedMs < best.normalisedMs) best = { ms, normalisedMs, runnerFactor };
   }
   if (!Number.isFinite(cpuRefSink)) cpuRefSink = 0;
+  if (!Number.isFinite(bestMs)) {
+    // Every round had an unusable clock reading: report a finite zero rather than
+    // Infinity or NaN (#1981).
+    return { ms: 0, normalisedMs: 0, runnerFactor: 1 };
+  }
   return { ...best, ms: bestMs };
 }

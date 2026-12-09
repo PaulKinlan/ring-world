@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseVisualArgs } from './cli.ts';
 import { compareRgba, decodePng, encodePng, type RgbaImage } from './png.ts';
@@ -13,12 +13,15 @@ import {
   filterRunnableReferenceScenes,
   formatSceneErrorLog,
   modeSettings,
+  resolveVisualConcurrency,
+  resolveVisualSettleMs,
   runVisualSuite,
   softwareBaselineSkipReason,
   VISUAL_GOTO_TIMEOUT_MS,
   VISUAL_SCREENSHOT_OPTIONS,
   VISUAL_SCREENSHOT_TIMEOUT_MS,
 } from './runner.ts';
+import { resolveVisualModelAsset, startVisualServer } from './server.ts';
 
 function solidImage(width: number, height: number, r: number, g: number, b: number): RgbaImage {
   const data = new Uint8Array(width * height * 4);
@@ -318,6 +321,62 @@ describe('bench visual unit helpers', () => {
     expect(nanCmp.diffPixels).toBe(16);
     expect(nanCmp.passed).toBe(false);
   });
+
+  it('bounds scene concurrency and settle duration cleanly for software vs hardware (#2048)', () => {
+    expect(resolveVisualConcurrency('software', 4)).toBe(2);
+    expect(resolveVisualConcurrency('software', 1)).toBe(1);
+    expect(resolveVisualConcurrency('software', 4, 3)).toBe(3);
+    expect(resolveVisualConcurrency('software', 4, 99)).toBe(4);
+    expect(resolveVisualConcurrency('software', 4, Number.NaN)).toBe(2);
+    expect(resolveVisualConcurrency('hardware', 4)).toBe(1);
+    expect(resolveVisualConcurrency('hardware', 4, 2)).toBe(2);
+
+    expect(resolveVisualSettleMs('software', undefined, true)).toBe(200);
+    expect(resolveVisualSettleMs('software', undefined, false)).toBe(1200);
+    expect(resolveVisualSettleMs('software', 500, true)).toBe(500);
+    expect(resolveVisualSettleMs('hardware', undefined, false)).toBe(3000);
+  });
+
+  it('pre-bundles runner.html once and serves immutable assets, surfaces, and models with isolation headers (#2048)', async () => {
+    const repoRoot = resolve(import.meta.dirname, '../../..');
+    expect(resolveVisualModelAsset('/tmp/models', '/assets/models/../secret.glb')).toBeNull();
+    expect(resolveVisualModelAsset('/tmp/models', '/assets/models/README.md')).toBeNull();
+    expect(
+      resolveVisualModelAsset('/tmp/models', '/assets/models/manifest.json')?.contentType,
+    ).toBe('application/json; charset=utf-8');
+    expect(
+      resolveVisualModelAsset('/tmp/models', '/assets/models/arch/pillar.1234abcd.glb')
+        ?.cacheControl,
+    ).toContain('immutable');
+
+    const srv = await startVisualServer(repoRoot);
+    try {
+      const htmlRes = await fetch(`${srv.url}/src/bench/runner.html?benchShot=1`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(htmlRes.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+      const html = await htmlRes.text();
+      expect(html).toContain('/assets/');
+      const scriptMatch = /src="(\/assets\/[^"]+\.js)"/.exec(html);
+      expect(scriptMatch?.[1]).toBeTruthy();
+
+      const jsRes = await fetch(`${srv.url}${scriptMatch?.[1] ?? ''}`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get('cache-control')).toContain('immutable');
+      expect(jsRes.headers.get('content-type')).toContain('javascript');
+
+      const surfRes = await fetch(`${srv.url}/assets/surfaces/manifest.json`);
+      expect(surfRes.status).toBe(200);
+
+      const travRes = await fetch(`${srv.url}/assets/models/%2e%2e/secret.glb`);
+      expect(travRes.status).toBe(404);
+
+      const postRes = await fetch(`${srv.url}/src/bench/runner.html`, { method: 'POST' });
+      expect(postRes.status).toBe(405);
+    } finally {
+      await srv.close();
+    }
+  }, 30_000);
 });
 
 describe('reference view software baseline comparison', () => {
