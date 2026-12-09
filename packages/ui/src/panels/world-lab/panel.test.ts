@@ -184,10 +184,13 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(live?.rotationS).toBeCloseTo(114.5, 2);
   });
 
-  it('includes focus-visible, prefers-reduced-motion, Clean View, and forced-colors CSS rules', () => {
+  it('includes focus-visible, prefers-reduced-motion without !important, Clean View, and forced-colors CSS rules', () => {
     expect(WORLD_LAB_CSS).toContain(':focus-visible');
     expect(WORLD_LAB_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(WORLD_LAB_CSS).not.toContain('!important');
     expect(WORLD_LAB_CSS).toContain('@media (forced-colors: active)');
+    expect(WORLD_LAB_CSS).toContain('html.aw-clean .aw-panel.aw-p-world-lab');
+    expect(WORLD_LAB_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-lab');
     expect(WORLD_LAB_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-world-lab');
     expect(WORLD_LAB_CSS).toContain('forced-color-adjust: auto');
   });

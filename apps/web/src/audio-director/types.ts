@@ -11,8 +11,11 @@ import type {
   MusicBloomKind,
   RingMusicProfile,
   RingMusicSeedInput,
+  TraversalAudioHandle,
+  TraversalMode,
+  TraversalSurface,
 } from '@arcward/audio';
-import type { Condition, RingSpec } from '@arcward/core';
+import { absS, type Condition, type RingPos, type RingSpec } from '@arcward/core';
 
 /** Canonical query flag name matching `AUDIO_DIRECTOR_FLAG` in `@arcward/audio`. */
 export const AUDIO_DIRECTOR_WEB_FLAG = 'audio-director';
@@ -34,6 +37,9 @@ export const AUDIO_DIRECTOR_MUSIC_BASE_GAIN = 0.55;
 
 /** Default base gain for `habitat-acoustics` (O'Neill FDN reverb + biome micro-ambience). */
 export const AUDIO_DIRECTOR_HABITAT_BASE_GAIN = 0.65;
+
+/** Default base gain for `traversal-audio` (6-surface footsteps, jump/land, glider/fly aero). */
+export const AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN = 0.72;
 
 /** Reference wind speed (m/s) mapping to normalized `windIntensity = 1`. */
 export const WIND_INTENSITY_FULL_MPS = 24;
@@ -64,6 +70,16 @@ export interface AudioDirectorHabitatStatus {
   readonly reducedMotion: boolean;
 }
 
+/** Live status snapshot for the `traversal-audio` AudioWorklet bridge. */
+export interface AudioDirectorTraversalStatus {
+  readonly active: boolean;
+  readonly mode: TraversalMode;
+  readonly surface: TraversalSurface;
+  readonly grounded: boolean;
+  readonly speedMps: number;
+  readonly verticalSpeedMps: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -78,6 +94,7 @@ export interface AudioDirectorStatus {
   readonly daylight: number;
   readonly eclipse: number;
   readonly habitat: AudioDirectorHabitatStatus;
+  readonly traversal: AudioDirectorTraversalStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -85,6 +102,7 @@ export interface AudioDirectorController {
   readonly director: AudioDirector;
   readonly music: AmbientMusicController;
   readonly habitat: HabitatAcousticsHandle | null;
+  readonly traversal: TraversalAudioHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -208,6 +226,73 @@ export function deriveHabitatBiomeMix(
     return { biome: 'meadow', forestCanopy: 0.3, meadowOpenness: 0.75, coastProximity: 0 };
   }
   return { biome: 'forest', forestCanopy: 0.65, meadowOpenness: 0.3, coastProximity: 0 };
+}
+
+/**
+ * Classifies live locomotion mode for `traversal-audio` across walk (`4.0`), sprint (`9.5`),
+ * dash (`15.0 m/s`), Suit→Glider glide, airborne jump/fall, and high-speed Fly.
+ */
+export function classifyTraversalMode(
+  simMode: 'walk' | 'fly',
+  grounded: boolean,
+  horizontalSpeedMps: number,
+  verticalSpeedMps: number,
+): TraversalMode {
+  if (simMode === 'fly') return 'fly';
+  const speed = Number.isFinite(horizontalSpeedMps) ? Math.max(0, horizontalSpeedMps) : 0;
+  const vz = Number.isFinite(verticalSpeedMps) ? verticalSpeedMps : 0;
+  if (!grounded) {
+    if (speed >= 7.0 && vz <= 2.5 && vz >= -45) return 'glider';
+    return 'airborne';
+  }
+  if (speed >= 12.5) return 'dash';
+  if (speed >= 6.8) return 'sprint';
+  return 'walk';
+}
+
+/**
+ * Resolves the active `TraversalSurface` (`grass`, `sand`, `rock`, `snow`, `shallow_water`,
+ * or `metal` for O'Neill Option B cylinder mullions/window decks) from live `RingSpec` and pose.
+ */
+export function resolveTraversalSurfaceForPose(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'oceanFraction'> | null | undefined,
+  pos: RingPos,
+  groundH: number,
+  aglM: number,
+): TraversalSurface {
+  // O'Neill Option B banded cylinders: mullion borders & window strips ring as structural metal.
+  if (
+    spec?.ends === 'caps' &&
+    typeof spec.bands === 'number' &&
+    Number.isFinite(spec.bands) &&
+    spec.bands >= 2 &&
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+  ) {
+    const circ = spec.circumferenceM;
+    const rawS = absS(pos);
+    const wrappedS = ((rawS % circ) + circ) % circ;
+    const stripPos = (wrappedS / circ) * spec.bands;
+    const stripIndex = Math.floor(stripPos);
+    const fracInStrip = stripPos - stripIndex;
+    if (stripIndex % 2 === 1 || fracInStrip < 0.025 || fracInStrip > 0.975) {
+      return 'metal';
+    }
+  }
+
+  const safeGround = Number.isFinite(groundH) ? groundH : 12;
+  const safeAgl = Number.isFinite(aglM) ? Math.max(0, aglM) : 0;
+  const hasOcean =
+    typeof spec?.oceanFraction === 'number' &&
+    Number.isFinite(spec.oceanFraction) &&
+    spec.oceanFraction > 0.05;
+
+  if (hasOcean && safeGround <= 1.2 && safeAgl <= 2.5) return 'shallow_water';
+  if (hasOcean && safeGround <= 6.5) return 'sand';
+  if (safeGround >= 420) return 'snow';
+  if (safeGround >= 180) return 'rock';
+  return 'grass';
 }
 
 /**

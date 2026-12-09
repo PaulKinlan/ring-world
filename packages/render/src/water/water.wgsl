@@ -38,6 +38,9 @@ struct WaterParams {
   flowAndDepth: vec4<f32>,
   // x: slopeThreshold, y: speedThresholdMs, z: foamGain, w: foamBrightness (#325 rapids hook)
   rapids: vec4<f32>,
+  // O'Neill Option B transparent window strips (0 on open rings & Option A continuous land):
+  // x: bandPairs, y: bandPairs / circumferenceM, z: camera strip phase [0, 1), w: reserved
+  oneillWindow: vec4<f32>,
 };
 
 struct WaterTileInstance {
@@ -106,6 +109,8 @@ struct VOut {
   @location(3) worldNormal: vec3<f32>,
   // Precomputed vertex foam drivers: (speedMask, dropMask, crestMask, rapidsBoost)
   @location(4) foamInfo: vec4<f32>,
+  // Continuous O'Neill Option B strip phase (fract >= 0.5 -> transparent window strip; 0 when inactive)
+  @location(5) oneillBandPhase: f32,
 };
 
 fn sincSafeW(x: f32) -> f32 {
@@ -317,6 +322,11 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
   out.worldCoordInfo = vec4<f32>(worldCoord, speed, f32(kindId));
   out.flowDepthCov = vec4<f32>(flow, depthM, cov);
   out.worldNormal = worldN;
+  out.oneillBandPhase = select(
+    0.0,
+    water.oneillWindow.z + ds * water.oneillWindow.y,
+    water.oneillWindow.x > 0.5,
+  );
   if (computeFoam) {
     let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
     let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, metaSample.b * 0.35);
@@ -548,6 +558,9 @@ fn fsPrepass(in: VOut) -> WaterPrepassOut {
   if (in.flowDepthCov.w <= 0.02 || in.flowDepthCov.z <= 0.0) {
     discard;
   }
+  if (water.oneillWindow.x > 0.5 && fract(in.oneillBandPhase) >= 0.5) {
+    discard;
+  }
   let camRelPos = in.camRelAndAct.xyz;
   let farDistSq = dot(camRelPos.xy, camRelPos.xy);
   let farStart = max(water.tuning.x, 0.0);
@@ -628,6 +641,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let cov = in.flowDepthCov.w;
   let depthM = in.flowDepthCov.z;
   if (cov <= 0.01 || depthM <= 0.0) {
+    discard;
+  }
+  if (water.oneillWindow.x > 0.5 && fract(in.oneillBandPhase) >= 0.5) {
     discard;
   }
   let camRelPos = in.camRelAndAct.xyz;

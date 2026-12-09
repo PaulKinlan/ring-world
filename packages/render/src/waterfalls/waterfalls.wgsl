@@ -81,6 +81,9 @@ const WF_HALF_PI: f32 = 1.57079633;
 const WF_INV_TWO_PI: f32 = 0.15915494309;
 const WF_V_MIN: f32 = -0.14;
 
+alias wf16 = f32;
+alias wf16v2 = vec2<f32>;
+
 override WF_HAS_DEPTH: bool = true;
 override WF_HAS_ATMOS: bool = true;
 override WF_SUN_LIT: bool = true;
@@ -93,13 +96,13 @@ fn hash21W(p: vec2<f32>) -> f32 {
 
 fn vnoise2W(p: vec2<f32>) -> f32 {
   let i = floor(p);
-  let f = fract(p);
-  let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
-  let a = hash21W(i);
-  let b = hash21W(i + vec2<f32>(1.0, 0.0));
-  let c = hash21W(i + vec2<f32>(0.0, 1.0));
-  let d = hash21W(i + vec2<f32>(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  let f = wf16v2(fract(p));
+  let u = f * f * (wf16v2(wf16(3.0)) - wf16(2.0) * f);
+  let a = wf16(hash21W(i));
+  let b = wf16(hash21W(i + vec2<f32>(1.0, 0.0)));
+  let c = wf16(hash21W(i + vec2<f32>(0.0, 1.0)));
+  let d = wf16(hash21W(i + vec2<f32>(1.0, 1.0)));
+  return f32(mix(mix(a, b, u.x), mix(c, d, u.x), u.y));
 }
 
 fn vnoise2GradW(p: vec2<f32>) -> vec3<f32> {
@@ -770,7 +773,7 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
     }
     let radXY = sqrt(r2xy);
     let radialFalloff = 1.0 - smoothstep(0.18, 0.94, radXY);
-    if (radialFalloff <= 0.004) {
+    if (radialFalloff <= 0.004 || radialFalloff * densityScale <= 0.002) {
       continue;
     }
     var verticalShape: f32;
@@ -789,8 +792,11 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
 
     let billowBase = fbm2W(bCoord);
     let basePlumeMask = select(1.0 - smoothstep(-0.25, 0.45, q.z), 0.25, isRim);
-    let plumeCurl = vnoise2W(bCoord * 1.65 + vec2<f32>(radXY * 1.35, timeScroll * 1.35));
-    let billow = mix(billowBase, billowBase * 0.76 + plumeCurl * 0.24, basePlumeMask);
+    var billow = billowBase;
+    if (basePlumeMask > 0.0) {
+      let plumeCurl = vnoise2W(bCoord * 1.65 + vec2<f32>(radXY * 1.35, timeScroll * 1.35));
+      billow = mix(billowBase, billowBase * 0.76 + plumeCurl * 0.24, basePlumeMask);
+    }
     let density = shapeScaled * clamp(billow * 1.38 - 0.16, 0.0, 1.0);
     if (density <= 0.002) {
       continue;

@@ -1,0 +1,177 @@
+// Real Chromium DOM, SVG diagram, WCAG 2.2 AA contrast & lifecycle tests for `?flags=ring-minimap` (#3377).
+import type { RingSpec } from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { attachRingMinimap, type RingMinimapController } from './boot.ts';
+import { RING_MINIMAP_FLAG } from './diagram.ts';
+
+function parseRgb(raw: string): [number, number, number, number] {
+  const m = raw.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)/i);
+  if (!m) return [0, 0, 0, 1];
+  return [
+    Number(m[1] ?? 0),
+    Number(m[2] ?? 0),
+    Number(m[3] ?? 0),
+    m[4] !== undefined ? Number(m[4]) : 1,
+  ];
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+  const ch = [r, g, b].map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
+}
+
+function contrastRatio(
+  fgRaw: string,
+  bgRaw: string,
+  backdrop: [number, number, number] = [255, 255, 255],
+): number {
+  const [fr, fg, fb] = parseRgb(fgRaw);
+  const [br, bg, bb, ba] = parseRgb(bgRaw);
+  const cr = br * ba + backdrop[0] * (1 - ba);
+  const cg = bg * ba + backdrop[1] * (1 - ba);
+  const cb = bb * ba + backdrop[2] * (1 - ba);
+  const l1 = relativeLuminance(fr, fg, fb);
+  const l2 = relativeLuminance(cr, cg, cb);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('ring-minimap browser UI', () => {
+  let activeCtrl: RingMinimapController | null = null;
+
+  afterEach(() => {
+    activeCtrl?.stop();
+    activeCtrl = null;
+    document.documentElement.classList.remove('aw-clean');
+    for (const el of document.querySelectorAll('.aw-ui, dialog')) el.remove();
+  });
+
+  it('renders Orbital & O’Neill 3+3 SVG cross-sections, radial 0g dot, WCAG 2.2 AA contrast, Escape & clean teardown', () => {
+    const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
+    let currentSpec: RingSpec = { ...baseSpec, ends: 'rim' };
+    let currentPos = { ts0: 0, s: 0, u: 0, h: 25 };
+    const ringCbs = new Set<(update: { spec: RingSpec }) => void>();
+
+    const app = {
+      get spec() {
+        return currentSpec;
+      },
+      address: { ring: 'amber-hollow', overrides: {}, flags: [RING_MINIMAP_FLAG] },
+      flags: [RING_MINIMAP_FLAG],
+      readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: currentPos,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'fly' as const,
+      }),
+      onRingChange(cb: (update: { spec: RingSpec }) => void) {
+        ringCbs.add(cb);
+        return () => ringCbs.delete(cb);
+      },
+    } as unknown as App;
+
+    activeCtrl = attachRingMinimap(app, { doc: document, win: window, refreshMs: 10000 });
+
+    const root = document.querySelector<HTMLElement>('.aw-rm-root');
+    const trigger = document.querySelector<HTMLButtonElement>('.aw-rm-trigger');
+    const card = document.querySelector<HTMLElement>('.aw-rm-card');
+    expect(root).not.toBeNull();
+    expect(card?.hidden).toBe(false);
+
+    // Zero-overlap placement below PERFORMANCE (`top: 170px; right: 14px`).
+    if (root) {
+      const cs = getComputedStyle(root);
+      expect(cs.position).toBe('fixed');
+      expect(cs.top).toBe('170px');
+      expect(cs.right).toBe('14px');
+    }
+
+    // Open Ringworld renders 24 orbital daylight/terminator/night arc segments and hides O'Neill guides.
+    expect(document.querySelectorAll('[data-layer="arcs"] path[data-zone]').length).toBe(24);
+    const halfGRing = document.querySelector('[data-guide="half-g-ring"]');
+    const radialTether = document.querySelector('[data-marker="radial-tether"]');
+    expect(halfGRing ? getComputedStyle(halfGRing).display : '').toBe('none');
+    expect(radialTether ? getComputedStyle(radialTether).display : '').toBe('none');
+
+    // Switch live to O'Neill Option B (`bands: 6`) and climb to 0g axis (`h = R`).
+    currentSpec = {
+      ...baseSpec,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      radiusM: 3200,
+      circumferenceM: 20480,
+      widthM: 32000,
+    };
+    currentPos = { ts0: 0, s: 5120, u: 8000, h: 3200 };
+    for (const cb of ringCbs) cb({ spec: currentSpec });
+
+    // Verify 3 land strips + 3 window strips and visible O'Neill guides rendered cleanly in SVG.
+    expect(document.querySelectorAll('[data-strip="land"]').length).toBe(3);
+    expect(document.querySelectorAll('[data-strip="window"]').length).toBe(3);
+    expect(halfGRing ? getComputedStyle(halfGRing).display : '').not.toBe('none');
+    expect(radialTether ? getComputedStyle(radialTether).display : '').not.toBe('none');
+
+    // Player dot sits at exact 0g center axis (80.00, 80.00).
+    const dot = document.querySelector('[data-marker="player-dot"]');
+    expect(dot?.getAttribute('cx')).toBe('80.00');
+    expect(dot?.getAttribute('cy')).toBe('80.00');
+
+    // WCAG 2.2 AA contrast >= 4.5:1 over pure white sky backdrop.
+    if (trigger && card) {
+      const trigCs = getComputedStyle(trigger);
+      expect(contrastRatio(trigCs.color, trigCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      const cardCs = getComputedStyle(card);
+      const title = card.querySelector<HTMLElement>('.aw-rm-title');
+      if (title) {
+        expect(
+          contrastRatio(getComputedStyle(title).color, cardCs.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      const readout = card.querySelector<HTMLElement>('.aw-rm-readout');
+      if (readout) {
+        expect(
+          contrastRatio(getComputedStyle(readout).color, cardCs.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    // Capture-phase Escape yields to <dialog open>, then collapses minimap & restores focus.
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.appendChild(dlg);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.open).toBe(true);
+    dlg.remove();
+
+    const bubbleBlocker = (ev: KeyboardEvent) => ev.preventDefault();
+    window.addEventListener('keydown', bubbleBlocker);
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    } finally {
+      window.removeEventListener('keydown', bubbleBlocker);
+    }
+    expect(activeCtrl.open).toBe(false);
+    expect(card?.hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+
+    // Clean View (`body:has(.aw-ui.aw-clean)`) hides widget cleanly.
+    const hud = document.createElement('div');
+    hud.className = 'aw-ui aw-clean';
+    document.body.appendChild(hud);
+    if (root) expect(getComputedStyle(root).display).toBe('none');
+    hud.remove();
+
+    // Full idempotent stop().
+    activeCtrl.stop();
+    activeCtrl.stop();
+    expect(document.querySelector('.aw-rm-root')).toBeNull();
+    expect(document.getElementById('aw-ring-minimap-style')).toBeNull();
+  });
+});

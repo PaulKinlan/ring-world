@@ -1,0 +1,392 @@
+// Pure deterministic IEEE-754 Total-Energy variometer, thermal-core centering, O'Neill low-g
+// glide-ratio boost, cross-country distance tracking, and hotkey guards for `?flags=soaring-hud`.
+import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+
+/** CustomEvent name emitted on `document` whenever the soaring HUD updates. */
+export const SOARING_HUD_EVENT = 'arcward:soaring-hud';
+
+/** Full-scale symmetric variometer range in m/s (`-6..+6 m/s`). */
+export const SOARING_VARIO_RANGE_MPS = 6;
+/** Nominal MV2 glider L/D glide ratio at 1.0 g surface gravity. */
+export const SOARING_NOMINAL_LD = 10;
+/** Maximum effective L/D glide ratio cap inside axial microgravity. */
+export const SOARING_MAX_EFFECTIVE_LD = 120;
+/** Single-tick horizontal displacement threshold above which movement is treated as a teleport. */
+export const SOARING_TELEPORT_GUARD_M = 2_000;
+/** Minimum elapsed window (seconds) before recomputing velocity (keeps 120 Hz frames steady). */
+export const SOARING_MIN_DT_S = 0.01;
+/** Maximum elapsed window (seconds) before re-anchoring after a tab pause. */
+export const SOARING_MAX_DT_S = 5;
+/** Earth standard gravity constant, m/s^2. */
+export const SOARING_G0_MPS2 = 9.80665;
+
+export type SoaringVarioRegime = 'climb' | 'neutral' | 'sink';
+export type ThermalCenteringHint = 'left' | 'centered' | 'right' | 'search';
+
+export interface SoaringSnapshot {
+  readonly ringName: string;
+  readonly isCylinder: boolean;
+  readonly altitudeM: number;
+  readonly aglM: number;
+  readonly airborne: boolean;
+  readonly speedMps: number;
+  readonly verticalSpeedMps: number;
+  readonly teClimbMps: number;
+  /** Normalized bar deflection in `[-1, +1]` across `[-6, +6] m/s`. */
+  readonly varioNorm: number;
+  readonly regime: SoaringVarioRegime;
+  readonly centering: ThermalCenteringHint;
+  readonly centeringLabel: string;
+  readonly effectiveLD: number;
+  readonly lowGBoostFactor: number;
+  readonly currentXcDistM: number;
+  readonly bestXcDistM: number;
+  readonly maxAltitudeM: number;
+}
+
+export interface SoaringTrackerState {
+  anchorPos: RingPos | null;
+  anchorTimeMs: number;
+  anchorYawRad: number;
+  lastVel: { vs: number; vu: number; vh: number };
+  lastSpeedMps: number;
+  lastTeClimbMps: number;
+  smoothedTeClimbMps: number;
+  lastCentering: ThermalCenteringHint;
+  currentXcDistM: number;
+  bestXcDistM: number;
+  maxAltitudeM: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function round1(v: number): number {
+  return Number.isFinite(v) ? Math.round(v * 10) / 10 : 0;
+}
+
+function round2(v: number): number {
+  return Number.isFinite(v) ? Math.round(v * 100) / 100 : 0;
+}
+
+function shortestYawDeltaRad(prevRad: number, nextRad: number): number {
+  if (!Number.isFinite(prevRad) || !Number.isFinite(nextRad)) return 0;
+  let d = (nextRad - prevRad) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d <= -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/** Computes local effective gravity (m/s^2), tapering linearly to 0 at O'Neill cylinder axis. */
+export function computeEffectiveGravityMps2(
+  spec: Pick<RingSpec, 'ends' | 'radiusM' | 'gravityG'> | null | undefined,
+  altitudeM: number,
+): number {
+  const g0G = spec && Number.isFinite(spec.gravityG) && spec.gravityG >= 0 ? spec.gravityG : 1;
+  const g0 = g0G * SOARING_G0_MPS2;
+  if (spec?.ends !== 'caps' || !Number.isFinite(spec.radiusM) || spec.radiusM <= 0) {
+    return g0;
+  }
+  const safeH = Number.isFinite(altitudeM) ? Math.max(0, altitudeM) : 0;
+  const radialFrac = clamp(1 - safeH / spec.radiusM, 0, 1);
+  return g0 * radialFrac;
+}
+
+/**
+ * Computes effective glider L/D glide ratio including O'Neill cylinder low-g altitude boost
+ * (`effectiveLD = min(120, nominalLD / gravityRatio)` -> `20:1` at `h = R / 2` in Island Three).
+ */
+export function computeEffectiveGlideRatio(
+  spec: Pick<RingSpec, 'ends' | 'radiusM' | 'gravityG'> | null | undefined,
+  altitudeM: number,
+  nominalLD = SOARING_NOMINAL_LD,
+): { readonly effectiveLD: number; readonly lowGBoostFactor: number } {
+  const safeNom = Number.isFinite(nominalLD) && nominalLD > 0 ? nominalLD : SOARING_NOMINAL_LD;
+  const surfaceG =
+    (spec && Number.isFinite(spec.gravityG) && spec.gravityG > 0 ? spec.gravityG : 1) *
+    SOARING_G0_MPS2;
+  const effG = computeEffectiveGravityMps2(spec, altitudeM);
+  const ratio = clamp(effG / Math.max(0.1, surfaceG), safeNom / SOARING_MAX_EFFECTIVE_LD, 10);
+  const effectiveLD = clamp(safeNom / ratio, 1, SOARING_MAX_EFFECTIVE_LD);
+  return {
+    effectiveLD: round1(effectiveLD),
+    lowGBoostFactor: round2(effectiveLD / safeNom),
+  };
+}
+
+/**
+ * Computes MacCready Total-Energy climb rate:
+ * `v_TE = v_h + (v_avg * (v_now - v_prev) / dtS) / max(0.5, g_eff)`.
+ * Rejects stick-thermal zoom climbs where airspeed drops to gain temporary altitude.
+ */
+export function computeTotalEnergyClimbMps(
+  vhMps: number,
+  speedMps: number,
+  prevSpeedMps: number,
+  dtS: number,
+  gEffMps2: number,
+): number {
+  const safeVh = Number.isFinite(vhMps) ? vhMps : 0;
+  if (!Number.isFinite(dtS) || dtS <= 0 || !Number.isFinite(speedMps)) {
+    return clamp(safeVh, -30, 30);
+  }
+  const prevV = Number.isFinite(prevSpeedMps) ? prevSpeedMps : speedMps;
+  const vAvg = 0.5 * (speedMps + prevV);
+  const dvDt = (speedMps - prevV) / dtS;
+  const gFloor = Math.max(0.5, Number.isFinite(gEffMps2) ? gEffMps2 : SOARING_G0_MPS2);
+  return clamp(safeVh + (vAvg * dvDt) / gFloor, -30, 30);
+}
+
+/** Classifies a Total-Energy climb rate into emerald climb, neutral, or amber sink. */
+export function classifyVarioRegime(teClimbMps: number): SoaringVarioRegime {
+  if (teClimbMps >= 0.35) return 'climb';
+  if (teClimbMps <= -0.35) return 'sink';
+  return 'neutral';
+}
+
+/** Computes a compact sailplane thermal-core centering cue from TE climb trend & turn direction. */
+export function computeThermalCenteringHint(
+  teClimbMps: number,
+  prevTeClimbMps: number,
+  yawDeltaRad: number,
+): ThermalCenteringHint {
+  if (!Number.isFinite(teClimbMps) || teClimbMps < 0.45) return 'search';
+  const dTe = teClimbMps - (Number.isFinite(prevTeClimbMps) ? prevTeClimbMps : teClimbMps);
+  if (Math.abs(dTe) <= 0.12) return 'centered';
+  if (dTe > 0) {
+    if (yawDeltaRad < -0.01) return 'left';
+    if (yawDeltaRad > 0.01) return 'right';
+    return 'centered';
+  }
+  return yawDeltaRad >= 0 ? 'left' : 'right';
+}
+
+export function formatCenteringLabel(hint: ThermalCenteringHint): string {
+  switch (hint) {
+    case 'left':
+      return '◀ Bank Left';
+    case 'centered':
+      return '● Centered';
+    case 'right':
+      return 'Bank Right ▶';
+    case 'search':
+      return 'Search Lift';
+  }
+}
+
+export function formatXcDistanceKm(distM: number): string {
+  const safe = Number.isFinite(distM) && distM > 0 ? distM : 0;
+  const km = safe / 1_000;
+  return km >= 10 ? `${km.toFixed(1)} km` : `${km.toFixed(2)} km`;
+}
+
+export function createSoaringTracker(): SoaringTrackerState {
+  return {
+    anchorPos: null,
+    anchorTimeMs: Number.NaN,
+    anchorYawRad: 0,
+    lastVel: { vs: 0, vu: 0, vh: 0 },
+    lastSpeedMps: 0,
+    lastTeClimbMps: 0,
+    smoothedTeClimbMps: 0,
+    lastCentering: 'search',
+    currentXcDistM: 0,
+    bestXcDistM: 0,
+    maxAltitudeM: 0,
+  };
+}
+
+export function resetSoaringTracker(state: SoaringTrackerState, clearBest = true): void {
+  state.anchorPos = null;
+  state.anchorTimeMs = Number.NaN;
+  state.anchorYawRad = 0;
+  state.lastVel = { vs: 0, vu: 0, vh: 0 };
+  state.lastSpeedMps = 0;
+  state.lastTeClimbMps = 0;
+  state.smoothedTeClimbMps = 0;
+  state.lastCentering = 'search';
+  state.currentXcDistM = 0;
+  if (clearBest) {
+    state.bestXcDistM = 0;
+    state.maxAltitudeM = 0;
+  }
+}
+
+/**
+ * Advances the soaring instrument tracker with 120 Hz-safe `>= 10 ms` velocity anchoring,
+ * wrap-safe cross-country distance accumulation, and O'Neill low-g L/D calculation.
+ */
+export function stepSoaringTracker(
+  state: SoaringTrackerState,
+  spec: RingSpec | null | undefined,
+  pos: Readonly<RingPos>,
+  yawRad: number,
+  nowMs: number,
+  groundH?: number,
+): SoaringSnapshot {
+  const safeH = Number.isFinite(pos.h) ? pos.h : 0;
+  const aglM =
+    typeof groundH === 'number' && Number.isFinite(groundH)
+      ? Math.max(0, safeH - groundH)
+      : Math.max(0, safeH);
+  const airborne = aglM > 2.5;
+  const C =
+    spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const gEff = computeEffectiveGravityMps2(spec, safeH);
+
+  if (!state.anchorPos || !Number.isFinite(state.anchorTimeMs)) {
+    state.anchorPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+    state.anchorTimeMs = nowMs;
+    state.anchorYawRad = Number.isFinite(yawRad) ? yawRad : 0;
+    state.lastVel = { vs: 0, vu: 0, vh: 0 };
+    state.lastSpeedMps = 0;
+    state.lastTeClimbMps = 0;
+    state.smoothedTeClimbMps = 0;
+    state.lastCentering = 'search';
+  } else {
+    const dtS = (nowMs - state.anchorTimeMs) / 1_000;
+    if (dtS >= SOARING_MIN_DT_S && dtS <= SOARING_MAX_DT_S) {
+      const ds = deltaPosS(state.anchorPos, pos, C);
+      const du = pos.u - state.anchorPos.u;
+      const dh = safeH - state.anchorPos.h;
+      const horizStepM = Math.hypot(ds, du);
+
+      if (horizStepM > SOARING_TELEPORT_GUARD_M) {
+        // Guard against teleports inflating cross-country distance or spiking TE climb.
+        state.lastVel = { vs: 0, vu: 0, vh: 0 };
+        state.lastSpeedMps = 0;
+        state.lastTeClimbMps = 0;
+        state.smoothedTeClimbMps = 0;
+        state.lastCentering = 'search';
+      } else {
+        const vs = ds / dtS;
+        const vu = du / dtS;
+        const vh = dh / dtS;
+        const speedMps = Math.hypot(vs, vu, vh);
+        const rawTe = computeTotalEnergyClimbMps(vh, speedMps, state.lastSpeedMps, dtS, gEff);
+        const alpha = clamp(dtS / 0.35, 0.15, 1);
+        const smoothedTe = state.smoothedTeClimbMps + alpha * (rawTe - state.smoothedTeClimbMps);
+        const dYaw = shortestYawDeltaRad(state.anchorYawRad, yawRad);
+
+        state.lastCentering = computeThermalCenteringHint(smoothedTe, state.lastTeClimbMps, dYaw);
+        state.lastTeClimbMps = smoothedTe;
+        state.smoothedTeClimbMps = smoothedTe;
+        state.lastVel = { vs, vu, vh };
+        state.lastSpeedMps = speedMps;
+
+        if (airborne) {
+          state.currentXcDistM += horizStepM;
+          if (state.currentXcDistM > state.bestXcDistM) {
+            state.bestXcDistM = state.currentXcDistM;
+          }
+          if (safeH > state.maxAltitudeM) {
+            state.maxAltitudeM = safeH;
+          }
+        } else {
+          state.currentXcDistM = 0;
+        }
+      }
+
+      state.anchorPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+      state.anchorTimeMs = nowMs;
+      state.anchorYawRad = Number.isFinite(yawRad) ? yawRad : state.anchorYawRad;
+    } else if (dtS > SOARING_MAX_DT_S || dtS < 0) {
+      state.anchorPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+      state.anchorTimeMs = nowMs;
+      state.anchorYawRad = Number.isFinite(yawRad) ? yawRad : 0;
+      state.lastVel = { vs: 0, vu: 0, vh: 0 };
+      state.lastSpeedMps = 0;
+      state.lastTeClimbMps = 0;
+      state.smoothedTeClimbMps = 0;
+      state.lastCentering = 'search';
+    }
+    // For 0 <= dtS < 0.01 (e.g., 120 Hz frames or timer firing right after a view tick),
+    // keep anchorPos/anchorTimeMs intact and reuse the steady velocity & TE estimate.
+  }
+
+  const te = round2(state.smoothedTeClimbMps);
+  const { effectiveLD, lowGBoostFactor } = computeEffectiveGlideRatio(spec, safeH);
+  const ringName =
+    spec && typeof spec.name === 'string' && spec.name.trim().length > 0 ? spec.name : 'Ringworld';
+
+  return {
+    ringName,
+    isCylinder: spec?.ends === 'caps',
+    altitudeM: round1(safeH),
+    aglM: round1(aglM),
+    airborne,
+    speedMps: round1(state.lastSpeedMps),
+    verticalSpeedMps: round2(state.lastVel.vh),
+    teClimbMps: te,
+    varioNorm: round2(clamp(te / SOARING_VARIO_RANGE_MPS, -1, 1)),
+    regime: classifyVarioRegime(te),
+    centering: state.lastCentering,
+    centeringLabel: formatCenteringLabel(state.lastCentering),
+    effectiveLD,
+    lowGBoostFactor,
+    currentXcDistM: round1(state.currentXcDistM),
+    bestXcDistM: round1(state.bestXcDistM),
+    maxAltitudeM: round1(state.maxAltitudeM),
+  };
+}
+
+interface GuardKeyLike {
+  readonly code?: string;
+  readonly altKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly repeat?: boolean;
+  readonly isComposing?: boolean;
+  readonly defaultPrevented?: boolean;
+  readonly target?: unknown;
+  readonly composedPath?: () => readonly unknown[];
+}
+
+interface GuardDocLike {
+  readonly activeElement?: unknown;
+  readonly documentElement?: { readonly classList?: { contains(c: string): boolean } };
+  readonly querySelector?: (selector: string) => unknown;
+}
+
+function isEditableTarget(el: unknown): boolean {
+  if (!el || typeof el !== 'object') return false;
+  const node = el as { tagName?: string; isContentEditable?: boolean };
+  if (node.isContentEditable) return true;
+  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+/**
+ * Guards collision-free `Alt+Shift+6` (`Digit6`) against bare `Digit6` (ring class switch),
+ * `Shift+6`, other modifiers, IME composition, editable inputs, open modals, and Clean View.
+ */
+export function shouldToggleSoaringHud(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing) return false;
+  if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
+  if (ev.code !== 'Digit6') return false;
+
+  const target =
+    typeof ev.composedPath === 'function' ? (ev.composedPath()[0] ?? ev.target) : ev.target;
+  if (isEditableTarget(target) || isEditableTarget(doc?.activeElement)) return false;
+
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return false;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('dialog[open]') != null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
+        doc.querySelector('.aw-ui.aw-clean') != null
+      ) {
+        return false;
+      }
+    } catch {
+      // Tolerate minimal stub documents.
+    }
+  }
+  return true;
+}

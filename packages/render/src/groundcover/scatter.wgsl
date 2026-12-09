@@ -24,6 +24,9 @@ struct GroundCoverParams {
   wind: vec4<f32>,          // gust, wave, flutter phase (see groundcover.wgsl), unused
   prevWind: vec4<f32>,      // prev origin wind phases, prev windStrength
   windOrigin: vec4<f32>,    // wrapped world wind origin (s, u), motionScale (0|1), microTimeS
+  // O'Neill Option B transparent window strips (0 on open rings & Option A continuous land):
+  // x: bandPairs, y: bandPairs / circumferenceM, z: camera strip phase [0, 1), w: reserved
+  oneillWindow: vec4<f32>,
 };
 
 struct ClumpInstance {
@@ -261,6 +264,9 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
     (params.gridInfo.x - frame.originToCamera.x) + cellRelS * CELL_SIZE_M,
     (params.gridInfo.y - frame.originToCamera.y) + cellRelU * CELL_SIZE_M,
   );
+  if (params.oneillWindow.x > 0.5 && fract(params.oneillWindow.z + toRoot.x * params.oneillWindow.y) >= 0.5) {
+    return false;
+  }
   let dist2 = dot(toRoot, toRoot);
   let maxRangeM = params.gridInfo.z;
   let maxRange2 = maxRangeM * maxRangeM;

@@ -395,7 +395,7 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
         queue: {
           writeBuffer: vi.fn(
             (_buf: GPUBuffer, _off: number, src: ArrayBufferView | ArrayBuffer) => {
-              if (src instanceof Float32Array && src.length === 28) {
+              if (src instanceof Float32Array && src.length === 32) {
                 writtenParams.push(new Float32Array(src));
               }
             },
@@ -1565,5 +1565,208 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       'let sparkleRough = max(0.032, min(baseRough * 0.65, 0.09));',
     );
     expect(WATER_SHADER_WGSL).toContain('let windDrive = smoothstep(2.0, 10.5, windSpeed)');
+  });
+
+  it('culls pure O’Neill Option B window-strip water tiles, packs oneillWindow uniforms, and suppresses window underwater fog', async () => {
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      STORAGE: 128,
+      VERTEX: 32,
+      INDEX: 16,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      TEXTURE_BINDING: 4,
+      COPY_DST: 2,
+      RENDER_ATTACHMENT: 16,
+    });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    try {
+      const bandedRing: RingSpec = {
+        ...ring,
+        radiusM: 3_200,
+        widthM: 32_000,
+        circumferenceM: 20_480,
+        ends: 'caps',
+        bands: 6,
+        generator: 'oneill-banded-v1',
+      };
+      const optionARing: RingSpec = {
+        ...bandedRing,
+        bands: 1,
+        generator: 'oneill-habitat-v1',
+      };
+      const writtenParams: Float32Array[] = [];
+      const device = {
+        limits: { maxTextureArrayLayers: 128 },
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: {
+          writeBuffer: vi.fn(
+            (_buf: GPUBuffer, _off: number, src: ArrayBufferView | ArrayBuffer) => {
+              if (src instanceof Float32Array && src.length === 32) {
+                writtenParams.push(new Float32Array(src));
+              }
+            },
+          ),
+          writeTexture: vi.fn(),
+        },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ cacheCapacity: 16 });
+      await pass.init(device, bandedRing);
+
+      // Strip 0 Land tile at ts = 52 (s = 3,328..3,392 m, p = 0.4875..0.4969 < 0.5)
+      // Straddling tile at ts = 53 (s = 3,392..3,456 m, crosses p = 0.5 at 3,413.33 m)
+      // Pure Strip 1 Window tile at ts = 60 (s = 3,840..3,904 m, p = 0.5625..0.5719 >= 0.5)
+      pass.upsertTile(
+        generateSyntheticWaterTile(
+          bandedRing,
+          'w:banded',
+          { level: 0, ts: 52, tu: 0 },
+          'stormy-sea',
+        ),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(
+          bandedRing,
+          'w:banded',
+          { level: 0, ts: 53, tu: 0 },
+          'stormy-sea',
+        ),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(
+          bandedRing,
+          'w:banded',
+          { level: 0, ts: 60, tu: 0 },
+          'stormy-sea',
+        ),
+      );
+
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      // View from ts0 = 51 (s = 3,264 m) looking along +s across all 3 tiles:
+      // land (52) & boundary (53) draw; pure window tile (60) is culled on CPU!
+      pass.encode({
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        timeS: 1,
+        quality: 'medium',
+        ring: bandedRing,
+        origin: { absS: 51 * 64, u: 0 },
+        view: { ts0: 51, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.1, fovRad: 1.2, timeS: 1 },
+      } as unknown as WaterFrameContext);
+      expect(pass.stats.drawnTiles).toBe(2);
+      const bandedP = writtenParams.at(-1);
+      expect(bandedP?.[28]).toBeCloseTo(3, 5);
+      expect(bandedP?.[29]).toBeCloseTo(3 / 20_480, 7);
+      expect(bandedP?.[30]).toBeCloseTo(((51 * 64) / 20_480) * 3, 5);
+
+      // Submerged camera inside Window Strip 1 (ts0 = 60, h = -2 m) must NOT trigger underwater fog!
+      pass.encode({
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        timeS: 2,
+        quality: 'medium',
+        ring: bandedRing,
+        origin: { absS: 60 * 64, u: 0 },
+        view: { ts0: 60, s: 16, u: 0, h: -2, yaw: 0, pitch: 0, fovRad: 1.2, timeS: 2 },
+      } as unknown as WaterFrameContext);
+      expect(pass.stats.underwaterDepthM).toBe(0);
+
+      // Submerged camera inside Land Strip 0 (ts0 = 52, h = -2 m) DOES trigger underwater fog!
+      pass.encode({
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        timeS: 3,
+        quality: 'medium',
+        ring: bandedRing,
+        origin: { absS: 52 * 64, u: 0 },
+        view: { ts0: 52, s: 16, u: 0, h: -2, yaw: 0, pitch: 0, fovRad: 1.2, timeS: 3 },
+      } as unknown as WaterFrameContext);
+      expect(pass.stats.underwaterDepthM).toBeGreaterThan(0);
+
+      // Option A (bands = 1): all 3 tiles draw and oneillWindow stays strictly zero!
+      pass.setRing(optionARing);
+      pass.upsertTile(
+        generateSyntheticWaterTile(
+          optionARing,
+          'w:optA',
+          { level: 0, ts: 52, tu: 0 },
+          'stormy-sea',
+        ),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(
+          optionARing,
+          'w:optA',
+          { level: 0, ts: 53, tu: 0 },
+          'stormy-sea',
+        ),
+      );
+      pass.upsertTile(
+        generateSyntheticWaterTile(
+          optionARing,
+          'w:optA',
+          { level: 0, ts: 60, tu: 0 },
+          'stormy-sea',
+        ),
+      );
+      pass.encode({
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        timeS: 4,
+        quality: 'medium',
+        ring: optionARing,
+        origin: { absS: 51 * 64, u: 0 },
+        view: { ts0: 51, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.1, fovRad: 1.2, timeS: 4 },
+      } as unknown as WaterFrameContext);
+      expect(pass.stats.drawnTiles).toBe(3);
+      const optAP = writtenParams.at(-1);
+      expect(optAP?.[28]).toBe(0);
+      expect(optAP?.[29]).toBe(0);
+      expect(optAP?.[30]).toBe(0);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

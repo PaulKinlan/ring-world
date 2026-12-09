@@ -740,4 +740,80 @@ describe('flight-deck hotkey guards, boot lifecycle & lazy flag (#736, #1844)', 
       (globalThis as { window?: Window }).window = prevWin;
     }
   });
+
+  it('computes altitude-tapered gravity, Coriolis, and microgravity envelope inside closed O’Neill cylinders (#2219)', () => {
+    const islandThree = makeSpec({
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 262_144,
+      gravityG: 1,
+      spinMps: Math.sqrt(9.80665 * 3_200),
+      rimWallHeightM: 0,
+    });
+
+    // Open ring remains strictly non-cylinder with null axial metadata
+    const openTelemetry = computeFlightDeckTelemetry({
+      spec: makeSpec(),
+      pos: { ts0: 0, s: 0, u: 0, h: 1_600 },
+      look: [0, 0],
+    });
+    expect(openTelemetry.isCylinder).toBe(false);
+    expect(openTelemetry.cylinderAxisRadiusM).toBeNull();
+    expect(openTelemetry.microgravityZone).toBeNull();
+    expect(openTelemetry.effectiveG).toBeCloseTo(1, 3);
+
+    // At hull floor (h = 0): full 1.0 g, r = 3,200 m, surface zone
+    const floorT = computeFlightDeckTelemetry({
+      spec: islandThree,
+      pos: { ts0: 0, s: 0, u: 0, h: 0 },
+      look: [Math.PI / 2, 0],
+    });
+    expect(floorT.isCylinder).toBe(true);
+    expect(floorT.cylinderAxisRadiusM).toBeCloseTo(3_200, 1);
+    expect(floorT.effectiveG).toBeCloseTo(1, 3);
+    expect(floorT.microgravityZone).toBe('surface');
+    expect(floorT.status).toBe('nominal');
+
+    // Halfway to the spin axis (h = 1,600 m): 0.5 g, r = 1,600 m, exact cylinder Coriolis
+    const midT = computeFlightDeckTelemetry({
+      spec: islandThree,
+      pos: { ts0: 0, s: 20, u: 0, h: 1_600 },
+      prevPos: { ts0: 0, s: 0, u: 0, h: 1_590 },
+      dtS: 1,
+      look: [0, 0],
+    });
+    expect(midT.isCylinder).toBe(true);
+    expect(midT.cylinderAxisRadiusM).toBeCloseTo(1_600, 1);
+    expect(midT.effectiveG).toBeGreaterThan(0.5); // spinward +20 m/s increases weight above 0.5 g
+    expect(midT.effectiveG).toBeLessThan(0.75);
+    expect(midT.coriolisSpinwardMps2).toBeGreaterThan(2); // 2 * omega * 20 m/s (~2.21 m/s^2)
+    expect(midT.coriolisTotalMps2).toBeGreaterThan(midT.coriolisSpinwardMps2);
+
+    // Near central spin axis (h = 3,000 m, r = 200 m -> ~0.0625 g): MICROGRAVITY / AXIS without stall
+    const axisT = computeFlightDeckTelemetry({
+      spec: islandThree,
+      pos: { ts0: 0, s: 4, u: 0, h: 3_000 },
+      prevPos: { ts0: 0, s: 0, u: 0, h: 3_000 },
+      dtS: 1,
+      look: [Math.PI / 2, 0],
+      profile: 'flycycle',
+    });
+    expect(axisT.isCylinder).toBe(true);
+    expect(axisT.cylinderAxisRadiusM).toBeCloseTo(200, 1);
+    expect(axisT.effectiveG).toBeLessThan(0.15);
+    expect(axisT.status).toBe('microgravity');
+    expect(axisT.statusLabel).toBe('MICROGRAVITY / AXIS');
+
+    const env = createFakeEnv();
+    const ui = createFlightDeckUi({ doc: env.doc });
+    ui.setVisible(true);
+    ui.update(axisT);
+    expect(ui.root.textContent).toContain('MICROGRAVITY / AXIS');
+    expect(ui.root.textContent).toContain('AXIS r 200 m');
+    expect(ui.root.textContent).toContain('Microgravity axis corridor');
+    ui.destroy();
+  });
 });

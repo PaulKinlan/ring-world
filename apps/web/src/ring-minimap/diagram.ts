@@ -1,0 +1,490 @@
+// Pure orbital & O'Neill cylinder cross-section math + zero-`innerHTML` SVG diagram renderer
+// for `?flags=ring-minimap` (#3377).
+import { absS, floorMod, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { tAt } from '../world.ts';
+
+export const RING_MINIMAP_FLAG = 'ring-minimap';
+export const RING_MINIMAP_HOTKEY = 'Alt+Shift+5';
+export const RING_MINIMAP_EVENT = 'arcward:ring-minimap';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const TWO_PI = Math.PI * 2;
+const VIEWBOX_SIZE = 160;
+const CENTER = 80;
+const RING_RADIUS = 56;
+const ORBITAL_SEGMENTS = 24;
+
+export type MinimapMode = 'orbital' | 'cylinder';
+export type TerminatorZone = 'day' | 'terminator' | 'night';
+
+export interface ArcSegment {
+  readonly index: number;
+  readonly startRad: number;
+  readonly endRad: number;
+  readonly pathD: string;
+}
+
+export interface OrbitalTerminatorSegment extends ArcSegment {
+  readonly zone: TerminatorZone;
+  readonly dayFraction: number;
+}
+
+export interface CylinderStripSegment extends ArcSegment {
+  readonly kind: 'land' | 'window';
+  readonly stripNumber: number;
+}
+
+export interface MinimapSnapshot {
+  readonly mode: MinimapMode;
+  readonly isCylinder: boolean;
+  readonly bandPairs: number;
+  readonly totalBands: number;
+  readonly azimuthFraction: number;
+  readonly azimuthDeg: number;
+  /** Normalized radial position inside the diagram (`1` = rim/ground, `0` = central `0g` axis). */
+  readonly radialFraction: number;
+  /** Player dot coordinates in SVG `0..160` space. */
+  readonly dotX: number;
+  readonly dotY: number;
+  /** Cross-width / axial position normalized to `[0, 1]` (`0` = `-W/2`, `0.5` = `0`, `1` = `+W/2`). */
+  readonly acrossNorm: number;
+  readonly acrossLabel: string;
+  readonly distToBoundaryM: number;
+  readonly altitudeM: number;
+  readonly effectiveGravityG: number;
+  readonly stripLabel: string;
+  readonly lightingZone: TerminatorZone;
+  readonly orbitalSegments: readonly OrbitalTerminatorSegment[];
+  readonly cylinderStrips: readonly CylinderStripSegment[];
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return Math.max(lo, Math.min(hi, v));
+}
+
+/**
+ * Exact Option B band-pair count matching `packages/worldgen/src/generators/oneill-banded-v1.ts`
+ * (`#3109`): returns `0` for continuous Option A cylinders, or `bands / 2` (`3` for `bands: 6`).
+ */
+export function resolveCylinderBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
+    const rounded = Math.round(raw);
+    if (rounded % 2 === 0) return Math.min(12, rounded / 2);
+    return Math.min(12, rounded);
+  }
+  if (spec.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/** Classifies a `[0, 1)` local day fraction into sunlit day, twilight terminator, or shadow night. */
+export function classifyDayZone(dayFraction: number): TerminatorZone {
+  const f = floorMod(Number.isFinite(dayFraction) ? dayFraction : 0.5, 1);
+  if ((f >= 0.21 && f <= 0.28) || (f >= 0.72 && f <= 0.79)) return 'terminator';
+  if (f > 0.28 && f < 0.72) return 'day';
+  return 'night';
+}
+
+/** Formats an SVG circular arc path segment from `startRad` to `endRad` (0 rad at 12 o'clock, CW). */
+export function buildArcPathD(
+  cx: number,
+  cy: number,
+  radius: number,
+  startRad: number,
+  endRad: number,
+): string {
+  const a0 = startRad - Math.PI / 2;
+  const a1 = endRad - Math.PI / 2;
+  const x0 = cx + radius * Math.cos(a0);
+  const y0 = cy + radius * Math.sin(a0);
+  const x1 = cx + radius * Math.cos(a1);
+  const y1 = cy + radius * Math.sin(a1);
+  const largeArc = endRad - startRad > Math.PI ? 1 : 0;
+  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${radius.toFixed(2)} ${radius.toFixed(2)} 0 ${largeArc} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+
+/** Computes 24 orbital daylight/terminator/night segments around an Open Ringworld. */
+export function computeOrbitalTerminatorSegments(
+  spec: RingSpec,
+  timeS: number,
+): OrbitalTerminatorSegment[] {
+  const circ =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
+  const step = TWO_PI / ORBITAL_SEGMENTS;
+  const out: OrbitalTerminatorSegment[] = [];
+  for (let i = 0; i < ORBITAL_SEGMENTS; i += 1) {
+    const midFrac = (i + 0.5) / ORBITAL_SEGMENTS;
+    const samplePos = fromAbsS(midFrac * circ, circ, 0, 0);
+    let dayFraction = 0.5;
+    try {
+      const raw = tAt(spec, samplePos, timeS);
+      if (Number.isFinite(raw)) dayFraction = floorMod(raw, 1);
+    } catch {
+      dayFraction = 0.5;
+    }
+    const startRad = i * step;
+    const endRad = (i + 1) * step;
+    out.push({
+      index: i,
+      startRad,
+      endRad,
+      pathD: buildArcPathD(CENTER, CENTER, RING_RADIUS, startRad, endRad),
+      zone: classifyDayZone(dayFraction),
+      dayFraction,
+    });
+  }
+  return out;
+}
+
+/**
+ * Computes exact alternating Land & Window arcs for an Option B O'Neill Cylinder (`bands = 2 * pairs`),
+ * following the exact `#3109` convention (`floor(f * totalBands) % 2 === 0` => Land, `=== 1` => Window).
+ */
+export function computeCylinderStripSegments(bandPairs: number): CylinderStripSegment[] {
+  if (bandPairs <= 0) return [];
+  const total = bandPairs * 2;
+  const step = TWO_PI / total;
+  const out: CylinderStripSegment[] = [];
+  for (let i = 0; i < total; i += 1) {
+    const isLand = i % 2 === 0;
+    const startRad = i * step;
+    const endRad = (i + 1) * step;
+    out.push({
+      index: i,
+      startRad,
+      endRad,
+      pathD: buildArcPathD(CENTER, CENTER, RING_RADIUS, startRad, endRad),
+      kind: isLand ? 'land' : 'window',
+      stripNumber: Math.floor(i / 2) + 1,
+    });
+  }
+  return out;
+}
+
+function formatDistanceLabel(meters: number): string {
+  const safe = Math.max(0, Number.isFinite(meters) ? meters : 0);
+  if (safe >= 1000) return `${(safe / 1000).toFixed(1)} km`;
+  return `${Math.round(safe)} m`;
+}
+
+/** Computes the complete deterministic minimap snapshot for the live `RingSpec`, `pos`, and `timeS`. */
+export function computeMinimapSnapshot(
+  spec: RingSpec,
+  pos: RingPos,
+  timeS: number,
+): MinimapSnapshot {
+  const isCylinder = spec.ends === 'caps';
+  const mode: MinimapMode = isCylinder ? 'cylinder' : 'orbital';
+  const circ =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
+  const radiusM = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : circ / TWO_PI;
+  const halfWidthM = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 1;
+
+  const sAbs = absS(pos);
+  const azimuthFraction = floorMod(sAbs, circ) / circ;
+  const azimuthDeg = azimuthFraction * 360;
+  const altitudeM = Number.isFinite(pos.h) ? pos.h : 0;
+  const uM = Number.isFinite(pos.u) ? pos.u : 0;
+
+  // Radial position inside diagram: Open Ring sits on perimeter (1.0); O'Neill moves inward toward 0g center as h -> R.
+  const radialFraction = isCylinder ? clamp(1 - altitudeM / radiusM, 0, 1) : 1;
+  const dotRadius = RING_RADIUS * radialFraction;
+  const theta = azimuthFraction * TWO_PI - Math.PI / 2;
+  const dotX = CENTER + dotRadius * Math.cos(theta);
+  const dotY = CENTER + dotRadius * Math.sin(theta);
+
+  const acrossNorm = clamp((uM / halfWidthM + 1) * 0.5, 0, 1);
+  const distToBoundaryM = Math.max(0, halfWidthM - Math.abs(uM));
+
+  const g0 = Number.isFinite(spec.gravityG) && spec.gravityG > 0 ? spec.gravityG : 1;
+  const effectiveGravityG = isCylinder ? g0 * radialFraction : g0;
+
+  const bandPairs = resolveCylinderBandPairs(spec);
+  const totalBands = bandPairs * 2;
+
+  let stripLabel = 'Continuous Land';
+  if (isCylinder && bandPairs > 0) {
+    const bandIdx = Math.floor(azimuthFraction * totalBands) % totalBands;
+    const isLand = bandIdx % 2 === 0;
+    const num = Math.floor(bandIdx / 2) + 1;
+    stripLabel = isLand ? `Land ${num}/${bandPairs}` : `Window ${num}/${bandPairs}`;
+  } else if (!isCylinder) {
+    stripLabel = `Az ${azimuthDeg.toFixed(1)}°`;
+  }
+
+  let lightingZone: TerminatorZone = 'day';
+  try {
+    lightingZone = classifyDayZone(tAt(spec, pos, timeS));
+  } catch {
+    lightingZone = 'day';
+  }
+
+  const acrossLabel = isCylinder
+    ? `End-Cap ${formatDistanceLabel(distToBoundaryM)}`
+    : `Rim ${formatDistanceLabel(distToBoundaryM)}`;
+
+  return {
+    mode,
+    isCylinder,
+    bandPairs,
+    totalBands,
+    azimuthFraction,
+    azimuthDeg,
+    radialFraction,
+    dotX,
+    dotY,
+    acrossNorm,
+    acrossLabel,
+    distToBoundaryM,
+    altitudeM,
+    effectiveGravityG,
+    stripLabel,
+    lightingZone,
+    orbitalSegments: isCylinder ? [] : computeOrbitalTerminatorSegments(spec, timeS),
+    cylinderStrips: isCylinder ? computeCylinderStripSegments(bandPairs) : [],
+  };
+}
+
+function createSvgNode(
+  doc: Document,
+  tag: string,
+  attrs: Record<string, string | number>,
+): Element {
+  const el =
+    typeof doc.createElementNS === 'function'
+      ? doc.createElementNS(SVG_NS, tag)
+      : doc.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+export interface MinimapDiagramDom {
+  readonly svg: Element;
+  readonly update: (snap: MinimapSnapshot) => void;
+}
+
+function zoneStroke(zone: TerminatorZone): string {
+  if (zone === 'day') return '#f5c96b';
+  if (zone === 'terminator') return '#e88d67';
+  return '#354d73';
+}
+
+/**
+ * Creates a pure zero-`innerHTML` SVG diagram that dynamically switches between Open Ringworld
+ * orbital mode and O'Neill Cylinder cross-section mode (Option A continuous / Option B 3+3 bands).
+ */
+export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
+  const svg = createSvgNode(doc, 'svg', {
+    class: 'aw-rm-svg',
+    viewBox: `0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`,
+    role: 'img',
+    'aria-label': 'Orbital and habitat cross-section map',
+  });
+
+  const backdrop = createSvgNode(doc, 'circle', {
+    cx: CENTER,
+    cy: CENTER,
+    r: RING_RADIUS,
+    fill: 'rgba(8, 14, 22, 0.72)',
+    stroke: 'rgba(180, 224, 255, 0.22)',
+    'stroke-width': 1.5,
+  });
+  svg.appendChild(backdrop);
+
+  const ringsGroup = createSvgNode(doc, 'g', { 'data-layer': 'arcs' });
+  svg.appendChild(ringsGroup);
+
+  const guideGroup = createSvgNode(doc, 'g', { 'data-layer': 'guides' });
+  const halfGRing = createSvgNode(doc, 'circle', {
+    cx: CENTER,
+    cy: CENTER,
+    r: (RING_RADIUS * 0.5).toFixed(1),
+    fill: 'none',
+    stroke: 'rgba(159, 208, 255, 0.3)',
+    'stroke-width': 1,
+    'stroke-dasharray': '3 3',
+    'data-guide': 'half-g-ring',
+  });
+  const axisDot = createSvgNode(doc, 'circle', {
+    cx: CENTER,
+    cy: CENTER,
+    r: 3.5,
+    fill: '#f5c96b',
+    'data-guide': 'center-mark',
+  });
+  guideGroup.appendChild(halfGRing);
+  guideGroup.appendChild(axisDot);
+  svg.appendChild(guideGroup);
+
+  const radialTether = createSvgNode(doc, 'line', {
+    x1: CENTER,
+    y1: CENTER - RING_RADIUS,
+    x2: CENTER,
+    y2: CENTER - RING_RADIUS,
+    stroke: 'rgba(123, 224, 195, 0.65)',
+    'stroke-width': 1.5,
+    'stroke-dasharray': '2 2',
+    'data-marker': 'radial-tether',
+  });
+  svg.appendChild(radialTether);
+
+  const playerHalo = createSvgNode(doc, 'circle', {
+    cx: CENTER,
+    cy: CENTER - RING_RADIUS,
+    r: 7,
+    fill: 'rgba(123, 224, 195, 0.25)',
+    'data-marker': 'player-halo',
+  });
+  const playerDot = createSvgNode(doc, 'circle', {
+    cx: CENTER,
+    cy: CENTER - RING_RADIUS,
+    r: 4,
+    fill: '#7be0c3',
+    stroke: '#071620',
+    'stroke-width': 1.5,
+    'data-marker': 'player-dot',
+  });
+  svg.appendChild(playerHalo);
+  svg.appendChild(playerDot);
+
+  let renderedKey = '';
+
+  const clearChildren = (el: Element): void => {
+    while (el.firstChild) {
+      el.removeChild(el.firstChild);
+    }
+  };
+
+  const update = (snap: MinimapSnapshot): void => {
+    const key = snap.isCylinder
+      ? `cyl:${snap.bandPairs}`
+      : `orb:${snap.orbitalSegments.map((s) => s.zone[0]).join('')}`;
+
+    if (key !== renderedKey) {
+      renderedKey = key;
+      clearChildren(ringsGroup);
+
+      if (snap.isCylinder) {
+        if (snap.bandPairs === 0) {
+          ringsGroup.appendChild(
+            createSvgNode(doc, 'circle', {
+              cx: CENTER,
+              cy: CENTER,
+              r: RING_RADIUS,
+              fill: 'none',
+              stroke: '#5ec996',
+              'stroke-width': 6,
+              'data-strip': 'continuous-land',
+            }),
+          );
+        } else {
+          for (const seg of snap.cylinderStrips) {
+            ringsGroup.appendChild(
+              createSvgNode(doc, 'path', {
+                d: seg.pathD,
+                fill: 'none',
+                stroke: seg.kind === 'land' ? '#5ec996' : 'rgba(116, 220, 255, 0.78)',
+                'stroke-width': seg.kind === 'land' ? 6.5 : 4.5,
+                'stroke-linecap': 'butt',
+                'data-strip': seg.kind,
+              }),
+            );
+          }
+        }
+        halfGRing.removeAttribute('hidden');
+        halfGRing.removeAttribute('display');
+        axisDot.setAttribute('fill', '#9fd0ff');
+        axisDot.setAttribute('r', '3');
+      } else {
+        for (const seg of snap.orbitalSegments) {
+          ringsGroup.appendChild(
+            createSvgNode(doc, 'path', {
+              d: seg.pathD,
+              fill: 'none',
+              stroke: zoneStroke(seg.zone),
+              'stroke-width': 6,
+              'stroke-linecap': 'butt',
+              'data-zone': seg.zone,
+            }),
+          );
+        }
+        halfGRing.setAttribute('hidden', '');
+        halfGRing.setAttribute('display', 'none');
+        axisDot.setAttribute('fill', '#f5c96b');
+        axisDot.setAttribute('r', '4.5');
+      }
+    }
+
+    const theta = snap.azimuthFraction * TWO_PI - Math.PI / 2;
+    const rimX = CENTER + RING_RADIUS * Math.cos(theta);
+    const rimY = CENTER + RING_RADIUS * Math.sin(theta);
+
+    if (snap.isCylinder) {
+      radialTether.removeAttribute('hidden');
+      radialTether.removeAttribute('display');
+      radialTether.setAttribute('x1', rimX.toFixed(2));
+      radialTether.setAttribute('y1', rimY.toFixed(2));
+      radialTether.setAttribute('x2', snap.dotX.toFixed(2));
+      radialTether.setAttribute('y2', snap.dotY.toFixed(2));
+    } else {
+      radialTether.setAttribute('hidden', '');
+      radialTether.setAttribute('display', 'none');
+    }
+
+    playerHalo.setAttribute('cx', snap.dotX.toFixed(2));
+    playerHalo.setAttribute('cy', snap.dotY.toFixed(2));
+    playerDot.setAttribute('cx', snap.dotX.toFixed(2));
+    playerDot.setAttribute('cy', snap.dotY.toFixed(2));
+
+    svg.setAttribute(
+      'aria-label',
+      snap.isCylinder
+        ? `O'Neill cylinder cross-section: ${snap.stripLabel}, ${snap.effectiveGravityG.toFixed(2)} g, ${snap.acrossLabel}`
+        : `Ringworld orbital map: ${snap.stripLabel}, ${snap.lightingZone}, ${snap.acrossLabel}`,
+    );
+  };
+
+  return { svg, update };
+}
+
+/**
+ * Guards collision-free `Alt+Shift+5` (`Digit5`, avoiding bare `Digit1..Digit6` class switches and
+ * `Shift+5`) against IME, repeat, wrong modifiers, editable/Shadow DOM targets, open modal dialogs,
+ * and Clean View `.aw-clean`.
+ */
+export function shouldIgnoreRingMinimapHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || !doc) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
+  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
+  if (e.code !== 'Digit5') return true;
+  const rawTarget =
+    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
+  if (
+    isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
+    isEditableKeyTarget(doc.activeElement)
+  ) {
+    return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
+        doc.querySelector('.aw-ui.aw-clean') != null
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore querySelector failures on minimal stubs.
+    }
+  }
+  return false;
+}

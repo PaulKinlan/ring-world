@@ -82,6 +82,11 @@ body:has(.aw-ui.aw-clean) .aw-flight-deck {
   background: rgba(88, 28, 135, 0.35);
   color: #f3e8ff;
 }
+.aw-fd-badge[data-status='microgravity'] {
+  border-color: rgba(129, 140, 248, 0.8);
+  background: rgba(49, 46, 129, 0.48);
+  color: #e0e7ff;
+}
 .aw-fd-close {
   appearance: none;
   border: 1px solid rgba(148, 197, 255, 0.3);
@@ -552,7 +557,10 @@ export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): Fligh
     hdgCard.sub.textContent = `P ${formatSigned(t.pitchDeg, 1)}° · R ${formatSigned(t.bankDeg, 1)}°`;
 
     ringCard.val.textContent = `${t.effectiveG.toFixed(3)} g`;
-    ringCard.sub.textContent = `Δg ${formatSigned(t.deltaCentrifugalG, 4)} · 2ωv ${t.coriolisTotalMps2.toFixed(3)} m/s²`;
+    ringCard.sub.textContent =
+      t.isCylinder && t.cylinderAxisRadiusM !== null
+        ? `AXIS r ${t.cylinderAxisRadiusM.toFixed(0)} m · 2ωv ${t.coriolisTotalMps2.toFixed(3)} m/s²`
+        : `Δg ${formatSigned(t.deltaCentrifugalG, 4)} · 2ωv ${t.coriolisTotalMps2.toFixed(3)} m/s²`;
 
     boostPctText.textContent = t.boostActive
       ? `${t.boostChargePct}% BOOST`
@@ -568,6 +576,10 @@ export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): Fligh
       setStatus(
         `Vacuum regime (${t.altMslM.toFixed(0)} m MSL, density ${t.airDensity.toFixed(3)}).`,
       );
+    } else if (t.status === 'microgravity') {
+      const axisStr =
+        t.cylinderAxisRadiusM !== null ? `${t.cylinderAxisRadiusM.toFixed(0)} m` : '0 m';
+      setStatus(`Microgravity axis corridor (r = ${axisStr}, ${t.effectiveG.toFixed(2)} g).`);
     } else if (t.status === 'boost') {
       setStatus(`Boost active (${t.speedMps.toFixed(0)} m/s, capacitor ${t.boostChargePct}%).`);
     } else if (root.dataset.open === 'true') {

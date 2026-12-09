@@ -25,15 +25,16 @@ const MAX_PASS_BARS = 6;
 const CSS = `
 .aw-pp-root {
   position: fixed;
-  left: 12px;
-  bottom: 52px;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
   z-index: 12;
   font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
   color: #f1f5f9;
   pointer-events: auto;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
 }
 body:has(.aw-ui.aw-clean) .aw-pp-root,

@@ -604,7 +604,7 @@ export function attachLivingExploreDrawer(
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;
-    if (open && ev.code === 'Escape' && !ev.defaultPrevented) {
+    if (open && ev.code === 'Escape' && !ev.defaultPrevented && !hasOpenModalDialog(doc)) {
       ev.preventDefault();
       setOpen(false);
       safeCall(() => dom?.trigger.focus?.());
@@ -614,7 +614,8 @@ export function attachLivingExploreDrawer(
     ev.preventDefault();
     setOpen(!open);
   };
-  // Register in capture phase so Escape closes Explore Modes before boot-time `capture.ts` calls preventDefault().
+  // Register in capture phase so Escape closes Explore Modes before boot-time `capture.ts` calls
+  // preventDefault(), while checking `!hasOpenModalDialog(doc)` so any modal dialog above closes first.
   win?.addEventListener('keydown', onKeyDown as EventListener, true);
 
   safeCall(() =>

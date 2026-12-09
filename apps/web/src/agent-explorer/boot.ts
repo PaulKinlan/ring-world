@@ -64,7 +64,13 @@ export function isSharedWorldPath(pathname: string | null | undefined): boolean 
 }
 
 function isCleanViewActive(doc: Document | undefined): boolean {
-  if (!doc || typeof doc.querySelector !== 'function') return false;
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Fake DOMs in unit tests or locked frames may throw on classList access.
+  }
+  if (typeof doc.querySelector !== 'function') return false;
   try {
     return doc.querySelector('.aw-ui.aw-clean') != null;
   } catch {
@@ -72,12 +78,58 @@ function isCleanViewActive(doc: Document | undefined): boolean {
   }
 }
 
+function hasOpenModalOrAriaDialog(doc: Document | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Ignore errors from incomplete test Document mocks.
+  }
+  if (typeof doc.querySelector !== 'function') return false;
+  try {
+    return doc.querySelector('[aria-modal="true"]:not([hidden])') !== null;
+  } catch {
+    return false;
+  }
+}
+
+function isEditableRoleElement(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof (target as Element).getAttribute !== 'function') return false;
+  try {
+    const role = (target as Element).getAttribute('role')?.toLowerCase();
+    return role === 'textbox' || role === 'searchbox' || role === 'combobox';
+  } catch {
+    return false;
+  }
+}
+
+function isAnyEditableTarget(e: KeyboardEvent, doc: Document | undefined): boolean {
+  if (isEditableKeyTarget(e.target) || isEditableRoleElement(e.target)) return true;
+  try {
+    const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+    if (composed && (isEditableKeyTarget(composed) || isEditableRoleElement(composed))) {
+      return true;
+    }
+  } catch {
+    // Ignore errors from synthetic events without full composedPath support.
+  }
+  try {
+    const activeEl = doc?.activeElement;
+    if (activeEl && (isEditableKeyTarget(activeEl) || isEditableRoleElement(activeEl))) {
+      return true;
+    }
+  } catch {
+    // Ignore errors from restricted or mock Document.activeElement.
+  }
+  return false;
+}
+
 export function shouldToggleAgentExplorerKey(e: KeyboardEvent, doc?: Document): boolean {
-  if (e.repeat || e.isComposing) return false;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return false;
   if (e.code !== AGENT_EXPLORER_HOTKEY_CODE) return false;
-  if (isEditableKeyTarget(e.target)) return false;
-  if (doc && (hasOpenModalDialog(doc) || isCleanViewActive(doc))) return false;
+  if (isAnyEditableTarget(e, doc)) return false;
+  if (doc && (hasOpenModalOrAriaDialog(doc) || isCleanViewActive(doc))) return false;
   return true;
 }
 
@@ -118,6 +170,7 @@ function ensureStyles(doc: Document): void {
   color: #f0f6fc;
   pointer-events: none;
 }
+html.aw-clean .aw-ae-root,
 body:has(.aw-ui.aw-clean) .aw-ae-root {
   display: none;
 }
@@ -635,8 +688,11 @@ export function attachAgentExplorer(
   // Capture-phase keyboard handler so Escape closes cleanly before input capture calls preventDefault().
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
-    if (e.key === 'Escape' && open) {
-      if (isEditableKeyTarget(e.target) || (doc && hasOpenModalDialog(doc))) return;
+    if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+    if ((e.key === 'Escape' || e.code === 'Escape') && open) {
+      if (isAnyEditableTarget(e, doc) || isCleanViewActive(doc) || hasOpenModalOrAriaDialog(doc)) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       controller.setOpen(false);

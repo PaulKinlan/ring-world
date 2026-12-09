@@ -7,7 +7,7 @@
 // - Log-encoded coarse depth for `waterSurface` (`rgba16float`) so float16 never overflows (#349).
 // - Schlick Fresnel reflectance (`F0 = 0.02` for air-water interface).
 import type { WaterLook } from '@arcward/content';
-import { type QualityLevel, WATER_KIND_IDS } from '@arcward/core';
+import { floorMod, type QualityLevel, WATER_KIND_IDS } from '@arcward/core';
 
 export const WATER_F0 = 0.02;
 export const WATER_DETAIL_PERIOD_M = 4096;
@@ -366,4 +366,41 @@ export function waterBathymetryScale(
   const g = (1 + (1.36 - 1) * sw) * (1 + (0.54 - 1) * dw) * deepLuma;
   const b = (1 + (1.3 - 1) * sw) * (1 + (0.92 - 1) * dw) * deepLuma;
   return [r, g, b];
+}
+
+/**
+ * Returns true when an entire circumferential water span `[camAbsS + camDs0, camAbsS + camDs1]`
+ * (padded by up to `2 m` for Gerstner horizontal excursion) lies strictly inside a single O'Neill
+ * Option B transparent window strip (`p = fract(sNorm * bandPairs) >= 0.5`).
+ * Always returns `false` for open rings (`bandPairs <= 0`), boundary-straddling tiles, or tiles
+ * wider than one window strip so GPU fragment discard handles every boundary pixel-accurately.
+ */
+export function isWaterSpanStrictlyInOneillWindow(
+  camAbsS: number,
+  camDs0: number,
+  camDs1: number,
+  circumferenceM: number,
+  bandPairs: number,
+): boolean {
+  if (
+    !Number.isFinite(bandPairs) ||
+    bandPairs <= 0 ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camDs0) ||
+    !Number.isFinite(camDs1)
+  ) {
+    return false;
+  }
+  const spanS = camDs1 - camDs0;
+  if (!(spanS >= 0)) return false;
+  const windowWidthM = circumferenceM / (2 * bandPairs);
+  const padM = Math.min(2, windowWidthM * 0.01);
+  const totalSpan = spanS + 2 * padM;
+  if (totalSpan >= windowWidthM) return false;
+  const s0 = camAbsS + camDs0 - padM;
+  const p0 = floorMod((floorMod(s0, circumferenceM) / circumferenceM) * bandPairs, 1);
+  const pSpan = (totalSpan / circumferenceM) * bandPairs;
+  return p0 >= 0.5 && p0 + pSpan <= 1.0;
 }

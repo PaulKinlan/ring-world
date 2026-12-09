@@ -11,6 +11,7 @@ import {
   type SubmitEditClientResult,
 } from './client.ts';
 import {
+  isSharedEditsCleanViewActive,
   isSharedWorldPathname,
   SHARED_EDITS_DELTA_EVENT,
   SHARED_EDITS_OP_EVENT,
@@ -19,6 +20,7 @@ import {
   type SharedEditDeltaEventDetail,
   type SharedEditOpInput,
   type SharedEditsStatus,
+  shouldHandleSharedEditsEscape,
   shouldToggleSharedEditsHud,
 } from './types.ts';
 
@@ -27,12 +29,13 @@ const STYLE_ATTR = 'data-aw-shared-edits-style';
 const HUD_CSS = `
 .aw-se-root {
   position: fixed;
-  left: 14px;
-  bottom: 60px;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 14;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
   color: #f1f5f9;
@@ -309,12 +312,18 @@ export function attachSharedEdits(
     return drawerOpen;
   };
 
+  const focusPillButton = (): void => {
+    if (!pillBtn || isSharedEditsCleanViewActive(doc)) return;
+    safeCall(() => pillBtn?.focus?.());
+  };
+
   const onRootKeyDown = (ev: Event): void => {
     const keyEv = ev as KeyboardEvent;
     if (keyEv.code === 'Escape') {
-      if (drawerOpen) {
+      if (drawerOpen && shouldHandleSharedEditsEscape(keyEv, doc)) {
+        keyEv.preventDefault?.();
         setOpen(false);
-        pillBtn?.focus?.();
+        focusPillButton();
       }
       return;
     }
@@ -358,7 +367,7 @@ export function attachSharedEdits(
     closeBtn.setAttribute('aria-label', 'Close Shared World Edits drawer');
     closeBtn.addEventListener('click', () => {
       setOpen(false);
-      pillBtn?.focus?.();
+      focusPillButton();
     });
     head.appendChild(title);
     head.appendChild(closeBtn);
@@ -430,16 +439,18 @@ export function attachSharedEdits(
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape' && drawerOpen) {
+    if (drawerOpen && shouldHandleSharedEditsEscape(keyEv, doc)) {
+      keyEv.preventDefault?.();
       setOpen(false);
-      pillBtn?.focus?.();
+      focusPillButton();
       return;
     }
     if (!shouldToggleSharedEditsHud(keyEv, doc)) return;
     keyEv.preventDefault?.();
     toggleOpen();
   };
-  // Use capture phase so Escape closes the drawer before input capture calls preventDefault().
+  // Use capture phase so Escape closes the drawer before input capture calls preventDefault(),
+  // while respecting modals (native & ARIA), IME, editable targets, modifiers, and Clean View.
   win?.addEventListener?.('keydown', onWindowKeyDown, true);
 
   const onOpEvent = (ev: Event): void => {

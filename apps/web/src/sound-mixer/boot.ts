@@ -1,0 +1,593 @@
+// Interactive Live Soundscape & Acoustic Mixer (`?flags=sound-mixer`).
+// Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, top-center zero-overlap dock,
+// collision-free `Alt+Shift+4` (`Digit4`), capture-phase `Escape`, localStorage persistence,
+// live AudioDirector & a11y-settings sync, and full idempotent `stop()`.
+import type { App } from '../app.ts';
+import { hasOpenModalDialog } from '../keyboard-guards.ts';
+import {
+  A11Y_SETTINGS_CHANGE_EVENT_NAME,
+  A11Y_SETTINGS_EVENT_NAME,
+  type AcousticEnvironmentBadge,
+  AUDIO_DIRECTOR_GLOBAL_KEY,
+  AUDIO_DIRECTOR_STATUS_EVENT_NAME,
+  type AudioDirectorBridgeLike,
+  applyMixerToDirector,
+  classifyAcousticEnvironment,
+  DEFAULT_SOUND_MIXER_STATE,
+  loadSoundMixerState,
+  normalizeSoundMixerState,
+  SOUND_MIXER_CHANNELS,
+  SOUND_MIXER_EVENT,
+  type SoundMixerChannelId,
+  type SoundMixerState,
+  type StorageLike,
+  saveSoundMixerState,
+  shouldToggleSoundMixer,
+} from './model.ts';
+
+const STYLE_ID = 'aw-sound-mixer-style';
+const styleRefCounts = new WeakMap<Document, number>();
+
+const SOUND_MIXER_CSS = `
+.aw-sm-root {
+  position: fixed;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 37;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #f0f6ff;
+}
+.aw-sm-pill {
+  pointer-events: auto;
+  appearance: none;
+  border: 1px solid rgba(176, 222, 255, 0.36);
+  border-radius: 999px;
+  background: rgba(10, 16, 26, 0.88);
+  color: #f0f6ff;
+  font: inherit;
+  padding: 6px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+}
+.aw-sm-pill:hover,
+.aw-sm-pill:focus-visible {
+  background: rgba(18, 28, 44, 0.94);
+  outline: 2px solid #93d5ff;
+  outline-offset: 2px;
+}
+.aw-sm-panel {
+  pointer-events: auto;
+  width: 288px;
+  max-width: calc(100vw - 28px);
+  border: 1px solid rgba(176, 222, 255, 0.34);
+  border-radius: 12px;
+  background: rgba(10, 16, 26, 0.93);
+  color: #f0f6ff;
+  padding: 12px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.aw-sm-panel[hidden] {
+  display: none;
+}
+.aw-sm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.aw-sm-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f9ff;
+}
+.aw-sm-btn {
+  appearance: none;
+  border: 1px solid rgba(190, 224, 255, 0.38);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.09);
+  color: #f0f6ff;
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 9px;
+  cursor: pointer;
+}
+.aw-sm-btn:hover,
+.aw-sm-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.2);
+  outline: 2px solid #93d5ff;
+  outline-offset: 1px;
+}
+.aw-sm-btn[aria-pressed="true"],
+.aw-sm-btn[aria-checked="true"] {
+  background: rgba(56, 152, 236, 0.34);
+  border-color: #93d5ff;
+  color: #ffffff;
+}
+.aw-sm-badge {
+  border: 1px solid rgba(176, 222, 255, 0.28);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.aw-sm-badge-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #b7e2ff;
+}
+.aw-sm-badge[data-kind="oneill-hall"] .aw-sm-badge-title {
+  color: #86efac;
+}
+.aw-sm-badge[data-kind="vacuum"] .aw-sm-badge-title {
+  color: #fcd34d;
+}
+.aw-sm-badge-detail {
+  font-size: 11px;
+  color: #c8def5;
+}
+.aw-sm-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.aw-sm-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-rows: auto auto;
+  gap: 2px 8px;
+  align-items: center;
+}
+.aw-sm-row-label {
+  font-size: 11px;
+  color: #d9ebff;
+}
+.aw-sm-row-val {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #f4f9ff;
+}
+.aw-sm-range {
+  grid-column: 1 / -1;
+  width: 100%;
+  accent-color: #7cc6ff;
+  cursor: pointer;
+}
+.aw-sm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+html.aw-clean .aw-sm-root,
+body:has(.aw-ui.aw-clean) .aw-sm-root,
+.aw-clean .aw-sm-root {
+  display: none;
+}
+`;
+
+export interface AttachSoundMixerOptions {
+  readonly doc?: Document | null;
+  readonly win?: Window | null;
+  readonly storage?: StorageLike | null;
+  readonly resolveDirector?: () => AudioDirectorBridgeLike | null;
+  readonly mountHud?: boolean;
+}
+
+export interface SoundMixerController {
+  readonly expanded: boolean;
+  getState(): SoundMixerState;
+  getEnvironment(): AcousticEnvironmentBadge;
+  setChannel(id: SoundMixerChannelId, value: number): SoundMixerState;
+  setMono(mono: boolean): SoundMixerState;
+  setMuted(muted: boolean): SoundMixerState;
+  resetDefaults(): SoundMixerState;
+  setExpanded(next: boolean): void;
+  toggleExpanded(): boolean;
+  stop(): void;
+}
+
+function safeCall(fn: (() => void) | undefined | null): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown errors.
+  }
+}
+
+function acquireStyle(doc: Document): () => void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prev + 1);
+  if (prev === 0 && doc.head && typeof doc.createElement === 'function') {
+    try {
+      if (!doc.getElementById(STYLE_ID)) {
+        const style = doc.createElement('style');
+        style.id = STYLE_ID;
+        style.textContent = SOUND_MIXER_CSS;
+        doc.head.appendChild(style);
+      }
+    } catch {
+      // Tolerate stub documents.
+    }
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const cur = styleRefCounts.get(doc) ?? 0;
+    if (cur <= 1) {
+      styleRefCounts.delete(doc);
+      try {
+        doc.getElementById(STYLE_ID)?.remove();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    } else {
+      styleRefCounts.set(doc, cur - 1);
+    }
+  };
+}
+
+function dispatchDocEvent(doc: Document | null | undefined, name: string, detail: unknown): void {
+  if (!doc || typeof doc.dispatchEvent !== 'function') return;
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(name, { detail }));
+    } else {
+      doc.dispatchEvent({ type: name, detail } as unknown as Event);
+    }
+  } catch {
+    // Isolate listener errors.
+  }
+}
+
+function defaultStorage(win: Window | null): StorageLike | null {
+  try {
+    return win?.localStorage ?? (typeof localStorage !== 'undefined' ? localStorage : null);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Attaches the `?flags=sound-mixer` interactive soundscape & acoustic mixer controller.
+ */
+export function attachSoundMixer(
+  app: App,
+  opts: AttachSoundMixerOptions = {},
+): SoundMixerController {
+  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
+  const storage = opts.storage !== undefined ? opts.storage : defaultStorage(win);
+  const resolveDirector =
+    opts.resolveDirector ??
+    (() => {
+      if (!win) return null;
+      const hook = (win as unknown as Record<string, unknown>)[AUDIO_DIRECTOR_GLOBAL_KEY];
+      return hook && typeof hook === 'object' ? (hook as AudioDirectorBridgeLike) : null;
+    });
+  const shouldMount = opts.mountHud !== false && doc != null;
+
+  let stopped = false;
+  let expanded = false;
+  let syncingDirector = false;
+  let emittingA11y = false;
+  let state: SoundMixerState = loadSoundMixerState(storage);
+  let env: AcousticEnvironmentBadge = classifyAcousticEnvironment(app.spec);
+  let releaseStyle: (() => void) | null = null;
+
+  let rootEl: HTMLDivElement | null = null;
+  let pillBtn: HTMLButtonElement | null = null;
+  let panelEl: HTMLDivElement | null = null;
+  let badgeEl: HTMLDivElement | null = null;
+  let badgeTitleEl: HTMLSpanElement | null = null;
+  let badgeDetailEl: HTMLSpanElement | null = null;
+  let muteBtn: HTMLButtonElement | null = null;
+  let monoBtn: HTMLButtonElement | null = null;
+  const sliderInputs = new Map<SoundMixerChannelId, HTMLInputElement>();
+  const sliderVals = new Map<SoundMixerChannelId, HTMLSpanElement>();
+
+  const render = (): void => {
+    if (stopped || !pillBtn) return;
+    pillBtn.setAttribute('aria-expanded', String(expanded));
+    const pct = Math.round(state.master * 100);
+    pillBtn.textContent = state.muted
+      ? `Mixer · Muted · ${env.shortLabel} (Alt+Shift+4)`
+      : `Mixer · ${pct}% · ${env.shortLabel} (Alt+Shift+4)`;
+
+    if (badgeEl && badgeTitleEl && badgeDetailEl) {
+      badgeEl.dataset.kind = env.kind;
+      badgeTitleEl.textContent = env.label;
+      badgeDetailEl.textContent = env.detail;
+    }
+    for (const ch of SOUND_MIXER_CHANNELS) {
+      const val = state[ch.id];
+      const valPct = Math.round(val * 100);
+      const input = sliderInputs.get(ch.id);
+      if (input) input.value = String(valPct);
+      const out = sliderVals.get(ch.id);
+      if (out) out.textContent = `${valPct}%`;
+    }
+    if (muteBtn) {
+      muteBtn.setAttribute('aria-pressed', String(state.muted));
+      muteBtn.textContent = state.muted ? 'Unmute All' : 'Mute All';
+    }
+    if (monoBtn) {
+      monoBtn.setAttribute('aria-checked', String(state.mono));
+      monoBtn.textContent = state.mono ? 'Mono: On' : 'Mono: Off';
+    }
+  };
+
+  const applyToDirector = (syncMuted: boolean): void => {
+    if (syncingDirector) return;
+    syncingDirector = true;
+    try {
+      applyMixerToDirector(state, resolveDirector(), { syncMuted });
+    } finally {
+      syncingDirector = false;
+    }
+  };
+
+  const commitState = (next: SoundMixerState, syncA11yMono = false): SoundMixerState => {
+    if (stopped) return state;
+    const prevMuted = state.muted;
+    state = normalizeSoundMixerState(next);
+    saveSoundMixerState(storage, state);
+    applyToDirector(prevMuted !== state.muted);
+    if (syncA11yMono) {
+      emittingA11y = true;
+      try {
+        dispatchDocEvent(doc, A11Y_SETTINGS_CHANGE_EVENT_NAME, { monoAudio: state.mono });
+      } finally {
+        emittingA11y = false;
+      }
+    }
+    render();
+    dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
+    return state;
+  };
+
+  const setExpanded = (next: boolean): void => {
+    if (stopped) return;
+    expanded = Boolean(next);
+    if (panelEl) panelEl.hidden = !expanded;
+    if (pillBtn) pillBtn.setAttribute('aria-expanded', String(expanded));
+    dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
+  };
+
+  const toggleExpanded = (): boolean => {
+    setExpanded(!expanded);
+    return expanded;
+  };
+
+  const onRootKeyDown = (ev: Event): void => {
+    const keyEv = ev as KeyboardEvent;
+    if (keyEv.code !== 'Escape' && !shouldToggleSoundMixer(keyEv, doc)) {
+      ev.stopPropagation();
+    }
+  };
+
+  if (shouldMount && doc && typeof doc.createElement === 'function') {
+    releaseStyle = acquireStyle(doc);
+    rootEl = doc.createElement('div');
+    rootEl.className = 'aw-sm-root';
+    rootEl.setAttribute('role', 'region');
+    rootEl.setAttribute('aria-label', 'Soundscape and acoustic mixer');
+
+    pillBtn = doc.createElement('button');
+    pillBtn.type = 'button';
+    pillBtn.className = 'aw-sm-pill';
+    pillBtn.setAttribute('aria-expanded', 'false');
+    pillBtn.addEventListener('click', () => toggleExpanded());
+
+    panelEl = doc.createElement('div');
+    panelEl.className = 'aw-sm-panel';
+    panelEl.hidden = true;
+
+    const head = doc.createElement('div');
+    head.className = 'aw-sm-head';
+    const title = doc.createElement('h2');
+    title.className = 'aw-sm-title';
+    title.textContent = 'Soundscape & Acoustic Mixer';
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'aw-sm-btn';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => {
+      setExpanded(false);
+      pillBtn?.focus?.();
+    });
+    head.appendChild(title);
+    head.appendChild(closeBtn);
+
+    badgeEl = doc.createElement('div');
+    badgeEl.className = 'aw-sm-badge';
+    badgeEl.dataset.kind = env.kind;
+    badgeTitleEl = doc.createElement('span');
+    badgeTitleEl.className = 'aw-sm-badge-title';
+    badgeDetailEl = doc.createElement('span');
+    badgeDetailEl.className = 'aw-sm-badge-detail';
+    badgeEl.appendChild(badgeTitleEl);
+    badgeEl.appendChild(badgeDetailEl);
+
+    const sliders = doc.createElement('div');
+    sliders.className = 'aw-sm-sliders';
+    for (const ch of SOUND_MIXER_CHANNELS) {
+      const row = doc.createElement('div');
+      row.className = 'aw-sm-row';
+      const inputId = `aw-sm-range-${ch.id}`;
+      const label = doc.createElement('label');
+      label.className = 'aw-sm-row-label';
+      label.htmlFor = inputId;
+      label.textContent = ch.label;
+      const valSpan = doc.createElement('span');
+      valSpan.className = 'aw-sm-row-val';
+      const input = doc.createElement('input');
+      input.id = inputId;
+      input.type = 'range';
+      input.className = 'aw-sm-range';
+      input.min = '0';
+      input.max = '100';
+      input.step = '1';
+      input.setAttribute('aria-label', `${ch.label} volume`);
+      input.addEventListener('input', () => {
+        const nextVal = Number(input.value) / 100;
+        commitState({ ...state, [ch.id]: nextVal });
+      });
+      sliderInputs.set(ch.id, input);
+      sliderVals.set(ch.id, valSpan);
+      row.appendChild(label);
+      row.appendChild(valSpan);
+      row.appendChild(input);
+      sliders.appendChild(row);
+    }
+
+    const actions = doc.createElement('div');
+    actions.className = 'aw-sm-actions';
+    muteBtn = doc.createElement('button');
+    muteBtn.type = 'button';
+    muteBtn.className = 'aw-sm-btn';
+    muteBtn.addEventListener('click', () => {
+      commitState({ ...state, muted: !state.muted });
+    });
+    monoBtn = doc.createElement('button');
+    monoBtn.type = 'button';
+    monoBtn.className = 'aw-sm-btn';
+    monoBtn.setAttribute('role', 'switch');
+    monoBtn.addEventListener('click', () => {
+      commitState({ ...state, mono: !state.mono }, true);
+    });
+    const resetBtn = doc.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'aw-sm-btn';
+    resetBtn.textContent = 'Reset';
+    resetBtn.addEventListener('click', () => {
+      commitState({ ...DEFAULT_SOUND_MIXER_STATE }, true);
+    });
+    actions.appendChild(muteBtn);
+    actions.appendChild(monoBtn);
+    actions.appendChild(resetBtn);
+
+    panelEl.appendChild(head);
+    panelEl.appendChild(badgeEl);
+    panelEl.appendChild(sliders);
+    panelEl.appendChild(actions);
+
+    rootEl.appendChild(pillBtn);
+    rootEl.appendChild(panelEl);
+    rootEl.addEventListener('keydown', onRootKeyDown);
+    (doc.body ?? doc.documentElement)?.appendChild(rootEl);
+  }
+
+  const onWindowKeyDown = (ev: Event): void => {
+    if (stopped) return;
+    const keyEv = ev as KeyboardEvent;
+    if (keyEv.code === 'Escape' && expanded && !hasOpenModalDialog(doc ?? undefined)) {
+      setExpanded(false);
+      pillBtn?.focus?.();
+      return;
+    }
+    if (!shouldToggleSoundMixer(keyEv, doc)) return;
+    keyEv.preventDefault?.();
+    toggleExpanded();
+  };
+  win?.addEventListener?.('keydown', onWindowKeyDown, true);
+
+  const onA11ySettings = (ev: Event): void => {
+    if (stopped || emittingA11y) return;
+    const detail = (
+      ev as CustomEvent<{
+        preferences?: { monoAudio?: unknown };
+        monoAudio?: unknown;
+      }>
+    ).detail;
+    const nextMono =
+      typeof detail?.preferences?.monoAudio === 'boolean'
+        ? detail.preferences.monoAudio
+        : typeof detail?.monoAudio === 'boolean'
+          ? detail.monoAudio
+          : null;
+    if (nextMono !== null && nextMono !== state.mono) {
+      commitState({ ...state, mono: nextMono }, false);
+    }
+  };
+  doc?.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings);
+  doc?.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings);
+
+  const onDirectorStatus = (): void => {
+    if (stopped || syncingDirector) return;
+    applyToDirector(true);
+  };
+  doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus);
+
+  const offRing = app.onRingChange?.(() => {
+    if (stopped) return;
+    env = classifyAcousticEnvironment(app.spec);
+    render();
+    dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
+  });
+
+  // Initial sync & render.
+  applyToDirector(true);
+  render();
+  dispatchDocEvent(doc, SOUND_MIXER_EVENT, { expanded, state, environment: env });
+
+  return {
+    get expanded(): boolean {
+      return expanded && !stopped;
+    },
+    getState: () => state,
+    getEnvironment: () => env,
+    setChannel(id: SoundMixerChannelId, value: number) {
+      return commitState({ ...state, [id]: value });
+    },
+    setMono(mono: boolean) {
+      return commitState({ ...state, mono: Boolean(mono) }, true);
+    },
+    setMuted(muted: boolean) {
+      return commitState({ ...state, muted: Boolean(muted) });
+    },
+    resetDefaults() {
+      return commitState({ ...DEFAULT_SOUND_MIXER_STATE }, true);
+    },
+    setExpanded,
+    toggleExpanded,
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      expanded = false;
+      safeCall(offRing);
+      safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
+      safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings));
+      safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings));
+      safeCall(() =>
+        doc?.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus),
+      );
+      safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
+      safeCall(() => rootEl?.remove?.());
+      rootEl = null;
+      pillBtn = null;
+      panelEl = null;
+      sliderInputs.clear();
+      sliderVals.clear();
+      safeCall(releaseStyle);
+      releaseStyle = null;
+    },
+  };
+}

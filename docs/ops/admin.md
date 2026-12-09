@@ -37,6 +37,8 @@ Local development: `pnpm dev` (or the collector's `dev:fixture`) serves the same
    pnpm -s logs errors --remote --since 1h --json
    pnpm logs reports --remote --type crash
    pnpm logs slow --remote --preview
+   pnpm logs worlds --remote
+   pnpm -s logs worlds --remote --json
    ```
 
    or straight from the API:
@@ -68,6 +70,9 @@ the next page. Rows have the same fields as `pnpm logs --json`.
 | `/admin/api/slow` | frames and long animation frames over budget, with spans (`pnpm logs slow`) | `budget` (ms) |
 | `/admin/api/sessions` | one row per session with record counts (default last 24 h) | |
 | `/admin/api/sessions/<id>` | everything one session sent, oldest first, up to 2000 rows per table; `truncated` and `next.offset` say when there is more | `limit`, `offset` |
+| `/admin/api/world/summary` | shared-worlds & AI-agent health totals, top active rings, and top active AI agents (`pnpm logs worlds --remote`) | `db` |
+| `POST /admin/api/world/rollback` | soft-hide (`hidden = 1`) shared `world_ops` by `authorId` (and optional `ringKey`) | JSON body |
+| `POST /admin/api/world/rollback-edits` | soft-hide (`hidden = 1`) Phase-3 `shared_edit_ops` by `ringKey` + `authorId` / `opIds` / `sinceMs` and invalidate affected snapshots | JSON body |
 
 Common parameters: `db` (`prod`, the default, or `preview`), `since` (`30s`, `15m`,
 `24h`, `7d`, epoch ms, ISO time or `all`), `before` (the `next.before` cursor of the previous page), `limit` (default 100, max 1000),

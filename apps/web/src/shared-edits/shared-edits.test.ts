@@ -397,12 +397,20 @@ describe('apps/web/src/shared-edits', () => {
   it('guards in-flight flushQueue() against concurrent undoLastLocalOp() and setRing() races', async () => {
     const pos: RingPos = { ts0: 0, s: 115, u: 10, h: 4 };
     const resolvers: Array<() => void> = [];
+    const fetchWaiters: Array<() => void> = [];
+    const waitForFetchCall = (): Promise<void> =>
+      resolvers.length > 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            fetchWaiters.push(resolve);
+          });
 
     const fetchFn = ((_input: RequestInfo | URL, _init?: RequestInit) =>
       new Promise<Response>((resolve) => {
         resolvers.push(() =>
           resolve(new Response(JSON.stringify({ ok: true, seq: 99 }), { status: 201 })),
         );
+        fetchWaiters.shift()?.();
       })) as unknown as typeof fetch;
 
     const client = createSharedEditsClient({
@@ -412,13 +420,14 @@ describe('apps/web/src/shared-edits', () => {
       authorId: 'explorer-1',
       sharedMode: true,
       fetchFn,
+      now: () => 10_000,
       pollIntervalMs: 0,
       doc: null,
       win: null,
       nav: { onLine: true },
     });
 
-    // Case 1: undoLastLocalOp() removes op-2 while op-1 is in flight; neither op-2 is re-added nor op-1 corrupted
+    // Case 1: undoLastLocalOp() removes op-1 while op-1 is in flight; neither op-1 is re-added nor op-2 corrupted
     client.submitEdit({
       kind: 'dig',
       action: 'carve',
@@ -427,6 +436,7 @@ describe('apps/web/src/shared-edits', () => {
       payload: { pos, radiusM: 1.0 },
     });
     const flush1 = client.flushQueue();
+    await waitForFetchCall();
     // Undo op-1 while its POST is still pending!
     const undone = client.undoLastLocalOp();
     expect(undone?.clientOpId).toBe('op-1');
@@ -440,9 +450,8 @@ describe('apps/web/src/shared-edits', () => {
     });
     // Resolve op-1's stale POST -> must NOT confirm op-1 and must NOT splice op-2!
     resolvers.shift()?.();
-    // Wait microtask for op-2's POST to start, then resolve op-2
-    await Promise.resolve();
-    await Promise.resolve();
+    // Deterministically await op-2's POST start, then resolve op-2
+    await waitForFetchCall();
     resolvers.shift()?.();
     await flush1;
 
@@ -458,6 +467,7 @@ describe('apps/web/src/shared-edits', () => {
       payload: { pos, radiusM: 1.0 },
     });
     const flush2 = client.flushQueue();
+    await waitForFetchCall();
     client.setRing('velvet-ridge', 262_144, true);
     resolvers.shift()?.();
     await flush2;
