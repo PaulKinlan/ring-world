@@ -386,6 +386,13 @@ const panel: Panel = {
       if (e.code !== 'KeyB' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (isEditableTarget(e.target)) return;
       if (doc.querySelector('dialog[open]') || el.closest('.aw-ui.aw-clean')) return;
+      // Yield KeyB to ?flags=signal-cairns when the signal cairns panel or flag is active (#974).
+      if (
+        state.address.flags.includes('signal-cairns') ||
+        doc.querySelector('[data-panel="cairns"]:not([hidden])')
+      ) {
+        return;
+      }
       e.preventDefault();
       saveCurrentVista();
     };
