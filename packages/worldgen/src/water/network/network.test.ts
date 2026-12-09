@@ -1,5 +1,6 @@
 // Invariants of the river and lake network (task worldgen-water-network, step 1).
 import { BUDGETS, type GenJob } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
@@ -531,18 +532,23 @@ describe('genWaterNetwork job', () => {
 describe('budget', () => {
   // Real budget: BUDGETS.waterNetworkMs (50 ms) per province in a worker; held by `pnpm bench`.
   // Fails only at ten times that (AGENTS.md rule 9).
-  it('one province in well under ten times the budget', () => {
+  it('one province in well under ten times the budget', async () => {
     for (const preset of CLASSES) {
       const ctx = ctxFor(`bench-${preset}`, preset);
       const ids = sampleIds(ctx).slice(0, 4);
       generateWaterNetwork(ctx, ids[0] as number); // ring-scale graph and JIT warm-up
-      const t0 = performance.now();
-      for (const id of ids) generateWaterNetwork(ctx, id);
-      const ms = (performance.now() - t0) / ids.length;
-      console.log(
-        `water network ${preset}: ${ms.toFixed(1)} ms per province (budget ${BUDGETS.waterNetworkMs})`,
+      const m = await measureBudget(
+        () => {
+          for (const id of ids) generateWaterNetwork(ctx, id);
+        },
+        { rounds: 3, warmups: 0 },
       );
-      expect(ms).toBeLessThan(10 * BUDGETS.waterNetworkMs);
+      const ms = m.ms / ids.length;
+      const normMs = m.normalisedMs / ids.length;
+      console.log(
+        `water network ${preset}: ${ms.toFixed(1)} ms (${normMs.toFixed(1)} ms norm, runner ${m.runnerFactor.toFixed(2)}) per province (budget ${BUDGETS.waterNetworkMs})`,
+      );
+      expect(normMs).toBeLessThan(10 * BUDGETS.waterNetworkMs);
     }
   }, 120_000);
 });
