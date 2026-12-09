@@ -3,6 +3,8 @@ import { debugRing } from '../debug/ring.ts';
 import {
   computeCameraWrapInto,
   computeMicroLifeBlendInto,
+  MICRO_LIFE_ALT_FADE_END_M,
+  MICRO_LIFE_ALT_FADE_START_M,
   MICRO_LIFE_BOX_XY_M,
   MICRO_LIFE_BOX_Z_M,
   MICRO_LIFE_HIGH_COUNT,
@@ -35,6 +37,28 @@ describe('micro-life deterministic config (#192 PR 2)', () => {
     computeMicroLifeBlendInto(ring, 0.03, 0.0, 0.2, out);
     expect(out.fireflyGain).toBeGreaterThan(0.8);
     expect(out.pollenGain).toBe(0);
+
+    // High-altitude views (>= 420 m, e.g. 520 m–12 km overlooks) and underwater fade cleanly to zero (#1177).
+    computeMicroLifeBlendInto(ring, 0.95, 1.0, 0.5, out, 50);
+    expect(out.pollenGain).toBeGreaterThan(0.8);
+    const lowPollen = out.pollenGain;
+    computeMicroLifeBlendInto(
+      ring,
+      0.95,
+      1.0,
+      0.5,
+      out,
+      (MICRO_LIFE_ALT_FADE_START_M + MICRO_LIFE_ALT_FADE_END_M) * 0.5,
+    );
+    expect(out.pollenGain).toBeGreaterThan(0.1);
+    expect(out.pollenGain).toBeLessThan(lowPollen * 0.75);
+    computeMicroLifeBlendInto(ring, 0.95, 1.0, 0.5, out, 520);
+    expect(out.pollenGain).toBe(0);
+    expect(out.fireflyGain).toBe(0);
+    expect(out.debrisGain).toBe(0);
+    computeMicroLifeBlendInto(ring, 0.95, 1.0, 0.5, out, -2);
+    expect(out.pollenGain).toBe(0);
+    expect(out.debrisGain).toBe(0);
   });
 
   it('biases crystalline diamond-dust tint smoothly on low-luminosity stars without class branching', () => {

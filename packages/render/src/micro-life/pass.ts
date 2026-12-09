@@ -44,6 +44,8 @@ export interface MicroLifeDebugOverride {
   readonly sunVisible?: number;
   /** Override gust strength in `[0, 1]`. */
   readonly gustStrength?: number;
+  /** Override camera altitude (metres) for altitude-fade tests. */
+  readonly altitudeM?: number;
 }
 
 export class MicroLifePass implements RenderPass {
@@ -175,8 +177,9 @@ export class MicroLifePass implements RenderPass {
     const skyLight = ov?.skyLight !== undefined ? ov.skyLight : sample.skyLight;
     const sunVisible = ov?.sunVisible !== undefined ? ov.sunVisible : sample.sunVisible;
     const gustStrength = ov?.gustStrength !== undefined ? ov.gustStrength : 0.35;
+    const altitudeM = ov?.altitudeM !== undefined ? ov.altitudeM : ctx.view.h;
 
-    computeMicroLifeBlendInto(ring, skyLight, sunVisible, gustStrength, this.#blend);
+    computeMicroLifeBlendInto(ring, skyLight, sunVisible, gustStrength, this.#blend, altitudeM);
     if (
       this.#blend.pollenGain <= 0.002 &&
       this.#blend.fireflyGain <= 0.002 &&

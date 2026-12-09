@@ -20,7 +20,11 @@ async function handleSurfaceAsset(request: Request, pathname: string, env: Env):
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response(JSON.stringify({ error: 'method not allowed' }), {
       status: 405,
-      headers: { Allow: 'GET, HEAD', 'Content-Type': 'application/json; charset=utf-8' },
+      headers: {
+        Allow: 'GET, HEAD',
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
     });
   }
   const res = await env.ASSETS.fetch(request);
@@ -86,6 +90,16 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),
   // and inject verified Open Graph / Twitter Card metadata (#175).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response(JSON.stringify({ error: 'method not allowed' }), {
+        status: 405,
+        headers: {
+          Allow: 'GET, HEAD',
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
     const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
     if (request.method === 'HEAD') {
       const headers = new Headers(res.headers);

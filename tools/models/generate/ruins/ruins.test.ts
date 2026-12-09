@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import { MODEL_LIMITS, type SourceMesh } from '@arcward/core';
+import { describe, it } from 'vitest';
+import {
+  buildRuinPiece,
+  RUIN_MATERIAL,
+  RUIN_MATERIALS,
+  RUIN_MODULE_M,
+  RUIN_PIECE_KINDS,
+  RUIN_SINK_M,
+  type RuinPieceKind,
+  ruinFootprint,
+  ruinStyle,
+} from './index.ts';
+
+const SEEDS = Array.from({ length: 24 }, (_, i) => (i * 2654435761) >>> 0);
+const LIMITS = MODEL_LIMITS.ruin;
+
+/** Edges (by welded position) used by other than exactly one triangle each way. */
+function openEdges(mesh: SourceMesh): number {
+  const key = (i: number) => {
+    const p = mesh.positions;
+    return `${Math.round((p[i * 3] as number) * 1e4)},${Math.round((p[i * 3 + 1] as number) * 1e4)},${Math.round((p[i * 3 + 2] as number) * 1e4)}`;
+  };
+  const ids = new Map<string, number>();
+  const weld = (i: number) => {
+    const k = key(i);
+    let v = ids.get(k);
+    if (v === undefined) {
+      v = ids.size;
+      ids.set(k, v);
+    }
+    return v;
+  };
+  const directed = new Map<string, number>();
+  for (let t = 0; t < mesh.indices.length; t += 3) {
+    const v = [0, 1, 2].map((j) => weld(mesh.indices[t + j] as number));
+    for (let j = 0; j < 3; j++) {
+      const e = `${v[j]}>${v[(j + 1) % 3]}`;
+      directed.set(e, (directed.get(e) ?? 0) + 1);
+    }
+  }
+  let bad = 0;
+  for (const [e, n] of directed) {
+    const [a, b] = e.split('>');
+    if (n !== 1 || directed.get(`${b}>${a}`) !== 1) bad++;
+  }
+  return bad;
+}
+
+function bounds(mesh: SourceMesh) {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < mesh.positions.length; i++) {
+    const v = mesh.positions[i] as number;
+    min[i % 3] = Math.min(min[i % 3] as number, v);
+    max[i % 3] = Math.max(max[i % 3] as number, v);
+  }
+  return { min, max };
+}
+
+/** Highest point in each of 12 slices across x and across z: the piece's outline. */
+function silhouette(mesh: SourceMesh, half: number): number[] {
+  const bins = 12;
+  const out = new Array(bins * 2).fill(0);
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    const x = mesh.positions[i] as number;
+    const y = mesh.positions[i + 1] as number;
+    const z = mesh.positions[i + 2] as number;
+    const bx = Math.floor(((x + half) / (2 * half)) * bins);
+    const bz = Math.floor(((z + half) / (2 * half)) * bins);
+    if (bx >= 0 && bx < bins) out[bx] = Math.max(out[bx], y);
+    if (bz >= 0 && bz < bins) out[bins + bz] = Math.max(out[bins + bz], y);
+  }
+  return out;
+}
+
+function halfWidth(kind: RuinPieceKind, seed: number): { x: number; z: number } {
+  const f = ruinFootprint(kind, seed);
+  return { x: (f.x * RUIN_MODULE_M) / 2, z: (f.z * RUIN_MODULE_M) / 2 };
+}
+
+// Building ~300 pieces takes several seconds on a shared CI machine.
+describe('ruin kit', { timeout: 120_000 }, () => {
+  for (const kind of RUIN_PIECE_KINDS) {
+    describe(kind, () => {
+      it('is made of closed solids', () => {
+        for (const seed of SEEDS) {
+          const mesh = buildRuinPiece(kind, seed);
+          assert.equal(openEdges(mesh), 0, `${kind} seed ${seed} has open or shared edges`);
+        }
+      });
+
+      it('faces outward: counter-clockwise front faces, positive volume', () => {
+        for (const seed of SEEDS.slice(0, 8)) {
+          const m = buildRuinPiece(kind, seed);
+          const p = m.positions;
+          let vol = 0;
+          for (let t = 0; t < m.indices.length; t += 3) {
+            const [a, b, c] = [0, 1, 2].map((j) => (m.indices[t + j] as number) * 3) as [
+              number,
+              number,
+              number,
+            ];
+            const ax = p[a] as number,
+              ay = p[a + 1] as number,
+              az = p[a + 2] as number;
+            const bx = p[b] as number,
+              by = p[b + 1] as number,
+              bz = p[b + 2] as number;
+            const cx = p[c] as number,
+              cy = p[c + 1] as number,
+              cz = p[c + 2] as number;
+            vol +=
+              (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6;
+            // Stored normals agree with the winding.
+            const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+            const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+            const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            const i = (m.indices[t] as number) * 3;
+            const d =
+              nx * (m.normals[i] as number) +
+              ny * (m.normals[i + 1] as number) +
+              nz * (m.normals[i + 2] as number);
+            assert.ok(d >= -1e-9, `${kind} ${seed}: triangle ${t / 3} faces against its normal`);
+          }
+          assert.ok(vol > 1, `${kind} ${seed}: volume ${vol}`);
+        }
+      });
+
+      it('fits the ruin limits and the SourceMesh layout', () => {
+        for (const seed of SEEDS) {
+          const m = buildRuinPiece(kind, seed);
+          const verts = m.positions.length / 3;
+          const tris = m.indices.length / 3;
+          assert.ok(tris > 200, `${kind} ${seed}: only ${tris} triangles`);
+          assert.ok(
+            tris <= (LIMITS.maxTrianglesPerLod[0] as number),
+            `${kind} ${seed}: ${tris} triangles`,
+          );
+          // Runtime file: 24-byte vertices plus finest-level indices and the coarser levels.
+          const bytes = verts * 24 + tris * 3 * 4 * 1.3;
+          assert.ok(bytes < LIMITS.maxFileBytes * 0.8, `${kind} ${seed}: about ${bytes} bytes`);
+          assert.equal(m.normals.length, verts * 3);
+          assert.equal(m.uvs.length, verts * 2);
+          assert.equal(m.materialIds.length, verts);
+          for (const i of m.indices) assert.ok(i < verts);
+          for (const id of m.materialIds) {
+            assert.ok(
+              Object.values(RUIN_MATERIAL).includes(id as never) && id < LIMITS.maxMaterials,
+            );
+          }
+          for (const u of m.uvs) assert.ok(u >= 0 && u <= 1);
+          for (let i = 0; i < verts; i++) {
+            const l = Math.hypot(
+              m.normals[i * 3] as number,
+              m.normals[i * 3 + 1] as number,
+              m.normals[i * 3 + 2] as number,
+            );
+            assert.ok(Math.abs(l - 1) < 1e-4, `normal ${i} has length ${l}`);
+          }
+        }
+      });
+
+      it('stands on its whole-module footprint, base at y = 0', () => {
+        for (const seed of SEEDS) {
+          const m = buildRuinPiece(kind, seed, { rubble: false });
+          const { min, max } = bounds(m);
+          const h = halfWidth(kind, seed);
+          const slack = 0.05; // weathering jitter
+          assert.ok(
+            (min[0] as number) >= -h.x - slack && (max[0] as number) <= h.x + slack,
+            `${kind} ${seed} x ${min[0]}..${max[0]}`,
+          );
+          assert.ok(
+            (min[2] as number) >= -h.z - slack && (max[2] as number) <= h.z + slack,
+            `${kind} ${seed} z ${min[2]}..${max[2]}`,
+          );
+          assert.ok(
+            Math.abs((min[1] as number) + RUIN_SINK_M) < 0.05,
+            `${kind} ${seed} base ${min[1]}`,
+          );
+          assert.ok((max[1] as number) > 0.5);
+          if (kind === 'wall' || kind === 'arch') {
+            // Ends flush with the module lines, so pieces butt end to end.
+            assert.ok(
+              Math.abs((min[0] as number) + h.x) < slack &&
+                Math.abs((max[0] as number) - h.x) < slack,
+            );
+          }
+        }
+      });
+
+      it('gives different silhouettes for different seeds', () => {
+        for (let i = 0; i + 1 < SEEDS.length; i++) {
+          const a = SEEDS[i] as number;
+          const b = SEEDS[i + 1] as number;
+          const half = Math.max(halfWidth(kind, a).x, halfWidth(kind, b).x);
+          const sa = silhouette(buildRuinPiece(kind, a, { rubble: false }), half);
+          const sb = silhouette(buildRuinPiece(kind, b, { rubble: false }), half);
+          let diff = 0;
+          for (let k = 0; k < sa.length; k++)
+            diff += Math.abs((sa[k] as number) - (sb[k] as number));
+          assert.ok(
+            diff / sa.length > 0.1,
+            `${kind} seeds ${a} and ${b} look alike (${diff / sa.length})`,
+          );
+        }
+      });
+
+      it('gives the same bytes for the same seed', () => {
+        for (const seed of SEEDS.slice(0, 6)) {
+          const a = buildRuinPiece(kind, seed);
+          buildRuinPiece('tower', seed + 1); // no hidden state between calls
+          const b = buildRuinPiece(kind, seed);
+          for (const k of ['positions', 'normals', 'uvs', 'materialIds', 'indices'] as const) {
+            assert.deepEqual(
+              new Uint8Array(a[k].buffer, a[k].byteOffset, a[k].byteLength),
+              new Uint8Array(b[k].buffer, b[k].byteOffset, b[k].byteLength),
+              `${kind} ${seed} ${k}`,
+            );
+          }
+        }
+      });
+
+      it('uses every material the culture calls for', () => {
+        const seen = new Set<number>();
+        for (const seed of SEEDS)
+          for (const id of buildRuinPiece(kind, seed).materialIds) seen.add(id);
+        for (const id of Object.values(RUIN_MATERIAL)) {
+          assert.ok(seen.has(id), `${kind} never uses ${RUIN_MATERIALS[id]}`);
+        }
+        assert.equal(RUIN_MATERIALS.length, LIMITS.maxMaterials);
+      });
+    });
+  }
+
+  it('builds a wall and an arch of one culture to the same thickness', () => {
+    for (const seed of SEEDS) {
+      const w = bounds(buildRuinPiece('wall', seed, { rubble: false }));
+      const a = bounds(buildRuinPiece('arch', seed, { rubble: false }));
+      assert.ok(Math.abs((w.max[2] as number) - (a.max[2] as number)) < 0.06, `seed ${seed}`);
+      assert.ok(Math.abs((w.min[2] as number) - (a.min[2] as number)) < 0.06, `seed ${seed}`);
+    }
+  });
+
+  it('gives each seed its own culture', () => {
+    const styles = new Set(
+      SEEDS.map((s) => JSON.stringify({ ...ruinStyle(s), seed: 0, glyphSeed: 0 })),
+    );
+    assert.equal(styles.size, SEEDS.length);
+  });
+
+  it('refuses an unknown kind', () => {
+    assert.throws(() => buildRuinPiece('dome' as RuinPieceKind, 1), /unknown ruin piece kind/);
+  });
+});

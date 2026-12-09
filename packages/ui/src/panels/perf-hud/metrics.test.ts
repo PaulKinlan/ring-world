@@ -15,9 +15,11 @@ import { FrameRing } from './frames.ts';
 import {
   budgetStatus,
   buildPerfSnapshot,
+  frameIntervalStatus,
   groupMetrics,
   METRIC_STALE_MS,
   MetricStore,
+  metricBudgetStatus,
 } from './metrics.ts';
 
 const hist = (th: ObsRecord['th'], n: string, p95: number, t = 1000): ObsRecord => ({
@@ -92,6 +94,59 @@ describe('groupMetrics', () => {
     expect(budgetStatus(2.0, 2)).toBe('warn');
     expect(budgetStatus(2.01, 2)).toBe('over');
     expect(budgetStatus(1, 0)).toBe('ok');
+  });
+
+  it('uses vsync-aware 60 Hz tolerance for frame interval while keeping work-time bars strict (#1155)', () => {
+    const total = FRAME_BUDGET_MS.total; // 16.6 ms
+    // Locked 60 Hz (16.67 ms) + normal rAF jitter (16.7–18.26 ms) must stay OK.
+    expect(frameIntervalStatus(16.6, total)).toBe('ok');
+    expect(frameIntervalStatus(16.7, total)).toBe('ok');
+    expect(frameIntervalStatus(17.8, total)).toBe('ok');
+    expect(frameIntervalStatus(total * 1.1, total)).toBe('ok');
+    // Moderate hitch (1.1x..1.5x) warns; severe drop (> 1.5x, < 40 fps) is over.
+    expect(frameIntervalStatus(total * 1.11, total)).toBe('warn');
+    expect(frameIntervalStatus(total * 1.5, total)).toBe('warn');
+    expect(frameIntervalStatus(total * 1.51, total)).toBe('over');
+    // Non-finite / zero budget guards stay ok.
+    expect(frameIntervalStatus(Number.NaN, total)).toBe('ok');
+    expect(frameIntervalStatus(17, 0)).toBe('ok');
+
+    // Dispatcher applies vsync tolerance strictly to FRAME_INTERVAL_METRIC only.
+    expect(metricBudgetStatus(FRAME_INTERVAL_METRIC, 17.8, total)).toBe('ok');
+    expect(metricBudgetStatus(frameMetric('render'), 3.1, FRAME_BUDGET_MS.renderCpu)).toBe('over');
+
+    // Both groupMetrics() and buildPerfSnapshot() report OK at locked 60 Hz (17.2 ms).
+    const s = new MetricStore();
+    s.add([
+      hist('render', FRAME_INTERVAL_METRIC, 17.2, 1000),
+      hist('render', frameMetric('render'), 3.1, 1000),
+    ]);
+    const g = groupMetrics(s, 2000);
+    const intervalRow = g.threads.find((r) => r.label === 'frame interval');
+    const renderRow = g.threads.find((r) => r.label === 'render');
+    expect(intervalRow?.status).toBe('ok');
+    expect(renderRow?.status).toBe('over');
+
+    const snap = buildPerfSnapshot(
+      s,
+      {
+        address: {
+          ring: 'test-ring',
+          sector: 'moss',
+          x: 0,
+          y: 0,
+          t: 0.5,
+          look: [0, 0],
+          overrides: {},
+          flags: [],
+        },
+      },
+      { origin: 'https://arcward.example' },
+      new FrameRing(2),
+      2000,
+    );
+    expect(snap.histograms[FRAME_INTERVAL_METRIC]?.status).toBe('ok');
+    expect(snap.histograms[frameMetric('render')]?.status).toBe('over');
   });
 });
 
