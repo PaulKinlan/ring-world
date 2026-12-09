@@ -19,6 +19,7 @@ import {
   type PlantTile,
   type RingSpec,
   type TreeMesh,
+  VIEW_MODE,
   writeFrameUniforms,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
@@ -1245,5 +1246,75 @@ fn main() {
       expect(gpuErrors).toEqual([]);
       device.destroy();
     });
+  }, 60_000);
+
+  it('extends impostor forest draw distance beyond 3 km when flying and holds Band 1 solid while impostors bake', async (t) => {
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const tierSize = rendererSizeForTier(tier.software);
+    const ring: RingSpec = { ...debugRing(), ringClass: 'orbital', widthM: 100_000 };
+    const rk = computeRingKey(ring);
+    const { r, view, pass } = createHarness(
+      { windStrength: 0, bakeViewsPerFrame: 16 },
+      'high',
+      { current: 1 },
+      tierSize,
+    );
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.includes('trees'));
+
+    pass.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0));
+    // Place a dense forest tile at ts = 15 (s in [3840, 4096) m): outside ground 3 km cutoff,
+    // inside the 5.2 km flying impostor skirt (ultra-far 10% cover-preserving tier).
+    pass.preloadTile(makeFlatRowTile(rk, 15, 0, 0));
+    pass.flushImpostorsNextFrame();
+
+    // 1. Ground walk (h = 12 m, mode = walk): maxDistM stays 3000 m, so 3.84 km tile is culled.
+    view.set(
+      { ts0: 0, s: 0, u: 128, h: 12, yaw: 0, pitch: -0.01, fovRad: 0.9, mode: VIEW_MODE.walk },
+      true,
+    );
+    r.frame();
+    r.frame();
+    expect(pass.stats.maxDistM).toBe(3000);
+    const groundImg = await captureFrame(r);
+    expect(countNonBlackPixels(groundImg.rgba)).toBe(0);
+
+    // 2. High-altitude fly (h = 350 m, mode = fly): maxDistM expands to 5200 m and renders the
+    //    3.84..4.096 km forest tile cleanly via ultra-far cover-preserving impostors.
+    view.set(
+      { ts0: 0, s: 0, u: 128, h: 350, yaw: 0, pitch: -0.09, fovRad: 0.9, mode: VIEW_MODE.fly },
+      true,
+    );
+    r.frame();
+    r.frame();
+    expect(pass.stats.maxDistM).toBe(5200);
+    expect(pass.stats.visibleTiles).toBeGreaterThanOrEqual(1);
+    const flyImg = await captureFrame(r);
+    expect(countNonBlackPixels(flyImg.rgba)).toBeGreaterThan(0);
+
+    // 3. Missing-impostor fallback guard: with a fresh ring & bakeViewsPerFrame = 1 (impostor not
+    //    yet ready after 1 frame), a Band 1 tile at 464..500 m stays visibly rendered instead of
+    //    fading out to transparent mid-frame.
+    const {
+      r: r2,
+      view: view2,
+      pass: pass2,
+    } = createHarness({ windStrength: 0, bakeViewsPerFrame: 1 }, 'high', { current: 1 }, tierSize);
+    await r2.start();
+    r2.setRing(ring);
+    await waitFor(() => r2.stats.passes.includes('trees'));
+    pass2.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0));
+    pass2.preloadTile(makeFlatRowTile(rk, 2, 0, 0)); // s in [512, 768)
+    // View from s = 48 m -> tile spans 464..720 m (inside high-quality Band 1 400..500 m fade).
+    view2.set(
+      { ts0: 0, s: 48, u: 128, h: 16, yaw: 0, pitch: -0.02, fovRad: 1.0, mode: VIEW_MODE.walk },
+      true,
+    );
+    r2.frame();
+    expect(pass2.stats.bakedVariants).toBe(0);
+    const bakingImg = await captureFrame(r2);
+    expect(countNonBlackPixels(bakingImg.rgba)).toBeGreaterThan(0);
   }, 60_000);
 });

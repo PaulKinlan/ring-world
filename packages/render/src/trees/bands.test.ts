@@ -1,16 +1,24 @@
 // CPU unit tests for tree LOD band selection, rank-sorted prefix thinning, and cover-preserving cross-fades.
 import { describe, expect, it } from 'vitest';
 import {
+  altitudeBandFactor,
   BAND_FADE_FRACTION,
   evaluateTreeBands,
+  FLY_ALTITUDE_FULL_M,
+  FLY_ALTITUDE_START_M,
+  IMPOSTOR_BAND_END_FLY_HIGH_M,
   IMPOSTOR_FAR_KEEP,
   IMPOSTOR_FAR_SCALE,
   IMPOSTOR_MID_KEEP,
   IMPOSTOR_MID_SCALE,
+  IMPOSTOR_ULTRA_KEEP,
+  IMPOSTOR_ULTRA_SCALE,
   impostorPrefixCount,
+  type MutableTreeBandDistances,
   prefixCountForFraction,
   selectTileBands,
   treeBandDistances,
+  treeBandDistancesInto,
 } from './bands.ts';
 
 describe('treeBandDistances', () => {
@@ -138,5 +146,77 @@ describe('evaluateTreeBands cross-fade and area conservation', () => {
     expect(evaluateTreeBands(1200, 0.75, b).impostorWeight).toBe(0);
     expect(evaluateTreeBands(2700, 0.1, b).impostorWeight).toBeCloseTo(0.5, 5);
     expect(evaluateTreeBands(3000, 0.1, b).impostorWeight).toBe(0);
+  });
+
+  it('expands impostor skirt smoothly when flying while conserving exact 4-tier projected canopy area', () => {
+    expect(altitudeBandFactor(Number.NaN)).toBe(0);
+    expect(altitudeBandFactor(-50)).toBe(0);
+    expect(altitudeBandFactor(FLY_ALTITUDE_START_M)).toBe(0);
+    expect(altitudeBandFactor(FLY_ALTITUDE_FULL_M)).toBe(1);
+    expect(altitudeBandFactor(1200)).toBe(1);
+
+    // Ground baseline stays bit-identical for aglM <= 25 m with ultra tier disabled.
+    const ground = treeBandDistances('high', 0);
+    expect(treeBandDistances('high', 20)).toBe(ground);
+    expect(ground.impostorUltraEndM).toBe(0);
+
+    // Monotonic aerial extension across flying altitudes on both high and low tiers.
+    let prevEnd = ground.impostorEndM;
+    for (const agl of [40, 80, 150, 250, 300, 600]) {
+      const b = treeBandDistances('high', agl);
+      expect(b.impostorEndM).toBeGreaterThanOrEqual(prevEnd);
+      expect(b.impostorMidEndM).toBeLessThan(b.impostorUltraFadeStartM);
+      expect(b.impostorUltraFadeStartM).toBeLessThan(b.impostorUltraEndM);
+      expect(b.impostorUltraEndM).toBeLessThanOrEqual(b.impostorEndM);
+      expect(b.impostorFadeStartM).toBeLessThan(b.impostorEndM);
+      const lo = treeBandDistances('low', agl);
+      expect(lo.impostorEndM).toBeCloseTo(b.impostorEndM * 0.5, 6);
+      prevEnd = b.impostorEndM;
+    }
+
+    // Full flying boost reaches 5.2 km on high (2.6 km on low) with 10% ultra-far prefix thinning.
+    const fly = treeBandDistances('high', 400);
+    expect(fly.impostorEndM).toBe(IMPOSTOR_BAND_END_FLY_HIGH_M);
+    expect(fly.impostorFadeStartM).toBeCloseTo(IMPOSTOR_BAND_END_FLY_HIGH_M * 0.7, 6);
+    expect(impostorPrefixCount(1000, fly.impostorUltraEndM, fly)).toBe(
+      Math.round(1000 * IMPOSTOR_ULTRA_KEEP),
+    );
+    expect(impostorPrefixCount(1000, fly.impostorEndM, fly)).toBe(0);
+
+    // Allocation-free scratch variant matches treeBandDistances identically.
+    const scratch: MutableTreeBandDistances = {
+      fullFadeStartM: 0,
+      fullEndM: 0,
+      simpleFadeStartM: 0,
+      simpleEndM: 0,
+      impostorDenseFadeStartM: 0,
+      impostorDenseEndM: 0,
+      impostorMidFadeStartM: 0,
+      impostorMidEndM: 0,
+      impostorUltraFadeStartM: 0,
+      impostorUltraEndM: 0,
+      impostorFadeStartM: 0,
+      impostorEndM: 0,
+    };
+    expect(treeBandDistancesInto('high', 150, scratch)).toEqual(treeBandDistances('high', 150));
+
+    // Exact expected projected canopy area = 1.0 across all 4 thinning tiers up to fade start.
+    const samples = 1000;
+    for (const d of [900, 1200, 1400, 2100, 2500, 2720, 3000, 3200, 3400, 3600]) {
+      let totalArea = 0;
+      for (let i = 0; i < samples; i++) {
+        const rankNorm = (i + 0.5) / samples;
+        const ev = evaluateTreeBands(d, rankNorm, fly);
+        totalArea += ev.impostorWeight * ev.impostorScale * ev.impostorScale;
+      }
+      expect(totalArea / samples).toBeCloseTo(1.0, 2);
+    }
+    const ultraKept = evaluateTreeBands(3500, 0.05, fly);
+    expect(ultraKept.impostorScale).toBeCloseTo(IMPOSTOR_ULTRA_SCALE, 5);
+    expect(evaluateTreeBands(3500, 0.15, fly).impostorWeight).toBe(0);
+    // Smooth linear dissolve across the outer 30% horizon band (3640..5200 m).
+    const midFadeDist = 0.5 * (fly.impostorFadeStartM + fly.impostorEndM);
+    expect(evaluateTreeBands(midFadeDist, 0.05, fly).impostorWeight).toBeCloseTo(0.5, 5);
+    expect(evaluateTreeBands(fly.impostorEndM, 0.05, fly).impostorWeight).toBe(0);
   });
 });
