@@ -27,7 +27,13 @@ import { isFiniteRingPos } from '../player/capsule.ts';
 import { defaultGroundForRing, isFullRingSpec } from '../player/system.ts';
 import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
 import { sharedRingContext } from '../water/state.ts';
-import { resetSteeringGroundCache, stepCreaturesInPlace } from './steering.ts';
+import {
+  createFaunaGroundCache,
+  type FaunaGroundCache,
+  resetSteeringGroundCache,
+  stepCreaturesInPlace,
+  writeNormalizedTileS,
+} from './steering.ts';
 import {
   type ActiveHerdBuffer,
   FAUNA_ACTIVE_RADIUS_M,
@@ -60,7 +66,9 @@ interface FaunaRuntime {
   hasLastPlayerPos: boolean;
   scatterCount: number;
   lastSunDotUp: number;
+  hasLightSample: boolean;
   lightSample: ReturnType<typeof createLightSample>;
+  groundCache: FaunaGroundCache;
   herds: ActiveHerdBuffer;
   creatures: FaunaCreatureBuffer;
 }
@@ -122,7 +130,9 @@ function getOrCreateRuntime(world: World): FaunaRuntime {
       hasLastPlayerPos: false,
       scatterCount: 0,
       lastSunDotUp: 1,
+      hasLightSample: false,
       lightSample: createLightSample(),
+      groundCache: createFaunaGroundCache(),
       herds: createHerdBuffer(),
       creatures: createCreatureBuffer(),
     };
@@ -164,12 +174,14 @@ function reloadLocalHerds(
   rt.loadedCenterCellU = centerCellU;
   rt.loadedSeasonBucket = seasonBucket;
   rt.hasLoadedCells = true;
+  rt.hasLightSample = false;
   rt.herds.count = 0;
   rt.creatures.count = 0;
-  resetSteeringGroundCache();
+  resetSteeringGroundCache(rt.groundCache);
 
   const seasonPhase = seasonBucket / 16;
   const herds = rt.herds;
+  const totalTs0 = tilesAround(0, ring.circumferenceM);
 
   for (let du = -1; du <= 1; du++) {
     const cu = centerCellU + du;
@@ -187,10 +199,14 @@ function reloadLocalHerds(
       const ts0Cell = tile.cellS * TILES_PER_FAUNA_CELL;
       for (let i = 0; i < tile.herdCount && herds.count < FAUNA_MAX_ACTIVE_HERDS; i++) {
         const idx = herds.count++;
-        const localS = tile.s[i] as number;
-        const carryTiles = Math.floor(localS / TILE_BASE_M);
-        herds.anchorTs0[idx] = floorMod(ts0Cell + carryTiles, tilesAround(0, ring.circumferenceM));
-        herds.anchorS[idx] = floorMod(localS, TILE_BASE_M);
+        writeNormalizedTileS(
+          herds.anchorTs0,
+          herds.anchorS,
+          idx,
+          ts0Cell,
+          tile.s[i] as number,
+          totalTs0,
+        );
         herds.anchorU[idx] = tile.u[i] as number;
         herds.baseH[idx] = tile.h[i] as number;
         herds.headingRad[idx] = tile.headingRad[i] as number;
@@ -242,7 +258,12 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
       buf.behaviorId[i] = buf.behaviorId[last] as number;
       buf.herdIndex[i] = buf.herdIndex[last] as number;
       buf.seed[i] = buf.seed[last] as number;
+      rt.groundCache.groundH[i] = rt.groundCache.groundH[last] as number;
+      rt.groundCache.lastSampleS[i] = rt.groundCache.lastSampleS[last] as number;
+      rt.groundCache.lastSampleU[i] = rt.groundCache.lastSampleU[last] as number;
+      rt.groundCache.hasGround[i] = rt.groundCache.hasGround[last] as number;
     }
+    rt.groundCache.hasGround[last] = 0;
   }
 
   // Re-evaluate materialized flags strictly from remaining active creatures or outer bounds.
@@ -285,17 +306,14 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
       const cSeed = mixSeed(baseSeed, m + 1);
       const ang = ((cSeed & 0xffff) / 65536) * TWO_PI;
       const rad = (((cSeed >>> 16) & 0xffff) / 65536) * spreadM;
-      let rawS = (herds.anchorS[hIdx] as number) + Math.cos(ang) * rad;
-      let ts0 = herds.anchorTs0[hIdx] as number;
-      if (rawS < 0 || rawS >= TILE_BASE_M) {
-        const carry = Math.floor(rawS / TILE_BASE_M);
-        rawS = floorMod(rawS, TILE_BASE_M);
-        ts0 = floorMod(ts0 + carry, totalTs0);
-      }
+      const rawS = (herds.anchorS[hIdx] as number) + Math.cos(ang) * rad;
+      writeNormalizedTileS(buf.ts0, buf.s, slot, herds.anchorTs0[hIdx] as number, rawS, totalTs0);
+      const ts0 = buf.ts0[slot] as number;
+      const normS = buf.s[slot] as number;
       const cU = (herds.anchorU[hIdx] as number) + Math.sin(ang) * rad;
       let spawnH = baseH;
       if (activeGround) {
-        const gh = activeGround.heightAt(ts0, rawS, cU);
+        const gh = activeGround.heightAt(ts0, normS, cU);
         if (Number.isFinite(gh)) {
           if (sp.bodyPlan === 'glider') spawnH = Math.max(gh, waterLevelM) + 22;
           else if (sp.bodyPlan === 'shoaler') spawnH = Math.min(gh + 1, waterLevelM - 0.1);
@@ -303,10 +321,9 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
         }
       }
 
-      buf.ts0[slot] = ts0;
-      buf.s[slot] = rawS;
       buf.u[slot] = cU;
       buf.h[slot] = spawnH;
+      rt.groundCache.hasGround[slot] = 0;
       buf.velS[slot] = Math.cos(heading) * sp.cruiseSpeedMps;
       buf.velU[slot] = Math.sin(heading) * sp.cruiseSpeedMps;
       buf.velH[slot] = 0;
@@ -336,7 +353,7 @@ export function faunaEnabled(world: { flags: ReadonlySet<string> }): boolean {
 export function getFaunaState(world: World): FaunaStateSnapshot | null {
   if (!world.flags.has(SIM_FAUNA_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
-  if (!rt?.catalog) return null;
+  if (!rt?.catalog || rt.lastRing !== world.ring) return null;
   return {
     active: true,
     ringKey: rt.catalog.ringKey,
@@ -356,6 +373,7 @@ export function setFaunaGroundProvider(world: World, ground: Ground | null): voi
   const rt = getOrCreateRuntime(world);
   rt.customGround = ground;
   rt.hasLoadedCells = false;
+  resetSteeringGroundCache(rt.groundCache);
 }
 
 /** Attaches a live `EcologyGrid` so regional fauna placement reflects current ecological abundance. */
@@ -377,7 +395,7 @@ export function triggerFaunaScatter(
   if (!world.flags.has(SIM_FAUNA_FLAG) || !world.ring) return 0;
   if (!isFiniteRingPos(originPos) || !Number.isFinite(radiusM) || radiusM <= 0) return 0;
   const rt = runtimes.get(world);
-  if (!rt?.catalog) return 0;
+  if (!rt?.catalog || rt.lastRing !== world.ring) return 0;
 
   const C = world.ring.circumferenceM;
   const rSq = radiusM * radiusM;
@@ -417,10 +435,16 @@ export function stepFauna(world: World, dtS: number): void {
     const existing = runtimes.get(world);
     if (existing) {
       existing.lastRing = null;
+      existing.ctx = null;
       existing.catalog = null;
       existing.creatures.count = 0;
       existing.herds.count = 0;
+      existing.scatterCount = 0;
+      existing.loadedSeasonBucket = -1;
       existing.hasLoadedCells = false;
+      existing.hasLastPlayerPos = false;
+      existing.hasLightSample = false;
+      resetSteeringGroundCache(existing.groundCache);
     }
     return;
   }
@@ -437,8 +461,14 @@ export function stepFauna(world: World, dtS: number): void {
     rt.ctx = isFullRingSpec(ring) ? sharedRingContext(ring) : null;
     rt.catalog = generateFaunaCatalog(ring);
     rt.defaultGround = defaultGroundForRing(ring);
+    rt.creatures.count = 0;
+    rt.herds.count = 0;
+    rt.scatterCount = 0;
+    rt.loadedSeasonBucket = -1;
     rt.hasLoadedCells = false;
     rt.hasLastPlayerPos = false;
+    rt.hasLightSample = false;
+    resetSteeringGroundCache(rt.groundCache);
     obs.event('sim.fauna.init', exportCatalogSummary(rt.catalog));
   }
   if (!rt.ctx) return;
@@ -471,13 +501,19 @@ export function stepFauna(world: World, dtS: number): void {
   copyPos(pos, rt.lastPlayerPos);
   rt.hasLastPlayerPos = true;
 
-  if ((world.tick & 7) === 0 || !rt.hasLoadedCells) {
+  if (!rt.hasLightSample || (world.tick & 7) === 0) {
     const absS = floorMod(pos.ts0 * TILE_BASE_M + pos.s, C);
     const tS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
     lightAtInto(ring, absS, pos.u, tS, rt.lightSample, getArtificialRepairedMask(world));
-    rt.lastSunDotUp = Number.isFinite(rt.lightSample.sunDirLocal[2])
-      ? rt.lightSample.sunDirLocal[2] * rt.lightSample.sunVisible
-      : 1;
+    const rawDot = rt.lightSample.sunDirLocal[2];
+    const vis = rt.lightSample.sunVisible;
+    if (Number.isFinite(rawDot) && Number.isFinite(vis)) {
+      rt.lastSunDotUp =
+        rawDot < 0 ? rawDot : vis >= 0.05 ? rawDot * vis : rawDot * vis - (1 - vis / 0.05);
+    } else {
+      rt.lastSunDotUp = 1;
+    }
+    rt.hasLightSample = true;
   }
 
   materializeAndCull(rt, ring, pos);
@@ -496,5 +532,6 @@ export function stepFauna(world: World, dtS: number): void {
     world.tick,
     dtS,
     rt.customGround ?? rt.defaultGround,
+    rt.groundCache,
   );
 }

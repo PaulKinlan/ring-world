@@ -81,6 +81,7 @@ export interface SurfaceLibrary {
   setQuality(quality: Quality): void;
   setProvince(styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet): void;
   startStreaming(priorityIds?: readonly SurfaceId[]): Promise<SurfaceStreamReport>;
+  flushRetired(): void;
   abort(): void;
   destroy(): void;
 }
@@ -415,6 +416,10 @@ export function createSurfaceLibrary(
 
   let normalTex: GPUTexture;
   let hrTex: GPUTexture;
+  let retirePrevNormal: GPUTexture | null = null;
+  let retirePrevHr: GPUTexture | null = null;
+  let retireNowNormal: GPUTexture | null = null;
+  let retireNowHr: GPUTexture | null = null;
   try {
     const placeholders = createPlaceholderTextures(device);
     normalTex = placeholders.normalTex;
@@ -435,6 +440,26 @@ export function createSurfaceLibrary(
     hrTex.destroy();
     uniformBuffer.destroy();
     throw err;
+  }
+
+  function retirePair(oldNormal: GPUTexture, oldHr: GPUTexture): void {
+    if (retireNowNormal || retireNowHr) {
+      retirePrevNormal?.destroy();
+      retirePrevHr?.destroy();
+      retirePrevNormal = retireNowNormal;
+      retirePrevHr = retireNowHr;
+    }
+    retireNowNormal = oldNormal;
+    retireNowHr = oldHr;
+  }
+
+  function flushRetired(): void {
+    retirePrevNormal?.destroy();
+    retirePrevHr?.destroy();
+    retirePrevNormal = retireNowNormal;
+    retirePrevHr = retireNowHr;
+    retireNowNormal = null;
+    retireNowHr = null;
   }
 
   function flushUniforms(): void {
@@ -557,8 +582,7 @@ export function createSurfaceLibrary(
     try {
       flushUniforms();
     } finally {
-      prevNormal.destroy();
-      prevHr.destroy();
+      retirePair(prevNormal, prevHr);
     }
   }
 
@@ -741,11 +765,20 @@ export function createSurfaceLibrary(
         elapsedMs: performance.now() - startMs,
       };
     },
+    flushRetired,
     abort,
     destroy(): void {
       if (destroyed) return;
       abort();
       destroyed = true;
+      retirePrevNormal?.destroy();
+      retirePrevHr?.destroy();
+      retireNowNormal?.destroy();
+      retireNowHr?.destroy();
+      retirePrevNormal = null;
+      retirePrevHr = null;
+      retireNowNormal = null;
+      retireNowHr = null;
       normalTex.destroy();
       hrTex.destroy();
       uniformBuffer.destroy();

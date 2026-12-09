@@ -998,8 +998,9 @@ export class TerrainPass implements RenderPass {
     } else {
       this.#depth.view = ctx.depthView;
     }
-    const pass = ctx.encoder.beginRenderPass(desc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      pass = ctx.encoder.beginRenderPass(desc);
       this.#drawGeometry(
         pass,
         useEqual ? (this.#pipelineEqual as GPURenderPipeline) : pipeline,
@@ -1007,7 +1008,11 @@ export class TerrainPass implements RenderPass {
         indexBuffer,
       );
     } finally {
-      pass.end();
+      pass?.end();
+      const none = undefined as unknown as GPUTextureView;
+      this.#color.view = none;
+      this.#depth.view = none;
+      this.#depthReadOnly.view = none;
     }
 
     const elapsed = performance.now() - t0;
@@ -1058,6 +1063,7 @@ export class TerrainPass implements RenderPass {
   ): boolean {
     this.#frame++;
     cache.flushRetired(ctx.encoder);
+    this.#surfaces?.flushRetired();
 
     // React to quality changes without reallocating unless texture-array capacity changed.
     if (ctx.quality !== this.#quality) {
