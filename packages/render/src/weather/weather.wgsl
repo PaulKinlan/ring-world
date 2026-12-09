@@ -120,7 +120,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
 
   var hasSolid = depth > 1e-6;
   var dist = 1e9;
-  var rel = vec3<f32>(0.0, 1.0, 0.0);
+  var rel = vec3<f32>(0.0, 0.0, 1.0);
   if (hasSolid) {
     rel = unprojectReversedZ(ndc, depth, frame.invViewProj);
     dist = length(rel);
@@ -134,11 +134,12 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   var outAlpha = 0.0;
 
   // 1. Wet-surface ground sheen & dark specular damping on nearby opaque terrain (<= 140 m).
+  // Arcward camera-relative world frame is Z-up (x = +s, y = +u, z = +h).
   if (hasSolid && wetSurface > 1e-4 && dist < 140.0 && dist > 0.1) {
     let distFade = 1.0 - smoothstep(25.0, 140.0, dist);
     let viewDir = rel / dist;
-    let grazing = pow(clamp(1.0 - abs(viewDir.y), 0.0, 1.0), 2.2);
-    let ripple = 0.75 + 0.25 * sin(rel.x * 1.3 + rel.z * 1.1 + t * 5.5);
+    let grazing = pow(clamp(1.0 - abs(viewDir.z), 0.0, 1.0), 2.2);
+    let ripple = 0.75 + 0.25 * sin(rel.x * 1.3 + rel.y * 1.1 + t * 5.5);
     let sheen = wetSurface * distFade * grazing * wu.storm.w * ripple;
     // Slight wet albedo darkening mixed cleanly with forward star/sky wet glint.
     outAlpha = clamp(outAlpha + wetSurface * distFade * 0.16, 0.0, 0.45);

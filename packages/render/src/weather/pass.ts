@@ -106,45 +106,50 @@ export class WeatherPass implements RenderPass {
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
-    const paramsBuffer = device.createBuffer({
-      label: 'weather-uniforms',
-      size: WEATHER_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-
-    let pipeline: GPURenderPipeline;
-    try {
-      pipeline = device.createRenderPipeline({
-        label: 'weather',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    const pipelineDesc: GPURenderPipelineDescriptor = {
+      label: 'weather',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: {
+                srcFactor: 'one',
+                dstFactor: 'one-minus-src-alpha',
+                operation: 'add',
               },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
             },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      });
-    } catch (err) {
-      paramsBuffer.destroy();
-      throw err;
-    }
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    };
+
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
 
     if (token !== this.#initToken) {
-      paramsBuffer.destroy();
       return;
+    }
+
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      paramsBuffer = device.createBuffer({
+        label: 'weather-uniforms',
+        size: WEATHER_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+    } catch (err) {
+      paramsBuffer?.destroy();
+      this.destroy();
+      throw err;
     }
 
     this.#device = device;
@@ -233,8 +238,12 @@ export class WeatherPass implements RenderPass {
       const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
-        shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        shared.encoder.setScissorRect(0, 0, w, h);
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, w, h, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, w, h);
+        }
       }
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
@@ -244,15 +253,17 @@ export class WeatherPass implements RenderPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    const rp = ctx.encoder.beginRenderPass(this.#passDesc);
+    let rp: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawn = true;
     } finally {
-      rp.end();
+      rp?.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
   }
 

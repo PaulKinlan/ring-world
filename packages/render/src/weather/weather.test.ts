@@ -11,7 +11,12 @@ import {
   LIGHTNING_MAX_INTENSITY,
   packWeatherUniforms,
 } from './model.ts';
-import createWeatherPass, { flag, WEATHER_PASS_ORDER, type WeatherPass } from './pass.ts';
+import createWeatherPass, {
+  flag,
+  WEATHER_PASS_ORDER,
+  WEATHER_SHADER_WGSL,
+  type WeatherPass,
+} from './pass.ts';
 import { WEATHER_PRECIP_FLAG, WEATHER_UNIFORM_FLOATS, type WeatherRenderSample } from './types.ts';
 
 function makeSpec(seed = 1234567n): RingSpec {
@@ -195,6 +200,8 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
     let drawCalls = 0;
     let passEnded = 0;
     let rpThrow = false;
+    let asyncCompiles = 0;
+    let capturedDesc: GPURenderPassDescriptor | undefined;
 
     const fakeBuffer = { destroy: () => destroyed.push('buf') } as unknown as GPUBuffer;
     const fakeDevice = {
@@ -203,6 +210,10 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       createPipelineLayout: () => ({}) as GPUPipelineLayout,
       createBuffer: () => fakeBuffer,
       createRenderPipeline: () => ({}) as GPURenderPipeline,
+      createRenderPipelineAsync: async () => {
+        asyncCompiles++;
+        return {} as GPURenderPipeline;
+      },
       createBindGroup: () => ({}) as GPUBindGroup,
       queue: { writeBuffer: () => {} },
     } as unknown as GPUDevice;
@@ -218,17 +229,20 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       await pass.init(fakeDevice, ring);
 
       const fakeEncoder = {
-        beginRenderPass: () => ({
-          setPipeline: () => {},
-          setBindGroup: () => {},
-          draw: () => {
-            drawCalls++;
-            if (rpThrow) throw new Error('boom');
-          },
-          end: () => {
-            passEnded++;
-          },
-        }),
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          capturedDesc = desc;
+          return {
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {
+              drawCalls++;
+              if (rpThrow) throw new Error('boom');
+            },
+            end: () => {
+              passEnded++;
+            },
+          };
+        },
       } as unknown as GPUCommandEncoder;
 
       const ctx: FrameContext = {
@@ -269,10 +283,38 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       expect(drawCalls).toBe(1);
       expect(passEnded).toBe(1);
 
-      // Exception inside draw still executes rp.end() via finally.
+      // Exception inside draw still executes rp.end() and clears colorAttachment.view via finally (#1473).
+      expect(asyncCompiles).toBe(1);
+      expect(WEATHER_SHADER_WGSL).toContain('1.0 - abs(viewDir.z)');
+      expect(WEATHER_SHADER_WGSL).toContain('sin(rel.x * 1.3 + rel.y * 1.1 + t * 5.5)');
       rpThrow = true;
       expect(() => pass.encode(ctx)).toThrow('boom');
       expect(passEnded).toBe(2);
+      const att = capturedDesc?.colorAttachments
+        ? Array.from(capturedDesc.colorAttachments)[0]
+        : undefined;
+      expect(att?.view).toBeUndefined();
+
+      // Mid-init destroy() cancels before allocating paramsBuffer (#1473).
+      let resolveGate: (() => void) | undefined;
+      let gatedBufCreates = 0;
+      const gatedDevice = {
+        ...fakeDevice,
+        createRenderPipelineAsync: () =>
+          new Promise<GPURenderPipeline>((resolve) => {
+            resolveGate = () => resolve({} as GPURenderPipeline);
+          }),
+        createBuffer: () => {
+          gatedBufCreates++;
+          return fakeBuffer;
+        },
+      } as unknown as GPUDevice;
+      const gatedPass = createWeatherPass() as WeatherPass;
+      const gatedInit = gatedPass.init(gatedDevice, ring);
+      gatedPass.destroy();
+      resolveGate?.();
+      await gatedInit;
+      expect(gatedBufCreates).toBe(0);
 
       pass.destroy();
       expect(destroyed.length).toBeGreaterThanOrEqual(1);
