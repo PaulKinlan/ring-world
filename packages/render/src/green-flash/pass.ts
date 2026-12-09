@@ -320,8 +320,11 @@ export class GreenFlashPass implements RenderPass {
       rp.draw(3, 1);
       this.lastDrawCalls = 1;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 

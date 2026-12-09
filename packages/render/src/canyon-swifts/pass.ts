@@ -282,6 +282,9 @@ export class CanyonSwiftsPass implements RenderPass {
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
 
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    const hasCoalesced = Boolean(shared?.hasDepth && shared.encoder);
     if (
       this.#destroyed ||
       !this.#device ||
@@ -290,9 +293,7 @@ export class CanyonSwiftsPass implements RenderPass {
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
       !ctx?.frameUniforms ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder
+      (!hasCoalesced && (!ctx.colorView || !ctx.depthView || !ctx.encoder))
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -406,14 +407,11 @@ export class CanyonSwiftsPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-
     if (shared?.hasDepth) {
       applySharedColorViewport(
         shared.encoder,
-        hifiCtx.targets?.internalWidth,
-        hifiCtx.targets?.internalHeight,
+        hifiCtx?.targets?.internalWidth,
+        hifiCtx?.targets?.internalHeight,
         ctx.width,
         ctx.height,
       );
@@ -429,8 +427,8 @@ export class CanyonSwiftsPass implements RenderPass {
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
         applySharedColorViewport(
           pass,
-          hifiCtx.targets?.internalWidth,
-          hifiCtx.targets?.internalHeight,
+          hifiCtx?.targets?.internalWidth,
+          hifiCtx?.targets?.internalHeight,
           ctx.width,
           ctx.height,
         );
@@ -438,9 +436,12 @@ export class CanyonSwiftsPass implements RenderPass {
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(6, packed.visibleCount, 0, 0);
       } finally {
-        pass?.end();
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
       this.stats.lastCoalesced = false;
     }

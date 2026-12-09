@@ -523,6 +523,17 @@ describe('CanyonSwiftsPass (?flags=canyon-swifts, order 376)', () => {
     expect(pass.stats.lastSkippedReason).toBe('inactive');
     expect(capture.standalonePasses).toBe(2);
 
+    // Coalesced sharedColorPass succeeds without standalone colorView/depthView/encoder.
+    const coalescedOnlyCtx = makeFrameCtx(capture, ring, { sharedColorPass: true, hasDepth: true });
+    (
+      coalescedOnlyCtx as { colorView?: unknown; depthView?: unknown; encoder?: unknown }
+    ).colorView = undefined;
+    (coalescedOnlyCtx as { depthView?: unknown }).depthView = undefined;
+    (coalescedOnlyCtx as { encoder?: unknown }).encoder = undefined;
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
     // Exact reducedMotion freeze writes CANYON_SWIFTS_FROZEN_TIME_S regardless of ctx.timeS
     pass.setReducedMotion(true);
     pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 100.5 }));
