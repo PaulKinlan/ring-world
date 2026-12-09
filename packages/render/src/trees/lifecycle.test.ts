@@ -371,10 +371,17 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       for (const p of prepassPipes) {
         expect(p.vs).toBe('vsPrepass');
       }
-      expect(litPipes).toHaveLength(6);
+      expect(litPipes).toHaveLength(5);
       for (const p of litPipes) {
         expect(p.vs).toBe('vs');
       }
+      // Equal-depth lit pipelines use discard-free entry points (`fsOpaque` shared by opaque+fade meshes,
+      // `fsEqual` for impostors) because PrepassPass already executed dither and alpha-test rejection.
+      const meshEqual = litPipes.find((p) => p.label === 'trees mesh opaque equal');
+      const impEqual = litPipes.find((p) => p.label === 'trees impostor equal');
+      expect(meshEqual?.fs).toBe('fsOpaque');
+      expect(impEqual?.fs).toBe('fsEqual');
+      expect(litPipes.some((p) => p.label === 'trees mesh fade equal')).toBe(false);
 
       // Lit vs() must not pay for previous-frame wind or carry prevCamRelPos/prevWindDelta varyings;
       // prepass fragment shaders must consume vertex-hoisted in.prevClip (zero per-fragment mat4x4).

@@ -210,8 +210,10 @@ const TREE_MESH_OUT_HOOKED = [
 const TREE_MESH_CALL_ANCHOR =
   '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z), 1.0);';
 const TREE_MESH_CALL_HOOKED = [
-  '  let distM = length(in.camRelPos);',
-  '  let viewDir = -in.camRelPos / max(distM, 1e-4);',
+  '  let distSq = dot(in.camRelPos, in.camRelPos);',
+  '  let invDist = inverseSqrt(max(distSq, 1e-8));',
+  '  let distM = distSq * invDist;',
+  '  let viewDir = -in.camRelPos * invDist;',
   '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w), 1.0);',
 ].join('\n');
 const TREE_IMP_VOUT_ANCHOR = '  @location(3) @interpolate(flat) lightParams: vec2<f32>,';
@@ -750,7 +752,6 @@ export class TreePass implements RenderPass {
   #meshFadePipeline: GPURenderPipeline | null = null;
   #impostorPipeline: GPURenderPipeline | null = null;
   #meshOpaqueEqualPipeline: GPURenderPipeline | null = null;
-  #meshFadeEqualPipeline: GPURenderPipeline | null = null;
   #impostorEqualPipeline: GPURenderPipeline | null = null;
   #meshOpaquePrepassPipeline: GPURenderPipeline | null = null;
   #meshFadePrepassPipeline: GPURenderPipeline | null = null;
@@ -759,8 +760,12 @@ export class TreePass implements RenderPass {
   #preparedReady = false;
   #preparedBandMask = 0;
   #preparedVariantCount = 0;
-  #preparedActiveMaskLo = 0;
-  #preparedActiveMaskHi = 0;
+  #preparedFullMaskLo = 0;
+  #preparedFullMaskHi = 0;
+  #preparedSimpleMaskLo = 0;
+  #preparedSimpleMaskHi = 0;
+  #preparedImpostorMaskLo = 0;
+  #preparedImpostorMaskHi = 0;
   #prevWindTime = 0;
   #prevWindStrength = 0;
   #hasPrevWind = false;
@@ -1141,7 +1146,6 @@ export class TreePass implements RenderPass {
         meshFadeP,
         impostorP,
         meshOpaqueEqP,
-        meshFadeEqP,
         impostorEqP,
         meshOpaquePreP,
         meshFadePreP,
@@ -1216,24 +1220,12 @@ export class TreePass implements RenderPass {
           depthStencil: depthEqual,
         }),
         device.createRenderPipelineAsync({
-          label: 'trees mesh fade equal',
-          layout: meshPipelineLayout,
-          vertex: meshVertex,
-          fragment: {
-            module: meshModule,
-            entryPoint: 'fs',
-            targets: [{ format: SCENE_COLOR_FORMAT }],
-          },
-          primitive: meshPrimitive,
-          depthStencil: depthEqual,
-        }),
-        device.createRenderPipelineAsync({
           label: 'trees impostor equal',
           layout: impostorPipelineLayout,
           vertex: { module: impostorModule, entryPoint: 'vs' },
           fragment: {
             module: impostorModule,
-            entryPoint: 'fs',
+            entryPoint: 'fsEqual',
             targets: [{ format: SCENE_COLOR_FORMAT }],
           },
           primitive: impostorPrimitive,
@@ -1286,7 +1278,6 @@ export class TreePass implements RenderPass {
       this.#meshFadePipeline = meshFadeP;
       this.#impostorPipeline = impostorP;
       this.#meshOpaqueEqualPipeline = meshOpaqueEqP;
-      this.#meshFadeEqualPipeline = meshFadeEqP;
       this.#impostorEqualPipeline = impostorEqP;
       this.#meshOpaquePrepassPipeline = meshOpaquePreP;
       this.#meshFadePrepassPipeline = meshFadePreP;
@@ -1366,7 +1357,9 @@ export class TreePass implements RenderPass {
 
     const useEqual = ctx.prepassRan === true;
     const opaqueP = useEqual ? this.#meshOpaqueEqualPipeline : this.#meshOpaquePipeline;
-    const fadeP = useEqual ? this.#meshFadeEqualPipeline : this.#meshFadePipeline;
+    // After PrepassPass already executed dither rejection, fading meshes reuse the discard-free
+    // equal-depth pipeline so Metal 3 TBDR Early-Z stays active and one setPipeline switch is saved.
+    const fadeP = useEqual ? this.#meshOpaqueEqualPipeline : this.#meshFadePipeline;
     const impostorP = useEqual ? this.#impostorEqualPipeline : this.#impostorPipeline;
     if (!opaqueP || !fadeP || !impostorP) return;
 
@@ -1526,8 +1519,12 @@ export class TreePass implements RenderPass {
     const chunkData = this.#chunkData;
     let visibleTileCount = 0;
     let chunkCount = 0;
-    let activeMaskLo = 0;
-    let activeMaskHi = 0;
+    let fullMaskLo = 0;
+    let fullMaskHi = 0;
+    let simpleMaskLo = 0;
+    let simpleMaskHi = 0;
+    let impostorMaskLo = 0;
+    let impostorMaskHi = 0;
     let frameBandMask = 0;
 
     const maxTiles = Math.min(residentDraws.length, MAX_CULL_TILES);
@@ -1561,8 +1558,18 @@ export class TreePass implements RenderPass {
       for (let c = 0; c < tileChunks; c++) {
         chunkData[chunkCount++] = ((c << 16) | tIdx) >>> 0;
       }
-      activeMaskLo = (activeMaskLo | slot.variantMaskLo) >>> 0;
-      activeMaskHi = (activeMaskHi | slot.variantMaskHi) >>> 0;
+      if ((bandSel.bandMask & BAND_BIT_FULL) !== 0) {
+        fullMaskLo = (fullMaskLo | slot.variantMaskLo) >>> 0;
+        fullMaskHi = (fullMaskHi | slot.variantMaskHi) >>> 0;
+      }
+      if ((bandSel.bandMask & BAND_BIT_SIMPLE) !== 0) {
+        simpleMaskLo = (simpleMaskLo | slot.variantMaskLo) >>> 0;
+        simpleMaskHi = (simpleMaskHi | slot.variantMaskHi) >>> 0;
+      }
+      if ((bandSel.bandMask & BAND_BIT_IMPOSTOR) !== 0) {
+        impostorMaskLo = (impostorMaskLo | slot.variantMaskLo) >>> 0;
+        impostorMaskHi = (impostorMaskHi | slot.variantMaskHi) >>> 0;
+      }
       frameBandMask |= bandSel.bandMask;
     }
 
@@ -1636,8 +1643,12 @@ export class TreePass implements RenderPass {
 
     this.#preparedBandMask = frameBandMask;
     this.#preparedVariantCount = variantCount;
-    this.#preparedActiveMaskLo = activeMaskLo;
-    this.#preparedActiveMaskHi = activeMaskHi;
+    this.#preparedFullMaskLo = fullMaskLo;
+    this.#preparedFullMaskHi = fullMaskHi;
+    this.#preparedSimpleMaskLo = simpleMaskLo;
+    this.#preparedSimpleMaskHi = simpleMaskHi;
+    this.#preparedImpostorMaskLo = impostorMaskLo;
+    this.#preparedImpostorMaskHi = impostorMaskHi;
     this.#preparedReady = true;
     this.#lastEncodeCpuMs = performance.now() - t0;
   }
@@ -1655,8 +1666,12 @@ export class TreePass implements RenderPass {
     if (!meshes || !impostors || !indirect || !this.#bucketBindGroup) return;
     const frameBandMask = this.#preparedBandMask;
     const variantCount = this.#preparedVariantCount;
-    const activeMaskLo = this.#preparedActiveMaskLo;
-    const activeMaskHi = this.#preparedActiveMaskHi;
+    const fullMaskLo = this.#preparedFullMaskLo;
+    const fullMaskHi = this.#preparedFullMaskHi;
+    const simpleMaskLo = this.#preparedSimpleMaskLo;
+    const simpleMaskHi = this.#preparedSimpleMaskHi;
+    const impostorMaskLo = this.#preparedImpostorMaskLo;
+    const impostorMaskHi = this.#preparedImpostorMaskHi;
     const slots = meshes.atlas.slots;
     const stride = this.#bucketStrideBytes;
     const shadows = this.#shadows;
@@ -1680,7 +1695,7 @@ export class TreePass implements RenderPass {
       rpass.setPipeline(opaquePipeline);
       if ((frameBandMask & BAND_BIT_FULL) !== 0) {
         for (let v = 0; v < variantCount; v++) {
-          if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+          if (!this.#variantActive(v, fullMaskLo, fullMaskHi)) continue;
           const alloc = slots[v];
           if (!alloc?.ready || alloc.lod0IndexCount === 0) continue;
           dyn[0] = v * stride;
@@ -1690,7 +1705,7 @@ export class TreePass implements RenderPass {
       }
       if ((frameBandMask & BAND_BIT_SIMPLE) !== 0) {
         for (let v = 0; v < variantCount; v++) {
-          if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+          if (!this.#variantActive(v, simpleMaskLo, simpleMaskHi)) continue;
           const alloc = slots[v];
           if (!alloc?.ready || alloc.lod1IndexCount === 0) continue;
           const bucket = MAX_TREE_VARIANTS + v;
@@ -1701,10 +1716,12 @@ export class TreePass implements RenderPass {
       }
 
       // Narrow 20% cross-fade ramps rendered after opaque geometry with complementary IGN dither.
-      rpass.setPipeline(fadePipeline);
+      if (fadePipeline !== opaquePipeline) {
+        rpass.setPipeline(fadePipeline);
+      }
       if ((frameBandMask & BAND_BIT_FULL) !== 0) {
         for (let v = 0; v < variantCount; v++) {
-          if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+          if (!this.#variantActive(v, fullMaskLo, fullMaskHi)) continue;
           const alloc = slots[v];
           if (!alloc?.ready || alloc.lod0IndexCount === 0) continue;
           const bucket = MAX_TREE_VARIANTS * 2 + v;
@@ -1715,7 +1732,7 @@ export class TreePass implements RenderPass {
       }
       if ((frameBandMask & BAND_BIT_SIMPLE) !== 0) {
         for (let v = 0; v < variantCount; v++) {
-          if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+          if (!this.#variantActive(v, simpleMaskLo, simpleMaskHi)) continue;
           const alloc = slots[v];
           if (!alloc?.ready || alloc.lod1IndexCount === 0) continue;
           const bucket = MAX_TREE_VARIANTS * 3 + v;
@@ -1736,7 +1753,7 @@ export class TreePass implements RenderPass {
       rpass.setBindGroup(2, shadowBg);
       rpass.setBindGroup(TREE_AMBIENT_BIND_GROUP, ambientBg);
       for (let v = 0; v < variantCount; v++) {
-        if (!this.#variantActive(v, activeMaskLo, activeMaskHi)) continue;
+        if (!this.#variantActive(v, impostorMaskLo, impostorMaskHi)) continue;
         if (!impostors.queue.isReady(v)) continue;
         const bucket = MESH_BUCKET_COUNT + v;
         dyn[0] = bucket * stride;
@@ -1796,7 +1813,6 @@ export class TreePass implements RenderPass {
     this.#meshFadePipeline = null;
     this.#impostorPipeline = null;
     this.#meshOpaqueEqualPipeline = null;
-    this.#meshFadeEqualPipeline = null;
     this.#impostorEqualPipeline = null;
     this.#meshOpaquePrepassPipeline = null;
     this.#meshFadePrepassPipeline = null;

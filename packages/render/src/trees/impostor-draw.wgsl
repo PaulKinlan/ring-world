@@ -221,38 +221,17 @@ fn vs(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instIdx: u32
   return out;
 }
 
-@fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> {
-  if (!treeDitherKeep(in.clipPos.xy, in.atlasParams.z)) {
-    discard;
-  }
-
-  // Fast-path eye-level (elevT == 0) and overhead (elevT == 1) without running dither noise.
-  let elevT = in.atlasParams.y;
-  var elevRow = 0.0;
-  if (elevT >= 1.0) {
-    elevRow = 1.0;
-  } else if (elevT > 0.0) {
-    let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
-    elevRow = select(0.0, 1.0, elevNoise < elevT);
-  }
-
-  let inset = clamp(in.quadUv, vec2<f32>(TILE_UV_MIN), vec2<f32>(TILE_UV_MAX));
-  let atlasUv = vec2<f32>(
-    (in.atlasParams.x + inset.x) * IMPOSTOR_INV_AZIMUTHS,
-    (elevRow + inset.y) * IMPOSTOR_INV_ELEVATIONS,
-  );
-  let layer = i32(bucket.ids.z);
-
-  // Alpha-reject BEFORE fetching normalDepthAtlas to avoid wasted texture reads on empty margins.
-  let albedoSample = textureSampleLevel(albedoAtlas, linearSampler, atlasUv, layer, 0.0);
-  if (albedoSample.a < 0.45) {
-    discard;
-  }
+fn shadeImpostorSample(
+  in: VOut,
+  albedoSample: vec4<f32>,
+  atlasUv: vec2<f32>,
+  layer: i32,
+) -> vec4<f32> {
   let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
 
   // Undo linear filtering premultiplication against cleared transparent atlas border.
-  let albedo = clamp(albedoSample.rgb / albedoSample.a, vec3<f32>(0.0), vec3<f32>(1.0)) * in.atlasParams.w;
+  let safeA = max(albedoSample.a, 0.45);
+  let albedo = clamp(albedoSample.rgb / safeA, vec3<f32>(0.0), vec3<f32>(1.0)) * in.atlasParams.w;
   let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
   let calmedAlbedo = mix(albedo, vec3<f32>(rawLuma), in.lightParams.x);
   let brightTrim = mix(1.0, 0.72, smoothstep(0.28, 0.52, rawLuma));
@@ -274,4 +253,48 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let color = shadeTreeLit(shadedAlbedo, worldN, 0.72, in.lightParams.y);
   return vec4<f32>(color, 1.0);
+}
+
+fn computeImpostorAtlasUv(in: VOut) -> vec2<f32> {
+  // Fast-path eye-level (elevT == 0) and overhead (elevT == 1) without running dither noise.
+  let elevT = in.atlasParams.y;
+  var elevRow = 0.0;
+  if (elevT >= 1.0) {
+    elevRow = 1.0;
+  } else if (elevT > 0.0) {
+    let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
+    elevRow = select(0.0, 1.0, elevNoise < elevT);
+  }
+
+  let inset = clamp(in.quadUv, vec2<f32>(TILE_UV_MIN), vec2<f32>(TILE_UV_MAX));
+  return vec2<f32>(
+    (in.atlasParams.x + inset.x) * IMPOSTOR_INV_AZIMUTHS,
+    (elevRow + inset.y) * IMPOSTOR_INV_ELEVATIONS,
+  );
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+  if (!treeDitherKeep(in.clipPos.xy, in.atlasParams.z)) {
+    discard;
+  }
+  let atlasUv = computeImpostorAtlasUv(in);
+  let layer = i32(bucket.ids.z);
+
+  // Alpha-reject BEFORE fetching normalDepthAtlas to avoid wasted texture reads on empty margins.
+  let albedoSample = textureSampleLevel(albedoAtlas, linearSampler, atlasUv, layer, 0.0);
+  if (albedoSample.a < 0.45) {
+    discard;
+  }
+  return shadeImpostorSample(in, albedoSample, atlasUv, layer);
+}
+
+// Discard-free lit entry point paired with `depthCompare: 'equal'` after PrepassPass already
+// executed dither and alpha-test rejection, keeping Metal 3 TBDR Early-Z / HSR active.
+@fragment
+fn fsEqual(in: VOut) -> @location(0) vec4<f32> {
+  let atlasUv = computeImpostorAtlasUv(in);
+  let layer = i32(bucket.ids.z);
+  let albedoSample = textureSampleLevel(albedoAtlas, linearSampler, atlasUv, layer, 0.0);
+  return shadeImpostorSample(in, albedoSample, atlasUv, layer);
 }
