@@ -49,16 +49,16 @@ function makeSyntheticPool(ringRef: { current: RingSpec }) {
 }
 
 async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out waiting for pass');
+    if (Date.now() > end) throw new Error('timed out waiting for pass');
     await new Promise((res) => setTimeout(res, 10));
   }
 }
 
 async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 45_000): Promise<void> {
-  const end = performance.now() + maxMs;
-  while (performance.now() < end) {
+  const end = Date.now() + maxMs;
+  while (Date.now() < end) {
     r.frame();
     const st = pass.stats;
     if (

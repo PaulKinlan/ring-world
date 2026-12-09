@@ -113,4 +113,40 @@ describe('CaveReverb', () => {
     expect(Number.isFinite(svf.stepLow(Number.POSITIVE_INFINITY))).toBe(true);
     expect(Number.isFinite(svf.stepBand(0.25))).toBe(true);
   });
+
+  it('tracks isActive cleanly across wet->dry tail drain and differentiates canyon slapback from deep cave (#1131, #1132)', () => {
+    const rev = new CaveReverb(RATE);
+    expect(rev.isActive).toBe(false);
+
+    const impL = new Float32Array(RATE);
+    const impR = new Float32Array(RATE);
+    impL[0] = 0.9;
+    impR[0] = 0.9;
+    rev.processBlock(impL, impR, RATE, 0.8, 0.7, false, 0);
+    expect(rev.isActive).toBe(true);
+
+    // Draining at wet = 0 smoothly fades wet gain to 0 and clears stale delay pool cleanly.
+    const drainL = new Float32Array(RATE);
+    const drainR = new Float32Array(RATE);
+    rev.processBlock(drainL, drainR, RATE, 0, 0.7, false, 0);
+    expect(rev.isActive).toBe(false);
+
+    // Canyon slapback has a noticeably shorter late tail than deep cave reverb.
+    const deepRev = new CaveReverb(RATE);
+    const slapRev = new CaveReverb(RATE);
+    const deepL = new Float32Array(RATE);
+    const deepR = new Float32Array(RATE);
+    const slapL = new Float32Array(RATE);
+    const slapR = new Float32Array(RATE);
+    deepL[0] = 0.85;
+    deepR[0] = 0.85;
+    slapL[0] = 0.85;
+    slapR[0] = 0.85;
+    deepRev.processBlock(deepL, deepR, RATE, 0.7, 0.8, false, 0);
+    slapRev.processBlock(slapL, slapR, RATE, 0.7, 0.8, false, 1);
+
+    const lateStart = Math.floor(RATE * 0.45);
+    const lateEnd = Math.floor(RATE * 0.9);
+    expect(rms(slapL, lateStart, lateEnd)).toBeLessThan(rms(deepL, lateStart, lateEnd) * 0.5);
+  });
 });

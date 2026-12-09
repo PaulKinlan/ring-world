@@ -162,17 +162,20 @@ export async function scrubFreeText(text: string, max: number): Promise<string> 
     const position = m?.[2] ?? '';
     safe.set(raw, `${(await scrubPageUrl(base)) ?? '<url>'}${position}`);
   }
-  // Protect scrubbed URLs (which may keep canonical world query params like ?t=&class=)
-  // while still scrubbing any remaining bare query strings (e.g. `/assets/app.js?token=s`)
-  // and emails in surrounding text.
-  const tokens: string[] = [];
-  const withPlaceholders = text.replace(URL_IN_TEXT, (raw) => {
-    const idx = tokens.push(safe.get(raw) ?? '<url>') - 1;
-    return `\0URL${idx}\0`;
-  });
-  const scrubbed = scrubEmailsInEncoded(
-    withPlaceholders.replace(/\?[^\s'")]+/g, '?<query>'),
-  ).replace(/\0URL(\d+)\0/g, (_, idx) => tokens[Number(idx)] ?? '<url>');
+  // Scrub non-URL spans directly while splicing scrubbed URLs in a single pass so no
+  // placeholder sentinel can ever collide with untrusted text (#1167).
+  const scrubSpan = (span: string) =>
+    scrubEmailsInEncoded(span.replace(/\?[^\s'")]+/g, '?<query>'));
+  URL_IN_TEXT.lastIndex = 0;
+  let scrubbed = '';
+  let cursor = 0;
+  for (let m = URL_IN_TEXT.exec(text); m !== null; m = URL_IN_TEXT.exec(text)) {
+    if (m.index > cursor) scrubbed += scrubSpan(text.slice(cursor, m.index));
+    scrubbed += safe.get(m[0]) ?? '<url>';
+    cursor = m.index + m[0].length;
+  }
+  URL_IN_TEXT.lastIndex = 0;
+  if (cursor < text.length) scrubbed += scrubSpan(text.slice(cursor));
   return scrubbed.length > max ? `${scrubbed.slice(0, max)}…` : scrubbed;
 }
 
