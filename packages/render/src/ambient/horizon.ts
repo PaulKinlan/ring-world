@@ -5,6 +5,7 @@
 // beside terrain tile layer bakes) and a WebGPU compute baker (`HorizonOcclusionBaker`) targeting
 // `r32float` storage textures matching tile height grids.
 import horizonWgsl from './horizon.wgsl?raw';
+import { bakeHorizonOcclusionWasm } from './wasm/index.ts';
 
 /** Azimuth directions marched per height texel (matches MAP_DERIVE). */
 export const HORIZON_DIRECTIONS = 8;
@@ -75,7 +76,7 @@ export function sampleHorizonOcclusionAt(
 ): number {
   const safeW = Number.isFinite(width) && width > 0 ? Math.floor(width) : 0;
   const safeH = Number.isFinite(height) && height > 0 ? Math.floor(height) : 0;
-  if (safeW === 0 || safeH === 0) return 1;
+  if (safeW === 0 || safeH === 0 || !heights || typeof heights.length !== 'number') return 1;
   const maxX = safeW - 1;
   const maxY = safeH - 1;
   const safeTexel = safeTexelSize(texelSizeM);
@@ -112,7 +113,7 @@ export function sampleHorizonOcclusionAt(
  * `(width - 2*border) x (height - 2*border)`). Accepts either a `Float32Array` (writes `[0, 1]`)
  * or a `Uint8Array` (writes quantized `r8unorm` bytes `0..255`).
  */
-export function bakeHorizonOcclusionCpu<T extends Float32Array | Uint8Array = Float32Array>(
+export function bakeHorizonOcclusionCpuTs<T extends Float32Array | Uint8Array = Float32Array>(
   heights: ArrayLike<number>,
   width: number,
   height: number,
@@ -151,6 +152,54 @@ export function bakeHorizonOcclusionCpu<T extends Float32Array | Uint8Array = Fl
     }
   }
   return target;
+}
+
+/**
+ * Bakes 8-direction horizon occlusion across a `width x height` height grid (or its interior
+ * `(width - 2*border) x (height - 2*border)`). Accepts either a `Float32Array` (writes `[0, 1]`)
+ * or a `Uint8Array` (writes quantized `r8unorm` bytes `0..255`).
+ */
+export function bakeHorizonOcclusionCpu<T extends Float32Array | Uint8Array = Float32Array>(
+  heights: ArrayLike<number>,
+  width: number,
+  height: number,
+  texelSizeM: number,
+  out?: T,
+  opts: HorizonBakeOptions = {},
+): T {
+  const safeW = Number.isFinite(width) && width > 0 ? Math.floor(width) : 0;
+  const safeH = Number.isFinite(height) && height > 0 ? Math.floor(height) : 0;
+  const steps = safeSteps(opts.steps);
+  const gain = safeGain(opts.gain);
+  const border =
+    opts.border !== undefined && Number.isFinite(opts.border)
+      ? Math.max(0, Math.floor(opts.border))
+      : 0;
+  const outW = Math.max(0, safeW - border * 2);
+  const outH = Math.max(0, safeH - border * 2);
+  const target = (out ?? new Float32Array(outW * outH)) as T;
+  const safeTexel = safeTexelSize(texelSizeM);
+
+  if (
+    bakeHorizonOcclusionWasm(
+      heights,
+      safeW,
+      safeH,
+      safeTexel,
+      steps,
+      gain,
+      border,
+      outW,
+      outH,
+      DIR_COS,
+      DIR_SIN,
+      target,
+    )
+  ) {
+    return target;
+  }
+
+  return bakeHorizonOcclusionCpuTs(heights, width, height, texelSizeM, target, opts);
 }
 
 const UNIFORM_BYTES = 16;
@@ -221,7 +270,7 @@ export class HorizonOcclusionBaker {
     texelSizeM: number,
     opts: HorizonBakeOptions = {},
   ): void {
-    if (this.#destroyed) return;
+    if (this.#destroyed || !encoder || !heightView || !outAoView) return;
     if (!Number.isFinite(outWidth) || !Number.isFinite(outHeight)) return;
     const w = Math.floor(outWidth);
     const h = Math.floor(outHeight);
