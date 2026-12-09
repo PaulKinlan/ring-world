@@ -11,9 +11,13 @@ const SKY_TWO_PI: f32 = 6.283185307179586;
 const SKY_INV_TWO_PI: f32 = 0.15915494309189535;
 const SKY_GAL_NORMAL: vec3<f32> = vec3<f32>(0.2806180, 0.8418541, 0.4610153);
 
-// Pipeline-overridable light scheme selector (0 = shadow squares, 1 = orbital, 2 = artificial)
-// so each ring's pipeline dead-code eliminates the other two light schemes and cuts register pressure.
+// Pipeline-overridable specialization constants so each ring's pipeline dead-code eliminates
+// unused light schemes, out-of-band hull/wall geometry loops, vacuum atmosphere, and plate checks.
 override SKY_LIGHT_KIND: u32 = 0u;
+override SKY_CAM_INSIDE: bool = true;
+override SKY_HAS_WALL: bool = true;
+override SKY_HAS_ATMOS: bool = true;
+override SKY_HAS_PLATES: bool = true;
 
 struct SkyUniforms {
   // x: camSNorm [0, 1), y: eh (h/R), z: rc (1 - eh), w: cCyl = eh*(2 - eh)
@@ -131,8 +135,12 @@ fn starLayer(
   let jy = hash31(cell, seed + 29u) * 0.6 + 0.2;
   let jz = hash31(cell, seed + 47u) * 0.6 + 0.2;
   let delta = f - vec3<f32>(jx, jy, jz);
-  let dist = length(delta);
   let radius = max(0.08, min(0.32, pixAng * scale * 0.85));
+  let dist2 = dot(delta, delta);
+  if (dist2 >= radius * radius) {
+    return vec3<f32>(0.0);
+  }
+  let dist = sqrt(dist2);
   let core = 1.0 - smoothstep(0.0, radius, dist);
   let mag = (h0 - threshold) * invRange;
   let lum = core * core * (0.25 + 6.5 * mag * mag * mag);
@@ -306,7 +314,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var bandCov: f32 = 0.0;
   var ringUNorm: f32 = 0.0;
 
-  if (cCyl > 0.0) {
+  if (SKY_CAM_INSIDE || cCyl > 0.0) {
     if (hasA) {
       let sq = sqrt(max(disc, 0.0));
       let t = select(cCyl / max(sq - b, 1e-30), (b + sq) * invA, b >= 0.0);
@@ -384,8 +392,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       tWallPlane = tp;
     }
 
-    if (wallOverR > 0.0) {
-      if (abs(u0Norm) <= 1.0) {
+    if (SKY_HAS_WALL && wallOverR > 0.0) {
+      if (SKY_CAM_INSIDE || abs(u0Norm) <= 1.0) {
         // Inside rim walls: only the wall toward sign(dir.y) has tw > 0 (equal to tp).
         // Exact pre-check: wallH = oneMinusRq2 / (1 + rq) with 1 <= 1 + rq <= 2 when oneMinusRq2 >= 0,
         // so pixels outside [0, 2*(wallOverR + wallAA)] skip sqrt + division completely.
@@ -441,46 +449,48 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let tEnd = select(select(1e20, tRing, hitRing), tWall, hitWall && wallCov > 0.5);
-  let hitInnerOrWall = (hitWall && wallCov > 0.5) || (hitRing && !hitOuter);
+  let hitInnerOrWall = (SKY_HAS_WALL && hitWall && wallCov > 0.5) || (hitRing && (SKY_CAM_INSIDE || !hitOuter));
 
   // --- 3. Air path optical depths through near slab (tau1) and far arch air shell (tau2) ---
   var tau1: f32 = 0.0;
   var tau2: f32 = 0.0;
-  if (tauPerR > 0.0) {
+  if (SKY_HAS_ATMOS && tauPerR > 0.0) {
     let discAir = b * b - a * cAir;
     let tLimit = max(min(tEnd, tWallPlane), 0.0);
-    if (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0) {
+    if (SKY_CAM_INSIDE || (eh >= 0.0 && eh < airOverR && abs(u0Norm) <= 1.0)) {
       if (b <= 0.0 || discAir <= 0.0 || !hasA) {
         tau1 = tLimit * tauPerR;
       } else {
         let sd = sqrt(discAir);
         let tExit = cAir / max(b + sd, 1e-30);
-        let tReenter = (b + sd) * invA;
+        tau1 = min(tExit, tLimit) * tauPerR;
         let tGap = (2.0 * sd) * invA;
         let gapSpan = max(min(airOverR * 12.0, 0.5), 1e-12);
-        // Smoothly fold the contiguous grazing segment back into tau1 as the vacuum chord
-        // shrinks to 0 at discAir = 0, eliminating the boxcar air-shell tangent seam on compact
-        // rings (e.g. bishop) while leaving elevated rays (tGap >= 12 * airOverR) untouched.
-        let nearFold = 1.0 - smoothstep(0.0, gapSpan, tGap);
-        tau1 = min(tExit, tLimit) * tauPerR;
-        var rawFarTau: f32 = 0.0;
-        if (hitInnerOrWall && tEnd > tReenter) {
-          let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
-          let farRemFrac = max(0.0, 1.0 - hHit / max(airOverR, 1e-12));
-          let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
-          rawFarTau = max((farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12), 0.0) * verticalTau;
-          if (nearFold > 0.0 && tWallPlane < tEnd && tWallPlane < 1e19) {
-            rawFarTau = min(rawFarTau, max(tWallPlane - tReenter, 0.0) * tauPerR);
+        if (hitInnerOrWall || tGap < gapSpan) {
+          let tReenter = (b + sd) * invA;
+          // Smoothly fold the contiguous grazing segment back into tau1 as the vacuum chord
+          // shrinks to 0 at discAir = 0, eliminating the boxcar air-shell tangent seam on compact
+          // rings (e.g. bishop) while leaving elevated rays (tGap >= 12 * airOverR) untouched.
+          let nearFold = 1.0 - smoothstep(0.0, gapSpan, tGap);
+          var rawFarTau: f32 = 0.0;
+          if (hitInnerOrWall && tEnd > tReenter) {
+            let hHit = select(0.0, wallHOverR, hitWall && wallCov > 0.5);
+            let farRemFrac = max(0.0, 1.0 - hHit / max(airOverR, 1e-12));
+            let sqHit = sqrt(max(b * b + a * (cCyl - hHit * (2.0 - hHit)), 0.0));
+            rawFarTau = max((farRemFrac * (2.0 - airOverR - hHit)) / max(sqHit + sd, 1e-12), 0.0) * verticalTau;
+            if (nearFold > 0.0 && tWallPlane < tEnd && tWallPlane < 1e19) {
+              rawFarTau = min(rawFarTau, max(tWallPlane - tReenter, 0.0) * tauPerR);
+            }
+          } else if (nearFold > 0.0 && tLimit > tReenter && tWallPlane < 1e19) {
+            rawFarTau = max(tWallPlane - tReenter, 0.0) * tauPerR;
           }
-        } else if (nearFold > 0.0 && tLimit > tReenter && tWallPlane < 1e19) {
-          rawFarTau = max(tWallPlane - tReenter, 0.0) * tauPerR;
-        }
-        if (nearFold > 0.0 && tLimit > tExit) {
-          let gapTau = min(max(tLimit - tExit, 0.0), tGap) * tauPerR;
-          tau1 += (rawFarTau + gapTau) * nearFold;
-        }
-        if (hitInnerOrWall) {
-          tau2 = rawFarTau * (1.0 - nearFold);
+          if (nearFold > 0.0 && tLimit > tExit) {
+            let gapTau = min(max(tLimit - tExit, 0.0), tGap) * tauPerR;
+            tau1 += (rawFarTau + gapTau) * nearFold;
+          }
+          if (hitInnerOrWall) {
+            tau2 = rawFarTau * (1.0 - nearFold);
+          }
         }
       }
     } else if (hitInnerOrWall && hasA && discAir >= 0.0) {
@@ -534,7 +544,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let uSample = clamp(ringUNorm, -1.0, 1.0);
     let uv = vec2<f32>(sNorm, uSample * 0.5 + 0.5);
 
-    if (hitOuter) {
+    if (!SKY_CAM_INSIDE && hitOuter) {
       let outerN = safeNormalizeSky(vec3<f32>(qx, 0.0, qz), vec3<f32>(0.0, 0.0, 1.0));
       let ndl = max(dot(outerN, localSunDir), 0.0);
       let panel = 0.82 + 0.18 * vnoise2(vec2<f32>(sNorm * 128.0, uSample * 8.0));
@@ -609,7 +619,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Evaluate near-slab transmittance T1 once so starfield culling and near atmosphere share it.
-  let T1 = select(1.0, exp(-tau1), tau1 > 0.0);
+  let T1 = select(1.0, exp(-tau1), SKY_HAS_ATMOS && tau1 > 0.0);
   let starFade = select(1.0, 1.0 - clamp(localSkyLight * 1.25 * (1.0 - T1 * 0.5), 0.0, 0.96), surfaceCov <= 0.01);
   let starVis = starFade * T1;
 
@@ -622,7 +632,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var col = spaceCol;
   if (surfaceCov > 0.0) {
     var shaded = surfaceCol;
-    if (tau2 > 0.0 && !hitOuter) {
+    if (SKY_HAS_ATMOS && tau2 > 0.0 && (SKY_CAM_INSIDE || !hitOuter)) {
       let farAtmos = skyFarAtmosphere(tau2, tintRGB, starCol, surfaceLit);
       shaded = shaded * farAtmos.transmittance + farAtmos.inScatter;
     }
@@ -658,7 +668,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     var farPlateCov: f32 = 0.0;
     var farPlateEdge: f32 = 0.0;
 
-    if (count > 0.0 && pOverR > 0.0 && hasA && (b > 0.0 || rc <= pOverR)) {
+    if (SKY_HAS_PLATES && count > 0.0 && pOverR > 0.0 && hasA && (b > 0.0 || rc <= pOverR)) {
       let cPlate = rc * rc - pOverR * pOverR;
       let dp = b * b - a * cPlate;
       let zp = halfWOverR * pOverR + 1.6 * starAlpha * max(0.0, 1.0 - pOverR);
@@ -763,7 +773,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
     if (localSunVisible > 1e-5 || diamond > 0.0 || corona > 0.0) {
       let dayGlare = (gCore + 0.009 / (ang + 0.012)) * localSunVisible;
-      glare = starCol * (dayGlare + diamond) + mix(starCol, vec3<f32>(0.80, 0.90, 1.0), 0.48) * corona * 0.45;
+      glare = starCol * (dayGlare + diamond);
+      if (corona > 0.0) {
+        glare += mix(starCol, vec3<f32>(0.80, 0.90, 1.0), 0.48) * (corona * 0.45);
+      }
     }
   } else if (SKY_LIGHT_KIND == 1u) {
     // Scheme B: Orbiting star (frame constants hoisted to uniforms).
@@ -839,7 +852,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // --- 6. Near flat-slab atmosphere (reuses T1 + CPU-hoisted constants, matches skyNearAtmosphere) ---
-  if (tau1 > 0.0) {
+  if (SKY_HAS_ATMOS && tau1 > 0.0) {
     let hMix = 1.0 - exp(-tau1 * 1.15);
     var skyCol = sky.atmosPre0.xyz + sky.atmosPre1.xyz * hMix;
 
