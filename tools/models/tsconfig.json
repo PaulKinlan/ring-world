@@ -2,7 +2,6 @@
   "extends": "../../tsconfig.base.json",
   "include": ["src/**/*.ts", "*.config.ts"],
   "compilerOptions": {
-    "types": ["node", "vite/client"],
-    "lib": ["ES2023"]
+    "types": ["@webgpu/types", "node", "vite/client"]
   }
 }

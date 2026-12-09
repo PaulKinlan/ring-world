@@ -28,6 +28,11 @@ input always gives the same bytes. A file is valid glTF 2.0 binary with exactly:
 | accessors 4.. | One index accessor per level of detail; the primitive draws level 0 |
 | `meshes[0].extras.arcward` | `{ lods: [{ firstIndex, indexCount }], radius }`; ranges are in indices |
 
+Axes are glTF's and nothing is flipped: right-handed, +y up, the model's nose along +z,
+counter-clockwise front faces (decision `2026-12-09-model-placement-and-lod`). Material ids
+are the fixed slots 0..7 of decision `2026-12-09-model-material-slots`; the writer refuses
+any other id.
+
 No materials, textures, images, samplers, colour attributes, morph targets, skins or
 required extensions. Looks come from the material id and the province palette.
 

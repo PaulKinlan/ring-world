@@ -12,7 +12,7 @@
 //   triangles, the dihedral angle between them if the crease is convex, as a fraction of 90°
 //   (capped at 1). A vertex takes the largest over its edges. Concave creases, open edges and
 //   non-manifold edges do not wear.
-import { MODEL_MASK, MODEL_MASK_BYTES, type SourceMesh } from './contract-mirror.ts';
+import { MODEL_MASK, MODEL_MASK_BYTES, type SourceMesh } from '@arcward/core';
 
 function weld(positions: Float32Array): { ids: Uint32Array; count: number } {
   const n = positions.length / 3;

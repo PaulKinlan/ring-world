@@ -13,13 +13,15 @@
 // masks and the province palette (decision 2026-12-08-hybrid-surface-textures).
 import {
   type DecodedModel,
+  MODEL_LIMITS,
   MODEL_LOD_COUNT,
+  MODEL_MASK,
   MODEL_MASK_BYTES,
   MODEL_VERTEX_LAYOUT,
   type ModelBounds,
   type ModelLodRange,
   type SourceMesh,
-} from './contract-mirror.ts';
+} from '@arcward/core';
 import { octEncode } from './octahedral.ts';
 
 /** Thrown for any input outside the runtime subset, with what was wrong in the message. */
@@ -34,6 +36,12 @@ export interface EncodeModelOptions {
    */
   lods?: readonly ModelLodRange[];
 }
+
+/**
+ * Material ids are the fixed slots 0..7 of decision `2026-12-09-model-material-slots`
+ * (primary, secondary, accent, metal, trim, stone, marking, glass); no kind allows more.
+ */
+const MAX_MATERIALS = Math.max(...Object.values(MODEL_LIMITS).map((l) => l.maxMaterials));
 
 const GLB_MAGIC = 0x46546c67; // 'glTF'
 const CHUNK_JSON = 0x4e4f534a;
@@ -140,6 +148,11 @@ export function encodeModelGlb(
   if (uvs.length !== n * 2) fail(`uvs: expected ${n * 2} floats, got ${uvs.length}`);
   if (masks.length !== n * MODEL_MASK_BYTES) {
     fail(`masks: expected ${n * MODEL_MASK_BYTES} bytes, got ${masks.length}`);
+  }
+  for (let i = 0; i < n; i++) {
+    const id = masks[i * MODEL_MASK_BYTES + MODEL_MASK.materialId] ?? 0;
+    if (id >= MAX_MATERIALS)
+      fail(`masks: material id ${id} at vertex ${i} is not a slot 0..${MAX_MATERIALS - 1}`);
   }
   if (indices.length === 0 || indices.length % 3 !== 0) {
     fail(`indices: length ${indices.length} is not a non-zero multiple of 3`);

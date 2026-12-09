@@ -1,10 +1,5 @@
+import { MODEL_MASK, MODEL_MASK_BYTES, MODEL_VERTEX_LAYOUT, type SourceMesh } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import {
-  MODEL_MASK,
-  MODEL_MASK_BYTES,
-  MODEL_VERTEX_LAYOUT,
-  type SourceMesh,
-} from './contract-mirror.ts';
 import { decodeModelGlb, encodeModelGlb, GlbFormatError } from './glb.ts';
 import { bakeMasks } from './masks.ts';
 import { octDecode, octEncode } from './octahedral.ts';
@@ -180,6 +175,9 @@ describe('encodeModelGlb / decodeModelGlb', () => {
     const mesh = makeCube();
     const masks = bakeMasks(mesh);
     expect(() => encodeModelGlb(mesh, masks.subarray(4))).toThrow(/masks/);
+    const badSlot = masks.slice();
+    badSlot[4 * 5 + MODEL_MASK.materialId] = 8;
+    expect(() => encodeModelGlb(mesh, badSlot)).toThrow(/material id 8 at vertex 5/);
     expect(() => encodeModelGlb({ ...mesh, indices: new Uint32Array([0, 1, 99]) }, masks)).toThrow(
       /index 99/,
     );

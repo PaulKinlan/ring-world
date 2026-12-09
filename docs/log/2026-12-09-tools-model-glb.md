@@ -41,7 +41,12 @@ Node 22 in the cloud container (4 cores), a 39,600-triangle sphere (20,301 verti
 725,896 bytes), warm: `bakeMasks` 48 ms, `encodeModelGlb` 5.5 ms, `decodeModelGlb` 2.3 ms
 (cold first run 73 / 19 / 12 ms). Offline tool code; no budget in the task.
 
-## Left for later
+## After the contract merged (05:30 UTC)
 
-- Swap `src/glb/contract-mirror.ts` for `@arcward/core` imports once `contract-models`
-  (PR 1089) merges.
+- `contract-models` (PR 1089) merged: the local mirror is gone, imports come from
+  `@arcward/core` (identical types). The package tsconfig now keeps the base `lib` and
+  adds `@webgpu/types`, because core's barrel names DOM and WebGPU types.
+- Planning accepted two conventions on #114. The tool follows both: glTF axes kept as they
+  are (`2026-12-09-model-placement-and-lod`: +y up, nose +z, octahedral normals with +z as
+  the pole, no flip), and material ids are slots 0..7 (`2026-12-09-model-material-slots`);
+  `encodeModelGlb` now refuses any other id, with the vertex in the message.

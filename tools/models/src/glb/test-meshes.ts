@@ -1,5 +1,5 @@
 // Meshes built in code for the tests: a cube with hard edges and a smooth UV sphere.
-import type { SourceMesh } from './contract-mirror.ts';
+import type { SourceMesh } from '@arcward/core';
 
 /** An axis-aligned cube of edge `size` sitting on y = 0, 24 vertices (one set per face). */
 export function makeCube(size = 2, materialPerFace = true): SourceMesh {
