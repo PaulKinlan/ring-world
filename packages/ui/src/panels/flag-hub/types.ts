@@ -50,6 +50,15 @@ export interface FlagHubItem {
   readonly active: boolean;
 }
 
+export interface FlagHubControlEntry {
+  readonly id: string;
+  readonly keys: string;
+  readonly action: string;
+  readonly summary: string;
+  /** Feature flag enabling this shortcut; omitted for always-active bare `/` core controls. */
+  readonly flag?: string;
+}
+
 export type FlagHubApplySource = 'toggle' | 'preset' | 'apply' | 'clear';
 
 export interface FlagHubDetail {
@@ -62,6 +71,7 @@ export interface FlagHubDetail {
   readonly entries?: readonly FlagHubEntry[];
   readonly presets?: readonly FlagHubPreset[];
   readonly workbenches?: readonly FlagHubWorkbench[];
+  readonly controls?: readonly FlagHubControlEntry[];
   readonly note?: string;
   readonly keepHubFlag?: boolean;
 }
@@ -77,6 +87,7 @@ export interface NormalizedFlagHubDetail {
   readonly entries: readonly FlagHubEntry[];
   readonly presets: readonly FlagHubPreset[];
   readonly workbenches: readonly FlagHubWorkbench[];
+  readonly controls: readonly FlagHubControlEntry[];
   readonly note: string;
   readonly keepHubFlag: boolean;
 }
@@ -131,7 +142,13 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'craft',
     label: 'Craft',
     milestone: 'm2-craft-audio',
-    description: 'Flight & surface craft controls with airframe telemetry.',
+    description: 'Flight & surface craft controls with airframe telemetry (KeyG).',
+  },
+  {
+    id: 'models',
+    label: '3D Models',
+    milestone: 'm2-craft-audio',
+    description: 'Instanced 3D ruins, stations, props & craft airframe models.',
   },
   {
     id: 'chord-drive',
@@ -277,7 +294,7 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'lore-decoder',
     label: 'Lore Decoder',
     milestone: 'm4-transit-lore-building',
-    description: 'Builders cipher decoder, carved SDF inscriptions & cross-ring log.',
+    description: 'Builders cipher decoder, carved SDF inscriptions & cross-ring log (Shift+L).',
   },
   {
     id: 'field-journal',
@@ -358,7 +375,7 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'postcard',
     label: 'Postcard Capture',
     milestone: 'm5-survival-inventory',
-    description: 'Clean PNG postcard export with optional ring address caption & share URL.',
+    description: 'Clean PNG postcard export with optional ring address caption & share URL (KeyP).',
   },
   {
     id: 'ui-survey-callouts',
@@ -414,7 +431,7 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'system-space',
     label: 'System Space',
     milestone: 'm6-beyond-ring',
-    description: 'Rim-wall launch ports, star-centered whole-ring reveal & jump chart.',
+    description: 'Rim-wall launch ports, star-centered whole-ring reveal & jump chart (Shift+U).',
   },
   {
     id: 'render-hifi',
@@ -474,6 +491,7 @@ export const FLAG_HUB_PRESETS: readonly FlagHubPreset[] = [
     summary: 'M2 3D models, craft flight, chord harmonics, digging, arch sightlines & stings.',
     flags: [
       'render-hifi',
+      'models',
       'craft',
       'chord-drive',
       'digging',
@@ -485,12 +503,14 @@ export const FLAG_HUB_PRESETS: readonly FlagHubPreset[] = [
   {
     id: 'living-ring',
     label: 'M3 Living Ring',
-    summary: 'M3 fauna herds & guide, synoptic weather + precip, caves lighting & ecology.',
+    summary: 'M3 fauna herds & guide, synoptic & terminator weather, underground caves & ecology.',
     flags: [
       'fauna',
       'weather',
       'weather-precip',
+      'terminator-weather',
       'caves-lighting',
+      'underground-caves',
       'ecology',
       'micro-life',
       'ring-thermals',
@@ -526,24 +546,273 @@ export const FLAG_HUB_PRESETS: readonly FlagHubPreset[] = [
     id: 'tonight-showcase',
     label: 'All M2–M6 Showcase',
     summary:
-      'Complete shipped M2-M6 field showcase: models, stings, living ring, transit, gear & survival.',
+      'Complete shipped M2-M6 field showcase: models, digging, caves, terminator weather, echo stones, cairns, transit, gear & survival.',
     flags: [
       'render-hifi',
+      'models',
       'craft',
+      'digging',
       'audio-stings',
       'audio-soundscape',
       'fauna',
       'ecology',
       'weather',
       'weather-precip',
+      'terminator-weather',
+      'underground-caves',
       'caves-lighting',
       'transit',
       'signal-cairns',
+      'echo-stones',
       'lore-decoder',
       'building',
       'gear',
       'survival',
     ],
+  },
+];
+
+export const FLAG_HUB_CONTROLS: readonly FlagHubControlEntry[] = [
+  // Core `/` controls (always available without extra flags)
+  {
+    id: 'core-move',
+    keys: 'WASD / Arrows',
+    action: 'Move & Steer',
+    summary: 'Walk across ring terrain or fly in three axes once flight is toggled.',
+  },
+  {
+    id: 'core-look',
+    keys: 'Click / Drag / Esc',
+    action: 'Mouse Look',
+    summary: 'Click canvas for pointer-lock look, drag with mouse/touch, or Esc to release.',
+  },
+  {
+    id: 'core-vertical',
+    keys: 'Space / C / Ctrl',
+    action: 'Jump & Crouch',
+    summary: 'Jump or ascend while flying (Space); crouch or descend (C / Left Ctrl).',
+  },
+  {
+    id: 'core-fly',
+    keys: 'F',
+    action: 'Fly Mode',
+    summary: 'Toggle between terrain walking and free camera flight.',
+  },
+  {
+    id: 'core-survey',
+    keys: 'E',
+    action: 'Survey Reticle',
+    summary: 'Inspect elevation, distance, and sightline bearings under the reticle.',
+  },
+  {
+    id: 'core-hud-clean',
+    keys: '` / H',
+    action: 'HUD & Clean View',
+    summary: 'Toggle HUD overlay (`) or clean screenshot mode hiding panels (H).',
+  },
+  {
+    id: 'core-panels',
+    keys: 'M · R · T · K · 1–9',
+    action: 'Panels & Ring Class',
+    summary: 'Focus Ring Picker (M/R), Time (T), Share (K), or hot-swap presets (1–9).',
+  },
+
+  // Live M2–M6 flag shortcuts (dynamically highlighted when flag is active)
+  {
+    id: 'flag-hub-toggle',
+    keys: 'Shift+F',
+    action: 'Flag Explorer',
+    summary: 'Open or close this Feature & Milestone Flags dialog.',
+    flag: FLAG_HUB_FLAG,
+  },
+  {
+    id: 'flag-craft-tier',
+    keys: 'G',
+    action: 'Cycle Craft Tier',
+    summary: 'Switch Suit Boost, Flycycle, and Personal Ship flight tiers.',
+    flag: 'craft',
+  },
+  {
+    id: 'flag-chord-drive',
+    keys: 'G / H',
+    action: 'Chord Drive',
+    summary: 'Lock ballistic arc target (G) & launch/abort pulse climb (H) above air slab.',
+    flag: 'chord-drive',
+  },
+  {
+    id: 'flag-scale-guide',
+    keys: 'V',
+    action: 'Scale Guide',
+    summary: 'Toggle Earth, Moon, and along-arch distance scale comparator.',
+    flag: 'scale-guide',
+  },
+  {
+    id: 'flag-arch-sightlines',
+    keys: 'O',
+    action: 'Arch Sightlines',
+    summary: 'Toggle overhead sky-arch landmarks and shadow-square sightlines.',
+    flag: 'arch-sightlines',
+  },
+  {
+    id: 'flag-fauna',
+    keys: 'Shift+K',
+    action: 'Creature Guide',
+    summary: 'Toggle Fauna Bestiary & wildlife sightings field guide.',
+    flag: 'fauna',
+  },
+  {
+    id: 'flag-ecology',
+    keys: 'Shift+E',
+    action: 'Ecology Readout',
+    summary: 'Toggle biosphere seasonal vitality & flora Field Readout HUD.',
+    flag: 'ecology',
+  },
+  {
+    id: 'flag-weather',
+    keys: 'Shift+W',
+    action: 'Weather Forecast',
+    summary: 'Toggle synoptic barometer & approaching storm front HUD.',
+    flag: 'weather',
+  },
+  {
+    id: 'flag-ring-thermals',
+    keys: 'L',
+    action: 'Thermal Variometer',
+    summary: 'Toggle thermal updraft, spire uplift & sink variometer HUD.',
+    flag: 'ring-thermals',
+  },
+  {
+    id: 'flag-arch-beacons',
+    keys: 'U',
+    action: 'Arch Beacons',
+    summary: 'Toggle sky-arch presence beacons & privacy controls.',
+    flag: 'sky-arch-beacons',
+  },
+  {
+    id: 'flag-transit',
+    keys: 'Z',
+    action: 'Rim Transit',
+    summary: 'Open under-floor express tube & rim-wall transit selector.',
+    flag: 'transit',
+  },
+  {
+    id: 'flag-caves-lighting',
+    keys: 'Shift+C',
+    action: 'Suit Headlamp',
+    summary: 'Toggle suit headlamp and cavern lighting readout inside caves.',
+    flag: 'caves-lighting',
+  },
+  {
+    id: 'flag-lore-decoder',
+    keys: 'Shift+L',
+    action: 'Lore Decoder',
+    summary: 'Open Builders script cipher decoder & cross-ring inscription log.',
+    flag: 'lore-decoder',
+  },
+  {
+    id: 'flag-field-journal',
+    keys: 'J',
+    action: 'Field Journal',
+    summary: 'Open private photo-survey expedition logbook.',
+    flag: 'field-journal',
+  },
+  {
+    id: 'flag-artifacts',
+    keys: 'Y',
+    action: 'Artifacts & Chimes',
+    summary: 'Inspect or collect nearby river bottles and wind chimes.',
+    flag: 'physical-artifacts',
+  },
+  {
+    id: 'flag-echo-stones',
+    keys: 'N',
+    action: 'Echo Stones',
+    summary: 'Open harmonic Echo-Stone resonance composer.',
+    flag: 'echo-stones',
+  },
+  {
+    id: 'flag-signal-cairns',
+    keys: 'B',
+    action: 'Signal Cairns',
+    summary: 'Open Trail Cairn phrase-wheel composer & beacon tracking.',
+    flag: 'signal-cairns',
+  },
+  {
+    id: 'flag-world-markings',
+    keys: 'X',
+    action: 'Markings Kit',
+    summary: 'Toggle surface Stamp & Stencil Kit for projected rock decals.',
+    flag: 'world-markings',
+  },
+  {
+    id: 'flag-building',
+    keys: 'Shift+B',
+    action: 'Build Shelters',
+    summary: 'Toggle modular 5-piece shelter construction mode.',
+    flag: 'building',
+  },
+  {
+    id: 'flag-survival',
+    keys: 'B',
+    action: 'Survival & Pack',
+    summary: 'Toggle thermal/hypoxia vitals, breather warmth & pack HUD.',
+    flag: 'survival',
+  },
+  {
+    id: 'flag-gear',
+    keys: 'Shift+G / Shift+V',
+    action: 'Field Gear & Visor',
+    summary: 'Open Gear Kit (Shift+G) or toggle Survey Lens Visor (Shift+V).',
+    flag: 'gear',
+  },
+  {
+    id: 'flag-quick-jump',
+    keys: 'T',
+    action: 'Quick Jump',
+    summary: 'Point-and-click instant teleport to ground terrain or sky arch.',
+    flag: 'quick-jump',
+  },
+  {
+    id: 'flag-next-overlook',
+    keys: 'G',
+    action: 'Next Overlook',
+    summary: 'Cycle curated scenic viewpoints along the ring.',
+    flag: 'next-overlook',
+  },
+  {
+    id: 'flag-postcard',
+    keys: 'P',
+    action: 'Postcard PNG',
+    summary: 'Capture clean shareable PNG postcard with ring address link.',
+    flag: 'postcard',
+  },
+  {
+    id: 'flag-survey-callouts',
+    keys: 'I',
+    action: 'Survey Callouts',
+    summary: 'Toggle projected world-space terrain & sky-arch survey pins.',
+    flag: 'ui-survey-callouts',
+  },
+  {
+    id: 'flag-system-space',
+    keys: 'Shift+U',
+    action: 'Universe Chart',
+    summary: 'Open Universe Star Chart & orbital rim-wall departure view.',
+    flag: 'system-space',
+  },
+  {
+    id: 'flag-shader-debug',
+    keys: '1–4',
+    action: 'Shader Debug Views',
+    summary: 'Cycle live render debug pass inspection modes.',
+    flag: 'shader-debug',
+  },
+  {
+    id: 'flag-crash-replay',
+    keys: 'Shift+Alt+R',
+    action: 'Crash Replay',
+    summary: 'Export quantized 30s input-ring crash replay bundle.',
+    flag: 'crash-replay',
   },
 ];
 
@@ -902,6 +1171,32 @@ function normalizeWorkbenches(
   return out.length > 0 ? out : FLAG_HUB_WORKBENCHES;
 }
 
+function normalizeControls(
+  items: readonly FlagHubControlEntry[] | undefined,
+): readonly FlagHubControlEntry[] {
+  if (!items || items.length === 0) return FLAG_HUB_CONTROLS;
+  const out: FlagHubControlEntry[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = normalizeFlagToken(typeof raw.id === 'string' ? raw.id : '');
+    const keys = typeof raw.keys === 'string' ? raw.keys.trim() : '';
+    const action = typeof raw.action === 'string' ? raw.action.trim() : '';
+    const summary = typeof raw.summary === 'string' ? raw.summary.trim() : '';
+    const flag = typeof raw.flag === 'string' ? normalizeFlagToken(raw.flag) : '';
+    if (!id || !keys || !action || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      keys,
+      action,
+      summary,
+      ...(flag ? { flag } : {}),
+    });
+  }
+  return out.length > 0 ? out : FLAG_HUB_CONTROLS;
+}
+
 export function normalizeFlagHubDetail(raw: unknown): NormalizedFlagHubDetail {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const hasActive = typeof src.active === 'boolean';
@@ -933,6 +1228,9 @@ export function normalizeFlagHubDetail(raw: unknown): NormalizedFlagHubDetail {
   const workbenches = normalizeWorkbenches(
     Array.isArray(src.workbenches) ? (src.workbenches as FlagHubWorkbench[]) : undefined,
   );
+  const controls = normalizeControls(
+    Array.isArray(src.controls) ? (src.controls as FlagHubControlEntry[]) : undefined,
+  );
   const note = typeof src.note === 'string' ? src.note.trim() : '';
   const urlPreview = typeof src.urlPreview === 'string' ? src.urlPreview.trim() : '';
   return {
@@ -944,6 +1242,7 @@ export function normalizeFlagHubDetail(raw: unknown): NormalizedFlagHubDetail {
     entries,
     presets,
     workbenches,
+    controls,
     note,
     keepHubFlag,
   };
