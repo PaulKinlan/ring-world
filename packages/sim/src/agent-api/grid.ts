@@ -1,5 +1,6 @@
-// Pure-CPU ego-oriented local terrain/biome/walkability grid (`sampleLocalGrid`, Phase 1A).
-import { deltaPosS, type Ground, type RingPos, type Water } from '@arcward/core';
+// Ego-oriented local terrain/biome/walkability grid (`sampleLocalGrid`, Phase 1A),
+// backed by our zero-import WAT/WASM spatial grid & projection kernel with automatic TS fallback.
+import type { Ground, RingPos, Water } from '@arcward/core';
 import { featuresNear, heightAt, materialAt, type RingContext } from '@arcward/worldgen';
 import { wrapPos } from '../core/pos.ts';
 import type { World } from '../core/types.ts';
@@ -19,13 +20,25 @@ import {
   MAX_LOCAL_GRID_SIZE,
   MIN_LOCAL_GRID_SIZE,
 } from './types.ts';
+import {
+  evaluateGridCellsKernel,
+  prepareGridCoordsKernel,
+  projectOverlaysKernel,
+} from './wasm/runtime.ts';
 
 const RAD_TO_DEG = 180 / Math.PI;
 const DEFAULT_WALKABLE_SLOPE_DEG = 42;
-const WATER_SURFACE_THRESHOLD_M = 0.15;
 const MIN_STEP_M = 0.5;
 const MAX_STEP_M = 2_000;
 const MAX_OVERLAYS = 24;
+const OV_BATCH_CAP = 64;
+
+const ovTs0Buf = new Float64Array(OV_BATCH_CAP);
+const ovSBuf = new Float64Array(OV_BATCH_CAP);
+const ovUBuf = new Float64Array(OV_BATCH_CAP);
+const ovRowBuf = new Int32Array(OV_BATCH_CAP);
+const ovColBuf = new Int32Array(OV_BATCH_CAP);
+const ovIdxBuf = new Int32Array(OV_BATCH_CAP);
 
 function clampGridSize(raw: number | undefined): number {
   if (raw === undefined || !Number.isFinite(raw)) return DEFAULT_LOCAL_GRID_SIZE;
@@ -49,11 +62,13 @@ function clampStepM(raw: number | undefined, fallback: number): number {
 function safeGroundHeight(
   ground: Ground | null | undefined,
   ctx: RingContext | null | undefined,
-  pos: Readonly<RingPos>,
+  ts0: number,
+  s: number,
+  u: number,
 ): number {
   if (ground && typeof ground.heightAt === 'function') {
     try {
-      const h = ground.heightAt(pos.ts0, pos.s, pos.u);
+      const h = ground.heightAt(ts0, s, u);
       if (Number.isFinite(h)) return h;
     } catch {
       // Fall back to worldgen heightAt below.
@@ -61,7 +76,7 @@ function safeGroundHeight(
   }
   if (ctx) {
     try {
-      const h = heightAt(ctx, pos.ts0, pos.s, pos.u);
+      const h = heightAt(ctx, ts0, s, u);
       if (Number.isFinite(h)) return h;
     } catch {
       return 0;
@@ -70,10 +85,15 @@ function safeGroundHeight(
   return 0;
 }
 
-function safeWaterDepth(water: Water | null | undefined, pos: Readonly<RingPos>): number {
+function safeWaterDepth(
+  water: Water | null | undefined,
+  ts0: number,
+  s: number,
+  u: number,
+): number {
   if (!water || typeof water.waterAt !== 'function') return 0;
   try {
-    const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+    const sample = water.waterAt(ts0, s, u);
     if (sample != null && isSurfaceWater(sample.kind) && Number.isFinite(sample.depthM)) {
       return Math.max(0, sample.depthM);
     }
@@ -83,47 +103,26 @@ function safeWaterDepth(water: Water | null | undefined, pos: Readonly<RingPos>)
   return 0;
 }
 
-function surfaceCodeFromMaterial(
-  ctx: RingContext | null | undefined,
-  pos: Readonly<RingPos>,
-  slopeTan: number,
-  waterDepthM: number,
+function surfaceCodeFromCtx(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  fallbackCode: number,
 ): AgentSurfaceCode {
-  if (waterDepthM >= WATER_SURFACE_THRESHOLD_M) return 'W';
-  if (ctx) {
-    try {
-      const matId = materialAt(ctx, pos.ts0, pos.s, pos.u);
-      const ids = ctx.materialIds;
-      if (matId === ids.water) return 'W';
-      if (matId === ids.sand) return 'S';
-      if (matId === ids.grass) return 'G';
-      if (matId === ids.rock) return 'R';
-      if (matId === ids.snow) return 'I';
-      if (matId === ids.foundation) return 'F';
-      return '?';
-    } catch {
-      // Fall through to slope-based fallback below.
-    }
+  try {
+    const matId = materialAt(ctx, ts0, s, u);
+    const ids = ctx.materialIds;
+    if (matId === ids.water) return 'W';
+    if (matId === ids.sand) return 'S';
+    if (matId === ids.grass) return 'G';
+    if (matId === ids.rock) return 'R';
+    if (matId === ids.snow) return 'I';
+    if (matId === ids.foundation) return 'F';
+    return '?';
+  } catch {
+    return fallbackCode === 2 ? 'R' : 'G';
   }
-  return slopeTan > 0.75 ? 'R' : 'G';
-}
-
-function projectToCell(
-  ds: number,
-  du: number,
-  cy: number,
-  sy: number,
-  stepM: number,
-  half: number,
-  size: number,
-): { row: number; col: number } | null {
-  if (!Number.isFinite(ds) || !Number.isFinite(du)) return null;
-  const fwd = ds * cy + du * sy;
-  const right = -ds * sy + du * cy;
-  const row = Math.round(half - fwd / stepM);
-  const col = Math.round(half + right / stepM);
-  if (row < 0 || row >= size || col < 0 || col >= size) return null;
-  return { row, col };
 }
 
 /**
@@ -207,78 +206,63 @@ export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}):
       : DEFAULT_WALKABLE_SLOPE_DEG;
   const maxSlopeTan = Math.tan((maxSlopeDeg * Math.PI) / 180);
 
-  const originHeightM = safeGroundHeight(ground, ctx, originPos);
-  const heights = new Float64Array(total);
-  const waterDepths = new Float64Array(total);
-  const inBounds = new Uint8Array(total);
-  const samplePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const originHeightM = safeGroundHeight(ground, ctx, originPos.ts0, originPos.s, originPos.u);
 
-  for (let r = 0; r < size; r++) {
-    const fwdM = (half - r) * stepM;
-    for (let c = 0; c < size; c++) {
-      const idx = r * size + c;
-      const rightM = (c - half) * stepM;
-      const ds = fwdM * cy - rightM * sy;
-      const du = fwdM * sy + rightM * cy;
-      const targetU = originPos.u + du;
-      if (!Number.isFinite(targetU) || Math.abs(targetU) > maxU) {
-        inBounds[idx] = 0;
-        heights[idx] = originHeightM;
-        waterDepths[idx] = 0;
-        continue;
-      }
-      inBounds[idx] = 1;
-      samplePos.ts0 = originPos.ts0;
-      samplePos.s = originPos.s + ds;
-      samplePos.u = targetU;
-      samplePos.h = 0;
-      wrapPos(samplePos, C);
-      heights[idx] = safeGroundHeight(ground, ctx, samplePos);
-      waterDepths[idx] = safeWaterDepth(water, samplePos);
+  // Pass 1: batched coordinate rotation, rim bounds check, and ring wrapping in WASM.
+  const prep = prepareGridCoordsKernel(
+    size,
+    stepM,
+    originPos.ts0,
+    originPos.s,
+    originPos.u,
+    cy,
+    sy,
+    maxU,
+    C,
+  );
+
+  for (let idx = 0; idx < total; idx++) {
+    if (!prep.cellInBounds[idx]) {
+      prep.cellH[idx] = originHeightM;
+      prep.cellWd[idx] = 0;
+      continue;
     }
+    const ts0 = prep.cellTs0[idx] ?? 0;
+    const s = prep.cellS[idx] ?? 0;
+    const u = prep.cellU[idx] ?? 0;
+    prep.cellH[idx] = safeGroundHeight(ground, ctx, ts0, s, u);
+    prep.cellWd[idx] = safeWaterDepth(water, ts0, s, u);
   }
+
+  // Pass 2: fused central-difference slope, elevDeltaDm, walkability, fallback codes, and stats.
+  const evalView = evaluateGridCellsKernel(size, stepM, originHeightM, maxSlopeTan, SWIM_DEPTH_M);
 
   const elevDeltaDm = new Array<number>(total);
   const surfaceChars = new Array<string>(total);
   const walkableChars = new Array<string>(total);
 
-  for (let r = 0; r < size; r++) {
-    const fwdM = (half - r) * stepM;
-    for (let c = 0; c < size; c++) {
-      const idx = r * size + c;
-      if (!inBounds[idx]) {
-        elevDeltaDm[idx] = 0;
-        surfaceChars[idx] = 'B';
-        walkableChars[idx] = '0';
-        continue;
-      }
-      const h = heights[idx] ?? originHeightM;
-      const dhDm = Math.round((h - originHeightM) * 10);
-      elevDeltaDm[idx] = Number.isFinite(dhDm) ? Math.max(-32_767, Math.min(32_767, dhDm)) : 0;
-
-      // Central-difference slope across neighbouring grid cells.
-      const cPrev = c > 0 && inBounds[r * size + (c - 1)] ? c - 1 : c;
-      const cNext = c < size - 1 && inBounds[r * size + (c + 1)] ? c + 1 : c;
-      const rPrev = r > 0 && inBounds[(r - 1) * size + c] ? r - 1 : r;
-      const rNext = r < size - 1 && inBounds[(r + 1) * size + c] ? r + 1 : r;
-      const dcSpan = Math.max(1, cNext - cPrev) * stepM;
-      const drSpan = Math.max(1, rNext - rPrev) * stepM;
-      const gx = ((heights[r * size + cNext] ?? h) - (heights[r * size + cPrev] ?? h)) / dcSpan;
-      const gy = ((heights[rNext * size + c] ?? h) - (heights[rPrev * size + c] ?? h)) / drSpan;
-      const slopeSq = gx * gx + gy * gy;
-      const slopeTan = Number.isFinite(slopeSq) ? Math.sqrt(slopeSq) : Number.POSITIVE_INFINITY;
-
-      const wd = waterDepths[idx] ?? 0;
-      const rightM = (c - half) * stepM;
-      samplePos.ts0 = originPos.ts0;
-      samplePos.s = originPos.s + (fwdM * cy - rightM * sy);
-      samplePos.u = originPos.u + (fwdM * sy + rightM * cy);
-      samplePos.h = h;
-      wrapPos(samplePos, C);
-
-      surfaceChars[idx] = surfaceCodeFromMaterial(ctx, samplePos, slopeTan, wd);
-      const canWalk = slopeTan <= maxSlopeTan && wd <= SWIM_DEPTH_M;
-      walkableChars[idx] = canWalk ? '1' : '0';
+  for (let idx = 0; idx < total; idx++) {
+    const code = evalView.surfCode[idx] ?? 0;
+    if (code === 0) {
+      elevDeltaDm[idx] = 0;
+      surfaceChars[idx] = 'B';
+      walkableChars[idx] = '0';
+      continue;
+    }
+    elevDeltaDm[idx] = evalView.elevDm[idx] ?? 0;
+    walkableChars[idx] = evalView.walkable[idx] ? '1' : '0';
+    if (code === 1) {
+      surfaceChars[idx] = 'W';
+    } else if (ctx) {
+      surfaceChars[idx] = surfaceCodeFromCtx(
+        ctx,
+        prep.cellTs0[idx] ?? 0,
+        prep.cellS[idx] ?? 0,
+        prep.cellU[idx] ?? 0,
+        code,
+      );
+    } else {
+      surfaceChars[idx] = code === 2 ? 'R' : 'G';
     }
   }
 
@@ -296,39 +280,108 @@ export function sampleLocalGrid(world: World, opts: AgentLocalGridOptions = {}):
       features = null;
     }
   }
-  if (features) {
-    for (let i = 0; i < features.length && overlays.length < MAX_OVERLAYS; i++) {
-      const f = features[i];
-      if (!f || !isFiniteRingPos(f.pos)) continue;
-      const ds = deltaPosS(originPos, f.pos, C);
-      const du = f.pos.u - originPos.u;
-      const cell = projectToCell(ds, du, cy, sy, stepM, half, size);
-      if (!cell) continue;
-      overlays.push({
-        row: cell.row,
-        col: cell.col,
-        kind: 'landmark',
-        id: `feature:${f.kind}:${f.id}`,
-        label: f.kind,
-      });
+  if (features && features.length > 0 && overlays.length < MAX_OVERLAYS) {
+    let cursor = 0;
+    while (cursor < features.length && overlays.length < MAX_OVERLAYS) {
+      let batchCount = 0;
+      while (cursor < features.length && batchCount < OV_BATCH_CAP) {
+        const f = features[cursor];
+        if (f && isFiniteRingPos(f.pos)) {
+          ovTs0Buf[batchCount] = f.pos.ts0;
+          ovSBuf[batchCount] = f.pos.s;
+          ovUBuf[batchCount] = f.pos.u;
+          ovIdxBuf[batchCount] = cursor;
+          batchCount++;
+        }
+        cursor++;
+      }
+      if (batchCount === 0) break;
+      projectOverlaysKernel(
+        ovTs0Buf,
+        ovSBuf,
+        ovUBuf,
+        batchCount,
+        originPos.ts0,
+        originPos.s,
+        originPos.u,
+        cy,
+        sy,
+        stepM,
+        half,
+        size,
+        C,
+        ovRowBuf,
+        ovColBuf,
+      );
+      for (let b = 0; b < batchCount && overlays.length < MAX_OVERLAYS; b++) {
+        const row = ovRowBuf[b] ?? -1;
+        const col = ovColBuf[b] ?? -1;
+        if (row < 0 || col < 0) continue;
+        const f = features[ovIdxBuf[b] ?? 0];
+        if (!f) continue;
+        overlays.push({
+          row,
+          col,
+          kind: 'landmark',
+          id: `feature:${f.kind}:${f.id}`,
+          label: f.kind,
+        });
+      }
     }
   }
 
-  if (Array.isArray(opts.presenceClusters)) {
-    for (let i = 0; i < opts.presenceClusters.length && overlays.length < MAX_OVERLAYS; i++) {
-      const cluster = opts.presenceClusters[i];
-      if (!cluster || !isFiniteRingPos(cluster.repPos)) continue;
-      const ds = deltaPosS(originPos, cluster.repPos, C);
-      const du = cluster.repPos.u - originPos.u;
-      const cell = projectToCell(ds, du, cy, sy, stepM, half, size);
-      if (!cell) continue;
-      overlays.push({
-        row: cell.row,
-        col: cell.col,
-        kind: 'explorer',
-        id: cluster.id,
-        label: cluster.actorKind === 'agent' ? 'agent' : cluster.primaryActivity,
-      });
+  if (
+    Array.isArray(opts.presenceClusters) &&
+    opts.presenceClusters.length > 0 &&
+    overlays.length < MAX_OVERLAYS
+  ) {
+    const clusters = opts.presenceClusters;
+    let cursor = 0;
+    while (cursor < clusters.length && overlays.length < MAX_OVERLAYS) {
+      let batchCount = 0;
+      while (cursor < clusters.length && batchCount < OV_BATCH_CAP) {
+        const cl = clusters[cursor];
+        if (cl && isFiniteRingPos(cl.repPos)) {
+          ovTs0Buf[batchCount] = cl.repPos.ts0;
+          ovSBuf[batchCount] = cl.repPos.s;
+          ovUBuf[batchCount] = cl.repPos.u;
+          ovIdxBuf[batchCount] = cursor;
+          batchCount++;
+        }
+        cursor++;
+      }
+      if (batchCount === 0) break;
+      projectOverlaysKernel(
+        ovTs0Buf,
+        ovSBuf,
+        ovUBuf,
+        batchCount,
+        originPos.ts0,
+        originPos.s,
+        originPos.u,
+        cy,
+        sy,
+        stepM,
+        half,
+        size,
+        C,
+        ovRowBuf,
+        ovColBuf,
+      );
+      for (let b = 0; b < batchCount && overlays.length < MAX_OVERLAYS; b++) {
+        const row = ovRowBuf[b] ?? -1;
+        const col = ovColBuf[b] ?? -1;
+        if (row < 0 || col < 0) continue;
+        const cl = clusters[ovIdxBuf[b] ?? 0];
+        if (!cl) continue;
+        overlays.push({
+          row,
+          col,
+          kind: 'explorer',
+          id: cl.id,
+          label: cl.actorKind === 'agent' ? 'agent' : cl.primaryActivity,
+        });
+      }
     }
   }
 

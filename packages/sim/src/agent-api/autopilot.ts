@@ -1,5 +1,5 @@
-// Deterministic sim-side autopilot & stuck-recovery controller (`move_to`, Lens 4 Phase 1A).
-// Drives real `InputState` + smooth look steering through `@arcward/sim` physics (never teleports).
+// Deterministic sim-side autopilot & stuck-recovery controller (`move_to`, Lens 4 Phase 1A),
+// backed by our zero-import WAT/WASM steering & pose kinematics kernel with automatic TS fallback.
 import {
   deltaPosS,
   emptyInputState,
@@ -9,7 +9,6 @@ import {
   type RingPos,
   type Water,
 } from '@arcward/core';
-import { wrapAngle } from '../core/look.ts';
 import { wrapPos } from '../core/pos.ts';
 import { stepWorld, TICK_HZ, TICK_S } from '../core/sim.ts';
 import type { System, World } from '../core/types.ts';
@@ -29,8 +28,12 @@ import {
   DEFAULT_AUTOPILOT_MAX_DURATION_S,
   MAX_AUTOPILOT_DURATION_S,
 } from './types.ts';
+import {
+  computeBearingTargetKernel,
+  evalAutopilotPoseKernel,
+  evalAutopilotSteerKernel,
+} from './wasm/runtime.ts';
 
-const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
 
 /** Maximum yaw turn rate (rad/s) for comfortable watching during autopilot steering. */
@@ -126,30 +129,41 @@ export function createAutopilotState(
   const maxU = W > 2 * RIM_MARGIN_M ? W * 0.5 - RIM_MARGIN_M : 0;
 
   let targetPos: RingPos;
+  let initDistM = 0;
   if (config.target?.kind === 'bearing') {
     const bearingRad =
       (Number.isFinite(config.target.bearingDeg) ? config.target.bearingDeg : 0) * DEG_TO_RAD;
     const distM =
       Number.isFinite(config.target.distM) && config.target.distM > 0 ? config.target.distM : 0;
-    const rawU = startPos.u + Math.sin(bearingRad) * distM;
-    targetPos = {
-      ts0: startPos.ts0,
-      s: startPos.s + Math.cos(bearingRad) * distM,
-      u: maxU > 0 ? Math.max(-maxU, Math.min(maxU, rawU)) : rawU,
-      h: startPos.h,
-    };
-  } else if (config.target?.kind === 'pos' && isFiniteRingPos(config.target.pos)) {
-    const rawU = config.target.pos.u;
-    targetPos = {
-      ts0: config.target.pos.ts0,
-      s: config.target.pos.s,
-      u: maxU > 0 ? Math.max(-maxU, Math.min(maxU, rawU)) : rawU,
-      h: config.target.pos.h,
-    };
+    const res = computeBearingTargetKernel(
+      startPos.ts0,
+      startPos.s,
+      startPos.u,
+      bearingRad,
+      distM,
+      maxU,
+      C,
+    );
+    targetPos = { ts0: res.ts0, s: res.s, u: res.u, h: startPos.h };
+    initDistM = res.initDistM;
   } else {
-    targetPos = { ...startPos };
+    if (config.target?.kind === 'pos' && isFiniteRingPos(config.target.pos)) {
+      const rawU = config.target.pos.u;
+      targetPos = {
+        ts0: config.target.pos.ts0,
+        s: config.target.pos.s,
+        u: maxU > 0 ? Math.max(-maxU, Math.min(maxU, rawU)) : rawU,
+        h: config.target.pos.h,
+      };
+    } else {
+      targetPos = { ...startPos };
+    }
+    if (Number.isFinite(C) && C > 0) wrapPos(targetPos, C);
+    initDistM =
+      Number.isFinite(C) && C > 0
+        ? safeDist2D(deltaPosS(startPos, targetPos, C), targetPos.u - startPos.u)
+        : 0;
   }
-  if (Number.isFinite(C) && C > 0) wrapPos(targetPos, C);
 
   const valid =
     world != null &&
@@ -158,11 +172,6 @@ export function createAutopilotState(
     isFiniteRingPos(world.view.pos) &&
     Number.isFinite(C) &&
     C > 0;
-
-  const initDistM =
-    Number.isFinite(C) && C > 0
-      ? safeDist2D(deltaPosS(startPos, targetPos, C), targetPos.u - startPos.u)
-      : 0;
 
   return {
     active: valid,
@@ -234,13 +243,24 @@ export function stepAutopilot(
   const curPos = footPosFromWorld(world);
   const curYaw = Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
 
-  const ds = deltaPosS(curPos, state.targetPos, C);
-  const du = state.targetPos.u - curPos.u;
-  const distM = safeDist2D(ds, du);
-  const targetYaw = Math.atan2(du, ds);
-  const bearingDeg = (((targetYaw * RAD_TO_DEG) % 360) + 360) % 360;
-  const relYaw = wrapAngle(targetYaw - curYaw);
-  const relBearingDeg = Math.round(relYaw * RAD_TO_DEG * 10) / 10;
+  const poseEval = evalAutopilotPoseKernel(
+    curPos.ts0,
+    curPos.s,
+    curPos.u,
+    curYaw,
+    state.targetPos.ts0,
+    state.targetPos.s,
+    state.targetPos.u,
+    state.lastProgressPos.ts0,
+    state.lastProgressPos.s,
+    state.lastProgressPos.u,
+    C,
+  );
+  const distM = poseEval.distM;
+  const targetYaw = poseEval.targetYaw;
+  const bearingDeg = poseEval.bearingDeg;
+  const relBearingDeg = poseEval.relBearingDeg;
+  const movedM = poseEval.progMovedM;
 
   let ground: Ground | null = groundOverride ?? null;
   if (!ground) {
@@ -309,10 +329,6 @@ export function stepAutopilot(
   } else if (state.recoveryPhase !== 'none') {
     state.recoveryTicks--;
     if (state.recoveryTicks <= 0) {
-      // Evaluate whether the recovery maneuver broke cleanly away from the stuck anchor.
-      const progDs = deltaPosS(state.lastProgressPos, curPos, C);
-      const progDu = curPos.u - state.lastProgressPos.u;
-      const movedM = safeDist2D(progDs, progDu);
       if (movedM >= RECOVERY_ESCAPE_M && state.recoveryAttempts < 3) {
         state.lastProgressPos = { ...curPos };
         state.ticksSinceProgress = 0;
@@ -329,7 +345,6 @@ export function stepAutopilot(
         state.recoveryAttempts++;
         state.jumpPressCount++;
       } else {
-        // Exhausted all 3 recovery phases cleanly without burning infinite turns.
         state.active = false;
         state.recoveryPhase = 'none';
         return {
@@ -346,9 +361,6 @@ export function stepAutopilot(
       }
     }
   } else if (state.ticksSinceProgress >= STUCK_CHECK_TICKS) {
-    const progDs = deltaPosS(state.lastProgressPos, curPos, C);
-    const progDu = curPos.u - state.lastProgressPos.u;
-    const movedM = safeDist2D(progDs, progDu);
     if (distM > state.bestDistM - STUCK_MIN_PROGRESS_M) {
       if (state.recoveryAttempts >= 3) {
         state.active = false;
@@ -377,53 +389,55 @@ export function stepAutopilot(
     }
   }
 
-  // 4. Compute desired steering angle (with proactive lookahead tangent bias or recovery detour).
-  let steerYaw = targetYaw;
-  let wantJump = false;
-  if (state.recoveryPhase === 'tangent_a' || state.recoveryPhase === 'tangent_b') {
-    steerYaw = wrapAngle(targetYaw + state.recoveryDir * (Math.PI / 3));
-    wantJump = state.recoveryTicks >= RECOVERY_TANGENT_TICKS - 3;
-  } else if (state.recoveryPhase === 'flank') {
-    steerYaw = wrapAngle(targetYaw + state.recoveryDir * ((95 * Math.PI) / 180));
-    wantJump = state.recoveryTicks >= RECOVERY_FLANK_TICKS - 3;
-  } else if (state.mode === 'walk' && stuckHint.blockedAhead) {
-    if (stuckHint.suggest === 'sidestep_left') {
-      steerYaw = wrapAngle(targetYaw - (35 * Math.PI) / 180);
-    } else if (stuckHint.suggest === 'sidestep_right') {
-      steerYaw = wrapAngle(targetYaw + (35 * Math.PI) / 180);
-    } else if (stuckHint.suggest === 'jump') {
-      wantJump = true;
-      state.jumpPressCount++;
-    }
+  // 4. Compute desired steering angle & smooth bounded yaw slew via WASM kernel.
+  const phaseCode =
+    state.recoveryPhase === 'tangent_a'
+      ? 1
+      : state.recoveryPhase === 'tangent_b'
+        ? 2
+        : state.recoveryPhase === 'flank'
+          ? 3
+          : 0;
+  const suggestCode =
+    stuckHint.suggest === 'sidestep_left'
+      ? 1
+      : stuckHint.suggest === 'sidestep_right'
+        ? 2
+        : stuckHint.suggest === 'jump'
+          ? 3
+          : 0;
+  const steer = evalAutopilotSteerKernel(
+    targetYaw,
+    curYaw,
+    distM,
+    dtS,
+    MAX_YAW_RATE_RAD_S,
+    state.arrivalRadiusM,
+    state.mode === 'walk',
+    phaseCode,
+    state.recoveryDir,
+    state.recoveryTicks,
+    RECOVERY_TANGENT_TICKS,
+    RECOVERY_FLANK_TICKS,
+    stuckHint.blockedAhead,
+    suggestCode,
+  );
+  if (steer.wantJump && phaseCode === 0 && suggestCode === 3) {
+    state.jumpPressCount++;
   }
-
-  // Smooth bounded yaw slew so camera motion is natural and comfortable.
-  const yawErr = wrapAngle(steerYaw - curYaw);
-  const maxStep = MAX_YAW_RATE_RAD_S * dtS;
-  const clampedStep = Math.max(-maxStep, Math.min(maxStep, yawErr));
-  const lookYawRad = wrapAngle(curYaw + clampedStep);
-
-  // Express desired travel direction in the explorer's new facing frame.
-  const travelErr = wrapAngle(steerYaw - lookYawRad);
-  const slowFactor =
-    state.mode === 'walk' && distM < state.arrivalRadiusM * 2
-      ? Math.max(0.35, distM / (state.arrivalRadiusM * 2))
-      : 1;
-  const moveY = Math.cos(travelErr) * slowFactor;
-  const moveX = Math.sin(travelErr) * slowFactor;
 
   let buttons = 0;
   if (state.run && distM > state.arrivalRadiusM * 2) {
     buttons |= INPUT_BUTTONS.run;
   }
-  if (wantJump) {
+  if (steer.wantJump) {
     buttons |= INPUT_BUTTONS.jump;
   }
 
   const input: InputState = {
     ...emptyInputState(),
-    moveX,
-    moveY,
+    moveX: steer.moveX,
+    moveY: steer.moveY,
     buttons,
     jumpPresses: state.jumpPressCount,
   };
@@ -434,7 +448,7 @@ export function stepAutopilot(
     bearingDeg: Math.round(bearingDeg * 10) / 10,
     relBearingDeg,
     input,
-    lookYawRad,
+    lookYawRad: steer.lookYawRad,
     lookPitchRad: 0,
     recoveryActive: state.recoveryPhase !== 'none',
     stuckHint,
