@@ -460,7 +460,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (farDistSq >= farEnd * farEnd) {
     discard;
   }
-  let sceneZ = textureLoad(sceneDepthTex, vec2<i32>(in.pos.xy), 0);
+  let depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
+  let depthPx = clamp(
+    vec2<i32>(in.pos.xy),
+    vec2<i32>(0),
+    max(depthDims - vec2<i32>(1), vec2<i32>(0)),
+  );
+  let sceneZ = textureLoad(sceneDepthTex, depthPx, 0);
   if (in.pos.z <= sceneZ) {
     discard;
   }
@@ -517,7 +523,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       var refractUv = screenUv;
       if (refractStrength > 1e-5) {
         let candUv = clamp(screenUv + N.xy * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
-        let depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
         let refractPx = clamp(
           vec2<i32>(candUv * vec2<f32>(depthDims)),
           vec2<i32>(0),
