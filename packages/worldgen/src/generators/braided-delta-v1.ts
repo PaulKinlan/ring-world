@@ -53,7 +53,9 @@ function deltaUplandAmpM(ctx: RingContext): number {
 }
 
 function braidWaveCountS(ctx: RingContext): number {
-  return Math.max(6, Math.min(28, Math.round(ctx.builderPeriodS * 1.1)));
+  // Strictly even integer so both `phaseA` (`braidCount` cycles) and `phaseA * 0.5`
+  // (`braidCount / 2` integer oxbow cycles) wrap with exact C-infinity continuity across s = 0 / C.
+  return Math.max(6, Math.min(28, Math.round(ctx.builderPeriodS * 0.55) * 2));
 }
 
 function evalDeltaSample(

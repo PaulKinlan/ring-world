@@ -202,11 +202,17 @@ describe('pluggable world generators: karst-towers-v1 & braided-delta-v1 (#2219)
     expect(sandCount).toBeGreaterThan(120);
     expect(grassCount).toBeGreaterThan(500);
 
-    // Exact s = 0 / C wrap seam & tile-vs-pointwise parity
+    // Exact s = 0 / C wrap seam & C0 continuity across s = -0.01 vs +0.01 (guards oxbow phaseA * 0.5 wrap)
     const tiles0 = tilesAround(0, openSpec.circumferenceM);
     const hZero = braidedDeltaV1Generator.heightAt(ctx, 0, 0, 600);
     const hWrap = braidedDeltaV1Generator.heightAt(ctx, tiles0, 0, 600);
     expect(hWrap).toBe(hZero);
+    for (let iu = 0; iu < 24; iu++) {
+      const uM = (-0.85 + (iu / 23) * 1.7) * ctx.halfWidthM;
+      const hLeft = braidedDeltaV1Generator.heightAt(ctx, tiles0 - 1, TILE_BASE_M - 0.01, uM);
+      const hRight = braidedDeltaV1Generator.heightAt(ctx, 0, 0.01, uM);
+      expect(Math.abs(hRight - hLeft)).toBeLessThan(0.25);
+    }
 
     const tileA = braidedDeltaV1Generator.generateTile(ctx, { level: 0, ts: tiles0 - 1, tu: 0 });
     const tileB = braidedDeltaV1Generator.generateTile(ctx, { level: 0, ts: 0, tu: 0 });
@@ -219,9 +225,16 @@ describe('pluggable world generators: karst-towers-v1 & braided-delta-v1 (#2219)
     const sampleH = braidedDeltaV1Generator.heightAt(ctx, 0, 18, 10);
     expect(tileB.heights[(10 + 1) * TILE_HEIGHT_SAMPLES + (18 + 1)]).toBeCloseTo(sampleH, 2);
 
-    // Closed O'Neill cylinder scaling stays bounded well inside radius
+    // Closed O'Neill cylinder scaling stays bounded well inside radius & continuous across s = 0 / C
     const cylSpec = { ...cylinderBase, generator: 'braided-delta-v1' as const };
     const cylCtx = ringContext(cylSpec);
+    const cylTiles0 = tilesAround(0, cylSpec.circumferenceM);
+    for (let iu = 0; iu < 16; iu++) {
+      const uM = (-0.8 + (iu / 15) * 1.6) * cylCtx.halfWidthM;
+      const hLeft = braidedDeltaV1Generator.heightAt(cylCtx, cylTiles0 - 1, TILE_BASE_M - 0.01, uM);
+      const hRight = braidedDeltaV1Generator.heightAt(cylCtx, 0, 0.01, uM);
+      expect(Math.abs(hRight - hLeft)).toBeLessThan(0.25);
+    }
     const cylOverview = braidedDeltaV1Generator.generateOverview(cylCtx, 32, 16);
     let cylMaxH = Number.NEGATIVE_INFINITY;
     for (const h of cylOverview.heights) {
