@@ -299,7 +299,7 @@ export class CavesLightingPass implements RenderPass {
       cp,
     );
 
-    if (activeShafts === 0 && activePoints === 0 && (this.#uniforms[5] ?? 0) <= 0.002) {
+    if (activeShafts === 0 && activePoints === 0 && (this.#uniforms[2] ?? 0) <= 0.002) {
       return;
     }
 
