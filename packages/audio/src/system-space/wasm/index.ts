@@ -159,6 +159,11 @@ export function isSystemSpaceWasmActive(): boolean {
   return getRuntime() !== null;
 }
 
+function flushSvfStateTs(stateF64: Float64Array, base: number): void {
+  stateF64[base] = flushDenormal(stateF64[base] ?? 0);
+  stateF64[base + 1] = flushDenormal(stateF64[base + 1] ?? 0);
+}
+
 function svfStepTs(stateF64: Float64Array, base: number, x: number, low: boolean): number {
   const ic1 = stateF64[base] ?? 0;
   const ic2 = stateF64[base + 1] ?? 0;
@@ -314,10 +319,11 @@ export function renderSystemSpaceBlockTs(
           evSample = (burst + 0.08 * Math.sin(TWO_PI * ph0)) * env * ampScale;
         } else {
           const env = Math.min(1, elapsed / 0.01) * Math.exp(-u * 4.5);
+          // Single continuous phase slot (base) for both chime notes; only the frequency switches.
           const mIdx = u > 0.32 ? base + 1 : base;
           const f = stateF64[F64_EV_PARTIAL_FREQ + mIdx] ?? 220;
-          const ph = ((stateF64[F64_EV_PARTIAL_PHASE + mIdx] ?? 0) + f * dt) % 1;
-          stateF64[F64_EV_PARTIAL_PHASE + mIdx] = ph;
+          const ph = ((stateF64[F64_EV_PARTIAL_PHASE + base] ?? 0) + f * dt) % 1;
+          stateF64[F64_EV_PARTIAL_PHASE + base] = ph;
           evSample = 0.16 * Math.sin(TWO_PI * ph) * env * ampScale;
         }
 
@@ -349,15 +355,10 @@ export function renderSystemSpaceBlockTs(
   stateF64[F64_SMOOTHS_BASE + 3] = sHz;
   stateF64[F64_SMOOTHS_BASE + 4] = sMst;
 
-  for (const base of [
-    F64_SVF_CABIN,
-    F64_SVF_PLASMA_SHOCK,
-    F64_SVF_EVENT_PLASMA,
-    F64_SVF_PLASMA_RUMBLE,
-  ]) {
-    stateF64[base] = flushDenormal(stateF64[base] ?? 0);
-    stateF64[base + 1] = flushDenormal(stateF64[base + 1] ?? 0);
-  }
+  flushSvfStateTs(stateF64, F64_SVF_CABIN);
+  flushSvfStateTs(stateF64, F64_SVF_PLASMA_SHOCK);
+  flushSvfStateTs(stateF64, F64_SVF_EVENT_PLASMA);
+  flushSvfStateTs(stateF64, F64_SVF_PLASMA_RUMBLE);
   return false;
 }
 

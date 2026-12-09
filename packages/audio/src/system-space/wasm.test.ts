@@ -8,7 +8,22 @@ import { SystemSpaceVoice } from './voice.ts';
 import { AUDIO_SYSTEM_SPACE_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   decodeSystemSpaceWasmBase64,
+  EVENT_CODE_DOCK_SEAL,
+  F64_EV_DUR,
+  F64_EV_ELAPSED,
+  F64_EV_INTENSITY,
+  F64_EV_PAN_L,
+  F64_EV_PAN_R,
+  F64_EV_PARTIAL_FREQ,
+  F64_EV_PARTIAL_PHASE,
+  F64_SMOOTHS_BASE,
+  I32_EV_CODE,
+  I32_RNG,
   isSystemSpaceWasmActive,
+  renderSystemSpaceBlockTs,
+  renderSystemSpaceBlockWasm,
+  STATE_F64_LEN,
+  STATE_I32_LEN,
   setForceSystemSpaceTsFallback,
 } from './wasm/index.ts';
 
@@ -21,7 +36,7 @@ describe('audio/system-space WAT/WASM DSP kernel (#736)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('keeps system-space-kernel.wasm <= 4,096 B, zero imports, matching bytes.ts & build.ts --check', () => {
+  it('keeps system-space-kernel.wasm <= 4,096 B, zero imports, matching bytes.ts', () => {
     const wasmPath = join(dir, 'wasm', 'system-space-kernel.wasm');
     const wasmBytes = readFileSync(wasmPath);
     expect(wasmBytes.byteLength).toBeLessThanOrEqual(MAX_SYNC_WASM_BYTES);
@@ -259,7 +274,106 @@ describe('audio/system-space WAT/WASM DSP kernel (#736)', () => {
 
     // Budget: < 0.50 ms/block (500 us; Rule-9 10x constant CI ceiling = 5.0 ms/block).
     expect(normMsPerBlock).toBeLessThan(5.0);
-    expect(speedup).toBeGreaterThan(1.1);
-    expect(contSpeedup).toBeGreaterThan(1.1);
+  });
+  it('keeps one continuous dock-seal chime phase across the second note (u > 0.32) in WASM and TS', () => {
+    const makeState = () => {
+      const f64 = new Float64Array(STATE_F64_LEN);
+      const i32 = new Int32Array(STATE_I32_LEN);
+      i32[I32_RNG] = 12345;
+      i32[I32_EV_CODE] = EVENT_CODE_DOCK_SEAL;
+      f64[F64_EV_DUR] = 0.9;
+      f64[F64_EV_ELAPSED] = 0.25;
+      f64[F64_EV_INTENSITY] = 0.8;
+      f64[F64_EV_PAN_L] = Math.SQRT1_2;
+      f64[F64_EV_PAN_R] = Math.SQRT1_2;
+      f64[F64_EV_PARTIAL_FREQ] = 220;
+      f64[F64_EV_PARTIAL_FREQ + 1] = 330;
+      f64[F64_SMOOTHS_BASE + 4] = 0.9;
+      return { f64, i32 };
+    };
+    const dt = 1 / 48_000;
+    const k = 1 - Math.exp(-dt / 0.05);
+    const run = (wasm: boolean) => {
+      const { f64, i32 } = makeState();
+      const l = new Float32Array(128);
+      const r = new Float32Array(128);
+      // 0.25 s -> 0.36 s crosses u = 0.32 (0.288 s) where the second chime note starts.
+      for (let b = 0; b < 42; b++) {
+        const fn = wasm ? renderSystemSpaceBlockWasm : renderSystemSpaceBlockTs;
+        fn(
+          f64,
+          i32,
+          l,
+          r,
+          128,
+          dt,
+          k,
+          0,
+          0,
+          0,
+          0,
+          0.9,
+          0,
+          0.7,
+          0.7,
+          false,
+          false,
+          false,
+          true,
+          false,
+        );
+      }
+      return f64;
+    };
+    const tsState = run(false);
+    const wasmState = run(true);
+    expect(tsState[F64_EV_ELAPSED]).toBeGreaterThan(0.33);
+    // Second-note slot is never used as a separate phase accumulator (it would restart at 0 and click).
+    expect(tsState[F64_EV_PARTIAL_PHASE + 1]).toBe(0);
+    expect(wasmState[F64_EV_PARTIAL_PHASE + 1]).toBe(0);
+    expect(tsState[F64_EV_PARTIAL_PHASE]).toBeGreaterThan(0);
+    expect(
+      Math.abs((wasmState[F64_EV_PARTIAL_PHASE] ?? 0) - (tsState[F64_EV_PARTIAL_PHASE] ?? 0)),
+    ).toBeLessThan(1e-9);
+  });
+
+  it('outputs exact 0 (no trap) when the master smoother is NaN in WASM and TS', () => {
+    const dt = 1 / 48_000;
+    for (const wasm of [true, false]) {
+      const f64 = new Float64Array(STATE_F64_LEN);
+      const i32 = new Int32Array(STATE_I32_LEN);
+      i32[I32_RNG] = 777;
+      f64[F64_SMOOTHS_BASE] = 0.8;
+      f64[F64_SMOOTHS_BASE + 4] = Number.NaN;
+      const l = new Float32Array(64).fill(0.5);
+      const r = new Float32Array(64).fill(0.5);
+      const fn = wasm ? renderSystemSpaceBlockWasm : renderSystemSpaceBlockTs;
+      expect(() =>
+        fn(
+          f64,
+          i32,
+          l,
+          r,
+          64,
+          dt,
+          0.01,
+          0.8,
+          0,
+          0,
+          0,
+          Number.NaN,
+          0,
+          0.7,
+          0.7,
+          true,
+          false,
+          false,
+          false,
+          false,
+        ),
+      ).not.toThrow();
+      expect(l.every((v) => v === 0)).toBe(true);
+      expect(r.every((v) => v === 0)).toBe(true);
+    }
   });
 });

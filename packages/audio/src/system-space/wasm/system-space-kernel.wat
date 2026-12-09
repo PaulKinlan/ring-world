@@ -63,7 +63,7 @@
     (if (f64.gt (local.get $x) (f64.const 45.0)) (then (return (f64.const 0.0))))
 
     (local.set $kf (f64.floor (f64.add (f64.mul (local.get $x) (f64.const 1.4426950408889634)) (f64.const 0.5))))
-    (local.set $k (i64.trunc_f64_s (local.get $kf)))
+    (local.set $k (i64.trunc_sat_f64_s (local.get $kf)))
     (local.set $r (f64.sub (f64.mul (local.get $kf) (f64.const 0.6931471805599453)) (local.get $x)))
 
     (local.set $p (f64.add (f64.const 1.0) (f64.mul (local.get $r) (f64.const 0.1111111111111111))))
@@ -88,7 +88,8 @@
     (if (f64.ge (local.get $x) (f64.const 1.8317808230692313)) (then (return (f32.const 0.95))))
     (if (f64.le (local.get $x) (f64.const -1.8317808230692313)) (then (return (f32.const -0.95))))
     (local.set $ax (f64.abs (local.get $x)))
-    (if (f64.le (local.get $ax) (f64.const 1e-20)) (then (return (f32.const 0.0))))
+    ;; NaN-safe: !(ax > 1e-20) also returns 0 for NaN (TS clampFinite -> 0).
+    (if (i32.eqz (f64.gt (local.get $ax) (f64.const 1e-20))) (then (return (f32.const 0.0))))
     (local.set $e (call $expNeg (f64.mul (local.get $ax) (f64.const 2.0))))
     (local.set $t (f64.div (f64.sub (f64.const 1.0) (local.get $e)) (f64.add (f64.const 1.0) (local.get $e))))
     (if (f64.lt (local.get $x) (f64.const 0.0)) (then (local.set $t (f64.neg (local.get $t)))))
@@ -203,6 +204,7 @@
     (local $glide f64)
 
     (if (i32.le_s (local.get $n) (i32.const 0)) (then (return)))
+    (if (i32.gt_s (local.get $n) (i32.const 4096)) (then (local.set $n (i32.const 4096))))
     (local.set $needCabin (i32.and (local.get $flags) (i32.const 1)))
     (local.set $needLaunch (i32.and (local.get $flags) (i32.const 2)))
     (local.set $needPlasma (i32.and (local.get $flags) (i32.const 4)))
@@ -385,8 +387,9 @@
                                 ;; dock-seal
                                 (local.set $env (f64.mul (f64.min (f64.const 1.0) (f64.div (local.get $elapsed) (f64.const 0.01))) (call $expNeg (f64.mul (local.get $u) (f64.const 4.5)))))
                                 (local.set $m (i32.add (local.get $pIdx) (if (result i32) (f64.gt (local.get $u) (f64.const 0.32)) (then (i32.const 1)) (else (i32.const 0)))))
-                                (local.set $ph (call $wrapUnit (f64.add (f64.load (i32.add (i32.const 528) (i32.shl (local.get $m) (i32.const 3)))) (f64.mul (f64.load (i32.add (i32.const 400) (i32.shl (local.get $m) (i32.const 3)))) (local.get $dt)))))
-                                (f64.store (i32.add (i32.const 528) (i32.shl (local.get $m) (i32.const 3))) (local.get $ph))
+                                ;; Single continuous phase slot (pIdx) for both chime notes; only the frequency switches.
+                                (local.set $ph (call $wrapUnit (f64.add (f64.load (i32.add (i32.const 528) (i32.shl (local.get $pIdx) (i32.const 3)))) (f64.mul (f64.load (i32.add (i32.const 400) (i32.shl (local.get $m) (i32.const 3)))) (local.get $dt)))))
+                                (f64.store (i32.add (i32.const 528) (i32.shl (local.get $pIdx) (i32.const 3))) (local.get $ph))
                                 (local.set $evSamp (f64.mul (f64.const 0.16) (call $sinTwoPi (local.get $ph))))
                               )
                             )
