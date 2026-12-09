@@ -71,6 +71,7 @@ describe('expedition-journal browser UI', () => {
     const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
     const cylSpec: RingSpec = {
       ...baseSpec,
+      generator: 'oneill-banded-v1',
       ends: 'caps',
       bands: 6,
       radiusM: 3200,
