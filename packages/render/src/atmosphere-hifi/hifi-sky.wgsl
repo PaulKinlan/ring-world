@@ -61,6 +61,8 @@ struct VOut {
   @location(0) ray: vec3<f32>,
   // x: ringR, y: 1/max(ringR, 1.0)
   @location(1) @interpolate(flat) ringScale: vec2<f32>,
+  @location(2) @interpolate(flat) rayDx: vec3<f32>,
+  @location(3) @interpolate(flat) rayDy: vec3<f32>,
 };
 
 struct HskyStarEval {
@@ -73,11 +75,17 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
   let ndc = p * 2.0 - 1.0;
   let nearP = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let p0 = frame.invViewProj * vec4<f32>(0.0, 0.0, 1.0, 1.0);
+  let r0 = p0.xyz / p0.w;
+  let px = frame.invViewProj * vec4<f32>(2.0 * frame.viewport.z, 0.0, 1.0, 1.0);
+  let py = frame.invViewProj * vec4<f32>(0.0, -2.0 * frame.viewport.w, 1.0, 1.0);
   let R = frame.ring.x;
   var out: VOut;
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
   out.ray = nearP.xyz / nearP.w;
   out.ringScale = vec2<f32>(R, 1.0 / max(R, 1.0));
+  out.rayDx = (px.xyz / px.w) - r0;
+  out.rayDy = (py.xyz / py.w) - r0;
   return out;
 }
 
@@ -207,7 +215,7 @@ fn hskyStarfieldVisible(
         let galLat = abs(dot(dIn, HSKY_GAL_NORMAL));
         if (galLat < 0.52) {
           let band = exp(-galLat * galLat * 24.0);
-          let dust = hskyVnoise2(vec2<f32>(atan2(dIn.z, dIn.x) * 3.5, dIn.y * 5.0));
+          let dust = hskyVnoise2(vec2<f32>(hifiFastAtan2(dIn.z, dIn.x) * 3.5, dIn.y * 5.0));
           col += vec3<f32>(0.012, 0.015, 0.024) * band * (0.55 + 0.9 * dust) * galFade;
         }
       }
@@ -282,7 +290,7 @@ fn hskyShadeInnerArch(
 ) -> vec3<f32> {
   let qx = tRing * dir.x;
   let qz = tRing * dir.z - sky.cam.z;
-  let phi = atan2(qx, -qz);
+  let phi = hifiFastAtan2(qx, -qz);
   let sNorm = fract(sky.cam.x + phi * HSKY_INV_TWO_PI);
   let uSample = clamp(ringUNorm, -1.0, 1.0);
   let uv = vec2<f32>(sNorm, uSample * 0.5 + 0.5);
@@ -438,7 +446,7 @@ fn hskySampleNearAtmos(dir: vec3<f32>, tSlabNear: f32, camHM: f32, ringR: f32) -
   let actualDist = tSlabNear * ringR;
   if (fullDist > 1.0 && actualDist < fullDist * 0.995) {
     let frac = clamp(actualDist / fullDist, 0.0, 1.0);
-    let svT = pow(max(sv.a, 1e-4), frac);
+    let svT = exp2(frac * log2(max(sv.a, 1e-4)));
     let svL = sv.rgb * select(frac, (1.0 - svT) / max(1.0 - sv.a, 1e-5), sv.a < 0.99);
     return vec4<f32>(svL, svT);
   }
@@ -561,7 +569,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
             wallCov = cov;
             wallHOverR = wallH;
             wallSideSign = outSign;
-            wallPhi = atan2(wqx, -wqz);
+            wallPhi = hifiFastAtan2(wqx, -wqz);
           }
         }
       }
@@ -670,9 +678,10 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let dir = normalize(in.ray);
-  let dx = dpdx(dir);
-  let dy = dpdy(dir);
-  let pixAng = sqrt(max(max(dot(dx, dx), dot(dy, dy)), 1e-10));
+  let invLen = inverseSqrt(dot(in.ray, in.ray));
+  let dir = in.ray * invLen;
+  let dxPerp = in.rayDx - dir * dot(dir, in.rayDx);
+  let dyPerp = in.rayDy - dir * dot(dir, in.rayDy);
+  let pixAng = sqrt(max(max(dot(dxPerp, dxPerp), dot(dyPerp, dyPerp)) * (invLen * invLen), 1e-10));
   return hskyFsGeneral(dir, pixAng, in.ringScale);
 }

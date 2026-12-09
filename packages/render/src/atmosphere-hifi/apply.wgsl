@@ -76,14 +76,18 @@ fn hifiEvalNearAerial(screenUv: vec2<f32>, dir: vec3<f32>, dNearM: f32) -> SkyAt
   }
   let maxDist = max(u.slab1.w, 1.0);
   let slices = max(u.ground.w, 1.0);
-  let wNorm = sqrt(clamp(dNearM / maxDist, 0.0, 1.0));
-  let zUv = (0.5 + wNorm * (slices - 1.0)) / slices;
-  let froxel = textureSampleLevel(froxelTex, lutSampler, vec3<f32>(clamp(screenUv, vec2<f32>(0.0), vec2<f32>(1.0)), zUv), 0.0);
+  var scat = vec3<f32>(0.0);
+  var tr = 1.0;
+  if (dNearM < maxDist * 1.45) {
+    let wNorm = sqrt(clamp(dNearM / maxDist, 0.0, 1.0));
+    let zUv = (0.5 + wNorm * (slices - 1.0)) / slices;
+    let froxel = textureSampleLevel(froxelTex, lutSampler, vec3<f32>(clamp(screenUv, vec2<f32>(0.0), vec2<f32>(1.0)), zUv), 0.0);
+    scat = froxel.rgb;
+    tr = froxel.a;
+  }
 
   // Beyond froxelMaxDistM (grazing horizons on great rings), blend smoothly into SkyViewLUT so
   // distant terrain joins the sky pass with zero seam.
-  var scat = froxel.rgb;
-  var tr = froxel.a;
   if (dNearM > maxDist) {
     let tail = smoothstep(maxDist, maxDist * 1.45, dNearM);
     let sv = hifiSampleSkyView(skyViewTex, lutSampler, dir);
@@ -92,7 +96,7 @@ fn hifiEvalNearAerial(screenUv: vec2<f32>, dir: vec3<f32>, dNearM: f32) -> SkyAt
     var svTr = sv.a;
     if (fullDist > 1.0 && dNearM < fullDist * 0.995) {
       let frac = clamp(dNearM / fullDist, 0.0, 1.0);
-      svTr = pow(max(sv.a, 1e-4), frac);
+      svTr = exp2(frac * log2(max(sv.a, 1e-4)));
       svScat = sv.rgb * select(frac, (1.0 - svTr) / max(1.0 - sv.a, 1e-5), sv.a < 0.99);
     }
     scat = mix(scat, svScat, tail);
@@ -204,7 +208,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var farScatter = vec3<f32>(0.0);
   if (m2 > 0.0) {
     let tHit = distM * in.fastCaps.w;
-    let phiHit = atan2(tHit * dir.x, -(tHit * dir.z - rc));
+    let phiHit = hifiFastAtan2(tHit * dir.x, -(tHit * dir.z - rc));
     let hitSNorm = fract(u.cam1.x + phiHit * HIFI_INV_TWO_PI);
     let hitUNorm = clamp(u0Norm + distM * dir.y * (2.0 / max(u.cam1.w, 1.0)), -1.0, 1.0);
     let hitLight = lightSampleAtVec4x4(u.light0, u.light1, u.light2, u.light3, hitSNorm, hitUNorm);

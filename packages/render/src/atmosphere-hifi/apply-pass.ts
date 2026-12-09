@@ -8,7 +8,8 @@ import {
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
-import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { SKY_ATMOS_WGSL } from '../sky/atmosphere.ts';
 import { clampSkyBasinHeightM, ringAirThicknessM } from '../sky/geometry.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
@@ -42,14 +43,9 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
-  readonly #depth: GPURenderPassDepthStencilAttachment = {
-    view: undefined as unknown as GPUTextureView,
-    depthReadOnly: true,
-  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'atmo-hifi apply',
     colorAttachments: [this.#color],
-    depthStencilAttachment: this.#depth,
   };
 
   constructor(prepare?: HifiAtmosphereSource) {
@@ -83,11 +79,6 @@ export class AtmosphereHifiApplyPass implements RenderPass {
             },
           },
         ],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'less',
       },
       primitive: { topology: 'triangle-list' },
     };
@@ -206,10 +197,20 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       this.#boundLutSampler = res.lutSampler;
     }
 
+    const pipeline = insideAir ? pipelineInsideAir : pipelineGeneral;
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    if (shared && !shared.hasDepth) {
+      shared.encoder.setViewport(0, 0, ctx.width, ctx.height, 0, 1);
+      shared.encoder.setScissorRect(0, 0, ctx.width, ctx.height);
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3);
+      return;
+    }
+
     this.#color.view = ctx.colorView;
-    this.#depth.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(insideAir ? pipelineInsideAir : pipelineGeneral);
+    pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
     pass.draw(3);
     pass.end();
@@ -229,7 +230,6 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     this.#boundSkyView = null;
     this.#boundLutSampler = null;
     this.#color.view = undefined as unknown as GPUTextureView;
-    this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
   }
 }
