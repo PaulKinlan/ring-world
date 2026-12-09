@@ -3,10 +3,10 @@
 import type { Quality, RingSpec, Seed } from '@arcward/core';
 
 /** Horizontal torus-wrap volume width/depth around the camera (metres). */
-export const MICRO_LIFE_BOX_XY_M = 48;
+export const MICRO_LIFE_BOX_XY_M = 28;
 
 /** Vertical torus-wrap volume height around the camera (metres). */
-export const MICRO_LIFE_BOX_Z_M = 20;
+export const MICRO_LIFE_BOX_Z_M = 10;
 
 /** Hard WCAG 2.2 SC 2.3.1 upper bound on firefly pulse frequency (Hz; well below 3 Hz limit). */
 export const MICRO_LIFE_MAX_PULSE_HZ = 0.55;
@@ -121,8 +121,8 @@ export function computeMicroLifeBlendInto(
   const firefly = clamp01(night * 0.92 + twilightBoost * 0.55) * airScale;
 
   // Wind-carried debris (leaves, seed fluff, or cold diamond-dust sparkles) responds to gusts
-  // while staying softly present in twilight and daylight air.
-  const debris = clamp01((0.35 + 0.65 * gust) * (0.28 + 0.72 * light)) * airScale;
+  // while staying gently visible in calm sunlit and twilight air.
+  const debris = clamp01((0.48 + 0.52 * gust) * (0.3 + 0.7 * light)) * airScale;
 
   // Cool crystalline diamond-dust bias on dimmer / cooler stars (physical luminosity only).
   const lum = ring.star.luminositySun;
