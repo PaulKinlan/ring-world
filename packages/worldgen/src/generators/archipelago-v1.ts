@@ -32,6 +32,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalArchipelagoTileWasm } from './archipelago-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -317,10 +318,30 @@ function archipelagoGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const octaves = octavesForLevel(level);
   const tilesAround0 = ctx.tilesAround0;
   const wrappedTs = tilesAround0 % step === 0 ? floorMod(ts, tilesAround0 / step) : ts;
+  const peakScaleM = archipelagoPeakScaleM(ctx);
+  const safeLocalOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
+  const wasmTile = evalArchipelagoTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeLocalOct,
+    peakScaleM,
+    boundaryRiseM,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
   const c = ctx.spec.circumferenceM;
-  const peakScaleM = archipelagoPeakScaleM(ctx);
   const chainOct = makePeriodicOctaves(3, ctx.localPeriodS);
   const localOct = resolveLocalOctaves(ctx, octaves);
 
