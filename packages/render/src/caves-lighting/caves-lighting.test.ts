@@ -2,7 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { CAVES_LIGHTING_PASS_ORDER, CavesLightingPass, flag } from './pass.ts';
+import {
+  CAVES_LIGHTING_PASS_ORDER,
+  CAVES_LIGHTING_SHADER_WGSL,
+  CavesLightingPass,
+  flag,
+} from './pass.ts';
 import {
   CAVES_LIGHTING_FLAG,
   CAVES_LIGHTING_UNIFORM_FLOATS,
@@ -268,5 +273,56 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
 
     const fail = makeMockDevice({ failBuffer: true });
     await expect(pass.init(fail.device, debugRing())).rejects.toThrow('OOM');
+  });
+
+  it('guards singular clip.w, zero-length normalizations, decayM divisor, and partial targets fallback (#1497)', async () => {
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('if (abs(clip.w) <= 1e-6)');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('fn safeNormalize(');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain(
+      'let rayDir = safeNormalize(rayWorld, vec3<f32>(1.0, 0.0, 0.0));',
+    );
+    expect(CAVES_LIGHTING_SHADER_WGSL).not.toContain('inverseSqrt(rayLen2)');
+    expect(CAVES_LIGHTING_SHADER_WGSL).not.toContain('normalize(-pC)');
+    expect(CAVES_LIGHTING_SHADER_WGSL).not.toContain(
+      'normalize(vec3<f32>(shOrig.x - pC.x, shOrig.y - pC.y, topH - pC.z))',
+    );
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('let decayM = max(shMeta.y, 1e-3);');
+
+    const { device } = makeMockDevice();
+    const pass = new CavesLightingPass();
+    await pass.init(device, debugRing());
+    pass.setCaveContext(50, 0.85);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 30, intensity: 1.5 });
+
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const sharedEnc = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    // Partial targets lacking internalWidth/internalHeight falls back cleanly to ctx.width/ctx.height.
+    pass.encode({
+      frame: 1,
+      timeS: 400,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 10, u: 0, h: -10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      colorView: { label: 'swap' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+      targets: {} as HifiFrameContext['targets'],
+    } as unknown as HifiFrameContext);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
+    pass.destroy();
   });
 });
