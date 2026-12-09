@@ -14,3 +14,16 @@
   point imports Node modules, and deep imports are not allowed.
 - Follow-up for whoever owns each package: move the other copies of the calibration loop
   (`worldgen/terrain/perf.browser.test.ts` and similar) onto `measureBudget`.
+
+## 03:30 UTC follow-up
+
+- Main failed again after PR 1036 on a fourth test. A tally of the last 45 failed Main runs:
+  about 35 are `packages/worldgen` `volume/guards.test.ts` (#861 sweep: 1.0 to 1.7 s on CI
+  against a 1 s limit, 145 ms on a desk machine), then the three fixed in PR 1036, then
+  `packages/sim` `presence/presence.test.ts` (0.518 ms against 0.5) and `packages/audio`
+  `soundscape/params.test.ts` (a seqlock test that counts on thread scheduling).
+- This PR moves the volume guard and presence tests onto `measureBudget`. Main had been
+  failing about four runs in ten for hours; the `main-red` issue kept closing on the next
+  lucky pass.
+- Not fixed here: the soundscape seqlock test (own issue), and about 90 other test files
+  that call `performance.now()` (own issue).
