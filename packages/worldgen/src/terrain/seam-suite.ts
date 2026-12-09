@@ -277,5 +277,25 @@ export function runSeamSuite(envName: string): void {
         );
       }
     });
+
+    it('wraps large safe-integer ts before multiplying by step so coarse tiles stay exact (#899)', () => {
+      const { spec } = ringSpecFromName('wrap-large-ts-small', presets.small);
+      const ctx = ringContext(spec);
+      const level = 12;
+      const countL = tilesAround(level, spec.circumferenceM);
+      // 2^50 + 1 (1_125_899_906_842_625) is a safe integer, but (2^50 + 1) * (1 << 12) = 2^62 + 4096
+      // exceeds MAX_SAFE_INTEGER (ULP = 512), corrupting `baseTs0 + carry` on border column 0 if `ts`
+      // is not wrapped modulo tilesAround(level) before multiplying by `step`.
+      for (const hugeTs of [1_125_899_906_842_625, -1_125_899_906_842_625]) {
+        const wrappedTs = ((hugeTs % countL) + countL) % countL;
+        const canonical = generateTile(ctx, { level, ts: wrappedTs, tu: 0 });
+        const wrapped = generateTile(ctx, { level, ts: hugeTs, tu: 0 });
+        expect(wrapped.key).toEqual({ level, ts: hugeTs, tu: 0 });
+        expect(wrapped.heights).toEqual(canonical.heights);
+        expect(wrapped.material).toEqual(canonical.material);
+        expect(wrapped.minH).toBe(canonical.minH);
+        expect(wrapped.maxH).toBe(canonical.maxH);
+      }
+    });
   });
 }

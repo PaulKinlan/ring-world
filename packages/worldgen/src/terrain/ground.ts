@@ -319,6 +319,18 @@ function sampleSurface(
   }
 }
 
+function scaledNorm3(a: number, b: number, c: number): number {
+  const aa = Math.abs(a);
+  const ab = Math.abs(b);
+  const ac = Math.abs(c);
+  const maxAbs = Math.max(aa, ab, ac);
+  if (maxAbs === 0) return 0;
+  const sa = aa / maxAbs;
+  const sb = ab / maxAbs;
+  const sc = ac / maxAbs;
+  return maxAbs * Math.sqrt(sa * sa + sb * sb + sc * sc);
+}
+
 function isFinitePos(p: RingPos): boolean {
   return (
     Number.isFinite(p.ts0) && Number.isFinite(p.s) && Number.isFinite(p.u) && Number.isFinite(p.h)
@@ -429,15 +441,39 @@ export function groundFromHeight(
 
       // Check rim wall bounds at u = ±(widthM / 2 - radiusM).
       const uLimit = Math.max(0, halfWidthM - r);
+      if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) {
+        if (f.u > uLimit) {
+          return {
+            pos: { ts0: f.ts0, s: f.s, u: uLimit, h: f.h },
+            hitNormal: [0, -1, 0],
+          };
+        }
+        if (f.u < -uLimit) {
+          return {
+            pos: { ts0: f.ts0, s: f.s, u: -uLimit, h: f.h },
+            hitNormal: [0, 1, 0],
+          };
+        }
+        return { pos: f };
+      }
       const initialRim = computeRimBounds(f, tPos.u, du, uLimit);
       if (initialRim.blocked) return initialRim.blocked;
       let tMax = initialRim.tMax;
       let rimNormal = initialRim.rimNormal;
 
-      const dist = Math.sqrt(ds * ds + du * du + dh * dh);
-      const horizLen = Math.sqrt(ds * ds + du * du);
-      const fwdS = horizLen > 1e-6 ? ds / horizLen : 0;
-      const fwdU = horizLen > 1e-6 ? du / horizLen : 0;
+      const dist = scaledNorm3(ds, du, dh);
+      const horizMax = Math.max(Math.abs(ds), Math.abs(du));
+      let fwdS = 0;
+      let fwdU = 0;
+      if (horizMax > 0) {
+        const hs = ds / horizMax;
+        const hu = du / horizMax;
+        const hUnit = Math.sqrt(hs * hs + hu * hu);
+        if (horizMax * hUnit > 1e-6) {
+          fwdS = hs / hUnit;
+          fwdU = hu / hUnit;
+        }
+      }
       sampleSurface(
         sampleNormalisedHeight,
         sampleWrappedHeight,
@@ -498,18 +534,24 @@ export function groundFromHeight(
       // If penetration recovery shifted `start.u` laterally, recompute rim-wall clamping
       // against the shifted sweep so the capsule can never overshoot ±uLimit (#641).
       if (start !== f) {
+        if (!isFinitePos(target)) {
+          return { pos: start };
+        }
         const shiftedRim = computeRimBounds(start, start.u + du, du, uLimit);
         if (shiftedRim.blocked) return shiftedRim.blocked;
         tMax = shiftedRim.tMax;
         rimNormal = shiftedRim.rimNormal;
-        if (tMax === 0 && rimNormal) {
-          return { pos: start, hitNormal: rimNormal };
-        }
+      }
+      if (tMax === 0 && rimNormal) {
+        return { pos: start, hitNormal: rimNormal };
       }
 
       // Step along [0, tMax] fine enough not to tunnel through slopes or local bumps.
       const stepLen = Math.max(0.1, r * 0.5);
-      const steps = Math.max(1, Math.min(256, Math.ceil((dist * tMax) / stepLen)));
+      const travel = dist * tMax;
+      const steps = Number.isFinite(travel)
+        ? Math.max(1, Math.min(256, Math.ceil(travel / stepLen)))
+        : 256;
       let tPrev = 0;
 
       for (let i = 1; i <= steps; i++) {

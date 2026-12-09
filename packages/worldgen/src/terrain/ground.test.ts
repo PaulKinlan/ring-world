@@ -287,4 +287,59 @@ describe('groundFor', () => {
     );
     expect(badRadius.pos).toEqual({ ts0: 0, s: 12, u: 0, h: 10 });
   });
+
+  it('guards huge finite sweep deltas against norm overflow and NaN/Infinity positions (#899)', () => {
+    const C = 262_144;
+    const halfW = 1000;
+    const r = 0.35;
+    const uLimit = halfW - r;
+    const flat = groundFromHeight(C, halfW, () => 5);
+
+    // Opposing 1e308 finite endpoints overflow `du = to.u - from.u` and `dh = to.h - from.h` to Infinity.
+    const opposing = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: -1e308, h: -1e308 },
+      { ts0: 0, s: 10, u: 1e308, h: 1e308 },
+      r,
+      1.8,
+    );
+    expect(Number.isFinite(opposing.pos.ts0)).toBe(true);
+    expect(Number.isFinite(opposing.pos.s)).toBe(true);
+    expect(Number.isFinite(opposing.pos.u)).toBe(true);
+    expect(Number.isFinite(opposing.pos.h)).toBe(true);
+    expect(Math.abs(opposing.pos.u)).toBeLessThanOrEqual(uLimit + 1e-9);
+
+    // Pure vertical opposing extremes (`dh = Infinity`) must stay finite.
+    const vertExtreme = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: -1e308 },
+      { ts0: 0, s: 10, u: 0, h: 1e308 },
+      r,
+      1.8,
+    );
+    expect(Number.isFinite(vertExtreme.pos.h)).toBe(true);
+
+    // Huge finite `du = 1e200` (where `du * du` overflows float64) hitting a wall before the rim
+    // must still march cleanly and stop at the wall instead of skipping the march loop with NaN steps.
+    const wallAt50 = groundFromHeight(C, halfW, (_ts0, _s, u) => (u >= 50 ? 20 : 0));
+    const hugeOutward = wallAt50.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 1 },
+      { ts0: 0, s: 10, u: 1e200, h: 1 },
+      r,
+      1.8,
+    );
+    expect(Number.isFinite(hugeOutward.pos.u)).toBe(true);
+    expect(hugeOutward.pos.u).toBeLessThanOrEqual(50);
+    expect(hugeOutward.hitNormal).toBeDefined();
+
+    // Starting on the rim boundary with huge finite `du = 1e200` (`tMax = 0`, `dist = 1e200`)
+    // must return a finite position clamped at `uLimit` without `Infinity * 0 = NaN`.
+    const onRimHuge = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: uLimit, h: 10 },
+      { ts0: 0, s: 10, u: 1e200, h: 10 },
+      r,
+      1.8,
+    );
+    expect(Number.isFinite(onRimHuge.pos.u)).toBe(true);
+    expect(Number.isFinite(onRimHuge.pos.h)).toBe(true);
+    expect(onRimHuge.pos.u).toBeCloseTo(uLimit, 6);
+  });
 });

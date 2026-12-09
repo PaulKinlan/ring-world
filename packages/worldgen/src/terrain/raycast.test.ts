@@ -276,4 +276,28 @@ describe('raycastGround', () => {
       expect(Number.isFinite(res.pos.h)).toBe(true);
     }
   });
+
+  it('normalizes extreme-magnitude non-unit direction vectors without overflow or underflow (#899)', () => {
+    const { spec } = ringSpecFromName('ray-scale-small', presets.small);
+    const ctx = ringContext(spec);
+    const g = heightAt(ctx, 10, 5, 0);
+    const from: RingPos = { ts0: 10, s: 5, u: 0, h: g + 50 };
+
+    const ref = raycastGround(ctx, from, [0, 0, -1], 200);
+    expect(ref.hit).toBe(true);
+
+    // Huge magnitude (`dir[2]^2` overflows float64) and tiny subnormal-square magnitude
+    // (`dir[2]^2` underflows to 0) must still normalize cleanly and match the unit ray.
+    for (const dir of [
+      [0, 0, -1e200] as const,
+      [0, 0, -1e-200] as const,
+      [1e200, 0, -2e200] as const,
+      [1e-200, 0, -2e-200] as const,
+    ]) {
+      const unitRef = raycastGround(ctx, from, [dir[0] / Math.abs(dir[2]), 0, -1], 200);
+      const res = raycastGround(ctx, from, dir, 200);
+      expect(res.hit).toBe(unitRef.hit);
+      expect(Math.abs(res.distM - unitRef.distM)).toBeLessThan(1e-6);
+    }
+  });
 });
