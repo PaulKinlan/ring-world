@@ -71,6 +71,7 @@ function tryOpenTelemetry(file: string): { db?: DatabaseSync; reason?: string } 
 /** Opens `file` read-only, or the newest telemetry database under the repo. */
 export function openDatabase(file?: string, root = REPO_ROOT): { db: DatabaseSync; file: string } {
   if (file) {
+    if (file.includes('\0')) throw new NoDatabase('invalid database path');
     if (!existsSync(file)) throw new NoDatabase(`no database at ${file}`);
     const opened = tryOpenTelemetry(file);
     if (!opened.db) throw new NoDatabase(opened.reason ?? `no database at ${file}`);

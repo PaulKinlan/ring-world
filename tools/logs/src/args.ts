@@ -103,18 +103,36 @@ export function parseSince(text: string, now: number): number {
   throw new ArgError(`--since: expected 30s, 10m, 2h, 1d or an ISO time, got "${text}"`);
 }
 
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function validateRemoteUrl(flag: string, raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || hasControlChars(trimmed)) {
+    throw new ArgError(`${flag}: expected an http(s) URL without control characters`);
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new ArgError(`${flag}: expected an http(s) URL, got "${raw}"`);
+    throw new ArgError(`${flag}: expected an http(s) URL`);
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new ArgError(`${flag}: expected an http(s) URL, got "${raw}"`);
+    throw new ArgError(`${flag}: expected an http(s) URL, got protocol "${parsed.protocol}"`);
   }
-  return trimmed;
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new ArgError(`${flag}: credentials in URL are not allowed (${parsed.origin})`);
+  }
+  if (parsed.search || parsed.hash) {
+    throw new ArgError(`${flag}: admin API URL must not include a query string or fragment`);
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${cleanPath}`;
 }
 
 function positiveNumber(flag: string, text: string | undefined): number {
@@ -140,6 +158,9 @@ export function parseArgs(
   env: Record<string, string | undefined> = {},
   now = Date.now(),
 ): LogsArgs {
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  const rawAdminUrl =
+    typeof safeEnv.ARCWARD_ADMIN_URL === 'string' ? safeEnv.ARCWARD_ADMIN_URL.trim() : '';
   const args: LogsArgs = {
     follow: false,
     json: false,
@@ -150,14 +171,24 @@ export function parseArgs(
     rawStack: false,
     remote: false,
     preview: false,
-    url: (env.ARCWARD_ADMIN_URL || DEFAULT_REMOTE_URL).replace(/\/+$/, ''),
+    url: (rawAdminUrl || DEFAULT_REMOTE_URL).replace(/\/+$/, ''),
   };
-  if (env.ARCWARD_LOGS_DB) args.db = env.ARCWARD_LOGS_DB;
-  const rest = [...argv];
+  if (typeof safeEnv.ARCWARD_LOGS_DB === 'string' && safeEnv.ARCWARD_LOGS_DB.trim() !== '') {
+    if (hasControlChars(safeEnv.ARCWARD_LOGS_DB)) {
+      throw new ArgError('ARCWARD_LOGS_DB: must not contain control characters');
+    }
+    args.db = safeEnv.ARCWARD_LOGS_DB;
+  }
+  const rest = Array.isArray(argv) ? [...argv] : [];
   // pnpm passes a literal `--` through when people type `pnpm logs -- errors`.
   const value = (flag: string): string => {
     const v = rest.shift();
-    if (v === undefined || v.startsWith('--')) throw new ArgError(`${flag} needs a value`);
+    if (v === undefined || v.startsWith('--') || v.trim() === '') {
+      throw new ArgError(`${flag} needs a value`);
+    }
+    if (hasControlChars(v)) {
+      throw new ArgError(`${flag}: value must not contain control characters`);
+    }
     return v;
   };
   while (rest.length > 0) {
@@ -220,6 +251,9 @@ export function parseArgs(
       default:
         if (a.startsWith('-')) throw new ArgError(`unknown option ${a}\n\n${USAGE}`);
         if (args.command === 'phone-report' && args.run === undefined) {
+          if (hasControlChars(a)) {
+            throw new ArgError('phone-report run id must not contain control characters');
+          }
           args.run = a;
           break;
         }

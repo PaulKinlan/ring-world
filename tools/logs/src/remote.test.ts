@@ -149,4 +149,114 @@ describe('runRemote', () => {
       runRemote(args('slow', '--remote'), ENV, fake(200, { budget: 16.6 }).fn),
     ).rejects.toThrow(RemoteError);
   });
+
+  it('redacts Access secrets from errors, rejects CRLF tokens, and caps 32-bit setTimeout overflow', async () => {
+    const tokenEnv = {
+      ARCWARD_ACCESS_CLIENT_ID: 'agent-client-secret-id.access',
+      ARCWARD_ACCESS_CLIENT_SECRET: 'super-secret-cf-token-value-123456',
+    };
+    const echoErr = fake(500, {
+      error: `upstream rejected CF-Access-Client-Secret=${tokenEnv.ARCWARD_ACCESS_CLIENT_SECRET} id=${tokenEnv.ARCWARD_ACCESS_CLIENT_ID}`,
+    });
+    let thrown: unknown;
+    try {
+      await runRemote(args('errors', '--remote'), tokenEnv, echoErr.fn);
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(RemoteError);
+    const msg = (thrown as Error).message;
+    expect(msg).not.toContain(tokenEnv.ARCWARD_ACCESS_CLIENT_SECRET);
+    expect(msg).not.toContain(tokenEnv.ARCWARD_ACCESS_CLIENT_ID);
+    expect(msg).toContain('[REDACTED]');
+
+    // Network failure messages must also scrub secrets and omit raw cause headers.
+    const netThrowEnv = {
+      ARCWARD_ACCESS_CLIENT_ID: 'my-client-token-id',
+      ARCWARD_ACCESS_CLIENT_SECRET: 'my-secret-value-xyz',
+    };
+    let netErr: unknown;
+    try {
+      await runRemote(args('errors', '--remote'), netThrowEnv, async () => {
+        throw new Error(`connect failed with ${netThrowEnv.ARCWARD_ACCESS_CLIENT_SECRET}`);
+      });
+    } catch (e) {
+      netErr = e;
+    }
+    expect(netErr).toBeInstanceOf(RemoteError);
+    expect((netErr as Error).message).not.toContain(netThrowEnv.ARCWARD_ACCESS_CLIENT_SECRET);
+    expect((netErr as Error).cause).toBeUndefined();
+
+    // CR/LF/NUL in credentials rejected without sending headers.
+    await expect(
+      runRemote(
+        args('errors', '--remote'),
+        { ARCWARD_ACCESS_CLIENT_ID: 'ok-id', ARCWARD_ACCESS_CLIENT_SECRET: 'bad\nsecret' },
+        fake(200, { rows: [] }).fn,
+      ),
+    ).rejects.toThrow(ArgError);
+
+    // Timeout values > 2^31-1 ms do not wrap setTimeout to 1 ms and fire prematurely: Node turns
+    // an over-range delay into 1 ms, which would abort this 30 ms response if the cap were missing.
+    const slowOk = (_url: string, init: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const t = setTimeout(
+          () => resolve(new Response(JSON.stringify({ rows: [] }), { status: 200 })),
+          30,
+        );
+        init.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(t);
+            reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError'));
+          },
+          { once: true },
+        );
+      });
+    const okSlow = await runRemote(args('errors', '--remote'), tokenEnv, slowOk, 1e12);
+    expect(okSlow).toBe('No errors.');
+  });
+
+  it('redacts secrets before truncating error text, and replaces the longer token first', async () => {
+    const secret = 'straddling-secret-token-0123456789';
+    const env = {
+      ARCWARD_ACCESS_CLIENT_ID: 'client-id.access',
+      ARCWARD_ACCESS_CLIENT_SECRET: secret,
+    };
+    const messageOf = async (status: number, body: unknown, e = env) => {
+      try {
+        await runRemote(args('errors', '--remote'), e, fake(status, body).fn);
+      } catch (err) {
+        expect(err).toBeInstanceOf(RemoteError);
+        return (err as Error).message;
+      }
+      throw new Error('expected runRemote to reject');
+    };
+
+    // The secret starts at character 190 and crosses the 200-character cut.
+    const pad = 'x'.repeat(190);
+    const notJson = await messageOf(500, `${pad}${secret} tail`);
+    expect(notJson).toContain('not JSON');
+    expect(notJson).not.toContain(secret.slice(0, 10));
+    expect(notJson).toContain('[REDACT');
+
+    // A JSON error body with no `error` field is shown as text, cut to 200 characters.
+    const noErrField = await messageOf(500, { detail: `${pad.slice(0, 178)}${secret}` });
+    expect(noErrField).not.toContain(secret.slice(0, 10));
+
+    // When one token contains the other, the longer is redacted whole, leaving no tail.
+    const nested = {
+      ARCWARD_ACCESS_CLIENT_ID: 'nested',
+      ARCWARD_ACCESS_CLIENT_SECRET: 'nested-and-much-longer-secret',
+    };
+    const nestedMsg = await messageOf(
+      500,
+      {
+        error: `bad ${nested.ARCWARD_ACCESS_CLIENT_SECRET} for ${nested.ARCWARD_ACCESS_CLIENT_ID}`,
+      },
+      nested,
+    );
+    expect(nestedMsg).not.toContain('-and-much-longer-secret');
+    expect(nestedMsg).not.toContain('nested');
+  });
 });

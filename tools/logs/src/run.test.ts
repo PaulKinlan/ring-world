@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseArgs } from './args.ts';
-import { formatFrames, time } from './format.ts';
+import { formatEvents, formatFrames, time } from './format.ts';
 import { followLine, runOnce } from './run.ts';
 import { type Fixture, fixture, T } from './test/fixture.ts';
 
@@ -89,5 +89,23 @@ describe('runOnce', () => {
         16.6,
       ),
     ).toContain('12.3');
+
+    // Circular / BigInt values in event/report payloads do not throw inside short().
+    const cyc: Record<string, unknown> = { big: 1n };
+    cyc.self = cyc;
+    const out = formatEvents([
+      {
+        id: 'ev-cyc',
+        received_at: T,
+        session: 's1',
+        thread: 'main',
+        name: 'custom',
+        t: T,
+        data: cyc,
+        build: null,
+        address: null,
+      },
+    ]);
+    expect(out).toContain('custom');
   });
 });

@@ -11,15 +11,21 @@ export const PHONE_SEARCH_LIMIT = 200;
 
 type Data = Record<string, unknown>;
 
-const obj = (v: unknown): Data => (v && typeof v === 'object' ? (v as Data) : {});
+const obj = (v: unknown): Data =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Data) : {};
 const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const ms = (v: unknown): string => (num(v) === undefined ? '?' : `${num(v)} ms`);
 
+function mdCell(text: string): string {
+  return text.replace(/[\r\n]+/g, ' ').replaceAll('|', '\\|');
+}
+
 /** The report to show: the named run, else the newest. Rows are newest first. */
 export function pickPhoneReport(rows: readonly EventRow[], run?: string): EventRow | undefined {
-  const reports = rows.filter((r) => r.name === PHONE_EVENT);
+  if (!Array.isArray(rows)) return undefined;
+  const reports = rows.filter((r) => r?.name === PHONE_EVENT);
   if (!run) return reports[0];
   return reports.find((r) => str(obj(r.data).run) === run);
 }
@@ -70,12 +76,12 @@ export function formatPhoneReport(row: EventRow | undefined, run?: string): stri
     ],
     ['first frame', num(d.firstFrameMs) === undefined ? 'not seen' : ms(d.firstFrameMs)],
     ['errors', errors.length > 0 ? errors.join(' | ') : 'none'],
-    ['session', row.session],
+    ['session', str(row.session) || '?'],
   ];
   const w = Math.max(...rows.map(([k]) => k.length));
   return [
     '| | |',
     '|---|---|',
-    ...rows.map(([k, v]) => `| ${k.padEnd(w)} | ${v.replaceAll('|', '\\|')} |`),
+    ...rows.map(([k, v]) => `| ${mdCell(k).padEnd(w)} | ${mdCell(v)} |`),
   ].join('\n');
 }

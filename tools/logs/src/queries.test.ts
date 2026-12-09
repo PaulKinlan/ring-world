@@ -193,4 +193,15 @@ describe('frames', () => {
       overBudget: 1,
     });
   });
+
+  it('guards non-finite since and negative/NaN programmatic limit/budget in query helpers', () => {
+    expect(() => queryErrors(f.db, { since: Number.NaN, limit: 10 })).toThrow(RangeError);
+    expect(() =>
+      queryFrames(f.db, { since: Number.POSITIVE_INFINITY, limit: 10, budget: 16.6 }),
+    ).toThrow(RangeError);
+    const bounded = queryErrors(f.db, { limit: -1 });
+    expect(bounded.length).toBeGreaterThanOrEqual(1);
+    const slowSafe = querySlow(f.db, { limit: Number.NaN, budget: Number.NaN });
+    expect(slowSafe.budget).toBe(16.6);
+  });
 });
