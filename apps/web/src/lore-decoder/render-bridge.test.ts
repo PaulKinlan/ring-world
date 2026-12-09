@@ -230,4 +230,55 @@ describe('apps/web/lore-decoder/render-bridge', () => {
 
     sender.close();
   });
+
+  it('deduplicates re-bound ports, validates history shape, and guards malformed specs/passes (#2096)', async () => {
+    const scope = new EventTarget();
+    const baseRing = vi.fn();
+    const basePasses = vi.fn();
+    const hooks = attachLoreInscriptionsRenderBridge(scope as unknown as WorkerScope, {
+      onRing: baseRing,
+      onPasses: basePasses,
+    });
+
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    const pass = makeFakePass();
+    hooks.onPasses?.([pass], spec);
+
+    const ch = new MessageChannel();
+    const sender = createLoreInscriptionsSender(ch.port1);
+    // Re-bind the exact same port twice -> must not register duplicate listeners.
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { [LORE_INSCRIPTIONS_PORT_FLAG]: true, port: ch.port2 },
+      }),
+    );
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { [LORE_INSCRIPTIONS_PORT_FLAG]: true, port: ch.port2 },
+      }),
+    );
+
+    const batchBefore = pass.itemBatches.length;
+    sender.send(key, {
+      history: 'not-an-object' as unknown as LoreRingHistoryRenderSpec,
+      items: [makeItem('site:dup:0')],
+      decodedConcepts: ['water'],
+      reducedMotion: false,
+    });
+    await flushPort();
+    // Exactly one delivery (no duplicate listener) and invalid primitive history ignored -> null.
+    expect(pass.itemBatches.length).toBe(batchBefore + 1);
+    expect(pass.historyCalls.at(-1)).toBeNull();
+
+    // Malformed ring/passes still invoke baseHooks without throwing.
+    expect(() => hooks.onRing?.(null as unknown as typeof spec)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.(null as unknown as readonly RenderPass[], null as unknown as typeof spec),
+    ).not.toThrow();
+    expect(baseRing).toHaveBeenCalledTimes(1);
+    expect(basePasses).toHaveBeenCalledTimes(2);
+
+    sender.close();
+  });
 });

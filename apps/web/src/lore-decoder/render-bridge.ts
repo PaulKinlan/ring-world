@@ -258,9 +258,12 @@ export function attachLoreInscriptionsRenderBridge(
       Array.isArray(data.state.items) &&
       Array.isArray(data.state.decodedConcepts)
     ) {
-      const hasExplicitHistory = data.state.history !== undefined;
+      const rawHistory = data.state.history;
+      const validExplicitHistory =
+        rawHistory === null || (typeof rawHistory === 'object' && !Array.isArray(rawHistory));
+      const hasExplicitHistory = rawHistory !== undefined && validExplicitHistory;
       const preservedHistory = hasExplicitHistory
-        ? (data.state.history ?? null)
+        ? (rawHistory ?? null)
         : latestState?.ringKey === data.ringKey
           ? latestState.history
           : null;
@@ -278,8 +281,13 @@ export function attachLoreInscriptionsRenderBridge(
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore removeEventListener errors on detached ports.
+      }
       try {
         activePort.close();
       } catch {
@@ -288,20 +296,33 @@ export function attachLoreInscriptionsRenderBridge(
     }
     activePort = port;
     port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.start?.();
+    } catch {
+      // Ignore start() errors on custom/stub MessagePorts.
+    }
   };
 
   scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isLoreInscriptionsPortMessage(ev.data)) return;
+    if (!ev || !isLoreInscriptionsPortMessage(ev.data)) return;
     bindPort(ev.data.port);
   });
+
+  const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
+    if (!spec || typeof spec !== 'object') return null;
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
 
   return {
     onInit(init) {
       baseHooks.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -310,8 +331,8 @@ export function attachLoreInscriptionsRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesLoreInscriptions);
+      activeRingKey = safeRingKey(ring);
+      takers = Array.isArray(passes) ? passes.filter(takesLoreInscriptions) : [];
       replayActive();
       baseHooks.onPasses?.(passes, ring);
     },

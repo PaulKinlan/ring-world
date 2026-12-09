@@ -28,12 +28,13 @@ export function emptyLoreProgress(ringKey: string): LoreProgressRecord {
 }
 
 export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgressRecord {
-  if (!raw || typeof raw !== 'object') return emptyLoreProgress(ringKey);
+  const safeKey = typeof ringKey === 'string' ? ringKey : '';
+  if (!raw || typeof raw !== 'object') return emptyLoreProgress(safeKey);
   const rec = raw as Record<string, unknown>;
-  if (rec.version !== 1) return emptyLoreProgress(ringKey);
+  if (rec.version !== 1) return emptyLoreProgress(safeKey);
 
   const sightings: Record<string, number> = {};
-  if (rec.sightings && typeof rec.sightings === 'object') {
+  if (rec.sightings && typeof rec.sightings === 'object' && !Array.isArray(rec.sightings)) {
     for (const [k, v] of Object.entries(rec.sightings as Record<string, unknown>)) {
       if (VALID_CONCEPTS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
         sightings[k] = Math.min(1000, Math.floor(v));
@@ -61,7 +62,7 @@ export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgres
 
   return {
     version: 1,
-    ringKey,
+    ringKey: safeKey,
     sightings,
     decoded: Array.from(decodedSet).sort(),
     studiedSites: Array.from(sitesSet).slice(0, 256),
@@ -73,25 +74,21 @@ export function createMemoryLoreStore(): LoreDecoderStore {
   const byKey = new Map<string, LoreProgressRecord>();
   return {
     load(ringKey) {
-      const hit = byKey.get(ringKey);
+      const safeKey = typeof ringKey === 'string' ? ringKey : '';
+      const hit = byKey.get(safeKey);
       return hit
         ? {
             version: 1,
-            ringKey,
+            ringKey: safeKey,
             sightings: { ...hit.sightings },
             decoded: [...hit.decoded],
             studiedSites: [...hit.studiedSites],
           }
-        : emptyLoreProgress(ringKey);
+        : emptyLoreProgress(safeKey);
     },
     save(record) {
-      byKey.set(record.ringKey, {
-        version: 1,
-        ringKey: record.ringKey,
-        sightings: { ...record.sightings },
-        decoded: [...record.decoded],
-        studiedSites: [...record.studiedSites],
-      });
+      if (!record || typeof record !== 'object' || typeof record.ringKey !== 'string') return;
+      byKey.set(record.ringKey, sanitizeLoreProgress(record, record.ringKey));
     },
   };
 }
@@ -100,7 +97,7 @@ export function createMemoryLoreStore(): LoreDecoderStore {
 export function createBrowserLoreStore(storage?: Storage | null): LoreDecoderStore {
   const mem = createMemoryLoreStore();
   let backing: Storage | null = storage ?? null;
-  if (!backing && typeof window !== 'undefined') {
+  if (storage === undefined && typeof window !== 'undefined') {
     try {
       backing = window.localStorage;
     } catch {
