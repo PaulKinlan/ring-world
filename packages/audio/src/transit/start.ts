@@ -15,6 +15,8 @@ import {
 import {
   emptyTransitAudioParams,
   formatTransitCue,
+  isTransitCueKind,
+  isTransitStationAudioKind,
   mergeTransitAudioParams,
   sanitizeTransitAudioParams,
   type TransitAudioCueEvent,
@@ -101,9 +103,29 @@ export function startTransitAudio(
     waiting.clear();
   };
   const pending: TransitAudioIn[] = [];
-  const send = (m: TransitAudioIn) => {
-    if (node) node.port.postMessage(m);
-    else if (isActive) pending.push(m);
+  let pendingParamsIndex = -1;
+  const send = (m: TransitAudioIn, allowWhenInactive = false): boolean => {
+    if (node) {
+      try {
+        node.port.postMessage(m);
+        return true;
+      } catch {
+        // Port already closed or worklet terminated.
+        return false;
+      }
+    }
+    if (!isActive && !allowWhenInactive) return false;
+    if (m.type === 'params') {
+      if (pendingParamsIndex >= 0) {
+        pending[pendingParamsIndex] = m;
+      } else {
+        pendingParamsIndex = pending.length;
+        pending.push(m);
+      }
+      return true;
+    }
+    pending.push(m);
+    return true;
   };
 
   const applyOutputGain = (smooth: boolean) => {
@@ -146,6 +168,7 @@ export function startTransitAudio(
       timer = undefined;
     }
     pending.length = 0;
+    pendingParamsIndex = -1;
     const current = node;
     node = null;
     const currentOut = output;
@@ -198,8 +221,21 @@ export function startTransitAudio(
         obs.error(new Error('transit audio processor error'));
         rejectWaiting('audio processor error');
       };
-      for (const m of pending) workletNode.port.postMessage(m);
-      pending.length = 0;
+      const queued = pending.splice(0, pending.length);
+      pendingParamsIndex = -1;
+      for (const m of queued) {
+        try {
+          workletNode.port.postMessage(m);
+        } catch {
+          if (m.type === 'stats') {
+            const w = waiting.get(m.id);
+            if (w) {
+              waiting.delete(m.id);
+              w.reject(new Error('transit audio port closed'));
+            }
+          }
+        }
+      }
       workletNode.connect(outNode);
       applyOutputGain(false);
       if (pStats) {
@@ -241,11 +277,16 @@ export function startTransitAudio(
       currentParams.active = isActive;
       if (isActive) {
         void ensureBooted();
-        applyOutputGain(false);
+        applyOutputGain(true);
         send({ type: 'params', params: { ...currentParams } });
       } else {
-        applyOutputGain(false);
-        if (node) node.port.postMessage({ type: 'params', params: { active: false } });
+        applyOutputGain(true);
+        if (node) {
+          send({ type: 'params', params: { ...currentParams, active: false } }, true);
+        } else if (bootPromise) {
+          // Overwrite any queued pre-boot params so worklet starts muted when addModule resolves.
+          send({ type: 'params', params: { ...currentParams, active: false } }, true);
+        }
       }
     },
     setVolume(v: number) {
@@ -259,9 +300,11 @@ export function startTransitAudio(
       if (patch.active !== undefined && patch.active !== isActive) {
         isActive = Boolean(patch.active);
         if (isActive) void ensureBooted();
-        applyOutputGain(false);
+        applyOutputGain(true);
       }
-      if (isActive || node) send({ type: 'params', params: { ...currentParams } });
+      if (isActive || node || bootPromise) {
+        send({ type: 'params', params: { ...currentParams } }, true);
+      }
     },
     applySnapshot(snapshot: Readonly<TransitSnapshotAudioInput>) {
       if (stopped || failed) return;
@@ -272,13 +315,13 @@ export function startTransitAudio(
         void ensureBooted();
       } else if (!currentParams.active) {
         isActive = false;
-        applyOutputGain(false);
+        applyOutputGain(true);
       }
       if (isActive) {
-        applyOutputGain(false);
+        applyOutputGain(true);
         send({ type: 'params', params: { ...currentParams } });
-      } else if (node) {
-        node.port.postMessage({ type: 'params', params: { ...currentParams } });
+      } else if (node || bootPromise) {
+        send({ type: 'params', params: { ...currentParams } }, true);
       }
     },
     triggerCue(
@@ -287,23 +330,28 @@ export function startTransitAudio(
       gain = 0.85,
       stationKind?: TransitStationAudioKind,
     ) {
-      if (stopped || failed) return;
+      if (stopped || failed || !isTransitCueKind(kind)) return;
       if (!isActive) {
         isActive = true;
         currentParams.active = true;
         void ensureBooted();
-        applyOutputGain(false);
+        applyOutputGain(true);
       }
       const clampedPan = clampFinite(pan, -1, 1, 0);
       const clampedGain = clampFinite(gain, 0.05, 1.25, 0.85);
+      const safeStation = isTransitStationAudioKind(stationKind) ? stationKind : undefined;
       send({
         type: 'trigger',
         kind,
         pan: clampedPan,
         gain: clampedGain,
-        ...(stationKind ? { stationKind } : {}),
+        ...(safeStation ? { stationKind: safeStation } : {}),
       });
-      opts.onCue?.(formatTransitCue(kind, clampedPan, clampedGain, stationKind));
+      try {
+        opts.onCue?.(formatTransitCue(kind, clampedPan, clampedGain, safeStation));
+      } catch {
+        // Ignore caption listener errors so audio playback stays intact.
+      }
     },
     stats() {
       if (stopped || failed) return Promise.reject(new Error('audio is not running'));
@@ -319,7 +367,10 @@ export function startTransitAudio(
           },
           reject,
         });
-        send({ type: 'stats', id });
+        if (!send({ type: 'stats', id })) {
+          waiting.delete(id);
+          reject(new Error('transit audio port closed'));
+        }
       });
     },
     stop() {

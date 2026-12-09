@@ -143,6 +143,10 @@ export class SoundscapeVoice {
     this.seed = s;
 
     sanitizeSoundscapeParams(initialParams, this.#ambienceScratch);
+    this.#ambienceScratch.shelter = Math.max(
+      this.#ambienceScratch.shelter,
+      this.#ambienceScratch.enclosure * 0.72,
+    );
     this.#ambience = new AmbienceVoice(
       sr,
       s,
@@ -368,7 +372,7 @@ export class SoundscapeVoice {
     params: Readonly<SoundscapeParams>,
     windStrengthOverride = -1,
   ): void {
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (!left || !Number.isFinite(n) || n <= 0) return;
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 

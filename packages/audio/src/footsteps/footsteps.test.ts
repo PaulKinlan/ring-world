@@ -428,4 +428,53 @@ describe('FootstepVoice & stride cadence (#1172)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('rejects queued stats on closed port during pre-boot flush without skipping connect (#2094)', async () => {
+    let resolveAddModule!: () => void;
+    const nodeRef: { current: { connect: ReturnType<typeof vi.fn> } | null } = { current: null };
+    class ClosedFlushNode {
+      port = {
+        onmessage: null,
+        postMessage: vi.fn(() => {
+          throw new Error('port closed');
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        nodeRef.current = this;
+      }
+    }
+    vi.stubGlobal('AudioWorkletNode', ClosedFlushNode);
+    try {
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.55, setTargetAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: {
+          addModule: () =>
+            new Promise<void>((r) => {
+              resolveAddModule = r;
+            }),
+        },
+      } as unknown as BaseAudioContext;
+
+      const handle = startFootstepAudio(ctx);
+      const queuedStats = handle.stats();
+      resolveAddModule();
+      await handle.ready;
+      await expect(queuedStats).rejects.toThrow('footstep audio port closed');
+      expect(nodeRef.current?.connect).toHaveBeenCalledTimes(1);
+      handle.stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

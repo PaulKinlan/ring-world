@@ -10,11 +10,15 @@ export const MAX_DPR_HIGH = 2;
 /** Maximum offscreen canvas DPR at `low` quality (bounds fragment work on laptop/mobile). */
 export const MAX_DPR_LOW = 1.5;
 
+function isQuality(value: unknown): value is Quality {
+  return value === 'low' || value === 'high';
+}
+
 /** Parses `?q=low|high` from a URL query string; returns undefined when absent or invalid. */
 export function parseQualityParam(search: string): Quality | undefined {
+  if (typeof search !== 'string' || search.length === 0) return undefined;
   const raw = new URLSearchParams(search).get('q')?.trim().toLowerCase();
-  if (raw === 'low' || raw === 'high') return raw;
-  return undefined;
+  return isQuality(raw) ? raw : undefined;
 }
 
 /**
@@ -26,7 +30,8 @@ export function resolveQuality(
   override?: Quality,
 ): { quality: Quality; urlParam?: Quality } {
   const fromUrl = parseQualityParam(search);
-  const quality = override ?? fromUrl ?? 'high';
+  const validOverride = isQuality(override) ? override : undefined;
+  const quality = validOverride ?? fromUrl ?? 'high';
   return fromUrl !== undefined ? { quality, urlParam: fromUrl } : { quality };
 }
 
@@ -79,11 +84,15 @@ export function scaledCanvasSize(
     Math.abs(deviceBox.inlineSize - safeW * raw) <= DEVICE_BOX_TOLERANCE_PX &&
     Math.abs(deviceBox.blockSize - safeH * raw) <= DEVICE_BOX_TOLERANCE_PX
   ) {
-    return {
-      width: deviceBox.inlineSize / raw,
-      height: deviceBox.blockSize / raw,
-      dpr,
-    };
+    const boxW = deviceBox.inlineSize / raw;
+    const boxH = deviceBox.blockSize / raw;
+    if (Number.isFinite(boxW) && Number.isFinite(boxH)) {
+      return {
+        width: boxW,
+        height: boxH,
+        dpr,
+      };
+    }
   }
   return {
     width: safeW,
@@ -111,10 +120,10 @@ export function startQuality(
   env: QualityStartEnv,
   override?: Quality,
 ): { quality: Quality; reason: QualityStartReason } {
-  if (override !== undefined) return { quality: override, reason: 'override' };
+  if (isQuality(override)) return { quality: override, reason: 'override' };
   const fromUrl = parseQualityParam(search);
   if (fromUrl !== undefined) return { quality: fromUrl, reason: 'url' };
-  if (env.coarsePointer) return { quality: 'low', reason: 'coarse-pointer' };
+  if (env?.coarsePointer === true) return { quality: 'low', reason: 'coarse-pointer' };
   return { quality: 'high', reason: 'default' };
 }
 
@@ -141,13 +150,14 @@ export function backingCanvasSize(
   quality: Quality,
   maxDim: number = DEFAULT_MAX_BACKING_DIM,
 ): BackingResolution {
+  const safeQuality: Quality = quality === 'low' ? 'low' : 'high';
   const safeDpr = normaliseDpr(dpr);
   const safeMax = Number.isFinite(maxDim) && maxDim >= 1 ? Math.floor(maxDim) : 1;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-    return { quality, width: 0, height: 0, dpr: safeDpr };
+    return { quality: safeQuality, width: 0, height: 0, dpr: safeDpr };
   }
   return {
-    quality,
+    quality: safeQuality,
     width: Math.max(1, Math.min(safeMax, Math.round(width * safeDpr))),
     height: Math.max(1, Math.min(safeMax, Math.round(height * safeDpr))),
     dpr: safeDpr,
@@ -164,6 +174,8 @@ export function nextQualityUrlParam(
   initialUrlParam: Quality | undefined,
   defaultQuality: Quality = 'high',
 ): Quality | undefined {
-  if (initialUrlParam !== undefined) return next;
-  return next === defaultQuality ? undefined : next;
+  const safeDefault: Quality = isQuality(defaultQuality) ? defaultQuality : 'high';
+  const safeNext: Quality = isQuality(next) ? next : safeDefault;
+  if (isQuality(initialUrlParam)) return safeNext;
+  return safeNext === safeDefault ? undefined : safeNext;
 }

@@ -118,6 +118,10 @@ export interface AttachCavesLightingOptions {
   readonly onHudDetail?: (detail: CavesHudDetail) => void;
 }
 
+const MIN_POLL_MS = 16;
+const MAX_POLL_MS = 60_000;
+const DEFAULT_PLACED_LAMP_RGB: readonly [number, number, number] = [1.0, 0.72, 0.38];
+
 function clamp01(v: number): number {
   if (!Number.isFinite(v) || v <= 0) return 0;
   return Math.min(1, v);
@@ -126,6 +130,7 @@ function clamp01(v: number): number {
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     !!pos &&
+    typeof pos === 'object' &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -133,33 +138,82 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
+function sanitizeIntervalMs(intervalMs: number | undefined): number {
+  if (intervalMs === 0) return 0;
+  if (typeof intervalMs !== 'number' || !Number.isFinite(intervalMs) || intervalMs < 0) {
+    return CAVES_LIGHTING_POLL_MS;
+  }
+  return Math.max(MIN_POLL_MS, Math.min(MAX_POLL_MS, Math.floor(intervalMs)));
+}
+
+function sanitizeRgb(
+  colorRgb: readonly [number, number, number] | undefined,
+  fallback: readonly [number, number, number],
+): readonly [number, number, number] {
+  if (
+    !Array.isArray(colorRgb) ||
+    colorRgb.length < 3 ||
+    typeof colorRgb[0] !== 'number' ||
+    typeof colorRgb[1] !== 'number' ||
+    typeof colorRgb[2] !== 'number' ||
+    !Number.isFinite(colorRgb[0]) ||
+    !Number.isFinite(colorRgb[1]) ||
+    !Number.isFinite(colorRgb[2])
+  ) {
+    return fallback;
+  }
+  return [Math.max(0, colorRgb[0]), Math.max(0, colorRgb[1]), Math.max(0, colorRgb[2])];
+}
+
+function safeAbsSM(pos: RingPos, circumferenceM: number): number {
+  const direct = absS(pos);
+  if (Number.isFinite(direct)) return direct;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const wrappedS = ((pos.s % circumferenceM) + circumferenceM) % circumferenceM;
+  return Number.isFinite(wrappedS) ? wrappedS : 0;
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown and callback errors so all resources clean up.
+  }
+}
+
 /**
  * Guards `Shift+C` so headlamp toggle never clobbers plain `KeyC` crouch, `Shift+F` flag-hub,
  * modifiers (`Ctrl`/`Meta`/`Alt`), repeat, typing inputs, open `<dialog>`, or `.aw-clean`.
  */
-export function shouldIgnoreCavesHotkey(e: KeyboardEvent, doc: Document): boolean {
+export function shouldIgnoreCavesHotkey(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== CAVE_HEADLAMP_TOGGLE_CODE) return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
   if (hasOpenModalDialog(doc)) return true;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    doc.documentElement?.classList?.contains?.('aw-clean') ||
+    (typeof doc.querySelector === 'function' &&
+      (doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-ui[hidden]') != null))
   ) {
     return true;
   }
   return false;
 }
 
-function toShaftItem(ent: CaveEntrance): CaveShaftRenderItem {
+function toShaftItem(ent: CaveEntrance, circumferenceM: number): CaveShaftRenderItem {
   return {
     kind: ent.kind,
-    absS: absS(ent.pos),
-    u: ent.pos.u,
-    surfaceH: ent.topHM,
-    floorH: ent.bottomHM,
-    radiusM: ent.radiusM,
+    absS: safeAbsSM(ent.pos, circumferenceM),
+    u: Number.isFinite(ent.pos.u) ? ent.pos.u : 0,
+    surfaceH: Number.isFinite(ent.topHM) ? ent.topHM : 0,
+    floorH: Number.isFinite(ent.bottomHM) ? ent.bottomHM : 0,
+    radiusM: Number.isFinite(ent.radiusM) && ent.radiusM > 0 ? ent.radiusM : 1,
     intensity: ent.kind === 'starwell' ? 1.15 : 1.0,
   };
 }
@@ -276,27 +330,47 @@ export function attachCavesLightingBoot(
   };
 
   const evalGroundH = (spec: RingSpec, pos: RingPos): number => {
-    if (opts.getGroundHeightM) return opts.getGroundHeightM(spec, pos);
+    if (opts.getGroundHeightM) {
+      try {
+        const h = opts.getGroundHeightM(spec, pos);
+        return typeof h === 'number' && Number.isFinite(h) ? h : 0;
+      } catch {
+        return 0;
+      }
+    }
+    const validCirc = Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0;
     if (
+      validCirc &&
       lastGroundPos &&
       Math.abs(deltaPosS(lastGroundPos, pos, spec.circumferenceM)) < SURFACE_CACHE_HYSTERESIS_M &&
       Math.abs(lastGroundPos.u - pos.u) < SURFACE_CACHE_HYSTERESIS_M
     ) {
       return cachedGroundH;
     }
-    const h = heightAt(getCtx(spec), pos.ts0, pos.s, pos.u);
-    cachedGroundH = Number.isFinite(h) ? h : 0;
-    lastGroundPos = { ...pos };
-    return cachedGroundH;
+    try {
+      const h = heightAt(getCtx(spec), pos.ts0, pos.s, pos.u);
+      cachedGroundH = Number.isFinite(h) ? h : 0;
+      lastGroundPos = { ...pos };
+      return cachedGroundH;
+    } catch {
+      return 0;
+    }
   };
 
   const refreshShafts = (spec: RingSpec, pos: RingPos, force: boolean): void => {
     if (opts.entrancesOverride !== undefined && opts.entrancesOverride !== null) {
-      cachedShafts = opts.entrancesOverride.slice(0, MAX_CAVE_SHAFTS).map(toShaftItem);
+      cachedShafts = Array.isArray(opts.entrancesOverride)
+        ? opts.entrancesOverride
+            .filter((e): e is CaveEntrance => !!e && isFinitePos(e.pos))
+            .slice(0, MAX_CAVE_SHAFTS)
+            .map((e) => toShaftItem(e, spec.circumferenceM))
+        : [];
       return;
     }
+    const validCirc = Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0;
     if (
       !force &&
+      validCirc &&
       lastEntranceScanPos &&
       Math.hypot(
         deltaPosS(lastEntranceScanPos, pos, spec.circumferenceM),
@@ -305,16 +379,27 @@ export function attachCavesLightingBoot(
     ) {
       return;
     }
-    const c = getCtx(spec);
-    const nearby = caveEntrancesNear(c, pos, CAVE_ENTRANCE_SCAN_RADIUS_M);
-    cachedShafts = nearby.slice(0, MAX_CAVE_SHAFTS).map(toShaftItem);
-    lastEntranceScanPos = { ...pos };
+    try {
+      const c = getCtx(spec);
+      const nearby = caveEntrancesNear(c, pos, CAVE_ENTRANCE_SCAN_RADIUS_M);
+      cachedShafts = nearby
+        .slice(0, MAX_CAVE_SHAFTS)
+        .map((e) => toShaftItem(e, spec.circumferenceM));
+      lastEntranceScanPos = { ...pos };
+    } catch {
+      cachedShafts = [];
+    }
   };
 
   const emitState = (spec: RingSpec, state: CavesLightingRenderState | null): void => {
-    opts.onRenderState?.(state);
+    safeCall(() => opts.onRenderState?.(state));
     if (!renderSender) return;
-    const rk = ringKey(spec);
+    let rk: string;
+    try {
+      rk = ringKey(spec);
+    } catch {
+      return;
+    }
     if (!state) {
       renderSender.clear(rk);
     } else {
@@ -328,9 +413,11 @@ export function attachCavesLightingBoot(
       return;
     }
     lastEmittedVisible = Boolean(detail.visible);
-    opts.onHudDetail?.(detail);
+    safeCall(() => opts.onHudDetail?.(detail));
     if (doc && typeof CustomEvent === 'function') {
-      doc.dispatchEvent(new CustomEvent<CavesHudDetail>(CAVES_HUD_EVENT, { detail }));
+      safeCall(() =>
+        doc.dispatchEvent(new CustomEvent<CavesHudDetail>(CAVES_HUD_EVENT, { detail })),
+      );
     }
   };
 
@@ -354,20 +441,26 @@ export function attachCavesLightingBoot(
     let flooded = false;
     let waterDepthM = 0;
     if (depthBelowM > 1.0) {
-      const c = getCtx(spec);
-      caveSampleInto(c, pos.ts0, pos.s, pos.u, pos.h, surfaceH, foundationH, sampleScratch);
-      skylightFactor = clamp01(sampleScratch.skylightFactor);
+      try {
+        const c = getCtx(spec);
+        caveSampleInto(c, pos.ts0, pos.s, pos.u, pos.h, surfaceH, foundationH, sampleScratch);
+        skylightFactor = clamp01(sampleScratch.skylightFactor);
+        flooded = Boolean(sampleScratch.flooded);
+        if (flooded) {
+          const wl =
+            typeof opts.waterLevelM === 'number' && Number.isFinite(opts.waterLevelM)
+              ? opts.waterLevelM
+              : c.waterLevelM;
+          waterDepthM = Number.isFinite(wl) ? Math.max(0, wl - pos.h) : 0;
+        }
+      } catch {
+        skylightFactor = 0;
+        flooded = false;
+        waterDepthM = 0;
+      }
       const depthFactor = clamp01((depthBelowM - 1.2) / 14);
       const shaftBrightening = 1 - 0.55 * skylightFactor;
       rawEnclosure = clamp01(depthFactor * shaftBrightening);
-      flooded = Boolean(sampleScratch.flooded);
-      if (flooded) {
-        const wl =
-          typeof opts.waterLevelM === 'number' && Number.isFinite(opts.waterLevelM)
-            ? opts.waterLevelM
-            : c.waterLevelM;
-        waterDepthM = Number.isFinite(wl) ? Math.max(0, wl - pos.h) : 0;
-      }
     }
 
     const nowClockS = readClockS();
@@ -481,30 +574,33 @@ export function attachCavesLightingBoot(
         summary.shaft.u,
         summary.shaft.surfaceH,
       );
-      app.sim.send({
-        v: PROTOCOL_VERSION,
-        type: 'setWaypoint',
-        pos,
-        label: formatShaftWaypointLabel(summary),
-      });
+      safeCall(() =>
+        app.sim?.send({
+          v: PROTOCOL_VERSION,
+          type: 'setWaypoint',
+          pos,
+          label: formatShaftWaypointLabel(summary),
+        }),
+      );
     }
     return summary;
   };
 
   const placeLampAtPlayer = (
-    colorRgb: readonly [number, number, number] = [1.0, 0.72, 0.38],
+    colorRgb: readonly [number, number, number] = DEFAULT_PLACED_LAMP_RGB,
   ): boolean => {
     if (stopped || !activeSpec) return false;
     const pos = readPos();
+    const safeColor = sanitizeRgb(colorRgb, DEFAULT_PLACED_LAMP_RGB);
     if (placedLights.length >= MAX_CAVE_POINT_LIGHTS) {
       placedLights.shift();
     }
     placedLights.push({
-      absS: absS(pos),
+      absS: safeAbsSM(pos, activeSpec.circumferenceM),
       u: pos.u,
       h: pos.h,
       radiusM: 20,
-      colorRgb,
+      colorRgb: safeColor,
       intensity: 1.6,
       phaseRad: placedLights.length * 1.37,
     });
@@ -567,7 +663,7 @@ export function attachCavesLightingBoot(
   win?.addEventListener('keydown', onKeyDown, true);
 
   const removeRingChange = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next?.spec) return;
     if (activeSpec) emitState(activeSpec, null);
     activeSpec = next.spec;
     ctx = null;
@@ -585,7 +681,7 @@ export function attachCavesLightingBoot(
   // Initial sample.
   sampleNow(true);
 
-  const intervalMs = opts.intervalMs ?? CAVES_LIGHTING_POLL_MS;
+  const intervalMs = sanitizeIntervalMs(opts.intervalMs);
   const timerId =
     intervalMs > 0 && win
       ? win.setInterval(() => {
@@ -605,21 +701,17 @@ export function attachCavesLightingBoot(
       if (stopped) return;
       stopped = true;
       if (timerId !== undefined && win) {
-        win.clearInterval(timerId);
+        safeCall(() => win.clearInterval(timerId));
       }
-      removeRingChange?.();
-      doc?.removeEventListener(CAVES_HUD_READY_EVENT, onHudReady);
-      doc?.removeEventListener(CAVES_HUD_ACTION_EVENT, onHudAction);
-      win?.removeEventListener('keydown', onKeyDown, true);
-      try {
-        motionQuery?.removeEventListener?.('change', onMotionChange);
-      } catch {
-        // Ignore matchMedia teardown errors.
-      }
+      safeCall(removeRingChange);
+      safeCall(() => doc?.removeEventListener(CAVES_HUD_READY_EVENT, onHudReady));
+      safeCall(() => doc?.removeEventListener(CAVES_HUD_ACTION_EVENT, onHudAction));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown, true));
+      safeCall(() => motionQuery?.removeEventListener?.('change', onMotionChange));
       motionQuery = null;
       emitHud(DORMANT_CAVES_HUD_DETAIL, true);
       if (activeSpec) emitState(activeSpec, null);
-      renderSender?.close();
+      safeCall(() => renderSender?.close());
     },
   };
 }

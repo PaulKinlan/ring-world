@@ -4,7 +4,7 @@ import { ringClass } from '@arcward/content';
 import type { RingKey, RingSpec } from '@arcward/core';
 import { fingerprint64 } from '@arcward/rng';
 
-const hex16 = (s: bigint) => s.toString(16).padStart(16, '0');
+const hex16 = (s: bigint) => BigInt.asUintN(64, s).toString(16).padStart(16, '0');
 
 function canonicalValue(v: unknown): unknown {
   if (typeof v === 'bigint') return hex16(v);
@@ -24,6 +24,9 @@ function canonicalValue(v: unknown): unknown {
  * numbers in ECMAScript's shortest round-trip form (the same in every engine).
  */
 export function canonicalSpec(spec: RingSpec): string {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('canonicalSpec: spec must be an object');
+  }
   return JSON.stringify(canonicalValue(spec));
 }
 
@@ -39,6 +42,12 @@ export function specFingerprint(spec: RingSpec): string {
  * they describe the same ring.
  */
 export function ringKey(spec: RingSpec): RingKey {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('ringKey: spec must be an object');
+  }
+  if (typeof spec.seed !== 'bigint') {
+    throw new RangeError(`ringKey: spec.seed must be a bigint, got ${typeof spec.seed}`);
+  }
   const { name: _name, ...built } = spec;
   const h = fingerprint64(new TextEncoder().encode(JSON.stringify(canonicalValue(built))));
   return `${spec.gen}:${hex16(spec.seed)}:${h}`;

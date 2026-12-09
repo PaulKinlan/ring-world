@@ -405,4 +405,100 @@ describe('thermals/boot (Node)', () => {
     await new Promise((r) => setTimeout(r, 25));
     expect(dispatched.length).toBe(countAfterStop);
   });
+
+  it('sanitizes NaN/Inf intervalMs & 0/NaN/throwing nowMs, guards nullish hotkey/next.spec/degenerate rings & isolates stop()/ground throws (#2006)', () => {
+    vi.useFakeTimers();
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+
+    // Nullish hotkey arguments safely return true (ignore).
+    expect(shouldIgnoreThermalsHotkey(null, null)).toBe(true);
+    expect(shouldIgnoreThermalsHotkey(fakeKeyEvent(), undefined)).toBe(true);
+
+    const doc = new FakeEventBus();
+    const win = new EventTarget();
+    const dispatched: RingThermalsHudDetail[] = [];
+    doc.addEventListener(RING_THERMALS_EVENT, (ev) => {
+      dispatched.push((ev as CustomEvent<RingThermalsHudDetail>).detail);
+    });
+
+    let pos: RingPos = { ts0: 1, s: 10, u: 0, h: 50 };
+    let clockValue: number | 'throw' = 0;
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as [number, number] }),
+      readCurrentView: () => ({
+        pos,
+        look: [0, 0] as [number, number],
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: (cb: (next: AppRingUpdate) => void) => {
+        ringListeners.add(cb);
+        return () => {
+          throw new Error('offRingChange failed');
+        };
+      },
+    } as unknown as App;
+
+    // intervalMs = NaN must fall back to 100 ms (not spin at 0 ms); tMs = 0 must count as a valid first timestamp.
+    const ctrl = attachRingThermals(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      intervalMs: Number.NaN,
+      featuresOverride: [],
+      getGroundHeightM: () => {
+        throw new Error('terrain probe failed');
+      },
+      nowMs: () => {
+        if (clockValue === 'throw') throw new Error('clock failed');
+        return clockValue;
+      },
+    });
+    expect(dispatched.length).toBe(1);
+
+    // Move 1.5 m in 100 ms starting from tMs = 0 -> airspeed ~ 15 m/s (previously dropped because prevSampleMs === 0).
+    pos = { ts0: 1, s: 11.5, u: 0, h: 50 };
+    clockValue = 100;
+    vi.advanceTimersByTime(100);
+    expect(dispatched.length).toBe(2);
+    expect(dispatched.at(-1)?.airspeedMps ?? 0).toBeGreaterThan(10);
+
+    // NaN / throwing clock must not poison subsequent samples.
+    clockValue = Number.NaN;
+    pos = { ts0: 1, s: 13.0, u: 0, h: 50 };
+    const nanSample = ctrl.sampleNow();
+    expect(Number.isFinite(nanSample?.airspeedMps ?? Number.NaN)).toBe(true);
+    clockValue = 'throw';
+    expect(() => ctrl.sampleNow()).not.toThrow();
+
+    clockValue = 300;
+    ctrl.sampleNow();
+    pos = { ts0: 1, s: 14.5, u: 0, h: 50 };
+    clockValue = 400;
+    const recovered = ctrl.sampleNow();
+    expect(recovered?.airspeedMps ?? 0).toBeGreaterThan(10);
+
+    // Malformed onRingChange missing spec must be ignored cleanly, and degenerate spec must stay finite.
+    for (const cb of ringListeners) {
+      expect(() => cb({} as AppRingUpdate)).not.toThrow();
+      cb({
+        spec: { ...spec, circumferenceM: 0, gravityG: Number.NaN },
+        address: { ring: spec.name, overrides: {}, flags: ['ring-thermals'] },
+        spawn: pos,
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+        fromClass: 'small',
+        toClass: 'small',
+        keepView: false,
+      });
+    }
+    expect(Number.isFinite(dispatched.at(-1)?.effectiveG ?? Number.NaN)).toBe(true);
+
+    // Throwing offRingChange disposer in stop() must not prevent final inactive dispatch.
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(dispatched.at(-1)?.active).toBe(false);
+  });
 });

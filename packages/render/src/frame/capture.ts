@@ -31,21 +31,31 @@ export function computeCaptureDimensions(
   const safeMaxDim = maxDim > 0 && Number.isFinite(maxDim) ? maxDim : DEFAULT_CAPTURE_MAX_DIM;
   const safeTexDim =
     maxTextureDim > 0 && Number.isFinite(maxTextureDim) ? maxTextureDim : DEFAULT_CAPTURE_MAX_DIM;
-  const limit = Math.max(1, Math.min(safeMaxDim, safeTexDim));
+  const limit = Math.max(1, Math.floor(Math.min(safeMaxDim, safeTexDim)));
   const longest = Math.max(baseWidth, baseHeight);
-  const applied = Math.min(safeScale, limit / longest);
+  const scaledLongest = longest * safeScale;
+  if (Number.isFinite(scaledLongest) && scaledLongest <= limit) {
+    return {
+      width: Math.min(limit, Math.max(1, Math.round(baseWidth * safeScale))),
+      height: Math.min(limit, Math.max(1, Math.round(baseHeight * safeScale))),
+    };
+  }
   return {
-    width: Math.max(1, Math.round(baseWidth * applied)),
-    height: Math.max(1, Math.round(baseHeight * applied)),
+    width: Math.min(limit, Math.max(1, Math.round((baseWidth / longest) * limit))),
+    height: Math.min(limit, Math.max(1, Math.round((baseHeight / longest) * limit))),
   };
 }
 
 /** Smallest 256-byte-aligned row stride holding `width` 4-byte pixels. */
 export function alignedBytesPerRow(width: number): number {
-  if (!Number.isInteger(width) || width <= 0) {
+  if (!Number.isSafeInteger(width) || width <= 0) {
     throw new RangeError(`alignedBytesPerRow width must be a positive integer (${width})`);
   }
-  return Math.ceil((width * 4) / COPY_BYTES_PER_ROW_ALIGN) * COPY_BYTES_PER_ROW_ALIGN;
+  const aligned = Math.ceil((width * 4) / COPY_BYTES_PER_ROW_ALIGN) * COPY_BYTES_PER_ROW_ALIGN;
+  if (!Number.isSafeInteger(aligned)) {
+    throw new RangeError(`alignedBytesPerRow overflow for width (${width})`);
+  }
+  return aligned;
 }
 
 /**
@@ -59,22 +69,32 @@ export function unpackReadbackRows(
   bytesPerRow: number,
   bgra: boolean,
 ): Uint8Array<ArrayBuffer> {
-  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+  if (!(src instanceof Uint8Array)) {
+    throw new RangeError('unpackReadbackRows src must be a Uint8Array');
+  }
+  if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) {
     throw new RangeError(
       `unpackReadbackRows dimensions must be positive integers (${width}×${height})`,
     );
   }
   const rowBytes = width * 4;
-  if (!Number.isInteger(bytesPerRow) || bytesPerRow < rowBytes) {
+  if (!Number.isSafeInteger(rowBytes)) {
+    throw new RangeError(`unpackReadbackRows rowBytes overflow (${width})`);
+  }
+  if (!Number.isSafeInteger(bytesPerRow) || bytesPerRow < rowBytes) {
     throw new RangeError(`bytesPerRow (${bytesPerRow}) is smaller than rowBytes (${rowBytes})`);
   }
+  const totalOutBytes = rowBytes * height;
   const minSrcBytes = (height - 1) * bytesPerRow + rowBytes;
+  if (!Number.isSafeInteger(totalOutBytes) || !Number.isSafeInteger(minSrcBytes)) {
+    throw new RangeError(`unpackReadbackRows byte size overflow (${width}×${height})`);
+  }
   if (src.byteLength < minSrcBytes) {
     throw new RangeError(
       `readback buffer too small (${src.byteLength} bytes < required ${minSrcBytes})`,
     );
   }
-  const out = new Uint8Array(new ArrayBuffer(rowBytes * height));
+  const out = new Uint8Array(new ArrayBuffer(totalOutBytes));
   if (!bgra) {
     for (let y = 0; y < height; y++) {
       const start = y * bytesPerRow;

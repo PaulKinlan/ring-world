@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { TptSvf } from './dsp.ts';
+import { flushDenormal, TptSvf } from './dsp.ts';
 import { CAVE_REVERB_MAX_BYTES, CAVE_REVERB_MAX_DELAY_S, CaveReverb } from './reverb.ts';
 import { isCaveReverbWasmActive, setCaveReverbWasmDisabledForTest } from './wasm/index.ts';
 
@@ -246,5 +246,18 @@ describe('CaveReverb', () => {
       tl.fill(0);
       tr.fill(0);
     }
+  });
+
+  it('rejects ±Infinity in flushDenormal and guards nullish left buffer in processBlock', () => {
+    expect(flushDenormal(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(flushDenormal(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(flushDenormal(Number.NaN)).toBe(0);
+    expect(flushDenormal(1e-25)).toBe(0);
+    expect(flushDenormal(0.25)).toBe(0.25);
+
+    const rev = new CaveReverb(RATE);
+    expect(() =>
+      rev.processBlock(null as unknown as Float32Array, null, 128, 0.8, 0.5, false),
+    ).not.toThrow();
   });
 });

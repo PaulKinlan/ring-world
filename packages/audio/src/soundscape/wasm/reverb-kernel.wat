@@ -52,7 +52,10 @@
     (select
       (local.get $x)
       (f64.const 0)
-      (f64.gt (f64.abs (local.get $x)) (f64.const 1e-20))
+      (i32.and
+        (f64.eq (f64.sub (local.get $x) (local.get $x)) (f64.const 0))
+        (f64.gt (f64.abs (local.get $x)) (f64.const 1e-20))
+      )
     )
   )
 

@@ -1358,4 +1358,68 @@ describe('gamepad', () => {
       dlg3.remove();
     }
   });
+
+  it('passes modified KeyF/KeyE chords (Shift+F, Shift+E, Ctrl+F) through unconsumed while keeping Shift+WASD movement and plain F/E (#2001)', () => {
+    const shiftF = new KeyboardEvent('keydown', {
+      code: 'KeyF',
+      shiftKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(shiftF);
+    expect(shiftF.defaultPrevented).toBe(false);
+    expect(read().flyTogglePresses).toBe(0);
+    expect(read().buttons & INPUT_BUTTONS.flyToggle).toBe(0);
+
+    const shiftFRepeat = new KeyboardEvent('keydown', {
+      code: 'KeyF',
+      shiftKey: true,
+      repeat: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(shiftFRepeat);
+    expect(shiftFRepeat.defaultPrevented).toBe(false);
+
+    const ctrlF = new KeyboardEvent('keydown', {
+      code: 'KeyF',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlF);
+    expect(ctrlF.defaultPrevented).toBe(false);
+    expect(read().flyTogglePresses).toBe(0);
+
+    const shiftE = new KeyboardEvent('keydown', {
+      code: 'KeyE',
+      shiftKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(shiftE);
+    expect(shiftE.defaultPrevented).toBe(false);
+    expect(read().surveyPresses).toBe(0);
+    expect(read().buttons & INPUT_BUTTONS.survey).toBe(0);
+
+    // Sprint movement (Shift+W) must stay fully active.
+    const shiftW = new KeyboardEvent('keydown', {
+      code: 'KeyW',
+      shiftKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(shiftW);
+    expect(shiftW.defaultPrevented).toBe(true);
+    expect(read().moveY).toBe(1);
+    key('keyup', 'KeyW');
+
+    // Plain unshifted F and E still trigger flyToggle and survey cleanly.
+    const plainF = new KeyboardEvent('keydown', { code: 'KeyF', cancelable: true });
+    window.dispatchEvent(plainF);
+    expect(plainF.defaultPrevented).toBe(true);
+    expect(read().flyTogglePresses).toBe(1);
+    key('keyup', 'KeyF');
+
+    const plainE = new KeyboardEvent('keydown', { code: 'KeyE', cancelable: true });
+    window.dispatchEvent(plainE);
+    expect(plainE.defaultPrevented).toBe(true);
+    expect(read().surveyPresses).toBe(1);
+    key('keyup', 'KeyE');
+  });
 });

@@ -312,4 +312,109 @@ describe('audio-transit (#1598)', () => {
       g.AudioWorkletNode = origNode;
     }
   });
+
+  it('guards prototype/unknown stationKind & kind against NaN poisoning, downmixes right===null, clamps non-finite/huge frames, and isolates port/callback throws (#2000)', async () => {
+    const base = sanitizeTransitAudioParams({ active: true, riding: false, airDensity: 1 });
+    const voice = new TransitVoice(SR, 314, base);
+    const L = new Float32Array(BLOCK);
+    const R = new Float32Array(BLOCK);
+
+    // Unknown / prototype kind must be ignored without incrementing totalTriggers.
+    voice.trigger('toString' as never, 0, 1);
+    expect(voice.totalTriggers).toBe(0);
+
+    // Unknown / prototype stationKind must fall back to pitchScale=1.0 (never NaN!).
+    voice.trigger('departure-chime', 1, 1, 'toString' as never);
+    expect(voice.totalTriggers).toBe(1);
+
+    // right === null must still downmix hard-right panned chimes (pan=+1) into left instead of dropping to 0.
+    voice.render(L, null, BLOCK, base);
+    expect(rms(L)).toBeGreaterThan(0.01);
+    for (let i = 0; i < BLOCK; i++) {
+      expect(Number.isFinite(L[i])).toBe(true);
+    }
+
+    // Huge / non-finite frames values must clamp cleanly without int32 wrap bugs.
+    L.fill(0);
+    R.fill(0);
+    voice.render(L, R, 0x8000_0000, base);
+    expect(rms(L) + rms(R)).toBeGreaterThan(0);
+    L.fill(0);
+    voice.render(L, R, Number.NaN, base);
+    expect(maxAbs(L)).toBe(0);
+
+    // formatTransitCue guards unknown / prototype keys cleanly.
+    const safeCue = formatTransitCue('toString' as never, 0, 0.5, 'constructor' as never);
+    expect(safeCue.kind).toBe('station-beacon');
+    expect(safeCue.stationKind).toBeUndefined();
+    expect(safeCue.caption).not.toContain('undefined');
+
+    // startTransitAudio: coalesces pre-boot params, preserves setActive(false) across addModule(), rejects stats on closed port, and isolates throwing onCue.
+    const g = globalThis as unknown as { AudioWorkletNode?: unknown };
+    const origNode = g.AudioWorkletNode;
+    const posted: unknown[] = [];
+    let throwOnPost = false;
+    g.AudioWorkletNode = class FakeWorkletNode {
+      port = {
+        onmessage: null as unknown,
+        postMessage(msg: unknown) {
+          if (throwOnPost) throw new Error('port closed');
+          posted.push(msg);
+        },
+      };
+      onprocessorerror = null;
+      connect() {}
+      disconnect() {}
+    };
+    let resolveAddModule!: () => void;
+    const fakeCtx = {
+      sampleRate: SR,
+      currentTime: 0,
+      destination: {},
+      audioWorklet: {
+        addModule: () =>
+          new Promise<void>((r) => {
+            resolveAddModule = r;
+          }),
+      },
+      createGain: () => ({
+        gain: { value: 0, setTargetAtTime() {} },
+        connect() {},
+        disconnect() {},
+      }),
+    } as unknown as BaseAudioContext;
+
+    try {
+      const handle = startTransitAudio(fakeCtx, {
+        active: true,
+        onCue() {
+          throw new Error('caption crash');
+        },
+      });
+      // Multiple pre-boot setParams coalesce to a single params message, and mid-boot setActive(false) overrides active=false.
+      handle.setParams({ speedNormalized: 0.4 });
+      handle.setParams({ speedNormalized: 0.9 });
+      handle.setActive(false);
+      resolveAddModule();
+      await handle.ready;
+
+      const paramMsgs = posted.filter(
+        (m): m is { type: string; params?: { active?: boolean } } =>
+          typeof m === 'object' && m !== null && (m as { type?: string }).type === 'params',
+      );
+      expect(paramMsgs).toHaveLength(1);
+      expect(paramMsgs[0]?.params?.active).toBe(false);
+
+      // Invalid cue kind is ignored; valid cue with throwing onCue does not throw.
+      handle.triggerCue('bogus' as never);
+      expect(() => handle.triggerCue('arrival-chime', 0.2, 0.8, 'surface-halt')).not.toThrow();
+
+      // Closed port rejects stats() cleanly instead of hanging forever.
+      throwOnPost = true;
+      await expect(handle.stats()).rejects.toThrow(/port closed/);
+      handle.stop();
+    } finally {
+      g.AudioWorkletNode = origNode;
+    }
+  });
 });

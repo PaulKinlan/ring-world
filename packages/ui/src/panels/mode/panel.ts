@@ -12,6 +12,68 @@ import {
 const MODES = ['walk', 'fly'] as const;
 const LABELS = { walk: 'Walk', fly: 'Fly' } as const;
 
+export const MODE_STYLE_ID = 'aw-mode-style';
+
+export const MODE_CSS = `
+.aw-p-mode button:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-mode,
+  .aw-p-mode * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  .aw-p-mode .aw-mode-readout,
+  .aw-p-mode .aw-fly-label {
+    color: CanvasText;
+  }
+  .aw-p-mode button {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-p-mode button[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-p-mode button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+`;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(MODE_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = MODE_STYLE_ID;
+  style.textContent = MODE_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(MODE_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
 export const FLY_MODE_TOAST =
   'Fly mode · WASD move · Space/C up-down · Scroll or [ / ] speed · Shift 10x';
 
@@ -83,7 +145,10 @@ const panel: Panel = {
   area: 'bottom-left',
   order: 10,
   mount({ api, state, el, set, toast }) {
+    const doc = el.ownerDocument;
     let destroyed = false;
+    let styleAcquired = true;
+    acquireStyle(doc);
     let prevMode = state.mode;
     const buttons = MODES.map((m) => {
       const b = h('button', { type: 'button', 'aria-pressed': 'false' }, LABELS[m]);
@@ -310,10 +375,15 @@ const panel: Panel = {
         syncReadout();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         if (hasSpeedControls && win) {
           win.removeEventListener('wheel', clearSelectedSpeed);
           win.removeEventListener('keydown', onKeyDown);
+        }
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
         }
       },
     };

@@ -1,6 +1,12 @@
 // Unit, seam-wrap, non-finite hardening, and Rule-9 budget tests for `?flags=terminator-weather`
 // (`apps/web/src/weather-terminator/boot.ts`, #1106, #1873).
-import { parseFlags, type RingSpec, type SimToMain } from '@arcward/core';
+import {
+  parseFlags,
+  type RenderPass,
+  type RingSpec,
+  type SimToMain,
+  type WorkerScope,
+} from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
@@ -12,6 +18,10 @@ import { TERMINATOR_WEATHER_FLAG } from '../flags/terminator-weather.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachTerminatorWeather, computeTerminatorCaptionCue } from './boot.ts';
+import {
+  attachTerminatorWeatherRenderBridge,
+  TERMINATOR_WEATHER_PORT_FLAG,
+} from './render-bridge.ts';
 
 function makeStubApp(initialSpec: RingSpec | undefined, initialTimeS = 0) {
   let spec = initialSpec;
@@ -303,5 +313,78 @@ describe('weather-terminator/boot (#1106, #1873)', () => {
     ctrl.stop();
     // Real budget <= 0.50 ms/poll; Rule-9 10x CI limit = 5.0 ms.
     expect(perCallMs).toBeLessThan(5.0);
+  });
+
+  it('streams live artificialRepairs over renderPort to TerminatorWeatherPass, resets on ring swap, and clears on stop()', async () => {
+    const specA = ringSpecFromName('amber-reach', {
+      ringClass: 'small',
+      light: 'artificial',
+    }).spec;
+    const specB = ringSpecFromName('verdant-halo', {
+      ringClass: 'small',
+      light: 'artificial',
+    }).spec;
+    const stub = makeStubApp(specA, timeForDayFraction(specA, 0, 0.25));
+
+    const scope = new EventTarget();
+    const hooks = attachTerminatorWeatherRenderBridge(scope as unknown as WorkerScope, {});
+    const masks: number[] = [];
+    const pass: RenderPass & { setRepairedMask(mask: number): void } = {
+      name: 'weather-terminator',
+      order: 325,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setRepairedMask(mask: number) {
+        masks.push(mask);
+      },
+    };
+    hooks.onPasses?.([pass], specA);
+    expect(masks).toEqual([0]);
+
+    const channel = new MessageChannel();
+    scope.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { [TERMINATOR_WEATHER_PORT_FLAG]: true, port: channel.port2 },
+      }),
+    );
+
+    const ctrl = attachTerminatorWeather(stub.app, {
+      doc: null,
+      pollMs: 0,
+      renderPort: channel.port1,
+    });
+    const flush = () => new Promise((r) => setTimeout(r, 15));
+    await flush();
+    expect(masks).toEqual([0, 0]);
+
+    // Redundant identical mask (0) and malformed NaN masks are ignored cleanly.
+    stub.emitRepairs(0);
+    stub.emitRepairs(Number.NaN);
+    await flush();
+    expect(masks).toEqual([0, 0]);
+
+    // Real repair updates TerminatorWeatherPass.setRepairedMask over the MessagePort.
+    stub.emitRepairs(0b1011);
+    stub.emitRepairs(0b1011);
+    await flush();
+    expect(masks).toEqual([0, 0, 0b1011]);
+
+    // Ring swap clears specA and resets mask to 0 on specB cleanly.
+    stub.swapRing(specB, timeForDayFraction(specB, 0, 0.5));
+    hooks.onRing?.(specB);
+    await flush();
+    expect(masks.at(-1)).toBe(0);
+
+    // Repairs on specB stream cleanly, then stop() clears mask to 0 and closes the port.
+    stub.emitRepairs(0b0101);
+    await flush();
+    expect(masks.at(-1)).toBe(0b0101);
+
+    ctrl.stop();
+    await flush();
+    expect(masks.at(-1)).toBe(0);
+    channel.port2.close();
   });
 });

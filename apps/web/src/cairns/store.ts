@@ -141,6 +141,7 @@ export function createCairnStore(opts: CairnStoreOptions = {}): CairnStore {
   const memoryFallback = new Map<RingKey, CairnSnapshot>();
   const pending = new Map<RingKey, CairnSnapshot>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let inFlightFlush: Promise<void> | null = null;
   let disposed = false;
 
   let activeBackend: CairnStorageBackend =
@@ -289,34 +290,47 @@ export function createCairnStore(opts: CairnStoreOptions = {}): CairnStore {
     return batch;
   };
 
+  const flushOnce = async (): Promise<void> => {
+    while (pending.size > 0) {
+      const batch = drainPending();
+      for (const snap of batch) {
+        memoryFallback.set(snap.ringKey, snap);
+      }
+
+      if (!opfsFailed) {
+        const ok = await writeOpfsBatch(batch);
+        if (ok) continue;
+      }
+      if (!idbFailed) {
+        if (openDb !== null) {
+          const ok = await writeIdbBatchSync(openDb, batch);
+          if (ok) continue;
+        } else {
+          const db = await ensureIdb();
+          if (db !== null) {
+            const ok = await writeIdbBatchSync(db, batch);
+            if (ok) continue;
+          }
+        }
+      }
+      activeBackend = 'memory';
+    }
+  };
+
   const flush = async (): Promise<void> => {
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
+    while (inFlightFlush !== null) {
+      await inFlightFlush;
+    }
     if (pending.size === 0) return;
-    const batch = drainPending();
-    for (const snap of batch) {
-      memoryFallback.set(snap.ringKey, snap);
-    }
-
-    if (!opfsFailed) {
-      const ok = await writeOpfsBatch(batch);
-      if (ok) return;
-    }
-    if (!idbFailed) {
-      if (openDb !== null) {
-        const ok = await writeIdbBatchSync(openDb, batch);
-        if (ok) return;
-      } else {
-        const db = await ensureIdb();
-        if (db !== null) {
-          const ok = await writeIdbBatchSync(db, batch);
-          if (ok) return;
-        }
-      }
-    }
-    activeBackend = 'memory';
+    const run = flushOnce().finally(() => {
+      if (inFlightFlush === run) inFlightFlush = null;
+    });
+    inFlightFlush = run;
+    await run;
   };
 
   const onPageHide = (): void => {
@@ -438,7 +452,11 @@ export function createCairnStore(opts: CairnStoreOptions = {}): CairnStore {
       }
       pending.clear();
       if (openDb !== null) {
-        openDb.close();
+        try {
+          openDb.close();
+        } catch {
+          // Ignore already-closed IndexedDB handles.
+        }
         openDb = null;
       }
       openDbPromise = null;

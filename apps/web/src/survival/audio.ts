@@ -29,13 +29,6 @@ const DEFAULT_SURVIVAL_VOLUME = 0.55;
 const CUE_COOLDOWN_MS = 8_000;
 const HYPO_COOLDOWN_MS = 12_000;
 
-const INTERNAL_SURVIVAL_CUES: ReadonlySet<SurvivalCueKind> = new Set([
-  'visor-seal',
-  'pressurize',
-  'stamina-recover',
-  'hypothermia-chime',
-]);
-
 export type SurvivalAudioCreator = (
   spec: RingSpec | undefined,
   opts: StartSurvivalAudioOptions,
@@ -89,16 +82,35 @@ function clampFinite(v: number, lo: number, hi: number, fallback: number): numbe
   return v;
 }
 
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate listener / audio-handle seam errors so bridge state stays consistent.
+  }
+}
+
+function safePromiseVoid(fn: () => unknown): void {
+  try {
+    void Promise.resolve(fn()).catch(() => {});
+  } catch {
+    // Ignore synchronous AudioContext stub errors.
+  }
+}
+
 function dispatchDocEvent(
   doc: Pick<Document, 'dispatchEvent'>,
   type: string,
   detail: unknown,
 ): void {
-  if (typeof CustomEvent === 'function') {
-    doc.dispatchEvent(new CustomEvent(type, { detail }));
-  } else {
-    doc.dispatchEvent({ type, detail } as unknown as Event);
-  }
+  safeCall(() => {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(type, { detail }));
+    } else {
+      doc.dispatchEvent({ type, detail } as unknown as Event);
+    }
+  });
 }
 
 function shouldHandleBeActive(params: Readonly<SurvivalAudioParams>, flagActive: boolean): boolean {
@@ -181,7 +193,7 @@ export function createSurvivalAudioBridge(
     if (ownedCtx) {
       const ctx = ownedCtx;
       ownedCtx = null;
-      void ctx.close().catch(() => {});
+      safePromiseVoid(() => ctx.close());
     }
     audioStarted = false;
   };
@@ -197,7 +209,8 @@ export function createSurvivalAudioBridge(
 
     if (audioStarted) {
       if (ownedCtx?.state === 'suspended') {
-        void ownedCtx.resume().catch(() => {});
+        const ctx = ownedCtx;
+        safePromiseVoid(() => ctx.resume());
       }
       return handle;
     }
@@ -212,7 +225,11 @@ export function createSurvivalAudioBridge(
     };
 
     if (opts.createAudio) {
-      handle = opts.createAudio(activeSpec, startOpts);
+      try {
+        handle = opts.createAudio(activeSpec, startOpts);
+      } catch {
+        handle = null;
+      }
       if (!handle) audioStarted = false;
       return handle;
     }
@@ -227,11 +244,11 @@ export function createSurvivalAudioBridge(
       ownedCtx = ac;
       const created = startSurvivalAudio(ac, startOpts);
       handle = created;
-      void created.ready.catch(() => {
+      void Promise.resolve(created.ready).catch(() => {
         if (handle === created) teardownAudio();
       });
       if (ac.state === 'suspended') {
-        void ac.resume().catch(() => {});
+        safePromiseVoid(() => ac.resume());
       }
       return created;
     } catch {
@@ -243,25 +260,29 @@ export function createSurvivalAudioBridge(
   const fireCue = (kind: SurvivalCueKind, pan = 0, gain = 0.85, nowMs?: number): void => {
     if (stopped || !flagActive) return;
     const hasAir = currentParams.airDensity > SURVIVAL_VACUUM_DENSITY;
-    if (!hasAir && !currentParams.pressurized && !INTERNAL_SURVIVAL_CUES.has(kind)) {
-      return;
-    }
     if (!hasAir && !currentParams.pressurized) {
       return;
     }
 
     const cooldown = kind === 'hypothermia-chime' ? HYPO_COOLDOWN_MS : CUE_COOLDOWN_MS;
-    if (nowMs !== undefined) {
+    if (nowMs !== undefined && Number.isFinite(nowMs)) {
       const prevAt = lastCueMs.get(kind);
-      if (prevAt !== undefined && nowMs - prevAt < cooldown) return;
+      if (prevAt !== undefined) {
+        const elapsed = nowMs - prevAt;
+        if (elapsed >= 0 && elapsed < cooldown) return;
+      }
       lastCueMs.set(kind, nowMs);
     }
 
     const muted = volumeNow() <= 0;
     const activeHandle = muted ? null : ensureStarted(true);
     if (activeHandle) {
-      activeHandle.triggerCue(kind, pan, gain);
-      return;
+      try {
+        activeHandle.triggerCue(kind, pan, gain);
+        return;
+      } catch {
+        // Fall through to caption emission if the audio handle fails.
+      }
     }
     emitCueEvents(formatSurvivalCue(kind, pan));
   };
@@ -269,10 +290,11 @@ export function createSurvivalAudioBridge(
   const syncHandleState = (): void => {
     const active = desiredActiveNow();
     if (handle) {
-      handle.setVolume(volumeNow());
-      handle.setActive(active);
+      const currentHandle = handle;
+      safeCall(() => currentHandle.setVolume(volumeNow()));
+      safeCall(() => currentHandle.setActive(active));
       if (active) {
-        handle.setParams(currentParams);
+        safeCall(() => currentHandle.setParams(currentParams));
       }
     } else if (active) {
       ensureStarted();
@@ -305,7 +327,7 @@ export function createSurvivalAudioBridge(
       onUserGesture();
     },
     sync(input: SurvivalAudioSyncInput): SurvivalAudioParams {
-      if (stopped) return { ...currentParams };
+      if (stopped || !input || typeof input !== 'object') return { ...currentParams };
       flagActive = input.active ?? true;
 
       const airDensity = clampFinite(input.airDensity, 0, 5, 1.2);
@@ -393,9 +415,9 @@ export function createSurvivalAudioBridge(
     stop(): void {
       if (stopped) return;
       stopped = true;
-      gestureTarget?.removeEventListener?.('pointerdown', onUserGesture, true);
-      gestureTarget?.removeEventListener?.('keydown', onUserGesture, true);
-      a11ySub.stop();
+      safeCall(() => gestureTarget?.removeEventListener?.('pointerdown', onUserGesture, true));
+      safeCall(() => gestureTarget?.removeEventListener?.('keydown', onUserGesture, true));
+      safeCall(() => a11ySub.stop());
       teardownAudio();
     },
   };

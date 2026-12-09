@@ -26,6 +26,7 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { CascadeShadowPart } from '../shadows/cascade-part.ts';
 import { SHADOW_BINDING, SHADOW_UNIFORMS_WGSL } from '../shadows/layout.ts';
 import { ShadowResources } from '../shadows/resources.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 import { MODEL_CASTER_WGSL, MODEL_SHADER_WGSL } from './model.wgsl.ts';
 import { MODELS_PASS_ORDER, ModelPass, flag as modelsFlag } from './pass.ts';
@@ -150,6 +151,7 @@ function halfToFloat(h: number): number {
 async function rig() {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('no adapter');
+  const software = isSoftwareWebGpuAdapter(adapter);
   const device = await adapter.requestDevice();
   const errors: string[] = [];
   device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
@@ -332,6 +334,7 @@ async function rig() {
 
   return {
     device,
+    software,
     ring,
     view,
     ctx,
@@ -637,17 +640,20 @@ describe('ModelPass CPU cost (WebGPU)', () => {
       );
     }
     r.pass.setInstances(packed, n);
-    for (let i = 0; i < 5; i++) r.litFrame(); // warm up
+    const warmupFrames = r.software ? 2 : 5;
+    const sampleFrames = r.software ? 5 : 21;
+    for (let i = 0; i < warmupFrames; i++) r.litFrame(); // warm up
     const times: number[] = [];
-    for (let i = 0; i < 21; i++) {
+    for (let i = 0; i < sampleFrames; i++) {
       r.view.yaw = i * 0.3;
       r.litFrame();
       times.push(r.pass.stats.prepareCpuMs);
     }
     times.sort((a, b) => a - b);
-    const median = times[10] as number;
+    const median = times[Math.floor(times.length / 2)] as number;
+    const worst = times[times.length - 1] as number;
     console.log(
-      `models prepare: ${n} instances, median ${median.toFixed(3)} ms, worst ${(times[20] as number).toFixed(3)} ms; entries ${r.pass.stats.entries}, visible ${r.pass.stats.visible}`,
+      `models prepare: ${n} instances, median ${median.toFixed(3)} ms, worst ${worst.toFixed(3)} ms; entries ${r.pass.stats.entries}, visible ${r.pass.stats.visible}`,
     );
     // Real budget: renderCpu 3 ms for the whole render worker (core budgets). CI fails only at
     // 10x, on the median, since tests share busy machines (AGENTS.md rule 9).
