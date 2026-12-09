@@ -193,7 +193,20 @@ export function evalThermalColumnsWasm(
   out: ThermalColumnsEvalOut,
 ): boolean {
   const rt = getRuntime();
-  if (!rt) return false;
+  if (
+    !rt ||
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(rhoFactor) ||
+    !Number.isFinite(spireEmAssistFloor)
+  ) {
+    return false;
+  }
 
   const total = columns.length;
   if (total === 0) {
@@ -203,71 +216,76 @@ export function evalThermalColumnsWasm(
     return true;
   }
 
-  // Zero-repack fast path for stamped `collectThermalColumns` arrays within single batch size.
-  const listGen = packedListGen.get(columns);
-  if (total <= THERMALS_WASM_MAX_COLS && listGen !== undefined) {
-    let count = residentListLen;
-    if (residentListRef !== columns || residentListGen !== listGen) {
-      count = packColumnsRange(rt, columns, 0, total);
-      residentListRef = columns;
-      residentListGen = listGen;
-      residentListLen = count;
-    }
-    if (count === 0) {
-      out.spireLift = 0;
-      out.cascadeOnlyLift = 0;
-      out.waterfallLift = 0;
+  try {
+    // Zero-repack fast path for stamped `collectThermalColumns` arrays within single batch size.
+    const listGen = packedListGen.get(columns);
+    if (total <= THERMALS_WASM_MAX_COLS && listGen !== undefined) {
+      let count = residentListLen;
+      if (residentListRef !== columns || residentListGen !== listGen) {
+        count = packColumnsRange(rt, columns, 0, total);
+        residentListRef = columns;
+        residentListGen = listGen;
+        residentListLen = count;
+      }
+      if (count === 0) {
+        out.spireLift = 0;
+        out.cascadeOnlyLift = 0;
+        out.waterfallLift = 0;
+        return true;
+      }
+      rt.exports.evalThermalColumnsBatch(
+        count,
+        pos.ts0,
+        pos.s,
+        pos.u,
+        pos.h,
+        circumferenceM,
+        rhoFactor,
+        spireEmAssistFloor,
+      );
+      const s0 = rt.outLifts[0] ?? 0;
+      const c0 = rt.outLifts[1] ?? 0;
+      const w0 = rt.outLifts[2] ?? 0;
+      out.spireLift = Number.isFinite(s0) ? s0 : 0;
+      out.cascadeOnlyLift = Number.isFinite(c0) ? c0 : 0;
+      out.waterfallLift = Number.isFinite(w0) ? w0 : 0;
       return true;
     }
-    rt.exports.evalThermalColumnsBatch(
-      count,
-      pos.ts0,
-      pos.s,
-      pos.u,
-      pos.h,
-      circumferenceM,
-      rhoFactor,
-      spireEmAssistFloor,
-    );
-    const s0 = rt.outLifts[0] ?? 0;
-    const c0 = rt.outLifts[1] ?? 0;
-    const w0 = rt.outLifts[2] ?? 0;
-    out.spireLift = Number.isFinite(s0) ? s0 : 0;
-    out.cascadeOnlyLift = Number.isFinite(c0) ? c0 : 0;
-    out.waterfallLift = Number.isFinite(w0) ? w0 : 0;
-    return true;
-  }
 
-  // General chunked path (unstamped external arrays or > 512 columns).
-  let spireTotal = 0;
-  let cascadeTotal = 0;
-  let waterfallTotal = 0;
-  for (let start = 0; start < total; start += THERMALS_WASM_MAX_COLS) {
-    const end = Math.min(total, start + THERMALS_WASM_MAX_COLS);
-    const count = packColumnsRange(rt, columns, start, end);
-    if (count === 0) continue;
-    rt.exports.evalThermalColumnsBatch(
-      count,
-      pos.ts0,
-      pos.s,
-      pos.u,
-      pos.h,
-      circumferenceM,
-      rhoFactor,
-      spireEmAssistFloor,
-    );
-    const s0 = rt.outLifts[0] ?? 0;
-    const c0 = rt.outLifts[1] ?? 0;
-    const w0 = rt.outLifts[2] ?? 0;
-    if (Number.isFinite(s0)) spireTotal += s0;
-    if (Number.isFinite(c0)) cascadeTotal += c0;
-    if (Number.isFinite(w0)) waterfallTotal += w0;
+    // General chunked path (unstamped external arrays or > 512 columns).
+    let spireTotal = 0;
+    let cascadeTotal = 0;
+    let waterfallTotal = 0;
+    for (let start = 0; start < total; start += THERMALS_WASM_MAX_COLS) {
+      const end = Math.min(total, start + THERMALS_WASM_MAX_COLS);
+      const count = packColumnsRange(rt, columns, start, end);
+      if (count === 0) continue;
+      rt.exports.evalThermalColumnsBatch(
+        count,
+        pos.ts0,
+        pos.s,
+        pos.u,
+        pos.h,
+        circumferenceM,
+        rhoFactor,
+        spireEmAssistFloor,
+      );
+      const s0 = rt.outLifts[0] ?? 0;
+      const c0 = rt.outLifts[1] ?? 0;
+      const w0 = rt.outLifts[2] ?? 0;
+      if (Number.isFinite(s0)) spireTotal += s0;
+      if (Number.isFinite(c0)) cascadeTotal += c0;
+      if (Number.isFinite(w0)) waterfallTotal += w0;
+    }
+    residentListRef = null;
+    out.spireLift = Number.isFinite(spireTotal) ? spireTotal : 0;
+    out.cascadeOnlyLift = Number.isFinite(cascadeTotal) ? cascadeTotal : 0;
+    out.waterfallLift = Number.isFinite(waterfallTotal) ? waterfallTotal : 0;
+    return true;
+  } catch {
+    residentListRef = null;
+    return false;
   }
-  residentListRef = null;
-  out.spireLift = Number.isFinite(spireTotal) ? spireTotal : 0;
-  out.cascadeOnlyLift = Number.isFinite(cascadeTotal) ? cascadeTotal : 0;
-  out.waterfallLift = Number.isFinite(waterfallTotal) ? waterfallTotal : 0;
-  return true;
 }
 
 /**
@@ -292,73 +310,98 @@ export function appendRimCascadesWasm(
   tuning: Readonly<ThermalTuning>,
 ): boolean {
   const rt = getRuntime();
-  if (!rt) return false;
-
-  const beltInnerU = halfW - rimBandM;
-  const searchReachM = queryRadiusM + tuning.rimCascadeRadiusM * 1.2;
-  let count = 0;
-
-  if (pos.u + beltInnerU <= searchReachM) {
-    count = rt.exports.scanRimCascadeSide(
-      count,
-      -1,
-      baseSeed | 0,
-      centerCell | 0,
-      spanCells | 0,
-      cellCount | 0,
-      cellM,
-      circumferenceM,
-      halfW,
-      rimBandM,
-      pos.ts0,
-      pos.s,
-      pos.u,
-      queryRadiusM,
-      tuning.rimCascadeRadiusM,
-      tuning.rimCascadeMaxHeightM,
-      topM,
-    );
-  }
-  if (beltInnerU - pos.u <= searchReachM) {
-    count = rt.exports.scanRimCascadeSide(
-      count,
-      1,
-      baseSeed | 0,
-      centerCell | 0,
-      spanCells | 0,
-      cellCount | 0,
-      cellM,
-      circumferenceM,
-      halfW,
-      rimBandM,
-      pos.ts0,
-      pos.s,
-      pos.u,
-      queryRadiusM,
-      tuning.rimCascadeRadiusM,
-      tuning.rimCascadeMaxHeightM,
-      topM,
-    );
+  if (
+    !rt ||
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(centerCell) ||
+    !Number.isFinite(spanCells) ||
+    !Number.isFinite(cellCount) ||
+    cellCount <= 0 ||
+    !Number.isFinite(cellM) ||
+    cellM <= 0 ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    spanCells * 2 + 1 > 256
+  ) {
+    return false;
   }
 
-  const peakLiftMps = tuning.rimCascadePeakLiftMps * oceanScale;
-  for (let i = 0; i < count; i++) {
-    const side = (rt.cascSide[i] ?? 1) > 0 ? 'p' : 'n';
-    const cellIdx = rt.cascCell[i] ?? 0;
-    out.push({
-      id: `cascade:${side}:${cellIdx}`,
-      kind: 'cascade',
-      pos: {
-        ts0: rt.cascTs0[i] ?? 0,
-        s: rt.cascS[i] ?? 0,
-        u: rt.cascU[i] ?? 0,
-        h: 0,
-      },
-      radiusM: rt.cascRadius[i] ?? tuning.rimCascadeRadiusM,
-      heightM: rt.cascHeight[i] ?? tuning.rimCascadeMaxHeightM,
-      peakLiftMps,
-      conditionScale: condScale,
-    });
+  const startLen = out.length;
+  try {
+    const beltInnerU = halfW - rimBandM;
+    const searchReachM = queryRadiusM + tuning.rimCascadeRadiusM * 1.2;
+    let count = 0;
+
+    if (pos.u + beltInnerU <= searchReachM) {
+      count = rt.exports.scanRimCascadeSide(
+        count,
+        -1,
+        baseSeed | 0,
+        centerCell | 0,
+        spanCells | 0,
+        cellCount | 0,
+        cellM,
+        circumferenceM,
+        halfW,
+        rimBandM,
+        pos.ts0,
+        pos.s,
+        pos.u,
+        queryRadiusM,
+        tuning.rimCascadeRadiusM,
+        tuning.rimCascadeMaxHeightM,
+        topM,
+      );
+    }
+    if (beltInnerU - pos.u <= searchReachM) {
+      count = rt.exports.scanRimCascadeSide(
+        count,
+        1,
+        baseSeed | 0,
+        centerCell | 0,
+        spanCells | 0,
+        cellCount | 0,
+        cellM,
+        circumferenceM,
+        halfW,
+        rimBandM,
+        pos.ts0,
+        pos.s,
+        pos.u,
+        queryRadiusM,
+        tuning.rimCascadeRadiusM,
+        tuning.rimCascadeMaxHeightM,
+        topM,
+      );
+    }
+
+    if (count < 0 || count > THERMALS_WASM_MAX_COLS) return false;
+
+    const peakLiftMps = tuning.rimCascadePeakLiftMps * oceanScale;
+    for (let i = 0; i < count; i++) {
+      const side = (rt.cascSide[i] ?? 1) > 0 ? 'p' : 'n';
+      const cellIdx = rt.cascCell[i] ?? 0;
+      out.push({
+        id: `cascade:${side}:${cellIdx}`,
+        kind: 'cascade',
+        pos: {
+          ts0: rt.cascTs0[i] ?? 0,
+          s: rt.cascS[i] ?? 0,
+          u: rt.cascU[i] ?? 0,
+          h: 0,
+        },
+        radiusM: rt.cascRadius[i] ?? tuning.rimCascadeRadiusM,
+        heightM: rt.cascHeight[i] ?? tuning.rimCascadeMaxHeightM,
+        peakLiftMps,
+        conditionScale: condScale,
+      });
+    }
+    return true;
+  } catch {
+    out.length = startLen;
+    return false;
   }
-  return true;
 }
