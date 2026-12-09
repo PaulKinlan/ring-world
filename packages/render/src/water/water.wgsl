@@ -375,9 +375,9 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
 }
 
 // Lightweight normal evaluator for `fsPrepass` (#794): `waterSurface` stores octahedral
-// normals for ReflectionsPass / SSR and does not consume `foamNoise`. Within 90 m a
-// single-phase ripple gradient matches the animated flow direction; beyond 90 m a single
-// mipmapped macro swell fetch keeps distant reflections broken across ocean swells (#1049).
+// normals for ReflectionsPass / SSR and does not consume `foamNoise`. Smoothly crossfades
+// near capillary ripples (< 110 m) into distant macro ocean swells (> 55 m) so SSR never
+// exhibits a hard distance-ring seam (#1194).
 fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
   let flow = in.flowDepthCov.xy;
   let speed = in.worldCoordInfo.z;
@@ -386,7 +386,17 @@ fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
   let windVel = frame.wind.xy * 0.12 + vec2<f32>(0.22, 0.14);
   let effFlow = select(windVel, flow, speed > 0.05);
   let distM = sqrt(distSq);
-  if (distSq >= 8100.0) {
+  var nXY = in.worldNormal.xy;
+
+  if (distSq < 12100.0) {
+    let distFade = 1.0 - smoothstep(28.0, 110.0, distM);
+    let rSample = rippleFieldGrad(worldCoord - effFlow * (timeS * 0.28));
+    let bumpAmp = in.camRelAndAct.w * 0.24 * distFade;
+    nXY -= rSample.yz * bumpAmp;
+  }
+
+  if (distSq > 3025.0) {
+    let macroFade = smoothstep(55.0, 110.0, distM);
     let rotCoord = vec2<f32>(worldCoord.x - worldCoord.y, worldCoord.x + worldCoord.y);
     let rotDrift = vec2<f32>(effFlow.x - effFlow.y, effFlow.x + effFlow.y) * (timeS * 0.65);
     let uvB = (rotCoord - rotDrift) * WATER_INV_DETAIL_PERIOD;
@@ -395,21 +405,11 @@ fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
     let gB = (tB.gb * 255.0 - 128.0) * (1.0 / 63.0);
     let grB = vec2<f32>(gB.x + gB.y, -gB.x + gB.y) * 0.70710678;
     let kindScale = waveKindScaleW(u32(round(in.worldCoordInfo.w)));
-    let macroAmp = in.camRelAndAct.w * (0.08 + 0.16 * kindScale);
-    return normalize(vec3<f32>(
-      in.worldNormal.x - grB.x * macroAmp,
-      in.worldNormal.y - grB.y * macroAmp,
-      in.worldNormal.z,
-    ));
+    let macroAmp = in.camRelAndAct.w * (0.08 + 0.16 * kindScale) * macroFade;
+    nXY -= grB * macroAmp;
   }
-  let distFade = 1.0 - smoothstep(24.0, 90.0, distM);
-  let rSample = rippleFieldGrad(worldCoord - effFlow * (timeS * 0.28));
-  let bumpAmp = in.camRelAndAct.w * 0.24 * distFade;
-  return normalize(vec3<f32>(
-    in.worldNormal.x - rSample.y * bumpAmp,
-    in.worldNormal.y - rSample.z * bumpAmp,
-    in.worldNormal.z,
-  ));
+
+  return normalize(vec3<f32>(nXY.x, nXY.y, in.worldNormal.z));
 }
 
 struct WaterPrepassOut {
@@ -484,7 +484,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let ndotv = clamp(dot(N, V), 0.001, 1.0);
   let R = reflect(-V, N);
 
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(sunLen2), sunLen2 > 1e-8);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
   let ndotl = max(dot(N, L), 0.0);
@@ -513,8 +514,31 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (maxT > 0.004) {
       let edgeRefract = smoothstep(0.15, 0.9, depthM) * smoothstep(0.35, 0.95, cov);
       let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * edgeRefract * (1.0 - smoothstep(20.0, 260.0, distM));
-      let refractUv = clamp(screenUv + N.xy * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
-      let bg = textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb;
+      var refractUv = screenUv;
+      if (refractStrength > 1e-5) {
+        let candUv = clamp(screenUv + N.xy * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
+        let depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
+        let refractPx = clamp(
+          vec2<i32>(candUv * vec2<f32>(depthDims)),
+          vec2<i32>(0),
+          max(depthDims - vec2<i32>(1), vec2<i32>(0)),
+        );
+        let refractZ = textureLoad(sceneDepthTex, refractPx, 0);
+        // Reject refracted samples hitting foreground/dry occluders (reversed-Z: closer >= in.pos.z) or sky (<= 0).
+        refractUv = select(candUv, screenUv, refractZ >= in.pos.z || refractZ <= 0.0);
+      }
+      var bg = textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb;
+      // Zero-extra-fetch shallow seabed caustics focused through the animated capillary ripple field (#1194).
+      if (distM < 85.0 && sunVis > 0.01 && L.z > 0.04) {
+        let cRidge = max(0.0, 1.0 - abs(foamNoise - 0.52) * 5.2);
+        let caustic =
+          cRidge * cRidge *
+          smoothstep(0.08, 0.55, depthM) *
+          exp(-depthM * 0.35) *
+          (1.0 - smoothstep(25.0, 85.0, distM)) *
+          L.z * sunVis;
+        bg *= vec3<f32>(1.0) + sunCol * (caustic * 0.85);
+      }
       underCol = bg * transmittance + bodyCol * (vec3<f32>(1.0) - transmittance);
     } else {
       // Deep water already attenuates seabed below 0.4%; skip full-res sceneCopy fetch.
@@ -582,24 +606,37 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       reflCol = sampleReflectionProbe(R, baseRough);
     }
 
+    // Translucent backlit wave-crest subsurface scattering (energy-conserving, zero extra fetches, #1194).
+    var sss = vec3<f32>(0.0);
+    if (sunVis > 1e-4 && depthM > 0.2) {
+      let backDot = max(dot(V, -L), 0.0);
+      let backLit = backDot * backDot * backDot * backDot;
+      let sssWave = (0.14 + 0.86 * crestMask) * smoothstep(0.2, 2.5, depthM) * (1.0 - foam * 0.9);
+      sss = scatter * sunCol * (sunVis * (0.08 + 0.82 * backLit) * sssWave * (1.0 - ndotv * 0.65));
+    }
+
     // Crisp GGX direct star glint with distance-filtered roughness broadening across swells (#1049).
     var spec = vec3<f32>(0.0);
     if (ndotl > 1e-4 && sunVis > 1e-4) {
-      let H = normalize(L + V);
-      let ndoth = max(dot(N, H), 0.0);
-      let specRough = clamp(
-        baseRough + 0.065 * smoothstep(90.0, 2400.0, distM) * in.camRelAndAct.w,
-        baseRough,
-        0.24,
-      );
-      let alpha = max(0.008, specRough * specRough);
-      let a2 = alpha * alpha;
-      let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-      let D = a2 / (3.14159265 * denom * denom);
-      let glint = min(D * fresnel * ndotl * 0.45, 18.0);
-      spec = sunCol * (glint * sunVis);
+      let hv = L + V;
+      let hLen2 = dot(hv, hv);
+      if (hLen2 > 1e-8) {
+        let H = hv * inverseSqrt(hLen2);
+        let ndoth = max(dot(N, H), 0.0);
+        let specRough = clamp(
+          baseRough + 0.065 * smoothstep(90.0, 2400.0, distM) * in.camRelAndAct.w,
+          baseRough,
+          0.24,
+        );
+        let alpha = max(0.008, specRough * specRough);
+        let a2 = alpha * alpha;
+        let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+        let D = a2 / (3.14159265 * denom * denom);
+        let glint = min(D * fresnel * ndotl * 0.45, 18.0);
+        spec = sunCol * (glint * sunVis);
+      }
     }
-    surfaceCol = mix(underCol, reflCol, fresnel) + spec;
+    surfaceCol = mix(underCol + sss, reflCol, fresnel) + spec;
   }
   var color = surfaceCol;
   if (foam > 0.0) {

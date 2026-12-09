@@ -957,3 +957,26 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
     }
   });
 });
+
+describe('WaterPass shader refraction, SSR seam & NaN guards (#1194)', () => {
+  it('enforces sceneDepth dry-edge rejection, smooth 55..110 m prepass crossfade, NaN-safe half-vector, and shallow caustics/SSS', () => {
+    // 1. Dry-edge / foreground-occluder rejection on screen-space refraction.
+    expect(WATER_SHADER_WGSL).toContain('textureDimensions(sceneDepthTex, 0)');
+    expect(WATER_SHADER_WGSL).toContain(
+      'select(candUv, screenUv, refractZ >= in.pos.z || refractZ <= 0.0)',
+    );
+
+    // 2. Smooth 55..110 m prepass normal crossfade (no hard 90 m SSR ring seam).
+    expect(WATER_SHADER_WGSL).not.toContain('if (distSq >= 8100.0)');
+    expect(WATER_SHADER_WGSL).toContain('smoothstep(55.0, 110.0, distM)');
+
+    // 3. No unguarded normalize(L + V) or normalize(frame.sunDir.xyz) NaN hazards in HDR output.
+    expect(WATER_SHADER_WGSL).not.toContain('normalize(L + V)');
+    expect(WATER_SHADER_WGSL).not.toContain('normalize(frame.sunDir.xyz)');
+    expect(WATER_SHADER_WGSL).toContain('if (hLen2 > 1e-8)');
+
+    // 4. Zero-extra-fetch shallow seabed caustics and energy-conserving backlit wave-crest SSS.
+    expect(WATER_SHADER_WGSL).toContain('let cRidge =');
+    expect(WATER_SHADER_WGSL).toContain('mix(underCol + sss, reflCol, fresnel) + spec');
+  });
+});
