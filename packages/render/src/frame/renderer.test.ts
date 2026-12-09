@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NoWebGpuError } from '../device/device.ts';
 import { resolveInternalSize } from './hifi-hooks.ts';
+import { computeRenderTargetsBytes, HifiTargets } from './hifi-targets.ts';
+import { CanvasOutput } from './output.ts';
 import type { PassEntry } from './passes.ts';
 import { Renderer } from './renderer.ts';
 
@@ -665,5 +667,47 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
     } finally {
       r.destroy();
     }
+  });
+
+  it('guards prototype quality keys, malformed artDials/craftState/hooks, and idempotent CanvasOutput.destroy()', () => {
+    const fake = makeFrameCapableFakeGpu();
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'high',
+      passes: [],
+      gpu: fake.gpu,
+    });
+    r.setQuality('toString' as never);
+    r.setArtDials('bad' as never);
+    expect(r.artDials.length).toBe(4);
+    r.setCraftState([] as never);
+    const removeNoop = r.addPostToneMapHook(null as never);
+    expect(() => removeNoop()).not.toThrow();
+    r.destroy();
+    r.setRing(debugRing());
+
+    const bytes = computeRenderTargetsBytes('toString' as never, 128, 128, 128, 128);
+    for (const v of Object.values(bytes)) {
+      expect(v).toBe(0);
+    }
+    const hifi = new HifiTargets();
+    expect(hifi.ensure(fake.gpu as never, 'toString' as never, 64, 64, 64, 64)).toBe(0);
+    hifi.destroy();
+
+    const unconfigure = vi.fn();
+    const mockCanvas = {
+      width: 64,
+      height: 64,
+      getContext: () => ({
+        configure: vi.fn(),
+        unconfigure,
+        getCurrentTexture: vi.fn(),
+      }),
+    };
+    const out = new CanvasOutput(mockCanvas as never, fake.gpu as never, 'bgra8unorm', false);
+    out.destroy();
+    out.destroy();
+    expect(unconfigure).toHaveBeenCalledTimes(1);
   });
 });

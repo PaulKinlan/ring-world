@@ -127,7 +127,7 @@ function clampFinite(v: number | undefined, fallback: number, lo: number, hi: nu
 
 /** Returns immutable default optical profile for a given `SurveyLensMode`. */
 export function getSurveyLensProfile(mode: SurveyLensMode): SurveyLensProfile {
-  return MODE_PROFILES[mode];
+  return Object.hasOwn(MODE_PROFILES, mode) ? MODE_PROFILES[mode] : MODE_PROFILES.standard;
 }
 
 /**
@@ -144,6 +144,17 @@ export function packSurveyLensUniformsInto(
   const mode: SurveyLensMode =
     state?.mode && Object.hasOwn(MODE_PROFILES, state.mode) ? state.mode : 'standard';
   const profile = MODE_PROFILES[mode];
+  if (
+    !out32 ||
+    !(out32 instanceof Float32Array) ||
+    out32.length < SURVEY_LENS_UNIFORM_FLOATS ||
+    !ring ||
+    typeof ring !== 'object' ||
+    !view ||
+    typeof view !== 'object'
+  ) {
+    return { active: false, mode, rangeM: 0, markerCount: 0 };
+  }
   const intensity = state?.active ? clampFinite(state.intensity, 1, 0, 1) : 0;
 
   if (intensity <= 1e-4) {
@@ -192,16 +203,16 @@ export function packSurveyLensUniformsInto(
   const circM =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
   let markerCount = 0;
-  if (markers && markers.length > 0) {
+  if (Array.isArray(markers) && markers.length > 0) {
     const viewU = Number.isFinite(view.u) ? view.u : 0;
     const viewH = camHeightM;
     for (let i = 0; i < markers.length && markerCount < MAX_SURVEY_RUIN_MARKERS; i++) {
       const m = markers[i];
-      if (!m) continue;
+      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
       let cx = 0;
       let cy = 0;
       let cz = 0;
-      if (m.ringPos && circM > 0) {
+      if (m.ringPos && typeof m.ringPos === 'object' && !Array.isArray(m.ringPos) && circM > 0) {
         if (
           !Number.isFinite(m.ringPos.ts0) ||
           !Number.isFinite(m.ringPos.s) ||
@@ -213,7 +224,7 @@ export function packSurveyLensUniformsInto(
         cx = deltaPosS(view, m.ringPos, circM);
         cy = m.ringPos.u - viewU;
         cz = m.ringPos.h - viewH;
-      } else if (m.camRelPosM) {
+      } else if (Array.isArray(m.camRelPosM) && m.camRelPosM.length >= 3) {
         const [rx, ry, rz] = m.camRelPosM;
         if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) continue;
         cx = rx;

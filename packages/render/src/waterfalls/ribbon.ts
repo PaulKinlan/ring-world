@@ -135,34 +135,44 @@ export function evaluateRibbonProfile(
   uNorm: number,
   vNorm: number,
 ): { forwardM: number; acrossM: number; h: number } {
-  const overlapM = ribbonLipOverlapM(feature.widthM, feature.chuteRunM);
-  const sinkM = ribbonPlungeSinkM(feature.dropM);
-  const upRiseM = Math.min(2.2, Math.max(0.06, feature.dropM * 0.008 + overlapM * 0.015));
+  if (!feature || typeof feature !== 'object') {
+    return { forwardM: 0, acrossM: 0, h: 0 };
+  }
+  const safeLipH = Number.isFinite(feature.lipH) ? feature.lipH : 0;
+  const safeDropM = Number.isFinite(feature.dropM) && feature.dropM > 0 ? feature.dropM : 0;
+  const safeWidthM = Number.isFinite(feature.widthM) && feature.widthM > 0 ? feature.widthM : 0;
+  const safeChuteRunM =
+    Number.isFinite(feature.chuteRunM) && feature.chuteRunM >= 0 ? feature.chuteRunM : 0;
+  const safeU = Number.isFinite(uNorm) ? uNorm : 0;
+  const safeV = Number.isFinite(vNorm) ? vNorm : 0;
+  const overlapM = ribbonLipOverlapM(safeWidthM, safeChuteRunM);
+  const sinkM = ribbonPlungeSinkM(safeDropM);
+  const upRiseM = Math.min(2.2, Math.max(0.06, safeDropM * 0.008 + overlapM * 0.015));
 
   let forwardM: number;
   let h: number;
-  if (vNorm < 0) {
+  if (safeV < 0) {
     // Upstream lip apron (`vNorm` in [RIBBON_V_MIN, 0]): level/gently sloping toward brink,
     // meeting the brink `vNorm = 0` at exact height `lipH` and `forwardM = 0` (C0 continuous).
-    const s = Math.min(1, Math.max(0, -vNorm / -RIBBON_V_MIN));
+    const s = Math.min(1, Math.max(0, -safeV / -RIBBON_V_MIN));
     forwardM = -s * overlapM;
-    h = feature.lipH + upRiseM * s;
+    h = safeLipH + upRiseM * s;
   } else {
-    const v = Math.min(1, Math.max(0, vNorm));
+    const v = Math.min(1, Math.max(0, safeV));
     // Parabolic ballistic trajectory: rapid exit past brink turning nearly vertical into pool.
     const arc = Math.sin(0.5 * Math.PI * v);
-    forwardM = feature.chuteRunM * (0.58 * v + 0.42 * arc);
+    forwardM = safeChuteRunM * (0.58 * v + 0.42 * arc);
     const fallFrac = 0.18 * v + 0.82 * v ** 1.85;
     const plunge = sinkM * smoothstep(0.9, 1.0, v);
-    h = feature.lipH - feature.dropM * fallFrac - plunge;
+    h = safeLipH - safeDropM * fallFrac - plunge;
   }
 
   const fan = feature.kind === 'rimCascade' ? 0.9 : 0.24;
-  const spread = 1 + Math.max(0, vNorm) * fan;
-  const halfW = 0.5 * feature.widthM * spread;
-  const acrossM = uNorm * (2 * halfW);
+  const spread = 1 + Math.max(0, safeV) * fan;
+  const halfW = 0.5 * safeWidthM * spread;
+  const acrossM = safeU * (2 * halfW);
   // Subtle rounded cross-stream crown + tucked edge skirts along bank borders.
-  const crownDropM = 4 * uNorm * uNorm * Math.min(0.65, feature.widthM * 0.02);
+  const crownDropM = 4 * safeU * safeU * Math.min(0.65, safeWidthM * 0.02);
   h -= crownDropM;
 
   return { forwardM, acrossM, h };
@@ -184,17 +194,34 @@ export function evaluateRibbonSurface(
   camH: number,
   radiusM: number,
 ): RibbonSurfaceSample {
-  const dirS = feature.flowDirS;
-  const dirU = feature.flowDirU;
+  if (!feature || typeof feature !== 'object') {
+    return {
+      dsLocal: 0,
+      duLocal: 0,
+      h: 0,
+      camRelPos: [0, 0, 0],
+      normal: [0, 0, 1],
+      arcM: 0,
+    };
+  }
+  const safeDs = Number.isFinite(lipMinusCamS) ? lipMinusCamS : 0;
+  const safeDu = Number.isFinite(lipMinusCamU) ? lipMinusCamU : 0;
+  const safeCamH = Number.isFinite(camH) ? camH : 0;
+  const safeRadiusM = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 1000;
+  const safeU = Number.isFinite(uNorm) ? uNorm : 0;
+  const safeV = Number.isFinite(vNorm) ? vNorm : 0;
+  const safeLipH = Number.isFinite(feature.lipH) ? feature.lipH : 0;
+  const dirS = Number.isFinite(feature.flowDirS) ? feature.flowDirS : 1;
+  const dirU = Number.isFinite(feature.flowDirU) ? feature.flowDirU : 0;
   // Across tangent perpendicular to flow in local right-handed horizontal basis: (-dirU, dirS)
   const rightS = -dirU;
   const rightU = dirS;
 
-  const p = evaluateRibbonProfile(feature, uNorm, vNorm);
+  const p = evaluateRibbonProfile(feature, safeU, safeV);
   const epsU = 0.01;
   const epsV = 0.005;
-  const pu = evaluateRibbonProfile(feature, Math.min(0.5, uNorm + epsU), vNorm);
-  const pv = evaluateRibbonProfile(feature, uNorm, Math.min(1.0, vNorm + epsV));
+  const pu = evaluateRibbonProfile(feature, Math.min(0.5, safeU + epsU), safeV);
+  const pv = evaluateRibbonProfile(feature, safeU, Math.min(1.0, safeV + epsV));
 
   const duLocalDeltaForward = pu.forwardM - p.forwardM;
   const duLocalDeltaAcross = pu.acrossM - p.acrossM;
@@ -219,13 +246,13 @@ export function evaluateRibbonSurface(
 
   const dsLocal = dirS * p.forwardM + rightS * p.acrossM;
   const duLocal = dirU * p.forwardM + rightU * p.acrossM;
-  const dsTotal = lipMinusCamS + dsLocal;
-  const duTotal = lipMinusCamU + duLocal;
+  const dsTotal = safeDs + dsLocal;
+  const duTotal = safeDu + duLocal;
 
-  const camRelPos = cylinderCamRelPos(dsTotal, duTotal, p.h, camH, radiusM);
-  const normal = cylinderRotateNormal(nLocalS, nLocalU, nLocalH, dsTotal, radiusM);
+  const camRelPos = cylinderCamRelPos(dsTotal, duTotal, p.h, safeCamH, safeRadiusM);
+  const normal = cylinderRotateNormal(nLocalS, nLocalU, nLocalH, dsTotal, safeRadiusM);
 
-  const arcM = vNorm < 0 ? p.forwardM : Math.hypot(p.forwardM, Math.max(0, feature.lipH - p.h));
+  const arcM = safeV < 0 ? p.forwardM : Math.hypot(p.forwardM, Math.max(0, safeLipH - p.h));
 
   return {
     dsLocal,

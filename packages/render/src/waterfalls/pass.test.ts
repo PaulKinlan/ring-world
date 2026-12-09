@@ -13,7 +13,13 @@ import {
   mistLifecycleAlpha,
 } from './mist.ts';
 import { buildBillboardOctagonMesh, createWaterfallsPass } from './pass.ts';
-import { buildRibbonMesh, ribbonLipOverlapM, ribbonPlungeSinkM } from './ribbon.ts';
+import {
+  buildRibbonMesh,
+  evaluateRibbonProfile,
+  evaluateRibbonSurface,
+  ribbonLipOverlapM,
+  ribbonPlungeSinkM,
+} from './ribbon.ts';
 import waterfallsBodyWgsl from './waterfalls.wgsl?raw';
 
 interface FakeBuffer {
@@ -531,5 +537,36 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
       const my = 0.5 * ((oct.vertices[i * 4 + 1] ?? 0) + (oct.vertices[j * 4 + 1] ?? 0));
       expect(Math.hypot(mx, my)).toBeCloseTo(1, 5);
     }
+  });
+
+  it('guards nullish/non-finite cull, mist, ribbon, preset, and destroyed-pass calls cleanly', async () => {
+    expect(evaluateWaterfallVisibility(null as never, null as never, 1e6, 1e5, false)).toBeNull();
+    expect(cullWaterfallsInto(null as never, null as never, 1e6, 1e5, false, 10, [], [])).toBe(0);
+    expect(fillMistBillboardsInto([null as never], 0, 1e5, 0, 0, 0, 10, new Float32Array(32))).toBe(
+      0,
+    );
+    expect(fillMistVolumesInto([null as never], 0, 1e5, 10, new Float32Array(32))).toBe(0);
+    expect(evaluateRibbonProfile(null as never, 0, 0)).toEqual({
+      forwardM: 0,
+      acrossM: 0,
+      h: 0,
+    });
+    expect(evaluateRibbonSurface(null as never, 0, 0, 0, 0, 0, 1e5).normal).toEqual([0, 0, 1]);
+    expect(buildWaterfallPreset('cascade-10m', null as never).features).toEqual([]);
+
+    const { device, buffers } = makeFakeDevice();
+    const pass = createWaterfallsPass();
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    await pass.init(device, spec);
+    // Make one buffer's destroy() throw to verify destroy() isolates failures across remaining buffers.
+    if (buffers[0]) {
+      buffers[0].destroy = () => {
+        throw new Error('destroy boom');
+      };
+    }
+    expect(() => pass.destroy()).not.toThrow();
+    expect(buffers.slice(1).every((b) => b.destroyed)).toBe(true);
+    pass.setFeatures(null as never);
+    pass.encode(null as never);
   });
 });

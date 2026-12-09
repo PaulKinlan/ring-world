@@ -16,6 +16,7 @@ export class CanvasOutput implements Output {
   readonly format: GPUTextureFormat;
   readonly #canvas: OffscreenCanvas | HTMLCanvasElement;
   readonly #context: GPUCanvasContext;
+  #destroyed = false;
 
   constructor(
     canvas: OffscreenCanvas | HTMLCanvasElement,
@@ -49,11 +50,14 @@ export class CanvasOutput implements Output {
   }
 
   resize(width: number, height: number): void {
+    if (this.#destroyed) return;
     this.#canvas.width = sanitizeExtent(width);
     this.#canvas.height = sanitizeExtent(height);
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
     try {
       this.#context.unconfigure();
     } catch {
@@ -72,6 +76,7 @@ export class TextureOutput implements Output {
   height: number;
   readonly #device: GPUDevice;
   #texture: GPUTexture | null = null;
+  #destroyed = false;
 
   constructor(
     device: GPUDevice,
@@ -108,11 +113,14 @@ export class TextureOutput implements Output {
   }
 
   resize(width: number, height: number): void {
+    if (this.#destroyed) return;
     this.width = sanitizeExtent(width);
     this.height = sanitizeExtent(height);
   }
 
   destroy(): void {
+    if (this.#destroyed && !this.#texture) return;
+    this.#destroyed = true;
     try {
       this.#texture?.destroy();
     } catch {

@@ -168,6 +168,7 @@ export class SurveyLensPass implements RenderPass {
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object') return;
     this.#ring = ring;
   }
 
@@ -180,7 +181,20 @@ export class SurveyLensPass implements RenderPass {
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (this.#destroyed || !device || !pipeline || !layout || !paramsBuffer || !ring) {
+    if (
+      this.#destroyed ||
+      !device ||
+      !pipeline ||
+      !layout ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx ||
+      !ctx.encoder ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.view
+    ) {
       return;
     }
 

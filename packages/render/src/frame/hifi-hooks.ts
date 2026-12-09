@@ -282,13 +282,14 @@ export function findFrameHooks(passes: readonly RenderPass[]): FrameHooks | null
 
 /** Sorts render passes in ascending design-34 `order` (in-place, stable in ES2019+). */
 export function sortPassesInOrder<T extends { readonly order: number }>(passes: T[]): T[] {
+  if (!Array.isArray(passes)) return passes;
   return passes.sort((a, b) => a.order - b.order);
 }
 
 /** Clamps a requested dynamic-resolution scale to the tier's bounds (or 1 if invalid). */
 export function clampInternalScale(quality: QualityLevel, rawScale: number): number {
-  const tier = QUALITY_TIERS[quality];
-  if (!Number.isFinite(rawScale)) return 1;
+  const tier = Object.hasOwn(QUALITY_TIERS, quality) ? QUALITY_TIERS[quality] : undefined;
+  if (!tier || !Number.isFinite(rawScale)) return 1;
   return Math.min(tier.internalScaleMax, Math.max(tier.internalScaleMin, rawScale));
 }
 
@@ -302,6 +303,7 @@ export function resolveInternalSize(
   maxDim: number,
   out2: Int32Array,
 ): void {
+  if (!out2 || out2.length < 2) return;
   const safeMax = Number.isFinite(maxDim) && maxDim >= 1 ? Math.floor(maxDim) : 8192;
   const rawW = Number.isFinite(outputWidth) && outputWidth >= 1 ? Math.floor(outputWidth) : 1;
   const rawH = Number.isFinite(outputHeight) && outputHeight >= 1 ? Math.floor(outputHeight) : 1;

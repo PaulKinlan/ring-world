@@ -196,6 +196,9 @@ export function networkFeaturesToWaterfalls(
 ): WaterfallFeature[] {
   const out: WaterfallFeature[] = [];
   if (
+    !opts ||
+    typeof opts !== 'object' ||
+    !Array.isArray(opts.features) ||
     !Number.isFinite(opts.ringCircumferenceM) ||
     !(opts.ringCircumferenceM > 0) ||
     !Number.isFinite(opts.originS) ||
@@ -206,7 +209,8 @@ export function networkFeaturesToWaterfalls(
   }
   const halfW = Math.max(1, opts.halfWidthM);
   for (let i = 0; i < opts.features.length; i++) {
-    const f = opts.features[i] as NetworkFeatureInput;
+    const f = opts.features[i];
+    if (!f || typeof f !== 'object') continue;
     const kind = waterfallKindFromId(f.kind);
     const dischargeM3s = Number.isFinite(f.dischargeM3s) ? f.dischargeM3s : 0;
     const dropM = Number.isFinite(f.dropM) ? f.dropM : 0;
@@ -281,7 +285,7 @@ export function createRapidsBoostAt(
   features: readonly WaterfallFeature[],
   circumferenceM: number,
 ): (s: number, u: number) => number {
-  if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
+  if (!Array.isArray(features) || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
     return () => 0;
   }
   interface RapidsZone {
@@ -296,6 +300,8 @@ export function createRapidsBoostAt(
   const zones: RapidsZone[] = [];
   for (const f of features) {
     if (
+      !f ||
+      typeof f !== 'object' ||
       f.kind === 'dryCascade' ||
       !Number.isFinite(f.dischargeM3s) ||
       !(f.dischargeM3s > 0) ||
@@ -362,16 +368,27 @@ export function buildWaterfallPreset(
   readonly features: WaterfallFeature[];
   readonly baseBedH: number;
 } {
+  const safeBaseH = Number.isFinite(baseTerrainH) ? baseTerrainH : 2;
+  if (
+    !ring ||
+    typeof ring !== 'object' ||
+    !Number.isFinite(ring.circumferenceM) ||
+    !(ring.circumferenceM > 0) ||
+    !Number.isFinite(ring.widthM) ||
+    !(ring.widthM > 0)
+  ) {
+    return { baseBedH: safeBaseH, features: [] };
+  }
   const c = ring.circumferenceM;
   const halfW = ring.widthM * 0.5;
   // Separate presets cleanly round the perimeter so TerrainPass tiles never collide across swaps.
   if (preset === 'cascade-10m') {
-    const lipH = baseTerrainH + 10;
+    const lipH = safeBaseH + 10;
     const baseS = floorMod(1_000_000, c);
     const p = wrapFeaturePosition(baseS + 38, 0, c);
     const pRap = wrapFeaturePosition(baseS + 54, 0, c);
     return {
-      baseBedH: baseTerrainH,
+      baseBedH: safeBaseH,
       features: [
         {
           id: 'preset:cascade-10m',

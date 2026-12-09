@@ -239,7 +239,7 @@ export class Renderer {
     this.#height = opts.canvas ? 0 : Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 360;
     this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
     this.#hifiActive = opts.flags.has('render-hifi');
-    if (opts.artDials) this.setArtDials(opts.artDials);
+    if (Array.isArray(opts.artDials)) this.setArtDials(opts.artDials);
     this.#hist = {
       read: obs.hist(renderPhaseMetric('read')),
       uniforms: obs.hist(renderPhaseMetric('uniforms')),
@@ -323,6 +323,7 @@ export class Renderer {
   }
 
   setRing(ring: RingSpec): void {
+    if (this.#destroyed || !ring || typeof ring !== 'object') return;
     const first = this.#ring === null;
     if (!first && this.#ring !== ring) {
       this.#pendingHistoryReset = true;
@@ -335,6 +336,7 @@ export class Renderer {
   }
 
   setQuality(q: Quality): void {
+    if (!Object.hasOwn(QUALITY_LEVEL_OF, q)) return;
     this.#quality = q;
   }
 
@@ -348,7 +350,7 @@ export class Renderer {
    * in place (zero allocation). Pass `null` to restore `ART_DIAL_DEFAULTS`.
    */
   setArtDials(dials: readonly [number, number, number, number] | null): void {
-    const src = dials ?? ART_DIAL_DEFAULTS;
+    const src = Array.isArray(dials) ? dials : ART_DIAL_DEFAULTS;
     for (let i = 0; i < 4; i++) {
       const v = src[i];
       this.#artDials[i] =
@@ -373,7 +375,7 @@ export class Renderer {
    * and preserves it across async pass initialization and GPU device recovery (#331).
    */
   setCraftState(state: CraftTelemetry): void {
-    if (this.#destroyed) return;
+    if (this.#destroyed || !state || typeof state !== 'object' || Array.isArray(state)) return;
     copyCraftTelemetry(this.#craftState, state);
     this.#hasCraftState = true;
     this.#applyCraftState();
@@ -406,6 +408,7 @@ export class Renderer {
 
   /** Adds a hook that runs on the canvas after the tone map. Returns its remover. */
   addPostToneMapHook(hook: PostToneMapHook): () => void {
+    if (typeof hook !== 'function') return () => {};
     this.#hooks.push(hook);
     return () => {
       const i = this.#hooks.indexOf(hook);
@@ -547,7 +550,9 @@ export class Renderer {
 
     // 2. Dynamic resolution, jitter, camera, origin, uniforms.
     const ring = this.#ring;
-    const qualityLevel = QUALITY_LEVEL_OF[this.#quality];
+    const qualityLevel = Object.hasOwn(QUALITY_LEVEL_OF, this.#quality)
+      ? QUALITY_LEVEL_OF[this.#quality]
+      : 'laptop';
     const activeHooks = this.#explicitFrameHooks ?? this.#passFrameHooks;
     const gpuMs = this.#latestGpuTotalMs;
     if (gpuMs >= 0) {

@@ -103,6 +103,15 @@ function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+function safeDestroyBuffer(buf: GPUBuffer | null): void {
+  if (!buf) return;
+  try {
+    buf.destroy();
+  } catch {
+    // Ignore secondary destroy failures during pass teardown.
+  }
+}
+
 /**
  * Builds an 8-vertex circumscribed regular octagon around the unit circle (`r <= 1`) so soft
  * circular mist billboards shed the 4 wasted `r > 1` quad corners (~17.2% fewer rasterized
@@ -143,6 +152,7 @@ export class WaterfallsPass implements RenderPass {
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #initToken = 0;
+  #destroyed = false;
   #look: WaterLook;
   #rapidsTuning: RapidsTuning;
   #globalFeatures: WaterfallFeature[];
@@ -240,6 +250,7 @@ export class WaterfallsPass implements RenderPass {
   }
 
   setLook(look: WaterLook): void {
+    if (!look || typeof look !== 'object') return;
     this.#look = look;
   }
 
@@ -250,12 +261,13 @@ export class WaterfallsPass implements RenderPass {
 
   /** Replaces standalone/preset waterfall features without disturbing province-network entries. */
   setFeatures(features: readonly WaterfallFeature[]): void {
-    this.#globalFeatures = [...features];
+    this.#globalFeatures = Array.isArray(features) ? [...features] : [];
     this.#featuresDirty = true;
   }
 
   /** Registers converted `worldgen-water-network` features for one province. */
   upsertProvinceFeatures(opts: NetworkFeatureConvertOptions): number {
+    if (!opts || typeof opts !== 'object') return 0;
     const converted = networkFeaturesToWaterfalls(opts);
     this.#provinceFeatures.set(opts.provinceId, converted);
     this.#featuresDirty = true;
@@ -284,6 +296,7 @@ export class WaterfallsPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
+    this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
@@ -444,6 +457,7 @@ export class WaterfallsPass implements RenderPass {
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object') return;
     this.#ring = ring;
     this.#featuresDirty = true;
   }
@@ -454,7 +468,20 @@ export class WaterfallsPass implements RenderPass {
     const ribbonPipe = this.#ribbonPipeline;
     const volumePipe = this.#volumePipeline;
     const billboardPipe = this.#billboardPipeline;
-    if (!device || !ribbonPipe || !volumePipe || !billboardPipe) {
+    if (
+      this.#destroyed ||
+      !device ||
+      !ribbonPipe ||
+      !volumePipe ||
+      !billboardPipe ||
+      !ctx ||
+      !ctx.encoder ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.ring ||
+      !ctx.view
+    ) {
       this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
@@ -491,7 +518,9 @@ export class WaterfallsPass implements RenderPass {
       return;
     }
     const R = Math.max(1000, ring.radiusM);
-    const level = QUALITY_LEVEL_OF[ctx.quality];
+    const level = Object.hasOwn(QUALITY_LEVEL_OF, ctx.quality)
+      ? QUALITY_LEVEL_OF[ctx.quality]
+      : 'laptop';
     const isHero = level === 'hero';
     const rawTimeS =
       this.#explicitTimeS ??
@@ -878,17 +907,18 @@ export class WaterfallsPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#destroyed = true;
     this.#initToken++;
-    this.#ribbonVbo?.destroy();
-    this.#ribbonIbo?.destroy();
-    this.#quadVbo?.destroy();
-    this.#quadIbo?.destroy();
-    this.#boxVbo?.destroy();
-    this.#boxIbo?.destroy();
-    this.#paramsBuffer?.destroy();
-    this.#ribbonInstBuffer?.destroy();
-    this.#billboardInstBuffer?.destroy();
-    this.#volumeInstBuffer?.destroy();
+    safeDestroyBuffer(this.#ribbonVbo);
+    safeDestroyBuffer(this.#ribbonIbo);
+    safeDestroyBuffer(this.#quadVbo);
+    safeDestroyBuffer(this.#quadIbo);
+    safeDestroyBuffer(this.#boxVbo);
+    safeDestroyBuffer(this.#boxIbo);
+    safeDestroyBuffer(this.#paramsBuffer);
+    safeDestroyBuffer(this.#ribbonInstBuffer);
+    safeDestroyBuffer(this.#billboardInstBuffer);
+    safeDestroyBuffer(this.#volumeInstBuffer);
     this.#ribbonVbo = null;
     this.#ribbonIbo = null;
     this.#ribbonIndexCount = 0;

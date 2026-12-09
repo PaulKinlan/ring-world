@@ -113,7 +113,7 @@ export function computeRenderTargetsBytes(
   for (let i = 0; i < RENDER_TARGET_NAMES.length; i++) {
     const name = RENDER_TARGET_NAMES[i] as RenderTargetName;
     const spec = RENDER_TARGETS[name];
-    const scale = spec.scale[quality];
+    const scale = Object.hasOwn(spec.scale, quality) ? spec.scale[quality] : 0;
     if (scale <= 0) {
       out[name] = 0;
       continue;
@@ -286,7 +286,7 @@ export class HifiTargets {
     for (let i = 0; i < RENDER_TARGET_NAMES.length; i++) {
       const name = RENDER_TARGET_NAMES[i] as RenderTargetName;
       const spec = RENDER_TARGETS[name];
-      const scale = spec.scale[quality];
+      const scale = Object.hasOwn(spec.scale, quality) ? spec.scale[quality] : 0;
       const ext = this.#extents[name] as { width: number; height: number };
       if (scale <= 0) {
         if (spec.count === 2) {

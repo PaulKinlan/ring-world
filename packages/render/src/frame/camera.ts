@@ -29,6 +29,7 @@ export function viewProjection(
   aspect: number,
   out: Mat4,
 ): Mat4 {
+  if (!out || out.length < 16) return out;
   const safeYaw = Number.isFinite(yaw) ? yaw : 0;
   const safePitch = Number.isFinite(pitch) ? pitch : 0;
   const safeFov =
@@ -80,6 +81,7 @@ export function viewProjection(
 
 /** General 4x4 inverse. Returns false (leaving `out` as it was) if `m` is singular. */
 export function invert(m: Mat4, out: Mat4): boolean {
+  if (!m || m.length < 16 || !out || out.length < 16) return false;
   const a00 = m[0] ?? 0;
   const a01 = m[1] ?? 0;
   const a02 = m[2] ?? 0;
@@ -176,6 +178,7 @@ export function transform(
   w: number,
   out: Float64Array,
 ): Float64Array {
+  if (!m || m.length < 16 || !out || out.length < 4) return out;
   for (let r = 0; r < 4; r++) {
     out[r] = (m[r] ?? 0) * x + (m[4 + r] ?? 0) * y + (m[8 + r] ?? 0) * z + (m[12 + r] ?? 0) * w;
   }
@@ -187,6 +190,7 @@ export function transform(
  * `clip.xy += jitter.xy * clip.w`. Safe when `out === src`. Allocates nothing.
  */
 export function applyJitter(src: Mat4, jx: number, jy: number, out: Mat4): Mat4 {
+  if (!src || src.length < 16 || !out || out.length < 16) return out;
   const safeJx = Number.isFinite(jx) ? jx : 0;
   const safeJy = Number.isFinite(jy) ? jy : 0;
   for (let c = 0; c < 16; c += 4) {
@@ -227,6 +231,7 @@ export function buildPrevViewProj(
   ringRadiusM: number = Number.POSITIVE_INFINITY,
   curH = 0,
 ): Mat4 {
+  if (!prevUnjitteredVP || prevUnjitteredVP.length < 16 || !out || out.length < 16) return out;
   const safeDx = Number.isFinite(dx) ? dx : 0;
   const safeDy = Number.isFinite(dy) ? dy : 0;
   const safeDz = Number.isFinite(dz) ? dz : 0;

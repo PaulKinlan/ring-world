@@ -363,7 +363,11 @@ export class ColorPassCoalescer {
     this.#sharedSlot.hasDepth = false;
     this.#sharedSlot.hasReadOnlyDepth = false;
     if (!p) return;
-    p.end();
+    try {
+      p.end();
+    } catch {
+      // Pass already ended or encoder lost.
+    }
   }
 
   /** Drops state on frame abort or completion without calling `.end()` on an errored pass. */

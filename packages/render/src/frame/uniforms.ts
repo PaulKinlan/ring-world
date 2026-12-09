@@ -161,6 +161,9 @@ export class FrameUniformWriter {
   }
 
   write(i: UniformInputs): Float32Array {
+    if (!i || typeof i !== 'object' || !i.view || typeof i.view !== 'object') {
+      return this.data;
+    }
     const v = this.#values;
     const w = Math.max(1, finiteOr(i.width, 1));
     const h = Math.max(1, finiteOr(i.height, 1));
@@ -228,9 +231,9 @@ export class FrameUniformWriter {
     v.jitter[0] = jx;
     v.jitter[1] = jy;
 
-    v.originToCamera[0] = finiteOr(i.toCamera[0], 0);
-    v.originToCamera[1] = finiteOr(i.toCamera[1], 0);
-    v.originToCamera[2] = finiteOr(i.toCamera[2], 0);
+    v.originToCamera[0] = finiteOr(i.toCamera?.[0], 0);
+    v.originToCamera[1] = finiteOr(i.toCamera?.[1], 0);
+    v.originToCamera[2] = finiteOr(i.toCamera?.[2], 0);
     // Height above ground needs the terrain; until render-terrain provides it this is the
     // height above the foundation datum.
     v.originToCamera[3] = camH;

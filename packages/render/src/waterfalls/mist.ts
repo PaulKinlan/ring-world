@@ -118,24 +118,29 @@ const scratchBounds: MutableMistVolumeBounds = {
 };
 
 function writeMistVolumeBoundsInto(feature: WaterfallFeature, out: MutableMistVolumeBounds): void {
+  const dropM = Number.isFinite(feature.dropM) && feature.dropM > 0 ? feature.dropM : 1;
+  const widthM = Number.isFinite(feature.widthM) && feature.widthM > 0 ? feature.widthM : 1;
+  const chuteRunM =
+    Number.isFinite(feature.chuteRunM) && feature.chuteRunM >= 0 ? feature.chuteRunM : 0;
+  const lipH = Number.isFinite(feature.lipH) ? feature.lipH : 0;
   const isRim = feature.kind === 'rimCascade';
   if (isRim) {
     // Rim cascade mist turns the lower 75% of the 2..6 km fall into a wide sunlit column.
-    const plumeH = feature.dropM * 0.88;
-    out.centerOffsetForwardM = feature.chuteRunM * 0.72;
-    out.centerH = feature.lipH - feature.dropM * 0.56;
-    out.halfAcrossM = Math.max(feature.widthM * 2.8, feature.dropM * 0.14);
-    out.halfForwardM = Math.max(feature.chuteRunM * 0.85, feature.dropM * 0.14);
+    const plumeH = dropM * 0.88;
+    out.centerOffsetForwardM = chuteRunM * 0.72;
+    out.centerH = lipH - dropM * 0.56;
+    out.halfAcrossM = Math.max(widthM * 2.8, dropM * 0.14);
+    out.halfForwardM = Math.max(chuteRunM * 0.85, dropM * 0.14);
     out.halfVerticalM = plumeH * 0.5;
-    out.softDepthM = Math.min(280, feature.dropM * 0.08);
+    out.softDepthM = Math.min(280, dropM * 0.08);
     out.density = 1.35;
     out.steps = 10;
     return;
   }
-  const baseH = feature.lipH - feature.dropM + Math.min(48, Math.max(6, feature.dropM * 0.14));
-  const spread = Math.max(feature.widthM * 1.45, Math.min(95, feature.dropM * 0.28 + 10));
-  const plumeH = Math.min(feature.dropM * 0.58 + 10, Math.max(12, feature.dropM * 0.36 + 8));
-  out.centerOffsetForwardM = feature.chuteRunM * 0.96;
+  const baseH = lipH - dropM + Math.min(48, Math.max(6, dropM * 0.14));
+  const spread = Math.max(widthM * 1.45, Math.min(95, dropM * 0.28 + 10));
+  const plumeH = Math.min(dropM * 0.58 + 10, Math.max(12, dropM * 0.36 + 8));
+  out.centerOffsetForwardM = chuteRunM * 0.96;
   out.centerH = baseH;
   out.halfAcrossM = spread;
   out.halfForwardM = spread * 0.95;
@@ -157,6 +162,7 @@ export function computeMistVolumeBounds(feature: WaterfallFeature): MistVolumeBo
     density: 0,
     steps: 0,
   };
+  if (!feature || typeof feature !== 'object') return out;
   writeMistVolumeBoundsInto(feature, out);
   return out;
 }
@@ -175,6 +181,7 @@ export function fillMistBillboardsIntoTs(
   maxBillboards: number,
   out: Float32Array,
 ): number {
+  if (!Array.isArray(visible) || !(out instanceof Float32Array)) return 0;
   const cap = Number.isFinite(maxBillboards)
     ? Math.min(Math.floor(maxBillboards), Math.floor(out.length / MIST_BILLBOARD_INSTANCE_FLOATS))
     : 0;
@@ -191,9 +198,22 @@ export function fillMistBillboardsIntoTs(
   const safeWindU = Number.isFinite(windU) ? windU : 0;
   let count = 0;
   for (let i = 0; i < visible.length && count < cap; i++) {
-    const v = visible[i] as VisibleWaterfall;
+    const v = visible[i];
+    if (!v || typeof v !== 'object' || !v.feature || typeof v.feature !== 'object') continue;
     const f = v.feature;
     if (f.kind === 'dryCascade' || !(f.dischargeM3s > 0)) continue;
+    if (
+      !Number.isFinite(v.lipMinusCamS) ||
+      !Number.isFinite(v.lipMinusCamU) ||
+      !Number.isFinite(f.lipH) ||
+      !Number.isFinite(f.dropM) ||
+      !Number.isFinite(f.widthM) ||
+      !Number.isFinite(f.chuteRunM) ||
+      !Number.isFinite(f.flowDirS) ||
+      !Number.isFinite(f.flowDirU)
+    ) {
+      continue;
+    }
 
     // Hero falls draw ray-marched volumes when close, crossfading to billboards smoothly (`1 - volumeWeight`).
     const billboardWeight = v.mistMode === 'volume' ? 1 - v.volumeWeight : 1;
@@ -283,6 +303,7 @@ export function fillMistVolumesInto(
   maxVolumes: number,
   out: Float32Array,
 ): number {
+  if (!Array.isArray(visible) || !(out instanceof Float32Array)) return 0;
   const cap = Number.isFinite(maxVolumes)
     ? Math.min(Math.floor(maxVolumes), Math.floor(out.length / MIST_VOLUME_INSTANCE_FLOATS))
     : 0;
@@ -291,11 +312,26 @@ export function fillMistVolumesInto(
   }
   let count = 0;
   for (let i = 0; i < visible.length && count < cap; i++) {
-    const v = visible[i] as VisibleWaterfall;
+    const v = visible[i];
+    if (!v || typeof v !== 'object' || !v.feature || typeof v.feature !== 'object') continue;
     if (v.mistMode !== 'volume' || !Number.isFinite(v.volumeWeight) || v.volumeWeight <= 0.005) {
       continue;
     }
     const f = v.feature;
+    if (
+      !Number.isFinite(v.lipMinusCamS) ||
+      !Number.isFinite(v.lipMinusCamU) ||
+      !Number.isFinite(v.distanceM) ||
+      !Number.isFinite(v.opacityScale) ||
+      !Number.isFinite(f.lipH) ||
+      !Number.isFinite(f.dropM) ||
+      !Number.isFinite(f.widthM) ||
+      !Number.isFinite(f.chuteRunM) ||
+      !Number.isFinite(f.flowDirS) ||
+      !Number.isFinite(f.flowDirU)
+    ) {
+      continue;
+    }
     writeMistVolumeBoundsInto(f, scratchBounds);
     const ds = v.lipMinusCamS + f.flowDirS * scratchBounds.centerOffsetForwardM;
     const du = v.lipMinusCamU + f.flowDirU * scratchBounds.centerOffsetForwardM;

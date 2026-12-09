@@ -86,13 +86,15 @@ function smoothstep(e0: number, e1: number, x: number): number {
 
 /** Max view distance for a feature in metres, scaling smoothly with drop height. */
 export function maxWaterfallDistanceM(feature: Pick<WaterfallFeature, 'kind' | 'dropM'>): number {
+  if (!feature || typeof feature !== 'object') return 12_000;
   if (feature.kind === 'rimCascade' || feature.kind === 'dryCascade') {
     return MAX_RIM_CASCADE_DIST_M;
   }
   if (feature.kind === 'rapids') {
     return 6_000;
   }
-  return Math.max(12_000, Math.min(80_000, feature.dropM * 140));
+  const safeDrop = Number.isFinite(feature.dropM) ? feature.dropM : 0;
+  return Math.max(12_000, Math.min(80_000, safeDrop * 140));
 }
 
 /** Evaluates culling, screen-space size, and tier mist mode for a single waterfall feature. */
@@ -105,6 +107,10 @@ export function evaluateWaterfallVisibility(
   out?: VisibleWaterfall,
 ): VisibleWaterfall | null {
   if (
+    !feature ||
+    typeof feature !== 'object' ||
+    !cam ||
+    typeof cam !== 'object' ||
     feature.kind === 'rapids' ||
     !Number.isFinite(circumferenceM) ||
     !(circumferenceM > 0) ||
@@ -257,15 +263,26 @@ export function cullWaterfallsInto(
   pool: VisibleWaterfall[],
   visible: VisibleWaterfall[],
 ): number {
+  if (!Array.isArray(visible)) return 0;
   visible.length = 0;
+  if (!Array.isArray(features) || !Array.isArray(pool) || !cam || typeof cam !== 'object') {
+    return 0;
+  }
   const cap = Number.isFinite(maxInstances) ? Math.floor(maxInstances) : 0;
-  const firstFeature = features[0];
+  let firstFeature: WaterfallFeature | undefined;
+  for (let i = 0; i < features.length; i++) {
+    const cand = features[i];
+    if (cand && typeof cand === 'object') {
+      firstFeature = cand;
+      break;
+    }
+  }
   if (cap <= 0 || !firstFeature) return 0;
 
   let poolIdx = 0;
   for (let i = 0; i < features.length; i++) {
-    const f = features[i] as WaterfallFeature;
-    if (f.kind === 'rapids') continue;
+    const f = features[i];
+    if (!f || typeof f !== 'object' || f.kind === 'rapids') continue;
     let slot = pool[poolIdx];
     if (!slot) {
       slot = {
@@ -330,18 +347,20 @@ export function cameraStateFromAbsS(
   heightPx: number,
   circumferenceM: number,
 ): WaterfallCameraState {
-  const wrapped = ((camAbsS % circumferenceM) + circumferenceM) % circumferenceM;
+  const validCirc = Number.isFinite(circumferenceM) && circumferenceM > 0;
+  const safeAbsS = validCirc && Number.isFinite(camAbsS) ? camAbsS : 0;
+  const wrapped = validCirc ? ((safeAbsS % circumferenceM) + circumferenceM) % circumferenceM : 0;
   const camTs0 = Math.floor(wrapped / TILE_BASE_M);
   const camS = wrapped - camTs0 * TILE_BASE_M;
   return {
     camTs0,
     camS,
-    camU,
-    camH,
-    yaw,
-    pitch,
-    fovRad,
-    aspect,
-    heightPx,
+    camU: Number.isFinite(camU) ? camU : 0,
+    camH: Number.isFinite(camH) ? camH : 0,
+    yaw: Number.isFinite(yaw) ? yaw : 0,
+    pitch: Number.isFinite(pitch) ? pitch : 0,
+    fovRad: Number.isFinite(fovRad) && fovRad > 0 && fovRad < Math.PI ? fovRad : 1.2,
+    aspect: Number.isFinite(aspect) && aspect > 0 ? aspect : 1,
+    heightPx: Number.isFinite(heightPx) && heightPx > 0 ? heightPx : 1,
   };
 }

@@ -263,6 +263,53 @@ describe('render-survey-lens (#1616, ?flags=gear)', () => {
     );
     expect(normMs).toBeLessThan(REAL_BUDGET_MS * 10);
   });
+
+  it('guards prototype modes, malformed marker/uniform arrays, and nullish FrameContext in SurveyLensPass', async () => {
+    expect(getSurveyLensProfile('toString' as never).modeCode).toBe(0);
+
+    const ring = debugRing();
+    const view = emptyViewState();
+    expect(
+      packSurveyLensUniformsInto({ active: true }, ring, view, false, new Float32Array(4)).active,
+    ).toBe(false);
+
+    const out = new Float32Array(SURVEY_LENS_UNIFORM_FLOATS);
+    const packed = packSurveyLensUniformsInto(
+      {
+        active: true,
+        ruinMarkers: [
+          null as never,
+          { ringPos: [] as never, radiusM: 50 },
+          { camRelPosM: [Number.NaN, 0, 0], radiusM: 50 },
+          { camRelPosM: [10, 20, 30], radiusM: 80 },
+        ],
+      },
+      ring,
+      view,
+      false,
+      out,
+    );
+    expect(packed.active).toBe(true);
+    expect(packed.markerCount).toBe(1);
+
+    const gpu = makeMockGpu();
+    vi.stubGlobal('GPUShaderStage', { FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    try {
+      const pass = createSurveyLensPass() as SurveyLensPass;
+      await pass.init(gpu.device, ring);
+      pass.setLensState({ active: true });
+      pass.encode(null as never);
+      expect(pass.stats.lastDrawn).toBe(false);
+      pass.setRing(null as never);
+      pass.encode({ encoder: null } as never);
+      expect(pass.stats.lastDrawn).toBe(false);
+      pass.destroy();
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 function SURVEY_SHADER_NOT_EMPTY(src: string): boolean {

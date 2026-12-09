@@ -140,6 +140,7 @@ export function tryFillMistBillboardsWasm(
   maxBillboards: number,
   out: Float32Array,
 ): number | null {
+  if (!Array.isArray(visible) || !(out instanceof Float32Array)) return 0;
   const kernel = getMistWasmKernel();
   if (!kernel) return null;
 
@@ -164,9 +165,22 @@ export function tryFillMistBillboardsWasm(
   while (idx < visible.length && totalWritten < cap) {
     let slotCount = 0;
     while (idx < visible.length && slotCount < MAX_BATCH_VIS) {
-      const v = visible[idx++] as VisibleWaterfall;
+      const v = visible[idx++];
+      if (!v || typeof v !== 'object' || !v.feature || typeof v.feature !== 'object') continue;
       const f = v.feature;
       if (f.kind === 'dryCascade' || !(f.dischargeM3s > 0)) continue;
+      if (
+        !Number.isFinite(v.lipMinusCamS) ||
+        !Number.isFinite(v.lipMinusCamU) ||
+        !Number.isFinite(f.lipH) ||
+        !Number.isFinite(f.dropM) ||
+        !Number.isFinite(f.widthM) ||
+        !Number.isFinite(f.chuteRunM) ||
+        !Number.isFinite(f.flowDirS) ||
+        !Number.isFinite(f.flowDirU)
+      ) {
+        continue;
+      }
       const billboardWeight = v.mistMode === 'volume' ? 1 - v.volumeWeight : 1;
       const effWeight = v.opacityScale * billboardWeight;
       if (!Number.isFinite(effWeight) || effWeight <= 0.005) continue;
@@ -180,18 +194,23 @@ export function tryFillMistBillboardsWasm(
     let startPuff = 0;
     while (startVis < slotCount && totalWritten < cap) {
       const batchCap = Math.min(MAX_BATCH_BILLBOARDS, cap - totalWritten);
-      const produced = kernel.exports.bakeMistBillboards(
-        slotCount,
-        startVis,
-        startPuff,
-        camH,
-        radiusM,
-        timeS,
-        safeWindS,
-        safeWindU,
-        batchCap,
-      );
-      if (produced > 0) {
+      let produced: number;
+      try {
+        produced = kernel.exports.bakeMistBillboards(
+          slotCount,
+          startVis,
+          startPuff,
+          camH,
+          radiusM,
+          timeS,
+          safeWindS,
+          safeWindU,
+          batchCap,
+        );
+      } catch {
+        return null;
+      }
+      if (produced > 0 && produced <= batchCap) {
         out.set(
           kernel.outF32.subarray(0, produced * MIST_BILLBOARD_FLOATS),
           totalWritten * MIST_BILLBOARD_FLOATS,

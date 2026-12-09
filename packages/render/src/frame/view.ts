@@ -115,6 +115,9 @@ export function interpolateView(
   circumferenceM: number,
   out: ViewState,
 ): ViewState {
+  if (!snap || typeof snap !== 'object' || !out || typeof out !== 'object') {
+    return out;
+  }
   const a = Number.isFinite(alpha) ? Math.min(1, Math.max(0, alpha)) : 0;
   const curTs0 = Number.isFinite(snap.ts0) ? snap.ts0 : 0;
   const curS = Number.isFinite(snap.s) ? snap.s : 0;
@@ -160,7 +163,7 @@ export function interpolateView(
   out.tickTimeMs = snap.tickTimeMs;
   let yaw = Number.isFinite(snap.yaw) ? snap.yaw : 0;
   let pitch = Number.isFinite(snap.pitch) ? snap.pitch : 0;
-  if (haveInput) {
+  if (haveInput && input && typeof input === 'object') {
     // Only the look the sim has not folded in yet (T3).
     const dx = input.lookAccumX - snap.lookConsumedX;
     const dy = input.lookAccumY - snap.lookConsumedY;
@@ -183,7 +186,12 @@ export function updateOrigin(
   circumferenceM: number,
   toCamera: Float64Array,
 ): boolean {
+  if (!toCamera || toCamera.length < 3) return false;
   if (
+    !origin ||
+    typeof origin !== 'object' ||
+    !cam ||
+    typeof cam !== 'object' ||
     !Number.isFinite(circumferenceM) ||
     circumferenceM <= 0 ||
     !Number.isFinite(cam.ts0) ||
