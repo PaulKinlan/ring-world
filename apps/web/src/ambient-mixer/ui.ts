@@ -414,9 +414,17 @@ export function createAmbientMixerUi(
     callbacks.onReset?.();
     liveRegion.textContent = 'Reset to Ringworld Natural.';
   };
+  const onHudKeyDown = (e: KeyboardEvent) => {
+    if (!e) return;
+    const isEscape = e.code === 'Escape' || e.key === 'Escape';
+    const isToggle = e.code === 'KeyA' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (isEscape || isToggle) return;
+    e.stopPropagation();
+  };
 
   toggleButton.addEventListener('click', onToggleClick);
   resetButton.addEventListener('click', onResetClick);
+  hud.addEventListener('keydown', onHudKeyDown);
 
   doc.body.append(hud);
   syncVisibility();
@@ -469,6 +477,7 @@ export function createAmbientMixerUi(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      hud.removeEventListener('keydown', onHudKeyDown);
       toggleButton.removeEventListener('click', onToggleClick);
       resetButton.removeEventListener('click', onResetClick);
       for (const entry of presetButtons.values()) {

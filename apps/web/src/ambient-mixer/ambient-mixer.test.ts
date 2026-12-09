@@ -287,6 +287,32 @@ describe('ambient-mixer acoustic state, presets, persistence & #5106 HUD', () =>
     muteWind?.dispatchEvent({ type: 'click' });
     expect(ctrl.getSnapshot().state.channels.wind.muted).toBe(true);
 
+    // Drawer keydown boundary stops Space/arrows from bubbling to game jump while passing Escape & Shift+A.
+    let spaceStopped = false;
+    hud?.dispatchEvent({
+      type: 'keydown',
+      code: 'Space',
+      shiftKey: false,
+      stopPropagation: () => {
+        spaceStopped = true;
+      },
+    } as unknown as KeyboardEvent);
+    expect(spaceStopped).toBe(true);
+
+    let toggleStopped = false;
+    hud?.dispatchEvent({
+      type: 'keydown',
+      code: AMBIENT_MIXER_TOGGLE_KEY,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      stopPropagation: () => {
+        toggleStopped = true;
+      },
+    } as unknown as KeyboardEvent);
+    expect(toggleStopped).toBe(false);
+
     // Shift+A toggles drawer cleanly.
     let prevented = false;
     win.dispatchEvent({
