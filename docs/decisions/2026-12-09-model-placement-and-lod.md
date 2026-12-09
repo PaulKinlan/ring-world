@@ -14,9 +14,10 @@ The import tool, worldgen placement and the workbench all need the same answer.
 
 ## Decision
 
-1. **Axes.** model (x, y, z) -> local (s, u, h) = (x, -z, y). It is a proper rotation, so the
-   file's counter-clockwise front faces become the clockwise front faces of the render
-   conventions with no index flip. At yaw 0 the model's +x points along +s; yaw turns +s
+1. **Axes.** model (x, y, z) -> local (s, u, h) = (z, x, y). It is a proper rotation (a
+   cyclic swap), so the file's counter-clockwise front faces become the clockwise front
+   faces of the render conventions with no index flip. At yaw 0 the model's nose (+z,
+   glTF's forward, as the flycycle is built) points along +s and its +x to +u; yaw turns +s
    toward +u, as the camera's yaw does. Normals in the file are octahedral over the model's
    own axes (snorm16, +z the pole).
 2. **Curvature.** Each instance is tilted by the ring's curvature at its position (arc x / R),
@@ -33,8 +34,8 @@ The import tool, worldgen placement and the workbench all need the same answer.
 
 ## Consequences
 
-- `tools-model-glb` should write files in this orientation (glTF is already right-handed +y
-  up; its "forward" +z becomes -u).
+- `tools-model-glb` and the asset tasks keep glTF's orientation (right-handed, +y up, nose
+  +z); nothing is flipped on import.
 - `worldgen-model-sites` yaw is in the same sense as the camera's yaw.
 - A future contract field can move the thresholds per kind if props and stations need
   different numbers.

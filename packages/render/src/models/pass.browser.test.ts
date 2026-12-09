@@ -454,6 +454,35 @@ describe('ModelPass one frame (WebGPU)', () => {
     const frontDepth = (await r.readDepth())[pixelOf(r.view, front)] as number;
     expect(frontDepth).toBeCloseTo(NEAR_M / frontDist, 4);
 
+    // Orientation: a model whose body sits 2 m along its nose (+z) and drawn at half scale
+    // 4 m ahead lands where the plain cube 8 m ahead does when yaw is 0 (nose along +s), and
+    // 4 m to the right (+u) when yaw is pi/2.
+    const refDepth = await r.readDepth();
+    const nosed = cubeModel();
+    for (let i = 2; i < nosed.positions.length; i += 3) {
+      nosed.positions[i] = (nosed.positions[i] as number) + 2;
+    }
+    const nosePass = new ModelPass({ getModel: () => nosed });
+    await nosePass.init(r.device, r.ring);
+    cleanups.push(() => nosePass.destroy());
+    nosePass.setInstances(instances([CUBE_X - 4, 0, GROUND_Z, 0, 2, 1]), 1);
+    r.frame(() => nosePass.encode(r.ctx));
+    const noseDepth = await r.readDepth();
+    let maxRel = 0;
+    for (let i = 0; i < W * H; i++) {
+      const a = refDepth[i] as number;
+      const b = noseDepth[i] as number;
+      if ((a === 0) !== (b === 0)) maxRel = 1;
+      else if (a > 0) maxRel = Math.max(maxRel, Math.abs(a - b) / a);
+    }
+    expect(maxRel).toBeLessThan(1e-3);
+    nosePass.setInstances(instances([CUBE_X - 4, -4, GROUND_Z, Math.PI / 2, 2, 1]), 1);
+    r.frame(() => nosePass.encode(r.ctx));
+    const turned = await r.readDepth();
+    expect(turned[pixelOf(r.view, [CUBE_X - 4, 0, GROUND_Z + 1])]).toBeGreaterThan(0);
+    // Where yaw 0 would have put it: empty.
+    expect(turned[pixelOf(r.view, [CUBE_X, -4, GROUND_Z + 1])]).toBe(0);
+
     // Behind the camera: nothing on screen, but it stays in the shadow list.
     r.pass.setInstances(instances([-8, 0, GROUND_Z, 0, 2, 1]), 1);
     r.litFrame();

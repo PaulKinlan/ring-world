@@ -12,6 +12,14 @@ Tool: Claude Code (Opus 5.5), project thread "Build the model render pass". Raw 
   band), `projectedSizePx`, and `ditherKeepRange` which turns a cross-fade share and the
   instance's draw-distance `fade` into complementary dither ranges. No logarithm outside the
   bands. Node tests in `lod.test.ts`.
+- `model.wgsl.ts`: uses the same `ModelSurfaceInput` / `ModelSurface` structs as
+  render-model-weathering (PR #1128), so its `modelSurface()` drops in: the pass passes the
+  model-space position, the local-frame normal and the ring's local up, the raw masks and the
+  tint seed, and lights albedo, roughness, metallic and occlusion. When that lands, its
+  material uniform needs a binding in the pass (group 0, binding 2 is free): a small
+  follow-up for whoever wires it (models-integration #1116 or the weathering PR).
+- Model nose (+z, glTF's forward, as the flycycle #1105 is built) points along +s at yaw 0;
+  a browser test checks the nose direction and the yaw sense.
 - `model.wgsl.ts`: placement (model axes to the local frame, yaw, scale, ring curvature tilt),
   the placeholder `modelSurface()` (neutral stone from the mask word: material id, baked AO,
   edge wear; render-model-weathering replaces this one function), the prepass (normal,

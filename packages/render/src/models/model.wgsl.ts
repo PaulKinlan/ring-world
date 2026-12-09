@@ -5,10 +5,11 @@
 // Spaces. A model file is in metres, right-handed, +y up, origin at the centre of its base
 // (core models.ts). The frame is the camera's local frame: x = +s, y = +u, z = up, camera
 // at the origin. The model is placed with
-//   model (x, y, z) -> local (s, u, h) = (x, -z, y)
-// which is a proper rotation, so the file's counter-clockwise front faces become the
-// clockwise front faces the render conventions use, with no index flip. At yaw 0 the
-// model's +x points along +s; yaw turns +s toward +u, as the camera's yaw does. Then the
+//   model (x, y, z) -> local (s, u, h) = (z, x, y)
+// which is a proper rotation (a cyclic swap), so the file's counter-clockwise front faces
+// become the clockwise front faces the render conventions use, with no index flip. At yaw 0
+// the model's nose (+z, glTF's forward) points along +s and its +x to +u, the camera's right
+// when it faces +s; yaw turns +s toward +u, as the camera's yaw does. Then the
 // instance is scaled, tilted by the ring's curvature at its position (arc x / R, as
 // `cylinderRotateNormal` turns terrain normals) and moved to its camera-relative position.
 //
@@ -66,8 +67,8 @@ struct ModelPlaced {
 
 // Model space (right-handed, +y up) to the local frame, by the instance's yaw.
 fn modelToLocal(v: vec3<f32>, yaw: f32) -> vec3<f32> {
-  let s = v.x;
-  let u = -v.z;
+  let s = v.z;
+  let u = v.x;
   let c = cos(yaw);
   let sn = sin(yaw);
   return vec3<f32>(s * c - u * sn, s * sn + u * c, v.y);
@@ -103,39 +104,42 @@ fn modelDitherKeep(fragXY: vec2<f32>, keepLo: f32, keepHi: f32) -> bool {
  * structs may grow fields); everything else reads only `ModelSurface`.
  */
 export const MODEL_SURFACE_WGSL = /* wgsl */ `
-struct ModelSurfaceIn {
-  materialId: u32,
-  ambientOcclusion: f32, // baked, 0..1, 1 is open
-  edgeWear: f32,         // 0..1
-  uv: vec2<f32>,
-  tintSeed: f32,         // 0..1 per instance
-  normal: vec3<f32>,     // unit, local frame
-  camRelPos: vec3<f32>,
-  modelPos: vec3<f32>,   // metres, model space, unscaled
-};
+// The same structs as render-model-weathering's material (PR #1128), so its modelSurface()
+// drops in for this one with no change to the pass's shaders.
+struct ModelSurfaceInput {
+  // Model-space position in metres (+y up).
+  objPos: vec3<f32>,
+  // Unit normal and the ring's local up (+h), both in the camera's local frame.
+  normal: vec3<f32>,
+  up: vec3<f32>,
+  // The vertex masks as unorm8x4 reads them: (materialId / 255, ambient occlusion, edge wear, spare).
+  masks: vec4<f32>,
+  // 0..1 per instance (MODEL_INSTANCE_FIELD.tintSeed).
+  tintSeed: f32,
+}
 
 struct ModelSurface {
-  albedo: vec3<f32>,
+  albedo: vec3<f32>, // linear RGB
   roughness: f32,
-  normal: vec3<f32>,
-  ambientOcclusion: f32,
-};
+  metallic: f32,
+  occlusion: f32, // scales the ambient (sky and bounce) term only
+}
 
 fn modelHash11(x: f32) -> f32 {
   return fract(sin(x * 127.1 + 311.7) * 43758.5453);
 }
 
-// Neutral stone: a mid grey that each material id and instance nudges a little, lighter on
-// worn edges, rough, darkened by the baked occlusion. No colour lives in a model.
-fn modelSurface(s: ModelSurfaceIn) -> ModelSurface {
-  let matShift = (modelHash11(f32(s.materialId)) - 0.5) * 0.08;
-  let seedShift = (s.tintSeed - 0.5) * 0.06;
-  let grey = 0.30 + matShift + seedShift + 0.10 * s.edgeWear;
+// Placeholder: neutral stone, a mid grey that each material id and instance nudges a little,
+// lighter on worn edges, rough, with the baked occlusion. No colour lives in a model.
+fn modelSurface(i: ModelSurfaceInput) -> ModelSurface {
+  let materialId = round(i.masks.x * 255.0);
+  let edgeWear = i.masks.z;
+  let grey = 0.30 + (modelHash11(materialId) - 0.5) * 0.08 + (i.tintSeed - 0.5) * 0.06 + 0.10 * edgeWear;
   var out: ModelSurface;
   out.albedo = vec3<f32>(grey * 1.03, grey, grey * 0.95);
-  out.roughness = clamp(0.84 - 0.18 * s.edgeWear, 0.0, 1.0);
-  out.normal = s.normal;
-  out.ambientOcclusion = mix(0.35, 1.0, s.ambientOcclusion);
+  out.roughness = clamp(0.84 - 0.18 * edgeWear, 0.0, 1.0);
+  out.metallic = 0.0;
+  out.occlusion = mix(0.35, 1.0, i.masks.y);
   return out;
 }
 `;
@@ -149,6 +153,7 @@ struct ModelVOut {
   @location(3) masks: vec4<f32>,
   @location(4) modelPos: vec3<f32>,
   @location(5) @interpolate(flat) inst: vec3<f32>, // keepLo, keepHi, tintSeed
+  @location(6) @interpolate(flat) up: vec3<f32>, // the ring's local up at the instance
 };
 
 @vertex
@@ -163,24 +168,30 @@ fn vs(v: ModelVertexIn) -> ModelVOut {
   out.masks = v.masks;
   out.modelPos = v.position;
   out.inst = vec3<f32>(inst.keepLo, inst.keepHi, inst.tintSeed);
+  out.up = cylinderRotateNormal(vec3<f32>(0.0, 0.0, 1.0), inst.pos.x, frame.ring.x);
   return out;
 }
 
-fn modelSurfaceOf(in: ModelVOut, frontFacing: bool) -> ModelSurface {
+struct ModelShading {
+  surf: ModelSurface,
+  normal: vec3<f32>,
+};
+
+fn modelShadingOf(in: ModelVOut, frontFacing: bool) -> ModelShading {
   var n = normalize(in.normal);
   if (!frontFacing) {
     n = -n;
   }
-  var s: ModelSurfaceIn;
-  s.materialId = u32(round(in.masks.x * 255.0));
-  s.ambientOcclusion = in.masks.y;
-  s.edgeWear = in.masks.z;
-  s.uv = in.uv;
-  s.tintSeed = in.inst.z;
+  var s: ModelSurfaceInput;
+  s.objPos = in.modelPos;
   s.normal = n;
-  s.camRelPos = in.camRelPos;
-  s.modelPos = in.modelPos;
-  return modelSurface(s);
+  s.up = in.up;
+  s.masks = in.masks;
+  s.tintSeed = in.inst.z;
+  var out: ModelShading;
+  out.surf = modelSurface(s);
+  out.normal = n;
+  return out;
 }
 `;
 
@@ -191,7 +202,7 @@ struct ModelPrepassOut {
 };
 
 fn modelPrepassOut(in: ModelVOut, frontFacing: bool) -> ModelPrepassOut {
-  let surf = modelSurfaceOf(in, frontFacing);
+  let sh = modelShadingOf(in, frontFacing);
   // Unjittered screen uv now and last frame (as terrain): models do not move yet, so the
   // motion is the camera's.
   let curUv =
@@ -205,7 +216,7 @@ fn modelPrepassOut(in: ModelVOut, frontFacing: bool) -> ModelPrepassOut {
   }
   var out: ModelPrepassOut;
   out.normalRoughness =
-    vec4<f32>(octEncode(surf.normal), surf.roughness, ${MODEL_MATERIAL_FLAG}.0 / 255.0);
+    vec4<f32>(octEncode(sh.normal), sh.surf.roughness, ${MODEL_MATERIAL_FLAG}.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
@@ -230,8 +241,9 @@ const LIT_WGSL = /* wgsl */ `
 // and screen-space ambient occlusion through ambientAt. Aerial perspective is added later
 // by the atmosphere pass from depth, as for every opaque surface.
 fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
-  let surf = modelSurfaceOf(in, frontFacing);
-  let N = surf.normal;
+  let sh = modelShadingOf(in, frontFacing);
+  let surf = sh.surf;
+  let N = sh.normal;
   let dist2 = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(dist2, 1e-8));
   let distM = dist2 * invDist;
@@ -247,8 +259,10 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
     let H = normalize(L + V);
     let ndoth = max(dot(N, H), 0.0);
     let shininess = mix(96.0, 4.0, surf.roughness * surf.roughness);
-    let specWeight = mix(0.32, 0.02, surf.roughness);
-    spec = sunCol * (pow(ndoth, shininess) * specWeight * sunVis);
+    // Metals reflect in their own colour and have no diffuse.
+    let specWeight = mix(mix(0.32, 0.02, surf.roughness), 1.0, surf.metallic * (1.0 - surf.roughness));
+    let specTint = mix(vec3<f32>(1.0), surf.albedo, surf.metallic);
+    spec = sunCol * specTint * (pow(ndoth, shininess) * specWeight * sunVis);
   }
 
   var shadow = 1.0;
@@ -256,14 +270,15 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
     shadow = shadowAt(in.camRelPos, N);
   }
   let screenUv = in.pos.xy * frame.internalSize.zw;
-  let ao = ambientAt(screenUv, surf.ambientOcclusion, distM);
+  let ao = ambientAt(screenUv, surf.occlusion, distM);
 
   let skyOcc = 0.50 + 0.50 * ndotl;
   let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis) * skyOcc;
   let groundFill = vec3<f32>(0.04, 0.035, 0.03) * (0.15 + 0.85 * sunVis);
   let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
-  let diffuse = surf.albedo * sunCol * (ndotl * sunVis * 2.2);
-  let color = surf.albedo * hemi * ao + (diffuse + spec) * shadow;
+  let diffuseAlbedo = surf.albedo * (1.0 - surf.metallic);
+  let diffuse = diffuseAlbedo * sunCol * (ndotl * sunVis * 2.2);
+  let color = diffuseAlbedo * hemi * ao + (diffuse + spec) * shadow;
   return vec4<f32>(color, 1.0);
 }
 
