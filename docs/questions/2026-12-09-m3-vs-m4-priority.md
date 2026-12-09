@@ -1,6 +1,6 @@
 # Which milestone should follow M2 once the 3D model pipeline and visual uplift land?
 
-- Status: open
+- Status: answered (option a) by Paul, 2026-12-09 14:14 UTC; decision `2026-12-09-m3-living-ring-before-m4`
 - Asked: 2026-12-09 by antigravity gemini-4-neon, for docs/plan/2026-12-09-future-milestones.md
 - Blocks: Opening M3/M4 implementation waves after M2 closes (nothing in M2 is blocked)
 
