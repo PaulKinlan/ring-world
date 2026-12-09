@@ -334,11 +334,18 @@ export class CraftPass implements RenderPass {
 
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
-      const w = Number.isFinite(ctx.width) && ctx.width >= 1 ? Math.floor(ctx.width) : 0;
-      const h = Number.isFinite(ctx.height) && ctx.height >= 1 ? Math.floor(ctx.height) : 0;
+      const targets = (ctx as HifiFrameContext).targets;
+      const rawW = targets ? targets.internalWidth : ctx.width;
+      const rawH = targets ? targets.internalHeight : ctx.height;
+      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
-        shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        shared.encoder.setScissorRect(0, 0, w, h);
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, w, h, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, w, h);
+        }
       }
       this.#recordDraws(shared.encoder, framePipeline, trailPipeline, res);
       this.#lastDrawnFrameVerts = res.frameVertCount;
@@ -347,12 +354,14 @@ export class CraftPass implements RenderPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    const rp = ctx.encoder.beginRenderPass(this.#passDesc);
+    let rp: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
       this.#recordDraws(rp, framePipeline, trailPipeline, res);
     } finally {
-      rp.end();
+      rp?.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
     this.#lastDrawnFrameVerts = res.frameVertCount;
     this.#lastDrawnTrails = res.trailCount;

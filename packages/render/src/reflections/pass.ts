@@ -4,6 +4,7 @@
 // water SSR, 3x3-clamped temporal resolve, and optional hero wet-opaque SSR) share a single
 // `GPUComputePassEncoder` to stay lean on tile-based GPUs (Apple Metal 3).
 import {
+  absS,
   type FrameTargets,
   PASS_ORDER,
   type Quality,
@@ -12,6 +13,8 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { computeAtmosWarmth } from '../atmosphere/lut.ts';
 import type { HifiAtmosphereResources } from '../atmosphere-hifi/index.ts';
 import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { DEFAULT_ARCH_BRIGHTNESS, type ProbeLightState, ReflectionProbe } from './probe.ts';
@@ -21,11 +24,16 @@ import {
   DEFAULT_TEMPORAL_ALPHA,
   SsrEngine,
   type SsrPrepareOptions,
+  ssrConfigForQuality,
 } from './ssr.ts';
 
 interface AtmospherePassLike extends RenderPass {
   readonly resources?: HifiAtmosphereResources | null;
   readonly stats?: { readonly skyViewRebuilds?: number };
+}
+
+interface PrepassPassLike extends RenderPass {
+  readonly stats?: { readonly waterDrawers?: number };
 }
 
 const REFLECTION_FORMAT = RENDER_TARGETS.reflection.format;
@@ -45,6 +53,7 @@ export interface ReflectionFrameContext extends Omit<HifiFrameContext, 'targets'
   sunDir?: readonly [number, number, number];
   skyLight?: number;
   warmth?: number;
+  sunVisible?: number;
   archBrightness?: number;
   /** Optional explicit Hillaire `SkyViewLUT` resources from `render-atmosphere-hifi` (#154). */
   atmosphere?: HifiAtmosphereResources | null;
@@ -87,7 +96,10 @@ export interface StandaloneReflectionsOptions {
   readonly sunDir: readonly [number, number, number];
   readonly skyLight: number;
   readonly warmth: number;
+  readonly sunVisible?: number;
   readonly archBrightness?: number;
+  /** False when the prepass confirmed zero water tiles this frame (enables dry-frame fast path). */
+  readonly hasWaterSurface?: boolean;
   readonly skyView?: GPUTextureView | null;
   readonly skyViewSampler?: GPUSampler | null;
   readonly skyViewRevision?: number;
@@ -116,6 +128,12 @@ export class ReflectionsPass implements FrameHookPass {
     temporalAlpha: DEFAULT_TEMPORAL_ALPHA,
     enableWetOpaque: true,
   };
+  readonly #localLight = createLightSample();
+  readonly #sunDirScratch: [number, number, number] = [
+    DEFAULT_SUN[0],
+    DEFAULT_SUN[1],
+    DEFAULT_SUN[2],
+  ];
   readonly #probeLight: {
     ring: RingSpec;
     sunDir: readonly [number, number, number];
@@ -123,6 +141,7 @@ export class ReflectionsPass implements FrameHookPass {
     skyLight: number;
     warmth: number;
     archBrightness: number;
+    sunVisible: number;
   } = {
     ring: undefined as unknown as RingSpec,
     sunDir: DEFAULT_SUN,
@@ -130,6 +149,7 @@ export class ReflectionsPass implements FrameHookPass {
     skyLight: 1,
     warmth: 0.25,
     archBrightness: DEFAULT_ARCH_BRIGHTNESS,
+    sunVisible: 1,
   };
   readonly #ssrOpts: {
     frameUniforms: GPUBuffer;
@@ -200,7 +220,9 @@ export class ReflectionsPass implements FrameHookPass {
     sunDir: readonly [number, number, number];
     skyLight: number;
     warmth: number;
+    sunVisible: number;
     archBrightness: number;
+    hasWaterSurface: boolean;
     skyView: GPUTextureView | null;
     skyViewSampler: GPUSampler | null;
     skyViewRevision: number;
@@ -227,7 +249,9 @@ export class ReflectionsPass implements FrameHookPass {
     sunDir: DEFAULT_SUN,
     skyLight: 1,
     warmth: 0.25,
+    sunVisible: 1,
     archBrightness: DEFAULT_ARCH_BRIGHTNESS,
+    hasWaterSurface: true,
     skyView: null,
     skyViewSampler: null,
     skyViewRevision: 0,
@@ -314,7 +338,37 @@ export class ReflectionsPass implements FrameHookPass {
     o.motionView = targets.views.motion ?? null;
     o.colorViewForWetAdd = ctx.colorView;
     o.colorFormat = REFLECTION_FORMAT;
-    o.copyToReflectionTexture = targets.textures?.reflection ?? targets.reflectionTexture ?? null;
+    let hasWaterSurface = true;
+    let atmoRes = ctx.atmosphere ?? this.#explicitAtmo;
+    let atmoRev =
+      ctx.atmosphere !== undefined
+        ? (ctx.atmosphereSkyViewRevision ?? 0)
+        : this.#explicitAtmoRevision;
+    if (ctx.passes) {
+      const checkPrepass = ctx.prepassRan === true;
+      for (let i = 0; i < ctx.passes.length; i++) {
+        const p = ctx.passes[i];
+        if (!p) continue;
+        if (!atmoRes) {
+          const ap = p as AtmospherePassLike;
+          if (ap.resources?.skyView && ap.resources.lutSampler) {
+            atmoRes = ap.resources;
+            atmoRev = ap.stats?.skyViewRebuilds ?? 0;
+          }
+        }
+        if (checkPrepass && p.order === PASS_ORDER.prepass) {
+          const pp = p as PrepassPassLike;
+          if (typeof pp.stats?.waterDrawers === 'number') {
+            hasWaterSurface = pp.stats.waterDrawers > 0;
+          }
+        }
+      }
+    }
+
+    o.copyToReflectionTexture = hasWaterSurface
+      ? (targets.textures?.reflection ?? targets.reflectionTexture ?? null)
+      : null;
+    o.hasWaterSurface = hasWaterSurface;
     o.sceneWidth = targets.internalWidth;
     o.sceneHeight = targets.internalHeight;
     o.quality = ctx.quality;
@@ -326,28 +380,63 @@ export class ReflectionsPass implements FrameHookPass {
       ctx.waterHeightCamRelM !== undefined && Number.isFinite(ctx.waterHeightCamRelM)
         ? ctx.waterHeightCamRelM
         : -camHM;
-    o.sunDir = ctx.sunDir ?? DEFAULT_SUN;
-    o.skyLight = ctx.skyLight !== undefined && Number.isFinite(ctx.skyLight) ? ctx.skyLight : 1.0;
-    o.warmth = ctx.warmth !== undefined && Number.isFinite(ctx.warmth) ? ctx.warmth : 0.25;
+
+    // Derive live star direction, sky brightness, twilight warmth, and occultation from
+    // @arcward/light whenever explicit test/workbench overrides are not supplied (#1258).
+    const ring = this.#ring;
+    const needLiveLight =
+      ring !== null &&
+      (ctx.sunDir === undefined ||
+        ctx.skyLight === undefined ||
+        ctx.warmth === undefined ||
+        ctx.sunVisible === undefined);
+    let liveSunDir: readonly [number, number, number] = DEFAULT_SUN;
+    let liveSkyLight = 1.0;
+    let liveWarmth = 0.25;
+    let liveSunVisible = 1.0;
+    if (needLiveLight) {
+      const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
+      const camUClamped = halfW > 0 ? Math.min(halfW, Math.max(-halfW, camUM)) : 0;
+      const posRef = ctx.view ?? ctx.origin;
+      const rawAbsS = posRef ? absS(posRef) : Number.NaN;
+      const safeAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+      const rawTimeS = ctx.timeS ?? ctx.view?.timeS;
+      const safeTimeS = rawTimeS !== undefined && Number.isFinite(rawTimeS) ? rawTimeS : 0;
+      lightAtInto(ring, safeAbsS, camUClamped, safeTimeS, this.#localLight);
+      const sd = this.#localLight.sunDirLocal;
+      const sx = Number.isFinite(sd[0]) ? sd[0] : 0;
+      const sy = Number.isFinite(sd[1]) ? sd[1] : 0;
+      const sz = Number.isFinite(sd[2]) ? sd[2] : 1;
+      const sLen = Math.hypot(sx, sy, sz);
+      if (Number.isFinite(sLen) && sLen > 1e-5) {
+        this.#sunDirScratch[0] = sx / sLen;
+        this.#sunDirScratch[1] = sy / sLen;
+        this.#sunDirScratch[2] = sz / sLen;
+        liveSunDir = this.#sunDirScratch;
+      }
+      liveSkyLight =
+        Number.isFinite(this.#localLight.skyLight) && this.#localLight.skyLight >= 0
+          ? this.#localLight.skyLight
+          : 0;
+      liveSunVisible = Number.isFinite(this.#localLight.sunVisible)
+        ? Math.min(1, Math.max(0, this.#localLight.sunVisible))
+        : 0;
+      const rawWarmth = computeAtmosWarmth(ring.light.kind, liveSunVisible, liveSunDir[2]);
+      liveWarmth = Number.isFinite(rawWarmth) ? Math.min(1, Math.max(0, rawWarmth)) : 0;
+    }
+
+    o.sunDir = ctx.sunDir ?? liveSunDir;
+    o.skyLight =
+      ctx.skyLight !== undefined && Number.isFinite(ctx.skyLight) ? ctx.skyLight : liveSkyLight;
+    o.warmth = ctx.warmth !== undefined && Number.isFinite(ctx.warmth) ? ctx.warmth : liveWarmth;
+    o.sunVisible =
+      ctx.sunVisible !== undefined && Number.isFinite(ctx.sunVisible)
+        ? ctx.sunVisible
+        : liveSunVisible;
     o.archBrightness =
       ctx.archBrightness !== undefined && Number.isFinite(ctx.archBrightness)
         ? ctx.archBrightness
         : DEFAULT_ARCH_BRIGHTNESS;
-    let atmoRes = ctx.atmosphere ?? this.#explicitAtmo;
-    let atmoRev =
-      ctx.atmosphere !== undefined
-        ? (ctx.atmosphereSkyViewRevision ?? 0)
-        : this.#explicitAtmoRevision;
-    if (!atmoRes && ctx.passes) {
-      for (let i = 0; i < ctx.passes.length; i++) {
-        const p = ctx.passes[i] as AtmospherePassLike;
-        if (p.resources?.skyView && p.resources.lutSampler) {
-          atmoRes = p.resources;
-          atmoRev = p.stats?.skyViewRebuilds ?? 0;
-          break;
-        }
-      }
-    }
     o.skyView = atmoRes?.skyView ?? null;
     o.skyViewSampler = atmoRes?.lutSampler ?? null;
     o.skyViewRevision = atmoRev;
@@ -369,6 +458,7 @@ export class ReflectionsPass implements FrameHookPass {
     pl.sunColor = ring.star.colorRGB;
     pl.skyLight = opts.skyLight;
     pl.warmth = opts.warmth;
+    pl.sunVisible = opts.sunVisible ?? 1;
     pl.archBrightness = opts.archBrightness ?? DEFAULT_ARCH_BRIGHTNESS;
     probe.prepare(
       pl as ProbeLightState,
@@ -378,6 +468,23 @@ export class ReflectionsPass implements FrameHookPass {
       opts.skyViewSampler ?? null,
       opts.skyViewRevision ?? 0,
     );
+
+    const wantWetOpaque =
+      this.#tuning.enableWetOpaque &&
+      opts.colorViewForWetAdd != null &&
+      opts.normalRoughnessView != null &&
+      ssrConfigForQuality(opts.quality).ssrOpaque;
+    if (opts.hasWaterSurface === false && !wantWetOpaque) {
+      ssr.drainRetired();
+      ssr.resetHistory();
+      if (probe.pendingDispatch) {
+        const pass = opts.encoder.beginComputePass(this.#classifyPassDesc);
+        probe.encodeIntoPass(pass);
+        pass.end();
+      }
+      this.#frameCounter++;
+      return;
+    }
 
     const so = this.#ssrOpts;
     so.frameUniforms = opts.frameUniforms;
