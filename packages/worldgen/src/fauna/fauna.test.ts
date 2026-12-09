@@ -422,4 +422,104 @@ describe('worldgen-fauna', () => {
     const tileWithBadEco = placeFaunaCell(ctx, fullCat, 3, 0, 0.2, badEco);
     assertHerdTileStructure(tileWithBadEco, fullCat);
   });
+
+  it('guards null ctx/catalog/options, non-array pools, null species entries, malformed herdSize, and structurally broken ecology (#1644)', () => {
+    const spec = makeSpec('small', 'fauna-guards-1644', { oceanFraction: 0.4 });
+    const ctx = ringContext(spec);
+    const cat = generateFaunaCatalog(spec);
+
+    // Null or non-object options behave exactly like the default {}.
+    expect(generateFaunaCatalog(spec, null as never)).toEqual(cat);
+    expect(generateFaunaCatalog(spec, 'x' as never)).toEqual(cat);
+
+    // Null ctx fails with a descriptive TypeError instead of a property-read crash.
+    expect(() => placeFaunaCell(null as never, cat, 0, 0, 0)).toThrow(TypeError);
+
+    // Missing or non-array species list returns an empty tile.
+    for (const badCat of [
+      null,
+      undefined,
+      'cat',
+      { ...cat, species: null },
+      { ...cat, species: {} },
+    ]) {
+      const tile = placeFaunaCell(ctx, badCat as never, 2, 0, 0.25);
+      expect(tile.herdCount).toBe(0);
+      assertHerdTileStructure(tile, cat);
+    }
+
+    // Non-array pools contribute nothing (no throw); null species entries never get picked.
+    const sparseCat = {
+      ...cat,
+      species: cat.species.map((sp, i) => (i % 2 === 0 ? null : sp)),
+      landIds: 'not-an-array',
+      seaIds: undefined,
+      airIds: cat.airIds,
+      constructIds: { 0: 1 },
+    } as unknown as FaunaCatalog;
+    for (let cx = 0; cx < 12; cx++) {
+      const tile = placeFaunaCell(ctx, sparseCat, cx, 0, 0.3);
+      for (let i = 0; i < tile.herdCount; i++) {
+        const spId = tile.speciesId[i] as number;
+        expect(spId % 2).toBe(1);
+        expect(sparseCat.species[spId]).toBeTruthy();
+      }
+    }
+
+    // Non-array herdSize falls back to a single creature instead of throwing.
+    const noHerdSize = {
+      ...cat,
+      species: cat.species.map((sp) => ({ ...sp, herdSize: null })),
+    } as unknown as FaunaCatalog;
+    let sawHerd = false;
+    for (let cx = 0; cx < 12; cx++) {
+      const tile = placeFaunaCell(ctx, noHerdSize, cx, 0, 0.3);
+      for (let i = 0; i < tile.herdCount; i++) {
+        sawHerd = true;
+        expect(tile.count[i]).toBe(1);
+      }
+    }
+    expect(sawHerd).toBe(true);
+
+    // Structurally broken ecology grids are ignored exactly like passing no ecology.
+    const tree = generateTreeOfLife(spec);
+    const eco = createEcologyGrid(ctx, tree, { maxCells: 64, warmupSteps: 1 });
+    const noEcoTile = placeFaunaCell(ctx, cat, 3, 0, 0.2);
+    const brokenEcos = [
+      { ...eco, foodWeb: null },
+      { ...eco, foodWeb: { ...eco.foodWeb, slotById: {} } },
+      { ...eco, layout: { ...eco.layout, speciesCount: Number.NaN } },
+      { ...eco, layout: { ...eco.layout, speciesCount: 1e12 } },
+      { ...eco, layout: null },
+    ];
+    for (const broken of brokenEcos) {
+      const tile = placeFaunaCell(ctx, cat, 3, 0, 0.2, broken as never);
+      expect(tile).toEqual(noEcoTile);
+    }
+  });
+
+  it('keeps valid-input placement bit-identical with and without ecology (guards are no-ops on valid input)', () => {
+    const spec = makeSpec('small', 'fauna-guards-identity', { oceanFraction: 0.4 });
+    const ctx = ringContext(spec);
+    const cat = generateFaunaCatalog(spec);
+    const tree = generateTreeOfLife(spec);
+    const eco = createEcologyGrid(ctx, tree, { maxCells: 64, warmupSteps: 2 });
+    // A structurally identical copy of the catalog (fresh arrays) must place identically.
+    const catCopy: FaunaCatalog = {
+      ...cat,
+      species: cat.species.map((sp) => ({ ...sp, herdSize: [sp.herdSize[0], sp.herdSize[1]] })),
+      landIds: [...cat.landIds],
+      seaIds: [...cat.seaIds],
+      airIds: [...cat.airIds],
+      constructIds: [...cat.constructIds],
+    };
+    for (let cx = 0; cx < 8; cx++) {
+      for (const cu of [-1, 0, 1]) {
+        const a = placeFaunaCell(ctx, cat, cx, cu, 0.35);
+        expect(placeFaunaCell(ctx, catCopy, cx, cu, 0.35)).toEqual(a);
+        const withEco = placeFaunaCell(ctx, cat, cx, cu, 0.35, eco);
+        expect(placeFaunaCell(ctx, catCopy, cx, cu, 0.35, eco)).toEqual(withEco);
+      }
+    }
+  });
 });

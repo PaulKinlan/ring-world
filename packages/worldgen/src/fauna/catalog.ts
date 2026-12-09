@@ -255,7 +255,9 @@ function constructPalette(condition: Condition, rng: Pcg32): { base: Rgb; accent
  * albedos within `[0.02, 0.65]`, and linking maintenance constructs to `spec.condition`.
  */
 export function generateFaunaCatalog(spec: RingSpec, opts: FaunaCatalogOptions = {}): FaunaCatalog {
-  const tree: TreeOfLife = generateTreeOfLife(spec, opts);
+  // `null` (or any non-object) options behave exactly like the default `{}`.
+  const safeOpts: FaunaCatalogOptions = opts && typeof opts === 'object' ? opts : {};
+  const tree: TreeOfLife = generateTreeOfLife(spec, safeOpts);
   const { biosphere } = tree;
   const gravityScale =
     Number.isFinite(biosphere.heightScale) && biosphere.heightScale > 0 ? biosphere.heightScale : 1;

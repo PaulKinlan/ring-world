@@ -38,6 +38,11 @@ const EMPTY_F32 = new Float32Array(0);
 const EMPTY_U16 = new Uint16Array(0);
 const EMPTY_U8 = new Uint8Array(0);
 const EMPTY_U32 = new Uint32Array(0);
+const EMPTY_POOL: readonly number[] = [];
+/** `HerdTile.speciesId` is a `Uint16Array`: larger indices would silently wrap. */
+const MAX_SPECIES_INDEX = 0xffff;
+/** Upper bound on an ecology grid's species count before it is treated as malformed. */
+const MAX_ECOLOGY_SPECIES = 1 << 16;
 
 // Module-level reusable scratch buffers (zero inner-loop allocations).
 const scratchClimate = createClimateSample();
@@ -75,7 +80,12 @@ function getEcologySlotMap(ecology: EcologyGrid, catalog: FaunaCatalog): Int16Ar
   slots = new Int16Array(catalog.species.length);
   const slotById = ecology.foodWeb.slotById;
   for (let i = 0; i < catalog.species.length; i++) {
-    const sp = catalog.species[i] as FaunaSpecies;
+    const sp = catalog.species[i] as FaunaSpecies | null | undefined;
+    if (!sp || typeof sp !== 'object') {
+      // Malformed catalog entry: never matched (its weight is forced to 0 below).
+      slots[i] = -3;
+      continue;
+    }
     if (sp.bodyPlan === 'construct') {
       slots[i] = -2;
       continue;
@@ -85,6 +95,36 @@ function getEcologySlotMap(ecology: EcologyGrid, catalog: FaunaCatalog): Int16Ar
   }
   byCat.set(catalog, slots);
   return slots;
+}
+
+/** Pool id lists must be arrays; anything else contributes no species. */
+function poolOrEmpty(pool: unknown): readonly number[] {
+  return Array.isArray(pool) ? (pool as readonly number[]) : EMPTY_POOL;
+}
+
+/**
+ * True when `ecology` has the structure `placeFaunaCell` reads. A malformed grid is
+ * ignored (same as passing no ecology) instead of throwing mid-placement or allocating
+ * an unbounded scratch buffer.
+ */
+function isUsableEcology(ecology: EcologyGrid | undefined): ecology is EcologyGrid {
+  if (!ecology || typeof ecology !== 'object') return false;
+  const layout = ecology.layout;
+  const foodWeb = ecology.foodWeb;
+  if (!layout || typeof layout !== 'object' || !foodWeb || typeof foodWeb !== 'object') {
+    return false;
+  }
+  const ecoCount = layout.speciesCount;
+  return (
+    layout.cols > 0 &&
+    layout.rows > 0 &&
+    Number.isInteger(ecoCount) &&
+    ecoCount >= 0 &&
+    ecoCount <= MAX_ECOLOGY_SPECIES &&
+    foodWeb.roleIds !== null &&
+    typeof foodWeb.roleIds === 'object' &&
+    foodWeb.slotById instanceof Map
+  );
 }
 
 function isValidFaunaRingContext(ctx: RingContext): boolean {
@@ -217,6 +257,9 @@ export function placeFaunaCell(
   if (!Number.isFinite(cellS) || !Number.isFinite(cellU)) {
     throw new RangeError(`placeFaunaCell: cellS=${cellS} cellU=${cellU} must be finite`);
   }
+  if (!ctx || typeof ctx !== 'object') {
+    throw new TypeError('placeFaunaCell: ctx must be a RingContext');
+  }
 
   const cU = Math.floor(cellU);
   if (!isValidFaunaRingContext(ctx)) {
@@ -231,10 +274,17 @@ export function placeFaunaCell(
     return emptyTile(ctx.ringKey, wrapCellS, cU);
   }
 
+  if (!catalog || typeof catalog !== 'object' || !Array.isArray(catalog.species)) {
+    return emptyTile(ctx.ringKey, wrapCellS, cU);
+  }
   const speciesCount = catalog.species.length;
   if (speciesCount === 0) {
     return emptyTile(ctx.ringKey, wrapCellS, cU);
   }
+  const landIds = poolOrEmpty(catalog.landIds);
+  const seaIds = poolOrEmpty(catalog.seaIds);
+  const airIds = poolOrEmpty(catalog.airIds);
+  const constructIds = poolOrEmpty(catalog.constructIds);
 
   const safePhase = Number.isFinite(seasonPhase) ? floorMod(seasonPhase, 1) : 0;
   const ts0Base = wrapCellS * TILES_PER_FAUNA_CELL;
@@ -260,7 +310,9 @@ export function placeFaunaCell(
 
   let meanConsumerEco = 1;
   let ecoSlotMap: Int16Array | null = null;
-  if (ecology && ecology.layout.cols > 0 && ecology.layout.rows > 0) {
+  const usableEcology = isUsableEcology(ecology) ? ecology : undefined;
+  if (usableEcology) {
+    const ecology = usableEcology;
     const ecoCount = ecology.layout.speciesCount;
     if (scratchEcology.length < ecoCount) {
       scratchEcology = new Float32Array(ecoCount);
@@ -286,7 +338,11 @@ export function placeFaunaCell(
 
   const constructW = constructWeightForCondition(catalog.condition);
   for (let i = 0; i < speciesCount; i++) {
-    const sp = catalog.species[i] as FaunaSpecies;
+    const sp = catalog.species[i] as FaunaSpecies | null | undefined;
+    if (!sp || typeof sp !== 'object') {
+      scratchWeights[i] = 0;
+      continue;
+    }
     if (sp.bodyPlan === 'construct') {
       scratchWeights[i] = constructW;
       continue;
@@ -303,9 +359,9 @@ export function placeFaunaCell(
     const seasonMod = 0.72 + 0.28 * dcos(TWO_PI * (safePhase - seasonPeak));
 
     let ecoMod = 1;
-    if (ecology && ecoSlotMap) {
+    if (usableEcology && ecoSlotMap) {
       const slot = ecoSlotMap[i] as number;
-      if (slot >= 0 && slot < ecology.layout.speciesCount) {
+      if (slot >= 0 && slot < usableEcology.layout.speciesCount) {
         const rawEco = scratchEcology[slot] as number;
         ecoMod = Number.isFinite(rawEco) && rawEco > 0 ? rawEco * 2.2 : 0;
       } else if (slot === -1) {
@@ -316,10 +372,10 @@ export function placeFaunaCell(
     scratchWeights[i] = Number.isFinite(rawW) && rawW > 0 ? rawW : 0;
   }
 
-  const landSum = computePoolWeight(catalog.landIds, scratchWeights, speciesCount);
-  const seaSum = computePoolWeight(catalog.seaIds, scratchWeights, speciesCount);
-  const airSum = computePoolWeight(catalog.airIds, scratchWeights, speciesCount);
-  const constructSum = computePoolWeight(catalog.constructIds, scratchWeights, speciesCount);
+  const landSum = computePoolWeight(landIds, scratchWeights, speciesCount);
+  const seaSum = computePoolWeight(seaIds, scratchWeights, speciesCount);
+  const airSum = computePoolWeight(airIds, scratchWeights, speciesCount);
+  const constructSum = computePoolWeight(constructIds, scratchWeights, speciesCount);
 
   // Fold 64-bit integer cellS cleanly into two uint32 words so great-ring seams never alias.
   const cellLo = wrapCellS >>> 0;
@@ -450,9 +506,9 @@ export function placeFaunaCell(
       if (!(poolWeight > 0)) continue;
       spIdx = pickFromPools(
         toUnit(h0 ^ 0x517c_c1b7),
-        catalog.seaIds,
+        seaIds,
         1,
-        catalog.airIds,
+        airIds,
         0.3,
         EMPTY_U16 as unknown as readonly number[],
         0,
@@ -465,11 +521,11 @@ export function placeFaunaCell(
       if (!(poolWeight > 0)) continue;
       spIdx = pickFromPools(
         toUnit(h0 ^ 0x517c_c1b7),
-        catalog.landIds,
+        landIds,
         1,
-        catalog.airIds,
+        airIds,
         0.45,
-        catalog.constructIds,
+        constructIds,
         1.4,
         scratchWeights,
         speciesCount,
@@ -480,7 +536,7 @@ export function placeFaunaCell(
       if (!(airSum > 0) || uOcc >= 0.42) continue;
       spIdx = pickFromPools(
         toUnit(h0 ^ 0x517c_c1b7),
-        catalog.airIds,
+        airIds,
         1,
         EMPTY_U16 as unknown as readonly number[],
         0,
@@ -492,9 +548,9 @@ export function placeFaunaCell(
       );
     }
 
-    if (spIdx < 0 || spIdx >= speciesCount) continue;
+    if (spIdx < 0 || spIdx >= speciesCount || spIdx > MAX_SPECIES_INDEX) continue;
     const sp = catalog.species[spIdx];
-    if (!sp) continue;
+    if (!sp || typeof sp !== 'object') continue;
     const spWeight = scratchWeights[spIdx] as number;
     if (!(spWeight > 0)) continue;
 
@@ -514,12 +570,17 @@ export function placeFaunaCell(
       hPos = surfaceRef + altAgl;
     }
 
-    const rawMinC = sp.herdSize[0];
-    const rawMaxC = sp.herdSize[1];
-    const minC = Number.isFinite(rawMinC) ? Math.max(1, Math.min(255, Math.floor(rawMinC))) : 1;
-    const maxC = Number.isFinite(rawMaxC)
-      ? Math.max(minC, Math.min(255, Math.floor(rawMaxC)))
-      : minC;
+    const herdSize = Array.isArray(sp.herdSize) ? sp.herdSize : EMPTY_POOL;
+    const rawMinC = herdSize[0];
+    const rawMaxC = herdSize[1];
+    const minC =
+      typeof rawMinC === 'number' && Number.isFinite(rawMinC)
+        ? Math.max(1, Math.min(255, Math.floor(rawMinC)))
+        : 1;
+    const maxC =
+      typeof rawMaxC === 'number' && Number.isFinite(rawMaxC)
+        ? Math.max(minC, Math.min(255, Math.floor(rawMaxC)))
+        : minC;
     const countRoll = clamp(toUnit(h1 ^ 0xa5a5_5a5a) * clamp(spWeight, 0.35, 1.3), 0, 0.9999);
     const countVal = Math.min(
       maxC,
