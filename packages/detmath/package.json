@@ -5,7 +5,10 @@
   "type": "module",
   "description": "Deterministic maths (sin, cos, exp, log, atan2, pow) built only from exactly specified operations.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "workerd": "./src/workerd.ts",
+      "default": "./src/index.ts"
+    }
   },
   "arcward": {
     "layer": 1

@@ -31,6 +31,44 @@ describe('layers', () => {
     expect(errors.some((e) => e.includes('@arcward/noise: missing "arcward"'))).toBe(true);
     expect(errors.some((e) => e.includes('@arcward/wide: "exports" must map'))).toBe(true);
   });
+
+  it('allows conditional workerd + default exports on "." and rejects other conditions (#878)', () => {
+    const valid = checkLayers([
+      {
+        name: '@arcward/detmath',
+        dir: 'packages/detmath',
+        layer: 1,
+        deps: [],
+        exportsEntry: './src/index.ts',
+        exportConditions: { workerd: './src/workerd.ts', default: './src/index.ts' },
+        exportKeys: ['.'],
+      },
+    ]);
+    expect(valid).toEqual([]);
+
+    const badCond = checkLayers([
+      {
+        name: '@arcward/bad-cond',
+        dir: 'packages/bad-cond',
+        layer: 1,
+        deps: [],
+        exportsEntry: './src/index.ts',
+        exportConditions: { node: './src/node.ts', default: './src/index.ts' },
+        exportKeys: ['.'],
+      },
+      {
+        name: '@arcward/bad-target',
+        dir: 'packages/bad-target',
+        layer: 1,
+        deps: [],
+        exportsEntry: './src/index.ts',
+        exportConditions: { workerd: './src/other.ts', default: './src/index.ts' },
+        exportKeys: ['.'],
+      },
+    ]);
+    expect(badCond).toHaveLength(2);
+    expect(badCond.every((e) => e.includes('"exports" must map'))).toBe(true);
+  });
 });
 
 describe('imports', () => {
