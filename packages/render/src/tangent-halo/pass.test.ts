@@ -133,7 +133,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
     expect(lowSun.circumMorph).toBe(0);
     expect(out[31]).toBeCloseTo(TANGENT_HALO_MAX_HDR, 6);
 
-    // High sun (`0.72 rad`) -> circumscribed oval (`circumMorph == 1`)
+    // High sun (`0.72 rad`) -> circumscribed oval (`circumMorph == 1`), reusing scratch result object
     const highSun = packTangentHaloInto(
       openRingSpec(1.0),
       view,
@@ -145,6 +145,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(highSun).toBe(lowSun);
     expect(highSun.active).toBe(true);
     expect(highSun.circumMorph).toBe(1);
 
@@ -359,6 +360,9 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
       draw,
     } as unknown as GPURenderPassEncoder;
 
+    const standaloneViewport = vi.fn();
+    const standaloneScissor = vi.fn();
+    const standaloneDraw = vi.fn();
     const baseCtx = {
       width: 1920,
       height: 1080,
@@ -367,7 +371,16 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
       frameUniforms: {} as GPUBuffer,
       depthView: {} as GPUTextureView,
       colorView: {} as GPUTextureView,
-      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: standaloneViewport,
+          setScissorRect: standaloneScissor,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: standaloneDraw,
+          end: vi.fn(),
+        }),
+      } as unknown as GPUCommandEncoder,
       targets: { internalWidth: 960, internalHeight: 540 },
       sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
     } as unknown as HifiFrameContext;
@@ -381,6 +394,18 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
     expect(draw).toHaveBeenCalledWith(3, 1);
     expect(writeBuffer).toHaveBeenCalledTimes(1);
 
+    // Standalone fallback also enforces HiFi-TAA dynres viewport
+    pass.encode({
+      ...baseCtx,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: undefined,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(standaloneViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect(standaloneDraw).toHaveBeenCalledWith(3, 1);
+
     // Away-from-sun skips with 0 draws & 0 extra writeBuffers
     pass.encode({
       ...baseCtx,
@@ -388,7 +413,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
     } as unknown as FrameContext);
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('away');
-    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
 
     // Destroy cleans buffer and blocks further encodes
     pass.destroy();

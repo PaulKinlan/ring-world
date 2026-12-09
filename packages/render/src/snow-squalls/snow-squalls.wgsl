@@ -32,10 +32,13 @@ struct SnowSquallInstance {
 @group(0) @binding(1) var<uniform> sq: SnowSquallsUniforms;
 @group(0) @binding(2) var<storage, read> squalls: array<SnowSquallInstance>;
 
+const SQ_TWO_PI: f32 = 6.28318530718;
+
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: sqvec2,
   @location(1) sheetData: sqvec4,
+  @location(2) @interpolate(flat) fallPhases: sqvec4,
 };
 
 @vertex
@@ -84,6 +87,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     right * (sx * halfW + shearOffsetM) +
     up * (sy * heightM);
 
+  // Wrap unbounded drift * fallSpeed * harmonic in f32 before truncating to sqf16 (0 under reducedMotion).
+  let driftRate = drift * fallSpeed;
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.uv = sqvec2(sqf16(sx), sqf16(sy));
@@ -91,7 +96,13 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     sqf16(visFade),
     sqf16(slant),
     sqf16(phase),
-    sqf16(drift * fallSpeed),
+    sqf16(0.0),
+  );
+  out.fallPhases = sqvec4(
+    sqf16(fract((driftRate * 4.0) / SQ_TWO_PI) * SQ_TWO_PI),
+    sqf16(fract((driftRate * 3.2) / SQ_TWO_PI) * SQ_TWO_PI),
+    sqf16(fract((driftRate * 22.0) / SQ_TWO_PI) * SQ_TWO_PI),
+    sqf16(fract((driftRate * 37.0) / SQ_TWO_PI) * SQ_TWO_PI),
   );
   return out;
 }
@@ -107,7 +118,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let slant = f32(in.sheetData.y);
   let phase = f32(in.sheetData.z);
-  let fallDrift = f32(in.sheetData.w);
+  let p4 = f32(in.fallPhases.x);
+  let p32 = f32(in.fallPhases.y);
+  let p22 = f32(in.fallPhases.z);
+  let p37 = f32(in.fallPhases.w);
 
   // Soft curtain envelope: fades gently at lateral edges, upper cloud base, and ground contact.
   let xEnv = 1.0 - smoothstep(0.32, 1.0, abs(sx));
@@ -117,18 +131,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Wind-sheared snowfall streak coordinates descending with fallDrift (0 when reducedMotion).
+  // Wind-sheared snowfall streak coordinates descending with wrapped harmonic phases (0 when reducedMotion).
   let uShear = sx + (sy - 0.5) * slant * 0.7;
-  let vFall = sy + fallDrift;
 
   // 1. Broad volumetric snow-curtain veil with multi-harmonic wind-sheared streaks.
-  let streakA = 0.5 + 0.5 * sin(uShear * 14.0 + phase + sin(vFall * 4.0 + phase) * 0.6);
-  let streakB = 0.5 + 0.5 * cos(uShear * 27.0 - phase * 1.3 + vFall * 3.2);
+  let streakA = 0.5 + 0.5 * sin(uShear * 14.0 + phase + sin(sy * 4.0 + p4 + phase) * 0.6);
+  let streakB = 0.5 + 0.5 * cos(uShear * 27.0 - phase * 1.3 + sy * 3.2 + p32);
   let veil = (0.42 + 0.38 * streakA + 0.20 * streakB) * env;
 
   // 2. Sparkling crystalline ice-flake micro-glint highlights inside the falling curtain.
-  let g1 = sin(uShear * 46.0 + vFall * 22.0 + phase * 2.1);
-  let g2 = cos(uShear * 31.0 - vFall * 37.0 - phase * 1.7);
+  let g1 = sin(uShear * 46.0 + sy * 22.0 + p22 + phase * 2.1);
+  let g2 = cos(uShear * 31.0 - sy * 37.0 - p37 - phase * 1.7);
   let glint = smoothstep(0.72, 0.98, g1 * g2) * env;
 
   let alpha = clamp(veil * sq.squallParams.x * visFade * 0.36, 0.0, 0.42);

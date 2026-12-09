@@ -99,10 +99,24 @@ export interface PackLangmuirFoamOptions {
 }
 
 export interface PackLangmuirFoamResult {
-  readonly skipReason: LangmuirFoamSkipReason;
-  readonly visibleCount: number;
-  readonly cacheHit: boolean;
-  readonly probesThisFrame: number;
+  skipReason: LangmuirFoamSkipReason;
+  visibleCount: number;
+  cacheHit: boolean;
+  probesThisFrame: number;
+}
+
+function writeLangmuirFoamResult(
+  out: PackLangmuirFoamResult,
+  skipReason: LangmuirFoamSkipReason,
+  visibleCount: number,
+  cacheHit: boolean,
+  probesThisFrame: number,
+): PackLangmuirFoamResult {
+  out.skipReason = skipReason;
+  out.visibleCount = visibleCount;
+  out.cacheHit = cacheHit;
+  out.probesThisFrame = probesThisFrame;
+  return out;
 }
 
 interface CachedLangmuirAnchor {
@@ -246,6 +260,13 @@ export class LangmuirFoamCellCache {
   #gridRadius = 0;
   #spawnChance = 0;
   readonly anchors: CachedLangmuirAnchor[] = [];
+  readonly syncStats = { cacheHit: false, probes: 0 };
+  readonly result: PackLangmuirFoamResult = {
+    skipReason: 'disabled',
+    visibleCount: 0,
+    cacheHit: false,
+    probesThisFrame: 0,
+  };
 
   clear(): void {
     this.#ringRef = null;
@@ -253,6 +274,8 @@ export class LangmuirFoamCellCache {
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
     this.anchors.length = 0;
+    this.syncStats.cacheHit = false;
+    this.syncStats.probes = 0;
   }
 
   sync(
@@ -273,7 +296,9 @@ export class LangmuirFoamCellCache {
       this.#gridRadius === gridRadius &&
       this.#spawnChance === spawnChance
     ) {
-      return { cacheHit: true, probes: 0 };
+      this.syncStats.cacheHit = true;
+      this.syncStats.probes = 0;
+      return this.syncStats;
     }
 
     this.#ringRef = ring;
@@ -286,7 +311,9 @@ export class LangmuirFoamCellCache {
     this.anchors.length = 0;
 
     if (isLangmuirFoamAridBiome(ring)) {
-      return { cacheHit: false, probes: 0 };
+      this.syncStats.cacheHit = false;
+      this.syncStats.probes = 0;
+      return this.syncStats;
     }
 
     const circ = ring.circumferenceM;
@@ -363,7 +390,9 @@ export class LangmuirFoamCellCache {
       }
     }
 
-    return { cacheHit: false, probes };
+    this.syncStats.cacheHit = false;
+    this.syncStats.probes = probes;
+    return this.syncStats;
   }
 }
 
@@ -385,7 +414,7 @@ export function packLangmuirFoamInto(
 ): PackLangmuirFoamResult {
   const skip = langmuirFoamSkipReason(ring, wind.speedMps, camAltM, active);
   if (skip !== 'ok' || !ring) {
-    return { skipReason: skip, visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+    return writeLangmuirFoamResult(cache.result, skip, 0, false, 0);
   }
 
   const cellSizeM = Math.max(24, options?.cellSizeM ?? LANGMUIR_FOAM_CELL_SIZE_M);
@@ -461,18 +490,14 @@ export function packLangmuirFoamInto(
   }
 
   if (visible === 0) {
-    return {
-      skipReason: 'no-open-water',
-      visibleCount: 0,
-      cacheHit: syncRes.cacheHit,
-      probesThisFrame: syncRes.probes,
-    };
+    return writeLangmuirFoamResult(
+      cache.result,
+      'no-open-water',
+      0,
+      syncRes.cacheHit,
+      syncRes.probes,
+    );
   }
 
-  return {
-    skipReason: 'ok',
-    visibleCount: visible,
-    cacheHit: syncRes.cacheHit,
-    probesThisFrame: syncRes.probes,
-  };
+  return writeLangmuirFoamResult(cache.result, 'ok', visible, syncRes.cacheHit, syncRes.probes);
 }

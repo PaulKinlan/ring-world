@@ -562,6 +562,8 @@ export class LangmuirFoamPass implements RenderPass {
     this.#initToken++;
     this.#cache.clear();
     this.#destroyResources();
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
