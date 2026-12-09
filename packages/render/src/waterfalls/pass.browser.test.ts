@@ -375,11 +375,18 @@ describe('WaterfallsPass WebGPU integration', () => {
     await occR.start();
     occR.setRing(ring);
     await waitFor(() => occR.stats.passes.length === 3);
+    const ceilingH = synth10.features[0]?.lipH ? synth10.features[0].lipH + 80 : 120;
     const ridgeTiles = synth10.buildTiles();
     for (const tile of ridgeTiles) {
-      // Raise foreground terrain ceiling well above lipH + 80 m everywhere so the fall is hidden behind rock.
-      tile.heights.fill(synth10.features[0]?.lipH ? synth10.features[0].lipH + 80 : 120);
-      ridgePass.preloadTile(tile);
+      // Raise foreground terrain ceiling well above lipH + 80 m everywhere so the fall is hidden
+      // behind uniform rock (updating bounds & clearing stale material/water fields so adjacent
+      // tile edges do not trigger a 1-LSB Metal rasterization tie; #1804).
+      tile.heights.fill(ceilingH);
+      tile.material.fill(3);
+      tile.waterSurface?.fill(Number.NaN);
+      tile.waterKind?.fill(0);
+      tile.waterFlow?.fill(0);
+      ridgePass.preloadTile({ ...tile, minH: ceilingH, maxH: ceilingH });
     }
     const cam10Ts0 = Math.floor(cam10.s / 64);
     view.set(
@@ -400,6 +407,7 @@ describe('WaterfallsPass WebGPU integration', () => {
     // Place waterfall directly underneath/behind the elevated ceiling slab.
     occWf.setFeatures(synth10.features);
     const occWithFall = (await captureFrame(occR)).rgba;
+    expect(occWf.stats.drawnRibbons).toBeGreaterThanOrEqual(1);
     expect(maxPixelDiff(occBg, occWithFall)).toBe(0);
   }, 90_000);
 
