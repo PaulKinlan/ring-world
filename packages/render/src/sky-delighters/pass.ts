@@ -575,19 +575,18 @@ export class SkyDelightersPass implements RenderPass {
     }
 
     const shared = hifiCtx.sharedColorPass;
-    let pass: GPURenderPassEncoder;
-    let ownPass = false;
-    if (shared?.hasDepth) {
-      pass = shared.encoder;
-    } else {
-      this.#color.view = ctx.colorView;
-      this.#depth.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      ownPass = true;
-    }
-    const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
+    const ownPass = !shared?.hasDepth;
+    let pass: GPURenderPassEncoder | null = null;
     let scissorApplied = false;
     try {
+      if (ownPass) {
+        this.#color.view = ctx.colorView;
+        this.#depth.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      } else {
+        pass = shared.encoder;
+      }
+      const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
       if (!ownPass && typeof pass.setViewport === 'function') {
         pass.setViewport(0, 0, fbW, fbH, 0, 1);
       }
@@ -602,9 +601,9 @@ export class SkyDelightersPass implements RenderPass {
       pass.draw(6, quadCount);
       this.lastDrawCalls = 1;
     } finally {
-      if (scissorApplied) pass.setScissorRect(0, 0, fbW, fbH);
+      if (scissorApplied && pass) pass.setScissorRect(0, 0, fbW, fbH);
       if (ownPass) {
-        pass.end();
+        pass?.end();
         this.#color.view = undefined as unknown as GPUTextureView;
         this.#depth.view = undefined as unknown as GPUTextureView;
       }

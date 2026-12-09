@@ -381,8 +381,34 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
     pass.destroy();
   });
 
-  it('avoids WGSL pow(<0, 2.0) NaN hazard in evalCoronaQuad and 0*Inf in fs normalize', () => {
+  it('avoids WGSL pow(<0, 2.0) NaN hazard in evalCoronaQuad, 0*Inf in fs/jewelDir normalize, and div-by-zero on nearP.w (#1559)', () => {
     expect(SKY_DELIGHTERS_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
     expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('inverseSqrt(max(lenRay2, 1e-12))');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('inverseSqrt(max(jewelLen2, 1e-8))');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('select(1.0, nearP.w, validW)');
+  });
+
+  it('clears #color.view and #depth.view when standalone beginRenderPass throws (#1559)', async () => {
+    const gpu = makeMockGpu();
+    const pass = new SkyDelightersPass();
+    await pass.init(gpu.device, squaresRing());
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.2 });
+
+    const { ctx } = gpu.makeCtx({ useShared: false });
+    let capturedDesc: GPURenderPassDescriptor | null = null;
+    ctx.encoder = {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        capturedDesc = desc;
+        throw new Error('simulated beginRenderPass failure');
+      },
+    } as unknown as GPUCommandEncoder;
+
+    expect(() => pass.encode(ctx)).toThrow('simulated beginRenderPass failure');
+    expect(capturedDesc).not.toBeNull();
+    const desc = capturedDesc as unknown as GPURenderPassDescriptor;
+    const colors = Array.from(desc.colorAttachments);
+    expect(colors[0]?.view).toBeUndefined();
+    expect(desc.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
   });
 });
