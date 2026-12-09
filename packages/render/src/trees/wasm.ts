@@ -1,8 +1,15 @@
-// Synchronous zero-import WAT/WASM runner for `packPlantTile` (`residency.ts`) and
-// `interleaveTreeVertices` (`meshes.ts`). Compiles < 4 KiB bytecode synchronously once per realm
-// via `new WebAssembly.Module` and returns `null`/`-1` seamlessly when WebAssembly is disallowed
-// (`workerd` CSP) so callers fall back transparently to pure-TS implementations.
-import { PLANT_INSTANCE_FLOATS, type PlantTile, type TreeMesh } from '@arcward/core';
+// Synchronous zero-import WAT/WASM runner for `packPlantTile` (`residency.ts`),
+// `interleaveTreeVertices` (`meshes.ts`), and `selectPlantTilesInto` (`residency.ts`).
+// Compiles < 4 KiB bytecode synchronously once per realm via `new WebAssembly.Module` and returns
+// `null`/`-1` seamlessly when WebAssembly is disallowed (`workerd` CSP) so callers fall back
+// transparently to pure-TS implementations.
+import {
+  PLANT_INSTANCE_FLOATS,
+  PLANT_TILE_LEVEL,
+  type PlantTile,
+  type TileKey,
+  type TreeMesh,
+} from '@arcward/core';
 import { TREES_KERNEL_WASM_B64, TREES_KERNEL_WASM_BYTES } from './wasm/bytes.ts';
 
 export interface PackedTileMetaLike {
@@ -13,12 +20,57 @@ export interface PackedTileMetaLike {
   variantMaskHi: number;
 }
 
+export interface SelectedPlantTileLike {
+  key: TileKey;
+  keyStr: string;
+  originCamRelS: number;
+  originCamRelU: number;
+  minDistM: number;
+  maxDistM: number;
+  inView: boolean;
+}
+
+export interface PlantSelectScratchLike {
+  tiles: SelectedPlantTileLike[];
+  count: number;
+}
+
+export interface SelectPlantTilesWasmInput {
+  readonly camTs0: number;
+  readonly camS: number;
+  readonly camU: number;
+  readonly circ: number;
+  readonly halfW: number;
+  readonly maxDistSq: number;
+  readonly cy: number;
+  readonly sy: number;
+  readonly lNx: number;
+  readonly lNy: number;
+  readonly rNx: number;
+  readonly rNy: number;
+  readonly behindCut: number;
+  readonly camTs2: number;
+  readonly nAround: number;
+  readonly span: number;
+  readonly tuStart: number;
+  readonly tuEnd: number;
+  readonly useWedge: boolean;
+}
+
 const WASM_PAGE_BYTES = 65_536;
 const CFG_BYTES = 128;
+const SELECT_CFG_BYTES = 256;
+const SELECT_REC_BYTES = 56;
 const LUT_SPECIES_CAP = 128;
 const LUT_BYTES = LUT_SPECIES_CAP * 4 * 4; // 128 species * 4 variants * 4 B = 2,048 B
 const TREE_VERTEX_FLOATS = 8;
 const PACKED_U32S = 4;
+
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_LUT = new Uint8Array(128).fill(255);
+for (let i = 0; i < B64_ALPHABET.length; i++) {
+  B64_LUT[B64_ALPHABET.charCodeAt(i)] = i;
+}
 
 let moduleAttempted = false;
 let compiledModule: WebAssembly.Module | null = null;
@@ -31,18 +83,29 @@ export function setTreesWasmEnabledForTests(enabled: boolean): void {
   wasmEnabled = enabled;
 }
 
+/** Pure-JS `atob`-free / `Buffer`-free base64 decoder safe in Node, browsers, and `workerd`. */
 function decodeBase64Bytes(b64: string): Uint8Array<ArrayBuffer> {
-  if (typeof globalThis.atob === 'function') {
-    const bin = globalThis.atob(b64);
-    const out = new Uint8Array(new ArrayBuffer(bin.length));
-    for (let i = 0; i < bin.length; i++) {
-      out[i] = bin.charCodeAt(i);
-    }
-    return out;
+  const len = b64.length;
+  let pad = 0;
+  if (len > 0 && b64.charCodeAt(len - 1) === 61) pad++;
+  if (len > 1 && b64.charCodeAt(len - 2) === 61) pad++;
+  const outLen = Math.max(0, ((len * 3) >> 2) - pad);
+  const out = new Uint8Array(new ArrayBuffer(outLen));
+  let oi = 0;
+  for (let i = 0; i < len; i += 4) {
+    const c0 = b64.charCodeAt(i);
+    const c1 = b64.charCodeAt(i + 1);
+    const c2 = i + 2 < len ? b64.charCodeAt(i + 2) : 61;
+    const c3 = i + 3 < len ? b64.charCodeAt(i + 3) : 61;
+    const v0 = c0 < 128 ? (B64_LUT[c0] ?? 255) : 255;
+    const v1 = c1 < 128 ? (B64_LUT[c1] ?? 255) : 255;
+    const v2 = c2 === 61 ? 0 : c2 < 128 ? (B64_LUT[c2] ?? 255) : 255;
+    const v3 = c3 === 61 ? 0 : c3 < 128 ? (B64_LUT[c3] ?? 255) : 255;
+    const triplet = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+    if (oi < outLen) out[oi++] = (triplet >>> 16) & 0xff;
+    if (oi < outLen && c2 !== 61) out[oi++] = (triplet >>> 8) & 0xff;
+    if (oi < outLen && c3 !== 61) out[oi++] = triplet & 0xff;
   }
-  const buf = Buffer.from(b64, 'base64');
-  const out = new Uint8Array(new ArrayBuffer(buf.byteLength));
-  out.set(buf);
   return out;
 }
 
@@ -85,6 +148,7 @@ interface TreesWasmRunner {
     variantSlotOf: (species: number, variant: number) => number,
   ): PackedTileMetaLike | null;
   interleaveTreeVertices(mesh: TreeMesh, vertexCount: number, out: Float32Array): number;
+  selectPlantTiles(input: SelectPlantTilesWasmInput, scratch: PlantSelectScratchLike): number;
 }
 
 function createRunner(): TreesWasmRunner | null {
@@ -107,11 +171,13 @@ function createRunner(): TreesWasmRunner | null {
           outPtr: number,
         ) => number)
       | undefined;
+    const selectFn = inst.exports.select_plant_tiles as ((cfgPtr: number) => number) | undefined;
 
     if (
       !(memory instanceof WebAssembly.Memory) ||
       typeof packStepFn !== 'function' ||
-      typeof interleaveFn !== 'function'
+      typeof interleaveFn !== 'function' ||
+      typeof selectFn !== 'function'
     ) {
       return null;
     }
@@ -241,6 +307,78 @@ function createRunner(): TreesWasmRunner | null {
         }
         return vertexCount;
       },
+
+      selectPlantTiles(input, scratch): number {
+        const sTiles = Math.min(input.nAround, input.span * 2 + 1);
+        const uTiles = Math.max(0, input.tuEnd - input.tuStart + 1);
+        const capNeed = sTiles * uTiles;
+        if (!Number.isFinite(capNeed) || capNeed > 16_384) return -1;
+        const outCap = Math.max(1, capNeed);
+        const idxPtr = SELECT_CFG_BYTES;
+        const recPtr = align8(idxPtr + outCap * 4);
+        const totalBytes = recPtr + outCap * SELECT_REC_BYTES;
+        if (!ensureMemory(totalBytes)) return -1;
+
+        memF64[0] = input.camTs0;
+        memF64[1] = input.camS;
+        memF64[2] = input.camU;
+        memF64[3] = input.circ;
+        memF64[4] = input.halfW;
+        memF64[5] = input.maxDistSq;
+        memF64[6] = input.cy;
+        memF64[7] = input.sy;
+        memF64[8] = input.lNx;
+        memF64[9] = input.lNy;
+        memF64[10] = input.rNx;
+        memF64[11] = input.rNy;
+        memF64[12] = input.behindCut;
+        memF64[13] = input.camTs2;
+        memF64[14] = input.nAround;
+        memF64[15] = input.span;
+        memF64[16] = input.tuStart;
+        memF64[17] = input.tuEnd;
+        memI32[36] = input.useWedge ? 1 : 0;
+        memI32[37] = outCap;
+        memI32[38] = idxPtr;
+        memI32[39] = recPtr;
+
+        const count = selectFn(0);
+        const idxBaseI32 = idxPtr >>> 2;
+        const tiles = scratch.tiles;
+        for (let k = 0; k < count; k++) {
+          const recIdx = memI32[idxBaseI32 + k] as number;
+          const bytePtr = recPtr + recIdx * SELECT_REC_BYTES;
+          const f = bytePtr >>> 3;
+          const w = bytePtr >>> 2;
+          const ts = memF64[f + 4] as number;
+          const tu = memF64[f + 5] as number;
+          let slot = tiles[k];
+          if (!slot) {
+            slot = {
+              key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+              keyStr: '',
+              originCamRelS: 0,
+              originCamRelU: 0,
+              minDistM: 0,
+              maxDistM: 0,
+              inView: true,
+            };
+            tiles[k] = slot;
+          }
+          if (slot.key.ts !== ts || slot.key.tu !== tu || slot.keyStr === '') {
+            slot.key.ts = ts;
+            slot.key.tu = tu;
+            slot.keyStr = `2/${ts}/${tu}`;
+          }
+          slot.originCamRelS = memF64[f] as number;
+          slot.originCamRelU = memF64[f + 1] as number;
+          slot.minDistM = memF64[f + 2] as number;
+          slot.maxDistM = memF64[f + 3] as number;
+          slot.inView = (memI32[w + 12] as number) !== 0;
+        }
+        scratch.count = count;
+        return count;
+      },
     };
   } catch {
     return null;
@@ -289,6 +427,24 @@ export function interleaveTreeVerticesWasm(
   if (!runner) return -1;
   try {
     return runner.interleaveTreeVertices(mesh, vertexCount, out);
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * Executes the WASM `select_plant_tiles` kernel when enabled/available. Returns `-1` when
+ * WASM is disabled/unavailable or fails so caller falls back cleanly to `selectPlantTilesTs`.
+ */
+export function selectPlantTilesWasm(
+  input: SelectPlantTilesWasmInput,
+  scratch: PlantSelectScratchLike,
+): number {
+  if (!wasmEnabled) return -1;
+  const runner = getRunner();
+  if (!runner) return -1;
+  try {
+    return runner.selectPlantTiles(input, scratch);
   } catch {
     return -1;
   }
