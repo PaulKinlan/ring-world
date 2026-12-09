@@ -294,6 +294,13 @@ export class TileStreamer {
         // Keep active quadrant's coarse MAX_LEVEL root resident when pool has capacity so
         // rapid turns/motion never lose fallback coverage and trigger visible holes.
         if (cache.capacity >= 64 && sel.key.level < MAX_LEVEL) {
+          // Also keep the immediate parent L+1 warm for tiles entering their morph zone when
+          // the cache has headroom so octave transitions stay morphed and zoom-outs never pop (#1055).
+          if (cache.capacity >= 128 && cache.size < cache.capacity - 24 && sel.morph > 0) {
+            const pKey = parentKey(sel.key);
+            const pSlot = cache.touchByString(tileKeyString(pKey), ringKey, frame);
+            if (pSlot) protectedRootLayers.add(pSlot.layer);
+          }
           let root: TileKey = sel.key;
           while (root.level < MAX_LEVEL) {
             root = parentKey(root);

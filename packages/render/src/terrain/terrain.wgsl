@@ -58,8 +58,9 @@ struct VOut {
   @location(3) detailCoord: vec2<f32>,
   // x: cosTheta, y: sinTheta, z: morph in [0, 1], w: flat-water suppression factor in [0, 1]
   @location(4) cylAndMorph: vec4<f32>,
-  // x: height above water level (m), y: interpolated water-vertex coverage (0..1)
-  @location(5) waterState: vec2<f32>,
+  // x: height above water level (m, clamped when flat water active), y: water-vertex coverage (0..1),
+  // z: true unclamped signed height above water level (m) for smooth sub-quad coastline contours
+  @location(5) waterState: vec3<f32>,
   // x: resident layer, y: packedParent bitfield
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
 };
@@ -106,16 +107,17 @@ fn suppressWaterAtCorner(
   return suppressWaterAt(cds, cdu, suppressBefore);
 }
 
-// Maps a raw height sample to (surfaceHeightM, waterMask). When `suppressWater == 0.0` (default),
-// matches M1 flat-ocean clamping bit-for-bit; when `suppressWater == 1.0`, preserves submerged
-// carved seabeds and drops M1 water mask so WaterPass (#323) wave troughs never clip terrain.
-fn resolveWaterSample(r: f32, waterLevel: f32, suppressWater: f32) -> vec2<f32> {
+// Maps a raw height sample to (surfaceHeightM, waterMask, rawHeightM). When `suppressWater == 0.0` (default),
+// matches M1 flat-ocean clamping bit-for-bit on geometry while preserving rawHeightM for smooth
+// sub-quad coastline contouring; when `suppressWater == 1.0`, preserves submerged carved seabeds
+// and drops M1 water mask so WaterPass (#323) wave troughs never clip terrain.
+fn resolveWaterSample(r: f32, waterLevel: f32, suppressWater: f32) -> vec3<f32> {
   let isWater = select(0.0, 1.0, r < waterLevel);
   let clamped = max(r, waterLevel);
   if (suppressWater <= 0.0) {
-    return vec2<f32>(clamped, isWater);
+    return vec3<f32>(clamped, isWater, r);
   }
-  return vec2<f32>(mix(clamped, r, suppressWater), isWater * (1.0 - suppressWater));
+  return vec3<f32>(mix(clamped, r, suppressWater), isWater * (1.0 - suppressWater), r);
 }
 
 // Dry corners (`r >= waterLevel`) ignore suppression completely, so short-circuit before
@@ -129,9 +131,9 @@ fn resolveWaterCorner(
   gx: i32,
   gy: i32,
   suppressBefore: f32,
-) -> vec2<f32> {
+) -> vec3<f32> {
   if (r >= waterLevel) {
-    return vec2<f32>(r, 0.0);
+    return vec3<f32>(r, 0.0, r);
   }
   let sw = suppressWaterAtCorner(originS, originU, stepM, gx, gy, suppressBefore);
   return resolveWaterSample(r, waterLevel, sw);
@@ -139,7 +141,7 @@ fn resolveWaterCorner(
 
 // Fast 1-tap lookup at exact grid vertices, branchless 4-tap bilinear during CDLOD morphs.
 // Evaluates suppression at each source grid corner before interpolation so morphed edges match.
-// Returns (surfaceHeightM, waterMask in [0, 1]).
+// Returns (surfaceHeightM, waterMask in [0, 1], rawHeightM).
 fn sampleHeight(
   gx: f32,
   gy: f32,
@@ -149,7 +151,7 @@ fn sampleHeight(
   originU: f32,
   stepM: f32,
   suppressBefore: f32,
-) -> vec2<f32> {
+) -> vec3<f32> {
   let cx = clamp(gx, 1.0, 65.0);
   let cy = clamp(gy, 1.0, 65.0);
   let ix = i32(floor(cx));
@@ -219,7 +221,7 @@ fn sampleCoarseHeight(
   originU: f32,
   stepM: f32,
   suppressBefore: f32,
-) -> vec2<f32> {
+) -> vec3<f32> {
   let pg = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * 64.0;
   let cx = min(i32(floor(pg.x * 0.5)) * 2, 62);
   let cy = min(i32(floor(pg.y * 0.5)) * 2, 62);
@@ -382,8 +384,7 @@ fn periodicNoiseGrad(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
   );
 }
 
-@vertex
-fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
+fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   let tile = tiles[instIdx];
   let tileOriginS = tile.originAndEdge.x;
   let tileOriginU = tile.originAndEdge.y;
@@ -434,7 +435,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let resStepM = (edgeM * invUvScale) * invQuads;
   let atlasUv = uvOff + vec2<f32>(morphedNorm.x, sampleNormU) * uvScale;
   let residentIsCoarse = (packedParent & 0x10000000u) != 0u;
-  var surface: vec2<f32>;
+  var surface: vec3<f32>;
   if (residentIsCoarse && !isCoarse) {
     surface = sampleCoarseHeight(
       atlasUv,
@@ -469,7 +470,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     let parentOriginS = tileOriginS - subS * edgeM;
     let parentOriginU = tileOriginU - subU * edgeM;
     let parentStepM = (edgeM * 2.0) * invQuads;
-    var parentSurface: vec2<f32>;
+    var parentSurface: vec3<f32>;
     if ((packedParent & 0x20000000u) != 0u) {
       parentSurface = sampleCoarseHeight(
         parentUv,
@@ -491,6 +492,10 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
         parentStepM,
         suppressBefore,
       );
+    }
+    // Keep a dry child's unclamped signed height above sea level when morphing toward a water parent.
+    if (surface.y <= 0.0 && parentSurface.y > 0.0) {
+      parentSurface.z = max(parentSurface.z, waterLevel);
     }
     surface = mix(surface, parentSurface, morph);
   }
@@ -529,9 +534,14 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   out.detailCoord =
     vec2<f32>(tile.atlasUvAndStep.w, tile.morphParams.w) + vec2<f32>(morphedNorm.x, sampleNormU) * edgeM;
   out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, suppressWater);
-  out.waterState = vec2<f32>(h - waterLevel, surface.y);
+  out.waterState = vec3<f32>(h - waterLevel, surface.y, surface.z - waterLevel);
   out.layerInfo = vec2<u32>(layer, packedParent);
   return out;
+}
+
+@vertex
+fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
+  return computeTerrainVert(in, instIdx);
 }
 
 @fragment
@@ -545,12 +555,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let uvDy = dpdy(matUv);
   let pUvDx = dpdx(pMatUv);
   let pUvDy = dpdy(pMatUv);
+  let rawSignedH = in.waterState.z;
+  let rawSignedFw = max(fwidth(rawSignedH), 0.04);
 
   let layer = in.layerInfo.x;
   let packedParent = in.layerInfo.y;
   let morph = in.cylAndMorph.z;
   let waterClearanceM = in.waterState.x;
-  let excludeWater = waterClearanceM > 0.05;
+  let excludeWater = rawSignedH > 0.05;
 
   var mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
   var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
@@ -567,16 +579,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
   }
 
-  // Open water lies strictly flat at waterLevelM; rising coastal slopes above sea level shed
-  // water shading so hills keep their dry land material without blue water bleed.
+  // Open water lies strictly flat at waterLevelM. Close-up (< 1.8 km) uses vertical clearance so
+  // steep coastal cliffs stay dry rock right down to sea level; mid/high-altitude coastlines
+  // (> 3.5 km, where quad footprints are wide) blend smoothly to the anti-aliased sub-quad
+  // `rawSignedH = 0` contour so bays, coves, and islands never stair-step into 90-deg squares (#1055).
+  let dist2 = dot(in.camRelPos, in.camRelPos);
+  let invDist = inverseSqrt(max(dist2, 1e-8));
+  let distM = dist2 * invDist;
   let waterMask = clamp(in.waterState.y, 0.0, 1.0);
-  let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+  let suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0);
+  let closeShoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+  let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
+  let farContourBlend = smoothstep(1800.0, 3500.0, distM);
+  let shoreWater = mix(closeShoreWater, contourWater, farContourBlend);
   mat = mix(mat, terrain.waterMaterial, shoreWater);
   slope = slope * (1.0 - shoreWater);
   // Display coastal seabed fallback on suppressed water-tagged texels only after morph pIsWater
   // filtering so dry children morphing toward water parents retain their true land material.
-  let suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0);
-  if (suppressFrac > 0.0) {
+  if (suppressFrac > 0.0 && waterClearanceM < 12.0) {
     let isWaterTexel =
       (1.0 - smoothstep(0.01, 0.08, length(mat.rgb - terrain.waterMaterial.rgb))) *
       (1.0 - smoothstep(0.02, 0.12, abs(mat.a - terrain.waterMaterial.a)));
@@ -602,9 +622,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // Floating-origin-exact close-up procedural micro-detail scaled by quality tier (design 34):
   // high runs 3 bands + sand wind ripples; low runs 1 lightweight macro band; detail = 0 turns it off.
-  let dist2 = dot(in.camRelPos, in.camRelPos);
-  let invDist = inverseSqrt(max(dist2, 1e-8));
-  let distM = dist2 * invDist;
   let detailQuality = terrain.detail.x;
   if (detailQuality > 0.0 && distM < 240.0 && shoreWater < 0.98) {
     let dryWeight = 1.0 - shoreWater;
@@ -666,11 +683,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Wet shoreline transition right above water level (1.5 m dampening & sleek roughness, #252).
-  if (shoreWater < 0.999 && waterClearanceM > -0.08 && waterClearanceM < 1.5) {
+  let landClearanceM = mix(waterClearanceM, rawSignedH, farContourBlend * (1.0 - suppressFrac));
+  if (shoreWater < 0.999 && landClearanceM > -0.08 && landClearanceM < 1.5) {
     let wetShoreBand =
       (1.0 - shoreWater) *
-      (1.0 - smoothstep(0.0, 1.5, max(waterClearanceM, 0.0))) *
-      smoothstep(-0.08, 0.0, waterClearanceM) *
+      (1.0 - smoothstep(0.0, 1.5, max(landClearanceM, 0.0))) *
+      smoothstep(-0.08, 0.0, landClearanceM) *
       (1.0 - smoothstep(0.22, 0.48, dot(slope, slope)));
     albedo *= mix(1.0, 0.72, wetShoreBand);
     roughness = mix(roughness, 0.22, wetShoreBand * 0.85);
@@ -695,9 +713,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let V = -in.camRelPos * invDist;
     let H = normalize(L + V);
     let ndoth = max(dot(N, H), 0.0);
-    let shininess = mix(96.0, 4.0, roughness * roughness);
-    let specWeight = mix(0.32, 0.02, roughness);
-    let landSpec = sunCol * (pow(ndoth, shininess) * specWeight * sunVis);
+    var landSpec = vec3<f32>(0.0);
+    if (ndoth > 1e-4) {
+      let shininess = mix(96.0, 4.0, roughness * roughness);
+      let specWeight = mix(0.32, 0.02, roughness);
+      landSpec = sunCol * (pow(ndoth, shininess) * specWeight * sunVis);
+    }
     spec = landSpec;
 
     // Anisotropic micro-ripple Fresnel star glint on M1 water (materialId == 0, #252).

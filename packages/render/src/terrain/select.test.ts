@@ -446,4 +446,23 @@ describe('terrain CDLOD selectTiles', () => {
       expect(Number.isFinite(t.screenPx)).toBe(true);
     }
   });
+
+  it('retains the closest tiles symmetrically under tight maxTiles caps instead of chopping one traversal quadrant (#1055)', () => {
+    const capped = selectTiles(
+      makeParams({
+        cam: { ts0: 0, s: 0, u: 0, h: 120 },
+        frustumCull: false,
+        maxTiles: 2,
+      }),
+    );
+    expect(capped.length).toBeGreaterThanOrEqual(1);
+    expect(capped.length).toBeLessThanOrEqual(2);
+    // Retained tiles must be ordered closest-first and include the camera's underfoot tile.
+    for (let i = 1; i < capped.length; i++) {
+      expect(capped[i - 1]?.distanceM ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
+        capped[i]?.distanceM ?? -1,
+      );
+    }
+    expect(capped[0]?.distanceM ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(150);
+  });
 });

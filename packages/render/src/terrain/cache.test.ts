@@ -930,4 +930,51 @@ describe('terrain water surface baking (bakeTerrainLayer)', () => {
       expect((bits & 0x7c00) === 0x7c00 && (bits & 0x03ff) !== 0).toBe(false);
     }
   });
+
+  it('preserves submerged coastal depths on mixed M1 tiles while clamping elevated water texels to sentinelM (#1055)', () => {
+    const linearPalette = new Float32Array(MAX_TERRAIN_MATERIALS * 4);
+    const paletteBytes = new Uint8Array(MAX_TERRAIN_MATERIALS * 4);
+    const paletteU32 = new Uint32Array(paletteBytes.buffer);
+    packTerrainMaterials(DEFAULT_TERRAIN_MATERIALS, linearPalette);
+    packTerrainMaterialsRgba8Srgb(DEFAULT_TERRAIN_MATERIALS, paletteBytes);
+
+    const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(20);
+    const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2);
+    // Submerged ocean texel at (10, 10) -> rawH = -24 m; elevated river texel at (20, 20) -> rawH = +300 m.
+    heights[11 * TILE_HEIGHT_SAMPLES + 11] = -24;
+    material[10 * TILE_MATERIAL_SAMPLES + 10] = 0;
+    heights[21 * TILE_HEIGHT_SAMPLES + 21] = 300;
+    material[20 * TILE_MATERIAL_SAMPLES + 20] = 0;
+
+    const tile: TileData = {
+      key: { level: 0, ts: 0, tu: 0 },
+      ringKey: 'r',
+      heights,
+      material,
+      minH: -24,
+      maxH: 300,
+    };
+    const heightScratch = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+    const slopeScratch = new Uint16Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 2);
+    const materialScratch = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4);
+    const materialScratchU32 = new Uint32Array(materialScratch.buffer);
+
+    const baked = bakeTerrainLayer(
+      tile,
+      0,
+      linearPalette,
+      paletteBytes,
+      paletteU32,
+      heightScratch,
+      slopeScratch,
+      materialScratch,
+      materialScratchU32,
+      WATER_LEVEL_M,
+      1,
+      false,
+    );
+    expect(baked[11 * TILE_HEIGHT_SAMPLES + 11]).toBeCloseTo(-24, 5);
+    expect(baked[21 * TILE_HEIGHT_SAMPLES + 21]).toBeCloseTo(-0.001, 5);
+    expect(baked[5 * TILE_HEIGHT_SAMPLES + 5]).toBeCloseTo(20, 5);
+  });
 });

@@ -1,7 +1,7 @@
 import { emptyViewState, type FrameContext } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { TerrainPass } from './pass.ts';
+import { buildTerrainShaderWgsl, TerrainPass } from './pass.ts';
 
 function makeMockDevice(
   opts: { deferPipelines?: boolean; failBufferOnCall?: number; rejectPipeline?: boolean } = {},
@@ -214,5 +214,15 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     pass3.encode({ ...baseCtx, ring: { ...ring, circumferenceM: 0 } });
     expect(renderPasses).toBe(0);
     pass3.destroy();
+  });
+
+  it('composes vsPrepass with hoisted prevClip, smooth far coastline contours, and distance-gated ambient/shadow hooks (#1055)', () => {
+    const wgsl = buildTerrainShaderWgsl();
+    expect(wgsl).toContain('fn vsPrepass(');
+    expect(wgsl).toContain('out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);');
+    expect(wgsl).toContain('let rawSignedFw = max(fwidth(rawSignedH), 0.04);');
+    expect(wgsl).toContain('let farContourBlend = smoothstep(1800.0, 3500.0, distM);');
+    expect(wgsl).toContain('if (distM < 240.0)');
+    expect(wgsl).toContain('if (ndotl > 0.0 && sunVis > 1e-5)');
   });
 });
