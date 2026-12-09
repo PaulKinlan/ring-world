@@ -4,6 +4,7 @@
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
+  buildExpeditionBriefUri,
   buildExplorerPrompt,
   buildMcpExplorerCliSnippets,
   buildMcpServerConfigJson,
@@ -456,7 +457,9 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     }
   }
 
-  async function handleCopy(kind: 'config' | 'prompt' | McpCliSnippet['id']): Promise<void> {
+  async function handleCopy(
+    kind: 'config' | 'prompt' | 'brief-uri' | McpCliSnippet['id'],
+  ): Promise<void> {
     if (stopped) return;
     let text: string;
     let label: string;
@@ -466,6 +469,9 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     } else if (kind === 'prompt') {
       text = getExplorerPrompt();
       label = 'Explorer prompt';
+    } else if (kind === 'brief-uri') {
+      text = buildExpeditionBriefUri(currentRingName());
+      label = 'Expedition Brief URI';
     } else {
       const match = getCliSnippets().find((s) => s.id === kind);
       if (!match) return;
@@ -567,7 +573,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     s1Head.className = 'aw-mcpc-section-head';
     const s1Title = doc.createElement('h3');
     s1Title.className = 'aw-mcpc-section-title';
-    s1Title.textContent = `External MCP v5 Client Setup (POST /mcp · ${REMOTE_MCP_TOOL_NAMES.length} tools)`;
+    s1Title.textContent = `External MCP v6 Client Setup (POST /mcp · ${REMOTE_MCP_TOOL_NAMES.length} tools)`;
     s1Head.appendChild(s1Title);
 
     const pre = doc.createElement('pre');
@@ -603,8 +609,18 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       void handleCopy('prompt');
     });
 
+    const copyBriefUriBtn = doc.createElement('button');
+    copyBriefUriBtn.type = 'button';
+    copyBriefUriBtn.className = 'aw-mcpc-btn';
+    copyBriefUriBtn.setAttribute('data-action', 'copy-brief-uri');
+    copyBriefUriBtn.textContent = 'Copy Brief URI';
+    copyBriefUriBtn.addEventListener('click', () => {
+      void handleCopy('brief-uri');
+    });
+
     s1Actions.appendChild(copyConfigBtn);
     s1Actions.appendChild(copyPromptBtn);
+    s1Actions.appendChild(copyBriefUriBtn);
 
     const status = doc.createElement('p');
     status.className = 'aw-mcpc-status';
@@ -720,7 +736,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     sRp.appendChild(resGrid);
     sRp.appendChild(promptGrid);
 
-    // Section 2: Live WebMCP v4 Status Card
+    // Section 2: Live WebMCP v5 Status Card
     const s2 = doc.createElement('section');
     s2.className = 'aw-mcpc-section';
     const s2Head = doc.createElement('div');
@@ -732,7 +748,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       app.flags ?? [],
       win?.location?.pathname,
     );
-    s2Title.textContent = `Live WebMCP v4 Browser Tools (${initialStatus.tools.length} tools)`;
+    s2Title.textContent = `Live WebMCP v5 Browser Tools (${initialStatus.tools.length} tools)`;
     const badge = doc.createElement('span');
     badge.className = 'aw-mcpc-badge';
     s2Head.appendChild(s2Title);
