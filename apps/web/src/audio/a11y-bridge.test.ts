@@ -158,4 +158,29 @@ describe('audio a11y-bridge (#1537)', () => {
     doc.dispatch(AUDIO_A11Y_CHANGE_EVENT, { monoAudio: true });
     expect(onChange).toHaveBeenCalledTimes(2);
   });
+
+  it('rejects array payloads and isolates throwing onChange and removeEventListener (#2074)', () => {
+    expect(normalizeAudioA11yPreferences([1, 2, 3])).toEqual(DEFAULT_AUDIO_A11Y_PREFERENCES);
+    const doc = fakeDoc();
+    let removeCalls = 0;
+    const flakyDoc = {
+      addEventListener: doc.addEventListener,
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        removeCalls++;
+        doc.removeEventListener(type, fn);
+        if (removeCalls === 1) throw new Error('remove boom');
+      },
+    };
+    const sub = subscribeAudioA11yPreferences(
+      () => {
+        throw new Error('subscriber boom');
+      },
+      { doc: flakyDoc, storage: null },
+    );
+    expect(() => doc.dispatch(AUDIO_A11Y_CHANGE_EVENT, { monoAudio: true })).not.toThrow();
+    expect(sub.get().monoAudio).toBe(true);
+    expect(() => sub.stop()).not.toThrow();
+    expect(removeCalls).toBe(2);
+    expect(doc.listenerCount(AUDIO_A11Y_SETTINGS_EVENT)).toBe(0);
+  });
 });

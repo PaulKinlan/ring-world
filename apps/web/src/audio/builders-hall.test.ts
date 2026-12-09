@@ -195,4 +195,40 @@ describe('builders-hall acoustic proximity probe (#1750)', () => {
     computeBuildersHallResonance({ spec: specB, pos, queries: queriesB, cache });
     expect(spyModelSites.mock.calls.length).toBeGreaterThan(beforeSwapCalls);
   });
+
+  it('guards extreme pos.ts0 tile wrap overflow, throwing query seams, and missing spec.atmosphere (#2074)', () => {
+    const spec = ringSpecFromName('amber-hollow').spec;
+    const seenTs: number[] = [];
+    const r1 = computeBuildersHallResonance({
+      spec,
+      pos: { ts0: 1e308, s: 5, u: 0, h: 10 },
+      groundH: 20,
+      queries: {
+        modelSitesFor: (k) => {
+          seenTs.push(k.ts);
+          throw new Error('transient tile error');
+        },
+        stationsNear: () => {
+          throw new Error('transient station error');
+        },
+        caveEntrancesNear: () => {
+          throw new Error('transient cave error');
+        },
+        sampleCave: () => {
+          throw new Error('transient sample error');
+        },
+      },
+    });
+    expect(r1).toBe(0);
+    expect(seenTs.length).toBeGreaterThan(0);
+    expect(seenTs.every((ts) => Number.isFinite(ts))).toBe(true);
+
+    // Nullish spec/atmosphere returns 0 without throwing.
+    expect(
+      computeBuildersHallResonance({
+        spec: { ...spec, atmosphere: undefined } as unknown as typeof spec,
+        pos: { ts0: 0, s: 0, u: 0, h: 10 },
+      }),
+    ).toBe(0);
+  });
 });

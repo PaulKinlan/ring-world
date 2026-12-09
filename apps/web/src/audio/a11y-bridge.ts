@@ -39,7 +39,7 @@ export function normalizeAudioA11yPreferences(
   raw: unknown,
   base: AudioA11yPreferences = DEFAULT_AUDIO_A11Y_PREFERENCES,
 ): AudioA11yPreferences {
-  if (!raw || typeof raw !== 'object') return base;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
   const r = raw as Record<string, unknown>;
   return {
     monoAudio: typeof r.monoAudio === 'boolean' ? r.monoAudio : base.monoAudio,
@@ -108,10 +108,11 @@ export function subscribeAudioA11yPreferences(
   onChange: (prefs: AudioA11yPreferences) => void,
   opts: SubscribeAudioA11yOptions = {},
 ): AudioA11ySubscription {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const doc: AudioA11yEventTarget | null =
-    opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
 
-  let current = readStoredAudioA11yPreferences(opts.storage);
+  let current = readStoredAudioA11yPreferences(safeOpts.storage);
   let stopped = false;
 
   const applyRaw = (raw: unknown) => {
@@ -119,7 +120,11 @@ export function subscribeAudioA11yPreferences(
     const next = normalizeAudioA11yPreferences(raw, current);
     if (audioA11yPrefsEqual(current, next)) return;
     current = next;
-    onChange(current);
+    try {
+      onChange(current);
+    } catch {
+      // Isolate subscriber callback errors so preference tracking stays healthy.
+    }
   };
 
   const onSettingsChange = (ev: Event) => {
@@ -142,8 +147,16 @@ export function subscribeAudioA11yPreferences(
     stop() {
       if (stopped) return;
       stopped = true;
-      doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
-      doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+      try {
+        doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
+      } catch {
+        // Isolate teardown errors so both listeners are always removed.
+      }
+      try {
+        doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+      } catch {
+        // Isolate teardown errors on cleanup.
+      }
     },
   };
 }

@@ -188,8 +188,18 @@ function refreshSiteNeighborhood(
   if (!(edgeM > 0) || !(around > 0)) return [];
 
   const rawS = absS(pos);
-  const centerTs = floorMod(Math.floor(rawS / edgeM), around);
+  let centerTs: number;
+  if (Number.isFinite(rawS)) {
+    centerTs = floorMod(Math.floor(rawS / edgeM), around);
+  } else {
+    const tilesPerEdge = edgeM / TILE_BASE_M;
+    const aroundTiles0 = around * tilesPerEdge;
+    const wrappedTs0 = floorMod(pos.ts0, aroundTiles0);
+    const wrappedS = floorMod(pos.s, around * edgeM);
+    centerTs = floorMod(Math.floor((wrappedTs0 * TILE_BASE_M + wrappedS) / edgeM), around);
+  }
   const centerTu = Math.floor(pos.u / edgeM);
+  if (!Number.isFinite(centerTs) || !Number.isFinite(centerTu)) return [];
   const keyStr = `${centerTs}:${centerTu}`;
 
   if (cache && cache.tileKey === keyStr) {
@@ -202,7 +212,13 @@ function refreshSiteNeighborhood(
     const ts = floorMod(centerTs + ds, around);
     for (let du = -1; du <= 1; du++) {
       const tu = centerTu + du;
-      const tileSites = queries.modelSitesFor({ level: MODEL_SITE_TILE_LEVEL, ts, tu });
+      let tileSites: readonly ModelSite[] = [];
+      try {
+        const res = queries.modelSitesFor({ level: MODEL_SITE_TILE_LEVEL, ts, tu });
+        if (Array.isArray(res)) tileSites = res;
+      } catch {
+        continue;
+      }
       for (let i = 0; i < tileSites.length && out.length < MAX_LOCAL_CACHED_SITES; i++) {
         const site = tileSites[i];
         if (!site || (site.modelKind !== 'ruin' && site.modelKind !== 'station')) continue;
@@ -227,10 +243,24 @@ function refreshNearbyStructures(
     return { stations: cache.stations, entrances: cache.entrances };
   }
 
-  const stations = queries.stationsNear ? queries.stationsNear(pos, STATION_SCAN_RADIUS_M) : [];
-  const entrances = queries.caveEntrancesNear
-    ? queries.caveEntrancesNear(pos, ENTRANCE_SCAN_RADIUS_M)
-    : [];
+  let stations: readonly TransitStation[] = [];
+  if (queries.stationsNear) {
+    try {
+      const res = queries.stationsNear(pos, STATION_SCAN_RADIUS_M);
+      if (Array.isArray(res)) stations = res;
+    } catch {
+      stations = [];
+    }
+  }
+  let entrances: readonly CaveEntrance[] = [];
+  if (queries.caveEntrancesNear) {
+    try {
+      const res = queries.caveEntrancesNear(pos, ENTRANCE_SCAN_RADIUS_M);
+      if (Array.isArray(res)) entrances = res;
+    } catch {
+      entrances = [];
+    }
+  }
 
   if (cache) {
     cache.lastScanPos.ts0 = pos.ts0;
@@ -259,10 +289,11 @@ function refreshNearbyStructures(
  * buried undercroft transit stations, and subterranean undercroft/starwell chambers. Returns `0` in vacuum.
  */
 export function computeBuildersHallResonance(input: BuildersHallProbeInput): number {
+  if (!input?.spec) return 0;
   const { spec, pos, queries, cache } = input;
   if (!isFinitePos(pos)) return 0;
 
-  const density = input.airDensity ?? spec.atmosphere.density;
+  const density = input.airDensity ?? spec.atmosphere?.density;
   if (!Number.isFinite(density) || density <= 0.005) return 0;
 
   const h = pos.h;
@@ -335,8 +366,15 @@ export function computeBuildersHallResonance(input: BuildersHallProbeInput): num
     input.groundH - h > 1.2
   ) {
     const out = cache ? cache.caveScratch : createBuildersHallCache().caveScratch;
+    let sampled = false;
+    try {
+      sampled = queries.sampleCave(pos, input.groundH, out);
+    } catch {
+      sampled = false;
+    }
     if (
-      queries.sampleCave(pos, input.groundH, out) &&
+      sampled &&
+      Number.isFinite(out.carveM) &&
       out.carveM > 0 &&
       (out.theme === 'undercroft' || out.kind === 'undercroft' || out.kind === 'starwell')
     ) {
