@@ -15,6 +15,7 @@ Implemented zero-allocation procedural wildlife audio synthesis, directional acc
 - [`packages/audio/src/fauna/voice.ts`](../packages/audio/src/fauna/voice.ts): Allocation-free `FaunaVoice` synthesizing 4 bird syrinx chirp slots, 2 soaring glider cry slots, 2 grazing herd formant slots + ground rustle, and dual-carrier nocturnal/twilight insect stridulation (`TptSvf` bandpass/lowpass + `XorShift32`), with strict exact-`0` vacuum/submersion silence, stereo/mono panning, and soft peak ceiling (`<= 0.85`).
 - [`packages/audio/src/fauna/protocol.ts`](../packages/audio/src/fauna/protocol.ts) & [`packages/audio/src/fauna/worklet.ts`](../packages/audio/src/fauna/worklet.ts): `'arcward-fauna'` `AudioWorkletProcessor` with zero allocations inside `process()`.
 - [`packages/audio/src/fauna/player.ts`](../packages/audio/src/fauna/player.ts): Lazy `createFaunaAudioController` gating Web Audio nodes behind `unlock()` and `isFaunaAudioActive`, supporting `stats()`, `triggerCall()`, `updateWorldState()`, and safe idempotent `dispose()` that never closes a caller-supplied `AudioContext`.
+- [`packages/audio/src/index.ts`](../packages/audio/src/index.ts): Strictly additive alphabetical re-exports wired cleanly between `./echo-stones/voice.ts` and `./footsteps/start.ts` after `PR #1292` merged onto `origin/main`.
 - Tests: `fauna.test.ts` (Node DSP, cues, lazy gate, `@arcward/perfkit` budget) & `start.browser.test.ts` (Chromium AudioWorklet `OfflineAudioContext` + live gesture unlock).
 
 ## Verification & Measurements
