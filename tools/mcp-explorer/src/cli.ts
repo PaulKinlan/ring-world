@@ -1,5 +1,6 @@
 // Standalone runnable CLI for test-driving Arcward's Remote Headless MCP server:
-//   node tools/mcp-explorer/src/cli.ts --url https://arcward.app/mcp --preset island-three-banded --steps 5
+//   node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring island-three-banded --agent scout-1 --steps 5 --format md
+//   node tools/mcp-explorer/src/cli.ts compare-generators --url https://arcward.app/mcp
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
@@ -7,64 +8,119 @@ import {
   DEFAULT_AGENT_ID,
   DEFAULT_MCP_URL,
   type ExploreLoopResult,
-  exploreLoop,
+  isValidAgentId,
 } from './client.ts';
+import {
+  compareWorldGenerators,
+  formatExpeditionJournal,
+  formatGeneratorComparison,
+  type OutputFormat,
+  runAutonomousExpedition,
+} from './expedition.ts';
+
+export type CliCommand = 'explore' | 'compare-generators';
 
 export interface CliConfig {
+  readonly command: CliCommand;
   readonly url: string;
   readonly ringKey: string;
   readonly agentId: string;
   readonly bearerToken?: string;
   readonly steps: number;
   readonly bearingDeg: number;
+  readonly explicitBearing: boolean;
   readonly stepDistM: number;
   readonly mode: 'walk' | 'glide' | 'flycycle' | 'ship';
   readonly worldMode: 'private' | 'shared';
+  readonly explicitWorldMode: boolean;
+  readonly ends?: 'rim' | 'caps';
+  readonly bands?: number;
+  readonly generator?: string;
+  readonly leaveBeacon: boolean;
   readonly cardView: 'horizon' | 'topdown';
   readonly saveSvg?: string;
+  readonly format: OutputFormat;
   readonly jsonOutput: boolean;
   readonly help: boolean;
 }
 
 const VALID_MODES = new Set(['walk', 'glide', 'flycycle', 'ship']);
+const VALID_FORMATS = new Set(['text', 'md', 'json']);
+const SHORT_AGENT_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
 
 export const CLI_USAGE = `Arcward Remote MCP Explorer CLI
 
 Usage:
-  node tools/mcp-explorer/src/cli.ts [options]
+  node tools/mcp-explorer/src/cli.ts explore [options]
+  node tools/mcp-explorer/src/cli.ts compare-generators --url <endpoint> [--json]
+  node tools/mcp-explorer/src/cli.ts [explore options]
+
+Commands:
+  explore               Run an autonomous multi-step MCP expedition journal (default)
+  compare-generators    List & compare registered pluggable world generators and presets
 
 Options:
   --url <url>           MCP endpoint (default: ${DEFAULT_MCP_URL})
   --ring <key>          Ring key to explore (default: amber-hollow)
   --preset <name>       Preset alias (amber-hollow, island-three, island-three-banded, rama)
-  --agent <id>          Agent identity (default: ${DEFAULT_AGENT_ID})
+  --agent <id|name>     Agent ID (agent:<provider>:<slug>) or short slug (default: ${DEFAULT_AGENT_ID})
   --token <bearer>      Optional MCP Bearer token (or env ARCWARD_MCP_TOKEN)
   --steps <n>           Autopilot move_to steps to run (0..20, default: 3)
-  --bearing <deg>       Bearing in degrees (default: 0)
+  --bearing <deg>       Bearing in degrees (default: auto-aim toward nearest landmark, else 0)
   --dist <m>            Distance per step in metres (default: 45)
   --mode <mode>         walk | glide | flycycle | ship (default: walk)
-  --world-mode <m>      private | shared (default: private)
+  --world-mode <m>      private | shared (default: private, or shared with --leave-beacon)
+  --generator <id>      Optional world generator override (e.g. oneill-banded-v1)
+  --ends <rim|caps>     Optional ring ends override (rim = open ring, caps = O'Neill cylinder)
+  --bands <n>           Optional O'Neill cylinder band count (1..12, e.g. 6 for 3+3 windows)
+  --leave-beacon        Place a shared-world beacon at expedition end (uses /w/<ring>)
   --card <view>         horizon | topdown SVG topo card (default: horizon)
   --save-svg <path>     Render and save SVG topo card to a file
-  --json                Print full structured JSON output
+  --format <fmt>        Output format for explore: text | md | json (default: text)
+  --json                Alias for --format json (also supported on compare-generators)
   -h, --help            Show this help
 `;
+
+export function normalizeAgentArg(raw: string): string {
+  const trimmed = raw.trim();
+  if (isValidAgentId(trimmed)) return trimmed;
+  if (!trimmed.includes(':') && SHORT_AGENT_SLUG_RE.test(trimmed)) {
+    return `agent:cli:${trimmed}`;
+  }
+  throw new RangeError(
+    `invalid --agent "${raw}" (use agent:<provider>:<slug> or a simple slug like scout-1)`,
+  );
+}
 
 export function parseCliArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env,
 ): CliConfig {
+  let command: CliCommand = 'explore';
+  let startIdx = 0;
+  if (argv[0] === 'explore' || argv[0] === 'compare-generators') {
+    command = argv[0];
+    startIdx = 1;
+  }
+
   let url = env.ARCWARD_MCP_URL ?? DEFAULT_MCP_URL;
   let ringKey = 'amber-hollow';
-  let agentId = env.ARCWARD_AGENT_ID ?? DEFAULT_AGENT_ID;
+  let agentId = env.ARCWARD_AGENT_ID ? normalizeAgentArg(env.ARCWARD_AGENT_ID) : DEFAULT_AGENT_ID;
   let bearerToken = env.ARCWARD_MCP_TOKEN;
   let steps = 3;
   let bearingDeg = 0;
+  let explicitBearing = false;
   let stepDistM = 45;
   let mode: CliConfig['mode'] = 'walk';
   let worldMode: CliConfig['worldMode'] = 'private';
+  let explicitWorldMode = false;
+  let ends: 'rim' | 'caps' | undefined;
+  let bands: number | undefined;
+  let generator: string | undefined;
+  let leaveBeacon = false;
   let cardView: CliConfig['cardView'] = 'horizon';
   let saveSvg: string | undefined;
+  let format: OutputFormat = 'text';
   let jsonOutput = false;
   let help = false;
 
@@ -76,7 +132,7 @@ export function parseCliArgs(
     return v;
   };
 
-  for (let i = 0; i < argv.length; i++) {
+  for (let i = startIdx; i < argv.length; i++) {
     const arg = argv[i] as string;
     switch (arg) {
       case '-h':
@@ -93,7 +149,7 @@ export function parseCliArgs(
         i += 1;
         break;
       case '--agent':
-        agentId = takeValue(arg, i);
+        agentId = normalizeAgentArg(takeValue(arg, i));
         i += 1;
         break;
       case '--token':
@@ -113,6 +169,7 @@ export function parseCliArgs(
         const n = Number(takeValue(arg, i));
         if (!Number.isFinite(n)) throw new RangeError('--bearing must be a finite number');
         bearingDeg = n;
+        explicitBearing = true;
         i += 1;
         break;
       }
@@ -138,9 +195,35 @@ export function parseCliArgs(
           throw new RangeError('--world-mode must be private or shared');
         }
         worldMode = v;
+        explicitWorldMode = true;
         i += 1;
         break;
       }
+      case '--generator':
+        generator = takeValue(arg, i);
+        i += 1;
+        break;
+      case '--ends': {
+        const v = takeValue(arg, i);
+        if (v !== 'rim' && v !== 'caps') {
+          throw new RangeError('--ends must be rim or caps');
+        }
+        ends = v;
+        i += 1;
+        break;
+      }
+      case '--bands': {
+        const n = Number(takeValue(arg, i));
+        if (!Number.isSafeInteger(n) || n < 1 || n > 12) {
+          throw new RangeError('--bands must be an integer between 1 and 12');
+        }
+        bands = n;
+        i += 1;
+        break;
+      }
+      case '--leave-beacon':
+        leaveBeacon = true;
+        break;
       case '--card': {
         const v = takeValue(arg, i);
         if (v !== 'horizon' && v !== 'topdown') {
@@ -154,26 +237,49 @@ export function parseCliArgs(
         saveSvg = takeValue(arg, i);
         i += 1;
         break;
+      case '--format': {
+        const v = takeValue(arg, i);
+        if (!VALID_FORMATS.has(v)) {
+          throw new RangeError('--format must be text, md, or json');
+        }
+        format = v as OutputFormat;
+        jsonOutput = format === 'json';
+        i += 1;
+        break;
+      }
       case '--json':
         jsonOutput = true;
+        format = 'json';
         break;
       default:
         throw new RangeError(`unknown argument: ${arg}`);
     }
   }
 
+  if (leaveBeacon && !explicitWorldMode) {
+    worldMode = 'shared';
+  }
+
   return {
+    command,
     url,
     ringKey,
     agentId,
     ...(bearerToken ? { bearerToken } : {}),
     steps,
     bearingDeg,
+    explicitBearing,
     stepDistM,
     mode,
     worldMode,
+    explicitWorldMode,
+    ...(ends ? { ends } : {}),
+    ...(bands !== undefined ? { bands } : {}),
+    ...(generator ? { generator } : {}),
+    leaveBeacon,
     cardView,
     ...(saveSvg ? { saveSvg } : {}),
+    format,
     jsonOutput,
     help,
   };
@@ -222,35 +328,54 @@ export function formatExpeditionReport(result: ExploreLoopResult): string {
   return lines.join('\n');
 }
 
-async function runMain(): Promise<void> {
-  const cfg = parseCliArgs(process.argv.slice(2));
+export async function executeCli(
+  cfg: CliConfig,
+  fetchFn?: typeof fetch,
+): Promise<{ readonly output: string; readonly svgToSave?: { path: string; svg: string } }> {
   if (cfg.help) {
-    process.stdout.write(CLI_USAGE);
-    return;
+    return { output: CLI_USAGE };
   }
   const client = new ArcwardMcpClient({
     url: cfg.url,
     agentId: cfg.agentId,
     ...(cfg.bearerToken ? { bearerToken: cfg.bearerToken } : {}),
+    ...(fetchFn ? { fetchFn } : {}),
   });
-  const result = await exploreLoop(client, {
+
+  if (cfg.command === 'compare-generators') {
+    const report = await compareWorldGenerators(client);
+    return { output: `${formatGeneratorComparison(report, cfg.jsonOutput)}\n` };
+  }
+
+  const journal = await runAutonomousExpedition(client, {
     ringKey: cfg.ringKey,
     steps: cfg.steps,
-    bearingDeg: cfg.bearingDeg,
+    ...(cfg.explicitBearing ? { bearingDeg: cfg.bearingDeg } : {}),
     stepDistM: cfg.stepDistM,
     mode: cfg.mode,
     worldMode: cfg.worldMode,
+    ...(cfg.ends ? { ends: cfg.ends } : {}),
+    ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
+    ...(cfg.generator ? { generator: cfg.generator } : {}),
+    leaveBeacon: cfg.leaveBeacon,
     renderCard: Boolean(cfg.saveSvg),
     cardView: cfg.cardView,
   });
-  if (cfg.saveSvg && result.topoCardSvg) {
-    writeFileSync(cfg.saveSvg, result.topoCardSvg, 'utf8');
+
+  const output = `${formatExpeditionJournal(journal, cfg.format)}\n`;
+  if (cfg.saveSvg && journal.topoCardSvg) {
+    return { output, svgToSave: { path: cfg.saveSvg, svg: journal.topoCardSvg } };
   }
-  if (cfg.jsonOutput) {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  } else {
-    process.stdout.write(`${formatExpeditionReport(result)}\n`);
+  return { output };
+}
+
+async function runMain(): Promise<void> {
+  const cfg = parseCliArgs(process.argv.slice(2));
+  const res = await executeCli(cfg);
+  if (res.svgToSave) {
+    writeFileSync(res.svgToSave.path, res.svgToSave.svg, 'utf8');
   }
+  process.stdout.write(res.output);
 }
 
 const entryHref = process.argv[1] ? pathToFileURL(process.argv[1]).href : '';

@@ -1,0 +1,66 @@
+# Arcward Remote MCP Explorer CLI (`tools/mcp-explorer`)
+
+Zero-dependency TypeScript CLI and typed client for exploring Arcward Ringworlds and O'Neill cylinders through the Remote Headless MCP server (`POST /mcp`, `GET /mcp`). Runs natively on Node 22+ with zero third-party packages.
+
+## Quick Start
+
+### 1. Compare available world generators & habitat presets
+
+```bash
+node tools/mcp-explorer/src/cli.ts compare-generators --url https://arcward.app/mcp
+```
+
+JSON output for external AI agents and automation scripts:
+
+```bash
+node tools/mcp-explorer/src/cli.ts compare-generators --url https://arcward.app/mcp --json
+```
+
+### 2. Run an autonomous multi-step expedition journal
+
+Explore an O'Neill Island Three banded cylinder (`3+3` land/window strips) and print a Markdown Expedition Journal with elevation profile, biomes visited, landmarks reached, and an ASCII topographic mini-map:
+
+```bash
+node tools/mcp-explorer/src/cli.ts explore \
+  --url https://arcward.app/mcp \
+  --ring island-three-banded \
+  --agent scout-1 \
+  --steps 5 \
+  --format md
+```
+
+Explore a shared world (`/w/amber-hollow`), leave a Phase-3 alloy beacon mount at the final overlook, and save a pure-CPU SVG horizon topo card:
+
+```bash
+node tools/mcp-explorer/src/cli.ts explore \
+  --url https://arcward.app/mcp \
+  --ring amber-hollow \
+  --agent agent:cli:scout-1 \
+  --steps 4 \
+  --leave-beacon \
+  --save-svg /tmp/amber-hollow-horizon.svg \
+  --format text
+```
+
+Machine-readable JSON expedition output:
+
+```bash
+node tools/mcp-explorer/src/cli.ts explore \
+  --url http://127.0.0.1:8787/mcp \
+  --ring amber-hollow \
+  --agent scout-1 \
+  --steps 3 \
+  --format json
+```
+
+## Environment Variables
+
+- `ARCWARD_MCP_URL` — default MCP endpoint (defaults to `https://arcward.app/mcp`)
+- `ARCWARD_AGENT_ID` — default agent identity (`agent:<provider>:<slug>` or short slug)
+- `ARCWARD_MCP_TOKEN` — optional Bearer token sent as `Authorization: Bearer <token>`
+
+## Running Tests
+
+```bash
+node --test tools/mcp-explorer/src/client.test.ts tools/mcp-explorer/src/expedition.test.ts
+```
