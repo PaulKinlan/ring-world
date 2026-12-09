@@ -30,6 +30,80 @@ export const SOUND_MIXER_CHANNELS: readonly SoundMixerChannelDef[] = Object.free
   { id: 'weather', label: 'Storms & Wind', categories: ['weather'] },
 ]);
 
+export type SoundMixerPresetId = 'balanced' | 'flight' | 'storm' | 'oneill' | 'study';
+
+export type SoundMixerPresetSelection = SoundMixerPresetId | 'custom';
+
+export interface SoundMixerPresetDef {
+  readonly id: SoundMixerPresetId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+  readonly gains: Readonly<Record<SoundMixerChannelId, number>>;
+}
+
+export const SOUND_MIXER_PRESETS: readonly SoundMixerPresetDef[] = Object.freeze([
+  {
+    id: 'balanced',
+    label: 'Balanced Explorer',
+    shortLabel: 'Balanced',
+    description: 'Reference mix across music, habitat, traversal, and weather',
+    gains: Object.freeze({
+      master: 0.85,
+      music: 0.75,
+      habitat: 0.85,
+      movement: 0.85,
+      weather: 0.8,
+    }),
+  },
+  {
+    id: 'flight',
+    label: 'Scenic Flight Focus',
+    shortLabel: 'Flight',
+    description: 'Crisp airflow and wide horizon ambience with softened footsteps',
+    gains: Object.freeze({
+      master: 0.88,
+      music: 0.65,
+      habitat: 0.72,
+      movement: 0.55,
+      weather: 0.88,
+    }),
+  },
+  {
+    id: 'storm',
+    label: 'Storm Immersion',
+    shortLabel: 'Storm',
+    description: 'Boosted Weather and Ambience buses for living storms and thunder',
+    gains: Object.freeze({
+      master: 0.92,
+      music: 0.55,
+      habitat: 0.92,
+      movement: 0.75,
+      weather: 1.0,
+    }),
+  },
+  {
+    id: 'oneill',
+    label: "O'Neill Interior Acoustics",
+    shortLabel: "O'Neill",
+    description: 'Emphasized enclosed-cylinder reverb and interior resonance',
+    gains: Object.freeze({ master: 0.88, music: 0.7, habitat: 1.0, movement: 0.8, weather: 0.55 }),
+  },
+  {
+    id: 'study',
+    label: 'Quiet Night Study',
+    shortLabel: 'Night Study',
+    description: 'Gentle reduced-volume calm ambience for focused listening',
+    gains: Object.freeze({
+      master: 0.45,
+      music: 0.65,
+      habitat: 0.55,
+      movement: 0.35,
+      weather: 0.4,
+    }),
+  },
+]);
+
 export interface SoundMixerState {
   readonly master: number;
   readonly music: number;
@@ -38,6 +112,7 @@ export interface SoundMixerState {
   readonly weather: number;
   readonly mono: boolean;
   readonly muted: boolean;
+  readonly preset: SoundMixerPresetSelection;
 }
 
 export const DEFAULT_SOUND_MIXER_STATE: Readonly<SoundMixerState> = Object.freeze({
@@ -48,6 +123,7 @@ export const DEFAULT_SOUND_MIXER_STATE: Readonly<SoundMixerState> = Object.freez
   weather: 0.8,
   mono: false,
   muted: false,
+  preset: 'balanced',
 });
 
 export type AcousticEnvironmentKind = 'open-ring' | 'oneill-hall' | 'vacuum';
@@ -63,12 +139,22 @@ export interface AcousticEnvironmentBadge {
 export interface AudioDirectorBridgeLike {
   readonly muted?: boolean;
   setMuted?(muted: boolean): void;
+  getStatus?(): Record<string, unknown> | null;
   readonly director?: {
     setMasterVolume?(volume: number): void;
     setCategoryGain?(category: string, gain: number): void;
     setMono?(mono: boolean): void;
     setMuted?(muted: boolean): void;
   };
+}
+
+export type SoundMixerEngineChipId = 'habitat' | 'traversal' | 'storm' | 'mute';
+
+export interface SoundMixerEngineChip {
+  readonly id: SoundMixerEngineChipId;
+  readonly label: string;
+  readonly active: boolean;
+  readonly detail: string;
 }
 
 export interface StorageLike {
@@ -81,21 +167,130 @@ function clamp01(v: unknown, fallback: number): number {
   return Math.max(0, Math.min(1, Math.round(v * 100) / 100));
 }
 
+/** Matches channel gains against curated presets (within 0.01 rounding tolerance) or returns `'custom'`. */
+export function detectSoundMixerPreset(
+  gains: Pick<SoundMixerState, SoundMixerChannelId>,
+): SoundMixerPresetSelection {
+  for (const preset of SOUND_MIXER_PRESETS) {
+    const g = preset.gains;
+    if (
+      Math.abs(gains.master - g.master) <= 0.011 &&
+      Math.abs(gains.music - g.music) <= 0.011 &&
+      Math.abs(gains.habitat - g.habitat) <= 0.011 &&
+      Math.abs(gains.movement - g.movement) <= 0.011 &&
+      Math.abs(gains.weather - g.weather) <= 0.011
+    ) {
+      return preset.id;
+    }
+  }
+  return 'custom';
+}
+
+/** Returns the preset definition for a preset ID, or `null` if unknown. */
+export function getSoundMixerPreset(id: string): SoundMixerPresetDef | null {
+  for (const preset of SOUND_MIXER_PRESETS) {
+    if (preset.id === id) return preset;
+  }
+  return null;
+}
+
+/** Applies one of the 5 curated 1-click acoustic presets while preserving mono and mute toggles. */
+export function applySoundMixerPreset(
+  current: SoundMixerState,
+  presetId: SoundMixerPresetId,
+): SoundMixerState {
+  const def = getSoundMixerPreset(presetId);
+  if (!def) return normalizeSoundMixerState(current);
+  return {
+    master: def.gains.master,
+    music: def.gains.music,
+    habitat: def.gains.habitat,
+    movement: def.gains.movement,
+    weather: def.gains.weather,
+    mono: current.mono,
+    muted: current.muted,
+    preset: def.id,
+  };
+}
+
 /** Normalizes arbitrary persisted or patched mixer state into safe `[0, 1]` bounds. */
 export function normalizeSoundMixerState(raw: unknown): SoundMixerState {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_SOUND_MIXER_STATE };
   }
   const r = raw as Record<string, unknown>;
+  const master = clamp01(r.master, DEFAULT_SOUND_MIXER_STATE.master);
+  const music = clamp01(r.music, DEFAULT_SOUND_MIXER_STATE.music);
+  const habitat = clamp01(r.habitat, DEFAULT_SOUND_MIXER_STATE.habitat);
+  const movement = clamp01(r.movement, DEFAULT_SOUND_MIXER_STATE.movement);
+  const weather = clamp01(r.weather, DEFAULT_SOUND_MIXER_STATE.weather);
   return {
-    master: clamp01(r.master, DEFAULT_SOUND_MIXER_STATE.master),
-    music: clamp01(r.music, DEFAULT_SOUND_MIXER_STATE.music),
-    habitat: clamp01(r.habitat, DEFAULT_SOUND_MIXER_STATE.habitat),
-    movement: clamp01(r.movement, DEFAULT_SOUND_MIXER_STATE.movement),
-    weather: clamp01(r.weather, DEFAULT_SOUND_MIXER_STATE.weather),
+    master,
+    music,
+    habitat,
+    movement,
+    weather,
     mono: typeof r.mono === 'boolean' ? r.mono : DEFAULT_SOUND_MIXER_STATE.mono,
     muted: typeof r.muted === 'boolean' ? r.muted : DEFAULT_SOUND_MIXER_STATE.muted,
+    preset: detectSoundMixerPreset({ master, music, habitat, movement, weather }),
   };
+}
+
+/** Extracts live active audio-engine status chips from AudioDirector status or bridge snapshot. */
+export function extractDirectorTelemetry(
+  status: Record<string, unknown> | null | undefined,
+  mixerMuted: boolean,
+): readonly SoundMixerEngineChip[] {
+  const s = status && typeof status === 'object' ? status : null;
+  const habitatObj =
+    s?.habitat && typeof s.habitat === 'object' ? (s.habitat as Record<string, unknown>) : null;
+  const traversalObj =
+    s?.traversal && typeof s.traversal === 'object'
+      ? (s.traversal as Record<string, unknown>)
+      : null;
+  const stormObj =
+    s?.storm && typeof s.storm === 'object' ? (s.storm as Record<string, unknown>) : null;
+
+  const habitatActive = habitatObj?.active === true;
+  const rt60 =
+    typeof habitatObj?.rt60S === 'number' && Number.isFinite(habitatObj.rt60S)
+      ? habitatObj.rt60S
+      : null;
+  const habitatDetail = habitatActive
+    ? habitatObj?.isEnclosedCylinder === true && rt60 !== null
+      ? `FDN ${rt60.toFixed(1)}s`
+      : 'Active'
+    : 'Standby';
+
+  const traversalActive = traversalObj?.active === true;
+  const traversalMode = typeof traversalObj?.mode === 'string' ? traversalObj.mode : '';
+  const traversalDetail = traversalActive ? traversalMode || 'Active' : 'Standby';
+
+  const stormActive = stormObj?.active === true;
+  const stormKind = typeof stormObj?.precipitation === 'string' ? stormObj.precipitation : '';
+  const stormInt =
+    typeof stormObj?.intensity === 'number' && Number.isFinite(stormObj.intensity)
+      ? stormObj.intensity
+      : 0;
+  const stormDetail = stormActive
+    ? stormInt > 0.01
+      ? `${stormKind || 'rain'} ${Math.round(stormInt * 100)}%`
+      : 'Calm'
+    : 'Standby';
+
+  const isMuted = typeof s?.muted === 'boolean' ? s.muted || mixerMuted : mixerMuted;
+
+  return [
+    { id: 'habitat', label: 'Habitat Reverb', active: habitatActive, detail: habitatDetail },
+    { id: 'traversal', label: 'Traversal', active: traversalActive, detail: traversalDetail },
+    { id: 'storm', label: 'Storm Front', active: stormActive, detail: stormDetail },
+    {
+      id: 'mute',
+      label: isMuted ? 'Master Muted' : 'Master Live',
+      active: isMuted,
+      detail: isMuted ? 'Muted' : 'Live',
+    },
+  ];
 }
 
 /** Loads persisted mixer settings from `localStorage`, tolerating unavailable or malformed storage. */
