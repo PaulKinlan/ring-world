@@ -30,7 +30,7 @@ Wire the lazy Feature & Milestone Flag Explorer runtime (`?flags=flag-hub`) insi
 - From `@arcward/address` (existing): `formatAddress`.
 - From `@arcward/obs` (existing): `obs.event` (low-frequency open/apply events only).
 - From `apps/web`: `App`, `addressFromView`, `FeatureFlag` contract.
-- Local mirrors of `@ui-craft` `ui-flag-hub` (`FLAG_HUB_EVENT`, `FLAG_HUB_READY_EVENT`, `FLAG_HUB_APPLY_EVENT`) in `apps/web/src/flag-hub/types.ts` until `ui-flag-hub` merges onto `main`.
+- From `@arcward/ui` (`#1414` `ui-flag-hub`): `FLAG_HUB_FLAG`, `FLAG_HUB_EVENT`, `FLAG_HUB_READY_EVENT`, `FLAG_HUB_APPLY_EVENT`, `FlagHubItem`, `FlagHubDetail`, `FlagHubApplyDetail`.
 - From `@arcward/perfkit` (existing devDep): `measureBudget`.
 
 ## Produces
