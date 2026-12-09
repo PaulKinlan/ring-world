@@ -1,10 +1,12 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { attributesPaulAsDecider, checkDecisions } from './decisions.ts';
 import { checkDeterminism, stripNonCode } from './determinism.ts';
 import { checkImports, stripNonImportCode } from './imports.ts';
 import { checkLayers } from './layers.ts';
+import { checkLockfile } from './lockfile.ts';
 import { formatBoard, readTasks } from './tasks.ts';
 import { readWorkspace } from './workspace.ts';
 
@@ -175,5 +177,111 @@ describe('task files', () => {
   });
   it('accepts the real task files in this repository', () => {
     expect(readTasks(repo).errors).toEqual([]);
+  });
+});
+
+describe('lockfile Linux optionalDeps guard (#1118)', () => {
+  it('accepts the real pnpm-lock.yaml in this repository', () => {
+    expect(checkLockfile(repo)).toEqual([]);
+  });
+
+  it('rejects a pnpm-lock.yaml where macOS install dropped Linux workerd or esbuild binaries', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-lockfile-'));
+    try {
+      writeFileSync(
+        join(tmp, 'pnpm-lock.yaml'),
+        [
+          "lockfileVersion: '9.0'",
+          'packages:',
+          "  '@cloudflare/workerd-darwin-arm64@1.20261113.1': {}",
+          "  '@esbuild/darwin-arm64@0.28.2': {}",
+          'snapshots:',
+          '  workerd@1.20261113.1:',
+          '    optionalDependencies:',
+          "      '@cloudflare/workerd-darwin-arm64': 1.20261113.1",
+          "  '@cloudflare/workerd-darwin-arm64@1.20261113.1': {}",
+          "  '@esbuild/darwin-arm64@0.28.2': {}",
+        ].join('\n'),
+      );
+      const errors = checkLockfile(tmp);
+      expect(errors.some((e) => e.includes('@cloudflare/workerd-linux-64'))).toBe(true);
+      expect(errors.some((e) => e.includes('@cloudflare/workerd-linux-arm64'))).toBe(true);
+      expect(errors.some((e) => e.includes('@esbuild/linux-x64@0.28.2'))).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('passes when Darwin and Linux optional binaries are both retained', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-lockfile-ok-'));
+    try {
+      writeFileSync(
+        join(tmp, 'pnpm-lock.yaml'),
+        [
+          "lockfileVersion: '9.0'",
+          'packages:',
+          "  '@cloudflare/workerd-darwin-arm64@1.20261113.1': {}",
+          "  '@cloudflare/workerd-linux-64@1.20261113.1': {}",
+          "  '@cloudflare/workerd-linux-arm64@1.20261113.1': {}",
+          'snapshots:',
+          '  workerd@1.20261113.1:',
+          '    optionalDependencies:',
+          "      '@cloudflare/workerd-darwin-arm64': 1.20261113.1",
+          "      '@cloudflare/workerd-linux-64': 1.20261113.1",
+          "      '@cloudflare/workerd-linux-arm64': 1.20261113.1",
+          "  '@cloudflare/workerd-darwin-arm64@1.20261113.1': {}",
+          "  '@cloudflare/workerd-linux-64@1.20261113.1': {}",
+          "  '@cloudflare/workerd-linux-arm64@1.20261113.1': {}",
+        ].join('\n'),
+      );
+      expect(checkLockfile(tmp)).toEqual([]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('decision records Rule 4 guard (#1118)', () => {
+  it('accepts all real docs/decisions/*.md files in this repository', () => {
+    expect(checkDecisions(repo)).toEqual([]);
+  });
+
+  it('rejects accepted decisions lacking Paul attribution while allowing proposed/superseded records', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-decisions-'));
+    try {
+      const dir = join(tmp, 'docs', 'decisions');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, '2026-12-09-good-accepted.md'),
+        '# Good\n\n- Status: accepted\n- Decided by: Paul (decision card); proposed by Agent\n',
+      );
+      writeFileSync(
+        join(dir, '2026-12-09-good-proposed.md'),
+        '# Proposed\n\n- Status: proposed\n- Decided by: Agent; awaiting Paul\n',
+      );
+      writeFileSync(
+        join(dir, '2026-12-09-bad-agent-accepted.md'),
+        '# Bad\n\n- Status: accepted\n- Decided by: Claude Code (Opus 5.5)\n',
+      );
+      writeFileSync(
+        join(dir, '2026-12-09-bad-awaiting-accepted.md'),
+        '# Bad2\n\n- Status: accepted\n- Decided by: Agent, awaiting Paul\n',
+      );
+      writeFileSync(
+        join(dir, '2026-12-09-bad-empty-accepted.md'),
+        '# Bad3\n\n- Status: accepted\n- Decided by:\n',
+      );
+      const errors = checkDecisions(tmp);
+      expect(errors).toHaveLength(3);
+      expect(errors.some((e) => e.includes('2026-12-09-bad-agent-accepted.md'))).toBe(true);
+      expect(errors.some((e) => e.includes('2026-12-09-bad-awaiting-accepted.md'))).toBe(true);
+      expect(errors.some((e) => e.includes('2026-12-09-bad-empty-accepted.md'))).toBe(true);
+      expect(attributesPaulAsDecider('Paul')).toBe(true);
+      expect(attributesPaulAsDecider('Paul (04:47 UTC)')).toBe(true);
+      expect(attributesPaulAsDecider('awaiting Paul')).toBe(false);
+      expect(attributesPaulAsDecider('Agent; awaiting Paul')).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
