@@ -3,6 +3,11 @@
 // `r16float` height textures, and power-of-2 horizontal downsampling when an overview
 // exceeds a device's `maxTextureDimension2D`.
 import type { OverviewData, RingSpec } from '@arcward/core';
+import {
+  runBuildAlbedoMipLevelsWasm,
+  runDownsampleOverviewBandWasm,
+  runStandInOverviewWasm,
+} from './wasm.ts';
 
 const STANDIN_WIDTH = 2048;
 const STANDIN_HEIGHT = 64;
@@ -69,19 +74,20 @@ function smoothstep(e0: number, e1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/**
- * Generates a deterministic, seamless stand-in overview map for a ring until
- * `worldgen-overview` streams the real map via `SkyPass.uploadOverview`.
- */
-export function generateStandInOverview(
+function resolveStandInParams(
   ring: RingSpec,
-  width = STANDIN_WIDTH,
-  height = STANDIN_HEIGHT,
-): OverviewData {
+  width: number,
+  height: number,
+): {
+  safeW: number;
+  safeH: number;
+  seedLo: number;
+  seedHi: number;
+  aspectU: number;
+  seaLevel: number;
+} {
   const safeW = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 1;
   const safeH = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 1;
-  const albedo = new Uint8Array(safeW * safeH * 4);
-  const heights = new Float32Array(safeW * safeH);
   const seedLo = Number(ring.seed & 0xffffffffn) ^ 0x51a7c3d1;
   const seedHi = Number((ring.seed >> 32n) & 0xffffffffn) ^ 0x2f9b1e73;
 
@@ -97,6 +103,22 @@ export function generateStandInOverview(
   );
   const oceanFrac = Number.isFinite(ring.oceanFraction) ? clamp01(ring.oceanFraction) : 0.5;
   const seaLevel = lerp(0.28, 0.68, oceanFrac);
+  return { safeW, safeH, seedLo, seedHi, aspectU, seaLevel };
+}
+
+/** Pure-TypeScript reference generator for seamless stand-in overview maps (WASM fallback). */
+export function generateStandInOverviewTs(
+  ring: RingSpec,
+  width = STANDIN_WIDTH,
+  height = STANDIN_HEIGHT,
+): OverviewData {
+  const { safeW, safeH, seedLo, seedHi, aspectU, seaLevel } = resolveStandInParams(
+    ring,
+    width,
+    height,
+  );
+  const albedo = new Uint8Array(safeW * safeH * 4);
+  const heights = new Float32Array(safeW * safeH);
 
   for (let row = 0; row < safeH; row++) {
     // Row 0 -> u = -W/2 (uNorm = -1), row safeH-1 -> u = +W/2 (uNorm = +1).
@@ -188,6 +210,42 @@ export function generateStandInOverview(
   };
 }
 
+/**
+ * Generates a deterministic, seamless stand-in overview map for a ring until
+ * `worldgen-overview` streams the real map via `SkyPass.uploadOverview`.
+ */
+export function generateStandInOverview(
+  ring: RingSpec,
+  width = STANDIN_WIDTH,
+  height = STANDIN_HEIGHT,
+): OverviewData {
+  const { safeW, safeH, seedLo, seedHi, aspectU, seaLevel } = resolveStandInParams(
+    ring,
+    width,
+    height,
+  );
+  const wasmResult = runStandInOverviewWasm(
+    safeW,
+    safeH,
+    seedLo,
+    seedHi,
+    seedLo ^ 0x7f4a7c15,
+    aspectU,
+    seaLevel,
+  );
+  if (wasmResult !== null) {
+    return {
+      ringKey: `${ring.gen}:standin:${ring.seed.toString(16)}`,
+      width: safeW,
+      height: safeH,
+      rows: [0, safeH],
+      albedo: wasmResult.albedo,
+      heights: wasmResult.heights,
+    };
+  }
+  return generateStandInOverviewTs(ring, width, height);
+}
+
 const f32View = new Float32Array(1);
 const u32View = new Uint32Array(f32View.buffer);
 
@@ -217,21 +275,26 @@ export function float32ToFloat16(val: number): number {
   return sign | combined;
 }
 
-/**
- * Prepares an overview band for upload, downsampling horizontally by a power of 2 if
- * `data.width` exceeds `maxWidth` (e.g. a 16384-wide great-ring overview on an 8192-limit GPU).
- */
-export function prepareOverviewBand(
-  data: OverviewData,
-  maxWidth: number,
-): {
+export interface PreparedOverviewBand {
   width: number;
   height: number;
   rowStart: number;
   rowCount: number;
   albedo: Uint8Array;
   heightsF16: Uint16Array;
-} {
+}
+
+function resolveBandParams(
+  data: OverviewData,
+  maxWidth: number,
+): {
+  inW: number;
+  inH: number;
+  rowStart: number;
+  rowCount: number;
+  factor: number;
+  outW: number;
+} | null {
   if (
     !Number.isFinite(data.width) ||
     data.width <= 0 ||
@@ -240,27 +303,13 @@ export function prepareOverviewBand(
     !Number.isFinite(maxWidth) ||
     maxWidth <= 0
   ) {
-    return {
-      width: 1,
-      height: 1,
-      rowStart: 0,
-      rowCount: 0,
-      albedo: new Uint8Array(0),
-      heightsF16: new Uint16Array(0),
-    };
+    return null;
   }
   const inW = Math.floor(data.width);
   const inH = Math.floor(data.height);
   const maxW = Math.max(1, Math.floor(maxWidth));
   if (inW <= 0 || inH <= 0) {
-    return {
-      width: 1,
-      height: 1,
-      rowStart: 0,
-      rowCount: 0,
-      albedo: new Uint8Array(0),
-      heightsF16: new Uint16Array(0),
-    };
+    return null;
   }
   const rawStart = Number.isFinite(data.rows[0]) ? Math.floor(data.rows[0]) : 0;
   const rawEnd = Number.isFinite(data.rows[1]) ? Math.floor(data.rows[1]) : 0;
@@ -270,6 +319,23 @@ export function prepareOverviewBand(
   let factor = 1;
   while (Math.ceil(inW / factor) > maxW) factor *= 2;
   const outW = Math.max(1, Math.floor(inW / factor));
+  return { inW, inH, rowStart, rowCount, factor, outW };
+}
+
+/** Pure-TypeScript reference band preparation (WASM fallback). */
+export function prepareOverviewBandTs(data: OverviewData, maxWidth: number): PreparedOverviewBand {
+  const params = resolveBandParams(data, maxWidth);
+  if (params === null) {
+    return {
+      width: 1,
+      height: 1,
+      rowStart: 0,
+      rowCount: 0,
+      albedo: new Uint8Array(0),
+      heightsF16: new Uint16Array(0),
+    };
+  }
+  const { inW, inH, rowStart, rowCount, factor, outW } = params;
   const albedo = new Uint8Array(outW * rowCount * 4);
   const heightsF16 = new Uint16Array(outW * rowCount);
 
@@ -318,6 +384,44 @@ export function prepareOverviewBand(
   return { width: outW, height: inH, rowStart, rowCount, albedo, heightsF16 };
 }
 
+/**
+ * Prepares an overview band for upload, downsampling horizontally by a power of 2 if
+ * `data.width` exceeds `maxWidth` (e.g. a 16384-wide great-ring overview on an 8192-limit GPU).
+ */
+export function prepareOverviewBand(data: OverviewData, maxWidth: number): PreparedOverviewBand {
+  const params = resolveBandParams(data, maxWidth);
+  if (params === null) {
+    return {
+      width: 1,
+      height: 1,
+      rowStart: 0,
+      rowCount: 0,
+      albedo: new Uint8Array(0),
+      heightsF16: new Uint16Array(0),
+    };
+  }
+  const { inW, inH, rowStart, rowCount, factor, outW } = params;
+  if (factor >= 2) {
+    const albedo = new Uint8Array(outW * rowCount * 4);
+    const heightsF16 = new Uint16Array(outW * rowCount);
+    if (
+      runDownsampleOverviewBandWasm(
+        data.albedo,
+        data.heights,
+        inW,
+        outW,
+        rowCount,
+        factor,
+        albedo,
+        heightsF16,
+      )
+    ) {
+      return { width: outW, height: inH, rowStart, rowCount, albedo, heightsF16 };
+    }
+  }
+  return prepareOverviewBandTs(data, maxWidth);
+}
+
 /** Number of mip levels for a 2D texture of size `width x height`. */
 export function overviewMipCount(width: number, height: number): number {
   let m = 1;
@@ -331,11 +435,8 @@ export function overviewMipCount(width: number, height: number): number {
   return m;
 }
 
-/**
- * Generates box-filtered mip levels (level 1 .. maxMip) for an RGBA8 overview texture,
- * wrapping horizontally along `sNorm` and clamping vertically along `uNorm`.
- */
-export function buildAlbedoMipLevels(
+/** Pure-TypeScript reference mipmap pyramid builder (WASM fallback). */
+export function buildAlbedoMipLevelsTs(
   base: Uint8Array,
   width: number,
   height: number,
@@ -378,4 +479,21 @@ export function buildAlbedoMipLevels(
     ph = nh;
   }
   return levels;
+}
+
+/**
+ * Generates box-filtered mip levels (level 1 .. maxMip) for an RGBA8 overview texture,
+ * wrapping horizontally along `sNorm` and clamping vertically along `uNorm`.
+ */
+export function buildAlbedoMipLevels(
+  base: Uint8Array,
+  width: number,
+  height: number,
+): readonly { width: number; height: number; data: Uint8Array }[] {
+  const pw = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 0;
+  const ph = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 0;
+  if (pw <= 0 || ph <= 0) return [];
+  const wasmLevels = runBuildAlbedoMipLevelsWasm(base, pw, ph);
+  if (wasmLevels !== null) return wasmLevels;
+  return buildAlbedoMipLevelsTs(base, width, height);
 }
