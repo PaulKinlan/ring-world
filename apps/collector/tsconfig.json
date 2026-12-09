@@ -3,6 +3,7 @@
   "include": ["src/**/*.ts", "workbench/**/*.ts", "*.config.ts"],
   "compilerOptions": {
     "lib": ["ES2023"],
+    "customConditions": ["workerd"],
     "types": ["@cloudflare/workers-types", "@webgpu/types", "node"]
   }
 }
