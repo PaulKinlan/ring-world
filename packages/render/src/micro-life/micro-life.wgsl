@@ -4,6 +4,10 @@
 // so TBDR GPUs skip full-screen depth tile loads/transitions (#736).
 // Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
 
+override ML_HAS_POLLEN: bool = true;
+override ML_HAS_FIREFLY: bool = true;
+override ML_HAS_DEBRIS: bool = true;
+
 const ML_TWO_PI: f32 = 6.283185307179586;
 
 struct MicroLifeUniforms {
@@ -32,7 +36,7 @@ struct MicroLifeUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
-  @location(1) color: vec3<f32>,
+  @location(1) @interpolate(flat) color: vec3<f32>,
   @location(2) @interpolate(flat) shape: f32,
 };
 
@@ -64,8 +68,12 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   // Partition instances deterministically: 0..45% pollen, 46..73% fireflies, 74..99% wind debris.
   // Early-exit inactive populations before computing hashes or trig.
   let kindSel = mlHash(baseId + 6u);
-  let isPollen = kindSel < 0.46;
-  let isFirefly = kindSel >= 0.46 && kindSel < 0.74;
+  let isPollen = ML_HAS_POLLEN && kindSel < 0.46;
+  let isFirefly = ML_HAS_FIREFLY && kindSel >= 0.46 && kindSel < 0.74;
+  let isDebris = ML_HAS_DEBRIS && kindSel >= 0.74;
+  if (!isPollen && !isFirefly && !isDebris) {
+    return out;
+  }
 
   var gain: f32 = 0.0;
   if (isPollen) {
@@ -197,13 +205,13 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     shape = 1.0;
   }
 
-  let stretch = select(vec2<f32>(1.0, 1.0), vec2<f32>(1.55, 0.55), shape > 0.5);
-  var rotQ = corner * stretch;
-  if (shape > 0.5) {
+  var rotQ = corner;
+  if (ML_HAS_DEBRIS && shape > 0.5) {
+    let stretched = corner * vec2<f32>(1.55, 0.55);
     let angle = t * (0.4 + 0.6 * h4) + h5 * ML_TWO_PI;
     let ca = cos(angle);
     let sa = sin(angle);
-    rotQ = vec2<f32>(rotQ.x * ca - rotQ.y * sa, rotQ.x * sa + rotQ.y * ca);
+    rotQ = vec2<f32>(stretched.x * ca - stretched.y * sa, stretched.x * sa + stretched.y * ca);
   }
 
   let worldOffset = ml.camRight.xyz * (rotQ.x * sizeM) + ml.camUp.xyz * (rotQ.y * sizeM);

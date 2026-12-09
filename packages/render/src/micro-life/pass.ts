@@ -19,6 +19,7 @@ import {
   createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
+  type SharedColorPipelinePair,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import {
@@ -36,6 +37,26 @@ import {
 import microLifeBodyWgsl from './micro-life.wgsl?raw';
 
 const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
+const DEFAULT_SPEC_KEY = 7;
+const SPEC_KEY_COUNT = 8;
+const SPEC_CONSTANTS: readonly Record<string, number>[] = Array.from(
+  { length: SPEC_KEY_COUNT },
+  (_, key) => ({
+    ML_HAS_POLLEN: (key & 1) !== 0 ? 1 : 0,
+    ML_HAS_FIREFLY: (key & 2) !== 0 ? 1 : 0,
+    ML_HAS_DEBRIS: (key & 4) !== 0 ? 1 : 0,
+  }),
+);
+const MICRO_LIFE_PRIMITIVE: GPUPrimitiveState = { topology: 'triangle-strip', cullMode: 'none' };
+const MICRO_LIFE_BLEND_TARGETS: GPUColorTargetState[] = [
+  {
+    format: SCENE_COLOR_FORMAT,
+    blend: {
+      color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    },
+  },
+];
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -72,6 +93,8 @@ export class MicroLifePass implements RenderPass {
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #module: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -81,6 +104,9 @@ export class MicroLifePass implements RenderPass {
   #seedU32 = 1;
   #initToken = 0;
   #override: MicroLifeDebugOverride | null = null;
+  readonly #specPipes: Array<SharedColorPipelinePair | null> =
+    new Array<SharedColorPipelinePair | null>(SPEC_KEY_COUNT).fill(null);
+  readonly #specPending = new Uint8Array(SPEC_KEY_COUNT);
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(MICRO_LIFE_UNIFORM_FLOATS);
@@ -134,24 +160,17 @@ export class MicroLifePass implements RenderPass {
         },
       ],
     });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'micro-life',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs', constants: SPEC_CONSTANTS[DEFAULT_SPEC_KEY] },
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
+        targets: MICRO_LIFE_BLEND_TARGETS,
       },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      primitive: MICRO_LIFE_PRIMITIVE,
     };
     const pipes = await createSharedColorPipelines(
       device,
@@ -167,10 +186,51 @@ export class MicroLifePass implements RenderPass {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.#device = device;
+    this.#module = module;
+    this.#pipelineLayout = pipelineLayout;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#specPipes[DEFAULT_SPEC_KEY] = pipes;
+  }
+
+  #resolveSpecializedPipelines(device: GPUDevice, specKey: number): SharedColorPipelinePair | null {
+    const cached = this.#specPipes[specKey];
+    if (cached) return cached;
+    if (
+      specKey !== DEFAULT_SPEC_KEY &&
+      this.#specPending[specKey] === 0 &&
+      typeof device.createRenderPipelineAsync === 'function'
+    ) {
+      const module = this.#module;
+      const pipelineLayout = this.#pipelineLayout;
+      if (module && pipelineLayout) {
+        const token = this.#initToken;
+        this.#specPending[specKey] = 1;
+        void createSharedColorPipelines(
+          device,
+          {
+            label: 'micro-life',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: SPEC_CONSTANTS[specKey] },
+            fragment: { module, entryPoint: 'fs', targets: MICRO_LIFE_BLEND_TARGETS },
+            primitive: MICRO_LIFE_PRIMITIVE,
+          },
+          () => this.#initToken !== token,
+        ).then(
+          (pair) => {
+            if (this.#initToken !== token || !pair) return;
+            this.#specPipes[specKey] = pair;
+            this.#specPending[specKey] = 0;
+          },
+          () => {
+            // Keep pending marked to avoid repeated recompilation retries on driver error.
+          },
+        );
+      }
+    }
+    return this.#specPipes[DEFAULT_SPEC_KEY] ?? null;
   }
 
   setRing(ring: RingSpec): void {
@@ -214,11 +274,11 @@ export class MicroLifePass implements RenderPass {
     const altitudeM = ov?.altitudeM !== undefined ? ov.altitudeM : camH;
 
     computeMicroLifeBlendInto(ring, skyLight, sunVisible, gustStrength, this.#blend, altitudeM);
-    if (
-      this.#blend.pollenGain <= 0.002 &&
-      this.#blend.fireflyGain <= 0.002 &&
-      this.#blend.debrisGain <= 0.002
-    ) {
+    const specKey =
+      (this.#blend.pollenGain > 0.002 ? 1 : 0) |
+      (this.#blend.fireflyGain > 0.002 ? 2 : 0) |
+      (this.#blend.debrisGain > 0.002 ? 4 : 0);
+    if (specKey === 0) {
       return;
     }
 
@@ -256,9 +316,12 @@ export class MicroLifePass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
+    const specPair = this.#resolveSpecializedPipelines(device, specKey);
+    const activeDepthless = specPair ? specPair.depthless : pipeline;
+    const activeReadOnlyDepth = specPair ? specPair.readOnlyDepth : this.#readOnlyDepthPipeline;
     const instances = particleCountForQuality(ctx.quality);
     const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const sharedPipe = resolveSharedColorPipeline(shared, activeDepthless, activeReadOnlyDepth);
     if (shared && sharedPipe) {
       const targets = (ctx as HifiFrameContext).targets;
       applySharedColorViewport(
@@ -280,7 +343,7 @@ export class MicroLifePass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(activeDepthless);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);
     } finally {
@@ -299,10 +362,14 @@ export class MicroLifePass implements RenderPass {
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#module = null;
+    this.#pipelineLayout = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(0);
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     safeDestroy(paramsBuffer);

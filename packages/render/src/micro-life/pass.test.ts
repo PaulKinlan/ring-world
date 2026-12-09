@@ -474,6 +474,11 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     expect(MICRO_LIFE_SHADER_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
     expect(MICRO_LIFE_SHADER_WGSL).toContain('u32(clamp(ml.box.z, 0.0, 1.0) * 65535.0)');
     expect(MICRO_LIFE_SHADER_WGSL).toContain('clamp(ml.box.w / 0.55, 0.0, 1.0)');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('override ML_HAS_POLLEN: bool = true;');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('override ML_HAS_FIREFLY: bool = true;');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('override ML_HAS_DEBRIS: bool = true;');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('@location(1) @interpolate(flat) color: vec3<f32>,');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('ML_HAS_DEBRIS && shape > 0.5');
 
     // 6. Throwing rp.end() clears #colorAttachment.view, extreme ts0 wraps finitely, and throwing destroy() is isolated.
     let endThrowDesc: GPURenderPassDescriptor | undefined;
@@ -518,5 +523,161 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     await pass.init(throwingDestroyDevice, ring);
     expect(() => pass.destroy()).not.toThrow();
     expect(() => pass.destroy()).not.toThrow();
+  });
+
+  it('lazily compiles and caches specialized override pipelines asynchronously with zero frame stalls and #initToken cancellation', async () => {
+    const ring = debugRing();
+    const pass = new MicroLifePass();
+    const compiled: Array<{
+      constants?: Record<string, number>;
+      readOnlyDepth: boolean;
+      pipeline: GPURenderPipeline;
+    }> = [];
+    const deferred: Array<{
+      constants?: Record<string, number>;
+      resolve: (p: GPURenderPipeline) => void;
+    }> = [];
+    let deferNonDefault = true;
+
+    const asyncDevice = {
+      queue: { writeBuffer() {} },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      createRenderPipelineAsync(desc: GPURenderPipelineDescriptor) {
+        const readOnlyDepth = Boolean(desc.depthStencil);
+        const constants = desc.vertex.constants as Record<string, number> | undefined;
+        const pipeline = {
+          tag: `p-${compiled.length}`,
+          constants,
+          readOnlyDepth,
+        } as unknown as GPURenderPipeline;
+        compiled.push({ constants, readOnlyDepth, pipeline });
+        const isDefault =
+          constants?.ML_HAS_POLLEN === 1 &&
+          constants?.ML_HAS_FIREFLY === 1 &&
+          constants?.ML_HAS_DEBRIS === 1;
+        if (!deferNonDefault || isDefault) {
+          return Promise.resolve(pipeline);
+        }
+        return new Promise<GPURenderPipeline>((resolve) => {
+          deferred.push({ constants, resolve: () => resolve(pipeline) });
+        });
+      },
+    } as unknown as GPUDevice;
+
+    await pass.init(asyncDevice, ring);
+    // init() compiles only the default key=7 (1,1,1) depthless + read-only-depth pair.
+    expect(compiled).toHaveLength(2);
+    expect(compiled[0]?.constants).toEqual({
+      ML_HAS_POLLEN: 1,
+      ML_HAS_FIREFLY: 1,
+      ML_HAS_DEBRIS: 1,
+    });
+    expect(compiled[0]?.readOnlyDepth).toBe(false);
+    expect(compiled[1]?.readOnlyDepth).toBe(true);
+
+    const usedPipelines: unknown[] = [];
+    const sharedFrameUniforms = {} as GPUBuffer;
+    const depthView = {} as GPUTextureView;
+    const makeCtx = (readOnlyShared = false): FrameContext =>
+      ({
+        frameUniforms: sharedFrameUniforms,
+        colorView: {},
+        depthView,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0 },
+        ...(readOnlyShared
+          ? {
+              sharedColorPass: {
+                hasDepth: true,
+                hasReadOnlyDepth: true,
+                encoder: {
+                  setViewport() {},
+                  setScissorRect() {},
+                  setPipeline(p: unknown) {
+                    usedPipelines.push(p);
+                  },
+                  setBindGroup() {},
+                  draw() {},
+                },
+              },
+            }
+          : {}),
+        encoder: {
+          beginRenderPass: () => ({
+            setPipeline(p: unknown) {
+              usedPipelines.push(p);
+            },
+            setBindGroup() {},
+            draw() {},
+            end() {},
+          }),
+        },
+      }) as unknown as FrameContext;
+
+    // Bright daylight -> specKey = 5 (ML_HAS_POLLEN=1, ML_HAS_FIREFLY=0, ML_HAS_DEBRIS=1).
+    pass.setDebugOverride({ skyLight: 0.9, sunVisible: 1, gustStrength: 0.35, altitudeM: 4 });
+    pass.encode(makeCtx(false));
+    pass.encode(makeCtx(false)); // Deduplicated while key=5 compile is pending.
+    expect(compiled).toHaveLength(3); // Only depthless started sequentially inside createSharedColorPipelines.
+    expect(compiled[2]?.constants).toEqual({
+      ML_HAS_POLLEN: 1,
+      ML_HAS_FIREFLY: 0,
+      ML_HAS_DEBRIS: 1,
+    });
+    // Both pending frames fall back cleanly to default key=7 depthless pipeline without stalling.
+    expect(usedPipelines).toEqual([compiled[0]?.pipeline, compiled[0]?.pipeline]);
+
+    // Finish both depthless + readOnlyDepth stages of key=5 compilation.
+    deferred.shift()?.resolve({} as GPURenderPipeline);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(compiled).toHaveLength(4);
+    deferred.shift()?.resolve({} as GPURenderPipeline);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    usedPipelines.length = 0;
+    pass.encode(makeCtx(false));
+    pass.encode(makeCtx(true));
+    // Now uses cached specialized depthless + readOnlyDepth slot=5 with zero new compiles.
+    expect(compiled).toHaveLength(4);
+    expect(usedPipelines).toEqual([compiled[2]?.pipeline, compiled[3]?.pipeline]);
+
+    // Twilight (all 3 active, key=7) hits cached default slot without compiling.
+    usedPipelines.length = 0;
+    pass.setDebugOverride({ skyLight: 0.28, sunVisible: 1, gustStrength: 0.3, altitudeM: 4 });
+    pass.encode(makeCtx(false));
+    expect(compiled).toHaveLength(4);
+    expect(usedPipelines).toEqual([compiled[0]?.pipeline]);
+
+    // Night (key=3: ML_HAS_POLLEN=0, ML_HAS_FIREFLY=1, ML_HAS_DEBRIS=1) cancelled mid-compile on destroy().
+    pass.setDebugOverride({ skyLight: 0.05, sunVisible: 0, gustStrength: 0.25, altitudeM: 4 });
+    pass.encode(makeCtx(false));
+    expect(compiled).toHaveLength(5);
+    pass.destroy();
+    deferred.shift()?.resolve({} as GPURenderPipeline);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(compiled).toHaveLength(5);
+
+    // Re-init after destroy starts with clean cache and resolves synchronously when not deferred.
+    deferNonDefault = false;
+    await pass.init(asyncDevice, ring);
+    pass.setDebugOverride({ skyLight: 0.9, sunVisible: 1, gustStrength: 0.35, altitudeM: 4 });
+    pass.encode(makeCtx(false));
+    await Promise.resolve();
+    await Promise.resolve();
+    usedPipelines.length = 0;
+    pass.encode(makeCtx(false));
+    expect(usedPipelines).toHaveLength(1);
+    expect(usedPipelines[0]).not.toBe(compiled[0]?.pipeline);
+    pass.destroy();
   });
 });
