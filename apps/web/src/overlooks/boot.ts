@@ -61,10 +61,15 @@ export function pickNextOverlookIndex(
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean };
+  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
   if (el.isContentEditable) return true;
   const tag = el.tagName?.toUpperCase();
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = el.type?.toLowerCase();
+    return type !== 'button' && type !== 'checkbox' && type !== 'radio' && type !== 'range';
+  }
+  return false;
 }
 
 async function collectOverlooksSliced(
@@ -118,6 +123,7 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
   let currentIndex = -1;
   let abortController: AbortController | null = null;
   let button: HTMLButtonElement | null = null;
+  let offRing: (() => void) | undefined;
 
   const setLabel = (text: string, disabled: boolean) => {
     if (!button) return;
@@ -231,6 +237,16 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
       });
       document.body.append(btn);
       button = btn;
+      offRing = app.onRingChange?.(() => {
+        if (disposed) return;
+        abortController?.abort();
+        abortController = null;
+        busy = false;
+        cachedSpec = app.spec;
+        overlooks = null;
+        currentIndex = -1;
+        setLabel('Next overlook (G)', false);
+      });
       window.addEventListener('keydown', onKeyDown);
     },
     () => {
@@ -240,6 +256,8 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
 
   return () => {
     disposed = true;
+    offRing?.();
+    offRing = undefined;
     abortController?.abort();
     abortController = null;
     if (typeof window !== 'undefined') {

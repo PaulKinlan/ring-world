@@ -1,5 +1,8 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachScaleGuide } from './boot.ts';
+import { ringScaleSummary } from './math.ts';
 import { createScaleGuideOverlay, type ScaleGuideOverlayHandle } from './overlay.ts';
 
 const handles: ScaleGuideOverlayHandle[] = [];
@@ -83,6 +86,71 @@ describe('Scale Comparator overlay (?flags=scale-guide, #167)', () => {
     handle.destroy();
     handle.destroy();
     expect(document.querySelector('[data-scale-guide="overlay"]')).toBeNull();
+    expect(document.querySelector('[data-scale-guide="bar"]')).toBeNull();
+  });
+
+  it('rebinds summary and ticks on app.onRingChange while preserving visibility (#917)', async () => {
+    const great = ringSpecFromName('amber-hollow', presets.great ?? {}).spec;
+    const bishop = ringSpecFromName('amber-hollow', presets.bishop ?? {}).spec;
+    const ringListeners = new Set<(u: AppRingUpdate) => void>();
+    const app = {
+      spec: great,
+      address: { ring: 'amber-hollow', overrides: {}, flags: ['scale-guide'] },
+      started: Promise.resolve(true),
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 0, u: 0, h: 10 },
+        look: [0, 0] as const,
+      }),
+      onRingChange(fn: (u: AppRingUpdate) => void) {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App & { spec: typeof great };
+
+    const detach = attachScaleGuide(app);
+    await app.started;
+    await Promise.resolve();
+
+    const summaryBefore =
+      document.querySelector<HTMLElement>('.aw-scale-guide-summary')?.textContent;
+    expect(summaryBefore).toBe(ringScaleSummary(great).headline);
+
+    // Toggle off before swapping rings, then verify swapped summary reflects Bishop & stays hidden.
+    document.querySelector<HTMLButtonElement>('.aw-scale-guide-btn')?.click();
+    expect(
+      document.querySelector<SVGSVGElement>('[data-scale-guide="overlay"]')?.style.display,
+    ).toBe('none');
+
+    app.spec = bishop;
+    for (const fn of ringListeners) {
+      fn({
+        spec: bishop,
+        address: {
+          ring: 'amber-hollow',
+          overrides: { ringClass: 'bishop' },
+          flags: ['scale-guide'],
+        },
+        spawn: { ts0: 0, s: 0, u: 0, h: 10 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+        fromClass: 'great',
+        toClass: 'bishop',
+        keepView: true,
+      });
+    }
+
+    const summaryAfter =
+      document.querySelector<HTMLElement>('.aw-scale-guide-summary')?.textContent;
+    expect(summaryAfter).toBe(ringScaleSummary(bishop).headline);
+    expect(summaryAfter).not.toBe(summaryBefore);
+    expect(
+      document.querySelector<SVGSVGElement>('[data-scale-guide="overlay"]')?.style.display,
+    ).toBe('none');
+
+    detach();
+    expect(ringListeners.size).toBe(0);
     expect(document.querySelector('[data-scale-guide="bar"]')).toBeNull();
   });
 });
