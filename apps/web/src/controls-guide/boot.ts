@@ -1,6 +1,7 @@
-// Runtime controller & WCAG 2.2 AA `<dialog>` for `?flags=controls-guide`.
+// Runtime controller & WCAG 2.2 AA `<dialog>` for `?flags=controls-guide` (v2, #3752).
 // Zero `innerHTML`, `#5106`-compliant CSS (zero `.aw-ui[hidden]`, `body:has(.aw-ui.aw-clean)`),
-// live-adaptive across Keyboard/Trackpad, Touch, Gamepad, and `arcward.a11y.v1` motor presets.
+// live-adaptive across Keyboard/Trackpad, Touch, Gamepad, `arcward.a11y.v1` motor presets,
+// 4 categorized hotkey sections (`Alt+Shift+0..9` + `Alt+Shift+N`), and live filter searchbox.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
@@ -12,6 +13,7 @@ import {
   type ControlsGuideKeyEvent,
   type ControlsInputMode,
   detectInitialInputMode,
+  filterControlGroups,
   formatOneHandedPresetLabel,
   mergeControlsA11yDetail,
   readControlsA11ySnapshot,
@@ -56,7 +58,8 @@ button.aw-cg-trigger:hover {
   border-color: #baefff;
 }
 button.aw-cg-trigger:focus-visible,
-dialog.aw-cg-dialog button:focus-visible {
+dialog.aw-cg-dialog button:focus-visible,
+dialog.aw-cg-dialog input.aw-cg-search-input:focus-visible {
   outline: 2px solid #ffc872;
   outline-offset: 2px;
 }
@@ -152,6 +155,72 @@ dialog.aw-cg-dialog::backdrop {
   font-size: 12px;
   color: #cbd7ea;
 }
+.aw-cg-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.85rem;
+  padding: 0.48rem 0.6rem;
+  border-radius: 9px;
+  border: 1px solid #354764;
+  background: #0a101b;
+  background-color: #0a101b;
+}
+dialog.aw-cg-dialog input.aw-cg-search-input {
+  flex: 1 1 13rem;
+  min-height: 32px;
+  padding: 0.34rem 0.62rem;
+  border-radius: 7px;
+  border: 1px solid #4f6385;
+  background: #141c2c;
+  background-color: #141c2c;
+  color: #f4f7fc;
+  font: 500 12.5px/1.25 inherit;
+}
+dialog.aw-cg-dialog input.aw-cg-search-input::placeholder {
+  color: #a9bdd8;
+}
+.aw-cg-search-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #93e5ff;
+  font-variant-numeric: tabular-nums;
+}
+dialog.aw-cg-dialog button.aw-cg-search-clear {
+  padding: 0.32em 0.68em;
+  border-radius: 7px;
+  border: 1px solid #63799e;
+  background: #182336;
+  background-color: #182336;
+  color: #f4f7fc;
+  font: 600 12px/1.2 inherit;
+  cursor: pointer;
+}
+dialog.aw-cg-dialog button.aw-cg-search-clear:hover {
+  background: #23334e;
+  background-color: #23334e;
+  border-color: #93e5ff;
+}
+dialog.aw-cg-dialog button.aw-cg-search-clear[hidden],
+.aw-cg-empty[hidden] {
+  display: none;
+}
+.aw-cg-empty {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: 9px;
+  border: 1px dashed #4f6385;
+  background: #101724;
+  background-color: #101724;
+  color: #cbd7ea;
+  font-size: 12.5px;
+}
 .aw-cg-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -215,7 +284,9 @@ dialog.aw-cg-dialog::backdrop {
   button.aw-cg-trigger,
   dialog.aw-cg-dialog,
   .aw-cg-mode-btn,
-  .aw-cg-close {
+  .aw-cg-close,
+  dialog.aw-cg-dialog input.aw-cg-search-input,
+  dialog.aw-cg-dialog button.aw-cg-search-clear {
     transition: none;
     animation: none;
   }
@@ -225,6 +296,8 @@ dialog.aw-cg-dialog::backdrop {
   dialog.aw-cg-dialog,
   .aw-cg-mode-btn,
   .aw-cg-close,
+  dialog.aw-cg-dialog input.aw-cg-search-input,
+  dialog.aw-cg-dialog button.aw-cg-search-clear,
   .aw-cg-kbd {
     forced-color-adjust: auto;
     background: Canvas;
@@ -253,6 +326,8 @@ export interface ControlsGuideHandle {
   toggle(): boolean;
   getInputMode(): ControlsInputMode;
   setInputMode(mode: ControlsInputMode): void;
+  getFilterQuery(): string;
+  setFilterQuery(query: string): void;
   getA11ySnapshot(): ControlsA11ySnapshot;
   stop(): void;
 }
@@ -278,6 +353,7 @@ export function attachControlsGuide(
   let hasLiveA11yEvent = false;
   let inputMode: ControlsInputMode = opts.initialMode ?? detectInitialInputMode(win);
   let a11y: ControlsA11ySnapshot = readControlsA11ySnapshot(storage);
+  let filterQuery = '';
   let returnFocusEl: HTMLElement | null = null;
 
   let styleEl: HTMLStyleElement | null = null;
@@ -285,6 +361,9 @@ export function attachControlsGuide(
   let triggerBtn: HTMLButtonElement | null = null;
   let dialog: HTMLDialogElement | null = null;
   let a11yStatusEl: HTMLParagraphElement | null = null;
+  let searchInputEl: HTMLInputElement | null = null;
+  let searchCountEl: HTMLSpanElement | null = null;
+  let searchClearBtn: HTMLButtonElement | null = null;
   let gridEl: HTMLDivElement | null = null;
   const modeBtns = new Map<ControlsInputMode, HTMLButtonElement>();
 
@@ -297,10 +376,47 @@ export function attachControlsGuide(
     const holdLabel = a11y.holdToToggleInput ? 'Toggle' : 'Hold';
     a11yStatusEl.textContent = `Preset: ${presetLabel} · Sprint/Survey: ${holdLabel}`;
 
-    const groups = buildControlGroups(inputMode, a11y);
+    const allGroups = buildControlGroups(inputMode, a11y);
+    const { groups, matchedRows, totalRows } = filterControlGroups(allGroups, filterQuery);
+    const hasQuery = filterQuery.trim().length > 0;
+
+    if (searchInputEl && searchInputEl.value !== filterQuery) {
+      searchInputEl.value = filterQuery;
+    }
+    if (searchCountEl) {
+      searchCountEl.textContent = hasQuery
+        ? `Showing ${matchedRows} of ${totalRows} controls`
+        : `${totalRows} controls`;
+    }
+    if (searchClearBtn) {
+      searchClearBtn.hidden = !hasQuery;
+    }
+
     gridEl.replaceChildren();
+    if (groups.length === 0) {
+      const empty = doc.createElement('div');
+      empty.className = 'aw-cg-empty';
+      empty.setAttribute('data-empty-filter', 'true');
+      const msg = doc.createElement('span');
+      msg.textContent = `No controls match "${filterQuery.trim()}".`;
+      const resetBtn = doc.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'aw-cg-search-clear';
+      resetBtn.textContent = 'Clear filter';
+      resetBtn.addEventListener('click', () => {
+        if (stopped) return;
+        setFilterQuery('');
+        searchInputEl?.focus?.();
+      });
+      empty.appendChild(msg);
+      empty.appendChild(resetBtn);
+      gridEl.appendChild(empty);
+      return;
+    }
+
     for (const group of groups) {
       const section = doc.createElement('section');
+      section.setAttribute('data-group', group.id);
       const heading = doc.createElement('h3');
       heading.className = 'aw-cg-group-title';
       heading.textContent = group.title;
@@ -417,16 +533,54 @@ export function attachControlsGuide(
     meta.appendChild(modesWrap);
     meta.appendChild(status);
 
+    const searchBar = doc.createElement('div');
+    searchBar.className = 'aw-cg-search';
+    searchBar.setAttribute('role', 'search');
+    const searchInput = doc.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 'aw-cg-search-input';
+    searchInput.setAttribute('role', 'searchbox');
+    searchInput.setAttribute('aria-label', 'Filter controls and hotkeys');
+    searchInput.placeholder = 'Filter hotkeys, tools, O’Neill, Alt+Shift…';
+    searchInput.addEventListener('input', () => {
+      if (!stopped) setFilterQuery(searchInput.value);
+    });
+    const searchCount = doc.createElement('span');
+    searchCount.className = 'aw-cg-search-count';
+    searchCount.setAttribute('role', 'status');
+    searchCount.setAttribute('aria-live', 'polite');
+    const searchClear = doc.createElement('button');
+    searchClear.type = 'button';
+    searchClear.className = 'aw-cg-search-clear';
+    searchClear.setAttribute('aria-label', 'Clear controls filter');
+    searchClear.textContent = 'Clear';
+    searchClear.hidden = true;
+    searchClear.addEventListener('click', () => {
+      if (stopped) return;
+      setFilterQuery('');
+      searchInput.focus();
+    });
+    searchBar.appendChild(searchInput);
+    searchBar.appendChild(searchCount);
+    searchBar.appendChild(searchClear);
+
     const grid = doc.createElement('div');
     grid.className = 'aw-cg-grid';
 
     dlg.appendChild(head);
     dlg.appendChild(meta);
+    dlg.appendChild(searchBar);
     dlg.appendChild(grid);
 
     dlg.addEventListener('cancel', (ev) => {
       ev.preventDefault();
-      if (!stopped) close();
+      if (stopped) return;
+      if (filterQuery.trim().length > 0) {
+        setFilterQuery('');
+        searchInput.focus();
+        return;
+      }
+      close();
     });
     dlg.addEventListener('click', (ev) => {
       if (stopped || ev.target !== dlg) return;
@@ -436,6 +590,9 @@ export function attachControlsGuide(
     doc.body.appendChild(dlg);
     dialog = dlg;
     a11yStatusEl = status;
+    searchInputEl = searchInput;
+    searchCountEl = searchCount;
+    searchClearBtn = searchClear;
     gridEl = grid;
     renderDialogContent();
   }
@@ -471,6 +628,10 @@ export function attachControlsGuide(
   function close(): void {
     if (!openState && !dialog?.open) return;
     openState = false;
+    if (filterQuery.length > 0) {
+      filterQuery = '';
+      if (searchInputEl) searchInputEl.value = '';
+    }
     if (dialog) {
       if (typeof dialog.close === 'function' && dialog.open) {
         try {
@@ -509,9 +670,44 @@ export function attachControlsGuide(
     renderDialogContent();
   }
 
+  function setFilterQuery(query: string): void {
+    if (stopped) return;
+    const next = typeof query === 'string' ? query : '';
+    if (next === filterQuery) return;
+    filterQuery = next;
+    renderDialogContent();
+  }
+
   const onKeyDown = (ev: Event): void => {
     if (stopped) return;
-    const ke = ev as unknown as ControlsGuideKeyEvent & { preventDefault?: () => void };
+    const ke = ev as unknown as ControlsGuideKeyEvent & {
+      preventDefault?: () => void;
+      stopPropagation?: () => void;
+    };
+    if (
+      openState &&
+      ke.code === 'Escape' &&
+      !ke.defaultPrevented &&
+      !ke.repeat &&
+      !ke.isComposing &&
+      ke.keyCode !== 229 &&
+      !ke.altKey &&
+      !ke.ctrlKey &&
+      !ke.metaKey &&
+      !ke.shiftKey
+    ) {
+      if (filterQuery.trim().length > 0) {
+        ke.preventDefault?.();
+        ke.stopPropagation?.();
+        setFilterQuery('');
+        searchInputEl?.focus?.();
+        return;
+      }
+      ke.preventDefault?.();
+      ke.stopPropagation?.();
+      close();
+      return;
+    }
     if (!manualModeLock && inputMode !== 'keyboard') {
       setInputMode('keyboard');
     }
@@ -560,7 +756,7 @@ export function attachControlsGuide(
   };
 
   buildUi();
-  win?.addEventListener('keydown', onKeyDown);
+  win?.addEventListener('keydown', onKeyDown, true);
   win?.addEventListener('pointerdown', onPointerDown);
   win?.addEventListener('gamepadconnected', onGamepadConnected);
   win?.addEventListener('storage', onStorage);
@@ -573,12 +769,14 @@ export function attachControlsGuide(
     toggle,
     getInputMode: () => inputMode,
     setInputMode,
+    getFilterQuery: () => filterQuery,
+    setFilterQuery,
     getA11ySnapshot: () => ({ ...a11y }),
     stop() {
       if (stopped) return;
       stopped = true;
       close();
-      win?.removeEventListener('keydown', onKeyDown);
+      win?.removeEventListener('keydown', onKeyDown, true);
       win?.removeEventListener('pointerdown', onPointerDown);
       win?.removeEventListener('gamepadconnected', onGamepadConnected);
       win?.removeEventListener('storage', onStorage);
@@ -592,6 +790,9 @@ export function attachControlsGuide(
       dialog = null;
       styleEl = null;
       a11yStatusEl = null;
+      searchInputEl = null;
+      searchCountEl = null;
+      searchClearBtn = null;
       gridEl = null;
       modeBtns.clear();
       returnFocusEl = null;

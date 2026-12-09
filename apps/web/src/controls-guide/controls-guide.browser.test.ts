@@ -146,6 +146,62 @@ describe('controls-guide Chromium', () => {
     expect(dialog?.textContent).toContain('Q / E Turn');
     expect(dialog?.textContent).toContain('Toggle Shift');
 
+    // Verify all 4 categorized sections & all Alt+Shift+0..9 + Alt+Shift+N shortcuts render cleanly.
+    const groups = Array.from(dialog?.querySelectorAll<HTMLElement>('section[data-group]') ?? []);
+    expect(groups.map((g) => g.getAttribute('data-group'))).toEqual([
+      'movement-flight',
+      'world-oneill',
+      'navigation-tools',
+      'photo-audio-ai',
+    ]);
+    for (const hk of ['Alt+Shift+0', 'Alt+Shift+5', 'Alt+Shift+9', 'Alt+Shift+N']) {
+      expect(dialog?.textContent).toContain(hk);
+    }
+
+    // Live filter searchbox + WCAG AA contrast + Clear button + Escape clearing filter before closing.
+    const searchInput = dialog?.querySelector<HTMLInputElement>('input[role="searchbox"]');
+    const searchCount = dialog?.querySelector<HTMLElement>('.aw-cg-search-count');
+    const searchClear = dialog?.querySelector<HTMLButtonElement>('button.aw-cg-search-clear');
+    expect(searchInput).toBeTruthy();
+    expect(searchCount?.getAttribute('aria-live')).toBe('polite');
+    expect(searchClear?.hidden).toBe(true);
+
+    if (searchInput) {
+      const inCs = getComputedStyle(searchInput);
+      expect(contrastRatio(inCs.color, inCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      searchInput.value = 'Alt+Shift+9';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(searchClear?.hidden).toBe(false);
+      expect(searchCount?.textContent).toContain('Showing 1 of');
+      expect(dialog?.textContent).toContain('Photo Studio');
+      expect(dialog?.querySelectorAll('section[data-group]').length).toBe(1);
+
+      if (searchClear) {
+        const clrCs = getComputedStyle(searchClear);
+        expect(contrastRatio(clrCs.color, clrCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+
+      // Empty state when no match & Clear button resets cleanly.
+      searchInput.value = 'zzzz-no-shortcut';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(dialog?.querySelector('[data-empty-filter="true"]')).toBeTruthy();
+      expect(searchCount?.textContent).toContain('Showing 0 of');
+      searchClear?.click();
+      expect(searchInput.value).toBe('');
+      expect(searchClear?.hidden).toBe(true);
+      expect(dialog?.querySelectorAll('section[data-group]').length).toBe(4);
+
+      // Capture-phase Escape clears non-empty filter first while keeping dialog open, then closes when empty.
+      searchInput.value = 'World Lab';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(dialog?.open).toBe(true);
+      expect(searchInput.value).toBe('');
+    }
+
     // Switching mode tab to Gamepad updates bindings live.
     const gamepadBtn = dialog?.querySelector<HTMLButtonElement>(
       'button.aw-cg-mode-btn[data-mode="gamepad"]',
@@ -155,7 +211,7 @@ describe('controls-guide Chromium', () => {
     expect(dialog?.textContent).toContain('L3 Click (Toggle)');
     expect(dialog?.textContent).toContain('R2 / L2');
 
-    // Native Escape cancel event closes dialog cleanly.
+    // Native Escape cancel event closes dialog cleanly when filter is empty.
     dialog?.dispatchEvent(new Event('cancel', { cancelable: true }));
     expect(dialog?.open).toBe(false);
 

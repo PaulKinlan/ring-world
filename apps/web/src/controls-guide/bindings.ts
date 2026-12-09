@@ -34,10 +34,22 @@ export interface ControlBindingRow {
   readonly note?: string;
 }
 
+export type ControlBindingGroupId =
+  | 'movement-flight'
+  | 'world-oneill'
+  | 'navigation-tools'
+  | 'photo-audio-ai';
+
 export interface ControlBindingGroup {
-  readonly id: 'traversal' | 'exploration';
+  readonly id: ControlBindingGroupId;
   readonly title: string;
   readonly rows: readonly ControlBindingRow[];
+}
+
+export interface FilteredControlGroups {
+  readonly groups: readonly ControlBindingGroup[];
+  readonly matchedRows: number;
+  readonly totalRows: number;
 }
 
 const VALID_PRESETS: ReadonlySet<string> = new Set(['standard', 'left-hand', 'right-hand']);
@@ -252,30 +264,137 @@ export function buildControlGroups(
         keys: '1–4 Craft · Alt+Shift+F',
         note: 'Cycle Suit/Flycycle/Ship; toggle Flight Deck',
       },
+      {
+        action: 'Soaring Flight HUD',
+        keys: 'Alt+Shift+6',
+        note: 'Total-energy variometer, thermal centering & L/D',
+      },
     ];
   }
 
-  const explorationRows: ControlBindingRow[] = [
+  if (mode === 'touch' || mode === 'gamepad') {
+    traversalRows.push({
+      action: 'Soaring Flight HUD',
+      keys: 'Alt+Shift+6',
+      note: 'Total-energy variometer, thermal centering & O’Neill L/D',
+    });
+  }
+
+  const worldOneillRows: ControlBindingRow[] = [
     { action: 'Survey Surface / Landmark', keys: surveyKey },
-    { action: 'Photo Mode', keys: 'P' },
-    { action: 'Hide HUD (Clean View)', keys: 'H' },
+    {
+      action: 'World Lab Switcher',
+      keys: 'Alt+Shift+0',
+      note: 'Open Ring · O’Neill 3+3 Banded · Rama · 9 Generators',
+    },
+    {
+      action: 'Ring & O’Neill Mini-Map',
+      keys: 'Alt+Shift+5',
+      note: 'Orbital terminator & radial 3+3 cylinder cross-section',
+    },
+    {
+      action: 'Naturalist Field Guide',
+      keys: 'Alt+Shift+3',
+      note: 'Biome, atmosphere, Coriolis & O’Neill g(h) field cards',
+    },
+    {
+      action: 'Explore Modes & Flag Hub',
+      keys: 'Alt+Shift+L · Shift+F',
+      note: 'Curated Experience Bundles & live flag search',
+    },
+  ];
+
+  const navigationToolsRows: ControlBindingRow[] = [
+    {
+      action: 'Fast Travel Waypoint Warp',
+      keys: 'Alt+Shift+2',
+      note: 'Nearby landmarks, O’Neill 0g hops & personal bookmarks',
+    },
+    {
+      action: 'Expedition Journal',
+      keys: 'Alt+Shift+1',
+      note: 'Live odometer, 8 milestones & Markdown travelogue',
+    },
     { action: 'Ring Atlas & Waypoints', keys: 'J', note: 'Tab unlocks cursor cleanly' },
-    { action: 'Explore Modes / Flag Hub', keys: 'Shift+F' },
-    { action: 'World Lab Switcher', keys: 'Alt+Shift+W', note: 'Open Ring · Island Three · Rama' },
+    { action: 'Hide HUD (Clean View)', keys: 'H' },
+    { action: 'Audio Mute / HUD Peek', keys: 'Alt+Shift+D · Alt+Shift+K' },
+    { action: 'Accessibility Settings', keys: 'A11y Pill', note: 'Scale, contrast, motor presets' },
+    { action: 'Controls Quick Guide', keys: '? (Shift+/)', note: 'Esc clears filter, then closes' },
+  ];
+
+  const photoAudioAiRows: ControlBindingRow[] = [
+    {
+      action: 'Photo Studio & Postcard',
+      keys: 'Alt+Shift+9',
+      note: 'Composition guides, solar presets & PNG export',
+    },
+    { action: 'Photo Mode', keys: 'P', note: 'Free camera & time-of-day scrub' },
+    {
+      action: 'Soundscape Mixer',
+      keys: 'Alt+Shift+4',
+      note: 'Per-channel audio faders, 5 acoustic presets & mono',
+    },
+    {
+      action: '3D Audio Compass',
+      keys: 'Alt+Shift+8',
+      note: 'Cardinal ear-cons, landmark ping & glide variometer',
+    },
+    {
+      action: 'Invite AI Agent (MCP Connect)',
+      keys: 'Alt+Shift+N',
+      note: 'Copy MCP config, Explorer prompt & WebMCP status',
+    },
+    {
+      action: 'Shared Worlds Directory',
+      keys: 'Alt+Shift+7',
+      note: 'Discover active /w/ worlds & live explorer/agent counts',
+    },
     {
       action: 'AI Agents & Live Presence',
       keys: 'Alt+Shift+V · Alt+Shift+P',
-      note: 'Hide/Show AI · Presence',
+      note: 'Toggle AI companions · Shared multiplayer presence',
     },
-    { action: 'Accessibility Settings', keys: 'A11y Pill', note: 'Scale, contrast, motor presets' },
-    { action: 'Audio Mute / HUD Peek', keys: 'Alt+Shift+D · Alt+Shift+K' },
-    { action: 'Controls Quick Guide', keys: '? (Shift+/)', note: 'Esc closes' },
   ];
 
   return [
-    { id: 'traversal', title: 'Traversal', rows: traversalRows },
-    { id: 'exploration', title: 'Exploration & Tools', rows: explorationRows },
+    { id: 'movement-flight', title: 'Movement & Flight', rows: traversalRows },
+    { id: 'world-oneill', title: "World & O'Neill Habitats", rows: worldOneillRows },
+    { id: 'navigation-tools', title: 'Navigation & Tools', rows: navigationToolsRows },
+    { id: 'photo-audio-ai', title: 'Photo, Audio & AI Agents', rows: photoAudioAiRows },
   ];
+}
+
+/** Filters categorized control groups by case-insensitive substring across title, action, keys & note. */
+export function filterControlGroups(
+  groups: readonly ControlBindingGroup[],
+  rawQuery: string,
+): FilteredControlGroups {
+  let totalRows = 0;
+  for (const g of groups) totalRows += g.rows.length;
+
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) {
+    return { groups, matchedRows: totalRows, totalRows };
+  }
+
+  const filtered: ControlBindingGroup[] = [];
+  let matchedRows = 0;
+  for (const group of groups) {
+    const titleMatches = group.title.toLowerCase().includes(q);
+    const rows = titleMatches
+      ? group.rows
+      : group.rows.filter(
+          (row) =>
+            row.action.toLowerCase().includes(q) ||
+            row.keys.toLowerCase().includes(q) ||
+            (row.note?.toLowerCase().includes(q) ?? false),
+        );
+    if (rows.length > 0) {
+      filtered.push({ id: group.id, title: group.title, rows });
+      matchedRows += rows.length;
+    }
+  }
+  return { groups: filtered, matchedRows, totalRows };
 }
 
 function hasCleanModeActive(doc: Document | null | undefined): boolean {
