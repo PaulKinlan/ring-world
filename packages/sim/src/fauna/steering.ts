@@ -1,7 +1,7 @@
 // Allocation-free O(1)-neighbor boid steering & terrain/water/air conforming locomotion
 // within `< 400 m` of the player (docs/tasks/sim-fauna.md, design 12).
 import { deltaPosS, floorMod, type Ground, type RingPos, TILE_BASE_M } from '@arcward/core';
-import type { FaunaCatalog, FaunaSpecies } from './mirror.ts';
+import type { FaunaCatalog, FaunaSpecies } from '@arcward/worldgen';
 import {
   type ActiveHerdBuffer,
   FAUNA_BEHAVIOR_ID,

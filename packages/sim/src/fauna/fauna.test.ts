@@ -11,11 +11,13 @@ import {
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { createEcologyGrid, generateTreeOfLife, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import type { World } from '../core/types.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
+import { defaultGroundForRing } from '../player/system.ts';
 import {
   FAUNA_ACTIVE_RADIUS_M,
   FAUNA_BEHAVIOR_ID,
@@ -23,6 +25,7 @@ import {
   faunaEnabled,
   getFaunaState,
   SIM_FAUNA_FLAG,
+  setFaunaEcologyProvider,
   setFaunaGroundProvider,
   stepFauna,
   triggerFaunaScatter,
@@ -235,5 +238,44 @@ describe('sim-fauna (?flags=fauna)', () => {
     expect(count).toBeGreaterThan(0);
     // Real budget: 0.40 ms/tick (10x CI cap = 4.0 ms).
     expect(measured.normalisedMs).toBeLessThan(4.0);
+  });
+
+  it('integrates live EcologyGrid via setFaunaEcologyProvider and conforms to real worldgen terrain', () => {
+    const spec = makeSpec('small', 'fauna-ecology-grid');
+    const world = createWorld([SIM_FAUNA_FLAG]);
+    const ctx = ringContext(spec);
+    const tree = generateTreeOfLife(spec);
+    const grid = createEcologyGrid(ctx, tree, { maxCells: 64, warmupSteps: 2 });
+    const ground = defaultGroundForRing(spec);
+
+    setFaunaEcologyProvider(world, grid);
+    setFaunaGroundProvider(world, null);
+    setRing(world, spec, { ts0: 20, s: 16, u: 0, h: 30 }, [0, 0]);
+    world.clock.timeS = 43_200;
+
+    for (let i = 0; i < 6; i++) stepOnce(world, 1 / 60);
+    const snap = getFaunaState(world);
+    expect(snap).not.toBeNull();
+    if (!snap?.catalog) throw new Error('expected active fauna state with ecology');
+    expect(snap.creatureCount).toBeGreaterThan(0);
+
+    const buf = snap.creatures;
+    for (let i = 0; i < snap.creatureCount; i++) {
+      const sp = snap.catalog.species[buf.speciesId[i] as number];
+      expect(sp).toBeDefined();
+      if (!sp) continue;
+      const gh = ground.heightAt(buf.ts0[i] as number, buf.s[i] as number, buf.u[i] as number);
+      if (sp.bodyPlan === 'grazer' || sp.bodyPlan === 'construct') {
+        expect(Math.abs((buf.h[i] as number) - Math.max(gh, 0))).toBeLessThan(0.5);
+      } else if (sp.bodyPlan === 'glider') {
+        expect((buf.h[i] as number) - Math.max(gh, 0)).toBeGreaterThanOrEqual(15);
+      } else if (sp.bodyPlan === 'shoaler') {
+        expect(buf.h[i] as number).toBeLessThan(0);
+      }
+    }
+
+    setFaunaEcologyProvider(world, null);
+    stepOnce(world, 1 / 60);
+    expect(getFaunaState(world)).not.toBeNull();
   });
 });

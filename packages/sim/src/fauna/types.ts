@@ -1,6 +1,6 @@
 // Constants and zero-allocation typed SoA buffer shapes for `sim-fauna` (docs/tasks/sim-fauna.md).
 import type { RingKey } from '@arcward/core';
-import type { FaunaCatalog } from './mirror.ts';
+import type { FaunaCatalog } from '@arcward/worldgen';
 
 /** Runtime URL flag enabling local fauna simulation behind `?flags=fauna`. */
 export const SIM_FAUNA_FLAG = 'fauna';

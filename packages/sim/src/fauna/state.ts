@@ -11,21 +11,22 @@ import {
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
-import type { EcologyGrid, RingContext } from '@arcward/worldgen';
+import {
+  type EcologyGrid,
+  FAUNA_CELL_SIZE_M,
+  type FaunaCatalog,
+  type FaunaSpecies,
+  generateFaunaCatalog,
+  type HerdTile,
+  placeFaunaCell,
+  type RingContext,
+} from '@arcward/worldgen';
 import type { World } from '../core/types.ts';
 import { copyPos } from '../core/world.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import { defaultGroundForRing, isFullRingSpec } from '../player/system.ts';
 import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
 import { sharedRingContext } from '../water/state.ts';
-import {
-  FAUNA_CELL_SIZE_M,
-  type FaunaCatalog,
-  type FaunaSpecies,
-  generateFaunaCatalogMirror,
-  type HerdTile,
-  placeFaunaCellMirror,
-} from './mirror.ts';
 import { resetSteeringGroundCache, stepCreaturesInPlace } from './steering.ts';
 import {
   type ActiveHerdBuffer,
@@ -168,7 +169,6 @@ function reloadLocalHerds(
   resetSteeringGroundCache();
 
   const seasonPhase = seasonBucket / 16;
-  const activeGround = rt.customGround ?? rt.defaultGround ?? undefined;
   const herds = rt.herds;
 
   for (let du = -1; du <= 1; du++) {
@@ -176,14 +176,13 @@ function reloadLocalHerds(
     for (let ds = -1; ds <= 1; ds++) {
       if (herds.count >= FAUNA_MAX_ACTIVE_HERDS) break;
       const cs = floorMod(centerCellS + ds, cellsAround);
-      const tile: HerdTile = placeFaunaCellMirror(
+      const tile: HerdTile = placeFaunaCell(
         ctx,
         catalog,
         cs,
         cu,
         seasonPhase,
         rt.ecology ?? undefined,
-        activeGround,
       );
       const ts0Cell = tile.cellS * TILES_PER_FAUNA_CELL;
       for (let i = 0; i < tile.herdCount && herds.count < FAUNA_MAX_ACTIVE_HERDS; i++) {
@@ -436,7 +435,7 @@ export function stepFauna(world: World, dtS: number): void {
   if (rt.lastRing !== ring || !rt.catalog) {
     rt.lastRing = ring;
     rt.ctx = isFullRingSpec(ring) ? sharedRingContext(ring) : null;
-    rt.catalog = generateFaunaCatalogMirror(ring);
+    rt.catalog = generateFaunaCatalog(ring);
     rt.defaultGround = defaultGroundForRing(ring);
     rt.hasLoadedCells = false;
     rt.hasLastPlayerPos = false;
