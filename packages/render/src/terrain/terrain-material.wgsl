@@ -472,6 +472,179 @@ fn applyFarForestCanopy(
   return res;
 }
 
+struct SurfaceGeoResult {
+  albedo: vec3<f32>,
+  roughness: f32,
+  localNormal: vec3<f32>,
+};
+
+// Pure procedural sedimentary cliff strata & sharp vertical fracture crevices on steep rock
+// slopes (slope > 0.42). Zero extra texture fetches; exact 4096 m periodic wrap.
+fn applyCliffGeology(
+  detailPosM: vec3<f32>,
+  macroN: vec3<f32>,
+  albedo: vec3<f32>,
+  roughness: f32,
+  localN: vec3<f32>,
+  slope: f32,
+  materialId: u32,
+  snowMask: f32,
+  d: f32,
+) -> SurfaceGeoResult {
+  var res: SurfaceGeoResult;
+  res.albedo = albedo;
+  res.roughness = roughness;
+  res.localNormal = localN;
+
+  if (materialId == 0u || slope <= 0.42 || snowMask >= 0.95 || d >= 4800.0) {
+    return res;
+  }
+  let steepMask = smoothstep(0.42, 0.62, slope);
+  let distFade = 1.0 - smoothstep(1400.0, 4800.0, d);
+  let weight = steepMask * distFade * (1.0 - snowMask);
+  if (weight <= 0.002) {
+    return res;
+  }
+
+  // Gently warped horizontal sedimentary bedding bands (4096 m exact periodic warp).
+  let bedWarp = surfaceNoiseGrad(detailPosM.xy * 0.015625, 63); // 64 m geological fold
+  let zBed = detailPosM.z + (bedWarp.x - 0.5) * 9.5;
+  let phaseA = zBed * 0.38;
+  let phaseB = zBed * 1.15 + bedWarp.x * 2.1;
+  let bandA = 0.5 + 0.5 * sin(phaseA * SURFACE_TAU);
+  let bandB = 0.5 + 0.5 * sin(phaseB * SURFACE_TAU);
+  let strataVal = clamp(bandA * 0.64 + bandB * 0.36, 0.0, 1.0);
+  // Subtle mineral bedding tint (warm iron-ochre ledge vs cool slate bedding seam).
+  let bedTint = mix(vec3<f32>(0.82, 0.84, 0.88), vec3<f32>(1.14, 1.09, 1.01), strataVal);
+  let bedGradZ = (cos(phaseA * SURFACE_TAU) * 0.64 + cos(phaseB * SURFACE_TAU) * 0.36) * 0.18;
+
+  // Sharp vertical joint/fracture crevices via algebraic ridged noise (zero pow(), 4096 m exact wrap).
+  let fCoarse = surfaceNoiseGrad(detailPosM.xy * 0.0625, 255); // 16 m joint spacing
+  let fFine = surfaceNoiseGrad(detailPosM.xy * 0.25, 1023); // 4 m crack network
+  let rC = 1.0 - abs(fCoarse.x * 2.0 - 1.0);
+  let rC2 = rC * rC;
+  let rF = 1.0 - abs(fFine.x * 2.0 - 1.0);
+  let rF2 = rF * rF;
+  let nearCrev = 1.0 - smoothstep(320.0, 1400.0, d);
+  let crevice = clamp(rC2 * rC2 * 0.72 + rF2 * rF2 * (0.58 * nearCrev), 0.0, 1.0);
+  let crevMask = smoothstep(0.32, 0.82, crevice) * weight;
+
+  let strataAlb = clamp(albedo * mix(vec3<f32>(1.0), bedTint, weight * 0.78), vec3<f32>(0.0), vec3<f32>(1.5));
+  res.albedo = strataAlb * (1.0 - 0.38 * crevMask);
+  res.roughness = clamp(roughness + (0.06 * (1.0 - strataVal) * weight + 0.14 * crevMask), 0.06, 0.98);
+
+  let jointGrad = (fCoarse.yz * 0.16 + fFine.yz * (0.14 * nearCrev)) * weight;
+  let nPerturb = vec3<f32>(
+    localN.x - jointGrad.x,
+    localN.y - jointGrad.y,
+    localN.z + bedGradZ * weight,
+  );
+  res.localNormal = surfaceSafeNormalize(nPerturb, macroN);
+  return res;
+}
+
+// Pure procedural talus/scree foothill gravel transition across slope in [0.30, 0.50].
+// Strict no-op on flat plains (<= 0.30) and sheer cliffs (>= 0.50); exact 4096 m periodic wrap.
+fn applyTalusScreeTransition(
+  detailPosM: vec3<f32>,
+  macroN: vec3<f32>,
+  albedo: vec3<f32>,
+  roughness: f32,
+  localN: vec3<f32>,
+  slope: f32,
+  materialId: u32,
+  snowMask: f32,
+  d: f32,
+) -> SurfaceGeoResult {
+  var res: SurfaceGeoResult;
+  res.albedo = albedo;
+  res.roughness = roughness;
+  res.localNormal = localN;
+
+  if (materialId == 0u || slope <= 0.30 || slope >= 0.50 || snowMask >= 0.95 || d >= 1200.0) {
+    return res;
+  }
+  let bandBell = smoothstep(0.30, 0.39, slope) * (1.0 - smoothstep(0.41, 0.50, slope));
+  let distFade = 1.0 - smoothstep(320.0, 1200.0, d);
+  let baseW = bandBell * distFade * (1.0 - snowMask);
+  if (baseW <= 0.002) {
+    return res;
+  }
+
+  let gCobble = surfaceNoiseGrad(detailPosM.xy * 0.5, 2047); // 2 m talus cobble grain
+  let gApron = surfaceNoiseGrad(detailPosM.xy * 0.125, 511); // 8 m scree fan aprons
+  let fanMask = smoothstep(0.24, 0.78, gApron.x * 0.65 + gCobble.x * 0.35);
+  let screeW = clamp(baseW * (0.34 + 0.44 * fanMask), 0.0, 0.68);
+
+  let rockRef = mix(surfaceMat.layerTint1.rgb, surfaceMat.layerTint2.rgb, 0.52);
+  let mottle = 0.78 + 0.44 * gCobble.x;
+  let screeAlb = clamp(rockRef * mottle, vec3<f32>(0.0), vec3<f32>(1.5));
+
+  res.albedo = mix(albedo, screeAlb, screeW);
+  res.roughness = clamp(mix(roughness, 0.88 + (gCobble.x - 0.5) * 0.12, screeW), 0.06, 0.98);
+  let cobbleTilt = (gCobble.yz * 0.12 + gApron.yz * 0.07) * screeW;
+  res.localNormal = surfaceSafeNormalize(
+    vec3<f32>(localN.x - cobbleTilt.x, localN.y - cobbleTilt.y, localN.z),
+    macroN,
+  );
+  return res;
+}
+
+// Pure procedural alpine wind-sculpted snow sastrugi & cool glacial shadow-blue micro-relief.
+// Uses exact 45-degree 4:1 integer lattice divisors of 4096 m (zero wrap seam at ts0 = 0).
+fn applyAlpineSnowSastrugi(
+  detailPosM: vec3<f32>,
+  macroN: vec3<f32>,
+  snowAlb: vec3<f32>,
+  snowR: f32,
+  snowN: vec3<f32>,
+  slope: f32,
+  d: f32,
+) -> SurfaceGeoResult {
+  var res: SurfaceGeoResult;
+  res.albedo = snowAlb;
+  res.roughness = snowR;
+  res.localNormal = snowN;
+
+  if (d >= 5500.0) {
+    return res;
+  }
+  let distFade = 1.0 - smoothstep(1200.0, 5500.0, d);
+  let windExp = (1.0 - smoothstep(0.32, 0.62, slope)) * distFade;
+  if (windExp <= 0.002) {
+    return res;
+  }
+
+  // Exact 4096 m-periodic 4:1 anisotropic wind-aligned coordinates (128 & 512 cycles per 4096 m).
+  let wAlong = (detailPosM.x + detailPosM.y) * 0.03125;
+  let wAcross = (-detailPosM.x + detailPosM.y) * 0.125;
+  let sMacro = surfaceNoiseGrad(vec2<f32>(wAlong, wAcross), 127);
+  let nearFade = 1.0 - smoothstep(260.0, 1400.0, d);
+  let sFine = surfaceNoiseGrad(vec2<f32>(wAlong * 2.0, wAcross * 2.0), 255);
+
+  // Asymmetric wind-scoured sastrugi crest vs concave leeward trough.
+  let ridge = clamp(sMacro.x * 0.68 + sFine.x * (0.32 * nearFade) + (1.0 - nearFade) * 0.16, 0.0, 1.0);
+  let troughMask = 1.0 - smoothstep(0.16, 0.54, ridge);
+  let crestMask = smoothstep(0.56, 0.88, ridge);
+
+  // Cool glacial sky-blue tint in sculpted snow hollows + subtle crisp sunlit ridge crests.
+  let coolTint = mix(vec3<f32>(1.0), vec3<f32>(0.76, 0.87, 1.06), troughMask * windExp * 0.82);
+  let crestLift = mix(vec3<f32>(1.0), vec3<f32>(1.05, 1.05, 1.03), crestMask * windExp * 0.62);
+  res.albedo = clamp(snowAlb * coolTint * crestLift, vec3<f32>(0.0), vec3<f32>(1.5));
+  res.roughness = clamp(snowR + (troughMask * 0.08 - crestMask * 0.11) * windExp, 0.08, 0.96);
+
+  // Map anisotropic wind-frame derivatives back to world (s, u) tangent slopes.
+  let dAlong = (sMacro.y * 0.08 + sFine.y * (0.06 * nearFade)) * windExp;
+  let dAcross = (sMacro.z * 0.24 + sFine.z * (0.18 * nearFade)) * windExp;
+  let gradS = dAlong - dAcross;
+  let gradU = dAlong + dAcross;
+  res.localNormal = surfaceSafeNormalize(
+    vec3<f32>(snowN.x - gradS, snowN.y - gradU, snowN.z),
+    macroN,
+  );
+  return res;
+}
+
 // Samples one colour-free surface layer using top-down planar on flats and Whiteout triplanar on cliffs.
 fn surfaceSampleLayer(
   layerId: u32,
@@ -956,6 +1129,35 @@ fn evaluateTerrainSurfaceGrad(
       }
     }
 
+    // Talus/scree foothill gravel transition (slope in [0.30, 0.50]) & steep cliff strata/crevices (slope > 0.42).
+    if (slope > 0.30 && d < 4800.0) {
+      let talusRes = applyTalusScreeTransition(
+        detailPosM,
+        macroN,
+        albedo,
+        roughness,
+        localN,
+        slope,
+        materialId,
+        snowMask,
+        d,
+      );
+      let cliffRes = applyCliffGeology(
+        detailPosM,
+        macroN,
+        talusRes.albedo,
+        talusRes.roughness,
+        talusRes.localNormal,
+        slope,
+        materialId,
+        snowMask,
+        d,
+      );
+      albedo = cliffRes.albedo;
+      roughness = cliffRes.roughness;
+      localN = cliffRes.localNormal;
+    }
+
     // Province-canopy-matched macro forest continuity (> 260 m) for flying & vista draw distance.
     if (d > 260.0) {
       let canopyRes = applyFarForestCanopy(
@@ -1006,16 +1208,28 @@ fn evaluateTerrainSurfaceGrad(
       );
     }
     let snowCav = clamp(1.0 + (sSnow.height - snowSt.y) * (0.35 * detailVis), 0.85, 1.15);
-    let snowAlb = mix(safeBase, surfaceMat.snowColor.rgb, tintBlend) * snowCav;
-    let snowR = clamp(surfaceMat.strataColorA.a + (sSnow.roughness - snowSt.z) * detailVis, 0.08, 0.96);
+    let rawSnowAlb = mix(safeBase, surfaceMat.snowColor.rgb, tintBlend) * snowCav;
+    let rawSnowR = clamp(surfaceMat.strataColorA.a + (sSnow.roughness - snowSt.z) * detailVis, 0.08, 0.96);
+    let sastrugi = applyAlpineSnowSastrugi(
+      detailPosM,
+      macroN,
+      rawSnowAlb,
+      rawSnowR,
+      sSnow.normal,
+      slope,
+      d,
+    );
+    let snowAlb = sastrugi.albedo;
+    let snowR = sastrugi.roughness;
+    let snowN = sastrugi.localNormal;
     if (snowFull) {
       albedo = snowAlb;
       roughness = snowR;
-      localN = sSnow.normal;
+      localN = snowN;
     } else {
       albedo = mix(albedo, snowAlb, snowMask);
       roughness = mix(roughness, snowR, snowMask);
-      localN = surfaceSafeNormalize(mix(localN, sSnow.normal, snowMask), macroN);
+      localN = surfaceSafeNormalize(mix(localN, snowN, snowMask), macroN);
     }
   }
 
