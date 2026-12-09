@@ -15,6 +15,7 @@ alias tv4 = vec4<f32>;
 
 override TER_HAS_DETAIL: bool = true;
 override TER_HAS_SUPPRESS: bool = true;
+override TER_HAS_WINDOW_CUTOUT: bool = true;
 
 struct TerrainParams {
   // x: camera-relative south rim limit (-W/2 - camU, m);
@@ -792,7 +793,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Option B O'Neill cylinder window-strip cutout: runs after all fragment derivatives (uniform-safe)
   // and keeps a 2.5% strip-width (0.0125 phase) structural retaining-wall lip along 0.0 / 0.5
   // matching `oneill.ts` (`0.015` border rib) so external solar mirrors & deep space shine through.
-  if (terrain.detail.z > 0.0) {
+  if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {
     let wPhase = fract(in.waterState.w);
     if (wPhase > 0.5125 && wPhase < 0.9875) {
       discard;
