@@ -6,7 +6,7 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { OverviewSkirtPass } from '../horizon-skirt/pass.ts';
 import { SkyDelightersPass } from '../sky-delighters/pass.ts';
-import { createSkyPass } from './pass.ts';
+import { createSkyPass, SKY_SHADER_WGSL } from './pass.ts';
 
 interface TrackedResource {
   readonly label: string;
@@ -467,6 +467,46 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     });
     expect(() => pass.encode(throwCtx)).toThrow(/simulated sky draw throw/);
     expect(ended).toBe(1);
+
+    // 4. Partial targets with invalid internalWidth/Height fall back to ctx.width/height (#1594).
+    sharedCalls.length = 0;
+    const partialTargetsCtx = {
+      ...makeFrameContext(h, ring),
+      targets: {
+        internalWidth: 0,
+        internalHeight: Number.NaN,
+        outputWidth: 1280,
+        outputHeight: 720,
+        views: {},
+      },
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+    } as HifiFrameContext;
+    pass.encode(partialTargetsCtx);
+    expect(sharedCalls).toEqual(['vp:0,0,1280,720', 'sc:0,0,1280,720', 'pipe', 'bg', 'draw:3']);
+
+    // 5. Standalone beginRenderPass throw still clears both #color.view and #depth.view (#1594).
+    let thrownDesc: GPURenderPassDescriptor | null = null;
+    const throwBeginCtx = makeFrameContext(h, ring, {
+      encoder: {
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          thrownDesc = desc;
+          throw new Error('simulated sky beginRenderPass throw');
+        },
+      } as unknown as GPUCommandEncoder,
+    });
+    expect(() => pass.encode(throwBeginCtx)).toThrow(/simulated sky beginRenderPass throw/);
+    const thrownColorAtt = [
+      ...((thrownDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+    ][0];
+    expect(thrownColorAtt?.view).toBeUndefined();
+    expect(
+      (thrownDesc as GPURenderPassDescriptor | null)?.depthStencilAttachment?.view,
+    ).toBeUndefined();
+
+    // 6. sky.wgsl guards nearP.xyz / nearP.w against singular w without eager div-by-zero (#1594).
+    expect(SKY_SHADER_WGSL).toContain('let validW = abs(nearP.w) > 1e-6;');
+    expect(SKY_SHADER_WGSL).toContain('let safeW = select(1.0, nearP.w, validW);');
+    expect(SKY_SHADER_WGSL).not.toContain('nearP.xyz / nearP.w');
 
     pass.destroy();
   });
