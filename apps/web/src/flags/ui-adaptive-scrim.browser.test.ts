@@ -75,7 +75,7 @@ describe('ui-adaptive-scrim (#166)', () => {
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?class=small&flags=ui-onboarding-and-privacy,ui-adaptive-scrim',
           hash: '',
         },
@@ -92,11 +92,14 @@ describe('ui-adaptive-scrim (#166)', () => {
     expect(await sk.app.started).toBe(true);
     expect(await sk.applied).toBe(true);
 
-    const host = await vi.waitFor(() => {
-      const el = document.querySelector<HTMLElement>('.aw-ui');
-      if (!el) throw new Error('waiting for @arcward/ui host');
-      return el;
-    });
+    const host = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('.aw-ui');
+        if (!el) throw new Error('waiting for @arcward/ui host');
+        return el;
+      },
+      { interval: 5 },
+    );
 
     // Night view -> low scrim alpha (near 0.76).
     simWorker?.emit({
@@ -112,7 +115,7 @@ describe('ui-adaptive-scrim (#166)', () => {
         const alpha = Number(host.style.getPropertyValue('--aw-bg-alpha'));
         if (!(alpha <= 0.76)) throw new Error(`expected night scrim <= 0.76, got ${alpha}`);
       },
-      { timeout: 2_000 },
+      { timeout: 2_000, interval: 5 },
     );
 
     // Noon view -> high scrim alpha (near 0.88).
@@ -129,7 +132,7 @@ describe('ui-adaptive-scrim (#166)', () => {
         const alpha = Number(host.style.getPropertyValue('--aw-bg-alpha'));
         if (!(alpha >= 0.85)) throw new Error(`expected noon scrim >= 0.85, got ${alpha}`);
       },
-      { timeout: 2_000 },
+      { timeout: 2_000, interval: 5 },
     );
 
     // Artificial repair message fires cleanly without errors and teardown clears dataset key.
@@ -179,9 +182,12 @@ describe('ui-adaptive-scrim (#166)', () => {
     for (const fn of simListeners.get('artificialRepairs') ?? []) {
       fn({ repairedMask: 0x00ffffff });
     }
-    await vi.waitFor(() => {
-      expect(document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY]).toBeDefined();
-    });
+    await vi.waitFor(
+      () => {
+        expect(document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY]).toBeDefined();
+      },
+      { interval: 5 },
+    );
     const beforeDataset = Number(document.documentElement.dataset[SCENE_LUMINANCE_DATASET_KEY]);
 
     // Hot-swap to a bright orbital noon ring; onRingChange must reset repairedMask and recompute.

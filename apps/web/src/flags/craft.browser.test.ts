@@ -69,7 +69,7 @@ async function waitForSelector<T extends Element>(selector: string, ms = 4_000):
       if (!el) throw new Error(`waiting for ${selector}`);
       return el;
     },
-    { timeout: ms },
+    { timeout: ms, interval: 5 },
   );
 }
 
@@ -86,7 +86,7 @@ describe('?flags=craft web wiring (#331)', () => {
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?class=tuned&t=0.45&telemetry=off',
           hash: '',
         },
@@ -122,7 +122,7 @@ describe('?flags=craft web wiring (#331)', () => {
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?class=tuned&t=0.45&flags=ui-onboarding-and-privacy,craft&telemetry=off',
           hash: '',
         },
@@ -159,10 +159,13 @@ describe('?flags=craft web wiring (#331)', () => {
     );
     flycycleBtn.click();
 
-    await vi.waitFor(() => {
-      const types = getSim().messages.map((m) => m.type);
-      expect(types).toContain('setCraftTier');
-    });
+    await vi.waitFor(
+      () => {
+        const types = getSim().messages.map((m) => m.type);
+        expect(types).toContain('setCraftTier');
+      },
+      { interval: 5 },
+    );
     const modeIdx = getSim().messages.findIndex((m) => m.type === 'setMode' && m.mode === 'walk');
     const tierIdx = getSim().messages.findIndex(
       (m) => m.type === 'setCraftTier' && m.tier === 'flycycle',
@@ -172,11 +175,14 @@ describe('?flags=craft web wiring (#331)', () => {
 
     // KeyG cycles Flycycle -> Ship.
     document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', bubbles: true }));
-    await vi.waitFor(() => {
-      expect(getSim().messages.some((m) => m.type === 'setCraftTier' && m.tier === 'ship')).toBe(
-        true,
-      );
-    });
+    await vi.waitFor(
+      () => {
+        expect(getSim().messages.some((m) => m.type === 'setCraftTier' && m.tier === 'ship')).toBe(
+          true,
+        );
+      },
+      { interval: 5 },
+    );
 
     // Live telemetry pushed by sim renders immediately in the HUD panel.
     getSim().emit({
@@ -199,23 +205,29 @@ describe('?flags=craft web wiring (#331)', () => {
       reducedMotion: false,
     });
 
-    await vi.waitFor(() => {
-      const text = panel.textContent ?? '';
-      expect(text).toContain('1.4 km/s · -s Anti');
-      expect(text).toContain('32.0 km AGL');
-      expect(text).toContain('0.00 g · Orbital float');
-      expect(text).toContain('Vacuum · Ballistic');
-      expect(text).toContain('45% · Boosting');
-    });
+    await vi.waitFor(
+      () => {
+        const text = panel.textContent ?? '';
+        expect(text).toContain('1.4 km/s · -s Anti');
+        expect(text).toContain('32.0 km AGL');
+        expect(text).toContain('0.00 g · Orbital float');
+        expect(text).toContain('Vacuum · Ballistic');
+        expect(text).toContain('45% · Boosting');
+      },
+      { interval: 5 },
+    );
 
     const calmBtn = await waitForSelector<HTMLButtonElement>(
       '[data-panel="craft"] [data-action="calm-roll"]',
     );
     calmBtn.click();
-    await vi.waitFor(() => {
-      expect(
-        getSim().messages.some((m) => m.type === 'setCraftOptions' && m.reducedMotion === true),
-      ).toBe(true);
-    });
+    await vi.waitFor(
+      () => {
+        expect(
+          getSim().messages.some((m) => m.type === 'setCraftOptions' && m.reducedMotion === true),
+        ).toBe(true);
+      },
+      { interval: 5 },
+    );
   });
 });

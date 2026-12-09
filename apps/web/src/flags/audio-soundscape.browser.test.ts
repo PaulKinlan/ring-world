@@ -59,7 +59,7 @@ describe('audio-soundscape browser flag (#178)', () => {
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: `?flags=ui-onboarding-and-privacy,${AUDIO_SOUNDSCAPE_FLAG}&telemetry=off`,
           hash: '',
         },
@@ -78,11 +78,14 @@ describe('audio-soundscape browser flag (#178)', () => {
     await expect(sk.app.started).resolves.toBe(true);
     await expect(sk.applied).resolves.toBe(true);
 
-    const captionsPanel = await vi.waitFor(() => {
-      const el = document.querySelector<HTMLElement>('[data-panel="audio-captions"]');
-      if (!el) throw new Error('waiting for audio-captions panel');
-      return el;
-    });
+    const captionsPanel = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+        if (!el) throw new Error('waiting for audio-captions panel');
+        return el;
+      },
+      { interval: 5 },
+    );
 
     document.dispatchEvent(
       new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
@@ -128,7 +131,7 @@ describe('audio-soundscape browser flag (#178)', () => {
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?flags=ui-onboarding-and-privacy,audio-stings&telemetry=off',
           hash: '',
         },
@@ -147,11 +150,14 @@ describe('audio-soundscape browser flag (#178)', () => {
     await expect(sk.app.started).resolves.toBe(true);
     await expect(sk.applied).resolves.toBe(true);
 
-    const captionsPanel = await vi.waitFor(() => {
-      const el = document.querySelector<HTMLElement>('[data-panel="audio-captions"]');
-      if (!el) throw new Error('waiting for audio-captions panel');
-      return el;
-    });
+    const captionsPanel = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+        if (!el) throw new Error('waiting for audio-captions panel');
+        return el;
+      },
+      { interval: 5 },
+    );
 
     simWorker?.emit({
       v: PROTOCOL_VERSION,
@@ -160,8 +166,11 @@ describe('audio-soundscape browser flag (#178)', () => {
       id: 'ruin-test-1',
     });
 
-    await vi.waitFor(() => {
-      expect(captionsPanel.textContent).toContain('Discovery');
-    });
+    await vi.waitFor(
+      () => {
+        expect(captionsPanel.textContent).toContain('Discovery');
+      },
+      { interval: 5 },
+    );
   });
 });

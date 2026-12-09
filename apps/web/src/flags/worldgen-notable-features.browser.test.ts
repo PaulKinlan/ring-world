@@ -1,7 +1,8 @@
 import { PROTOCOL_VERSION } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
 import { type Skeleton, startSkeleton } from '../skeleton/wire.ts';
+import notableFeaturesFlag from './worldgen-notable-features.ts';
 
 class FakeWorker extends EventTarget {
   readonly kind: WorkerKind;
@@ -59,23 +60,26 @@ describe('worldgen-notable-features flag (Chromium)', () => {
       return w as unknown as Worker;
     };
 
-    active = startSkeleton({
-      canvas,
-      message,
-      location: {
-        pathname: '/r/flag-marker-test',
-        search: '?flags=worldgen-notable-features,no-ui-onboarding-and-privacy',
-        hash: '',
+    active = startSkeleton(
+      {
+        canvas,
+        message,
+        location: {
+          pathname: '/r/flag-marker-test/ba-bil',
+          search: '?flags=worldgen-notable-features,no-ui-onboarding-and-privacy',
+          hash: '',
+        },
+        history: { replaceState: () => {}, state: null },
+        workers,
+        hasWebGPU: true,
+        sharedMemory: false,
+        genWorkers: 1,
+        telemetry: false,
+        reload: null,
+        dev: false,
       },
-      history: { replaceState: () => {}, state: null },
-      workers,
-      hasWebGPU: true,
-      sharedMemory: false,
-      genWorkers: 1,
-      telemetry: false,
-      reload: null,
-      dev: false,
-    });
+      [notableFeaturesFlag],
+    );
 
     await active.applied;
     const overlay = document.querySelector<HTMLCanvasElement>(
@@ -91,8 +95,12 @@ describe('worldgen-notable-features flag (Chromium)', () => {
       pos: { ts0: 10, s: 12, u: 0, h: 42 },
       look: [0, 0],
     });
-    await new Promise((r) => setTimeout(r, 120));
-    expect(overlay?.width).toBeGreaterThan(0);
+    await vi.waitFor(
+      () => {
+        expect(overlay?.width).toBeGreaterThan(0);
+      },
+      { interval: 5 },
+    );
 
     active.stop();
     active = undefined;

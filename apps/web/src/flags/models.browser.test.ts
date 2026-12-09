@@ -104,7 +104,7 @@ describe('?flags=models web integration (#1116)', () => {
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?class=small&t=0.4&telemetry=off',
           hash: '',
         },
@@ -137,7 +137,7 @@ describe('?flags=models web integration (#1116)', () => {
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?class=small&t=0.4&flags=models&telemetry=off',
           hash: '',
         },
@@ -235,14 +235,20 @@ describe('?flags=models web integration (#1116)', () => {
     });
 
     await ctrl.ready;
-    await vi.waitFor(() => {
-      expect(drawnCount).toBe(1);
-    });
+    await vi.waitFor(
+      () => {
+        expect(drawnCount).toBe(1);
+      },
+      { interval: 5 },
+    );
 
     ctrl.stop();
-    await vi.waitFor(() => {
-      expect(drawnCount).toBe(0);
-    });
+    await vi.waitFor(
+      () => {
+        expect(drawnCount).toBe(0);
+      },
+      { interval: 5 },
+    );
     channel.port2.close();
   });
 
@@ -322,17 +328,23 @@ describe('?flags=models web integration (#1116)', () => {
     ctrl = attachModels(sk.app, { renderPort: channel.port1 });
     await ctrl.ready;
 
-    await vi.waitFor(() => {
-      expect(received.manifest).not.toBeNull();
-      expect(received.baseUrl).toBe('/assets/models/');
-      expect(drawnCount).toBeGreaterThanOrEqual(3);
-    });
+    await vi.waitFor(
+      () => {
+        expect(received.manifest).not.toBeNull();
+        expect(received.baseUrl).toBe('/assets/models/');
+        expect(drawnCount).toBeGreaterThanOrEqual(3);
+      },
+      { interval: 5 },
+    );
     expect(received.manifest?.models.some((m) => m.kind === 'ruin')).toBe(true);
 
     ctrl.stop();
-    await vi.waitFor(() => {
-      expect(drawnCount).toBe(0);
-    });
+    await vi.waitFor(
+      () => {
+        expect(drawnCount).toBe(0);
+      },
+      { interval: 5 },
+    );
     channel.port2.close();
   });
 });
