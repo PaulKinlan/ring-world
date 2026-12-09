@@ -123,6 +123,7 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
   let currentIndex = -1;
   let abortController: AbortController | null = null;
   let button: HTMLButtonElement | null = null;
+  let shellObserver: MutationObserver | null = null;
   let offRing: (() => void) | undefined;
 
   const setLabel = (text: string, disabled: boolean) => {
@@ -213,19 +214,7 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
   void app.started.then(
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
-      const bottomRight =
-        typeof document.querySelector === 'function'
-          ? document.querySelector<HTMLElement>('.aw-area.aw-bottom-right')
-          : null;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.dataset.flag = 'next-overlook';
-      btn.textContent = 'Next overlook (G)';
-      btn.setAttribute('aria-label', 'Jump to next scenic overlook (shortcut G)');
-      btn.style.cssText = [
-        ...(bottomRight
-          ? ['pointer-events:auto', 'flex:0 0 auto', 'align-self:flex-end']
-          : ['position:fixed', 'right:16px', 'bottom:16px', 'z-index:20']),
+      const btnBaseStyle = [
         'padding:8px 12px',
         'border-radius:999px',
         'border:1px solid rgba(248,250,252,0.32)',
@@ -234,19 +223,57 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
         'font:500 13px/1.2 system-ui,-apple-system,sans-serif',
         'cursor:pointer',
         'backdrop-filter:blur(6px)',
-      ].join(';');
+      ];
+      const applyBtnPlacement = (hosted: boolean) => {
+        btn.style.cssText = [
+          ...(hosted
+            ? ['pointer-events:auto', 'flex:0 0 auto', 'align-self:flex-end']
+            : ['position:fixed', 'right:16px', 'bottom:16px', 'z-index:20']),
+          ...btnBaseStyle,
+        ].join(';');
+      };
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.flag = 'next-overlook';
+      btn.textContent = 'Next overlook (G)';
+      btn.setAttribute('aria-label', 'Jump to next scenic overlook (shortcut G)');
+      applyBtnPlacement(false);
       btn.addEventListener('click', () => {
         void hop();
       });
-      if (bottomRight) {
-        const privacy = bottomRight.querySelector('[data-panel="telemetry-notice"]');
+
+      const mountInBottomRight = (): boolean => {
+        const area =
+          typeof document.querySelector === 'function'
+            ? document.querySelector<HTMLElement>('.aw-area.aw-bottom-right')
+            : null;
+        if (!area) return false;
+        applyBtnPlacement(true);
+        const privacy = area.querySelector('[data-panel="telemetry-notice"]');
         if (privacy) {
-          bottomRight.insertBefore(btn, privacy);
-        } else {
-          bottomRight.append(btn);
+          area.insertBefore(btn, privacy);
+        } else if (btn.parentElement !== area) {
+          area.append(btn);
         }
-      } else {
+        shellObserver?.disconnect();
+        shellObserver = null;
+        return true;
+      };
+
+      if (!mountInBottomRight()) {
         document.body.append(btn);
+        if (typeof MutationObserver !== 'undefined') {
+          shellObserver = new MutationObserver(() => {
+            if (disposed || button !== btn) {
+              shellObserver?.disconnect();
+              shellObserver = null;
+              return;
+            }
+            mountInBottomRight();
+          });
+          shellObserver.observe(document.body, { childList: true, subtree: true });
+        }
       }
       button = btn;
       offRing = app.onRingChange?.(() => {
@@ -275,6 +302,8 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', onKeyDown);
     }
+    shellObserver?.disconnect();
+    shellObserver = null;
     button?.remove();
     button = null;
   };

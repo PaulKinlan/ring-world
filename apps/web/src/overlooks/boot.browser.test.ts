@@ -77,4 +77,35 @@ describe('next-overlook HUD placement (#1337)', () => {
     ui.hidden = true;
     expect(btn.getBoundingClientRect().height).toBe(0);
   });
+
+  it('re-parents into .aw-area.aw-bottom-right via MutationObserver when UI shell mounts after app.started resolves (#1337)', async () => {
+    const app = mockApp();
+    const detach = attachNextOverlook(app, {
+      collect: async () => [
+        { pos: { ts0: 10, s: 200, u: 0, h: 40 }, look: [0.2, 0], horizonRad: 0.3 },
+      ],
+    });
+    cleanups.push(detach);
+    await app.started;
+    await Promise.resolve();
+
+    const btn = document.querySelector<HTMLButtonElement>('button[data-flag="next-overlook"]');
+    expect(btn?.parentElement).toBe(document.body);
+
+    const ui = document.createElement('div');
+    ui.className = 'aw-ui';
+    const area = document.createElement('div');
+    area.className = 'aw-area aw-bottom-right';
+    const privacy = document.createElement('section');
+    privacy.dataset.panel = 'telemetry-notice';
+    area.append(privacy);
+    ui.append(area);
+    document.body.append(ui);
+    cleanups.push(() => ui.remove());
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(btn?.parentElement).toBe(area);
+    expect(btn?.nextElementSibling).toBe(privacy);
+    expect(btn?.style.position).not.toBe('fixed');
+  });
 });

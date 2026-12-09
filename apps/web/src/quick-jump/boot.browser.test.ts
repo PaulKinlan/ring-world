@@ -363,4 +363,34 @@ describe('quick-jump interactive overlay (#169)', () => {
     btn.click();
     expect(overlay?.hidden).toBe(true);
   });
+
+  it('re-parents into .aw-area.aw-bottom-right via MutationObserver when UI shell mounts after app.started resolves (#1337)', async () => {
+    const { app } = mockApp();
+    const detach = attachQuickJump(app, { hoverThrottleMs: 0, fadeMs: 0 });
+    cleanups.push(detach);
+    await app.started;
+    await Promise.resolve();
+
+    const btn = document.querySelector<HTMLButtonElement>('button[data-flag="quick-jump"]');
+    const overlay = document.querySelector<HTMLDivElement>('div[data-flag="quick-jump-overlay"]');
+    expect(btn?.parentElement).toBe(document.body);
+    expect(overlay?.style.zIndex).toBe('15');
+
+    const ui = document.createElement('div');
+    ui.className = 'aw-ui';
+    const area = document.createElement('div');
+    area.className = 'aw-area aw-bottom-right';
+    const privacy = document.createElement('section');
+    privacy.dataset.panel = 'telemetry-notice';
+    area.append(privacy);
+    ui.append(area);
+    document.body.append(ui);
+    cleanups.push(() => ui.remove());
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(btn?.parentElement).toBe(area);
+    expect(btn?.nextElementSibling).toBe(privacy);
+    expect(btn?.style.position).not.toBe('fixed');
+    expect(overlay?.style.zIndex).toBe('9');
+  });
 });

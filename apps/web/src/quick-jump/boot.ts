@@ -152,6 +152,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   let fadeTimer: ReturnType<typeof setTimeout> | null = null;
 
   let toggleBtn: HTMLButtonElement | null = null;
+  let shellObserver: MutationObserver | null = null;
   let overlay: HTMLDivElement | null = null;
   let reticle: HTMLDivElement | null = null;
   let badge: HTMLDivElement | null = null;
@@ -342,21 +343,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
 
-      const bottomRight =
-        typeof document.querySelector === 'function'
-          ? document.querySelector<HTMLElement>('.aw-area.aw-bottom-right')
-          : null;
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.dataset.flag = 'quick-jump';
-      btn.textContent = 'Quick-jump (T)';
-      btn.setAttribute('aria-pressed', 'false');
-      btn.setAttribute('aria-label', 'Toggle point-and-click quick-jump targeting (shortcut T)');
-      btn.style.cssText = [
-        ...(bottomRight
-          ? ['pointer-events:auto', 'flex:0 0 auto', 'align-self:flex-end']
-          : ['position:fixed', 'right:16px', 'bottom:58px', 'z-index:20']),
+      const btnBaseStyle = [
         'padding:8px 12px',
         'border-radius:999px',
         'border:1px solid rgba(255,200,114,0.45)',
@@ -365,7 +352,23 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
         'font:500 13px/1.2 system-ui,-apple-system,sans-serif',
         'cursor:pointer',
         'backdrop-filter:blur(6px)',
-      ].join(';');
+      ];
+      const applyBtnPlacement = (hosted: boolean) => {
+        btn.style.cssText = [
+          ...(hosted
+            ? ['pointer-events:auto', 'flex:0 0 auto', 'align-self:flex-end']
+            : ['position:fixed', 'right:16px', 'bottom:58px', 'z-index:20']),
+          ...btnBaseStyle,
+        ].join(';');
+      };
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.flag = 'quick-jump';
+      btn.textContent = 'Quick-jump (T)';
+      btn.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('aria-label', 'Toggle point-and-click quick-jump targeting (shortcut T)');
+      applyBtnPlacement(false);
       btn.addEventListener('click', () => {
         setActive(!active);
       });
@@ -378,7 +381,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       ov.style.cssText = [
         'position:fixed',
         'inset:0',
-        `z-index:${bottomRight ? 9 : 15}`,
+        'z-index:15',
         'display:none',
         'cursor:crosshair',
         'pointer-events:auto',
@@ -433,17 +436,40 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
         'pointer-events:none',
       ].join(';');
 
+      const mountInBottomRight = (): boolean => {
+        const area =
+          typeof document.querySelector === 'function'
+            ? document.querySelector<HTMLElement>('.aw-area.aw-bottom-right')
+            : null;
+        if (!area) return false;
+        applyBtnPlacement(true);
+        ov.style.zIndex = '9';
+        const privacy = area.querySelector('[data-panel="telemetry-notice"]');
+        if (privacy) {
+          area.insertBefore(btn, privacy);
+        } else if (btn.parentElement !== area) {
+          area.append(btn);
+        }
+        shellObserver?.disconnect();
+        shellObserver = null;
+        return true;
+      };
+
       ov.append(ret, bdg);
       document.body.append(ov, vEl);
-      if (bottomRight) {
-        const privacy = bottomRight.querySelector('[data-panel="telemetry-notice"]');
-        if (privacy) {
-          bottomRight.insertBefore(btn, privacy);
-        } else {
-          bottomRight.append(btn);
-        }
-      } else {
+      if (!mountInBottomRight()) {
         document.body.append(btn);
+        if (typeof MutationObserver !== 'undefined') {
+          shellObserver = new MutationObserver(() => {
+            if (disposed || toggleBtn !== btn) {
+              shellObserver?.disconnect();
+              shellObserver = null;
+              return;
+            }
+            mountInBottomRight();
+          });
+          shellObserver.observe(document.body, { childList: true, subtree: true });
+        }
       }
       toggleBtn = btn;
       overlay = ov;
@@ -474,6 +500,8 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', onKeyDown, true);
     }
+    shellObserver?.disconnect();
+    shellObserver = null;
     overlay?.remove();
     veil?.remove();
     toggleBtn?.remove();
