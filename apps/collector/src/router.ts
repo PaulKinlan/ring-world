@@ -15,6 +15,60 @@ import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
 const SURFACES_PREFIX = '/assets/surfaces/';
+const MODELS_PREFIX = '/assets/models/';
+const HASHED_GLB_RE = /\.[0-9a-f]{8}\.glb$/;
+
+async function handleModelAsset(request: Request, pathname: string, env: Env): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response(JSON.stringify({ error: 'method not allowed' }), {
+      status: 405,
+      headers: {
+        Allow: 'GET, HEAD',
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+  const isManifest = pathname === `${MODELS_PREFIX}manifest.json`;
+  const isGlb = pathname.endsWith('.glb');
+  if (!isManifest && !isGlb) {
+    return json({ error: 'not found' }, 404);
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (res.status === 304) {
+    const out = new Response(null, res);
+    if (isGlb) {
+      out.headers.set(
+        'Cache-Control',
+        HASHED_GLB_RE.test(pathname)
+          ? 'public, max-age=31536000, immutable'
+          : 'public, max-age=300',
+      );
+    } else {
+      out.headers.set('Cache-Control', 'public, max-age=300');
+    }
+    return out;
+  }
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  // Turn Wrangler's SPA index.html fallback (and any non-ok response) back into 404 JSON
+  // so missing models never return HTML (#1416).
+  if (!res.ok || ct.startsWith('text/html')) {
+    await res.body?.cancel();
+    return json({ error: 'not found' }, 404);
+  }
+  const out = new Response(res.body, res);
+  if (isGlb) {
+    out.headers.set('Content-Type', 'model/gltf-binary');
+    out.headers.set(
+      'Cache-Control',
+      HASHED_GLB_RE.test(pathname) ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+    );
+  } else {
+    out.headers.set('Content-Type', 'application/json; charset=utf-8');
+    out.headers.set('Cache-Control', 'public, max-age=300');
+  }
+  return out;
+}
 
 async function handleSurfaceAsset(request: Request, pathname: string, env: Env): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -86,6 +140,8 @@ export async function route(request: Request, env: Env): Promise<Response> {
   if (isAdminPath(pathname)) return handleAdmin(request, env);
   // Static terrain surface library (manifest.json, 1k/ & 2k/ KTX2/PNG textures, #569).
   if (pathname.startsWith(SURFACES_PREFIX)) return handleSurfaceAsset(request, pathname, env);
+  // Static 3D model library (manifest.json and content-hashed *.glb meshes, #1416).
+  if (pathname.startsWith(MODELS_PREFIX)) return handleModelAsset(request, pathname, env);
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),
   // and inject verified Open Graph / Twitter Card metadata (#175).

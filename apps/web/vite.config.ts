@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { cloudflare } from '@cloudflare/vite-plugin';
 import { defineConfig } from 'vite';
+import { models } from './dev/models.ts';
 import { surfaces } from './dev/surfaces.ts';
 import { workbenches } from './dev/workbenches.ts';
 
@@ -58,6 +59,7 @@ export default defineConfig(({ command }) => ({
     command === 'serve'
       ? [
           surfaces(repo),
+          models(repo),
           workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
           cloudflare({
             configPath: COLLECTOR_CONFIG,
@@ -67,5 +69,5 @@ export default defineConfig(({ command }) => ({
             persistState: { path: COLLECTOR_STATE },
           }),
         ]
-      : [surfaces(repo)],
+      : [surfaces(repo), models(repo)],
 }));

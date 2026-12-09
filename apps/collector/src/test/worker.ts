@@ -41,6 +41,13 @@ export async function startTestWorker(
     join(assets, 'assets', 'surfaces', '1k', 'bc', 'rock-layered.normal.ktx2'),
     new Uint8Array([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb]),
   );
+  mkdirSync(join(assets, 'assets', 'models', 'ruins'), { recursive: true });
+  writeFileSync(join(assets, 'assets', 'models', 'manifest.json'), '{"version":1,"models":[]}');
+  writeFileSync(
+    join(assets, 'assets', 'models', 'ruins', 'plinth-1.deadbeef.glb'),
+    new Uint8Array([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00]),
+  );
+  writeFileSync(join(assets, 'assets', 'models', 'README.md'), '# models');
 
   await run(
     wranglerBin,
