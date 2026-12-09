@@ -21,6 +21,7 @@ import {
   buildSpatialCueRadar,
   EMPTY_AUDIO_COMPASS_WEATHER,
   filterSpatialCueRadar,
+  formatAcousticSnapshotText,
   formatRadarDistance,
   formatSpatialRadarSummary,
   isAudioCompassCueCategory,
@@ -73,6 +74,8 @@ export interface AttachAudioCompassOptions {
   readonly nowMs?: () => number;
   /** Optional custom landmark resolver override. */
   readonly resolveNearestLandmark?: () => LandmarkTarget;
+  /** Optional clipboard writer override for deterministic tests. */
+  readonly copyText?: (text: string) => Promise<void> | void;
 }
 
 export interface AudioCompassStatus {
@@ -102,6 +105,8 @@ export interface AudioCompassController {
   getCategoryFilter(): AudioCompassCueCategory;
   setCategoryFilter(category: AudioCompassCueCategory): AudioCompassCueCategory;
   getVisibleCues(): readonly SpatialRadarCue[];
+  getAcousticSnapshotText(): string;
+  copyAcousticSnapshot(): Promise<boolean>;
   pingNearestLandmark(): {
     target: LandmarkTarget;
     pan: number;
@@ -272,13 +277,14 @@ function acquireStyle(doc: Document): void {
   style.id = STYLE_ID;
   style.textContent = [
     '.aw-ac-host{position:fixed;top:12px;right:184px;z-index:26;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;}',
+    '@media (max-width: 980px){body:has(.aw-oneill-pill:not([hidden])) .aw-ac-host,body:has(.aw-first-light:not([hidden])) .aw-ac-host{top:108px;}}',
     'html.aw-clean .aw-ac-host,body:has(.aw-ui.aw-clean) .aw-ac-host{display:none;}',
     '.aw-ac-pill,.aw-ac-btn{pointer-events:auto;appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);}',
     '.aw-ac-pill:hover,.aw-ac-btn:hover{background:rgba(20,30,48,0.96);border-color:#93c5fd;}',
     '.aw-ac-pill:focus-visible,.aw-ac-btn:focus-visible{outline:2px solid #93c5fd;outline-offset:2px;}',
     '.aw-ac-btn-primary{background:#1d4ed8;border-color:#93c5fd;color:#ffffff;}',
     '.aw-ac-btn-primary:hover{background:#2563eb;}',
-    '.aw-ac-drawer{pointer-events:auto;background:rgba(11,16,26,0.95);border:1px solid rgba(158,197,254,0.45);border-radius:12px;padding:12px;width:276px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,0.52);}',
+    '.aw-ac-drawer{pointer-events:auto;background:rgba(11,16,26,0.95);border:1px solid rgba(158,197,254,0.45);border-radius:12px;padding:12px;width:276px;max-width:calc(100vw - 24px);max-height:calc(100vh - 180px);overflow-y:auto;display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,0.52);}',
     '.aw-ac-drawer[hidden]{display:none;}',
     '.aw-ac-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
     '.aw-ac-title{font-weight:700;font-size:13px;color:#ffffff;margin:0;}',
@@ -289,6 +295,7 @@ function acquireStyle(doc: Document): void {
     '.aw-ac-badge--vacuum{background:#451a03;color:#fef3c7;border-color:#fbbf24;}',
     '.aw-ac-badge--window{background:#1e3a8a;color:#eff6ff;border-color:#93c5fd;}',
     '.aw-ac-badge--land{background:#064e3b;color:#ecfdf5;border-color:#6ee7b7;}',
+    '.aw-ac-badge--soundscape{background:#1e293b;color:#f1f5f9;border-color:rgba(148,163,184,0.45);}',
     '.aw-ac-filter{display:flex;flex-wrap:wrap;gap:4px;}',
     '.aw-ac-filter-btn{pointer-events:auto;appearance:none;border:1px solid rgba(158,197,254,0.38);background:rgba(15,23,42,0.94);color:#e2e8f0;border-radius:999px;min-height:28px;padding:3px 9px;font-size:11px;font-weight:600;cursor:pointer;}',
     '.aw-ac-filter-btn:hover{background:rgba(30,41,59,0.98);border-color:#93c5fd;}',
@@ -421,9 +428,12 @@ export function attachAudioCompass(
   let landmarkLineEl: HTMLParagraphElement | null = null;
   let compassToggleBtn: HTMLButtonElement | null = null;
   let varioToggleBtn: HTMLButtonElement | null = null;
+  let copySnapshotBtn: HTMLButtonElement | null = null;
+  let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let habitatStripEl: HTMLDivElement | null = null;
   let habitatModeBadgeEl: HTMLSpanElement | null = null;
   let habitatDetailBadgeEl: HTMLSpanElement | null = null;
+  let habitatSoundscapeBadgeEl: HTMLSpanElement | null = null;
   let radarListEl: HTMLUListElement | null = null;
   const filterButtons = new Map<AudioCompassCueCategory, HTMLButtonElement>();
   let liveRegionEl: HTMLDivElement | null = null;
@@ -477,7 +487,7 @@ export function attachAudioCompass(
     }
     if (habitatModeBadgeEl) {
       habitatModeBadgeEl.textContent = habitat.modeLabel;
-      habitatModeBadgeEl.className = habitat.isAirless
+      habitatModeBadgeEl.className = habitat.isSilent
         ? 'aw-ac-badge aw-ac-badge--vacuum'
         : 'aw-ac-badge';
     }
@@ -490,6 +500,12 @@ export function attachAudioCompass(
             ? 'aw-ac-badge aw-ac-badge--land'
             : 'aw-ac-badge';
     }
+    if (habitatSoundscapeBadgeEl) {
+      habitatSoundscapeBadgeEl.textContent =
+        habitat.stripKind === 'window'
+          ? `${habitat.soundscapeClass} · Muted`
+          : habitat.soundscapeClass;
+    }
     for (const [cat, btn] of filterButtons) {
       btn.setAttribute('aria-pressed', cat === categoryFilter ? 'true' : 'false');
     }
@@ -498,8 +514,8 @@ export function attachAudioCompass(
       if (visible.length === 0) {
         const empty = doc.createElement('li');
         empty.className = 'aw-ac-cue-empty';
-        empty.textContent = habitat.isAirless
-          ? 'Silent vacuum — no atmospheric cues in this category.'
+        empty.textContent = habitat.isSilent
+          ? 'Silent environment — no atmospheric cues in this category.'
           : 'No active cues in this category.';
         radarListEl.appendChild(empty);
       } else {
@@ -601,6 +617,78 @@ export function attachAudioCompass(
     announce(formatSpatialRadarSummary(visible, categoryFilter, habitat));
     renderUi();
     return categoryFilter;
+  };
+
+  const getAcousticSnapshotText = (): string => {
+    const { habitat, visible } = getCurrentCues();
+    const card = nearestCardinalForYaw(lastYawRad);
+    return formatAcousticSnapshotText({
+      habitat,
+      bearingDeg: yawRadToBearingDeg(lastYawRad),
+      cardinal: card.label,
+      aglM: lastAglM,
+      mono: a11ySub.get().monoAudio,
+      cues: visible,
+    });
+  };
+
+  const copyAcousticSnapshot = async (): Promise<boolean> => {
+    if (stopped) return false;
+    const text = getAcousticSnapshotText();
+    let copied = false;
+    if (typeof opts.copyText === 'function') {
+      try {
+        await opts.copyText(text);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied && doc && typeof doc.createElement === 'function') {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      if (ta.style) {
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+      }
+      (doc.body ?? doc.documentElement)?.appendChild?.(ta);
+      try {
+        ta.select?.();
+        copied = Boolean(
+          (doc as unknown as { execCommand?: (cmd: string) => boolean }).execCommand?.('copy'),
+        );
+      } catch {
+        copied = false;
+      } finally {
+        ta.remove?.();
+      }
+    }
+    if (!stopped) {
+      announce(
+        copied
+          ? 'Copied acoustic snapshot to clipboard.'
+          : 'Unable to copy acoustic snapshot to clipboard.',
+      );
+      if (copySnapshotBtn) {
+        copySnapshotBtn.textContent = copied ? 'Snapshot Copied' : 'Copy Failed';
+        if (copyResetTimer !== null) clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(() => {
+          copyResetTimer = null;
+          if (!stopped && copySnapshotBtn) {
+            copySnapshotBtn.textContent = 'Copy Acoustic Snapshot';
+          }
+        }, 1_800);
+      }
+    }
+    return copied;
   };
 
   const pingNearestLandmark = () => {
@@ -719,6 +807,10 @@ export function attachAudioCompass(
     habitatDetailBadgeEl.className = 'aw-ac-badge';
     habitatDetailBadgeEl.setAttribute('data-ac-habitat-detail', 'true');
     habitatStripEl.appendChild(habitatDetailBadgeEl);
+    habitatSoundscapeBadgeEl = doc.createElement('span');
+    habitatSoundscapeBadgeEl.className = 'aw-ac-badge aw-ac-badge--soundscape';
+    habitatSoundscapeBadgeEl.setAttribute('data-ac-soundscape', 'true');
+    habitatStripEl.appendChild(habitatSoundscapeBadgeEl);
     drawerEl.appendChild(habitatStripEl);
 
     const filterGroup = doc.createElement('div');
@@ -782,6 +874,16 @@ export function attachAudioCompass(
       setVarioEnabled(!varioEnabled);
     });
     actions.appendChild(varioToggleBtn);
+
+    copySnapshotBtn = doc.createElement('button');
+    copySnapshotBtn.type = 'button';
+    copySnapshotBtn.className = 'aw-ac-btn';
+    copySnapshotBtn.setAttribute('data-ac-action', 'copy-snapshot');
+    copySnapshotBtn.textContent = 'Copy Acoustic Snapshot';
+    copySnapshotBtn.addEventListener('click', () => {
+      void copyAcousticSnapshot();
+    });
+    actions.appendChild(copySnapshotBtn);
 
     drawerEl.appendChild(actions);
     host.appendChild(drawerEl);
@@ -963,10 +1065,16 @@ export function attachAudioCompass(
     getVisibleCues(): readonly SpatialRadarCue[] {
       return getCurrentCues().visible;
     },
+    getAcousticSnapshotText,
+    copyAcousticSnapshot,
     pingNearestLandmark,
     stop(): void {
       if (stopped) return;
       stopped = true;
+      if (copyResetTimer !== null) {
+        clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
       safeCall(offView);
       safeCall(offRing);
       safeCall(() => a11ySub.stop());
@@ -991,6 +1099,8 @@ export function attachAudioCompass(
       habitatStripEl = null;
       habitatModeBadgeEl = null;
       habitatDetailBadgeEl = null;
+      habitatSoundscapeBadgeEl = null;
+      copySnapshotBtn = null;
       radarListEl = null;
       synth.stop();
       if (styleAcquired) {
