@@ -7,7 +7,7 @@
 //      Beacons using the closed 4-part Tier 1 phrase wheel (zero free text).
 //   3. A compact inspector card for any selected cairn with Track as Waypoint, Copy
 //      Permalink, and Remove controls.
-import { emptyViewState } from '@arcward/core';
+import { emptyViewState, type ViewState } from '@arcward/core';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import { formatLength } from '../../format.ts';
 import type { Panel } from '../../types.ts';
@@ -89,6 +89,9 @@ const CSS = `
   overflow: hidden;
   z-index: 2;
 }
+.aw-cairn-markers-layer[hidden] { display: none; }
+.aw-ui.aw-clean .aw-cairn-markers-layer,
+html.aw-clean .aw-cairn-markers-layer { display: none; }
 .aw-cairn-marker {
   position: absolute;
   left: 0;
@@ -424,6 +427,7 @@ const panel: Panel = {
 
     let cairns: readonly UiCairnItem[] = [];
     let counts: SignalCairnsCounts = DEFAULT_COUNTS;
+    let eventReadView: ((out: ViewState) => boolean) | null = null;
     let selectedCairnId: string | null = null;
     let selectedKind: UiCairnKind = 'trail';
     let phrase: UiCairnPhrase = { ...DEFAULT_UI_CAIRN_PHRASE };
@@ -451,9 +455,18 @@ const panel: Panel = {
     let statusEl: HTMLDivElement | null = null;
 
     const dispatchAction = (detail: SignalCairnsActionDetail): void => {
+      if (destroyed) return;
       doc.dispatchEvent(
         new CustomEvent<SignalCairnsActionDetail>(SIGNAL_CAIRNS_ACTION_EVENT, { detail }),
       );
+    };
+
+    const hasViewReader = (): boolean => Boolean(api.readViewSnapshot || eventReadView);
+
+    const readActiveView = (out: ViewState): boolean => {
+      if (api.readViewSnapshot?.(out)) return true;
+      if (eventReadView?.(out)) return true;
+      return false;
     };
 
     const findSelected = (): UiCairnItem | null => {
@@ -499,7 +512,7 @@ const panel: Panel = {
     };
 
     const openComposer = (): void => {
-      if (!dialogEl) return;
+      if (destroyed || !dialogEl) return;
       if (dialogEl.open) return;
       const activeEl = doc.activeElement;
       returnFocusTo = activeEl instanceof HTMLElement ? activeEl : openBtn;
@@ -544,7 +557,7 @@ const panel: Panel = {
 
     const projectMarkers = (): void => {
       const count = Math.min(cairns.length, MAX_VISIBLE_CAIRN_MARKERS);
-      if (!active || count === 0 || !api.readViewSnapshot?.(viewScratch)) {
+      if (!active || count === 0 || !readActiveView(viewScratch)) {
         hideAllMarkers();
         return;
       }
@@ -656,13 +669,13 @@ const panel: Panel = {
       rafId = 0;
       if (destroyed || !active || cairns.length === 0) return;
       projectMarkers();
-      if (!destroyed && active && win && cairns.length > 0 && api.readViewSnapshot) {
+      if (!destroyed && active && win && cairns.length > 0 && hasViewReader()) {
         rafId = win.requestAnimationFrame(frame);
       }
     };
 
     const syncLoop = (): void => {
-      if (destroyed || !active || cairns.length === 0 || !api.readViewSnapshot) {
+      if (destroyed || !active || cairns.length === 0 || !hasViewReader()) {
         stopLoop();
         return;
       }
@@ -730,7 +743,10 @@ const panel: Panel = {
         slots.push(slot);
         markersLayer.append(button);
       }
-      frag.append(markersLayer);
+      // Mount directly on `.aw-ui` (outside `.aw-panel`'s `backdrop-filter` containing block)
+      // so `position: fixed; inset: 0` spans the full viewport instead of the corner pill (#988).
+      const layerHost = el.closest('.aw-ui') ?? doc.body;
+      layerHost?.append(markersLayer);
 
       // 2. Compact corner trigger + optional read-only ?cairn= arrival preview
       badgeEl = h('span', { class: 'aw-cairn-badge' }, '0');
@@ -1000,11 +1016,13 @@ const panel: Panel = {
       if (!detail?.active) {
         active = false;
         cairns = [];
+        eventReadView = null;
         selectedCairnId = null;
         stopLoop();
         if (mountedDom) {
           closeComposer();
           hideAllMarkers();
+          if (markersLayer) markersLayer.hidden = true;
           if (inspectorEl) inspectorEl.hidden = true;
           if (arrivalEl) arrivalEl.hidden = true;
         }
@@ -1015,6 +1033,11 @@ const panel: Panel = {
       active = true;
       el.hidden = false;
       ensureDom();
+      if (markersLayer) markersLayer.hidden = false;
+
+      if (detail.readView !== undefined) {
+        eventReadView = detail.readView;
+      }
 
       if (detail.cairns !== undefined) {
         cairns = detail.cairns;
@@ -1083,9 +1106,12 @@ const panel: Panel = {
       destroy() {
         destroyed = true;
         active = false;
+        eventReadView = null;
         stopLoop();
         doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
         closeComposer();
+        markersLayer?.remove();
+        markersLayer = null;
       },
     };
   },

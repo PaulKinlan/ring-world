@@ -1,4 +1,4 @@
-import type { RingPos } from '@arcward/core';
+import type { RingPos, ViewState } from '@arcward/core';
 
 /** DOM event dispatched on `document` by `?flags=signal-cairns` to update the cairns UI panel. */
 export const SIGNAL_CAIRNS_EVENT = 'arcward:signal-cairns';
@@ -185,6 +185,12 @@ export interface SignalCairnsPanelDetail {
   readonly counts?: SignalCairnsCounts;
   readonly statusMessage?: SignalCairnsStatusMessage | null;
   readonly arrivalPreview?: SignalCairnsArrivalPreview | null;
+  /**
+   * Optional lock-free view-pose reader supplied by `?flags=signal-cairns` so projected
+   * cairn markers work standalone even when `api.readViewSnapshot` (attached by
+   * `?flags=ui-atlas-and-waypoints`) is omitted.
+   */
+  readonly readView?: ((out: ViewState) => boolean) | null;
 }
 
 export type SignalCairnsActionDetail =
