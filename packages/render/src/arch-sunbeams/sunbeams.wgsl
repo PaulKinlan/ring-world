@@ -1,0 +1,154 @@
+// Volumetric crepuscular light shafts (`?flags=arch-sunbeams`, order 342).
+// Prepended with FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts. Uses cylinderCamRelPos
+// + reversed-Z depthTex occlusion and zero depthStencilAttachment for sharedColorPass coalescing.
+
+const SB_TWO_PI: f32 = 6.283185307179586;
+
+struct SunbeamUniforms {
+  // x: active shaft count, y: timeS, z: reducedMotion (0 or 1), w: driftHz (<= 0.25 Hz)
+  info: vec4<f32>,
+  // xyz: normalized local sun direction (upward along shaft), w: penumbraFactor
+  sunDir: vec4<f32>,
+  // rgb: star colour tint, w: densityAndSkyScale
+  tint: vec4<f32>,
+};
+
+struct SunbeamShaftData {
+  // x: ds, y: du, z: baseH, w: radiusM
+  base: vec4<f32>,
+  // x: lengthM, y: intensity, z: paletteId (0=amber-gold, 1=zenith-crisp), w: phaseOffset
+  style: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> sb: SunbeamUniforms;
+@group(0) @binding(2) var<storage, read> shafts: array<SunbeamShaftData>;
+@group(0) @binding(3) var depthTex: texture_depth_2d;
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) color: vec3<f32>,
+  @location(2) @interpolate(flat) phase: f32,
+};
+
+fn sbShaftPalette(paletteId: f32, vFrac: f32) -> vec3<f32> {
+  if (paletteId < 0.5) {
+    // Warm amber-gold terminator & shadow-square penumbra shaft.
+    let groundCol = vec3<f32>(1.00, 0.76, 0.36);
+    let upperCol = vec3<f32>(1.00, 0.92, 0.68);
+    return mix(groundCol, upperCol, vFrac);
+  }
+  // Crisp sky-scattered zenith god-ray.
+  let groundCol = vec3<f32>(0.82, 0.94, 1.00);
+  let upperCol = vec3<f32>(0.98, 0.99, 1.00);
+  return mix(groundCol, upperCol, vFrac);
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
+  var out: VOut;
+  out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  out.uv = vec2<f32>(0.0);
+  out.color = vec3<f32>(0.0);
+  out.phase = 0.0;
+
+  let activeCount = u32(max(sb.info.x, 0.0) + 0.5);
+  if (iid >= activeCount) {
+    return out;
+  }
+
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    return out;
+  }
+
+  let s = shafts[iid];
+  let radiusM = max(s.base.w, 6.0);
+  let lengthM = max(s.style.x, 40.0);
+  let intensity = clamp(s.style.y, 0.0, 1.5);
+  if (intensity <= 0.02) {
+    return out;
+  }
+
+  let reducedMotion = sb.info.z > 0.5;
+  let driftHz = select(clamp(sb.info.w, 0.0, 0.25), 0.0, reducedMotion);
+  let driftPhase = select(sb.info.y * driftHz * SB_TWO_PI, 0.0, reducedMotion) + s.style.w * SB_TWO_PI;
+  let driftOffsetS = select(sin(driftPhase) * radiusM * 0.28, 0.0, reducedMotion);
+
+  let baseRel = cylinderCamRelPos(
+    s.base.x + driftOffsetS,
+    s.base.y,
+    s.base.z,
+    frame.cameraRing.z,
+    frame.ring.x,
+  );
+  let dirLen = length(sb.sunDir.xyz);
+  var dir = vec3<f32>(0.2, 0.08, 0.976);
+  if (dirLen > 1e-4) {
+    dir = sb.sunDir.xyz / dirLen;
+  }
+
+  let topRel = baseRel + dir * lengthM;
+  let midRel = 0.5 * (baseRel + topRel);
+  let midLen2 = dot(midRel, midRel);
+  if (midLen2 <= 1e-8) {
+    return out;
+  }
+  let toCam = -midRel * inverseSqrt(midLen2);
+  var side = cross(dir, toCam);
+  let sideLen = length(side);
+  if (sideLen > 1e-4) {
+    side = side / sideLen;
+  } else {
+    side = vec3<f32>(0.0, 1.0, 0.0);
+  }
+
+  let uCoord = select(-1.0, 1.0, (vid & 1u) != 0u);
+  let vFrac = select(0.0, 1.0, (vid & 2u) != 0u);
+  let spreadWidth = radiusM * mix(1.15, 0.55, vFrac);
+  let worldPos = mix(baseRel, topRel, vFrac) + side * (uCoord * spreadWidth);
+
+  let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
+  if (clip.w <= 1e-4) {
+    return out;
+  }
+
+  let dist = length(midRel);
+  let distFade = 1.0 - smoothstep(4200.0, 8200.0, dist);
+  let shimmer = select(0.84 + 0.16 * sin(driftPhase * 0.8), 0.90, reducedMotion);
+  let envScale = intensity * clamp(sb.sunDir.w + 0.35, 0.2, 1.5) * clamp(sb.tint.w, 0.1, 1.5);
+  let shaftCol = sbShaftPalette(s.style.z, vFrac) * sb.tint.rgb * (envScale * distFade * shimmer * 0.65);
+
+  out.pos = clip;
+  out.uv = vec2<f32>(uCoord, vFrac);
+  out.color = shaftCol;
+  out.phase = s.style.w * SB_TWO_PI + driftPhase * 0.4;
+  return out;
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+  let u2 = in.uv.x * in.uv.x;
+  if (u2 >= 1.0) {
+    return vec4<f32>(0.0);
+  }
+
+  let dims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return vec4<f32>(0.0);
+  }
+  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+  let sceneDepth = textureLoad(depthTex, px, 0);
+  if (in.pos.z < sceneDepth) {
+    return vec4<f32>(0.0);
+  }
+
+  let v = clamp(in.uv.y, 0.0, 1.0);
+  let radial = (1.0 - u2) * (1.0 - u2) * (1.0 - u2);
+  let bottomFade = smoothstep(0.0, 0.12, v);
+  let topTaper = (1.0 - smoothstep(0.30, 1.0, v));
+  let beams = 0.72 + 0.28 * sin(in.uv.x * 5.0 * 3.14159265 + in.phase);
+  let energy = radial * bottomFade * (topTaper * topTaper) * beams;
+  return vec4<f32>(in.color * energy, 0.0);
+}
