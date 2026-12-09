@@ -16,21 +16,33 @@ import {
   packCloudGloryUniformsInto,
 } from './model.ts';
 import createCloudGloryPass, {
+  buildCloudGloryShaderWgsl,
   CLOUD_GLORY_PASS_ORDER,
   CLOUD_GLORY_SHADER_WGSL,
+  CLOUD_GLORY_VERTEX_COUNT,
   type CloudGloryPass,
   flag,
 } from './pass.ts';
 
-function makeMockGpuHarness() {
+function makeMockGpuHarness(hasF16 = false) {
   let writeBufferCalls = 0;
   let drawCalls = 0;
+  let lastDrawVertexCount = 0;
   let beginPassCalls = 0;
+  const shaderCodes: string[] = [];
+  const pipelineDescs: GPURenderPipelineDescriptor[] = [];
   const fakeDevice = {
-    createShaderModule: () => ({}),
+    features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+    createShaderModule: (desc: { code: string }) => {
+      shaderCodes.push(desc.code);
+      return {};
+    },
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
-    createRenderPipelineAsync: async () => ({}),
+    createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      return {};
+    },
     createBuffer: () => ({ destroy: () => {} }),
     createBindGroup: () => ({}),
     queue: {
@@ -69,10 +81,13 @@ function makeMockGpuHarness() {
         beginRenderPass: () => {
           beginPassCalls++;
           return {
+            setViewport: () => {},
+            setScissorRect: () => {},
             setPipeline: () => {},
             setBindGroup: () => {},
-            draw: () => {
+            draw: (vCount: number) => {
               drawCalls++;
+              lastDrawVertexCount = vCount;
             },
             end: () => {},
           };
@@ -88,8 +103,9 @@ function makeMockGpuHarness() {
                 setScissorRect: () => {},
                 setPipeline: () => {},
                 setBindGroup: () => {},
-                draw: () => {
+                draw: (vCount: number) => {
                   drawCalls++;
+                  lastDrawVertexCount = vCount;
                 },
               },
             }
@@ -99,11 +115,14 @@ function makeMockGpuHarness() {
   return {
     fakeDevice,
     makeCtx,
-    getCounts: () => ({ writeBufferCalls, drawCalls, beginPassCalls }),
+    shaderCodes,
+    pipelineDescs,
+    getCounts: () => ({ writeBufferCalls, drawCalls, beginPassCalls, lastDrawVertexCount }),
     resetCounts: () => {
       writeBufferCalls = 0;
       drawCalls = 0;
       beginPassCalls = 0;
+      lastDrawVertexCount = 0;
     },
   };
 }
@@ -288,13 +307,24 @@ describe('CloudGloryPass (Node unit)', () => {
     expect(new Uint8Array(uniforms.buffer)).toEqual(snap);
   });
 
-  it('fast-skips with 0 GPU work, coalesces into depthless/readOnlyDepth sharedColorPass, and audits WGSL', async () => {
-    expect(CLOUD_GLORY_SHADER_WGSL).toContain('fn vs(');
-    expect(CLOUD_GLORY_SHADER_WGSL).toContain('fn fs(');
-    expect(CLOUD_GLORY_SHADER_WGSL).toContain('textureLoad(depthTex');
-    expect(CLOUD_GLORY_SHADER_WGSL).toContain('sceneDepth <= 1e-6');
-    expect(CLOUD_GLORY_SHADER_WGSL).not.toContain('pow(');
-    expect(CLOUD_GLORY_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+  it('fast-skips with 0 GPU work, coalesces into depthless/readOnlyDepth sharedColorPass, selects conditional f16, and audits WGSL', async () => {
+    const f16Wgsl = buildCloudGloryShaderWgsl(true);
+    const f32Wgsl = buildCloudGloryShaderWgsl(false);
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias cg_f = f16;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).toContain('alias cg_f = f32;');
+    expect(CLOUD_GLORY_VERTEX_COUNT).toBe(36);
+
+    for (const src of [CLOUD_GLORY_SHADER_WGSL, f16Wgsl, f32Wgsl]) {
+      expect(src).toContain('fn vs(');
+      expect(src).toContain('fn fs(');
+      expect(src).toContain('override CG_EARLY_Z: bool = false;');
+      expect(src).toContain('textureLoad(depthTex');
+      expect(src).toContain('sceneDepth <= 1e-6');
+      expect(src).not.toContain('pow(');
+      expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth|discard)\b/);
+    }
 
     const pass = createCloudGloryPass() as CloudGloryPass;
     pass.encode({} as never);
@@ -302,8 +332,20 @@ describe('CloudGloryPass (Node unit)', () => {
     expect(pass.lastSkipReason).toBe('uninitialized');
 
     const ring = debugRing();
-    const harness = makeMockGpuHarness();
+    const f16Harness = makeMockGpuHarness(true);
+    await pass.init(f16Harness.fakeDevice, ring);
+    expect(pass.usesF16).toBe(true);
+    expect(f16Harness.shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Harness.pipelineDescs.length).toBe(2);
+    expect(f16Harness.pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(f16Harness.pipelineDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+    expect(f16Harness.pipelineDescs[1]?.depthStencil?.depthCompare).toBe('less');
+    expect(f16Harness.pipelineDescs[1]?.fragment?.constants).toEqual({ CG_EARLY_Z: 1 });
+
+    const harness = makeMockGpuHarness(false);
     await pass.init(harness.fakeDevice, ring);
+    expect(pass.usesF16).toBe(false);
+    expect(harness.shaderCodes[0]).not.toContain('enable f16;');
 
     const sunDir = [Math.cos(0.55), 0, Math.sin(0.55)] as const;
     pass.setDebugOverride({ sunDir, sunVisible: 1 });
@@ -311,22 +353,42 @@ describe('CloudGloryPass (Node unit)', () => {
     // Low altitude -> 0 GPU writes/draws.
     pass.encode(harness.makeCtx({ h: 60 }));
     expect(pass.lastSkipReason).toBe('low-altitude');
-    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+    expect(harness.getCounts()).toEqual({
+      writeBufferCalls: 0,
+      drawCalls: 0,
+      beginPassCalls: 0,
+      lastDrawVertexCount: 0,
+    });
 
-    // High altitude + readOnlyDepth sharedColorPass -> coalesces cleanly with 0 extra render passes.
+    // High altitude + readOnlyDepth sharedColorPass -> coalesces cleanly with 0 extra render passes & 36-vertex dodecagon.
     pass.encode(harness.makeCtx({ h: 550, sharedMode: 'readonly-depth' }));
     expect(pass.lastSkipReason).toBe('ok');
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
     expect(harness.getCounts().drawCalls).toBe(1);
     expect(harness.getCounts().beginPassCalls).toBe(0);
+    expect(harness.getCounts().lastDrawVertexCount).toBe(CLOUD_GLORY_VERTEX_COUNT);
+
+    // Standalone pass also emits 36-vertex dodecagon.
+    harness.resetCounts();
+    pass.encode(harness.makeCtx({ h: 550, sharedMode: 'none' }));
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(harness.getCounts().beginPassCalls).toBe(1);
+    expect(harness.getCounts().lastDrawVertexCount).toBe(CLOUD_GLORY_VERTEX_COUNT);
 
     // Inactive -> 0 GPU work.
     harness.resetCounts();
     pass.setActive(false);
     pass.encode(harness.makeCtx({ h: 550, sharedMode: 'depthless' }));
     expect(pass.lastSkipReason).toBe('inactive');
-    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+    expect(harness.getCounts()).toEqual({
+      writeBufferCalls: 0,
+      drawCalls: 0,
+      beginPassCalls: 0,
+      lastDrawVertexCount: 0,
+    });
 
     // Lifecycle & mid-init destroy cancellation.
     pass.destroy();
