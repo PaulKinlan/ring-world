@@ -1,15 +1,20 @@
 // Pure-Node lifecycle, TBDR sharedColorPass coalescing, TAA dynamic-resolution viewport/scissor,
 // 2-frame deferred instanceBuffer retirement, and initGen/OOM rollback tests for ModelPass (#1432).
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   type DecodedModel,
   emptyViewState,
   MODEL_INSTANCE_FIELD as F,
   MODEL_INSTANCE_STRIDE,
+  type ModelManifest,
   type RingSpec,
 } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { skyPresetById } from '../sky/presets.ts';
+import { MODEL_MATERIAL_UNIFORM_BYTES } from './material/index.ts';
+import { MODEL_MATERIAL_GROUP, MODEL_SHADER_WGSL } from './model.wgsl.ts';
 import { ModelPass } from './pass.ts';
 
 const RING: RingSpec = skyPresetById('tuned').spec;
@@ -54,7 +59,9 @@ interface TrackedBuf {
 
 function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: boolean }) {
   const buffers: TrackedBuf[] = [];
+  const writes: Array<{ label: string; bytes: Uint8Array }> = [];
   const sharedCalls: string[] = [];
+  const boundGroups: number[] = [];
   const standaloneDescs: GPURenderPassDescriptor[] = [];
   const pendingPipelines: Array<() => void> = [];
   let standaloneEnds = 0;
@@ -93,7 +100,18 @@ function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: bool
       });
     },
     queue: {
-      writeBuffer: () => {},
+      writeBuffer: (
+        buf: GPUBuffer,
+        _offset: number,
+        data: ArrayBufferLike | ArrayBufferView,
+        dataOffset = 0,
+        size?: number,
+      ) => {
+        const bytes = ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset + dataOffset, size ?? data.byteLength)
+          : new Uint8Array(data, dataOffset, size);
+        writes.push({ label: buf.label ?? '', bytes: new Uint8Array(bytes) });
+      },
       writeTexture: () => {},
       submit: () => {},
     },
@@ -107,7 +125,9 @@ function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: bool
       sharedCalls.push(`sc:${x},${y},${w},${h}`);
     },
     setPipeline() {},
-    setBindGroup() {},
+    setBindGroup(index: number) {
+      boundGroups.push(index);
+    },
     setVertexBuffer() {},
     setIndexBuffer() {},
     drawIndexed() {
@@ -124,7 +144,9 @@ function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: bool
         standaloneDescs.push(desc);
         return {
           setPipeline() {},
-          setBindGroup() {},
+          setBindGroup(index: number) {
+            boundGroups.push(index);
+          },
           setVertexBuffer() {},
           setIndexBuffer() {},
           drawIndexed() {
@@ -189,6 +211,8 @@ function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: bool
   return {
     device,
     buffers,
+    writes,
+    boundGroups,
     sharedCalls,
     standaloneDescs,
     makeCtx,
@@ -322,6 +346,80 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
 
     const failGpu = makeMockGpu({ failPipeline: true });
     await expect(pass.init(failGpu.device, RING)).rejects.toThrow('mock pipeline failure');
+    expect(failGpu.buffers.filter((b) => b.label === 'models.material')).toHaveLength(0);
     pass.destroy();
+  });
+
+  it('wires colour-free weathering material at @group(3), updates on init/setRing/setMaterial only, and guards WGSL normalizations (#1434)', async () => {
+    expect(MODEL_SHADER_WGSL).toContain('var<uniform> modelMaterial: ModelMaterial');
+    expect(MODEL_SHADER_WGSL).toContain('inverseSqrt(max(rotLen2, 1e-8))');
+    expect(MODEL_SHADER_WGSL).toContain('inverseSqrt(max(nLen2, 1e-8))');
+    expect(MODEL_SHADER_WGSL).toContain('inverseSqrt(max(sunLen2, 1e-8))');
+    expect(MODEL_SHADER_WGSL).toContain('if (hvLen2 > 1e-8)');
+    expect(MODEL_SHADER_WGSL).toContain('frame.viewport.zw');
+
+    const gpu = makeMockGpu();
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    await pass.init(gpu.device, RING);
+
+    const matBuf = gpu.buffers.find((b) => b.label === 'models.material');
+    expect(matBuf).toBeDefined();
+    expect(matBuf?.size).toBe(MODEL_MATERIAL_UNIFORM_BYTES);
+    const matWrites = () => gpu.writes.filter((w) => w.label === 'models.material');
+    expect(matWrites()).toHaveLength(1);
+
+    pass.setInstances(packInstances(2), 2);
+    pass.encode(gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true }));
+    expect(gpu.boundGroups).toContain(MODEL_MATERIAL_GROUP);
+    // Steady-state frames do not re-upload material uniforms.
+    expect(matWrites()).toHaveLength(1);
+
+    pass.setRing({ ...RING, condition: 'wrecked', seed: RING.seed + 1n });
+    expect(matWrites()).toHaveLength(2);
+    expect(matWrites()[1]?.bytes).not.toEqual(matWrites()[0]?.bytes);
+
+    pass.setMaterial({ province: 'highland' });
+    expect(matWrites()).toHaveLength(3);
+
+    pass.destroy();
+    expect(matBuf?.destroyed).toBe(true);
+  });
+
+  it('streams real published .glb models via setManifest() + ModelStore and draws directly from GPU buffers (#1434)', async () => {
+    const repoRoot = resolve(import.meta.dirname, '../../../..');
+    const manifestPath = resolve(repoRoot, 'assets/models/manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as ModelManifest;
+    expect(manifest.models.length).toBeGreaterThan(0);
+
+    let fetchCount = 0;
+    const gpu = makeMockGpu();
+    const pass = new ModelPass();
+    await pass.init(gpu.device, RING);
+    pass.setManifest(manifest, {
+      fetchBytes: async (file) => {
+        fetchCount++;
+        const buf = readFileSync(resolve(repoRoot, 'assets/models', file));
+        return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      },
+    });
+    pass.setInstances(packInstances(1), 1);
+
+    // Frame 1 triggers a single lazy fetch for model 0; draws 0 while loading.
+    pass.encode(gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true }));
+    expect(fetchCount).toBe(1);
+    expect(pass.stats.drawsLit).toBe(0);
+
+    // Let the async fetch + GLB decode + upload settle.
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Frame 2 draws directly from the resident ModelStore buffers with zero extra fetches.
+    pass.encode(gpu.makeCtx({ frameSeq: 2, prepassRan: true, sharedHasDepth: true }));
+    expect(fetchCount).toBe(1);
+    expect(pass.stats.drawsLit).toBe(1);
+    expect(pass.stats.meshes).toBe(1);
+    expect(pass.meshBytes).toBeGreaterThan(0);
+
+    pass.destroy();
+    expect(pass.meshBytes).toBe(0);
   });
 });

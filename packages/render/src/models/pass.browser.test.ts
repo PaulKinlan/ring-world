@@ -582,6 +582,32 @@ describe('ModelPass one frame (WebGPU)', () => {
     expect(made).toBe(0);
     expect(await r.settled()).toEqual([]);
   });
+
+  it('colours models from ring condition, culture seed, and province material without extra allocations (#1434)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const r = await rig();
+    r.pass.setInstances(CUBE, 1);
+
+    r.pass.setRing({ ...r.ring, condition: 'pristine', seed: 11n });
+    r.pass.setMaterial({ province: 'desert' });
+    r.litFrame();
+    const pristine = await r.readColor();
+
+    r.pass.setRing({ ...r.ring, condition: 'wrecked', seed: 99n });
+    r.pass.setMaterial({ province: 'highland' });
+    r.litFrame();
+    const wrecked = await r.readColor();
+
+    let delta = 0;
+    for (let i = 0; i < pristine.length; i += 4) {
+      delta +=
+        Math.abs((pristine[i] as number) - (wrecked[i] as number)) +
+        Math.abs((pristine[i + 1] as number) - (wrecked[i + 1] as number)) +
+        Math.abs((pristine[i + 2] as number) - (wrecked[i + 2] as number));
+    }
+    expect(delta).toBeGreaterThan(5);
+    expect(await r.settled()).toEqual([]);
+  });
 });
 
 describe('ModelPass CPU cost (WebGPU)', () => {
