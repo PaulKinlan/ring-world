@@ -12,6 +12,10 @@ import {
   type VolcanicGeothermalStats,
   type VolcanicGeothermalTargets,
 } from './types.ts';
+import {
+  getVolcanicGeothermalWasmKernel,
+  VOLCANIC_GEOTHERMAL_WASM_MAX_FRAMES,
+} from './wasm/index.ts';
 
 const TWO_PI = Math.PI * 2;
 const DEZIPPER_TAU_S = 0.045;
@@ -258,6 +262,103 @@ export class VolcanicGeothermalEngine {
         outR.fill(0, 0, n);
         return;
       }
+    }
+
+    const kernel = getVolcanicGeothermalWasmKernel();
+    if (kernel !== null) {
+      const f = kernel.stateF64;
+      const iv = kernel.stateI32;
+      const bf = kernel.bubF32;
+      f[0] = this.#sampleRate;
+      f[1] = this.#invSr;
+      f[2] = this.#smoothAlpha;
+      f[3] = this.#steamMidF;
+      f[4] = this.#steamHighF;
+      f[5] = this.#tremorLpAlpha;
+      f[6] = tgtSteam;
+      f[7] = tgtBub;
+      f[8] = tgtTrem;
+      f[9] = tgtGain;
+      f[10] = this.#steamEnv;
+      f[11] = this.#bubbleEnv;
+      f[12] = this.#tremorEnv;
+      f[13] = this.#gainEnv;
+      f[14] = this.#midLpL;
+      f[15] = this.#midBpL;
+      f[16] = this.#midLpR;
+      f[17] = this.#midBpR;
+      f[18] = this.#hiLpL;
+      f[19] = this.#hiBpL;
+      f[20] = this.#hiLpR;
+      f[21] = this.#hiBpR;
+      f[22] = this.#surgePhaseL;
+      f[23] = this.#surgePhaseR;
+      f[24] = this.#tremorPhaseL;
+      f[25] = this.#tremorPhaseR;
+      f[26] = this.#tremorSwellPhase;
+      f[27] = this.#rumbleLp1L;
+      f[28] = this.#rumbleLp2L;
+      f[29] = this.#rumbleLp1R;
+      f[30] = this.#rumbleLp2R;
+      f[31] = this.#peakAbs;
+
+      iv[0] = this.#rng | 0;
+      iv[1] = this.#bubbleCountdown | 0;
+      for (let v = 0; v < VOLCANIC_GEOTHERMAL_MAX_BUBBLES; v++) {
+        iv[2 + v] = this.#bubActive[v] ?? 0;
+        bf[v] = this.#bubPhase[v] ?? 0;
+        bf[6 + v] = this.#bubFreq[v] ?? 0;
+        bf[12 + v] = this.#bubRise[v] ?? 0;
+        bf[18 + v] = this.#bubEnv[v] ?? 0;
+        bf[24 + v] = this.#bubDecay[v] ?? 0;
+        bf[30 + v] = this.#bubPanL[v] ?? 0;
+        bf[36 + v] = this.#bubPanR[v] ?? 0;
+      }
+
+      const flags = (t.reducedMotion ? 1 : 0) | (t.monoAudio ? 2 : 0);
+      let offset = 0;
+      while (offset < n) {
+        const chunk = Math.min(VOLCANIC_GEOTHERMAL_WASM_MAX_FRAMES, n - offset);
+        kernel.renderBlock(chunk, flags);
+        kernel.copyOutputs(outL, outR, offset, chunk);
+        offset += chunk;
+      }
+
+      this.#steamEnv = f[10] ?? 0;
+      this.#bubbleEnv = f[11] ?? 0;
+      this.#tremorEnv = f[12] ?? 0;
+      this.#gainEnv = f[13] ?? 0;
+      this.#midLpL = f[14] ?? 0;
+      this.#midBpL = f[15] ?? 0;
+      this.#midLpR = f[16] ?? 0;
+      this.#midBpR = f[17] ?? 0;
+      this.#hiLpL = f[18] ?? 0;
+      this.#hiBpL = f[19] ?? 0;
+      this.#hiLpR = f[20] ?? 0;
+      this.#hiBpR = f[21] ?? 0;
+      this.#surgePhaseL = f[22] ?? 0;
+      this.#surgePhaseR = f[23] ?? 0;
+      this.#tremorPhaseL = f[24] ?? 0;
+      this.#tremorPhaseR = f[25] ?? 0;
+      this.#tremorSwellPhase = f[26] ?? 0;
+      this.#rumbleLp1L = f[27] ?? 0;
+      this.#rumbleLp2L = f[28] ?? 0;
+      this.#rumbleLp1R = f[29] ?? 0;
+      this.#rumbleLp2R = f[30] ?? 0;
+      this.#peakAbs = f[31] ?? 0;
+      this.#rng = (iv[0] ?? 0) >>> 0;
+      this.#bubbleCountdown = iv[1] ?? 0;
+      for (let v = 0; v < VOLCANIC_GEOTHERMAL_MAX_BUBBLES; v++) {
+        this.#bubActive[v] = iv[2 + v] ?? 0;
+        this.#bubPhase[v] = bf[v] ?? 0;
+        this.#bubFreq[v] = bf[6 + v] ?? 0;
+        this.#bubRise[v] = bf[12 + v] ?? 0;
+        this.#bubEnv[v] = bf[18 + v] ?? 0;
+        this.#bubDecay[v] = bf[24 + v] ?? 0;
+        this.#bubPanL[v] = bf[30 + v] ?? 0;
+        this.#bubPanR[v] = bf[36 + v] ?? 0;
+      }
+      return;
     }
 
     const alpha = this.#smoothAlpha;
