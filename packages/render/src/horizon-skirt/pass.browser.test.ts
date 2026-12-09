@@ -391,11 +391,40 @@ describe('OverviewSkirtPass (WebGPU)', () => {
     const mattePx = await renderHifi([8, 22, 46, 0], 1);
     const waterPx = await renderHifi([8, 22, 46, 255], 2);
     expect(mattePx[2]).toBeGreaterThan(0.01);
-    // Grazing Fresnel sky reflection should lift distant water radiance clearly above matte albedo.
+    // Grazing Fresnel sky reflection should lift distant water radiance clearly above matte albedo
+    // while staying calibrated to WaterPass / TerrainPass horizon radiance (no >1.0 cyan blow-out, #1319).
     expect(waterPx[2]).toBeGreaterThan(mattePx[2] * 1.4);
     expect(waterPx[0] + waterPx[1] + waterPx[2]).toBeGreaterThan(
       (mattePx[0] + mattePx[1] + mattePx[2]) * 1.4,
     );
+    expect(Math.max(waterPx[0], waterPx[1], waterPx[2])).toBeLessThan(0.85);
+
+    // Night / total eclipse (sunVis == 0): ocean sky reflection collapses to dark night fill
+    // instead of leaking daytime cyan skyBase (#1319).
+    writer.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+      sunDir[0] = 0;
+      sunDir[1] = 0;
+      sunDir[2] = 1;
+      sunDir[3] = 0;
+      sunColor[0] = 1;
+      sunColor[1] = 1;
+      sunColor[2] = 1;
+      sunColor[3] = 0.01;
+      time[0] = 0;
+      time[1] = 0;
+    };
+    writer.write({
+      ring: spec,
+      view,
+      toCamera: new Float64Array([0, 0, 0]),
+      width: W,
+      height: H,
+      frameIndex: 3,
+      exposure: 1,
+    });
+    device.queue.writeBuffer(frameBuf, 0, writer.data);
+    const nightWaterPx = await renderHifi([8, 22, 46, 255], 3);
+    expect(Math.max(nightWaterPx[0], nightWaterPx[1], nightWaterPx[2])).toBeLessThan(0.05);
 
     pass.destroy();
     const err = await device.popErrorScope();

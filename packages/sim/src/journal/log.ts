@@ -402,7 +402,8 @@ export class FieldJournalLog {
     if (
       typeof snap.nextSeq !== 'number' ||
       !Number.isSafeInteger(snap.nextSeq) ||
-      snap.nextSeq < 1
+      snap.nextSeq < 1 ||
+      snap.nextSeq >= Number.MAX_SAFE_INTEGER
     ) {
       return false;
     }
@@ -439,12 +440,20 @@ export class FieldJournalLog {
       const e = item as Partial<FieldJournalEntry>;
       if (typeof e.id !== 'string' || e.id.length === 0 || e.id.length > 64) return false;
       if (nextById.has(e.id)) return false;
-      if (typeof e.seq !== 'number' || !Number.isSafeInteger(e.seq) || e.seq < 1) return false;
+      if (
+        typeof e.seq !== 'number' ||
+        !Number.isSafeInteger(e.seq) ||
+        e.seq < 1 ||
+        e.seq >= Number.MAX_SAFE_INTEGER
+      ) {
+        return false;
+      }
       if (!isValidJournalEntryKind(e.kind)) return false;
       if (!isFinitePos(e.pos)) return false;
       if (typeof e.simTimeS !== 'number' || !Number.isFinite(e.simTimeS) || e.simTimeS < 0) {
         return false;
       }
+      if (typeof e.pinned !== 'boolean') return false;
       if (e.glyph !== null && e.glyph !== undefined && !isValidJournalBuilderGlyph(e.glyph)) {
         return false;
       }

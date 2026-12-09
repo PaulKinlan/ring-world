@@ -5,6 +5,7 @@ import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKeyForSpec } from '../atlas/state.ts';
 import type { World } from '../core/types.ts';
+import { isFiniteRingPos } from '../player/capsule.ts';
 import { FieldJournalLog } from './log.ts';
 import {
   FIELD_JOURNAL_FLAG,
@@ -63,12 +64,51 @@ function copyPosInto(dst: RingPos, src: RingPos): void {
   dst.h = src.h;
 }
 
+function posClose(a: RingPos, b: RingPos, C: number): boolean {
+  const ds = deltaPosS(a, b, C);
+  const du = b.u - a.u;
+  const dh = b.h - a.h;
+  return (
+    Number.isFinite(ds) &&
+    Number.isFinite(du) &&
+    Number.isFinite(dh) &&
+    Math.abs(ds) <= 1e-4 &&
+    Math.abs(du) <= 1e-4 &&
+    Math.abs(dh) <= 1e-4
+  );
+}
+
 /** Per-tick system hook (`order: 224`): O(1) zero-alloc no-op when flag is off. */
 export function stepFieldJournal(world: World): void {
-  if (!world.flags.has(FIELD_JOURNAL_FLAG) || !world.ring) return;
+  if (!world.flags.has(FIELD_JOURNAL_FLAG)) {
+    const existing = runtimes.get(world);
+    if (existing) existing.hasLastPos = false;
+    return;
+  }
+  const ring = world.ring;
+  if (!ring) {
+    const existing = runtimes.get(world);
+    if (existing) {
+      existing.hasLastPos = false;
+      existing.lastRing = null;
+      existing.log = null;
+    }
+    return;
+  }
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || !(C > 0)) {
+    const existing = runtimes.get(world);
+    if (existing) existing.hasLastPos = false;
+    return;
+  }
+
   const rt = getOrCreateRuntime(world);
-  const log = syncRing(rt, world.ring);
+  const log = syncRing(rt, ring);
   const pos = world.view.pos;
+  if (!isFiniteRingPos(pos)) {
+    rt.hasLastPos = false;
+    return;
+  }
 
   if (!rt.hasLastPos) {
     copyPosInto(rt.lastPos, pos);
@@ -76,13 +116,19 @@ export function stepFieldJournal(world: World): void {
     return;
   }
 
-  const ds = deltaPosS(rt.lastPos, pos, world.ring.circumferenceM);
+  const prev = world.view.prev;
+  // Detect explicit `teleport()` (which sets `view.prev === view.pos` away from `rt.lastPos`)
+  // so short-range teleports <= JOURNAL_TELEPORT_SKIP_M never inflate the travel odometer.
+  const teleported =
+    isFiniteRingPos(prev) && posClose(pos, prev, C) && !posClose(rt.lastPos, prev, C);
+
+  const ds = deltaPosS(rt.lastPos, pos, C);
   const du = pos.u - rt.lastPos.u;
   const dh = pos.h - rt.lastPos.h;
   const stepM = Math.hypot(ds, du, dh);
   copyPosInto(rt.lastPos, pos);
 
-  if (Number.isFinite(stepM) && stepM > 1e-4 && stepM <= JOURNAL_TELEPORT_SKIP_M) {
+  if (!teleported && Number.isFinite(stepM) && stepM > 1e-4 && stepM <= JOURNAL_TELEPORT_SKIP_M) {
     log.addTravelDistanceM(stepM);
   }
 }
