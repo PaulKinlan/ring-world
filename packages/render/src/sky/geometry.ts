@@ -138,11 +138,17 @@ export interface PlateRingHit {
   readonly tFar: number;
 }
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
 /** Air shell thickness for a ring (m): scales as 1/g, capped so air stays inside the rim walls. */
 export function ringAirThicknessM(ring: RingSpec): number {
-  const g = Math.max(0.1, ring.gravityG);
+  const g = Math.max(0.1, finiteOr(ring.gravityG, 1));
   const ideal = AIR_THICKNESS_1G_M / g;
-  return Math.min(ideal, Math.max(100, ring.rimWallHeightM * 0.95));
+  const rimWallH =
+    Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM : 0;
+  return Math.min(ideal, Math.max(100, rimWallH * 0.95));
 }
 
 /** Reference elevation of the arch at angle phi from docs/design/01-physics-and-scale.md. */
@@ -169,21 +175,35 @@ export function makeSkyCameraSetup(
   h: number,
   timeS = 0,
 ): SkyCameraSetup {
-  const R = ring.radiusM;
-  const halfW = 0.5 * ring.widthM;
-  const camSNorm = ringFraction(ts0, s, ring.circumferenceM);
+  const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
+  const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 1;
+  const circ =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
+      ? ring.circumferenceM
+      : TWO_PI * R;
+  const safeTs0 = finiteOr(ts0, 0);
+  const safeS = finiteOr(s, 0);
+  const safeU = finiteOr(u, 0);
+  const safeH = finiteOr(h, 0);
+  const safeTimeS = finiteOr(timeS, 0);
+  const camSNorm = ringFraction(safeTs0, safeS, circ);
   const camAngleRad = camSNorm * TWO_PI;
-  const eh = h / R;
+  const eh = safeH / R;
   const rc = 1 - eh;
   const cCyl = eh * (2 - eh);
   const halfWOverR = halfW / R;
   const rOverHalfW = R / halfW;
-  const u0Norm = u / halfW;
-  const u0OverR = u / R;
-  const wallOverR = ring.rimWallHeightM / R;
+  const u0Norm = safeU / halfW;
+  const u0OverR = safeU / R;
+  const wallH =
+    Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM : 0;
+  const wallOverR = wallH / R;
   const airOverR = ringAirThicknessM(ring) / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);
-  const spinFrac = ring.rotationS > 0 ? floorMod(timeS / ring.rotationS, 1) : 0;
+  const spinFrac =
+    Number.isFinite(ring.rotationS) && ring.rotationS > 0
+      ? floorMod(safeTimeS / ring.rotationS, 1)
+      : 0;
   const spinPhaseRad = spinFrac * TWO_PI;
   const inertialAngleRad = floorMod(camAngleRad + spinPhaseRad, TWO_PI);
 
@@ -221,39 +241,57 @@ export function writeSkyCameraUniforms(
   out: Float32Array,
   offset = 0,
 ): void {
-  const R = ring.radiusM;
-  const halfW = 0.5 * ring.widthM;
-  const camSNorm = ringFraction(ts0, s, ring.circumferenceM);
+  const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
+  const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 1;
+  const circ =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
+      ? ring.circumferenceM
+      : TWO_PI * R;
+  const safeTs0 = finiteOr(ts0, 0);
+  const safeS = finiteOr(s, 0);
+  const safeU = finiteOr(u, 0);
+  const safeH = finiteOr(h, 0);
+  const safeTimeS = finiteOr(timeS, 0);
+  const camSNorm = ringFraction(safeTs0, safeS, circ);
   const camAngleRad = camSNorm * TWO_PI;
-  const eh = h / R;
+  const eh = safeH / R;
   const rc = 1 - eh;
   const cCyl = eh * (2 - eh);
   const halfWOverR = halfW / R;
   const rOverHalfW = R / halfW;
-  const u0Norm = u / halfW;
-  const u0OverR = u / R;
-  const wallOverR = ring.rimWallHeightM / R;
+  const u0Norm = safeU / halfW;
+  const u0OverR = safeU / R;
+  const wallH =
+    Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM : 0;
+  const wallOverR = wallH / R;
   const airOverR = ringAirThicknessM(ring) / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);
-  const spinFrac = ring.rotationS > 0 ? floorMod(timeS / ring.rotationS, 1) : 0;
+  const spinFrac =
+    Number.isFinite(ring.rotationS) && ring.rotationS > 0
+      ? floorMod(safeTimeS / ring.rotationS, 1)
+      : 0;
   const inertialAngleRad = floorMod(camAngleRad + spinFrac * TWO_PI, TWO_PI);
+  const rawTint = ring.atmosphere.tintRGB;
+  const tintR = Number.isFinite(rawTint[0]) && rawTint[0] >= 0 ? rawTint[0] : 0;
+  const tintG = Number.isFinite(rawTint[1]) && rawTint[1] >= 0 ? rawTint[1] : 0;
+  const tintB = Number.isFinite(rawTint[2]) && rawTint[2] >= 0 ? rawTint[2] : 0;
 
   out[offset] = camSNorm;
-  out[offset + 1] = eh;
-  out[offset + 2] = rc;
-  out[offset + 3] = cCyl;
-  out[offset + 4] = halfWOverR;
-  out[offset + 5] = rOverHalfW;
-  out[offset + 6] = u0Norm;
-  out[offset + 7] = u0OverR;
-  out[offset + 8] = wallOverR;
-  out[offset + 9] = airOverR;
-  out[offset + 10] = cAir;
-  out[offset + 11] = verticalTau;
-  out[offset + 12] = ring.atmosphere.tintRGB[0];
-  out[offset + 13] = ring.atmosphere.tintRGB[1];
-  out[offset + 14] = ring.atmosphere.tintRGB[2];
-  out[offset + 15] = inertialAngleRad;
+  out[offset + 1] = finiteOr(eh, 0);
+  out[offset + 2] = finiteOr(rc, 1);
+  out[offset + 3] = finiteOr(cCyl, 0);
+  out[offset + 4] = finiteOr(halfWOverR, 0);
+  out[offset + 5] = finiteOr(rOverHalfW, 0);
+  out[offset + 6] = finiteOr(u0Norm, 0);
+  out[offset + 7] = finiteOr(u0OverR, 0);
+  out[offset + 8] = finiteOr(wallOverR, 0);
+  out[offset + 9] = finiteOr(airOverR, 0);
+  out[offset + 10] = finiteOr(cAir, 0);
+  out[offset + 11] = Number.isFinite(verticalTau) && verticalTau >= 0 ? verticalTau : 0;
+  out[offset + 12] = tintR;
+  out[offset + 13] = tintG;
+  out[offset + 14] = tintB;
+  out[offset + 15] = finiteOr(inertialAngleRad, 0);
 }
 
 /**
@@ -266,10 +304,24 @@ export function intersectRing(
   dy: number,
   dz: number,
 ): RingHit | null {
+  if (
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy) ||
+    !Number.isFinite(dz) ||
+    !Number.isFinite(setup.rc) ||
+    !Number.isFinite(setup.cCyl) ||
+    !Number.isFinite(setup.u0Norm) ||
+    !Number.isFinite(setup.rOverHalfW) ||
+    !Number.isFinite(setup.camSNorm) ||
+    !Number.isFinite(setup.radiusM)
+  ) {
+    return null;
+  }
   const a = dx * dx + dz * dz;
   const b = setup.rc * dz;
   const c = setup.cCyl;
   const disc = b * b + a * c;
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(disc)) return null;
 
   if (c > 0) {
     // Camera strictly inside cylinder (0 < eh < 2): ray always hits inner surface unless parallel to axis.
@@ -308,19 +360,25 @@ function makeRingHit(
   dz: number,
   t: number,
 ): RingHit | null {
+  if (!Number.isFinite(t) || t < 0) return null;
   const uNorm = setup.u0Norm + t * dy * setup.rOverHalfW;
-  if (Math.abs(uNorm) > 1) return null;
+  if (!Number.isFinite(uNorm) || Math.abs(uNorm) > 1) return null;
   const qx = t * dx;
   const qz = t * dz - setup.rc;
+  if (!Number.isFinite(qx) || !Number.isFinite(qz)) return null;
   const phiRad = Math.atan2(qx, -qz);
   const sNorm = floorMod(setup.camSNorm + phiRad * INV_TWO_PI, 1);
+  const distanceM = t * setup.radiusM;
+  if (!Number.isFinite(phiRad) || !Number.isFinite(sNorm) || !Number.isFinite(distanceM)) {
+    return null;
+  }
   return {
     side,
     phiRad,
     sNorm,
     uNorm,
     tRadius: t,
-    distanceM: t * setup.radiusM,
+    distanceM,
   };
 }
 
@@ -334,6 +392,19 @@ export function intersectRingF32(
   dyIn: number,
   dzIn: number,
 ): RingHit | null {
+  if (
+    !Number.isFinite(dxIn) ||
+    !Number.isFinite(dyIn) ||
+    !Number.isFinite(dzIn) ||
+    !Number.isFinite(setup.rc) ||
+    !Number.isFinite(setup.cCyl) ||
+    !Number.isFinite(setup.u0Norm) ||
+    !Number.isFinite(setup.rOverHalfW) ||
+    !Number.isFinite(setup.camSNorm) ||
+    !Number.isFinite(setup.radiusM)
+  ) {
+    return null;
+  }
   const f = Math.fround;
   const dx = f(dxIn);
   const dy = f(dyIn);
@@ -347,6 +418,7 @@ export function intersectRingF32(
   const a = f(f(dx * dx) + f(dz * dz));
   const b = f(rc * dz);
   const disc = f(f(b * b) + f(a * c));
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(disc)) return null;
 
   let side: 'inner' | 'outer' = 'inner';
   let t = -1;
@@ -363,7 +435,7 @@ export function intersectRingF32(
     const sq = f(Math.sqrt(disc));
     const tNear = f(f(-c) / Math.max(f(b + sq), 1e-30));
     const uNear = f(u0Norm + f(f(tNear * dy) * rOverHalfW));
-    if (Math.abs(uNear) <= 1) {
+    if (Number.isFinite(uNear) && Math.abs(uNear) <= 1) {
       t = tNear;
       side = 'outer';
     } else {
@@ -372,20 +444,26 @@ export function intersectRingF32(
     }
   }
 
+  if (!Number.isFinite(t) || t < 0) return null;
   const uNorm = f(u0Norm + f(f(t * dy) * rOverHalfW));
-  if (Math.abs(uNorm) > 1) return null;
+  if (!Number.isFinite(uNorm) || Math.abs(uNorm) > 1) return null;
   const qx = f(t * dx);
   const qz = f(f(t * dz) - rc);
+  if (!Number.isFinite(qx) || !Number.isFinite(qz)) return null;
   const phiRad = f(Math.atan2(qx, f(-qz)));
   const rawS = f(camSNorm + f(phiRad * f(INV_TWO_PI)));
   const sNorm = rawS - Math.floor(rawS);
+  const distanceM = t * setup.radiusM;
+  if (!Number.isFinite(phiRad) || !Number.isFinite(sNorm) || !Number.isFinite(distanceM)) {
+    return null;
+  }
   return {
     side,
     phiRad,
     sNorm,
     uNorm,
     tRadius: t,
-    distanceM: t * setup.radiusM,
+    distanceM,
   };
 }
 
@@ -399,24 +477,45 @@ export function intersectRimWalls(
   dy: number,
   dz: number,
 ): RimWallHit | null {
-  if (Math.abs(dy) <= 1e-12 || setup.wallOverR <= 0) return null;
+  if (
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy) ||
+    !Number.isFinite(dz) ||
+    !Number.isFinite(setup.rc) ||
+    !Number.isFinite(setup.cCyl) ||
+    !Number.isFinite(setup.u0Norm) ||
+    !Number.isFinite(setup.halfWOverR) ||
+    !Number.isFinite(setup.wallOverR) ||
+    !Number.isFinite(setup.camSNorm) ||
+    !Number.isFinite(setup.radiusM) ||
+    Math.abs(dy) <= 1e-12 ||
+    setup.wallOverR <= 0
+  ) {
+    return null;
+  }
   const a = dx * dx + dz * dz;
   const b = setup.rc * dz;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
   let best: RimWallHit | null = null;
 
   for (const sideSign of [-1, 1] as const) {
     const t = ((sideSign - setup.u0Norm) * setup.halfWOverR) / dy;
-    if (t <= 0) continue;
+    if (!Number.isFinite(t) || t <= 0) continue;
     if (best && t >= best.tRadius) continue;
     const qx = t * dx;
     const qz = t * dz - setup.rc;
     const rq = Math.hypot(qx, qz);
+    if (!Number.isFinite(rq)) continue;
     // Exact cancellation-free 1 - rq = (1 - rq^2) / (1 + rq) = (cCyl + t*(2b - a*t)) / (1 + rq).
     const oneMinusRq2 = setup.cCyl + t * (2 * b - a * t);
     const wallH = oneMinusRq2 / (1 + rq);
-    if (wallH < 0 || wallH > setup.wallOverR) continue;
+    if (!Number.isFinite(wallH) || wallH < 0 || wallH > setup.wallOverR) continue;
     const phiRad = Math.atan2(qx, -qz);
     const sNorm = floorMod(setup.camSNorm + phiRad * INV_TWO_PI, 1);
+    const distanceM = t * setup.radiusM;
+    if (!Number.isFinite(phiRad) || !Number.isFinite(sNorm) || !Number.isFinite(distanceM)) {
+      continue;
+    }
     best = {
       sideSign,
       phiRad,
@@ -424,7 +523,7 @@ export function intersectRimWalls(
       wallHOverR: wallH,
       wallHNorm: Math.min(1, Math.max(0, wallH / setup.wallOverR)),
       tRadius: t,
-      distanceM: t * setup.radiusM,
+      distanceM,
     };
   }
   return best;
@@ -472,12 +571,30 @@ export function airPathAirmasses(
   wallHOverR = 0,
 ): AirPathAirmasses {
   const air = setup.airOverR;
-  if (air <= 0) return { m1: 0, m2: 0 };
+  if (
+    !Number.isFinite(air) ||
+    air <= 0 ||
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dz) ||
+    Number.isNaN(tEnd) ||
+    Number.isNaN(tWallPlane) ||
+    !Number.isFinite(wallHOverR) ||
+    !Number.isFinite(setup.rc) ||
+    !Number.isFinite(setup.eh) ||
+    !Number.isFinite(setup.cCyl) ||
+    !Number.isFinite(setup.cAir) ||
+    !Number.isFinite(setup.u0Norm)
+  ) {
+    return { m1: 0, m2: 0 };
+  }
 
   const a = dx * dx + dz * dz;
   const b = setup.rc * dz;
   const cAir = setup.cAir;
   const disc = b * b - a * cAir;
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(disc)) {
+    return { m1: 0, m2: 0 };
+  }
   const tLimit = Math.max(Math.min(tEnd, tWallPlane), 0);
 
   let m1 = 0;
@@ -495,7 +612,7 @@ export function airPathAirmasses(
   if (setup.eh >= 0 && setup.eh < air && Math.abs(setup.u0Norm) <= 1) {
     // Camera is inside the local atmosphere slab.
     if (b <= 0 || disc <= 0 || a <= 1e-24) {
-      m1 = tLimit / air;
+      m1 = Number.isFinite(tLimit) ? tLimit / air : 0;
     } else {
       const sd = Math.sqrt(disc);
       const tExit = cAir / Math.max(b + sd, 1e-30);
@@ -529,8 +646,8 @@ export function airPathAirmasses(
   }
 
   return {
-    m1: Math.max(0, m1),
-    m2: Math.max(0, m2),
+    m1: Number.isFinite(m1) && m1 > 0 ? m1 : 0,
+    m2: Number.isFinite(m2) && m2 > 0 ? m2 : 0,
   };
 }
 
@@ -549,7 +666,22 @@ export function airPathAirmassesF32(
 ): AirPathAirmasses {
   const f = Math.fround;
   const air = f(setup.airOverR);
-  if (air <= 0) return { m1: 0, m2: 0 };
+  if (
+    !Number.isFinite(air) ||
+    air <= 0 ||
+    !Number.isFinite(dxIn) ||
+    !Number.isFinite(dzIn) ||
+    Number.isNaN(tEndIn) ||
+    Number.isNaN(tWallPlaneIn) ||
+    !Number.isFinite(wallHOverRIn) ||
+    !Number.isFinite(setup.rc) ||
+    !Number.isFinite(setup.eh) ||
+    !Number.isFinite(setup.cCyl) ||
+    !Number.isFinite(setup.cAir) ||
+    !Number.isFinite(setup.u0Norm)
+  ) {
+    return { m1: 0, m2: 0 };
+  }
   const dx = f(dxIn);
   const dz = f(dzIn);
   const rc = f(setup.rc);
@@ -564,6 +696,9 @@ export function airPathAirmassesF32(
   const a = f(f(dx * dx) + f(dz * dz));
   const b = f(rc * dz);
   const disc = f(f(b * b) - f(a * cAir));
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(disc)) {
+    return { m1: 0, m2: 0 };
+  }
 
   let m1 = 0;
   let m2 = 0;
@@ -580,7 +715,7 @@ export function airPathAirmassesF32(
   const tLimit = f(Math.max(Math.min(tEnd, tWallPlane), 0));
   if (eh >= 0 && eh < air && Math.abs(u0Norm) <= 1) {
     if (b <= 0 || disc <= 0 || a <= 1e-12) {
-      m1 = f(tLimit / air);
+      m1 = Number.isFinite(tLimit) ? f(tLimit / air) : 0;
     } else {
       const sd = f(Math.sqrt(disc));
       const tExit = f(cAir / Math.max(f(b + sd), 1e-30));
@@ -614,7 +749,10 @@ export function airPathAirmassesF32(
     }
   }
 
-  return { m1: Math.max(0, m1), m2: Math.max(0, m2) };
+  return {
+    m1: Number.isFinite(m1) && m1 > 0 ? m1 : 0,
+    m2: Number.isFinite(m2) && m2 > 0 ? m2 : 0,
+  };
 }
 
 /**
@@ -625,10 +763,21 @@ export function centralStarVector(setup: SkyCameraSetup): {
   readonly dir: readonly [number, number, number];
   readonly distRadius: number;
 } {
+  if (!Number.isFinite(setup.u0OverR) || !Number.isFinite(setup.rc)) {
+    return { dir: [0, 0, 1], distRadius: 1 };
+  }
   const y = -setup.u0OverR;
   const z = setup.rc;
   const dist = Math.hypot(y, z);
-  const inv = 1 / Math.max(dist, 1e-12);
+  if (!Number.isFinite(dist)) {
+    const scale = Math.max(Math.abs(y), Math.abs(z));
+    const sy = y / scale;
+    const sz = z / scale;
+    const invS = 1 / Math.max(Math.hypot(sy, sz), 1e-12);
+    return { dir: [0, sy * invS, sz * invS], distRadius: Number.MAX_VALUE };
+  }
+  if (dist <= 1e-12) return { dir: [0, 0, 1], distRadius: dist };
+  const inv = 1 / dist;
   return { dir: [0, y * inv, z * inv], distRadius: dist };
 }
 
@@ -653,31 +802,49 @@ export function intersectPlateRing(
     farHit: false,
     tFar: Number.POSITIVE_INFINITY,
   };
-  if (count <= 0 || pOverR <= 0) return miss;
+  if (
+    !Number.isFinite(count) ||
+    count <= 0 ||
+    !Number.isFinite(pOverR) ||
+    pOverR <= 0 ||
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy) ||
+    !Number.isFinite(dz) ||
+    !Number.isFinite(alphaStarRad) ||
+    !Number.isFinite(slotPhase0) ||
+    !Number.isFinite(halfAngularLength) ||
+    !Number.isFinite(setup.rc) ||
+    !Number.isFinite(setup.halfWOverR) ||
+    !Number.isFinite(setup.u0OverR) ||
+    !Number.isFinite(setup.camSNorm)
+  ) {
+    return miss;
+  }
 
   const a = dx * dx + dz * dz;
-  if (a <= 1e-24) return miss;
+  if (!Number.isFinite(a) || a <= 1e-24) return miss;
   const b = setup.rc * dz;
   const cPlate = setup.rc * setup.rc - pOverR * pOverR;
   const disc = b * b - a * cPlate;
-  if (disc <= 0) return miss;
+  if (!Number.isFinite(disc) || disc <= 0) return miss;
 
   const sd = Math.sqrt(disc);
   const tNear = (b - sd) / a;
   const tFar = (b + sd) / a;
-  const zp = setup.halfWOverR * pOverR + 1.6 * alphaStarRad * Math.max(0, 1 - pOverR);
+  const zp = setup.halfWOverR * pOverR + 1.6 * Math.max(0, alphaStarRad) * Math.max(0, 1 - pOverR);
   const slotAngle = TWO_PI / count;
 
   const hitsPlateAt = (t: number): boolean => {
-    if (t <= 0) return false;
+    if (!Number.isFinite(t) || t <= 0) return false;
     const uOverR = setup.u0OverR + t * dy;
-    if (Math.abs(uOverR) > zp) return false;
+    if (!Number.isFinite(uOverR) || Math.abs(uOverR) > zp) return false;
     const qx = t * dx;
     const qz = t * dz - setup.rc;
+    if (!Number.isFinite(qx) || !Number.isFinite(qz)) return false;
     const phi = Math.atan2(qx, -qz);
     const sNorm = floorMod(setup.camSNorm + phi * INV_TWO_PI, 1);
     const f = floorMod(slotPhase0 - count * sNorm + 0.5, 1) - 0.5;
-    return Math.abs(f) * slotAngle <= halfAngularLength;
+    return Number.isFinite(f) && Math.abs(f) * slotAngle <= halfAngularLength;
   };
 
   const nearHit = hitsPlateAt(tNear);
@@ -700,7 +867,11 @@ export function localToInertial(
   dz: number,
   inertialAngleRad: number,
 ): readonly [number, number, number] {
-  const ca = Math.cos(inertialAngleRad);
-  const sa = Math.sin(inertialAngleRad);
-  return [ca * dx - sa * dz, dy, sa * dx + ca * dz];
+  const safeX = finiteOr(dx, 0);
+  const safeY = finiteOr(dy, 0);
+  const safeZ = finiteOr(dz, 1);
+  const safeA = finiteOr(inertialAngleRad, 0);
+  const ca = Math.cos(safeA);
+  const sa = Math.sin(safeA);
+  return [ca * safeX - sa * safeZ, safeY, sa * safeX + ca * safeZ];
 }

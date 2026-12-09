@@ -14,20 +14,27 @@ export interface SkyAtmosParams {
   readonly haze: number;
 }
 
+function finiteNonNeg(v: number): number {
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
 /** Extracts clamped vertical optical depth (`haze * density`), preserving 0 for vacuum rings. */
 export function skyVerticalTau(ring: RingSpec): number {
-  const density = Math.max(0, ring.atmosphere.density);
-  const haze = Math.max(0, ring.atmosphere.haze);
-  return Math.min(2.5, Math.max(0, haze * density));
+  const density = finiteNonNeg(ring.atmosphere.density);
+  const haze = finiteNonNeg(ring.atmosphere.haze);
+  if (density === 0 || haze === 0) return 0;
+  const prod = haze * density;
+  return Number.isFinite(prod) ? Math.min(2.5, prod) : 2.5;
 }
 
 /** Extracts clamped atmosphere parameters for one ring. */
 export function skyAtmosParams(ring: RingSpec): SkyAtmosParams {
-  const density = Math.max(0, ring.atmosphere.density);
-  const haze = Math.max(0, ring.atmosphere.haze);
+  const density = finiteNonNeg(ring.atmosphere.density);
+  const haze = finiteNonNeg(ring.atmosphere.haze);
+  const rawTint = ring.atmosphere.tintRGB;
   return {
     verticalTau: skyVerticalTau(ring),
-    tintRGB: ring.atmosphere.tintRGB,
+    tintRGB: [finiteNonNeg(rawTint[0]), finiteNonNeg(rawTint[1]), finiteNonNeg(rawTint[2])],
     density,
     haze,
   };
@@ -35,7 +42,11 @@ export function skyAtmosParams(ring: RingSpec): SkyAtmosParams {
 
 /** Optical transmittance for airmass `m` and vertical optical depth `verticalTau`. */
 export function atmosTransmittance(airmass: number, verticalTau: number): number {
-  return Math.exp(-Math.max(0, airmass) * Math.max(0, verticalTau));
+  const tau = finiteNonNeg(verticalTau);
+  if (tau === 0) return 1;
+  if (Number.isNaN(airmass) || airmass <= 0) return 1;
+  if (!Number.isFinite(airmass)) return 0;
+  return Math.exp(-airmass * tau);
 }
 
 /**
@@ -50,14 +61,27 @@ export function evalNearAtmosphere(
   warmth: number,
   sunCos: number,
 ): { transmittance: number; inScatter: [number, number, number] } {
-  const t = Math.max(0, tau1);
+  const t = finiteNonNeg(tau1);
+  if (t === 0) {
+    return { transmittance: 1, inScatter: [0, 0, 0] };
+  }
   const T1 = Math.exp(-t);
-  const zenR = tintRGB[0] * 0.78;
-  const zenG = tintRGB[1] * 0.86;
-  const zenB = tintRGB[2] * 0.94;
-  const horR = 0.72 * 0.75 + tintRGB[0] * 0.25;
-  const horG = 0.82 * 0.75 + tintRGB[1] * 0.25;
-  const horB = 0.96 * 0.75 + tintRGB[2] * 0.25;
+  const tintR = finiteNonNeg(tintRGB[0]);
+  const tintG = finiteNonNeg(tintRGB[1]);
+  const tintB = finiteNonNeg(tintRGB[2]);
+  const starR = finiteNonNeg(starColor[0]);
+  const starG = finiteNonNeg(starColor[1]);
+  const starB = finiteNonNeg(starColor[2]);
+  const safeSkyLight = finiteNonNeg(skyLight);
+  const safeWarmth = Number.isFinite(warmth) ? Math.min(1, Math.max(0, warmth)) : 0;
+  const safeSunCos = Number.isFinite(sunCos) ? Math.min(1, Math.max(-1, sunCos)) : 0;
+
+  const zenR = tintR * 0.78;
+  const zenG = tintG * 0.86;
+  const zenB = tintB * 0.94;
+  const horR = 0.72 * 0.75 + tintR * 0.25;
+  const horG = 0.82 * 0.75 + tintG * 0.25;
+  const horB = 0.96 * 0.75 + tintB * 0.25;
 
   const hMix = 1 - Math.exp(-t * 1.15);
   let skyR = zenR + (horR - zenR) * hMix;
@@ -65,29 +89,29 @@ export function evalNearAtmosphere(
   let skyB = zenB + (horB - zenB) * hMix;
 
   // Twilight / eclipse warmth concentrated toward the horizon and solar azimuth.
-  const sunForward = 0.55 + 0.45 * Math.max(0, sunCos);
-  const wAmt = Math.min(1, Math.max(0, warmth)) * (1 - Math.exp(-t * 0.75)) * 0.82 * sunForward;
+  const sunForward = 0.55 + 0.45 * Math.max(0, safeSunCos);
+  const wAmt = safeWarmth * (1 - Math.exp(-t * 0.75)) * 0.82 * sunForward;
   skyR = skyR + (1.05 - skyR) * wAmt;
   skyG = skyG + (0.46 - skyG) * wAmt;
   skyB = skyB + (0.2 - skyB) * wAmt;
 
   // Mild Rayleigh + Mie forward phase boost around the star direction.
-  const rayleigh = 0.78 + 0.22 * sunCos * sunCos;
-  const mie = 0.16 * Math.max(0, sunCos) ** 6 * (1 - Math.exp(-t * 1.4));
+  const rayleigh = 0.78 + 0.22 * safeSunCos * safeSunCos;
+  const mie = 0.16 * Math.max(0, safeSunCos) ** 6 * (1 - Math.exp(-t * 1.4));
   const phase = rayleigh + mie;
 
-  const lightScale = Math.max(0, skyLight) * 1.45 * phase;
-  const nightR = tintRGB[0] * 0.008;
-  const nightG = tintRGB[1] * 0.011;
-  const nightB = tintRGB[2] * 0.016;
+  const lightScale = safeSkyLight * 1.45 * phase;
+  const nightR = tintR * 0.008;
+  const nightG = tintG * 0.011;
+  const nightB = tintB * 0.016;
 
   const scatter = 1 - T1;
   return {
     transmittance: T1,
     inScatter: [
-      (skyR * starColor[0] * lightScale + nightR) * scatter,
-      (skyG * starColor[1] * lightScale + nightG) * scatter,
-      (skyB * starColor[2] * lightScale + nightB) * scatter,
+      finiteNonNeg((skyR * starR * lightScale + nightR) * scatter),
+      finiteNonNeg((skyG * starG * lightScale + nightG) * scatter),
+      finiteNonNeg((skyB * starB * lightScale + nightB) * scatter),
     ],
   };
 }
@@ -102,22 +126,31 @@ export function evalFarAtmosphere(
   starColor: readonly [number, number, number],
   farLit: number,
 ): { transmittance: number; inScatter: [number, number, number] } {
-  const t = Math.max(0, tau2);
+  const t = finiteNonNeg(tau2);
+  if (t === 0) {
+    return { transmittance: 1, inScatter: [0, 0, 0] };
+  }
   const T2 = Math.exp(-t);
+  const tintR = finiteNonNeg(tintRGB[0]);
+  const tintG = finiteNonNeg(tintRGB[1]);
+  const tintB = finiteNonNeg(tintRGB[2]);
+  const starR = finiteNonNeg(starColor[0]);
+  const starG = finiteNonNeg(starColor[1]);
+  const starB = finiteNonNeg(starColor[2]);
   const limbMix = 1 - Math.exp(-t * 0.65);
-  const baseR = tintRGB[0] * 0.72;
-  const baseG = tintRGB[1] * 0.86;
-  const baseB = tintRGB[2] * 1.0;
+  const baseR = tintR * 0.72;
+  const baseG = tintG * 0.86;
+  const baseB = tintB * 1.0;
   const limbR = baseR + (0.42 - baseR) * limbMix;
   const limbG = baseG + (0.62 - baseG) * limbMix;
   const limbB = baseB + (0.96 - baseB) * limbMix;
-  const scale = Math.max(0, farLit) * 0.22 * (1 - T2);
+  const scale = finiteNonNeg(farLit) * 0.22 * (1 - T2);
   return {
     transmittance: T2,
     inScatter: [
-      limbR * starColor[0] * scale,
-      limbG * starColor[1] * scale,
-      limbB * starColor[2] * scale,
+      finiteNonNeg(limbR * starR * scale),
+      finiteNonNeg(limbG * starG * scale),
+      finiteNonNeg(limbB * starB * scale),
     ],
   };
 }
