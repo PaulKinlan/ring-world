@@ -176,15 +176,14 @@ fn hskyVnoise2(p: vec2<f32>) -> f32 {
   let i = vec2<i32>(pf);
   let f = p - pf;
   let u = f * f * (3.0 - 2.0 * f);
-  let ux0 = bitcast<u32>(i.x) + 9137u;
-  let ux1 = bitcast<u32>(i.x + 1) + 9137u;
-  let uy0 = bitcast<u32>(i.y) + 9137u * 1664525u;
-  let uy1 = bitcast<u32>(i.y + 1) + 9137u * 1664525u;
-  let uzBase = (bitcast<u32>(17) + 9137u * 1013904223u) * 2147483647u;
-  var h =
-    vec4<u32>(ux0, ux1, ux0, ux1) * 374761393u +
-    vec4<u32>(uy0, uy0, uy1, uy1) * 668265263u +
-    vec4<u32>(uzBase);
+  let hx = bitcast<u32>(i.x) * 374761393u;
+  let hy = bitcast<u32>(i.y) * 668265263u;
+  const VNOISE_Z: u32 =
+    (17u + 9137u * 1013904223u) * 2147483647u +
+    9137u * 374761393u +
+    (9137u * 1664525u) * 668265263u;
+  let b00 = hx + hy + VNOISE_Z;
+  var h = vec4<u32>(b00, b00 + 374761393u, b00 + 668265263u, b00 + 374761393u + 668265263u);
   h = (h ^ (h >> vec4<u32>(13u))) * 1274126177u;
   h = h ^ (h >> vec4<u32>(16u));
   let vals = vec4<f32>(h) * 2.3283064365386963e-10;
@@ -203,25 +202,22 @@ fn hskyStarLayer(
   let p = dIn * scale;
   let pf = floor(p);
   let cell = vec3<i32>(pf);
-  let ux = bitcast<u32>(cell.x);
-  let uy = bitcast<u32>(cell.y);
-  let uz = bitcast<u32>(cell.z);
-  let h0u = hskyHash3u(vec3<u32>(
-    ux + seed,
-    uy + seed * 1664525u,
-    uz + seed * 1013904223u,
-  ));
+  let baseU =
+    bitcast<u32>(cell.x) * 374761393u +
+    bitcast<u32>(cell.y) * 668265263u +
+    bitcast<u32>(cell.z) * 2147483647u;
+  let seedBias = seed * (374761393u + 1664525u * 668265263u + 1013904223u * 2147483647u);
+  var h0u = baseU + seedBias;
+  h0u = (h0u ^ (h0u >> 13u)) * 1274126177u;
+  h0u = h0u ^ (h0u >> 16u);
   // Integer comparison avoids u32->f32 conversion on the 99%+ non-star reject path.
   if (h0u < uThreshold) {
     return vec3<f32>(0.0);
   }
   let h0 = f32(h0u) * 2.3283064365386963e-10;
-  let s1 = seed + 13u;
-  let h1 = hskyHash3u(vec3<u32>(
-    ux + s1,
-    uy + s1 * 1664525u,
-    uz + s1 * 1013904223u,
-  ));
+  var h1 = baseU + seedBias + 13u * (374761393u + 1664525u * 668265263u + 1013904223u * 2147483647u);
+  h1 = (h1 ^ (h1 >> 13u)) * 1274126177u;
+  h1 = h1 ^ (h1 >> 16u);
   let inv255: f32 = 1.0 / 255.0;
   let j = vec3<f32>(
     f32(h1 & 255u),
@@ -260,13 +256,13 @@ fn hskyStarfieldVisible(
     return vec3<f32>(0.0);
   }
   let skyCover = sky.hifi.w;
-  let dayFade1 = 1.0 - smoothstep(0.68, 0.85, skyCover);
   let lo1 = skyLuma * 0.10;
-  let hi1 = max(skyLuma * 0.22, lo1 + 1e-5);
-  let visFade1 = smoothstep(lo1, hi1, starWeight) * dayFade1;
-  if (visFade1 <= 0.0) {
+  if (skyCover >= 0.85 || starWeight <= lo1) {
     return vec3<f32>(0.0);
   }
+  let dayFade1 = 1.0 - smoothstep(0.68, 0.85, skyCover);
+  let hi1 = max(skyLuma * 0.22, lo1 + 1e-5);
+  let visFade1 = smoothstep(lo1, hi1, starWeight) * dayFade1;
   let ca = sky.rotInv.x;
   let sa = sky.rotInv.y;
   let dIn = vec3<f32>(ca * dir.x - sa * dir.z, dir.y, sa * dir.x + ca * dir.z);
@@ -451,31 +447,31 @@ fn hskyEvalStar(
 
   if (kind == 0u) {
     let cosStar = clamp(dot(dir, sky.starAxis.xyz), -1.0, 1.0);
-    var ang: f32;
-    if (cosStar > 0.99) {
-      ang = acos(cosStar);
-    } else {
-      ang = hskyFastAcos(cosStar);
-    }
     let effAlpha = max(sky.starAux.x, 1e-5);
     let eclipseAmt = sky.starAux.y;
     let localSunVisible = sky.localSun.w;
     var gCore: f32 = 0.0;
-    if (ang < effAlpha * 18.0) {
-      gCore = exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.45;
-    }
-    if (ang < effAlpha * 1.4 && !(hitWall && wallCov > 0.5) && !(hitRing && bandCov > 0.5)) {
-      let discCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
-      if (discCov > 0.0) {
-        let ld = hskyLimbDarkening(clamp(ang / effAlpha, 0.0, 1.0));
-        col = mix(col, starCol * (38.0 * ld * localSunVisible), discCov);
+    var corona: f32 = 0.0;
+    var ang: f32;
+    if (cosStar <= 0.98 && effAlpha <= 0.004) {
+      ang = hskyFastAcos(cosStar);
+    } else {
+      ang = select(hskyFastAcos(cosStar), acos(cosStar), cosStar > 0.99);
+      if (ang < effAlpha * 18.0) {
+        gCore = exp(-(ang * ang) / (effAlpha * effAlpha * 24.0)) * 1.45;
+      }
+      if (ang < effAlpha * 1.4 && !(hitWall && wallCov > 0.5) && !(hitRing && bandCov > 0.5)) {
+        let discCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
+        if (discCov > 0.0) {
+          let ld = hskyLimbDarkening(clamp(ang / effAlpha, 0.0, 1.0));
+          col = mix(col, starCol * (38.0 * ld * localSunVisible), discCov);
+        }
+      }
+      if (ang < effAlpha * 48.0) {
+        corona = exp(-max(ang - effAlpha, 0.0) / (effAlpha * 4.0));
       }
     }
     let dayGlare = (gCore + 0.009 / (ang + 0.012)) * localSunVisible;
-    var corona: f32 = 0.0;
-    if (ang < effAlpha * 48.0) {
-      corona = exp(-max(ang - effAlpha, 0.0) / (effAlpha * 4.0));
-    }
     glare = starCol * (dayGlare + corona * (0.12 + 0.88 * eclipseAmt) * 0.35);
   } else if (kind == 1u) {
     let sDir = sky.starAxis.xyz;
@@ -485,28 +481,29 @@ fn hskyEvalStar(
     if (glareBase <= 0.0 && cosStar <= cos(min(starAlpha + 0.02, HSKY_PI))) {
       return HskyStarEval(col, vec3<f32>(0.0));
     }
-    var ang: f32;
-    if (cosStar > 0.99) {
-      ang = acos(cosStar);
-    } else {
-      ang = hskyFastAcos(cosStar);
-    }
     let lowWarm = sky.starAux.w;
-    let vis = select(1.0, 0.0, hitWall || (hitRing && bandCov > 0.5));
-    if (ang < starAlpha + pixAng * 0.9 && vis > 0.0) {
-      let discCov = (1.0 - smoothstep(starAlpha - pixAng * 0.9, starAlpha + pixAng * 0.9, ang)) * vis;
-      if (discCov > 0.0) {
-        let ld = hskyLimbDarkening(clamp(ang / starAlpha, 0.0, 1.0));
-        let lowSun = 1.0 - smoothstep(0.0, 0.28, max(sDir.z, 0.0));
-        let horizonTint = mix(starCol, vec3<f32>(1.0, 0.46, 0.18), lowSun * 0.72);
-        col = mix(col, mix(horizonTint, vec3<f32>(1.0), ld * 0.45) * (36.0 * ld), discCov);
+    var gAmt: f32;
+    if (cosStar <= 0.985 && starAlpha <= 0.008) {
+      let angFar = hskyFastAcos(cosStar);
+      gAmt = (0.011 / (angFar + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
+    } else {
+      let ang = select(hskyFastAcos(cosStar), acos(cosStar), cosStar > 0.99);
+      let vis = select(1.0, 0.0, hitWall || (hitRing && bandCov > 0.5));
+      if (ang < starAlpha + pixAng * 0.9 && vis > 0.0) {
+        let discCov = (1.0 - smoothstep(starAlpha - pixAng * 0.9, starAlpha + pixAng * 0.9, ang)) * vis;
+        if (discCov > 0.0) {
+          let ld = hskyLimbDarkening(clamp(ang / starAlpha, 0.0, 1.0));
+          let lowSun = 1.0 - smoothstep(0.0, 0.28, max(sDir.z, 0.0));
+          let horizonTint = mix(starCol, vec3<f32>(1.0, 0.46, 0.18), lowSun * 0.72);
+          col = mix(col, mix(horizonTint, vec3<f32>(1.0), ld * 0.45) * (36.0 * ld), discCov);
+        }
       }
+      var gCore: f32 = 0.0;
+      if (ang < starAlpha * 18.0) {
+        gCore = exp(-(ang * ang) / (starAlpha * starAlpha * 28.0)) * 1.8;
+      }
+      gAmt = (gCore + 0.011 / (ang + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
     }
-    var gCore: f32 = 0.0;
-    if (ang < starAlpha * 18.0) {
-      gCore = exp(-(ang * ang) / (starAlpha * starAlpha * 28.0)) * 1.8;
-    }
-    let gAmt = (gCore + 0.011 / (ang + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
     glare = mix(starCol, vec3<f32>(1.0, 0.58, 0.28), lowWarm * 0.55) * gAmt;
   } else {
     let useFrameLight = frame.light[0].y > 0.0;
