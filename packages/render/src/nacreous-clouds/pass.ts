@@ -100,8 +100,6 @@ export class NacreousCloudsPass implements RenderPass {
   lastSkipReason: NacreousCloudsSkipReason = 'uninitialized';
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
-  /** Last CPU encode duration in milliseconds. */
-  lastEncodeCpuMs = 0;
 
   constructor(opts: NacreousCloudsOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -218,7 +216,6 @@ export class NacreousCloudsPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
 
@@ -233,12 +230,12 @@ export class NacreousCloudsPass implements RenderPass {
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
+      !ctx.frameUniforms ||
       !ctx.colorView ||
       !ctx.depthView ||
       !ctx.encoder
     ) {
       this.lastSkipReason = 'uninitialized';
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -266,7 +263,6 @@ export class NacreousCloudsPass implements RenderPass {
     );
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -286,7 +282,6 @@ export class NacreousCloudsPass implements RenderPass {
       this.#boundDepthView !== ctx.depthView
     ) {
       if (!this.#layout) {
-        this.lastEncodeCpuMs = performance.now() - t0;
         return;
       }
       this.#bindGroup = device.createBindGroup({
@@ -311,7 +306,6 @@ export class NacreousCloudsPass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -324,10 +318,12 @@ export class NacreousCloudsPass implements RenderPass {
       rp.draw(3, 1);
       this.lastDrawCalls = 1;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
-    this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {

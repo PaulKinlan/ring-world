@@ -203,10 +203,17 @@ describe('SandDevilsPass (WebGPU, ?flags=sand-devils)', () => {
     const delta = sumDeltaRgb(bare, shotT0);
     expect(delta.r).toBeGreaterThan(delta.b);
 
-    // 3. Advancing time swirls & drifts vortices; reducedMotion freezes exact 0 pixels across +15 s!
+    // 3. Advancing time swirls & drifts vortices (including high midday timeS = 43_200 on f16);
+    //    reducedMotion freezes exact 0 pixels across +15 s!
     view.set({ timeS: SAND_DEVILS_FROZEN_TIME_S + 2.5 }, true);
     const shotT1 = (await captureFrame(r)).rgba;
     expect(diffPixels(shotT0, shotT1, 4)).toBeGreaterThan(25);
+
+    view.set({ timeS: 43_200 }, true);
+    const middayA = (await captureFrame(r)).rgba;
+    view.set({ timeS: 43_200.6 }, true);
+    const middayB = (await captureFrame(r)).rgba;
+    expect(diffPixels(middayA, middayB, 2)).toBeGreaterThan(20);
 
     pass.setReducedMotion(true);
     view.set({ timeS: 2.0 }, true);

@@ -191,10 +191,17 @@ describe('ReefShoalsPass (WebGPU, ?flags=reef-shoals)', () => {
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(20);
     expect(diffPixels(bare, shotT0, 4)).toBeGreaterThan(40);
 
-    // 3. Advancing time patrols shoals & mantas; reducedMotion freezes exact 0 pixels across +15 s!
+    // 3. Advancing time patrols shoals & mantas (including high midday timeS = 43_200 on f16);
+    //    reducedMotion freezes exact 0 pixels across +15 s!
     view.set({ timeS: REEF_SHOALS_FROZEN_TIME_S + 3.5 }, true);
     const shotT1 = (await captureFrame(r)).rgba;
     expect(diffPixels(shotT0, shotT1, 4)).toBeGreaterThan(30);
+
+    view.set({ timeS: 43_200 }, true);
+    const middayA = (await captureFrame(r)).rgba;
+    view.set({ timeS: 43_200.6 }, true);
+    const middayB = (await captureFrame(r)).rgba;
+    expect(diffPixels(middayA, middayB, 2)).toBeGreaterThan(20);
 
     pass.setReducedMotion(true);
     view.set({ timeS: 2.0 }, true);

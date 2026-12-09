@@ -33,7 +33,7 @@ struct VsOut {
   @location(0) uv: sdvec2,
   // x: kind, y: hueSeed, z: spinSign * phase, w: distFade * heatGain
   @location(1) traits: sdvec4,
-  // x: forward-scatter Mie factor, y: widthRatio (base/top), z: tiltFrac, w: animPhase
+  // x: forward-scatter Mie factor, y: widthRatio (base/top), z: tiltFrac, w: bounded phaseRad [0, 2pi]
   @location(2) optics: sdvec4,
 }
 
@@ -109,7 +109,8 @@ fn vsSandDevil(
   out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.uv = sdvec2(quadUv);
   out.traits = sdvec4(vec4<f32>(kind, hueSeed, spinSign, nearFade * farFade * heatGain));
-  out.optics = sdvec4(vec4<f32>(mieBoost, clamp(baseW / max(1.0, topW), 0.15, 1.0), tiltFrac, t * 2.8 + phase));
+  // Keep varying bounded in [0, 2pi] for f16 precision; compute t * 2.8 + phase in f32 in fragment.
+  out.optics = sdvec4(vec4<f32>(mieBoost, clamp(baseW / max(1.0, topW), 0.15, 1.0), tiltFrac, phase));
   return out;
 }
 
@@ -130,7 +131,8 @@ fn fsSandDevil(in: VsOut) -> @location(0) vec4<f32> {
   let mieBoost = optics.x;
   let widthRatio = optics.y;
   let tiltFrac = optics.z;
-  let animPhase = optics.w;
+  let animT = select(31.5, sdParams.timing.x, sdParams.timing.y > 0.5);
+  let animPhase = animT * 2.8 + optics.w;
   let sunTint = sdParams.sunTint.xyz;
   let daylight = sdParams.timing.z;
 

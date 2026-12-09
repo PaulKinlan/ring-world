@@ -10,6 +10,7 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -377,7 +378,9 @@ export class SandDevilsPass implements RenderPass {
     const sunB = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.84) : 0.84;
 
     const sunLen = Math.hypot(sunX, sunY, sunZ) || 1;
-    const p0 = Math.fround(this.#reducedMotion ? SAND_DEVILS_FROZEN_TIME_S : safeTimeS % 4096);
+    const p0 = Math.fround(
+      this.#reducedMotion ? SAND_DEVILS_FROZEN_TIME_S : floorMod(safeTimeS, 4096),
+    );
     const p1 = this.#reducedMotion ? 0 : 1;
     const p2 = Math.fround(daylight);
     const p3 = 0;

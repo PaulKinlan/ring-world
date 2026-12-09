@@ -12,12 +12,24 @@ import {
   type NacreousCloudsSkipReason,
 } from './types.ts';
 
+export interface MutableNacreousCloudsPackResult {
+  active: boolean;
+  reason: NacreousCloudsSkipReason;
+  sunElevRad: number;
+  sunAzRad: number;
+  strength: number;
+}
+
 export interface NacreousCloudsScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: MutableNacreousCloudsPackResult;
 }
 
 export function createNacreousCloudsScratch(): NacreousCloudsScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: { active: false, reason: 'uninitialized', sunElevRad: 0, sunAzRad: 0, strength: 0 },
+  };
 }
 
 export interface NacreousCloudsPackResult {
@@ -26,6 +38,22 @@ export interface NacreousCloudsPackResult {
   readonly sunElevRad: number;
   readonly sunAzRad: number;
   readonly strength: number;
+}
+
+function writeResult(
+  dst: MutableNacreousCloudsPackResult,
+  active: boolean,
+  reason: NacreousCloudsSkipReason,
+  sunElevRad: number,
+  sunAzRad: number,
+  strength: number,
+): NacreousCloudsPackResult {
+  dst.active = active;
+  dst.reason = reason;
+  dst.sunElevRad = sunElevRad;
+  dst.sunAzRad = sunAzRad;
+  dst.strength = strength;
+  return dst;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -70,18 +98,19 @@ export function packNacreousCloudsInto(
   scratch: NacreousCloudsScratch,
   out: Float32Array,
 ): NacreousCloudsPackResult {
+  const dst = scratch.result;
   if (!ring || typeof ring !== 'object') {
-    return { active: false, reason: 'uninitialized', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeResult(dst, false, 'uninitialized', 0, 0, 0);
   }
   if (isCappedCylinder(ring)) {
-    return { active: false, reason: 'cylinder', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeResult(dst, false, 'cylinder', 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return { active: false, reason: 'wrecked', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeResult(dst, false, 'wrecked', 0, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= NACREOUS_CLOUDS_VACUUM_DENSITY) {
-    return { active: false, reason: 'vacuum', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeResult(dst, false, 'vacuum', 0, 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -98,10 +127,10 @@ export function packNacreousCloudsInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return { active: false, reason: 'invalid-view', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeResult(dst, false, 'invalid-view', 0, 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return { active: false, reason: 'zero-viewport', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeResult(dst, false, 'zero-viewport', 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -130,10 +159,10 @@ export function packNacreousCloudsInto(
       : computedSunAz;
 
   if (sunElevRad < NACREOUS_CLOUDS_MIN_SUN_ELEV_RAD) {
-    return { active: false, reason: 'deep-night', sunElevRad, sunAzRad, strength: 0 };
+    return writeResult(dst, false, 'deep-night', sunElevRad, sunAzRad, 0);
   }
   if (sunElevRad > NACREOUS_CLOUDS_MAX_SUN_ELEV_RAD) {
-    return { active: false, reason: 'high-sun', sunElevRad, sunAzRad, strength: 0 };
+    return writeResult(dst, false, 'high-sun', sunElevRad, sunAzRad, 0);
   }
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
@@ -165,7 +194,7 @@ export function packNacreousCloudsInto(
   const camCosToSunHoriz = Math.max(-1, Math.min(1, fx * cosSunAz + fy * sinSunAz));
   const camAngleToSunHoriz = Math.acos(camCosToSunHoriz);
   if (camAngleToSunHoriz > 0.95 + halfDiagFov) {
-    return { active: false, reason: 'away-from-sun', sunElevRad, sunAzRad, strength: 0 };
+    return writeResult(dst, false, 'away-from-sun', sunElevRad, sunAzRad, 0);
   }
 
   // Twilight prominence curve: strongest around civil twilight & low golden sun (-0.04..+0.12 rad),
@@ -183,7 +212,7 @@ export function packNacreousCloudsInto(
   const strength = clamp01(twilightBell * (0.55 + 0.45 * airFactor) * eclipseGate * strengthScale);
 
   if (strength <= 1e-4) {
-    return { active: false, reason: 'disabled', sunElevRad, sunAzRad, strength: 0 };
+    return writeResult(dst, false, 'disabled', sunElevRad, sunAzRad, 0);
   }
 
   const rawAnimTimeS =
@@ -224,5 +253,5 @@ export function packNacreousCloudsInto(
     out[23] = 28.0;
   }
 
-  return { active: true, reason: 'active', sunElevRad, sunAzRad, strength };
+  return writeResult(dst, true, 'active', sunElevRad, sunAzRad, strength);
 }

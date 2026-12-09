@@ -174,16 +174,16 @@ describe('WingtipTrailsPass (WebGPU, ?flags=wingtip-trails)', () => {
       widthM: 8000,
     };
     r.setRing(oneillOptionB);
-    pass.setPackOptions({ minDistM: 300, maxDistM: 1200, spawnChance: 0.95 });
+    pass.setPackOptions({ minDistM: 250, maxDistM: 1500, spawnChance: 0.95 });
     view.set(
       {
         ts0: 0,
         s: oneillOptionB.circumferenceM * (1.5 / 6), // center of Window Strip 1
-        u: 0,
+        u: -250,
         h: 400,
         yaw: Math.PI * 0.5,
-        pitch: 0.22,
-        fovRad: 1.1,
+        pitch: 0.25,
+        fovRad: 1.35,
         timeS: 10.0,
       },
       true,
@@ -199,11 +199,11 @@ describe('WingtipTrailsPass (WebGPU, ?flags=wingtip-trails)', () => {
       {
         ts0: 0,
         s: oneillOptionB.circumferenceM * (0.5 / 6),
-        u: 0,
+        u: -250,
         h: 400,
         yaw: Math.PI * 0.5,
-        pitch: 0.22,
-        fovRad: 1.1,
+        pitch: 0.25,
+        fovRad: 1.35,
         timeS: 10.0,
       },
       true,
