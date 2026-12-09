@@ -513,9 +513,6 @@ fn vsWetTile(@builtin(vertex_index) vi: u32, @location(0) packed: u32) -> VOut {
 @fragment
 fn fsAdd(in: VOut) -> @location(0) vec4<f32> {
   let c = textureSampleLevel(wetTex, wetSampler, in.uv, 0.0).rgb;
-  if (c.x + c.y + c.z <= 1e-5) {
-    discard;
-  }
   return vec4<f32>(c, 0.0);
 }
 `;
@@ -911,6 +908,7 @@ export class SsrEngine {
   #runQuarterTrace = false;
   #runCheckerTrace = false;
   #runWetOpaque = false;
+  #wetClassifyRan = false;
   #destroyed = false;
 
   constructor(device: GPUDevice) {
@@ -1504,6 +1502,10 @@ export class SsrEngine {
       this.#wetGen++;
     }
 
+    const safeFrameIdx = Number.isFinite(opts.frameIndex) ? Math.floor(opts.frameIndex) : 0;
+    const wetClassify = this.#runWetOpaque && (this.#wetDryStreak < 2 || (safeFrameIdx & 7) === 0);
+    this.#wetClassifyRan = wetClassify;
+
     const p = this.#ssrParamsData;
     p[0] = reflW;
     p[1] = reflH;
@@ -1524,7 +1526,7 @@ export class SsrEngine {
     p[16] = opts.waterDepthView ? 1 : 0;
     p[17] = opts.probeOnly ? 1 : 0;
     p[18] = alpha;
-    p[19] = Number.isFinite(opts.frameIndex) ? Math.floor(opts.frameIndex) & 63 : 0;
+    p[19] = safeFrameIdx & 63;
     p[20] = this.#hizW;
     p[21] = this.#hizH;
     p[22] = PROBE_MIPS - 1;
@@ -1532,7 +1534,7 @@ export class SsrEngine {
     p[24] = this.#tilesX;
     p[25] = this.#tilesY;
     p[26] = quarterTrace ? 1 : 0;
-    p[27] = this.#runWetOpaque ? 1 : 0;
+    p[27] = wetClassify ? 1 : 0;
     p[28] = this.#wetW;
     p[29] = this.#wetH;
     p[30] = 1 / this.#wetW;
@@ -1679,7 +1681,7 @@ export class SsrEngine {
     if (typeof encoder.copyBufferToBuffer === 'function') {
       encoder.copyBufferToBuffer(this.#indirectInitBuf, 0, this.#indirectBuf, 0, INDIRECT_BYTES);
     }
-    if (!this.#runWetOpaque) return;
+    if (!this.#wetClassifyRan) return;
     if (typeof encoder.clearBuffer === 'function') {
       encoder.clearBuffer(this.#wetFlagBuf, 0, 4);
     } else {
@@ -1689,7 +1691,7 @@ export class SsrEngine {
 
   /** Starts a non-blocking GPU->CPU readback of `wetFlag` after `encodeIntoPass`. */
   readbackWetFlag(encoder: GPUCommandEncoder): void {
-    if (this.#destroyed || !this.#runWetOpaque || this.#wetReadPending) return;
+    if (this.#destroyed || !this.#wetClassifyRan || this.#wetReadPending) return;
     const staging = this.#wetFlagStaging;
     if (staging.mapState !== undefined && staging.mapState !== 'unmapped') return;
     if (
@@ -1779,7 +1781,7 @@ export class SsrEngine {
       pass.dispatchWorkgroupsIndirect(ind, 32);
     }
 
-    if (this.#runWetOpaque) {
+    if (this.#wetClassifyRan) {
       pass.setPipeline(this.#clearWetPipe);
       pass.setBindGroup(0, this.#opaqueBg);
       pass.setBindGroup(1, this.#tileReadBg);

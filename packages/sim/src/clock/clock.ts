@@ -15,5 +15,11 @@ export function setTime(clock: Clock, timeS: number): void {
 
 export function advanceClock(clock: Clock, dtS: number): void {
   if (!Number.isFinite(dtS) || dtS <= 0) return;
-  clock.timeS += dtS * clock.scale;
+  const scale = Number.isFinite(clock.scale) && clock.scale > 0 ? clock.scale : 0;
+  if (scale === 0) return;
+  const delta = dtS * scale;
+  if (!Number.isFinite(delta)) return;
+  const base = Number.isFinite(clock.timeS) ? clock.timeS : 0;
+  const next = base + delta;
+  if (Number.isFinite(next)) clock.timeS = next;
 }

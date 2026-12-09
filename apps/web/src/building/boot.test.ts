@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { computeBuildingAcoustics, computeBuildingPartPan } from './audio.ts';
 import { attachBuildingBridge, shouldIgnoreBuildingHotkey, snapBuildingPos } from './boot.ts';
-import { createMemoryBuildingStore } from './store.ts';
+import { createMemoryBuildingStore, sanitizeBuildingRecord } from './store.ts';
 import {
   BUILDING_ACTION_EVENT,
   BUILDING_AUDIO_CUE_EVENT,
@@ -543,5 +543,136 @@ describe('building/boot (#1382)', () => {
     );
     // Real budget: 0.25 ms/call (Rule 9: CI limit is 10x).
     expect(perCallMs).toBeLessThan(2.5);
+  });
+
+  it('detects enclosed shelter away from an earlier stray beacon, assigns unique IDs across removals, guards non-finite pos, and deduplicates saved IDs (#1708)', () => {
+    const store = createMemoryBuildingStore();
+    const env = makeStubEnv(false);
+    const { app, setPos } = makeFakeApp('verdant-halo');
+    const ctrl = attachBuildingBridge(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+    });
+
+    // Place a stray beacon far away first (0, 0), then build a complete shelter at s = 100 m.
+    expect(ctrl.placePartAt('shelter-beacon', { ts0: 0, s: 0, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 100, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 102, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 104, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 106, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('roof-slate', { ts0: 0, s: 102, u: 0, h: 13 })).toBe(true);
+
+    const snap = ctrl.getState();
+    expect(snap.enclosedShelter.sheltered).toBe(true);
+    expect(snap.enclosedShelter.wallCount).toBe(4);
+    expect(snap.enclosedShelter.roofCount).toBe(1);
+
+    // Non-finite positions are rejected cleanly without mutating state.
+    expect(ctrl.placePartAt('stone-wall', { ts0: Number.NaN, s: 0, u: 0, h: 10 })).toBe(false);
+    expect(ctrl.getState().count).toBe(6);
+
+    // Removing the stray beacon and placing a new part assigns a unique monotonic ID (no collision with ID 6).
+    setPos({ ts0: 0, s: 0, u: 0, h: 10 });
+    env.dispatchAction({ action: 'remove-nearest' });
+    expect(ctrl.placePartAt('alloy-strut', { ts0: 0, s: 108, u: 0, h: 10 })).toBe(true);
+    const saved = store.load(snap.ringKey);
+    const ids = saved.parts.map((p) => p.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(Math.max(...ids)).toBe(7);
+
+    // sanitizeBuildingRecord deduplicates IDs and replaces MAX_SAFE_INTEGER IDs without hanging
+    // even when a saved part has id = MAX_SAFE_INTEGER - 1 followed by duplicates/invalid IDs.
+    const nearMax = Number.MAX_SAFE_INTEGER - 1;
+    const sanitized = sanitizeBuildingRecord(
+      {
+        version: 1,
+        parts: [
+          null,
+          { id: nearMax, kind: 'stone-wall', pos: { ts0: 0, s: 0, u: 0, h: 0 } },
+          { id: nearMax, kind: 'roof-slate', pos: { ts0: 0, s: 2, u: 0, h: 3 } },
+          { id: 0, kind: 'alloy-strut', pos: { ts0: 0, s: 4, u: 0, h: 0 } },
+          {
+            id: Number.MAX_SAFE_INTEGER,
+            kind: 'shelter-beacon',
+            pos: { ts0: 0, s: 6, u: 0, h: 0 },
+          },
+        ],
+      },
+      'ring-x',
+    );
+    expect(sanitized.parts).toHaveLength(4);
+    expect(new Set(sanitized.parts.map((p) => p.id)).size).toBe(4);
+    expect(sanitized.parts.every((p) => p.id > 0 && p.id < Number.MAX_SAFE_INTEGER)).toBe(true);
+
+    // Loading a ring containing near-MAX_SAFE_INTEGER + ID 1 allocates collision-free ID 2.
+    const nearMaxStore = createMemoryBuildingStore();
+    nearMaxStore.save({ version: 1, ringKey: snap.ringKey, parts: sanitized.parts });
+    const env3 = makeStubEnv(false);
+    const { app: app3 } = makeFakeApp('verdant-halo');
+    const ctrl3 = attachBuildingBridge(app3, {
+      doc: env3.doc as unknown as Document,
+      win: env3.win as unknown as Window,
+      store: nearMaxStore,
+    });
+    expect(ctrl3.placePartAt('stone-wall', { ts0: 0, s: 8, u: 0, h: 0 })).toBe(true);
+    const saved3 = nearMaxStore.load(snap.ringKey);
+    const ids3 = saved3.parts.map((p) => p.id);
+    expect(new Set(ids3).size).toBe(ids3.length);
+    expect(ids3.every((id) => id > 0 && id < Number.MAX_SAFE_INTEGER)).toBe(true);
+    ctrl3.stop();
+
+    ctrl.stop();
+  });
+
+  it('streams placed shelter batches from attachBuildingBridge over renderPort into attachBuildingRenderBridge and clears on stop()', async () => {
+    const { app } = makeFakeApp('amber-reach');
+    const env = makeStubEnv();
+    const channel = new MessageChannel();
+    const { attachBuildingRenderBridge } = await import('./render-bridge.ts');
+    const scopeListeners = new Set<(ev: MessageEvent) => void>();
+    const hooks = attachBuildingRenderBridge({
+      addEventListener: ((_t: string, fn: (ev: MessageEvent) => void) => {
+        scopeListeners.add(fn);
+      }) as Parameters<typeof attachBuildingRenderBridge>[0]['addEventListener'],
+    });
+    for (const fn of scopeListeners) {
+      fn({ data: { __arcwardBuildingRenderPort: true, port: channel.port2 } } as MessageEvent);
+    }
+
+    const received: Array<{ count: number } | null> = [];
+    hooks.onPasses?.(
+      [
+        {
+          name: 'building',
+          order: 212,
+          init: async () => {},
+          encode: () => {},
+          destroy: () => {},
+          setBuildingBatch(b: { count: number } | null) {
+            received.push(b ? { count: b.count } : null);
+          },
+        } as unknown as Parameters<NonNullable<typeof hooks.onPasses>>[0][number],
+      ],
+      app.spec as NonNullable<typeof app.spec>,
+    );
+
+    const ctrl = attachBuildingBridge(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      enableAudio: false,
+      storage: null,
+      renderPort: channel.port1,
+    });
+
+    ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0);
+    ctrl.placePartAt('roof-slate', { ts0: 0, s: 12, u: 0, h: 12 }, 90);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received.at(-1)?.count).toBe(2);
+
+    ctrl.stop();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received.at(-1)).toBeNull();
+    channel.port2.close();
   });
 });

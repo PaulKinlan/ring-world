@@ -390,4 +390,175 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     ctrl.stop();
     expect(audioCalls.disposes).toBe(1);
   });
+
+  it('omits openDialog on routine polls, syncs Shift+U with DOM dialog, restores pre-launch mode, and clears departing ringKey (#1791)', async () => {
+    const { ringKey } = await import('@arcward/ringspec');
+    const { spec: specA } = ringSpecFromName('salt-reef', {
+      ringClass: 'small',
+      gravityG: 1,
+      radiusM: 5_000_000,
+    });
+    const { spec: specB } = ringSpecFromName('pale-span', {
+      ringClass: 'great',
+    });
+    const keyA = ringKey(specA);
+    const keyB = ringKey(specB);
+
+    const fakeDialog = { open: false, hasAttribute: () => false };
+    const { doc } = fakeDoc();
+    (doc as unknown as { querySelector: (sel: string) => unknown }).querySelector = (
+      sel: string,
+    ) => (sel === 'dialog.aw-uchart-dialog' ? fakeDialog : null);
+
+    const winListeners = new Map<string, Set<EventListener>>();
+    const win = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const sent: Array<Record<string, unknown>> = [];
+    const uiEvents: UniverseChartPanelDetail[] = [];
+    const renderSnaps: SystemSpaceRenderSnapshot[] = [];
+    doc.addEventListener(UNIVERSE_CHART_EVENT, (ev) => {
+      uiEvents.push((ev as CustomEvent<UniverseChartPanelDetail>).detail);
+    });
+
+    const portPosted: Array<Record<string, unknown>> = [];
+    const fakePort = {
+      postMessage: (msg: Record<string, unknown>) => portPosted.push(msg),
+      close: () => {},
+    } as unknown as MessagePort;
+
+    const ringListeners = new Set<(next: unknown) => void>();
+    const mem = new Map<string, string>();
+    mem.set(
+      'arcward.universe.v1',
+      JSON.stringify([
+        { id: '   ', name: 'Blank Id', ringClass: 'great' },
+        { id: 'blank-name', name: '   ', ringClass: 'great' },
+        { id: 'bad-class', name: 'Bad Class', ringClass: 'nonexistent-ring-class-xyz' },
+      ]),
+    );
+
+    const ctrl = attachSystemSpace(
+      {
+        spec: specA,
+        address: {
+          ring: specA.name,
+          overrides: { ringClass: specA.ringClass },
+          flags: [SYSTEM_SPACE_FLAG],
+        },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({
+          tick: 1,
+          pos: { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: Number.NaN, h: Number.NaN },
+          look: [0, 0],
+        }),
+        readCurrentView: () => ({
+          pos: { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: Number.NaN, h: Number.NaN },
+          look: [0, 0],
+          timeS: Number.NaN,
+          mode: 'walk',
+        }),
+        onRingChange: (cb) => {
+          ringListeners.add(cb as (next: unknown) => void);
+          return () => ringListeners.delete(cb as (next: unknown) => void);
+        },
+        sim: {
+          send: (m: unknown) => sent.push(m as Record<string, unknown>),
+          on: () => () => {},
+        } as unknown as NonNullable<Parameters<typeof attachSystemSpace>[0]['sim']>,
+      },
+      {
+        doc,
+        win,
+        pollMs: Number.NaN,
+        renderPort: fakePort,
+        onRenderSnapshot: (s) => renderSnaps.push(s),
+        storage: {
+          getItem: (k) => mem.get(k) ?? null,
+          setItem: (k, v) => mem.set(k, v),
+        },
+      },
+    );
+
+    // 1. Initial & routine sampleNow() polls omit openDialog so they never fight DOM dialog controls,
+    //    and non-finite pose/clock never poison finite UI/render metrics.
+    const initial = uiEvents[uiEvents.length - 1];
+    expect(initial?.openDialog).toBeUndefined();
+    expect(Number.isFinite(initial?.rimSpinKms)).toBe(true);
+    expect(initial?.systems.some((s) => s.id.trim() === '')).toBe(false);
+    expect(initial?.systems.some((s) => s.id === 'blank-name')).toBe(false);
+    const snap0 = renderSnaps[renderSnaps.length - 1];
+    expect(snap0?.camStarPosM?.every(Number.isFinite)).toBe(true);
+    expect(Number.isFinite(snap0?.shadowPhaseRad)).toBe(true);
+
+    // Shift+U opens dialog; user closes via Escape/Close (fakeDialog.open = false);
+    // routine poll leaves openDialog undefined; next Shift+U re-opens on first press.
+    for (const fn of winListeners.get('keydown') ?? []) fn(keyEv());
+    expect(uiEvents[uiEvents.length - 1]?.openDialog).toBe(true);
+    fakeDialog.open = true;
+    fakeDialog.open = false;
+    ctrl.sampleNow();
+    expect(uiEvents[uiEvents.length - 1]?.openDialog).toBeUndefined();
+    for (const fn of winListeners.get('keydown') ?? []) fn(keyEv());
+    expect(uiEvents[uiEvents.length - 1]?.openDialog).toBe(true);
+
+    // 2. Launch switches to fly; docking restores pre-launch 'walk' mode.
+    expect(ctrl.launchFromRimPort()).toBe(true);
+    expect(sent.filter((m) => m.type === 'setMode').map((m) => m.mode)).toEqual(['fly']);
+    expect(ctrl.returnToRimPort()).toBe(true);
+    for (let i = 0; i < Math.ceil(SYSTEM_SPACE_RETURN_DURATION_S / 0.25) + 1; i++) {
+      ctrl.stepFlight(0.25);
+    }
+    expect(ctrl.mode).toBe('on-ring');
+    expect(sent.filter((m) => m.type === 'setMode').map((m) => m.mode)).toEqual(['fly', 'walk']);
+
+    // 3. Mid-flight ring change clears departing ringKey (keyA, not keyB) & restores walk mode.
+    expect(ctrl.launchFromRimPort()).toBe(true);
+    portPosted.length = 0;
+    for (const cb of ringListeners) {
+      cb({
+        spec: specB,
+        address: { ring: specB.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+        spawn: { ts0: 0, s: 0, u: 0, h: 10 },
+        look: [0, 0],
+        timeS: 0,
+        fromClass: specA.ringClass,
+        toClass: specB.ringClass,
+        keepView: false,
+      });
+    }
+    expect(portPosted[0]).toEqual({ type: 'clear', ringKey: keyA });
+    expect(portPosted[1]).toEqual({ type: 'clear', ringKey: keyB });
+    expect(sent.filter((m) => m.type === 'setMode').map((m) => m.mode)).toEqual([
+      'fly',
+      'walk',
+      'fly',
+      'walk',
+    ]);
+
+    // 4. Jump with corrupt stored ringClass degrades gracefully without throwing,
+    //    and mid-flight stop() restores pre-launch 'walk' mode.
+    expect(() => ctrl.jumpToSystem('bad-class')).not.toThrow();
+    expect(ctrl.launchFromRimPort()).toBe(true);
+    ctrl.stop();
+    expect(sent.filter((m) => m.type === 'setMode').map((m) => m.mode)).toEqual([
+      'fly',
+      'walk',
+      'fly',
+      'walk',
+      'fly',
+      'walk',
+    ]);
+  });
 });

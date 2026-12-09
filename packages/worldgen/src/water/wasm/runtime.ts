@@ -260,7 +260,25 @@ export function fillWaterBaseGridWasm(
   mask: Uint8Array,
   outBaseH: Float64Array,
 ): boolean {
-  if (nx < 1 || ny < 1 || nx > MAX_GRID_DIM || ny > MAX_GRID_DIM) return false;
+  if (
+    !Number.isInteger(nx) ||
+    !Number.isInteger(ny) ||
+    nx < 1 ||
+    ny < 1 ||
+    nx > MAX_GRID_DIM ||
+    ny > MAX_GRID_DIM ||
+    !Number.isFinite(originS) ||
+    !Number.isFinite(originU) ||
+    !Number.isFinite(cellM) ||
+    !(cellM > 0) ||
+    !Number.isInteger(octaves) ||
+    octaves < 0 ||
+    octaves > TERRAIN_OCTAVES
+  ) {
+    return false;
+  }
+  const totalCells = nx * ny;
+  if (mask.length < totalCells || outBaseH.length < totalCells) return false;
   const rt = getRuntime();
   if (rt === null || !ensureRingTables(rt, ctx)) return false;
 
@@ -271,6 +289,16 @@ export function fillWaterBaseGridWasm(
   const localPeriodS = ctx.localPeriodS;
   const halfW = ctx.halfWidthM;
   const invHalfW = ctx.invHalfWidthM;
+  if (
+    !Number.isFinite(circumference) ||
+    !(circumference > 0) ||
+    !Number.isFinite(tilesAround0) ||
+    !(tilesAround0 > 0) ||
+    !Number.isFinite(halfW) ||
+    !(halfW > 0)
+  ) {
+    return false;
+  }
   const builderSkew = ctx.builderSkew;
   const builderBandPhase = ctx.builderBandPhase;
   const builderBandAmp = ctx.builderBandAmp;
@@ -278,8 +306,11 @@ export function fillWaterBaseGridWasm(
   const colSNorm = rt.colSNorm;
   const colXB = rt.colXB;
   const colXL = rt.colXL;
+  const safeOriginS = Number.isFinite(originS + nx * cellM)
+    ? originS
+    : floorMod(originS, circumference);
   for (let i = 0; i < nx; i++) {
-    const sC = originS + (i + 0.5) * cellM;
+    const sC = safeOriginS + (i + 0.5) * cellM;
     const sw = floorMod(sC, circumference);
     let ts0 = Math.floor(sw / TILE_BASE_M);
     let s = sw - ts0 * TILE_BASE_M;

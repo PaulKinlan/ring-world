@@ -1,7 +1,7 @@
 // Lazy-loaded `?flags=survival` M5 Survival & Inventory HUD bridge
 // (`docs/tasks/web-survival-flag.md`, `#1379`, `27-survival.md`).
 // Keeps Explore mode (`?flags=survival` off) at zero runtime cost and zero bundle overhead.
-import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { absS, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -35,6 +35,11 @@ import {
 } from '@arcward/sim';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  type CreateSurvivalAudioBridgeOptions,
+  createSurvivalAudioBridge,
+  type SurvivalAudioBridge,
+} from './audio.ts';
 
 /** Default HUD & survival poll cadence (2 Hz — calm pacing, < 0.1 ms/poll). */
 export const SURVIVAL_POLL_MS = 500;
@@ -66,6 +71,10 @@ export interface AttachSurvivalBridgeOptions {
   readonly getGroundHeightM?: (spec: RingSpec, pos: RingPos) => number;
   /** Test seam overriding datum sea level. */
   readonly waterLevelM?: number;
+  /** Optional injected audio bridge for deterministic tests (`null` disables audio creation). */
+  readonly audio?: SurvivalAudioBridge | null;
+  /** Options forwarded to `createSurvivalAudioBridge` when `audio` is omitted. */
+  readonly audioOptions?: CreateSurvivalAudioBridgeOptions;
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -191,7 +200,13 @@ export function attachSurvivalBridge(
 ): SurvivalBridgeController {
   const doc = opts.doc ?? globalThis.document;
   const win = opts.win ?? globalThis.window;
-  const intervalMs = opts.intervalMs ?? SURVIVAL_POLL_MS;
+  const rawInterval = opts.intervalMs ?? SURVIVAL_POLL_MS;
+  const intervalMs =
+    rawInterval === 0
+      ? 0
+      : Number.isFinite(rawInterval) && rawInterval > 0
+        ? Math.min(2_147_483_647, Math.max(50, rawInterval))
+        : SURVIVAL_POLL_MS;
   const waterLevelM = opts.waterLevelM ?? 0;
 
   let active = true;
@@ -206,7 +221,14 @@ export function attachSurvivalBridge(
   let curSpec = app.spec;
   let curKey = curSpec ? ringKey(curSpec) : '';
   let shelterPos: RingPos | null = null;
+  let prevPos: RingPos | null = null;
+  let craftPressurized = false;
   let lastClockS: number | null = null;
+
+  const audioBridge =
+    opts.audio !== undefined
+      ? opts.audio
+      : createSurvivalAudioBridge({ spec: curSpec, doc, win, ...opts.audioOptions });
 
   const resetForRing = (spec: RingSpec | undefined): void => {
     curSpec = spec;
@@ -221,6 +243,8 @@ export function attachSurvivalBridge(
     const curView = app.readCurrentView?.();
     shelterPos =
       curView && isFinitePos(curView.pos) ? { ...curView.pos } : { ts0: 0, s: 0, u: 0, h: 0 };
+    prevPos = curView && isFinitePos(curView.pos) ? { ...curView.pos } : null;
+    craftPressurized = false;
     lastClockS = curView && Number.isFinite(curView.timeS) ? curView.timeS : 0;
   };
 
@@ -338,24 +362,40 @@ export function attachSurvivalBridge(
         return snapshot();
       }
       const pos = view.pos;
+      if (!isFinitePos(pos) || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+        emitHud();
+        return snapshot();
+      }
       const nowTimeS = Number.isFinite(view.timeS) ? view.timeS : (lastClockS ?? 0);
       const dtS = lastClockS !== null ? Math.max(0, nowTimeS - lastClockS) : 0;
       lastClockS = nowTimeS;
 
-      const sNorm =
-        floorMod(pos.ts0 * TILE_BASE_M + pos.s, spec.circumferenceM) / spec.circumferenceM;
-      lightAtInto(spec, sNorm, pos.u, nowTimeS, lightScratch);
+      lightAtInto(spec, absS(pos), pos.u, nowTimeS, lightScratch);
 
       let sheltered = false;
-      if (shelterPos && isFinitePos(pos)) {
+      if (shelterPos) {
         const ds = deltaPosS(pos, shelterPos, spec.circumferenceM);
         const du = pos.u - shelterPos.u;
         sheltered = ds * ds + du * du <= SHELTER_RADIUS_M * SHELTER_RADIUS_M;
       }
 
-      const groundH = opts.getGroundHeightM ? opts.getGroundHeightM(spec, pos) : pos.h;
+      const rawGroundH = opts.getGroundHeightM ? opts.getGroundHeightM(spec, pos) : pos.h;
+      const groundH = Number.isFinite(rawGroundH) ? rawGroundH : pos.h;
       const inWater = pos.h <= waterLevelM + 0.15;
       const inFresh = inWater && groundH > waterLevelM - 4;
+
+      let speedMps = 0;
+      if (prevPos && dtS > 0.001) {
+        const moveDs = deltaPosS(pos, prevPos, spec.circumferenceM);
+        const moveDu = pos.u - prevPos.u;
+        const distM = Math.hypot(moveDs, moveDu);
+        if (Number.isFinite(distM)) {
+          speedMps = distM / dtS;
+        }
+      }
+      prevPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+      const exerting = speedMps > 5.5 || inWater;
+      const exertionNorm = Math.min(1, Math.max(0, (speedMps - 2) / 14 + (inWater ? 0.35 : 0)));
 
       envScratch.altitudeM = pos.h;
       envScratch.airDensity = airDensityApprox(spec, pos.h);
@@ -363,11 +403,23 @@ export function attachSurvivalBridge(
       envScratch.inWater = inWater;
       envScratch.inFreshwater = inFresh;
       envScratch.sheltered = sheltered;
-      envScratch.pressurized = false;
+      envScratch.pressurized = craftPressurized;
       envScratch.windMps = Math.max(0, pos.h * 0.01);
-      envScratch.exerting = false;
+      envScratch.exerting = exerting;
 
       stepSurvivalState(survival, envScratch, dtS, DEFAULT_SURVIVAL_TUNING);
+
+      audioBridge?.sync({
+        airDensity: survival.airDensity,
+        pressurized: survival.pressurized,
+        sheltered: survival.sheltered,
+        warmth: survival.warmth,
+        oxygen: survival.air,
+        exertion: Math.max(exertionNorm, survival.hazards.hypoxia ? 0.65 : 0),
+        chilled: survival.hazards.chilled,
+        hypoxic: survival.hazards.hypoxia,
+        active,
+      });
     }
     emitHud();
     return snapshot();
@@ -416,6 +468,7 @@ export function attachSurvivalBridge(
         survival.health = Math.min(100, survival.health + 10);
         survival.hazards.chilled = survival.warmth <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
         survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
+        audioBridge?.triggerActionCue('shelter-warmth');
       }
     } else if (detail.action === 'respawn') {
       survival.hydration = DEFAULT_SURVIVAL_TUNING.respawnHydration;
@@ -427,8 +480,15 @@ export function attachSurvivalBridge(
       survival.respawnCount += 1;
       survival.sheltered = true;
       survival.hazards.sheltered = true;
+      survival.hazards.dehydrated = false;
+      survival.hazards.hungry = false;
+      survival.hazards.chilled = false;
+      survival.hazards.hypoxia = false;
+      survival.hazards.overheated = false;
+      survival.hazards.fallImpact = false;
       survival.hazards.incapacitated = false;
       survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
+      audioBridge?.triggerActionCue(survival.pressurized ? 'visor-seal' : 'stamina-recover');
     }
     if (curSpec) savePackToStorage(curKey, pack);
     emitHud();
@@ -446,8 +506,9 @@ export function attachSurvivalBridge(
     } else if (detail.action === 'drop-slot' && typeof detail.slotIndex === 'number') {
       dropPackSlot(pack, detail.slotIndex, detail.quantity ?? 1);
     } else if (detail.action === 'clear-overflow') {
-      while (pack.weightKg > pack.maxWeightKg && pack.slots.length > 0) {
-        dropPackSlot(pack, pack.slots.length - 1, 1);
+      let steps = 0;
+      while (pack.weightKg > pack.maxWeightKg && pack.slots.length > 0 && steps++ < 4096) {
+        if (!dropPackSlot(pack, pack.slots.length - 1, 1)) break;
       }
     }
     if (curSpec) savePackToStorage(curKey, pack);
@@ -472,10 +533,42 @@ export function attachSurvivalBridge(
   doc?.addEventListener(INVENTORY_ACTION_EVENT, onInventoryAction);
   win?.addEventListener('keydown', onKeyDown as EventListener);
 
+  const simChannel = (
+    app as {
+      sim?: {
+        on?: (
+          fn: (msg: { type?: string; telemetry?: { mounted?: boolean; tier?: string } }) => void,
+        ) => () => void;
+      };
+    }
+  ).sim;
+  const offSim = simChannel?.on?.((msg) => {
+    if (stopped || !active || !msg || typeof msg !== 'object') return;
+    if (msg.type === 'craft' && msg.telemetry && typeof msg.telemetry === 'object') {
+      const nextPress = msg.telemetry.mounted === true && msg.telemetry.tier === 'ship';
+      if (nextPress !== craftPressurized) {
+        craftPressurized = nextPress;
+        survival.pressurized = nextPress;
+        audioBridge?.sync({
+          airDensity: survival.airDensity,
+          pressurized: craftPressurized,
+          sheltered: survival.sheltered,
+          warmth: survival.warmth,
+          oxygen: survival.air,
+          exertion: 0,
+          chilled: survival.hazards.chilled,
+          hypoxic: survival.hazards.hypoxia,
+          active,
+        });
+      }
+    }
+  });
+
   const unsubRing = app.onRingChange?.((next) => {
     if (stopped) return;
     if (curSpec) savePackToStorage(curKey, pack);
     resetForRing(next.spec);
+    audioBridge?.onRingSwap(next.spec);
     emitHud();
   });
 
@@ -486,7 +579,7 @@ export function attachSurvivalBridge(
         }, intervalMs)
       : undefined;
 
-  emitHud();
+  sampleNow();
   obs.event('survival.boot', { ringKey: curKey });
 
   return {
@@ -509,7 +602,9 @@ export function attachSurvivalBridge(
       active = false;
       visible = false;
       if (timer !== undefined) globalThis.clearInterval(timer);
+      offSim?.();
       unsubRing?.();
+      audioBridge?.stop();
       doc?.removeEventListener(SURVIVAL_READY_EVENT, onReady);
       doc?.removeEventListener(INVENTORY_READY_EVENT, onReady);
       doc?.removeEventListener(SURVIVAL_ACTION_EVENT, onSurvivalAction);

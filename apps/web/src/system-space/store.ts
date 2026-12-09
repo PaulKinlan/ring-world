@@ -93,13 +93,19 @@ function formatRingTitle(slug: string): string {
 function sanitizeEntry(raw: unknown): UniverseSystemEntry | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
-  if (typeof r.id !== 'string' || r.id.length === 0 || r.id.length > 80) return null;
-  if (typeof r.name !== 'string' || r.name.length === 0 || r.name.length > 80) return null;
+  if (typeof r.id !== 'string' || r.id.length > 80) return null;
+  const id = r.id.trim();
+  if (id.length === 0) return null;
+  if (typeof r.name !== 'string' || r.name.length > 80) return null;
+  const name = r.name.trim();
+  if (name.length === 0) return null;
+  const starClass = typeof r.starClass === 'string' ? r.starClass.trim() : '';
+  const ringClass = typeof r.ringClass === 'string' ? r.ringClass.trim() : '';
   return {
-    id: r.id,
-    name: r.name,
-    starClass: typeof r.starClass === 'string' && r.starClass ? r.starClass : 'yellow',
-    ringClass: typeof r.ringClass === 'string' && r.ringClass ? r.ringClass : 'great',
+    id,
+    name,
+    starClass: starClass || 'yellow',
+    ringClass: ringClass || 'great',
     xNorm:
       typeof r.xNorm === 'number' && Number.isFinite(r.xNorm)
         ? Math.max(0.08, Math.min(0.92, r.xNorm))
@@ -117,7 +123,7 @@ function sanitizeEntry(raw: unknown): UniverseSystemEntry | null {
     address:
       typeof r.address === 'string' && r.address.startsWith('/r/')
         ? r.address
-        : `/r/${encodeURIComponent(r.id)}`,
+        : `/r/${encodeURIComponent(id)}`,
   };
 }
 

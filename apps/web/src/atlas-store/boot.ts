@@ -61,13 +61,24 @@ export function bindAtlasChannel(
       : null;
 
   const off = link.onAtlas((snapshot) => {
-    if (stopped || snapshot.ringKey !== activeRingKey) return;
+    if (
+      stopped ||
+      !snapshot ||
+      typeof snapshot !== 'object' ||
+      snapshot.ringKey !== activeRingKey
+    ) {
+      return;
+    }
     if (!loadSettled) {
       earlySnapshot = snapshot;
       return;
     }
     if (rejectedForVisit) return;
-    store.save(snapshot);
+    try {
+      store.save(snapshot);
+    } catch {
+      // Storage failure must not throw inside sim listener callbacks.
+    }
   });
 
   const deliver = (snapshot: AtlasSnapshot | null): AtlasSnapshot | null => {
@@ -78,17 +89,35 @@ export function bindAtlasChannel(
     loadSettled = true;
     const buffered = earlySnapshot;
     earlySnapshot = null;
-    if (snapshot === null && opts.wasRejected?.()) {
-      rejectedForVisit = true;
+    if (snapshot === null) {
+      try {
+        if (opts.wasRejected?.()) rejectedForVisit = true;
+      } catch {
+        // Ignore observer errors so loadAtlas still fires.
+      }
     }
-    link.sendLoadAtlas(snapshot);
+    try {
+      link.sendLoadAtlas(snapshot);
+    } catch {
+      // Sim channel may be closed during teardown; avoid unhandled rejection on `ready`.
+    }
     if (snapshot === null && !rejectedForVisit && buffered !== null) {
-      store.save(buffered);
+      try {
+        store.save(buffered);
+      } catch {
+        // Storage failure must not turn `ready` into an unhandled rejection.
+      }
     }
     return snapshot;
   };
 
-  const ready = store.load(activeRingKey).then(deliver, () => deliver(null));
+  let loadPromise: Promise<AtlasSnapshot | null>;
+  try {
+    loadPromise = Promise.resolve(store.load(activeRingKey));
+  } catch {
+    loadPromise = Promise.resolve(null);
+  }
+  const ready = loadPromise.then(deliver, () => deliver(null));
 
   return {
     ready,
@@ -96,7 +125,11 @@ export function bindAtlasChannel(
       if (stopped) return;
       stopped = true;
       earlySnapshot = null;
-      off();
+      try {
+        off();
+      } catch {
+        // Isolate unsubscribe errors during teardown.
+      }
     },
   };
 }
@@ -110,43 +143,84 @@ export function attachAtlasStore(
   app: Pick<App, 'spec' | 'sim' | 'onRingChange'>,
   opts: AttachAtlasStoreOptions = {},
 ): () => void {
-  if (!app.spec || !app.sim) return () => {};
+  if (!app?.spec || !app.sim) return () => {};
+  let activeKey: RingKey;
+  try {
+    activeKey = ringKey(app.spec);
+  } catch {
+    return () => {};
+  }
   const link = channelAtlasLink(app.sim);
   let disposed = false;
-  let activeKey = ringKey(app.spec);
-  let rejected = false;
+  let currentVisit = { key: activeKey, rejected: false };
+  const remainingInitialSnapshots = opts.initialSnapshots ? new Map(opts.initialSnapshots) : null;
+  const consumeInitialSnapshot = (
+    key: RingKey,
+    fallback: AtlasSnapshot | null,
+  ): AtlasSnapshot | null => {
+    if (remainingInitialSnapshots?.has(key)) {
+      const snap = remainingInitialSnapshots.get(key) ?? null;
+      remainingInitialSnapshots.delete(key);
+      return snap;
+    }
+    return fallback;
+  };
   const store = createAtlasStore({
     ...opts,
     onRejected: (rk, info) => {
-      if (rk === activeKey) rejected = true;
-      opts.onRejected?.(rk, info);
+      if (rk === currentVisit.key) currentVisit.rejected = true;
+      try {
+        opts.onRejected?.(rk, info);
+      } catch {
+        // Isolate observer callback errors.
+      }
     },
   });
-  const initialSnapshot = opts.initialSnapshots?.get(activeKey) ?? opts.initialSnapshot ?? null;
+  const firstVisit = currentVisit;
   let binding = bindAtlasChannel(link, activeKey, store, {
-    wasRejected: () => rejected,
-    initialSnapshot,
+    wasRejected: () => firstVisit.rejected,
+    initialSnapshot: consumeInitialSnapshot(activeKey, opts.initialSnapshot ?? null),
   });
 
   const offRing = app.onRingChange?.((next) => {
-    if (disposed) return;
-    const nextKey = ringKey(next.spec);
+    if (disposed || !next?.spec) return;
+    let nextKey: RingKey;
+    try {
+      nextKey = ringKey(next.spec);
+    } catch {
+      return;
+    }
     if (nextKey === activeKey) return;
-    binding.stop();
+    try {
+      binding.stop();
+    } catch {
+      // Continue switching rings even if prior binding teardown throws.
+    }
     void store.flush();
     activeKey = nextKey;
-    rejected = false;
+    const visit = { key: activeKey, rejected: false };
+    currentVisit = visit;
     binding = bindAtlasChannel(link, activeKey, store, {
-      wasRejected: () => rejected,
-      initialSnapshot: opts.initialSnapshots?.get(activeKey) ?? null,
+      wasRejected: () => visit.rejected,
+      initialSnapshot: consumeInitialSnapshot(activeKey, null),
     });
   });
 
   return () => {
     if (disposed) return;
     disposed = true;
-    offRing?.();
-    binding.stop();
-    void store.flush().finally(() => store.dispose());
+    try {
+      offRing?.();
+    } catch {
+      // Isolate ring-change unsubscribe so binding & store still clean up.
+    }
+    try {
+      binding.stop();
+    } catch {
+      // Isolate binding teardown so store flush & dispose still run.
+    }
+    void store.flush().finally(() => {
+      store.dispose();
+    });
   };
 }

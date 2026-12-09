@@ -9,6 +9,7 @@ import { ECOLOGY_MAX_SPECIES } from '../layout.ts';
 import { ECOLOGY_STEP_KERNEL_WASM_B64 } from './bytes.ts';
 
 const MEM_BASE_DYNAMIC = 4096;
+const MAX_WASM_BYTES = 32 * 1024 * 1024;
 const MAX_WASM_LINKS = 256;
 const TARGET_BAND_CELLS = 2048;
 
@@ -125,24 +126,29 @@ function bindViews(exports: EcologyKernelExports): EcologyKernelRuntime {
   };
 }
 
-function refreshViewsIfGrown(rt: EcologyKernelRuntime): void {
-  const { buffer } = rt.exports.mem;
-  if (rt.buffer === buffer) return;
-  const fresh = bindViews(rt.exports);
-  rt.buffer = fresh.buffer;
-  rt.u16 = fresh.u16;
-  rt.i16 = fresh.i16;
-  rt.roleIds = fresh.roleIds;
-  rt.optTemp = fresh.optTemp;
-  rt.invTol = fresh.invTol;
-  rt.carrying = fresh.carrying;
-  rt.migRate = fresh.migRate;
-  rt.effGrowth = fresh.effGrowth;
-  rt.baseMort = fresh.baseMort;
-  rt.linkCons = fresh.linkCons;
-  rt.linkRes = fresh.linkRes;
-  rt.linkIntake = fresh.linkIntake;
-  rt.linkEff = fresh.linkEff;
+function refreshViewsIfGrown(rt: EcologyKernelRuntime): boolean {
+  try {
+    const { buffer } = rt.exports.mem;
+    if (rt.buffer === buffer) return true;
+    const fresh = bindViews(rt.exports);
+    rt.buffer = fresh.buffer;
+    rt.u16 = fresh.u16;
+    rt.i16 = fresh.i16;
+    rt.roleIds = fresh.roleIds;
+    rt.optTemp = fresh.optTemp;
+    rt.invTol = fresh.invTol;
+    rt.carrying = fresh.carrying;
+    rt.migRate = fresh.migRate;
+    rt.effGrowth = fresh.effGrowth;
+    rt.baseMort = fresh.baseMort;
+    rt.linkCons = fresh.linkCons;
+    rt.linkRes = fresh.linkRes;
+    rt.linkIntake = fresh.linkIntake;
+    rt.linkEff = fresh.linkEff;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -240,17 +246,67 @@ export function stepEcologyColsWasm(
   const fw = grid.foodWeb;
   const linkCons = fw.linkConsumer;
   const linkCount = linkCons.length;
-  if (speciesCount <= 0 || speciesCount > ECOLOGY_MAX_SPECIES || linkCount > MAX_WASM_LINKS) {
+  if (
+    !Number.isSafeInteger(cols) ||
+    cols <= 0 ||
+    !Number.isSafeInteger(rows) ||
+    rows <= 0 ||
+    !Number.isSafeInteger(startCol) ||
+    !Number.isSafeInteger(colCount) ||
+    startCol < 0 ||
+    colCount <= 0 ||
+    startCol + colCount > cols ||
+    !Number.isSafeInteger(speciesCount) ||
+    speciesCount <= 0 ||
+    speciesCount > ECOLOGY_MAX_SPECIES ||
+    linkCount > MAX_WASM_LINKS
+  ) {
+    return false;
+  }
+
+  const totalCells = cols * rows;
+  const totalSlots = totalCells * speciesCount;
+  if (
+    !Number.isSafeInteger(totalSlots) ||
+    grid.current.length < totalSlots ||
+    grid.next.length < totalSlots ||
+    grid.suitabilityQ16.length < totalSlots ||
+    grid.baseTempC.length < totalCells ||
+    grid.damageQ16.length < totalCells ||
+    grid.optTempTenths.length < speciesCount ||
+    grid.invTempTolQ16.length < speciesCount ||
+    fw.roleIds.length < speciesCount ||
+    fw.carryingScaleQ16.length < speciesCount ||
+    effMigRate.length < speciesCount ||
+    effGrowth.length < speciesCount ||
+    effBaseMort.length < speciesCount ||
+    (intakeActive &&
+      linkCount > 0 &&
+      (fw.linkResource.length < linkCount ||
+        effLinkIntake.length < linkCount ||
+        fw.linkEfficiencyQ16.length < linkCount))
+  ) {
     return false;
   }
 
   const rt = getRuntime();
-  if (rt === null) return false;
-  refreshViewsIfGrown(rt);
+  if (rt === null || !refreshViewsIfGrown(rt)) return false;
 
   const maxBandCols = Math.min(colCount, Math.max(1, Math.floor(TARGET_BAND_CELLS / rows)));
   const colSpStride = rows * speciesCount;
   const maxHaloCols = maxBandCols + 2;
+
+  const estBytes =
+    MEM_BASE_DYNAMIC +
+    maxHaloCols * colSpStride * 4 +
+    (hasTempShift ? maxHaloCols * rows * 2 : 0) +
+    maxBandCols * colSpStride * 2 +
+    (runBiology ? maxBandCols * rows * 2 : 0) +
+    (hasTempShift || hasWetShift ? 3 * colSpStride * 2 : 0) +
+    64;
+  if (!Number.isSafeInteger(estBytes) || estBytes > MAX_WASM_BYTES) {
+    return false;
+  }
 
   const curPtr = MEM_BASE_DYNAMIC;
   const suitPtr = align8(curPtr + maxHaloCols * colSpStride * 2);
@@ -259,6 +315,7 @@ export function stepEcologyColsWasm(
   const dmgPtr = align8(nextPtr + maxBandCols * colSpStride * 2);
   const colSuitPtr = align8(dmgPtr + (runBiology ? maxBandCols * rows * 2 : 0));
   const totalBytes = colSuitPtr + (hasTempShift || hasWetShift ? 3 * colSpStride * 2 : 0);
+  if (totalBytes > MAX_WASM_BYTES) return false;
 
   if (totalBytes > rt.buffer.byteLength) {
     const pagesNeeded = Math.ceil((totalBytes - rt.buffer.byteLength) / 65_536);
@@ -267,7 +324,7 @@ export function stepEcologyColsWasm(
     } catch {
       return false;
     }
-    refreshViewsIfGrown(rt);
+    if (!refreshViewsIfGrown(rt)) return false;
   }
 
   // Upload per-step hoisted species & trophic-link tables into [0, 4096).
@@ -352,22 +409,26 @@ export function stepEcologyColsWasm(
       u16.set(damageArr.subarray(bStart * rows, (bStart + bCols) * rows), dmgWord);
     }
 
-    stepBandFn(
-      bCols,
-      rows,
-      speciesCount,
-      linkCount,
-      curPtr,
-      suitPtr,
-      tempPtr,
-      nextPtr,
-      dmgPtr,
-      colSuitPtr,
-      clampedDelta,
-      wetBlend,
-      damageRecovery,
-      flags,
-    );
+    try {
+      stepBandFn(
+        bCols,
+        rows,
+        speciesCount,
+        linkCount,
+        curPtr,
+        suitPtr,
+        tempPtr,
+        nextPtr,
+        dmgPtr,
+        colSuitPtr,
+        clampedDelta,
+        wetBlend,
+        damageRecovery,
+        flags,
+      );
+    } catch {
+      return false;
+    }
 
     nextArr.set(u16.subarray(nextWord, nextWord + bandSpLen), bStart * colSpStride);
     if (copyOutDmg) {

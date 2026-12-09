@@ -2,7 +2,7 @@
 // Targets the weighted geometric mean between the 50th and 90th percentiles, excludes pixels inside
 // the star disc and extreme star-disc emitters, and adapts asymmetrically in log2 stops (~1 s up
 // when the scene brightens, ~3 s down when the scene darkens) to match eye adaptation without pump.
-import { FRAME_UNIFORMS_WGSL, QUALITY_LEVEL_OF, type Quality, type RingSpec } from '@arcward/core';
+import { FRAME_UNIFORMS_WGSL, type Quality, type RingSpec } from '@arcward/core';
 import { composeWgsl } from '../wgsl/compose.ts';
 import exposureHistogramBodyWgsl from './exposure.wgsl?raw';
 
@@ -226,10 +226,16 @@ export function exposureRangeForRing(
 }
 
 /** Pixel sampling stride for the compute histogram; keeps full accuracy on small test textures. */
-export function histogramStrideForQuality(quality: Quality, width: number, height: number): number {
-  if (!Number.isFinite(width) || !Number.isFinite(height) || Math.min(width, height) < 256)
-    return 1;
-  return QUALITY_LEVEL_OF[quality] === 'laptop' ? 16 : 8;
+export function histogramStrideForQuality(
+  _quality: Quality,
+  width: number,
+  height: number,
+): number {
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return 1;
+  const minDim = Math.min(width, height);
+  if (minDim < 256) return 1;
+  if (minDim >= 900) return 32;
+  return minDim >= 512 ? 24 : 16;
 }
 
 /** Maps linear HDR luminance to a histogram bucket in `[0, 63]`, or `-1` if excluded. */
@@ -689,7 +695,6 @@ export class ExposureStage {
     p[17] = starRadianceCutoff;
     p[18] = 1 / width;
     p[19] = 1 / height;
-    this.#needsReset = false;
 
     this.#device.queue.writeBuffer(
       this.#paramsBuffer,
@@ -717,6 +722,7 @@ export class ExposureStage {
       this.#histBindGroups.set(opts.sceneView, cached);
     }
     this.#histBindGroup = cached.group;
+    this.#needsReset = false;
 
     const sampleW = Math.ceil(width / stride);
     const sampleH = Math.ceil(height / stride);

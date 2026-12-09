@@ -47,17 +47,20 @@ fn vs(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) inst: u32,
 ) -> VOut {
-  let quad = u.quads[inst];
+  let quadIdx = min(inst, 15u);
+  let quad = u.quads[quadIdx];
   let corner = vec2<f32>(
     select(0.0, 1.0, vid == 1u || vid == 4u || vid == 5u),
     select(0.0, 1.0, vid == 2u || vid == 3u || vid == 5u),
   );
   let ndc = mix(quad.rect.xy, quad.rect.zw, corner);
   let nearP = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let validW = abs(nearP.w) > 1e-6;
+  let safeW = select(1.0, nearP.w, validW);
   var out: VOut;
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
-  out.ray = nearP.xyz / select(nearP.w, 1.0, abs(nearP.w) <= 1e-12);
-  out.quadIdx = inst;
+  out.ray = select(vec3<f32>(0.0, 0.0, 1.0), nearP.xyz / safeW, validW);
+  out.quadIdx = quadIdx;
   return out;
 }
 
@@ -243,8 +246,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let ddy = dpdy(dir);
   let pixAng = max(sqrt(max(dot(ddx, ddx), dot(ddy, ddy))), 1e-5);
 
-  let q = u.quads[in.quadIdx];
-  let kind = u32(q.d.x + 0.5);
+  let q = u.quads[min(in.quadIdx, 15u)];
+  let kind = u32(max(q.d.x + 0.5, 0.0));
   if (kind == SIGNAL_KIND_THRUSTER) {
     return vec4<f32>(evalThrusterQuad(dir, q, pixAng), 0.0);
   }

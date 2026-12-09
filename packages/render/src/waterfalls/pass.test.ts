@@ -478,6 +478,14 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(waterfallsBodyWgsl).toContain('if (dims.x <= 0 || dims.y <= 0)');
     expect(waterfallsBodyWgsl).toContain('wallDist / max(absDy, 1e-9)');
 
+    // 7. WGSL fsVolume uses strictly ascending smoothstep(low < high, x) edges (#1741).
+    expect(waterfallsBodyWgsl).toContain('1.0 - smoothstep(0.35, 0.96, q.z)');
+    expect(waterfallsBodyWgsl).toContain('1.0 - smoothstep(0.25, 0.96, abs(q.z))');
+    expect(waterfallsBodyWgsl).toContain('1.0 - smoothstep(0.18, 0.94, radXY)');
+    expect(waterfallsBodyWgsl).not.toContain('smoothstep(0.96, 0.35');
+    expect(waterfallsBodyWgsl).not.toContain('smoothstep(0.96, 0.25');
+    expect(waterfallsBodyWgsl).not.toContain('smoothstep(0.94, 0.18');
+
     pass.destroy();
   });
 });

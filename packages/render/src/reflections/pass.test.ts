@@ -376,6 +376,29 @@ describe('ReflectionsPass contract', () => {
     ssr.encodeWetComposite(fakeEncoder, fakeView);
     expect(renderPassesBegun).toBe(3);
 
+    // Steady dry scenes skip wet flag readback on non-modulo-8 frames and re-poll on modulo-8.
+    wetFlagVal = 0;
+    for (let f = 0; f < 2; f++) {
+      ssr.prepare({ ...opts, sceneWidth: 96, sceneHeight: 64, frameIndex: 0 });
+      ssr.clearWetFlag(fakeEncoder);
+      ssr.readbackWetFlag(fakeEncoder);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(ssr.wetDrySkipped).toBe(true);
+    let readbackCopies = 0;
+    const origCopy = fakeEncoder.copyBufferToBuffer;
+    fakeEncoder.copyBufferToBuffer = (...a: unknown[]) => {
+      if (a[2] !== undefined && a[3] === 0 && a[4] === 4) readbackCopies++;
+      origCopy.apply(fakeEncoder, a as never);
+    };
+    ssr.prepare({ ...opts, sceneWidth: 96, sceneHeight: 64, frameIndex: 3 });
+    ssr.readbackWetFlag(fakeEncoder);
+    expect(readbackCopies).toBe(0);
+    ssr.prepare({ ...opts, sceneWidth: 96, sceneHeight: 64, frameIndex: 8 });
+    ssr.readbackWetFlag(fakeEncoder);
+    expect(readbackCopies).toBe(1);
+    fakeEncoder.copyBufferToBuffer = origCopy;
+
     probe.destroy();
     ssr.destroy();
     expect(textures.every((t) => t.destroyed)).toBe(true);

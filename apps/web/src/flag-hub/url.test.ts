@@ -1,0 +1,144 @@
+// Pure unit tests for sanitizeFlagList and buildFlagHubUrl edge cases (Refs #1413, #1793).
+import { ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { buildFlagHubUrl, sanitizeFlagList } from './url.ts';
+
+function fakeApp(
+  opts: { withSpec?: boolean; withCurrentView?: boolean; withLiveView?: boolean } = {},
+): App {
+  const { withSpec = true, withCurrentView = true, withLiveView = true } = opts;
+  const spec = ringSpecFromName('amber-reach').spec;
+  return {
+    spec: withSpec ? spec : undefined,
+    address: withSpec
+      ? { ring: 'amber-reach', overrides: { ringClass: 'great' }, flags: ['flag-hub'] }
+      : undefined,
+    flags: ['flag-hub'],
+    readCurrentView: withCurrentView
+      ? () => ({
+          pos: { ts0: 1, s: 120, u: -15, h: 24 },
+          look: [0.25, -0.1] as const,
+          timeS: 7200,
+          mode: 'walk' as const,
+        })
+      : undefined,
+    readLiveView: withLiveView
+      ? () => ({
+          tick: 4,
+          pos: { ts0: 3, s: 50, u: 8, h: 16 },
+          look: [0.4, 0.2] as const,
+        })
+      : undefined,
+  } as unknown as App;
+}
+
+describe('flag-hub/url (#1413, #1793)', () => {
+  it('sanitizeFlagList trims, lowercases, deduplicates, strips invalid tokens, and is idempotent', () => {
+    const dirty = [
+      '  Fauna ',
+      'TRANSIT',
+      'fauna',
+      '',
+      '   ',
+      'bad flag!',
+      'sql=1',
+      'slash/flag',
+      'under_score',
+      'm15-hifi',
+      'audio-2',
+    ];
+    const clean = sanitizeFlagList(dirty);
+    expect(clean).toEqual(['audio-2', 'fauna', 'm15-hifi', 'transit']);
+    expect(sanitizeFlagList(clean)).toEqual(clean);
+
+    // Non-string entries are safely skipped at runtime without throwing.
+    const mixed = [null, 42, 'Gear', undefined, 'survival'] as unknown as string[];
+    expect(sanitizeFlagList(mixed)).toEqual(['gear', 'survival']);
+  });
+
+  it('buildFlagHubUrl preserves ring path, view pose, supported query params, and hash when spec is active', () => {
+    const app = fakeApp();
+    const first = buildFlagHubUrl(app, ['Transit', 'bad flag', 'fauna', 'transit'], {
+      pathname: '/r/amber-reach',
+      search: '?q=high&telemetry=off&tour=1&flags=old',
+      hash: '#view=1',
+    });
+
+    expect(first.startsWith('/r/amber-reach/')).toBe(true);
+    expect(first).toContain('class=great');
+    expect(first).toContain('flags=fauna,transit');
+    expect(first).toContain('q=high');
+    expect(first).toContain('telemetry=off');
+    expect(first).toContain('tour=1');
+    expect(first.endsWith('#view=1')).toBe(true);
+
+    // Idempotence: feeding the generated relative URL back in with same view/flags yields exact match.
+    const [pathAndQuery, hashPart] = first.split('#');
+    const [pathname, searchPart] = (pathAndQuery ?? '/').split('?');
+    const second = buildFlagHubUrl(app, ['fauna', 'transit'], {
+      pathname: pathname ?? '/r/amber-reach',
+      search: searchPart ? `?${searchPart}` : '',
+      hash: hashPart ? `#${hashPart}` : '',
+    });
+    expect(second).toBe(first);
+  });
+
+  it('buildFlagHubUrl omits flags query param when sanitized list is empty', () => {
+    const app = fakeApp();
+    const onlyInvalid = buildFlagHubUrl(app, ['bad flag!', 'nope/no', ''], {
+      pathname: '/r/amber-reach',
+      search: '?q=low&telemetry=on&flags=flag-hub',
+      hash: '#h',
+    });
+    expect(onlyInvalid).not.toContain('flags=');
+    expect(onlyInvalid).toContain('q=low');
+    expect(onlyInvalid).toContain('telemetry=on');
+    expect(onlyInvalid.endsWith('#h')).toBe(true);
+  });
+
+  it('falls back cleanly from readCurrentView to readLiveView to base address', () => {
+    const liveOnly = fakeApp({ withCurrentView: false, withLiveView: true });
+    const liveUrl = buildFlagHubUrl(liveOnly, ['gear'], {
+      pathname: '/r/amber-reach',
+      search: '?q=high',
+      hash: '',
+    });
+    expect(liveUrl).toContain('/r/amber-reach');
+    expect(liveUrl).toContain('flags=gear');
+    expect(liveUrl).toContain('q=high');
+
+    const noViews = fakeApp({ withCurrentView: false, withLiveView: false });
+    const baseUrl = buildFlagHubUrl(noViews, ['fauna'], {
+      pathname: '/r/amber-reach',
+      search: '?telemetry=on',
+      hash: '#top',
+    });
+    expect(baseUrl).toContain('/r/amber-reach');
+    expect(baseUrl).toContain('flags=fauna');
+    expect(baseUrl).toContain('telemetry=on');
+    expect(baseUrl.endsWith('#top')).toBe(true);
+  });
+
+  it('preserves unrelated query params and hash cleanly before spec/address resolve', () => {
+    const preSpec = fakeApp({ withSpec: false });
+    const withFlags = buildFlagHubUrl(preSpec, ['Survival', 'flag-hub', 'invalid!'], {
+      pathname: '/r/verdant-halo',
+      search: '?custom=keep&q=low&tour=1&flags=old',
+      hash: '#anchor',
+    });
+    expect(withFlags).toContain('/r/verdant-halo?');
+    expect(withFlags).toContain('custom=keep');
+    expect(withFlags).toContain('q=low');
+    expect(withFlags).toContain('tour=1');
+    expect(withFlags).toContain('flags=flag-hub%2Csurvival');
+    expect(withFlags.endsWith('#anchor')).toBe(true);
+
+    const cleared = buildFlagHubUrl(preSpec, [], {
+      pathname: '/r/verdant-halo',
+      search: '?custom=keep&flags=flag-hub',
+      hash: '#anchor',
+    });
+    expect(cleared).toBe('/r/verdant-halo?custom=keep#anchor');
+  });
+});

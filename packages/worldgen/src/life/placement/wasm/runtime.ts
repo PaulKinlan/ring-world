@@ -224,13 +224,15 @@ export function getPlacementNoiseKernel(): PlacementNoiseKernel | null {
         const b = builder | 0;
         const f = fbm | 0;
         const r = ridged | 0;
+        const lp = Number.isFinite(localPeriodS) ? localPeriodS : 0;
+        const bp = Number.isFinite(builderPeriodS) ? builderPeriodS : 0;
         if (
           ringReady &&
           b === lastBuilder &&
           f === lastFbm &&
           r === lastRidged &&
-          localPeriodS === lastLocalPeriod &&
-          builderPeriodS === lastBuilderPeriod
+          lp === lastLocalPeriod &&
+          bp === lastBuilderPeriod
         ) {
           return;
         }
@@ -238,31 +240,164 @@ export function getPlacementNoiseKernel(): PlacementNoiseKernel | null {
         lastBuilder = b;
         lastFbm = f;
         lastRidged = r;
-        lastLocalPeriod = localPeriodS;
-        lastBuilderPeriod = builderPeriodS;
+        lastLocalPeriod = lp;
+        lastBuilderPeriod = bp;
         ringReady = true;
       },
       ensureCoverSeed(coverSeed, coverPeriodS) {
         const c = coverSeed | 0;
-        if (coverReady && c === lastCoverSeed && coverPeriodS === lastCoverPeriod) return;
+        const cp = Number.isFinite(coverPeriodS) ? coverPeriodS : 0;
+        if (coverReady && c === lastCoverSeed && cp === lastCoverPeriod) return;
         p1.set_cover_seed(c);
         lastCoverSeed = c;
-        lastCoverPeriod = coverPeriodS;
+        lastCoverPeriod = cp;
         coverReady = true;
       },
       ensureClumpSeed(clumpSeed, clumpPeriodS) {
         const c = clumpSeed | 0;
-        if (clumpReady && c === lastClumpSeed && clumpPeriodS === lastClumpPeriod) return;
+        const cp = Number.isFinite(clumpPeriodS) ? clumpPeriodS : 0;
+        if (clumpReady && c === lastClumpSeed && cp === lastClumpPeriod) return;
         p1.set_clump_seed(c);
         lastClumpSeed = c;
-        lastClumpPeriod = clumpPeriodS;
+        lastClumpPeriod = cp;
         clumpReady = true;
       },
       prepareTileRank: p1.prepare_tile_rank,
-      scanSpeciesPass1: p1.scan_species_pass1,
-      evalCenter: nz.eval_center,
-      evalDxPair: nz.eval_dx_pair,
-      evalDyPair: nz.eval_dy_pair,
+      scanSpeciesPass1(
+        spIndex,
+        acceptSeed,
+        posSeed,
+        baseCellLo,
+        baseCellU,
+        cyStart,
+        cyEnd,
+        maxAcceptU32,
+        baseTs0,
+        uTileMin,
+        invHalfW,
+        invTilesAround0,
+        provPeriodS,
+        coverPx,
+        clumpPx,
+        maxCellProb,
+        densityPerM2,
+        maxMatCover,
+        clump,
+        singleProvCover,
+        activeCount,
+      ) {
+        if (
+          !Number.isInteger(cyStart) ||
+          !Number.isInteger(cyEnd) ||
+          cyStart < 0 ||
+          cyEnd > 64 ||
+          cyStart >= cyEnd ||
+          !Number.isInteger(activeCount) ||
+          activeCount < 0 ||
+          activeCount > 16 ||
+          !Number.isFinite(coverPx) ||
+          coverPx <= 0 ||
+          !Number.isFinite(clumpPx) ||
+          clumpPx <= 0 ||
+          !Number.isFinite(provPeriodS) ||
+          provPeriodS <= 0 ||
+          !Number.isFinite(baseTs0) ||
+          !Number.isFinite(uTileMin) ||
+          !Number.isFinite(invHalfW) ||
+          !Number.isFinite(invTilesAround0) ||
+          !Number.isFinite(maxCellProb) ||
+          !Number.isFinite(densityPerM2) ||
+          !Number.isFinite(maxMatCover) ||
+          !Number.isFinite(clump) ||
+          !Number.isFinite(singleProvCover)
+        ) {
+          return 0;
+        }
+        try {
+          const count = p1.scan_species_pass1(
+            spIndex,
+            acceptSeed,
+            posSeed,
+            baseCellLo,
+            baseCellU,
+            cyStart,
+            cyEnd,
+            maxAcceptU32,
+            baseTs0,
+            uTileMin,
+            invHalfW,
+            invTilesAround0,
+            provPeriodS,
+            coverPx,
+            clumpPx,
+            maxCellProb,
+            densityPerM2,
+            maxMatCover,
+            clump,
+            singleProvCover,
+            activeCount,
+          );
+          return count > 0 && count <= MAX_SURV_RECORDS ? count : 0;
+        } catch {
+          return 0;
+        }
+      },
+      evalCenter(xL, yL, xB, yB, localPx, builderPx, doRidged, terrace) {
+        if (
+          !Number.isFinite(xL) ||
+          !Number.isFinite(yL) ||
+          !Number.isFinite(xB) ||
+          !Number.isFinite(yB) ||
+          !Number.isFinite(localPx) ||
+          localPx <= 0 ||
+          !Number.isFinite(builderPx) ||
+          builderPx <= 0
+        ) {
+          out.fill(0);
+          return;
+        }
+        try {
+          nz.eval_center(xL, yL, xB, yB, localPx, builderPx, doRidged, terrace);
+        } catch {
+          out.fill(0);
+        }
+      },
+      evalDxPair(xLP, xLM, xBP, xBM, localPx, builderPx, doRidged, terrace) {
+        if (
+          !Number.isFinite(xLP) ||
+          !Number.isFinite(xLM) ||
+          !Number.isFinite(xBP) ||
+          !Number.isFinite(xBM) ||
+          !Number.isFinite(localPx) ||
+          localPx <= 0 ||
+          !Number.isFinite(builderPx) ||
+          builderPx <= 0
+        ) {
+          out.fill(0);
+          return;
+        }
+        try {
+          nz.eval_dx_pair(xLP, xLM, xBP, xBM, localPx, builderPx, doRidged, terrace);
+        } catch {
+          out.fill(0);
+        }
+      },
+      evalDyPair(yLP, yLM, yBP, yBM, doRidged, terrace) {
+        if (
+          !Number.isFinite(yLP) ||
+          !Number.isFinite(yLM) ||
+          !Number.isFinite(yBP) ||
+          !Number.isFinite(yBM)
+        ) {
+          out.fill(0);
+          return;
+        }
+        try {
+          nz.eval_dy_pair(yLP, yLM, yBP, yBM, doRidged, terrace);
+        } catch {
+          out.fill(0);
+        }
+      },
     };
   } catch {
     cached = null;

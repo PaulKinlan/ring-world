@@ -1,9 +1,10 @@
 import { measureBudget } from '@arcward/perfkit';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { ECOLOGY_Q_MAX } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachEcologyHud, ECOLOGY_HUD_EVENT, shouldIgnoreEcologyHotkey } from './boot.ts';
+import type { EcologyPortPayload } from './render-bridge.ts';
 
 function makeFakeApp(initialName = 'amber-arc') {
   let spec = ringSpecFromName(initialName).spec;
@@ -188,5 +189,152 @@ describe('ecology/boot (#1261)', () => {
     ctrl.stop();
     // Budget 0.5 ms/poll; fails only at 10x (5.0 ms) per AGENTS.md rule 9.
     expect(perPollMs).toBeLessThan(5.0);
+  });
+
+  it('streams sanitized ecology vitality & reducedMotion updates across MessagePort and clears on ring swap & stop()', async () => {
+    const { app, swapRing } = makeFakeApp('verdant-halo');
+    const channel = new MessageChannel();
+    const received: EcologyPortPayload[] = [];
+    channel.port2.addEventListener('message', (ev: MessageEvent) => {
+      received.push(ev.data as EcologyPortPayload);
+    });
+    channel.port2.start();
+
+    let motionListener: ((ev: MediaQueryListEvent) => void) | null = null;
+    const fakeWin = {
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: (_t: string, fn: (ev: MediaQueryListEvent) => void) => {
+          motionListener = fn;
+        },
+        removeEventListener: (_t: string, fn: (ev: MediaQueryListEvent) => void) => {
+          if (motionListener === fn) motionListener = null;
+        },
+      }),
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {
+        return true;
+      },
+    } as unknown as Window;
+
+    const ctrl = attachEcologyHud(app, {
+      win: fakeWin,
+      intervalMs: 0,
+      maxCells: 128,
+      warmupSteps: 2,
+      colsPerPoll: 4,
+      renderPort: channel.port1,
+    });
+
+    await new Promise((r) => setTimeout(r, 25));
+    expect(received.length).toBeGreaterThanOrEqual(1);
+    const first = received[0];
+    expect(first?.type).toBe('setState');
+    if (first?.type === 'setState') {
+      expect(first.reducedMotion).toBe(true);
+      expect(Number.isFinite(first.state.totalProducer)).toBe(true);
+    }
+
+    // Reduced-motion media query flip propagates immediately.
+    const fireMotion = motionListener as ((ev: MediaQueryListEvent) => void) | null;
+    fireMotion?.({ matches: false } as MediaQueryListEvent);
+    await new Promise((r) => setTimeout(r, 25));
+    const toggled = received.at(-1);
+    expect(toggled?.type).toBe('setState');
+    if (toggled?.type === 'setState') {
+      expect(toggled.reducedMotion).toBe(false);
+    }
+
+    // Ring hot-swap clears prior ring state before streaming the new ring.
+    const oldKey = ringKey(app.spec as NonNullable<App['spec']>);
+    swapRing('lapis-reef');
+    await new Promise((r) => setTimeout(r, 25));
+    expect(received.some((m) => m.type === 'clear' && m.ringKey === oldKey && !m.deactivate)).toBe(
+      true,
+    );
+    const afterSwap = received.at(-1);
+    expect(afterSwap?.type).toBe('setState');
+    if (afterSwap?.type === 'setState') {
+      expect(afterSwap.ringKey).toBe(ringKey(app.spec as NonNullable<App['spec']>));
+    }
+
+    // Teardown clears and deactivates the render pass cleanly.
+    ctrl.stop();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(received.at(-1)).toEqual({ type: 'clear', deactivate: true });
+    expect(motionListener).toBeNull();
+    channel.port2.close();
+  });
+
+  it('sanitizes NaN/Inf poll options, clamps negative applyLocalDamage, guards degenerate specs/hotkeys, and isolates stop() (#2010)', () => {
+    const { app, setTimeS } = makeFakeApp('verdant-halo');
+
+    // Non-finite colsPerPoll/maxCells/warmupSteps must fall back cleanly so stepping completes.
+    const ctrl = attachEcologyHud(app, {
+      intervalMs: 0,
+      colsPerPoll: Number.NaN,
+      maxCells: Number.POSITIVE_INFINITY,
+      warmupSteps: Number.NaN,
+    });
+    expect(ctrl.sampleNow()?.stepIndex).toBe(0);
+
+    // Negative damageQ16 must clamp to 0 (not wrap Uint16Array to 60536 / ~92% damage!).
+    expect(ctrl.applyLocalDamage(-5000)).toBe(true);
+    expect(ctrl.sampleNow()?.damage).toBe(0);
+    // Excessive damageQ16 must clamp to 1.0 (not wrap modulo 65536 to 0!).
+    expect(ctrl.applyLocalDamage(ECOLOGY_Q_MAX + 5000)).toBe(true);
+    expect(ctrl.sampleNow()?.damage).toBeCloseTo(1, 3);
+
+    // Stepping still advances to step 1 despite opts.colsPerPoll === NaN.
+    setTimeS(60);
+    let advanced = false;
+    for (let i = 0; i < 64; i++) {
+      const s = ctrl.sampleNow();
+      if (s && s.stepIndex >= 1) {
+        advanced = true;
+        break;
+      }
+    }
+    expect(advanced).toBe(true);
+    ctrl.stop();
+
+    // Degenerate RingSpec, missing readLiveView, and throwing unsubRing must not crash attach/stop.
+    let ringCb: ((next: AppRingUpdate) => void) | null = null;
+    const hostileApp = {
+      spec: { circumferenceM: 0, widthM: -10, seed: 1n } as unknown as App['spec'],
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringCb = fn;
+        return () => {
+          throw new Error('unsub boom');
+        };
+      },
+    } as unknown as App;
+    const ctrl2 = attachEcologyHud(hostileApp, { intervalMs: 0 });
+    expect(ctrl2.sampleNow()).toBeNull();
+    expect(() => ringCb?.(null as unknown as AppRingUpdate)).not.toThrow();
+    expect(() => ctrl2.stop()).not.toThrow();
+
+    // Nullish event/doc and hidden .aw-ui Clean View must ignore Shift+E cleanly.
+    expect(shouldIgnoreEcologyHotkey(null as unknown as KeyboardEvent, {} as Document)).toBe(true);
+    expect(
+      shouldIgnoreEcologyHotkey(
+        {
+          code: 'KeyE',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        {
+          activeElement: null,
+          documentElement: { classList: { contains: () => false } },
+          querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
+        } as unknown as Document,
+      ),
+    ).toBe(true);
   });
 });

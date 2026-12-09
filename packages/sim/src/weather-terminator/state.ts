@@ -104,7 +104,19 @@ export function setTerminatorWeatherClimateProvider(
  * O(1) zero-allocation no-op when `?flags=terminator-weather` is disabled.
  */
 export function stepTerminatorWeather(world: World): void {
-  if (!world.flags.has(TERMINATOR_WEATHER_FLAG)) return;
+  if (!world.flags.has(TERMINATOR_WEATHER_FLAG)) {
+    const existing = runtimes.get(world);
+    if (
+      existing &&
+      (existing.hasSample ||
+        existing.hasClimate ||
+        existing.lastRing !== null ||
+        existing.lastPhase !== 'none')
+    ) {
+      clearRuntimeState(existing);
+    }
+    return;
+  }
 
   const ring = world.ring;
   if (!ring) {
@@ -139,7 +151,8 @@ export function stepTerminatorWeather(world: World): void {
     rt.surfaceH = 0;
   }
 
-  if (!isFiniteRingPos(pos)) {
+  const rawAbsSM = pos.ts0 * TILE_BASE_M + pos.s;
+  if (!isFiniteRingPos(pos) || !Number.isFinite(rawAbsSM)) {
     evaluateTerminatorMicroclimateInto(
       ring,
       Number.NaN,
@@ -158,7 +171,7 @@ export function stepTerminatorWeather(world: World): void {
     return;
   }
 
-  const absSM = floorMod(pos.ts0 * TILE_BASE_M + pos.s, C);
+  const absSM = floorMod(rawAbsSM, C);
   const sNorm = absSM / C;
   const uNorm = Math.min(1, Math.max(-1, pos.u / (W * 0.5)));
 
@@ -167,7 +180,8 @@ export function stepTerminatorWeather(world: World): void {
     const ds = deltaPosS(rt.climateOrigin, pos, C);
     const du = pos.u - rt.climateOrigin.u;
     const distM = DEFAULT_TERMINATOR_WEATHER_TUNING.climateRefreshDistM;
-    if (ds * ds + du * du > distM * distM) {
+    const distSq = ds * ds + du * du;
+    if (!(distSq <= distM * distM)) {
       needClimateRefresh = true;
     }
   }
@@ -192,7 +206,8 @@ export function stepTerminatorWeather(world: World): void {
   }
 
   const sampleH = world.view.mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h;
-  const aglM = Math.max(0, sampleH - rt.surfaceH);
+  const rawAglM = sampleH - rt.surfaceH;
+  const aglM = Number.isFinite(rawAglM) ? Math.max(0, rawAglM) : 0;
 
   rt.evalOpts.wetness = rt.climate.wetness;
   rt.evalOpts.tempC = rt.climate.tempC;

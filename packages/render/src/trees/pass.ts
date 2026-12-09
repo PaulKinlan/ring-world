@@ -97,6 +97,7 @@ const BUCKET_GROUPS = 5; // 0: full opaque, 1: simple opaque, 2: full fade, 3: s
 const MESH_BUCKET_COUNT = MAX_TREE_VARIANTS * 4;
 const BUCKET_COUNT = MAX_TREE_VARIANTS * BUCKET_GROUPS;
 const COUNTERS_U32S = BUCKET_COUNT * 3; // counts, cursors, bucketBases
+const CHUNK_MASK_U32S = 512 * (MAX_INSTANCES_PER_TILE / 64) * 2; // 64-lane visibility bitmask per chunk
 const MESH_ARG_STRIDE_BYTES = 20; // 5 x u32 DrawIndexedIndirectArgs
 const IMPOSTOR_ARG_BASE_BYTES = MESH_BUCKET_COUNT * MESH_ARG_STRIDE_BYTES; // 5120
 const IMPOSTOR_ARG_STRIDE_BYTES = 16; // 4 x u32 DrawIndirectArgs
@@ -227,9 +228,10 @@ const TREE_IMP_VOUT_HOOKED = [
 const TREE_IMP_WIND_ANCHOR =
   '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent) + worldSharedWind;';
 const TREE_IMP_WIND_HOOKED = [
-  '  if (topMask > 0.0) {',
+  '  if (topMask > 0.0 && distM < 600.0) {',
+  '    let windFade = 1.0 - smoothstep(420.0, 600.0, distM);',
   '    let windPos = vec3<f32>(treeParams.windOrigin.x + ds, treeParams.windOrigin.y + du, baseH);',
-  '    let sharedWind = windOffset(windPos, 1.0 - topMask * topMask, phase, frame.wind);',
+  '    let sharedWind = windOffset(windPos, 1.0 - topMask * topMask, phase, frame.wind) * windFade;',
   '    worldSharedWind = vec3<f32>(sharedWind.x * cosTheta - sharedWind.z * sinTheta, sharedWind.y, sharedWind.x * sinTheta + sharedWind.z * cosTheta);',
   '  }',
   '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent) + worldSharedWind;',
@@ -370,7 +372,7 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
   let prevWindT = treeParams.wind.z;
   let prevWindStr = treeParams.wind.w;
   var prevCamRelPos = g.camRelPos;
-  if (topMask > 0.0 && (treeParams.wind.x != prevWindT || treeParams.wind.y != prevWindStr)) {
+  if (topMask > 0.0 && g.distM < 600.0 && (treeParams.wind.x != prevWindT || treeParams.wind.y != prevWindStr)) {
     let effScale = g.posScale.w;
     let phase = g.windMeta.x;
     let topSq = topMask * topMask;
@@ -386,7 +388,8 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
       treeParams.windOrigin.y + g.posScale.y,
       g.posScale.z,
     );
-    let prevSharedWind = windOffset(windPos, 1.0 - topSq, phase, prevFrameWind);
+    let windFade = 1.0 - smoothstep(420.0, 600.0, g.distM);
+    let prevSharedWind = windOffset(windPos, 1.0 - topSq, phase, prevFrameWind) * windFade;
     let sinTheta = g.rotTrig.z;
     let cosTheta = g.rotTrig.w;
     let prevWorldSharedWind = vec3<f32>(
@@ -966,20 +969,6 @@ export class TreePass implements RenderPass {
       this.#paletteDirty = false;
 
       this.#meshes = new TreeMeshCache(device, this.#poolClient, this.#ringKey);
-      const impostors = await ImpostorAtlas.create(device, this.#speciesPaletteBuffer);
-      if (gen !== this.#initGen) {
-        impostors.destroy();
-        return;
-      }
-      this.#impostors = impostors;
-      const shadowCaster = await TreeShadowCaster.create(device, {
-        syncForShadow: (ctx) => this.#syncForShadow(ctx),
-      });
-      if (gen !== this.#initGen) {
-        shadowCaster.destroy();
-        return;
-      }
-      this.#shadowCaster = shadowCaster;
       this.#createPackedPoolBuffer(device, cfg.capacity);
 
       this.#cullConfigBuffer = device.createBuffer({
@@ -1004,7 +993,7 @@ export class TreePass implements RenderPass {
       });
       this.#countersBuffer = device.createBuffer({
         label: 'trees counters',
-        size: COUNTERS_U32S * 4,
+        size: (COUNTERS_U32S + CHUNK_MASK_U32S) * 4,
         usage: GPUBufferUsage.STORAGE,
       });
       this.#indirectArgsBuffer = device.createBuffer({
@@ -1186,7 +1175,30 @@ export class TreePass implements RenderPass {
         depthCompare: 'equal',
       };
 
+      const impostorsPromise = ImpostorAtlas.create(device, this.#speciesPaletteBuffer).then(
+        (impostors) => {
+          if (gen !== this.#initGen) {
+            impostors.destroy();
+            return null;
+          }
+          this.#impostors = impostors;
+          return impostors;
+        },
+      );
+      const shadowCasterPromise = TreeShadowCaster.create(device, {
+        syncForShadow: (ctx) => this.#syncForShadow(ctx),
+      }).then((shadowCaster) => {
+        if (gen !== this.#initGen) {
+          shadowCaster.destroy();
+          return null;
+        }
+        this.#shadowCaster = shadowCaster;
+        return shadowCaster;
+      });
+
       const [
+        impostors,
+        shadowCaster,
         clearP,
         countP,
         prefixP,
@@ -1200,6 +1212,8 @@ export class TreePass implements RenderPass {
         meshFadePreP,
         impostorPreP,
       ] = await Promise.all([
+        impostorsPromise,
+        shadowCasterPromise,
         device.createComputePipelineAsync({
           label: 'trees cull clear',
           layout: cullLayout,
@@ -1318,7 +1332,7 @@ export class TreePass implements RenderPass {
         }),
       ]);
 
-      if (gen !== this.#initGen) return;
+      if (gen !== this.#initGen || !impostors || !shadowCaster) return;
       this.#clearPipeline = clearP;
       this.#countPipeline = countP;
       this.#prefixPipeline = prefixP;

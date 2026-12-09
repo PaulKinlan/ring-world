@@ -496,10 +496,127 @@ describe('PostPass contract and hook ordering', () => {
         quality: 'high',
         frameIndex: 6,
       });
+
+      // Partial targets with non-finite outputWidth/Height fall back to ctx.width/height cleanly (#1671).
+      const partialCtx = {
+        device: lifeMock.device,
+        encoder: makeGuardedEncoder(),
+        colorView: sourceView,
+        depthView: {} as GPUTextureView,
+        frameUniforms,
+        ring: skyPresetById('tuned').spec,
+        quality: 'high' as const,
+        width: 96,
+        height: 48,
+        resolvedHistory: true,
+        targets: {
+          historyWrite: sourceView,
+          outputWidth: Number.NaN,
+          outputHeight: 0,
+        },
+        outputView,
+        outputTexture,
+        outputFormat: 'rgba8unorm' as GPUTextureFormat,
+      } as unknown as PostFrameContext;
+      lifePass.encode(partialCtx);
+      expect(partialCtx.postToneMapHooksRan).toBe(true);
+
       lifePass.destroy();
       expect(lifeMock.textures.every((t) => t.destroyed)).toBe(true);
       expect(lifeMock.buffers.every((b) => b.destroyed)).toBe(true);
       expect(renderBegins).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves pending ExposureStage reset flag when prepare() throws before completing (#1671)', async () => {
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      TEXTURE_BINDING: 4,
+      STORAGE_BINDING: 8,
+      RENDER_ATTACHMENT: 16,
+    });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    try {
+      let shouldThrowWrite = true;
+      const writes: Float32Array[] = [];
+      const device = {
+        queue: {
+          writeBuffer(
+            _buf: GPUBuffer,
+            _offset: number,
+            data: ArrayBufferLike,
+            byteOffset = 0,
+            size = 0,
+          ) {
+            const view =
+              data instanceof ArrayBuffer
+                ? new Float32Array(data.slice(byteOffset, byteOffset + size))
+                : new Float32Array(0);
+            if (view.length === 20 && shouldThrowWrite) {
+              shouldThrowWrite = false;
+              throw new Error('simulated writeBuffer failure');
+            }
+            if (view.length === 20) writes.push(view);
+          },
+        },
+        createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+        createBindGroupLayout: () => ({}) as unknown as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as unknown as GPUPipelineLayout,
+        createShaderModule: () => ({}) as unknown as GPUShaderModule,
+        createComputePipeline: () => ({}) as unknown as GPUComputePipeline,
+        createRenderPipeline: () => ({}) as unknown as GPURenderPipeline,
+        createSampler: () => ({}) as unknown as GPUSampler,
+        createBindGroup: () => ({}) as unknown as GPUBindGroup,
+        createTexture: () => ({ createView: () => ({}), destroy() {} }) as unknown as GPUTexture,
+      } as unknown as GPUDevice;
+
+      const pass = createPostPass();
+      await pass.init(device, skyPresetById('tuned').spec);
+      pass.setDials({ bloom: 0 });
+
+      const enc = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder;
+      const opts = {
+        encoder: enc,
+        frameUniforms: {} as GPUBuffer,
+        sourceView: {} as GPUTextureView,
+        sourceWidth: 64,
+        sourceHeight: 32,
+        outputView: {} as GPUTextureView,
+        outputTexture: { width: 64, height: 32 } as unknown as GPUTexture,
+        outputFormat: 'rgba8unorm' as GPUTextureFormat,
+        quality: 'high' as const,
+        frameIndex: 0,
+      };
+
+      expect(() => pass.encodePost(opts)).toThrow('simulated writeBuffer failure');
+      // Retry frame must still carry resetFlag = 1 in ExposureParams slot 15.
+      expect(pass.encodePost({ ...opts, frameIndex: 1 })).toBe(true);
+      expect(writes[0]?.[15]).toBe(1);
+      // Following frame clears resetFlag to 0.
+      expect(pass.encodePost({ ...opts, frameIndex: 2 })).toBe(true);
+      expect(writes[1]?.[15]).toBe(0);
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

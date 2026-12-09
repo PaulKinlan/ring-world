@@ -25,6 +25,7 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { yieldAnimationFrame } from '../skeleton/frame-yield.ts';
+import { createTransitAudioBridge, type TransitAudioCreator } from './audio.ts';
 import {
   clampShadowFlickerHz,
   computePhysicalCarriageSpeedMps,
@@ -125,6 +126,12 @@ export interface AttachTransitBootOptions {
   readonly onRenderTelemetry?: (payload: TransitRenderBridgePayload | null) => void;
   /** Optional wall-clock override (ms) used for delta-time steps when timer ticks fire. */
   readonly nowMs?: () => number;
+  /** Enables Web Audio acoustics; defaults to `true` when `window.AudioContext` exists. */
+  readonly enableAudio?: boolean;
+  /** Optional test hook overriding `new AudioContext()` creation. */
+  readonly createAudioContext?: () => BaseAudioContext | null;
+  /** Optional test hook overriding `@arcward/audio` `startTransitAudio`. */
+  readonly createAudioHandle?: TransitAudioCreator;
   /** Defers distant trunk station materialization incrementally across frames so flag boot stays < 50 ms. */
   readonly progressiveTrunkScan?: boolean;
 }
@@ -135,6 +142,7 @@ interface ActiveRideState {
   readonly to: TransitStation;
   readonly direction: UiTransitDirection;
   readonly isRimExpress: boolean;
+  readonly preRideMode: 'walk' | 'fly';
   readonly totalDurationS: number;
   readonly visualSpeedMps: number;
   elapsedS: number;
@@ -280,6 +288,15 @@ export function attachTransitBoot(
   const renderSender: TransitRideSender | null = opts.renderPort
     ? createTransitRideSender(opts.renderPort)
     : null;
+  const audioBridge = createTransitAudioBridge({
+    spec: activeSpec,
+    doc,
+    win,
+    nowMs: opts.nowMs,
+    enableAudio: opts.enableAudio,
+    createAudioContext: opts.createAudioContext,
+    createAudioHandle: opts.createAudioHandle,
+  });
 
   const emitRenderTelemetry = (payload: TransitRenderBridgePayload | null): void => {
     opts.onRenderTelemetry?.(payload);
@@ -335,6 +352,7 @@ export function attachTransitBoot(
       if (d <= threshold && !discoveredIds.has(st.id)) {
         discoveredIds.add(st.id);
         discoveredStations.set(st.id, st);
+        if (!force && !ride) audioBridge.onStationDiscovered(st);
         obs.event('transit.station.discovered', {
           stationId: st.id,
           kind: st.kind,
@@ -488,6 +506,7 @@ export function attachTransitBoot(
     if (stopped || !activeSpec) return;
     const pos = readPlayerPos();
     discoverStationsAround(activeSpec, pos, forceScan);
+    if (!ride) audioBridge.syncIdle(pos, cachedNearby[0], activeSpec);
     dispatchPanel(buildSnapshot(activeSpec, pos));
   };
 
@@ -513,6 +532,7 @@ export function attachTransitBoot(
     ride = null;
     statusMessage = `Arrived at ${formatStationName(spec, activeRide.to)}.`;
     emitRenderTelemetry(null);
+    audioBridge.onArrival(activeRide.to, activeRide.direction, spec);
     obs.event('transit.ride.completed', {
       fromId: activeRide.from.id,
       toId: activeRide.to.id,
@@ -610,6 +630,15 @@ export function attachTransitBoot(
       },
       reducedMotion,
     });
+    audioBridge.syncRide({
+      spec: activeSpec,
+      altitudeM: ridePosScratch.h,
+      visualSpeedMps: ride.visualSpeedMps,
+      physicalSpeedMps,
+      direction: ride.direction,
+      isRimExpress: ride.isRimExpress,
+      nearestStation: ride.to,
+    });
 
     dispatchPanel(buildSnapshot(activeSpec, ridePosScratch));
   };
@@ -691,8 +720,9 @@ export function attachTransitBoot(
           break;
         }
 
-        const totalDurationS = normalizeCompressedRideS(route);
+        const totalDurationS = Math.max(1, normalizeCompressedRideS(route));
         const isRimExpress = fromSt.kind === 'rim-terminal' || toSt.kind === 'rim-terminal';
+        const preRideMode = app.readCurrentView?.()?.mode === 'fly' ? 'fly' : 'walk';
         const direction =
           detail.direction ??
           computeTransitDirection(activeSpec, fromSt.surfacePos, toSt.surfacePos);
@@ -703,6 +733,7 @@ export function attachTransitBoot(
           to: toSt,
           direction,
           isRimExpress,
+          preRideMode,
           totalDurationS,
           visualSpeedMps: route.distanceM / totalDurationS,
           elapsedS: 0,
@@ -717,6 +748,7 @@ export function attachTransitBoot(
           compressedRideS: Math.round(totalDurationS),
           isRimExpress,
         });
+        audioBridge.onDeparture(fromSt, direction, isRimExpress, activeSpec);
         tick(0.016);
         break;
       }
@@ -726,6 +758,7 @@ export function attachTransitBoot(
         ride = null;
         emitRenderTelemetry(null);
         const pos = readPlayerPos();
+        audioBridge.onAbort(pos, activeSpec);
         app.sim?.send({
           v: PROTOCOL_VERSION,
           type: 'setMode',
@@ -801,11 +834,18 @@ export function attachTransitBoot(
   const removeRingChange = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
     progressiveGen++;
+    const interruptedRide = ride;
+    ride = null;
+    emitRenderTelemetry(null);
+    if (interruptedRide) {
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: interruptedRide.preRideMode });
+    }
     activeSpec = next.spec;
     ctx = null;
-    ride = null;
     lastScanPos = null;
     cachedNearby = [];
+    cachedUiStations = [];
+    stationListDirty = true;
     discoveredIds.clear();
     discoveredStations.clear();
     repairedKeys.clear();
@@ -814,7 +854,12 @@ export function attachTransitBoot(
     openDialog = false;
     statusMessage = undefined;
     emitRenderTelemetry(null);
-    startProgressiveTrunkScan(next.spec, readPlayerPos());
+    if (!activeSpec) {
+      dispatchPanel({ active: false, openDialog: false });
+      return;
+    }
+    audioBridge.onRingSwap(activeSpec);
+    startProgressiveTrunkScan(activeSpec, readPlayerPos());
     refreshAndPublish(true);
   });
 
@@ -822,16 +867,23 @@ export function attachTransitBoot(
   startProgressiveTrunkScan(activeSpec, readPlayerPos());
   refreshAndPublish(true);
 
-  const intervalMs = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
+  const rawInterval = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
+  const intervalMs =
+    rawInterval === 0
+      ? 0
+      : Number.isFinite(rawInterval) && rawInterval > 0
+        ? Math.min(2_147_483_647, Math.max(16, rawInterval))
+        : TRANSIT_RIDE_STEP_MS;
   const nowFn = opts.nowMs ?? (() => Date.now());
-  let lastWallMs = nowFn();
+  const initialNow = nowFn();
+  let lastWallMs = Number.isFinite(initialNow) ? initialNow : 0;
   let idleAccumMs = 0;
   const timerId =
     intervalMs > 0 && win
       ? win.setInterval(() => {
           const now = nowFn();
-          const dtMs = Math.max(1, now - lastWallMs);
-          lastWallMs = now;
+          const dtMs = Number.isFinite(now) ? Math.max(1, now - lastWallMs) : intervalMs;
+          if (Number.isFinite(now)) lastWallMs = now;
           if (ride) {
             idleAccumMs = 0;
             tick(dtMs / 1000);
@@ -862,8 +914,13 @@ export function attachTransitBoot(
       doc.removeEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
       doc.removeEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
       win?.removeEventListener('keydown', onKeyDown, true);
+      const interruptedRide = ride;
       ride = null;
+      if (interruptedRide) {
+        app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: interruptedRide.preRideMode });
+      }
       emitRenderTelemetry(null);
+      audioBridge.stop();
       renderSender?.close();
       dispatchPanel({ active: false, openDialog: false });
     },

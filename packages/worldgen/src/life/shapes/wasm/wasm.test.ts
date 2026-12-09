@@ -18,6 +18,8 @@ import {
   isShapesWasmEnabled,
   isShapesWasmSupported,
   setShapesWasmEnabled,
+  tryEmitFoliageSitesWasm,
+  tryEmitTubeWasm,
 } from './runtime.ts';
 
 function decodeLength(b64: string): number {
@@ -225,5 +227,59 @@ describe('worldgen-life-shapes-wasm', () => {
     console.log(
       `life-shapes growTree (32 trees): TS=${(mGrowTs.ms / totalTrees).toFixed(4)}ms/tree | WASM=${(mGrowWasm.ms / totalTrees).toFixed(4)}ms/tree (${(mGrowTs.ms / mGrowWasm.ms).toFixed(2)}x) | kernel(40tubes+300cards): TS=${mGeomTs.ms.toFixed(4)}ms | WASM=${mGeomWasm.ms.toFixed(4)}ms (${(mGeomTs.ms / mGeomWasm.ms).toFixed(2)}x)`,
     );
+  });
+
+  it('rejects non-integer radialSides, unknown leafKind, null inputs & u32 overflow without advancing RNG (#1889)', () => {
+    const rings: TubeRing[] = Array.from({ length: 4 }, (_, i) => ({
+      pos: v3(0, i, 0),
+      dir: v3(0, 1, 0),
+      u: v3(1, 0, 0),
+      v: v3(0, 0, 1),
+      radius: 0.3,
+      slope: 0,
+      sway: 0,
+      lockGround: i === 0,
+    }));
+    const sink = new MeshBuilder(64, 128);
+    expect(tryEmitTubeWasm(sink, rings, Number.NaN, true)).toBe(false);
+    expect(tryEmitTubeWasm(sink, rings, 4.5, true)).toBe(false);
+    expect(
+      tryEmitTubeWasm({ vCount: 0xffff_fffe, appendWasmBatch: () => {} }, rings, 6, true),
+    ).toBe(false);
+    expect(sink.vCount).toBe(0);
+
+    const seed = seedFromName('shapes-guards-1889');
+    const rng = new Pcg32(seed);
+    const refRng = new Pcg32(seed);
+    const site: LeafSite = {
+      pos: v3(0, 1, 0),
+      dir: v3(0, 1, 0),
+      upHint: v3(0, 1, 0),
+      radius: 0.5,
+      sway: 0.2,
+      groupId: 0,
+      archDrop: 0.1,
+      flattenY: 0.6,
+      widthScale: 1,
+    };
+    const bounds: LeafBounds = { minY: 0, maxY: 10, maxR: 5 };
+    expect(
+      tryEmitFoliageSitesWasm(sink, 'invalid' as unknown as PlantLeaf, [site], rng, bounds, false),
+    ).toBe(false);
+    expect(
+      tryEmitFoliageSitesWasm(
+        sink,
+        'card',
+        [site, null as unknown as LeafSite],
+        rng,
+        bounds,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      tryEmitFoliageSitesWasm(sink, 'card', [site], rng, null as unknown as LeafBounds, false),
+    ).toBe(false);
+    // Rejected calls must leave RNG state untouched so TS fallback stays bit-exact.
+    expect(rng.nextU32()).toBe(refRng.nextU32());
   });
 });

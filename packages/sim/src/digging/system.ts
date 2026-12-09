@@ -7,13 +7,15 @@ import { deltaPosS } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { VolumeBrushOp, VolumeChunkKey, VolumeEditResult } from '@arcward/worldgen';
 import type { System, World } from '../core/types.ts';
-import { defaultGroundForRing, setPlayerGround } from '../player/system.ts';
+import { defaultGroundForRing, isFullRingSpec, setPlayerGround } from '../player/system.ts';
+import { sharedRingContext } from '../water/state.ts';
 import {
+  commitStagedDigSnapshot,
   type DigEditEntry,
   type DigSnapshot,
   type DigUndoResult,
   exportDigSnapshot,
-  importDigSnapshot,
+  stageDigSnapshot,
 } from './edit-log.ts';
 import { DIG_ANCHOR_OFFSET_M, type DigRayHit, digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
 import {
@@ -102,6 +104,25 @@ function resolveMaxReachM(maxReachM: number | undefined): number {
     : MAX_DIG_REACH_M;
 }
 
+function syncRingWithoutAlloc(world: World) {
+  if (!diggingEnabled(world) || !world.ring || !isFullRingSpec(world.ring)) {
+    return null;
+  }
+  const rt = getDiggingState(world);
+  if (rt.ring !== world.ring) {
+    resetDiggingVolume(rt, world.ring);
+    if (rt.attachedGround !== null) {
+      setPlayerGround(world, null);
+      rt.attachedGround = null;
+    }
+  }
+  return { ctx: sharedRingContext(world.ring), rt };
+}
+
+function isValidBrushKind(kind: unknown): boolean {
+  return kind === 'dig' || kind === 'fill' || kind === 'flatten' || kind === 'smooth';
+}
+
 function applyDigOpInternal(
   world: World,
   op: VolumeBrushOp,
@@ -116,14 +137,26 @@ function applyDigOpInternal(
   };
 
   if (!diggingEnabled(world)) return { ...empty, reason: 'disabled' };
-  const ctxStore = ensureDigStore(world);
-  if (!ctxStore) return { ...empty, reason: 'no-ring' };
+  const ringState = syncRingWithoutAlloc(world);
+  if (!ringState) return { ...empty, reason: 'no-ring' };
 
-  const { ctx, store } = ctxStore;
-  const rt = getDiggingState(world);
+  const { ctx, rt } = ringState;
 
-  if (!opts.ignoreCadence && world.tick - rt.lastEditTick < MIN_DIG_CADENCE_TICKS) {
+  if (
+    !opts.ignoreCadence &&
+    (!Number.isFinite(world.tick) || world.tick - rt.lastEditTick < MIN_DIG_CADENCE_TICKS)
+  ) {
     return { ...empty, reason: 'cadence' };
+  }
+
+  if (
+    !op ||
+    typeof op !== 'object' ||
+    !isValidBrushKind(op.kind) ||
+    !op.centre ||
+    typeof op.centre !== 'object'
+  ) {
+    return { ...empty, reason: 'invalid-op' };
   }
 
   const { centre, radiusM } = op;
@@ -185,8 +218,13 @@ function applyDigOpInternal(
     };
   }
 
+  const ctxStore = ensureDigStore(world);
+  if (!ctxStore) return { ...empty, reason: 'no-ring' };
+  const { store } = ctxStore;
+
   const t0 = performance.now();
-  const { entry, result } = rt.log.applyEdit(ctx, store, safeOp, world.tick);
+  const safeTick = Number.isFinite(world.tick) ? world.tick : 0;
+  const { entry, result } = rt.log.applyEdit(ctx, store, safeOp, safeTick);
   applyHist.add(performance.now() - t0);
 
   if (!entry) {
@@ -197,7 +235,9 @@ function applyDigOpInternal(
     return { ...empty, reason: 'no-change', result };
   }
 
-  rt.lastEditTick = world.tick;
+  if (Number.isFinite(world.tick)) {
+    rt.lastEditTick = world.tick;
+  }
   rt.totalEdits++;
   obs.count('dig.apply', 1);
   if (result.hitFoundation) {
@@ -236,12 +276,12 @@ export function applyDigAtView(world: World, opts: ApplyDigOptions = {}): ApplyD
     dirtyChunks: [],
   };
   if (!diggingEnabled(world)) return { ...empty, reason: 'disabled' };
-  const ctxStore = ensureDigStore(world);
-  if (!ctxStore) return { ...empty, reason: 'no-ring' };
+  const ringState = syncRingWithoutAlloc(world);
+  if (!ringState) return { ...empty, reason: 'no-ring' };
 
-  const rt = getDiggingState(world);
+  const { ctx, rt } = ringState;
   const maxReachM = resolveMaxReachM(opts.maxReachM);
-  const hit = digRaycastView(ctxStore.ctx, ctxStore.store, world.view, maxReachM);
+  const hit = digRaycastView(ctx, rt.store, world.view, maxReachM);
   if (!hit.hit) {
     return { ...empty, reason: 'no-hit', hit };
   }
@@ -256,7 +296,7 @@ export function applyDigAtView(world: World, opts: ApplyDigOptions = {}): ApplyD
       centre: hit.placeAnchor,
       radiusM: tool.radiusM,
       strength: tool.strength,
-      material: sanitizeFillMaterial(ctxStore.ctx, tool.fillMaterial),
+      material: sanitizeFillMaterial(ctx, tool.fillMaterial),
     };
   } else if (tool.kind === 'flatten') {
     op = {
@@ -281,17 +321,26 @@ export function applyDigAtView(world: World, opts: ApplyDigOptions = {}): ApplyD
 export function undoWorldDig(
   world: World,
 ): (DigUndoResult & { dirtyChunks: readonly VolumeChunkKey[] }) | null {
+  if (!diggingEnabled(world) || !world.ring || !isFullRingSpec(world.ring)) return null;
   const rt = peekDiggingState(world);
-  if (!rt?.store || !world.ring) return null;
-  const ctxStore = ensureDigStore(world);
-  if (!ctxStore) return null;
+  if (!rt) return null;
+  if (rt.ring !== world.ring) {
+    resetDiggingVolume(rt, world.ring);
+    if (rt.attachedGround !== null) {
+      setPlayerGround(world, null);
+      rt.attachedGround = null;
+    }
+    return null;
+  }
+  if (!rt.store) return null;
 
-  const undone = rt.log.undoLastEdit(ctxStore.store);
+  const ctx = sharedRingContext(world.ring);
+  const undone = rt.log.undoLastEdit(rt.store);
   if (!undone) return null;
 
   rt.totalUndos++;
   obs.count('dig.undo', 1);
-  const dirtyChunks = recordDirtyChunks(rt, ctxStore.ctx, undone.touched, true);
+  const dirtyChunks = recordDirtyChunks(rt, ctx, undone.touched, true);
   if (dirtyChunks.length > 0) {
     obs.count('dig.dirtyChunks', dirtyChunks.length);
   }
@@ -320,12 +369,31 @@ export function exportWorldDigSnapshot(world: World): DigSnapshot {
  * mutating existing state.
  */
 export function importWorldDigSnapshot(world: World, snapshot: unknown): VolumeChunkKey[] {
+  if (!diggingEnabled(world) || !world.ring || !isFullRingSpec(world.ring)) {
+    throw new RangeError('cannot import dig snapshot: digging is disabled or world has no ring');
+  }
+  const ctx = sharedRingContext(world.ring);
+  // Stage and validate before allocating or mutating live digging state.
+  const staging = stageDigSnapshot(ctx, snapshot);
+
+  const existing = peekDiggingState(world);
+  if (staging.editedChunkCount === 0 && (!existing?.store || existing.ring !== world.ring)) {
+    if (existing) {
+      resetDiggingVolume(existing, world.ring);
+      if (existing.attachedGround !== null) {
+        setPlayerGround(world, null);
+        existing.attachedGround = null;
+      }
+    }
+    return [];
+  }
+
   const ctxStore = ensureDigStore(world);
   if (!ctxStore) {
     throw new RangeError('cannot import dig snapshot: digging is disabled or world has no ring');
   }
   const rt = getDiggingState(world);
-  const touched = importDigSnapshot(ctxStore.ctx, ctxStore.store, snapshot);
+  const touched = commitStagedDigSnapshot(staging, ctxStore.store);
   rt.log.clear();
   const dirtyChunks = recordDirtyChunks(rt, ctxStore.ctx, touched, true);
   if (dirtyChunks.length > 0) {
@@ -347,7 +415,14 @@ export const system: System = {
     if (!rt) return;
 
     if (!diggingEnabled(world)) {
-      if (rt.store || rt.dirty.size > 0 || rt.attachedGround !== null) {
+      if (
+        rt.store ||
+        rt.dirty.size > 0 ||
+        rt.attachedGround !== null ||
+        rt.log.length > 0 ||
+        rt.ring !== world.ring ||
+        rt.lastEditTick !== Number.NEGATIVE_INFINITY
+      ) {
         resetDiggingVolume(rt, world.ring);
         if (rt.attachedGround !== null) {
           setPlayerGround(world, null);

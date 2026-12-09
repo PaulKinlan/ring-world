@@ -715,4 +715,147 @@ describe('sim-transit (?flags=transit)', () => {
     expect(startTransitRide(world3, 'mh:0', 'mh:2').ok).toBe(true);
     expect(world3.view.yaw).toBeCloseTo(Math.PI / 2, 4);
   });
+
+  it('guards non-finite view/station coords, degenerate ring switches, gravityG/duration overflow & whitespace/non-string IDs (#1785)', () => {
+    const specA = ringSpecFromName('amber-reach').spec;
+    const stGoodA: TransitStation = {
+      id: 'g:0',
+      kind: 'surface-hub',
+      nameSeed: 1,
+      surfacePos: posAt(specA, 1000, 0, 10),
+      vaultPos: posAt(specA, 1000, 0, -20),
+      lineIds: [1],
+      accessibleFromSurface: true,
+    };
+    const stGoodB: TransitStation = {
+      id: 'g:1',
+      kind: 'surface-hub',
+      nameSeed: 2,
+      surfacePos: posAt(specA, 2500, 0, 10),
+      vaultPos: posAt(specA, 2500, 0, -20),
+      lineIds: [1],
+      accessibleFromSurface: true,
+    };
+    const stBad: TransitStation = {
+      id: 'g:bad',
+      kind: 'surface-hub',
+      nameSeed: 3,
+      surfacePos: { ts0: 0, s: Number.NaN, u: 0, h: 0 },
+      vaultPos: posAt(specA, 3000, 0, -20),
+      lineIds: [1],
+      accessibleFromSurface: true,
+    };
+    const stMap = new Map([
+      [stGoodA.id, stGoodA],
+      [stGoodB.id, stGoodB],
+      [stBad.id, stBad],
+    ]);
+    let nearCalls = 0;
+    let routeDur = 4;
+    const src: TransitNetworkSource = {
+      stationsNear: () => {
+        nearCalls++;
+        return [stGoodA, stGoodB];
+      },
+      stationById: (_r, id) => stMap.get(id) ?? null,
+      findTransitRoute: (_r, fromId, toId) => ({
+        fromId,
+        toId,
+        hops: [
+          {
+            fromId,
+            toId,
+            lineId: 1,
+            state: 'intact',
+            distanceM: 1500,
+            durationS: routeDur,
+          },
+        ],
+        stationIds: [fromId, toId],
+        distanceM: 1500,
+        compressedRideS: routeDur,
+        brokenHops: 0,
+      }),
+    };
+
+    const w = createWorld([TRANSIT_FLAG]);
+    setTransitNetworkSource(w, src);
+    setRing(w, { ...specA, gravityG: Number.NaN }, stGoodA.surfacePos, [0, 0]);
+
+    // 1. Non-finite view.pos skips stationsNear() and does not poison scanAnchorPos.
+    w.view.pos.s = Number.NaN;
+    expect(discoverNearbyStations(w)).toBe(0);
+    stepTransit(w, 1 / 60);
+    expect(nearCalls).toBe(0);
+
+    // Restoring finite view.pos immediately discovers stations normally.
+    w.view.pos.s = stGoodA.surfacePos.s;
+    stepTransit(w, 1 / 60);
+    expect(nearCalls).toBe(1);
+    expect(isTransitStationDiscovered(w, 'g:0')).toBe(true);
+
+    // 2. Whitespace and non-string IDs are rejected without throwing.
+    expect(discoverTransitStation(w, '   ', 'manual')).toBe(false);
+    expect(discoverTransitStation(w, 123 as unknown as string, 'manual')).toBe(false);
+    expect(repairTransitSegment(w, '  ', 'g:1')).toBe(false);
+    expect(isTransitSegmentRepaired(w, null as unknown as string, 'g:1')).toBe(false);
+    expect(
+      importTransitSnapshot(w, {
+        version: 1,
+        ringSeed: String(specA.seed),
+        gen: specA.gen,
+        discoveredIds: ['g:0', '   ', 'g:1'],
+        repairedSegments: ['  |g:1', 'g:0|  '],
+      }),
+    ).toBe(true);
+    expect(listDiscoveredStationIds(w)).toEqual(['g:0', 'g:1']);
+    expect(exportTransitSnapshot(w)?.repairedSegments).toEqual([]);
+
+    // 3. Corrupt station coordinates and Infinity hop duration fail cleanly without starting a ride.
+    expect(discoverTransitStation(w, 'g:bad', 'manual')).toBe(true);
+    expect(startTransitRide(w, 'g:0', 'g:bad').ok).toBe(false);
+    routeDur = Number.MAX_VALUE;
+    const hugeSrc: TransitNetworkSource = {
+      ...src,
+      findTransitRoute: (_r, fromId, toId) => ({
+        fromId,
+        toId,
+        hops: [
+          { fromId, toId, lineId: 1, state: 'intact', distanceM: 100, durationS: Number.MAX_VALUE },
+          { fromId, toId, lineId: 1, state: 'intact', distanceM: 100, durationS: Number.MAX_VALUE },
+        ],
+        stationIds: [fromId, toId, fromId],
+        distanceM: 200,
+        compressedRideS: Number.MAX_VALUE,
+        brokenHops: 0,
+      }),
+    };
+    setTransitNetworkSource(w, hugeSrc);
+    expect(startTransitRide(w, 'g:0', 'g:1').ok).toBe(false);
+
+    // 4. Valid ride on NaN-gravity ring keeps minEffectiveG finite; corrupt NaN view aborts ride.
+    routeDur = 4;
+    setTransitNetworkSource(w, src);
+    expect(startTransitRide(w, 'g:0', 'g:1').ok).toBe(true);
+    stepTransit(w, 0.25);
+    const snap = getTransitState(w);
+    expect(snap?.ride.phase).toBe('riding');
+    expect(Number.isFinite(snap?.ride.minEffectiveG ?? Number.NaN)).toBe(true);
+
+    w.view.pos.s = Number.NaN;
+    w.view.prev.s = Number.NaN;
+    stepTransit(w, 1 / 60);
+    expect(getTransitState(w)?.ride.phase).toBe('idle');
+    expect(w.view.mode).toBe('walk');
+
+    // 5. Switching to a degenerate ring (circumferenceM = 0) mid-ride aborts and restores view.mode.
+    w.view.pos.s = stGoodA.surfacePos.s;
+    w.view.prev.s = stGoodA.surfacePos.s;
+    expect(startTransitRide(w, 'g:0', 'g:1').ok).toBe(true);
+    expect(w.view.mode).toBe('fly');
+    w.ring = { ...specA, circumferenceM: 0 };
+    stepTransit(w, 1 / 60);
+    expect(w.view.mode).toBe('walk');
+    expect(getTransitState(w)?.ride.phase).toBe('idle');
+  });
 });

@@ -107,4 +107,62 @@ describe('createWorkerFrameCapture (#251)', () => {
     await expect(inflight).rejects.toThrow(/disposed/i);
     await expect(client.requestRaw({ scale: 1 })).rejects.toThrow(/disposed/i);
   });
+
+  it('sanitizes invalid timeoutMs/maxDim, rejects fractional/non-buffer replies, and isolates throwing off() on dispose', async () => {
+    const mock = makeMockChannel();
+    const throwingChannel: RenderCaptureChannel = {
+      send: mock.channel.send,
+      on(type, fn) {
+        const off = mock.channel.on(type, fn);
+        return () => {
+          off();
+          throw new Error('unsubscribe boom');
+        };
+      },
+    };
+    const client = createWorkerFrameCapture(throwingChannel, Number.NaN);
+
+    const p1 = client.requestRaw({ scale: 1, maxDim: Number.NaN });
+    expect(mock.posted[0]).toEqual({
+      v: PROTOCOL_VERSION,
+      type: 'captureFrame',
+      id: 1,
+      scale: 1,
+      maxDim: 4096,
+    });
+    // Non-integer dimensions rejected cleanly.
+    mock.emit({
+      v: PROTOCOL_VERSION,
+      type: 'capturedFrame',
+      id: 1,
+      width: 2.5,
+      height: 2,
+      rgba: new ArrayBuffer(20),
+    });
+    await expect(p1).rejects.toThrow(/Invalid captured frame dimensions/i);
+
+    const p2 = client.requestRaw({ scale: 1, maxDim: -50 });
+    expect(mock.posted[1]).toEqual({
+      v: PROTOCOL_VERSION,
+      type: 'captureFrame',
+      id: 2,
+      scale: 1,
+      maxDim: 4096,
+    });
+    // Non-ArrayBuffer rgba rejected cleanly.
+    mock.emit({
+      v: PROTOCOL_VERSION,
+      type: 'capturedFrame',
+      id: 2,
+      width: 2,
+      height: 2,
+      rgba: 'not-a-buffer' as unknown as ArrayBuffer,
+    });
+    await expect(p2).rejects.toThrow(/no frame pixels/i);
+
+    // Dispose isolates throwing unsubscribe and still rejects pending requests.
+    const p3 = client.requestRaw({ scale: 1 });
+    expect(() => client.dispose()).not.toThrow();
+    await expect(p3).rejects.toThrow(/disposed/i);
+  });
 });

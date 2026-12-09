@@ -16,7 +16,11 @@ import {
 import { clearWaterNetworkCache, generateWaterNetwork } from './network/network.ts';
 import { provinceIdAt } from './network/province.ts';
 import { buildTree, buildTreeTs, finishTree } from './network/tree.ts';
-import { getWaterGroundKernelWasmBytes, isWaterWasmAvailable } from './wasm/runtime.ts';
+import {
+  fillWaterBaseGridWasm,
+  getWaterGroundKernelWasmBytes,
+  isWaterWasmAvailable,
+} from './wasm/runtime.ts';
 
 function assertF64BitExact(a: Float64Array, b: Float64Array, label: string): void {
   expect(a.length, `${label}: length`).toBe(b.length);
@@ -211,4 +215,23 @@ describe('water WAT/WASM ground kernel & SoA prepareProvince (Node)', () => {
     // Real budget: buildSubLattice <= 5 ms; test limit: 10x = 50 ms (AGENTS.md rule 9).
     expect(wasmSub.normalisedMs / 4).toBeLessThan(10 * 5);
   }, 60_000);
+
+  it('rejects non-integer/OOB dims, invalid octaves, short buffers, and wraps extreme originS in fillWaterBaseGridWasm (#1845)', () => {
+    const { spec } = ringSpecFromName('water-wasm-guards-1845', presets.small);
+    const ctx = ringContext(spec);
+    const mask = new Uint8Array(4).fill(1);
+    const out = new Float64Array(4);
+
+    expect(fillWaterBaseGridWasm(ctx, 0, 0, 64, Number.NaN, 2, 6, mask, out)).toBe(false);
+    expect(fillWaterBaseGridWasm(ctx, 0, 0, 64, 2, 2, 99, mask, out)).toBe(false);
+    expect(fillWaterBaseGridWasm(ctx, 0, 0, -1, 2, 2, 6, mask, out)).toBe(false);
+    expect(fillWaterBaseGridWasm(ctx, 0, 0, 64, 3, 3, 6, mask, out)).toBe(false);
+
+    // Extreme finite originS (1e308) must not overflow into NaN heights.
+    const ok = fillWaterBaseGridWasm(ctx, 1e308, 0, 64, 2, 2, 6, mask, out);
+    expect(ok).toBe(true);
+    for (let i = 0; i < out.length; i++) {
+      expect(Number.isFinite(out[i])).toBe(true);
+    }
+  });
 });

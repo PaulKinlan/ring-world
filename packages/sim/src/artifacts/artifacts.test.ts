@@ -766,4 +766,81 @@ describe('physical-artifacts — spatial queries, snapshots, replay & CPU budget
     const target = new RingArtifactLog('ring-cap');
     expect(target.importSnapshot(rCap.exportSnapshot(), C)).toBe(true);
   });
+
+  it('guards NaN tick cooldown, null/malformed replay ops, invalid circumferenceM, explicitSeq MAX_SAFE_INTEGER, and paused/null-ring stepArtifacts (#1691)', () => {
+    // 1. Non-finite world.tick cannot bypass ARTIFACT_COOLDOWN_TICKS.
+    const { world, ring } = makeWorld(C, true, makeFlowingRiverWater());
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 12 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).ok,
+    ).toBe(true);
+    const prevTick = world.tick;
+    world.tick = Number.NaN;
+    const nanTickOut = placeWorldBottle(world, {
+      pos: { ts0: 0, s: 12.5, u: 0, h: 12 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(nanTickOut.ok).toBe(false);
+    expect(nanTickOut.reason).toBe('cooldown');
+    world.tick = prevTick;
+
+    // 2. stepArtifacts(world, 0) / negative / NaN dtS does not advect drifting bottles on paused frames.
+    const beforePause = listWorldArtifacts(world)[0];
+    expect(beforePause?.kind).toBe('bottle');
+    stepArtifacts(world, 0);
+    stepArtifacts(world, -1);
+    stepArtifacts(world, Number.NaN);
+    const afterPause = listWorldArtifacts(world)[0];
+    expect(afterPause).toEqual(beforePause);
+
+    // 3. Clearing world.ring (ring -> null -> ring) resets stale artifacts, spawn anchor, and cooldowns.
+    setWorldArtifactSpawnAnchor(world, { ts0: 0, s: 12, u: 0, h: 12 });
+    world.ring = null;
+    stepArtifacts(world, TICK_S);
+    setRing(world, ring, { ts0: 0, s: 10, u: 0, h: 1.65 }, [0, 0]);
+    expect(listWorldArtifacts(world)).toEqual([]);
+    // Cooldown & spawn anchor were cleared on null ring -> immediate placement at s=12 succeeds.
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 12 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).ok,
+    ).toBe(true);
+
+    // Disabling flag also clears stale artifacts on stepArtifacts.
+    (world.flags as Set<string>).delete(PHYSICAL_ARTIFACTS_FLAG);
+    stepArtifacts(world, TICK_S);
+    (world.flags as Set<string>).add(PHYSICAL_ARTIFACTS_FLAG);
+    expect(listWorldArtifacts(world)).toEqual([]);
+
+    // 4. importSnapshot rejects invalid circumferenceM; #allocSeq rejects explicitSeq >= MAX_SAFE_INTEGER.
+    const log = new RingArtifactLog('ring-1691');
+    const placed = log.applyPlaceChime(
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      'pentatonic',
+      'brass',
+      0,
+      C,
+      undefined,
+      undefined,
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(placed.chime.seq).toBe(1);
+    expect(log.nextSeq).toBe(2);
+    const snap = log.exportSnapshot();
+    expect(log.importSnapshot(snap, Number.NaN)).toBe(false);
+    expect(log.importSnapshot(snap, -100)).toBe(false);
+
+    // 5. replayArtifactOps skips null/undefined/malformed ops without throwing TypeError in sort().
+    const mixedOps = [
+      null,
+      undefined,
+      { kind: 'place-chime', seq: Number.NaN, id: 'ch:bad', simTimeS: 0 },
+      ...snap.ops,
+    ] as unknown as readonly (typeof snap.ops)[number][];
+    const replayed = replayArtifactOps('ring-1691', mixedOps, C);
+    expect(replayed.list()).toEqual(log.list());
+  });
 });

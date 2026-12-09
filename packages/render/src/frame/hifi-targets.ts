@@ -89,6 +89,13 @@ export interface TargetMemoryBreakdown {
   readonly depthCopyBytes: number;
 }
 
+function safeDestroy(tex: GPUTexture | null | undefined): void {
+  if (!tex) return;
+  try {
+    tex.destroy();
+  } catch {}
+}
+
 /** Computes theoretical GPU byte footprint of RENDER_TARGETS for the given tier and dimensions. */
 export function computeRenderTargetsBytes(
   quality: QualityLevel,
@@ -97,6 +104,11 @@ export function computeRenderTargetsBytes(
   outputWidth: number,
   outputHeight: number,
 ): Record<RenderTargetName, number> {
+  const iw = Number.isFinite(internalWidth) && internalWidth >= 1 ? Math.floor(internalWidth) : 1;
+  const ih =
+    Number.isFinite(internalHeight) && internalHeight >= 1 ? Math.floor(internalHeight) : 1;
+  const ow = Number.isFinite(outputWidth) && outputWidth >= 1 ? Math.floor(outputWidth) : 1;
+  const oh = Number.isFinite(outputHeight) && outputHeight >= 1 ? Math.floor(outputHeight) : 1;
   const out = {} as Record<RenderTargetName, number>;
   for (let i = 0; i < RENDER_TARGET_NAMES.length; i++) {
     const name = RENDER_TARGET_NAMES[i] as RenderTargetName;
@@ -106,8 +118,8 @@ export function computeRenderTargetsBytes(
       out[name] = 0;
       continue;
     }
-    const bw = spec.basis === 'output' ? outputWidth : internalWidth;
-    const bh = spec.basis === 'output' ? outputHeight : internalHeight;
+    const bw = spec.basis === 'output' ? ow : iw;
+    const bh = spec.basis === 'output' ? oh : ih;
     const w = renderTargetExtent(bw, scale);
     const h = renderTargetExtent(bh, scale);
     out[name] = w * h * formatBytesPerPixel(spec.format) * spec.count;
@@ -131,10 +143,10 @@ function ensureSingleSlot(
     tex = device.createTexture({ label, size: { width, height }, format, usage });
     view = tex.createView({ label });
   } catch (err) {
-    tex?.destroy();
+    safeDestroy(tex);
     throw err;
   }
-  slot.texture?.destroy();
+  safeDestroy(slot.texture);
   slot.texture = tex;
   slot.view = view;
   slot.width = width;
@@ -161,6 +173,7 @@ export class HifiTargets {
   };
   readonly #extents: Partial<Record<RenderTargetName, { width: number; height: number }>> = {};
   #depthCopyRequested = false;
+  #ownerDevice: TextureCreator | null = null;
   #cachedDevice: TextureCreator | null = null;
   #cachedQuality: QualityLevel | null = null;
   #cachedIw = 0;
@@ -254,6 +267,15 @@ export class HifiTargets {
       return 0;
     }
 
+    // If the GPUDevice changed (e.g. device-loss recovery at identical dimensions), tear down all
+    // textures owned by the prior device while preserving an active depthCopy request.
+    if (this.#ownerDevice !== null && this.#ownerDevice !== device) {
+      const keepDepthCopy = this.#depthCopyRequested;
+      this.destroy();
+      this.#depthCopyRequested = keepDepthCopy;
+    }
+    this.#ownerDevice = device;
+
     // Invalidate cache before allocations so a mid-ensure OOM never leaves stale cache state.
     this.#cachedQuality = null;
     this.#cachedDepthCopy = false;
@@ -270,8 +292,8 @@ export class HifiTargets {
         if (spec.count === 2) {
           const slot = this.#doubles[name] as DoubleSlot;
           if (slot.textures[0] || slot.textures[1]) {
-            slot.textures[0]?.destroy();
-            slot.textures[1]?.destroy();
+            safeDestroy(slot.textures[0]);
+            safeDestroy(slot.textures[1]);
             slot.textures[0] = null;
             slot.textures[1] = null;
             slot.views[0] = null;
@@ -288,7 +310,7 @@ export class HifiTargets {
         } else {
           const slot = this.#singles[name] as SingleSlot;
           if (slot.texture) {
-            slot.texture.destroy();
+            safeDestroy(slot.texture);
             slot.texture = null;
             slot.view = null;
             slot.width = 0;
@@ -337,12 +359,12 @@ export class HifiTargets {
             v0 = t0.createView({ label: slot.label0 });
             v1 = t1.createView({ label: slot.label1 });
           } catch (err) {
-            t0?.destroy();
-            t1?.destroy();
+            safeDestroy(t0);
+            safeDestroy(t1);
             throw err;
           }
-          slot.textures[0]?.destroy();
-          slot.textures[1]?.destroy();
+          safeDestroy(slot.textures[0]);
+          safeDestroy(slot.textures[1]);
           slot.textures[0] = t0;
           slot.textures[1] = t1;
           slot.views[0] = v0;
@@ -423,6 +445,7 @@ export class HifiTargets {
   /** Destroys all owned GPU textures and clears cached views. */
   destroy(): void {
     this.#depthCopyRequested = false;
+    this.#ownerDevice = null;
     this.#cachedDevice = null;
     this.#cachedQuality = null;
     this.#cachedIw = 0;
@@ -433,7 +456,7 @@ export class HifiTargets {
     for (const name of RENDER_TARGET_NAMES) {
       const single = this.#singles[name];
       if (single) {
-        single.texture?.destroy();
+        safeDestroy(single.texture);
         single.texture = null;
         single.view = null;
         single.width = 0;
@@ -441,8 +464,8 @@ export class HifiTargets {
       }
       const dbl = this.#doubles[name];
       if (dbl) {
-        dbl.textures[0]?.destroy();
-        dbl.textures[1]?.destroy();
+        safeDestroy(dbl.textures[0]);
+        safeDestroy(dbl.textures[1]);
         dbl.textures[0] = null;
         dbl.textures[1] = null;
         dbl.views[0] = null;
@@ -457,7 +480,7 @@ export class HifiTargets {
       delete this.frame.views[name];
       delete this.frame.textures[name];
     }
-    this.#depthCopy.texture?.destroy();
+    safeDestroy(this.#depthCopy.texture);
     this.#depthCopy.texture = null;
     this.#depthCopy.view = null;
     this.#depthCopy.width = 0;

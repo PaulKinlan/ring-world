@@ -24,6 +24,7 @@ import {
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { createEcologyRenderSender, type EcologyRenderSender } from './render-bridge.ts';
 
 /** CustomEvent name dispatched whenever the local ecology readout updates. */
 export const ECOLOGY_HUD_EVENT = 'arcward:ecology';
@@ -76,6 +77,10 @@ export interface AttachEcologyHudOptions {
   readonly warmupSteps?: number;
   readonly colsPerPoll?: number;
   readonly initialVisible?: boolean;
+  /** Dedicated `MessagePort` transferred into the render worker (`configure` hook). */
+  readonly renderPort?: MessagePort | null;
+  /** Explicit override for reduced-motion drift/pulse modulation in `EcologyPass`. */
+  readonly reducedMotion?: boolean;
 }
 
 /**
@@ -83,6 +88,7 @@ export interface AttachEcologyHudOptions {
  * modifiers, key repeats, and Clean View (`.aw-clean`).
  */
 export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyE') return true;
@@ -90,7 +96,8 @@ export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): bool
   if (hasOpenModalDialog(doc)) return true;
   if (
     doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    doc.querySelector?.('.aw-ui.aw-clean') !== null ||
+    doc.querySelector?.('.aw-ui[hidden]') !== null
   ) {
     return true;
   }
@@ -101,12 +108,25 @@ function posToNorm(
   spec: RingSpec,
   pos: RingPos | null | undefined,
 ): { sNorm: number; uNorm: number } {
-  if (!pos) return { sNorm: 0, uNorm: 0 };
-  const rawS = pos.ts0 * TILE_BASE_M + pos.s;
-  const sAbs =
-    Number.isFinite(rawS) && spec.circumferenceM > 0 ? floorMod(rawS, spec.circumferenceM) : 0;
-  const sNorm = spec.circumferenceM > 0 ? sAbs / spec.circumferenceM : 0;
-  const halfW = spec.widthM * 0.5;
+  if (!spec || !pos) return { sNorm: 0, uNorm: 0 };
+  const circ =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 0;
+  let sAbs = 0;
+  if (circ > 0 && Number.isFinite(pos.ts0) && Number.isFinite(pos.s)) {
+    const rawS = pos.ts0 * TILE_BASE_M + pos.s;
+    if (Number.isFinite(rawS)) {
+      sAbs = floorMod(rawS, circ);
+    } else {
+      const tilesAround = circ / TILE_BASE_M;
+      if (Number.isFinite(tilesAround) && tilesAround > 0) {
+        const wrappedTs0 = floorMod(pos.ts0, tilesAround);
+        const wrappedS = floorMod(pos.s, circ);
+        sAbs = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circ);
+      }
+    }
+  }
+  const sNorm = circ > 0 && Number.isFinite(sAbs) ? Math.max(0, Math.min(1, sAbs / circ)) : 0;
+  const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 0;
   const uNorm = halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
   return { sNorm, uNorm };
 }
@@ -159,10 +179,36 @@ export function attachEcologyHud(
 ): EcologyHudController {
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const intervalMs = opts.intervalMs ?? ECOLOGY_POLL_MS;
-  const maxCells = opts.maxCells ?? ECOLOGY_HUD_MAX_CELLS;
-  const warmupSteps = opts.warmupSteps ?? 4;
-  const colsPerPoll = Math.max(1, Math.floor(opts.colsPerPoll ?? ECOLOGY_HUD_COLS_PER_POLL));
+  const rawInterval = opts.intervalMs;
+  const intervalMs =
+    rawInterval === undefined
+      ? ECOLOGY_POLL_MS
+      : Number.isFinite(rawInterval)
+        ? rawInterval <= 0
+          ? 0
+          : Math.min(60_000, Math.max(16, Math.floor(rawInterval)))
+        : ECOLOGY_POLL_MS;
+  const maxCells =
+    opts.maxCells !== undefined && Number.isFinite(opts.maxCells) && opts.maxCells >= 1
+      ? Math.floor(opts.maxCells)
+      : ECOLOGY_HUD_MAX_CELLS;
+  const warmupSteps =
+    opts.warmupSteps !== undefined && Number.isFinite(opts.warmupSteps) && opts.warmupSteps >= 0
+      ? Math.floor(opts.warmupSteps)
+      : 4;
+  const colsPerPoll =
+    opts.colsPerPoll !== undefined && Number.isFinite(opts.colsPerPoll) && opts.colsPerPoll >= 1
+      ? Math.floor(opts.colsPerPoll)
+      : ECOLOGY_HUD_COLS_PER_POLL;
+  const renderSender: EcologyRenderSender | null = opts.renderPort
+    ? createEcologyRenderSender(opts.renderPort)
+    : null;
+  const motionQuery =
+    opts.reducedMotion === undefined && typeof win?.matchMedia === 'function'
+      ? win.matchMedia('(prefers-reduced-motion: reduce)')
+      : null;
+  let reducedMotion =
+    opts.reducedMotion !== undefined ? Boolean(opts.reducedMotion) : Boolean(motionQuery?.matches);
 
   let stopped = false;
   let visible = opts.initialVisible ?? true;
@@ -194,13 +240,17 @@ export function attachEcologyHud(
     hasClock = false;
     pendingDamage = null;
     if (!spec) return;
-    const ctx = ringContext(spec);
-    const tree = generateTreeOfLife(spec);
-    grid = createEcologyGrid(ctx, tree, { maxCells, warmupSteps });
-    if (densityScratch.length < grid.layout.speciesCount) {
-      densityScratch = new Float32Array(grid.layout.speciesCount);
+    try {
+      const ctx = ringContext(spec);
+      const tree = generateTreeOfLife(spec);
+      grid = createEcologyGrid(ctx, tree, { maxCells, warmupSteps });
+      if (densityScratch.length < grid.layout.speciesCount) {
+        densityScratch = new Float32Array(grid.layout.speciesCount);
+      }
+      evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, seasonScratch);
+    } catch {
+      grid = null;
     }
-    evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, seasonScratch);
   }
 
   function flushPendingDamage(): void {
@@ -240,7 +290,7 @@ export function attachEcologyHud(
     if (!grid || !activeSpec) return null;
 
     const curView = app.readCurrentView?.() ?? null;
-    const liveView = curView ? null : app.readLiveView();
+    const liveView = curView ? null : (app.readLiveView?.() ?? null);
     const pos = curView?.pos ?? liveView?.pos ?? null;
     const nowS = curView && Number.isFinite(curView.timeS) ? curView.timeS : lastClockS;
 
@@ -282,8 +332,8 @@ export function attachEcologyHud(
     sampleEcologyInto(grid, sNorm, uNorm, densityScratch);
 
     const { cols, rows, speciesCount } = grid.layout;
-    const cellCol = Math.min(cols - 1, Math.floor(sNorm * cols));
-    const cellRow = Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows));
+    const cellCol = Math.max(0, Math.min(cols - 1, Math.floor(sNorm * cols)));
+    const cellRow = Math.max(0, Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows)));
     lastCellCol = cellCol;
     lastCellRow = cellRow;
     const cell = cellCol * rows + cellRow;
@@ -327,6 +377,20 @@ export function attachEcologyHud(
     };
 
     updateDom(snap);
+    if (renderSender) {
+      renderSender.send(
+        snap.ringKey,
+        {
+          totalProducer: snap.totalProducer,
+          totalConsumer: snap.totalConsumer,
+          damage: snap.damage,
+          growthScale: snap.growthScale,
+          wetnessScale: snap.wetnessScale,
+          seasonPhaseDeg: snap.seasonPhaseDeg,
+        },
+        reducedMotion,
+      );
+    }
     if (win && typeof CustomEvent !== 'undefined') {
       win.dispatchEvent(new CustomEvent<EcologyHudSnapshot>(ECOLOGY_HUD_EVENT, { detail: snap }));
     }
@@ -335,10 +399,11 @@ export function attachEcologyHud(
 
   function applyLocalDamage(damageQ16: number): boolean {
     if (stopped || !grid || !Number.isFinite(damageQ16)) return false;
+    const clamped = Math.max(0, Math.min(ECOLOGY_Q_MAX, Math.round(damageQ16)));
     if (!grid.inStep) {
-      setCellDamage(grid, lastCellCol, lastCellRow, damageQ16);
+      setCellDamage(grid, lastCellCol, lastCellRow, clamped);
     } else {
-      pendingDamage = { col: lastCellCol, row: lastCellRow, damageQ16 };
+      pendingDamage = { col: lastCellCol, row: lastCellRow, damageQ16: clamped };
     }
     sampleNow();
     return true;
@@ -462,8 +527,24 @@ export function attachEcologyHud(
   };
   win?.addEventListener('keydown', onKeyDown);
 
+  const onMotionChange = (ev: MediaQueryListEvent): void => {
+    reducedMotion = Boolean(ev.matches);
+    sampleNow();
+  };
+  if (motionQuery && typeof motionQuery.addEventListener === 'function') {
+    motionQuery.addEventListener('change', onMotionChange);
+  }
+
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next) return;
+    const prevKey = grid?.ringKey;
+    if (prevKey !== undefined) {
+      try {
+        renderSender?.clear(prevKey, false);
+      } catch {
+        // Ignore render bridge errors during ring transition.
+      }
+    }
     initGridFor(next.spec);
     sampleNow();
   });
@@ -488,15 +569,56 @@ export function attachEcologyHud(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (timer !== null) clearInterval(timer);
-      win?.removeEventListener('keydown', onKeyDown);
-      unsubRing?.();
-      shellObserver?.disconnect();
+      if (timer !== null) {
+        try {
+          clearInterval(timer);
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+      try {
+        win?.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      if (motionQuery && typeof motionQuery.removeEventListener === 'function') {
+        try {
+          motionQuery.removeEventListener('change', onMotionChange);
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        shellObserver?.disconnect();
+      } catch {
+        // Ignore teardown errors.
+      }
       shellObserver = null;
-      rootEl?.remove();
+      try {
+        rootEl?.remove();
+      } catch {
+        // Ignore teardown errors.
+      }
       rootEl = null;
       grid = null;
       pendingDamage = null;
+      if (renderSender) {
+        try {
+          renderSender.clear(undefined, true);
+        } catch {
+          // Ignore teardown errors.
+        }
+        try {
+          renderSender.close();
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
     },
   };
 }

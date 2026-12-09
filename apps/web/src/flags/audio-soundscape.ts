@@ -24,6 +24,13 @@ import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import {
+  type BuildersHallQueries,
+  computeBuildersHallResonance,
+  createBuildersHallCache,
+  createWorldgenBuildersHallQueries,
+  type WorldgenBuildersHallModule,
+} from '../audio/builders-hall.ts';
+import {
   type AcousticWorldQueries,
   createWorldgenAcousticQueries,
   probeWorldAcoustics,
@@ -73,6 +80,7 @@ export interface SoundscapePoseInput {
   readonly groundH?: number;
   readonly probe?: WorldAcousticProbe;
   readonly craft?: CraftTelemetry;
+  readonly hallResonance?: number;
 }
 
 /**
@@ -161,6 +169,11 @@ export function computeSoundscapeSnapshotParams(
     }
   }
 
+  const hallResonance =
+    density <= 0.005 || highAltitude >= 0.995 || (airThicknessM > 0 && h >= airThicknessM)
+      ? 0
+      : clamp01(input.hallResonance ?? 0);
+
   return {
     airDensity: density,
     airThicknessM,
@@ -182,6 +195,7 @@ export function computeSoundscapeSnapshotParams(
     waterfallPan,
     cliffEcho,
     craftAirspeed,
+    hallResonance,
   };
 }
 
@@ -213,13 +227,15 @@ const flag: FeatureFlag = {
     let audioMod: typeof import('@arcward/audio') | undefined;
     let lightMod: typeof import('@arcward/light') | undefined;
     let uiMod: typeof import('@arcward/ui') | undefined;
-    let worldgenMod: WorldgenAcousticModule | undefined;
+    let worldgenMod: (WorldgenAcousticModule & WorldgenBuildersHallModule) | undefined;
     let lightScratch: LightSample | undefined;
     let cueTracker: SoundscapeCueTracker | undefined;
     let cueScratch: SoundscapeParams | undefined;
     let footstepCadence: FootstepCadenceState | undefined;
     let cachedSpec: RingSpec | undefined;
     let cachedQueries: AcousticWorldQueries | null = null;
+    let cachedHallQueries: BuildersHallQueries | null = null;
+    const hallCache = createBuildersHallCache();
 
     const a11ySub = subscribeAudioA11yPreferences((prefs) => {
       if (disposed) return;
@@ -265,6 +281,7 @@ const flag: FeatureFlag = {
       repairedMask = 0;
       cachedSpec = undefined;
       cachedQueries = null;
+      cachedHallQueries = null;
       if (audioMod) {
         cueTracker = audioMod.createSoundscapeCueTracker();
         footstepCadence = audioMod.createFootstepCadence();
@@ -338,6 +355,11 @@ const flag: FeatureFlag = {
           } catch {
             cachedQueries = null;
           }
+          try {
+            cachedHallQueries = createWorldgenBuildersHallQueries(worldgenMod, spec);
+          } catch {
+            cachedHallQueries = null;
+          }
         }
         if (cachedQueries) {
           try {
@@ -351,6 +373,22 @@ const flag: FeatureFlag = {
       const density = Number.isFinite(spec.atmosphere.density)
         ? Math.max(0, spec.atmosphere.density)
         : 0;
+      let hallResonance = 0;
+      if (cachedHallQueries) {
+        try {
+          hallResonance = computeBuildersHallResonance({
+            spec,
+            pos: live.pos,
+            airDensity: density,
+            airThicknessM,
+            groundH: probe?.groundH,
+            queries: cachedHallQueries,
+            cache: hallCache,
+          });
+        } catch {
+          hallResonance = 0;
+        }
+      }
       const craft = readLatestCraftTelemetry(app);
       const craftResolved = resolveCraftSoundscape({
         craft,
@@ -372,6 +410,7 @@ const flag: FeatureFlag = {
           light: lightScratch,
           probe,
           craft,
+          hallResonance,
         },
         audioMod,
       );
@@ -547,6 +586,7 @@ const flag: FeatureFlag = {
       offRepairs?.();
       cachedSpec = undefined;
       cachedQueries = null;
+      cachedHallQueries = null;
       a11ySub.stop();
       removeListeners();
       releaseAudio();

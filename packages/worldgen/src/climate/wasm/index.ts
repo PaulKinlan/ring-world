@@ -200,9 +200,26 @@ export function tryBuildClimateGridWasm(
   kU: ClimateStepConstants,
   noiseSeed: number,
 ): { heightM: Float32Array; rain: Float32Array } | null {
-  if (ns <= 0 || nu <= 0 || ns > MAX_GRID_S || nu > MAX_GRID_U) return null;
+  if (
+    !Number.isInteger(ns) ||
+    !Number.isInteger(nu) ||
+    ns <= 0 ||
+    nu < 2 ||
+    ns > MAX_GRID_S ||
+    nu > MAX_GRID_U ||
+    !Number.isInteger(ctx.builderPeriodS) ||
+    ctx.builderPeriodS <= 0 ||
+    ctx.builderPeriodS > 0x1fff_ffff ||
+    !Number.isFinite(ctx.builderSeaOffset) ||
+    !Number.isFinite(ctx.waterLevelM)
+  ) {
+    return null;
+  }
   const rt = getRuntime();
   if (!rt) return null;
+
+  // Invalidate any previously active grid before overwriting shared linear memory buffers.
+  rt.activeGridRef = null;
 
   rt.octStart[0] = octaveStartH0(ctx.builderSeed, 0);
   rt.octStart[1] = octaveStartH0(ctx.builderSeed, 1);
@@ -225,23 +242,28 @@ export function tryBuildClimateGridWasm(
     rt.rowRimScale[j] = evalRimScale(uAbs);
   }
 
-  rt.exports.fillHeightGrid(ns, nu, ctx.builderPeriodS, ctx.builderSeaOffset);
-  rt.exports.marchAndBlurGrid(
-    ns,
-    nu,
-    windSign,
-    ctx.waterLevelM,
-    kRow.landKeep,
-    kRow.seaKeep,
-    kRow.landMeanK,
-    kRow.seaMeanK,
-    kRow.perLength,
-    kU.landKeep,
-    kU.seaKeep,
-    kU.landMeanK,
-    kU.seaMeanK,
-    kU.perLength,
-  );
+  try {
+    rt.exports.fillHeightGrid(ns, nu, ctx.builderPeriodS, ctx.builderSeaOffset);
+    rt.exports.marchAndBlurGrid(
+      ns,
+      nu,
+      windSign,
+      ctx.waterLevelM,
+      kRow.landKeep,
+      kRow.seaKeep,
+      kRow.landMeanK,
+      kRow.seaMeanK,
+      kRow.perLength,
+      kU.landKeep,
+      kU.seaKeep,
+      kU.landMeanK,
+      kU.seaMeanK,
+      kU.perLength,
+    );
+  } catch {
+    rt.activeGridRef = null;
+    return null;
+  }
 
   const count = ns * nu;
   const heightM = new Float32Array(count);
@@ -270,10 +292,35 @@ export function trySampleClimateWasm(
 ): boolean {
   const rt = getRuntime();
   if (!rt) return false;
-  if (g.ns > MAX_GRID_S || g.nu > MAX_GRID_U) return false;
+  const ns = g.ns;
+  const nu = g.nu;
+  const firstPeriodX = g.noiseOctaves.firstPeriodX;
+  if (
+    !Number.isInteger(ns) ||
+    !Number.isInteger(nu) ||
+    ns <= 0 ||
+    nu < 2 ||
+    ns > MAX_GRID_S ||
+    nu > MAX_GRID_U ||
+    !Number.isInteger(firstPeriodX) ||
+    firstPeriodX <= 0 ||
+    firstPeriodX > 0x3fff_ffff ||
+    !Number.isFinite(waterM) ||
+    !Number.isFinite(g.seaLevelTempC) ||
+    !Number.isFinite(sNorm) ||
+    !Number.isFinite(uNorm) ||
+    (groundM !== undefined && !Number.isFinite(groundM))
+  ) {
+    return false;
+  }
+
+  const count = ns * nu;
+  if (g.heightM.length < count || g.rain.length < count) {
+    return false;
+  }
 
   if (rt.activeGridRef !== g) {
-    const count = g.ns * g.nu;
+    rt.activeGridRef = null;
     rt.memHeight.set(g.heightM.subarray(0, count));
     rt.memRain.set(g.rain.subarray(0, count));
     rt.octStart[3] = octaveStartH0(g.noiseSeed, 0);
@@ -282,17 +329,21 @@ export function trySampleClimateWasm(
   }
 
   const hasGround = groundM !== undefined ? 1 : 0;
-  rt.exports.evalClimateSample(
-    g.ns,
-    g.nu,
-    waterM,
-    g.seaLevelTempC,
-    g.noiseOctaves.firstPeriodX,
-    sNorm,
-    uNorm,
-    hasGround ? (groundM as number) : 0,
-    hasGround,
-  );
+  try {
+    rt.exports.evalClimateSample(
+      ns,
+      nu,
+      waterM,
+      g.seaLevelTempC,
+      firstPeriodX,
+      sNorm,
+      uNorm,
+      hasGround ? (groundM as number) : 0,
+      hasGround,
+    );
+  } catch {
+    return false;
+  }
 
   out.rainMm = rt.outSample[0] ?? 0;
   out.tempC = rt.outSample[1] ?? 0;

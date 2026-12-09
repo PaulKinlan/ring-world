@@ -11,16 +11,19 @@ import {
   createEcologyGrid,
   type EcologyGrid,
   type EcologyStepConfig,
+  sampleEcologyInto,
   setCellDamage,
   stepEcologyCols,
   stepEcologyColsTs,
 } from './grid.ts';
 import { ECOLOGY_DEFAULT_MAX_CELLS } from './layout.ts';
+import { deriveSeasonCycle } from './season.ts';
 import {
   getEcologyKernelWasmBytes,
   getEcologyKernelWasmModule,
   isEcologyWasmAvailable,
   seedEcologyKernelWasmModule,
+  stepEcologyColsWasm,
 } from './wasm/runtime.ts';
 
 function assertStepBitExact(
@@ -254,5 +257,152 @@ describe('ecology WAT/WASM kernel (Node)', () => {
 
     expect(wasmRes.ms).toBeGreaterThan(0);
     expect(wasmRes.ms).toBeLessThan(tsRes.ms);
+  });
+
+  it('guards NaN/prototype keys in deriveSeasonCycle, hardens stepEcologyColsWasm bounds & guards degenerate grid dims (#1863)', () => {
+    // 1. deriveSeasonCycle guards NaN orbital/squares/artificial fields and prototype condition keys.
+    const { spec: orbSpec } = ringSpecFromName('eco-guard-orb', presets.orbital);
+    if (orbSpec.light.kind !== 'orbital') throw new Error('expected orbital');
+    const orbCycle = deriveSeasonCycle({
+      ...orbSpec,
+      light: {
+        kind: 'orbital',
+        orbit: { ...orbSpec.light.orbit, tiltRad: Number.NaN, dayLengthS: Number.NaN },
+      },
+    });
+    expect(Number.isFinite(orbCycle.periodGameS) && orbCycle.periodGameS > 0).toBe(true);
+    expect(Number.isFinite(orbCycle.tempAmplitudeC) && orbCycle.tempAmplitudeC > 0).toBe(true);
+    expect(Number.isFinite(orbCycle.wetnessAmplitudeQ16) && orbCycle.wetnessAmplitudeQ16 > 0).toBe(
+      true,
+    );
+    expect(
+      Number.isFinite(orbCycle.insolationAmplitudeQ16) && orbCycle.insolationAmplitudeQ16 > 0,
+    ).toBe(true);
+
+    const { spec: sqSpec } = ringSpecFromName('eco-guard-sq', presets.great);
+    if (sqSpec.light.kind !== 'squares') throw new Error('expected squares');
+    const sqCycle = deriveSeasonCycle({
+      ...sqSpec,
+      light: {
+        kind: 'squares',
+        plates: { ...sqSpec.light.plates, count: Number.NaN },
+      },
+    });
+    expect(Number.isFinite(sqCycle.tempAmplitudeC) && sqCycle.tempAmplitudeC > 0).toBe(true);
+
+    const { spec: artSpec } = ringSpecFromName('eco-guard-art', presets.small);
+    const artCycle = deriveSeasonCycle({
+      ...artSpec,
+      condition: 'toString' as never,
+      light: {
+        kind: 'artificial',
+        artificial: { condition: Number.NaN },
+      } as unknown as typeof artSpec.light,
+    });
+    expect(Number.isFinite(artCycle.tempAmplitudeC) && artCycle.tempAmplitudeC > 0).toBe(true);
+    expect(Number.isFinite(artCycle.wetnessAmplitudeQ16) && artCycle.wetnessAmplitudeQ16 > 0).toBe(
+      true,
+    );
+    expect(
+      Number.isFinite(artCycle.insolationAmplitudeQ16) && artCycle.insolationAmplitudeQ16 > 0,
+    ).toBe(true);
+
+    // 2. stepEcologyColsWasm rejects degenerate dims, out-of-range slices, truncated buffers, and oversized memory without throwing.
+    const ctx = ringContext(artSpec);
+    const tree = generateTreeOfLife(artSpec);
+    const g = createEcologyGrid(ctx, tree, { maxCells: 64, maxSpecies: 8, warmupSteps: 0 });
+    const sp = g.layout.speciesCount;
+    const zerosSp = new Uint16Array(sp);
+    const zerosLink = new Uint16Array(g.foodWeb.linkConsumer.length);
+
+    expect(
+      stepEcologyColsWasm(
+        { ...g, layout: { ...g.layout, cols: 0 } },
+        0,
+        1,
+        zerosSp,
+        zerosSp,
+        zerosSp,
+        zerosLink,
+        0,
+        65_536,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+        false,
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      stepEcologyColsWasm(
+        { ...g, current: new Uint16Array(1) },
+        0,
+        g.layout.cols,
+        zerosSp,
+        zerosSp,
+        zerosSp,
+        zerosLink,
+        0,
+        65_536,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+        false,
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      stepEcologyColsWasm(
+        g,
+        -1,
+        1,
+        zerosSp,
+        zerosSp,
+        zerosSp,
+        zerosLink,
+        0,
+        65_536,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+        false,
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      stepEcologyColsWasm(
+        { ...g, layout: { cols: 4, rows: 1_000_000, speciesCount: sp } },
+        0,
+        4,
+        zerosSp,
+        zerosSp,
+        zerosSp,
+        zerosLink,
+        0,
+        65_536,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true,
+        false,
+        0,
+      ),
+    ).toBe(false);
+
+    // 3. stepEcologyCols & sampleEcologyInto throw RangeError on degenerate cols <= 0 || rows <= 0.
+    const badGrid = { ...g, layout: { ...g.layout, cols: 0, rows: 0 } };
+    expect(() => stepEcologyCols(badGrid, 0, 1)).toThrow(RangeError);
+    expect(() => sampleEcologyInto(badGrid, 0.5, 0, new Float32Array(sp))).toThrow(RangeError);
   });
 });

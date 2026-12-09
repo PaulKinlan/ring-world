@@ -19,6 +19,7 @@ import {
   windTreeDisplacement,
   wrapWindOriginSU,
 } from './index.ts';
+import { VEGETATION_PREVIEW_WGSL } from './preview-shader.ts';
 
 function dist3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -528,5 +529,20 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
       [0, 0, 1],
     );
     expect(extremeSpanFar.every((v) => Number.isFinite(v))).toBe(true);
+  });
+
+  it('guards foliage.wgsl and preview-shader.ts against eager-select inverseSqrt(0), pow(0), and ellipsoid div-by-zero UB (#1722)', () => {
+    expect(FOLIAGE_WGSL).toContain('inverseSqrt(max(len2, 1e-10))');
+    expect(FOLIAGE_WGSL).not.toContain('v * inverseSqrt(len2)');
+    expect(VEGETATION_PREVIEW_WGSL).toContain('select(0.0, pow(max(up, 1e-6), 0.52), up > 1e-6)');
+    expect(VEGETATION_PREVIEW_WGSL).not.toContain('pow(up, 0.52)');
+    expect(VEGETATION_PREVIEW_WGSL).not.toContain('pow(mu, 6.0)');
+    expect(VEGETATION_PREVIEW_WGSL).not.toContain('pow(mu, 48.0)');
+    expect(VEGETATION_PREVIEW_WGSL).not.toContain('pow(mu, 4.0)');
+    expect(VEGETATION_PREVIEW_WGSL).not.toContain('pow(previewAces(');
+    expect(VEGETATION_PREVIEW_WGSL).toContain(
+      'pow(max(tm, vec3<f32>(1e-6)), vec3<f32>(1.0 / 2.2))',
+    );
+    expect(VEGETATION_PREVIEW_WGSL).toContain('if (a <= 1e-12 || disc <= 0.0)');
   });
 });

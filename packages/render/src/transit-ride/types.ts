@@ -97,18 +97,17 @@ export function computeTransitRideUniformsInto(
   const dirSign = input.direction === 'anti-spinward' ? -1 : input.direction === 'spinward' ? 1 : 0;
 
   const maxHz = reducedMotion ? TRANSIT_REDUCED_MOTION_HZ : TRANSIT_WCAG_MAX_FLICKER_HZ;
+  const flicker = input.flicker;
   const rawHz =
-    Number.isFinite(input.flicker.flickerHz) && input.flicker.flickerHz > 0
-      ? input.flicker.flickerHz
-      : 0;
+    flicker && Number.isFinite(flicker.flickerHz) && flicker.flickerHz > 0 ? flicker.flickerHz : 0;
   const clampedFlickerHz = Math.min(rawHz, maxHz);
-  const pulseGain = clamp(input.flicker.safePulseGain, 0, 1);
+  const pulseGain = flicker ? clamp(flicker.safePulseGain, 0, 1) : 0;
   // Strict contrast ceiling: never exceed subtle 0.22 HDR modulation (0.08 under reduced motion).
   const maxAlpha = reducedMotion ? 0.08 : 0.22;
   const clampedPulseAlpha =
     clampedFlickerHz > 0.01 ? clamp(pulseGain * (reducedMotion ? 0.08 : 0.22), 0, maxAlpha) : 0;
-  const bandPhase = clamp(input.flicker.bandPhase, 0, 1);
-  const sunVisible = clamp(input.flicker.sunVisible, 0, 1);
+  const bandPhase = flicker ? clamp(flicker.bandPhase, 0, 1) : 0;
+  const sunVisible = flicker ? clamp(flicker.sunVisible, 0, 1) : 0;
   const altFactor = isRim > 0.5 ? clamp((input.altitudeM || 0) / 100_000, 0.2, 1) : 0;
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
 

@@ -145,16 +145,26 @@ function refreshViews(rt: WaterFineWasmRuntime): void {
   }
 }
 
-function ensureBytes(rt: WaterFineWasmRuntime, totalBytes: number): void {
+const MAX_WASM_BYTES = 0x4000_0000;
+
+function ensureBytes(rt: WaterFineWasmRuntime, totalBytes: number): boolean {
+  if (!Number.isFinite(totalBytes) || totalBytes < 0 || totalBytes > MAX_WASM_BYTES) {
+    return false;
+  }
   refreshViews(rt);
-  if (totalBytes <= rt.buf.byteLength) return;
+  if (totalBytes <= rt.buf.byteLength) return true;
   const pages = Math.ceil((totalBytes - rt.buf.byteLength) / 65_536);
-  rt.exports.mem.grow(pages);
+  try {
+    rt.exports.mem.grow(pages);
+  } catch {
+    return false;
+  }
   refreshViews(rt);
+  return rt.buf.byteLength >= totalBytes;
 }
 
 function align8(n: number): number {
-  return (n + 7) & ~7;
+  return Math.ceil(n / 8) * 8;
 }
 
 /** Forces pure-TypeScript fallback execution in tests to verify `workerd` compatibility parity. */
@@ -195,8 +205,19 @@ export function applySubNoiseAndSeaWasm(input: FineSubNoiseInput): number {
   const rt = getRuntime();
   if (!rt) return -1;
   const { nx, ny } = input;
+  if (!Number.isSafeInteger(nx) || !Number.isSafeInteger(ny) || nx < 0 || ny < 0) return -1;
   const n = nx * ny;
-  if (n <= 0) return 0;
+  if (n === 0) return 0;
+  if (
+    !Number.isSafeInteger(n) ||
+    input.colSw.length < nx ||
+    input.colGi.length < nx ||
+    input.flags.length < n ||
+    input.ground.length < n ||
+    input.tie.length < n
+  ) {
+    return -1;
+  }
 
   const colSwPtr = align8(SCRATCH_BASE);
   const colGiPtr = align8(colSwPtr + nx * 8);
@@ -205,7 +226,7 @@ export function applySubNoiseAndSeaWasm(input: FineSubNoiseInput): number {
   const tiePtr = align8(groundPtr + n * 8);
   const totalBytes = tiePtr + n * 4;
 
-  ensureBytes(rt, totalBytes);
+  if (!ensureBytes(rt, totalBytes)) return -1;
   rt.f64.set(input.colSw.subarray(0, nx), colSwPtr >>> 3);
   rt.i32.set(input.colGi.subarray(0, nx), colGiPtr >>> 2);
   rt.u8.set(input.flags.subarray(0, n), flagsPtr);
@@ -265,8 +286,32 @@ export function floodSubLatticeWasm(
 ): FineFloodResult | null {
   const rt = getRuntime();
   if (!rt) return null;
+  if (
+    !Number.isSafeInteger(nx) ||
+    !Number.isSafeInteger(ny) ||
+    nx < 0 ||
+    ny < 0 ||
+    !Number.isSafeInteger(initLakeOutLen) ||
+    initLakeOutLen < 0
+  ) {
+    return null;
+  }
   const n = nx * ny;
-  if (n <= 0) return { orderLength: 0, lakeOutletLength: initLakeOutLen, basins: [] };
+  if (n === 0) return { orderLength: 0, lakeOutletLength: initLakeOutLen, basins: [] };
+  if (
+    !Number.isSafeInteger(n) ||
+    initLakeOutLen > n + 4 ||
+    flags.length < n ||
+    down.length < n ||
+    ground.length < n ||
+    level.length < n ||
+    lakeRaw.length < n ||
+    visited.length < n ||
+    tie.length < n ||
+    order.length < n
+  ) {
+    return null;
+  }
 
   const initCount = initIds.length;
   const initIdsPtr = align8(SCRATCH_BASE);
@@ -285,7 +330,7 @@ export function floodSubLatticeWasm(
   const outCountsPtr = align8(basinsPtr + (n + 1) * 12);
   const totalBytes = outCountsPtr + 16;
 
-  ensureBytes(rt, totalBytes);
+  if (!ensureBytes(rt, totalBytes)) return null;
 
   const initBase = initIdsPtr >>> 2;
   for (let i = 0; i < initCount; i++) {
@@ -378,8 +423,32 @@ export function propagateLevelsAndFlowWasm(
 ): boolean {
   const rt = getRuntime();
   if (!rt) return false;
+  if (
+    !Number.isSafeInteger(nx) ||
+    !Number.isSafeInteger(ny) ||
+    nx < 0 ||
+    ny < 0 ||
+    !Number.isSafeInteger(orderLen) ||
+    orderLen < 0
+  ) {
+    return false;
+  }
   const n = nx * ny;
-  if (n <= 0) return true;
+  if (n === 0) return true;
+  if (
+    !Number.isSafeInteger(n) ||
+    orderLen > n ||
+    orderLen > order.length ||
+    down.length < n ||
+    level.length < n ||
+    level32.length < n ||
+    q.length < n ||
+    qExt.length < n ||
+    qPerennial.length < n ||
+    area.length < n
+  ) {
+    return false;
+  }
 
   const downPtr = align8(SCRATCH_BASE);
   const orderPtr = align8(downPtr + n);
@@ -391,7 +460,7 @@ export function propagateLevelsAndFlowWasm(
   const areaPtr = align8(qPerennialPtr + n * 8);
   const totalBytes = areaPtr + n * 4;
 
-  ensureBytes(rt, totalBytes);
+  if (!ensureBytes(rt, totalBytes)) return false;
   rt.u8.set(down.subarray(0, n), downPtr);
   rt.i32.set(order.subarray(0, orderLen), orderPtr >>> 2);
   rt.f64.set(level.subarray(0, n), levelPtr >>> 3);
@@ -448,11 +517,38 @@ export function buildCarveBucketsAndLakeNearWasm(
 ): FineCarveBucketsResult | null {
   const rt = getRuntime();
   if (!rt) return null;
+  if (
+    !Number.isSafeInteger(nx) ||
+    !Number.isSafeInteger(ny) ||
+    nx < 1 ||
+    ny < 1 ||
+    !Number.isSafeInteger(count) ||
+    count < 0 ||
+    !Number.isSafeInteger(pad) ||
+    pad < 0 ||
+    !Number.isFinite(cellM) ||
+    !(cellM > 0)
+  ) {
+    return null;
+  }
 
   const n = nx * ny;
   const bnx = nx + 2 * pad;
   const bny = ny + 2 * pad;
   const bn = bnx * bny;
+  if (
+    !Number.isSafeInteger(n) ||
+    !Number.isSafeInteger(bn) ||
+    lakeIndex.length < n ||
+    (count > 0 &&
+      (ax.length < count ||
+        ay.length < count ||
+        bx.length < count ||
+        by.length < count ||
+        reach.length < count))
+  ) {
+    return null;
+  }
   // Worst-case each segment touches <= bnx * bny buckets.
   const maxItems = Math.max(1, count * bn);
 
@@ -468,7 +564,7 @@ export function buildCarveBucketsAndLakeNearWasm(
   const lakeNearPtr = align8(lakeIdxPtr + n * 2);
   const totalBytes = lakeNearPtr + n;
 
-  ensureBytes(rt, totalBytes);
+  if (!ensureBytes(rt, totalBytes)) return null;
   if (count > 0) {
     rt.f64.set(ax.subarray(0, count), axPtr >>> 3);
     rt.f64.set(ay.subarray(0, count), ayPtr >>> 3);
