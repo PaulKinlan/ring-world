@@ -1,0 +1,274 @@
+// Auto-discovered Ringworld weather precipitation, wet-surface sheen, and WCAG-safe
+// lightning sky pass (`?flags=weather-precip`, docs/tasks/render-weather.md, #1298).
+import {
+  absS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
+import {
+  createWeatherVisualState,
+  evaluateWeatherVisualInto,
+  packWeatherUniforms,
+  weatherSeedUnit,
+} from './model.ts';
+import {
+  WEATHER_PASS_ORDER,
+  WEATHER_PRECIP_FLAG,
+  WEATHER_UNIFORM_BYTES,
+  WEATHER_UNIFORM_FLOATS,
+  type WeatherDebugOverride,
+  type WeatherRenderSample,
+} from './types.ts';
+import weatherBodyWgsl from './weather.wgsl?raw';
+
+/** Feature flag gating this pass (`?flags=weather-precip`). */
+export const flag = WEATHER_PRECIP_FLAG;
+
+/** Full composed WGSL source for `WeatherPass`. */
+export const WEATHER_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  DEPTH_RECONSTRUCT_WGSL,
+  weatherBodyWgsl,
+);
+
+export { WEATHER_PASS_ORDER };
+
+export class WeatherPass implements RenderPass {
+  readonly name = 'weather';
+  readonly order = WEATHER_PASS_ORDER;
+
+  #initToken = 0;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #ring: RingSpec | null = null;
+  #seedUnit = 0.5;
+  #sampleOverride: WeatherRenderSample | null = null;
+  #debugOverride: WeatherDebugOverride | null = null;
+
+  readonly #uniforms = new Float32Array(WEATHER_UNIFORM_FLOATS);
+  readonly #visual = createWeatherVisualState();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor;
+
+  /** True when the last frame issued a fullscreen weather draw. */
+  lastDrawn = false;
+  /** True when the last frame coalesced into `ctx.sharedColorPass`. */
+  lastCoalesced = false;
+
+  constructor() {
+    this.#passDesc = {
+      label: 'weather',
+      colorAttachments: [this.#colorAttachment],
+    };
+  }
+
+  /** Pushes an external `WeatherSample` (e.g. from `@arcward/worldgen` `weatherInto`), or `null` to clear. */
+  setWeatherSample(sample: WeatherRenderSample | null): void {
+    this.#sampleOverride = sample;
+  }
+
+  /** Sets deterministic test/workbench visual overrides (`null` clears). */
+  setDebugOverride(override: WeatherDebugOverride | null): void {
+    this.#debugOverride = override;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    const token = ++this.#initToken;
+    this.destroy();
+    this.#initToken = token;
+    this.#ring = ring;
+    this.#seedUnit = weatherSeedUnit(ring.seed);
+
+    const module = device.createShaderModule({
+      label: 'weather',
+      code: WEATHER_SHADER_WGSL,
+    });
+    const layout = device.createBindGroupLayout({
+      label: 'weather',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      ],
+    });
+    const paramsBuffer = device.createBuffer({
+      label: 'weather-uniforms',
+      size: WEATHER_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = device.createRenderPipeline({
+        label: 'weather',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      });
+    } catch (err) {
+      paramsBuffer.destroy();
+      throw err;
+    }
+
+    if (token !== this.#initToken) {
+      paramsBuffer.destroy();
+      return;
+    }
+
+    this.#device = device;
+    this.#layout = layout;
+    this.#paramsBuffer = paramsBuffer;
+    this.#pipeline = pipeline;
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+    this.#seedUnit = weatherSeedUnit(ring.seed);
+  }
+
+  encode(ctx: FrameContext): void {
+    this.lastDrawn = false;
+    this.lastCoalesced = false;
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const ring = this.#ring;
+    if (!device || !pipeline || !paramsBuffer || !ring) return;
+
+    const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
+    const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const clampedU = Math.min(halfW, Math.max(-halfW, rawU));
+    const rawAbsS = absS(ctx.view);
+    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const yawRad = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
+
+    evaluateWeatherVisualInto(
+      ring,
+      camAbsS,
+      clampedU,
+      camH,
+      safeTimeS,
+      yawRad,
+      this.#sampleOverride,
+      this.#debugOverride,
+      this.#visual,
+    );
+
+    if (
+      this.#visual.precipRate <= 1e-4 &&
+      this.#visual.wetSurface <= 1e-4 &&
+      this.#visual.lightningFlash <= 1e-4
+    ) {
+      return;
+    }
+
+    packWeatherUniforms(
+      this.#uniforms,
+      this.#visual,
+      camH,
+      safeTimeS,
+      this.#seedUnit,
+      ring.star.colorRGB,
+    );
+    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView
+    ) {
+      const layout = this.#layout;
+      if (!layout) return;
+      this.#bindGroup = device.createBindGroup({
+        label: 'weather',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+    }
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    if (shared && !shared.hasDepth) {
+      const rawW = ctx.targets?.internalWidth ?? ctx.width;
+      const rawH = ctx.targets?.internalHeight ?? ctx.height;
+      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+      if (w > 0 && h > 0) {
+        shared.encoder.setViewport(0, 0, w, h, 0, 1);
+        shared.encoder.setScissorRect(0, 0, w, h);
+      }
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3, 1);
+      this.lastDrawn = true;
+      this.lastCoalesced = true;
+      return;
+    }
+
+    this.#colorAttachment.view = ctx.colorView;
+    const rp = ctx.encoder.beginRenderPass(this.#passDesc);
+    try {
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(3, 1);
+      this.lastDrawn = true;
+    } finally {
+      rp.end();
+    }
+  }
+
+  destroy(): void {
+    ++this.#initToken;
+    this.#paramsBuffer?.destroy();
+    this.#paramsBuffer = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#device = null;
+  }
+}
+
+const createWeatherPass: RenderPassFactory = () => new WeatherPass();
+export default createWeatherPass;

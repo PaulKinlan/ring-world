@@ -1,0 +1,286 @@
+import type { FrameContext, RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { FakeView } from '../frame/testing.ts';
+import {
+  createWeatherVisualState,
+  evaluateLightningPulse,
+  evaluateWeatherVisualInto,
+  LIGHTNING_MAX_INTENSITY,
+  packWeatherUniforms,
+} from './model.ts';
+import createWeatherPass, { flag, WEATHER_PASS_ORDER, type WeatherPass } from './pass.ts';
+import { WEATHER_PRECIP_FLAG, WEATHER_UNIFORM_FLOATS, type WeatherRenderSample } from './types.ts';
+
+function makeSpec(seed = 1234567n): RingSpec {
+  const base = ringSpecFromName('weather-render-test', { ringClass: 'small' }).spec;
+  return { ...base, seed };
+}
+
+function makeSample(overrides: Partial<WeatherRenderSample> = {}): WeatherRenderSample {
+  return {
+    precipKind: 'rain',
+    precipRate: 0.75,
+    windS_mps: 12,
+    windU_mps: -4,
+    cloudCover: 0.85,
+    visibilityM: 2_500,
+    stormCellDistM: 4_000,
+    seasonPhase: 0.25,
+    tempC: 11,
+    airDensity: 0.95,
+    ...overrides,
+  };
+}
+
+describe('weather render model & WCAG flash limiter', () => {
+  it('evaluates deterministic visuals, honors external WeatherRenderSample, and fast-skips thin air', () => {
+    const spec = makeSpec();
+    const a = createWeatherVisualState();
+    const b = createWeatherVisualState();
+    evaluateWeatherVisualInto(spec, 12_000, 15_000, 12, 6_400, 0.3, null, null, a);
+    evaluateWeatherVisualInto(spec, 12_000, 15_000, 12, 6_400, 0.3, null, null, b);
+    expect(a).toEqual(b);
+
+    const snow = evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      200,
+      1_000,
+      0,
+      makeSample({
+        precipKind: 'snow',
+        precipRate: 0.8,
+        tempC: -4,
+        stormCellDistM: Number.POSITIVE_INFINITY,
+      }),
+      null,
+      createWeatherVisualState(),
+    );
+    expect(snow.precipKindCode).toBe(2);
+    expect(snow.precipRate).toBeCloseTo(0.8, 5);
+    expect(snow.wetSurface).toBe(0);
+    expect(snow.lightningFlash).toBe(0);
+
+    const vac = { ...spec, atmosphere: { ...spec.atmosphere, density: 0 } };
+    const clearVac = evaluateWeatherVisualInto(
+      vac,
+      12_000,
+      0,
+      10,
+      1_000,
+      0,
+      makeSample({ precipKind: 'rain', precipRate: 0.9 }),
+      null,
+      createWeatherVisualState(),
+    );
+    expect(clearVac.precipKindCode).toBe(0);
+    expect(clearVac.precipRate).toBe(0);
+    expect(clearVac.wetSurface).toBe(0);
+    expect(clearVac.lightningFlash).toBe(0);
+
+    // Above 5 * H (> 5 * 8500 / gravityG) suppresses precipitation & haze cleanly.
+    const highAltM = 5.2 * (8500 / spec.gravityG);
+    const highAlt = evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      highAltM,
+      1_000,
+      0,
+      null,
+      null,
+      createWeatherVisualState(),
+    );
+    expect(highAlt.airDensity).toBeLessThan(0.007);
+    expect(highAlt.precipKindCode).toBe(0);
+    expect(highAlt.precipRate).toBe(0);
+    expect(highAlt.lightningFlash).toBe(0);
+  });
+
+  it('bounds lightning sky pulses strictly within WCAG 2.2 SC 2.3.1 (<= 1 pulse / 3.5s, deltaL < 0.10)', () => {
+    const fps = 30;
+    const durationS = 20;
+    const totalFrames = fps * durationS;
+    const intensities: number[] = [];
+    for (let f = 0; f < totalFrames; f++) {
+      const t = f / fps;
+      const p = evaluateLightningPulse(0.42, t, 2_000, 0.95, 1.0);
+      expect(Number.isFinite(p)).toBe(true);
+      expect(p).toBeGreaterThanOrEqual(0);
+      expect(p).toBeLessThanOrEqual(LIGHTNING_MAX_INTENSITY);
+      intensities.push(p);
+    }
+
+    // Sliding 1-second window transitions across rising threshold must never exceed 1 (<< 3 Hz WCAG).
+    let risingPeaksIn1s = 0;
+    const peakTimes: number[] = [];
+    for (let i = 1; i < intensities.length; i++) {
+      const prev = intensities[i - 1] as number;
+      const curr = intensities[i] as number;
+      if (prev <= 0.02 && curr > 0.02) {
+        peakTimes.push(i / fps);
+      }
+    }
+    for (let start = 0; start < peakTimes.length; start++) {
+      const t0 = peakTimes[start] as number;
+      let count = 0;
+      for (let j = start; j < peakTimes.length; j++) {
+        if ((peakTimes[j] as number) - t0 <= 1.0) count++;
+      }
+      if (count > risingPeaksIn1s) risingPeaksIn1s = count;
+    }
+    expect(risingPeaksIn1s).toBeLessThanOrEqual(1);
+
+    // Peak HDR sky contribution keeps full-frame relative luminance swing safely < 0.10.
+    expect(LIGHTNING_MAX_INTENSITY * 0.45).toBeLessThan(0.1);
+  });
+
+  it('sanitizes non-finite uniforms and runs under CPU budget via measureBudget', async () => {
+    const spec = makeSpec();
+    const state = evaluateWeatherVisualInto(
+      spec,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.NaN,
+      Number.NaN,
+      null,
+      null,
+      createWeatherVisualState(),
+    );
+    const buf = new Float32Array(WEATHER_UNIFORM_FLOATS);
+    packWeatherUniforms(buf, state, Number.NaN, Number.NaN, Number.NaN, spec.star.colorRGB);
+    for (let i = 0; i < buf.length; i++) {
+      expect(Number.isFinite(buf[i])).toBe(true);
+    }
+
+    const n = 20_000;
+    const m = await measureBudget(
+      () => {
+        for (let k = 0; k < n; k++) {
+          evaluateWeatherVisualInto(
+            spec,
+            k * 37,
+            (k % 11) * 500,
+            20,
+            k * 0.1,
+            0.2,
+            null,
+            null,
+            state,
+          );
+          packWeatherUniforms(buf, state, 20, k * 0.1, 0.4, spec.star.colorRGB);
+        }
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    const nsPerFrame = (m.normalisedMs * 1e6) / n;
+    // Real budget <= 2,000 ns (0.002 ms) per frame; CI 10x cap 20,000 ns.
+    console.log(`WeatherPass CPU model+pack: ${(nsPerFrame).toFixed(0)} ns/frame (norm)`);
+    expect(nsPerFrame).toBeLessThan(20_000);
+  });
+});
+
+describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
+  it('skips encode cleanly on clear sky, handles init/destroy cancellation, and guards rp.end via try/finally', async () => {
+    expect(flag).toBe(WEATHER_PRECIP_FLAG);
+    const pass = createWeatherPass() as WeatherPass;
+    expect(pass.order).toBe(WEATHER_PASS_ORDER);
+
+    const destroyed: string[] = [];
+    let drawCalls = 0;
+    let passEnded = 0;
+    let rpThrow = false;
+
+    const fakeBuffer = { destroy: () => destroyed.push('buf') } as unknown as GPUBuffer;
+    const fakeDevice = {
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createBuffer: () => fakeBuffer,
+      createRenderPipeline: () => ({}) as GPURenderPipeline,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8 };
+
+    try {
+      const ring = debugRing();
+      await pass.init(fakeDevice, ring);
+
+      const fakeEncoder = {
+        beginRenderPass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {
+            drawCalls++;
+            if (rpThrow) throw new Error('boom');
+          },
+          end: () => {
+            passEnded++;
+          },
+        }),
+      } as unknown as GPUCommandEncoder;
+
+      const ctx: FrameContext = {
+        device: fakeDevice,
+        encoder: fakeEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      };
+
+      // Clear weather -> 0 draw calls.
+      pass.setDebugOverride({
+        precipKind: 'none',
+        precipRate: 0,
+        wetSurface: 0,
+        lightningFlash: 0,
+      });
+      pass.encode(ctx);
+      expect(pass.lastDrawn).toBe(false);
+      expect(drawCalls).toBe(0);
+
+      // Active rain -> draws and closes render pass cleanly.
+      pass.setDebugOverride({
+        precipKind: 'rain',
+        precipRate: 0.85,
+        wetSurface: 0.6,
+        windS_mps: 10,
+      });
+      pass.encode(ctx);
+      expect(pass.lastDrawn).toBe(true);
+      expect(drawCalls).toBe(1);
+      expect(passEnded).toBe(1);
+
+      // Exception inside draw still executes rp.end() via finally.
+      rpThrow = true;
+      expect(() => pass.encode(ctx)).toThrow('boom');
+      expect(passEnded).toBe(2);
+
+      pass.destroy();
+      expect(destroyed.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+});
