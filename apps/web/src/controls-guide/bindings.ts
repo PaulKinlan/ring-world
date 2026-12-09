@@ -1,6 +1,6 @@
 // Pure adaptive control-binding tables, A11y storage reader, and `?` (`Shift+/`) hotkey guard
 // for `?flags=controls-guide`. Zero DOM construction and zero heavy package imports.
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 
 export const CONTROLS_GUIDE_FLAG = 'controls-guide';
 export const CONTROLS_A11Y_STORAGE_KEY = 'arcward.a11y.v1';
@@ -397,24 +397,11 @@ export function filterControlGroups(
   return { groups: filtered, matchedRows, totalRows };
 }
 
-function hasCleanModeActive(doc: Document | null | undefined): boolean {
-  if (!doc) return false;
-  try {
-    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
-  } catch {
-    // Ignore minimal document mocks.
-  }
-  if (typeof doc.querySelector === 'function') {
-    try {
-      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
-    } catch {
-      // Ignore querySelector failures.
-    }
-  }
-  return false;
-}
-
-function hasOtherModalOpen(doc: Document | null | undefined, ownDialog: Element | null): boolean {
+/** Returns true when any `<dialog open>` or visible `[aria-modal="true"]` other than `ownDialog` is open. */
+export function hasOtherModalOpen(
+  doc: Document | null | undefined,
+  ownDialog: Element | null,
+): boolean {
   if (!doc) return false;
   if (typeof doc.querySelectorAll === 'function') {
     try {
@@ -426,16 +413,17 @@ function hasOtherModalOpen(doc: Document | null | undefined, ownDialog: Element 
       // Fall through to single-node checks.
     }
   }
-  if (hasOpenModalDialog(doc)) return true;
   if (typeof doc.querySelector === 'function') {
     try {
-      const m = doc.querySelector('[aria-modal="true"]:not([hidden])');
-      return m != null && m !== ownDialog;
+      const dlg = doc.querySelector('dialog[open]');
+      if (dlg != null && dlg !== ownDialog) return true;
+      const modal = doc.querySelector('[aria-modal="true"]:not([hidden])');
+      return modal != null && modal !== ownDialog;
     } catch {
       return false;
     }
   }
-  return false;
+  return hasOpenModalDialog(doc);
 }
 
 export type ControlsGuideKeyEvent = Pick<
@@ -467,7 +455,7 @@ export function shouldToggleControlsGuideKey(
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
   const isQuestionMark = e.key === '?' || (e.code === 'Slash' && e.shiftKey);
   if (!isQuestionMark) return false;
-  if (hasCleanModeActive(doc)) return false;
+  if (isCleanViewActive(doc)) return false;
   if (hasOtherModalOpen(doc, ownDialog)) return false;
 
   let pathTarget: EventTarget | null | undefined;

@@ -93,6 +93,14 @@ function hashU32(a: number, b: number, c: number): number {
   return h >>> 0;
 }
 
+function mixHashU32(h: number, salt: number): number {
+  let x = Math.imul((h ^ salt) >>> 0, 0x7feb352d) >>> 0;
+  x ^= x >>> 15;
+  x = Math.imul(x, 0x846ca68b) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+
 function hashUnit(h: number): number {
   return (h & 0x00ffffff) * (1 / 16_777_216);
 }
@@ -279,8 +287,8 @@ export function packIcebergDriftInto(
           const h1 = hashU32(seed ^ 0xa54ff53a, cS * 17 + 9, cU * 31 + 5);
           const h2 = hashU32(seed ^ 0x510e527f, cS * 29 + 3, cU * 13 + 11);
 
-          const jitterS = (0.14 + 0.72 * hashUnit(h0 >>> 8)) * cellS;
-          const jitterU = (0.14 + 0.72 * hashUnit(h0 >>> 16)) * cellU;
+          const jitterS = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 101))) * cellS;
+          const jitterU = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 211))) * cellU;
           const worldAbsS = floorMod(cS * cellS + jitterS, circM);
           const worldU = cU * cellU + jitterU;
 
@@ -289,12 +297,14 @@ export function packIcebergDriftInto(
           // 55% tall sculpted tabular icebergs (radius 8..18 m, freeboard 4..14 m),
           // 45% wide low sea-ice floes (radius 4..14 m, freeboard 2..3.6 m).
           const isTabular = hashUnit(h1) > 0.45 ? 1 : 0;
+          const radiusU = hashUnit(mixHashU32(h1, 307));
+          const freeboardU = hashUnit(mixHashU32(h1, 409));
           const radiusM = isTabular
-            ? 8 + hashUnit(h1 >>> 8) * 10 // diameter 16..36 m
-            : 4 + hashUnit(h1 >>> 8) * 10; // diameter 8..28 m
+            ? 8 + radiusU * 10 // diameter 16..36 m
+            : 4 + radiusU * 10; // diameter 8..28 m
           const freeboardM = isTabular
-            ? 4.0 + hashUnit(h1 >>> 16) * 10.0 // 4..14 m sculpted tabular cliff
-            : 2.0 + hashUnit(h1 >>> 16) * 1.8; // 2..3.8 m sea-ice floe
+            ? 4.0 + freeboardU * 10.0 // 4..14 m sculpted tabular cliff
+            : 2.0 + freeboardU * 1.8; // 2..3.8 m sea-ice floe
 
           // Strictly exclude O'Neill Option B glass window strips before touching heightfield.
           if (isIcebergInOneillWindow(ring, worldAbsS, radiusM)) continue;
@@ -323,11 +333,10 @@ export function packIcebergDriftInto(
           slot.radiusM = radiusM;
           slot.freeboardM = freeboardM;
           slot.yawRad = hashUnit(h2) * Math.PI * 2;
-          slot.shelfDepthM = isTabular
-            ? 1.8 + hashUnit(h2 >>> 8) * 1.2
-            : 0.9 + hashUnit(h2 >>> 8) * 0.7;
-          slot.phase01 = hashUnit(h2 >>> 16);
-          slot.ridgeSeed = hashUnit(h0 >>> 4);
+          const shelfU = hashUnit(mixHashU32(h2, 503));
+          slot.shelfDepthM = isTabular ? 1.8 + shelfU * 1.2 : 0.9 + shelfU * 0.7;
+          slot.phase01 = hashUnit(mixHashU32(h2, 607));
+          slot.ridgeSeed = hashUnit(mixHashU32(h0, 709));
           slot.isTabular = isTabular;
           count++;
         }

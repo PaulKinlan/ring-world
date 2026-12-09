@@ -12,6 +12,7 @@ import {
   ICEBERG_DRIFT_SHADER_WGSL,
 } from './pass.ts';
 import {
+  ICEBERG_DRIFT_CELL_M,
   ICEBERG_DRIFT_INSTANCE_FLOATS,
   ICEBERG_DRIFT_MAX_COUNT,
   ICEBERG_DRIFT_VERTS_PER_INSTANCE,
@@ -98,7 +99,77 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
       () => packIcebergDriftInto(ring, viewWarm, deepOcean, cache, outB, res),
       { rounds: 20, warmups: 5, pauseMs: 2 },
     );
+    console.info(
+      `[iceberg-drift/node] packIcebergDriftInto warm: normalised=${m.normalisedMs.toFixed(4)}ms rawMedian=${m.ms.toFixed(4)}ms factor=${m.runnerFactor.toFixed(2)}`,
+    );
     expect(m.normalisedMs).toBeLessThan(10);
+  });
+
+  it('produces full uncollapsed PRNG spread for freeboardM, phase01, jitterU, shelfDepthM, and ridgeSeed (#2877)', () => {
+    const ring = { ...debugRing(), seed: 287419n };
+    const out = new Float32Array(ICEBERG_DRIFT_MAX_COUNT * ICEBERG_DRIFT_INSTANCE_FLOATS);
+    const cache = new IcebergDriftCellCache();
+    const res: PackIcebergDriftResult = { count: 0, cacheHit: false, probes: 0 };
+    const deepOcean = () => -28.0;
+
+    let minTabularFreeboard = Number.POSITIVE_INFINITY;
+    let maxTabularFreeboard = Number.NEGATIVE_INFINITY;
+    let minFloeFreeboard = Number.POSITIVE_INFINITY;
+    let maxFloeFreeboard = Number.NEGATIVE_INFINITY;
+    let minPhase = Number.POSITIVE_INFINITY;
+    let maxPhase = Number.NEGATIVE_INFINITY;
+    let minRidge = Number.POSITIVE_INFINITY;
+    let maxRidge = Number.NEGATIVE_INFINITY;
+    let minJitterUFrac = Number.POSITIVE_INFINITY;
+    let maxJitterUFrac = Number.NEGATIVE_INFINITY;
+    let minShelf = Number.POSITIVE_INFINITY;
+    let maxShelf = Number.NEGATIVE_INFINITY;
+
+    const view = { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 35 };
+    const count = packIcebergDriftInto(ring, view, deepOcean, cache, out, res, {
+      spawnChance: 0.95,
+    });
+    expect(count).toBeGreaterThanOrEqual(48);
+
+    for (let i = 0; i < count; i++) {
+      const o = i * ICEBERG_DRIFT_INSTANCE_FLOATS;
+      const du = out[o + 1] ?? 0;
+      const freeboardM = out[o + 3] ?? 0;
+      const shelfDepthM = out[o + 5] ?? 0;
+      const phase01 = out[o + 6] ?? 0;
+      const ridgeSeed = out[o + 7] ?? 0;
+      const isTabular = (out[o + 8] ?? 0) > 0.5;
+
+      const uFrac = floorMod(du, ICEBERG_DRIFT_CELL_M) / ICEBERG_DRIFT_CELL_M;
+      minJitterUFrac = Math.min(minJitterUFrac, uFrac);
+      maxJitterUFrac = Math.max(maxJitterUFrac, uFrac);
+
+      if (isTabular) {
+        minTabularFreeboard = Math.min(minTabularFreeboard, freeboardM);
+        maxTabularFreeboard = Math.max(maxTabularFreeboard, freeboardM);
+      } else {
+        minFloeFreeboard = Math.min(minFloeFreeboard, freeboardM);
+        maxFloeFreeboard = Math.max(maxFloeFreeboard, freeboardM);
+      }
+      minShelf = Math.min(minShelf, shelfDepthM);
+      maxShelf = Math.max(maxShelf, shelfDepthM);
+      minPhase = Math.min(minPhase, phase01);
+      maxPhase = Math.max(maxPhase, phase01);
+      minRidge = Math.min(minRidge, ridgeSeed);
+      maxRidge = Math.max(maxRidge, ridgeSeed);
+    }
+
+    expect(maxJitterUFrac - minJitterUFrac).toBeGreaterThan(0.5);
+    expect(minTabularFreeboard).toBeLessThan(6.0);
+    expect(maxTabularFreeboard).toBeGreaterThan(11.5);
+    expect(minFloeFreeboard).toBeLessThan(2.4);
+    expect(maxFloeFreeboard).toBeGreaterThan(3.3);
+    expect(minShelf).toBeLessThan(1.2);
+    expect(maxShelf).toBeGreaterThan(2.6);
+    expect(minPhase).toBeLessThan(0.12);
+    expect(maxPhase).toBeGreaterThan(0.88);
+    expect(minRidge).toBeLessThan(0.12);
+    expect(maxRidge).toBeGreaterThan(0.88);
   });
 
   it('strictly excludes O’Neill Option B glass window strips across all 12 circumference sectors', () => {

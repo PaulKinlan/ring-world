@@ -230,6 +230,11 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
     expect(CONTROLS_GUIDE_CSS).toContain('body:has(.aw-ui.aw-clean)');
     expect(CONTROLS_GUIDE_CSS).toContain('prefers-reduced-motion: reduce');
     expect(CONTROLS_GUIDE_CSS).toContain('forced-colors: active');
+    expect(CONTROLS_GUIDE_CSS).toContain('ButtonFace');
+    expect(CONTROLS_GUIDE_CSS).toContain('ButtonText');
+    expect(CONTROLS_GUIDE_CSS).toContain('GrayText');
+    expect(CONTROLS_GUIDE_CSS).toContain('HighlightText');
+    expect(CONTROLS_GUIDE_CSS).not.toContain('!important');
 
     expect(controlsGuideFlag.name).toBe(CONTROLS_GUIDE_FLAG);
     expect(controlsGuideFlag.task).toBe('controls-guide');
@@ -339,5 +344,260 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
     handle.stop();
     expect(docListeners.get(CONTROLS_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
     expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+  });
+
+  it('guards capture Escape against stacked modals, Clean View, external editables, syncs dialog close, guards Clean View focus, and ignores dialog padding clicks (#2877)', () => {
+    const winListeners = new Map<string, Set<(ev: Event) => void>>();
+    const cleanClasses = new Set<string>();
+    let otherModalOpen = false;
+    let stackedAriaModalOpen = false;
+    let fakeActiveEl: unknown = null;
+
+    const triggerFocus = vi.fn();
+    const externalFocus = vi.fn();
+
+    interface FakeEl {
+      tagName: string;
+      type: string;
+      className: string;
+      textContent: string;
+      value: string;
+      hidden: boolean;
+      open: boolean;
+      isConnected: boolean;
+      placeholder?: string;
+      children: FakeEl[];
+      attrs: Map<string, string>;
+      listeners: Map<string, Set<(ev: unknown) => void>>;
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      removeAttribute(k: string): void;
+      hasAttribute(k: string): boolean;
+      appendChild(c: FakeEl): FakeEl;
+      replaceChildren(...c: FakeEl[]): void;
+      addEventListener(type: string, fn: (ev: unknown) => void): void;
+      dispatchEvent(ev: unknown): void;
+      getBoundingClientRect(): {
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+      };
+      showModal(): void;
+      close(): void;
+      focus(): void;
+      remove(): void;
+    }
+
+    const makeEl = (tag: string): FakeEl => {
+      const el: FakeEl = {
+        tagName: tag.toUpperCase(),
+        type: '',
+        className: '',
+        textContent: '',
+        value: '',
+        hidden: false,
+        open: false,
+        isConnected: true,
+        children: [],
+        attrs: new Map(),
+        listeners: new Map(),
+        setAttribute(k, v) {
+          this.attrs.set(k, v);
+          if (k === 'open') this.open = true;
+        },
+        getAttribute(k) {
+          return this.attrs.get(k) ?? null;
+        },
+        removeAttribute(k) {
+          this.attrs.delete(k);
+          if (k === 'open') this.open = false;
+        },
+        hasAttribute(k) {
+          return this.attrs.has(k);
+        },
+        appendChild(c) {
+          this.children.push(c);
+          return c;
+        },
+        replaceChildren(...c) {
+          this.children = c;
+        },
+        addEventListener(type, fn) {
+          let s = this.listeners.get(type);
+          if (!s) {
+            s = new Set();
+            this.listeners.set(type, s);
+          }
+          s.add(fn);
+        },
+        dispatchEvent(ev) {
+          const e = ev as { type: string };
+          for (const fn of this.listeners.get(e.type) ?? []) fn(ev);
+        },
+        getBoundingClientRect() {
+          return { left: 100, right: 500, top: 80, bottom: 480, width: 400, height: 400 };
+        },
+        showModal() {
+          this.open = true;
+          this.attrs.set('open', '');
+        },
+        close() {
+          this.open = false;
+          this.attrs.delete('open');
+        },
+        focus() {
+          if (this.className.includes('aw-cg-trigger')) triggerFocus();
+        },
+        remove() {
+          this.isConnected = false;
+        },
+      };
+      return el;
+    };
+
+    const body = makeEl('body');
+    const head = makeEl('head');
+    let builtDialog: FakeEl | null = null;
+    const otherDlg = makeEl('dialog');
+    const otherAriaModal = makeEl('div');
+
+    const doc = {
+      head,
+      body,
+      documentElement: {
+        classList: { contains: (c: string) => cleanClasses.has(c) },
+      },
+      get activeElement() {
+        return fakeActiveEl;
+      },
+      getElementById: () => null,
+      createElement(tag: string) {
+        const el = makeEl(tag);
+        if (tag.toLowerCase() === 'dialog') builtDialog = el;
+        return el;
+      },
+      querySelector(sel: string) {
+        if (sel === 'dialog[open]')
+          return otherModalOpen ? otherDlg : builtDialog?.open ? builtDialog : null;
+        if (sel === '[aria-modal="true"]:not([hidden])')
+          return stackedAriaModalOpen ? otherAriaModal : null;
+        return null;
+      },
+      querySelectorAll(sel: string) {
+        if (sel.includes('dialog[open]')) {
+          const out: FakeEl[] = [];
+          if (builtDialog?.open) out.push(builtDialog);
+          if (otherModalOpen) out.push(otherDlg);
+          if (stackedAriaModalOpen) out.push(otherAriaModal);
+          return out;
+        }
+        return [];
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as Document;
+
+    const win = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window & typeof globalThis;
+
+    const handle = attachControlsGuide({} as App, {
+      doc,
+      win,
+      storage: null,
+      initialMode: 'keyboard',
+    });
+    expect(builtDialog).not.toBeNull();
+    const dlg = builtDialog as unknown as FakeEl;
+
+    const fireWinEsc = (extra: Record<string, unknown> = {}) => {
+      const ev = {
+        key: 'Escape',
+        code: 'Escape',
+        defaultPrevented: false,
+        repeat: false,
+        isComposing: false,
+        keyCode: 27,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        target: null,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        ...extra,
+      } as unknown as Event;
+      for (const fn of winListeners.get('keydown') ?? []) fn(ev);
+      return ev as unknown as {
+        preventDefault: ReturnType<typeof vi.fn>;
+        stopPropagation: ReturnType<typeof vi.fn>;
+      };
+    };
+
+    // 1. Stacked <dialog open> prevents Escape steal.
+    handle.open();
+    expect(handle.isOpen()).toBe(true);
+    otherModalOpen = true;
+    const escStacked = fireWinEsc();
+    expect(handle.isOpen()).toBe(true);
+    expect(escStacked.preventDefault).not.toHaveBeenCalled();
+    otherModalOpen = false;
+
+    // 2. Stacked [aria-modal="true"] prevents Escape steal.
+    stackedAriaModalOpen = true;
+    const escAria = fireWinEsc();
+    expect(handle.isOpen()).toBe(true);
+    expect(escAria.preventDefault).not.toHaveBeenCalled();
+    stackedAriaModalOpen = false;
+
+    // 3. Clean View prevents Escape steal and blocks focus restoration on close.
+    cleanClasses.add('aw-clean');
+    const escClean = fireWinEsc();
+    expect(handle.isOpen()).toBe(true);
+    expect(escClean.preventDefault).not.toHaveBeenCalled();
+    fakeActiveEl = { isConnected: true, focus: externalFocus };
+    handle.close();
+    expect(handle.isOpen()).toBe(false);
+    expect(externalFocus).not.toHaveBeenCalled();
+    expect(triggerFocus).not.toHaveBeenCalled();
+    cleanClasses.delete('aw-clean');
+
+    // 4. External editable target prevents Escape steal.
+    fakeActiveEl = null;
+    handle.open();
+    const extInput = { tagName: 'INPUT', type: 'text', isContentEditable: false };
+    const escInput = fireWinEsc({ target: extInput });
+    expect(handle.isOpen()).toBe(true);
+    expect(escInput.preventDefault).not.toHaveBeenCalled();
+
+    // 5. Clicking padding inside dialog bounds does NOT close; clicking outside rect DOES close.
+    dlg.dispatchEvent({ type: 'click', target: dlg, clientX: 108, clientY: 88 });
+    expect(handle.isOpen()).toBe(true);
+    dlg.dispatchEvent({ type: 'click', target: dlg, clientX: 12, clientY: 12 });
+    expect(handle.isOpen()).toBe(false);
+
+    // 6. Native <dialog> 'close' event syncs openState, clears filter, and updates aria-expanded.
+    handle.open();
+    handle.setFilterQuery('Flight');
+    expect(handle.isOpen()).toBe(true);
+    dlg.open = false;
+    dlg.dispatchEvent({ type: 'close' });
+    expect(handle.isOpen()).toBe(false);
+    expect(handle.getFilterQuery()).toBe('');
+
+    handle.stop();
   });
 });
