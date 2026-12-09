@@ -2,6 +2,11 @@ import type { RingSpec } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  createCameraFrustumBasis,
+  fillCameraFrustumBasis,
+  projectConeNdcBounds,
+} from './bounds.ts';
 import { SKY_DELIGHTERS_SHADER_WGSL, SkyDelightersPass } from './pass.ts';
 import {
   computeSisterRings,
@@ -600,6 +605,91 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
     }
     expect(sawMeteorQuad).toBe(true);
     expect(Math.min(capturedMeteorWidth, capturedMeteorHeight)).toBeLessThan(0.25);
+
+    // Edge-straddling meteors where one capsule endpoint exits [-1, 1]^2 must fall back to
+    // the full halfSpan sphere instead of truncating at the remaining in-frustum samples (#2275).
+    const basis = createCameraFrustumBasis();
+    const tmp = new Float32Array(4);
+    const fullTmp = new Float32Array(4);
+    let verifiedEdgeStraddle = false;
+    for (let t = 0; t < 300 && !verifiedEdgeStraddle; t += 0.25) {
+      const pool = createMeteorPool();
+      const activeCount = evaluateMeteorsInto(mRing.seed, t, 1, pool);
+      if (activeCount === 0) continue;
+      for (const m of pool) {
+        if (!m.active || Math.max(m.r, m.g, m.b) <= 0.001) continue;
+        const tailStart = Math.max(0, m.uHead - Math.max(m.tailFrac, 0.05));
+        const s0 = (tailStart - 0.08) * m.arcLenRad;
+        const s2 = (m.uHead + 0.08) * m.arcLenRad;
+        const sMid = 0.5 * (s0 + s2);
+        const halfArc = 0.5 * (s2 - s0);
+        const rCap = 0.032 + 0.125 * halfArc * halfArc;
+        const halfSpan = halfArc + 0.03;
+
+        const baseYaw = Math.atan2(m.startY, m.startX);
+        const basePitch = Math.atan2(m.startZ, Math.hypot(m.startX, m.startY));
+        const cMid = Math.cos(sMid);
+        const sSin = Math.sin(sMid);
+        const mx = m.startX * cMid + m.tanX * sSin;
+        const my = m.startY * cMid + m.tanY * sSin;
+        const mz = m.startZ * cMid + m.tanZ * sSin;
+
+        for (const yawOffset of [-0.95, -0.85, 0.85, 0.95]) {
+          const yaw = baseYaw + yawOffset;
+          fillCameraFrustumBasis(yaw, basePitch, 1.2, 1920, 1080, basis);
+          let missed = false;
+          let hit = false;
+          for (const ang of [s0, sMid, s2]) {
+            const ca = Math.cos(ang);
+            const sa = Math.sin(ang);
+            if (
+              projectConeNdcBounds(
+                basis,
+                m.startX * ca + m.tanX * sa,
+                m.startY * ca + m.tanY * sa,
+                m.startZ * ca + m.tanZ * sa,
+                rCap,
+                tmp,
+                0,
+              )
+            ) {
+              hit = true;
+            } else {
+              missed = true;
+            }
+          }
+          if (!missed || !hit) continue;
+          if (!projectConeNdcBounds(basis, mx, my, mz, halfSpan, fullTmp, 0)) continue;
+
+          const edgeCtx = meteorGpu.makeCtx({ yaw, pitch: basePitch, fovRad: 1.2 }).ctx;
+          edgeCtx.timeS = t;
+          edgeCtx.view.timeS = t;
+          meteorPass.encode(edgeCtx);
+          const buf = meteorGpu.writes.at(-1);
+          if (!buf) continue;
+          const quadCount = Math.min(Math.round(buf[7] ?? 0), 9);
+          for (let q = 0; q < quadCount; q++) {
+            const base = 8 + q * 20;
+            if (
+              Math.round(buf[base + 16] ?? -1) === 1 &&
+              Math.abs((buf[base + 4] ?? 0) - m.startX) < 1e-5 &&
+              Math.abs((buf[base + 5] ?? 0) - m.startY) < 1e-5
+            ) {
+              expect(buf[base]).toBeCloseTo(fullTmp[0] ?? 0, 5);
+              expect(buf[base + 1]).toBeCloseTo(fullTmp[1] ?? 0, 5);
+              expect(buf[base + 2]).toBeCloseTo(fullTmp[2] ?? 0, 5);
+              expect(buf[base + 3]).toBeCloseTo(fullTmp[3] ?? 0, 5);
+              verifiedEdgeStraddle = true;
+              break;
+            }
+          }
+          if (verifiedEdgeStraddle) break;
+        }
+        if (verifiedEdgeStraddle) break;
+      }
+    }
+    expect(verifiedEdgeStraddle).toBe(true);
+
     meteorPass.destroy();
     guardPass.destroy();
   });

@@ -436,7 +436,6 @@ export class SkyDelightersPass implements RenderPass {
         let y0 = 1;
         let x1 = -1;
         let y1 = -1;
-        let anyClip = false;
         let fullFallback = false;
         for (let k = 0; k < 3; k++) {
           const ang = k === 0 ? s0 : k === 1 ? sMid : s2;
@@ -453,9 +452,9 @@ export class SkyDelightersPass implements RenderPass {
               0,
             )
           ) {
-            continue;
+            fullFallback = true;
+            break;
           }
-          anyClip = true;
           const tx0 = tmp[0] ?? -1;
           const ty0 = tmp[1] ?? -1;
           const tx1 = tmp[2] ?? 1;
@@ -469,7 +468,6 @@ export class SkyDelightersPass implements RenderPass {
           if (tx1 > x1) x1 = tx1;
           if (ty1 > y1) y1 = ty1;
         }
-        if (!anyClip) continue;
         if (!fullFallback && x0 < x1 && y0 < y1) {
           d[qOff] = x0;
           d[qOff + 1] = y0;
