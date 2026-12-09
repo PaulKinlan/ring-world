@@ -54,6 +54,51 @@ const PASS_PARAMS_BYTES = 16;
 const CUBE_VERTEX_COUNT = 36;
 const MIN_RADIUS_M = 0.05;
 const MAX_RADIUS_M = 4.0;
+const SPEC_SLOT_COUNT = 8;
+const DEFAULT_SPEC_KEY = 7;
+// Any OBB inside radiusM <= 4.0 has half-diagonal <= sqrt(16 + 16 + 9) = 6.403 m < 7.0 m.
+const FADE_GUARD_DIST_M = Math.max(0, MARKING_FADE_START_M - 7);
+const FADE_GUARD_DIST_SQ = FADE_GUARD_DIST_M * FADE_GUARD_DIST_M;
+
+const COLOR_TARGETS: (GPUColorTargetState | null)[] = [
+  {
+    format: SCENE_COLOR_FORMAT,
+    blend: {
+      color: {
+        srcFactor: 'src-alpha',
+        dstFactor: 'one-minus-src-alpha',
+        operation: 'add',
+      },
+      alpha: {
+        srcFactor: 'zero',
+        dstFactor: 'one',
+        operation: 'add',
+      },
+    },
+  },
+];
+
+const PRIMITIVE_STATE: GPUPrimitiveState = {
+  topology: 'triangle-list',
+  frontFace: 'ccw',
+  cullMode: 'front',
+};
+
+const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'less-equal',
+};
+
+const VS_CONSTANTS: readonly Record<string, number>[] = [{ WM_HAS_NR: 0 }, { WM_HAS_NR: 1 }];
+const FS_CONSTANTS: readonly Record<string, number>[] = Array.from(
+  { length: SPEC_SLOT_COUNT },
+  (_, key) => ({
+    WM_HAS_NR: key & 1,
+    WM_HAS_EMISSIVE: (key >> 1) & 1,
+    WM_HAS_DIST_FADE: (key >> 2) & 1,
+  }),
+);
 
 function isFiniteVec3(v: readonly [number, number, number]): boolean {
   return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
@@ -245,7 +290,14 @@ export class WorldMarkingsPass implements RenderPass {
   #destroyed = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #module: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  readonly #specPipelines: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    SPEC_SLOT_COUNT,
+  ).fill(null);
+  #specPendingMask = 0;
+  #specFailedMask = 0;
   #layout: GPUBindGroupLayout | null = null;
   #decalBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -295,6 +347,7 @@ export class WorldMarkingsPass implements RenderPass {
   lastVisibleCount = 0;
   lastDrawCalls = 0;
   lastBindGroupRebuilds = 0;
+  lastSpecKey = DEFAULT_SPEC_KEY;
 
   /** Replaces the active marking set for the current ring (replayed across device recovery). */
   setMarkings(items: readonly WorldMarkingRenderItem[]): void {
@@ -342,12 +395,15 @@ export class WorldMarkingsPass implements RenderPass {
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.FRAGMENT,
+            // VERTEX | FRAGMENT visibility allows the #5060 TBDR vertex fence to order vs
+            // cleanly behind upstream opaque/prepass writes to depthTex.
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
             texture: { sampleType: 'depth' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.FRAGMENT,
+            // VERTEX | FRAGMENT visibility orders vs behind normalRoughTex when WM_HAS_NR = true.
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
@@ -371,42 +427,7 @@ export class WorldMarkingsPass implements RenderPass {
       const pipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'world-markings',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'src-alpha',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
-                  operation: 'add',
-                },
-              },
-            },
-          ],
-        },
-        primitive: {
-          topology: 'triangle-list',
-          frontFace: 'ccw',
-          cullMode: 'front',
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'less-equal',
-        },
-      };
+      const desc = this.#buildPipelineDescriptor(module, pipelineLayout, DEFAULT_SPEC_KEY);
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
@@ -496,7 +517,10 @@ export class WorldMarkingsPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
+      this.#module = module;
+      this.#pipelineLayout = pipelineLayout;
       this.#pipeline = pipeline;
+      this.#specPipelines[DEFAULT_SPEC_KEY] = pipeline;
       this.#decalBuffer = decalBuffer;
       this.#paramsBuffer = paramsBuffer;
       this.#atlasTex = atlasTex;
@@ -593,6 +617,33 @@ export class WorldMarkingsPass implements RenderPass {
     const activeNrView = nrView ?? this.#fallbackNrView;
     const hasNr = nrView !== null ? 1 : 0;
 
+    let hasEmissive = false;
+    let hasDistFade = false;
+    for (let k = 0; k < visible; k++) {
+      const base = k * DECAL_INSTANCE_FLOATS;
+      const cx = this.#instanceData[base] ?? 0;
+      const cy = this.#instanceData[base + 1] ?? 0;
+      const cz = this.#instanceData[base + 2] ?? 0;
+      if (cx * cx + cy * cy + cz * cz >= FADE_GUARD_DIST_SQ) {
+        hasDistFade = true;
+      }
+      if (
+        (this.#instanceData[base + 20] ?? 0) > 0 ||
+        (this.#instanceData[base + 21] ?? 0) > 0 ||
+        (this.#instanceData[base + 22] ?? 0) > 0
+      ) {
+        hasEmissive = true;
+      }
+      if (hasDistFade && hasEmissive) break;
+    }
+    const specKey = hasNr | (hasEmissive ? 2 : 0) | (hasDistFade ? 4 : 0);
+    this.lastSpecKey = specKey;
+    let activePipeline = this.#specPipelines[specKey];
+    if (!activePipeline) {
+      this.#warmSpecPipeline(specKey);
+      activePipeline = this.#specPipelines[specKey] ?? this.#pipeline;
+    }
+
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
@@ -647,7 +698,7 @@ export class WorldMarkingsPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      pass.setPipeline(this.#pipeline);
+      pass.setPipeline(activePipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setBindGroup(1, this.#shadows.bindGroup);
       pass.setBindGroup(2, this.#ambient.bindGroup);
@@ -663,6 +714,72 @@ export class WorldMarkingsPass implements RenderPass {
 
     this.lastVisibleCount = visible;
     this.lastDrawCalls = 1;
+  }
+
+  #buildPipelineDescriptor(
+    module: GPUShaderModule,
+    pipelineLayout: GPUPipelineLayout,
+    key: number,
+  ): GPURenderPipelineDescriptor {
+    return {
+      label: key === DEFAULT_SPEC_KEY ? 'world-markings' : `world-markings.spec.${key}`,
+      layout: pipelineLayout,
+      vertex: {
+        module,
+        entryPoint: 'vs',
+        constants: VS_CONSTANTS[key & 1],
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: FS_CONSTANTS[key],
+        targets: COLOR_TARGETS,
+      },
+      primitive: PRIMITIVE_STATE,
+      depthStencil: DEPTH_STENCIL_STATE,
+    };
+  }
+
+  #warmSpecPipeline(key: number): void {
+    const bit = 1 << key;
+    if (
+      this.#destroyed ||
+      !this.#device ||
+      !this.#module ||
+      !this.#pipelineLayout ||
+      this.#specPipelines[key] ||
+      (this.#specPendingMask & bit) !== 0 ||
+      (this.#specFailedMask & bit) !== 0
+    ) {
+      return;
+    }
+    const device = this.#device;
+    const token = this.#initToken;
+    const desc = this.#buildPipelineDescriptor(this.#module, this.#pipelineLayout, key);
+    if (typeof device.createRenderPipelineAsync === 'function') {
+      this.#specPendingMask |= bit;
+      void device.createRenderPipelineAsync(desc).then(
+        (compiled) => {
+          this.#specPendingMask &= ~bit;
+          if (this.#initToken !== token || this.#destroyed || this.#device !== device) {
+            return;
+          }
+          this.#specPipelines[key] = compiled;
+        },
+        () => {
+          this.#specPendingMask &= ~bit;
+          if (this.#initToken === token && !this.#destroyed) {
+            this.#specFailedMask |= bit;
+          }
+        },
+      );
+      return;
+    }
+    try {
+      this.#specPipelines[key] = device.createRenderPipeline(desc);
+    } catch {
+      this.#specFailedMask |= bit;
+    }
   }
 
   destroy(): void {
@@ -699,10 +816,16 @@ export class WorldMarkingsPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#boundNrView = null;
+    this.#module = null;
+    this.#pipelineLayout = null;
     this.#pipeline = null;
+    this.#specPipelines.fill(null);
+    this.#specPendingMask = 0;
+    this.#specFailedMask = 0;
     this.#layout = null;
     this.#device = null;
     this.#lastHasNr = -1;
+    this.lastSpecKey = DEFAULT_SPEC_KEY;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
