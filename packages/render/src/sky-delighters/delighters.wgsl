@@ -198,7 +198,8 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let ang = acos(cosA);
   let rNorm = ang / alpha;
 
-  let limbBand = exp(-pow((rNorm - 1.08) / max(0.32, pixAng / alpha), 2.0));
+  let limbT = (rNorm - 1.08) / max(0.32, pixAng / alpha);
+  let limbBand = exp(-(limbT * limbT));
   let outerHalo = exp(-max(rNorm - 1.0, 0.0) * 0.42) * smoothstep(0.82, 1.12, rNorm);
 
   let diamondDir = q.c.xyz;
@@ -221,7 +222,11 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let lenRay2 = dot(in.ray, in.ray);
-  let dir = select(vec3<f32>(0.0, 0.0, 1.0), in.ray * inverseSqrt(lenRay2), lenRay2 > 1e-12);
+  let dir = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    in.ray * inverseSqrt(max(lenRay2, 1e-12)),
+    lenRay2 > 1e-12,
+  );
   // Compute pixel angular footprint strictly in uniform control flow.
   let ddx = dpdx(dir);
   let ddy = dpdy(dir);

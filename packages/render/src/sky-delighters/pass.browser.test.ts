@@ -1,4 +1,5 @@
 import type { RenderPass, RingSpec } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -202,5 +203,69 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     const downFrame = await captureFrame(r);
     expect(pass.lastDrawCalls).toBe(0);
     expect(sumRgb(downFrame.rgba)).toBe(0);
+  });
+
+  it('keeps inner partial-eclipse solar limb finite and lit (no WGSL pow(<0, 2.0) NaN hole, #968)', async () => {
+    const base = squaresRing();
+    const ring: RingSpec = {
+      ...base,
+      star: { ...base.star, angularRadiusRad: 0.14 },
+    };
+    const sample = createLightSample();
+    lightAtInto(ring, 0, 0, 10, sample);
+    const sx = sample.sunDirLocal[0];
+    const sy = sample.sunDirLocal[1];
+    const sz = sample.sunDirLocal[2];
+    const lookYaw = Math.atan2(sy, sx);
+    const lookPitch = Math.asin(Math.min(0.95, Math.max(-0.95, sz)));
+
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 2,
+        yaw: lookYaw,
+        pitch: lookPitch,
+        fovRad: 1.0,
+        timeS: 10,
+      },
+      true,
+    );
+
+    const pass = createSkyDelighters() as SkyDelightersPass;
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'sky-delighters', module: { default: () => pass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.2 });
+    const frame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+
+    // At 160x90 fovRad=1.0, pixAng ~ 0.012 rad and alpha=0.14 rad (~11.5 px radius).
+    // Sampling pixels ~9 px from center (~rNorm = 0.78 < 1.08) across all 4 quadrants verifies
+    // limbBand evaluates smoothly without pow(negative, 2.0) NaN black holes.
+    const cx = Math.floor(frame.width / 2);
+    const cy = Math.floor(frame.height / 2);
+    let litQuadrants = 0;
+    for (const [dx, dy] of [
+      [-9, 0],
+      [9, 0],
+      [0, -9],
+      [0, 9],
+    ] as const) {
+      const idx = ((cy + dy) * frame.width + (cx + dx)) * 4;
+      const lum = (frame.rgba[idx] ?? 0) + (frame.rgba[idx + 1] ?? 0) + (frame.rgba[idx + 2] ?? 0);
+      if (lum > 15) litQuadrants++;
+    }
+    expect(litQuadrants).toBe(4);
   });
 });

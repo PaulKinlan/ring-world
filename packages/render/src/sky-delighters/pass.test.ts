@@ -2,15 +2,17 @@ import type { RingSpec } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SkyDelightersPass } from './pass.ts';
+import { SKY_DELIGHTERS_SHADER_WGSL, SkyDelightersPass } from './pass.ts';
+import { computeSisterRings } from './schedule.ts';
 
 const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
 
-function makeMockGpu() {
+function makeMockGpu(options: { failCreatePipeline?: boolean; throwOnDraw?: boolean } = {}) {
   const destroyed: string[] = [];
   const draws: Array<{ vertexCount: number; instanceCount?: number }> = [];
   const scissors: Array<[number, number, number, number]> = [];
+  const writes: Float32Array[] = [];
   let passBegins = 0;
   let passEnds = 0;
   let sharedEnds = 0;
@@ -23,6 +25,9 @@ function makeMockGpu() {
       setPipeline: vi.fn(),
       setBindGroup: vi.fn(),
       draw: vi.fn((vertexCount: number, instanceCount?: number) => {
+        if (options.throwOnDraw) {
+          throw new Error('mock draw failure');
+        }
         draws.push({ vertexCount, instanceCount });
       }),
       end: vi.fn(() => {
@@ -35,16 +40,44 @@ function makeMockGpu() {
     createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
     createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
     createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
-    createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
+    createRenderPipeline: vi.fn(() => {
+      if (options.failCreatePipeline) {
+        throw new Error('mock pipeline failure');
+      }
+      return {} as GPURenderPipeline;
+    }),
     createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
     createBuffer: vi.fn((desc: { label?: string }) => ({
       destroy: () => destroyed.push(desc.label ?? 'buf'),
     })),
-    queue: { writeBuffer: vi.fn() },
+    queue: {
+      writeBuffer: vi.fn(
+        (
+          _buffer: GPUBuffer,
+          _offset: number,
+          data: ArrayBufferLike | ArrayBufferView,
+          dataOffset = 0,
+          size?: number,
+        ) => {
+          const ab = ArrayBuffer.isView(data) ? data.buffer : data;
+          const byteOff = (ArrayBuffer.isView(data) ? data.byteOffset : 0) + dataOffset;
+          const byteLen = size ?? ab.byteLength - byteOff;
+          writes.push(new Float32Array(ab.slice(byteOff, byteOff + byteLen)));
+        },
+      ),
+    },
   } as unknown as GPUDevice;
 
   const makeCtx = (
-    overrides: { yaw?: number; pitch?: number; sharedHasDepth?: boolean; useShared?: boolean } = {},
+    overrides: {
+      yaw?: number;
+      pitch?: number;
+      fovRad?: number;
+      width?: number;
+      height?: number;
+      sharedHasDepth?: boolean;
+      useShared?: boolean;
+    } = {},
   ) => {
     const sharedEncoder = makePassEncoder(true);
     const encoder = {
@@ -59,8 +92,8 @@ function makeMockGpu() {
       frameUniforms: {} as GPUBuffer,
       colorView: {} as GPUTextureView,
       depthView: {} as GPUTextureView,
-      width: 1920,
-      height: 1080,
+      width: overrides.width ?? 1920,
+      height: overrides.height ?? 1080,
       quality: 'high',
       timeS: 10,
       dtS: 1 / 60,
@@ -73,7 +106,7 @@ function makeMockGpu() {
         h: 10,
         yaw: overrides.yaw ?? 0,
         pitch: overrides.pitch ?? Math.PI * 0.45,
-        fovRad: 1.2,
+        fovRad: overrides.fovRad ?? 1.2,
         timeS: 10,
       },
       ring: debugRing(),
@@ -94,6 +127,7 @@ function makeMockGpu() {
     destroyed,
     draws,
     scissors,
+    writes,
     getPassCounts: () => ({ passBegins, passEnds, sharedEnds }),
     makeCtx,
   };
@@ -162,5 +196,113 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
 
     pass.destroy();
     expect(gpu.destroyed).toContain('sky-delighters-uniforms');
+  });
+
+  it('skips zero-sized/non-finite viewports and non-finite camera yaw/pitch/fovRad without GPU uploads or draws', async () => {
+    const gpu = makeMockGpu();
+    const pass = new SkyDelightersPass();
+    await pass.init(gpu.device, squaresRing());
+    pass.setDebugOverride({ nightGain: 1, sunVisible: 0.2 });
+
+    const invalidCases = [
+      { width: 0, height: 1080 },
+      { width: 1920, height: 0 },
+      { width: 0.5, height: 1080 },
+      { width: Number.NaN, height: 1080 },
+      { width: Number.POSITIVE_INFINITY, height: 1080 },
+      { yaw: Number.NaN },
+      { pitch: Number.POSITIVE_INFINITY },
+      { fovRad: 0 },
+      { fovRad: Number.NaN },
+    ];
+
+    for (const c of invalidCases) {
+      pass.encode(gpu.makeCtx(c).ctx);
+      expect(pass.lastDrawCalls).toBe(0);
+    }
+    expect(gpu.writes.length).toBe(0);
+    expect(gpu.draws.length).toBe(0);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 0, passEnds: 0, sharedEnds: 0 });
+  });
+
+  it('sanitizes non-finite or out-of-range debug overrides so HDR uniforms never receive Infinity/NaN', async () => {
+    const gpu = makeMockGpu();
+    const base = squaresRing();
+    let seedWithSisters = base.seed;
+    for (let s = 1n; s < 50n; s++) {
+      if (computeSisterRings(s).length > 0) {
+        seedWithSisters = s;
+        break;
+      }
+    }
+    const ring = { ...base, seed: seedWithSisters };
+    expect(computeSisterRings(ring.seed).length).toBeGreaterThan(0);
+
+    const pass = new SkyDelightersPass();
+    await pass.init(gpu.device, ring);
+
+    // nightGain: +Infinity must be sanitized (no Infinity uploaded to sister-ring HDR uniforms).
+    pass.setDebugOverride({ nightGain: Number.POSITIVE_INFINITY, sunVisible: 1 });
+    for (const pitch of [0.65, -0.65]) {
+      for (let yi = 0; yi < 6; yi++) {
+        pass.encode(gpu.makeCtx({ yaw: -Math.PI + yi * (Math.PI / 3), pitch }).ctx);
+      }
+    }
+    expect(gpu.writes.length).toBe(0);
+
+    // nightGain > 1 clamps cleanly to finite [0, 1] while keeping corona active when sunVisible = 0.2.
+    pass.setDebugOverride({ nightGain: 2.5, sunVisible: 0.2 });
+    pass.encode(gpu.makeCtx().ctx);
+    expect(gpu.writes.length).toBeGreaterThan(0);
+    for (const buf of gpu.writes) {
+      for (const v of buf) {
+        expect(Number.isFinite(v)).toBe(true);
+      }
+    }
+
+    // nightGain: NaN / -5 with full sun must skip drawing completely.
+    const writesBefore = gpu.writes.length;
+    pass.setDebugOverride({ nightGain: Number.NaN, sunVisible: 1 });
+    pass.encode(gpu.makeCtx().ctx);
+    pass.setDebugOverride({ nightGain: -5, sunVisible: 1 });
+    pass.encode(gpu.makeCtx().ctx);
+    expect(gpu.writes.length).toBe(writesBefore);
+  });
+
+  it('restores clipped sharedColorPass scissor and ends standalone passes via try/finally when draw throws', async () => {
+    const gpu = makeMockGpu({ throwOnDraw: true });
+    const pass = new SkyDelightersPass();
+    await pass.init(gpu.device, squaresRing());
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.2 });
+
+    expect(() => pass.encode(gpu.makeCtx({ useShared: true, sharedHasDepth: true }).ctx)).toThrow(
+      'mock draw failure',
+    );
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(gpu.scissors.length).toBe(2);
+    expect(gpu.scissors[1]).toEqual([0, 0, 1920, 1080]);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 0, passEnds: 0, sharedEnds: 0 });
+
+    expect(() => pass.encode(gpu.makeCtx({ useShared: false }).ctx)).toThrow('mock draw failure');
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 1, passEnds: 1, sharedEnds: 0 });
+  });
+
+  it('destroys created uniform buffer and ignores encode when init fails during pipeline creation', async () => {
+    const gpu = makeMockGpu({ failCreatePipeline: true });
+    const pass = new SkyDelightersPass();
+    const ring = squaresRing();
+    await expect(pass.init(gpu.device, ring)).rejects.toThrow('mock pipeline failure');
+    expect(gpu.destroyed).toContain('sky-delighters-uniforms');
+
+    pass.setDebugOverride({ nightGain: 1, sunVisible: 0.2 });
+    pass.encode(gpu.makeCtx().ctx);
+    expect(gpu.writes.length).toBe(0);
+    expect(gpu.draws.length).toBe(0);
+  });
+
+  it('avoids WGSL pow(<0, 2.0) NaN hazard in evalCoronaQuad and 0*Inf in fs normalize', () => {
+    expect(SKY_DELIGHTERS_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('inverseSqrt(max(lenRay2, 1e-12))');
   });
 });
