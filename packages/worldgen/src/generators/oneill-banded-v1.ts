@@ -36,6 +36,7 @@ import {
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
 import type { WorldGenerator } from './types.ts';
+import { extractOneillTileOutput, getOneillTileRuntime, sumOctaveNorm } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -367,10 +368,15 @@ function bandedSampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): Coa
   return { heightM, albedo, water, material };
 }
 
-const colSWrap = new Float64Array(TILE_HEIGHT_SAMPLES);
-const colSNorm = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colMacroX = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colLx = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colStripOff = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colWinBase = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colShoulderT = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colShoulderShelf = new Float64Array(TILE_HEIGHT_SAMPLES);
 const colPhase = new Float64Array(TILE_HEIGHT_SAMPLES);
 const colEdgeDist = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colWinFlag = new Uint8Array(TILE_HEIGHT_SAMPLES);
 
 function bandedGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const { level, ts, tu } = key;
@@ -380,6 +386,7 @@ function bandedGenerateTile(ctx: RingContext, key: TileKey): TileData {
   }
   const step = 1 << level;
   const octaves = octavesForLevel(level);
+  const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
   const tilesAround0 = ctx.tilesAround0;
   const wrappedTs = tilesAround0 % step === 0 ? floorMod(ts, tilesAround0 / step) : ts;
   const baseSM = wrappedTs * step * TILE_BASE_M;
@@ -389,16 +396,141 @@ function bandedGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const invC = 1 / c;
   const pairs = resolveCylinderBandPairs(ctx.spec) || DEFAULT_BANDED_PAIRS;
   const amp = reliefAmplitudeM(ctx);
+  const oceanFrac = clamp(ctx.spec.oceanFraction, 0, 1);
+  const waterBias = (0.32 - oceanFrac) * 0.75;
+  const streamMul = clamp(ctx.spec.oceanFraction * 1.25, 0.12, 0.75);
+
+  const rt = Math.abs(baseUM) < 1e14 ? getOneillTileRuntime(ctx, safeOct) : null;
+  if (rt !== null) {
+    let anyLand = 0;
+    for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
+      const sWrapM = floorMod(baseSM + (col - 1) * step, c);
+      const sNorm = sWrapM * invC;
+      const phase = floorMod(sNorm * pairs, 1);
+      const edgeDist = Math.min(Math.min(phase, 1 - phase), Math.abs(phase - 0.5));
+      const isWin = phase >= 0.5;
+      rt.colEdgeClass[col] =
+        isWin || edgeDist < BAND_MULLION_HALF_PHASE
+          ? 1
+          : edgeDist < LAND_SHOULDER_PHASE * 0.65
+            ? 2
+            : 0;
+      if (isWin) {
+        rt.colWin[col] = 1;
+        const edgeRib = 1 - smoothstep(0.0, BAND_MULLION_HALF_PHASE, edgeDist);
+        const centerDist = Math.abs(phase - 0.75);
+        const centerRib = (1 - smoothstep(0.0, 0.012, centerDist)) * 0.65;
+        const ribLift =
+          Math.max(edgeRib, centerRib) * (MULLION_RIB_HEIGHT_M - WINDOW_DECK_HEIGHT_M);
+        rt.colWinBase[col] = WINDOW_DECK_HEIGHT_M + ribLift;
+      } else {
+        anyLand = 1;
+        rt.colWin[col] = 0;
+        rt.colMacroX[col] = sNorm * ctx.builderPeriodS;
+        rt.colLx[col] = sWrapM * INV_LOCAL_CELL0;
+        rt.colStreamB[col] = (phase - 0.25) * 4.0;
+        if (edgeDist < LAND_SHOULDER_PHASE) {
+          const interiorT = smoothstep(0.0, LAND_SHOULDER_PHASE, edgeDist);
+          rt.colShoulderT[col] = interiorT;
+          rt.colShoulderShelf[col] = MULLION_RIB_HEIGHT_M + 14.0 * smoothstep(0.0, 0.5, interiorT);
+        } else {
+          rt.colShoulderT[col] = -1;
+        }
+      }
+    }
+    for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
+      const uM = baseUM + (row - 1) * step;
+      const uNorm = clamp(uM * ctx.invHalfWidthM, -1, 1);
+      rt.rowUNorm[row] = uNorm;
+      rt.rowMacroY[row] = uNorm * 3.0;
+      rt.rowLy[row] = uM * INV_LOCAL_CELL0;
+      rt.rowStreamA[row] = 0.24 * dsin(uNorm * TWO_PI * 1.5 + ctx.builderBandPhase);
+      const capLift = endCapFoothillM(ctx, uNorm);
+      const terraceWave =
+        0.035 * amp * dcos(uNorm * TWO_PI * 4) * smoothstep(0.25, 0.75, Math.abs(uNorm));
+      rt.rowBaseH[row] = capLift + terraceWave;
+      rt.rowWinSill[row] = smoothstep(0.92, 1.0, Math.abs(uNorm)) * 12.0;
+    }
+    const ids = ctx.materialIds;
+    rt.exports.evalOneillTile(
+      ctx.builderOctaves.firstPeriodX,
+      ctx.builderOctaves.octaves,
+      ctx.builderOctaves.gain,
+      sumOctaveNorm(ctx.builderOctaves, ctx.builderOctaves.octaves),
+      ctx.localOctaves.firstPeriodX,
+      safeOct,
+      ctx.localOctaves.gain,
+      safeOct > 0 ? sumOctaveNorm(ctx.localOctaves, safeOct) : 1,
+      amp,
+      0.6,
+      waterBias,
+      0.08,
+      0.32,
+      streamMul,
+      0.55,
+      0.52,
+      1.12,
+      0.9,
+      1,
+      anyLand,
+      ids.water,
+      ids.sand,
+      ids.grass,
+      ids.rock,
+      ids.snow,
+      ids.foundation,
+    );
+    const { heights, material, minH, maxH } = extractOneillTileOutput(rt);
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights,
+      material,
+      minH,
+      maxH,
+    };
+  }
+
+  const localOct =
+    safeOct === TERRAIN_OCTAVES
+      ? ctx.localOctaves
+      : safeOct > 0
+        ? {
+            octaves: safeOct,
+            lacunarity: ctx.localOctaves.lacunarity,
+            gain: ctx.localOctaves.gain,
+            firstPeriodX: ctx.localOctaves.firstPeriodX,
+            firstPeriodY: 0,
+          }
+        : null;
 
   for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
     const sWrapM = floorMod(baseSM + (col - 1) * step, c);
     const sNorm = sWrapM * invC;
     const phase = floorMod(sNorm * pairs, 1);
     const edgeDist = Math.min(Math.min(phase, 1 - phase), Math.abs(phase - 0.5));
-    colSWrap[col] = sWrapM;
-    colSNorm[col] = sNorm;
     colPhase[col] = phase;
     colEdgeDist[col] = edgeDist;
+    if (phase >= 0.5) {
+      colWinFlag[col] = 1;
+      const edgeRib = 1 - smoothstep(0.0, BAND_MULLION_HALF_PHASE, edgeDist);
+      const centerDist = Math.abs(phase - 0.75);
+      const centerRib = (1 - smoothstep(0.0, 0.012, centerDist)) * 0.65;
+      const ribLift = Math.max(edgeRib, centerRib) * (MULLION_RIB_HEIGHT_M - WINDOW_DECK_HEIGHT_M);
+      colWinBase[col] = WINDOW_DECK_HEIGHT_M + ribLift;
+    } else {
+      colWinFlag[col] = 0;
+      colMacroX[col] = sNorm * ctx.builderPeriodS;
+      colLx[col] = sWrapM * INV_LOCAL_CELL0;
+      colStripOff[col] = (phase - 0.25) * 4.0;
+      if (edgeDist < LAND_SHOULDER_PHASE) {
+        const interiorT = smoothstep(0.0, LAND_SHOULDER_PHASE, edgeDist);
+        colShoulderT[col] = interiorT;
+        colShoulderShelf[col] = MULLION_RIB_HEIGHT_M + 14.0 * smoothstep(0.0, 0.5, interiorT);
+      } else {
+        colShoulderT[col] = -1;
+      }
+    }
   }
 
   const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
@@ -409,29 +541,59 @@ function bandedGenerateTile(ctx: RingContext, key: TileKey): TileData {
   for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
     const uM = baseUM + (row - 1) * step;
     const uNorm = clamp(uM * ctx.invHalfWidthM, -1, 1);
+    const macroY = uNorm * 3.0;
+    const ly = uM * INV_LOCAL_CELL0;
+    const meander = 0.24 * dsin(uNorm * TWO_PI * 1.5 + ctx.builderBandPhase);
+    const capLift = endCapFoothillM(ctx, uNorm);
+    const terraceWave =
+      0.035 * amp * dcos(uNorm * TWO_PI * 4) * smoothstep(0.25, 0.75, Math.abs(uNorm));
+    const rowBaseH = capLift + terraceWave;
+    const capSill = smoothstep(0.92, 1.0, Math.abs(uNorm)) * 12.0;
     const hRowOff = row * TILE_HEIGHT_SAMPLES;
     const mRow = row - 1;
     const mRowOff = mRow * TILE_MATERIAL_SAMPLES;
     for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
-      const phase = colPhase[col] as number;
-      const edgeDist = colEdgeDist[col] as number;
-      const h = evalBandedHeightAtPhase(
-        ctx,
-        colSWrap[col] as number,
-        colSNorm[col] as number,
-        uM,
-        uNorm,
-        phase,
-        edgeDist,
-        amp,
-        octaves,
-      );
+      let h: number;
+      if (colWinFlag[col] === 1) {
+        h = (colWinBase[col] as number) + capSill;
+      } else {
+        const macroNoise = fbm2(
+          ctx.builderSeed,
+          colMacroX[col] as number,
+          macroY,
+          ctx.builderOctaves,
+        );
+        const distStream = Math.abs((colStripOff[col] as number) - meander);
+        const streamCut = (1 - smoothstep(0.08, 0.32, distStream)) * streamMul;
+        const macroH = (macroNoise * 0.6 + waterBias - streamCut * 0.55) * amp;
+        let localH = 0;
+        if (localOct) {
+          const lx = colLx[col] as number;
+          const hills = fbm2(ctx.fbmSeed, lx, ly, localOct);
+          const ridges = ridged2(ctx.ridgedSeed, lx, ly, localOct) - 0.35;
+          localH = (hills * 0.72 + ridges * 0.28) * amp * 0.52;
+        }
+        const rawLandH = macroH + localH + rowBaseH;
+        const shT = colShoulderT[col] as number;
+        if (shT >= 0) {
+          const shelf = colShoulderShelf[col] as number;
+          h = shelf + (rawLandH - shelf) * shT;
+        } else {
+          h = rawLandH;
+        }
+      }
       heights[hRowOff + col] = h;
       if (h < minH) minH = h;
       if (h > maxH) maxH = h;
       const mCol = col - 1;
       if (mRow >= 0 && mRow < TILE_MATERIAL_SAMPLES && mCol >= 0 && mCol < TILE_MATERIAL_SAMPLES) {
-        material[mRowOff + mCol] = classifyBandedMaterial(ctx, h, uNorm, phase, edgeDist);
+        material[mRowOff + mCol] = classifyBandedMaterial(
+          ctx,
+          h,
+          uNorm,
+          colPhase[col] as number,
+          colEdgeDist[col] as number,
+        );
       }
     }
   }

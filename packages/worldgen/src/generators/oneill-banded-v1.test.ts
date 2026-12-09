@@ -164,7 +164,7 @@ describe("O'Neill Option B banded generator (`oneill-banded-v1`, #2219)", () => 
     expect(hit.hitNormal).toBeDefined();
     expect(hit.pos.h).toBeCloseTo(gh, 1);
 
-    // 6. Rule-9 performance budget check: real pure-TS L0 tile budget 15 ms -> 10x CI cap 150 ms.
+    // 6. Rule-9 performance budget check: real L0 tile budget 4 ms -> 10x CI cap 40 ms.
     const m = await measureBudget(
       () => {
         oneillBandedV1Generator.generateTile(ctx, { level: 0, ts: landTs0, tu: 0 });
@@ -172,8 +172,8 @@ describe("O'Neill Option B banded generator (`oneill-banded-v1`, #2219)", () => 
       { rounds: 3, warmups: 1 },
     );
     console.log(
-      `oneill-banded-v1 L0 tile: ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget 15 ms)`,
+      `oneill-banded-v1 L0 tile: ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget 4 ms)`,
     );
-    expect(m.normalisedMs).toBeLessThan(150);
+    expect(m.normalisedMs).toBeLessThan(40);
   });
 });
