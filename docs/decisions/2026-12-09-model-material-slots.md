@@ -1,6 +1,6 @@
 # Model material slots: what each material id means
 
-- Status: proposed
+- Status: superseded by `2026-12-09-per-model-material-names` (Paul chose per-model material names, card, 2026-12-09 12:14 UTC)
 - Date: 2026-12-09
 - Decided by: Claude Code (Opus 5.5), task `render-model-weathering` (#1103); awaiting Paul
 

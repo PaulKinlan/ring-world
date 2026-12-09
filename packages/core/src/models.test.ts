@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { BUDGETS } from './budgets.ts';
 import {
   type DecodedModel,
+  isModelMaterialName,
+  MODEL_BASE_MATERIALS,
   MODEL_INSTANCE_FIELD,
   MODEL_INSTANCE_STRIDE,
   MODEL_KIND_IDS,
@@ -123,5 +125,28 @@ describe('model contracts', () => {
     expect(structuredClone(manifest)).toEqual(manifest);
     expect(structuredClone(sites)).toEqual(sites);
     expect(MODEL_MANIFEST_VERSION).toBe(1);
+  });
+
+  it('starts the material vocabulary with eight distinct lower-case names', () => {
+    expect(MODEL_BASE_MATERIALS).toEqual([
+      'primary',
+      'secondary',
+      'accent',
+      'metal',
+      'trim',
+      'stone',
+      'marking',
+      'glass',
+    ]);
+    expect(new Set(MODEL_BASE_MATERIALS).size).toBe(MODEL_BASE_MATERIALS.length);
+  });
+
+  it('accepts short lower-case material names and refuses anything else', () => {
+    for (const name of MODEL_BASE_MATERIALS) expect(isModelMaterialName(name)).toBe(true);
+    expect(isModelMaterialName('hull-metal')).toBe(true);
+    expect(isModelMaterialName('glow2')).toBe(true);
+    for (const bad of ['', 'Stone', 'hull metal', '-metal', 'metal-', '2glow', 'a'.repeat(33)]) {
+      expect(isModelMaterialName(bad)).toBe(false);
+    }
   });
 });

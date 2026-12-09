@@ -82,6 +82,30 @@ export interface DecodedModel {
   boundsM: ModelBounds;
 }
 
+/**
+ * The material names every renderer build knows from the start. The set is open: a model
+ * may name others, and the renderer's material table decides how each name looks (an
+ * unknown name draws as `primary`). Never remove or rename one.
+ */
+export const MODEL_BASE_MATERIALS = [
+  'primary', // main painted or finished body
+  'secondary', // second body colour, panels, bands
+  'accent', // strong colour, used sparingly
+  'metal', // bare structural metal
+  'trim', // dark trim, seals, grips
+  'stone', // stone, ceramic, cast material
+  'marking', // glyphs, stripes, painted markings
+  'glass', // glass, lenses, dark polished panels
+] as const;
+
+/** A material name: lower-case letters, digits and single inner hyphens, 1 to 32 long. */
+export type ModelMaterialName = string;
+
+const MATERIAL_NAME = /^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,31}$/;
+export function isModelMaterialName(name: string): boolean {
+  return MATERIAL_NAME.test(name);
+}
+
 export const MODEL_MANIFEST_VERSION = 1;
 
 export interface ModelEntry {
@@ -93,8 +117,12 @@ export interface ModelEntry {
   vertexCount: number;
   lods: readonly ModelLod[];
   boundsM: ModelBounds;
-  /** Material names, indexed by the material id in `masks`. At most `maxMaterials`. */
-  materials: readonly string[];
+  /**
+   * This model's own material names: `materials[i]` names the material of the id `i` in
+   * this model's `masks` (decision 2026-12-09-per-model-material-names). Ids mean nothing
+   * across models. Each name passes `isModelMaterialName`. At most `maxMaterials`.
+   */
+  materials: readonly ModelMaterialName[];
 }
 
 /** The list of published models. An instance's model index is an index into `models`. */
