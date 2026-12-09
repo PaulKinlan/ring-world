@@ -185,10 +185,12 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       outAlpha = max(outAlpha, flake * 0.72);
     } else if (kind == 3u) {
       let lowBand = 1.0 - smoothstep(0.35, 0.92, 1.0 - uv.y);
-      let dA = dustLayer(uv, rightWind, t, vec2<f32>(7.0, 4.5), 101u);
-      let dB = dustLayer(uv + vec2<f32>(0.41, 0.27), rightWind * 0.7, t * 0.75, vec2<f32>(13.0, 8.0), 151u);
-      let grit = clamp((0.55 * dA + 0.45 * dB) * lowBand * precipRate * 0.38, 0.0, 0.42);
-      if (!hasSolid || dist > 3.5) {
+      // Grit is exactly 0 outside the low band and unused within 3.5 m of solid ground, so skip
+      // both noise layers there.
+      if (lowBand > 0.0 && (!hasSolid || dist > 3.5)) {
+        let dA = dustLayer(uv, rightWind, t, vec2<f32>(7.0, 4.5), 101u);
+        let dB = dustLayer(uv + vec2<f32>(0.41, 0.27), rightWind * 0.7, t * 0.75, vec2<f32>(13.0, 8.0), 151u);
+        let grit = clamp((0.55 * dA + 0.45 * dB) * lowBand * precipRate * 0.38, 0.0, 0.42);
         outRgb += wu.tint.xyz * grit;
         outAlpha = max(outAlpha, grit * 0.78);
       }
