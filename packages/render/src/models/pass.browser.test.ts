@@ -583,19 +583,20 @@ describe('ModelPass CPU cost (WebGPU)', () => {
     }
     r.pass.setInstances(packed, n);
     for (let i = 0; i < 5; i++) r.litFrame(); // warm up
-    let worst = 0;
-    let sum = 0;
-    for (let i = 0; i < 20; i++) {
+    const times: number[] = [];
+    for (let i = 0; i < 21; i++) {
       r.view.yaw = i * 0.3;
       r.litFrame();
-      worst = Math.max(worst, r.pass.stats.prepareCpuMs);
-      sum += r.pass.stats.prepareCpuMs;
+      times.push(r.pass.stats.prepareCpuMs);
     }
+    times.sort((a, b) => a - b);
+    const median = times[10] as number;
     console.log(
-      `models prepare: ${n} instances, mean ${(sum / 20).toFixed(3)} ms, worst ${worst.toFixed(3)} ms; entries ${r.pass.stats.entries}, visible ${r.pass.stats.visible}`,
+      `models prepare: ${n} instances, median ${median.toFixed(3)} ms, worst ${(times[20] as number).toFixed(3)} ms; entries ${r.pass.stats.entries}, visible ${r.pass.stats.visible}`,
     );
-    // Real budget: renderCpu 3 ms for the whole render worker (core budgets); CI fails at 10x.
-    expect(worst).toBeLessThan(30);
+    // Real budget: renderCpu 3 ms for the whole render worker (core budgets). CI fails only at
+    // 10x, on the median, since tests share busy machines (AGENTS.md rule 9).
+    expect(median).toBeLessThan(30);
     expect(await r.settled()).toEqual([]);
   });
 });

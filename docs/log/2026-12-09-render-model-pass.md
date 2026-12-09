@@ -50,13 +50,21 @@ Tool: Claude Code (Opus 5.5), project thread "Build the model render pass". Raw 
 
 ## Measurements
 
-- CPU sort and upload, 4096 random instances over 2 km (828 on screen): mean 1.0 ms, worst
-  3.8 ms, in this container's headless Chromium (CPU shared with the software GPU, so high).
+- CPU sort and upload, 4096 random instances over 2 km (about 800 on screen): median 0.8 ms,
+  worst 3.9 ms, in this container's headless Chromium (CPU shared with the software GPU, so
+  high). During a whole-workspace `pnpm check` (everything in parallel): mean 4.2 ms, worst
+  30 ms, so the test asserts the median at 10x the budget, not the worst frame.
   Real budget: renderCpu 3 ms for the whole render worker. This is the main cost to watch: at
   many thousands of instances the scatter should move to compute (GPU-driven culling is out
   of this task's scope, as the task file says).
 - GPU time (`gpu.models`, budget `modelsGpuMs` 0.8 ms): not measured, no real GPU here.
   The PR carries `needs-gpu-check`.
+
+## Whole-workspace check
+
+`pnpm check` here: everything passes except `apps/web` `src/flags/instant-class-switch.browser.test.ts`,
+a known failure under the software GPU in this container (it fails the same way without this
+change; CI decides).
 
 ## Left for later
 
