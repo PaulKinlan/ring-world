@@ -1,12 +1,15 @@
 # Visual reference views (`tools/bench/visual`)
 
-Four fixed reference scenes (`tools/bench/scenes/ref-*.ts`) capture the visual state of the
-ring renderer for before/after comparison across Wave 6 render changes (`docs/design/33-visual-target.md`):
+Seven fixed reference scenes (`tools/bench/scenes/ref-*.ts`) capture the visual state of the
+ring renderer for before/after comparison across render changes (`docs/design/33-visual-target.md`):
 
 - `ref-first-light` — open edge, star low behind the camera, the arch rising out of the haze ahead.
 - `ref-into-the-star` — the same place turned round, backlit hills, star low ahead.
+- `ref-high-day` — noon on open downs, cumulus decks and cloud shadows crossing the land.
 - `ref-long-dusk` — the land in dusk shadow while the arch overhead remains lit.
 - `ref-from-the-ridge` — ~1 km up overlooking a valley/lake and distant ridges fading with distance.
+- `ref-under-the-plate` — great ring, the shadow-plate dusk edge moving across the land.
+- `ref-into-the-ground` — valley approach facing a steep rocky wall with digging active.
 
 ## Commands
 
