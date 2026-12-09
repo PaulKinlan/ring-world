@@ -292,9 +292,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let t0 = seg.x;
   let t1 = seg.y;
   let segLen = t1 - t0;
-  // Scale base step with distance so overhead rays do not oversample 68.75 m shape voxels and
-  // distant horizon rays (>20 km, heavily hazed & temporally accumulated 16x) avoid 96-step stalls.
-  let baseStepM = max(250.0, t0 * 0.068);
+  // Scale base step conservatively with distance so grazing mid-range clouds (15..30 km) do not
+  // under-sample into horizontal pancake slices while empty-space skipping stays fast.
+  let baseStepM = max(160.0, t0 * 0.024);
   let minSteps = min(CLOUD_STEPS, 20);
   let effectiveSteps = clamp(i32(ceil(segLen / baseStepM)), minSteps, CLOUD_STEPS);
   let dt = segLen / f32(effectiveSteps);
@@ -326,7 +326,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tTop = hifiSampleTrans(hifiTransTex, hifiLutSampler, hifiU, topM, sunElev);
     sunRadBase = starNorm * tBase * (activeSunDay * 16.0);
     sunRadTop = starNorm * tTop * (activeSunDay * 16.0);
-    skyTop = mix(hifiSkyLight.up.xyz, hifiSkyLight.side.xyz, 0.40) * 1.35;
+    skyTop = mix(hifiSkyLight.up.xyz, hifiSkyLight.side.xyz, 0.62) * 1.15;
     groundBounce = hifiSkyLight.down.xyz * 0.95;
   } else {
     let invSunElev = 1.0 / max(sunElev, 0.045);
@@ -501,13 +501,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
           }
         }
         let sOdL2 = -(CLOUD_SIGMA_PER_M * 1.44269504) * od;
-        let ms = ph0 * exp2(sOdL2) + ph1 * exp2(sOdL2 * msExt1) + ph2 * exp2(sOdL2 * msExt2);
         let powder = 1.0 - exp2(-dens * (CLOUD_SIGMA_PER_M * CLOUD_POWDER_M * 1.44269504));
         let powderTerm = mix(mix(1.0, powder, 0.55), 1.0, powderTermBase);
-        let heightAo = 0.50 + 0.50 * hf;
+        // Apply powder edge contrast only to 1st-order direct scattering and preserve isotropic
+        // deep water-droplet multiple scattering so sunlit cloud tops gleam bright white from
+        // above and away from the star instead of crushing into dark purple-grey.
+        let directMs = ph0 * exp2(sOdL2) * powderTerm;
+        let isoMs = (0.145 * (0.35 + 0.65 * hf)) * exp2(sOdL2 * 0.065);
+        let ms = directMs + ph1 * exp2(sOdL2 * msExt1) + ph2 * exp2(sOdL2 * msExt2) + isoMs;
+        let heightAo = 0.48 + 0.52 * hf;
         let amb = mix(groundBounce, skyTop, 0.25 + 0.75 * hf) * heightAo + nightFill;
         let sunRad = mix(sunRadBase, sunRadTop, hf);
-        let Ls = sunRad * (ms * powderTerm) + amb;
+        let Ls = sunRad * ms + amb;
 
         let segT = exp2(-dens * (CLOUD_SIGMA_PER_M * 1.44269504) * dt);
         let w = T * (1.0 - segT);

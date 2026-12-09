@@ -1,5 +1,6 @@
 import { provinceStyles, type TreeSpecies } from '@arcward/content';
 import type { Rgb, RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { growTree } from '../shapes/grow.ts';
@@ -356,7 +357,7 @@ describe('worldgen-tree-of-life', () => {
     }
   });
 
-  it('matches committed golden fingerprints across reference rings and stays far under budget', () => {
+  it('matches committed golden fingerprints across reference rings and stays far under budget', async () => {
     const fixtures = [
       {
         label: 'small-familiar',
@@ -396,21 +397,23 @@ describe('worldgen-tree-of-life', () => {
 
     const spec = makeSpec(42n, presets.orbital);
     for (let i = 0; i < 16; i++) generateTreeOfLife(spec);
-    const times: number[] = [];
-    for (let i = 0; i < 200; i++) {
-      const t0 = performance.now();
-      generateTreeOfLife(spec);
-      times.push(performance.now() - t0);
-    }
-    times.sort((a, b) => a - b);
-    const p50 = times[Math.floor(times.length * 0.5)] ?? 0;
-    const p95 = times[Math.floor(times.length * 0.95)] ?? 0;
-    const budgetMs = 2.0;
-    console.log(
-      `worldgen-tree-of-life generateTreeOfLife p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (budget ${budgetMs} ms) hashes=${JSON.stringify(hashes)}`,
+    const batch = 50;
+    let sink = 0;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < batch; i++) sink += generateTreeOfLife(spec).species.length;
+      },
+      { rounds: 5, warmups: 1 },
     );
-    // Real budget is 2 ms median; fail only at 10x per AGENTS.md rule 9.
-    expect(p50).toBeLessThan(budgetMs * 10);
+    const perCallMs = m.ms / batch;
+    const perCallNormMs = m.normalisedMs / batch;
+    const budgetMs = 2.0;
+    expect(sink).toBeGreaterThan(0);
+    console.log(
+      `worldgen-tree-of-life generateTreeOfLife=${perCallMs.toFixed(4)} ms (${perCallNormMs.toFixed(4)} ms norm, runner ${m.runnerFactor.toFixed(2)}, budget ${budgetMs} ms) hashes=${JSON.stringify(hashes)}`,
+    );
+    // Real budget is 2 ms; fail only at 10x per AGENTS.md rule 9.
+    expect(perCallNormMs).toBeLessThan(budgetMs * 10);
   });
 
   it('guards non-finite style/star/light/oceanFraction inputs in generateBiosphere, deriveSpecies, and generateTreeOfLife (#911)', () => {

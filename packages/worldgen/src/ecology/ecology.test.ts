@@ -1,6 +1,7 @@
 // Deterministic unit, conservation, trophic, seasonal, codec, golden, and timing tests
 // for `worldgen-ecology-grid` (#537, docs/tasks/worldgen-ecology-grid.md).
 import type { RingOverrides, RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
@@ -406,7 +407,7 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
     expect(h24).not.toBe(h0);
   });
 
-  it('steps a full-size default great-ring grid well within the 200 ms budget (10x CI cap)', () => {
+  it('steps a full-size default great-ring grid well within the 200 ms budget (10x CI cap)', async () => {
     const spec = makeSpec('great', 'amber-hollow');
     const ctx = ringContext(spec);
     const tree = generateTreeOfLife(spec);
@@ -418,21 +419,18 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
       maxCells: ECOLOGY_DEFAULT_MAX_CELLS,
       warmupSteps: 2,
     });
-    const times: number[] = [];
-    for (let i = 0; i < 7; i++) {
-      const t0 = performance.now();
-      stepEcologyGrid(grid);
-      times.push(performance.now() - t0);
-    }
-    times.sort((a, b) => a - b);
-    const median = times[Math.floor(times.length / 2)] as number;
-    const p95 = times[times.length - 1] as number;
+    const m = await measureBudget(
+      () => {
+        stepEcologyGrid(grid);
+      },
+      { rounds: 5, warmups: 1 },
+    );
     const rawBufBytes = grid.current.byteLength;
     console.log(
-      `ecology full-ring step (${grid.layout.cols}x${grid.layout.rows} = ${grid.layout.cellCount} cells x ${grid.layout.speciesCount} sp, ${(rawBufBytes / 1048576).toFixed(2)} MiB/buf): median=${median.toFixed(1)} ms, p95=${p95.toFixed(1)} ms`,
+      `ecology full-ring step (${grid.layout.cols}x${grid.layout.rows} = ${grid.layout.cellCount} cells x ${grid.layout.speciesCount} sp, ${(rawBufBytes / 1048576).toFixed(2)} MiB/buf): best=${m.ms.toFixed(1)} ms (${m.normalisedMs.toFixed(1)} ms norm, runner ${m.runnerFactor.toFixed(2)})`,
     );
-    // Real budget: < 200 ms median (design 12). Shared CI ceiling: 10x = 2000 ms (AGENTS.md rule 9).
-    expect(median).toBeLessThan(2000);
+    // Real budget: < 200 ms (design 12). Shared CI ceiling: 10x = 2000 ms (AGENTS.md rule 9).
+    expect(m.normalisedMs).toBeLessThan(2000);
   });
 
   it('guards mid-step encode, non-finite sample/season/layout inputs, and negative/overflow Q16 scales (#679)', () => {

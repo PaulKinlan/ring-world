@@ -24,6 +24,15 @@ export interface VistaBookmark {
 
 export type BookmarkStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
+function isSafeBookmarkPath(path: string): boolean {
+  if (!path.startsWith('/r/')) return false;
+  for (let i = 0; i < path.length; i++) {
+    const code = path.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f || code === 0x28 || code === 0x29) return false;
+  }
+  return true;
+}
+
 function isBookmark(v: unknown): v is VistaBookmark {
   if (!v || typeof v !== 'object') return false;
   const o = v as Record<string, unknown>;
@@ -33,7 +42,7 @@ function isBookmark(v: unknown): v is VistaBookmark {
     typeof o.label === 'string' &&
     o.label.length > 0 &&
     typeof o.path === 'string' &&
-    o.path.startsWith('/r/') &&
+    isSafeBookmarkPath(o.path) &&
     typeof o.ring === 'string' &&
     typeof o.ringClass === 'string' &&
     typeof o.savedAt === 'number' &&
@@ -134,6 +143,14 @@ export function removeBookmark(list: readonly VistaBookmark[], id: string): Vist
   return list.filter((b) => b.id !== id);
 }
 
+function escapeMarkdownHref(href: string): string {
+  return href
+    .replace(/[\r\n\t]+/g, '')
+    .replace(/\(/g, '%28')
+    .replace(/\)/g, '%29')
+    .replace(/\s/g, '%20');
+}
+
 /** Formats all saved vistas as a paste-ready Markdown link list for comparing rings. */
 export function formatBookmarksMarkdown(
   origin: string,
@@ -141,8 +158,11 @@ export function formatBookmarksMarkdown(
 ): string {
   return bookmarks
     .map((b) => {
-      const href = safeBookmarkUrl(origin, b.path);
-      const safeLabel = b.label.replace(/[[\]]/g, '');
+      const href = escapeMarkdownHref(safeBookmarkUrl(origin, b.path));
+      const safeLabel = b.label
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/[[\]]/g, '')
+        .trim();
       return `- [${safeLabel}](${href})`;
     })
     .join('\n');

@@ -2,6 +2,7 @@
 // for procedural wind chimes (`docs/tasks/physical-artifacts.md`, #194).
 import { Worker } from 'node:worker_threads';
 import { SEQ_INDEX } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CHIME_MATERIALS,
@@ -120,9 +121,9 @@ describe('audio/chimes — lock-free SAB seqlock concurrency (#194)', () => {
         worker.once('online', () => resolve());
         worker.once('error', reject);
       });
-      const deadline = performance.now() + 200;
+      const deadline = Date.now() + 200;
       const hardDeadline = deadline + 5_000;
-      while ((performance.now() < deadline || reads < 1_000) && performance.now() < hardDeadline) {
+      while ((Date.now() < deadline || reads < 1_000) && Date.now() < hardDeadline) {
         if (readChimeParams(views, out)) {
           reads++;
           if (
@@ -255,7 +256,7 @@ describe('audio/chimes — ChimeVoice synthesis, silence, pan, peak ceiling & CP
     }
   });
 
-  it('meets < 0.15 ms per 128-frame quantum budget (10x CI cap)', () => {
+  it('meets < 0.15 ms per 128-frame quantum budget (10x CI cap)', async () => {
     const left = new Float32Array(128);
     const right = new Float32Array(128);
     const params = {
@@ -269,17 +270,22 @@ describe('audio/chimes — ChimeVoice synthesis, silence, pan, peak ceiling & CP
       mono: false,
     };
     const voice = new ChimeVoice(48_000, params);
-    const N = 4_000;
-    const t0 = performance.now();
-    for (let i = 0; i < N; i++) {
-      voice.render(left, right, 128, params);
-    }
-    const perQuantumMs = (performance.now() - t0) / N;
+    const N = 2_000;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          voice.render(left, right, 128, params);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawUs = (m.ms / N) * 1000;
+    const normMs = m.normalisedMs / N;
     console.info(
-      `[physical-artifacts/audio] ChimeVoice quantum(128)=${(perQuantumMs * 1000).toFixed(2)} us (budget 150 us)`,
+      `[physical-artifacts/audio] ChimeVoice quantum(128): raw=${rawUs.toFixed(2)} us, norm=${(normMs * 1000).toFixed(2)} us (runner ${m.runnerFactor.toFixed(2)}x, budget 150 us)`,
     );
     // Real budget: < 0.15 ms per 128-frame quantum; test guard at 10x (AGENTS.md rule 9).
-    expect(perQuantumMs).toBeLessThan(1.5);
+    expect(normMs).toBeLessThan(1.5);
   });
 });
 

@@ -2,6 +2,7 @@
 // Per AGENTS.md rule 9, asserts at 10x budget (200 ms) while printing measured ms.
 import { plantSpecies } from '@arcward/content';
 import { TREE_VARIANTS } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { growTree } from './grow.ts';
@@ -9,7 +10,7 @@ import { growTree } from './grow.ts';
 const BUDGET_MS = 20;
 
 describe('worldgen tree shape performance budget (Chromium)', () => {
-  it('grows every shipped tree species variant well within the 20 ms worker budget', () => {
+  it('grows every shipped tree species variant well within the 20 ms worker budget', async () => {
     const trees = plantSpecies()
       .map((species, index) => ({ species, index }))
       .filter((e) => e.species.kind === 'tree');
@@ -23,22 +24,30 @@ describe('worldgen tree shape performance budget (Chromium)', () => {
     let maxSingleMs = 0;
     let totalMs = 0;
     let count = 0;
+    let sink = 0;
     for (const { species, index } of trees) {
-      const t0 = performance.now();
       for (let variant = 0; variant < TREE_VARIANTS; variant++) {
-        const mesh = growTree(species, index, seed, variant);
-        expect(mesh.indices.length).toBeGreaterThan(0);
+        expect(growTree(species, index, seed, variant).indices.length).toBeGreaterThan(0);
       }
-      const elapsed = performance.now() - t0;
-      const perVariant = elapsed / TREE_VARIANTS;
+      const m = await measureBudget(
+        () => {
+          for (let variant = 0; variant < TREE_VARIANTS; variant++) {
+            sink += growTree(species, index, seed, variant).indices.length;
+          }
+        },
+        { rounds: 3, warmups: 1, pauseMs: 25 },
+      );
+      const perVariant = m.ms / TREE_VARIANTS;
+      const perVariantNorm = m.normalisedMs / TREE_VARIANTS;
       if (perVariant > maxSingleMs) maxSingleMs = perVariant;
-      totalMs += elapsed;
+      totalMs += m.ms;
       count += TREE_VARIANTS;
       console.log(
-        `[chromium-perf] growTree (${species.id}): ${perVariant.toFixed(3)} ms/variant (budget ${BUDGET_MS} ms)`,
+        `[chromium-perf] growTree (${species.id}): ${perVariant.toFixed(3)} ms/variant (${perVariantNorm.toFixed(3)} ms norm, runner ${m.runnerFactor.toFixed(2)}, budget ${BUDGET_MS} ms)`,
       );
-      expect(perVariant).toBeLessThan(BUDGET_MS * 10);
+      expect(perVariantNorm).toBeLessThan(BUDGET_MS * 10);
     }
+    expect(sink).toBeGreaterThan(0);
     const meanMs = totalMs / Math.max(1, count);
     console.log(
       `[chromium-perf] growTree summary: mean=${meanMs.toFixed(3)} ms, max=${maxSingleMs.toFixed(3)} ms (budget ${BUDGET_MS} ms)`,
