@@ -1,9 +1,11 @@
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { computeReconnectDelayMs } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachLivePresence,
   EXPLORER_AVATARS_EVENT,
+  formatLivePresenceHealth,
   LIVE_PRESENCE_EVENT,
   shouldToggleLivePresencePill,
 } from './boot.ts';
@@ -67,6 +69,13 @@ class MockWebSocket implements WebSocketLike {
     if (this.closed) return;
     this.closed = true;
     this.readyState = 3;
+  }
+
+  simulateDisconnect(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    this.#emit('close', {});
   }
 
   open(): void {
@@ -483,5 +492,434 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     ctrl.stop();
     expect(ringListeners).toHaveLength(0);
     expect(ctrl.status().active).toBe(false);
+  });
+});
+
+describe('web/live-presence — connection health (LinkQualityTracker) & deterministic ReconnectBackoff', () => {
+  it('formats compact WCAG link-health readouts across all states', () => {
+    const baseQuality = {
+      state: 'excellent' as const,
+      rttMs: 24.2,
+      jitterMs: 1.5,
+      minRttMs: 20,
+      maxRttMs: 28,
+      packetLossPct: 0,
+      sampleCount: 4,
+      windowSamples: 4,
+      consecutiveTimeouts: 0,
+    };
+
+    expect(
+      formatLivePresenceHealth({
+        sharedMode: false,
+        presenceConnected: false,
+        connectedShards: 0,
+        linkQuality: { ...baseQuality, state: 'offline', sampleCount: 0 },
+        reconnecting: false,
+        reconnectInMs: null,
+        reconnectAttempt: 0,
+      }).text,
+    ).toBe('');
+
+    expect(
+      formatLivePresenceHealth({
+        sharedMode: true,
+        presenceConnected: true,
+        connectedShards: 1,
+        linkQuality: baseQuality,
+        reconnecting: false,
+        reconnectInMs: null,
+        reconnectAttempt: 0,
+      }),
+    ).toMatchObject({ text: 'Excellent · 24 ms', tone: 'excellent' });
+
+    expect(
+      formatLivePresenceHealth({
+        sharedMode: true,
+        presenceConnected: true,
+        connectedShards: 1,
+        linkQuality: { ...baseQuality, state: 'good', rttMs: 68.4 },
+        reconnecting: false,
+        reconnectInMs: null,
+        reconnectAttempt: 0,
+      }),
+    ).toMatchObject({ text: 'Good · 68 ms', tone: 'good' });
+
+    expect(
+      formatLivePresenceHealth({
+        sharedMode: true,
+        presenceConnected: true,
+        connectedShards: 1,
+        linkQuality: { ...baseQuality, state: 'degraded', sampleCount: 0, consecutiveTimeouts: 1 },
+        reconnecting: false,
+        reconnectInMs: null,
+        reconnectAttempt: 0,
+      }),
+    ).toMatchObject({ text: 'Degraded', tone: 'degraded' });
+
+    expect(
+      formatLivePresenceHealth({
+        sharedMode: true,
+        presenceConnected: false,
+        connectedShards: 0,
+        linkQuality: { ...baseQuality, state: 'offline' },
+        reconnecting: true,
+        reconnectInMs: 2_400,
+        reconnectAttempt: 2,
+      }),
+    ).toMatchObject({ text: 'Reconnecting in 2.4 s…', tone: 'reconnecting' });
+  });
+
+  it('tracks real shard ping/pong RTT, presence heartbeat_ack RTT, and ping timeouts into LinkQualityTracker', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 50_000;
+
+    const client = createLivePresenceClient({
+      ringKey: ringKey(spec),
+      circumferenceM: spec.circumferenceM,
+      sharedMode: true,
+      origin: 'https://arcward.app',
+      localEntityId: 88,
+      pingIntervalMs: 2_000,
+      pingTimeoutMs: 1_500,
+      nowMs: () => now,
+      createSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const sample = { pos: { ts0: 16, s: 0, u: 1024, h: 10 }, yaw: 0, pitch: 0 };
+    client.tick(sample);
+    const presenceWs = sockets.find((s) => s.url.includes('/presence/ws'));
+    const shardWs = sockets.find((s) => s.url.includes('/shard/'));
+    presenceWs?.open();
+    shardWs?.open();
+
+    // Tick emits ping probe on active shard & heartbeat with ts on presence.
+    client.tick(sample);
+    const pings = (shardWs?.sentText ?? [])
+      .map((t) => JSON.parse(t) as Record<string, unknown>)
+      .filter((m) => m.type === 'ping');
+    expect(pings).toHaveLength(1);
+    expect(pings[0]?.ts).toBe(50_000);
+
+    // 24 ms RTT pong -> 'excellent'.
+    now += 24;
+    shardWs?.receiveJson({ type: 'pong', ts: 50_000 });
+    expect(client.status().linkQuality.state).toBe('excellent');
+    expect(client.status().linkQuality.rttMs).toBe(24);
+    expect(client.status().linkQuality.sampleCount).toBe(1);
+
+    // Presence heartbeat_ack also feeds real RTT samples (e.g. 68 ms -> still healthy).
+    now = 50_068;
+    presenceWs?.receiveJson({ type: 'heartbeat_ack', ts: 50_000 });
+    expect(client.status().linkQuality.sampleCount).toBe(2);
+
+    // Unanswered ping probe times out after pingTimeoutMs -> 'degraded' (1 consecutive timeout).
+    now = 53_000;
+    client.tick(sample); // sends 2nd ping at 53_000
+    now = 54_600; // >= 1,500 ms without pong
+    client.tick(sample);
+    expect(client.status().linkQuality.consecutiveTimeouts).toBe(1);
+    expect(client.status().linkQuality.state).toBe('degraded');
+
+    // Two more consecutive timeouts -> 'offline'.
+    now = 56_000;
+    client.tick(sample); // sends 3rd ping
+    now = 57_600;
+    client.tick(sample); // timeout #2
+    now = 59_000;
+    client.tick(sample); // sends 4th ping
+    now = 60_600;
+    client.tick(sample); // timeout #3
+    expect(client.status().linkQuality.consecutiveTimeouts).toBe(3);
+    expect(client.status().linkQuality.state).toBe('offline');
+
+    // Region exit clears any pending shard ping cleanly without recording a false timeout.
+    now = 62_000;
+    shardWs?.receiveJson({ type: 'pong', ts: 61_980 }); // recover -> 0 consecutiveTimeouts
+    expect(client.status().linkQuality.consecutiveTimeouts).toBe(0);
+    now = 65_000;
+    client.tick(sample); // sends ping on shard (0:0)
+    now = 65_100;
+    client.tick({ pos: { ts0: 48, s: 0, u: 1024, h: 10 }, yaw: 0, pitch: 0 }); // move to (1:0)
+    now = 67_000;
+    client.tick({ pos: { ts0: 48, s: 0, u: 1024, h: 10 }, yaw: 0, pitch: 0 });
+    expect(client.status().linkQuality.consecutiveTimeouts).toBe(0);
+
+    client.stop();
+  });
+
+  it('uses deterministic ReconnectBackoff on transient disconnects and resets cleanly on open, wakeup, and ring change', () => {
+    const specA = ringSpecFromName('amber-hollow', presets.small).spec;
+    const specB = ringSpecFromName('velvet-ridge', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 100_000;
+    const backoffCfg = { baseMs: 1_000, maxMs: 8_000, jitterFraction: 0.25, seed: 42 };
+
+    const client = createLivePresenceClient({
+      ringKey: ringKey(specA),
+      circumferenceM: specA.circumferenceM,
+      sharedMode: true,
+      origin: 'https://arcward.app',
+      localEntityId: 12,
+      reconnectBackoff: backoffCfg,
+      nowMs: () => now,
+      createSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const sample = { pos: { ts0: 16, s: 0, u: 1024, h: 10 }, yaw: 0, pitch: 0 };
+    client.tick(sample);
+    const presence1 = sockets.find((s) => s.url.includes('/presence/ws')) as MockWebSocket;
+    const shard1 = sockets.find((s) => s.url.includes('/shard/')) as MockWebSocket;
+    presence1.open();
+    shard1.open();
+    expect(client.status().reconnecting).toBe(false);
+
+    // Transient drop on presence socket -> schedules exact deterministic attempt-0 backoff.
+    const expectedDelay0 = computeReconnectDelayMs({ ...backoffCfg, attempt: 0 });
+    presence1.simulateDisconnect();
+    expect(client.status().reconnecting).toBe(true);
+    expect(client.status().reconnectAttempt).toBe(1);
+    expect(client.status().reconnectInMs).toBe(expectedDelay0);
+
+    // Before deadline: tick must NOT open a premature duplicate presence socket.
+    const countAfterDrop = sockets.length;
+    now += expectedDelay0 - 50;
+    client.tick(sample);
+    expect(sockets).toHaveLength(countAfterDrop);
+    expect(client.status().reconnectInMs).toBe(50);
+
+    // Once deadline elapses: tick opens retry socket cleanly.
+    now += 50;
+    client.tick(sample);
+    expect(sockets).toHaveLength(countAfterDrop + 1);
+    const presence2 = sockets.at(-1) as MockWebSocket;
+    expect(presence2.url).toContain('/presence/ws');
+
+    // Second drop before open advances attempt counter to 2 with exponential backoff.
+    const expectedDelay1 = computeReconnectDelayMs({ ...backoffCfg, attempt: 1 });
+    presence2.simulateDisconnect();
+    expect(client.status().reconnectAttempt).toBe(2);
+    expect(client.status().reconnectInMs).toBe(expectedDelay1);
+
+    // Advance to retry #2 and succeed -> backoff resets to attempt 0.
+    now += expectedDelay1;
+    client.tick(sample);
+    const presence3 = sockets.at(-1) as MockWebSocket;
+    presence3.open();
+    expect(client.status().reconnecting).toBe(false);
+    expect(client.status().reconnectAttempt).toBe(0);
+    expect(client.status().reconnectInMs).toBeNull();
+
+    // Drop again -> tab wakeup (`handleWakeup`) immediately cancels backoff and reconnects.
+    presence3.simulateDisconnect();
+    expect(client.status().reconnecting).toBe(true);
+    const beforeWakeCount = sockets.length;
+    client.handleWakeup();
+    expect(sockets).toHaveLength(beforeWakeCount + 1);
+    expect(client.status().reconnecting).toBe(false);
+    expect(client.status().reconnectAttempt).toBe(0);
+
+    // Drop again -> ring change resets backoff and linkQuality cleanly.
+    (sockets.at(-1) as MockWebSocket).simulateDisconnect();
+    expect(client.status().reconnecting).toBe(true);
+    client.setRing(ringKey(specB), specB.circumferenceM);
+    expect(client.status().reconnecting).toBe(false);
+    expect(client.status().reconnectAttempt).toBe(0);
+    expect(client.status().linkQuality.sampleCount).toBe(0);
+
+    client.stop();
+  });
+
+  it('renders inline aria-live="polite" health readout inside the existing pill and cleans up visibility/online listeners on stop()', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 20_000;
+
+    interface StubEl {
+      tag: string;
+      id: string;
+      className: string;
+      textContent: string;
+      title: string;
+      type: string;
+      hidden: boolean;
+      disabled: boolean;
+      attrs: Map<string, string>;
+      children: StubEl[];
+      listeners: Map<string, Set<() => void>>;
+      removed: boolean;
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      removeAttribute(k: string): void;
+      appendChild(c: StubEl): StubEl;
+      addEventListener(t: string, fn: () => void): void;
+      removeEventListener(t: string, fn: () => void): void;
+      remove(): void;
+    }
+
+    const makeEl = (tag: string): StubEl => {
+      const el: StubEl = {
+        tag,
+        id: '',
+        className: '',
+        textContent: '',
+        title: '',
+        type: '',
+        hidden: false,
+        disabled: false,
+        attrs: new Map(),
+        children: [],
+        listeners: new Map(),
+        removed: false,
+        setAttribute(k, v) {
+          this.attrs.set(k, v);
+        },
+        getAttribute(k) {
+          return this.attrs.get(k) ?? null;
+        },
+        removeAttribute(k) {
+          this.attrs.delete(k);
+        },
+        appendChild(c) {
+          this.children.push(c);
+          return c;
+        },
+        addEventListener(t, fn) {
+          let s = this.listeners.get(t);
+          if (!s) {
+            s = new Set();
+            this.listeners.set(t, s);
+          }
+          s.add(fn);
+        },
+        removeEventListener(t, fn) {
+          this.listeners.get(t)?.delete(fn);
+        },
+        remove() {
+          this.removed = true;
+        },
+      };
+      return el;
+    };
+
+    const head = makeEl('head');
+    const body = makeEl('body');
+    const docListeners = new Map<string, Set<EventListener>>();
+    const winListeners = new Map<string, Set<EventListener>>();
+
+    let visibilityState: DocumentVisibilityState = 'visible';
+    const stubDoc = {
+      head,
+      body,
+      get visibilityState() {
+        return visibilityState;
+      },
+      createElement: (tag: string) => makeEl(tag),
+      getElementById: () => null,
+      dispatchEvent: () => true,
+      addEventListener: (t: string, fn: EventListener) => {
+        let s = docListeners.get(t);
+        if (!s) {
+          s = new Set();
+          docListeners.set(t, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (t: string, fn: EventListener) => {
+        docListeners.get(t)?.delete(fn);
+      },
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => null,
+    } as unknown as Document;
+
+    const stubWin = {
+      addEventListener: (t: string, fn: EventListener) => {
+        let s = winListeners.get(t);
+        if (!s) {
+          s = new Set();
+          winListeners.set(t, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (t: string, fn: EventListener) => {
+        winListeners.get(t)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const app = {
+      spec,
+      readLiveView: () => ({
+        pos: { ts0: 16, s: 0, u: 1024, h: 10 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
+
+    const ctrl = attachLivePresence(app, {
+      pathname: '/w/amber-hollow',
+      doc: stubDoc,
+      win: stubWin,
+      manualTickOnly: true,
+      nowMs: () => now,
+      reconnectBackoff: { baseMs: 2_400, maxMs: 2_400, jitterFraction: 0 },
+      createSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    // Exactly ONE top-level pill mounted in body (ZERO new HUD pills!).
+    expect(body.children).toHaveLength(1);
+    const pill = body.children[0] as StubEl;
+    expect(pill.className).toBe('aw-live-presence');
+    const healthSpan = pill.children.find((c) => c.getAttribute('data-role') === 'link-health');
+    expect(healthSpan).toBeDefined();
+    expect(healthSpan?.getAttribute('aria-live')).toBe('polite');
+    expect(healthSpan?.textContent).toBe('Connecting…');
+
+    ctrl.tickNow();
+    for (const s of sockets) s.open();
+    ctrl.tickNow();
+    const shard = sockets.find((s) => s.url.includes('/shard/')) as MockWebSocket;
+    now += 24;
+    shard.receiveJson({ type: 'pong', ts: 20_000 });
+    expect(healthSpan?.textContent).toBe('Excellent · 24 ms');
+    expect(healthSpan?.getAttribute('data-health')).toBe('excellent');
+
+    // Transient disconnect shows deterministic countdown inside existing pill.
+    const presence = sockets.find((s) => s.url.includes('/presence/ws')) as MockWebSocket;
+    presence.simulateDisconnect();
+    expect(healthSpan?.textContent).toBe('Reconnecting in 2.4 s…');
+    expect(healthSpan?.getAttribute('data-health')).toBe('reconnecting');
+
+    // Browser `visibilitychange` -> `'visible'` triggers tab-wakeup immediate reconnect.
+    const countBeforeWake = sockets.length;
+    visibilityState = 'visible';
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn(new Event('visibilitychange'));
+    expect(sockets).toHaveLength(countBeforeWake + 1);
+
+    // Browser `offline` marks link offline cleanly; `online` triggers wakeup.
+    for (const fn of winListeners.get('offline') ?? []) fn(new Event('offline'));
+    expect(ctrl.status().linkQuality.state).toBe('offline');
+    for (const fn of winListeners.get('online') ?? []) fn(new Event('online'));
+
+    // `stop()` removes pill, style, and ALL event listeners.
+    ctrl.stop();
+    expect(pill.removed).toBe(true);
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+    expect(winListeners.get('online')?.size ?? 0).toBe(0);
+    expect(winListeners.get('offline')?.size ?? 0).toBe(0);
+    expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
   });
 });
