@@ -1,0 +1,409 @@
+// Bidirectional bridges translating `@arcward/sim` op-logs (`RingCairnLog`, `RingEchoStoneLog`,
+// `RingMarkingLog`) + `apps/web` stores to and from Phase-1 `/_/w/` collector ops.
+import type { RingPos } from '@arcward/core';
+import {
+  type CairnKind,
+  type CairnOp,
+  type EchoStoneOp,
+  isValidCairnPhrase,
+  isValidEchoCadence,
+  isValidEchoTimbre,
+  isValidPigmentId,
+  isValidStampId,
+  type RingCairnLog,
+  type RingEchoStoneLog,
+  type RingMarkingLog,
+  type Vec3,
+  type WorldMarkingOp,
+} from '@arcward/sim';
+import type { CairnStore } from '../cairns/store.ts';
+import type { EchoStoneStore } from '../echo-stones/store.ts';
+import type { WorldMarkingStore } from '../world-markings/store.ts';
+import type { SharedWorldSyncClient } from './client.ts';
+import {
+  regionCoordForPos,
+  type SharedWorldAuthorKind,
+  type SharedWorldOpRecord,
+  type SharedWorldOpSubmission,
+} from './types.ts';
+
+function isValidPos(raw: unknown): raw is RingPos {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
+  const p = raw as Record<string, unknown>;
+  return (
+    typeof p.ts0 === 'number' &&
+    Number.isSafeInteger(p.ts0) &&
+    typeof p.s === 'number' &&
+    Number.isFinite(p.s) &&
+    typeof p.u === 'number' &&
+    Number.isFinite(p.u) &&
+    typeof p.h === 'number' &&
+    Number.isFinite(p.h)
+  );
+}
+
+function isValidVec3(raw: unknown): raw is Vec3 {
+  if (!Array.isArray(raw) || raw.length !== 3) return false;
+  return raw.every((v) => typeof v === 'number' && Number.isFinite(v));
+}
+
+function nextClientOpId(prefix: string, entityId: string, seq: number): string {
+  const safeEntity = entityId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 32) || 'e';
+  return `${prefix}:${safeEntity}:${seq}`;
+}
+
+/** Encodes a local `CairnOp` into a wire `SharedWorldOpSubmission` for `POST /_/w/:ringKey/ops`. */
+export function encodeCairnOp(
+  op: CairnOp,
+  circumferenceM: number,
+  authorId: string,
+  authorKind: SharedWorldAuthorKind,
+  fallbackPos?: RingPos,
+  clientOpId?: string,
+): SharedWorldOpSubmission {
+  const pos = op.kind === 'place' ? op.pos : fallbackPos;
+  const { rs, ru } = regionCoordForPos(pos, circumferenceM);
+  const id = clientOpId ?? nextClientOpId('cairn', op.id, op.seq);
+  if (op.kind === 'place') {
+    return {
+      rs,
+      ru,
+      kind: 'cairn',
+      action: 'place',
+      entityId: op.id,
+      clientOpId: id,
+      authorId,
+      authorKind,
+      simTimeS: op.simTimeS,
+      payload: {
+        cairnKind: op.cairnKind,
+        pos: op.pos,
+        phrase: op.phrase,
+      },
+    };
+  }
+  return {
+    rs,
+    ru,
+    kind: 'cairn',
+    action: op.kind,
+    entityId: op.id,
+    clientOpId: id,
+    authorId,
+    authorKind,
+    simTimeS: op.simTimeS,
+    payload: {},
+  };
+}
+
+/** Encodes a local `EchoStoneOp` into a wire `SharedWorldOpSubmission`. */
+export function encodeEchoStoneOp(
+  op: EchoStoneOp,
+  circumferenceM: number,
+  authorId: string,
+  authorKind: SharedWorldAuthorKind,
+  fallbackPos?: RingPos,
+  clientOpId?: string,
+): SharedWorldOpSubmission {
+  const pos = op.kind === 'place' ? op.pos : fallbackPos;
+  const { rs, ru } = regionCoordForPos(pos, circumferenceM);
+  const id = clientOpId ?? nextClientOpId('echo', op.id, op.seq);
+  if (op.kind === 'place') {
+    return {
+      rs,
+      ru,
+      kind: 'echo-stone',
+      action: 'place',
+      entityId: op.id,
+      clientOpId: id,
+      authorId,
+      authorKind,
+      simTimeS: op.simTimeS,
+      payload: {
+        pos: op.pos,
+        timbre: op.timbre,
+        cadence: op.cadence,
+        phrase: op.phrase,
+      },
+    };
+  }
+  return {
+    rs,
+    ru,
+    kind: 'echo-stone',
+    action: 'remove',
+    entityId: op.id,
+    clientOpId: id,
+    authorId,
+    authorKind,
+    simTimeS: op.simTimeS,
+    payload: {},
+  };
+}
+
+/** Encodes a local `WorldMarkingOp` into a wire `SharedWorldOpSubmission`. */
+export function encodeMarkingOp(
+  op: WorldMarkingOp,
+  circumferenceM: number,
+  authorId: string,
+  authorKind: SharedWorldAuthorKind,
+  fallbackPos?: RingPos,
+  clientOpId?: string,
+): SharedWorldOpSubmission {
+  const pos = op.kind === 'stamp' ? op.pos : fallbackPos;
+  const { rs, ru } = regionCoordForPos(pos, circumferenceM);
+  const id = clientOpId ?? nextClientOpId('mark', op.id, op.seq);
+  if (op.kind === 'stamp') {
+    return {
+      rs,
+      ru,
+      kind: 'marking',
+      action: 'stamp',
+      entityId: op.id,
+      clientOpId: id,
+      authorId,
+      authorKind,
+      simTimeS: op.simTimeS,
+      payload: {
+        pos: op.pos,
+        normal: op.normal,
+        tangent: op.tangent,
+        radiusM: op.radiusM,
+        stampId: op.stampId,
+        pigment: op.pigment,
+        sheltered: op.sheltered,
+      },
+    };
+  }
+  return {
+    rs,
+    ru,
+    kind: 'marking',
+    action: 'erase',
+    entityId: op.id,
+    clientOpId: id,
+    authorId,
+    authorKind,
+    simTimeS: op.simTimeS,
+    payload: {},
+  };
+}
+
+/** Applies a validated remote `cairn` op into `RingCairnLog` and persists via optional `CairnStore`. */
+export function applyRemoteOpToCairnLog(
+  remote: SharedWorldOpRecord,
+  log: RingCairnLog,
+  circumferenceM: number,
+  store?: Pick<CairnStore, 'save'> | null,
+): boolean {
+  if (remote.kind !== 'cairn') return false;
+  if (remote.action === 'place') {
+    const p = remote.payload;
+    const cairnKind = p.cairnKind;
+    if ((cairnKind !== 'trail' && cairnKind !== 'beacon') || !isValidPos(p.pos)) return false;
+    if (!isValidCairnPhrase(p.phrase)) return false;
+    log.applyPlace(
+      p.pos,
+      cairnKind as CairnKind,
+      p.phrase,
+      remote.simTimeS,
+      circumferenceM,
+      remote.authorId,
+      remote.entityId,
+      undefined,
+      false,
+    );
+    store?.save(log.exportSnapshot());
+    return true;
+  }
+  if (remote.action === 'remove') {
+    const applied = log.applyRemove(
+      remote.entityId,
+      remote.simTimeS,
+      remote.authorId,
+      undefined,
+      false,
+    );
+    if (applied) store?.save(log.exportSnapshot());
+    return applied !== null;
+  }
+  if (remote.action === 'recharge') {
+    const applied = log.applyRecharge(
+      remote.entityId,
+      remote.simTimeS,
+      remote.authorId,
+      undefined,
+      false,
+    );
+    if (applied) store?.save(log.exportSnapshot());
+    return applied !== null;
+  }
+  return false;
+}
+
+/** Applies a validated remote `echo-stone` op into `RingEchoStoneLog` and optional `EchoStoneStore`. */
+export function applyRemoteOpToEchoStoneLog(
+  remote: SharedWorldOpRecord,
+  log: RingEchoStoneLog,
+  circumferenceM: number,
+  store?: Pick<EchoStoneStore, 'save'> | null,
+): boolean {
+  if (remote.kind !== 'echo-stone') return false;
+  if (remote.action === 'place') {
+    const p = remote.payload;
+    if (!isValidPos(p.pos)) return false;
+    if (!isValidEchoTimbre(p.timbre) || !isValidEchoCadence(p.cadence)) return false;
+    if (!isValidCairnPhrase(p.phrase)) return false;
+    log.applyPlace(
+      p.pos,
+      p.timbre,
+      p.cadence,
+      p.phrase,
+      remote.simTimeS,
+      circumferenceM,
+      remote.authorId,
+      remote.entityId,
+      undefined,
+      false,
+    );
+    store?.save(log.exportSnapshot());
+    return true;
+  }
+  if (remote.action === 'remove') {
+    const applied = log.applyRemove(
+      remote.entityId,
+      remote.simTimeS,
+      remote.authorId,
+      undefined,
+      false,
+    );
+    if (applied) store?.save(log.exportSnapshot());
+    return applied !== null;
+  }
+  return false;
+}
+
+/** Applies a validated remote `marking` op into `RingMarkingLog` and optional `WorldMarkingStore`. */
+export function applyRemoteOpToMarkingLog(
+  remote: SharedWorldOpRecord,
+  log: RingMarkingLog,
+  circumferenceM: number,
+  store?: Pick<WorldMarkingStore, 'save'> | null,
+): boolean {
+  if (remote.kind !== 'marking') return false;
+  if (remote.action === 'stamp') {
+    const p = remote.payload;
+    if (!isValidPos(p.pos) || !isValidVec3(p.normal) || !isValidVec3(p.tangent)) return false;
+    if (!isValidStampId(p.stampId) || !isValidPigmentId(p.pigment)) return false;
+    if (typeof p.radiusM !== 'number' || !Number.isFinite(p.radiusM)) return false;
+    try {
+      log.applyStamp(
+        p.pos,
+        p.normal,
+        p.tangent,
+        p.radiusM,
+        p.stampId,
+        p.pigment,
+        Boolean(p.sheltered),
+        remote.simTimeS,
+        circumferenceM,
+        remote.authorId,
+        remote.entityId,
+      );
+    } catch {
+      return false;
+    }
+    store?.save(log.exportSnapshot());
+    return true;
+  }
+  if (remote.action === 'erase') {
+    const applied = log.applyErase(remote.entityId, remote.simTimeS, remote.authorId);
+    if (applied) store?.save(log.exportSnapshot());
+    return applied !== null;
+  }
+  return false;
+}
+
+export interface SharedWorldStoreBridgeTargets {
+  readonly circumferenceM: () => number;
+  readonly authorId: string;
+  readonly authorKind?: SharedWorldAuthorKind;
+  readonly cairns?: {
+    readonly log: RingCairnLog;
+    readonly store?: Pick<CairnStore, 'save'> | null;
+  };
+  readonly echoStones?: {
+    readonly log: RingEchoStoneLog;
+    readonly store?: Pick<EchoStoneStore, 'save'> | null;
+  };
+  readonly markings?: {
+    readonly log: RingMarkingLog;
+    readonly store?: Pick<WorldMarkingStore, 'save'> | null;
+  };
+  readonly onApplied?: (op: SharedWorldOpRecord) => void;
+}
+
+export interface SharedWorldStoreBridge {
+  pushCairnOp(op: CairnOp, fallbackPos?: RingPos): boolean;
+  pushEchoStoneOp(op: EchoStoneOp, fallbackPos?: RingPos): boolean;
+  pushMarkingOp(op: WorldMarkingOp, fallbackPos?: RingPos): boolean;
+  stop(): void;
+}
+
+/** Wires local sim op-logs and persistence stores cleanly to a `SharedWorldSyncClient`. */
+export function createSharedWorldStoreBridge(
+  client: SharedWorldSyncClient,
+  targets: SharedWorldStoreBridgeTargets,
+): SharedWorldStoreBridge {
+  const authorKind: SharedWorldAuthorKind = targets.authorKind ?? 'human';
+
+  const unsub = client.onRemoteOp((remote) => {
+    const circM = targets.circumferenceM();
+    let applied = false;
+    if (remote.kind === 'cairn' && targets.cairns) {
+      applied = applyRemoteOpToCairnLog(remote, targets.cairns.log, circM, targets.cairns.store);
+    } else if (remote.kind === 'echo-stone' && targets.echoStones) {
+      applied = applyRemoteOpToEchoStoneLog(
+        remote,
+        targets.echoStones.log,
+        circM,
+        targets.echoStones.store,
+      );
+    } else if (remote.kind === 'marking' && targets.markings) {
+      applied = applyRemoteOpToMarkingLog(
+        remote,
+        targets.markings.log,
+        circM,
+        targets.markings.store,
+      );
+    }
+    if (applied && typeof targets.onApplied === 'function') {
+      try {
+        targets.onApplied(remote);
+      } catch {
+        // Isolate callback errors.
+      }
+    }
+  });
+
+  return {
+    pushCairnOp(op, fallbackPos) {
+      return client.enqueueOp(
+        encodeCairnOp(op, targets.circumferenceM(), targets.authorId, authorKind, fallbackPos),
+      );
+    },
+    pushEchoStoneOp(op, fallbackPos) {
+      return client.enqueueOp(
+        encodeEchoStoneOp(op, targets.circumferenceM(), targets.authorId, authorKind, fallbackPos),
+      );
+    },
+    pushMarkingOp(op, fallbackPos) {
+      return client.enqueueOp(
+        encodeMarkingOp(op, targets.circumferenceM(), targets.authorId, authorKind, fallbackPos),
+      );
+    },
+    stop() {
+      unsub();
+    },
+  };
+}
