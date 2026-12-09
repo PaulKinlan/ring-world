@@ -26,6 +26,7 @@ Base material albedos in `packages/content/src/materials/*.json` and additive `p
    - Added a unit test verifying physically grounded linear PBR bounds on both base terrain materials and province-shifted effective albedos (`grass G <= 0.25`, `rock max <= 0.35`, `sand max <= 0.65`, `snow max <= 0.85`).
 4. **Expected downstream albedo golden & reference-view updates:**
    - Updated albedo-only hashes in `packages/worldgen/golden/1-dev/overview.json` (`heights` hashes are 100% unchanged across all 5 presets), `packages/worldgen/src/overview/plants/plants.test.ts`, and `packages/worldgen/src/life/tree-of-life/tree-of-life.test.ts`.
+   - Regenerated the 3 `@arcward/render` Chromium WebGPU golden frames whose terrain material lookup uses `DEFAULT_TERRAIN_MATERIALS` from `@arcward/content`: `packages/render/src/terrain/__golden__/terrain-128x72.json`, `packages/render/src/groundcover/__golden__/groundcover-128x72.json`, and `packages/render/src/waterfalls/__golden__/waterfalls-128x72.json`.
    - Regenerated the 4 committed reference-view visual baselines (`ref-first-light`, `ref-from-the-ridge`, `ref-into-the-star`, `ref-long-dusk`) in `tools/bench/visual/baselines/{software,hardware}/` and `manifest.json` on Apple Metal 3.
 
 ## Verification
