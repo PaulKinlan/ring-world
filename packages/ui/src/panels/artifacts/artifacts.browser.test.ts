@@ -149,6 +149,12 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
       expect(replayed).toBe(true);
       const host = root.querySelector('[data-panel="artifacts"]') as HTMLElement;
       expect(host.hidden).toBe(false);
+      const markers = [...root.querySelectorAll<HTMLButtonElement>('.aw-artifact-marker')];
+      expect(markers).toHaveLength(MAX_VISIBLE_ARTIFACT_MARKERS);
+      for (const m of markers) {
+        expect(m.hidden).toBe(true);
+        expect(getComputedStyle(m).display).toBe('none');
+      }
       expect(host.querySelector('.aw-artifact-badge')?.textContent).toBe('1');
     } finally {
       ui.destroy();

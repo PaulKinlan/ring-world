@@ -38,6 +38,31 @@ export {
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
 export {
+  type ChordArcPanelHandle,
+  mountChordArcPanel,
+} from './panels/chord-arc/panel.ts';
+export {
+  buildChordArcSvgPath,
+  CHORD_DRIVE_ACTION_EVENT,
+  CHORD_DRIVE_EVENT,
+  CHORD_DRIVE_READY_EVENT,
+  CHORD_PHASE_LABELS,
+  type ChordArcPreviewPoint,
+  type ChordDriveAction,
+  type ChordDriveActionDetail,
+  type ChordDriveHudDetail,
+  type ChordDrivePhase,
+  formatChordAltitude,
+  formatChordBearing,
+  formatChordDistance,
+  formatChordEta,
+  formatChordReadinessLine,
+  isWeightlessChord,
+  MAX_CHORD_PREVIEW_POINTS,
+  normalizeChordDriveDetail,
+  WEIGHTLESS_CHORD_G_THRESHOLD,
+} from './panels/chord-arc/types.ts';
+export {
   DEFAULT_UI_ECHO_CADENCE,
   DEFAULT_UI_ECHO_TIMBRE,
   ECHO_STONES_ACTION_EVENT,
@@ -57,6 +82,26 @@ export {
   type UiEchoTimbre,
 } from './panels/echo-stones/types.ts';
 export {
+  FIELD_JOURNAL_ACTION_EVENT,
+  FIELD_JOURNAL_EVENT,
+  FIELD_JOURNAL_READY_EVENT,
+  type FieldJournalActionDetail,
+  type FieldJournalPanelDetail,
+  type FieldJournalStatus,
+  formatJournalDistance,
+  UI_JOURNAL_GLYPH_LABELS,
+  UI_JOURNAL_GLYPHS,
+  UI_JOURNAL_KIND_LABELS,
+  UI_JOURNAL_LOG_KINDS,
+  UI_JOURNAL_TAG_LABELS,
+  UI_JOURNAL_TAGS,
+  type UiJournalBuilderGlyph,
+  type UiJournalEntry,
+  type UiJournalEntryKind,
+  type UiJournalFieldTag,
+  type UiJournalSummary,
+} from './panels/field-journal/types.ts';
+export {
   MAX_PRESENCE_MARKERS,
   SKY_ARCH_BEACONS_ACTION_EVENT,
   SKY_ARCH_BEACONS_EVENT,
@@ -67,6 +112,32 @@ export {
   type UiPresenceDistanceFilter,
   type UiPresenceVisibility,
 } from './panels/presence/types.ts';
+export {
+  mountScriptDecoderPanel,
+  type ScriptDecoderPanelHandle,
+} from './panels/script-decoder/panel.ts';
+export {
+  formatScriptBearing,
+  formatScriptHistoryAge,
+  normalizeScriptDecoderDetail,
+  SCRIPT_DECODER_ACTION_EVENT,
+  SCRIPT_DECODER_EVENT,
+  SCRIPT_DECODER_READY_EVENT,
+  type ScriptDecoderActionDetail,
+  type ScriptDecoderPanelDetail,
+  sanitizeBuilderGlyph,
+  UI_BUILDER_STYLE_FAMILIES,
+  UI_BUILDER_STYLE_LABELS,
+  UI_LORE_CONCEPT_IDS,
+  UI_LORE_CONCEPT_LABELS,
+  type UiBuilderGlyph,
+  type UiBuilderStyleFamily,
+  type UiDecodedInscription,
+  type UiDecodedToken,
+  type UiGlyphStroke,
+  type UiHistoryEvent,
+  type UiLoreConceptId,
+} from './panels/script-decoder/types.ts';
 export {
   buildSurveyCalloutPin,
   resolveSurveyCalloutPos,
@@ -81,6 +152,20 @@ export {
   type SurveyCalloutPin,
   type SurveyCalloutsDetail,
 } from './panels/survey-callouts/types.ts';
+export {
+  type FormattedLiftReadout,
+  formatAloftSubline,
+  formatLiftReadout,
+  formatThermalSourceLabel,
+  normalizeThermalDetail,
+  RING_THERMALS_EVENT,
+  RING_THERMALS_READY_EVENT,
+  type RingThermalsHudDetail,
+  type ThermalHudSource,
+  type ThermalHudTerminatorPhase,
+  type ThermalLiftPolarity,
+  VARIOMETER_FULL_SCALE_MPS,
+} from './panels/thermals/types.ts';
 export {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,

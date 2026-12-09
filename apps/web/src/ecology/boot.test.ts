@@ -1,0 +1,192 @@
+import { measureBudget } from '@arcward/perfkit';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { ECOLOGY_Q_MAX } from '@arcward/worldgen';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachEcologyHud, ECOLOGY_HUD_EVENT, shouldIgnoreEcologyHotkey } from './boot.ts';
+
+function makeFakeApp(initialName = 'amber-arc') {
+  let spec = ringSpecFromName(initialName).spec;
+  let timeS = 0;
+  let ringListener: ((next: AppRingUpdate) => void) | null = null;
+  const app = {
+    get spec() {
+      return spec;
+    },
+    flags: ['ecology'],
+    readLiveView: () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 12, u: 0, h: 10 },
+      look: [0, 0] as const,
+    }),
+    readCurrentView: () => ({
+      pos: { ts0: 0, s: 12, u: 0, h: 10 },
+      look: [0, 0] as const,
+      timeS,
+      mode: 'walk' as const,
+    }),
+    onRingChange: (fn: (next: AppRingUpdate) => void) => {
+      ringListener = fn;
+      return () => {
+        if (ringListener === fn) ringListener = null;
+      };
+    },
+  } as unknown as App;
+
+  return {
+    app,
+    setTimeS(next: number) {
+      timeS = next;
+    },
+    swapRing(name: string) {
+      spec = ringSpecFromName(name).spec;
+      ringListener?.({
+        spec,
+        address: {
+          ring: name,
+          overrides: {},
+          flags: ['ecology'],
+        } as unknown as AppRingUpdate['address'],
+        spawn: { ts0: 0, s: 0, u: 0, h: 0 },
+        look: [0, 0],
+        timeS,
+        mode: 'walk',
+        fromClass: 'great',
+        toClass: 'great',
+        keepView: false,
+      });
+    },
+  };
+}
+
+describe('ecology/boot (#1261)', () => {
+  it('samples local ecology, advances sliced steps with clock time, applies local damage, and resets on ring swap', () => {
+    const { app, setTimeS, swapRing } = makeFakeApp('verdant-halo');
+    const ctrl = attachEcologyHud(app, {
+      intervalMs: 0,
+      maxCells: 128,
+      warmupSteps: 2,
+      colsPerPoll: 4,
+    });
+
+    const s0 = ctrl.sampleNow();
+    expect(s0).not.toBeNull();
+    if (!s0) throw new Error('expected initial snapshot');
+    expect(s0.stepIndex).toBe(0);
+    expect(Number.isFinite(s0.totalProducer)).toBe(true);
+    expect(Number.isFinite(s0.totalConsumer)).toBe(true);
+    expect(s0.damage).toBe(0);
+
+    // Apply local damage and verify immediate readout change.
+    expect(ctrl.applyLocalDamage(ECOLOGY_Q_MAX)).toBe(true);
+    const sDmg = ctrl.sampleNow();
+    expect(sDmg?.damage).toBeCloseTo(1, 3);
+
+    // Restore cell damage cleanly.
+    expect(ctrl.applyLocalDamage(0)).toBe(true);
+    expect(ctrl.sampleNow()?.damage).toBe(0);
+
+    // Advance game clock by 1 ecology step (60 s) and step slices to completion.
+    setTimeS(60);
+    let reachedStep1 = false;
+    for (let i = 0; i < 64; i++) {
+      const snap = ctrl.sampleNow();
+      if (snap && snap.stepIndex >= 1) {
+        reachedStep1 = true;
+        break;
+      }
+    }
+    expect(reachedStep1).toBe(true);
+
+    // Hot-swap ring -> ringKey updates cleanly.
+    const firstKey = s0.ringKey;
+    swapRing('lapis-reef');
+    const sSwapped = ctrl.sampleNow();
+    expect(sSwapped?.ringKey).toBeTruthy();
+    expect(sSwapped?.ringKey).not.toBe(firstKey);
+    expect(sSwapped?.stepIndex).toBe(0);
+
+    // Toggle visibility & idempotent stop.
+    expect(ctrl.visible).toBe(true);
+    ctrl.toggleVisible();
+    expect(ctrl.visible).toBe(false);
+    ctrl.setVisible(true);
+    expect(ctrl.visible).toBe(true);
+    ctrl.stop();
+    ctrl.stop();
+    expect(ctrl.sampleNow()).toBeNull();
+    expect(ctrl.applyLocalDamage(1000)).toBe(false);
+  });
+
+  it('guards Shift+E hotkey against wrong modifiers, repeats, inputs, modals, and Clean View', () => {
+    const cleanDoc = (clean: boolean, modal = false) =>
+      ({
+        activeElement: null,
+        documentElement: {
+          classList: { contains: (c: string) => clean && c === 'aw-clean' },
+        },
+        querySelector: (sel: string) => {
+          if (modal && sel.includes('dialog')) return {};
+          if (clean && sel.includes('aw-clean')) return {};
+          return null;
+        },
+      }) as unknown as Document;
+
+    const mkKey = (overrides: Partial<KeyboardEvent> = {}) =>
+      ({
+        code: 'KeyE',
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        repeat: false,
+        defaultPrevented: false,
+        target: null,
+        ...overrides,
+      }) as KeyboardEvent;
+
+    expect(shouldIgnoreEcologyHotkey(mkKey(), cleanDoc(false))).toBe(false);
+    expect(shouldIgnoreEcologyHotkey(mkKey({ shiftKey: false }), cleanDoc(false))).toBe(true);
+    expect(shouldIgnoreEcologyHotkey(mkKey({ ctrlKey: true }), cleanDoc(false))).toBe(true);
+    expect(shouldIgnoreEcologyHotkey(mkKey({ repeat: true }), cleanDoc(false))).toBe(true);
+    expect(shouldIgnoreEcologyHotkey(mkKey({ code: 'KeyL' }), cleanDoc(false))).toBe(true);
+    expect(shouldIgnoreEcologyHotkey(mkKey(), cleanDoc(true))).toBe(true);
+    expect(shouldIgnoreEcologyHotkey(mkKey(), cleanDoc(false, true))).toBe(true);
+    expect(ECOLOGY_HUD_EVENT).toBe('arcward:ecology');
+  });
+
+  it('stays well inside its 0.5 ms per-poll CPU budget while stepping slices', {
+    retry: 0,
+  }, async () => {
+    const { app, setTimeS } = makeFakeApp('amber-arc');
+    const ctrl = attachEcologyHud(app, {
+      intervalMs: 0,
+      maxCells: 1024,
+      warmupSteps: 4,
+      colsPerPoll: 8,
+    });
+
+    const polls = 40;
+    let clock = 60;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < polls; i++) {
+          if (i % 5 === 0) {
+            clock += 60;
+            setTimeS(clock);
+          }
+          ctrl.sampleNow();
+        }
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    const perPollMs = m.normalisedMs / polls;
+    console.log(
+      `web ecology HUD poll (1024 cells, 8 cols/poll): ${(perPollMs * 1000).toFixed(1)} us/poll ` +
+        `(runner factor ${m.runnerFactor.toFixed(2)})`,
+    );
+    ctrl.stop();
+    // Budget 0.5 ms/poll; fails only at 10x (5.0 ms) per AGENTS.md rule 9.
+    expect(perPollMs).toBeLessThan(5.0);
+  });
+});

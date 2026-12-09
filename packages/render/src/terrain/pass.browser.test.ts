@@ -18,6 +18,7 @@ import {
   type TileData,
   tileEdgeM,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { JobPool, serveJobs } from '@arcward/transport';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -101,16 +102,16 @@ function createHarness(
 }
 
 async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out waiting for condition');
+    if (Date.now() > end) throw new Error('timed out waiting for condition');
     await new Promise((res) => setTimeout(res, 10));
   }
 }
 
 async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 150_000): Promise<void> {
-  const end = performance.now() + maxMs;
-  while (performance.now() < end) {
+  const end = Date.now() + maxMs;
+  while (Date.now() < end) {
     r.frame();
     const st = pass.stats;
     if (
@@ -123,8 +124,8 @@ async function settleTerrain(r: Renderer, pass: TerrainPass, maxMs = 150_000): P
       return;
     }
     // Wait for in-flight jobs to drain before submitting another SwiftShader raster frame.
-    const waitUntil = Math.min(end, performance.now() + 200);
-    while (pass.stats.stream.inFlight > 0 && performance.now() < waitUntil) {
+    const waitUntil = Math.min(end, Date.now() + 200);
+    while (pass.stats.stream.inFlight > 0 && Date.now() < waitUntil) {
       await new Promise((res) => setTimeout(res, 10));
     }
     if (pass.stats.stream.inFlight === 0 && pass.stats.stream.readyQueue === 0) {
@@ -385,26 +386,27 @@ describe('TerrainPass (WebGPU)', () => {
     // Warm up JIT.
     for (let i = 0; i < 3; i++) r.frame();
 
-    const n = 10;
-    let totalFrameCpu = 0;
-    let totalTerrainCpu = 0;
-    for (let i = 0; i < n; i++) {
-      view.set({ s: 10 + ((i * 0.25) % 50) });
-      r.frame();
-      totalFrameCpu += r.stats.lastCpuMs;
-      totalTerrainCpu += pass.stats.lastEncodeCpuMs;
-    }
+    const framesPerRound = 3;
+    let frameIdx = 0;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < framesPerRound; i++) {
+          view.set({ s: 10 + ((frameIdx++ * 0.25) % 50) });
+          r.frame();
+        }
+      },
+      { warmups: 0, rounds: 3 },
+    );
     // Drain software-WebGPU work before teardown so later tests do not inherit queued frames.
     await r.device?.queue.onSubmittedWorkDone();
-    const meanFrame = totalFrameCpu / n;
-    const meanTerrain = totalTerrainCpu / n;
+    const meanFrame = m.normalisedMs / framesPerRound;
     console.log(
-      `terrain render CPU per frame (software WebGPU, not a GPU figure): total=${meanFrame.toFixed(3)} ms, terrainPass=${meanTerrain.toFixed(3)} ms`,
+      `terrain render CPU per frame (software WebGPU, not a GPU figure): total=${meanFrame.toFixed(3)} ms (raw=${(m.ms / framesPerRound).toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)}x), lastTerrainPass=${pass.stats.lastEncodeCpuMs.toFixed(3)} ms`,
     );
     // Real budget: render CPU < 2 ms per frame (docs/tasks/render-terrain.md).
-    // Shared CI machines: fail only at 10x budget (20 ms) per AGENTS.md rule 9.
+    // Shared CI machines: fail only at 10x budget (20 ms) per AGENTS.md rule 9, normalised by measureBudget.
     expect(meanFrame).toBeLessThan(20);
-  }, 90_000);
+  }, 120_000);
 
   it('preserves sub-metre across-ring precision at u = 400,000,000 m on a great ring', async (t) => {
     if (!(await hasWebGpu())) return t.skip();

@@ -77,8 +77,8 @@ export class CascadeShadowPart implements ShadowPart {
   #passes: GPURenderPassDescriptor[] = [];
   #layers = 0;
   #size = 0;
-  /** True while every layer is known to hold 1 (nothing drawn since the last clear). */
-  #clear = false;
+  /** Bitmask (bit `i` = layer `i`) of layers known to hold clear depth 1 (nothing drawn since clear). */
+  #clearMask = 0;
   /** One `ShadowCascade` uniform per cascade, `#stride` bytes apart in one buffer. */
   #casterBuffer: GPUBuffer | null = null;
   #casterData = new Float32Array(0);
@@ -191,13 +191,14 @@ export class CascadeShadowPart implements ShadowPart {
     stats.passes = 0;
 
     if (count === 0) {
-      if (!this.#clear) {
-        // Leave the maps fully lit, so a stale shadow can never be read.
-        for (let i = 0; i < this.#layers; i++) {
+      // Leave the maps fully lit, so a stale shadow can never be read, clearing only dirty layers.
+      for (let i = 0; i < this.#layers; i++) {
+        const bit = 1 << i;
+        if ((this.#clearMask & bit) === 0) {
           ctx.encoder.beginRenderPass(this.#passes[i] as GPURenderPassDescriptor).end();
+          this.#clearMask |= bit;
           stats.passes++;
         }
-        this.#clear = true;
       }
       return;
     }
@@ -213,23 +214,42 @@ export class CascadeShadowPart implements ShadowPart {
       }
     }
 
-    const data = this.#casterData;
-    const strideFloats = this.#stride / 4;
-    for (let i = 0; i < count; i++) {
-      const o = i * strideFloats;
-      for (let k = 0; k < 16; k++) data[o + k] = frame.viewProj[i * 16 + k] as number;
-      data[o + 16] = i;
-      data[o + 17] = frame.texelM[i] as number;
-      data[o + 18] = frame.depthRangeM[i] as number;
-      data[o + 19] = frame.mapSize;
+    let combinedMask = 0;
+    for (let j = 0; j < casters.length; j++) {
+      const m = (casters[j] as ShadowCaster).activeCascadeMask;
+      combinedMask |= m === undefined ? 0xffffffff : m;
     }
-    device.queue.writeBuffer(casterBuffer, 0, data.buffer, data.byteOffset, count * this.#stride);
+    const activeCascadeBits = (1 << count) - 1;
+    if ((combinedMask & activeCascadeBits) !== 0) {
+      const data = this.#casterData;
+      const strideFloats = this.#stride / 4;
+      for (let i = 0; i < count; i++) {
+        const o = i * strideFloats;
+        for (let k = 0; k < 16; k++) data[o + k] = frame.viewProj[i * 16 + k] as number;
+        data[o + 16] = i;
+        data[o + 17] = frame.texelM[i] as number;
+        data[o + 18] = frame.depthRangeM[i] as number;
+        data[o + 19] = frame.mapSize;
+      }
+      device.queue.writeBuffer(casterBuffer, 0, data.buffer, data.byteOffset, count * this.#stride);
+    }
 
     for (let i = 0; i < count; i++) {
+      const bit = 1 << i;
+      if ((combinedMask & bit) === 0) {
+        if ((this.#clearMask & bit) === 0) {
+          ctx.encoder.beginRenderPass(this.#passes[i] as GPURenderPassDescriptor).end();
+          this.#clearMask |= bit;
+          stats.passes++;
+        }
+        continue;
+      }
       const pass = ctx.encoder.beginRenderPass(this.#passes[i] as GPURenderPassDescriptor);
       pass.setBindGroup(SHADOW_CASTER_GROUP, this.#casterGroups[i] as GPUBindGroup);
       for (let j = 0; j < casters.length; j++) {
         const caster = casters[j] as ShadowCaster;
+        const m = caster.activeCascadeMask;
+        if (m !== undefined && (m & bit) === 0) continue;
         try {
           caster.drawShadow(pass, i, ctx);
         } catch (e) {
@@ -238,9 +258,9 @@ export class CascadeShadowPart implements ShadowPart {
         }
       }
       pass.end();
+      this.#clearMask &= ~bit;
       stats.passes++;
     }
-    this.#clear = false;
   }
 
   destroy(): void {
@@ -258,7 +278,7 @@ export class CascadeShadowPart implements ShadowPart {
     this.#device = null;
     this.#lastCount = -1;
     this.#lastSize = -1;
-    this.#clear = false;
+    this.#clearMask = 0;
   }
 
   /** Texels per side of the maps as made: the tier's size, within the device's limit. */
@@ -320,7 +340,7 @@ export class CascadeShadowPart implements ShadowPart {
     this.#passes = nextPasses;
     // A new texture holds 0, which reads as "everything in shadow": it must be cleared
     // or drawn before `shadowAt` may sample it.
-    this.#clear = false;
+    this.#clearMask = 0;
     prevTexture?.destroy();
   }
 }

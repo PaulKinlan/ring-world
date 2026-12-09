@@ -109,19 +109,22 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
     if (dt > 0.0) {
       let y = clamp(camH + dir.z * tSliceMid, 0.0, u.slab0.x);
       let med = hifiSampleMedium(u, y);
-      let sunT = hifiSampleTrans(transTex, lutSampler, u, y, sunDir.z);
       let ms = hifiSampleMs(msTex, lutSampler, u, y, sunDir.z);
 
       let stepT = exp(-med.totalExt * dt);
       let safeExt = max(med.totalExt, vec3<f32>(1e-12));
       let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / safeExt, med.totalExt > vec3<f32>(1e-12));
 
-      var shaftVis: f32 = 1.0;
-      if (useShafts) {
-        shaftVis = hifiHeroShaftShadow(dir * tSliceMid, sunDir, frame.time.y);
+      var sunLit = vec3<f32>(0.0);
+      if (sunHorizonVis > 0.0) {
+        let sunT = hifiSampleTrans(transTex, lutSampler, u, y, sunDir.z);
+        var shaftVis: f32 = 1.0;
+        if (useShafts) {
+          shaftVis = hifiHeroShaftShadow(dir * tSliceMid, sunDir, frame.time.y);
+        }
+        sunLit = u.star.xyz * sunT * (sunHorizonVis * shaftVis);
       }
 
-      let sunLit = u.star.xyz * sunT * (sunHorizonVis * shaftVis);
       let nightFill = u.cam0.xyz * vec3<f32>(0.004, 0.0055, 0.008) * med.totalExt;
       let scat = (med.rayScat * pr + vec3<f32>(med.mieScat * pm)) * sunLit + med.totalScat * ms + nightFill;
 

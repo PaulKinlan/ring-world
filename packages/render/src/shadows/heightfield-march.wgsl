@@ -28,6 +28,8 @@ struct MarchParams {
 @group(0) @binding(5) var outShadow: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(6) var liveFar: texture_2d_array<f32>;
 @group(0) @binding(7) var outFar: texture_storage_2d<rgba16float, write>;
+// Slots 0..7 hold the maximum valid height of each live level; slot 8 holds `newHeights`.
+@group(0) @binding(8) var<storage, read> levelMaxH: array<f32, 16>;
 
 // Texel coordinates (fractional) of a point in a level whose centre is `centre`.
 fn texelOf(pos: vec2<f32>, centre: vec2<f32>, texelM: f32) -> vec2<f32> {
@@ -146,15 +148,30 @@ fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: 
   let h0 = h + penBias;
   let minSoft = 0.5 * texel * tanE;
   let farFrom = HF_REACH_TEXELS * texel * 0.5;
+  // Exact upper bound on any height reachable by `heightAtFast` (newHeights + live coarser levels).
+  // Once `rayH - w >= maxOccLimit` with a rising lower penumbra edge (`tanE > soft`), every
+  // remaining sample is mathematically guaranteed to yield `v == 1.0`, so breaking early is exact.
+  var maxOccH = levelMaxH[8];
+  for (var j = level + 1; j < count; j++) {
+    if (P.levels[j].w > 0.5) {
+      maxOccH = max(maxOccH, levelMaxH[j]);
+    }
+  }
+  let maxOccLimit = maxOccH + 1e-3;
+  let canEarlyOut = tanE > soft;
+
   var t = texel * 0.75;
   var ownAt = cellF + dir * 0.75;
   var full = 1.0;
   var far = 1.0;
   for (var k = 0; k < HF_STEPS; k++) {
+    let w = t * soft + minSoft;
+    let rayH = h0 + t * tanE;
+    if (canEarlyOut && rayH - w >= maxOccLimit) {
+      break;
+    }
     let ground = heightAtFast(pos + dir * t, ownAt, level, count);
     if (ground > HF_NO_DATA * 0.5) {
-      let w = t * soft + minSoft;
-      let rayH = h0 + t * tanE;
       let pen = (rayH - ground) / w;
       let v = clamp(pen * 0.5 + 0.5, 0.0, 1.0);
       full = min(full, v);

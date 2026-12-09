@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "label": "small-standard",
+      "ringClass": "small",
+      "speciesCount": 20,
+      "catalogHash": "55fe4264c3b340c5",
+      "cellHash": "87a614efd9343ae5",
+      "totalHerds": 246,
+      "totalCreatures": 1454
+    },
+    {
+      "label": "orbital-lowg",
+      "ringClass": "orbital",
+      "speciesCount": 17,
+      "catalogHash": "72fbc902a66ccc40",
+      "cellHash": "549358ab0fa75f97",
+      "totalHerds": 142,
+      "totalCreatures": 1201
+    },
+    {
+      "label": "great-failing-highg",
+      "ringClass": "great",
+      "speciesCount": 30,
+      "catalogHash": "eaf8e2ec8f6ed746",
+      "cellHash": "6f3520d10a12cc37",
+      "totalHerds": 159,
+      "totalCreatures": 1504
+    }
+  ]
+}
