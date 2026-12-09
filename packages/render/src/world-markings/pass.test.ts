@@ -326,6 +326,7 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     const hifiWithNr: HifiFrameContext = {
       ...baseCtx,
       depthView: depthB,
+      prepassRan: true,
       targets: {
         views: { normalRoughness: nrA },
         textures: {},
@@ -338,6 +339,73 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     };
     pass.encode(hifiWithNr);
     expect(pass.lastBindGroupRebuilds).toBe(3);
+
+    // When prepassRan === false, stale targets.views.normalRoughness must NOT be bound (#1498).
+    const hifiNoPrepass: HifiFrameContext = { ...hifiWithNr, prepassRan: false };
+    pass.encode(hifiNoPrepass);
+    expect(pass.lastBindGroupRebuilds).toBe(4);
+    // Re-enabling prepassRan === true binds nrA again.
+    pass.encode(hifiWithNr);
+    expect(pass.lastBindGroupRebuilds).toBe(5);
+
+    pass.destroy();
+  });
+
+  it('clears #colorAttachment.view in finally even when beginRenderPass or draw throws (#1498)', async () => {
+    const fake = makeFakeDevice();
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+    pass.setMarkings(buildMarkingsGallery());
+
+    const capturedDescs: GPURenderPassDescriptor[] = [];
+    let ends = 0;
+    let throwInBegin = false;
+    let throwInDraw = false;
+    const throwingEncoder = {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        capturedDescs.push(desc);
+        if (throwInBegin) throw new Error('simulated beginRenderPass throw');
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {
+            if (throwInDraw) throw new Error('simulated marking draw throw');
+          },
+          end() {
+            ends++;
+          },
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const ctx: FrameContext = {
+      device: fake.device,
+      encoder: throwingEncoder,
+      colorView: { tag: 'color' } as unknown as GPUTextureView,
+      depthView: { tag: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      view: fakeView(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      quality: 'high',
+      timeS: 10,
+    };
+
+    throwInDraw = true;
+    expect(() => pass.encode(ctx)).toThrow(/simulated marking draw throw/);
+    expect(capturedDescs).toHaveLength(1);
+    expect(ends).toBe(1);
+    expect(Array.from(capturedDescs[0]?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
+    throwInDraw = false;
+    throwInBegin = true;
+    expect(() => pass.encode(ctx)).toThrow(/simulated beginRenderPass throw/);
+    expect(capturedDescs).toHaveLength(2);
+    expect(ends).toBe(1);
+    expect(Array.from(capturedDescs[1]?.colorAttachments ?? [])[0]?.view).toBeUndefined();
 
     pass.destroy();
   });

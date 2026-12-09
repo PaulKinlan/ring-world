@@ -136,7 +136,8 @@ fn reconstructDepthNormal(
   fallbackN: vec3<f32>,
 ) -> vec3<f32> {
   // Fast 2-tap forward difference; only falls back to opposite neighbour at viewport/sky edges.
-  let pixR = vec2<i32>(min(pix.x + 1, dims.x - 1), pix.y);
+  let maxCoord = max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
+  let pixR = vec2<i32>(min(pix.x + 1, maxCoord.x), pix.y);
   let dR = textureLoad(depthTex, pixR, 0);
   var dx = vec3<f32>(0.0);
   if (dR > 0.0 && pixR.x != pix.x) {
@@ -151,7 +152,7 @@ fn reconstructDepthNormal(
     }
   }
 
-  let pixD = vec2<i32>(pix.x, min(pix.y + 1, dims.y - 1));
+  let pixD = vec2<i32>(pix.x, min(pix.y + 1, maxCoord.y));
   let dD = textureLoad(depthTex, pixD, 0);
   var dy = vec3<f32>(0.0);
   if (dD > 0.0 && pixD.y != pix.y) {
@@ -180,7 +181,11 @@ fn reconstructDepthNormal(
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
   let invInternal = 1.0 / vec2<f32>(max(dims, vec2<i32>(1, 1)));
-  let pix = clamp(vec2<i32>(in.clipPos.xy), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
+  let pix = clamp(
+    vec2<i32>(in.clipPos.xy),
+    vec2<i32>(0, 0),
+    max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)),
+  );
   let depth = textureLoad(depthTex, pix, 0);
   if (depth <= 0.0) {
     discard;
@@ -227,7 +232,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   var surfN = d.normalWeather.xyz;
   if (passParams.info.x > 0.5) {
     let nrDims = vec2<i32>(textureDimensions(normalRoughTex, 0));
-    let nrPix = clamp(pix, vec2<i32>(0, 0), nrDims - vec2<i32>(1, 1));
+    let nrPix = clamp(pix, vec2<i32>(0, 0), max(nrDims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
     let nr = textureLoad(normalRoughTex, nrPix, 0);
     if (nr.w > 0.001 || nr.z > 0.001) {
       surfN = octDecode(nr.xy);
