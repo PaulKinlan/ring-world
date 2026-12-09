@@ -6,9 +6,15 @@ import { discoverPanels, mountUi, UI_UPDATE_MS } from './mount.ts';
 import { SCENE_LUMINANCE_DATASET_KEY, SCENE_LUMINANCE_EVENT } from './scrim.ts';
 import { mountFake } from './test-mount.ts';
 import { fakeApi, fakeState } from './testing.ts';
-import type { Panel, UiState } from './types.ts';
+import type { Panel, PanelArea, UiState } from './types.ts';
 
-const ids = () => discoverPanels().map((p) => p.id);
+const VALID_PANEL_AREAS: ReadonlySet<PanelArea> = new Set([
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+]);
+const PANEL_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function dispatchKey(init: KeyboardEventInit, target: EventTarget = document.body): KeyboardEvent {
   const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
@@ -17,36 +23,85 @@ function dispatchKey(init: KeyboardEventInit, target: EventTarget = document.bod
 }
 
 describe('mountUi', () => {
-  it('finds every panel folder', () => {
-    expect(ids().sort()).toEqual(
-      [
-        'artifacts',
-        'atlas',
-        'audio-captions',
-        'cairns',
-        'compass',
-        'controls-hint',
-        'craft',
-        'discovery-toast',
-        'echo-stones',
-        'errors',
-        'mobile-menu',
-        'mode',
-        'perf-hud',
-        'presence',
-        'reticle',
-        'ring-picker',
-        'share',
-        'survey-callouts',
-        'survey-readout',
-        'telemetry-notice',
-        'thermals',
-        'time',
-        'touch-controls',
-        'waypoints',
-        'world-markings',
-      ].sort(),
-    );
+  it('discovers every panel folder dynamically with unique metadata and dormant mount invariants (#1117)', () => {
+    const modules = import.meta.glob<{ default?: Panel }>('./panels/*/panel.ts', { eager: true });
+    const folderIds: string[] = [];
+    for (const [path, mod] of Object.entries(modules)) {
+      const folder = path.replace(/^\.\/panels\//, '').replace(/\/panel\.ts$/, '');
+      expect(mod.default, `missing default Panel export in ${path}`).toBeDefined();
+      expect(mod.default?.id, `${path} panel id must match its folder name`).toBe(folder);
+      folderIds.push(folder);
+    }
+
+    const panels = discoverPanels();
+    expect(panels.length).toBeGreaterThan(0);
+    expect(panels.length).toBe(folderIds.length);
+
+    const seen = new Set<string>();
+    for (let i = 0; i < panels.length; i++) {
+      const panel = panels[i] as Panel;
+      expect(panel.id, 'panel id must be kebab-case').toMatch(PANEL_ID_RE);
+      expect(seen.has(panel.id), `duplicate panel id: ${panel.id}`).toBe(false);
+      seen.add(panel.id);
+      expect(VALID_PANEL_AREAS.has(panel.area), `${panel.id} invalid area`).toBe(true);
+      expect(Number.isFinite(panel.order), `${panel.id} non-finite order`).toBe(true);
+      expect(typeof panel.mount, `${panel.id} missing mount()`).toBe('function');
+
+      if (i > 0) {
+        const prev = panels[i - 1] as Panel;
+        const ordered =
+          prev.order < panel.order ||
+          (prev.order === panel.order && prev.id.localeCompare(panel.id) < 0);
+        expect(ordered, `panels out of canonical order: ${prev.id} before ${panel.id}`).toBe(true);
+      }
+    }
+    expect([...seen].sort()).toEqual(folderIds.sort());
+
+    // Verify release-mode mount placement, dormant default-flag contract, and clean teardown.
+    const root = document.createElement('div');
+    root.style.cssText = 'position:relative;width:1280px;height:720px';
+    document.body.append(root);
+    const ui = mountUi(root, fakeApi({ dev: false }));
+    try {
+      const initiallyDormant: string[] = [];
+      for (const panel of panels) {
+        const el = root.querySelector<HTMLElement>(`[data-panel="${panel.id}"]`);
+        if (panel.devOnly) {
+          expect(el, `${panel.id} is devOnly and must not mount in release builds`).toBeNull();
+          continue;
+        }
+        expect(el, `${panel.id} must mount in release builds`).not.toBeNull();
+        expect(
+          el?.parentElement?.classList.contains(`aw-${panel.area}`),
+          `${panel.id} must mount inside .aw-${panel.area}`,
+        ).toBe(true);
+        if (panel.toggled) {
+          expect(el?.hidden, `toggled panel ${panel.id} must start hidden`).toBe(true);
+        }
+        if (el?.hidden) initiallyDormant.push(panel.id);
+      }
+
+      // Updating unrelated core state must keep toggled and dormant flag-gated panels hidden.
+      ui.update({ dayFraction: 0.42, timeScale: 1 });
+      ui.flush();
+      for (const id of initiallyDormant) {
+        const el = root.querySelector<HTMLElement>(`[data-panel="${id}"]`);
+        expect(el?.hidden, `dormant panel ${id} must stay hidden with default flags`).toBe(true);
+      }
+    } finally {
+      ui.destroy();
+      expect(root.querySelector('.aw-ui')).toBeNull();
+      root.remove();
+    }
+
+    // Verify dev-only panels mount in their declared areas when dev: true.
+    const devMount = mountFake({ dev: true });
+    for (const panel of panels) {
+      if (!panel.devOnly) continue;
+      const el = devMount.root.querySelector<HTMLElement>(`[data-panel="${panel.id}"]`);
+      expect(el, `devOnly panel ${panel.id} must mount when dev: true`).not.toBeNull();
+      expect(el?.parentElement?.classList.contains(`aw-${panel.area}`), panel.id).toBe(true);
+    }
   });
 
   it('leaves dev-only panels out of release builds', () => {
