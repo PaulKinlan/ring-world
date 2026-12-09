@@ -13,7 +13,10 @@ import {
   computeCylinderStripSegments,
   computeMinimapSnapshot,
   computeOrbitalTerminatorSegments,
+  createMinimapDiagram,
+  isRingMinimapCleanViewActive,
   resolveCylinderBandPairs,
+  shouldHandleRingMinimapEscape,
   shouldIgnoreRingMinimapHotkey,
 } from './diagram.ts';
 
@@ -75,12 +78,17 @@ function makeStubDom() {
     dataset: Record<string, string>;
     attrs: Record<string, string>;
     children: unknown[];
+    dispatch(type: string, ev: unknown): void;
   }> = [];
   let triggerFocused = false;
   let hasOpenDialog = false;
+  let hasAriaModal = false;
+  let hasHtmlClean = false;
+  let hasUiClean = false;
   let removedRoot = false;
 
   const makeEl = (tag: string) => {
+    const elListeners = new Map<string, Set<(ev: unknown) => void>>();
     const node = {
       tag,
       id: '',
@@ -115,8 +123,20 @@ function makeStubDom() {
       focus() {
         if (this.className === 'aw-rm-trigger') triggerFocused = true;
       },
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let set = elListeners.get(type);
+        if (!set) {
+          set = new Set();
+          elListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        elListeners.get(type)?.delete(fn);
+      },
+      dispatch(type: string, ev: unknown) {
+        for (const fn of elListeners.get(type) ?? []) fn(ev);
+      },
       remove() {
         if (this.className === 'aw-rm-root') removedRoot = true;
       },
@@ -128,16 +148,20 @@ function makeStubDom() {
   const doc = {
     head: makeEl('head'),
     body: makeEl('body'),
-    documentElement: { classList: { contains: () => false } },
+    documentElement: {
+      classList: { contains: (cls: string) => cls === 'aw-clean' && hasHtmlClean },
+    },
     activeElement: null as unknown,
     querySelector: (sel: string) => {
       if (hasOpenDialog && sel.includes('dialog[open]')) return { tagName: 'DIALOG' };
+      if (hasAriaModal && sel.includes('[aria-modal="true"]')) return { tagName: 'DIV' };
+      if (hasUiClean && sel.includes('.aw-ui.aw-clean')) return { tagName: 'DIV' };
       return null;
     },
     getElementById: (id: string) => createdNodes.find((n) => n.id === id) ?? null,
     createElement: (tag: string) => makeEl(tag),
     createElementNS: (_ns: string, tag: string) => makeEl(tag),
-    dispatchEvent: () => true,
+    dispatchEvent: (_ev: unknown) => true,
   };
 
   const win = {
@@ -182,6 +206,18 @@ function makeStubDom() {
     winListeners,
     setHasOpenDialog(v: boolean) {
       hasOpenDialog = v;
+    },
+    setHasAriaModal(v: boolean) {
+      hasAriaModal = v;
+    },
+    setHasHtmlClean(v: boolean) {
+      hasHtmlClean = v;
+    },
+    setHasUiClean(v: boolean) {
+      hasUiClean = v;
+    },
+    resetTriggerFocused() {
+      triggerFocused = false;
     },
     get triggerFocused() {
       return triggerFocused;
@@ -377,5 +413,262 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     expect(dom.removedRoot).toBe(true);
     expect(fake.listenerCount).toBe(0);
     expect(dom.winListeners.get('keydown')?.size).toBe(0);
+  });
+
+  it('hardens capture-phase Escape against aria-modal, IME, repeat, modifiers, editable/ARIA targets & Clean View (#2695)', () => {
+    const fake = makeFakeApp(makeRingSpec({ ends: 'rim' }));
+    const dom = makeStubDom();
+    const ctrl = attachRingMinimap(fake.app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      startOpen: true,
+      refreshMs: 10000,
+    });
+
+    const assertBlockedEscape = (over: Partial<KeyboardEvent> = {}) => {
+      dom.resetTriggerFocused();
+      const ev = dom.win.dispatchKey({ code: 'Escape', ...over });
+      expect(ctrl.open).toBe(true);
+      expect(ev.defaultPrevented).toBe(Boolean(over.defaultPrevented));
+      expect(dom.triggerFocused).toBe(false);
+    };
+
+    // `[aria-modal="true"]:not([hidden])` blocks capture-phase Escape.
+    dom.setHasAriaModal(true);
+    assertBlockedEscape();
+    dom.setHasAriaModal(false);
+
+    // Already prevented, repeat, IME composition, and modified Escape are ignored.
+    assertBlockedEscape({ defaultPrevented: true });
+    assertBlockedEscape({ repeat: true });
+    assertBlockedEscape({ isComposing: true });
+    assertBlockedEscape({ keyCode: 229 });
+    assertBlockedEscape({ altKey: true });
+    assertBlockedEscape({ shiftKey: true });
+    assertBlockedEscape({ ctrlKey: true });
+    assertBlockedEscape({ metaKey: true });
+
+    // Editable targets via target, composedPath(), doc.activeElement, ARIA roles, and text-node parentElement.
+    assertBlockedEscape({
+      target: { tagName: 'INPUT', type: 'text' } as unknown as EventTarget,
+    });
+    assertBlockedEscape({
+      composedPath: () =>
+        [{ tagName: 'SPAN' }, { tagName: 'TEXTAREA' }] as unknown as EventTarget[],
+    });
+    assertBlockedEscape({
+      target: {
+        nodeType: 3,
+        parentElement: { tagName: 'INPUT', type: 'search' },
+      } as unknown as EventTarget,
+    });
+    for (const role of ['textbox', 'searchbox', 'combobox']) {
+      assertBlockedEscape({
+        target: {
+          getAttribute: (k: string) => (k === 'role' ? role : null),
+        } as unknown as EventTarget,
+      });
+      assertBlockedEscape({
+        target: {
+          nodeType: 3,
+          parentElement: { role },
+        } as unknown as EventTarget,
+      });
+    }
+    dom.doc.activeElement = { tagName: 'SELECT' };
+    assertBlockedEscape();
+    dom.doc.activeElement = { getAttribute: (k: string) => (k === 'role' ? 'combobox' : null) };
+    assertBlockedEscape();
+    dom.doc.activeElement = null;
+
+    // Clean View (`html.aw-clean` and `.aw-ui.aw-clean`) blocks Escape and NEVER focuses hidden trigger.
+    dom.setHasHtmlClean(true);
+    assertBlockedEscape();
+    dom.setHasHtmlClean(false);
+
+    dom.setHasUiClean(true);
+    assertBlockedEscape();
+    dom.setHasUiClean(false);
+
+    // If Clean View toggles on while closing, trigger is still never focused.
+    const prevDispatch = dom.doc.dispatchEvent;
+    dom.doc.dispatchEvent = () => {
+      dom.setHasHtmlClean(true);
+      return true;
+    };
+    dom.resetTriggerFocused();
+    const cleanClosingEv = dom.win.dispatchKey({ code: 'Escape' });
+    expect(cleanClosingEv.defaultPrevented).toBe(true);
+    expect(ctrl.open).toBe(false);
+    expect(dom.triggerFocused).toBe(false);
+    dom.doc.dispatchEvent = prevDispatch;
+    dom.setHasHtmlClean(false);
+
+    // Normal Escape collapses minimap and restores focus when Clean View is inactive.
+    ctrl.setOpen(true);
+    dom.resetTriggerFocused();
+    const okEv = dom.win.dispatchKey({ code: 'Escape' });
+    expect(okEv.defaultPrevented).toBe(true);
+    expect(ctrl.open).toBe(false);
+    expect(dom.triggerFocused).toBe(true);
+
+    ctrl.stop();
+  });
+
+  it('allows plain KeyH to bubble in onKeyStop and includes explicit html.aw-clean CSS rule (#2695)', () => {
+    const fake = makeFakeApp(makeRingSpec({ ends: 'rim' }));
+    const dom = makeStubDom();
+    const ctrl = attachRingMinimap(fake.app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      startOpen: true,
+      refreshMs: 10000,
+    });
+
+    const styleNode = dom.createdNodes.find((n) => n.tag === 'style');
+    expect(styleNode?.textContent).toContain('html.aw-clean .aw-rm-root');
+    expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean) .aw-rm-root');
+    expect(styleNode?.textContent).toContain('.aw-clean .aw-rm-root');
+    expect(styleNode?.textContent).not.toContain('!important');
+    expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
+
+    const rootNode = dom.createdNodes.find((n) => n.className === 'aw-rm-root');
+    expect(rootNode).toBeDefined();
+
+    const dispatchOnRoot = (over: Partial<KeyboardEvent>) => {
+      let stopped = false;
+      rootNode?.dispatch('keydown', {
+        code: '',
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        stopPropagation() {
+          stopped = true;
+        },
+        ...over,
+      });
+      return stopped;
+    };
+
+    expect(dispatchOnRoot({ code: 'KeyH' })).toBe(false);
+    expect(dispatchOnRoot({ code: 'Escape' })).toBe(false);
+    expect(dispatchOnRoot({ code: 'Digit5', altKey: true, shiftKey: true })).toBe(false);
+    expect(dispatchOnRoot({ code: 'KeyH', ctrlKey: true })).toBe(true);
+    expect(dispatchOnRoot({ code: 'KeyH', shiftKey: true })).toBe(true);
+    expect(dispatchOnRoot({ code: 'KeyH', altKey: true })).toBe(true);
+    expect(dispatchOnRoot({ code: 'KeyH', metaKey: true })).toBe(true);
+    expect(dispatchOnRoot({ code: 'KeyW' })).toBe(true);
+
+    ctrl.stop();
+  });
+
+  it('survives throwing DOM stubs in hotkey, Escape, and Clean View guards (#2695)', () => {
+    const hostileDoc = {
+      get activeElement(): never {
+        throw new Error('activeElement unavailable');
+      },
+      documentElement: {
+        classList: {
+          contains(): never {
+            throw new Error('classList failed');
+          },
+        },
+      },
+      querySelector(): never {
+        throw new Error('querySelector failed');
+      },
+    } as unknown as Document;
+
+    const makeHostileEvent = (over: Record<string, unknown>) =>
+      ({
+        defaultPrevented: false,
+        repeat: false,
+        isComposing: false,
+        keyCode: 0,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        composedPath(): never {
+          throw new Error('composedPath failed');
+        },
+        get target(): never {
+          throw new Error('target failed');
+        },
+        ...over,
+      }) as unknown as KeyboardEvent;
+
+    expect(isRingMinimapCleanViewActive(hostileDoc)).toBe(false);
+    expect(shouldHandleRingMinimapEscape(makeHostileEvent({ code: 'Escape' }), hostileDoc)).toBe(
+      true,
+    );
+    expect(
+      shouldIgnoreRingMinimapHotkey(
+        makeHostileEvent({ code: 'Digit5', altKey: true, shiftKey: true }),
+        hostileDoc,
+      ),
+    ).toBe(false);
+  });
+
+  it('guards non-finite pos/timeS in computeMinimapSnapshot and SVG diagram attributes with zero NaN (#2695)', () => {
+    const orbitalSpec = makeRingSpec({
+      ends: 'rim',
+      circumferenceM: 1_000_000,
+      widthM: 20_000,
+    });
+    const cylinderSpec = makeRingSpec({
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      radiusM: 3200,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+      gravityG: 1.0,
+    });
+
+    const badPoses = [
+      { ts0: Number.NaN, s: Number.NaN, u: Number.NaN, h: Number.NaN },
+      {
+        ts0: 0,
+        s: Number.POSITIVE_INFINITY,
+        u: Number.NEGATIVE_INFINITY,
+        h: Number.POSITIVE_INFINITY,
+      },
+      { ts0: Number.MAX_VALUE, s: Number.MAX_VALUE, u: 0, h: 0 },
+      undefined as unknown as { ts0: number; s: number; u: number; h: number },
+    ];
+
+    for (const spec of [orbitalSpec, cylinderSpec]) {
+      for (const badPos of badPoses) {
+        const snap = computeMinimapSnapshot(spec, badPos, Number.NaN);
+        expect(Number.isFinite(snap.azimuthFraction)).toBe(true);
+        expect(snap.azimuthFraction).toBeGreaterThanOrEqual(0);
+        expect(snap.azimuthFraction).toBeLessThan(1);
+        expect(Number.isFinite(snap.azimuthDeg)).toBe(true);
+        expect(Number.isFinite(snap.radialFraction)).toBe(true);
+        expect(Number.isFinite(snap.dotX)).toBe(true);
+        expect(Number.isFinite(snap.dotY)).toBe(true);
+        expect(Number.isFinite(snap.acrossNorm)).toBe(true);
+        expect(Number.isFinite(snap.distToBoundaryM)).toBe(true);
+        expect(Number.isFinite(snap.altitudeM)).toBe(true);
+        expect(Number.isFinite(snap.effectiveGravityG)).toBe(true);
+        expect(snap.stripLabel).not.toContain('NaN');
+        expect(snap.stripLabel).not.toContain('Infinity');
+        expect(snap.acrossLabel).not.toContain('NaN');
+        expect(snap.acrossLabel).not.toContain('Infinity');
+
+        const dom = makeStubDom();
+        const diagram = createMinimapDiagram(dom.doc as unknown as Document);
+        diagram.update(snap);
+
+        for (const node of dom.createdNodes) {
+          for (const [k, v] of Object.entries(node.attrs)) {
+            expect(v, `${node.tag}[${k}]`).not.toContain('NaN');
+            expect(v, `${node.tag}[${k}]`).not.toContain('Infinity');
+          }
+        }
+      }
+    }
   });
 });
