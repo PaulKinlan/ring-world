@@ -917,3 +917,131 @@ describe('offline-cache — boot HUD, Alt+Shift+Q guards, Escape close & Resume 
     ctrl.stop();
   });
 });
+
+describe('offline-cache Escape and modal/IME/clean hygiene', () => {
+  const openHotkey = {
+    code: 'KeyQ',
+    defaultPrevented: false,
+    repeat: false,
+    isComposing: false,
+    keyCode: 81,
+    altKey: true,
+    shiftKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    target: null,
+    composedPath: () => [],
+  };
+
+  function setupAttached(opts: { clean?: boolean; modalOpen?: boolean } = {}) {
+    const dom = createFakeDom(opts);
+    const { api } = createFakeCacheStorage();
+    const fetchFn = vi.fn(
+      async () => new Response(new Uint8Array(32), { status: 200 }),
+    ) as unknown as typeof fetch;
+    const harness = createFakeApp({ ringName: 'dawn-arc', s: 10, u: 2, h: 15 });
+    const ctrl = attachOfflineCache(harness.app, {
+      win: dom.win as unknown as Window & Record<string, unknown>,
+      doc: dom.doc as unknown as Document,
+      caches: api,
+      fetchFn,
+      sessionStorage: createMemoryStorage(),
+      localStorage: createMemoryStorage(),
+      autoPrewarm: false,
+      nowMs: () => 10_000,
+    });
+    return { dom, ctrl };
+  }
+
+  it('does not steal Escape when the drawer is closed, and closes cleanly when open without blockers', () => {
+    const { dom, ctrl } = setupAttached();
+    expect(ctrl.open).toBe(false);
+
+    const closedEsc = dom.win.dispatchKey({ code: 'Escape', keyCode: 27 });
+    expect(closedEsc).toEqual({ defaultPrevented: false, stopped: false });
+    expect(ctrl.open).toBe(false);
+
+    const opened = dom.win.dispatchKey(openHotkey);
+    expect(opened.defaultPrevented).toBe(true);
+    expect(ctrl.open).toBe(true);
+
+    const openEsc = dom.win.dispatchKey({ code: 'Escape', keyCode: 27 });
+    expect(openEsc).toEqual({ defaultPrevented: true, stopped: true });
+    expect(ctrl.open).toBe(false);
+    ctrl.stop();
+  });
+
+  it('never hijacks Escape from open modals ([aria-modal]), IME composition, auto-repeat, editable focus, or Clean View', () => {
+    const { dom, ctrl } = setupAttached();
+    dom.win.dispatchKey(openHotkey);
+    expect(ctrl.open).toBe(true);
+
+    // IME composition (isComposing and keyCode === 229) & key repeat
+    expect(dom.win.dispatchKey({ code: 'Escape', isComposing: true })).toEqual({
+      defaultPrevented: false,
+      stopped: false,
+    });
+    expect(dom.win.dispatchKey({ code: 'Escape', keyCode: 229 })).toEqual({
+      defaultPrevented: false,
+      stopped: false,
+    });
+    expect(dom.win.dispatchKey({ code: 'Escape', repeat: true })).toEqual({
+      defaultPrevented: false,
+      stopped: false,
+    });
+    expect(ctrl.open).toBe(true);
+
+    // Editable target & doc.activeElement (e.g. open <select> dropdown or <input>)
+    expect(
+      dom.win.dispatchKey({
+        code: 'Escape',
+        target: { tagName: 'SELECT' } as unknown as EventTarget,
+      }),
+    ).toEqual({ defaultPrevented: false, stopped: false });
+    (dom.doc as unknown as { activeElement?: unknown }).activeElement = { tagName: 'INPUT' };
+    expect(dom.win.dispatchKey({ code: 'Escape' })).toEqual({
+      defaultPrevented: false,
+      stopped: false,
+    });
+    expect(shouldIgnoreOfflineCacheHotkey(openHotkey, dom.doc as unknown as Document)).toBe(true);
+    (dom.doc as unknown as { activeElement?: unknown }).activeElement = null;
+    expect(ctrl.open).toBe(true);
+
+    // Open modal dialog without role="dialog" (bare [aria-modal="true"]:not([hidden]))
+    let modalVisible = true;
+    const origQuerySelector = dom.doc.querySelector.bind(dom.doc);
+    vi.spyOn(dom.doc, 'querySelector').mockImplementation((sel: string) => {
+      if (modalVisible && sel.includes('[aria-modal="true"]:not([hidden])')) {
+        return {} as Element;
+      }
+      return origQuerySelector(sel);
+    });
+    expect(dom.win.dispatchKey({ code: 'Escape' })).toEqual({
+      defaultPrevented: false,
+      stopped: false,
+    });
+    expect(ctrl.open).toBe(true);
+    modalVisible = false;
+
+    // Clean View active via .aw-ui.aw-clean selector
+    let cleanOverlay = true;
+    vi.spyOn(dom.doc, 'querySelector').mockImplementation((sel: string) => {
+      if (cleanOverlay && sel.includes('aw-clean')) return {} as Element;
+      return origQuerySelector(sel);
+    });
+    expect(dom.win.dispatchKey({ code: 'Escape' })).toEqual({
+      defaultPrevented: false,
+      stopped: false,
+    });
+    expect(ctrl.open).toBe(true);
+    cleanOverlay = false;
+
+    // Unblocked Escape closes cleanly
+    expect(dom.win.dispatchKey({ code: 'Escape' })).toEqual({
+      defaultPrevented: true,
+      stopped: true,
+    });
+    expect(ctrl.open).toBe(false);
+    ctrl.stop();
+  });
+});
