@@ -1,0 +1,295 @@
+// Pure snippet generators, shared-world URL builder, WebMCP status detector, and
+// collision-free `Alt+Shift+N` hotkey guard for `?flags=mcp-connect`.
+// Zero DOM construction and zero heavy package imports.
+import { absS, type RingPos, type RingSpec } from '@arcward/core';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+
+export const MCP_CONNECT_FLAG = 'mcp-connect';
+
+/**
+ * Collision-free `Alt+Shift+N` shortcut (`Alt+Shift+M` is already taken by `webmcp`
+ * Pause / Take Over and `meteor-shower`, and `?flags=mcp-connect` pairs directly with `webmcp`).
+ */
+export const MCP_CONNECT_HOTKEY_CODE = 'KeyN';
+export const MCP_CONNECT_HOTKEY_LABEL = 'Alt+Shift+N';
+
+export const WEBMCP_SHARED_FLAGS = ['webmcp', 'live-presence', 'explorer-avatars'] as const;
+
+export const WEBMCP_TOOL_NAMES = [
+  'arcward_observe_surroundings',
+  'arcward_sample_local_grid',
+  'arcward_scout_for',
+  'arcward_move_to',
+  'arcward_set_locomotion',
+  'arcward_capture_view',
+  'arcward_probe_reticle',
+] as const;
+
+export const SAFE_AGENT_GUARDRAILS: readonly {
+  readonly label: string;
+  readonly detail: string;
+}[] = [
+  {
+    label: 'Private /r/ Rings Stay Offline',
+    detail: 'Default /r/<ring> visits never publish presence or shared edits over the network.',
+  },
+  {
+    label: 'Explicit agent: Identity Badges',
+    detail:
+      'Shared /w/<ring> worlds require agent:<provider>:<slug> headers and badged 3D avatars.',
+  },
+  {
+    label: 'Authoritative Rate & Spawn Limits',
+    detail:
+      'Collector enforces 128 ops/hr agent edit quotas and 35 m protected spawn/landmark zones.',
+  },
+  {
+    label: '1-Click Human Sovereignty',
+    detail:
+      'Pause / Take Over WebMCP (Alt+Shift+M) or Hide AI Agents (Alt+Shift+V) at any instant.',
+  },
+];
+
+export interface NavigatorModelContextLike {
+  readonly modelContext?: {
+    readonly registerTool?: unknown;
+  };
+}
+
+export interface WebMcpStatusSnapshot {
+  readonly apiAvailable: boolean;
+  readonly flagEnabled: boolean;
+  readonly inSharedWorld: boolean;
+  readonly tools: readonly string[];
+}
+
+export function sanitizeOrigin(rawOrigin: string | undefined | null): string {
+  if (typeof rawOrigin === 'string') {
+    const trimmed = rawOrigin.trim().replace(/\/+$/, '');
+    if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'https://arcward.app';
+}
+
+export function sanitizeRingSlug(rawRing: string | undefined | null): string {
+  if (typeof rawRing === 'string') {
+    const clean = rawRing
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '');
+    if (clean.length > 0) return clean.slice(0, 64);
+  }
+  return 'amber-reach';
+}
+
+/** Generates a ready-to-paste `mcpServers` JSON config targeting `${origin}/mcp`. */
+export function buildMcpServerConfigJson(
+  rawOrigin: string | undefined | null,
+  agentId = 'agent:claude:explorer',
+): string {
+  const origin = sanitizeOrigin(rawOrigin);
+  const safeAgent = /^agent:[a-z0-9-]+:[a-z0-9-]+$/.test(agentId)
+    ? agentId
+    : 'agent:claude:explorer';
+  const payload = {
+    mcpServers: {
+      arcward: {
+        url: `${origin}/mcp`,
+        headers: {
+          'X-Arcward-Agent-Id': safeAgent,
+        },
+      },
+    },
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export interface SharedWorldUrlInput {
+  readonly ringName: string;
+  readonly search?: string;
+  readonly hash?: string;
+  readonly enableWebMcpSuite?: boolean;
+}
+
+/**
+ * Builds a safe same-origin relative `/w/<ring>?...` URL preserving world parameters
+ * (`ends`, `bands`, `gen`, `radius`, `width`, `q`, `t`) and optionally merging the
+ * WebMCP + Live Presence + Explorer Avatars flag suite.
+ */
+export function buildSharedWorldRelativeUrl(input: SharedWorldUrlInput): string {
+  const slug = sanitizeRingSlug(input.ringName);
+  const params = new URLSearchParams(input.search ?? '');
+  const existingFlags = (params.get('flags') ?? '')
+    .split(',')
+    .map((f) => f.trim())
+    .filter((f) => f.length > 0);
+  const flagSet = new Set(existingFlags);
+  if (input.enableWebMcpSuite !== false) {
+    for (const f of WEBMCP_SHARED_FLAGS) flagSet.add(f);
+  }
+  if (flagSet.size > 0) {
+    params.set('flags', [...flagSet].join(','));
+  }
+  const qs = params.toString();
+  const hash = typeof input.hash === 'string' && input.hash.startsWith('#') ? input.hash : '';
+  return `/w/${slug}${qs ? `?${qs}` : ''}${hash}`;
+}
+
+export function isSafeRelativeNavigationUrl(url: string): boolean {
+  return url.startsWith('/') && !url.startsWith('//');
+}
+
+/** Formats a concise human-readable world/habitat summary for the explorer prompt. */
+export function describeWorldPreset(
+  spec?: Pick<RingSpec, 'name' | 'ringClass' | 'ends' | 'bands' | 'generator'> | null,
+): string {
+  if (!spec) return 'Open Ringworld';
+  if (spec.ends === 'caps') {
+    const bands = typeof spec.bands === 'number' && spec.bands >= 2 ? ` · ${spec.bands}-band` : '';
+    const gen = spec.generator ? ` (${spec.generator})` : '';
+    return `O'Neill Cylinder${bands}${gen}`;
+  }
+  const cls = spec.ringClass ? ` (${spec.ringClass})` : '';
+  return `Open Ringworld${cls}`;
+}
+
+export interface ExplorerPromptInput {
+  readonly origin: string | undefined | null;
+  readonly ringName: string;
+  readonly worldSummary: string;
+  readonly sharedRelativeUrl: string;
+  readonly pos?: RingPos | null;
+}
+
+/** Generates a 1-click prompt pre-filled with active world, `/w/` URL, MCP endpoint, and `(s, u)`. */
+export function buildExplorerPrompt(input: ExplorerPromptInput): string {
+  const origin = sanitizeOrigin(input.origin);
+  const slug = sanitizeRingSlug(input.ringName);
+  const rel = isSafeRelativeNavigationUrl(input.sharedRelativeUrl)
+    ? input.sharedRelativeUrl
+    : `/w/${slug}`;
+  const fullSharedUrl = `${origin}${rel}`;
+  const sM = input.pos ? Math.round(absS(input.pos)) : 0;
+  const uM = input.pos && Number.isFinite(input.pos.u) ? Math.round(input.pos.u) : 0;
+  const hM = input.pos && Number.isFinite(input.pos.h) ? Math.round(input.pos.h) : 12;
+
+  return [
+    `Join me as an AI Explorer in Arcward!`,
+    `- World: ${slug} — ${input.worldSummary}`,
+    `- Shared World URL: ${fullSharedUrl}`,
+    `- MCP Endpoint: ${origin}/mcp`,
+    `- Rendezvous Coordinates: s = ${sM} m, u = ${uM} m, h = ${hM} m`,
+    `Start by calling observe_surroundings (or arcward_observe_surroundings) and scout nearby landmarks around (s=${sM}, u=${uM}).`,
+  ].join('\n');
+}
+
+/** Inspects `navigator.modelContext`, active flags, and pathname for the WebMCP Status Card. */
+export function detectWebMcpStatus(
+  nav: NavigatorModelContextLike | undefined,
+  activeFlags: readonly string[],
+  pathname: string | undefined,
+): WebMcpStatusSnapshot {
+  let apiAvailable = false;
+  try {
+    apiAvailable = typeof nav?.modelContext?.registerTool === 'function';
+  } catch {
+    apiAvailable = false;
+  }
+  const flagEnabled = activeFlags.includes('webmcp');
+  const inSharedWorld = typeof pathname === 'string' && /^\/w\/[^/]+/i.test(pathname);
+  return {
+    apiAvailable,
+    flagEnabled,
+    inSharedWorld,
+    tools: WEBMCP_TOOL_NAMES,
+  };
+}
+
+function hasCleanModeActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard document mocks.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    } catch {
+      // Ignore querySelector failures.
+    }
+  }
+  return false;
+}
+
+function hasOtherModalOpen(doc: Document | null | undefined, ownDialog: Element | null): boolean {
+  if (!doc) return false;
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      for (const el of doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])')) {
+        if (el !== ownDialog) return true;
+      }
+      return false;
+    } catch {
+      // Fall through.
+    }
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      const m = doc.querySelector('[aria-modal="true"]:not([hidden])');
+      return m != null && m !== ownDialog;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export type McpConnectKeyEvent = Pick<
+  KeyboardEvent,
+  | 'defaultPrevented'
+  | 'repeat'
+  | 'isComposing'
+  | 'keyCode'
+  | 'altKey'
+  | 'shiftKey'
+  | 'ctrlKey'
+  | 'metaKey'
+  | 'code'
+  | 'target'
+> & { composedPath?: () => readonly EventTarget[] };
+
+/**
+ * Returns true strictly for unblocked `Alt+Shift+N` presses outside inputs, `.aw-clean`,
+ * and other open modals.
+ */
+export function shouldToggleMcpConnectKey(
+  e: McpConnectKeyEvent,
+  doc: Document | null | undefined = typeof document !== 'undefined' ? document : undefined,
+  ownDialog: Element | null = null,
+): boolean {
+  if (e.defaultPrevented || e.repeat) return false;
+  if (e.isComposing || e.keyCode === 229) return false;
+  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== MCP_CONNECT_HOTKEY_CODE) {
+    return false;
+  }
+  if (hasCleanModeActive(doc)) return false;
+  if (hasOtherModalOpen(doc, ownDialog)) return false;
+
+  let pathTarget: EventTarget | null | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = e.composedPath()[0];
+    } catch {
+      pathTarget = undefined;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget ?? e.target)) return false;
+  if (doc && isEditableKeyTarget((doc as { activeElement?: EventTarget | null }).activeElement)) {
+    return false;
+  }
+  return true;
+}

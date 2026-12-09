@@ -1,0 +1,712 @@
+// Runtime controller & WCAG 2.2 AA `<dialog>` for `?flags=mcp-connect` ("Invite an AI Agent").
+// Zero `innerHTML`, `#5106`-compliant CSS (zero `.aw-ui[hidden]`, `body:has(.aw-ui.aw-clean)`),
+// capture-phase `Escape` close, backdrop close, and zero HUD overlap.
+import { obs } from '@arcward/obs';
+import type { App } from '../app.ts';
+import {
+  buildExplorerPrompt,
+  buildMcpServerConfigJson,
+  buildSharedWorldRelativeUrl,
+  describeWorldPreset,
+  detectWebMcpStatus,
+  isSafeRelativeNavigationUrl,
+  MCP_CONNECT_HOTKEY_LABEL,
+  type McpConnectKeyEvent,
+  type NavigatorModelContextLike,
+  SAFE_AGENT_GUARDRAILS,
+  shouldToggleMcpConnectKey,
+} from './model.ts';
+
+export const MCP_CONNECT_STYLE_ID = 'aw-mcp-connect-style';
+export const MCP_CONNECT_TRIGGER_CLASS = 'aw-mcpc-trigger';
+export const MCP_CONNECT_DIALOG_CLASS = 'aw-mcpc-dialog';
+
+export const MCP_CONNECT_CSS = `
+button.aw-mcpc-trigger {
+  position: fixed;
+  top: 12px;
+  right: 176px;
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(147, 229, 255, 0.58);
+  background: #101724;
+  background-color: #101724;
+  color: #f4f7fc;
+  font: 600 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  pointer-events: auto;
+}
+@media (max-width: 720px) {
+  button.aw-mcpc-trigger {
+    top: auto;
+    right: auto;
+    bottom: 56px;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+}
+button.aw-mcpc-trigger:hover {
+  background: #1b2840;
+  background-color: #1b2840;
+  border-color: #baefff;
+}
+button.aw-mcpc-trigger:focus-visible,
+dialog.aw-mcpc-dialog button:focus-visible {
+  outline: 2px solid #ffc872;
+  outline-offset: 2px;
+}
+html.aw-clean button.aw-mcpc-trigger,
+body:has(.aw-ui.aw-clean) button.aw-mcpc-trigger {
+  display: none;
+}
+dialog.aw-mcpc-dialog {
+  width: min(44rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2.5rem);
+  margin: auto;
+  padding: 1.05rem 1.2rem;
+  border-radius: 14px;
+  border: 1px solid #6ba9d6;
+  background: #0e1522;
+  background-color: #0e1522;
+  color: #f4f7fc;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 13px;
+  line-height: 1.42;
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.72);
+  overflow-y: auto;
+}
+dialog.aw-mcpc-dialog::backdrop {
+  background: rgba(6, 9, 14, 0.68);
+}
+.aw-mcpc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.aw-mcpc-title {
+  margin: 0;
+  font-size: 1.15em;
+  font-weight: 700;
+  color: #f4f7fc;
+}
+.aw-mcpc-sub {
+  margin: 0.25rem 0 0.8rem;
+  font-size: 12px;
+  color: #cbd7ea;
+}
+.aw-mcpc-section {
+  padding: 0.72rem 0;
+  border-top: 1px solid #29364e;
+}
+.aw-mcpc-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+.aw-mcpc-section-title {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #93e5ff;
+}
+.aw-mcpc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #5c7094;
+  background: #141c2c;
+  background-color: #141c2c;
+  color: #ffe3ab;
+  font-size: 11px;
+  font-weight: 700;
+}
+.aw-mcpc-code {
+  margin: 0 0 0.55rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid #354764;
+  background: #090e18;
+  background-color: #090e18;
+  color: #e6f0ff;
+  font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-x: auto;
+  white-space: pre;
+}
+.aw-mcpc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+.aw-mcpc-btn {
+  padding: 0.4em 0.8em;
+  border-radius: 7px;
+  border: 1px solid #5c7094;
+  background: #141c2c;
+  background-color: #141c2c;
+  color: #f4f7fc;
+  font: 600 12px/1.2 inherit;
+  cursor: pointer;
+}
+.aw-mcpc-btn:hover {
+  background: #1f2c44;
+  background-color: #1f2c44;
+  border-color: #93e5ff;
+}
+.aw-mcpc-btn-primary {
+  background: #2c2416;
+  background-color: #2c2416;
+  color: #ffe3ab;
+  border-color: #ffc872;
+}
+.aw-mcpc-btn-primary:hover {
+  background: #3b2f1c;
+  background-color: #3b2f1c;
+}
+.aw-mcpc-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  list-style: none;
+  margin: 0 0 0.6rem;
+  padding: 0;
+}
+.aw-mcpc-tool {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid #3e5273;
+  background: #131d2e;
+  background-color: #131d2e;
+  color: #cbd7ea;
+  font: 600 11px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.aw-mcpc-guardrails {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+@media (max-width: 620px) {
+  .aw-mcpc-guardrails {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.aw-mcpc-guard {
+  padding: 0.5rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid #29364e;
+  background: #121a2a;
+  background-color: #121a2a;
+}
+.aw-mcpc-guard-title {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f4f7fc;
+  margin-bottom: 0.15rem;
+}
+.aw-mcpc-guard-desc {
+  display: block;
+  font-size: 11.5px;
+  color: #cbd7ea;
+}
+.aw-mcpc-status {
+  margin: 0.4rem 0 0;
+  min-height: 1.2em;
+  font-size: 12px;
+  color: #86e0a2;
+}
+@media (prefers-reduced-motion: reduce) {
+  button.aw-mcpc-trigger,
+  dialog.aw-mcpc-dialog,
+  .aw-mcpc-btn {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  button.aw-mcpc-trigger,
+  dialog.aw-mcpc-dialog,
+  .aw-mcpc-btn,
+  .aw-mcpc-code,
+  .aw-mcpc-tool,
+  .aw-mcpc-badge,
+  .aw-mcpc-guard {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: ButtonText;
+  }
+  .aw-mcpc-btn-primary {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+}
+`;
+
+export interface AttachMcpConnectOptions {
+  readonly doc?: Document;
+  readonly win?: Window & typeof globalThis;
+  readonly copyText?: (text: string) => Promise<boolean> | boolean;
+  readonly navigate?: (relativeUrl: string) => void;
+}
+
+export interface McpConnectHandle {
+  isOpen(): boolean;
+  open(): void;
+  close(): void;
+  toggle(): boolean;
+  getMcpConfigJson(): string;
+  getExplorerPrompt(): string;
+  getSharedWorldUrl(): string;
+  stop(): void;
+}
+
+async function defaultCopyText(
+  win: (Window & typeof globalThis) | undefined,
+  text: string,
+): Promise<boolean> {
+  try {
+    if (typeof win?.navigator?.clipboard?.writeText === 'function') {
+      await win.navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Clipboard API denied or unavailable.
+  }
+  return false;
+}
+
+export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): McpConnectHandle {
+  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+
+  let stopped = false;
+  let openState = false;
+  let returnFocusEl: HTMLElement | null = null;
+
+  let styleEl: HTMLStyleElement | null = null;
+  let ownsStyleEl = false;
+  let triggerBtn: HTMLButtonElement | null = null;
+  let dialog: HTMLDialogElement | null = null;
+  let codeEl: HTMLPreElement | null = null;
+  let webMcpBadgeEl: HTMLSpanElement | null = null;
+  let webMcpDescEl: HTMLParagraphElement | null = null;
+  let statusEl: HTMLParagraphElement | null = null;
+
+  function currentOrigin(): string {
+    return win?.location?.origin ?? 'https://arcward.app';
+  }
+
+  function currentRingName(): string {
+    return app.spec?.name ?? app.address?.ring ?? 'amber-reach';
+  }
+
+  function getMcpConfigJson(): string {
+    return buildMcpServerConfigJson(currentOrigin());
+  }
+
+  function getSharedWorldUrl(): string {
+    return buildSharedWorldRelativeUrl({
+      ringName: currentRingName(),
+      search: win?.location?.search,
+      hash: win?.location?.hash,
+      enableWebMcpSuite: true,
+    });
+  }
+
+  function getExplorerPrompt(): string {
+    const livePos = app.readLiveView?.()?.pos ?? app.readCurrentView?.()?.pos ?? null;
+    return buildExplorerPrompt({
+      origin: currentOrigin(),
+      ringName: currentRingName(),
+      worldSummary: describeWorldPreset(app.spec),
+      sharedRelativeUrl: getSharedWorldUrl(),
+      pos: livePos,
+    });
+  }
+
+  function syncDialogContent(): void {
+    if (!dialog) return;
+    if (codeEl) {
+      codeEl.textContent = getMcpConfigJson();
+    }
+    const status = detectWebMcpStatus(
+      win?.navigator as NavigatorModelContextLike | undefined,
+      app.flags ?? [],
+      win?.location?.pathname,
+    );
+    if (webMcpBadgeEl) {
+      if (status.apiAvailable && status.flagEnabled) {
+        webMcpBadgeEl.textContent = 'WebMCP Active';
+      } else if (status.apiAvailable) {
+        webMcpBadgeEl.textContent = 'navigator.modelContext Ready';
+      } else {
+        webMcpBadgeEl.textContent = 'Browser WebMCP Unavailable';
+      }
+    }
+    if (webMcpDescEl) {
+      const worldLabel = status.inSharedWorld
+        ? `Connected in shared world /w/${currentRingName()}.`
+        : `Currently on private /r/${currentRingName()} — switch to /w/ to explore alongside AI agents.`;
+      webMcpDescEl.textContent = worldLabel;
+    }
+  }
+
+  async function handleCopy(kind: 'config' | 'prompt'): Promise<void> {
+    if (stopped) return;
+    const text = kind === 'config' ? getMcpConfigJson() : getExplorerPrompt();
+    const ok = opts.copyText
+      ? await Promise.resolve(opts.copyText(text))
+      : await defaultCopyText(win, text);
+    if (stopped || !statusEl) return;
+    const label = kind === 'config' ? 'MCP server JSON' : 'Explorer prompt';
+    statusEl.textContent = ok
+      ? `Copied ${label} to clipboard.`
+      : `Clipboard unavailable — select and copy ${label} above.`;
+    obs.event('mcp_connect.copy', { kind, ok });
+  }
+
+  function handleSwitchSharedWorld(): void {
+    if (stopped) return;
+    const url = getSharedWorldUrl();
+    if (!isSafeRelativeNavigationUrl(url)) return;
+    obs.event('mcp_connect.switch_shared_world', { ring: currentRingName() });
+    if (opts.navigate) {
+      opts.navigate(url);
+      return;
+    }
+    try {
+      win?.location?.assign(url);
+    } catch {
+      // Ignore navigation failures in sandboxed test environments.
+    }
+  }
+
+  function buildUi(): void {
+    if (!doc || typeof doc.createElement !== 'function') return;
+
+    const existingStyle =
+      typeof doc.getElementById === 'function'
+        ? (doc.getElementById(MCP_CONNECT_STYLE_ID) as HTMLStyleElement | null)
+        : null;
+    if (existingStyle) {
+      styleEl = existingStyle;
+    } else if (doc.head && typeof doc.head.appendChild === 'function') {
+      const nextStyle = doc.createElement('style');
+      nextStyle.id = MCP_CONNECT_STYLE_ID;
+      nextStyle.textContent = MCP_CONNECT_CSS;
+      doc.head.appendChild(nextStyle);
+      styleEl = nextStyle;
+      ownsStyleEl = true;
+    }
+
+    if (!doc.body || typeof doc.body.appendChild !== 'function') return;
+
+    const trigger = doc.createElement('button');
+    trigger.type = 'button';
+    trigger.className = MCP_CONNECT_TRIGGER_CLASS;
+    trigger.setAttribute('data-panel', 'mcp-connect');
+    trigger.setAttribute(
+      'aria-label',
+      `Invite an AI Agent via MCP or WebMCP (${MCP_CONNECT_HOTKEY_LABEL})`,
+    );
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.textContent = 'Invite AI Agent';
+    trigger.addEventListener('click', () => {
+      if (!stopped) toggle();
+    });
+    doc.body.appendChild(trigger);
+    triggerBtn = trigger;
+
+    const dlg = doc.createElement('dialog');
+    dlg.className = MCP_CONNECT_DIALOG_CLASS;
+    dlg.setAttribute('aria-label', 'Invite an AI Agent (MCP & WebMCP)');
+
+    // Header
+    const head = doc.createElement('div');
+    head.className = 'aw-mcpc-head';
+    const title = doc.createElement('h2');
+    title.className = 'aw-mcpc-title';
+    title.textContent = 'Invite an AI Agent';
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'aw-mcpc-btn';
+    closeBtn.setAttribute('aria-label', 'Close Invite an AI Agent modal');
+    closeBtn.textContent = 'Close (Esc)';
+    closeBtn.addEventListener('click', () => {
+      if (!stopped) close();
+    });
+    head.appendChild(title);
+    head.appendChild(closeBtn);
+
+    const sub = doc.createElement('p');
+    sub.className = 'aw-mcpc-sub';
+    sub.textContent = `Connect an external MCP agent (Claude, Cursor, Antigravity) or in-browser WebMCP explorer (${MCP_CONNECT_HOTKEY_LABEL}).`;
+
+    // Section 1: External MCP Client Setup
+    const s1 = doc.createElement('section');
+    s1.className = 'aw-mcpc-section';
+    const s1Head = doc.createElement('div');
+    s1Head.className = 'aw-mcpc-section-head';
+    const s1Title = doc.createElement('h3');
+    s1Title.className = 'aw-mcpc-section-title';
+    s1Title.textContent = 'External MCP Client Setup (POST /mcp)';
+    s1Head.appendChild(s1Title);
+
+    const pre = doc.createElement('pre');
+    pre.className = 'aw-mcpc-code';
+
+    const s1Actions = doc.createElement('div');
+    s1Actions.className = 'aw-mcpc-actions';
+    const copyConfigBtn = doc.createElement('button');
+    copyConfigBtn.type = 'button';
+    copyConfigBtn.className = 'aw-mcpc-btn';
+    copyConfigBtn.setAttribute('data-action', 'copy-config');
+    copyConfigBtn.textContent = 'Copy MCP Config';
+    copyConfigBtn.addEventListener('click', () => {
+      void handleCopy('config');
+    });
+
+    const copyPromptBtn = doc.createElement('button');
+    copyPromptBtn.type = 'button';
+    copyPromptBtn.className = 'aw-mcpc-btn aw-mcpc-btn-primary';
+    copyPromptBtn.setAttribute('data-action', 'copy-prompt');
+    copyPromptBtn.textContent = 'Copy Explorer Prompt';
+    copyPromptBtn.addEventListener('click', () => {
+      void handleCopy('prompt');
+    });
+
+    s1Actions.appendChild(copyConfigBtn);
+    s1Actions.appendChild(copyPromptBtn);
+
+    const status = doc.createElement('p');
+    status.className = 'aw-mcpc-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+
+    s1.appendChild(s1Head);
+    s1.appendChild(pre);
+    s1.appendChild(s1Actions);
+    s1.appendChild(status);
+
+    // Section 2: Live WebMCP Status Card
+    const s2 = doc.createElement('section');
+    s2.className = 'aw-mcpc-section';
+    const s2Head = doc.createElement('div');
+    s2Head.className = 'aw-mcpc-section-head';
+    const s2Title = doc.createElement('h3');
+    s2Title.className = 'aw-mcpc-section-title';
+    s2Title.textContent = 'Live WebMCP Browser Tools';
+    const badge = doc.createElement('span');
+    badge.className = 'aw-mcpc-badge';
+    s2Head.appendChild(s2Title);
+    s2Head.appendChild(badge);
+
+    const s2Desc = doc.createElement('p');
+    s2Desc.className = 'aw-mcpc-sub';
+
+    const toolsList = doc.createElement('ul');
+    toolsList.className = 'aw-mcpc-tools';
+    const initialStatus = detectWebMcpStatus(
+      win?.navigator as NavigatorModelContextLike | undefined,
+      app.flags ?? [],
+      win?.location?.pathname,
+    );
+    for (const toolName of initialStatus.tools) {
+      const li = doc.createElement('li');
+      li.className = 'aw-mcpc-tool';
+      li.textContent = toolName;
+      toolsList.appendChild(li);
+    }
+
+    const switchBtn = doc.createElement('button');
+    switchBtn.type = 'button';
+    switchBtn.className = 'aw-mcpc-btn aw-mcpc-btn-primary';
+    switchBtn.setAttribute('data-action', 'switch-shared');
+    switchBtn.textContent = 'Open Shared World (/w/ + WebMCP + Avatars)';
+    switchBtn.addEventListener('click', handleSwitchSharedWorld);
+
+    s2.appendChild(s2Head);
+    s2.appendChild(s2Desc);
+    s2.appendChild(toolsList);
+    s2.appendChild(switchBtn);
+
+    // Section 3: Safe Agent Guardrails
+    const s3 = doc.createElement('section');
+    s3.className = 'aw-mcpc-section';
+    const s3Title = doc.createElement('h3');
+    s3Title.className = 'aw-mcpc-section-title';
+    s3Title.textContent = 'Safe Agent Guardrails';
+    s3Title.style.marginBottom = '0.45rem';
+
+    const guardList = doc.createElement('ul');
+    guardList.className = 'aw-mcpc-guardrails';
+    for (const g of SAFE_AGENT_GUARDRAILS) {
+      const li = doc.createElement('li');
+      li.className = 'aw-mcpc-guard';
+      const gTitle = doc.createElement('span');
+      gTitle.className = 'aw-mcpc-guard-title';
+      gTitle.textContent = g.label;
+      const gDesc = doc.createElement('span');
+      gDesc.className = 'aw-mcpc-guard-desc';
+      gDesc.textContent = g.detail;
+      li.appendChild(gTitle);
+      li.appendChild(gDesc);
+      guardList.appendChild(li);
+    }
+    s3.appendChild(s3Title);
+    s3.appendChild(guardList);
+
+    dlg.appendChild(head);
+    dlg.appendChild(sub);
+    dlg.appendChild(s1);
+    dlg.appendChild(s2);
+    dlg.appendChild(s3);
+
+    dlg.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      if (!stopped) close();
+    });
+    dlg.addEventListener('click', (ev) => {
+      if (stopped || ev.target !== dlg) return;
+      close();
+    });
+
+    doc.body.appendChild(dlg);
+    dialog = dlg;
+    codeEl = pre;
+    webMcpBadgeEl = badge;
+    webMcpDescEl = s2Desc;
+    statusEl = status;
+    syncDialogContent();
+  }
+
+  function open(): void {
+    if (stopped || openState) return;
+    openState = true;
+    syncDialogContent();
+    if (statusEl) statusEl.textContent = '';
+    returnFocusEl = (doc?.activeElement as HTMLElement | null) ?? triggerBtn;
+    try {
+      app.exitPointerLock?.();
+    } catch {
+      // Ignore pointer-lock exit failures.
+    }
+    if (dialog) {
+      if (dialog.isConnected && typeof dialog.showModal === 'function') {
+        try {
+          dialog.showModal();
+        } catch {
+          dialog.setAttribute('open', '');
+        }
+      } else {
+        dialog.setAttribute('open', '');
+      }
+    }
+    triggerBtn?.setAttribute('aria-expanded', 'true');
+    obs.event('mcp_connect.toggle', { open: true });
+  }
+
+  function close(): void {
+    if (!openState && !dialog?.open) return;
+    openState = false;
+    if (dialog) {
+      if (typeof dialog.close === 'function' && dialog.open) {
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
+      } else {
+        dialog.removeAttribute('open');
+      }
+    }
+    triggerBtn?.setAttribute('aria-expanded', 'false');
+    const target = returnFocusEl;
+    returnFocusEl = null;
+    if (target?.isConnected && typeof target.focus === 'function') {
+      target.focus();
+    }
+    if (!stopped) {
+      obs.event('mcp_connect.toggle', { open: false });
+    }
+  }
+
+  function toggle(): boolean {
+    if (stopped) return false;
+    if (openState) close();
+    else open();
+    return openState;
+  }
+
+  const onCaptureKeyDown = (ev: Event): void => {
+    if (stopped) return;
+    const ke = ev as unknown as McpConnectKeyEvent & {
+      key?: string;
+      preventDefault?: () => void;
+      stopPropagation?: () => void;
+    };
+    if (openState && (ke.code === 'Escape' || ke.key === 'Escape')) {
+      ke.preventDefault?.();
+      ke.stopPropagation?.();
+      close();
+      return;
+    }
+    if (!shouldToggleMcpConnectKey(ke, doc, dialog)) return;
+    ke.preventDefault?.();
+    toggle();
+  };
+
+  buildUi();
+  win?.addEventListener('keydown', onCaptureKeyDown, true);
+  const offRing = app.onRingChange?.(() => {
+    if (!stopped && openState) syncDialogContent();
+  });
+
+  return {
+    isOpen: () => openState,
+    open,
+    close,
+    toggle,
+    getMcpConfigJson,
+    getExplorerPrompt,
+    getSharedWorldUrl,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      close();
+      win?.removeEventListener('keydown', onCaptureKeyDown, true);
+      offRing?.();
+      triggerBtn?.remove();
+      dialog?.remove();
+      if (ownsStyleEl && styleEl) {
+        styleEl.remove();
+      }
+      triggerBtn = null;
+      dialog = null;
+      styleEl = null;
+      codeEl = null;
+      webMcpBadgeEl = null;
+      webMcpDescEl = null;
+      statusEl = null;
+      returnFocusEl = null;
+    },
+  };
+}
