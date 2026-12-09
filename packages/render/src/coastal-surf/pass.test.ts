@@ -2,6 +2,7 @@ import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import createCoastalSurfPass, {
   COASTAL_SURF_PASS_ORDER,
   COASTAL_SURF_SHADER_WGSL,
@@ -406,5 +407,78 @@ describe('CoastalSurfPass (Node unit)', () => {
     pass.encode(harness.makeCtx());
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
+  });
+
+  it('defaults to syntheticHeightRaw so live coastlines emit > 0 anchors and rejects NaN depth samples (#2757)', async () => {
+    const ring = debugRing();
+    // Real h = 0 ocean-shoreline coordinate on debugRing() under syntheticHeightRaw (negative basin -> positive shore).
+    const shoreS = 37_376;
+    const shoreU = -12_288;
+    const shoreTs0 = Math.floor(shoreS / TILE_BASE_M);
+    const shoreLocalS = shoreS - shoreTs0 * TILE_BASE_M;
+    expect(syntheticHeightRaw(ring, shoreTs0, shoreLocalS, shoreU)).toBeLessThan(-0.5);
+    expect(syntheticHeightRaw(ring, shoreTs0, shoreLocalS, shoreU + 48)).toBeGreaterThan(0.5);
+
+    // 1. Direct packCoastalSurfInto with undefined sampler defaults to syntheticHeightRaw -> > 0 anchors!
+    const scratch = createCoastalSurfScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as CoastalSurfSkipReason,
+      instanceCount: 0,
+      anchorCount: 0,
+      cacheHit: false,
+    };
+    packCoastalSurfInto(
+      ring,
+      { ts0: shoreTs0, s: shoreLocalS, u: shoreU, h: 45, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      12,
+      false,
+      undefined,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(res.reason).toBe('ok');
+    expect(res.anchorCount).toBeGreaterThan(0);
+    expect(res.instanceCount).toBeGreaterThan(0);
+
+    // 2. CoastalSurfPass default constructor & setHeightSampler(null) fallback both emit real shoreline draws.
+    const pass = createCoastalSurfPass() as CoastalSurfPass;
+    const harness = makeMockGpuHarness();
+    await pass.init(harness.fakeDevice, ring);
+    pass.encode(harness.makeCtx({ s: shoreS, u: shoreU, h: 45, sharedHasDepth: true }));
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastAnchorCount).toBeGreaterThan(0);
+    expect(pass.lastDrawCalls).toBe(1);
+
+    pass.setHeightSampler(() => 50);
+    pass.encode(harness.makeCtx({ s: shoreS, u: shoreU, h: 45, sharedHasDepth: true }));
+    expect(pass.lastSkipReason).toBe('no-coastline');
+    expect(pass.lastDrawCalls).toBe(0);
+
+    pass.setHeightSampler(null);
+    pass.encode(harness.makeCtx({ s: shoreS, u: shoreU, h: 45, sharedHasDepth: true }));
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastAnchorCount).toBeGreaterThan(0);
+    expect(pass.lastDrawCalls).toBe(1);
+    pass.destroy();
+
+    // 3. Non-finite (NaN / +/-Infinity) neighbor heights never fabricate fake shoreline anchors.
+    const nanCardinalSampler: CoastalHeightSampler = (_r, _ts0, _s, u) =>
+      Math.abs(u) > 20 ? Number.NaN : 6;
+    packCoastalSurfInto(
+      ring,
+      { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: -0.2, fovRad: 1.15 },
+      -5,
+      false,
+      nanCardinalSampler,
+      null,
+      scratch,
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('no-coastline');
+    expect(res.anchorCount).toBe(0);
   });
 });
