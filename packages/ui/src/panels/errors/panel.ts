@@ -14,6 +14,7 @@ const panel: Panel = {
   order: 10,
   devOnly: true,
   mount({ el, invalidate }) {
+    let destroyed = false;
     const kept: ErrorRecord[] = [];
     let total = 0;
     let shown = -1;
@@ -21,6 +22,7 @@ const panel: Panel = {
     const list = h('ol', {});
     const clear = h('button', { type: 'button' }, 'Clear');
     clear.addEventListener('click', () => {
+      if (destroyed) return;
       kept.length = 0;
       total = 0;
       shown = -1;
@@ -35,6 +37,7 @@ const panel: Panel = {
     );
     return {
       records(records) {
+        if (destroyed) return;
         let added = false;
         for (const r of records) {
           if (r.k !== 'error') continue;
@@ -46,7 +49,7 @@ const panel: Panel = {
         if (added) invalidate();
       },
       render(changed) {
-        if (changed.size > 0) return;
+        if (destroyed || changed.size > 0) return;
         if (total === shown) return;
         shown = total;
         if (total === 0) {
@@ -61,6 +64,9 @@ const panel: Panel = {
             .reverse()
             .map((r) => h('li', {}, h('small', {}, r.th), r.msg)),
         );
+      },
+      destroy() {
+        destroyed = true;
       },
     };
   },
