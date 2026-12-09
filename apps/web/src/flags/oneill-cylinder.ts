@@ -1,9 +1,11 @@
 // ?flags=oneill-cylinder (#2219 Option A):
 // Lazy O'Neill cylinder habitat switcher (Island Three, Rama, Open Ring) using closed analytic
 // end-cap discs in SkyPass & HifiSkyPass (`ends: 'caps'`). Auto-discovered by Flag Hub (#2328).
-import { ONEILL_CYLINDER_FLAG } from '@arcward/render';
+// Inlines the flag constant to avoid eagerly pulling `@arcward/render` into the cold-boot chunk.
 import type { OneillCylinderController } from '../oneill-cylinder/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+
+export const ONEILL_CYLINDER_FLAG = 'oneill-cylinder';
 
 let capturedInitialSearch: string | undefined;
 

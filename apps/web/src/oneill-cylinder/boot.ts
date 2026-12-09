@@ -40,7 +40,8 @@ const CSS = `
   pointer-events: auto;
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
 }
-.aw-clean .aw-oneill-pill {
+.aw-clean .aw-oneill-pill,
+body:has(.aw-ui.aw-clean) .aw-oneill-pill {
   display: none;
 }
 .aw-oneill-label {
