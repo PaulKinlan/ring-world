@@ -130,6 +130,7 @@ html.aw-clean .aw-artifact-markers-layer {
   background: rgb(16 22 34 / 0.96);
   border-color: var(--aw-accent);
 }
+.aw-ui button.aw-artifact-marker[hidden],
 .aw-artifact-marker[hidden] { display: none; }
 .aw-ui button.aw-artifact-marker[data-kind="chime"],
 .aw-artifact-marker[data-kind="chime"] {
