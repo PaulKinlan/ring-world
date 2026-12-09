@@ -26,8 +26,8 @@ export const IMPOSTOR_ELEVATIONS_RAD: readonly [number, number] = [
 ];
 /** Bounding-sphere safety margin so crowns never touch the 128 px tile edge. */
 export const IMPOSTOR_BOUNDS_PAD = 1.04;
-/** Default views rendered per frame to spread impostor atlas bakes across frames. */
-export const DEFAULT_BAKE_VIEWS_PER_FRAME = 4;
+/** Default views rendered per frame to spread impostor atlas bakes across frames (2 frames/variant). */
+export const DEFAULT_BAKE_VIEWS_PER_FRAME = 8;
 const INITIAL_ATLAS_LAYERS = 16;
 const BAKE_UNIFORM_STRIDE_BYTES = 256; // satisfies WebGPU default minUniformBufferOffsetAlignment
 const BAKE_UNIFORM_FLOATS = 16; // 4 x vec4<f32>

@@ -536,19 +536,19 @@ export interface TreeResidencyConfig {
   maxOutstanding: number;
 }
 
-/** Fixed pool capacity and upload cap sized so the full residency disc fits without thrashing. */
+/** Fixed pool capacity and upload cap sized so the full flying view wedge fits without thrashing. */
 export function qualityTreeResidencyConfig(quality: Quality): TreeResidencyConfig {
   if (quality === 'high') {
     return {
       capacity: 512,
-      uploadBytesPerFrame: 512 * 1024,
-      maxOutstanding: 96,
+      uploadBytesPerFrame: 1024 * 1024,
+      maxOutstanding: 128,
     };
   }
   return {
-    capacity: 192,
-    uploadBytesPerFrame: 256 * 1024,
-    maxOutstanding: 48,
+    capacity: 224,
+    uploadBytesPerFrame: 384 * 1024,
+    maxOutstanding: 64,
   };
 }
 
@@ -900,13 +900,14 @@ export class PlantResidency {
     const wantedPriority = this.#wantedPriority;
     wantedPriority.clear();
 
-    // 1. Touch all resident visible tiles (so uploads cannot evict them) and register priorities.
-    //    In-view tiles run slightly ahead of off-axis near tiles at equal distance.
+    // 1. Touch only in-view resident tiles (which already include the 512 m 360-deg near
+    //    safety ring) so behind-camera distant tiles stay LRU-cached when slots are free but
+    //    never pin out forward tiles at extended flying draw distances (> 3 km).
     for (let i = 0; i < selectedCount; i++) {
       const sel = selected[i] as SelectedPlantTile;
+      if (!sel.inView) continue;
       const hit = this.#tilePool.touchByString(sel.keyStr, ringKey, frame);
       if (hit) continue;
-      if (!sel.inView) continue;
       // Yield to near/mid terrain refinement on the shared JobPool so ground directly under trees
       // finishes tessellating before distant level-2 plant tiles stream in.
       const prio = sel.minDistM + 2000;

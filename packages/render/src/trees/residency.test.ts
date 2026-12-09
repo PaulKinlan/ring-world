@@ -367,4 +367,75 @@ describe('PlantResidency streaming order and upload budget', () => {
       channel.port2.close();
     }
   });
+
+  it('does not pin behind-camera distant tiles so extended flying wedges can evict old slots cleanly', async () => {
+    const pool = new DeferredJobClient();
+    const residency = new PlantResidency(pool, { capacity: 2, maxOutstanding: 8 });
+
+    // Preload two distant tiles at frame 1 (both behind the camera at frame 2).
+    residency.preload(
+      makePlantTile('ring-fly', 0, 0, 16),
+      { count: 16, minH: 0, maxH: 10, variantMaskLo: 1, variantMaskHi: 0 },
+      1,
+    );
+    residency.preload(
+      makePlantTile('ring-fly', 1, 0, 16),
+      { count: 16, minH: 0, maxH: 10, variantMaskLo: 1, variantMaskHi: 0 },
+      1,
+    );
+    expect(residency.pool.size).toBe(2);
+
+    // Frame 2: both resident tiles are behind camera (`inView: false`) while a new forward tile
+    // (`inView: true`) streams in. Behind-camera slots must remain evictable instead of deadlocking.
+    const selected = [
+      {
+        key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+        keyStr: '2/0/0',
+        originCamRelS: -1200,
+        originCamRelU: 0,
+        minDistM: 1200,
+        maxDistM: 1456,
+        inView: false,
+      },
+      {
+        key: { level: PLANT_TILE_LEVEL, ts: 1, tu: 0 },
+        keyStr: '2/1/0',
+        originCamRelS: -944,
+        originCamRelU: 0,
+        minDistM: 944,
+        maxDistM: 1200,
+        inView: false,
+      },
+      {
+        key: { level: PLANT_TILE_LEVEL, ts: 16, tu: 0 },
+        keyStr: '2/16/0',
+        originCamRelS: 3840,
+        originCamRelU: 0,
+        minDistM: 3840,
+        maxDistM: 4096,
+        inView: true,
+      },
+    ];
+
+    residency.update(selected, selected.length, 'ring-fly', 2, 16, 1024 * 1024, () => undefined);
+    expect(pool.submitted).toHaveLength(1);
+    const req = pool.submitted[0];
+    if (!req) throw new Error('expected forward tile request');
+    req.resolve({ kind: 'plants', data: makePlantTile('ring-fly', 16, 0, 16) });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const draws = residency.update(
+      selected,
+      selected.length,
+      'ring-fly',
+      3,
+      32,
+      1024 * 1024,
+      () => ({ count: 16, minH: 0, maxH: 10, variantMaskLo: 1, variantMaskHi: 0 }),
+    );
+    expect(draws).toHaveLength(1);
+    expect(draws[0]?.selected.keyStr).toBe('2/16/0');
+    expect(residency.pool.evictions).toBe(1);
+  });
 });

@@ -212,7 +212,7 @@ fn vs(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instIdx: u32
   let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / max(sunLen, 1e-6), sunLen > 1e-6);
   let bs = clamp(dot(g.worldViewDir, -L), 0.0, 1.0);
   let backScatter = (bs * bs * bs) * (0.72 * 0.28);
-  let distCalm = clamp((g.distM - 500.0) * (1.0 / 3500.0), 0.0, 0.22);
+  let distCalm = clamp((g.distM - 500.0) * (1.0 / 4500.0), 0.0, 0.28);
   let tintMod = mix(0.86, 1.14, clamp(g.atlasMeta.w, 0.0, 1.0));
 
   var out: VOut;
