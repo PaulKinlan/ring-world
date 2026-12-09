@@ -207,6 +207,8 @@ fn vsRimSpire(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
 @fragment
 fn fsRimSpire(in: VOut) -> @location(0) vec4<f32> {
+  // Keep normal/view/half-angle specular geometry in f32 (prevents 8x pow rounding loss)
+  // while executing surface diffuse, hemisphere, cloud-silver, haze blend, and crest catch-light in f16.
   let rawN = vec3<f32>(in.normAlt.xyz);
   let nLenSq = dot(rawN, rawN);
   let N = select(
@@ -214,13 +216,13 @@ fn fsRimSpire(in: VOut) -> @location(0) vec4<f32> {
     rawN * inverseSqrt(max(nLenSq, 1e-12)),
     nLenSq > 1e-12,
   );
-  let altNorm = clamp(f32(in.normAlt.w), 0.0, 1.0);
-  let albedo = vec3<f32>(in.albedoGlint.rgb);
-  let glint = clamp(f32(in.albedoGlint.w), 0.0, 1.0);
-  let cloudMask = clamp(f32(in.atmoCloud.x), 0.0, 1.0);
-  let hazeFactor = clamp(f32(in.atmoCloud.y), 0.0, 0.9);
-  let cloudAlpha = clamp(f32(in.atmoCloud.z), 0.0, 1.0);
-  let snowFactor = clamp(f32(in.atmoCloud.w), 0.0, 1.0);
+  let altNorm = clamp(in.normAlt.w, rs_f16(0.0), rs_f16(1.0));
+  let albedo = rs_v3(in.albedoGlint.rgb);
+  let glintF = clamp(f32(in.albedoGlint.w), 0.0, 1.0);
+  let cloudMask = clamp(in.atmoCloud.x, rs_f16(0.0), rs_f16(1.0));
+  let hazeFactor = clamp(in.atmoCloud.y, rs_f16(0.0), rs_f16(0.9));
+  let cloudAlpha = clamp(in.atmoCloud.z, rs_f16(0.0), rs_f16(1.0));
+  let snowFactor = clamp(in.atmoCloud.w, rs_f16(0.0), rs_f16(1.0));
 
   let sunLenSq = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(
@@ -228,8 +230,9 @@ fn fsRimSpire(in: VOut) -> @location(0) vec4<f32> {
     frame.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
     sunLenSq > 1e-12,
   );
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = max(frame.sunColor.rgb, vec3<f32>(0.0));
+  let sunVisF = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunVis = rs_f16(sunVisF);
+  let sunCol = rs_v3(max(frame.sunColor.rgb, vec3<f32>(0.0)));
 
   let vLenSq = dot(in.camRelPos, in.camRelPos);
   let V = select(
@@ -242,11 +245,11 @@ fn fsRimSpire(in: VOut) -> @location(0) vec4<f32> {
   let rawDot = dot(N, L);
   let rockDiff = max(rawDot, 0.0);
   let cloudWrap = clamp((rawDot + 0.45) / 1.45, 0.0, 1.0);
-  let diffuse = mix(rockDiff, cloudWrap, cloudMask);
+  let diffuse = mix(rs_f16(rockDiff), rs_f16(cloudWrap), cloudMask);
 
   // Analytic grazing specular glint along scrith buttress ribs & frosted crests (zero `pow()`).
-  var spec = vec3<f32>(0.0);
-  if (rockDiff > 1e-4 && sunVis > 1e-4 && glint > 0.08) {
+  var spec = rs_v3(0.0);
+  if (rockDiff > 1e-4 && sunVisF > 1e-4 && glintF > 0.08) {
     let hVec = L + V;
     let hLenSq = dot(hVec, hVec);
     if (hLenSq > 1e-10) {
@@ -255,30 +258,40 @@ fn fsRimSpire(in: VOut) -> @location(0) vec4<f32> {
       let h2 = ndoth * ndoth;
       let h4 = h2 * h2;
       let h8 = h4 * h4;
-      let specCol = mix(vec3<f32>(0.42, 0.48, 0.58), vec3<f32>(0.95, 0.97, 1.0), snowFactor);
-      spec = specCol * sunCol * (h8 * 0.52 * glint * sunVis);
+      let specCol = mix(rs_v3(0.42, 0.48, 0.58), rs_v3(0.95, 0.97, 1.0), snowFactor);
+      spec = specCol * sunCol * rs_f16(h8 * 0.52 * glintF * sunVisF);
     }
   }
 
-  let atmoTint = max(rsParams.atmoTint.rgb, vec3<f32>(0.08, 0.12, 0.22));
-  let skyAmbient = mix(vec3<f32>(0.025, 0.036, 0.068), atmoTint * (0.42 * sunVis + 0.05), 0.72);
-  let bounceAmbient = vec3<f32>(0.055, 0.05, 0.048) * (0.25 + 0.75 * sunVis);
-  let upMix = 0.5 + 0.5 * N.z;
+  let atmoTint = max(rs_v3(rsParams.atmoTint.rgb), rs_v3(0.08, 0.12, 0.22));
+  let skyAmbient = mix(
+    rs_v3(0.025, 0.036, 0.068),
+    atmoTint * (rs_f16(0.42) * sunVis + rs_f16(0.05)),
+    rs_f16(0.72),
+  );
+  let bounceAmbient = rs_v3(0.055, 0.05, 0.048) * (rs_f16(0.25) + rs_f16(0.75) * sunVis);
+  let upMix = rs_f16(0.5) + rs_f16(0.5) * rs_f16(N.z);
   let hemi = mix(bounceAmbient, skyAmbient, upMix);
 
   // Warm sunlit stratospheric silver-gold rim scatter on cloud-shelf caps.
-  let forwardScatter = max(dot(-V, L), 0.0);
+  let forwardScatter = rs_f16(max(dot(-V, L), 0.0));
   let fs2 = forwardScatter * forwardScatter;
-  let cloudSilver = sunCol * (cloudMask * cloudAlpha * sunVis * (0.28 + 0.45 * fs2) * upMix);
+  let cloudSilver =
+    sunCol * (cloudMask * cloudAlpha * sunVis * (rs_f16(0.28) + rs_f16(0.45) * fs2) * upMix);
 
-  let surfaceLit = albedo * (hemi + sunCol * (diffuse * 1.28 * sunVis)) + spec + cloudSilver;
+  let surfaceLit = albedo * (hemi + sunCol * (diffuse * rs_f16(1.28) * sunVis)) + spec + cloudSilver;
 
   // Horizon aerial-perspective scatter color: sun-tinted atmospheric blue-violet by day, deep indigo at night.
-  let horizonCol = atmoTint * (0.36 * sunVis + 0.03) + sunCol * ((0.18 + 0.22 * fs2) * sunVis);
-  let blended = mix(surfaceLit, horizonCol, hazeFactor * (1.0 - 0.35 * cloudMask));
+  let horizonCol =
+    atmoTint * (rs_f16(0.36) * sunVis + rs_f16(0.03)) +
+    sunCol * ((rs_f16(0.18) + rs_f16(0.22) * fs2) * sunVis);
+  let blended = mix(surfaceLit, horizonCol, hazeFactor * (rs_f16(1.0) - rs_f16(0.35) * cloudMask));
 
   // Faint stratospheric crest catch-light so the 1,600 km rim lip reads cleanly against deep space.
-  let rimCrestBoost = smoothstep(0.94, 1.0, altNorm) * (0.06 + 0.14 * sunVis) * (1.0 - cloudMask);
+  let rimCrestBoost =
+    smoothstep(rs_f16(0.94), rs_f16(1.0), altNorm) *
+    (rs_f16(0.06) + rs_f16(0.14) * sunVis) *
+    (rs_f16(1.0) - cloudMask);
   let finalCol = blended + sunCol * rimCrestBoost;
-  return vec4<f32>(max(finalCol, vec3<f32>(0.0)), 1.0);
+  return vec4<f32>(vec3<f32>(max(finalCol, rs_v3(0.0))), 1.0);
 }

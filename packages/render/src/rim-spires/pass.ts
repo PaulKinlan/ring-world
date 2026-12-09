@@ -338,7 +338,10 @@ export class RimSpiresPass implements RenderPass {
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
       !this.#ring ||
-      !ctx.frameUniforms
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.encoder ||
+      (!(ctx as HifiFrameContext).sharedColorPass && (!ctx.colorView || !ctx.depthView))
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
