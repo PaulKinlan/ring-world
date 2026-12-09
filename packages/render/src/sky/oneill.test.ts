@@ -1,5 +1,5 @@
 // Unit tests for O'Neill cylinder Option A end-cap geometry, presets, and uniform packing (#2219).
-import { CIRC_QUANTUM_M } from '@arcward/core';
+import { CIRC_QUANTUM_M, CYLINDER_CIRC_QUANTUM_M, DEFAULT_RING_ENDS } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   intersectRimWalls,
@@ -9,8 +9,6 @@ import {
 } from './geometry.ts';
 import {
   buildOneillCylinderRingSpec,
-  CYLINDER_CIRC_QUANTUM_M,
-  DEFAULT_RING_ENDS,
   intersectEndCaps,
   isCappedCylinder,
   ONEILL_CYLINDER_PRESETS,

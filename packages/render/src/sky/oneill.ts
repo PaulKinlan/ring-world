@@ -1,20 +1,14 @@
-// Parametric O'Neill cylinder end-cap geometry mirror, reference presets (Island Three, Rama),
+// Parametric O'Neill cylinder end-cap geometry, reference presets (Island Three, Rama),
 // and shared analytic end-cap WGSL shading for SkyPass & HifiSkyPass (#2219 Option A).
-//
-// Temporary local mirror of `@arcward/core`'s additive `ends?: 'rim' | 'caps'`, `bands?: number`,
-// `generator?: string`, and `CYLINDER_CIRC_QUANTUM_M = 4096` (PR #2381); swap to `@arcward/core`
-// imports once PR #2381 lands on `main`.
-import { CIRC_QUANTUM_M, floorMod, type RingSpec } from '@arcward/core';
+import {
+  CIRC_QUANTUM_M,
+  CYLINDER_CIRC_QUANTUM_M,
+  DEFAULT_RING_ENDS,
+  floorMod,
+  type RingEnds,
+  type RingSpec,
+} from '@arcward/core';
 import type { SkyCameraSetup } from './geometry.ts';
-
-/** End treatment for a parametric rotating cylinder (`'rim'` = open ring, `'caps'` = closed O'Neill cylinder). */
-export type RingEnds = 'rim' | 'caps';
-
-/** Default end treatment preserving all existing open rings unchanged. */
-export const DEFAULT_RING_ENDS: RingEnds = 'rim';
-
-/** Power-of-2 tile-aligned circumference quantum (m, `tileEdgeM(6) = LOCAL_CELL0_M`) for compact capped cylinders. */
-export const CYLINDER_CIRC_QUANTUM_M = 4_096;
 
 /** Feature flag enabling the O'Neill cylinder Option A renderer & switcher (`?flags=oneill-cylinder`). */
 export const ONEILL_CYLINDER_FLAG = 'oneill-cylinder';
@@ -26,24 +20,16 @@ const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
 const EARTH_G_MPS2 = 9.80665;
 
-/** Structural view of `RingSpec` carrying the optional `#2219` parametric cylinder fields. */
-export type ParametricRingSpec = RingSpec & {
-  readonly ends?: RingEnds;
-  readonly bands?: number;
-  readonly generator?: string;
-};
-
 /** Returns `'caps'` when `ring` declares closed cylinder end caps, else `'rim'`. */
 export function ringEndsOf(
-  ring: RingSpec | { readonly ends?: unknown } | null | undefined,
+  ring: Pick<RingSpec, 'ends'> | { readonly ends?: unknown } | null | undefined,
 ): RingEnds {
-  const ends = ring && 'ends' in ring ? ring.ends : undefined;
-  return ends === 'caps' ? 'caps' : DEFAULT_RING_ENDS;
+  return ring?.ends === 'caps' ? 'caps' : DEFAULT_RING_ENDS;
 }
 
 /** True when `ring` uses closed O'Neill cylinder end caps (`ends === 'caps'`). */
 export function isCappedCylinder(
-  ring: RingSpec | { readonly ends?: unknown } | null | undefined,
+  ring: Pick<RingSpec, 'ends'> | { readonly ends?: unknown } | null | undefined,
 ): boolean {
   return ringEndsOf(ring) === 'caps';
 }
@@ -111,14 +97,14 @@ export interface BuildOneillCylinderOptions {
 }
 
 /**
- * Derives a physically consistent `ParametricRingSpec` for an O'Neill cylinder preset (`ends: 'caps'`)
+ * Derives a physically consistent `RingSpec` for an O'Neill cylinder preset (`ends: 'caps'`)
  * from an existing base `RingSpec` (preserving seed, star, atmosphere, and light profile).
  */
 export function buildOneillCylinderRingSpec(
   base: RingSpec,
   presetId: OneillCylinderPresetId,
   opts: BuildOneillCylinderOptions = {},
-): ParametricRingSpec {
+): RingSpec {
   const preset = ONEILL_CYLINDER_PRESETS[presetId];
   const gMps2 = Math.max(0.1, preset.gravityG) * EARTH_G_MPS2;
   const spinMps = Math.sqrt(gMps2 * preset.radiusM);

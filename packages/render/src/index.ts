@@ -38,8 +38,6 @@ export { REBASE_M } from './frame/view.ts';
 export {
   type BuildOneillCylinderOptions,
   buildOneillCylinderRingSpec,
-  CYLINDER_CIRC_QUANTUM_M,
-  DEFAULT_RING_ENDS,
   type EndCapHit,
   intersectEndCaps,
   isCappedCylinder,
@@ -47,8 +45,6 @@ export {
   ONEILL_CYLINDER_PRESETS,
   type OneillCylinderPreset,
   type OneillCylinderPresetId,
-  type ParametricRingSpec,
-  type RingEnds,
   ringEndsOf,
   SKY_ENDCAP_SENTINEL,
 } from './sky/oneill.ts';

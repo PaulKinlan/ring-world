@@ -5,9 +5,9 @@
 // radius R and camera angle, so the GPU shader never touches large metre coordinates.
 // Local camera frame (matches packages/render/src/frame/camera.ts):
 //   +x = +s (spinward tangent), +y = +u (across, parallel to axis), +z = +h (up toward axis).
-import { floorMod, type RingSpec } from '@arcward/core';
+import { floorMod, type RingEnds, type RingSpec } from '@arcward/core';
 import { ringFraction } from '../frame/view.ts';
-import { isCappedCylinder, type RingEnds, ringEndsOf, SKY_ENDCAP_SENTINEL } from './oneill.ts';
+import { isCappedCylinder, ringEndsOf, SKY_ENDCAP_SENTINEL } from './oneill.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
