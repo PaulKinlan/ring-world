@@ -61,7 +61,8 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   }
 
   let dims = vec2<i32>(textureDimensions(depthTex));
-  let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+  let safeDims = max(dims, vec2<i32>(1));
+  let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), safeDims - vec2<i32>(1));
   let depth = textureLoad(depthTex, coord, 0);
 
   // Reversed-Z sky pixels have depth == 0: skip cleanly so overhead arch and stars stay crisp.
@@ -69,7 +70,8 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let ndc = pixelToNdc(fragPos.xy, frame.viewport.zw);
+  let invInternal = 1.0 / vec2<f32>(safeDims);
+  let ndc = pixelToNdc(fragPos.xy, invInternal);
   let rel = unprojectReversedZ(ndc, depth, frame.invViewProj);
   let dist = length(rel);
   if (!(dist > 0.1)) {
@@ -116,7 +118,12 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
 
   // Forward scattering glow toward low grazing starlight.
   let rayDir = rel / dist;
-  let sunDir = normalize(tw.sunAndGust.xyz + vec3<f32>(0.0, 0.0, 1e-4));
+  let sLen2 = dot(tw.sunAndGust.xyz, tw.sunAndGust.xyz);
+  let sunDir = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    tw.sunAndGust.xyz * inverseSqrt(max(sLen2, 1e-8)),
+    sLen2 > 1e-8,
+  );
   let forwardPhase = pow(max(0.0, dot(rayDir, sunDir)), 4.0);
   let mistRgb = tw.mistColor.rgb * (0.72 + 0.55 * forwardPhase);
 
@@ -124,7 +131,13 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   var dewRgb = vec3<f32>(0.0);
   if (dewGlint > 0.01 && dist > 0.5 && dist < 110.0) {
     let viewDir = -rayDir;
-    let halfVec = normalize(viewDir + sunDir);
+    let hRaw = viewDir + sunDir;
+    let hLen2 = dot(hRaw, hRaw);
+    let halfVec = select(
+      vec3<f32>(0.0, 0.0, 1.0),
+      hRaw * inverseSqrt(max(hLen2, 1e-8)),
+      hLen2 > 1e-8,
+    );
     let grazingSpec = pow(max(0.0, halfVec.z), 20.0);
     let cell = vec2<i32>(floor(worldXY * 2.8));
     let sparkleHash = twHash21(cell, seedSalt + 313u);

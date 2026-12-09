@@ -1,12 +1,15 @@
-import type { RenderPass } from '@arcward/core';
-import { PASS_ORDER } from '@arcward/core';
-import { timeForDayFraction } from '@arcward/light';
+import type { RenderPass, ViewState } from '@arcward/core';
+import { FRAME_UNIFORMS_BYTES, PASS_ORDER } from '@arcward/core';
+import { createLightSample, lightAtInto, timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { createGpu } from '../device/device.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { FrameUniformWriter } from '../frame/uniforms.ts';
 import createTerminatorWeather, {
   flag,
   TERMINATOR_WEATHER_PASS_ORDER,
@@ -254,5 +257,193 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
     expect(passFallback.lastDrawn).toBe(true);
     expect(passFallback.lastCoalesced).toBe(false);
     expect(sumRgb(fallbackFrame.rgba)).toBeGreaterThan(2_000);
+  });
+
+  it('matches native projection under 2x TAA dynres viewport scaling and stays strictly finite at exact solar opposition (#1278)', async () => {
+    const gpu = await createGpu();
+    const device = gpu.device;
+    const W = 64;
+    const H = 48;
+    const ring = { ...debugRing(), seed: 919191n };
+    const pass = createTerminatorWeather() as TerminatorWeatherPass;
+
+    const colorTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depthTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const bytesPerRow = Math.ceil((W * 8) / 256) * 256;
+    const staging = device.createBuffer({
+      size: bytesPerRow * H,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+
+    try {
+      await pass.init(device, ring);
+      const colorView = colorTex.createView();
+      const depthView = depthTex.createView();
+      const writer = new FrameUniformWriter();
+
+      const f16ToF32 = (h: number): number => {
+        const s = (h & 0x8000) >> 15;
+        const e = (h & 0x7c00) >> 10;
+        const m = h & 0x03ff;
+        if (e === 0) return (s ? -1 : 1) * 2 ** -14 * (m / 1024);
+        if (e === 31) return m ? Number.NaN : s ? -Infinity : Infinity;
+        return (s ? -1 : 1) * 2 ** (e - 15) * (1 + m / 1024);
+      };
+
+      const dawnT = timeForDayFraction(ring, 1_200, 0.25);
+      const lightSample = createLightSample();
+      lightAtInto(ring, 1_200, 0, dawnT, lightSample);
+      const [sx, sy, sz] = lightSample.sunDirLocal;
+      // Camera forward = (cos pitch * cos yaw, cos pitch * sin yaw, sin pitch); pointing forward
+      // directly along sunDir puts rayDir == sunDir -> viewDir == -sunDir -> viewDir + sunDir == 0!
+      const oppYaw = Math.atan2(sy, sx);
+      const oppPitch = Math.asin(Math.max(-1, Math.min(1, sz)));
+
+      const renderAndRead = async (opts: {
+        viewportScale: number;
+        yaw: number;
+        pitch: number;
+        depthClear: number;
+      }): Promise<Float32Array> => {
+        const view = {
+          ts0: 0,
+          s: 1_200,
+          u: 0,
+          h: 6,
+          yaw: opts.yaw,
+          pitch: opts.pitch,
+          fovRad: 1.0,
+          timeS: dawnT,
+        } as ViewState;
+        writer.write({
+          view,
+          ring,
+          toCamera: new Float64Array([0, 0, 0]),
+          width: W * opts.viewportScale,
+          height: H * opts.viewportScale,
+          frameIndex: 1,
+          exposure: 1,
+        });
+        device.queue.writeBuffer(frameUniforms, 0, writer.data);
+        pass.setDebugOverride({
+          phase: 'dawn',
+          mistDensity: 0.75,
+          mistHeightM: 60,
+          dewGlint: 1.0,
+          gustLevel: 0.3,
+        });
+
+        device.pushErrorScope('validation');
+        const enc = device.createCommandEncoder();
+        const prep = enc.beginRenderPass({
+          colorAttachments: [
+            {
+              view: colorView,
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 0.05, g: 0.05, b: 0.05, a: 1 },
+            },
+          ],
+          depthStencilAttachment: {
+            view: depthView,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+            depthClearValue: opts.depthClear,
+          },
+        });
+        prep.end();
+        pass.encode({
+          device,
+          encoder: enc,
+          colorView,
+          depthView,
+          frameUniforms,
+          width: W,
+          height: H,
+          view,
+          origin: { absS: 0, u: 0, h: 0 },
+          ring,
+          quality: 'high',
+          timeS: dawnT,
+        });
+        enc.copyTextureToBuffer(
+          { texture: colorTex },
+          { buffer: staging, bytesPerRow },
+          { width: W, height: H },
+        );
+        device.queue.submit([enc.finish()]);
+        const err = await device.popErrorScope();
+        expect(err).toBeNull();
+
+        await staging.mapAsync(GPUMapMode.READ);
+        const raw = new Uint16Array(staging.getMappedRange());
+        const out = new Float32Array(W * H * 3);
+        const strideU16 = bytesPerRow / 2;
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            const src = y * strideU16 + x * 4;
+            const dst = (y * W + x) * 3;
+            out[dst] = f16ToF32(raw[src] ?? 0);
+            out[dst + 1] = f16ToF32(raw[src + 1] ?? 0);
+            out[dst + 2] = f16ToF32(raw[src + 2] ?? 0);
+          }
+        }
+        staging.unmap();
+        return out;
+      };
+
+      // 1. 2x TAA dynamic-resolution viewport must produce bit-identical pixels to 1x native.
+      const native = await renderAndRead({
+        viewportScale: 1,
+        yaw: 0,
+        pitch: -0.15,
+        depthClear: 0.002, // ~25 m ground depth (inside dewGlint < 110 m range)
+      });
+      const dynres = await renderAndRead({
+        viewportScale: 2,
+        yaw: 0,
+        pitch: -0.15,
+        depthClear: 0.002,
+      });
+      let maxDiff = 0;
+      for (let i = 0; i < native.length; i++) {
+        const d = Math.abs((native[i] ?? 0) - (dynres[i] ?? 0));
+        if (d > maxDiff) maxDiff = d;
+      }
+      expect(maxDiff).toBeLessThan(1e-3);
+
+      // 2. Exact solar opposition: center pixel rayDir == sunDir -> viewDir == -sunDir
+      // (viewDir + sunDir == 0). Every pixel must remain strictly finite with zero NaN bleed.
+      const opposition = await renderAndRead({
+        viewportScale: 1,
+        yaw: oppYaw,
+        pitch: oppPitch,
+        depthClear: 0.002,
+      });
+      let nonFinite = 0;
+      for (let i = 0; i < opposition.length; i++) {
+        if (!Number.isFinite(opposition[i])) nonFinite++;
+      }
+      expect(nonFinite).toBe(0);
+    } finally {
+      pass.destroy();
+      staging.destroy();
+      frameUniforms.destroy();
+      depthTex.destroy();
+      colorTex.destroy();
+      device.destroy();
+    }
   });
 });
