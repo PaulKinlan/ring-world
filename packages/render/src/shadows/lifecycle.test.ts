@@ -815,15 +815,20 @@ describe('render core GPU lifecycle and target dimension guards', () => {
       'if (fadeEnd <= 0.0 || dot(worldPos, worldPos) >= fadeEnd * fadeEnd)',
     );
 
-    // contact.wgsl: zero-length octDecodeContact normalize & depthDims <= 0 guards.
+    // contact.wgsl: zero-length octDecodeContact normalize, NaN-safe depth guard, div-free reversed-Z compare & depthDims <= 0.
     expect(contactBodyWgsl).toContain('v * inverseSqrt(max(len2, 1e-8))');
     expect(contactBodyWgsl).not.toContain('return normalize(v);');
     expect(contactBodyWgsl).toContain('if (depthDims.x <= 0 || depthDims.y <= 0)');
+    expect(contactBodyWgsl).toContain('!(depth * CONTACT_FADE_END_M > REVERSED_Z_NEAR_M)');
+    expect(contactBodyWgsl).toContain('let diffMul = REVERSED_Z_NEAR_M * (sceneDepth - rayRevZ);');
 
-    // heightfield-march.wgsl: level/count bounds & positive texel/penumbra divisors.
+    // heightfield-march.wgsl: level/count bounds, local newHeights early-out & positive texel/penumbra divisors.
     expect(heightfieldMarchWgsl).toContain('level < 0 || level >= MAX_LEVELS');
     expect(heightfieldMarchWgsl).toContain('let count = min(i32(P.job.w), MAX_LEVELS);');
     expect(heightfieldMarchWgsl).toContain('max(texelM, 1e-4)');
     expect(heightfieldMarchWgsl).toContain('let w = max(t * soft + minSoft, 1e-5);');
+    expect(heightfieldMarchWgsl).toContain(
+      'let staysInNew = newValid && inside(ownAt) && inside(ownEnd);',
+    );
   });
 });

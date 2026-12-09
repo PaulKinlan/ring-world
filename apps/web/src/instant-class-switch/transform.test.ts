@@ -291,5 +291,32 @@ describe('instant-class-switch transform (#179)', () => {
     expect(appendKeptQueryExtras('/r/brightwater', null as unknown as Record<string, never>)).toBe(
       '/r/brightwater',
     );
+    expect(
+      appendKeptQueryExtras('/r/brightwater', ['off', 'low'] as unknown as Record<string, never>),
+    ).toBe('/r/brightwater');
+
+    const negZeroRes = computeHotSwapTransform({
+      oldSpec: small,
+      newSpec: bishop,
+      pos: { ts0: -0, s: -0, u: -0, h: -0 },
+      look: [-0, -0],
+      lastTimeS: -0,
+      mode: 'fly',
+      oldGroundH: -0,
+      newGroundH: -0,
+    });
+    expect(Object.is(negZeroRes.look[0], 0)).toBe(true);
+    expect(Object.is(negZeroRes.look[1], 0)).toBe(true);
+    expect(
+      formatHotSwapUrl(
+        { ring: 'brightwater', overrides: {}, flags: [] },
+        null as unknown as string,
+        null as unknown as string,
+        formatAddress,
+      ),
+    ).toContain('/r/brightwater');
+    expect(() =>
+      computeHotSwapTransform(null as unknown as Parameters<typeof computeHotSwapTransform>[0]),
+    ).not.toThrow();
   });
 });

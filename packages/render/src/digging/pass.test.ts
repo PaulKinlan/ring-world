@@ -571,4 +571,116 @@ describe('DiggingPass lifecycle and option guards', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('isolates throwing destroy() calls, avoids stale bindGroup cache on createBindGroup throw, clears views if pass.end() throws, and uses conditional foundation noise (#1893)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+      VERTEX: 0x20,
+      INDEX: 0x10,
+    });
+    try {
+      const destroyedLabels: string[] = [];
+      let failBindGroup = false;
+      let bindGroupCalls = 0;
+      const mockDevice = {
+        createBuffer: vi.fn((desc: { label?: string }) => {
+          const label = desc.label ?? 'buf';
+          return {
+            label,
+            destroy: vi.fn(() => {
+              destroyedLabels.push(label);
+              if (label === 'digging-material-palette') {
+                throw new Error('palette destroy device lost');
+              }
+            }),
+          };
+        }),
+        createBindGroupLayout: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createShaderModule: vi.fn(() => ({})),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => {
+          bindGroupCalls += 1;
+          if (failBindGroup) throw new Error('bindGroup creation failed');
+          return { id: bindGroupCalls } as unknown as GPUBindGroup;
+        }),
+        queue: { writeBuffer: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = new DiggingPass({ maxChunks: 8, maxUploadsPerFrame: 8, uploadSliceMs: 0 });
+      await pass.init(mockDevice, debugRing());
+      pass.enqueueChunk('c0', { ts0: 0, s: 20, u: 0, h: 0 }, fakeMesh());
+
+      const uniformsA = { id: 'A' } as unknown as GPUBuffer;
+      const uniformsB = { id: 'B' } as unknown as GPUBuffer;
+      let capturedDesc: GPURenderPassDescriptor | undefined;
+      let throwOnEnd = false;
+      const makeCtx = (frameUniforms: GPUBuffer) =>
+        ({
+          device: mockDevice,
+          encoder: {
+            beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+              capturedDesc = desc;
+              return {
+                setPipeline: vi.fn(),
+                setBindGroup: vi.fn(),
+                setVertexBuffer: vi.fn(),
+                setIndexBuffer: vi.fn(),
+                drawIndexed: vi.fn(),
+                end: vi.fn(() => {
+                  if (throwOnEnd) throw new Error('pass.end() failed');
+                }),
+              };
+            }),
+          },
+          frameUniforms,
+          colorView: { tag: 'c' } as unknown as GPUTextureView,
+          depthView: { tag: 'd' } as unknown as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high',
+          timeS: 0,
+          dtS: 1 / 60,
+          frameIndex: 1,
+          frameSeq: undefined,
+          origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+          view: { ts0: 0, s: 0, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.0, timeS: 0 },
+          ring: debugRing(),
+        }) as unknown as HifiFrameContext;
+
+      // Seed bindGroup for uniformsA.
+      pass.encode(makeCtx(uniformsA));
+      expect(bindGroupCalls).toBe(1);
+
+      // Failure creating bindGroup for uniformsB must NOT poison #cachedFrameUniforms with uniformsB.
+      failBindGroup = true;
+      expect(() => pass.encode(makeCtx(uniformsB))).toThrow('bindGroup creation failed');
+      failBindGroup = false;
+      pass.encode(makeCtx(uniformsB));
+      expect(bindGroupCalls).toBe(3);
+
+      // Throwing pass.end() must still clear color & depth attachment views in nested finally.
+      throwOnEnd = true;
+      expect(() => pass.encode(makeCtx(uniformsB))).toThrow('pass.end() failed');
+      expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+      expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+      // destroy() must still release instanceBuffer even when paletteBuffer.destroy() throws.
+      expect(() => pass.destroy()).not.toThrow();
+      expect(destroyedLabels).toContain('digging-atlas-vertices');
+      expect(destroyedLabels).toContain('digging-atlas-indices');
+      expect(destroyedLabels).toContain('digging-material-palette');
+      expect(destroyedLabels).toContain('digging-chunk-instances');
+
+      // Conditional foundation micro-grain branch replaces eager select(digNoise2Grad).
+      const wgsl = buildDiggingShaderWgsl();
+      expect(wgsl).toContain('var brush = 0.5;');
+      expect(wgsl).not.toContain('let brush = select(0.5, digNoise2Grad(');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

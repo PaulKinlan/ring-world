@@ -189,4 +189,24 @@ describe('ambience params', () => {
     writeAmbienceParams(sabViews, src);
     expect(readAmbienceSeq(sabViews)).toBe(2);
   });
+
+  it('guards nullish input, patch, and params in sanitizeAmbienceParams, mergeAmbienceParams, and computeAmbienceTargets', () => {
+    const out = emptyAmbienceParams();
+    out.shelter = 0.8;
+    sanitizeAmbienceParams(null as unknown as Partial<typeof out>, out);
+    expect(out.shelter).toBe(DEFAULT_AMBIENCE_PARAMS.shelter);
+
+    const targets = emptyAmbienceTargets();
+    expect(() =>
+      computeAmbienceTargets(100, 10, null as unknown as typeof out, targets),
+    ).not.toThrow();
+    expect(Number.isFinite(targets.windBodyGain)).toBe(true);
+    expect(targets.windBodyGain).toBeGreaterThan(0);
+
+    expect(() => ambienceViews(null as unknown as ArrayBuffer)).toThrow(RangeError);
+    const { views } = createAmbienceBuffer();
+    expect(readAmbienceParams(views, out, 0)).toBe(false);
+    expect(readAmbienceParams(views, out, Number.NaN)).toBe(false);
+    expect(readAmbienceParams(null as unknown as typeof views, out)).toBe(false);
+  });
 });

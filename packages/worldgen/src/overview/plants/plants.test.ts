@@ -889,5 +889,40 @@ describe('worldgen-overview-plants', () => {
       ),
     ).toThrow(RangeError);
     expect(targetA.albedo).toEqual(snapshot);
+
+    // 4. Nullish inputs & speciesCount > 65535 throw structured RangeError cleanly.
+    expect(() => buildOverviewPlantPalette(null as unknown as typeof tree, grid)).toThrow(
+      RangeError,
+    );
+    expect(() => buildOverviewPlantPalette(tree, null as unknown as typeof grid)).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      sampleOverviewPlantColorInto(
+        grid,
+        palette,
+        0.5,
+        0,
+        10,
+        0,
+        scratch,
+        null as unknown as typeof out,
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      applyOverviewPlants(null as unknown as typeof base, targetA, grid, palette, ctx.waterLevelM),
+    ).toThrow(RangeError);
+    expect(() =>
+      applyOverviewPlants(base, null as unknown as typeof targetA, grid, palette, ctx.waterLevelM),
+    ).toThrow(RangeError);
+    expect(() =>
+      applyOverviewPlants(
+        base,
+        targetA,
+        { ...grid, layout: { ...grid.layout, speciesCount: 70000 } },
+        palette,
+        ctx.waterLevelM,
+      ),
+    ).toThrow(RangeError);
   });
 });

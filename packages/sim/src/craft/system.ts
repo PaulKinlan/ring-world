@@ -20,7 +20,14 @@ import {
   resolveCraftGround,
   resolveCraftWater,
 } from './state.ts';
-import { isFinitePos, resetCraftAux, sampleCraftSupport, sanitisePos, stepCraft } from './step.ts';
+import {
+  isCraftTier,
+  isFinitePos,
+  resetCraftAux,
+  sampleCraftSupport,
+  sanitisePos,
+  stepCraft,
+} from './step.ts';
 import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
 import { CRAFT_FLAG, type CraftAccel, type CraftControls } from './types.ts';
 
@@ -158,6 +165,13 @@ export const system: System = {
     const { ring, view, input } = world;
     const state = rt.state;
 
+    // A corrupted tier has no tuning: drop to 'none' rather than read undefined parameters.
+    if (!isCraftTier(state.tier)) {
+      state.tier = 'none';
+      state.mounted = false;
+      state.boostActive = false;
+    }
+
     // Debug fly camera and scripted camera paths keep full authority.
     if (world.path || view.mode !== 'walk') {
       resetOnPause(rt, world);
@@ -257,7 +271,13 @@ export const system: System = {
       const inSwimWater = waterState?.mode === 'swim';
       const grounded = playerState ? playerState.grounded : true;
       const validDt = Number.isFinite(dtS) && dtS > 0;
-      // Recharge capacitor during ordinary walking / falling.
+      // Recharge capacitor during ordinary walking / falling. A non-finite charge or delay
+      // (corrupted state) would otherwise stick: NaN fails every comparison, so the suit
+      // could never dash again.
+      if (!Number.isFinite(state.energy)) state.energy = 1;
+      if (!Number.isFinite(state.rechargeDelayS) || state.rechargeDelayS < 0) {
+        state.rechargeDelayS = 0;
+      }
       if (validDt) {
         if (state.rechargeDelayS > 0) {
           state.rechargeDelayS = Math.max(0, state.rechargeDelayS - dtS);

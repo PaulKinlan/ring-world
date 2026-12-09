@@ -180,6 +180,73 @@ describe('apps/web/cairns/store', () => {
       vi.useRealTimers();
     }
   });
+
+  it('serializes concurrent flush() calls so a second flush awaits the in-flight write (#1898)', async () => {
+    const files = new Map<string, string>();
+    let releaseClose!: () => void;
+    let closeStarted = false;
+    const dir: OpfsDirectoryHandleLike = {
+      async getDirectoryHandle() {
+        return dir;
+      },
+      async getFileHandle(name) {
+        return {
+          async getFile() {
+            return {
+              async text() {
+                return files.get(name) ?? '';
+              },
+            };
+          },
+          async createWritable() {
+            let buf = '';
+            return {
+              async write(data: string) {
+                buf += data;
+              },
+              async close() {
+                closeStarted = true;
+                await new Promise<void>((r) => {
+                  releaseClose = r;
+                });
+                files.set(name, buf);
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    const snap = makeSnapshot(key, spec.circumferenceM);
+    const store = createCairnStore({
+      debounceMs: 5_000,
+      getOpfsRoot: async () => dir,
+      indexedDB: null,
+      eventTarget: null,
+    });
+
+    store.save(snap);
+    const flush1 = store.flush();
+    await vi.waitFor(() => {
+      expect(closeStarted).toBe(true);
+    });
+
+    let flush2Resolved = false;
+    const flush2 = store.flush().then(() => {
+      flush2Resolved = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(flush2Resolved).toBe(false);
+
+    releaseClose();
+    await Promise.all([flush1, flush2]);
+    expect(flush2Resolved).toBe(true);
+    expect(files.has(cairnFileNameForRingKey(key))).toBe(true);
+    store.dispose();
+  });
 });
 
 describe('apps/web/cairns/permalink', () => {

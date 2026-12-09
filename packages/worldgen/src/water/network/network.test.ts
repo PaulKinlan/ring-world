@@ -8,8 +8,8 @@ import { discoverJobHandlers } from '../../worker.ts';
 import { prepareProvince, SEG_DRY } from '../carve/prepare.ts';
 import { jobHandler } from '../job.ts';
 import { crossingBetween, provinceCrossings } from './crossings.ts';
-import { FEATURE_KIND } from './features.ts';
-import { LAKE_CLOSED, LAKE_SALTY } from './lakes.ts';
+import { FEATURE_KIND, findFeatures } from './features.ts';
+import { evaporationM, finishLakes, LAKE_CLOSED, LAKE_SALTY, terminalLakesTs } from './lakes.ts';
 import { clearWaterNetworkCache, generateWaterNetwork, packedWaterNetwork } from './network.ts';
 import {
   PACKED_LAKE_BYTES,
@@ -534,6 +534,95 @@ describe('packing', () => {
         ],
       }),
     ).toThrow(RangeError);
+
+    // Nullish network/fields, invalid provinceId, float32 cellM underflow/overflow, and detached buffers throw RangeError.
+    expect(() => packNetwork(null as unknown as WaterNetwork)).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, provinceId: -1 })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, provinceId: 1.5 })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, cellM: 1e-46 })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, cellM: 1e40 })).toThrow(RangeError);
+    expect(() => packNetwork({ ...valid, flags: null as unknown as Uint8Array })).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      packNetwork({ ...valid, crossings: null as unknown as WaterNetwork['crossings'] }),
+    ).toThrow(RangeError);
+    expect(() =>
+      packNetwork({
+        ...valid,
+        lakes: [
+          {
+            levelM: 10,
+            areaM2: 1000,
+            maxDepthM: 5,
+            outletCell: -1,
+            cellCount: 1,
+            flags: 0,
+            polygon: null as unknown as Float32Array,
+          },
+        ],
+      }),
+    ).toThrow(RangeError);
+    const detachable = packNetwork(valid) as ArrayBuffer & { transfer?: () => ArrayBuffer };
+    if (typeof detachable.transfer === 'function') {
+      detachable.transfer();
+      expect(() => unpackNetwork(detachable)).toThrow(RangeError);
+    }
+  });
+
+  it('guards crossings, cache keys, feature foot/OOB bounds, and terminal lake edge cases', () => {
+    const ctx = ctxFor('water-network-guards', 'small');
+
+    // Crossings and network entrypoints validate ctx & provinceId cleanly without polluting cache.
+    expect(crossingBetween(null as never, 0, 1)).toBeNull();
+    expect(crossingBetween(ctx, -1, 0)).toBeNull();
+    expect(crossingBetween(ctx, 1.5, 0)).toBeNull();
+    expect(provinceCrossings(null as never, 0)).toEqual({ inflows: [], outflow: null });
+    expect(provinceCrossings(ctx, -1)).toEqual({ inflows: [], outflow: null });
+    expect(() => generateWaterNetwork(null as never, 0)).toThrow(RangeError);
+    expect(() => generateWaterNetwork(ctx, -1)).toThrow(RangeError);
+    expect(() => generateWaterNetwork(ctx, Number.NaN)).toThrow(RangeError);
+    expect(() => packedWaterNetwork(null as never, 0)).toThrow(RangeError);
+    expect(() => packedWaterNetwork(ctx, 1.5)).toThrow(RangeError);
+
+    // evaporationM guards NaN/Infinity cleanly instead of returning NaN.
+    expect(evaporationM(Number.NaN)).toBe(2.2);
+    expect(evaporationM(Number.POSITIVE_INFINITY)).toBe(2.2);
+
+    // findFeatures guards nullish/empty Build, OOB crossing/cascade cells, and d < 0 without leaking NaN.
+    expect(findFeatures(null as never, [], -1)).toEqual([]);
+    const built = buildTree(ctx, sampleIds(ctx)[0] as number);
+    const oobCrossings = [
+      {
+        dir: 0 as const,
+        from: 0,
+        to: 1,
+        cell: built.build.n + 50,
+        sM: 0,
+        uM: 0,
+        heightM: 5000,
+        dischargeM3s: 100,
+        ephemeral: false,
+      },
+    ];
+    const feats = findFeatures(built.build, oobCrossings, built.build.n + 10);
+    for (const f of feats) {
+      expect(Number.isFinite(f.dropM)).toBe(true);
+      expect(Number.isFinite(f.sRelM)).toBe(true);
+      expect(Number.isFinite(f.uRelM)).toBe(true);
+    }
+
+    // terminalLakesTs and finishLakes guard empty/degenerate basins and nullish Build safely.
+    expect(() =>
+      terminalLakesTs({
+        ...built.build,
+        basins: [
+          { start: 3, end: 3, seed: 0 },
+          { start: 0, end: 1, seed: -1 },
+        ],
+      }),
+    ).not.toThrow();
+    expect(finishLakes(null as never)).toEqual({ lakes: [], lakeIndex: new Uint16Array(0) });
   });
 });
 

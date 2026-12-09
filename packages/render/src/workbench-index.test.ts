@@ -23,7 +23,9 @@ describe('@arcward/render workbench gallery index', () => {
   const cardHrefs = extractCardHrefs(html);
 
   it('links every sibling *.html workbench file with no broken or duplicate hrefs', () => {
-    expect(htmlFiles.length).toBeGreaterThanOrEqual(23);
+    expect(htmlFiles.length).toBeGreaterThanOrEqual(25);
+    expect(htmlFiles).toContain('craft.html');
+    expect(htmlFiles).toContain('world-markings.html');
     expect(htmlFiles).toContain('system-space.html');
 
     const seen = new Set<string>();

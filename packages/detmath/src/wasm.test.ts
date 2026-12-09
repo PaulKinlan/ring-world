@@ -132,6 +132,10 @@ describe('detmath WebAssembly modules (node)', () => {
     expect(() => dsinBatch(xs, new Float64Array(10))).toThrow(RangeError);
     expect(() => dpowBatch(pos, new Float64Array(10))).toThrow(RangeError);
     expect(() => datan2Batch(ys, xs, new Float64Array(10))).toThrow(RangeError);
+    expect(() => datan2Batch(ys, new Float64Array(10))).toThrow(RangeError);
+    expect(dsinBatch(new Float64Array(0)).length).toBe(0);
+    expect(dpowBatch(new Float64Array(0), new Float64Array(0)).length).toBe(0);
+    expect(datan2Batch(new Float64Array(0), new Float64Array(0)).length).toBe(0);
   });
 
   it('preserves unread inputs for forward-overlapping views across chunk boundaries (> 4096)', () => {

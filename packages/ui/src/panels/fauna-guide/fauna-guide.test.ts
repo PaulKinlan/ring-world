@@ -79,4 +79,47 @@ describe('ui-fauna-guide types & normalization helpers', () => {
     expect(formatFaunaGuidePillLabel(normalized)).toBe('Fauna 1/2 · ! 1 scatter');
     expect(summarizeScatterStatus(normalized)).toBe('1 herd scatter alert');
   });
+
+  it('ignores array payloads, normalizes -0 species ids, and guards NaN counters in labels', () => {
+    const fromArray = normalizeFaunaGuideDetail([]);
+    expect(fromArray.active).toBe(false);
+    expect(fromArray.species).toEqual([]);
+
+    const withNegZeroAndArrayItem = normalizeFaunaGuideDetail({
+      active: true,
+      strangeness: -0,
+      species: [
+        [] as unknown as never,
+        {
+          id: -0,
+          name: 'Ring Runner',
+          lineageLabel: 'Clade A',
+          bodyPlan: 'grazer',
+          diet: 'herbivore',
+          activityCycle: 'diurnal',
+          behavior: 'roam',
+          herdCount: 1,
+          creatureCount: 3,
+          scattered: false,
+          discovered: true,
+          cruiseSpeedMps: -0,
+        },
+      ],
+    });
+    expect(Object.is(withNegZeroAndArrayItem.strangeness, 0)).toBe(true);
+    expect(withNegZeroAndArrayItem.species).toHaveLength(1);
+    expect(Object.is(withNegZeroAndArrayItem.species[0]?.id, 0)).toBe(true);
+
+    expect(
+      formatFaunaGuidePillLabel({
+        ...withNegZeroAndArrayItem,
+        discoveredCount: Number.NaN,
+        totalSpeciesCount: Number.POSITIVE_INFINITY,
+        scatterCount: Number.NaN,
+      }),
+    ).toBe('Fauna Guide');
+    expect(summarizeScatterStatus({ ...withNegZeroAndArrayItem, scatterCount: Number.NaN })).toBe(
+      'Herds calm',
+    );
+  });
 });

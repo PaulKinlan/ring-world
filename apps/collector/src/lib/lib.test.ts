@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { batch } from '../test/samples.ts';
-import { fingerprint, topFrames } from './fingerprint.ts';
+import { readLimited, TooLarge } from './body.ts';
+import { fingerprint, normaliseMessage, topFrames } from './fingerprint.ts';
 import {
   scrubAddress,
   scrubFreeText,
   scrubJsonValue,
   scrubPageUrl,
   scrubText,
+  shortHash,
   userAgentClass,
 } from './privacy.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -264,5 +266,33 @@ describe('RateLimiter', () => {
     expect(rl.take('s', Number.NaN)).toBe(true); // 0 left
     expect(rl.take('s', 5000)).toBe(false); // must NOT have gained free refill from 0 -> 5000
     expect(rl.take('s', 6000)).toBe(true); // 1 s past high-water mark refills 1 token
+  });
+
+  it('guards NaN/negative limiter config, non-string privacy/fingerprint inputs, and readLimited limits', async () => {
+    const nanLimiter = new RateLimiter(Number.NaN, Number.NaN, 0);
+    expect(nanLimiter.take('s', 0)).toBe(false);
+    const zeroRefill = new RateLimiter(1, 0, 1);
+    expect(zeroRefill.take('a', 0)).toBe(true);
+    expect(zeroRefill.take('a', 10_000)).toBe(false);
+    expect(zeroRefill.take('b', 10_000)).toBe(true);
+    expect(zeroRefill.take(null as unknown as string, 0)).toBe(false);
+
+    expect(normaliseMessage(null as unknown as string)).toBe('');
+    expect(topFrames('at f (a.js:1:1)\nat g (b.js:2:2)', 0)).toEqual([]);
+    expect(topFrames('at f (a.js:1:1)\nat g (b.js:2:2)', Number.NaN)).toEqual([]);
+    expect(topFrames(null as unknown as string, 3)).toEqual([]);
+
+    expect(scrubText(null as unknown as string, 10)).toBe('');
+    expect(scrubText('hello', Number.NaN)).toBe('…');
+    expect(await scrubFreeText(null as unknown as string, 10)).toBe('');
+    expect(await scrubAddress(null as unknown as string)).toBe('');
+    expect(await shortHash(null as unknown as string, Number.NaN)).toHaveLength(16);
+
+    const req = new Request('https://arcward.app/obs', {
+      method: 'POST',
+      headers: { 'Content-Length': '5' },
+      body: 'hello',
+    });
+    await expect(readLimited(req, Number.NaN)).rejects.toBeInstanceOf(TooLarge);
   });
 });

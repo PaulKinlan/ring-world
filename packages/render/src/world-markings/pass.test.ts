@@ -476,6 +476,8 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     expect(WORLD_MARKINGS_SHADER_WGSL).toContain('smoothstep(fadeStart, drawDist, camDist)');
     expect(decalBodyWgsl).not.toContain('select(1.0, shadowAt(');
     expect(decalBodyWgsl).toContain('if (ndotl > 0.0 && sunVis > 0.001)');
+    expect(decalBodyWgsl).toContain('lightInvExtent');
+    expect(decalBodyWgsl).toContain('if (dot(d.emissiveShelter.rgb, d.emissiveShelter.rgb) > 0.0)');
 
     // 2. Non-finite maxDistM/maxVisible returns 0; malformed items lacking pos/normal/tangent are skipped cleanly.
     const out = new Float32Array(4 * DECAL_INSTANCE_FLOATS);
@@ -572,6 +574,9 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     ).toThrow('end failed');
     const att = [...((capturedDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [])][0];
     expect(att?.view).toBeUndefined();
+    const dsAtt = (capturedDesc as GPURenderPassDescriptor | null)?.depthStencilAttachment;
+    expect(dsAtt?.depthReadOnly).toBe(true);
+    expect(dsAtt?.view).toBeUndefined();
     pass.destroy();
   });
 });

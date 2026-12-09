@@ -27,13 +27,14 @@ class FootstepProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<FootstepWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<FootstepWorkletOptions>;
     if (opts.initialParams) sanitizeFootstepParams(opts.initialParams, this.#params);
     this.#voice = new FootstepVoice(sampleRate, opts.seed ?? 0x9e37_79b9, this.#params);
-    this.port.onmessage = (ev: MessageEvent<FootstepIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<FootstepIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: FootstepIn): void {
+  #onMessage(m: FootstepIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'trigger':
         this.#voice.trigger(m.material, m.kind, m.intensity, m.pan);
@@ -49,7 +50,11 @@ class FootstepProcessor extends AudioWorkletProcessor {
           activeVoices: this.#voice.activeVoices,
           totalTriggered: this.#voice.totalTriggered,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':

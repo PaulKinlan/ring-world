@@ -6,5 +6,6 @@ describe('mobileLayoutUiApi', () => {
     expect(mobileLayoutUiApi({ flags: [] })).toEqual({});
     expect(mobileLayoutUiApi({ flags: ['input-touch-and-drag-look'] })).toEqual({});
     expect(mobileLayoutUiApi({ flags: [MOBILE_LAYOUT_FLAG] })).toEqual({ mobileLayout: true });
+    expect(mobileLayoutUiApi({ flags: undefined as unknown as string[] })).toEqual({});
   });
 });

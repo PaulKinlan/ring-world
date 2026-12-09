@@ -60,12 +60,13 @@ export function startChimeAudio(
   ctx: BaseAudioContext,
   opts: StartChimeOptions = {},
 ): ChimeAudioHandle {
+  const safeOpts: StartChimeOptions = opts && typeof opts === 'object' ? opts : {};
   const output = ctx.createGain();
-  output.gain.value = opts.volume === undefined ? 0.7 : clampFinite(opts.volume, 0, 2, 0);
+  output.gain.value = safeOpts.volume === undefined ? 0.7 : clampFinite(safeOpts.volume, 0, 2, 0);
   output.connect(ctx.destination);
 
-  const currentParams = sanitizeChimeParams(opts.initialParams ?? {}, emptyChimeParams());
-  const sharedAlloc = opts.forceCopyParams ? null : createChimeBuffer();
+  const currentParams = sanitizeChimeParams(safeOpts.initialParams ?? {}, emptyChimeParams());
+  const sharedAlloc = safeOpts.forceCopyParams ? null : createChimeBuffer();
   const sharedParamsBuf = sharedAlloc?.shared ? (sharedAlloc.buffer as SharedArrayBuffer) : null;
   const sharedParamsViews: ChimeViews | null =
     sharedParamsBuf && sharedAlloc ? sharedAlloc.views : null;
@@ -160,7 +161,8 @@ export function startChimeAudio(
     }
     node = workletNode;
     workletNode.port.onmessage = (ev: MessageEvent<ChimeOut>) => {
-      const m = ev.data;
+      const m = ev?.data;
+      if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);
@@ -192,6 +194,7 @@ export function startChimeAudio(
     if (pStats) {
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
+      (timer as { unref?: () => void }).unref?.();
     }
     obs.event('audio.chimes.start', {
       sharedParams: sharedParamsBuf !== null,
@@ -221,7 +224,11 @@ export function startChimeAudio(
       try {
         output.gain.setTargetAtTime(safe, t, 0.05);
       } catch {
-        output.gain.value = safe;
+        try {
+          output.gain.value = safe;
+        } catch {
+          // Ignore InvalidStateError if the AudioContext closed concurrently.
+        }
       }
     },
     setParams(patch: Readonly<Partial<ChimeParams>>) {

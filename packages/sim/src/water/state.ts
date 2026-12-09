@@ -12,8 +12,8 @@ export const SIM_WATER_FLAG = 'sim-water';
 export const NO_SIM_WATER_FLAG = 'no-sim-water';
 
 /** True unless `?flags=no-sim-water` turned water off for this world. */
-export function waterEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return !world.flags.has(NO_SIM_WATER_FLAG);
+export function waterEnabled(world: { flags?: ReadonlySet<string> } | null | undefined): boolean {
+  return !world?.flags?.has(NO_SIM_WATER_FLAG);
 }
 
 /** How the controller moves the player this tick, from the water depth over the bed. */
@@ -78,8 +78,10 @@ export function sharedRingContext(spec: RingSpec): RingContext {
 }
 
 /** True when `ring` carries the full valid RingSpec metadata `@arcward/worldgen` needs. */
-function isFullRingSpec(ring: RingSpec): boolean {
+function isFullRingSpec(ring: RingSpec | null | undefined): ring is RingSpec {
   return (
+    ring != null &&
+    typeof ring === 'object' &&
     typeof ring.seed === 'bigint' &&
     typeof ring.ringClass === 'string' &&
     Number.isFinite(ring.circumferenceM) &&
@@ -94,8 +96,12 @@ export function defaultWaterForRing(ring: RingSpec): Water | null {
   if (!isFullRingSpec(ring)) return null;
   let w = waterCache.get(ring);
   if (!w) {
-    w = createWater(sharedRingContext(ring));
-    waterCache.set(ring, w);
+    try {
+      w = createWater(sharedRingContext(ring));
+      waterCache.set(ring, w);
+    } catch {
+      return null;
+    }
   }
   return w;
 }

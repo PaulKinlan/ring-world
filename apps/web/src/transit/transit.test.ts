@@ -13,8 +13,11 @@ import {
 import {
   clampShadowFlickerHz,
   computePhysicalCarriageSpeedMps,
+  computeTransitRidePhase,
   effectiveGravityG,
+  formatStationName,
   isWeightlessRegime,
+  resolveEffectiveSegmentStates,
   sampleCompressedRidePose,
   TRANSIT_RIDE_ACTION_EVENT,
   TRANSIT_RIDE_EVENT,
@@ -22,6 +25,7 @@ import {
   type TransitRideActionDetail,
   type TransitRidePanelDetail,
   WCAG_MAX_SHADOW_FLICKER_HZ,
+  worstSegmentState,
 } from './contract.ts';
 import {
   attachTransitRideRenderBridge,
@@ -614,5 +618,153 @@ describe('transit/boot end-to-end controller (#1355)', () => {
 
     boot.stop();
     await new Promise((r) => setTimeout(r, 20));
+  });
+
+  it('guards contract helpers, hotkey IME/Shadow DOM/aria-modal, and render-bridge port dedupe', async () => {
+    expect(computeTransitRidePhase(Number.NaN, false)).toBe('boarding');
+    expect(resolveEffectiveSegmentStates(null as unknown as { hops: [] }, new Set())).toEqual([]);
+    expect(worstSegmentState(null as unknown as [])).toBe('intact');
+
+    const badSpec = {
+      circumferenceM: 0,
+      light: { kind: 'squares', plates: { count: Number.NaN } },
+    } as unknown as RingSpec;
+    const station = {
+      id: 'st:0:0',
+      kind: 'surface-hub' as const,
+      nameSeed: 1,
+      surfacePos: { ts0: 0, s: -0, u: 0, h: 0 },
+      vaultPos: { ts0: 0, s: 0, u: 0, h: -20 },
+      lineIds: [],
+      accessibleFromSurface: true,
+    };
+    const formatted = formatStationName(badSpec, station);
+    expect(formatted).not.toContain('NaN');
+    expect(formatted).toContain('(0 km)');
+
+    const makeModalDoc = (visible: boolean) =>
+      ({
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) =>
+          sel === '[aria-modal="true"]:not([hidden])' && visible ? {} : null,
+      }) as unknown as Document;
+
+    expect(
+      shouldIgnoreTransitHotkey(
+        {
+          code: TRANSIT_HOTKEY_CODE,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: true,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreTransitHotkey(
+        {
+          code: TRANSIT_HOTKEY_CODE,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          composedPath: () => [{ tagName: 'INPUT', type: 'search' } as unknown as EventTarget],
+          target: { tagName: 'SHADOW-HOST' } as unknown as EventTarget,
+        } as unknown as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreTransitHotkey(
+        {
+          code: TRANSIT_HOTKEY_CODE,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(true),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreTransitHotkey(
+        {
+          code: TRANSIT_HOTKEY_CODE,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(false);
+
+    expect(isTransitRidePortMessage([])).toBe(false);
+    const scope = new FakeEventTarget();
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    let calls = 0;
+    const pass = {
+      name: 'transit-ride',
+      order: 325,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setRideTelemetry(t: unknown) {
+        if (t !== null) calls++;
+      },
+    } as unknown as RenderPass;
+    const hooks = attachTransitRideRenderBridge(scope as unknown as WorkerScope);
+    hooks.onPasses?.([pass], spec);
+    const ch = new MessageChannel();
+    const sender = createTransitRideSender(ch.port1);
+    scope.dispatchEvent(
+      new MessageEvent('message', { data: { __arcwardTransitRidePort: true, port: ch.port2 } }),
+    );
+    scope.dispatchEvent(
+      new MessageEvent('message', { data: { __arcwardTransitRidePort: true, port: ch.port2 } }),
+    );
+    calls = 0;
+    sender.send(ringKey(spec), {
+      phase: 'riding',
+      direction: 'spinward',
+      isRimExpress: false,
+      progress: 0.5,
+      visualSpeedMps: 200,
+      effectiveG: 1,
+      weightless: false,
+      altitudeM: 12,
+      flicker: {
+        sunVisible: 1,
+        dayNightTransitionsPerS: 0,
+        flickerHz: 0,
+        bandPhase: 0,
+        safePulseGain: 1,
+        epilepsySafeClamped: false,
+      },
+      reducedMotion: false,
+    } as TransitRideRenderTelemetry);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(calls).toBe(1);
+    expect(() => hooks.onRing?.(null as unknown as RingSpec)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.(null as unknown as readonly RenderPass[], null as unknown as RingSpec),
+    ).not.toThrow();
+    sender.close();
+    ch.port2.close();
   });
 });

@@ -26,6 +26,17 @@ const GAIN_SMOOTH_S = 0.02;
 const PEAK_CEILING = 0.5;
 const LN_1000 = 6.907755278982137;
 
+function softLimit(raw: number): number {
+  if (raw === 0) return 0;
+  if (!Number.isFinite(raw)) {
+    return raw > 0 ? PEAK_CEILING : raw < 0 ? -PEAK_CEILING : 0;
+  }
+  const abs = raw < 0 ? -raw : raw;
+  const limited = (PEAK_CEILING * raw) / (PEAK_CEILING + abs);
+  const flushed = flushDenormal(limited);
+  return flushed === 0 ? 0 : flushed;
+}
+
 export class ChimeVoice {
   readonly sampleRate: number;
   frames = 0;
@@ -164,7 +175,7 @@ export class ChimeVoice {
     n: number,
     params: Readonly<Partial<ChimeParams>>,
   ): void {
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (!left || !Number.isFinite(n) || n <= 0) return;
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 
@@ -255,11 +266,7 @@ export class ChimeVoice {
         sumR += tube * (panRArr[k] ?? 0);
       }
 
-      const rawL = sumL * g;
-      const outL =
-        rawL === 0 ? 0 : (PEAK_CEILING * rawL) / (PEAK_CEILING + (rawL < 0 ? -rawL : rawL));
-      const flushedL = flushDenormal(outL);
-      const cleanL = flushedL === 0 ? 0 : flushedL;
+      const cleanL = softLimit(sumL * g);
       left[i] = cleanL;
       const absL = cleanL < 0 ? -cleanL : cleanL;
       if (absL > maxOut) maxOut = absL;
@@ -268,11 +275,7 @@ export class ChimeVoice {
         if (mono) {
           right[i] = cleanL;
         } else {
-          const rawR = sumR * g;
-          const outR =
-            rawR === 0 ? 0 : (PEAK_CEILING * rawR) / (PEAK_CEILING + (rawR < 0 ? -rawR : rawR));
-          const flushedR = flushDenormal(outR);
-          const cleanR = flushedR === 0 ? 0 : flushedR;
+          const cleanR = softLimit(sumR * g);
           right[i] = cleanR;
           const absR = cleanR < 0 ? -cleanR : cleanR;
           if (absR > maxOut) maxOut = absR;
@@ -287,7 +290,7 @@ export class ChimeVoice {
       oy2Arr[k] = flushDenormal(oy2Arr[k] ?? 0);
     }
 
-    this.#currentGain = g <= 1e-7 && targetGain === 0 ? 0 : g;
+    this.#currentGain = g <= 1e-7 && targetGain === 0 ? 0 : flushDenormal(g);
     this.#chimeLevel = maxOut;
     this.frames += count;
   }

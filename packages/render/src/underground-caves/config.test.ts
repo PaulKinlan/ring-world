@@ -108,4 +108,44 @@ describe('underground-caves deterministic config (#1111)', () => {
     expect(caveGlowCountForQuality('low')).toBe(CAVE_GLOW_LOW_COUNT);
     expect(caveGlowCountForQuality('high')).toBe(CAVE_GLOW_HIGH_COUNT);
   });
+
+  it('keeps wrap fractions strictly inside [0, 1) without -0 and guards nullish/negative uniform inputs (#2068)', () => {
+    const wrap = { sFrac: 0, uFrac: 0, hFrac: 0 };
+    computeCaveWrapInto(-1e-17, -24, -14, wrap);
+    expect(wrap.sFrac).toBe(0);
+    expect(Object.is(wrap.sFrac, -0)).toBe(false);
+    expect(wrap.uFrac).toBe(0);
+    expect(Object.is(wrap.uFrac, -0)).toBe(false);
+    expect(wrap.hFrac).toBe(0);
+    expect(Object.is(wrap.hFrac, -0)).toBe(false);
+
+    const state = createCaveGlowState();
+    computeCaveGlowStateInto(null as unknown as RingSpec, 25, 0.8, state);
+    expect(state.fungalGain).toBe(0);
+    expect(state.mineralGain).toBeGreaterThan(0);
+
+    const out = new Float32Array(CAVE_GLOW_UNIFORM_FLOATS);
+    const badState = createCaveGlowState();
+    badState.fungalRgb = [-1, Number.NaN, 2];
+    badState.mineralRgb = [Number.NEGATIVE_INFINITY, -0.5, 1];
+    badState.emberRgb = [0.5, -2, Number.POSITIVE_INFINITY];
+    packCaveGlowUniforms(
+      out,
+      null as unknown as { sFrac: number; uFrac: number; hFrac: number },
+      0,
+      0,
+      0,
+      Number.NaN,
+      badState,
+    );
+    for (let i = 0; i < out.length; i++) {
+      expect(Number.isFinite(out[i]), `uniform[${i}]`).toBe(true);
+    }
+    expect(out[6]).toBeGreaterThanOrEqual(0);
+    expect(out[6]).toBeLessThan(1);
+    expect(out[24]).toBe(0);
+    expect(out[25]).toBeCloseTo(0.9, 5);
+    expect(out[29]).toBe(0);
+    expect(out[33]).toBe(0);
+  });
 });
