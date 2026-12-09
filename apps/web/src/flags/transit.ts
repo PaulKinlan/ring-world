@@ -80,7 +80,7 @@ const flag: FeatureFlag = {
           if (renderPort) closePortQuietly(renderPort);
           return;
         }
-        handle = attachTransitBoot(app, { renderPort });
+        handle = attachTransitBoot(app, { renderPort, progressiveTrunkScan: true });
       },
       () => {
         if (renderPort) closePortQuietly(renderPort);
