@@ -26,11 +26,11 @@ Players can dig and build structures (decision `2026-12-07-digging-and-building`
 Proposed approach in 10: height field far away, editable volume near the player,
 modular building parts, the ring foundation as an undiggable floor.
 
-## D5. Rendering engine: prototype decided, engine still to choose
+## D5. Rendering engine: decided
 
-The step 3 prototype is built on raw WebGPU (0012). The engine is chosen after it.
-Leaning towards Three.js as the host for models, animation and UI, with sky and terrain
-as our own shaders. Babylon.js and staying fully custom remain possible.
+Raw WebGPU is a hard requirement (Paul, 2026-12-09). Arcward keeps its own renderer for
+everything, models included; no rendering engine is added (decision
+`2026-12-09-own-renderer-for-models`, which follows 0012).
 
 ## D6. Language for world generation: decided
 
