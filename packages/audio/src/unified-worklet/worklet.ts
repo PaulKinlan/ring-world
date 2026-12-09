@@ -5,6 +5,7 @@ import {
   drainUnifiedTriggers,
   readUnifiedDroppedTriggers,
   readUnifiedParamsInto,
+  readUnifiedSeqlockSeq,
   type UnifiedSharedViews,
   unifiedSharedViews,
 } from './shared.ts';
@@ -51,6 +52,7 @@ class UnifiedMixerProcessor extends AudioWorkletProcessor {
   readonly #monoScratch = new Float32Array(128);
   #blocks = 0;
   #seqlockTornReads = 0;
+  #lastSeq = 0;
   #stopped = false;
 
   constructor(options?: AudioWorkletNodeOptions) {
@@ -133,13 +135,17 @@ class UnifiedMixerProcessor extends AudioWorkletProcessor {
     if (!outL || outL.length === 0) return true;
     const n = outL.length;
 
-    // 1. Lock-free SAB parameter & SPSC trigger ingestion (0 allocations).
+    // 1. Lock-free SAB parameter & SPSC trigger ingestion (0 allocations when unchanged).
     if (this.#shared) {
-      const readRes = readUnifiedParamsInto(this.#shared, this.#sabParamsScratch);
-      if (readRes === 'ok') {
-        this.#dsp.setParams(this.#sabParamsScratch);
-      } else if (readRes === 'torn') {
-        this.#seqlockTornReads++;
+      const seq = readUnifiedSeqlockSeq(this.#shared);
+      if (seq !== 0 && seq !== this.#lastSeq) {
+        const readRes = readUnifiedParamsInto(this.#shared, this.#sabParamsScratch);
+        if (readRes === 'ok') {
+          this.#lastSeq = readUnifiedSeqlockSeq(this.#shared);
+          this.#dsp.setParams(this.#sabParamsScratch);
+        } else if (readRes === 'torn') {
+          this.#seqlockTornReads++;
+        }
       }
       drainUnifiedTriggers(this.#shared, this.#triggerScratch, (t) => {
         this.#dsp.triggerVoice(t);

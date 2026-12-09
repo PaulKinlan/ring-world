@@ -111,10 +111,12 @@ export function writeUnifiedParams(
   const safe = sanitizeUnifiedMixerParams(params, base);
   const { i32, f32, isShared } = views;
 
+  let prevEven = 0;
   if (isShared) {
-    Atomics.add(i32, UNIFIED_SEQ_INDEX, 1); // odd: write in progress
+    prevEven = Atomics.add(i32, UNIFIED_SEQ_INDEX, 1); // odd: write in progress
   } else {
-    i32[UNIFIED_SEQ_INDEX] = ((i32[UNIFIED_SEQ_INDEX] ?? 0) + 1) | 0;
+    prevEven = i32[UNIFIED_SEQ_INDEX] ?? 0;
+    i32[UNIFIED_SEQ_INDEX] = (prevEven + 1) | 0;
   }
 
   f32[P_MASTER_GAIN] = safe.masterGain;
@@ -133,14 +135,12 @@ export function writeUnifiedParams(
   f32[P_DUCK] = safe.duck;
   f32[P_MONO] = safe.mono ? 1 : 0;
 
+  // Single atomic jump -1 -> +2 when prevEven === -2 so seq never transiently reads 0.
+  const finishDelta = prevEven === -2 ? 3 : 1;
   if (isShared) {
-    const prevOdd = Atomics.add(i32, UNIFIED_SEQ_INDEX, 1);
-    // If int32 wrapped from -1 -> 0, skip 0 so 0 remains reserved for virgin unwritten memory.
-    if (prevOdd === -1) Atomics.add(i32, UNIFIED_SEQ_INDEX, 2);
+    Atomics.add(i32, UNIFIED_SEQ_INDEX, finishDelta);
   } else {
-    let next = ((i32[UNIFIED_SEQ_INDEX] ?? 0) + 1) | 0;
-    if (next === 0) next = 2;
-    i32[UNIFIED_SEQ_INDEX] = next;
+    i32[UNIFIED_SEQ_INDEX] = ((i32[UNIFIED_SEQ_INDEX] ?? 0) + finishDelta) | 0;
   }
 }
 
