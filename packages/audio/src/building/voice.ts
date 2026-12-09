@@ -183,11 +183,15 @@ export class BuildingVoice {
     frames: number,
     params: Readonly<BuildingAudioParams>,
   ): void {
-    const n = Math.min(frames, left.length);
+    if (!Number.isFinite(frames) || frames <= 0) return;
+    const n = Math.min(Math.floor(frames), left.length, right ? right.length : left.length);
     if (n <= 0) return;
 
     const air = clampFinite(params.airDensity, 0, 1.5, 1);
     if (air <= 0.005) {
+      this.#slotAmp.fill(0);
+      this.#windLp.reset();
+      this.#noiseBp.reset();
       left.fill(0, 0, n);
       if (right) right.fill(0, 0, n);
       return;
@@ -199,7 +203,7 @@ export class BuildingVoice {
     const targetBeacon = clamp01(params.beaconWarmth);
     const mono = Boolean(params.mono);
 
-    const smoothStep = 1 - Math.exp(-dt * 12);
+    const smoothStep = 1 - Math.exp(-n * dt * 12);
     this.#smoothedEnclosure += (targetEnc - this.#smoothedEnclosure) * smoothStep;
     this.#smoothedWind += (targetWind - this.#smoothedWind) * smoothStep;
     this.#smoothedBeacon += (targetBeacon - this.#smoothedBeacon) * smoothStep;

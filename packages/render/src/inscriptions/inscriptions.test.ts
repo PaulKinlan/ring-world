@@ -1,6 +1,8 @@
+import { emptyViewState, type FrameContext } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { buildFallbackGlyphScript, GLYPH_SDF_SURFACE, rasterizeGlyphAtlasInto } from './atlas.ts';
 import {
@@ -8,6 +10,7 @@ import {
   generateProceduralInscriptions,
   packVisibleInscriptionsInto,
 } from './batch.ts';
+import createInscriptionPass, { INSCRIPTIONS_SHADER_WGSL, type InscriptionPass } from './pass.ts';
 import {
   GLYPH_ATLAS_HEIGHT,
   GLYPH_ATLAS_WIDTH,
@@ -126,5 +129,217 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
       `[render-inscriptions #1347] pack 256->64 OBBs: ${m.ms.toFixed(4)} ms normalised=${m.normalisedMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, real budget=0.250 ms)`,
     );
     expect(m.normalisedMs).toBeLessThan(2.5);
+  });
+
+  it('produces an orthonormal OBB basis even when tangent is collinear with normal (#1476)', () => {
+    const ring = debugRing();
+    const cam = { ts0: 0, s: 0, u: 0, h: 0 };
+    const scratch = createInscriptionPackScratch(4);
+
+    const visible = packVisibleInscriptionsInto(
+      [
+        {
+          siteId: 'collinear-y',
+          pos: { ts0: 0, s: 5, u: 0, h: 0 },
+          concepts: ['station'],
+          normal: [0, 1, 0],
+          tangent: [0, 1, 0],
+        },
+        {
+          siteId: 'collinear-x',
+          pos: { ts0: 0, s: 6, u: 0, h: 0 },
+          concepts: ['depth'],
+          normal: [1, 0, 0],
+          tangent: [1, 0, 0],
+        },
+      ],
+      cam,
+      ring.circumferenceM,
+      new Set(),
+      scratch,
+      1,
+    );
+
+    expect(visible).toBe(2);
+    for (let k = 0; k < 2; k++) {
+      const base = k * INSCRIPTION_INSTANCE_FLOATS;
+      const tx = scratch.instanceData[base + 4] ?? 0;
+      const ty = scratch.instanceData[base + 5] ?? 0;
+      const tz = scratch.instanceData[base + 6] ?? 0;
+      const bx = scratch.instanceData[base + 8] ?? 0;
+      const by = scratch.instanceData[base + 9] ?? 0;
+      const bz = scratch.instanceData[base + 10] ?? 0;
+      const nx = scratch.instanceData[base + 12] ?? 0;
+      const ny = scratch.instanceData[base + 13] ?? 0;
+      const nz = scratch.instanceData[base + 14] ?? 0;
+
+      expect(Math.hypot(tx, ty, tz)).toBeCloseTo(1, 5);
+      expect(Math.hypot(bx, by, bz)).toBeCloseTo(1, 5);
+      expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 5);
+      expect(Math.abs(tx * nx + ty * ny + tz * nz)).toBeLessThan(1e-5);
+      expect(Math.abs(bx * nx + by * ny + bz * nz)).toBeLessThan(1e-5);
+      expect(Math.abs(tx * bx + ty * by + tz * bz)).toBeLessThan(1e-5);
+    }
+  });
+
+  it('guards depth/normalRough dimensions and chisel/sun normalize lengths in WGSL (#1476)', () => {
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('if (nrDims.x > 0 && nrDims.y > 0)');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(chiselLen2, 1e-8))');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(sunLen2, 1e-8))');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('chiselLen2 > 1e-8');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('sunLen2 > 1e-8');
+  });
+
+  it('supports re-init after destroy, destroys old resources on repeated init, skips stale normalRoughness when prepassRan is false, and clears colorAttachment.view on beginRenderPass throw (#1476)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', { STORAGE: 128, UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+
+    try {
+      let buffersCreated = 0;
+      let buffersDestroyed = 0;
+      let texturesCreated = 0;
+      let texturesDestroyed = 0;
+      let lastBindGroupEntries: readonly GPUBindGroupEntry[] = [];
+      const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
+      let deferPipeline = false;
+
+      const makeDevice = () =>
+        ({
+          createShaderModule: () => ({}) as GPUShaderModule,
+          createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+          createPipelineLayout: () => ({}) as GPUPipelineLayout,
+          createRenderPipelineAsync: () =>
+            deferPipeline
+              ? new Promise<GPURenderPipeline>((resolve) => {
+                  pendingResolvers.push(resolve);
+                })
+              : Promise.resolve({} as GPURenderPipeline),
+          createBuffer: () => {
+            buffersCreated++;
+            return {
+              destroy: () => {
+                buffersDestroyed++;
+              },
+            } as unknown as GPUBuffer;
+          },
+          createTexture: () => {
+            texturesCreated++;
+            return {
+              createView: () =>
+                ({ id: `tex-view-${texturesCreated}` }) as unknown as GPUTextureView,
+              destroy: () => {
+                texturesDestroyed++;
+              },
+            } as unknown as GPUTexture;
+          },
+          createSampler: () => ({}) as GPUSampler,
+          createBindGroup: (desc: GPUBindGroupDescriptor) => {
+            lastBindGroupEntries = [...desc.entries];
+            return {} as GPUBindGroup;
+          },
+          queue: {
+            writeBuffer: () => {},
+            writeTexture: () => {},
+          },
+        }) as unknown as GPUDevice;
+
+      const device = makeDevice();
+      const ring = debugRing();
+      const pass = createInscriptionPass() as InscriptionPass;
+      pass.setInscriptions([
+        {
+          siteId: 'test-plaque',
+          pos: { ts0: 0, s: 8, u: 0, h: 2 },
+          concepts: ['station', 'depth'],
+          normal: [-1, 0, 0],
+        },
+      ]);
+
+      // 1. Stale concurrent init cancelled by destroy() must not allocate buffers/textures.
+      deferPipeline = true;
+      const staleInit = pass.init(device, ring);
+      pass.destroy();
+      for (const resolve of pendingResolvers) resolve({} as GPURenderPipeline);
+      await staleInit;
+      expect(buffersCreated).toBe(0);
+      expect(texturesCreated).toBe(0);
+
+      // 2. Re-init after destroy() must succeed (previously bricked by #destroyed remaining true).
+      deferPipeline = false;
+      await pass.init(device, ring);
+      expect(buffersCreated).toBe(2);
+      expect(texturesCreated).toBe(2);
+
+      // 3. Second init() without explicit destroy() must clean up all prior buffers/textures.
+      await pass.init(device, ring);
+      expect(buffersDestroyed).toBe(2);
+      expect(texturesDestroyed).toBe(2);
+      expect(buffersCreated).toBe(4);
+      expect(texturesCreated).toBe(4);
+
+      // 4. When hifiCtx.prepassRan === false, stale targets.views.normalRoughness must not be bound.
+      const staleNrView = { id: 'stale-nr' } as unknown as GPUTextureView;
+      const colorView = { id: 'scene-color' } as unknown as GPUTextureView;
+      const depthView = { id: 'scene-depth' } as unknown as GPUTextureView;
+      let lastPassDesc: GPURenderPassDescriptor | null = null;
+      const makeCtx = (prepassRan: boolean, throwOnBegin = false): HifiFrameContext => {
+        const base: FrameContext = {
+          device,
+          encoder: {
+            beginRenderPass: (desc: GPURenderPassDescriptor) => {
+              lastPassDesc = desc;
+              if (throwOnBegin) throw new Error('simulated beginRenderPass failure');
+              return {
+                setPipeline: () => {},
+                setBindGroup: () => {},
+                draw: () => {},
+                end: () => {},
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView,
+          depthView,
+          frameUniforms: {} as GPUBuffer,
+          view: { ...emptyViewState(), s: 0, u: 0, h: 2 },
+          origin: { absS: 0, u: 0, h: 2 },
+          ring,
+          width: 1280,
+          height: 720,
+          timeS: 1,
+          quality: 'high',
+        };
+        return {
+          ...base,
+          prepassRan,
+          targets: {
+            views: { normalRoughness: staleNrView },
+          } as unknown as HifiFrameContext['targets'],
+        };
+      };
+
+      pass.encode(makeCtx(false));
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      const nrEntryWhenPrepassFalse = lastBindGroupEntries.find((e) => e.binding === 3);
+      expect(nrEntryWhenPrepassFalse?.resource).not.toBe(staleNrView);
+
+      pass.encode(makeCtx(true));
+      const nrEntryWhenPrepassTrue = lastBindGroupEntries.find((e) => e.binding === 3);
+      expect(nrEntryWhenPrepassTrue?.resource).toBe(staleNrView);
+
+      // 5. beginRenderPass throw must still clear #colorAttachment.view in finally.
+      expect(() => pass.encode(makeCtx(true, true))).toThrow('simulated beginRenderPass failure');
+      const colorAtt = [
+        ...((lastPassDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      expect(colorAtt?.view).toBeUndefined();
+
+      pass.destroy();
+      expect(buffersDestroyed).toBe(4);
+      expect(texturesDestroyed).toBe(4);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
