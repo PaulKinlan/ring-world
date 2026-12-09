@@ -469,4 +469,67 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
 
     pass.destroy();
   });
+
+  it('coalesces into readOnlyDepth sharedColorPass with read-only depth pipeline and falls back standalone on writable depth (#2080)', async () => {
+    const gpu = makeMockGpu();
+    const pipeByDesc = new WeakMap<GPURenderPipeline, string>();
+    let seq = 0;
+    gpu.device.createRenderPipelineAsync = (async (desc: GPURenderPipelineDescriptor) => {
+      const p = { tag: `${desc.label ?? 'pipe'}#${++seq}` } as unknown as GPURenderPipeline;
+      pipeByDesc.set(p, desc.label ?? '');
+      return p;
+    }) as typeof gpu.device.createRenderPipelineAsync;
+
+    const boundPipes: string[] = [];
+    const makeTrackedPass = (): GPURenderPassEncoder =>
+      ({
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setPipeline: (p: GPURenderPipeline) => {
+          boundPipes.push(pipeByDesc.get(p) ?? 'unknown');
+        },
+        setBindGroup: () => {},
+        setVertexBuffer: () => {},
+        draw: () => {},
+        drawIndirect: () => {},
+        end: () => {},
+      }) as unknown as GPURenderPassEncoder;
+
+    const pass = new CloudsPass({ noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 } });
+    await pass.init(gpu.device, RING);
+
+    const baseCtx = gpu.makeCtx({ width: 256, height: 144, shared: false, frameSeq: 1 });
+    // 1. Read-only depth sharedColorPass (e.g. AtmospherePass host) coalesces with 0 standalone passes.
+    const roCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: { encoder: makeTrackedPass(), hasDepth: true, hasReadOnlyDepth: true },
+    };
+    pass.encode(roCtx);
+    expect(gpu.standaloneDescs).toHaveLength(0);
+    expect(boundPipes).toEqual(['clouds composite (ro-depth)']);
+
+    // 2. Depthless sharedColorPass still selects the depthless composite pipeline.
+    boundPipes.length = 0;
+    const depthlessCtx: HifiFrameContext = {
+      ...baseCtx,
+      frameSeq: 2,
+      sharedColorPass: { encoder: makeTrackedPass(), hasDepth: false },
+    };
+    pass.encode(depthlessCtx);
+    expect(gpu.standaloneDescs).toHaveLength(0);
+    expect(boundPipes).toEqual(['clouds composite']);
+
+    // 3. Writable depth sharedColorPass (hasDepth: true, hasReadOnlyDepth absent) opens standalone pass.
+    boundPipes.length = 0;
+    const writableCtx: HifiFrameContext = {
+      ...baseCtx,
+      frameSeq: 3,
+      sharedColorPass: { encoder: makeTrackedPass(), hasDepth: true },
+    };
+    pass.encode(writableCtx);
+    expect(gpu.standaloneDescs).toHaveLength(1);
+    expect(boundPipes).toEqual([]);
+
+    pass.destroy();
+  });
 });

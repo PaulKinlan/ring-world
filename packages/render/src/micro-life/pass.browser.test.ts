@@ -227,7 +227,29 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
     expect(passNoDepthOcc.lastCoalesced).toBe(true);
     expect(sumRgb(noDepthOccFrame.rgba)).toBe(0);
 
-    // 3. Depth-attached host (hasDepth=true): falls back safely without validation errors.
+    const writableDepthHost = (): RenderPass => ({
+      name: 'test-writable-depth-host',
+      order: PASS_ORDER.water,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'writable-depth-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: {
+            view: ctx.depthView,
+            depthLoadOp: 'load',
+            depthStoreOp: 'store',
+            depthReadOnly: false,
+          },
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+
+    // 3. Read-only depth host (AtmospherePass, hasDepth=true, hasReadOnlyDepth=true): coalesces cleanly
+    //    into the shared pass while preserving reversed-Z depth occlusion (#2080).
     const passDepth = createMicroLife() as MicroLifePass;
     const rDepth = new Renderer({
       size: { width: 96, height: 54 },
@@ -245,8 +267,29 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
     await rDepth.start();
     passDepth.setDebugOverride({ skyLight: 0.02, sunVisible: 0, gustStrength: 0.5 });
     const depthOccFrame = await captureFrame(rDepth);
-    expect(passDepth.lastCoalesced).toBe(false);
+    expect(passDepth.lastCoalesced).toBe(true);
     expect(sumRgb(depthOccFrame.rgba)).toBe(0);
+
+    // 3b. Writable depth host (hasDepth=true, hasReadOnlyDepth=false): falls back standalone safely.
+    const passWritableDepth = createMicroLife() as MicroLifePass;
+    const rWritableDepth = new Renderer({
+      size: { width: 96, height: 54 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-near-occluder', module: { default: () => nearDepthOccluderPass() } },
+        { id: 'test-writable-depth-host', module: { default: writableDepthHost } },
+        { id: 'micro-life', module: { default: () => passWritableDepth, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rWritableDepth);
+    rWritableDepth.setRing(ring);
+    await rWritableDepth.start();
+    passWritableDepth.setDebugOverride({ skyLight: 0.02, sunVisible: 0, gustStrength: 0.5 });
+    const writableOccFrame = await captureFrame(rWritableDepth);
+    expect(passWritableDepth.lastCoalesced).toBe(false);
+    expect(sumRgb(writableOccFrame.rgba)).toBe(0);
 
     // 4. Coalesced sharedColorPass under 2x TAA dynamic resolution (internal 128x72 vs output 256x144)
     //    must size viewport/scissor to internal targets with zero WebGPU validation errors (#1290).

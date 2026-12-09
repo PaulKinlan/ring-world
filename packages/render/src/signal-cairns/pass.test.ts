@@ -235,6 +235,28 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     expect(p3.lastInstanceCount).toBe(1);
     expect(m3.sharedEncoder.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
 
+    // Writable depth host falls back standalone; read-only depth host coalesces (#2080).
+    p3.encode(
+      makeCtx(m3.rpEncoder, {
+        sharedColorPass: {
+          encoder: m3.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+        },
+      }),
+    );
+    expect(p3.lastCoalesced).toBe(false);
+
+    p3.encode(
+      makeCtx(m3.rpEncoder, {
+        sharedColorPass: {
+          encoder: m3.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      }),
+    );
+    expect(p3.lastCoalesced).toBe(true);
+
     p3.setActive(false);
     p3.encode(ctx);
     expect(p3.lastSkipReason).toBe('inactive');

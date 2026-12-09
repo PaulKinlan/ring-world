@@ -9,7 +9,12 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  createSharedColorPipelines,
+  type HifiFrameContext,
+  resolveSharedColorPipeline,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
 import lensBodyWgsl from './lens.wgsl?raw';
@@ -54,6 +59,7 @@ export class SurveyLensPass implements RenderPass {
   #destroyed = false;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -91,6 +97,7 @@ export class SurveyLensPass implements RenderPass {
     } catch {}
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
@@ -118,19 +125,22 @@ export class SurveyLensPass implements RenderPass {
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         ],
       });
-      const pipeline = await device.createRenderPipelineAsync({
-        label: 'survey-lens',
-        layout: device.createPipelineLayout({ label: 'survey-lens', bindGroupLayouts: [layout] }),
-        vertex: { module: mod, entryPoint: 'vs' },
-        fragment: {
-          module: mod,
-          entryPoint: 'fs',
-          targets: [{ format: SCENE_COLOR_FORMAT, blend: ALPHA_BLEND }],
+      const pipes = await createSharedColorPipelines(
+        device,
+        {
+          label: 'survey-lens',
+          layout: device.createPipelineLayout({ label: 'survey-lens', bindGroupLayouts: [layout] }),
+          vertex: { module: mod, entryPoint: 'vs' },
+          fragment: {
+            module: mod,
+            entryPoint: 'fs',
+            targets: [{ format: SCENE_COLOR_FORMAT, blend: ALPHA_BLEND }],
+          },
+          primitive: { topology: 'triangle-list' },
         },
-        primitive: { topology: 'triangle-list' },
-      });
-
-      if (this.#destroyed || token !== this.#initToken) return;
+        () => this.#destroyed || token !== this.#initToken,
+      );
+      if (!pipes) return;
 
       paramsBuffer = device.createBuffer({
         label: 'survey-lens-uniforms',
@@ -145,7 +155,8 @@ export class SurveyLensPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipeline;
+      this.#pipeline = pipes.depthless;
+      this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
     } catch (err) {
       try {
@@ -213,20 +224,16 @@ export class SurveyLensPass implements RenderPass {
 
     const hifi = ctx as HifiFrameContext;
     const shared = hifi.sharedColorPass;
-    if (shared && !shared.hasDepth) {
-      const rawW = hifi.targets?.internalWidth ?? ctx.width;
-      const rawH = hifi.targets?.internalHeight ?? ctx.height;
-      if (Number.isFinite(rawW) && Number.isFinite(rawH) && rawW >= 1 && rawH >= 1) {
-        const w = Math.floor(rawW);
-        const h = Math.floor(rawH);
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, w, h);
-        }
-      }
-      shared.encoder.setPipeline(pipeline);
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (shared && sharedPipe) {
+      applySharedColorViewport(
+        shared.encoder,
+        hifi.targets?.internalWidth,
+        hifi.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
       this.stats.lastDrawn = true;

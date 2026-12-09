@@ -14,6 +14,7 @@ import {
   renderTargetExtent,
   type ViewState,
 } from '@arcward/core';
+import { SCENE_DEPTH_FORMAT } from './targets.ts';
 import type { PostToneMapHook } from './tonemap.ts';
 import type { UniformInputs } from './uniforms.ts';
 
@@ -128,6 +129,90 @@ export interface SharedColorPass {
   readonly encoder: GPURenderPassEncoder;
   /** True when the open pass has `ctx.depthView` attached (`depth32float`). */
   readonly hasDepth: boolean;
+  /**
+   * True when `hasDepth` is attached with `depthReadOnly: true` (e.g. `AtmospherePass` at order
+   * 300), allowing depth-sampling overlay passes (`texture_depth_2d`) to coalesce via a
+   * `depthWriteEnabled: false` pipeline without splitting the TBDR `rgba16float` pass (#2080).
+   */
+  readonly hasReadOnlyDepth?: boolean;
+}
+
+/** Shared read-only `depth32float` stencil state for passes coalescing into `hasReadOnlyDepth` hosts (#2080). */
+export const READ_ONLY_DEPTH_STENCIL: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'always',
+};
+
+export interface SharedColorPipelinePair {
+  readonly depthless: GPURenderPipeline;
+  readonly readOnlyDepth: GPURenderPipeline;
+}
+
+/**
+ * Compiles the depthless primary pipeline and its `depthReadOnly: true` companion sequentially so
+ * mid-init cancellation (`shouldAbort()`) aborts cleanly before issuing the second compilation (#2080).
+ */
+export async function createSharedColorPipelines(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+  shouldAbort: () => boolean,
+): Promise<SharedColorPipelinePair | null> {
+  const depthless =
+    typeof device.createRenderPipelineAsync === 'function'
+      ? await device.createRenderPipelineAsync(desc)
+      : device.createRenderPipeline(desc);
+  if (shouldAbort()) return null;
+
+  const roDesc: GPURenderPipelineDescriptor = {
+    ...desc,
+    label: desc.label ? `${desc.label} (ro-depth)` : 'ro-depth',
+    depthStencil: READ_ONLY_DEPTH_STENCIL,
+  };
+  const readOnlyDepth =
+    typeof device.createRenderPipelineAsync === 'function'
+      ? await device.createRenderPipelineAsync(roDesc)
+      : device.createRenderPipeline(roDesc);
+  if (shouldAbort()) return null;
+
+  return { depthless, readOnlyDepth };
+}
+
+/**
+ * Resolves the compatible pipeline when coalescing into `ctx.sharedColorPass`, returning `null`
+ * if `sharedColorPass` is absent or attaches writable depth (`hasDepth && !hasReadOnlyDepth`).
+ */
+export function resolveSharedColorPipeline(
+  shared: SharedColorPass | undefined,
+  depthless: GPURenderPipeline,
+  readOnlyDepth: GPURenderPipeline | null,
+): GPURenderPipeline | null {
+  if (!shared?.encoder) return null;
+  if (!shared.hasDepth) return depthless;
+  return shared.hasReadOnlyDepth && readOnlyDepth ? readOnlyDepth : null;
+}
+
+/** Sets viewport and scissor on a coalesced `sharedColorPass` encoder, falling back to output dims on invalid `internal*`. */
+export function applySharedColorViewport(
+  encoder: GPURenderPassEncoder,
+  rawWidth: number | undefined,
+  rawHeight: number | undefined,
+  fallbackWidth = 0,
+  fallbackHeight = 0,
+): void {
+  const pick = (v: number | undefined, fb: number): number => {
+    if (v !== undefined && Number.isFinite(v) && v >= 1) return Math.floor(v);
+    return Number.isFinite(fb) && fb >= 1 ? Math.floor(fb) : 0;
+  };
+  const w = pick(rawWidth, fallbackWidth);
+  const h = pick(rawHeight, fallbackHeight);
+  if (w <= 0 || h <= 0) return;
+  if (typeof encoder.setViewport === 'function') {
+    encoder.setViewport(0, 0, w, h, 0, 1);
+  }
+  if (typeof encoder.setScissorRect === 'function') {
+    encoder.setScissorRect(0, 0, w, h);
+  }
 }
 
 /** Extended runtime view of `FrameContext` delivered inside `@arcward/render`. */

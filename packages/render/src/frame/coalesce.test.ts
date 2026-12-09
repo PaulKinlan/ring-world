@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ColorPassCoalescer } from './coalesce.ts';
+import { resolveSharedColorPipeline, type SharedColorPass } from './hifi-hooks.ts';
 
 function makeMockEncoder() {
   const events: string[] = [];
@@ -123,6 +124,7 @@ describe('ColorPassCoalescer (#736)', () => {
     const shared = coalescer.currentSharedPass();
     expect(shared).toBeDefined();
     expect(shared?.hasDepth).toBe(false);
+    expect(shared?.hasReadOnlyDepth).toBe(false);
     shared?.encoder.draw(6, 384);
 
     // An incompatible pass or compute pass flushes endRP:1 strictly before running.
@@ -153,7 +155,13 @@ describe('ColorPassCoalescer (#736)', () => {
 
     const shared = coalescer.currentSharedPass();
     expect(shared?.hasDepth).toBe(true);
+    expect(shared?.hasReadOnlyDepth).toBe(true);
     shared?.encoder.draw(6, 192);
+
+    const depthlessPipe = {} as GPURenderPipeline;
+    const roPipe = {} as GPURenderPipeline;
+    expect(resolveSharedColorPipeline(shared, depthlessPipe, roPipe)).toBe(roPipe);
+    expect(resolveSharedColorPipeline(shared, depthlessPipe, null)).toBeNull();
 
     // Second render pass targeting another view must flush rp1 first and NOT be deferred.
     const rp2 = wrapped.beginRenderPass({
@@ -343,5 +351,42 @@ describe('ColorPassCoalescer (#736)', () => {
 
     coalescer.abandon();
     expect(() => wrapped.beginComputePass()).toThrow(/outside an active frame/);
+  });
+
+  it('marks writable depth passes hasReadOnlyDepth=false and rejects read-only coalescing (#2080)', () => {
+    const { encoder } = makeMockEncoder();
+    const coalescer = new ColorPassCoalescer();
+    const wrapped = coalescer.begin(encoder, colorView, depthView);
+    coalescer.setEligible(true);
+
+    const rp = wrapped.beginRenderPass({
+      label: 'water',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: {
+        view: depthView,
+        depthLoadOp: 'load',
+        depthStoreOp: 'store',
+      },
+    });
+    rp.end();
+
+    const shared: SharedColorPass | undefined = coalescer.currentSharedPass();
+    expect(shared?.hasDepth).toBe(true);
+    expect(shared?.hasReadOnlyDepth).toBe(false);
+
+    const depthlessPipe = {} as GPURenderPipeline;
+    const roPipe = {} as GPURenderPipeline;
+    expect(resolveSharedColorPipeline(shared, depthlessPipe, roPipe)).toBeNull();
+    expect(
+      resolveSharedColorPipeline(
+        { encoder: {} as GPURenderPassEncoder, hasDepth: false },
+        depthlessPipe,
+        roPipe,
+      ),
+    ).toBe(depthlessPipe);
+
+    coalescer.flush();
+    expect(shared?.hasReadOnlyDepth).toBe(false);
+    expect(resolveSharedColorPipeline(shared, depthlessPipe, roPipe)).toBeNull();
   });
 });

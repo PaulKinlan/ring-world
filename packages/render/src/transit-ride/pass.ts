@@ -8,7 +8,12 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  createSharedColorPipelines,
+  type HifiFrameContext,
+  resolveSharedColorPipeline,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import transitRideBodyWgsl from './transit-ride.wgsl?raw';
 import {
@@ -35,6 +40,7 @@ export class TransitRidePass implements RenderPass {
 
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -116,12 +122,12 @@ export class TransitRidePass implements RenderPass {
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     };
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
-
-    if (gen !== this.#initGen) return;
+    const pipes = await createSharedColorPipelines(
+      device,
+      pipelineDesc,
+      () => gen !== this.#initGen,
+    );
+    if (!pipes) return;
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
@@ -139,7 +145,8 @@ export class TransitRidePass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
-    this.#pipeline = pipeline;
+    this.#pipeline = pipes.depthless;
+    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
@@ -189,23 +196,17 @@ export class TransitRidePass implements RenderPass {
     }
 
     const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && !shared.hasDepth) {
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (shared && sharedPipe) {
       const targets = (ctx as HifiFrameContext).targets;
-      const tW = targets?.internalWidth;
-      const tH = targets?.internalHeight;
-      const rawW = tW !== undefined && Number.isFinite(tW) && tW >= 1 ? tW : ctx.width;
-      const rawH = tH !== undefined && Number.isFinite(tH) && tH >= 1 ? tH : ctx.height;
-      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (w > 0 && h > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, w, h);
-        }
-      }
-      shared.encoder.setPipeline(pipeline);
+      applySharedColorViewport(
+        shared.encoder,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
       this.lastActive = true;
@@ -241,6 +242,7 @@ export class TransitRidePass implements RenderPass {
     } catch {}
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

@@ -334,10 +334,14 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       expect(asyncCalls).toBe(1);
       expect(createBufCalls).toBe(0);
 
-      // Normal async init allocates paramsBuffer once and clears colorAttachment.view after encode.
+      // Normal async init compiles depthless + read-only-depth pipelines, allocates paramsBuffer once,
+      // and clears colorAttachment.view after encode.
       const init2 = pass.init(asyncDevice, ring);
       pending.shift()?.();
+      await Promise.resolve();
+      pending.shift()?.();
       await init2;
+      expect(asyncCalls).toBe(3);
       expect(createBufCalls).toBe(1);
 
       pass.setDebugOverride({
@@ -439,6 +443,65 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       } as unknown as FrameContext);
       expect(viewports).toEqual([[0, 0, 1280, 720]]);
       expect(scissors).toEqual([[0, 0, 1280, 720]]);
+
+      // Read-only depth host coalesces; writable depth host falls back standalone (#2080).
+      let roDraws = 0;
+      pass.encode({
+        device: asyncDevice,
+        encoder,
+        colorView: { label: 'scene.color' } as unknown as GPUTextureView,
+        depthView: { label: 'scene.depth' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 3.1,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        sharedColorPass: {
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+          encoder: {
+            setViewport: () => {},
+            setScissorRect: () => {},
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {
+              roDraws++;
+            },
+          } as unknown as GPURenderPassEncoder,
+        },
+      } as unknown as FrameContext);
+      expect(roDraws).toBe(1);
+      expect(pass.lastCoalesced).toBe(true);
+
+      pass.encode({
+        device: asyncDevice,
+        encoder,
+        colorView: { label: 'scene.color' } as unknown as GPUTextureView,
+        depthView: { label: 'scene.depth' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 3.2,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        sharedColorPass: {
+          hasDepth: true,
+          encoder: {
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {
+              roDraws++;
+            },
+          } as unknown as GPURenderPassEncoder,
+        },
+      } as unknown as FrameContext);
+      expect(roDraws).toBe(1);
+      expect(pass.lastCoalesced).toBe(false);
 
       // Throwing beginRenderPass still clears colorAttachment.view in finally.
       let throwDesc: GPURenderPassDescriptor | null = null;
