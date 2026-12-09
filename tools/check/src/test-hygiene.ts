@@ -12,22 +12,50 @@ import { GROUPS, listTs } from './workspace.ts';
 const SW_ADAPTER_RE = /\b(?:isSoftwareWebGpuAdapter|isSoftwareWebGpuAdapterInfo|tierForAdapter)\b/;
 const SW_FN_RE_SRC = '(?:isSoftwareWebGpuAdapter|isSoftwareWebGpuAdapterInfo)';
 const SKIP_CALL_RE = /(?:\.\s*skipIf|\.\s*skip|\bskipIf)\s*\(/g;
+const SKIP_CALL_TEST_RE = /(?:\.\s*skipIf|\.\s*skip|\bskipIf)\s*\(/;
 const IF_STMT_RE = /\bif\s*\(/g;
 const EXPECT_RE = /\bexpect\s*\(/g;
-const MATCHER_RE = /^\s*(?:\.\s*not\s*)?\.\s*(toBe(?:Greater|Less)Than(?:OrEqual)?)\s*\(/;
+const MATCHER_STICKY_RE = /\s*(?:\.\s*not\s*)?\.\s*(toBe(?:Greater|Less)Than(?:OrEqual)?)\s*\(/y;
+const MAYBE_TIMING_ASSERT_RE = /toBe(?:Greater|Less)Than/;
 
 const SPEEDUP_IDENT_RE = /\b[\w$]*speedup[\w$]*\b/i;
+const SPEEDUP_WORD_RE = /speedup/i;
+const WASM_WORD_RE = /wasm/i;
 const BUDGET_ASSIGN_RE =
   /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*(?:await\s+)?measureBudget\s*\(/g;
 const TIMING_PROP_RE = /\b([A-Za-z_$][\w$]*)\s*\.\s*(?:ms|normalisedMs|normalizedMs)\b/g;
+const TIMING_PROP_TEST_RE = /\.\s*(?:ms|normalisedMs|normalizedMs)\b/;
 
 // Matches standalone timing variable names for WASM vs pure-TS/JS comparisons (never byte lengths/counts).
+// Anchored on literal stems (no leading `[\w$]*` scan) to avoid linear-scan regex backtracking across whole files.
 const WASM_TIMING_IDENT_RE =
-  /\b(?:[A-Za-z_$][\w$]*wasm[\w$]*(?:Ms|Us|Ns|Time|NormMs|PerMs|PerUs|PerNs)|wasm(?:Ms|Us|Ns|Time|NormMs|PerMs|PerUs|PerNs)|(?:ms|us|ns|time|norm)[A-Z]?[\w$]*Wasm)\b/i;
+  /(?:wasm[\w$]*(?:Ms|Us|Ns|Time|NormMs|PerMs|PerUs|PerNs)\b|\b(?:ms|us|ns|time|norm)[A-Z]?[\w$]*Wasm\b)/i;
 const TS_TIMING_IDENT_RE =
-  /\b(?:(?:ts|js|pure|ref|baseline|scalar)(?:[A-Z][\w$]*)?(?:Ms|Us|Ns|Time|NormMs|PerMs|PerUs|PerNs)|[a-z][\w$]*(?:Ts|Js|Pure|Ref|Baseline|Scalar)(?:Ms|Us|Ns|Time|NormMs|PerMs|PerUs|PerNs)|(?:ms|us|ns|time|norm)(?:Ts|Js|Pure|Ref|Baseline|Scalar))\b/;
+  /(?:\b(?:ts|js|pure|ref|baseline|scalar)(?:[A-Z][\w$]*)?(?:Ms|Us|Ns|Time|NormMs|PerMs|PerUs|PerNs)\b|(?:Ts|Js|Pure|Ref|Baseline|Scalar)(?:Ms|Us|Ns|Time|NormMs|PerMs|PerUs|PerNs)\b|\b(?:ms|us|ns|time|norm)(?:Ts|Js|Pure|Ref|Baseline|Scalar)\b)/;
 
 const IDENT_RE = /[A-Za-z_$][\w$]*/g;
+
+function hasWasmTimingIdent(s: string): boolean {
+  return WASM_WORD_RE.test(s) && WASM_TIMING_IDENT_RE.test(s);
+}
+
+function hasTsTimingIdent(s: string): boolean {
+  return TS_TIMING_IDENT_RE.test(s);
+}
+
+function mightHaveSoftwareWebGpuSkip(source: string): boolean {
+  return source.includes('skip') && SKIP_CALL_TEST_RE.test(source) && SW_ADAPTER_RE.test(source);
+}
+
+function mightHaveSpeedupRatioAssertion(source: string): boolean {
+  if (!source.includes('expect') || !MAYBE_TIMING_ASSERT_RE.test(source)) return false;
+  if (source.includes('measureBudget')) return true;
+  if (SPEEDUP_WORD_RE.test(source)) return true;
+  if (TIMING_PROP_TEST_RE.test(source)) return true;
+  if (hasWasmTimingIdent(source)) return true;
+  if (hasTsTimingIdent(source)) return true;
+  return false;
+}
 
 function toPosix(path: string): string {
   return path.replace(/\\/g, '/');
@@ -263,42 +291,31 @@ function collectSoftwareAdapterBindings(code: string): {
   return { swTerms, swProps, tierVars };
 }
 
-function exprReferencesSoftwareAdapter(
-  expr: string,
+function compileSoftwareAdapterExprRe(
   swTerms: ReadonlySet<string>,
   swProps: ReadonlySet<string>,
   tierVars: ReadonlySet<string>,
-): boolean {
-  for (const term of swTerms) {
-    if (new RegExp(`(?<![.\\w$])${escapeRegExp(term)}\\b`).test(expr)) {
-      return true;
-    }
+): RegExp {
+  const parts: string[] = ['\\btierForAdapter\\s*\\([^)]*\\)\\s*\\.\\s*software\\b'];
+  if (swTerms.size > 0) {
+    parts.push(`(?<![.\\w$])(?:${[...swTerms].map(escapeRegExp).join('|')})\\b`);
   }
-  for (const prop of swProps) {
-    if (new RegExp(`\\.\\s*${escapeRegExp(prop)}\\b`).test(expr)) {
-      return true;
-    }
+  if (swProps.size > 0) {
+    parts.push(`\\.\\s*(?:${[...swProps].map(escapeRegExp).join('|')})\\b`);
   }
-  if (/\btierForAdapter\s*\([^)]*\)\s*\.\s*software\b/.test(expr)) {
-    return true;
+  if (tierVars.size > 0) {
+    parts.push(
+      `(?<![.\\w$])(?:${[...tierVars].map(escapeRegExp).join('|')})\\s*\\.\\s*software\\b`,
+    );
   }
-  for (const tv of tierVars) {
-    if (new RegExp(`(?<![.\\w$])${escapeRegExp(tv)}\\s*\\.\\s*software\\b`).test(expr)) {
-      return true;
-    }
-  }
-  return false;
+  return new RegExp(parts.join('|'));
 }
 
-/**
- * Gate 1: Rejects `skip(` / `skipIf(` calls conditioned on `isSoftwareWebGpuAdapter` in browser tests.
- * Gating ONLY GPU timing assertions / `timestamp-query` on `!isSoftwareWebGpuAdapter(adapter)` is allowed.
- */
-export function checkSoftwareWebGpuSkipsInSource(rel: string, source: string): string[] {
-  const code = stripNonCode(source);
-  if (!SW_ADAPTER_RE.test(code)) return [];
+function checkSoftwareWebGpuSkipsInStripped(rel: string, code: string): string[] {
+  if (!mightHaveSoftwareWebGpuSkip(code)) return [];
 
   const { swTerms, swProps, tierVars } = collectSoftwareAdapterBindings(code);
+  const swExprRe = compileSoftwareAdapterExprRe(swTerms, swProps, tierVars);
   const errors: string[] = [];
   const reportedLines = new Set<number>();
 
@@ -317,7 +334,7 @@ export function checkSoftwareWebGpuSkipsInSource(rel: string, source: string): s
     const callClose = findMatching(code, callOpen, '(', ')');
     if (callClose < 0) continue;
     const argText = code.slice(callOpen + 1, callClose).trim();
-    if (argText.length > 0 && exprReferencesSoftwareAdapter(argText, swTerms, swProps, tierVars)) {
+    if (argText.length > 0 && swExprRe.test(argText)) {
       report(m.index, `${m[0].trim()}${argText.slice(0, 60)})`);
     }
   }
@@ -328,7 +345,7 @@ export function checkSoftwareWebGpuSkipsInSource(rel: string, source: string): s
     const condClose = findMatching(code, condOpen, '(', ')');
     if (condClose < 0) continue;
     const cond = code.slice(condOpen + 1, condClose);
-    if (!exprReferencesSoftwareAdapter(cond, swTerms, swProps, tierVars)) continue;
+    if (!swExprRe.test(cond)) continue;
 
     let bodyStart = condClose + 1;
     while (bodyStart < code.length && /\s/.test(code[bodyStart] as string)) bodyStart++;
@@ -356,15 +373,21 @@ export function checkSoftwareWebGpuSkipsInSource(rel: string, source: string): s
     let stmtStart = m.index - 1;
     while (stmtStart >= 0 && !';{}\n'.includes(code[stmtStart] as string)) stmtStart--;
     const prefix = code.slice(stmtStart + 1, m.index);
-    if (
-      /(?:&&|\|\||\?)/.test(prefix) &&
-      exprReferencesSoftwareAdapter(prefix, swTerms, swProps, tierVars)
-    ) {
+    if (/(?:&&|\|\||\?)/.test(prefix) && swExprRe.test(prefix)) {
       report(m.index, prefix.trim().slice(0, 60));
     }
   }
 
   return errors;
+}
+
+/**
+ * Gate 1: Rejects `skip(` / `skipIf(` calls conditioned on `isSoftwareWebGpuAdapter` in browser tests.
+ * Gating ONLY GPU timing assertions / `timestamp-query` on `!isSoftwareWebGpuAdapter(adapter)` is allowed.
+ */
+export function checkSoftwareWebGpuSkipsInSource(rel: string, source: string): string[] {
+  if (!mightHaveSoftwareWebGpuSkip(source)) return [];
+  return checkSoftwareWebGpuSkipsInStripped(rel, stripNonCode(source));
 }
 
 interface TimingExprInfo {
@@ -379,30 +402,34 @@ function analyzeTimingExpr(
   derivedTimingSources: ReadonlyMap<string, string>,
 ): TimingExprInfo {
   const sources = new Set<string>();
-  let hasWasmTiming = WASM_TIMING_IDENT_RE.test(expr);
-  let hasTsTiming = TS_TIMING_IDENT_RE.test(expr);
+  let hasWasmTiming = hasWasmTimingIdent(expr);
+  let hasTsTiming = hasTsTimingIdent(expr);
 
-  for (const m of expr.matchAll(TIMING_PROP_RE)) {
-    const base = m[1];
-    if (!base) continue;
-    if (budgetVars.has(base)) {
-      sources.add(base);
+  if (TIMING_PROP_TEST_RE.test(expr)) {
+    for (const m of expr.matchAll(TIMING_PROP_RE)) {
+      const base = m[1];
+      if (!base) continue;
+      if (budgetVars.has(base)) {
+        sources.add(base);
+      }
+      if (/wasm/i.test(base)) hasWasmTiming = true;
+      else if (/(?:^|[^a-z])(?:ts|js|pure|ref|baseline|scalar)/i.test(base)) hasTsTiming = true;
     }
-    if (/wasm/i.test(base)) hasWasmTiming = true;
-    else if (/(?:^|[^a-z])(?:ts|js|pure|ref|baseline|scalar)/i.test(base)) hasTsTiming = true;
   }
 
-  for (const m of expr.matchAll(IDENT_RE)) {
-    const id = m[0];
-    const src = derivedTimingSources.get(id);
-    if (src) {
-      sources.add(src);
-      if (/wasm/i.test(id) || /wasm/i.test(src)) hasWasmTiming = true;
-      else if (
-        /(?:^|[^a-z])(?:ts|js|pure|ref|baseline|scalar)/i.test(id) ||
-        /(?:^|[^a-z])(?:ts|js|pure|ref|baseline|scalar)/i.test(src)
-      ) {
-        hasTsTiming = true;
+  if (derivedTimingSources.size > 0) {
+    for (const m of expr.matchAll(IDENT_RE)) {
+      const id = m[0];
+      const src = derivedTimingSources.get(id);
+      if (src) {
+        sources.add(src);
+        if (/wasm/i.test(id) || /wasm/i.test(src)) hasWasmTiming = true;
+        else if (
+          /(?:^|[^a-z])(?:ts|js|pure|ref|baseline|scalar)/i.test(id) ||
+          /(?:^|[^a-z])(?:ts|js|pure|ref|baseline|scalar)/i.test(src)
+        ) {
+          hasTsTiming = true;
+        }
       }
     }
   }
@@ -414,50 +441,59 @@ function isTimingSide(info: TimingExprInfo): boolean {
   return info.sources.size > 0 || info.hasWasmTiming || info.hasTsTiming;
 }
 
-/**
- * Gate 2: Rejects flaky relative wall-clock speedup-ratio assertions in `*.test.ts` (Rule 9, #2609).
- * Constant `10x` `measureBudget().normalisedMs` caps and non-timing assertions remain allowed.
- */
-export function checkSpeedupRatioAssertionsInSource(rel: string, source: string): string[] {
-  const code = stripNonCode(source);
-  if (!/\bexpect\s*\(/.test(code)) return [];
+function checkSpeedupRatioAssertionsInStripped(rel: string, code: string): string[] {
+  if (!mightHaveSpeedupRatioAssertion(code)) return [];
 
   // 1. Track variables bound directly to `measureBudget(...)`.
   const budgetVars = new Set<string>();
-  for (const m of code.matchAll(BUDGET_ASSIGN_RE)) {
-    const name = m[1];
-    if (name) budgetVars.add(name);
+  if (code.includes('measureBudget')) {
+    for (const m of code.matchAll(BUDGET_ASSIGN_RE)) {
+      const name = m[1];
+      if (name) budgetVars.add(name);
+    }
   }
 
   // 2. Track derived scalar timing variables (`const wasmPerMs = mWasm.normalisedMs / N;`)
   //    and ratio variables (`const ratio = mTs.ms / mWasm.ms;`).
   const derivedTimingSources = new Map<string, string>();
   const ratioVars = new Set<string>();
-  const assignRe = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;{}\n]+)?=([^;{}\n]+)/g;
-  for (const m of code.matchAll(assignRe)) {
-    const name = m[1];
-    const rhs = m[2];
-    if (!name || !rhs || budgetVars.has(name)) continue;
-    const div = splitTopLevelDiv(rhs);
-    if (div) {
-      const numInfo = analyzeTimingExpr(div[0], budgetVars, derivedTimingSources);
-      const denInfo = analyzeTimingExpr(div[1], budgetVars, derivedTimingSources);
-      if (isTimingSide(numInfo) && isTimingSide(denInfo)) {
-        ratioVars.add(name);
-        continue;
+  if (
+    budgetVars.size > 0 ||
+    TIMING_PROP_TEST_RE.test(code) ||
+    hasWasmTimingIdent(code) ||
+    hasTsTimingIdent(code)
+  ) {
+    const assignRe = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;{}\n]+)?=([^;{}\n]+)/g;
+    for (const m of code.matchAll(assignRe)) {
+      const name = m[1];
+      const rhs = m[2];
+      if (!name || !rhs || budgetVars.has(name)) continue;
+      const div = splitTopLevelDiv(rhs);
+      if (div) {
+        const numInfo = analyzeTimingExpr(div[0], budgetVars, derivedTimingSources);
+        const denInfo = analyzeTimingExpr(div[1], budgetVars, derivedTimingSources);
+        if (isTimingSide(numInfo) && isTimingSide(denInfo)) {
+          ratioVars.add(name);
+          continue;
+        }
+        if (numInfo.sources.size === 1 && !isTimingSide(denInfo)) {
+          const only = [...numInfo.sources][0];
+          if (only) derivedTimingSources.set(name, only);
+          continue;
+        }
       }
-      if (numInfo.sources.size === 1 && !isTimingSide(denInfo)) {
-        const only = [...numInfo.sources][0];
+      const info = analyzeTimingExpr(rhs, budgetVars, derivedTimingSources);
+      if (info.sources.size === 1) {
+        const only = [...info.sources][0];
         if (only) derivedTimingSources.set(name, only);
-        continue;
       }
-    }
-    const info = analyzeTimingExpr(rhs, budgetVars, derivedTimingSources);
-    if (info.sources.size === 1) {
-      const only = [...info.sources][0];
-      if (only) derivedTimingSources.set(name, only);
     }
   }
+
+  const ratioVarRe =
+    ratioVars.size > 0
+      ? new RegExp(`(?<![.\\w$])(?:${[...ratioVars].map(escapeRegExp).join('|')})\\b`)
+      : null;
 
   const errors: string[] = [];
   const reportedLines = new Set<number>();
@@ -475,8 +511,8 @@ export function checkSpeedupRatioAssertionsInSource(rel: string, source: string)
     const closeIdx = findMatching(code, openIdx, '(', ')');
     if (closeIdx < 0) continue;
 
-    const afterClose = code.slice(closeIdx + 1);
-    const matcherMatch = MATCHER_RE.exec(afterClose);
+    MATCHER_STICKY_RE.lastIndex = closeIdx + 1;
+    const matcherMatch = MATCHER_STICKY_RE.exec(code);
     if (!matcherMatch) continue;
     const matcherName = matcherMatch[1] as string;
     const rhsOpen = closeIdx + 1 + matcherMatch[0].length - 1;
@@ -488,18 +524,7 @@ export function checkSpeedupRatioAssertionsInSource(rel: string, source: string)
     const compact = `expect(${lhs}).${matcherName}(${rhs})`.replace(/\s+/g, ' ').slice(0, 90);
 
     // 2a. Explicit `*speedup*` identifier or tracked timing-ratio variable on LHS.
-    if (SPEEDUP_IDENT_RE.test(lhs)) {
-      report(m.index, compact);
-      continue;
-    }
-    let lhsIsRatioVar = false;
-    for (const rv of ratioVars) {
-      if (new RegExp(`(?<![.\\w$])${escapeRegExp(rv)}\\b`).test(lhs)) {
-        lhsIsRatioVar = true;
-        break;
-      }
-    }
-    if (lhsIsRatioVar) {
+    if (SPEEDUP_IDENT_RE.test(lhs) || ratioVarRe?.test(lhs)) {
       report(m.index, compact);
       continue;
     }
@@ -541,6 +566,15 @@ export function checkSpeedupRatioAssertionsInSource(rel: string, source: string)
 }
 
 /**
+ * Gate 2: Rejects flaky relative wall-clock speedup-ratio assertions in `*.test.ts` (Rule 9, #2609).
+ * Constant `10x` `measureBudget().normalisedMs` caps and non-timing assertions remain allowed.
+ */
+export function checkSpeedupRatioAssertionsInSource(rel: string, source: string): string[] {
+  if (!mightHaveSpeedupRatioAssertion(source)) return [];
+  return checkSpeedupRatioAssertionsInStripped(rel, stripNonCode(source));
+}
+
+/**
  * Runs both test-hygiene gates across every `*.test.ts` file under `dirs`
  * (defaults to workspace `apps`, `packages`, `tools`).
  */
@@ -549,12 +583,19 @@ export function checkTestHygiene(root: string, dirs: readonly string[] = GROUPS)
   for (const dir of dirs) {
     for (const file of listTs(join(root, dir))) {
       if (!file.endsWith('.test.ts')) continue;
-      const rel = toPosix(relative(root, file));
       const src = readFileSync(file, 'utf8');
-      if (file.endsWith('.browser.test.ts')) {
-        errors.push(...checkSoftwareWebGpuSkipsInSource(rel, src));
+      const checkSw = file.endsWith('.browser.test.ts') && mightHaveSoftwareWebGpuSkip(src);
+      const checkSpeedup = mightHaveSpeedupRatioAssertion(src);
+      if (!checkSw && !checkSpeedup) continue;
+
+      const rel = toPosix(relative(root, file));
+      const code = stripNonCode(src);
+      if (checkSw) {
+        errors.push(...checkSoftwareWebGpuSkipsInStripped(rel, code));
       }
-      errors.push(...checkSpeedupRatioAssertionsInSource(rel, src));
+      if (checkSpeedup) {
+        errors.push(...checkSpeedupRatioAssertionsInStripped(rel, code));
+      }
     }
   }
   return errors;
