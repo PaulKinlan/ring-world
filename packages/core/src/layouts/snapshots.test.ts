@@ -211,9 +211,9 @@ describe('seqlock', () => {
         offsets.lookConsumedX, offsets.lookConsumedY, offsets.tickTimeMs,
       ];
       parentPort.postMessage('ready');
-      const end = performance.now() + durationMs;
+      const end = Date.now() + durationMs;
       let k = 1;
-      while (performance.now() < end) {
+      while (Date.now() < end) {
         Atomics.add(i32, 0, 1);
         const tag = Math.imul(k, 2654435761) >>> 0;
         u32[offsets.tick / 4] = tag;
@@ -246,8 +246,8 @@ describe('seqlock', () => {
       let torn = 0;
       let distinct = 0;
       let lastTag = -1;
-      const t0 = performance.now();
-      while ((distinct < 200 || performance.now() - t0 < 250) && performance.now() - t0 < 2500) {
+      const t0 = Date.now();
+      while ((distinct < 200 || Date.now() - t0 < 250) && Date.now() - t0 < 2500) {
         if (!readView(views, out)) continue;
         if (out.tick === 0 && out.timeS === 0) continue;
         const tag = out.tick;
