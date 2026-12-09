@@ -135,7 +135,8 @@ fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
     -tanViewDir.x * sy + tanViewDir.y * cy,
     tanViewDir.z,
   );
-  var az = atan2(localViewDir.y, localViewDir.x);
+  let hasAz = localViewDir.x * localViewDir.x + localViewDir.y * localViewDir.y > 1e-12;
+  var az = select(0.0, atan2(localViewDir.y, select(1.0, localViewDir.x, hasAz)), hasAz);
   if (az < 0.0) {
     az += TAU;
   }
@@ -161,9 +162,10 @@ fn computeTreeImpGeom(vertIdx: u32, instIdx: u32) -> TreeImpGeom {
 
   // Tangent-frame billboard axes matching impostorOrthoBasis (right x up = +viewDir).
   let hLen = length(tanViewDir.xy);
+  let safeHLen = max(hLen, 1e-4);
   let tanRight = select(
     vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(-tanViewDir.y / hLen, tanViewDir.x / hLen, 0.0),
+    vec3<f32>(-tanViewDir.y / safeHLen, tanViewDir.x / safeHLen, 0.0),
     hLen > 1e-4,
   );
   let tanUp = cross(tanViewDir, tanRight);

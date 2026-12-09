@@ -1,6 +1,7 @@
 // CPU unit tests for the 8 azimuth x 2 elevation (128 px tile) impostor atlas layout and bake scheduler.
 import { describe, expect, it } from 'vitest';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
+import impostorDrawWgsl from './impostor-draw.wgsl?raw';
 import {
   IMPOSTOR_ATLAS_HEIGHT,
   IMPOSTOR_ATLAS_WIDTH,
@@ -202,16 +203,27 @@ describe('impostor atlas layout math', () => {
   it('wires matching organic canopy/bark shading across Band 0/1 meshes and standalone Band 2 impostor bakes (#1180)', () => {
     expect(TREE_LIGHTING_WGSL).toContain('fn shadeTreeVertexAlbedo(');
     expect(TREE_SURFACE_VARIATION_WGSL).toContain(
-      'select(0.0, atan2(modelPos.z, modelPos.x), rSq > 1e-8)',
+      'select(0.0, atan2(modelPos.z, select(1.0, modelPos.x, hasAngle)), hasAngle)',
     );
+    expect(TREE_LIGHTING_WGSL).toContain('fn safeNormalizeTree(');
+    expect(TREE_LIGHTING_WGSL).not.toContain('normalize(worldN)');
+    expect(TREE_LIGHTING_WGSL).not.toContain('normalize(frame.sunDir.xyz)');
     expect(treesWgsl).toContain('shadeTreeVertexAlbedo(');
     // impostor-bake.wgsl must stay standalone-compilable without TREE_LIGHTING_WGSL prepended.
     expect(impostorBakeWgsl).toContain('dims: vec4<f32>,');
     expect(impostorBakeWgsl).toContain('fn shadeBakeAlbedo(');
-    expect(impostorBakeWgsl).toContain('select(0.0, atan2(modelPos.z, modelPos.x), rSq > 1e-8)');
+    expect(impostorBakeWgsl).toContain(
+      'select(0.0, atan2(modelPos.z, select(1.0, modelPos.x, hasAngle)), hasAngle)',
+    );
+    expect(impostorBakeWgsl).toContain('in.localNormal / max(nLen, 1e-5)');
     expect(impostorBakeWgsl).toContain('bake.dims.x,');
     expect(impostorBakeWgsl).toContain('bake.dims.y,');
     expect(impostorBakeWgsl).not.toContain('shadeTreeVertexAlbedo(');
+    // impostor-draw.wgsl guards straight-down atan2(0,0) and eager-select hLen division (#1704).
+    expect(impostorDrawWgsl).toContain(
+      'select(0.0, atan2(localViewDir.y, select(1.0, localViewDir.x, hasAz)), hasAz)',
+    );
+    expect(impostorDrawWgsl).toContain('let safeHLen = max(hLen, 1e-4);');
 
     // Verify the exact WGSL formula produces organic contrast and stays finite at origin (0,0,0).
     const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
