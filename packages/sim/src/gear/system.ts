@@ -28,6 +28,7 @@ import {
 
 interface GearRuntime {
   enabledOverride: boolean | undefined;
+  lastRing: RingSpec | null;
   ringKey: string;
   activeLens: SurveyLensId;
   equippedSuit: SuitGearTier;
@@ -42,6 +43,7 @@ interface GearRuntime {
   prevAir: number;
   hasPrevWarmth: boolean;
   prevWarmth: number;
+  appliedPressurized: boolean;
   readonly state: GearState;
   readonly hudDetail: GearHudDetail;
 }
@@ -118,13 +120,14 @@ function createInitialRuntime(world: World): GearRuntime {
     scriptDecodeRangeM: 0,
     thermalRevealRangeM: 0,
     activeBeaconId: null,
-    beacons,
+    beacons: [],
     repairedTransitCount: 0,
     repairedLightMask: 0,
     repairedLightCount: 0,
   };
   return {
     enabledOverride: undefined,
+    lastRing: world.ring,
     ringKey,
     activeLens: 'standard',
     equippedSuit: 'none',
@@ -139,6 +142,7 @@ function createInitialRuntime(world: World): GearRuntime {
     prevAir: 100,
     hasPrevWarmth: false,
     prevWarmth: 100,
+    appliedPressurized: false,
     state,
     hudDetail,
   };
@@ -153,19 +157,84 @@ function getOrCreateRuntime(world: World): GearRuntime {
   return rt;
 }
 
-function syncRingReset(world: World, rt: GearRuntime): void {
+const MAX_SAFE_RING_COORD = 1e15;
+const MAX_IMPORT_ENUM_SCAN = 64;
+const MAX_IMPORT_BEACON_SCAN = 256;
+const MAX_IMPORT_TRANSIT_SEGMENTS = 1024;
+const MAX_IMPORT_ID_LEN = 64;
+const MIN_BEACON_SHELTER_RADIUS_M = 1;
+const MAX_BEACON_SHELTER_RADIUS_M = 256;
+
+function isValidRingSpec(spec: RingSpec | null | undefined): spec is RingSpec {
+  return (
+    spec != null &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0 &&
+    Number.isFinite(spec.widthM) &&
+    spec.widthM > 0 &&
+    Number.isFinite(spec.radiusM) &&
+    spec.radiusM > 0
+  );
+}
+
+function isFiniteRingPos(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
+  return (
+    pos != null &&
+    typeof pos === 'object' &&
+    typeof pos.ts0 === 'number' &&
+    Number.isFinite(pos.ts0) &&
+    Math.abs(pos.ts0) <= MAX_SAFE_RING_COORD &&
+    typeof pos.s === 'number' &&
+    Number.isFinite(pos.s) &&
+    Math.abs(pos.s) <= MAX_SAFE_RING_COORD &&
+    typeof pos.u === 'number' &&
+    Number.isFinite(pos.u) &&
+    Math.abs(pos.u) <= MAX_SAFE_RING_COORD &&
+    typeof pos.h === 'number' &&
+    Number.isFinite(pos.h) &&
+    Math.abs(pos.h) <= MAX_SAFE_RING_COORD
+  );
+}
+
+function clearAppliedPressurized(world: World, rt: GearRuntime): void {
+  if (!rt.appliedPressurized) return;
+  rt.appliedPressurized = false;
+  if (survivalEnabled(world)) {
+    getSurvivalState(world).pressurized = false;
+  }
+}
+
+function syncRingReset(world: World, rt: GearRuntime): boolean {
   const key = activeRingKey(world.ring);
-  if (key === rt.ringKey) return;
+  if (rt.lastRing === world.ring && key === rt.ringKey) return false;
+  rt.lastRing = world.ring;
   rt.ringKey = key;
   rt.beacons.length = 0;
+  rt.hudDetail.beacons.length = 0;
   rt.activeBeaconId = null;
   rt.repairedTransitSegments.clear();
   rt.repairedLightMask = 0;
   rt.hasPrevAir = false;
   rt.hasPrevWarmth = false;
+  clearAppliedPressurized(world, rt);
   if (survivalEnabled(world)) {
     setSurvivalShelterPos(world, null);
   }
+  return true;
+}
+
+function allocateBeaconId(rt: GearRuntime): string {
+  let seq =
+    Number.isSafeInteger(rt.nextBeaconSeq) &&
+    rt.nextBeaconSeq >= 1 &&
+    rt.nextBeaconSeq < Number.MAX_SAFE_INTEGER
+      ? rt.nextBeaconSeq
+      : 1;
+  while (rt.beacons.some((b) => b.id === `beacon-${seq}`)) {
+    seq = seq + 1 < Number.MAX_SAFE_INTEGER ? seq + 1 : 1;
+  }
+  rt.nextBeaconSeq = seq + 1 < Number.MAX_SAFE_INTEGER ? seq + 1 : 1;
+  return `beacon-${seq}`;
 }
 
 function syncDerivedState(world: World, rt: GearRuntime, syncUiLists: boolean): void {
@@ -212,6 +281,12 @@ function syncDerivedState(world: World, rt: GearRuntime, syncUiLists: boolean): 
     for (const id of rt.unlockedLenses) d.unlockedLensIds.push(id);
     d.unlockedSuitTiers.length = 0;
     for (const tier of rt.unlockedSuits) d.unlockedSuitTiers.push(tier);
+    d.beacons.length = 0;
+    for (let i = 0; i < rt.beacons.length; i++) {
+      const b = rt.beacons[i];
+      if (!b) continue;
+      d.beacons.push({ ...b, pos: { ...b.pos } });
+    }
   }
 }
 
@@ -247,6 +322,11 @@ export function setGearEnabled(world: World, enabled: boolean | undefined): void
   const rt = getOrCreateRuntime(world);
   rt.enabledOverride = enabled;
   syncRingReset(world, rt);
+  if (!gearEnabled(world)) {
+    rt.hasPrevAir = false;
+    rt.hasPrevWarmth = false;
+    clearAppliedPressurized(world, rt);
+  }
   syncDerivedState(world, rt, true);
 }
 
@@ -277,6 +357,7 @@ export function unlockSurveyLens(
   const spec = getSurveyLensSpec(lensId);
   if (!spec) return { ok: false, reason: 'unknown-id' };
   const rt = getOrCreateRuntime(world);
+  syncRingReset(world, rt);
   if (rt.unlockedLenses.has(lensId)) return { ok: false, reason: 'already-unlocked' };
   if (!consumeMaterialsIfRequired(world, spec.costs, consumeMaterials)) {
     return { ok: false, reason: 'missing-materials' };
@@ -294,6 +375,7 @@ export function selectSurveyLens(world: World, lensId: SurveyLensId): GearOperat
   const spec = getSurveyLensSpec(lensId);
   if (!spec) return { ok: false, reason: 'unknown-id' };
   const rt = getOrCreateRuntime(world);
+  syncRingReset(world, rt);
   if (!rt.unlockedLenses.has(lensId)) return { ok: false, reason: 'not-unlocked' };
   rt.activeLens = lensId;
   syncDerivedState(world, rt, true);
@@ -310,6 +392,7 @@ export function unlockAndEquipSuitGear(
   const spec = getSuitGearSpec(suitTier);
   if (!spec) return { ok: false, reason: 'unknown-id' };
   const rt = getOrCreateRuntime(world);
+  syncRingReset(world, rt);
   if (!rt.unlockedSuits.has(suitTier)) {
     if (!consumeMaterialsIfRequired(world, spec.costs, consumeMaterials)) {
       return { ok: false, reason: 'missing-materials' };
@@ -317,6 +400,7 @@ export function unlockAndEquipSuitGear(
     rt.unlockedSuits.add(suitTier);
   }
   rt.equippedSuit = suitTier;
+  if (!spec.pressurized) clearAppliedPressurized(world, rt);
   syncDerivedState(world, rt, true);
   obs.event('gear.suit.equipped', { suitTier, pressurized: spec.pressurized ? 1 : 0 });
   return { ok: true, reason: 'ok' };
@@ -325,10 +409,13 @@ export function unlockAndEquipSuitGear(
 /** Switches between already unlocked suit tiers without spending extra resources. */
 export function setEquippedSuitGear(world: World, suitTier: SuitGearTier): GearOperationResult {
   if (!gearEnabled(world)) return { ok: false, reason: 'inactive' };
-  if (!getSuitGearSpec(suitTier)) return { ok: false, reason: 'unknown-id' };
+  const spec = getSuitGearSpec(suitTier);
+  if (!spec) return { ok: false, reason: 'unknown-id' };
   const rt = getOrCreateRuntime(world);
+  syncRingReset(world, rt);
   if (!rt.unlockedSuits.has(suitTier)) return { ok: false, reason: 'not-unlocked' };
   rt.equippedSuit = suitTier;
+  if (!spec.pressurized) clearAppliedPressurized(world, rt);
   syncDerivedState(world, rt, true);
   return { ok: true, reason: 'ok' };
 }
@@ -351,6 +438,15 @@ export function deployShelterBeacon(
   if (rt.beacons.length >= MAX_DEPLOYED_BEACONS) {
     return { ok: false, reason: 'limit-reached' };
   }
+  const rawPos = opts.pos ?? world.view.pos;
+  if (!isFiniteRingPos(rawPos) || !isValidRingSpec(world.ring)) {
+    return { ok: false, reason: 'invalid-target' };
+  }
+  const circM = world.ring.circumferenceM;
+  const pos = normalisePos({ ts0: rawPos.ts0, s: rawPos.s, u: rawPos.u, h: rawPos.h }, circM);
+  if (!isFiniteRingPos(pos) || Math.abs(pos.u) > world.ring.widthM * 0.5) {
+    return { ok: false, reason: 'invalid-target' };
+  }
   const consumeItem = opts.consumeBeaconItem ?? true;
   if (consumeItem) {
     const pack = getInventoryPack(world);
@@ -360,20 +456,17 @@ export function deployShelterBeacon(
     removePackItem(pack, 'shelter-beacon', 1);
   }
 
-  const rawPos = opts.pos ?? world.view.pos;
-  const pos = normalisePos(
-    { ts0: rawPos.ts0, s: rawPos.s, u: rawPos.u, h: rawPos.h },
-    world.ring.circumferenceM,
-  );
-  const id = `beacon-${rt.nextBeaconSeq++}`;
-  const label = opts.label?.trim() || `Shelter Beacon ${rt.beacons.length + 1}`;
+  const id = allocateBeaconId(rt);
+  const rawLabel =
+    typeof opts.label === 'string' ? opts.label.trim().slice(0, MAX_IMPORT_ID_LEN) : '';
+  const label = rawLabel || `Shelter Beacon ${rt.beacons.length + 1}`;
   const rec: ShelterBeaconRecord = {
     id,
     label,
     ringKey: rt.ringKey,
     pos,
     radiusM: DEFAULT_BEACON_SHELTER_RADIUS_M,
-    deployedAtTimeS: world.clock.timeS,
+    deployedAtTimeS: Number.isFinite(world.clock.timeS) ? Math.max(0, world.clock.timeS) : 0,
   };
   rt.beacons.push(rec);
   rt.activeBeaconId = id;
@@ -388,9 +481,14 @@ export function deployShelterBeacon(
 /** Rebinds active respawn beacon to another deployed beacon on the current ring. */
 export function activateShelterBeacon(world: World, beaconId: string): GearOperationResult {
   if (!gearEnabled(world) || !world.ring) return { ok: false, reason: 'inactive' };
+  if (typeof beaconId !== 'string') return { ok: false, reason: 'unknown-id' };
+  const targetId = beaconId.trim();
+  if (!targetId || targetId.length > MAX_IMPORT_ID_LEN) {
+    return { ok: false, reason: 'unknown-id' };
+  }
   const rt = getOrCreateRuntime(world);
   syncRingReset(world, rt);
-  const match = rt.beacons.find((b) => b.id === beaconId);
+  const match = rt.beacons.find((b) => b.id === targetId);
   if (!match) return { ok: false, reason: 'unknown-id' };
   rt.activeBeaconId = match.id;
   if (survivalEnabled(world)) {
@@ -408,16 +506,18 @@ export function repairTransitRelayWithGear(
   consumeKit = true,
 ): GearOperationResult {
   if (!gearEnabled(world) || !world.ring) return { ok: false, reason: 'inactive' };
-  if (!fromStationId || !toStationId || fromStationId === toStationId) {
+  if (typeof fromStationId !== 'string' || typeof toStationId !== 'string') {
+    return { ok: false, reason: 'invalid-target' };
+  }
+  const fromId = fromStationId.trim();
+  const toId = toStationId.trim();
+  if (!fromId || !toId || fromId === toId) {
     return { ok: false, reason: 'invalid-target' };
   }
   const rt = getOrCreateRuntime(world);
   syncRingReset(world, rt);
-  const key = transitSegmentKey(fromStationId, toStationId);
-  if (
-    rt.repairedTransitSegments.has(key) ||
-    isTransitSegmentRepaired(world, fromStationId, toStationId)
-  ) {
+  const key = transitSegmentKey(fromId, toId);
+  if (rt.repairedTransitSegments.has(key) || isTransitSegmentRepaired(world, fromId, toId)) {
     return { ok: false, reason: 'already-repaired' };
   }
   if (consumeKit) {
@@ -428,7 +528,7 @@ export function repairTransitRelayWithGear(
     removePackItem(pack, 'transit-relay-kit', 1);
   }
   rt.repairedTransitSegments.add(key);
-  repairTransitSegment(world, fromStationId, toStationId);
+  repairTransitSegment(world, fromId, toId);
   syncDerivedState(world, rt, true);
   obs.event('gear.transit.repaired', { total: rt.repairedTransitSegments.size });
   return { ok: true, reason: 'ok' };
@@ -487,49 +587,165 @@ export function exportGearSnapshot(world: World): GearSnapshot {
 
 /** Restores gear progression, active beacons, and repairs from a saved snapshot. */
 export function importGearSnapshot(world: World, snapshot: GearSnapshot): boolean {
-  if (!snapshot || snapshot.version !== GEAR_SNAPSHOT_VERSION) return false;
+  if (
+    !snapshot ||
+    typeof snapshot !== 'object' ||
+    Array.isArray(snapshot) ||
+    snapshot.version !== GEAR_SNAPSHOT_VERSION ||
+    typeof snapshot.ringKey !== 'string'
+  ) {
+    return false;
+  }
+  if (world.ring && !isValidRingSpec(world.ring)) {
+    return false;
+  }
   const rt = getOrCreateRuntime(world);
   syncRingReset(world, rt);
   rt.unlockedLenses.clear();
   rt.unlockedLenses.add('standard');
-  for (const id of snapshot.unlockedLensIds) {
-    if (getSurveyLensSpec(id)) rt.unlockedLenses.add(id);
+  if (Array.isArray(snapshot.unlockedLensIds)) {
+    const lensLimit = Math.min(snapshot.unlockedLensIds.length, MAX_IMPORT_ENUM_SCAN);
+    for (let i = 0; i < lensLimit; i++) {
+      const id = snapshot.unlockedLensIds[i];
+      if (id !== undefined && getSurveyLensSpec(id)) rt.unlockedLenses.add(id);
+    }
   }
   rt.activeLens = rt.unlockedLenses.has(snapshot.activeLens) ? snapshot.activeLens : 'standard';
 
   rt.unlockedSuits.clear();
   rt.unlockedSuits.add('none');
-  for (const tier of snapshot.unlockedSuitTiers) {
-    if (getSuitGearSpec(tier)) rt.unlockedSuits.add(tier);
+  if (Array.isArray(snapshot.unlockedSuitTiers)) {
+    const suitLimit = Math.min(snapshot.unlockedSuitTiers.length, MAX_IMPORT_ENUM_SCAN);
+    for (let i = 0; i < suitLimit; i++) {
+      const tier = snapshot.unlockedSuitTiers[i];
+      if (tier !== undefined && getSuitGearSpec(tier)) rt.unlockedSuits.add(tier);
+    }
   }
   rt.equippedSuit = rt.unlockedSuits.has(snapshot.equippedSuit) ? snapshot.equippedSuit : 'none';
+  if (!getSuitGearSpec(rt.equippedSuit)?.pressurized) {
+    clearAppliedPressurized(world, rt);
+  }
 
   rt.beacons.length = 0;
+  rt.repairedTransitSegments.clear();
+  let maxImportedSeq = 0;
   if (snapshot.ringKey === rt.ringKey) {
-    for (const b of snapshot.beacons) {
-      if (rt.beacons.length >= MAX_DEPLOYED_BEACONS) break;
-      rt.beacons.push({ ...b, pos: { ...b.pos } });
-    }
-    rt.activeBeaconId = snapshot.activeBeaconId;
-    const activeBeacon = rt.beacons.find((b) => b.id === rt.activeBeaconId) ?? null;
-    if (activeBeacon && survivalEnabled(world)) {
-      setSurvivalShelterPos(world, activeBeacon.pos, activeBeacon.radiusM);
-    }
-    rt.repairedTransitSegments.clear();
-    for (const seg of snapshot.repairedTransitSegments) {
-      rt.repairedTransitSegments.add(seg);
-      const sep = seg.indexOf('|');
-      if (sep > 0) {
-        repairTransitSegment(world, seg.slice(0, sep), seg.slice(sep + 1));
+    const seenIds = new Set<string>();
+    const circM = world.ring?.circumferenceM;
+    const halfWidthM = world.ring ? world.ring.widthM * 0.5 : Number.POSITIVE_INFINITY;
+    if (Array.isArray(snapshot.beacons)) {
+      const beaconLimit = Math.min(snapshot.beacons.length, MAX_IMPORT_BEACON_SCAN);
+      for (let i = 0; i < beaconLimit; i++) {
+        if (rt.beacons.length >= MAX_DEPLOYED_BEACONS) break;
+        const b = snapshot.beacons[i];
+        if (!b || typeof b !== 'object' || typeof b.id !== 'string') continue;
+        const id = b.id.trim();
+        if (!id || id.length > MAX_IMPORT_ID_LEN || seenIds.has(id) || !isFiniteRingPos(b.pos)) {
+          continue;
+        }
+        const pos =
+          circM !== undefined && Number.isFinite(circM) && circM > 0
+            ? normalisePos({ ts0: b.pos.ts0, s: b.pos.s, u: b.pos.u, h: b.pos.h }, circM)
+            : { ts0: b.pos.ts0, s: b.pos.s, u: b.pos.u, h: b.pos.h };
+        if (!isFiniteRingPos(pos) || Math.abs(pos.u) > halfWidthM) continue;
+        seenIds.add(id);
+        if (id.startsWith('beacon-')) {
+          const seqNum = Number(id.slice(7));
+          if (
+            Number.isSafeInteger(seqNum) &&
+            seqNum >= 1 &&
+            seqNum < Number.MAX_SAFE_INTEGER - 1 &&
+            seqNum > maxImportedSeq
+          ) {
+            maxImportedSeq = seqNum;
+          }
+        }
+        const radiusM =
+          typeof b.radiusM === 'number' && Number.isFinite(b.radiusM) && b.radiusM > 0
+            ? Math.min(
+                MAX_BEACON_SHELTER_RADIUS_M,
+                Math.max(MIN_BEACON_SHELTER_RADIUS_M, b.radiusM),
+              )
+            : DEFAULT_BEACON_SHELTER_RADIUS_M;
+        const trimmedLabel =
+          typeof b.label === 'string' ? b.label.trim().slice(0, MAX_IMPORT_ID_LEN) : '';
+        const label =
+          trimmedLabel.length > 0 ? trimmedLabel : `Shelter Beacon ${rt.beacons.length + 1}`;
+        const deployedAtTimeS =
+          typeof b.deployedAtTimeS === 'number' && Number.isFinite(b.deployedAtTimeS)
+            ? Math.max(0, b.deployedAtTimeS)
+            : 0;
+        rt.beacons.push({
+          id,
+          label,
+          ringKey: rt.ringKey,
+          pos,
+          radiusM,
+          deployedAtTimeS,
+        });
       }
     }
-    rt.repairedLightMask = snapshot.repairedLightMask >>> 0;
+    const targetActiveId =
+      typeof snapshot.activeBeaconId === 'string' ? snapshot.activeBeaconId.trim() : '';
+    const activeBeacon =
+      targetActiveId.length > 0 && targetActiveId.length <= MAX_IMPORT_ID_LEN
+        ? (rt.beacons.find((b) => b.id === targetActiveId) ?? null)
+        : null;
+    rt.activeBeaconId = activeBeacon ? activeBeacon.id : null;
+    if (survivalEnabled(world)) {
+      if (activeBeacon) {
+        setSurvivalShelterPos(world, activeBeacon.pos, activeBeacon.radiusM);
+      } else {
+        setSurvivalShelterPos(world, null);
+      }
+    }
+    if (Array.isArray(snapshot.repairedTransitSegments)) {
+      const segLimit = Math.min(
+        snapshot.repairedTransitSegments.length,
+        MAX_IMPORT_TRANSIT_SEGMENTS,
+      );
+      for (let i = 0; i < segLimit; i++) {
+        const seg = snapshot.repairedTransitSegments[i];
+        if (typeof seg !== 'string') continue;
+        const sep = seg.indexOf('|');
+        if (sep <= 0 || sep >= seg.length - 1 || seg.indexOf('|', sep + 1) !== -1) continue;
+        const fromId = seg.slice(0, sep).trim();
+        const toId = seg.slice(sep + 1).trim();
+        if (
+          !fromId ||
+          !toId ||
+          fromId === toId ||
+          fromId.length > MAX_IMPORT_ID_LEN ||
+          toId.length > MAX_IMPORT_ID_LEN
+        ) {
+          continue;
+        }
+        const canonical = transitSegmentKey(fromId, toId);
+        rt.repairedTransitSegments.add(canonical);
+        repairTransitSegment(world, fromId, toId);
+      }
+    }
+    rt.repairedLightMask =
+      typeof snapshot.repairedLightMask === 'number' && Number.isFinite(snapshot.repairedLightMask)
+        ? snapshot.repairedLightMask >>> 0
+        : 0;
   } else {
     rt.activeBeaconId = null;
-    rt.repairedTransitSegments.clear();
     rt.repairedLightMask = 0;
+    if (survivalEnabled(world)) {
+      setSurvivalShelterPos(world, null);
+    }
   }
-  rt.nextBeaconSeq = Math.max(1, Math.trunc(snapshot.nextBeaconSeq || 1));
+  rt.hasPrevAir = false;
+  rt.hasPrevWarmth = false;
+  const rawSeq =
+    typeof snapshot.nextBeaconSeq === 'number' &&
+    Number.isSafeInteger(snapshot.nextBeaconSeq) &&
+    snapshot.nextBeaconSeq >= 1 &&
+    snapshot.nextBeaconSeq < Number.MAX_SAFE_INTEGER
+      ? snapshot.nextBeaconSeq
+      : 1;
+  rt.nextBeaconSeq = Math.max(rawSeq, maxImportedSeq + 1);
   syncDerivedState(world, rt, true);
   return true;
 }
@@ -543,42 +759,89 @@ export const system: System = {
     const enabled =
       rt && rt.enabledOverride !== undefined ? rt.enabledOverride : world.flags.has(GEAR_FLAG);
     if (!enabled) {
-      if (rt) rt.state.active = false;
+      if (rt) {
+        const ringChanged = syncRingReset(world, rt);
+        rt.state.active = false;
+        rt.hudDetail.active = false;
+        rt.hudDetail.visible = false;
+        rt.hasPrevAir = false;
+        rt.hasPrevWarmth = false;
+        clearAppliedPressurized(world, rt);
+        if (ringChanged) {
+          syncDerivedState(world, rt, true);
+        }
+      }
       return;
     }
 
     const activeRt = rt ?? getOrCreateRuntime(world);
-    syncRingReset(world, activeRt);
+    if (syncRingReset(world, activeRt)) {
+      syncDerivedState(world, activeRt, true);
+    }
 
     const suit = getSuitGearSpec(activeRt.equippedSuit);
     const state = activeRt.state;
     state.active = true;
+    activeRt.hudDetail.active = true;
+    activeRt.hudDetail.visible = true;
     state.pressurized = suit?.pressurized ?? false;
     state.climbGripFactor = suit?.climbGripFactor ?? 1.0;
     state.warmthProtection = suit?.warmthProtection ?? 0;
 
     if (survivalEnabled(world)) {
       const survival = getSurvivalState(world);
-      if (state.pressurized && !survival.needsRespawn) {
+      if (survival.needsRespawn) {
+        clearAppliedPressurized(world, activeRt);
+        activeRt.hasPrevAir = false;
+        activeRt.hasPrevWarmth = false;
+        void dtS;
+        return;
+      }
+      if (state.pressurized) {
         survival.pressurized = true;
-        if (activeRt.hasPrevAir && survival.air < activeRt.prevAir) {
+        activeRt.appliedPressurized = true;
+        if (
+          activeRt.hasPrevAir &&
+          Number.isFinite(survival.air) &&
+          survival.air < activeRt.prevAir
+        ) {
           survival.air = activeRt.prevAir;
         }
-        survival.hazards.hypoxia = survival.air < 25;
+        if (Number.isFinite(survival.air)) {
+          survival.hazards.hypoxia = survival.air < 25;
+        }
+      } else {
+        clearAppliedPressurized(world, activeRt);
       }
-      if (state.warmthProtection > 0 && !survival.needsRespawn && activeRt.hasPrevWarmth) {
+      if (
+        state.warmthProtection > 0 &&
+        activeRt.hasPrevWarmth &&
+        Number.isFinite(survival.warmth)
+      ) {
         const drop = activeRt.prevWarmth - survival.warmth;
         if (drop > 0) {
           survival.warmth = Math.min(100, survival.warmth + drop * state.warmthProtection);
           survival.hazards.chilled = survival.warmth < 25;
         }
       }
-      // Re-sample post-suit vitals for next-tick delta regulation cleanly.
-      activeRt.hasPrevAir = true;
-      activeRt.prevAir = survival.air;
-      activeRt.hasPrevWarmth = true;
-      activeRt.prevWarmth = survival.warmth;
+      // Re-sample finite post-suit vitals for next-tick delta regulation cleanly.
+      if (Number.isFinite(survival.air)) {
+        activeRt.hasPrevAir = true;
+        activeRt.prevAir = survival.air;
+      } else {
+        activeRt.hasPrevAir = false;
+      }
+      if (Number.isFinite(survival.warmth)) {
+        activeRt.hasPrevWarmth = true;
+        activeRt.prevWarmth = survival.warmth;
+      } else {
+        activeRt.hasPrevWarmth = false;
+      }
       void dtS;
+    } else {
+      activeRt.hasPrevAir = false;
+      activeRt.hasPrevWarmth = false;
+      activeRt.appliedPressurized = false;
     }
   },
 };

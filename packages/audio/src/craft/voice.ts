@@ -29,6 +29,7 @@ import {
   isCraftAudioActive,
   sanitizeCraftAudioParams,
 } from './types.ts';
+import { getCraftAudioWasmKernel, MAX_CRAFT_WASM_CHUNK } from './wasm/index.ts';
 
 const MASTER_SMOOTH_S = 0.045;
 const BOOST_ATTACK_S = 0.16;
@@ -37,6 +38,9 @@ const SPEED_SMOOTH_S = 0.06;
 
 function softLimit(raw: number): number {
   if (raw === 0) return 0;
+  if (!Number.isFinite(raw)) {
+    return raw > 0 ? CRAFT_PEAK_CEILING : raw < 0 ? -CRAFT_PEAK_CEILING : 0;
+  }
   const abs = raw < 0 ? -raw : raw;
   const limited = (CRAFT_PEAK_CEILING * raw) / (CRAFT_PEAK_CEILING + abs);
   const flushed = flushDenormal(limited);
@@ -72,6 +76,11 @@ export class CraftAudioVoice {
   #masterEnv = 0;
   #boostEnv = 0;
   #smoothedSpeed = 0;
+  #wasActive = false;
+  #lastEngineCut = -1;
+  #lastEngineQ = -1;
+  #lastSlipCut = -1;
+  #lastHullCut = -1;
 
   // Oscillator phase accumulators.
   #pRotorL = 0;
@@ -107,6 +116,11 @@ export class CraftAudioVoice {
     this.#masterEnv = 0;
     this.#boostEnv = 0;
     this.#smoothedSpeed = 0;
+    this.#wasActive = false;
+    this.#lastEngineCut = -1;
+    this.#lastEngineQ = -1;
+    this.#lastSlipCut = -1;
+    this.#lastHullCut = -1;
     this.#pRotorL = 0;
     this.#pRotorR = 0;
     this.#pTurbine = 0;
@@ -156,7 +170,7 @@ export class CraftAudioVoice {
     params: Readonly<Partial<CraftAudioParams>>,
     outFrame?: CraftAudioFrame,
   ): Readonly<CraftAudioFrame> {
-    if (!Number.isFinite(n) || n <= 0) {
+    if (!left || !Number.isFinite(n) || n <= 0) {
       return this.#writeFrame(
         this.#frame.engineLevel,
         this.#frame.slipstreamLevel,
@@ -184,6 +198,17 @@ export class CraftAudioVoice {
     if (targetMaster <= 0 && this.#masterEnv <= 1e-6) {
       this.#masterEnv = 0;
       this.#boostEnv = 0;
+      if (this.#wasActive) {
+        this.#smoothedSpeed = 0;
+        this.#engineFilter.reset();
+        this.#slipFilter.reset();
+        this.#hullLp.reset();
+        this.#lastEngineCut = -1;
+        this.#lastEngineQ = -1;
+        this.#lastSlipCut = -1;
+        this.#lastHullCut = -1;
+        this.#wasActive = false;
+      }
       for (let i = 0; i < count; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
@@ -191,6 +216,7 @@ export class CraftAudioVoice {
       this.frames += count;
       return this.#writeFrame(0, 0, 0, 0, outFrame);
     }
+    this.#wasActive = true;
 
     const sr = this.sampleRate;
     const nyquistSafe = sr * 0.44;
@@ -233,21 +259,30 @@ export class CraftAudioVoice {
         : 0;
     const waterSpray = groundProximity > 0 && s.overWater ? groundProximity * airMedium : 0;
 
-    // Configure 3 pre-allocated TPT SVF filters once per block (zero per-sample trig).
+    // Configure 3 pre-allocated TPT SVF filters once per block only when cutoffs/Q change.
     const engineCutoff = isShip
       ? 180 + 520 * speedNorm + 260 * boostEnv
       : isFlycycle
         ? 240 + 920 * speedNorm + 380 * boostEnv
         : 480 + 950 * boostEnv;
     const engineQ = isFlycycle ? 2.1 : isShip ? 1.5 : 1.2;
-    this.#engineFilter.set(Math.min(nyquistSafe, engineCutoff), engineQ, sr);
+    const clampedEngineCut = Math.min(nyquistSafe, engineCutoff);
+    if (Math.abs(clampedEngineCut - this.#lastEngineCut) > 0.5 || engineQ !== this.#lastEngineQ) {
+      this.#engineFilter.set(clampedEngineCut, engineQ, sr);
+      this.#lastEngineCut = clampedEngineCut;
+      this.#lastEngineQ = engineQ;
+    }
 
     const slipCutoff = isShip
       ? 360 + 2_400 * speedNorm + 650 * boostEnv
       : isFlycycle
         ? 440 + 1_550 * speedNorm + (s.overWater ? 650 : 0)
         : 900 + 1_100 * boostEnv;
-    this.#slipFilter.set(Math.min(nyquistSafe, slipCutoff), 1.15, sr);
+    const clampedSlipCut = Math.min(nyquistSafe, slipCutoff);
+    if (Math.abs(clampedSlipCut - this.#lastSlipCut) > 0.5) {
+      this.#slipFilter.set(clampedSlipCut, 1.15, sr);
+      this.#lastSlipCut = clampedSlipCut;
+    }
 
     // In vacuum, external air conduction disappears so the cockpit hull muffles high frequencies.
     const hullCutoff = inVacuum
@@ -255,7 +290,11 @@ export class CraftAudioVoice {
         ? 420 + 220 * boostEnv
         : 520 + 280 * boostEnv
       : 6_500 + 2_500 * airMedium;
-    this.#hullLp.set(Math.min(nyquistSafe, hullCutoff), Math.SQRT1_2, sr);
+    const clampedHullCut = Math.min(nyquistSafe, hullCutoff);
+    if (Math.abs(clampedHullCut - this.#lastHullCut) > 0.5) {
+      this.#hullLp.set(clampedHullCut, Math.SQRT1_2, sr);
+      this.#lastHullCut = clampedHullCut;
+    }
 
     // Compute oscillator phase increments (strictly Nyquist-clamped).
     const baseHz = isShip
@@ -275,13 +314,13 @@ export class CraftAudioVoice {
     const incChord2 = Math.min(nyquistSafe, chordRootHz * 1.5) * twoPiOverSr;
     const incChord3 = Math.min(nyquistSafe, chordRootHz * 2.25) * twoPiOverSr;
 
-    // Comfort-clamped bank tilt stereo pan (bit-identical center when `mono: true`).
-    const bankPan = s.mono ? 0 : clampFinite(s.rollRad * 1.35, -0.45, 0.45, 0);
-    writeConstantPowerPan(bankPan, s.mono, this.#panScratch, 0);
+    // Comfort-clamped bank tilt stereo pan (centered constant-power when `mono: true` or `right === null`).
+    const hasRight = right !== null;
+    const mono = s.mono || !hasRight;
+    const bankPan = mono ? 0 : clampFinite(s.rollRad * 1.35, -0.45, 0.45, 0);
+    writeConstantPowerPan(bankPan, mono, this.#panScratch, 0);
     const panL = this.#panScratch[0] ?? Math.SQRT1_2;
     const panR = this.#panScratch[1] ?? Math.SQRT1_2;
-    const hasRight = right !== null;
-    const mono = s.mono;
 
     // Component gains.
     const vacEngineScale = inVacuum ? 0.58 : 1.0;
@@ -298,6 +337,102 @@ export class CraftAudioVoice {
     const hullF = this.#hullLp;
     const rng = this.#rng;
     const mAlpha = this.#masterAlpha;
+    const rotorDiffScale = inVacuum ? 0.35 : 0.85;
+
+    let maxEngine = 0;
+    let maxSlip = 0;
+    let maxOut = 0;
+
+    const kernel = getCraftAudioWasmKernel();
+    if (kernel !== null) {
+      const f64 = kernel.memF64;
+      f64[0] = this.#masterEnv;
+      f64[1] = this.#pRotorL;
+      f64[2] = this.#pRotorR;
+      f64[3] = this.#pTurbine;
+      f64[4] = this.#pDriveSub;
+      f64[5] = this.#pChord1;
+      f64[6] = this.#pChord2;
+      f64[7] = this.#pChord3;
+      f64[8] = engF.ic1;
+      f64[9] = engF.ic2;
+      f64[10] = slipF.ic1;
+      f64[11] = slipF.ic2;
+      f64[12] = hullF.ic1;
+      f64[13] = hullF.ic2;
+
+      f64[17] = targetMaster;
+      f64[18] = mAlpha;
+      f64[19] = incRotorL;
+      f64[20] = incRotorR;
+      f64[21] = incTurbine;
+      f64[22] = incDriveSub;
+      f64[23] = incChord1;
+      f64[24] = incChord2;
+      f64[25] = incChord3;
+      f64[26] = engineGain;
+      f64[27] = slipGain;
+      f64[28] = chordGain;
+      f64[29] = panL;
+      f64[30] = panR;
+      f64[31] = rotorDiffScale;
+      f64[32] = engF.a1;
+      f64[33] = engF.a2;
+      f64[34] = engF.a3;
+      f64[35] = slipF.a1;
+      f64[36] = slipF.a2;
+      f64[37] = slipF.a3;
+      f64[38] = hullF.a1;
+      f64[39] = hullF.a2;
+      f64[40] = hullF.a3;
+      kernel.memI32[82] = rng.rng | 0;
+
+      const tierCode = isFlycycle ? 0 : isShip ? 1 : 2;
+      const flags = tierCode | (hasRight ? 4 : 0) | (mono ? 8 : 0);
+      const outLBuf = kernel.outL;
+      const outRBuf = kernel.outR;
+
+      let offset = 0;
+      while (offset < count) {
+        const chunk = Math.min(MAX_CRAFT_WASM_CHUNK, count - offset);
+        kernel.exports.renderBlock(chunk, flags);
+        if ((f64[14] ?? 0) > maxEngine) maxEngine = f64[14] ?? 0;
+        if ((f64[15] ?? 0) > maxSlip) maxSlip = f64[15] ?? 0;
+        if ((f64[16] ?? 0) > maxOut) maxOut = f64[16] ?? 0;
+
+        if (chunk === 128 && offset === 0) {
+          left.set(kernel.outL128);
+          if (right !== null) right.set(kernel.outR128);
+        } else if (chunk === MAX_CRAFT_WASM_CHUNK) {
+          left.set(outLBuf, offset);
+          if (right !== null) right.set(outRBuf, offset);
+        } else {
+          for (let k = 0; k < chunk; k++) {
+            left[offset + k] = outLBuf[k] ?? 0;
+            if (right !== null) right[offset + k] = outRBuf[k] ?? 0;
+          }
+        }
+        offset += chunk;
+      }
+
+      this.#masterEnv = f64[0] ?? 0;
+      this.#pRotorL = f64[1] ?? 0;
+      this.#pRotorR = f64[2] ?? 0;
+      this.#pTurbine = f64[3] ?? 0;
+      this.#pDriveSub = f64[4] ?? 0;
+      this.#pChord1 = f64[5] ?? 0;
+      this.#pChord2 = f64[6] ?? 0;
+      this.#pChord3 = f64[7] ?? 0;
+      engF.ic1 = f64[8] ?? 0;
+      engF.ic2 = f64[9] ?? 0;
+      slipF.ic1 = f64[10] ?? 0;
+      slipF.ic2 = f64[11] ?? 0;
+      hullF.ic1 = f64[12] ?? 0;
+      hullF.ic2 = f64[13] ?? 0;
+      rng.rng = (kernel.memI32[82] ?? 1) >>> 0 || 1;
+      this.frames += count;
+      return this.#writeFrame(maxEngine, maxSlip, boostEnv, maxOut, outFrame);
+    }
 
     let mEnv = this.#masterEnv;
     let pL = this.#pRotorL;
@@ -307,10 +442,6 @@ export class CraftAudioVoice {
     let pC1 = this.#pChord1;
     let pC2 = this.#pChord2;
     let pC3 = this.#pChord3;
-
-    let maxEngine = 0;
-    let maxSlip = 0;
-    let maxOut = 0;
 
     for (let i = 0; i < count; i++) {
       mEnv += (targetMaster - mEnv) * mAlpha;
@@ -366,7 +497,8 @@ export class CraftAudioVoice {
       }
 
       // 4. Hull low-pass conduction (muffles smoothly in vacuum) + stereo pan / mono collapse.
-      const monoCoreL = hullF.stepLow(engRawL + chordSample);
+      const engCore = mono ? 0.5 * (engRawL + engRawR) : engRawL;
+      const monoCoreL = hullF.stepLow(engCore + chordSample);
       const rawL = (monoCoreL + slipSample) * panL * mEnv;
       const outL = softLimit(rawL);
       left[i] = outL;

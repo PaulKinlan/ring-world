@@ -58,9 +58,15 @@ fn previewSky(rd: vec3<f32>, sunDir: vec3<f32>, sunCol: vec3<f32>) -> vec3<f32> 
   let up = clamp(rd.z, 0.0, 1.0);
   let zenith = vec3<f32>(0.11, 0.20, 0.39);
   let horizon = vec3<f32>(0.76, 0.52, 0.34);
-  var col = mix(horizon, zenith, pow(up, 0.52));
+  let skyGrad = select(0.0, pow(max(up, 1e-6), 0.52), up > 1e-6);
+  var col = mix(horizon, zenith, skyGrad);
   let mu = clamp(dot(rd, sunDir), 0.0, 1.0);
-  col += sunCol * (pow(mu, 6.0) * 0.36 + pow(mu, 48.0) * 0.95);
+  let mu2 = mu * mu;
+  let mu4 = mu2 * mu2;
+  let mu6 = mu4 * mu2;
+  let mu16 = mu4 * mu4 * mu4 * mu4;
+  let mu48 = mu16 * mu16 * mu16;
+  col += sunCol * (mu6 * 0.36 + mu48 * 0.95);
   let disc = smoothstep(0.9991, 0.9997, mu);
   col += sunCol * disc * 9.0;
   return col;
@@ -80,7 +86,7 @@ fn intersectEllipsoid(ro: vec3<f32>, rd: vec3<f32>, center: vec3<f32>, radii: ve
   let b = dot(oc, rds);
   let c = dot(oc, oc) - 1.0;
   let disc = b * b - a * c;
-  if (disc <= 0.0) {
+  if (a <= 1e-12 || disc <= 0.0) {
     return vec2<f32>(-1.0, -1.0);
   }
   let s = sqrt(disc);
@@ -143,21 +149,26 @@ fn evalTreeHit(
     let tEnter = max(span.x, 0.2);
     let p = ro + rd * tEnter;
     let localP = p - center;
-    // Slight per-vertex-like canopy leaf flutter modulation in detail lookup space.
-    let leafFlutter = windTreeDisplacement(baseSU, localP, 0.95, 1.0, phase + 0.8, frame.wind) - crownDisp;
     let rawN = foliageSafeNormalize(localP / (radii * radii), vec3<f32>(0.0, 0.0, 1.0));
-    let chordFrac = clamp((span.y - tEnter) / max(crownR * 1.75, 0.5), 0.0, 1.0);
-    // Thinner optical depth near silhouette edges & upper rim; denser inside lower core.
-    let baseThick = clamp(chordFrac * 0.82 - max(localP.z / crownH, 0.0) * 0.16, 0.05, 0.94);
-    let clump = foliageClumpDetail(baseAlb, rawN, localP - leafFlutter * 2.0 + vec3<f32>(phase * 3.0), tint, baseThick, tEnter);
-    let N = select(rawN, clump.normal, useBacklit);
-    let alb = select(baseAlb, clump.albedo, useBacklit);
+    var N = rawN;
+    var alb = baseAlb;
+    var thick = 1.0;
+    if (useBacklit) {
+      // Slight per-vertex-like canopy leaf flutter modulation in detail lookup space.
+      let leafFlutter = windTreeDisplacement(baseSU, localP, 0.95, 1.0, phase + 0.8, frame.wind) - crownDisp;
+      let chordFrac = clamp((span.y - tEnter) / max(crownR * 1.75, 0.5), 0.0, 1.0);
+      // Thinner optical depth near silhouette edges & upper rim; denser inside lower core.
+      let baseThick = clamp(chordFrac * 0.82 - max(localP.z / crownH, 0.0) * 0.16, 0.05, 0.94);
+      let clump = foliageClumpDetail(baseAlb, rawN, localP - leafFlutter * 2.0 + vec3<f32>(phase * 3.0), tint, baseThick, tEnter);
+      N = clump.normal;
+      alb = clump.albedo;
+      thick = clump.thickness;
+    }
     let V = -rd;
     let ndl = max(dot(N, sunDir), 0.0);
     let heightAo = mix(0.42, 1.05, clamp(localP.z / crownH * 0.5 + 0.5, 0.0, 1.0));
     let hemi = mix(vec3<f32>(0.05, 0.04, 0.035), vec3<f32>(0.18, 0.25, 0.38), 0.5 + 0.5 * N.z);
     let baseLit = alb * hemi * heightAo + alb * sunCol * (ndl * 1.65);
-    let thick = select(1.0, clump.thickness, useBacklit);
     *outCol = shadeFoliage(baseLit, alb, N, V, sunDir, sunCol, thick, 1.0);
     tHit = tEnter;
   }
@@ -203,19 +214,21 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       let hy = previewTerrainH(pG.xy + vec2<f32>(0.0, eps)) - previewTerrainH(pG.xy - vec2<f32>(0.0, eps));
       let nG = foliageSafeNormalize(vec3<f32>(-hx / (2.0 * eps), -hy / (2.0 * eps), 1.0), vec3<f32>(0.0, 0.0, 1.0));
       let grassAlb = vec3<f32>(0.18, 0.25, 0.10);
-      let forestAlb = vec3<f32>(0.44, 0.08, 0.06);
-      let cover = smoothstep(-0.2, 0.45, sin(pG.y * 0.0045 + 0.3) * cos(pG.x * 0.0018));
-      let farAlb = select(
-        grassAlb,
-        farForestTerrainColor(grassAlb, forestAlb, cover, tG, 1800.0, 3000.0, nG, -rd),
-        useBacklit,
-      );
+      var farAlb = grassAlb;
+      if (useBacklit && tG > 1800.0) {
+        let forestAlb = vec3<f32>(0.44, 0.08, 0.06);
+        let cover = smoothstep(-0.2, 0.45, sin(pG.y * 0.0045 + 0.3) * cos(pG.x * 0.0018));
+        farAlb = farForestTerrainColor(grassAlb, forestAlb, cover, tG, 1800.0, 3000.0, nG, -rd);
+      }
       // Coherent wind gust ripple + translucent sheen across foreground meadow blades (0..38 m).
-      let wSample = windAt(pG.xy, frame.wind);
-      let bDisp = windBladeDisplacement(pG.xy, 0.72, 1.0, 1.0, 0.0, frame.wind);
-      let bladeWave = 0.5 + 0.5 * sin((pG.x - bDisp.x * 3.2) * 3.1 + (pG.y - bDisp.y * 3.2) * 2.4);
       let nearMask = 1.0 - smoothstep(10.0, 44.0, tG);
-      let groundAlb = farAlb * mix(1.0, 0.78 + 0.38 * bladeWave + wSample.z * 0.14, nearMask);
+      var groundAlb = farAlb;
+      if (nearMask > 0.0) {
+        let wSample = windAt(pG.xy, frame.wind);
+        let bDisp = windBladeDisplacementFromSample(pG.xy, 0.72, 1.0, 1.0, 0.0, frame.wind, wSample);
+        let bladeWave = 0.5 + 0.5 * sin((pG.x - bDisp.x * 3.2) * 3.1 + (pG.y - bDisp.y * 3.2) * 2.4);
+        groundAlb = farAlb * mix(1.0, 0.78 + 0.38 * bladeWave + wSample.z * 0.14, nearMask);
+      }
       // Soft under-canopy ambient/shadow pools beneath the grove trees.
       let shadowPool =
         smoothstep(3.5, 9.5, length(pG.xy - vec2<f32>(16.0, -4.4))) *
@@ -251,7 +264,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   if (bestT < 4100.0) {
     let haze = 1.0 - exp(-bestT * 0.00048);
     let mu = clamp(dot(rd, sunDir), 0.0, 1.0);
-    let hazeCol = mix(vec3<f32>(0.42, 0.46, 0.56), sunCol * 0.62, pow(mu, 4.0) * 0.72);
+    let mu2 = mu * mu;
+    let mu4 = mu2 * mu2;
+    let hazeCol = mix(vec3<f32>(0.42, 0.46, 0.56), sunCol * 0.62, mu4 * 0.72);
     col = mix(col, hazeCol, haze * 0.82);
   }
 
@@ -260,7 +275,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.95, 0.95, 0.95, 1.0);
   }
 
-  let ldr = pow(previewAces(col * 0.92), vec3<f32>(1.0 / 2.2));
+  let tm = previewAces(col * 0.92);
+  let ldr = select(
+    vec3<f32>(0.0),
+    pow(max(tm, vec3<f32>(1e-6)), vec3<f32>(1.0 / 2.2)),
+    tm > vec3<f32>(1e-6),
+  );
   return vec4<f32>(ldr, 1.0);
 }
 `,

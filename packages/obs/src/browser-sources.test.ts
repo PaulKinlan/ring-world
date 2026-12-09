@@ -1,6 +1,6 @@
 import type { ObsRecord } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { observePerformance } from './browser-sources.ts';
+import { observeMemory, observePerformance, reportData } from './browser-sources.ts';
 import { attachLocal, flushObs, initObs, stopObs } from './recorder.ts';
 
 type PerfCallback = (list: { getEntries(): PerformanceEntry[] }) => void;
@@ -97,6 +97,97 @@ describe('observePerformance loaf events', () => {
     expect(created).toBe(3);
     stop?.();
     // Both non-throwing observers ('longtask' and 'resource') must be registered and disconnected cleanly.
+    expect(disconnected).toBe(2);
+  });
+
+  it('observeMemory isolates sync throws and ignores late promises resolving after stop() (#1659)', async () => {
+    vi.useFakeTimers();
+    const savedIso = globalThis.crossOriginIsolated;
+    const perf = performance as Performance & {
+      measureUserAgentSpecificMemory?: () => Promise<{ bytes: number }>;
+    };
+    const savedMeasure = perf.measureUserAgentSpecificMemory;
+    try {
+      Object.defineProperty(globalThis, 'crossOriginIsolated', {
+        configurable: true,
+        value: true,
+      });
+
+      initObs({ thread: 'main', dev: false });
+      const got: ObsRecord[] = [];
+      attachLocal((rs) => got.push(...rs));
+
+      // 1. Synchronous throw inside setInterval does not escape.
+      perf.measureUserAgentSpecificMemory = () => {
+        throw new DOMException('blocked', 'SecurityError');
+      };
+      const stop1 = observeMemory();
+      expect(() => vi.advanceTimersByTime(60_000)).not.toThrow();
+      stop1();
+
+      // 2. Promise resolving after stop() does not record a stale gauge.
+      let resolveMem!: (v: { bytes: number }) => void;
+      perf.measureUserAgentSpecificMemory = () =>
+        new Promise<{ bytes: number }>((res) => {
+          resolveMem = res;
+        });
+      const stop2 = observeMemory();
+      vi.advanceTimersByTime(60_000);
+      stop2();
+      resolveMem({ bytes: 99_999 });
+      await Promise.resolve();
+      flushObs();
+      expect(got.some((r) => r.k === 'count' && r.n === 'mem.ua.bytes')).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'crossOriginIsolated', {
+        configurable: true,
+        value: savedIso,
+      });
+      if (savedMeasure === undefined) delete perf.measureUserAgentSpecificMemory;
+      else perf.measureUserAgentSpecificMemory = savedMeasure;
+      vi.useRealTimers();
+    }
+  });
+
+  it('filters prototype keys & non-finite numbers in reportData and disconnects sibling observers if one throws', () => {
+    const clean = reportData({
+      type: 'deprecation',
+      url: 'https://arcward.app/assets/x.js',
+      body: {
+        toJSON: () =>
+          Object.assign(Object.create(null), {
+            ['__proto__']: 'evil',
+            constructor: 'evil',
+            id: 'dep-1',
+            lineNumber: Number.NaN,
+            columnNumber: 12,
+            sourceFile: 'https://user:secret@arcward.app/app.js?token=abc',
+          }),
+      },
+    } as unknown as Report);
+    expect(Object.hasOwn(clean, '__proto__')).toBe(false);
+    expect(Object.hasOwn(clean, 'constructor')).toBe(false);
+    expect(clean.lineNumber).toBeUndefined();
+    expect(clean).toEqual({
+      id: 'dep-1',
+      columnNumber: 12,
+      sourceFile: '/app.js',
+    });
+
+    let disconnected = 0;
+    let count = 0;
+    class MixedPO {
+      static supportedEntryTypes = ['longtask', 'resource'];
+      #idx = count++;
+      observe() {}
+      disconnect() {
+        disconnected++;
+        if (this.#idx === 0) throw new Error('first disconnect failed');
+      }
+    }
+    vi.stubGlobal('PerformanceObserver', MixedPO);
+    const stop = observePerformance();
+    expect(() => stop()).not.toThrow();
     expect(disconnected).toBe(2);
   });
 });

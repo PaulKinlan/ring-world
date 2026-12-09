@@ -163,6 +163,44 @@ describe('ui/panels/universe-chart Chromium (#1393)', () => {
     uiRoot.classList.remove('aw-clean');
   });
 
+  it('does not vertically compress or clip .aw-uchart-sys-btn rows when list exceeds max-height (#1582)', () => {
+    const { host } = setup();
+    const manySystems = Array.from({ length: 8 }, (_, idx) => ({
+      id: `sys-${idx}`,
+      name: `System ${idx}`,
+      starClass: 'G2V',
+      ringClass: idx % 2 === 0 ? 'great' : 'small',
+      xNorm: (idx + 1) / 10,
+      yNorm: 0.5,
+      distanceLy: idx * 14.2,
+      gateLinked: idx < 4,
+      discovered: true,
+      address: `/r/sys-${idx}`,
+    }));
+    document.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_EVENT, {
+        detail: sampleChart({ openDialog: true, systems: manySystems }),
+      }),
+    );
+
+    const list = host.querySelector<HTMLElement>('.aw-uchart-systems');
+    const buttons = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('button.aw-uchart-sys-btn'),
+    );
+    expect(list).toBeTruthy();
+    expect(buttons).toHaveLength(8);
+    for (const btn of buttons) {
+      const meta = btn.querySelector<HTMLElement>('.aw-uchart-sys-meta');
+      expect(meta).toBeTruthy();
+      const btnRect = btn.getBoundingClientRect();
+      const metaRect = meta?.getBoundingClientRect();
+      expect(btnRect.height).toBeGreaterThanOrEqual(40);
+      expect(metaRect?.bottom ?? 0).toBeLessThanOrEqual(btnRect.bottom + 0.5);
+      expect(btn.scrollHeight).toBeLessThanOrEqual(btn.clientHeight + 1);
+    }
+    expect((list?.scrollHeight ?? 0) > (list?.clientHeight ?? 0)).toBe(true);
+  });
+
   it('meets < 0.01 ms dormant and < 0.15 ms active update budgets via measureBudget', async () => {
     const { host, handle } = setup();
     const N = 300;
@@ -188,5 +226,85 @@ describe('ui/panels/universe-chart Chromium (#1393)', () => {
     );
     expect(dormantPerCallMs).toBeLessThan(0.1);
     expect(activePerCallMs).toBeLessThan(1.5);
+  });
+
+  it('releases pointer lock and held input on dialog open and includes forced-colors button rules (#1467)', () => {
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const host = document.createElement('section');
+    uiRoot.appendChild(host);
+    document.body.appendChild(uiRoot);
+    let exits = 0;
+    let releases = 0;
+    const handle = mountUniverseChartPanel(host, {
+      exitPointerLock: () => {
+        exits++;
+      },
+      releaseGameInput: () => {
+        releases++;
+      },
+    });
+    cleanups.push(() => {
+      handle.destroy?.();
+      uiRoot.remove();
+    });
+    handle.applySnapshot(sampleChart({ openDialog: true }));
+    expect(exits).toBe(1);
+    expect(releases).toBe(1);
+    const styleText = document.getElementById('aw-universe-chart-style')?.textContent ?? '';
+    expect(styleText).toContain('prefers-reduced-motion: reduce');
+    expect(styleText).toContain('.aw-ui button.aw-uchart-launch');
+    expect(styleText).toContain('background: ButtonFace');
+  });
+
+  it('validates direct applySnapshot input, sets aria-modal only when modal, and tears down idempotently (batch 3 guards)', () => {
+    const actions: UniverseChartActionDetail[] = [];
+    const onAction = (ev: Event) => {
+      actions.push((ev as CustomEvent<UniverseChartActionDetail>).detail);
+    };
+    document.addEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction);
+    cleanups.push(() => document.removeEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction));
+
+    const { host, handle } = setup();
+    expect(() => handle.applySnapshot(null as never)).not.toThrow();
+    expect(() => handle.applySnapshot([] as never)).not.toThrow();
+    expect(() =>
+      document.dispatchEvent(new CustomEvent(UNIVERSE_CHART_EVENT, { detail: [sampleChart()] })),
+    ).not.toThrow();
+    expect(host.hidden).toBe(true);
+    expect(host.childElementCount).toBe(0);
+
+    // Direct snapshots with NaN coordinates never write "NaN" into the SVG.
+    handle.applySnapshot(
+      sampleChart({
+        speedKms: Number.NaN,
+        systems: [
+          { ...sampleChart().systems[0], xNorm: Number.NaN, yNorm: Number.POSITIVE_INFINITY },
+        ] as UniverseChartPanelDetail['systems'],
+      }),
+    );
+    expect(host.hidden).toBe(false);
+    const svgMarkup = host.querySelector('svg.aw-uchart-svg')?.outerHTML ?? '';
+    expect(svgMarkup).not.toContain('NaN');
+    expect(host.textContent).not.toContain('NaN');
+
+    handle.applySnapshot(sampleChart({ openDialog: true }));
+    const dialog = host.querySelector('dialog.aw-uchart-dialog') as HTMLDialogElement;
+    expect(dialog.open).toBe(true);
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    handle.applySnapshot(sampleChart({ openDialog: false }));
+    expect(dialog.open).toBe(false);
+    expect(dialog.hasAttribute('aria-modal')).toBe(false);
+
+    const launch = host.querySelector('button.aw-uchart-launch') as HTMLButtonElement;
+    handle.destroy?.();
+    expect(() => handle.destroy?.()).not.toThrow();
+    expect(host.hidden).toBe(true);
+    expect(host.childElementCount).toBe(0);
+    // Stale button references and late snapshots are inert after destroy().
+    launch.click();
+    expect(actions).toHaveLength(0);
+    handle.applySnapshot(sampleChart());
+    expect(host.childElementCount).toBe(0);
   });
 });

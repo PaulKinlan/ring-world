@@ -2,7 +2,16 @@ import { emptyViewState, type FrameContext } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { GroundCoverPass } from './pass.ts';
+import groundcoverWgsl from './groundcover.wgsl?raw';
+import {
+  buildGroundCoverPrepassShaderWgsl,
+  buildGroundCoverRockPrepassShaderWgsl,
+  buildGroundCoverRockShaderWgsl,
+  buildGroundCoverShaderWgsl,
+  GroundCoverPass,
+} from './pass.ts';
+import rockWgsl from './rock.wgsl?raw';
+import scatterWgsl from './scatter.wgsl?raw';
 import type { GroundCoverTerrainSource } from './terrain-source.ts';
 
 describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', () => {
@@ -120,18 +129,25 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(computeDispatches).toBe(0);
     expect(renderDraws).toBe(0);
 
-    // 2. Valid frame followed by non-finite timeS + non-finite width/height uploads strictly finite wind uniforms.
+    // 2. Valid frame followed by non-finite timeS + non-finite yaw/width/height uploads strictly finite uniforms.
     pass.encode(makeCtx({ timeS: 12.5 }));
     pass.encode(
-      makeCtx({ timeS: Number.NaN, width: Number.NaN, height: Number.POSITIVE_INFINITY }),
+      makeCtx({
+        timeS: Number.NaN,
+        width: Number.NaN,
+        height: Number.POSITIVE_INFINITY,
+        view: { ...emptyViewState(), h: 2, yaw: Number.NaN },
+      }),
     );
     pass.encode(makeCtx({ timeS: 13.0 }));
     expect(computeDispatches).toBe(3);
     expect(renderDraws).toBe(6); // 3 frames x (grass clumps + procedural rocks)
     expect(writtenParams).toHaveLength(3);
     for (const buf of writtenParams) {
-      // Check worldParams (12..15), wind (316..319), prevWind (320..323), windOrigin (324..327).
-      for (const idx of [12, 13, 14, 15, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325]) {
+      // Check worldParams (12..15), camFwd (16..19), wind (316..319), prevWind (320..323), windOrigin (324..327).
+      for (const idx of [
+        12, 13, 14, 15, 16, 17, 18, 19, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325,
+      ]) {
         expect(Number.isFinite(buf[idx]), `params[${idx}] must be finite`).toBe(true);
       }
     }
@@ -315,7 +331,128 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(() => pass.encode(depthlessCtx)).toThrow(/simulated groundcover draw throw/);
     expect(openedDescs).toHaveLength(2);
     expect(standaloneEnds).toBe(2);
+    const desc2 = openedDescs[1] as GPURenderPassDescriptor;
+    expect(Array.from(desc2.colorAttachments)[0]?.view).toBeUndefined();
+    expect(desc2.depthStencilAttachment?.view).toBeUndefined();
+
+    // 4. beginRenderPass throwing must still clear transient attachment views in finally (#1488).
+    throwOnDraw = false;
+    let capturedThrowDesc: GPURenderPassDescriptor | undefined;
+    const throwBeginCtx = makeCtx({
+      frameSeq: 10,
+      prepassRan: false,
+      encoder: {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          capturedThrowDesc = desc;
+          throw new Error('simulated beginRenderPass throw');
+        },
+      } as unknown as GPUCommandEncoder,
+    });
+    expect(() => pass.encode(throwBeginCtx)).toThrow(/simulated beginRenderPass throw/);
+    expect(Array.from(capturedThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(capturedThrowDesc?.depthStencilAttachment?.view).toBeUndefined();
 
     pass.destroy();
+  });
+
+  it('guards solar-opposition normalize NaNs and internalSize fallback in grass & rock WGSL (#1488)', () => {
+    expect(groundcoverWgsl).toContain('vLen2 > 1e-8');
+    expect(groundcoverWgsl).toContain('nLen2 > 1e-8');
+    expect(groundcoverWgsl).toContain('sunLen2 > 1e-8');
+    expect(groundcoverWgsl).toContain('hvLen2 > 1e-8');
+    expect(rockWgsl).toContain('vLen2 > 1e-8');
+    expect(rockWgsl).toContain('nLen2 > 1e-8');
+    expect(rockWgsl).toContain('sunLen2 > 1e-8');
+    expect(rockWgsl).toContain('hvLen2 > 1e-8');
+    expect(rockWgsl).toContain('frame.viewport.zw');
+    expect(rockWgsl).toContain('frame.internalSize.zw');
+  });
+
+  it('builds slim prepass WGSL without lighting deps and uses workgroup-batched scatter atomics (#736)', () => {
+    const prepassWgsl = buildGroundCoverPrepassShaderWgsl();
+    expect(prepassWgsl).toContain('fn vsPrepass');
+    expect(prepassWgsl).toContain('fn fsPrepass');
+    expect(prepassWgsl).not.toContain('fn ambientAt(');
+    expect(prepassWgsl).not.toContain('fn shadowAt(');
+    expect(prepassWgsl).not.toContain('fn shadeFoliage(');
+
+    const rockPrepassWgsl = buildGroundCoverRockPrepassShaderWgsl();
+    expect(rockPrepassWgsl).toContain('fn vsRockPrepass');
+    expect(rockPrepassWgsl).toContain('fn fsRockPrepass');
+    expect(rockPrepassWgsl).not.toContain('fn ambientAt(');
+    expect(rockPrepassWgsl).not.toContain('fn shadowAt(');
+
+    const litWgsl = buildGroundCoverShaderWgsl();
+    expect(litWgsl).toContain('shadeFoliage');
+    expect(litWgsl).not.toContain('fn vsPrepass');
+
+    const rockLitWgsl = buildGroundCoverRockShaderWgsl();
+    expect(rockLitWgsl).toContain('fn fsRock');
+    expect(rockLitWgsl).not.toContain('fn vsRockPrepass');
+
+    // Workgroup-batched clump scatter atomics keep barriers outside evalScatterCell early returns.
+    expect(scatterWgsl).toContain('var<workgroup> wgClumpCount: atomic<u32>;');
+    expect(scatterWgsl).toContain('fn evalScatterCell(');
+    expect(scatterWgsl).toContain('@builtin(workgroup_id) wgid: vec3<u32>');
+  });
+
+  it('culls rocks and clumps outside the pitched view frustum in scatter (#736)', () => {
+    expect(scatterWgsl).toContain(
+      'fn sphereOutsideView(toRoot: vec2<f32>, groundH: f32, dh: f32, radiusM: f32) -> bool',
+    );
+    // Rocks are tested with a bound of their shell, clumps with a bound of the whole tuft.
+    expect(scatterWgsl).toContain('!sphereOutsideView(toRoot, groundH, dh, radiusM * 1.6 + 0.25)');
+    expect(scatterWgsl).toContain(
+      'sphereOutsideView(toRoot, groundH, dh, 1.6 + 2.0 * cellHeightM)',
+    );
+    // Behind-camera plane plus the four side planes; no far plane under reversed-Z infinite.
+    const planes =
+      scatterWgsl.match(/clip\.w [+-]? ?(?:clip\.[xy] )?< -radiusM \* length\(/g) ?? [];
+    expect(planes).toHaveLength(5);
+    // Degenerate (zero) view matrices never cull.
+    expect(scatterWgsl).toContain('if (dot(row3, row3) < 0.5) {');
+  });
+
+  it('specialises shadeFoliage for blades in the lit shader, in step with foliage.wgsl (#736)', () => {
+    const litWgsl = buildGroundCoverShaderWgsl();
+    const begin = litWgsl.indexOf('// @gc-foliage-begin');
+    const end = litWgsl.indexOf('// @gc-foliage-end');
+    expect(begin).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(begin);
+    const block = litWgsl.slice(begin, end);
+    expect(litWgsl).not.toContain('= shadeFoliage(');
+    expect(block).toContain('let fSun = max(sunCol * sunVis, vec3<f32>(0.0));');
+    expect(block).toContain('const F_TRANS: f32 = 1.0 - 0.35;');
+    expect(block).toContain('foliageTransmissionTint(fAlb)');
+    expect(block).toContain('fN = foliageSafeNormalize(N - 1.4 * curNdotV * V, -N);');
+    expect(block).toContain('inverseSqrt(1.1225 + 0.7 * fNdotL)');
+    expect(block).toContain('(fSun * fVis * (2.2 * FOLIAGE_INV_PI))');
+
+    // The specialisation copies these terms from shadeFoliage: if foliage.wgsl changes them,
+    // update the @gc-foliage block in pass.ts to match.
+    const fnStart = litWgsl.indexOf('fn shadeFoliage(');
+    expect(fnStart).toBeGreaterThan(0);
+    const shadeFoliageSrc = litWgsl.slice(fnStart, litWgsl.indexOf('\n}\n', fnStart));
+    for (const term of [
+      'let wrapDiffuse = max(ndotl + 0.48, 0.0) / 1.48;',
+      'let wrapLift = max(wrapDiffuse - clampNdotl, 0.0) * (0.58 * trans);',
+      'let backVec = foliageSafeNormalize(L + N * 0.35, L);',
+      'backTerm = vDotBack * vDotBack * vDotBack * 1.45 + vDotBack * sqrt(vDotBack) * 0.22;',
+      'let revWrap = max(dot(-N, L) + 0.40, 0.0) * (1.0 / 1.40);',
+      'let transAmount = trans * (0.45 + 0.55 * trans);',
+      'let scatter = transColor * ((backTerm + revWrap * 0.34) * transAmount);',
+      'if (ndotl > -0.08) {',
+      'let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);',
+      'sheen = vec3<f32>(h16 * 0.08 * trans * sheenMask);',
+      'let added = (safeAlb * wrapLift + scatter + sheen) * (safeSun * vis * (2.2 * FOLIAGE_INV_PI));',
+    ]) {
+      expect(shadeFoliageSrc).toContain(term);
+    }
   });
 });

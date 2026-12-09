@@ -132,7 +132,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
   let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  let edgeFade = smoothstep(su.bounds.w * 0.6, ${CLOUD_SHADOW_EDGE_FADE}, edge);
+  let edgeFade = smoothstep(min(su.bounds.w * 0.6, ${CLOUD_SHADOW_EDGE_FADE} * 0.5), ${CLOUD_SHADOW_EDGE_FADE}, edge);
   let transmittance = mix(1.0, exp(-od), edgeFade);
   textureStore(outShadow, vec2<i32>(gid.xy), vec4<f32>(transmittance, od, 0.0, 1.0));
 }
@@ -561,24 +561,6 @@ export class CloudShadowMap {
       driftM >= CLOUD_SHADOW_DRIFT_EPS_M;
 
     if (dirty) {
-      this.#hasComputed = true;
-      this.#lastActive = active;
-      this.#lastSize = size;
-      this.#lastNoise = input.noise;
-      this.#lastWeatherUpdates = input.noise.weatherUpdates;
-      this.#lastSnapX = snapX;
-      this.#lastSnapY = snapY;
-      this.#lastCamHM = camHM;
-      this.#lastBaseM = baseM;
-      this.#lastTopM = topM;
-      this.#lastDensity = density;
-      this.#lastSunX = sunX;
-      this.#lastSunY = sunY;
-      this.#lastSunZ = sunZ;
-      this.#lastShapeOffU = shapeOffsetU;
-      this.#lastShapeOffV = shapeOffsetV;
-      this.#lastTypeMod = typeModStrength;
-
       const d = this.#data;
       d[0] = sunX;
       d[1] = sunY;
@@ -618,6 +600,26 @@ export class CloudShadowMap {
       } finally {
         passEnc.end();
       }
+
+      // Commit dirty-tracking state only after the uniform upload and compute pass succeed so a
+      // transient throw does not permanently latch `#hasComputed = true` on an uncomputed map.
+      this.#hasComputed = true;
+      this.#lastActive = active;
+      this.#lastSize = size;
+      this.#lastNoise = input.noise;
+      this.#lastWeatherUpdates = input.noise.weatherUpdates;
+      this.#lastSnapX = snapX;
+      this.#lastSnapY = snapY;
+      this.#lastCamHM = camHM;
+      this.#lastBaseM = baseM;
+      this.#lastTopM = topM;
+      this.#lastDensity = density;
+      this.#lastSunX = sunX;
+      this.#lastSunY = sunY;
+      this.#lastSunZ = sunZ;
+      this.#lastShapeOffU = shapeOffsetU;
+      this.#lastShapeOffV = shapeOffsetV;
+      this.#lastTypeMod = typeModStrength;
     }
 
     CloudShadowResources.for(this.#device).publish(
@@ -630,15 +632,32 @@ export class CloudShadowMap {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
-    if (this.#view) CloudShadowResources.for(this.#device).reset(this.#view);
-    this.#texture?.destroy();
-    for (const tex of this.#retirePrev) tex.destroy();
-    for (const tex of this.#retireNow) tex.destroy();
+    const view = this.#view;
+    this.#view = null;
+    if (view) {
+      try {
+        CloudShadowResources.for(this.#device).reset(view);
+      } catch {}
+    }
+    try {
+      this.#texture?.destroy();
+    } catch {}
+    this.#texture = null;
+    for (const tex of this.#retirePrev) {
+      try {
+        tex.destroy();
+      } catch {}
+    }
+    for (const tex of this.#retireNow) {
+      try {
+        tex.destroy();
+      } catch {}
+    }
     this.#retirePrev.length = 0;
     this.#retireNow.length = 0;
-    this.#uniform.destroy();
-    this.#texture = null;
-    this.#view = null;
+    try {
+      this.#uniform.destroy();
+    } catch {}
     this.#bindGroup = null;
     this.#hasComputed = false;
     this.#lastNoise = null;

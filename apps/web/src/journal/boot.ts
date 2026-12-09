@@ -57,12 +57,53 @@ const SURVEY_DEDUP_DIST_M = 20;
 const LANDMARK_DEDUP_DIST_M = 15;
 
 function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el?.tagName) return false;
-  if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
-  if (el.tagName !== 'INPUT') return false;
-  const type = (el as HTMLInputElement).type;
-  return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
+  if (el.isContentEditable) return true;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag !== 'INPUT') return false;
+  const type = el.type?.toLowerCase();
+  return (
+    type !== 'range' &&
+    type !== 'button' &&
+    type !== 'checkbox' &&
+    type !== 'radio' &&
+    type !== 'submit' &&
+    type !== 'reset' &&
+    type !== 'file' &&
+    type !== 'image' &&
+    type !== 'color' &&
+    type !== 'hidden'
+  );
+}
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos !== null &&
+    pos !== undefined &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function isFiniteLook(
+  look: readonly [number, number] | null | undefined,
+): look is readonly [number, number] {
+  return (
+    look !== null && look !== undefined && Number.isFinite(look[0]) && Number.isFinite(look[1])
+  );
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown errors so remaining disposers and store flush still run.
+  }
 }
 
 /**
@@ -73,24 +114,52 @@ export function shouldIgnoreJournalHotkey(
   e: Pick<
     KeyboardEvent,
     'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
-  >,
+  > & {
+    readonly isComposing?: boolean;
+    readonly composedPath?: () => unknown[];
+  },
   doc: Pick<Document, 'querySelector'> | undefined,
 ): boolean {
-  if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
+  if (!e || typeof e !== 'object') return true;
+  if (
+    e.defaultPrevented ||
+    e.repeat ||
+    e.isComposing ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey
+  ) {
     return true;
   }
-  if (isEditableTarget(e.target)) return true;
-  if (doc?.querySelector('dialog[open]')) return true;
-  if (
-    doc?.querySelector('.aw-ui.aw-clean') ||
-    (doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')
-  ) {
+  const pathTarget =
+    typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
+  if (isEditableTarget(pathTarget ?? null) || isEditableTarget(e.target)) return true;
+  if (isEditableTarget((doc as Document | undefined)?.activeElement ?? null)) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (doc.querySelector('dialog[open]')) return true;
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])')) return true;
+      if (doc.querySelector('.aw-ui.aw-clean')) return true;
+    } catch {
+      // Ignore querySelector errors on stub documents.
+    }
+  }
+  if ((doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')) {
     return true;
   }
   return false;
 }
 
 function horizontalDist(a: RingPos, b: RingPos, circumferenceM: number): number {
+  if (
+    !isFinitePos(a) ||
+    !isFinitePos(b) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
   const ds = deltaPosS(a, b, circumferenceM);
   const du = b.u - a.u;
   return Math.hypot(ds, du);
@@ -196,6 +265,7 @@ export function attachFieldJournal(
   let lastSurveyPos: RingPos | null = null;
   let lastStatus: FieldJournalStatus | null = null;
   let hydrating = false;
+  let earlyTravelDistanceM = 0;
   let earlyEntries: Array<{
     kind: JournalEntryKind;
     pos: RingPos;
@@ -212,10 +282,22 @@ export function attachFieldJournal(
   }> = [];
 
   const currentPose = (): { pos: RingPos; look: readonly [number, number] } | null => {
-    const live = app.readLiveView();
-    if (live) return { pos: live.pos, look: live.look };
-    const cur = app.readCurrentView?.();
-    if (cur) return { pos: cur.pos, look: cur.look };
+    try {
+      const live = app.readLiveView?.();
+      if (live && isFinitePos(live.pos) && isFiniteLook(live.look)) {
+        return { pos: live.pos, look: live.look };
+      }
+    } catch {
+      // Fall back to snapshot/cached pose if readLiveView throws.
+    }
+    try {
+      const cur = app.readCurrentView?.();
+      if (cur && isFinitePos(cur.pos) && isFiniteLook(cur.look)) {
+        return { pos: cur.pos, look: cur.look };
+      }
+    } catch {
+      // Fall back to last cached pose if readCurrentView throws.
+    }
     return lastPose;
   };
 
@@ -285,7 +367,9 @@ export function attachFieldJournal(
       summary,
       status: lastStatus,
     };
-    doc.dispatchEvent(new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, { detail }));
+    safeCall(() =>
+      doc.dispatchEvent(new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, { detail })),
+    );
   };
 
   const recordWithEarlyBuffer = (req: {
@@ -375,18 +459,25 @@ export function attachFieldJournal(
     lastSurveyPos = null;
     lastStatus = null;
     earlyEntries = [];
+    earlyTravelDistanceM = 0;
     hydrating = true;
     publish();
 
     const activeStore = store ?? (await storePromise);
     if (stopped || gen !== loadGen) return;
 
+    let imported = false;
     if (activeStore) {
-      const snap = await activeStore.load(key);
+      let snap = null;
+      try {
+        snap = await activeStore.load(key);
+      } catch {
+        snap = null;
+      }
       if (stopped || gen !== loadGen) return;
       if (snap) {
-        const ok = log.importSnapshot(snap);
-        if (!ok) {
+        imported = log.importSnapshot(snap);
+        if (!imported) {
           obs.event('journal.snapshot.rejected', { ringKey: key });
         }
       }
@@ -395,11 +486,19 @@ export function attachFieldJournal(
     hydrating = false;
     const buffered = earlyEntries;
     earlyEntries = [];
+    const bufferedTravelM = earlyTravelDistanceM;
+    earlyTravelDistanceM = 0;
     let replayed = false;
-    for (const item of buffered) {
-      if (item.kind === 'province' && log.hasVisitedProvince(item.provinceId)) continue;
-      const out = log.recordEntry({ ...item, author: JOURNAL_AUTHOR_LOCAL });
-      if (out.ok) replayed = true;
+    if (imported) {
+      if (bufferedTravelM > 0) {
+        log.addTravelDistanceM(bufferedTravelM);
+        replayed = true;
+      }
+      for (const item of buffered) {
+        if (item.kind === 'province' && log.hasVisitedProvince(item.provinceId)) continue;
+        const out = log.recordEntry({ ...item, author: JOURNAL_AUTHOR_LOCAL });
+        if (out.ok) replayed = true;
+      }
     }
     if (replayed) schedulePersist();
 
@@ -412,19 +511,25 @@ export function attachFieldJournal(
 
   const offView = app.sim?.on('view', (msg) => {
     if (stopped || !activeSpec) return;
+    if (!isFinitePos(msg.pos) || !isFiniteLook(msg.look)) return;
     lastPose = { pos: msg.pos, look: msg.look };
     if (Number.isFinite(msg.timeS) && msg.timeS >= 0) {
       lastSimTimeS = msg.timeS;
     }
 
     let dirty = false;
-    if (lastOdometerPos !== null) {
+    if (
+      lastOdometerPos !== null &&
+      Number.isFinite(activeSpec.circumferenceM) &&
+      activeSpec.circumferenceM > 0
+    ) {
       const ds = deltaPosS(lastOdometerPos, msg.pos, activeSpec.circumferenceM);
       const du = msg.pos.u - lastOdometerPos.u;
       const dh = msg.pos.h - lastOdometerPos.h;
       const stepM = Math.hypot(ds, du, dh);
       if (Number.isFinite(stepM) && stepM > 0.25 && stepM <= JOURNAL_TELEPORT_SKIP_M) {
         log.addTravelDistanceM(stepM);
+        if (hydrating) earlyTravelDistanceM += stepM;
         dirty = true;
       }
     }
@@ -436,13 +541,15 @@ export function attachFieldJournal(
   });
 
   const offSurvey = app.sim?.on('survey', (msg) => {
-    if (stopped || !activeSpec) return;
+    if (stopped || !activeSpec || !msg || typeof msg !== 'object') return;
     if (msg.kind !== 'ground' && msg.kind !== 'arch') return;
     const pose = currentPose();
     if (!pose) return;
+    const dt = lastSimTimeS - lastSurveyTimeS;
     if (
       lastSurveyPos !== null &&
-      lastSimTimeS - lastSurveyTimeS < SURVEY_DEDUP_TIME_S &&
+      dt >= 0 &&
+      dt < SURVEY_DEDUP_TIME_S &&
       horizontalDist(lastSurveyPos, pose.pos, activeSpec.circumferenceM) < SURVEY_DEDUP_DIST_M
     ) {
       return;
@@ -451,15 +558,17 @@ export function attachFieldJournal(
     lastSurveyPos = { ...pose.pos };
 
     const sec = sectorOf(activeSpec, pose.pos);
+    const distanceM =
+      typeof msg.distanceM === 'number' && Number.isFinite(msg.distanceM) ? msg.distanceM : 0;
     const out = recordWithEarlyBuffer({
       kind: 'survey',
       pos: pose.pos,
       yawRad: pose.look[0],
       pitchRad: pose.look[1],
       provinceId: resolveProvince(pose.pos),
-      sectorCode: msg.sector ?? sec.sector,
+      sectorCode: typeof msg.sector === 'string' ? msg.sector : sec.sector,
       elevationM: pose.pos.h,
-      distanceM: msg.distanceM ?? 0,
+      distanceM,
       tags: surveyTagsFromResult(msg),
       glyph: null,
       simTimeS: lastSimTimeS,
@@ -473,7 +582,7 @@ export function attachFieldJournal(
   });
 
   const offDiscovery = app.sim?.on('discovery', (msg) => {
-    if (stopped || !activeSpec || !msg.entry) return;
+    if (stopped || !activeSpec || !msg.entry || !isFinitePos(msg.entry.pos)) return;
     const entryPos = msg.entry.pos;
     const nearby = log.queryEntries(
       { kind: 'landmark', maxDistM: LANDMARK_DEDUP_DIST_M, limit: 1 },
@@ -505,7 +614,7 @@ export function attachFieldJournal(
   });
 
   const offRingChange = app.onRingChange?.((next) => {
-    if (stopped) return;
+    if (stopped || !next?.spec) return;
     if (store) void store.flush();
     void loadRing(next.spec);
   });
@@ -513,7 +622,7 @@ export function attachFieldJournal(
   const onAction = (ev: Event): void => {
     if (stopped) return;
     const detail = (ev as CustomEvent<FieldJournalActionDetail | undefined>).detail;
-    if (!detail || typeof detail !== 'object') return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
 
     if (detail.action === 'clear-status') {
       lastStatus = null;
@@ -607,17 +716,21 @@ export function attachFieldJournal(
     if (!target) return;
 
     if (detail.action === 'jump') {
-      app.sim?.send({
-        v: PROTOCOL_VERSION,
-        type: 'teleport',
-        pos: target.pos,
-        look: [target.yawRad, target.pitchRad],
-      });
-      app.sim?.send({
-        v: PROTOCOL_VERSION,
-        type: 'debugHop',
-        kind: 'ground',
-      });
+      safeCall(() =>
+        app.sim?.send({
+          v: PROTOCOL_VERSION,
+          type: 'teleport',
+          pos: target.pos,
+          look: [target.yawRad, target.pitchRad],
+        }),
+      );
+      safeCall(() =>
+        app.sim?.send({
+          v: PROTOCOL_VERSION,
+          type: 'debugHop',
+          kind: 'ground',
+        }),
+      );
       lastStatus = { kind: 'ok', text: `Jumped to ${target.sectorCode || 'logged site'}.` };
       publish();
       return;
@@ -632,7 +745,13 @@ export function attachFieldJournal(
         target.simTimeS,
       );
       const url = `${origin}${path}`;
-      void copyText(url).then(
+      let copyPromise: Promise<void>;
+      try {
+        copyPromise = Promise.resolve(copyText(url));
+      } catch (err) {
+        copyPromise = Promise.reject(err);
+      }
+      void copyPromise.then(
         () => {
           if (stopped) return;
           lastStatus = { kind: 'ok', text: 'Exact ring address copied.' };
@@ -671,23 +790,30 @@ export function attachFieldJournal(
       if (stopped) return;
       stopped = true;
       loadGen++;
-      doc?.removeEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction);
-      doc?.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady);
-      win?.removeEventListener('keydown', onKeyDown);
-      offView?.();
-      offSurvey?.();
-      offDiscovery?.();
-      offRingChange?.();
+      lastPose = null;
+      lastOdometerPos = null;
+      lastProvinceSamplePos = null;
+      lastSurveyPos = null;
+      earlyEntries = [];
+      safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
+      safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown));
+      safeCall(offView);
+      safeCall(offSurvey);
+      safeCall(offDiscovery);
+      safeCall(offRingChange);
       if (ownsStore && store) {
         const s = store;
         store = null;
         void s.flush().finally(() => s.dispose());
       }
       if (doc) {
-        doc.dispatchEvent(
-          new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
-            detail: { active: false },
-          }),
+        safeCall(() =>
+          doc.dispatchEvent(
+            new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
+              detail: { active: false },
+            }),
+          ),
         );
       }
     },

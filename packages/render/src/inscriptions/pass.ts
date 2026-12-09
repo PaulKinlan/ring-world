@@ -9,7 +9,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildFallbackGlyphScript, rasterizeGlyphAtlasInto } from './atlas.ts';
@@ -93,9 +93,14 @@ export class InscriptionPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'inscriptions',
     colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
   };
 
   /** Sets `worldgen-lore` `RingHistory` script glyphs (or null to use `ring.seed` fallback). */
@@ -121,6 +126,8 @@ export class InscriptionPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    this.#destroyed = false;
     const token = ++this.#initToken;
     this.#ring = ring;
     this.#atlasDirty = true;
@@ -161,7 +168,7 @@ export class InscriptionPass implements RenderPass {
         ],
       });
 
-      const pipeline = await device.createRenderPipelineAsync({
+      const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'inscriptions',
         layout: device.createPipelineLayout({
           label: 'inscriptions',
@@ -192,9 +199,26 @@ export class InscriptionPass implements RenderPass {
         primitive: {
           topology: 'triangle-list',
           frontFace: 'ccw',
-          cullMode: 'front',
+          // `batch.ts` builds `bitangent = cross(normal, tangent)` (det +1, the opposite handedness
+          // to world-markings), which flips the cube winding: `cullMode: 'back'` drops the OBB's
+          // near faces and keeps its far faces, which pass reversed-Z `less-equal` behind the surface.
+          cullMode: 'back',
         },
-      });
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'less-equal',
+        },
+      };
+
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(pipelineDesc)
+          : device.createRenderPipeline(pipelineDesc);
+
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
 
       decalBuffer = device.createBuffer({
         label: 'inscriptions-decals',
@@ -239,10 +263,18 @@ export class InscriptionPass implements RenderPass {
       });
 
       if (this.#initToken !== token || this.#destroyed) {
-        decalBuffer.destroy();
-        paramsBuffer.destroy();
-        atlasTex.destroy();
-        fallbackNrTex.destroy();
+        try {
+          decalBuffer.destroy();
+        } catch {}
+        try {
+          paramsBuffer.destroy();
+        } catch {}
+        try {
+          atlasTex.destroy();
+        } catch {}
+        try {
+          fallbackNrTex.destroy();
+        } catch {}
         return;
       }
 
@@ -347,7 +379,8 @@ export class InscriptionPass implements RenderPass {
     this.#uploadAtlasIfDirty();
 
     const hifiCtx = ctx as HifiFrameContext;
-    const nrView = hifiCtx.targets?.views.normalRoughness ?? null;
+    const nrView =
+      hifiCtx.prepassRan !== false ? (hifiCtx.targets?.views.normalRoughness ?? null) : null;
     const activeNrView = nrView ?? this.#fallbackNrView;
     const hasNr = nrView !== null ? 1 : 0;
 
@@ -398,15 +431,21 @@ export class InscriptionPass implements RenderPass {
       this.#lastHasNr = hasNr;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
     } finally {
-      pass.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
 
     this.stats.lastVisibleCount = visible;
@@ -439,6 +478,8 @@ export class InscriptionPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#boundNrView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;

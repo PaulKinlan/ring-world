@@ -12,6 +12,8 @@ import {
 } from '@arcward/sim';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
+import { AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
+import { SURVIVAL_AUDIO_CUE_EVENT } from './audio.ts';
 import { attachSurvivalBridge, SURVIVAL_TOGGLE_KEY, shouldIgnoreSurvivalHotkey } from './boot.ts';
 
 class MockDoc extends EventTarget {
@@ -28,6 +30,7 @@ function makeFakeApp(initialName = 'amber-arc') {
   let pos = { ts0: 10, s: 8, u: 0, h: 15 };
   let mode: 'walk' | 'fly' = 'walk';
   let ringListener: ((next: AppRingUpdate) => void) | null = null;
+  let simListener: ((msg: unknown) => void) | null = null;
 
   const app = {
     get spec() {
@@ -51,6 +54,14 @@ function makeFakeApp(initialName = 'amber-arc') {
         if (ringListener === fn) ringListener = null;
       };
     },
+    sim: {
+      on(fn: (msg: unknown) => void) {
+        simListener = fn;
+        return () => {
+          if (simListener === fn) simListener = null;
+        };
+      },
+    },
   } as unknown as App;
 
   return {
@@ -63,6 +74,9 @@ function makeFakeApp(initialName = 'amber-arc') {
     },
     setMode(next: 'walk' | 'fly') {
       mode = next;
+    },
+    emitSim(msg: unknown) {
+      simListener?.(msg);
     },
     swapRing(name: string) {
       spec = ringSpecFromName(name).spec;
@@ -216,5 +230,134 @@ describe('survival/boot (#1379)', () => {
     );
     expect(msPerCall).toBeLessThan(4.0);
     ctrl.stop();
+  });
+
+  it('drives survival audio cues, ship pressurization & WCAG captions cleanly from boot vitals', () => {
+    const doc = new MockDoc();
+    const { app, setPos, setTimeS, emitSim } = makeFakeApp('verdant-halo');
+    const cues: Array<Record<string, unknown>> = [];
+    const captions: Array<Record<string, unknown>> = [];
+    doc.addEventListener(SURVIVAL_AUDIO_CUE_EVENT, (ev) => {
+      cues.push((ev as CustomEvent<Record<string, unknown>>).detail);
+    });
+    doc.addEventListener(AUDIO_CAPTIONS_CUE_EVENT, (ev) => {
+      captions.push((ev as CustomEvent<Record<string, unknown>>).detail);
+    });
+
+    const ctrl = attachSurvivalBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      intervalMs: 0,
+      getGroundHeightM: () => 12,
+      waterLevelM: 0,
+      audioOptions: { enableAudio: false, storage: null },
+    });
+
+    // Walk away from shelter, return -> shelter-warmth cue + WCAG caption.
+    setPos({ ts0: 20, s: 100, u: 120, h: 15 });
+    setTimeS(10);
+    ctrl.sampleNow();
+    setPos({ ts0: 10, s: 8, u: 0, h: 15 });
+    setTimeS(20);
+    ctrl.sampleNow();
+    expect(cues.some((c) => c.kind === 'shelter-warmth')).toBe(true);
+    expect(captions.some((c) => c.kind === 'shelter-warmth')).toBe(true);
+
+    // Mount pressurized Personal Ship via sim craft message -> pressurize cue & pressurized state.
+    emitSim({ type: 'craft', telemetry: { mounted: true, tier: 'ship' } });
+    expect(ctrl.getSnapshot().survival.pressurized).toBe(true);
+    expect(cues.some((c) => c.kind === 'pressurize')).toBe(true);
+
+    ctrl.stop();
+  });
+
+  it('guards stub-doc hotkeys, NaN atmosphere/gravity, extreme ts0, throwing ground/teardown seams & nullish ring swaps (#2113)', () => {
+    const keyEvent = {
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      code: 'KeyB',
+      target: { tagName: 'DIV' },
+    } as unknown as KeyboardEvent;
+
+    // Stub document lacking querySelector must NOT silence KeyB (previously undefined !== null -> true).
+    expect(shouldIgnoreSurvivalHotkey(keyEvent, {} as unknown as Document)).toBe(false);
+    // Nullish event must be ignored; .aw-ui[hidden] must be respected as Clean View.
+    expect(
+      shouldIgnoreSurvivalHotkey(null as unknown as KeyboardEvent, {} as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSurvivalHotkey(keyEvent, {
+        querySelector: (sel: string) => (sel.includes('[hidden]') ? {} : null),
+      } as unknown as Document),
+    ).toBe(true);
+
+    const doc = new MockDoc();
+    let ringListener: ((next: AppRingUpdate) => void) | null = null;
+    const baseSpec = ringSpecFromName('amber-arc').spec;
+    const degenerateSpec = {
+      ...baseSpec,
+      gravityG: Number.NaN,
+      atmosphere: { ...baseSpec.atmosphere, density: Number.NaN },
+    };
+    let curPos = { ts0: 1e308, s: 12, u: 1e200, h: 15 };
+    const app = {
+      spec: degenerateSpec,
+      readLiveView: () => ({ tick: 1, pos: curPos, look: [0, 0] as const }),
+      readCurrentView: () => ({ pos: curPos, look: [0, 0] as const, timeS: 120, mode: 'walk' }),
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListener = fn;
+        return () => {
+          throw new Error('unsubRing threw');
+        };
+      },
+      sim: {
+        on: () => () => {
+          throw new Error('offSim threw');
+        },
+      },
+    } as unknown as App;
+
+    let audioStopped = false;
+    const ctrl = attachSurvivalBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      intervalMs: 0,
+      waterLevelM: Number.NaN,
+      getGroundHeightM: () => {
+        throw new Error('ground sampler offline');
+      },
+      audio: {
+        isStarted: () => false,
+        lastParams: () => ({}) as never,
+        unlock() {},
+        sync() {
+          throw new Error('audio sync threw');
+        },
+        triggerActionCue() {},
+        onRingSwap() {},
+        stop() {
+          audioStopped = true;
+          throw new Error('audio stop threw');
+        },
+      },
+    });
+
+    // Move far across the ring from shelterPos so du = -2e200 (would overflow du*du without Math.hypot).
+    curPos = { ts0: 1e308, s: 12, u: -1e200, h: 15 };
+    const snap = ctrl.sampleNow();
+    expect(Number.isFinite(snap.survival.airDensity)).toBe(true);
+    expect(Number.isFinite(snap.survival.hydration)).toBe(true);
+    expect(snap.survival.sheltered).toBe(false);
+
+    // Nullish onRingChange payload must not crash.
+    expect(() => ringListener?.(null as unknown as AppRingUpdate)).not.toThrow();
+
+    // Throwing disposers during stop() must not abort remaining teardown.
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(audioStopped).toBe(true);
   });
 });

@@ -66,37 +66,47 @@ function pointAlongRay(
  * Uses `raycastVolume` when an edited `VolumeStore` is supplied and delegates to `raycastGround`
  * when untouched (`store === null` or `store.editedChunkCount === 0`).
  */
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    Boolean(pos) &&
+    Number.isFinite(pos?.ts0) &&
+    Number.isFinite(pos?.s) &&
+    Number.isFinite(pos?.u) &&
+    Number.isFinite(pos?.h)
+  );
+}
+
 export function digRaycastView(
   ctx: RingContext,
   store: VolumeStore | null,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   maxReachM = MAX_DIG_REACH_M,
 ): DigRayHit {
-  const C = ctx.spec.circumferenceM;
-  const halfW = ctx.spec.widthM * 0.5;
-  const validPos =
-    Number.isFinite(view.pos.ts0) &&
-    Number.isFinite(view.pos.s) &&
-    Number.isFinite(view.pos.u) &&
-    Number.isFinite(view.pos.h);
+  const C = ctx?.spec?.circumferenceM ?? Number.NaN;
+  const halfW = (ctx?.spec?.widthM ?? Number.NaN) * 0.5;
+  const validRing = Number.isFinite(C) && C > 0 && Number.isFinite(halfW) && halfW > 0;
+  const validPos = Boolean(view && typeof view === 'object' && isFinitePos(view.pos));
   if (
+    !validRing ||
     !validPos ||
     !Number.isFinite(maxReachM) ||
     maxReachM <= 0 ||
     !Number.isFinite(view.yaw) ||
     !Number.isFinite(view.pitch)
   ) {
-    const safePos = validPos
-      ? normalisePos(
-          {
-            ts0: view.pos.ts0,
-            s: view.pos.s,
-            u: Math.min(halfW, Math.max(-halfW, view.pos.u)),
-            h: view.pos.h,
-          },
-          C,
-        )
-      : { ts0: 0, s: 0, u: 0, h: 0 };
+    const safeCandidate =
+      validRing && validPos
+        ? normalisePos(
+            {
+              ts0: view.pos.ts0,
+              s: view.pos.s,
+              u: Math.min(halfW, Math.max(-halfW, view.pos.u)),
+              h: view.pos.h,
+            },
+            C,
+          )
+        : null;
+    const safePos = isFinitePos(safeCandidate) ? safeCandidate : { ts0: 0, s: 0, u: 0, h: 0 };
     return {
       hit: false,
       pos: safePos,
@@ -110,7 +120,8 @@ export function digRaycastView(
 
   const dir = viewDirection(view.yaw, view.pitch);
   const miss = (distM: number): DigRayHit => {
-    const end = pointAlongRay(view.pos, dir, distM, C, halfW);
+    const rawEnd = pointAlongRay(view.pos, dir, distM, C, halfW);
+    const end = isFinitePos(rawEnd) ? rawEnd : { ts0: 0, s: 0, u: 0, h: 0 };
     return {
       hit: false,
       pos: end,
@@ -128,30 +139,39 @@ export function digRaycastView(
 
   const [tStart, tEnd] = span;
   const startPos = tStart > 0 ? pointAlongRay(view.pos, dir, tStart, C, halfW) : view.pos;
+  if (!isFinitePos(startPos)) return miss(reachM);
   const segLen = tEnd - tStart;
   const rawHit =
     store && store.editedChunkCount > 0
       ? raycastVolume(ctx, store, startPos, dir, segLen)
       : raycastGround(ctx, startPos, dir, segLen);
 
-  if (!rawHit.hit || Math.abs(rawHit.pos.u) > halfW + 1e-6) {
+  if (
+    !rawHit?.hit ||
+    !Number.isFinite(rawHit.distM) ||
+    !isFinitePos(rawHit.pos) ||
+    Math.abs(rawHit.pos.u) > halfW + 1e-6
+  ) {
     return miss(reachM);
   }
 
   const totalDistM = tStart + rawHit.distM;
-  if (totalDistM > reachM + 1e-6) {
+  if (!Number.isFinite(totalDistM) || totalDistM < 0 || totalDistM > reachM + 1e-6) {
     return miss(reachM);
   }
 
-  const digAnchor = pointAlongRay(view.pos, dir, totalDistM + DIG_ANCHOR_OFFSET_M, C, halfW);
-  const placeAnchor = pointAlongRay(
+  const rawDig = pointAlongRay(view.pos, dir, totalDistM + DIG_ANCHOR_OFFSET_M, C, halfW);
+  const rawPlace = pointAlongRay(
     view.pos,
     dir,
     Math.max(0, totalDistM - DIG_ANCHOR_OFFSET_M),
     C,
     halfW,
   );
-  const hitPos = normalisePos(rawHit.pos, C);
+  const rawNormHit = normalisePos(rawHit.pos, C);
+  const hitPos = isFinitePos(rawNormHit) ? rawNormHit : rawHit.pos;
+  const digAnchor = isFinitePos(rawDig) ? rawDig : hitPos;
+  const placeAnchor = isFinitePos(rawPlace) ? rawPlace : hitPos;
 
   return {
     hit: true,

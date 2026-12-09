@@ -24,7 +24,12 @@ import {
 } from '../water/state.ts';
 import { collectThermalColumns, evaluateThermalField } from './field.ts';
 import { stepThermalGlide } from './glide.ts';
-import { getOrCreateThermalRuntime, resolveThermalsGround, type ThermalRuntime } from './state.ts';
+import {
+  getOrCreateThermalRuntime,
+  peekThermalRuntime,
+  resolveThermalsGround,
+  type ThermalRuntime,
+} from './state.ts';
 import { DEFAULT_THERMAL_TUNING } from './tuning.ts';
 import { type GliderControls, RING_THERMALS_FLAG } from './types.ts';
 
@@ -41,6 +46,8 @@ const scratchControls: GliderControls = {
 };
 
 const scratchSamplePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchPrevWrap: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchEyeWrap: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 function safeGroundHeight(ground: Ground, pos: Readonly<RingPos>): number {
   if (!isFiniteRingPos(pos)) return 0;
@@ -62,7 +69,11 @@ function posChangedExternally(
   ) {
     return true;
   }
-  if (Math.abs(deltaPosS(viewPrev, lastEye, circumferenceM)) > 1e-6) return true;
+  copyPos(viewPrev, scratchPrevWrap);
+  copyPos(lastEye, scratchEyeWrap);
+  wrapPos(scratchPrevWrap, circumferenceM);
+  wrapPos(scratchEyeWrap, circumferenceM);
+  if (Math.abs(deltaPosS(scratchPrevWrap, scratchEyeWrap, circumferenceM)) > 1e-6) return true;
   if (Math.abs(viewPrev.u - lastEye.u) > 1e-6) return true;
   if (Math.abs(viewPrev.h - lastEye.h) <= 1e-6) return false;
   // `player/system.ts` clamps `view.prev.h` upward to `groundH + EYE_HEIGHT_M` when
@@ -76,6 +87,18 @@ function posChangedExternally(
     return false;
   }
   return true;
+}
+
+function touchedDeepWater(pos: Readonly<RingPos>, water: Water | null): boolean {
+  if (!water || !isFiniteRingPos(pos)) return false;
+  const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+  return (
+    isSurfaceWater(sample.kind) &&
+    Number.isFinite(sample.depthM) &&
+    sample.depthM > SWIM_DEPTH_M &&
+    Number.isFinite(sample.surfaceM) &&
+    pos.h <= sample.surfaceM + 0.1
+  );
 }
 
 function plungedIntoDeepWater(pos: Readonly<RingPos>, velH: number, water: Water | null): boolean {
@@ -119,7 +142,7 @@ function maybeRefreshColumns(
     const ds = deltaPosS(rt.columnOrigin, pos, C);
     const du = pos.u - rt.columnOrigin.u;
     const threshold = DEFAULT_THERMAL_TUNING.spireRefreshDistM;
-    if (ds * ds + du * du > threshold * threshold) {
+    if (!(ds * ds + du * du <= threshold * threshold)) {
       needRefresh = true;
     }
   }
@@ -161,24 +184,51 @@ function mirrorReadOnlyGlider(
   rt.glider.discontinuity = false;
 }
 
+function resetRuntimeState(existing: ThermalRuntime, nextRing: World['ring']): void {
+  if (existing.glider.active) {
+    endGlide(existing, 'yield');
+  }
+  existing.hasSample = false;
+  existing.hasColumns = false;
+  existing.columns.length = 0;
+  existing.wasAirborne = false;
+  existing.hasLastEye = false;
+  existing.lastDominantSource = 'none';
+  existing.lastRing = nextRing;
+}
+
 /** Ringworld thermal field & MV2 glider system (`order: 125`). */
 export const system: System = {
   name: 'thermals',
   order: 125,
   tick(world, dtS) {
     if (!world.flags.has(RING_THERMALS_FLAG) || !world.ring) {
+      const existing = peekThermalRuntime(world);
+      if (existing) resetRuntimeState(existing, world.ring);
       return;
     }
 
     const ring = world.ring;
     const C = ring.circumferenceM;
-    if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(ring.radiusM) || ring.radiusM <= 0) {
+    if (
+      !Number.isFinite(C) ||
+      C <= 0 ||
+      !Number.isFinite(ring.radiusM) ||
+      ring.radiusM <= 0 ||
+      !Number.isFinite(ring.widthM) ||
+      ring.widthM <= 0
+    ) {
+      const existing = peekThermalRuntime(world);
+      if (existing) resetRuntimeState(existing, null);
       return;
     }
 
     const rt = getOrCreateThermalRuntime(world);
     const { view, input } = world;
     const ringChanged = rt.lastRing !== ring;
+    if (ringChanged) {
+      rt.lastDominantSource = 'none';
+    }
     const ground = resolveThermalsGround(rt, world, ring);
     const water = waterEnabled(world) ? activeWater(world) : null;
     const repairedMask = getArtificialRepairedMask(world);
@@ -254,7 +304,8 @@ export const system: System = {
       if (rt.glider.active && plungedIntoDeepWater(rt.glider.pos, rt.glider.velH, water)) {
         endGlide(rt, 'water');
       } else if (!rt.glider.active) {
-        obs.event('thermals.glide.end', { reason: 'touchdown' });
+        const reason = touchedDeepWater(rt.glider.pos, water) ? 'water' : 'touchdown';
+        obs.event('thermals.glide.end', { reason });
         rt.wasAirborne = false;
         rt.hasLastEye = false;
       }
@@ -294,11 +345,15 @@ export const system: System = {
       const pVelS = playerState && Number.isFinite(playerState.velS) ? playerState.velS : 0;
       const pVelU = playerState && Number.isFinite(playerState.velU) ? playerState.velU : 0;
       const pVelH = playerState && Number.isFinite(playerState.velH) ? playerState.velH : 0;
-      const horizSpeed = Math.hypot(pVelS, pVelU);
+      const maxLaunchV = DEFAULT_THERMAL_TUNING.gliderMaxSpeedMps * 4;
+      const clampedVelS = Math.max(-maxLaunchV, Math.min(maxLaunchV, pVelS));
+      const clampedVelU = Math.max(-maxLaunchV, Math.min(maxLaunchV, pVelU));
+      const rawHorizSpeed = Math.hypot(clampedVelS, clampedVelU);
+      const horizSpeed = Number.isFinite(rawHorizSpeed) ? rawHorizSpeed : 0;
       const launchSpeed = Math.max(DEFAULT_THERMAL_TUNING.gliderMinSpeedMps, horizSpeed);
-      rt.glider.velS = horizSpeed >= launchSpeed ? pVelS : cy * launchSpeed;
-      rt.glider.velU = horizSpeed >= launchSpeed ? pVelU : sy * launchSpeed;
-      rt.glider.velH = Math.max(-2.0, pVelH);
+      rt.glider.velS = horizSpeed >= launchSpeed ? clampedVelS : cy * launchSpeed;
+      rt.glider.velU = horizSpeed >= launchSpeed ? clampedVelU : sy * launchSpeed;
+      rt.glider.velH = Math.max(-2.0, Math.min(maxLaunchV, pVelH));
       rt.glider.rollRad = 0;
       rt.glider.active = true;
 
@@ -323,7 +378,8 @@ export const system: System = {
 
       obs.event('thermals.glide.start', { source: rt.sample.dominantSource });
       if (!rt.glider.active) {
-        obs.event('thermals.glide.end', { reason: 'touchdown' });
+        const reason = touchedDeepWater(rt.glider.pos, water) ? 'water' : 'touchdown';
+        obs.event('thermals.glide.end', { reason });
         rt.wasAirborne = false;
       }
       return;

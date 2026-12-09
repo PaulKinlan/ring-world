@@ -559,17 +559,23 @@ function acquireBakedVolumes(
     const enc = device.createCommandEncoder({ label: 'clouds noise bake encoder' });
     const wgShape = Math.ceil(shapeSize / 4);
     const sp = enc.beginComputePass({ label: 'clouds bake shape pass' });
-    sp.setPipeline(shapePipe);
-    sp.setBindGroup(0, shapeBg);
-    sp.dispatchWorkgroups(wgShape, wgShape, wgShape);
-    sp.end();
+    try {
+      sp.setPipeline(shapePipe);
+      sp.setBindGroup(0, shapeBg);
+      sp.dispatchWorkgroups(wgShape, wgShape, wgShape);
+    } finally {
+      sp.end();
+    }
 
     const wgDetail = Math.ceil(detailSize / 4);
     const dp = enc.beginComputePass({ label: 'clouds bake detail pass' });
-    dp.setPipeline(detailPipe);
-    dp.setBindGroup(0, detailBg);
-    dp.dispatchWorkgroups(wgDetail, wgDetail, wgDetail);
-    dp.end();
+    try {
+      dp.setPipeline(detailPipe);
+      dp.setBindGroup(0, detailBg);
+      dp.dispatchWorkgroups(wgDetail, wgDetail, wgDetail);
+    } finally {
+      dp.end();
+    }
 
     device.queue.submit([enc.finish()]);
 

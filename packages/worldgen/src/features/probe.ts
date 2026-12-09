@@ -25,6 +25,12 @@ import {
 import { type ProvinceCarve, SEG_DRY } from '../water/carve/prepare.ts';
 import { emptyWaterInfo, type WaterInfo } from '../water/carve/valley.ts';
 import { WATERFALL_DROP_M, WATERFALL_SLOPE } from '../water/network/features.ts';
+import {
+  evalBaseHeightAbsWasm,
+  evalStencil8Wasm,
+  evalVistaEye17Wasm,
+  snapFindBaseCandidateWasm,
+} from './wasm/runtime.ts';
 
 export const EYE_HEIGHT_M = 1.7;
 export const WALK_CELL_M = 256;
@@ -41,6 +47,7 @@ const MAX_U_MARGIN_M = 2.0;
 // Module-level transient scratch buffers overwritten before every single read (zero leak across calls).
 const scratchWater: WaterInfo = emptyWaterInfo();
 const scratchBlend = createProvinceBlend();
+const snapCoordsScratch = new Float64Array(2);
 
 const DIR8_COS = [1, Math.SQRT1_2, 0, -Math.SQRT1_2, -1, -Math.SQRT1_2, 0, Math.SQRT1_2];
 const DIR8_SIN = [0, Math.SQRT1_2, 1, Math.SQRT1_2, 0, -Math.SQRT1_2, -1, -Math.SQRT1_2];
@@ -49,16 +56,25 @@ const DIR4_SIN = [0, 1, 0, -1];
 
 /** Normalise `(ts0, s, u, h)` safely without overflowing `ts0 * TILE_BASE_M` on large finite `ts0` or `s`. */
 export function normaliseRingPos(ctx: RingContext, pos: RingPos): RingPos {
-  const tiles = ctx.tilesAround0;
-  let nTs0 = pos.ts0 < 0 || pos.ts0 >= tiles ? floorMod(pos.ts0, tiles) : pos.ts0;
-  let nS = pos.s;
+  if (!pos) {
+    return { ts0: 0, s: 0, u: 0, h: 0 };
+  }
+  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
+  const safeH = Number.isFinite(pos.h) ? pos.h : 0;
+  const tiles = ctx?.tilesAround0;
+  const C = ctx?.spec?.circumferenceM;
+  if (!Number.isFinite(tiles) || tiles <= 0 || !Number.isFinite(C) || C <= 0) {
+    return { ts0: 0, s: 0, u: safeU, h: safeH };
+  }
+  const rawTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  let nTs0 = rawTs0 < 0 || rawTs0 >= tiles ? floorMod(rawTs0, tiles) : rawTs0;
+  let nS = Number.isFinite(pos.s) ? pos.s : 0;
   if (!Number.isInteger(nTs0)) {
     const whole = Math.floor(nTs0);
     nS += (nTs0 - whole) * TILE_BASE_M;
     nTs0 = whole;
   }
   if (nS < 0 || nS >= TILE_BASE_M) {
-    const C = ctx.spec.circumferenceM;
     if (Math.abs(nS) >= C) {
       nS = floorMod(nS, C);
     }
@@ -75,13 +91,20 @@ export function normaliseRingPos(ctx: RingContext, pos: RingPos): RingPos {
   if (nTs0 < 0 || nTs0 >= tiles) {
     nTs0 = floorMod(nTs0, tiles);
   }
-  return { ts0: nTs0, s: nS, u: pos.u, h: pos.h };
+  return { ts0: nTs0, s: nS, u: safeU, h: safeH };
 }
 
 /** Normalise absolute `(absS, u, h)` onto `[0, C) x [-halfW, halfW]` as a canonical `RingPos`. */
 export function makeNormPos(ctx: RingContext, absS: number, u: number, h: number): RingPos {
-  const C = ctx.spec.circumferenceM;
-  const wrappedAbsS = absS >= 0 && absS < C ? absS : floorMod(absS, C);
+  const safeU = Number.isFinite(u) ? u : 0;
+  const safeH = Number.isFinite(h) ? h : 0;
+  const C = ctx?.spec?.circumferenceM;
+  const tiles = ctx?.tilesAround0;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(tiles) || tiles <= 0) {
+    return { ts0: 0, s: 0, u: safeU, h: safeH };
+  }
+  const safeAbsS = Number.isFinite(absS) ? absS : 0;
+  const wrappedAbsS = safeAbsS >= 0 && safeAbsS < C ? safeAbsS : floorMod(safeAbsS, C);
   let ts0 = Math.floor(wrappedAbsS * INV_TILE_BASE);
   let s = wrappedAbsS - ts0 * TILE_BASE_M;
   if (s >= TILE_BASE_M) {
@@ -90,10 +113,10 @@ export function makeNormPos(ctx: RingContext, absS: number, u: number, h: number
   } else if (s < 0) {
     s = 0;
   }
-  if (ts0 < 0 || ts0 >= ctx.tilesAround0) {
-    ts0 = floorMod(ts0, ctx.tilesAround0);
+  if (ts0 < 0 || ts0 >= tiles) {
+    ts0 = floorMod(ts0, tiles);
   }
-  return { ts0, s, u, h };
+  return { ts0, s, u: safeU, h: safeH };
 }
 
 /** Convert a `RingPos` to continuous `[0, C)` along-ring distance. */
@@ -103,10 +126,27 @@ export function posToAbsS(pos: RingPos): number {
 
 /** Shortest signed cylindrical delta along `s` from `absA` to `absB`. */
 export function shortestDeltaS(absA: number, absB: number, circumferenceM: number): number {
+  if (
+    !Number.isFinite(absA) ||
+    !Number.isFinite(absB) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
   let d = absB - absA;
+  if (!Number.isFinite(d)) {
+    d = floorMod(absB, circumferenceM) - floorMod(absA, circumferenceM);
+  }
   const half = circumferenceM * 0.5;
-  if (d > half) d -= circumferenceM;
-  else if (d < -half) d += circumferenceM;
+  if (d > half) {
+    d = d <= circumferenceM + half ? d - circumferenceM : floorMod(d + half, circumferenceM) - half;
+  } else if (d < -half) {
+    d =
+      d >= -(circumferenceM + half)
+        ? d + circumferenceM
+        : floorMod(d + half, circumferenceM) - half;
+  }
   return d;
 }
 
@@ -116,8 +156,8 @@ export function heightAtAbs(ctx: RingContext, absS: number, u: number): number {
   return heightAt(ctx, n.ts0, n.s, n.u);
 }
 
-/** Fast coarse base-terrain sample at continuous `(absS, u)`, clamped inside ring width. */
-export function baseHeightAtAbs(
+/** Pure-TS coarse base-terrain sample at continuous `(absS, u)`, clamped inside ring width. */
+export function baseHeightAtAbsTs(
   ctx: RingContext,
   absS: number,
   u: number,
@@ -138,6 +178,46 @@ export function baseHeightAtAbs(
   }
   const uClamped = clamp(u, -ctx.halfWidthM, ctx.halfWidthM);
   return evalBaseHeightNormalised(ctx, ts0, s, uClamped, octaveEnd);
+}
+
+/** Fast coarse base-terrain sample at continuous `(absS, u)`, clamped inside ring width. */
+export function baseHeightAtAbs(
+  ctx: RingContext,
+  absS: number,
+  u: number,
+  octaveEnd: number,
+): number {
+  const wasmVal = evalBaseHeightAbsWasm(ctx, absS, u, octaveEnd);
+  if (wasmVal !== null) return wasmVal;
+  return baseHeightAtAbsTs(ctx, absS, u, octaveEnd);
+}
+
+/**
+ * Sample 8-neighbour stencil `(hE, hW, hN, hS, hNE, hNW, hSE, hSW)` around `(ps, pu)` at `spanM`,
+ * using the synchronous WAT/WASM probe kernel when available and pure TS fallback otherwise.
+ */
+export function evalStencilHeightsInto(
+  ctx: RingContext,
+  ps: number,
+  pu: number,
+  spanM: number,
+  octaveEnd: number,
+  outHeights: Float64Array,
+): void {
+  if (!outHeights || outHeights.length < 8) {
+    throw new RangeError(
+      `evalStencilHeightsInto: outHeights length (${outHeights?.length ?? 0}) must be >= 8`,
+    );
+  }
+  if (evalStencil8Wasm(ctx, ps, pu, spanM, octaveEnd, outHeights)) return;
+  outHeights[0] = baseHeightAtAbsTs(ctx, ps + spanM, pu, octaveEnd);
+  outHeights[1] = baseHeightAtAbsTs(ctx, ps - spanM, pu, octaveEnd);
+  outHeights[2] = baseHeightAtAbsTs(ctx, ps, pu + spanM, octaveEnd);
+  outHeights[3] = baseHeightAtAbsTs(ctx, ps, pu - spanM, octaveEnd);
+  outHeights[4] = baseHeightAtAbsTs(ctx, ps + spanM, pu + spanM, octaveEnd);
+  outHeights[5] = baseHeightAtAbsTs(ctx, ps - spanM, pu + spanM, octaveEnd);
+  outHeights[6] = baseHeightAtAbsTs(ctx, ps + spanM, pu - spanM, octaveEnd);
+  outHeights[7] = baseHeightAtAbsTs(ctx, ps - spanM, pu - spanM, octaveEnd);
 }
 
 export interface StandableProbe {
@@ -204,20 +284,29 @@ export function probeStandableAbs(
 }
 
 /**
- * Compute what an eye at `h + 1.7 m` sees of both far ground and the overhead climbing arch.
- * Returns a `[0, 1]` score: exposed high overlooks and sweeping clear horizons score high;
- * enclosed pits and walled gullies score near 0.
+ * Pure-TS vista calculation matching `evalVistaEye17` bit-for-bit.
  */
-export function evalVistaEye17(
+export function evalVistaEye17Ts(
   ctx: RingContext,
   absS: number,
   u: number,
   h0: number,
   detailed: boolean,
 ): number {
+  if (
+    !ctx?.spec ||
+    !Number.isFinite(absS) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h0) ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM <= 0
+  ) {
+    return 0;
+  }
   const eyeH = h0 + EYE_HEIGHT_M;
   const R = ctx.spec.radiusM;
-  const inv2R = 0.5 / R;
+  const rawInv2R = Number.isFinite(R) && R > 0 ? 0.5 / R : 0;
+  const inv2R = Number.isFinite(rawInv2R) ? rawInv2R : 0;
   const cosList = detailed ? DIR8_COS : DIR4_COS;
   const sinList = detailed ? DIR8_SIN : DIR4_SIN;
   const dists = detailed ? [120, 480, 1800, 5200] : [140, 620];
@@ -237,7 +326,8 @@ export function evalVistaEye17(
       const d = dists[k] as number;
       const su = u + cu * d;
       if (su < -ctx.halfWidthM || su > ctx.halfWidthM) continue;
-      const sh = baseHeightAtAbs(ctx, absS + cs * d, su, octaveEnd);
+      const sh = baseHeightAtAbsTs(ctx, absS + cs * d, su, octaveEnd);
+      if (!Number.isFinite(sh)) continue;
       const archLift = d * d * (cs * cs) * inv2R;
       const tanAngle = (sh + archLift - eyeH) / d;
       if (tanAngle > maxSlopeAngle) maxSlopeAngle = tanAngle;
@@ -260,6 +350,23 @@ export function evalVistaEye17(
   const horizonOpen = openDirs * invCount;
   const groundSweep = clamp(farDropScore * invCount * 0.75, 0, 1);
   return clamp(0.45 * horizonOpen + 0.35 * groundSweep + 0.2 * archClear, 0, 1);
+}
+
+/**
+ * Compute what an eye at `h + 1.7 m` sees of both far ground and the overhead climbing arch.
+ * Returns a `[0, 1]` score: exposed high overlooks and sweeping clear horizons score high;
+ * enclosed pits and walled gullies score near 0.
+ */
+export function evalVistaEye17(
+  ctx: RingContext,
+  absS: number,
+  u: number,
+  h0: number,
+  detailed: boolean,
+): number {
+  const wasmVista = evalVistaEye17Wasm(ctx, absS, u, h0, detailed);
+  if (wasmVista !== null) return wasmVista;
+  return evalVistaEye17Ts(ctx, absS, u, h0, detailed);
 }
 
 export interface StencilAnalysis {
@@ -289,16 +396,30 @@ export function analyseStencil(
   refReliefM: number,
   detailedVista: boolean,
 ): StencilAnalysis {
-  const h0 = probe.pos.h;
-  const hMean = (hE + hW + hN + hS) * 0.25;
-  const hMax = Math.max(h0, hE, hW, hN, hS, hNE, hNW, hSE, hSW);
-  const hMin = Math.min(h0, hE, hW, hN, hS, hNE, hNW, hSE, hSW);
+  const h0 = Number.isFinite(probe?.pos?.h) ? probe.pos.h : 0;
+  const sE = Number.isFinite(hE) ? hE : h0;
+  const sW = Number.isFinite(hW) ? hW : h0;
+  const sN = Number.isFinite(hN) ? hN : h0;
+  const sS = Number.isFinite(hS) ? hS : h0;
+  const sNE = Number.isFinite(hNE) ? hNE : h0;
+  const sNW = Number.isFinite(hNW) ? hNW : h0;
+  const sSE = Number.isFinite(hSE) ? hSE : h0;
+  const sSW = Number.isFinite(hSW) ? hSW : h0;
+  const safeSpanM = Number.isFinite(spanM) && spanM > 0 ? spanM : 1;
+  const safeRefReliefM = Number.isFinite(refReliefM) && refReliefM >= 0 ? refReliefM : 0;
+  const safeMaxAmpM = Number.isFinite(probe?.maxAmpM) && probe.maxAmpM >= 0 ? probe.maxAmpM : 0;
+  const safeSlope = Number.isFinite(probe?.slope) && probe.slope >= 0 ? probe.slope : 0;
+  const safeRidgeWeight = Number.isFinite(probe?.ridgeWeight) ? probe.ridgeWeight : 0;
+
+  const hMean = (sE + sW + sN + sS) * 0.25;
+  const hMax = Math.max(h0, sE, sW, sN, sS, sNE, sNW, sSE, sSW);
+  const hMin = Math.min(h0, sE, sW, sN, sS, sNE, sNW, sSE, sSW);
   const reliefM = hMax - hMin;
 
   // Discrete Hessian eigenvalues across s, u and diagonals.
-  const kS = hE - 2 * h0 + hW;
-  const kU = hN - 2 * h0 + hS;
-  const kSU = 0.25 * (hNE - hNW - hSE + hSW);
+  const kS = sE - 2 * h0 + sW;
+  const kU = sN - 2 * h0 + sS;
+  const kSU = 0.25 * (sNE - sNW - sSE + sSW);
   const trace = kS + kU;
   const diff = kS - kU;
   const disc = Math.sqrt(diff * diff + 4 * kSU * kSU);
@@ -314,39 +435,39 @@ export function analyseStencil(
   let kind: FeatureKind;
   let shapeSignal = 0;
 
-  if (h0 >= hE && h0 >= hW && h0 >= hN && h0 >= hS && lamMin < -1.5 && lamMax < -0.5) {
+  if (h0 >= sE && h0 >= sW && h0 >= sN && h0 >= sS && lamMin < -1.5 && lamMax < -0.5) {
     kind = 'peak';
-    shapeSignal = (h0 - Math.min(hE, hW, hN, hS)) / (refReliefM + 10);
+    shapeSignal = (h0 - Math.min(sE, sW, sN, sS)) / (safeRefReliefM + 10);
   } else if (
     lamMax > 4 &&
     lamMax > absLamMin * 1.45 &&
-    Math.max(hE + hW - 2 * h0, hN + hS - 2 * h0) > 6
+    Math.max(sE + sW - 2 * h0, sN + sS - 2 * h0) > 6
   ) {
     // Elongated steep-walled incision / trough where the floor itself stays dry & standable.
     kind = 'canyon';
-    shapeSignal = (hMax - h0) / (refReliefM + 12);
-  } else if (h0 <= Math.min(hE, hW, hN, hS) + 2 && lamMin > 0.5 && hMean - h0 > 3) {
+    shapeSignal = (hMax - h0) / (safeRefReliefM + 12);
+  } else if (h0 <= Math.min(sE, sW, sN, sS) + 2 && lamMin > 0.5 && hMean - h0 > 3) {
     kind = 'basin';
-    shapeSignal = (hMean - h0) / (refReliefM + 10);
+    shapeSignal = (hMean - h0) / (safeRefReliefM + 10);
   } else if (lamMin < -2 && absLamMin > absLamMax * 1.35 && prom > -2) {
     kind = 'ridge';
-    shapeSignal = (prom + absLamMin * 0.35) / (refReliefM + 10);
+    shapeSignal = (prom + absLamMin * 0.35) / (safeRefReliefM + 10);
   } else if (vistaScore >= 0.45 && prom >= -3) {
     kind = 'vista';
     shapeSignal = vistaScore;
   } else if (prom >= 1.5) {
     kind = absLamMin > absLamMax * 1.25 ? 'ridge' : 'peak';
-    shapeSignal = prom / (refReliefM + 8);
+    shapeSignal = prom / (safeRefReliefM + 8);
   } else if (prom <= -2.5) {
     kind = absLamMax > absLamMin * 1.4 ? 'canyon' : 'basin';
-    shapeSignal = -prom / (refReliefM + 8);
+    shapeSignal = -prom / (safeRefReliefM + 8);
   } else {
     kind = 'vista';
     shapeSignal = Math.max(0.25, vistaScore);
   }
 
   // Prominence [0, 1] scaled against local province terrain relief.
-  const relScale = Math.max(12, Math.min(refReliefM, probe.maxAmpM * 0.45 + 18));
+  const relScale = Math.max(12, Math.min(safeRefReliefM, safeMaxAmpM * 0.45 + 18));
   const prominenceMag = Math.max(Math.abs(prom), reliefM * 0.25);
   const promNorm = prominenceMag / (prominenceMag + relScale);
 
@@ -356,28 +477,32 @@ export function analyseStencil(
   if (probe.matId === ids.snow) matContrast = 0.9;
   else if (probe.matId === ids.rock) matContrast = 0.72;
   else if (probe.matId === ids.sand) matContrast = 0.55;
-  else matContrast = 0.3 + clamp(probe.slope * 0.65, 0, 0.45);
-  const reliefContrast = reliefM / (reliefM + Math.max(20, spanM * 0.22));
+  else matContrast = 0.3 + clamp(safeSlope * 0.65, 0, 0.45);
+  const reliefContrast = reliefM / (reliefM + Math.max(20, safeSpanM * 0.22));
   const contrastNorm = clamp(0.55 * reliefContrast + 0.45 * matContrast, 0, 1);
 
   // Province-conditioned rarity: flat low-ridge biomes value rare canyons/ridges; rugged ones value rare vistas/basins.
   let rarity = 0.45;
   if (kind === 'canyon' || kind === 'basin') {
-    rarity = probe.ridgeWeight > 0.45 ? 0.85 : 0.65;
+    rarity = safeRidgeWeight > 0.45 ? 0.85 : 0.65;
   } else if (kind === 'ridge' || kind === 'peak') {
-    rarity = probe.ridgeWeight < 0.25 ? 0.85 : 0.48;
+    rarity = safeRidgeWeight < 0.25 ? 0.85 : 0.48;
   } else if (kind === 'vista') {
     rarity = 0.5 + 0.4 * vistaScore;
   }
 
+  const safeShapeSignal = Number.isFinite(shapeSignal) ? clamp(shapeSignal, 0, 1) : 0;
   const combined =
-    0.38 * promNorm + 0.24 * contrastNorm + 0.2 * clamp(shapeSignal, 0, 1) + 0.18 * rarity;
+    0.38 * (Number.isFinite(promNorm) ? promNorm : 0) +
+    0.24 * (Number.isFinite(contrastNorm) ? contrastNorm : 0) +
+    0.2 * safeShapeSignal +
+    0.18 * rarity;
   const baseScore = clamp(0.12 + 0.86 * combined, 0.12, 0.98);
 
   return {
     kind,
-    prominenceM: prominenceMag,
-    reliefM,
+    prominenceM: Number.isFinite(prominenceMag) ? prominenceMag : 0,
+    reliefM: Number.isFinite(reliefM) ? reliefM : 0,
     vistaScore,
     baseScore,
   };
@@ -390,20 +515,20 @@ export function computeNameSeed(baseSeed: number, ax: number, ay: number, kindId
 }
 
 function isBaseWalkableAbs(ctx: RingContext, absS: number, u: number): boolean {
-  const h = baseHeightAtAbs(ctx, absS, u, TERRAIN_OCTAVES);
+  const h = baseHeightAtAbsTs(ctx, absS, u, TERRAIN_OCTAVES);
   if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return false;
-  const hPS = baseHeightAtAbs(ctx, absS + SLOPE_EPS_M, u, TERRAIN_OCTAVES);
-  const hMS = baseHeightAtAbs(ctx, absS - SLOPE_EPS_M, u, TERRAIN_OCTAVES);
+  const hPS = baseHeightAtAbsTs(ctx, absS + SLOPE_EPS_M, u, TERRAIN_OCTAVES);
+  const hMS = baseHeightAtAbsTs(ctx, absS - SLOPE_EPS_M, u, TERRAIN_OCTAVES);
   const dhds = (hPS - hMS) * INV_TWO_SLOPE_EPS;
   if (dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) return false;
-  const hPU = baseHeightAtAbs(ctx, absS, u + SLOPE_EPS_M, TERRAIN_OCTAVES);
-  const hMU = baseHeightAtAbs(ctx, absS, u - SLOPE_EPS_M, TERRAIN_OCTAVES);
+  const hPU = baseHeightAtAbsTs(ctx, absS, u + SLOPE_EPS_M, TERRAIN_OCTAVES);
+  const hMU = baseHeightAtAbsTs(ctx, absS, u - SLOPE_EPS_M, TERRAIN_OCTAVES);
   const dhdu = (hPU - hMU) * INV_TWO_SLOPE_EPS;
   return dhds * dhds + dhdu * dhdu <= MAX_STANDABLE_SLOPE * MAX_STANDABLE_SLOPE;
 }
 
-/** Deterministic local nudge on base terrain first (zero water-network cost) before full-detail standable confirmation. */
-export function snapToStandableNear(
+/** Pure-TS local nudge helper matching `snapToStandableNear` bit-for-bit. */
+export function snapToStandableNearTs(
   ctx: RingContext,
   absS: number,
   u: number,
@@ -455,6 +580,71 @@ export function snapToStandableNear(
   return null;
 }
 
+/** Deterministic local nudge on base terrain first (zero water-network cost) before full-detail standable confirmation. */
+export function snapToStandableNear(
+  ctx: RingContext,
+  absS: number,
+  u: number,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+  radiusM: number,
+): StandableProbe | null {
+  if (
+    !Number.isFinite(absS) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(sMin) ||
+    !Number.isFinite(sMax) ||
+    !Number.isFinite(uMin) ||
+    !Number.isFinite(uMax) ||
+    !Number.isFinite(radiusM) ||
+    radiusM < 0 ||
+    sMax < sMin ||
+    uMax < uMin
+  ) {
+    return null;
+  }
+  const sPad = Math.min(0.5, (sMax - sMin) * 0.5);
+  const uPad = Math.min(0.5, (uMax - uMin) * 0.5);
+  const sLo = sMin + sPad;
+  const sHi = sMax - sPad;
+  const uLo = uMin + uPad;
+  const uHi = uMax - uPad;
+  const sSafe = clamp(absS, sLo, sHi);
+  const uSafe = clamp(u, uLo, uHi);
+
+  let k = 0;
+  let usedWasm = false;
+  while (k <= 24) {
+    const foundK = snapFindBaseCandidateWasm(
+      ctx,
+      k,
+      sSafe,
+      uSafe,
+      sLo,
+      sHi,
+      uLo,
+      uHi,
+      radiusM,
+      snapCoordsScratch,
+    );
+    if (foundK === null) break;
+    usedWasm = true;
+    if (foundK < 0) return null;
+    const hit = probeStandableAbs(
+      ctx,
+      snapCoordsScratch[0] as number,
+      snapCoordsScratch[1] as number,
+    );
+    if (hit) return hit;
+    k = foundK + 1;
+  }
+  if (usedWasm) return null;
+
+  return snapToStandableNearTs(ctx, absS, u, sMin, sMax, uMin, uMax, radiusM);
+}
+
 export interface WaterfallCandidate {
   readonly absS: number;
   readonly u: number;
@@ -477,12 +667,43 @@ export function collectBlockWaterfalls(
   uMax: number,
   out: WaterfallCandidate[],
 ): void {
-  const count = p.count;
-  if (count === 0) return;
+  if (
+    !p ||
+    !out ||
+    !Number.isFinite(p.count) ||
+    p.count <= 0 ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(sMin) ||
+    !Number.isFinite(sMax) ||
+    !Number.isFinite(uMin) ||
+    !Number.isFinite(uMax) ||
+    !Number.isFinite(p.originS) ||
+    !Number.isFinite(p.originU)
+  ) {
+    return;
+  }
+  const count = Math.min(
+    Math.floor(p.count),
+    p.flags.length,
+    p.sa.length,
+    p.sb.length,
+    p.ax.length,
+    p.ay.length,
+    p.bx.length,
+    p.by.length,
+    p.ha.length,
+    p.hb.length,
+    p.da.length,
+    p.db.length,
+    p.va.length,
+    p.vb.length,
+  );
+  if (count <= 0) return;
   for (let k = 0; k < count; k++) {
     if (((p.flags[k] as number) & SEG_DRY) !== 0) continue;
     const dropM = (p.sa[k] as number) - (p.sb[k] as number);
-    if (dropM < WATERFALL_DROP_M) continue;
+    if (!Number.isFinite(dropM) || dropM < WATERFALL_DROP_M) continue;
     const ax = p.ax[k] as number;
     const ay = p.ay[k] as number;
     const bx = p.bx[k] as number;
@@ -490,18 +711,29 @@ export function collectBlockWaterfalls(
     const dx = bx - ax;
     const dy = by - ay;
     const len = Math.sqrt(dx * dx + dy * dy);
-    if (len <= 1e-6 || dropM / len < WATERFALL_SLOPE) continue;
+    if (!Number.isFinite(len) || len <= 1e-6 || dropM / len < WATERFALL_SLOPE) continue;
     const midS = floorMod(p.originS + (ax + bx) * 0.5, circumferenceM);
     const midU = p.originU + (ay + by) * 0.5;
-    if (midS < sMin || midS >= sMax || midU < uMin || midU > uMax) continue;
+    if (
+      !Number.isFinite(midS) ||
+      !Number.isFinite(midU) ||
+      midS < sMin ||
+      midS >= sMax ||
+      midU < uMin ||
+      midU > uMax
+    ) {
+      continue;
+    }
     const halfWidthM = ((p.ha[k] as number) + (p.hb[k] as number)) * 0.5;
     const avgDepth = ((p.da[k] as number) + (p.db[k] as number)) * 0.5;
     const avgSpeed = ((p.va[k] as number) + (p.vb[k] as number)) * 0.5;
+    const dischargeM3s = 2 * halfWidthM * avgDepth * avgSpeed;
+    if (!Number.isFinite(halfWidthM) || !Number.isFinite(dischargeM3s)) continue;
     out.push({
       absS: midS,
       u: midU,
       dropM,
-      dischargeM3s: 2 * halfWidthM * avgDepth * avgSpeed,
+      dischargeM3s,
       halfWidthM,
       rimCascade: false,
     });
@@ -520,7 +752,26 @@ export function findCellWaterfall(
   uMin: number,
   uMax: number,
 ): WaterfallCandidate | null {
-  if (p.count === 0) return null;
+  if (
+    !p ||
+    !Number.isFinite(p.count) ||
+    p.count <= 0 ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(p.cellM) ||
+    p.cellM <= 0 ||
+    !Number.isFinite(sStart) ||
+    !Number.isFinite(sEnd) ||
+    !Number.isFinite(uMin) ||
+    !Number.isFinite(uMax) ||
+    !Number.isFinite(p.originS) ||
+    !Number.isFinite(p.originU) ||
+    !Number.isFinite(p.spanS) ||
+    !p.bucketStart ||
+    !p.bucketItems
+  ) {
+    return null;
+  }
   const sMid = (sStart + sEnd) * 0.5;
   let rsMid = sMid - p.originS;
   if (rsMid > (p.spanS + circumferenceM) * 0.5) rsMid -= circumferenceM;
@@ -530,11 +781,32 @@ export function findCellWaterfall(
   const pad = p.bucketPad ?? 0;
   const bnx = p.nx + 2 * pad;
   const bny = p.ny + 2 * pad;
+  if (!Number.isFinite(bnx) || !Number.isFinite(bny) || bnx <= 0 || bny <= 0) return null;
   const ci0 = Math.max(0, Math.floor((rsMid - halfS) / cellM) + pad);
   const ci1 = Math.min(bnx - 1, Math.floor((rsMid + halfS) / cellM) + pad);
   const cj0 = Math.max(0, Math.floor((uMin - p.originU) / cellM) + pad);
   const cj1 = Math.min(bny - 1, Math.floor((uMax - p.originU) / cellM) + pad);
   if (ci1 < ci0 || cj1 < cj0) return null;
+
+  const segCap = Math.min(
+    Math.floor(p.count),
+    p.flags.length,
+    p.sa.length,
+    p.sb.length,
+    p.ax.length,
+    p.ay.length,
+    p.bx.length,
+    p.by.length,
+    p.ha.length,
+    p.hb.length,
+    p.da.length,
+    p.db.length,
+    p.va.length,
+    p.vb.length,
+  );
+  if (segCap <= 0) return null;
+  const bucketStartLen = p.bucketStart.length;
+  const bucketItemsLen = p.bucketItems.length;
 
   let best: WaterfallCandidate | null = null;
   let bestMetric = -1;
@@ -542,13 +814,15 @@ export function findCellWaterfall(
     const rowOff = cj * bnx;
     for (let ci = ci0; ci <= ci1; ci++) {
       const bcell = rowOff + ci;
-      const b0 = p.bucketStart[bcell] as number;
-      const b1 = p.bucketStart[bcell + 1] as number;
+      if (bcell < 0 || bcell + 1 >= bucketStartLen) continue;
+      const b0 = Math.max(0, p.bucketStart[bcell] as number);
+      const b1 = Math.min(bucketItemsLen, p.bucketStart[bcell + 1] as number);
       for (let q = b0; q < b1; q++) {
         const k = p.bucketItems[q] as number;
+        if (k < 0 || k >= segCap) continue;
         if (((p.flags[k] as number) & SEG_DRY) !== 0) continue;
         const dropM = (p.sa[k] as number) - (p.sb[k] as number);
-        if (dropM < WATERFALL_DROP_M) continue;
+        if (!Number.isFinite(dropM) || dropM < WATERFALL_DROP_M) continue;
         const ax = p.ax[k] as number;
         const ay = p.ay[k] as number;
         const bx = p.bx[k] as number;
@@ -556,16 +830,25 @@ export function findCellWaterfall(
         const dx = bx - ax;
         const dy = by - ay;
         const len = Math.sqrt(dx * dx + dy * dy);
-        if (len <= 1e-6 || dropM / len < WATERFALL_SLOPE) continue;
+        if (!Number.isFinite(len) || len <= 1e-6 || dropM / len < WATERFALL_SLOPE) continue;
         const midS = floorMod(p.originS + (ax + bx) * 0.5, circumferenceM);
         const midU = p.originU + (ay + by) * 0.5;
-        if (midS < sStart || midS >= sEnd || midU < uMin || midU > uMax) continue;
+        if (
+          !Number.isFinite(midS) ||
+          !Number.isFinite(midU) ||
+          midS < sStart ||
+          midS >= sEnd ||
+          midU < uMin ||
+          midU > uMax
+        ) {
+          continue;
+        }
         const halfWidthM = ((p.ha[k] as number) + (p.hb[k] as number)) * 0.5;
         const avgDepth = ((p.da[k] as number) + (p.db[k] as number)) * 0.5;
         const avgSpeed = ((p.va[k] as number) + (p.vb[k] as number)) * 0.5;
         const dischargeM3s = 2 * halfWidthM * avgDepth * avgSpeed;
         const metric = dropM * (1 + dischargeM3s * 0.05);
-        if (metric > bestMetric) {
+        if (Number.isFinite(metric) && Number.isFinite(halfWidthM) && metric > bestMetric) {
           bestMetric = metric;
           best = {
             absS: midS,
@@ -594,6 +877,16 @@ export function probeAdjacentWaterM(
   u: number,
   spanM: number,
 ): number {
+  if (
+    !ctx ||
+    !Number.isFinite(absS) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(spanM) ||
+    spanM < 0 ||
+    !Number.isFinite(ctx.halfWidthM)
+  ) {
+    return Number.NaN;
+  }
   for (let dIdx = 0; dIdx < DIR4_COS.length; dIdx++) {
     const nu = u + (DIR4_SIN[dIdx] as number) * spanM;
     if (Math.abs(nu) > ctx.halfWidthM) continue;
@@ -604,6 +897,7 @@ export function probeAdjacentWaterM(
     const wk = adjWaterScratch.kind;
     if (
       (wk === WATER_KIND_IDS.sea || wk === WATER_KIND_IDS.lake || wk === WATER_KIND_IDS.river) &&
+      Number.isFinite(adjWaterScratch.surfaceM) &&
       adjWaterScratch.surfaceM > nh + 0.05
     ) {
       return adjWaterScratch.surfaceM;
@@ -621,17 +915,22 @@ export function scoreShoreFeature(
   wetCount: number,
   waterSurfaceM: number,
 ): number {
-  const heightAboveWater = Math.max(0, probe.pos.h - waterSurfaceM);
+  const safeH = Number.isFinite(probe?.pos?.h) ? probe.pos.h : 0;
+  const safeWater = Number.isFinite(waterSurfaceM) ? waterSurfaceM : 0;
+  const heightAboveWater = Math.max(0, safeH - safeWater);
   const headlandScore = heightAboveWater / (heightAboveWater + 38);
-  const exposureScore = clamp(wetCount / 5, 0.2, 1);
-  const reliefScore = reliefM / (reliefM + 45);
+  const safeWet = Number.isFinite(wetCount) ? wetCount : 0;
+  const exposureScore = clamp(safeWet / 5, 0.2, 1);
+  const safeRelief = Number.isFinite(reliefM) && reliefM >= 0 ? reliefM : 0;
+  const reliefScore = safeRelief / (safeRelief + 45);
+  const safeVista = Number.isFinite(vistaScore) ? clamp(vistaScore, 0, 1) : 0;
   const ids = ctx.materialIds;
   let matScore = 0.55;
   if (probe.matId === ids.rock) matScore = 0.86;
   else if (probe.matId === ids.sand) matScore = 0.8;
   else if (probe.matId === ids.snow) matScore = 0.84;
   const combined =
-    0.34 * vistaScore +
+    0.34 * safeVista +
     0.26 * exposureScore +
     0.22 * headlandScore +
     0.1 * reliefScore +
@@ -646,9 +945,12 @@ export function scoreWaterfallFeature(
   vistaScore: number,
   rimCascade: boolean,
 ): number {
-  const dropScore = dropM / (dropM + 45);
-  const flowScore = dischargeM3s / (dischargeM3s + 60);
+  const safeDrop = Number.isFinite(dropM) && dropM >= 0 ? dropM : 0;
+  const safeFlow = Number.isFinite(dischargeM3s) && dischargeM3s >= 0 ? dischargeM3s : 0;
+  const safeVista = Number.isFinite(vistaScore) ? clamp(vistaScore, 0, 1) : 0;
+  const dropScore = safeDrop / (safeDrop + 45);
+  const flowScore = safeFlow / (safeFlow + 60);
   const rimBonus = rimCascade ? 0.14 : 0;
-  const combined = 0.44 * dropScore + 0.28 * flowScore + 0.28 * vistaScore + rimBonus;
+  const combined = 0.44 * dropScore + 0.28 * flowScore + 0.28 * safeVista + rimBonus;
   return clamp(0.42 + 0.56 * clamp(combined, 0, 1), 0.42, 0.98);
 }

@@ -5,6 +5,7 @@
 // edit the same file. Task m1-integration deletes them one at a time as the work becomes
 // the default. How to add one: docs/ops/skeleton.md.
 import type { App, AppOptions } from '../app.ts';
+import { yieldAnimationFrame } from './frame-yield.ts';
 
 export interface FeatureFlag {
   /** The name in `?flags=`: lower-case letters, digits and dashes. */
@@ -43,6 +44,7 @@ const found = import.meta.glob<FeatureFlag>(['../flags/*.ts', '!../flags/*.test.
  * tests rather than silently doing nothing on the preview.
  */
 export function allFlags(modules: Record<string, FeatureFlag | undefined> = found): FeatureFlag[] {
+  if (!modules || typeof modules !== 'object') return [];
   const byName = new Map<string, string>();
   const out: FeatureFlag[] = [];
   for (const [path, flag] of Object.entries(modules)) {
@@ -63,6 +65,117 @@ export function allFlags(modules: Record<string, FeatureFlag | undefined> = foun
  * check flags themselves (render passes, `fly` in sim), and those need no file.
  */
 export function flagsOn(names: Iterable<string>, all: readonly FeatureFlag[]): FeatureFlag[] {
+  if (!names || !Array.isArray(all)) return [];
   const want = new Set(names);
   return all.filter((f) => want.has(f.name));
+}
+
+export interface ApplyFlagsOptions {
+  /** Flags that must apply immediately without yielding (e.g. default skeleton flags). */
+  readonly immediateNames?: ReadonlySet<string>;
+  /** Non-default `apply()` flags allowed synchronously before yielding (default 2). */
+  readonly maxSyncOptIn?: number;
+  /** Number of staggered opt-in `apply()` calls per yielded slice (default 1). */
+  readonly sliceSize?: number;
+  /** Returns true if shutdown has started so remaining deferred flags abort cleanly. */
+  readonly isStopped?: () => boolean;
+  /** Registers teardown callbacks returned by each `flag.apply(app)`. */
+  readonly onStop?: (fn: () => void) => void;
+  /** Isolates exceptions thrown by an individual flag's `apply(app)`. */
+  readonly onError?: (err: unknown, flag: FeatureFlag) => void;
+  /** Optional yield override for deterministic unit tests. */
+  readonly yieldFrame?: () => Promise<void>;
+}
+
+function runFlagApply(flag: FeatureFlag, app: App, opts: ApplyFlagsOptions): void {
+  try {
+    const off = flag.apply?.(app);
+    if (typeof off === 'function') {
+      if (opts.isStopped?.()) {
+        try {
+          off();
+        } catch (e) {
+          opts.onError?.(e, flag);
+        }
+      } else {
+        try {
+          opts.onStop?.(off);
+        } catch (e) {
+          if (opts.onError) opts.onError(e, flag);
+          else throw e;
+        }
+      }
+    }
+  } catch (e) {
+    if (opts.onError) opts.onError(e, flag);
+    else throw e;
+  }
+}
+
+/**
+ * Applies active feature flags while preventing large multi-flag showcases from stacking
+ * 15+ lazy `import()` evaluations into one >50 ms animation frame.
+ * Default flags and small opt-in sets (`<= maxSyncOptIn`) run synchronously with zero delay.
+ */
+export function applyFlagsStaggered(
+  flags: readonly FeatureFlag[],
+  app: App,
+  opts: ApplyFlagsOptions = {},
+): boolean | Promise<boolean> {
+  const safeOpts: ApplyFlagsOptions = opts && typeof opts === 'object' ? opts : {};
+  const safeFlags = Array.isArray(flags) ? flags : [];
+  const immediateNames = safeOpts.immediateNames;
+  const maxSyncOptIn =
+    typeof safeOpts.maxSyncOptIn === 'number' &&
+    Number.isFinite(safeOpts.maxSyncOptIn) &&
+    safeOpts.maxSyncOptIn >= 0
+      ? Math.floor(safeOpts.maxSyncOptIn)
+      : 2;
+  const sliceSize =
+    typeof safeOpts.sliceSize === 'number' &&
+    Number.isFinite(safeOpts.sliceSize) &&
+    safeOpts.sliceSize >= 1
+      ? Math.floor(safeOpts.sliceSize)
+      : 1;
+  const immediate: FeatureFlag[] = [];
+  const deferred: FeatureFlag[] = [];
+  let syncOptInCount = 0;
+
+  for (const f of safeFlags) {
+    if (!f || typeof f.apply !== 'function') continue;
+    if (immediateNames?.has(f.name) || syncOptInCount < maxSyncOptIn) {
+      immediate.push(f);
+      if (!immediateNames?.has(f.name)) syncOptInCount++;
+    } else {
+      deferred.push(f);
+    }
+  }
+
+  for (const f of immediate) {
+    if (safeOpts.isStopped?.()) return false;
+    runFlagApply(f, app, safeOpts);
+  }
+
+  if (deferred.length === 0) {
+    return !safeOpts.isStopped?.();
+  }
+
+  const yieldFn =
+    typeof safeOpts.yieldFrame === 'function' ? safeOpts.yieldFrame : yieldAnimationFrame;
+  return (async () => {
+    for (let i = 0; i < deferred.length; i += sliceSize) {
+      try {
+        await yieldFn();
+      } catch {
+        // Degrade cleanly if a custom yield hook rejects rather than dropping remaining flags.
+      }
+      if (safeOpts.isStopped?.()) return false;
+      const end = Math.min(deferred.length, i + sliceSize);
+      for (let j = i; j < end; j++) {
+        if (safeOpts.isStopped?.()) return false;
+        runFlagApply(deferred[j] as FeatureFlag, app, safeOpts);
+      }
+    }
+    return !safeOpts.isStopped?.();
+  })();
 }

@@ -84,7 +84,45 @@ const runtimes = new WeakMap<World, AtlasRuntime>();
 
 /** True when `?flags=sim-atlas` is active for this world. */
 export function atlasEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return world.flags.has(SIM_ATLAS_FLAG);
+  return Boolean(world?.flags?.has?.(SIM_ATLAS_FLAG));
+}
+
+function safeNowMs(rt: AtlasRuntime): number {
+  try {
+    const v = rt.nowMs();
+    return Number.isFinite(v) ? v : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function safeFeaturesNear(
+  source: FeatureSource,
+  ring: RingSpec,
+  pos: RingPos,
+  radiusM: number,
+): readonly Feature[] {
+  try {
+    const res = source.featuresNear(ring, pos, radiusM);
+    return Array.isArray(res) ? res : EMPTY_FEATURES;
+  } catch {
+    return EMPTY_FEATURES;
+  }
+}
+
+function safeAlongM(pos: RingPos, circumferenceM: number): number {
+  const raw = absS(pos);
+  if (Number.isFinite(raw)) {
+    return Number.isFinite(circumferenceM) && circumferenceM > 0
+      ? floorMod(raw, circumferenceM)
+      : raw;
+  }
+  if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return 0;
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || !(tilesAround > 0)) return 0;
+  const wrappedTs0 = floorMod(pos.ts0, tilesAround);
+  const along = floorMod(wrappedTs0 * TILE_BASE_M + pos.s, circumferenceM);
+  return Number.isFinite(along) ? along : 0;
 }
 
 function runtime(world: World): AtlasRuntime {
@@ -114,30 +152,50 @@ function runtime(world: World): AtlasRuntime {
 
 /** Derives canonical `RingKey` for full specs, falling back deterministically for partial fixtures. */
 export function ringKeyForSpec(spec: RingSpec): RingKey {
+  if (!spec) return 'fixture:unknown:0:0';
   if (typeof spec.seed === 'bigint' && typeof spec.gen === 'string') {
-    return ringKey(spec);
+    try {
+      return ringKey(spec);
+    } catch {
+      // Fall through to deterministic fixture key on malformed spec.
+    }
   }
   return `fixture:${spec.name}:${spec.circumferenceM}:${spec.widthM}`;
 }
 
 /** Canonical `(i, j, id)` ref for a notable feature on `spec`. */
 export function featureRefFor(spec: RingSpec, feature: Pick<Feature, 'id' | 'pos'>): FeatureRef {
-  const { i, j } = sectorCoordsAt(spec, absS(feature.pos), feature.pos.u);
+  const along = safeAlongM(feature.pos, spec.circumferenceM);
+  const { i, j } = sectorCoordsAt(spec, along, feature.pos.u);
   return { i, j, id: feature.id };
+}
+
+function clearAtlasCache(rt: AtlasRuntime, clearRing: boolean): void {
+  if (clearRing) {
+    rt.lastRing = null;
+    rt.atlas = null;
+  }
+  rt.hasCell = false;
+  rt.hasWalkSector = false;
+  rt.cellFeatures.length = 0;
 }
 
 function activeAtlas(rt: AtlasRuntime, ring: RingSpec): RingAtlas {
   const key = ringKeyForSpec(ring);
   if (!rt.atlas || rt.lastRing !== ring || rt.atlas.ringKey !== key) {
-    const size = sectorSizeM(ring);
+    const rawSize = sectorSizeM(ring);
+    const size = Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 1;
+    const circ =
+      Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
+    const width = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
     rt.atlas = new RingAtlas(key, rt.waypointIds);
     rt.lastRing = ring;
     rt.sectorSize = size;
-    rt.alongCount = Math.min(Math.ceil(ring.circumferenceM / size), SECTOR_I_LIMIT);
-    rt.maxAbsJ = Math.min(
-      Math.max(0, Math.ceil(ring.widthM / (2 * size) + 0.5) - 1),
-      SECTOR_J_LIMIT - 1,
-    );
+    rt.alongCount = circ > 0 ? Math.min(Math.max(1, Math.ceil(circ / size)), SECTOR_I_LIMIT) : 1;
+    rt.maxAbsJ =
+      width > 0
+        ? Math.min(Math.max(0, Math.ceil(width / (2 * size) + 0.5) - 1), SECTOR_J_LIMIT - 1)
+        : 0;
     rt.hasCell = false;
     rt.hasWalkSector = false;
     rt.cellFeatures.length = 0;
@@ -168,7 +226,11 @@ export function setAtlasClock(world: World, nowMs: (() => number) | null): void 
 
 /** Returns the active `RingAtlas` for `world`, or `null` until `world.ring` is assigned. */
 export function getWorldAtlas(world: World): RingAtlas | null {
-  if (!world.ring) return null;
+  if (!world.ring) {
+    const existing = runtimes.get(world);
+    if (existing) clearAtlasCache(existing, true);
+    return null;
+  }
   return activeAtlas(runtime(world), world.ring);
 }
 
@@ -206,16 +268,16 @@ function collectSurveyCandidates(
   const horizDist = Math.hypot(dsTotal, duTotal);
   const safeHitDist = Math.max(0, Number.isFinite(hitDistM) ? hitDistM : horizDist);
   if (!(horizDist > 0)) {
-    return source
-      .featuresNear(ring, hitPos, surveySnapQueryRadiusM(safeHitDist))
-      .filter(isUsableFeature);
+    return safeFeaturesNear(source, ring, hitPos, surveySnapQueryRadiusM(safeHitDist)).filter(
+      isUsableFeature,
+    );
   }
 
   const horizLimit = Math.min(horizDist, GROUND_SURVEY_MAX_M);
   const seen = new Set<string>();
   const out: Feature[] = [];
   const addDisc = (pos: RingPos, radiusM: number): void => {
-    const batch = source.featuresNear(ring, pos, radiusM);
+    const batch = safeFeaturesNear(source, ring, pos, radiusM);
     for (let i = 0; i < batch.length; i++) {
       const f = batch[i];
       if (!isUsableFeature(f)) continue;
@@ -262,7 +324,8 @@ export function handleLoadAtlas(
   const atlas = activeAtlas(rt, world.ring);
   let standingKey: string | null = null;
   if (isStandingOnGround(world) && isValidPos(world.view.pos)) {
-    const { i, j } = sectorCoordsAt(world.ring, absS(world.view.pos), world.view.pos.u);
+    const along = safeAlongM(world.view.pos, world.ring.circumferenceM);
+    const { i, j } = sectorCoordsAt(world.ring, along, world.view.pos.u);
     if (Number.isSafeInteger(i) && Number.isSafeInteger(j)) {
       standingKey = sectorKey(i, j);
     }
@@ -324,7 +387,7 @@ export function attachSurveyFeature(
   if (!snapped) return null;
   const ref = featureRefFor(ring, snapped);
   const atlas = activeAtlas(rt, ring);
-  const outcome = atlas.recordDiscovery(ref, snapped, 'surveyed', rt.nowMs());
+  const outcome = atlas.recordDiscovery(ref, snapped, 'surveyed', safeNowMs(rt));
   result.feature = {
     ref,
     kind: snapped.kind,
@@ -336,21 +399,31 @@ export function attachSurveyFeature(
 
 /** Advances arrival detection, visited-sector tracking and throttled `atlas` sync by one tick. */
 export function stepAtlas(world: World): void {
-  if (!atlasEnabled(world) || !world.ring) return;
+  if (!atlasEnabled(world) || !world.ring) {
+    const existing = runtimes.get(world);
+    if (existing) {
+      clearAtlasCache(existing, !world.ring);
+    }
+    return;
+  }
   const pos = world.view.pos;
-  if (!isValidPos(pos)) return;
   const ring = world.ring;
+  const C = ring.circumferenceM;
+  const W = ring.widthM;
+  if (!isValidPos(pos) || !Number.isFinite(C) || !(C > 0) || !Number.isFinite(W) || !(W > 0)) {
+    return;
+  }
   const rt = runtime(world);
   const atlas = activeAtlas(rt, ring);
 
-  const tilesAround0 = Math.max(1, Math.round(ring.circumferenceM / TILE_BASE_M));
+  const tilesAround0 = Math.max(1, Math.round(C / TILE_BASE_M));
   const cellS = floorMod(pos.ts0, tilesAround0);
   const cellU = Math.floor(pos.u / TILE_BASE_M);
   const cellChanged = !rt.hasCell || rt.cellS !== cellS || rt.cellU !== cellU;
 
   if (isStandingOnGround(world)) {
-    const halfW = ring.widthM * 0.5;
-    const along = floorMod(absS(pos), ring.circumferenceM);
+    const halfW = W * 0.5;
+    const along = safeAlongM(pos, C);
     const u = Math.min(Math.max(pos.u, -halfW), halfW);
     const i = Math.min(Math.floor(along / rt.sectorSize), rt.alongCount - 1);
     const j = Math.min(Math.max(Math.floor(u / rt.sectorSize + 0.5), -rt.maxAbsJ), rt.maxAbsJ);
@@ -363,7 +436,7 @@ export function stepAtlas(world: World): void {
   }
 
   if (cellChanged) {
-    const nearby = activeSource(rt).featuresNear(ring, pos, ATLAS_QUERY_RADIUS_M);
+    const nearby = safeFeaturesNear(activeSource(rt), ring, pos, ATLAS_QUERY_RADIUS_M);
     rt.cellFeatures.length = 0;
     for (let k = 0; k < nearby.length; k++) {
       const feature = nearby[k];
@@ -376,15 +449,14 @@ export function stepAtlas(world: World): void {
   }
 
   const footH = pos.h - EYE_HEIGHT_M;
-  const C = ring.circumferenceM;
   for (let k = 0; k < rt.cellFeatures.length; k++) {
     const item = rt.cellFeatures[k] as CachedFeatureEntry;
     const f = item.feature;
     if (!withinArrivalHeight(footH, f)) continue;
     const ds = deltaPosS(pos, f.pos, C);
     const du = f.pos.u - pos.u;
-    if (ds * ds + du * du > f.sizeM * f.sizeM) continue;
-    const outcome = atlas.recordDiscovery(item.ref, f, 'arrived', rt.nowMs());
+    if (Math.hypot(ds, du) > f.sizeM) continue;
+    const outcome = atlas.recordDiscovery(item.ref, f, 'arrived', safeNowMs(rt));
     if (outcome.isNew) {
       pushOutbox(world, { v: 1, type: 'discovery', entry: outcome.entry });
     }

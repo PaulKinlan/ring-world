@@ -3,8 +3,9 @@
 // `@arcward/sim` microclimate solver against live view pose, time, artificial repairs, and
 // `@arcward/worldgen` climate, emitting low-frequency `obs` transitions and WCAG 2.2 AA
 // directional captions (`AUDIO_SOUNDSCAPE_CUE_EVENT`) when entering dawn mist or dusk gusts.
-import { absS, floorMod, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingKey, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 import {
   createTerminatorMicroclimateSample,
   evaluateTerminatorMicroclimateInto,
@@ -17,15 +18,17 @@ import {
   type AudioCaptionCue,
   type AudioCaptionDirection,
 } from '@arcward/ui';
-import { climateInto, createClimateSample, type RingContext, ringContext } from '@arcward/worldgen';
+import { climateInto, createClimateSample, type RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { createTerminatorWeatherSender, type TerminatorWeatherSender } from './render-bridge.ts';
 
 const DEFAULT_POLL_MS = 250;
 const CAPTION_COOLDOWN_MS = 12_000;
 const CLIMATE_REFRESH_M = 250;
 
 function clamp(v: number, lo: number, hi: number): number {
-  if (!Number.isFinite(v)) return lo;
+  if (Number.isNaN(v)) return lo <= 0 && hi >= 0 ? 0 : lo;
   return Math.min(Math.max(v, lo), hi);
 }
 
@@ -45,40 +48,52 @@ export function computeTerminatorCaptionCue(
   if (sample.phase === 'none') return null;
 
   const safeYaw = Number.isFinite(yawRad) ? yawRad : 0;
-  const gustMag = Math.hypot(sample.gustS, sample.gustU);
+  const safeGustS = Number.isFinite(sample.gustS) ? sample.gustS : 0;
+  const safeGustU = Number.isFinite(sample.gustU) ? sample.gustU : 0;
+  const gustMag = Math.hypot(safeGustS, safeGustU);
   let pan = 0;
-  if (gustMag > 0.25) {
+  if (gustMag > 0.25 && Number.isFinite(gustMag)) {
     // Camera right vector is `(-sin yaw, cos yaw)` in `(s, u)`; wind blows toward `(gustS, gustU)`
     // so the incoming gust arrives from `(-gustS, -gustU)`.
-    pan = clamp(
-      (sample.gustS * Math.sin(safeYaw) - sample.gustU * Math.cos(safeYaw)) / gustMag,
-      -1,
-      1,
-    );
+    pan = clamp((safeGustS * Math.sin(safeYaw) - safeGustU * Math.cos(safeYaw)) / gustMag, -1, 1);
   }
   const direction: AudioCaptionDirection = pan < -0.25 ? 'left' : pan > 0.25 ? 'right' : 'center';
+  const safeTsMs = Number.isFinite(nowMs) ? nowMs : 0;
+  const safeMist = clamp01(sample.mistDensity);
+  const safeDew = clamp01(sample.dewGlint);
+  const safeGustMps = Number.isFinite(sample.gustMps) ? sample.gustMps : 0;
+  const safeAudioGust = clamp01(sample.audioGustLevel);
 
   if (sample.phase === 'dawn') {
-    const label = sample.mistDensity >= 0.3 ? 'Dawn mist rising' : 'Morning light warming';
+    const label = safeMist >= 0.3 ? 'Dawn mist rising' : 'Morning light warming';
     return {
       kind: 'terminator-dawn',
       label,
       direction,
       pan,
-      intensity: clamp01(Math.max(sample.mistDensity, sample.dewGlint)),
-      tsMs: nowMs,
+      intensity: clamp01(Math.max(safeMist, safeDew)),
+      tsMs: safeTsMs,
     };
   }
 
-  const label = sample.gustMps >= 6 ? 'Dusk cooling gusts' : 'Shadow edge cooling';
+  const label = safeGustMps >= 6 ? 'Dusk cooling gusts' : 'Shadow edge cooling';
   return {
     kind: 'terminator-dusk',
     label,
     direction,
     pan,
-    intensity: clamp01(Math.max(sample.audioGustLevel, sample.mistDensity)),
-    tsMs: nowMs,
+    intensity: clamp01(Math.max(safeAudioGust, safeMist)),
+    tsMs: safeTsMs,
   };
+}
+
+function safeRingKey(spec: RingSpec | undefined | null): RingKey | null {
+  if (!spec) return null;
+  try {
+    return ringKey(spec);
+  } catch {
+    return null;
+  }
 }
 
 export interface AttachTerminatorWeatherOptions {
@@ -90,6 +105,10 @@ export interface AttachTerminatorWeatherOptions {
   readonly climateProvider?: TerminatorClimateProvider | null;
   /** Override clock source for caption cooldown tests (defaults to `Date.now`). */
   readonly nowMs?: () => number;
+  /** Dedicated MessagePort connected to `apps/web/src/workers/render.ts`. */
+  readonly renderPort?: MessagePort | null;
+  /** Injectable render sender override for unit tests. */
+  readonly renderSender?: TerminatorWeatherSender | null;
 }
 
 export interface TerminatorWeatherController {
@@ -128,6 +147,27 @@ export function attachTerminatorWeather(
   const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
   const nowFn = opts.nowMs ?? (() => Date.now());
   const climateProvider = opts.climateProvider ?? null;
+  const ownsSender = opts.renderSender === undefined && opts.renderPort != null;
+  const renderSender: TerminatorWeatherSender | null =
+    opts.renderSender ?? (opts.renderPort ? createTerminatorWeatherSender(opts.renderPort) : null);
+
+  let activeRingKey: RingKey | null = safeRingKey(app.spec);
+  let lastSentRingKey: RingKey | null = null;
+  let lastSentMask = -1;
+
+  const syncRenderMask = (mask: number, force = false): void => {
+    if (!renderSender) return;
+    const rk = activeRingKey ?? safeRingKey(app.spec);
+    activeRingKey = rk;
+    if (rk === null) return;
+    const cleanMask = Number.isFinite(mask) ? mask >>> 0 : 0;
+    if (!force && lastSentRingKey === rk && lastSentMask === cleanMask) return;
+    lastSentRingKey = rk;
+    lastSentMask = cleanMask;
+    renderSender.send(rk, cleanMask);
+  };
+
+  syncRenderMask(repairedMask);
 
   const offView = app.sim?.on('view', (m) => {
     if (stopped || !Number.isFinite(m.timeS)) return;
@@ -136,19 +176,38 @@ export function attachTerminatorWeather(
   });
 
   const offRepairs = app.sim?.on('artificialRepairs', (m) => {
-    if (stopped) return;
+    if (stopped || !m || typeof m.repairedMask !== 'number' || !Number.isFinite(m.repairedMask)) {
+      return;
+    }
     repairedMask = m.repairedMask >>> 0;
+    syncRenderMask(repairedMask);
   });
 
   const offRing = app.onRingChange?.((next) => {
     if (stopped) return;
+    const prevKey = activeRingKey;
+    activeRingKey = safeRingKey(next.spec);
     lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     hasSimTime = true;
     repairedMask = 0;
     lastPhase = 'none';
+    lastCaptionMs = -CAPTION_COOLDOWN_MS;
+    hasSample = false;
     hasClimate = false;
     cachedSpec = null;
     cachedCtx = null;
+    if (renderSender) {
+      if (prevKey !== null && prevKey !== activeRingKey) {
+        renderSender.clear(prevKey);
+      } else {
+        renderSender.clear();
+      }
+      lastSentRingKey = activeRingKey;
+      lastSentMask = 0;
+      if (activeRingKey !== null && activeRingKey !== prevKey) {
+        renderSender.send(activeRingKey, 0);
+      }
+    }
   });
 
   const evaluateNow = (): Readonly<TerminatorMicroclimateSample> | null => {
@@ -174,7 +233,8 @@ export function attachTerminatorWeather(
     const sNorm = absSM / C;
     const uNorm = clamp(live.pos.u / (W * 0.5), -1, 1);
 
-    const ds = absSM - climateS;
+    const rawDs = Math.abs(absSM - climateS);
+    const ds = Math.min(rawDs, Math.max(0, C - rawDs));
     const du = live.pos.u - climateU;
     if (
       cachedSpec !== spec ||
@@ -187,7 +247,7 @@ export function attachTerminatorWeather(
         if (cachedSpec !== spec) {
           cachedSpec = spec;
           try {
-            cachedCtx = ringContext(spec);
+            cachedCtx = sharedMainRingContext(spec);
           } catch {
             cachedCtx = null;
           }
@@ -200,6 +260,8 @@ export function attachTerminatorWeather(
           climate.wetness = 0.45;
         }
       }
+      climate.wetness = clamp01(climate.wetness);
+      climate.tempC = Number.isFinite(climate.tempC) ? clamp(climate.tempC, -120, 90) : 14;
       cachedSpec = spec;
       climateS = absSM;
       climateU = live.pos.u;
@@ -233,13 +295,21 @@ export function attachTerminatorWeather(
     }
 
     if (sample.phase !== 'none' && doc) {
-      const now = nowFn();
+      const rawNow = nowFn();
+      const now = Number.isFinite(rawNow) ? rawNow : 0;
       if (phaseChanged || now - lastCaptionMs >= CAPTION_COOLDOWN_MS) {
         const yawRad = Number.isFinite(live.look[0]) ? live.look[0] : 0;
         const cue = computeTerminatorCaptionCue(sample, yawRad, now);
         if (cue) {
           lastCaptionMs = now;
-          doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: cue }));
+          if (typeof CustomEvent === 'function') {
+            doc.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: cue }));
+          } else {
+            doc.dispatchEvent({
+              type: AUDIO_SOUNDSCAPE_CUE_EVENT,
+              detail: cue,
+            } as unknown as Event);
+          }
         }
       }
     }
@@ -269,6 +339,15 @@ export function attachTerminatorWeather(
       offView?.();
       offRepairs?.();
       offRing?.();
+      if (renderSender) {
+        renderSender.clear();
+        if (ownsSender) {
+          renderSender.close();
+        }
+      }
+      activeRingKey = null;
+      lastSentRingKey = null;
+      lastSentMask = -1;
       cachedSpec = null;
       cachedCtx = null;
       hasClimate = false;

@@ -67,8 +67,45 @@ const QUAD4_IDX = [1, 6, 3, 0] as const;
 // Binary 2-level subset (0/7, 7/7):
 const BIN2_IDX = [1, 0] as const;
 
+/** Upper dimension bound (64K) preventing signed 32-bit shift overflow and runaway buffers. */
+const MAX_BC5_DIM = 65_536;
+
+function sanitizeRdoOptions(opts: Bc4RdoOptions | null | undefined): Bc4RdoOptions {
+  if (!opts || typeof opts !== 'object') return BC4_EXACT;
+  const nonNeg = (v: number): number => (Number.isFinite(v) && v >= 0 ? v : 0);
+  const stepVal = (v: number): number => (Number.isFinite(v) && v >= 1 ? Math.min(255, v) : 1);
+  return {
+    flatEps: nonNeg(opts.flatEps),
+    endStep: stepVal(opts.endStep),
+    binRmse: nonNeg(opts.binRmse),
+    quadRmse: nonNeg(opts.quadRmse),
+    pixBinRmse: nonNeg(opts.pixBinRmse),
+    fullEndStep: stepVal(opts.fullEndStep),
+  };
+}
+
+function assertPositiveDim(label: string, width: number, height: number): void {
+  if (
+    !Number.isSafeInteger(width) ||
+    width < 1 ||
+    width > MAX_BC5_DIM ||
+    !Number.isSafeInteger(height) ||
+    height < 1 ||
+    height > MAX_BC5_DIM
+  ) {
+    throw new RangeError(`${label}: invalid dimensions ${width}x${height}`);
+  }
+}
+
+function assertPow2Size(label: string, size: number): void {
+  if (!Number.isSafeInteger(size) || size < 1 || size > MAX_BC5_DIM || (size & (size - 1)) !== 0) {
+    throw new RangeError(`${label}: size (${size}) must be a power of two in [1, ${MAX_BC5_DIM}]`);
+  }
+}
+
 function quantizeEndpoint(v: number, step: number): number {
-  if (step <= 1) return Math.max(0, Math.min(255, Math.round(v)));
+  if (!Number.isFinite(v)) return 0;
+  if (!Number.isFinite(step) || step <= 1) return Math.max(0, Math.min(255, Math.round(v)));
   return Math.max(0, Math.min(255, Math.round(v / step) * step));
 }
 
@@ -94,6 +131,15 @@ function writeSelectors(out: Uint8Array, off: number, idx16: Uint8Array): void {
 
 /** Decode a single 8-byte BC4 UNORM block into 16 uint8 pixel values (row-major 4x4). */
 export function decodeBc4Block(src: Uint8Array, off: number, dst: Uint8Array): void {
+  if (!(src instanceof Uint8Array) || !(dst instanceof Uint8Array)) {
+    throw new TypeError('decodeBc4Block: expected Uint8Array buffers');
+  }
+  if (!Number.isSafeInteger(off) || off < 0 || off + 8 > src.byteLength) {
+    throw new RangeError(`decodeBc4Block: block offset ${off} out of bounds (${src.byteLength})`);
+  }
+  if (dst.byteLength < 16) {
+    throw new RangeError(`decodeBc4Block: dst needs >= 16 bytes, got ${dst.byteLength}`);
+  }
   const e0 = src[off] ?? 0;
   const e1 = src[off + 1] ?? 0;
   const palette = new Uint8Array(8);
@@ -126,6 +172,16 @@ export function encodeBc4Block(
   off: number,
   opts: Bc4RdoOptions,
 ): number {
+  if (!(px16 instanceof Uint8Array) || !(out instanceof Uint8Array)) {
+    throw new TypeError('encodeBc4Block: expected Uint8Array buffers');
+  }
+  if (px16.byteLength < 16) {
+    throw new RangeError(`encodeBc4Block: px16 needs >= 16 bytes, got ${px16.byteLength}`);
+  }
+  if (!Number.isSafeInteger(off) || off < 0 || off + 8 > out.byteLength) {
+    throw new RangeError(`encodeBc4Block: block offset ${off} out of bounds (${out.byteLength})`);
+  }
+  const safeOpts = sanitizeRdoOptions(opts);
   let minV = 255;
   let maxV = 0;
   let sum = 0;
@@ -137,8 +193,8 @@ export function encodeBc4Block(
   }
 
   // 1. Flat block collapse.
-  if (maxV - minV <= opts.flatEps) {
-    const qm = quantizeEndpoint(sum / 16, opts.endStep);
+  if (maxV - minV <= safeOpts.flatEps) {
+    const qm = quantizeEndpoint(sum / 16, safeOpts.endStep);
     out[off] = qm;
     out[off + 1] = qm;
     out[off + 2] = 0;
@@ -158,14 +214,14 @@ export function encodeBc4Block(
   const idx16 = new Uint8Array(16);
 
   // 2. 2x2 binary (14 patterns) and 2x2 quad (256 patterns) RDO modes.
-  if (opts.binRmse > 0 || opts.quadRmse > 0) {
+  if (safeOpts.binRmse > 0 || safeOpts.quadRmse > 0) {
     const q0 = ((px16[0] ?? 0) + (px16[1] ?? 0) + (px16[4] ?? 0) + (px16[5] ?? 0)) * 0.25;
     const q1 = ((px16[2] ?? 0) + (px16[3] ?? 0) + (px16[6] ?? 0) + (px16[7] ?? 0)) * 0.25;
     const q2 = ((px16[8] ?? 0) + (px16[9] ?? 0) + (px16[12] ?? 0) + (px16[13] ?? 0)) * 0.25;
     const q3 = ((px16[10] ?? 0) + (px16[11] ?? 0) + (px16[14] ?? 0) + (px16[15] ?? 0)) * 0.25;
     const qm = [q0, q1, q2, q3] as const;
 
-    if (opts.binRmse > 0) {
+    if (safeOpts.binRmse > 0) {
       const qMean = (q0 + q1 + q2 + q3) * 0.25;
       let loSum = 0;
       let loCnt = 0;
@@ -185,9 +241,9 @@ export function encodeBc4Block(
         }
       }
       if (loCnt > 0 && hiCnt > 0) {
-        let be0 = quantizeEndpoint(hiSum / hiCnt, opts.endStep);
-        let be1 = quantizeEndpoint(loSum / loCnt, opts.endStep);
-        const step = Math.max(1, opts.endStep);
+        let be0 = quantizeEndpoint(hiSum / hiCnt, safeOpts.endStep);
+        let be1 = quantizeEndpoint(loSum / loCnt, safeOpts.endStep);
+        const step = Math.max(1, safeOpts.endStep);
         if (be0 <= be1) {
           if (be1 + step <= 255) be0 = be1 + step;
           else {
@@ -204,7 +260,7 @@ export function encodeBc4Block(
             bSse += d * d;
           }
         }
-        if (bSse <= opts.binRmse * opts.binRmse * 16) {
+        if (bSse <= safeOpts.binRmse * safeOpts.binRmse * 16) {
           out[off] = be0;
           out[off + 1] = be1;
           for (let py = 0; py < 4; py++) {
@@ -219,10 +275,10 @@ export function encodeBc4Block(
       }
     }
 
-    if (opts.quadRmse > 0) {
-      let qe0 = quantizeEndpoint(Math.max(q0, q1, q2, q3), opts.endStep);
-      let qe1 = quantizeEndpoint(Math.min(q0, q1, q2, q3), opts.endStep);
-      const step = Math.max(1, opts.endStep);
+    if (safeOpts.quadRmse > 0) {
+      let qe0 = quantizeEndpoint(Math.max(q0, q1, q2, q3), safeOpts.endStep);
+      let qe1 = quantizeEndpoint(Math.min(q0, q1, q2, q3), safeOpts.endStep);
+      const step = Math.max(1, safeOpts.endStep);
       if (qe0 <= qe1) {
         if (qe1 + step <= 255) qe0 = qe1 + step;
         else {
@@ -258,7 +314,7 @@ export function encodeBc4Block(
           qSse += d * d;
         }
       }
-      if (qSse <= opts.quadRmse * opts.quadRmse * 16) {
+      if (qSse <= safeOpts.quadRmse * safeOpts.quadRmse * 16) {
         out[off] = qe0;
         out[off + 1] = qe1;
         for (let py = 0; py < 4; py++) {
@@ -275,7 +331,7 @@ export function encodeBc4Block(
 
   // 3. Full-resolution 4x4 per-pixel 2-level ({0, 1} selector) mode: preserves 1-texel edges
   // while setting 32 of 48 selector bits to 0 so ZLIB compresses 2.5-3x better than 8-level noise.
-  if (opts.pixBinRmse > 0) {
+  if (safeOpts.pixBinRmse > 0) {
     const mean = sum / 16;
     let loSum = 0;
     let loCnt = 0;
@@ -292,9 +348,9 @@ export function encodeBc4Block(
       }
     }
     if (loCnt > 0 && hiCnt > 0) {
-      let pe0 = quantizeEndpoint(hiSum / hiCnt, opts.endStep);
-      let pe1 = quantizeEndpoint(loSum / loCnt, opts.endStep);
-      const step = Math.max(1, opts.endStep);
+      let pe0 = quantizeEndpoint(hiSum / hiCnt, safeOpts.endStep);
+      let pe1 = quantizeEndpoint(loSum / loCnt, safeOpts.endStep);
+      const step = Math.max(1, safeOpts.endStep);
       if (pe0 <= pe1) {
         if (pe1 + step <= 255) pe0 = pe1 + step;
         else {
@@ -315,7 +371,7 @@ export function encodeBc4Block(
           pSse += dLo * dLo;
         }
       }
-      if (pSse <= opts.pixBinRmse * opts.pixBinRmse * 16) {
+      if (pSse <= safeOpts.pixBinRmse * safeOpts.pixBinRmse * 16) {
         out[off] = pe0;
         out[off + 1] = pe1;
         writeSelectors(out, off, idx16);
@@ -325,8 +381,8 @@ export function encodeBc4Block(
   }
 
   // 4. Full-resolution 4x4 8-level BC4 block for extreme-contrast cracks and edges.
-  let e0 = quantizeEndpoint(maxV, opts.fullEndStep);
-  let e1 = quantizeEndpoint(minV, opts.fullEndStep);
+  let e0 = quantizeEndpoint(maxV, safeOpts.fullEndStep);
+  let e1 = quantizeEndpoint(minV, safeOpts.fullEndStep);
   if (e0 <= e1) {
     if (e1 < 255) e0 = e1 + 1;
     else {
@@ -369,13 +425,23 @@ export function encodeBc5Mip(
   height: number,
   opts: Bc4RdoOptions,
 ): EncodedBc5Mip {
+  if (!(planeR instanceof Uint8Array) || !(planeG instanceof Uint8Array)) {
+    throw new TypeError('encodeBc5Mip: expected Uint8Array planes');
+  }
+  assertPositiveDim('encodeBc5Mip', width, height);
+  const pixelTotal = width * height;
+  if (planeR.byteLength < pixelTotal || planeG.byteLength < pixelTotal) {
+    throw new RangeError(
+      `encodeBc5Mip: planes need >= ${pixelTotal} bytes, got (${planeR.byteLength}, ${planeG.byteLength})`,
+    );
+  }
   const bw = Math.max(1, (width + 3) >> 2);
   const bh = Math.max(1, (height + 3) >> 2);
   const bytes = new Uint8Array(bw * bh * 16);
   const blkR = new Uint8Array(16);
   const blkG = new Uint8Array(16);
   // Keep very small mips exact so far-distance averages remain unquantized.
-  const effOpts = width <= 32 || height <= 32 ? BC4_EXACT : opts;
+  const effOpts = width <= 32 || height <= 32 ? BC4_EXACT : sanitizeRdoOptions(opts);
   let sseR = 0;
   let sseG = 0;
   let blockIdx = 0;
@@ -413,8 +479,18 @@ export function decodeBc5Mip(
   width: number,
   height: number,
 ): { r: Uint8Array; g: Uint8Array } {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError('decodeBc5Mip: expected Uint8Array');
+  }
+  assertPositiveDim('decodeBc5Mip', width, height);
   const bw = Math.max(1, (width + 3) >> 2);
   const bh = Math.max(1, (height + 3) >> 2);
+  const expectedBytes = bw * bh * 16;
+  if (bytes.byteLength < expectedBytes) {
+    throw new RangeError(
+      `decodeBc5Mip: buffer needs >= ${expectedBytes} bytes, got ${bytes.byteLength}`,
+    );
+  }
   const r = new Uint8Array(width * height);
   const g = new Uint8Array(width * height);
   const blkR = new Uint8Array(16);
@@ -449,6 +525,15 @@ export function generateScalarMipChain(
   base: Uint8Array,
   size: number,
 ): { width: number; height: number; data: Uint8Array }[] {
+  if (!(base instanceof Uint8Array)) {
+    throw new TypeError('generateScalarMipChain: expected Uint8Array');
+  }
+  assertPow2Size('generateScalarMipChain', size);
+  if (base.byteLength < size * size) {
+    throw new RangeError(
+      `generateScalarMipChain: base needs >= ${size * size} bytes, got ${base.byteLength}`,
+    );
+  }
   const mips: { width: number; height: number; data: Uint8Array }[] = [
     { width: size, height: size, data: base },
   ];
@@ -483,6 +568,7 @@ export function generateScalarMipChain(
  * (`[0..255]` mapped to `[-1..1]`), returning `[0..255]` mapped from `[0..1] -> [128..255]`.
  */
 export function reconstructNormalZByte(nxByte: number, nyByte: number): number {
+  if (!Number.isFinite(nxByte) || !Number.isFinite(nyByte)) return 255;
   const nx = (nxByte / 255) * 2 - 1;
   const ny = (nyByte / 255) * 2 - 1;
   const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
@@ -498,6 +584,16 @@ export function generateNormalMipChain(
   baseNy: Uint8Array,
   size: number,
 ): { width: number; height: number; nx: Uint8Array; ny: Uint8Array }[] {
+  if (!(baseNx instanceof Uint8Array) || !(baseNy instanceof Uint8Array)) {
+    throw new TypeError('generateNormalMipChain: expected Uint8Array planes');
+  }
+  assertPow2Size('generateNormalMipChain', size);
+  const expected = size * size;
+  if (baseNx.byteLength < expected || baseNy.byteLength < expected) {
+    throw new RangeError(
+      `generateNormalMipChain: planes need >= ${expected} bytes, got (${baseNx.byteLength}, ${baseNy.byteLength})`,
+    );
+  }
   const mips: { width: number; height: number; nx: Uint8Array; ny: Uint8Array }[] = [
     { width: size, height: size, nx: baseNx, ny: baseNy },
   ];

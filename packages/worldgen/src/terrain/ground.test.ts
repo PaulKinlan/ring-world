@@ -342,4 +342,58 @@ describe('groundFor', () => {
     expect(Number.isFinite(onRimHuge.pos.h)).toBe(true);
     expect(onRimHuge.pos.u).toBeCloseTo(uLimit, 6);
   });
+
+  it('guards nullish from/to, degenerate dims, extreme ts0 overflow, and NaN height samplers (#1917)', () => {
+    const flat = groundFromHeight(262_144, 500, () => 0);
+
+    // 1. Nullish from / to never throw.
+    const nullFrom = flat.sweepCapsule(
+      null as unknown as RingPos,
+      { ts0: 0, s: 10, u: 0, h: 5 },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(nullFrom.pos.s)).toBe(true);
+
+    const nullTo = flat.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 5 },
+      null as unknown as RingPos,
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(nullTo.pos.s)).toBe(true);
+
+    // 2. Degenerate circumferenceM <= 0 / halfWidthM < 0 never produce NaN.
+    const badGround = groundFromHeight(0, -10, () => 0);
+    const badHit = badGround.sweepCapsule(
+      { ts0: 1, s: 5, u: 2, h: 10 },
+      { ts0: 1, s: 6, u: 2, h: 10 },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(badHit.pos.ts0)).toBe(true);
+    expect(Number.isFinite(badHit.pos.s)).toBe(true);
+
+    // 3. Extreme finite ts0 (1e308) stays strictly finite across sweepCapsule.
+    const extHit = flat.sweepCapsule(
+      { ts0: 1e308, s: 10, u: 0, h: 5 },
+      { ts0: 1e308, s: 12, u: 0, h: 5 },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(extHit.pos.ts0)).toBe(true);
+    expect(Number.isFinite(extHit.pos.s)).toBe(true);
+    expect(Number.isFinite(extHit.pos.h)).toBe(true);
+
+    // 4. Non-finite height sampler never poisons returned pos or hitNormal with NaN.
+    const nanGround = groundFromHeight(262_144, 500, () => Number.NaN);
+    const nanHit = nanGround.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 5 },
+      { ts0: 0, s: 12, u: 0, h: 3 },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(nanHit.pos.s)).toBe(true);
+    expect(Number.isFinite(nanHit.pos.h)).toBe(true);
+  });
 });

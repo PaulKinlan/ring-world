@@ -30,6 +30,16 @@ export interface AttachNextOverlookOptions extends CollectOverlooksOptions {
   ) => Promise<readonly StartView[]>;
 }
 
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos != null &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 /**
  * Picks the next overlook index in round-robin order, skipping the spot the player is
  * already standing near (`< minHopM`) whenever another overlook is farther away.
@@ -46,29 +56,104 @@ export function pickNextOverlookIndex(
   if (n === 1) return 0;
   const start =
     Number.isFinite(currentIndex) && currentIndex >= 0 ? (Math.floor(currentIndex) + 1) % n : 0;
-  if (!currentPos || !(minHopM > 0)) return start;
-  const minHopSq = minHopM * minHopM;
+  if (
+    !isFinitePos(currentPos) ||
+    !Number.isFinite(minHopM) ||
+    !(minHopM > 0) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return start;
+  }
   for (let offset = 0; offset < n; offset++) {
     const idx = (start + offset) % n;
     const candidate = overlooks[idx];
-    if (!candidate) continue;
+    if (!candidate || !isFinitePos(candidate.pos)) continue;
     const ds = deltaPosS(currentPos, candidate.pos, circumferenceM);
     const du = currentPos.u - candidate.pos.u;
-    if (ds * ds + du * du >= minHopSq) return idx;
+    if (Number.isFinite(ds) && Number.isFinite(du) && Math.hypot(ds, du) >= minHopM) return idx;
   }
   return start;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
+function isEditableTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    type?: string;
+    getAttribute?: (name: string) => string | null;
+  };
   if (el.isContentEditable) return true;
+  const ce = el.getAttribute?.('contenteditable')?.toLowerCase();
+  if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+  const role = el.getAttribute?.('role')?.toLowerCase();
+  if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
   const tag = el.tagName?.toUpperCase();
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
     const type = el.type?.toLowerCase();
-    return type !== 'button' && type !== 'checkbox' && type !== 'radio' && type !== 'range';
+    return (
+      type !== 'button' &&
+      type !== 'submit' &&
+      type !== 'reset' &&
+      type !== 'checkbox' &&
+      type !== 'radio' &&
+      type !== 'range' &&
+      type !== 'file' &&
+      type !== 'color' &&
+      type !== 'image'
+    );
   }
+  return false;
+}
+
+/**
+ * Guards `G` so already-prevented/IME-composing events, repeat/modified shortcuts, editable targets
+ * (including Shadow DOM `composedPath()` and `activeElement`), open modals, and Clean View never hop.
+ */
+export function shouldIgnoreOverlookHotkey(
+  ev: Pick<
+    KeyboardEvent,
+    'key' | 'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
+  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  doc:
+    | (Pick<Document, 'querySelector'> & {
+        readonly activeElement?: Element | null;
+        readonly documentElement?: { readonly classList?: { contains(token: string): boolean } };
+      })
+    | undefined,
+): boolean {
+  if (
+    ev.defaultPrevented ||
+    ev.repeat ||
+    ev.isComposing ||
+    ev.ctrlKey ||
+    ev.metaKey ||
+    ev.altKey ||
+    ev.shiftKey
+  ) {
+    return true;
+  }
+  if (ev.key !== 'g' && ev.key !== 'G') return true;
+  const composedTarget = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : undefined;
+  if (
+    isEditableTarget(ev.target) ||
+    isEditableTarget(composedTarget) ||
+    isEditableTarget(doc?.activeElement ?? null)
+  ) {
+    return true;
+  }
+  if (doc && typeof doc.querySelector === 'function') {
+    if (
+      doc.querySelector('dialog[open]') ||
+      doc.querySelector('[aria-modal="true"]:not([hidden])')
+    ) {
+      return true;
+    }
+    if (doc.querySelector('.aw-ui.aw-clean')) return true;
+  }
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
   return false;
 }
 
@@ -113,7 +198,10 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
     minSeparationM: opts.minSeparationM ?? DEFAULT_OVERLOOK_SEPARATION_M,
     ...(opts.maxSquares !== undefined ? { maxSquares: opts.maxSquares } : {}),
   };
-  const minHopM = opts.minHopM ?? DEFAULT_MIN_HOP_M;
+  const minHopM =
+    opts.minHopM !== undefined && Number.isFinite(opts.minHopM)
+      ? Math.max(0, opts.minHopM)
+      : DEFAULT_MIN_HOP_M;
   const collectFn = opts.collect ?? collectOverlooksSliced;
 
   let disposed = false;
@@ -137,7 +225,18 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
     if (disposed || busy) return;
     const spec = app.spec;
     const sim = app.sim;
-    if (!spec || !sim) return;
+    if (
+      !spec ||
+      !sim ||
+      !Number.isFinite(spec.radiusM) ||
+      spec.radiusM <= 0 ||
+      !Number.isFinite(spec.widthM) ||
+      spec.widthM <= 0 ||
+      !Number.isFinite(spec.circumferenceM) ||
+      spec.circumferenceM <= 0
+    ) {
+      return;
+    }
 
     if (cachedSpec !== spec) {
       cachedSpec = spec;
@@ -145,27 +244,33 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
       currentIndex = -1;
     }
 
-    const livePos = app.readLiveView()?.pos ?? null;
+    const rawLivePos = app.readLiveView()?.pos ?? null;
+    const livePos = isFinitePos(rawLivePos) ? rawLivePos : null;
     if (!overlooks) {
       busy = true;
-      abortController = new AbortController();
-      const signal = abortController.signal;
+      const ac = new AbortController();
+      abortController = ac;
+      const signal = ac.signal;
       setLabel('Searching vistas…', true);
       try {
         const anchor = livePos ?? fromAbsS(0, spec.circumferenceM, 0, 0);
         const found = await collectFn(spec, anchor, collectOpts, signal);
         if (disposed) return;
         if (signal.aborted || app.spec !== spec) {
-          setLabel('Next overlook (G)', false);
+          if (abortController === ac) setLabel('Next overlook (G)', false);
           return;
         }
-        overlooks = found;
+        overlooks = Array.isArray(found) ? found.filter((v) => v && isFinitePos(v.pos)) : [];
       } catch {
-        if (!disposed) setLabel('Next overlook (G)', false);
+        if (!disposed && !signal.aborted && abortController === ac) {
+          setLabel('Next overlook (G)', false);
+        }
         return;
       } finally {
-        busy = false;
-        abortController = null;
+        if (abortController === ac) {
+          busy = false;
+          abortController = null;
+        }
       }
     }
 
@@ -175,38 +280,40 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
       return;
     }
 
+    const curRawPos = app.readLiveView()?.pos ?? null;
     const nextIdx = pickNextOverlookIndex(
       overlooks,
-      app.readLiveView()?.pos ?? livePos,
+      isFinitePos(curRawPos) ? curRawPos : livePos,
       currentIndex,
       spec.circumferenceM,
       minHopM,
     );
     const target = overlooks[nextIdx];
-    if (!target) return;
+    if (!target || !isFinitePos(target.pos)) return;
+    const yaw = Array.isArray(target.look) && Number.isFinite(target.look[0]) ? target.look[0] : 0;
+    const pitch =
+      Array.isArray(target.look) && Number.isFinite(target.look[1]) ? target.look[1] : 0;
+    const horizonDeg = Number.isFinite(target.horizonRad) ? (target.horizonRad * 180) / Math.PI : 0;
     currentIndex = nextIdx;
     app.sim.send({ v: 1, type: 'setMode', mode: 'walk' });
     app.sim.send({
       v: 1,
       type: 'teleport',
       pos: { ...target.pos, h: target.pos.h + EYE_HEIGHT_M },
-      look: [target.look[0], target.look[1]],
+      look: [yaw, pitch],
     });
     obs.event('overlook.hop', {
       index: nextIdx,
       count: overlooks.length,
-      horizonDeg: (target.horizonRad * 180) / Math.PI,
+      horizonDeg,
     });
     setLabel(`Next overlook ${nextIdx + 1}/${overlooks.length} (G)`, false);
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
-    if (ev.key !== 'g' && ev.key !== 'G') return;
-    if (isEditableTarget(ev.target)) return;
-    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-      if (document.querySelector('dialog[open]')) return;
-    }
+    if (disposed) return;
+    const doc = typeof document !== 'undefined' ? document : undefined;
+    if (shouldIgnoreOverlookHotkey(ev, doc)) return;
     ev.preventDefault();
     void hop();
   };
@@ -240,6 +347,7 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
       btn.setAttribute('aria-label', 'Jump to next scenic overlook (shortcut G)');
       applyBtnPlacement(false);
       btn.addEventListener('click', () => {
+        if (disposed) return;
         void hop();
       });
 
@@ -276,12 +384,17 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
         }
       }
       button = btn;
-      offRing = app.onRingChange?.(() => {
+      offRing = app.onRingChange?.((next) => {
         if (disposed) return;
-        abortController?.abort();
+        const prev = abortController;
         abortController = null;
         busy = false;
-        cachedSpec = app.spec;
+        try {
+          prev?.abort();
+        } catch {
+          // Ignore abort listener errors.
+        }
+        cachedSpec = next?.spec ?? app.spec;
         overlooks = null;
         currentIndex = -1;
         setLabel('Next overlook (G)', false);
@@ -294,17 +407,43 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
   );
 
   return () => {
+    if (disposed) return;
     disposed = true;
-    offRing?.();
+    const stopRing = offRing;
     offRing = undefined;
-    abortController?.abort();
-    abortController = null;
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('keydown', onKeyDown);
+    try {
+      stopRing?.();
+    } catch {
+      // Continue cleanup even if ring-change disposer throws.
     }
-    shellObserver?.disconnect();
+    const prevAbort = abortController;
+    abortController = null;
+    busy = false;
+    try {
+      prevAbort?.abort();
+    } catch {
+      // Continue cleanup even if abort listeners throw.
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Ignore removal errors.
+      }
+    }
+    const obsRef = shellObserver;
     shellObserver = null;
-    button?.remove();
+    try {
+      obsRef?.disconnect();
+    } catch {
+      // Ignore observer disconnect errors.
+    }
+    const btnRef = button;
     button = null;
+    try {
+      btnRef?.remove();
+    } catch {
+      // Ignore DOM removal errors.
+    }
   };
 }

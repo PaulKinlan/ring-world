@@ -15,6 +15,7 @@ import {
   emptyCraftAudioParams,
   sanitizeCraftAudioParams,
 } from '../index.ts';
+import { isCraftAudioActive, mergeCraftAudioParams } from './types.ts';
 
 const SR = 48_000;
 const BLOCK = 128;
@@ -532,5 +533,218 @@ describe('audio/craft — createCraftAudioController lazy user-gesture & teardow
 
     ctrl.dispose();
     expect(close).not.toHaveBeenCalled();
+  });
+
+  it('resets smoothedSpeed & filters across idle silence and centers banking on right === null mono outputs (#1672)', () => {
+    const voice = new CraftAudioVoice(48_000);
+    const L = new Float32Array(256);
+    const R = new Float32Array(256);
+
+    // Fly at high speed with slipstream, then dismount until idle exact-silence resets state.
+    const highSpeed = {
+      tier: 'ship' as const,
+      mounted: true,
+      speedMps: 400,
+      airDensity: 1,
+      gain: 1,
+    };
+    for (let i = 0; i < 40; i++) voice.render(L, R, 256, highSpeed);
+
+    const idle = { tier: 'none' as const, mounted: false, speedMps: 0, airDensity: 1, gain: 1 };
+    for (let i = 0; i < 160; i++) voice.render(L, R, 256, idle);
+
+    // Remount at standstill (speedMps = 0): slipstream must remain exact 0 (stale 400 m/s cleared).
+    const standstill = {
+      tier: 'ship' as const,
+      mounted: true,
+      speedMps: 0,
+      airDensity: 1,
+      gain: 1,
+    };
+    const remountFrame = voice.render(L, R, 256, standstill);
+    expect(remountFrame.slipstreamLevel).toBe(0);
+
+    // Mono output (`right === null`) must ignore bank roll attenuation (identical to `rollRad = 0`).
+    const vCenter = new CraftAudioVoice(48_000);
+    const vBanked = new CraftAudioVoice(48_000);
+    const monoA = new Float32Array(256);
+    const monoB = new Float32Array(256);
+    vCenter.render(monoA, null, 256, {
+      tier: 'flycycle',
+      mounted: true,
+      speedMps: 60,
+      airDensity: 1,
+      rollRad: 0,
+      mono: false,
+      gain: 1,
+    });
+    vBanked.render(monoB, null, 256, {
+      tier: 'flycycle',
+      mounted: true,
+      speedMps: 60,
+      airDensity: 1,
+      rollRad: 0.4,
+      mono: false,
+      gain: 1,
+    });
+    for (let i = 0; i < 256; i++) {
+      expect(monoB[i]).toBe(monoA[i]);
+    }
+  });
+
+  it('attempts createContext at most once when null, fences stale addModule, and sanitizes setVolume currentTime (#1672)', async () => {
+    const nullFactory = vi.fn(() => null);
+    const noCtxCtrl = createCraftAudioController(undefined, { createContext: nullFactory });
+    noCtxCtrl.unlock();
+    noCtxCtrl.update({ tier: 'flycycle', mounted: true, speedMps: 50, airDensity: 1 });
+    noCtxCtrl.update({ tier: 'flycycle', mounted: true, speedMps: 60, airDensity: 1 });
+    expect(nullFactory).toHaveBeenCalledTimes(1);
+    noCtxCtrl.dispose();
+
+    const resolvers: Array<() => void> = [];
+    const gainParam = {
+      value: 0.75,
+      setTargetAtTime: vi.fn((_v: number, t: number) => {
+        if (!Number.isFinite(t)) throw new RangeError('non-finite startTime');
+        throw new Error('immutable');
+      }),
+    };
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: Number.NaN,
+      destination: {},
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvers.push(resolve);
+            }),
+        ),
+      },
+      createGain: () => ({ gain: gainParam, connect: vi.fn(), disconnect: vi.fn() }),
+    } as unknown as AudioContext;
+
+    const original = globalThis.AudioWorkletNode;
+    const awnSpy = vi.fn();
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = awnSpy;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const ctrl = createCraftAudioController(fakeCtx);
+    ctrl.unlock();
+    ctrl.update({ tier: 'ship', mounted: true, speedMps: 120, airDensity: 1 });
+    ctrl.setVolume(0.35);
+    expect(gainParam.setTargetAtTime).toHaveBeenCalledWith(0.35, 0, 0.05);
+    expect(gainParam.value).toBe(0.35);
+
+    ctrl.dispose();
+    for (const r of resolvers) r();
+    await ctrl.ready;
+    expect(awnSpy).not.toHaveBeenCalled();
+  });
+
+  it('drops superseded pre-boot params after initialParams, isolates throwing context/gain seams, and guards unknown tier & nullish inputs (#2079)', async () => {
+    // Unknown tier in computeCraftSlipstreamFactor returns exact 0 (never falls through to suit).
+    expect(computeCraftSlipstreamFactor(50, 1, 'bogus' as unknown as 'suit')).toBe(0);
+    expect(isCraftAudioActive(null as unknown as CraftAudioParams)).toBe(false);
+    expect(
+      sanitizeCraftAudioParams(null as unknown as CraftAudioParams, emptyCraftAudioParams()).tier,
+    ).toBe('none');
+    expect(
+      mergeCraftAudioParams(emptyCraftAudioParams(), null as unknown as CraftAudioParams).tier,
+    ).toBe('none');
+    expect(
+      craftAudioParamsFromTelemetry(null as unknown as CraftTelemetry, emptyCraftAudioParams())
+        .tier,
+    ).toBe('none');
+
+    // Voice guards nullish left buffer and nullish params without throwing.
+    const voice = new CraftAudioVoice(48_000);
+    expect(() =>
+      voice.render(null as unknown as Float32Array, null, 128, null as unknown as CraftAudioParams),
+    ).not.toThrow();
+
+    // Throwing createContext factory does not crash unlock()/update().
+    const throwingCtrl = createCraftAudioController(undefined, {
+      createContext: () => {
+        throw new Error('blocked');
+      },
+    });
+    expect(() => throwingCtrl.unlock()).not.toThrow();
+    expect(() => throwingCtrl.update(null as unknown as Partial<CraftAudioParams>)).not.toThrow();
+    expect(() => throwingCtrl.updateTelemetry(null as unknown as CraftTelemetry)).not.toThrow();
+    throwingCtrl.dispose();
+
+    // Pre-boot updates while addModule is pending must not replay stale params over initialParams.
+    let resolveAddModule!: () => void;
+    const posted: unknown[] = [];
+    let capturedInitial: CraftAudioParams | undefined;
+    const original = globalThis.AudioWorkletNode;
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = class FakeNode {
+      port = {
+        postMessage: (m: unknown) => posted.push(m),
+        onmessage: null,
+        close: vi.fn(),
+      };
+      onprocessorerror: (() => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor(
+        _ctx: unknown,
+        _name: string,
+        opts: { processorOptions: { initialParams: CraftAudioParams } },
+      ) {
+        capturedInitial = opts.processorOptions.initialParams;
+      }
+    };
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    let failGainSet = false;
+    let gainVal = 0.5;
+    const readonlyGain = {
+      setTargetAtTime: () => {
+        throw new Error('unsupported');
+      },
+      get value() {
+        return gainVal;
+      },
+      set value(v: number) {
+        if (failGainSet) throw new Error('readonly');
+        gainVal = v;
+      },
+    };
+    const ctx = {
+      state: 'suspended',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      resume: () => undefined,
+      close: () => undefined,
+      createGain: () => ({ gain: readonlyGain, connect: vi.fn(), disconnect: vi.fn() }),
+      audioWorklet: {
+        addModule: () =>
+          new Promise<void>((resolve) => {
+            resolveAddModule = resolve;
+          }),
+      },
+    } as unknown as BaseAudioContext;
+
+    const ctrl = createCraftAudioController(undefined, { createContext: () => ctx });
+    ctrl.unlock();
+    ctrl.update({ tier: 'flycycle', mounted: true, speedMps: 40, airDensity: 1 });
+    ctrl.update({ tier: 'ship', mounted: true, speedMps: 300, boostActive: true, airDensity: 1 });
+    failGainSet = true;
+    expect(() => ctrl.setVolume(0.4)).not.toThrow();
+
+    resolveAddModule();
+    await ctrl.ready;
+    expect(capturedInitial?.tier).toBe('ship');
+    expect(capturedInitial?.boostActive).toBe(true);
+    expect(posted).toEqual([]);
+    expect(() => ctrl.dispose()).not.toThrow();
   });
 });

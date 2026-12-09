@@ -62,6 +62,7 @@ export function createStingPlayer(
   const createCtxFn = opts.createContext ?? defaultCreateContext;
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
+  let contextAttempted = audioCtx !== null;
   let output: GainNode | null = null;
   let outputConnected = false;
   let disposed = false;
@@ -111,18 +112,23 @@ export function createStingPlayer(
 
   const ensureContext = (): BaseAudioContext | null => {
     if (disposed) return null;
-    if (!audioCtx) {
-      const created = createCtxFn();
-      if (created) {
-        audioCtx = created;
-        ownsContext = true;
+    if (!audioCtx && !contextAttempted) {
+      contextAttempted = true;
+      try {
+        const created = createCtxFn();
+        if (created) {
+          audioCtx = created;
+          ownsContext = true;
+        }
+      } catch {
+        return null;
       }
     }
     if (!audioCtx || audioCtx.state === 'closed') return null;
     const resumable = audioCtx as { resume?: () => Promise<void> };
     if (audioCtx.state === 'suspended' && typeof resumable.resume === 'function') {
       try {
-        void resumable.resume().catch(() => {});
+        void Promise.resolve(resumable.resume()).catch(() => {});
       } catch {
         // Ignore gesture-policy resume rejection.
       }
@@ -142,7 +148,13 @@ export function createStingPlayer(
       if (!(catGain > 0)) return false;
 
       const caption = formatStingCaption(kind);
-      if (caption) opts.onCaption?.(caption);
+      if (caption) {
+        try {
+          opts.onCaption?.(caption);
+        } catch {
+          // Isolate UI caption listener errors so audio playback stays intact.
+        }
+      }
 
       const c = ensureContext();
       if (
@@ -198,32 +210,32 @@ export function createStingPlayer(
         const src = c.createBufferSource();
         src.buffer = audioBuf;
         let shotGain: GainNode | null = null;
-        if (canReuseClick) {
-          shotGain = c.createGain();
-          shotGain.gain.value = catGain;
-          src.connect(shotGain);
-          shotGain.connect(out);
-        } else {
-          src.connect(out);
-        }
-
-        activeSources.set(src, shotGain);
-        src.onended = () => {
-          activeSources.delete(src);
-          try {
-            src.disconnect();
-          } catch {
-            // Ignore already disconnected source.
-          }
-          if (shotGain) {
-            try {
-              shotGain.disconnect();
-            } catch {
-              // Ignore already disconnected gain.
-            }
-          }
-        };
         try {
+          if (canReuseClick) {
+            shotGain = c.createGain();
+            shotGain.gain.value = catGain;
+            src.connect(shotGain);
+            shotGain.connect(out);
+          } else {
+            src.connect(out);
+          }
+
+          activeSources.set(src, shotGain);
+          src.onended = () => {
+            activeSources.delete(src);
+            try {
+              src.disconnect();
+            } catch {
+              // Ignore already disconnected source.
+            }
+            if (shotGain) {
+              try {
+                shotGain.disconnect();
+              } catch {
+                // Ignore already disconnected gain.
+              }
+            }
+          };
           src.start();
         } catch (startErr: unknown) {
           stopSource(src, shotGain);
@@ -245,8 +257,9 @@ export function createStingPlayer(
     },
 
     setMono(mono: boolean): void {
-      if (params.mono !== mono) {
-        params.mono = Boolean(mono);
+      const next = Boolean(mono);
+      if (params.mono !== next) {
+        params.mono = next;
         cachedClick = null;
       }
     },
@@ -276,7 +289,7 @@ export function createStingPlayer(
         const closable = audioCtx as { close?: () => Promise<void> };
         if (typeof closable.close === 'function') {
           try {
-            void closable.close().catch(() => {});
+            void Promise.resolve(closable.close()).catch(() => {});
           } catch {
             // Ignore close errors.
           }

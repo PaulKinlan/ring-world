@@ -193,21 +193,20 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let wd = w12.x * w3.y;
   var sum = centre.rgb * wc;
   var wsum = wc;
-  // Negative outer taps below 2% carry negligible sharpening energy and can be skipped
-  // cleanly while renormalising by `wsum`.
-  if (abs(wl) >= 0.02) {
+  // Symmetric 4.5% outer-lobe cutoff skips weak cubic taps while preserving subpixel 0.6x sharpness.
+  if (abs(wl) >= 0.045) {
     sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc0.x, tc12.y), 0.0).rgb * wl;
     wsum += wl;
   }
-  if (abs(wr) >= 0.02) {
+  if (abs(wr) >= 0.045) {
     sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc3.x, tc12.y), 0.0).rgb * wr;
     wsum += wr;
   }
-  if (abs(wu) >= 0.02) {
+  if (abs(wu) >= 0.045) {
     sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc0.y), 0.0).rgb * wu;
     wsum += wu;
   }
-  if (abs(wd) >= 0.02) {
+  if (abs(wd) >= 0.045) {
     sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb * wd;
     wsum += wd;
   }
@@ -245,9 +244,6 @@ fn resolvePrepare(
   lo: vec3<f32>,
   hi: vec3<f32>,
 ) -> ResolveStep {
-  let mean = m1 / 9.0;
-  let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
-
   let prevUv = uv - motionIn;
   let onScreen = inFront && all(prevUv >= vec2<f32>(0.0)) && all(prevUv <= vec2<f32>(1.0));
   let distPx = length(motionIn * outSize);
@@ -255,17 +251,21 @@ fn resolvePrepare(
   let moving = clamp(distPx, 0.0, 1.0);
 
   // 3 & 4. History, and clamp to what is around the pixel now. A moving pixel keeps less;
-  // a still pixel lands on its own texel centre and skips the 5-tap cubic; smooth low-
+  // a still pixel lands on its own texel centre and skips the cubic fetch; smooth low-
   // contrast neighbourhoods match cubic within the clamp box using 1 bilinear fetch;
-  // reset or off-screen skips reading and clamping history altogether.
+  // reset or off-screen skips reading and clamping history (plus sqrt variance) altogether.
   let wMax = max(mix(params.tune.y, params.mode.w, moving) - 1.0, 1.0);
   let wStore = max(params.tune.y - 1.0, 1.0);
   var hist = centre;
   var weight = 0.0;
   if (onScreen && params.mode.x < 0.5) {
+    let mean = m1 / 9.0;
+    let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
     var h = vec4<f32>(0.0);
     if (distPx < 0.01) {
-      h = textureLoad(historyTex, outCoord, 0);
+      let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));
+      let histCoord = clamp(outCoord, vec2<i32>(0), histDim - vec2<i32>(1));
+      h = textureLoad(historyTex, histCoord, 0);
     } else {
       let spread = hi - lo;
       let flatCutoff = max(0.025, 0.02 * centre.x);
@@ -305,7 +305,7 @@ fn resolvePrepare(
     sampleW,
     wMax,
     wStore,
-    alpha - fromSample > 0.001,
+    alpha - fromSample > 0.03,
   );
 }
 
@@ -384,7 +384,9 @@ fn resolveSurfaceMotion(
   reproj: mat4x4<f32>,
 ) -> vec3<f32> {
   if (params.mode.y <= 0.5) {
-    let m = textureLoad(motionTex, nearTexel, 0).xy;
+    let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));
+    let mCoord = clamp(nearTexel, vec2<i32>(0), mDim - vec2<i32>(1));
+    let m = textureLoad(motionTex, mCoord, 0).xy;
     if (abs(m.x) < MOTION_UNWRITTEN_MIN) {
       return vec3<f32>(m, 1.0);
     }
@@ -398,7 +400,7 @@ fn resolveSurfaceMotion(
 fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
   let outSize = params.outSize.xy;
   let invOutSize = params.outSize.zw;
-  let inDim = vec2<i32>(textureDimensions(sceneColor));
+  let inDim = max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1));
   let inSize = vec2<f32>(inDim);
   let invInSize = 1.0 / inSize;
   let uv = v.pos.xy * invOutSize;
@@ -475,7 +477,7 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
 // accumulated", so switching anti-aliasing on later starts from a clean history.
 @fragment
 fn fsUpscale(v: VsOut) -> @location(0) vec4<f32> {
-  let inSize = vec2<f32>(textureDimensions(sceneColor));
+  let inSize = max(vec2<f32>(textureDimensions(sceneColor)), vec2<f32>(1.0));
   let uv = v.pos.xy * params.outSize.zw;
   // The frame loop sends no jitter when anti-aliasing is off; if it does, undo it.
   let jitterPx = vec2<f32>(frame.jitter.x, -frame.jitter.y) * 0.5 * inSize;

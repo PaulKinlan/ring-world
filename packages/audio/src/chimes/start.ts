@@ -60,12 +60,13 @@ export function startChimeAudio(
   ctx: BaseAudioContext,
   opts: StartChimeOptions = {},
 ): ChimeAudioHandle {
+  const safeOpts: StartChimeOptions = opts && typeof opts === 'object' ? opts : {};
   const output = ctx.createGain();
-  output.gain.value = opts.volume === undefined ? 0.7 : clampFinite(opts.volume, 0, 2, 0);
+  output.gain.value = safeOpts.volume === undefined ? 0.7 : clampFinite(safeOpts.volume, 0, 2, 0);
   output.connect(ctx.destination);
 
-  const currentParams = sanitizeChimeParams(opts.initialParams ?? {}, emptyChimeParams());
-  const sharedAlloc = opts.forceCopyParams ? null : createChimeBuffer();
+  const currentParams = sanitizeChimeParams(safeOpts.initialParams ?? {}, emptyChimeParams());
+  const sharedAlloc = safeOpts.forceCopyParams ? null : createChimeBuffer();
   const sharedParamsBuf = sharedAlloc?.shared ? (sharedAlloc.buffer as SharedArrayBuffer) : null;
   const sharedParamsViews: ChimeViews | null =
     sharedParamsBuf && sharedAlloc ? sharedAlloc.views : null;
@@ -85,16 +86,28 @@ export function startChimeAudio(
     waiting.clear();
   };
   const pending: ChimeIn[] = [];
-  const send = (m: ChimeIn) => {
+  let pendingParamsIndex = -1;
+  const send = (m: ChimeIn): boolean => {
     if (node) {
       try {
         node.port.postMessage(m);
+        return true;
       } catch {
         // Port already closed or worklet terminated.
+        return false;
       }
-    } else {
-      pending.push(m);
     }
+    if (m.type === 'params') {
+      if (pendingParamsIndex >= 0) {
+        pending[pendingParamsIndex] = m;
+      } else {
+        pendingParamsIndex = pending.length;
+        pending.push(m);
+      }
+      return true;
+    }
+    pending.push(m);
+    return true;
   };
 
   const pStats = playbackStats(ctx);
@@ -121,6 +134,7 @@ export function startChimeAudio(
       timer = undefined;
     }
     pending.length = 0;
+    pendingParamsIndex = -1;
     const current = node;
     node = null;
     const wasConnected = outputConnected;
@@ -147,7 +161,8 @@ export function startChimeAudio(
     }
     node = workletNode;
     workletNode.port.onmessage = (ev: MessageEvent<ChimeOut>) => {
-      const m = ev.data;
+      const m = ev?.data;
+      if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);
@@ -160,12 +175,26 @@ export function startChimeAudio(
       obs.error(new Error('chimes audio processor error'));
       rejectWaiting('audio processor error');
     };
-    for (const m of pending) workletNode.port.postMessage(m);
-    pending.length = 0;
+    const queued = pending.splice(0, pending.length);
+    pendingParamsIndex = -1;
+    for (const m of queued) {
+      try {
+        workletNode.port.postMessage(m);
+      } catch {
+        if (m.type === 'stats') {
+          const w = waiting.get(m.id);
+          if (w) {
+            waiting.delete(m.id);
+            w.reject(new Error('chimes audio port closed'));
+          }
+        }
+      }
+    }
     workletNode.connect(output);
     if (pStats) {
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
+      (timer as { unref?: () => void }).unref?.();
     }
     obs.event('audio.chimes.start', {
       sharedParams: sharedParamsBuf !== null,
@@ -195,7 +224,11 @@ export function startChimeAudio(
       try {
         output.gain.setTargetAtTime(safe, t, 0.05);
       } catch {
-        // Context closed or parameter unavailable.
+        try {
+          output.gain.value = safe;
+        } catch {
+          // Ignore InvalidStateError if the AudioContext closed concurrently.
+        }
       }
     },
     setParams(patch: Readonly<Partial<ChimeParams>>) {
@@ -218,7 +251,10 @@ export function startChimeAudio(
           },
           reject,
         });
-        send({ type: 'stats', id });
+        if (!send({ type: 'stats', id })) {
+          waiting.delete(id);
+          reject(new Error('chimes audio port closed'));
+        }
       });
     },
     stop() {

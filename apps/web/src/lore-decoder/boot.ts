@@ -1,5 +1,5 @@
 // Lazy-loaded `?flags=lore-decoder` ring lore, inscription scanner & Script Decoder bridge
-// (docs/tasks/web-lore-decoder-flag.md, Wave M4-D, #1353).
+// (docs/tasks/web-lore-decoder-flag.md, Wave M4-D, #1353, #1801).
 import { deltaPosS, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -8,16 +8,29 @@ import {
   featuresNear,
   generateRingHistory,
   generateSiteInscription,
+  heightAt,
   LORE_CONCEPT_IDS,
   type LoreConceptId,
   type RingContext,
   type RingHistory,
-  ringContext,
   type SiteInscription,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
-import { createBrowserLoreStore, type LoreDecoderStore, type LoreProgressRecord } from './store.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
+import {
+  createLoreInscriptionsSender,
+  type LoreInscriptionRenderItem,
+  type LoreInscriptionsSender,
+  type LoreRingHistoryRenderSpec,
+} from './render-bridge.ts';
+import {
+  createBrowserLoreStore,
+  emptyLoreProgress,
+  type LoreDecoderStore,
+  type LoreProgressRecord,
+  sanitizeLoreProgress,
+} from './store.ts';
 import {
   LORE_INSCRIPTIONS_EVENT,
   SCRIPT_DECODER_ACTION_EVENT,
@@ -37,11 +50,16 @@ export const LORE_SCAN_INTERVAL_MS = 1000;
 export const LORE_RESCAN_DISTANCE_M = 256;
 
 const FEATURE_QUERY_RADIUS_M = 2000;
+const LANDMARK_INSCRIPTION_RANGE_M = 175;
+const MAX_RENDER_INSCRIPTIONS = 64;
+const MIN_SCAN_INTERVAL_MS = 16;
+const MAX_SCAN_INTERVAL_MS = 60_000;
+const MAX_STUDIED_SITES = 256;
 const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
-  [0, 0],
-  [320, 120],
-  [-320, -120],
-  [0, -320],
+  [12, 0],
+  [48, 22],
+  [-42, -18],
+  [8, -64],
 ];
 
 export interface LoreDecoderController {
@@ -57,6 +75,76 @@ export interface AttachLoreDecoderOptions {
   readonly win?: Window;
   readonly store?: LoreDecoderStore;
   readonly intervalMs?: number;
+  /** Dedicated MessagePort transferred to `apps/web/src/workers/render.ts`. */
+  readonly renderPort?: MessagePort | null;
+  /** Injectable render sender for deterministic tests. */
+  readonly renderSender?: LoreInscriptionsSender | null;
+}
+
+function toRenderHistory(history: RingHistory): LoreRingHistoryRenderSpec {
+  return {
+    styleFamily: history.styleFamily,
+    glyphs: history.glyphs,
+  };
+}
+
+function toRenderItem(ins: SiteInscription, glyphSizeM: number): LoreInscriptionRenderItem {
+  return {
+    siteId: ins.siteId,
+    pos: ins.pos,
+    concepts: ins.concepts,
+    normal: [0, 0, 1],
+    glyphSizeM,
+    depthHalfM: 1.5,
+    weathering: 0.22,
+  };
+}
+
+function readReducedMotion(win: Window | undefined): MediaQueryList | null {
+  if (!win || typeof win.matchMedia !== 'function') return null;
+  try {
+    return win.matchMedia('(prefers-reduced-motion: reduce)');
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeIntervalMs(raw: number | undefined): number {
+  if (raw === 0) return 0;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return LORE_SCAN_INTERVAL_MS;
+  }
+  return Math.min(MAX_SCAN_INTERVAL_MS, Math.max(MIN_SCAN_INTERVAL_MS, raw));
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown and optional telemetry callbacks so one failure never skips cleanup.
+  }
+}
+
+function isValidRingSpec(spec: RingSpec | undefined): spec is RingSpec {
+  return (
+    spec != null &&
+    typeof spec === 'object' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0 &&
+    Number.isFinite(spec.widthM) &&
+    spec.widthM > 0
+  );
+}
+
+function sanitizeRingPos(pos: RingPos | null | undefined): RingPos {
+  if (!pos || typeof pos !== 'object') return { ts0: 0, s: 0, u: 0, h: 0 };
+  return {
+    ts0: Number.isFinite(pos.ts0) ? pos.ts0 : 0,
+    s: Number.isFinite(pos.s) ? pos.s : 0,
+    u: Number.isFinite(pos.u) ? pos.u : 0,
+    h: Number.isFinite(pos.h) ? pos.h : 0,
+  };
 }
 
 /**
@@ -64,32 +152,63 @@ export interface AttachLoreDecoderOptions {
  * key repeats, editable controls, open modal dialogs, and `.aw-clean` Clean View.
  */
 export function shouldIgnoreLoreHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (!e || !doc) return true;
+  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyL') return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composedFirst) ||
+    isEditableKeyTarget(doc.activeElement)
   ) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('.aw-ui.aw-clean') != null ||
+        doc.querySelector('.aw-ui[hidden]') != null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
   }
   return false;
 }
 
 function emitEvent(doc: Pick<Document, 'dispatchEvent'>, type: string, detail: unknown): void {
-  if (typeof CustomEvent === 'function') {
-    doc.dispatchEvent(new CustomEvent(type, { detail }));
-  } else {
-    doc.dispatchEvent({ type, detail } as unknown as Event);
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(type, { detail }));
+    } else {
+      doc.dispatchEvent({ type, detail } as unknown as Event);
+    }
+  } catch {
+    // Isolate DOM listener throws from controller state transitions and teardown.
   }
 }
 
 function absSFromPos(pos: RingPos, circumferenceM: number): number {
-  const raw = pos.ts0 * TILE_BASE_M + pos.s;
-  const mod = ((raw % circumferenceM) + circumferenceM) % circumferenceM;
-  return Number.isFinite(mod) ? mod : 0;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const mod = ((raw % circumferenceM) + circumferenceM) % circumferenceM;
+    return Number.isFinite(mod) ? mod : 0;
+  }
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const tsMod = ((ts0 % tiles) + tiles) % tiles;
+  const sMod = ((s % circumferenceM) + circumferenceM) % circumferenceM;
+  const combined = (tsMod * TILE_BASE_M + sMod) % circumferenceM;
+  return Number.isFinite(combined) && combined >= 0 ? combined : 0;
 }
 
 /**
@@ -100,17 +219,25 @@ export function attachLoreDecoder(
   app: App,
   opts: AttachLoreDecoderOptions = {},
 ): LoreDecoderController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const store = opts.store ?? createBrowserLoreStore();
-  const intervalMs = opts.intervalMs ?? LORE_SCAN_INTERVAL_MS;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const store = safeOpts.store ?? createBrowserLoreStore();
+  const intervalMs = sanitizeIntervalMs(safeOpts.intervalMs);
+  const ownsSender = safeOpts.renderSender === undefined && Boolean(safeOpts.renderPort);
+  const sender =
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createLoreInscriptionsSender(safeOpts.renderPort) : null);
+  const reducedMql = readReducedMotion(win);
 
   let stopped = false;
   let dialogOpen = false;
+  let reducedMotion = Boolean(reducedMql?.matches);
   let selectedConcept: LoreConceptId | null = null;
   let currentSpec: RingSpec | undefined = app.spec;
   let currentLabel = app.address?.ring ?? 'ring';
   let currentKey = '';
+  let sentHistoryKey: string | null = null;
   let ctx: RingContext | null = null;
   let history: RingHistory | null = null;
   let progress: LoreProgressRecord = {
@@ -122,61 +249,143 @@ export function attachLoreDecoder(
   };
   let decodedSet = new Set<LoreConceptId>();
   let localInscriptions: SiteInscription[] = [];
+  let localRenderItems: LoreInscriptionRenderItem[] = [];
   let hasLastScan = false;
   let lastScanPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   let lastPayload: ScriptDecoderPanelDetail | null = null;
 
   function hydrateRing(spec: RingSpec | undefined, label: string): void {
-    currentSpec = spec;
-    currentLabel = label;
-    if (!spec) {
+    const prevKey = currentKey;
+    currentSpec = undefined;
+    currentLabel = typeof label === 'string' && label.length > 0 ? label : 'ring';
+    sentHistoryKey = null;
+    localRenderItems = [];
+    if (!isValidRingSpec(spec)) {
       currentKey = '';
       ctx = null;
       history = null;
       localInscriptions = [];
       hasLastScan = false;
+      selectedConcept = null;
+      safeCall(() => sender?.clear(prevKey || undefined));
       return;
     }
-    currentKey = ringKey(spec);
-    ctx = ringContext(spec);
-    history = generateRingHistory(spec);
-    progress = store.load(currentKey);
-    decodedSet = new Set<LoreConceptId>(progress.decoded);
-    hasLastScan = false;
-    selectedConcept = null;
+    try {
+      const nextKey = ringKey(spec);
+      const nextCtx = sharedMainRingContext(spec);
+      const nextHistory = generateRingHistory(spec);
+      let loaded: LoreProgressRecord;
+      try {
+        loaded = sanitizeLoreProgress(store.load(nextKey), nextKey);
+      } catch {
+        loaded = emptyLoreProgress(nextKey);
+      }
+      currentSpec = spec;
+      currentKey = nextKey;
+      ctx = nextCtx;
+      history = nextHistory;
+      progress = loaded;
+      decodedSet = new Set<LoreConceptId>(progress.decoded);
+      hasLastScan = false;
+      selectedConcept = null;
+    } catch {
+      currentSpec = undefined;
+      currentKey = '';
+      ctx = null;
+      history = null;
+      localInscriptions = [];
+      hasLastScan = false;
+      selectedConcept = null;
+      safeCall(() => sender?.clear(prevKey || undefined));
+    }
   }
 
-  function scanSiteInscriptions(pos: RingPos): void {
-    if (!ctx || !history || !currentSpec) {
+  function scanSiteInscriptions(rawPos: RingPos): void {
+    if (!ctx || !history || !isValidRingSpec(currentSpec)) {
       localInscriptions = [];
+      localRenderItems = [];
       return;
     }
+    const pos = sanitizeRingPos(rawPos);
     const C = currentSpec.circumferenceM;
     const baseAbsS = absSFromPos(pos, C);
-    const landmarks = featuresNear(ctx, pos, FEATURE_QUERY_RADIUS_M);
+    let landmarks: ReturnType<typeof featuresNear> = [];
+    try {
+      const queried = featuresNear(ctx, pos, FEATURE_QUERY_RADIUS_M);
+      if (Array.isArray(queried)) landmarks = queried;
+    } catch {
+      landmarks = [];
+    }
     const sectorScale = Math.max(1024, Math.min(4096, Math.round(C / 1000) || 1024));
     const cellS = Math.floor(baseAbsS / 512);
     const cellU = Math.floor(pos.u / 512);
+    const halfW = currentSpec.widthM * 0.5;
 
     const next: SiteInscription[] = [];
+    const renderNext: LoreInscriptionRenderItem[] = [];
     for (let i = 0; i < ANCHOR_OFFSETS_M.length; i++) {
       const off = ANCHOR_OFFSETS_M[i];
       if (!off) continue;
-      const sampleAbsS = baseAbsS + off[0];
-      const halfW = currentSpec.widthM * 0.5;
-      const sampleU = Math.max(-halfW, Math.min(halfW, pos.u + off[1]));
-      const wrapped = fromAbsS(sampleAbsS, C);
-      const sitePos: RingPos = { ts0: wrapped.ts0, s: wrapped.s, u: sampleU, h: pos.h };
-      const siteId = `site:${(cellS + i) % sectorScale}:${cellU}:${i}`;
-      next.push(
-        generateSiteInscription(ctx, history, siteId, sitePos, {
+      try {
+        const sampleAbsS = baseAbsS + off[0];
+        const sampleU = Math.max(-halfW, Math.min(halfW, pos.u + off[1]));
+        const wrapped = fromAbsS(sampleAbsS, C);
+        const rawGroundH = heightAt(ctx, wrapped.ts0, wrapped.s, sampleU);
+        const siteH = Number.isFinite(rawGroundH) ? rawGroundH : pos.h;
+        const sitePos: RingPos = { ts0: wrapped.ts0, s: wrapped.s, u: sampleU, h: siteH };
+        const sectorIdx = (((cellS + i) % sectorScale) + sectorScale) % sectorScale;
+        const siteId = `site:${sectorIdx}:${cellU}:${i}`;
+        const ins = generateSiteInscription(ctx, history, siteId, sitePos, {
           landmarks,
-        }),
-      );
+        });
+        next.push(ins);
+        renderNext.push(toRenderItem(ins, i === 0 ? 1.2 : 1.05));
+      } catch {
+        // Skip malformed anchor sample without dropping remaining local sites.
+      }
     }
+
+    const rangeSq = LANDMARK_INSCRIPTION_RANGE_M * LANDMARK_INSCRIPTION_RANGE_M;
+    for (let i = 0; i < landmarks.length && renderNext.length < MAX_RENDER_INSCRIPTIONS; i++) {
+      const lm = landmarks[i];
+      if (!lm?.pos) continue;
+      try {
+        const lmRawPos = sanitizeRingPos(lm.pos);
+        const ds = deltaPosS(pos, lmRawPos, C);
+        const du = lmRawPos.u - pos.u;
+        if (!Number.isFinite(ds) || !Number.isFinite(du) || ds * ds + du * du > rangeSq) continue;
+        const lmGroundH = heightAt(ctx, lmRawPos.ts0, lmRawPos.s, lmRawPos.u);
+        const lmPos: RingPos = {
+          ts0: lmRawPos.ts0,
+          s: lmRawPos.s,
+          u: lmRawPos.u,
+          h: Number.isFinite(lmGroundH) ? lmGroundH : lmRawPos.h,
+        };
+        const lmIns = generateSiteInscription(ctx, history, `landmark:${lm.id}`, lmPos, {
+          landmarks,
+        });
+        renderNext.push(toRenderItem(lmIns, 1.35));
+      } catch {
+        // Skip malformed landmark without aborting scan.
+      }
+    }
+
     localInscriptions = next;
+    localRenderItems = renderNext;
     lastScanPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
     hasLastScan = true;
+  }
+
+  function pushRenderState(): void {
+    if (stopped || !sender || !currentSpec || !history || !currentKey) return;
+    const includeHistory = sentHistoryKey !== currentKey;
+    sender.send(currentKey, {
+      ...(includeHistory ? { history: toRenderHistory(history) } : {}),
+      items: localRenderItems,
+      decodedConcepts: Array.from(decodedSet).sort(),
+      reducedMotion,
+    });
+    sentHistoryKey = currentKey;
   }
 
   function buildPanelDetail(): ScriptDecoderPanelDetail {
@@ -259,8 +468,12 @@ export function attachLoreDecoder(
   }
 
   function currentViewPos(): RingPos {
-    const view = app.readCurrentView?.() ?? app.readLiveView?.();
-    return view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+    try {
+      const view = app.readCurrentView?.() ?? app.readLiveView?.();
+      return sanitizeRingPos(view?.pos);
+    } catch {
+      return { ts0: 0, s: 0, u: 0, h: 0 };
+    }
   }
 
   function persistProgress(): void {
@@ -269,13 +482,15 @@ export function attachLoreDecoder(
       ringKey: currentKey,
       sightings: { ...progress.sightings },
       decoded: Array.from(decodedSet).sort(),
-      studiedSites: [...progress.studiedSites],
+      studiedSites: progress.studiedSites.slice(0, MAX_STUDIED_SITES),
     };
-    store.save(progress);
+    safeCall(() => store.save(progress));
   }
 
   function studyInscription(siteId: string): boolean {
-    if (stopped || !currentSpec || !history) return false;
+    if (stopped || !currentSpec || !history || typeof siteId !== 'string' || siteId.length === 0) {
+      return false;
+    }
     const site = localInscriptions.find((ins) => ins.siteId === siteId);
     if (!site) return false;
 
@@ -289,14 +504,20 @@ export function attachLoreDecoder(
         newlyDecoded++;
       }
     }
-    if (!progress.studiedSites.includes(siteId)) {
+    if (
+      !progress.studiedSites.includes(siteId) &&
+      progress.studiedSites.length < MAX_STUDIED_SITES
+    ) {
       progress.studiedSites.push(siteId);
     }
     persistProgress();
-    obs.event('lore.inscription.studied', {
-      newlyDecoded,
-      decodedTotal: decodedSet.size,
-    });
+    safeCall(() =>
+      obs.event('lore.inscription.studied', {
+        newlyDecoded,
+        decodedTotal: decodedSet.size,
+      }),
+    );
+    pushRenderState();
     publish(false);
     return true;
   }
@@ -313,14 +534,15 @@ export function attachLoreDecoder(
     }
 
     scanSiteInscriptions(pos);
+    pushRenderState();
     return publish(true);
   }
 
   function setDialogOpen(open: boolean): void {
     if (stopped) return;
-    dialogOpen = open;
-    if (open) {
-      obs.event('lore.decoder.opened', { decodedTotal: decodedSet.size });
+    dialogOpen = Boolean(open);
+    if (dialogOpen) {
+      safeCall(() => obs.event('lore.decoder.opened', { decodedTotal: decodedSet.size }));
     }
     publish(false);
   }
@@ -331,16 +553,18 @@ export function attachLoreDecoder(
   };
 
   const onAction = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || !ev) return;
     const detail = (ev as CustomEvent<ScriptDecoderActionDetail>).detail;
-    if (!detail || typeof detail !== 'object') return;
-    if (detail.action === 'study-inscription') {
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (detail.action === 'study-inscription' && typeof detail.siteId === 'string') {
       studyInscription(detail.siteId);
-    } else if (detail.action === 'select-concept') {
+    } else if (detail.action === 'select-concept' && typeof detail.concept === 'string') {
       selectedConcept = detail.concept;
-      obs.event('lore.concept.selected', {
-        decoded: decodedSet.has(selectedConcept),
-      });
+      safeCall(() =>
+        obs.event('lore.concept.selected', {
+          decoded: selectedConcept !== null && decodedSet.has(selectedConcept),
+        }),
+      );
     } else if (detail.action === 'close') {
       setDialogOpen(false);
     }
@@ -352,12 +576,19 @@ export function attachLoreDecoder(
     setDialogOpen(!dialogOpen);
   };
 
+  const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
+    if (stopped) return;
+    reducedMotion = Boolean(ev.matches);
+    pushRenderState();
+  };
+
   doc?.addEventListener(SCRIPT_DECODER_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener);
   win?.addEventListener('keydown', onKeyDown as EventListener);
+  reducedMql?.addEventListener?.('change', onReducedMotionChange);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next || typeof next !== 'object') return;
     hydrateRing(next.spec, next.address?.ring ?? 'ring');
     refreshNow(true);
   });
@@ -393,12 +624,26 @@ export function attachLoreDecoder(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (timer !== undefined) clearInterval(timer);
-      offRing?.();
-      offSim?.();
-      doc?.removeEventListener(SCRIPT_DECODER_READY_EVENT, onReady as EventListener);
-      doc?.removeEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener);
-      win?.removeEventListener('keydown', onKeyDown as EventListener);
+      if (timer !== undefined) safeCall(() => clearInterval(timer));
+      safeCall(offRing);
+      safeCall(offSim);
+      safeCall(() =>
+        doc?.removeEventListener(SCRIPT_DECODER_READY_EVENT, onReady as EventListener),
+      );
+      safeCall(() =>
+        doc?.removeEventListener(SCRIPT_DECODER_ACTION_EVENT, onAction as EventListener),
+      );
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
+      safeCall(() => reducedMql?.removeEventListener?.('change', onReducedMotionChange));
+      if (sender) {
+        safeCall(() => sender.clear(currentKey || undefined));
+        if (ownsSender) safeCall(() => sender.close());
+      }
+      localInscriptions = [];
+      localRenderItems = [];
+      lastPayload = null;
+      ctx = null;
+      history = null;
       if (doc) {
         emitEvent(doc, SCRIPT_DECODER_EVENT, { active: false });
         emitEvent(doc, LORE_INSCRIPTIONS_EVENT, {

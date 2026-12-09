@@ -43,7 +43,12 @@ import {
 } from '@arcward/ui';
 import { type RingContext, ringContext, sampleCoarse } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
-import { subscribeCraftTelemetry } from '../craft/bridge.ts';
+import {
+  clearCraftTelemetry,
+  craftUiApi,
+  publishCraftTelemetry,
+  subscribeCraftTelemetry,
+} from '../craft/bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { intersectArchCylinder, pointerRayDir } from '../quick-jump/target.ts';
 import { sectorOf } from '../world.ts';
@@ -117,27 +122,52 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
-/** Guards `KeyG`/`KeyH` against modal dialogs, editable controls, modifiers, repeats, and `.aw-clean`. */
-export function shouldIgnoreChordHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+function safeCall(fn: (() => void) | undefined | null): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate host DOM/telemetry/teardown throws.
+  }
+}
+
+/** Guards `KeyG`/`KeyH` against modal dialogs, IME/Shadow DOM editable controls, modifiers, repeats, and `.aw-clean`. */
+export function shouldIgnoreChordHotkey(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composedFirst) ||
+    isEditableKeyTarget(doc?.activeElement)
   ) {
     return true;
+  }
+  if (doc && hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean, [aria-modal="true"]:not([hidden])') != null) {
+        return true;
+      }
+    } catch {
+      // Ignore selector errors on non-standard stub documents.
+    }
   }
   return false;
 }
 
 function clampU(spec: RingSpec, u: number): number {
-  const maxU = Math.max(0, spec.widthM * 0.5 - RIM_MARGIN_M);
+  const halfW = Number.isFinite(spec.widthM) ? spec.widthM * 0.5 : 0;
+  const maxU = Math.max(0, halfW - RIM_MARGIN_M);
   return Math.max(-maxU, Math.min(maxU, Number.isFinite(u) ? u : 0));
 }
 
 function computeBearingDeg(deltaSM: number, deltaUM: number): number {
+  if (!Number.isFinite(deltaSM) || !Number.isFinite(deltaUM)) return 0;
   const deg = (Math.atan2(deltaUM, deltaSM) * 180) / Math.PI;
   return ((deg % 360) + 360) % 360;
 }
@@ -148,18 +178,30 @@ function sampleTargetGround(
   ctx: RingContext | null,
   customFn?: (spec: RingSpec, pos: RingPos) => number,
 ): number {
-  if (customFn) {
-    const h = customFn(spec, pos);
-    return Number.isFinite(h) ? Math.max(0, h) : 0;
+  if (typeof customFn === 'function') {
+    try {
+      const h = customFn(spec, pos);
+      return Number.isFinite(h) ? Math.max(0, h) : 0;
+    } catch {
+      return 0;
+    }
   }
   if (!ctx) return 0;
   const C = spec.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return 0;
   const tiles = C / TILE_BASE_M;
-  const sNorm = floorMod((pos.ts0 + pos.s / TILE_BASE_M) / tiles, 1);
-  const halfW = spec.widthM * 0.5;
-  const uNorm = halfW > 0 ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
-  const coarse = sampleCoarse(ctx, sNorm, uNorm);
-  return Number.isFinite(coarse.heightM) ? Math.max(0, coarse.heightM) : 0;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const wrappedTs0 = floorMod(pos.ts0, tiles);
+  const rawS = wrappedTs0 + pos.s / TILE_BASE_M;
+  const sNorm = Number.isFinite(rawS) ? floorMod(rawS / tiles, 1) : 0;
+  const halfW = Number.isFinite(spec.widthM) ? spec.widthM * 0.5 : 0;
+  const uNorm = halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
+  try {
+    const coarse = sampleCoarse(ctx, sNorm, uNorm);
+    return Number.isFinite(coarse.heightM) ? Math.max(0, coarse.heightM) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -176,13 +218,23 @@ export function resolveChordAimTarget(
     'getGroundHeightM' | 'getSectorName' | 'maxTargetRangeM'
   > = {},
 ): ResolvedChordTarget {
-  const C = spec.circumferenceM;
-  const yaw = Number.isFinite(look[0]) ? look[0] : 0;
-  const pitch = Number.isFinite(look[1]) ? look[1] : 0;
+  const safeOpts = opts ?? {};
+  const C = spec?.circumferenceM;
+  if (!spec || !Number.isFinite(C) || C <= 0 || !isFinitePos(pos)) {
+    return {
+      pos: { ts0: 0, s: 0, u: 0, h: 0 },
+      sector: '',
+      groundH: 0,
+      bearingDeg: 0,
+      distanceM: 0,
+    };
+  }
+  const yaw = look && Number.isFinite(look[0]) ? look[0] : 0;
+  const pitch = look && Number.isFinite(look[1]) ? look[1] : 0;
   const dir = pointerRayDir(yaw, pitch, DEFAULT_FOV_RAD, 0, 0, 1);
   const maxAutoRangeM =
-    opts.maxTargetRangeM !== undefined && Number.isFinite(opts.maxTargetRangeM)
-      ? Math.max(MIN_AIM_TARGET_DIST_M, opts.maxTargetRangeM)
+    safeOpts.maxTargetRangeM !== undefined && Number.isFinite(safeOpts.maxTargetRangeM)
+      ? Math.max(MIN_AIM_TARGET_DIST_M, safeOpts.maxTargetRangeM)
       : Math.min(0.45 * C, Math.max(2_000_000, maxChordSpeedMps(spec) * 180));
 
   const archHit = intersectArchCylinder(spec, pos, dir, 1e-3);
@@ -224,38 +276,48 @@ export function resolveChordAimTarget(
     offsetPosSInPlace(pos, ds, du, 0, C, targetPos);
   }
 
-  const groundH = sampleTargetGround(spec, targetPos, ctx, opts.getGroundHeightM);
+  const groundH = sampleTargetGround(spec, targetPos, ctx, safeOpts.getGroundHeightM);
   targetPos.h = groundH;
   const deltaSM = deltaPosS(pos, targetPos, C);
   const deltaUM = targetPos.u - pos.u;
   const distanceM = Math.hypot(deltaSM, deltaUM);
-  const sector = opts.getSectorName
-    ? opts.getSectorName(spec, targetPos)
-    : sectorOf(spec, targetPos).sector;
+  let sector = '';
+  try {
+    sector =
+      typeof safeOpts.getSectorName === 'function'
+        ? safeOpts.getSectorName(spec, targetPos)
+        : sectorOf(spec, targetPos).sector;
+  } catch {
+    sector = '';
+  }
 
   return {
     pos: targetPos,
     sector,
     groundH,
     bearingDeg: computeBearingDeg(deltaSM, deltaUM),
-    distanceM,
+    distanceM: Number.isFinite(distanceM) ? distanceM : 0,
   };
 }
 
 /** Projects a 32-point `ChordHopPlan` into normalized `[0, 1] x [0, 1]` SVG arc preview points. */
 export function buildChordPreviewPoints(
-  plan: Readonly<ChordHopPlan>,
+  plan: Readonly<ChordHopPlan> | null | undefined,
 ): readonly ChordArcPreviewPoint[] {
+  if (!plan?.valid || !Array.isArray(plan.samples) || plan.samples.length < 2) return [];
   const samples = plan.samples;
-  if (!plan.valid || samples.length < 2) return [];
-  const yMin = Math.min(0, plan.launchPos.h, plan.targetPos.h);
-  const yMax = Math.max(yMin + 1, plan.apexAltM, plan.launchPos.h, plan.targetPos.h);
+  const launchH = plan.launchPos && Number.isFinite(plan.launchPos.h) ? plan.launchPos.h : 0;
+  const targetH = plan.targetPos && Number.isFinite(plan.targetPos.h) ? plan.targetPos.h : 0;
+  const apexAltM = Number.isFinite(plan.apexAltM) ? plan.apexAltM : 0;
+  const yMin = Math.min(0, launchH, targetH);
+  const yMax = Math.max(yMin + 1, apexAltM, launchH, targetH);
   const invSpan = 1 / (yMax - yMin);
   const pts: ChordArcPreviewPoint[] = new Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    const x = s ? Math.max(0, Math.min(1, s.tNorm)) : 0;
-    const y = s ? Math.max(0, Math.min(1, (s.pos.h - yMin) * invSpan)) : 0;
+    const x = s && Number.isFinite(s.tNorm) ? Math.max(0, Math.min(1, s.tNorm)) : 0;
+    const h = s?.pos && Number.isFinite(s.pos.h) ? s.pos.h : yMin;
+    const y = Math.max(0, Math.min(1, (h - yMin) * invSpan));
     pts[i] = { x, y };
   }
   return pts;
@@ -291,7 +353,8 @@ export function attachChordDrive(
   app: Pick<App, 'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachChordDriveOptions = {},
 ): ChordDriveController {
-  let activeSpec: RingSpec | undefined = app.spec;
+  const safeOpts: AttachChordDriveOptions = opts ?? {};
+  let activeSpec: RingSpec | undefined = app?.spec;
   if (!activeSpec) {
     return {
       get phase(): ChordDrivePhase {
@@ -307,10 +370,20 @@ export function attachChordDrive(
     };
   }
 
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
-  const pollMs = Math.max(16, opts.pollMs ?? CHORD_DRIVE_POLL_MS);
-  const nowMs = opts.nowMs ?? (() => performance.now());
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
+  const pollMs =
+    typeof safeOpts.pollMs === 'number' && Number.isFinite(safeOpts.pollMs) && safeOpts.pollMs >= 0
+      ? Math.min(60_000, Math.max(16, Math.floor(safeOpts.pollMs)))
+      : CHORD_DRIVE_POLL_MS;
+  const rawNowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => performance.now();
+  const nowMs = (): number => {
+    try {
+      return rawNowMs();
+    } catch {
+      return Number.NaN;
+    }
+  };
 
   let stopped = false;
   let cachedCtx: RingContext | null = null;
@@ -322,6 +395,7 @@ export function attachChordDrive(
   let latestCraftEffectiveG: number | undefined;
   let latestReducedMotion = false;
   let currentSimMode: 'walk' | 'fly' = 'walk';
+  let preFlightMode: 'walk' | 'fly' | null = null;
 
   const scratchPlan: ChordHopPlan = createChordHopPlan();
   const scratchSamples: ChordArcSample[] = createChordArcSamples(CHORD_ARC_SAMPLES);
@@ -342,19 +416,44 @@ export function attachChordDrive(
   let lastFlightTelemetrySentMs = -Infinity;
   let rafId = 0;
   let lastFrameMs = 0;
+  let renderFxOwned = false;
+  let publishingChordTelemetry = false;
 
   const getContext = (spec: RingSpec): RingContext | null => {
-    if (opts.getGroundHeightM) return null;
-    if (!cachedCtx) cachedCtx = ringContext(spec);
+    if (safeOpts.getGroundHeightM) return null;
+    if (!cachedCtx) {
+      try {
+        cachedCtx = ringContext(spec);
+      } catch {
+        cachedCtx = null;
+      }
+    }
     return cachedCtx;
   };
 
   const readPose = (): { pos: RingPos; look: readonly [number, number] } | null => {
-    const live = app.readLiveView();
-    const cur = app.readCurrentView?.() ?? null;
+    let live: ReturnType<App['readLiveView']> | null | undefined = null;
+    let cur: ReturnType<NonNullable<App['readCurrentView']>> | null | undefined = null;
+    try {
+      live = app.readLiveView?.();
+    } catch {
+      live = null;
+    }
+    try {
+      cur = app.readCurrentView?.() ?? null;
+    } catch {
+      cur = null;
+    }
     const pos = live?.pos ?? cur?.pos ?? null;
     if (!isFinitePos(pos)) return null;
-    const look = live?.look ?? cur?.look ?? ([0, 0] as const);
+    const rawLook = live?.look ?? cur?.look;
+    const look: readonly [number, number] =
+      rawLook && Number.isFinite(rawLook[0]) && Number.isFinite(rawLook[1])
+        ? rawLook
+        : ([
+            rawLook && Number.isFinite(rawLook[0]) ? rawLook[0] : 0,
+            rawLook && Number.isFinite(rawLook[1]) ? rawLook[1] : 0,
+          ] as const);
     return { pos, look };
   };
 
@@ -376,17 +475,16 @@ export function attachChordDrive(
     hudPhase = detail.phase;
     lastDetail = detail;
     if (!doc || typeof CustomEvent !== 'function') return;
-    doc.dispatchEvent(new CustomEvent(CHORD_DRIVE_EVENT, { detail }));
+    safeCall(() => doc.dispatchEvent(new CustomEvent(CHORD_DRIVE_EVENT, { detail })));
   };
 
   const syncRenderCraftFx = (inFlight: boolean): void => {
-    if (!app.render) return;
+    const hasRegisteredCraftBridge = Boolean(craftUiApi(app as App).setCraftTier);
     if (inFlight) {
+      renderFxOwned = true;
       const speedMps = Math.hypot(chordState.velS, chordState.velU, chordState.velH);
-      app.render.send({
-        v: PROTOCOL_VERSION,
-        type: 'setCraftState',
-        tier: 'ship',
+      const telemetry = {
+        tier: 'ship' as const,
         mounted: true,
         speedMps,
         velS: chordState.velS,
@@ -401,27 +499,44 @@ export function attachChordDrive(
         effectiveG: chordState.effectiveG,
         rollRad: 0,
         reducedMotion: latestReducedMotion,
-      });
-    } else if (!craftBridgeSeen || latestCraftTier !== 'ship') {
-      app.render.send({
-        v: PROTOCOL_VERSION,
-        type: 'setCraftState',
-        tier: 'none',
-        mounted: false,
-        speedMps: 0,
-        velS: 0,
-        velU: 0,
-        velH: 0,
-        altAglM: 0,
-        energy: 1,
-        boostActive: false,
-        overWater: false,
-        grounded: true,
-        airDensity: 1,
-        effectiveG: activeSpec?.gravityG ?? 1,
-        rollRad: 0,
-        reducedMotion: latestReducedMotion,
-      });
+      };
+      publishingChordTelemetry = true;
+      try {
+        publishCraftTelemetry(app as App, telemetry);
+      } finally {
+        publishingChordTelemetry = false;
+      }
+      if (!hasRegisteredCraftBridge) {
+        app.render?.send({
+          v: PROTOCOL_VERSION,
+          type: 'setCraftState',
+          ...telemetry,
+        });
+      }
+    } else if (renderFxOwned) {
+      renderFxOwned = false;
+      if (!craftBridgeSeen || latestCraftTier !== 'ship') {
+        clearCraftTelemetry(app as App);
+        app.render?.send({
+          v: PROTOCOL_VERSION,
+          type: 'setCraftState',
+          tier: 'none',
+          mounted: false,
+          speedMps: 0,
+          velS: 0,
+          velU: 0,
+          velH: 0,
+          altAglM: 0,
+          energy: 1,
+          boostActive: false,
+          overWater: false,
+          grounded: true,
+          airDensity: 1,
+          effectiveG: activeSpec?.gravityG ?? 1,
+          rollRad: 0,
+          reducedMotion: latestReducedMotion,
+        });
+      }
     }
   };
 
@@ -474,7 +589,13 @@ export function attachChordDrive(
       armedPreview = [];
     }
 
-    const showAbortNotice = nowMs() - lastAbortNoticeMs < 2_500;
+    const tNotice = nowMs();
+    const abortElapsed = tNotice - lastAbortNoticeMs;
+    const showAbortNotice =
+      Number.isFinite(tNotice) &&
+      Number.isFinite(lastAbortNoticeMs) &&
+      abortElapsed >= 0 &&
+      abortElapsed < 2_500;
     const phase: ChordDrivePhase = showAbortNotice
       ? 'abort'
       : aboveAirSlab
@@ -539,7 +660,7 @@ export function attachChordDrive(
       u: pose.pos.u,
       h: altitudeM,
     };
-    const resolved = resolveChordAimTarget(spec, getContext(spec), startPos, pose.look, opts);
+    const resolved = resolveChordAimTarget(spec, getContext(spec), startPos, pose.look, safeOpts);
     const plan = planChordHop(spec, startPos, resolved.pos, {
       out: scratchPlan,
       samplesOut: scratchSamples,
@@ -547,7 +668,9 @@ export function attachChordDrive(
     if (!plan.valid) {
       armedTarget = null;
       armedPreview = [];
-      obs.event('chord-drive.target.rejected', { reason: plan.rejectReason ?? 'invalid' });
+      safeCall(() =>
+        obs.event('chord-drive.target.rejected', { reason: plan.rejectReason ?? 'invalid' }),
+      );
       sampleNow();
       return null;
     }
@@ -555,11 +678,13 @@ export function attachChordDrive(
     armedTarget = resolved;
     armedPreview = buildChordPreviewPoints(plan);
     lastAbortNoticeMs = -Infinity;
-    obs.event('chord-drive.target.lock', {
-      flightTimeS: plan.flightTimeS,
-      minEffectiveG: plan.minEffectiveG,
-      apexAltM: plan.apexAltM,
-    });
+    safeCall(() =>
+      obs.event('chord-drive.target.lock', {
+        flightTimeS: plan.flightTimeS,
+        minEffectiveG: plan.minEffectiveG,
+        apexAltM: plan.apexAltM,
+      }),
+    );
     sampleNow();
     return plan;
   };
@@ -569,7 +694,7 @@ export function attachChordDrive(
     if (!armedTarget) return;
     armedTarget = null;
     armedPreview = [];
-    obs.event('chord-drive.target.clear', {});
+    safeCall(() => obs.event('chord-drive.target.clear', {}));
     sampleNow();
   };
 
@@ -587,15 +712,21 @@ export function attachChordDrive(
     };
 
     app.sim?.send({ v: PROTOCOL_VERSION, type: 'teleport', pos: restorePos, look });
-    if (craftBridgeSeen && latestCraftTier === 'ship') {
-      currentSimMode = 'walk';
-      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+    const restoreShip = craftBridgeSeen && latestCraftTier === 'ship';
+    const restoreMode = restoreShip ? 'walk' : preFlightMode;
+    preFlightMode = null;
+    if (restoreMode !== null) {
+      currentSimMode = restoreMode;
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: restoreMode });
+    }
+    if (restoreShip) {
       app.sim?.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: 'ship' });
     }
     syncRenderCraftFx(false);
 
     if (kind === 'abort') {
-      lastAbortNoticeMs = nowMs();
+      const tAbort = nowMs();
+      lastAbortNoticeMs = Number.isFinite(tAbort) ? tAbort : 0;
     } else {
       lastAbortNoticeMs = -Infinity;
     }
@@ -604,7 +735,7 @@ export function attachChordDrive(
     totalFlightElapsedS = 0;
     totalPlannedDurationS = 0;
     stopFlightLoop();
-    obs.event(`chord-drive.flight.${kind}`, {});
+    safeCall(() => obs.event(`chord-drive.flight.${kind}`, {}));
     sampleNow();
   };
 
@@ -652,23 +783,37 @@ export function attachChordDrive(
     syncRenderCraftFx(true);
 
     const tNow = nowMs();
-    if (chordState.phase !== prevPhase || tNow - lastFlightTelemetrySentMs >= 50) {
-      lastFlightTelemetrySentMs = tNow;
+    const telemetryElapsed = tNow - lastFlightTelemetrySentMs;
+    if (
+      chordState.phase !== prevPhase ||
+      !Number.isFinite(tNow) ||
+      telemetryElapsed < 0 ||
+      telemetryElapsed >= 50
+    ) {
+      if (Number.isFinite(tNow)) lastFlightTelemetrySentMs = tNow;
       return sampleNow();
     }
     return lastDetail;
+  };
+
+  const computeStepDt = (): number => {
+    const t = nowMs();
+    if (!Number.isFinite(t)) return CHORD_DRIVE_STEP_S;
+    const dtS =
+      Number.isFinite(lastFrameMs) && lastFrameMs > 0 && t > lastFrameMs
+        ? Math.max(0.001, (t - lastFrameMs) * 0.001)
+        : CHORD_DRIVE_STEP_S;
+    lastFrameMs = t;
+    return dtS;
   };
 
   const scheduleNextFrame = (): void => {
     if (stopped || !isInActiveFlight()) return;
     if (win && typeof win.requestAnimationFrame === 'function') {
       rafId = win.requestAnimationFrame(() => {
+        rafId = 0;
         if (stopped || !isInActiveFlight()) return;
-        const t = nowMs();
-        const dtS =
-          lastFrameMs > 0 ? Math.max(0.001, (t - lastFrameMs) * 0.001) : CHORD_DRIVE_STEP_S;
-        lastFrameMs = t;
-        stepFrame(dtS);
+        stepFrame(computeStepDt());
         if (isInActiveFlight()) scheduleNextFrame();
       });
     }
@@ -701,9 +846,9 @@ export function attachChordDrive(
       spec.circumferenceM,
       armedTarget.groundH,
     );
-    chordState.velS = latestCraftVelS;
-    chordState.velU = latestCraftVelU;
-    chordState.velH = latestCraftVelH;
+    chordState.velS = Number.isFinite(latestCraftVelS) ? latestCraftVelS : 0;
+    chordState.velU = Number.isFinite(latestCraftVelU) ? latestCraftVelU : 0;
+    chordState.velH = Number.isFinite(latestCraftVelH) ? latestCraftVelH : 0;
     engageChordDrive(spec, chordState, scratchPlan, armedTarget.groundH);
     if (!isInActiveFlight()) return false;
 
@@ -714,11 +859,13 @@ export function attachChordDrive(
     lastAbortNoticeMs = -Infinity;
 
     // Pause sim craft/walk controller cleanly while chord-drive advances exact rotating-frame poses.
+    preFlightMode = curMode === 'fly' ? 'fly' : 'walk';
     currentSimMode = 'fly';
     app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
     syncRenderCraftFx(true);
     sampleNow();
-    lastFrameMs = nowMs();
+    const tStart = nowMs();
+    lastFrameMs = Number.isFinite(tStart) ? tStart : 0;
     scheduleNextFrame();
     return true;
   };
@@ -737,7 +884,11 @@ export function attachChordDrive(
     if (shouldIgnoreChordHotkey(ke, doc)) return;
 
     if (ke.code === CHORD_DRIVE_TARGET_KEY) {
-      if (isInActiveFlight()) return;
+      if (isInActiveFlight()) {
+        // Consume KeyG mid-flight so the UI overlay cannot dismount the Ship during chord flight.
+        ke.preventDefault();
+        return;
+      }
       const spec = activeSpec;
       const pose = readPose();
       if (!spec || !pose) return;
@@ -792,12 +943,13 @@ export function attachChordDrive(
   };
 
   const offCraftTelemetry = subscribeCraftTelemetry(app as App, (t) => {
+    if (publishingChordTelemetry) return;
     craftBridgeSeen = true;
     latestCraftTier = t.tier;
-    latestCraftVelS = t.velS;
-    latestCraftVelU = t.velU;
-    latestCraftVelH = t.velH;
-    latestCraftEffectiveG = t.effectiveG;
+    latestCraftVelS = Number.isFinite(t.velS) ? t.velS : 0;
+    latestCraftVelU = Number.isFinite(t.velU) ? t.velU : 0;
+    latestCraftVelH = Number.isFinite(t.velH) ? t.velH : 0;
+    latestCraftEffectiveG = Number.isFinite(t.effectiveG) ? t.effectiveG : undefined;
     latestReducedMotion = t.reducedMotion;
   });
 
@@ -808,10 +960,20 @@ export function attachChordDrive(
   });
 
   const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
-    if (isInActiveFlight()) {
+    if (stopped || !next) return;
+    const wasInFlight = isInActiveFlight();
+    if (wasInFlight) {
       abortChordDrive(chordState, chordState);
       stopFlightLoop();
+    }
+    preFlightMode = null;
+    currentSimMode = next.mode === 'fly' ? 'fly' : 'walk';
+    latestCraftTier = 'none';
+    latestCraftVelS = 0;
+    latestCraftVelU = 0;
+    latestCraftVelH = 0;
+    latestCraftEffectiveG = undefined;
+    if (wasInFlight) {
       syncRenderCraftFx(false);
     }
     activeSpec = next.spec;
@@ -821,7 +983,19 @@ export function attachChordDrive(
     totalFlightElapsedS = 0;
     totalPlannedDurationS = 0;
     lastAbortNoticeMs = -Infinity;
-    chordState = createChordDriveState(next.spawn, next.spec.circumferenceM, 0);
+    if (!activeSpec) {
+      dispatchHud({
+        active: false,
+        visible: false,
+        phase: 'locked',
+        aboveAirSlab: false,
+        altitudeM: 0,
+        airSlabTopM: 30_000,
+      });
+      return;
+    }
+    const safeSpawn = isFinitePos(next.spawn) ? next.spawn : { ts0: 0, s: 0, u: 0, h: 0 };
+    chordState = createChordDriveState(safeSpawn, activeSpec.circumferenceM, 0);
     sampleNow();
   });
 
@@ -834,11 +1008,7 @@ export function attachChordDrive(
     if (isInActiveFlight()) {
       // Fallback step tick if RAF is throttled or running inside a headless JS timer environment.
       if (!rafId) {
-        const t = nowMs();
-        const dtS =
-          lastFrameMs > 0 ? Math.max(0.001, (t - lastFrameMs) * 0.001) : CHORD_DRIVE_STEP_S;
-        lastFrameMs = t;
-        stepFrame(dtS);
+        stepFrame(computeStepDt());
       }
       return;
     }
@@ -857,32 +1027,54 @@ export function attachChordDrive(
     stepFrame,
     stop() {
       if (stopped) return;
+      const wasInFlight = isInActiveFlight();
       stopped = true;
       clearInterval(pollTimer);
-      stopFlightLoop();
-      offRingChange?.();
-      offView?.();
-      offCraftTelemetry();
-      doc?.removeEventListener('keydown', onKeyDown, true);
-      doc?.removeEventListener(CHORD_DRIVE_READY_EVENT, onReady);
-      doc?.removeEventListener(CHORD_DRIVE_ACTION_EVENT, onAction);
-      syncRenderCraftFx(false);
+      safeCall(stopFlightLoop);
+      safeCall(offRingChange);
+      safeCall(offView);
+      safeCall(offCraftTelemetry);
+      safeCall(() => doc?.removeEventListener('keydown', onKeyDown, true));
+      safeCall(() => doc?.removeEventListener(CHORD_DRIVE_READY_EVENT, onReady));
+      safeCall(() => doc?.removeEventListener(CHORD_DRIVE_ACTION_EVENT, onAction));
+      if (wasInFlight) {
+        abortChordDrive(chordState, chordState);
+        const restoreShip = craftBridgeSeen && latestCraftTier === 'ship';
+        const restoreMode = restoreShip ? 'walk' : preFlightMode;
+        preFlightMode = null;
+        if (restoreMode !== null) {
+          currentSimMode = restoreMode;
+          safeCall(() =>
+            app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: restoreMode }),
+          );
+        }
+        if (restoreShip) {
+          safeCall(() =>
+            app.sim?.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: 'ship' }),
+          );
+        }
+      } else {
+        preFlightMode = null;
+      }
+      safeCall(() => syncRenderCraftFx(false));
       armedTarget = null;
       armedPreview = [];
       cachedCtx = null;
       lastDetail = null;
       if (doc && typeof CustomEvent === 'function') {
-        doc.dispatchEvent(
-          new CustomEvent<ChordDriveHudDetail>(CHORD_DRIVE_EVENT, {
-            detail: {
-              active: false,
-              visible: false,
-              phase: 'locked',
-              aboveAirSlab: false,
-              altitudeM: 0,
-              airSlabTopM: activeSpec ? craftAirThicknessM(activeSpec) : 30_000,
-            },
-          }),
+        safeCall(() =>
+          doc.dispatchEvent(
+            new CustomEvent<ChordDriveHudDetail>(CHORD_DRIVE_EVENT, {
+              detail: {
+                active: false,
+                visible: false,
+                phase: 'locked',
+                aboveAirSlab: false,
+                altitudeM: 0,
+                airSlabTopM: activeSpec ? craftAirThicknessM(activeSpec) : 30_000,
+              },
+            }),
+          ),
         );
       }
     },

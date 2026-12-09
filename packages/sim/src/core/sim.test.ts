@@ -10,7 +10,7 @@ import { stepWorld } from './sim.ts';
 import { discoverSystems, orderSystems } from './systems.ts';
 import { input, testRing } from './test-fixtures.ts';
 import type { World } from './types.ts';
-import { createWorld, setRing, teleport } from './world.ts';
+import { createWorld, setMode, setRing, teleport } from './world.ts';
 
 /** A scripted input stream: a cheap deterministic generator, so both runs see the same. */
 function scriptedInput(tick: number, acc: InputState): InputState {
@@ -151,6 +151,19 @@ describe('stepWorld', () => {
     stepWorld(w, [spy], input(), c, -1);
     stepWorld(w, [spy], input(), c, Number.POSITIVE_INFINITY);
     expect(seenDt).toEqual([0, 0, 0]);
+  });
+
+  it('ignores invalid setMode values and null/missing teleport payloads (#1812)', () => {
+    const w = createWorld();
+    setRing(w, testRing(), { ts0: 1, s: 12, u: 3, h: 4 }, [0.5, 0.2]);
+    setMode(w, 'invalid' as never);
+    expect(w.view.mode).toBe('walk');
+    setMode(w, 'fly');
+    expect(w.view.mode).toBe('fly');
+    teleport(w, null as never, null as never);
+    expect(w.view.pos).toEqual({ ts0: 1, s: 12, u: 3, h: 4 });
+    expect(w.view.yaw).toBeCloseTo(0.5, 9);
+    expect(w.view.pitch).toBeCloseTo(0.2, 9);
   });
 });
 

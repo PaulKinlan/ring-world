@@ -174,23 +174,72 @@ button.aw-bld-place:disabled {
   border-color: #414e66;
   cursor: not-allowed;
 }
-@media (forced-colors: active) {
+.aw-ui button.aw-bld-part:focus-visible,
+button.aw-bld-part:focus-visible,
+.aw-ui button.aw-bld-rotate:focus-visible,
+button.aw-bld-rotate:focus-visible,
+.aw-ui button.aw-bld-snap:focus-visible,
+button.aw-bld-snap:focus-visible,
+.aw-ui button.aw-bld-place:focus-visible,
+button.aw-bld-place:focus-visible,
+.aw-ui button.aw-bld-remove:focus-visible,
+button.aw-bld-remove:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
   .aw-panel.aw-p-building,
-  .aw-ui button.aw-bld-part[aria-pressed="true"],
-  .aw-ui button.aw-bld-snap[aria-pressed="true"],
-  .aw-ui button.aw-bld-place {
+  .aw-ui button.aw-bld-part,
+  .aw-ui button.aw-bld-rotate,
+  .aw-ui button.aw-bld-snap,
+  .aw-ui button.aw-bld-place,
+  .aw-ui button.aw-bld-remove {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-panel.aw-p-building {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-bld-part,
+  .aw-ui button.aw-bld-rotate,
+  .aw-ui button.aw-bld-snap,
+  .aw-ui button.aw-bld-place,
+  .aw-ui button.aw-bld-remove {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-bld-part[aria-pressed="true"],
+  .aw-ui button.aw-bld-snap[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-bld-part:focus-visible,
+  .aw-ui button.aw-bld-rotate:focus-visible,
+  .aw-ui button.aw-bld-snap:focus-visible,
+  .aw-ui button.aw-bld-place:focus-visible,
+  .aw-ui button.aw-bld-remove:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
 
 function injectStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+  const parent = doc.head ?? doc.documentElement;
+  if (!parent) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  (doc.head ?? doc.documentElement).appendChild(style);
+  parent.appendChild(style);
 }
 
 export interface BuildingPanelHandle extends PanelInstance {
@@ -202,7 +251,7 @@ export interface BuildingPanelHandle extends PanelInstance {
  * Zero DOM nodes and zero `<style>` injection until activated via `BUILDING_HUD_EVENT`.
  */
 export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
-  const doc = host.ownerDocument;
+  const doc = host.ownerDocument ?? document;
   host.hidden = true;
   host.replaceChildren();
 
@@ -221,6 +270,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
   const partBtns = new Map<BuildingPartKind, HTMLButtonElement>();
 
   function emitAction(detail: BuildingActionDetail): void {
+    if (destroyed) return;
     doc.dispatchEvent(new CustomEvent(BUILDING_ACTION_EVENT, { detail }));
   }
 
@@ -251,6 +301,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
         h('span', undefined, meta.glyph),
       ) as HTMLButtonElement;
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         emitAction({ action: 'select-part', partKind: kind });
       });
       partBtns.set(kind, btn);
@@ -263,6 +314,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
       'Rot 0°',
     ) as HTMLButtonElement;
     rotateBtn.addEventListener('click', () => {
+      if (destroyed) return;
       emitAction({ action: 'rotate-step', deltaDeg: 90 });
     });
 
@@ -272,13 +324,14 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
       `Snap ${BUILDING_GRID_M.toFixed(1)}m`,
     ) as HTMLButtonElement;
     snapBtn.addEventListener('click', () => {
+      if (destroyed) return;
       const next = !(lastDetail?.snapEnabled ?? true);
       emitAction({ action: 'toggle-snap', snapEnabled: next });
     });
 
     placeBtn = h('button', { type: 'button', class: 'aw-bld-place' }, 'Place') as HTMLButtonElement;
     placeBtn.addEventListener('click', () => {
-      if (!lastDetail?.validPlacement) return;
+      if (destroyed || !lastDetail?.validPlacement) return;
       emitAction({
         action: 'place-part',
         partKind: lastDetail.selectedPart,
@@ -293,6 +346,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
       'Remove',
     ) as HTMLButtonElement;
     removeBtn.addEventListener('click', () => {
+      if (destroyed) return;
       emitAction({ action: 'remove-nearest' });
     });
 
@@ -312,8 +366,10 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
     );
   }
 
-  function applySnapshot(detail: BuildingHudDetail): void {
+  function applySnapshot(rawDetail: BuildingHudDetail): void {
     if (destroyed) return;
+    const detail = normalizeBuildingHudDetail(rawDetail);
+    if (!detail) return;
     lastDetail = detail;
     if (!detail.active || detail.visible === false) {
       host.hidden = true;
@@ -372,6 +428,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
   }
 
   function onBuildingEvent(ev: Event): void {
+    if (destroyed || !ev || typeof ev !== 'object') return;
     const clean = normalizeBuildingHudDetail((ev as CustomEvent).detail);
     if (!clean) return;
     applySnapshot(clean);
@@ -388,6 +445,9 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      built = false;
+      lastDetail = null;
+      lastMsg = '';
       doc.removeEventListener(BUILDING_HUD_EVENT, onBuildingEvent);
       host.replaceChildren();
       host.hidden = true;

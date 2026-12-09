@@ -12,8 +12,8 @@ export const SIM_WATER_FLAG = 'sim-water';
 export const NO_SIM_WATER_FLAG = 'no-sim-water';
 
 /** True unless `?flags=no-sim-water` turned water off for this world. */
-export function waterEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return !world.flags.has(NO_SIM_WATER_FLAG);
+export function waterEnabled(world: { flags?: ReadonlySet<string> } | null | undefined): boolean {
+  return !world?.flags?.has(NO_SIM_WATER_FLAG);
 }
 
 /** How the controller moves the player this tick, from the water depth over the bed. */
@@ -57,6 +57,7 @@ interface WaterRuntime {
   state: WaterState;
   /** Attached `Water` (tests, or a host-provided service). Null uses the ring's generated water. */
   custom: Water | null;
+  lastRing: RingSpec | null;
 }
 
 const runtimes = new WeakMap<World, WaterRuntime>();
@@ -76,9 +77,18 @@ export function sharedRingContext(spec: RingSpec): RingContext {
   return ctx;
 }
 
-/** True when `ring` carries the full RingSpec metadata `@arcward/worldgen` needs. */
-function isFullRingSpec(ring: RingSpec): boolean {
-  return typeof ring.seed === 'bigint' && typeof ring.ringClass === 'string';
+/** True when `ring` carries the full valid RingSpec metadata `@arcward/worldgen` needs. */
+function isFullRingSpec(ring: RingSpec | null | undefined): ring is RingSpec {
+  return (
+    ring != null &&
+    typeof ring === 'object' &&
+    typeof ring.seed === 'bigint' &&
+    typeof ring.ringClass === 'string' &&
+    Number.isFinite(ring.circumferenceM) &&
+    ring.circumferenceM > 0 &&
+    Number.isFinite(ring.widthM) &&
+    ring.widthM > 0
+  );
 }
 
 /** The ring's generated water (`createWater`), or null for partial test fixtures. */
@@ -86,8 +96,12 @@ export function defaultWaterForRing(ring: RingSpec): Water | null {
   if (!isFullRingSpec(ring)) return null;
   let w = waterCache.get(ring);
   if (!w) {
-    w = createWater(sharedRingContext(ring));
-    waterCache.set(ring, w);
+    try {
+      w = createWater(sharedRingContext(ring));
+      waterCache.set(ring, w);
+    } catch {
+      return null;
+    }
   }
   return w;
 }
@@ -95,10 +109,28 @@ export function defaultWaterForRing(ring: RingSpec): Water | null {
 function runtime(world: World): WaterRuntime {
   let rt = runtimes.get(world);
   if (!rt) {
-    rt = { state: dryWaterState(), custom: null };
+    rt = { state: dryWaterState(), custom: null, lastRing: null };
     runtimes.set(world, rt);
   }
   return rt;
+}
+
+/** Resets any existing water runtime to dry without allocating on dormant/disabled worlds. */
+export function resetWaterIfPresent(world: World): void {
+  const rt = runtimes.get(world);
+  if (!rt) return;
+  rt.lastRing = null;
+  if (rt.state.kind !== 'none' || rt.state.mode !== 'dry') dryWaterState(rt.state);
+}
+
+/** Returns the world's water state, resetting stale swim/wade state on ring transitions. */
+export function syncWaterStateForRing(world: World, ring: RingSpec): WaterState {
+  const rt = runtime(world);
+  if (rt.lastRing !== ring) {
+    rt.lastRing = ring;
+    dryWaterState(rt.state);
+  }
+  return rt.state;
 }
 
 /** Attaches a `Water` to `world` (a fake in tests); null goes back to the ring's own water. */

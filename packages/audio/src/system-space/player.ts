@@ -10,6 +10,7 @@ import {
   createSystemSpaceCueTracker,
   evaluateSystemSpaceCues,
   formatSystemSpaceEventCue,
+  isSystemSpaceEventKind,
   type SystemSpaceCueEvent,
 } from './cues.ts';
 import {
@@ -144,6 +145,7 @@ export function createSystemSpaceAudioController(
   let node: AudioWorkletNode | null = null;
   let workletLoading = false;
   let workletFailed = false;
+  let startGen = 0;
   let startedAudio = false;
   let readyPromise: Promise<void> = Promise.resolve();
   let disposed = false;
@@ -214,6 +216,7 @@ export function createSystemSpaceAudioController(
   };
 
   const teardownWorklet = (sendStop: boolean): void => {
+    startGen++;
     if (timer !== undefined) {
       clearInterval(timer);
       timer = undefined;
@@ -222,6 +225,7 @@ export function createSystemSpaceAudioController(
     const cur = node;
     node = null;
     workletLoading = false;
+    hasSent = false;
     const out = output;
     const wasConnected = outputConnected;
     outputConnected = false;
@@ -291,6 +295,7 @@ export function createSystemSpaceAudioController(
 
     workletLoading = true;
     startedAudio = true;
+    const gen = ++startGen;
 
     const pStats = playbackStats(c);
     if (pStats) {
@@ -300,7 +305,7 @@ export function createSystemSpaceAudioController(
 
     const startup = (async () => {
       await c.audioWorklet.addModule(workletUrl);
-      if (disposed || workletFailed) return;
+      if (disposed || workletFailed || gen !== startGen) return;
       const processorOptions: SystemSpaceWorkletOptions = {
         seed,
         initialParams: { ...current },
@@ -311,7 +316,7 @@ export function createSystemSpaceAudioController(
         outputChannelCount: [2],
         processorOptions,
       });
-      if (disposed || workletFailed) {
+      if (disposed || workletFailed || gen !== startGen) {
         safeTeardownWorklet(workletNode, out, false, true);
         return;
       }
@@ -329,7 +334,7 @@ export function createSystemSpaceAudioController(
       };
 
       workletNode.onprocessorerror = () => {
-        if (workletFailed || disposed) return;
+        if (workletFailed || disposed || gen !== startGen) return;
         workletFailed = true;
         teardownWorklet(true);
         obs.error(new Error('system-space audio processor error'));
@@ -367,7 +372,7 @@ export function createSystemSpaceAudioController(
     })();
 
     readyPromise = startup.catch((err: unknown) => {
-      if (!workletFailed && !disposed) {
+      if (!workletFailed && !disposed && gen === startGen) {
         workletFailed = true;
         teardownWorklet(node !== null);
         obs.error(err, { where: 'audio.systemSpace.start' });
@@ -421,7 +426,13 @@ export function createSystemSpaceAudioController(
     evaluateSystemSpaceCues(cueTracker, current, ts, cueBuffer);
     for (let i = 0; i < cueBuffer.length; i++) {
       const ev = cueBuffer[i];
-      if (ev) opts.onCue(ev);
+      if (ev) {
+        try {
+          opts.onCue(ev);
+        } catch {
+          // Isolate UI caption listener errors so audio updates continue cleanly.
+        }
+      }
     }
   };
 
@@ -482,11 +493,15 @@ export function createSystemSpaceAudioController(
     },
 
     triggerEvent(kind: SystemSpaceAudioEventKind, pan = 0, intensity = 0.85, nowMs?: number): void {
-      if (disposed || !current.active) return;
+      if (disposed || !current.active || !isSystemSpaceEventKind(kind)) return;
       const safePan = clampFinite(pan, -1, 1, 0);
       const safeIntensity = clampFinite(intensity, 0.05, 1, 0.85);
       if (opts.onCue) {
-        opts.onCue(formatSystemSpaceEventCue(kind, safePan, safeIntensity, nowMs ?? Date.now()));
+        try {
+          opts.onCue(formatSystemSpaceEventCue(kind, safePan, safeIntensity, nowMs ?? Date.now()));
+        } catch {
+          // Isolate UI caption listener errors so audio playback stays intact.
+        }
       }
       maybeStart(true, true);
       sendToWorklet({
@@ -501,10 +516,15 @@ export function createSystemSpaceAudioController(
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
       if (output && audioCtx && audioCtx.state !== 'closed') {
+        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
         try {
-          output.gain.setTargetAtTime(masterVolume, audioCtx.currentTime, 0.04);
+          output.gain.setTargetAtTime(masterVolume, t, 0.04);
         } catch {
-          // Ignore immutable or closed AudioParam errors.
+          try {
+            output.gain.value = masterVolume;
+          } catch {
+            // Ignore immutable or closed AudioParam errors.
+          }
         }
       }
     },

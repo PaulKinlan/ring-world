@@ -167,6 +167,7 @@ export function fillScaleFrequenciesHz(
   seed: number,
   out: Float64Array,
 ): void {
+  if (!out || out.length < CHIME_TUBE_COUNT) return;
   const id = resolveChimeScaleId(scale);
   const s = sanitizeChimeSeed(seed);
   const ratios = SCALE_RATIOS[id] ?? [1, 9 / 8, 5 / 4, 3 / 2, 5 / 3];
@@ -198,14 +199,15 @@ export function sanitizeChimeParams(
   input: Readonly<Partial<ChimeParams>>,
   out: ChimeParams,
 ): ChimeParams {
-  out.scaleId = clampEnumIndex(input.scaleId, CHIME_SCALES.length);
-  out.materialId = clampEnumIndex(input.materialId, CHIME_MATERIALS.length);
-  out.gain = clampFinite(input.gain, 0, 1, DEFAULT_CHIME_PARAMS.gain);
-  out.pan = clampFinite(input.pan, -1, 1, DEFAULT_CHIME_PARAMS.pan);
-  out.windStrength = clampFinite(input.windStrength, 0, 1, DEFAULT_CHIME_PARAMS.windStrength);
-  out.gustStrength = clampFinite(input.gustStrength, 0, 1, DEFAULT_CHIME_PARAMS.gustStrength);
-  out.seed = sanitizeChimeSeed(input.seed);
-  out.mono = Boolean(input.mono ?? DEFAULT_CHIME_PARAMS.mono);
+  const src = input && typeof input === 'object' ? input : DEFAULT_CHIME_PARAMS;
+  out.scaleId = clampEnumIndex(src.scaleId, CHIME_SCALES.length);
+  out.materialId = clampEnumIndex(src.materialId, CHIME_MATERIALS.length);
+  out.gain = clampFinite(src.gain, 0, 1, DEFAULT_CHIME_PARAMS.gain);
+  out.pan = clampFinite(src.pan, -1, 1, DEFAULT_CHIME_PARAMS.pan);
+  out.windStrength = clampFinite(src.windStrength, 0, 1, DEFAULT_CHIME_PARAMS.windStrength);
+  out.gustStrength = clampFinite(src.gustStrength, 0, 1, DEFAULT_CHIME_PARAMS.gustStrength);
+  out.seed = sanitizeChimeSeed(src.seed);
+  out.mono = Boolean(src.mono ?? DEFAULT_CHIME_PARAMS.mono);
   return out;
 }
 
@@ -214,14 +216,16 @@ export function mergeChimeParams(
   target: ChimeParams,
   patch: Readonly<Partial<ChimeParams>>,
 ): ChimeParams {
-  if (patch.scaleId !== undefined) target.scaleId = patch.scaleId;
-  if (patch.materialId !== undefined) target.materialId = patch.materialId;
-  if (patch.gain !== undefined) target.gain = patch.gain;
-  if (patch.pan !== undefined) target.pan = patch.pan;
-  if (patch.windStrength !== undefined) target.windStrength = patch.windStrength;
-  if (patch.gustStrength !== undefined) target.gustStrength = patch.gustStrength;
-  if (patch.seed !== undefined) target.seed = patch.seed;
-  if (patch.mono !== undefined) target.mono = patch.mono;
+  if (patch && typeof patch === 'object') {
+    if (patch.scaleId !== undefined) target.scaleId = patch.scaleId;
+    if (patch.materialId !== undefined) target.materialId = patch.materialId;
+    if (patch.gain !== undefined) target.gain = patch.gain;
+    if (patch.pan !== undefined) target.pan = patch.pan;
+    if (patch.windStrength !== undefined) target.windStrength = patch.windStrength;
+    if (patch.gustStrength !== undefined) target.gustStrength = patch.gustStrength;
+    if (patch.seed !== undefined) target.seed = patch.seed;
+    if (patch.mono !== undefined) target.mono = patch.mono;
+  }
   return sanitizeChimeParams(target, target);
 }
 
@@ -232,13 +236,14 @@ export function computeChimeTargets(
   params: Readonly<ChimeParams>,
   out: ChimeTargets,
 ): ChimeTargets {
-  const scaleId = clampEnumIndex(params.scaleId, CHIME_SCALES.length);
-  const materialId = clampEnumIndex(params.materialId, CHIME_MATERIALS.length);
-  const wind = clampFinite(params.windStrength, 0, 1, 0);
-  const gust = clampFinite(params.gustStrength, 0, 1, 0);
-  const gain = clampFinite(params.gain, 0, 1, 0);
-  const mono = Boolean(params.mono);
-  const pan = mono ? 0 : clampFinite(params.pan, -1, 1, 0);
+  const src = params && typeof params === 'object' ? params : DEFAULT_CHIME_PARAMS;
+  const scaleId = clampEnumIndex(src.scaleId, CHIME_SCALES.length);
+  const materialId = clampEnumIndex(src.materialId, CHIME_MATERIALS.length);
+  const wind = clampFinite(src.windStrength, 0, 1, 0);
+  const gust = clampFinite(src.gustStrength, 0, 1, 0);
+  const gain = clampFinite(src.gain, 0, 1, 0);
+  const mono = Boolean(src.mono);
+  const pan = mono ? 0 : clampFinite(src.pan, -1, 1, 0);
   const prof = MATERIAL_PROFILES[materialId] ?? DEFAULT_MATERIAL_PROFILE;
 
   writeConstantPowerPan(pan, mono, panScratch, 0);
@@ -246,7 +251,7 @@ export function computeChimeTargets(
 
   out.scaleId = scaleId;
   out.materialId = materialId;
-  out.seed = sanitizeChimeSeed(params.seed);
+  out.seed = sanitizeChimeSeed(src.seed);
   out.gain = gain;
   out.pan = pan;
   out.panL = panScratch[0] ?? Math.SQRT1_2;

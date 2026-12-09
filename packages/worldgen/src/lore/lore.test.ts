@@ -1,12 +1,13 @@
 // Deterministic unit, coherence, decoding, and measureBudget tests for `worldgen-lore`
 // (docs/tasks/worldgen-lore.md, #1266).
-import type { RingPos, RingSpec } from '@arcward/core';
+import type { Feature, RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import {
   decodeInscription,
+  generateCultureGlyphs,
   generateRingHistory,
   generateSiteInscription,
   LORE_CONCEPT_IDS,
@@ -246,5 +247,147 @@ describe('worldgen-lore — site inscriptions, progressive decoding & measureBud
       `[worldgen-lore] generateSiteInscription: ${(siteMs * 1000).toFixed(2)} us/call (factor ${siteBudget.runnerFactor.toFixed(2)}, budget 50 us)`,
     );
     expect(siteMs).toBeLessThan(0.5); // real budget 0.05 ms (10x Rule 9 CI cap)
+  });
+
+  it('guards extreme ts0 overflow, invalid landmarks, unknown concept/light/style inputs (#1836)', () => {
+    const spec = ringSpecFromName('lore-guard-1836', presets.small).spec;
+    const ctx = ringContext(spec);
+    const history = generateRingHistory(spec);
+
+    // 1. Extreme ts0 (1e308) stays finite and generates valid glyphs without NaN absS.
+    const ext = generateSiteInscription(ctx, history, 'site-extreme', {
+      ts0: 1e308,
+      s: 1e308,
+      u: 1e308,
+      h: 10,
+    });
+    expect(ext.concepts.length).toBeGreaterThanOrEqual(2);
+    expect(ext.glyphs.every((g) => g !== undefined)).toBe(true);
+    expect(Number.isFinite(ext.distanceKm)).toBe(true);
+
+    // 2. Malformed/non-finite landmarks list falls back cleanly instead of returning NaN or bogus bearing.
+    const badLandmarks = [
+      null as unknown as Feature,
+      {
+        id: 'bad-1',
+        kind: 'unknown-kind' as unknown as Feature['kind'],
+        pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+      } as unknown as Feature,
+    ];
+    const fallbackIns = generateSiteInscription(
+      ctx,
+      history,
+      null as unknown as string,
+      { ts0: 1, s: 10, u: 0, h: 5 },
+      { landmarks: badLandmarks },
+    );
+    expect(fallbackIns.siteId).toBe('');
+    expect(fallbackIns.glyphs.every((g) => g !== undefined)).toBe(true);
+    expect(Number.isFinite(fallbackIns.distanceKm)).toBe(true);
+
+    // 3. Unknown feature kind in valid landmark maps safely to fallback concept without undefined glyph.
+    const unknownKindRes = generateSiteInscription(
+      ctx,
+      history,
+      'site-unknown-kind',
+      { ts0: 1, s: 10, u: 0, h: 5 },
+      {
+        landmarks: [
+          {
+            id: 'lm-unknown',
+            kind: 'mystery' as unknown as Feature['kind'],
+            pos: { ts0: 1, s: 20, u: 1000, h: 5 },
+          } as unknown as Feature,
+        ],
+      },
+    );
+    expect(unknownKindRes.glyphs.every((g) => g !== undefined)).toBe(true);
+
+    // 4. decodeInscription guards against prototype/unknown concept keys.
+    const decoded = decodeInscription(
+      { ...unknownKindRes, concepts: ['toString' as unknown as LoreConceptId, 'vault'] },
+      new Set(['toString' as unknown as LoreConceptId, 'vault']),
+    );
+    expect(decoded.tokens[0]?.decoded).toBe(false);
+    expect(decoded.tokens[0]?.label).toBe('?');
+    expect(decoded.tokens[1]?.decoded).toBe(true);
+    expect(decoded.tokens[1]?.label).toBe('Vault');
+
+    // 5. generateRingHistory handles missing/unknown spec.light.kind on failing rings, and generateCultureGlyphs handles unknown styleFamily.
+    const weirdSpec = {
+      ...spec,
+      condition: 'failing' as const,
+      light: { kind: 'unknown' } as unknown as typeof spec.light,
+    };
+    const weirdHistory = generateRingHistory(weirdSpec);
+    expect(weirdHistory.events.every((e) => e !== undefined && typeof e.kind === 'string')).toBe(
+      true,
+    );
+    const weirdGlyphs = generateCultureGlyphs(
+      weirdHistory.cultureSeed,
+      'unknown-family' as unknown as typeof weirdHistory.styleFamily,
+    );
+    expect(weirdGlyphs.vault.strokes.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('guards nullish spec/ctx/history/inscription/decodedSet and non-bigint seed cleanly', () => {
+    const fallbackHistory = generateRingHistory(
+      null as unknown as Parameters<typeof generateRingHistory>[0],
+    );
+    expect(fallbackHistory.events.length).toBeGreaterThanOrEqual(3);
+    expect(fallbackHistory.glyphs.vault.strokes.length).toBeGreaterThanOrEqual(2);
+
+    const spec = ringSpecFromName('lore-nullish-guards', presets.small).spec;
+    const ctx = ringContext(spec);
+    const history = generateRingHistory(spec);
+
+    expect(() =>
+      generateSiteInscription(null as unknown as typeof ctx, history, 'site', {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 0,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      generateSiteInscription(ctx, null as unknown as typeof history, 'site', {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 0,
+      }),
+    ).toThrow(RangeError);
+
+    // Non-bigint spec.seed and missing history.events/glyphs degrade cleanly without crashing.
+    const degradedCtx = { ...ctx, spec: { ...ctx.spec, seed: 42 as unknown as bigint } };
+    const degradedHistory = {
+      ...history,
+      events: null as unknown as typeof history.events,
+      glyphs: {} as unknown as typeof history.glyphs,
+    };
+    const degradedIns = generateSiteInscription(degradedCtx, degradedHistory, 'site-deg', {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(degradedIns.concepts.length).toBeGreaterThanOrEqual(2);
+    expect(degradedIns.glyphs).toEqual([]);
+
+    // decodeInscription guards nullish inscription, nullish decodedSet, non-array concepts, and NaN distanceKm.
+    expect(() => decodeInscription(null as unknown as typeof degradedIns, new Set())).toThrow(
+      RangeError,
+    );
+    const decodedNullSet = decodeInscription(
+      {
+        ...degradedIns,
+        distanceKm: Number.NaN,
+        concepts: null as unknown as typeof degradedIns.concepts,
+      },
+      null as unknown as ReadonlySet<LoreConceptId>,
+    );
+    expect(decodedNullSet.totalCount).toBe(0);
+    expect(decodedNullSet.ratio).toBe(1);
+    expect(decodedNullSet.text).toBe('');
   });
 });

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseVisualArgs } from './cli.ts';
 import { compareRgba, decodePng, encodePng, type RgbaImage } from './png.ts';
@@ -13,12 +13,15 @@ import {
   filterRunnableReferenceScenes,
   formatSceneErrorLog,
   modeSettings,
+  resolveVisualConcurrency,
+  resolveVisualSettleMs,
   runVisualSuite,
   softwareBaselineSkipReason,
   VISUAL_GOTO_TIMEOUT_MS,
   VISUAL_SCREENSHOT_OPTIONS,
   VISUAL_SCREENSHOT_TIMEOUT_MS,
 } from './runner.ts';
+import { resolveVisualModelAsset, startVisualServer } from './server.ts';
 
 function solidImage(width: number, height: number, r: number, g: number, b: number): RgbaImage {
   const data = new Uint8Array(width * height * 4);
@@ -163,10 +166,17 @@ describe('bench visual unit helpers', () => {
     ).toBeUndefined();
   });
 
-  it('discovers all core M1 reference views from tools/bench/scenes', async () => {
+  it('discovers all seven 33-visual-target reference views from tools/bench/scenes', async () => {
     const scenes = await discoverReferenceScenes();
     const ids = scenes.map((s) => s.id);
-    expect(ids).toEqual(expect.arrayContaining([...CORE_REFERENCE_VIEW_IDS]));
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        ...CORE_REFERENCE_VIEW_IDS,
+        'ref-high-day',
+        'ref-under-the-plate',
+        'ref-into-the-ground',
+      ]),
+    );
     const coreSet = new Set<string>(CORE_REFERENCE_VIEW_IDS);
     for (const scene of scenes) {
       expect(scene.id.startsWith('ref-')).toBe(true);
@@ -177,16 +187,21 @@ describe('bench visual unit helpers', () => {
     }
   });
 
-  it('commits decodable 320x180 software and 1920x1080 hardware baseline PNGs for baselined reference views', async () => {
+  it('commits decodable 320x180 software and 1920x1080 hardware baseline PNGs for all 7 reference views', async () => {
     const scenes = await discoverReferenceScenes();
     const baseDir = defaultBaselinesDir();
-    const coreSet = new Set<string>(CORE_REFERENCE_VIEW_IDS);
+    const requiredIds = new Set<string>([
+      ...CORE_REFERENCE_VIEW_IDS,
+      'ref-high-day',
+      'ref-under-the-plate',
+      'ref-into-the-ground',
+    ]);
     for (const scene of scenes) {
       const swPath = join(baseDir, 'software', `${scene.id}.png`);
       const hwPath = join(baseDir, 'hardware', `${scene.id}.png`);
-      // Core views always require baselines; additional feature-flagged ref-* scenes only require
-      // matching pair validation once at least one baseline file is committed.
-      if (!coreSet.has(scene.id) && !existsSync(swPath) && !existsSync(hwPath)) {
+      // Required 7 visual-target views always carry baselines; extra feature-flagged ref-* scenes
+      // only require matching pair validation once at least one baseline file is committed.
+      if (!requiredIds.has(scene.id) && !existsSync(swPath) && !existsSync(hwPath)) {
         continue;
       }
       const sw = decodePng(new Uint8Array(readFileSync(swPath)));
@@ -249,6 +264,23 @@ describe('bench visual unit helpers', () => {
         ),
       ).toContain('ref-high-day');
 
+      // On SwiftShader CI running against hardware-captured M1.5 software PNGs, non-core M1.5 views
+      // are skipped to avoid cross-driver clouds/foliage/water drift while core views still run.
+      const ciLogs: string[] = [];
+      const ciFiltered = filterRunnableReferenceScenes(discovered, {
+        updateBaselines: false,
+        baselinesDir,
+        mode: 'software',
+        probeIsSoftware: true,
+        baselineIsSoftware: false,
+        log: (m) => ciLogs.push(m),
+      });
+      expect(ciFiltered.map((s) => s.id)).toEqual(
+        expect.arrayContaining([...CORE_REFERENCE_VIEW_IDS]),
+      );
+      expect(ciFiltered.some((s) => s.id === 'ref-high-day')).toBe(false);
+      expect(ciLogs.some((m) => m.includes('cross-driver'))).toBe(true);
+
       // buildShotUrl forwards scene feature flags cleanly.
       const flagged = discovered.find((s) => s.id === 'ref-high-day');
       if (!flagged) throw new Error('expected ref-high-day');
@@ -289,6 +321,62 @@ describe('bench visual unit helpers', () => {
     expect(nanCmp.diffPixels).toBe(16);
     expect(nanCmp.passed).toBe(false);
   });
+
+  it('bounds scene concurrency and settle duration cleanly for software vs hardware (#2048)', () => {
+    expect(resolveVisualConcurrency('software', 4)).toBe(2);
+    expect(resolveVisualConcurrency('software', 1)).toBe(1);
+    expect(resolveVisualConcurrency('software', 4, 3)).toBe(3);
+    expect(resolveVisualConcurrency('software', 4, 99)).toBe(4);
+    expect(resolveVisualConcurrency('software', 4, Number.NaN)).toBe(2);
+    expect(resolveVisualConcurrency('hardware', 4)).toBe(1);
+    expect(resolveVisualConcurrency('hardware', 4, 2)).toBe(2);
+
+    expect(resolveVisualSettleMs('software', undefined, true)).toBe(200);
+    expect(resolveVisualSettleMs('software', undefined, false)).toBe(1200);
+    expect(resolveVisualSettleMs('software', 500, true)).toBe(500);
+    expect(resolveVisualSettleMs('hardware', undefined, false)).toBe(3000);
+  });
+
+  it('pre-bundles runner.html once and serves immutable assets, surfaces, and models with isolation headers (#2048)', async () => {
+    const repoRoot = resolve(import.meta.dirname, '../../..');
+    expect(resolveVisualModelAsset('/tmp/models', '/assets/models/../secret.glb')).toBeNull();
+    expect(resolveVisualModelAsset('/tmp/models', '/assets/models/README.md')).toBeNull();
+    expect(
+      resolveVisualModelAsset('/tmp/models', '/assets/models/manifest.json')?.contentType,
+    ).toBe('application/json; charset=utf-8');
+    expect(
+      resolveVisualModelAsset('/tmp/models', '/assets/models/arch/pillar.1234abcd.glb')
+        ?.cacheControl,
+    ).toContain('immutable');
+
+    const srv = await startVisualServer(repoRoot);
+    try {
+      const htmlRes = await fetch(`${srv.url}/src/bench/runner.html?benchShot=1`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(htmlRes.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+      const html = await htmlRes.text();
+      expect(html).toContain('/assets/');
+      const scriptMatch = /src="(\/assets\/[^"]+\.js)"/.exec(html);
+      expect(scriptMatch?.[1]).toBeTruthy();
+
+      const jsRes = await fetch(`${srv.url}${scriptMatch?.[1] ?? ''}`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get('cache-control')).toContain('immutable');
+      expect(jsRes.headers.get('content-type')).toContain('javascript');
+
+      const surfRes = await fetch(`${srv.url}/assets/surfaces/manifest.json`);
+      expect(surfRes.status).toBe(200);
+
+      const travRes = await fetch(`${srv.url}/assets/models/%2e%2e/secret.glb`);
+      expect(travRes.status).toBe(404);
+
+      const postRes = await fetch(`${srv.url}/src/bench/runner.html`, { method: 'POST' });
+      expect(postRes.status).toBe(405);
+    } finally {
+      await srv.close();
+    }
+  }, 30_000);
 });
 
 describe('reference view software baseline comparison', () => {

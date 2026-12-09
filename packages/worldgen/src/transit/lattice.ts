@@ -84,8 +84,28 @@ export function minRimTerminalHeightM(gravityG: number): number {
 
 /** Normalises continuous `[absS, u, h]` into a canonical wrapped `RingPos`. */
 export function ringPosFromAbs(ctx: RingContext, absS: number, u: number, h: number): RingPos {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    return {
+      ts0: 0,
+      s: 0,
+      u: Number.isFinite(u) ? u : 0,
+      h: Number.isFinite(h) ? h : 0,
+    };
+  }
   const circ = ctx.spec.circumferenceM;
-  const wrappedS = absS >= 0 && absS < circ ? absS : floorMod(absS, circ);
+  const halfW = Number.isFinite(ctx.halfWidthM) && ctx.halfWidthM >= 0 ? ctx.halfWidthM : 0;
+  const safeU = Number.isFinite(u) ? clamp(u, -halfW, halfW) : 0;
+  const safeH = Number.isFinite(h) ? h : 0;
+  if (
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0
+  ) {
+    return { ts0: 0, s: 0, u: safeU, h: safeH };
+  }
+  const safeAbsS = Number.isFinite(absS) ? absS : 0;
+  const wrappedS = safeAbsS >= 0 && safeAbsS < circ ? safeAbsS : floorMod(safeAbsS, circ);
   let ts0 = Math.floor(wrappedS * INV_TILE_BASE);
   let s = wrappedS - ts0 * TILE_BASE_M;
   if (s >= TILE_BASE_M) {
@@ -97,27 +117,51 @@ export function ringPosFromAbs(ctx: RingContext, absS: number, u: number, h: num
   if (ts0 < 0 || ts0 >= ctx.tilesAround0) {
     ts0 = floorMod(ts0, ctx.tilesAround0);
   }
-  const safeU = clamp(u, -ctx.halfWidthM, ctx.halfWidthM);
-  return { ts0, s, u: safeU, h };
+  return { ts0, s, u: safeU, h: safeH };
 }
 
 /** Returns the continuous `[0, circumferenceM)` position along `s` for a `RingPos`. */
 export function ringPosAbsS(pos: RingPos, circumferenceM: number): number {
+  if (!pos || typeof pos !== 'object') return 0;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
   const raw = pos.ts0 * TILE_BASE_M + pos.s;
-  return raw >= 0 && raw < circumferenceM ? raw : floorMod(raw, circumferenceM);
+  if (Number.isFinite(raw)) {
+    return raw >= 0 && raw < circumferenceM ? raw : floorMod(raw, circumferenceM);
+  }
+  const tilesAround = circumferenceM * INV_TILE_BASE;
+  const wrappedTs0 = tilesAround > 0 ? floorMod(pos.ts0, tilesAround) : 0;
+  const wrappedS = floorMod(pos.s, circumferenceM);
+  return floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+}
+
+function safeHypot(a: number, b: number): number {
+  const sq = a * a + b * b;
+  if (Number.isFinite(sq)) return dsqrt(sq);
+  const scale = Math.max(Math.abs(a), Math.abs(b));
+  if (!Number.isFinite(scale)) return Number.POSITIVE_INFINITY;
+  if (scale === 0) return 0;
+  const sa = a / scale;
+  const sb = b / scale;
+  return scale * dsqrt(sa * sa + sb * sb);
 }
 
 /** Computes or retrieves the cached scale-invariant transit lattice layout for `ctx`. */
 export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('getTransitLayout: ctx and ctx.spec are required');
+  }
   const cached = layoutCache.get(ctx);
   if (cached) return cached;
 
   const spec = ctx.spec;
-  const circ = spec.circumferenceM;
-  const halfW = ctx.halfWidthM;
+  const circ =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
+  const halfW = Number.isFinite(ctx.halfWidthM) && ctx.halfWidthM >= 0 ? ctx.halfWidthM : 0;
   const minRimH = minRimTerminalHeightM(spec.gravityG);
-  const rimCrestHeightM = Math.max(spec.rimWallHeightM, minRimH);
-  const hasRimLines = circ > SMALL_RING_MAX_CIRC_M && spec.rimWallHeightM >= minRimH;
+  const rimWallH = Number.isFinite(spec.rimWallHeightM) ? spec.rimWallHeightM : 0;
+  const rimCrestHeightM = Math.max(rimWallH, minRimH);
+  const hasRimLines = circ > SMALL_RING_MAX_CIRC_M && rimWallH >= minRimH;
 
   let cellsS: number;
   let interiorU: readonly number[];
@@ -130,7 +174,9 @@ export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
     crossStride = Math.max(4, Math.floor(cellsS / 2));
   } else {
     // Larger rings: 1 trunk hub per 1–4 builder cells along s + 3 interior trunks + rim express lines.
-    const builderCells = Math.max(8, ctx.builderPeriodS);
+    const safeBuilderPeriod =
+      Number.isFinite(ctx.builderPeriodS) && ctx.builderPeriodS > 0 ? ctx.builderPeriodS : 8;
+    const builderCells = Math.max(8, safeBuilderPeriod);
     const builderStride = clamp(Math.ceil(builderCells / 256), 1, 4);
     cellsS = Math.max(8, Math.floor(builderCells / builderStride));
     interiorU = [-0.5 * halfW, 0, 0.5 * halfW];
@@ -174,11 +220,15 @@ export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
     rowLineId.push(11);
   }
 
-  const worldSeed = deriveSeed(spec.seed, 'worldgen', spec.gen);
+  const safeSeed = typeof spec.seed === 'bigint' ? spec.seed : 0n;
+  const safeGen = typeof spec.gen === 'string' ? spec.gen : '1-dev';
+  const worldSeed = deriveSeed(safeSeed, 'worldgen', safeGen);
   const transitSeed64 = deriveSeed(worldSeed, 'transit');
   const seed = seed32(transitSeed64);
   const edgeSeed = seed32(deriveSeed(transitSeed64, 'segments'));
-  const rates = CONDITION_RATES[spec.condition];
+  const rates = Object.hasOwn(CONDITION_RATES, spec.condition)
+    ? CONDITION_RATES[spec.condition]
+    : CONDITION_RATES.weathered;
 
   const layout: TransitLatticeLayout = {
     seed,
@@ -259,7 +309,7 @@ function slopeAtAbs(ctx: RingContext, absS: number, u: number): { h: number; slo
   const hUm = heightAt(ctx, pUm.ts0, pUm.s, pUm.u);
   const ds = (hSp - hSm) * INV_TWO_SLOPE_EPS;
   const du = (hUp - hUm) * INV_TWO_SLOPE_EPS;
-  return { h, slope: dsqrt(ds * ds + du * du) };
+  return { h, slope: safeHypot(ds, du) };
 }
 
 function nodeLineIds(layout: TransitLatticeLayout, col: number, rowIdx: number): number[] {
@@ -388,12 +438,22 @@ export function parseStationId(
   layout: TransitLatticeLayout,
   id: string,
 ): { col: number; rowIdx: number } | null {
-  if (!id.startsWith('st:')) return null;
+  if (!layout || typeof id !== 'string' || !id.startsWith('st:')) return null;
   const second = id.indexOf(':', 3);
   if (second <= 3 || second >= id.length - 1) return null;
-  const col = Number(id.slice(3, second));
-  const cu = Number(id.slice(second + 1));
-  if (!Number.isSafeInteger(col) || col < 0 || col >= layout.cellsS || !Number.isInteger(cu)) {
+  if (id.indexOf(':', second + 1) !== -1) return null;
+  const colStr = id.slice(3, second);
+  const cuStr = id.slice(second + 1);
+  const col = Number(colStr);
+  const cu = Number(cuStr);
+  if (
+    !Number.isSafeInteger(col) ||
+    col < 0 ||
+    col >= layout.cellsS ||
+    !Number.isInteger(cu) ||
+    String(col) !== colStr ||
+    String(cu) !== cuStr
+  ) {
     return null;
   }
   const rowIdx = layout.cellU.indexOf(cu);
@@ -403,6 +463,7 @@ export function parseStationId(
 
 /** Looks up one transit station by its canonical `id`, or `null` if unknown. */
 export function stationById(ctx: RingContext, id: string): TransitStation | null {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') return null;
   const layout = getTransitLayout(ctx);
   const parsed = parseStationId(layout, id);
   if (!parsed) return null;
@@ -419,6 +480,12 @@ export function stationsNear(
   radiusM: number,
 ): readonly TransitStation[] {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !centre ||
+    typeof centre !== 'object' ||
     !Number.isFinite(radiusM) ||
     !(radiusM >= 0) ||
     !Number.isFinite(centre.ts0) ||
@@ -428,10 +495,14 @@ export function stationsNear(
     return [];
   }
 
-  const layout = getTransitLayout(ctx);
   const circ = ctx.spec.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0) return [];
+  const layout = getTransitLayout(ctx);
   const centreS = ringPosAbsS(centre, circ);
   const centreU = centre.u;
+  const safeCentre = Number.isFinite(centre.ts0 * TILE_BASE_M + centre.s)
+    ? centre
+    : ringPosFromAbs(ctx, centreS, centreU, 0);
   const maxProbePadM = Math.min(256, layout.cellSpanS * 0.25);
   const sSearchM = radiusM + layout.cellSpanS * 0.25 + maxProbePadM;
 
@@ -441,6 +512,10 @@ export function stationsNear(
     : Math.min(layout.cellsS, Math.ceil((sSearchM * 2) / layout.cellSpanS) + 2);
   const startCol = fullSweep ? 0 : Math.floor((centreS - sSearchM) / layout.cellSpanS);
 
+  const halfCirc = circ * 0.5;
+  const probeBoundM = 161;
+  const rBound = radiusM + 1e-5;
+  const rBoundSq = rBound * rBound;
   const hits: { station: TransitStation; distM: number }[] = [];
   for (let r = 0; r < layout.rowCount; r++) {
     const baseU = layout.rowBaseU[r] ?? 0;
@@ -450,10 +525,25 @@ export function stationsNear(
     for (let k = 0; k < colsSpan; k++) {
       const rawCol = startCol + k;
       const col = rawCol >= 0 && rawCol < layout.cellsS ? rawCol : floorMod(rawCol, layout.cellsS);
+      const anchor = stationAnchorSU(ctx, layout, col, r);
+      let aDs = anchor.absS - centreS;
+      if (aDs > halfCirc) aDs -= circ;
+      else if (aDs < -halfCirc) aDs += circ;
+      const absDs = aDs < 0 ? -aDs : aDs;
+      const aDu = anchor.u - centreU;
+      const absDu = aDu < 0 ? -aDu : aDu;
+      const minDs = absDs > probeBoundM ? absDs - probeBoundM : 0;
+      const minDu = absDu > probeBoundM ? absDu - probeBoundM : 0;
+      if (Number.isFinite(rBoundSq)) {
+        if (minDs * minDs + minDu * minDu > rBoundSq) continue;
+      } else if (safeHypot(minDs, minDu) > rBound) {
+        continue;
+      }
+
       const st = materializeStation(ctx, layout, col, r);
-      const ds = deltaPosS(centre, st.surfacePos, circ);
+      const ds = deltaPosS(safeCentre, st.surfacePos, circ);
       const du = st.surfacePos.u - centreU;
-      const distM = dsqrt(ds * ds + du * du);
+      const distM = safeHypot(ds, du);
       if (distM <= radiusM) {
         hits.push({ station: st, distM });
       }

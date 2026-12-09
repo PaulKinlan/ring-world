@@ -16,6 +16,7 @@ import {
   RECHARGE_LENGTH_M,
   ringClimate,
 } from './climate.ts';
+import { tryBuildClimateGridWasm, trySampleClimateWasm } from './wasm/index.ts';
 
 const ctxFor = (name: string, overrides = presets.small) =>
   ringContext(ringSpecFromName(name, overrides).spec);
@@ -267,5 +268,184 @@ describe('climate fields', () => {
     expect(() => climateInto(ctx, Number.NaN, 0, sample)).toThrow(RangeError);
     expect(() => climateInto(ctx, 0.5, Number.POSITIVE_INFINITY, sample)).toThrow(RangeError);
     expect(() => climateInto(ctx, 0.5, 0, sample, Number.NaN)).toThrow(RangeError);
+  });
+
+  it('prevents WASM activeGridRef cross-ring aliasing, validates WASM/march bounds, and guards NaN density/condition (#1842)', () => {
+    // 1. Direct tryBuildClimateGridWasm for ring B must invalidate ring A's activeGridRef cache.
+    const ctxA = ctxFor('climate-alias-a', presets.small);
+    const ctxB = ctxFor('climate-alias-b', presets.small);
+    const gridA = ringClimate(ctxA);
+    const baselineA = climateAt(ctxA, 0.37, 0.25);
+
+    const kDummy = {
+      landKeep: 0.9,
+      seaKeep: 0.9,
+      landMeanK: 0.95,
+      seaMeanK: 0.95,
+      perLength: 1,
+    };
+    const rebuiltB = tryBuildClimateGridWasm(ctxB, gridA.ns, gridA.nu, 1, kDummy, kDummy, 12345);
+    expect(rebuiltB).not.toBeNull();
+    // Sampling ctxA again must reload gridA instead of returning ctxB's overwritten linear memory.
+    const afterB = climateAt(ctxA, 0.37, 0.25);
+    expect(afterB).toEqual(baselineA);
+
+    // 2. Malformed WASM build/sample inputs reject cleanly without trapping.
+    expect(tryBuildClimateGridWasm(ctxA, 256, 1, 1, kDummy, kDummy, 1)).toBeNull();
+    expect(tryBuildClimateGridWasm(ctxA, 12.5, 25, 1, kDummy, kDummy, 1)).toBeNull();
+    const out = createClimateSample();
+    expect(trySampleClimateWasm(gridA, 0, Number.NaN, 0, out)).toBe(false);
+    expect(trySampleClimateWasm(gridA, Number.NaN, 0.2, 0, out)).toBe(false);
+    expect(
+      trySampleClimateWasm(
+        { ...gridA, nu: 1, heightM: new Float32Array(gridA.ns) },
+        0,
+        0.2,
+        0,
+        out,
+      ),
+    ).toBe(false);
+    expect(trySampleClimateWasm({ ...gridA, heightM: new Float32Array(4) }, 0, 0.2, 0, out)).toBe(
+      false,
+    );
+    expect(
+      trySampleClimateWasm({ ...gridA, noiseOctaves: { firstPeriodX: 0 } }, 0, 0.2, 0, out),
+    ).toBe(false);
+    expect(
+      trySampleClimateWasm(
+        { ...gridA, noiseOctaves: { firstPeriodX: 0x4000_0000 } },
+        0,
+        0.2,
+        0,
+        out,
+      ),
+    ).toBe(false);
+
+    // 3. NaN atmosphere.density or artificial.condition must not poison seaLevelTempC to NaN.
+    const baseSpec = ringSpecFromName('climate-nan-spec', presets.small).spec;
+    const nanSpec = {
+      ...baseSpec,
+      atmosphere: { ...baseSpec.atmosphere, density: Number.NaN },
+      light: {
+        kind: 'artificial' as const,
+        artificial: {
+          kind: 'axis-line' as const,
+          dayLengthS: 86_400,
+          phase: 0,
+          condition: Number.NaN,
+        },
+      },
+    };
+    const nanCtx = ringContext(nanSpec);
+    const nanSample = climateAt(nanCtx, 0.4, 0.1);
+    expect(Number.isFinite(nanSample.tempC)).toBe(true);
+    expect(Number.isFinite(nanSample.rainMm)).toBe(true);
+    expect(Number.isFinite(nanSample.wetness)).toBe(true);
+
+    // 4. marchRow / marchAcross reject short output buffers and non-finite waterM / qCentre.
+    const h = new Float32Array([10, 20, 30]);
+    const shortOut = new Float64Array(2);
+    const fullOut = new Float64Array(3);
+    expect(() => marchRow(h, 1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, shortOut)).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      marchRow(h, 1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, fullOut, shortOut),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchRow(h, 1, Number.NaN, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, fullOut),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchAcross(h, 0.5, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, shortOut),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchAcross(h, Number.NaN, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, fullOut),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchAcross(
+        h,
+        0.5,
+        Number.POSITIVE_INFINITY,
+        20_000,
+        RAINOUT_LENGTH_M,
+        RECHARGE_LENGTH_M,
+        fullOut,
+      ),
+    ).toThrow(RangeError);
+  });
+
+  it('guards nullish ctx/spec/out/buffers, missing light/atmosphere, and non-finite WASM constants', () => {
+    const ctx = ctxFor('climate-nullish-guards', presets.small);
+    const out = createClimateSample();
+
+    expect(() => ringClimate(null as unknown as typeof ctx)).toThrow(RangeError);
+    expect(() => climateInto(null as unknown as typeof ctx, 0.2, 0, out)).toThrow(RangeError);
+    expect(() => climateInto(ctx, 0.2, 0, null as unknown as typeof out)).toThrow(RangeError);
+    expect(() =>
+      marchRow(
+        null as unknown as Float32Array,
+        1,
+        0,
+        20_000,
+        RAINOUT_LENGTH_M,
+        RECHARGE_LENGTH_M,
+        new Float64Array(4),
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchAcross(
+        new Float32Array(3),
+        0.5,
+        0,
+        20_000,
+        RAINOUT_LENGTH_M,
+        RECHARGE_LENGTH_M,
+        null as unknown as Float64Array,
+      ),
+    ).toThrow(RangeError);
+
+    // Missing spec.light / spec.atmosphere still computes finite climate cleanly.
+    const bareCtx = {
+      ...ctx,
+      spec: {
+        ...ctx.spec,
+        seed: 7 as unknown as bigint,
+        light: null as unknown as typeof ctx.spec.light,
+        atmosphere: null as unknown as typeof ctx.spec.atmosphere,
+      },
+    };
+    const bareSample = climateAt(bareCtx, 0.25, 0.1);
+    expect(Number.isFinite(bareSample.rainMm)).toBe(true);
+    expect(Number.isFinite(bareSample.tempC)).toBe(true);
+    expect(Number.isFinite(bareSample.wetness)).toBe(true);
+
+    // Degenerate ctx dimensions throw RangeError instead of producing NaN grids.
+    expect(() => ringClimate({ ...ctx, builderPeriodS: Number.NaN })).toThrow(RangeError);
+
+    // WASM helpers reject nullish inputs and non-finite step constants cleanly.
+    const kBad = {
+      landKeep: Number.NaN,
+      seaKeep: 0.9,
+      landMeanK: 0.95,
+      seaMeanK: 0.95,
+      perLength: 1,
+    };
+    const kOk = {
+      landKeep: 0.9,
+      seaKeep: 0.9,
+      landMeanK: 0.95,
+      seaMeanK: 0.95,
+      perLength: 1,
+    };
+    expect(
+      tryBuildClimateGridWasm(null as unknown as typeof ctx, 256, 25, 1, kOk, kOk, 1),
+    ).toBeNull();
+    expect(tryBuildClimateGridWasm(ctx, 256, 25, 1, kBad, kOk, 1)).toBeNull();
+    expect(
+      trySampleClimateWasm(null as unknown as ReturnType<typeof ringClimate>, 0, 0.2, 0, out),
+    ).toBe(false);
+    expect(trySampleClimateWasm(ringClimate(ctx), 0, 0.2, 0, null as unknown as typeof out)).toBe(
+      false,
+    );
   });
 });

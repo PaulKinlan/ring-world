@@ -15,6 +15,11 @@ export interface AmbienceViews {
 }
 
 export function ambienceViews(buffer: ArrayBufferLike): AmbienceViews {
+  if (!buffer || typeof buffer.byteLength !== 'number') {
+    throw new RangeError(
+      `ambience buffer must be at least ${AMBIENCE_SNAPSHOT_BYTES} bytes, got invalid buffer`,
+    );
+  }
   if (buffer.byteLength < AMBIENCE_SNAPSHOT_BYTES) {
     throw new RangeError(
       `ambience buffer must be at least ${AMBIENCE_SNAPSHOT_BYTES} bytes, got ${buffer.byteLength}`,
@@ -100,10 +105,12 @@ export function readAmbienceParams(
   out: AmbienceParams,
   maxTries = 32,
 ): boolean {
+  if (!views || !out || !Number.isFinite(maxTries) || maxTries <= 0) return false;
+  const tries = Math.floor(maxTries);
   const shared = isSharedViews(views);
   const i32 = views.i32;
   const f32 = views.f32;
-  for (let i = 0; i < maxTries; i++) {
+  for (let i = 0; i < tries; i++) {
     const before = shared ? Atomics.load(i32, SEQ_INDEX) : (i32[SEQ_INDEX] ?? 0);
     if (before === 0 || (before & 1) !== 0) continue;
     const shelter = f32[FLOAT_BASE + 0] ?? 0;

@@ -7,7 +7,11 @@
 
 @compute @workgroup_size(8, 4, 1)
 fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let outDim = vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5));
+  let storageDim = vec2<i32>(textureDimensions(historyOut));
+  let outDim = min(
+    vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5)),
+    storageDim,
+  );
   let outCoord = vec2<i32>(gid.xy);
   if (outCoord.x >= outDim.x || outCoord.y >= outDim.y) {
     return;
@@ -30,11 +34,17 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let xp = min(texel.x + 1, inDim.x - 1);
   let ym = max(texel.y - 1, 0);
   let yp = min(texel.y + 1, inDim.y - 1);
+  let pL = vec2<i32>(xm, texel.y);
+  let pR = vec2<i32>(xp, texel.y);
+  let pU = vec2<i32>(texel.x, ym);
+  let pD = vec2<i32>(texel.x, yp);
+
+  // Issue all 7 sceneColor loads together so Metal overlaps texture fetch latency across lanes.
   let centre = toWorkFast(textureLoad(sceneColor, texel, 0).rgb, expNow, expInvKnee);
-  let cL = toWorkFast(textureLoad(sceneColor, vec2<i32>(xm, texel.y), 0).rgb, expNow, expInvKnee);
-  let cR = toWorkFast(textureLoad(sceneColor, vec2<i32>(xp, texel.y), 0).rgb, expNow, expInvKnee);
-  let cU = toWorkFast(textureLoad(sceneColor, vec2<i32>(texel.x, ym), 0).rgb, expNow, expInvKnee);
-  let cD = toWorkFast(textureLoad(sceneColor, vec2<i32>(texel.x, yp), 0).rgb, expNow, expInvKnee);
+  let cL = toWorkFast(textureLoad(sceneColor, pL, 0).rgb, expNow, expInvKnee);
+  let cR = toWorkFast(textureLoad(sceneColor, pR, 0).rgb, expNow, expInvKnee);
+  let cU = toWorkFast(textureLoad(sceneColor, pU, 0).rgb, expNow, expInvKnee);
+  let cD = toWorkFast(textureLoad(sceneColor, pD, 0).rgb, expNow, expInvKnee);
   let flip = ((outCoord.x ^ outCoord.y) & 1) == 0;
   let d0 = toWorkFast(textureLoad(sceneColor, select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip), 0).rgb, expNow, expInvKnee);
   let d1 = toWorkFast(textureLoad(sceneColor, select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip), 0).rgb, expNow, expInvKnee);
@@ -43,10 +53,6 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let lo = min(min(centre, min(d0, d1)), min(min(cL, cR), min(cU, cD)));
   let hi = max(max(centre, max(d0, d1)), max(max(cL, cR), max(cU, cD)));
 
-  let pL = vec2<i32>(xm, texel.y);
-  let pR = vec2<i32>(xp, texel.y);
-  let pU = vec2<i32>(texel.x, ym);
-  let pD = vec2<i32>(texel.x, yp);
   var nearDepth = textureLoad(sceneDepth, texel, 0);
   var nearTexel = texel;
   let dL = textureLoad(sceneDepth, pL, 0);
@@ -61,7 +67,9 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   var motion = vec2<f32>(0.0);
   var hasMotion = false;
   if (params.mode.y <= 0.5) {
-    motion = textureLoad(motionTex, nearTexel, 0).xy;
+    let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));
+    let mCoord = clamp(nearTexel, vec2<i32>(0), mDim - vec2<i32>(1));
+    motion = textureLoad(motionTex, mCoord, 0).xy;
     hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
   }
   var inFront = true;
@@ -97,7 +105,11 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(8, 4, 1)
 fn csUpscale(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let outDim = vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5));
+  let storageDim = vec2<i32>(textureDimensions(historyOut));
+  let outDim = min(
+    vec2<i32>(i32(params.outSize.x + 0.5), i32(params.outSize.y + 0.5)),
+    storageDim,
+  );
   let outCoord = vec2<i32>(gid.xy);
   if (outCoord.x >= outDim.x || outCoord.y >= outDim.y) {
     return;

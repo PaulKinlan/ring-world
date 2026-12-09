@@ -340,4 +340,106 @@ describe('hub context', () => {
       errSpy.mockRestore();
     }
   });
+
+  it('snapshots sinks during write/close and blocks delivery to already-closed sinks in stop() (#1659)', () => {
+    initObs({ thread: 'main', dev: false });
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [],
+      flushMs: 60000,
+      telemetry: false,
+      observePage: false,
+    });
+    const order: string[] = [];
+    let closedSinkWritesAfterClose = 0;
+    let firstClosed = false;
+
+    const firstSink = {
+      name: 'first',
+      write() {
+        order.push('first:write');
+        if (firstClosed) closedSinkWritesAfterClose++;
+        hub?.removeSink(firstSink);
+      },
+      close() {
+        firstClosed = true;
+        order.push('first:close');
+        // Emitting during sink close must not deliver into already-closed sinks.
+        obs.event('late-during-close');
+        hub?.flush();
+      },
+    };
+    const secondSink = {
+      name: 'second',
+      write() {
+        order.push('second:write');
+      },
+      close() {
+        order.push('second:close');
+      },
+    };
+    hub.addSink(firstSink);
+    hub.addSink(secondSink);
+
+    obs.event('trigger');
+    hub.flush();
+    // Removing firstSink inside its own write() must not skip secondSink.
+    expect(order).toEqual(['first:write', 'second:write']);
+
+    // Re-add firstSink and stop(): both close() hooks run and late emits never write to closed sinks.
+    order.length = 0;
+    hub.addSink(firstSink);
+    hub.stop();
+    expect(order).toContain('first:close');
+    expect(order).toContain('second:close');
+    expect(closedSinkWritesAfterClose).toBe(0);
+  });
+
+  it('guards malformed worker obs payloads, deduplicates sinks, keeps monotonic context history, and isolates port setter errors on stop', async () => {
+    initObs({ thread: 'main', dev: false });
+    const ch = new MessageChannel();
+    let onMsg: ((ev: MessageEvent) => void) | null = null;
+    const evilPort = {
+      set onmessage(fn: ((ev: MessageEvent) => void) | null) {
+        if (fn === null) throw new Error('neutered port');
+        onMsg = fn;
+      },
+      get onmessage() {
+        return onMsg;
+      },
+    } as unknown as MessagePort;
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [ch.port1, evilPort],
+      flushMs: 60000,
+      telemetry: false,
+      observePage: false,
+    });
+    let writes = 0;
+    const sink = {
+      name: 'dup',
+      write() {
+        writes++;
+      },
+    };
+    hub.addSink(sink);
+    hub.addSink(sink);
+    writes = 0;
+
+    // Non-array records and null array entries from worker messages do not crash receive().
+    ch.port2.postMessage({ v: 1, type: 'obs', records: null });
+    ch.port2.postMessage({
+      v: 1,
+      type: 'obs',
+      records: [null, { k: 'event', n: 'ok', th: 'sim', t: nowEpoch() }],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writes).toBe(1);
+
+    expect(() => hub?.stop()).not.toThrow();
+    ch.port1.close();
+    ch.port2.close();
+  });
 });

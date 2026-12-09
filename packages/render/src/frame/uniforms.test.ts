@@ -6,7 +6,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { CanvasOutput } from './output.ts';
+import { CanvasOutput, TextureOutput } from './output.ts';
 import { FrameUniformWriter } from './uniforms.ts';
 
 const ring = {
@@ -165,5 +165,95 @@ describe('FrameUniformWriter', () => {
     out.resize(320.9, 200.4);
     expect(out.width).toBe(320);
     expect(out.height).toBe(200);
+  });
+
+  it('resets stale ring uniforms on ring=null, guards degenerate ring geometry/exposure overflow, and isolates TextureOutput destroy() throws (#1727)', () => {
+    const w = new FrameUniformWriter();
+    // 1. Write a valid ring frame, then switch to ring=null -> ring/cameraRing/light must clear.
+    w.write({
+      view: { ...emptyViewState(), s: 100, u: 5, h: 12, timeS: 42 },
+      ring,
+      toCamera: new Float64Array(3),
+      width: 128,
+      height: 72,
+      frameIndex: 1,
+      exposure: 1,
+    });
+    const cleared = w.write({
+      view: { ...emptyViewState(), u: 3, h: 8, timeS: 50 },
+      ring: null,
+      toCamera: new Float64Array(3),
+      width: 128,
+      height: 72,
+      frameIndex: -5,
+      exposure: 1e40,
+    });
+    expect([...cleared.subarray(O.ring, O.ring + 4)]).toEqual([0, 0, 0, 0]);
+    expect(cleared[O.cameraRing]).toBe(0);
+    expect(cleared[O.cameraRing + 3]).toBe(0);
+    expect(cleared[O.time + 2]).toBeGreaterThanOrEqual(0);
+    expect(cleared[O.time + 3]).toBe(65504);
+    expect(cleared[O.exposure]).toBe(65504);
+    expect(cleared.every((x) => Number.isFinite(x))).toBe(true);
+
+    // 2. Degenerate ring geometry (0 / NaN circumferenceM & radiusM) stays 100% finite.
+    const badRing = {
+      radiusM: Number.NaN,
+      widthM: Number.POSITIVE_INFINITY,
+      circumferenceM: 0,
+      rimWallHeightM: Number.NaN,
+      gravityG: Number.NaN,
+      star: { colorRGB: [1, 1, 1], angularRadiusRad: 0.01 },
+    } as unknown as RingSpec;
+    const deg1 = w.write({
+      view: { ...emptyViewState(), s: 10, u: 2, h: 4 },
+      ring: badRing,
+      toCamera: new Float64Array(3),
+      width: 128,
+      height: 72,
+      frameIndex: 2,
+      exposure: 1,
+    });
+    const deg2 = w.write({
+      view: { ...emptyViewState(), s: 12, u: 2, h: 4 },
+      ring: badRing,
+      toCamera: new Float64Array(3),
+      width: 128,
+      height: 72,
+      frameIndex: 3,
+      exposure: 1,
+    });
+    expect(deg1.every((x) => Number.isFinite(x))).toBe(true);
+    expect(deg2.every((x) => Number.isFinite(x))).toBe(true);
+
+    // 3. TextureOutput isolates lost-device texture.destroy() throws in both current() and destroy().
+    const g = globalThis as Record<string, unknown>;
+    g.GPUTextureUsage ??= { RENDER_ATTACHMENT: 16, COPY_SRC: 1 };
+    let created = 0;
+    const fakeDevice = {
+      createTexture: (desc: GPUTextureDescriptor) => {
+        created++;
+        const sz = desc.size as GPUExtent3DDictStrict;
+        return {
+          width: sz.width,
+          height: sz.height ?? 1,
+          destroy: () => {
+            throw new Error('simulated lost-device destroy error');
+          },
+        } as unknown as GPUTexture;
+      },
+    } as unknown as GPUDevice;
+    const texOut = new TextureOutput(fakeDevice, 64, 64);
+    const t1 = texOut.current();
+    texOut.resize(128, 128);
+    const t2 = texOut.current();
+    expect(t2).not.toBe(t1);
+    expect(created).toBe(2);
+    expect(texOut.current()).toBe(t2);
+    expect(() => texOut.destroy()).not.toThrow();
+    // Subsequent current() allocates a fresh texture since #texture was cleared despite destroy() throwing.
+    const t3 = texOut.current();
+    expect(t3).not.toBe(t2);
+    expect(created).toBe(3);
   });
 });

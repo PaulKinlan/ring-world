@@ -1,6 +1,6 @@
 // Pure deterministic float64 RK2 stepper and phase state machine for the Tier 4
 // Sub-Orbital Pulse / Ballistic Chord Drive (docs/tasks/sim-suborbital-chord-drive.md, Refs #331).
-import { deltaPosS, type Ground, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, type Ground, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { wrapPos } from '../../core/pos.ts';
 import { STANDARD_GRAVITY_MPS2 } from '../../player/capsule.ts';
@@ -20,6 +20,7 @@ import {
   type ChordDriveState,
   type ChordHopPlan,
 } from './types.ts';
+import { getChordWasmKernel } from './wasm/index.ts';
 
 const MAX_STEP_DT_S = 0.25;
 const MAX_COAST_SUBSTEPS = 32;
@@ -46,6 +47,14 @@ const scratchSolve: BallisticLaunchVel = {
 
 function finiteOr(v: number, fallback: number): number {
   return Number.isFinite(v) ? v : fallback;
+}
+
+function safeObsEvent(name: string, data?: Record<string, unknown>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Telemetry failures must never disrupt deterministic chord flight.
+  }
 }
 
 function copyChordState(src: Readonly<ChordDriveState>, dst: ChordDriveState): ChordDriveState {
@@ -156,9 +165,13 @@ function computeFlareTiming(coastTotalS: number): { coastStopS: number; flareDur
 }
 
 function resolveGroundH(pos: Readonly<RingPos>, fallbackH: number, ground?: Ground | null): number {
-  if (ground) {
-    const sampled = ground.heightAt(pos.ts0, pos.s, pos.u);
-    if (Number.isFinite(sampled)) return sampled;
+  if (ground && typeof ground.heightAt === 'function') {
+    try {
+      const sampled = ground.heightAt(pos.ts0, pos.s, pos.u);
+      if (Number.isFinite(sampled)) return sampled;
+    } catch {
+      // Fall back cleanly if ground sampler throws.
+    }
   }
   return fallbackH;
 }
@@ -203,8 +216,16 @@ export function createChordDriveState(
   circumferenceM: number,
   targetGroundH = 0,
 ): ChordDriveState {
-  const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 64;
-  const p: RingPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+  const safeC =
+    Number.isFinite(circumferenceM) && circumferenceM > 0 && circumferenceM / TILE_BASE_M > 0
+      ? circumferenceM
+      : 64;
+  const p: RingPos = {
+    ts0: pos?.ts0 ?? 0,
+    s: pos?.s ?? 0,
+    u: pos?.u ?? 0,
+    h: pos?.h ?? 0,
+  };
   sanitisePos(p);
   wrapPos(p, safeC);
   const safeGround = finiteOr(targetGroundH, 0);
@@ -254,10 +275,18 @@ export function engageChordDrive(
   ring: RingSpec,
   state: ChordDriveState,
   plan: ChordHopPlan,
-  targetGroundH = plan.targetPos.h,
+  targetGroundH = plan?.targetPos?.h ?? 0,
 ): ChordDriveState {
-  if (!isValidChordRing(ring) || !plan?.valid) {
-    obs.event('chord-drive.engage', {
+  if (!state) return state;
+  if (
+    !isValidChordRing(ring) ||
+    !plan?.valid ||
+    !plan.launchPos ||
+    !plan.targetPos ||
+    !Number.isFinite(plan.flightTimeS) ||
+    plan.flightTimeS <= 0
+  ) {
+    safeObsEvent('chord-drive.engage', {
       valid: false,
       reason: plan?.rejectReason ?? 'invalid-ring',
     });
@@ -306,7 +335,7 @@ export function engageChordDrive(
 
   const omega = ringOmegaRadS(ring);
   updateChordTelemetry(state, ring, omega);
-  obs.event('chord-drive.engage', {
+  safeObsEvent('chord-drive.engage', {
     valid: true,
     phase: state.phase,
     flightTimeS: plan.flightTimeS,
@@ -324,6 +353,9 @@ export function abortChordDrive(
   state: Readonly<ChordDriveState>,
   out?: ChordDriveState,
 ): ChordDriveState {
+  if (!state) {
+    return out ?? createChordDriveState({ ts0: 0, s: 0, u: 0, h: 0 }, 64);
+  }
   const dst = out ? copyChordState(state, out) : cloneChordState(state);
   const prevPhase = dst.phase;
   if (
@@ -335,7 +367,7 @@ export function abortChordDrive(
     dst.plan = null;
     dst.etaS = 0;
     dst.discontinuity = false;
-    obs.event('chord-drive.abort', { fromPhase: prevPhase });
+    safeObsEvent('chord-drive.abort', { fromPhase: prevPhase });
   }
   return dst;
 }
@@ -349,13 +381,14 @@ export function applyChordDriveToCraft(
   craft: CraftState,
   ring: RingSpec,
 ): CraftState {
+  if (!craft || !chord) return craft;
   craft.tier = 'ship';
   craft.mounted = true;
   craft.grounded = false;
-  craft.pos.ts0 = finiteOr(chord.pos.ts0, 0);
-  craft.pos.s = finiteOr(chord.pos.s, 0);
-  craft.pos.u = finiteOr(chord.pos.u, 0);
-  craft.pos.h = finiteOr(chord.pos.h, 0);
+  craft.pos.ts0 = finiteOr(chord.pos?.ts0 ?? 0, 0);
+  craft.pos.s = finiteOr(chord.pos?.s ?? 0, 0);
+  craft.pos.u = finiteOr(chord.pos?.u ?? 0, 0);
+  craft.pos.h = finiteOr(chord.pos?.h ?? 0, 0);
   if (isValidChordRing(ring)) {
     wrapPos(craft.pos, ring.circumferenceM);
   }
@@ -390,7 +423,7 @@ function enterReentryFlare(
   dst.flareInitVelH = dst.velH;
   dst.phase = 'reentry-flare';
   dst.phaseElapsedS = 0;
-  obs.event('chord-drive.phase', { to: 'reentry-flare' });
+  safeObsEvent('chord-drive.phase', { to: 'reentry-flare' });
 }
 
 function stepPulseClimb(
@@ -479,7 +512,7 @@ function stepPulseClimb(
     dst.flareDurationS = timing.flareDurationS;
     dst.phase = 'ballistic-coast';
     dst.phaseElapsedS = 0;
-    obs.event('chord-drive.phase', { to: 'ballistic-coast' });
+    safeObsEvent('chord-drive.phase', { to: 'ballistic-coast' });
   }
 
   return remDt - dt;
@@ -507,41 +540,105 @@ function stepBallisticCoast(
     if (steps > MAX_COAST_SUBSTEPS) steps = MAX_COAST_SUBSTEPS;
 
     const hDt = dt / steps;
-    const halfDt = 0.5 * hDt;
-
-    for (let i = 0; i < steps; i++) {
-      const h0 = dst.pos.h;
-      const vS0 = dst.velS;
-      const vU0 = dst.velU;
-      const vH0 = dst.velH;
-
-      rotatingFrameAccel(R, omega, h0, vS0, vH0, scratchA1);
-
-      const midVS = vS0 + scratchA1.aS * halfDt;
-      const midVU = vU0 + scratchA1.aU * halfDt;
-      const midVH = vH0 + scratchA1.aH * halfDt;
-      const midH = Math.min(maxSafeAltM, Math.max(handoffH, h0 + vH0 * halfDt));
-
-      rotatingFrameAccel(R, omega, midH, midVS, midVH, scratchA2);
-
-      const rEffMid = Math.max(MIN_AXIS_CLEARANCE_M, R - midH);
-      dst.pos.s += (R / rEffMid) * midVS * hDt;
-      dst.pos.u = Math.max(-maxU, Math.min(maxU, dst.pos.u + midVU * hDt));
-      const nextH = h0 + midVH * hDt;
-      if (nextH > maxSafeAltM) {
-        dst.pos.h = maxSafeAltM;
-        dst.velH = Math.min(0, vH0 + scratchA2.aH * hDt);
-      } else if (nextH < handoffH) {
-        dst.pos.h = handoffH;
-        dst.velH = Math.max(0, vH0 + scratchA2.aH * hDt);
-      } else {
-        dst.pos.h = nextH;
-        dst.velH = vH0 + scratchA2.aH * hDt;
-      }
+    const kernel = steps > 1 ? getChordWasmKernel() : null;
+    const tilesAround = C / TILE_BASE_M;
+    let wasmHandled = false;
+    if (
+      kernel &&
+      Number.isFinite(R) &&
+      R > 0 &&
+      Number.isFinite(omega) &&
+      Number.isFinite(tilesAround) &&
+      tilesAround > 0 &&
+      Number.isFinite(dst.pos.ts0) &&
+      Number.isFinite(dst.pos.s) &&
+      Number.isFinite(dst.pos.u) &&
+      Number.isFinite(dst.pos.h) &&
+      Number.isFinite(dst.velS) &&
+      Number.isFinite(dst.velU) &&
+      Number.isFinite(dst.velH)
+    ) {
       wrapPos(dst.pos, C);
+      try {
+        const f = kernel.memF64;
+        f[0] = R;
+        f[1] = omega;
+        f[2] = hDt;
+        f[3] = maxSafeAltM;
+        f[4] = maxU;
+        f[5] = handoffH;
+        f[6] = tilesAround;
+        f[7] = dst.pos.ts0;
+        f[8] = dst.pos.s;
+        f[9] = dst.pos.u;
+        f[10] = dst.pos.h;
+        f[11] = dst.velS;
+        f[12] = dst.velU;
+        f[13] = dst.velH;
+        kernel.stepCoast(steps);
+        const outTs0 = f[7] as number;
+        const outS = f[8] as number;
+        const outU = f[9] as number;
+        const outH = f[10] as number;
+        const outVS = f[11] as number;
+        const outVH = f[13] as number;
+        if (
+          Number.isFinite(outTs0) &&
+          Number.isFinite(outS) &&
+          Number.isFinite(outU) &&
+          Number.isFinite(outH) &&
+          Number.isFinite(outVS) &&
+          Number.isFinite(outVH)
+        ) {
+          dst.pos.ts0 = outTs0;
+          dst.pos.s = outS;
+          dst.pos.u = outU;
+          dst.pos.h = outH;
+          dst.velS = outVS;
+          dst.velH = outVH;
+          wasmHandled = true;
+        }
+      } catch {
+        // Fall back cleanly to pure-TS RK2 coast integration.
+      }
+    }
+    if (!wasmHandled) {
+      const halfDt = 0.5 * hDt;
 
-      dst.velS = vS0 + scratchA2.aS * hDt;
-      dst.velU = vU0 + scratchA2.aU * hDt;
+      for (let i = 0; i < steps; i++) {
+        const h0 = dst.pos.h;
+        const vS0 = dst.velS;
+        const vU0 = dst.velU;
+        const vH0 = dst.velH;
+
+        rotatingFrameAccel(R, omega, h0, vS0, vH0, scratchA1);
+
+        const midVS = vS0 + scratchA1.aS * halfDt;
+        const midVU = vU0 + scratchA1.aU * halfDt;
+        const midVH = vH0 + scratchA1.aH * halfDt;
+        const midH = Math.min(maxSafeAltM, Math.max(handoffH, h0 + vH0 * halfDt));
+
+        rotatingFrameAccel(R, omega, midH, midVS, midVH, scratchA2);
+
+        const rEffMid = Math.max(MIN_AXIS_CLEARANCE_M, R - midH);
+        dst.pos.s += (R / rEffMid) * midVS * hDt;
+        dst.pos.u = Math.max(-maxU, Math.min(maxU, dst.pos.u + midVU * hDt));
+        const nextH = h0 + midVH * hDt;
+        if (nextH > maxSafeAltM) {
+          dst.pos.h = maxSafeAltM;
+          dst.velH = Math.min(0, vH0 + scratchA2.aH * hDt);
+        } else if (nextH < handoffH) {
+          dst.pos.h = handoffH;
+          dst.velH = Math.max(0, vH0 + scratchA2.aH * hDt);
+        } else {
+          dst.pos.h = nextH;
+          dst.velH = vH0 + scratchA2.aH * hDt;
+        }
+        wrapPos(dst.pos, C);
+
+        dst.velS = vS0 + scratchA2.aS * hDt;
+        dst.velU = vU0 + scratchA2.aU * hDt;
+      }
     }
 
     dst.coastElapsedS += dt;
@@ -584,7 +681,7 @@ function stepReentryFlare(
     dst.phase = 'handoff';
     dst.phaseElapsedS = 0;
     dst.etaS = 0;
-    obs.event('chord-drive.phase', { to: 'handoff' });
+    safeObsEvent('chord-drive.phase', { to: 'handoff' });
     return 0;
   }
 
@@ -645,6 +742,9 @@ export function stepChordDrive(
   out?: ChordDriveState,
   ground?: Ground | null,
 ): ChordDriveState {
+  if (!state) {
+    return out ?? createChordDriveState({ ts0: 0, s: 0, u: 0, h: 0 }, 64);
+  }
   const dst = out ? copyChordState(state, out) : cloneChordState(state);
 
   if (!isValidChordRing(ring)) {
@@ -668,7 +768,7 @@ export function stepChordDrive(
     return dst;
   }
 
-  if (!isActive || !dst.plan?.valid) {
+  if (!isActive || !dst.plan?.valid || !dst.plan.targetPos || !dst.plan.launchPos) {
     dst.etaS = 0;
     updateChordTelemetry(dst, ring, omega, ground);
     return dst;

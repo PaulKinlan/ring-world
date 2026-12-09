@@ -218,7 +218,11 @@ export class SkyDelightersPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#paramsBuffer = paramsBuffer;
     } catch (err) {
-      paramsBuffer?.destroy();
+      try {
+        paramsBuffer?.destroy();
+      } catch {
+        // Ignore lost-device cleanup error.
+      }
       if (this.#initToken === token) {
         this.destroy();
       }
@@ -360,7 +364,7 @@ export class SkyDelightersPass implements RenderPass {
         const cy = sRing.centerDir[1];
         const cz = -sa * sRing.centerDir[0] + ca * sRing.centerDir[2];
         const qOff = 8 + quadCount * QUAD_FLOATS;
-        const boundRad = Math.min(sRing.angularRadiusRad * 2.2 + 0.02, 1.5);
+        const boundRad = Math.min(sRing.angularRadiusRad * 1.45 + 0.02, 1.5);
         if (!projectConeNdcBounds(this.#frustum, cx, cy, cz, boundRad, d, qOff)) continue;
 
         const ax = ca * sRing.axis[0] + sa * sRing.axis[2];
@@ -397,7 +401,7 @@ export class SkyDelightersPass implements RenderPass {
         d[qOff + 14] = sRing.tintRGB[2] * brightGain;
         d[qOff + 15] = sRing.sunPhase;
         d[qOff + 16] = QUAD_KIND_SISTER;
-        d[qOff + 17] = 0;
+        d[qOff + 17] = Math.cos(boundRad);
         d[qOff + 18] = 0;
         d[qOff + 19] = 0;
         quadCount++;
@@ -450,7 +454,7 @@ export class SkyDelightersPass implements RenderPass {
         const st = this.#storms[i];
         if (!st?.active || Math.max(st.r, st.g, st.b) <= 0.001) continue;
         const rad = Math.max(st.angularRadiusRad, 0.005);
-        const maxAng = Math.min(rad * 4.0, 3.0);
+        const maxAng = Math.min(rad * 3.4, 3.0);
         const qOff = 8 + quadCount * QUAD_FLOATS;
         if (
           !projectConeNdcBounds(
@@ -458,7 +462,7 @@ export class SkyDelightersPass implements RenderPass {
             st.dirX,
             st.dirY,
             st.dirZ,
-            Math.min(maxAng + 0.015, 1.5),
+            Math.min(maxAng + 0.012, 1.5),
             d,
             qOff,
           )
@@ -473,7 +477,7 @@ export class SkyDelightersPass implements RenderPass {
         d[qOff + 9] = st.g;
         d[qOff + 10] = st.b;
         d[qOff + 11] = Math.cos(maxAng);
-        d[qOff + 12] = 0;
+        d[qOff + 12] = 1 / (rad * rad);
         d[qOff + 13] = 0;
         d[qOff + 14] = 0;
         d[qOff + 15] = 0;
@@ -489,7 +493,7 @@ export class SkyDelightersPass implements RenderPass {
     if (coronaStrength > 0.001 && quadCount < MAX_QUADS) {
       const c = this.#corona;
       const alpha = Math.max(c.starAlpha, 0.003);
-      const maxCone = Math.min(alpha * 20.0 + 0.14, 0.65);
+      const maxCone = Math.min(alpha * 14.0 + 0.025, 0.65);
       const qOff = 8 + quadCount * QUAD_FLOATS;
       if (projectConeNdcBounds(this.#frustum, c.starX, c.starY, c.starZ, maxCone + 0.02, d, qOff)) {
         d[qOff + 4] = c.starX;
@@ -575,19 +579,18 @@ export class SkyDelightersPass implements RenderPass {
     }
 
     const shared = hifiCtx.sharedColorPass;
-    let pass: GPURenderPassEncoder;
-    let ownPass = false;
-    if (shared?.hasDepth) {
-      pass = shared.encoder;
-    } else {
-      this.#color.view = ctx.colorView;
-      this.#depth.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      ownPass = true;
-    }
-    const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
+    const ownPass = !shared?.hasDepth;
+    let pass: GPURenderPassEncoder | null = null;
     let scissorApplied = false;
     try {
+      if (ownPass) {
+        this.#color.view = ctx.colorView;
+        this.#depth.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      } else {
+        pass = shared.encoder;
+      }
+      const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
       if (!ownPass && typeof pass.setViewport === 'function') {
         pass.setViewport(0, 0, fbW, fbH, 0, 1);
       }
@@ -602,11 +605,15 @@ export class SkyDelightersPass implements RenderPass {
       pass.draw(6, quadCount);
       this.lastDrawCalls = 1;
     } finally {
-      if (scissorApplied) pass.setScissorRect(0, 0, fbW, fbH);
       if (ownPass) {
-        pass.end();
-        this.#color.view = undefined as unknown as GPUTextureView;
-        this.#depth.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#color.view = undefined as unknown as GPUTextureView;
+          this.#depth.view = undefined as unknown as GPUTextureView;
+        }
+      } else if (scissorApplied && pass) {
+        pass.setScissorRect(0, 0, fbW, fbH);
       }
     }
   }
@@ -614,7 +621,11 @@ export class SkyDelightersPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
-    this.#paramsBuffer?.destroy();
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors so remaining handles still clear.
+    }
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#layout = null;

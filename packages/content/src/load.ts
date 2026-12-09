@@ -56,14 +56,14 @@ export const SCHEMAS = {
 for (const s of Object.values(SCHEMAS)) assertSupported(s);
 
 function unwrap(mod: unknown): unknown {
-  if (typeof mod === 'object' && mod !== null && 'default' in mod) {
+  if (typeof mod === 'object' && mod !== null && Object.hasOwn(mod, 'default')) {
     return (mod as { default: unknown }).default;
   }
   return mod;
 }
 
 function idOf(data: unknown): string | number {
-  if (typeof data === 'object' && data !== null && 'id' in data) {
+  if (typeof data === 'object' && data !== null && Object.hasOwn(data, 'id')) {
     const id = (data as { id: unknown }).id;
     if (typeof id === 'string' || typeof id === 'number') return id;
   }
@@ -73,14 +73,24 @@ function idOf(data: unknown): string | number {
 function byId<T extends { id: string | number }>(a: Loaded<T>, b: Loaded<T>): number {
   const x = idOf(a.data);
   const y = idOf(b.data);
-  if (a.file !== b.file && x === y) return a.file < b.file ? -1 : 1;
-  if (typeof x === 'number' && typeof y === 'number') return x - y;
-  const sx = String(x);
-  const sy = String(y);
-  return sx < sy ? -1 : sx > sy ? 1 : 0;
+  const xFinNum = typeof x === 'number' && Number.isFinite(x);
+  const yFinNum = typeof y === 'number' && Number.isFinite(y);
+  if (xFinNum && yFinNum) {
+    if (x !== y) return x < y ? -1 : 1;
+  } else if (xFinNum !== yFinNum) {
+    return xFinNum ? -1 : 1;
+  } else {
+    const sx = String(x);
+    const sy = String(y);
+    if (sx !== sy) return sx < sy ? -1 : 1;
+  }
+  return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
 }
 
-function loadFolder<T extends { id: string | number }>(modules: JsonModules): Loaded<T>[] {
+function loadFolder<T extends { id: string | number }>(
+  modules: JsonModules | undefined,
+): Loaded<T>[] {
+  if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return [];
   return Object.entries(modules)
     .map(([file, mod]) => {
       const raw = unwrap(mod);
@@ -96,10 +106,12 @@ function loadFolder<T extends { id: string | number }>(modules: JsonModules): Lo
 
 /** Loads globbed folders into a ContentSet, every list sorted by id (determinism rule 4). Does not validate. */
 export function loadContent(modules: ContentModules): LoadedContent {
-  const ringClasses = loadFolder<RingClassData>(modules.ringClasses);
-  const starClasses = loadFolder<StarClassData>(modules.starClasses);
-  const materials = loadFolder<MaterialData>(modules.materials);
-  const provinceStyles = loadFolder<ProvinceStyleData>(modules.provinceStyles);
+  const safeMods =
+    modules && typeof modules === 'object' ? modules : ({} as Partial<ContentModules>);
+  const ringClasses = loadFolder<RingClassData>(safeMods.ringClasses);
+  const starClasses = loadFolder<StarClassData>(safeMods.starClasses);
+  const materials = loadFolder<MaterialData>(safeMods.materials);
+  const provinceStyles = loadFolder<ProvinceStyleData>(safeMods.provinceStyles);
   const data = <T>(l: Loaded<T>[]) => l.map((x) => x.data);
   return {
     ringClasses: data(ringClasses),
@@ -115,6 +127,8 @@ function baseName(file: string): string {
 }
 
 function rel(a: number, b: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.POSITIVE_INFINITY;
+  if (b === 0) return a === 0 ? 0 : Number.POSITIVE_INFINITY;
   return Math.abs(a - b) / Math.abs(b);
 }
 
@@ -135,11 +149,20 @@ function inRange(v: number, r: Range): boolean {
 export function validateContent(content: LoadedContent): ContentIssue[] {
   const issues: ContentIssue[] = [];
   const add = (file: string, message: string) => issues.push({ file, message });
+  if (!content || typeof content !== 'object' || !content.files) {
+    add('content/', 'loaded content is missing');
+    return issues;
+  }
 
   // 1. Schemas. Raw records still carry every property, so check those.
   const folders = ['ringClasses', 'starClasses', 'materials', 'provinceStyles'] as const;
   for (const folder of folders) {
-    for (const { file, data } of content.files[folder]) {
+    const entries = content.files[folder];
+    if (!Array.isArray(entries)) {
+      add(folder, `missing loaded entries for ${folder}`);
+      continue;
+    }
+    for (const { file, data } of entries) {
       for (const m of checkSchema(data, SCHEMAS[folder])) add(file, m);
     }
   }
@@ -150,14 +173,12 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
     const seen = new Map<string | number, string>();
     for (const { file, data } of content.files[folder]) {
       const prev = seen.get(data.id);
-      if (prev) add(file, `id ${JSON.stringify(data.id)} is already used by ${prev}`);
+      if (prev !== undefined) add(file, `id ${JSON.stringify(data.id)} is already used by ${prev}`);
       seen.set(data.id, file);
-      const key = 'key' in data ? data.key : data.id;
+      const hasKey = Object.hasOwn(data, 'key');
+      const key = hasKey ? (data as { key: unknown }).key : data.id;
       if (baseName(file) !== String(key)) {
-        add(
-          file,
-          `file name must be "${String(key)}.json" to match its ${'key' in data ? 'key' : 'id'}`,
-        );
+        add(file, `file name must be "${String(key)}.json" to match its ${hasKey ? 'key' : 'id'}`);
       }
     }
   }
@@ -229,7 +250,7 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
       }
       for (const k of ['tintRGB', 'starTint', 'artificialStarTint'] as const) {
         const rgb = ap[k];
-        if (rgb !== undefined && Math.max(rgb[0], rgb[1], rgb[2]) <= 0) {
+        if (rgb !== undefined && !(Math.max(rgb[0], rgb[1], rgb[2]) > 0)) {
           add(file, `atmosphereProfile.${k} must have at least one channel > 0`);
         }
       }

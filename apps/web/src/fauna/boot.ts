@@ -25,8 +25,15 @@ import {
   triggerFaunaScatter,
   type World,
 } from '@arcward/sim';
-import { type FaunaCatalog, type RingContext, ringContext } from '@arcward/worldgen';
+import type { FaunaCatalog, RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
+import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
+import {
+  createFaunaGuideBridge,
+  type FaunaGuideBridge,
+  type FaunaGuideStorageLike,
+} from './guide.ts';
 import {
   createFaunaBatchPacker,
   createFaunaRenderSender,
@@ -58,6 +65,7 @@ export interface FaunaStatusSnapshot {
 
 export interface FaunaController {
   readonly snapshot: FaunaStatusSnapshot | null;
+  readonly quietObserve: boolean;
   stepNow(): FaunaStatusSnapshot | null;
   triggerScatter(radiusM?: number): number;
   unlockAudio(): void;
@@ -70,6 +78,8 @@ export interface AttachFaunaOptions {
   readonly renderPort?: MessagePort | null;
   readonly intervalMs?: number;
   readonly nowMs?: () => number;
+  readonly guideStorage?: FaunaGuideStorageLike | null;
+  readonly discoverRadiusM?: number;
   readonly createAudioController?: (opts: {
     readonly onCue?: (cue: FaunaCueEvent) => void;
     readonly seed?: bigint | number;
@@ -95,14 +105,51 @@ interface MutableWorldAudioInput {
   mono: boolean;
 }
 
+const MIN_INTERVAL_MS = 16;
+const MAX_INTERVAL_MS = 60_000;
+
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     !!pos &&
+    typeof pos === 'object' &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
     Number.isFinite(pos.h)
   );
+}
+
+function isFiniteLook(
+  look: readonly [number, number] | null | undefined,
+): look is [number, number] {
+  return (
+    Array.isArray(look) && look.length >= 2 && Number.isFinite(look[0]) && Number.isFinite(look[1])
+  );
+}
+
+function sanitizeIntervalMs(intervalMs: number | undefined): number {
+  if (intervalMs === 0) return 0;
+  if (typeof intervalMs !== 'number' || !Number.isFinite(intervalMs) || intervalMs < 0) {
+    return FAUNA_DEFAULT_INTERVAL_MS;
+  }
+  return Math.max(MIN_INTERVAL_MS, Math.min(MAX_INTERVAL_MS, Math.floor(intervalMs)));
+}
+
+function safeRingKey(spec: RingSpec): RingKey | null {
+  try {
+    return ringKey(spec);
+  } catch {
+    return null;
+  }
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown and callback errors so all resources clean up.
+  }
 }
 
 function clamp01(x: number): number {
@@ -133,8 +180,18 @@ export function attachFaunaExperience(
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const nowMs = opts.nowMs ?? (() => Date.now());
-  const intervalMs = opts.intervalMs ?? FAUNA_DEFAULT_INTERVAL_MS;
-  const dtS = Math.max(0.01, Math.min(0.25, intervalMs / 1000));
+  const safeNowMs = (): number => {
+    try {
+      const t = nowMs();
+      if (typeof t === 'number' && Number.isFinite(t)) return t;
+    } catch {
+      // Fall back to wall clock when custom clock throws.
+    }
+    return Date.now();
+  };
+  const intervalMs = sanitizeIntervalMs(opts.intervalMs);
+  const effectiveStepMs = intervalMs > 0 ? intervalMs : FAUNA_DEFAULT_INTERVAL_MS;
+  const dtS = Math.max(0.01, Math.min(0.25, effectiveStepMs / 1000));
 
   let stopped = false;
   const simWorld: World = createWorld([SIM_FAUNA_FLAG]);
@@ -143,6 +200,10 @@ export function attachFaunaExperience(
   let lastCatalog: FaunaCatalog | null = null;
   let cachedRenderSpecs: readonly FaunaSpeciesRenderSpec[] = [];
   let lastSnapshot: FaunaStatusSnapshot | null = null;
+  let lastValidPos: RingPos | null = null;
+  let lastState: ReturnType<typeof getFaunaState> = null;
+  let quietObserve = false;
+  let guide: FaunaGuideBridge | null = null;
 
   const packer = createFaunaBatchPacker(FAUNA_MAX_CREATURES);
   const sender: FaunaRenderSender | null = opts.renderPort
@@ -150,8 +211,28 @@ export function attachFaunaExperience(
     : null;
 
   const emitCue = (cue: FaunaCueEvent): void => {
-    if (stopped || !win || typeof CustomEvent !== 'function') return;
-    win.dispatchEvent(new CustomEvent(AUDIO_FAUNA_CUE_EVENT, { detail: cue }));
+    if (stopped || typeof CustomEvent !== 'function') return;
+    if (win) {
+      safeCall(() => {
+        win.dispatchEvent(new CustomEvent(AUDIO_FAUNA_CUE_EVENT, { detail: cue }));
+      });
+    }
+    if (doc) {
+      safeCall(() => {
+        doc.dispatchEvent(
+          new CustomEvent(AUDIO_CAPTIONS_CUE_EVENT, {
+            detail: {
+              kind: `fauna-${cue.kind}`,
+              label: cue.label,
+              direction: cue.direction,
+              pan: cue.pan,
+              intensity: cue.intensity,
+              tsMs: cue.tsMs,
+            },
+          }),
+        );
+      });
+    }
   };
 
   const audio: FaunaAudioController = (
@@ -160,6 +241,17 @@ export function attachFaunaExperience(
     seed: app.spec?.seed,
     onCue: emitCue,
   });
+
+  const a11ySub = subscribeAudioA11yPreferences(
+    (prefs) => {
+      if (stopped) return;
+      audioInput.faunaGain = prefs.ambienceGain;
+      audioInput.mono = prefs.monoAudio;
+      audio.update({ faunaGain: prefs.ambienceGain, mono: prefs.monoAudio }, safeNowMs());
+    },
+    { doc: doc ?? null },
+  );
+  const initialA11y = a11ySub.get();
 
   // Reusable zero-allocation scratch state for steady-state 20 Hz stepping.
   const creaturePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -179,21 +271,36 @@ export function attachFaunaExperience(
     airDensity: 1,
     airThicknessM: AIR_THICKNESS_FALLBACK_M,
     heightM: 0,
-    faunaGain: 1,
-    mono: false,
+    faunaGain: initialA11y.ambienceGain,
+    mono: initialA11y.monoAudio,
   };
 
   const initRing = (spec: RingSpec): void => {
+    const nextKey = safeRingKey(spec);
+    if (!nextKey) return;
     const view = app.readCurrentView?.() ?? app.readLiveView?.();
     const spawnPos: RingPos = isFinitePos(view?.pos) ? view.pos : { ts0: 0, s: 0, u: 0, h: 10 };
-    const spawnLook: readonly [number, number] = view?.look ?? initLook;
+    const spawnLook: readonly [number, number] = isFiniteLook(view?.look) ? view.look : initLook;
 
-    ctx = ringContext(spec);
-    setRing(simWorld, spec, spawnPos, spawnLook);
-    currentRingKey = ringKey(spec);
+    let nextCtx: RingContext;
+    try {
+      nextCtx = sharedMainRingContext(spec);
+      setRing(simWorld, spec, spawnPos, spawnLook);
+    } catch {
+      return;
+    }
+    const prevRingKey = currentRingKey;
+    if (prevRingKey !== null) {
+      sender?.clear(prevRingKey);
+    } else {
+      sender?.clear(nextKey);
+    }
+    ctx = nextCtx;
+    currentRingKey = nextKey;
     lastCatalog = null;
     cachedRenderSpecs = [];
-    sender?.clear(currentRingKey);
+    lastState = null;
+    guide?.resetForRing();
     obs.event('web.fauna.ring', { ring: spec.name });
   };
 
@@ -219,6 +326,19 @@ export function attachFaunaExperience(
     obs.event('web.fauna.start', { ring: app.spec.name });
   }
 
+  guide = createFaunaGuideBridge({
+    win,
+    doc,
+    storage: opts.guideStorage,
+    discoverRadiusM: opts.discoverRadiusM,
+    getSpec: () => app.spec,
+    getPos: () => lastValidPos,
+    getState: () => lastState,
+    onQuietObserveChanged: (enabled) => {
+      quietObserve = enabled;
+    },
+  });
+
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped || !next?.spec) return;
     initRing(next.spec);
@@ -228,7 +348,9 @@ export function attachFaunaExperience(
     if (stopped) return null;
     const spec = app.spec;
     if (!spec) return null;
-    if (!ctx || currentRingKey !== ringKey(spec)) {
+    const specKey = safeRingKey(spec);
+    if (!specKey) return null;
+    if (!ctx || currentRingKey !== specKey) {
       initRing(spec);
     }
     const activeCtx = ctx;
@@ -239,6 +361,7 @@ export function attachFaunaExperience(
     const liveView = app.readLiveView?.() ?? null;
     const pos = currentView?.pos ?? liveView?.pos;
     if (!isFinitePos(pos)) return lastSnapshot;
+    lastValidPos = pos;
 
     const lookYaw = Number.isFinite(currentView?.look?.[0])
       ? (currentView?.look?.[0] as number)
@@ -258,6 +381,7 @@ export function attachFaunaExperience(
     stepFauna(simWorld, dtS);
 
     const state = getFaunaState(simWorld);
+    lastState = state;
     if (!state?.catalog) return lastSnapshot;
     if (lastCatalog !== state.catalog) {
       lastCatalog = state.catalog;
@@ -275,17 +399,22 @@ export function attachFaunaExperience(
     let gliderPanSum = 0;
     let herdPanSum = 0;
     const C = spec.circumferenceM;
+    const hasValidCirc = Number.isFinite(C) && C > 0;
 
     for (let i = 0; i < state.creatureCount; i++) {
       const sp = species[creatures.speciesId[i] as number];
       if (!sp) continue;
-      creaturePos.ts0 = creatures.ts0[i] as number;
-      creaturePos.s = creatures.s[i] as number;
-      creaturePos.u = creatures.u[i] as number;
-      const ds = deltaPosS(pos, creaturePos, C);
-      const du = creaturePos.u - pos.u;
-      const angle = Math.atan2(du, ds);
-      const pan = Math.sin(angle - lookYaw);
+      let pan = 0;
+      if (hasValidCirc) {
+        creaturePos.ts0 = creatures.ts0[i] as number;
+        creaturePos.s = creatures.s[i] as number;
+        creaturePos.u = creatures.u[i] as number;
+        const ds = deltaPosS(pos, creaturePos, C);
+        const du = creaturePos.u - pos.u;
+        const angle = Math.atan2(du, ds);
+        const rawPan = Math.sin(angle - lookYaw);
+        pan = Number.isFinite(rawPan) ? rawPan : 0;
+      }
 
       if (sp.bodyPlan === 'glider') {
         gliderCount++;
@@ -317,7 +446,7 @@ export function attachFaunaExperience(
       AIR_THICKNESS_FALLBACK_M;
     audioInput.heightM = pos.h;
 
-    const audioFrame = audio.updateWorldState(audioInput as FaunaWorldAudioInput, nowMs());
+    const audioFrame = audio.updateWorldState(audioInput as FaunaWorldAudioInput, safeNowMs());
 
     if (sender) {
       const batch = packer.pack(rk, state.creatureCount, creatures, cachedRenderSpecs);
@@ -338,27 +467,44 @@ export function attachFaunaExperience(
       audioFrame,
     };
     lastSnapshot = snapshot;
+    guide?.sync();
 
     if (win && typeof CustomEvent === 'function') {
-      win.dispatchEvent(new CustomEvent(FAUNA_STATE_EVENT, { detail: snapshot }));
+      safeCall(() => win.dispatchEvent(new CustomEvent(FAUNA_STATE_EVENT, { detail: snapshot })));
     }
 
     return snapshot;
   };
 
   stepNow();
-  const timerId = win ? win.setInterval(stepNow, intervalMs) : setInterval(stepNow, intervalMs);
+  const timerId =
+    intervalMs > 0
+      ? win
+        ? win.setInterval(stepNow, intervalMs)
+        : setInterval(stepNow, intervalMs)
+      : undefined;
 
   return {
     get snapshot() {
       return lastSnapshot;
     },
+    get quietObserve() {
+      return quietObserve;
+    },
     stepNow,
     triggerScatter(radiusM = 80): number {
       if (stopped) return 0;
+      const safeRadius = typeof radiusM === 'number' && Number.isFinite(radiusM) ? radiusM : 80;
+      if (safeRadius <= 0) return 0;
       const pos = app.readCurrentView?.()?.pos ?? app.readLiveView?.()?.pos;
       if (!isFinitePos(pos)) return 0;
-      return triggerFaunaScatter(simWorld, pos, radiusM);
+      const effectiveRadius = quietObserve ? safeRadius * 0.35 : safeRadius;
+      const startled = triggerFaunaScatter(simWorld, pos, effectiveRadius);
+      if (startled > 0) {
+        lastState = getFaunaState(simWorld);
+        guide?.sync(true);
+      }
+      return startled;
     },
     unlockAudio(): void {
       if (!stopped) handleUnlock();
@@ -366,18 +512,24 @@ export function attachFaunaExperience(
     stop(): void {
       if (stopped) return;
       stopped = true;
-      if (win) {
-        win.clearInterval(timerId as number);
-      } else {
-        clearInterval(timerId);
+      if (timerId !== undefined) {
+        safeCall(() => {
+          if (win) win.clearInterval(timerId as number);
+          else clearInterval(timerId);
+        });
       }
-      removeUnlockListeners();
-      unsubRing?.();
-      sender?.clear();
-      sender?.close();
-      audio.dispose();
+      safeCall(() => a11ySub.stop());
+      safeCall(removeUnlockListeners);
+      safeCall(unsubRing);
+      safeCall(() => guide?.stop());
+      guide = null;
+      lastState = null;
+      lastValidPos = null;
+      safeCall(() => sender?.clear());
+      safeCall(() => sender?.close());
+      safeCall(() => audio.dispose());
       lastSnapshot = null;
-      obs.event('web.fauna.stop', { ring: currentRingKey ?? 'none' });
+      safeCall(() => obs.event('web.fauna.stop', { ring: currentRingKey ?? 'none' }));
     },
   };
 }

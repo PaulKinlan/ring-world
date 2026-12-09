@@ -2,20 +2,23 @@ import { describe, expect, it } from 'vitest';
 import {
   applyPresetToFlags,
   FLAG_HUB_CATALOG,
+  FLAG_HUB_CONTROLS,
   FLAG_HUB_FLAG,
   FLAG_HUB_MILESTONES,
   FLAG_HUB_PRESETS,
+  FLAG_HUB_WORKBENCHES,
   formatFlagsQuery,
   matchingPresetId,
   normalizeFlagHubDetail,
   normalizeFlagList,
   normalizeFlagToken,
   parseFlagsQuery,
+  sanitizeWorkbenchHref,
   toggleFlagInList,
 } from './types.ts';
 
 describe('ui-flag-hub types & flag list helpers', () => {
-  it('covers all 5 required milestones and preset bundles cleanly', () => {
+  it('covers all 5 required milestones, newly shipped M2-M6 flags, and preset bundles cleanly', () => {
     const coreMilestones = FLAG_HUB_MILESTONES.filter((m) => m.id !== 'other');
     expect(coreMilestones.map((m) => m.id)).toEqual([
       'm2-craft-audio',
@@ -26,13 +29,121 @@ describe('ui-flag-hub types & flag list helpers', () => {
     ]);
     for (const m of coreMilestones) {
       const entries = FLAG_HUB_CATALOG.filter((e) => e.milestone === m.id);
-      expect(entries.length).toBeGreaterThanOrEqual(3);
+      expect(entries.length).toBeGreaterThanOrEqual(8);
+    }
+    const ids = FLAG_HUB_CATALOG.map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).not.toContain(FLAG_HUB_FLAG);
+    for (const entry of FLAG_HUB_CATALOG) {
+      expect(entry.label.trim().length).toBeGreaterThan(0);
+      expect(entry.description.trim().length).toBeGreaterThan(0);
+    }
+    for (const required of [
+      'craft',
+      'models',
+      'chord-drive',
+      'digging',
+      'arch-sightlines',
+      'gear',
+      'audio-stings',
+      'audio-soundscape',
+      'audio-ambience',
+      'fauna',
+      'ecology',
+      'caves-lighting',
+      'underground-caves',
+      'lore-decoder',
+      'transit',
+      'building',
+      'survival',
+      'signal-cairns',
+      'echo-stones',
+      'world-markings',
+      'weather',
+      'weather-precip',
+      'terminator-weather',
+      'overview-plants',
+      'render-hifi',
+      'atmo-hifi',
+      'shader-debug',
+      'system-space',
+      'a11y-settings',
+      'ui-survey-callouts',
+      'mobile-shell',
+    ]) {
+      expect(ids).toContain(required);
     }
     expect(FLAG_HUB_PRESETS.map((p) => p.label)).toEqual([
-      'Living Ring',
-      'Chord Flight',
-      'Survival + Building',
-      'System Space',
+      'M2 Models & Landmarks',
+      'M3 Living Ring',
+      'M4 Shared Worlds & Transit',
+      'M5 Survival & Survey Visor',
+      'M6 Beyond the Ring',
+      'All M2–M6 Showcase',
+    ]);
+    const presetIdSet = new Set<string>();
+    const catalogSet = new Set(ids);
+    for (const preset of FLAG_HUB_PRESETS) {
+      expect(preset.id.length).toBeGreaterThan(0);
+      expect(presetIdSet.has(preset.id)).toBe(false);
+      presetIdSet.add(preset.id);
+      expect(preset.summary.trim().length).toBeGreaterThan(0);
+      expect(preset.flags.length).toBeGreaterThanOrEqual(4);
+      for (const f of preset.flags) {
+        expect(catalogSet.has(f)).toBe(true);
+      }
+    }
+  });
+
+  it('sanitizes interactive workbench quick-links across all 6 packages and M3-M6 render harnesses', () => {
+    expect(FLAG_HUB_WORKBENCHES.length).toBeGreaterThanOrEqual(15);
+    const wbIds = new Set<string>();
+    const hrefs = new Set<string>();
+    for (const wb of FLAG_HUB_WORKBENCHES) {
+      expect(wbIds.has(wb.id)).toBe(false);
+      wbIds.add(wb.id);
+      expect(wb.label.trim().length).toBeGreaterThan(0);
+      expect(wb.pkg.trim().length).toBeGreaterThan(0);
+      expect(wb.summary.trim().length).toBeGreaterThan(0);
+      expect(sanitizeWorkbenchHref(wb.href)).toBe(wb.href);
+      hrefs.add(wb.href);
+    }
+    for (const requiredHref of [
+      '/wb/',
+      '/wb/render/',
+      '/wb/render/hifi.html',
+      '/wb/render/models.html',
+      '/wb/render/fauna.html',
+      '/wb/render/weather.html',
+      '/wb/render/building.html',
+      '/wb/render/caves-lighting.html',
+      '/wb/render/system-space.html',
+      '/wb/worldgen/',
+      '/wb/ui/m3-m6.html',
+      '/wb/ui/',
+      '/wb/audio/',
+      '/wb/light/',
+      '/wb/noise/',
+    ]) {
+      expect(hrefs.has(requiredHref)).toBe(true);
+    }
+    expect(sanitizeWorkbenchHref('/wb/')).toBe('/wb/');
+    expect(sanitizeWorkbenchHref('/wb/ui/m3-m6.html')).toBe('/wb/ui/m3-m6.html');
+    expect(sanitizeWorkbenchHref('/wb/../package.json')).toBe('');
+    expect(sanitizeWorkbenchHref('//evil.example/wb/')).toBe('');
+    expect(sanitizeWorkbenchHref('javascript:alert(1)')).toBe('');
+    expect(sanitizeWorkbenchHref('https://example.com/wb/')).toBe('');
+    expect(sanitizeWorkbenchHref('/other/page.html')).toBe('');
+
+    const normalized = normalizeFlagHubDetail({
+      visible: true,
+      workbenches: [
+        { id: 'bad', label: 'Bad', pkg: 'evil', summary: 'x', href: 'javascript:alert(1)' },
+        { id: 'custom-wb', label: 'Custom WB', pkg: 'ui', summary: 'Safe', href: '/wb/ui/' },
+      ],
+    });
+    expect(normalized.workbenches).toEqual([
+      { id: 'custom-wb', label: 'Custom WB', pkg: 'ui', summary: 'Safe', href: '/wb/ui/' },
     ]);
   });
 
@@ -68,7 +179,7 @@ describe('ui-flag-hub types & flag list helpers', () => {
     expect(keepsHub).toEqual(['flag-hub']);
   });
 
-  it('applies presets preserving flag-hub and unknown custom URL flags', () => {
+  it('applies presets preserving flag-hub and unknown custom URL flags and highlights exact bundles cleanly', () => {
     const preset = FLAG_HUB_PRESETS.find((p) => p.id === 'living-ring');
     expect(preset).toBeTruthy();
     if (!preset) return;
@@ -79,13 +190,86 @@ describe('ui-flag-hub types & flag list helpers', () => {
     expect(applied).toEqual([
       'flag-hub',
       'walking-skeleton',
-      'ecology',
       'fauna',
-      'micro-life',
       'weather',
+      'weather-precip',
+      'terminator-weather',
+      'caves-lighting',
+      'underground-caves',
+      'ecology',
+      'micro-life',
+      'ring-thermals',
       'sky-delighters',
     ]);
     expect(matchingPresetId(applied)).toBe('living-ring');
+
+    // Showcase bundles include all live-bridged M2-M6 flags requested across presets.
+    const showcase = FLAG_HUB_PRESETS.find((p) => p.id === 'tonight-showcase');
+    expect(showcase).toBeDefined();
+    for (const required of [
+      'models',
+      'craft',
+      'digging',
+      'underground-caves',
+      'terminator-weather',
+      'signal-cairns',
+      'echo-stones',
+      'ecology',
+      'survival',
+      'transit',
+    ]) {
+      expect(showcase?.flags).toContain(required);
+    }
+
+    // Every showcase preset resolves cleanly to its own id even when overlaps exist.
+    for (const bundle of FLAG_HUB_PRESETS) {
+      const next = applyPresetToFlags(['flag-hub'], bundle, { keepHubFlag: true });
+      expect(matchingPresetId(next)).toBe(bundle.id);
+    }
+  });
+
+  it('provides valid core bare-/ and active-flag hotkeys metadata with sanitization fallback', () => {
+    const catalogIds = new Set(FLAG_HUB_CATALOG.map((e) => e.id));
+    catalogIds.add(FLAG_HUB_FLAG);
+    const seen = new Set<string>();
+    let coreCount = 0;
+    let flaggedCount = 0;
+
+    for (const ctrl of FLAG_HUB_CONTROLS) {
+      expect(seen.has(ctrl.id)).toBe(false);
+      seen.add(ctrl.id);
+      expect(ctrl.keys.trim().length).toBeGreaterThan(0);
+      expect(ctrl.action.trim().length).toBeGreaterThan(0);
+      expect(ctrl.summary.trim().length).toBeGreaterThan(0);
+      if (ctrl.flag === undefined) {
+        coreCount++;
+      } else {
+        flaggedCount++;
+        expect(catalogIds.has(ctrl.flag)).toBe(true);
+      }
+    }
+    expect(coreCount).toBeGreaterThanOrEqual(6);
+    expect(flaggedCount).toBeGreaterThanOrEqual(20);
+
+    const custom = normalizeFlagHubDetail({
+      visible: true,
+      controls: [
+        { id: '', keys: 'X', action: 'Invalid', summary: 'skip' },
+        {
+          id: 'custom-bind',
+          keys: ' Shift+T ',
+          action: ' Custom ',
+          summary: ' Test ',
+          flag: 'FAUNA',
+        },
+      ],
+    });
+    expect(custom.controls).toEqual([
+      { id: 'custom-bind', keys: 'Shift+T', action: 'Custom', summary: 'Test', flag: 'fauna' },
+    ]);
+
+    const fallback = normalizeFlagHubDetail({ visible: true, controls: [] });
+    expect(fallback.controls).toEqual(FLAG_HUB_CONTROLS);
   });
 
   it('sanitizes malformed event detail payloads and web-flag-hub active/availableFlags bridge cleanly', () => {

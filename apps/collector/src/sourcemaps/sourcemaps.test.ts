@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { fingerprint } from '../lib/fingerprint.ts';
 import { insertStatement, planBatch } from '../routes/obs.ts';
 import { batch } from '../test/samples.ts';
+import { formatResolvedFrame, framePathname } from './frames.ts';
 import {
   createAssetsMapStore,
   decodeMappings,
@@ -13,6 +14,7 @@ import {
   isBlockedSourceMapPath,
   lookupPosition,
   normaliseSourcePath,
+  type ParsedSourceMap,
   parseSourceMap,
   parseStackFrame,
   privateMapPath,
@@ -660,5 +662,69 @@ describe('collector obs ingest wiring and deploy map relocation', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('resolveStack handles non-finite maxFrames safely and preserves tail frames past the cap without extra parsing', async () => {
+    let fetches = 0;
+    const store: SourceMapStore = {
+      async get() {
+        fetches++;
+        return null;
+      },
+    };
+    const tailFrames = Array.from(
+      { length: 25 },
+      (_, i) => `    at f${i} (https://arcward.app/assets/a.js:${i + 1}:1)`,
+    );
+    const stack = ['Error: boom', ...tailFrames].join('\n');
+    const res = await resolveStack(stack, store, { maxFrames: 2 });
+    expect(fetches).toBe(2);
+    expect(res.frames).toHaveLength(2);
+    expect(res.resolved).toBe(stack);
+
+    const nanRes = await resolveStack(stack, store, { maxFrames: Number.NaN });
+    expect(nanRes.frames).toHaveLength(10);
+  });
+
+  it('guards non-string/nullish inputs, NaN maxFrames cap bypass, and throwing stores', async () => {
+    expect(decodeVlqValue(null as unknown as string, 0)).toBeNull();
+    expect(decodeVlqValue('AAAA', -1)).toBeNull();
+    expect(decodeMappings(null as unknown as string)).toEqual([[]]);
+    expect(normaliseSourcePath(null as unknown as string, null as unknown as string)).toBe('');
+    expect(parseSourceMap(null as unknown as string)).toBeNull();
+    expect(lookupPosition(null as unknown as ParsedSourceMap, 1, 1)).toBeNull();
+    expect(framePathname(null as unknown as string)).toBeNull();
+    expect(parseStackFrame(null as unknown as string)).toBeNull();
+    expect(
+      formatResolvedFrame(null as unknown as string, Number.NaN, -2, null as unknown as string),
+    ).toBe('    at <unknown>:0:0');
+    expect(isBlockedSourceMapPath(null as unknown as string)).toBe(true);
+    expect(privateMapPath(null as unknown as string)).toBeNull();
+
+    const nullStore = createAssetsMapStore(
+      null as unknown as Pick<Fetcher, 'fetch'>,
+      'https://arcward.app',
+      null,
+    );
+    expect(await nullStore.get('/assets/main.js')).toBeNull();
+
+    let calls = 0;
+    const throwingStore: SourceMapStore = {
+      async get() {
+        calls++;
+        throw new Error('store offline');
+      },
+    };
+    const bigStack = Array.from(
+      { length: 20 },
+      (_, i) => `    at f${i} (https://arcward.app/assets/a.js:${i + 1}:1)`,
+    ).join('\n');
+    const res = await resolveStack(bigStack, throwingStore, { maxFrames: Number.NaN });
+    expect(res.resolvedCount).toBe(0);
+    expect(calls).toBe(10); // DEFAULT_MAX_RESOLVED_FRAMES, NOT bypassed to 20!
+
+    const nullStackRes = await resolveStack(null as unknown as string, throwingStore, null);
+    expect(nullStackRes.resolved).toBe('');
+    expect(nullStackRes.frames).toEqual([]);
   });
 });

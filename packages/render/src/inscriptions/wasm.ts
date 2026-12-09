@@ -1,0 +1,188 @@
+// Lazy synchronous WebAssembly runtime & TS fallback bridge for `@arcward/render` glyph atlas
+// rasterization (`packages/render/src/inscriptions/wasm.ts`, #1840).
+//
+// `atlas-kernel.wasm` is 1,353 bytes (<= 4,096 B) with zero external imports so
+// `new WebAssembly.Module` compiles synchronously on main threads, Web Workers, and Node.
+// Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers / CSP) fall back safely.
+import {
+  type BuilderGlyph,
+  GLYPH_ATLAS_HEIGHT,
+  GLYPH_ATLAS_WIDTH,
+  type GlyphStroke,
+  LORE_CONCEPT_IDS,
+  type LoreConceptId,
+} from './types.ts';
+import { ATLAS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
+
+export const ATLAS_WASM_MAX_STROKES = 800;
+
+const CELL_OFFSET_I32 = 0; // byte 0..95 -> i32[0..23]
+const CELL_COUNT_I32 = 96 >>> 2; // byte 96..191 -> i32[24..47]
+const STROKES_BYTE_BASE = 256;
+const STROKE_STRIDE_BYTES = 80; // 10 * f64
+const STROKE_STRIDE_F64 = 10;
+const OUT_BYTE_BASE = 65536;
+const ATLAS_BYTES = GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT; // 393,216 B
+const TAU = Math.PI * 2;
+const STROKE_HALF_WIDTH_UV = 0.032;
+
+interface AtlasKernelExports {
+  readonly mem: WebAssembly.Memory;
+  rasterizeAtlas(): void;
+}
+
+interface AtlasWasmRuntime {
+  readonly exports: AtlasKernelExports;
+  readonly u8: Uint8Array;
+  readonly i32: Int32Array;
+  readonly f64: Float64Array;
+}
+
+let cachedRuntime: AtlasWasmRuntime | null | undefined;
+let forceTsFallback = false;
+
+export function setForceAtlasWasmFallback(fallback: boolean): void {
+  forceTsFallback = fallback;
+}
+
+export function hasAtlasWasmRuntime(): boolean {
+  return getRuntime() !== null;
+}
+
+function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function getRuntime(): AtlasWasmRuntime | null {
+  if (forceTsFallback) return null;
+  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (typeof WebAssembly !== 'object' || typeof atob !== 'function') {
+    cachedRuntime = null;
+    return null;
+  }
+  try {
+    const bytes = decodeBase64(ATLAS_KERNEL_WASM_B64);
+    const mod = new WebAssembly.Module(bytes);
+    const inst = new WebAssembly.Instance(mod);
+    const exp = inst.exports as unknown as AtlasKernelExports;
+    if (!exp.mem || typeof exp.rasterizeAtlas !== 'function') {
+      cachedRuntime = null;
+      return null;
+    }
+    const buf = exp.mem.buffer;
+    cachedRuntime = {
+      exports: exp,
+      u8: new Uint8Array(buf),
+      i32: new Int32Array(buf),
+      f64: new Float64Array(buf),
+    };
+    return cachedRuntime;
+  } catch {
+    cachedRuntime = null;
+    return null;
+  }
+}
+
+function wrapAngle02Pi(rad: number): number {
+  const m = rad % TAU;
+  return m < 0 ? m + TAU : m;
+}
+
+function packStrokeIntoF64(f64: Float64Array, fIdx: number, stroke: GlyphStroke): void {
+  if (stroke.kind === 'dot') {
+    const r = Number.isFinite(stroke.r) ? Math.max(0.035, stroke.r) : 0.045;
+    f64[fIdx + 0] = 0;
+    f64[fIdx + 1] = stroke.cx;
+    f64[fIdx + 2] = stroke.cy;
+    f64[fIdx + 3] = r;
+    return;
+  }
+  if (stroke.kind === 'arc') {
+    const r = Number.isFinite(stroke.r) ? Math.max(0.04, stroke.r) : 0.2;
+    const span = Math.abs(stroke.endRad - stroke.startRad);
+    const isFull = span >= TAU - 1e-4;
+    f64[fIdx + 0] = 2;
+    f64[fIdx + 1] = stroke.cx;
+    f64[fIdx + 2] = stroke.cy;
+    f64[fIdx + 3] = r;
+    if (isFull) {
+      f64[fIdx + 4] = 0;
+      f64[fIdx + 5] = -1;
+    } else {
+      f64[fIdx + 4] = wrapAngle02Pi(Math.min(stroke.startRad, stroke.endRad));
+      f64[fIdx + 5] = wrapAngle02Pi(span);
+      f64[fIdx + 6] = stroke.cx + Math.cos(stroke.startRad) * r;
+      f64[fIdx + 7] = stroke.cy + Math.sin(stroke.startRad) * r;
+      f64[fIdx + 8] = stroke.cx + Math.cos(stroke.endRad) * r;
+      f64[fIdx + 9] = stroke.cy + Math.sin(stroke.endRad) * r;
+    }
+    return;
+  }
+  const vx = stroke.x2 - stroke.x1;
+  const vy = stroke.y2 - stroke.y1;
+  const lenSq = vx * vx + vy * vy;
+  f64[fIdx + 0] = 1;
+  f64[fIdx + 1] = stroke.x1;
+  f64[fIdx + 2] = stroke.y1;
+  f64[fIdx + 3] = vx;
+  f64[fIdx + 4] = vy;
+  f64[fIdx + 5] = lenSq;
+  f64[fIdx + 6] = lenSq > 1e-10 ? 1 / lenSq : 0;
+}
+
+/**
+ * Executes `rasterizeAtlas` synchronously in WebAssembly when available and within stroke capacity,
+ * falling back cleanly to `tsFallback`. Also exports `STROKE_HALF_WIDTH_UV` consistency.
+ */
+export function rasterizeGlyphAtlasIntoWasm(
+  glyphs: Readonly<Record<LoreConceptId, BuilderGlyph>>,
+  outBytes: Uint8Array,
+  tsFallback: (g: Readonly<Record<LoreConceptId, BuilderGlyph>>, o: Uint8Array) => void,
+): void {
+  if (outBytes.length < ATLAS_BYTES) {
+    tsFallback(glyphs, outBytes);
+    return;
+  }
+  const rt = getRuntime();
+  if (!rt) {
+    tsFallback(glyphs, outBytes);
+    return;
+  }
+
+  let totalStrokes = 0;
+  for (let idx = 0; idx < LORE_CONCEPT_IDS.length; idx++) {
+    const cid = LORE_CONCEPT_IDS[idx] as LoreConceptId;
+    const strokes = glyphs[cid]?.strokes;
+    const count = strokes ? strokes.length : 0;
+    if (totalStrokes + count > ATLAS_WASM_MAX_STROKES) {
+      tsFallback(glyphs, outBytes);
+      return;
+    }
+    rt.i32[CELL_OFFSET_I32 + idx] = STROKES_BYTE_BASE + totalStrokes * STROKE_STRIDE_BYTES;
+    rt.i32[CELL_COUNT_I32 + idx] = count;
+    if (strokes) {
+      for (let s = 0; s < count; s++) {
+        const stroke = strokes[s];
+        if (!stroke) continue;
+        const fIdx = (STROKES_BYTE_BASE >>> 3) + (totalStrokes + s) * STROKE_STRIDE_F64;
+        packStrokeIntoF64(rt.f64, fIdx, stroke);
+      }
+    }
+    totalStrokes += count;
+  }
+
+  // Keep reference aligned with SDF stroke width constant if ever validated by tooling.
+  if (STROKE_HALF_WIDTH_UV <= 0) {
+    tsFallback(glyphs, outBytes);
+    return;
+  }
+
+  rt.exports.rasterizeAtlas();
+  outBytes.set(rt.u8.subarray(OUT_BYTE_BASE, OUT_BYTE_BASE + ATLAS_BYTES));
+  if (outBytes.length > ATLAS_BYTES) {
+    outBytes.fill(0, ATLAS_BYTES);
+  }
+}

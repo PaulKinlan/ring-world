@@ -2,7 +2,7 @@
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `FLAG_HUB_EVENT`. Zero `style.ts` edits.
 import { h, setAttr, setText } from '../../dom.ts';
-import type { Panel, PanelInstance } from '../../types.ts';
+import type { Panel, PanelInstance, UiApi } from '../../types.ts';
 import {
   applyPresetToFlags,
   FLAG_HUB_APPLY_EVENT,
@@ -11,13 +11,16 @@ import {
   FLAG_HUB_MILESTONES,
   FLAG_HUB_READY_EVENT,
   type FlagHubApplyDetail,
+  type FlagHubControlEntry,
   type FlagHubEntry,
   type FlagHubPanelDetail,
   type FlagHubPreset,
+  type FlagHubWorkbench,
   formatFlagsQuery,
   matchingPresetId,
   normalizeFlagHubDetail,
   normalizeFlagList,
+  sanitizeWorkbenchHref,
   toggleFlagInList,
 } from './types.ts';
 
@@ -59,6 +62,7 @@ button.aw-flaghub-open:hover:not(:disabled) {
   border-color: #baefff;
 }
 dialog.aw-flaghub-dialog {
+  box-sizing: border-box;
   width: min(46rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
@@ -271,29 +275,273 @@ button.aw-flaghub-chip[aria-pressed="true"] {
   font-size: 0.78em;
   color: #cbd7ea;
 }
+.aw-flaghub-workbenches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+  gap: 0.42rem;
+}
+.aw-ui a.aw-flaghub-wb,
+a.aw-flaghub-wb {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  padding: 0.48rem 0.6rem;
+  border-radius: 0.5em;
+  border: 1px solid #5d7ea8;
+  background: #141f32;
+  background-color: #141f32;
+  color: #f4f7fc;
+  text-decoration: none;
+}
+.aw-ui a.aw-flaghub-wb:hover,
+a.aw-flaghub-wb:hover {
+  border-color: #baefff;
+  background: #1c2b45;
+  background-color: #1c2b45;
+}
+.aw-ui a.aw-flaghub-wb:focus-visible,
+a.aw-flaghub-wb:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+.aw-flaghub-wb-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+.aw-flaghub-wb-name {
+  font-size: 0.86em;
+  font-weight: 700;
+  color: #f4f7fc;
+}
+.aw-flaghub-wb-pkg {
+  font-size: 0.72em;
+  font-weight: 700;
+  padding: 0.1em 0.42em;
+  border-radius: 999px;
+  border: 1px solid #5d7ea8;
+  background: #0e1420;
+  color: #bae6fd;
+}
+.aw-flaghub-wb-desc {
+  font-size: 0.76em;
+  line-height: 1.3;
+  color: #d1def0;
+}
+.aw-flaghub-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  margin-bottom: 0.45rem;
+}
+.aw-flaghub-controls-summary {
+  font-size: 0.78em;
+  color: #d1def0;
+}
+.aw-ui button.aw-flaghub-ctrl-filter,
+button.aw-flaghub-ctrl-filter {
+  padding: 0.28em 0.6em;
+  border-radius: 0.45em;
+  border: 1px solid #7292c0;
+  background: #1a2438;
+  background-color: #1a2438;
+  color: #f4f7fc;
+  font-size: 0.76em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-flaghub-ctrl-filter[aria-pressed="true"],
+button.aw-flaghub-ctrl-filter[aria-pressed="true"] {
+  border-color: #9be6ff;
+  background: #16425b;
+  background-color: #16425b;
+  color: #f8fcff;
+}
+.aw-flaghub-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+  gap: 0.42rem;
+}
+.aw-flaghub-ctrl {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.22rem;
+  padding: 0.48rem 0.6rem;
+  border-radius: 0.5em;
+  border: 1px solid #485f85;
+  background: #131b2b;
+  background-color: #131b2b;
+  color: #f4f7fc;
+}
+.aw-flaghub-ctrl[data-active="true"] {
+  border-color: #8ce3ff;
+  background: #163a52;
+  background-color: #163a52;
+  color: #f8fcff;
+}
+.aw-flaghub-ctrl[hidden] {
+  display: none;
+}
+.aw-flaghub-ctrl-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+.aw-flaghub-kbd {
+  display: inline-block;
+  padding: 0.1em 0.42em;
+  border-radius: 0.35em;
+  border: 1px solid #6b89b5;
+  background: #0b101b;
+  color: #f4f7fc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78em;
+  font-weight: 700;
+}
+.aw-flaghub-ctrl-badge {
+  font-size: 0.72em;
+  font-weight: 700;
+  padding: 0.1em 0.42em;
+  border-radius: 999px;
+  border: 1px solid #5b7196;
+  background: #0e1420;
+  color: #d1def0;
+}
+.aw-flaghub-ctrl[data-control-kind="core"] .aw-flaghub-ctrl-badge {
+  border-color: #75b4de;
+  background: #141f32;
+  color: #bae6fd;
+}
+.aw-flaghub-ctrl[data-active="true"][data-control-kind="flag"] .aw-flaghub-ctrl-badge {
+  border-color: #8ce3ff;
+  background: #0b2435;
+  color: #bbf7d0;
+}
+.aw-flaghub-ctrl-action {
+  font-size: 0.85em;
+  font-weight: 700;
+  color: inherit;
+}
+.aw-flaghub-ctrl-desc {
+  font-size: 0.76em;
+  line-height: 1.3;
+  color: #d1def0;
+}
+.aw-ui button.aw-flaghub-open:focus-visible,
+.aw-ui button.aw-flaghub-close:focus-visible,
+.aw-ui button.aw-flaghub-clear:focus-visible,
+.aw-ui button.aw-flaghub-keep:focus-visible,
+.aw-ui button.aw-flaghub-ctrl-filter:focus-visible,
+.aw-ui button.aw-flaghub-preset:focus-visible,
+.aw-ui button.aw-flaghub-chip:focus-visible,
+button.aw-flaghub-open:focus-visible,
+button.aw-flaghub-close:focus-visible,
+button.aw-flaghub-clear:focus-visible,
+button.aw-flaghub-keep:focus-visible,
+button.aw-flaghub-ctrl-filter:focus-visible,
+button.aw-flaghub-preset:focus-visible,
+button.aw-flaghub-chip:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
 @media (forced-colors: active) {
+  dialog.aw-flaghub-dialog {
+    border: 2px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
   .aw-ui button.aw-flaghub-open,
   .aw-ui button.aw-flaghub-close,
   .aw-ui button.aw-flaghub-clear,
   .aw-ui button.aw-flaghub-keep,
+  .aw-ui button.aw-flaghub-ctrl-filter,
   .aw-ui button.aw-flaghub-preset,
   .aw-ui button.aw-flaghub-chip,
-  dialog.aw-flaghub-dialog {
+  button.aw-flaghub-open,
+  button.aw-flaghub-close,
+  button.aw-flaghub-clear,
+  button.aw-flaghub-keep,
+  button.aw-flaghub-ctrl-filter,
+  button.aw-flaghub-preset,
+  button.aw-flaghub-chip {
+    forced-color-adjust: auto;
     border: 2px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-ui a.aw-flaghub-wb,
+  a.aw-flaghub-wb {
+    forced-color-adjust: auto;
+    border: 2px solid LinkText;
+    background: Canvas;
+    color: LinkText;
+  }
+  .aw-flaghub-ctrl,
+  .aw-flaghub-kbd,
+  .aw-flaghub-ctrl-badge {
+    forced-color-adjust: auto;
+    border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
+  .aw-flaghub-ctrl[data-active="true"] {
+    border: 2px solid Highlight;
+  }
   .aw-ui button.aw-flaghub-preset[aria-pressed="true"],
   .aw-ui button.aw-flaghub-chip[aria-pressed="true"],
-  .aw-ui button.aw-flaghub-keep[aria-pressed="true"] {
+  .aw-ui button.aw-flaghub-keep[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-ctrl-filter[aria-pressed="true"],
+  button.aw-flaghub-preset[aria-pressed="true"],
+  button.aw-flaghub-chip[aria-pressed="true"],
+  button.aw-flaghub-keep[aria-pressed="true"],
+  button.aw-flaghub-ctrl-filter[aria-pressed="true"] {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
+  .aw-ui button.aw-flaghub-open:focus-visible,
+  .aw-ui button.aw-flaghub-close:focus-visible,
+  .aw-ui button.aw-flaghub-clear:focus-visible,
+  .aw-ui button.aw-flaghub-keep:focus-visible,
+  .aw-ui button.aw-flaghub-ctrl-filter:focus-visible,
+  .aw-ui button.aw-flaghub-preset:focus-visible,
+  .aw-ui button.aw-flaghub-chip:focus-visible,
+  .aw-ui a.aw-flaghub-wb:focus-visible,
+  button.aw-flaghub-open:focus-visible,
+  button.aw-flaghub-close:focus-visible,
+  button.aw-flaghub-clear:focus-visible,
+  button.aw-flaghub-keep:focus-visible,
+  button.aw-flaghub-ctrl-filter:focus-visible,
+  button.aw-flaghub-preset:focus-visible,
+  button.aw-flaghub-chip:focus-visible,
+  a.aw-flaghub-wb:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-panel.aw-p-flag-hub,
+  .aw-panel.aw-p-flag-hub *,
+  dialog.aw-flaghub-dialog,
+  dialog.aw-flaghub-dialog * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 `;
 
-export interface FlagHubPanelOptions extends FlagHubPanelDetail {
+export interface FlagHubPanelOptions
+  extends FlagHubPanelDetail,
+    Partial<Pick<UiApi, 'exitPointerLock' | 'releaseGameInput'>> {
   readonly onApply?: (detail: FlagHubApplyDetail) => void;
 }
 
@@ -304,18 +552,27 @@ export interface FlagHubPanelHandle {
   destroy(): void;
 }
 
-function injectStyleOnce(): void {
-  if (typeof document === 'undefined' || !document.head) return;
-  if (document.getElementById(STYLE_ID)) return;
-  const style = document.createElement('style');
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  document.head.appendChild(style);
+  host.appendChild(style);
 }
 
-function removeStyle(): void {
-  if (typeof document === 'undefined') return;
-  document.getElementById(STYLE_ID)?.remove();
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  if (prev <= 1) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(STYLE_ID)?.remove();
+  } else {
+    styleUsersByDoc.set(doc, prev - 1);
+  }
 }
 
 export function mountFlagHubPanel(
@@ -329,10 +586,15 @@ export function mountFlagHubPanel(
   let activeFlags: readonly string[] = normalizeFlagList(init.activeFlags);
   let entries: readonly FlagHubEntry[] = init.entries;
   let presets: readonly FlagHubPreset[] = init.presets;
+  let workbenches: readonly FlagHubWorkbench[] = init.workbenches;
+  let controls: readonly FlagHubControlEntry[] = init.controls;
   let note = init.note;
   let urlPreview = init.urlPreview;
+  let showActiveControlsOnly = false;
   let built = false;
+  let styleAcquired = false;
   let destroyed = false;
+  let returnFocusEl: HTMLElement | null = null;
 
   let openBtn: HTMLButtonElement | null = null;
   let dialog: HTMLDialogElement | null = null;
@@ -342,11 +604,19 @@ export function mountFlagHubPanel(
   let extraEl: HTMLElement | null = null;
   let presetSection: HTMLElement | null = null;
   let milestonesSection: HTMLElement | null = null;
+  let controlsSection: HTMLElement | null = null;
+  let controlsSummaryEl: HTMLElement | null = null;
+  let controlsFilterBtn: HTMLButtonElement | null = null;
+  let workbenchSection: HTMLElement | null = null;
 
   const presetButtons = new Map<string, HTMLButtonElement>();
   const chipButtons = new Map<
     string,
     { btn: HTMLButtonElement; badge: HTMLElement; entry: FlagHubEntry }
+  >();
+  const controlRows = new Map<
+    string,
+    { row: HTMLElement; badge: HTMLElement; entry: FlagHubControlEntry }
   >();
 
   const doc = root.ownerDocument ?? document;
@@ -370,17 +640,64 @@ export function mountFlagHubPanel(
     doc.dispatchEvent(new CustomEvent<FlagHubApplyDetail>(FLAG_HUB_APPLY_EVENT, { detail }));
   }
 
-  function openDialog(): void {
-    if (!dialog) return;
-    isOpen = true;
+  function canFocus(el: HTMLElement | null): el is HTMLElement {
+    return Boolean(
+      el?.isConnected && typeof el.focus === 'function' && (!root.hidden || !root.contains(el)),
+    );
+  }
+
+  function restoreFocus(): void {
+    const target = returnFocusEl;
+    returnFocusEl = null;
+    if (destroyed) return;
+    if (canFocus(target)) {
+      try {
+        target.focus();
+        return;
+      } catch {
+        // Fall back to openBtn below.
+      }
+    }
+    if (canFocus(openBtn)) {
+      try {
+        openBtn.focus();
+      } catch {
+        // Ignore focus errors in synthetic DOM environments.
+      }
+    }
+  }
+
+  function releaseControlsForDialog(): void {
     try {
-      if (typeof document !== 'undefined' && document.pointerLockElement) {
-        document.exitPointerLock?.();
+      if (initial.exitPointerLock) {
+        initial.exitPointerLock();
+      } else if (doc.pointerLockElement) {
+        doc.exitPointerLock?.();
       }
     } catch {
       // ignore pointer lock exit failures
     }
-    if (!dialog.open) {
+    try {
+      initial.releaseGameInput?.();
+    } catch {
+      // ignore input release failures
+    }
+  }
+
+  function openDialog(): void {
+    if (!dialog) return;
+    isOpen = true;
+    const alreadyOpen = dialog.open || dialog.hasAttribute('open');
+    if (!alreadyOpen) {
+      const active = doc.activeElement;
+      returnFocusEl =
+        active &&
+        typeof (active as HTMLElement).focus === 'function' &&
+        active !== doc.body &&
+        active !== doc.documentElement
+          ? (active as HTMLElement)
+          : openBtn;
+      releaseControlsForDialog();
       if (typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -394,9 +711,10 @@ export function mountFlagHubPanel(
     if (openBtn) setAttr(openBtn, 'aria-expanded', 'true');
   }
 
-  function closeDialog(): void {
+  function closeDialog(shouldRestoreFocus = true): void {
     isOpen = false;
-    if (dialog) {
+    const wasOpen = Boolean(dialog && (dialog.open || dialog.hasAttribute('open')));
+    if (dialog && wasOpen) {
       if (typeof dialog.close === 'function' && dialog.open) {
         dialog.close();
       } else {
@@ -404,14 +722,22 @@ export function mountFlagHubPanel(
       }
     }
     if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+    if (wasOpen && shouldRestoreFocus) {
+      restoreFocus();
+    } else if (!shouldRestoreFocus) {
+      returnFocusEl = null;
+    }
   }
 
   function rebuildSections(): void {
-    if (!presetSection || !milestonesSection) return;
+    if (!presetSection || !milestonesSection || !workbenchSection) return;
     presetSection.textContent = '';
     milestonesSection.textContent = '';
+    workbenchSection.textContent = '';
+    if (controlsSection) controlsSection.textContent = '';
     presetButtons.clear();
     chipButtons.clear();
+    controlRows.clear();
 
     for (const preset of presets) {
       const btn = h('button', {
@@ -480,12 +806,59 @@ export function mountFlagHubPanel(
       groupEl.append(headEl, chipsWrap);
       milestonesSection.appendChild(groupEl);
     }
+
+    for (const wb of workbenches) {
+      const safeHref = sanitizeWorkbenchHref(wb.href);
+      if (!safeHref) continue;
+      const link = h('a', {
+        class: 'aw-flaghub-wb',
+        'data-flaghub-wb': wb.id,
+        href: safeHref,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+      });
+      const topRow = h('div', { class: 'aw-flaghub-wb-top' });
+      topRow.append(
+        h('span', { class: 'aw-flaghub-wb-name' }, wb.label),
+        h('span', { class: 'aw-flaghub-wb-pkg' }, `${wb.pkg} \u2197`),
+      );
+      link.append(topRow, h('span', { class: 'aw-flaghub-wb-desc' }, wb.summary));
+      workbenchSection.appendChild(link);
+    }
+
+    if (controlsSection) {
+      for (const ctrl of controls) {
+        const row = h('div', {
+          class: 'aw-flaghub-ctrl',
+          role: 'listitem',
+          'data-flaghub-control': ctrl.id,
+          'data-control-kind': ctrl.flag ? 'flag' : 'core',
+          'data-active': ctrl.flag ? 'false' : 'true',
+        });
+        const topRow = h('div', { class: 'aw-flaghub-ctrl-top' });
+        const kbdEl = h('kbd', { class: 'aw-flaghub-kbd' }, ctrl.keys);
+        const badgeEl = h(
+          'span',
+          { class: 'aw-flaghub-ctrl-badge' },
+          ctrl.flag ? `Flag: ${ctrl.flag}` : 'Core',
+        );
+        topRow.append(kbdEl, badgeEl);
+        const actionEl = h('span', { class: 'aw-flaghub-ctrl-action' }, ctrl.action);
+        const descEl = h('span', { class: 'aw-flaghub-ctrl-desc' }, ctrl.summary);
+        row.append(topRow, actionEl, descEl);
+        controlRows.set(ctrl.id, { row, badge: badgeEl, entry: ctrl });
+        controlsSection.appendChild(row);
+      }
+    }
   }
 
   function ensureBuilt(): void {
     if (built) return;
     built = true;
-    injectStyleOnce();
+    if (!styleAcquired) {
+      styleAcquired = true;
+      acquireStyle(doc);
+    }
 
     const titleId = 'aw-flaghub-title';
     openBtn = h('button', {
@@ -570,6 +943,35 @@ export function mountFlagHubPanel(
       'aria-label': 'Milestone preset bundles',
     });
     milestonesSection = h('div', { class: 'aw-flaghub-milestones' });
+    const controlsBar = h('div', { class: 'aw-flaghub-controls-bar' });
+    controlsSummaryEl = h('span', {
+      class: 'aw-flaghub-controls-summary',
+      'data-flaghub-controls-summary': 'true',
+    });
+    controlsFilterBtn = h('button', {
+      type: 'button',
+      class: 'aw-flaghub-ctrl-filter',
+      'data-flaghub-ctrl-filter': 'true',
+      'aria-pressed': 'false',
+    }) as HTMLButtonElement;
+    setText(controlsFilterBtn, 'Active hotkeys only');
+    controlsFilterBtn.addEventListener('click', () => {
+      showActiveControlsOnly = !showActiveControlsOnly;
+      renderDom();
+    });
+    controlsBar.append(controlsSummaryEl, controlsFilterBtn);
+
+    controlsSection = h('div', {
+      class: 'aw-flaghub-controls-grid',
+      'data-flaghub-controls': 'true',
+      role: 'list',
+      'aria-label': 'Controls and active-flag hotkeys reference',
+    });
+    workbenchSection = h('div', {
+      class: 'aw-flaghub-workbenches',
+      role: 'group',
+      'aria-label': 'Interactive package workbenches',
+    });
     extraEl = h('div', { class: 'aw-flaghub-extra', 'data-flaghub-extra': 'true' });
 
     dialog.append(
@@ -579,12 +981,24 @@ export function mountFlagHubPanel(
       presetSection,
       h('div', { class: 'aw-flaghub-section-title' }, 'Flags by Milestone'),
       milestonesSection,
+      h('div', { class: 'aw-flaghub-section-title' }, 'Controls & Active-Flag Hotkeys'),
+      controlsBar,
+      controlsSection,
+      h(
+        'div',
+        { class: 'aw-flaghub-section-title' },
+        'Interactive Workbenches (pnpm dev / pnpm wb)',
+      ),
+      workbenchSection,
       extraEl,
     );
 
     dialog.addEventListener('close', () => {
       isOpen = false;
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+      if (!destroyed && returnFocusEl !== null) {
+        restoreFocus();
+      }
     });
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) closeDialog();
@@ -598,7 +1012,7 @@ export function mountFlagHubPanel(
     if (destroyed) return;
     if (!visible) {
       root.hidden = true;
-      if (isOpen) closeDialog();
+      if (isOpen || dialog?.open || dialog?.hasAttribute('open')) closeDialog();
       return;
     }
 
@@ -647,6 +1061,37 @@ export function mountFlagHubPanel(
       setText(ref.badge, on ? 'On' : 'Off');
     }
 
+    let coreCtrlCount = 0;
+    let flagCtrlCount = 0;
+    let activeFlagCtrlCount = 0;
+    for (const ref of controlRows.values()) {
+      const flag = ref.entry.flag;
+      const isCore = flag === undefined;
+      const on = isCore || activeSet.has(flag);
+      if (isCore) {
+        coreCtrlCount++;
+      } else {
+        flagCtrlCount++;
+        if (on) activeFlagCtrlCount++;
+      }
+      setAttr(ref.row, 'data-active', on ? 'true' : 'false');
+      ref.row.hidden = showActiveControlsOnly && !on;
+      setText(ref.badge, isCore ? 'Core' : on ? `Active · ${flag}` : `Flag: ${flag}`);
+    }
+    if (controlsFilterBtn) {
+      setAttr(controlsFilterBtn, 'aria-pressed', showActiveControlsOnly ? 'true' : 'false');
+      setText(
+        controlsFilterBtn,
+        showActiveControlsOnly ? 'Active hotkeys only: On' : 'Active hotkeys only',
+      );
+    }
+    if (controlsSummaryEl) {
+      setText(
+        controlsSummaryEl,
+        `${coreCtrlCount} bare-\`/\` core · ${activeFlagCtrlCount}/${flagCtrlCount} active flag shortcuts`,
+      );
+    }
+
     if (extraEl) {
       const other = activeFlags.filter((f) => f !== FLAG_HUB_FLAG && !knownIds.has(f));
       if (other.length > 0) {
@@ -666,6 +1111,8 @@ export function mountFlagHubPanel(
     if (destroyed) return;
     const prevEntries = entries;
     const prevPresets = presets;
+    const prevWorkbenches = workbenches;
+    const prevControls = controls;
     const norm = normalizeFlagHubDetail(detail);
     visible = norm.visible;
     if (norm.open !== undefined) isOpen = norm.open;
@@ -676,10 +1123,18 @@ export function mountFlagHubPanel(
       entries = norm.entries;
     }
     if (detail.presets !== undefined) presets = norm.presets;
+    if (detail.workbenches !== undefined) workbenches = norm.workbenches;
+    if (detail.controls !== undefined) controls = norm.controls;
     if (detail.note !== undefined) note = norm.note;
     if (detail.urlPreview !== undefined) urlPreview = norm.urlPreview;
     if (detail.keepHubFlag !== undefined) keepHubFlag = norm.keepHubFlag;
-    if (built && (entries !== prevEntries || presets !== prevPresets)) {
+    if (
+      built &&
+      (entries !== prevEntries ||
+        presets !== prevPresets ||
+        workbenches !== prevWorkbenches ||
+        controls !== prevControls)
+    ) {
       rebuildSections();
     }
     renderDom();
@@ -714,10 +1169,13 @@ export function mountFlagHubPanel(
       if (destroyed) return;
       destroyed = true;
       doc.removeEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
-      closeDialog();
+      closeDialog(false);
       root.hidden = true;
       root.textContent = '';
-      removeStyle();
+      if (styleAcquired) {
+        styleAcquired = false;
+        releaseStyle(doc);
+      }
     },
   };
 }
@@ -728,7 +1186,10 @@ const flagHubPanel: Panel = {
   order: 78,
   mount(ctx): PanelInstance {
     ctx.el.hidden = true;
-    const handle = mountFlagHubPanel(ctx.el);
+    const handle = mountFlagHubPanel(ctx.el, {
+      exitPointerLock: ctx.api.exitPointerLock,
+      releaseGameInput: ctx.api.releaseGameInput,
+    });
     return {
       render() {
         // Driven on demand by FLAG_HUB_EVENT; 0 per-frame work when dormant or idle.

@@ -1,14 +1,27 @@
 // Deterministic unit and measureBudget tests for `?flags=building` runtime bridge
-// (docs/tasks/web-building-flag.md, #1382).
+// (docs/tasks/web-building-flag.md, #1382, #1527).
+import type {
+  BuildingAudioHandle,
+  BuildingAudioParams,
+  StartBuildingAudioOptions,
+} from '@arcward/audio';
 import { fromAbsS, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { A11Y_SETTINGS_CHANGE_EVENT, AUDIO_SOUNDSCAPE_CUE_EVENT } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
+import { AUDIO_A11Y_SETTINGS_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
+import {
+  computeBuildingAcoustics,
+  computeBuildingPartPan,
+  createBuildingAudioBridge,
+} from './audio.ts';
 import { attachBuildingBridge, shouldIgnoreBuildingHotkey, snapBuildingPos } from './boot.ts';
-import { createMemoryBuildingStore } from './store.ts';
+import { createMemoryBuildingStore, sanitizeBuildingRecord } from './store.ts';
 import {
   BUILDING_ACTION_EVENT,
+  BUILDING_AUDIO_CUE_EVENT,
   BUILDING_FLAG,
   BUILDING_GRID_M,
   BUILDING_HUD_EVENT,
@@ -18,6 +31,7 @@ import {
   BUILDING_RENDER_EVENT,
   BUILDING_STEP_H_M,
   type BuildingHudDetail,
+  type BuildingPartRecord,
 } from './types.ts';
 
 function makeStubEnv(clean = false) {
@@ -80,6 +94,10 @@ function makeStubEnv(clean = false) {
       };
       const set = winListeners.get('keydown');
       if (set) for (const fn of set) fn(ev);
+    },
+    dispatchPointerDown() {
+      const set = winListeners.get('pointerdown');
+      if (set) for (const fn of set) fn({ type: 'pointerdown' });
     },
   };
 
@@ -312,6 +330,485 @@ describe('building/boot (#1382)', () => {
     );
     // Real budget: 0.25 ms/call (Rule 9: CI limit is 10x).
     expect(perPackMs).toBeLessThan(2.5);
+    ctrl.stop();
+  });
+
+  it('keeps AudioWorklet gesture-gated, tracks enclosure/a11y/vacuum params, dispatches WCAG captions, and cleans up (#1527)', () => {
+    const store = createMemoryBuildingStore();
+    const env = makeStubEnv(false);
+    const { app, setPos, swapRing } = makeFakeApp('verdant-halo');
+
+    const created: Array<{
+      seed: unknown;
+      active: boolean | undefined;
+      volume: number | undefined;
+      params: Partial<BuildingAudioParams>[];
+      volumes: number[];
+      placements: Array<{ kind: string; pan: number; enclosed: boolean }>;
+      removals: Array<{ kind: string; pan: number }>;
+      stopped: number;
+    }> = [];
+
+    const ctrl = attachBuildingBridge(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+      storage: null,
+      createAudio: (_spec, opts: StartBuildingAudioOptions): BuildingAudioHandle => {
+        const rec = {
+          seed: opts.seed,
+          active: opts.active,
+          volume: opts.volume,
+          params: [opts.initialParams ?? {}],
+          volumes: [] as number[],
+          placements: [] as Array<{ kind: string; pan: number; enclosed: boolean }>,
+          removals: [] as Array<{ kind: string; pan: number }>,
+          stopped: 0,
+        };
+        created.push(rec);
+        let isActive = Boolean(opts.active);
+        const handle: BuildingAudioHandle = {
+          ready: Promise.resolve(),
+          output: null,
+          underruns: null,
+          get active() {
+            return isActive;
+          },
+          setActive(a) {
+            isActive = a;
+            rec.active = a;
+          },
+          setVolume(v) {
+            rec.volumes.push(v);
+          },
+          setParams(p) {
+            rec.params.push({ ...p });
+          },
+          triggerPlacement(kind, pan = 0, enclosed = false) {
+            isActive = true;
+            rec.placements.push({ kind, pan, enclosed });
+            opts.onCue?.({
+              kind,
+              action: 'place',
+              pan,
+              enclosed,
+              caption: `${kind} placed${enclosed ? ' — shelter enclosed' : ''}`,
+            });
+          },
+          triggerRemoval(kind, pan = 0) {
+            isActive = true;
+            rec.removals.push({ kind, pan });
+            opts.onCue?.({
+              kind,
+              action: 'remove',
+              pan,
+              enclosed: false,
+              caption: `${kind} removed`,
+            });
+          },
+          stats: async () => ({ blocks: 0, activeTriggers: 0, totalTriggers: 0, underruns: null }),
+          stop() {
+            isActive = false;
+            rec.stopped++;
+          },
+        };
+        return handle;
+      },
+    });
+
+    // Zero audio context/worklet instantiated before first user gesture!
+    expect(created).toHaveLength(0);
+
+    // Pre-gesture programmatic place still emits WCAG caption once without booting Web Audio.
+    setPos({ ts0: 0, s: 10, u: 0, h: 10 });
+    ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 });
+    expect(created).toHaveLength(0);
+    expect(env.events.filter((e) => e.type === BUILDING_AUDIO_CUE_EVENT)).toHaveLength(1);
+    expect(env.events.filter((e) => e.type === AUDIO_SOUNDSCAPE_CUE_EVENT)).toHaveLength(1);
+
+    // First user gesture unlocks AudioWorklet handle cleanly with existing saved parts active.
+    env.win.dispatchPointerDown();
+    expect(created).toHaveLength(1);
+    expect(created[0]?.active).toBe(true);
+    expect(created[0]?.seed).toBe(app.spec?.seed);
+
+    // Build remaining enclosure parts -> shelter becomes enclosed, sanctuary acoustics & beacon warmth update.
+    for (let i = 0; i < 2; i++) {
+      setPos({ ts0: 0, s: 12 + i * 2, u: 0, h: 10 });
+      env.dispatchAction({
+        action: 'place-part',
+        partKind: 'stone-wall',
+        yawDeg: 0,
+        snapEnabled: true,
+      });
+    }
+    env.dispatchAction({
+      action: 'place-part',
+      partKind: 'roof-slate',
+      yawDeg: 0,
+      snapEnabled: true,
+    });
+    env.dispatchAction({
+      action: 'place-part',
+      partKind: 'shelter-beacon',
+      yawDeg: 0,
+      snapEnabled: true,
+    });
+    const h0 = created[0];
+    const lastParams = h0?.params.at(-1);
+    if (!h0 || !lastParams) throw new Error('expected unlocked AudioWorklet handle and params');
+    expect(h0.placements.at(-1)?.enclosed).toBe(true);
+    expect(lastParams.shelterEnclosure).toBe(1);
+    expect(lastParams.beaconWarmth).toBeGreaterThan(0.5);
+    expect(lastParams.windStrength).toBeGreaterThan(0);
+
+    // Live a11y changes route into mono + volume smoothly.
+    env.doc.dispatchEvent({
+      type: A11Y_SETTINGS_CHANGE_EVENT,
+      detail: { monoAudio: true, effectsGain: 0.4 },
+    });
+    expect(h0.params.at(-1)?.mono).toBe(true);
+    expect(h0.volumes.at(-1)).toBeCloseTo(0.22, 6);
+
+    // Removal triggers exactly 1 cue pair.
+    const cuesBeforeRemove = env.events.filter((e) => e.type === AUDIO_SOUNDSCAPE_CUE_EVENT).length;
+    env.dispatchAction({ action: 'remove-nearest' });
+    expect(h0.removals).toHaveLength(1);
+    expect(
+      env.events.filter((e) => e.type === AUDIO_SOUNDSCAPE_CUE_EVENT).length - cuesBeforeRemove,
+    ).toBe(1);
+
+    // Ring swap stops previous handle cleanly and restarts on next ring with updated seed.
+    swapRing('pale-ash');
+    expect(h0.stopped).toBe(1);
+    expect(created).toHaveLength(2);
+    expect(created[1]?.seed).toBe(app.spec?.seed);
+
+    ctrl.stop();
+    expect(created[1]?.stopped).toBe(1);
+  });
+
+  it('computes seam-wrapped viewer-relative pan, vacuum wind=0, and acoustic sync within Rule-9 budget', async () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const viewPos = { ts0: 0, s: 2, u: 0, h: 10 };
+    const rightPos = fromAbsS(spec.circumferenceM - 1, spec.circumferenceM);
+    // Part at u = +4 sits strictly to the right at yaw = 0, shifting left at yaw = PI.
+    expect(
+      computeBuildingPartPan({ ...rightPos, u: 4, h: 10 }, viewPos, 0, spec.circumferenceM),
+    ).toBeGreaterThan(0.4);
+    expect(
+      computeBuildingPartPan({ ...rightPos, u: 4, h: 10 }, viewPos, Math.PI, spec.circumferenceM),
+    ).toBeLessThan(-0.4);
+
+    // Vacuum ring zeroes windStrength and reports airDensity <= 0.005.
+    const vacuumSpec = { ...spec, atmosphere: { ...spec.atmosphere, density: 0 } };
+    const vacOut = computeBuildingAcoustics(
+      [],
+      { sheltered: false, shelterCenter: null, radiusM: 0, wallCount: 0, roofCount: 0 },
+      vacuumSpec,
+      viewPos,
+      false,
+    );
+    expect(vacOut.windStrength).toBe(0);
+    expect(vacOut.airDensity).toBe(0);
+
+    // Benchmark 512-part acoustic parameter derivation cleanly via measureBudget.
+    const parts512: BuildingPartRecord[] = Array.from({ length: BUILDING_MAX_PARTS }, (_, i) => ({
+      id: i + 1,
+      kind: i % 8 === 0 ? 'shelter-beacon' : 'stone-wall',
+      kindId:
+        i % 8 === 0 ? BUILDING_PART_KIND_ID['shelter-beacon'] : BUILDING_PART_KIND_ID['stone-wall'],
+      pos: { ts0: 0, s: (i % 32) * 2, u: Math.floor(i / 32) * 2, h: 10 },
+      yawRad: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1,
+      enclosed: false,
+      patina: 0,
+      seed: i + 1,
+      createdTick: 0,
+    }));
+    const shelter = {
+      sheltered: true,
+      shelterCenter: viewPos,
+      radiusM: 12,
+      wallCount: 400,
+      roofCount: 60,
+    };
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < 40; i++)
+          computeBuildingAcoustics(parts512, shelter, spec, viewPos, false);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
+    const perCallMs = m.normalisedMs / 40;
+    console.info(
+      `[web-building] computeBuildingAcoustics(512): ${perCallMs.toFixed(4)} ms/call (raw=${(m.ms / 40).toFixed(4)} ms, factor=${m.runnerFactor.toFixed(2)})`,
+    );
+    // Real budget: 0.25 ms/call (Rule 9: CI limit is 10x).
+    expect(perCallMs).toBeLessThan(2.5);
+  });
+
+  it('detects enclosed shelter away from an earlier stray beacon, assigns unique IDs across removals, guards non-finite pos, and deduplicates saved IDs (#1708)', () => {
+    const store = createMemoryBuildingStore();
+    const env = makeStubEnv(false);
+    const { app, setPos } = makeFakeApp('verdant-halo');
+    const ctrl = attachBuildingBridge(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store,
+    });
+
+    // Place a stray beacon far away first (0, 0), then build a complete shelter at s = 100 m.
+    expect(ctrl.placePartAt('shelter-beacon', { ts0: 0, s: 0, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 100, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 102, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 104, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 106, u: 0, h: 10 })).toBe(true);
+    expect(ctrl.placePartAt('roof-slate', { ts0: 0, s: 102, u: 0, h: 13 })).toBe(true);
+
+    const snap = ctrl.getState();
+    expect(snap.enclosedShelter.sheltered).toBe(true);
+    expect(snap.enclosedShelter.wallCount).toBe(4);
+    expect(snap.enclosedShelter.roofCount).toBe(1);
+
+    // Non-finite positions are rejected cleanly without mutating state.
+    expect(ctrl.placePartAt('stone-wall', { ts0: Number.NaN, s: 0, u: 0, h: 10 })).toBe(false);
+    expect(ctrl.getState().count).toBe(6);
+
+    // Removing the stray beacon and placing a new part assigns a unique monotonic ID (no collision with ID 6).
+    setPos({ ts0: 0, s: 0, u: 0, h: 10 });
+    env.dispatchAction({ action: 'remove-nearest' });
+    expect(ctrl.placePartAt('alloy-strut', { ts0: 0, s: 108, u: 0, h: 10 })).toBe(true);
+    const saved = store.load(snap.ringKey);
+    const ids = saved.parts.map((p) => p.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(Math.max(...ids)).toBe(7);
+
+    // sanitizeBuildingRecord deduplicates IDs and replaces MAX_SAFE_INTEGER IDs without hanging
+    // even when a saved part has id = MAX_SAFE_INTEGER - 1 followed by duplicates/invalid IDs.
+    const nearMax = Number.MAX_SAFE_INTEGER - 1;
+    const sanitized = sanitizeBuildingRecord(
+      {
+        version: 1,
+        parts: [
+          null,
+          { id: nearMax, kind: 'stone-wall', pos: { ts0: 0, s: 0, u: 0, h: 0 } },
+          { id: nearMax, kind: 'roof-slate', pos: { ts0: 0, s: 2, u: 0, h: 3 } },
+          { id: 0, kind: 'alloy-strut', pos: { ts0: 0, s: 4, u: 0, h: 0 } },
+          {
+            id: Number.MAX_SAFE_INTEGER,
+            kind: 'shelter-beacon',
+            pos: { ts0: 0, s: 6, u: 0, h: 0 },
+          },
+        ],
+      },
+      'ring-x',
+    );
+    expect(sanitized.parts).toHaveLength(4);
+    expect(new Set(sanitized.parts.map((p) => p.id)).size).toBe(4);
+    expect(sanitized.parts.every((p) => p.id > 0 && p.id < Number.MAX_SAFE_INTEGER)).toBe(true);
+
+    // Loading a ring containing near-MAX_SAFE_INTEGER + ID 1 allocates collision-free ID 2.
+    const nearMaxStore = createMemoryBuildingStore();
+    nearMaxStore.save({ version: 1, ringKey: snap.ringKey, parts: sanitized.parts });
+    const env3 = makeStubEnv(false);
+    const { app: app3 } = makeFakeApp('verdant-halo');
+    const ctrl3 = attachBuildingBridge(app3, {
+      doc: env3.doc as unknown as Document,
+      win: env3.win as unknown as Window,
+      store: nearMaxStore,
+    });
+    expect(ctrl3.placePartAt('stone-wall', { ts0: 0, s: 8, u: 0, h: 0 })).toBe(true);
+    const saved3 = nearMaxStore.load(snap.ringKey);
+    const ids3 = saved3.parts.map((p) => p.id);
+    expect(new Set(ids3).size).toBe(ids3.length);
+    expect(ids3.every((id) => id > 0 && id < Number.MAX_SAFE_INTEGER)).toBe(true);
+    ctrl3.stop();
+
+    ctrl.stop();
+  });
+
+  it('streams placed shelter batches from attachBuildingBridge over renderPort into attachBuildingRenderBridge and clears on stop()', async () => {
+    const { app } = makeFakeApp('amber-reach');
+    const env = makeStubEnv();
+    const channel = new MessageChannel();
+    const { attachBuildingRenderBridge } = await import('./render-bridge.ts');
+    const scopeListeners = new Set<(ev: MessageEvent) => void>();
+    const hooks = attachBuildingRenderBridge({
+      addEventListener: ((_t: string, fn: (ev: MessageEvent) => void) => {
+        scopeListeners.add(fn);
+      }) as Parameters<typeof attachBuildingRenderBridge>[0]['addEventListener'],
+    });
+    for (const fn of scopeListeners) {
+      fn({ data: { __arcwardBuildingRenderPort: true, port: channel.port2 } } as MessageEvent);
+    }
+
+    const received: Array<{ count: number } | null> = [];
+    hooks.onPasses?.(
+      [
+        {
+          name: 'building',
+          order: 212,
+          init: async () => {},
+          encode: () => {},
+          destroy: () => {},
+          setBuildingBatch(b: { count: number } | null) {
+            received.push(b ? { count: b.count } : null);
+          },
+        } as unknown as Parameters<NonNullable<typeof hooks.onPasses>>[0][number],
+      ],
+      app.spec as NonNullable<typeof app.spec>,
+    );
+
+    const ctrl = attachBuildingBridge(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      enableAudio: false,
+      storage: null,
+      renderPort: channel.port1,
+    });
+
+    ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0);
+    ctrl.placePartAt('roof-slate', { ts0: 0, s: 12, u: 0, h: 12 }, 90);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received.at(-1)?.count).toBe(2);
+
+    ctrl.stop();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received.at(-1)).toBeNull();
+    channel.port2.close();
+  });
+
+  it('hardens stub-doc Shift+B hotkeys, live a11y replay, tampered/mutated stores, NaN positions, and throwing listeners', () => {
+    // 1. Minimal document lacking querySelector does NOT block Shift+B hotkey.
+    const minimalDoc = new EventTarget() as unknown as Document;
+    expect(
+      shouldIgnoreBuildingHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          code: 'KeyB',
+          target: { tagName: 'BODY', isContentEditable: false },
+        } as unknown as KeyboardEvent,
+        minimalDoc,
+      ),
+    ).toBe(false);
+
+    // 2. Store rejects array/tampered records, prototype pollution keys, and isolates caller mutations.
+    const memStore = createMemoryBuildingStore();
+    expect(sanitizeBuildingRecord([], 'r-bad').parts).toHaveLength(0);
+    const firstPart: BuildingPartRecord = {
+      id: 1,
+      kind: 'stone-wall',
+      kindId: BUILDING_PART_KIND_ID['stone-wall'],
+      pos: { ts0: 0, s: 10, u: 0, h: 10 },
+      yawRad: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1,
+      enclosed: false,
+      patina: 0,
+      seed: 7,
+      createdTick: 0,
+    };
+    const savedParts: BuildingPartRecord[] = [firstPart];
+    memStore.save({ version: 1, ringKey: 'ring-iso', parts: savedParts });
+    firstPart.pos.s = Number.NaN;
+    savedParts.push({ ...firstPart, id: 99 });
+    const reloaded = memStore.load('ring-iso');
+    expect(reloaded.parts).toHaveLength(1);
+    expect(reloaded.parts[0]?.pos.s).toBe(10);
+
+    // 3. building/audio handles AUDIO_A11Y_SETTINGS_EVENT replay, invalid circumferenceM, and post-stop safety.
+    const doc = new EventTarget() as unknown as Document;
+    const win = new EventTarget() as unknown as Window;
+    const captions: unknown[] = [];
+    const origDispatch = doc.dispatchEvent.bind(doc);
+    doc.dispatchEvent = (ev: Event) => {
+      origDispatch(ev);
+      if (ev.type === AUDIO_CAPTIONS_CUE_EVENT) throw new Error('caption boom');
+      return true;
+    };
+    doc.addEventListener(AUDIO_CAPTIONS_CUE_EVENT, (ev) => {
+      captions.push((ev as CustomEvent).detail);
+    });
+    const audio = createBuildingAudioBridge({
+      doc,
+      win,
+      enableAudio: false,
+      storage: null,
+    });
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_A11Y_SETTINGS_EVENT, {
+        detail: { active: true, preferences: { monoAudio: true, effectsGain: 0.25 } },
+      }),
+    );
+    const spec = ringSpecFromName('amber-reach').spec;
+    const synced = audio.sync(
+      [],
+      { sheltered: false, shelterCenter: null, radiusM: 0, wallCount: 0, roofCount: 0 },
+      spec,
+      undefined,
+    );
+    expect(synced.mono).toBe(true);
+    expect(
+      computeBuildingPartPan({ ts0: 0, s: 10, u: 2, h: 0 }, { ts0: 0, s: 0, u: 0, h: 0 }, 0, 0),
+    ).toBe(0);
+    audio.onPlace(
+      'stone-wall',
+      { ts0: 0, s: 10, u: 2, h: 0 },
+      { sheltered: false, shelterCenter: null, radiusM: 0, wallCount: 0, roofCount: 0 },
+      spec,
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      0,
+    );
+    expect(captions).toHaveLength(1);
+    audio.stop();
+    doc.dispatchEvent(
+      new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, {
+        detail: { monoAudio: false, effectsGain: 1 },
+      }),
+    );
+
+    // 4. boot controller ignores tampered BUILDING_ACTION_EVENT fields & isolates store/DOM/render faults.
+    const throwingEnv = makeStubEnv(false);
+    const origStubDispatch = throwingEnv.doc.dispatchEvent.bind(throwingEnv.doc);
+    throwingEnv.doc.dispatchEvent = (ev: { type: string; detail?: unknown }) => {
+      if (ev.type === BUILDING_HUD_EVENT || ev.type === BUILDING_RENDER_EVENT) {
+        throw new Error('dom boom');
+      }
+      return origStubDispatch(ev);
+    };
+    const { app } = makeFakeApp('amber-reach');
+    const ctrl = attachBuildingBridge(app, {
+      doc: throwingEnv.doc as unknown as Document,
+      win: throwingEnv.win as unknown as Window,
+      enableAudio: false,
+      storage: null,
+      store: {
+        load: () => {
+          throw new Error('load fail');
+        },
+        save: () => {
+          throw new Error('save fail');
+        },
+      },
+      onRenderSync: () => {
+        throw new Error('render callback fail');
+      },
+    });
+    throwingEnv.dispatchAction({
+      action: 'select-part',
+      partKind: '__proto__' as unknown as 'stone-wall',
+    });
+    expect(ctrl.getState().count).toBe(0);
+    expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0)).toBe(true);
     ctrl.stop();
   });
 });

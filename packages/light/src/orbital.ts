@@ -20,6 +20,7 @@ import {
   safeHalfWidthOverR,
   safeNonNeg,
 } from './sanitize.ts';
+import { evalOrbitalLightWasmInto } from './wasm/runtime.ts';
 
 /** One full rotation is one day. */
 export function orbitalDayLengthS(orbit: OrbitalLight): number {
@@ -53,7 +54,7 @@ export function orbitalTimeForDayFraction(
 export function orbitalDuskDurationS(spec: RingSpec, orbit: OrbitalLight): number {
   const dayS = orbitalDayLengthS(orbit);
   if (dayS <= 0) return 0;
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
   const cosTilt = dcos(safeFinite(orbit.tiltRad, 0));
   if (cosTilt <= alpha) return 0.5 * dayS;
   const q = Math.min(1, alpha / cosTilt);
@@ -61,15 +62,15 @@ export function orbitalDuskDurationS(spec: RingSpec, orbit: OrbitalLight): numbe
   return (halfAngle / Math.PI) * dayS;
 }
 
-/** Evaluates orbital light into `out` without allocating. */
-export function orbitalLightInto(
+/** Pure TypeScript fallback evaluator for Scheme B orbital lighting (#1599). */
+export function orbitalLightIntoTs(
   spec: RingSpec,
   orbit: OrbitalLight,
   sNorm: number,
   timeS: number,
   out: LightSample,
 ): LightSample {
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
   const tiltRad = safeFinite(orbit.tiltRad, 0);
   const cosTilt = dcos(tiltRad);
   const sinTilt = dsin(tiltRad);
@@ -92,6 +93,20 @@ export function orbitalLightInto(
   return out;
 }
 
+/** Evaluates orbital light into `out` without allocating. */
+export function orbitalLightInto(
+  spec: RingSpec,
+  orbit: OrbitalLight,
+  sNorm: number,
+  timeS: number,
+  out: LightSample,
+): LightSample {
+  if (evalOrbitalLightWasmInto(spec, sNorm, timeS, out.sunDirLocal, out)) {
+    return out;
+  }
+  return orbitalLightIntoTs(spec, orbit, sNorm, timeS, out);
+}
+
 /** Packs orbital light parameters into the 16-float uniform block. */
 export function orbitalPackUniforms(
   spec: RingSpec,
@@ -99,7 +114,7 @@ export function orbitalPackUniforms(
   timeS: number,
   out: Float32Array,
 ): void {
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
   const tiltRad = safeFinite(orbit.tiltRad, 0);
   // Reduce spin phase modulo 2pi in float64 before writing float32 uniforms.
   const spinPhaseRad = safeDayFrac(timeS, orbit.dayLengthS, orbit.phase) * TWO_PI;
@@ -114,7 +129,7 @@ export function orbitalPackUniforms(
   out[4] = dcos(tiltRad);
   out[5] = dsin(tiltRad);
   out[6] = spinPhaseRad;
-  out[7] = tiltRad;
+  out[7] = Number.isFinite(Math.fround(tiltRad)) ? tiltRad : 0;
 
   // light[2]: twilight thresholds
   out[8] = ORBITAL_TWILIGHT_LO;

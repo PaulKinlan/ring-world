@@ -16,6 +16,7 @@ const BUCKET_COUNT: u32 = 320u;
 const CURSOR_OFFSET: u32 = 320u;
 const BASE_OFFSET: u32 = 640u;
 const IMPOSTOR_ARGS_U32_OFFSET: u32 = 1280u; // 256 * 5 u32s for mesh DrawIndexedIndirectArgs
+const IMPOSTOR_INDEXED_ARGS_U32_OFFSET: u32 = 1536u; // + 64 * 4 u32s of DrawIndirectArgs
 const MAX_INSTANCES_PER_TILE: u32 = 4096u;
 const PLANT_TILE_EDGE_M: f32 = 256.0;
 const MAX_PACKED_SCALE: f32 = 16.0;
@@ -330,8 +331,11 @@ fn csClear(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 
+const CHUNK_MASK_OFFSET: u32 = 960u;
+
 var<workgroup> localCounts: array<atomic<u32>, 320>;
-var<workgroup> wgAnyVisible: atomic<u32>;
+var<workgroup> wgLaneMasks: array<atomic<u32>, 2>;
+var<workgroup> wgScatterMask: array<u32, 2>;
 
 @compute @workgroup_size(64)
 fn csCount(
@@ -351,12 +355,15 @@ fn csCount(
   let hasSimple = (tileMask & 2u) != 0u;
   let hasImp = (tileMask & 4u) != 0u;
   if (!(hasFull || hasSimple || hasImp)) {
+    if (localId.x < 2u) {
+      atomicStore(&counters[CHUNK_MASK_OFFSET + wgId.x * 2u + localId.x], 0u);
+    }
     return;
   }
 
   let activeVars = min(cfg.countsAndCaps.x, MAX_VARIANTS);
-  if (localId.x == 0u) {
-    atomicStore(&wgAnyVisible, 0u);
+  if (localId.x < 2u) {
+    atomicStore(&wgLaneMasks[localId.x], 0u);
   }
   if (localId.x < activeVars) {
     if (hasFull) {
@@ -379,7 +386,7 @@ fn csCount(
     let ev = evaluatePacked(tile, raw, false);
     let m = ev.bucketMask;
     if (m != 0u) {
-      atomicStore(&wgAnyVisible, 1u);
+      atomicOr(&wgLaneMasks[localId.x >> 5u], 1u << (localId.x & 31u));
       if ((m & 1u) != 0u) { atomicAdd(&localCounts[ev.variantSlot], 1u); }
       if ((m & 2u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS + ev.variantSlot], 1u); }
       if ((m & 4u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS * 2u + ev.variantSlot], 1u); }
@@ -389,7 +396,13 @@ fn csCount(
   }
   workgroupBarrier();
 
-  if (atomicLoad(&wgAnyVisible) == 0u) {
+  if (localId.x < 2u) {
+    atomicStore(
+      &counters[CHUNK_MASK_OFFSET + wgId.x * 2u + localId.x],
+      atomicLoad(&wgLaneMasks[localId.x]),
+    );
+  }
+  if ((atomicLoad(&wgLaneMasks[0]) | atomicLoad(&wgLaneMasks[1])) == 0u) {
     return;
   }
   if (localId.x < activeVars) {
@@ -499,6 +512,17 @@ fn csPrefixSum(@builtin(local_invocation_id) localId: vec3<u32>) {
     indirectArgs[impArgBase + 1u] = grantedImp;
     indirectArgs[impArgBase + 2u] = 0u;
     indirectArgs[impArgBase + 3u] = 0u;
+
+    // Indexed 4-corner quad args (6 indices) used by TreePass. Skipped when the bound buffer
+    // only holds the non-indexed block, so smaller test buffers are never written out of range.
+    let impIdxArgBase = IMPOSTOR_INDEXED_ARGS_U32_OFFSET + lid * 5u;
+    if (impIdxArgBase + 4u < arrayLength(&indirectArgs)) {
+      indirectArgs[impIdxArgBase + 0u] = 6u;
+      indirectArgs[impIdxArgBase + 1u] = grantedImp;
+      indirectArgs[impIdxArgBase + 2u] = 0u;
+      indirectArgs[impIdxArgBase + 3u] = 0u;
+      indirectArgs[impIdxArgBase + 4u] = 0u;
+    }
   }
 }
 
@@ -517,6 +541,16 @@ fn csScatter(
   @builtin(local_invocation_id) localId: vec3<u32>,
 ) {
   if (wgId.x >= cfg.countsAndCaps.y) {
+    return;
+  }
+  if (localId.x < 2u) {
+    wgScatterMask[localId.x] = atomicLoad(&counters[CHUNK_MASK_OFFSET + wgId.x * 2u + localId.x]);
+  }
+  workgroupBarrier();
+  if ((wgScatterMask[0] | wgScatterMask[1]) == 0u) {
+    return;
+  }
+  if ((wgScatterMask[localId.x >> 5u] & (1u << (localId.x & 31u))) == 0u) {
     return;
   }
   let packedChunk = chunks[wgId.x];

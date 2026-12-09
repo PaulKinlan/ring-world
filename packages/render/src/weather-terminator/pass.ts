@@ -233,8 +233,10 @@ export class TerminatorWeatherPass implements RenderPass {
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
     if (shared && !shared.hasDepth) {
-      const rawW = hifiCtx.targets?.internalWidth ?? ctx.width;
-      const rawH = hifiCtx.targets?.internalHeight ?? ctx.height;
+      const tW = hifiCtx.targets?.internalWidth;
+      const tH = hifiCtx.targets?.internalHeight;
+      const rawW = tW !== undefined && Number.isFinite(tW) && tW >= 1 ? tW : ctx.width;
+      const rawH = tH !== undefined && Number.isFinite(tH) && tH >= 1 ? tH : ctx.height;
       const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
@@ -253,14 +255,15 @@ export class TerminatorWeatherPass implements RenderPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    const rp = ctx.encoder.beginRenderPass(this.#passDesc);
+    let rp: GPURenderPassEncoder | undefined;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
     } finally {
-      rp.end();
+      rp?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
     this.lastDrawn = true;

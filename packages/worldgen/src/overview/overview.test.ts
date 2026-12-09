@@ -186,5 +186,10 @@ describe('worldgen overview', () => {
     expect(() => overviewTexelCoords(0, 0, 0, 32)).toThrow(RangeError);
     expect(() => overviewTexelCoords(0, 0, 64, Number.NaN)).toThrow(RangeError);
     expect(() => overviewTexelCoords(Number.NaN, 0, 64, 32)).toThrow(RangeError);
+    expect(() => overviewSize(null as unknown as typeof spec)).toThrow(RangeError);
+    expect(() => generateOverview(null as unknown as typeof ctx, 64, 32)).toThrow(RangeError);
+    expect(() =>
+      generateOverview(ctx, 64, 32, [0] as unknown as readonly [number, number]),
+    ).toThrow(RangeError);
   });
 });

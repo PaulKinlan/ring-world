@@ -107,11 +107,22 @@ describe('water look validation catches', () => {
     expect(resolveWaterLook(loadedWaterLooks, refs, 'x').key).toBe(DEFAULT_WATER_LOOK);
   });
 
-  it('a duplicate key', () => {
+  it('a duplicate key (including empty filename keys, #1977)', () => {
     const dup = loadWaterLooks({
       'a/default.json': { ...good, key: 'default' },
       'b/default.json': { ...good, key: 'default' },
     });
     expect(formatIssues(validateWaterLooks(dup, { provinceStyles: [] }))).toMatch(/already used/);
+
+    const emptyKeyDup = loadWaterLooks({
+      '': { ...good, key: 'default' },
+      'b/default.json': { ...good, key: 'default' },
+    });
+    expect(formatIssues(validateWaterLooks(emptyKeyDup, { provinceStyles: [] }))).toMatch(
+      /already used/,
+    );
+    expect(loadWaterLooks(null as never).looks).toEqual([]);
+    expect(validateWaterLooks(null as never, { provinceStyles: [] }).length).toBeGreaterThan(0);
+    expect(resolveWaterLook(loadedWaterLooks, null as never, 'x').key).toBe(DEFAULT_WATER_LOOK);
   });
 });

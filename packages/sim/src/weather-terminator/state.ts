@@ -65,16 +65,25 @@ export function terminatorWeatherEnabled(world: { flags: ReadonlySet<string> }):
   return world.flags.has(TERMINATOR_WEATHER_FLAG);
 }
 
+function clearRuntimeState(rt: TerminatorWeatherRuntime): void {
+  rt.hasSample = false;
+  rt.hasClimate = false;
+  rt.lastRing = null;
+  rt.lastPhase = 'none';
+  rt.surfaceH = 0;
+}
+
 /**
  * Latest evaluated `TerminatorMicroclimateSample` for `world`, or `null` when
- * `?flags=terminator-weather` is absent, no ring is attached, or no tick has run yet.
+ * `?flags=terminator-weather` is absent, no ring is attached, ring switched, or no tick has run yet.
  */
 export function getTerminatorWeatherState(
   world: World,
 ): Readonly<TerminatorMicroclimateSample> | null {
   if (!world.flags.has(TERMINATOR_WEATHER_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
-  return rt?.hasSample ? rt.sample : null;
+  if (!rt?.hasSample || rt.lastRing !== world.ring) return null;
+  return rt.sample;
 }
 
 /**
@@ -95,17 +104,24 @@ export function setTerminatorWeatherClimateProvider(
  * O(1) zero-allocation no-op when `?flags=terminator-weather` is disabled.
  */
 export function stepTerminatorWeather(world: World): void {
-  if (!world.flags.has(TERMINATOR_WEATHER_FLAG)) return;
+  if (!world.flags.has(TERMINATOR_WEATHER_FLAG)) {
+    const existing = runtimes.get(world);
+    if (
+      existing &&
+      (existing.hasSample ||
+        existing.hasClimate ||
+        existing.lastRing !== null ||
+        existing.lastPhase !== 'none')
+    ) {
+      clearRuntimeState(existing);
+    }
+    return;
+  }
 
   const ring = world.ring;
   if (!ring) {
     const existing = runtimes.get(world);
-    if (existing) {
-      existing.hasSample = false;
-      existing.hasClimate = false;
-      existing.lastRing = null;
-      existing.lastPhase = 'none';
-    }
+    if (existing) clearRuntimeState(existing);
     return;
   }
 
@@ -119,6 +135,8 @@ export function stepTerminatorWeather(world: World): void {
     !Number.isFinite(ring.radiusM) ||
     ring.radiusM <= 0
   ) {
+    const existing = runtimes.get(world);
+    if (existing) clearRuntimeState(existing);
     return;
   }
 
@@ -127,11 +145,14 @@ export function stepTerminatorWeather(world: World): void {
   const ringChanged = rt.lastRing !== ring;
   if (ringChanged) {
     rt.lastRing = ring;
+    rt.hasSample = false;
     rt.hasClimate = false;
+    rt.lastPhase = 'none';
     rt.surfaceH = 0;
   }
 
-  if (!isFiniteRingPos(pos)) {
+  const rawAbsSM = pos.ts0 * TILE_BASE_M + pos.s;
+  if (!isFiniteRingPos(pos) || !Number.isFinite(rawAbsSM)) {
     evaluateTerminatorMicroclimateInto(
       ring,
       Number.NaN,
@@ -143,10 +164,14 @@ export function stepTerminatorWeather(world: World): void {
       rt.sample,
     );
     rt.hasSample = true;
+    if (rt.lastPhase !== 'none') {
+      obs.event('weather_terminator.phase', { phase: 'none' });
+      rt.lastPhase = 'none';
+    }
     return;
   }
 
-  const absSM = floorMod(pos.ts0 * TILE_BASE_M + pos.s, C);
+  const absSM = floorMod(rawAbsSM, C);
   const sNorm = absSM / C;
   const uNorm = Math.min(1, Math.max(-1, pos.u / (W * 0.5)));
 
@@ -155,7 +180,8 @@ export function stepTerminatorWeather(world: World): void {
     const ds = deltaPosS(rt.climateOrigin, pos, C);
     const du = pos.u - rt.climateOrigin.u;
     const distM = DEFAULT_TERMINATOR_WEATHER_TUNING.climateRefreshDistM;
-    if (ds * ds + du * du > distM * distM) {
+    const distSq = ds * ds + du * du;
+    if (!(distSq <= distM * distM)) {
       needClimateRefresh = true;
     }
   }
@@ -168,19 +194,23 @@ export function stepTerminatorWeather(world: World): void {
       const ctx = sharedRingContext(ring);
       climateInto(ctx, sNorm, uNorm, rt.climate);
       const groundH = defaultGroundForRing(ring).heightAt(pos.ts0, pos.s, pos.u);
-      rt.surfaceH = Number.isFinite(groundH) ? Math.max(0, groundH) : 0;
+      rt.surfaceH = Number.isFinite(groundH) ? groundH : 0;
     } else {
       rt.climate.rainMm = 900;
       rt.climate.tempC = 14;
       rt.climate.wetness = 0.45;
       rt.surfaceH = 0;
     }
+    if (!Number.isFinite(rt.climate.wetness)) rt.climate.wetness = 0.45;
+    if (!Number.isFinite(rt.climate.tempC)) rt.climate.tempC = 14;
+    if (!Number.isFinite(rt.climate.rainMm)) rt.climate.rainMm = 0;
     copyPos(pos, rt.climateOrigin);
     rt.hasClimate = true;
   }
 
   const sampleH = world.view.mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h;
-  const aglM = Math.max(0, sampleH - rt.surfaceH);
+  const rawAglM = sampleH - rt.surfaceH;
+  const aglM = Number.isFinite(rawAglM) ? Math.max(0, rawAglM) : 0;
 
   rt.evalOpts.wetness = rt.climate.wetness;
   rt.evalOpts.tempC = rt.climate.tempC;

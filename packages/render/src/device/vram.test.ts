@@ -407,4 +407,125 @@ describe('VramGovernor', () => {
     expect(hooks.internalScale?.('hero', 16)).toBe(0.72);
     tracker.detach();
   });
+
+  it('guards prototype keys, >2^32 mip dims, null descriptors, backward clock jumps, and throwing telemetry (#1913)', () => {
+    // Prototype keys must never return Object.prototype functions (which caused NaN -> 0 bytes).
+    expect(formatBlockLayout('astc-toString-unorm')).toEqual({
+      blockWidth: 4,
+      blockHeight: 4,
+      bytesPerBlock: 16,
+    });
+    expect(
+      estimateTextureBytes({
+        size: { width: 64, height: 64 },
+        format: 'astc-toString-unorm' as GPUTextureFormat,
+        usage: 0,
+      }),
+    ).toBe(16 * 16 * 16);
+    expect(formatBlockLayout('toString')).toEqual({
+      blockWidth: 1,
+      blockHeight: 1,
+      bytesPerBlock: 4,
+    });
+    expect(formatBlockLayout(null as unknown as string)).toEqual({
+      blockWidth: 1,
+      blockHeight: 1,
+      bytesPerBlock: 4,
+    });
+    expect(classifyVramSubsystem(123 as unknown as string)).toBe('other');
+    expect(vramCeilingForQuality('toString' as unknown as 'low')).toBe(VRAM_CEILING_BYTES.low);
+
+    // Null/malformed descriptors and >2^32 extents / extreme buffer sizes must stay finite & accurate.
+    expect(estimateTextureBytes(null as unknown as GPUTextureDescriptor)).toBe(0);
+    expect(
+      estimateTextureBytes({
+        size: null as unknown as GPUExtent3D,
+        format: 'rgba8unorm',
+        usage: 0,
+      }),
+    ).toBe(0);
+    expect(estimateBufferBytes(null as unknown as GPUBufferDescriptor)).toBe(0);
+    expect(estimateBufferBytes({ size: Number.POSITIVE_INFINITY, usage: 0 })).toBe(0);
+    expect(Number.isFinite(estimateBufferBytes({ size: Number.MAX_VALUE, usage: 0 }))).toBe(true);
+    // 2^33 x 1 r8unorm with 2 mips: level 0 = 2^33, level 1 = 2^32 (must not wrap via >>> to 0 -> 1).
+    expect(
+      estimateTextureBytes({
+        size: { width: 2 ** 33, height: 1 },
+        format: 'r8unorm',
+        mipLevelCount: 2,
+        usage: 0,
+      }),
+    ).toBe(2 ** 33 + 2 ** 32);
+
+    // Backward clock jump must not permanently stall VramTracker.maybeReport or VramGovernor recovery.
+    const nowMs = 10_000;
+    const { device } = makeMockDevice();
+    const tracker = attachVramTracker(device, { reportIntervalMs: 1500, now: () => nowMs });
+    expect(tracker.subsystemBytes('toString' as unknown as 'other')).toBe(0);
+    expect(tracker.maybeReport(10_000)).toBe(true);
+    // Clock resets back to 100 -> rebases #lastReportMs so 1600 emits normally.
+    expect(tracker.maybeReport(100)).toBe(false);
+    expect(tracker.maybeReport(1600)).toBe(true);
+
+    const gov = new VramGovernor({
+      tracker,
+      quality: 'high',
+      ceilingBytes: 1000,
+      dwellMs: 3000,
+      now: () => nowMs,
+    });
+    const b = device.createBuffer({ label: 'terrain.big', size: 960, usage: 0 });
+    expect(gov.evaluate(10_000).pressure).toBe('critical');
+    b.destroy();
+    // Begin recovery at t=10_500, then clock jumps backward to t=200 -> must rebase & recover at t=3200.
+    expect(gov.evaluate(10_500).pressure).toBe('critical');
+    expect(gov.evaluate(200).pressure).toBe('critical');
+    expect(gov.evaluate(3199).pressure).toBe('critical');
+    expect(gov.evaluate(3200).pressure).toBe('high');
+    tracker.detach();
+
+    // Throwing clock inside VramTracker must never hide created resources or skip origDestroy().
+    let origBufDestroyed = 0;
+    let origTexDestroyed = 0;
+    const dev2 = {
+      lost: new Promise<GPUDeviceLostInfo>(() => {}),
+      createTexture(desc: GPUTextureDescriptor): GPUTexture {
+        return {
+          label: desc.label ?? '',
+          destroy() {
+            origTexDestroyed++;
+          },
+        } as unknown as GPUTexture;
+      },
+      createBuffer(desc: GPUBufferDescriptor): GPUBuffer {
+        return {
+          label: desc.label ?? '',
+          size: desc.size,
+          destroy() {
+            origBufDestroyed++;
+          },
+        } as unknown as GPUBuffer;
+      },
+      destroy() {},
+    } as unknown as GPUDevice;
+    const tracker2 = attachVramTracker(dev2, {
+      now: () => {
+        throw new Error('clock boom');
+      },
+    });
+    const tex = dev2.createTexture({
+      label: 'terrain.t',
+      size: [8, 8],
+      format: 'rgba8unorm',
+      usage: 0,
+    });
+    const buf = dev2.createBuffer({ label: 'terrain.b', size: 64, usage: 0 });
+    expect(tracker2.totalBytes).toBe(8 * 8 * 4 + 64);
+    tex.destroy();
+    buf.destroy();
+    expect(origTexDestroyed).toBe(1);
+    expect(origBufDestroyed).toBe(1);
+    expect(tracker2.totalBytes).toBe(0);
+    tracker2.detach();
+  });
 });

@@ -122,7 +122,7 @@ interface TerrainKernelRuntime {
   readonly matHeights: Float32Array;
   readonly matWaterSurf: Float32Array;
   readonly matOut: Uint8Array;
-  lastRingKey: string;
+  lastCtx: RingContext | null;
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -210,7 +210,7 @@ function getRuntime(): TerrainKernelRuntime | null {
       matHeights: new Float32Array(buffer, 200704, TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES),
       matWaterSurf: new Float32Array(buffer, 218688, TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES),
       matOut: new Uint8Array(buffer, 235648, TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES),
-      lastRingKey: '',
+      lastCtx: null,
     };
     return runtime;
   } catch {
@@ -224,11 +224,30 @@ export function isTerrainWasmAvailable(): boolean {
   return getRuntime() !== null;
 }
 
+const HEIGHT_COUNT = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+const MATERIAL_COUNT = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+
 function ensureRingTables(rt: TerrainKernelRuntime, ctx: RingContext): boolean {
+  if (rt.lastCtx === ctx) return true;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||
     styleCount > MAX_PROVINCE_STYLES ||
+    ctx.provinceCdf.length < styleCount ||
+    !Number.isInteger(ctx.builderPeriodS) ||
+    ctx.builderPeriodS <= 0 ||
+    !Number.isInteger(ctx.provincePeriodS) ||
+    ctx.provincePeriodS <= 0 ||
+    !Number.isInteger(ctx.localPeriodS) ||
+    ctx.localPeriodS <= 0 ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    ctx.invTilesAround0 <= 0 ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    ctx.invHalfWidthM <= 0 ||
+    !Number.isFinite(ctx.builderSeaOffset) ||
+    !Number.isFinite(ctx.builderSkew) ||
+    !Number.isFinite(ctx.builderBandPhase) ||
+    !Number.isFinite(ctx.builderBandAmp) ||
     ctx.builderOctaves.octaves !== BUILDER_OCTAVE_COUNT ||
     ctx.builderOctaves.gain !== BUILDER_GAIN ||
     ctx.builderOctaves.firstPeriodY !== 0 ||
@@ -238,8 +257,8 @@ function ensureRingTables(rt: TerrainKernelRuntime, ctx: RingContext): boolean {
   ) {
     return false;
   }
-  if (rt.lastRingKey === ctx.ringKey) return true;
 
+  rt.lastCtx = null;
   for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
     rt.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
   }
@@ -257,7 +276,7 @@ function ensureRingTables(rt: TerrainKernelRuntime, ctx: RingContext): boolean {
     rt.styleRidge[i] = s.ridgeWeight;
     rt.styleTerrace[i] = s.terraceStepM;
   }
-  rt.lastRingKey = ctx.ringKey;
+  rt.lastCtx = ctx;
   return true;
 }
 
@@ -274,6 +293,19 @@ export function fillTileBaseHeightsWasm(
   step: number,
   octaveEnd: number,
 ): Float64Array | null {
+  if (
+    !colTs0 ||
+    !colS ||
+    colTs0.length < TILE_HEIGHT_SAMPLES ||
+    colS.length < TILE_HEIGHT_SAMPLES ||
+    !Number.isInteger(octaveEnd) ||
+    octaveEnd < 0 ||
+    octaveEnd > TERRAIN_OCTAVES ||
+    !Number.isFinite(baseTuVert) ||
+    !Number.isFinite(step)
+  ) {
+    return null;
+  }
   const rt = getRuntime();
   if (rt === null || !ensureRingTables(rt, ctx)) return null;
 
@@ -295,8 +327,12 @@ export function fillTileBaseHeightsWasm(
   const rowYL = rt.rowYL;
 
   for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
-    const tilePosS = (colTs0[col] as number) + (colS[col] as number) * INV_TILE_BASE;
+    const cTs = colTs0[col] as number;
+    const cS = colS[col] as number;
+    if (!Number.isFinite(cTs) || !Number.isFinite(cS)) return null;
+    const tilePosS = cTs + cS * INV_TILE_BASE;
     let sNorm = tilePosS * invTilesAround0;
+    if (!Number.isFinite(sNorm)) return null;
     if (sNorm >= 1) sNorm = 0;
     colSNorm[col] = sNorm;
     colXB[col] = sNorm * builderPeriodS;
@@ -307,6 +343,7 @@ export function fillTileBaseHeightsWasm(
 
   for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
     const u = (baseTuVert + (row - 1)) * step;
+    if (!Number.isFinite(u)) return null;
     const uNorm = u * invHalfW;
     rowUNorm[row] = uNorm;
     evalBuilderRowTerms(builderSkew, builderBandPhase, builderBandAmp, uNorm, rowBuilderScratch);
@@ -316,16 +353,21 @@ export function fillTileBaseHeightsWasm(
     rowYL[row] = u * INV_LOCAL_CELL0;
   }
 
-  rt.exports.fillTileBaseHeights(
-    builderPeriodS,
-    ctx.builderSeaOffset,
-    ctx.provincePeriodS,
-    ctx.provinceSeed | 0,
-    ctx.provinceStyles.length,
-    localPeriodS,
-    octaveEnd,
-    LOCAL_OCTAVE_NORM,
-  );
+  try {
+    rt.exports.fillTileBaseHeights(
+      builderPeriodS,
+      ctx.builderSeaOffset,
+      ctx.provincePeriodS,
+      ctx.provinceSeed | 0,
+      ctx.provinceStyles.length,
+      localPeriodS,
+      octaveEnd,
+      LOCAL_OCTAVE_NORM,
+    );
+  } catch {
+    rt.lastCtx = null;
+    return null;
+  }
   return rt.outBaseH;
 }
 
@@ -342,6 +384,21 @@ export function classifyTileMaterialsWasm(
   step: number,
   outMaterial: Uint8Array,
 ): boolean {
+  if (
+    !heights ||
+    heights.length < HEIGHT_COUNT ||
+    (hasWater && (!waterSurface || waterSurface.length < MATERIAL_COUNT)) ||
+    !outMaterial ||
+    outMaterial.length < MATERIAL_COUNT ||
+    !Number.isFinite(step) ||
+    step <= 0 ||
+    !Number.isFinite(baseTuVert) ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    !Number.isFinite(ctx.waterLevelM) ||
+    !Number.isFinite(ctx.foundationBandM)
+  ) {
+    return false;
+  }
   const rt = getRuntime();
   if (rt === null) return false;
 
@@ -352,24 +409,32 @@ export function classifyTileMaterialsWasm(
     rowSnowLine[vy] = snowLineForUAbs(Math.abs(u * invHalfW));
   }
 
-  rt.matHeights.set(heights);
+  rt.matHeights.set(heights.length === HEIGHT_COUNT ? heights : heights.subarray(0, HEIGHT_COUNT));
   if (hasWater) {
-    rt.matWaterSurf.set(waterSurface);
+    rt.matWaterSurf.set(
+      waterSurface.length === MATERIAL_COUNT
+        ? waterSurface
+        : waterSurface.subarray(0, MATERIAL_COUNT),
+    );
   }
 
   const ids = ctx.materialIds;
-  rt.exports.classifyTileMaterials(
-    0.5 / step,
-    ctx.waterLevelM,
-    ctx.foundationBandM,
-    hasWater ? 1 : 0,
-    ids.water,
-    ids.sand,
-    ids.grass,
-    ids.rock,
-    ids.snow,
-    ids.foundation,
-  );
+  try {
+    rt.exports.classifyTileMaterials(
+      0.5 / step,
+      ctx.waterLevelM,
+      ctx.foundationBandM,
+      hasWater ? 1 : 0,
+      ids.water,
+      ids.sand,
+      ids.grass,
+      ids.rock,
+      ids.snow,
+      ids.foundation,
+    );
+  } catch {
+    return false;
+  }
   outMaterial.set(rt.matOut);
   return true;
 }

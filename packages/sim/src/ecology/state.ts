@@ -36,6 +36,12 @@ import {
   type EcologyLocalSample,
   type EcologySimOptions,
 } from './types.ts';
+import {
+  type BatchSampleSummaryOutput,
+  createBatchSampleSummaryOutput,
+  markSimEcologyGridDirty,
+  sampleAndSummarizeBatch,
+} from './wasm/index.ts';
 
 const Q16_INV = 1 / 65_536;
 const DAMAGE_INV = 1 / ECOLOGY_Q_MAX;
@@ -117,6 +123,7 @@ function flushQueuedImpulses(rt: EcologyRuntime): void {
       applyCellDelta(grid, d.col, d.row, d.speciesSlot, d.deltaQ16);
     }
     rt.queuedDeltas.length = 0;
+    markSimEcologyGridDirty(grid);
   }
   if (rt.queuedDamages.length > 0) {
     for (let i = 0; i < rt.queuedDamages.length; i++) {
@@ -125,13 +132,21 @@ function flushQueuedImpulses(rt: EcologyRuntime): void {
       setCellDamage(grid, dmg.col, dmg.row, dmg.damageQ16);
     }
     rt.queuedDamages.length = 0;
+    markSimEcologyGridDirty(grid);
   }
 }
 
 function ensureGrid(world: World, rt: EcologyRuntime): EcologyGrid | null {
   const ring = world.ring;
-  if (!ring || !isFullRingSpec(ring)) {
-    if (rt.grid !== null) resetGridState(rt);
+  if (
+    !ring ||
+    !isFullRingSpec(ring) ||
+    !Number.isFinite(ring.circumferenceM) ||
+    ring.circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0
+  ) {
+    if (rt.grid !== null || rt.ring !== null) resetGridState(rt);
     return null;
   }
   if (rt.ring === ring && rt.grid !== null) {
@@ -165,6 +180,25 @@ function resolveColsPerTick(opts: EcologySimOptions, totalCols: number): number 
   return Math.min(totalCols, Math.floor(raw));
 }
 
+function resolveNormS(ring: RingSpec, pos: RingPos): number {
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return 0;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
+  const tiles = C / TILE_BASE_M;
+  const wrappedTs0 = Number.isFinite(tiles) && tiles > 0 ? floorMod(pos.ts0, tiles) : 0;
+  const rawS = wrappedTs0 * TILE_BASE_M + floorMod(pos.s, C);
+  if (!Number.isFinite(rawS)) return 0;
+  const sAbs = floorMod(rawS, C);
+  return Number.isFinite(sAbs) ? sAbs / C : 0;
+}
+
+function resolveNormU(ring: RingSpec, pos: RingPos): number {
+  const halfW = ring.widthM * 0.5;
+  return Number.isFinite(halfW) && halfW > 0 && Number.isFinite(pos.u)
+    ? Math.max(-1, Math.min(1, pos.u / halfW))
+    : 0;
+}
+
 function populateLocalSample(
   grid: EcologyGrid,
   ring: RingSpec,
@@ -173,16 +207,13 @@ function populateLocalSample(
   out: EcologyLocalSample,
 ): EcologyLocalSample {
   const { cols, rows, speciesCount } = grid.layout;
-  const rawS = pos.ts0 * TILE_BASE_M + pos.s;
-  const sAbs = Number.isFinite(rawS) ? floorMod(rawS, ring.circumferenceM) : 0;
-  const sNorm = ring.circumferenceM > 0 ? sAbs / ring.circumferenceM : 0;
-  const halfW = ring.widthM * 0.5;
-  const uNorm = halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
+  const sNorm = resolveNormS(ring, pos);
+  const uNorm = resolveNormU(ring, pos);
 
   sampleEcologyInto(grid, sNorm, uNorm, out.densities);
 
-  const col = Math.min(cols - 1, Math.floor(sNorm * cols));
-  const row = Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows));
+  const col = Math.max(0, Math.min(cols - 1, Math.floor(sNorm * cols)));
+  const row = Math.max(0, Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows)));
   const cell = col * rows + row;
   const dmgQ16 = grid.damageQ16[cell] ?? 0;
 
@@ -269,6 +300,7 @@ export function queueEcologyDelta(
   }
   if (!grid.inStep) {
     applyCellDelta(grid, col, row, speciesSlot, deltaQ16);
+    markSimEcologyGridDirty(grid);
     return true;
   }
   if (rt.queuedDeltas.length >= ECOLOGY_SIM_MAX_QUEUED_IMPULSES) return false;
@@ -295,6 +327,7 @@ export function queueEcologyDamage(
   if (!grid) return false;
   if (!grid.inStep) {
     setCellDamage(grid, col, row, damageQ16);
+    markSimEcologyGridDirty(grid);
     return true;
   }
   if (rt.queuedDamages.length >= ECOLOGY_SIM_MAX_QUEUED_IMPULSES) return false;
@@ -307,7 +340,13 @@ export function queueEcologyDamage(
  * `?flags=ecology` is absent from `world.flags`.
  */
 export function stepEcologySim(world: World): void {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG)) return;
+  if (!world.flags.has(ECOLOGY_SIM_FLAG)) {
+    const existing = runtimes.get(world);
+    if (existing && (existing.grid !== null || existing.ring !== null)) {
+      resetGridState(existing);
+    }
+    return;
+  }
   const rt = getOrCreateRuntime(world);
   const grid = ensureGrid(world, rt);
   if (!grid || !rt.ring) return;
@@ -319,11 +358,12 @@ export function stepEcologySim(world: World): void {
     rt.hasClock = true;
   } else if (nowS >= rt.lastClockS) {
     const elapsedS = nowS - rt.lastClockS;
-    if (elapsedS >= grid.stepGameS) {
+    if (Number.isFinite(grid.stepGameS) && grid.stepGameS > 0 && elapsedS >= grid.stepGameS) {
       const rawSteps = Math.floor(elapsedS / grid.stepGameS);
       const stepsDue = Math.min(8, rawSteps);
       rt.pendingSteps = Math.min(16, rt.pendingSteps + stepsDue);
-      rt.lastClockS += rawSteps * grid.stepGameS;
+      const nextClock = rt.lastClockS + rawSteps * grid.stepGameS;
+      rt.lastClockS = Number.isFinite(nextClock) ? Math.min(nowS, nextClock) : nowS;
     }
   } else {
     // Clock rewound (e.g. jump or reset): re-anchor without double-stepping.
@@ -344,6 +384,7 @@ export function stepEcologySim(world: World): void {
     }
     if (rt.cursorCol >= cols) {
       commitEcologyStep(grid);
+      markSimEcologyGridDirty(grid);
       rt.cursorCol = 0;
       if (rt.pendingSteps > 0) rt.pendingSteps--;
       flushQueuedImpulses(rt);
@@ -391,6 +432,39 @@ export function sampleLocalEcologyAt(
   return populateLocalSample(rt.grid, rt.ring, pos, rt.season, target);
 }
 
+/**
+ * Samples and summarises an array of `RingPos` probes in one WAT/WASM batch pass (with
+ * incremental dirty-tracked resident caching and `workerd`-safe TypeScript fallback).
+ */
+export function sampleLocalEcologyBatch(
+  world: World,
+  positions: readonly RingPos[],
+  coordsScratch?: Float32Array,
+  batchOut?: BatchSampleSummaryOutput,
+): BatchSampleSummaryOutput | null {
+  const rt = activeRuntime(world);
+  const grid = rt?.grid;
+  const ring = rt?.ring;
+  if (!grid || !ring || !Array.isArray(positions)) return null;
+  const n = positions.length;
+  const { speciesCount } = grid.layout;
+  const out = batchOut ?? createBatchSampleSummaryOutput(n, speciesCount);
+  if (n <= 0) return out;
+  const coords =
+    coordsScratch && coordsScratch.length >= n * 2 ? coordsScratch : new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const pos = positions[i];
+    if (!pos) {
+      coords[i * 2] = 0;
+      coords[i * 2 + 1] = 0;
+      continue;
+    }
+    coords[i * 2] = resolveNormS(ring, pos);
+    coords[i * 2 + 1] = resolveNormU(ring, pos);
+  }
+  return sampleAndSummarizeBatch(grid, coords, n, out);
+}
+
 /** Returns compact diagnostic status for the frame-sliced driver, or `null` when dormant. */
 export function getEcologyDriverStatus(world: World): EcologyDriverStatus | null {
   const rt = activeRuntime(world);
@@ -425,6 +499,7 @@ export function exportEcologySnapshot(world: World): Uint8Array | null {
       stepEcologyCols(grid, rt.cursorCol, remaining, rt.options.stepConfig);
     }
     commitEcologyStep(grid);
+    markSimEcologyGridDirty(grid);
     rt.cursorCol = 0;
     if (rt.pendingSteps > 0) rt.pendingSteps--;
     flushQueuedImpulses(rt);
@@ -447,6 +522,7 @@ export function importEcologySnapshot(world: World, bytes: Uint8Array): boolean 
   grid.inStep = false;
   try {
     decodeEcologyStateInto(bytes, grid);
+    markSimEcologyGridDirty(grid);
   } catch (err) {
     grid.inStep = prevInStep;
     rt.cursorCol = prevCursor;

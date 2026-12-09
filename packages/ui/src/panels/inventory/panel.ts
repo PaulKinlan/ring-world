@@ -313,25 +313,85 @@ button.aw-inv-drop:disabled {
   font-size: 0.75em;
   color: #cbd7ea;
 }
-@media (forced-colors: active) {
+.aw-ui button.aw-inv-open:focus-visible,
+.aw-ui button.aw-inv-close:focus-visible,
+.aw-ui button.aw-inv-tab:focus-visible,
+.aw-ui button.aw-inv-slot:focus-visible,
+.aw-ui button.aw-inv-use:focus-visible,
+.aw-ui button.aw-inv-craft:focus-visible,
+.aw-ui button.aw-inv-drop:focus-visible,
+.aw-ui button.aw-inv-overflow:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.aw-inv-dialog,
+  .aw-inv-weight-fill,
   .aw-ui button.aw-inv-open,
-  .aw-ui button.aw-inv-tab[aria-pressed="true"],
-  .aw-ui button.aw-inv-slot[aria-pressed="true"],
+  .aw-ui button.aw-inv-close,
+  .aw-ui button.aw-inv-tab,
+  .aw-ui button.aw-inv-slot,
   .aw-ui button.aw-inv-use,
   .aw-ui button.aw-inv-craft,
-  dialog.aw-inv-dialog {
+  .aw-ui button.aw-inv-drop,
+  .aw-ui button.aw-inv-overflow {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  dialog.aw-inv-dialog,
+  .aw-inv-weight-bar {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 2px solid ButtonText;
+  }
+  .aw-inv-weight-fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .aw-ui button.aw-inv-open,
+  .aw-ui button.aw-inv-close,
+  .aw-ui button.aw-inv-tab,
+  .aw-ui button.aw-inv-slot,
+  .aw-ui button.aw-inv-use,
+  .aw-ui button.aw-inv-craft,
+  .aw-ui button.aw-inv-drop,
+  .aw-ui button.aw-inv-overflow {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-inv-tab[aria-pressed="true"],
+  .aw-ui button.aw-inv-slot[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-inv-open:focus-visible,
+  .aw-ui button.aw-inv-close:focus-visible,
+  .aw-ui button.aw-inv-tab:focus-visible,
+  .aw-ui button.aw-inv-slot:focus-visible,
+  .aw-ui button.aw-inv-use:focus-visible,
+  .aw-ui button.aw-inv-craft:focus-visible,
+  .aw-ui button.aw-inv-drop:focus-visible,
+  .aw-ui button.aw-inv-overflow:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
 
 function injectStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+  const parent = doc.head ?? doc.documentElement;
+  if (!parent) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  (doc.head ?? doc.documentElement).appendChild(style);
+  parent.appendChild(style);
 }
 
 function isConsumableKind(slot: InventorySlot): boolean {
@@ -342,12 +402,20 @@ export interface InventoryPanelHandle extends PanelInstance {
   readonly applySnapshot: (detail: InventoryHudDetail) => void;
 }
 
+export interface InventoryMountOptions {
+  readonly exitPointerLock?: () => void;
+  readonly releaseGameInput?: () => void;
+}
+
 /**
  * Mount the dormant Wave M5-B Field Pack & Crafting panel inside `host`.
  * Starts hidden with zero DOM nodes until activated via `INVENTORY_HUD_EVENT`.
  */
-export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
-  const doc = host.ownerDocument;
+export function mountInventoryPanel(
+  host: HTMLElement,
+  opts?: InventoryMountOptions,
+): InventoryPanelHandle {
+  const doc = host.ownerDocument ?? document;
   host.hidden = true;
   host.replaceChildren();
 
@@ -377,26 +445,41 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
   const tabBtns = new Map<PackFilter, HTMLButtonElement>();
 
   function emitAction(detail: InventoryActionDetail): void {
+    if (destroyed) return;
     doc.dispatchEvent(new CustomEvent(INVENTORY_ACTION_EVENT, { detail }));
   }
 
   function closeDialog(): void {
     if (!dialog) return;
     if (dialog.open) {
-      if (typeof dialog.close === 'function') dialog.close();
-      else dialog.removeAttribute('open');
+      if (typeof dialog.close === 'function') {
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
+      } else {
+        dialog.removeAttribute('open');
+      }
     }
     const target = returnFocusEl;
     returnFocusEl = null;
-    if (target?.isConnected && typeof target.focus === 'function') {
+    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
       target.focus();
     }
   }
 
   function openDialog(): void {
-    if (!dialog) return;
+    if (destroyed || !dialog) return;
     if (!dialog.open) {
-      returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
+      const ae = doc.activeElement;
+      returnFocusEl =
+        ae && typeof (ae as HTMLElement).focus === 'function' ? (ae as HTMLElement) : openBtn;
+      if (opts?.exitPointerLock) opts.exitPointerLock();
+      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+        doc.exitPointerLock();
+      }
+      opts?.releaseGameInput?.();
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -424,14 +507,18 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
       },
       openSpan,
     ) as HTMLButtonElement;
-    openBtn.addEventListener('click', () => openDialog());
+    openBtn.addEventListener('click', () => {
+      if (!destroyed) openDialog();
+    });
 
     const closeBtn = h(
       'button',
       { type: 'button', class: 'aw-inv-close', 'aria-label': 'Close field pack' },
       'Close',
     ) as HTMLButtonElement;
-    closeBtn.addEventListener('click', () => closeDialog());
+    closeBtn.addEventListener('click', () => {
+      if (!destroyed) closeDialog();
+    });
 
     contextEl = h('span', undefined, 'Field Hand-Craft');
     weightTextEl = h('span', undefined, '0.0 / 36.0 kg');
@@ -468,6 +555,7 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
         label,
       ) as HTMLButtonElement;
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         filter = id;
         for (const [k, b] of tabBtns) {
           setAttr(b, 'aria-pressed', k === filter ? 'true' : 'false');
@@ -486,7 +574,7 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
       'Consume',
     ) as HTMLButtonElement;
     consumeBtn.addEventListener('click', () => {
-      if (!lastDetail) return;
+      if (destroyed || !lastDetail) return;
       const sel = lastDetail.slots[selectedSlotIndex];
       if (!sel || !isConsumableKind(sel)) return;
       emitAction({ action: 'consume', slotIndex: selectedSlotIndex, quantity: 1 });
@@ -498,7 +586,7 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
       'Drop 1',
     ) as HTMLButtonElement;
     dropBtn.addEventListener('click', () => {
-      if (!lastDetail) return;
+      if (destroyed || !lastDetail) return;
       if (!lastDetail.slots[selectedSlotIndex]) return;
       emitAction({ action: 'drop-slot', slotIndex: selectedSlotIndex, quantity: 1 });
     });
@@ -509,6 +597,7 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
       'Clear Overload',
     ) as HTMLButtonElement;
     overflowBtn.addEventListener('click', () => {
+      if (destroyed) return;
       emitAction({ action: 'clear-overflow' });
     });
 
@@ -597,6 +686,7 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
         ),
       ) as HTMLButtonElement;
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedSlotIndex = index;
         if (lastDetail) renderContents(lastDetail);
       });
@@ -630,7 +720,9 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
         'Craft',
       ) as HTMLButtonElement;
       craftBtn.disabled = !r.craftable;
-      craftBtn.addEventListener('click', () => emitAction({ action: 'craft', recipeId: r.id }));
+      craftBtn.addEventListener('click', () => {
+        if (!destroyed) emitAction({ action: 'craft', recipeId: r.id });
+      });
       recipesEl.appendChild(
         h(
           'div',
@@ -651,8 +743,10 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
     }
   }
 
-  function applySnapshot(detail: InventoryHudDetail): void {
+  function applySnapshot(rawDetail: InventoryHudDetail): void {
     if (destroyed) return;
+    const detail = normalizeInventoryHudDetail(rawDetail);
+    if (!detail) return;
     lastDetail = detail;
     if (!detail.active || detail.visible === false) {
       closeDialog();
@@ -663,7 +757,8 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
     host.hidden = false;
 
     const loadBadge = formatLoadBadge(detail.weightKg, detail.maxWeightKg, detail.overloaded);
-    const pct = Math.min(100, Math.round((detail.weightKg / detail.maxWeightKg) * 100));
+    const rawPct = Math.round((detail.weightKg / detail.maxWeightKg) * 100);
+    const pct = Number.isFinite(rawPct) ? Math.min(100, Math.max(0, rawPct)) : 0;
     if (openSpan) {
       setText(
         openSpan,
@@ -703,6 +798,7 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
   }
 
   function onInventoryEvent(ev: Event): void {
+    if (destroyed || !ev || typeof ev !== 'object') return;
     const clean = normalizeInventoryHudDetail((ev as CustomEvent).detail);
     if (!clean) return;
     applySnapshot(clean);
@@ -719,6 +815,9 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      built = false;
+      lastDetail = null;
+      lastMsg = '';
       doc.removeEventListener(INVENTORY_HUD_EVENT, onInventoryEvent);
       closeDialog();
       host.replaceChildren();
@@ -748,8 +847,8 @@ const panel: Panel = {
   id: 'inventory',
   area: 'bottom-left',
   order: 67,
-  mount({ el }) {
-    return mountInventoryPanel(el);
+  mount({ el, api }) {
+    return mountInventoryPanel(el, api);
   },
 };
 

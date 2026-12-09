@@ -1,14 +1,16 @@
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountUi } from '../../mount.ts';
 import { mountFlagHubPanel } from './panel.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
+  FLAG_HUB_CONTROLS,
   FLAG_HUB_EVENT,
   FLAG_HUB_FLAG,
   FLAG_HUB_MILESTONES,
   FLAG_HUB_PRESETS,
   FLAG_HUB_READY_EVENT,
+  FLAG_HUB_WORKBENCHES,
   type FlagHubApplyDetail,
 } from './types.ts';
 
@@ -110,11 +112,21 @@ describe('ui/panels/flag-hub Chromium', () => {
 
     const presetButtons = [...host.querySelectorAll<HTMLButtonElement>('button.aw-flaghub-preset')];
     expect(presetButtons).toHaveLength(FLAG_HUB_PRESETS.length);
-    for (const btn of [
+    const workbenchLinks = [...host.querySelectorAll<HTMLAnchorElement>('a.aw-flaghub-wb')];
+    expect(workbenchLinks).toHaveLength(FLAG_HUB_WORKBENCHES.length);
+    expect(
+      host.querySelector<HTMLAnchorElement>('a[data-flaghub-wb="ui-m3-m6"]')?.getAttribute('href'),
+    ).toBe('/wb/ui/m3-m6.html');
+    expect(host.querySelector('button[data-flaghub-flag="gear"]')).toBeTruthy();
+    expect(host.querySelector('button[data-flaghub-flag="audio-stings"]')).toBeTruthy();
+    expect(host.querySelector('button[data-flaghub-flag="caves-lighting"]')).toBeTruthy();
+    expect(host.querySelector('button[data-flaghub-flag="system-space"]')).toBeTruthy();
+    for (const el of [
       ...presetButtons,
       ...host.querySelectorAll<HTMLButtonElement>('button.aw-flaghub-chip'),
+      ...workbenchLinks,
     ]) {
-      const st = getComputedStyle(btn);
+      const st = getComputedStyle(el);
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
     }
 
@@ -180,9 +192,9 @@ describe('ui/panels/flag-hub Chromium', () => {
           activeFlags: ['flag-hub', 'fauna'],
           availableFlags: [
             {
-              name: 'world-markings',
-              task: 'ui-markings',
-              turnsOn: 'Surface markings',
+              name: 'runtime-experimental-demo',
+              task: 'ui-demo',
+              turnsOn: 'Runtime experimental surface',
               active: false,
             },
           ],
@@ -195,7 +207,9 @@ describe('ui/panels/flag-hub Chromium', () => {
     expect(host.querySelector('[data-flaghub-query]')?.textContent).toBe(
       '/r/amber-reach?flags=flag-hub,fauna',
     );
-    expect(host.querySelector('button[data-flaghub-flag="world-markings"]')).toBeTruthy();
+    expect(
+      host.querySelector('button[data-flaghub-flag="runtime-experimental-demo"]'),
+    ).toBeTruthy();
 
     document.dispatchEvent(
       new CustomEvent(FLAG_HUB_EVENT, {
@@ -205,9 +219,9 @@ describe('ui/panels/flag-hub Chromium', () => {
           activeFlags: ['flag-hub', 'fauna'],
           availableFlags: [
             {
-              name: 'world-markings',
-              task: 'ui-markings',
-              turnsOn: 'Surface markings',
+              name: 'runtime-experimental-demo',
+              task: 'ui-demo',
+              turnsOn: 'Runtime experimental surface',
               active: false,
             },
           ],
@@ -296,5 +310,149 @@ describe('ui/panels/flag-hub Chromium', () => {
     );
     // Real budget <= 0.20 ms; Rule-9 10x CI limit = 2.0 ms.
     expect(activePerCallMs).toBeLessThanOrEqual(2.0);
+  });
+
+  it('wires exitPointerLock & releaseGameInput once per open, restores focus on close/Escape, ref-counts styles & emits forced-colors/reduced-motion CSS (#1733)', () => {
+    const exitPointerLock = vi.fn();
+    const releaseGameInput = vi.fn();
+    const overlay = document.createElement('div');
+    document.body.appendChild(overlay);
+    const ui = mountUi(overlay, {
+      presets: [{ id: 'standard', name: 'Standard' }],
+      initial: {
+        ring: {
+          id: 'standard',
+          name: 'Standard',
+          seed: '1',
+          ringRadiusM: 1_500_000,
+          ringWidthM: 2_000,
+          floorDepthM: 50,
+          gravityMps2: 9.81,
+          periodS: 86_400,
+          rimWallHeightM: 4_000,
+          bandCount: 1,
+          bandThicknessM: 20,
+          starClass: 'G2',
+          starLuminositySun: 1,
+          condition: 1,
+        } as unknown as Parameters<typeof mountUi>[1]['initial']['ring'],
+        address: {
+          ring: 'standard',
+          overrides: {},
+          flags: [],
+        } as unknown as Parameters<typeof mountUi>[1]['initial']['address'],
+        dayFraction: 0.25,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+      },
+      setTimeScale: () => {},
+      setTimeOfDay: () => {},
+      setMode: () => {},
+      exitPointerLock,
+      releaseGameInput,
+      dev: false,
+    });
+    cleanups.push(() => {
+      ui.destroy();
+      overlay.remove();
+    });
+
+    document.dispatchEvent(
+      new CustomEvent(FLAG_HUB_EVENT, {
+        detail: { visible: true, open: false, activeFlags: [FLAG_HUB_FLAG, 'fauna'] },
+      }),
+    );
+    const openBtn = overlay.querySelector<HTMLButtonElement>('button.aw-flaghub-open');
+    const dialog = overlay.querySelector<HTMLDialogElement>('dialog.aw-flaghub-dialog');
+    const closeBtn = overlay.querySelector<HTMLButtonElement>('button.aw-flaghub-close');
+    expect(openBtn).toBeTruthy();
+    expect(dialog).toBeTruthy();
+    expect(closeBtn).toBeTruthy();
+
+    openBtn?.focus();
+    openBtn?.click();
+    expect(dialog?.open).toBe(true);
+    expect(exitPointerLock).toHaveBeenCalledTimes(1);
+    expect(releaseGameInput).toHaveBeenCalledTimes(1);
+
+    // Live updates while dialog is open must not re-fire lock/input release.
+    document.dispatchEvent(
+      new CustomEvent(FLAG_HUB_EVENT, {
+        detail: { visible: true, open: true, activeFlags: [FLAG_HUB_FLAG, 'fauna', 'weather'] },
+      }),
+    );
+    expect(exitPointerLock).toHaveBeenCalledTimes(1);
+    expect(releaseGameInput).toHaveBeenCalledTimes(1);
+
+    // Close button restores focus to trigger.
+    closeBtn?.click();
+    expect(dialog?.open).toBe(false);
+    expect(document.activeElement).toBe(openBtn);
+
+    // Re-open, then native Escape close event -> focus returns cleanly to trigger.
+    openBtn?.click();
+    expect(exitPointerLock).toHaveBeenCalledTimes(2);
+    expect(releaseGameInput).toHaveBeenCalledTimes(2);
+    dialog?.close();
+    dialog?.dispatchEvent(new Event('close'));
+    expect(document.activeElement).toBe(openBtn);
+
+    // Style sheet separates Canvas dialog, ButtonFace buttons, LinkText workbenches & adds reduced-motion.
+    const styleEl = document.getElementById('aw-flag-hub-style');
+    const cssText = styleEl?.textContent ?? '';
+    expect(cssText).toContain('@media (forced-colors: active)');
+    expect(cssText).toContain('.aw-flaghub-ctrl');
+    expect(cssText).toContain('background: ButtonFace;');
+    expect(cssText).toContain('color: ButtonText;');
+    expect(cssText).toContain('background: Canvas;');
+    expect(cssText).toContain('color: LinkText;');
+    expect(cssText).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(cssText).toContain(':focus-visible');
+
+    // Controls & Active-Flag Hotkeys reference highlights active flags, checks contrast, and filters cleanly.
+    const controlCards = [...overlay.querySelectorAll<HTMLElement>('[data-flaghub-control]')];
+    expect(controlCards).toHaveLength(FLAG_HUB_CONTROLS.length);
+    const faunaCtrl = overlay.querySelector<HTMLElement>('[data-flaghub-control="flag-fauna"]');
+    const weatherCtrl = overlay.querySelector<HTMLElement>('[data-flaghub-control="flag-weather"]');
+    const buildingCtrl = overlay.querySelector<HTMLElement>(
+      '[data-flaghub-control="flag-building"]',
+    );
+    const coreMoveCtrl = overlay.querySelector<HTMLElement>('[data-flaghub-control="core-move"]');
+    expect(faunaCtrl?.getAttribute('data-active')).toBe('true');
+    expect(weatherCtrl?.getAttribute('data-active')).toBe('true');
+    expect(buildingCtrl?.getAttribute('data-active')).toBe('false');
+    expect(coreMoveCtrl?.getAttribute('data-active')).toBe('true');
+
+    const ctrlFilterBtn = overlay.querySelector<HTMLButtonElement>(
+      'button[data-flaghub-ctrl-filter]',
+    );
+    expect(ctrlFilterBtn).toBeTruthy();
+    if (ctrlFilterBtn && faunaCtrl && buildingCtrl) {
+      for (const el of [ctrlFilterBtn, faunaCtrl, buildingCtrl]) {
+        const st = getComputedStyle(el);
+        expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+      ctrlFilterBtn.click();
+      expect(ctrlFilterBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(faunaCtrl.hidden).toBe(false);
+      expect(coreMoveCtrl?.hidden).toBe(false);
+      expect(buildingCtrl.hidden).toBe(true);
+      ctrlFilterBtn.click();
+      expect(buildingCtrl.hidden).toBe(false);
+    }
+
+    // Multi-instance style ref-counting keeps #aw-flag-hub-style alive while another instance is active.
+    const secondHost = document.createElement('section');
+    document.body.appendChild(secondHost);
+    const second = mountFlagHubPanel(secondHost, {
+      visible: true,
+      open: false,
+      activeFlags: [FLAG_HUB_FLAG],
+    });
+    expect(document.getElementById('aw-flag-hub-style')).toBe(styleEl);
+    second.destroy();
+    secondHost.remove();
+    expect(document.getElementById('aw-flag-hub-style')).toBe(styleEl);
   });
 });

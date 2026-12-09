@@ -2,6 +2,7 @@ import { emptyViewState, type FrameContext } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { buildTerrainShaderWgsl, TerrainPass } from './pass.ts';
+import { generateSyntheticTile } from './synthetic.ts';
 
 function makeMockDevice(
   opts: { deferPipelines?: boolean; failBufferOnCall?: number; rejectPipeline?: boolean } = {},
@@ -86,12 +87,13 @@ function makeMockDevice(
     createShaderModule() {
       return {};
     },
-    createRenderPipelineAsync() {
+    createRenderPipelineAsync(desc?: { label?: string }) {
       if (opts.rejectPipeline) {
         return Promise.reject(new Error('OOM on terrain pipeline'));
       }
+      const pipeline = { label: desc?.label ?? 'unknown' } as unknown as GPURenderPipeline;
       if (!opts.deferPipelines) {
-        return Promise.resolve({} as GPURenderPipeline);
+        return Promise.resolve(pipeline);
       }
       return new Promise<GPURenderPipeline>((resolve) => {
         resolvers.push(resolve);
@@ -224,5 +226,291 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(wgsl).toContain('let farContourBlend = smoothstep(1800.0, 3500.0, distM);');
     expect(wgsl).toContain('if (distM < 240.0)');
     expect(wgsl).toContain('if (ndotl > 0.0 && sunVis > 1e-5)');
+  });
+
+  it('clears reusable color and depth attachment views in finally across normal exit, draw throw, and beginRenderPass throw (#1469)', async () => {
+    const mock = makeMockDevice();
+    const ring = debugRing();
+    const pass = new TerrainPass({ ringKey: 'debug', surfaceAutoStream: false });
+    await pass.init(mock.device, ring);
+
+    // Seed resident tiles directly in front of the camera so TerrainPass.encode() opens its render pass.
+    for (let ts = 0; ts < 2; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu }))).toBe(
+          true,
+        );
+      }
+    }
+
+    const capturedDescs: GPURenderPassDescriptor[] = [];
+    let ends = 0;
+    let throwInBegin = false;
+    let throwInDraw = false;
+    const makeCtx = (prepassRan: boolean): FrameContext =>
+      ({
+        device: mock.device,
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            capturedDescs.push(desc);
+            if (throwInBegin) throw new Error('simulated beginRenderPass throw');
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexed() {
+                if (throwInDraw) throw new Error('simulated terrain draw throw');
+              },
+              end() {
+                ends++;
+              },
+            };
+          },
+          copyTextureToTexture() {},
+        },
+        colorView: { tag: 'color' },
+        depthView: { tag: 'depth' },
+        frameUniforms: {},
+        view: { ...emptyViewState(), ts0: 0, s: 8, u: 8, h: 12, yaw: 0, pitch: -0.5, fovRad: 1.2 },
+        origin: { absS: 8, u: 8, h: 12 },
+        ring,
+        timeS: 1,
+        quality: 'low',
+        width: 1280,
+        height: 720,
+        prepassRan,
+      }) as unknown as FrameContext;
+
+    const assertViewsCleared = (desc: GPURenderPassDescriptor | undefined) => {
+      expect(desc).toBeDefined();
+      const colorAtt = Array.from(desc?.colorAttachments ?? [])[0];
+      expect(colorAtt?.view).toBeUndefined();
+      expect(desc?.depthStencilAttachment?.view).toBeUndefined();
+    };
+
+    // 1. Normal writable-depth pass clears color + depth views.
+    pass.encode(makeCtx(false));
+    expect(capturedDescs).toHaveLength(1);
+    expect(ends).toBe(1);
+    assertViewsCleared(capturedDescs[0]);
+
+    // 2. Equal-depth (prepassRan: true) pass clears color + depthReadOnly views even when drawIndexed throws.
+    throwInDraw = true;
+    expect(() => pass.encode(makeCtx(true))).toThrow(/simulated terrain draw throw/);
+    expect(capturedDescs).toHaveLength(2);
+    expect(ends).toBe(2);
+    assertViewsCleared(capturedDescs[1]);
+
+    // 3. Throwing inside beginRenderPass still clears both attachment views without calling end().
+    throwInDraw = false;
+    throwInBegin = true;
+    expect(() => pass.encode(makeCtx(false))).toThrow(/simulated beginRenderPass throw/);
+    expect(capturedDescs).toHaveLength(3);
+    expect(ends).toBe(2);
+    assertViewsCleared(capturedDescs[2]);
+
+    pass.destroy();
+  });
+
+  it('routes near (<226m) vs far (>=226m) prepass tiles cleanly across terrain.prepass and terrain.prepass.far while preserving unified terrain.equal draws (#1632)', async () => {
+    const mock = makeMockDevice();
+    const ring = debugRing();
+    const pass = new TerrainPass({
+      ringKey: 'debug',
+      initialQuality: 'high',
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(mock.device, ring);
+
+    // Seed near level-0 tiles (ts=0,1 at 0..256m) + far level-0 tiles (ts=4,5 at 512..768m)
+    // and coarse level-6 tiles (>= 6 switches to coarse index buffer on high quality).
+    for (const ts of [0, 1, 4, 5]) {
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu: 0 }))).toBe(
+        true,
+      );
+    }
+    expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 6, ts: 1, tu: 0 }))).toBe(
+      true,
+    );
+
+    const drawLog: Array<{
+      pipeline: string;
+      indexCount: number;
+      instanceCount: number;
+      firstInstance: number;
+    }> = [];
+    let currentPipeline = '';
+    const prepassEncoder = {
+      setPipeline(p: GPURenderPipeline) {
+        currentPipeline = (p as unknown as { label: string }).label;
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed(
+        indexCount: number,
+        instanceCount = 1,
+        _firstIndex = 0,
+        _baseVertex = 0,
+        firstInstance = 0,
+      ) {
+        drawLog.push({ pipeline: currentPipeline, indexCount, instanceCount, firstInstance });
+      },
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+
+    const frameCtx = {
+      device: mock.device,
+      encoder: {
+        beginRenderPass() {
+          return prepassEncoder;
+        },
+        copyTextureToTexture() {},
+      },
+      colorView: { tag: 'color' },
+      depthView: { tag: 'depth' },
+      frameUniforms: {},
+      view: { ...emptyViewState(), ts0: 0, s: 16, u: 16, h: 12, yaw: 0, pitch: -0.2, fovRad: 1.2 },
+      origin: { absS: 16, u: 16, h: 12 },
+      ring,
+      timeS: 1,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      frameSeq: 42,
+      prepassRan: true,
+    } as unknown as FrameContext;
+
+    pass.prepass(frameCtx, prepassEncoder);
+    const prepassDraws = [...drawLog];
+    expect(prepassDraws.some((d) => d.pipeline === 'terrain.prepass')).toBe(true);
+    expect(prepassDraws.some((d) => d.pipeline === 'terrain.prepass.far')).toBe(true);
+    // Every fine near tile runs before far fine tiles (`firstInstance` strictly contiguous).
+    const nearFine = prepassDraws.find(
+      (d) => d.pipeline === 'terrain.prepass' && d.indexCount > 10_000,
+    );
+    const farFine = prepassDraws.find(
+      (d) => d.pipeline === 'terrain.prepass.far' && d.indexCount > 10_000,
+    );
+    expect(nearFine).toBeDefined();
+    expect(farFine).toBeDefined();
+    expect(farFine?.firstInstance).toBe(nearFine?.instanceCount);
+
+    drawLog.length = 0;
+    pass.encode(frameCtx);
+    expect(drawLog.every((d) => d.pipeline === 'terrain.equal')).toBe(true);
+
+    const wgsl = buildTerrainShaderWgsl();
+    expect(wgsl).toContain('fn vsPrepassFar(');
+    expect(wgsl).toContain('fn fsPrepassFar(');
+    expect(wgsl).toContain('if (dist2 >= 225.0 * 225.0)');
+
+    pass.destroy();
+  });
+
+  it('specializes terrain.equal vs terrain.surfaces.equal across setSurfacesEnabled and preserves WGSL fast-path gates (#794)', async () => {
+    const drawLog: string[] = [];
+    const ring = debugRing();
+    const pipeDevice = {
+      ...makeMockDevice().device,
+      createShaderModule: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      limits: { maxTextureArrayLayers: 256 },
+      createRenderPipelineAsync: (desc: { label?: string }) =>
+        Promise.resolve({ label: desc.label ?? 'unknown' } as unknown as GPURenderPipeline),
+    } as unknown as GPUDevice;
+
+    const pass = new TerrainPass({
+      initialQuality: 'high',
+      detail: true,
+      surfaces: false,
+      ringKey: 'debug',
+    });
+    await pass.init(pipeDevice, ring);
+    for (const ts of [0, 1]) {
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu: 0 }))).toBe(
+        true,
+      );
+    }
+
+    const recorder = {
+      beginRenderPass() {
+        return {
+          setPipeline(p: unknown) {
+            drawLog.push((p as { label: string }).label);
+          },
+          setBindGroup() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          drawIndexed() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const makeCtx = (prepassRan: boolean, frameSeq: number): FrameContext =>
+      ({
+        device: pipeDevice,
+        encoder: recorder,
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u: 16,
+          h: 12,
+          yaw: 0,
+          pitch: -0.3,
+          fovRad: 1.2,
+        },
+        origin: { absS: 16, u: 16, h: 12 },
+        ring,
+        timeS: 1,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        frameSeq,
+        prepassRan,
+      }) as unknown as FrameContext;
+
+    pass.encode(makeCtx(false, 1));
+    expect(drawLog.at(-1)).toBe('terrain');
+    pass.encode(makeCtx(true, 2));
+    expect(drawLog.at(-1)).toBe('terrain.equal');
+
+    pass.setSurfacesEnabled(true);
+    pass.encode(makeCtx(false, 3));
+    expect(drawLog.at(-1)).toBe('terrain.surfaces');
+    pass.encode(makeCtx(true, 4));
+    expect(drawLog.at(-1)).toBe('terrain.surfaces.equal');
+
+    pass.setSurfacesEnabled(false);
+    pass.encode(makeCtx(true, 5));
+    expect(drawLog.at(-1)).toBe('terrain.equal');
+
+    const wgsl = buildTerrainShaderWgsl();
+    expect(wgsl).toContain('fn fsM1(');
+    const fsM1Body = wgsl.slice(wgsl.indexOf('fn fsM1('), wgsl.indexOf('struct PrepassVOut'));
+    expect(fsM1Body).not.toContain('evaluateTerrainSurfaceGrad(');
+    expect(wgsl).toContain('if (shoreWater >= 0.9999 && suppressFrac <= 0.0)');
+    expect(wgsl).toContain('if (shoreWater < 0.999 && ndoth > 1e-4)');
+    expect(wgsl).toContain('if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5)');
+    expect(wgsl).toContain('if (heightAboveWaterM >= 12.0 || localNz <= 0.65)');
+    expect(wgsl).toContain('fn surfaceSamplePlanarTap(');
+    expect(wgsl).toContain('if (materialId != 4u && heightM <= snowLineM - 90.0)');
+    expect(wgsl).toContain('if (rockExposure > 0.001)');
+    expect(wgsl).toContain('if (d > 70.0 && d < 8500.0)');
+
+    pass.destroy();
   });
 });

@@ -8,14 +8,17 @@ import {
   type AccessIdentity,
   verifyAccessJwt,
 } from '../lib/access.ts';
-import { json } from '../lib/body.ts';
+import { json, methodNotAllowed } from '../lib/body.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
 
 export const ADMIN_PREFIX = '/admin';
 
 export function isAdminPath(pathname: string): boolean {
-  return pathname === ADMIN_PREFIX || pathname.startsWith(`${ADMIN_PREFIX}/`);
+  return (
+    typeof pathname === 'string' &&
+    (pathname === ADMIN_PREFIX || pathname.startsWith(`${ADMIN_PREFIX}/`))
+  );
 }
 
 /** Who is asking, or undefined when the admin must look absent. */
@@ -24,6 +27,7 @@ export async function adminIdentity(
   env: Env,
   verify: typeof verifyAccessJwt = verifyAccessJwt,
 ): Promise<AccessIdentity | undefined> {
+  if (!request || !env) return undefined;
   if (env.ENV === 'dev') return { email: 'local dev', serviceToken: '', sub: 'dev' };
   if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return undefined;
   const token = request.headers.get(ACCESS_JWT_HEADER);
@@ -52,9 +56,13 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
       res = json({ error: String(e) }, 500);
     }
   } else if (pathname === ADMIN_PREFIX || pathname === `${ADMIN_PREFIX}/`) {
-    res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
-    });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      res = methodNotAllowed();
+    } else {
+      res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      });
+    }
   } else {
     res = json({ error: 'not found', see: API_PREFIX }, 404);
   }

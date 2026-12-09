@@ -591,4 +591,229 @@ describe('frame hooks', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('retries #written after writeBuffer failure, floors output size, clears #color.view on beginRenderPass throw, and clamps WGSL texture bounds (#1528)', async () => {
+    expect(RESOLVE_WGSL).toContain(
+      'let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));',
+    );
+    expect(RESOLVE_WGSL).toContain(
+      'let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));',
+    );
+    expect(RESOLVE_COMPUTE_WGSL).toContain(
+      'let storageDim = vec2<i32>(textureDimensions(historyOut));',
+    );
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+
+    try {
+      let failFirstWrite = true;
+      let writeCalls = 0;
+      let lastWrittenFloats: number[] = [];
+
+      const device = {
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createShaderModule: () => ({}) as GPUShaderModule,
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createRenderPipelineAsync: () => Promise.resolve({} as GPURenderPipeline),
+        createComputePipelineAsync: () => Promise.resolve({} as GPUComputePipeline),
+        createSampler: () => ({}) as GPUSampler,
+        createBuffer: () => ({ destroy: vi.fn() }) as unknown as GPUBuffer,
+        createTexture: () =>
+          ({
+            createView: () => ({ id: 'blank-view' }) as unknown as GPUTextureView,
+            destroy: vi.fn(),
+          }) as unknown as GPUTexture,
+        createBindGroup: () => ({}) as GPUBindGroup,
+        queue: {
+          writeTexture: vi.fn(),
+          writeBuffer: (_buf: GPUBuffer, _off: number, data: ArrayBufferLike) => {
+            writeCalls++;
+            lastWrittenFloats = Array.from(new Float32Array(data));
+            if (failFirstWrite) {
+              failFirstWrite = false;
+              throw new Error('transient writeBuffer error');
+            }
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new ResolvePass();
+      await pass.init(device, {} as RingSpec);
+
+      let lastDesc: GPURenderPassDescriptor | null = null;
+      const outView = { id: 'history-write' } as unknown as GPUTextureView;
+      const makeCtx = (throwOnBegin: boolean) =>
+        ({
+          device,
+          encoder: {
+            beginRenderPass: (desc: GPURenderPassDescriptor) => {
+              lastDesc = desc;
+              if (throwOnBegin) throw new Error('simulated beginRenderPass throw');
+              return {
+                setPipeline: vi.fn(),
+                setBindGroup: vi.fn(),
+                draw: vi.fn(),
+                end: vi.fn(),
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: { id: 'c' } as unknown as GPUTextureView,
+          depthView: { id: 'd' } as unknown as GPUTextureView,
+          frameUniforms: { id: 'fu' } as unknown as GPUBuffer,
+          quality: 'high',
+          width: 1280,
+          height: 720,
+          targets: {
+            historyWrite: outView,
+            views: { history: { id: 'h' } as unknown as GPUTextureView },
+            internalWidth: 1280,
+            internalHeight: 720,
+            outputWidth: 1280.7,
+            outputHeight: 720.9,
+          },
+        }) as unknown as FrameContext;
+
+      // 1. First encode throws in writeBuffer -> #written must NOT be poisoned, so retry uploads.
+      expect(() => pass.encode(makeCtx(false))).toThrow('transient writeBuffer error');
+      expect(writeCalls).toBe(1);
+      pass.encode(makeCtx(false));
+      expect(writeCalls).toBe(2);
+      expect(lastWrittenFloats[8]).toBe(1280);
+      expect(lastWrittenFloats[9]).toBe(720);
+
+      // 2. Throwing in beginRenderPass must still clear #color.view in finally.
+      expect(() => pass.encode(makeCtx(true))).toThrow('simulated beginRenderPass throw');
+      const colorAtt = [
+        ...((lastDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      expect(colorAtt?.view).toBeUndefined();
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves pending TAA resets across encode throws, falls back to sync pipelines, and isolates destroy() throws (#1744)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    try {
+      const renderSync = vi.fn((desc: GPURenderPipelineDescriptor) => ({ label: desc.label }));
+      const computeSync = vi.fn((desc: GPUComputePipelineDescriptor) => ({ label: desc.label }));
+      const blankDestroy = vi.fn();
+      const uploadedModeX: number[] = [];
+
+      const device = {
+        createBindGroupLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipeline: renderSync,
+        createComputePipeline: computeSync,
+        createSampler: () => ({}),
+        createBuffer: () => ({
+          destroy: () => {
+            throw new Error('lost-device buffer destroy');
+          },
+        }),
+        createTexture: () => ({
+          createView: () => ({ id: 'blank-view' }),
+          destroy: blankDestroy,
+        }),
+        createBindGroup: () => ({}),
+        queue: {
+          writeTexture: vi.fn(),
+          writeBuffer: (_buf: GPUBuffer, _off: number, data: ArrayBufferLike) => {
+            uploadedModeX.push(new Float32Array(data)[4] ?? Number.NaN);
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new ResolvePass();
+      await pass.init(device, {} as RingSpec);
+      expect(renderSync).toHaveBeenCalledTimes(2);
+      expect(computeSync).toHaveBeenCalledTimes(2);
+
+      const computeDispatches: string[] = [];
+      const histTex = {
+        usage: 0x08 | 0x04,
+        createView: () => ({ id: 'out-storage' }),
+      } as unknown as GPUTexture;
+      const makeCtx = (throwOnBegin: boolean, quality: 'low' | 'hero' = 'hero') =>
+        ({
+          device,
+          encoder: {
+            beginComputePass: () => {
+              if (throwOnBegin) throw new Error('simulated compute begin throw');
+              let cur = '';
+              return {
+                setPipeline: (p: { label: string }) => {
+                  cur = p.label;
+                },
+                setBindGroup: vi.fn(),
+                dispatchWorkgroups: () => {
+                  computeDispatches.push(cur);
+                },
+                end: vi.fn(),
+              } as unknown as GPUComputePassEncoder;
+            },
+            beginRenderPass: () => {
+              if (throwOnBegin) throw new Error('simulated render begin throw');
+              return {
+                setPipeline: vi.fn(),
+                setBindGroup: vi.fn(),
+                draw: vi.fn(),
+                end: vi.fn(),
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: { id: 'c' } as unknown as GPUTextureView,
+          depthView: { id: 'd' } as unknown as GPUTextureView,
+          frameUniforms: { id: 'fu' } as unknown as GPUBuffer,
+          quality,
+          width: 640,
+          height: 360,
+          targets: {
+            historyWrite: { id: 'hw' } as unknown as GPUTextureView,
+            historyWriteTexture: histTex,
+            views: { history: { id: 'h' } as unknown as GPUTextureView },
+            internalWidth: 640,
+            internalHeight: 360,
+            outputWidth: 640,
+            outputHeight: 360,
+          },
+        }) as unknown as FrameContext;
+
+      // 1. Throwing on the initial TAA reset frame preserves #reset so the retry still resets.
+      expect(() => pass.encode(makeCtx(true))).toThrow('simulated compute begin throw');
+      expect(uploadedModeX.at(-1)).toBe(1);
+      pass.encode(makeCtx(false));
+      expect(computeDispatches).toEqual(['resolve csResolve']);
+      // Subsequent steady-state frame clears reset (mode.x === 0).
+      pass.encode(makeCtx(false));
+      expect(uploadedModeX.at(-1)).toBe(0);
+
+      // 2. Plain upscale -> TAA transition throwing on first TAA frame still resets on retry.
+      pass.setTaa(false);
+      pass.encode(makeCtx(false));
+      pass.setTaa(true);
+      expect(() => pass.encode(makeCtx(true))).toThrow('simulated compute begin throw');
+      expect(uploadedModeX.at(-1)).toBe(1);
+      // Force dirty upload by changing sharpness so retry writes params and verifies mode.x === 1.
+      pass.setSharpness(0.75);
+      pass.encode(makeCtx(false));
+      expect(uploadedModeX.at(-1)).toBe(1);
+
+      // 3. Throwing #paramsBuffer.destroy() in destroy() still destroys #blank and resets state.
+      expect(() => pass.destroy()).not.toThrow();
+      expect(blankDestroy).toHaveBeenCalledTimes(1);
+      const skippedBefore = pass.stats.skipped;
+      pass.encode(makeCtx(false));
+      expect(pass.stats.skipped).toBe(skippedBefore + 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

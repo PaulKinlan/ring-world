@@ -11,8 +11,9 @@ import {
   gtaoIntegrateSlice,
   temporalVarianceClamp,
 } from './gtao.ts';
+import gtaoWgsl from './gtao.wgsl?raw';
 import { bakeHorizonOcclusionCpu, sampleHorizonOcclusionAt } from './horizon.ts';
-import { AmbientPass, AmbientResources, ambientSampleWgsl } from './pass.ts';
+import { AMBIENT_PACK_R8_WGSL, AmbientPass, AmbientResources, ambientSampleWgsl } from './pass.ts';
 
 const HALF_PI = Math.PI * 0.5;
 
@@ -244,7 +245,18 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(pass.stats.enabled).toBe(true);
     expect(pass.stats.vramBytes).toBeGreaterThan(0);
     expect(writtenUniforms.length).toBeGreaterThan(0);
-    for (const v of writtenUniforms[0] ?? []) expect(Number.isFinite(v)).toBe(true);
+    const u0 = writtenUniforms[0] ?? new Float32Array();
+    for (const v of u0) expect(Number.isFinite(v)).toBe(true);
+    // Precomputed sinBias, startM, and invFalloffSpan in grading.yzw match DEFAULT_GTAO_CONFIG (#736).
+    expect(u0[29]).toBeCloseTo(Math.sin(DEFAULT_GTAO_CONFIG.horizonBiasRad), 6);
+    expect(u0[30]).toBeCloseTo(
+      DEFAULT_GTAO_CONFIG.radiusM * DEFAULT_GTAO_CONFIG.falloffStartRatio,
+      5,
+    );
+    expect(u0[31]).toBeCloseTo(
+      1 / (DEFAULT_GTAO_CONFIG.radiusM * (1 - DEFAULT_GTAO_CONFIG.falloffStartRatio)),
+      5,
+    );
 
     const texturesBeforeDowngrade = createdTextures.slice(1); // skip AmbientResources 1x1 fallback
     pass.encode(makeCtx('low'));
@@ -560,7 +572,9 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     let computeEnds = 0;
     let renderEnds = 0;
     let throwOnDispatch = false;
+    let throwOnBeginRender = false;
     let throwOnDraw = false;
+    let lastBlitDesc: GPURenderPassDescriptor | undefined;
     const encoder = {
       beginComputePass: () => ({
         setPipeline() {},
@@ -572,16 +586,20 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
           computeEnds++;
         },
       }),
-      beginRenderPass: () => ({
-        setPipeline() {},
-        setBindGroup() {},
-        draw() {
-          if (throwOnDraw) throw new Error('simulated draw failure');
-        },
-        end() {
-          renderEnds++;
-        },
-      }),
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        lastBlitDesc = desc;
+        if (throwOnBeginRender) throw new Error('simulated beginRenderPass failure');
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {
+            if (throwOnDraw) throw new Error('simulated draw failure');
+          },
+          end() {
+            renderEnds++;
+          },
+        };
+      },
     } as unknown as GPUCommandEncoder;
     const fakeView = {} as GPUTextureView;
     const makeCtx = (width: number, height: number): FrameContext => ({
@@ -627,7 +645,28 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     throwOnDraw = true;
     expect(() => pass.encode(makeCtx(96, 54))).toThrow(/simulated draw failure/);
     expect(renderEnds).toBe(prevRenderEnds + 1);
+    expect(Array.from(lastBlitDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
     throwOnDraw = false;
+
+    // Throwing inside beginRenderPass still clears #blitAttachment.view without calling end() (#1525).
+    throwOnBeginRender = true;
+    expect(() => pass.encode(makeCtx(96, 54))).toThrow(/simulated beginRenderPass failure/);
+    expect(renderEnds).toBe(prevRenderEnds + 1);
+    expect(Array.from(lastBlitDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    throwOnBeginRender = false;
+
+    // gtao.wgsl guards zero-length normalizations, eager select(pow(0,...)), and dims - 1 (#1525).
+    expect(gtaoWgsl).toContain('fn safeNormalize3(');
+    expect(gtaoWgsl).not.toContain('normalize(-P)');
+    expect(gtaoWgsl).not.toContain('normalize(dirVec - dot(dirVec, V) * V)');
+    expect(gtaoWgsl).not.toContain('normalize(cross(orthoDir, V))');
+    expect(gtaoWgsl).toContain('pow(max(rawAo, 1e-6), max(cfg.grading.x, 0.01))');
+    expect(gtaoWgsl).toContain('max(fullSizeI - vec2<i32>(1), vec2<i32>(0))');
+    expect(gtaoWgsl).toContain('max(halfSizeI - vec2<i32>(1), vec2<i32>(0))');
+    expect(gtaoWgsl).toContain('fn fastAcos(');
+    expect(gtaoWgsl).toContain('dotDiffN * dotDiffN <= sinBias2 * dist2');
+    expect(gtaoWgsl).toContain('m1 < 8.999');
+    expect(AMBIENT_PACK_R8_WGSL).toContain('pack4x8unorm');
 
     // Immediate destroy drains both active and pending retired resources cleanly.
     pass.encode(makeCtx(128, 72));

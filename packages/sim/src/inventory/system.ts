@@ -1,5 +1,6 @@
 // Auto-discovered M5 opt-in Inventory system (`order: 232`, strictly dormant unless
 // `?flags=survival` or `setInventoryEnabled(world, true)`).
+import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { System, World } from '../core/types.ts';
 import { getInventoryItemDef, resolveDugMaterialItemId } from './catalog.ts';
@@ -32,11 +33,27 @@ interface InventoryRuntime {
   readonly pack: InventoryPack;
   readonly recipeStatuses: InventoryRecipeStatus[];
   readonly hudDetail: InventoryHudDetail;
+  lastRing: RingSpec | null;
   enabledOverride: boolean | undefined;
   sheltered: boolean;
 }
 
 const runtimes = new WeakMap<World, InventoryRuntime>();
+
+function syncRingState(rt: InventoryRuntime, world: World): boolean {
+  const ring = world.ring;
+  if (rt.lastRing === ring) return false;
+  if (rt.lastRing !== null) {
+    rt.pack.slots.length = 0;
+    rt.pack.weightKg = 0;
+    rt.pack.harvestedCount = 0;
+    rt.pack.craftedCount = 0;
+    rt.pack.salvagedCount = 0;
+    rt.sheltered = false;
+  }
+  rt.lastRing = ring;
+  return true;
+}
 
 function getOrCreateRuntime(world: World): InventoryRuntime {
   let rt = runtimes.get(world);
@@ -48,6 +65,7 @@ function getOrCreateRuntime(world: World): InventoryRuntime {
     rt = {
       pack,
       recipeStatuses,
+      lastRing: world.ring,
       enabledOverride: undefined,
       sheltered: false,
       hudDetail: {
@@ -69,6 +87,7 @@ function getOrCreateRuntime(world: World): InventoryRuntime {
     };
     runtimes.set(world, rt);
   }
+  syncRingState(rt, world);
   return rt;
 }
 
@@ -128,25 +147,29 @@ export function grantDugMaterial(
   materialName: string,
   count = 1,
 ): InventoryGrantResult {
-  const rt = getOrCreateRuntime(world);
   if (!inventoryEnabled(world)) {
-    const req = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+    const req =
+      Number.isFinite(count) && count > 0
+        ? Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count))
+        : 0;
     return { granted: 0, remainder: req, reason: 'inactive' };
   }
+  const rt = getOrCreateRuntime(world);
   if (!Number.isFinite(count) || Math.trunc(count) <= 0) {
     return { granted: 0, remainder: 0, reason: 'invalid-count' };
   }
+  const safeCount = Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count));
   const itemId = resolveDugMaterialItemId(materialName);
   if (!itemId) {
-    const norm = materialName.trim().toLowerCase();
+    const norm = typeof materialName === 'string' ? materialName.trim().toLowerCase() : '';
     const isFoundation = norm === 'foundation' || norm === 'scrith';
     return {
       granted: 0,
-      remainder: Math.trunc(count),
+      remainder: safeCount,
       reason: isFoundation ? 'foundation-unbreakable' : 'unknown-item',
     };
   }
-  const res = grantPackItem(rt.pack, itemId, count, true);
+  const res = grantPackItem(rt.pack, itemId, safeCount, true);
   if (res.granted > 0) {
     obs.event('inventory.dig_yield', { itemId, granted: res.granted });
   }
@@ -156,14 +179,23 @@ export function grantDugMaterial(
 
 /** Harvests native ring flora (`reed-fibre`, `resin-wood`, `native-fruit`, `moss-kelp`). */
 export function harvestNativeFlora(world: World, itemId: string, count = 1): InventoryGrantResult {
-  const rt = getOrCreateRuntime(world);
-  const active = inventoryEnabled(world);
-  const def = getInventoryItemDef(itemId);
-  if (active && def && def.kind !== 'flora') {
-    const req = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
-    return { granted: 0, remainder: req, reason: 'unknown-item' };
+  if (!inventoryEnabled(world)) {
+    const req =
+      Number.isFinite(count) && count > 0
+        ? Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count))
+        : 0;
+    return { granted: 0, remainder: req, reason: 'inactive' };
   }
-  const res = grantPackItem(rt.pack, itemId, count, active);
+  const rt = getOrCreateRuntime(world);
+  if (!Number.isFinite(count) || Math.trunc(count) <= 0) {
+    return { granted: 0, remainder: 0, reason: 'invalid-count' };
+  }
+  const safeCount = Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count));
+  const def = getInventoryItemDef(itemId);
+  if (def && def.kind !== 'flora') {
+    return { granted: 0, remainder: safeCount, reason: 'unknown-item' };
+  }
+  const res = grantPackItem(rt.pack, itemId, safeCount, true);
   if (res.granted > 0) {
     rt.pack.harvestedCount += res.granted;
     obs.event('inventory.harvest', { itemId, granted: res.granted });
@@ -178,14 +210,23 @@ export function salvageBuildersRuins(
   itemId: string,
   count = 1,
 ): InventoryGrantResult {
-  const rt = getOrCreateRuntime(world);
-  const active = inventoryEnabled(world);
-  const def = getInventoryItemDef(itemId);
-  if (active && def && def.kind !== 'salvage') {
-    const req = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
-    return { granted: 0, remainder: req, reason: 'unknown-item' };
+  if (!inventoryEnabled(world)) {
+    const req =
+      Number.isFinite(count) && count > 0
+        ? Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count))
+        : 0;
+    return { granted: 0, remainder: req, reason: 'inactive' };
   }
-  const res = grantPackItem(rt.pack, itemId, count, active);
+  const rt = getOrCreateRuntime(world);
+  if (!Number.isFinite(count) || Math.trunc(count) <= 0) {
+    return { granted: 0, remainder: 0, reason: 'invalid-count' };
+  }
+  const safeCount = Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count));
+  const def = getInventoryItemDef(itemId);
+  if (def && def.kind !== 'salvage') {
+    return { granted: 0, remainder: safeCount, reason: 'unknown-item' };
+  }
+  const res = grantPackItem(rt.pack, itemId, safeCount, true);
   if (res.granted > 0) {
     rt.pack.salvagedCount += res.granted;
     obs.event('inventory.salvage', { itemId, granted: res.granted });
@@ -200,9 +241,10 @@ export function craftInventoryRecipe(
   recipeId: string,
   shelteredOverride?: boolean,
 ): InventoryCraftResult {
+  if (!inventoryEnabled(world)) return { crafted: false, reason: 'inactive' };
   const rt = getOrCreateRuntime(world);
   const sheltered = shelteredOverride ?? rt.sheltered;
-  const res = craftPackRecipe(rt.pack, recipeId, sheltered, inventoryEnabled(world));
+  const res = craftPackRecipe(rt.pack, recipeId, sheltered, true);
   if (res.crafted) {
     obs.event('inventory.craft', { recipeId, outputItemId: res.outputItemId });
   }
@@ -215,8 +257,11 @@ export function consumeInventoryItem(
   world: World,
   slotOrItemId: number | string,
 ): InventoryConsumeOutcome {
+  if (!inventoryEnabled(world)) {
+    return { consumed: false, nutritionGain: 0, hydrationGain: 0, warmthGain: 0 };
+  }
   const rt = getOrCreateRuntime(world);
-  const out = consumePackItem(rt.pack, slotOrItemId, inventoryEnabled(world));
+  const out = consumePackItem(rt.pack, slotOrItemId, true);
   if (out.consumed && out.itemId) {
     obs.event('inventory.consume', {
       itemId: out.itemId,
@@ -235,8 +280,8 @@ export function dropInventorySlot(
   slotIndex: number,
   count?: number,
 ): InventoryDropBundleEntry | null {
-  const rt = getOrCreateRuntime(world);
   if (!inventoryEnabled(world)) return null;
+  const rt = getOrCreateRuntime(world);
   const dropped = dropPackSlot(rt.pack, slotIndex, count);
   if (dropped) {
     obs.event('inventory.drop', { itemId: dropped.itemId, count: dropped.count });
@@ -247,8 +292,8 @@ export function dropInventorySlot(
 
 /** Empties pack cleanly on S3a incapacitation/drop policy and returns the dropped bundle. */
 export function dropAllInventoryAt(world: World): InventoryDropBundleEntry[] {
-  const rt = getOrCreateRuntime(world);
   if (!inventoryEnabled(world)) return [];
+  const rt = getOrCreateRuntime(world);
   const bundle: InventoryDropBundleEntry[] = [];
   for (let i = 0; i < rt.pack.slots.length; i++) {
     const s = rt.pack.slots[i];
@@ -280,8 +325,16 @@ export const system: System = {
   order: 232,
   tick(world: World): void {
     const rt = runtimes.get(world);
+    const ringChanged = rt ? syncRingState(rt, world) : false;
     if (!inventoryEnabled(world)) {
-      if (rt) rt.hudDetail.active = false;
+      if (rt) {
+        if (ringChanged) {
+          syncHudDetail(world, rt);
+        } else {
+          rt.hudDetail.active = false;
+          rt.hudDetail.visible = false;
+        }
+      }
       return;
     }
     if (rt) syncHudDetail(world, rt);

@@ -2,6 +2,11 @@
 // their outlet, and in closed basins lakes sized by evaporation (lower, and salty when dry).
 import { DRY_RAIN_MM, SECONDS_PER_YEAR } from './province.ts';
 import { type Build, CELL_IN, CELL_LAKE, downIndex } from './tree.ts';
+import {
+  createLakeOutlineScratch,
+  keepFourConnectedWasm,
+  terminalLakesWasm,
+} from './wasm/index.ts';
 
 /** Lake flag bits (`Lake.flags`). */
 export const LAKE_SALTY = 1;
@@ -42,24 +47,26 @@ export interface Lake {
 
 /** Evaporation from open water, metres a year: more where it rains less. */
 export function evaporationM(rainMm: number): number {
+  if (!Number.isFinite(rainMm)) return 2.2;
   const e = 2.2 - 0.0006 * rainMm;
   return e < 0.6 ? 0.6 : Math.min(e, 2.2);
 }
 
-/**
- * Closed basins hold a lake whose area balances inflow against evaporation: the lowest
- * cells reached from the basin's seed (the first ones the flood popped), all at the level of
- * the highest of them. Kept below every inflow crossing and every cell that drains into it.
- */
-export function terminalLakes(b: Build): void {
+/** Pure-TS reference path for `terminalLakes` (parity testing and `workerd` fallback). */
+export function terminalLakesTs(b: Build): void {
+  if (!b?.basins || b.basins.length === 0 || !Number.isSafeInteger(b.n) || b.n <= 0) return;
   const cellArea = b.cellM * b.cellM;
-  const evap = evaporationM(b.node.rainMm);
+  if (!Number.isFinite(cellArea) || cellArea <= 0) return;
+  const evap = evaporationM(b.node?.rainMm ?? 0);
   const pos = new Int32Array(b.n).fill(-1);
   for (const basin of b.basins) {
     const size = basin.end - basin.start;
-    const qIn = b.q[basin.seed] as number;
-    let target = Math.round((qIn * SECONDS_PER_YEAR) / evap / cellArea);
-    target = Math.min(Math.max(target, 1), size);
+    if (size <= 0 || basin.start < 0 || basin.end > b.order.length) continue;
+    if (basin.seed < 0 || basin.seed >= b.n) continue;
+    const rawQIn = b.q[basin.seed] as number;
+    const qIn = Number.isFinite(rawQIn) && rawQIn > 0 ? rawQIn : 0;
+    const rawTarget = Math.round((qIn * SECONDS_PER_YEAR) / evap / cellArea);
+    const target = Number.isFinite(rawTarget) ? Math.min(Math.max(rawTarget, 1), size) : size;
 
     // The lake of size k is the first k cells the flood popped; its level is their highest.
     const prefMax = new Float64Array(size);
@@ -112,8 +119,52 @@ export function terminalLakes(b: Build): void {
   }
 }
 
+/**
+ * Closed basins hold a lake whose area balances inflow against evaporation: the lowest
+ * cells reached from the basin's seed (the first ones the flood popped), all at the level of
+ * the highest of them. Kept below every inflow crossing and every cell that drains into it.
+ */
+export function terminalLakes(b: Build): void {
+  if (!b?.basins || b.basins.length === 0 || !Number.isSafeInteger(b.n) || b.n <= 0) return;
+  const cellArea = b.cellM * b.cellM;
+  if (!Number.isFinite(cellArea) || cellArea <= 0) return;
+  const evap = evaporationM(b.node?.rainMm ?? 0);
+  if (
+    terminalLakesWasm(
+      b.n,
+      cellArea,
+      evap,
+      b.minInflowM,
+      SECONDS_PER_YEAR,
+      b.basins,
+      b.order,
+      b.level,
+      b.q,
+      (i) => downIndex(b, i),
+      b.lakeRaw,
+      b.lakeOutlet,
+      b.closedLakes,
+    )
+  ) {
+    return;
+  }
+  terminalLakesTs(b);
+}
+
+/** Pure-TS reference path for `finishLakes` (parity testing and `workerd` fallback). */
+export function finishLakesTs(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array } {
+  return finishLakesImpl(b, false);
+}
+
 /** Turn raw flood depressions and closed-basin lakes into lakes; mark their cells. */
 export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array } {
+  return finishLakesImpl(b, true);
+}
+
+function finishLakesImpl(b: Build, useWasm: boolean): { lakes: Lake[]; lakeIndex: Uint16Array } {
+  if (!b || !Number.isSafeInteger(b.n) || b.n <= 0 || !Number.isInteger(b.nx) || b.nx <= 0) {
+    return { lakes: [], lakeIndex: new Uint16Array(0) };
+  }
   const lakeIndex = new Uint16Array(b.n).fill(0xffff);
   const groups: number[][] = [];
   for (let idx = 0; idx < b.n; idx++) {
@@ -153,7 +204,7 @@ export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array }
       if ((b.level[c] as number) > (b.ground[c] as number) || closed) wet.push(c);
     }
     if (wet.length === 0) continue;
-    keepFourConnected(b, wet);
+    keepFourConnected(b, wet, useWasm);
     for (const c of wet) {
       const d = (b.level[c] as number) - (b.ground[c] as number);
       if (d > 0) volume += d;
@@ -172,6 +223,8 @@ export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array }
   for (const c of candidates) if (c.closed) keep.add(c.raw);
 
   const lakes: Lake[] = [];
+  const outlineScratch =
+    useWasm && keep.size > 0 ? createLakeOutlineScratch(b.nx, b.ny, lakeIndex) : null;
   for (const cand of candidates) {
     if (!keep.has(cand.raw)) continue;
     const { raw, closed, wet, maxDepth, levelM } = cand;
@@ -181,6 +234,7 @@ export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array }
       b.flags[c] = (b.flags[c] as number) | CELL_LAKE;
       lakeIndex[c] = index;
     }
+    outlineScratch?.markLake(wet, index);
     let flags = 0;
     if (closed) flags |= LAKE_CLOSED | (dry ? LAKE_SALTY : 0);
     else if (dry) flags |= LAKE_EPHEMERAL;
@@ -188,10 +242,12 @@ export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array }
       levelM,
       areaM2: wet.length * b.cellM * b.cellM,
       maxDepthM: maxDepth,
-      outletCell: closed ? -1 : (b.lakeOutlet[raw] as number),
+      outletCell: closed ? -1 : (b.lakeOutlet[raw] ?? -1),
       cellCount: wet.length,
       flags,
-      polygon: outline(b, lakeIndex, index),
+      polygon: outlineScratch
+        ? outlineScratch.extractOutline(b.nx, b.ny, index, b.cellM, wet.length)
+        : outline(b, lakeIndex, index),
     });
   }
   return { lakes, lakeIndex };
@@ -202,7 +258,7 @@ export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array }
  * diagonally, but a lake outline runs along cell edges, so a lake is one edge-connected
  * patch; cells cut off this way stay as flats at the same level.
  */
-function keepFourConnected(b: Build, wet: number[]): void {
+function keepFourConnected(b: Build, wet: number[], useWasm: boolean): void {
   if (wet.length <= 1) return;
   let deepest = wet[0] as number;
   for (const c of wet) {
@@ -210,6 +266,7 @@ function keepFourConnected(b: Build, wet: number[]): void {
     const dd = (b.level[deepest] as number) - (b.ground[deepest] as number);
     if (d > dd || (d === dd && c < deepest)) deepest = c;
   }
+  if (useWasm && keepFourConnectedWasm(b.nx, b.ny, wet, deepest)) return;
   const member = new Set(wet);
   const seen = new Set<number>([deepest]);
   const queue = [deepest];

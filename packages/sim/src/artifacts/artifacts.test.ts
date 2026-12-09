@@ -39,6 +39,7 @@ import {
 import {
   ARTIFACT_AUTHOR_LOCAL,
   ARTIFACT_COOLDOWN_TICKS,
+  ARTIFACT_MAX_OP_HISTORY,
   ARTIFACT_PROTECTED_RADIUS_M,
   ARTIFACT_WEATHERING_WINDOW_S,
   BOTTLE_CATCHUP_MAX_S,
@@ -765,5 +766,135 @@ describe('physical-artifacts — spatial queries, snapshots, replay & CPU budget
     expect(rCap.chimeCount).toBe(MAX_CHIMES_PER_RING);
     const target = new RingArtifactLog('ring-cap');
     expect(target.importSnapshot(rCap.exportSnapshot(), C)).toBe(true);
+  });
+
+  it('guards NaN tick cooldown, null/malformed replay ops, invalid circumferenceM, explicitSeq MAX_SAFE_INTEGER, and paused/null-ring stepArtifacts (#1691)', () => {
+    // 1. Non-finite world.tick cannot bypass ARTIFACT_COOLDOWN_TICKS.
+    const { world, ring } = makeWorld(C, true, makeFlowingRiverWater());
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 12 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).ok,
+    ).toBe(true);
+    const prevTick = world.tick;
+    world.tick = Number.NaN;
+    const nanTickOut = placeWorldBottle(world, {
+      pos: { ts0: 0, s: 12.5, u: 0, h: 12 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(nanTickOut.ok).toBe(false);
+    expect(nanTickOut.reason).toBe('cooldown');
+    world.tick = prevTick;
+
+    // 2. stepArtifacts(world, 0) / negative / NaN dtS does not advect drifting bottles on paused frames.
+    const beforePause = listWorldArtifacts(world)[0];
+    expect(beforePause?.kind).toBe('bottle');
+    stepArtifacts(world, 0);
+    stepArtifacts(world, -1);
+    stepArtifacts(world, Number.NaN);
+    const afterPause = listWorldArtifacts(world)[0];
+    expect(afterPause).toEqual(beforePause);
+
+    // 3. Clearing world.ring (ring -> null -> ring) resets stale artifacts, spawn anchor, and cooldowns.
+    setWorldArtifactSpawnAnchor(world, { ts0: 0, s: 12, u: 0, h: 12 });
+    world.ring = null;
+    stepArtifacts(world, TICK_S);
+    setRing(world, ring, { ts0: 0, s: 10, u: 0, h: 1.65 }, [0, 0]);
+    expect(listWorldArtifacts(world)).toEqual([]);
+    // Cooldown & spawn anchor were cleared on null ring -> immediate placement at s=12 succeeds.
+    expect(
+      placeWorldBottle(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 12 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).ok,
+    ).toBe(true);
+
+    // Disabling flag also clears stale artifacts on stepArtifacts.
+    (world.flags as Set<string>).delete(PHYSICAL_ARTIFACTS_FLAG);
+    stepArtifacts(world, TICK_S);
+    (world.flags as Set<string>).add(PHYSICAL_ARTIFACTS_FLAG);
+    expect(listWorldArtifacts(world)).toEqual([]);
+
+    // 4. importSnapshot rejects invalid circumferenceM; #allocSeq rejects explicitSeq >= MAX_SAFE_INTEGER.
+    const log = new RingArtifactLog('ring-1691');
+    const placed = log.applyPlaceChime(
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      'pentatonic',
+      'brass',
+      0,
+      C,
+      undefined,
+      undefined,
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(placed.chime.seq).toBe(1);
+    expect(log.nextSeq).toBe(2);
+    const snap = log.exportSnapshot();
+    expect(log.importSnapshot(snap, Number.NaN)).toBe(false);
+    expect(log.importSnapshot(snap, -100)).toBe(false);
+
+    // 5. replayArtifactOps skips null/undefined/malformed ops without throwing TypeError in sort().
+    const mixedOps = [
+      null,
+      undefined,
+      { kind: 'place-chime', seq: Number.NaN, id: 'ch:bad', simTimeS: 0 },
+      ...snap.ops,
+    ] as unknown as readonly (typeof snap.ops)[number][];
+    const replayed = replayArtifactOps('ring-1691', mixedOps, C);
+    expect(replayed.list()).toEqual(log.list());
+
+    // 6. importSnapshot rejects arrays, prototype-key IDs, MAX_SAFE_INTEGER-1 seq, and huge ops DoS payloads; stepRiverBottle recovers NaN traveledM.
+    expect(log.importSnapshot([], C)).toBe(false);
+    expect(
+      log.importSnapshot(
+        { ...snap, chimes: snap.chimes.map((c) => ({ ...c, id: '__proto__' })) },
+        C,
+      ),
+    ).toBe(false);
+    expect(
+      log.importSnapshot(
+        { ...snap, chimes: snap.chimes.map((c) => ({ ...c, seq: Number.MAX_SAFE_INTEGER - 1 })) },
+        C,
+      ),
+    ).toBe(false);
+    const hugeOps = new Array(ARTIFACT_MAX_OP_HISTORY * 8 + 1).fill(snap.ops[0]);
+    expect(log.importSnapshot({ ...snap, ops: hugeOps }, C)).toBe(false);
+
+    const safeBottleId = log.applyPlaceBottle(
+      { ts0: 0, s: 10, u: 0, h: 1 },
+      DEFAULT_CAIRN_PHRASE,
+      0,
+      C,
+      undefined,
+      '__proto__',
+    );
+    expect(safeBottleId.bottle.id).not.toBe('__proto__');
+
+    const shallowWater = {
+      waterAt: () => ({
+        kind: 'none' as const,
+        surfaceM: Number.NaN,
+        depthM: 0,
+        flowS: 0,
+        flowU: 0,
+      }),
+    };
+    const nanBottle = {
+      id: 'b:nan-traveled',
+      kind: 'bottle' as const,
+      originPos: { ts0: 0, s: 10, u: 0, h: 0 },
+      pos: { ts0: 0, s: 10, u: 0, h: 0 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+      state: 'drifting' as const,
+      traveledM: Number.NaN,
+      author: 'local',
+      createdSimS: 0,
+      lastSimS: 0,
+      seq: 99,
+    };
+    expect(stepRiverBottle(nanBottle, testRing(C), shallowWater, TICK_S)).toBe(true);
+    expect(nanBottle.traveledM).toBe(0);
+    expect(nanBottle.state).toBe('beached');
   });
 });

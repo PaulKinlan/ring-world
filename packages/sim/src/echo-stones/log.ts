@@ -106,7 +106,14 @@ function cloneOp(op: EchoStoneOp): EchoStoneOp {
 }
 
 function isValidId(id: unknown): id is string {
-  return typeof id === 'string' && id.length > 0 && id.length <= 64;
+  return (
+    typeof id === 'string' &&
+    id.length > 0 &&
+    id.length <= 64 &&
+    id !== '__proto__' &&
+    id !== 'constructor' &&
+    id !== 'prototype'
+  );
 }
 
 function isValidSeq(seq: unknown): seq is number {
@@ -114,7 +121,7 @@ function isValidSeq(seq: unknown): seq is number {
     typeof seq === 'number' &&
     Number.isSafeInteger(seq) &&
     seq >= 1 &&
-    seq < Number.MAX_SAFE_INTEGER
+    seq < Number.MAX_SAFE_INTEGER - 1
   );
 }
 
@@ -465,7 +472,7 @@ export class RingEchoStoneLog {
       return false;
     };
 
-    if (typeof raw !== 'object' || raw === null) return reject('not-object');
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return reject('not-object');
     if (circumferenceM !== 0 && (!Number.isFinite(circumferenceM) || circumferenceM < 0)) {
       return reject('invalid-circumference');
     }
@@ -474,11 +481,12 @@ export class RingEchoStoneLog {
     if (snap.ringKey !== this.ringKey) return reject('ringKeyMismatch');
     if (!Array.isArray(snap.stones) || !Array.isArray(snap.ops)) return reject('invalid-arrays');
     if (snap.stones.length > MAX_ECHO_STONES_PER_RING) return reject('capacity-exceeded');
+    if (snap.ops.length > ECHO_STONE_MAX_OP_HISTORY * 8) return reject('ops-history-exceeded');
     if (
       typeof snap.nextSeq !== 'number' ||
       !Number.isSafeInteger(snap.nextSeq) ||
       snap.nextSeq < 1 ||
-      snap.nextSeq > Number.MAX_SAFE_INTEGER
+      snap.nextSeq >= Number.MAX_SAFE_INTEGER
     ) {
       return reject('invalid-seq');
     }
@@ -491,6 +499,7 @@ export class RingEchoStoneLog {
       if (
         !s ||
         typeof s !== 'object' ||
+        Array.isArray(s) ||
         !isValidId(s.id) ||
         !isFinitePos(s.pos) ||
         !isValidEchoTimbre(s.timbre) ||
@@ -595,7 +604,15 @@ export function replayEchoStoneOps(
   const validOps: EchoStoneOp[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
-    if (!op || !isValidId(op.id) || !isValidSeq(op.seq) || !Number.isFinite(op.simTimeS)) continue;
+    if (
+      !op ||
+      typeof op !== 'object' ||
+      !isValidId(op.id) ||
+      !isValidSeq(op.seq) ||
+      !Number.isFinite(op.simTimeS)
+    ) {
+      continue;
+    }
     if (op.kind === 'place') {
       if (
         !isFinitePos(op.pos) ||
@@ -621,6 +638,7 @@ export function replayEchoStoneOps(
   for (let i = 0; i < validOps.length; i++) {
     const op = validOps[i] as EchoStoneOp;
     if (op.kind === 'place') {
+      if (log.count >= MAX_ECHO_STONES_PER_RING && !log.get(op.id)) continue;
       log.applyPlace(
         op.pos,
         op.timbre,

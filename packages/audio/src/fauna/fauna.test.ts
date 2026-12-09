@@ -327,4 +327,235 @@ describe('audio-fauna types, weights, DSP voice, cues, and lazy lifecycle (#1309
     // Real budget: < 0.35 ms (350 us) per 128-sample block; fail only at 10x = 3.5 ms (AGENTS.md rule 9).
     expect(msPerBlock).toBeLessThan(3.5);
   });
+
+  it('guards non-finite/negative/fractional frames & buffer bounds and preserves right-panned calls in mono (#1651)', () => {
+    const voice = new FaunaVoice(48_000, 1651, DEFAULT_FAUNA_AUDIO_PARAMS);
+    const activeParams = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      faunaDensity: 0.9,
+      ecologyHealth: 0.9,
+      birdActivity: 0.8,
+      daylight: 0.8,
+      airDensity: 1,
+      mono: false,
+    });
+
+    const left = new Float32Array(64);
+    const shortRight = new Float32Array(32);
+    left.fill(0.5);
+    shortRight.fill(0.5);
+
+    // Non-finite and non-positive frame counts must be strict no-ops (no NaN poisoning).
+    voice.render(left, shortRight, Number.NaN, activeParams);
+    voice.render(left, shortRight, Number.POSITIVE_INFINITY, activeParams);
+    voice.render(left, shortRight, -16, activeParams);
+    voice.render(left, shortRight, 0, activeParams);
+    expect(left[0]).toBe(0.5);
+    expect(shortRight[0]).toBe(0.5);
+
+    // Fractional & over-length frames must clamp to min(Math.floor(frames), left.length, right.length).
+    voice.triggerCall('bird', 1, 1);
+    voice.render(left, shortRight, 128.7, activeParams);
+    // Samples beyond shortRight.length (32) must remain untouched, and written samples must be finite.
+    expect(left[32]).toBe(0.5);
+    for (let i = 0; i < 32; i++) {
+      expect(Number.isFinite(left[i] ?? Number.NaN)).toBe(true);
+      expect(Number.isFinite(shortRight[i] ?? Number.NaN)).toBe(true);
+    }
+
+    // Switching mono = true mid-call must downmix (sumL + sumR) * 0.5 instead of dropping hard-right calls.
+    const quietBase = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      faunaDensity: 0.9,
+      ecologyHealth: 0.9,
+      birdActivity: 0,
+      insectActivity: 0,
+      gliderActivity: 0,
+      herdProximity: 0,
+      daylight: 0.8,
+      airDensity: 1,
+      mono: false,
+    });
+    const monoVoice = new FaunaVoice(48_000, 1651, quietBase);
+    monoVoice.triggerCall('glider', 1, 1); // hard-right pan (gainL = 0, gainR = 1)
+    const monoParams = { ...quietBase, mono: true };
+    const mL = new Float32Array(256);
+    const mR = new Float32Array(256);
+    let peakL = 0;
+    let maxDiff = 0;
+    for (let block = 0; block < 16; block++) {
+      monoVoice.render(mL, mR, 256, monoParams);
+      for (let i = 0; i < 256; i++) {
+        const l = mL[i] ?? 0;
+        const r = mR[i] ?? 0;
+        peakL = Math.max(peakL, Math.abs(l));
+        maxDiff = Math.max(maxDiff, Math.abs(l - r));
+      }
+    }
+    expect(peakL).toBeGreaterThan(0.01);
+    expect(maxDiff).toBe(0);
+  });
+
+  it('fences stale async addModule resolution/rejection and handles non-finite currentTime in setVolume (#1651)', async () => {
+    const resolvers: Array<() => void> = [];
+    const gainParam = {
+      value: 0.65,
+      setTargetAtTime: vi.fn((_v: number, t: number) => {
+        if (!Number.isFinite(t)) throw new RangeError('non-finite startTime');
+        throw new Error('simulated immutable AudioParam');
+      }),
+    };
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: Number.NaN,
+      destination: {},
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvers.push(resolve);
+            }),
+        ),
+      },
+      createGain: () => ({
+        gain: gainParam,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }),
+    } as unknown as AudioContext;
+
+    const prevAWN = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
+    const awnSpy = vi.fn();
+    (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = awnSpy;
+    try {
+      const ctrl = createFaunaAudioController(fakeCtx);
+      ctrl.unlock();
+      ctrl.update({ birdActivity: 0.8, ecologyHealth: 0.8, airDensity: 1 });
+      // Non-finite currentTime must be sanitized to 0 and throw must fall back to gain.value.
+      ctrl.setVolume(0.42);
+      expect(gainParam.setTargetAtTime).toHaveBeenCalledWith(0.42, 0, 0.04);
+      expect(gainParam.value).toBe(0.42);
+
+      // Disposing before addModule resolves must fence stale worklet instantiation.
+      ctrl.dispose();
+      for (const r of resolvers) r();
+      await ctrl.ready;
+      expect(awnSpy).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevAWN;
+    }
+  });
+
+  it('recovers from backward clock jumps in evaluateFaunaCues, skips stale pre-boot params replay, isolates createContext/onCue throws, and guards invalid triggerCall & nullish inputs (#2109)', async () => {
+    // 1. Backward clock jump must not permanently lock out wildlife WCAG captions.
+    const tracker = createFaunaCueTracker();
+    const activeParams = {
+      ...emptyFaunaAudioParams(),
+      birdActivity: 0.85,
+      ecologyHealth: 0.8,
+      airDensity: 1,
+      airThicknessM: 12_000,
+    };
+    const silentParams = { ...activeParams, birdActivity: 0 };
+    expect(evaluateFaunaCues(tracker, activeParams, 10_000).length).toBeGreaterThan(0);
+    evaluateFaunaCues(tracker, silentParams, 10_500);
+    // Clock rewinds to 1_000 ms (< lastEmittedMs 10_000): cue must still re-emit.
+    const afterRewind = evaluateFaunaCues(tracker, activeParams, 1_000);
+    expect(afterRewind.some((e) => e.kind === 'bird-chorus')).toBe(true);
+
+    // Nullish tracker/params must not throw.
+    expect(() =>
+      evaluateFaunaCues(
+        null as unknown as ReturnType<typeof createFaunaCueTracker>,
+        null as unknown as ReturnType<typeof emptyFaunaAudioParams>,
+        0,
+      ),
+    ).not.toThrow();
+
+    // 2. Throwing createContext must not crash unlock() / update().
+    const badCtxCtrl = createFaunaAudioController(null, {
+      createContext: () => {
+        throw new Error('AudioContext blocked');
+      },
+    });
+    expect(() => badCtxCtrl.unlock()).not.toThrow();
+    expect(() => badCtxCtrl.update({ birdActivity: 0.8 })).not.toThrow();
+    badCtxCtrl.dispose();
+
+    // 3. Stale pre-boot params must not replay over initialParams; throwing onCue must not abort start;
+    //    invalid triggerCall kind must be ignored; non-thenable resume/close must not throw.
+    let resolveAddModule!: () => void;
+    const posted: unknown[] = [];
+    let initialBird: number | undefined;
+    class FakeNode {
+      port = {
+        onmessage: null,
+        postMessage: vi.fn((m: unknown) => posted.push(m)),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor(
+        _c: unknown,
+        _name: string,
+        o?: { processorOptions?: { initialParams?: { birdActivity?: number } } },
+      ) {
+        initialBird = o?.processorOptions?.initialParams?.birdActivity;
+      }
+    }
+    const prevAWN = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
+    (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = FakeNode;
+    try {
+      const fakeCtx = {
+        state: 'suspended',
+        sampleRate: 48_000,
+        currentTime: 0,
+        destination: {},
+        resume: vi.fn(() => undefined),
+        close: vi.fn(() => undefined),
+        audioWorklet: {
+          addModule: vi.fn(
+            () =>
+              new Promise<void>((res) => {
+                resolveAddModule = res;
+              }),
+          ),
+        },
+        createGain: () => ({
+          gain: { value: 0.65, setTargetAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+      } as unknown as AudioContext;
+
+      const ctrl = createFaunaAudioController(null, {
+        createContext: () => fakeCtx,
+        onCue: () => {
+          throw new Error('caption listener crash');
+        },
+      });
+      ctrl.unlock();
+      // Rapid pre-boot updates + trigger + invalid trigger while addModule is pending.
+      expect(() =>
+        ctrl.update({ birdActivity: 0.8, ecologyHealth: 0.8, airDensity: 1 }, 5000),
+      ).not.toThrow();
+      ctrl.update({ birdActivity: 0.25 }, 5100);
+      ctrl.triggerCall('bird', 0.2, 0.9);
+      ctrl.triggerCall('toString' as never, 0, 1);
+
+      resolveAddModule();
+      await ctrl.ready;
+      expect(initialBird).toBeCloseTo(0.25, 5);
+      // No stale pre-boot 'params' should replay after initialParams already has 0.25.
+      expect(posted.filter((m) => (m as { type?: string }).type === 'params').length).toBe(0);
+      // Only the valid 'bird' trigger should be forwarded (not 'toString').
+      const triggers = posted.filter((m) => (m as { type?: string }).type === 'trigger') as Array<{
+        kind: string;
+      }>;
+      expect(triggers.map((t) => t.kind)).toEqual(['bird']);
+      expect(() => ctrl.dispose()).not.toThrow();
+    } finally {
+      (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevAWN;
+    }
+  });
 });

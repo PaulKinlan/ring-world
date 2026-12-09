@@ -2,14 +2,20 @@
 // Bridges `@arcward/worldgen` ring transit topology (#1262), `@arcward/sim` trajectory/unlock
 // rules (#1303), dormant `@arcward/ui` Transit Network HUD (`arcward:transit-ride*`, #1322),
 // and optional GPU ride telemetry callback (#1334). Zero cost when `?flags=transit` is inactive.
-import { absS, deltaPosS, PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  PROTOCOL_VERSION,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import {
   findTransitRoute,
   getTransitLayout,
   type RingContext,
-  ringContext,
   stationById,
   stationsNear,
   type TransitRoute,
@@ -17,6 +23,9 @@ import {
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { yieldAnimationFrame } from '../skeleton/frame-yield.ts';
+import { createTransitAudioBridge, type TransitAudioCreator } from './audio.ts';
 import {
   clampShadowFlickerHz,
   computePhysicalCarriageSpeedMps,
@@ -62,8 +71,36 @@ export const TRANSIT_POLL_MS = 100;
 export const TRANSIT_RIDE_STEP_MS = 50;
 
 const MIN_QUERY_RADIUS_M = 80_000;
+const LOCAL_TRUNK_SCAN_RADIUS_M = 512;
 const RESCAN_MOVE_THRESHOLD_M = 48;
 const MAX_UI_STATIONS = 24;
+
+function buildTrunkCandidateIds(c: RingContext, pos: RingPos, radiusM: number): string[] {
+  const layout = getTransitLayout(c);
+  const circ = c.spec.circumferenceM;
+  const rawS = pos.ts0 * TILE_BASE_M + pos.s;
+  const centreS = ((rawS % circ) + circ) % circ;
+  const maxProbePadM = Math.min(256, layout.cellSpanS * 0.25);
+  const sSearchM = radiusM + layout.cellSpanS * 0.25 + maxProbePadM;
+  const fullSweep = sSearchM * 2 >= circ;
+  const colsSpan = fullSweep
+    ? layout.cellsS
+    : Math.min(layout.cellsS, Math.ceil((sSearchM * 2) / layout.cellSpanS) + 2);
+  const startCol = fullSweep ? 0 : Math.floor((centreS - sSearchM) / layout.cellSpanS);
+  const ids: string[] = [];
+  for (let r = 0; r < layout.rowCount; r++) {
+    const baseU = layout.rowBaseU[r] ?? 0;
+    const jU = (layout.rowJitterU[r] ?? 0) + maxProbePadM;
+    if (pos.u < baseU - jU - radiusM || pos.u > baseU + jU + radiusM) continue;
+    const cu = layout.cellU[r] ?? 0;
+    for (let k = 0; k < colsSpan; k++) {
+      const rawCol = startCol + k;
+      const col = ((rawCol % layout.cellsS) + layout.cellsS) % layout.cellsS;
+      ids.push(`st:${col}:${cu}`);
+    }
+  }
+  return ids;
+}
 
 export type TransitRenderBridgePayload = TransitRideRenderTelemetry;
 
@@ -89,6 +126,14 @@ export interface AttachTransitBootOptions {
   readonly onRenderTelemetry?: (payload: TransitRenderBridgePayload | null) => void;
   /** Optional wall-clock override (ms) used for delta-time steps when timer ticks fire. */
   readonly nowMs?: () => number;
+  /** Enables Web Audio acoustics; defaults to `true` when `window.AudioContext` exists. */
+  readonly enableAudio?: boolean;
+  /** Optional test hook overriding `new AudioContext()` creation. */
+  readonly createAudioContext?: () => BaseAudioContext | null;
+  /** Optional test hook overriding `@arcward/audio` `startTransitAudio`. */
+  readonly createAudioHandle?: TransitAudioCreator;
+  /** Defers distant trunk station materialization incrementally across frames so flag boot stays < 50 ms. */
+  readonly progressiveTrunkScan?: boolean;
 }
 
 interface ActiveRideState {
@@ -97,6 +142,7 @@ interface ActiveRideState {
   readonly to: TransitStation;
   readonly direction: UiTransitDirection;
   readonly isRimExpress: boolean;
+  readonly preRideMode: 'walk' | 'fly';
   readonly totalDurationS: number;
   readonly visualSpeedMps: number;
   elapsedS: number;
@@ -132,19 +178,32 @@ function isReducedMotionPreferred(win: Pick<Window, 'matchMedia'> | undefined): 
  * unrelated modal `<dialog open>` (while allowing `KeyZ` to toggle closed the transit dialog itself).
  */
 export function shouldIgnoreTransitHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (!e || !doc) return true;
+  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
   if (e.code !== TRANSIT_HOTKEY_CODE) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composedFirst) ||
+    isEditableKeyTarget(doc.activeElement)
   ) {
     return true;
   }
-  if (hasOpenModalDialog(doc)) {
-    const ownDialogOpen = doc.querySelector?.('dialog.aw-transit-dialog[open]') !== null;
-    if (!ownDialogOpen) return true;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  let ariaModalOpen = false;
+  let ownDialogOpen = false;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+      ariaModalOpen = doc.querySelector('[aria-modal="true"]:not([hidden])') !== null;
+      ownDialogOpen = doc.querySelector('dialog.aw-transit-dialog[open]') !== null;
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
+  }
+  if ((hasOpenModalDialog(doc) || ariaModalOpen) && !ownDialogOpen) {
+    return true;
   }
   return false;
 }
@@ -203,34 +262,80 @@ export function attachTransitBoot(
 
   const getCtx = (spec: RingSpec): RingContext => {
     if (!ctx || ctx.spec !== spec) {
-      ctx = ringContext(spec);
+      ctx = sharedMainRingContext(spec);
     }
     return ctx;
   };
 
+  let progressiveTrunkPending = Boolean(opts.progressiveTrunkScan);
+  let progressiveGen = 0;
+  let progressiveQueue: string[] = [];
+
+  const flushProgressiveTrunkScan = (spec: RingSpec): void => {
+    if (!progressiveTrunkPending) return;
+    progressiveGen++;
+    const c = getCtx(spec);
+    for (const id of progressiveQueue) {
+      stationById(c, id);
+    }
+    progressiveQueue = [];
+    progressiveTrunkPending = false;
+    lastScanPos = null;
+  };
+
   const readPlayerPos = (): RingPos => {
-    const live = app.readLiveView?.();
-    if (live && isFinitePos(live.pos)) return live.pos;
-    const current = app.readCurrentView?.();
-    if (current && isFinitePos(current.pos)) return current.pos;
+    try {
+      const live = app.readLiveView?.();
+      if (live && isFinitePos(live.pos)) return live.pos;
+    } catch {
+      // Ignore transient view-read errors.
+    }
+    try {
+      const current = app.readCurrentView?.();
+      if (current && isFinitePos(current.pos)) return current.pos;
+    } catch {
+      // Ignore transient view-read errors.
+    }
     return { ts0: 0, s: 0, u: 0, h: 12 };
   };
 
   const dispatchPanel = (detail: TransitRidePanelDetail): void => {
     lastSnapshot = detail;
     if (typeof CustomEvent === 'function') {
-      doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_EVENT, { detail }));
+      try {
+        doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_EVENT, { detail }));
+      } catch {
+        // Isolate DOM listener throws from transit state transitions.
+      }
     }
   };
 
   const renderSender: TransitRideSender | null = opts.renderPort
     ? createTransitRideSender(opts.renderPort)
     : null;
+  const audioBridge = createTransitAudioBridge({
+    spec: activeSpec,
+    doc,
+    win,
+    nowMs: opts.nowMs,
+    enableAudio: opts.enableAudio,
+    createAudioContext: opts.createAudioContext,
+    createAudioHandle: opts.createAudioHandle,
+  });
 
   const emitRenderTelemetry = (payload: TransitRenderBridgePayload | null): void => {
-    opts.onRenderTelemetry?.(payload);
+    try {
+      opts.onRenderTelemetry?.(payload);
+    } catch {
+      // Isolate telemetry observer errors.
+    }
     if (!renderSender || !activeSpec) return;
-    const rk = ringKey(activeSpec);
+    let rk: string;
+    try {
+      rk = ringKey(activeSpec);
+    } catch {
+      return;
+    }
     if (!payload) {
       renderSender.clear(rk);
     } else {
@@ -251,10 +356,13 @@ export function attachTransitBoot(
     }
 
     const layout = getTransitLayout(c);
-    const radiusM = Math.min(
+    const fullRadiusM = Math.min(
       circ * 0.5,
       Math.max(MIN_QUERY_RADIUS_M, Math.hypot(layout.cellSpanS * 1.5, c.halfWidthM + 1000)),
     );
+    const radiusM = progressiveTrunkPending
+      ? Math.min(fullRadiusM, LOCAL_TRUNK_SCAN_RADIUS_M)
+      : fullRadiusM;
     cachedNearby = stationsNear(c, pos, radiusM).slice(0, MAX_UI_STATIONS);
     lastScanPos = { ...pos };
     stationListDirty = true;
@@ -278,6 +386,7 @@ export function attachTransitBoot(
       if (d <= threshold && !discoveredIds.has(st.id)) {
         discoveredIds.add(st.id);
         discoveredStations.set(st.id, st);
+        if (!force && !ride) audioBridge.onStationDiscovered(st);
         obs.event('transit.station.discovered', {
           stationId: st.id,
           kind: st.kind,
@@ -431,6 +540,7 @@ export function attachTransitBoot(
     if (stopped || !activeSpec) return;
     const pos = readPlayerPos();
     discoverStationsAround(activeSpec, pos, forceScan);
+    if (!ride) audioBridge.syncIdle(pos, cachedNearby[0], activeSpec);
     dispatchPanel(buildSnapshot(activeSpec, pos));
   };
 
@@ -456,6 +566,7 @@ export function attachTransitBoot(
     ride = null;
     statusMessage = `Arrived at ${formatStationName(spec, activeRide.to)}.`;
     emitRenderTelemetry(null);
+    audioBridge.onArrival(activeRide.to, activeRide.direction, spec);
     obs.event('transit.ride.completed', {
       fromId: activeRide.from.id,
       toId: activeRide.to.id,
@@ -553,19 +664,31 @@ export function attachTransitBoot(
       },
       reducedMotion,
     });
+    audioBridge.syncRide({
+      spec: activeSpec,
+      altitudeM: ridePosScratch.h,
+      visualSpeedMps: ride.visualSpeedMps,
+      physicalSpeedMps,
+      direction: ride.direction,
+      isRimExpress: ride.isRimExpress,
+      nearestStation: ride.to,
+    });
 
     dispatchPanel(buildSnapshot(activeSpec, ridePosScratch));
   };
 
   const handleAction = (detail: TransitRideActionDetail | null | undefined): void => {
-    if (stopped || !activeSpec || !detail || typeof detail !== 'object') return;
+    if (stopped || !activeSpec || !detail || typeof detail !== 'object' || Array.isArray(detail)) {
+      return;
+    }
     const c = getCtx(activeSpec);
 
     switch (detail.action) {
       case 'open-selector': {
         openDialog = true;
+        flushProgressiveTrunkScan(activeSpec);
         app.exitPointerLock?.();
-        refreshAndPublish(false);
+        refreshAndPublish(true);
         break;
       }
       case 'close-selector': {
@@ -574,7 +697,7 @@ export function attachTransitBoot(
         break;
       }
       case 'select-station': {
-        if (detail.stationId) {
+        if (typeof detail.stationId === 'string' && detail.stationId.length > 0) {
           selectedStationId = detail.stationId;
           statusMessage = undefined;
           refreshAndPublish(false);
@@ -582,6 +705,7 @@ export function attachTransitBoot(
         break;
       }
       case 'repair-segment': {
+        if (typeof detail.fromId !== 'string' || typeof detail.toId !== 'string') break;
         const route = findTransitRoute(c, detail.fromId, detail.toId, { allowBroken: true });
         if (!route) break;
         let repaired = 0;
@@ -608,7 +732,8 @@ export function attachTransitBoot(
         break;
       }
       case 'board-route': {
-        if (ride) break;
+        if (ride || typeof detail.fromId !== 'string' || typeof detail.toId !== 'string') break;
+        flushProgressiveTrunkScan(activeSpec);
         const fromSt =
           stationById(c, detail.fromId) ?? cachedNearby.find((s) => s.id === detail.fromId);
         const toSt = stationById(c, detail.toId) ?? cachedNearby.find((s) => s.id === detail.toId);
@@ -632,8 +757,9 @@ export function attachTransitBoot(
           break;
         }
 
-        const totalDurationS = normalizeCompressedRideS(route);
+        const totalDurationS = Math.max(1, normalizeCompressedRideS(route));
         const isRimExpress = fromSt.kind === 'rim-terminal' || toSt.kind === 'rim-terminal';
+        const preRideMode = app.readCurrentView?.()?.mode === 'fly' ? 'fly' : 'walk';
         const direction =
           detail.direction ??
           computeTransitDirection(activeSpec, fromSt.surfacePos, toSt.surfacePos);
@@ -644,6 +770,7 @@ export function attachTransitBoot(
           to: toSt,
           direction,
           isRimExpress,
+          preRideMode,
           totalDurationS,
           visualSpeedMps: route.distanceM / totalDurationS,
           elapsedS: 0,
@@ -658,6 +785,7 @@ export function attachTransitBoot(
           compressedRideS: Math.round(totalDurationS),
           isRimExpress,
         });
+        audioBridge.onDeparture(fromSt, direction, isRimExpress, activeSpec);
         tick(0.016);
         break;
       }
@@ -667,6 +795,7 @@ export function attachTransitBoot(
         ride = null;
         emitRenderTelemetry(null);
         const pos = readPlayerPos();
+        audioBridge.onAbort(pos, activeSpec);
         app.sim?.send({
           v: PROTOCOL_VERSION,
           type: 'setMode',
@@ -689,6 +818,7 @@ export function attachTransitBoot(
   };
 
   const onAction = (ev: Event): void => {
+    if (stopped || !ev || typeof ev !== 'object') return;
     const custom = ev as CustomEvent<TransitRideActionDetail>;
     handleAction(custom.detail);
   };
@@ -699,8 +829,40 @@ export function attachTransitBoot(
     if (shouldIgnoreTransitHotkey(ke, doc)) return;
     ke.preventDefault();
     openDialog = !openDialog;
-    if (openDialog) app.exitPointerLock?.();
-    refreshAndPublish(false);
+    if (openDialog) {
+      if (activeSpec) flushProgressiveTrunkScan(activeSpec);
+      app.exitPointerLock?.();
+    }
+    refreshAndPublish(openDialog);
+  };
+
+  const startProgressiveTrunkScan = (spec: RingSpec, pos: RingPos): void => {
+    if (!opts.progressiveTrunkScan) {
+      progressiveTrunkPending = false;
+      progressiveQueue = [];
+      return;
+    }
+    progressiveTrunkPending = true;
+    const gen = ++progressiveGen;
+    const c = getCtx(spec);
+    const layout = getTransitLayout(c);
+    const fullRadiusM = Math.min(
+      spec.circumferenceM * 0.5,
+      Math.max(MIN_QUERY_RADIUS_M, Math.hypot(layout.cellSpanS * 1.5, c.halfWidthM + 1000)),
+    );
+    const queue = buildTrunkCandidateIds(c, pos, fullRadiusM);
+    progressiveQueue = queue;
+    void (async () => {
+      while (progressiveQueue.length > 0) {
+        await yieldAnimationFrame();
+        if (stopped || gen !== progressiveGen || activeSpec !== spec) return;
+        const nextId = progressiveQueue.shift();
+        if (nextId) stationById(c, nextId);
+      }
+      if (stopped || gen !== progressiveGen || activeSpec !== spec) return;
+      progressiveTrunkPending = false;
+      refreshAndPublish(true);
+    })();
   };
 
   doc.addEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
@@ -709,11 +871,19 @@ export function attachTransitBoot(
 
   const removeRingChange = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
+    progressiveGen++;
+    const interruptedRide = ride;
+    ride = null;
+    emitRenderTelemetry(null);
+    if (interruptedRide) {
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: interruptedRide.preRideMode });
+    }
     activeSpec = next.spec;
     ctx = null;
-    ride = null;
     lastScanPos = null;
     cachedNearby = [];
+    cachedUiStations = [];
+    stationListDirty = true;
     discoveredIds.clear();
     discoveredStations.clear();
     repairedKeys.clear();
@@ -722,22 +892,36 @@ export function attachTransitBoot(
     openDialog = false;
     statusMessage = undefined;
     emitRenderTelemetry(null);
+    if (!activeSpec) {
+      dispatchPanel({ active: false, openDialog: false });
+      return;
+    }
+    audioBridge.onRingSwap(activeSpec);
+    startProgressiveTrunkScan(activeSpec, readPlayerPos());
     refreshAndPublish(true);
   });
 
   // Initial proximity scan & HUD hydration.
+  startProgressiveTrunkScan(activeSpec, readPlayerPos());
   refreshAndPublish(true);
 
-  const intervalMs = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
+  const rawInterval = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
+  const intervalMs =
+    rawInterval === 0
+      ? 0
+      : Number.isFinite(rawInterval) && rawInterval > 0
+        ? Math.min(2_147_483_647, Math.max(16, rawInterval))
+        : TRANSIT_RIDE_STEP_MS;
   const nowFn = opts.nowMs ?? (() => Date.now());
-  let lastWallMs = nowFn();
+  const initialNow = nowFn();
+  let lastWallMs = Number.isFinite(initialNow) ? initialNow : 0;
   let idleAccumMs = 0;
   const timerId =
     intervalMs > 0 && win
       ? win.setInterval(() => {
           const now = nowFn();
-          const dtMs = Math.max(1, now - lastWallMs);
-          lastWallMs = now;
+          const dtMs = Number.isFinite(now) ? Math.max(1, now - lastWallMs) : intervalMs;
+          if (Number.isFinite(now)) lastWallMs = now;
           if (ride) {
             idleAccumMs = 0;
             tick(dtMs / 1000);
@@ -758,16 +942,58 @@ export function attachTransitBoot(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      progressiveGen++;
+      progressiveQueue = [];
+      progressiveTrunkPending = false;
       if (timerId !== undefined && win) {
-        win.clearInterval(timerId);
+        try {
+          win.clearInterval(timerId);
+        } catch {
+          // Isolate teardown errors.
+        }
       }
-      removeRingChange?.();
-      doc.removeEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
-      doc.removeEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
-      win?.removeEventListener('keydown', onKeyDown, true);
+      try {
+        removeRingChange?.();
+      } catch {
+        // Isolate teardown errors.
+      }
+      try {
+        doc.removeEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
+        doc.removeEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
+        win?.removeEventListener('keydown', onKeyDown, true);
+      } catch {
+        // Isolate teardown errors.
+      }
+      const interruptedRide = ride;
       ride = null;
+      if (interruptedRide) {
+        try {
+          app.sim?.send({
+            v: PROTOCOL_VERSION,
+            type: 'setMode',
+            mode: interruptedRide.preRideMode,
+          });
+        } catch {
+          // Isolate teardown errors.
+        }
+      }
       emitRenderTelemetry(null);
-      renderSender?.close();
+      try {
+        audioBridge.stop();
+      } catch {
+        // Isolate teardown errors.
+      }
+      try {
+        renderSender?.close();
+      } catch {
+        // Isolate teardown errors.
+      }
+      discoveredIds.clear();
+      discoveredStations.clear();
+      repairedKeys.clear();
+      cachedNearby = [];
+      cachedUiStations = [];
+      ctx = null;
       dispatchPanel({ active: false, openDialog: false });
     },
   };

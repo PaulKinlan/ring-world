@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { invert, mat4, NEAR_M, transform, viewProjection } from './camera.ts';
+import {
+  applyJitter,
+  buildPrevViewProj,
+  invert,
+  mat4,
+  NEAR_M,
+  transform,
+  viewProjection,
+} from './camera.ts';
 
 const out = new Float64Array(4);
 function project(m: Float64Array, x: number, y: number, z: number): [number, number, number] {
@@ -75,6 +83,51 @@ describe('viewProjection', () => {
       for (let i = 0; i < 16; i++) {
         expect(Number.isFinite(inv[i])).toBe(true);
       }
+    }
+  });
+
+  it('guards invert reciprocal overflow, non-finite jitter, and buildPrevViewProj extremes (#2043)', () => {
+    // Subnormal determinant where det !== 0 but 1 / det overflows to Infinity.
+    const subnormal = mat4();
+    subnormal[0] = 1e-80;
+    subnormal[5] = 1e-80;
+    subnormal[10] = 1e-80;
+    subnormal[15] = 1e-80;
+    const inv = mat4();
+    inv.fill(42);
+    expect(invert(subnormal, inv)).toBe(false);
+    // Output must remain untouched when inversion fails.
+    expect(Array.from(inv)).toEqual(new Array(16).fill(42));
+
+    // Matrix where det = 1e-10 and 1/det = 1e10 are finite, but inv[0] = 1 / 1e-310 overflows to Infinity.
+    const overflowCofactor = mat4();
+    overflowCofactor[0] = 1e-310;
+    overflowCofactor[5] = 1e100;
+    overflowCofactor[10] = 1e100;
+    overflowCofactor[15] = 1e100;
+    expect(invert(overflowCofactor, inv)).toBe(false);
+    expect(Array.from(inv)).toEqual(new Array(16).fill(42));
+
+    // Non-finite jitter falls back to 0 without poisoning projection entries.
+    const vp = viewProjection(0.3, -0.1, 1.2, 16 / 9, mat4());
+    const jittered = applyJitter(vp, Number.NaN, Number.POSITIVE_INFINITY, mat4());
+    expect(Array.from(jittered)).toEqual(Array.from(vp));
+
+    // Non-finite translation/curH and overflowing dTheta = dx / ringRadiusM stay finite.
+    const prev = buildPrevViewProj(
+      vp,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      mat4(),
+      1000,
+      Number.NaN,
+    );
+    expect(Array.from(prev)).toEqual(Array.from(vp));
+
+    const prevOverflowTheta = buildPrevViewProj(vp, 1e308, 0, 0, mat4(), 1, 0);
+    for (let i = 0; i < 16; i++) {
+      expect(Number.isFinite(prevOverflowTheta[i])).toBe(true);
     }
   });
 });

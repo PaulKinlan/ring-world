@@ -156,6 +156,7 @@ describe('ui/panels/transit-ride Chromium (#1322)', () => {
     openBtn?.click();
     const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-transit-dialog');
     expect(dialog?.open).toBe(true);
+    expect(dialog?.getAttribute('aria-modal')).toBe('true');
     expect(host.querySelectorAll('input[type="text"], textarea')).toHaveLength(0);
 
     const unlockedTab = host.querySelector<HTMLButtonElement>(
@@ -292,5 +293,84 @@ describe('ui/panels/transit-ride Chromium (#1322)', () => {
     // Real budgets: dormant < 0.01 ms, active < 0.15 ms (10x CI guard per AGENTS.md rule 9).
     expect(dormantPerCallMs).toBeLessThan(0.1);
     expect(activePerCallMs).toBeLessThan(1.5);
+  });
+
+  it('releases pointer lock and held input on dialog open and includes forced-colors button rules (#1467)', () => {
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const host = document.createElement('section');
+    uiRoot.appendChild(host);
+    document.body.appendChild(uiRoot);
+    let exits = 0;
+    let releases = 0;
+    const handle = mountTransitRidePanel(host, {
+      exitPointerLock: () => {
+        exits++;
+      },
+      releaseGameInput: () => {
+        releases++;
+      },
+    });
+    cleanups.push(() => {
+      handle.destroy?.();
+      uiRoot.remove();
+    });
+    handle.applySnapshot(sampleDetail({ openDialog: true }));
+    expect(exits).toBe(1);
+    expect(releases).toBe(1);
+    const styleText = document.getElementById('aw-transit-ride-style')?.textContent ?? '';
+    expect(styleText).toContain('.aw-ui button.aw-transit-abort');
+    expect(styleText).toContain('.aw-ui button.aw-transit-repair');
+    expect(styleText).toContain('background: ButtonFace');
+  });
+
+  it('removes aria-modal on close, avoids focus theft when already closed, emits close-selector once on destroy(), and ignores stale clicks', () => {
+    const actions: TransitRideActionDetail[] = [];
+    const onAction = (e: Event) => {
+      actions.push((e as CustomEvent<TransitRideActionDetail>).detail);
+    };
+    document.addEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
+    cleanups.push(() => document.removeEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction));
+
+    const { uiRoot, host, handle } = setup();
+    const otherBtn = document.createElement('button');
+    otherBtn.textContent = 'Canvas Focus';
+    uiRoot.appendChild(otherBtn);
+
+    handle.applySnapshot(sampleDetail({ active: true, openDialog: false }));
+    const openBtn = host.querySelector<HTMLButtonElement>('button.aw-transit-open');
+    const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-transit-dialog');
+    expect(openBtn).toBeTruthy();
+    expect(dialog).toBeTruthy();
+    if (!openBtn || !dialog) return;
+
+    otherBtn.focus();
+    handle.applySnapshot(sampleDetail({ active: false, openDialog: false }));
+    expect(document.activeElement).toBe(otherBtn);
+
+    handle.applySnapshot(sampleDetail({ active: true, openDialog: false }));
+    openBtn.click();
+    expect(dialog.open).toBe(true);
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+
+    handle.applySnapshot(sampleDetail({ active: true, openDialog: false }));
+    expect(dialog.open).toBe(false);
+    expect(dialog.hasAttribute('aria-modal')).toBe(false);
+
+    otherBtn.focus();
+    handle.applySnapshot(sampleDetail({ active: false, openDialog: false }));
+    expect(document.activeElement).toBe(otherBtn);
+
+    handle.applySnapshot(sampleDetail({ active: true, openDialog: true }));
+    expect(dialog.open).toBe(true);
+    actions.length = 0;
+
+    handle.destroy?.();
+    handle.destroy?.();
+    expect(actions.filter((a) => a.action === 'close-selector')).toHaveLength(1);
+
+    actions.length = 0;
+    openBtn.click();
+    expect(actions).toHaveLength(0);
   });
 });

@@ -114,10 +114,13 @@ export class BuildingPass implements RenderPass {
   }
 
   setDrawDistance(distM: number): void {
+    if (!Number.isFinite(distM)) return;
     this.#drawDistanceM = Math.max(60, Math.min(800, distM));
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    this.#destroyed = false;
     const token = ++this.#initToken;
     this.#ring = ring;
 
@@ -154,7 +157,7 @@ export class BuildingPass implements RenderPass {
         code: BUILDING_SHADER_WGSL,
       });
 
-      const pipeline = await device.createRenderPipelineAsync({
+      const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'building',
         layout: device.createPipelineLayout({
           label: 'building',
@@ -189,7 +192,17 @@ export class BuildingPass implements RenderPass {
           depthWriteEnabled: true,
           depthCompare: 'greater',
         },
-      });
+      };
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(pipelineDesc)
+          : device.createRenderPipeline(pipelineDesc);
+
+      if (this.#initToken !== token || this.#destroyed) {
+        shadows.release();
+        ambient.release();
+        return;
+      }
 
       const meshes = buildAllBuildingMeshes();
       const vBytes = Math.ceil(meshes.vertices.byteLength / 4) * 4;
@@ -255,6 +268,7 @@ export class BuildingPass implements RenderPass {
       this.#ambient = ambient;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      this.#paramsData.fill(Number.NaN);
     } catch (err) {
       try {
         vertexBuffer?.destroy();
@@ -268,8 +282,12 @@ export class BuildingPass implements RenderPass {
       try {
         paramsBuffer?.destroy();
       } catch {}
-      shadows?.release();
-      ambient?.release();
+      try {
+        shadows?.release();
+      } catch {}
+      try {
+        ambient?.release();
+      } catch {}
       throw err;
     }
   }
@@ -358,34 +376,65 @@ export class BuildingPass implements RenderPass {
       visible * BUILDING_INSTANCE_FLOATS * 4,
     );
 
-    const fadeStart = this.#drawDistanceM * 0.88;
+    // `#paramsData` is a Float32Array: compare against f32-rounded values, or a draw distance
+    // like 240 m (fadeStart 211.2 m, not exact in f32) would miss the cache every frame.
+    const drawDist = Math.fround(this.#drawDistanceM);
+    const fadeStart = Math.fround(this.#drawDistanceM * 0.88);
     const motionScale = this.#reducedMotion ? 0 : 1;
     if (
-      this.#paramsData[0] !== this.#drawDistanceM ||
+      this.#paramsData[0] !== drawDist ||
       this.#paramsData[1] !== fadeStart ||
       this.#paramsData[2] !== motionScale
     ) {
-      this.#paramsData[0] = this.#drawDistanceM;
+      this.#paramsData[0] = drawDist;
       this.#paramsData[1] = fadeStart;
       this.#paramsData[2] = motionScale;
       this.#paramsData[3] = 0;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
-    const hifi = ctx as HifiFrameContext;
-    const shared = hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
-    let pass: GPURenderPassEncoder;
-    if (shared) {
-      pass = shared.encoder;
-      this.stats.lastCoalesced = true;
-    } else {
-      this.#colorAttachment.view = ctx.colorView;
-      this.#depthAttachment.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    }
+    this.#shadows.flush();
 
+    const hifi = ctx as HifiFrameContext;
+    // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
+    // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
+    // true (WebGPU validation error). Writable non-prepass depth passes still coalesce (#1463).
+    const shared =
+      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
+    let pass: GPURenderPassEncoder | null = null;
     let drawCalls = 0;
     try {
+      if (shared) {
+        pass = shared.encoder;
+        this.stats.lastCoalesced = true;
+        const rawW =
+          hifi.targets &&
+          Number.isFinite(hifi.targets.internalWidth) &&
+          hifi.targets.internalWidth >= 1
+            ? hifi.targets.internalWidth
+            : ctx.width;
+        const rawH =
+          hifi.targets &&
+          Number.isFinite(hifi.targets.internalHeight) &&
+          hifi.targets.internalHeight >= 1
+            ? hifi.targets.internalHeight
+            : ctx.height;
+        const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+        const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
+        if (fbW > 0 && fbH > 0) {
+          if (typeof pass.setViewport === 'function') {
+            pass.setViewport(0, 0, fbW, fbH, 0, 1);
+          }
+          if (typeof pass.setScissorRect === 'function') {
+            pass.setScissorRect(0, 0, fbW, fbH);
+          }
+        }
+      } else {
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      }
+
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, bg);
       pass.setBindGroup(1, this.#shadows.bindGroup);
@@ -404,9 +453,12 @@ export class BuildingPass implements RenderPass {
       }
     } finally {
       if (!shared) {
-        pass.end();
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
 
@@ -429,8 +481,13 @@ export class BuildingPass implements RenderPass {
     try {
       this.#paramsBuffer?.destroy();
     } catch {}
-    this.#shadows?.release();
-    this.#ambient?.release();
+    try {
+      this.#shadows?.release();
+    } catch {}
+    try {
+      this.#ambient?.release();
+    } catch {}
+    this.#paramsData.fill(Number.NaN);
     this.#vertexBuffer = null;
     this.#indexBuffer = null;
     this.#instanceBuffer = null;
@@ -442,6 +499,8 @@ export class BuildingPass implements RenderPass {
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 

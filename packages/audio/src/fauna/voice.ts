@@ -18,6 +18,7 @@ import {
   type FaunaAudioParams,
   mergeFaunaAudioParams,
 } from './types.ts';
+import { FAUNA_WASM_MAX_CHUNK, getFaunaWasmRuntime } from './wasm/index.ts';
 
 const CHIRP_SLOTS = 4;
 const GLIDER_SLOTS = 2;
@@ -97,13 +98,21 @@ class GliderBank {
   }
 
   trigger(rng: XorShift32, pan: number, intensity: number, mono: boolean): void {
-    let slot = 0;
+    let slot = -1;
+    let oldest = 0;
+    let maxTime = -1;
     for (let i = 0; i < GLIDER_SLOTS; i++) {
       if (this.active[i] === 0) {
         slot = i;
         break;
       }
+      const t = this.timeS[i] ?? 0;
+      if (t > maxTime) {
+        maxTime = t;
+        oldest = i;
+      }
     }
+    if (slot < 0) slot = oldest;
     const baseHz = 960 + rng.nextUnit() * 480;
     this.active[slot] = 1;
     this.phase[slot] = 0;
@@ -137,13 +146,21 @@ class HerdBank {
   }
 
   trigger(rng: XorShift32, pan: number, intensity: number, mono: boolean): void {
-    let slot = 0;
+    let slot = -1;
+    let oldest = 0;
+    let maxTime = -1;
     for (let i = 0; i < HERD_SLOTS; i++) {
       if (this.active[i] === 0) {
         slot = i;
         break;
       }
+      const t = this.timeS[i] ?? 0;
+      if (t > maxTime) {
+        maxTime = t;
+        oldest = i;
+      }
     }
+    if (slot < 0) slot = oldest;
     this.active[slot] = 1;
     this.phase[slot] = 0;
     this.freqHz[slot] = 115 + rng.nextUnit() * 65;
@@ -175,6 +192,8 @@ export class FaunaVoice {
 
   #insectPulsePhase = 0;
   #insectSubPhase = 0;
+  #insectsWereActive = false;
+  #wasMono = false;
   #smoothEnv = 0;
   #lastCutoffHz = -1;
   #totalCalls = 0;
@@ -237,12 +256,18 @@ export class FaunaVoice {
     frames: number,
     params: Readonly<FaunaAudioParams>,
   ): void {
+    if (!Number.isFinite(frames) || frames <= 0) return;
+    const n = Math.min(Math.floor(frames), left.length, right ? right.length : left.length);
+    if (n <= 0) return;
+
     mergeFaunaAudioParams(this.#params, params);
     const w = computeFaunaActivityWeights(this.#params, this.#weights);
-    const blockDt = frames * this.#invSr;
+    const blockDt = n * this.#invSr;
 
     if (w.envScale <= 0) {
       this.#smoothEnv = 0;
+      this.#insectsWereActive = false;
+      this.#wasMono = false;
       this.#chirps.reset();
       this.#gliders.reset();
       this.#herds.reset();
@@ -250,7 +275,7 @@ export class FaunaVoice {
       this.#insectBpB.reset();
       this.#shelterLpL.reset();
       this.#shelterLpR.reset();
-      for (let i = 0; i < frames; i++) {
+      for (let i = 0; i < n; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
       }
@@ -305,9 +330,37 @@ export class FaunaVoice {
     const gainScale = this.#smoothEnv;
 
     const insectGain = w.insectMix * 0.11;
-    const mono = this.#params.mono;
+    if (insectGain > 0.001) {
+      this.#insectsWereActive = true;
+    } else if (this.#insectsWereActive) {
+      this.#insectBpA.reset();
+      this.#insectBpB.reset();
+      this.#insectsWereActive = false;
+    }
 
-    for (let i = 0; i < frames; i++) {
+    const mono = this.#params.mono;
+    if (mono && !this.#wasMono) {
+      this.#shelterLpR.reset();
+    }
+    this.#wasMono = mono;
+
+    if (
+      this.#renderWasm(
+        left,
+        right,
+        n,
+        gainScale,
+        insectGain,
+        herdFloorL,
+        herdFloorR,
+        w.herdMix,
+        mono,
+      )
+    ) {
+      return;
+    }
+
+    for (let i = 0; i < n; i++) {
       let sumL = 0;
       let sumR = 0;
 
@@ -405,6 +458,13 @@ export class FaunaVoice {
         sumR += insR;
       }
 
+      // Downmix both channels before filtering in mono mode so right-panned calls are preserved.
+      if (mono) {
+        const mid = (sumL + sumR) * 0.5;
+        sumL = mid;
+        sumR = mid;
+      }
+
       // Apply shelter/air filtering, master gain scaling, and soft ceiling limiter.
       const outL = Math.tanh(this.#shelterLpL.stepLow(sumL * gainScale) * 1.1) * PEAK_CEILING;
       if (right) {
@@ -414,8 +474,10 @@ export class FaunaVoice {
         left[i] = Number.isFinite(outL) ? outL : 0;
         right[i] = Number.isFinite(outR) ? outR : 0;
       } else {
-        const monoSum =
-          (outL + Math.tanh(this.#shelterLpR.stepLow(sumR * gainScale) * 1.1) * PEAK_CEILING) * 0.5;
+        const monoSum = mono
+          ? outL
+          : (outL + Math.tanh(this.#shelterLpR.stepLow(sumR * gainScale) * 1.1) * PEAK_CEILING) *
+            0.5;
         left[i] = Number.isFinite(monoSum) ? monoSum : 0;
       }
     }
@@ -424,5 +486,192 @@ export class FaunaVoice {
     this.#insectBpB.flush();
     this.#shelterLpL.flush();
     this.#shelterLpR.flush();
+  }
+
+  #renderWasm(
+    left: Float32Array,
+    right: Float32Array | null,
+    count: number,
+    gainScale: number,
+    insectGain: number,
+    herdFloorL: number,
+    herdFloorR: number,
+    herdMix: number,
+    mono: boolean,
+  ): boolean {
+    const rt = getFaunaWasmRuntime();
+    if (!rt) return false;
+
+    const u32 = rt.u32;
+    const i32 = rt.i32;
+    const f32 = rt.f32;
+    const f64 = rt.f64;
+
+    u32[0] = this.#rng.rng;
+    f64[1] = this.#invSr;
+    f64[2] = gainScale;
+    f64[3] = insectGain;
+    f64[4] = herdFloorL;
+    f64[5] = herdFloorR;
+    f64[6] = herdMix;
+    f64[7] = this.#insectPulsePhase;
+    f64[8] = this.#insectSubPhase;
+
+    const bpA = this.#insectBpA;
+    f64[10] = bpA.ic1;
+    f64[11] = bpA.ic2;
+    f64[12] = bpA.a1;
+    f64[13] = bpA.a2;
+    f64[14] = bpA.a3;
+
+    const bpB = this.#insectBpB;
+    f64[15] = bpB.ic1;
+    f64[16] = bpB.ic2;
+    f64[17] = bpB.a1;
+    f64[18] = bpB.a2;
+    f64[19] = bpB.a3;
+
+    const lpL = this.#shelterLpL;
+    f64[20] = lpL.ic1;
+    f64[21] = lpL.ic2;
+    f64[22] = lpL.a1;
+    f64[23] = lpL.a2;
+    f64[24] = lpL.a3;
+
+    const lpR = this.#shelterLpR;
+    f64[25] = lpR.ic1;
+    f64[26] = lpR.ic2;
+    f64[27] = lpR.a1;
+    f64[28] = lpR.a2;
+    f64[29] = lpR.a3;
+
+    const chirps = this.#chirps;
+    for (let s = 0; s < CHIRP_SLOTS; s++) {
+      const b4 = 64 + s * 16;
+      const on = chirps.active[s] ?? 0;
+      i32[b4] = on;
+      if (on !== 0) {
+        const b8 = 32 + s * 8;
+        f32[b4 + 1] = chirps.timeS[s] ?? 0;
+        f64[b8 + 1] = chirps.phase[s] ?? 0;
+        f64[b8 + 2] = chirps.harmPhase[s] ?? 0;
+        f32[b4 + 6] = chirps.freqHz[s] ?? 2200;
+        f32[b4 + 7] = chirps.freqEndHz[s] ?? 2800;
+        f32[b4 + 8] = chirps.env[s] ?? 0;
+        f32[b4 + 9] = chirps.decay[s] ?? 0.99;
+        f32[b4 + 10] = chirps.gainL[s] ?? Math.SQRT1_2;
+        f32[b4 + 11] = chirps.gainR[s] ?? Math.SQRT1_2;
+        f32[b4 + 12] = chirps.durS[s] ?? 0.08;
+      }
+    }
+
+    const gliders = this.#gliders;
+    for (let s = 0; s < GLIDER_SLOTS; s++) {
+      const b4 = 128 + s * 16;
+      const on = gliders.active[s] ?? 0;
+      i32[b4] = on;
+      if (on !== 0) {
+        const b8 = 64 + s * 8;
+        f32[b4 + 1] = gliders.timeS[s] ?? 0;
+        f64[b8 + 1] = gliders.phase[s] ?? 0;
+        f64[b8 + 2] = gliders.subPhase[s] ?? 0;
+        f32[b4 + 6] = gliders.freqHz[s] ?? 1050;
+        f32[b4 + 7] = gliders.freqEndHz[s] ?? 620;
+        f32[b4 + 8] = gliders.durS[s] ?? 0.45;
+        f32[b4 + 9] = gliders.gain[s] ?? 0.7;
+        f32[b4 + 10] = gliders.gainL[s] ?? Math.SQRT1_2;
+        f32[b4 + 11] = gliders.gainR[s] ?? Math.SQRT1_2;
+      }
+    }
+
+    const herds = this.#herds;
+    for (let s = 0; s < HERD_SLOTS; s++) {
+      const b4 = 160 + s * 16;
+      const on = herds.active[s] ?? 0;
+      i32[b4] = on;
+      if (on !== 0) {
+        const b8 = 80 + s * 8;
+        f32[b4 + 1] = herds.timeS[s] ?? 0;
+        f64[b8 + 1] = herds.phase[s] ?? 0;
+        f32[b4 + 4] = herds.freqHz[s] ?? 140;
+        f32[b4 + 5] = herds.durS[s] ?? 0.45;
+        f32[b4 + 6] = herds.gain[s] ?? 0.65;
+        f32[b4 + 7] = herds.gainL[s] ?? Math.SQRT1_2;
+        f32[b4 + 8] = herds.gainR[s] ?? Math.SQRT1_2;
+      }
+    }
+
+    const hr = right !== null ? 1 : 0;
+    const mn = mono ? 1 : 0;
+    if (count === 128 && rt.exports.renderBlock(128, hr, mn) === 128) {
+      left.set(rt.outL128);
+      if (right) right.set(rt.outR128);
+    } else {
+      const outL = rt.outL;
+      const outR = rt.outR;
+      let done = 0;
+      while (done < count) {
+        const chunk = Math.min(FAUNA_WASM_MAX_CHUNK, count - done);
+        if (rt.exports.renderBlock(chunk, hr, mn) !== chunk) return false;
+        for (let i = 0; i < chunk; i++) {
+          left[done + i] = outL[i] as number;
+          if (right) right[done + i] = outR[i] as number;
+        }
+        done += chunk;
+      }
+    }
+
+    this.#rng.rng = u32[0] ?? this.#rng.rng;
+    this.#insectPulsePhase = f64[7] ?? 0;
+    this.#insectSubPhase = f64[8] ?? 0;
+
+    bpA.ic1 = f64[10] ?? 0;
+    bpA.ic2 = f64[11] ?? 0;
+    bpB.ic1 = f64[15] ?? 0;
+    bpB.ic2 = f64[16] ?? 0;
+    lpL.ic1 = f64[20] ?? 0;
+    lpL.ic2 = f64[21] ?? 0;
+    lpR.ic1 = f64[25] ?? 0;
+    lpR.ic2 = f64[26] ?? 0;
+
+    for (let s = 0; s < CHIRP_SLOTS; s++) {
+      if ((chirps.active[s] ?? 0) === 0) continue;
+      const b4 = 64 + s * 16;
+      const on = i32[b4] ?? 0;
+      chirps.active[s] = on;
+      if (on !== 0) {
+        const b8 = 32 + s * 8;
+        chirps.timeS[s] = f32[b4 + 1] ?? 0;
+        chirps.phase[s] = f64[b8 + 1] ?? 0;
+        chirps.harmPhase[s] = f64[b8 + 2] ?? 0;
+        chirps.env[s] = f32[b4 + 8] ?? 0;
+      }
+    }
+
+    for (let s = 0; s < GLIDER_SLOTS; s++) {
+      if ((gliders.active[s] ?? 0) === 0) continue;
+      const b4 = 128 + s * 16;
+      const on = i32[b4] ?? 0;
+      gliders.active[s] = on;
+      if (on !== 0) {
+        const b8 = 64 + s * 8;
+        gliders.timeS[s] = f32[b4 + 1] ?? 0;
+        gliders.phase[s] = f64[b8 + 1] ?? 0;
+        gliders.subPhase[s] = f64[b8 + 2] ?? 0;
+      }
+    }
+
+    for (let s = 0; s < HERD_SLOTS; s++) {
+      if ((herds.active[s] ?? 0) === 0) continue;
+      const b4 = 160 + s * 16;
+      const on = i32[b4] ?? 0;
+      herds.active[s] = on;
+      if (on !== 0) {
+        const b8 = 80 + s * 8;
+        herds.timeS[s] = f32[b4 + 1] ?? 0;
+        herds.phase[s] = f64[b8 + 1] ?? 0;
+      }
+    }
+    return true;
   }
 }

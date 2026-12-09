@@ -36,7 +36,10 @@ function ageRangeForCondition(condition: Condition): readonly [number, number] {
   }
 }
 
-function lightFailureEvent(lightKind: RingSpec['light']['kind'], yearsAgoB: number): HistoryEvent {
+function lightFailureEvent(
+  lightKind: RingSpec['light']['kind'] | undefined,
+  yearsAgoB: number,
+): HistoryEvent {
   switch (lightKind) {
     case 'squares':
       return {
@@ -58,7 +61,7 @@ function lightFailureEvent(lightKind: RingSpec['light']['kind'], yearsAgoB: numb
           'Stationkeeping thrusters went dark; orbital inclination drifted beyond nominal trim.',
         concept: 'sun',
       };
-    case 'artificial':
+    default:
       return {
         id: 'ev-rail-quench',
         kind: 'rail-quench',
@@ -74,15 +77,18 @@ function lightFailureEvent(lightKind: RingSpec['light']['kind'], yearsAgoB: numb
  * Generates a coherent, deterministic builder history and 24-glyph alphabet for `spec`.
  */
 export function generateRingHistory(spec: RingSpec): RingHistory {
-  const safeSeed = typeof spec.seed === 'bigint' ? spec.seed : 0x51a7_992bn;
+  const safeSpec = spec && typeof spec === 'object' ? spec : null;
+  const safeSeed = typeof safeSpec?.seed === 'bigint' ? safeSpec.seed : 0x51a7_992bn;
   const cultureSeed = seed32(deriveSeed(safeSeed, 'lore', 'culture'));
   const rng = new Pcg32(deriveSeed(safeSeed, 'lore', 'history'));
-  const condition = sanitizeCondition(spec.condition);
+  const condition = sanitizeCondition(safeSpec?.condition);
 
   const styleFamily = rng.pick(BUILDER_STYLE_FAMILIES);
   const [minAgeB, maxAgeB] = ageRangeForCondition(condition);
   const ageBillionsY = roundAgeB(minAgeB + rng.nextFloat() * (maxAgeB - minAgeB));
-  const oceanFraction = Number.isFinite(spec.oceanFraction) ? clamp(spec.oceanFraction, 0, 1) : 0.4;
+  const rawOcean = safeSpec?.oceanFraction;
+  const oceanFraction =
+    typeof rawOcean === 'number' && Number.isFinite(rawOcean) ? clamp(rawOcean, 0, 1) : 0.4;
 
   const events: HistoryEvent[] = [];
 
@@ -117,7 +123,7 @@ export function generateRingHistory(spec: RingSpec): RingHistory {
     });
   } else if (condition === 'failing' || condition === 'wrecked') {
     const failAgeB = roundAgeB(zenithAgeB * (0.48 + 0.2 * rng.nextFloat()));
-    events.push(lightFailureEvent(spec.light.kind, failAgeB));
+    events.push(lightFailureEvent(safeSpec?.light?.kind, failAgeB));
 
     const pumpAgeB = roundAgeB(failAgeB * (0.58 + 0.2 * rng.nextFloat()));
     if (oceanFraction > 0 && (rng.nextU32() & 1) === 0) {

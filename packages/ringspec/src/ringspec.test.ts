@@ -1,11 +1,12 @@
 import { ringClasses, starClasses } from '@arcward/content';
-import { CIRC_QUANTUM_M, type LightKind, type RingOverrides } from '@arcward/core';
+import { CIRC_QUANTUM_M, type LightKind, type RingOverrides, type RingSpec } from '@arcward/core';
 import { Pcg32, seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { G0 } from './constants.ts';
-import { weighted } from './draw.ts';
-import { quantiseCircumference } from './generate.ts';
+import { logDistance, weighted } from './draw.ts';
+import { quantiseCircumference, spinFor } from './generate.ts';
 import { presets, ringKey, ringSpecFromName, ringSpecFromSeed, sectorSizeM } from './index.ts';
+import { canonicalSpec } from './key.ts';
 import { specProblems } from './validate.ts';
 
 const randomName = (r: Pcg32) => {
@@ -314,5 +315,108 @@ describe('boundary and non-finite guards (#865)', () => {
     const problems = specProblems(tinyRadiusSpec);
     expect(problems).toContain('star wider than the ring');
     expect(problems).toContain('spin != sqrt(g r)');
+  });
+
+  it('guards negative/64-bit hex16 seeds, null specs/overrides, spinFor overflow, logDistance NaN, and malformed specProblems (#1953)', () => {
+    const { spec } = ringSpecFromName('amber-hollow');
+
+    // Negative seed must format as unsigned 64-bit hex (never '00000000000000-1').
+    const negKey = ringKey({ ...spec, seed: -1n });
+    expect(negKey).toMatch(/^[^:]+:ffffffffffffffff:[0-9a-f]{16}$/);
+    expect(canonicalSpec({ ...spec, seed: -1n })).toContain('"seed":"ffffffffffffffff"');
+
+    // Null/non-object spec or non-bigint seed throws descriptive RangeError.
+    expect(() => ringKey(null as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => canonicalSpec(null as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => ringKey({ ...spec, seed: 42 as unknown as bigint })).toThrow(RangeError);
+    expect(() => ringSpecFromSeed(42 as unknown as bigint, 'test')).toThrow(RangeError);
+    expect(() => ringSpecFromSeed(1n, null as unknown as string)).toThrow(RangeError);
+    expect(() => ringSpecFromName(null as unknown as string)).toThrow(RangeError);
+
+    // Null overrides must default to {} cleanly.
+    const fromNull = ringSpecFromName('amber-hollow', null as unknown as RingOverrides);
+    expect(fromNull.spec).toEqual(spec);
+
+    // spinFor handles huge finite inputs without overflowing product to Infinity.
+    const midHugeSpin = spinFor(1e200, 1e200);
+    expect(Number.isFinite(midHugeSpin)).toBe(true);
+    expect(midHugeSpin).toBeCloseTo(Math.sqrt(G0) * 1e200, -190);
+    const hugeSpin = spinFor(1e308, 1e308);
+    expect(Number.isFinite(hugeSpin)).toBe(true);
+    expect(hugeSpin).toBeGreaterThan(0);
+
+    // logDistance rejects non-positive / non-finite values without NaN.
+    expect(logDistance(0, [1, 10])).toBe(Number.POSITIVE_INFINITY);
+    expect(logDistance(-5, [1, 10])).toBe(Number.POSITIVE_INFINITY);
+    expect(logDistance(Number.NaN, [1, 10])).toBe(Number.POSITIVE_INFINITY);
+
+    // specProblems reports missing/null spec or nested sections instead of throwing TypeError.
+    expect(specProblems(null as unknown as RingSpec).length).toBeGreaterThan(0);
+    expect(
+      specProblems({ ...spec, star: null as unknown as RingSpec['star'] }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      specProblems({ ...spec, light: null as unknown as RingSpec['light'] }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      specProblems({ ...spec, atmosphere: null as unknown as RingSpec['atmosphere'] }).length,
+    ).toBeGreaterThan(0);
+
+    // Rejects arrays, cyclic objects, -0 oceanFraction, and missing light sub-blocks safely.
+    expect(() => ringKey([] as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => canonicalSpec([] as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => sectorSizeM(null as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => sectorSizeM([] as unknown as RingSpec)).toThrow(RangeError);
+    const cyclicSpec: Record<string, unknown> = { ...spec };
+    cyclicSpec.self = cyclicSpec;
+    expect(() => canonicalSpec(cyclicSpec as unknown as RingSpec)).toThrow(RangeError);
+    expect(specProblems(cyclicSpec as unknown as RingSpec).some((m) => /cyclic/i.test(m))).toBe(
+      true,
+    );
+    expect(() => weighted(null as unknown as readonly number[], (x) => x, 0.5)).toThrow(RangeError);
+    expect(Number.isFinite(quantiseCircumference(1e6, null as never))).toBe(true);
+
+    const negZeroOcean = ringSpecFromName('amber-hollow', { oceanFraction: -0 });
+    expect(Object.is(negZeroOcean.spec.oceanFraction, 0)).toBe(true);
+    expect(Object.is(negZeroOcean.corrected.oceanFraction, 0)).toBe(true);
+    expect(ringSpecFromName('amber-hollow', [] as unknown as RingOverrides).spec).toEqual(spec);
+
+    expect(specProblems([] as unknown as RingSpec)).toEqual(['spec must be an object']);
+    const { spec: sqSpec } = ringSpecFromName('amber-hollow', {
+      ringClass: 'great',
+      light: 'squares',
+    });
+    expect(
+      specProblems({
+        ...sqSpec,
+        light: { kind: 'squares', plates: null as never },
+      }),
+    ).toContain('missing plates');
+    const { spec: orbSpec } = ringSpecFromName('amber-hollow', {
+      ringClass: 'orbital',
+      light: 'orbital',
+    });
+    expect(
+      specProblems({
+        ...orbSpec,
+        light: { kind: 'orbital', orbit: null as never },
+      }),
+    ).toContain('missing orbit');
+    const { spec: artSpec } = ringSpecFromName('amber-hollow', {
+      ringClass: 'tuned',
+      light: 'artificial',
+    });
+    expect(
+      specProblems({
+        ...artSpec,
+        light: { kind: 'artificial', artificial: null as never },
+      }),
+    ).toContain('missing artificial light');
+    expect(
+      specProblems({
+        ...spec,
+        atmosphere: { ...spec.atmosphere, tintRGB: null as never },
+      }),
+    ).toContain('missing atmosphere tintRGB');
   });
 });

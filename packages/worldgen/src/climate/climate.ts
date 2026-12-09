@@ -13,6 +13,11 @@ import {
   type RingContext,
 } from '../context/ring-context.ts';
 import { evalRimHeight } from '../terrain/layers.ts';
+import {
+  markActiveClimateGridWasm,
+  tryBuildClimateGridWasm,
+  trySampleClimateWasm,
+} from './wasm/index.ts';
 
 /** Climate at one point: annual means. */
 export interface ClimateSample {
@@ -104,10 +109,15 @@ function ringSeaLevelTemp(ctx: RingContext, paramSeed: number): number {
   const spec = ctx.spec;
   let t = BASE_SEA_LEVEL_TEMP_C + (toUnit(hash2(paramSeed, 1, 0)) * 14 - 6);
   // Built light that is failing gives less heat (condition 1 working, 0 dead).
-  if (spec.light.kind === 'artificial')
-    t -= (1 - clamp(spec.light.artificial.condition, 0, 1)) * 18;
+  if (spec.light?.kind === 'artificial') {
+    const rawCond = spec.light.artificial?.condition;
+    const cond = typeof rawCond === 'number' && Number.isFinite(rawCond) ? clamp(rawCond, 0, 1) : 1;
+    t -= (1 - cond) * 18;
+  }
   // Thin air holds less heat (a weak greenhouse); thick air more.
-  t += clamp((spec.atmosphere.density - 1) * 6, -10, 8);
+  const rawDensity = spec.atmosphere?.density;
+  const density = typeof rawDensity === 'number' && Number.isFinite(rawDensity) ? rawDensity : 1;
+  t += clamp((density - 1) * 6, -10, 8);
   return t;
 }
 
@@ -266,7 +276,23 @@ export function marchRow(
   out: Float64Array,
   qIn?: Float64Array,
 ): void {
+  if (!heights || !out) {
+    throw new RangeError('climate: heights and out buffers are required');
+  }
   if (heights.length === 0) return;
+  if (!Number.isFinite(waterM)) {
+    throw new RangeError(`climate: waterM (${waterM}) must be finite`);
+  }
+  if (out.length < heights.length) {
+    throw new RangeError(
+      `climate: out.length (${out.length}) < heights.length (${heights.length})`,
+    );
+  }
+  if (qIn && qIn.length < heights.length) {
+    throw new RangeError(
+      `climate: qIn.length (${qIn.length}) < heights.length (${heights.length})`,
+    );
+  }
   const k = stepK(cellM, rainoutM, rechargeM);
   marchRowAt(heights, windSign, waterM, k, out, qIn, 0, heights.length);
 }
@@ -319,8 +345,17 @@ export function marchAcross(
   rechargeM: number,
   out: Float64Array,
 ): void {
+  if (!heights || !out) {
+    throw new RangeError('climate: heights and out buffers are required');
+  }
   const nu = heights.length;
   if (nu === 0) return;
+  if (!Number.isFinite(qCentre) || !Number.isFinite(waterM)) {
+    throw new RangeError(`climate: qCentre (${qCentre}) and waterM (${waterM}) must be finite`);
+  }
+  if (out.length < nu) {
+    throw new RangeError(`climate: out.length (${out.length}) < heights.length (${nu})`);
+  }
   const c = (nu - 1) >> 1;
   const k = stepK(cellM, rainoutM, rechargeM);
   marchColumnDir(heights, 0, 1, nu, -1, qCentre, waterM, k, out, 1, false);
@@ -343,14 +378,33 @@ function blurRowsOnce(src: Float32Array, dst: Float32Array, ns: number, nu: numb
 
 /** Build (or fetch) the climate grid for a ring. Deterministic; about 2 to 20 ms once. */
 export function ringClimate(ctx: RingContext): RingClimate {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('ringClimate: ctx and ctx.spec are required');
+  }
   const hit = climates.get(ctx);
   if (hit) return hit;
 
-  const climateSeed64 = deriveSeed(deriveSeed(ctx.spec.seed, 'worldgen', ctx.spec.gen), 'climate');
+  const safeSeed = typeof ctx.spec.seed === 'bigint' ? ctx.spec.seed : 0n;
+  const safeGen = typeof ctx.spec.gen === 'string' ? ctx.spec.gen : '1-dev';
+  const climateSeed64 = deriveSeed(deriveSeed(safeSeed, 'worldgen', safeGen), 'climate');
   const paramSeed = seed32(deriveSeed(climateSeed64, 'params'));
   const noiseSeed = seed32(deriveSeed(climateSeed64, 'noise'));
   const windSign = ringWindSign(paramSeed);
   const seaLevelTempC = ringSeaLevelTemp(ctx, paramSeed);
+
+  if (
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.spec.widthM) ||
+    ctx.spec.widthM <= 0 ||
+    !Number.isFinite(ctx.builderPeriodS) ||
+    ctx.builderPeriodS <= 0 ||
+    !Number.isFinite(ctx.waterLevelM)
+  ) {
+    throw new RangeError(
+      `ringClimate: invalid geometry/period (C=${ctx.spec.circumferenceM}, W=${ctx.spec.widthM}, period=${ctx.builderPeriodS}, water=${ctx.waterLevelM})`,
+    );
+  }
 
   const ns = Math.max(
     GRID_MIN_S,
@@ -358,13 +412,6 @@ export function ringClimate(ctx: RingContext): RingClimate {
   );
   const nu = GRID_U;
   const cellM = ctx.spec.circumferenceM / ns;
-  const heightM = new Float32Array(ns * nu);
-  for (let j = 0; j < nu; j++) {
-    const uNorm = -1 + (2 * j) / (nu - 1);
-    const uAbs = uNorm < 0 ? -uNorm : uNorm;
-    const rowOff = j * ns;
-    for (let i = 0; i < ns; i++) heightM[rowOff + i] = coarseHeightAt(ctx, i / ns, uNorm, uAbs);
-  }
 
   // Moisture lengths: Earth-like, but on rings whose builder layout is far larger than
   // Earth's continents, the builders water the interiors (return works, 35) so moist air
@@ -374,36 +421,53 @@ export function ringClimate(ctx: RingContext): RingClimate {
   const rainoutM = Math.max(RAINOUT_LENGTH_M, 0.5 * builderCellM, cellM);
   const rechargeM = rainoutM * (RECHARGE_LENGTH_M / RAINOUT_LENGTH_M);
   const kRow = stepK(cellM, rainoutM, rechargeM);
-  const rain = new Float32Array(ns * nu);
-  const centre = (nu - 1) >> 1;
-  const qCentre = new Float64Array(ns);
-  for (let j = 0; j < nu; j++) {
-    marchRowAt(
-      heightM,
-      windSign,
-      ctx.waterLevelM,
-      kRow,
-      rain,
-      j === centre ? qCentre : undefined,
-      j * ns,
-      ns,
-    );
-  }
-  // Across the ring: each cell keeps the wetter of the two moisture sources.
   const cellUM = ctx.spec.widthM / (nu - 1);
   const rainoutU = Math.max(RAINOUT_LENGTH_M, 0.5 * builderCellM, cellUM);
   const rechargeU = rainoutU * (RECHARGE_LENGTH_M / RAINOUT_LENGTH_M);
   const kU = stepK(cellUM, rainoutU, rechargeU);
-  for (let i = 0; i < ns; i++) {
-    const qC = qCentre[i] as number;
-    marchColumnDir(heightM, i, ns, nu, -1, qC, ctx.waterLevelM, kU, rain, ACROSS_WEIGHT, true);
-    marchColumnDir(heightM, i, ns, nu, 1, qC, ctx.waterLevelM, kU, rain, ACROSS_WEIGHT, true);
-  }
 
-  // Air mixes across the ring's width too: blur rows [1, 2, 1] twice (rows clamp at the rims).
-  const tmp = new Float32Array(ns * nu);
-  blurRowsOnce(rain, tmp, ns, nu);
-  blurRowsOnce(tmp, rain, ns, nu);
+  const wasmBuilt = tryBuildClimateGridWasm(ctx, ns, nu, windSign, kRow, kU, noiseSeed);
+  let heightM: Float32Array;
+  let rain: Float32Array;
+  if (wasmBuilt) {
+    heightM = wasmBuilt.heightM;
+    rain = wasmBuilt.rain;
+  } else {
+    heightM = new Float32Array(ns * nu);
+    for (let j = 0; j < nu; j++) {
+      const uNorm = -1 + (2 * j) / (nu - 1);
+      const uAbs = uNorm < 0 ? -uNorm : uNorm;
+      const rowOff = j * ns;
+      for (let i = 0; i < ns; i++) heightM[rowOff + i] = coarseHeightAt(ctx, i / ns, uNorm, uAbs);
+    }
+
+    rain = new Float32Array(ns * nu);
+    const centre = (nu - 1) >> 1;
+    const qCentre = new Float64Array(ns);
+    for (let j = 0; j < nu; j++) {
+      marchRowAt(
+        heightM,
+        windSign,
+        ctx.waterLevelM,
+        kRow,
+        rain,
+        j === centre ? qCentre : undefined,
+        j * ns,
+        ns,
+      );
+    }
+    // Across the ring: each cell keeps the wetter of the two moisture sources.
+    for (let i = 0; i < ns; i++) {
+      const qC = qCentre[i] as number;
+      marchColumnDir(heightM, i, ns, nu, -1, qC, ctx.waterLevelM, kU, rain, ACROSS_WEIGHT, true);
+      marchColumnDir(heightM, i, ns, nu, 1, qC, ctx.waterLevelM, kU, rain, ACROSS_WEIGHT, true);
+    }
+
+    // Air mixes across the ring's width too: blur rows [1, 2, 1] twice (rows clamp at the rims).
+    const tmp = new Float32Array(ns * nu);
+    blurRowsOnce(rain, tmp, ns, nu);
+    blurRowsOnce(tmp, rain, ns, nu);
+  }
 
   const noiseOctaves: Octaves = {
     octaves: 2,
@@ -422,6 +486,7 @@ export function ringClimate(ctx: RingContext): RingClimate {
     noiseSeed,
     noiseOctaves,
   };
+  if (wasmBuilt) markActiveClimateGridWasm(out);
   climates.set(ctx, out);
   return out;
 }
@@ -431,7 +496,7 @@ function readGrid(g: RingClimate, grid: Float32Array, sNorm: number, uNorm: numb
   const x = sNorm * g.ns;
   const y = (clamp(uNorm, -1, 1) + 1) * 0.5 * (g.nu - 1);
   const i0 = Math.floor(x);
-  const j0 = Math.min(g.nu - 2, Math.floor(y));
+  const j0 = Math.max(0, Math.min(g.nu - 2, Math.floor(y)));
   const fx = x - i0;
   const fy = y - j0;
   const ia = floorMod(i0, g.ns);
@@ -456,6 +521,12 @@ export function climateInto(
   out: ClimateSample,
   groundM?: number,
 ): ClimateSample {
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('climateInto: ctx and ctx.spec are required');
+  }
+  if (!out || typeof out !== 'object') {
+    throw new RangeError('climateInto: out sample object is required');
+  }
   if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
     throw new RangeError(`climateInto: sNorm=${sNorm} uNorm=${uNorm} must be finite`);
   }
@@ -463,6 +534,9 @@ export function climateInto(
     throw new RangeError(`climateInto: groundM (${groundM}) must be finite`);
   }
   const g = ringClimate(ctx);
+  if (trySampleClimateWasm(g, ctx.waterLevelM, sNorm, uNorm, out, groundM)) {
+    return out;
+  }
   const s = sNorm >= 0 && sNorm < 1 ? sNorm : floorMod(sNorm, 1);
   const u = clamp(uNorm, -1, 1);
   const uAbs = u < 0 ? -u : u;

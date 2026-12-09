@@ -31,6 +31,20 @@ describe('scrubbing (docs/design/32 + obs-record-semantics point 5)', () => {
     const s = 'at f (https://a.test/m.js?token=abc:def:10:5)';
     expect(scrubStack(s)).toBe('at f (https://a.test/m.js:10:5)');
   });
+  it('strips URL user info inside stack frames, not only at the start of a line', () => {
+    const chrome =
+      'Error: x\n    at fn (https://alice:pw@arcward.app/assets/a.js?token=1:10:5)\n' +
+      '    at https://bob@arcward.app/assets/b.js:3:1';
+    expect(scrubStack(chrome)).toBe(
+      'Error: x\n    at fn (https://arcward.app/assets/a.js:10:5)\n' +
+        '    at https://arcward.app/assets/b.js:3:1',
+    );
+    const firefox = 'render@https://carol:s3cret@arcward.app/assets/c.js:7:2';
+    const out = scrubStack(firefox);
+    expect(out).toBe('render@https://arcward.app/assets/c.js:7:2');
+    expect(out).not.toContain('carol');
+    expect(out).not.toContain('s3cret');
+  });
   it('caps long free text', () => {
     expect(scrubText('y'.repeat(2000)).length).toBeLessThan(510);
   });
@@ -94,6 +108,30 @@ describe('scrubContextAddress (exact shareable world links)', () => {
     expect(scrubbed).toBe(link);
     const seg = scrubbed.split('/')[2] as string;
     expect(decodeURIComponent(seg)).toBe(ring);
+  });
+
+  it('scrubs URL userinfo, protocol-relative hosts, nested ? secrets, long stack lines, surrogate splits, and non-strings', () => {
+    expect(scrubText(null as never)).toBe('');
+    expect(scrubUrl(undefined as never)).toBe('');
+    expect(scrubContextAddress(123 as never)).toBe('');
+    expect(scrubStack(false as never)).toBe('');
+
+    // Malformed URL that fails new URL() drops user:secret@host credentials before fallback scrubbing.
+    expect(scrubUrl('http://alice:supersecret@[bad/path?token=1')).toBe('http://[bad/path?<q>');
+    expect(
+      scrubContextAddress('//alice:secret@arcward.app/r/my-ring/kalo?t=0.5?secret=9&look=1,2'),
+    ).toBe('/r/my-ring/kalo?t=0.5?<q>&look=1,2');
+
+    // Truncating scrubText at 500 chars backs off 1 UTF-16 unit to avoid leaving a lone high surrogate.
+    const msg = `${'a'.repeat(499)}🪐trailing`;
+    const truncated = scrubText(msg);
+    expect(truncated.endsWith('…')).toBe(true);
+    const lastCode = truncated.charCodeAt(truncated.length - 2);
+    expect(lastCode < 0xd800 || lastCode > 0xdbff).toBe(true);
+
+    // Oversized stack frame lines are bounded safely.
+    const hugeLine = `at fn (https://a.test/assets/app.js:1:2) ${'x'.repeat(2000)}`;
+    expect(scrubStack(hugeLine).length).toBeLessThan(520);
   });
 });
 

@@ -11,6 +11,7 @@ import {
   LORE_CONCEPT_IDS,
   type LoreConceptId,
 } from './types.ts';
+import { generateCultureGlyphsWasm } from './wasm/runtime.ts';
 
 const PI = Math.PI;
 const GRID_MIN = 0.14;
@@ -133,6 +134,12 @@ function buildStyleFrame(styleFamily: BuilderStyleFamily, rng: Pcg32): GlyphStro
       const startRad = quadrant * (PI * 0.5);
       return makeArc(0.5, 0.5, 0.34, startRad, startRad + PI * 0.85);
     }
+    default: {
+      const side = nextInt(rng, 2);
+      return side === 0
+        ? makeLine(GRID_MIN + 0.06, GRID_MIN, GRID_MIN + 0.06, GRID_MAX)
+        : makeLine(GRID_MIN, GRID_MAX - 0.04, GRID_MAX, GRID_MAX - 0.04);
+    }
   }
 }
 
@@ -205,8 +212,20 @@ function synthesizeGlyphStrokes(
 
 /**
  * Generates a complete, mutually distinct 24-glyph builder alphabet for one ring culture.
+ * Uses the zero-import WASM kernel when available and falls back cleanly to TS (`generateCultureGlyphsTs`).
  */
 export function generateCultureGlyphs(
+  cultureSeed: number,
+  styleFamily: BuilderStyleFamily,
+): Readonly<Record<LoreConceptId, BuilderGlyph>> {
+  return (
+    generateCultureGlyphsWasm(cultureSeed, styleFamily) ??
+    generateCultureGlyphsTs(cultureSeed, styleFamily)
+  );
+}
+
+/** Pure TypeScript reference implementation & fallback for `generateCultureGlyphs`. */
+export function generateCultureGlyphsTs(
   cultureSeed: number,
   styleFamily: BuilderStyleFamily,
 ): Readonly<Record<LoreConceptId, BuilderGlyph>> {

@@ -2,7 +2,7 @@ import type { MainToSim, RenderPass, RingPos, RingSpec, WorkerScope } from '@arc
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { getTransitLayout, ringContext, stationsNear } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachTransitBoot,
@@ -13,8 +13,11 @@ import {
 import {
   clampShadowFlickerHz,
   computePhysicalCarriageSpeedMps,
+  computeTransitRidePhase,
   effectiveGravityG,
+  formatStationName,
   isWeightlessRegime,
+  resolveEffectiveSegmentStates,
   sampleCompressedRidePose,
   TRANSIT_RIDE_ACTION_EVENT,
   TRANSIT_RIDE_EVENT,
@@ -22,6 +25,7 @@ import {
   type TransitRideActionDetail,
   type TransitRidePanelDetail,
   WCAG_MAX_SHADOW_FLICKER_HZ,
+  worstSegmentState,
 } from './contract.ts';
 import {
   attachTransitRideRenderBridge,
@@ -496,5 +500,271 @@ describe('transit/boot end-to-end controller (#1355)', () => {
 
     sender.close();
     channel.port2.close();
+  });
+
+  it('wires departure, live maglev telemetry, arrival chime, and teardown cleanly through attachTransitBoot', () => {
+    const spec = ringSpecFromName('amber-arc').spec;
+    const ctx = ringContext(spec);
+    const layout = getTransitLayout(ctx);
+    const searchRadiusM = Math.hypot(layout.cellSpanS * 1.5, ctx.halfWidthM + 1000);
+    const nearby = stationsNear(ctx, { ts0: 0, s: 0, u: 0, h: 12 }, searchRadiusM);
+    const origin = nearby[0];
+    const dest = nearby[1];
+    if (!origin || !dest) throw new Error('expected at least two transit stations');
+
+    const doc = createFakeDoc();
+    const win = createFakeWin(false);
+    const harness = createMockApp(spec, origin.surfacePos);
+
+    let ctxClosed = false;
+    const audioCalls = { creates: 0, cues: [] as string[], updates: 0, stops: 0 };
+    const boot = attachTransitBoot(harness.app, {
+      doc,
+      win,
+      intervalMs: 0,
+      enableAudio: true,
+      createAudioContext: () =>
+        ({
+          state: 'running',
+          resume: vi.fn(async () => {}),
+          close: vi.fn(async () => {
+            ctxClosed = true;
+          }),
+        }) as unknown as BaseAudioContext,
+      createAudioHandle: (_c, opts) => {
+        audioCalls.creates += 1;
+        return {
+          ready: Promise.resolve(),
+          output: null,
+          underruns: null,
+          active: false,
+          setActive() {},
+          setVolume() {},
+          setParams() {},
+          stats: async () => ({ blocks: 0, activeTriggers: 0, totalTriggers: 0, underruns: null }),
+          applySnapshot(snap) {
+            if (snap.ride?.phase === 'riding') audioCalls.updates += 1;
+          },
+          triggerCue(kind, pan = 0, intensity = 0.85, stationKind) {
+            audioCalls.cues.push(kind);
+            opts.onCue?.({
+              kind,
+              pan,
+              intensity,
+              direction: 'center',
+              stationKind,
+              caption: kind,
+            });
+          },
+          stop() {
+            audioCalls.stops += 1;
+          },
+        };
+      },
+    });
+
+    // Zero audio controller allocation before first gesture.
+    expect(audioCalls.creates).toBe(0);
+    win.dispatchEvent(new Event('pointerdown'));
+    expect(audioCalls.creates).toBe(1);
+
+    doc.dispatchEvent(
+      new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
+        detail: {
+          action: 'board-route',
+          fromId: origin.id,
+          toId: dest.id,
+          direction: 'spinward',
+        },
+      }),
+    );
+    for (let i = 0; i < 30 && boot.getSnapshot().ride !== null; i++) {
+      boot.tick(1.0);
+    }
+
+    expect(audioCalls.cues).toContain('departure-chime');
+    expect(audioCalls.cues).toContain('arrival-chime');
+    expect(audioCalls.updates).toBeGreaterThan(0);
+
+    boot.stop();
+    expect(audioCalls.stops).toBe(1);
+    expect(ctxClosed).toBe(true);
+  });
+
+  it('defers full trunk scan with progressiveTrunkScan and flushes immediately when opening dialog (#1578)', async () => {
+    const spec = ringSpecFromName('amber-arc').spec;
+    const doc = createFakeDoc();
+    const win = createFakeWin(false);
+    const harness = createMockApp(spec, { ts0: 0, s: 0, u: 0, h: 12 });
+    const boot = attachTransitBoot(harness.app, {
+      doc,
+      win,
+      intervalMs: 0,
+      progressiveTrunkScan: true,
+    });
+
+    // Initial synchronous hydrate succeeds cleanly with active HUD state.
+    const initial = boot.getSnapshot();
+    expect(initial.active).toBe(true);
+    expect(initial.openDialog).toBe(false);
+
+    // Opening the selector immediately flushes any remaining candidate stations for display.
+    doc.dispatchEvent(
+      new CustomEvent(TRANSIT_RIDE_ACTION_EVENT, { detail: { action: 'open-selector' } }),
+    );
+    const opened = boot.getSnapshot();
+    expect(opened.openDialog).toBe(true);
+    expect((opened.stations ?? []).length).toBeGreaterThan(1);
+
+    boot.stop();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+
+  it('guards contract helpers, hotkey IME/Shadow DOM/aria-modal, and render-bridge port dedupe', async () => {
+    expect(computeTransitRidePhase(Number.NaN, false)).toBe('boarding');
+    expect(resolveEffectiveSegmentStates(null as unknown as { hops: [] }, new Set())).toEqual([]);
+    expect(worstSegmentState(null as unknown as [])).toBe('intact');
+
+    const badSpec = {
+      circumferenceM: 0,
+      light: { kind: 'squares', plates: { count: Number.NaN } },
+    } as unknown as RingSpec;
+    const station = {
+      id: 'st:0:0',
+      kind: 'surface-hub' as const,
+      nameSeed: 1,
+      surfacePos: { ts0: 0, s: -0, u: 0, h: 0 },
+      vaultPos: { ts0: 0, s: 0, u: 0, h: -20 },
+      lineIds: [],
+      accessibleFromSurface: true,
+    };
+    const formatted = formatStationName(badSpec, station);
+    expect(formatted).not.toContain('NaN');
+    expect(formatted).toContain('(0 km)');
+
+    const makeModalDoc = (visible: boolean) =>
+      ({
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) =>
+          sel === '[aria-modal="true"]:not([hidden])' && visible ? {} : null,
+      }) as unknown as Document;
+
+    expect(
+      shouldIgnoreTransitHotkey(
+        {
+          code: TRANSIT_HOTKEY_CODE,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: true,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreTransitHotkey(
+        {
+          code: TRANSIT_HOTKEY_CODE,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          composedPath: () => [{ tagName: 'INPUT', type: 'search' } as unknown as EventTarget],
+          target: { tagName: 'SHADOW-HOST' } as unknown as EventTarget,
+        } as unknown as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreTransitHotkey(
+        {
+          code: TRANSIT_HOTKEY_CODE,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(true),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreTransitHotkey(
+        {
+          code: TRANSIT_HOTKEY_CODE,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(false);
+
+    expect(isTransitRidePortMessage([])).toBe(false);
+    const scope = new FakeEventTarget();
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    let calls = 0;
+    const pass = {
+      name: 'transit-ride',
+      order: 325,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setRideTelemetry(t: unknown) {
+        if (t !== null) calls++;
+      },
+    } as unknown as RenderPass;
+    const hooks = attachTransitRideRenderBridge(scope as unknown as WorkerScope);
+    hooks.onPasses?.([pass], spec);
+    const ch = new MessageChannel();
+    const sender = createTransitRideSender(ch.port1);
+    scope.dispatchEvent(
+      new MessageEvent('message', { data: { __arcwardTransitRidePort: true, port: ch.port2 } }),
+    );
+    scope.dispatchEvent(
+      new MessageEvent('message', { data: { __arcwardTransitRidePort: true, port: ch.port2 } }),
+    );
+    calls = 0;
+    sender.send(ringKey(spec), {
+      phase: 'riding',
+      direction: 'spinward',
+      isRimExpress: false,
+      progress: 0.5,
+      visualSpeedMps: 200,
+      effectiveG: 1,
+      weightless: false,
+      altitudeM: 12,
+      flicker: {
+        sunVisible: 1,
+        dayNightTransitionsPerS: 0,
+        flickerHz: 0,
+        bandPhase: 0,
+        safePulseGain: 1,
+        epilepsySafeClamped: false,
+      },
+      reducedMotion: false,
+    } as TransitRideRenderTelemetry);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(calls).toBe(1);
+    expect(() => hooks.onRing?.(null as unknown as RingSpec)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.(null as unknown as readonly RenderPass[], null as unknown as RingSpec),
+    ).not.toThrow();
+    sender.close();
+    ch.port2.close();
   });
 });

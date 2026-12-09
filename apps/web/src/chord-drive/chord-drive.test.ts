@@ -19,7 +19,19 @@ import {
 import { CHORD_DRIVE_EVENT, type ChordDriveHudDetail } from '@arcward/ui';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate, AppViewSnapshot, LiveViewPose } from '../app.ts';
-import { attachChordDrive, buildChordPreviewPoints, resolveChordAimTarget } from './boot.ts';
+import {
+  publishCraftTelemetry,
+  readLatestCraftTelemetry,
+  registerCraftBridge,
+  subscribeCraftTelemetry,
+} from '../craft/bridge.ts';
+import {
+  attachChordDrive,
+  buildChordPreviewPoints,
+  CHORD_DRIVE_TARGET_KEY,
+  resolveChordAimTarget,
+  shouldIgnoreChordHotkey,
+} from './boot.ts';
 
 function makeSpec(id: 'small' | 'tuned' | 'great'): RingSpec {
   const o = presets[id];
@@ -287,5 +299,400 @@ describe('chord-drive controller (Node)', () => {
     );
     expect(perCallMs).toBeLessThan(0.05 * 10);
     ctrl.stop();
+  });
+
+  it('publishes live chord telemetry to craft/audio bridge without double render send, preserves idle Flycycle FX on stop, resets craft state on ring swap, and blocks mid-flight KeyG (#1468)', () => {
+    const spec = makeSpec('small');
+    const airTop = craftAirThicknessM(spec);
+    let currentPos: RingPos = fromAbsS(100_000, spec.circumferenceM, 0, airTop + 1_500);
+    let currentMode: 'walk' | 'fly' = 'walk';
+    let ringChangeCb: ((next: AppRingUpdate) => void) | undefined;
+
+    const simMsgs: MainToSim[] = [];
+    const renderMsgs: MainToRender[] = [];
+    const doc = new MockEventTarget();
+    (doc as unknown as Record<string, unknown>).documentElement = {
+      classList: { contains: () => false },
+    };
+    (doc as unknown as Record<string, unknown>).querySelector = () => null;
+    (doc as unknown as Record<string, unknown>).activeElement = null;
+
+    const app: Pick<
+      App,
+      'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'
+    > = {
+      spec,
+      sim: {
+        send(m: MainToSim) {
+          simMsgs.push(m);
+          if (m.type === 'teleport') currentPos = { ...m.pos };
+          else if (m.type === 'setMode') currentMode = m.mode;
+        },
+        on() {
+          return () => {};
+        },
+      } as unknown as App['sim'],
+      render: {
+        send(m: MainToRender) {
+          renderMsgs.push(m);
+        },
+        on() {
+          return () => {};
+        },
+      } as unknown as App['render'],
+      readLiveView: (): LiveViewPose => ({ tick: 1, pos: currentPos, look: [0, 0.15] }),
+      readCurrentView: (): AppViewSnapshot => ({
+        pos: currentPos,
+        look: [0, 0.15],
+        timeS: 0,
+        mode: currentMode,
+      }),
+      onRingChange(cb) {
+        ringChangeCb = cb;
+        return () => {
+          ringChangeCb = undefined;
+        };
+      },
+    };
+
+    const unregisterCraft = registerCraftBridge(app as App, {
+      setCraftTier: () => {},
+      setCraftReducedMotion: () => {},
+    });
+
+    // 1. Stopping Chord Drive while idle on a Flycycle MUST NOT wipe out Flycycle render FX.
+    publishCraftTelemetry(app as App, {
+      tier: 'flycycle',
+      mounted: true,
+      speedMps: 65,
+      velS: 65,
+      velU: 0,
+      velH: 0,
+      altAglM: 3,
+      energy: 0.9,
+      boostActive: false,
+      overWater: false,
+      grounded: false,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0.05,
+      reducedMotion: false,
+    });
+    renderMsgs.length = 0;
+
+    const idleCtrl = attachChordDrive(app, {
+      doc: doc as unknown as Document,
+      win: new MockEventTarget() as unknown as Window,
+      pollMs: 60_000,
+      getGroundHeightM: () => 0,
+      getSectorName: () => 'sector-a',
+    });
+    idleCtrl.stop();
+    expect(renderMsgs.filter((m) => m.type === 'setCraftState')).toHaveLength(0);
+    expect(readLatestCraftTelemetry(app as App)?.tier).toBe('flycycle');
+
+    // 2. Active flight publishes live telemetry to subscribers (audio-soundscape / craft audio / HUD)
+    // and sends exactly ONE setCraftState per frame to app.render (no duplicate send).
+    const seenTelemetry: Array<{ tier: string; boostActive: boolean; airDensity: number }> = [];
+    const offSub = subscribeCraftTelemetry(app as App, (t) => {
+      seenTelemetry.push({ tier: t.tier, boostActive: t.boostActive, airDensity: t.airDensity });
+    });
+
+    publishCraftTelemetry(app as App, {
+      tier: 'ship',
+      mounted: true,
+      speedMps: 450,
+      velS: 450,
+      velU: 0,
+      velH: 20,
+      altAglM: airTop + 1_500,
+      energy: 0.8,
+      boostActive: false,
+      overWater: false,
+      grounded: false,
+      airDensity: 0,
+      effectiveG: 0.9,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+
+    const ctrl = attachChordDrive(app, {
+      doc: doc as unknown as Document,
+      win: new MockEventTarget() as unknown as Window,
+      pollMs: 60_000,
+      getGroundHeightM: () => 0,
+      getSectorName: () => 'sector-b',
+    });
+    seenTelemetry.length = 0;
+    renderMsgs.length = 0;
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    expect(ctrl.phase).toBe('climb');
+    expect(seenTelemetry.some((t) => t.tier === 'ship' && t.boostActive === true)).toBe(true);
+    expect(readLatestCraftTelemetry(app as App)?.mounted).toBe(true);
+    expect(renderMsgs.filter((m) => m.type === 'setCraftState')).toHaveLength(1);
+
+    // 3. Pressing KeyG mid-flight MUST call preventDefault() so UI overlay cannot dismount the Ship.
+    let prevented = false;
+    doc.dispatchEvent({
+      type: 'keydown',
+      code: CHORD_DRIVE_TARGET_KEY,
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: null,
+      preventDefault() {
+        prevented = true;
+      },
+    } as unknown as Event);
+    expect(prevented).toBe(true);
+
+    // 4. Ring swap resets stale Ship craft state so new ring in walk mode requires fresh Ship mount.
+    const tuned = makeSpec('tuned');
+    const tunedAirTop = craftAirThicknessM(tuned);
+    currentPos = fromAbsS(0, tuned.circumferenceM, 0, tunedAirTop + 2_000);
+    currentMode = 'walk';
+    ringChangeCb?.({
+      spec: tuned,
+      address: { ring: tuned.name, overrides: { ringClass: 'tuned' }, flags: ['chord-drive'] },
+      spawn: currentPos,
+      look: [0, 0],
+      timeS: 0,
+      mode: 'walk',
+      fromClass: 'small',
+      toClass: 'tuned',
+      keepView: false,
+    });
+    expect(readLatestCraftTelemetry(app as App)).toBeUndefined();
+    expect(ctrl.phase).toBe('locked');
+
+    // 5. Stopping mid-flight restores sim walk/ship mode cleanly so sim is never stuck in 'fly'.
+    publishCraftTelemetry(app as App, {
+      tier: 'ship',
+      mounted: true,
+      speedMps: 200,
+      velS: 200,
+      velU: 0,
+      velH: 0,
+      altAglM: tunedAirTop + 2_000,
+      energy: 1,
+      boostActive: false,
+      overWater: false,
+      grounded: false,
+      airDensity: 0,
+      effectiveG: 1,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    simMsgs.length = 0;
+    ctrl.stop();
+    expect(simMsgs).toContainEqual(expect.objectContaining({ type: 'setMode', mode: 'walk' }));
+    expect(simMsgs).toContainEqual(expect.objectContaining({ type: 'setCraftTier', tier: 'ship' }));
+
+    offSub();
+    unregisterCraft();
+  });
+
+  it('restores pre-flight walk mode standalone without craft bridge, sanitizes NaN pollMs/nowMs, and guards non-finite preview points (#1822)', () => {
+    const spec = makeSpec('small');
+    const airTop = craftAirThicknessM(spec);
+    const doc = new MockEventTarget();
+    const simMsgs: MainToSim[] = [];
+    let currentMode: 'walk' | 'fly' = 'walk';
+    let currentPos: RingPos = fromAbsS(0, spec.circumferenceM, 0, airTop + 1_500);
+
+    const app: Pick<
+      App,
+      'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'
+    > = {
+      spec,
+      sim: {
+        send(m: MainToSim) {
+          simMsgs.push(m);
+          if (m.type === 'teleport') currentPos = { ...m.pos };
+          else if (m.type === 'setMode') currentMode = m.mode;
+        },
+        on() {
+          return () => {};
+        },
+      } as unknown as App['sim'],
+      render: {
+        send() {},
+        on() {
+          return () => {};
+        },
+      } as unknown as App['render'],
+      readLiveView: (): LiveViewPose => ({ tick: 1, pos: currentPos, look: [0, 0.15] }),
+      readCurrentView: (): AppViewSnapshot => ({
+        pos: currentPos,
+        look: [0, 0.15],
+        timeS: 0,
+        mode: currentMode,
+      }),
+      onRingChange: () => () => {},
+    };
+
+    // 1. Standalone (no craft bridge) with pollMs: NaN and nowMs returning NaN.
+    const ctrl = attachChordDrive(app, {
+      doc: doc as unknown as Document,
+      win: new MockEventTarget() as unknown as Window,
+      pollMs: Number.NaN,
+      nowMs: () => Number.NaN,
+      getGroundHeightM: () => 0,
+      getSectorName: () => 'sector-standalone',
+    });
+
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    expect(currentMode).toBe('fly');
+    expect(ctrl.stepFrame(0.05)).not.toBeNull();
+    expect(ctrl.abort()).toBe(true);
+    expect(currentMode).toBe('walk');
+
+    // Re-engage from walk, then stop() mid-flight -> still restores 'walk' without setCraftTier.
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    expect(currentMode).toBe('fly');
+    simMsgs.length = 0;
+    ctrl.stop();
+    expect(simMsgs).toContainEqual(expect.objectContaining({ type: 'setMode', mode: 'walk' }));
+    expect(simMsgs.some((m) => m.type === 'setCraftTier')).toBe(false);
+
+    // 2. buildChordPreviewPoints guards non-finite launch/target/apex/sample heights.
+    const pts = buildChordPreviewPoints({
+      valid: true,
+      launchPos: { ts0: 0, s: 0, u: 0, h: Number.NaN },
+      targetPos: { ts0: 0, s: 1000, u: 0, h: Number.POSITIVE_INFINITY },
+      apexAltM: Number.NaN,
+      deltaS_m: 1000,
+      deltaU_m: 0,
+      flightTimeS: 10,
+      minEffectiveG: 0.5,
+      peakMachApprox: 2,
+      samples: [
+        { tNorm: Number.NaN, pos: { ts0: 0, s: 0, u: 0, h: Number.NaN } },
+        { tNorm: 1, pos: { ts0: 0, s: 1000, u: 0, h: Number.POSITIVE_INFINITY } },
+      ],
+    } as unknown as Parameters<typeof buildChordPreviewPoints>[0]);
+    expect(pts).toHaveLength(2);
+    for (const p of pts) {
+      expect(Number.isFinite(p.x)).toBe(true);
+      expect(Number.isFinite(p.y)).toBe(true);
+    }
+  });
+
+  it('fixes stub-doc shouldIgnoreChordHotkey, guards nullish/degenerate inputs, recovers from backward clocks, and isolates teardown', () => {
+    const plainKey = {
+      code: CHORD_DRIVE_TARGET_KEY,
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: null,
+    } as unknown as KeyboardEvent;
+
+    // Stub document without querySelector must NOT ignore hotkeys (was `undefined !== null -> true`).
+    const stubDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    expect(shouldIgnoreChordHotkey(plainKey, stubDoc)).toBe(false);
+
+    // #5106 modal/IME/Shadow DOM checks: visible aria-modal, .aw-ui.aw-clean, IME composing, and
+    // Shadow DOM inputs block hotkeys, while hidden UI containers (.aw-ui[hidden]) do not.
+    const modalDoc = (visibleModal: boolean, cleanUi = false) =>
+      ({
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) => {
+          if (visibleModal && sel.includes('[aria-modal="true"]:not([hidden])')) return {};
+          if (cleanUi && sel.includes('.aw-ui.aw-clean')) return {};
+          return null;
+        },
+      }) as unknown as Document;
+    expect(shouldIgnoreChordHotkey(plainKey, modalDoc(true, false))).toBe(true);
+    expect(shouldIgnoreChordHotkey(plainKey, modalDoc(false, true))).toBe(true);
+    expect(shouldIgnoreChordHotkey(plainKey, modalDoc(false, false))).toBe(false);
+    expect(
+      shouldIgnoreChordHotkey(
+        { ...plainKey, isComposing: true } as unknown as KeyboardEvent,
+        stubDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreChordHotkey(
+        {
+          ...plainKey,
+          composedPath: () => [{ tagName: 'INPUT', type: 'text' } as unknown as EventTarget],
+        } as unknown as KeyboardEvent,
+        stubDoc,
+      ),
+    ).toBe(true);
+    expect(shouldIgnoreChordHotkey(null, stubDoc)).toBe(true);
+
+    // Nullish plan and degenerate spec must not throw.
+    expect(buildChordPreviewPoints(null)).toEqual([]);
+    const spec = makeSpec('small');
+    const deg = resolveChordAimTarget(
+      { ...spec, circumferenceM: 0 },
+      null,
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      [0, 0],
+    );
+    expect(deg.distanceM).toBe(0);
+
+    // Backward clock on lastAbortNoticeMs must clear abort notice rather than staying stuck forever.
+    const airTop = craftAirThicknessM(spec);
+    let clockMs = 10_000;
+    const pos = fromAbsS(0, spec.circumferenceM, 0, airTop + 1_500);
+    const doc = new MockEventTarget();
+    const hostileApp: Pick<
+      App,
+      'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'
+    > = {
+      spec,
+      sim: {
+        send() {},
+        on: () => () => {
+          throw new Error('sim off boom');
+        },
+      } as unknown as App['sim'],
+      render: {
+        send() {},
+        on: () => () => {},
+      } as unknown as App['render'],
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0.15] }),
+      readCurrentView: () => ({ pos, look: [0, 0.15], timeS: 0, mode: 'fly' }),
+      onRingChange: () => () => {
+        throw new Error('ring off boom');
+      },
+    };
+    const ctrl = attachChordDrive(hostileApp, {
+      doc: doc as unknown as Document,
+      win: new MockEventTarget() as unknown as Window,
+      pollMs: 60_000,
+      nowMs: () => clockMs,
+      getGroundHeightM: () => {
+        throw new Error('ground boom');
+      },
+      getSectorName: () => {
+        throw new Error('sector boom');
+      },
+    });
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    expect(ctrl.abort()).toBe(true);
+    expect(ctrl.phase).toBe('abort');
+    // Clock rewinds -> abort notice expires cleanly instead of sticking forever.
+    clockMs = 1_000;
+    expect(ctrl.sampleNow()?.phase).toBe('standby');
+    expect(() => ctrl.stop()).not.toThrow();
   });
 });

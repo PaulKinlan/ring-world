@@ -18,6 +18,11 @@ import {
   type WeatherLightHint,
   type WeatherSample,
 } from './types.ts';
+import {
+  computeWeatherPointOctaveStarts,
+  tryEvalWeatherPointWasm,
+  type WeatherPointWasmRingConfig,
+} from './wasm/point-runtime.ts';
 import { tryAcquireWeatherBandSynBuffer, tryEvalWeatherBandWasm } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -64,10 +69,19 @@ interface WeatherRingState {
   readonly stormCellSizeU: number;
   readonly stormRangeM: number;
   readonly stormCoreM: number;
+  readonly wasmConfig: WeatherPointWasmRingConfig;
+  lastTimeS: number;
+  lastSeasonPhase: number;
+  lastSeasonSin: number;
+  lastSynShiftNorm: number;
+  lastGustShiftNorm: number;
+  lastStormAdvectNorm: number;
+  lastUDrift: number;
   bandSyn: Float64Array;
 }
 
 const weatherStates = new WeakMap<RingContext, WeatherRingState>();
+let nextWeatherStateId = 1;
 // Scalar scratch populated by `nearestStormCore` to avoid per-sample object allocations.
 let lastStormDistM = Number.POSITIVE_INFINITY;
 
@@ -78,36 +92,52 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
   const climate = ringClimate(ctx);
   const season = deriveSeasonCycle(ctx.spec);
   const scaleHeightM = EARTH_SCALE_HEIGHT_M / Math.max(0.05, ctx.spec.gravityG);
+  const invScaleHeightM = 1 / scaleHeightM;
+  const thinAirHeightM = THIN_AIR_FACTOR * scaleHeightM;
+  const rimFadeStartM = 3.5 * scaleHeightM;
+  const rimEffectM = RIM_EFFECT_FACTOR * scaleHeightM;
+  const circM = ctx.spec.circumferenceM;
+  const halfCircM = circM * 0.5;
+  const hazeNorm = clamp(ctx.spec.atmosphere.haze, 0, 1);
+  const seasonTempAmpC = season.tempAmplitudeC;
+  const seasonWetAmp = season.wetnessAmplitudeQ16 * Q16_INV;
   const synopticPeriodS = clamp(Math.round(climate.ns * 0.25), 16, 256);
-  const cellWidthM = ctx.spec.circumferenceM / synopticPeriodS;
+  const cellWidthM = circM / synopticPeriodS;
   const aspectU = clamp(ctx.spec.widthM / Math.max(1, cellWidthM), 2, 16);
 
   const stormCellsU = 3;
   const stormCellSizeU = ctx.spec.widthM / stormCellsU;
   const targetStormS = Math.max(stormCellSizeU, 64_000);
-  const stormCellsS = Math.max(16, Math.round(ctx.spec.circumferenceM / targetStormS));
-  const stormCellSizeS = ctx.spec.circumferenceM / stormCellsS;
+  const stormCellsS = Math.max(16, Math.round(circM / targetStormS));
+  const stormCellSizeS = circM / stormCellsS;
   const minCellSize = Math.min(stormCellSizeS, stormCellSizeU);
+  const stormRangeM = minCellSize * 0.85;
+  const stormCoreM = minCellSize * 0.25;
+
+  const synopticSeed = seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:synoptic'));
+  const gustSeed = seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:gust'));
+  const stormSeed = seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:storm'));
+  const octStarts = computeWeatherPointOctaveStarts(synopticSeed, gustSeed);
 
   const state: WeatherRingState = {
     climate,
     climateScratch: createClimateSample(),
     scaleHeightM,
-    invScaleHeightM: 1 / scaleHeightM,
-    thinAirHeightM: THIN_AIR_FACTOR * scaleHeightM,
-    rimFadeStartM: 3.5 * scaleHeightM,
-    rimEffectM: RIM_EFFECT_FACTOR * scaleHeightM,
-    circM: ctx.spec.circumferenceM,
-    halfCircM: ctx.spec.circumferenceM * 0.5,
-    invCircM: 1 / ctx.spec.circumferenceM,
-    hazeNorm: clamp(ctx.spec.atmosphere.haze, 0, 1),
+    invScaleHeightM,
+    thinAirHeightM,
+    rimFadeStartM,
+    rimEffectM,
+    circM,
+    halfCircM,
+    invCircM: 1 / circM,
+    hazeNorm,
     seasonPeriodS: Math.max(1, season.periodGameS),
     seasonOffset: season.phaseOffsetQ16 * Q16_INV,
-    seasonTempAmpC: season.tempAmplitudeC,
-    seasonWetAmp: season.wetnessAmplitudeQ16 * Q16_INV,
-    synopticSeed: seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:synoptic')),
-    gustSeed: seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:gust')),
-    stormSeed: seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:storm')),
+    seasonTempAmpC,
+    seasonWetAmp,
+    synopticSeed,
+    gustSeed,
+    stormSeed,
     synopticOctaves: {
       octaves: 2,
       lacunarity: 2,
@@ -127,8 +157,42 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
     stormCellsU,
     stormCellSizeS,
     stormCellSizeU,
-    stormRangeM: minCellSize * 0.85,
-    stormCoreM: minCellSize * 0.25,
+    stormRangeM,
+    stormCoreM,
+    wasmConfig: {
+      stateId: nextWeatherStateId++,
+      halfWidthM: ctx.halfWidthM,
+      invScaleHeightM,
+      thinAirHeightM,
+      rimFadeStartM,
+      rimEffectM,
+      circM,
+      halfCircM,
+      hazeNorm,
+      seasonTempAmpC,
+      seasonWetAmp,
+      windSign: climate.windSign,
+      aspectU,
+      stormCellSizeS,
+      stormCellSizeU,
+      stormRangeM,
+      stormCoreM,
+      synPeriodS: synopticPeriodS,
+      gustPeriodS: synopticPeriodS * 2,
+      stormCellsS,
+      stormCellsU,
+      stormSeed,
+      synOct0: octStarts.synOct0,
+      synOct1: octStarts.synOct1,
+      gustOct0: octStarts.gustOct0,
+    },
+    lastTimeS: Number.NaN,
+    lastSeasonPhase: 0,
+    lastSeasonSin: 0,
+    lastSynShiftNorm: 0,
+    lastGustShiftNorm: 0,
+    lastStormAdvectNorm: 0,
+    lastUDrift: 0,
     bandSyn: new Float64Array(0),
   };
   weatherStates.set(ctx, state);
@@ -138,23 +202,47 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
 function wrapPosToSNorm(ctx: RingContext, ts0: number, s: number): number {
   const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
   const safeS = Number.isFinite(s) ? s : 0;
-  const wrappedTiles = floorMod(safeTs0 + safeS * INV_TILE_BASE, ctx.tilesAround0);
+  const tiles = ctx.tilesAround0;
+  if (!Number.isFinite(tiles) || !(tiles > 0)) return 0;
+  const sum = safeTs0 + safeS * INV_TILE_BASE;
+  const wrappedTiles = Number.isFinite(sum)
+    ? floorMod(sum, tiles)
+    : floorMod(floorMod(safeTs0, tiles) + floorMod(safeS * INV_TILE_BASE, tiles), tiles);
   const sNorm = wrappedTiles * ctx.invTilesAround0;
-  return sNorm >= 1 ? 0 : sNorm;
+  return !Number.isFinite(sNorm) || sNorm >= 1 || sNorm < 0 ? 0 : sNorm;
+}
+
+function advectPhaseNorm(
+  windSign: number,
+  speedMps: number,
+  timeS: number,
+  circM: number,
+  invCircM: number,
+): number {
+  const raw = windSign * speedMps * timeS * invCircM;
+  if (Number.isFinite(raw)) return floorMod(raw, 1);
+  const periodS = circM / speedMps;
+  if (!Number.isFinite(periodS) || !(periodS > 0)) return 0;
+  const norm = windSign * (floorMod(timeS, periodS) / periodS);
+  return Number.isFinite(norm) ? floorMod(norm, 1) : 0;
+}
+
+function safePeriodPhase(offset: number, timeS: number, periodS: number): number {
+  const raw = offset + timeS / periodS;
+  if (Number.isFinite(raw)) return floorMod(raw, 1);
+  const sum = offset + floorMod(timeS, periodS) / periodS;
+  return Number.isFinite(sum) ? floorMod(sum, 1) : 0;
 }
 
 function nearestStormCore(
   state: WeatherRingState,
   sNorm: number,
   uNorm: number,
-  timeS: number,
+  stormAdvectNorm: number,
   wetness: number,
   rimProx: number,
 ): number {
-  const windSign = state.climate.windSign;
-  const advectM = windSign * STORM_ADVECT_MPS * timeS;
-  const advectNorm = floorMod(advectM * state.invCircM, 1);
-  const sShifted = floorMod(sNorm - advectNorm, 1);
+  const sShifted = floorMod(sNorm - stormAdvectNorm, 1);
   const sampleSM = sShifted * state.circM;
   const halfW = state.stormCellsU * state.stormCellSizeU * 0.5;
   const sampleUM = (uNorm + 1) * halfW;
@@ -248,7 +336,6 @@ function evaluateCore(
   sNorm: number,
   uNorm: number,
   h: number,
-  timeS: number,
   lit: number,
   litGradS: number,
   climateWetness: number,
@@ -257,6 +344,7 @@ function evaluateCore(
   seasonSin: number,
   synShiftNorm: number,
   gustShiftNorm: number,
+  stormAdvectNorm: number,
   uDrift: number,
   rimProx: number,
   out: WeatherSample,
@@ -312,7 +400,7 @@ function evaluateCore(
   }
 
   const tropFade = 1 - smoothstep(state.rimFadeStartM, state.thinAirHeightM, h);
-  const stormIntensity = nearestStormCore(state, sNorm, uNorm, timeS, wetness, rimProx);
+  const stormIntensity = nearestStormCore(state, sNorm, uNorm, stormAdvectNorm, wetness, rimProx);
 
   const syn01 = 0.5 + 0.5 * synoptic;
   const cloudCover = evalCloudCover(syn01, wetness, rimProx, terminator, stormIntensity, tropFade);
@@ -386,16 +474,69 @@ export function weatherInto(
 
   climateInto(ctx, sNorm, uNorm, state.climateScratch, safeH);
 
-  const seasonPhase = floorMod(state.seasonOffset + safeTimeS / state.seasonPeriodS, 1);
-  const seasonSin = dsin(TWO_PI * seasonPhase);
-  const windSign = state.climate.windSign;
-  const synShiftNorm = floorMod(windSign * SYNOPTIC_ADVECT_MPS * safeTimeS * state.invCircM, 1);
-  const gustShiftNorm = floorMod(windSign * GUST_ADVECT_MPS * safeTimeS * state.invCircM, 1);
-  const uDrift = 0.25 * dsin(TWO_PI * floorMod(safeTimeS / 28_800, 1));
+  if (safeTimeS !== state.lastTimeS) {
+    const seasonPhase = safePeriodPhase(state.seasonOffset, safeTimeS, state.seasonPeriodS);
+    const windSign = state.climate.windSign;
+    state.lastSeasonPhase = seasonPhase;
+    state.lastSeasonSin = dsin(TWO_PI * seasonPhase);
+    state.lastSynShiftNorm = advectPhaseNorm(
+      windSign,
+      SYNOPTIC_ADVECT_MPS,
+      safeTimeS,
+      state.circM,
+      state.invCircM,
+    );
+    state.lastGustShiftNorm = advectPhaseNorm(
+      windSign,
+      GUST_ADVECT_MPS,
+      safeTimeS,
+      state.circM,
+      state.invCircM,
+    );
+    state.lastStormAdvectNorm = advectPhaseNorm(
+      windSign,
+      STORM_ADVECT_MPS,
+      safeTimeS,
+      state.circM,
+      state.invCircM,
+    );
+    state.lastUDrift = 0.25 * dsin(TWO_PI * safePeriodPhase(0, safeTimeS, 28_800));
+    state.lastTimeS = safeTimeS;
+  }
+
+  const seasonPhase = state.lastSeasonPhase;
+  const seasonSin = state.lastSeasonSin;
+  const synShiftNorm = state.lastSynShiftNorm;
+  const gustShiftNorm = state.lastGustShiftNorm;
+  const stormAdvectNorm = state.lastStormAdvectNorm;
+  const uDrift = state.lastUDrift;
 
   const uAbsM = (uNorm < 0 ? -uNorm : uNorm) * ctx.halfWidthM;
   const distToRimM = Math.max(0, ctx.halfWidthM - uAbsM);
   const rimProx = 1 - smoothstep(0, state.rimEffectM, distToRimM);
+
+  if (
+    tryEvalWeatherPointWasm(
+      state.wasmConfig,
+      sNorm,
+      uNorm,
+      safeH,
+      lit,
+      litGradS,
+      state.climateScratch.wetness,
+      state.climateScratch.tempC,
+      seasonPhase,
+      seasonSin,
+      synShiftNorm,
+      gustShiftNorm,
+      stormAdvectNorm,
+      uDrift,
+      rimProx,
+      out,
+    )
+  ) {
+    return out;
+  }
 
   return evaluateCore(
     state,
@@ -403,7 +544,6 @@ export function weatherInto(
     sNorm,
     uNorm,
     safeH,
-    safeTimeS,
     lit,
     litGradS,
     state.climateScratch.wetness,
@@ -412,6 +552,7 @@ export function weatherInto(
     seasonSin,
     synShiftNorm,
     gustShiftNorm,
+    stormAdvectNorm,
     uDrift,
     rimProx,
     out,
@@ -460,10 +601,16 @@ export function sampleWeatherBand(
   const nu = climate.nu;
   const windSign = climate.windSign;
 
-  const seasonPhase = floorMod(state.seasonOffset + safeTimeS / state.seasonPeriodS, 1);
+  const seasonPhase = safePeriodPhase(state.seasonOffset, safeTimeS, state.seasonPeriodS);
   const seasonSin = dsin(TWO_PI * seasonPhase);
-  const synShiftNorm = floorMod(windSign * SYNOPTIC_ADVECT_MPS * safeTimeS * state.invCircM, 1);
-  const uDrift = 0.25 * dsin(TWO_PI * floorMod(safeTimeS / 28_800, 1));
+  const synShiftNorm = advectPhaseNorm(
+    windSign,
+    SYNOPTIC_ADVECT_MPS,
+    safeTimeS,
+    state.circM,
+    state.invCircM,
+  );
+  const uDrift = 0.25 * dsin(TWO_PI * safePeriodPhase(0, safeTimeS, 28_800));
   const seaLevelTempC = climate.seaLevelTempC;
   const demandBase = 350 + 45 * Math.max(seaLevelTempC, 0);
   const invWidth = 1 / width;
@@ -551,7 +698,7 @@ function sampleWeatherBandTs(
     const rimProx = 1 - smoothstep(0, state.rimEffectM, distToRimM);
 
     const gy = (uNorm + 1) * 0.5 * (nu - 1);
-    const j0 = Math.min(nu - 2, Math.floor(gy));
+    const j0 = Math.max(0, Math.min(nu - 2, Math.floor(gy)));
     const fy = gy - j0;
     const r0 = j0 * ns;
     const r1 = r0 + ns;

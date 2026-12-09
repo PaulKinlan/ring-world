@@ -57,6 +57,11 @@ import {
   type WaterNetwork,
 } from '../network/tree.ts';
 import { fillWaterBaseGridWasm } from '../wasm/runtime.ts';
+import {
+  applySubNoiseAndSeaWasm,
+  floodSubLatticeWasm,
+  propagateLevelsAndFlowWasm,
+} from './wasm/index.ts';
 
 /** Maximum cell size of a walkable-scale fine lattice, metres (design 35: 1–4 km). */
 export const MAX_FINE_CELL_M = 4096;
@@ -136,9 +141,26 @@ export interface SubLattice extends LatticeGrid {
   readonly terminal: boolean;
 }
 
+function hasValidFineCtx(ctx: RingContext): boolean {
+  return (
+    ctx != null &&
+    typeof ctx === 'object' &&
+    ctx.spec != null &&
+    typeof ctx.spec === 'object' &&
+    Number.isFinite(ctx.spec.circumferenceM) &&
+    ctx.spec.circumferenceM > 0 &&
+    Number.isFinite(ctx.halfWidthM) &&
+    ctx.halfWidthM > 0 &&
+    Number.isFinite(ctx.tilesAround0) &&
+    ctx.tilesAround0 > 0
+  );
+}
+
 /** True when a ring's province lattice is coarser than Design 35's 1–4 km scale. */
 export function needsFineLattice(ctx: RingContext): boolean {
-  return latticeCellM(ctx) > MAX_FINE_CELL_M;
+  if (!hasValidFineCtx(ctx)) return false;
+  const c = latticeCellM(ctx);
+  return Number.isFinite(c) && c > MAX_FINE_CELL_M;
 }
 
 /**
@@ -152,7 +174,7 @@ export function needsFineLattice(ctx: RingContext): boolean {
  * - `>= 262,144 m` (incl. great `8,388,608 m`): `16` per step -> `32,768 m` -> `8` -> `4,096 m` in 3 steps on great.
  */
 export function subDivForCellM(parentCellM: number): number {
-  if (parentCellM <= MAX_FINE_CELL_M) return 1;
+  if (!Number.isFinite(parentCellM) || parentCellM <= MAX_FINE_CELL_M) return 1;
   if (parentCellM <= MAX_FINE_CELL_M * 8) return 8;
   if (parentCellM === MAX_FINE_CELL_M * 32) return 8;
   return MAX_SUB_DIV;
@@ -160,19 +182,35 @@ export function subDivForCellM(parentCellM: number): number {
 
 /** Leaf cell size (metres) produced after recursive refinement on `ctx` (always 1–4 km). */
 export function fineLeafCellM(ctx: RingContext): number {
+  if (!hasValidFineCtx(ctx)) {
+    throw new RangeError('fineLeafCellM: invalid RingContext');
+  }
   let c = latticeCellM(ctx);
+  if (!Number.isFinite(c) || c <= 0) {
+    throw new RangeError(`fineLeafCellM: invalid cellM ${c}`);
+  }
   while (c > MAX_FINE_CELL_M) {
-    c /= subDivForCellM(c);
+    const d = subDivForCellM(c);
+    if (d <= 1) break;
+    c /= d;
   }
   return c;
 }
 
 /** Number of recursive nesting levels needed on `ctx` (0 on small/bishop, 1 on orbital/tuned, 3 on great). */
 export function fineNestingDepth(ctx: RingContext): number {
+  if (!hasValidFineCtx(ctx)) {
+    throw new RangeError('fineNestingDepth: invalid RingContext');
+  }
   let c = latticeCellM(ctx);
+  if (!Number.isFinite(c) || c <= 0) {
+    throw new RangeError(`fineNestingDepth: invalid cellM ${c}`);
+  }
   let depth = 0;
   while (c > MAX_FINE_CELL_M) {
-    c /= subDivForCellM(c);
+    const d = subDivForCellM(c);
+    if (d <= 1) break;
+    c /= d;
     depth++;
   }
   return depth;
@@ -184,9 +222,27 @@ export function networkAsGrid(
   ctx?: RingContext,
   qPerennial?: Float64Array,
 ): LatticeGrid {
+  if (
+    !net ||
+    typeof net !== 'object' ||
+    !Number.isInteger(net.nx) ||
+    net.nx <= 0 ||
+    !Number.isInteger(net.ny) ||
+    net.ny <= 0 ||
+    !Number.isFinite(net.cellM) ||
+    net.cellM <= 0 ||
+    !Array.isArray(net.crossings)
+  ) {
+    throw new RangeError('networkAsGrid: invalid WaterNetwork');
+  }
+  const n = net.nx * net.ny;
+  if (qPerennial && qPerennial.length < n) {
+    throw new RangeError(`networkAsGrid: qPerennial length ${qPerennial.length} < ${n}`);
+  }
+  const useCtx = ctx !== undefined && hasValidFineCtx(ctx);
   const crossings: SubCrossing[] = net.crossings.map((x) => {
     const qM3s = Math.fround(x.dischargeM3s);
-    const perennialM3s = ctx
+    const perennialM3s = useCtx
       ? Math.fround(clamp(outflowPerennialDischarge(ctx, x.from), 0, qM3s))
       : x.ephemeral
         ? 0
@@ -206,9 +262,8 @@ export function networkAsGrid(
   });
   let perennialM3s: Float32Array;
   if (qPerennial) {
-    perennialM3s = Float32Array.from(qPerennial);
+    perennialM3s = Float32Array.from(qPerennial.subarray(0, n));
   } else {
-    const n = net.nx * net.ny;
     perennialM3s = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const f = net.flags[i] as number;
@@ -254,6 +309,20 @@ export function internalCrossing(
   toIdx: number,
   dir: 0 | 1,
 ): SubCrossing {
+  if (!hasValidFineCtx(ctx) || !parent || typeof parent !== 'object') {
+    throw new RangeError('internalCrossing: invalid ctx or parent');
+  }
+  const n = parent.nx * parent.ny;
+  if (
+    !Number.isInteger(fromIdx) ||
+    fromIdx < 0 ||
+    fromIdx >= n ||
+    !Number.isInteger(toIdx) ||
+    toIdx < 0 ||
+    toIdx >= n
+  ) {
+    throw new RangeError(`internalCrossing: cell index out of range (${fromIdx} -> ${toIdx})`);
+  }
   const fi = fromIdx % parent.nx;
   const fj = Math.floor(fromIdx / parent.nx);
   const ti = toIdx % parent.nx;
@@ -304,6 +373,13 @@ export function cellCrossings(
   parent: LatticeGrid,
   cellIdx: number,
 ): { inflows: SubCrossing[]; outflow: SubCrossing | null } {
+  if (!hasValidFineCtx(ctx) || !parent || typeof parent !== 'object') {
+    throw new RangeError('cellCrossings: invalid ctx or parent');
+  }
+  const n = parent.nx * parent.ny;
+  if (!Number.isInteger(cellIdx) || cellIdx < 0 || cellIdx >= n) {
+    throw new RangeError(`cellCrossings: cellIdx ${cellIdx} out of range [0, ${n})`);
+  }
   const inflows: SubCrossing[] = [];
   let outflow: SubCrossing | null = null;
 
@@ -587,6 +663,21 @@ function buildSubLatticeImpl(
   cellIdx: number,
   useWasm: boolean,
 ): SubLattice {
+  if (
+    !hasValidFineCtx(ctx) ||
+    !parent ||
+    typeof parent !== 'object' ||
+    !Number.isInteger(parent.nx) ||
+    parent.nx <= 0 ||
+    !Number.isInteger(parent.ny) ||
+    parent.ny <= 0
+  ) {
+    throw new RangeError('buildSubLattice: invalid ctx or parent');
+  }
+  const parentN = parent.nx * parent.ny;
+  if (!Number.isInteger(cellIdx) || cellIdx < 0 || cellIdx >= parentN) {
+    throw new RangeError(`buildSubLattice: cellIdx ${cellIdx} out of range [0, ${parentN})`);
+  }
   const subDiv = subDivForCellM(parent.cellM);
   if (subDiv <= 1) {
     throw new RangeError(
@@ -639,37 +730,66 @@ function buildSubLatticeImpl(
     }
   }
 
+  const tie = new Uint32Array(n);
+  let noiseAndTieReady = false;
   const wasmOk =
     inCount > 0 &&
     useWasm &&
     fillWaterBaseGridWasm(ctx, originS, originU, cellM, nx, ny, octaves, flags, ground);
   if (wasmOk) {
     const c = ctx.spec.circumferenceM;
+    const routePeriod = Math.max(1, Math.round(c / (ROUTE_NOISE_CELLS * cellM)));
+    const routeStep = c / routePeriod;
+    const routeAmp = Math.min(300, 0.003 * cellM);
     const routeSeed = netSeed ^ 0x5a5a;
     const colSw = new Float64Array(nx);
-    const colGi = new Float64Array(nx);
+    const colGi = new Int32Array(nx);
     for (let i = 0; i < nx; i++) {
       const sw = floorMod(originS + (i + 0.5) * cellM, c);
       colSw[i] = sw;
       colGi[i] = Math.floor(sw / 512) | 0;
     }
-    for (let j = 0; j < ny; j++) {
-      const u0 = originU + j * cellM;
-      if (u0 + cellM <= -half || u0 >= half) continue;
-      const uC = u0 + 0.5 * cellM;
-      const uSample = uC < -half ? -half : Math.min(uC, half);
-      const gj = Math.floor(uSample / 512) | 0;
-      const rowOff = j * nx;
-      for (let i = 0; i < nx; i++) {
-        const idx = rowOff + i;
-        const h =
-          (ground[idx] as number) +
-          (toUnit(hash2(netSeed, colGi[i] as number, gj)) - 0.5) * 0.5 +
-          subRouteNoise(ctx, colSw[i] as number, uSample, cellM, routeSeed);
-        ground[idx] = h;
-        if (h <= SEA_LEVEL_M) {
-          flags[idx] = CELL_IN | CELL_SEA;
-          seaCount++;
+    const wasmSea = applySubNoiseAndSeaWasm({
+      nx,
+      ny,
+      netSeed,
+      subSeed,
+      parentCell: cellIdx,
+      halfWidthM: half,
+      cellM,
+      routeStep,
+      routeAmp,
+      routePeriod,
+      seaLevelM: SEA_LEVEL_M,
+      originU,
+      colSw,
+      colGi,
+      flags,
+      ground,
+      tie,
+    });
+    if (wasmSea >= 0) {
+      seaCount += wasmSea;
+      noiseAndTieReady = true;
+    } else {
+      for (let j = 0; j < ny; j++) {
+        const u0 = originU + j * cellM;
+        if (u0 + cellM <= -half || u0 >= half) continue;
+        const uC = u0 + 0.5 * cellM;
+        const uSample = uC < -half ? -half : Math.min(uC, half);
+        const gj = Math.floor(uSample / 512) | 0;
+        const rowOff = j * nx;
+        for (let i = 0; i < nx; i++) {
+          const idx = rowOff + i;
+          const h =
+            (ground[idx] as number) +
+            (toUnit(hash2(netSeed, colGi[i] as number, gj)) - 0.5) * 0.5 +
+            subRouteNoise(ctx, colSw[i] as number, uSample, cellM, routeSeed);
+          ground[idx] = h;
+          if (h <= SEA_LEVEL_M) {
+            flags[idx] = CELL_IN | CELL_SEA;
+            seaCount++;
+          }
         }
       }
     }
@@ -768,18 +888,19 @@ function buildSubLatticeImpl(
   }
 
   // 3. Priority flood from outlets: outflow crossing, sea cells, and parent coarse-lake water.
-  const tie = new Uint32Array(n);
-  for (let idx = 0; idx < n; idx++) tie[idx] = hash2(subSeed ^ 0x7469_6521, idx, cellIdx);
-  const heap = new SubHeap(n, tie);
+  if (!noiseAndTieReady) {
+    for (let idx = 0; idx < n; idx++) tie[idx] = hash2(subSeed ^ 0x7469_6521, idx, cellIdx);
+  }
   const visited = new Uint8Array(n);
   const outCell = outCrossing ? outCrossing.cell : -1;
+  const initIds: number[] = [];
 
   if (outCrossing && outCell >= 0) {
     flags[outCell] = CELL_IN | CELL_OUTLET;
     level[outCell] = outCrossing.heightM;
     down[outCell] = DOWN_OUTFLOW;
     visited[outCell] = 1;
-    heap.push(outCrossing.heightM, outCell);
+    initIds.push(outCell);
   }
 
   // Coarse lake cells preserve a flat lake surface at `parentLakeH` across adjacent lake cells
@@ -802,7 +923,7 @@ function buildSubLatticeImpl(
         level[idx] = parentLakeH;
         flags[idx] = ((flags[idx] as number) & ~CELL_SEA) | CELL_LAKE | CELL_OUTLET;
         lakeRaw[idx] = plId;
-        heap.push(parentLakeH, idx);
+        initIds.push(idx);
       }
     }
   }
@@ -814,59 +935,87 @@ function buildSubLatticeImpl(
     level[idx] = SEA_LEVEL_M;
     flags[idx] = (flags[idx] as number) | CELL_OUTLET;
     visited[idx] = 1;
-    heap.push(SEA_LEVEL_M, idx);
+    initIds.push(idx);
   }
 
-  const flood = (): void => {
-    while (heap.size > 0) {
-      const p = heap.pop();
-      order[orderLength++] = p;
-      const pi = p % nx;
-      const pj = (p - pi) / nx;
-      const lp = level[p] as number;
-      for (let d = 0; d < 8; d++) {
-        const i = pi + (DOWN_DI[d] as number);
-        const j = pj + (DOWN_DJ[d] as number);
-        if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
-        const k = j * nx + i;
-        if (visited[k] || ((flags[k] as number) & CELL_IN) === 0) continue;
-        visited[k] = 1;
-        down[k] = (d + 4) & 7;
-        const gk = ground[k] as number;
-        if (gk < lp) {
-          level[k] = lp;
-          let lake = lakeRaw[p] as number;
-          if (lake < 0 || parentLakeIds.has(lake)) {
-            lake = lakeOutlet.length;
-            lakeOutlet.push(p);
-          }
-          lakeRaw[k] = lake;
-        } else {
-          level[k] = gk;
-        }
-        heap.push(level[k] as number, k);
-      }
-    }
-  };
-  flood();
-
-  // Closed basins (when parent cell itself was a closed terminal outlet).
   const terminal = !hasSea && !hasParentLake && outCell < 0;
-  const basins: { start: number; end: number; seed: number }[] = [];
-  for (;;) {
-    let seed = -1;
-    for (let idx = 0; idx < n; idx++) {
-      if (visited[idx] || ((flags[idx] as number) & CELL_IN) === 0) continue;
-      if (seed < 0 || (ground[idx] as number) < (ground[seed] as number)) seed = idx;
-    }
-    if (seed < 0) break;
-    visited[seed] = 1;
-    level[seed] = ground[seed] as number;
-    flags[seed] = (flags[seed] as number) | CELL_OUTLET;
-    const start = orderLength;
-    heap.push(level[seed] as number, seed);
+  let basins: { start: number; end: number; seed: number }[] = [];
+
+  const floodRes = useWasm
+    ? floodSubLatticeWasm(
+        nx,
+        ny,
+        hasParentLake,
+        initIds,
+        lakeOutlet.length,
+        flags,
+        down,
+        ground,
+        level,
+        lakeRaw,
+        visited,
+        tie,
+        order,
+        lakeOutlet,
+      )
+    : null;
+
+  if (floodRes) {
+    orderLength = floodRes.orderLength;
+    basins = floodRes.basins;
+  } else {
+    const heap = new SubHeap(n, tie);
+    for (const id of initIds) heap.push(level[id] as number, id);
+
+    const flood = (): void => {
+      while (heap.size > 0) {
+        const p = heap.pop();
+        order[orderLength++] = p;
+        const pi = p % nx;
+        const pj = (p - pi) / nx;
+        const lp = level[p] as number;
+        for (let d = 0; d < 8; d++) {
+          const i = pi + (DOWN_DI[d] as number);
+          const j = pj + (DOWN_DJ[d] as number);
+          if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
+          const k = j * nx + i;
+          if (visited[k] || ((flags[k] as number) & CELL_IN) === 0) continue;
+          visited[k] = 1;
+          down[k] = (d + 4) & 7;
+          const gk = ground[k] as number;
+          if (gk < lp) {
+            level[k] = lp;
+            let lake = lakeRaw[p] as number;
+            if (lake < 0 || parentLakeIds.has(lake)) {
+              lake = lakeOutlet.length;
+              lakeOutlet.push(p);
+            }
+            lakeRaw[k] = lake;
+          } else {
+            level[k] = gk;
+          }
+          heap.push(level[k] as number, k);
+        }
+      }
+    };
     flood();
-    basins.push({ start, end: orderLength, seed });
+
+    // Closed basins (when parent cell itself was a closed terminal outlet).
+    for (;;) {
+      let seed = -1;
+      for (let idx = 0; idx < n; idx++) {
+        if (visited[idx] || ((flags[idx] as number) & CELL_IN) === 0) continue;
+        if (seed < 0 || (ground[idx] as number) < (ground[seed] as number)) seed = idx;
+      }
+      if (seed < 0) break;
+      visited[seed] = 1;
+      level[seed] = ground[seed] as number;
+      flags[seed] = (flags[seed] as number) | CELL_OUTLET;
+      const start = orderLength;
+      heap.push(level[seed] as number, seed);
+      flood();
+      basins.push({ start, end: orderLength, seed });
+    }
   }
 
   // 4. Cap downstream of every inflow crossing so levels never exceed the arriving river.
@@ -903,20 +1052,9 @@ function buildSubLatticeImpl(
     if (x.dir === 0 && x.cell >= 0) cap(x.cell, x.heightM);
   }
 
-  // Enforce float32 monotonicity topologically so float32 rounding never creates an uphill hair.
+  // Enforce float32 monotonicity topologically so float32 rounding never creates an uphill hair,
+  // and accumulate upstream local runoff + inflow crossings downstream.
   const level32 = new Float32Array(n);
-  for (let idx = 0; idx < n; idx++) level32[idx] = Math.fround(level[idx] as number);
-  for (let k = orderLength - 1; k >= 0; k--) {
-    const c = order[k] as number;
-    const d = downIndex(downRef, c);
-    if (d < 0) continue;
-    if ((level32[d] as number) > (level32[c] as number)) {
-      level32[d] = level32[c] as number;
-    }
-  }
-  for (let idx = 0; idx < n; idx++) level[idx] = level32[idx] as number;
-
-  // 5. Discharge accumulation (local runoff + inflow crossings -> saturated -> matched at outflow).
   const runoff = (parent.rainMm * 0.001 * cellM * cellM * RUNOFF_FRACTION) / SECONDS_PER_YEAR;
   for (let idx = 0; idx < n; idx++) {
     if (((flags[idx] as number) & CELL_IN) !== 0) {
@@ -932,14 +1070,36 @@ function buildSubLatticeImpl(
       qPerennial[x.cell] = (qPerennial[x.cell] as number) + x.perennialM3s;
     }
   }
-  for (let k = orderLength - 1; k >= 0; k--) {
-    const c = order[k] as number;
-    const d = downIndex(downRef, c);
-    if (d < 0) continue;
-    q[d] = (q[d] as number) + (q[c] as number);
-    qExt[d] = (qExt[d] as number) + (qExt[c] as number);
-    qPerennial[d] = (qPerennial[d] as number) + (qPerennial[c] as number);
-    area[d] = (area[d] as number) + (area[c] as number);
+  const propOk =
+    useWasm &&
+    propagateLevelsAndFlowWasm(
+      nx,
+      ny,
+      orderLength,
+      down,
+      order,
+      level,
+      level32,
+      q,
+      qExt,
+      qPerennial,
+      area,
+    );
+  if (!propOk) {
+    for (let idx = 0; idx < n; idx++) level32[idx] = Math.fround(level[idx] as number);
+    for (let k = orderLength - 1; k >= 0; k--) {
+      const c = order[k] as number;
+      const d = downIndex(downRef, c);
+      if (d < 0) continue;
+      if ((level32[d] as number) > (level32[c] as number)) {
+        level32[d] = level32[c] as number;
+      }
+      q[d] = (q[d] as number) + (q[c] as number);
+      qExt[d] = (qExt[d] as number) + (qExt[c] as number);
+      qPerennial[d] = (qPerennial[d] as number) + (qPerennial[c] as number);
+      area[d] = (area[d] as number) + (area[c] as number);
+    }
+    for (let idx = 0; idx < n; idx++) level[idx] = level32[idx] as number;
   }
   for (let idx = 0; idx < n; idx++) {
     const raw = q[idx] as number;
@@ -1196,6 +1356,12 @@ const subCache = new WeakMap<RingContext, Map<string, SubLattice>>();
 
 /** Cached depth-0 province `LatticeGrid` for `(ctx, provinceId)`. */
 export function cachedRootGrid(ctx: RingContext, provinceId: number): LatticeGrid {
+  if (!hasValidFineCtx(ctx)) {
+    throw new RangeError('cachedRootGrid: invalid RingContext');
+  }
+  if (!Number.isInteger(provinceId) || provinceId < 0) {
+    throw new RangeError(`cachedRootGrid: invalid provinceId ${provinceId}`);
+  }
   let m = rootCache.get(ctx);
   if (!m) {
     m = new Map();
@@ -1253,6 +1419,9 @@ export function cachedSubLattice(
   parent: LatticeGrid,
   cellIdx: number,
 ): SubLattice {
+  if (!hasValidFineCtx(ctx) || !parent || typeof parent !== 'object') {
+    throw new RangeError('cachedSubLattice: invalid ctx or parent');
+  }
   let m = subCache.get(ctx);
   if (!m) {
     m = new Map();
@@ -1276,12 +1445,27 @@ export function cachedSubLattice(
 
 /** Inset exact `+halfWidthM` onto the interior half-open lattice strip `[u0, u0 + cellM)`. */
 export function interiorRimU(u: number, halfWidthM: number): number {
+  if (!Number.isFinite(u) || !Number.isFinite(halfWidthM) || halfWidthM <= 0) return u;
   return u >= halfWidthM ? halfWidthM - Math.min(1e-3, halfWidthM * 1e-6) : u;
 }
 
 /** Cell index inside `grid` containing absolute `(sAbs, u)`, or `-1` if outside `grid`. */
 export function cellIndexAt(ctx: RingContext, grid: LatticeGrid, sAbs: number, u: number): number {
-  if (!Number.isFinite(sAbs) || !Number.isFinite(u)) return -1;
+  if (
+    !hasValidFineCtx(ctx) ||
+    !grid ||
+    typeof grid !== 'object' ||
+    !Number.isFinite(sAbs) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(grid.cellM) ||
+    grid.cellM <= 0 ||
+    !Number.isInteger(grid.nx) ||
+    grid.nx <= 0 ||
+    !Number.isInteger(grid.ny) ||
+    grid.ny <= 0
+  ) {
+    return -1;
+  }
   const c = ctx.spec.circumferenceM;
   const spanS = grid.nx * grid.cellM;
   let rs = sAbs - grid.originS;
@@ -1300,11 +1484,13 @@ export function resolveCoarseCell(
   sw: number,
   u: number,
 ): { grid: LatticeGrid; cell: number } | null {
-  if (!Number.isFinite(sw) || !Number.isFinite(u)) return null;
+  if (!hasValidFineCtx(ctx) || !Number.isFinite(sw) || !Number.isFinite(u)) return null;
   const C = ctx.spec.circumferenceM;
   const cellM0 = latticeCellM(ctx);
+  if (!Number.isFinite(cellM0) || cellM0 <= 0) return null;
+  const swWrapped = floorMod(sw, C);
   const uIn = interiorRimU(u, ctx.halfWidthM);
-  const cellCenterS = floorMod((Math.floor(sw / cellM0) + 0.5) * cellM0, C);
+  const cellCenterS = floorMod((Math.floor(swWrapped / cellM0) + 0.5) * cellM0, C);
   const cellCenterU = clamp(
     (Math.floor(uIn / cellM0) + 0.5) * cellM0,
     -ctx.halfWidthM,
@@ -1313,16 +1499,16 @@ export function resolveCoarseCell(
   const cTs0 = Math.floor(cellCenterS / TILE_BASE_M);
   const provA = provinceIdAt(ctx, cTs0, cellCenterS - cTs0 * TILE_BASE_M, cellCenterU);
   const gridA = cachedRootGrid(ctx, provA);
-  const idxA = cellIndexAt(ctx, gridA, sw, uIn);
+  const idxA = cellIndexAt(ctx, gridA, swWrapped, uIn);
   if (idxA >= 0 && ((gridA.flags[idxA] as number) & CELL_IN) !== 0) {
     return { grid: gridA, cell: idxA };
   }
   // Fallback for wrap seam / rim edges where coarse cell centre shifts across a province border.
-  const ts0 = Math.floor(sw / TILE_BASE_M);
-  const provB = provinceIdAt(ctx, ts0, sw - ts0 * TILE_BASE_M, uIn);
+  const ts0 = Math.floor(swWrapped / TILE_BASE_M);
+  const provB = provinceIdAt(ctx, ts0, swWrapped - ts0 * TILE_BASE_M, uIn);
   if (provB !== provA) {
     const gridB = cachedRootGrid(ctx, provB);
-    const idxB = cellIndexAt(ctx, gridB, sw, uIn);
+    const idxB = cellIndexAt(ctx, gridB, swWrapped, uIn);
     if (idxB >= 0 && ((gridB.flags[idxB] as number) & CELL_IN) !== 0) {
       return { grid: gridB, cell: idxB };
     }
@@ -1345,7 +1531,12 @@ export function fineSubLatticeAt(
   if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u)) return null;
   if (u < -ctx.halfWidthM || u > ctx.halfWidthM) return null;
 
-  const sAbs = floorMod(ts0 * TILE_BASE_M + s, ctx.spec.circumferenceM);
+  const C = ctx.spec.circumferenceM;
+  const rawS = ts0 * TILE_BASE_M + s;
+  const sAbs =
+    Number.isFinite(rawS) && Math.abs(ts0) < 1e12
+      ? floorMod(rawS, C)
+      : floorMod(floorMod(ts0, ctx.tilesAround0) * TILE_BASE_M + floorMod(s, C), C);
   const uIn = interiorRimU(u, ctx.halfWidthM);
   const resolved = resolveCoarseCell(ctx, sAbs, uIn);
   if (!resolved) return null;
@@ -1354,13 +1545,16 @@ export function fineSubLatticeAt(
   while (cur.cellM > MAX_FINE_CELL_M) {
     const idx = cellIndexAt(ctx, cur, sAbs, uIn);
     if (idx < 0 || ((cur.flags[idx] as number) & CELL_IN) === 0) return cur as SubLattice;
-    cur = cachedSubLattice(ctx, cur, idx);
+    const next = cachedSubLattice(ctx, cur, idx);
+    if (!(next.cellM < cur.cellM)) return cur as SubLattice;
+    cur = next;
   }
   return cur as SubLattice;
 }
 
 /** Forget all cached root grids and nested sub-lattices for `ctx` (tests). */
 export function clearFineLatticeCache(ctx: RingContext): void {
+  if (!ctx || typeof ctx !== 'object') return;
   rootCache.delete(ctx);
   subCache.delete(ctx);
 }

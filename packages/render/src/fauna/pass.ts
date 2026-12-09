@@ -173,7 +173,7 @@ export class FaunaPass implements RenderPass {
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
 
-      const pipeline = await device.createRenderPipelineAsync({
+      const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'fauna',
         layout: pipelineLayout,
         vertex: {
@@ -204,7 +204,11 @@ export class FaunaPass implements RenderPass {
           cullMode: 'back',
           frontFace: 'cw',
         },
-      });
+      };
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(pipelineDesc)
+          : device.createRenderPipeline(pipelineDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
         shadows.release();
@@ -260,6 +264,7 @@ export class FaunaPass implements RenderPass {
       this.#ambient = ambient;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      this.#paramsData.fill(Number.NaN);
     } catch (err) {
       try {
         vertexBuffer?.destroy();
@@ -336,11 +341,23 @@ export class FaunaPass implements RenderPass {
     if (visible <= 0) return;
 
     const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    this.#paramsData[0] = timeS % 1024;
-    this.#paramsData[1] = this.#reducedMotion ? 0 : 1;
-    this.#paramsData[2] = this.#drawDistanceM;
-    this.#paramsData[3] = 0;
-    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    // `#paramsData` is a Float32Array: compare against the f32-rounded values, or a time or
+    // distance that is not exactly representable in f32 would miss the cache every frame.
+    const animTime = Math.fround(timeS % 1024);
+    const motionScale = this.#reducedMotion ? 0 : 1;
+    const drawDist = Math.fround(this.#drawDistanceM);
+    if (
+      this.#paramsData[0] !== animTime ||
+      this.#paramsData[1] !== motionScale ||
+      this.#paramsData[2] !== drawDist ||
+      this.#paramsData[3] !== 0
+    ) {
+      this.#paramsData[0] = animTime;
+      this.#paramsData[1] = motionScale;
+      this.#paramsData[2] = drawDist;
+      this.#paramsData[3] = 0;
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    }
 
     const floatCount = visible * FAUNA_INSTANCE_FLOATS;
     this.#device.queue.writeBuffer(
@@ -365,19 +382,45 @@ export class FaunaPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
-    let pass: GPURenderPassEncoder;
-    if (coalesced && shared) {
-      pass = shared.encoder;
-    } else {
-      this.#colorAttachment.view = ctx.colorView;
-      this.#depthAttachment.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    }
-
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    // When M1.5 prepass ran, the coalesced opaque color pass (Terrain/Trees/GroundCover)
+    // is opened with `depthReadOnly: true`. FaunaPass does not write prepass depth and needs
+    // `depthWriteEnabled: true` for self-occlusion and downstream water/SSR depth, so it must
+    // open its own writable-depth pass (flushing the read-only shared pass) rather than binding
+    // a depth-writing pipeline into a read-only-depth sharedColorPass.
+    const coalesced = Boolean(shared?.hasDepth && hifiCtx.prepassRan !== true);
+    this.#shadows.flush();
+    let pass: GPURenderPassEncoder | null = null;
     let draws = 0;
     try {
+      if (coalesced && shared) {
+        pass = shared.encoder;
+        const targets = hifiCtx.targets;
+        const rawW =
+          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
+            ? targets.internalWidth
+            : ctx.width;
+        const rawH =
+          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
+            ? targets.internalHeight
+            : ctx.height;
+        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+        if (fbW > 0 && fbH > 0) {
+          if (typeof pass.setViewport === 'function') {
+            pass.setViewport(0, 0, fbW, fbH, 0, 1);
+          }
+          if (typeof pass.setScissorRect === 'function') {
+            pass.setScissorRect(0, 0, fbW, fbH);
+          }
+        }
+      } else {
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      }
+
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setBindGroup(1, this.#shadows.bindGroup);
@@ -402,7 +445,12 @@ export class FaunaPass implements RenderPass {
       }
     } finally {
       if (!coalesced) {
-        pass.end();
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
 
@@ -421,19 +469,33 @@ export class FaunaPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#meshRanges = [];
 
-    this.#vertexBuffer?.destroy();
+    try {
+      this.#vertexBuffer?.destroy();
+    } catch {}
     this.#vertexBuffer = null;
-    this.#indexBuffer?.destroy();
+    try {
+      this.#indexBuffer?.destroy();
+    } catch {}
     this.#indexBuffer = null;
-    this.#instanceBuffer?.destroy();
+    try {
+      this.#instanceBuffer?.destroy();
+    } catch {}
     this.#instanceBuffer = null;
-    this.#paramsBuffer?.destroy();
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {}
     this.#paramsBuffer = null;
 
-    this.#shadows?.release();
+    try {
+      this.#shadows?.release();
+    } catch {}
     this.#shadows = null;
-    this.#ambient?.release();
+    try {
+      this.#ambient?.release();
+    } catch {}
     this.#ambient = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 

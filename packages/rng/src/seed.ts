@@ -12,6 +12,9 @@ const TAG_STR = 0x1319_8a2e_0370_7344n;
 
 /** The splitmix64 finaliser (Stafford variant 13): a bijection on [0, 2^64). */
 export function mix64(z: bigint): bigint {
+  if (typeof z !== 'bigint') {
+    throw new RangeError('mix64: input must be a bigint');
+  }
   z &= MASK64;
   z = ((z ^ (z >> 30n)) * 0xbf58_476d_1ce4_e5b9n) & MASK64;
   z = ((z ^ (z >> 27n)) * 0x94d0_49bb_1331_11ebn) & MASK64;
@@ -30,6 +33,9 @@ function fnvString(s: string): bigint {
  * hashes exactly the string it is given.
  */
 export function seedFromName(normalisedName: string): Seed {
+  if (typeof normalisedName !== 'string') {
+    throw new RangeError('seedFromName: name must be a string');
+  }
   return mix64(fnvString(normalisedName));
 }
 
@@ -50,6 +56,9 @@ function elementKey(el: number | string): bigint {
  * Numbers must be safe integers (tile and feature indices, lattice coordinates).
  */
 export function deriveSeed(parent: Seed, ...path: (number | string)[]): Seed {
+  if (typeof parent !== 'bigint') {
+    throw new RangeError('deriveSeed: parent seed must be a bigint');
+  }
   let s = parent & MASK64;
   for (const el of path) {
     s = mix64(s + GAMMA + elementKey(el));
@@ -59,5 +68,8 @@ export function deriveSeed(parent: Seed, ...path: (number | string)[]): Seed {
 
 /** Fold a 64-bit seed to a uint32 (hi xor lo) for per-sample hashing. */
 export function seed32(seed: Seed): number {
+  if (typeof seed !== 'bigint') {
+    throw new RangeError('seed32: seed must be a bigint');
+  }
   return Number(BigInt.asUintN(32, (seed ^ (seed >> 32n)) & 0xffff_ffffn));
 }

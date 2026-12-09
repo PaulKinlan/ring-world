@@ -16,7 +16,7 @@ import {
   stepTerminatorWeather,
   terminatorWeatherEnabled,
 } from './state.ts';
-import { TERMINATOR_WEATHER_FLAG } from './types.ts';
+import { DEFAULT_TERMINATOR_WEATHER_TUNING, TERMINATOR_WEATHER_FLAG } from './types.ts';
 
 function cloneSpec(spec: RingSpec): RingSpec {
   return structuredClone(spec);
@@ -352,5 +352,200 @@ describe('terminator-microclimate PR 1/2 — system discovery, flag dormancy & m
       `[terminator-weather] active stepTerminatorWeather: ${(activeMs * 1000).toFixed(2)} us/tick (factor ${activeBudget.runnerFactor.toFixed(2)}, budget 20 us)`,
     );
     expect(activeMs).toBeLessThan(0.2); // real budget 0.02 ms (10x Rule 9 CI guard)
+  });
+
+  it('isolates getTerminatorWeatherState across ring switches, clears invalid-ring state, and resets lastPhase on ring switch / NaN pose (#1564)', () => {
+    const specA = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const specB = ringSpecFromName('silver-arch', { ringClass: 'small' }).spec;
+    const dawnA = timeForDayFraction(specA, 1_000, 0.25);
+    const dawnB = timeForDayFraction(specB, 1_000, 0.25);
+
+    const w = createWorld([TERMINATOR_WEATHER_FLAG]);
+    setTerminatorWeatherClimateProvider(w, (_spec, _sNorm, _uNorm, out) => {
+      out.rainMm = 1_600;
+      out.tempC = 11;
+      out.wetness = 0.78;
+    });
+    setRing(w, specA, { ts0: 15, s: 40, u: 0, h: 12 }, [0, 0]);
+    w.clock.timeS = dawnA;
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('dawn');
+
+    // Switching to specB must immediately hide specA's stale sample before the next tick runs.
+    setRing(w, specB, { ts0: 15, s: 40, u: 0, h: 12 }, [0, 0]);
+    expect(getTerminatorWeatherState(w)).toBeNull();
+
+    // Stepping on specB at dawn repopulates cleanly for specB.
+    w.clock.timeS = dawnB;
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('dawn');
+
+    // Non-finite pose resets sample and phase to 'none', then recovers cleanly on finite pose.
+    w.view.pos.s = Number.NaN;
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('none');
+    teleport(w, { ts0: 15, s: 40, u: 0, h: 12 }, [0, 0]);
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('dawn');
+
+    // Invalid ring geometry clears prior runtime sample instead of retaining stale state.
+    w.ring = { ...specB, circumferenceM: 0 };
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)).toBeNull();
+  });
+
+  it('guards smoothWave/tuning NaN, resets runtime on flag-disable, and handles ts0/distance overflow (#1774)', () => {
+    const base = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+
+    // 1. Non-finite/inverted custom tuning fields and extreme u keep all outputs finite.
+    const dawnT = timeForDayFraction(base, 1_000, 0.25);
+    const badTuning = evaluateTerminatorMicroclimateInto(base, 1_000, 1e308, 10, 2, dawnT, {
+      wetness: 0.7,
+      tuning: {
+        ...DEFAULT_TERMINATOR_WEATHER_TUNING,
+        minCeilingM: 4_000,
+        maxCeilingM: 1_000,
+        ceilingScaleH: Number.NaN,
+        baseMistHeightM: Number.NaN,
+        dawnMaxGustMps: Number.POSITIVE_INFINITY,
+        rimDownslopeMaxMps: Number.NaN,
+        audioGustReferenceMps: Number.NaN,
+      },
+    });
+    expect(badTuning.phase).toBe('dawn');
+    expect(Number.isFinite(badTuning.mistHeightM)).toBe(true);
+    expect(Number.isFinite(badTuning.mistDensity)).toBe(true);
+    expect(Number.isFinite(badTuning.gustS)).toBe(true);
+    expect(Number.isFinite(badTuning.gustU)).toBe(true);
+    expect(Number.isFinite(badTuning.gustMps)).toBe(true);
+    expect(Number.isFinite(badTuning.audioGustLevel)).toBe(true);
+
+    // 2. Flag disable clears cached climate/surfaceH/lastPhase so re-enabling refreshes cleanly.
+    let providerCalls = 0;
+    const w = createWorld([TERMINATOR_WEATHER_FLAG]);
+    setRing(w, base, { ts0: 15, s: 40, u: 0, h: 12 }, [0, 0]);
+    w.clock.timeS = dawnT;
+    setTerminatorWeatherClimateProvider(w, (_spec, _sNorm, _uNorm, out) => {
+      providerCalls++;
+      out.rainMm = 1_500;
+      out.tempC = 12;
+      out.wetness = 0.75;
+    });
+    stepTerminatorWeather(w);
+    expect(providerCalls).toBe(1);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('dawn');
+
+    const flags = w.flags as Set<string>;
+    flags.delete(TERMINATOR_WEATHER_FLAG);
+    stepTerminatorWeather(w);
+    expect(getTerminatorWeatherState(w)).toBeNull();
+
+    flags.add(TERMINATOR_WEATHER_FLAG);
+    // Still null before the next tick (clearRuntimeState cleared hasSample).
+    expect(getTerminatorWeatherState(w)).toBeNull();
+    stepTerminatorWeather(w);
+    expect(providerCalls).toBe(2);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('dawn');
+
+    // 3. Extreme ts0 overflow (`pos.ts0 * TILE_BASE_M -> Infinity`) resets sample cleanly without
+    // passing NaN to climateProvider; extreme u jump refreshes climate instead of skipping on NaN.
+    w.view.pos.ts0 = 1e307;
+    stepTerminatorWeather(w);
+    expect(providerCalls).toBe(2);
+    expect(getTerminatorWeatherState(w)?.phase).toBe('none');
+
+    teleport(w, { ts0: 15, s: 40, u: -1e308, h: 12 }, [0, 0]);
+    stepTerminatorWeather(w);
+    const callsAfterNegExtreme = providerCalls;
+    teleport(w, { ts0: 15, s: 40, u: 1e308, h: 12 }, [0, 0]);
+    stepTerminatorWeather(w);
+    expect(providerCalls).toBe(callsAfterNegExtreme + 1);
+    expect(Number.isFinite(getTerminatorWeatherState(w)?.gustMps ?? Number.NaN)).toBe(true);
+  });
+
+  it('guards missing light sub-configs, sanitizes NaN climateProvider outputs, and passes 64-trial fuzz', () => {
+    function makePrng(seed: number): () => number {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+      };
+    }
+
+    const baseSpec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const partialArtificial = {
+      ...cloneSpec(baseSpec),
+      light: { kind: 'artificial' } as unknown as RingSpec['light'],
+    };
+    const partialSquares = {
+      ...cloneSpec(baseSpec),
+      light: { kind: 'squares' } as unknown as RingSpec['light'],
+    };
+
+    const sample = createTerminatorMicroclimateSample();
+    evaluateTerminatorMicroclimateInto(partialArtificial, 1000, 0, 10, 2, 1200, undefined, sample);
+    expect(Number.isFinite(sample.gustMps)).toBe(true);
+    expect(Number.isFinite(sample.mistDensity)).toBe(true);
+    evaluateTerminatorMicroclimateInto(partialSquares, 1000, 0, 10, 2, 1200, undefined, sample);
+    expect(Number.isFinite(sample.gustMps)).toBe(true);
+
+    // Custom climateProvider mutating NaN/Infinity fields gets sanitized cleanly before solver.
+    const w = createWorld([TERMINATOR_WEATHER_FLAG]);
+    setRing(w, baseSpec, { ts0: 10, s: 12, u: 0, h: 10 }, [0, 0]);
+    w.clock.timeS = timeForDayFraction(baseSpec, 652, 0.25);
+    setTerminatorWeatherClimateProvider(w, (_ring, _sNorm, _uNorm, out) => {
+      out.wetness = Number.NaN;
+      out.tempC = Number.POSITIVE_INFINITY;
+      out.rainMm = Number.NEGATIVE_INFINITY;
+    });
+    stepTerminatorWeather(w);
+    const snap = getTerminatorWeatherState(w);
+    expect(snap).not.toBeNull();
+    expect(Number.isFinite(snap?.moisture ?? Number.NaN)).toBe(true);
+    expect(Number.isFinite(snap?.mistDensity ?? Number.NaN)).toBe(true);
+    expect(Number.isFinite(snap?.gustMps ?? Number.NaN)).toBe(true);
+    expect(Number.isFinite(snap?.dewGlint ?? Number.NaN)).toBe(true);
+
+    // Deterministic 64-trial fuzz across all 3 ring classes & malformed scalar inputs.
+    const classes = ['great', 'small', 'orbital'] as const;
+    const specs = classes.map((ringClass) => ringSpecFromName('amber-fuzz', { ringClass }).spec);
+    const nextRand = makePrng(0x5ea01234);
+    for (let trial = 0; trial < 64; trial++) {
+      const spec = trial % 11 === 0 ? partialArtificial : (specs[trial % specs.length] ?? baseSpec);
+      const absS = trial % 7 === 0 ? Number.NaN : (nextRand() - 0.5) * 1e9;
+      const u = trial % 9 === 0 ? Number.POSITIVE_INFINITY : (nextRand() - 0.5) * 1e7;
+      const h = trial % 5 === 0 ? Number.NaN : nextRand() * 4_000;
+      const agl = trial % 6 === 0 ? -50 : nextRand() * 200;
+      const tS = trial % 8 === 0 ? 1e308 : nextRand() * 1e6;
+      const climate =
+        trial % 4 === 0
+          ? {
+              wetness: Number.NaN,
+              tempC: Number.POSITIVE_INFINITY,
+              rainMm: Number.NaN,
+            }
+          : {
+              wetness: nextRand() * 2 - 0.5,
+              tempC: nextRand() * 60 - 20,
+              rainMm: nextRand() * 25,
+            };
+      evaluateTerminatorMicroclimateInto(
+        spec,
+        absS,
+        u,
+        h,
+        agl,
+        tS,
+        { ...climate, tuning: DEFAULT_TERMINATOR_WEATHER_TUNING },
+        sample,
+      );
+      expect(Number.isFinite(sample.mistDensity)).toBe(true);
+      expect(Number.isFinite(sample.gustMps)).toBe(true);
+      expect(Number.isFinite(sample.dewGlint)).toBe(true);
+      expect(Number.isFinite(sample.gustS)).toBe(true);
+      expect(Number.isFinite(sample.gustU)).toBe(true);
+    }
   });
 });

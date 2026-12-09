@@ -312,4 +312,286 @@ describe('audio/system-space DSP & accessibility (#1441)', () => {
     );
     expect(msPerBlock).toBeLessThan(5.0);
   });
+
+  it('guards non-finite/fractional frames, drops zero-intensity triggers, drains dormant triggers, and isolates plasma-entry SVF (#1634)', () => {
+    const voice = new SystemSpaceVoice(48_000, 314);
+    const left = new Float32Array(16).fill(7);
+    const right = new Float32Array(16).fill(-7);
+    const activeCabin = mergeSystemSpaceAudioParams(emptySystemSpaceAudioParams(), {
+      active: true,
+      phase: 'orbital',
+      cabinPressurized: true,
+      cabinLevel: 0.9,
+      airDensity: 0,
+      masterGain: 1,
+    });
+
+    // Non-finite, zero, and negative frames leave buffers untouched.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -4]) {
+      voice.render(left, right, bad, activeCabin);
+      expect(left[0]).toBe(7);
+      expect(right[0]).toBe(-7);
+    }
+
+    // Fractional frames render only Math.floor(frames) samples.
+    voice.render(left, right, 5.9, activeCabin);
+    for (let i = 0; i < 5; i++) {
+      expect(Number.isFinite(left[i])).toBe(true);
+      expect(left[i]).not.toBe(7);
+      expect(right[i]).not.toBe(-7);
+    }
+    expect(left[5]).toBe(7);
+    expect(right[5]).toBe(-7);
+
+    // Zero-intensity trigger must not allocate or steal a voice slot.
+    const beforeTotal = voice.totalEvents;
+    voice.triggerEvent('gate-jump', 0.5, 0);
+    voice.triggerEvent('rim-launch', -0.5, -1);
+    expect(voice.totalEvents).toBe(beforeTotal);
+
+    // Dormant voice drains queued one-shot events instead of replaying them on reactivation.
+    const dormantVoice = new SystemSpaceVoice(48_000, 271);
+    dormantVoice.triggerEvent('gate-jump', -0.9, 1);
+    expect(dormantVoice.totalEvents).toBe(1);
+    const blkL = new Float32Array(128).fill(3);
+    const blkR = new Float32Array(128).fill(3);
+    dormantVoice.render(blkL, blkR, 128, { active: false });
+    expect(stereoStats(blkL, blkR).maxAbs).toBe(0);
+    expect(dormantVoice.activeVoices).toBe(0);
+
+    // Reactivating into silent vacuum must stay exact 0 (stale gate-jump was drained).
+    dormantVoice.render(blkL, blkR, 128, {
+      active: true,
+      phase: 'orbital',
+      cabinPressurized: false,
+      airDensity: 0,
+      masterGain: 1,
+    });
+    expect(stereoStats(blkL, blkR).maxAbs).toBe(0);
+
+    // Simultaneous continuous return plasma + plasma-entry one-shot renders finite, panned audio.
+    const plasmaVoice = new SystemSpaceVoice(48_000, 777);
+    plasmaVoice.triggerEvent('plasma-entry', -0.95, 1);
+    const pL = new Float32Array(128);
+    const pR = new Float32Array(128);
+    let sumPL = 0;
+    let sumPR = 0;
+    for (let b = 0; b < 16; b++) {
+      plasmaVoice.render(pL, pR, 128, {
+        active: true,
+        phase: 'returning',
+        cabinPressurized: true,
+        cabinLevel: 0.4,
+        returnPlasma: 0.9,
+        airDensity: 0.85,
+        dockPan: -0.95,
+        masterGain: 1,
+      });
+      const st = stereoStats(pL, pR);
+      expect(st.maxAbs).toBeLessThanOrEqual(0.95);
+      sumPL += st.rmsL;
+      sumPR += st.rmsR;
+    }
+    expect(sumPL).toBeGreaterThan(sumPR * 1.4);
+  });
+
+  it('fences stale async audioWorklet.addModule resolutions and rejections across active toggles (#1634)', async () => {
+    const deferred: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+    const addModuleSpy = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          deferred.push({ resolve, reject });
+        }),
+    );
+
+    const createdNodes: Array<{
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+      port: {
+        postMessage: ReturnType<typeof vi.fn>;
+        close: ReturnType<typeof vi.fn>;
+        onmessage: ((ev: MessageEvent) => void) | null;
+      };
+      onprocessorerror: (() => void) | null;
+    }> = [];
+
+    class FakeAudioWorkletNode {
+      connect = vi.fn();
+      disconnect = vi.fn();
+      port = {
+        postMessage: vi.fn(),
+        close: vi.fn(),
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+      };
+      onprocessorerror: (() => void) | null = null;
+      constructor() {
+        createdNodes.push(this);
+      }
+    }
+
+    const createdGains: Array<{
+      gain: { value: number; setTargetAtTime: ReturnType<typeof vi.fn> };
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      audioWorklet: { addModule: addModuleSpy },
+      createGain: vi.fn(() => {
+        const g = {
+          gain: { value: 0, setTargetAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        createdGains.push(g);
+        return g;
+      }),
+    } as unknown as BaseAudioContext;
+
+    vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
+    try {
+      const ctrl = createSystemSpaceAudioController(fakeCtx, { volume: 0.8, seed: 9 });
+      const activePatch = {
+        active: true,
+        phase: 'launching' as const,
+        cabinPressurized: true,
+        cabinLevel: 0.8,
+        launchDrive: 0.7,
+      };
+
+      // Generation 1 starts loading, then active flips false -> true -> false -> true.
+      ctrl.update(activePatch, 100);
+      ctrl.update({ active: false }, 200);
+      ctrl.update(activePatch, 300);
+      ctrl.update({ active: false }, 400);
+      ctrl.update(activePatch, 500);
+      expect(addModuleSpy).toHaveBeenCalledTimes(3);
+      expect(deferred).toHaveLength(3);
+
+      // Stale gen 1 resolves AND stale gen 2 rejects — neither may spawn a node or poison gen 3.
+      deferred[0]?.resolve();
+      deferred[1]?.reject(new Error('stale addModule failure'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(createdNodes).toHaveLength(0);
+
+      // Live gen 3 resolves cleanly and connects strictly to the latest GainNode.
+      deferred[2]?.resolve();
+      await ctrl.ready;
+      expect(createdNodes).toHaveLength(1);
+      expect(createdNodes[0]?.connect).toHaveBeenCalledTimes(1);
+      expect(createdNodes[0]?.connect).toHaveBeenCalledWith(createdGains[2]);
+
+      ctrl.dispose();
+      expect(createdNodes[0]?.disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('downmixes right===null hard-right events, guards prototype event kinds & backward cue clocks, falls back in setVolume(), and isolates throwing onCue (#2062)', async () => {
+    const voice = new SystemSpaceVoice(48_000, 42, {
+      active: true,
+      phase: 'orbital',
+      cabinPressurized: false,
+      airDensity: 0,
+      masterGain: 0.9,
+      mono: false,
+    });
+
+    // Unknown / prototype event kind must be ignored without incrementing totalEvents.
+    voice.triggerEvent('toString' as never, 0, 1);
+    expect(voice.totalEvents).toBe(0);
+
+    // Hard-right panned gate-jump event must remain audible on 1-channel mono output (right === null).
+    voice.triggerEvent('gate-jump', 1, 1);
+    expect(voice.totalEvents).toBe(1);
+    const left = new Float32Array(128);
+    let peak = 0;
+    for (let b = 0; b < 40; b++) {
+      voice.render(left, null, 128);
+      for (let i = 0; i < 128; i++) {
+        expect(Number.isFinite(left[i])).toBe(true);
+        const a = Math.abs(left[i] ?? 0);
+        if (a > peak) peak = a;
+      }
+    }
+    expect(peak).toBeGreaterThan(0.02);
+
+    // formatSystemSpaceEventCue guards prototype keys; evaluateSystemSpaceCues handles backward clock jump.
+    const safeCue = formatSystemSpaceEventCue('toString' as never, 0, 0.8, 1000);
+    expect(safeCue.kind).toBe('dock-seal');
+    expect(safeCue.label).not.toContain('function');
+
+    const tracker = createSystemSpaceCueTracker();
+    const cues: SystemSpaceCueEvent[] = [];
+    const activeCabin = {
+      ...emptySystemSpaceAudioParams(),
+      active: true,
+      cabinPressurized: true,
+      cabinLevel: 0.8,
+    };
+    const silentCabin = { ...activeCabin, cabinLevel: 0 };
+    evaluateSystemSpaceCues(tracker, activeCabin, 10_000, cues);
+    expect(cues).toHaveLength(1);
+    evaluateSystemSpaceCues(tracker, silentCabin, 10_100, cues);
+    // Clock rewinds below 10_000 -> cue must still fire instead of stalling until t >= 13_000.
+    evaluateSystemSpaceCues(tracker, activeCabin, 500, cues);
+    expect(cues).toHaveLength(1);
+
+    // Controller: invalid triggerEvent kind does not wake worklet, throwing onCue is isolated, setVolume falls back to .value.
+    const addModuleSpy = vi.fn(async () => {});
+    const gainParam = {
+      value: 0.75,
+      setTargetAtTime: vi.fn(() => {
+        throw new Error('no automation');
+      }),
+    };
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: Number.NaN,
+      destination: {},
+      audioWorklet: { addModule: addModuleSpy },
+      createGain: vi.fn(() => ({
+        gain: gainParam,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      })),
+    } as unknown as BaseAudioContext;
+
+    class FakeNode {
+      connect = vi.fn();
+      disconnect = vi.fn();
+      port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null };
+      onprocessorerror = null;
+    }
+    vi.stubGlobal('AudioWorkletNode', FakeNode);
+    try {
+      const ctrl = createSystemSpaceAudioController(fakeCtx, {
+        onCue() {
+          throw new Error('ui caption crash');
+        },
+      });
+      ctrl.update({ active: true, phase: 'orbital', cabinPressurized: false, airDensity: 0 }, 100);
+      ctrl.triggerEvent('toString' as never, 0, 1, 200);
+      expect(addModuleSpy).not.toHaveBeenCalled();
+
+      // Valid event with throwing onCue still wakes the worklet cleanly.
+      expect(() => ctrl.triggerEvent('gate-jump', 0.4, 0.9, 300)).not.toThrow();
+      expect(addModuleSpy).toHaveBeenCalledTimes(1);
+      await ctrl.ready;
+
+      // setVolume() falls back to gain.value when setTargetAtTime throws / currentTime is NaN.
+      ctrl.setVolume(0.33);
+      expect(gainParam.value).toBeCloseTo(0.33, 6);
+      ctrl.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

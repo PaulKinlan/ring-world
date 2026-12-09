@@ -21,9 +21,11 @@ import {
   RING_THERMALS_READY_EVENT,
   type RingThermalsHudDetail,
 } from '@arcward/ui';
-import { heightAt, type RingContext, ringContext } from '@arcward/worldgen';
+import { featuresNear, heightAt, type RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { yieldAnimationFrame } from '../skeleton/frame-yield.ts';
 
 /** Default variometer sampling period (10 Hz). */
 export const THERMALS_SAMPLE_MS = 100;
@@ -36,6 +38,7 @@ const MIN_POSE_DT_S = 0.02;
 const MAX_POSE_DT_S = 2.0;
 const TELEPORT_RESET_DIST_M = 500;
 const GROUND_CACHE_DIST_M = 1.0;
+const MAX_INTERVAL_MS = 60_000;
 
 export interface RingThermalsController {
   readonly visible: boolean;
@@ -56,6 +59,8 @@ export interface AttachRingThermalsOptions {
   readonly featuresOverride?: readonly Feature[] | null;
   /** Test seam overriding wall-clock timestamp in milliseconds for `dh/dt` & speed derivation. */
   readonly nowMs?: () => number;
+  /** Defers cold `featuresNear` column scans incrementally across animation frames to avoid >50 ms startup LoAFs. */
+  readonly progressiveInit?: boolean;
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -68,11 +73,46 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown errors so remaining cleanup always runs.
+  }
+}
+
+function safeNowMs(clock: () => number): number | null {
+  try {
+    const t = clock();
+    return Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeHorizontalDist(a: RingPos, b: RingPos, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const ds = deltaPosS(a, b, circumferenceM);
+  const du = b.u - a.u;
+  return Number.isFinite(ds) && Number.isFinite(du) ? Math.hypot(ds, du) : Number.POSITIVE_INFINITY;
+}
+
+function safeGravityG(spec: RingSpec): number {
+  return Number.isFinite(spec.gravityG) && spec.gravityG > 0 ? spec.gravityG : 1;
+}
+
 /**
  * Guards `KeyL` against open modal dialogs, editable typing controls, modifier/repeat keys,
  * and clean-view mode (`.aw-clean`), matching `docs/tasks/sim-ring-thermals.md`.
  */
-export function shouldIgnoreThermalsHotkey(e: KeyboardEvent, doc: Document): boolean {
+export function shouldIgnoreThermalsHotkey(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
@@ -112,7 +152,10 @@ export function attachRingThermals(
 
   const doc = opts.doc ?? globalThis.document;
   const win = opts.win ?? globalThis.window;
-  const intervalMs = Math.max(20, opts.intervalMs ?? THERMALS_SAMPLE_MS);
+  const intervalMs =
+    opts.intervalMs !== undefined && Number.isFinite(opts.intervalMs)
+      ? Math.max(20, Math.min(MAX_INTERVAL_MS, opts.intervalMs))
+      : THERMALS_SAMPLE_MS;
   const tuning = opts.tuning ?? DEFAULT_THERMAL_TUNING;
   const nowMs = opts.nowMs ?? (() => performance.now());
 
@@ -132,20 +175,65 @@ export function attachRingThermals(
   const prevPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   let hasPrevPos = false;
   let prevSampleMs = 0;
+  let hasPrevSampleMs = false;
   let simTimeS: number | null = null;
   let repairedMask = 0;
   let lastSource: ThermalSourceKind = 'none';
   let lastDetail: RingThermalsHudDetail | null = null;
+  let progressiveColsPending = Boolean(opts.progressiveInit && opts.featuresOverride === undefined);
+  let progressiveGen = 0;
 
   const tryEnsureCtx = (spec: RingSpec): RingContext | null => {
     if (cachedCtx || ctxFailed) return cachedCtx;
     try {
-      cachedCtx = ringContext(spec);
+      cachedCtx = sharedMainRingContext(spec);
     } catch {
       ctxFailed = true;
       cachedCtx = null;
     }
     return cachedCtx;
+  };
+
+  const startProgressiveWarm = (): void => {
+    if (!opts.progressiveInit || opts.featuresOverride !== undefined || !activeSpec) {
+      progressiveColsPending = false;
+      return;
+    }
+    progressiveColsPending = true;
+    const gen = ++progressiveGen;
+    const targetSpec = activeSpec;
+    void (async () => {
+      try {
+        for (const warmRadiusM of [450, 950]) {
+          await yieldAnimationFrame();
+          if (stopped || gen !== progressiveGen || activeSpec !== targetSpec) return;
+          const ctx = tryEnsureCtx(targetSpec);
+          if (!ctx) break;
+          const live = app.readLiveView();
+          const cur = app.readCurrentView?.() ?? null;
+          const pos = live?.pos ?? cur?.pos ?? null;
+          if (isFinitePos(pos)) {
+            const mode = cur?.mode ?? 'walk';
+            const footPos: RingPos = {
+              ts0: pos.ts0,
+              s: pos.s,
+              u: pos.u,
+              h: mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h,
+            };
+            featuresNear(ctx, footPos, Math.min(warmRadiusM, tuning.spireQueryRadiusM));
+          }
+        }
+        await yieldAnimationFrame();
+        if (stopped || gen !== progressiveGen || activeSpec !== targetSpec) return;
+        progressiveColsPending = false;
+        hasLastColPos = false;
+        sampleNow();
+      } catch {
+        if (!stopped && gen === progressiveGen && activeSpec === targetSpec) {
+          progressiveColsPending = false;
+        }
+      }
+    })();
   };
 
   const resetForRing = (nextSpec: RingSpec, nextTimeS?: number): void => {
@@ -158,6 +246,7 @@ export function attachRingThermals(
     cachedSurfaceH = 0;
     hasPrevPos = false;
     prevSampleMs = 0;
+    hasPrevSampleMs = false;
     simTimeS = nextTimeS !== undefined && Number.isFinite(nextTimeS) ? nextTimeS : null;
     repairedMask = 0;
     lastSource = 'none';
@@ -185,7 +274,7 @@ export function attachRingThermals(
         terminatorPhase: 'none',
         gliding: false,
         airspeedMps: 0,
-        effectiveG: spec.gravityG,
+        effectiveG: safeGravityG(spec),
       };
       dispatchDetail(idle);
       return idle;
@@ -202,9 +291,9 @@ export function attachRingThermals(
 
     // Refresh cached thermal columns on first sample or after moving > spireRefreshDistM.
     const needsCols =
-      !hasLastColPos ||
-      Math.hypot(deltaPosS(lastColPos, pos, spec.circumferenceM), pos.u - lastColPos.u) >
-        tuning.spireRefreshDistM;
+      !progressiveColsPending &&
+      (!hasLastColPos ||
+        safeHorizontalDist(lastColPos, pos, spec.circumferenceM) > tuning.spireRefreshDistM);
     if (needsCols) {
       const ctxForCols = opts.featuresOverride !== undefined ? null : tryEnsureCtx(spec);
       collectThermalColumns(
@@ -226,15 +315,18 @@ export function attachRingThermals(
     // Cache ground surface height across tiny (< 1 m) movement to avoid 10 Hz main-thread terrain noise.
     const needsGround =
       !hasLastGround ||
-      Math.hypot(deltaPosS(lastGroundPos, pos, spec.circumferenceM), pos.u - lastGroundPos.u) >
-        GROUND_CACHE_DIST_M;
+      safeHorizontalDist(lastGroundPos, pos, spec.circumferenceM) > GROUND_CACHE_DIST_M;
     if (needsGround) {
       let rawGroundH = 0;
-      if (opts.getGroundHeightM) {
-        rawGroundH = opts.getGroundHeightM(spec, pos);
-      } else {
-        const ctx = tryEnsureCtx(spec);
-        rawGroundH = ctx ? heightAt(ctx, pos.ts0, pos.s, pos.u) : 0;
+      try {
+        if (opts.getGroundHeightM) {
+          rawGroundH = opts.getGroundHeightM(spec, pos);
+        } else {
+          const ctx = tryEnsureCtx(spec);
+          rawGroundH = ctx ? heightAt(ctx, pos.ts0, pos.s, pos.u) : 0;
+        }
+      } catch {
+        rawGroundH = 0;
       }
       // Clamp underwater seabed (< 0) to sea surface (0 m) so AGL over oceans stays physical.
       cachedSurfaceH = Number.isFinite(rawGroundH) ? Math.max(0, rawGroundH) : 0;
@@ -258,10 +350,16 @@ export function attachRingThermals(
     );
 
     // Derive climb rate (dh/dt) and horizontal speed from consecutive poses without core changes.
-    const tMs = nowMs();
+    const tMs = safeNowMs(nowMs);
     let climbMps = 0;
     let airspeedMps = 0;
-    if (hasPrevPos && prevSampleMs > 0) {
+    if (
+      hasPrevPos &&
+      hasPrevSampleMs &&
+      tMs !== null &&
+      Number.isFinite(spec.circumferenceM) &&
+      spec.circumferenceM > 0
+    ) {
       const dtS = (tMs - prevSampleMs) * 0.001;
       if (dtS >= MIN_POSE_DT_S && dtS <= MAX_POSE_DT_S) {
         const ds = deltaPosS(prevPos, pos, spec.circumferenceM);
@@ -279,7 +377,12 @@ export function attachRingThermals(
     prevPos.u = pos.u;
     prevPos.h = pos.h;
     hasPrevPos = true;
-    prevSampleMs = tMs;
+    if (tMs !== null) {
+      prevSampleMs = tMs;
+      hasPrevSampleMs = true;
+    } else {
+      hasPrevSampleMs = false;
+    }
 
     // Emit low-frequency source-entry telemetry only on transitions (zero coordinates).
     if (sampleScratch.dominantSource !== lastSource) {
@@ -314,7 +417,7 @@ export function attachRingThermals(
       airspeedMps: Number.isFinite(airspeedMps) ? airspeedMps : 0,
       effectiveG: Number.isFinite(sampleScratch.effectiveG)
         ? sampleScratch.effectiveG
-        : spec.gravityG,
+        : safeGravityG(spec),
     };
     dispatchDetail(detail);
     return detail;
@@ -364,8 +467,9 @@ export function attachRingThermals(
   });
 
   const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next?.spec) return;
     resetForRing(next.spec, next.timeS);
+    startProgressiveWarm();
     sampleNow();
   });
 
@@ -373,6 +477,7 @@ export function attachRingThermals(
   win?.addEventListener('keydown', onKeyDown);
 
   // Sample once immediately and then at 10 Hz.
+  startProgressiveWarm();
   sampleNow();
   const timer = setInterval(() => {
     sampleNow();
@@ -388,23 +493,27 @@ export function attachRingThermals(
     stop() {
       if (stopped) return;
       stopped = true;
-      clearInterval(timer);
-      offView?.();
-      offRepairs?.();
-      offRingChange?.();
-      doc?.removeEventListener(RING_THERMALS_READY_EVENT, onReady);
-      win?.removeEventListener('keydown', onKeyDown);
+      progressiveGen++;
+      progressiveColsPending = false;
+      safeCall(() => clearInterval(timer));
+      safeCall(offView);
+      safeCall(offRepairs);
+      safeCall(offRingChange);
+      safeCall(() => doc?.removeEventListener(RING_THERMALS_READY_EVENT, onReady));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown));
       if (doc && typeof CustomEvent === 'function') {
-        doc.dispatchEvent(
-          new CustomEvent(RING_THERMALS_EVENT, {
-            detail: {
-              active: false,
-              visible: false,
-              liftMps: 0,
-              source: 'none',
-              terminatorPhase: 'none',
-            } satisfies RingThermalsHudDetail,
-          }),
+        safeCall(() =>
+          doc.dispatchEvent(
+            new CustomEvent(RING_THERMALS_EVENT, {
+              detail: {
+                active: false,
+                visible: false,
+                liftMps: 0,
+                source: 'none',
+                terminatorPhase: 'none',
+              } satisfies RingThermalsHudDetail,
+            }),
+          ),
         );
       }
       cachedCtx = null;
