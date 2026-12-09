@@ -51,5 +51,8 @@ describe('touchUiApi', () => {
     const api = touchUiApi({ flags: [TOUCH_FLAG], input: undefined }, doc);
     expect(() => api.setVirtualAction?.('jump', true)).not.toThrow();
     expect(api.subscribeAiming?.(() => {})).toBeTypeOf('function');
+    expect(touchUiApi(null as unknown as Parameters<typeof touchUiApi>[0], null)).toEqual({});
+    const noDocApi = touchUiApi({ flags: [TOUCH_FLAG], input: undefined }, null);
+    expect(noDocApi.isAiming?.()).toBe(false);
   });
 });

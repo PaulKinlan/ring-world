@@ -45,8 +45,21 @@ const NOOP_BINDING: ExploreUiBinding = {
 
 /** Total addressable sectors across the ring, matching `world.ts`'s sector grid caps. */
 export function totalRingSectors(spec: RingSpec): number {
+  if (!spec) return 0;
   const { along, maxAbsJ } = sectorCounts(spec);
   return along * (2 * maxAbsJ + 1);
+}
+
+function isFinitePose(pos: RingPos | null | undefined, yaw: number, pitch: number): pos is RingPos {
+  return (
+    pos != null &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h) &&
+    Number.isFinite(yaw) &&
+    Number.isFinite(pitch)
+  );
 }
 
 function writePose(
@@ -56,7 +69,8 @@ function writePose(
   yaw: number,
   pitch: number,
 ): boolean {
-  out.tick = tick;
+  if (!out || !isFinitePose(pos, yaw, pitch)) return false;
+  out.tick = Number.isFinite(tick) ? tick : 0;
   out.ts0 = pos.ts0;
   out.s = pos.s;
   out.u = pos.u;
@@ -68,7 +82,9 @@ function writePose(
 }
 
 export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUiBinding {
-  if (!app.flags.includes(EXPLORE_FLAG)) return NOOP_BINDING;
+  if (!app || !Array.isArray(app.flags) || !app.flags.includes(EXPLORE_FLAG) || !spec) {
+    return NOOP_BINDING;
+  }
 
   let mounted: Pick<UiHandle, 'update'> | null = null;
   let disposed = false;
@@ -81,24 +97,34 @@ export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUi
   let fallbackYaw = 0;
   let fallbackPitch = 0;
 
+  const safeUpdate = (patch: Partial<UiState>) => {
+    if (!mounted) return;
+    try {
+      mounted.update(patch);
+    } catch {
+      // Isolate UI callback errors from the sim message loop.
+    }
+  };
+
   const offAtlas = app.sim?.on('atlas', (m) => {
-    if (disposed) return;
+    if (disposed || !m) return;
     if (mounted) {
-      mounted.update({ atlas: m.snapshot });
+      safeUpdate({ atlas: m.snapshot });
     } else {
       pendingAtlas = m.snapshot;
     }
   });
   const offDiscovery = app.sim?.on('discovery', (m) => {
-    if (disposed) return;
+    if (disposed || !m) return;
     if (mounted) {
-      mounted.update({ latestDiscovery: m.entry });
+      safeUpdate({ latestDiscovery: m.entry });
     } else {
       pendingDiscovery = m.entry;
     }
   });
   const offView = app.sim?.on('view', (m) => {
-    if (disposed) return;
+    if (disposed || !m?.pos || !Array.isArray(m.look)) return;
+    if (!isFinitePose(m.pos, m.look[0], m.look[1])) return;
     hasFallbackView = true;
     fallbackTick += 1;
     fallbackPos.ts0 = m.pos.ts0;
@@ -112,6 +138,7 @@ export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUi
   const api: ExploreApi = {
     explore: true,
     setWaypoint(waypoint) {
+      if (!waypoint?.pos) return;
       app.sim?.send(
         waypoint.feature !== undefined
           ? {
@@ -130,12 +157,19 @@ export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUi
       );
     },
     clearWaypoint(id) {
+      if (typeof id !== 'number' || !Number.isFinite(id)) return;
       app.sim?.send({ v: PROTOCOL_VERSION, type: 'clearWaypoint', id });
     },
     readViewSnapshot(out) {
-      const live = app.readLiveView();
-      if (live !== null) {
-        return writePose(out, live.tick, live.pos, live.look[0], live.look[1]);
+      if (!out) return false;
+      let live: ReturnType<ExploreApp['readLiveView']> = null;
+      try {
+        live = typeof app.readLiveView === 'function' ? app.readLiveView() : null;
+      } catch {
+        live = null;
+      }
+      if (live?.pos && Array.isArray(live.look)) {
+        if (writePose(out, live.tick, live.pos, live.look[0], live.look[1])) return true;
       }
       if (hasFallbackView) {
         return writePose(out, fallbackTick, fallbackPos, fallbackYaw, fallbackPitch);
@@ -148,7 +182,7 @@ export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUi
     enabled: true,
     api,
     ring: {
-      circumferenceM: spec.circumferenceM,
+      circumferenceM: Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0,
       totalSectors: totalRingSectors(spec),
     },
     initialState() {
@@ -158,7 +192,7 @@ export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUi
       return init;
     },
     attach(ui) {
-      if (disposed) return;
+      if (disposed || !ui) return;
       mounted = ui;
       pendingAtlas = undefined;
       pendingDiscovery = undefined;
@@ -169,9 +203,13 @@ export function createExploreBinding(app: ExploreApp, spec: RingSpec): ExploreUi
       mounted = null;
       pendingAtlas = undefined;
       pendingDiscovery = undefined;
-      offAtlas?.();
-      offDiscovery?.();
-      offView?.();
+      for (const off of [offAtlas, offDiscovery, offView]) {
+        try {
+          off?.();
+        } catch {
+          // Isolate teardown errors so every listener unsubscribes.
+        }
+      }
     },
   };
 }

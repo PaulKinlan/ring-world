@@ -41,17 +41,37 @@ function runInWorker(spec: RingSpec, from: RingPos, signal?: AbortSignal): Promi
     }
     let settled = false;
     const cleanup = () => {
-      worker.removeEventListener('message', onMessage);
-      worker.removeEventListener('error', onError);
-      worker.removeEventListener('messageerror', onError);
-      signal?.removeEventListener('abort', onAbort);
-      worker.terminate();
+      try {
+        worker.removeEventListener('message', onMessage);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        worker.removeEventListener('error', onError);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        worker.removeEventListener('messageerror', onError);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        signal?.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        worker.terminate();
+      } catch {
+        // Ignore teardown errors.
+      }
     };
     const onMessage = (ev: MessageEvent<StartViewResponse>) => {
       if (settled) return;
       settled = true;
       const msgStart = performance.now();
-      const data = ev.data as unknown;
+      const data = ev?.data as unknown;
       cleanup();
       busyMs += performance.now() - msgStart;
       if (!data || typeof data !== 'object' || typeof (data as { ok?: unknown }).ok !== 'boolean') {
@@ -59,8 +79,17 @@ function runInWorker(spec: RingSpec, from: RingPos, signal?: AbortSignal): Promi
         return;
       }
       const res = data as StartViewResponse;
-      if (res.ok) resolve({ ok: true, view: res.view, busyMs });
-      else reject(new Error(res.message));
+      if (res.ok) {
+        if (!res.view?.pos || !Array.isArray(res.view.look)) {
+          resolve({ ok: false, fallback: true });
+          return;
+        }
+        resolve({ ok: true, view: res.view, busyMs });
+      } else {
+        reject(
+          new Error(typeof res.message === 'string' ? res.message : 'Start view worker error'),
+        );
+      }
     };
     const onError = (ev: Event) => {
       if (settled) return;
@@ -103,26 +132,30 @@ export async function findStartPlace(
   spec: RingSpec,
   place: Place,
   linkHasLook: boolean,
-  opts: FindStartPlaceOptions = {},
+  opts: FindStartPlaceOptions | null = {},
 ): Promise<Place> {
-  if (opts.signal?.aborted) throw createAbortError();
-  if (opts.worker !== false && typeof Worker !== 'undefined') {
+  if (opts?.signal?.aborted) throw createAbortError();
+  if (opts?.worker !== false && typeof Worker !== 'undefined') {
     const t0 = performance.now();
-    const outcome = await runInWorker(spec, place.pos, opts.signal);
+    const outcome = await runInWorker(spec, place.pos, opts?.signal);
     if (outcome.ok) {
-      obs.event('boot.start-view', {
-        ms: performance.now() - t0,
-        busyMs: outcome.busyMs,
-        slices: 1,
-        offThread: true,
-        horizonDeg: (outcome.view.horizonRad * 180) / Math.PI,
-      });
+      try {
+        obs.event('boot.start-view', {
+          ms: performance.now() - t0,
+          busyMs: outcome.busyMs,
+          slices: 1,
+          offThread: true,
+          horizonDeg: (outcome.view.horizonRad * 180) / Math.PI,
+        });
+      } catch {
+        // Telemetry errors must never abort start-view discovery.
+      }
       const out: Place = { ...place, pos: { ...outcome.view.pos, h: 0 } };
       if (!linkHasLook) out.look = outcome.view.look;
       return out;
     }
-    if (opts.signal?.aborted) throw createAbortError();
+    if (opts?.signal?.aborted) throw createAbortError();
   }
   const { findStartPlaceOnMain } = await import('./start-view-search.ts');
-  return findStartPlaceOnMain(spec, place, linkHasLook, opts.signal);
+  return findStartPlaceOnMain(spec, place, linkHasLook, opts?.signal);
 }

@@ -282,4 +282,59 @@ describe('detmath worker module seeding (#342)', () => {
       mc2.port2.close();
     }
   });
+
+  it('guards nullish scope/loadAndStart and isolates throwing replay dispatch without leaking ports', async () => {
+    expect(() =>
+      bootstrapSeededWorker(
+        null as unknown as () => Promise<void>,
+        null as unknown as Parameters<typeof bootstrapSeededWorker>[1],
+      )(),
+    ).not.toThrow();
+
+    const mc1 = new MessageChannel();
+    const closeSpy1 = vi.spyOn(mc1.port1, 'close');
+    const seen: unknown[] = [];
+    const listeners = new Set<(ev: { data: unknown; ports?: readonly MessagePort[] }) => void>();
+    const fakeScope = {
+      addEventListener(
+        _type: 'message',
+        fn: (ev: { data: unknown; ports?: readonly MessagePort[] }) => void,
+      ) {
+        listeners.add(fn);
+      },
+      removeEventListener(
+        _type: 'message',
+        fn: (ev: { data: unknown; ports?: readonly MessagePort[] }) => void,
+      ) {
+        listeners.delete(fn);
+      },
+      dispatchEvent(ev: Event) {
+        const d = (ev as MessageEvent).data as { type?: string };
+        if (d?.type === 'boom') throw new Error('handler crash');
+        seen.push(d);
+        return true;
+      },
+    };
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    try {
+      bootstrapSeededWorker(async () => {
+        await gate;
+      }, fakeScope);
+      for (const fn of listeners) {
+        fn({ data: { type: 'boom' }, ports: [mc1.port1] });
+        fn({ data: { type: 'after' } });
+      }
+      release();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(closeSpy1).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual([{ type: 'after' }]);
+    } finally {
+      mc1.port1.close();
+      mc1.port2.close();
+    }
+  });
 });

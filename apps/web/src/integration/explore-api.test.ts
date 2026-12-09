@@ -4,6 +4,7 @@ import {
   emptyViewState,
   type MainToSim,
   PROTOCOL_VERSION,
+  type RingSpec,
   type SimToMain,
 } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
@@ -198,5 +199,41 @@ describe('createExploreBinding', () => {
     expect(sim.listenerCount('atlas')).toBe(0);
     expect(sim.listenerCount('discovery')).toBe(0);
     expect(sim.listenerCount('view')).toBe(0);
+  });
+
+  it('guards nullish app/spec/out/non-finite poses and shader-debug/start-view-worker helpers', async () => {
+    expect(totalRingSectors(null as unknown as RingSpec)).toBe(0);
+    const noop = createExploreBinding(
+      null as unknown as Parameters<typeof createExploreBinding>[0],
+      null as unknown as RingSpec,
+    );
+    expect(noop.enabled).toBe(false);
+
+    const { buildGpuBudgetRows, formatProbeReadout } = await import('./shader-debug-overlay.ts');
+    expect(
+      formatProbeReadout(null as unknown as Parameters<typeof formatProbeReadout>[0]).depth,
+    ).toBe('0.000000 (sky)');
+    const rows = buildGpuBudgetRows(
+      new Map([['sky', { p50: Number.NaN, p95: Number.POSITIVE_INFINITY }]]),
+      Number.NaN,
+    );
+    expect(rows.find((r) => r.pass === 'sky')?.status).toBe('pending');
+
+    const { startStartViewWorker } = await import('./start-view-worker.ts');
+    expect(() =>
+      startStartViewWorker(null as unknown as Parameters<typeof startStartViewWorker>[0]),
+    ).not.toThrow();
+    const posted: unknown[] = [];
+    const handlers: Array<(ev: MessageEvent) => void> = [];
+    startStartViewWorker({
+      addEventListener(_type, fn) {
+        handlers.push(fn as (ev: MessageEvent) => void);
+      },
+      postMessage(msg) {
+        posted.push(msg);
+      },
+    });
+    handlers[0]?.({ data: null } as MessageEvent);
+    expect(posted).toEqual([{ ok: false, message: 'Invalid start-view request' }]);
   });
 });

@@ -8,11 +8,15 @@ type QualityApi = Pick<UiApi, 'getQualityInfo' | 'subscribeQuality' | 'setQualit
 export function qualityUiApi(
   app: Pick<App, 'backingSize' | 'setQuality' | 'onQualityChange'>,
 ): QualityApi {
+  if (!app) return {};
   return {
     getQualityInfo: () => app.backingSize,
-    subscribeQuality: (fn) => app.onQualityChange(fn),
+    subscribeQuality: (fn) =>
+      typeof fn === 'function' && typeof app.onQualityChange === 'function'
+        ? app.onQualityChange(fn)
+        : () => {},
     setQuality: (quality) => {
-      app.setQuality(quality);
+      app.setQuality?.(quality);
     },
   };
 }

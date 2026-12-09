@@ -42,4 +42,14 @@ describe('qualityUiApi (#300)', () => {
     expect(seen).toHaveLength(1);
     expect(api.getQualityInfo?.()).toEqual({ quality: 'high', width: 1920, height: 1080, dpr: 2 });
   });
+
+  it('guards nullish app and non-function subscribers cleanly', () => {
+    expect(qualityUiApi(null as unknown as Parameters<typeof qualityUiApi>[0])).toEqual({});
+    const api = qualityUiApi({
+      backingSize: { quality: 'low', width: 640, height: 360, dpr: 1 },
+      setQuality: () => {},
+      onQualityChange: () => () => {},
+    });
+    expect(() => api.subscribeQuality?.(null as unknown as () => void)?.()).not.toThrow();
+  });
 });

@@ -18,12 +18,17 @@ interface StartViewWorkerScope {
 export function startStartViewWorker(
   scope: StartViewWorkerScope = self as unknown as StartViewWorkerScope,
 ): void {
+  if (!scope || typeof scope.addEventListener !== 'function') return;
   let handled = false;
   scope.addEventListener('message', (ev) => {
     if (handled) return;
     handled = true;
     try {
-      const view = openStartForRing(ev.data.spec, ev.data.from);
+      const data = ev?.data;
+      if (!data?.spec || !data?.from) {
+        throw new Error('Invalid start-view request');
+      }
+      const view = openStartForRing(data.spec, data.from);
       scope.postMessage({ ok: true, view });
     } catch (err) {
       scope.postMessage({

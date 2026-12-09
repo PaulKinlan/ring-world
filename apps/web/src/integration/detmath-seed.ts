@@ -77,6 +77,13 @@ export function bootstrapSeededWorker(
   loadAndStart: () => Promise<void>,
   scope: BootstrapWorkerScope = self as unknown as BootstrapWorkerScope,
 ): () => void {
+  if (
+    typeof loadAndStart !== 'function' ||
+    !scope ||
+    typeof scope.addEventListener !== 'function'
+  ) {
+    return () => {};
+  }
   const buffered: Array<{ data: unknown; ports: MessagePort[] }> = [];
   let started = false;
   let disposed = false;
@@ -111,7 +118,11 @@ export function bootstrapSeededWorker(
       }
       return;
     }
-    scope.removeEventListener('message', onEarlyMessage);
+    try {
+      scope.removeEventListener('message', onEarlyMessage);
+    } catch {
+      // Ignore scope removal errors during teardown.
+    }
     if (disposed) {
       closeBufferedPorts();
       return;
@@ -126,12 +137,16 @@ export function bootstrapSeededWorker(
         }
         return;
       }
-      scope.dispatchEvent(new MessageEvent('message', { data: entry.data, ports: entry.ports }));
+      try {
+        scope.dispatchEvent(new MessageEvent('message', { data: entry.data, ports: entry.ports }));
+      } catch {
+        closePorts(entry.ports);
+      }
     }
   };
 
   const onEarlyMessage = (ev: SeedListenerEvent) => {
-    if (disposed) return;
+    if (disposed || !ev) return;
     ev.stopImmediatePropagation?.();
     if (!started) {
       started = true;
@@ -157,6 +172,10 @@ export function bootstrapSeededWorker(
   return () => {
     disposed = true;
     closeBufferedPorts();
-    scope.removeEventListener('message', onEarlyMessage);
+    try {
+      scope.removeEventListener('message', onEarlyMessage);
+    } catch {
+      // Ignore teardown listener removal errors.
+    }
   };
 }
