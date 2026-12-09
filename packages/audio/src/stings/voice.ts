@@ -228,16 +228,20 @@ export class StingVoice {
     frames: number,
     params: Readonly<Partial<StingParams>> = this.#params,
   ): void {
+    if (!Number.isFinite(frames) || frames <= 0) return;
+    const count = Math.min(Math.floor(frames), outL.length, outR.length);
+    if (count <= 0) return;
+
     const p = sanitizeStingParams(params, this.#params);
     const catGain = this.#activeCategory === 'ui' ? p.uiGain : p.musicGain;
     if (!(catGain > 0) || this.activePartials === 0) {
-      outL.fill(0, 0, frames);
-      outR.fill(0, 0, frames);
+      outL.fill(0, 0, count);
+      outR.fill(0, 0, count);
       return;
     }
 
     const mono = p.mono;
-    for (let i = 0; i < frames; i++) {
+    for (let i = 0; i < count; i++) {
       let sumL = 0;
       let sumR = 0;
       for (let k = 0; k < MAX_PARTIALS; k++) {

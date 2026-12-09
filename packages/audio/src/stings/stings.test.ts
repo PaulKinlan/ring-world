@@ -118,12 +118,20 @@ describe('audio/stings — procedural UI cues & ring-seeded earned stings (#1263
       stop: ReturnType<typeof vi.fn>;
       onended: (() => void) | null;
     }[] = [];
-    const output = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    const createdGains: {
+      gain: { value: number };
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
     const ctx = {
       sampleRate: RATE,
       state: 'running',
       destination: {},
-      createGain: vi.fn(() => output),
+      createGain: vi.fn(() => {
+        const g = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+        createdGains.push(g);
+        return g;
+      }),
       createBuffer: vi.fn((ch: number, len: number) => {
         const channels = Array.from({ length: ch }, () => new Float32Array(len));
         const buf = {
@@ -168,16 +176,50 @@ describe('audio/stings — procedural UI cues & ring-seeded earned stings (#1263
     expect(player.play('dawn')).toBe(false);
     expect(captions).toHaveLength(1);
 
-    // Concurrency cap steals oldest active source (>6 concurrent).
+    // Concurrency cap steals oldest active source (>6 concurrent) AND disconnects its shotGain.
     for (let i = 0; i < 6; i++) player.play('survey-tick', { intensity: i / 6 });
     expect(createdSources[0]?.stop).toHaveBeenCalledTimes(1);
+    // createdGains[0] is master output, createdGains[1] is the first ui-click's shotGain.
+    expect(createdGains[1]?.disconnect).toHaveBeenCalledTimes(1);
+
+    // If src.start() throws, player cleans up src + shotGain and returns false.
+    const origFactory = ctx.createBufferSource;
+    (ctx as unknown as { createBufferSource: ReturnType<typeof vi.fn> }).createBufferSource = vi.fn(
+      () => {
+        const failing = {
+          buffer: null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(() => {
+            throw new Error('start failed');
+          }),
+          stop: vi.fn(),
+          onended: null as (() => void) | null,
+        };
+        createdSources.push(failing);
+        return failing;
+      },
+    );
+    expect(player.play('ui-click')).toBe(false);
+    expect(createdSources.at(-1)?.disconnect).toHaveBeenCalledTimes(1);
+    expect(createdGains.at(-1)?.disconnect).toHaveBeenCalledTimes(1);
+    (ctx as unknown as { createBufferSource: unknown }).createBufferSource = origFactory;
+
+    // StingVoice.render clamps negative/oversized frames safely without clobbering buffers.
+    const vBounds = new StingVoice(RATE, 7);
+    const bL = new Float32Array([0.25, 0.25, 0.25, 0.25]);
+    const bR = new Float32Array([0.25, 0.25, 0.25, 0.25]);
+    vBounds.render(bL, bR, -1);
+    expect(bL[0]).toBe(0.25);
+    vBounds.render(bL, bR, 999);
+    expect(bL[0]).toBe(0);
 
     // Dispose stops remaining sources and disconnects output idempotently.
     player.dispose();
     expect(player.disposed).toBe(true);
-    expect(output.disconnect).toHaveBeenCalledTimes(1);
+    expect(createdGains[0]?.disconnect).toHaveBeenCalledTimes(1);
     expect(player.play('ui-click')).toBe(false);
     player.dispose();
-    expect(output.disconnect).toHaveBeenCalledTimes(1);
+    expect(createdGains[0]?.disconnect).toHaveBeenCalledTimes(1);
   });
 });

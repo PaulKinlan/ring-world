@@ -68,7 +68,7 @@ export function createStingPlayer(
 
   const params = sanitizeStingParams(opts.initialParams ?? {}, emptyStingParams());
   let seed = ringPaletteFromSeed(opts.seed ?? 0x9e37_79b9).seed;
-  const activeSources = new Set<AudioBufferSourceNode>();
+  const activeSources = new Map<AudioBufferSourceNode, GainNode | null>();
   // Cache short default ui-click AudioBuffer per (sampleRate, mono) for near-zero click latency.
   let cachedClick: { sampleRate: number; mono: boolean; buffer: AudioBuffer } | null = null;
 
@@ -86,7 +86,8 @@ export function createStingPlayer(
     }
   };
 
-  const stopSource = (src: AudioBufferSourceNode): void => {
+  const stopSource = (src: AudioBufferSourceNode, extraGain?: GainNode | null): void => {
+    const mappedGain = activeSources.get(src) ?? extraGain ?? null;
     activeSources.delete(src);
     src.onended = null;
     try {
@@ -98,6 +99,13 @@ export function createStingPlayer(
       src.disconnect();
     } catch {
       // Ignore already disconnected source.
+    }
+    if (mappedGain) {
+      try {
+        mappedGain.disconnect();
+      } catch {
+        // Ignore already disconnected gain.
+      }
     }
   };
 
@@ -183,7 +191,7 @@ export function createStingPlayer(
 
         // Voice-steal oldest active one-shot when concurrency exceeds budget.
         if (activeSources.size >= MAX_CONCURRENT_SOURCES) {
-          const oldest = activeSources.values().next().value;
+          const oldest = activeSources.keys().next().value;
           if (oldest) stopSource(oldest);
         }
 
@@ -199,7 +207,7 @@ export function createStingPlayer(
           src.connect(out);
         }
 
-        activeSources.add(src);
+        activeSources.set(src, shotGain);
         src.onended = () => {
           activeSources.delete(src);
           try {
@@ -215,7 +223,12 @@ export function createStingPlayer(
             }
           }
         };
-        src.start();
+        try {
+          src.start();
+        } catch (startErr: unknown) {
+          stopSource(src, shotGain);
+          throw startErr;
+        }
         return true;
       } catch (err: unknown) {
         obs.error(err, { where: 'audio.stings.play', kind });
@@ -246,7 +259,7 @@ export function createStingPlayer(
       if (disposed) return;
       disposed = true;
       cachedClick = null;
-      for (const src of [...activeSources]) stopSource(src);
+      for (const src of [...activeSources.keys()]) stopSource(src);
       activeSources.clear();
       const out = output;
       output = null;
