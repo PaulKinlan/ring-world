@@ -1,4 +1,5 @@
 import {
+  type CraftTelemetry,
   type GenJob,
   type GenResult,
   type ObsPortMessage,
@@ -14,10 +15,17 @@ import { flushAll, initObs, stopObs } from '@arcward/obs';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { CancelledError } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
+import { computeCraftLookaheadInto, createCraftLookaheadVector } from '../craft/lookahead.ts';
+import { defaultCraftTelemetry } from '../craft/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { TILE_UPLOAD_BYTES, TileLayerPool } from './cache.ts';
 import type { SelectedTile } from './select.ts';
-import { type TileJobClient, type TileStore, TileStreamer } from './stream.ts';
+import {
+  type CraftTileBiasContext,
+  type TileJobClient,
+  type TileStore,
+  TileStreamer,
+} from './stream.ts';
 
 interface MockEntry {
   id: number;
@@ -450,7 +458,7 @@ describe('terrain TileStreamer', () => {
 
     // After backoff expires, allow submit to succeed; throwing store.put must not prevent upload.
     failSubmit = false;
-    const futureMs = performance.now() + 5_000;
+    const futureMs = Date.now() + 5_000;
     streamer.update(selected, cache, ring, 'ring-guard', 2, futureMs, TILE_UPLOAD_BYTES * 4);
     await flushMicrotasks();
     const job = innerPool.submitted.find(
@@ -474,5 +482,162 @@ describe('terrain TileStreamer', () => {
     expect(streamer.stats.uploaded).toBe(1);
     expect(Number.isFinite(streamer.stats.totalRequestToVisibleMs)).toBe(true);
     expect(Number.isFinite(streamer.stats.requestToVisibleP95Ms)).toBe(true);
+  });
+
+  it('keeps resident immediate parent L+1 warm for morphing tiles when cache has headroom (#1055)', () => {
+    const ring = debugRing();
+    const ringKey = 'ring-morph-parent';
+    const cache = new TileLayerPool(128);
+    const streamer = new TileStreamer(null);
+
+    const childKey: TileKey = { level: 3, ts: 2, tu: 0 };
+    const pKey: TileKey = { level: 4, ts: 1, tu: 0 };
+    const mkTile = (key: TileKey): TileData => ({
+      key,
+      ringKey,
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(10),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: 10,
+      maxH: 10,
+    });
+    cache.allocate(mkTile(pKey), 1);
+    cache.allocate(mkTile(childKey), 1);
+
+    const morphSel: SelectedTile = {
+      ...sel(childKey, 1200, 400),
+      morph: 0.5,
+      morphStart: 1000,
+      morphEnd: 1400,
+    };
+
+    streamer.update([morphSel], cache, ring, ringKey, 25, 100, TILE_UPLOAD_BYTES * 4);
+    const parentSlot = cache.get(pKey, ringKey);
+    expect(parentSlot).not.toBeNull();
+    expect(parentSlot?.lastUsedFrame).toBe(25);
+  });
+
+  it('preserves exact default radial priority when craftBias is omitted or inactive (#1101)', () => {
+    const ring = debugRing();
+    const viewPos = { ts0: 100, s: 0, u: 0 };
+    const forward = sel({ level: 1, ts: 54, tu: 0 }, 300, 120);
+    const trailing = sel({ level: 1, ts: 46, tu: 0 }, 300, 120);
+
+    const poolDefault = new MockJobPool();
+    const streamerDefault = new TileStreamer(poolDefault);
+    streamerDefault.update(
+      [forward, trailing],
+      new TileLayerPool(64),
+      ring,
+      'ring-radial',
+      1,
+      1000,
+      TILE_UPLOAD_BYTES * 4,
+    );
+
+    const inactiveVec = createCraftLookaheadVector();
+    const poolInactive = new MockJobPool();
+    const streamerInactive = new TileStreamer(poolInactive);
+    streamerInactive.update(
+      [forward, trailing],
+      new TileLayerPool(64),
+      ring,
+      'ring-radial',
+      1,
+      1000,
+      TILE_UPLOAD_BYTES * 4,
+      undefined,
+      2,
+      undefined,
+      0,
+      { lookahead: inactiveVec, viewPos },
+    );
+
+    const toPrios = (pool: MockJobPool) =>
+      new Map(
+        pool.submitted
+          .filter(
+            (e): e is MockEntry & { job: Extract<GenJob, { kind: 'genTile' }> } =>
+              e.job.kind === 'genTile',
+          )
+          .map((e) => [tileKeyString(e.job.key), e.priority]),
+      );
+
+    const pDefault = toPrios(poolDefault);
+    const pInactive = toPrios(poolInactive);
+    expect(pInactive.get('1/54/0')).toBe(pDefault.get('1/54/0'));
+    expect(pInactive.get('1/46/0')).toBe(pDefault.get('1/46/0'));
+    // Symmetric distances without velocity bias produce identical priorities.
+    expect(pDefault.get('1/54/0')).toBe(pDefault.get('1/46/0'));
+  });
+
+  it('prioritizes forward craft corridor tiles ahead of trailing wake while keeping fallback roots first (#1101)', () => {
+    const ring = debugRing();
+    const viewPos = { ts0: 100, s: 0, u: 0 };
+    const telemetry: CraftTelemetry = {
+      ...defaultCraftTelemetry(),
+      tier: 'flycycle',
+      mounted: true,
+      velS: 95,
+      velU: 0,
+      velH: 0,
+      speedMps: 95,
+      altAglM: 35,
+      boostActive: true,
+    };
+    const lookahead = computeCraftLookaheadInto(
+      telemetry,
+      ring,
+      true,
+      createCraftLookaheadVector(),
+    );
+    expect(lookahead.active).toBe(true);
+    const craftBias: CraftTileBiasContext = { lookahead, viewPos };
+
+    // Symmetric selected tiles ahead (+s) vs behind (-s), plus symmetric prefetch tiles.
+    const fwdSel = sel({ level: 1, ts: 54, tu: 0 }, 300, 120);
+    const backSel = sel({ level: 1, ts: 46, tu: 0 }, 300, 120);
+    const fwdPf = sel({ level: 2, ts: 30, tu: 0 }, 500, 100);
+    const backPf = sel({ level: 2, ts: 20, tu: 0 }, 500, 100);
+
+    const pool = new MockJobPool();
+    const streamer = new TileStreamer(pool);
+    streamer.update(
+      [fwdSel, backSel],
+      new TileLayerPool(64),
+      ring,
+      'ring-craft',
+      1,
+      1000,
+      TILE_UPLOAD_BYTES * 4,
+      undefined,
+      2,
+      [fwdPf, backPf],
+      2,
+      craftBias,
+    );
+
+    const byKey = new Map(
+      pool.submitted
+        .filter(
+          (e): e is MockEntry & { job: Extract<GenJob, { kind: 'genTile' }> } =>
+            e.job.kind === 'genTile',
+        )
+        .map((e) => [tileKeyString(e.job.key), e.priority]),
+    );
+
+    const pFwd = byKey.get('1/54/0') as number;
+    const pBack = byKey.get('1/46/0') as number;
+    const pFwdPf = byKey.get('2/30/0') as number;
+    const pBackPf = byKey.get('2/20/0') as number;
+    expect(pFwd).toBeLessThan(pBack);
+    expect(pFwdPf).toBeLessThan(pBackPf);
+    // Active visible tiles still beat prefetch tiles, and fallback roots stay < -5_000.
+    expect(pBack).toBeLessThan(pFwdPf);
+    const rootPrios = [...byKey.entries()].filter(([k]) => k.startsWith('12/')).map(([, p]) => p);
+    expect(rootPrios.length).toBeGreaterThan(0);
+    for (const rp of rootPrios) {
+      expect(rp).toBeLessThan(-5_000);
+      expect(rp).toBeLessThan(pFwd);
+    }
   });
 });

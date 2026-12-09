@@ -36,6 +36,26 @@ export function budgetStatus(p95: number, budget: number): BudgetStatus {
   return 'ok';
 }
 
+/**
+ * Vsync-aware status for `FRAME_INTERVAL_METRIC` (#1155): a locked 60 Hz display runs at
+ * 16.6667 ms with ~16.7–17.8 ms rAF jitter against `FRAME_BUDGET_MS.total = 16.6 ms`.
+ * Matches the frame-time sparkline's 1.1x green 60 Hz tolerance (<= 1.1x ok, <= 1.5x warn, > 1.5x over).
+ */
+export function frameIntervalStatus(p95: number, budget: number): BudgetStatus {
+  if (!Number.isFinite(p95) || !Number.isFinite(budget) || budget <= 0) return 'ok';
+  const frac = p95 / budget;
+  if (frac > 1.5) return 'over';
+  if (frac > 1.1) return 'warn';
+  return 'ok';
+}
+
+/** Computes the budget status for a histogram metric, applying vsync tolerance only to `FRAME_INTERVAL_METRIC`. */
+export function metricBudgetStatus(metricName: string, p95: number, budget: number): BudgetStatus {
+  return metricName === FRAME_INTERVAL_METRIC
+    ? frameIntervalStatus(p95, budget)
+    : budgetStatus(p95, budget);
+}
+
 export interface BarRow {
   /** Stable unique identity (`<thread>\0<metric>`) so colliding display labels stay distinct. */
   key: string;
@@ -43,6 +63,7 @@ export interface BarRow {
   p50: number;
   p95: number;
   budget: number;
+  status: BudgetStatus;
 }
 
 export interface CounterRow {
@@ -178,13 +199,17 @@ export function groupMetrics(store: MetricStore, now: number): Groups {
   for (const [key, e] of store.hists) {
     const c = e.cls;
     if (c.group === 'counter') continue;
-    const row = (label: string): BarRow => ({
-      key,
-      label,
-      p50: e.p50,
-      p95: e.p95,
-      budget: FRAME_BUDGET_MS[c.budget],
-    });
+    const row = (label: string): BarRow => {
+      const budget = FRAME_BUDGET_MS[c.budget];
+      return {
+        key,
+        label,
+        p50: e.p50,
+        p95: e.p95,
+        budget,
+        status: metricBudgetStatus(e.n, e.p95, budget),
+      };
+    };
     if (c.group === 'thread') g.threads.push(row(threadLabel(e)));
     else if (c.group === 'gpuPass') g.passes.push(row(c.pass));
     else if (c.group === 'renderPhase') g.phases.push(row(c.phase));
@@ -278,7 +303,7 @@ export function buildPerfSnapshot(
       p99: e.p99,
       max: e.max,
       budgetMs,
-      status: budgetStatus(e.p95, budgetMs),
+      status: metricBudgetStatus(e.n, e.p95, budgetMs),
     };
   }
   const counters: Record<string, PerfCounterSnapshot> = {};

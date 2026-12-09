@@ -1,4 +1,5 @@
 import type { ObsRecord } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { gpuErrorScope, watchDevice } from './gpu.ts';
 import { attachLocal, flushAll, flushObs, initObs, obs, stopObs } from './recorder.ts';
@@ -12,7 +13,7 @@ function capture(): ObsRecord[] {
 afterEach(() => stopObs());
 
 describe('recorder with nobody listening', () => {
-  it('a span costs under 50 ns (bench)', () => {
+  it('a span costs under 50 ns (bench)', async () => {
     initObs({ thread: 'sim', dev: false });
     let x = 0;
     const fn = () => {
@@ -20,18 +21,18 @@ describe('recorder with nobody listening', () => {
       return x;
     };
     const N = 2_000_000;
-    for (let i = 0; i < 100_000; i++) obs.span('warm', fn);
-    let best = Number.POSITIVE_INFINITY;
-    for (let round = 0; round < 5; round++) {
-      const t0 = performance.now();
+    const m = await measureBudget(() => {
       for (let i = 0; i < N; i++) obs.span('frame.sim', fn);
-      best = Math.min(best, ((performance.now() - t0) * 1e6) / N);
-    }
-    console.info(`obs.span, no sink: ${best.toFixed(2)} ns per call`);
+    });
+    const rawNs = (m.ms * 1e6) / N;
+    const normalisedNs = (m.normalisedMs * 1e6) / N;
+    console.info(
+      `obs.span, no sink: ${rawNs.toFixed(2)} ns/call (normalised ${normalisedNs.toFixed(2)} ns/call, factor ${m.runnerFactor.toFixed(2)}x, budget 50 ns)`,
+    );
     // The budget is 50 ns. Shared CI runners are several times slower and noisier than a
     // laptop, so the test fails only at ten times the budget (AGENTS.md rule on timing);
     // the benchmark run holds the real number.
-    expect(best).toBeLessThan(500);
+    expect(normalisedNs).toBeLessThan(500);
     expect(x).toBeGreaterThan(0);
   });
 

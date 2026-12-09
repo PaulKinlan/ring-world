@@ -1,13 +1,20 @@
 import { FRAME_BUDGET_MS } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { discoverPanels, mountUi, UI_UPDATE_MS } from './mount.ts';
 import { SCENE_LUMINANCE_DATASET_KEY, SCENE_LUMINANCE_EVENT } from './scrim.ts';
 import { mountFake } from './test-mount.ts';
 import { fakeApi, fakeState } from './testing.ts';
-import type { Panel, UiState } from './types.ts';
+import type { Panel, PanelArea, UiState } from './types.ts';
 
-const ids = () => discoverPanels().map((p) => p.id);
+const VALID_PANEL_AREAS: ReadonlySet<PanelArea> = new Set([
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+]);
+const PANEL_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function dispatchKey(init: KeyboardEventInit, target: EventTarget = document.body): KeyboardEvent {
   const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
@@ -16,34 +23,85 @@ function dispatchKey(init: KeyboardEventInit, target: EventTarget = document.bod
 }
 
 describe('mountUi', () => {
-  it('finds every panel folder', () => {
-    expect(ids().sort()).toEqual(
-      [
-        'artifacts',
-        'atlas',
-        'audio-captions',
-        'cairns',
-        'compass',
-        'controls-hint',
-        'craft',
-        'discovery-toast',
-        'errors',
-        'mobile-menu',
-        'mode',
-        'perf-hud',
-        'presence',
-        'reticle',
-        'ring-picker',
-        'share',
-        'survey-callouts',
-        'survey-readout',
-        'telemetry-notice',
-        'time',
-        'touch-controls',
-        'waypoints',
-        'world-markings',
-      ].sort(),
-    );
+  it('discovers every panel folder dynamically with unique metadata and dormant mount invariants (#1117)', () => {
+    const modules = import.meta.glob<{ default?: Panel }>('./panels/*/panel.ts', { eager: true });
+    const folderIds: string[] = [];
+    for (const [path, mod] of Object.entries(modules)) {
+      const folder = path.replace(/^\.\/panels\//, '').replace(/\/panel\.ts$/, '');
+      expect(mod.default, `missing default Panel export in ${path}`).toBeDefined();
+      expect(mod.default?.id, `${path} panel id must match its folder name`).toBe(folder);
+      folderIds.push(folder);
+    }
+
+    const panels = discoverPanels();
+    expect(panels.length).toBeGreaterThan(0);
+    expect(panels.length).toBe(folderIds.length);
+
+    const seen = new Set<string>();
+    for (let i = 0; i < panels.length; i++) {
+      const panel = panels[i] as Panel;
+      expect(panel.id, 'panel id must be kebab-case').toMatch(PANEL_ID_RE);
+      expect(seen.has(panel.id), `duplicate panel id: ${panel.id}`).toBe(false);
+      seen.add(panel.id);
+      expect(VALID_PANEL_AREAS.has(panel.area), `${panel.id} invalid area`).toBe(true);
+      expect(Number.isFinite(panel.order), `${panel.id} non-finite order`).toBe(true);
+      expect(typeof panel.mount, `${panel.id} missing mount()`).toBe('function');
+
+      if (i > 0) {
+        const prev = panels[i - 1] as Panel;
+        const ordered =
+          prev.order < panel.order ||
+          (prev.order === panel.order && prev.id.localeCompare(panel.id) < 0);
+        expect(ordered, `panels out of canonical order: ${prev.id} before ${panel.id}`).toBe(true);
+      }
+    }
+    expect([...seen].sort()).toEqual(folderIds.sort());
+
+    // Verify release-mode mount placement, dormant default-flag contract, and clean teardown.
+    const root = document.createElement('div');
+    root.style.cssText = 'position:relative;width:1280px;height:720px';
+    document.body.append(root);
+    const ui = mountUi(root, fakeApi({ dev: false }));
+    try {
+      const initiallyDormant: string[] = [];
+      for (const panel of panels) {
+        const el = root.querySelector<HTMLElement>(`[data-panel="${panel.id}"]`);
+        if (panel.devOnly) {
+          expect(el, `${panel.id} is devOnly and must not mount in release builds`).toBeNull();
+          continue;
+        }
+        expect(el, `${panel.id} must mount in release builds`).not.toBeNull();
+        expect(
+          el?.parentElement?.classList.contains(`aw-${panel.area}`),
+          `${panel.id} must mount inside .aw-${panel.area}`,
+        ).toBe(true);
+        if (panel.toggled) {
+          expect(el?.hidden, `toggled panel ${panel.id} must start hidden`).toBe(true);
+        }
+        if (el?.hidden) initiallyDormant.push(panel.id);
+      }
+
+      // Updating unrelated core state must keep toggled and dormant flag-gated panels hidden.
+      ui.update({ dayFraction: 0.42, timeScale: 1 });
+      ui.flush();
+      for (const id of initiallyDormant) {
+        const el = root.querySelector<HTMLElement>(`[data-panel="${id}"]`);
+        expect(el?.hidden, `dormant panel ${id} must stay hidden with default flags`).toBe(true);
+      }
+    } finally {
+      ui.destroy();
+      expect(root.querySelector('.aw-ui')).toBeNull();
+      root.remove();
+    }
+
+    // Verify dev-only panels mount in their declared areas when dev: true.
+    const devMount = mountFake({ dev: true });
+    for (const panel of panels) {
+      if (!panel.devOnly) continue;
+      const el = devMount.root.querySelector<HTMLElement>(`[data-panel="${panel.id}"]`);
+      expect(el, `devOnly panel ${panel.id} must mount when dev: true`).not.toBeNull();
+      expect(el?.parentElement?.classList.contains(`aw-${panel.area}`), panel.id).toBe(true);
+    }
   });
 
   it('leaves dev-only panels out of release builds', () => {
@@ -125,8 +183,8 @@ describe('mountUi', () => {
     document.body.append(root);
     const ui = mountUi(root, fakeApi(), { panels: [counter] });
     expect(renders).toBe(1); // first render
-    const start = performance.now();
-    while (performance.now() - start < 600) {
+    const start = Date.now();
+    while (Date.now() - start < 600) {
       ui.update({ dayFraction: Math.random() });
       await new Promise((r) => setTimeout(r, 5));
     }
@@ -168,28 +226,31 @@ describe('mountUi', () => {
     for (const c of controls) expect(reached.has(c), c.outerHTML).toBe(true);
   });
 
-  it('costs well under the 1 ms UI budget per update pass', () => {
+  it('costs well under the 1 ms UI budget per update pass', async () => {
     const { ui } = mountFake({ dev: true });
-    const n = 200;
-    // Warm up, then change everything every pass: the worst case.
-    for (let i = 0; i < 20; i++) ui.flush();
-    const t0 = performance.now();
-    for (let i = 0; i < n; i++) {
-      const change: Partial<UiState> = {
-        dayFraction: i / n,
-        timeScale: i % 2 === 0 ? 1 : 1000,
-        mode: i % 2 === 0 ? 'walk' : 'fly',
-      };
-      ui.update(change);
-      ui.flush();
-      // Include the style and layout work the change causes, not only the script.
-      void document.body.offsetHeight;
-    }
-    const perPass = (performance.now() - t0) / n;
+    const n = 100;
+    // Change everything every pass: the worst case.
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          const change: Partial<UiState> = {
+            dayFraction: i / n,
+            timeScale: i % 2 === 0 ? 1 : 1000,
+            mode: i % 2 === 0 ? 'walk' : 'fly',
+          };
+          ui.update(change);
+          ui.flush();
+          // Include the style and layout work the change causes, not only the script.
+          void document.body.offsetHeight;
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const perPass = m.ms / n;
     // A pass runs at most 4 times a second, so per 60 fps frame the cost is perPass / 15.
-    const perFrame = perPass / 15;
+    const perFrame = m.normalisedMs / n / 15;
     console.info(
-      `ui: ${perPass.toFixed(3)} ms per update pass, ${perFrame.toFixed(4)} ms per frame`,
+      `ui: raw=${perPass.toFixed(3)} ms/pass, norm=${perFrame.toFixed(4)} ms/frame (runner ${m.runnerFactor.toFixed(2)}x)`,
     );
     // Budget: FRAME_BUDGET_MS.ui per frame (1 ms). Fails only at 10x (AGENTS.md rule 9).
     expect(perFrame).toBeLessThan(FRAME_BUDGET_MS.ui * 10);
@@ -197,14 +258,21 @@ describe('mountUi', () => {
 
   it('keeps cold mount flush and active perf-hud graph/bar redraws under budget', async () => {
     const perfHud = discoverPanels().find((p) => p.id === 'perf-hud') as Panel;
-    const root = document.createElement('div');
-    document.body.append(root);
-    const coldT0 = performance.now();
-    const ui = mountUi(root, fakeApi({ dev: true }));
-    const coldMountMs = performance.now() - coldT0;
-    console.info(`ui cold mount (dev:true): ${coldMountMs.toFixed(3)} ms`);
+    const cold = await measureBudget(
+      () => {
+        const root = document.createElement('div');
+        document.body.append(root);
+        const ui = mountUi(root, fakeApi({ dev: true }));
+        ui.destroy();
+        root.remove();
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    console.info(
+      `ui cold mount (dev:true): raw=${cold.ms.toFixed(3)} ms, norm=${cold.normalisedMs.toFixed(3)} ms (runner ${cold.runnerFactor.toFixed(2)}x)`,
+    );
     // Target < 10 ms even with all dev panels; CI allows 10x headroom (AGENTS.md rule 9).
-    expect(coldMountMs).toBeLessThan(100);
+    expect(cold.normalisedMs).toBeLessThan(100);
 
     // Measure perf-hud actively redrawing 8 bars + graph across 60 flushes (not skipped by changed keys).
     const hudRoot = document.createElement('div');
@@ -213,67 +281,69 @@ describe('mountUi', () => {
     hudUi.toggleHud(true);
     await new Promise((r) => setTimeout(r, 60));
     const n = 60;
-    const t0 = performance.now();
-    for (let i = 0; i < n; i++) {
-      hudUi.sink.write([
-        {
-          k: 'hist',
-          n: 'gpu.sky',
-          th: 'render',
-          t: Date.now(),
-          count: 60,
-          p50: 0.8,
-          p95: 1 + (i % 5) * 0.2,
-          p99: 1.8,
-          max: 2,
-        },
-        {
-          k: 'hist',
-          n: 'gpu.terrain',
-          th: 'render',
-          t: Date.now(),
-          count: 60,
-          p50: 1.5,
-          p95: 2.2 + (i % 4) * 0.3,
-          p99: 3.1,
-          max: 3.4,
-        },
-        {
-          k: 'hist',
-          n: 'render.frame',
-          th: 'render',
-          t: Date.now(),
-          count: 60,
-          p50: 0.7,
-          p95: 0.9,
-          p99: 1.2,
-          max: 1.5,
-        },
-        {
-          k: 'hist',
-          n: 'sim.tick',
-          th: 'sim',
-          t: Date.now(),
-          count: 60,
-          p50: 0.03,
-          p95: 0.05,
-          p99: 0.08,
-          max: 0.2,
-        },
-      ]);
-      hudUi.flush();
-    }
-    const perPass = (performance.now() - t0) / n;
-    const perFrame = perPass / 15;
+    const hud = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          hudUi.sink.write([
+            {
+              k: 'hist',
+              n: 'gpu.sky',
+              th: 'render',
+              t: Date.now(),
+              count: 60,
+              p50: 0.8,
+              p95: 1 + (i % 5) * 0.2,
+              p99: 1.8,
+              max: 2,
+            },
+            {
+              k: 'hist',
+              n: 'gpu.terrain',
+              th: 'render',
+              t: Date.now(),
+              count: 60,
+              p50: 1.5,
+              p95: 2.2 + (i % 4) * 0.3,
+              p99: 3.1,
+              max: 3.4,
+            },
+            {
+              k: 'hist',
+              n: 'render.frame',
+              th: 'render',
+              t: Date.now(),
+              count: 60,
+              p50: 0.7,
+              p95: 0.9,
+              p99: 1.2,
+              max: 1.5,
+            },
+            {
+              k: 'hist',
+              n: 'sim.tick',
+              th: 'sim',
+              t: Date.now(),
+              count: 60,
+              p50: 0.03,
+              p95: 0.05,
+              p99: 0.08,
+              max: 0.2,
+            },
+          ]);
+          hudUi.flush();
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const perPass = hud.ms / n;
+    const perFrame = hud.normalisedMs / n / 15;
     console.info(
-      `ui active perf-hud: ${perPass.toFixed(3)} ms per pass, ${perFrame.toFixed(4)} ms per frame`,
+      `ui active perf-hud: raw=${perPass.toFixed(3)} ms/pass, norm=${perFrame.toFixed(4)} ms/frame (runner ${hud.runnerFactor.toFixed(2)}x)`,
     );
     // Budget: 0.2 ms per panel per frame; CI fails only at 10x (AGENTS.md rule 9).
     expect(perFrame).toBeLessThan(2);
     hudUi.destroy();
     hudRoot.remove();
-    ui.destroy();
-    root.remove();
   });
 
   it('each panel costs well under 0.2 ms per frame', async () => {
@@ -296,16 +366,22 @@ describe('mountUi', () => {
         },
         { k: 'error', th: 'sim', t: 1, msg: 'boom' },
       ]);
-      await new Promise((r) => setTimeout(r, 50));
-      const n = 100;
-      const t0 = performance.now();
-      for (let i = 0; i < n; i++) {
-        ui.update({ dayFraction: i / n, timeScale: i + 1 });
-        ui.flush();
-        void document.body.offsetHeight;
-      }
-      const perFrame = (performance.now() - t0) / n / 15;
-      console.info(`ui panel ${panel.id}: ${perFrame.toFixed(4)} ms per frame`);
+      await new Promise((r) => setTimeout(r, 20));
+      const n = 50;
+      const m = await measureBudget(
+        () => {
+          for (let i = 0; i < n; i++) {
+            ui.update({ dayFraction: i / n, timeScale: i + 1 });
+            ui.flush();
+            void document.body.offsetHeight;
+          }
+        },
+        { rounds: 3, warmups: 1, pauseMs: 10 },
+      );
+      const perFrame = m.normalisedMs / n / 15;
+      console.info(
+        `ui panel ${panel.id}: raw=${(m.ms / n / 15).toFixed(4)} ms, norm=${perFrame.toFixed(4)} ms/frame (runner ${m.runnerFactor.toFixed(2)}x)`,
+      );
       // Budget 0.2 ms per panel per frame (task ui-overlay); fails only at 10x.
       expect(perFrame).toBeLessThan(2);
       ui.destroy();

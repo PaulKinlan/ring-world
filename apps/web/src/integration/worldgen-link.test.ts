@@ -27,6 +27,7 @@ import {
   OVERVIEW_CACHE_MAX_RINGS,
   OVERVIEW_PRIORITY,
   WATER_CACHE_MIN_SLOTS,
+  WATER_FAR_FADE_END_M,
   WATER_MAX_TILE_LEVEL,
   WATER_SUPPRESS_FLAT_BEFORE_M,
   WATERFALLS_IN_FLIGHT,
@@ -1027,5 +1028,185 @@ describe('linkWorldgen', () => {
     receivedBySecond.length = 0;
     expect(() => link.onPasses?.([badSky, goodSky], smallSpec)).not.toThrow();
     expect(receivedBySecond.length).toBe(overviewJobs.length);
+  });
+
+  it('syncs 14-16.1 km water far-fade (up to L6) and wires TerrainPass tileSource into GroundCoverPass (#1068)', async () => {
+    expect(WATER_SUPPRESS_FLAT_BEFORE_M).toBe(14_000);
+    expect(WATER_FAR_FADE_END_M).toBe(16_100);
+    expect(WATER_MAX_TILE_LEVEL).toBe(6);
+
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const rKey = ringKey(spec);
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    link.onRing?.(spec);
+
+    const sharedSource = {
+      heightView: {},
+      slopeView: {},
+      materialView: {},
+      lookupSlot: () => null,
+    };
+    let terrainPool: GenPool | null = null;
+    let suppressBefore = 0;
+    let farFadeArgs: [number, number] | null = null;
+    const upsertedLevels: number[] = [];
+    const receivedSources: unknown[] = [];
+
+    const terrain = {
+      name: 'terrain',
+      getTerrainTileSource: () => sharedSource,
+      setSuppressFlatWaterBeforeM(m: number) {
+        suppressBefore = m;
+      },
+      setJobPool(p: GenPool | null) {
+        terrainPool = p;
+      },
+    } as unknown as RenderPass;
+    const water = {
+      name: 'water',
+      upsertTile(tile: { key: { level: number } }) {
+        upsertedLevels.push(tile.key.level);
+        return true;
+      },
+      setFarFade(startM: number, endM: number) {
+        farFadeArgs = [startM, endM];
+      },
+    } as unknown as RenderPass;
+    const badGroundCover = {
+      name: 'bad-groundcover',
+      setTerrainSource() {
+        throw new Error('gc-boom');
+      },
+    } as unknown as RenderPass;
+    const groundCover = {
+      name: 'groundcover',
+      setTerrainSource(src: unknown) {
+        receivedSources.push(src);
+      },
+    } as unknown as RenderPass;
+
+    expect(() =>
+      link.onPasses?.([terrain, water, badGroundCover, groundCover], spec),
+    ).not.toThrow();
+    expect(suppressBefore).toBe(14_000);
+    expect(farFadeArgs).toEqual([14_000, 16_100]);
+    expect(receivedSources).toEqual([sharedSource]);
+
+    // Level 5 and level 6 wet tiles are forwarded to WaterPass while level 7 is still skipped.
+    const submitWet = (level: number) => {
+      const handle = (terrainPool as unknown as GenPool).submit(
+        { kind: 'genTile', ringKey: rKey, key: { level, ts: 0, tu: 0 } },
+        1,
+      );
+      f.sent[f.sent.length - 1]?.resolve({
+        kind: 'tile',
+        data: { key: { level, ts: 0, tu: 0 }, ringKey: rKey, waterSurface: new Float32Array(4) },
+      } as unknown as GenResult);
+      return handle.result;
+    };
+    await Promise.all([submitWet(5), submitWet(6), submitWet(7)]);
+    await Promise.resolve();
+    expect(upsertedLevels).toEqual([5, 6]);
+
+    // If TerrainPass is absent, GroundCoverPass receives null (clean fallback) without throwing.
+    link.onPasses?.([groundCover], spec);
+    expect(receivedSources).toEqual([sharedSource, null]);
+  });
+
+  it('keeps overview-plants inert by default, tints non-destructively when enabled, and falls back on tinter errors (#1181)', async () => {
+    const smallSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const f = fakePool();
+    const tintCalls: Array<{
+      reused: boolean;
+      dirtyRows: readonly [number, number] | undefined;
+    }> = [];
+    const clearSpy = vi.fn();
+    let shouldThrow = false;
+    const factory = vi.fn(() => ({
+      tintBand(
+        _s: typeof smallSpec,
+        base: Readonly<OverviewData>,
+        target?: OverviewData,
+        dirtyRows?: readonly [number, number],
+      ) {
+        if (shouldThrow) throw new Error('tinter-boom');
+        const reused = target !== undefined;
+        tintCalls.push({ reused, dirtyRows });
+        const out: OverviewData = reused
+          ? target
+          : {
+              ringKey: base.ringKey,
+              width: base.width,
+              height: base.height,
+              rows: [base.rows[0], base.rows[1]],
+              albedo: base.albedo.slice(),
+              heights: base.heights,
+            };
+        // Mark byte 0 to distinguish tinted mirror from pristine base without mutating base.
+        out.albedo[0] = 77;
+        return { band: out, changed: true };
+      },
+      clear: clearSpy,
+    }));
+
+    const link = linkWorldgen({
+      makePool: () => f.pool,
+      createOverviewPlantsTinter: factory,
+    });
+    expect(link.overviewPlantsEnabled).toBe(false);
+
+    const uploads: OverviewData[] = [];
+    link.onInit?.(init(1));
+    link.onRing?.(smallSpec);
+    link.onPasses?.([sky(uploads)], smallSpec);
+
+    const overviewJob = f.sent.find((s) => s.job.kind === 'genOverview');
+    expect(overviewJob).toBeDefined();
+    if (overviewJob?.job.kind !== 'genOverview') throw new Error('unreachable');
+    const baseResult = band(overviewJob.job);
+    if (baseResult.kind !== 'overview') throw new Error('unreachable');
+    const baseBand = baseResult.data;
+    overviewJob.resolve(baseResult);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Flag off: zero tinter instantiations and base band uploaded verbatim.
+    expect(factory).not.toHaveBeenCalled();
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).toBe(baseBand);
+    expect(baseBand.albedo[0]).toBe(0);
+
+    // Enabling overview-plants immediately tints & re-uploads without mutating baseBand.
+    link.setOverviewPlantsEnabled(true);
+    expect(link.overviewPlantsEnabled).toBe(true);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1]).not.toBe(baseBand);
+    expect(uploads[1]?.albedo[0]).toBe(77);
+    expect(baseBand.albedo[0]).toBe(0);
+    expect(tintCalls[0]).toEqual({ reused: false, dirtyRows: undefined });
+
+    // Device recovery (onPasses) replays the reused tinted mirror.
+    link.onPasses?.([sky(uploads)], smallSpec);
+    expect(uploads).toHaveLength(3);
+    expect(uploads[2]).toBe(uploads[1]);
+    expect(tintCalls[1]).toEqual({ reused: true, dirtyRows: undefined });
+
+    // Disabling overview-plants clears tinter cache and restores pristine baseBand.
+    link.setOverviewPlantsEnabled(false);
+    expect(link.overviewPlantsEnabled).toBe(false);
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(uploads).toHaveLength(4);
+    expect(uploads[3]).toBe(baseBand);
+
+    // If tinter throws while enabled, link logs via obs.error and falls back to baseBand cleanly.
+    const errSpy = vi.spyOn(obs, 'error').mockImplementation(() => {});
+    shouldThrow = true;
+    expect(() => link.setOverviewPlantsEnabled(true)).not.toThrow();
+    expect(errSpy).toHaveBeenCalled();
+    expect(uploads).toHaveLength(5);
+    expect(uploads[4]).toBe(baseBand);
   });
 });

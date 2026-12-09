@@ -201,6 +201,9 @@ importers:
         specifier: workspace:*
         version: link:../rng
     devDependencies:
+      '@arcward/perfkit':
+        specifier: workspace:*
+        version: link:../perfkit
       '@arcward/testkit':
         specifier: workspace:*
         version: link:../testkit
@@ -382,6 +385,12 @@ importers:
         version: 2.9.1
 
   tools/logs: {}
+
+  tools/models:
+    dependencies:
+      '@arcward/core':
+        specifier: workspace:*
+        version: link:../../packages/core
 
   tools/new-package: {}
 

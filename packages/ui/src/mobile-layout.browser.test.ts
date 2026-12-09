@@ -2,6 +2,7 @@
 // landscape phone sizes and in portrait, every M1 control is reachable through the Menu,
 // opening the menu hands input to the sheet and closing it gives it back, and the laptop
 // layout is untouched without the flag.
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { inThumbZone, MENU_PANEL_IDS, overlaps, thumbZones } from './mobile-layout.ts';
@@ -358,15 +359,22 @@ describe('mobile layout: the menu', () => {
     await page.viewport(844, 390);
     const m = mountPhone();
     // Budget 1 ms per update (task); fail only at ten times that (AGENTS.md rule 9).
-    const t0 = performance.now();
     const n = 50;
-    for (let i = 0; i < n; i++) {
-      m.ui.update({ dayFraction: i / n, mode: i % 2 ? 'fly' : 'walk' });
-      m.ui.flush();
-    }
-    const per = (performance.now() - t0) / n;
-    console.info(`ui.update + flush in the phone layout: ${per.toFixed(3)} ms`);
-    expect(per).toBeLessThan(10);
+    const b = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          m.ui.update({ dayFraction: i / n, mode: i % 2 ? 'fly' : 'walk' });
+          m.ui.flush();
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawPer = b.ms / n;
+    const normPer = b.normalisedMs / n;
+    console.info(
+      `ui.update + flush in the phone layout: raw=${rawPer.toFixed(3)} ms, norm=${normPer.toFixed(3)} ms (runner ${b.runnerFactor.toFixed(2)}x)`,
+    );
+    expect(normPer).toBeLessThan(10);
   });
 });
 

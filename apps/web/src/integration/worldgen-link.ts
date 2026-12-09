@@ -45,6 +45,10 @@ import {
   splitOverviewRows,
   unpackNetwork,
 } from '@arcward/worldgen';
+import {
+  createOverviewPlantsTinter,
+  type OverviewPlantsTinter,
+} from '../overview-plants/tinter.ts';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
 export const MAX_IN_FLIGHT_PER_WORKER = 2;
@@ -64,12 +68,14 @@ export const OVERVIEW_CACHE_MAX_RINGS = 2;
 export const OVERVIEW_BAND_MAX_RETRIES = 1;
 
 /** Default distance (m) before which TerrainPass suppresses M1 flat water when WaterPass is active. */
-export const WATER_SUPPRESS_FLAT_BEFORE_M = 4800;
+export const WATER_SUPPRESS_FLAT_BEFORE_M = 14_000;
+/** Matching WaterPass far-fade end (m), aligned with terrain.wgsl's `suppressBefore * 1.15` crossfade (#1068). */
+export const WATER_FAR_FADE_END_M = Math.round(WATER_SUPPRESS_FLAT_BEFORE_M * 1.15);
 /**
- * Maximum terrain LOD level forwarded to WaterPass (`level 4` = 1024 m edge, covering the full
- * 4800 m water far-fade range without stacking coarse 2 km..524 km ancestor tiles as overdraw).
+ * Maximum terrain LOD level forwarded to WaterPass (`level 6` = 4096 m edge, covering the full
+ * 14..16.1 km water far-fade range without missing level 5/6 coastal tiles inside the horizon).
  */
-export const WATER_MAX_TILE_LEVEL = 4;
+export const WATER_MAX_TILE_LEVEL = 6;
 /** Bounded capacity for quadtree water-coverage tracking during long exploration sessions. */
 export const WATER_COVERED_MAX = 4096;
 /** Conservative floor on WaterPass's GPU tile cache capacity (low tier = 96 slots) so a wet tile
@@ -142,9 +148,23 @@ interface OverviewTaker {
 interface WaterTileTaker {
   upsertTile(tile: TileData): boolean;
   removeTile?(key: { level: number; ts: number; tu: number }): boolean;
+  setFarFade?(startM: number, endM: number): void;
 }
 interface FlatWaterSuppressor {
   setSuppressFlatWaterBeforeM(distanceM: number): void;
+}
+interface TerrainTileSourceLike {
+  readonly heightView: unknown;
+  readonly slopeView: unknown;
+  readonly materialView: unknown;
+  lookupSlot(key: { level: number; ts: number; tu: number }, ringKey: RingKey): unknown;
+}
+interface TerrainTileSourceProvider {
+  readonly terrainTileSource?: TerrainTileSourceLike | null;
+  getTerrainTileSource?(): TerrainTileSourceLike | null;
+}
+interface GroundCoverTerrainSourceTaker {
+  setTerrainSource(source: TerrainTileSourceLike | null): void;
 }
 interface RapidsTuningTarget {
   setRapidsTuning(tuning: Record<string, unknown>): void;
@@ -188,6 +208,25 @@ const takesRapidsTuning = (p: RenderPass): p is RenderPass & RapidsTuningTarget 
   typeof (p as Partial<RapidsTuningTarget>).setRapidsTuning === 'function';
 const takesWaterfalls = (p: RenderPass): p is RenderPass & WaterfallsFeatureTaker =>
   typeof (p as Partial<WaterfallsFeatureTaker>).upsertProvinceFeatures === 'function';
+const isTerrainTileSource = (v: unknown): v is TerrainTileSourceLike =>
+  v !== null &&
+  typeof v === 'object' &&
+  'heightView' in v &&
+  'slopeView' in v &&
+  'materialView' in v &&
+  typeof (v as Partial<TerrainTileSourceLike>).lookupSlot === 'function';
+const resolveTerrainTileSource = (p: RenderPass): TerrainTileSourceLike | null => {
+  const prov = p as Partial<TerrainTileSourceProvider>;
+  const candidate =
+    typeof prov.getTerrainTileSource === 'function'
+      ? prov.getTerrainTileSource()
+      : prov.terrainTileSource;
+  return isTerrainTileSource(candidate) ? candidate : null;
+};
+const takesGroundCoverTerrainSource = (
+  p: RenderPass,
+): p is RenderPass & GroundCoverTerrainSourceTaker =>
+  typeof (p as Partial<GroundCoverTerrainSourceTaker>).setTerrainSource === 'function';
 
 function extractPackedWaterfallProvince(
   buf: ArrayBuffer,
@@ -284,6 +323,10 @@ export interface WorldgenLink extends RenderWorkerHooks {
   readonly overviewCacheSize: number;
   /** Province networks added to the current ring's inland water, and how many there are. */
   readonly inlandWater: { added: number; total: number };
+  /** Whether `?flags=overview-plants` biosphere tinting is active on overview uploads. */
+  readonly overviewPlantsEnabled: boolean;
+  /** Toggle `?flags=overview-plants` biosphere tinting on or off and refresh uploaded bands. */
+  setOverviewPlantsEnabled(enabled: boolean): void;
 }
 
 export interface WorldgenLinkOptions {
@@ -291,6 +334,10 @@ export interface WorldgenLinkOptions {
   makePool?: (ports: MessagePort[]) => GenPool;
   /** Returns the current camera `s` coordinate (metres) to seed nearest-first arch fill order. */
   getFocusS?: () => number;
+  /** Start with `?flags=overview-plants` enabled (default false: zero overhead). */
+  overviewPlants?: boolean;
+  /** For tests: inject a custom `OverviewPlantsTinter` factory. */
+  createOverviewPlantsTinter?: () => OverviewPlantsTinter;
 }
 
 export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
@@ -299,6 +346,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     ((ports) =>
       new JobPool<GenJob, GenResult>(ports, { maxInFlightPerWorker: MAX_IN_FLIGHT_PER_WORKER }));
   const getFocusS = opts.getFocusS;
+  const makeOverviewPlantsTinter = opts.createOverviewPlantsTinter ?? createOverviewPlantsTinter;
+  let overviewPlantsEnabled = Boolean(opts.overviewPlants);
+  let overviewPlantsTinter: OverviewPlantsTinter | null = null;
+  const tintedOverviewBands = new WeakMap<OverviewData, OverviewData>();
   let pool: GenPool | null = null;
   let workers = 0;
   let spec: RingSpec | null = null;
@@ -712,6 +763,28 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     }
   };
 
+  const uploadOverviewBand = (
+    baseBand: OverviewData,
+    dirtyRows?: readonly [number, number],
+  ): void => {
+    if (!overviewPlantsEnabled || !spec) {
+      safeUploadOverview(baseBand);
+      return;
+    }
+    try {
+      overviewPlantsTinter ??= makeOverviewPlantsTinter();
+      const existing = tintedOverviewBands.get(baseBand);
+      const { band: tinted } = overviewPlantsTinter.tintBand(spec, baseBand, existing, dirtyRows);
+      if (tinted !== baseBand) {
+        tintedOverviewBands.set(baseBand, tinted);
+      }
+      safeUploadOverview(tinted);
+    } catch (e) {
+      obs.error(e, { kind: 'worldgen.overview-plants' });
+      safeUploadOverview(baseBand);
+    }
+  };
+
   const applyDirtyInland = (upload: boolean): void => {
     if (!inland || inlandDirtyR1 <= inlandDirtyR0) return;
     dirtyWindow[0] = inlandDirtyR0;
@@ -719,8 +792,13 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     inlandDirtyR0 = Number.POSITIVE_INFINITY;
     inlandDirtyR1 = -1;
     for (const b of bands) {
-      if (applyInlandWater(inland, b, dirtyWindow) && upload) {
-        safeUploadOverview(b);
+      if (applyInlandWater(inland, b, dirtyWindow)) {
+        if (upload) {
+          uploadOverviewBand(b, dirtyWindow);
+        } else {
+          // Pristine base band changed while suspended: drop stale tinted mirror so resume re-tints cleanly.
+          tintedOverviewBands.delete(b);
+        }
       }
     }
   };
@@ -888,7 +966,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     if (cached && cached.width === width && cached.height === height) {
       touchCache(k, cached);
       bands = cached.bands.slice();
-      for (const b of bands) safeUploadOverview(b);
+      for (const b of bands) uploadOverviewBand(b);
       startInland(s, k, width, height, cached);
       emitBootOverviewReady(0, width, height, bands.length, true);
       obs.event('worldgen.overview', {
@@ -964,7 +1042,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         removeId(pending, id);
         bands.push(res.data);
         if (inland) applyInlandWater(inland, res.data);
-        safeUploadOverview(res.data);
+        uploadOverviewBand(res.data);
         finishBand();
       }, onFailure);
     };
@@ -1004,6 +1082,24 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         total: inlandTotal,
       };
     },
+    get overviewPlantsEnabled() {
+      return overviewPlantsEnabled;
+    },
+    setOverviewPlantsEnabled(enabled: boolean) {
+      const next = Boolean(enabled);
+      if (next === overviewPlantsEnabled) return;
+      overviewPlantsEnabled = next;
+      if (!next) {
+        overviewPlantsTinter?.clear();
+        if (overviewTakers.length > 0) {
+          for (const b of bands) safeUploadOverview(b);
+        }
+        return;
+      }
+      if (overviewTakers.length > 0 && spec) {
+        for (const b of bands) uploadOverviewBand(b);
+      }
+    },
     onInit(init: RenderInit) {
       if (init.worldgen.length === 0) return;
       cancelOverview();
@@ -1024,20 +1120,38 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       waterTakers = [];
       waterfallsTakers = [];
       const rapidsTargets: RapidsTuningTarget[] = [];
+      let sharedTerrainSource: TerrainTileSourceLike | null = null;
       clearWaterTracking();
       for (const p of passes) {
         if (takesWaterTiles(p)) waterTakers.push(p);
         if (takesOverview(p)) overviewTakers.push(p);
         if (takesWaterfalls(p)) waterfallsTakers.push(p);
         if (takesRapidsTuning(p)) rapidsTargets.push(p);
+        if (sharedTerrainSource === null) {
+          sharedTerrainSource = resolveTerrainTileSource(p);
+        }
       }
       if (waterfallsTakers.length === 0) {
         cancelWaterfallsJobs();
       }
       syncTileHooks();
+      for (const wt of waterTakers) {
+        try {
+          wt.setFarFade?.(WATER_SUPPRESS_FLAT_BEFORE_M, WATER_FAR_FADE_END_M);
+        } catch (err) {
+          obs.error(err, { kind: 'render.water.farFade' });
+        }
+      }
       for (const p of passes) {
         if (suppressesFlatWater(p)) {
           p.setSuppressFlatWaterBeforeM(waterTakers.length > 0 ? WATER_SUPPRESS_FLAT_BEFORE_M : 0);
+        }
+        if (takesGroundCoverTerrainSource(p)) {
+          try {
+            p.setTerrainSource(sharedTerrainSource);
+          } catch (err) {
+            obs.error(err, { kind: 'render.groundcover.terrainSource' });
+          }
         }
         if (takesPool(p)) p.setJobPool(pool);
       }
@@ -1060,7 +1174,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       // A new set of passes (first ring, or after a device recovery) starts with the
       // stand-in map: give every overview consumer every band that has already arrived.
       if (overviewTakers.length === 0) return;
-      for (const b of bands) safeUploadOverview(b);
+      for (const b of bands) uploadOverviewBand(b);
       if (spec && key) requestOverview(spec, key);
     },
   };

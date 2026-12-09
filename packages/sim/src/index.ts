@@ -152,6 +152,43 @@ export type {
 } from './core/types.ts';
 export { createWorld, DEFAULT_FOV_RAD, setMode, setRing, teleport } from './core/world.ts';
 export {
+  type BallisticLaunchVel,
+  createChordArcSamples,
+  createChordHopPlan,
+  isFiniteRingPos,
+  isValidChordRing,
+  maxChordSpeedMps,
+  offsetPosSInPlace,
+  planChordHop,
+  sinMinusX,
+  solveBallisticChord,
+} from './craft/chord/solver.ts';
+export {
+  abortChordDrive,
+  applyChordDriveToCraft,
+  createChordDriveState,
+  engageChordDrive,
+  stepChordDrive,
+} from './craft/chord/step.ts';
+export {
+  CHORD_ARC_SAMPLES,
+  CHORD_DRIVE_FLAG,
+  CHORD_MIN_HOP_DISTANCE_M,
+  CHORD_MIN_SPEED_CAP_MPS,
+  CHORD_PULSE_CLIMB_S,
+  CHORD_REENTRY_HANDOFF_AGL_M,
+  CHORD_REGIONAL_MAX_TIME_S,
+  CHORD_REGIONAL_MIN_TIME_S,
+  CHORD_SPEED_OF_SOUND_MPS,
+  CHORD_SPIN_SPEED_CAP_FACTOR,
+  type ChordArcSample,
+  type ChordDriveState,
+  type ChordHopPlan,
+  type ChordPhase,
+  type ChordPlanOptions,
+  type ChordRejectReason,
+} from './craft/chord/types.ts';
+export {
   airDensityAt,
   craftAirThicknessM,
   ringGravityMps2,
@@ -292,6 +329,58 @@ export {
   NOTCHES_PER_DECADE,
   RUN_FACTOR,
 } from './fly/fly.ts';
+export {
+  glyphDecodeProgress,
+  isValidJournalBuilderGlyph,
+  isValidJournalEntryKind,
+  isValidJournalFieldTag,
+  JOURNAL_BUILDER_GLYPH_META,
+  JOURNAL_ENTRY_KIND_META,
+  JOURNAL_FIELD_TAG_META,
+  type JournalLabelMeta,
+  sanitizeJournalSectorCode,
+  sanitizeJournalTags,
+} from './journal/catalog.ts';
+export { FieldJournalLog } from './journal/log.ts';
+export {
+  exportWorldJournalSnapshot,
+  fieldJournalEnabled,
+  getWorldFieldJournal,
+  getWorldJournalSummary,
+  importWorldJournalSnapshot,
+  listWorldJournalEntries,
+  recordWorldJournalEntry,
+  recordWorldProvinceVisit,
+  removeWorldJournalEntry,
+  setWorldJournalTags,
+  stepFieldJournal,
+  toggleWorldJournalPin,
+} from './journal/state.ts';
+export {
+  FIELD_JOURNAL_FLAG,
+  FIELD_JOURNAL_SNAPSHOT_VERSION,
+  type FieldJournalEntry,
+  type FieldJournalQuery,
+  type FieldJournalQueryResult,
+  type FieldJournalSnapshot,
+  type FieldJournalSummary,
+  JOURNAL_AUTHOR_LOCAL,
+  JOURNAL_BUILDER_GLYPHS,
+  JOURNAL_ENTRY_KINDS,
+  JOURNAL_FIELD_TAGS,
+  JOURNAL_GLYPH_DECODE_THRESHOLD,
+  JOURNAL_MAX_COORD_M,
+  JOURNAL_TELEPORT_SKIP_M,
+  type JournalBuilderGlyph,
+  type JournalEntryKind,
+  type JournalFieldTag,
+  type JournalRejectReason,
+  MAX_JOURNAL_ENTRIES_PER_RING,
+  MAX_JOURNAL_TAGS_PER_ENTRY,
+  MAX_VISITED_PROVINCES_PER_RING,
+  type RecordJournalEntryOutcome,
+  type RecordJournalEntryRequest,
+} from './journal/types.ts';
 export {
   isValidPigmentId,
   isValidStampId,
@@ -477,6 +566,25 @@ export {
   type WaterState,
   waterEnabled,
 } from './water/state.ts';
+export {
+  createTerminatorMicroclimateSample,
+  evaluateTerminatorMicroclimateInto,
+} from './weather-terminator/field.ts';
+export {
+  getTerminatorWeatherState,
+  setTerminatorWeatherClimateProvider,
+  stepTerminatorWeather,
+  terminatorWeatherEnabled,
+} from './weather-terminator/state.ts';
+export {
+  DEFAULT_TERMINATOR_WEATHER_TUNING,
+  TERMINATOR_WEATHER_FLAG,
+  type TerminatorClimateProvider,
+  type TerminatorMicroclimateOptions,
+  type TerminatorMicroclimateSample,
+  type TerminatorWeatherPhase,
+  type TerminatorWeatherTuning,
+} from './weather-terminator/types.ts';
 export {
   CRAFT_TELEMETRY_EVERY,
   type SimWorkerHandle,
