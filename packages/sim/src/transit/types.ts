@@ -1,10 +1,25 @@
 // Public types and tuning constants for `@arcward/sim` fast-travel runtime
 // (docs/tasks/sim-transit.md, docs/design/13-fast-travel.md, Refs #1303).
-// Local mirror of `@arcward/worldgen` transit topology types until #1287 lands on main.
 import type { RingPos, RingSpec } from '@arcward/core';
+import {
+  TRANSIT_FLAG,
+  type TransitHop,
+  type TransitRoute,
+  type TransitRouteOptions,
+  type TransitSegmentState,
+  type TransitStation,
+  type TransitStationKind,
+} from '@arcward/worldgen';
 
-/** Feature flag gating fast-travel runtime & HUD mechanics (`?flags=transit`). */
-export const TRANSIT_FLAG = 'transit';
+export {
+  TRANSIT_FLAG,
+  type TransitHop,
+  type TransitRoute,
+  type TransitRouteOptions,
+  type TransitSegmentState,
+  type TransitStation,
+  type TransitStationKind,
+};
 
 /** Auto-discovered system execution order (after `thermals` 125, before `survey` 200). */
 export const TRANSIT_SYSTEM_ORDER = 128;
@@ -29,49 +44,6 @@ export const TRANSIT_DEFAULT_EYE_HEIGHT_M = 1.7;
 
 /** WCAG 2.3.1 visual flash ceiling (Hz) for compressed day/night band flicker. */
 export const TRANSIT_WCAG_MAX_FLICKER_HZ = 3;
-
-/** Physical classification of a generated transit node (mirrors `worldgen-transit`). */
-export type TransitStationKind = 'surface-hub' | 'buried-undercroft' | 'rim-terminal';
-
-/** Structural state of one tube or rim-track segment linking two stations. */
-export type TransitSegmentState = 'intact' | 'degraded' | 'broken';
-
-/** One deterministic station / undercroft hub / rim terminal in the ring network. */
-export interface TransitStation {
-  readonly id: string;
-  readonly kind: TransitStationKind;
-  readonly nameSeed: number;
-  readonly surfacePos: RingPos;
-  readonly vaultPos: RingPos;
-  readonly lineIds: readonly number[];
-  readonly accessibleFromSurface: boolean;
-}
-
-/** One directed traversal hop along a transit segment in a route. */
-export interface TransitHop {
-  readonly fromId: string;
-  readonly toId: string;
-  readonly lineId: number;
-  readonly state: TransitSegmentState;
-  readonly distanceM: number;
-  readonly durationS: number;
-}
-
-/** Complete deterministic transit route between two stations. */
-export interface TransitRoute {
-  readonly fromId: string;
-  readonly toId: string;
-  readonly hops: readonly TransitHop[];
-  readonly stationIds: readonly string[];
-  readonly distanceM: number;
-  readonly compressedRideS: number;
-  readonly brokenHops: number;
-}
-
-/** Options controlling route search in `findTransitRoute`. */
-export interface TransitRouteOptions {
-  readonly allowBroken?: boolean;
-}
 
 /** Injectable station/routing boundary matching `@arcward/worldgen` transit exports. */
 export interface TransitNetworkSource {

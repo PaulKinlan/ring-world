@@ -13,7 +13,7 @@ import {
   sampleCompressedRidePose,
   sampleShadowFlickerInto,
 } from './kinematics.ts';
-import { EMPTY_TRANSIT_SOURCE, transitSegmentKey } from './source.ts';
+import { transitSegmentKey, WORLDGEN_TRANSIT_SOURCE } from './source.ts';
 import {
   DISCOVERY_QUERY_RADIUS_M,
   DISCOVERY_RESCAN_DISTANCE_M,
@@ -145,7 +145,7 @@ function getOrCreateRuntime(world: World): TransitRuntime {
   const ride = createIdleRide();
 
   const rt: TransitRuntime = {
-    source: EMPTY_TRANSIT_SOURCE,
+    source: WORLDGEN_TRANSIT_SOURCE,
     lastRing: null,
     discovered,
     repaired,
@@ -200,7 +200,7 @@ function syncRingState(rt: TransitRuntime, world: World): void {
 /** Injects a custom transit network source (e.g., unit-test harness or mock lattice). */
 export function setTransitNetworkSource(world: World, source: TransitNetworkSource | null): void {
   const rt = getOrCreateRuntime(world);
-  rt.source = source ?? EMPTY_TRANSIT_SOURCE;
+  rt.source = source ?? WORLDGEN_TRANSIT_SOURCE;
   rt.stationCache.clear();
   rt.hasScanAnchor = false;
 }

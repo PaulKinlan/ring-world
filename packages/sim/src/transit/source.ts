@@ -1,7 +1,14 @@
-// Default transit topology provider and canonical undirected segment key helper.
-// Fallback until `#1287` (`@arcward/worldgen` transit) merges onto `main`, then delegates cleanly.
+// Default `@arcward/worldgen` transit topology provider and canonical segment key helper.
 import type { RingPos, RingSpec } from '@arcward/core';
-import type { TransitNetworkSource, TransitRoute, TransitStation } from './types.ts';
+import { findTransitRoute, stationById, stationsNear } from '@arcward/worldgen';
+import { isFullRingSpec } from '../player/system.ts';
+import { sharedRingContext } from '../water/state.ts';
+import type {
+  TransitNetworkSource,
+  TransitRoute,
+  TransitRouteOptions,
+  TransitStation,
+} from './types.ts';
 
 const EMPTY_STATIONS: readonly TransitStation[] = [];
 
@@ -10,19 +17,23 @@ export function transitSegmentKey(fromId: string, toId: string): string {
   return fromId <= toId ? `${fromId}|${toId}` : `${toId}|${fromId}`;
 }
 
-/**
- * Inert fallback source used only when no `@arcward/worldgen` transit provider is present yet.
- * Swapped directly to `@arcward/worldgen` (`stationsNear`, `stationById`, `findTransitRoute`) once
- * PR #1287 lands on `main`.
- */
-export const EMPTY_TRANSIT_SOURCE: TransitNetworkSource = {
-  stationsNear(_spec: RingSpec, _centre: RingPos, _radiusM: number): readonly TransitStation[] {
-    return EMPTY_STATIONS;
+/** Default production transit source delegating directly to `@arcward/worldgen`. */
+export const WORLDGEN_TRANSIT_SOURCE: TransitNetworkSource = {
+  stationsNear(spec: RingSpec, centre: RingPos, radiusM: number): readonly TransitStation[] {
+    if (!isFullRingSpec(spec)) return EMPTY_STATIONS;
+    return stationsNear(sharedRingContext(spec), centre, radiusM);
   },
-  stationById(_spec: RingSpec, _id: string): TransitStation | null {
-    return null;
+  stationById(spec: RingSpec, id: string): TransitStation | null {
+    if (!isFullRingSpec(spec)) return null;
+    return stationById(sharedRingContext(spec), id);
   },
-  findTransitRoute(_spec: RingSpec, _fromId: string, _toId: string): TransitRoute | null {
-    return null;
+  findTransitRoute(
+    spec: RingSpec,
+    fromId: string,
+    toId: string,
+    opts?: TransitRouteOptions,
+  ): TransitRoute | null {
+    if (!isFullRingSpec(spec)) return null;
+    return findTransitRoute(sharedRingContext(spec), fromId, toId, opts);
   },
 };

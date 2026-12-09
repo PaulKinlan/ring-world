@@ -583,7 +583,6 @@ export {
   DISCOVERY_RESCAN_DISTANCE_M,
   discoverNearbyStations,
   discoverTransitStation,
-  EMPTY_TRANSIT_SOURCE,
   effectiveGravityG,
   exportTransitSnapshot,
   getTransitState,
@@ -626,6 +625,7 @@ export {
   transitSegmentKey,
   transitSpinOmegaRadS,
   UNDERCROFT_DISCOVER_RADIUS_M,
+  WORLDGEN_TRANSIT_SOURCE,
 } from './transit/index.ts';
 export {
   FLOAT_FEET_DEPTH_M,

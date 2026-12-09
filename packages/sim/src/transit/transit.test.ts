@@ -3,6 +3,7 @@
 import { deltaPosS, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { ringContext, stationsNear as worldgenStationsNear } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
@@ -536,5 +537,35 @@ describe('sim-transit (?flags=transit)', () => {
     );
     // Real budget: 0.2 ms/tick (Rule 9: CI limit is 10x).
     expect(activePerTickMs).toBeLessThan(2.0);
+  });
+
+  it('integrates end-to-end with live @arcward/worldgen station topology & routing without mocks', () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const ctx = ringContext(spec);
+    const all = worldgenStationsNear(ctx, { ts0: 0, s: 0, u: 0, h: 0 }, spec.circumferenceM);
+    expect(all.length).toBeGreaterThanOrEqual(4);
+    const first = all[0];
+    const second = all[1];
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    if (!first || !second) return;
+
+    const world = createWorld([TRANSIT_FLAG]);
+    setRing(world, spec, { ...first.surfacePos, h: first.surfacePos.h + 1.7 }, [0, 0]);
+    expect(discoverTransitStation(world, first.id, 'surface-proximity')).toBe(true);
+    expect(discoverTransitStation(world, second.id, 'survey')).toBe(true);
+
+    const started = startTransitRide(world, first.id, second.id, { allowBroken: true });
+    expect(started.ok).toBe(true);
+    expect(started.route?.compressedRideS).toBeGreaterThanOrEqual(8);
+
+    const dt = 0.25;
+    const totalTicks = Math.ceil((started.route?.compressedRideS ?? 12) / dt) + 2;
+    for (let i = 0; i < totalTicks; i++) {
+      stepTransit(world, dt);
+    }
+    expect(getTransitState(world)?.ride.phase).toBe('idle');
+    const finalErr = Math.abs(deltaPosS(second.surfacePos, world.view.pos, spec.circumferenceM));
+    expect(finalErr).toBeLessThan(1.0);
   });
 });

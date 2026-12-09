@@ -8,7 +8,7 @@ export {
   sampleShadowFlickerInto,
   transitSpinOmegaRadS,
 } from './kinematics.ts';
-export { EMPTY_TRANSIT_SOURCE, transitSegmentKey } from './source.ts';
+export { transitSegmentKey, WORLDGEN_TRANSIT_SOURCE } from './source.ts';
 export {
   abortTransitRide,
   discoverNearbyStations,
