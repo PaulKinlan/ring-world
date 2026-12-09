@@ -334,7 +334,7 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
     expect(ATMOS_SHADER_WGSL).toContain('textureDimensions(depthTex, 0)');
     expect(ATMOS_SHADER_WGSL).toContain('1.0 / max(airThicknessM, 1e-6)');
     expect(ATMOS_SHADER_WGSL).toContain('wallDist / max(absDy, 1e-12)');
-    expect(ATMOS_SHADER_WGSL).toContain('phiX * phiX + phiY * phiY > 1e-24');
+    expect(ATMOS_SHADER_WGSL).toContain('atan2(phiY, select(1.0, phiX, phiValid))');
 
     pass.destroy();
   });

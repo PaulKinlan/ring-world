@@ -202,7 +202,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let tHit = distM * invRadiusM;
     let phiY = tHit * dir.x;
     let phiX = -(tHit * dir.z - rc);
-    let phiHit = select(0.0, atan2(phiY, phiX), phiX * phiX + phiY * phiY > 1e-24);
+    let phiValid = phiX * phiX + phiY * phiY > 1e-24;
+    let phiHit = select(0.0, atan2(phiY, select(1.0, phiX, phiValid)), phiValid);
     let hitSNorm = fract(camSNorm + phiHit * ATMOS_INV_TWO_PI);
     let hitUNorm = clamp(u0Norm + distM * dir.y * invHalfW, -1.0, 1.0);
     let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, hitSNorm, hitUNorm);
