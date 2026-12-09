@@ -81,3 +81,20 @@ describe('modelSurface on the GPU', () => {
     expect(changedPixels(a, c)).toBeGreaterThan(0);
   });
 });
+
+describe('per-model material names on the GPU', () => {
+  it('renders the base names in order exactly as no names, and a remap differently', async (t) => {
+    const p = await preview();
+    if (!p) return t.skip();
+    const params = { cultureSeed: 7, condition: 'weathered' as const, province: 'redwold' };
+    const opts = { shape: 'tower' as const, width: W, height: H };
+    const none = await p.render(params, opts);
+    const base = await p.render(params, {
+      ...opts,
+      materials: ['primary', 'secondary', 'accent', 'metal', 'trim', 'stone', 'marking', 'glass'],
+    });
+    const remap = await p.render(params, { ...opts, materials: ['stone', 'stone', 'stone'] });
+    expect(changedPixels(none, base)).toBe(0);
+    expect(changedPixels(none, remap)).toBeGreaterThan(W * H * 0.03);
+  });
+});

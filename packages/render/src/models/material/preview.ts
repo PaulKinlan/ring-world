@@ -4,6 +4,7 @@
 // harness only; in the game the model pass lights surfaces with the shared light model.
 import { composeWgsl } from '../../wgsl/index.ts';
 import { modelMaterialWgsl } from './material.wgsl.ts';
+import { modelMaterialRolesWord } from './names.ts';
 import {
   createModelMaterialBindGroupLayout,
   MODEL_MATERIAL_UNIFORM_BYTES,
@@ -14,12 +15,28 @@ import {
 
 export type PreviewShape = 'sphere' | 'tower';
 
+function previewWords(opts: {
+  shape: PreviewShape;
+  tintSeed?: number;
+  width: number;
+  height: number;
+  materials?: readonly string[];
+}): ArrayBuffer {
+  const buf = new ArrayBuffer(16);
+  const f = new Float32Array(buf);
+  f[0] = opts.shape === 'sphere' ? 0 : 1;
+  f[1] = opts.tintSeed ?? 0.5;
+  f[2] = opts.width / opts.height;
+  new Uint32Array(buf)[3] = opts.materials ? modelMaterialRolesWord(opts.materials) : 0;
+  return buf;
+}
+
 const PREVIEW_WGSL = /* wgsl */ `
 struct Preview {
   shape: f32, // 0 sphere, 1 tower
   tintSeed: f32,
   aspect: f32,
-  _pad: f32,
+  roles: u32, // names.ts role word for the preview model
 }
 @group(0) @binding(0) var<uniform> preview: Preview;
 
@@ -125,6 +142,7 @@ fn previewMasks(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     si.up = vec3<f32>(0.0, 1.0, 0.0);
     si.masks = previewMasks(p, n);
     si.tintSeed = preview.tintSeed;
+    si.roles = preview.roles;
     let s = modelSurface(si);
     // Harness light only: a sun, a sky term and a Schlick-ish specular.
     let l = normalize(vec3<f32>(0.55, 0.75, 0.35));
@@ -151,7 +169,14 @@ export interface ModelMaterialPreview {
   /** Draws one view into an rgba8unorm texture of the given size and returns its pixels. */
   render(
     params: ModelMaterialParams,
-    opts: { shape: PreviewShape; tintSeed?: number; width: number; height: number },
+    opts: {
+      shape: PreviewShape;
+      tintSeed?: number;
+      width: number;
+      height: number;
+      /** The preview model's material names (ModelEntry.materials). Default: the eight base names. */
+      materials?: readonly string[];
+    },
   ): Promise<Uint8Array>;
   destroy(): void;
 }
@@ -200,16 +225,7 @@ export async function createModelMaterialPreview(device: GPUDevice): Promise<Mod
     async render(params, opts) {
       writeModelMaterialUniforms(floats, params);
       device.queue.writeBuffer(materialBuf, 0, floats);
-      device.queue.writeBuffer(
-        previewBuf,
-        0,
-        new Float32Array([
-          opts.shape === 'sphere' ? 0 : 1,
-          opts.tintSeed ?? 0.5,
-          opts.width / opts.height,
-          0,
-        ]),
-      );
+      device.queue.writeBuffer(previewBuf, 0, previewWords(opts));
       const tex = device.createTexture({
         size: [opts.width, opts.height],
         format: 'rgba8unorm',
