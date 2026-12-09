@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import createCraftGhostPass, {
   CRAFT_GHOST_PASS_ORDER,
   CRAFT_GHOST_SHADER_WGSL,
@@ -54,8 +55,10 @@ describe('CraftGhostPass (?flags=craft-ghost)', () => {
     expect(CRAFT_GHOST_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'craft-ghost')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'craft-ghost')).toBe(true);
+    expect(CRAFT_GHOST_SHADER_WGSL).toContain('override GG_HW_DEPTH: bool = false;');
     expect(CRAFT_GHOST_SHADER_WGSL).not.toContain('return normalize(');
     expect(CRAFT_GHOST_SHADER_WGSL).not.toContain('pow(');
+    expect(CRAFT_GHOST_SHADER_WGSL).not.toContain('discard;');
 
     const ring = debugRing();
     const C = ring.circumferenceM;
@@ -171,6 +174,118 @@ describe('CraftGhostPass (?flags=craft-ghost)', () => {
 
       const oom = makeFakeDevice({ throwCreateBuffer: true });
       await expect(pass.init(oom.device, {} as RingSpec)).rejects.toThrow('OOM ghost uniforms');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('specializes GG_HW_DEPTH=0/1 with greater-equal, applies 5-arg dynres viewports, and clears attachments on throw', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 0x40, COPY_DST: 0x08 });
+    try {
+      const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+      const passDescs: GPURenderPassDescriptor[] = [];
+      const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+      const device = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+          bglEntries.push([...desc.entries]);
+          return {};
+        },
+        createPipelineLayout: () => ({}),
+        createBindGroup: () => ({}),
+        createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+          pipelineDescs.push(desc);
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+        createBuffer: () => ({ destroy: () => {} }),
+        queue: { writeBuffer: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createCraftGhostPass() as CraftGhostPass;
+      await pass.init(device, debugRing());
+
+      expect(bglEntries[0]?.find((e) => e.binding === 2)?.visibility).toBe(1 | 2);
+      expect(pipelineDescs).toHaveLength(2);
+      expect(pipelineDescs[0]?.vertex?.constants?.GG_HW_DEPTH).toBe(0);
+      expect(pipelineDescs[0]?.fragment?.constants?.GG_HW_DEPTH).toBe(0);
+      expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+      expect(pipelineDescs[1]?.vertex?.constants?.GG_HW_DEPTH).toBe(1);
+      expect(pipelineDescs[1]?.fragment?.constants?.GG_HW_DEPTH).toBe(1);
+      expect(pipelineDescs[1]?.depthStencil).toEqual({
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      });
+
+      pass.setGhostPose({ pos: { ts0: 0, s: 60, u: 0, h: 50 }, mode: 'pb' });
+      const sharedSetViewport = vi.fn();
+      const sharedSetScissorRect = vi.fn();
+      const sharedSetPipeline = vi.fn();
+      const sharedCtx = {
+        device,
+        encoder: { beginRenderPass: vi.fn() },
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1280,
+        height: 720,
+        timeS: 1,
+        view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0, fovRad: 1.1, mode: 'fly' },
+        targets: { internalWidth: 640, internalHeight: 360 },
+        sharedColorPass: {
+          encoder: {
+            setViewport: sharedSetViewport,
+            setScissorRect: sharedSetScissorRect,
+            setPipeline: sharedSetPipeline,
+            setBindGroup: vi.fn(),
+            draw: vi.fn(),
+          } as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      } as unknown as HifiFrameContext;
+
+      pass.encode(sharedCtx);
+      expect(pass.lastCoalesced).toBe(true);
+      expect(sharedSetViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+      expect(sharedSetScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+      expect(
+        (sharedSetPipeline.mock.calls[0]?.[0] as { label?: string } | undefined)?.label,
+      ).toContain('ro-depth');
+
+      const stdSetViewport = vi.fn();
+      const stdSetScissorRect = vi.fn();
+      const stdCtx = {
+        ...sharedCtx,
+        sharedColorPass: undefined,
+        colorView: {} as GPUTextureView,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            passDescs.push(desc);
+            return {
+              setViewport: stdSetViewport,
+              setScissorRect: stdSetScissorRect,
+              setPipeline: vi.fn(),
+              setBindGroup: vi.fn(),
+              draw: vi.fn(),
+              end: () => {
+                throw new Error('end fail');
+              },
+            } as unknown as GPURenderPassEncoder;
+          },
+        },
+      } as unknown as FrameContext;
+
+      expect(() => pass.encode(stdCtx)).toThrow('end fail');
+      expect(stdSetViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+      expect(stdSetScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+      const attachment = (
+        passDescs[0]?.colorAttachments as
+          | Array<GPURenderPassColorAttachment | undefined>
+          | undefined
+      )?.[0];
+      expect(attachment?.view).toBeUndefined();
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }
