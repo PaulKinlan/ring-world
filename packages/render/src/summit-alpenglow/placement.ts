@@ -165,6 +165,16 @@ function hashU32(a: number, b: number, c: number): number {
   return h >>> 0;
 }
 
+function mixHashU32(h: number, salt: number): number {
+  let x = (h ^ Math.imul(salt | 0, 0x9e3779b1)) >>> 0;
+  x ^= x >>> 16;
+  x = Math.imul(x, 0x7feb352d) >>> 0;
+  x ^= x >>> 15;
+  x = Math.imul(x, 0x846ca68b) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+
 function hashUnit(h: number): number {
   return (h & 0x00ffffff) * (1 / 16_777_216);
 }
@@ -413,8 +423,8 @@ export function packSummitAlpenglowInto(
           const gU = camCellU + duIdx;
 
           const h0 = hashU32(gS, gU, seedLo ^ 0x414c5045);
-          const jitterS = (hashUnit(h0) - 0.5) * 0.4 * SUMMIT_ALPENGLOW_CELL_M;
-          const jitterU = (hashUnit(h0 >>> 8) - 0.5) * 0.4 * SUMMIT_ALPENGLOW_CELL_M;
+          const jitterS = (hashUnit(mixHashU32(h0, 17)) - 0.5) * 0.4 * SUMMIT_ALPENGLOW_CELL_M;
+          const jitterU = (hashUnit(mixHashU32(h0, 31)) - 0.5) * 0.4 * SUMMIT_ALPENGLOW_CELL_M;
 
           const baseS = floorMod((gS + 0.5) * SUMMIT_ALPENGLOW_CELL_M + jitterS, circM);
           const baseU = (gU + 0.5) * SUMMIT_ALPENGLOW_CELL_M + jitterU;
@@ -426,7 +436,7 @@ export function packSummitAlpenglowInto(
           const d20 = ds0 * ds0 + du0 * du0;
           if (d20 < minRange2 || d20 > maxRange2) continue;
 
-          const haloHalfW = 105 + hashUnit(h0 >>> 16) * 115; // 105..220 m soft alpine halo width
+          const haloHalfW = 105 + hashUnit(mixHashU32(h0, 53)) * 115; // 105..220 m soft alpine halo width
 
           // Strict O'Neill Option B glass window-strip exclusion BEFORE probing terrain.
           if (isSummitAlpenglowInOneillWindow(ring, baseS, haloHalfW)) {
@@ -486,9 +496,13 @@ export function packSummitAlpenglowInto(
           if (dist2 < minRange2 || dist2 > maxRange2) continue;
 
           const prominence01 = clamp01((prominence - 10) / 140 + (bestH - 340) / 900);
-          const halfHeightM = clamp(65 + prominence * 0.45 + hashUnit(h0 >>> 4) * 55, 65, 195);
-          const phase01 = hashUnit(h0 >>> 12);
-          const crimsonBias = clamp01(0.25 + hashUnit(h0 >>> 20) * 0.65);
+          const halfHeightM = clamp(
+            65 + prominence * 0.45 + hashUnit(mixHashU32(h0, 79)) * 55,
+            65,
+            195,
+          );
+          const phase01 = hashUnit(mixHashU32(h0, 107));
+          const crimsonBias = clamp01(0.25 + hashUnit(mixHashU32(h0, 139)) * 0.65);
 
           let slot = count;
           if (count < maxSummits) {

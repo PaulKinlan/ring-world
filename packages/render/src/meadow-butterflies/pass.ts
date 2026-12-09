@@ -128,6 +128,23 @@ export class MeadowButterfliesPass implements RenderPass {
   #enabled = true;
   #reducedMotion = false;
   #heightSampler: MeadowButterfliesHeightSampler = defaultMeadowButterfliesHeightSampler;
+
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'meadow-butterflies-standalone',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
   #debugOverride: MeadowButterfliesDebugOverride | null = null;
 
   readonly #scratch = createMeadowButterfliesScratch();
@@ -417,26 +434,28 @@ export class MeadowButterfliesPass implements RenderPass {
       shared.encoder.draw(6, packed.visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
-      const pass = ctx.encoder.beginRenderPass({
-        label: 'meadow-butterflies-standalone',
-        colorAttachments: [
-          {
-            view: ctx.colorView,
-            loadOp: 'load',
-            storeOp: 'store',
-          },
-        ],
-        depthStencilAttachment: {
-          view: ctx.depthView,
-          depthReadOnly: true,
-        },
-      });
+      let pass: GPURenderPassEncoder | null = null;
       try {
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(6, packed.visibleCount, 0, 0);
       } finally {
-        pass.end();
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
       this.stats.lastCoalesced = false;
     }
@@ -449,6 +468,8 @@ export class MeadowButterfliesPass implements RenderPass {
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#instanceBuffer?.destroy();
     this.#paramsBuffer?.destroy();
     this.#instanceBuffer = null;

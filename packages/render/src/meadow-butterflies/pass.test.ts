@@ -138,6 +138,9 @@ function makeFrameCtx(
     beginRenderPass() {
       capture.standalonePasses++;
       return {
+        setViewport(x: number, y: number, w: number, h: number) {
+          capture.viewports.push([x, y, w, h]);
+        },
         setPipeline() {},
         setBindGroup() {},
         draw(v: number, i = 1) {
@@ -490,15 +493,20 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
     expect(capture.drawCalls[0]).toEqual({ v: 6, i: pass.stats.lastVisibleCount, coalesced: true });
     expect(capture.standalonePasses).toBe(0);
 
-    // Standalone fallback when sharedColorPass is absent
+    // Standalone fallback when sharedColorPass is absent (including HiFi-TAA viewport)
     pass.encode(
       makeFrameCtx(capture, ring, {
+        width: 1280,
+        height: 720,
+        internalWidth: 640,
+        internalHeight: 360,
         sharedColorPass: false,
         timeS: 44.2,
       }),
     );
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(capture.standalonePasses).toBe(1);
+    expect(capture.viewports[1]).toEqual([0, 0, 640, 360]);
 
     // Exact reducedMotion freeze writes MEADOW_BUTTERFLIES_FROZEN_TIME_S regardless of ctx.timeS
     pass.setReducedMotion(true);
@@ -516,7 +524,29 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
   it('meets warm-frame CPU pack budget (< 0.15 ms/frame target, 10x CI guard)', async () => {
     const ring: RingSpec = { ...debugRing(), generator: 'terraced-garden-v1' };
     const scratch = createMeadowButterfliesScratch();
-    packMeadowButterfliesInto(ring, 1500, 0, 25, 'high', true, scratch, SUNLIT_MEADOW_SAMPLER);
+    const res1 = packMeadowButterfliesInto(
+      ring,
+      1500,
+      0,
+      25,
+      'high',
+      true,
+      scratch,
+      SUNLIT_MEADOW_SAMPLER,
+    );
+    const res2 = packMeadowButterfliesInto(
+      ring,
+      1500.25,
+      0,
+      25,
+      'high',
+      true,
+      scratch,
+      SUNLIT_MEADOW_SAMPLER,
+    );
+    expect(res1).toBe(scratch.result);
+    expect(res2).toBe(scratch.result);
+    expect(res2.cacheHit).toBe(true);
 
     // Real budget: < 0.15 ms/frame (10x CI wall-clock guard = 1.5 ms/frame)
     const bench = await measureBudget(() => {

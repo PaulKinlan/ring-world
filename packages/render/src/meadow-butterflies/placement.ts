@@ -206,6 +206,18 @@ export interface MeadowButterflyRecord {
 
 const MAX_CACHED_BUTTERFLIES = MEADOW_BUTTERFLIES_MAX_INSTANCES * 2;
 
+export interface PackMeadowButterfliesResult {
+  readonly visibleCount: number;
+  readonly cacheHit: boolean;
+  readonly skipReason: MeadowButterfliesSkipReason;
+}
+
+export interface MutablePackMeadowButterfliesResult {
+  visibleCount: number;
+  cacheHit: boolean;
+  skipReason: MeadowButterfliesSkipReason;
+}
+
 export interface MeadowButterfliesScratch {
   /** Preallocated packed instance buffer (`MAX_INSTANCES * 12` floats). */
   readonly packed: Float32Array;
@@ -213,11 +225,25 @@ export interface MeadowButterfliesScratch {
   readonly records: MeadowButterflyRecord[];
   /** Number of valid cached butterfly records. */
   recordCount: number;
-  /** Last ring/world fingerprint for cache invalidation. */
-  cacheKey: string;
+  /** Last cached cell ring scalars for zero-alloc invalidation. */
+  cacheCellSeed: bigint | number | null;
+  cacheCellCircM: number;
+  cacheCellWidthM: number;
+  cacheCellEnds: string;
+  cacheCellBands: number;
+  cacheCellGenerator: string;
+  cacheCellCondition: string;
   /** Last cached camera cell indices. */
   cacheCellS: number;
   cacheCellU: number;
+  /** Last cached ground ring scalars for zero-alloc AGL invalidation. */
+  cacheGroundSeed: bigint | number | null;
+  cacheGroundCircM: number;
+  cacheGroundWidthM: number;
+  cacheGroundEnds: string;
+  cacheGroundBands: number;
+  cacheGroundGenerator: string;
+  cacheGroundCondition: string;
   /** Last cached camera ground height (m) for warm-frame 0-probe AGL checks. */
   cacheCamGroundS: number;
   cacheCamGroundU: number;
@@ -228,6 +254,8 @@ export interface MeadowButterfliesScratch {
   /** Preallocated index arrays for zero-alloc distance selection. */
   readonly sortIdx: Int32Array;
   readonly sortDistSq: Float32Array;
+  /** Preallocated pack result struct mutated in-place (0 per-frame allocs). */
+  readonly result: MutablePackMeadowButterfliesResult;
 }
 
 export function createMeadowButterfliesScratch(): MeadowButterfliesScratch {
@@ -250,9 +278,22 @@ export function createMeadowButterfliesScratch(): MeadowButterfliesScratch {
     packed: new Float32Array(MEADOW_BUTTERFLIES_MAX_INSTANCES * MEADOW_BUTTERFLIES_INSTANCE_FLOATS),
     records,
     recordCount: 0,
-    cacheKey: '',
+    cacheCellSeed: null,
+    cacheCellCircM: Number.NaN,
+    cacheCellWidthM: Number.NaN,
+    cacheCellEnds: '',
+    cacheCellBands: 0,
+    cacheCellGenerator: '',
+    cacheCellCondition: '',
     cacheCellS: Number.NaN,
     cacheCellU: Number.NaN,
+    cacheGroundSeed: null,
+    cacheGroundCircM: Number.NaN,
+    cacheGroundWidthM: Number.NaN,
+    cacheGroundEnds: '',
+    cacheGroundBands: 0,
+    cacheGroundGenerator: '',
+    cacheGroundCondition: '',
     cacheCamGroundS: Number.NaN,
     cacheCamGroundU: Number.NaN,
     cacheCamGroundH: 0,
@@ -260,25 +301,48 @@ export function createMeadowButterfliesScratch(): MeadowButterfliesScratch {
     cacheValid: false,
     sortIdx: new Int32Array(MAX_CACHED_BUTTERFLIES),
     sortDistSq: new Float32Array(MAX_CACHED_BUTTERFLIES),
+    result: {
+      visibleCount: 0,
+      cacheHit: false,
+      skipReason: 'none',
+    },
   };
 }
 
-export interface PackMeadowButterfliesResult {
-  visibleCount: number;
-  cacheHit: boolean;
-  skipReason: MeadowButterfliesSkipReason;
+function writeMbPackResult(
+  out: MutablePackMeadowButterfliesResult,
+  visibleCount: number,
+  cacheHit: boolean,
+  skipReason: MeadowButterfliesSkipReason,
+): PackMeadowButterfliesResult {
+  out.visibleCount = visibleCount;
+  out.cacheHit = cacheHit;
+  out.skipReason = skipReason;
+  return out;
 }
 
-function ringCacheKey(ring: RingSpec): string {
-  return [
-    ring.seed.toString(),
-    ring.circumferenceM,
-    ring.widthM,
-    ring.ends ?? '',
-    ring.bands ?? 0,
-    ring.generator ?? '',
-    ring.condition ?? '',
-  ].join('|');
+function sameGroundRing(scratch: MeadowButterfliesScratch, ring: RingSpec): boolean {
+  return (
+    scratch.cacheGroundSeed === ring.seed &&
+    scratch.cacheGroundCircM === ring.circumferenceM &&
+    scratch.cacheGroundWidthM === ring.widthM &&
+    scratch.cacheGroundEnds === (ring.ends ?? '') &&
+    scratch.cacheGroundBands === (ring.bands ?? 0) &&
+    scratch.cacheGroundGenerator === (ring.generator ?? '') &&
+    scratch.cacheGroundCondition === (ring.condition ?? '')
+  );
+}
+
+function sameCellRing(scratch: MeadowButterfliesScratch, ring: RingSpec): boolean {
+  return (
+    scratch.cacheCellSeed === ring.seed &&
+    scratch.cacheCellCircM === ring.circumferenceM &&
+    scratch.cacheCellWidthM === ring.widthM &&
+    scratch.cacheCellEnds === (ring.ends ?? '') &&
+    scratch.cacheCellBands === (ring.bands ?? 0) &&
+    scratch.cacheCellGenerator === (ring.generator ?? '') &&
+    scratch.cacheCellCondition === (ring.condition ?? '')
+  );
 }
 
 /**
@@ -293,9 +357,8 @@ export function resolveMeadowButterfliesAglM(
   scratch: MeadowButterfliesScratch,
   heightSampler: MeadowButterfliesHeightSampler = defaultMeadowButterfliesHeightSampler,
 ): number {
-  const key = ringCacheKey(ring);
   const circumferenceM = ring.circumferenceM;
-  let needsGroundProbe = !scratch.cacheCamGroundValid || scratch.cacheKey !== key;
+  let needsGroundProbe = !scratch.cacheCamGroundValid || !sameGroundRing(scratch, ring);
   if (!needsGroundProbe && Number.isFinite(circumferenceM) && circumferenceM > 0) {
     const ds = wrapDeltaS(scratch.cacheCamGroundS, camAbsS, circumferenceM);
     const du = camU - scratch.cacheCamGroundU;
@@ -308,6 +371,13 @@ export function resolveMeadowButterfliesAglM(
     scratch.cacheCamGroundH = Number.isFinite(rawH) ? Math.max(0, rawH) : 0;
     scratch.cacheCamGroundS = camAbsS;
     scratch.cacheCamGroundU = camU;
+    scratch.cacheGroundSeed = ring.seed;
+    scratch.cacheGroundCircM = ring.circumferenceM;
+    scratch.cacheGroundWidthM = ring.widthM;
+    scratch.cacheGroundEnds = ring.ends ?? '';
+    scratch.cacheGroundBands = ring.bands ?? 0;
+    scratch.cacheGroundGenerator = ring.generator ?? '';
+    scratch.cacheGroundCondition = ring.condition ?? '';
     scratch.cacheCamGroundValid = true;
   }
   return camHM - scratch.cacheCamGroundH;
@@ -327,20 +397,21 @@ export function packMeadowButterfliesInto(
   enabled: boolean,
   scratch: MeadowButterfliesScratch,
   heightSampler: MeadowButterfliesHeightSampler = defaultMeadowButterfliesHeightSampler,
+  resultOut: MutablePackMeadowButterfliesResult = scratch.result,
 ): PackMeadowButterfliesResult {
   const staticSkip = meadowButterfliesStaticSkipReason(ring, enabled);
   if (staticSkip !== 'none') {
-    return { visibleCount: 0, cacheHit: false, skipReason: staticSkip };
+    return writeMbPackResult(resultOut, 0, false, staticSkip);
   }
 
   const aglM = resolveMeadowButterfliesAglM(ring, camAbsS, camU, camHM, scratch, heightSampler);
   if (!Number.isFinite(aglM) || aglM > MEADOW_BUTTERFLIES_MAX_AGL_M) {
-    return { visibleCount: 0, cacheHit: true, skipReason: 'high-altitude' };
+    return writeMbPackResult(resultOut, 0, true, 'high-altitude');
   }
 
   const circumferenceM = ring.circumferenceM;
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
-    return { visibleCount: 0, cacheHit: false, skipReason: 'no-meadow' };
+    return writeMbPackResult(resultOut, 0, false, 'no-meadow');
   }
 
   const cellsAround = Math.max(1, Math.round(circumferenceM / MEADOW_BUTTERFLIES_CELL_M));
@@ -348,16 +419,21 @@ export function packMeadowButterfliesInto(
   const wrappedCamS = floorMod(camAbsS, circumferenceM);
   const camCellS = Math.floor(wrappedCamS / actualCellS);
   const camCellU = Math.floor(camU / MEADOW_BUTTERFLIES_CELL_M);
-  const key = ringCacheKey(ring);
 
   const cacheHit =
     scratch.cacheValid &&
-    scratch.cacheKey === key &&
+    sameCellRing(scratch, ring) &&
     scratch.cacheCellS === camCellS &&
     scratch.cacheCellU === camCellU;
 
   if (!cacheHit) {
-    scratch.cacheKey = key;
+    scratch.cacheCellSeed = ring.seed;
+    scratch.cacheCellCircM = ring.circumferenceM;
+    scratch.cacheCellWidthM = ring.widthM;
+    scratch.cacheCellEnds = ring.ends ?? '';
+    scratch.cacheCellBands = ring.bands ?? 0;
+    scratch.cacheCellGenerator = ring.generator ?? '';
+    scratch.cacheCellCondition = ring.condition ?? '';
     scratch.cacheCellS = camCellS;
     scratch.cacheCellU = camCellU;
     scratch.cacheValid = true;
@@ -489,7 +565,7 @@ export function packMeadowButterfliesInto(
   }
 
   if (scratch.recordCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-meadow' };
+    return writeMbPackResult(resultOut, 0, cacheHit, 'no-meadow');
   }
 
   const maxR = MEADOW_BUTTERFLIES_MAX_RADIUS_M;
@@ -509,7 +585,7 @@ export function packMeadowButterfliesInto(
   }
 
   if (candidateCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-meadow' };
+    return writeMbPackResult(resultOut, 0, cacheHit, 'no-meadow');
   }
 
   const cap = MEADOW_BUTTERFLIES_CAPS[quality];
@@ -567,5 +643,5 @@ export function packMeadowButterfliesInto(
     packed[base + 11] = 0;
   }
 
-  return { visibleCount, cacheHit, skipReason: 'none' };
+  return writeMbPackResult(resultOut, visibleCount, cacheHit, 'none');
 }

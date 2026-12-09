@@ -371,7 +371,7 @@ export class SummitAlpenglowPass implements RenderPass {
 
     const shared = hifi.sharedColorPass;
     if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, drawW, drawH);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, bindGroup);
       shared.encoder.draw(6, pack.summitCount, 0, 0);
@@ -382,6 +382,7 @@ export class SummitAlpenglowPass implements RenderPass {
         this.#color.view = ctx.colorView;
         this.#depth.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(pass, targetW, targetH, ctx.width, ctx.height);
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, bindGroup);
         pass.draw(6, pack.summitCount, 0, 0);
