@@ -23,12 +23,14 @@ import {
   sampleLocalGrid,
   scoutCandidates,
 } from '@arcward/sim';
+import { heightAt } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import {
   createWorkerFrameCapture,
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
 import { buildWebMcpWorldCatalog, describeWebMcpHabitat } from './habitat.ts';
+import { buildWebMcpDetailedWorldCatalog, planWebMcpHabitatNavigation } from './navigation-v4.ts';
 import { planWebMcpRoute, type WebMcpPlanRouteTarget } from './route-planner.ts';
 import { planAutopilotTrajectory, type ShadowWorldCache } from './shadow-world.ts';
 import { buildWebMcpEnvironmentTelemetry, previewWebMcpWorldGenerator } from './telemetry.ts';
@@ -826,6 +828,94 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           });
           if (!preview.ok) return errResult(preview.error);
           return okResult(preview.result);
+        }),
+    },
+    {
+      name: 'arcward_get_world_catalog',
+      title: 'Get Dynamic World Generator Catalog & Active Habitat',
+      description:
+        "Dynamically reads @arcward/worldgen's live pluggable generator registry (id, label, summary, rim/caps support) and reports the active world's habitat class (Ringworld / Island Three / Rama), ends, bands, normalized Option B strip counts, and current land-vs-window strip classification.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_get_world_catalog', () => {
+          const limited = guardObserveRate('arcward_get_world_catalog');
+          if (limited) return limited;
+          return okResult(buildWebMcpDetailedWorldCatalog(rt.app));
+        }),
+    },
+    {
+      name: 'arcward_navigate_habitat',
+      title: 'Navigate Safely Across Ringworld or O’Neill Habitat',
+      description:
+        'Teleport-safe habitat navigation accepting { s?, u?, altitudeM?, mode?, avoidWindowStrips?, landStripIndex? }. Normalizes even & odd Option B bands (3L+3W), automatically snaps avoidWindowStrips!==false targets off glass window strips onto the nearest Land Strip interior, supports direct landStripIndex jumps, and clamps rim/end-cap/cylinder ceiling bounds.',
+      annotations: { readOnlyHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          s: { type: 'number' },
+          u: { type: 'number' },
+          altitudeM: { type: 'number' },
+          mode: { type: 'string', enum: ['walk', 'fly'] },
+          avoidWindowStrips: { type: 'boolean' },
+          landStripIndex: { type: 'integer', minimum: 0, maximum: 5 },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_navigate_habitat', () => {
+          const sim = rt.app?.sim;
+          const spec = rt.app?.spec;
+          if (!sim || !spec) return errResult('Ringworld or sim channel is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+
+          const s = readFiniteNumber(safeArgs, 's');
+          const u = readFiniteNumber(safeArgs, 'u');
+          const altitudeM = readFiniteNumber(safeArgs, 'altitudeM');
+          const landStripIndex = readFiniteNumber(safeArgs, 'landStripIndex');
+          const rawMode = safeArgs.mode;
+          if (rawMode !== undefined && rawMode !== 'walk' && rawMode !== 'fly') {
+            return errResult(`Unsupported mode "${String(rawMode)}". Expected "walk" or "fly".`);
+          }
+          const avoidWindowStrips =
+            safeArgs.avoidWindowStrips === undefined ? true : Boolean(safeArgs.avoidWindowStrips);
+
+          const live = rt.app.readLiveView?.();
+          const cur = rt.app.readCurrentView?.();
+          const currentPos = live?.pos ?? cur?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+          const curLook = live?.look ?? cur?.look ?? [0, 0];
+          const synced = rt.shadow.sync(rt.app);
+
+          const planned = planWebMcpHabitatNavigation(
+            spec,
+            currentPos,
+            {
+              ...(s !== undefined ? { s } : {}),
+              ...(u !== undefined ? { u } : {}),
+              ...(altitudeM !== undefined ? { altitudeM } : {}),
+              ...(rawMode !== undefined ? { mode: rawMode } : {}),
+              avoidWindowStrips,
+              ...(landStripIndex !== undefined ? { landStripIndex } : {}),
+            },
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          if (!planned.ok) return errResult(planned.error);
+
+          abortActiveMove();
+          sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: planned.result.mode });
+          sim.send({
+            v: PROTOCOL_VERSION,
+            type: 'teleport',
+            pos: planned.result.pos,
+            look: [curLook[0], curLook[1]],
+          });
+          return okResult(planned.result);
         }),
     },
   ];

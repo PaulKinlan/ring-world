@@ -85,8 +85,8 @@ describe('webmcp v2 (Chromium)', () => {
     const ctrl = attachWebMcp(app, { modelContext, now: () => clockMs });
 
     try {
-      expect(ctrl.tools.length).toBe(11);
-      expect(registered.length).toBe(11);
+      expect(ctrl.tools.length).toBe(13);
+      expect(registered.length).toBe(13);
 
       const pill = document.querySelector('.aw-webmcp-pill') as HTMLElement | null;
       expect(pill).not.toBeNull();
@@ -147,7 +147,7 @@ describe('webmcp v2 (Chromium)', () => {
       ctrl.stop();
     }
 
-    expect(unregistered.length).toBe(11);
+    expect(unregistered.length).toBe(13);
     expect(document.querySelector('.aw-webmcp-pill')).toBeNull();
   });
 });

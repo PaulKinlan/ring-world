@@ -285,6 +285,57 @@ export interface WebMcpProbeResponse {
   readonly probe: ShaderDebugProbe;
 }
 
+export type WebMcpHabitatClass = 'Ringworld' | 'Island Three' | 'Rama';
+
+export interface WebMcpWorldCatalogGeneratorEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly summary: string;
+  readonly supportsEnds: readonly RingEnds[];
+  readonly supportsRim: boolean;
+  readonly supportsCaps: boolean;
+  readonly defaultBands: number;
+}
+
+export interface WebMcpWorldCatalogActiveWorld {
+  readonly ring: string;
+  readonly habitatClass: WebMcpHabitatClass;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly normalizedStripCount: number;
+  readonly landStripCount: number;
+  readonly windowStripCount: number;
+  readonly generator: string;
+  readonly radiusM: number;
+  readonly interiorDiameterM: number;
+  readonly widthM: number;
+  readonly circumferenceM: number;
+  readonly gravityG: number;
+  readonly currentStripStatus: WebMcpHabitatStripStatus;
+  readonly currentStripIndex: number;
+}
+
+export interface WebMcpWorldCatalogResponse {
+  readonly generatorCount: number;
+  readonly generators: readonly WebMcpWorldCatalogGeneratorEntry[];
+  readonly activeWorld: WebMcpWorldCatalogActiveWorld | null;
+}
+
+export interface WebMcpNavigateHabitatResponse {
+  readonly mode: 'walk' | 'fly';
+  readonly pos: RingPos;
+  readonly s: number;
+  readonly u: number;
+  readonly h: number;
+  readonly habitatClass: WebMcpHabitatClass;
+  readonly stripStatus: WebMcpHabitatStripStatus;
+  readonly stripIndex: number;
+  readonly landStripIndex: number | null;
+  readonly snappedFromWindow: boolean;
+  readonly clampedU: boolean;
+  readonly clampedAltitude: boolean;
+}
+
 export interface WebMcpToolOutcomeMap {
   arcward_observe_surroundings: WebMcpObserveSurroundingsResponse;
   arcward_sample_local_grid: AgentLocalGrid;
@@ -297,6 +348,8 @@ export interface WebMcpToolOutcomeMap {
   arcward_plan_route: WebMcpPlanRouteResponse;
   arcward_get_environment_telemetry: WebMcpEnvironmentTelemetryResponse;
   arcward_preview_world_generator: WebMcpPreviewWorldGeneratorResponse;
+  arcward_get_world_catalog: WebMcpWorldCatalogResponse;
+  arcward_navigate_habitat: WebMcpNavigateHabitatResponse;
 }
 
 export type WebMcpToolName = keyof WebMcpToolOutcomeMap;

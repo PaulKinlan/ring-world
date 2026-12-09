@@ -11,6 +11,7 @@ import {
 } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import type { AgentLocalGrid } from '@arcward/sim';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import webMcpFlag, { WEBMCP_FLAG } from '../flags/webmcp.ts';
@@ -28,6 +29,7 @@ import {
   type WebMcpEnvironmentTelemetryResponse,
   type WebMcpLocomotionResponse,
   type WebMcpMoveResponse,
+  type WebMcpNavigateHabitatResponse,
   type WebMcpObserveSurroundingsResponse,
   type WebMcpPlanRouteResponse,
   type WebMcpPreviewWorldGeneratorResponse,
@@ -35,6 +37,7 @@ import {
   type WebMcpScoutResponse,
   type WebMcpStatusDetail,
   type WebMcpToolDefinition,
+  type WebMcpWorldCatalogResponse,
   type WebMcpWorldGeneratorsResponse,
 } from './types.ts';
 
@@ -308,8 +311,8 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     });
 
     expect(ctrl.registeredWithBrowser).toBe(true);
-    expect(ctrl.tools.length).toBe(11);
-    expect(registered.size).toBe(11);
+    expect(ctrl.tools.length).toBe(13);
+    expect(registered.size).toBe(13);
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
@@ -445,10 +448,10 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
 
-    // stop() aborts signals, calls unregisterTool for all 11 tools, removes pill, and rejects calls.
+    // stop() aborts signals, calls unregisterTool for all 13 tools, removes pill, and rejects calls.
     ctrl.stop();
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(unregistered.length).toBe(11);
+    expect(unregistered.length).toBe(13);
     expect(dom.isRemoved).toBe(true);
     expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
     const afterStop = await ctrl.invoke('arcward_observe_surroundings');
@@ -748,5 +751,99 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
 
     ctrl.stop();
     expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
+  });
+
+  it('supports WebMCP v4 arcward_get_world_catalog & arcward_navigate_habitat with Option B even/odd band normalization and window snapping', async () => {
+    const baseBanded = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const bandedSpec: RingSpec = {
+      ...baseBanded,
+      bands: 3, // odd bands=3 -> normalizes to 6 alternating 3L+3W strips!
+    };
+    const { app, simSent } = makeFakeApp('island-three-banded', {
+      specOverride: bandedSpec,
+    });
+    const dom = makeStubDom();
+    const clockMs = 10_000;
+
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      modelContext: null,
+      now: () => clockMs,
+    });
+
+    // 1. 12th tool: arcward_get_world_catalog dynamically reads live @arcward/worldgen registry.
+    const catRes = await ctrl.invoke('arcward_get_world_catalog', {});
+    expect(catRes.isError).toBeUndefined();
+    const cat = catRes.structuredContent as WebMcpWorldCatalogResponse;
+    const liveGens = listWorldGenerators();
+    expect(cat.generatorCount).toBe(liveGens.length);
+    expect(cat.generators.map((g) => g.id)).toEqual(liveGens.map((g) => g.id));
+    expect(cat.activeWorld?.habitatClass).toBe('Island Three');
+    expect(cat.activeWorld?.ends).toBe('caps');
+    expect(cat.activeWorld?.bands).toBe(3);
+    expect(cat.activeWorld?.normalizedStripCount).toBe(6);
+    expect(cat.activeWorld?.landStripCount).toBe(3);
+    expect(cat.activeWorld?.windowStripCount).toBe(3);
+
+    // 2. 13th tool: arcward_navigate_habitat snaps targets on Glass Window Strip 1 (s=5120 on C=20480)
+    //    cleanly onto an adjacent Land Strip interior when avoidWindowStrips defaults to true.
+    simSent.length = 0;
+    const snapRes = await ctrl.invoke('arcward_navigate_habitat', {
+      s: 5_120,
+      u: 100,
+      mode: 'walk',
+    });
+    expect(snapRes.isError).toBeUndefined();
+    const snapped = snapRes.structuredContent as WebMcpNavigateHabitatResponse;
+    expect(snapped.snappedFromWindow).toBe(true);
+    expect(snapped.stripStatus).toBe('land');
+    expect(snapped.landStripIndex).not.toBeNull();
+    expect(snapped.mode).toBe('walk');
+    expect(simSent.some((m) => m.type === 'setMode' && m.mode === 'walk')).toBe(true);
+    expect(simSent.some((m) => m.type === 'teleport')).toBe(true);
+
+    // 3. Direct jump to landStripIndex=2 lands squarely on Land Strip 2 (stripIndex=4).
+    simSent.length = 0;
+    const jumpRes = await ctrl.invoke('arcward_navigate_habitat', {
+      landStripIndex: 2,
+      mode: 'walk',
+    });
+    expect(jumpRes.isError).toBeUndefined();
+    const jumped = jumpRes.structuredContent as WebMcpNavigateHabitatResponse;
+    expect(jumped.snappedFromWindow).toBe(false);
+    expect(jumped.stripStatus).toBe('land');
+    expect(jumped.stripIndex).toBe(4);
+    expect(jumped.landStripIndex).toBe(2);
+
+    // 4. Fly mode with avoidWindowStrips=false permits flying over glass window strip while
+    //    clamping excessive altitude <= 0.85 * R and excessive |u| inside end-cap safety margin.
+    const flyRes = await ctrl.invoke('arcward_navigate_habitat', {
+      s: 5_120,
+      u: bandedSpec.widthM * 0.9,
+      altitudeM: bandedSpec.radiusM * 2,
+      mode: 'fly',
+      avoidWindowStrips: false,
+    });
+    expect(flyRes.isError).toBeUndefined();
+    const flown = flyRes.structuredContent as WebMcpNavigateHabitatResponse;
+    expect(flown.stripStatus).toBe('window');
+    expect(flown.snappedFromWindow).toBe(false);
+    expect(flown.clampedU).toBe(true);
+    expect(flown.clampedAltitude).toBe(true);
+    expect(flown.h).toBeLessThanOrEqual(bandedSpec.radiusM * 0.85 + 0.1);
+
+    // 5. Rejects out-of-range landStripIndex and respects human Pause / Take Over sovereignty.
+    const badStripRes = await ctrl.invoke('arcward_navigate_habitat', { landStripIndex: 5 });
+    expect(badStripRes.isError).toBe(true);
+
+    ctrl.setPaused(true);
+    const pausedNavRes = await ctrl.invoke('arcward_navigate_habitat', { landStripIndex: 0 });
+    expect(pausedNavRes.isError).toBe(true);
+
+    ctrl.stop();
   });
 });
