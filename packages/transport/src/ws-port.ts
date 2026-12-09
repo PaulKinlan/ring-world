@@ -2,6 +2,12 @@
 // (`docs/design/37-mcp-webmcp-and-shared-worlds.md`). Lets existing `Channel<In, Out>`
 // (`v: 1`, `rid`, `$reply`, timeouts, `AbortSignal`) run unchanged over Hibernating WebSockets
 // while also passing raw binary frames (e.g. 44-byte pose packets) with zero JSON overhead.
+import {
+  type LinkQualitySnapshot,
+  LinkQualityTracker,
+  ReconnectBackoff,
+  type ReconnectBackoffConfig,
+} from './link-quality.ts';
 import type { PortLike } from './port.ts';
 
 export const WS_READY_CONNECTING = 0;
@@ -43,6 +49,10 @@ export interface WebSocketPortOptions {
   readonly onError?: (err: Error, raw?: unknown) => void;
   /** Called once when the underlying WebSocket closes. */
   readonly onClose?: (code?: number, reason?: string) => void;
+  /** Optional external link-quality tracker (a bounded internal tracker is created by default). */
+  readonly linkQuality?: LinkQualityTracker;
+  /** Optional deterministic reconnect backoff config or instance. */
+  readonly reconnectBackoff?: ReconnectBackoff | ReconnectBackoffConfig;
 }
 
 function toUint8Array(data: unknown): Uint8Array | null {
@@ -74,6 +84,8 @@ export class WebSocketPort implements PortLike {
   readonly #deliverBinaryAsMessage: boolean;
   readonly #onError: (err: Error, raw?: unknown) => void;
   readonly #onClose: ((code?: number, reason?: string) => void) | undefined;
+  readonly #linkQuality: LinkQualityTracker;
+  readonly #reconnectBackoff: ReconnectBackoff;
   readonly #listeners = new Set<(ev: MessageEvent) => void>();
   readonly #queue: Array<string | Uint8Array> = [];
   #disposed = false;
@@ -102,6 +114,12 @@ export class WebSocketPort implements PortLike {
         : opts.onBinary === undefined;
     this.#onError = opts.onError ?? ((err) => console.error('[transport/ws]', err));
     this.#onClose = opts.onClose;
+    this.#linkQuality =
+      opts.linkQuality ?? new LinkQualityTracker({ connected: ws.readyState === WS_READY_OPEN });
+    this.#reconnectBackoff =
+      opts.reconnectBackoff instanceof ReconnectBackoff
+        ? opts.reconnectBackoff
+        : new ReconnectBackoff(opts.reconnectBackoff);
 
     if (opts.acceptSocket && typeof ws.accept === 'function') {
       ws.accept();
@@ -128,6 +146,31 @@ export class WebSocketPort implements PortLike {
 
   get disposed(): boolean {
     return this.#disposed;
+  }
+
+  /** Records a measured ping/pong round-trip time sample (ms) on this socket's link tracker. */
+  recordRttSample(rttMs: number): void {
+    this.#linkQuality.recordSample(rttMs);
+  }
+
+  /** Records a timed-out ping/heartbeat probe on this socket's link tracker. */
+  recordPingTimeout(): void {
+    this.#linkQuality.recordTimeout();
+  }
+
+  /** Returns the current EWMA RTT, jitter, packet-loss, and link-health snapshot. */
+  getLinkQuality(): LinkQualitySnapshot {
+    return this.#linkQuality.getSnapshot();
+  }
+
+  /** Computes the next deterministic capped exponential reconnect delay (ms) and increments attempts. */
+  nextReconnectDelayMs(): number {
+    return this.#reconnectBackoff.nextDelayMs();
+  }
+
+  /** Resets the reconnect backoff attempt counter cleanly. */
+  resetReconnectBackoff(): void {
+    this.#reconnectBackoff.reset();
   }
 
   postMessage(message: unknown, _transfer?: Transferable[]): void {
@@ -263,6 +306,7 @@ export class WebSocketPort implements PortLike {
   dispose(closeSocket = false, code = 1000, reason = ''): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#linkQuality.setConnected(false);
     this.#queue.length = 0;
     this.#listeners.clear();
     try {
@@ -301,6 +345,8 @@ export class WebSocketPort implements PortLike {
 
   readonly #handleOpen = (): void => {
     if (this.#disposed || this.#ws.readyState !== WS_READY_OPEN) return;
+    this.#linkQuality.setConnected(true);
+    this.#reconnectBackoff.reset();
     while (this.#queue.length > 0 && !this.#disposed && this.#ws.readyState === WS_READY_OPEN) {
       const next = this.#queue.shift();
       if (next === undefined) break;
@@ -323,6 +369,7 @@ export class WebSocketPort implements PortLike {
   };
 
   readonly #handleClose = (ev: unknown): void => {
+    this.#linkQuality.setConnected(false);
     this.#queue.length = 0;
     if (this.#notifiedClose) return;
     this.#notifiedClose = true;
