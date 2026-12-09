@@ -13,6 +13,11 @@ import { clamp, lerp } from '@arcward/detmath';
 import { deriveSeed, Pcg32 } from '@arcward/rng';
 import { type Biosphere, jitterRgb, mixRgb } from './biosphere.ts';
 import type { FloraBodyPlan, Habitat, Lineage, SurfaceKind, Symmetry } from './lineages.ts';
+import {
+  type BatchSpeciesRequest,
+  tryDeriveSingleSpeciesWasm,
+  tryDeriveSpeciesBatchWasm,
+} from './wasm/runtime.ts';
 
 export type EcologicalRole =
   | 'producer'
@@ -95,6 +100,8 @@ const EMPTY_SURVIVAL: SurvivalHooks = {
 };
 
 const VALID_ID_RE = /^[a-z][a-z0-9-]*$/;
+const DEFAULT_PROVINCE_STYLE_IDS: readonly string[] =
+  defaultProvinceStyles.length > 0 ? defaultProvinceStyles.map((s) => s.id) : ['default'];
 
 /** Normalizes a province style id to match `@arcward/content`'s plant-species slug schema. */
 export function sanitizeSlug(raw: string): string {
@@ -170,11 +177,7 @@ function buildPlantSpecies(
   rng: Pcg32,
 ): PlantSpecies {
   const isTree = variantIndex % 2 === 0;
-  const styleIds = style
-    ? [sanitizeSlug(style.id)]
-    : defaultProvinceStyles.length > 0
-      ? defaultProvinceStyles.map((s) => s.id)
-      : ['default'];
+  const styleIds = style ? [sanitizeSlug(style.id)] : DEFAULT_PROVINCE_STYLE_IDS.slice();
   const waterAffinity = clamp(moisture * 2 - 1, -1, 1);
   const materials = rootingMaterials(ruggedness, waterAffinity);
   const amp = clamp(finiteOr(style?.heightAmplitudeM ?? 320, 320), 40, 1200);
@@ -266,6 +269,80 @@ export function deriveSpecies(
       `deriveSpecies: variantIndex must be a non-negative integer, got ${variantIndex}`,
     );
   }
+  const wasm = tryDeriveSingleSpeciesWasm(
+    biosphere,
+    lineage,
+    variantIndex,
+    style,
+    DEFAULT_PROVINCE_STYLE_IDS,
+  );
+  if (wasm) return wasm;
+  return deriveSpeciesScalar(biosphere, lineage, variantIndex, style);
+}
+
+/** Batch-derives base and province-specialist species for `generateTreeOfLife`. */
+export function deriveTreeSpeciesBatch(
+  biosphere: Biosphere,
+  lineages: readonly Lineage[],
+  landFlora: readonly Lineage[],
+  styles: readonly ProvinceStyleData[],
+  lineagesInWasmMem: boolean,
+): { species: Species[]; flora: PlantSpecies[] } {
+  const primaryFlora = landFlora[0] as Lineage;
+  const requests: BatchSpeciesRequest[] = [];
+  for (let i = 0; i < lineages.length; i++) {
+    const lineage = lineages[i] as Lineage;
+    requests.push(
+      { lineageSlot: i, lineage, variantIndex: 0, styleSlot: 0, style: undefined },
+      { lineageSlot: i, lineage, variantIndex: 1, styleSlot: 0, style: undefined },
+    );
+  }
+  const landIndices = landFlora.map((l) => l.index);
+  for (let s = 0; s < styles.length; s++) {
+    const style = styles[s] as ProvinceStyleData;
+    const clade = landFlora[s % landFlora.length] ?? primaryFlora;
+    const cladeSlot = landIndices[s % landIndices.length] ?? primaryFlora.index;
+    requests.push(
+      { lineageSlot: cladeSlot, lineage: clade, variantIndex: 0, styleSlot: s + 1, style },
+      { lineageSlot: cladeSlot, lineage: clade, variantIndex: 1, styleSlot: s + 1, style },
+    );
+  }
+
+  const batch = tryDeriveSpeciesBatchWasm(
+    biosphere,
+    lineages,
+    styles,
+    requests,
+    DEFAULT_PROVINCE_STYLE_IDS,
+    lineagesInWasmMem,
+  );
+  if (batch) {
+    const flora: PlantSpecies[] = [];
+    for (let i = 0; i < batch.length; i++) {
+      const p = batch[i]?.plant;
+      if (p) flora.push(p);
+    }
+    return { species: batch, flora };
+  }
+
+  const species: Species[] = [];
+  const flora: PlantSpecies[] = [];
+  for (let i = 0; i < requests.length; i++) {
+    const r = requests[i];
+    if (!r) continue;
+    const sp = deriveSpeciesScalar(biosphere, r.lineage, r.variantIndex, r.style);
+    species.push(sp);
+    if (sp.plant) flora.push(sp.plant);
+  }
+  return { species, flora };
+}
+
+function deriveSpeciesScalar(
+  biosphere: Biosphere,
+  lineage: Lineage,
+  variantIndex: number,
+  style?: ProvinceStyleData,
+): Species {
   const styleKey = style?.id ?? 'base';
   const seed = deriveSeed(lineage.seed, 'species', variantIndex, styleKey);
   const rng = new Pcg32(seed);
