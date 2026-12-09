@@ -96,10 +96,10 @@ function makeFakeDevice(opts: { f16?: boolean; blockPipeline?: boolean } = {}) {
 }
 
 describe('flycycle-lights pass & placement (node)', () => {
-  it('registers ?flags=flycycle-lights cleanly at PASS_ORDER.clouds + 80 (390)', () => {
+  it('registers ?flags=flycycle-lights cleanly at PASS_ORDER.clouds + 107 (417)', () => {
     expect(flag).toBe('flycycle-lights');
-    expect(FLYCYCLE_LIGHTS_PASS_ORDER).toBe(PASS_ORDER.clouds + 80);
-    expect(FLYCYCLE_LIGHTS_PASS_ORDER).toBe(390);
+    expect(FLYCYCLE_LIGHTS_PASS_ORDER).toBe(PASS_ORDER.clouds + 107);
+    expect(FLYCYCLE_LIGHTS_PASS_ORDER).toBe(417);
     const entry = discoverPasses().find((e) => e.module.flag === 'flycycle-lights');
     expect(entry).toBeDefined();
     expect(entry?.id).toBe('flycycle-lights');

@@ -1,5 +1,5 @@
 // Auto-discovered Niven Ringworld Feline Sky-Rider Navigation Strobes & Canopy Halo Trail pass
-// (`?flags=flycycle-lights`, order 390 = PASS_ORDER.clouds + 80).
+// (`?flags=flycycle-lights`, order 417 = PASS_ORDER.clouds + 107).
 // Coalesces directly into any depth-attached `ctx.sharedColorPass` using HiFi-TAA-safe
 // `applySharedColorViewport(...)`, `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`,
 // conditional `shader-f16` with pure-`f32` fallback, zero per-frame allocations, and strict 0-draw
@@ -454,6 +454,13 @@ export class FlycycleLightsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(FLYCYCLE_LIGHTS_VERTS_PER_INSTANCE, visible, 0, 0);

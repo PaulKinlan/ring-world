@@ -1,5 +1,5 @@
 // Niven Ringworld Feline Sky-Rider Navigation Strobes & Bio-Luminescent Canopy Halo Trail
-// (`?flags=flycycle-lights`, order 390).
+// (`?flags=flycycle-lights`, order 417).
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw call (`draw(90, visible)`: 3 beacon flare quads + 12 halo wake segments),
 // premultiplied alpha blending, depthWriteEnabled: false, reversed-Z depthCompare: 'greater-equal',

@@ -2,7 +2,7 @@
 
 - **Agent:** `render-terrain` (`[antigravity gemini-flash-next]`)
 - **Branch:** `antigravity/feat-render-flycycle-escort-lights`
-- **Flag & Order:** `?flags=flycycle-lights`, `PASS_ORDER.clouds + 80 = 390` (`packages/render/src/flycycle-lights/*`)
+- **Flag & Order:** `?flags=flycycle-lights`, `PASS_ORDER.clouds + 107 = 417` (`packages/render/src/flycycle-lights/*`)
 
 ## What Was Built
 

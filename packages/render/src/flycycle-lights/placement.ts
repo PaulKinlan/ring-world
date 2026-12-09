@@ -1,5 +1,5 @@
 // Deterministic wrap-safe placement for Niven Ringworld Feline Sky-Rider Navigation Strobes
-// & Bio-Luminescent Canopy Halo Trail (`?flags=flycycle-lights`, order 390 = PASS_ORDER.clouds + 80).
+// & Bio-Luminescent Canopy Halo Trail (`?flags=flycycle-lights`, order 417 = PASS_ORDER.clouds + 107).
 // Concentric radial scan around camera (360-degree symmetrical coverage across open rings
 // 85-720 m and O'Neill cylinders 0.08-0.36 * R), Option B glass window exclusion via
 // `windowBandPairCount`, full salted 32-bit `mixHashU32` PRNG, and zero per-frame allocations.
@@ -10,10 +10,10 @@ import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../s
 export const FLYCYCLE_LIGHTS_FLAG = 'flycycle-lights';
 
 /**
- * Pass order: unused slot `PASS_ORDER.clouds + 80 = 390` (strictly disjoint from `380..388`
+ * Pass order: unused slot `PASS_ORDER.clouds + 107 = 417` (strictly disjoint from `411..416`
  * and strictly before `PASS_ORDER.resolve` 800).
  */
-export const FLYCYCLE_LIGHTS_PASS_ORDER = PASS_ORDER.clouds + 80; // 390
+export const FLYCYCLE_LIGHTS_PASS_ORDER = PASS_ORDER.clouds + 107; // 417
 
 /** Nominal aerial patrol corridor cell spacing (metres) on open rings. */
 export const FLYCYCLE_LIGHTS_CELL_M = 1408;
