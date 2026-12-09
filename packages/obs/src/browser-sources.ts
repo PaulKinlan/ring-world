@@ -159,12 +159,23 @@ export function observeMemory(): Stop {
     measureUserAgentSpecificMemory?: () => Promise<{ bytes: number }>;
   };
   if (!globalThis.crossOriginIsolated || !p.measureUserAgentSpecificMemory) return () => {};
+  let stopped = false;
   const measure = () => {
-    p.measureUserAgentSpecificMemory?.().then(
-      (m) => obs.gauge('mem.ua.bytes', m.bytes),
-      () => {},
-    );
+    if (stopped) return;
+    try {
+      p.measureUserAgentSpecificMemory?.().then(
+        (m) => {
+          if (!stopped && m && typeof m.bytes === 'number') obs.gauge('mem.ua.bytes', m.bytes);
+        },
+        () => {},
+      );
+    } catch {
+      // Ignore synchronous SecurityError / NotAllowedError from memory API.
+    }
   };
   const id = setInterval(measure, MEMORY_EVERY_MS);
-  return () => clearInterval(id);
+  return () => {
+    stopped = true;
+    clearInterval(id);
+  };
 }

@@ -126,7 +126,7 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   function write(records: ObsRecord[], c: ObsContext): void {
-    for (const s of sinks) {
+    for (const s of [...sinks]) {
       try {
         s.write(records, c);
       } catch (e) {
@@ -176,6 +176,7 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   function receive(incoming: ObsRecord[]): void {
+    if (closed) return;
     const records = prepareRecords(incoming);
     const latest = history[history.length - 1]?.from ?? 0;
     if (records.every((r) => recordTime(r) >= latest)) {
@@ -200,6 +201,7 @@ export function startHub(opts: HubOptions): Hub {
   function addPort(port: MessagePort): void {
     if (stopped) return;
     port.onmessage = (ev: MessageEvent) => {
+      if (stopped) return;
       const m = ev.data;
       if (isMessage(m) && m.type === 'obs') receive(m.records);
     };
@@ -208,7 +210,7 @@ export function startHub(opts: HubOptions): Hub {
 
   function flushNow(final = false): void {
     flushAll();
-    for (const s of sinks) {
+    for (const s of [...sinks]) {
       try {
         s.flush?.(final);
       } catch (e) {
@@ -223,6 +225,7 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   let stopped = false;
+  let closed = false;
 
   attachLocal(receive);
   for (const p of opts.ports) addPort(p);
@@ -279,6 +282,8 @@ export function startHub(opts: HubOptions): Hub {
       if (stopped) return;
       stopped = true;
       crashReplayProvider = null;
+      for (const p of ports) p.onmessage = null;
+      ports.length = 0;
       for (const s of stops) {
         try {
           s();
@@ -287,15 +292,15 @@ export function startHub(opts: HubOptions): Hub {
         }
       }
       flushNow(true);
-      for (const s of sinks) {
+      attachLocal(undefined);
+      closed = true;
+      for (const s of [...sinks]) {
         try {
           s.close?.();
         } catch (e) {
           console.error(`[obs] sink ${s.name} close failed`, e);
         }
       }
-      for (const p of ports) p.onmessage = null;
-      attachLocal(undefined);
     },
   };
 }

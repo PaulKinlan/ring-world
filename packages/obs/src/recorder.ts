@@ -43,6 +43,8 @@ let sampled = true;
 let timer: ReturnType<typeof setInterval> | undefined;
 let lastHistFlush = 0;
 
+/** Distinct span names kept before overflowing to `obs.other` (fits Uint16Array indices). */
+export const MAX_SPAN_NAMES = 0xffff;
 const nameIds = new Map<string, number>();
 const names: string[] = [];
 
@@ -74,6 +76,15 @@ const origin = perf.timeOrigin;
 function nameId(name: string): number {
   let id = nameIds.get(name);
   if (id === undefined) {
+    if (names.length >= MAX_SPAN_NAMES) {
+      let other = nameIds.get('obs.other');
+      if (other === undefined) {
+        other = names.length;
+        names.push('obs.other');
+        nameIds.set('obs.other', other);
+      }
+      return other;
+    }
     id = names.length;
     names.push(name);
     nameIds.set(name, id);
@@ -130,6 +141,8 @@ export function stopObs(): void {
   for (let i = 0; i < OPEN_SLOTS; i++) freeSlots[i] = OPEN_SLOTS - 1 - i;
   freeTop = OPEN_SLOTS;
   slotBusy.fill(0);
+  names.length = 0;
+  nameIds.clear();
   pending = [];
   hists.clear();
   counts.clear();
@@ -295,9 +308,10 @@ export const obs = {
       return;
     }
     const t0 = openT0[slot] ?? 0;
+    const d = perf.now() - t0;
     spanName[spanLen] = openName[slot] ?? 0;
     spanT0[spanLen] = t0;
-    spanD[spanLen] = perf.now() - t0;
+    spanD[spanLen] = Number.isFinite(d) && d > 0 ? d : 0;
     spanLen++;
   },
 
@@ -315,7 +329,9 @@ export const obs = {
   count(name: string, v: number): void {
     if (!active || !Number.isFinite(v)) return;
     if (gauges.size > 0) gauges.delete(name);
-    counts.set(name, (counts.get(name) ?? 0) + v);
+    const next = (counts.get(name) ?? 0) + v;
+    if (!Number.isFinite(next)) return;
+    counts.set(name, next);
   },
 
   /** Sets an instantaneous gauge; only the latest value per flush interval is sent. */

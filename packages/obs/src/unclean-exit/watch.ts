@@ -272,6 +272,8 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
   let lastBeatAt = Number.NEGATIVE_INFINITY;
   let timer: ReturnType<typeof setInterval> | undefined;
   let releaseLock: (() => void) | undefined;
+  let lockGen = 0;
+  let lockPending = false;
   const pendingRechecks = new Set<ReturnType<typeof setTimeout>>();
 
   // Passively capture latest memory counter figures (e.g. `mem.ua.bytes`) emitted through obs.
@@ -289,7 +291,9 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
   hub.addSink(memSink);
 
   function acquireOwnLock(): void {
-    if (!locks || releaseLock) return;
+    if (!locks || releaseLock || lockPending) return;
+    const gen = ++lockGen;
+    lockPending = true;
     try {
       void locks
         .request(
@@ -297,7 +301,8 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
           {},
           () =>
             new Promise<void>((resolve) => {
-              if (stopped || hidden) {
+              if (gen === lockGen) lockPending = false;
+              if (stopped || hidden || gen !== lockGen) {
                 resolve();
                 return;
               }
@@ -307,19 +312,24 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
               };
             }),
         )
-        .catch(() => {});
+        .catch(() => {
+          if (gen === lockGen) lockPending = false;
+        });
     } catch {
-      // Ignore lock acquisition errors.
+      if (gen === lockGen) lockPending = false;
     }
   }
 
   function dropOwnLock(): void {
+    lockGen++;
+    lockPending = false;
     releaseLock?.();
   }
 
   function writeMarker(force = false): void {
     if (stopped || hidden) return;
     const t = Math.round(now());
+    if (!Number.isFinite(t)) return;
     if (!force && t - lastBeatAt < intervalMs) return;
     lastBeatAt = t;
     let replay: string | undefined;
