@@ -46,6 +46,8 @@ export type BuildEditAction = (typeof BUILD_EDIT_ACTIONS)[number];
 export type SharedEditAction = DigEditAction | BuildEditAction;
 export type SharedEditAuthorKind = 'human' | 'agent';
 export type SharedEditActivityFilter = 'all' | 'agent' | 'human';
+export type SharedEditCategoryFilter = 'all' | 'pins' | 'notes' | 'routes';
+export type SharedEditCategory = Exclude<SharedEditCategoryFilter, 'all'>;
 
 export interface SharedEditAttribution {
   readonly kind: SharedEditAuthorKind;
@@ -205,21 +207,116 @@ export function classifySharedEditAuthor(
   return { kind: 'human', badgeLabel: 'Explorer', displayAuthor: clean || 'explorer' };
 }
 
-/** Filters & sorts shared-edit entries newest-first by author kind (`all` | `agent` | `human`). */
+const NOTE_ENTITY_RE = /(?:^|[-_:.])(note|sign|log|plaque|memo|journal)(?:$|[-_:.0-9])/i;
+const ROUTE_ENTITY_RE = /(?:^|[-_:.])(route|path|trail|road|bridge|circuit|way)(?:$|[-_:.0-9])/i;
+const PIN_ENTITY_RE = /(?:^|[-_:.])(pin|beacon|cairn|marker|landmark)(?:$|[-_:.0-9])/i;
+
+/** Classifies a shared edit into a user-facing category (`pins` | `notes` | `routes`). */
+export function classifySharedEditCategory(
+  entry: Pick<SharedEditOverlayEntry, 'kind' | 'action' | 'entityId' | 'payload'>,
+): SharedEditCategory {
+  const eid = typeof entry.entityId === 'string' ? entry.entityId : '';
+  if (NOTE_ENTITY_RE.test(eid)) return 'notes';
+  if (ROUTE_ENTITY_RE.test(eid)) return 'routes';
+  if (PIN_ENTITY_RE.test(eid)) return 'pins';
+  if (entry.kind === 'dig') return 'routes';
+  const partKind =
+    entry.payload && typeof entry.payload === 'object' && 'partKind' in entry.payload
+      ? String((entry.payload as { partKind?: unknown }).partKind ?? '')
+      : '';
+  if (partKind === 'beacon-mount' || partKind === 'pillar') return 'pins';
+  if (
+    partKind === 'ramp' ||
+    partKind === 'stair' ||
+    partKind === 'floor' ||
+    partKind === 'foundation'
+  ) {
+    return 'routes';
+  }
+  return 'notes';
+}
+
+/**
+ * Filters & sorts shared-edit entries newest-first by author kind (`all` | `agent` | `human`),
+ * optional category (`all` | `pins` | `notes` | `routes`), and optional case-insensitive search query.
+ */
 export function filterSharedEditEntries(
   entries: readonly SharedEditOverlayEntry[],
   filter: SharedEditActivityFilter,
+  category: SharedEditCategoryFilter = 'all',
+  rawQuery = '',
 ): SharedEditOverlayEntry[] {
+  const q = rawQuery.trim().toLowerCase();
   const filtered = entries.filter((entry) => {
-    if (filter === 'all') return true;
     const attr = classifySharedEditAuthor(entry.authorId, entry.authorKind);
-    return attr.kind === filter;
+    if (filter !== 'all' && attr.kind !== filter) return false;
+    const cat = classifySharedEditCategory(entry);
+    if (category !== 'all' && cat !== category) return false;
+    if (!q) return true;
+    const partKind =
+      entry.payload && typeof entry.payload === 'object' && 'partKind' in entry.payload
+        ? String((entry.payload as { partKind?: unknown }).partKind ?? '')
+        : '';
+    const material =
+      entry.payload && typeof entry.payload === 'object' && 'material' in entry.payload
+        ? String((entry.payload as { material?: unknown }).material ?? '')
+        : '';
+    const haystack =
+      `${entry.entityId} ${entry.kind} ${entry.action} ${entry.authorId} ${attr.displayAuthor} ${attr.badgeLabel} ${cat} ${partKind} ${material}`.toLowerCase();
+    return haystack.includes(q);
   });
   filtered.sort((a, b) => {
     if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
     return (b.seq ?? -1) - (a.seq ?? -1);
   });
   return filtered;
+}
+
+/** Builds a clean shareable Markdown/plain summary of shared edits, counts, categories & active filters. */
+export function buildSharedEditsSummaryText(
+  status: SharedEditsStatus,
+  entries: readonly SharedEditOverlayEntry[],
+  opts: {
+    readonly authorFilter?: SharedEditActivityFilter;
+    readonly categoryFilter?: SharedEditCategoryFilter;
+    readonly query?: string;
+  } = {},
+): string {
+  const authorFilter = opts.authorFilter ?? 'all';
+  const categoryFilter = opts.categoryFilter ?? 'all';
+  const query = opts.query?.trim() ?? '';
+  const visible = filterSharedEditEntries(entries, authorFilter, categoryFilter, query);
+  let pins = 0;
+  let notes = 0;
+  let routes = 0;
+  for (const op of entries) {
+    const cat = classifySharedEditCategory(op);
+    if (cat === 'pins') pins += 1;
+    else if (cat === 'routes') routes += 1;
+    else notes += 1;
+  }
+  const ring = status.ringKey || 'ring-unknown';
+  const mode = status.sharedMode
+    ? `Shared /w/ (${status.online ? 'online' : 'offline'})`
+    : 'Local /r/';
+  const lines: string[] = [
+    `# Arcward Shared Edits Summary — ${ring}`,
+    `Mode: ${mode} | Pending: ${status.pendingCount} | Synced: ${status.syncedCount} | Rolled back: ${status.rolledBackCount}`,
+    `Categories: ${pins} Pins · ${notes} Notes · ${routes} Routes | Showing: ${visible.length}/${entries.length} (author=${authorFilter}, category=${categoryFilter}${query ? `, q="${query}"` : ''})`,
+  ];
+  if (visible.length === 0) {
+    lines.push('Edits: (none matching current filters)');
+  } else {
+    lines.push('Edits:');
+    for (const op of visible.slice(0, 12)) {
+      const attr = classifySharedEditAuthor(op.authorId, op.authorKind);
+      const cat = classifySharedEditCategory(op);
+      lines.push(
+        `- [${attr.badgeLabel}] [${cat}] ${op.kind}:${op.action} ${op.entityId} — ${attr.displayAuthor} (${op.state})`,
+      );
+    }
+  }
+  return lines.join('\n');
 }
 
 /**

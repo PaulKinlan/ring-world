@@ -1,0 +1,461 @@
+// Auto-discovered thermal-circling broad-winged raptors pass
+// (`?flags=thermal-eagles`, order 389 = PASS_ORDER.clouds + 79).
+// Coalesces directly into depth-attached `ctx.sharedColorPass` with HiFi-TAA-safe
+// `applySharedColorViewport`, reversed-Z `depthCompare: 'greater-equal'` (`depthWriteEnabled: false`,
+// never sampling writable depth), `shader-f16` + `f32`, strict `0`-draw / `0`-`writeBuffer`
+// fast-skips on inactive, night (`sunElevRad < 0.08`), barren-biome (`glacial-icecap-v1`,
+// `salt-flats-v1`, or `luminositySun < 0.25`), airless (`<= 0.02`), wrecked, no-thermals,
+// or zero-viewport, strict O'Neill Option B glass window-strip exclusion (`±orbitRadiusM`),
+// zero per-frame heap allocations, and exact `0`-px `prefers-reduced-motion` freeze.
+import {
+  absS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
+import { composeWgsl } from '../wgsl/index.ts';
+import {
+  createThermalEaglesScratch,
+  defaultThermalEaglesHeightSampler,
+  packThermalEaglesInto,
+  THERMAL_EAGLES_CAPS,
+  THERMAL_EAGLES_FLAG,
+  THERMAL_EAGLES_FROZEN_TIME_S,
+  THERMAL_EAGLES_INSTANCE_BYTES,
+  THERMAL_EAGLES_MAX_INSTANCES,
+  THERMAL_EAGLES_PASS_ORDER,
+  type ThermalEaglesHeightSampler,
+  type ThermalEaglesPassStats,
+  thermalEaglesStaticSkipReason,
+} from './placement.ts';
+import thermalEaglesBodyWgsl from './thermal-eagles.wgsl?raw';
+
+/** Feature flag gating thermal-circling broad-winged raptors. */
+export const flag = THERMAL_EAGLES_FLAG;
+
+const TE_F32_ALIASES = [
+  'alias tef16 = f32;',
+  'alias tevec2 = vec2<f32>;',
+  'alias tevec3 = vec3<f32>;',
+  'alias tevec4 = vec4<f32>;',
+].join('\n');
+
+const TE_F16_ALIASES = [
+  'enable f16;',
+  'alias tef16 = f16;',
+  'alias tevec2 = vec2<f16>;',
+  'alias tevec3 = vec3<f16>;',
+  'alias tevec4 = vec4<f16>;',
+].join('\n');
+
+/**
+ * Composes WGSL for `ThermalEaglesPass`, enabling `shader-f16` packed varyings when supported
+ * by the adapter (`f32` fallback for SwiftShader / non-f16).
+ */
+export function buildThermalEaglesShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? TE_F16_ALIASES : TE_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    thermalEaglesBodyWgsl,
+  );
+}
+
+/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
+export const THERMAL_EAGLES_SHADER_WGSL = buildThermalEaglesShaderWgsl(false);
+
+const TE_PARAMS_FLOATS = 12;
+const TE_PARAMS_BYTES = TE_PARAMS_FLOATS * 4;
+/** WCAG-calm HDR per-channel ceiling (`<= 0.46`). */
+export const THERMAL_EAGLES_HDR_CAP = 0.46;
+/** Minimum sun visibility / elevation (`0.08 rad`) for sunlit thermal updraft columns. */
+export const THERMAL_EAGLES_MIN_SUN_VISIBLE = 0.06;
+export const THERMAL_EAGLES_MIN_SUN_ELEV_RAD = 0.08;
+
+// Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x0008;
+const BUFFER_USAGE_UNIFORM = 0x0040;
+const BUFFER_USAGE_STORAGE = 0x0080;
+
+export interface ThermalEaglesDebugOverride {
+  readonly sunVisible?: number;
+  readonly sunDirLocal?: readonly [number, number, number];
+}
+
+function clamp01(v: number): number {
+  return Math.min(1, Math.max(0, v));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+export class ThermalEaglesPass implements RenderPass {
+  readonly name = 'thermal-eagles';
+  readonly order = THERMAL_EAGLES_PASS_ORDER;
+
+  readonly stats: ThermalEaglesPassStats = {
+    lastVisibleCount: 0,
+    lastDrawCalls: 0,
+    lastCoalesced: false,
+    lastCacheHit: false,
+    lastSkippedReason: 'no-thermals',
+    lastBindGroupRebuilds: 0,
+  };
+
+  #initToken = 0;
+  #destroyed = false;
+  #device: GPUDevice | null = null;
+  #ring: RingSpec | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #instanceBuffer: GPUBuffer | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+
+  #enabled = true;
+  #reducedMotion = false;
+  #heightSampler: ThermalEaglesHeightSampler = defaultThermalEaglesHeightSampler;
+  #debugOverride: ThermalEaglesDebugOverride | null = null;
+
+  readonly #scratch = createThermalEaglesScratch();
+  readonly #paramsData = new Float32Array(TE_PARAMS_FLOATS);
+  readonly #lightSample = createLightSample();
+
+  setEnabled(enabled: boolean): void {
+    this.#enabled = Boolean(enabled);
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  setHeightSampler(sampler: ThermalEaglesHeightSampler | null): void {
+    this.#heightSampler = sampler ?? defaultThermalEaglesHeightSampler;
+    this.#scratch.cacheValid = false;
+  }
+
+  setDebugOverride(override: ThermalEaglesDebugOverride | null): void {
+    this.#debugOverride = override;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.#destroyed = false;
+    const token = ++this.#initToken;
+    this.#device = device;
+    this.#ring = ring;
+    this.#scratch.cacheValid = false;
+
+    const useF16 = device.features?.has('shader-f16') ?? false;
+    const module = device.createShaderModule({
+      label: 'thermal-eagles-wgsl',
+      code: buildThermalEaglesShaderWgsl(useF16),
+    });
+
+    const layout = device.createBindGroupLayout({
+      label: 'thermal-eagles-bgl',
+      entries: [
+        {
+          binding: 0,
+          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        {
+          binding: 1,
+          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        {
+          binding: 2,
+          visibility: SHADER_STAGE_VERTEX,
+          buffer: { type: 'read-only-storage' },
+        },
+      ],
+    });
+
+    const pipelineLayout = device.createPipelineLayout({
+      label: 'thermal-eagles-pl',
+      bindGroupLayouts: [layout],
+    });
+
+    const pipeline = await device.createRenderPipelineAsync({
+      label: 'thermal-eagles-pipeline',
+      layout: pipelineLayout,
+      vertex: {
+        module,
+        entryPoint: 'vsMain',
+      },
+      fragment: {
+        module,
+        entryPoint: 'fsMain',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              // Premultiplied alpha composite onto scene color
+              color: {
+                srcFactor: 'one',
+                dstFactor: 'one-minus-src-alpha',
+                operation: 'add',
+              },
+              alpha: {
+                srcFactor: 'one',
+                dstFactor: 'one-minus-src-alpha',
+                operation: 'add',
+              },
+            },
+          },
+        ],
+      },
+      primitive: {
+        topology: 'triangle-list',
+        cullMode: 'none',
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      },
+    });
+
+    if (this.#destroyed || token !== this.#initToken) {
+      return;
+    }
+
+    const instanceBuffer = device.createBuffer({
+      label: 'thermal-eagles-instances',
+      size: THERMAL_EAGLES_MAX_INSTANCES * THERMAL_EAGLES_INSTANCE_BYTES,
+      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+    });
+    const paramsBuffer = device.createBuffer({
+      label: 'thermal-eagles-params',
+      size: TE_PARAMS_BYTES,
+      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+    });
+
+    this.#instanceBuffer?.destroy();
+    this.#paramsBuffer?.destroy();
+    this.#layout = layout;
+    this.#pipeline = pipeline;
+    this.#instanceBuffer = instanceBuffer;
+    this.#paramsBuffer = paramsBuffer;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+    this.#scratch.cacheValid = false;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.stats.lastCacheHit = false;
+
+    if (
+      this.#destroyed ||
+      !this.#device ||
+      !this.#pipeline ||
+      !this.#layout ||
+      !this.#instanceBuffer ||
+      !this.#paramsBuffer
+    ) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+
+    if (ctx.width <= 0 || ctx.height <= 0) {
+      this.stats.lastSkippedReason = 'zero-viewport';
+      return;
+    }
+
+    const ring = this.#ring ?? ctx.ring;
+    const staticSkip = thermalEaglesStaticSkipReason(ring, this.#enabled);
+    if (staticSkip !== 'none') {
+      this.stats.lastSkippedReason = staticSkip;
+      return;
+    }
+
+    const camAbsS = absS(ctx.view);
+    const camU = ctx.view.u;
+    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+
+    // Resolve sunlit thermal updraft gating before terrain probes so night frames skip with 0 work.
+    let sunVisible = 1;
+    let sunDx = 0.34;
+    let sunDy = 0.22;
+    let sunDz = 0.91;
+    if (this.#debugOverride) {
+      if (this.#debugOverride.sunVisible !== undefined) {
+        sunVisible = clamp01(this.#debugOverride.sunVisible);
+      }
+      if (this.#debugOverride.sunDirLocal) {
+        [sunDx, sunDy, sunDz] = this.#debugOverride.sunDirLocal;
+      }
+    } else {
+      lightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample);
+      sunVisible = clamp01(this.#lightSample.sunVisible);
+      sunDx = this.#lightSample.sunDirLocal[0];
+      sunDy = this.#lightSample.sunDirLocal[1];
+      sunDz = this.#lightSample.sunDirLocal[2];
+    }
+
+    const sLen = Math.hypot(sunDx, sunDy, sunDz);
+    if (sLen > 1e-5) {
+      sunDx /= sLen;
+      sunDy /= sLen;
+      sunDz /= sLen;
+    }
+
+    const sunElevRad = Math.asin(Math.max(-1, Math.min(1, sunDz)));
+    if (
+      sunVisible <= THERMAL_EAGLES_MIN_SUN_VISIBLE ||
+      sunElevRad < THERMAL_EAGLES_MIN_SUN_ELEV_RAD
+    ) {
+      this.stats.lastSkippedReason = 'night';
+      return;
+    }
+
+    const quality: 'low' | 'high' = ctx.quality === 'low' ? 'low' : 'high';
+    const packed = packThermalEaglesInto(
+      ring,
+      camAbsS,
+      camU,
+      quality,
+      this.#enabled,
+      this.#scratch,
+      this.#heightSampler,
+    );
+    this.stats.lastCacheHit = packed.cacheHit;
+
+    if (packed.visibleCount <= 0) {
+      this.stats.lastSkippedReason = packed.skipReason;
+      return;
+    }
+
+    const simTimeS = this.#reducedMotion ? THERMAL_EAGLES_FROZEN_TIME_S : safeTimeS;
+    const daylight = smoothstep(0.08, 0.32, sunElevRad) * smoothstep(0.06, 0.28, sunVisible);
+    const goldenFactor =
+      (1 - smoothstep(0.1, 0.4, sunElevRad)) * smoothstep(0.08, 0.16, sunElevRad);
+
+    const starRgb = ring.star?.colorRGB;
+    const sr = Number.isFinite(starRgb?.[0]) ? (starRgb?.[0] ?? 1.0) : 1.0;
+    const sg = Number.isFinite(starRgb?.[1]) ? (starRgb?.[1] ?? 0.96) : 0.96;
+    const sb = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
+
+    const p = this.#paramsData;
+    p[0] = simTimeS;
+    p[1] = sunVisible;
+    p[2] = THERMAL_EAGLES_HDR_CAP;
+    p[3] = daylight;
+    p[4] = sunDx;
+    p[5] = sunDy;
+    p[6] = sunDz;
+    p[7] = goldenFactor;
+    p[8] = sr;
+    p[9] = sg;
+    p[10] = sb;
+    p[11] = 0;
+
+    // Upload only packed visible instances + 48 B params uniform.
+    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p.buffer, p.byteOffset, TE_PARAMS_BYTES);
+    const uploadBytes = packed.visibleCount * THERMAL_EAGLES_INSTANCE_BYTES;
+    this.#device.queue.writeBuffer(
+      this.#instanceBuffer,
+      0,
+      this.#scratch.packed.buffer,
+      this.#scratch.packed.byteOffset,
+      uploadBytes,
+    );
+
+    if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
+      this.#bindGroup = this.#device.createBindGroup({
+        label: 'thermal-eagles-bg',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: this.#paramsBuffer } },
+          { binding: 2, resource: { buffer: this.#instanceBuffer } },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.stats.lastBindGroupRebuilds++;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+
+    if (shared?.hasDepth) {
+      applySharedColorViewport(
+        shared.encoder,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      shared.encoder.setPipeline(this.#pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(6, packed.visibleCount, 0, 0);
+      this.stats.lastCoalesced = true;
+    } else {
+      const pass = ctx.encoder.beginRenderPass({
+        label: 'thermal-eagles-standalone',
+        colorAttachments: [
+          {
+            view: ctx.colorView,
+            loadOp: 'load',
+            storeOp: 'store',
+          },
+        ],
+        depthStencilAttachment: {
+          view: ctx.depthView,
+          depthReadOnly: true,
+        },
+      });
+      try {
+        pass.setPipeline(this.#pipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.draw(6, packed.visibleCount, 0, 0);
+      } finally {
+        pass.end();
+      }
+      this.stats.lastCoalesced = false;
+    }
+
+    this.stats.lastVisibleCount = packed.visibleCount;
+    this.stats.lastDrawCalls = 1;
+    this.stats.lastSkippedReason = 'none';
+  }
+
+  destroy(): void {
+    this.#destroyed = true;
+    this.#initToken++;
+    this.#instanceBuffer?.destroy();
+    this.#paramsBuffer?.destroy();
+    this.#instanceBuffer = null;
+    this.#paramsBuffer = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#device = null;
+  }
+}
+
+const createThermalEaglesPass: RenderPassFactory = () => new ThermalEaglesPass();
+
+export default createThermalEaglesPass;
+export { THERMAL_EAGLES_CAPS, TILE_BASE_M };
