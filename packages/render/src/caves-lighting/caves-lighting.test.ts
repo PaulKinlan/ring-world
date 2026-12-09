@@ -276,8 +276,12 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
   });
 
   it('guards singular clip.w, zero-length normalizations, decayM divisor, and partial targets fallback (#1497)', async () => {
-    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('abs(clip.w) > 1e-6');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('if (abs(clip.w) <= 1e-6)');
     expect(CAVES_LIGHTING_SHADER_WGSL).toContain('fn safeNormalize(');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain(
+      'let rayDir = safeNormalize(rayWorld, vec3<f32>(1.0, 0.0, 0.0));',
+    );
+    expect(CAVES_LIGHTING_SHADER_WGSL).not.toContain('inverseSqrt(rayLen2)');
     expect(CAVES_LIGHTING_SHADER_WGSL).not.toContain('normalize(-pC)');
     expect(CAVES_LIGHTING_SHADER_WGSL).not.toContain(
       'normalize(vec3<f32>(shOrig.x - pC.x, shOrig.y - pC.y, topH - pC.z))',

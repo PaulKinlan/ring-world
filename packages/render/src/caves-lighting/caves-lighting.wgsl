@@ -55,7 +55,10 @@ fn unprojectPixel(coord: vec2<i32>, depth: f32, invDims: vec2<f32>) -> vec3<f32>
   let ndcX = ((f32(coord.x) + 0.5) * invDims.x) * 2.0 - 1.0;
   let ndcY = 1.0 - ((f32(coord.y) + 0.5) * invDims.y) * 2.0;
   let clip = frame.invViewProj * vec4<f32>(ndcX, ndcY, depth, 1.0);
-  return select(vec3<f32>(0.0), clip.xyz / clip.w, abs(clip.w) > 1e-6);
+  if (abs(clip.w) <= 1e-6) {
+    return vec3<f32>(0.0);
+  }
+  return clip.xyz / clip.w;
 }
 
 fn reconstructSurfaceNormal(
@@ -106,8 +109,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let hasSurface = sceneDepth > 1e-6;
 
   let rayWorld = unprojectPixel(px, 0.5, invDims);
-  let rayLen2 = dot(rayWorld, rayWorld);
-  let rayDir = select(vec3<f32>(1.0, 0.0, 0.0), rayWorld * inverseSqrt(rayLen2), rayLen2 > 1e-10);
+  let rayDir = safeNormalize(rayWorld, vec3<f32>(1.0, 0.0, 0.0));
 
   let shaftCount = min(u32(cl.counts.x + 0.5), 8u);
   let pointCount = min(u32(cl.counts.y + 0.5), 4u);
