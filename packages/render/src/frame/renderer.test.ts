@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NoWebGpuError } from '../device/device.ts';
+import { resolveInternalSize } from './hifi-hooks.ts';
 import type { PassEntry } from './passes.ts';
 import { Renderer } from './renderer.ts';
 
@@ -336,5 +337,333 @@ describe('Renderer.resize and #setup() OOM rollback (#926)', () => {
     expect(fake.unconfigured).toBe(1);
     expect(fake.deviceDestroyed).toBe(1);
     expect(r.device).toBeNull();
+  });
+});
+
+describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInternalSize guards (#1768)', () => {
+  const prevStage = globalThis.GPUShaderStage;
+  const prevBufUsage = globalThis.GPUBufferUsage;
+  const prevTexUsage = globalThis.GPUTextureUsage;
+  const prevMapMode = globalThis.GPUMapMode;
+
+  beforeEach(() => {
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      MAP_READ: 0x0001,
+      COPY_SRC: 0x0004,
+      COPY_DST: 0x0008,
+      UNIFORM: 0x0040,
+      QUERY_RESOLVE: 0x0200,
+    };
+    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = {
+      COPY_SRC: 0x01,
+      TEXTURE_BINDING: 0x04,
+      RENDER_ATTACHMENT: 0x10,
+    };
+    (globalThis as { GPUMapMode?: unknown }).GPUMapMode = { READ: 1 };
+  });
+
+  afterEach(() => {
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBufUsage;
+    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTexUsage;
+    (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMapMode;
+  });
+
+  function makeFrameCapableFakeGpu(
+    opts: {
+      timestamps?: boolean;
+      failQuerySetDestroy?: boolean;
+      failUniformDestroy?: boolean;
+      failUnconfigure?: boolean;
+      failDeviceDestroy?: boolean;
+      failUnmapOnce?: boolean;
+      failSubmitOnce?: boolean;
+    } = {},
+  ) {
+    let failUnmapRemaining = opts.failUnmapOnce ? 1 : 0;
+    let failSubmitRemaining = opts.failSubmitOnce ? 1 : 0;
+    const stats = {
+      querySetDestroyed: 0,
+      uniformDestroyed: 0,
+      stagingDestroyed: 0,
+      texturesDestroyed: 0,
+      unconfigured: 0,
+      deviceDestroyed: 0,
+      mapAsyncCalls: 0,
+      resolveQuerySetCalls: 0,
+      lastUniformF32: null as Float32Array | null,
+    };
+    const features = new Set<string>(opts.timestamps ? ['timestamp-query'] : []);
+    const device = {
+      features,
+      limits: { maxTextureDimension2D: 4096 },
+      lost: new Promise<GPUDeviceLostInfo>(() => {}),
+      queue: {
+        writeBuffer(
+          _buffer: GPUBuffer,
+          _offset: number,
+          data: BufferSource,
+          byteOffset = 0,
+          size?: number,
+        ) {
+          if (data instanceof ArrayBuffer) {
+            const len = size ?? data.byteLength - byteOffset;
+            stats.lastUniformF32 = new Float32Array(data.slice(byteOffset, byteOffset + len));
+          }
+        },
+        submit() {
+          if (failSubmitRemaining > 0) {
+            failSubmitRemaining--;
+            throw new Error('simulated submit failure');
+          }
+        },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      pushErrorScope() {},
+      popErrorScope: () => Promise.resolve(null),
+      createBuffer(desc: GPUBufferDescriptor) {
+        const label = desc.label ?? '';
+        const backing = new ArrayBuffer(Math.max(256, desc.size));
+        return {
+          label,
+          size: desc.size,
+          mapAsync() {
+            stats.mapAsyncCalls++;
+            return Promise.resolve();
+          },
+          getMappedRange() {
+            return backing;
+          },
+          unmap() {
+            if (label === 'postcard-readback' && failUnmapRemaining > 0) {
+              failUnmapRemaining--;
+              throw new Error('device lost during unmap');
+            }
+          },
+          destroy() {
+            if (label === 'frame uniforms') {
+              stats.uniformDestroyed++;
+              if (opts.failUniformDestroy) throw new Error('uniform destroy failed');
+            } else if (label === 'postcard-readback') {
+              stats.stagingDestroyed++;
+            }
+          },
+        } as unknown as GPUBuffer;
+      },
+      createTexture(desc: GPUTextureDescriptor) {
+        const sz = desc.size as GPUExtent3DDict;
+        return {
+          width: sz.width,
+          height: sz.height ?? 1,
+          createView() {
+            return {} as GPUTextureView;
+          },
+          destroy() {
+            stats.texturesDestroyed++;
+          },
+        } as unknown as GPUTexture;
+      },
+      createCommandEncoder() {
+        return {
+          beginRenderPass() {
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw() {},
+              end() {},
+            } as unknown as GPURenderPassEncoder;
+          },
+          beginComputePass() {
+            return { end() {} } as unknown as GPUComputePassEncoder;
+          },
+          copyTextureToBuffer() {},
+          resolveQuerySet() {
+            stats.resolveQuerySetCalls++;
+          },
+          copyBufferToBuffer() {},
+          finish() {
+            return {} as GPUCommandBuffer;
+          },
+        } as unknown as GPUCommandEncoder;
+      },
+      createBindGroupLayout() {
+        return {} as GPUBindGroupLayout;
+      },
+      createBindGroup() {
+        return {} as GPUBindGroup;
+      },
+      createShaderModule() {
+        return {} as GPUShaderModule;
+      },
+      createPipelineLayout() {
+        return {} as GPUPipelineLayout;
+      },
+      createRenderPipeline() {
+        return {} as GPURenderPipeline;
+      },
+      createQuerySet() {
+        return {
+          destroy() {
+            stats.querySetDestroyed++;
+            if (opts.failQuerySetDestroy) throw new Error('querySet destroy failed');
+          },
+        } as unknown as GPUQuerySet;
+      },
+      destroy() {
+        stats.deviceDestroyed++;
+        if (opts.failDeviceDestroy) throw new Error('device destroy failed');
+      },
+    } as unknown as GPUDevice;
+
+    const adapter = {
+      features,
+      limits: device.limits,
+      info: { vendor: 'test', architecture: 'test', device: 'test', description: 'test' },
+      requestDevice: () => Promise.resolve(device),
+    } as unknown as GPUAdapter;
+
+    const gpu = {
+      requestAdapter: () => Promise.resolve(adapter),
+      getPreferredCanvasFormat: () => 'bgra8unorm',
+    } as unknown as GPU;
+
+    const canvas = {
+      width: 64,
+      height: 32,
+      getContext() {
+        return {
+          configure() {},
+          unconfigure() {
+            stats.unconfigured++;
+            if (opts.failUnconfigure) throw new Error('unconfigure failed');
+          },
+          getCurrentTexture() {
+            return {
+              width: 64,
+              height: 32,
+              createView() {
+                return {} as GPUTextureView;
+              },
+            } as unknown as GPUTexture;
+          },
+        };
+      },
+    } as unknown as OffscreenCanvas;
+
+    return { gpu, canvas, stats };
+  }
+
+  it('resolveInternalSize guards non-finite or non-positive maxDim and output extents', () => {
+    const out = new Int32Array(2);
+    resolveInternalSize(1280, 720, 'hero', null, 16, Number.NaN, out);
+    expect(out[0]).toBe(1280);
+    expect(out[1]).toBe(720);
+
+    resolveInternalSize(1280, 720, 'hero', { internalScale: () => 0.75 }, 16, 0, out);
+    expect(out[0]).toBeGreaterThanOrEqual(1);
+    expect(out[1]).toBeGreaterThanOrEqual(1);
+
+    resolveInternalSize(Number.NaN, -50, 'laptop', { internalScale: () => 0.8 }, 16, -10, out);
+    expect(out[0]).toBe(1);
+    expect(out[1]).toBe(1);
+  });
+
+  it('destroy() isolates throwing resource cleanups and still tears down uniform buffer, output, and device', async () => {
+    const fake = makeFrameCapableFakeGpu({
+      timestamps: true,
+      failQuerySetDestroy: true,
+      failUniformDestroy: true,
+      failUnconfigure: true,
+      failDeviceDestroy: true,
+    });
+    const r = new Renderer({
+      canvas: fake.canvas,
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: fake.gpu,
+    });
+    await r.start();
+    expect(() => r.destroy()).not.toThrow();
+    expect(fake.stats.querySetDestroyed).toBe(1);
+    expect(fake.stats.uniformDestroyed).toBe(1);
+    expect(fake.stats.unconfigured).toBe(1);
+    expect(fake.stats.deviceDestroyed).toBe(1);
+    expect(r.device).toBeNull();
+  });
+
+  it('captureOneShot() still destroys staging buffer/tempOut and clears #capturing when unmap() throws', async () => {
+    const fake = makeFrameCapableFakeGpu({ failUnmapOnce: true });
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: fake.gpu,
+    });
+    try {
+      await r.start();
+      const first = await r.captureOneShot({ scale: 1 });
+      expect(first.width).toBe(32);
+      expect(first.height).toBe(16);
+      expect(fake.stats.stagingDestroyed).toBe(1);
+      // Must NOT stay wedged with 'frame capture already in progress'.
+      const second = await r.captureOneShot({ scale: 1 });
+      expect(second.width).toBe(32);
+      expect(fake.stats.stagingDestroyed).toBe(2);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it('frame() aborts GpuTimer on post-begin hook throw and queue.submit() throw, and guards non-finite jitter/nowMs', async () => {
+    const fake = makeFrameCapableFakeGpu({ timestamps: true, failSubmitOnce: true });
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'high',
+      passes: [],
+      gpu: fake.gpu,
+    });
+    try {
+      await r.start();
+      r.setRing(debugRing());
+      r.setFrameHooks({
+        jitter(_idx, _w, _h, _q, out2) {
+          out2[0] = Number.NaN;
+          out2[1] = Number.POSITIVE_INFINITY;
+        },
+      });
+      // Frame 1: queue.submit() throws after timer setup; must not wedge #encoding or leak timer slot.
+      expect(() => r.frame(Number.NaN)).toThrow('simulated submit failure');
+
+      // Throw inside a post-tonemap hook on timed frame #4 -> timer.abort() must free the readback slot.
+      let shouldThrowHook = false;
+      const removeHook = r.addPostToneMapHook(() => {
+        if (shouldThrowHook) throw new Error('hook boom');
+      });
+      r.frame(16);
+      r.frame(32);
+      shouldThrowHook = true;
+      expect(() => r.frame(48)).toThrow('hook boom');
+      shouldThrowHook = false;
+      removeHook();
+
+      // Next 4 frames (including timed frame #8) execute cleanly with finite uniforms.
+      for (let i = 0; i < 4; i++) {
+        r.frame(64 + i * 16);
+      }
+      expect(fake.stats.resolveQuerySetCalls).toBeGreaterThanOrEqual(1);
+      expect(fake.stats.mapAsyncCalls).toBeGreaterThanOrEqual(1);
+      expect(fake.stats.lastUniformF32).not.toBeNull();
+      const uploaded = fake.stats.lastUniformF32 as Float32Array;
+      for (let i = 0; i < uploaded.length; i++) {
+        expect(Number.isFinite(uploaded[i])).toBe(true);
+      }
+    } finally {
+      r.destroy();
+    }
   });
 });
