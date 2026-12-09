@@ -8,18 +8,26 @@ import type { FlightAutopilotHeightSampler } from '@arcward/sim';
 import type { App, AppRingUpdate } from '../app.ts';
 import { isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
+  applyAutopilotAltitudePreset,
+  applyAutopilotHeadingSnap,
   buildAutopilotTelemetry,
   createFlightAutopilotSession,
   engageAutopilotPreset,
+  FLIGHT_AUTOPILOT_ALTITUDE_PRESETS,
+  FLIGHT_AUTOPILOT_HEADING_SNAPS,
   FLIGHT_AUTOPILOT_HOTKEY_LABEL,
   FLIGHT_AUTOPILOT_PRESETS,
+  type FlightAutopilotAltitudePresetId,
+  type FlightAutopilotHeadingSnapId,
   type FlightAutopilotPose,
   type FlightAutopilotPresetId,
   type FlightAutopilotTelemetry,
   type FlightAutopilotYieldReason,
+  getFlightAutopilotAltitudePreset,
   getFlightAutopilotPreset,
   isAutopilotManualOverrideKey,
   isPointerDragOverThreshold,
+  resolveAutopilotAltitudePresetM,
   shouldToggleFlightAutopilotKey,
   stepAutopilotSession,
 } from './model.ts';
@@ -31,9 +39,13 @@ export interface FlightAutopilotController {
   readonly open: boolean;
   readonly active: boolean;
   readonly preset: FlightAutopilotPresetId;
+  readonly altitudePreset: FlightAutopilotAltitudePresetId | null;
+  readonly headingSnap: FlightAutopilotHeadingSnapId | null;
   readonly stayOnLandStrip: boolean;
   setOpen(next: boolean): void;
   setPreset(preset: FlightAutopilotPresetId): void;
+  setAltitudePreset(id: FlightAutopilotAltitudePresetId): number;
+  snapHeading(id: FlightAutopilotHeadingSnapId): void;
   setStayOnLandStrip(next: boolean): void;
   disengage(reason?: FlightAutopilotYieldReason): void;
   step(dtS?: number): FlightAutopilotPose | null;
@@ -87,14 +99,17 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
 }
 .aw-fa-pill:hover,
 .aw-fa-btn:hover,
+.aw-fa-chip:hover,
 .aw-fa-quick-off:hover {
   background: rgba(24, 42, 74, 0.96);
   border-color: rgba(125, 211, 252, 0.85);
 }
 .aw-fa-pill:focus-visible,
 .aw-fa-btn:focus-visible,
+.aw-fa-chip:focus-visible,
 .aw-fa-quick-off:focus-visible,
-.aw-fa-switch:focus-visible {
+.aw-fa-switch:focus-visible,
+.aw-fa-close:focus-visible {
   outline: 2px solid #7ee7ff;
   outline-offset: 2px;
 }
@@ -120,7 +135,9 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 .aw-fa-quick-off[hidden],
-.aw-fa-strip-row[hidden] {
+.aw-fa-strip-row[hidden],
+.aw-fa-corridor[hidden],
+.aw-fa-chip[hidden] {
   display: none;
 }
 .aw-fa-dialog {
@@ -191,6 +208,88 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   font-weight: 400;
   color: #dbeafe;
 }
+.aw-fa-section {
+  margin-top: 12px;
+}
+.aw-fa-section-label {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #bae6fd;
+}
+.aw-fa-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.aw-fa-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(125, 211, 252, 0.36);
+  background: rgba(18, 30, 52, 0.94);
+  color: #f0f6fc;
+  font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.aw-fa-chip[aria-pressed="true"] {
+  background: #0e6f8c;
+  border-color: #7ee7ff;
+  color: #ffffff;
+}
+.aw-fa-corridor {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.32);
+  background: rgba(14, 24, 42, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.aw-fa-corridor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-fa-strip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font: 700 12px/1.2 system-ui, -apple-system, sans-serif;
+  background: #064e3b;
+  color: #d1fae5;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+}
+.aw-fa-strip-badge[data-strip-kind="window"] {
+  background: #78350f;
+  color: #fef3c7;
+  border-color: rgba(251, 191, 36, 0.65);
+}
+.aw-fa-corridor-layout {
+  font: 600 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #bae6fd;
+}
+.aw-fa-guard-text {
+  font-size: 12px;
+  color: #e2e8f0;
+}
+.aw-fa-guard-text[data-guard-state="steering"] {
+  color: #fde68a;
+  font-weight: 600;
+}
 .aw-fa-close {
   appearance: none;
   border: 1px solid rgba(125, 211, 252, 0.36);
@@ -254,6 +353,7 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
 @media (prefers-reduced-motion: reduce) {
   .aw-fa-pill,
   .aw-fa-btn,
+  .aw-fa-chip,
   .aw-fa-quick-off {
     transition: none;
   }
@@ -263,7 +363,10 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   .aw-fa-quick-off,
   .aw-fa-dialog,
   .aw-fa-btn,
+  .aw-fa-chip,
   .aw-fa-close,
+  .aw-fa-corridor,
+  .aw-fa-strip-badge,
   .aw-fa-strip-row,
   .aw-fa-switch,
   .aw-fa-telemetry {
@@ -272,6 +375,7 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
     border-color: CanvasText;
   }
   .aw-fa-btn[aria-pressed="true"],
+  .aw-fa-chip[aria-pressed="true"],
   .aw-fa-switch[aria-checked="true"] {
     background: Highlight;
     color: HighlightText;
@@ -409,11 +513,18 @@ export function attachFlightAutopilot(
   let pillLabelEl: HTMLSpanElement | null = null;
   let quickOffBtn: HTMLButtonElement | null = null;
   let dialogEl: HTMLDialogElement | null = null;
+  let corridorEl: HTMLDivElement | null = null;
+  let stripBadgeEl: HTMLSpanElement | null = null;
+  let corridorLayoutEl: HTMLSpanElement | null = null;
+  let guardStatusEl: HTMLDivElement | null = null;
   let stripRowEl: HTMLDivElement | null = null;
   let stripSwitchBtn: HTMLButtonElement | null = null;
   let telemetryEl: HTMLDivElement | null = null;
   let statusEl: HTMLParagraphElement | null = null;
   const modeButtons = new Map<FlightAutopilotPresetId, HTMLButtonElement>();
+  const altitudeButtons = new Map<FlightAutopilotAltitudePresetId, HTMLButtonElement>();
+  const headingButtons = new Map<FlightAutopilotHeadingSnapId, HTMLButtonElement>();
+  let lastAnnouncedStripKey = '';
 
   const setStatus = (msg: string): void => {
     if (statusEl) statusEl.textContent = msg;
@@ -446,8 +557,13 @@ export function attachFlightAutopilot(
   };
 
   const syncUi = (): void => {
+    if (session.preset === 'off') {
+      const livePose = readCurrentPose();
+      session.pos = livePose.pos;
+    }
     const t = buildAutopilotTelemetry(session, activeSpec);
     const meta = getFlightAutopilotPreset(t.preset);
+    const isCylinder = activeSpec?.ends === 'caps';
 
     if (pillBtn) {
       pillBtn.dataset.active = t.active ? 'true' : 'false';
@@ -465,6 +581,43 @@ export function attachFlightAutopilot(
     for (const [id, btn] of modeButtons) {
       btn.setAttribute('aria-pressed', id === t.preset ? 'true' : 'false');
     }
+    for (const [id, btn] of altitudeButtons) {
+      const altMeta = getFlightAutopilotAltitudePreset(id);
+      if (altMeta.cylinderOnly) {
+        btn.hidden = !isCylinder;
+        if (isCylinder) {
+          const resolvedM = resolveAutopilotAltitudePresetM(id, activeSpec);
+          btn.textContent = `${altMeta.label} (${resolvedM.toLocaleString('en-US')} m)`;
+        }
+      }
+      btn.setAttribute('aria-pressed', id === t.altitudePresetId ? 'true' : 'false');
+    }
+    for (const [id, btn] of headingButtons) {
+      btn.setAttribute('aria-pressed', id === t.headingSnapId ? 'true' : 'false');
+    }
+    if (corridorEl) {
+      corridorEl.hidden = !t.corridor.supported;
+    }
+    if (stripBadgeEl && t.corridor.supported) {
+      stripBadgeEl.dataset.stripKind = t.corridor.stripKind;
+      stripBadgeEl.textContent = t.corridor.stripLabel;
+    }
+    if (corridorLayoutEl && t.corridor.supported) {
+      corridorLayoutEl.textContent = `Option B · ${t.corridor.layoutLabel}`;
+    }
+    if (guardStatusEl && t.corridor.supported) {
+      guardStatusEl.dataset.guardState = t.corridor.guardStatus;
+      guardStatusEl.textContent = t.corridor.guardLabel;
+    }
+    if (t.corridor.supported) {
+      const stripKey = `${t.corridor.stripKind}:${t.corridor.stripIndex}:${t.corridor.guardStatus}`;
+      if (t.active && lastAnnouncedStripKey && lastAnnouncedStripKey !== stripKey) {
+        setStatus(`O’Neill Corridor: ${t.corridor.stripLabel} — ${t.corridor.guardLabel}.`);
+      }
+      lastAnnouncedStripKey = stripKey;
+    } else {
+      lastAnnouncedStripKey = '';
+    }
     if (stripRowEl) {
       stripRowEl.hidden = !t.supportsLandStrip;
     }
@@ -474,9 +627,11 @@ export function attachFlightAutopilot(
     }
     if (telemetryEl) {
       const guardsText = t.activeGuards.length > 0 ? ` · Guards: ${t.activeGuards.join(', ')}` : '';
+      const targetText = t.active && t.altitudePresetId ? ` (Target ${t.targetAglM} m)` : '';
+      const stripText = t.corridor.supported ? ` · ${t.corridor.stripLabel}` : '';
       telemetryEl.textContent = t.active
-        ? `Mode: ${meta.shortLabel} · AGL ${t.aglM} m · Alt ${t.altitudeM} m · ${t.speedMps} m/s · HDG ${String(t.headingDeg).padStart(3, '0')}°${guardsText}`
-        : `Standby · Alt ${t.altitudeM} m · Ready for terrain-following cruise${t.supportsLandStrip ? ' (O’Neill corridor armed)' : ''}`;
+        ? `Mode: ${meta.shortLabel} · AGL ${t.aglM} m${targetText} · Alt ${t.altitudeM} m · ${t.speedMps} m/s · HDG ${String(t.headingDeg).padStart(3, '0')}°${stripText}${guardsText}`
+        : `Standby · Alt ${t.altitudeM} m · Ready for terrain-following cruise${t.corridor.supported ? ` (${t.corridor.stripLabel} · ${t.corridor.layoutLabel})` : ''}`;
     }
   };
 
@@ -564,6 +719,42 @@ export function attachFlightAutopilot(
         : 'O’Neill corridor guard: free flight across window strips enabled.',
     );
     syncUi();
+  };
+
+  const setAltitudePreset = (id: FlightAutopilotAltitudePresetId): number => {
+    if (stopped) return 0;
+    activeSpec = app?.spec ?? activeSpec;
+    if (!activeSpec) return 0;
+    if (session.preset === 'off') {
+      ensureHeightSamplerLoaded(activeSpec);
+      engageAutopilotPreset(session, 'scenic', activeSpec, readCurrentPose());
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+    }
+    const targetM = applyAutopilotAltitudePreset(session, id, activeSpec);
+    const meta = getFlightAutopilotAltitudePreset(id);
+    setStatus(`Altitude preset set: ${meta.label} (target ${targetM.toLocaleString('en-US')} m).`);
+    syncUi();
+    startLoop();
+    return targetM;
+  };
+
+  const snapHeading = (id: FlightAutopilotHeadingSnapId): void => {
+    if (stopped) return;
+    activeSpec = app?.spec ?? activeSpec;
+    if (!activeSpec) return;
+    const prevAltId = session.altitudePresetId;
+    const prevAltOverride = session.targetAglOverrideM;
+    if (session.preset === 'off' || session.preset === 'orbit') {
+      ensureHeightSamplerLoaded(activeSpec);
+      engageAutopilotPreset(session, 'scenic', activeSpec, readCurrentPose());
+      session.altitudePresetId = prevAltId;
+      session.targetAglOverrideM = prevAltOverride;
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+    }
+    const snap = applyAutopilotHeadingSnap(session, id);
+    setStatus(`Heading snapped: ${snap.label} (${String(snap.headingDeg).padStart(3, '0')}°).`);
+    syncUi();
+    startLoop();
   };
 
   const setOpen = (next: boolean): void => {
@@ -738,6 +929,78 @@ export function attachFlightAutopilot(
       modesGrid.appendChild(btn);
     }
 
+    const altSection = doc.createElement('div');
+    altSection.className = 'aw-fa-section';
+    altSection.dataset.section = 'altitude-presets';
+    const altLabel = doc.createElement('h3');
+    altLabel.className = 'aw-fa-section-label';
+    altLabel.textContent = '1-Click Altitude Presets';
+    const altRow = doc.createElement('div');
+    altRow.className = 'aw-fa-chip-row';
+    altRow.setAttribute('role', 'group');
+    altRow.setAttribute('aria-label', '1-Click Altitude Presets');
+    for (const altPreset of FLIGHT_AUTOPILOT_ALTITUDE_PRESETS) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-fa-chip';
+      btn.dataset.altitudePreset = altPreset.id;
+      btn.title = altPreset.description;
+      btn.textContent = altPreset.label;
+      btn.setAttribute('aria-pressed', 'false');
+      if (altPreset.cylinderOnly) btn.hidden = true;
+      btn.addEventListener('click', () => setAltitudePreset(altPreset.id));
+      altitudeButtons.set(altPreset.id, btn);
+      altRow.appendChild(btn);
+    }
+    altSection.append(altLabel, altRow);
+
+    const headingSection = doc.createElement('div');
+    headingSection.className = 'aw-fa-section';
+    headingSection.dataset.section = 'heading-snaps';
+    const headingLabel = doc.createElement('h3');
+    headingLabel.className = 'aw-fa-section-label';
+    headingLabel.textContent = 'Cardinal Heading Snaps';
+    const headingRow = doc.createElement('div');
+    headingRow.className = 'aw-fa-chip-row';
+    headingRow.setAttribute('role', 'group');
+    headingRow.setAttribute('aria-label', 'Cardinal Heading Snaps');
+    for (const snap of FLIGHT_AUTOPILOT_HEADING_SNAPS) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-fa-chip';
+      btn.dataset.headingSnap = snap.id;
+      btn.title = snap.description;
+      btn.textContent = snap.label;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.addEventListener('click', () => snapHeading(snap.id));
+      headingButtons.set(snap.id, btn);
+      headingRow.appendChild(btn);
+    }
+    headingSection.append(headingLabel, headingRow);
+
+    const corridorBox = doc.createElement('div');
+    corridorBox.className = 'aw-fa-corridor';
+    corridorBox.dataset.faCorridor = 'readout';
+    corridorBox.hidden = true;
+    const corridorHead = doc.createElement('div');
+    corridorHead.className = 'aw-fa-corridor-head';
+    const stripBadge = doc.createElement('span');
+    stripBadge.className = 'aw-fa-strip-badge';
+    stripBadge.dataset.faStripBadge = 'true';
+    stripBadge.dataset.stripKind = 'land';
+    stripBadge.textContent = 'Land Strip 1/3';
+    const corridorLayout = doc.createElement('span');
+    corridorLayout.className = 'aw-fa-corridor-layout';
+    corridorLayout.dataset.faCorridorLayout = 'true';
+    corridorLayout.textContent = 'Option B · 3L+3W';
+    corridorHead.append(stripBadge, corridorLayout);
+    const guardStatus = doc.createElement('div');
+    guardStatus.className = 'aw-fa-guard-text';
+    guardStatus.dataset.faGuardStatus = 'true';
+    guardStatus.dataset.guardState = 'armed';
+    guardStatus.textContent = 'Corridor guard armed';
+    corridorBox.append(corridorHead, guardStatus);
+
     const stripRow = doc.createElement('div');
     stripRow.className = 'aw-fa-strip-row';
     const stripMeta = doc.createElement('div');
@@ -776,7 +1039,17 @@ export function attachFlightAutopilot(
     status.setAttribute('aria-live', 'polite');
     status.textContent = 'Autopilot ready.';
 
-    dialog.append(head, modesGrid, stripRow, telemetryBox, hint, status);
+    dialog.append(
+      head,
+      modesGrid,
+      altSection,
+      headingSection,
+      corridorBox,
+      stripRow,
+      telemetryBox,
+      hint,
+      status,
+    );
     dialog.addEventListener('click', onDialogClick);
     dialog.addEventListener('cancel', onDialogCancel);
 
@@ -786,6 +1059,10 @@ export function attachFlightAutopilot(
     pillLabelEl = pLbl;
     quickOffBtn = quickOff;
     dialogEl = dialog;
+    corridorEl = corridorBox;
+    stripBadgeEl = stripBadge;
+    corridorLayoutEl = corridorLayout;
+    guardStatusEl = guardStatus;
     stripRowEl = stripRow;
     stripSwitchBtn = stripSwitch;
     telemetryEl = telemetryBox;
@@ -825,11 +1102,19 @@ export function attachFlightAutopilot(
     get preset() {
       return session.preset;
     },
+    get altitudePreset() {
+      return session.altitudePresetId;
+    },
+    get headingSnap() {
+      return session.headingSnapId;
+    },
     get stayOnLandStrip() {
       return session.stayOnLandStrip;
     },
     setOpen,
     setPreset,
+    setAltitudePreset,
+    snapHeading,
     setStayOnLandStrip,
     disengage,
     step,
@@ -862,6 +1147,8 @@ export function attachFlightAutopilot(
         hostEl = null;
       }
       modeButtons.clear();
+      altitudeButtons.clear();
+      headingButtons.clear();
       if (doc) releaseStyles(doc);
     },
   };
