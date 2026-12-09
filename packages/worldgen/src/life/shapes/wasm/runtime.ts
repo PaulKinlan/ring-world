@@ -178,11 +178,15 @@ export function getShapesWasmModules(): {
 function flushBatch<TExports extends { readonly mem: WebAssembly.Memory }>(
   sink: WasmMeshSink,
   kv: KernelViews<TExports>,
-): void {
+): boolean {
   const vDelta = kv.countsI32[OFF_COUNTS_I32] ?? 0;
   const iDelta = kv.countsI32[OFF_COUNTS_I32 + 1] ?? 0;
-  if (vDelta === 0 && iDelta === 0) return;
+  if (vDelta < 0 || vDelta > MAX_OUT_VERTS || iDelta < 0 || iDelta > MAX_OUT_INDICES) {
+    return false;
+  }
+  if (vDelta === 0 && iDelta === 0) return true;
   sink.appendWasmBatch(vDelta, kv.outPosF32, kv.outNormF32, kv.outAttrF32, iDelta, kv.outIdxU32);
+  return true;
 }
 
 /**
@@ -196,15 +200,32 @@ export function tryEmitTubeWasm(
   closeTip: boolean,
 ): boolean {
   const st = getRuntimeState();
-  if (!st) return false;
+  if (!st || !sink || !Array.isArray(rings)) return false;
   const ringCount = rings.length;
-  if (ringCount < 2 || ringCount > MAX_CHUNK || radialSides < 3 || radialSides > MAX_TUBE_SIDES) {
+  if (
+    !Number.isInteger(radialSides) ||
+    ringCount < 2 ||
+    ringCount > MAX_CHUNK ||
+    radialSides < 3 ||
+    radialSides > MAX_TUBE_SIDES
+  ) {
     return false;
   }
   const vTotal = ringCount * radialSides + (closeTip ? 1 : 0);
   const iTotal = (ringCount - 1) * radialSides * 6 + (closeTip ? radialSides * 3 : 0);
-  if (vTotal > MAX_OUT_VERTS || iTotal > MAX_OUT_INDICES) {
+  if (
+    vTotal > MAX_OUT_VERTS ||
+    iTotal > MAX_OUT_INDICES ||
+    !Number.isSafeInteger(sink.vCount) ||
+    sink.vCount < 0 ||
+    sink.vCount + vTotal > 0xffff_ffff
+  ) {
     return false;
+  }
+
+  for (let r = 0; r < ringCount; r++) {
+    const ring = rings[r];
+    if (!ring?.pos || !ring.dir || !ring.u || !ring.v) return false;
   }
 
   if (st.cachedTubeSides !== radialSides) {
@@ -239,9 +260,12 @@ export function tryEmitTubeWasm(
     entries[base + 15] = ring.lockGround ? 1 : 0;
   }
 
-  st.shapes.exports.emitTube(ringCount, radialSides, closeTip ? 1 : 0, sink.vCount);
-  flushBatch(sink, st.shapes);
-  return true;
+  try {
+    st.shapes.exports.emitTube(ringCount, radialSides, closeTip ? 1 : 0, sink.vCount);
+    return flushBatch(sink, st.shapes);
+  } catch {
+    return false;
+  }
 }
 
 function packLeafSites(
@@ -354,32 +378,52 @@ export function tryEmitFoliageSitesWasm(
   simplified: boolean,
 ): boolean {
   const st = getRuntimeState();
-  if (!st) return false;
+  if (
+    !st ||
+    !sink ||
+    !bounds ||
+    !rng ||
+    !Array.isArray(sites) ||
+    (leafKind !== 'card' && leafKind !== 'needle' && leafKind !== 'frond')
+  ) {
+    return false;
+  }
   if (sites.length === 0) return true;
+  if (!Number.isSafeInteger(sink.vCount) || sink.vCount < 0) return false;
+  // Upper bound of vertices emitted per site (frond=16, card/needle<=12) to guard u32 wrap upfront.
+  if (sink.vCount + sites.length * 16 > 0xffff_ffff) return false;
+  for (let i = 0; i < sites.length; i++) {
+    const s = sites[i];
+    if (!s?.pos || !s.dir || !s.upHint) return false;
+  }
 
   const simpFlag = simplified ? 1 : 0;
   const maxY = Number.isFinite(bounds.maxY) ? bounds.maxY : Number.POSITIVE_INFINITY;
   const minY = Math.min(Number.isFinite(bounds.minY) ? bounds.minY : maxY, maxY);
   const maxR = Number.isFinite(bounds.maxR) ? Math.max(0, bounds.maxR) : Number.POSITIVE_INFINITY;
 
-  for (let start = 0; start < sites.length; start += MAX_CHUNK) {
-    const count = Math.min(MAX_CHUNK, sites.length - start);
-    if (leafKind === 'frond') {
-      packLeafSites(st.frond.entriesF64, sites, start, count);
-      packFrondChunk(st.frond, sites, start, count, rng, simplified);
-      st.frond.exports.emitFrondChunk(count, simpFlag, sink.vCount, minY, maxY, maxR);
-      flushBatch(sink, st.frond);
-    } else {
-      const kindId = leafKind === 'card' ? 0 : 1;
-      packLeafSites(st.shapes.entriesF64, sites, start, count);
-      if (kindId === 0) {
-        packCardChunk(st, sites, start, count, rng, simplified);
+  try {
+    for (let start = 0; start < sites.length; start += MAX_CHUNK) {
+      const count = Math.min(MAX_CHUNK, sites.length - start);
+      if (leafKind === 'frond') {
+        packLeafSites(st.frond.entriesF64, sites, start, count);
+        packFrondChunk(st.frond, sites, start, count, rng, simplified);
+        st.frond.exports.emitFrondChunk(count, simpFlag, sink.vCount, minY, maxY, maxR);
+        if (!flushBatch(sink, st.frond)) return false;
       } else {
-        packNeedleChunk(st, sites, start, count, rng, simplified);
+        const kindId = leafKind === 'card' ? 0 : 1;
+        packLeafSites(st.shapes.entriesF64, sites, start, count);
+        if (kindId === 0) {
+          packCardChunk(st, sites, start, count, rng, simplified);
+        } else {
+          packNeedleChunk(st, sites, start, count, rng, simplified);
+        }
+        st.shapes.exports.emitFoliageChunk(count, kindId, simpFlag, sink.vCount, minY, maxY, maxR);
+        if (!flushBatch(sink, st.shapes)) return false;
       }
-      st.shapes.exports.emitFoliageChunk(count, kindId, simpFlag, sink.vCount, minY, maxY, maxR);
-      flushBatch(sink, st.shapes);
     }
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
