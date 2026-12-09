@@ -48,30 +48,42 @@ async function until<T>(
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Whether this browser can present WebGPU frames to a canvas (not on GitHub's runners). */
-async function canPresent(): Promise<boolean> {
-  const adapter = await navigator.gpu?.requestAdapter();
-  if (!adapter) return false;
-  const device = await adapter.requestDevice();
-  try {
-    const ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
-    ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
-    const enc = device.createCommandEncoder();
-    enc
-      .beginRenderPass({
-        colorAttachments: [
-          { view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' },
-        ],
-      })
-      .end();
-    device.queue.submit([enc.finish()]);
-    await device.queue.onSubmittedWorkDone();
-    return true;
-  } catch {
-    return false;
-  } finally {
-    device.destroy();
-  }
+/** Whether this browser can present WebGPU frames to a canvas (cached once per worker run). */
+let canPresentPromise: Promise<boolean> | undefined;
+function canPresent(): Promise<boolean> {
+  if (canPresentPromise) return canPresentPromise;
+  canPresentPromise = (async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return false;
+    const device = await adapter.requestDevice();
+    try {
+      const ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
+      ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+      const enc = device.createCommandEncoder();
+      enc
+        .beginRenderPass({
+          colorAttachments: [
+            { view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' },
+          ],
+        })
+        .end();
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      device.destroy();
+    }
+  })();
+  return canPresentPromise;
+}
+
+function makeNoopWorker(): Worker {
+  return Object.assign(new EventTarget(), {
+    postMessage: () => {},
+    terminate: () => {},
+  }) as unknown as Worker;
 }
 
 interface Page {
@@ -96,6 +108,8 @@ function boot(flags: string[]): Page {
     message,
     location: { pathname: `/r/${RING}`, search, hash: '' },
     history: { state: null, replaceState: () => {} },
+    quality: 'low',
+    genWorkers: 1,
     telemetry: false,
     reload: null,
     random: () => 0.5,
@@ -166,6 +180,7 @@ const PLUMBING = [
 describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
   it('starts both workers, moves under keyboard and mouse, and presents a frame', async () => {
     const p = boot([...flags, ...PLUMBING]);
+    const presentPromise = canPresent();
     expect(await p.sk.app.started).toBe(true);
     expect(await p.sk.applied).toBe(true);
     expect(p.sk.app.shared).toBe(shared);
@@ -180,11 +195,21 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
     expect(start.mode).toBe('walk');
     expect(start.pos.h).toBeGreaterThan(1);
 
-    // W walks forward.
+    // W walks forward; release as soon as a view confirms displacement (avoids extra 500 ms wait).
     key('keydown', 'KeyW');
-    await sleep(600);
-    key('keyup', 'KeyW');
-    const walked = await nextView(p);
+    let walked: View;
+    try {
+      walked = await until(
+        () => {
+          const v = p.latest();
+          return v && v.mode === 'walk' && distance(v, start) > 0.5 && v;
+        },
+        20_000,
+        'walking displacement',
+      );
+    } finally {
+      key('keyup', 'KeyW');
+    }
     expect(walked.mode).toBe('walk');
     expect(distance(walked, start)).toBeGreaterThan(0.5);
     await until(
@@ -195,7 +220,7 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
 
     // Where this browser can present (not GitHub's runners), wait for the first frame and
     // keep a picture of it: render must draw sim's moved and turned view, not a still.
-    const present = await canPresent();
+    const present = await presentPromise;
     const shot = () => page.screenshot({ element: p.canvas, save: false });
     let before = '';
     if (present) {
@@ -213,15 +238,25 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
 
     // W flies forward.
     key('keydown', 'KeyW');
-    await sleep(600);
-    key('keyup', 'KeyW');
-    const moved = await nextView(p);
+    let moved: View;
+    try {
+      moved = await until(
+        () => {
+          const v = p.latest();
+          return v && v.mode === 'fly' && distance(v, flying) > 1 && v;
+        },
+        20_000,
+        'flying displacement',
+      );
+    } finally {
+      key('keyup', 'KeyW');
+    }
     expect(distance(moved, flying)).toBeGreaterThan(1);
 
     // Mouse look needs pointer lock, which a click asks for.
     await userEvent.click(p.canvas);
     await until(() => document.pointerLockElement === p.canvas, 10_000, 'pointer lock');
-    const unturned = await nextView(p);
+    const unturned = p.latest() ?? (await nextView(p));
     const move = 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove';
     for (let i = 0; i < 10; i++) {
       p.canvas.dispatchEvent(
@@ -238,8 +273,13 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
 
     if (present) {
       // The view reached render through the snapshot (shared or copied): the picture moved.
-      await sleep(200);
-      expect(await shot()).not.toBe(before);
+      await sleep(50);
+      let afterShot = await shot();
+      if (afterShot === before) {
+        await sleep(150);
+        afterShot = await shot();
+      }
+      expect(afterShot).not.toBe(before);
       expect(p.render).toContain('ready');
       expect(p.render.filter((r) => r.startsWith('fatal'))).toEqual([]);
       // The hint shows once a frame is drawn (it hid again at the first key press here).
@@ -417,6 +457,9 @@ describe('defaults', () => {
     sk = startSkeleton({
       canvas,
       message,
+      hasWebGPU: true,
+      genWorkers: 1,
+      workers: makeNoopWorker,
       location: { pathname: `/r/${RING}`, search: '', hash: '' },
       history: { state: null, replaceState: (_s, _u, url) => urls.push(String(url)) },
       telemetry: false,
@@ -436,6 +479,9 @@ describe('defaults', () => {
     sk = startSkeleton({
       canvas: document.body.appendChild(document.createElement('canvas')),
       message,
+      hasWebGPU: true,
+      genWorkers: 1,
+      workers: makeNoopWorker,
       location: { pathname: `/r/${RING}`, search: '?flags=debug-grid,no-render-hifi', hash: '' },
       history: { state: null, replaceState: () => {} },
       telemetry: false,
@@ -449,88 +495,102 @@ describe('defaults', () => {
   });
 
   it('has every default feature switched on with working no-<flag> / -<flag> opt-outs and render-hifi umbrella', async () => {
-    const makeNoopWorker = () =>
-      Object.assign(new EventTarget(), {
-        postMessage: () => {},
-        terminate: () => {},
-      }) as unknown as Worker;
+    // Only atmo-hifi mutates boot.workerFlags in configure(); full configure/apply hooks across
+    // all default flags are already exercised by the default-boot test above. Keeping the full flag
+    // descriptors without per-iteration DOM/MessageChannel mounts avoids 29 redundant UI boots.
+    const optOutFlags = allFlags().map((f) => ({
+      name: f.name,
+      task: f.task,
+      turnsOn: f.turnsOn,
+      ...(f.replacesSkeletonHud ? { replacesSkeletonHud: f.replacesSkeletonHud } : {}),
+      ...(f.name === 'atmo-hifi' && f.configure ? { configure: f.configure } : {}),
+    }));
+    const bootOptOut = (search: string) => {
+      sk?.stop();
+      const canvas = document.createElement('canvas');
+      const message = document.createElement('div');
+      document.body.append(canvas, message);
+      sk = startSkeleton(
+        {
+          canvas,
+          message,
+          hasWebGPU: true,
+          genWorkers: 1,
+          workers: makeNoopWorker,
+          location: { pathname: `/r/${RING}`, search, hash: '' },
+          history: { state: null, replaceState: () => {} },
+          telemetry: false,
+          reload: null,
+        },
+        optOutFlags,
+      );
+      return {
+        app: sk.app,
+        cleanup: () => {
+          canvas.remove();
+          message.remove();
+        },
+      };
+    };
 
     // Single off-switch (`no-render-hifi` and `-render-hifi`) turns off the whole M1.5 bundle
     // and falls back cleanly to M1 `render-sky` + `render-atmosphere`.
     for (const off of ['no-render-hifi', '-render-hifi']) {
-      const canvas = document.createElement('canvas');
-      const message = document.createElement('div');
-      document.body.append(canvas, message);
-      sk?.stop();
-      sk = startSkeleton({
-        canvas,
-        message,
-        workers: makeNoopWorker,
-        location: { pathname: `/r/${RING}`, search: `?flags=${off}`, hash: '' },
-        history: { state: null, replaceState: () => {} },
-        telemetry: false,
-        reload: null,
-      });
-      expect(await sk.app.started).toBe(true);
-      for (const f of M15_HIFI_VISUAL_FLAGS) expect(sk.app.flags).not.toContain(f);
-      expect(sk.app.flags).toContain('render-sky');
-      expect(sk.app.flags).toContain('render-atmosphere');
-      expect(sk.app.flags).toContain('render-terrain');
+      const { app, cleanup } = bootOptOut(`?flags=${off}`);
+      try {
+        expect(await app.started).toBe(true);
+        for (const f of M15_HIFI_VISUAL_FLAGS) expect(app.flags).not.toContain(f);
+        expect(app.flags).toContain('render-sky');
+        expect(app.flags).toContain('render-atmosphere');
+        expect(app.flags).toContain('render-terrain');
+      } finally {
+        sk?.stop();
+        sk = undefined;
+        cleanup();
+      }
     }
 
     // Individual opt-outs work for every default flag.
     const m1SupersededByAtmoHifi = new Set(['render-sky', 'render-atmosphere']);
     for (const f of SKELETON_DEFAULT_FLAGS) {
-      const canvas = document.createElement('canvas');
-      const message = document.createElement('div');
-      document.body.append(canvas, message);
-      sk?.stop();
-      sk = startSkeleton({
-        canvas,
-        message,
-        workers: makeNoopWorker,
-        location: { pathname: `/r/${RING}`, search: `?flags=no-${f}`, hash: '' },
-        history: { state: null, replaceState: () => {} },
-        telemetry: false,
-        reload: null,
-      });
-      expect(await sk.app.started).toBe(true);
-      expect(sk.app.flags).not.toContain(f);
-      if (f === 'render-hifi') {
-        for (const hf of M15_HIFI_VISUAL_FLAGS) expect(sk.app.flags).not.toContain(hf);
-        expect(sk.app.flags).toContain('render-sky');
-        expect(sk.app.flags).toContain('render-atmosphere');
-        continue;
-      }
-      const atmoHifiOn = f !== 'atmo-hifi';
-      for (const other of SKELETON_DEFAULT_FLAGS) {
-        if (other === f) continue;
-        if (atmoHifiOn && m1SupersededByAtmoHifi.has(other)) {
-          expect(sk.app.flags).not.toContain(other);
-        } else {
-          expect(sk.app.flags).toContain(other);
+      const { app, cleanup } = bootOptOut(`?flags=no-${f}`);
+      try {
+        expect(await app.started).toBe(true);
+        expect(app.flags).not.toContain(f);
+        if (f === 'render-hifi') {
+          for (const hf of M15_HIFI_VISUAL_FLAGS) expect(app.flags).not.toContain(hf);
+          expect(app.flags).toContain('render-sky');
+          expect(app.flags).toContain('render-atmosphere');
+          continue;
         }
+        const atmoHifiOn = f !== 'atmo-hifi';
+        for (const other of SKELETON_DEFAULT_FLAGS) {
+          if (other === f) continue;
+          if (atmoHifiOn && m1SupersededByAtmoHifi.has(other)) {
+            expect(app.flags).not.toContain(other);
+          } else {
+            expect(app.flags).toContain(other);
+          }
+        }
+      } finally {
+        sk?.stop();
+        sk = undefined;
+        cleanup();
       }
     }
 
     // Explicit ?flags=render-hifi expands the full M1.5 umbrella preset (respecting sub-flag opt-outs).
-    const canvas = document.createElement('canvas');
-    const message = document.createElement('div');
-    document.body.append(canvas, message);
-    sk?.stop();
-    sk = startSkeleton({
-      canvas,
-      message,
-      workers: makeNoopWorker,
-      location: { pathname: `/r/${RING}`, search: '?flags=render-hifi,-render-clouds', hash: '' },
-      history: { state: null, replaceState: () => {} },
-      telemetry: false,
-      reload: null,
-    });
-    expect(await sk.app.started).toBe(true);
-    expect(sk.app.flags).not.toContain('render-clouds');
-    for (const f of M15_HIFI_VISUAL_FLAGS) {
-      if (f !== 'render-clouds') expect(sk.app.flags).toContain(f);
+    const umbrella = bootOptOut('?flags=render-hifi,-render-clouds');
+    try {
+      expect(await umbrella.app.started).toBe(true);
+      expect(umbrella.app.flags).not.toContain('render-clouds');
+      for (const f of M15_HIFI_VISUAL_FLAGS) {
+        if (f !== 'render-clouds') expect(umbrella.app.flags).toContain(f);
+      }
+    } finally {
+      sk?.stop();
+      sk = undefined;
+      umbrella.cleanup();
     }
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-sky');
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-atmosphere');
@@ -547,14 +607,23 @@ describe('defaults', () => {
     sk = startSkeleton({
       canvas,
       message,
+      quality: 'low',
+      genWorkers: 1,
       location: { pathname: `/r/${RING}`, search: `?flags=${PLUMBING.join(',')}`, hash: '' },
       history: { state: null, replaceState: () => {} },
       telemetry: false,
       reload: null,
       hud: false,
     });
+    let sawView = false;
+    sk.app.sim?.on('view', () => {
+      sawView = true;
+    });
     expect(await sk.applied).toBe(true);
-    await sleep(3000);
+    await Promise.all([
+      until(() => sawView, 20_000, 'sim view message under hud: false'),
+      Promise.race([sk.app.firstFrame, sleep(250)]),
+    ]);
     expect(document.getElementById('skeleton-status')).toBeNull();
     expect(message.textContent).not.toBe(SKELETON_HINT);
   }, 30_000);
