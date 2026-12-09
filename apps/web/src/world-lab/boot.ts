@@ -33,12 +33,24 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
   const publish = (open?: boolean) => {
     if (disposed || typeof document === 'undefined') return;
     const href = currentHref();
+    const spec = app.spec;
+    const specPhysics = spec
+      ? {
+          ...(spec.ends === 'caps' || spec.ends === 'rim' ? { ends: spec.ends } : {}),
+          radiusM: spec.radiusM,
+          widthM: spec.widthM,
+          gravityG: spec.gravityG,
+          spinMps: spec.spinMps,
+          rotationS: spec.rotationS,
+        }
+      : undefined;
     const detail: WorldLabDetail = {
       active: true,
       ...(open !== undefined ? { open } : {}),
       currentHref: href,
       selection: parseWorldLabSelectionFromHref(href),
       generators,
+      ...(specPhysics ? { specPhysics } : {}),
     };
     document.dispatchEvent(new CustomEvent<WorldLabDetail>(WORLD_LAB_EVENT, { detail }));
   };

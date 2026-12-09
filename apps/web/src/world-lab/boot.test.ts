@@ -36,6 +36,15 @@ describe('attachWorldLab lifecycle & navigation', () => {
 
     const navigate = vi.fn();
     const app = {
+      spec: {
+        name: 'solace-band',
+        ends: 'caps',
+        radiusM: 8_000,
+        widthM: 50_000,
+        gravityG: 0.7,
+        spinMps: 234.3,
+        rotationS: 214.5,
+      },
       flags: ['world-lab', 'oneill-cylinder'],
       started: Promise.resolve(true),
       onRingChange: () => () => {
@@ -49,6 +58,14 @@ describe('attachWorldLab lifecycle & navigation', () => {
 
     expect(published).toHaveLength(1);
     expect(published[0]?.active).toBe(true);
+    expect(published[0]?.specPhysics).toEqual({
+      ends: 'caps',
+      radiusM: 8_000,
+      widthM: 50_000,
+      gravityG: 0.7,
+      spinMps: 234.3,
+      rotationS: 214.5,
+    });
     expect(published[0]?.selection).toEqual({
       preset: 'rama',
       ends: 'caps',
