@@ -78,4 +78,65 @@ describe('measureBudget', () => {
     expect(m.runnerFactor).toBeGreaterThanOrEqual(1);
     expect(m.runnerFactor).toBeLessThanOrEqual(MAX_RUNNER_FACTOR);
   });
+
+  it('guards null options, non-finite rounds/warmups/pauseMs, and non-monotonic or NaN clocks (#1981)', async () => {
+    // NaN rounds must fall back to default positive rounds instead of returning Infinity.
+    const r1 = fakeRunner([10], [CPU_REF_BASELINE_MS]);
+    const mNanRounds = await measureBudget(r1.fn, { rounds: Number.NaN, warmups: 0, ...r1 });
+    expect(Number.isFinite(mNanRounds.ms)).toBe(true);
+    expect(mNanRounds.ms).toBe(10);
+
+    // Null options must not throw TypeError.
+    let called = 0;
+    const mNull = await measureBudget(
+      () => {
+        called++;
+      },
+      null as unknown as Parameters<typeof measureBudget>[1],
+    );
+    expect(called).toBeGreaterThan(0);
+    expect(Number.isFinite(mNull.normalisedMs)).toBe(true);
+
+    // Non-monotonic backward clock jump must clamp ms >= 0 and runnerFactor >= 1.
+    const ticks = [100, 90, 80];
+    let ti = 0;
+    const mBack = await measureBudget(() => {}, {
+      rounds: 1,
+      warmups: 0,
+      now: () => ticks[ti++ % ticks.length] as number,
+      cpuRef: () => {},
+      pause: async () => {},
+    });
+    expect(mBack.ms).toBe(0);
+    expect(mBack.normalisedMs).toBe(0);
+    expect(mBack.runnerFactor).toBe(1);
+
+    // Infinite warmups / pauseMs fall back to safe finite defaults without hanging.
+    const pauses: number[] = [];
+    const rInf = fakeRunner([12], [CPU_REF_BASELINE_MS]);
+    const mInf = await measureBudget(rInf.fn, {
+      rounds: 2,
+      warmups: Number.POSITIVE_INFINITY,
+      pauseMs: Number.POSITIVE_INFINITY,
+      now: rInf.now,
+      cpuRef: rInf.cpuRef,
+      pause: async (ms) => {
+        pauses.push(ms);
+      },
+    });
+    expect(mInf.ms).toBe(12);
+    expect(pauses).toEqual([50]);
+
+    // Non-finite clock reading must not return Infinity or NaN.
+    const mNanClock = await measureBudget(() => {}, {
+      rounds: 1,
+      warmups: 0,
+      now: () => Number.NaN,
+      cpuRef: () => {},
+      pause: async () => {},
+    });
+    expect(Number.isFinite(mNanClock.ms)).toBe(true);
+    expect(Number.isFinite(mNanClock.normalisedMs)).toBe(true);
+    expect(mNanClock.runnerFactor).toBe(1);
+  });
 });

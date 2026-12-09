@@ -60,13 +60,25 @@ export async function measureBudget(
   fn: () => unknown,
   options: MeasureBudgetOptions = {},
 ): Promise<BudgetMeasurement> {
-  const rounds = Math.max(1, options.rounds ?? 5);
-  const warmups = Math.max(0, options.warmups ?? 1);
-  const pauseMs = options.pauseMs ?? 50;
-  const now = options.now ?? (() => performance.now());
-  const cpuRef = options.cpuRef ?? runCpuRef;
+  const opts = options && typeof options === 'object' ? options : {};
+  const rounds =
+    typeof opts.rounds === 'number' && Number.isFinite(opts.rounds)
+      ? Math.max(1, Math.floor(opts.rounds))
+      : 5;
+  const warmups =
+    typeof opts.warmups === 'number' && Number.isFinite(opts.warmups)
+      ? Math.max(0, Math.floor(opts.warmups))
+      : 1;
+  const pauseMs =
+    typeof opts.pauseMs === 'number' && Number.isFinite(opts.pauseMs)
+      ? Math.max(0, opts.pauseMs)
+      : 50;
+  const now = typeof opts.now === 'function' ? opts.now : () => performance.now();
+  const cpuRef = typeof opts.cpuRef === 'function' ? opts.cpuRef : runCpuRef;
   const pause =
-    options.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    typeof opts.pause === 'function'
+      ? opts.pause
+      : (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
   for (let i = 0; i < warmups; i++) {
     await fn();
@@ -86,8 +98,11 @@ export async function measureBudget(
     const t1 = now();
     cpuRef();
     const t2 = now();
-    const ms = t1 - t0;
-    const runnerFactor = Math.min(MAX_RUNNER_FACTOR, Math.max(1, (t2 - t1) / CPU_REF_BASELINE_MS));
+    const rawMs = t1 - t0;
+    const ms = Number.isFinite(rawMs) && rawMs >= 0 ? rawMs : 0;
+    const rawRefMs = t2 - t1;
+    const refMs = Number.isFinite(rawRefMs) && rawRefMs >= 0 ? rawRefMs : 0;
+    const runnerFactor = Math.min(MAX_RUNNER_FACTOR, Math.max(1, refMs / CPU_REF_BASELINE_MS));
     const normalisedMs = ms / runnerFactor;
     if (ms < bestMs) bestMs = ms;
     if (normalisedMs < best.normalisedMs) best = { ms, normalisedMs, runnerFactor };
