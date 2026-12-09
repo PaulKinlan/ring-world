@@ -3,8 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import groundcoverWgsl from './groundcover.wgsl?raw';
-import { GroundCoverPass } from './pass.ts';
+import {
+  buildGroundCoverPrepassShaderWgsl,
+  buildGroundCoverRockPrepassShaderWgsl,
+  buildGroundCoverRockShaderWgsl,
+  buildGroundCoverShaderWgsl,
+  GroundCoverPass,
+} from './pass.ts';
 import rockWgsl from './rock.wgsl?raw';
+import scatterWgsl from './scatter.wgsl?raw';
 import type { GroundCoverTerrainSource } from './terrain-source.ts';
 
 describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', () => {
@@ -365,5 +372,33 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(rockWgsl).toContain('hvLen2 > 1e-8');
     expect(rockWgsl).toContain('frame.viewport.zw');
     expect(rockWgsl).toContain('frame.internalSize.zw');
+  });
+
+  it('builds slim prepass WGSL without lighting deps and uses workgroup-batched scatter atomics (#736)', () => {
+    const prepassWgsl = buildGroundCoverPrepassShaderWgsl();
+    expect(prepassWgsl).toContain('fn vsPrepass');
+    expect(prepassWgsl).toContain('fn fsPrepass');
+    expect(prepassWgsl).not.toContain('fn ambientAt(');
+    expect(prepassWgsl).not.toContain('fn shadowAt(');
+    expect(prepassWgsl).not.toContain('fn shadeFoliage(');
+
+    const rockPrepassWgsl = buildGroundCoverRockPrepassShaderWgsl();
+    expect(rockPrepassWgsl).toContain('fn vsRockPrepass');
+    expect(rockPrepassWgsl).toContain('fn fsRockPrepass');
+    expect(rockPrepassWgsl).not.toContain('fn ambientAt(');
+    expect(rockPrepassWgsl).not.toContain('fn shadowAt(');
+
+    const litWgsl = buildGroundCoverShaderWgsl();
+    expect(litWgsl).toContain('shadeFoliage');
+    expect(litWgsl).not.toContain('fn vsPrepass');
+
+    const rockLitWgsl = buildGroundCoverRockShaderWgsl();
+    expect(rockLitWgsl).toContain('fn fsRock');
+    expect(rockLitWgsl).not.toContain('fn vsRockPrepass');
+
+    // Workgroup-batched clump scatter atomics keep barriers outside evalScatterCell early returns.
+    expect(scatterWgsl).toContain('var<workgroup> wgClumpCount: atomic<u32>;');
+    expect(scatterWgsl).toContain('fn evalScatterCell(');
+    expect(scatterWgsl).toContain('@builtin(workgroup_id) wgid: vec3<u32>');
   });
 });

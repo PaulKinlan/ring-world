@@ -98,9 +98,12 @@ fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
   let p3 = rockHashToUnit(h3) * ROCK_TAU;
 
   // Deterministic 3-plane harmonic sculpting gives each boulder unique chiseled facets.
-  let d1 = normalize(vec3<f32>(rockHashToUnit(h1 >> 4u) - 0.5, rockHashToUnit(h2 >> 4u) - 0.5, 0.45));
-  let d2 = normalize(vec3<f32>(rockHashToUnit(h3 >> 4u) - 0.5, 0.55, rockHashToUnit(h4 >> 4u) - 0.5));
-  let d3 = normalize(vec3<f32>(0.5, rockHashToUnit(h1 >> 8u) - 0.5, rockHashToUnit(h3 >> 8u) - 0.5));
+  let rawD1 = vec3<f32>(rockHashToUnit(h1 >> 4u) - 0.5, rockHashToUnit(h2 >> 4u) - 0.5, 0.45);
+  let rawD2 = vec3<f32>(rockHashToUnit(h3 >> 4u) - 0.5, 0.55, rockHashToUnit(h4 >> 4u) - 0.5);
+  let rawD3 = vec3<f32>(0.5, rockHashToUnit(h1 >> 8u) - 0.5, rockHashToUnit(h3 >> 8u) - 0.5);
+  let d1 = rawD1 * inverseSqrt(dot(rawD1, rawD1));
+  let d2 = rawD2 * inverseSqrt(dot(rawD2, rawD2));
+  let d3 = rawD3 * inverseSqrt(dot(rawD3, rawD3));
 
   let dir = rockVert.xyz;
   let bottomFlatten = rockVert.w;
@@ -119,7 +122,8 @@ fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
     d2 * (0.14 * 4.4 * sin(a2)) -
     d3 * (0.18 * select(-1.0, 1.0, u3 >= 0.0));
   let gTan = gRaw - dir * dot(gRaw, dir);
-  let sculptedDir = normalize(dir - gTan * 0.65);
+  let rawSculpted = dir - gTan * 0.65;
+  let sculptedDir = rawSculpted * inverseSqrt(max(dot(rawSculpted, rawSculpted), 1e-8));
 
   var p = dir * radial;
   // Flatten the underside slightly so fieldstones & boulders seat cleanly into hillsides.
@@ -159,13 +163,15 @@ fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
 
   // Analytical sculpted outward normal transformed by non-uniform rock scale, yaw, and ring curvature.
   let invScale = vec3<f32>(1.0 / max(scaleVec.x, 1e-4), 1.0 / max(scaleVec.y, 1e-4), 1.0 / max(scaleVec.z, 1e-4));
-  let nBase = normalize(sculptedDir * invScale);
+  let scaledN = sculptedDir * invScale;
+  let nBase = scaledN * inverseSqrt(max(dot(scaledN, scaledN), 1e-8));
   let nRot = vec3<f32>(nBase.x * cy - nBase.y * sy, nBase.x * sy + nBase.y * cy, nBase.z);
-  let worldN = normalize(vec3<f32>(
+  let rawWorldN = vec3<f32>(
     nRot.x * cosTheta - nRot.z * sinTheta,
     nRot.y,
     nRot.x * sinTheta + nRot.z * cosTheta,
-  ));
+  );
+  let worldN = rawWorldN * inverseSqrt(max(dot(rawWorldN, rawWorldN), 1e-8));
 
   var res: RockVertexEval;
   res.camRelPos = camRelPos;
@@ -175,6 +181,13 @@ fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
   return res;
 }
 
+fn rockFacetNormal(camRelPos: vec3<f32>, smoothN: vec3<f32>) -> vec3<f32> {
+  let _unused = camRelPos;
+  let nLen2 = dot(smoothN, smoothN);
+  return select(vec3<f32>(0.0, 0.0, 1.0), smoothN * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
+}
+
+// @rock-lit-begin
 @vertex
 fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
   let inst = rocks[instIdx];
@@ -195,16 +208,12 @@ fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
   return out;
 }
 
-fn rockFacetNormal(camRelPos: vec3<f32>, smoothN: vec3<f32>) -> vec3<f32> {
-  let _unused = camRelPos;
-  let nLen2 = dot(smoothN, smoothN);
-  return select(vec3<f32>(0.0, 0.0, 1.0), smoothN * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
-}
-
 @fragment
 fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   let vLen2 = dot(in.camRelPos, in.camRelPos);
-  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * inverseSqrt(max(vLen2, 1e-8)), vLen2 > 1e-8);
+  let invVLen = inverseSqrt(max(vLen2, 1e-8));
+  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * invVLen, vLen2 > 1e-8);
+  let distM = select(0.0, vLen2 * invVLen, vLen2 > 1e-8);
   let N = rockFacetNormal(in.camRelPos, in.nrm);
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
@@ -225,17 +234,19 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
 
   let ndotl = max(dot(N, L), 0.0);
   var spec = vec3<f32>(0.0);
-  if (sunVis > 1e-4 && ndotl > 0.0) {
+  if (sunVis > 1e-4 && ndotl > 0.0 && vLen2 < 2500.0) {
     let hv = L + V;
     let hvLen2 = dot(hv, hv);
     if (hvLen2 > 1e-8) {
       let H = hv * inverseSqrt(hvLen2);
       let ndoth = max(dot(N, H), 0.0);
-      let h2 = ndoth * ndoth;
-      let h4 = h2 * h2;
-      let h8 = h4 * h4;
-      let h24 = h8 * h8 * h8;
-      spec = sunCol * (h24 * 0.14 * sunVis * (1.0 - 0.65 * topMask));
+      if (ndoth > 0.45) {
+        let h2 = ndoth * ndoth;
+        let h4 = h2 * h2;
+        let h8 = h4 * h4;
+        let h24 = h8 * h8 * h8;
+        spec = sunCol * (h24 * 0.14 * sunVis * (1.0 - 0.65 * topMask));
+      }
     }
   }
 
@@ -249,13 +260,17 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
     frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
   );
   let screenUv = in.pos.xy * invScreen;
-  let occ = ambientAt(screenUv, 1.0, length(in.camRelPos));
-  let sh = shadowAt(in.camRelPos, N);
+  let occ = ambientAt(screenUv, 1.0, distM);
+  var sh = 0.0;
+  if (sunVis > 1e-4) {
+    sh = shadowAt(in.camRelPos, N);
+  }
 
   let diffuse = alb * sunCol * (ndotl * sunVis * 2.05);
   let color = (alb * hemi * occ + (diffuse + spec) * sh) * baseAo;
   return vec4<f32>(color, 1.0);
 }
+// @rock-lit-end
 
 @vertex
 fn vsRockPrepass(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockPrepassVOut {

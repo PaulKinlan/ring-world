@@ -646,6 +646,62 @@ describe('GroundCoverPass (WebGPU)', () => {
     const hifiRocksShot = (await captureFrame(rHifi)).rgba;
     expect(diffPixels(rocksShot, hifiRocksShot)).toBeLessThanOrEqual(4);
   }, 90_000);
+
+  it('keeps high-quality (90 m) grass+rock Prepass depthCompare equal parity with workgroup-batched scatter (#736)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
+    const mixedTiles: TileData[] = [];
+    for (let tu = -2; tu <= 2; tu++) {
+      for (let ts = 0; ts <= 4; ts++) {
+        mixedTiles.push(makeFlatTile(rk, { level: 0, ts, tu }, 45, 2, 0.14));
+      }
+    }
+
+    const standalone = createHarness('high', true);
+    await standalone.r.start();
+    standalone.r.setRing(ring);
+    await waitFor(() => standalone.r.stats.passes.includes('groundcover'));
+    preloadNeighborhood(standalone.terrain, standalone.groundCover, mixedTiles);
+    standalone.view.set(
+      { ts0: 2, s: 32, u: 32, h: 52.0, yaw: 0.2, pitch: -0.22, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const standaloneShot = (await captureFrame(standalone.r)).rgba;
+    const clumps = await standalone.groundCover.readClumpCount();
+    expect(clumps).toBeGreaterThan(200);
+    expect(standalone.fatalErrors).toEqual([]);
+
+    const viewHifi = new FakeView();
+    const terrainHifi = new TerrainPass({ initialQuality: 'high', detail: false });
+    const coverHifi = new GroundCoverPass({ initialQuality: 'high' });
+    const rHifi = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([HIFI_FLAG, groundCoverFlag]),
+      quality: 'high',
+      passes: [
+        { id: 'terrain', module: { default: () => terrainHifi } },
+        { id: 'groundcover', module: { default: () => coverHifi } },
+        { id: 'prepass', module: { default: () => new PrepassPass() } },
+        { id: 'scene-copy', module: { default: () => new SceneCopyPass() } },
+      ],
+      view: viewHifi,
+      input: null,
+    });
+    rHifi.uniforms.lightFill = skyLightFill;
+    made.push(rHifi);
+    await rHifi.start();
+    rHifi.setRing(ring);
+    await waitFor(() => rHifi.stats.passes.includes('groundcover'));
+    preloadNeighborhood(terrainHifi, coverHifi, mixedTiles);
+    viewHifi.set(
+      { ts0: 2, s: 32, u: 32, h: 52.0, yaw: 0.2, pitch: -0.22, fovRad: 1.2, timeS: dayS },
+      true,
+    );
+    const hifiShot = (await captureFrame(rHifi)).rgba;
+    expect(diffPixels(standaloneShot, hifiShot)).toBeLessThanOrEqual(4);
+  }, 90_000);
 });
 
 function makeFlatGrassGrid(ringKey: string): TileData[] {
