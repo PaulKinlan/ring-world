@@ -168,7 +168,45 @@ describe('expedition-journal browser UI', () => {
     expect(copiedText).toContain('1.25 km');
     expect(statusEl?.textContent).toContain('Copied');
 
-    // WCAG 2.2 AA contrast >= 4.5:1 on trigger, dialog title & primary button.
+    // v2: Habitat & Generator auto-stamp strip, log entry form, Pin/Filter bar & Copy Markdown Log.
+    const stampGen = document.querySelector<HTMLElement>('[data-journal-stamp="generator"]');
+    const stampHab = document.querySelector<HTMLElement>('[data-journal-stamp="habitat"]');
+    const stampStrip = document.querySelector<HTMLElement>('[data-journal-stamp="strip"]');
+    expect(stampGen?.textContent).toBe(cylSpec.generator ?? 'ring-v1');
+    expect(stampHab?.textContent).toBe('Island Three');
+    expect(stampStrip?.hidden).toBe(false);
+    expect(stampStrip?.textContent).toBe('Land Strip 1/3');
+
+    const noteInput = document.querySelector<HTMLInputElement>('input[data-input="entry-note"]');
+    const addBtn = document.querySelector<HTMLButtonElement>('button[data-action="add-entry"]');
+    if (noteInput) noteInput.value = 'High-altitude cylinder vista';
+    addBtn?.click();
+    expect(document.querySelectorAll('.aw-ej-entry-item').length).toBe(1);
+    expect(document.querySelector('[data-journal-count="entries"]')?.textContent).toBe('1 entry');
+
+    // Pin entry, filter to Pinned, and export filtered Markdown via 1-click Copy Markdown Log.
+    const pinBtn = document.querySelector<HTMLButtonElement>('button[data-action="toggle-pin"]');
+    expect(pinBtn?.getAttribute('aria-pressed')).toBe('false');
+    pinBtn?.click();
+    const pinnedBtn = document.querySelector<HTMLButtonElement>('button[data-action="toggle-pin"]');
+    expect(pinnedBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    const filterPinned = document.querySelector<HTMLButtonElement>('button[data-filter="pinned"]');
+    filterPinned?.click();
+    expect(filterPinned?.getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelectorAll('.aw-ej-entry-item').length).toBe(1);
+
+    const copyLogBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-markdown-log"]',
+    );
+    copyLogBtn?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(copiedText).toContain('# Arcward Expedition Log — Pinned (1)');
+    expect(copiedText).toContain('High-altitude cylinder vista');
+    expect(copiedText).toContain('Land Strip 1/3');
+    expect(statusEl?.textContent).toContain('Copied 1 entry (Pinned) as Markdown.');
+
+    // WCAG 2.2 AA contrast >= 4.5:1 on trigger, dialog title, primary button, filter & pin buttons, and stamp chips.
     if (trigger && dialog) {
       const trigCs = getComputedStyle(trigger);
       expect(contrastRatio(trigCs.color, trigCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -179,10 +217,19 @@ describe('expedition-journal browser UI', () => {
           contrastRatio(getComputedStyle(title).color, dlgCs.backgroundColor),
         ).toBeGreaterThanOrEqual(4.5);
       }
-      const primary = dialog.querySelector<HTMLElement>('.aw-ej-primary');
-      if (primary) {
-        const pCs = getComputedStyle(primary);
-        expect(contrastRatio(pCs.color, pCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      for (const sel of [
+        '.aw-ej-primary',
+        '.aw-ej-log-btn',
+        'button[data-filter="pinned"]',
+        'button[data-filter="all"]',
+        'button[data-action="toggle-pin"]',
+        '[data-journal-stamp="generator"]',
+      ]) {
+        const el = dialog.querySelector<HTMLElement>(sel);
+        if (el) {
+          const cs = getComputedStyle(el);
+          expect(contrastRatio(cs.color, cs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+        }
       }
     }
 
