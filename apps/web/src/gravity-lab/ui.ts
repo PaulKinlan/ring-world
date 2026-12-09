@@ -14,6 +14,8 @@ const GRAVITY_LAB_CSS = `
   position: fixed;
   left: 16px;
   top: 64px;
+  right: auto;
+  bottom: auto;
   z-index: 19;
   width: min(352px, calc(100vw - 32px));
   box-sizing: border-box;
@@ -28,11 +30,13 @@ const GRAVITY_LAB_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+.aw-gravity-lab[hidden],
 .aw-gravity-lab[data-open='false'] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-gravity-lab,
+.aw-clean .aw-gravity-lab,
+body:has(.aw-ui.aw-clean) .aw-gravity-lab {
   display: none;
 }
 .aw-gl-head {
@@ -238,7 +242,8 @@ export function createGravityLabUi(opts: GravityLabUiOptions = {}): GravityLabUi
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-gravity-lab');
+  const root = el(doc, 'aside', 'aw-gravity-lab');
+  root.dataset.panel = 'gravity-lab';
   root.setAttribute('aria-label', 'Artificial-Gravity & Coriolis Plumb-Bob HUD');
   root.dataset.open = 'false';
   root.hidden = true;
