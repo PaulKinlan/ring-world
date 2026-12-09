@@ -102,4 +102,103 @@ describe('ui/panels/chord-arc types (#331)', () => {
     expect(path).toBe('M4.0,28.0 L60.0,4.0 L116.0,28.0');
     expect(buildChordArcSvgPath([{ x: 0, y: 0 }])).toBe('');
   });
+
+  it('rejects arrays and prototype-polluted payloads, folds -0, and never renders NaN (batch 3 guards)', () => {
+    expect(normalizeChordDriveDetail([])).toBeNull();
+    expect(normalizeChordDriveDetail([{ active: true }])).toBeNull();
+
+    // Inherited keys must not activate or configure the panel.
+    const polluted = Object.create({
+      active: true,
+      phase: 'coast',
+      etaS: 99,
+      targetSector: 'evil',
+    }) as Record<string, unknown>;
+    const fromProto = normalizeChordDriveDetail(polluted);
+    expect(fromProto?.active).toBe(false);
+    expect(fromProto?.phase).toBe('locked');
+    expect(fromProto?.etaS).toBeUndefined();
+    expect(fromProto?.targetSector).toBeUndefined();
+
+    const negZero = normalizeChordDriveDetail({
+      active: true,
+      phase: 'climb',
+      altitudeM: -0,
+      bearingDeg: -0,
+      distanceM: -0,
+      apexAltM: -5,
+      etaS: -0,
+      effectiveG: -0,
+      peakMach: Number.NEGATIVE_INFINITY,
+      progress: -0,
+      previewPoints: [[0.2, 0.4], { x: -0, y: -0 }, { x: 1, y: 1 }, { x: Number.NaN, y: 0 }],
+    });
+    for (const key of [
+      'altitudeM',
+      'bearingDeg',
+      'distanceM',
+      'apexAltM',
+      'etaS',
+      'effectiveG',
+      'progress',
+    ] as const) {
+      expect(Object.is(negZero?.[key], -0), key).toBe(false);
+    }
+    expect(negZero?.peakMach).toBeUndefined();
+    expect(negZero?.previewPoints).toEqual([
+      { x: 0, y: 0 },
+      { x: 1, y: 1 },
+    ]);
+    expect(Object.is(negZero?.previewPoints?.[0]?.x, -0)).toBe(false);
+
+    // Valid finite input is unchanged by the guards.
+    const valid = normalizeChordDriveDetail({
+      active: true,
+      phase: 'armed',
+      altitudeM: 42_000,
+      bearingDeg: 405,
+      distanceM: 54_250,
+      apexAltM: 120_000,
+      etaS: 84,
+      effectiveG: 0.03,
+      progress: 0.25,
+    });
+    expect(valid).toMatchObject({
+      active: true,
+      visible: true,
+      phase: 'armed',
+      altitudeM: 42_000,
+      aboveAirSlab: true,
+      bearingDeg: 45,
+      distanceM: 54_250,
+      apexAltM: 120_000,
+      etaS: 84,
+      effectiveG: 0.03,
+      progress: 0.25,
+    });
+    // Normalizing twice is a no-op, so applySnapshot can safely re-normalize.
+    expect(normalizeChordDriveDetail(valid)).toEqual(valid);
+  });
+
+  it('guards direct formatters and the SVG path builder against null, non-numbers, and NaN points', () => {
+    expect(formatChordDistance(null as unknown as number)).toBe('0 m');
+    expect(formatChordAltitude('12' as unknown as number)).toBe('0.0 km');
+    expect(formatChordEta(undefined as unknown as number)).toBe('0 s');
+    expect(formatChordBearing(null as unknown as number)).toBe('—');
+    expect(formatChordBearing(-0.2)).toBe('000° N');
+    expect(formatChordReadinessLine(null as never)).toBe('Chord drive offline');
+
+    expect(buildChordArcSvgPath(null as never)).toBe('');
+    expect(buildChordArcSvgPath('xy' as never)).toBe('');
+    const path = buildChordArcSvgPath([
+      null as never,
+      { x: Number.NaN, y: 0 },
+      { x: 0, y: 0 },
+      { x: 1, y: Number.POSITIVE_INFINITY },
+      { x: 1, y: 0 },
+    ]);
+    expect(path).toBe('M4.0,28.0 L116.0,28.0');
+    expect(path).not.toContain('NaN');
+    expect(buildChordArcSvgPath([{ x: 0, y: 0 }, null as never])).toBe('');
+  });
 });
