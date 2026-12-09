@@ -8,6 +8,7 @@ bootstrapSeededWorker(async () => {
     { startRenderWorker },
     { attachCraftLookaheadRenderBridge },
     { linkWorldgen },
+    { attachCavesLightingRenderBridge },
     { attachOverviewPlantsRenderBridge },
     { attachTransitRideRenderBridge },
     { attachWorldMarkingsRenderBridge },
@@ -16,6 +17,7 @@ bootstrapSeededWorker(async () => {
     import('@arcward/render'),
     import('../craft/lookahead.ts'),
     import('../integration/worldgen-link.ts'),
+    import('../caves-lighting/render-bridge.ts'),
     import('../overview-plants/tinter.ts'),
     import('../transit/render-bridge.ts'),
     import('../world-markings/render-bridge.ts'),
@@ -28,5 +30,6 @@ bootstrapSeededWorker(async () => {
   attachCraftLookaheadRenderBridge(scope, worldgenHooks);
   attachOverviewPlantsRenderBridge(scope, worldgenHooks);
   const withTransit = attachTransitRideRenderBridge(scope, worldgenHooks);
-  worker = startRenderWorker(scope, attachWorldMarkingsRenderBridge(scope, withTransit));
+  const withCavesLighting = attachCavesLightingRenderBridge(scope, withTransit);
+  worker = startRenderWorker(scope, attachWorldMarkingsRenderBridge(scope, withCavesLighting));
 });
