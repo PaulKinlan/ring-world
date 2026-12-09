@@ -14,10 +14,12 @@ import {
   type FlagHubEntry,
   type FlagHubPanelDetail,
   type FlagHubPreset,
+  type FlagHubWorkbench,
   formatFlagsQuery,
   matchingPresetId,
   normalizeFlagHubDetail,
   normalizeFlagList,
+  sanitizeWorkbenchHref,
   toggleFlagInList,
 } from './types.ts';
 
@@ -59,6 +61,7 @@ button.aw-flaghub-open:hover:not(:disabled) {
   border-color: #baefff;
 }
 dialog.aw-flaghub-dialog {
+  box-sizing: border-box;
   width: min(46rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
@@ -271,6 +274,62 @@ button.aw-flaghub-chip[aria-pressed="true"] {
   font-size: 0.78em;
   color: #cbd7ea;
 }
+.aw-flaghub-workbenches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+  gap: 0.42rem;
+}
+.aw-ui a.aw-flaghub-wb,
+a.aw-flaghub-wb {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  padding: 0.48rem 0.6rem;
+  border-radius: 0.5em;
+  border: 1px solid #5d7ea8;
+  background: #141f32;
+  background-color: #141f32;
+  color: #f4f7fc;
+  text-decoration: none;
+}
+.aw-ui a.aw-flaghub-wb:hover,
+a.aw-flaghub-wb:hover {
+  border-color: #baefff;
+  background: #1c2b45;
+  background-color: #1c2b45;
+}
+.aw-ui a.aw-flaghub-wb:focus-visible,
+a.aw-flaghub-wb:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+.aw-flaghub-wb-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+.aw-flaghub-wb-name {
+  font-size: 0.86em;
+  font-weight: 700;
+  color: #f4f7fc;
+}
+.aw-flaghub-wb-pkg {
+  font-size: 0.72em;
+  font-weight: 700;
+  padding: 0.1em 0.42em;
+  border-radius: 999px;
+  border: 1px solid #5d7ea8;
+  background: #0e1420;
+  color: #bae6fd;
+}
+.aw-flaghub-wb-desc {
+  font-size: 0.76em;
+  line-height: 1.3;
+  color: #d1def0;
+}
 @media (forced-colors: active) {
   .aw-ui button.aw-flaghub-open,
   .aw-ui button.aw-flaghub-close,
@@ -278,6 +337,7 @@ button.aw-flaghub-chip[aria-pressed="true"] {
   .aw-ui button.aw-flaghub-keep,
   .aw-ui button.aw-flaghub-preset,
   .aw-ui button.aw-flaghub-chip,
+  .aw-ui a.aw-flaghub-wb,
   dialog.aw-flaghub-dialog {
     border: 2px solid ButtonText;
     background: Canvas;
@@ -329,6 +389,7 @@ export function mountFlagHubPanel(
   let activeFlags: readonly string[] = normalizeFlagList(init.activeFlags);
   let entries: readonly FlagHubEntry[] = init.entries;
   let presets: readonly FlagHubPreset[] = init.presets;
+  let workbenches: readonly FlagHubWorkbench[] = init.workbenches;
   let note = init.note;
   let urlPreview = init.urlPreview;
   let built = false;
@@ -342,6 +403,7 @@ export function mountFlagHubPanel(
   let extraEl: HTMLElement | null = null;
   let presetSection: HTMLElement | null = null;
   let milestonesSection: HTMLElement | null = null;
+  let workbenchSection: HTMLElement | null = null;
 
   const presetButtons = new Map<string, HTMLButtonElement>();
   const chipButtons = new Map<
@@ -407,9 +469,10 @@ export function mountFlagHubPanel(
   }
 
   function rebuildSections(): void {
-    if (!presetSection || !milestonesSection) return;
+    if (!presetSection || !milestonesSection || !workbenchSection) return;
     presetSection.textContent = '';
     milestonesSection.textContent = '';
+    workbenchSection.textContent = '';
     presetButtons.clear();
     chipButtons.clear();
 
@@ -479,6 +542,25 @@ export function mountFlagHubPanel(
 
       groupEl.append(headEl, chipsWrap);
       milestonesSection.appendChild(groupEl);
+    }
+
+    for (const wb of workbenches) {
+      const safeHref = sanitizeWorkbenchHref(wb.href);
+      if (!safeHref) continue;
+      const link = h('a', {
+        class: 'aw-flaghub-wb',
+        'data-flaghub-wb': wb.id,
+        href: safeHref,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+      });
+      const topRow = h('div', { class: 'aw-flaghub-wb-top' });
+      topRow.append(
+        h('span', { class: 'aw-flaghub-wb-name' }, wb.label),
+        h('span', { class: 'aw-flaghub-wb-pkg' }, `${wb.pkg} \u2197`),
+      );
+      link.append(topRow, h('span', { class: 'aw-flaghub-wb-desc' }, wb.summary));
+      workbenchSection.appendChild(link);
     }
   }
 
@@ -570,6 +652,11 @@ export function mountFlagHubPanel(
       'aria-label': 'Milestone preset bundles',
     });
     milestonesSection = h('div', { class: 'aw-flaghub-milestones' });
+    workbenchSection = h('div', {
+      class: 'aw-flaghub-workbenches',
+      role: 'group',
+      'aria-label': 'Interactive package workbenches',
+    });
     extraEl = h('div', { class: 'aw-flaghub-extra', 'data-flaghub-extra': 'true' });
 
     dialog.append(
@@ -579,6 +666,12 @@ export function mountFlagHubPanel(
       presetSection,
       h('div', { class: 'aw-flaghub-section-title' }, 'Flags by Milestone'),
       milestonesSection,
+      h(
+        'div',
+        { class: 'aw-flaghub-section-title' },
+        'Interactive Workbenches (pnpm dev / pnpm wb)',
+      ),
+      workbenchSection,
       extraEl,
     );
 
@@ -666,6 +759,7 @@ export function mountFlagHubPanel(
     if (destroyed) return;
     const prevEntries = entries;
     const prevPresets = presets;
+    const prevWorkbenches = workbenches;
     const norm = normalizeFlagHubDetail(detail);
     visible = norm.visible;
     if (norm.open !== undefined) isOpen = norm.open;
@@ -676,10 +770,14 @@ export function mountFlagHubPanel(
       entries = norm.entries;
     }
     if (detail.presets !== undefined) presets = norm.presets;
+    if (detail.workbenches !== undefined) workbenches = norm.workbenches;
     if (detail.note !== undefined) note = norm.note;
     if (detail.urlPreview !== undefined) urlPreview = norm.urlPreview;
     if (detail.keepHubFlag !== undefined) keepHubFlag = norm.keepHubFlag;
-    if (built && (entries !== prevEntries || presets !== prevPresets)) {
+    if (
+      built &&
+      (entries !== prevEntries || presets !== prevPresets || workbenches !== prevWorkbenches)
+    ) {
       rebuildSections();
     }
     renderDom();
