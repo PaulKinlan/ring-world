@@ -1,5 +1,5 @@
 // Auto-discovered Niven Ringworld overhead arch specular glints & rim-sea sun-bridges pass
-// (`?flags=solar-transits`, order 373 = PASS_ORDER.clouds + 63).
+// (`?flags=solar-transits`, order 387 = PASS_ORDER.clouds + 77).
 // Coalesces directly into any depth-attached `ctx.sharedColorPass` using HiFi-TAA-safe
 // `applySharedColorViewport(...)`, `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`,
 // conditional `shader-f16` with `f32` fallback, zero per-frame allocations, and strict 0-draw fast-skips

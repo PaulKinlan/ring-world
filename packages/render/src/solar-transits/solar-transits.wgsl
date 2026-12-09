@@ -1,5 +1,5 @@
 // Niven Ringworld overhead arch specular glints & distant rim-sea sun-bridge reflections
-// (`?flags=solar-transits`, order 373).
+// (`?flags=solar-transits`, order 387).
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw call (`draw(72, visible)` = 12 curved arc segments x 6 verts),
 // premultiplied alpha blending, depthWriteEnabled: false, reversed-Z depthCompare: 'greater-equal',

@@ -1,5 +1,5 @@
 // Deterministic Ringworld overhead arch specular glints & distant rim-sea sun-bridge placement
-// (`?flags=solar-transits`, order 373 = PASS_ORDER.clouds + 63).
+// (`?flags=solar-transits`, order 387 = PASS_ORDER.clouds + 77).
 // Wrap-safe arc-cell anchoring across arbitrary ring radii (3 km capped O'Neill cylinders up to
 // 1 AU Niven Ringworlds) with Option B glass window-strip exclusion (`windowBandPairCount`),
 // zero GPU API dependencies, and zero per-frame heap allocations.
@@ -10,10 +10,10 @@ import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../s
 export const SOLAR_TRANSITS_FLAG = 'solar-transits';
 
 /**
- * Pass order: unused slot `PASS_ORDER.clouds + 63 = 373` (disjoint from active cloud-band peers
- * 365..370 and strictly before `PASS_ORDER.resolve` 800).
+ * Pass order: unused slot `PASS_ORDER.clouds + 77 = 387` (disjoint from active cloud-band peers
+ * and strictly before `PASS_ORDER.resolve` 800).
  */
-export const SOLAR_TRANSITS_PASS_ORDER = PASS_ORDER.clouds + 63; // 373
+export const SOLAR_TRANSITS_PASS_ORDER = PASS_ORDER.clouds + 77; // 387
 
 /** Number of angular arc cells partitioning the ring circumference (`2.5 deg` per cell). */
 export const SOLAR_TRANSITS_ARC_CELLS = 144;
