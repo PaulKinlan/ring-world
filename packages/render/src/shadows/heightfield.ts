@@ -61,6 +61,13 @@ const RETRY_FRAMES = 30;
 const BLIT_FLOATS = 8;
 const PARAM_FLOATS = 8 + MAX_HF_LEVELS * 4;
 
+function writeSlotIfChanged(u: Float32Array, idx: number, next: number): boolean {
+  const f = Math.fround(next);
+  if (u[idx] === f) return false;
+  u[idx] = f;
+  return true;
+}
+
 interface Level {
   /** Absolute position of the centre along s and across u, metres. */
   centreS: number;
@@ -357,11 +364,24 @@ export class HeightfieldPart implements ShadowPart {
     const device = this.#device;
     const ring = this.#ring;
     if (!device || !ring) return;
+    const circ = ring.circumferenceM;
+    const radiusM = ring.radiusM;
+    if (
+      !Number.isFinite(circ) ||
+      !(circ > 0) ||
+      !Number.isFinite(radiusM) ||
+      !(radiusM > 0) ||
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h)
+    ) {
+      return;
+    }
     this.#frame++;
     const count = HF_LEVELS[QUALITY_LEVEL_OF[ctx.quality]];
     const camS = absS(ctx.view);
     const camU = ctx.view.u;
-    const circ = ring.circumferenceM;
     const levels = this.#levels;
     const source = this.#source;
 
@@ -378,6 +398,8 @@ export class HeightfieldPart implements ShadowPart {
         for (const l of levels) l.updatedFrame = -1;
       }
       const star = this.#starAt(ctx, this.#star);
+      const starValid =
+        Number.isFinite(star.x) && Number.isFinite(star.y) && Number.isFinite(star.z);
       // A level the camera has left altogether is no use: drop it until it is rebuilt.
       for (let i = 0; i < MAX_HF_LEVELS; i++) {
         const l = levels[i] as Level;
@@ -388,7 +410,9 @@ export class HeightfieldPart implements ShadowPart {
           l.valid = false;
       }
       if (this.#job >= count) this.#job = -1;
-      if (this.#job < 0) this.#startJob(device, source, star, count, camS, camU, circ);
+      if (this.#job < 0 && starValid) {
+        this.#startJob(device, source, star, count, camS, camU, circ);
+      }
       if (this.#job >= 0) this.#stepJob(ctx, device, count, circ);
     }
 
@@ -396,21 +420,26 @@ export class HeightfieldPart implements ShadowPart {
     const u = resources.uniformData;
     const O = SHADOW_UNIFORM_OFFSETS;
     let valid = 0;
+    let dirty = false;
     for (let i = 0; i < MAX_HF_LEVELS; i++) {
       const l = levels[i] as Level;
       const at = O.hfLevel + i * 4;
       const on = l.valid && i < count;
       if (on) valid++;
-      u[at] = on ? deltaS(camS, l.centreS, circ) : 0;
-      u[at + 1] = on ? l.centreU - camU : 0;
-      u[at + 2] = hfHalfM(i);
-      u[at + 3] = on ? 1 : 0;
+      const s0 = on ? deltaS(camS, l.centreS, circ) : 0;
+      const s1 = on ? l.centreU - camU : 0;
+      const s2 = hfHalfM(i);
+      const s3 = on ? 1 : 0;
+      if (writeSlotIfChanged(u, at, s0)) dirty = true;
+      if (writeSlotIfChanged(u, at + 1, s1)) dirty = true;
+      if (writeSlotIfChanged(u, at + 2, s2)) dirty = true;
+      if (writeSlotIfChanged(u, at + 3, s3)) dirty = true;
     }
-    u[O.hfInfo] = source ? count : 0;
-    u[O.hfInfo + 1] = HF_TEXELS;
-    u[O.hfInfo + 2] = ring.radiusM;
-    u[O.hfInfo + 3] = ctx.view.h;
-    resources.markDirty();
+    if (writeSlotIfChanged(u, O.hfInfo, source ? count : 0)) dirty = true;
+    if (writeSlotIfChanged(u, O.hfInfo + 1, HF_TEXELS)) dirty = true;
+    if (writeSlotIfChanged(u, O.hfInfo + 2, radiusM)) dirty = true;
+    if (writeSlotIfChanged(u, O.hfInfo + 3, ctx.view.h)) dirty = true;
+    if (dirty) resources.markDirty();
     resources.setHfShadow(source ? this.#shadowsView : null);
     this.stats.validLevels = valid;
     this.stats.activeLevel = this.#job;
@@ -553,7 +582,10 @@ export class HeightfieldPart implements ShadowPart {
     p[0] = this.#jobSunX;
     p[1] = this.#jobSunY;
     p[2] = this.#jobSunZ;
-    p[3] = this.#star.angularRadius;
+    p[3] =
+      Number.isFinite(this.#star.angularRadius) && this.#star.angularRadius >= 0
+        ? this.#star.angularRadius
+        : 0;
     p[4] = job;
     p[5] = this.#jobRow;
     p[6] = HF_ROWS_PER_FRAME;
