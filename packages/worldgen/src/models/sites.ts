@@ -127,7 +127,17 @@ function seedsFor(ctx: RingContext): SiteSeeds {
  * belt. Smooth value noise along the ring, thresholded so roughly a quarter of the ring is belt.
  */
 export function settlementBeltAt(ctx: RingContext, sAbs: number): number {
-  if (!Number.isFinite(sAbs)) return 0;
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec) ||
+    !Number.isFinite(sAbs)
+  ) {
+    return 0;
+  }
   const seeds = seedsFor(ctx);
   if (!Number.isFinite(seeds.beltCellsAround) || !(seeds.beltCellsAround > 0)) return 0;
   const rawX = sAbs / MODEL_SITE_BELT_CELL_M;
@@ -147,7 +157,18 @@ export function settlementBeltAt(ctx: RingContext, sAbs: number): number {
  * toward the rim walls. `cs` is wrapped defensively if outside `[0, cellsAround)`.
  */
 export function clusterChanceAt(ctx: RingContext, cs: number, cu: number): number {
-  if (!Number.isFinite(cs) || !Number.isFinite(cu)) return 0;
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec) ||
+    !Number.isFinite(cs) ||
+    !Number.isFinite(cu)
+  ) {
+    return 0;
+  }
   if (!Number.isFinite(ctx.invHalfWidthM) || !(ctx.invHalfWidthM > 0)) return 0;
   const seeds = seedsFor(ctx);
   if (!Number.isFinite(seeds.cellsAround) || !(seeds.cellsAround > 0)) return 0;
@@ -319,7 +340,7 @@ function standingHeight(ctx: RingContext, ts0: number, s: number, u: number): nu
  * index in the cluster.
  */
 export function modelSitesFor(ctx: RingContext, key: TileKey): ModelSites {
-  if (!key || typeof key !== 'object') {
+  if (!key || typeof key !== 'object' || Array.isArray(key)) {
     throw new RangeError('modelSitesFor: tile key must be an object');
   }
   if (!Number.isInteger(key.level) || key.level < 0 || key.level > MODEL_SITE_MAX_LEVEL) {
@@ -332,6 +353,17 @@ export function modelSitesFor(ctx: RingContext, key: TileKey): ModelSites {
       `modelSitesFor: tile coordinates (${key.ts}, ${key.tu}) must be safe integers`,
     );
   }
+  const tu = key.tu === 0 ? 0 : key.tu;
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
+    return { key: { level: key.level, ts: 0, tu }, sites: [] };
+  }
   const edge = tileEdgeM(key.level);
   const circM = ctx.spec.circumferenceM;
   const nAround = Number.isFinite(circM) && circM > 0 ? tilesAround(key.level, circM) : 0;
@@ -341,15 +373,16 @@ export function modelSitesFor(ctx: RingContext, key: TileKey): ModelSites {
     !Number.isFinite(ctx.halfWidthM) ||
     !(ctx.halfWidthM > 0)
   ) {
-    return { key: { level: key.level, ts: 0, tu: key.tu }, sites: [] };
+    return { key: { level: key.level, ts: 0, tu }, sites: [] };
   }
-  const ts = floorMod(key.ts, nAround);
-  const outKey: TileKey = { level: key.level, ts, tu: key.tu };
+  const rawTs = floorMod(key.ts, nAround);
+  const ts = rawTs === 0 ? 0 : rawTs;
+  const outKey: TileKey = { level: key.level, ts, tu };
   const sites: ModelSite[] = [];
 
   const sMin = ts * edge;
   const sMax = sMin + edge;
-  const uMin = key.tu * edge;
+  const uMin = tu * edge;
   const uMax = uMin + edge;
   if (uMax <= -ctx.halfWidthM || uMin >= ctx.halfWidthM) return { key: outKey, sites };
 

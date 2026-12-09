@@ -11,6 +11,16 @@ import { CAVES_KERNEL_WASM_B64 } from './bytes.ts';
 
 const MEM_BASE_OUTPUT = 4096;
 const MAX_WASM_OUTPUT_BYTES = 16 * 1024 * 1024;
+/**
+ * Largest |u| / |h| (metres) handed to the kernel. `caves-kernel.wat` floors `u / 16..128`
+ * and `h / >= 7` into `i32.trunc_f64_s`, which traps (RuntimeError) outside int32 and on NaN,
+ * and the lattice x-indices go through `i64.trunc_f64_u`, which traps below 0. At 2^32 m
+ * every such operand stays below 2^30; beyond it (or on NaN) we skip the kernel and let the
+ * bit-identical TypeScript reference in `sdf.ts` answer instead of relying on trap unwinding.
+ */
+const WASM_SAFE_ABS_M = 4_294_967_296;
+/** Lattice x-indices must be exact non-negative integers for `i64.trunc_f64_u`. */
+const WASM_SAFE_MAX_IX = Number.MAX_SAFE_INTEGER;
 
 const KIND_BY_ID: readonly CaveKind[] = [
   'none',
@@ -44,6 +54,9 @@ function themeToId(theme: CaveTheme): number {
       return 4;
     case 'undercroft':
       return 5;
+    default:
+      // Unknown theme (degenerate profile) maps to root-hall instead of storing `undefined`.
+      return 0;
   }
 }
 
@@ -73,6 +86,8 @@ interface CavesKernelRuntime {
   f64: Float64Array;
   syncedEpoch: number;
   hasProvince: boolean;
+  /** True when the synced column header keeps every kernel trunc operand in range. */
+  columnSafe: boolean;
 }
 
 function bindRuntime(exports: CavesKernelExports): CavesKernelRuntime {
@@ -84,6 +99,7 @@ function bindRuntime(exports: CavesKernelExports): CavesKernelRuntime {
     f64: new Float64Array(buffer),
     syncedEpoch: -1,
     hasProvince: false,
+    columnSafe: false,
   };
 }
 
@@ -186,8 +202,31 @@ export interface MutableCaveColumnHeader {
   theme: CaveTheme;
 }
 
+function isLatticeIndexSafe(ix: number): boolean {
+  return ix >= 0 && ix <= WASM_SAFE_MAX_IX;
+}
+
+function isAbsWasmSafe(v: number): boolean {
+  // Written as a range test so NaN fails it too.
+  return v >= -WASM_SAFE_ABS_M && v <= WASM_SAFE_ABS_M;
+}
+
+/** Column header operands that reach `i64.trunc_f64_u` / `i32.trunc_f64_s` in the kernel. */
+function isColumnWasmSafe(col: MutableCaveColumnHeader): boolean {
+  return (
+    isAbsWasmSafe(col.u) &&
+    isLatticeIndexSafe(col.tunIx) &&
+    isLatticeIndexSafe(col.cavIx) &&
+    isLatticeIndexSafe(col.modIx) &&
+    isAbsWasmSafe(col.tunIy) &&
+    isAbsWasmSafe(col.cavIy) &&
+    isAbsWasmSafe(col.modIy)
+  );
+}
+
 function syncColumnIfNeeded(rt: CavesKernelRuntime, col: MutableCaveColumnHeader): void {
   if (rt.syncedEpoch === col.colEpoch || col.cctx === null) return;
+  rt.columnSafe = isColumnWasmSafe(col);
   const { i32, f64 } = rt;
   const { cctx } = col;
 
@@ -269,10 +308,22 @@ export function caveSampleIntoWasm(
   ensureProvince: () => void,
   out: CaveSample,
 ): boolean {
+  // Missing header/output, NaN/Infinity, or trap-range heights: let the TS reference answer.
+  if (
+    !col ||
+    col.cctx === null ||
+    !out ||
+    !isAbsWasmSafe(h) ||
+    !Number.isFinite(surfaceH) ||
+    !Number.isFinite(foundationH)
+  ) {
+    return false;
+  }
   const rt = getRuntime();
   if (rt === null || !refreshViewsIfGrown(rt)) return false;
 
   syncColumnIfNeeded(rt, col);
+  if (!rt.columnSafe) return false;
   if (!rt.hasProvince && col.hasProvince) {
     syncProvince(rt, col);
   }
@@ -321,12 +372,23 @@ export function evalCaveColumnDensitiesWasm(
   outOffset: number,
 ): boolean {
   if (
-    !outDensity ||
+    !(outDensity instanceof Float64Array) ||
     !Number.isSafeInteger(count) ||
     count <= 0 ||
     !Number.isSafeInteger(outOffset) ||
     outOffset < 0 ||
     outOffset + count > outDensity.length
+  ) {
+    return false;
+  }
+  // Missing header, NaN/Infinity, or trap-range heights at either end of the column.
+  if (
+    !col ||
+    col.cctx === null ||
+    !isAbsWasmSafe(hStart) ||
+    !isAbsWasmSafe(hStart + (count - 1)) ||
+    !Number.isFinite(surfaceH) ||
+    !Number.isFinite(foundationH)
   ) {
     return false;
   }
@@ -348,6 +410,7 @@ export function evalCaveColumnDensitiesWasm(
   }
 
   syncColumnIfNeeded(rt, col);
+  if (!rt.columnSafe) return false;
   if (!rt.hasProvince) {
     if (!col.hasProvince) ensureProvince();
     syncProvince(rt, col);

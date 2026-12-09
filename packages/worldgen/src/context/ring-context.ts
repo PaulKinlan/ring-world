@@ -207,8 +207,17 @@ function buildProvinceTable(maxMatId: number): {
   for (const m of materials) keyToId.set(m.key, m.id);
 
   let totalWeight = 0;
-  for (const s of sorted) totalWeight += s.drawWeight;
-  if (totalWeight <= 0) throw new Error('@arcward/worldgen: province style drawWeights sum to 0');
+  for (const s of sorted) {
+    if (!Number.isFinite(s.drawWeight) || s.drawWeight < 0) {
+      throw new Error(
+        `@arcward/worldgen: province style "${s.id}" drawWeight (${s.drawWeight}) must be finite and >= 0`,
+      );
+    }
+    totalWeight += s.drawWeight;
+  }
+  if (!(totalWeight > 0) || !Number.isFinite(totalWeight)) {
+    throw new Error('@arcward/worldgen: province style drawWeights sum to 0');
+  }
 
   const entries: ProvinceStyleEntry[] = [];
   const cdf = new Float64Array(sorted.length);
@@ -221,9 +230,10 @@ function buildProvinceTable(maxMatId: number): {
     const offsetR = new Float64Array(maxMatId + 1);
     const offsetG = new Float64Array(maxMatId + 1);
     const offsetB = new Float64Array(maxMatId + 1);
-    for (const [key, rgb] of Object.entries(data.paletteOffsets)) {
+    // A style with no palette table keeps zero offsets; a malformed entry is skipped.
+    for (const [key, rgb] of Object.entries(data.paletteOffsets ?? {})) {
       const id = keyToId.get(key);
-      if (id !== undefined) {
+      if (id !== undefined && Array.isArray(rgb)) {
         offsetR[id] = rgb[0];
         offsetG[id] = rgb[1];
         offsetB[id] = rgb[2];
@@ -263,6 +273,7 @@ export function evalBuilderRowTerms(
   uNorm: number,
   out: { yB: number; bands: number },
 ): void {
+  if (!out) return;
   if (
     !Number.isFinite(uNorm) ||
     !Number.isFinite(builderSkew) ||
@@ -295,6 +306,7 @@ export function evalBuilderRaw(
   uNorm: number,
 ): number {
   if (
+    !builderOctaves ||
     !Number.isFinite(sNorm) ||
     !Number.isFinite(uNorm) ||
     !Number.isFinite(builderPeriodS) ||
@@ -569,7 +581,9 @@ export function sampleProvinceInto(
   uNorm: number,
   out: ProvinceBlend,
 ): void {
-  if (!out) return;
+  // A scratch object without its two 9-slot arrays cannot hold a blend (writes past a
+  // typed array's end are dropped and would read back as NaN): leave it untouched.
+  if (!out || !(out.weights?.length >= 9) || !(out.styleIndices?.length >= 9)) return;
   const rawPeriodS = ctx?.provincePeriodS;
   const styles = ctx?.provinceStyles;
   const cdf = ctx?.provinceCdf;

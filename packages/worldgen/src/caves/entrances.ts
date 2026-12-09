@@ -20,7 +20,6 @@ import {
   getCaveContext,
   MAX_ENTRANCE_RADIUS_M,
   normaliseCaveTS,
-  type ProvinceCaveProfile,
   STARWELL_CELL_M,
   STARWELL_MAX_RADIUS_M,
   STARWELL_MIN_RADIUS_M,
@@ -142,9 +141,9 @@ function evaluateSinkholeCell(
   let theme: CaveTheme = 'root-hall';
   for (let i = 0; i < scratchBlend.count; i++) {
     const w = scratchBlend.weights[i] as number;
-    const prof = cctx.provinceProfiles[
-      scratchBlend.styleIndices[i] as number
-    ] as ProvinceCaveProfile;
+    const prof = cctx.provinceProfiles[scratchBlend.styleIndices[i] as number];
+    // Out-of-range style index (degenerate blend / empty profile table): skip, never throw.
+    if (prof === undefined) continue;
     sinkBias += w * prof.sinkholeBias;
     if (w > bestW) {
       bestW = w;
@@ -152,6 +151,11 @@ function evaluateSinkholeCell(
     }
   }
 
+  // NaN bias would make `toUnit(hProb) >= NaN` false and admit the cell: reject instead.
+  if (!Number.isFinite(sinkBias)) {
+    cacheSetBounded(cctx.entranceCache, key, null);
+    return null;
+  }
   const probThreshold = Math.min(1, 0.24 * sinkBias);
   if (toUnit(hProb) >= probThreshold) {
     cacheSetBounded(cctx.entranceCache, key, null);
@@ -162,12 +166,22 @@ function evaluateSinkholeCell(
   const foundH = baseFoundationHeightAt(ctx, ts0, localS, u, surfH);
   const floorH = foundH + FOUNDATION_SHELL_MARGIN_M;
   const cover = surfH - floorH;
-  if (surfH <= ctx.waterLevelM + 2 || cover < 20) {
+  // Non-finite terrain probes would slip past both comparisons (NaN) and emit a NaN entrance.
+  if (
+    !Number.isFinite(surfH) ||
+    !Number.isFinite(foundH) ||
+    surfH <= ctx.waterLevelM + 2 ||
+    cover < 20
+  ) {
     cacheSetBounded(cctx.entranceCache, key, null);
     return null;
   }
 
   const slope = surfaceSlopeAt(ctx, ts0, localS, u, surfH);
+  if (!Number.isFinite(slope)) {
+    cacheSetBounded(cctx.entranceCache, key, null);
+    return null;
+  }
   const kind: CaveEntranceKind = slope < 0.35 ? 'sinkhole' : 'mouth';
   const rRand = toUnit(hashCell2U32(cctx.entranceSeed, ix, iu, 0x3a4b_5c6d));
   const radiusM = kind === 'sinkhole' ? 8 + 14 * rRand : 6 + 10 * rRand;
@@ -215,7 +229,12 @@ function evaluateStarwellCell(
   const surfH = heightAt(ctx, ts0, localS, u);
   const foundH = baseFoundationHeightAt(ctx, ts0, localS, u, surfH);
   const floorH = foundH + FOUNDATION_SHELL_MARGIN_M;
-  if (surfH <= ctx.waterLevelM + 2 || surfH - floorH < 20) {
+  if (
+    !Number.isFinite(surfH) ||
+    !Number.isFinite(foundH) ||
+    surfH <= ctx.waterLevelM + 2 ||
+    surfH - floorH < 20
+  ) {
     cacheSetBounded(cctx.starwellCache, key, null);
     return null;
   }
@@ -249,6 +268,18 @@ export function sampleEntranceCylinderAt(
   nS: number,
   u: number,
 ): EntranceHit | null {
+  // `Math.abs(NaN) > x` is false, so NaN / Infinity coordinates (or a missing context) must
+  // early-out here instead of hashing lattice cell 0 as if it were a real query.
+  if (
+    !ctx ||
+    !cctx ||
+    !Number.isFinite(nTs0) ||
+    !Number.isFinite(nS) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(ctx.halfWidthM)
+  ) {
+    return null;
+  }
   if (Math.abs(u) > ctx.halfWidthM + STARWELL_CELL_M) return null;
 
   // 1. Check 16,384 m starwell cell (99.999% reject via 1 hash + radius^2 check).
@@ -329,6 +360,9 @@ function collectGridEntrances(
     Math.floor((centre.u + effectiveR + MAX_ENTRANCE_RADIUS_M) * invCellM),
   );
   if (minIu > maxIu) return;
+  // `iu++` stops advancing past 2^53, so a degenerate huge half-width centred far off-axis
+  // would spin forever on one cell: refuse non-safe-integer bands.
+  if (!Number.isSafeInteger(minIu) || !Number.isSafeInteger(maxIu)) return;
   const circM = ctx.spec.circumferenceM;
 
   const startOffset = fullWrap ? 0 : -reachCells;
@@ -367,6 +401,10 @@ export function caveEntrancesNear(
     ctx.spec.circumferenceM <= 0 ||
     !Number.isFinite(ctx.halfWidthM) ||
     ctx.halfWidthM <= 0 ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    ctx.invTilesAround0 <= 0 ||
+    !Number.isFinite(ctx.invHalfWidthM) ||
+    ctx.invHalfWidthM <= 0 ||
     !centre ||
     !Number.isFinite(centre.ts0) ||
     !Number.isFinite(centre.s) ||

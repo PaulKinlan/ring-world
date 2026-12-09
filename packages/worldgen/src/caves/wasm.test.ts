@@ -13,13 +13,61 @@ import {
   caveSampleIntoWithWasm,
   evalCaveColumnDensitiesInto,
 } from './sdf.ts';
-import { createCaveSample, normaliseCaveTS, wrapCellCoord } from './types.ts';
 import {
+  type CaveTheme,
+  createCaveSample,
+  getCaveContext,
+  normaliseCaveTS,
+  wrapCellCoord,
+} from './types.ts';
+import {
+  caveSampleIntoWasm,
+  evalCaveColumnDensitiesWasm,
   getCavesKernelWasmBytes,
   getCavesKernelWasmModule,
   isCavesWasmAvailable,
+  type MutableCaveColumnHeader,
   seedCavesKernelWasmModule,
 } from './wasm/runtime.ts';
+
+// Hand-built headers use negative epochs so they never collide with sdf.ts's counter (>= 1).
+let nextTestEpoch = -1000;
+
+function makeHeader(
+  cctx: MutableCaveColumnHeader['cctx'],
+  patch: Partial<MutableCaveColumnHeader> = {},
+): MutableCaveColumnHeader {
+  return {
+    colEpoch: nextTestEpoch--,
+    waterLevelM: 0,
+    halfWidthM: 100_000,
+    u: 0,
+    distS: 100,
+    distU: 100,
+    cctx,
+    tunIx: 0,
+    tunFx: 0.25,
+    tunIy: 0,
+    tunFy: 0.5,
+    cavIx: 0,
+    cavFx: 0.25,
+    cavIy: 0,
+    cavFy: 0.5,
+    modIx: 0,
+    modFx: 0.25,
+    modIy: 0,
+    modFy: 0.5,
+    ent: null,
+    hasProvince: true,
+    tunnelGain: 1,
+    cavernGain: 1,
+    vertStretch: 1,
+    theme: 'root-hall',
+    ...patch,
+  };
+}
+
+const noProvince = (): void => {};
 
 function assertSampleEqual(
   ctx: ReturnType<typeof ringContext>,
@@ -339,5 +387,180 @@ describe('caves WAT/WASM kernel (Node)', () => {
     // 4. Extreme off-ring u returns [] cleanly and extreme finite coords preserve TS/WASM parity.
     expect(caveEntrancesNear(ctx, { ts0: 0, s: 0, u: 1e20, h: 0 }, 100_000)).toEqual([]);
     assertSampleEqual(ctx, 1e308, 1e308, 1e308, foundH + 10, surfH, foundH, 'extreme-1e308');
+  });
+
+  it('wasm/runtime.ts: guards headers, non-finite and trap-range inputs before the kernel (#1644)', () => {
+    expect(isCavesWasmAvailable()).toBe(true);
+    const { spec } = ringSpecFromName('caves-wasm-hardening-1644', presets.small);
+    const ctx = ringContext(spec);
+    const cctx = getCaveContext(ctx);
+    const out = createCaveSample();
+    const buf = new Float64Array(8);
+
+    // Baseline: a sane hand-built header evaluates in Wasm.
+    expect(caveSampleIntoWasm(makeHeader(cctx), 50, 100, 0, noProvince, out)).toBe(true);
+    expect(Number.isFinite(out.carveM)).toBe(true);
+    expect(evalCaveColumnDensitiesWasm(makeHeader(cctx), 10, 8, 100, 0, noProvince, buf, 0)).toBe(
+      true,
+    );
+    for (const d of buf) expect(Number.isFinite(d)).toBe(true);
+
+    // 1. Missing header / cctx / output.
+    expect(
+      caveSampleIntoWasm(null as unknown as MutableCaveColumnHeader, 50, 100, 0, noProvince, out),
+    ).toBe(false);
+    expect(caveSampleIntoWasm(makeHeader(null), 50, 100, 0, noProvince, out)).toBe(false);
+    expect(
+      caveSampleIntoWasm(makeHeader(cctx), 50, 100, 0, noProvince, null as unknown as typeof out),
+    ).toBe(false);
+    expect(
+      evalCaveColumnDensitiesWasm(
+        null as unknown as MutableCaveColumnHeader,
+        10,
+        4,
+        100,
+        0,
+        noProvince,
+        buf,
+        0,
+      ),
+    ).toBe(false);
+    expect(evalCaveColumnDensitiesWasm(makeHeader(null), 10, 4, 100, 0, noProvince, buf, 0)).toBe(
+      false,
+    );
+
+    // 2. Non-finite or trap-range heights / surfaces (NaN would reach `i32.trunc_f64_s`).
+    const sentinel = new Float64Array([7, 7, 7, 7]);
+    for (const bad of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1e12,
+      -1e12,
+    ]) {
+      expect(caveSampleIntoWasm(makeHeader(cctx), bad, 100, 0, noProvince, out)).toBe(false);
+      expect(
+        evalCaveColumnDensitiesWasm(makeHeader(cctx), bad, 4, 100, 0, noProvince, sentinel, 0),
+      ).toBe(false);
+    }
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(caveSampleIntoWasm(makeHeader(cctx), 50, bad, 0, noProvince, out)).toBe(false);
+      expect(caveSampleIntoWasm(makeHeader(cctx), 50, 100, bad, noProvince, out)).toBe(false);
+      expect(
+        evalCaveColumnDensitiesWasm(makeHeader(cctx), 10, 4, bad, 0, noProvince, sentinel, 0),
+      ).toBe(false);
+      expect(
+        evalCaveColumnDensitiesWasm(makeHeader(cctx), 10, 4, 100, bad, noProvince, sentinel, 0),
+      ).toBe(false);
+    }
+    // Column whose top end leaves the safe range.
+    expect(
+      evalCaveColumnDensitiesWasm(
+        makeHeader(cctx),
+        4_294_967_294,
+        4,
+        100,
+        0,
+        noProvince,
+        sentinel,
+        0,
+      ),
+    ).toBe(false);
+    // Non-Float64Array output.
+    expect(
+      evalCaveColumnDensitiesWasm(
+        makeHeader(cctx),
+        10,
+        4,
+        100,
+        0,
+        noProvince,
+        [0, 0, 0, 0] as never,
+        0,
+      ),
+    ).toBe(false);
+    expect(sentinel).toEqual(new Float64Array([7, 7, 7, 7]));
+
+    // 3. Column headers whose lattice operands would trap (`i32.trunc_f64_s` beyond int32,
+    // `i64.trunc_f64_u` below 0) never reach the kernel.
+    const unsafePatches: Partial<MutableCaveColumnHeader>[] = [
+      { u: 1e12 },
+      { u: Number.NaN },
+      { tunIy: 1e12 },
+      { cavIy: -1e12 },
+      { modIy: Number.NaN },
+      { tunIx: -5 },
+      { cavIx: Number.NaN },
+      { modIx: 2 ** 60 },
+    ];
+    for (const patch of unsafePatches) {
+      expect(caveSampleIntoWasm(makeHeader(cctx, patch), 50, 100, 0, noProvince, out)).toBe(false);
+      expect(
+        evalCaveColumnDensitiesWasm(
+          makeHeader(cctx, patch),
+          10,
+          4,
+          100,
+          0,
+          noProvince,
+          sentinel,
+          0,
+        ),
+      ).toBe(false);
+    }
+    expect(sentinel).toEqual(new Float64Array([7, 7, 7, 7]));
+
+    // ...and the runtime stays healthy afterwards.
+    expect(caveSampleIntoWasm(makeHeader(cctx), 50, 100, 0, noProvince, out)).toBe(true);
+
+    // 4. Unknown themes map to a valid id instead of storing `undefined`.
+    const bogus = 'bogus-theme' as CaveTheme;
+    const shaft = makeHeader(cctx, {
+      theme: bogus,
+      ent: {
+        entrance: {
+          id: 1,
+          kind: 'starwell',
+          theme: bogus,
+          pos: { ts0: 0, s: 0, u: 0, h: 100 },
+          radiusM: 20,
+          topHM: 101.5,
+          bottomHM: 0.5,
+          depthM: 101,
+        },
+        distHoriz: 0,
+      },
+    });
+    expect(caveSampleIntoWasm(shaft, 50, 100, 0, noProvince, out)).toBe(true);
+    expect(out.carveM).toBeGreaterThan(0);
+    expect(out.kind).toBe('starwell');
+    expect(out.theme).toBe('root-hall');
+  });
+
+  it('wasm/runtime.ts: the guarded trap is real - raw kernel throws on out-of-int32 lattice rows (#1644)', () => {
+    const mod = getCavesKernelWasmModule();
+    expect(mod).not.toBeNull();
+    if (!mod) return;
+    const raw = new WebAssembly.Instance(mod).exports as unknown as {
+      mem: WebAssembly.Memory;
+      evalCaveSample(h: number, surfaceH: number, foundationH: number): number;
+    };
+    const f64 = new Float64Array(raw.mem.buffer);
+    const i32 = new Int32Array(raw.mem.buffer);
+    f64[40 >> 3] = 100_000; // halfWidthM
+    f64[64 >> 3] = 100; // distS (outside undercroft)
+    f64[72 >> 3] = 100; // distU
+    f64[112 >> 3] = 16; // cavern period
+    f64[192 >> 3] = 16; // tunnel period
+    f64[320 >> 3] = 16; // mod period
+    i32[432 >> 2] = 1; // province synced
+    f64[440 >> 3] = 1; // tunnelGain
+    f64[448 >> 3] = 1; // cavernGain
+    f64[456 >> 3] = 1; // vertStretch
+    expect(Number.isFinite(raw.evalCaveSample(50, 100, 0))).toBe(true);
+    f64[176 >> 3] = 1e12; // tunnel row index far outside int32
+    i32[208 >> 2] = 0; // invalidate tunnel Z-plane caches
+    i32[240 >> 2] = 0;
+    expect(() => raw.evalCaveSample(50, 100, 0)).toThrow(WebAssembly.RuntimeError);
   });
 });

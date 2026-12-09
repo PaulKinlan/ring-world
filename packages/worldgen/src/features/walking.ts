@@ -364,7 +364,12 @@ function cellMinDistSq(absS: number, u: number, cs: number, cy: number): number 
  */
 export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): Feature[] {
   if (
-    !ctx?.spec ||
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec) ||
     !Number.isFinite(ctx.spec.circumferenceM) ||
     ctx.spec.circumferenceM <= 0 ||
     !Number.isFinite(ctx.spec.widthM) ||
@@ -381,6 +386,8 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   }
   if (
     !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s) ||
     !Number.isFinite(pos.u) ||

@@ -77,7 +77,7 @@ const sectorFeatureCache = new WeakMap<RingContext, Map<string, SectorFeatures>>
 
 /** Compute deterministic bounds of sector `(i, j)` matching `docs/decisions/2026-12-08-sector-grid-geometry.md`. */
 export function sectorBoundsFor(spec: RingSpec, i: number, j: number): SectorBounds {
-  if (!spec || typeof spec !== 'object') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('sectorBoundsFor: spec must be an object');
   }
   if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
@@ -181,7 +181,12 @@ function getCache(ctx: RingContext): Map<string, SectorFeatures> {
  */
 export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFeatures {
   if (
-    !ctx?.spec ||
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec) ||
     !Number.isFinite(ctx.halfWidthM) ||
     ctx.halfWidthM <= 0 ||
     !Number.isFinite(ctx.tilesAround0) ||

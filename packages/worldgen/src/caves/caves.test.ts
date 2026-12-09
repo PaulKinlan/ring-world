@@ -2,7 +2,7 @@ import { deltaPosS, floorMod, TILE_BASE_M } from '@arcward/core';
 import { clamp, dsqrt } from '@arcward/detmath';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
 import {
@@ -11,6 +11,7 @@ import {
   foundationHeightAt,
 } from '../volume/foundation.ts';
 import { VOLUME_BAND_M } from '../volume/types.ts';
+import { sampleEntranceCylinderAt } from './entrances.ts';
 import {
   applyCavesToDensity,
   type CaveEntrance,
@@ -21,6 +22,44 @@ import {
   createCaveSample,
   NATURAL_CAVES_FLAG,
 } from './index.ts';
+import { caveSampleIntoTs, evalCaveColumnDensitiesInto } from './sdf.ts';
+import {
+  caveProfileForProvinceId,
+  getCaveContext,
+  normaliseCaveTS,
+  type ProvinceCaveProfile,
+  wrapCellCoord,
+} from './types.ts';
+
+// Pass-through terrain mock: identical to the real `heightAt` unless a hardening test installs
+// an override to simulate a non-finite terrain probe inside entrance evaluation.
+const terrainOverride = vi.hoisted(() => ({
+  fn: null as null | ((real: number, ts0: number, s: number, u: number) => number),
+}));
+vi.mock('../terrain/layers.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../terrain/layers.ts')>();
+  return {
+    ...real,
+    heightAt: (...args: Parameters<typeof real.heightAt>): number => {
+      const h = real.heightAt(...args);
+      const fn = terrainOverride.fn;
+      return fn === null ? h : fn(h, args[1], args[2], args[3]);
+    },
+  };
+});
+
+// Captured on origin/main before the #1644 guards landed (valid inputs only).
+const EXPECTED_VALID_DIGEST: Record<string, number> = {
+  'small:samples': 1707399265,
+  'small:entrances': 2019046538,
+  'small:helpers': 366306366,
+  'tuned:samples': 2115587464,
+  'tuned:entrances': 3121364931,
+  'tuned:helpers': 807203390,
+  'great:samples': 925907173,
+  'great:entrances': 1937465116,
+  'great:helpers': 2694261140,
+};
 
 function horizontalDistSq(
   a: { ts0: number; s: number; u: number; h: number },
@@ -356,5 +395,333 @@ describe('worldgen-caves geometry, invariants, and budgets', () => {
     expect(Number.isFinite(sink)).toBe(true);
     // Real budget: < 2.5 ms/chunk; fail only at 10x = 25 ms (AGENTS.md rule 9).
     expect(mChunk.normalisedMs).toBeLessThan(25);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Defensive hardening (#1644): every guard below may only early-out or fall back on
+// NaN / Infinity / nullish / prototype-key / out-of-bounds / degenerate input. Valid
+// finite input must stay bit-identical, which the digest test pins against the
+// pre-hardening output captured on `main`.
+// ---------------------------------------------------------------------------
+
+const digestScratch = new DataView(new ArrayBuffer(8));
+
+function fnvMix(hash: number, word: number): number {
+  return Math.imul((hash ^ word) >>> 0, 0x0100_0193) >>> 0;
+}
+
+function fnvF64(hash: number, value: number): number {
+  digestScratch.setFloat64(0, value, true);
+  return fnvMix(fnvMix(hash, digestScratch.getUint32(0, true)), digestScratch.getUint32(4, true));
+}
+
+const KIND_IDS: Readonly<Record<CaveKind, number>> = {
+  none: 0,
+  tunnel: 1,
+  cavern: 2,
+  sinkhole: 3,
+  undercroft: 4,
+  starwell: 5,
+};
+const THEME_IDS: Readonly<Record<CaveTheme, number>> = {
+  'root-hall': 0,
+  'ember-tube': 1,
+  'ice-hollow': 2,
+  'sea-cave': 3,
+  'slot-cave': 4,
+  undercroft: 5,
+};
+
+/** Bit-level digest of caveSampleInto / caveEntrancesNear / helpers over valid finite input. */
+function validOutputDigest(): Record<string, number> {
+  const digests: Record<string, number> = {};
+  const out = createCaveSample();
+  const tsOut: [number, number] = [0, 0];
+  for (const preset of ['small', 'tuned', 'great'] as const) {
+    const { spec } = ringSpecFromName(`cave-hardening-digest-${preset}`, presets[preset]);
+    const ctx = ringContext(spec);
+    let hs = 0x811c_9dc5;
+    let he = 0x811c_9dc5;
+    let hh = 0x811c_9dc5;
+    for (let i = 0; i < 160; i++) {
+      const ts0 = (i * 131 + 7) % ctx.tilesAround0;
+      const s = (i * 9.25) % TILE_BASE_M;
+      const u = (((i * 37) % 160) / 80 - 1) * ctx.halfWidthM * 0.6;
+      const surfH = heightAt(ctx, ts0, s, u);
+      const foundH = baseFoundationHeightAt(ctx, ts0, s, u, surfH);
+      const span = surfH + 4 - foundH;
+      for (let k = 0; k < 12; k++) {
+        const h = foundH + (span * k) / 11;
+        caveSampleInto(ctx, ts0, s, u, h, surfH, foundH, out);
+        hs = fnvF64(hs, out.carveM);
+        hs = fnvMix(hs, KIND_IDS[out.kind]);
+        hs = fnvMix(hs, THEME_IDS[out.theme]);
+        hs = fnvF64(hs, out.skylightFactor);
+        hs = fnvMix(hs, out.flooded ? 1 : 0);
+        hs = fnvF64(hs, applyCavesToDensity(surfH - h, out));
+      }
+      if (i % 8 === 0) {
+        for (const e of caveEntrancesNear(ctx, { ts0, s, u, h: surfH }, 6_000)) {
+          he = fnvMix(he, e.id);
+          he = fnvMix(he, e.kind === 'starwell' ? 2 : e.kind === 'mouth' ? 1 : 0);
+          he = fnvMix(he, THEME_IDS[e.theme]);
+          he = fnvF64(he, e.pos.ts0);
+          he = fnvF64(he, e.pos.s);
+          he = fnvF64(he, e.pos.u);
+          he = fnvF64(he, e.pos.h);
+          he = fnvF64(he, e.radiusM);
+          he = fnvF64(he, e.topHM);
+          he = fnvF64(he, e.bottomHM);
+          he = fnvF64(he, e.depthM);
+        }
+      }
+      normaliseCaveTS(ctx.tilesAround0, ts0 - 3.75, s + 200.5, tsOut);
+      hh = fnvF64(fnvF64(hh, tsOut[0]), tsOut[1]);
+      wrapCellCoord(tsOut[0], tsOut[1], ctx.tilesAround0, 32, ctx.tilesAround0 * 2, tsOut);
+      hh = fnvF64(fnvF64(hh, tsOut[0]), tsOut[1]);
+    }
+    const cctx = getCaveContext(ctx);
+    for (const v of [
+      cctx.tunnelPeriodS,
+      cctx.cavernPeriodS,
+      cctx.modPeriodS,
+      cctx.entrancePeriodS,
+      cctx.starwellPeriodS,
+      cctx.maxSinkholeU32,
+      cctx.provinceProfiles.length,
+    ]) {
+      hh = fnvF64(hh, v);
+    }
+    for (const p of cctx.provinceProfiles) {
+      hh = fnvMix(hh, THEME_IDS[p.theme]);
+      hh = fnvF64(fnvF64(fnvF64(hh, p.tunnelGain), p.cavernGain), p.sinkholeBias);
+    }
+    digests[`${preset}:samples`] = hs;
+    digests[`${preset}:entrances`] = he;
+    digests[`${preset}:helpers`] = hh;
+  }
+  return digests;
+}
+
+describe('worldgen-caves defensive hardening (#1644)', () => {
+  it('keeps valid finite output bit-identical to the pre-hardening digest', () => {
+    const digests = validOutputDigest();
+    console.log(`[worldgen-caves] hardening digest ${JSON.stringify(digests)}`);
+    expect(digests).toEqual(EXPECTED_VALID_DIGEST);
+  });
+
+  it('types.ts: caveProfileForProvinceId reads own keys only and rejects non-string ids', () => {
+    const fallback = caveProfileForProvinceId('no-such-province');
+    expect(fallback.theme).toBe('root-hall');
+    for (const key of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+      expect(caveProfileForProvinceId(key)).toBe(fallback);
+    }
+    for (const bad of [undefined, null, 7, {}, ['redwold']]) {
+      expect(caveProfileForProvinceId(bad as unknown as string)).toBe(fallback);
+    }
+    // Valid ids are untouched.
+    expect(caveProfileForProvinceId('ember-breach').theme).toBe('ember-tube');
+    expect(caveProfileForProvinceId('redwold').tunnelGain).toBe(1.08);
+  });
+
+  it('types.ts: getCaveContext survives non-finite tile counts and malformed province styles', () => {
+    const { spec } = ringSpecFromName('cave-hardening-ctx', presets.small);
+    const ctx = ringContext(spec);
+
+    for (const tiles of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const cctx = getCaveContext({ ...ctx, tilesAround0: tiles } as typeof ctx);
+      expect(cctx.tunnelPeriodS).toBe(1);
+      expect(cctx.cavernPeriodS).toBe(1);
+      expect(cctx.modPeriodS).toBe(1);
+      expect(cctx.entrancePeriodS).toBe(1);
+      expect(cctx.starwellPeriodS).toBe(1);
+    }
+
+    const notArray = getCaveContext({ ...ctx, provinceStyles: null } as unknown as typeof ctx);
+    expect(notArray.provinceProfiles).toEqual([]);
+
+    const fallback = caveProfileForProvinceId('no-such-province');
+    const malformed = getCaveContext({
+      ...ctx,
+      provinceStyles: [undefined, { data: null }, { data: { id: 'constructor' } }, {}],
+    } as unknown as typeof ctx);
+    expect(malformed.provinceProfiles).toEqual([fallback, fallback, fallback, fallback]);
+
+    // The valid context still maps its real styles exactly.
+    const valid = getCaveContext(ctx);
+    expect(valid.provinceProfiles.length).toBe(ctx.provinceStyles.length);
+    expect(valid.provinceProfiles).toEqual(
+      ctx.provinceStyles.map((e) => caveProfileForProvinceId(e.data.id)),
+    );
+  });
+
+  it('sdf.ts: spec-less context early-outs and out-of-range profile indices are skipped', () => {
+    const { spec } = ringSpecFromName('cave-hardening-sdf', presets.tuned);
+    const ctx = ringContext(spec);
+    const out = createCaveSample();
+
+    // Find a deep column so the natural envelope (and ensureColumnProvince) is reached.
+    let col = { ts0: 0, s: 3, u: 0, surfH: 0, foundH: 0 };
+    for (let i = 0; i < 4000; i++) {
+      const ts0 = (i * 13) % ctx.tilesAround0;
+      const u = ((i % 40) - 20) * 20_000 + (i % 17) * 7;
+      const surfH = heightAt(ctx, ts0, 3, u);
+      const foundH = baseFoundationHeightAt(ctx, ts0, 3, u, surfH);
+      if (surfH - foundH >= 60) {
+        col = { ts0, s: 3, u, surfH, foundH };
+        break;
+      }
+    }
+    expect(col.surfH - col.foundH).toBeGreaterThanOrEqual(60);
+    const h = col.foundH + 6;
+
+    out.carveM = 5;
+    out.kind = 'tunnel';
+    const specless = { ...ctx, spec: undefined } as unknown as typeof ctx;
+    expect(() =>
+      caveSampleIntoTs(specless, col.ts0, col.s, col.u, h, col.surfH, col.foundH, out),
+    ).not.toThrow();
+    expect(out.carveM).toBe(0);
+    expect(out.kind).toBe('none');
+
+    // Seed the cave-context cache from an empty style table, then restore the real styles so
+    // the province blend yields indices past the end of `provinceProfiles`.
+    const stale = { ...ctx, provinceStyles: [] } as unknown as { provinceStyles: unknown };
+    getCaveContext(stale as typeof ctx);
+    stale.provinceStyles = ctx.provinceStyles;
+    expect(getCaveContext(stale as typeof ctx).provinceProfiles).toEqual([]);
+    for (let k = 0; k < 24; k++) {
+      expect(() =>
+        caveSampleIntoTs(
+          stale as typeof ctx,
+          col.ts0,
+          col.s,
+          col.u,
+          h + k * 2,
+          col.surfH,
+          col.foundH,
+          out,
+        ),
+      ).not.toThrow();
+      expect(Number.isFinite(out.carveM)).toBe(true);
+      expect(out.carveM).toBeGreaterThanOrEqual(0);
+    }
+    // Sinkhole cells see the same empty table: sinkBias stays 0, so no sinkhole/mouth appears.
+    const near = caveEntrancesNear(
+      stale as typeof ctx,
+      { ts0: col.ts0, s: col.s, u: col.u, h: col.surfH },
+      20_000,
+    );
+    expect(near.every((e) => e.kind === 'starwell')).toBe(true);
+  });
+
+  it('sdf.ts: evalCaveColumnDensitiesInto refuses non-Float64Array outputs', () => {
+    const { spec } = ringSpecFromName('cave-hardening-buf', presets.small);
+    const ctx = ringContext(spec);
+    const surfH = heightAt(ctx, 4, 0, 128);
+    const foundH = baseFoundationHeightAt(ctx, 4, 0, 128, surfH);
+    const plain = [9, 9, 9, 9];
+    const f32 = new Float32Array([9, 9, 9, 9]);
+    const fake = { length: 4 } as unknown as Float64Array;
+    evalCaveColumnDensitiesInto(ctx, 4, 0, 128, foundH + 2, 4, surfH, foundH, plain as never, 0);
+    evalCaveColumnDensitiesInto(ctx, 4, 0, 128, foundH + 2, 4, surfH, foundH, f32 as never, 0);
+    evalCaveColumnDensitiesInto(ctx, 4, 0, 128, foundH + 2, 4, surfH, foundH, fake, 0);
+    expect(plain).toEqual([9, 9, 9, 9]);
+    expect(Array.from(f32)).toEqual([9, 9, 9, 9]);
+    expect(Object.keys(fake)).toEqual(['length']);
+  });
+
+  it('entrances.ts: sampleEntranceCylinderAt rejects missing contexts and non-finite coordinates', () => {
+    const { spec } = ringSpecFromName('cave-hardening-cyl', presets.tuned);
+    const ctx = ringContext(spec);
+    const cctx = getCaveContext(ctx);
+    const bad = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    for (const v of bad) {
+      expect(sampleEntranceCylinderAt(ctx, cctx, v, 0, 0)).toBeNull();
+      expect(sampleEntranceCylinderAt(ctx, cctx, 0, v, 0)).toBeNull();
+      expect(sampleEntranceCylinderAt(ctx, cctx, 0, 0, v)).toBeNull();
+      expect(
+        sampleEntranceCylinderAt({ ...ctx, halfWidthM: v } as typeof ctx, cctx, 0, 0, 0),
+      ).toBeNull();
+    }
+    expect(sampleEntranceCylinderAt(null as unknown as typeof ctx, cctx, 0, 0, 0)).toBeNull();
+    expect(sampleEntranceCylinderAt(ctx, null as unknown as typeof cctx, 0, 0, 0)).toBeNull();
+
+    // A valid query still finds the entrance it found before: scan for one real hit.
+    const found = caveEntrancesNear(ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 60_000).find(
+      (e) => e.kind !== 'starwell',
+    );
+    expect(found).toBeDefined();
+    if (found) {
+      const hit = sampleEntranceCylinderAt(ctx, cctx, found.pos.ts0, found.pos.s, found.pos.u);
+      expect(hit?.entrance).toEqual(found);
+      expect(hit?.distHoriz).toBeLessThanOrEqual(found.radiusM);
+    }
+  });
+
+  it('entrances.ts: caveEntrancesNear refuses non-finite inverse dims and never spins on huge bands', () => {
+    const { spec } = ringSpecFromName('cave-hardening-band', presets.small);
+    const ctx = ringContext(spec);
+    const origin = { ts0: 0, s: 0, u: 0, h: 0 };
+    for (const v of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+      expect(caveEntrancesNear({ ...ctx, invTilesAround0: v } as typeof ctx, origin, 1000)).toEqual(
+        [],
+      );
+      expect(caveEntrancesNear({ ...ctx, invHalfWidthM: v } as typeof ctx, origin, 1000)).toEqual(
+        [],
+      );
+    }
+    // Degenerate astronomically wide band centred at u = 1e300: before #1644 the `iu++` loop
+    // could never pass 2^53 and hung forever.
+    const huge = { ...ctx, halfWidthM: 1e300, invHalfWidthM: 1e-300 } as typeof ctx;
+    expect(caveEntrancesNear(huge, { ts0: 0, s: 0, u: 1e300, h: 0 }, 1000)).toEqual([]);
+    expect(caveEntrancesNear(huge, { ts0: 0, s: 0, u: -1e300, h: 0 }, 1000)).toEqual([]);
+  });
+
+  it('entrances.ts: NaN sinkhole bias, NaN surface and NaN slope probes never emit an entrance', () => {
+    // 1. NaN sinkhole bias: poison the cached profiles of a private context.
+    const { spec } = ringSpecFromName('cave-hardening-bias', presets.tuned);
+    const centre = { ts0: 0, s: 0, u: 0, h: 0 };
+    const clean = caveEntrancesNear(ringContext(spec), centre, 60_000);
+    expect(clean.some((e) => e.kind !== 'starwell')).toBe(true);
+
+    const biasCtx = { ...ringContext(spec) } as ReturnType<typeof ringContext>;
+    const profiles = getCaveContext(biasCtx).provinceProfiles as ProvinceCaveProfile[];
+    for (let i = 0; i < profiles.length; i++) {
+      profiles[i] = { ...(profiles[i] as ProvinceCaveProfile), sinkholeBias: Number.NaN };
+    }
+    const biased = caveEntrancesNear(biasCtx, centre, 60_000);
+    expect(biased.every((e) => e.kind === 'starwell')).toBe(true);
+
+    // 2. NaN surface height: neither sinkholes nor starwells may be built.
+    const surfCtx = { ...ringContext(spec) } as ReturnType<typeof ringContext>;
+    terrainOverride.fn = () => Number.NaN;
+    try {
+      expect(caveEntrancesNear(surfCtx, centre, 60_000)).toEqual([]);
+      expect(caveEntrancesNear(surfCtx, centre, 200_000)).toEqual([]);
+    } finally {
+      terrainOverride.fn = null;
+    }
+
+    // 3. Finite surface but NaN `u + 4` slope probe: no NaN-topped mouth may appear.
+    const slopeCtx = { ...ringContext(spec) } as ReturnType<typeof ringContext>;
+    // Probe order inside a sinkhole cell is surfH(ts0, s, u), hs(s + 4), hu(ts0, s, u + 4).
+    const recent: Array<{ ts0: number; s: number; u: number }> = [];
+    terrainOverride.fn = (real, ts0, s, u) => {
+      const isSlopeU = recent.some((p) => p.ts0 === ts0 && p.s === s && u === p.u + 4);
+      recent.push({ ts0, s, u });
+      if (recent.length > 2) recent.shift();
+      return isSlopeU ? Number.NaN : real;
+    };
+    try {
+      const sloped = caveEntrancesNear(slopeCtx, centre, 60_000);
+      expect(sloped.every((e) => e.kind === 'starwell')).toBe(true);
+      for (const e of sloped) {
+        expect(Number.isFinite(e.topHM)).toBe(true);
+      }
+    } finally {
+      terrainOverride.fn = null;
+    }
   });
 });

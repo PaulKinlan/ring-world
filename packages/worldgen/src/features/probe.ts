@@ -56,11 +56,11 @@ const DIR4_SIN = [0, 1, 0, -1];
 
 /** Normalise `(ts0, s, u, h)` safely without overflowing `ts0 * TILE_BASE_M` on large finite `ts0` or `s`. */
 export function normaliseRingPos(ctx: RingContext, pos: RingPos): RingPos {
-  if (!pos) {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) {
     return { ts0: 0, s: 0, u: 0, h: 0 };
   }
-  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
-  const safeH = Number.isFinite(pos.h) ? pos.h : 0;
+  const safeU = Number.isFinite(pos.u) ? (pos.u === 0 ? 0 : pos.u) : 0;
+  const safeH = Number.isFinite(pos.h) ? (pos.h === 0 ? 0 : pos.h) : 0;
   const tiles = ctx?.tilesAround0;
   const C = ctx?.spec?.circumferenceM;
   if (!Number.isFinite(tiles) || tiles <= 0 || !Number.isFinite(C) || C <= 0) {
@@ -91,13 +91,13 @@ export function normaliseRingPos(ctx: RingContext, pos: RingPos): RingPos {
   if (nTs0 < 0 || nTs0 >= tiles) {
     nTs0 = floorMod(nTs0, tiles);
   }
-  return { ts0: nTs0, s: nS, u: safeU, h: safeH };
+  return { ts0: nTs0 === 0 ? 0 : nTs0, s: nS === 0 ? 0 : nS, u: safeU, h: safeH };
 }
 
 /** Normalise absolute `(absS, u, h)` onto `[0, C) x [-halfW, halfW]` as a canonical `RingPos`. */
 export function makeNormPos(ctx: RingContext, absS: number, u: number, h: number): RingPos {
-  const safeU = Number.isFinite(u) ? u : 0;
-  const safeH = Number.isFinite(h) ? h : 0;
+  const safeU = Number.isFinite(u) ? (u === 0 ? 0 : u) : 0;
+  const safeH = Number.isFinite(h) ? (h === 0 ? 0 : h) : 0;
   const C = ctx?.spec?.circumferenceM;
   const tiles = ctx?.tilesAround0;
   if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(tiles) || tiles <= 0) {
@@ -116,12 +116,23 @@ export function makeNormPos(ctx: RingContext, absS: number, u: number, h: number
   if (ts0 < 0 || ts0 >= tiles) {
     ts0 = floorMod(ts0, tiles);
   }
-  return { ts0, s, u: safeU, h: safeH };
+  return { ts0: ts0 === 0 ? 0 : ts0, s: s === 0 ? 0 : s, u: safeU, h: safeH };
 }
 
 /** Convert a `RingPos` to continuous `[0, C)` along-ring distance. */
 export function posToAbsS(pos: RingPos): number {
-  return pos.ts0 * TILE_BASE_M + pos.s;
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return 0;
+  }
+  const absS = pos.ts0 * TILE_BASE_M + pos.s;
+  if (!Number.isFinite(absS)) return 0;
+  return absS === 0 ? 0 : absS;
 }
 
 /** Shortest signed cylindrical delta along `s` from `absA` to `absB`. */
@@ -239,6 +250,12 @@ export function probeStandableAbs(
   u: number,
 ): StandableProbe | null {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !Number.isFinite(ctx.halfWidthM) ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     Math.abs(u) > ctx.halfWidthM - MAX_U_MARGIN_M
@@ -539,6 +556,11 @@ export function snapToStandableNearTs(
   radiusM: number,
 ): StandableProbe | null {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     !Number.isFinite(sMin) ||
@@ -592,6 +614,11 @@ export function snapToStandableNear(
   radiusM: number,
 ): StandableProbe | null {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     !Number.isFinite(sMin) ||
@@ -669,7 +696,22 @@ export function collectBlockWaterfalls(
 ): void {
   if (
     !p ||
-    !out ||
+    typeof p !== 'object' ||
+    Array.isArray(p) ||
+    !Array.isArray(out) ||
+    !p.flags ||
+    !p.sa ||
+    !p.sb ||
+    !p.ax ||
+    !p.ay ||
+    !p.bx ||
+    !p.by ||
+    !p.ha ||
+    !p.hb ||
+    !p.da ||
+    !p.db ||
+    !p.va ||
+    !p.vb ||
     !Number.isFinite(p.count) ||
     p.count <= 0 ||
     !Number.isFinite(circumferenceM) ||
@@ -754,6 +796,8 @@ export function findCellWaterfall(
 ): WaterfallCandidate | null {
   if (
     !p ||
+    typeof p !== 'object' ||
+    Array.isArray(p) ||
     !Number.isFinite(p.count) ||
     p.count <= 0 ||
     !Number.isFinite(circumferenceM) ||
@@ -768,7 +812,20 @@ export function findCellWaterfall(
     !Number.isFinite(p.originU) ||
     !Number.isFinite(p.spanS) ||
     !p.bucketStart ||
-    !p.bucketItems
+    !p.bucketItems ||
+    !p.flags ||
+    !p.sa ||
+    !p.sb ||
+    !p.ax ||
+    !p.ay ||
+    !p.bx ||
+    !p.by ||
+    !p.ha ||
+    !p.hb ||
+    !p.da ||
+    !p.db ||
+    !p.va ||
+    !p.vb
   ) {
     return null;
   }
