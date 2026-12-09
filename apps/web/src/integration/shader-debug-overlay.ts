@@ -144,13 +144,9 @@ function isEditableOrModalBlocked(
   }
   const d = doc ?? (typeof document !== 'undefined' ? document : undefined);
   if (hasOpenModalDialog(d as Pick<Document, 'querySelector'> | undefined)) return true;
-  if (typeof d?.querySelector === 'function' && d.querySelector('[aria-modal="true"]') !== null) {
-    return true;
-  }
   if (
-    d?.documentElement?.classList?.contains('aw-clean') ||
-    (typeof d?.querySelector === 'function' &&
-      (d.querySelector('.aw-ui.aw-clean') !== null || d.querySelector('.aw-ui[hidden]') !== null))
+    typeof d?.querySelector === 'function' &&
+    d.querySelector('[aria-modal="true"]:not([hidden])') !== null
   ) {
     return true;
   }
@@ -472,7 +468,7 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
     return (
       typeof document !== 'undefined' &&
       typeof document.querySelector === 'function' &&
-      document.querySelector('[aria-modal="true"]') !== null
+      document.querySelector('[aria-modal="true"]:not([hidden])') !== null
     );
   };
 
@@ -488,10 +484,6 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   });
   probeLayer.addEventListener('pointermove', (e) => {
     if (stopped || !probing) return;
-    if (isOverlayBlocked()) {
-      setProbing(false);
-      return;
-    }
     const { normX, normY } = normalizedFromClient(e.clientX, e.clientY, canvas);
     sendProbe(normX, normY, false);
   });

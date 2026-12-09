@@ -45,7 +45,7 @@ describe('shader-debug-overlay formatting, GPU budget rows & keyboard guards (#2
     expect(rows.find((r) => r.pass === 'terrain')?.status).toBe('pending');
   });
 
-  it('guards IME composition, Shadow DOM inputs, [aria-modal="true"], and Clean View', () => {
+  it('guards IME composition, Shadow DOM inputs, and visible [aria-modal="true"] while working in Clean View', () => {
     const baseEv = (
       over: Partial<KeyboardEvent> & { composedPath?: () => EventTarget[] } = {},
     ) => ({
@@ -66,7 +66,7 @@ describe('shader-debug-overlay formatting, GPU budget rows & keyboard guards (#2
         classList: { contains: (c: string) => Boolean(opts.clean && c === 'aw-clean') },
       },
       querySelector: (sel: string) =>
-        sel === '[aria-modal="true"]' && opts.ariaModal ? ({} as Element) : null,
+        sel === '[aria-modal="true"]:not([hidden])' && opts.ariaModal ? ({} as Element) : null,
     });
 
     expect(shouldIgnoreShaderDebugKey(baseEv(), fakeDoc())).toBe(false);
@@ -80,7 +80,7 @@ describe('shader-debug-overlay formatting, GPU budget rows & keyboard guards (#2
       ),
     ).toBe(true);
     expect(shouldIgnoreShaderDebugKey(baseEv(), fakeDoc({ ariaModal: true }))).toBe(true);
-    expect(shouldIgnoreShaderDebugKey(baseEv(), fakeDoc({ clean: true }))).toBe(true);
+    expect(shouldIgnoreShaderDebugKey(baseEv(), fakeDoc({ clean: true }))).toBe(false);
   });
 });
 

@@ -343,13 +343,13 @@ function isSeparated(
   picked: readonly StartView[],
   pos: RingPos,
   circumferenceM: number,
-  minSepM: number,
+  minSepSq: number,
 ): boolean {
-  if (!Number.isFinite(minSepM) || minSepM <= 0) return true;
+  if (minSepSq <= 0 || Number.isNaN(minSepSq)) return true;
   for (const existing of picked) {
     const ds = deltaPosS(existing.pos, pos, circumferenceM);
     const du = existing.pos.u - pos.u;
-    if (Number.isFinite(ds) && Number.isFinite(du) && Math.hypot(ds, du) < minSepM) {
+    if (Number.isFinite(ds) && Number.isFinite(du) && ds * ds + du * du < minSepSq) {
       return false;
     }
   }
@@ -579,6 +579,7 @@ export function* collectOverlooksSteps(
     opts.minSeparationM >= 0
       ? opts.minSeparationM
       : DEFAULT_OVERLOOK_SEPARATION_M;
+  const minSepSq = minSepM * minSepM;
   const maxSquares = Math.max(
     1,
     Math.min(
@@ -708,7 +709,7 @@ export function* collectOverlooksSteps(
         if (picked.length >= targetCount) break;
         if (seenSpots.has(cand.spotKey)) continue;
         const probePos = fromAbsS(cand.s, c, cand.u, 0);
-        if (!isSeparated(picked, probePos, c, minSepM)) continue;
+        if (!isSeparated(picked, probePos, c, minSepSq)) continue;
         yield;
         const h = groundAt(cand.s, cand.u);
         if (h <= safeWaterM + 1) continue;
@@ -766,7 +767,7 @@ export function* collectOverlooksSteps(
         if (seenSpots.has(cand.spotKey)) continue;
         if (picked.length > 0) {
           const probePos = fromAbsS(cand.s, c, cand.u, 0);
-          if (!isSeparated(picked, probePos, c, minSepM)) continue;
+          if (!isSeparated(picked, probePos, c, minSepSq)) continue;
         } else if (bestBlocked && verified >= MAX_BLOCKED_VERIFY) {
           break;
         }
