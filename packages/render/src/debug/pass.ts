@@ -194,9 +194,13 @@ class DebugGridPass implements RenderPass {
       this.#boundTo = ctx.frameUniforms;
     }
     const d = this.#data;
-    d[0] = absS - Math.floor(absS / 1000) * 1000;
-    let toZero = (((C - absS) % C) + C) % C;
-    if (toZero > C / 2) toZero -= C;
+    let sMod = absS % 1000;
+    if (sMod < 0) sMod += 1000;
+    if (sMod >= 1000 || sMod === 0) sMod = 0;
+    d[0] = sMod;
+    const rem = absS % C;
+    let toZero = rem === 0 ? 0 : rem > 0 ? C - rem : -rem;
+    if (toZero > C * 0.5) toZero -= C;
     d[1] = toZero;
     d[2] = u;
     d[3] = h;

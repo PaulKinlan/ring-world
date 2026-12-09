@@ -28,11 +28,19 @@ export interface FoliageClumpResult {
 }
 
 function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
   return Math.max(lo, Math.min(v, hi));
 }
 
+function safeNonNeg(v: number): number {
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  if (!Number.isFinite(edge0) || !Number.isFinite(edge1) || !Number.isFinite(x)) return 0;
+  const span = edge1 - edge0;
+  if (!(span > 0) || !Number.isFinite(span)) return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / span, 0, 1);
   return t * t * (3 - 2 * t);
 }
 
@@ -48,10 +56,15 @@ function safeNormalize(
   fy: number,
   fz: number,
 ): Vec3Tuple {
-  const len2 = x * x + y * y + z * z;
-  if (len2 <= 1e-10) return [fx, fy, fz];
-  const inv = 1 / Math.sqrt(len2);
-  return [x * inv, y * inv, z * inv];
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return [fx, fy, fz];
+  const len = Math.hypot(x, y, z);
+  if (!Number.isFinite(len) || len <= 1e-5) return [fx, fy, fz];
+  const inv = 1 / len;
+  const nx = x * inv;
+  const ny = y * inv;
+  const nz = z * inv;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) return [fx, fy, fz];
+  return [nx, ny, nz];
 }
 
 function foliageHash3(ix: number, iy: number, iz: number): number {
@@ -127,10 +140,13 @@ export function foliageClumpDetail(
   distM: number,
 ): FoliageClumpResult {
   const nBase = safeNormalize(worldNormal[0], worldNormal[1], worldNormal[2], 0, 0, 1);
-  const ar = Math.max(baseAlbedo[0], 0);
-  const ag = Math.max(baseAlbedo[1], 0);
-  const ab = Math.max(baseAlbedo[2], 0);
+  const ar = safeNonNeg(baseAlbedo[0]);
+  const ag = safeNonNeg(baseAlbedo[1]);
+  const ab = safeNonNeg(baseAlbedo[2]);
   const clampedThick = clamp(baseThickness, 0, 1);
+  if (!Number.isFinite(distM)) {
+    return { albedo: [ar, ag, ab], normal: nBase, clump: 0.5, thickness: clampedThick };
+  }
   const d = Math.max(distM, 0);
   const detailFade = 1 - smoothstep(45, 220, d);
   const microFade = 1 - smoothstep(14, 75, d);
@@ -166,8 +182,15 @@ export function foliageClumpDetail(
   const tr = Math.max(ar * 1.32 + 0.03, ar);
   const tg = Math.max(ag * 1.24 + 0.02, ag);
   const tb = Math.max(ab * 1.08 + 0.005, ab);
+  const outR = mix(ar * gain, tr, tipMask);
+  const outG = mix(ag * gain, tg, tipMask);
+  const outB = mix(ab * gain, tb, tipMask);
   return {
-    albedo: [mix(ar * gain, tr, tipMask), mix(ag * gain, tg, tipMask), mix(ab * gain, tb, tipMask)],
+    albedo: [
+      Number.isFinite(outR) ? outR : ar,
+      Number.isFinite(outG) ? outG : ag,
+      Number.isFinite(outB) ? outB : ab,
+    ],
     normal,
     clump,
     thickness: clamp(clampedThick + (0.5 - clump) * 0.42 * detailFade, 0, 1),
@@ -175,12 +198,21 @@ export function foliageClumpDetail(
 }
 
 function transmissionTint(ar: number, ag: number, ab: number): Vec3Tuple {
-  const luma = Math.max(ar * 0.2126 + ag * 0.7152 + ab * 0.0722, 1e-4);
-  const fr = mix(ar, Math.min((ar * ar) / luma, ar * 2.1), 0.42);
-  const fg = mix(ag, Math.min((ag * ag) / luma, ag * 2.1), 0.42);
-  const fb = mix(ab, Math.min((ab * ab) / luma, ab * 2.1), 0.42);
-  const warmth = clamp((ar + ag * 0.8 - ab * 1.4) / Math.max(ar + ag + ab, 1e-4), 0, 1);
-  return [fr * mix(0.96, 1.14, warmth), fg * mix(1.06, 0.92, warmth), fb * mix(1.02, 0.56, warmth)];
+  const maxC = Math.max(ar, ag, ab);
+  const scale = maxC > 1e100 ? maxC : 1;
+  const invS = 1 / scale;
+  const sr = ar * invS;
+  const sg = ag * invS;
+  const sb = ab * invS;
+  const luma = Math.max(sr * 0.2126 + sg * 0.7152 + sb * 0.0722, 1e-4);
+  const fr = mix(sr, Math.min((sr * sr) / luma, sr * 2.1), 0.42);
+  const fg = mix(sg, Math.min((sg * sg) / luma, sg * 2.1), 0.42);
+  const fb = mix(sb, Math.min((sb * sb) / luma, sb * 2.1), 0.42);
+  const warmth = clamp((sr + sg * 0.8 - sb * 1.4) / Math.max(sr + sg + sb, 1e-4), 0, 1);
+  const r = fr * mix(0.96, 1.14, warmth) * scale;
+  const g = fg * mix(1.06, 0.92, warmth) * scale;
+  const b = fb * mix(1.02, 0.56, warmth) * scale;
+  return [Number.isFinite(r) ? r : ar, Number.isFinite(g) ? g : ag, Number.isFinite(b) ? b : ab];
 }
 
 /** Pure TypeScript mirror of `shadeFoliage` in `foliage.wgsl`. */
@@ -194,15 +226,15 @@ export function shadeFoliage(
   thickness: number,
   shadow: number,
 ): Vec3Tuple {
-  const br = Math.max(baseLit[0], 0);
-  const bg = Math.max(baseLit[1], 0);
-  const bb = Math.max(baseLit[2], 0);
-  const trans = 1 - clamp(thickness, 0, 1);
+  const br = safeNonNeg(baseLit[0]);
+  const bg = safeNonNeg(baseLit[1]);
+  const bb = safeNonNeg(baseLit[2]);
+  const trans = Number.isFinite(thickness) ? 1 - clamp(thickness, 0, 1) : 0;
   const vis = clamp(shadow, 0, 1);
-  const sr = Math.max(sunColor[0], 0);
-  const sg = Math.max(sunColor[1], 0);
-  const sb = Math.max(sunColor[2], 0);
-  if (trans <= 0 || vis <= 0 || sr * sr + sg * sg + sb * sb <= 1e-12) {
+  const sr = safeNonNeg(sunColor[0]);
+  const sg = safeNonNeg(sunColor[1]);
+  const sb = safeNonNeg(sunColor[2]);
+  if (trans <= 0 || vis <= 0 || Math.hypot(sr, sg, sb) <= 1e-6) {
     return [br, bg, bb];
   }
   const V = safeNormalize(viewDir[0], viewDir[1], viewDir[2], 1, 0, 0);
@@ -219,9 +251,9 @@ export function shadeFoliage(
       -N[2],
     );
   }
-  const ar = Math.max(albedo[0], 0);
-  const ag = Math.max(albedo[1], 0);
-  const ab = Math.max(albedo[2], 0);
+  const ar = safeNonNeg(albedo[0]);
+  const ag = safeNonNeg(albedo[1]);
+  const ab = safeNonNeg(albedo[2]);
   const ndotl = N[0] * L[0] + N[1] * L[1] + N[2] * L[2];
   const clampNdotl = Math.max(ndotl, 0);
   const wrapDiffuse = Math.max(ndotl + 0.48, 0) / 1.48;
@@ -254,11 +286,10 @@ export function shadeFoliage(
   const sheen = h16 * 0.08 * trans * sheenMask;
 
   const scale = vis * 2.2 * INV_PI;
-  return [
-    br + (ar * wrapLift + tc[0] * scatterWeight + sheen) * sr * scale,
-    bg + (ag * wrapLift + tc[1] * scatterWeight + sheen) * sg * scale,
-    bb + (ab * wrapLift + tc[2] * scatterWeight + sheen) * sb * scale,
-  ];
+  const r = br + (ar * wrapLift + tc[0] * scatterWeight + sheen) * sr * scale;
+  const g = bg + (ag * wrapLift + tc[1] * scatterWeight + sheen) * sg * scale;
+  const b = bb + (ab * wrapLift + tc[2] * scatterWeight + sheen) * sb * scale;
+  return [Number.isFinite(r) ? r : br, Number.isFinite(g) ? g : bg, Number.isFinite(b) ? b : bb];
 }
 
 /** Pure TypeScript mirror of `farForestTerrainColor` in `foliage.wgsl`. */
@@ -272,28 +303,42 @@ export function farForestTerrainColor(
   worldNormal: ReadonlyVec3,
   viewDir: ReadonlyVec3,
 ): Vec3Tuple {
-  const tr = Math.max(terrainAlbedo[0], 0);
-  const tg = Math.max(terrainAlbedo[1], 0);
-  const tb = Math.max(terrainAlbedo[2], 0);
+  const tr = safeNonNeg(terrainAlbedo[0]);
+  const tg = safeNonNeg(terrainAlbedo[1]);
+  const tb = safeNonNeg(terrainAlbedo[2]);
   const cover = clamp(canopyCover, 0, 1);
-  const span = Math.max(impostorFadeEndM - impostorFadeStartM, 1e-3);
-  const fade = smoothstep(impostorFadeStartM, impostorFadeStartM + span, distM);
-  if (cover <= 0 || fade <= 0) return [tr, tg, tb];
+  if (
+    cover <= 0 ||
+    !Number.isFinite(distM) ||
+    !Number.isFinite(impostorFadeStartM) ||
+    !Number.isFinite(impostorFadeEndM)
+  ) {
+    return [tr, tg, tb];
+  }
+  const spanRaw = impostorFadeEndM - impostorFadeStartM;
+  const span = Number.isFinite(spanRaw) ? Math.max(spanRaw, 1e-3) : 1e-3;
+  const endM = impostorFadeStartM + span;
+  const fade =
+    Number.isFinite(endM) && endM > impostorFadeStartM
+      ? smoothstep(impostorFadeStartM, endM, distM)
+      : distM >= impostorFadeStartM
+        ? 1
+        : 0;
+  if (fade <= 0) return [tr, tg, tb];
   const N = safeNormalize(worldNormal[0], worldNormal[1], worldNormal[2], 0, 0, 1);
   const V = safeNormalize(viewDir[0], viewDir[1], viewDir[2], 0, 0, 1);
   const grazing = 1 - clamp(N[0] * V[0] + N[1] * V[1] + N[2] * V[2], 0, 1);
   const apparentCover = clamp(cover * (0.86 + 0.28 * grazing), 0, 0.94);
 
-  const cr = Math.max(canopyAlbedo[0], 0);
-  const cg = Math.max(canopyAlbedo[1], 0);
-  const cb = Math.max(canopyAlbedo[2], 0);
+  const cr = safeNonNeg(canopyAlbedo[0]);
+  const cg = safeNonNeg(canopyAlbedo[1]);
+  const cb = safeNonNeg(canopyAlbedo[2]);
   const luma = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
   const distCalm = clamp((distM - 500) / 3500, 0, 0.28);
   const cavityTrap = mix(0.92, 0.76, apparentCover);
   const t = apparentCover * fade;
-  return [
-    mix(tr, mix(cr, luma, distCalm) * cavityTrap, t),
-    mix(tg, mix(cg, luma, distCalm) * cavityTrap, t),
-    mix(tb, mix(cb, luma, distCalm) * cavityTrap, t),
-  ];
+  const r = mix(tr, mix(cr, luma, distCalm) * cavityTrap, t);
+  const g = mix(tg, mix(cg, luma, distCalm) * cavityTrap, t);
+  const b = mix(tb, mix(cb, luma, distCalm) * cavityTrap, t);
+  return [Number.isFinite(r) ? r : tr, Number.isFinite(g) ? g : tg, Number.isFinite(b) ? b : tb];
 }
