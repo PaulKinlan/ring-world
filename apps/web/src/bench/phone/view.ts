@@ -48,8 +48,10 @@ function formatDurationSeconds(durationS: number): { value: string; plural: stri
 }
 
 export function createPhoneView(parent: HTMLElement, opts: PhoneViewOptions = {}): PhoneView {
+  const safeOpts: PhoneViewOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const writeClipboard =
-    opts.copyText ??
+    safeOpts.copyText ??
     (async (text: string) => {
       if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
       await navigator.clipboard.writeText(text);
@@ -103,12 +105,13 @@ export function createPhoneView(parent: HTMLElement, opts: PhoneViewOptions = {}
       );
     },
     showRunning(durationS) {
+      const safeDurationS = Number.isFinite(durationS) && durationS > 0 ? durationS : 0;
       const status = el('div', { class: 'phone-status', 'data-phone': 'running' });
       root.replaceChildren(status);
       const t0 = performance.now();
       const tick = () => {
         if (!status.isConnected) return;
-        const left = Math.max(0, Math.ceil(durationS - (performance.now() - t0) / 1000));
+        const left = Math.max(0, Math.ceil(safeDurationS - (performance.now() - t0) / 1000));
         status.textContent =
           left > 0 ? `Measuring… ${left} s left, don't touch the screen` : 'Finishing…';
         setTimeout(tick, 250);

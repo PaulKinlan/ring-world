@@ -59,7 +59,9 @@ export function createStingPlayer(
   ctx?: BaseAudioContext | null,
   opts: CreateStingPlayerOptions = {},
 ): StingPlayer {
-  const createCtxFn = opts.createContext ?? defaultCreateContext;
+  const safeOpts: CreateStingPlayerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const createCtxFn = safeOpts.createContext ?? defaultCreateContext;
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
   let contextAttempted = audioCtx !== null;
@@ -67,8 +69,8 @@ export function createStingPlayer(
   let outputConnected = false;
   let disposed = false;
 
-  const params = sanitizeStingParams(opts.initialParams ?? {}, emptyStingParams());
-  let seed = ringPaletteFromSeed(opts.seed ?? 0x9e37_79b9).seed;
+  const params = sanitizeStingParams(safeOpts.initialParams ?? {}, emptyStingParams());
+  let seed = ringPaletteFromSeed(safeOpts.seed ?? 0x9e37_79b9).seed;
   const activeSources = new Map<AudioBufferSourceNode, GainNode | null>();
   // Cache short default ui-click AudioBuffer per (sampleRate, mono) for near-zero click latency.
   let cachedClick: { sampleRate: number; mono: boolean; buffer: AudioBuffer } | null = null;
@@ -143,6 +145,10 @@ export function createStingPlayer(
 
     play(kind: StingKind, triggerOpts: StingTriggerOptions = {}): boolean {
       if (disposed || !isStingKind(kind)) return false;
+      const safeTriggerOpts: StingTriggerOptions =
+        triggerOpts && typeof triggerOpts === 'object' && !Array.isArray(triggerOpts)
+          ? triggerOpts
+          : {};
       const category = stingCategory(kind);
       const catGain = category === 'ui' ? params.uiGain : params.musicGain;
       if (!(catGain > 0)) return false;
@@ -150,7 +156,7 @@ export function createStingPlayer(
       const caption = formatStingCaption(kind);
       if (caption) {
         try {
-          opts.onCaption?.(caption);
+          safeOpts.onCaption?.(caption);
         } catch {
           // Isolate UI caption listener errors so audio playback stays intact.
         }
@@ -172,9 +178,9 @@ export function createStingPlayer(
         let audioBuf: AudioBuffer;
         const canReuseClick =
           kind === 'ui-click' &&
-          triggerOpts.pan === undefined &&
-          triggerOpts.intensity === undefined &&
-          triggerOpts.seed === undefined;
+          safeTriggerOpts.pan === undefined &&
+          safeTriggerOpts.intensity === undefined &&
+          safeTriggerOpts.seed === undefined;
 
         if (
           canReuseClick &&
@@ -190,8 +196,8 @@ export function createStingPlayer(
             ? { uiGain: 1, musicGain: 1, mono: params.mono }
             : { ...params };
           const rendered = renderStingToBuffers(kind, sr, renderParams, {
-            ...triggerOpts,
-            seed: triggerOpts.seed ?? seed,
+            ...safeTriggerOpts,
+            seed: safeTriggerOpts.seed ?? seed,
           });
           audioBuf = c.createBuffer(2, rendered.left.length, sr);
           audioBuf.getChannelData(0).set(rendered.left);

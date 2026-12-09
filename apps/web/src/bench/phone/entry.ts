@@ -69,7 +69,11 @@ view.showStart(durationS, () => void start());
 /** Only a world link on this site; anything else falls back to the first ring. */
 function phoneAddress(raw: string | null): string {
   if (!raw || !/^\/[rw]\//.test(raw)) return PHONE_DEFAULT_ADDRESS;
-  const u = new URL(raw, location.origin);
-  u.searchParams.delete('phone-report');
-  return `${u.pathname}${u.search}`;
+  try {
+    const u = new URL(raw, location.origin);
+    u.searchParams.delete('phone-report');
+    return `${u.pathname}${u.search}`;
+  } catch {
+    return PHONE_DEFAULT_ADDRESS;
+  }
 }

@@ -309,5 +309,10 @@ describe('overview-plants render-worker tinter & bridge', () => {
     expect(() => detach()).not.toThrow();
     expect(() => detach()).not.toThrow();
     expect(removeCount).toBe(1);
+
+    // 5. Rejects array-shaped control messages and overview bands cleanly.
+    const arrMsg = Object.assign([], { __arcwardOverviewPlants: true, enabled: true });
+    expect(isOverviewPlantsControlMessage(arrMsg)).toBe(false);
+    expect(t.tintBand(specA, [] as unknown as OverviewData).changed).toBe(false);
   });
 });

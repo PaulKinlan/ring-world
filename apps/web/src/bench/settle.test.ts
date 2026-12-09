@@ -90,4 +90,32 @@ describe('createShotSettleTracker (#858)', () => {
     expect(tracker.snapshot().settled).toBe(false);
     expect(tracker.snapshot().errors).toEqual(['[render] device lost']);
   });
+
+  it('ignores nullish inputs and non-finite record values without poisoning totals or timeouts', () => {
+    const tracker = createShotSettleTracker(null as unknown as { fullSettle: boolean });
+    tracker.setAdapter(
+      null as unknown as { vendor: string; architecture: string; description: string },
+    );
+    expect(tracker.ingest(null as unknown as ObsRecord[], Number.NaN)).toBe(false);
+    expect(
+      tracker.ingest(
+        [
+          null as unknown as ObsRecord,
+          { k: 'count', n: tilesMetric('resident'), th: 'render', t: 100, v: Number.NaN },
+          {
+            k: 'count',
+            n: tilesMetric('uploaded'),
+            th: 'render',
+            t: 100,
+            v: Number.POSITIVE_INFINITY,
+          },
+        ],
+        100,
+      ),
+    ).toBe(false);
+    expect(tracker.snapshot().totalUploaded).toBe(0);
+    const d = tracker.evaluateTimeout(Number.NaN, Number.NaN);
+    expect(d.timedOut).toBe(true);
+    expect(d.message).toContain(`${SHOT_SETTLE_BASE_MS} ms`);
+  });
 });

@@ -30,13 +30,15 @@ export function runBench(
   scene: BenchSceneConfig,
   opts: RunBenchOptions = {},
 ): BenchHandle {
+  const safeOpts: RunBenchOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const firstFrameTimeoutMs =
-    opts.firstFrameTimeoutMs !== undefined && Number.isFinite(opts.firstFrameTimeoutMs)
-      ? Math.max(0, opts.firstFrameTimeoutMs)
+    safeOpts.firstFrameTimeoutMs !== undefined && Number.isFinite(safeOpts.firstFrameTimeoutMs)
+      ? Math.max(0, safeOpts.firstFrameTimeoutMs)
       : 15_000;
   const pathSlackMs =
-    opts.pathSlackMs !== undefined && Number.isFinite(opts.pathSlackMs)
-      ? Math.max(0, opts.pathSlackMs)
+    safeOpts.pathSlackMs !== undefined && Number.isFinite(safeOpts.pathSlackMs)
+      ? Math.max(0, safeOpts.pathSlackMs)
       : 20_000;
   const durationMs =
     Number.isFinite(scene.durationS) && scene.durationS > 0 ? scene.durationS * 1000 : 0;
@@ -45,7 +47,10 @@ export function runBench(
 
   const ac = new AbortController();
   const cleanupFns: Array<() => void> = [];
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     for (const fn of cleanupFns.splice(0)) fn();
     app.hub.removeSink(collector);
   };
@@ -119,9 +124,9 @@ export function runBench(
       await pathDone;
       throwIfStopped();
 
-      if (opts.settleMs !== undefined) {
-        if (Number.isFinite(opts.settleMs) && opts.settleMs > 0) {
-          await delayAbortable(opts.settleMs, ac.signal);
+      if (safeOpts.settleMs !== undefined) {
+        if (Number.isFinite(safeOpts.settleMs) && safeOpts.settleMs > 0) {
+          await delayAbortable(safeOpts.settleMs, ac.signal);
         }
       } else {
         await waitWorkerHistFlush(collector, WORKER_HIST_FLUSH_MS + 300, ac.signal);
@@ -161,10 +166,11 @@ export function attachBench(
   search = globalThis.location?.search ?? '',
   opts?: RunBenchOptions,
 ): BenchHandle | null {
-  const params = new URLSearchParams(search);
+  const safeSearch = typeof search === 'string' ? search : '';
+  const params = new URLSearchParams(safeSearch);
   const name = params.get('bench')?.trim();
   if (!name) return null;
-  const scene = resolveBenchScene(name, search);
+  const scene = resolveBenchScene(name, safeSearch);
   if (!scene) {
     throw new Error(`unknown benchmark scene "${name}"`);
   }

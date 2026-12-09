@@ -147,6 +147,7 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
       return report;
     },
     stop() {
+      if (stopped) return;
       stopped = true;
       cancelFirstFrame?.();
       cancelFirstFrame = null;
@@ -161,14 +162,20 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
 
 /** The size the renderer draws at, worked out the way the app's resize does. */
 export function canvasNow(canvas: HTMLCanvasElement, app: Pick<App, 'quality'>): PhoneCanvas {
-  const rect = canvas.getBoundingClientRect();
-  const rawDpr = globalThis.devicePixelRatio || 1;
-  const s = scaledCanvasSize(rect.width, rect.height, rawDpr, app.quality);
+  const rect =
+    canvas && typeof canvas.getBoundingClientRect === 'function'
+      ? canvas.getBoundingClientRect()
+      : { width: 0, height: 0 };
+  const rawW = Number.isFinite(rect.width) && rect.width > 0 ? rect.width : 0;
+  const rawH = Number.isFinite(rect.height) && rect.height > 0 ? rect.height : 0;
+  const dprRaw = globalThis.devicePixelRatio;
+  const rawDpr = typeof dprRaw === 'number' && Number.isFinite(dprRaw) && dprRaw > 0 ? dprRaw : 1;
+  const s = scaledCanvasSize(rawW, rawH, rawDpr, app.quality);
   return {
     width: Math.round(s.width * s.dpr),
     height: Math.round(s.height * s.dpr),
-    cssWidth: Math.round(rect.width),
-    cssHeight: Math.round(rect.height),
+    cssWidth: Math.round(rawW),
+    cssHeight: Math.round(rawH),
     dpr: s.dpr,
     rawDpr,
   };

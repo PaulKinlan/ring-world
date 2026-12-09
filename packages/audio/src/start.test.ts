@@ -311,14 +311,23 @@ describe('audio loader lifecycle teardown & sanitization (#820)', () => {
     handle.stop();
   });
 
-  it('guards nullish startAudio opts and nullish port.onmessage data', async () => {
+  it('guards nullish/array startAudio opts, primitive/malformed port.onmessage, and throwing playbackStats', async () => {
     const mock = installMockWorkletNode();
     restoreWorklet = mock.restore;
     const { ctx } = makeMockCtx();
-    const handle = startAudio(ctx, null, null as unknown as Parameters<typeof startAudio>[2]);
+    Object.defineProperty(ctx, 'playbackStats', {
+      get() {
+        throw new Error('playbackStats denied');
+      },
+    });
+    const handle = startAudio(ctx, null, [] as unknown as Parameters<typeof startAudio>[2]);
     await handle.ready;
+    expect(handle.underruns).toBeNull();
     expect(() =>
       mock.created[0]?.port.onmessage?.({ data: null } as unknown as MessageEvent),
+    ).not.toThrow();
+    expect(() =>
+      mock.created[0]?.port.onmessage?.({ data: 'ping' } as unknown as MessageEvent),
     ).not.toThrow();
     handle.stop();
   });

@@ -12,8 +12,9 @@ const SOFTWARE_ADAPTER_RE =
 
 /** True when the reported adapter is a software/CPU rasteriser or unknown. */
 export function isSoftwareAdapterInfo(adapter: BenchAdapterInfo): boolean {
+  if (!adapter || typeof adapter !== 'object') return true;
   const text =
-    `${adapter.vendor} ${adapter.architecture} ${adapter.description} ${adapter.device ?? ''}`.trim();
+    `${adapter.vendor ?? ''} ${adapter.architecture ?? ''} ${adapter.description ?? ''} ${adapter.device ?? ''}`.trim();
   if (!text || text === 'unknown') return true;
   return SOFTWARE_ADAPTER_RE.test(text);
 }
@@ -139,18 +140,22 @@ export class BenchCollector implements Sink {
 
   /** Subscribes to incoming histogram flushes by thread id; returns unsubscribe fn. */
   onHistFlush(fn: (thread: string) => void): () => void {
+    if (typeof fn !== 'function') return () => {};
     this.#histListeners.add(fn);
     return () => this.#histListeners.delete(fn);
   }
 
   recordAdapter(info: Record<string, string>, features: readonly string[] = []): void {
+    const safeInfo = info && typeof info === 'object' ? info : {};
     this.#adapter = {
-      vendor: info.vendor ?? '',
-      architecture: info.architecture ?? '',
-      description: info.description ?? '',
-      ...(info.device ? { device: info.device } : {}),
+      vendor: typeof safeInfo.vendor === 'string' ? safeInfo.vendor : '',
+      architecture: typeof safeInfo.architecture === 'string' ? safeInfo.architecture : '',
+      description: typeof safeInfo.description === 'string' ? safeInfo.description : '',
+      ...(typeof safeInfo.device === 'string' && safeInfo.device
+        ? { device: safeInfo.device }
+        : {}),
     };
-    if (features.includes('timestamp-query')) this.#timestamps = true;
+    if (Array.isArray(features) && features.includes('timestamp-query')) this.#timestamps = true;
   }
 
   recordFirstFrame(ms: number): void {
@@ -164,7 +169,9 @@ export class BenchCollector implements Sink {
   }
 
   write(records: ObsRecord[], _ctx: ObsContext): void {
+    if (!Array.isArray(records)) return;
     for (const r of records) {
+      if (!r || typeof r !== 'object') continue;
       if (r.th !== 'main') this.#workerThreads.add(r.th);
       if (r.k === 'hist') {
         if (
@@ -277,8 +284,8 @@ export class BenchCollector implements Sink {
       scene: meta.scene,
       address: meta.address,
       quality: meta.quality,
-      durationS: meta.durationS,
-      elapsedMs: round3(meta.elapsedMs),
+      durationS: Number.isFinite(meta.durationS) ? meta.durationS : 0,
+      elapsedMs: Number.isFinite(meta.elapsedMs) ? round3(meta.elapsedMs) : 0,
       firstFrameMs: this.#firstFrameMs,
       adapter,
       isSoftwareAdapter: isSoftwareAdapterInfo(adapter),

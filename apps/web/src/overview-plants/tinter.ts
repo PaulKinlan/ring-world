@@ -37,7 +37,7 @@ export interface OverviewPlantsControlMessage {
 export function isOverviewPlantsControlMessage(
   value: unknown,
 ): value is OverviewPlantsControlMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
   return rec.__arcwardOverviewPlants === true && typeof rec.enabled === 'boolean';
 }
@@ -78,6 +78,7 @@ function isValidOverviewBand(
     band !== null &&
     band !== undefined &&
     typeof band === 'object' &&
+    !Array.isArray(band) &&
     typeof band.ringKey === 'string' &&
     Number.isSafeInteger(band.width) &&
     band.width >= 1 &&

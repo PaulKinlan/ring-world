@@ -68,16 +68,23 @@ function withTimeout(p: Promise<Grant>, ms: number): Promise<Grant> {
 export async function acquirePhoneLocks(
   env: PhoneLockEnv = defaultEnv(),
 ): Promise<AcquiredPhoneLocks> {
+  const safeEnv = env && typeof env === 'object' ? env : defaultEnv();
+  const timeoutMs =
+    typeof safeEnv.timeoutMs === 'number' &&
+    Number.isFinite(safeEnv.timeoutMs) &&
+    safeEnv.timeoutMs >= 0
+      ? safeEnv.timeoutMs
+      : LOCK_TIMEOUT_MS;
   // What the browser really granted, which a timed-out request can still do later: release()
   // undoes these, and anything granted after release() is undone as it arrives.
   let released = false;
   let fullscreenHeld = false;
   let orientationHeld = false;
   const unlockOrientation = (): void => {
-    if (!orientationHeld || typeof env.orientation?.unlock !== 'function') return;
+    if (!orientationHeld || typeof safeEnv.orientation?.unlock !== 'function') return;
     orientationHeld = false;
     try {
-      env.orientation.unlock();
+      safeEnv.orientation.unlock();
     } catch {
       // Already dropped by the browser.
     }
@@ -85,16 +92,20 @@ export async function acquirePhoneLocks(
   const exitFullscreen = (): Promise<unknown> | undefined => {
     if (!fullscreenHeld) return undefined;
     fullscreenHeld = false;
-    if (env.doc.fullscreenElement == null || typeof env.doc.exitFullscreen !== 'function') {
+    if (
+      safeEnv.doc?.fullscreenElement == null ||
+      typeof safeEnv.doc?.exitFullscreen !== 'function'
+    ) {
       return undefined;
     }
     try {
-      return Promise.resolve(env.doc.exitFullscreen()).catch(() => {});
+      return Promise.resolve(safeEnv.doc.exitFullscreen()).catch(() => {});
     } catch {
       return undefined;
     }
   };
   const releaseSentinel = (s: WakeLockSentinelLike): Promise<unknown> | undefined => {
+    if (!s || typeof s.release !== 'function') return undefined;
     try {
       return Promise.resolve(s.release()).catch(() => {});
     } catch {
@@ -103,10 +114,11 @@ export async function acquirePhoneLocks(
   };
 
   const requestFullscreen = async (): Promise<Grant> => {
-    const fn = env.doc.documentElement.requestFullscreen;
-    if (!fn) return 'unsupported';
+    const docEl = safeEnv.doc?.documentElement;
+    const fn = docEl?.requestFullscreen;
+    if (typeof fn !== 'function') return 'unsupported';
     try {
-      await fn.call(env.doc.documentElement, { navigationUI: 'hide' });
+      await fn.call(docEl, { navigationUI: 'hide' });
       fullscreenHeld = true;
       if (released) void exitFullscreen();
       return 'granted';
@@ -117,9 +129,9 @@ export async function acquirePhoneLocks(
 
   let sentinel: WakeLockSentinelLike | undefined;
   const requestWakeLock = async (): Promise<Grant> => {
-    if (!env.wakeLock) return 'unsupported';
+    if (!safeEnv.wakeLock || typeof safeEnv.wakeLock.request !== 'function') return 'unsupported';
     try {
-      const acquired = await env.wakeLock.request('screen');
+      const acquired = await safeEnv.wakeLock.request('screen');
       if (!acquired) return 'denied';
       if (released) {
         void releaseSentinel(acquired);
@@ -133,10 +145,10 @@ export async function acquirePhoneLocks(
   };
 
   const lockSideways = async (): Promise<Grant> => {
-    const fn = env.orientation?.lock;
-    if (!fn) return 'unsupported';
+    const fn = safeEnv.orientation?.lock;
+    if (typeof fn !== 'function') return 'unsupported';
     try {
-      await fn.call(env.orientation, 'landscape');
+      await fn.call(safeEnv.orientation, 'landscape');
       orientationHeld = true;
       if (released) unlockOrientation();
       return 'granted';
@@ -148,10 +160,10 @@ export async function acquirePhoneLocks(
   // All three requests stem from the user tap that started the benchmark run. A browser
   // can leave one pending (an orientation lock while full screen is still settling), so
   // each gets LOCK_TIMEOUT_MS and counts as denied after that: the run never waits on it.
-  const fullscreen = await withTimeout(requestFullscreen(), env.timeoutMs ?? LOCK_TIMEOUT_MS);
+  const fullscreen = await withTimeout(requestFullscreen(), timeoutMs);
   const [wakeLock, orientationLock] = await Promise.all([
-    withTimeout(requestWakeLock(), env.timeoutMs ?? LOCK_TIMEOUT_MS),
-    withTimeout(lockSideways(), env.timeoutMs ?? LOCK_TIMEOUT_MS),
+    withTimeout(requestWakeLock(), timeoutMs),
+    withTimeout(lockSideways(), timeoutMs),
   ]);
 
   const release = async (): Promise<void> => {

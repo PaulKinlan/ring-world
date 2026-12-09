@@ -42,7 +42,21 @@ const O = VIEW_OFFSETS;
  * as it was, if the writer kept interrupting.
  */
 export function readMotion(v: MotionViews, out: Motion, maxTries = 32): boolean {
-  if (!v || !out || !Number.isFinite(maxTries) || maxTries <= 0) return false;
+  if (
+    !v ||
+    typeof v !== 'object' ||
+    Array.isArray(v) ||
+    !out ||
+    typeof out !== 'object' ||
+    Array.isArray(out) ||
+    !(v.i32 instanceof Int32Array) ||
+    v.i32.length <= SEQ_INDEX ||
+    !(v.f64 instanceof Float64Array) ||
+    !Number.isFinite(maxTries) ||
+    maxTries <= 0
+  ) {
+    return false;
+  }
   const tries = Math.floor(maxTries);
   for (let i = 0; i < tries; i++) {
     const before = Atomics.load(v.i32, SEQ_INDEX);
@@ -59,7 +73,7 @@ export function readMotion(v: MotionViews, out: Motion, maxTries = 32): boolean 
     // sequence re-check on weakly-ordered CPUs (ARM64) without mutating SEQ_INDEX (#616).
     if (Atomics.or(v.i32, SEQ_INDEX, 0) !== before) continue;
     out.seq = before;
-    out.heightM = Number.isFinite(h) ? h : 0;
+    out.heightM = Number.isFinite(h) ? (h === 0 ? 0 : h) : 0;
     out.speedMps = speedFrom(ts0 - pts0, s - ps, u - pu, h - ph);
     return true;
   }

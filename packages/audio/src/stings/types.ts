@@ -93,10 +93,12 @@ export function sanitizeStingParams(
   patch: Readonly<Partial<StingParams>>,
   out: StingParams = emptyStingParams(),
 ): StingParams {
-  out.uiGain = clampFinite(patch.uiGain, 0, 2, out.uiGain);
-  out.musicGain = clampFinite(patch.musicGain, 0, 2, out.musicGain);
-  if (typeof patch.mono === 'boolean') out.mono = patch.mono;
-  return out;
+  const dst = out && typeof out === 'object' && !Array.isArray(out) ? out : emptyStingParams();
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return dst;
+  dst.uiGain = clampFinite(patch.uiGain, 0, 2, dst.uiGain);
+  dst.musicGain = clampFinite(patch.musicGain, 0, 2, dst.musicGain);
+  if (typeof patch.mono === 'boolean') dst.mono = patch.mono;
+  return dst;
 }
 
 export function ringPaletteFromSeed(seed: bigint | number = 0x9e37_79b9): RingHarmonicPalette {
@@ -132,6 +134,8 @@ export function formatStingCaption(kind: StingKind): StingCaptionEvent | null {
       return { kind, category: 'music', label: 'Dawn chord rising' };
     case 'arch-reveal':
       return { kind, category: 'music', label: 'Arch horizon chord' };
+    default:
+      return null;
   }
 }
 

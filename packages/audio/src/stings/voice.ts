@@ -129,11 +129,13 @@ export class StingVoice {
   trigger(kind: StingKind, opts: StingTriggerOptions = {}): number {
     this.reset();
     if (!isStingKind(kind)) return 0;
+    const safeOpts: StingTriggerOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
     this.#activeCategory = stingCategory(kind);
-    const seed = opts.seed !== undefined ? opts.seed : this.#seed;
+    const seed = safeOpts.seed !== undefined ? safeOpts.seed : this.#seed;
     const palette = ringPaletteFromSeed(seed);
-    const pan = clampFinite(opts.pan, -1, 1, 0);
-    const intensity = sanitizeIntensity(opts.intensity, 0.7);
+    const pan = clampFinite(safeOpts.pan, -1, 1, 0);
+    const intensity = sanitizeIntensity(safeOpts.intensity, 0.7);
     const nyquist = this.#sr * 0.44;
 
     const active = this.#active;
@@ -257,7 +259,16 @@ export class StingVoice {
     frames: number,
     params: Readonly<Partial<StingParams>> = this.#params,
   ): void {
-    if (!Number.isFinite(frames) || frames <= 0) return;
+    if (
+      !outL ||
+      !outR ||
+      typeof outL.fill !== 'function' ||
+      typeof outR.fill !== 'function' ||
+      !Number.isFinite(frames) ||
+      frames <= 0
+    ) {
+      return;
+    }
     const count = Math.min(Math.floor(frames), outL.length, outR.length);
     if (count <= 0) return;
 
@@ -411,8 +422,10 @@ export function renderStingToBuffers(
   opts: StingTriggerOptions = {},
 ): { readonly left: Float32Array; readonly right: Float32Array; readonly sampleRate: number } {
   const sr = safeSampleRate(sampleRate);
-  const voice = new StingVoice(sr, opts.seed);
-  const durationS = voice.trigger(kind, opts);
+  const safeOpts: StingTriggerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const voice = new StingVoice(sr, safeOpts.seed);
+  const durationS = voice.trigger(kind, safeOpts);
   if (!Number.isFinite(durationS) || durationS <= 0) {
     return { left: new Float32Array(0), right: new Float32Array(0), sampleRate: sr };
   }

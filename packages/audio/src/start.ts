@@ -49,8 +49,12 @@ interface PlaybackStats {
 }
 
 function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-  return s && typeof s.underrunEvents === 'number' ? s : null;
+  try {
+    const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
+    return s && typeof s.underrunEvents === 'number' ? s : null;
+  } catch {
+    return null;
+  }
 }
 
 function sanitizeVolume(v: number | undefined, fallback: number): number {
@@ -72,7 +76,8 @@ export function startAudio(
   view: SharedArrayBuffer | null,
   opts: StartAudioOptions = {},
 ): AudioHandle {
-  const safeOpts: StartAudioOptions = opts ?? {};
+  const safeOpts: StartAudioOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const output = ctx.createGain();
   output.gain.value = sanitizeVolume(safeOpts.volume, 0.6);
   output.connect(ctx.destination);
@@ -166,7 +171,7 @@ export function startAudio(
     node = workletNode;
     workletNode.port.onmessage = (ev: MessageEvent<WindOut>) => {
       const m = ev?.data;
-      if (!m) return;
+      if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);
@@ -197,7 +202,9 @@ export function startAudio(
     workletNode.connect(output);
     if (stats) {
       base = Number.isFinite(stats.underrunEvents) ? stats.underrunEvents : 0;
-      timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
+      timer = setInterval(() => {
+        if (!stopped && !failed) pollUnderruns();
+      }, UNDERRUN_POLL_MS);
     }
     obs.event('audio.start', {
       shared: view !== null,

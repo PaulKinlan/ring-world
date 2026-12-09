@@ -41,7 +41,12 @@ function targetLocation(search: string): { pathname: string; search: string; has
   if (!rawAddress) {
     return { pathname: location.pathname, search, hash: location.hash };
   }
-  const u = new URL(rawAddress, location.origin);
+  let u: URL;
+  try {
+    u = new URL(rawAddress, location.origin);
+  } catch {
+    return { pathname: location.pathname, search, hash: location.hash };
+  }
   // Forward extra flags if provided on the runner query string.
   const extraFlags = params.get('flags');
   if (extraFlags) {
@@ -100,7 +105,9 @@ if (params.has('bench')) {
   attachBench(app, runnerSearch);
 } else if (shotOnly) {
   const quality = shotQuality ?? 'high';
-  const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
+  const settleRaw = params.get('settleMs');
+  const settleNum = settleRaw !== null ? Number(settleRaw) : Number.NaN;
+  const settleMs = Number.isFinite(settleNum) && settleNum >= 0 ? settleNum : 1000;
   const fullSettle = params.get('fullSettle') === '1';
   const baseTileSettleMs = fullSettle ? SHOT_SETTLE_FULL_MS : SHOT_SETTLE_BASE_MS;
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };

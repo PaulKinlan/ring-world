@@ -356,4 +356,29 @@ describe('bench scenes', () => {
     expect(infScaled.every((k) => Number.isFinite(k.atS))).toBe(true);
     expect(infScaled[infScaled.length - 1]?.atS).toBe(base?.durationS);
   });
+
+  it('guards prototype-key scene lookups, nullish adapter info, and malformed collector batches', () => {
+    expect(resolveBenchScene('__proto__')).toBeNull();
+    expect(resolveBenchScene('toString')).toBeNull();
+    expect(resolveBenchScene(null as unknown as string)).toBeNull();
+    expect(scaleKeyframes(null as unknown as [], 10)).toEqual([]);
+    expect(
+      isSoftwareAdapterInfo(null as unknown as Parameters<typeof isSoftwareAdapterInfo>[0]),
+    ).toBe(true);
+
+    const c = new BenchCollector();
+    expect(() => c.write(null as unknown as ObsRecord[], ctx)).not.toThrow();
+    expect(() => c.write([null as unknown as ObsRecord], ctx)).not.toThrow();
+    c.recordAdapter(null as unknown as Record<string, string>, null as unknown as string[]);
+    const s = c.summary({
+      scene: 'test',
+      address: '/r/amber-hollow',
+      quality: 'high',
+      durationS: Number.NaN,
+      elapsedMs: Number.NaN,
+    });
+    expect(s.durationS).toBe(0);
+    expect(s.elapsedMs).toBe(0);
+    expect(s.timestamps).toBe(false);
+  });
 });

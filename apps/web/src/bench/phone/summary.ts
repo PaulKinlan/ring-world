@@ -88,6 +88,8 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000;
  */
 export function shareOver(w: IntervalWindow, ms: number): number {
   if (
+    !w ||
+    typeof w !== 'object' ||
     !Number.isFinite(ms) ||
     !Number.isFinite(w.count) ||
     w.count <= 0 ||
@@ -128,10 +130,14 @@ export function windowsInRun(
   startEpoch: number,
 ): { windows: IntervalWindow[]; measuredS: number } {
   const kept: IntervalWindow[] = [];
-  if (!Number.isFinite(startEpoch)) return { windows: kept, measuredS: 0 };
+  if (!Array.isArray(windows) || !Number.isFinite(startEpoch)) {
+    return { windows: kept, measuredS: 0 };
+  }
   let ms = 0;
   for (const w of windows) {
     if (
+      !w ||
+      typeof w !== 'object' ||
       w.t === undefined ||
       w.t0 === undefined ||
       !Number.isFinite(w.t) ||
@@ -149,15 +155,19 @@ export function windowsInRun(
 
 /** Merges the run's windows into the numbers the report shows. */
 export function summariseIntervals(windows: readonly IntervalWindow[]): IntervalSummary {
-  const ws = windows.filter(
-    (w) =>
-      Number.isFinite(w.count) &&
-      w.count > 0 &&
-      Number.isFinite(w.p50) &&
-      Number.isFinite(w.p95) &&
-      Number.isFinite(w.p99) &&
-      Number.isFinite(w.max),
-  );
+  const ws = Array.isArray(windows)
+    ? windows.filter(
+        (w) =>
+          w !== null &&
+          typeof w === 'object' &&
+          Number.isFinite(w.count) &&
+          w.count > 0 &&
+          Number.isFinite(w.p50) &&
+          Number.isFinite(w.p95) &&
+          Number.isFinite(w.p99) &&
+          Number.isFinite(w.max),
+      )
+    : [];
   let frames = 0;
   let p95 = 0;
   let worst = 0;
@@ -262,6 +272,19 @@ export interface PhoneReportInput {
 /** Builds the event data. Nothing that identifies the device beyond what the adapter says. */
 export function buildPhoneReport(i: PhoneReportInput): PhoneReport {
   const s = summariseIntervals(i.windows);
+  const measuredS = Number.isFinite(i.measuredS) && i.measuredS > 0 ? i.measuredS : 0;
+  const firstFrameMs =
+    i.firstFrameMs !== null && Number.isFinite(i.firstFrameMs) && i.firstFrameMs >= 0
+      ? r1(i.firstFrameMs)
+      : null;
+  const safeFeatures = Array.isArray(i.features) ? [...i.features].sort() : [];
+  const safeErrors = Array.isArray(i.errors)
+    ? i.errors.slice(0, 5).map((e) => String(e).slice(0, 200))
+    : [];
+  const safeAdapter =
+    i.adapter && typeof i.adapter === 'object'
+      ? i.adapter
+      : { vendor: '', architecture: '', description: '' };
   return {
     v: PHONE_REPORT_VERSION,
     run: i.run,
@@ -269,35 +292,40 @@ export function buildPhoneReport(i: PhoneReportInput): PhoneReport {
     // Event data is stored as sent: scrub the link as the hub scrubs `ctx.address`.
     address: scrubContextAddress(i.scene.address),
     quality: i.scene.quality,
-    durationS: i.scene.durationS,
+    durationS: Number.isFinite(i.scene.durationS) && i.scene.durationS > 0 ? i.scene.durationS : 0,
     frames: s.frames,
     p50: s.p50,
     p95: s.p95,
     worst: s.worst,
     over20: s.over20,
     fps: s.fps,
-    avgFps: i.measuredS > 0 ? r1(s.frames / i.measuredS) : 0,
-    measuredS: r1(i.measuredS),
-    firstFrameMs: i.firstFrameMs === null ? null : r1(i.firstFrameMs),
-    canvas: { ...i.canvas, dpr: r3(i.canvas.dpr), rawDpr: r3(i.canvas.rawDpr) },
-    adapter: {
-      vendor: i.adapter.vendor,
-      architecture: i.adapter.architecture,
-      description: i.adapter.description,
-      ...(i.adapter.device ? { device: i.adapter.device } : {}),
+    avgFps: measuredS > 0 ? r1(s.frames / measuredS) : 0,
+    measuredS: r1(measuredS),
+    firstFrameMs,
+    canvas: {
+      ...i.canvas,
+      dpr: Number.isFinite(i.canvas.dpr) ? r3(i.canvas.dpr) : 1,
+      rawDpr: Number.isFinite(i.canvas.rawDpr) ? r3(i.canvas.rawDpr) : 1,
     },
-    features: [...i.features].sort(),
-    timestamps: i.features.includes('timestamp-query'),
+    adapter: {
+      vendor: safeAdapter.vendor ?? '',
+      architecture: safeAdapter.architecture ?? '',
+      description: safeAdapter.description ?? '',
+      ...(safeAdapter.device ? { device: safeAdapter.device } : {}),
+    },
+    features: safeFeatures,
+    timestamps: safeFeatures.includes('timestamp-query'),
     fullscreen: i.grants.fullscreen,
     wakeLock: i.grants.wakeLock,
     orientationLock: i.grants.orientationLock,
     // The collector keeps 4 KB of event data: keep the errors short.
-    errors: i.errors.slice(0, 5).map((e) => e.slice(0, 200)),
+    errors: safeErrors,
   };
 }
 
 /** The frame rate to judge by: the lower of the median's and the whole run's. */
 export function honestFps(r: Pick<PhoneReport, 'fps' | 'avgFps'>): number {
+  if (!r || typeof r !== 'object') return 0;
   const fps = Number.isFinite(r.fps) && r.fps > 0 ? r.fps : 0;
   const avg = Number.isFinite(r.avgFps) && r.avgFps > 0 ? r.avgFps : 0;
   return Math.min(fps, avg);

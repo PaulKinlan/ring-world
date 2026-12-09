@@ -249,3 +249,44 @@ describe('newRunId', () => {
     expect(newRunId()).toMatch(/^[2-9a-hjkmnp-z]{6}$/);
   });
 });
+
+describe('defensive summary guards', () => {
+  it('handles nullish windows/objects and non-finite report inputs cleanly', () => {
+    expect(shareOver(null as unknown as IntervalWindow, 20)).toBe(0);
+    expect(windowsInRun(null as unknown as IntervalWindow[], 0)).toEqual({
+      windows: [],
+      measuredS: 0,
+    });
+    expect(summariseIntervals(null as unknown as IntervalWindow[]).frames).toBe(0);
+    expect(honestFps(null as unknown as { fps: number; avgFps: number })).toBe(0);
+
+    const r = buildPhoneReport({
+      run: 'abc',
+      scene: phoneScene('/r/x', 'high'),
+      windows: [null as unknown as IntervalWindow],
+      measuredS: Number.NaN,
+      firstFrameMs: Number.POSITIVE_INFINITY,
+      canvas: {
+        width: 1,
+        height: 1,
+        cssWidth: 1,
+        cssHeight: 1,
+        dpr: Number.NaN,
+        rawDpr: Number.NaN,
+      },
+      adapter: null as unknown as { vendor: string; architecture: string; description: string },
+      features: null as unknown as string[],
+      grants: {
+        fullscreen: 'unsupported',
+        wakeLock: 'unsupported',
+        orientationLock: 'unsupported',
+      },
+      errors: null as unknown as string[],
+    });
+    expect(r.measuredS).toBe(0);
+    expect(r.firstFrameMs).toBeNull();
+    expect(r.canvas.dpr).toBe(1);
+    expect(r.features).toEqual([]);
+    expect(r.errors).toEqual([]);
+  });
+});

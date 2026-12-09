@@ -73,7 +73,7 @@ export function scaleKeyframes(
   keyframes: readonly PathKeyframe[],
   targetDurationS: number,
 ): PathKeyframe[] {
-  if (keyframes.length === 0) return [];
+  if (!Array.isArray(keyframes) || keyframes.length === 0) return [];
   const lastAt = keyframes[keyframes.length - 1]?.atS ?? 0;
   const scale =
     Number.isFinite(lastAt) && lastAt > 0 && Number.isFinite(targetDurationS) && targetDurationS > 0
@@ -88,11 +88,17 @@ export function scaleKeyframes(
 
 /** Resolves a scene from injected Playwright config or built-in M1 scenes, applying query overrides. */
 export function resolveBenchScene(name: string, search = ''): BenchSceneConfig | null {
+  if (typeof name !== 'string' || !name) return null;
   const injected = (globalThis as { __arcwardBenchConfig?: BenchSceneConfig }).__arcwardBenchConfig;
-  const base = injected && injected.id === name ? injected : BUILTIN_BENCH_SCENES[name];
+  const base =
+    injected && injected.id === name
+      ? injected
+      : Object.hasOwn(BUILTIN_BENCH_SCENES, name)
+        ? BUILTIN_BENCH_SCENES[name]
+        : undefined;
   if (!base) return null;
 
-  const params = new URLSearchParams(search);
+  const params = new URLSearchParams(typeof search === 'string' ? search : '');
   const durRaw = params.get('benchDuration');
   const durNum = durRaw !== null ? Number(durRaw) : Number.NaN;
   const durationS = Number.isFinite(durNum) && durNum > 0 ? durNum : base.durationS;

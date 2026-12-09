@@ -144,4 +144,19 @@ describe('acquirePhoneLocks (#393)', () => {
     expect(wakeRelease).toHaveBeenCalledTimes(1);
     expect(unlock).toHaveBeenCalledTimes(1);
   });
+
+  it('guards NaN timeoutMs and non-callable lock API properties', async () => {
+    const locks = await acquirePhoneLocks({
+      timeoutMs: Number.NaN,
+      doc: { documentElement: {} },
+      wakeLock: {} as unknown as PhoneLockEnv['wakeLock'],
+      orientation: {} as unknown as PhoneLockEnv['orientation'],
+    });
+    expect(locks.grants).toEqual({
+      fullscreen: 'unsupported',
+      wakeLock: 'unsupported',
+      orientationLock: 'unsupported',
+    });
+    await expect(locks.release()).resolves.toBeUndefined();
+  });
 });

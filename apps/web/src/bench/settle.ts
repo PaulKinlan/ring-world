@@ -65,14 +65,18 @@ function positiveOr(value: number | undefined, fallback: number): number {
 
 /** Creates a deterministic terrain-tile settle tracker for `apps/web/src/bench/entry.ts`. */
 export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTracker {
-  const fullSettle = opts.fullSettle;
+  const safeOpts = opts && typeof opts === 'object' ? opts : { fullSettle: false };
+  const fullSettle = Boolean(safeOpts.fullSettle);
   const baseTimeoutMs = positiveOr(
-    opts.baseTimeoutMs,
+    safeOpts.baseTimeoutMs,
     fullSettle ? SHOT_SETTLE_FULL_MS : SHOT_SETTLE_BASE_MS,
   );
-  const progressGraceMs = positiveOr(opts.progressGraceMs, SHOT_SETTLE_PROGRESS_GRACE_MS);
-  const hardCapMs = Math.max(baseTimeoutMs, positiveOr(opts.hardCapMs, SHOT_SETTLE_HARD_CAP_MS));
-  const softwareUploadedFloor = positiveOr(opts.softwareUploadedFloor, SOFTWARE_UPLOADED_FLOOR);
+  const progressGraceMs = positiveOr(safeOpts.progressGraceMs, SHOT_SETTLE_PROGRESS_GRACE_MS);
+  const hardCapMs = Math.max(
+    baseTimeoutMs,
+    positiveOr(safeOpts.hardCapMs, SHOT_SETTLE_HARD_CAP_MS),
+  );
+  const softwareUploadedFloor = positiveOr(safeOpts.softwareUploadedFloor, SOFTWARE_UPLOADED_FLOOR);
 
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
   let adapterReady = false;
@@ -87,6 +91,7 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
 
   return {
     setAdapter(next: BenchAdapterInfo): void {
+      if (!next || typeof next !== 'object') return;
       adapterReady = true;
       adapter = next;
     },
@@ -97,12 +102,14 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
     },
 
     ingest(records: readonly ObsRecord[], nowMs: number): boolean {
+      if (!Array.isArray(records)) return false;
       let sawResident = false;
       let resident = 0;
       let queued = 0;
       let uploaded = 0;
       let sawError = false;
       for (const r of records) {
+        if (!r || typeof r !== 'object') continue;
         if (
           r.k === 'error' &&
           (r.d?.kind === 'terrain.tile' || r.th === 'render' || r.th.startsWith('gen'))
@@ -112,7 +119,7 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
           sawError = true;
           continue;
         }
-        if (r.th !== 'render' || r.k !== 'count') continue;
+        if (r.th !== 'render' || r.k !== 'count' || !Number.isFinite(r.v)) continue;
         if (r.n === RESIDENT_METRIC) {
           sawResident = true;
           resident = r.v;
@@ -153,12 +160,16 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
     },
 
     evaluateTimeout(waitStartMs: number, nowMs: number): ShotSettleDecision {
-      const elapsedMs = Math.max(0, nowMs - waitStartMs);
+      const elapsedMs =
+        Number.isFinite(waitStartMs) && Number.isFinite(nowMs)
+          ? Math.max(0, nowMs - waitStartMs)
+          : baseTimeoutMs;
       const remainingCapMs = hardCapMs - elapsedMs;
       if (
         remainingCapMs > 0 &&
         lastProgressMs !== null &&
         totalUploaded > 0 &&
+        Number.isFinite(nowMs) &&
         nowMs - lastProgressMs < progressGraceMs
       ) {
         const graceRemainingMs = progressGraceMs - (nowMs - lastProgressMs);

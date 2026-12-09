@@ -8,6 +8,7 @@ import {
   formatStingCaption,
   ringPaletteFromSeed,
   STING_KINDS,
+  sanitizeStingParams,
   stingCategory,
 } from './types.ts';
 import { renderStingToBuffers, StingVoice } from './voice.ts';
@@ -336,5 +337,39 @@ describe('audio/stings — procedural UI cues & ring-seeded earned stings (#1263
     expect(pCap.play('discovery')).toBe(true);
     expect(startedSrc).toHaveBeenCalledTimes(1);
     expect(() => pCap.dispose()).not.toThrow();
+
+    // 6. Nullish/array sanitizeStingParams, voice trigger/render/renderStingToBuffers, and player options/triggerOpts.
+    expect(
+      sanitizeStingParams(null as unknown as Partial<ReturnType<typeof emptyStingParams>>),
+    ).toEqual(emptyStingParams());
+    expect(
+      sanitizeStingParams([] as unknown as Partial<ReturnType<typeof emptyStingParams>>),
+    ).toEqual(emptyStingParams());
+    expect(formatStingCaption('unknown' as unknown as 'ui-click')).toBeNull();
+
+    const vNull = new StingVoice(RATE, 1);
+    expect(() =>
+      vNull.trigger('ui-click', null as unknown as Parameters<StingVoice['trigger']>[1]),
+    ).not.toThrow();
+    expect(() =>
+      vNull.render(null as unknown as Float32Array, null as unknown as Float32Array, BLOCK),
+    ).not.toThrow();
+    expect(() =>
+      renderStingToBuffers(
+        'ui-click',
+        RATE,
+        null as unknown as Parameters<typeof renderStingToBuffers>[2],
+        [] as unknown as Parameters<typeof renderStingToBuffers>[3],
+      ),
+    ).not.toThrow();
+
+    const pNullOpts = createStingPlayer(
+      mockCtx,
+      null as unknown as Parameters<typeof createStingPlayer>[1],
+    );
+    expect(
+      pNullOpts.play('ui-click', null as unknown as Parameters<typeof pNullOpts.play>[1]),
+    ).toBe(true);
+    pNullOpts.dispose();
   });
 });

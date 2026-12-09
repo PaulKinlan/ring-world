@@ -96,12 +96,22 @@ describe('readMotion', () => {
     expect(m.heightM).toBe(0);
   });
 
-  it('guards nullish views/out and non-finite or non-positive maxTries', () => {
+  it('guards nullish/array/malformed views/out, non-TypedArray views, -0 height, and non-finite maxTries', () => {
     const views = snapshotViews(new ArrayBuffer(VIEW_SNAPSHOT_BYTES));
     const m = emptyMotion();
     expect(readMotion(null as unknown as typeof views, m)).toBe(false);
+    expect(readMotion([] as unknown as typeof views, m)).toBe(false);
     expect(readMotion(views, null as unknown as typeof m)).toBe(false);
+    expect(readMotion(views, [] as unknown as typeof m)).toBe(false);
+    expect(readMotion({ i32: [0] as unknown as Int32Array, f64: views.f64 }, m)).toBe(false);
+    expect(readMotion({ i32: new Int32Array(0), f64: views.f64 }, m)).toBe(false);
     expect(readMotion(views, m, 0)).toBe(false);
     expect(readMotion(views, m, Number.NaN)).toBe(false);
+
+    const state = emptyViewState();
+    Object.assign(state, { h: -0, prevH: 0, s: 0, prevS: 0 });
+    writeView(views, state);
+    expect(readMotion(views, m)).toBe(true);
+    expect(Object.is(m.heightM, 0)).toBe(true);
   });
 });
