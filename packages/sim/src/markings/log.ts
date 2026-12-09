@@ -131,8 +131,11 @@ function sanitizeAuthor(author: unknown): string {
 
 /** Deterministic 2 km region cell key for density-cap enforcement (aligned to 22-multiplayer.md). */
 export function markingCellKey(pos: RingPos, circumferenceM: number): string {
-  const norm = normalisePos(pos, circumferenceM);
-  const cellS = Math.floor(absS(norm) / MARKING_CELL_SIZE_M);
+  const norm = safeNormPos(pos, circumferenceM);
+  if (!norm) return '0:0';
+  const along = absS(norm);
+  if (!Number.isFinite(along) || !Number.isFinite(norm.u)) return '0:0';
+  const cellS = Math.floor(along / MARKING_CELL_SIZE_M);
   const cellU = Math.floor(norm.u / MARKING_CELL_SIZE_M);
   return `${cellS}:${cellU}`;
 }
@@ -146,7 +149,14 @@ export function computeWeathering(
   record: Pick<WorldMarkingRecord, 'createdSimS' | 'sheltered'>,
   simTimeS: number,
 ): number {
-  if (!Number.isFinite(simTimeS) || !Number.isFinite(record.createdSimS)) return 0;
+  if (
+    !record ||
+    typeof record !== 'object' ||
+    !Number.isFinite(simTimeS) ||
+    !Number.isFinite(record.createdSimS)
+  ) {
+    return 0;
+  }
   const elapsed = simTimeS - record.createdSimS;
   if (elapsed <= 0) return 0;
   const rate = record.sheltered ? MARKING_SHELTER_WEATHERING_SCALE : 1;
@@ -158,13 +168,13 @@ function distance3M(a: RingPos, b: RingPos, circumferenceM: number): number {
   const ds = deltaPosS(a, b, circumferenceM);
   const du = b.u - a.u;
   const dh = b.h - a.h;
-  return Math.sqrt(ds * ds + du * du + dh * dh);
+  return Math.hypot(ds, du, dh);
 }
 
 function distanceHorizM(a: RingPos, b: RingPos, circumferenceM: number): number {
   const ds = deltaPosS(a, b, circumferenceM);
   const du = b.u - a.u;
-  return Math.sqrt(ds * ds + du * du);
+  return Math.hypot(ds, du);
 }
 
 /** Validates a marking placement request against bounds, reach, frame, protected zones, caps, and cooldown. */
@@ -173,6 +183,7 @@ export function validateMarkingPlacement(
   req: StampMarkingRequest,
   ctx: MarkingValidationContext,
 ): MarkingRejectReason | null {
+  if (!req || typeof req !== 'object') return 'invalid-stamp';
   if (!isValidStampId(req.stampId)) return 'invalid-stamp';
   if (!isValidPigmentId(req.pigment)) return 'invalid-pigment';
   if (!isFinitePos(req.pos)) return 'invalid-pos';
@@ -188,6 +199,9 @@ export function validateMarkingPlacement(
     return 'invalid-radius';
   }
 
+  if (!log || typeof log !== 'object' || !ctx || typeof ctx !== 'object' || !ctx.spec) {
+    return 'out-of-bounds';
+  }
   const C = ctx.spec.circumferenceM;
   const halfW = ctx.spec.widthM * 0.5;
   if (!(C > 0) || !Number.isFinite(C) || !(halfW > 0) || !Number.isFinite(halfW)) {
@@ -224,12 +238,20 @@ export function validateMarkingPlacement(
     }
   }
   if (ctx.featureSource) {
-    const nearby = ctx.featureSource.featuresNear(ctx.spec, req.pos, MARKING_PROTECTED_RADIUS_M);
-    for (let i = 0; i < nearby.length; i++) {
-      const f = nearby[i];
-      if (!f || !isFinitePos(f.pos)) continue;
-      if (distanceHorizM(req.pos, f.pos, C) < MARKING_PROTECTED_RADIUS_M) {
-        return 'protected-zone';
+    let nearby: readonly { readonly pos: RingPos }[] | null = null;
+    try {
+      const found = ctx.featureSource.featuresNear(ctx.spec, req.pos, MARKING_PROTECTED_RADIUS_M);
+      nearby = Array.isArray(found) ? found : null;
+    } catch {
+      nearby = null;
+    }
+    if (nearby) {
+      for (let i = 0; i < nearby.length; i++) {
+        const f = nearby[i];
+        if (!f || !isFinitePos(f.pos)) continue;
+        if (distanceHorizM(req.pos, f.pos, C) < MARKING_PROTECTED_RADIUS_M) {
+          return 'protected-zone';
+        }
       }
     }
   }
@@ -421,6 +443,8 @@ export class RingMarkingLog {
   ): readonly VisibleWorldMarking[] {
     if (
       this.#records.size === 0 ||
+      !spec ||
+      typeof spec !== 'object' ||
       !isFinitePos(origin) ||
       !(spec.circumferenceM > 0) ||
       !Number.isFinite(spec.circumferenceM) ||
@@ -481,7 +505,7 @@ export class RingMarkingLog {
    * over-cap snapshots return `false` without mutating any live state.
    */
   importSnapshot(raw: unknown, circumferenceM: number, halfWidthM?: number): boolean {
-    if (!raw || typeof raw !== 'object') return false;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return false;
     if (halfWidthM !== undefined && (!Number.isFinite(halfWidthM) || !(halfWidthM > 0))) {
       return false;
@@ -632,7 +656,7 @@ export function replayMarkingOps(
   circumferenceM: number,
 ): RingMarkingLog {
   const log = new RingMarkingLog(ringKey);
-  if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return log;
+  if (!Array.isArray(ops) || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return log;
 
   const valid: WorldMarkingOp[] = [];
   for (let i = 0; i < ops.length; i++) {

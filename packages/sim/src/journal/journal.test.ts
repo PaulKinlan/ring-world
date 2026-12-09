@@ -396,4 +396,35 @@ describe('packages/sim/src/journal (#1109)', () => {
     ).toBe(false);
     expect(copy.size).toBe(0);
   });
+
+  it('guards nullish recordEntry requests, explicit null queryEntries filters, and array snapshots', () => {
+    const log = new FieldJournalLog(TEST_RING_KEY, CIRC_M);
+
+    // Nullish request returns clean invalid-kind outcome without throwing.
+    expect(
+      log.recordEntry(null as unknown as Parameters<FieldJournalLog['recordEntry']>[0]),
+    ).toEqual({
+      ok: false,
+      reason: 'invalid-kind',
+    });
+    expect(
+      log.recordEntry(undefined as unknown as Parameters<FieldJournalLog['recordEntry']>[0]),
+    ).toEqual({
+      ok: false,
+      reason: 'invalid-kind',
+    });
+
+    // Valid entry is returned when queryEntries receives explicit null filter.
+    const recorded = log.recordEntry({ kind: 'survey', pos: pos(0, 12, 0, 10), simTimeS: 5 });
+    expect(recorded.ok).toBe(true);
+    const queried = log.queryEntries(
+      null as unknown as Parameters<FieldJournalLog['queryEntries']>[0],
+    );
+    expect(queried).toHaveLength(1);
+    expect(queried[0]?.entry.kind).toBe('survey');
+
+    // Array snapshot is rejected without mutating live log state.
+    expect(log.importSnapshot([])).toBe(false);
+    expect(log.size).toBe(1);
+  });
 });

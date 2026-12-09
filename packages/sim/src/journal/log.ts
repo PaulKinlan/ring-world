@@ -166,7 +166,7 @@ export class FieldJournalLog {
 
   /** Records a structured entry; evicts oldest unpinned entry if at capacity. */
   recordEntry(req: RecordJournalEntryRequest): RecordJournalEntryOutcome {
-    if (!isValidJournalEntryKind(req.kind)) {
+    if (!req || typeof req !== 'object' || !isValidJournalEntryKind(req.kind)) {
       return { ok: false, reason: 'invalid-kind' };
     }
     if (!isFinitePos(req.pos)) {
@@ -285,29 +285,28 @@ export class FieldJournalLog {
     spec?: Pick<RingSpec, 'circumferenceM'> | null,
     origin?: RingPos | null,
   ): readonly FieldJournalQueryResult[] {
+    const q: FieldJournalQuery = filter && typeof filter === 'object' ? filter : {};
     const circ = spec?.circumferenceM ?? this.#circumferenceM;
     const hasOrigin = origin !== undefined && origin !== null && isFinitePos(origin);
     const maxDistM =
-      typeof filter.maxDistM === 'number' &&
-      Number.isFinite(filter.maxDistM) &&
-      filter.maxDistM >= 0
-        ? filter.maxDistM
+      typeof q.maxDistM === 'number' && Number.isFinite(q.maxDistM) && q.maxDistM >= 0
+        ? q.maxDistM
         : null;
 
     const results: FieldJournalQueryResult[] = [];
     for (const entry of this.#entries) {
-      if (filter.kind !== undefined && entry.kind !== filter.kind) continue;
-      if (filter.provinceId !== undefined && entry.provinceId !== filter.provinceId) continue;
-      if (filter.pinnedOnly && !entry.pinned) continue;
-      if (filter.tag !== undefined && !entry.tags.includes(filter.tag)) continue;
-      if (filter.glyph !== undefined && entry.glyph !== filter.glyph) continue;
+      if (q.kind !== undefined && entry.kind !== q.kind) continue;
+      if (q.provinceId !== undefined && entry.provinceId !== q.provinceId) continue;
+      if (q.pinnedOnly && !entry.pinned) continue;
+      if (q.tag !== undefined && !entry.tags.includes(q.tag)) continue;
+      if (q.glyph !== undefined && entry.glyph !== q.glyph) continue;
 
       const dist = hasOrigin ? distanceBetween(origin, entry.pos, circ) : 0;
       if (maxDistM !== null && hasOrigin && dist > maxDistM) continue;
       results.push({ entry, distanceM: dist });
     }
 
-    if (filter.sort === 'nearest' && hasOrigin) {
+    if (q.sort === 'nearest' && hasOrigin) {
       results.sort((a, b) => {
         if (a.distanceM !== b.distanceM) return a.distanceM - b.distanceM;
         return b.entry.seq - a.entry.seq;
@@ -316,12 +315,8 @@ export class FieldJournalLog {
       results.sort((a, b) => b.entry.seq - a.entry.seq);
     }
 
-    if (
-      typeof filter.limit === 'number' &&
-      Number.isSafeInteger(filter.limit) &&
-      filter.limit >= 0
-    ) {
-      return results.slice(0, filter.limit);
+    if (typeof q.limit === 'number' && Number.isSafeInteger(q.limit) && q.limit >= 0) {
+      return results.slice(0, q.limit);
     }
     return results;
   }
@@ -395,7 +390,7 @@ export class FieldJournalLog {
    * Returns `false` without mutating live state on any schema, ringKey, or coordinate violation.
    */
   importSnapshot(raw: unknown): boolean {
-    if (!raw || typeof raw !== 'object') return false;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     const snap = raw as Partial<FieldJournalSnapshot>;
     if (snap.version !== FIELD_JOURNAL_SNAPSHOT_VERSION) return false;
     if (snap.ringKey !== this.ringKey) return false;

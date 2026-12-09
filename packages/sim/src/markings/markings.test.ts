@@ -905,4 +905,118 @@ describe('world-markings RingMarkingLog, validation, weathering, and atomic snap
       }).hit,
     ).toBe(false);
   });
+
+  it('guards extreme-coordinate Math.hypot distances, nullish markingCellKey/computeWeathering/validateMarkingPlacement/queryNearby, throwing featureSource, array snapshots, and non-array replayMarkingOps', () => {
+    const ring = makeRing('markings-defensive');
+    const C = ring.circumferenceM;
+    const log = new RingMarkingLog('ring-defensive');
+
+    // markingCellKey returns deterministic fallback '0:0' on non-finite pos or degenerate C.
+    expect(markingCellKey({ ts0: Number.NaN, s: 0, u: 0, h: 0 }, C)).toBe('0:0');
+    expect(markingCellKey(null as unknown as RingPos, C)).toBe('0:0');
+    expect(markingCellKey({ ts0: 0, s: 10, u: 0, h: 0 }, 0)).toBe('0:0');
+
+    // computeWeathering returns 0 on nullish record.
+    expect(computeWeathering(null as unknown as Parameters<typeof computeWeathering>[0], 100)).toBe(
+      0,
+    );
+
+    // validateMarkingPlacement guards nullish req/log/ctx/ctx.spec and throwing/non-array featureSource.
+    const validReq = {
+      pos: { ts0: 0, s: 10, u: 0, h: 0 },
+      normal: [0, 0, 1] as [number, number, number],
+      tangent: [1, 0, 0] as [number, number, number],
+      stampId: 'handprint' as const,
+      pigment: 'ochre' as const,
+      sheltered: false,
+    };
+    const validCtx = {
+      spec: ring,
+      playerPos: { ts0: 0, s: 10, u: 0, h: 0 },
+      tick: 100,
+      lastPlaceTick: Number.NEGATIVE_INFINITY,
+      featureSource: null as FeatureSource | null,
+      spawnAnchor: null,
+    };
+    expect(validateMarkingPlacement(log, null as unknown as typeof validReq, validCtx)).toBe(
+      'invalid-stamp',
+    );
+    expect(validateMarkingPlacement(null as unknown as RingMarkingLog, validReq, validCtx)).toBe(
+      'out-of-bounds',
+    );
+    expect(validateMarkingPlacement(log, validReq, null as unknown as typeof validCtx)).toBe(
+      'out-of-bounds',
+    );
+    expect(
+      validateMarkingPlacement(log, validReq, {
+        ...validCtx,
+        spec: null as unknown as RingSpec,
+      }),
+    ).toBe('out-of-bounds');
+    expect(
+      validateMarkingPlacement(log, validReq, {
+        ...validCtx,
+        featureSource: {
+          featuresNear: () => {
+            throw new Error('transient feature index fault');
+          },
+        },
+      }),
+    ).toBeNull();
+    expect(
+      validateMarkingPlacement(log, validReq, {
+        ...validCtx,
+        featureSource: {
+          featuresNear: () => null as unknown as ReturnType<FeatureSource['featuresNear']>,
+        },
+      }),
+    ).toBeNull();
+
+    // Extreme du/dh in distance3M / distanceHorizM stays finite via Math.hypot (no Infinity overflow).
+    const wideRing = { ...ring, widthM: 1e205 };
+    expect(
+      validateMarkingPlacement(
+        log,
+        { ...validReq, pos: { ts0: 0, s: 10, u: 1e200, h: 0 } },
+        {
+          ...validCtx,
+          spec: wideRing,
+          playerPos: { ts0: 0, s: 10, u: -1e200, h: 0 },
+        },
+      ),
+    ).toBe('out-of-reach');
+    log.applyStamp(
+      { ts0: 0, s: 10, u: 1e200, h: 0 },
+      [0, 0, 1],
+      [1, 0, 0],
+      0.5,
+      'handprint',
+      'ochre',
+      false,
+      0,
+      C,
+      'local',
+      'm-extreme',
+    );
+    const farQuery = log.queryNearby(wideRing, { ts0: 0, s: 10, u: -1e200, h: 0 }, 3e200, 10, 0);
+    expect(farQuery).toHaveLength(1);
+    expect(Number.isFinite(farQuery[0]?.distM)).toBe(true);
+    expect(farQuery[0]?.distM).toBeCloseTo(2e200, -195);
+
+    // Nullish spec in queryNearby returns [].
+    expect(
+      log.queryNearby(null as unknown as RingSpec, { ts0: 0, s: 10, u: 0, h: 0 }, 50, 10, 0),
+    ).toEqual([]);
+
+    // Array snapshot rejected without mutating live log; non-array replayMarkingOps returns empty log.
+    expect(log.importSnapshot([], C, ring.widthM * 0.5)).toBe(false);
+    expect(log.count).toBe(1);
+    expect(
+      replayMarkingOps(
+        'ring-non-array',
+        null as unknown as Parameters<typeof replayMarkingOps>[1],
+        C,
+      ).count,
+    ).toBe(0);
+  });
 });
