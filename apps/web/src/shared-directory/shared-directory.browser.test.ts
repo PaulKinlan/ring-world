@@ -304,5 +304,26 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
     firstLight.remove();
     fixtureStyle.remove();
     expect(getComputedStyle(host).top).toBe('60px');
+
+    // 7. Forced Colors Mode CSSOM covers (0,2,0) :hover/:focus-visible, ButtonFace/Highlight/Field/GrayText.
+    const sdStyle = document.getElementById(
+      'aw-shared-directory-styles',
+    ) as HTMLStyleElement | null;
+    expect(sdStyle?.sheet).not.toBeNull();
+    const fcRule = Array.from(sdStyle?.sheet?.cssRules ?? []).find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+    );
+    expect(fcRule).toBeDefined();
+    const fcCss = (fcRule?.cssText ?? '').toLowerCase();
+    expect(fcCss).toContain('.aw-sd-pill:hover');
+    expect(fcCss).toContain('.aw-sd-btn:hover');
+    expect(fcCss).toContain('.aw-sd-copy-mcp:hover');
+    expect(fcCss).toContain(':focus-visible');
+    expect(fcCss).toContain('buttonface');
+    expect(fcCss).toContain('buttontext');
+    expect(fcCss).toContain('highlight');
+    expect(fcCss).toContain('fieldtext');
+    expect(fcCss).toContain('graytext');
   });
 });

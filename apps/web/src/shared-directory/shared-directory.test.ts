@@ -400,7 +400,13 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
     ]);
     expect(resolveDirectoryGeneratorLabel('karst-towers-v1')).toBe('Karst Towers');
     expect(resolveDirectoryGeneratorLabel('braided-delta-v1')).toBe('Braided Delta');
+    expect(resolveDirectoryGeneratorLabel('fist-of-god-v1')).toBe('Fist-of-God Spire');
     expect(resolveDirectoryGeneratorLabel('custom-exo-arch-v2')).toBe('Custom Exo Arch');
+    const inferredFist = parseDirectoryResponse({
+      worlds: [{ ringKey: 'fist-of-god-ridge', worldOpCount: 3 }],
+    });
+    expect(inferredFist[0]?.generatorId).toBe('fist-of-god-v1');
+    expect(inferredFist[0]?.generatorLabel).toBe('Fist-of-God Spire');
 
     // Safe MCP Join CLI builder validates ringKey & origin strictly.
     expect(buildMcpJoinCliCommand('Island-Three-Banded', 'https://arcward.app/')).toBe(
@@ -437,7 +443,7 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
           agentOpCount: 4,
         },
         {
-          ringKey: 'rama-quiet',
+          ringKey: 'deep-cylinder-quiet',
           ends: 'caps',
           bands: 1,
           radiusM: 8_000,
@@ -460,10 +466,10 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
     });
 
     expect(entries.map((e) => [e.ringKey, e.habitatClass, e.generatorId, e.isCylinder])).toEqual([
-      ['solstice-bay', 'Ringworld', 'ring-v1', false],
+      ['solstice-bay', 'Open Ring', 'ring-v1', false],
       ['island-three-banded', 'Island Three', 'oneill-banded-v1', true],
-      ['rama-quiet', 'Rama', 'oneill-habitat-v1', true],
-      ['karst-mist-valley', 'Ringworld', 'karst-towers-v1', false],
+      ['deep-cylinder-quiet', 'Deep Cylinder', 'oneill-habitat-v1', true],
+      ['karst-mist-valley', 'Open Ring', 'karst-towers-v1', false],
     ]);
     expect(entries[1]?.hasAgentActivity).toBe(true);
 
@@ -472,7 +478,7 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
     ).toEqual(['solstice-bay', 'karst-mist-valley']);
     expect(
       filterSharedDirectoryEntries(entries, { filter: 'oneill-cylinders' }).map((e) => e.ringKey),
-    ).toEqual(['island-three-banded', 'rama-quiet']);
+    ).toEqual(['island-three-banded', 'deep-cylinder-quiet']);
     expect(
       filterSharedDirectoryEntries(entries, { filter: 'with-activity' }).map((e) => e.ringKey),
     ).toEqual(['solstice-bay', 'island-three-banded']);
@@ -482,10 +488,11 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
       ),
     ).toEqual(['karst-mist-valley']);
     expect(
-      filterSharedDirectoryEntries(entries, { filter: 'oneill-cylinders', query: 'rama' }).map(
-        (e) => e.ringKey,
-      ),
-    ).toEqual(['rama-quiet']);
+      filterSharedDirectoryEntries(entries, {
+        filter: 'oneill-cylinders',
+        query: 'deep cylinder',
+      }).map((e) => e.ringKey),
+    ).toEqual(['deep-cylinder-quiet']);
 
     // Controller filtering & 1-click Copy MCP Join CLI test seam.
     const copied: string[] = [];

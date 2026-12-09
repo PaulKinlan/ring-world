@@ -795,8 +795,11 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
       expect(profile.label.length).toBeGreaterThan(2);
       expect(profile.scenicCue.length).toBeGreaterThan(10);
     }
+    expect(resolveGeneratorCommentary('ring-v1').label).toBe('Standard Open Ring');
     expect(resolveGeneratorCommentary('karst-towers-v1').label).toBe('Karst Towers');
     expect(resolveGeneratorCommentary('braided-delta-v1').label).toBe('Braided Delta');
+    expect(resolveGeneratorCommentary('badlands-hoodoos-v1').label).toBe('Badlands Hoodoos');
+    expect(resolveGeneratorCommentary('glacial-lagoons-v1').label).toBe('Glacial Lagoons');
     expect(resolveGeneratorCommentary('custom-exo-arch-v2').label).toBe('Custom Exo Arch');
 
     // 2. Even (6) and odd (3) Option B band counts normalize identically to 3 Land + 3 Window = 6 strips.
@@ -816,8 +819,9 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
       stripCount: 6,
     });
     expect(resolveHabitatClass(bandedEven)).toBe('Island Three');
-    expect(resolveHabitatClass(ringSpecFromName('rama', cylinderPresets.rama).spec)).toBe('Rama');
-    expect(resolveHabitatClass(makeTestRing(55))).toBe('Ringworld');
+    const deepCylSpec: RingSpec = { ...bandedEven, bands: 1, radiusM: 8_000 };
+    expect(resolveHabitatClass(deepCylSpec)).toBe('Deep Cylinder');
+    expect(resolveHabitatClass(makeTestRing(55))).toBe('Open Ring');
 
     const windowPos: RingPos = { ts0: 0, s: 4_500, u: 0, h: 10 };
     expect(classifyAgentStripStatus(bandedOdd, windowPos).stripStatus).toBe('window');

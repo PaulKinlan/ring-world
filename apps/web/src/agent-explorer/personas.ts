@@ -1,4 +1,4 @@
-// Mission personas, 18-generator commentary, 4-stop wrap-safe Scenic Circuit builder,
+// Mission personas, 20-generator commentary, 4-stop wrap-safe Scenic Circuit builder,
 // live perception formatting, Agent Log export, and 1-click MCP Mission Prompt builder
 // for `?flags=agent-explorer` v4.
 import {
@@ -92,7 +92,7 @@ export interface GeneratorCommentaryProfile {
 const GENERATOR_COMMENTARY_PROFILES: Readonly<Record<string, GeneratorCommentaryProfile>> = {
   'ring-v1': {
     id: 'ring-v1',
-    label: 'Classic Ringworld',
+    label: 'Standard Open Ring',
     scenicCue: 'tracking continental ridges and river valleys across the ring',
     coastalCue: 'tracing wide sea shelves and sunlit beaches',
     patrolCue: 'sweeping longitudinal rim corridors',
@@ -234,6 +234,22 @@ const GENERATOR_COMMENTARY_PROFILES: Readonly<Record<string, GeneratorCommentary
     patrolCue: 'sweeping mossy highland shelves above valley radiation fog',
     highVistaCue: 'soaring above the cloud deck between towering tepui plateaus',
   },
+  'badlands-hoodoos-v1': {
+    id: 'badlands-hoodoos-v1',
+    label: 'Badlands Hoodoos',
+    scenicCue: 'threading sculpted sandstone hoodoo spires and painted terracotta slot canyons',
+    coastalCue: 'tracing dry desert arroyos and mineral-rimmed tinaja basin pools',
+    patrolCue: 'sweeping banded badlands caprock benches above eroded amphitheaters',
+    highVistaCue: 'riding desert thermals over layered ochre hoodoo ridges',
+  },
+  'glacial-lagoons-v1': {
+    id: 'glacial-lagoons-v1',
+    label: 'Glacial Lagoons',
+    scenicCue: 'gliding across milky turquoise meltwater lagoons and drifting blue icebergs',
+    coastalCue: 'tracing dark basalt moraine spits and braided glacial outwash channels',
+    patrolCue: 'sweeping calving tidewater glacier faces and coastal lagoon rims',
+    highVistaCue: 'climbing above glacial tongues for a sweeping iceberg-lagoon panorama',
+  },
 };
 
 export function resolveGeneratorCommentary(
@@ -259,7 +275,7 @@ export function resolveGeneratorCommentary(
   };
 }
 
-export type AgentHabitatClass = 'Ringworld' | 'Island Three' | 'Rama';
+export type AgentHabitatClass = 'Open Ring' | 'Island Three' | 'Deep Cylinder';
 
 export function normalizeOptionBStripCount(spec: Pick<RingSpec, 'ends' | 'bands'>): {
   readonly isBanded: boolean;
@@ -285,10 +301,10 @@ export function resolveHabitatClass(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'radiusM'>,
 ): AgentHabitatClass {
   const ends = spec.ends ?? DEFAULT_RING_ENDS;
-  if (ends !== 'caps') return 'Ringworld';
+  if (ends !== 'caps') return 'Open Ring';
   const { isBanded } = normalizeOptionBStripCount(spec);
   if (isBanded) return 'Island Three';
-  return spec.radiusM >= 6_000 ? 'Rama' : 'Island Three';
+  return spec.radiusM >= 6_000 ? 'Deep Cylinder' : 'Island Three';
 }
 
 const SURFACE_BIOME_LABELS: Readonly<Record<string, string>> = {
@@ -376,7 +392,7 @@ export function buildMcpMissionPrompt(opts: McpMissionPromptOptions): string {
   const persona = getAgentPersona(opts.personaId);
   const generatorId = opts.snapshot?.generatorId ?? opts.spec?.generator ?? 'ring-v1';
   const gen = resolveGeneratorCommentary(generatorId);
-  const habitatClass = opts.spec ? resolveHabitatClass(opts.spec) : 'Ringworld';
+  const habitatClass = opts.spec ? resolveHabitatClass(opts.spec) : 'Open Ring';
   const pos = opts.snapshot?.pos ?? opts.fallbackPos;
   const ringKey = opts.ringKey.trim() || 'ring-unknown';
   const ts0 = Math.round(Number.isFinite(pos.ts0) ? pos.ts0 : 0);
@@ -511,7 +527,7 @@ export function buildAgentExplorerLogText(opts: AgentLogExportOptions): string {
   const persona = getAgentPersona(opts.personaId);
   const generatorId = opts.snapshot?.generatorId ?? opts.spec?.generator ?? 'ring-v1';
   const gen = resolveGeneratorCommentary(generatorId);
-  const habitatClass = opts.spec ? resolveHabitatClass(opts.spec) : 'Ringworld';
+  const habitatClass = opts.spec ? resolveHabitatClass(opts.spec) : 'Open Ring';
   const ringKey = opts.ringKey.trim() || 'ring-unknown';
   const lines: string[] = [
     `# Arcward Agent Explorer Log — ${ringKey}`,

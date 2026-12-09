@@ -112,6 +112,9 @@ function makeFakeContext(opts: {
   const sharedDraws: number[] = [];
   const sharedViewports: [number, number, number, number][] = [];
   const standaloneDraws: number[] = [];
+  const standaloneViewports: [number, number, number, number][] = [];
+  const standaloneScissors: [number, number, number, number][] = [];
+  const standaloneDescs: unknown[] = [];
 
   const sharedEncoder = {
     setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
@@ -126,6 +129,12 @@ function makeFakeContext(opts: {
   };
 
   const standalonePass = {
+    setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
+      standaloneViewports.push([x, y, w, h]);
+    }),
+    setScissorRect: vi.fn((x: number, y: number, w: number, h: number) => {
+      standaloneScissors.push([x, y, w, h]);
+    }),
     setPipeline: vi.fn(),
     setBindGroup: vi.fn(),
     draw: vi.fn((verts: number) => {
@@ -165,7 +174,10 @@ function makeFakeContext(opts: {
       mode: 1,
     },
     encoder: {
-      beginRenderPass: vi.fn(() => standalonePass),
+      beginRenderPass: vi.fn((desc: unknown) => {
+        standaloneDescs.push(desc);
+        return standalonePass;
+      }),
     } as unknown as GPUCommandEncoder,
     sharedColorPass:
       mode === 'none'
@@ -184,7 +196,15 @@ function makeFakeContext(opts: {
         : undefined,
   } as HifiFrameContext;
 
-  return { ctx: ctx as FrameContext, sharedDraws, sharedViewports, standaloneDraws };
+  return {
+    ctx: ctx as FrameContext,
+    sharedDraws,
+    sharedViewports,
+    standaloneDraws,
+    standaloneViewports,
+    standaloneScissors,
+    standaloneDescs,
+  };
 }
 
 describe('ParhelicCirclePass', () => {
@@ -432,12 +452,24 @@ describe('ParhelicCirclePass', () => {
     const writable = makeFakeContext({
       width: 1280,
       height: 720,
+      internalWidth: 640,
+      internalHeight: 360,
       sharedMode: 'writable-depth',
     });
     pass.encode(writable.ctx);
+    pass.encode(writable.ctx);
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastDrawCalls).toBe(1);
-    expect(writable.standaloneDraws).toEqual([6]);
+    expect(writable.standaloneDraws).toEqual([6, 6]);
+    expect(writable.standaloneViewports).toEqual([
+      [0, 0, 640, 360],
+      [0, 0, 640, 360],
+    ]);
+    expect(writable.standaloneScissors).toEqual([
+      [0, 0, 640, 360],
+      [0, 0, 640, 360],
+    ]);
+    expect(writable.standaloneDescs[0]).toBe(writable.standaloneDescs[1]);
 
     const slow = makeFakeDevice({ delayMs: 25 });
     const pending = pass.init(slow.device, makeOpenRing());
