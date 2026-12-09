@@ -2,10 +2,14 @@
 // (`?flags=wind-ribbons`, order 303). Pure CPU packing with zero per-frame allocations,
 // wrap-safe across `s = 0 / C`, strict O'Neill Option B window-strip exclusion (`bands >= 2`),
 // and fast `0`-draw skips for airless, wrecked, underground, or upper-core/stratosphere altitudes.
-import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { deltaAlong } from '../frame/view.ts';
-import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  getWindRibbonsWasmRuntime,
+  WIND_RIBBONS_WASM_MAX_CANDIDATES,
+  WIND_RIBBONS_WASM_MAX_OUT,
+} from './wasm/index.ts';
 
 /** Feature flag gating 3D atmospheric wind-streamline ribbons (`?flags=wind-ribbons`). */
 export const WIND_RIBBONS_FLAG = 'wind-ribbons';
@@ -96,6 +100,74 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function roundPos(x: number): number {
+  const f = Math.floor(x);
+  return x - f >= 0.5 ? f + 1 : f;
+}
+
+function detRem(a: number, n: number): number {
+  return a - Math.trunc(a / n) * n;
+}
+
+function detFloorMod(a: number, n: number): number {
+  if (a >= 0 && a < n) return a;
+  let r = detRem(a, n);
+  if (r === 0) return 0;
+  if (r < 0) {
+    r += n;
+    return r >= n ? 0 : r;
+  }
+  return r >= n ? 0 : r;
+}
+
+function detDeltaAlong(ats0: number, as: number, bts0: number, bs: number, C: number): number {
+  const tiles = C / TILE_BASE_M;
+  const halfTiles = tiles * 0.5;
+  let dt = detRem(bts0 - ats0, tiles);
+  if (dt > halfTiles) dt -= tiles;
+  else if (dt < -halfTiles) dt += tiles;
+  let d = detRem(dt * TILE_BASE_M + (bs - as), C);
+  const halfC = C * 0.5;
+  if (d > halfC) d -= C;
+  else if (d <= -halfC) d += C;
+  return d;
+}
+
+function detCosSmall(x: number): number {
+  const x2 = x * x;
+  return (
+    1 +
+    x2 *
+      (-0.5 +
+        x2 *
+          (0.041666666666666664 +
+            x2 *
+              (-0.001388888888888889 + x2 * (2.48015873015873e-5 + x2 * -2.7557319223985894e-7))))
+  );
+}
+
+function detSinSmall(x: number): number {
+  const x2 = x * x;
+  return (
+    x *
+    (1 +
+      x2 *
+        (-0.16666666666666666 +
+          x2 *
+            (0.008333333333333333 +
+              x2 *
+                (-0.0001984126984126984 +
+                  x2 * (2.755731922398589e-6 + x2 * -2.505210838544172e-8)))))
+  );
+}
+
+function detIsOneillWindowStrip(bandPairs: number, sNorm: number): boolean {
+  if (bandPairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = detFloorMod(sNorm, 1);
+  const p = detFloorMod(f * bandPairs, 1);
+  return p >= 0.5;
+}
+
 function hashU32(a: number, b: number, c: number): number {
   let h =
     (Math.imul(a | 0, 0x9e3779b1) ^ Math.imul(b | 0, 0x85ebca77) ^ Math.imul(c | 0, 0xc2b2ae3d)) >>>
@@ -177,27 +249,27 @@ export function resolveWindVector(
 }
 
 function isRibbonClearOfOneillWindows(
-  ring: RingSpec,
   bandPairs: number,
   circM: number,
   centerS: number,
   halfSpanS: number,
 ): boolean {
   if (bandPairs <= 0) return true;
+  if (detIsOneillWindowStrip(bandPairs, detFloorMod(centerS, circM) / circM)) return false;
   const marginS = halfSpanS + 28;
   const s0 = centerS - marginS;
   const s1 = centerS + marginS;
-  if (isOneillWindowStrip(ring, floorMod(centerS, circM) / circM)) return false;
-  if (isOneillWindowStrip(ring, floorMod(s0, circM) / circM)) return false;
-  if (isOneillWindowStrip(ring, floorMod(s1, circM) / circM)) return false;
+  if (detIsOneillWindowStrip(bandPairs, detFloorMod(s0, circM) / circM)) return false;
+  if (detIsOneillWindowStrip(bandPairs, detFloorMod(s1, circM) / circM)) return false;
   return true;
 }
 
 /**
- * Packs up to `WIND_RIBBONS_MAX_VISIBLE` nearest deterministic 3D wind-streamline ribbons
- * around `cam` into `out` (zero heap allocations in steady state).
+ * Pure TypeScript reference implementation of `packWindRibbonsInto`.
+ * Uses identical range reduction (`detRem`/`detFloorMod`/`detDeltaAlong`/`detCosSmall`/`detSinSmall`)
+ * to guarantee 0-ULP `Uint32Array` parity with `wind-ribbons-kernel.wasm` in fallback environments.
  */
-export function packWindRibbonsInto(
+export function packWindRibbonsIntoTs(
   ring: RingSpec,
   cam: RingPos,
   out: Float32Array,
@@ -248,12 +320,12 @@ export function packWindRibbonsInto(
     : WIND_RIBBONS_OPEN_MAX_ALT_M;
 
   const cellM = WIND_RIBBON_CELL_M;
-  const cellsAround = Math.max(1, Math.round(C / cellM));
+  const cellsAround = Math.max(1, roundPos(C / cellM));
   const actualCellS = C / cellsAround;
   const halfW = W * 0.5;
   const marginU = Math.min(80, halfW * 0.25);
 
-  const camAbsS = floorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
+  const camAbsS = detFloorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
   const camCellS = Math.floor(camAbsS / actualCellS);
   const camCellU = Math.floor(cam.u / cellM);
   const cellRadius = Math.min(10, Math.ceil(maxDistM / cellM) + 1);
@@ -265,7 +337,7 @@ export function packWindRibbonsInto(
   let count = 0;
 
   for (let dcs = -cellRadius; dcs <= cellRadius && count < maxTmp; dcs++) {
-    const cs = floorMod(camCellS + dcs, cellsAround);
+    const cs = detFloorMod(camCellS + dcs, cellsAround) | 0;
     for (let dcu = -cellRadius; dcu <= cellRadius && count < maxTmp; dcu++) {
       const cu = camCellU + dcu;
       const cellCenterU = (cu + 0.5) * cellM;
@@ -279,25 +351,25 @@ export function packWindRibbonsInto(
       const h2 = hashU32(cs, cu, seed32 ^ 0x61c88647);
       const jitterS = (hashUnit(h1) - 0.5) * actualCellS * 0.72;
       const jitterU = (hashUnit(h1 >>> 8) - 0.5) * cellM * 0.72;
-      const worldS = floorMod((cs + 0.5) * actualCellS + jitterS, C);
+      const worldS = detFloorMod((cs + 0.5) * actualCellS + jitterS, C);
       const worldU = cellCenterU + jitterU;
       if (worldU < -halfW + marginU || worldU > halfW - marginU) continue;
 
       // Length and subtle individual yaw variation around the prevailing Coriolis wind.
       const lengthM = 64 + hashUnit(h2) * 62; // 64..126 m
       const yawJitter = (hashUnit(h2 >>> 8) - 0.5) * 0.24;
-      const cy = Math.cos(yawJitter);
-      const sy = Math.sin(yawJitter);
+      const cy = detCosSmall(yawJitter);
+      const sy = detSinSmall(yawJitter);
       const dirS = baseDirS * cy - baseDirU * sy;
       const dirU = baseDirS * sy + baseDirU * cy;
       const halfSpanS = Math.abs(dirS) * lengthM * 0.5;
 
       // Strict O'Neill Option B window-strip exclusion (center + both endpoints + 28 m pad).
-      if (!isRibbonClearOfOneillWindows(ring, bandPairs, C, worldS, halfSpanS)) continue;
+      if (!isRibbonClearOfOneillWindows(bandPairs, C, worldS, halfSpanS)) continue;
 
       const anchorTs0 = Math.floor(worldS / TILE_BASE_M);
       const anchorS = worldS - anchorTs0 * TILE_BASE_M;
-      const ds = deltaAlong(cam.ts0, cam.s, anchorTs0, anchorS, C);
+      const ds = detDeltaAlong(cam.ts0, cam.s, anchorTs0, anchorS, C);
       const du = worldU - cam.u;
       const horizDistSq = ds * ds + du * du;
       if (horizDistSq > maxDistSq || horizDistSq < 16) continue;
@@ -306,11 +378,11 @@ export function packWindRibbonsInto(
       const gCenter = groundSampler(ring, anchorTs0, anchorS, worldU);
       if (!Number.isFinite(gCenter)) continue;
       const probeDist = 42;
-      const backWorldS = floorMod(worldS - dirS * probeDist, C);
+      const backWorldS = detFloorMod(worldS - dirS * probeDist, C);
       const backTs0 = Math.floor(backWorldS / TILE_BASE_M);
       const backS = backWorldS - backTs0 * TILE_BASE_M;
       const backU = clamp(worldU - dirU * probeDist, -halfW, halfW);
-      const fwdWorldS = floorMod(worldS + dirS * probeDist, C);
+      const fwdWorldS = detFloorMod(worldS + dirS * probeDist, C);
       const fwdTs0 = Math.floor(fwdWorldS / TILE_BASE_M);
       const fwdS = fwdWorldS - fwdTs0 * TILE_BASE_M;
       const fwdU = clamp(worldU + dirU * probeDist, -halfW, halfW);
@@ -395,6 +467,135 @@ export function packWindRibbonsInto(
     for (let k = 0; k < WIND_RIBBON_INSTANCE_FLOATS; k++) {
       out[dstIdx + k] = tmp[srcIdx + k] as number;
     }
+  }
+  return kept;
+}
+
+/**
+ * Packs up to `WIND_RIBBONS_MAX_VISIBLE` nearest deterministic 3D wind-streamline ribbons
+ * around `cam` into `out` (zero heap allocations in steady state).
+ * Runs the `<= 4 KiB` zero-import WAT/WASM kernel when available and falls back seamlessly
+ * to `packWindRibbonsIntoTs` otherwise.
+ */
+export function packWindRibbonsInto(
+  ring: RingSpec,
+  cam: RingPos,
+  out: Float32Array,
+  scratch: WindRibbonsPackScratch,
+  opts: WindRibbonsPackOptions = {},
+): number {
+  if (windRibbonsSkipReason(ring, cam.h, true) !== 'ok') return 0;
+  const C = ring.circumferenceM;
+  const W = ring.widthM;
+  if (
+    !Number.isFinite(C) ||
+    !(C > 0) ||
+    !Number.isFinite(W) ||
+    !(W > 0) ||
+    !Number.isFinite(cam.ts0) ||
+    !Number.isFinite(cam.s) ||
+    !Number.isFinite(cam.u) ||
+    !Number.isFinite(cam.h)
+  ) {
+    return 0;
+  }
+
+  const maxOut = Math.min(
+    WIND_RIBBONS_MAX_VISIBLE,
+    Math.floor(out.length / WIND_RIBBON_INSTANCE_FLOATS),
+  );
+  if (maxOut <= 0) return 0;
+
+  const rt = getWindRibbonsWasmRuntime();
+  const candCap = Math.min(WIND_RIBBONS_WASM_MAX_CANDIDATES, scratch.distSq.length);
+  if (rt === null || maxOut > WIND_RIBBONS_WASM_MAX_OUT || candCap <= 0) {
+    return packWindRibbonsIntoTs(ring, cam, out, scratch, opts);
+  }
+
+  const maxDistM = clamp(
+    opts.maxDistM !== undefined && Number.isFinite(opts.maxDistM)
+      ? opts.maxDistM
+      : WIND_RIBBONS_DEFAULT_MAX_DIST_M,
+    160,
+    3_200,
+  );
+  const farFadeStartM = maxDistM * 0.65;
+  const groundSampler = opts.groundSampler ?? defaultGroundSampler;
+  const [baseDirS, baseDirU, baseSpeed] = resolveWindVector(ring, opts.windS, opts.windU);
+  const seed32 = seedLow32(ring);
+  const bandPairs = windowBandPairCount(ring);
+  const isCyl = isCappedCylinder(ring);
+  const cylMaxAltM = isCyl
+    ? Math.max(
+        85,
+        (Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 3_200) * 0.45,
+      )
+    : WIND_RIBBONS_OPEN_MAX_ALT_M;
+
+  const camAbsS = detFloorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
+  const candCount = rt.exports.collectWindCandidates(
+    C,
+    W,
+    cam.ts0,
+    cam.s,
+    cam.u,
+    camAbsS,
+    maxDistM,
+    baseDirS,
+    baseDirU,
+    seed32,
+    bandPairs,
+    candCap,
+  );
+  if (candCount < 0) {
+    return packWindRibbonsIntoTs(ring, cam, out, scratch, opts);
+  }
+  if (candCount === 0) return 0;
+
+  const sampleF64 = rt.sampleF64;
+  const heightsF64 = rt.heightsF64;
+  for (let i = 0; i < candCount; i++) {
+    const sOff = i * 9;
+    const hOff = i * 3;
+    const gCenter = groundSampler(
+      ring,
+      sampleF64[sOff] ?? 0,
+      sampleF64[sOff + 1] ?? 0,
+      sampleF64[sOff + 2] ?? 0,
+    );
+    if (!Number.isFinite(gCenter)) {
+      heightsF64[hOff] = Number.NaN;
+      continue;
+    }
+    heightsF64[hOff] = gCenter;
+    heightsF64[hOff + 1] = groundSampler(
+      ring,
+      sampleF64[sOff + 3] ?? 0,
+      sampleF64[sOff + 4] ?? 0,
+      sampleF64[sOff + 5] ?? 0,
+    );
+    heightsF64[hOff + 2] = groundSampler(
+      ring,
+      sampleF64[sOff + 6] ?? 0,
+      sampleF64[sOff + 7] ?? 0,
+      sampleF64[sOff + 8] ?? 0,
+    );
+  }
+
+  const kept = rt.exports.packWindCandidates(
+    candCount,
+    maxOut,
+    cam.h,
+    maxDistM,
+    farFadeStartM,
+    baseSpeed,
+    cylMaxAltM,
+  );
+
+  const src = rt.outF32;
+  const floatCount = kept * WIND_RIBBON_INSTANCE_FLOATS;
+  for (let i = 0; i < floatCount; i++) {
+    out[i] = src[i] ?? 0;
   }
   return kept;
 }
