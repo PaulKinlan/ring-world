@@ -127,7 +127,12 @@ export function shouldIgnoreSurvivalHotkey(e: KeyboardEvent, doc: Document): boo
   if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean, .aw-ui[hidden]') != null) return true;
+      if (
+        doc.querySelector('.aw-ui.aw-clean') != null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null
+      ) {
+        return true;
+      }
     } catch {
       // Ignore querySelector failures on stub documents.
     }

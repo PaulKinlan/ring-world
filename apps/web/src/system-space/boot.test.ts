@@ -81,9 +81,16 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
       shouldIgnoreSystemSpaceHotkey(keyEv(), {
         activeElement: null,
         documentElement: { classList: { contains: () => false } },
-        querySelector: () => ({}) as Element,
+        querySelector: (s: string) => (s === '.aw-ui.aw-clean' ? ({} as Element) : null),
       } as unknown as Document),
     ).toBe(true);
+    expect(
+      shouldIgnoreSystemSpaceHotkey(keyEv(), {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (s: string) => (s === '.aw-ui[hidden]' ? ({} as Element) : null),
+      } as unknown as Document),
+    ).toBe(false);
   });
 
   it('bridges rim-port spin launch, whole-ring reveal, render snapshots, return dock, jump, and budget', async () => {

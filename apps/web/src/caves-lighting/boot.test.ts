@@ -322,12 +322,17 @@ describe('caves-lighting/boot probe & render-bridge (#1421)', () => {
     expect(shouldIgnoreCavesHotkey(null, stubDoc)).toBe(true);
     expect(shouldIgnoreCavesHotkey(fakeKeyEvent(), null)).toBe(true);
 
-    // .aw-ui[hidden] suppresses Shift+C.
+    // .aw-ui.aw-clean suppresses Shift+C, while .aw-ui[hidden] alone must not.
     const hiddenUiDoc = {
       activeElement: null,
       querySelector: (sel: string) => (sel.includes('.aw-ui[hidden]') ? {} : null),
     } as unknown as Document;
-    expect(shouldIgnoreCavesHotkey(fakeKeyEvent(), hiddenUiDoc)).toBe(true);
+    expect(shouldIgnoreCavesHotkey(fakeKeyEvent(), hiddenUiDoc)).toBe(false);
+    const cleanUiDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel.includes('.aw-ui.aw-clean') ? {} : null),
+    } as unknown as Document;
+    expect(shouldIgnoreCavesHotkey(fakeKeyEvent(), cleanUiDoc)).toBe(true);
 
     // 2. Sanitize Infinity/NaN intervalMs, throwing getGroundHeightM/onRenderState, invalid colorRgb, missing next.spec, and throwing teardown.
     const spec = ringSpecFromName('amber-arc').spec;

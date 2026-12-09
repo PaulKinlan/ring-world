@@ -61,7 +61,6 @@ export function shouldIgnoreScaleGuideHotkey(
       if (doc.querySelector('dialog[open]') !== null) return true;
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) return true;
       if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
-      if (doc.querySelector('.aw-ui[hidden]') !== null) return true;
     } catch {
       // Ignore querySelector errors on stub documents.
     }

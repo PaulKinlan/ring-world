@@ -205,14 +205,18 @@ describe('mountArchSightlines (Chromium)', () => {
       currentView = { pos, yaw: Number.NaN, pitch: 45 * DEG, timeS: noonTime };
       expect(() => handle.renderNow()).not.toThrow();
 
-      // .aw-ui[hidden] suppresses KeyO toggle cleanly.
+      // .aw-ui[hidden] alone must NOT suppress KeyO; .aw-ui.aw-clean suppresses it.
       const uiRoot = document.createElement('div');
       uiRoot.className = 'aw-ui';
       uiRoot.hidden = true;
       document.body.append(uiRoot);
       try {
         window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyO', bubbles: true }));
-        expect(handle.isEnabled()).toBe(true);
+        expect(handle.isEnabled()).toBe(false);
+        uiRoot.hidden = false;
+        uiRoot.classList.add('aw-clean');
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyO', bubbles: true }));
+        expect(handle.isEnabled()).toBe(false);
       } finally {
         uiRoot.remove();
       }

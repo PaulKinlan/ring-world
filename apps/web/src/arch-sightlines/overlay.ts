@@ -210,7 +210,7 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
       }
     }
     if (!cachedUiRoot) return false;
-    return cachedUiRoot.classList.contains('aw-clean') || cachedUiRoot.hasAttribute('hidden');
+    return cachedUiRoot.classList.contains('aw-clean');
   };
 
   const ensureLandmarkSectors = (camPos: RingPos, camSNorm: number): void => {

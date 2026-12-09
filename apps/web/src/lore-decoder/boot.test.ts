@@ -458,7 +458,7 @@ describe('lore-decoder/boot (#1353)', () => {
     expect(mqlHandlers).toHaveLength(0);
   });
 
-  it('guards stub docs, .aw-ui[hidden], extreme ts0, throwing store/teardown, and null storage (#2096)', () => {
+  it('guards stub docs, .aw-ui.aw-clean (not .aw-ui[hidden]), extreme ts0, throwing store/teardown, and null storage (#2096)', () => {
     // Stub document without querySelector must NOT disable Shift+L!
     const stubDocNoQs = {
       activeElement: null,
@@ -481,7 +481,12 @@ describe('lore-decoder/boot (#1353)', () => {
       activeElement: null,
       querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
     } as unknown as Document;
-    expect(shouldIgnoreLoreHotkey(keyEv, hiddenUiDoc)).toBe(true);
+    expect(shouldIgnoreLoreHotkey(keyEv, hiddenUiDoc)).toBe(false);
+    const cleanUiDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? {} : null),
+    } as unknown as Document;
+    expect(shouldIgnoreLoreHotkey(keyEv, cleanUiDoc)).toBe(true);
 
     // sanitizeLoreProgress rejects array sightings & non-string ringKey; createBrowserLoreStore(null) stays memory-only.
     const sanitized = sanitizeLoreProgress(

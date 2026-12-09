@@ -305,7 +305,7 @@ describe('fauna/boot & render-bridge (#1356)', () => {
   });
 
   it('clears departing ringKey on swap, fixes stub-doc hotkey, sanitizes intervalMs/packer/radius, and deduplicates bindPort (#2097)', async () => {
-    // 1. Stub Document lacking querySelector must NOT falsely disable Shift+K; .aw-ui[hidden] must suppress it.
+    // 1. Stub Document lacking querySelector must NOT falsely disable Shift+K; .aw-ui.aw-clean suppresses it while .aw-ui[hidden] alone does not.
     const fakeKey = {
       code: 'KeyK',
       shiftKey: true,
@@ -326,6 +326,12 @@ describe('fauna/boot & render-bridge (#1356)', () => {
       shouldIgnoreFaunaGuideHotkey(fakeKey, {
         activeElement: null,
         querySelector: (s: string) => (s === '.aw-ui[hidden]' ? {} : null),
+      } as unknown as Document),
+    ).toBe(false);
+    expect(
+      shouldIgnoreFaunaGuideHotkey(fakeKey, {
+        activeElement: null,
+        querySelector: (s: string) => (s === '.aw-ui.aw-clean' ? {} : null),
       } as unknown as Document),
     ).toBe(true);
 

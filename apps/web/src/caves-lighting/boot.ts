@@ -199,7 +199,8 @@ export function shouldIgnoreCavesHotkey(
   if (
     doc.documentElement?.classList?.contains?.('aw-clean') ||
     (typeof doc.querySelector === 'function' &&
-      (doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-ui[hidden]') != null))
+      (doc.querySelector('.aw-ui.aw-clean') != null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null))
   ) {
     return true;
   }
