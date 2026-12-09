@@ -14,7 +14,8 @@ the core vocabulary; this change is the render side.
 In `packages/render/src/models/material/`:
 
 - `names.ts`: `resolveModelMaterialName(name)` (exact base name, then an alias such as
-  hull→primary, thruster→metal, underside→secondary, canopy→glass, then any word inside the
+  hull→primary, thruster→metal, underside→secondary, canopy→glass (one exported table,
+  `MODEL_MATERIAL_ALIASES`), then any word inside the
   name; unknown → primary, reported once per name as obs event `models.unknown-material`),
   `modelMaterialRolesWord(materials)`, `writeModelMaterialRoles(out, models)`.
 - The shader reads one u32 per model: nibble i = (role XOR i). A zero word is the identity,

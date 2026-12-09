@@ -8,49 +8,30 @@
 import { obs } from '@arcward/obs';
 import { MODEL_MATERIAL_SLOTS, MODEL_MAX_MATERIALS, type ModelMaterialSlot } from './palette.ts';
 
-/** Other names asset authors use, and the base material each means. Lower case. */
-const ALIASES: Readonly<Record<string, ModelMaterialSlot>> = {
+/**
+ * Other names asset authors use, and the base material each means. Lower case. Kept short and
+ * in this one table on purpose: anything else falls back to 'primary' with one warning.
+ */
+export const MODEL_MATERIAL_ALIASES: Readonly<Record<string, ModelMaterialSlot>> = {
   hull: 'primary',
   body: 'primary',
-  shell: 'primary',
-  paint: 'primary',
   wall: 'primary',
   underside: 'secondary',
   panel: 'secondary',
-  band: 'secondary',
-  highlight: 'accent',
   steel: 'metal',
   iron: 'metal',
   bronze: 'metal',
-  brass: 'metal',
-  copper: 'metal',
-  alloy: 'metal',
   frame: 'metal',
-  strut: 'metal',
   thruster: 'metal',
-  engine: 'metal',
-  nozzle: 'metal',
-  pipe: 'metal',
   rubber: 'trim',
   seal: 'trim',
-  grip: 'trim',
-  tyre: 'trim',
-  tire: 'trim',
-  rock: 'stone',
   concrete: 'stone',
-  masonry: 'stone',
-  brick: 'stone',
   ceramic: 'stone',
   glyph: 'marking',
   decal: 'marking',
-  stripe: 'marking',
-  insignia: 'marking',
   lens: 'glass',
   window: 'glass',
   canopy: 'glass',
-  visor: 'glass',
-  screen: 'glass',
-  crystal: 'glass',
 };
 
 export interface ResolvedMaterialName {
@@ -75,7 +56,7 @@ export function resolveModelMaterialName(name: string): ResolvedMaterialName {
   for (const c of candidates) {
     const base = BASE_INDEX.get(c);
     if (base !== undefined) return { role: c as ModelMaterialSlot, roleIndex: base, known: true };
-    const alias = ALIASES[c];
+    const alias = MODEL_MATERIAL_ALIASES[c];
     if (alias) return { role: alias, roleIndex: BASE_INDEX.get(alias) ?? 0, known: true };
   }
   if (!reported.has(lower)) {

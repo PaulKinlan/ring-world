@@ -1,6 +1,7 @@
 // Colour-free model material (render-model-weathering, #1103).
 export { MODEL_MATERIAL_HELPERS_WGSL, modelMaterialWgsl } from './material.wgsl.ts';
 export {
+  MODEL_MATERIAL_ALIASES,
   modelMaterialRolesWord,
   type ResolvedMaterialName,
   resetModelMaterialNameReports,
