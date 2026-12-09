@@ -20,5 +20,6 @@
 ## Verification
 - `pnpm biome check packages/sim/src/craft/`: `10` files checked, `0` errors.
 - `pnpm --filter @arcward/sim exec vitest run --project node`: `21 passed | 1 skipped (22)` files, `186 passed | 1 skipped (187)` tests (`2.73 s`; `water/capture.test.ts` skipped on Node).
+- `pnpm --filter @arcward/sim exec vitest run --project chromium-isolated`: `1 passed (1)` file (`src/core/worker.browser.test.ts`), `3 passed (3)` tests (`4.38 s`).
 - `node tools/check/src/cli.ts`: passed (`layers, imports, determinism, task files, wgsl`).
 - `pnpm turbo run typecheck lint --force`: `50/50` tasks successful (`5.086 s`).
