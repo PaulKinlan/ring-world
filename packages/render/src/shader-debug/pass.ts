@@ -50,9 +50,13 @@ export interface ShaderDebugOptions {
   name?: string;
 }
 
+function isShaderDebugMode(mode: unknown): mode is ShaderDebugMode {
+  return typeof mode === 'string' && Object.hasOwn(MODE_INDEX, mode);
+}
+
 /** Pure TypeScript mirror of `modeIndex` mapping for unit testing and UI wiring. */
 export function shaderDebugModeIndex(mode: ShaderDebugMode): number {
-  return MODE_INDEX[mode];
+  return isShaderDebugMode(mode) ? MODE_INDEX[mode] : 0;
 }
 
 /** Pure TypeScript mirror of `depthHeatmap` in `shader-debug.wgsl`. */
@@ -124,7 +128,7 @@ export class ShaderDebugPass implements RenderPass {
   };
 
   constructor(opts: ShaderDebugOptions = {}) {
-    this.#mode = opts.mode ?? 'split';
+    this.#mode = isShaderDebugMode(opts.mode) ? opts.mode : 'split';
     this.name =
       opts.name ?? (this.#mode === 'split' ? 'shader-debug' : `shader-debug-${this.#mode}`);
     this.order = SHADER_DEBUG_ORDER + MODE_INDEX[this.#mode];
@@ -139,7 +143,7 @@ export class ShaderDebugPass implements RenderPass {
   }
 
   setMode(mode: ShaderDebugMode): void {
-    if (this.#mode === mode) return;
+    if (!isShaderDebugMode(mode) || this.#mode === mode) return;
     this.#mode = mode;
     this.#dirty = true;
   }
@@ -165,6 +169,7 @@ export class ShaderDebugPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundUniforms = null;
     this.#boundDepthView = null;
+    this.#color.view = undefined as unknown as GPUTextureView;
     this.#device = null;
   }
 

@@ -26,6 +26,7 @@ export class ContactShadowPass {
   #boundFrame: GPUBuffer | null = null;
   #boundDepth: GPUTextureView | null = null;
   #boundNr: GPUTextureView | null = null;
+  #destroyed = false;
 
   constructor(device: GPUDevice) {
     this.#device = device;
@@ -108,6 +109,7 @@ export class ContactShadowPass {
     quality: Quality,
     normalRoughnessView?: GPUTextureView,
   ): void {
+    if (this.#destroyed) return;
     const tier = QUALITY_TIERS[QUALITY_LEVEL_OF[quality]];
     if (!tier.contactShadows) {
       this.#releaseTarget();
@@ -116,8 +118,10 @@ export class ContactShadowPass {
       return;
     }
 
-    const w = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 1;
-    const h = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 1;
+    const rawMax = this.#device.limits?.maxTextureDimension2D;
+    const maxDim = Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : 8192;
+    const w = Number.isFinite(width) && width >= 1 ? Math.min(maxDim, Math.floor(width)) : 1;
+    const h = Number.isFinite(height) && height >= 1 ? Math.min(maxDim, Math.floor(height)) : 1;
     if (!this.#tex || w !== this.#width || h !== this.#height) {
       const nextTex = this.#device.createTexture({
         label: 'contact shadows',
@@ -177,6 +181,7 @@ export class ContactShadowPass {
   }
 
   destroy(): void {
+    this.#destroyed = true;
     this.#releaseTarget();
     this.#fallbackNr.destroy();
   }

@@ -426,8 +426,9 @@ const panel: Panel = {
               },
               tier.label,
             );
-            btn.addEventListener('click', () => {
-              btn.blur();
+            btn.addEventListener('click', (e) => {
+              if (destroyed) return;
+              if (e.detail > 0) btn.blur();
               const prevTier = qualityInfo?.quality;
               if (prevTier === tier.id) return;
               setQuality(tier.id);
@@ -600,6 +601,7 @@ const panel: Panel = {
       copyBtn.focus();
     });
     copyBtn.addEventListener('click', async () => {
+      if (destroyed) return;
       const mem = (performance as Performance & { memory?: PerfMemory }).memory;
       const json = JSON.stringify(
         buildPerfSnapshot(store, state, api, frames, Date.now(), mem?.usedJSHeapSize),

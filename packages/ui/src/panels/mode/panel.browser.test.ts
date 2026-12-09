@@ -3,15 +3,23 @@ import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
 import { FLY_MODE_TOAST } from './panel.ts';
 
+function pointerClick(el: HTMLElement | null | undefined): void {
+  el?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+}
+
 describe('mode', () => {
-  it('switches between walk and fly, blurs the clicked button, and shows the fly toast', () => {
+  it('switches between walk and fly, blurs on pointer click while preserving keyboard focus, and shows the fly toast', () => {
     const { root, panel, api, ui } = mountFake();
     const [walk, fly] = [...panel('mode').querySelectorAll('button')];
     expect(walk?.getAttribute('aria-pressed')).toBe('true');
+    // Pointer click (detail === 1) releases focus so Space ascends cleanly (#327).
+    fly?.focus();
+    pointerClick(fly);
+    expect(document.activeElement).not.toBe(fly);
+    // Keyboard activation (detail === 0) preserves focus (WCAG 2.4.7, #979).
     fly?.focus();
     fly?.click();
-    expect(document.activeElement).not.toBe(fly);
-    fly?.click();
+    expect(document.activeElement).toBe(fly);
     ui.flush();
     expect(api.callsOf('setMode')).toEqual([['fly']]);
     expect(fly?.getAttribute('aria-pressed')).toBe('true');
@@ -20,7 +28,7 @@ describe('mode', () => {
     const tools = panel('mode').querySelector<HTMLElement>('[data-role="fly-tools"]');
     expect(tools?.hidden).toBe(false);
     walk?.focus();
-    walk?.click();
+    pointerClick(walk);
     expect(document.activeElement).not.toBe(walk);
     ui.flush();
     expect(tools?.hidden).toBe(true);
@@ -45,7 +53,7 @@ describe('mode', () => {
     const speedBtn = panel('mode').querySelector<HTMLButtonElement>('button[data-speed-log10="4"]');
     expect(speedBtn?.textContent).toBe('10 km/s');
     speedBtn?.focus();
-    speedBtn?.click();
+    pointerClick(speedBtn);
     expect(document.activeElement).not.toBe(speedBtn);
     expect(speedBtn?.getAttribute('aria-pressed')).toBe('true');
     expect(api.callsOf('setFlySpeedLog10')).toEqual([[4]]);
@@ -54,7 +62,9 @@ describe('mode', () => {
     expect(speedBtn?.getAttribute('aria-pressed')).toBe('false');
 
     const maxBtn = panel('mode').querySelector<HTMLButtonElement>('button[data-speed-log10="6"]');
-    maxBtn?.click();
+    maxBtn?.focus();
+    maxBtn?.click(); // keyboard activation keeps focus
+    expect(document.activeElement).toBe(maxBtn);
     expect(maxBtn?.getAttribute('aria-pressed')).toBe('true');
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketLeft' }));
     expect(maxBtn?.getAttribute('aria-pressed')).toBe('false');
@@ -72,7 +82,7 @@ describe('mode', () => {
       const btn = panel('mode').querySelector<HTMLButtonElement>(`button[data-hop="${id}"]`);
       expect(btn).not.toBeNull();
       btn?.focus();
-      btn?.click();
+      pointerClick(btn);
       expect(document.activeElement).not.toBe(btn);
     }
     expect(api.callsOf('debugHop')).toEqual(hopIds.map((id) => [id]));
@@ -120,9 +130,11 @@ describe('mode', () => {
     expect(upBtn?.textContent).toBe('10×');
 
     upBtn?.focus();
-    upBtn?.click();
+    pointerClick(upBtn);
     expect(document.activeElement).not.toBe(upBtn);
-    upBtn?.click(); // clamped at 10^6
+    upBtn?.focus();
+    upBtn?.click(); // keyboard activation keeps focus, clamped at 10^6
+    expect(document.activeElement).toBe(upBtn);
     downBtn?.click(); // back to 10^5
     expect(api.callsOf('setFlySpeedLog10')).toEqual([[6], [6], [5]]);
     expect(
@@ -154,6 +166,19 @@ describe('mode', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketLeft', bubbles: true }));
     ui.flush();
     input.remove();
+    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+
+    // Modifier combos and open modal dialogs must not clear the selected fly speed preset (#979).
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'BracketLeft', ctrlKey: true, bubbles: true }),
+    );
+    expect(chip4?.getAttribute('aria-pressed')).toBe('true');
+
+    const dialog = document.createElement('dialog');
+    dialog.setAttribute('open', '');
+    document.body.append(dialog);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketRight', bubbles: true }));
+    dialog.remove();
     expect(chip4?.getAttribute('aria-pressed')).toBe('true');
 
     // Non-fly mode preserves stored flySpeedLog10 on stray speed keydown until fly is re-entered.

@@ -481,6 +481,9 @@ export class TerrainPass implements RenderPass {
   #lastSelected = 0;
   #lastDrawn = 0;
   #lastEncodeCpuMs = 0;
+  readonly #uploadLayer = (layer: number, data: TileData): void => {
+    this.#cache?.uploadLayer(layer, data);
+  };
 
   constructor(opts: TerrainPassOptions = {}) {
     this.#opts = opts;
@@ -624,214 +627,219 @@ export class TerrainPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
-    this.#device = device;
-    this.#ring = ring;
-    this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
-    this.#startTimeMs = performance.now();
+    try {
+      this.#device = device;
+      this.#ring = ring;
+      this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
+      this.#startTimeMs = performance.now();
 
-    const cfg = this.#resolveCacheConfig(device, this.#quality);
-    const cache = new GpuTileCache(
-      device,
-      cfg,
-      this.#opts.materials ?? DEFAULT_TERRAIN_MATERIALS,
-      this.#suppressFlatWaterBeforeM > 0,
-    );
-    this.#cache = cache;
-    this.#tileSource = this.#createTileSource(cache);
-    this.#sampler = device.createSampler({
-      label: 'terrain linear',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-      magFilter: 'linear',
-      minFilter: 'linear',
-    });
+      const cfg = this.#resolveCacheConfig(device, this.#quality);
+      const cache = new GpuTileCache(
+        device,
+        cfg,
+        this.#opts.materials ?? DEFAULT_TERRAIN_MATERIALS,
+        this.#suppressFlatWaterBeforeM > 0,
+      );
+      this.#cache = cache;
+      this.#tileSource = this.#createTileSource(cache);
+      this.#sampler = device.createSampler({
+        label: 'terrain linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+        magFilter: 'linear',
+        minFilter: 'linear',
+      });
 
-    // Build shared 65 x 65 grid + skirt buffers once.
-    const mesh = buildTerrainGridMesh(TILE_QUADS);
-    this.#indexCount = mesh.indexCount;
-    this.#vertexBuffer = device.createBuffer({
-      label: 'terrain grid vertices',
-      size: mesh.vertices.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#vertexBuffer, 0, mesh.vertices);
+      // Build shared 65 x 65 grid + skirt buffers once.
+      const mesh = buildTerrainGridMesh(TILE_QUADS);
+      this.#indexCount = mesh.indexCount;
+      this.#vertexBuffer = device.createBuffer({
+        label: 'terrain grid vertices',
+        size: mesh.vertices.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#vertexBuffer, 0, mesh.vertices);
 
-    // Pad index buffer byte lengths to a multiple of 4 for WebGPU.
-    const idxBytes = Math.ceil(mesh.indices.byteLength / 4) * 4;
-    this.#indexBuffer = device.createBuffer({
-      label: 'terrain grid indices',
-      size: idxBytes,
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
+      // Pad index buffer byte lengths to a multiple of 4 for WebGPU.
+      const idxBytes = Math.ceil(mesh.indices.byteLength / 4) * 4;
+      this.#indexBuffer = device.createBuffer({
+        label: 'terrain grid indices',
+        size: idxBytes,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
 
-    const coarseIndices = buildTerrainCoarseIndices(TILE_QUADS, 2);
-    this.#coarseIndexCount = coarseIndices.length;
-    const coarseIdxBytes = Math.ceil(coarseIndices.byteLength / 4) * 4;
-    this.#coarseIndexBuffer = device.createBuffer({
-      label: 'terrain coarse grid indices',
-      size: coarseIdxBytes,
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-    });
-    device.queue.writeBuffer(this.#coarseIndexBuffer, 0, coarseIndices);
+      const coarseIndices = buildTerrainCoarseIndices(TILE_QUADS, 2);
+      this.#coarseIndexCount = coarseIndices.length;
+      const coarseIdxBytes = Math.ceil(coarseIndices.byteLength / 4) * 4;
+      this.#coarseIndexBuffer = device.createBuffer({
+        label: 'terrain coarse grid indices',
+        size: coarseIdxBytes,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.#coarseIndexBuffer, 0, coarseIndices);
 
-    this.#instanceBuffer = device.createBuffer({
-      label: 'terrain tile instances',
-      size: MAX_DRAW_TILES * TILE_INSTANCE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
+      this.#instanceBuffer = device.createBuffer({
+        label: 'terrain tile instances',
+        size: MAX_DRAW_TILES * TILE_INSTANCE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
 
-    this.#paramsBuffer = device.createBuffer({
-      label: 'terrain params',
-      size: TERRAIN_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.#uploadParams(ring);
+      this.#paramsBuffer = device.createBuffer({
+        label: 'terrain params',
+        size: TERRAIN_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#uploadParams(ring);
 
-    this.#bindGroupLayout = device.createBindGroupLayout({
-      label: 'terrain',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: GPUShaderStage.VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-        {
-          binding: 3,
-          visibility: GPUShaderStage.VERTEX,
-          texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 4,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 5,
-          visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'float', viewDimension: '2d-array' },
-        },
-        {
-          binding: 6,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          sampler: { type: 'filtering' },
-        },
-      ],
-    });
-
-    const module = device.createShaderModule({
-      label: 'terrain',
-      code: buildTerrainShaderWgsl(),
-    });
-    const prevShadows = this.#shadows;
-    const shadows = ShadowResources.acquire(device);
-    this.#shadows = shadows;
-    prevShadows?.release();
-    this.#surfaces?.destroy();
-    const surfaceOpts: SurfaceLibraryOptions = {
-      ...this.#opts.surfaceOptions,
-      quality: this.#quality,
-      enabled: this.#surfacesEnabled,
-      ...(this.#surfaceProvince !== undefined ? { province: this.#surfaceProvince } : {}),
-    };
-    const surfaces = createSurfaceLibrary(device, surfaceOpts);
-    this.#surfaces = surfaces;
-    this.#surfaceStreamTier = null;
-    const prevAmbient = this.#ambient;
-    const ambient = AmbientResources.acquire(device);
-    this.#ambient = ambient;
-    prevAmbient?.release();
-    const pipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [
-        this.#bindGroupLayout,
-        shadows.layout,
-        ambient.layout,
-        surfaces.bindGroupLayout,
-      ],
-    });
-    const vertexState: GPUVertexState = {
-      module,
-      entryPoint: 'vs',
-      buffers: [
-        {
-          arrayStride: GRID_VERTEX_STRIDE_BYTES,
-          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-        },
-      ],
-    };
-    const primitiveState: GPUPrimitiveState = {
-      topology: 'triangle-list',
-      cullMode: 'back',
-      frontFace: 'cw',
-    };
-
-    const [pipeline, pipelineEqual, prepassPipeline] = await Promise.all([
-      device.createRenderPipelineAsync({
+      this.#bindGroupLayout = device.createBindGroupLayout({
         label: 'terrain',
-        layout: pipelineLayout,
-        vertex: vertexState,
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [{ format: 'rgba16float' }],
-        },
-        primitive: primitiveState,
-        depthStencil: {
-          format: 'depth32float',
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-      }),
-      device.createRenderPipelineAsync({
-        label: 'terrain.equal',
-        layout: pipelineLayout,
-        vertex: vertexState,
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [{ format: 'rgba16float' }],
-        },
-        primitive: primitiveState,
-        depthStencil: {
-          format: 'depth32float',
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
-      }),
-      device.createRenderPipelineAsync({
-        label: 'terrain.prepass',
-        layout: pipelineLayout,
-        vertex: vertexState,
-        fragment: {
-          module,
-          entryPoint: 'fsPrepass',
-          targets: [
-            { format: RENDER_TARGETS.normalRoughness.format },
-            { format: RENDER_TARGETS.motion.format },
-          ],
-        },
-        primitive: primitiveState,
-        depthStencil: {
-          format: 'depth32float',
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-      }),
-    ]);
-    if (token !== this.#initToken) return;
-    this.#pipeline = pipeline;
-    this.#pipelineEqual = pipelineEqual;
-    this.#prepassPipeline = prepassPipeline;
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+          {
+            binding: 3,
+            visibility: GPUShaderStage.VERTEX,
+            texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
+          },
+          {
+            binding: 4,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'float', viewDimension: '2d-array' },
+          },
+          {
+            binding: 5,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'float', viewDimension: '2d-array' },
+          },
+          {
+            binding: 6,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            sampler: { type: 'filtering' },
+          },
+        ],
+      });
+
+      const module = device.createShaderModule({
+        label: 'terrain',
+        code: buildTerrainShaderWgsl(),
+      });
+      const prevShadows = this.#shadows;
+      const shadows = ShadowResources.acquire(device);
+      this.#shadows = shadows;
+      prevShadows?.release();
+      this.#surfaces?.destroy();
+      const surfaceOpts: SurfaceLibraryOptions = {
+        ...this.#opts.surfaceOptions,
+        quality: this.#quality,
+        enabled: this.#surfacesEnabled,
+        ...(this.#surfaceProvince !== undefined ? { province: this.#surfaceProvince } : {}),
+      };
+      const surfaces = createSurfaceLibrary(device, surfaceOpts);
+      this.#surfaces = surfaces;
+      this.#surfaceStreamTier = null;
+      const prevAmbient = this.#ambient;
+      const ambient = AmbientResources.acquire(device);
+      this.#ambient = ambient;
+      prevAmbient?.release();
+      const pipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [
+          this.#bindGroupLayout,
+          shadows.layout,
+          ambient.layout,
+          surfaces.bindGroupLayout,
+        ],
+      });
+      const vertexState: GPUVertexState = {
+        module,
+        entryPoint: 'vs',
+        buffers: [
+          {
+            arrayStride: GRID_VERTEX_STRIDE_BYTES,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+          },
+        ],
+      };
+      const primitiveState: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        cullMode: 'back',
+        frontFace: 'cw',
+      };
+
+      const [pipeline, pipelineEqual, prepassPipeline] = await Promise.all([
+        device.createRenderPipelineAsync({
+          label: 'terrain',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'terrain.equal',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'terrain.prepass',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint: 'fsPrepass',
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+      ]);
+      if (token !== this.#initToken) return;
+      this.#pipeline = pipeline;
+      this.#pipelineEqual = pipelineEqual;
+      this.#prepassPipeline = prepassPipeline;
+    } catch (err) {
+      if (token === this.#initToken) this.destroy();
+      throw err;
+    }
   }
 
   setRing(ring: RingSpec, ringKey?: RingKey): void {
@@ -901,13 +909,16 @@ export class TerrainPass implements RenderPass {
       this.#depth.view = ctx.depthView;
     }
     const pass = ctx.encoder.beginRenderPass(desc);
-    this.#drawGeometry(
-      pass,
-      useEqual ? (this.#pipelineEqual as GPURenderPipeline) : pipeline,
-      vertexBuffer,
-      indexBuffer,
-    );
-    pass.end();
+    try {
+      this.#drawGeometry(
+        pass,
+        useEqual ? (this.#pipelineEqual as GPURenderPipeline) : pipeline,
+        vertexBuffer,
+        indexBuffer,
+      );
+    } finally {
+      pass.end();
+    }
 
     const elapsed = performance.now() - t0;
     this.#lastEncodeCpuMs = reusedPrepass ? this.#lastEncodeCpuMs + elapsed : elapsed;
@@ -983,24 +994,50 @@ export class TerrainPass implements RenderPass {
 
     this.#ensureBindGroup(device, ctx.frameUniforms, cache);
 
+    const C = ctx.ring.circumferenceM;
+    const v = ctx.view;
+    if (
+      !Number.isFinite(C) ||
+      !(C > 0) ||
+      !Number.isFinite(ctx.ring.widthM) ||
+      !(ctx.ring.widthM > 0) ||
+      !Number.isFinite(ctx.origin.absS) ||
+      !Number.isFinite(ctx.origin.u) ||
+      !Number.isFinite(v.ts0) ||
+      !Number.isFinite(v.s) ||
+      !Number.isFinite(v.u) ||
+      !Number.isFinite(v.h) ||
+      !Number.isFinite(v.yaw) ||
+      !Number.isFinite(v.pitch) ||
+      !Number.isFinite(v.fovRad)
+    ) {
+      this.#lastSelected = 0;
+      this.#lastDrawn = 0;
+      this.#preparedFineCount = 0;
+      this.#preparedCoarseCount = 0;
+      return false;
+    }
+
     // Copy camera view into reusable RingPos (zero allocation).
     const cam = this.#camPos;
-    cam.ts0 = ctx.view.ts0;
-    cam.s = ctx.view.s;
-    cam.u = ctx.view.u;
-    cam.h = ctx.view.h;
+    cam.ts0 = v.ts0;
+    cam.s = v.s;
+    cam.u = v.u;
+    cam.h = v.h;
 
     // Estimate ground elevation directly under the camera from the finest resident tile
     // so standing 2 m above a high mountain still selects level 0 underfoot.
-    const refH = this.#sampleReferenceHeight(cam, ctx.ring.circumferenceM, cache);
+    const refH = this.#sampleReferenceHeight(cam, C, cache);
 
+    const safeW = Number.isFinite(ctx.width) && ctx.width >= 1 ? ctx.width : 1;
+    const safeH = Number.isFinite(ctx.height) && ctx.height >= 1 ? ctx.height : 1;
     const sp = this.#selectParams;
     sp.ring = ctx.ring;
-    sp.yaw = ctx.view.yaw;
-    sp.pitch = ctx.view.pitch;
-    sp.fovRad = ctx.view.fovRad;
-    sp.aspect = Math.max(1, ctx.width) / Math.max(1, ctx.height);
-    sp.viewportHeight = Math.max(1, ctx.height);
+    sp.yaw = v.yaw;
+    sp.pitch = v.pitch;
+    sp.fovRad = v.fovRad;
+    sp.aspect = safeW / safeH;
+    sp.viewportHeight = safeH;
     sp.quality = ctx.quality;
     sp.refH = refH;
     sp.maxTiles = cache.capacity;
@@ -1018,7 +1055,7 @@ export class TerrainPass implements RenderPass {
       this.#frame,
       t0,
       cache.budget.limitBytes,
-      (layer, data) => cache.uploadLayer(layer, data),
+      this.#uploadLayer,
       selectedCount,
       this.#lookAheadScratch.tiles,
       prefetchCount,
@@ -1074,7 +1111,6 @@ export class TerrainPass implements RenderPass {
     }
 
     // Compute float64 tile corner offsets from the floating origin (exact wrap via tile center, zero alloc).
-    const C = ctx.ring.circumferenceM;
     const origX = floorMod(ctx.origin.absS, C);
     const origTs0 = Math.floor(origX / TILE_BASE_M);
     const origS = origX - origTs0 * TILE_BASE_M;

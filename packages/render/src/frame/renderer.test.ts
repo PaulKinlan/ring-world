@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
 import { NoWebGpuError } from '../device/device.ts';
+import type { PassEntry } from './passes.ts';
 import { Renderer } from './renderer.ts';
 
 interface FakeGpuState {
@@ -9,6 +11,7 @@ interface FakeGpuState {
   createdBuffers: Array<{ label: string; destroyed: boolean }>;
   querySetDestroyed: number;
   canvas: OffscreenCanvas;
+  triggerLost: (reason?: GPUDeviceLostReason, message?: string) => void;
 }
 
 function makeFakeGpu(
@@ -19,8 +22,13 @@ function makeFakeGpu(
     failBufferOnCall?: number;
     failToneMap?: boolean;
     failQuerySet?: boolean;
+    failDeviceDestroy?: boolean;
   } = {},
 ): FakeGpuState {
+  let resolveLost: ((info: GPUDeviceLostInfo) => void) | null = null;
+  const lost = new Promise<GPUDeviceLostInfo>((res) => {
+    resolveLost = res;
+  });
   const state: FakeGpuState = {
     gpu: undefined as unknown as GPU,
     deviceDestroyed: 0,
@@ -28,6 +36,9 @@ function makeFakeGpu(
     createdBuffers: [],
     querySetDestroyed: 0,
     canvas: undefined as unknown as OffscreenCanvas,
+    triggerLost(reason = 'unknown', message = 'simulated loss') {
+      resolveLost?.({ reason, message } as GPUDeviceLostInfo);
+    },
   };
 
   let bufferCall = 0;
@@ -37,7 +48,7 @@ function makeFakeGpu(
     limits: {
       maxTextureDimension2D: opts.maxDim ?? 4096,
     },
-    lost: new Promise<GPUDeviceLostInfo>(() => {}),
+    lost,
     addEventListener() {},
     removeEventListener() {},
     pushErrorScope() {},
@@ -78,6 +89,8 @@ function makeFakeGpu(
     },
     destroy() {
       state.deviceDestroyed++;
+      resolveLost?.({ reason: 'destroyed', message: '' } as GPUDeviceLostInfo);
+      if (opts.failDeviceDestroy) throw new Error('secondary destroy failure');
     },
   } as unknown as GPUDevice;
 
@@ -244,5 +257,84 @@ describe('Renderer.resize and #setup() OOM rollback (#926)', () => {
     expect(fake2.unconfigured).toBe(1);
     expect(fake2.deviceDestroyed).toBe(1);
     expect(r2.device).toBeNull();
+  });
+
+  it('rolls back timer, buffers, output, and device without spurious recovery when onDevice throws (and isolates cleanup throws)', async () => {
+    const fake = makeFakeGpu({ timestamps: true, failDeviceDestroy: true });
+    let fatalCount = 0;
+    const r = new Renderer({
+      canvas: fake.canvas,
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: fake.gpu,
+      onDevice() {
+        throw new Error('simulated onDevice failure');
+      },
+      onFatal() {
+        fatalCount++;
+      },
+    });
+
+    await expect(r.start()).rejects.toThrow('simulated onDevice failure');
+    fake.triggerLost('unknown', 'lost after onDevice failure');
+    await Promise.resolve();
+    expect(fake.createdBuffers.every((b) => b.destroyed)).toBe(true);
+    expect(fake.querySetDestroyed).toBe(1);
+    expect(fake.unconfigured).toBe(1);
+    expect(fake.deviceDestroyed).toBe(1);
+    expect(r.device).toBeNull();
+    expect(r.stats.recoveries).toBe(0);
+    expect(fatalCount).toBe(0);
+  });
+
+  it('rejects start() cleanly without double-destroying GPUDevice if destroy() runs while #initPasses awaits', async () => {
+    const fake = makeFakeGpu({ timestamps: true });
+    let releaseInit!: () => void;
+    let passDestroyed = 0;
+    const asyncPass: PassEntry = {
+      id: 'slow',
+      module: {
+        default: () => ({
+          name: 'slow',
+          order: 100,
+          init: () =>
+            new Promise<void>((res) => {
+              releaseInit = res;
+            }),
+          setRing() {},
+          encode() {},
+          destroy() {
+            passDestroyed++;
+          },
+        }),
+      },
+    };
+
+    const r = new Renderer({
+      canvas: fake.canvas,
+      flags: new Set(),
+      quality: 'low',
+      passes: [asyncPass],
+      gpu: fake.gpu,
+    });
+    r.setRing(debugRing());
+
+    const startPromise = r.start();
+    for (let i = 0; i < 6 && !releaseInit; i++) {
+      await Promise.resolve();
+    }
+    expect(releaseInit).toBeDefined();
+
+    r.destroy();
+    releaseInit();
+
+    await expect(startPromise).rejects.toThrow('renderer destroyed during start');
+    expect(passDestroyed).toBeGreaterThanOrEqual(1);
+    expect(fake.createdBuffers.every((b) => b.destroyed)).toBe(true);
+    expect(fake.querySetDestroyed).toBe(1);
+    expect(fake.unconfigured).toBe(1);
+    expect(fake.deviceDestroyed).toBe(1);
+    expect(r.device).toBeNull();
   });
 });

@@ -379,4 +379,87 @@ describe('shader-debug pure math', () => {
       (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMap;
     }
   });
+
+  it('guards invalid ShaderDebugPass modes and recovers when probe encode throws synchronously (#966)', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevUsage = globalThis.GPUBufferUsage;
+    const prevMap = globalThis.GPUMapMode;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2, COMPUTE: 4 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 0x40,
+      COPY_DST: 0x08,
+      STORAGE: 0x80,
+      COPY_SRC: 0x04,
+      MAP_READ: 0x01,
+    };
+    (globalThis as { GPUMapMode?: unknown }).GPUMapMode = { READ: 1 };
+    try {
+      const bogusPass = new ShaderDebugPass({ mode: 'bogus' as unknown as ShaderDebugMode });
+      expect(bogusPass.mode).toBe('split');
+      expect(Number.isFinite(bogusPass.order)).toBe(true);
+      expect(bogusPass.order).toBe(SHADER_DEBUG_ORDER);
+      bogusPass.setMode('invalid' as unknown as ShaderDebugMode);
+      expect(bogusPass.mode).toBe('split');
+      expect(shaderDebugModeIndex('bogus' as unknown as ShaderDebugMode)).toBe(0);
+
+      let throwWrite = true;
+      const readData = new Float32Array([3, 4, 0, 0.05, 0, 0, 1, 1]);
+      const mockDevice = {
+        createBindGroupLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createBuffer: () => ({
+          mapState: 'unmapped' as 'unmapped' | 'mapped',
+          mapAsync() {
+            this.mapState = 'mapped';
+            return Promise.resolve();
+          },
+          getMappedRange: () => readData.buffer,
+          unmap() {
+            this.mapState = 'unmapped';
+          },
+          destroy() {},
+        }),
+        queue: {
+          writeBuffer() {
+            if (throwWrite) throw new Error('device lost during writeBuffer');
+          },
+          onSubmittedWorkDone: () => Promise.resolve(),
+        },
+      } as unknown as GPUDevice;
+      const mockEncoder = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        copyBufferToBuffer() {},
+      } as unknown as GPUCommandEncoder;
+
+      const sampler = new ShaderDebugProbeSampler();
+      const p1 = sampler.request(0.5, 0.5);
+      // Must not wedge #reading or leave p1 unresolved when writeBuffer throws synchronously.
+      expect(() =>
+        sampler.encode(mockDevice, mockEncoder, {} as GPUBuffer, {} as GPUTextureView),
+      ).not.toThrow();
+      expect(await p1).toBeNull();
+
+      // Next probe after recovery must still encode and resolve cleanly.
+      throwWrite = false;
+      const p2 = sampler.request(0.25, 0.25);
+      expect(sampler.hasPending).toBe(true);
+      sampler.encode(mockDevice, mockEncoder, {} as GPUBuffer, {} as GPUTextureView);
+      const res = await p2;
+      expect(res).not.toBeNull();
+      expect(res?.distanceM).toBeCloseTo(5, 5);
+      sampler.destroy();
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+      (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMap;
+    }
+  });
 });

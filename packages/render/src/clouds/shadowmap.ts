@@ -335,6 +335,8 @@ export class CloudShadowMap {
   readonly #device: GPUDevice;
   readonly #uniform: GPUBuffer;
   readonly #data = new Float32Array(SHADOW_COMPUTE_UNIFORM_BYTES / 4);
+  readonly #sunScratch: [number, number, number] = [0, 0, 1];
+  readonly #passDesc: GPUComputePassDescriptor = { label: 'clouds shadow map' };
   readonly #layout: GPUBindGroupLayout;
   readonly #pipe: GPUComputePipeline;
   #texture: GPUTexture | null = null;
@@ -379,35 +381,42 @@ export class CloudShadowMap {
     this.matrix[10] = 1;
     this.matrix[15] = 1;
 
-    this.#uniform = device.createBuffer({
-      label: 'clouds shadow compute uniforms',
-      size: SHADOW_COMPUTE_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    const module = device.createShaderModule({
-      label: 'clouds shadow compute',
-      code: CLOUD_SHADOW_COMPUTE_WGSL,
-    });
-    this.#layout = device.createBindGroupLayout({
-      label: 'clouds shadow compute layout',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '3d' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        {
-          binding: 5,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' },
-        },
-      ],
-    });
-    this.#pipe = device.createComputePipeline({
-      label: 'clouds shadow compute pipe',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
-      compute: { module, entryPoint: 'main' },
-    });
+    let uniform: GPUBuffer | null = null;
+    try {
+      uniform = device.createBuffer({
+        label: 'clouds shadow compute uniforms',
+        size: SHADOW_COMPUTE_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#uniform = uniform;
+      const module = device.createShaderModule({
+        label: 'clouds shadow compute',
+        code: CLOUD_SHADOW_COMPUTE_WGSL,
+      });
+      this.#layout = device.createBindGroupLayout({
+        label: 'clouds shadow compute layout',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '3d' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          {
+            binding: 5,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' },
+          },
+        ],
+      });
+      this.#pipe = device.createComputePipeline({
+        label: 'clouds shadow compute pipe',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+        compute: { module, entryPoint: 'main' },
+      });
+    } catch (err) {
+      uniform?.destroy();
+      throw err;
+    }
   }
 
   get size(): number {
@@ -444,15 +453,7 @@ export class CloudShadowMap {
       return;
     }
     if (!this.#texture || this.#size !== size) {
-      this.#hasComputed = false;
-      const oldView = this.#view ?? undefined;
-      if (oldView) CloudShadowResources.for(this.#device).reset(oldView);
-      // Defer destruction until after this frame's CommandEncoder is submitted: earlier passes
-      // (e.g. opaque terrain sampling CloudShadowResources from the previous frame) may still
-      // bind the replaced texture in the active command buffer.
-      if (this.#texture) this.#retireNow.push(this.#texture);
-      this.#size = size;
-      this.#texture = this.#device.createTexture({
+      const nextTex = this.#device.createTexture({
         label: `clouds shadow map ${size}`,
         size: { width: size, height: size },
         format: 'rgba16float',
@@ -461,7 +462,23 @@ export class CloudShadowMap {
           GPUTextureUsage.TEXTURE_BINDING |
           GPUTextureUsage.COPY_SRC,
       });
-      this.#view = this.#texture.createView();
+      let nextView: GPUTextureView;
+      try {
+        nextView = nextTex.createView();
+      } catch (err) {
+        nextTex.destroy();
+        throw err;
+      }
+      this.#hasComputed = false;
+      const oldView = this.#view ?? undefined;
+      if (oldView) CloudShadowResources.for(this.#device).reset(oldView);
+      // Defer destruction until after this frame's CommandEncoder is submitted: earlier passes
+      // (e.g. opaque terrain sampling CloudShadowResources from the previous frame) may still
+      // bind the replaced texture in the active command buffer.
+      if (this.#texture) this.#retireNow.push(this.#texture);
+      this.#size = size;
+      this.#texture = nextTex;
+      this.#view = nextView;
     }
     this.#boundNoise = noise;
     this.#bindGroup = this.#device.createBindGroup({
@@ -514,7 +531,10 @@ export class CloudShadowMap {
       topM > baseM &&
       sunZ >= CLOUD_SHADOW_MIN_SUN_Z;
 
-    cloudShadowMatrix([sunX, sunY, sunZ], refZ, centreX, centreY, this.extentM, this.matrix);
+    this.#sunScratch[0] = sunX;
+    this.#sunScratch[1] = sunY;
+    this.#sunScratch[2] = sunZ;
+    cloudShadowMatrix(this.#sunScratch, refZ, centreX, centreY, this.extentM, this.matrix);
 
     let dU = Math.abs(shapeOffsetU - this.#lastShapeOffU);
     if (dU > 0.5) dU = 1 - dU;
@@ -590,11 +610,14 @@ export class CloudShadowMap {
       );
 
       const wg = Math.ceil(size / 8);
-      const passEnc = encoder.beginComputePass({ label: 'clouds shadow map' });
-      passEnc.setPipeline(this.#pipe);
-      passEnc.setBindGroup(0, this.#bindGroup as GPUBindGroup);
-      passEnc.dispatchWorkgroups(wg, wg, 1);
-      passEnc.end();
+      const passEnc = encoder.beginComputePass(this.#passDesc);
+      try {
+        passEnc.setPipeline(this.#pipe);
+        passEnc.setBindGroup(0, this.#bindGroup as GPUBindGroup);
+        passEnc.dispatchWorkgroups(wg, wg, 1);
+      } finally {
+        passEnc.end();
+      }
     }
 
     CloudShadowResources.for(this.#device).publish(

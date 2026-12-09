@@ -1,5 +1,6 @@
 import type { WorldAddress } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { buildRing } from '../world.ts';
 import { attachPostcardCapture } from './boot.ts';
@@ -362,5 +363,47 @@ describe('postcard overlay (#251)', () => {
     } finally {
       dialog.close();
     }
+  });
+
+  it('aligns the Postcard pill to the left of a wide Share | Saved pill without overlap (#936)', async () => {
+    await page.viewport(1280, 720);
+    const uiWrap = document.createElement('div');
+    uiWrap.id = 'arcward-ui';
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const sharePanel = document.createElement('section');
+    sharePanel.className = 'aw-panel aw-p-share';
+    sharePanel.style.position = 'fixed';
+    sharePanel.style.top = '12px';
+    sharePanel.style.right = '12px';
+    sharePanel.style.width = '180px';
+    sharePanel.style.height = '34px';
+    sharePanel.textContent = 'Share | Saved';
+    uiRoot.append(sharePanel);
+    uiWrap.append(uiRoot);
+    document.body.append(uiWrap);
+    elements.push(uiWrap);
+
+    const source = makePaintedCanvas(320, 180, '#223344');
+    document.body.append(source);
+    elements.push(source);
+
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({
+        address: ADDRESS,
+        ringClass: 'great',
+        dayFraction: 0.5,
+        origin: 'https://arcward.app',
+      }),
+    });
+    handles.push(handle);
+
+    const shareRect = sharePanel.getBoundingClientRect();
+    const pillRect = handle.element
+      .querySelector<HTMLElement>('.aw-postcard-pill')
+      ?.getBoundingClientRect();
+    expect(pillRect).toBeTruthy();
+    expect(pillRect?.right ?? 9999).toBeLessThanOrEqual(shareRect.left - 4);
   });
 });

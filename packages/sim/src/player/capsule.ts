@@ -217,14 +217,36 @@ export function resetCapsule(
   state.groundNormal[2] = 1;
 }
 
-/** True if a unit surface normal is within the walkable slope limit (<= 45 deg). */
+const scratchNormal: [number, number, number] = [0, 0, 1];
+
+function normaliseUnitNormal(
+  normal: readonly [number, number, number],
+  out: [number, number, number],
+): boolean {
+  const len = Math.hypot(normal[0], normal[1], normal[2]);
+  if (!Number.isFinite(len) || len <= 1e-9) return false;
+  out[0] = normal[0] / len;
+  out[1] = normal[1] / len;
+  out[2] = normal[2] / len;
+  return Number.isFinite(out[0]) && Number.isFinite(out[1]) && Number.isFinite(out[2]);
+}
+
+function trySetWalkableGround(
+  state: CapsuleState,
+  hit: CapsuleHit,
+): hit is CapsuleHit & { hitNormal: readonly [number, number, number] } {
+  if (!hit.hitNormal || !isFiniteRingPos(hit.pos) || !isWalkableNormal(hit.hitNormal)) {
+    return false;
+  }
+  state.groundNormal[0] = scratchNormal[0];
+  state.groundNormal[1] = scratchNormal[1];
+  state.groundNormal[2] = scratchNormal[2];
+  return true;
+}
+
+/** True if a surface normal (normalised defensively) is within the walkable slope limit (<= 45 deg). */
 export function isWalkableNormal(normal: readonly [number, number, number]): boolean {
-  return (
-    Number.isFinite(normal[0]) &&
-    Number.isFinite(normal[1]) &&
-    Number.isFinite(normal[2]) &&
-    normal[2] >= MIN_WALKABLE_NORMAL_H
-  );
+  return normaliseUnitNormal(normal, scratchNormal) && scratchNormal[2] >= MIN_WALKABLE_NORMAL_H;
 }
 
 // Reusable scratch buffers so stepCapsule allocates zero objects on the hot path.
@@ -290,7 +312,7 @@ export function stepCapsule(
       scratchTo,
     );
     const probe = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-    if (probe.hitNormal && isWalkableNormal(probe.hitNormal) && isFiniteRingPos(probe.pos)) {
+    if (trySetWalkableGround(state, probe)) {
       ringPosToLocal(origin, probe.pos, circumferenceM, scratchHitLocal);
       // Only adjust vertically if the surface actually moved more than a tiny skin tolerance;
       // never move horizontally so standing on a walkable slope has strictly zero slide.
@@ -298,9 +320,6 @@ export function stepCapsule(
       if (Math.abs(dh) > SKIN_WIDTH_M * 2) {
         state.localH = scratchHitLocal[2] + SKIN_WIDTH_M;
       }
-      state.groundNormal[0] = probe.hitNormal[0];
-      state.groundNormal[1] = probe.hitNormal[1];
-      state.groundNormal[2] = probe.hitNormal[2];
       maybeRebase(state, circumferenceM);
       return;
     }
@@ -385,16 +404,15 @@ export function stepCapsule(
     }
 
     // Normalise defensively in case a Ground implementation returns a slightly non-unit normal.
-    const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
-    if (!Number.isFinite(nLen) || nLen < 1e-9) {
+    if (!normaliseUnitNormal(hit.hitNormal, scratchNormal)) {
       curS = hitS;
       curU = hitU;
       curH = hitH;
       break;
     }
-    const ns = hit.hitNormal[0] / nLen;
-    const nu = hit.hitNormal[1] / nLen;
-    const nh = hit.hitNormal[2] / nLen;
+    const ns = scratchNormal[0];
+    const nu = scratchNormal[1];
+    const nh = scratchNormal[2];
 
     const movedS = hitS - curS;
     const movedU = hitU - curU;
@@ -502,13 +520,10 @@ export function stepCapsule(
     localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
     localToRingPos(origin, curS, curU, curH - snapDist, circumferenceM, scratchTo);
     const snap = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-    if (snap.hitNormal && isWalkableNormal(snap.hitNormal) && isFiniteRingPos(snap.pos)) {
+    if (trySetWalkableGround(state, snap)) {
       ringPosToLocal(origin, snap.pos, circumferenceM, scratchHitLocal);
       curH = scratchHitLocal[2] + SKIN_WIDTH_M;
       state.grounded = true;
-      state.groundNormal[0] = snap.hitNormal[0];
-      state.groundNormal[1] = snap.hitNormal[1];
-      state.groundNormal[2] = snap.hitNormal[2];
       state.velH = 0;
     } else {
       state.grounded = false;
@@ -518,13 +533,10 @@ export function stepCapsule(
     localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
     localToRingPos(origin, curS, curU, curH - 0.02, circumferenceM, scratchTo);
     const probe = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-    if (probe.hitNormal && isWalkableNormal(probe.hitNormal) && isFiniteRingPos(probe.pos)) {
+    if (trySetWalkableGround(state, probe)) {
       ringPosToLocal(origin, probe.pos, circumferenceM, scratchHitLocal);
       curH = scratchHitLocal[2] + SKIN_WIDTH_M;
       state.grounded = true;
-      state.groundNormal[0] = probe.hitNormal[0];
-      state.groundNormal[1] = probe.hitNormal[1];
-      state.groundNormal[2] = probe.hitNormal[2];
       state.velH = 0;
     }
   }

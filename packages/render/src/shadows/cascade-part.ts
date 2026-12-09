@@ -151,8 +151,11 @@ export class CascadeShadowPart implements ShadowPart {
     }
     const casters = shadowCasters(device);
     const star = this.#star;
-    this.#starSource(ctx, star);
-    const wanted = casters.length > 0 && star.visible > 0;
+    let wanted = false;
+    if (casters.length > 0) {
+      this.#starSource(ctx, star);
+      wanted = star.visible > 0;
+    }
 
     const view = ctx.view;
     const input = this.#input;
