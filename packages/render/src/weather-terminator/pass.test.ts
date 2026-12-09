@@ -23,6 +23,13 @@ describe('TerminatorWeatherPass WGSL & lifecycle (#1278)', () => {
     expect(bodyWgsl).not.toContain('frame.viewport');
     expect(bodyWgsl).not.toContain('normalize(viewDir + sunDir)');
     expect(bodyWgsl).not.toContain('normalize(tw.sunAndGust');
+    expect(bodyWgsl).toContain('if (dims.x <= 0 || dims.y <= 0)');
+    expect(bodyWgsl).toContain('u32(max(tw.mistColor.w, 0.0) * 65535.0)');
+    expect(bodyWgsl).toContain('let forwardPhase = fwd2 * fwd2;');
+    expect(bodyWgsl).toContain('let grazingSpec = hz8 * hz8 * hz4;');
+    expect(bodyWgsl).toContain('1.0 - smoothstep(14.0, 110.0, dist)');
+    expect(bodyWgsl).not.toContain('smoothstep(110.0, 14.0');
+    expect(bodyWgsl).not.toContain('pow(');
   });
 
   it('cancels stale async init without leaking buffers, sizes coalesced viewport to internal dims, and closes standalone pass in try/finally', async () => {
@@ -33,6 +40,7 @@ describe('TerminatorWeatherPass WGSL & lifecycle (#1278)', () => {
     const scissors: [number, number, number, number][] = [];
     let endCalls = 0;
     let capturedDesc: GPURenderPassDescriptor | null = null;
+    let throwOnBegin = false;
     let throwOnDraw = false;
 
     const device = {
@@ -77,6 +85,7 @@ describe('TerminatorWeatherPass WGSL & lifecycle (#1278)', () => {
     const encoder = {
       beginRenderPass: (desc: GPURenderPassDescriptor) => {
         capturedDesc = desc;
+        if (throwOnBegin) throw new Error('simulated beginRenderPass throw');
         return {
           setPipeline: () => {},
           setBindGroup: () => {},
@@ -141,6 +150,25 @@ describe('TerminatorWeatherPass WGSL & lifecycle (#1278)', () => {
     expect(viewports).toEqual([[0, 0, 1280, 720]]);
     expect(scissors).toEqual([[0, 0, 1280, 720]]);
 
+    // 2b. Partial/non-finite targets.internalWidth/Height fall back to ctx.width/height.
+    viewports.length = 0;
+    scissors.length = 0;
+    const partialHifiCtx: HifiFrameContext = {
+      ...hifiCtx,
+      targets: {
+        views: {},
+        textures: {},
+        internalWidth: 0,
+        internalHeight: Number.NaN,
+        outputWidth: 1920,
+        outputHeight: 1080,
+        requestDepthCopy: () => {},
+      },
+    };
+    pass.encode(partialHifiCtx);
+    expect(viewports).toEqual([[0, 0, 1920, 1080]]);
+    expect(scissors).toEqual([[0, 0, 1920, 1080]]);
+
     // 3. Standalone draw throw still calls rp.end() and clears colorAttachment.view in finally.
     throwOnDraw = true;
     expect(() => pass.encode(baseCtx)).toThrow('simulated draw throw');
@@ -148,6 +176,15 @@ describe('TerminatorWeatherPass WGSL & lifecycle (#1278)', () => {
     const att = (capturedDesc as GPURenderPassDescriptor | null)
       ?.colorAttachments?.[0] as GPURenderPassColorAttachment;
     expect(att?.view).toBeUndefined();
+
+    // 4. Standalone beginRenderPass throw also clears colorAttachment.view without calling rp.end().
+    throwOnDraw = false;
+    throwOnBegin = true;
+    expect(() => pass.encode(baseCtx)).toThrow('simulated beginRenderPass throw');
+    expect(endCalls).toBe(1);
+    const attAfterBeginThrow = (capturedDesc as GPURenderPassDescriptor | null)
+      ?.colorAttachments?.[0] as GPURenderPassColorAttachment;
+    expect(attAfterBeginThrow?.view).toBeUndefined();
 
     pass.destroy();
     pass.destroy();
