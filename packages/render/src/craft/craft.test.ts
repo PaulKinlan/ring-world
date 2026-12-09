@@ -905,6 +905,20 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       // 6. Throwing buffer.destroy() calls are isolated so both buffers are destroyed cleanly.
       expect(() => pass.destroy()).not.toThrow();
       expect(destroyedLabels).toEqual(['craft.params', 'craft.trails']);
+
+      // 7. WGSL optimization contract: frame-uniform lighting, half-vector & roll trig live in vsFrame,
+      //    hull normals normalize once inside shadeCraftMetal, and fsTrail rejects v2 >= 1 before smoothsteps.
+      const fsStart = CRAFT_SHADER_WGSL.indexOf('fn fsFrame(');
+      const vsSection = CRAFT_SHADER_WGSL.slice(0, fsStart);
+      const fsSection = CRAFT_SHADER_WGSL.slice(fsStart);
+      expect(vsSection).toContain('viewSpaceSunDir()');
+      expect(vsSection).toContain('cos(roll)');
+      expect(vsSection).toContain('sin(roll)');
+      expect(vsSection).toContain('sunHWrap');
+      expect(fsSection).not.toContain('viewSpaceSunDir()');
+      expect(fsSection).not.toContain('cos(roll)');
+      expect(fsSection).not.toContain('sin(roll)');
+      expect(fsSection).toContain('if (v2 >= 1.0) {\n      discard;\n    }');
     } finally {
       vi.unstubAllGlobals();
     }
