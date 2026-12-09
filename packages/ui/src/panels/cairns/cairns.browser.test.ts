@@ -78,7 +78,10 @@ afterEach(() => {
   cleanupRoot = null;
 });
 
-function mountTestUi(viewPose?: Partial<ViewState>): {
+function mountTestUi(
+  viewPose?: Partial<ViewState>,
+  opts?: { omitReadViewSnapshot?: boolean },
+): {
   root: HTMLElement;
   copied: string[];
   exitLockCount: { count: number };
@@ -113,19 +116,23 @@ function mountTestUi(viewPose?: Partial<ViewState>): {
     releaseGameInput() {
       releaseInputCount.count++;
     },
-    readViewSnapshot(out) {
-      out.ts0 = viewPose?.ts0 ?? 0;
-      out.s = viewPose?.s ?? 10;
-      out.u = viewPose?.u ?? 0;
-      out.h = viewPose?.h ?? 2;
-      out.yaw = viewPose?.yaw ?? 0;
-      out.pitch = viewPose?.pitch ?? 0;
-      out.fovRad = viewPose?.fovRad ?? 1.2;
-      out.tick = 1;
-      out.timeS = 100;
-      out.mode = 0;
-      return true;
-    },
+    ...(opts?.omitReadViewSnapshot
+      ? {}
+      : {
+          readViewSnapshot(out: ViewState) {
+            out.ts0 = viewPose?.ts0 ?? 0;
+            out.s = viewPose?.s ?? 10;
+            out.u = viewPose?.u ?? 0;
+            out.h = viewPose?.h ?? 2;
+            out.yaw = viewPose?.yaw ?? 0;
+            out.pitch = viewPose?.pitch ?? 0;
+            out.fovRad = viewPose?.fovRad ?? 1.2;
+            out.tick = 1;
+            out.timeS = 100;
+            out.mode = 0;
+            return true;
+          },
+        }),
   };
 
   const cairnsPanel = discoverPanels().find((p) => p.id === 'cairns');
@@ -382,5 +389,111 @@ describe('ui/panels/cairns (Chromium)', () => {
     } finally {
       document.removeEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady);
     }
+  });
+
+  it('mounts .aw-cairn-markers-layer directly on .aw-ui outside .aw-panel backdrop-filter, honors .aw-clean, and cleans up on destroy (#988)', () => {
+    const { root } = mountTestUi({ ts0: 0, s: 10, u: 0, h: 2, yaw: 0, pitch: 0 });
+    dispatchCairns({
+      active: true,
+      cairns: [makeCairnItem('layer-cairn', { pos: { ts0: 1, s: 20, u: 0, h: 2 } })],
+      counts: { trail: 1, maxTrail: 64, beacon: 0, maxBeacon: 16 },
+    });
+
+    const uiHost = root.querySelector<HTMLElement>('.aw-ui');
+    const panelEl = root.querySelector<HTMLElement>('.aw-p-cairns');
+    const layer = root.querySelector<HTMLElement>('.aw-cairn-markers-layer');
+    expect(uiHost).not.toBeNull();
+    expect(panelEl).not.toBeNull();
+    expect(layer).not.toBeNull();
+    if (!uiHost || !panelEl || !layer) return;
+
+    // Layer must sit directly on `.aw-ui`, NOT inside `.aw-panel` whose `backdrop-filter`
+    // would shrink the `position: fixed; inset: 0` containing block to the corner button.
+    expect(layer.parentElement).toBe(uiHost);
+    expect(layer.closest('.aw-panel')).toBeNull();
+
+    const layerRect = layer.getBoundingClientRect();
+    const panelRect = panelEl.getBoundingClientRect();
+    expect(layerRect.left).toBeLessThanOrEqual(1);
+    expect(layerRect.top).toBeLessThanOrEqual(1);
+    expect(layerRect.width).toBeGreaterThanOrEqual(window.innerWidth - 1);
+    expect(layerRect.height).toBeGreaterThanOrEqual(window.innerHeight - 1);
+    expect(layerRect.height).toBeGreaterThan(panelRect.height * 2);
+    expect(panelRect.top).toBeGreaterThan(layerRect.top + 10);
+
+    // Clean view (.aw-ui.aw-clean) hides the marker layer cleanly.
+    uiHost.classList.add('aw-clean');
+    expect(getComputedStyle(layer).display).toBe('none');
+    uiHost.classList.remove('aw-clean');
+    expect(getComputedStyle(layer).display).not.toBe('none');
+
+    // Deactivation hides the layer; re-activation shows it again.
+    dispatchCairns({ active: false, readView: null });
+    expect(layer.hidden).toBe(true);
+    dispatchCairns({
+      active: true,
+      cairns: [makeCairnItem('layer-cairn', { pos: { ts0: 1, s: 20, u: 0, h: 2 } })],
+    });
+    expect(layer.hidden).toBe(false);
+
+    // Panel destroy() removes the detached marker layer from `.aw-ui`.
+    cleanupHandle?.destroy();
+    cleanupHandle = null;
+    expect(layer.isConnected).toBe(false);
+    expect(root.querySelector('.aw-cairn-markers-layer')).toBeNull();
+  });
+
+  it('projects markers standalone via SignalCairnsPanelDetail.readView when api.readViewSnapshot is omitted (#988)', async () => {
+    const { root } = mountTestUi(undefined, { omitReadViewSnapshot: true });
+    let yaw = 0;
+    let reads = 0;
+    const standaloneReadView = (out: ViewState): boolean => {
+      reads++;
+      out.ts0 = 0;
+      out.s = 10;
+      out.u = 0;
+      out.h = 2;
+      out.yaw = yaw;
+      out.pitch = 0;
+      out.fovRad = 1.2;
+      out.tick = 10;
+      out.timeS = 10;
+      out.mode = 0;
+      return true;
+    };
+
+    dispatchCairns({
+      active: true,
+      cairns: [makeCairnItem('solo-cairn', { pos: { ts0: 1, s: 20, u: 0, h: 2 } })],
+      counts: { trail: 1, maxTrail: 64, beacon: 0, maxBeacon: 16 },
+      readView: standaloneReadView,
+    });
+
+    const btn = root.querySelector<HTMLButtonElement>(
+      '.aw-cairn-marker[data-cairn-id="solo-cairn"]',
+    );
+    expect(btn).not.toBeNull();
+    expect(btn?.hidden).toBe(false);
+    expect(btn?.dataset.offscreen).toBe('false');
+    const initialX = Number(btn?.dataset.x);
+    expect(initialX).toBeGreaterThan(window.innerWidth * 0.35);
+    expect(initialX).toBeLessThan(window.innerWidth * 0.65);
+
+    // Rotate yaw and wait for rAF loop to re-project via detail.readView.
+    yaw = 0.25;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    const rotatedX = Number(btn?.dataset.x);
+    expect(Math.abs(rotatedX - initialX)).toBeGreaterThan(20);
+
+    // Deactivation clears readView and stops the rAF loop.
+    dispatchCairns({ active: false, readView: null });
+    const readsAfterStop = reads;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    expect(reads).toBe(readsAfterStop);
+    expect(btn?.hidden).toBe(true);
   });
 });

@@ -1,4 +1,6 @@
+import { emptyViewState, type ViewState } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { DEFAULT_FOV_RAD } from '@arcward/sim';
 import { SIGNAL_CAIRNS_EVENT, SIGNAL_CAIRNS_READY_EVENT } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -37,6 +39,7 @@ describe('cairns boot integration (#959)', () => {
     const events: Array<{
       active?: boolean;
       arrivalPreview?: { kind: string; label: string } | null;
+      readView?: ((out: ViewState) => boolean) | null;
     }> = [];
     doc.addEventListener(SIGNAL_CAIRNS_EVENT, (ev) => {
       events.push((ev as CustomEvent).detail);
@@ -81,13 +84,16 @@ describe('cairns boot integration (#959)', () => {
         arrivalPreview: { kind: 'beacon' },
       });
 
-      // 2. Late UI mount dispatches SIGNAL_CAIRNS_READY_EVENT and receives an immediate replay.
+      // 2. Late UI mount dispatches SIGNAL_CAIRNS_READY_EVENT and receives an immediate replay
+      // including the standalone readView callback (#988).
       const beforeReady = events.length;
       doc.dispatchEvent(new CustomEvent(SIGNAL_CAIRNS_READY_EVENT));
       expect(events.length).toBeGreaterThan(beforeReady);
       expect(events.at(-1)?.arrivalPreview?.kind).toBe('beacon');
+      const replayReadView = events.at(-1)?.readView;
+      expect(typeof replayReadView).toBe('function');
 
-      // 3. Hot-swapping rings clears the stale arrival banner cleanly.
+      // 3. Hot-swapping rings clears the stale arrival banner cleanly and populates fallback pose.
       const swapSpec = ringSpecFromName('bishop').spec;
       for (const listener of ringListeners) {
         listener({
@@ -98,7 +104,7 @@ describe('cairns boot integration (#959)', () => {
             flags: ['signal-cairns'],
           },
           spawn: { ts0: 0, s: 0, u: 0, h: 2 },
-          look: [0, 0],
+          look: [0.3, -0.1],
           timeS: 0,
           mode: 'walk',
           fromClass: 'great',
@@ -109,6 +115,18 @@ describe('cairns boot integration (#959)', () => {
       await vi.waitFor(() => {
         expect(events.at(-1)?.arrivalPreview ?? null).toBeNull();
       });
+
+      const viewOut = emptyViewState();
+      expect(replayReadView?.(viewOut)).toBe(true);
+      expect(viewOut.h).toBe(2);
+      expect(viewOut.yaw).toBeCloseTo(0.3, 6);
+      expect(viewOut.pitch).toBeCloseTo(-0.1, 6);
+      expect(viewOut.fovRad).toBe(DEFAULT_FOV_RAD);
+
+      stop?.();
+      expect(events.at(-1)?.active).toBe(false);
+      expect(events.at(-1)?.readView).toBeNull();
+      expect(replayReadView?.(viewOut)).toBe(false);
     } finally {
       stop?.();
     }

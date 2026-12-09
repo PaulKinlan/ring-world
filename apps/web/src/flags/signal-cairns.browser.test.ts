@@ -90,7 +90,10 @@ function createFakeApp(initialPos: RingPos) {
   };
 }
 
-function createFakeUiApi(harness: ReturnType<typeof createFakeApp>): UiApi {
+function createFakeUiApi(
+  harness: ReturnType<typeof createFakeApp>,
+  opts?: { omitReadViewSnapshot?: boolean },
+): UiApi {
   return {
     presets: [{ id: 'ringlet', name: 'Ringlet' }],
     initial: {
@@ -113,21 +116,25 @@ function createFakeUiApi(harness: ReturnType<typeof createFakeApp>): UiApi {
     setTimeScale() {},
     setTimeOfDay() {},
     setMode() {},
-    readViewSnapshot(out) {
-      const live = harness.app.readLiveView();
-      if (!live) return false;
-      out.ts0 = live.pos.ts0;
-      out.s = live.pos.s;
-      out.u = live.pos.u;
-      out.h = live.pos.h;
-      out.yaw = 0;
-      out.pitch = 0;
-      out.fovRad = 1.2;
-      out.tick = live.tick;
-      out.timeS = 100;
-      out.mode = 0;
-      return true;
-    },
+    ...(opts?.omitReadViewSnapshot
+      ? {}
+      : {
+          readViewSnapshot(out) {
+            const live = harness.app.readLiveView();
+            if (!live) return false;
+            out.ts0 = live.pos.ts0;
+            out.s = live.pos.s;
+            out.u = live.pos.u;
+            out.h = live.pos.h;
+            out.yaw = 0;
+            out.pitch = 0;
+            out.fovRad = 1.2;
+            out.tick = live.tick;
+            out.timeS = 100;
+            out.mode = 0;
+            return true;
+          },
+        }),
   };
 }
 
@@ -316,6 +323,90 @@ describe('flags/signal-cairns end-to-end (Chromium)', () => {
     expect(marker).not.toBeNull();
     expect(marker?.hidden).toBe(false);
     expect(marker?.textContent).toContain('Here · Shelter · 40 m · [Relay]');
+
+    activeCtrl.stop();
+    activeCtrl = null;
+    store.dispose();
+  });
+
+  it('projects cairn markers standalone without api.readViewSnapshot (readLiveView + readCurrentView fallback) across the full viewport (#988)', async () => {
+    const spawnPos: RingPos = { ts0: 1, s: 10, u: 0, h: 2 };
+    const placePos: RingPos = { ts0: 3, s: 10, u: 0, h: 2 };
+    const harness = createFakeApp(spawnPos);
+    let liveEnabled = true;
+    const origReadLive = harness.app.readLiveView;
+    const standaloneApp = {
+      ...harness.app,
+      readLiveView: () => (liveEnabled ? origReadLive() : null),
+    };
+
+    const root = document.createElement('div');
+    root.style.position = 'fixed';
+    root.style.inset = '0';
+    root.style.width = '1280px';
+    root.style.height = '720px';
+    document.body.append(root);
+    activeRoot = root;
+
+    // Omit api.readViewSnapshot to mirror standalone ?flags=signal-cairns (without ?flags=ui-atlas-and-waypoints).
+    const api = createFakeUiApi(harness, { omitReadViewSnapshot: true });
+    expect(api.readViewSnapshot).toBeUndefined();
+    const cairnsPanel = discoverPanels().find((p) => p.id === 'cairns');
+    expect(cairnsPanel).toBeDefined();
+    activeUi = mountUi(root, api, { panels: cairnsPanel ? [cairnsPanel] : [] });
+
+    const testDbName = `arcward-cairns-standalone-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const store = createCairnStore({
+      dbName: testDbName,
+      debounceMs: 0,
+      getOpfsRoot: null,
+      eventTarget: null,
+    });
+    activeCtrl = attachSignalCairns(standaloneApp, {
+      store,
+      initialSpawnAnchor: spawnPos,
+      origin: 'https://arcward.app',
+    });
+    await activeCtrl.ready;
+
+    // Place a cairn 128 m spinward, then step back to spawn looking straight at it.
+    harness.moveTo(placePos, 20);
+    document.dispatchEvent(
+      new CustomEvent('arcward:signal-cairns-action', {
+        detail: {
+          type: 'place',
+          kind: 'trail',
+          phrase: { direction: 'spinward', subject: 'overlook', distance: '200m', glyph: 'star' },
+        },
+      }),
+    );
+    harness.moveTo(spawnPos, 25);
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+
+    const layer = root.querySelector<HTMLElement>('.aw-cairn-markers-layer');
+    expect(layer).not.toBeNull();
+    expect(layer?.parentElement).toBe(root.querySelector('.aw-ui'));
+    expect(layer?.closest('.aw-panel')).toBeNull();
+
+    const marker = root.querySelector<HTMLButtonElement>('.aw-cairn-marker[data-kind="trail"]');
+    expect(marker).not.toBeNull();
+    expect(marker?.hidden).toBe(false);
+    expect(marker?.dataset.offscreen).toBe('false');
+    const liveX = Number(marker?.dataset.x);
+    expect(liveX).toBeGreaterThan(window.innerWidth * 0.35);
+    expect(liveX).toBeLessThan(window.innerWidth * 0.65);
+
+    // Disable readLiveView (copy-fallback mode) and verify readCurrentView still projects cleanly.
+    liveEnabled = false;
+    harness.moveTo({ ts0: 2, s: 10, u: 15, h: 2 }, 30);
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    expect(marker?.hidden).toBe(false);
+    const fallbackX = Number(marker?.dataset.x);
+    expect(Math.abs(fallbackX - liveX)).toBeGreaterThan(20);
 
     activeCtrl.stop();
     activeCtrl = null;
