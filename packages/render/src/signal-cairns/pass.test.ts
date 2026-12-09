@@ -429,4 +429,144 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     expect(destroyCalls).toBe(1);
     expect(() => pass.destroy()).not.toThrow();
   });
+
+  it('specializes (kindMode, reducedMotion, hasCharge) pipelines lazily and guards against destroy() races', async () => {
+    const ring = debugRing();
+    const deferredResolvers: Array<() => void> = [];
+    let holdDeferred = false;
+
+    const rpEncoder = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const sharedEncoder = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+    const asyncDescs: GPURenderPipelineDescriptor[] = [];
+    const device = {
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({ label: desc.label })),
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        asyncDescs.push(desc);
+        if (holdDeferred) {
+          await new Promise<void>((resolve) => {
+            deferredResolvers.push(resolve);
+          });
+        }
+        return {
+          label: desc.label,
+          depthCompare: desc.depthStencil?.depthCompare,
+          vertexConstants: desc.vertex.constants,
+          fragmentConstants: desc.fragment?.constants,
+        };
+      }),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('override CAIRN_KIND_MODE: u32 = 0u;');
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('override CAIRN_REDUCED_MOTION: bool = false;');
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('override CAIRN_HAS_CHARGE: bool = true;');
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('fn stoneBoxEdge');
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('metaGlowFade');
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('stoneLitFade');
+
+    const pass = createSignalCairnsPass() as SignalCairnsPass;
+    await pass.init(device, ring);
+    pass.setActive(true);
+    expect(asyncDescs.length).toBe(2);
+
+    // Default (mixed, reducedMotion=false, hasCharge=true) hits pre-warmed base slot with 0 new compiles.
+    pass.setCairns([
+      { kind: 'cairn', pos: { ts0: 0, s: 80, u: 0, h: 0 }, charge: 0.7 },
+      { kind: 'beacon', pos: { ts0: 0, s: 90, u: 0, h: 0 }, charge: 0.9 },
+    ]);
+    pass.encode(makeCtx(rpEncoder));
+    expect(asyncDescs.length).toBe(2);
+    expect(rpEncoder.setPipeline.mock.calls.at(-1)?.[0]).toMatchObject({ label: 'signal-cairns' });
+
+    // Cairn-only charged batch triggers async warm for k1-r0-c1 while using fallback on the first frame.
+    pass.setCairns([{ kind: 'cairn', pos: { ts0: 0, s: 80, u: 0, h: 0 }, charge: 0.8 }]);
+    pass.encode(makeCtx(rpEncoder));
+    expect(rpEncoder.setPipeline.mock.calls.at(-1)?.[0]).toMatchObject({ label: 'signal-cairns' });
+
+    // Duplicate call before promise settles does not double-schedule.
+    pass.encode(makeCtx(rpEncoder));
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(asyncDescs.length).toBe(4);
+    const cairnDesc = asyncDescs[2];
+    expect(cairnDesc).toBeDefined();
+    if (!cairnDesc) return;
+    expect(cairnDesc.label).toBe('signal-cairns-k1-r0-c1');
+    expect(cairnDesc.vertex.constants).toEqual({
+      CAIRN_KIND_MODE: 1,
+      CAIRN_REDUCED_MOTION: 0,
+      CAIRN_HAS_CHARGE: 1,
+    });
+    expect(cairnDesc.fragment?.constants).toEqual({
+      CAIRN_KIND_MODE: 1,
+      CAIRN_HAS_CHARGE: 1,
+    });
+    expect(cairnDesc.fragment?.constants).not.toHaveProperty('CAIRN_REDUCED_MOTION');
+
+    // Subsequent standalone & readOnlyDepth sharedColorPass draws switch onto specialized pipelines.
+    pass.encode(makeCtx(rpEncoder));
+    expect(rpEncoder.setPipeline.mock.calls.at(-1)?.[0]).toMatchObject({
+      label: 'signal-cairns-k1-r0-c1',
+    });
+    pass.encode(
+      makeCtx(rpEncoder, {
+        sharedColorPass: {
+          encoder: sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      }),
+    );
+    expect(sharedEncoder.setPipeline.mock.calls.at(-1)?.[0]).toMatchObject({
+      label: 'signal-cairns-k1-r0-c1 (ro-depth)',
+      depthCompare: 'always',
+    });
+
+    // Beacon-only, reducedMotion=true, charge=0 warms k2-r1-c0 and ignores stale resolves after destroy().
+    holdDeferred = true;
+    pass.setReducedMotion(true);
+    pass.setCairns([{ kind: 'beacon', pos: { ts0: 0, s: 120, u: 0, h: 0 }, charge: 0 }]);
+    pass.encode(makeCtx(rpEncoder));
+    expect(asyncDescs.length).toBe(5);
+    const beaconDesc = asyncDescs[4];
+    expect(beaconDesc).toBeDefined();
+    if (!beaconDesc) return;
+    expect(beaconDesc.vertex.constants).toEqual({
+      CAIRN_KIND_MODE: 2,
+      CAIRN_REDUCED_MOTION: 1,
+      CAIRN_HAS_CHARGE: 0,
+    });
+    expect(beaconDesc.fragment?.constants).toEqual({
+      CAIRN_KIND_MODE: 2,
+      CAIRN_HAS_CHARGE: 0,
+    });
+
+    pass.destroy();
+    holdDeferred = false;
+    await pass.init(device, ring);
+    pass.setActive(true);
+    pass.setReducedMotion(true);
+    pass.setCairns([{ kind: 'beacon', pos: { ts0: 0, s: 120, u: 0, h: 0 }, charge: 0 }]);
+    // Resolve stale k2-r1-c0 async compile from before destroy() -> must NOT populate new init slot.
+    deferredResolvers.shift()?.();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    pass.encode(makeCtx(rpEncoder));
+    expect(rpEncoder.setPipeline.mock.calls.at(-1)?.[0]).toMatchObject({ label: 'signal-cairns' });
+    pass.destroy();
+  });
 });
