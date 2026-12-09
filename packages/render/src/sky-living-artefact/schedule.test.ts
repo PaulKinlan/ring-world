@@ -255,4 +255,65 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
       }
     }
   });
+
+  it('applies conditionOverride identically to ring.condition across thrusters, beacons, and faults (#937)', () => {
+    for (const lightKind of ['squares', 'artificial'] as const) {
+      const pristine = makeTestRing({
+        seed: 5659365706050884342n,
+        condition: 'pristine',
+        lightKind,
+        artCondition: 0.2,
+      });
+      const wrecked = makeTestRing({
+        seed: 5659365706050884342n,
+        condition: 'wrecked',
+        lightKind,
+        artCondition: 0.2,
+      });
+      const poolsOverride = createSignalPools();
+      const poolsDirect = createSignalPools();
+
+      const cOverride = evaluateSignalsInto(pristine, 0, 0, 0, 20, 7.25, poolsOverride, 'wrecked');
+      const cDirect = evaluateSignalsInto(wrecked, 0, 0, 0, 20, 7.25, poolsDirect);
+
+      expect(cOverride).toBe(cDirect);
+      expect(poolsOverride.thrusterCount).toBe(poolsDirect.thrusterCount);
+      expect(poolsOverride.ventCount).toBe(poolsDirect.ventCount);
+      expect(poolsOverride.beaconCount).toBe(poolsDirect.beaconCount);
+      expect(poolsOverride.faultCount).toBe(poolsDirect.faultCount);
+      expect(poolsOverride.thrusters).toEqual(poolsDirect.thrusters);
+      expect(poolsOverride.vents).toEqual(poolsDirect.vents);
+      expect(poolsOverride.beacons).toEqual(poolsDirect.beacons);
+      expect(poolsOverride.faults).toEqual(poolsDirect.faults);
+    }
+  });
+
+  it('guards extreme plate period/count overflow and extreme altitude without producing NaN slots (#937)', () => {
+    const base = makeTestRing({ condition: 'wrecked', lightKind: 'squares' });
+    const extremePlates: RingSpec = {
+      ...base,
+      light: {
+        kind: 'squares',
+        plates: {
+          count: 1e12,
+          plateRadiusM: base.radiusM * 0.24,
+          angularLength: 0.01,
+          periodS: 1e-300,
+          phase: 0,
+        },
+      },
+    };
+    const pools = createSignalPools();
+    evaluateSignalsInto(extremePlates, 0, 0, 0, 10, 12.5, pools);
+    expect(pools.thrusterCount).toBe(0);
+    for (let i = 0; i < pools.beaconCount; i++) {
+      const b = pools.beacons[i];
+      expect(Number.isFinite(b?.r)).toBe(true);
+      expect(Number.isFinite(b?.g)).toBe(true);
+      expect(Number.isFinite(b?.b)).toBe(true);
+    }
+
+    const tinyRadius: RingSpec = { ...base, radiusM: 1e-300 };
+    expect(evaluateSignalsInto(tinyRadius, 0, 0, 0, 1e20, 10, pools)).toBe(0);
+  });
 });

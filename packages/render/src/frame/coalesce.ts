@@ -49,8 +49,7 @@ export class ColorPassCoalescer {
     hasDepth: false,
   };
   readonly #passProxy: GPURenderPassEncoder;
-  readonly #encoderProxy: GPUCommandEncoder;
-  readonly #wrappedFlushOps = new Map<string | symbol, (...args: unknown[]) => unknown>();
+  readonly #encoderWrapper: GPUCommandEncoder;
 
   constructor() {
     this.#passProxy = {
@@ -182,68 +181,124 @@ export class ColorPassCoalescer {
       return this.#activePass;
     };
 
-    const flushMethods = [
-      'beginComputePass',
-      'copyBufferToBuffer',
-      'copyBufferToTexture',
-      'copyTextureToBuffer',
-      'copyTextureToTexture',
-      'clearBuffer',
-      'resolveQuerySet',
-      'pushDebugGroup',
-      'popDebugGroup',
-      'insertDebugMarker',
-      'finish',
-    ] as const;
-    for (const name of flushMethods) {
-      this.#wrappedFlushOps.set(name, (...args: unknown[]) => {
-        this.flush();
-        const enc = this.#rawEncoder;
-        if (!enc) {
-          throw new Error('ColorPassCoalescer encoder wrapper used outside an active frame');
-        }
-        const fn = Reflect.get(enc, name, enc) as (...a: unknown[]) => unknown;
-        return fn.apply(enc, args);
-      });
-    }
-
-    const beginRenderPass = (descriptor: GPURenderPassDescriptor): GPURenderPassEncoder => {
+    const rawEncoder = (): GPUCommandEncoder => {
       const enc = this.#rawEncoder;
-      const colorView = this.#colorView;
-      const depthView = this.#depthView;
-      if (!enc || !colorView || !depthView) {
+      if (!enc) {
         throw new Error('ColorPassCoalescer encoder wrapper used outside an active frame');
       }
-      this.flush();
-      if (this.#deferEligible && isCoalesceableDescriptor(descriptor, colorView, depthView)) {
-        const pass = enc.beginRenderPass(descriptor);
-        this.#activePass = pass;
-        this.#activeEnded = false;
-        this.#activeHasDepth = descriptor.depthStencilAttachment != null;
-        this.#debugGroupDepth = 0;
-        return this.#passProxy;
-      }
-      return enc.beginRenderPass(descriptor);
+      return enc;
     };
 
-    this.#encoderProxy = new Proxy({} as GPUCommandEncoder, {
-      get: (_target, prop) => {
-        if (prop === 'beginRenderPass') return beginRenderPass;
-        const wrapped = this.#wrappedFlushOps.get(prop);
-        if (wrapped) return wrapped;
+    const flushAndRaw = (): GPUCommandEncoder => {
+      this.flush();
+      return rawEncoder();
+    };
+
+    // Direct monomorphic wrapper object (zero JS Proxy traps, zero rest-args allocations,
+    // zero Reflect.get / Function.prototype.apply overhead on per-frame encoder calls, #736).
+    this.#encoderWrapper = {
+      get label(): string {
+        return rawEncoder().label;
+      },
+      set label(v: string) {
+        rawEncoder().label = v;
+      },
+      beginRenderPass: (descriptor: GPURenderPassDescriptor): GPURenderPassEncoder => {
         const enc = this.#rawEncoder;
-        if (!enc) {
+        const colorView = this.#colorView;
+        const depthView = this.#depthView;
+        if (!enc || !colorView || !depthView) {
           throw new Error('ColorPassCoalescer encoder wrapper used outside an active frame');
         }
-        const value: unknown = Reflect.get(enc, prop, enc);
-        return typeof value === 'function' ? value.bind(enc) : value;
+        this.flush();
+        if (this.#deferEligible && isCoalesceableDescriptor(descriptor, colorView, depthView)) {
+          const pass = enc.beginRenderPass(descriptor);
+          this.#activePass = pass;
+          this.#activeEnded = false;
+          this.#activeHasDepth = descriptor.depthStencilAttachment != null;
+          this.#debugGroupDepth = 0;
+          return this.#passProxy;
+        }
+        return enc.beginRenderPass(descriptor);
       },
-      set: (_target, prop, value) => {
-        const enc = this.#rawEncoder;
-        if (!enc) return false;
-        return Reflect.set(enc, prop, value, enc);
+      beginComputePass: (descriptor?: GPUComputePassDescriptor): GPUComputePassEncoder => {
+        const enc = flushAndRaw();
+        return descriptor !== undefined ? enc.beginComputePass(descriptor) : enc.beginComputePass();
       },
-    });
+      copyBufferToBuffer: (
+        source: GPUBuffer,
+        sourceOffsetOrDest: GPUSize64 | GPUBuffer,
+        destOrSize?: GPUBuffer | GPUSize64,
+        destinationOffset?: GPUSize64,
+        size?: GPUSize64,
+      ): undefined => {
+        const enc = flushAndRaw();
+        if (typeof sourceOffsetOrDest === 'number') {
+          if (size !== undefined) {
+            return enc.copyBufferToBuffer(
+              source,
+              sourceOffsetOrDest,
+              destOrSize as GPUBuffer,
+              destinationOffset as GPUSize64,
+              size,
+            );
+          }
+          return enc.copyBufferToBuffer(
+            source,
+            sourceOffsetOrDest,
+            destOrSize as GPUBuffer,
+            destinationOffset as GPUSize64,
+          );
+        }
+        if (destOrSize !== undefined) {
+          return enc.copyBufferToBuffer(source, sourceOffsetOrDest, destOrSize as GPUSize64);
+        }
+        return enc.copyBufferToBuffer(source, sourceOffsetOrDest);
+      },
+      copyBufferToTexture: (
+        source: GPUTexelCopyBufferInfo,
+        destination: GPUTexelCopyTextureInfo,
+        copySize: GPUExtent3DStrict,
+      ): undefined => flushAndRaw().copyBufferToTexture(source, destination, copySize),
+      copyTextureToBuffer: (
+        source: GPUTexelCopyTextureInfo,
+        destination: GPUTexelCopyBufferInfo,
+        copySize: GPUExtent3DStrict,
+      ): undefined => flushAndRaw().copyTextureToBuffer(source, destination, copySize),
+      copyTextureToTexture: (
+        source: GPUTexelCopyTextureInfo,
+        destination: GPUTexelCopyTextureInfo,
+        copySize: GPUExtent3DStrict,
+      ): undefined => flushAndRaw().copyTextureToTexture(source, destination, copySize),
+      clearBuffer: (buffer: GPUBuffer, offset?: GPUSize64, size?: GPUSize64): undefined => {
+        const enc = flushAndRaw();
+        if (size !== undefined) return enc.clearBuffer(buffer, offset, size);
+        if (offset !== undefined) return enc.clearBuffer(buffer, offset);
+        return enc.clearBuffer(buffer);
+      },
+      resolveQuerySet: (
+        querySet: GPUQuerySet,
+        firstQuery: GPUSize32,
+        queryCount: GPUSize32,
+        destination: GPUBuffer,
+        destinationOffset: GPUSize64,
+      ): undefined =>
+        flushAndRaw().resolveQuerySet(
+          querySet,
+          firstQuery,
+          queryCount,
+          destination,
+          destinationOffset,
+        ),
+      pushDebugGroup: (groupLabel: string): undefined => flushAndRaw().pushDebugGroup(groupLabel),
+      popDebugGroup: (): undefined => flushAndRaw().popDebugGroup(),
+      insertDebugMarker: (markerLabel: string): undefined =>
+        flushAndRaw().insertDebugMarker(markerLabel),
+      finish: (descriptor?: GPUCommandBufferDescriptor): GPUCommandBuffer => {
+        const enc = flushAndRaw();
+        return descriptor !== undefined ? enc.finish(descriptor) : enc.finish();
+      },
+    } as GPUCommandEncoder;
   }
 
   /** Starts a frame and returns the wrapped encoder to assign to `ctx.encoder`. */
@@ -262,7 +317,7 @@ export class ColorPassCoalescer {
     this.#debugGroupDepth = 0;
     this.#sharedSlot.encoder = undefined as unknown as GPURenderPassEncoder;
     this.#sharedSlot.hasDepth = false;
-    return this.#encoderProxy;
+    return this.#encoderWrapper;
   }
 
   /** Marks whether `beginRenderPass` calls during the upcoming pass may remain open after `end()`. */

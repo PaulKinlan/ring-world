@@ -82,4 +82,17 @@ describe('readMotion', () => {
     expect(readMotion(views, m)).toBe(false);
     expect(m.heightM).toBe(42);
   });
+
+  it('sanitizes non-finite snapshot height and retains wrapped negative int32 sequences (#930)', () => {
+    const views = snapshotViews(new ArrayBuffer(VIEW_SNAPSHOT_BYTES));
+    const state = emptyViewState();
+    Object.assign(state, { h: Number.NaN, prevH: 0, s: 1, prevS: 0 });
+    writeView(views, state);
+    Atomics.store(views.i32, 0, -2); // wrapped even sequence (< 0)
+    const m = emptyMotion();
+    expect(readMotion(views, m)).toBe(true);
+    expect(m.seq).toBe(-2);
+    expect(Number.isFinite(m.heightM)).toBe(true);
+    expect(m.heightM).toBe(0);
+  });
 });

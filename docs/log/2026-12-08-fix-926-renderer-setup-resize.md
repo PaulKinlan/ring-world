@@ -1,19 +1,18 @@
-# Session Log — 2026-12-08 — Fix `Renderer.resize()` non-finite inputs & `Renderer.#setup()` partial GPU leaks (`#926` PR 2/2)
+# Session Log — 2026-12-08 — Follow-up rollback guards for `Renderer.#setup()` (`onDevice`, `#initPasses`, mid-init `destroy()`, Refs `#926`)
 
-- **Tool/model:** Antigravity (`render-taa`), finishing PR 2/2 for `#926` cleanly behind `PR #925` (`c0eac24`) and disjoint from `PR #933` (`packages/render/src/worker.ts`, PR 1/2).
-- **Files changed:**
+- **Tool/model:** Antigravity (`render-taa`), following up cleanly on `origin/main@0f92932` (`PR #949`, which closed `#926` with `Renderer.resize()` and synchronous `#setup()` allocation rollback but left `onDevice`, `await #initPasses(gen)`, and post-await `#destroyed` outside the `try / catch`).
+- **Files changed (delta vs `origin/main`):**
   - `packages/render/src/frame/renderer.ts`:
-    - Added `sanitizeDimension()` and `sanitizeMaxDim()` so constructor `opts.size?.width`/`height` fall back cleanly to `640`/`360` and clamp to `[1, 8192]` instead of accepting `NaN`, non-finite, or `<= 0` bounds, and guarded `#setup()` initial `CanvasOutput.resize()` with `this.#width > 0 && this.#height > 0`.
-    - Updated `Renderer.resize(width, height, dpr)` to ignore non-finite or `<= 0` `width`/`height`/`dpr` inputs without mutating existing valid `#width`/`#height`/`#out`, while clamping valid dimensions against `sanitizeMaxDim(this.#gpu?.device.limits.maxTextureDimension2D)`.
-    - Wrapped `Renderer.#setup()` (`CanvasOutput` / `TextureOutput`, `#uniformBuffer`, `ToneMap`, `GpuTimer`, `onDevice`, `#initPasses`, and post-await `#destroyed` check) in `try / catch`, isolating secondary cleanup (`#teardown()` and `device.destroy()`) inside inner `try / catch` blocks and clearing `#gpu` on rollback so GPU resources are freed and `device.lost` never triggers spurious `#onLost` recovery.
-  - `packages/render/src/frame/renderer.test.ts`: Added 6 Node TDD unit tests covering constructor `opts.size` sanitization (`NaN`/`-5` fallback, `20000x10000` clamp), non-finite/`<= 0` `resize()` preservation + `maxTextureDimension2D: NaN` fallback, `CanvasOutput` configure error, `#uniformBuffer` OOM + secondary `device.destroy()` throw isolation, `ToneMap` pipeline OOM, `GpuTimer` OOM + `onDevice` throw (verifying `device.lost` triggers zero spurious recovery), and `destroy()` mid-`#initPasses()`.
+    - Extended `Renderer.#setup()`'s `try / catch` block across `this.uniforms.resetHistory()`, `this.#opts.onDevice?.(gpu)`, `await this.#initPasses(gen)`, and a post-await `if (this.#destroyed)` check (rejecting with `'renderer destroyed during start'`, consistent with post-`createGpu` destruction).
+    - On rollback, captures `owned = !this.#destroyed || this.#gpu === gpu`, clears `this.#gpu = null` BEFORE destroying resources so resolving `device.lost` cannot trigger spurious `#onLost` recovery, destroys `timer`, `uniformBuffer`, and `out` once each inside isolated `try / catch` blocks before running `#teardown()` and `device.destroy()` (avoiding double-destroy when `destroy()` already ran mid-`#initPasses()`).
+  - `packages/render/src/frame/renderer.test.ts`: Preserved all 4 existing `#949` tests and added 2 regression tests covering (1) `onDevice()` throw rolling back `timer`, buffers, `CanvasOutput`, and `GPUDevice` with isolated secondary `device.destroy()` throw and zero spurious `#onLost` recovery / `onFatal`, and (2) `destroy()` called while `await #initPasses()` is pending rejecting `start()` cleanly with exact single `device.destroy()`.
   - `docs/log/2026-12-08-fix-926-renderer-setup-resize.md`: This log.
 
 ## Verification (post-final-edit)
 
 - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl`)
 - `pnpm --filter @arcward/render exec biome check src/frame/renderer.ts src/frame/renderer.test.ts`: PASS (`2` files, `0` issues)
-- `TURBO_SCM_BASE=origin/main pnpm turbo run typecheck lint --affected`: PASS (`4/4` tasks; `@arcward/render` `338` files, `@arcward/web` `166` files)
-- `pnpm --filter @arcward/render exec vitest run --project node`: PASS (`90/90` files, `550/550` tests in `3.06 s`, including `src/frame/renderer.test.ts` `6/6`)
-- `pnpm --filter @arcward/web build`: PASS (`401` modules in `354 ms`)
-- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/frame/renderer.browser.test.ts`: PASS (`1/1` file, `9/9` tests in `1.64 s`; prior full `src/frame/{renderer,worker,capture,hifi}.browser.test.ts` run also `4/4` `16/16` in `7.03 s`)
+- `TURBO_SCM_BASE=origin/main pnpm turbo run typecheck lint --affected`: PASS (`18` packages in scope, `0` errors)
+- `pnpm --filter @arcward/render exec vitest run --project node`: PASS (`90/90` files, `560/560` tests in `3.19 s`, including `src/frame/renderer.test.ts` `6/6`)
+- `pnpm --filter @arcward/web build`: PASS (`408` modules in `353 ms`)
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/frame/renderer.browser.test.ts`: PASS (`1/1` file, `9/9` tests in `1.32 s`)

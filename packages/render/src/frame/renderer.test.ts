@@ -1,341 +1,295 @@
-// Node unit tests for Renderer.resize() bounds/NaN guards and Renderer.#setup() partial GPU
-// cleanup on OOM / mid-setup errors (#926).
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { NoWebGpuError } from '../device/device.ts';
 import type { PassEntry } from './passes.ts';
 import { Renderer } from './renderer.ts';
 
-const g = globalThis as unknown as {
-  GPUBufferUsage?: Record<string, number>;
-  GPUMapMode?: Record<string, number>;
-  GPUShaderStage?: Record<string, number>;
-  GPUTextureUsage?: Record<string, number>;
-};
-g.GPUBufferUsage ??= {
-  MAP_READ: 0x0001,
-  COPY_SRC: 0x0004,
-  COPY_DST: 0x0008,
-  UNIFORM: 0x0040,
-  QUERY_RESOLVE: 0x0200,
-};
-g.GPUMapMode ??= { READ: 0x0001 };
-g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
-g.GPUTextureUsage ??= {
-  COPY_SRC: 0x01,
-  COPY_DST: 0x02,
-  TEXTURE_BINDING: 0x04,
-  RENDER_ATTACHMENT: 0x10,
-};
-
-interface FakeSetupOptions {
-  failConfigure?: boolean;
-  failBufferLabel?: string;
-  failRenderPipeline?: boolean;
-  failQuerySet?: boolean;
-  failDeviceDestroy?: boolean;
-  maxTextureDimension2D?: number;
+interface FakeGpuState {
+  gpu: GPU;
+  deviceDestroyed: number;
+  unconfigured: number;
+  createdBuffers: Array<{ label: string; destroyed: boolean }>;
+  querySetDestroyed: number;
+  canvas: OffscreenCanvas;
+  triggerLost: (reason?: GPUDeviceLostReason, message?: string) => void;
 }
 
-function makeFakeGpuEnv(opts: FakeSetupOptions = {}) {
-  const createdBuffers: Array<{ label: string; destroyed: boolean }> = [];
-  const createdQuerySets: Array<{ destroyed: boolean }> = [];
-  let deviceDestroyed = 0;
-  let canvasUnconfigured = 0;
+function makeFakeGpu(
+  opts: {
+    timestamps?: boolean;
+    maxDim?: number;
+    canvasNoContext?: boolean;
+    failBufferOnCall?: number;
+    failToneMap?: boolean;
+    failQuerySet?: boolean;
+    failDeviceDestroy?: boolean;
+  } = {},
+): FakeGpuState {
   let resolveLost: ((info: GPUDeviceLostInfo) => void) | null = null;
-
   const lost = new Promise<GPUDeviceLostInfo>((res) => {
     resolveLost = res;
   });
+  const state: FakeGpuState = {
+    gpu: undefined as unknown as GPU,
+    deviceDestroyed: 0,
+    unconfigured: 0,
+    createdBuffers: [],
+    querySetDestroyed: 0,
+    canvas: undefined as unknown as OffscreenCanvas,
+    triggerLost(reason = 'unknown', message = 'simulated loss') {
+      resolveLost?.({ reason, message } as GPUDeviceLostInfo);
+    },
+  };
 
+  let bufferCall = 0;
+  const features = new Set<string>(opts.timestamps ? ['timestamp-query'] : []);
   const device = {
-    features: new Set<string>(['timestamp-query']),
+    features,
     limits: {
-      maxTextureDimension2D: opts.maxTextureDimension2D ?? 8192,
-      maxTextureArrayLayers: 256,
-      maxBindGroups: 4,
-      maxUniformBufferBindingSize: 65536,
-      maxStorageBufferBindingSize: 134217728,
-      maxBufferSize: 268435456,
-      maxComputeWorkgroupStorageSize: 16384,
-      maxComputeInvocationsPerWorkgroup: 256,
+      maxTextureDimension2D: opts.maxDim ?? 4096,
     },
     lost,
-    queue: {
-      submit() {},
-      writeBuffer() {},
-    },
     addEventListener() {},
+    removeEventListener() {},
     pushErrorScope() {},
-    async popErrorScope() {
-      return null;
+    popErrorScope: () => Promise.resolve(null),
+    createBuffer(desc: GPUBufferDescriptor) {
+      bufferCall++;
+      if (opts.failBufferOnCall === bufferCall) {
+        throw new Error(`OOM on buffer #${bufferCall} (${desc.label ?? 'unnamed'})`);
+      }
+      const rec = { label: desc.label ?? 'unnamed', destroyed: false };
+      state.createdBuffers.push(rec);
+      return {
+        destroy() {
+          rec.destroyed = true;
+        },
+      } as unknown as GPUBuffer;
     },
     createBindGroupLayout() {
-      return {};
-    },
-    createPipelineLayout() {
-      return {};
+      return {} as GPUBindGroupLayout;
     },
     createShaderModule() {
-      return {};
+      return {} as GPUShaderModule;
+    },
+    createPipelineLayout() {
+      return {} as GPUPipelineLayout;
     },
     createRenderPipeline() {
-      if (opts.failRenderPipeline) throw new Error('simulated pipeline OOM');
-      return {};
+      if (opts.failToneMap) throw new Error('OOM on tonemap pipeline');
+      return {} as GPURenderPipeline;
     },
-    createBuffer(desc: GPUBufferDescriptor) {
-      if (opts.failBufferLabel && desc.label === opts.failBufferLabel) {
-        throw new Error(`simulated buffer OOM: ${desc.label}`);
-      }
-      const entry = { label: desc.label ?? '', destroyed: false };
-      createdBuffers.push(entry);
+    createQuerySet() {
+      if (opts.failQuerySet) throw new Error('OOM on gpu-timer querySet');
       return {
-        label: desc.label,
-        size: desc.size,
-        usage: desc.usage,
         destroy() {
-          entry.destroyed = true;
+          state.querySetDestroyed++;
         },
-      };
-    },
-    createQuerySet(desc: GPUQuerySetDescriptor) {
-      if (opts.failQuerySet) throw new Error('simulated querySet OOM');
-      const entry = { destroyed: false };
-      createdQuerySets.push(entry);
-      return {
-        type: desc.type,
-        count: desc.count,
-        destroy() {
-          entry.destroyed = true;
-        },
-      };
+      } as unknown as GPUQuerySet;
     },
     destroy() {
-      deviceDestroyed++;
+      state.deviceDestroyed++;
       resolveLost?.({ reason: 'destroyed', message: '' } as GPUDeviceLostInfo);
-      if (opts.failDeviceDestroy) throw new Error('simulated secondary destroy error');
+      if (opts.failDeviceDestroy) throw new Error('secondary destroy failure');
     },
   } as unknown as GPUDevice;
 
   const adapter = {
-    features: new Set<string>(['timestamp-query']),
-    info: { vendor: 'fake', architecture: 'fake', device: 'fake', description: 'fake' },
-    async requestDevice() {
-      return device;
-    },
+    features,
+    limits: device.limits,
+    info: { vendor: 'test', architecture: 'test', device: 'test', description: 'test' },
+    requestDevice: () => Promise.resolve(device),
   } as unknown as GPUAdapter;
 
-  const gpu = {
-    async requestAdapter() {
-      return adapter;
-    },
-    getPreferredCanvasFormat() {
-      return 'bgra8unorm' as GPUTextureFormat;
-    },
+  state.gpu = {
+    requestAdapter: () => Promise.resolve(adapter),
+    getPreferredCanvasFormat: () => 'bgra8unorm',
   } as unknown as GPU;
 
-  const canvas = {
-    width: 100,
-    height: 100,
-    getContext() {
+  const fakeCanvas = {
+    width: 300,
+    height: 150,
+    getContext(kind: string) {
+      if (kind !== 'webgpu' || opts.canvasNoContext) return null;
       return {
-        configure() {
-          if (opts.failConfigure) throw new Error('simulated configure failure');
+        configure() {},
+        unconfigure() {
+          state.unconfigured++;
         },
         getCurrentTexture() {
-          return { width: canvas.width, height: canvas.height, createView: () => ({}) };
-        },
-        unconfigure() {
-          canvasUnconfigured++;
+          return {} as GPUTexture;
         },
       };
     },
-  } as unknown as OffscreenCanvas;
-
-  return {
-    gpu,
-    canvas,
-    createdBuffers,
-    createdQuerySets,
-    get deviceDestroyed() {
-      return deviceDestroyed;
-    },
-    get canvasUnconfigured() {
-      return canvasUnconfigured;
-    },
-    triggerLost(reason: GPUDeviceLostReason = 'unknown', message = 'lost after failure') {
-      resolveLost?.({ reason, message } as GPUDeviceLostInfo);
-    },
   };
+  state.canvas = fakeCanvas as unknown as OffscreenCanvas;
+  return state;
 }
 
-const activeRenderers: Renderer[] = [];
-afterEach(() => {
-  for (const r of activeRenderers.splice(0)) r.destroy();
-});
+describe('Renderer.resize and #setup() OOM rollback (#926)', () => {
+  const prevStage = globalThis.GPUShaderStage;
+  const prevBufUsage = globalThis.GPUBufferUsage;
+  const prevTexUsage = globalThis.GPUTextureUsage;
 
-describe('Renderer.resize() and #setup() cleanup (#926)', () => {
-  it('sanitizes constructor opts.size and ignores non-finite/non-positive resize inputs without mutating valid bounds', async () => {
-    const texEnv = makeFakeGpuEnv();
-    const rTex = new Renderer({
-      size: { width: Number.NaN, height: -5 },
-      flags: new Set(),
-      quality: 'low',
-      passes: [],
-      gpu: texEnv.gpu,
-    });
-    activeRenderers.push(rTex);
-    await rTex.start();
-    expect(rTex.sceneTargets).toBeDefined();
-
-    const rClamped = new Renderer({
-      size: { width: 20_000, height: 10_000 },
-      flags: new Set(),
-      quality: 'low',
-      passes: [],
-      gpu: texEnv.gpu,
-    });
-    activeRenderers.push(rClamped);
-    await rClamped.start();
-    // TextureOutput receives clamped 8192x8192 rather than oversized or NaN bounds.
-    rClamped.resize(1e308, 100, 2);
-    rClamped.resize(Number.NaN, 100, 2);
-
-    const env = makeFakeGpuEnv({ maxTextureDimension2D: Number.NaN });
-    const r = new Renderer({
-      canvas: env.canvas,
-      flags: new Set(),
-      quality: 'low',
-      passes: [],
-      gpu: env.gpu,
-    });
-    activeRenderers.push(r);
-    await r.start();
-
-    r.resize(320.4, 180.6, 2);
-    expect(env.canvas.width).toBe(641);
-    expect(env.canvas.height).toBe(361);
-
-    // Non-finite or non-positive width/height/dpr must be ignored without mutating existing size.
-    r.resize(Number.NaN, Number.POSITIVE_INFINITY, 1);
-    expect(env.canvas.width).toBe(641);
-    expect(env.canvas.height).toBe(361);
-
-    r.resize(400, 200, Number.NaN);
-    expect(env.canvas.width).toBe(641);
-    expect(env.canvas.height).toBe(361);
-
-    r.resize(0, -10, 1);
-    expect(env.canvas.width).toBe(641);
-    expect(env.canvas.height).toBe(361);
-
-    r.resize(400, 200, -2);
-    expect(env.canvas.width).toBe(641);
-    expect(env.canvas.height).toBe(361);
-
-    // Fallback maxTextureDimension2D = 8192 caps extreme positive extents even if limit is NaN.
-    r.resize(20_000, 12_000, 1);
-    expect(env.canvas.width).toBe(8192);
-    expect(env.canvas.height).toBe(8192);
+  beforeEach(() => {
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      MAP_READ: 0x0001,
+      COPY_SRC: 0x0004,
+      COPY_DST: 0x0008,
+      UNIFORM: 0x0040,
+      QUERY_RESOLVE: 0x0200,
+    };
+    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = {
+      COPY_SRC: 0x01,
+      RENDER_ATTACHMENT: 0x10,
+    };
   });
 
-  it('destroys gpu.device if CanvasOutput configuration fails in #setup()', async () => {
-    const env = makeFakeGpuEnv({ failConfigure: true });
+  afterEach(() => {
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBufUsage;
+    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTexUsage;
+  });
+
+  it('ignores non-finite and non-positive resize() inputs while clamping overflow to maxTextureDimension2D', async () => {
+    const fake = makeFakeGpu({ maxDim: 2048 });
     const r = new Renderer({
-      canvas: env.canvas,
+      canvas: fake.canvas,
       flags: new Set(),
       quality: 'low',
       passes: [],
-      gpu: env.gpu,
+      gpu: fake.gpu,
     });
-    activeRenderers.push(r);
+    try {
+      // Pre-start valid resize applies once #setup() creates CanvasOutput.
+      r.resize(400, 200, 1.5);
+      // Invalid pre-start resizes must not overwrite the valid 600x300 target with NaN.
+      r.resize(Number.NaN, 100, 1);
+      r.resize(100, Number.POSITIVE_INFINITY, 1);
+      r.resize(100, 100, Number.NaN);
+      r.resize(0, 100, 1);
+      r.resize(100, -50, 1);
+      r.resize(100, 100, 0);
 
-    await expect(r.start()).rejects.toThrow('simulated configure failure');
-    expect(env.deviceDestroyed).toBe(1);
+      await r.start();
+      expect(fake.canvas.width).toBe(600);
+      expect(fake.canvas.height).toBe(300);
+
+      // Post-start invalid resizes leave the canvas dimensions untouched.
+      r.resize(Number.NaN, Number.NaN, 2);
+      r.resize(Number.POSITIVE_INFINITY, 200, 1);
+      r.resize(-10, 200, 1);
+      r.resize(200, 200, -1);
+      expect(fake.canvas.width).toBe(600);
+      expect(fake.canvas.height).toBe(300);
+
+      // Finite huge dimensions whose product overflows float64 clamp cleanly to maxTextureDimension2D.
+      r.resize(1e308, 1e308, 2);
+      expect(fake.canvas.width).toBe(2048);
+      expect(fake.canvas.height).toBe(2048);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it('destroys GPUDevice when CanvasOutput construction fails in #setup()', async () => {
+    const fake = makeFakeGpu({ canvasNoContext: true });
+    const r = new Renderer({
+      canvas: fake.canvas,
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: fake.gpu,
+    });
+    await expect(r.start()).rejects.toBeInstanceOf(NoWebGpuError);
+    expect(fake.deviceDestroyed).toBe(1);
     expect(r.device).toBeNull();
+    r.destroy();
+    expect(fake.deviceDestroyed).toBe(1);
   });
 
-  it('unconfigures canvas, destroys gpu.device, and preserves original setup error if secondary cleanup throws', async () => {
-    const env = makeFakeGpuEnv({ failBufferLabel: 'frame uniforms', failDeviceDestroy: true });
+  it('destroys CanvasOutput and GPUDevice when uniform buffer allocation throws in #setup()', async () => {
+    const fake = makeFakeGpu({ failBufferOnCall: 1 });
     const r = new Renderer({
-      canvas: env.canvas,
+      canvas: fake.canvas,
       flags: new Set(),
       quality: 'low',
       passes: [],
-      gpu: env.gpu,
+      gpu: fake.gpu,
     });
-    activeRenderers.push(r);
-
-    await expect(r.start()).rejects.toThrow('simulated buffer OOM: frame uniforms');
-    expect(env.canvasUnconfigured).toBe(1);
-    expect(env.deviceDestroyed).toBe(1);
+    await expect(r.start()).rejects.toThrow('OOM on buffer #1');
+    expect(fake.unconfigured).toBe(1);
+    expect(fake.deviceDestroyed).toBe(1);
     expect(r.device).toBeNull();
+    r.destroy();
   });
 
-  it('destroys frame uniforms buffer, output, and gpu.device if ToneMap pipeline creation fails', async () => {
-    const env = makeFakeGpuEnv({ failRenderPipeline: true });
-    const r = new Renderer({
-      canvas: env.canvas,
+  it('destroys uniformBuffer, CanvasOutput, and GPUDevice when ToneMap or GpuTimer throws in #setup()', async () => {
+    const fake1 = makeFakeGpu({ failToneMap: true });
+    const r1 = new Renderer({
+      canvas: fake1.canvas,
       flags: new Set(),
       quality: 'low',
       passes: [],
-      gpu: env.gpu,
+      gpu: fake1.gpu,
     });
-    activeRenderers.push(r);
+    await expect(r1.start()).rejects.toThrow('OOM on tonemap pipeline');
+    expect(fake1.createdBuffers).toHaveLength(1);
+    expect(fake1.createdBuffers[0]?.destroyed).toBe(true);
+    expect(fake1.unconfigured).toBe(1);
+    expect(fake1.deviceDestroyed).toBe(1);
+    expect(r1.device).toBeNull();
 
-    await expect(r.start()).rejects.toThrow('simulated pipeline OOM');
-    expect(env.createdBuffers.some((b) => b.label === 'frame uniforms' && b.destroyed)).toBe(true);
-    expect(env.canvasUnconfigured).toBe(1);
-    expect(env.deviceDestroyed).toBe(1);
-    expect(r.device).toBeNull();
+    // OOM on GpuTimer's 2nd buffer (after uniformBuffer + querySet + resolve buffer) cleans up everything.
+    const fake2 = makeFakeGpu({ timestamps: true, failBufferOnCall: 3 });
+    const r2 = new Renderer({
+      canvas: fake2.canvas,
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: fake2.gpu,
+    });
+    await expect(r2.start()).rejects.toThrow('OOM on buffer #3');
+    expect(fake2.createdBuffers).toHaveLength(2);
+    expect(fake2.createdBuffers.every((b) => b.destroyed)).toBe(true);
+    expect(fake2.querySetDestroyed).toBe(1);
+    expect(fake2.unconfigured).toBe(1);
+    expect(fake2.deviceDestroyed).toBe(1);
+    expect(r2.device).toBeNull();
   });
 
-  it('cleans up timer, uniforms, output, and gpu.device without triggering spurious recovery if GpuTimer or onDevice throws', async () => {
-    const env = makeFakeGpuEnv({ failQuerySet: true });
+  it('rolls back timer, buffers, output, and device without spurious recovery when onDevice throws (and isolates cleanup throws)', async () => {
+    const fake = makeFakeGpu({ timestamps: true, failDeviceDestroy: true });
     let fatalCount = 0;
     const r = new Renderer({
-      canvas: env.canvas,
+      canvas: fake.canvas,
       flags: new Set(),
       quality: 'low',
       passes: [],
-      gpu: env.gpu,
+      gpu: fake.gpu,
+      onDevice() {
+        throw new Error('simulated onDevice failure');
+      },
       onFatal() {
         fatalCount++;
       },
     });
-    activeRenderers.push(r);
 
-    await expect(r.start()).rejects.toThrow('simulated querySet OOM');
-    env.triggerLost('unknown', 'after failed setup');
+    await expect(r.start()).rejects.toThrow('simulated onDevice failure');
+    fake.triggerLost('unknown', 'lost after onDevice failure');
     await Promise.resolve();
-    expect(env.createdBuffers.every((b) => b.destroyed)).toBe(true);
-    expect(env.canvasUnconfigured).toBe(1);
-    expect(env.deviceDestroyed).toBe(1);
+    expect(fake.createdBuffers.every((b) => b.destroyed)).toBe(true);
+    expect(fake.querySetDestroyed).toBe(1);
+    expect(fake.unconfigured).toBe(1);
+    expect(fake.deviceDestroyed).toBe(1);
+    expect(r.device).toBeNull();
     expect(r.stats.recoveries).toBe(0);
     expect(fatalCount).toBe(0);
-
-    const env2 = makeFakeGpuEnv();
-    const r2 = new Renderer({
-      canvas: env2.canvas,
-      flags: new Set(),
-      quality: 'low',
-      passes: [],
-      gpu: env2.gpu,
-      onDevice() {
-        throw new Error('simulated onDevice failure');
-      },
-    });
-    activeRenderers.push(r2);
-
-    await expect(r2.start()).rejects.toThrow('simulated onDevice failure');
-    expect(env2.createdBuffers.every((b) => b.destroyed)).toBe(true);
-    expect(env2.createdQuerySets.every((q) => q.destroyed)).toBe(true);
-    expect(env2.canvasUnconfigured).toBe(1);
-    expect(env2.deviceDestroyed).toBe(1);
-    expect(r2.device).toBeNull();
   });
 
-  it('tears down cleanly and rejects start() if destroy() is called while #initPasses awaits', async () => {
-    const env = makeFakeGpuEnv();
+  it('rejects start() cleanly without double-destroying GPUDevice if destroy() runs while #initPasses awaits', async () => {
+    const fake = makeFakeGpu({ timestamps: true });
     let releaseInit!: () => void;
     let passDestroyed = 0;
     const asyncPass: PassEntry = {
@@ -358,17 +312,15 @@ describe('Renderer.resize() and #setup() cleanup (#926)', () => {
     };
 
     const r = new Renderer({
-      canvas: env.canvas,
+      canvas: fake.canvas,
       flags: new Set(),
       quality: 'low',
       passes: [asyncPass],
-      gpu: env.gpu,
+      gpu: fake.gpu,
     });
-    activeRenderers.push(r);
     r.setRing(debugRing());
 
     const startPromise = r.start();
-    // Wait a microtask tick for #initPasses to start awaiting pass.init().
     for (let i = 0; i < 6 && !releaseInit; i++) {
       await Promise.resolve();
     }
@@ -379,8 +331,10 @@ describe('Renderer.resize() and #setup() cleanup (#926)', () => {
 
     await expect(startPromise).rejects.toThrow('renderer destroyed during start');
     expect(passDestroyed).toBeGreaterThanOrEqual(1);
-    expect(env.createdBuffers.every((b) => b.destroyed)).toBe(true);
-    expect(env.canvasUnconfigured).toBe(1);
-    expect(env.deviceDestroyed).toBeGreaterThanOrEqual(1);
+    expect(fake.createdBuffers.every((b) => b.destroyed)).toBe(true);
+    expect(fake.querySetDestroyed).toBe(1);
+    expect(fake.unconfigured).toBe(1);
+    expect(fake.deviceDestroyed).toBe(1);
+    expect(r.device).toBeNull();
   });
 });

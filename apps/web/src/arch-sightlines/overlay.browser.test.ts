@@ -2,6 +2,8 @@ import { fromAbsS } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachArchSightlines } from './boot.ts';
 import { ARCH_SIGHTLINES_FLAG } from './math.ts';
 import { ARCH_OVERLAY_Z_INDEX, mountArchSightlines } from './overlay.ts';
 
@@ -103,6 +105,79 @@ describe('mountArchSightlines (Chromium)', () => {
       host.remove();
     }
 
+    expect(document.querySelector(`canvas[data-flag="${ARCH_SIGHTLINES_FLAG}"]`)).toBeNull();
+  });
+
+  it('attaches after deferred app.started and rebinds on app.onRingChange keeping toggle state (#917)', async () => {
+    const { spec: great } = ringSpecFromName('great-sight', presets.great);
+    const { spec: bishop } = ringSpecFromName('great-sight', presets.bishop);
+    const host = document.createElement('canvas');
+    host.style.cssText = 'position:fixed;left:0;top:0;width:960px;height:540px;';
+    document.body.append(host);
+
+    let resolveStarted!: (ok: boolean) => void;
+    const started = new Promise<boolean>((r) => {
+      resolveStarted = r;
+    });
+    const ringListeners = new Set<(u: AppRingUpdate) => void>();
+    const app = {
+      spec: undefined as typeof great | undefined,
+      address: { ring: 'great-sight', overrides: {}, flags: ['arch-sightlines'] },
+      started,
+      readLiveView: () => null,
+      onRingChange(fn: (u: AppRingUpdate) => void) {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App & { spec: typeof great | undefined };
+
+    const detach = attachArchSightlines(app, host);
+    expect(document.querySelector(`canvas[data-flag="${ARCH_SIGHTLINES_FLAG}"]`)).toBeNull();
+
+    app.spec = great;
+    resolveStarted(true);
+    await started;
+    await Promise.resolve();
+
+    const initialOverlay = document.querySelector<HTMLCanvasElement>(
+      `canvas[data-flag="${ARCH_SIGHTLINES_FLAG}"]`,
+    );
+    expect(initialOverlay).not.toBeNull();
+    expect(initialOverlay?.dataset.enabled).toBe('true');
+
+    // Toggle off with O, swap ring, and confirm replacement canvas preserves disabled state cleanly.
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyO', bubbles: true }));
+    expect(initialOverlay?.dataset.enabled).toBe('false');
+
+    app.spec = bishop;
+    for (const fn of ringListeners) {
+      fn({
+        spec: bishop,
+        address: {
+          ring: 'great-sight',
+          overrides: { ringClass: 'bishop' },
+          flags: ['arch-sightlines'],
+        },
+        spawn: fromAbsS(0, bishop.circumferenceM, 0, 2),
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+        fromClass: 'great',
+        toClass: 'bishop',
+        keepView: true,
+      });
+    }
+
+    const updatedOverlays = document.querySelectorAll<HTMLCanvasElement>(
+      `canvas[data-flag="${ARCH_SIGHTLINES_FLAG}"]`,
+    );
+    expect(updatedOverlays).toHaveLength(1);
+    expect(updatedOverlays[0]).not.toBe(initialOverlay);
+    expect(updatedOverlays[0]?.dataset.enabled).toBe('false');
+
+    detach();
+    host.remove();
+    expect(ringListeners.size).toBe(0);
     expect(document.querySelector(`canvas[data-flag="${ARCH_SIGHTLINES_FLAG}"]`)).toBeNull();
   });
 });

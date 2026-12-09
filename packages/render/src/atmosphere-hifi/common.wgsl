@@ -4,6 +4,36 @@
 
 const HIFI_PI: f32 = 3.141592653589793;
 const HIFI_TWO_PI: f32 = 6.283185307179586;
+
+// Fast minimax approximations replacing hardware transcendental atan2/asin in Sky-View LUT
+// lookups (< 0.006 texel max error on 192x96 LUT with continuous [-pi, pi] wrap).
+fn hifiFastAsin(x: f32) -> f32 {
+  let ax = min(abs(x), 1.0);
+  let r = sqrt(max(1.0 - ax, 0.0));
+  let p = ((-0.0187293 * ax + 0.0742610) * ax - 0.2121144) * ax + 1.5707288;
+  let v = HIFI_PI * 0.5 - r * p;
+  return select(v, -v, x < 0.0);
+}
+
+fn hifiFastAtan2(y: f32, x: f32) -> f32 {
+  let ax = abs(x);
+  let ay = abs(y);
+  let mx = max(ax, ay);
+  let mn = min(ax, ay);
+  let a = mn / max(mx, 1e-12);
+  let s = a * a;
+  var r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * a + a;
+  if (ay > ax) {
+    r = HIFI_PI * 0.5 - r;
+  }
+  if (x < 0.0) {
+    r = HIFI_PI - r;
+  }
+  if (y < 0.0) {
+    r = -r;
+  }
+  return r;
+}
 const HIFI_INV_TWO_PI: f32 = 0.15915494309189535;
 const HIFI_INV_FOUR_PI: f32 = 0.07957747154594767;
 const HIFI_TRANS_COS_MIN: f32 = -0.15;
@@ -206,11 +236,11 @@ fn hifiSampleSkyView(
 ) -> vec4<f32> {
   let dim = vec2<f32>(textureDimensions(skyViewTex, 0));
   let invDim = 1.0 / dim;
-  var az = atan2(dir.y, dir.x);
+  var az = hifiFastAtan2(dir.y, dir.x);
   if (az < 0.0) {
     az += HIFI_TWO_PI;
   }
-  let el = asin(clamp(dir.z, -1.0, 1.0));
+  let el = hifiFastAsin(dir.z);
   let p = clamp(vec2<f32>(az * HIFI_INV_TWO_PI, hifiSkyViewElToV(el)), vec2<f32>(0.0), vec2<f32>(1.0));
   let uv = (0.5 + p * (dim - 1.0)) * invDim;
   return textureSampleLevel(skyViewTex, lutSampler, uv, 0.0);

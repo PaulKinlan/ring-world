@@ -503,4 +503,102 @@ describe('pickNextOverlookIndex and attachNextOverlook (#296)', () => {
     expect(removed).toBe(true);
     expect(keyHandlers).toHaveLength(0);
   });
+
+  it('aborts pending collection, clears cached overlooks on onRingChange, and allows G from checkbox input (#917)', async () => {
+    const { spec: specA } = smallRing();
+    const { spec: specB } = buildRing('second-vista', { ringClass: 'orbital' });
+    const clickHandlers: Array<() => void> = [];
+    const keyHandlers: Array<(ev: KeyboardEvent) => void> = [];
+    const fakeBtn = {
+      type: '',
+      dataset: {} as Record<string, string>,
+      textContent: '',
+      disabled: false,
+      style: { cssText: '' },
+      attrs: new Map<string, string>(),
+      setAttribute(k: string, v: string) {
+        this.attrs.set(k, v);
+      },
+      addEventListener(type: string, fn: () => void) {
+        if (type === 'click') clickHandlers.push(fn);
+      },
+      remove() {},
+    };
+    vi.stubGlobal('document', {
+      createElement: () => fakeBtn,
+      body: { append: vi.fn() },
+    });
+    vi.stubGlobal('window', {
+      addEventListener(type: string, fn: (ev: KeyboardEvent) => void) {
+        if (type === 'keydown') keyHandlers.push(fn);
+      },
+      removeEventListener(type: string, fn: (ev: KeyboardEvent) => void) {
+        if (type === 'keydown') {
+          const i = keyHandlers.indexOf(fn);
+          if (i >= 0) keyHandlers.splice(i, 1);
+        }
+      },
+    });
+    const ringListeners = new Set<(next: unknown) => void>();
+    const collectSignals: AbortSignal[] = [];
+    const collect = vi.fn(
+      async (s: typeof specA, _from: RingPos, _opts: unknown, signal: AbortSignal) => {
+        collectSignals.push(signal);
+        return [stubView(1000, 0, 20, s.circumferenceM, 0)];
+      },
+    );
+    const sent: MainToSim[] = [];
+    const app = {
+      spec: specA,
+      started: Promise.resolve(true),
+      sim: {
+        send(msg: MainToSim) {
+          sent.push(msg);
+        },
+      },
+      readLiveView: () => ({
+        tick: 1,
+        pos: fromAbsS(0, specA.circumferenceM, 0, 10),
+        look: [0, 0] as const,
+      }),
+      onRingChange(fn: (next: unknown) => void) {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App & { spec: typeof specA };
+
+    const detach = attachNextOverlook(app, { collect });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Checkbox control focus must allow pressing G to collect & hop cleanly.
+    const preventDefault = vi.fn();
+    keyHandlers[0]?.({
+      key: 'g',
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      target: { tagName: 'INPUT', type: 'checkbox' },
+      preventDefault,
+    } as unknown as KeyboardEvent);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(fakeBtn.textContent).toBe('Next overlook 1/1 (G)');
+
+    // Live ring swap must immediately reset cached label and recompute on next hop.
+    app.spec = specB;
+    for (const fn of ringListeners) fn({ spec: specB });
+    expect(fakeBtn.textContent).toBe('Next overlook (G)');
+    clickHandlers[0]?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(collect).toHaveBeenCalledTimes(2);
+    expect(collect.mock.calls[1]?.[0]).toBe(specB);
+
+    detach();
+    expect(ringListeners.size).toBe(0);
+    vi.unstubAllGlobals();
+  });
 });

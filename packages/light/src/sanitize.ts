@@ -1,7 +1,7 @@
 // Shared zero-allocation finite/positive input sanitizers for @arcward/light (#826).
 
 import type { RingSpec } from '@arcward/core';
-import { fract } from '@arcward/detmath';
+import { dhypot, dsqrt, fract } from '@arcward/detmath';
 import { MIN_ALPHA_RAD, TWO_PI } from './constants.ts';
 
 /** Returns `value` if finite, otherwise `fallback`. */
@@ -31,11 +31,50 @@ export function safeRadiusM(radiusM: number): number {
   return safePositive(radiusM, 1);
 }
 
-/** Computes `(0.5 * widthM) / radiusM` safely across degenerate or non-finite inputs. */
+/** Computes finite `num / den` (`> 0` denominator), returning `fallback` on overflow (`±Infinity`). */
+export function safeRatio(num: number, den: number, fallback = 0): number {
+  const ratio = num / den;
+  return Number.isFinite(ratio) ? ratio : fallback;
+}
+
+/** Computes `num / den` guaranteed finite after float32 uniform packing (`Math.fround`). */
+export function safeF32Ratio(num: number, den: number, fallback = 0): number {
+  const ratio = num / den;
+  return Number.isFinite(Math.fround(ratio)) ? ratio : fallback;
+}
+
+/** Computes `(0.5 * widthM) / radiusM` safely for float32 GPU uniforms across degenerate inputs. */
 export function safeHalfWidthOverR(spec: RingSpec): number {
-  const halfW = 0.5 * safeNonNeg(spec.widthM);
-  const ratio = halfW / safeRadiusM(spec.radiusM);
-  return Number.isFinite(ratio) ? ratio : 0;
+  return safeF32Ratio(0.5 * safeNonNeg(spec.widthM), safeRadiusM(spec.radiusM), 0);
+}
+
+/**
+ * Normalizes `(vx, -u / radiusM, vz)` into `out` without allocating or collapsing to `[0, 0, 0]`
+ * when `(u / radiusM)^2` overflows float64. Keeps fast `dsqrt` bits for `|u / radiusM| <= 1e100`.
+ */
+export function writeLocalSunDir(
+  vx: number,
+  u: number,
+  radiusM: number,
+  vz: number,
+  out: [number, number, number],
+): void {
+  const uOverR = safeFinite(u, 0) / safeRadiusM(radiusM);
+  if (!Number.isFinite(uOverR)) {
+    out[0] = 0;
+    out[1] = uOverR > 0 ? -1 : 1;
+    out[2] = 0;
+    return;
+  }
+  const vy = -uOverR;
+  const len =
+    Math.abs(uOverR) > 1e100
+      ? dhypot(vy, dhypot(vx, vz))
+      : dsqrt(Math.max(1e-12, vx * vx + vy * vy + vz * vz));
+  const invLen = 1 / len;
+  out[0] = vx === 0 ? 0 : vx * invLen + 0;
+  out[1] = vy * invLen + 0;
+  out[2] = vz * invLen;
 }
 
 /** Wraps `x` into `[0, 1)` when finite; returns `0` for `NaN`/`±Infinity`. */

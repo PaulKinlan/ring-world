@@ -379,12 +379,13 @@ export function mountUi(root: HTMLElement, api: UiApi, options: MountOptions = {
     searchHasFlag(doc.defaultView?.location?.search ?? '', 'shader-debug');
 
   const onKey = (e: KeyboardEvent) => {
-    if (destroyed || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (destroyed || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     if (isTypingTarget(e.target) || isTypingTarget(doc.activeElement)) return;
     if (e.code === 'Backquote') {
+      if (e.shiftKey || doc.querySelector('dialog[open]')) return;
       toggleHud();
     } else if (e.code === 'KeyH') {
-      if (doc.querySelector('dialog[open]')) return;
+      if (e.shiftKey || doc.querySelector('dialog[open]')) return;
       toggleCleanView();
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];

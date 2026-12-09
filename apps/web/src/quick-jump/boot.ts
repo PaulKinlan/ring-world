@@ -58,11 +58,56 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function prefersReducedMotion(): boolean {
+function isInteractiveKeyTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    tagName?: string;
+    getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => unknown;
+  };
+  const tag = el.tagName?.toUpperCase();
+  if (
+    tag === 'BUTTON' ||
+    tag === 'A' ||
+    tag === 'SUMMARY' ||
+    tag === 'INPUT' ||
+    tag === 'SELECT' ||
+    tag === 'TEXTAREA'
+  ) {
+    return true;
+  }
+  const role = el.getAttribute?.('role');
+  if (
+    role === 'button' ||
+    role === 'link' ||
+    role === 'menuitem' ||
+    role === 'tab' ||
+    role === 'switch'
+  ) {
+    return true;
+  }
+  if (typeof el.closest === 'function') {
+    return el.closest('button, a[href], summary, [role="button"], [role="link"]') !== null;
+  }
+  return false;
+}
+
+function hasOpenModalDialog(): boolean {
   return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    typeof document !== 'undefined' &&
+    typeof document.querySelector === 'function' &&
+    document.querySelector('dialog[open]') !== null
+  );
+}
+
+function prefersReducedMotion(): boolean {
+  const win =
+    (typeof document !== 'undefined' ? document.defaultView : null) ??
+    (typeof window !== 'undefined' ? window : undefined);
+  return (
+    typeof win !== 'undefined' &&
+    typeof win.matchMedia === 'function' &&
+    win.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
 }
 
@@ -243,14 +288,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     if (disposed || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (isEditableTarget(ev.target)) return;
     if (!ev.shiftKey && (ev.code === 'KeyT' || ev.key === 't' || ev.key === 'T')) {
-      if (
-        !active &&
-        typeof document !== 'undefined' &&
-        typeof document.querySelector === 'function' &&
-        document.querySelector('dialog[open]')
-      ) {
-        return;
-      }
+      if (!active && hasOpenModalDialog()) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
       setActive(!active);
@@ -258,12 +296,14 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     }
     if (!active) return;
     if (ev.code === 'Escape' || ev.key === 'Escape') {
+      if (hasOpenModalDialog()) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
       setActive(false);
       return;
     }
     if (ev.code === 'Enter' || ev.code === 'Space') {
+      if (hasOpenModalDialog() || isInteractiveKeyTarget(ev.target)) return;
       ev.preventDefault();
       ev.stopImmediatePropagation();
       executeJumpAt(pointerX, pointerY);
@@ -323,7 +363,6 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
         'backdrop-filter:blur(6px)',
       ].join(';');
       btn.addEventListener('click', () => {
-        btn.blur();
         setActive(!active);
       });
 

@@ -72,16 +72,6 @@ export const MAX_RECOVERIES = 3;
 
 const DEFAULT_FRAME_MS = 1000 / 60;
 const MAX_FRAME_DELTA_MS = 250;
-
-function sanitizeDimension(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value > 0
-    ? Math.max(1, Math.round(value))
-    : fallback;
-}
-
-function sanitizeMaxDim(rawMax: number | undefined): number {
-  return rawMax !== undefined && Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : 8192;
-}
 /**
  * Minimum order of the post-opaque sky band (`SKY_PASS_ORDER` / `HIFI_SKY_PASS_ORDER` = 260)
  * coalesced ahead of `PASS_ORDER.sceneCopy` (270) so `SkyPass`/`HifiSkyPass` and
@@ -233,9 +223,10 @@ export class Renderer {
     this.#opts = opts;
     this.#quality = opts.quality;
     // With a canvas, its own size until the first resize; without, `size`.
-    const maxInit = sanitizeMaxDim(undefined);
-    this.#width = opts.canvas ? 0 : Math.min(maxInit, sanitizeDimension(opts.size?.width, 640));
-    this.#height = opts.canvas ? 0 : Math.min(maxInit, sanitizeDimension(opts.size?.height, 360));
+    const rawW = opts.size?.width ?? 640;
+    const rawH = opts.size?.height ?? 360;
+    this.#width = opts.canvas ? 0 : Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 640;
+    this.#height = opts.canvas ? 0 : Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 360;
     this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
     this.#hifiActive = opts.flags.has('render-hifi');
     if (opts.artDials) this.setArtDials(opts.artDials);
@@ -392,19 +383,14 @@ export class Renderer {
 
   /** Sets the drawing buffer size from CSS pixels and device pixel ratio. */
   resize(width: number, height: number, dpr: number): void {
-    if (
-      !Number.isFinite(width) ||
-      !Number.isFinite(height) ||
-      !Number.isFinite(dpr) ||
-      width <= 0 ||
-      height <= 0 ||
-      dpr <= 0
-    ) {
-      return;
-    }
-    const max = sanitizeMaxDim(this.#gpu?.device.limits.maxTextureDimension2D);
-    this.#width = Math.max(1, Math.min(max, Math.round(width * dpr)));
-    this.#height = Math.max(1, Math.min(max, Math.round(height * dpr)));
+    if (!Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(dpr)) return;
+    if (width <= 0 || height <= 0 || dpr <= 0) return;
+    const rawMax = this.#gpu?.device.limits.maxTextureDimension2D ?? 8192;
+    const max = Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : 8192;
+    const rawW = Math.round(width * dpr);
+    const rawH = Math.round(height * dpr);
+    this.#width = Math.max(1, Math.min(max, Number.isFinite(rawW) ? rawW : max));
+    this.#height = Math.max(1, Math.min(max, Number.isFinite(rawH) ? rawH : max));
     this.#out?.resize(this.#width, this.#height);
   }
 
@@ -846,13 +832,16 @@ export class Renderer {
       throw new Error('renderer destroyed during start');
     }
     const device = gpu.device;
-    device.lost.then((info) => this.#onLost(device, info));
-    const navGpu = this.#opts.gpu ?? globalThis.navigator.gpu;
-    const canvas = this.#opts.canvas;
+    let out: Output | null = null;
+    let uniformBuffer: GPUBuffer | null = null;
+    let toneMap: ToneMap | null = null;
+    let timer: GpuTimer | null = null;
     try {
-      let out: Output;
+      const navGpu = this.#opts.gpu ?? globalThis.navigator?.gpu;
+      const canvas = this.#opts.canvas;
       if (canvas) {
         try {
+          if (!navGpu) throw new Error('WebGPU is not available');
           out = new CanvasOutput(
             canvas,
             device,
@@ -866,47 +855,74 @@ export class Renderer {
       } else {
         out = new TextureOutput(device, this.#width, this.#height);
       }
-      this.#format = out.format;
-      this.#out = out;
-      this.#uniformBuffer = device.createBuffer({
+      const format = out.format;
+      uniformBuffer = device.createBuffer({
         label: 'frame uniforms',
         size: FRAME_UNIFORMS_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-      this.#toneMap = gpuErrorScope(
+      toneMap = gpuErrorScope(
         device,
         'tonemap',
-        () => new ToneMap(device, this.#format, this.#uniformBuffer as GPUBuffer),
+        () => new ToneMap(device, format, uniformBuffer as GPUBuffer),
       );
-      this.#timer = new GpuTimer(device, gpu.timestamps, (totalMs) => {
+      timer = new GpuTimer(device, gpu.timestamps, (totalMs) => {
         this.#latestGpuTotalMs = totalMs;
       });
-      this.#timer.setSegments(['tonemap']);
+      timer.setSegments(['tonemap']);
+      this.#format = format;
+      this.#uniformBuffer = uniformBuffer;
+      this.#toneMap = toneMap;
+      this.#timer = timer;
       this.#latestGpuTotalMs = -1;
+      this.#out = out;
       this.#gpu = gpu;
+      device.lost.then((info) => this.#onLost(device, info));
       this.uniforms.resetHistory();
       this.#opts.onDevice?.(gpu);
       if (this.#ring) await this.#initPasses(gen);
       if (this.#destroyed) {
         throw new Error('renderer destroyed during start');
       }
-      return gpu;
-    } catch (err) {
-      if (!this.#destroyed || this.#gpu === gpu) {
+    } catch (e) {
+      const owned = !this.#destroyed || this.#gpu === gpu;
+      if (this.#gpu === gpu) this.#gpu = null;
+      if (owned) {
+        const activeTimer = this.#timer ?? timer;
+        this.#timer = null;
+        try {
+          activeTimer?.destroy();
+        } catch {
+          // Ignore cleanup errors during failed setup.
+        }
+        const activeUniforms = this.#uniformBuffer ?? uniformBuffer;
+        this.#uniformBuffer = null;
+        try {
+          activeUniforms?.destroy();
+        } catch {
+          // Ignore cleanup errors during failed setup.
+        }
+        const activeOut = this.#out ?? out;
+        this.#out = null;
+        try {
+          activeOut?.destroy();
+        } catch {
+          // Ignore cleanup errors during failed setup.
+        }
         try {
           this.#teardown();
         } catch {
-          // Best-effort teardown before rethrowing original setup failure.
+          // Ignore teardown errors during failed setup.
         }
         try {
           device.destroy();
         } catch {
-          // Ignore secondary device.destroy() errors on already-failed setup.
+          // Ignore cleanup errors during failed setup.
         }
       }
-      if (this.#gpu === gpu) this.#gpu = null;
-      throw err;
+      throw e;
     }
+    return gpu;
   }
 
   async #initPasses(gen: number): Promise<void> {

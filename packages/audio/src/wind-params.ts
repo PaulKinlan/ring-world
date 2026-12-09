@@ -57,7 +57,7 @@ export function readMotion(v: MotionViews, out: Motion, maxTries = 32): boolean 
     // sequence re-check on weakly-ordered CPUs (ARM64) without mutating SEQ_INDEX (#616).
     if (Atomics.or(v.i32, SEQ_INDEX, 0) !== before) continue;
     out.seq = before;
-    out.heightM = h;
+    out.heightM = Number.isFinite(h) ? h : 0;
     out.speedMps = speedFrom(ts0 - pts0, s - ps, u - pu, h - ph);
     return true;
   }
