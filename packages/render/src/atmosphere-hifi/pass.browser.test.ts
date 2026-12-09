@@ -14,7 +14,7 @@ import {
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
@@ -251,14 +251,26 @@ class FlatGroundTestPass implements RenderPass {
 }
 
 const renderers: Renderer[] = [];
+const suiteRenderers: Renderer[] = [];
+let sharedSkyHandle: {
+  prepare: ReturnType<typeof createAtmosphereHifiPass>;
+  renderer: Renderer;
+  view: FakeView;
+  errors: unknown[];
+} | null = null;
 afterEach(() => {
   for (const r of renderers.splice(0)) r.destroy();
+});
+afterAll(() => {
+  for (const r of suiteRenderers.splice(0)) r.destroy();
+  sharedSkyHandle = null;
 });
 
 async function makeRenderer(
   passes: RenderPass[],
   ring: RingSpec,
   quality: 'low' | 'high' = 'high',
+  trackSuite = false,
 ): Promise<{ renderer: Renderer; view: FakeView; errors: unknown[] }> {
   const view = new FakeView();
   const errors: unknown[] = [];
@@ -270,7 +282,7 @@ async function makeRenderer(
     passes: passes.map((p) => ({ id: p.name, module: { default: () => p } })),
     onFatal: (reason) => errors.push(reason),
   });
-  renderers.push(renderer);
+  (trackSuite ? suiteRenderers : renderers).push(renderer);
   await renderer.start();
   renderer.setRing(ring);
   await waitFor(() => renderer.stats.passes.length === passes.length);
@@ -278,6 +290,23 @@ async function makeRenderer(
 }
 
 describe('AtmosphereHifi (WebGPU)', () => {
+  async function getSharedSkyRenderer(ring: RingSpec) {
+    if (!sharedSkyHandle) {
+      const prepare = createAtmosphereHifiPass();
+      const hifiSky = new HifiSkyPass(prepare);
+      const { renderer, view, errors } = await makeRenderer([prepare, hifiSky], ring, 'high', true);
+      sharedSkyHandle = { prepare, renderer, view, errors };
+    } else {
+      sharedSkyHandle.errors.length = 0;
+      sharedSkyHandle.prepare.setDials({
+        hazeScale: 1,
+        archBrightness: 1,
+      });
+      sharedSkyHandle.renderer.setRing(ring);
+    }
+    return sharedSkyHandle;
+  }
+
   it('is discovered strictly behind ?flags=atmo-hifi at order 20 and supersedes M1 sky and atmosphere', () => {
     const all = discoverPasses();
     const hifi = all.find((e) => e.id === 'atmosphere-hifi');
@@ -415,9 +444,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
   it('keeps the haze over the far arch continuous across the ray that grazes the top of the air', async () => {
     if (!(await hasWebGpu())) return;
     const small = skyPresetById('small').spec;
-    const prepare = createAtmosphereHifiPass();
-    const hifiSky = new HifiSkyPass(prepare);
-    const { renderer, view, errors } = await makeRenderer([prepare, hifiSky], small, 'high');
+    const { renderer, view, errors } = await getSharedSkyRenderer(small);
 
     // Below this elevation a view ray stays inside the air layer all the way to the far floor;
     // above it the ray leaves the air and re-enters. The far haze must not step where the two
@@ -626,9 +653,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
       0,
     );
 
-    const prepare = createAtmosphereHifiPass();
-    const hifiSky = new HifiSkyPass(prepare);
-    const { renderer, view, errors } = await makeRenderer([prepare, hifiSky], orbital, 'high');
+    const { renderer, view, errors } = await getSharedSkyRenderer(orbital);
     const vTau = 0.16;
     const findHeightForStarCover = (target: number): number => {
       let lo = 0;
@@ -780,9 +805,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
   it('renders bright daytime blue upper sky (not black outer hull) when camera dips below datum in a basin (#793)', async () => {
     if (!(await hasWebGpu())) return;
     const orbital = skyPresetById('orbital').spec;
-    const prepare = createAtmosphereHifiPass();
-    const hifiSky = new HifiSkyPass(prepare);
-    const { renderer, view, errors } = await makeRenderer([prepare, hifiSky], orbital, 'high');
+    const { renderer, view, errors } = await getSharedSkyRenderer(orbital);
     const dayTimeS = timeForDayFraction(orbital, 0, 0.45);
 
     const renderAtH = async (h: number) => {
