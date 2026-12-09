@@ -27,6 +27,7 @@ import {
 } from '@arcward/sim';
 import type { FaunaCatalog, RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
+import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   createFaunaBatchPacker,
@@ -151,8 +152,20 @@ export function attachFaunaExperience(
     : null;
 
   const emitCue = (cue: FaunaCueEvent): void => {
-    if (stopped || !win || typeof CustomEvent !== 'function') return;
-    win.dispatchEvent(new CustomEvent(AUDIO_FAUNA_CUE_EVENT, { detail: cue }));
+    if (stopped || typeof CustomEvent !== 'function') return;
+    win?.dispatchEvent(new CustomEvent(AUDIO_FAUNA_CUE_EVENT, { detail: cue }));
+    doc?.dispatchEvent(
+      new CustomEvent(AUDIO_CAPTIONS_CUE_EVENT, {
+        detail: {
+          kind: `fauna-${cue.kind}`,
+          label: cue.label,
+          direction: cue.direction,
+          pan: cue.pan,
+          intensity: cue.intensity,
+          tsMs: cue.tsMs,
+        },
+      }),
+    );
   };
 
   const audio: FaunaAudioController = (
@@ -161,6 +174,17 @@ export function attachFaunaExperience(
     seed: app.spec?.seed,
     onCue: emitCue,
   });
+
+  const a11ySub = subscribeAudioA11yPreferences(
+    (prefs) => {
+      if (stopped) return;
+      audioInput.faunaGain = prefs.ambienceGain;
+      audioInput.mono = prefs.monoAudio;
+      audio.update({ faunaGain: prefs.ambienceGain, mono: prefs.monoAudio }, nowMs());
+    },
+    { doc: doc ?? null },
+  );
+  const initialA11y = a11ySub.get();
 
   // Reusable zero-allocation scratch state for steady-state 20 Hz stepping.
   const creaturePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -180,8 +204,8 @@ export function attachFaunaExperience(
     airDensity: 1,
     airThicknessM: AIR_THICKNESS_FALLBACK_M,
     heightM: 0,
-    faunaGain: 1,
-    mono: false,
+    faunaGain: initialA11y.ambienceGain,
+    mono: initialA11y.monoAudio,
   };
 
   const initRing = (spec: RingSpec): void => {
@@ -372,6 +396,7 @@ export function attachFaunaExperience(
       } else {
         clearInterval(timerId);
       }
+      a11ySub.stop();
       removeUnlockListeners();
       unsubRing?.();
       sender?.clear();
