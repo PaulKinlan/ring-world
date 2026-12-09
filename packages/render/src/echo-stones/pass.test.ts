@@ -441,6 +441,21 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     expect(ECHO_STONES_SHADER_WGSL).toContain('ambientAt');
   });
 
+  it('culls fully faded instances in the vertex stage instead of discarding fragments (Apple TBDR HSR)', () => {
+    // A `discard` anywhere in fsMonolith disables hidden-surface removal for the whole depth-writing pipeline.
+    const code = echoStonesBodyWgsl.replace(/\/\/.*$/gm, '');
+    expect(code).not.toMatch(/\bdiscard\b/);
+    expect(code).not.toContain('fadeData');
+    const culls = echoStonesBodyWgsl.match(
+      /if \(distFade <= 0\.01\) \{[\s\S]*?clipPos = ECHO_CULLED_CLIP;/g,
+    );
+    // Both vsMonolith and vsPulseRing cull before doing any per-vertex work.
+    expect(culls).toHaveLength(2);
+    expect(echoStonesBodyWgsl).toContain(
+      'const ECHO_CULLED_CLIP: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);',
+    );
+  });
+
   it('guards WGSL smoothstep & back-facing shadowAt/spec, non-finite scratch/pack bounds, and pass.end() view clearing (#2026)', async () => {
     // 1. WGSL invariants: fadeStart < drawDist in both vertex stages + back-facing shadowAt/spec gate.
     const fadeGuardMatches = echoStonesBodyWgsl.match(

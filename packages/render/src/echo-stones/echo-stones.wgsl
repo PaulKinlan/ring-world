@@ -42,9 +42,10 @@ struct MonoVOut {
   @location(3) glowColor: vec3<f32>,
   // x: roughness, y: patina [0..1], z: accent, w: pulseEnvelope * activation
   @location(4) matData: vec4<f32>,
-  // x: distFade [0..1]
-  @location(5) fadeData: f32,
 };
+
+// Clip position outside the view volume (x > w): every triangle of a culled instance is rejected before rasterization.
+const ECHO_CULLED_CLIP: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 
 struct StoneBasis {
   tangentAxis: vec3<f32>,
@@ -77,6 +78,13 @@ fn vsMonolith(in: MonoVIn, @builtin(instance_index) instIdx: u32) -> MonoVOut {
   let fadeStart = min(max(20.0, echoParams.config.y), drawDist - 1.0);
   let distM = inst.baseColorDist.w;
   let distFade = 1.0 - smoothstep(fadeStart, drawDist, distM);
+  // Instances faded to 1% or less are culled here rather than discarded per fragment, so fsMonolith
+  // contains no `discard` and Apple TBDR hidden-surface removal / early depth stay enabled.
+  if (distFade <= 0.01) {
+    var culled: MonoVOut;
+    culled.clipPos = ECHO_CULLED_CLIP;
+    return culled;
+  }
 
   let basis = buildStoneBasis(inst.upAndPatina.xyz, inst.pulseInfo.z);
   let scale = max(0.5, inst.relOriginScale.w) * distFade;
@@ -122,16 +130,11 @@ fn vsMonolith(in: MonoVIn, @builtin(instance_index) instIdx: u32) -> MonoVOut {
     in.posAccent.w,
     (0.32 + 0.68 * act) * wave,
   );
-  out.fadeData = distFade;
   return out;
 }
 
 @fragment
 fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
-  if (in.fadeData <= 0.01) {
-    discard;
-  }
-
   let nLen2 = dot(in.worldNormal, in.worldNormal);
   let N = select(
     vec3<f32>(0.0, 0.0, 1.0),
@@ -216,6 +219,12 @@ fn vsPulseRing(
   let fadeStart = min(max(20.0, echoParams.config.y), drawDist - 1.0);
   let distM = inst.baseColorDist.w;
   let distFade = 1.0 - smoothstep(fadeStart, drawDist, distM);
+  // fsPulseRing adds nothing when distFade <= 0.01, so skip rasterizing the quad entirely.
+  if (distFade <= 0.01) {
+    var culled: RingVOut;
+    culled.clipPos = ECHO_CULLED_CLIP;
+    return culled;
+  }
 
   var corners = array<vec2<f32>, 4>(
     vec2<f32>(-1.0, -1.0),
