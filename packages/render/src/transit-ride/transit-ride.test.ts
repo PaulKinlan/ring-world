@@ -204,4 +204,97 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     const fail = makeMockDevice({ failBuffer: true });
     await expect(pass2.init(fail.device, debugRing())).rejects.toThrow('OOM');
   });
+
+  it('supports sync createRenderPipeline fallback, partial-targets fallback, isolated destroy/end cleanup, and missing flicker (#1711)', async () => {
+    // 1. Missing/partial flicker never throws in computeTransitRideUniformsInto.
+    const out = new Float32Array(TRANSIT_RIDE_UNIFORM_FLOATS);
+    const res = createTransitRidePackResult();
+    const noFlicker = {
+      ...sampleRide(),
+      flicker: undefined as unknown as TransitRideInput['flicker'],
+    };
+    computeTransitRideUniformsInto(out, noFlicker, 15, false, res);
+    expect(res.shouldDraw).toBe(true);
+    expect(res.clampedFlickerHz).toBe(0);
+    expect(res.clampedPulseAlpha).toBe(0);
+
+    // 2. Sync createRenderPipeline fallback works when createRenderPipelineAsync is absent.
+    const { device, raw } = makeMockDevice();
+    (raw as unknown as Record<string, unknown>).createRenderPipelineAsync = undefined;
+    const syncPipe = vi.fn(() => ({ label: 'sync-transit-ride' }));
+    (raw as unknown as Record<string, unknown>).createRenderPipeline = syncPipe;
+    const throwingBufDestroy = vi.fn(() => {
+      throw new Error('lost-device buffer destroy');
+    });
+    raw.createBuffer = vi.fn(() => ({ destroy: throwingBufDestroy }));
+
+    const pass = new TransitRidePass();
+    await pass.init(device, debugRing());
+    expect(syncPipe).toHaveBeenCalledTimes(1);
+    pass.setRideTelemetry(sampleRide());
+
+    // 3. Partial/non-finite targets.internalWidth/Height fall back to ctx.width/height.
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const sharedEnc = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const baseCtx = {
+      frame: 1,
+      timeS: 20,
+      width: 1920,
+      height: 1080,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      colorView: { label: 'swap' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+      targets: { internalWidth: 0, internalHeight: Number.NaN },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 1920, 1080, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1920, 1080);
+
+    // 4. Throwing rp.end() still clears #colorAttachment.view in nested finally.
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const endThrowingEncoder = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return {
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(() => {
+            throw new Error('end boom');
+          }),
+        };
+      }),
+    } as unknown as GPUCommandEncoder;
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        sharedColorPass: undefined,
+        targets: undefined,
+        encoder: endThrowingEncoder,
+      } as unknown as HifiFrameContext),
+    ).toThrow('end boom');
+    const firstAtt = capturedDesc?.colorAttachments
+      ? Array.from(capturedDesc.colorAttachments)[0]
+      : undefined;
+    expect(firstAtt?.view).toBeUndefined();
+
+    // 5. Throwing paramsBuffer.destroy() in destroy() is isolated and still resets pass state.
+    expect(() => pass.destroy()).not.toThrow();
+    expect(throwingBufDestroy).toHaveBeenCalledTimes(1);
+    expect(pass.lastActive).toBe(false);
+  });
 });
