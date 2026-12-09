@@ -56,6 +56,7 @@ import {
   STREAM_Q,
   type WaterNetwork,
 } from '../network/tree.ts';
+import { fillWaterBaseGridWasm } from '../wasm/runtime.ts';
 
 /** Maximum cell size of a walkable-scale fine lattice, metres (design 35: 1–4 km). */
 export const MAX_FINE_CELL_M = 4096;
@@ -568,6 +569,24 @@ export function buildSubLattice(
   parent: LatticeGrid,
   cellIdx: number,
 ): SubLattice {
+  return buildSubLatticeImpl(ctx, parent, cellIdx, true);
+}
+
+/** Pure-TypeScript reference path for `buildSubLattice` (parity tests and `workerd` fallback). */
+export function buildSubLatticeTs(
+  ctx: RingContext,
+  parent: LatticeGrid,
+  cellIdx: number,
+): SubLattice {
+  return buildSubLatticeImpl(ctx, parent, cellIdx, false);
+}
+
+function buildSubLatticeImpl(
+  ctx: RingContext,
+  parent: LatticeGrid,
+  cellIdx: number,
+  useWasm: boolean,
+): SubLattice {
   const subDiv = subDivForCellM(parent.cellM);
   if (subDiv <= 1) {
     throw new RangeError(
@@ -613,18 +632,63 @@ export function buildSubLattice(
   for (let j = 0; j < ny; j++) {
     const u0 = originU + j * cellM;
     if (u0 + cellM <= -half || u0 >= half) continue;
-    const uC = u0 + 0.5 * cellM;
-    const uSample = uC < -half ? -half : Math.min(uC, half);
+    const rowOff = j * nx;
     for (let i = 0; i < nx; i++) {
-      const idx = j * nx + i;
-      const sC = originS + (i + 0.5) * cellM;
-      const h = sampleSubGround(ctx, sC, uSample, octaves, cellM, netSeed);
-      flags[idx] = CELL_IN;
-      ground[idx] = h;
+      flags[rowOff + i] = CELL_IN;
       inCount++;
-      if (h <= SEA_LEVEL_M) {
-        flags[idx] = CELL_IN | CELL_SEA;
-        seaCount++;
+    }
+  }
+
+  const wasmOk =
+    inCount > 0 &&
+    useWasm &&
+    fillWaterBaseGridWasm(ctx, originS, originU, cellM, nx, ny, octaves, flags, ground);
+  if (wasmOk) {
+    const c = ctx.spec.circumferenceM;
+    const routeSeed = netSeed ^ 0x5a5a;
+    const colSw = new Float64Array(nx);
+    const colGi = new Float64Array(nx);
+    for (let i = 0; i < nx; i++) {
+      const sw = floorMod(originS + (i + 0.5) * cellM, c);
+      colSw[i] = sw;
+      colGi[i] = Math.floor(sw / 512) | 0;
+    }
+    for (let j = 0; j < ny; j++) {
+      const u0 = originU + j * cellM;
+      if (u0 + cellM <= -half || u0 >= half) continue;
+      const uC = u0 + 0.5 * cellM;
+      const uSample = uC < -half ? -half : Math.min(uC, half);
+      const gj = Math.floor(uSample / 512) | 0;
+      const rowOff = j * nx;
+      for (let i = 0; i < nx; i++) {
+        const idx = rowOff + i;
+        const h =
+          (ground[idx] as number) +
+          (toUnit(hash2(netSeed, colGi[i] as number, gj)) - 0.5) * 0.5 +
+          subRouteNoise(ctx, colSw[i] as number, uSample, cellM, routeSeed);
+        ground[idx] = h;
+        if (h <= SEA_LEVEL_M) {
+          flags[idx] = CELL_IN | CELL_SEA;
+          seaCount++;
+        }
+      }
+    }
+  } else {
+    for (let j = 0; j < ny; j++) {
+      const u0 = originU + j * cellM;
+      if (u0 + cellM <= -half || u0 >= half) continue;
+      const uC = u0 + 0.5 * cellM;
+      const uSample = uC < -half ? -half : Math.min(uC, half);
+      const rowOff = j * nx;
+      for (let i = 0; i < nx; i++) {
+        const idx = rowOff + i;
+        const sC = originS + (i + 0.5) * cellM;
+        const h = sampleSubGround(ctx, sC, uSample, octaves, cellM, netSeed);
+        ground[idx] = h;
+        if (h <= SEA_LEVEL_M) {
+          flags[idx] = CELL_IN | CELL_SEA;
+          seaCount++;
+        }
       }
     }
   }

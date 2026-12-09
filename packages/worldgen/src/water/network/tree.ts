@@ -10,6 +10,7 @@ import { dpow } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
 import { evalBaseHeightNormalised } from '../../terrain/layers.ts';
+import { fillWaterBaseGridWasm } from '../wasm/runtime.ts';
 import { type Crossing, provinceCrossings } from './crossings.ts';
 import { finishLakes, type Lake, terminalLakes } from './lakes.ts';
 import {
@@ -345,6 +346,32 @@ export function buildTree(
   cascadeCell: number;
   terminal: boolean;
 } {
+  return buildTreeImpl(ctx, provinceId, true);
+}
+
+/** Pure-TypeScript reference path for `buildTree` (parity tests and `workerd` fallback). */
+export function buildTreeTs(
+  ctx: RingContext,
+  provinceId: number,
+): {
+  build: Build;
+  crossings: NetworkCrossing[];
+  cascadeCell: number;
+  terminal: boolean;
+} {
+  return buildTreeImpl(ctx, provinceId, false);
+}
+
+function buildTreeImpl(
+  ctx: RingContext,
+  provinceId: number,
+  useWasm: boolean,
+): {
+  build: Build;
+  crossings: NetworkCrossing[];
+  cascadeCell: number;
+  terminal: boolean;
+} {
   provinceCellOf(ctx, provinceId); // validates the id
   const node = provinceNode(ctx, provinceId);
   const g = ringWaterGraph(ctx);
@@ -408,6 +435,7 @@ export function buildTree(
     // Clamp rim-straddling cell centres onto the ring floor so border queries stay valid.
     const uSample = uC < -half ? -half : Math.min(uC, half);
     const y = uSample / Lu;
+    const rowOff = j * nx;
     for (let i = 0; i < nx; i++) {
       const sC = originS + (i + 0.5) * cellM;
       const x = sC / Ls;
@@ -422,12 +450,56 @@ export function buildTree(
           best = k;
         }
       }
-      if (best !== self) continue;
-      const idx = j * nx + i;
-      b.flags[idx] = CELL_IN;
-      const h = sampleGround(ctx, sC, uSample, octaves, cellM, g.netSeed);
-      b.ground[idx] = h;
-      if (h <= SEA_LEVEL_M) b.flags[idx] = CELL_IN | CELL_SEA;
+      if (best === self) b.flags[rowOff + i] = CELL_IN;
+    }
+  }
+
+  const wasmOk =
+    useWasm &&
+    fillWaterBaseGridWasm(ctx, originS, originU, cellM, nx, ny, octaves, b.flags, b.ground);
+  if (wasmOk) {
+    const c = ctx.spec.circumferenceM;
+    const routeSeed = g.netSeed ^ 0x5a5a;
+    const colSw = new Float64Array(nx);
+    const colGi = new Float64Array(nx);
+    for (let i = 0; i < nx; i++) {
+      const sw = floorMod(originS + (i + 0.5) * cellM, c);
+      colSw[i] = sw;
+      colGi[i] = Math.floor(sw / 512);
+    }
+    for (let j = 0; j < ny; j++) {
+      const u0 = originU + j * cellM;
+      if (u0 + cellM <= -half || u0 >= half) continue;
+      const uC = u0 + 0.5 * cellM;
+      const uSample = uC < -half ? -half : Math.min(uC, half);
+      const gj = Math.floor(uSample / 512);
+      const rowOff = j * nx;
+      for (let i = 0; i < nx; i++) {
+        const idx = rowOff + i;
+        if (b.flags[idx] === 0) continue;
+        const h =
+          (b.ground[idx] as number) +
+          (toUnit(hash2(g.netSeed, colGi[i] as number, gj)) - 0.5) * 0.5 +
+          routeNoise(ctx, colSw[i] as number, uSample, cellM, routeSeed);
+        b.ground[idx] = h;
+        if (h <= SEA_LEVEL_M) b.flags[idx] = CELL_IN | CELL_SEA;
+      }
+    }
+  } else {
+    for (let j = 0; j < ny; j++) {
+      const u0 = originU + j * cellM;
+      if (u0 + cellM <= -half || u0 >= half) continue;
+      const uC = u0 + 0.5 * cellM;
+      const uSample = uC < -half ? -half : Math.min(uC, half);
+      const rowOff = j * nx;
+      for (let i = 0; i < nx; i++) {
+        const idx = rowOff + i;
+        if (b.flags[idx] === 0) continue;
+        const sC = originS + (i + 0.5) * cellM;
+        const h = sampleGround(ctx, sC, uSample, octaves, cellM, g.netSeed);
+        b.ground[idx] = h;
+        if (h <= SEA_LEVEL_M) b.flags[idx] = CELL_IN | CELL_SEA;
+      }
     }
   }
 
