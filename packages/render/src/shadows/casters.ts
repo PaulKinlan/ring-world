@@ -116,6 +116,12 @@ export interface ShadowCaster {
   /** For error reports. */
   readonly name: string;
   /**
+   * Optional bitmask (bit `i` = cascade `i`) of cascades this caster will draw into on the
+   * current frame, updated during `prepareShadow`. When omitted, `CascadeShadowPart` assumes
+   * the caster may draw into every active cascade.
+   */
+  readonly activeCascadeMask?: number;
+  /**
    * Once a frame, before any cascade pass is open, only when cascades will be drawn.
    * Cull, write indirect arguments, encode compute on `ctx.encoder`.
    */
