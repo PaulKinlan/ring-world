@@ -9,6 +9,7 @@ import {
   WEB_FLAG_HUB_ENTRIES,
   WEB_FLAG_HUB_PRESETS,
 } from './presets.ts';
+import { attachFlagHubSearchEnhancer } from './search.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
   FLAG_HUB_EVENT,
@@ -126,6 +127,8 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
 
   let stopped = false;
   let open = false;
+  let latestEntries = safeOpts.entries ?? WEB_FLAG_HUB_ENTRIES;
+  const searchEnhancer = attachFlagHubSearchEnhancer(doc, () => latestEntries ?? []);
 
   if (safeOpts.availableFlags === undefined) {
     void import('../skeleton/flags.ts').then(
@@ -181,13 +184,15 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
           }
         : undefined,
     );
+    const entries =
+      safeOpts.entries ?? (catalog.length > 0 ? buildWebEntries(catalog) : WEB_FLAG_HUB_ENTRIES);
+    latestEntries = entries;
     return {
       active: true,
       visible: open,
       activeFlags,
       availableFlags,
-      entries:
-        safeOpts.entries ?? (catalog.length > 0 ? buildWebEntries(catalog) : WEB_FLAG_HUB_ENTRIES),
+      entries,
       presets: safeOpts.presets ?? WEB_FLAG_HUB_PRESETS,
       controls: safeOpts.controls ?? WEB_FLAG_HUB_CONTROLS,
       urlPreview,
@@ -197,6 +202,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   function refresh(): FlagHubDetail {
     const detail = buildDetail();
     if (doc) emitEvent(doc, FLAG_HUB_EVENT, detail);
+    searchEnhancer.sync();
     return detail;
   }
 
@@ -246,14 +252,34 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   };
 
   const onKeyDown = (ev: KeyboardEvent): void => {
-    if (stopped || !doc || shouldIgnoreFlagHubHotkey(ev, doc)) return;
+    if (stopped || !doc) return;
+    if (open && ev.code === 'Escape' && !ev.defaultPrevented) {
+      if (
+        searchEnhancer.query.trim().length > 0 &&
+        (ev.target as HTMLElement | null)?.classList?.contains('aw-flaghub-search-input')
+      ) {
+        ev.preventDefault();
+        searchEnhancer.setQuery('');
+        return;
+      }
+      if (
+        typeof doc.querySelector === 'function' &&
+        doc.querySelector('dialog[open]:not(.aw-flaghub-dialog)') != null
+      ) {
+        return;
+      }
+      ev.preventDefault();
+      setOpen(false);
+      return;
+    }
+    if (shouldIgnoreFlagHubHotkey(ev, doc)) return;
     ev.preventDefault();
     setOpen(!open);
   };
 
   doc?.addEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener);
-  win?.addEventListener('keydown', onKeyDown as EventListener);
+  win?.addEventListener('keydown', onKeyDown as EventListener, true);
 
   const offRing = app?.onRingChange?.(() => {
     if (!stopped) refresh();
@@ -272,10 +298,11 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
       if (stopped) return;
       stopped = true;
       open = false;
+      safeCall(() => searchEnhancer.stop());
       safeCall(offRing);
       safeCall(() => doc?.removeEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener));
       safeCall(() => doc?.removeEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener));
-      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
       if (doc) {
         emitEvent(doc, FLAG_HUB_EVENT, {
           active: false,

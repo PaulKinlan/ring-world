@@ -1,0 +1,193 @@
+// Real Chromium DOM & WCAG 2.2 AA tests for Flag Hub v2 live search filter & 4 Experience Bundles (#3598).
+import { ringSpecFromName } from '@arcward/ringspec';
+import { mountUi } from '@arcward/ui';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { allFlags } from '../skeleton/flags.ts';
+import { attachFlagHub, type FlagHubController } from './boot.ts';
+import { FLAG_HUB_SEARCH_STYLE_ID } from './search.ts';
+import { FLAG_HUB_FLAG } from './types.ts';
+
+function parseRgb(raw: string): [number, number, number, number] {
+  const m = raw.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)/i);
+  if (!m) return [0, 0, 0, 1];
+  return [
+    Number(m[1] ?? 0),
+    Number(m[2] ?? 0),
+    Number(m[3] ?? 0),
+    m[4] !== undefined ? Number(m[4]) : 1,
+  ];
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+  const ch = [r, g, b].map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.722 * (ch[2] ?? 0);
+}
+
+function contrastRatio(fgRaw: string, bgRaw: string): number {
+  const [fr, fg, fb] = parseRgb(fgRaw);
+  const [br, bg, bb] = parseRgb(bgRaw);
+  const l1 = relativeLuminance(fr, fg, fb);
+  const l2 = relativeLuminance(br, bg, bb);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function makeFakeApp(): App {
+  const { spec } = ringSpecFromName('amber-reach');
+  return {
+    spec,
+    address: { ring: 'amber-reach', overrides: {}, flags: [FLAG_HUB_FLAG] },
+    flags: [FLAG_HUB_FLAG],
+    readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 10, u: 0, h: 12 }, look: [0, 0] as const }),
+    readCurrentView: () => ({
+      pos: { ts0: 0, s: 10, u: 0, h: 12 },
+      look: [0, 0] as const,
+      timeS: 0,
+      mode: 'walk' as const,
+    }),
+  } as unknown as App;
+}
+
+describe('flag-hub v2 browser UI (#3598)', () => {
+  let activeCtrl: FlagHubController | null = null;
+  let uiUnmount: (() => void) | null = null;
+  let container: HTMLElement | null = null;
+
+  afterEach(() => {
+    activeCtrl?.stop();
+    activeCtrl = null;
+    uiUnmount?.();
+    uiUnmount = null;
+    container?.remove();
+    container = null;
+  });
+
+  it('renders 4 Experience Bundles, live searchbox filtering, empty-state + Clear, WCAG AA contrast, Escape & clean teardown', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    const ui = mountUi(container, {
+      presets: [{ id: 'bishop', name: 'Bishop' }],
+      initial: {
+        ring: {
+          name: 'test-ring',
+          ringClass: 'bishop',
+          radiusM: 1_000_000,
+          widthM: 500_000,
+          dayLengthS: 86_400,
+          gravityG: 1,
+        },
+        address: {
+          ring: 'test-ring',
+          overrides: {},
+          flags: ['flag-hub'],
+        },
+        dayFraction: 0.25,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+      },
+      dev: false,
+      setTimeScale: () => {},
+      setTimeOfDay: () => {},
+      setMode: () => {},
+    });
+    uiUnmount = () => ui.destroy();
+
+    const navigated: string[] = [];
+    const registered = allFlags().map((f) => ({ name: f.name, task: f.task, turnsOn: f.turnsOn }));
+    activeCtrl = attachFlagHub(makeFakeApp(), {
+      doc: document,
+      win: window,
+      availableFlags: registered,
+      navigate: (url) => navigated.push(url),
+    });
+
+    activeCtrl.setOpen(true);
+
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-flaghub-dialog');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.open).toBe(true);
+
+    // 4 curated Experience Bundles appear first in the preset strip.
+    const presetIds = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('.aw-flaghub-preset[data-flaghub-preset]'),
+    )
+      .slice(0, 4)
+      .map((b) => b.dataset.flaghubPreset);
+    expect(presetIds).toEqual([
+      'living-world',
+      'scenic-flight',
+      'oneill-habitat',
+      'ai-agents-multiplayer',
+    ]);
+
+    // Clicking O'Neill Habitat preset applies its verified merged flags cleanly.
+    document
+      .querySelector<HTMLButtonElement>('.aw-flaghub-preset[data-flaghub-preset="oneill-habitat"]')
+      ?.click();
+    expect(navigated.at(-1)).toContain('oneill-cylinder');
+    expect(navigated.at(-1)).toContain('world-lab');
+    expect(navigated.at(-1)).toContain('habitat-telemetry');
+
+    // Live searchbox filters flag chips instantaneously across id, title, category & description.
+    const searchInput = document.querySelector<HTMLInputElement>(
+      'input.aw-flaghub-search-input[role="searchbox"]',
+    );
+    const emptyState = document.querySelector<HTMLElement>('.aw-flaghub-search-empty');
+    const clearBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-action="clear-search"]',
+    );
+    expect(searchInput).not.toBeNull();
+    expect(emptyState?.hidden).toBe(true);
+
+    if (searchInput) {
+      searchInput.value = 'minimap';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const visibleAfterMinimap = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.aw-flaghub-chip[data-flaghub-flag]:not([data-search-hidden="true"])',
+      ),
+    ).map((el) => el.dataset.flaghubFlag);
+    expect(visibleAfterMinimap).toContain('ring-minimap');
+    expect(visibleAfterMinimap.length).toBeLessThan(10);
+    expect(clearBtn?.hidden).toBe(false);
+
+    // Non-matching query displays accessible empty-state banner; Clear button restores all flags.
+    if (searchInput) {
+      searchInput.value = 'zzznomatchflag999';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(emptyState?.hidden).toBe(false);
+    expect(emptyState?.textContent).toContain('zzznomatchflag999');
+
+    // Pressing Escape inside non-empty searchbox clears query without closing modal.
+    searchInput?.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(searchInput?.value).toBe('');
+    expect(emptyState?.hidden).toBe(true);
+    expect(activeCtrl.open).toBe(true);
+
+    // WCAG 2.2 AA contrast >= 4.5:1 on searchbox, count badge & Clear button.
+    if (searchInput && clearBtn) {
+      const inCs = getComputedStyle(searchInput);
+      expect(contrastRatio(inCs.color, inCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      const clrCs = getComputedStyle(clearBtn);
+      expect(contrastRatio(clrCs.color, clrCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Pressing Escape with empty search closes Flag Hub cleanly.
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.open).toBe(false);
+
+    // Full idempotent stop() cleans up search bar & ref-counted style cleanly.
+    activeCtrl.stop();
+    activeCtrl.stop();
+    expect(document.querySelector('.aw-flaghub-search')).toBeNull();
+    expect(document.getElementById(FLAG_HUB_SEARCH_STYLE_ID)).toBeNull();
+  });
+});

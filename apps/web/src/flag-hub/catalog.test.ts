@@ -16,10 +16,12 @@ import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton
 import { attachFlagHub } from './boot.ts';
 import {
   buildWebEntries,
+  EXPERIENCE_BUNDLE_PRESETS,
   WEB_FLAG_HUB_CONTROLS,
   WEB_FLAG_HUB_ENTRIES,
   WEB_FLAG_HUB_PRESETS,
 } from './presets.ts';
+import { FLAG_HUB_SEARCH_CSS, filterFlagHubEntries } from './search.ts';
 import { FLAG_HUB_EVENT, type FlagHubDetail } from './types.ts';
 
 function makeStubDocAndWin(search = '?flags=flag-hub,fauna') {
@@ -257,5 +259,67 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       expect(controlFlags.has(m26Flag), `missing control guide for ${m26Flag}`).toBe(true);
       expect(tonight?.flags, `missing ${m26Flag} in tonight-showcase`).toContain(m26Flag);
     }
+  });
+
+  it('ships 4 curated Experience Bundles, updated Wave 500+ catalog descriptions & instant search filtering (#3598)', () => {
+    const registered = allFlags();
+    const registeredNames = new Set(registered.map((f) => f.name));
+    const liveEntries = buildWebEntries(registered);
+
+    // 4 curated 1-click Experience Bundles appear at the top of WEB_FLAG_HUB_PRESETS.
+    expect(EXPERIENCE_BUNDLE_PRESETS.map((p) => p.id)).toEqual([
+      'living-world',
+      'scenic-flight',
+      'oneill-habitat',
+      'ai-agents-multiplayer',
+    ]);
+    expect(WEB_FLAG_HUB_PRESETS.slice(0, 4).map((p) => p.id)).toEqual([
+      'living-world',
+      'scenic-flight',
+      'oneill-habitat',
+      'ai-agents-multiplayer',
+    ]);
+    for (const bundle of EXPERIENCE_BUNDLE_PRESETS) {
+      for (const f of bundle.flags) {
+        expect(
+          registeredNames.has(f),
+          `bundle ${bundle.id} flag ${f} must exist in allFlags()`,
+        ).toBe(true);
+      }
+    }
+
+    // Updated Wave 500+ descriptions are surfaced cleanly.
+    const byId = new Map(liveEntries.map((e) => [e.id, e]));
+    for (const key of [
+      'living-explore',
+      'soaring-hud',
+      'ring-minimap',
+      'sound-mixer',
+      'audio-compass',
+      'shared-directory',
+      'photo-studio',
+      'habitat-telemetry',
+    ]) {
+      expect(byId.get(key)?.description.length).toBeGreaterThan(20);
+    }
+
+    // Pure live search filter matches flag id, label, milestone category & description.
+    expect(filterFlagHubEntries(liveEntries, '').length).toBe(liveEntries.length);
+    expect(filterFlagHubEntries(liveEntries, 'minimap').some((e) => e.id === 'ring-minimap')).toBe(
+      true,
+    );
+    expect(
+      filterFlagHubEntries(liveEntries, 'variometer').some((e) => e.id === 'soaring-hud'),
+    ).toBe(true);
+    expect(
+      filterFlagHubEntries(liveEntries, 'm2').every((e) =>
+        `${e.id} ${e.label} ${e.milestone} ${e.description}`.toLowerCase().includes('m2'),
+      ),
+    ).toBe(true);
+    expect(filterFlagHubEntries(liveEntries, 'zzz-no-such-flag-xyz')).toEqual([]);
+
+    // `#5106` CSS hygiene on search enhancer stylesheet.
+    expect(FLAG_HUB_SEARCH_CSS).not.toContain('!important');
+    expect(FLAG_HUB_SEARCH_CSS).not.toContain('.aw-ui[hidden]');
   });
 });
