@@ -375,8 +375,7 @@ export function createSkyPatrolOverlay(
   const syncVisibility = () => {
     const cleanMode =
       doc.documentElement?.classList?.contains('aw-clean') === true ||
-      doc.querySelector?.('.aw-ui.aw-clean') !== null ||
-      doc.querySelector?.('.aw-ui[hidden]') !== null;
+      doc.querySelector?.('.aw-ui.aw-clean') !== null;
     const showOverlay = visible && !cleanMode;
     svg.style.display = showOverlay ? '' : 'none';
     hud.hidden = cleanMode;

@@ -99,7 +99,6 @@ export function shouldIgnoreSkyPatrolHotkey(
   try {
     if (doc.querySelector?.('[aria-modal="true"]:not([hidden])') != null) return true;
     if (doc.querySelector?.('.aw-ui.aw-clean') != null) return true;
-    if (doc.querySelector?.('.aw-ui[hidden]') != null) return true;
   } catch {
     return true;
   }

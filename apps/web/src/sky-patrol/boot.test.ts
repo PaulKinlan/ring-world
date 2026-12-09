@@ -290,8 +290,8 @@ describe('sky-patrol flag registration, HUD lifecycle, and #5106 keyboard guards
     expect(prevented).toBe(true);
     expect(ctrl.visible).toBe(false);
 
-    // .aw-ui[hidden] hides HUD during clean view; clearing restores control.
-    selectors.add('.aw-ui[hidden]');
+    // .aw-ui.aw-clean hides HUD during clean view.
+    selectors.add('.aw-ui.aw-clean');
     clockMs += 100;
     ctrl.stepNow();
     expect(hud?.hidden).toBe(true);
