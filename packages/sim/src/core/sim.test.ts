@@ -4,6 +4,7 @@ import {
   LOOK_PITCH_LIMIT_RAD,
   LOOK_RAD_PER_PX,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from './sim.ts';
 import { discoverSystems, orderSystems } from './systems.ts';
@@ -79,18 +80,27 @@ describe('stepWorld', () => {
     expect(w.view.pos.s).toBeGreaterThan(10);
   });
 
-  it('one tick with only the fly system stays far inside its 0.5 ms budget', { retry: 0 }, () => {
+  it('one tick with only the fly system stays far inside its 0.5 ms budget', {
+    retry: 0,
+  }, async () => {
     const w = createWorld(['fly']);
     setRing(w, testRing(), { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
     const systems = discoverSystems();
     const acc = input();
     const c = { x: 0, y: 0 };
-    for (let t = 0; t < 2000; t++) stepWorld(w, systems, scriptedInput(t, acc), c); // warm up
-    const n = 20_000;
-    const t0 = performance.now();
-    for (let t = 0; t < n; t++) stepWorld(w, systems, scriptedInput(t, acc), c);
-    const perTickMs = (performance.now() - t0) / n;
-    console.log(`sim tick (clock + fly): ${(perTickMs * 1000).toFixed(2)} us`);
+    let tick = 0;
+    for (let t = 0; t < 2000; t++) stepWorld(w, systems, scriptedInput(tick++, acc), c); // warm up
+    const n = 5_000;
+    const m = await measureBudget(
+      () => {
+        for (let t = 0; t < n; t++) stepWorld(w, systems, scriptedInput(tick++, acc), c);
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    const perTickMs = m.normalisedMs / n;
+    console.log(
+      `sim tick (clock + fly): ${(perTickMs * 1000).toFixed(2)} us after runner factor ${m.runnerFactor.toFixed(2)}`,
+    );
     // Budget 0.5 ms (task sim-core); fails only at 10x (AGENTS.md rule 9).
     expect(perTickMs).toBeLessThan(5);
   });

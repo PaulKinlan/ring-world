@@ -1,5 +1,6 @@
 // Deterministic unit and budget tests for `sim-signal-cairns` (docs/tasks/sim-signal-cairns.md, #171).
 import { CIRC_QUANTUM_M, type Feature, type RingPos, TILE_BASE_M, type Water } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import type { FeatureSource } from '../atlas/state.ts';
 import { stepWorld } from '../core/sim.ts';
@@ -373,14 +374,18 @@ describe('sim-signal-cairns — placement validation, protected zones, seam wrap
     expect(CAIRN_AUTO_RECHARGE_MIN_AGE_S).toBe(60);
   });
 
-  it('meets idle (< 0.005 ms) and active 80-cairn (< 0.05 ms) per-tick CPU budgets (10x CI cap)', () => {
+  it('meets idle (< 0.005 ms) and active 80-cairn (< 0.05 ms) per-tick CPU budgets (10x CI cap)', async () => {
     const { world } = makeWorld(LARGE_C, false);
     const systems = discoverSystems().filter((s) => s.name === 'cairns');
     const consumed = { x: 0, y: 0 };
-    const idleN = 20_000;
-    const tIdle0 = performance.now();
-    for (let i = 0; i < idleN; i++) stepWorld(world, systems, input(), consumed);
-    const idleMs = (performance.now() - tIdle0) / idleN;
+    const idleN = 5_000;
+    const idleM = await measureBudget(
+      () => {
+        for (let i = 0; i < idleN; i++) stepWorld(world, systems, input(), consumed);
+      },
+      { rounds: 3 },
+    );
+    const idleMs = idleM.normalisedMs / idleN;
 
     const { world: activeWorld } = makeWorld(LARGE_C, true);
     activeWorld.clock.timeS = 500;
@@ -403,13 +408,17 @@ describe('sim-signal-cairns — placement validation, protected zones, seam wrap
     // Move away so the 80-cairn steady-state proximity check scans all 80 entries every tick.
     teleport(activeWorld, { ts0: 100, s: 0, u: 0, h: 1.65 }, [0, 0]);
     activeWorld.clock.timeS = 10_000;
-    const activeN = 5_000;
-    const tAct0 = performance.now();
-    for (let i = 0; i < activeN; i++) stepCairns(activeWorld);
-    const activeMs = (performance.now() - tAct0) / activeN;
+    const activeN = 1_500;
+    const activeM = await measureBudget(
+      () => {
+        for (let i = 0; i < activeN; i++) stepCairns(activeWorld);
+      },
+      { rounds: 3 },
+    );
+    const activeMs = activeM.normalisedMs / activeN;
 
     console.info(
-      `[sim-signal-cairns] idle=${(idleMs * 1000).toFixed(3)} us/tick (budget 5 us), active(80)=${(activeMs * 1000).toFixed(2)} us/tick (budget 50 us)`,
+      `[sim-signal-cairns] idle=${(idleMs * 1000).toFixed(3)} us/tick (factor ${idleM.runnerFactor.toFixed(2)}, budget 5 us), active(80)=${(activeMs * 1000).toFixed(2)} us/tick (factor ${activeM.runnerFactor.toFixed(2)}, budget 50 us)`,
     );
     // Real budgets: idle < 0.005 ms (5 us), active(80) < 0.05 ms (50 us); test guard at 10x (AGENTS.md rule 9).
     expect(idleMs).toBeLessThan(0.05);

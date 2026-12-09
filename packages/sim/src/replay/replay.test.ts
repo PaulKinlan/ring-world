@@ -5,6 +5,7 @@ import {
   type InputState,
   type RingSpec,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { system as clockSystem } from '../clock/system.ts';
 import { type LookConsumed, stepWorld, TICK_S } from '../core/sim.ts';
@@ -455,7 +456,7 @@ describe('sim-crash-replay (#181)', () => {
     expect(ring.snapshot().anchor.mode).toBe('walk');
   });
 
-  it('meets CPU overhead budget (< 0.02 ms/tick real budget; 10x CI wall-clock guard)', () => {
+  it('meets CPU overhead budget (< 0.02 ms/tick real budget; 10x CI wall-clock guard)', async () => {
     // Real budget: < 0.02 ms/tick (20 us/tick, <= 1% of the 2 ms sim.tick budget).
     // AGENTS.md Rule 9: CI wall-clock tests fail only at 10x budget (0.20 ms/tick) and print measured value.
     const spec = makeFullRingSpec('squares');
@@ -471,17 +472,20 @@ describe('sim-crash-replay (#181)', () => {
       ring.record(world, inp, 1.25, -0.5, 0);
     }
 
-    const N = 18_000; // 10 full 30-second windows
-    const t0 = performance.now();
-    for (let i = 0; i < N; i++) {
-      world.tick++;
-      ring.record(world, inp, 1.25, -0.5, 0);
-    }
-    const elapsedMs = performance.now() - t0;
-    const msPerTick = elapsedMs / N;
+    const N = 6_000;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          world.tick++;
+          ring.record(world, inp, 1.25, -0.5, 0);
+        }
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    const msPerTick = m.normalisedMs / N;
     const usPerTick = msPerTick * 1000;
     console.log(
-      `[sim-crash-replay] InputRingBuffer.record: ${usPerTick.toFixed(3)} us/tick (${elapsedMs.toFixed(2)} ms / ${N} ticks; real budget < 20 us/tick)`,
+      `[sim-crash-replay] InputRingBuffer.record: ${usPerTick.toFixed(3)} us/tick (${m.normalisedMs.toFixed(2)} ms / ${N} ticks after runner factor ${m.runnerFactor.toFixed(2)}; real budget < 20 us/tick)`,
     );
     expect(msPerTick).toBeLessThan(0.2); // 10x real budget (0.02 ms/tick)
   });

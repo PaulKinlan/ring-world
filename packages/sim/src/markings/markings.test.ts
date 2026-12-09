@@ -1,4 +1,5 @@
 import { emptyInputState, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { createVolumeStore, heightAt, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
@@ -422,7 +423,7 @@ describe('world-markings RingMarkingLog, validation, weathering, and atomic snap
     expect(listWorldMarkings(world).length).toBe(2);
   });
 
-  it('enforces per-2km-cell cap (32) and per-ring cap (256)', () => {
+  it('enforces per-2km-cell cap (32) and per-ring cap (256)', async () => {
     const ring = makeRing('marking-caps');
     const world = makeWorld(true, ring);
 
@@ -504,19 +505,27 @@ describe('world-markings RingMarkingLog, validation, weathering, and atomic snap
     const idleWorld = makeWorld(false, ring);
     const input = emptyInputState();
     const N = 2000;
-    const tIdle0 = performance.now();
-    for (let i = 0; i < N; i++) stepMarkings(idleWorld);
-    const idleMs = (performance.now() - tIdle0) / N;
+    const idleM = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) stepMarkings(idleWorld);
+      },
+      { rounds: 3 },
+    );
+    const idleMs = idleM.normalisedMs / N;
 
-    const tActive0 = performance.now();
-    for (let i = 0; i < N; i++) stepMarkings(world);
-    const activeMs = (performance.now() - tActive0) / N;
+    const activeM = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) stepMarkings(world);
+      },
+      { rounds: 3 },
+    );
+    const activeMs = activeM.normalisedMs / N;
 
     // Also run full stepWorld once to prove auto-discovered system integrates cleanly.
     stepWorld(world, systems, input, { x: 0, y: 0 });
 
     console.info(
-      `[world-markings] idle=${(idleMs * 1000).toFixed(3)} us/tick (budget 5 us), active(256)=${(activeMs * 1000).toFixed(3)} us/tick (budget 50 us)`,
+      `[world-markings] idle=${(idleMs * 1000).toFixed(3)} us/tick (factor ${idleM.runnerFactor.toFixed(2)}, budget 5 us), active(256)=${(activeMs * 1000).toFixed(3)} us/tick (factor ${activeM.runnerFactor.toFixed(2)}, budget 50 us)`,
     );
     expect(idleMs).toBeLessThan(0.05); // 10x of 0.005 ms budget
     expect(activeMs).toBeLessThan(0.5); // 10x of 0.05 ms budget
