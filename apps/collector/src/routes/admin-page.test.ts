@@ -1,6 +1,11 @@
 import { Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { adminPage, buildVisitWorldUrl, filterWorldRecords } from './admin-page.ts';
+import {
+  adminPage,
+  buildActivityVisitUrl,
+  buildVisitWorldUrl,
+  filterWorldRecords,
+} from './admin-page.ts';
 
 describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
   it('renders valid XSS-safe HTML with Shared worlds tab, search filter, Visit World link, and rollback form (zero innerHTML)', () => {
@@ -25,6 +30,15 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(html).toContain('?flags=living-explore,live-presence,shared-edits');
     expect(html).toContain('noopener noreferrer');
 
+    // Exposes Activity Observatory tab (/admin#activity), actor filter bar, and Visit World deep links
+    expect(html).toContain("['activity', 'Activity']");
+    expect(html).toContain("api('/activity'");
+    expect(html).toContain("'AI Agents'");
+    expect(html).toContain("'Humans'");
+    expect(html).toContain('Filter Live Multiplayer & AI-Agent Activity');
+    expect(html).toContain('Recent Shared Activity Feed');
+    expect(html).toContain("'/?r=' + encodeURIComponent(k) + '&flags=shared-edits'");
+
     // Strictly zero innerHTML / outerHTML / insertAdjacentHTML / document.write
     expect(html).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
 
@@ -44,6 +58,16 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(buildVisitWorldUrl('javascript:alert(1)')).toBeNull();
     expect(buildVisitWorldUrl('../etc/passwd')).toBeNull();
     expect(buildVisitWorldUrl('')).toBeNull();
+  });
+
+  it('builds safe Activity Visit World deep links and rejects invalid ring keys', () => {
+    expect(buildActivityVisitUrl('amber-hollow')).toBe('/?r=amber-hollow&flags=shared-edits');
+    expect(buildActivityVisitUrl('island-three-banded')).toBe(
+      '/?r=island-three-banded&flags=shared-edits',
+    );
+    expect(buildActivityVisitUrl('javascript:alert(1)')).toBeNull();
+    expect(buildActivityVisitUrl('../etc/passwd')).toBeNull();
+    expect(buildActivityVisitUrl('')).toBeNull();
   });
 
   it('filters active shared worlds and AI agents case-insensitively by ringKey, generator, or agentId', () => {

@@ -835,6 +835,11 @@ export const API_INDEX = {
         'everything one session sent, oldest first; truncated lists tables with more, next.offset gets them',
       params: ['db', 'limit (per table, max 2000)', 'offset'],
     },
+    [`${API_PREFIX}/activity`]: {
+      about:
+        'live Human vs AI Agent shared-world activity across shared_edit_ops and world_ops with active worlds and Visit World deep links',
+      params: ['db', 'ring (optional ring key)', 'author (all | agent | human)', 'limit (1..100)'],
+    },
   },
 };
 
