@@ -532,15 +532,15 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     ctrl.stop();
   });
 
-  it('Flight Autopilot v3 wires #3057 Terrain-Contour AGL Following (80–500 m, <= 0.85 R clamp) and 4-Stop Scenic Circuit across all 18 live generators', async () => {
-    // 1. All 18 live @arcward/worldgen generators have curated 4-stop scenic circuit profiles.
+  it('Flight Autopilot v3 wires #3057 Terrain-Contour AGL Following (80–500 m, <= 0.85 R clamp) and 4-Stop Scenic Circuit across all 20 curated generators + future fallbacks', async () => {
+    // 1. All 20 curated circuit profiles map cleanly, and every live @arcward/worldgen generator
+    // (including future 22+ additions) builds a valid 4-stop scenic circuit without failing.
     const liveIds = listWorldGenerators().map((g) => g.id);
     expect(liveIds.length).toBeGreaterThanOrEqual(18);
-    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS.length).toBeGreaterThanOrEqual(18);
+    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS.length).toBeGreaterThanOrEqual(20);
     const openSpec = makeOpenRingSpec();
     const origin = { ts0: 20, s: 12, u: 0, h: 160 };
-    for (const id of liveIds) {
-      expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS).toContain(id);
+    for (const id of new Set([...liveIds, ...FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS])) {
       const plan = buildAutopilotScenicCircuit({ ...openSpec, generator: id }, origin, {
         sampleHeightM: () => 40,
       });

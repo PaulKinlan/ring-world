@@ -416,6 +416,23 @@ const CIRCUIT_GENERATOR_PROFILES: Readonly<Record<string, CircuitGeneratorProfil
     defaultAglM: 210,
     speedMps: 90,
   },
+  'badlands-hoodoos-v1': {
+    title: 'Painted Badlands & Hoodoos Circuit',
+    stops: ['Terracotta Arroyo', 'Fluted Hoodoo Spires', 'Painted Rim Terrace', 'Red-Rock Return'],
+    defaultAglM: 190,
+    speedMps: 90,
+  },
+  'glacial-lagoons-v1': {
+    title: 'Iceberg Glacial Lagoons Circuit',
+    stops: [
+      'Proglacial Lagoon',
+      'Calving Glacier Wall',
+      'Braided Outwash Flat',
+      'Barrier Spit Return',
+    ],
+    defaultAglM: 185,
+    speedMps: 90,
+  },
   'oneill-habitat-v1': {
     title: "O'Neill Continuous Cylinder Circuit",
     stops: [
