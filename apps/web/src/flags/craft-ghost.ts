@@ -75,18 +75,17 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: CraftGhostController | undefined;
 
-    void import('../craft-ghost/boot.ts').then(
-      ({ attachCraftGhost }) => {
+    void import('../craft-ghost/boot.ts')
+      .then(({ attachCraftGhost }) => {
         if (stopped) {
           closePortQuietly(renderPort);
           return;
         }
         controller = attachCraftGhost(app, ...(renderPort ? [{ renderPort }] : []));
-      },
-      () => {
+      })
+      .catch(() => {
         closePortQuietly(renderPort);
-      },
-    );
+      });
 
     return () => {
       stopped = true;

@@ -14,17 +14,17 @@
 
 2. **Flight Recorder, Benchmark Ghost Synthesizer & Bridge (`apps/web/src/craft-ghost/`, `apps/web/src/flags/craft-ghost.ts`):**
    - `recorder.ts`: quantized 10 Hz `GhostRecorder` capped at `MAX_GHOST_SAMPLES = 1800` via 2x interior decimation, ring-seam shortest-arc `deltaPosS` & `lerpAngleRad` interpolation (`sampleGhostAt`), deterministic Ring-Champion 20-second slalom synthesizer (`synthesizeChampionGhost`), `computeSplitLeadM`, validated JSON export/import codec (`exportGhostJson` / `importGhostJson`), and `try/catch`-isolated private `localStorage` PB persistence (`arcward:craft-ghost:pb:v1:<ringKey>`).
-   - `render-bridge.ts`: auto-discovered `attachCraftGhostRenderBridge` transferring a dedicated `MessageChannel` port without touching existing files, sanitizing payloads, isolating ring changes, and replaying on `onPasses`.
-   - `boot.ts` & `apps/web/src/flags/craft-ghost.ts`: lazy-loaded controller (`0` bytes / `0` GPU work on bare `/`), `Shift+R` & pill button mode cycling (`champion` -> `record` -> `pb` -> `off`) guarded by `#5106` rules (`isComposing`, `[aria-modal="true"]:not([hidden])`, `dialog[open]`, Shadow DOM `composedPath()[0]`, `host.contains`), `innerHTML`-free `aria-live="polite"` split-delta pill (`:focus-visible`, `prefers-reduced-motion`, `forced-colors`, `.aw-clean`), and `obs.event` telemetry.
-   - Tests: `recorder.test.ts` (`2/2` Node).
+   - `render-bridge.ts`: auto-discovered `attachCraftGhostRenderBridge` transferring a dedicated `MessageChannel` port without touching existing files, guarding `!Array.isArray(msg)` / `typeof msg.port?.addEventListener === 'function'` before closing old ports, `Array.isArray(passes)`, guarded `safeRingKey(spec)`, clean `active=false` state on `clear` and unmatched ring replay, sanitizing payloads, and isolating ring switches.
+   - `boot.ts` & `apps/web/src/flags/craft-ghost.ts`: lazy-loaded controller (`0` bytes / `0` GPU work on bare `/`, `.then(...).catch(...)` port cleanup on load/init error), collision-free `Shift+R` (`!altKey`, vs `KeyR` in `ring-picker` and `Shift+Alt+R` in `crash-replay`) & pill button mode cycling (`champion` -> `record` -> `pb` -> `off`), `#5106` key guards (`isComposing` / `keyCode === 229`, `isCleanViewActive` checking both `html.aw-clean` and `.aw-ui.aw-clean`, `[aria-modal="true"]:not([hidden])`, `dialog[open]`, Shadow DOM `composedPath()[0]`, editable `activeElement`), `innerHTML`-free `aria-live="polite"` split-delta pill (`:focus-visible`, `prefers-reduced-motion`, `forced-colors`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`), and `obs.event` telemetry.
+   - Tests: `recorder.test.ts` (`2/2` Node) & `boot.test.ts` (`4/4` Node covering `#5106` guards, Clean View CSS/hotkeys, `stop()` teardown, awaited `MessageChannel` `setGhost`/`clear`/`onRing`, malformed ports/passes, and flag `configure`/`apply`).
 
 ## Verification
 
-- `pnpm --filter @arcward/render lint` & `pnpm --filter @arcward/web lint` (`biome check .`): PASS (`0` errors, `0` warnings).
-- `pnpm --filter @arcward/render typecheck` & `pnpm --filter @arcward/web typecheck`: PASS.
-- `node tools/check/src/cli.ts`: PASS.
-- `pnpm --filter @arcward/render exec vitest run --project node`: PASS (`151 passed (151)` files, `969 passed (969)` tests, `5.32s`).
-- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/craft-ghost/pass.browser.test.ts`: PASS (`1/1`, `164ms`, real Apple Metal 3).
-- `pnpm --filter @arcward/web exec vitest run --project node`: PASS (`128 passed (128)` files, `633 passed (633)` tests, `7.07s`).
-- `pnpm --filter @arcward/web build`: PASS (`653ms`).
-- `0` edits to existing files (`packages/core`, `index.ts`, `public.ts`, `flags/registry.ts`, `flags/flag-hub.ts`, `workers/render.ts`, `pnpm-lock.yaml`, `.github/` untouched), `0` raw `performance.now()`, `0` `innerHTML`.
+- `pnpm exec biome check apps/web/src/craft-ghost/ apps/web/src/flags/craft-ghost.ts`: PASS (`6` files, `0` errors, `0` warnings).
+- `pnpm --filter @arcward/render exec tsc --noEmit` & `pnpm --filter @arcward/web exec tsc --noEmit`: PASS.
+- `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml`).
+- `pnpm --filter @arcward/render exec vitest run --project node`: PASS (`151 passed (151)` files, `969 passed (969)` tests, `6.49s`).
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/craft-ghost/pass.browser.test.ts`: PASS (`1/1`, `164ms`, real Apple Metal 3, prior commit `a0e8740a`, untouched in polish pass).
+- `pnpm --filter @arcward/web exec vitest run --project node`: PASS (`129 passed (129)` files, `637 passed (637)` tests, `9.58s`).
+- `pnpm --filter @arcward/web build`: PASS (`2.23s`).
+- `0` edits to existing files (`packages/core`, `index.ts`, `public.ts`, `flags/registry.ts`, `flags/flag-hub.ts`, `workers/render.ts`, `pnpm-lock.yaml`, `.github/` untouched), `0` raw `performance.now()`, `0` `innerHTML`, `0` `.aw-ui[hidden]`.

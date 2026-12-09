@@ -163,7 +163,7 @@ export function attachCraftGhostRenderBridge(
     if (latestBatch !== null && (activeRingKey === null || latestBatch.ringKey === activeRingKey)) {
       pushToTakers(latestBatch.ghost, latestBatch.active, latestReducedMotion);
     } else {
-      pushToTakers(null, true, latestReducedMotion);
+      pushToTakers(null, false, latestReducedMotion);
     }
   };
 
@@ -179,7 +179,7 @@ export function attachCraftGhostRenderBridge(
         activeRingKey === null ||
         data.ringKey === activeRingKey
       ) {
-        pushToTakers(null, true, latestReducedMotion);
+        pushToTakers(null, false, latestReducedMotion);
       }
       return;
     }
@@ -234,10 +234,27 @@ export function attachCraftGhostRenderBridge(
 
   scope.addEventListener('message', (ev: MessageEvent) => {
     const msg = ev?.data as Partial<CraftGhostPortMessage> | null | undefined;
-    if (msg && typeof msg === 'object' && msg.__arcwardCraftGhostPort === true && msg.port) {
+    if (
+      msg &&
+      typeof msg === 'object' &&
+      !Array.isArray(msg) &&
+      msg.__arcwardCraftGhostPort === true &&
+      msg.port &&
+      typeof msg.port.addEventListener === 'function'
+    ) {
       bindPort(msg.port);
     }
   });
+
+  const safeRingKey = (spec: RingSpec | undefined): RingKey | null => {
+    if (!spec || typeof spec !== 'object') return null;
+    try {
+      const k = ringKey(spec);
+      return typeof k === 'string' && k.length > 0 ? k : null;
+    } catch {
+      return null;
+    }
+  };
 
   const baseOnInit = baseHooks.onInit;
   const baseOnRing = baseHooks.onRing;
@@ -247,13 +264,13 @@ export function attachCraftGhostRenderBridge(
     ...baseHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
-      activeRingKey = ringKey(spec);
+      activeRingKey = safeRingKey(spec);
       replayActive();
       baseOnRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
-      activeRingKey = ringKey(spec);
-      takers = passes.filter(takesCraftGhost);
+      activeRingKey = safeRingKey(spec);
+      takers = Array.isArray(passes) ? passes.filter(takesCraftGhost) : [];
       replayActive();
       baseOnPasses?.(passes, spec);
     },

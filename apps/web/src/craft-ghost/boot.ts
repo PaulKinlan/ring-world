@@ -67,7 +67,8 @@ function ensureStyles(doc: Document): void {
   outline: 2px solid #40f8c8;
   outline-offset: 2px;
 }
-html.aw-clean .aw-cg-pill {
+html.aw-clean .aw-cg-pill,
+body:has(.aw-ui.aw-clean) .aw-cg-pill {
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -94,21 +95,37 @@ html.aw-clean .aw-cg-pill {
   (doc.head ?? doc.documentElement)?.appendChild(style);
 }
 
-function shouldIgnoreGhostKeyEvent(e: KeyboardEvent, doc: Document, host: HTMLElement): boolean {
+export function isCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  try {
+    return doc.querySelector?.('.aw-ui.aw-clean') != null;
+  } catch {
+    return false;
+  }
+}
+
+export function shouldIgnoreGhostKeyEvent(
+  e: KeyboardEvent,
+  doc: Document | null | undefined,
+): boolean {
   if (e.isComposing || e.keyCode === 229) return true;
-  if (host.contains(e.target as Node | null)) return false;
+  if (isCleanViewActive(doc)) return true;
+  if (doc) {
+    try {
+      if (hasOpenModalDialog(doc)) return true;
+      if (doc.querySelector?.('[aria-modal="true"]:not([hidden])') != null) return true;
+    } catch {
+      // Ignore partial stub querySelector errors.
+    }
+  }
   const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
   const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
   if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
     return true;
   }
-  if (isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
-  try {
-    return doc.querySelector?.('[aria-modal="true"]:not([hidden])') != null;
-  } catch {
-    return false;
-  }
+  if (isEditableKeyTarget(doc?.activeElement)) return true;
+  return false;
 }
 
 export interface AttachCraftGhostOptions {
@@ -247,8 +264,7 @@ export function attachCraftGhost(
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped || e.defaultPrevented || e.repeat) return;
     if (e.code !== 'KeyR' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (doc.documentElement?.classList.contains('aw-clean')) return;
-    if (shouldIgnoreGhostKeyEvent(e, doc, host)) return;
+    if (shouldIgnoreGhostKeyEvent(e, doc)) return;
     e.preventDefault();
     cycleMode();
   };
