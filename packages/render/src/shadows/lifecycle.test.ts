@@ -367,4 +367,82 @@ describe('render core GPU lifecycle and target dimension guards', () => {
       expect(textures.every((t) => t.destroyed)).toBe(true);
     }
   });
+
+  it('guards HeightfieldPart/ContactShadowPass non-finite inputs & post-destroy encode and skips redundant uniform uploads (#951)', () => {
+    let writeBufCalls = 0;
+    const { device, textures } = createFakeDevice();
+    device.queue.writeBuffer = () => {
+      writeBufCalls++;
+    };
+    const resources = ShadowResources.acquire(device);
+    const encoder = createFakeEncoder();
+
+    // 1. HeightfieldPart guards non-finite view inputs and skips redundant markDirty() on unchanged frames.
+    const hf = new HeightfieldPart();
+    hf.init(device, smallRing, resources);
+    const baseCtx = {
+      encoder,
+      view: emptyViewState(),
+      ring: smallRing,
+      quality: 'low' as const,
+      width: 1280,
+      height: 720,
+    } as unknown as Parameters<HeightfieldPart['encode']>[0];
+
+    hf.encode(baseCtx, resources);
+    resources.flush();
+    expect(writeBufCalls).toBe(1);
+
+    // Identical second frame with source === null must not trigger another writeBuffer.
+    hf.encode(baseCtx, resources);
+    resources.flush();
+    expect(writeBufCalls).toBe(1);
+
+    // Non-finite view inputs must not poison ShadowResources.uniformData with NaN.
+    hf.encode(
+      {
+        ...baseCtx,
+        view: { ...baseCtx.view, u: Number.NaN, h: Number.POSITIVE_INFINITY },
+      },
+      resources,
+    );
+    for (let i = 0; i < resources.uniformData.length; i++) {
+      expect(Number.isFinite(resources.uniformData[i])).toBe(true);
+    }
+    hf.destroy();
+
+    // 2. CascadeShadowPart skips starSource evaluation when no shadow casters are registered.
+    let starCalls = 0;
+    const cascades = new CascadeShadowPart({
+      star: (_ctx, out) => {
+        starCalls++;
+        out.x = 0;
+        out.y = 0;
+        out.z = 1;
+        out.visible = 1;
+        return out;
+      },
+    });
+    cascades.init(device, smallRing, resources);
+    cascades.encode(baseCtx, resources);
+    expect(starCalls).toBe(0);
+    cascades.destroy();
+
+    // 3. ContactShadowPass clamps oversized viewports to maxTextureDimension2D and no-ops after destroy().
+    const contact = new ContactShadowPass(device);
+    const frameBuf = {} as GPUBuffer;
+    const depthView = {} as GPUTextureView;
+    contact.encode(encoder, resources, frameBuf, depthView, 99_999, 100_000, 'high');
+    const clampedTex = textures[textures.length - 1] as TrackedTex;
+    expect(clampedTex.width).toBe(8192);
+    expect(clampedTex.height).toBe(8192);
+
+    const countBeforeDestroy = textures.length;
+    contact.destroy();
+    contact.encode(encoder, resources, frameBuf, depthView, 1280, 720, 'high');
+    expect(textures.length).toBe(countBeforeDestroy);
+
+    resources.release();
+    expect(textures.every((t) => t.destroyed)).toBe(true);
+  });
 });
