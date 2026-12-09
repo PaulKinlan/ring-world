@@ -105,7 +105,7 @@ export function setWorldMarkingSpawnAnchor(world: World, pos: RingPos | null): v
   }
   const circM = world.ring?.circumferenceM;
   if (circM !== undefined && Number.isFinite(circM) && circM > 0) {
-    const norm = normalisePos(pos, circM);
+    const norm = normalisePos({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, circM);
     rt.spawnAnchor = isValidAnchorPos(norm) ? norm : null;
   } else {
     rt.spawnAnchor = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };

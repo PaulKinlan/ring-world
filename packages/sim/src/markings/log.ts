@@ -348,9 +348,7 @@ export class RingMarkingLog {
     }
     if (
       explicitId !== undefined &&
-      (typeof explicitId !== 'string' ||
-        explicitId.trim().length === 0 ||
-        explicitId.trim().length > 64)
+      (typeof explicitId !== 'string' || explicitId.trim().length === 0 || explicitId.length > 64)
     ) {
       throw new RangeError('world-markings: invalid explicitId');
     }
@@ -366,7 +364,7 @@ export class RingMarkingLog {
     const safeSimS = Number.isFinite(simTimeS) ? simTimeS : 0;
     const safeAuthor = sanitizeAuthor(author);
     const seq = this.#allocSeq();
-    const id = explicitId !== undefined ? explicitId.trim() : `m-${seq}`;
+    const id = explicitId !== undefined ? explicitId : `m-${seq}`;
     const cellKey = markingCellKey(normPos, circumferenceM);
 
     const prevCell = this.#recordCells.get(id);

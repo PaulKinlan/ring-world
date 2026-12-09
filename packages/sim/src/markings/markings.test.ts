@@ -994,5 +994,49 @@ describe('world-markings RingMarkingLog, validation, weathering, and atomic snap
         pitch: -Math.PI * 0.48,
       }).hit,
     ).toBe(false);
+
+    // 6. setWorldMarkingSpawnAnchor does not alias caller's pos object (#2216 review).
+    const anchorInput = { ts0: 0, s: 10, u: 0, h: 10 };
+    world.ring = ring;
+    world.tick = 1000;
+    setWorldMarkingSpawnAnchor(world, anchorInput);
+    anchorInput.s = 900;
+    world.view.pos = { ts0: 0, s: 11, u: 0, h: 10 };
+    expect(
+      stampWorldMarking(world, {
+        pos: { ts0: 0, s: 12, u: 0, h: 10 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        stampId: 'handprint',
+        pigment: 'ochre',
+        sheltered: false,
+      }),
+    ).toMatchObject({ ok: false, reason: 'protected-zone' });
+
+    // Replaying padded explicit IDs keeps stamp/erase consistent without stranding records (#2216 review).
+    const paddedLog = replayMarkingOps(
+      'ring-padded-id',
+      [
+        { ...stampOp, seq: 1, id: ' x' },
+        { ...eraseOp, seq: 2, id: ' x' },
+      ],
+      C,
+    );
+    expect(paddedLog.count).toBe(0);
+    expect(() =>
+      log.applyStamp(
+        { ts0: 0, s: 10, u: 0, h: 0 },
+        [0, 0, 1],
+        [1, 0, 0],
+        0.5,
+        'handprint',
+        'ochre',
+        false,
+        0,
+        C,
+        'local',
+        ` ${'x'.repeat(64)}`,
+      ),
+    ).toThrow(RangeError);
   });
 });
