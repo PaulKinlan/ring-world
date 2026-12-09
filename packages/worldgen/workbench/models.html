@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Model Sites &amp; Settlement Belts</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1016;
+        --panel: #141a23;
+        --border: #283244;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 320px 1fr;
+        gap: 16px;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      form {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        align-self: start;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      legend {
+        padding: 0 6px;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      input[type='text'],
+      input[type='number'],
+      select {
+        background: #0b0e13;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 7px;
+        font: inherit;
+      }
+      button {
+        background: #1e293b;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 6px 9px;
+        font: 12px system-ui, sans-serif;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      .presets {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .stage {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+      }
+      .card {
+        background: #070a0f;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: auto;
+        border-radius: 4px;
+        cursor: crosshair;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 8px;
+      }
+      .metric {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .metric .k {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .metric .v {
+        font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--accent);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 5px 8px;
+        border-bottom: 1px solid var(--border);
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+      }
+      .num {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .rule-note {
+        font-size: 11px;
+        color: var(--muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Ring &amp; Condition</legend>
+          <label>
+            Ring Name
+            <input id="ringName" type="text" value="pale-span" />
+          </label>
+          <div class="presets">
+            <button type="button" data-preset="pale-span">pale-span</button>
+            <button type="button" data-preset="ember-band">ember-band</button>
+            <button type="button" data-preset="iron-arch">iron-arch</button>
+            <button type="button" data-preset="ring-01">ring-01</button>
+          </div>
+          <label>
+            Ring Class
+            <select id="ringClass">
+              <option value="small" selected>small</option>
+              <option value="tuned">tuned</option>
+              <option value="orbital">orbital</option>
+              <option value="bishop">bishop</option>
+              <option value="great">great</option>
+            </select>
+          </label>
+          <label>
+            Condition Rule Override
+            <select id="cond">
+              <option value="">spec default</option>
+              <option value="pristine">pristine</option>
+              <option value="weathered">weathered</option>
+              <option value="failing">failing</option>
+              <option value="wrecked">wrecked</option>
+            </select>
+          </label>
+          <div id="ruleInfo" class="rule-note"></div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Sector Framing (2,048 m Cells)</legend>
+          <label>
+            Center s (km)
+            <input id="centerSKm" type="number" step="0.5" value="12" />
+          </label>
+          <label>
+            Center u (km)
+            <input id="centerUKm" type="number" step="0.5" value="0" />
+          </label>
+          <label>
+            Cells Across Window
+            <input id="spanCells" type="number" min="2" max="10" value="6" />
+          </label>
+          <button type="button" id="findBeltBtn">Find dense settlement belt</button>
+        </fieldset>
+
+        <div id="hoverInfo" class="rule-note">
+          Move cursor over map cells to inspect settlement belt &amp; cluster chance.
+        </div>
+      </form>
+
+      <section class="stage">
+        <div class="metrics" id="metrics"></div>
+        <div class="card">
+          <canvas id="mapCanvas" width="960" height="520"></canvas>
+        </div>
+        <div class="card" style="max-height: 290px; overflow: auto">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Model Kind</th>
+                <th>Cell (cs, cu)</th>
+                <th>ts0</th>
+                <th>s (m)</th>
+                <th>u (m)</th>
+                <th>Elev h (m)</th>
+                <th>Yaw (deg)</th>
+                <th>Scale</th>
+              </tr>
+            </thead>
+            <tbody id="siteRows"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { MODEL_SITE_CELL_M } from '../src/index.ts';
+      import {
+        findDenseSettlementCenter,
+        modelRuleSummary,
+        resolveModelRingSpec,
+        sampleModelSector,
+      } from './models.ts';
+
+      const KIND_COLORS = {
+        station: '#38bdf8',
+        'waystation-beacon': '#7dd3fc',
+        ruin: '#f59e0b',
+        'tower-ruin': '#fb7185',
+        arch: '#a78bfa',
+        monolith: '#c084fc',
+        default: '#34d399',
+      };
+
+      const ringNameEl = document.getElementById('ringName');
+      const ringClassEl = document.getElementById('ringClass');
+      const condEl = document.getElementById('cond');
+      const centerSKmEl = document.getElementById('centerSKm');
+      const centerUKmEl = document.getElementById('centerUKm');
+      const spanCellsEl = document.getElementById('spanCells');
+      const ruleInfoEl = document.getElementById('ruleInfo');
+      const hoverInfoEl = document.getElementById('hoverInfo');
+      const metricsEl = document.getElementById('metrics');
+      const siteRowsEl = document.getElementById('siteRows');
+      const canvas = document.getElementById('mapCanvas');
+      const g = canvas.getContext('2d');
+
+      let latestSample = null;
+
+      function addMetric(label, value) {
+        const box = document.createElement('div');
+        box.className = 'metric';
+        const k = document.createElement('div');
+        k.className = 'k';
+        k.textContent = label;
+        const v = document.createElement('div');
+        v.className = 'v';
+        v.textContent = value;
+        box.append(k, v);
+        metricsEl.append(box);
+      }
+
+      function renderScene() {
+        const override = condEl.value || null;
+        const { spec, ctx } = resolveModelRingSpec(ringNameEl.value, ringClassEl.value, override);
+        ruleInfoEl.textContent = `${spec.condition}: ${modelRuleSummary(spec.condition)}`;
+        const data = sampleModelSector(ctx, {
+          centerS_m: Number(centerSKmEl.value) * 1000,
+          centerU_m: Number(centerUKmEl.value) * 1000,
+          spanCells: Number(spanCellsEl.value),
+          gridRes: 72,
+        });
+        latestSample = data;
+
+        const w = canvas.width;
+        const h = canvas.height;
+        const stripH = 26;
+        const mapH = h - stripH - 8;
+        g.fillStyle = '#070a0f';
+        g.fillRect(0, 0, w, h);
+
+        // Top strip: settlement belt density (0..1)
+        const beltCols = data.beltSamples.length;
+        for (let i = 0; i < beltCols; i++) {
+          const b = data.beltSamples[i] || 0;
+          const x0 = Math.floor((i / beltCols) * w);
+          const x1 = Math.ceil(((i + 1) / beltCols) * w);
+          g.fillStyle = `rgb(${Math.round(22 + b * 210)}, ${Math.round(30 + b * 140)}, ${Math.round(48 + b * 40)})`;
+          g.fillRect(x0, 0, x1 - x0, stripH - 4);
+        }
+
+        // Background coarse terrain + sea level
+        const cols = data.coarseCols;
+        const rows = data.coarseRows;
+        const cw = w / cols;
+        const ch = mapH / rows;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const elev = data.coarseHeightsM[r * cols + c] || 0;
+            if (elev <= data.seaLevelM) {
+              g.fillStyle = '#0c2742';
+            } else {
+              const t = Math.max(0, Math.min(1, (elev - data.seaLevelM) / 1400));
+              g.fillStyle = `rgb(${Math.round(28 + t * 88)}, ${Math.round(44 + t * 76)}, ${Math.round(34 + t * 58)})`;
+            }
+            g.fillRect(c * cw, stripH + (rows - 1 - r) * ch, Math.ceil(cw), Math.ceil(ch));
+          }
+        }
+
+        const spanS = Math.max(1, data.sMaxM - data.sMinM);
+        const spanU = Math.max(1, data.uMaxM - data.uMinM);
+        const toX = (sAbs) => ((sAbs - data.sMinM) / spanS) * w;
+        const toY = (u) => stripH + (1 - (u - data.uMinM) / spanU) * mapH;
+
+        // Cell grid
+        g.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+        g.lineWidth = 1;
+        for (const cell of data.cells) {
+          const x0 = toX(cell.midS_m - MODEL_SITE_CELL_M * 0.5);
+          const x1 = toX(cell.midS_m + MODEL_SITE_CELL_M * 0.5);
+          const y1 = toY(cell.midU_m - MODEL_SITE_CELL_M * 0.5);
+          const y0 = toY(cell.midU_m + MODEL_SITE_CELL_M * 0.5);
+          g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+        }
+
+        // Sites with oriented yaw arrow
+        for (const row of data.sites) {
+          const sx = toX(row.sAbsM);
+          const sy = toY(row.uM);
+          const color = KIND_COLORS[row.site.modelKind] || KIND_COLORS.default;
+          const r = Math.max(3.5, Math.min(8, 3.5 + row.site.scale * 2.2));
+          g.fillStyle = color;
+          g.beginPath();
+          g.arc(sx, sy, r, 0, Math.PI * 2);
+          g.fill();
+
+          const arrow = r + 8;
+          g.strokeStyle = '#f8fafc';
+          g.lineWidth = 1.5;
+          g.beginPath();
+          g.moveTo(sx, sy);
+          g.lineTo(sx + row.dirS * arrow, sy - row.dirU * arrow);
+          g.stroke();
+        }
+
+        metricsEl.replaceChildren();
+        addMetric('Condition', spec.condition);
+        addMetric('Placed Sites', `${data.sites.length}`);
+        addMetric('Active Clusters', `${data.totalClusters} / ${data.cells.length}`);
+        addMetric('Max Belt Weight', `${(data.maxBelt * 100).toFixed(0)}%`);
+        addMetric('Cell Edge', `${MODEL_SITE_CELL_M} m`);
+
+        const trs = data.sites.slice(0, 120).map((row, idx) => {
+          const tr = document.createElement('tr');
+          const colsData = [
+            `${idx + 1}`,
+            row.site.modelKind,
+            `(${row.cs}, ${row.cu})`,
+            `${row.site.pos.ts0}`,
+            row.site.pos.s.toFixed(1),
+            row.site.pos.u.toFixed(1),
+            row.site.pos.h.toFixed(1),
+            `${((row.site.yawRad * 180) / Math.PI).toFixed(0)}`,
+            row.site.scale.toFixed(2),
+          ];
+          for (let c = 0; c < colsData.length; c++) {
+            const td = document.createElement('td');
+            if (c !== 1) td.className = 'num';
+            td.textContent = colsData[c];
+            tr.append(td);
+          }
+          return tr;
+        });
+        siteRowsEl.replaceChildren(...trs);
+      }
+
+      canvas.addEventListener('mousemove', (ev) => {
+        if (!latestSample) return;
+        const rect = canvas.getBoundingClientRect();
+        const fx = (ev.clientX - rect.left) / Math.max(1, rect.width);
+        const sAbs = latestSample.sMinM + fx * (latestSample.sMaxM - latestSample.sMinM);
+        const fy = (ev.clientY - rect.top - 26) / Math.max(1, rect.height - 34);
+        const u = latestSample.uMaxM - fy * (latestSample.uMaxM - latestSample.uMinM);
+        const cell = latestSample.cells.find(
+          (c) => Math.abs(c.midS_m - sAbs) <= MODEL_SITE_CELL_M * 0.5 && Math.abs(c.midU_m - u) <= MODEL_SITE_CELL_M * 0.5,
+        );
+        if (cell) {
+          hoverInfoEl.textContent = `cell=(${cell.cs}, ${cell.cu}) belt=${(cell.belt * 100).toFixed(0)}% P(cluster)=${(cell.clusterChance * 100).toFixed(1)}% sites=${cell.siteCount}`;
+        }
+      });
+
+      document.getElementById('findBeltBtn').addEventListener('click', () => {
+        const override = condEl.value || null;
+        const { ctx } = resolveModelRingSpec(ringNameEl.value, ringClassEl.value, override);
+        const hit = findDenseSettlementCenter(ctx);
+        centerSKmEl.value = (hit.centerS_m / 1000).toFixed(1);
+        centerUKmEl.value = (hit.centerU_m / 1000).toFixed(1);
+        renderScene();
+      });
+
+      for (const btn of document.querySelectorAll('[data-preset]')) {
+        btn.addEventListener('click', () => {
+          ringNameEl.value = btn.getAttribute('data-preset') || 'pale-span';
+          renderScene();
+        });
+      }
+
+      for (const el of [ringNameEl, ringClassEl, condEl, centerSKmEl, centerUKmEl, spanCellsEl]) {
+        el.addEventListener('input', renderScene);
+        el.addEventListener('change', renderScene);
+      }
+
+      // Auto-focus first populated belt on load.
+      document.getElementById('findBeltBtn').click();
+    </script>
+  </body>
+</html>
