@@ -120,6 +120,12 @@ function isPosFinite(pos: Readonly<RingPos> | null | undefined): pos is RingPos 
   );
 }
 
+function isValidPartId(id: unknown): id is number {
+  return (
+    typeof id === 'number' && Number.isSafeInteger(id) && id >= 1 && id < Number.MAX_SAFE_INTEGER
+  );
+}
+
 function countBits4(mask: number): number {
   let c = 0;
   if ((mask & 1) !== 0) c++;
@@ -150,7 +156,7 @@ export function evaluateEnclosedShelterInto(
   out.radiusM = BUILDING_SHELTER_RADIUS_M;
   out.wallCount = 0;
   out.roofCount = 0;
-  if (count === 0) return out;
+  if (count === 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return out;
 
   const rMax = BUILDING_SHELTER_RADIUS_M;
   const rMaxSq = rMax * rMax;
@@ -176,7 +182,15 @@ export function evaluateEnclosedShelterInto(
         const ds = deltaPosS(anchor.pos, p.pos, circumferenceM);
         const du = p.pos.u - anchor.pos.u;
         const dh = p.pos.h - anchor.pos.h;
-        if (ds * ds + du * du > rMaxSq || Math.abs(dh) > 6.5) continue;
+        if (
+          !Number.isFinite(ds) ||
+          !Number.isFinite(du) ||
+          !Number.isFinite(dh) ||
+          ds * ds + du * du > rMaxSq ||
+          Math.abs(dh) > 6.5
+        ) {
+          continue;
+        }
 
         const spec = getBuildingPartSpec(p.kind);
         if (spec.roofCover) {
@@ -223,7 +237,12 @@ export function evaluateEnclosedShelterInto(
     const ds = deltaPosS(winningAnchor.pos, p.pos, circumferenceM);
     const du = p.pos.u - winningAnchor.pos.u;
     const dh = p.pos.h - winningAnchor.pos.h;
-    const inside = ds * ds + du * du <= rMaxSq && Math.abs(dh) <= 6.5;
+    const inside =
+      Number.isFinite(ds) &&
+      Number.isFinite(du) &&
+      Number.isFinite(dh) &&
+      ds * ds + du * du <= rMaxSq &&
+      Math.abs(dh) <= 6.5;
     p.enclosed = inside;
     if (buf && i < buf.capacity) buf.enclosed[i] = inside ? 1 : 0;
   }
@@ -254,7 +273,13 @@ export class RingBuildingLog {
     }
 
     const C = ring.circumferenceM;
+    if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(ring.widthM) || ring.widthM <= 0) {
+      return { placed: false, reason: 'out-of-bounds' };
+    }
     const snapped = snapBuildingGridPos(req.pos, C);
+    if (!isPosFinite(snapped)) {
+      return { placed: false, reason: 'invalid-pos' };
+    }
     const maxU = Math.max(0, ring.widthM * 0.5 - RIM_MARGIN_M);
     if (Math.abs(snapped.u) > maxU) {
       return { placed: false, reason: 'out-of-bounds' };
@@ -263,7 +288,8 @@ export class RingBuildingLog {
     const reachDs = deltaPosS(playerPos, snapped, C);
     const reachDu = snapped.u - playerPos.u;
     const reachDh = snapped.h - playerPos.h;
-    if (Math.hypot(reachDs, reachDu, reachDh) > MAX_BUILDING_PLACE_REACH_M) {
+    const reachM = Math.hypot(reachDs, reachDu, reachDh);
+    if (!Number.isFinite(reachM) || reachM > MAX_BUILDING_PLACE_REACH_M) {
       return { placed: false, reason: 'out-of-reach' };
     }
 
@@ -327,10 +353,18 @@ export class RingBuildingLog {
       req.scaleZ !== undefined && Number.isFinite(req.scaleZ) && req.scaleZ > 0
         ? Math.min(4, Math.max(0.25, req.scaleZ))
         : 1;
+    if (
+      !Number.isSafeInteger(this.nextId) ||
+      this.nextId < 1 ||
+      this.nextId >= Number.MAX_SAFE_INTEGER
+    ) {
+      throw new RangeError('sim/building: part id space exhausted');
+    }
     const seed =
       req.seed !== undefined && Number.isFinite(req.seed)
         ? req.seed >>> 0
         : (this.nextId * 2654435761) >>> 0;
+    const safeCreatedTick = Number.isFinite(currentTick) ? Math.max(0, Math.trunc(currentTick)) : 0;
 
     const record: BuildingPartRecord = {
       id: this.nextId++,
@@ -344,7 +378,7 @@ export class RingBuildingLog {
       enclosed: false,
       patina: 0,
       seed,
-      createdTick: Math.max(0, Math.trunc(currentTick)),
+      createdTick: safeCreatedTick,
     };
     this.parts.push(record);
     this.dirty = true;
@@ -376,6 +410,7 @@ export class RingBuildingLog {
     shelterOut: BuildingShelterEvaluation,
   ): void {
     const n = Math.min(this.parts.length, buf.capacity);
+    const safeTick = Number.isFinite(currentTick) ? currentTick : 0;
     buf.count = n;
     for (let i = 0; i < n; i++) {
       const p = this.parts[i];
@@ -389,7 +424,8 @@ export class RingBuildingLog {
       buf.scaleX[i] = p.scaleX;
       buf.scaleY[i] = p.scaleY;
       buf.scaleZ[i] = p.scaleZ;
-      const ageTicks = Math.max(0, currentTick - p.createdTick);
+      const created = Number.isFinite(p.createdTick) ? p.createdTick : 0;
+      const ageTicks = Math.max(0, safeTick - created);
       p.patina = Math.min(1, ageTicks / 216_000);
       buf.patina[i] = p.patina;
       buf.seed[i] = p.seed;
@@ -420,27 +456,37 @@ export class RingBuildingLog {
 
   importSnapshot(raw: unknown, circumferenceM: number): boolean {
     if (!raw || typeof raw !== 'object') return false;
+    if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return false;
     const snap = raw as Partial<BuildingSnapshot>;
     if (snap.v !== BUILDING_SNAPSHOT_VERSION || !Array.isArray(snap.parts)) return false;
     this.parts.length = 0;
     let maxId = 0;
     const seenIds = new Set<number>();
-    const cap = Math.min(snap.parts.length, this.maxParts);
-    for (let i = 0; i < cap; i++) {
+    for (let i = 0; i < snap.parts.length && this.parts.length < this.maxParts; i++) {
       const rawPart = snap.parts[i] as Partial<BuildingSerializedPart> | undefined;
       if (!rawPart || !isValidBuildingPartKind(rawPart.kind) || !isPosFinite(rawPart.pos)) continue;
-      let id =
-        typeof rawPart.id === 'number' && Number.isInteger(rawPart.id) && rawPart.id > 0
-          ? rawPart.id
-          : maxId + 1;
-      while (seenIds.has(id)) id = Math.max(id, maxId) + 1;
-      seenIds.add(id);
-      if (id > maxId) maxId = id;
-      const spec = getBuildingPartSpec(rawPart.kind);
       const pos = normalisePos(
         { ts0: rawPart.pos.ts0, s: rawPart.pos.s, u: rawPart.pos.u, h: rawPart.pos.h },
         circumferenceM,
       );
+      if (!isPosFinite(pos)) continue;
+      let id: number;
+      if (isValidPartId(rawPart.id) && !seenIds.has(rawPart.id)) {
+        id = rawPart.id;
+      } else {
+        let candidate = maxId + 1;
+        if (!isValidPartId(candidate) || seenIds.has(candidate)) {
+          candidate = 1;
+          while (seenIds.has(candidate) && candidate < Number.MAX_SAFE_INTEGER) {
+            candidate++;
+          }
+        }
+        if (!isValidPartId(candidate)) continue;
+        id = candidate;
+      }
+      seenIds.add(id);
+      if (id > maxId) maxId = id;
+      const spec = getBuildingPartSpec(rawPart.kind);
       this.parts.push({
         id,
         kind: rawPart.kind,
@@ -483,10 +529,14 @@ export class RingBuildingLog {
             : 0,
       });
     }
+    const fallbackNext = isValidPartId(maxId + 1) ? maxId + 1 : Number.MAX_SAFE_INTEGER;
     this.nextId =
-      typeof snap.nextId === 'number' && Number.isInteger(snap.nextId) && snap.nextId > maxId
+      typeof snap.nextId === 'number' &&
+      Number.isSafeInteger(snap.nextId) &&
+      snap.nextId > maxId &&
+      snap.nextId < Number.MAX_SAFE_INTEGER
         ? snap.nextId
-        : maxId + 1;
+        : fallbackNext;
     this.dirty = true;
     return true;
   }

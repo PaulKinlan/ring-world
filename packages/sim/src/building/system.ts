@@ -97,12 +97,16 @@ export function setBuildingGround(world: World, ground: Ground | null): void {
 
 /** Returns the mutable `RingBuildingLog` for `world`. */
 export function getBuildingLog(world: World): RingBuildingLog {
-  return getOrCreateRuntime(world).log;
+  const rt = getOrCreateRuntime(world);
+  syncRing(world, rt);
+  return rt.log;
 }
 
 /** Returns the preallocated SoA `BuildingPartInstanceBuffer` consumed by `render-building`. */
 export function getBuildingInstanceBuffer(world: World): BuildingPartInstanceBuffer {
-  return getOrCreateRuntime(world).parts;
+  const rt = getOrCreateRuntime(world);
+  syncRing(world, rt);
+  return rt.parts;
 }
 
 /** Returns the full zero-allocation `BuildingStateSnapshot` for `world`. */
@@ -191,8 +195,12 @@ export const system: System = {
     const ring = world.ring;
     if (!ring) return;
 
-    // Re-sync SoA instance buffer on placement mutations or once per 600 ticks for patina drift.
-    if (activeRt.log.dirty || world.tick - activeRt.lastPatinaSyncTick >= 600) {
+    // Re-sync SoA instance buffer on placement mutations, tick rewinds, or once per 600 ticks for patina drift.
+    const tickFinite = Number.isFinite(world.tick);
+    const patinaDue =
+      tickFinite &&
+      (world.tick - activeRt.lastPatinaSyncTick >= 600 || world.tick < activeRt.lastPatinaSyncTick);
+    if (activeRt.log.dirty || patinaDue) {
       activeRt.log.syncToBuffer(
         activeRt.parts,
         world.tick,
@@ -200,7 +208,7 @@ export const system: System = {
         activeRt.state.enclosedShelter,
       );
       activeRt.state.count = activeRt.parts.count;
-      activeRt.lastPatinaSyncTick = world.tick;
+      if (tickFinite) activeRt.lastPatinaSyncTick = world.tick;
     }
   },
 };
