@@ -5,6 +5,7 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { tryPackReefShoalsInstancesWasm } from './wasm/index.ts';
 
 /** Feature flag gating coastal shallow-lagoon fish shoals & gliding manta silhouettes. */
 export const REEF_SHOALS_FLAG = 'reef-shoals';
@@ -164,6 +165,7 @@ export interface ReefShoalsScratch {
   readonly anchorHueSeed: Float32Array;
   readonly anchorClarity: Float32Array;
   readonly anchorBedNorm: Float32Array;
+  wasmCacheGen: number;
   anchorCount: number;
 
   cachedRing: RingSpec | null;
@@ -181,6 +183,8 @@ export interface ReefShoalsScratch {
   readonly capacity: number;
 }
 
+let nextReefShoalsCacheGen = 1;
+
 export function createReefShoalsScratch(capacity = REEF_SHOALS_MAX_INSTANCES): ReefShoalsScratch {
   const cap = Math.max(1, Math.floor(capacity));
   return {
@@ -196,6 +200,7 @@ export function createReefShoalsScratch(capacity = REEF_SHOALS_MAX_INSTANCES): R
     anchorHueSeed: new Float32Array(cap),
     anchorClarity: new Float32Array(cap),
     anchorBedNorm: new Float32Array(cap),
+    wasmCacheGen: 0,
     anchorCount: 0,
     cachedRing: null,
     cachedSeed: 0n,
@@ -212,16 +217,75 @@ export function createReefShoalsScratch(capacity = REEF_SHOALS_MAX_INSTANCES): R
   };
 }
 
-/**
- * Populates `scratch.instances` for the current camera position with zero heap allocations.
- * Warm frames staying within the same `36 m` cell perform `0` bathymetry probes.
- */
-export function packReefShoalsInto(
+function packReefShoalsInstances(
+  scratch: ReefShoalsScratch,
+  wrappedCamS: number,
+  camU: number,
+  C: number,
+  maxR2: number,
+  allowWasm: boolean,
+): number {
+  const anchorCount = scratch.anchorCount;
+  if (allowWasm) {
+    const wasmVisible = tryPackReefShoalsInstancesWasm(
+      scratch,
+      wrappedCamS,
+      camU,
+      C,
+      maxR2,
+      anchorCount,
+    );
+    if (wasmVisible >= 0) return wasmVisible;
+  }
+  return packReefShoalsInstancesTs(scratch, wrappedCamS, camU, C, maxR2, anchorCount);
+}
+
+function packReefShoalsInstancesTs(
+  scratch: ReefShoalsScratch,
+  wrappedCamS: number,
+  camU: number,
+  C: number,
+  maxR2: number,
+  anchorCount: number,
+): number {
+  const out = scratch.instances;
+  let visible = 0;
+
+  for (let i = 0; i < anchorCount; i++) {
+    const aS = scratch.anchorAbsS[i] ?? 0;
+    const aU = scratch.anchorU[i] ?? 0;
+    const relS = wrapDeltaS(wrappedCamS, aS, C);
+    const relU = aU - camU;
+    if (!(relS * relS + relU * relU <= maxR2)) continue;
+
+    const base = visible * REEF_SHOALS_INSTANCE_FLOATS;
+    out[base] = relS;
+    out[base + 1] = relU;
+    out[base + 2] = scratch.anchorSwimDepthM[i] ?? -0.8;
+    out[base + 3] = scratch.anchorRadiusM[i] ?? 3.2;
+
+    out[base + 4] = scratch.anchorOrbitR[i] ?? 5.0;
+    out[base + 5] = scratch.anchorSpeedRadS[i] ?? 0.16;
+    out[base + 6] = scratch.anchorPhaseRad[i] ?? 0;
+    out[base + 7] = scratch.anchorHeadingOff[i] ?? 0;
+
+    out[base + 8] = scratch.anchorKind[i] ?? 0;
+    out[base + 9] = scratch.anchorHueSeed[i] ?? 0.5;
+    out[base + 10] = scratch.anchorClarity[i] ?? 0.8;
+    out[base + 11] = scratch.anchorBedNorm[i] ?? 0.3;
+    visible++;
+  }
+
+  return visible;
+}
+
+function packReefShoalsIntoImpl(
   ring: RingSpec,
   camAbsS: number,
   camU: number,
   sampler: ReefHeightSampler,
   scratch: ReefShoalsScratch,
+  allowWasm: boolean,
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
@@ -347,40 +411,46 @@ export function packReefShoalsInto(
       }
     }
 
+    scratch.wasmCacheGen = nextReefShoalsCacheGen++;
     scratch.anchorCount = count;
     scratch.lastProbeCount = probes;
   } else {
     scratch.lastProbeCount = 0;
   }
 
-  const maxR2 = REEF_SHOALS_MAX_RADIUS_M * REEF_SHOALS_MAX_RADIUS_M;
-  const out = scratch.instances;
-  let visible = 0;
+  return packReefShoalsInstances(
+    scratch,
+    wrappedCamS,
+    camU,
+    C,
+    REEF_SHOALS_MAX_RADIUS_M * REEF_SHOALS_MAX_RADIUS_M,
+    allowWasm,
+  );
+}
 
-  for (let i = 0; i < scratch.anchorCount; i++) {
-    const aS = scratch.anchorAbsS[i] ?? 0;
-    const aU = scratch.anchorU[i] ?? 0;
-    const relS = wrapDeltaS(wrappedCamS, aS, C);
-    const relU = aU - camU;
-    if (relS * relS + relU * relU > maxR2) continue;
+/**
+ * Pure TypeScript reference implementation of `packReefShoalsInto` for fallback & 0-ULP parity.
+ */
+export function packReefShoalsIntoTs(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  sampler: ReefHeightSampler,
+  scratch: ReefShoalsScratch,
+): number {
+  return packReefShoalsIntoImpl(ring, camAbsS, camU, sampler, scratch, false);
+}
 
-    const base = visible * REEF_SHOALS_INSTANCE_FLOATS;
-    out[base] = relS;
-    out[base + 1] = relU;
-    out[base + 2] = scratch.anchorSwimDepthM[i] ?? -0.8;
-    out[base + 3] = scratch.anchorRadiusM[i] ?? 3.2;
-
-    out[base + 4] = scratch.anchorOrbitR[i] ?? 5.0;
-    out[base + 5] = scratch.anchorSpeedRadS[i] ?? 0.16;
-    out[base + 6] = scratch.anchorPhaseRad[i] ?? 0;
-    out[base + 7] = scratch.anchorHeadingOff[i] ?? 0;
-
-    out[base + 8] = scratch.anchorKind[i] ?? 0;
-    out[base + 9] = scratch.anchorHueSeed[i] ?? 0.5;
-    out[base + 10] = scratch.anchorClarity[i] ?? 0.8;
-    out[base + 11] = scratch.anchorBedNorm[i] ?? 0.3;
-    visible++;
-  }
-
-  return visible;
+/**
+ * Populates `scratch.instances` for the current camera position via the synchronous WASM kernel
+ * with automatic pure-TS fallback and zero heap allocations. Warm frames perform `0` bathymetry probes.
+ */
+export function packReefShoalsInto(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  sampler: ReefHeightSampler,
+  scratch: ReefShoalsScratch,
+): number {
+  return packReefShoalsIntoImpl(ring, camAbsS, camU, sampler, scratch, true);
 }
