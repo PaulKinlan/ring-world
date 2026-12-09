@@ -31,7 +31,7 @@ Task: `docs/tasks/assets-model-flycycle.md`, issue #1105, PR #1126.
 ## Measured
 - 13,892 triangles (craft LOD 0 ceiling 15,000), 8,483 vertices, 6 materials.
 - Bounds 3.000 x 1.594 x 1.101 m (length x width x height).
-- Deterministic: SHA-256 of all arrays `fbe2bed4…1f22` in two separate processes; the test
+- Deterministic: SHA-256 of all arrays `3645d7f0…5261` in two separate processes; the test
   compares two builds in one run.
 - `node --test tools/models/generate/flycycle.test.ts`: 8 pass (array shapes, LOD 0 ceiling,
   materials, unit normals and 0..1 uvs, no degenerate triangles, closed and outward wound,
@@ -57,3 +57,11 @@ scripts as `.txt`). Views: `hero.jpg`, `rear34.jpg`, `side.jpg`, `top.jpg`, `fro
   +y up, nose +z, +x to the rider's left, counter-clockwise front faces, origin at the base
   centre, so at yaw 0 its nose points along +s and nothing is flipped on import. LOD by
   screen size is chosen by the renderer; the generator only supplies level 0.
+
+## Per-model material names (Paul, 12:14 UTC; planning thread 12:17 UTC)
+`2026-12-09-per-model-material-names` supersedes the fixed slots. The generator now has
+`buildFlycycleModel(): { mesh, materials }` (`buildFlycycle()` still returns the mesh). Its
+ids are compact and named with base names: 0 primary, 1 secondary, 2 accent, 3 metal,
+4 trim, 5 glass (glass moved from 7 to 5; looks are unchanged because the renderer maps by
+name). The test checks every used id is named and every name used, and checks names with a
+local mirror of `isModelMaterialName` until PR 2321 merges.

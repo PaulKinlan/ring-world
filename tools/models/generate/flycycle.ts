@@ -13,9 +13,9 @@
 import type { SourceMesh } from '@arcward/core';
 
 /**
- * The shared model material slots (proposed decision 2026-12-09-model-material-slots, PR 1128):
- * every model writes these ids and the model material colours them from the builder culture's
- * palette. Index = material id.
+ * The flycycle's own material names, indexed by the material id it writes (decision
+ * 2026-12-09-per-model-material-names: ids are local to a model and the renderer maps each
+ * name to a look). All are base names from `MODEL_BASE_MATERIALS`.
  */
 export const FLYCYCLE_MATERIALS: readonly string[] = [
   'primary',
@@ -23,33 +23,31 @@ export const FLYCYCLE_MATERIALS: readonly string[] = [
   'accent',
   'metal',
   'trim',
-  'stone',
-  'marking',
   'glass',
 ];
 
 /**
- * The flycycle's parts and the slot each is drawn with. The task's hull, trim, glass, seat,
- * thruster and underside all map to a slot; the slots have no emissive role, so the thruster
- * cones are bare metal and any glow is the renderer's effect.
+ * Which material id each part is drawn with. The task's hull, trim, glass, seat, thruster
+ * and underside all map to one; no base material glows, so the thruster cones are bare metal
+ * and any glow is the renderer's effect.
  */
 export const FLYCYCLE_MATERIAL = {
-  /** Painted upper body. */
+  /** Painted upper body: primary. */
   hull: 0,
-  /** Below the chine line. */
+  /** Below the chine line: secondary. */
   underside: 1,
   /** Spine stripe and pod fins. */
   accent: 2,
   /** Skids, struts, handlebar, nozzle collars, panel grooves. */
   metal: 3,
-  /** Nozzle cones inside the pods. */
+  /** Nozzle cones inside the pods: metal. */
   thruster: 3,
   /** Intakes, pylons, footboards, screen frame, tail plate. */
   trim: 4,
-  /** Seat cushion and grips. */
+  /** Seat cushion and grips: trim. */
   seat: 4,
   /** Windscreen and lamp lenses. */
-  glass: 7,
+  glass: 5,
 } as const;
 
 /**
@@ -700,10 +698,14 @@ function controls(b: MeshBuilder): void {
   );
 }
 
-/**
- * The flycycle's source mesh. Deterministic: the same bytes on every run and machine.
- */
-export function buildFlycycle(): SourceMesh {
+/** A generated model: its mesh and the names of the material ids the mesh uses. */
+export interface FlycycleModel {
+  mesh: SourceMesh;
+  materials: readonly string[];
+}
+
+/** The flycycle and its material names. Deterministic: the same bytes on every run and machine. */
+export function buildFlycycleModel(): FlycycleModel {
   const b = new MeshBuilder();
   hull(b);
   windscreen(b);
@@ -711,5 +713,10 @@ export function buildFlycycle(): SourceMesh {
   pods(b);
   skids(b);
   controls(b);
-  return b.build();
+  return { mesh: b.build(), materials: FLYCYCLE_MATERIALS };
+}
+
+/** The flycycle's source mesh alone (task assets-model-flycycle's `buildFlycycle()`). */
+export function buildFlycycle(): SourceMesh {
+  return buildFlycycleModel().mesh;
 }

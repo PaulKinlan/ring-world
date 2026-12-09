@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { MODEL_LIMITS, type SourceMesh } from '@arcward/core';
 import { describe, it } from 'vitest';
-import { buildFlycycle, FLYCYCLE_MATERIAL, FLYCYCLE_MATERIALS, FLYCYCLE_SIZE } from './flycycle.ts';
+import { buildFlycycle, buildFlycycleModel, FLYCYCLE_MATERIAL, FLYCYCLE_SIZE } from './flycycle.ts';
 
 const mesh = buildFlycycle();
 const vertexCount = mesh.positions.length / 3;
@@ -52,8 +52,13 @@ describe('buildFlycycle', () => {
     assert.ok(triCount > lod0 * 0.5, 'uses the detail budget it has');
   });
 
-  it('writes only shared slot ids, one material per triangle', () => {
-    assert.ok(FLYCYCLE_MATERIALS.length <= MODEL_LIMITS.craft.maxMaterials);
+  it('names every material id it uses, with valid names, one material per triangle', () => {
+    const { materials } = buildFlycycleModel();
+    assert.ok(materials.length <= MODEL_LIMITS.craft.maxMaterials);
+    // Local mirror of isModelMaterialName (@arcward/core, PR 2321); switch to the import once it merges.
+    const isName = (n: string) => /^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,31}$/.test(n);
+    for (const n of materials) assert.ok(isName(n), n);
+    assert.equal(new Set(materials).size, materials.length);
     const used = new Set<number>();
     for (let t = 0; t < triCount; t++) {
       const [a = 0, b = 0, c = 0] = mesh.indices.subarray(t * 3, t * 3 + 3);
@@ -62,13 +67,15 @@ describe('buildFlycycle', () => {
       assert.equal(mesh.materialIds[c], m);
       used.add(m ?? -1);
     }
-    const parts = new Set<number>(Object.values(FLYCYCLE_MATERIAL));
     assert.deepEqual(
       [...used].sort(),
-      [...parts].sort(),
-      'every part material is used and nothing else',
+      materials.map((_, i) => i),
+      'every named id is used, and every used id is named',
     );
-    for (const id of used) assert.ok(id >= 0 && id < FLYCYCLE_MATERIALS.length);
+    assert.deepEqual(
+      [...new Set(Object.values(FLYCYCLE_MATERIAL))].sort(),
+      materials.map((_, i) => i),
+    );
   });
 
   it('has unit normals and uvs in 0..1', () => {
