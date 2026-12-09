@@ -1,0 +1,87 @@
+// AudioWorkletProcessor `'arcward-weather'`: zero-allocation procedural rain-droplet grains
+// and speed-of-sound delayed rolling thunder (`#1189`).
+import {
+  WEATHER_PROCESSOR,
+  type WeatherIn,
+  type WeatherOut,
+  type WeatherWorkletOptions,
+} from './protocol.ts';
+import { emptyWeatherParams, mergeWeatherParams, sanitizeWeatherParams } from './types.ts';
+import { WeatherVoice } from './voice.ts';
+
+declare const sampleRate: number;
+declare function registerProcessor(
+  name: string,
+  ctor: new (options: AudioWorkletNodeOptions) => unknown,
+): void;
+declare class AudioWorkletProcessor {
+  readonly port: MessagePort;
+  constructor(options?: AudioWorkletNodeOptions);
+}
+
+class WeatherProcessor extends AudioWorkletProcessor {
+  readonly #voice: WeatherVoice;
+  readonly #params = emptyWeatherParams();
+  #lastArrivalSeq = 0;
+  #stopped = false;
+  #blocks = 0;
+
+  constructor(options: AudioWorkletNodeOptions) {
+    super(options);
+    const opts = (options.processorOptions ?? {}) as Partial<WeatherWorkletOptions>;
+    if (opts.initialParams) sanitizeWeatherParams(opts.initialParams, this.#params);
+    this.#voice = new WeatherVoice(sampleRate, opts.seed ?? 0x9e37_79b9, this.#params);
+    this.port.onmessage = (ev: MessageEvent<WeatherIn>) => this.#onMessage(ev.data);
+  }
+
+  #onMessage(m: WeatherIn): void {
+    switch (m.type) {
+      case 'params':
+        mergeWeatherParams(this.#params, m.params);
+        break;
+      case 'strike':
+        this.#voice.scheduleStrike(m.distanceM, m.pan, m.intensity);
+        break;
+      case 'stats': {
+        const out: WeatherOut = {
+          type: 'stats',
+          id: m.id,
+          blocks: this.#blocks,
+          activeDrops: this.#voice.activeDrops,
+          pendingThunder: this.#voice.pendingThunderCount,
+          activeThunder: this.#voice.activeThunderVoices,
+          totalThunderArrived: this.#voice.totalThunderArrived,
+        };
+        this.port.postMessage(out);
+        break;
+      }
+      case 'stop':
+        this.#stopped = true;
+        break;
+    }
+  }
+
+  process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+    if (this.#stopped) return false;
+    const out = outputs[0];
+    const left = out?.[0];
+    if (!left) return true;
+    const right = out[1] ?? null;
+    this.#voice.render(left, right, left.length, this.#params);
+    if (this.#voice.arrivalSeq !== this.#lastArrivalSeq) {
+      this.#lastArrivalSeq = this.#voice.arrivalSeq;
+      const msg: WeatherOut = {
+        type: 'thunderArrive',
+        distanceM: this.#voice.lastArrivalDistM,
+        pan: this.#voice.lastArrivalPan,
+        intensity: this.#voice.lastArrivalIntensity,
+      };
+      this.port.postMessage(msg);
+    }
+    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    this.#blocks++;
+    return true;
+  }
+}
+
+registerProcessor(WEATHER_PROCESSOR, WeatherProcessor);

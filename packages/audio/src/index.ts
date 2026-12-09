@@ -215,6 +215,26 @@ export {
   UNDERRUN_POLL_MS,
 } from './start.ts';
 export {
+  type StartWeatherOptions,
+  startWeatherAudio,
+  type WeatherAudioHandle,
+  type WeatherAudioStats,
+} from './weather/start.ts';
+export {
+  computeThunderPropagation,
+  DEFAULT_WEATHER_PARAMS,
+  emptyWeatherParams,
+  formatThunderCaption,
+  MAX_THUNDER_DISTANCE_M,
+  mergeWeatherParams,
+  SPEED_OF_SOUND_MPS,
+  sanitizeWeatherParams,
+  type ThunderArrivalEvent,
+  type ThunderPropagation,
+  type WeatherParams,
+} from './weather/types.ts';
+export { WeatherVoice } from './weather/voice.ts';
+export {
   FIXED_STRENGTH,
   windCutoffHz,
   windGain,
