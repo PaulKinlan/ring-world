@@ -292,17 +292,32 @@ export class DigAtlasPool<TBuffer extends { destroy(): void } = GPUBuffer> {
       }
     }
 
-    const packed = packDigVertices(mesh, this.#ensurePackScratch(needVert));
-    const idxView = this.#asArrayBufferIndices(mesh.indices, mesh.indexCount);
-    this.#device.queue.writeBuffer(
-      this.vertexBuffer,
-      vertexSpan.offset,
-      this.#packScratch,
-      0,
-      packed.byteLength,
-    );
-    // WebGPU GPUQueue.writeBuffer interprets `size` in elements for TypedArray sources.
-    this.#device.queue.writeBuffer(this.indexBuffer, indexSpan.offset, idxView, 0, mesh.indexCount);
+    try {
+      const packed = packDigVertices(mesh, this.#ensurePackScratch(needVert));
+      const idxView = this.#asArrayBufferIndices(mesh.indices, mesh.indexCount);
+      this.#device.queue.writeBuffer(
+        this.vertexBuffer,
+        vertexSpan.offset,
+        this.#packScratch,
+        0,
+        packed.byteLength,
+      );
+      // WebGPU GPUQueue.writeBuffer interprets `size` in elements for TypedArray sources.
+      this.#device.queue.writeBuffer(
+        this.indexBuffer,
+        indexSpan.offset,
+        idxView,
+        0,
+        mesh.indexCount,
+      );
+    } catch (err) {
+      // `this.#slots` still reflects the pre-upsert resident state, so rebuilding restores
+      // exact allocator spans without leaking replacement allocations or double-freeing `existing`.
+      if (!reused) {
+        this.#rebuildFreeListsFromSlots();
+      }
+      throw err;
+    }
 
     const slot: DigChunkSlot = {
       key,
