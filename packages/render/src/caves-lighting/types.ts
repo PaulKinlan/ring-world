@@ -113,6 +113,10 @@ function finitePos(v: number, fallback = 0): number {
   return Number.isFinite(v) && v > 0 ? v : fallback;
 }
 
+function finiteNonNeg(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
 /**
  * Packs camera-relative cave shafts, bounce, sky radiance, and torch/suit-lamp point lights into
  * `out` (`Float32Array(CAVES_LIGHTING_UNIFORM_FLOATS)`) without allocating on the frame loop.
@@ -138,7 +142,15 @@ export function packCaveLightingUniformsInto(
     const shafts = params.shafts;
     for (let i = 0; i < shafts.length && activeShafts < MAX_CAVE_SHAFTS; i++) {
       const sh = shafts[i];
-      if (!sh || !(sh.radiusM > 0) || !Number.isFinite(sh.absS) || !Number.isFinite(sh.u)) continue;
+      if (
+        !sh ||
+        !Number.isFinite(sh.radiusM) ||
+        !(sh.radiusM > 0) ||
+        !Number.isFinite(sh.absS) ||
+        !Number.isFinite(sh.u)
+      ) {
+        continue;
+      }
       if (!Number.isFinite(sh.surfaceH) || !Number.isFinite(sh.floorH)) continue;
 
       const ds = deltaAbsS(params.camAbsS, sh.absS, circ);
@@ -172,20 +184,27 @@ export function packCaveLightingUniformsInto(
 
   let activePoints = 0;
   const headlamp = params.headlamp;
-  if (headlamp.enabled && headlamp.radiusM > 0 && headlamp.intensity > 0) {
+  if (
+    headlamp.enabled &&
+    Number.isFinite(headlamp.radiusM) &&
+    headlamp.radiusM > 0 &&
+    Number.isFinite(headlamp.intensity) &&
+    headlamp.intensity > 0
+  ) {
     // Anchor suit headlamp slightly forward along view ray so foreground walls avoid grazing bias.
     const offsetM = 0.35;
     const pBase = 76;
     const cBase = 92;
-    const invR2 = 1 / (headlamp.radiusM * headlamp.radiusM);
+    const safeHeadlampR = Math.max(headlamp.radiusM, 1e-3);
+    const invR2 = 1 / (safeHeadlampR * safeHeadlampR);
     out[pBase] = (Number.isFinite(params.camFwdX) ? params.camFwdX : 0) * offsetM;
     out[pBase + 1] = (Number.isFinite(params.camFwdY) ? params.camFwdY : 0) * offsetM;
     out[pBase + 2] = (Number.isFinite(params.camFwdZ) ? params.camFwdZ : 0) * offsetM;
     out[pBase + 3] = invR2;
 
-    out[cBase] = (headlamp.colorRgb[0] ?? 1) * headlamp.intensity;
-    out[cBase + 1] = (headlamp.colorRgb[1] ?? 0.94) * headlamp.intensity;
-    out[cBase + 2] = (headlamp.colorRgb[2] ?? 0.85) * headlamp.intensity;
+    out[cBase] = finiteNonNeg(headlamp.colorRgb[0], 1) * headlamp.intensity;
+    out[cBase + 1] = finiteNonNeg(headlamp.colorRgb[1], 0.94) * headlamp.intensity;
+    out[cBase + 2] = finiteNonNeg(headlamp.colorRgb[2], 0.85) * headlamp.intensity;
     out[cBase + 3] = 0; // steady headlamp (zero pulse)
     activePoints = 1;
   }
@@ -193,7 +212,15 @@ export function packCaveLightingUniformsInto(
   const pts = params.pointLights;
   for (let i = 0; i < pts.length && activePoints < MAX_CAVE_POINT_LIGHTS; i++) {
     const pt = pts[i];
-    if (!pt || !(pt.radiusM > 0) || !(pt.intensity > 0)) continue;
+    if (
+      !pt ||
+      !Number.isFinite(pt.radiusM) ||
+      !(pt.radiusM > 0) ||
+      !Number.isFinite(pt.intensity) ||
+      !(pt.intensity > 0)
+    ) {
+      continue;
+    }
     if (!Number.isFinite(pt.absS) || !Number.isFinite(pt.u) || !Number.isFinite(pt.h)) continue;
 
     const ds = deltaAbsS(params.camAbsS, pt.absS, circ);
@@ -205,14 +232,15 @@ export function packCaveLightingUniformsInto(
 
     const pBase = 76 + activePoints * 4;
     const cBase = 92 + activePoints * 4;
+    const safePtR = Math.max(pt.radiusM, 1e-3);
     out[pBase] = ds;
     out[pBase + 1] = du;
     out[pBase + 2] = dh;
-    out[pBase + 3] = 1 / (pt.radiusM * pt.radiusM);
+    out[pBase + 3] = 1 / (safePtR * safePtR);
 
-    out[cBase] = (pt.colorRgb[0] ?? 1) * pt.intensity;
-    out[cBase + 1] = (pt.colorRgb[1] ?? 0.65) * pt.intensity;
-    out[cBase + 2] = (pt.colorRgb[2] ?? 0.28) * pt.intensity;
+    out[cBase] = finiteNonNeg(pt.colorRgb[0], 1) * pt.intensity;
+    out[cBase + 1] = finiteNonNeg(pt.colorRgb[1], 0.65) * pt.intensity;
+    out[cBase + 2] = finiteNonNeg(pt.colorRgb[2], 0.28) * pt.intensity;
     // Non-zero phase + subtle ember warmth flag; actual frequency clamped to MAX_CAVE_PULSE_HZ.
     out[cBase + 3] = Number.isFinite(pt.phaseRad) ? (pt.phaseRad as number) + 0.01 : 0.75 + i;
     activePoints++;

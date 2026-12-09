@@ -111,8 +111,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rayWorld = unprojectPixel(px, 0.5, invDims);
   let rayDir = safeNormalize(rayWorld, vec3<f32>(1.0, 0.0, 0.0));
 
-  let shaftCount = min(u32(cl.counts.x + 0.5), 8u);
-  let pointCount = min(u32(cl.counts.y + 0.5), 4u);
+  let shaftCount = min(u32(max(cl.counts.x + 0.5, 0.0)), 8u);
+  let pointCount = min(u32(max(cl.counts.y + 0.5, 0.0)), 4u);
 
   var pC = vec3<f32>(0.0);
   var nC = vec3<f32>(0.0, 0.0, 1.0);
@@ -170,7 +170,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let shMeta = cl.shaftMeta[s];
       let topH = shOrig.z;
       let bottomH = shMeta.x;
-      let radiusM = shOrig.w;
+      if (shOrig.w <= 1e-4) {
+        continue;
+      }
+      let radiusM = max(shOrig.w, 1e-3);
       let decayM = max(shMeta.y, 1e-3);
       let isStarwell = shMeta.z > 0.5;
       let gain = shMeta.w;

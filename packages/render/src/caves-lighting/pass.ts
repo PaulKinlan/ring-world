@@ -131,7 +131,7 @@ export class CavesLightingPass implements RenderPass {
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'caves-lighting',
       layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
@@ -149,7 +149,11 @@ export class CavesLightingPass implements RenderPass {
         ],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
 
     if (gen !== this.#initGen) return;
 
@@ -161,7 +165,11 @@ export class CavesLightingPass implements RenderPass {
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
     } catch (err) {
-      paramsBuffer?.destroy();
+      try {
+        paramsBuffer?.destroy();
+      } catch {
+        // Ignore lost-device cleanup error.
+      }
       this.destroy();
       throw err;
     }
@@ -186,7 +194,18 @@ export class CavesLightingPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) return;
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !Number.isFinite(ring.circumferenceM) ||
+      ring.circumferenceM <= 0 ||
+      !Number.isFinite(ring.widthM) ||
+      ring.widthM <= 0
+    ) {
+      return;
+    }
 
     const rawAbsS = absS(ctx.view);
     const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
@@ -256,8 +275,14 @@ export class CavesLightingPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
       const targets = (ctx as HifiFrameContext).targets;
-      const rawW = targets?.internalWidth ?? ctx.width;
-      const rawH = targets?.internalHeight ?? ctx.height;
+      const rawW =
+        targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
+          ? targets.internalWidth
+          : ctx.width;
+      const rawH =
+        targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
+          ? targets.internalHeight
+          : ctx.height;
       const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
@@ -286,8 +311,11 @@ export class CavesLightingPass implements RenderPass {
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastActive = true;
     this.lastActiveShafts = packed.activeShaftCount;
@@ -296,7 +324,11 @@ export class CavesLightingPass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
-    this.#paramsBuffer?.destroy();
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors so remaining handles still clear.
+    }
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
