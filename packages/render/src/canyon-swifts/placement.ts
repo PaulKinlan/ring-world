@@ -11,6 +11,7 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { type CanyonSwiftsWasmKernel, getCanyonSwiftsWasmKernel } from './wasm/index.ts';
 
 /** Feature flag gating wheeling cliff, karst-spire & canyon swift flocks. */
 export const CANYON_SWIFTS_FLAG = 'canyon-swifts';
@@ -194,6 +195,7 @@ export interface CanyonSwiftRecord {
 }
 
 const MAX_CACHED_SWIFTS = CANYON_SWIFTS_MAX_INSTANCES * 2;
+let nextCanyonSwiftsWasmTag = 1;
 
 export interface PackCanyonSwiftsResult {
   visibleCount: number;
@@ -232,6 +234,9 @@ export interface CanyonSwiftsScratch {
   /** Preallocated index array for deterministic distance-ordered selection (no per-frame allocs). */
   readonly sortIdx: Int32Array;
   readonly sortDistSq: Float32Array;
+  /** Monotonic per-scratch tag/generation for zero-copy multi-instance WASM cache sync. */
+  readonly wasmTag: number;
+  wasmGen: number;
 }
 
 export function createCanyonSwiftsScratch(): CanyonSwiftsScratch {
@@ -273,6 +278,8 @@ export function createCanyonSwiftsScratch(): CanyonSwiftsScratch {
     result: { visibleCount: 0, cacheHit: false, skipReason: 'inactive' },
     sortIdx: new Int32Array(MAX_CACHED_SWIFTS),
     sortDistSq: new Float32Array(MAX_CACHED_SWIFTS),
+    wasmTag: nextCanyonSwiftsWasmTag++,
+    wasmGen: 0,
   };
 }
 
@@ -349,6 +356,75 @@ export function resolveCanyonSwiftsAglM(
   return camHM - scratch.cacheCamGroundH;
 }
 
+function syncRecordsFromWasm(
+  kernel: CanyonSwiftsWasmKernel,
+  scratch: CanyonSwiftsScratch,
+  recordCount: number,
+): void {
+  const {
+    recAbsS,
+    recU,
+    recAltHM,
+    recOrbitR,
+    recWallTanS,
+    recWallTanU,
+    recWingspan,
+    recPhase,
+    recCircuitMode,
+    recSpeedDir,
+    recVariant,
+  } = kernel;
+  for (let i = 0; i < recordCount; i++) {
+    const rec = scratch.records[i];
+    if (!rec) break;
+    rec.absS = recAbsS[i] ?? 0;
+    rec.u = recU[i] ?? 0;
+    rec.altHM = recAltHM[i] ?? 0;
+    rec.orbitRadiusM = recOrbitR[i] ?? 18;
+    rec.wallTanS = recWallTanS[i] ?? 1;
+    rec.wallTanU = recWallTanU[i] ?? 0;
+    rec.wingspanM = recWingspan[i] ?? 0.72;
+    rec.phase = recPhase[i] ?? 0;
+    rec.circuitMode = recCircuitMode[i] ?? 0;
+    rec.speedDir = recSpeedDir[i] ?? 0.5;
+    rec.variant = recVariant[i] ?? 0;
+  }
+}
+
+function syncRecordsToWasm(kernel: CanyonSwiftsWasmKernel, scratch: CanyonSwiftsScratch): void {
+  const {
+    recAbsS,
+    recU,
+    recAltHM,
+    recOrbitR,
+    recWallTanS,
+    recWallTanU,
+    recWingspan,
+    recPhase,
+    recCircuitMode,
+    recSpeedDir,
+    recVariant,
+  } = kernel;
+  const recordCount = Math.min(scratch.recordCount, MAX_CACHED_SWIFTS);
+  for (let i = 0; i < recordCount; i++) {
+    const rec = scratch.records[i];
+    if (!rec) break;
+    recAbsS[i] = rec.absS;
+    recU[i] = rec.u;
+    recAltHM[i] = rec.altHM;
+    recOrbitR[i] = rec.orbitRadiusM;
+    recWallTanS[i] = rec.wallTanS;
+    recWallTanU[i] = rec.wallTanU;
+    recWingspan[i] = rec.wingspanM;
+    recPhase[i] = rec.phase;
+    recCircuitMode[i] = rec.circuitMode;
+    recSpeedDir[i] = rec.speedDir;
+    recVariant[i] = rec.variant;
+  }
+  kernel.activeTag = scratch.wasmTag;
+  kernel.activeGen = scratch.wasmGen;
+}
+
 /**
  * Probes steep cliff faces (`h >= 12 m`, `slope >= 0.42`) in the wrap-safe local cell window,
  * caches wheeling swift flock records, and packs up to `cap` visible instances into
@@ -387,6 +463,7 @@ export function packCanyonSwiftsInto(
 
   const cacheHit =
     scratch.cacheValid && scratch.cacheCellS === camCellS && scratch.cacheCellU === camCellU;
+  const wasmKernel = getCanyonSwiftsWasmKernel();
 
   if (!cacheHit) {
     scratch.cacheCellS = camCellS;
@@ -396,44 +473,43 @@ export function packCanyonSwiftsInto(
 
     const halfWidthM = ring.widthM * 0.5;
     const uLimit = Math.max(0, halfWidthM - 60);
-    const seedBig = (BigInt.asUintN(64, ring.seed) * 0x517cc1b727220a95n) & MASK64;
     const probeStep = 14;
     const invTwoStep = 1 / (2 * probeStep);
     const isCliffRich = CLIFF_RICH_GENERATORS.has(ring.generator ?? '');
     const spawnThreshold = isCliffRich ? 0.8 : 0.62;
     const maxFlockSize = isCliffRich ? 6 : 4;
 
-    const r = CANYON_SWIFTS_CELL_RADIUS;
-    for (let dcu = -r; dcu <= r && scratch.recordCount < MAX_CACHED_SWIFTS; dcu++) {
-      const cu = camCellU + dcu;
-      const cellCenterU = (cu + 0.5) * CANYON_SWIFTS_CELL_M;
-      if (Math.abs(cellCenterU) > uLimit) continue;
+    if (wasmKernel !== null) {
+      const pairs = windowBandPairCount(ring);
+      const rawSeed = BigInt.asUintN(64, ring.seed);
+      const seedLo = Number(rawSeed & 0xffff_ffffn) | 0;
+      const seedHi = Number((rawSeed >> 32n) & 0xffff_ffffn) | 0;
+      const { cfgF64, cfgI32, probeCliffS, probeCliffU } = wasmKernel;
+      cfgF64[0] = circumferenceM;
+      cfgF64[1] = actualCellS;
+      cfgF64[2] = uLimit;
+      cfgF64[3] = spawnThreshold;
+      cfgF64[7] = probeStep;
+      cfgF64[8] = invTwoStep;
+      cfgF64[9] = pairs > 0 ? ONEILL_WINDOW_MARGIN_FRAC / pairs : 0;
+      cfgI32[0] = camCellS;
+      cfgI32[1] = camCellU;
+      cfgI32[2] = cellsAround;
+      cfgI32[3] = CANYON_SWIFTS_CELL_RADIUS;
+      cfgI32[4] = maxFlockSize;
+      cfgI32[5] = seedLo;
+      cfgI32[6] = seedHi;
+      cfgI32[7] = pairs;
 
-      for (let dcs = -r; dcs <= r && scratch.recordCount < MAX_CACHED_SWIFTS; dcs++) {
-        if (dcs * dcs + dcu * dcu > (r + 1) * (r + 1)) continue;
-        const cs = floorMod(camCellS + dcs, cellsAround);
-        const cellCenterS = (cs + 0.5) * actualCellS;
-
-        // Strictly exclude O'Neill Option B glass window strips at the cell center.
-        if (isCanyonSwiftsInOneillWindow(ring, cellCenterS)) continue;
-
-        const hCell = mix64(
-          seedBig ^
-            (BigInt(cs) * 0x9e3779b185ebca87n) ^
-            (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
-        );
-        if (u01(hCell) > spawnThreshold) continue;
-
-        const jS = (u01(mix64(hCell ^ 0x11n)) - 0.5) * actualCellS * 0.65;
-        const jU = (u01(mix64(hCell ^ 0x22n)) - 0.5) * CANYON_SWIFTS_CELL_M * 0.65;
-        const cliffS = floorMod(cellCenterS + jS, circumferenceM);
-        const cliffU = cellCenterU + jU;
-        if (Math.abs(cliffU) > uLimit) continue;
-        if (isCanyonSwiftsInOneillWindow(ring, cliffS)) continue;
-
+      const probeCount = wasmKernel.prepCliffProbes();
+      for (let p = 0; p < probeCount; p++) {
+        const cliffS = probeCliffS[p] ?? 0;
+        const cliffU = probeCliffU[p] ?? 0;
         const hC = heightSampler(ring, cliffS, cliffU);
-        if (!Number.isFinite(hC) || hC < CANYON_SWIFTS_MIN_H_M) continue;
-
+        if (!Number.isFinite(hC) || hC < CANYON_SWIFTS_MIN_H_M) {
+          wasmKernel.probeValid[p] = 0;
+          continue;
+        }
         const hSP = heightSampler(ring, floorMod(cliffS + probeStep, circumferenceM), cliffU);
         const hSM = heightSampler(ring, floorMod(cliffS - probeStep, circumferenceM), cliffU);
         const hUP = heightSampler(ring, cliffS, cliffU + probeStep);
@@ -444,86 +520,180 @@ export function packCanyonSwiftsInto(
           !Number.isFinite(hUP) ||
           !Number.isFinite(hUM)
         ) {
+          wasmKernel.probeValid[p] = 0;
           continue;
         }
+        wasmKernel.probeHC[p] = hC;
+        wasmKernel.probeHSP[p] = hSP;
+        wasmKernel.probeHSM[p] = hSM;
+        wasmKernel.probeHUP[p] = hUP;
+        wasmKernel.probeHUM[p] = hUM;
+        wasmKernel.probeValid[p] = 1;
+      }
 
-        const gradS = (hSP - hSM) * invTwoStep;
-        const gradU = (hUP - hUM) * invTwoStep;
-        const slope = Math.hypot(gradS, gradU);
-        if (slope < CANYON_SWIFTS_MIN_SLOPE) continue;
+      const recordCount = wasmKernel.buildSwiftRecords();
+      scratch.recordCount = recordCount;
+      syncRecordsFromWasm(wasmKernel, scratch, recordCount);
+      scratch.wasmGen++;
+      wasmKernel.activeTag = scratch.wasmTag;
+      wasmKernel.activeGen = scratch.wasmGen;
+    } else {
+      const seedBig = (BigInt.asUintN(64, ring.seed) * 0x517cc1b727220a95n) & MASK64;
 
-        // Outward normal points away from the cliff rock face into open canyon air;
-        // tangent runs horizontally along the cliff face for sweeping circuits.
-        const outS = -gradS / slope;
-        const outU = -gradU / slope;
-        const wallTanS = -outU;
-        const wallTanU = outS;
+      const r = CANYON_SWIFTS_CELL_RADIUS;
+      for (let dcu = -r; dcu <= r && scratch.recordCount < MAX_CACHED_SWIFTS; dcu++) {
+        const cu = camCellU + dcu;
+        const cellCenterU = (cu + 0.5) * CANYON_SWIFTS_CELL_M;
+        if (Math.abs(cellCenterU) > uLimit) continue;
 
-        const baseOutDist = 12 + u01(mix64(hCell ^ 0x33n)) * 22; // 12..34 m off face
-        const baseLiftM = 8 + u01(mix64(hCell ^ 0x44n)) * 26; // 8..34 m above cliff probe
-        const flockOrbitR = 14 + u01(mix64(hCell ^ 0x55n)) * 18; // 14..32 m circuit radius
-        const flockCircuitMode = u01(mix64(hCell ^ 0x66n)) > 0.45 ? 1.0 : 0.0;
-        const flockDir = u01(mix64(hCell ^ 0x77n)) > 0.5 ? 1.0 : -1.0;
-        const flockSpeed = (0.42 + u01(mix64(hCell ^ 0x88n)) * 0.24) * flockDir;
-        const flockCount = 3 + Math.floor(u01(mix64(hCell ^ 0x99n)) * (maxFlockSize - 2));
+        for (let dcs = -r; dcs <= r && scratch.recordCount < MAX_CACHED_SWIFTS; dcs++) {
+          if (dcs * dcs + dcu * dcu > (r + 1) * (r + 1)) continue;
+          const cs = floorMod(camCellS + dcs, cellsAround);
+          const cellCenterS = (cs + 0.5) * actualCellS;
 
-        const anchorCenterS = floorMod(cliffS + outS * baseOutDist, circumferenceM);
-        const anchorCenterU = cliffU + outU * baseOutDist;
-        if (Math.abs(anchorCenterU) > uLimit) continue;
+          // Strictly exclude O'Neill Option B glass window strips at the cell center.
+          if (isCanyonSwiftsInOneillWindow(ring, cellCenterS)) continue;
 
-        // Keep entire wheeling flock circuit strictly clear of O'Neill Option B glass window strips.
-        if (
-          isCanyonSwiftsInOneillWindow(ring, anchorCenterS) ||
-          isCanyonSwiftsInOneillWindow(
-            ring,
-            floorMod(anchorCenterS + flockOrbitR, circumferenceM),
-          ) ||
-          isCanyonSwiftsInOneillWindow(ring, floorMod(anchorCenterS - flockOrbitR, circumferenceM))
-        ) {
-          continue;
-        }
-
-        const basePhase = u01(mix64(hCell ^ 0xaan));
-
-        for (let b = 0; b < flockCount && scratch.recordCount < MAX_CACHED_SWIFTS; b++) {
-          const hBird = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
-          const spreadOut = (u01(mix64(hBird ^ 0x01n)) - 0.5) * 10;
-          const spreadTan = (u01(mix64(hBird ^ 0x02n)) - 0.5) * 14;
-          const spreadAlt = (u01(mix64(hBird ^ 0x03n)) - 0.5) * 12;
-
-          const birdS = floorMod(
-            anchorCenterS + outS * spreadOut + wallTanS * spreadTan,
-            circumferenceM,
+          const hCell = mix64(
+            seedBig ^
+              (BigInt(cs) * 0x9e3779b185ebca87n) ^
+              (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
           );
-          const birdU = anchorCenterU + outU * spreadOut + wallTanU * spreadTan;
-          if (Math.abs(birdU) > uLimit) continue;
-          if (isCanyonSwiftsInOneillWindow(ring, birdS)) continue;
+          if (u01(hCell) > spawnThreshold) continue;
 
-          // Keep bird altitude strictly in 6..55 m clearance off the sunlit cliff face.
-          const offsetAlt = Math.min(55, Math.max(6, baseLiftM + spreadAlt));
-          const rec = scratch.records[scratch.recordCount++];
-          if (!rec) break;
-          rec.absS = birdS;
-          rec.u = birdU;
-          rec.altHM = hC + offsetAlt;
-          rec.orbitRadiusM = flockOrbitR * (0.86 + u01(mix64(hBird ^ 0x04n)) * 0.28);
-          rec.wallTanS = wallTanS;
-          rec.wallTanU = wallTanU;
-          rec.wingspanM = 1.65 + u01(mix64(hBird ^ 0x05n)) * 0.85;
-          rec.phase = (basePhase + b / flockCount + u01(mix64(hBird ^ 0x06n)) * 0.08) % 1;
-          rec.circuitMode = clamp01(
-            flockCircuitMode * (0.75 + u01(mix64(hBird ^ 0x07n)) * 0.25) +
-              (1 - flockCircuitMode) * u01(mix64(hBird ^ 0x08n)) * 0.22,
-          );
-          rec.speedDir = flockSpeed * (0.92 + u01(mix64(hBird ^ 0x09n)) * 0.16);
-          rec.variant = u01(mix64(hBird ^ 0x0an));
+          const jS = (u01(mix64(hCell ^ 0x11n)) - 0.5) * actualCellS * 0.65;
+          const jU = (u01(mix64(hCell ^ 0x22n)) - 0.5) * CANYON_SWIFTS_CELL_M * 0.65;
+          const cliffS = floorMod(cellCenterS + jS, circumferenceM);
+          const cliffU = cellCenterU + jU;
+          if (Math.abs(cliffU) > uLimit) continue;
+          if (isCanyonSwiftsInOneillWindow(ring, cliffS)) continue;
+
+          const hC = heightSampler(ring, cliffS, cliffU);
+          if (!Number.isFinite(hC) || hC < CANYON_SWIFTS_MIN_H_M) continue;
+
+          const hSP = heightSampler(ring, floorMod(cliffS + probeStep, circumferenceM), cliffU);
+          const hSM = heightSampler(ring, floorMod(cliffS - probeStep, circumferenceM), cliffU);
+          const hUP = heightSampler(ring, cliffS, cliffU + probeStep);
+          const hUM = heightSampler(ring, cliffS, cliffU - probeStep);
+          if (
+            !Number.isFinite(hSP) ||
+            !Number.isFinite(hSM) ||
+            !Number.isFinite(hUP) ||
+            !Number.isFinite(hUM)
+          ) {
+            continue;
+          }
+
+          const gradS = (hSP - hSM) * invTwoStep;
+          const gradU = (hUP - hUM) * invTwoStep;
+          const slope = Math.hypot(gradS, gradU);
+          if (slope < CANYON_SWIFTS_MIN_SLOPE) continue;
+
+          // Outward normal points away from the cliff rock face into open canyon air;
+          // tangent runs horizontally along the cliff face for sweeping circuits.
+          const outS = -gradS / slope;
+          const outU = -gradU / slope;
+          const wallTanS = -outU;
+          const wallTanU = outS;
+
+          const baseOutDist = 12 + u01(mix64(hCell ^ 0x33n)) * 22; // 12..34 m off face
+          const baseLiftM = 8 + u01(mix64(hCell ^ 0x44n)) * 26; // 8..34 m above cliff probe
+          const flockOrbitR = 14 + u01(mix64(hCell ^ 0x55n)) * 18; // 14..32 m circuit radius
+          const flockCircuitMode = u01(mix64(hCell ^ 0x66n)) > 0.45 ? 1.0 : 0.0;
+          const flockDir = u01(mix64(hCell ^ 0x77n)) > 0.5 ? 1.0 : -1.0;
+          const flockSpeed = (0.42 + u01(mix64(hCell ^ 0x88n)) * 0.24) * flockDir;
+          const flockCount = 3 + Math.floor(u01(mix64(hCell ^ 0x99n)) * (maxFlockSize - 2));
+
+          const anchorCenterS = floorMod(cliffS + outS * baseOutDist, circumferenceM);
+          const anchorCenterU = cliffU + outU * baseOutDist;
+          if (Math.abs(anchorCenterU) > uLimit) continue;
+
+          // Keep entire wheeling flock circuit strictly clear of O'Neill Option B glass window strips.
+          if (
+            isCanyonSwiftsInOneillWindow(ring, anchorCenterS) ||
+            isCanyonSwiftsInOneillWindow(
+              ring,
+              floorMod(anchorCenterS + flockOrbitR, circumferenceM),
+            ) ||
+            isCanyonSwiftsInOneillWindow(
+              ring,
+              floorMod(anchorCenterS - flockOrbitR, circumferenceM),
+            )
+          ) {
+            continue;
+          }
+
+          const basePhase = u01(mix64(hCell ^ 0xaan));
+
+          for (let b = 0; b < flockCount && scratch.recordCount < MAX_CACHED_SWIFTS; b++) {
+            const hBird = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
+            const spreadOut = (u01(mix64(hBird ^ 0x01n)) - 0.5) * 10;
+            const spreadTan = (u01(mix64(hBird ^ 0x02n)) - 0.5) * 14;
+            const spreadAlt = (u01(mix64(hBird ^ 0x03n)) - 0.5) * 12;
+
+            const birdS = floorMod(
+              anchorCenterS + outS * spreadOut + wallTanS * spreadTan,
+              circumferenceM,
+            );
+            const birdU = anchorCenterU + outU * spreadOut + wallTanU * spreadTan;
+            if (Math.abs(birdU) > uLimit) continue;
+            if (isCanyonSwiftsInOneillWindow(ring, birdS)) continue;
+
+            // Keep bird altitude strictly in 6..55 m clearance off the sunlit cliff face.
+            const offsetAlt = Math.min(55, Math.max(6, baseLiftM + spreadAlt));
+            const rec = scratch.records[scratch.recordCount++];
+            if (!rec) break;
+            rec.absS = birdS;
+            rec.u = birdU;
+            rec.altHM = hC + offsetAlt;
+            rec.orbitRadiusM = flockOrbitR * (0.86 + u01(mix64(hBird ^ 0x04n)) * 0.28);
+            rec.wallTanS = wallTanS;
+            rec.wallTanU = wallTanU;
+            rec.wingspanM = 1.65 + u01(mix64(hBird ^ 0x05n)) * 0.85;
+            rec.phase = (basePhase + b / flockCount + u01(mix64(hBird ^ 0x06n)) * 0.08) % 1;
+            rec.circuitMode = clamp01(
+              flockCircuitMode * (0.75 + u01(mix64(hBird ^ 0x07n)) * 0.25) +
+                (1 - flockCircuitMode) * u01(mix64(hBird ^ 0x08n)) * 0.22,
+            );
+            rec.speedDir = flockSpeed * (0.92 + u01(mix64(hBird ^ 0x09n)) * 0.16);
+            rec.variant = u01(mix64(hBird ^ 0x0an));
+          }
         }
       }
+      scratch.wasmGen++;
     }
   }
 
   if (scratch.recordCount === 0) {
     return setPackResult(scratch, 0, cacheHit, 'no-cliffs');
+  }
+
+  if (wasmKernel !== null) {
+    if (wasmKernel.activeTag !== scratch.wasmTag || wasmKernel.activeGen !== scratch.wasmGen) {
+      syncRecordsToWasm(wasmKernel, scratch);
+    }
+    const { cfgF64, cfgI32, outPacked } = wasmKernel;
+    cfgF64[0] = circumferenceM;
+    cfgF64[4] = camAbsS;
+    cfgF64[5] = camU;
+    cfgF64[6] = CANYON_SWIFTS_MAX_RADIUS_M;
+    cfgI32[9] = scratch.recordCount;
+    cfgI32[10] = CANYON_SWIFTS_CAPS[quality];
+
+    const visibleCount = wasmKernel.packVisibleSwifts();
+    if (visibleCount === 0) {
+      return setPackResult(scratch, 0, cacheHit, 'no-cliffs');
+    }
+    const packed = scratch.packed;
+    const totalFloats = visibleCount * CANYON_SWIFTS_INSTANCE_FLOATS;
+    if (totalFloats === outPacked.length) {
+      packed.set(outPacked);
+    } else {
+      for (let i = 0; i < totalFloats; i++) {
+        packed[i] = outPacked[i] ?? 0;
+      }
+    }
+    return setPackResult(scratch, visibleCount, cacheHit, 'none');
   }
 
   const maxR = CANYON_SWIFTS_MAX_RADIUS_M;
