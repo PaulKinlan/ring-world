@@ -973,9 +973,9 @@ fn main() {
     try {
       await r.start();
       r.setRing(ring);
-      const deadline = performance.now() + 10_000;
+      const deadline = Date.now() + 10_000;
       while (r.stats.passes.length < passes.length) {
-        if (performance.now() > deadline) {
+        if (Date.now() > deadline) {
           throw new Error(`timed out waiting for passes: ${r.stats.passes.join(',')}`);
         }
         await new Promise((resolve) => setTimeout(resolve, 10));

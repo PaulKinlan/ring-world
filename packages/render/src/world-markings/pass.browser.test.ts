@@ -3,6 +3,7 @@
 // angled/grazing rejection, dark cave spore-ink glow vs matte ochre, weathering erosion, and
 // camera-inside-OBB rendering.
 import { FRAME_UNIFORMS_BYTES, type RingSpec, type ViewState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createGpu, type Gpu } from '../device/device.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -426,9 +427,12 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     const device = gpu.device;
     const ring = makeRing();
 
-    const a0 = performance.now();
-    buildStampAtlasTexture(MARKING_ATLAS_SIZE);
-    const atlasMs = performance.now() - a0;
+    const atlasMeas = await measureBudget(() => buildStampAtlasTexture(MARKING_ATLAS_SIZE), {
+      rounds: 3,
+      warmups: 1,
+      pauseMs: 10,
+    });
+    const atlasMs = atlasMeas.normalisedMs;
 
     const pass = createWorldMarkingsPass();
     await pass.init(device, ring);
@@ -615,7 +619,7 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
       pass.setMarkings(items);
       const samplesMs: number[] = [];
       device.pushErrorScope('validation');
-      const t0 = performance.now();
+      const t0 = Date.now();
       for (let f = 0; f < RUNS; f++) {
         const enc = device.createCommandEncoder();
         if (emptyPass) {
@@ -682,7 +686,7 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
         device.queue.submit([enc.finish()]);
         await device.queue.onSubmittedWorkDone();
       }
-      const avgWallMs = (performance.now() - t0) / RUNS;
+      const avgWallMs = (Date.now() - t0) / RUNS;
       if (readBuf) {
         await readBuf.mapAsync(GPUMapMode.READ);
         const ts = new BigUint64Array(readBuf.getMappedRange());

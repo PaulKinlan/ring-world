@@ -56,9 +56,9 @@ async function hasWebGpu(): Promise<boolean> {
 }
 
 async function waitFor(cond: () => boolean, ms = 15_000): Promise<void> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out waiting for passes');
+    if (Date.now() > end) throw new Error('timed out waiting for passes');
     await new Promise((r) => setTimeout(r, 15));
   }
 }

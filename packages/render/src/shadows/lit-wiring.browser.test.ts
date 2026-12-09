@@ -19,9 +19,9 @@ async function hasWebGpu(): Promise<boolean> {
 }
 
 async function waitFor(cond: () => boolean, ms = 60_000): Promise<void> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out waiting for renderer condition');
+    if (Date.now() > end) throw new Error('timed out waiting for renderer condition');
     await new Promise((res) => setTimeout(res, 10));
   }
 }
