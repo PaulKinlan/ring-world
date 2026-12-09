@@ -7,7 +7,7 @@
 ## Changes
 
 1. **`packages/render/src/diamond-dust/` (`#2871`)**
-   - Moved `DIAMOND_DUST_PASS_ORDER` from colliding `PASS_ORDER.clouds + 48` (`358`, shared with `warp-streaks`) to unused `PASS_ORDER.clouds + 62` (`372`) in `placement.ts`, doc headers (`pass.ts`, `diamond-dust.wgsl`), `pass.test.ts`, and `pass.browser.test.ts`.
+   - Moved `DIAMOND_DUST_PASS_ORDER` from colliding `PASS_ORDER.clouds + 48` (`358`, shared with `warp-streaks`) to unused `PASS_ORDER.clouds + 76` (`386`) in `placement.ts`, doc headers (`pass.ts`, `diamond-dust.wgsl`), `pass.test.ts`, and `pass.browser.test.ts`.
 
 2. **`packages/worldgen/src/generators/{braided-delta-v1,karst-towers-v1,karst-delta.test}.ts` (`#2875`)**
    - Updated coarse-LOD longitudinal wrapping to `const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;` in both `braided-delta-v1.ts` and `karst-towers-v1.ts` so non-PoT cylinders (such as `islandThree` L7 `tilesAround0 = 320, step = 128`) do not prematurely wrap coarse tiles back to `ts = 0`.

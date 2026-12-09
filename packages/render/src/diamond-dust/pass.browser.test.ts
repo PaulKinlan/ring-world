@@ -68,7 +68,7 @@ describe('DiamondDustPass (WebGPU, ?flags=diamond-dust)', () => {
     const all = discoverPasses();
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'diamond-dust')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'diamond-dust')).toBe(true);
-    expect(DIAMOND_DUST_PASS_ORDER).toBe(PASS_ORDER.clouds + 62);
+    expect(DIAMOND_DUST_PASS_ORDER).toBe(PASS_ORDER.clouds + 76);
 
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter);

@@ -1,4 +1,4 @@
-// Sunlit Frigid-Air Alpine Diamond-Dust Ice Crystal Sparkle (`?flags=diamond-dust`, order 372).
+// Sunlit Frigid-Air Alpine Diamond-Dust Ice Crystal Sparkle (`?flags=diamond-dust`, order 386).
 // Prepended by `pass.ts` with f16/f32 type aliases (`ddf16`, `ddvec2..ddvec4`),
 // FRAME_UNIFORMS_WGSL, and CYLINDER_MATH_WGSL.
 //

@@ -147,12 +147,12 @@ function makeFrameCtx(
 }
 
 describe('DiamondDustPass (?flags=diamond-dust)', () => {
-  it('exports auto-discovery flag, unused order 372, and shader invariants', () => {
+  it('exports auto-discovery flag, unused order 386, and shader invariants', () => {
     expect(flag).toBe(DIAMOND_DUST_FLAG);
-    expect(DIAMOND_DUST_PASS_ORDER).toBe(372);
+    expect(DIAMOND_DUST_PASS_ORDER).toBe(386);
     const pass = createDiamondDustPass();
     expect(pass.name).toBe('diamond-dust');
-    expect(pass.order).toBe(372);
+    expect(pass.order).toBe(386);
 
     const f32Wgsl = buildDiamondDustShaderWgsl(false);
     const f16Wgsl = buildDiamondDustShaderWgsl(true);
