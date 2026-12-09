@@ -79,6 +79,8 @@ export const MCP_TOOL_NAMES = [
   'get_shared_world_activity',
   'list_world_generators',
   'submit_shared_edit',
+  'preview_world_generator',
+  'get_habitat_profile',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
