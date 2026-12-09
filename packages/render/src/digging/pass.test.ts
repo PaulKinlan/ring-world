@@ -277,4 +277,158 @@ describe('DiggingPass lifecycle and option guards', () => {
       (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
     }
   });
+
+  it('coalesces into M1.5 sharedColorPass when prepassRan && shared.hasDepth and falls back cleanly otherwise (#1217)', async () => {
+    const prevStage = (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage;
+    const prevUsage = (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+      VERTEX: 0x20,
+      INDEX: 0x10,
+    };
+    try {
+      const pipelines = new Map<string, { label: string }>();
+      const mockDevice = {
+        createBuffer: (desc: { label?: string }) => ({ label: desc.label, destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipeline: (desc: { label?: string }) => {
+          const p = { label: desc.label ?? '' };
+          pipelines.set(p.label, p);
+          return p;
+        },
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = new DiggingPass({ maxChunks: 8, maxUploadsPerFrame: 8, uploadSliceMs: 0 });
+      await pass.init(mockDevice, debugRing());
+      pass.enqueueChunk('c0', { ts0: 0, s: 20, u: 0, h: 0 }, fakeMesh());
+
+      let beginRenderPassCalls = 0;
+      let fallbackEnds = 0;
+      let lastDesc: GPURenderPassDescriptor | null = null;
+      const makePassStub = (onDraw?: () => void) => ({
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(() => {
+          onDraw?.();
+        }),
+        end: vi.fn(() => {
+          fallbackEnds += 1;
+        }),
+      });
+
+      const makeCtx = (overrides: Partial<HifiFrameContext> = {}): HifiFrameContext =>
+        ({
+          device: mockDevice,
+          encoder: {
+            beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+              beginRenderPassCalls += 1;
+              lastDesc = desc;
+              return makePassStub();
+            }),
+          },
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth' } as unknown as GPUTextureView,
+          width: 1920,
+          height: 1080,
+          quality: 'high',
+          timeS: 0,
+          dtS: 1 / 60,
+          frameIndex: 1,
+          frameSeq: undefined,
+          origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+          view: { ts0: 0, s: 0, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.0, timeS: 0 },
+          ring: debugRing(),
+          ...overrides,
+        }) as unknown as HifiFrameContext;
+
+      // 1. Coalesced path: prepassRan === true and sharedColorPass.hasDepth === true.
+      const sharedEnc = makePassStub();
+      pass.encode(
+        makeCtx({
+          prepassRan: true,
+          sharedColorPass: {
+            encoder: sharedEnc as unknown as GPURenderPassEncoder,
+            hasDepth: true,
+          },
+        }),
+      );
+      expect(beginRenderPassCalls).toBe(0);
+      expect(sharedEnc.setViewport).toHaveBeenCalledWith(0, 0, 1920, 1080, 0, 1);
+      expect(sharedEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 1920, 1080);
+      expect(sharedEnc.setPipeline).toHaveBeenCalledWith(pipelines.get('digging-lit-equal'));
+      expect(sharedEnc.drawIndexed).toHaveBeenCalledTimes(1);
+      expect(sharedEnc.end).not.toHaveBeenCalled();
+
+      // 1b. Under M1.5 TAA dynamic resolution, viewport/scissor use targets.internalWidth/Height.
+      const dynEnc = makePassStub();
+      pass.encode(
+        makeCtx({
+          prepassRan: true,
+          width: 1920,
+          height: 1080,
+          targets: { internalWidth: 1280, internalHeight: 720 } as HifiFrameContext['targets'],
+          sharedColorPass: {
+            encoder: dynEnc as unknown as GPURenderPassEncoder,
+            hasDepth: true,
+          },
+        }),
+      );
+      expect(beginRenderPassCalls).toBe(0);
+      expect(dynEnc.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+      expect(dynEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
+      expect(dynEnc.drawIndexed).toHaveBeenCalledTimes(1);
+      expect(dynEnc.end).not.toHaveBeenCalled();
+
+      // 2. Fallback when sharedColorPass is depthless (!hasDepth).
+      pass.encode(
+        makeCtx({
+          prepassRan: true,
+          sharedColorPass: {
+            encoder: makePassStub() as unknown as GPURenderPassEncoder,
+            hasDepth: false,
+          },
+        }),
+      );
+      expect(beginRenderPassCalls).toBe(1);
+      expect(fallbackEnds).toBe(1);
+      // Attachment views must be cleared in finally so stale textures are never retained.
+      const colorAtt = Array.from(
+        (lastDesc as unknown as GPURenderPassDescriptor).colorAttachments,
+      )[0];
+      expect(colorAtt?.view).toBeUndefined();
+      expect(
+        (lastDesc as unknown as GPURenderPassDescriptor).depthStencilAttachment?.view,
+      ).toBeUndefined();
+
+      // 3. Fallback when prepassRan is false (needs depth-writing greater pipeline).
+      pass.encode(
+        makeCtx({
+          prepassRan: false,
+          sharedColorPass: {
+            encoder: makePassStub() as unknown as GPURenderPassEncoder,
+            hasDepth: true,
+          },
+        }),
+      );
+      expect(beginRenderPassCalls).toBe(2);
+      expect(fallbackEnds).toBe(2);
+
+      pass.destroy();
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+    }
+  });
 });
