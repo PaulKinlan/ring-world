@@ -475,4 +475,24 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     expect(skirtBodyWgsl).toContain('let maxMip = max(skirt.tex.z, 0.0);');
     expect(skirtBodyWgsl).toContain('let uLo = min(skirt.cam.z, skirt.cam.w);');
   });
+
+  it('guards nullish OverviewData and nullish ctx.view cleanly without throwing', async () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const key1 = ringKey(spec);
+    const gpu = makeMockGpu();
+    try {
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, spec);
+      expect(() => pass.uploadOverview(null as never)).not.toThrow();
+      expect(pass.ready).toBe(false);
+
+      pass.uploadOverview(makeFullOverview(key1, 32, 8));
+      expect(pass.ready).toBe(true);
+      expect(() => pass.encode(null as never)).not.toThrow();
+      expect(() => pass.encode({ ring: spec, view: null } as never)).not.toThrow();
+      pass.destroy();
+    } finally {
+      gpu.restore();
+    }
+  });
 });
