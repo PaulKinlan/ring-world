@@ -22,15 +22,16 @@
 ## Measurements & Verification
 
 - **Idle UI update budget (`@arcward/perfkit` `measureBudget`, Chromium headless, `0` raw `performance.now()`):**
-  - `idleUpdate = 0.00400 ms` (`runnerFactor = 1.00`, real budget `< 0.100 ms` — `25×` headroom).
+  - `mount.browser.test.ts`: `ui panel field-journal: raw=0.0001 ms, norm=0.0001 ms/frame (runner 1.00x)` (22/22 PASS).
+  - `field-journal.browser.test.ts`: `idleUpdate = 0.00423 ms` (`runnerFactor = 1.00`, real budget `< 0.100 ms` — `23×` headroom).
 - **WCAG 2.2 AA contrast & accessibility (`field-journal.browser.test.ts`):**
   - Open pill button, dialog title/subtitle, summary stats, chips, primary action button, and card text verified `>= 4.5:1` contrast; `0` free-text inputs verified in DOM.
 - **Test suites:**
-  - `pnpm exec biome check`: `11/11` files, `0` errors, `0` warnings.
+  - `pnpm exec biome check`: `12/12` files, `0` errors, `0` warnings.
   - `@arcward/ui typecheck` & `@arcward/web typecheck`: PASS.
-  - `@arcward/ui` Node `field-journal.test.ts`: `2/2` PASS.
+  - `@arcward/ui` Node suite: `24/24` files (`109/109` tests) PASS.
   - `@arcward/web` Node `journal/store.test.ts` + `flags/field-journal.test.ts`: `2/2` files (`4/4` tests) PASS.
-  - `@arcward/ui` Chromium `field-journal.browser.test.ts` + `layout-overlap.browser.test.ts`: `2/2` files (`6/6` tests) PASS.
-  - `@arcward/web` Chromium `flags/field-journal.browser.test.ts`: `1/1` PASS (`80 ms`).
-  - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl`).
-  - `pnpm --filter @arcward/web build`: `477` modules built cleanly (`386 ms`), with `journal/boot.ts` split into its own lazy chunk.
+  - `@arcward/ui` Chromium `mount.browser.test.ts` + `layout-overlap.browser.test.ts` + `field-journal.browser.test.ts`: `3/3` files (`28/28` tests) PASS.
+  - `@arcward/web` Chromium `flags/field-journal.browser.test.ts`: `1/1` PASS (`84 ms`).
+  - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl, lockfile, decisions`).
+  - `pnpm --filter @arcward/web build`: `493` modules built cleanly (`613 ms`), with `journal/boot.ts` split into its own lazy chunk.

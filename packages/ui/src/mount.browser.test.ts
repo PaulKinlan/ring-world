@@ -30,6 +30,7 @@ describe('mountUi', () => {
         'discovery-toast',
         'echo-stones',
         'errors',
+        'field-journal',
         'mobile-menu',
         'mode',
         'perf-hud',
