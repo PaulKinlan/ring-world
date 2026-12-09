@@ -74,7 +74,9 @@ export interface SystemSpaceController {
 }
 
 function starOrbitDistanceForRing(ring: RingSpec): number {
-  if (ring.light.kind === 'squares') return ring.radiusM;
+  if (ring.light.kind === 'squares') {
+    return Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : SYSTEM_SPACE_AU_M;
+  }
   const lum =
     Number.isFinite(ring.star.luminositySun) && ring.star.luminositySun > 0
       ? ring.star.luminositySun
@@ -88,37 +90,48 @@ function computeStarPosInto(
   clockTimeS: number,
   outPos: [number, number, number],
 ): number {
+  const safeTimeS = Number.isFinite(clockTimeS) ? clockTimeS : 0;
   const rotS = Number.isFinite(ring.rotationS) && ring.rotationS > 0 ? ring.rotationS : 1;
-  const ringPhaseRad = floorMod((clockTimeS / rotS) * TWO_PI, TWO_PI);
-  const circ = ring.circumferenceM > 0 ? ring.circumferenceM : 1;
-  const absS = pos.ts0 * TILE_BASE_M + pos.s;
-  const theta = ringPhaseRad + (absS / circ) * TWO_PI;
-  const rLocal = Math.max(1, ring.radiusM - pos.h);
+  const ringPhaseRad = floorMod((safeTimeS / rotS) * TWO_PI, TWO_PI);
+  const circ =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
+  const safeH = Number.isFinite(pos.h) ? pos.h : 0;
+  const rawAbsS = safeTs0 * TILE_BASE_M + safeS;
+  const absS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+  const theta = ringPhaseRad + (floorMod(absS, circ) / circ) * TWO_PI;
+  const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
+  const rLocal = Math.max(1, safeRadiusM - safeH);
   const c = Math.cos(theta);
   const s = Math.sin(theta);
 
   if (ring.light.kind === 'squares') {
     outPos[0] = rLocal * c;
-    outPos[1] = pos.u;
+    outPos[1] = safeU;
     outPos[2] = rLocal * s;
   } else {
     const orbitDist = starOrbitDistanceForRing(ring);
-    const orbitPhase =
+    const rawOrbitPhase =
       ring.light.kind === 'orbital' ? ring.light.orbit.phase : ring.light.artificial.phase;
-    const tilt = ring.light.kind === 'orbital' ? ring.light.orbit.tiltRad : 0.25;
+    const orbitPhase = Number.isFinite(rawOrbitPhase) ? rawOrbitPhase : 0;
+    const rawTilt = ring.light.kind === 'orbital' ? ring.light.orbit.tiltRad : 0.25;
+    const tilt = Number.isFinite(rawTilt) ? rawTilt : 0.25;
     const ct = Math.cos(tilt);
     const st = Math.sin(tilt);
     outPos[0] = orbitDist * Math.cos(orbitPhase) + rLocal * c;
-    outPos[1] = pos.u * ct - rLocal * s * st;
-    outPos[2] = orbitDist * Math.sin(orbitPhase) + pos.u * st + rLocal * s * ct;
+    outPos[1] = safeU * ct - rLocal * s * st;
+    outPos[2] = orbitDist * Math.sin(orbitPhase) + safeU * st + rLocal * s * ct;
   }
 
-  return ring.light.kind === 'squares'
-    ? floorMod(
-        ring.light.plates.phase + (clockTimeS / Math.max(1, ring.light.plates.periodS)) * TWO_PI,
-        TWO_PI,
-      )
-    : 0;
+  if (ring.light.kind !== 'squares') return 0;
+  const periodS =
+    Number.isFinite(ring.light.plates.periodS) && ring.light.plates.periodS > 0
+      ? Math.max(1, ring.light.plates.periodS)
+      : 1;
+  const phase = Number.isFinite(ring.light.plates.phase) ? ring.light.plates.phase : 0;
+  return floorMod(phase + (safeTimeS / periodS) * TWO_PI, TWO_PI);
 }
 
 function smootherstep01(t: number): number {
@@ -181,6 +194,7 @@ export function attachSystemSpace(
   let stopped = false;
   let dialogOpen = false;
   let mode: UniverseFlightMode = 'on-ring';
+  let preLaunchMode: 'walk' | 'fly' | null = null;
   let phaseElapsedS = 0;
   let activePort: RimLaunchPort | null = null;
   let ports: readonly RimLaunchPort[] = activeSpec ? rimPortsForRing(activeSpec) : [];
@@ -236,7 +250,10 @@ export function attachSystemSpace(
     const nearestDistM = nearestOut.distM;
 
     const starOrbitM = starOrbitDistanceForRing(activeSpec);
-    const rimSpinKms = Math.round((activeSpec.spinMps / 1_000) * 10) / 10;
+    const rimSpinKms =
+      Number.isFinite(activeSpec.spinMps) && activeSpec.spinMps >= 0
+        ? Math.round((activeSpec.spinMps / 1_000) * 10) / 10
+        : 0;
     const speedKms = mode === 'on-ring' ? 0 : rimSpinKms;
     const starRangeAu = Math.round((starOrbitM / SYSTEM_SPACE_AU_M) * 100) / 100;
     const gateNearby =
@@ -264,7 +281,7 @@ export function attachSystemSpace(
 
     const detail: UniverseChartPanelDetail = {
       active: true,
-      openDialog: openDialogOverride ?? dialogOpen,
+      ...(openDialogOverride !== undefined ? { openDialog: openDialogOverride } : {}),
       mode,
       speedKms,
       starRangeAu,
@@ -280,6 +297,13 @@ export function attachSystemSpace(
     return detail;
   }
 
+  function restorePreLaunchMode(): void {
+    if (preLaunchMode === null) return;
+    const target = preLaunchMode;
+    preLaunchMode = null;
+    app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: target });
+  }
+
   function stopLoop(): void {
     if (rafId && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(rafId);
@@ -292,6 +316,7 @@ export function attachSystemSpace(
     const port = activePort ?? ports[0] ?? null;
     if (!port) {
       mode = 'on-ring';
+      restorePreLaunchMode();
       stopLoop();
       return emitUi();
     }
@@ -341,6 +366,7 @@ export function attachSystemSpace(
           pos: { ...port.dockPos },
           look: [0, 0],
         });
+        restorePreLaunchMode();
         audioBridge.triggerDockSeal();
         statusMessage = `Docked safely at ${port.name}`;
         obs.event('web.system-space.dock', { portId: port.id });
@@ -368,15 +394,21 @@ export function attachSystemSpace(
   function startLoop(): void {
     stopLoop();
     if (typeof requestAnimationFrame !== 'function') return;
-    lastFrameMs = nowMs();
+    const initialNow = nowMs();
+    lastFrameMs = Number.isFinite(initialNow) ? initialNow : 0;
     const tick = (): void => {
       if (stopped || (mode !== 'rim-launch' && mode !== 'system-space')) {
         rafId = 0;
         return;
       }
       const now = nowMs();
-      const dt = Math.max(0.001, (now - lastFrameMs) * 0.001);
-      lastFrameMs = now;
+      let dt = SYSTEM_SPACE_STEP_S;
+      if (Number.isFinite(now)) {
+        if (Number.isFinite(lastFrameMs) && now > lastFrameMs) {
+          dt = Math.max(0.001, (now - lastFrameMs) * 0.001);
+        }
+        lastFrameMs = now;
+      }
       stepFlight(dt);
       if (mode === 'rim-launch' || mode === 'system-space') {
         rafId = requestAnimationFrame(tick);
@@ -391,6 +423,10 @@ export function attachSystemSpace(
     if (stopped || !activeSpec) return false;
     activePort = ports[0] ?? null;
     if (!activePort) return false;
+    if (mode === 'on-ring' && preLaunchMode === null) {
+      const curMode = app.readCurrentView?.()?.mode;
+      preLaunchMode = curMode === 'fly' ? 'fly' : 'walk';
+    }
     mode = 'rim-launch';
     phaseElapsedS = 0;
     launchArcProgress = 0;
@@ -429,7 +465,12 @@ export function attachSystemSpace(
     const entry = store.find(systemId);
     if (!entry) return false;
 
-    const generated = ringSpecFromName(entry.id, { ringClass: entry.ringClass });
+    let generated: ReturnType<typeof ringSpecFromName>;
+    try {
+      generated = ringSpecFromName(entry.id, { ringClass: entry.ringClass });
+    } catch {
+      return false;
+    }
     store.registerRing(generated.spec);
     const nextAddress: WorldAddress = {
       ring: generated.spec.name,
@@ -458,13 +499,22 @@ export function attachSystemSpace(
       };
       app.updateRing(nextUpdate);
     } else {
+      stopLoop();
+      const prevRingKey = activeRingKey;
+      if (prevRingKey) renderSender?.clear(prevRingKey);
+      if (mode !== 'on-ring') restorePreLaunchMode();
+      else preLaunchMode = null;
       activeSpec = generated.spec;
       activeRingKey = ringKey(activeSpec);
       ports = rimPortsForRing(activeSpec);
+      activePort = null;
       mode = 'on-ring';
+      phaseElapsedS = 0;
       blendAlpha = 0;
       launchArcProgress = 0;
+      audioBridge.onRingSwap(activeSpec);
     }
+    dialogOpen = false;
     emitUi(false);
     return true;
   }
@@ -473,13 +523,25 @@ export function attachSystemSpace(
     if (stopped || !doc || e.code !== SYSTEM_SPACE_TOGGLE_KEY) return;
     if (shouldIgnoreSystemSpaceHotkey(e, doc)) return;
     e.preventDefault();
-    dialogOpen = !dialogOpen;
+    const domDialog = doc.querySelector?.('dialog.aw-uchart-dialog') as
+      | { open?: boolean; hasAttribute?: (name: string) => boolean }
+      | null
+      | undefined;
+    if (domDialog) {
+      const isOpen =
+        typeof domDialog.open === 'boolean'
+          ? domDialog.open
+          : Boolean(domDialog.hasAttribute?.('open'));
+      dialogOpen = !isOpen;
+    } else {
+      dialogOpen = !dialogOpen;
+    }
     emitUi(dialogOpen);
   };
 
   const onReady = (): void => {
     if (stopped) return;
-    emitUi();
+    emitUi(dialogOpen ? true : undefined);
   };
 
   const onAction = (ev: Event): void => {
@@ -497,7 +559,6 @@ export function attachSystemSpace(
         emitUi();
       }
     } else if (detail.action === 'jump-system') {
-      dialogOpen = false;
       jumpToSystem(detail.systemId, detail.method);
     }
   };
@@ -505,15 +566,39 @@ export function attachSystemSpace(
   const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
     stopLoop();
-    activeSpec = next.spec;
-    activeRingKey = ringKey(activeSpec);
-    ports = rimPortsForRing(activeSpec);
-    store.registerRing(activeSpec);
+    const prevRingKey = activeRingKey;
+    const wasInFlight = mode !== 'on-ring';
+    if (prevRingKey) renderSender?.clear(prevRingKey);
     mode = 'on-ring';
     phaseElapsedS = 0;
     blendAlpha = 0;
     launchArcProgress = 0;
-    renderSender?.clear(activeRingKey);
+    activePort = null;
+    if (wasInFlight && next.mode === undefined) {
+      restorePreLaunchMode();
+    } else {
+      preLaunchMode = null;
+    }
+    activeSpec = next.spec;
+    if (!activeSpec) {
+      activeRingKey = '';
+      ports = [];
+      statusMessage = 'Ready at rim gate';
+      doc?.dispatchEvent(
+        new CustomEvent(UNIVERSE_CHART_EVENT, {
+          detail: { active: false, openDialog: false },
+        }),
+      );
+      doc?.dispatchEvent(
+        new CustomEvent(SYSTEM_SPACE_RENDER_EVENT, {
+          detail: { active: false },
+        }),
+      );
+      return;
+    }
+    activeRingKey = ringKey(activeSpec);
+    ports = rimPortsForRing(activeSpec);
+    store.registerRing(activeSpec);
     audioBridge.onRingSwap(activeSpec);
     statusMessage = `Arrived at ${activeSpec.name}`;
     emitUi();
@@ -523,6 +608,10 @@ export function attachSystemSpace(
   doc?.addEventListener(UNIVERSE_CHART_READY_EVENT, onReady);
   doc?.addEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction);
 
+  const pollMs =
+    typeof opts.pollMs === 'number' && Number.isFinite(opts.pollMs) && opts.pollMs >= 0
+      ? opts.pollMs
+      : SYSTEM_SPACE_POLL_MS;
   const pollTimer = setInterval(() => {
     if (stopped) return;
     if (mode === 'rim-launch' || mode === 'system-space') {
@@ -530,7 +619,7 @@ export function attachSystemSpace(
     } else {
       emitUi();
     }
-  }, opts.pollMs ?? SYSTEM_SPACE_POLL_MS);
+  }, pollMs);
 
   emitUi();
 
@@ -560,6 +649,13 @@ export function attachSystemSpace(
       win?.removeEventListener('keydown', onKeyDown);
       doc?.removeEventListener(UNIVERSE_CHART_READY_EVENT, onReady);
       doc?.removeEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction);
+      if (mode !== 'on-ring') {
+        restorePreLaunchMode();
+      } else {
+        preLaunchMode = null;
+      }
+      mode = 'on-ring';
+      activePort = null;
       renderSender?.clear(activeRingKey);
       renderSender?.close();
       audioBridge.stop();
