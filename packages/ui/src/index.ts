@@ -181,6 +181,25 @@ export {
   type SurveyCalloutsDetail,
 } from './panels/survey-callouts/types.ts';
 export {
+  mountSurvivalPanel,
+  type SurvivalPanelHandle,
+} from './panels/survival/panel.ts';
+export {
+  formatSurvivalAlertLabel,
+  formatSurvivalStatBadge,
+  normalizeSurvivalHudDetail,
+  SIM_SURVIVAL_FLAG,
+  SURVIVAL_ACTION_EVENT,
+  SURVIVAL_HUD_EVENT,
+  SURVIVAL_READY_EVENT,
+  type SurvivalActionDetail,
+  type SurvivalActionKind,
+  type SurvivalAlertLevel,
+  type SurvivalHazardFlags,
+  type SurvivalHudDetail,
+  UI_SURVIVAL_ALERT_LABELS,
+} from './panels/survival/types.ts';
+export {
   type FormattedLiftReadout,
   formatAloftSubline,
   formatLiftReadout,
