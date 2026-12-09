@@ -250,6 +250,11 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     pass.encode(makeCtx('low'));
     expect(pass.stats.enabled).toBe(false);
     expect(pass.stats.vramBytes).toBe(0);
+    // Retired textures stay alive through the current encoder's submit (#1240), then drain 2 frames later.
+    expect(texturesBeforeDowngrade.every((t) => !t.destroyed)).toBe(true);
+    pass.encode(makeCtx('low'));
+    expect(texturesBeforeDowngrade.every((t) => !t.destroyed)).toBe(true);
+    pass.encode(makeCtx('low'));
     expect(texturesBeforeDowngrade.every((t) => t.destroyed)).toBe(true);
     pass.destroy();
     // Standalone AmbientPass.destroy() releases its AmbientResources refcount cleanly (#802).
@@ -343,16 +348,23 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(litRes.bindGroup).not.toBe(litRes.fallbackBindGroup);
 
     // Trigger resize OOM on `ambient history 1` after `raw` and `history 0` are allocated:
-    // partial allocations must be destroyed AND AmbientResources must revert to fallbackBindGroup.
+    // partial allocations must be destroyed synchronously, prior targets deferred until safe/destroy,
+    // and AmbientResources must revert to fallbackBindGroup.
+    const priorCount = createdTextures.length;
     failOnLabel = 'ambient history 1';
     expect(() => pass.encode(makeCtx(256, 256))).toThrow(/simulated OOM/);
     expect(litRes.gtaoStrength).toBe(0);
     expect(litRes.bindGroup).toBe(litRes.fallbackBindGroup);
-    const nonFallback = createdTextures.filter((t) => t.label !== 'ambient fallback packed');
-    expect(nonFallback.length).toBeGreaterThan(0);
-    expect(nonFallback.every((t) => t.destroyed)).toBe(true);
+    const partialNew = createdTextures.slice(priorCount);
+    expect(partialNew.length).toBeGreaterThan(0);
+    expect(partialNew.every((t) => t.destroyed)).toBe(true);
+    const priorNonFallback = createdTextures
+      .slice(0, priorCount)
+      .filter((t) => t.label !== 'ambient fallback packed');
+    expect(priorNonFallback.every((t) => !t.destroyed)).toBe(true);
 
     pass.destroy();
+    expect(priorNonFallback.every((t) => t.destroyed)).toBe(true);
     expect(litRes.destroyed).toBe(true);
   });
 
@@ -494,5 +506,136 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
 
     pass.destroy();
     expect(pass.stats.vramBytes).toBe(0);
+  });
+
+  it('defers target destruction across resize/fallback transitions and closes passes in try/finally (#1240)', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8, COPY_SRC: 4, STORAGE: 128 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+      RENDER_ATTACHMENT: 16,
+    });
+    const createdTextures: { label: string; destroyed: boolean }[] = [];
+    const createdBuffers: { label: string; destroyed: boolean }[] = [];
+    const device = {
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createBindGroup: () => ({}),
+      createComputePipelineAsync: () => Promise.resolve({}),
+      createRenderPipelineAsync: () => Promise.resolve({}),
+      createBuffer: (desc: { label?: string }) => {
+        const b = {
+          label: desc.label ?? '',
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+        };
+        createdBuffers.push(b);
+        return b;
+      },
+      createTexture: (desc: { label?: string }) => {
+        const t = {
+          label: desc.label ?? '',
+          destroyed: false,
+          destroy() {
+            this.destroyed = true;
+          },
+          createView: () => ({}),
+        };
+        createdTextures.push(t);
+        return t;
+      },
+      queue: { writeBuffer() {} },
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromSeed(3n, 'ambient-retire', presets.orbital).spec;
+    const pass = new AmbientPass();
+    await pass.init(device, ring);
+
+    let computeEnds = 0;
+    let renderEnds = 0;
+    let throwOnDispatch = false;
+    let throwOnDraw = false;
+    const encoder = {
+      beginComputePass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        dispatchWorkgroups() {
+          if (throwOnDispatch) throw new Error('simulated dispatch failure');
+        },
+        end() {
+          computeEnds++;
+        },
+      }),
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {
+          if (throwOnDraw) throw new Error('simulated draw failure');
+        },
+        end() {
+          renderEnds++;
+        },
+      }),
+    } as unknown as GPUCommandEncoder;
+    const fakeView = {} as GPUTextureView;
+    const makeCtx = (width: number, height: number): FrameContext => ({
+      device,
+      encoder,
+      colorView: fakeView,
+      depthView: fakeView,
+      frameUniforms: {} as GPUBuffer,
+      width,
+      height,
+      quality: 'high',
+      ring,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 0 },
+      timeS: 0,
+    });
+
+    pass.setExternalInputs({
+      depthView: fakeView,
+      normalRoughnessView: fakeView,
+      motionView: fakeView,
+    });
+    pass.encode(makeCtx(128, 72));
+    const initialTargets = createdTextures.filter((t) => t.label !== 'ambient fallback packed');
+    expect(initialTargets.length).toBeGreaterThan(0);
+
+    // Resize: prior targets must NOT be destroyed during the resize frame, only 2 frames later.
+    pass.encode(makeCtx(96, 54));
+    expect(initialTargets.every((t) => !t.destroyed)).toBe(true);
+    pass.encode(makeCtx(96, 54));
+    expect(initialTargets.every((t) => !t.destroyed)).toBe(true);
+    pass.encode(makeCtx(96, 54));
+    expect(initialTargets.every((t) => t.destroyed)).toBe(true);
+
+    // Compute and render passes still call end() via try/finally when dispatch/draw throws.
+    const prevComputeEnds = computeEnds;
+    throwOnDispatch = true;
+    expect(() => pass.encode(makeCtx(96, 54))).toThrow(/simulated dispatch failure/);
+    expect(computeEnds).toBe(prevComputeEnds + 1);
+    throwOnDispatch = false;
+
+    const prevRenderEnds = renderEnds;
+    throwOnDraw = true;
+    expect(() => pass.encode(makeCtx(96, 54))).toThrow(/simulated draw failure/);
+    expect(renderEnds).toBe(prevRenderEnds + 1);
+    throwOnDraw = false;
+
+    // Immediate destroy drains both active and pending retired resources cleanly.
+    pass.encode(makeCtx(128, 72));
+    pass.destroy();
+    const allTargets = createdTextures.filter((t) => t.label !== 'ambient fallback packed');
+    expect(allTargets.every((t) => t.destroyed)).toBe(true);
+    expect(
+      createdBuffers.filter((b) => b.label === 'ambient r8 pack stage').every((b) => b.destroyed),
+    ).toBe(true);
   });
 });
