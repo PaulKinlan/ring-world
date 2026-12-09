@@ -461,8 +461,10 @@ const panel: Panel = {
     header.button.style.width = 'auto';
     header.button.style.flex = '1 1 auto';
     header.button.style.minWidth = '0';
+    // Avoid re-calling `exitPointerLock()` on collapse click (`mountUi`'s `focusPanel` already calls
+    // it once before expanding & focusing controls); still release held game keys cleanly.
     header.button.addEventListener('click', () => {
-      if (!destroyed && header.isExpanded()) releaseControlsForOverlay(api, doc);
+      if (!destroyed && header.isExpanded()) api.releaseGameInput?.();
     });
     header.heading.append(orreryBtn);
     el.append(header.heading, body);
@@ -578,8 +580,9 @@ const panel: Panel = {
     };
 
     fillOptions();
+    // Avoid redundant `exitPointerLock()` when `mountUi` focuses the select after `KeyM`/`KeyR`.
     select.addEventListener('focus', () => {
-      if (!destroyed) releaseControlsForOverlay(api, doc);
+      if (!destroyed) api.releaseGameInput?.();
     });
     select.addEventListener('change', () => {
       if (destroyed || select.value === state.ring.ringClass) return;

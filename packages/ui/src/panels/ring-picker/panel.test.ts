@@ -288,6 +288,12 @@ describe('ring-picker/panel (#1908)', () => {
     expect(elA.findAll((n) => n.tagName === 'STYLE')).toHaveLength(0);
     expect(elB.findAll((n) => n.tagName === 'STYLE')).toHaveLength(0);
 
+    // Expanding/focusing main select via hotkey path releases held game keys without double-calling exitPointerLock.
+    const selectEl = elA.querySelector('select');
+    selectEl?.dispatchEvent(new FakeEvent('focus'));
+    expect(exitPointerLock).toHaveBeenCalledTimes(0);
+    expect(releaseGameInput).toHaveBeenCalledTimes(1);
+
     // Expanding Tour releases pointer lock + held input and labels region accessibly.
     const tourBtn = elA.findAll((n) => n.tagName === 'BUTTON' && n.textContent === 'Tour')[0];
     const tourBox = elA.querySelector('[data-tour="bar"]');
@@ -299,7 +305,7 @@ describe('ring-picker/panel (#1908)', () => {
     tourBtn?.click();
     expect(tourBox?.hidden).toBe(false);
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
-    expect(releaseGameInput).toHaveBeenCalledTimes(1);
+    expect(releaseGameInput).toHaveBeenCalledTimes(2);
 
     // Clicking Exit inside Tour closes tourBox and restores focus to Tour toggle (not body).
     const exitBtn = elA.querySelector('[aria-label="Exit guided tour"]');
@@ -327,7 +333,7 @@ describe('ring-picker/panel (#1908)', () => {
     orreryBtn?.click();
     expect(orreryBox?.hidden).toBe(false);
     expect(exitPointerLock).toHaveBeenCalledTimes(3);
-    expect(releaseGameInput).toHaveBeenCalledTimes(3);
+    expect(releaseGameInput).toHaveBeenCalledTimes(4);
 
     // Ref-counted style stays alive until the final instance destroys idempotently.
     instA.destroy?.();

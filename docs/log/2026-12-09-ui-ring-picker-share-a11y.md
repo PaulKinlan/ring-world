@@ -7,7 +7,7 @@
 ## What changed
 
 1. **`packages/ui/src/panels/ring-picker/panel.ts`**:
-   - Added `releaseControlsForOverlay(api, doc)` (`api.exitPointerLock?.()` with `doc.exitPointerLock?.()` fallback + `api.releaseGameInput?.()`) on expanding the Ring header (`header.button`), opening the Guided Tour (`tourBtn`), opening the Pocket Orrery (`orreryBtn`), and focusing the class `<select>`.
+   - Added `releaseControlsForOverlay(api, doc)` (`api.exitPointerLock?.()` with `doc.exitPointerLock?.()` fallback + `api.releaseGameInput?.()`) on opening the Guided Tour (`tourBtn`) and Pocket Orrery (`orreryBtn`), and `api.releaseGameInput?.()` on expanding `header.button` or focusing `<select>` (avoiding redundant `exitPointerLock()` calls when `mountUi`'s `focusPanel` expands and focuses the panel via `KeyM`/`KeyR`).
    - Added return-focus tracking (`returnTourFocusEl`) and `Escape` key handling inside `tourBox` (`stopPropagation()` + `preventDefault()`) so exiting or closing Tour restores focus to `tourBtn` rather than dropping to `document.body`.
    - Added semantic `role="region"` and `aria-label` on `tourBox` (`Guided ring tour`) and `orreryBox` (`Pocket Orrery`).
    - Replaced per-mount inline `<style>` append with ref-counted document-head stylesheet management (`acquireStyle` / `releaseStyle`, `RING_PICKER_STYLE_ID = 'aw-ring-picker-style'`) cleaned up idempotently on `destroy()`.
@@ -25,8 +25,7 @@
 
 - `pnpm biome check --write packages/ui/src/panels/ring-picker packages/ui/src/panels/share`: `Checked 12 files in 13ms. No fixes applied.`
 - `pnpm --filter @arcward/ui typecheck`: PASS (`tsc --noEmit -p tsconfig.json`).
-- `pnpm --filter @arcward/ui exec vitest run --project node`: **39/39 files (145/145 tests) passed** in `909ms` (including `ring-picker/panel.test.ts` `2/2` and `share/panel.test.ts` `2/2`).
+- `pnpm --filter @arcward/ui exec vitest run --project node`: **39/39 files (145/145 tests) passed** in `1.09s` (after final fix; including `ring-picker/panel.test.ts` `2/2` and `share/panel.test.ts` `2/2`).
+- `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated`: **44/44 files (235/235 tests) passed** in `6.47s` (CPU/DOM Chromium UI suite, `0` Mac WebGPU lock; fixes `mount.browser.test.ts` `KeyM/KeyR/KeyT/K` single `exitPointerLock` call invariant `#326`).
 - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports`).
-- `pnpm --filter @arcward/web typecheck`: PASS.
-- `pnpm --filter @arcward/web build`: PASS (`749 modules transformed`, `✓ built in 890ms`).
-- Browser tests (`panel.browser.test.ts`) were not run locally to keep the Mac GPU lock free; left to CI (`render-test`) / `@verifier` sweep.
+- Prior commit check: `pnpm --filter @arcward/web typecheck` & `build` (`749 modules`, `890ms`) PASS (`ring-picker`/`share` DOM change only affects UI package verified via full Node + Chromium UI suites above).
