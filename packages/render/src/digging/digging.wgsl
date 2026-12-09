@@ -147,7 +147,9 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
   var direct = vec3<f32>(0.0);
   if (ndl > 0.0 && frame.sunDir.w > 0.0) {
     let V = -in.camRelPos * invDist;
-    let H = normalize(L + V);
+    let Hsum = L + V;
+    let Hlen2 = dot(Hsum, Hsum);
+    let H = select(N, Hsum * inverseSqrt(max(Hlen2, 1e-12)), Hlen2 > 1e-10);
     let ndh = max(dot(N, H), 0.0);
     let shininess = mix(48.0, 4.0, roughness * roughness);
     let specDenom = shininess - shininess * ndh + 1.0;
