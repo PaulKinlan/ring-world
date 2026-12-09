@@ -35,13 +35,28 @@ export class AccessDenied extends Error {}
 type FetchKeys = (url: string) => Promise<Jwk[]>;
 
 const defaultFetchKeys: FetchKeys = async (url) => {
-  const res = await fetch(url);
+  let res: Response;
+  try {
+    res = await fetch(url);
+  } catch {
+    throw new AccessDenied('certs: fetch failed');
+  }
   if (!res.ok) {
     await res.body?.cancel().catch(() => {});
     throw new AccessDenied(`certs: HTTP ${res.status}`);
   }
-  const body = (await res.json()) as { keys?: Jwk[] };
-  return body.keys ?? [];
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    throw new AccessDenied('certs: invalid JSON');
+  }
+  const keys =
+    typeof body === 'object' && body !== null ? (body as { keys?: unknown }).keys : undefined;
+  if (!Array.isArray(keys)) {
+    throw new AccessDenied('certs: missing keys array');
+  }
+  return keys as Jwk[];
 };
 
 /**
@@ -64,15 +79,20 @@ async function importKeys(jwks: Jwk[]): Promise<Map<string, CryptoKey>> {
   const out = new Map<string, CryptoKey>();
   for (const jwk of jwks) {
     if (jwk.kty !== 'RSA' || !jwk.kid) continue;
+    if (jwk.use !== undefined && jwk.use !== 'sig') continue;
     const { kid, ...material } = jwk;
-    const key = await crypto.subtle.importKey(
-      'jwk',
-      { ...material, alg: 'RS256', ext: true },
-      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
-    out.set(kid, key);
+    try {
+      const key = await crypto.subtle.importKey(
+        'jwk',
+        { ...material, alg: 'RS256', ext: true },
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        ['verify'],
+      );
+      out.set(kid, key);
+    } catch {
+      // Skip malformed or non-verification RSA JWKs so one bad entry cannot break valid keys.
+    }
   }
   return out;
 }

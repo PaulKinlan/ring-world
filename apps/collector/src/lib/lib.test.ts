@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { batch } from '../test/samples.ts';
 import { fingerprint, topFrames } from './fingerprint.ts';
-import { scrubAddress, scrubFreeText, scrubPageUrl, scrubText, userAgentClass } from './privacy.ts';
+import {
+  scrubAddress,
+  scrubFreeText,
+  scrubJsonValue,
+  scrubPageUrl,
+  scrubText,
+  userAgentClass,
+} from './privacy.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { checkBatch, checkReports } from './validate.ts';
 
@@ -25,6 +32,7 @@ describe('userAgentClass', () => {
       userAgentClass('Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/143.0.0.0 Safari/537.36'),
     ).toBe('Chrome 143');
     expect(userAgentClass(null)).toBe('unknown');
+    expect(userAgentClass({ toString: 1, valueOf: 1 } as unknown as string)).toBe('unknown');
   });
 });
 
@@ -86,6 +94,16 @@ describe('scrubFreeText and scrubAddress', () => {
     );
     expect(await scrubAddress('/r/prefix%20alice%40example.com/s3')).toBe('/r/prefix%20<email>/s3');
     expect(await scrubAddress('Pauls Ring')).toMatch(/^~[0-9a-f]{16}$/);
+  });
+
+  it('scrubJsonValue does not mutate prototype on __proto__ keys (#901)', async () => {
+    const raw = JSON.parse('{"__proto__":{"polluted":"yes","email":"alice@example.com"},"ok":1}');
+    const scrubbed = (await scrubJsonValue(raw)) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(scrubbed)).toBeNull();
+    expect(Object.hasOwn(scrubbed, '__proto__')).toBe(true);
+    expect(JSON.stringify(scrubbed)).toBe(
+      '{"__proto__":{"polluted":"yes","email":"<email>"},"ok":1}',
+    );
   });
 });
 
@@ -150,13 +168,72 @@ describe('checkBatch', () => {
     ['bad thread', batch([{ k: 'span', n: 'a', th: 'gpu' as 'main', t0: 1, d: 1 }])],
     ['bad kind', batch([{ k: 'nope', th: 'main' } as never])],
     ['NaN number', batch([{ k: 'count', n: 'a', th: 'main', t: 1, v: Number.NaN }])],
+    ['negative span duration', batch([{ k: 'span', n: 'frame', th: 'render', t0: 1, d: -1 }])],
+    [
+      'negative hist count',
+      batch([
+        { k: 'hist', n: 'frame', th: 'render', t: 1, count: -5, p50: 1, p95: 2, p99: 3, max: 4 },
+      ]),
+    ],
+    [
+      'fractional hist count',
+      batch([
+        { k: 'hist', n: 'frame', th: 'render', t: 1, count: 1.5, p50: 1, p95: 2, p99: 3, max: 4 },
+      ]),
+    ],
+    [
+      'negative hist percentile',
+      batch([
+        { k: 'hist', n: 'frame', th: 'render', t: 1, count: 5, p50: -1, p95: 2, p99: 3, max: 4 },
+      ]),
+    ],
   ])('rejects %s', (_name, data) => {
     expect(checkBatch(JSON.parse(JSON.stringify(data) ?? 'null')).ok).toBe(false);
+  });
+  it('allows signed count values and zero durations (#901)', () => {
+    expect(
+      checkBatch(
+        batch([
+          { k: 'count', n: 'delta', th: 'main', t: 1, v: -3 },
+          { k: 'span', n: 'noop', th: 'render', t0: 1, d: 0 },
+          { k: 'hist', n: 'frame', th: 'render', t: 1, count: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+        ]),
+      ).ok,
+    ).toBe(true);
   });
   it('rejects a report delivery that is not an array of reports', () => {
     expect(checkReports({}).ok).toBe(false);
     expect(checkReports([{ type: '', url: 'x' }]).ok).toBe(false);
     expect(checkReports([{ type: 'crash', url: 'x', body: {} }]).ok).toBe(true);
+    expect(
+      checkReports([
+        {
+          type: 'crash',
+          url: 'https://arcward.app/',
+          user_agent: { toString: 1, valueOf: 1 },
+          body: null,
+        },
+      ]).ok,
+    ).toBe(false);
+    expect(
+      checkReports([
+        { type: 'crash', url: 'https://arcward.app/', user_agent: 'x'.repeat(1025), body: null },
+      ]).ok,
+    ).toBe(false);
+    expect(
+      checkReports([{ type: 'crash', url: 'https://arcward.app/', age: -1, body: null }]).ok,
+    ).toBe(false);
+    expect(
+      checkReports([
+        {
+          type: 'crash',
+          url: 'https://arcward.app/',
+          user_agent: 'Chrome/143.0',
+          age: 0,
+          body: null,
+        },
+      ]).ok,
+    ).toBe(true);
   });
 });
 

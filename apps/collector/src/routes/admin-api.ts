@@ -66,7 +66,7 @@ export function parseTime(text: string, now: number): number {
     if (!Number.isFinite(delta) || !Number.isFinite(t)) {
       throw new BadRequest(`time out of range: "${text}"`);
     }
-    return t;
+    return Math.max(0, t);
   }
   if (trimmed === 'all') return 0;
   if (/^\d{10,}$/.test(trimmed)) {
@@ -78,7 +78,10 @@ export function parseTime(text: string, now: number): number {
   }
   if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
     const t = Date.parse(trimmed);
-    if (Number.isFinite(t)) return t;
+    if (Number.isFinite(t)) {
+      if (t < 0) throw new BadRequest(`time out of range: "${text}"`);
+      return t;
+    }
   }
   throw new BadRequest(`expected 30s, 10m, 2h, 1d, epoch ms or an ISO time, got "${text}"`);
 }
@@ -363,6 +366,7 @@ async function frames(db: D1Database, q: Query, env: Env, fetchFn: typeof fetch)
         cfg,
         {
           ...(q.since !== undefined ? { since: q.since } : {}),
+          ...(q.before !== undefined ? { beforeT: q.before.t } : {}),
           ...(q.build !== undefined ? { build: q.build } : {}),
           budget: q.budget,
           limit: q.limit,

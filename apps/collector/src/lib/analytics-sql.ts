@@ -6,6 +6,8 @@ import type { Env } from '../env.ts';
 export const DEFAULT_AE_DATASET = 'arcward_obs';
 export const DEFAULT_AE_TIMEOUT_MS = 8_000;
 export const AE_MAX_LIMIT = 1000;
+/** ClickHouse `DateTime` (`UInt32`) upper bound in epoch seconds (`2106-02-07T06:28:15Z`). */
+export const MAX_AE_DATETIME_S = 0xffff_ffff;
 
 export class AnalyticsSqlError extends Error {
   readonly status?: number;
@@ -137,14 +139,21 @@ function buildWhere(kind: 'hist' | 'count', filter: AnalyticsBaseFilter): string
   const clauses: string[] = [`blob1 = '${kind}'`];
   if (filter.since !== undefined) {
     const sinceMs = assertFiniteNonNegative('since', filter.since);
-    if (sinceMs > 0) {
-      clauses.push(`timestamp >= toDateTime(${Math.floor(sinceMs / 1000)})`);
+    const sinceS = Math.floor(sinceMs / 1000);
+    if (sinceS > MAX_AE_DATETIME_S) {
+      clauses.push('1 = 0');
+    } else if (sinceMs > 0) {
+      clauses.push(`timestamp >= toDateTime(${sinceS})`);
     }
   }
   if (filter.beforeT !== undefined) {
     const beforeMs = assertFiniteNonNegative('beforeT', filter.beforeT);
+    const beforeS = Math.ceil(beforeMs / 1000);
     // Advance strictly to an older integer second so pagination with 1s timestamps makes progress.
-    clauses.push(`timestamp < toDateTime(${Math.ceil(beforeMs / 1000)})`);
+    // Timestamps above ClickHouse's UInt32 DateTime max match every AE row without an upper bound.
+    if (beforeS <= MAX_AE_DATETIME_S) {
+      clauses.push(`timestamp < toDateTime(${beforeS})`);
+    }
   }
   if (filter.thread !== undefined) clauses.push(`blob3 = ${escapeSqlString(filter.thread)}`);
   if (filter.build !== undefined) clauses.push(`blob4 = ${escapeSqlString(filter.build)}`);

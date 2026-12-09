@@ -134,6 +134,20 @@ describe('analytics-sql query builders', () => {
     expect(sql).toContain('ORDER BY timestamp DESC');
     expect(sql).toContain('LIMIT 50');
   });
+
+  it('guards ClickHouse UInt32 toDateTime bounds on far-future timestamps (#901)', () => {
+    const maxMs = 4_294_967_295_000;
+    const atBoundary = buildPerfSql({ since: maxMs, beforeT: maxMs, limit: 10 });
+    expect(atBoundary).toContain('timestamp >= toDateTime(4294967295)');
+    expect(atBoundary).toContain('timestamp < toDateTime(4294967295)');
+
+    const farFutureSince = buildPerfSql({ since: 9_999_999_999_000, limit: 10 });
+    expect(farFutureSince).toContain('1 = 0');
+    expect(farFutureSince).not.toContain('toDateTime(9999999999)');
+
+    const farFutureBefore = buildPerfSql({ beforeT: 9_999_999_999_000, limit: 10 });
+    expect(farFutureBefore).not.toContain('toDateTime(');
+  });
 });
 
 describe('analytics-sql HTTP execution and response mapping', () => {

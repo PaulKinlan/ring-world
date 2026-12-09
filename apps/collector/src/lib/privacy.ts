@@ -74,7 +74,7 @@ function scrubEmailsInEncoded(s: string): string {
 
 /** Reduces a user agent string to browser and major version, e.g. `Chrome 143`. */
 export function userAgentClass(ua: string | null | undefined): string {
-  if (!ua) return 'unknown';
+  if (typeof ua !== 'string' || ua.length === 0) return 'unknown';
   const rules: [RegExp, string][] = [
     [/\bEdg\/(\d+)/, 'Edge'],
     [/\bOPR\/(\d+)/, 'Opera'],
@@ -231,7 +231,7 @@ export async function scrubJsonValue(
   if (Array.isArray(value)) {
     return Promise.all(value.map((v) => scrubJsonValue(v, key, depth + 1, maxString)));
   }
-  const out: Record<string, unknown> = {};
+  const out = Object.create(null) as Record<string, unknown>;
   for (const [k, v] of Object.entries(value)) {
     out[k] = await scrubJsonValue(v, k, depth + 1, maxString);
   }
