@@ -134,5 +134,7 @@ describe('parseBenchArgs', () => {
     expect(() => parseBenchArgs(['--nope'])).toThrow(/unknown option/);
     expect(() => parseBenchArgs(['--duration', '-5'])).toThrow(/positive number/);
     expect(() => parseBenchArgs(['--compare'])).toThrow(/requires a value/);
+    expect(() => parseBenchArgs(['--compare', '   '])).toThrow(/requires a value/);
+    expect(() => parseBenchArgs(['   '])).toThrow(/must not be empty/);
   });
 });

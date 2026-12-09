@@ -25,5 +25,7 @@ describe('presets', () => {
   it('category overrides add and remove', () => {
     expect(withCategories(['a', 'b'], 'c,-a')).toEqual(['b', 'c']);
     expect(withCategories(['a'], undefined)).toEqual(['a']);
+    expect(withCategories(['a', 'b'], '- a , - ')).toEqual(['b']);
+    expect(withCategories(null as never, 'x')).toEqual(['x']);
   });
 });

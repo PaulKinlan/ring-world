@@ -147,13 +147,18 @@ export const PRESETS: Record<PresetName, Preset> = {
 
 /** Applies `--categories a,b,-c`: adds `a` and `b`, removes `c`. */
 export function withCategories(base: readonly string[], spec: string | undefined): string[] {
-  if (!spec) return [...base];
-  const out = new Set(base);
+  const safeBase = Array.isArray(base) ? base : [];
+  if (!spec) return [...safeBase];
+  const out = new Set(safeBase);
   for (const raw of spec.split(',')) {
     const c = raw.trim();
     if (!c) continue;
-    if (c.startsWith('-')) out.delete(c.slice(1));
-    else out.add(c);
+    if (c.startsWith('-')) {
+      const name = c.slice(1).trim();
+      if (name) out.delete(name);
+    } else {
+      out.add(c);
+    }
   }
   return [...out];
 }

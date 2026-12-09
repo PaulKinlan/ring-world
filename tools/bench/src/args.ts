@@ -123,7 +123,7 @@ export function parseBenchArgs(
 
   const takeValue = (flag: string, allowDash = false): string => {
     const v = argv[++i];
-    if (v === undefined || (!allowDash && v.startsWith('-'))) {
+    if (v === undefined || (!allowDash && (v.startsWith('-') || v.trim().length === 0))) {
       throw new Error(`${flag} requires a value`);
     }
     return v;
@@ -205,6 +205,9 @@ export function parseBenchArgs(
       default:
         if (tok.startsWith('-')) {
           throw new Error(`unknown option: ${tok}`);
+        }
+        if (tok.trim().length === 0) {
+          throw new Error('scene name must not be empty');
         }
         args.scenes.push(tok);
         break;

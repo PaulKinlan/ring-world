@@ -226,5 +226,23 @@ describe('bench compact JSON summary and --compare interop (#286)', () => {
     expect(parsed.failOnRegressionPct).toBe(10);
     expect(parsed.summaryJson).toBe('out.json');
     expect(() => parseBenchArgs(['--summary-json'])).toThrow(/--summary-json requires a value/);
+
+    // Prototype metric keys ('toString'), null scenes, and NaN deltas are guarded cleanly.
+    const protoSummary = buildBenchSummary({
+      commit: 'abc',
+      adapter: null as never,
+      timestamps: false,
+      timestamp: '2026-12-09T00:00:00.000Z',
+      scenes: [
+        null as never,
+        makeScene({
+          threads: { toString: { count: 10, p50: 1, p95: 2, p99: 3, max: 4 } } as never,
+          passes: {},
+        }),
+      ],
+    });
+    expect(protoSummary.isSoftwareAdapter).toBe(true);
+    expect(Object.hasOwn(protoSummary.scenes['great-noon-walk'] ?? {}, 'toString')).toBe(true);
+    expect(formatDeltaHighlights(null as never)).toBe('');
   });
 });

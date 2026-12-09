@@ -30,7 +30,14 @@ export async function readBaselineBeforeSave(
   if (!compareArg) return null;
   const basePath = resolveBaselinePath(compareArg, outDir);
   if (!existsSync(basePath)) return null;
-  const raw: unknown = JSON.parse(await readFile(basePath, 'utf8'));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(basePath, 'utf8'));
+  } catch (err) {
+    throw new Error(
+      `invalid benchmark baseline JSON in ${basePath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   const report = normalizeBaselineReport(raw, basePath);
   return { path: basePath, report };
 }

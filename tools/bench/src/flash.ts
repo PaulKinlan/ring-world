@@ -20,6 +20,7 @@ export const WCAG_RED_THRESHOLD = 20;
 
 export const DEFAULT_FLASH_GRID_COLS = 8;
 export const DEFAULT_FLASH_GRID_ROWS = 6;
+const MAX_FLASH_GRID_DIM = 256;
 
 export interface RgbaFlashFrame {
   readonly atMs: number;
@@ -113,12 +114,24 @@ export function summarizeRgbaFrameGrid(
   cols = DEFAULT_FLASH_GRID_COLS,
   rows = DEFAULT_FLASH_GRID_ROWS,
 ): FlashSample {
-  const safeCols = Number.isFinite(cols) && cols >= 1 ? Math.floor(cols) : DEFAULT_FLASH_GRID_COLS;
-  const safeRows = Number.isFinite(rows) && rows >= 1 ? Math.floor(rows) : DEFAULT_FLASH_GRID_ROWS;
-  const safeW = Number.isSafeInteger(frame.width) && frame.width > 0 ? frame.width : 0;
-  const safeH = Number.isSafeInteger(frame.height) && frame.height > 0 ? frame.height : 0;
-  const atMs = Number.isFinite(frame.atMs) ? frame.atMs : 0;
-  const { data } = frame;
+  const safeCols =
+    Number.isFinite(cols) && cols >= 1
+      ? Math.min(MAX_FLASH_GRID_DIM, Math.floor(cols))
+      : DEFAULT_FLASH_GRID_COLS;
+  const safeRows =
+    Number.isFinite(rows) && rows >= 1
+      ? Math.min(MAX_FLASH_GRID_DIM, Math.floor(rows))
+      : DEFAULT_FLASH_GRID_ROWS;
+  const safeW =
+    frame && typeof frame === 'object' && Number.isSafeInteger(frame.width) && frame.width > 0
+      ? frame.width
+      : 0;
+  const safeH =
+    frame && typeof frame === 'object' && Number.isSafeInteger(frame.height) && frame.height > 0
+      ? frame.height
+      : 0;
+  const atMs = frame && typeof frame === 'object' && Number.isFinite(frame.atMs) ? frame.atMs : 0;
+  const data = frame && typeof frame === 'object' ? frame.data : undefined;
   const cellCount = safeCols * safeRows;
   const lumSums = new Float64Array(cellCount);
   const redSums = new Float64Array(cellCount);
@@ -127,7 +140,13 @@ export function summarizeRgbaFrameGrid(
   let totalRed = 0;
   let totalPx = 0;
 
-  if (safeW > 0 && safeH > 0 && data.length >= safeW * safeH * 4) {
+  if (
+    safeW > 0 &&
+    safeH > 0 &&
+    data &&
+    typeof data.length === 'number' &&
+    data.length >= safeW * safeH * 4
+  ) {
     for (let y = 0; y < safeH; y++) {
       const cy = Math.min(safeRows - 1, Math.floor((y * safeRows) / safeH));
       const rowCellBase = cy * safeCols;
@@ -311,7 +330,7 @@ export function analyzeFlashSequence(
   frames: readonly FlashSample[],
   opts: FlashCheckOptions = {},
 ): FlashSequenceResult {
-  if (frames.length === 0) {
+  if (!Array.isArray(frames) || frames.length === 0) {
     return {
       frameCount: 0,
       durationMs: 0,
@@ -326,7 +345,9 @@ export function analyzeFlashSequence(
     };
   }
 
-  const sorted = frames.filter((f) => Number.isFinite(f.atMs)).sort((a, b) => a.atMs - b.atMs);
+  const sorted = frames
+    .filter((f) => Boolean(f) && typeof f === 'object' && Number.isFinite(f.atMs))
+    .sort((a, b) => a.atMs - b.atMs);
   if (sorted.length === 0) {
     return {
       frameCount: 0,
@@ -377,12 +398,16 @@ export function analyzeFlashSequence(
 
   let cellCount = 0;
   for (const f of sorted) {
-    if (f.cellLuminance.length > cellCount) cellCount = f.cellLuminance.length;
+    if (Array.isArray(f.cellLuminance) && f.cellLuminance.length > cellCount) {
+      cellCount = f.cellLuminance.length;
+    }
   }
   const cellGenTimes: number[][] = [];
   let maxDeltaL = frameGeneral.maxDelta;
   for (let c = 0; c < cellCount; c++) {
-    const series = sorted.map((f) => finite0(f.cellLuminance[c]));
+    const series = sorted.map((f) =>
+      finite0(Array.isArray(f.cellLuminance) ? f.cellLuminance[c] : undefined),
+    );
     const res = extractFlashTimestamps(times, series, minDeltaL, darkMaxL, false);
     if (res.maxDelta > maxDeltaL) maxDeltaL = res.maxDelta;
     cellGenTimes.push(res.flashTimes);
@@ -465,9 +490,10 @@ export function analyzeRgbaFlashFrames(
   frames: readonly RgbaFlashFrame[],
   opts: FlashCheckOptions & { cols?: number; rows?: number } = {},
 ): FlashSequenceResult {
+  const safeFrames = Array.isArray(frames) ? frames : [];
   const cols = opts.cols ?? DEFAULT_FLASH_GRID_COLS;
   const rows = opts.rows ?? DEFAULT_FLASH_GRID_ROWS;
-  const samples = frames.map((f) => summarizeRgbaFrameGrid(f, cols, rows));
+  const samples = safeFrames.map((f) => summarizeRgbaFrameGrid(f, cols, rows));
   return analyzeFlashSequence(samples, opts);
 }
 

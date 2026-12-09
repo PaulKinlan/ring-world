@@ -11,7 +11,7 @@ import { gunzipSync } from 'node:zlib';
 import type { Browser, CDPSession } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseArgs } from './args.ts';
-import { readStream, recordTrace, watchTracingComplete } from './record.ts';
+import { howToOpen, readStream, recordTrace, watchTracingComplete } from './record.ts';
 
 const FIXTURE = resolve(import.meta.dirname, '../fixtures/page');
 let server: Server;
@@ -321,5 +321,25 @@ describe('watchTracingComplete (#522)', () => {
     w.dispose();
     expect(browser.listenerCount('disconnected')).toBe(0);
     expect(cdp.listenerCount('Tracing.tracingComplete')).toBe(0);
+  });
+
+  it('rejects empty IO stream handles and sanitizes non-finite howToOpen metrics', async () => {
+    const cdp: Pick<CDPSession, 'send'> = {
+      send: (async () => ({})) as CDPSession['send'],
+    };
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        cb();
+      },
+    });
+    await expect(pipeline(readStream(cdp, ''), sink)).rejects.toThrow(
+      /Invalid Chrome trace IO stream/,
+    );
+    const msg = howToOpen(
+      { file: '/tmp/t.json.gz', bytes: Number.NaN, recordedS: -2, categories: Number.NaN },
+      'json',
+    );
+    expect(msg).not.toContain('NaN');
+    expect(msg).toContain('0.0 MB, 0.0 s, 0 categories');
   });
 });

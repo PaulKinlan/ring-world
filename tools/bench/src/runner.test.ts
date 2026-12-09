@@ -304,7 +304,7 @@ describe('runner validation helpers', () => {
     await expect(awaitShotReady(hangingPage, 25)).rejects.toThrow(/timed out/i);
   });
 
-  it('clamps sub-second durationS and ignores invalid durationS in standaloneScriptArgs (#1034)', () => {
+  it('clamps sub-second durationS and ignores invalid durationS in standaloneScriptArgs (#1034)', async () => {
     expect(
       standaloneScriptArgs('tools/bench/gpu-checks/render-sky.ts', {
         headless: true,
@@ -329,5 +329,22 @@ describe('runner validation helpers', () => {
         durationS: Number.POSITIVE_INFINITY,
       }),
     ).toEqual(['tools/bench/gpu-checks/render-sky.ts', '--headless']);
+
+    // Invalid durationS does not inject benchDuration=NaN; corrupt baseline JSON names source file; null reports throw clear errors.
+    expect(
+      buildRunnerUrl('http://127.0.0.1:4173', sampleScene, { durationS: Number.NaN }),
+    ).not.toContain('benchDuration=');
+    expect(() => assertHealthySceneReport(null as never)).toThrow(/missing scene report/);
+    expect(() => validateShotReady('shot', null as never)).toThrow(/was not initialised/);
+    const dir = mkdtempSync(join(tmpdir(), 'arcward-corrupt-base-'));
+    try {
+      const badJson = join(dir, 'corrupt.json');
+      writeFileSync(badJson, '{bad json', 'utf8');
+      await expect(readBaselineBeforeSave(badJson, dir)).rejects.toThrow(
+        /invalid benchmark baseline JSON/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -82,6 +82,10 @@ describe('arguments', () => {
     expect(() => parseArgs(['-x'], {})).toThrow(/unknown option -x/);
     expect(() => parseArgs(['-x', 'amber-hollow'], {})).toThrow(/unknown option -x/);
     expect(() => parseArgs(['--unknown', 'amber-hollow'], {})).toThrow(/unknown option --unknown/);
+    expect(() => parseArgs(['   '], {})).toThrow(ArgError);
+    expect(() => parseArgs(['--scene', '   '], {})).toThrow(ArgError);
+    expect(() => parseArgs(['--base', 'ftp://bad.test', 'amber'], {})).toThrow(ArgError);
+    expect(() => parseArgs(['--base', 'not a url', 'amber'], {})).toThrow(ArgError);
   });
   it('still allows single-dash negative category filters (#522)', () => {
     const a = parseArgs(['--categories', '-gpu', 'amber-hollow'], {});
@@ -121,5 +125,9 @@ describe('file names', () => {
     const n2 = traceFileName(a, 'json.gz', now);
     expect(n1).not.toBe(n2);
     expect(n1).toMatch(/^2026-12-08T010000-preview\.test-r-x-all-[0-9a-f]{6}\.json\.gz$/);
+    const invalidDate = traceFileName(a, 'json.gz', new Date('not-a-date'));
+    expect(invalidDate).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{6}-preview\.test-r-x-all-[0-9a-f]{6}\.json\.gz$/,
+    );
   });
 });

@@ -76,7 +76,8 @@ export function tracingParams(args: TraceArgs): Record<string, unknown> {
 }
 
 function stamp(d: Date): string {
-  return d.toISOString().replace(/[:]/g, '').replace(/\..+/, '');
+  const safe = Number.isFinite(d.getTime()) ? d : new Date();
+  return safe.toISOString().replace(/[:]/g, '').replace(/\..+/, '');
 }
 
 /** Time, host, path and preset, plus a random suffix so parallel runs never share a file. */
@@ -90,6 +91,13 @@ export function traceFileName(args: TraceArgs, ext: string, now = new Date()): s
 }
 
 export function readStream(cdp: Pick<CDPSession, 'send'>, handle: string): Readable {
+  if (typeof handle !== 'string' || handle.trim().length === 0) {
+    return new Readable({
+      read() {
+        this.destroy(new Error('Invalid Chrome trace IO stream handle'));
+      },
+    });
+  }
   let closing: Promise<void> | undefined;
   let reading = false;
   let ended = false;
@@ -114,12 +122,12 @@ export function readStream(cdp: Pick<CDPSession, 'send'>, handle: string): Reada
           while (!ended && !closing && !this.destroyed) {
             const r = await cdp.send('IO.read', { handle, size: 1 << 20 });
             if (ended || closing || this.destroyed) return;
-            const buf = r.data
+            const buf = r?.data
               ? r.base64Encoded
                 ? Buffer.from(r.data, 'base64')
                 : Buffer.from(r.data, 'utf8')
               : undefined;
-            if (r.eof) {
+            if (!r || r.eof) {
               ended = true;
               await close();
               if (this.destroyed) return;
@@ -249,10 +257,14 @@ export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Pro
 }
 
 export function howToOpen(r: TraceResult, format: 'json' | 'proto'): string {
-  const mb = (r.bytes / 1e6).toFixed(1);
+  const bytes = Number.isFinite(r.bytes) && r.bytes >= 0 ? r.bytes : 0;
+  const recordedS = Number.isFinite(r.recordedS) && r.recordedS >= 0 ? r.recordedS : 0;
+  const categories =
+    Number.isFinite(r.categories) && r.categories >= 0 ? Math.round(r.categories) : 0;
+  const mb = (bytes / 1e6).toFixed(1);
   const lines = [
     ...(r.navError ? [`page did not finish loading: ${r.navError}`] : []),
-    `wrote ${r.file} (${mb} MB, ${r.recordedS.toFixed(1)} s, ${r.categories} categories)`,
+    `wrote ${r.file} (${mb} MB, ${recordedS.toFixed(1)} s, ${categories} categories)`,
     'Perfetto: open https://ui.perfetto.dev and drag the file in (it stays in your browser).',
   ];
   if (format === 'json') {

@@ -204,5 +204,22 @@ describe('compareReports and formatting', () => {
     const spoofedCmp = compareReports(spoofedCur, spoofedBase, 'spoofed', 10);
     expect(spoofedCmp.deltas.find((d) => d.metric === 'gpu.sky')?.skippedSoftwareGpu).toBe(true);
     expect(spoofedCmp.regressions).toEqual([]);
+
+    // Nullish adapter / prototype keys / malformed scenes & HistSummary format safely without throwing or 'NaN'.
+    expect(isSoftwareAdapter(null as never)).toBe(true);
+    const partialHist = makeReport(
+      makeScene({
+        adapter: null as never,
+        firstFrameMs: Number.NaN,
+        threads: {
+          toString: { count: 10, p50: 1, p95: 2, p99: 3, max: 4 },
+        } as never,
+      }),
+    );
+    const cleanBase = makeReport(makeScene());
+    const protoCmp = compareReports(partialHist, cleanBase, 'base', 10);
+    expect(protoCmp.deltas.find((d) => d.metric === 'toString')).toBeUndefined();
+    expect(formatTable(partialHist, protoCmp)).not.toContain('NaN');
+    expect(() => compareReports(null as never, null as never, 'x')).not.toThrow();
   });
 });

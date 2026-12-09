@@ -15,16 +15,18 @@ export const MIN_REGRESSION_ABS_MS = 0.2;
 
 /** True when the reported GPU adapter is a software/CPU rasteriser or unknown. */
 export function isSoftwareAdapter(adapter: AdapterInfo): boolean {
+  if (!adapter || typeof adapter !== 'object') return true;
   const text =
-    `${adapter.vendor} ${adapter.architecture} ${adapter.description} ${adapter.device ?? ''}`.trim();
+    `${adapter.vendor ?? ''} ${adapter.architecture ?? ''} ${adapter.description ?? ''} ${adapter.device ?? ''}`.trim();
   if (!text || text === 'unknown') return true;
   return SOFTWARE_ADAPTER_RE.test(text);
 }
 
 /** Human-readable single-line adapter label. */
 export function formatAdapter(adapter: AdapterInfo): string {
+  if (!adapter || typeof adapter !== 'object') return 'unknown';
   const parts = [adapter.description || adapter.device, adapter.vendor, adapter.architecture]
-    .map((s) => s?.trim() ?? '')
+    .map((s) => (typeof s === 'string' ? s.trim() : ''))
     .filter(Boolean);
   const unique = [...new Set(parts)];
   return unique.length > 0 ? unique.join(' · ') : 'unknown';
@@ -58,18 +60,27 @@ export function compareReports(
 ): CompareResult {
   const safeThresholdPct = Number.isFinite(thresholdPct) && thresholdPct >= 0 ? thresholdPct : 10;
   const baseByScene = new Map<string, SceneReport>();
-  for (const s of baseline.scenes) baseByScene.set(s.scene, s);
+  const baseScenes = Array.isArray(baseline?.scenes) ? baseline.scenes : [];
+  for (const s of baseScenes) {
+    if (s && typeof s === 'object' && typeof s.scene === 'string') baseByScene.set(s.scene, s);
+  }
 
   const deltas: MetricDelta[] = [];
-  for (const cur of current.scenes) {
+  const curScenes = Array.isArray(current?.scenes) ? current.scenes : [];
+  for (const cur of curScenes) {
+    if (!cur || typeof cur !== 'object' || typeof cur.scene !== 'string') continue;
     const base = baseByScene.get(cur.scene);
     if (!base) continue;
 
+    const curThreads = cur.threads && typeof cur.threads === 'object' ? cur.threads : {};
+    const curPasses = cur.passes && typeof cur.passes === 'object' ? cur.passes : {};
+    const baseThreads = base.threads && typeof base.threads === 'object' ? base.threads : {};
+    const basePasses = base.passes && typeof base.passes === 'object' ? base.passes : {};
     const groups: Array<
       ['thread' | 'pass', Record<string, HistSummary>, Record<string, HistSummary>]
     > = [
-      ['thread', cur.threads, base.threads],
-      ['pass', cur.passes, base.passes],
+      ['thread', curThreads, baseThreads],
+      ['pass', curPasses, basePasses],
     ];
 
     const seenMetrics = new Set<string>();
@@ -77,11 +88,15 @@ export function compareReports(
     const baseIsSw =
       base.isSoftwareAdapter || (base.adapter ? isSoftwareAdapter(base.adapter) : false);
     for (const [group, curMap, baseMap] of groups) {
-      const altBaseMap = group === 'thread' ? base.passes : base.threads;
+      const altBaseMap = group === 'thread' ? basePasses : baseThreads;
       for (const metric of Object.keys(curMap).sort()) {
         if (seenMetrics.has(metric)) continue;
-        const c = curMap[metric];
-        const b = baseMap[metric] ?? altBaseMap[metric];
+        const c = Object.hasOwn(curMap, metric) ? curMap[metric] : undefined;
+        const b = Object.hasOwn(baseMap, metric)
+          ? baseMap[metric]
+          : Object.hasOwn(altBaseMap, metric)
+            ? altBaseMap[metric]
+            : undefined;
         if (
           !c ||
           !b ||
@@ -134,10 +149,11 @@ export function compareReports(
 }
 
 function fmtMs(n: number): string {
-  return n.toFixed(2);
+  return typeof n === 'number' && Number.isFinite(n) ? n.toFixed(2) : '—';
 }
 
 function fmtDelta(pct: number): string {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return '—';
   const sign = pct > 0 ? '+' : '';
   return `${sign}${pct.toFixed(1)}%`;
 }
@@ -153,18 +169,21 @@ export function formatTable(report: BenchRunReport, compare?: CompareResult): st
     for (const d of compare.deltas) deltaByKey.set(`${d.scene}:${d.metric}`, d);
   }
 
-  for (const s of report.scenes) {
+  for (const s of Array.isArray(report?.scenes) ? report.scenes : []) {
+    if (!s || typeof s !== 'object') continue;
     lines.push('');
     const swNote = s.isSoftwareAdapter ? ' [software GPU — GPU timings omitted]' : '';
     const ff =
-      s.firstFrameMs !== null ? `first-frame ${s.firstFrameMs.toFixed(0)} ms` : 'no first-frame';
+      s.firstFrameMs !== null && Number.isFinite(s.firstFrameMs)
+        ? `first-frame ${s.firstFrameMs.toFixed(0)} ms`
+        : 'no first-frame';
     lines.push(
       `Scene: ${s.scene} (${s.quality}, ${s.durationS}s, ${ff}, adapter: ${formatAdapter(s.adapter)}${swNote})`,
     );
 
     const rows: Array<[string, string, HistSummary]> = [];
-    for (const [m, h] of Object.entries(s.threads)) rows.push(['thread', m, h]);
-    for (const [m, h] of Object.entries(s.passes)) {
+    for (const [m, h] of Object.entries(s.threads ?? {})) rows.push(['thread', m, h]);
+    for (const [m, h] of Object.entries(s.passes ?? {})) {
       if (m.startsWith('gpu.') && s.isSoftwareAdapter) continue;
       rows.push(['pass', m, h]);
     }

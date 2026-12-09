@@ -71,21 +71,26 @@ export function buildBenchSummary(opts: {
 }): BenchJsonSummary {
   const scenes: Record<string, Record<string, CompactMetricSummary>> = {};
   let anySoftware = isSoftwareAdapter(opts.adapter);
+  const inputScenes = Array.isArray(opts?.scenes) ? opts.scenes : [];
 
-  for (const s of opts.scenes) {
+  for (const s of inputScenes) {
+    if (!s || typeof s !== 'object' || typeof s.scene !== 'string') continue;
     if (s.isSoftwareAdapter) anySoftware = true;
     const metrics: Record<string, CompactMetricSummary> = {};
     const groups: Array<['thread' | 'pass', Record<string, HistSummary>]> = [
-      ['thread', s.threads],
-      ['pass', s.passes],
+      ['thread', s.threads && typeof s.threads === 'object' ? s.threads : {}],
+      ['pass', s.passes && typeof s.passes === 'object' ? s.passes : {}],
     ];
     for (const [group, map] of groups) {
       for (const metric of Object.keys(map).sort()) {
         if (group === 'pass' && metric.startsWith('gpu.') && s.isSoftwareAdapter) continue;
-        const h = map[metric];
+        const h = Object.hasOwn(map, metric) ? map[metric] : undefined;
         if (!h || !isFiniteHist(h)) continue;
-        if (metrics[metric]) continue;
-        const rawBudget = opts.budgetsMs?.[metric];
+        if (Object.hasOwn(metrics, metric)) continue;
+        const rawBudget =
+          opts.budgetsMs && Object.hasOwn(opts.budgetsMs, metric)
+            ? opts.budgetsMs[metric]
+            : undefined;
         const budget = rawBudget !== undefined && Number.isFinite(rawBudget) ? rawBudget : null;
         metrics[metric] = {
           group,
@@ -220,7 +225,10 @@ export function normalizeBaselineReport(raw: unknown, sourceLabel: string): Benc
 
 /** Compact one-line summary of p95 percentage deltas (regressions first, then largest shift). */
 export function formatDeltaHighlights(compare: CompareResult, multiScene = false): string {
-  const active = compare.deltas.filter((d) => !d.skippedSoftwareGpu);
+  if (!compare || !Array.isArray(compare.deltas)) return '';
+  const active = compare.deltas.filter(
+    (d) => Boolean(d) && !d.skippedSoftwareGpu && Number.isFinite(d.deltaP95Pct),
+  );
   if (active.length === 0) return '';
   const sorted = [...active].sort(
     (a, b) =>

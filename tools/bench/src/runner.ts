@@ -167,20 +167,24 @@ export function buildRunnerUrl(
   scene: BenchScene,
   opts: { direct?: boolean; durationS?: number; extraFlags?: readonly string[] } = {},
 ): string {
+  const safeDurationS =
+    opts.durationS !== undefined && Number.isFinite(opts.durationS) && opts.durationS > 0
+      ? opts.durationS
+      : undefined;
   const flags = mergeFlags(scene.flags, opts.extraFlags);
   if (!opts.direct) {
     const u = new URL('/src/bench/runner.html', baseUrl);
     u.searchParams.set('bench', scene.id);
     u.searchParams.set('address', scene.address);
     u.searchParams.set('quality', scene.quality);
-    if (opts.durationS !== undefined) u.searchParams.set('benchDuration', String(opts.durationS));
+    if (safeDurationS !== undefined) u.searchParams.set('benchDuration', String(safeDurationS));
     if (flags.length > 0) u.searchParams.set('flags', flags.join(','));
     return u.toString();
   }
   const u = new URL(scene.address, baseUrl);
   u.searchParams.set('bench', scene.id);
   u.searchParams.set('quality', scene.quality);
-  if (opts.durationS !== undefined) u.searchParams.set('benchDuration', String(opts.durationS));
+  if (safeDurationS !== undefined) u.searchParams.set('benchDuration', String(safeDurationS));
   if (flags.length > 0) {
     const existing = u.searchParams.get('flags')?.split(',').filter(Boolean) ?? [];
     u.searchParams.set('flags', mergeFlags(existing, flags).join(','));
@@ -207,9 +211,13 @@ export function assertHealthySceneReport(
   report: SceneReport,
   opts: { requireHardwareGpu?: boolean; label?: string } = {},
 ): void {
-  const label = opts.label ?? `scene "${report.scene}"`;
-  if (report.errors.length > 0) {
-    throw new Error(`${label} failed with errors: ${report.errors.join('; ')}`);
+  const label = opts.label ?? `scene "${report?.scene ?? 'unknown'}"`;
+  if (!report || typeof report !== 'object') {
+    throw new Error(`${label} failed: missing scene report`);
+  }
+  const errs = Array.isArray(report.errors) ? report.errors : [];
+  if (errs.length > 0) {
+    throw new Error(`${label} failed with errors: ${errs.join('; ')}`);
   }
   if (report.firstFrameMs === null) {
     throw new Error(`${label} failed: renderer never produced a first frame`);
@@ -337,14 +345,15 @@ export async function runCaptureWithVideoCleanup<T>(
 
 /** Validates the readiness payload returned by `window.__arcwardShotReady` before saving a PNG. */
 export function validateShotReady(shotName: string, result: ShotReadyResult | undefined): void {
-  if (!result) {
+  if (!result || typeof result !== 'object') {
     throw new Error(
       `--gpu-check screenshot "${shotName}" failed: window.__arcwardShotReady was not initialised`,
     );
   }
-  if (result.errors.length > 0) {
+  const errs = Array.isArray(result.errors) ? result.errors : [];
+  if (errs.length > 0) {
     throw new Error(
-      `--gpu-check screenshot "${shotName}" failed with renderer errors: ${result.errors.join('; ')}`,
+      `--gpu-check screenshot "${shotName}" failed with renderer errors: ${errs.join('; ')}`,
     );
   }
   if (result.firstFrameMs === null) {

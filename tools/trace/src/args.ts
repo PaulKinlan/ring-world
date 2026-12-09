@@ -89,8 +89,9 @@ export function parseArgs(
 
   const value = (i: number, flag: string, dashes = false): string => {
     const v = argv[i + 1];
-    if (v === undefined || (!dashes && v.startsWith('--')))
+    if (v === undefined || (!dashes && (v.startsWith('--') || v.trim().length === 0))) {
       throw new ArgError(`${flag} needs a value`);
+    }
     return v;
   };
 
@@ -147,6 +148,7 @@ export function parseArgs(
         throw new ArgError(USAGE);
       default:
         if (a.startsWith('-')) throw new ArgError(`unknown option ${a}`);
+        if (a.trim().length === 0) throw new ArgError('target address or URL must not be empty');
         if (target !== undefined) throw new ArgError('give one address, URL or --scene');
         target = a;
     }
@@ -154,6 +156,17 @@ export function parseArgs(
   if (scene !== undefined && target !== undefined)
     throw new ArgError('give an address or --scene, not both');
   if (scene === undefined && target === undefined) throw new ArgError(USAGE);
+  if (scene === undefined && !/^(https?|file):/.test(target ?? '')) {
+    try {
+      const parsedBase = new URL(base);
+      if (parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') {
+        throw new ArgError(`--base must be an http or https URL, got ${base}`);
+      }
+    } catch (e) {
+      if (e instanceof ArgError) throw e;
+      throw new ArgError(`invalid --base URL: ${base}`);
+    }
+  }
   const url =
     scene !== undefined
       ? `${base.replace(/\/+$/, '')}/?bench=${encodeURIComponent(scene)}`

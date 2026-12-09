@@ -238,5 +238,18 @@ describe('WCAG 2.2 SC 2.3.1 3 Hz flash-rate gate (#184)', () => {
     const emptyLeadRes = analyzeFlashSequence(leadingEmpty);
     expect(emptyLeadRes.maxRegionalGeneralFlashesPerS).toBeGreaterThan(3);
     expect(emptyLeadRes.passed).toBe(false);
+
+    // 4. Nullish frames, missing data buffers, and oversized grid dimensions fail safe without OOM or throwing.
+    const badSample = summarizeRgbaFrameGrid(null as never, 1e9, 1e9);
+    expect(badSample.cellLuminance.length).toBe(256 * 256);
+    expect(badSample.frameLuminance).toBe(0);
+    expect(analyzeFlashSequence(null as never).passed).toBe(true);
+    expect(
+      analyzeFlashSequence([
+        null as never,
+        { atMs: 0, frameLuminance: 0.2, cellLuminance: null as never },
+      ]).frameCount,
+    ).toBe(1);
+    expect(analyzeRgbaFlashFrames(null as never).passed).toBe(true);
   });
 });
