@@ -41,6 +41,7 @@ import {
   type SeasonCycle,
   type SeasonForcing,
 } from './season.ts';
+import { stepEcologyColsWasm } from './wasm/runtime.ts';
 
 const Q16_ONE = 65_536;
 const ROLE_PRODUCER = ECOLOGY_ROLE_ID.producer;
@@ -438,7 +439,8 @@ export function createEcologyGrid(
 
 /**
  * Advances columns `[startCol, startCol + colCount)` of `grid` strictly from `grid.current`
- * into `grid.next` using pure 32-bit integer math and zero heap allocations.
+ * into `grid.next` using pure 32-bit integer math and zero heap allocations (via synchronous
+ * WAT Wasm kernel when available, falling back transparently to pure TypeScript).
  * Call `commitEcologyStep(grid)` after all columns `[0, layout.cols)` have been stepped.
  */
 export function stepEcologyCols(
@@ -446,6 +448,29 @@ export function stepEcologyCols(
   startCol: number,
   colCount: number,
   config?: Readonly<EcologyStepConfig>,
+): void {
+  stepEcologyColsCore(grid, startCol, colCount, config, true);
+}
+
+/**
+ * Pure TypeScript reference path for `stepEcologyCols` (also used as transparent fallback when
+ * synchronous WebAssembly compilation is unavailable or grid bounds exceed kernel tables).
+ */
+export function stepEcologyColsTs(
+  grid: EcologyGrid,
+  startCol: number,
+  colCount: number,
+  config?: Readonly<EcologyStepConfig>,
+): void {
+  stepEcologyColsCore(grid, startCol, colCount, config, false);
+}
+
+function stepEcologyColsCore(
+  grid: EcologyGrid,
+  startCol: number,
+  colCount: number,
+  config: Readonly<EcologyStepConfig> | undefined,
+  allowWasm: boolean,
 ): void {
   const { cols, rows, speciesCount } = grid.layout;
   if (!Number.isInteger(startCol) || !Number.isInteger(colCount)) {
@@ -564,12 +589,38 @@ export function stepEcologyCols(
     }
   }
 
-  // Sliding 3-column cache of seasonal `dynSuit` cuts redundant suitability evaluations by 5x.
-  const colSlots = rows * speciesCount;
-  ensureColScratch(colSlots);
   const hasTempShift = seasonTempDelta !== 0;
   const hasWetShift = seasonWetScale !== Q16_ONE;
   const wetBlend = 49_152 + (seasonWetScale >>> 2);
+
+  if (
+    allowWasm &&
+    stepEcologyColsWasm(
+      grid,
+      startCol,
+      colCount,
+      scratchMigRate,
+      scratchEffGrowth,
+      scratchBaseMort,
+      scratchLinkIntake,
+      seasonTempDelta,
+      wetBlend,
+      hasTempShift,
+      hasWetShift,
+      runBiology,
+      growthScale !== 0,
+      intakeScale !== 0,
+      mortalityScale !== 0,
+      hasRecyclers,
+      damageRecovery,
+    )
+  ) {
+    return;
+  }
+
+  // Sliding 3-column cache of seasonal `dynSuit` cuts redundant suitability evaluations by 5x.
+  const colSlots = rows * speciesCount;
+  ensureColScratch(colSlots);
 
   let colSuitW = scratchColW;
   let colSuitC = scratchColC;
