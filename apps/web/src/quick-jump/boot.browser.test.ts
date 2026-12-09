@@ -310,4 +310,87 @@ describe('quick-jump interactive overlay (#169)', () => {
       dialog.remove();
     }
   });
+
+  it('mounts inside .aw-area.aw-bottom-right above telemetry-notice with zero overlap and keeps overlay below .aw-ui (#1337)', async () => {
+    const ui = document.createElement('div');
+    ui.className = 'aw-ui';
+    ui.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:10';
+    const area = document.createElement('div');
+    area.className = 'aw-area aw-bottom-right';
+    area.style.cssText =
+      'position:absolute;bottom:12px;right:12px;display:flex;flex-direction:column;gap:8px;align-items:flex-end';
+    const privacy = document.createElement('section');
+    privacy.className = 'aw-panel';
+    privacy.dataset.panel = 'telemetry-notice';
+    privacy.style.cssText = 'width:260px;height:140px;pointer-events:auto';
+    area.append(privacy);
+    ui.append(area);
+    document.body.append(ui);
+    cleanups.push(() => ui.remove());
+
+    const { app } = mockApp();
+    const detach = attachQuickJump(app, { hoverThrottleMs: 0, fadeMs: 0 });
+    cleanups.push(detach);
+    await app.started;
+    await Promise.resolve();
+
+    const btn = document.querySelector<HTMLButtonElement>('button[data-flag="quick-jump"]');
+    const overlay = document.querySelector<HTMLDivElement>('div[data-flag="quick-jump-overlay"]');
+    expect(btn).not.toBeNull();
+    if (!btn) throw new Error('expected quick-jump button');
+    expect(btn.parentElement).toBe(area);
+    expect(btn.nextElementSibling).toBe(privacy);
+    expect(btn.style.position).not.toBe('fixed');
+    expect(Number(overlay?.style.zIndex)).toBeLessThan(10);
+
+    const btnRect = btn.getBoundingClientRect();
+    const privacyRect = privacy.getBoundingClientRect();
+    expect(btnRect.bottom).toBeLessThanOrEqual(privacyRect.top + 0.5);
+
+    // Clean View (H) hides .aw-ui -> button hides automatically with the HUD.
+    ui.hidden = true;
+    expect(btn.getBoundingClientRect().height).toBe(0);
+    ui.hidden = false;
+
+    // While targeting is active, the toggle button stays above the z-index:9 overlay and cancels cleanly.
+    btn.click();
+    expect(overlay?.hidden).toBe(false);
+    const centerHit = document.elementFromPoint(
+      btnRect.left + btnRect.width * 0.5,
+      btnRect.top + btnRect.height * 0.5,
+    );
+    expect(centerHit).toBe(btn);
+    btn.click();
+    expect(overlay?.hidden).toBe(true);
+  });
+
+  it('re-parents into .aw-area.aw-bottom-right via MutationObserver when UI shell mounts after app.started resolves (#1337)', async () => {
+    const { app } = mockApp();
+    const detach = attachQuickJump(app, { hoverThrottleMs: 0, fadeMs: 0 });
+    cleanups.push(detach);
+    await app.started;
+    await Promise.resolve();
+
+    const btn = document.querySelector<HTMLButtonElement>('button[data-flag="quick-jump"]');
+    const overlay = document.querySelector<HTMLDivElement>('div[data-flag="quick-jump-overlay"]');
+    expect(btn?.parentElement).toBe(document.body);
+    expect(overlay?.style.zIndex).toBe('15');
+
+    const ui = document.createElement('div');
+    ui.className = 'aw-ui';
+    const area = document.createElement('div');
+    area.className = 'aw-area aw-bottom-right';
+    const privacy = document.createElement('section');
+    privacy.dataset.panel = 'telemetry-notice';
+    area.append(privacy);
+    ui.append(area);
+    document.body.append(ui);
+    cleanups.push(() => ui.remove());
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(btn?.parentElement).toBe(area);
+    expect(btn?.nextElementSibling).toBe(privacy);
+    expect(btn?.style.position).not.toBe('fixed');
+    expect(overlay?.style.zIndex).toBe('9');
+  });
 });

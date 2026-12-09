@@ -1,0 +1,282 @@
+import { emptyInputState, INPUT_BUTTONS } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { stepWorld } from '../core/sim.ts';
+import { createWorld, setRing, teleport } from '../core/world.ts';
+import { setCraftTier } from '../craft/state.ts';
+import { setWorldWater } from '../water/state.ts';
+import { system as waterSystem } from '../water/system.ts';
+import {
+  BUDGET_SURVIVAL_TICK_MS,
+  consumeNativeFood,
+  createSurvivalState,
+  DEFAULT_SURVIVAL_TUNING,
+  drinkFreshwater,
+  getSurvivalState,
+  respawnAtShelter,
+  restAtShelter,
+  SIM_SURVIVAL_FLAG,
+  setSurvivalEnabled,
+  setSurvivalEnvironment,
+  setSurvivalShelterPos,
+  stepSurvivalState,
+  survivalEnabled,
+  system as survivalSystem,
+} from './index.ts';
+
+function makeRing() {
+  const small = presets.small;
+  if (!small) throw new Error('Missing small ring preset');
+  return ringSpecFromName('survival-ring', { ...small, gravityG: 1 }).spec;
+}
+
+describe('sim/survival (#1329)', () => {
+  it('stays strictly dormant unless ?flags=survival or setSurvivalEnabled(true) is set', () => {
+    const spec = makeRing();
+    const exploreWorld = createWorld();
+    setRing(exploreWorld, spec, { ts0: 10, s: 0, u: 0, h: 10 }, [0, 0]);
+    expect(survivalEnabled(exploreWorld)).toBe(false);
+
+    // Tick heavily in Explore mode: survival remains inactive and untouched.
+    for (let i = 0; i < 600; i++) {
+      survivalSystem.tick(exploreWorld, 1);
+    }
+    const inactive = getSurvivalState(exploreWorld);
+    expect(inactive.active).toBe(false);
+    expect(inactive.hydration).toBe(100);
+    expect(inactive.nutrition).toBe(100);
+    expect(inactive.health).toBe(100);
+
+    // Explicit flag or programmatic toggle activates survival cleanly.
+    const survivalWorld = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(survivalWorld, spec, { ts0: 10, s: 0, u: 0, h: 10 }, [0, 0]);
+    expect(survivalEnabled(survivalWorld)).toBe(true);
+    survivalSystem.tick(survivalWorld, 60);
+    expect(getSurvivalState(survivalWorld).active).toBe(true);
+    expect(getSurvivalState(survivalWorld).hydration).toBeLessThan(100);
+
+    setSurvivalEnabled(exploreWorld, true);
+    survivalSystem.tick(exploreWorld, 10);
+    expect(getSurvivalState(exploreWorld).active).toBe(true);
+  });
+
+  it('paces needs calmly (~1 meal + ~3.5 drinks per ring day) and supports drinking, eating, and shelter warmth', () => {
+    const state = createSurvivalState(true);
+    // Simulate 6 in-game hours (21,600 s) in temperate full sun with mild 60 s steps.
+    for (let i = 0; i < 360; i++) {
+      stepSurvivalState(
+        state,
+        {
+          altitudeM: 10,
+          exerting: false,
+          inWater: false,
+          inFreshwater: false,
+          sheltered: false,
+          pressurized: false,
+          airDensity: 1,
+          sunVisible: 1,
+          biomeHeatC: 0,
+          precipCooling: 0,
+          windMps: 2,
+          stalledPlate: false,
+          breachProximity: 0,
+          landingSpeedMps: 0,
+          fallDampingFactor: 1,
+          crouchDrink: false,
+        },
+        60,
+        DEFAULT_SURVIVAL_TUNING,
+      );
+    }
+    // After 6 h (25% of ring day), nutrition lost ~25% and hydration lost ~87.5% -> gentle expedition pace.
+    expect(state.nutrition).toBeCloseTo(75, 0);
+    expect(state.hydration).toBeCloseTo(12.5, 0);
+    expect(state.health).toBe(100);
+    expect(state.hazards.dehydrated).toBe(true);
+
+    // Freshwater drink and native meal actions replenish stats cleanly on a live World.
+    const spec = makeRing();
+    const world = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(world, spec, { ts0: 10, s: 0, u: 0, h: 5 }, [0, 0]);
+    setWorldWater(world, {
+      waterAt: () => ({
+        kind: 'river',
+        surfaceM: 4,
+        depthM: 2,
+        flowS: 0.4,
+        flowU: 0,
+      }),
+    });
+    const wState = getSurvivalState(world);
+    wState.hydration = 20;
+    wState.nutrition = 40;
+    wState.warmth = 30;
+    expect(drinkFreshwater(world, 30)).toBe(true);
+    expect(consumeNativeFood(world, 35, 5)).toBe(true);
+    expect(wState.hydration).toBe(55);
+    expect(wState.nutrition).toBe(75);
+
+    // Registering a shelter warms and recovers shelter bonus.
+    setSurvivalShelterPos(world, { ts0: 10, s: 0, u: 0, h: 5 }, 20);
+    expect(restAtShelter(world)).toBe(true);
+    expect(wState.sheltered).toBe(true);
+    expect(wState.warmth).toBeGreaterThan(30);
+  });
+
+  it('models shadow-square chill, elevation lapse, thin-air hypoxia, breach attenuation, and ship pressurization', () => {
+    const spec = makeRing();
+    const world = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(world, spec, { ts0: 10, s: 0, u: 0, h: 12_000 }, [0, 0]);
+    setSurvivalEnvironment(world, {
+      sunVisible: 0,
+      stalledPlate: true,
+      biomeHeatC: -4,
+      windMps: 10,
+      precipCooling: 0.8,
+      breachProximity: 0,
+    });
+
+    // Expose unpressurized player at 12 km night altitude -> both chilled and hypoxic.
+    for (let i = 0; i < 15; i++) {
+      survivalSystem.tick(world, 1);
+    }
+    const exposed = getSurvivalState(world);
+    expect(exposed.ambientTempC).toBeLessThan(-40);
+    expect(exposed.warmth).toBeLessThan(80);
+    expect(exposed.airDensity).toBeLessThan(DEFAULT_SURVIVAL_TUNING.hypoxiaDensityThreshold);
+    expect(exposed.air).toBeLessThan(60);
+    expect(exposed.hazards.chilled).toBe(true);
+    expect(exposed.hazards.hypoxia).toBe(true);
+
+    // Boarding pressurized Personal Ship stops hypoxia immediately and recovers cabin air.
+    setCraftTier(world, 'ship');
+    const airBeforeCabin = exposed.air;
+    survivalSystem.tick(world, 2);
+    expect(exposed.pressurized).toBe(true);
+    expect(exposed.air).toBeGreaterThan(airBeforeCabin);
+    expect(exposed.hazards.hypoxia).toBe(false);
+  });
+
+  it('damps fall impacts by craft tier and supports non-destructive shelter respawn (S3a)', () => {
+    const unarmoured = createSurvivalState(true);
+    stepSurvivalState(
+      unarmoured,
+      {
+        altitudeM: 0,
+        exerting: false,
+        inWater: false,
+        inFreshwater: false,
+        sheltered: false,
+        pressurized: false,
+        airDensity: 1,
+        sunVisible: 1,
+        biomeHeatC: 0,
+        precipCooling: 0,
+        windMps: 0,
+        stalledPlate: false,
+        breachProximity: 0,
+        landingSpeedMps: 20,
+        fallDampingFactor: 1,
+        crouchDrink: false,
+      },
+      1 / 60,
+      DEFAULT_SURVIVAL_TUNING,
+    );
+    expect(unarmoured.hazards.fallImpact).toBe(true);
+    expect(unarmoured.lastFallDamage).toBeCloseTo(
+      (20 - DEFAULT_SURVIVAL_TUNING.safeFallSpeedMps) * DEFAULT_SURVIVAL_TUNING.fallDamagePerMps,
+      4,
+    );
+    expect(unarmoured.health).toBeLessThan(100);
+
+    // Lethal drop triggers needsRespawn and respawnAtShelter restores cleanly to last shelter.
+    const spec = makeRing();
+    const world = createWorld([SIM_SURVIVAL_FLAG]);
+    const shelterPos = { ts0: 5, s: 12, u: -4, h: 30 };
+    setRing(world, spec, { ts0: 25, s: 0, u: 0, h: 30 }, [0, 0]);
+    setSurvivalShelterPos(world, shelterPos, 18);
+    const s = getSurvivalState(world);
+    s.health = 0;
+    s.needsRespawn = true;
+    s.hazards.incapacitated = true;
+
+    expect(respawnAtShelter(world)).toBe(true);
+    expect(s.needsRespawn).toBe(false);
+    expect(s.respawnCount).toBe(1);
+    expect(s.health).toBe(DEFAULT_SURVIVAL_TUNING.respawnHealth);
+    expect(world.view.pos.ts0).toBe(shelterPos.ts0);
+    expect(world.view.pos.s).toBeCloseTo(shelterPos.s, 4);
+
+    // Verify crouch inside freshwater drinks automatically on live World tick.
+    const freshWorld = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(freshWorld, spec, { ts0: 0, s: 1, u: 0, h: 1 }, [0, 0]);
+    setWorldWater(freshWorld, {
+      waterAt: () => ({
+        kind: 'lake',
+        surfaceM: 2,
+        depthM: 1.5,
+        flowS: 0,
+        flowU: 0,
+      }),
+    });
+    const fw = getSurvivalState(freshWorld);
+    fw.hydration = 50;
+    const drinkInput = emptyInputState();
+    drinkInput.buttons = INPUT_BUTTONS.crouch;
+    teleport(freshWorld, { ts0: 0, s: 1, u: 0, h: 2.5 }, [0, 0]);
+    stepWorld(freshWorld, [waterSystem, survivalSystem], drinkInput, { x: 0, y: 0 }, 1);
+    expect(fw.hydration).toBeGreaterThan(50);
+  });
+
+  it('guards non-finite inputs and meets the <= 0.2 ms/tick budget via measureBudget', async () => {
+    const state = createSurvivalState(true);
+    stepSurvivalState(
+      state,
+      {
+        altitudeM: Number.NaN,
+        exerting: false,
+        inWater: false,
+        inFreshwater: false,
+        sheltered: false,
+        pressurized: false,
+        airDensity: Number.NaN,
+        sunVisible: Number.NaN,
+        biomeHeatC: Number.POSITIVE_INFINITY,
+        precipCooling: Number.NaN,
+        windMps: Number.NaN,
+        stalledPlate: false,
+        breachProximity: Number.NaN,
+        landingSpeedMps: Number.NaN,
+        fallDampingFactor: Number.NaN,
+        crouchDrink: false,
+      },
+      Number.NaN,
+      DEFAULT_SURVIVAL_TUNING,
+    );
+    expect(Number.isFinite(state.hydration)).toBe(true);
+    expect(Number.isFinite(state.health)).toBe(true);
+    expect(Number.isFinite(state.ambientTempC)).toBe(true);
+
+    const spec = makeRing();
+    const world = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(world, spec, { ts0: 10, s: 0, u: 0, h: 20 }, [0, 0]);
+
+    const ITERS = 2_000;
+    // Real budget: < 0.20 ms/tick (CI 10x cap: 2.0 ms).
+    const res = await measureBudget(
+      () => {
+        for (let i = 0; i < ITERS; i++) {
+          survivalSystem.tick(world, 1 / 60);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
+    const perTickMs = res.normalisedMs / ITERS;
+    // eslint-disable-next-line no-console
+    console.log(
+      `[sim-survival] tick normalised=${perTickMs.toFixed(5)} ms/call (raw=${(res.ms / ITERS).toFixed(5)} ms, factor=${res.runnerFactor.toFixed(2)}, budget=${BUDGET_SURVIVAL_TICK_MS} ms)`,
+    );
+    expect(perTickMs).toBeLessThan(BUDGET_SURVIVAL_TICK_MS * 10);
+  });
+});

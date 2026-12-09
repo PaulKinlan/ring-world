@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Ring Transit Lattice &amp; Route Explorer</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1016;
+        --panel: #141a23;
+        --border: #283244;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --good: #34d399;
+        --warn: #fbbf24;
+        --bad: #f87171;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 320px 1fr;
+        gap: 16px;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      form {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        align-self: start;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      legend {
+        padding: 0 6px;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      label.row {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+      input[type='text'],
+      select {
+        background: #090c11;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 8px;
+        font: inherit;
+      }
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      button {
+        background: #1b2432;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 9px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      .stage {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+      }
+      .card h2 {
+        margin: 0 0 10px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+        gap: 8px;
+      }
+      .metric {
+        background: #0b0e14;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .metric .k {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .metric .v {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 14px;
+        font-weight: 600;
+        margin-top: 2px;
+      }
+      canvas.net {
+        width: 100%;
+        height: 200px;
+        background: #070a0f;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        display: block;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .swatch {
+        display: inline-block;
+        width: 11px;
+        height: 11px;
+        border-radius: 2px;
+        vertical-align: middle;
+        margin-right: 5px;
+      }
+      .table-wrap {
+        overflow-x: auto;
+        max-height: 240px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+        white-space: nowrap;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+      }
+      td.num {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        text-align: right;
+      }
+      @media (max-width: 920px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Ring &amp; Condition</legend>
+          <label>
+            Ring name
+            <input id="ringName" type="text" value="pale-span" />
+          </label>
+          <div class="btn-row">
+            <button type="button" data-preset="pale-span">pale-span</button>
+            <button type="button" data-preset="amber-hollow">amber-hollow</button>
+            <button type="button" data-preset="silent-span">silent-span</button>
+            <button type="button" data-preset="iron-shore">iron-shore</button>
+          </div>
+          <label>
+            Ring class
+            <select id="ringClass">
+              <option value="small">small</option>
+              <option value="great">great</option>
+              <option value="bishop">bishop</option>
+              <option value="orbital">orbital</option>
+              <option value="tuned">tuned</option>
+            </select>
+          </label>
+          <label>
+            Condition override
+            <select id="condSelect">
+              <option value="auto">From ring spec</option>
+              <option value="pristine">pristine</option>
+              <option value="weathered">weathered</option>
+              <option value="failing">failing</option>
+              <option value="wrecked">wrecked</option>
+            </select>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Route Finder (A*)</legend>
+          <label>
+            Origin station
+            <select id="fromSelect"></select>
+          </label>
+          <label>
+            Destination station
+            <select id="toSelect"></select>
+          </label>
+          <label class="row">
+            <span>Allow broken segments</span>
+            <input id="allowBroken" type="checkbox" checked />
+          </label>
+          <button type="button" id="swapBtn">Swap Endpoints</button>
+        </fieldset>
+      </form>
+
+      <section class="stage">
+        <div class="card">
+          <h2>Ring Transit Lattice &amp; Compressed Ride Summary</h2>
+          <div class="metrics" id="metrics"></div>
+        </div>
+
+        <div class="card">
+          <h2>Whole-Ring Station Network &amp; Active Route</h2>
+          <canvas id="netCanvas" class="net" width="760" height="200"></canvas>
+          <div class="legend">
+            <span><i class="swatch" style="background:#38bdf8"></i>Surface Hub</span>
+            <span><i class="swatch" style="background:#a78bfa"></i>Buried Undercroft</span>
+            <span><i class="swatch" style="background:#f472b6"></i>Rim Terminal</span>
+            <span><i class="swatch" style="background:#34d399"></i>Intact Hop</span>
+            <span><i class="swatch" style="background:#fbbf24"></i>Degraded Hop</span>
+            <span><i class="swatch" style="background:#f87171"></i>Broken Hop</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Route Hops (findTransitRoute)</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>From</th>
+                  <th>To</th>
+                  <th>Line</th>
+                  <th>State</th>
+                  <th>Distance (km)</th>
+                  <th>Duration (s)</th>
+                </tr>
+              </thead>
+              <tbody id="hopsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { ringSpecFromName } from '@arcward/ringspec';
+      import {
+        findTransitRoute,
+        getTransitLayout,
+        ringContext,
+        stationById,
+        stationsNear,
+      } from '../src/index.ts';
+
+      const KIND_COLOR = {
+        'surface-hub': '#38bdf8',
+        'buried-undercroft': '#a78bfa',
+        'rim-terminal': '#f472b6',
+      };
+      const SEG_COLOR = {
+        intact: '#34d399',
+        degraded: '#fbbf24',
+        broken: '#f87171',
+      };
+
+      const el = (id) => document.getElementById(id);
+      const ringNameInput = el('ringName');
+      const ringClassSelect = el('ringClass');
+      const condSelect = el('condSelect');
+      const fromSelect = el('fromSelect');
+      const toSelect = el('toSelect');
+      const allowBrokenInput = el('allowBroken');
+      const metricsEl = el('metrics');
+      const netCanvas = el('netCanvas');
+      const netCtx = netCanvas.getContext('2d');
+      const hopsBody = el('hopsBody');
+
+      let currentCtx = null;
+      let currentKey = '';
+      let sampleStations = [];
+
+      function addMetric(parent, label, value) {
+        const box = document.createElement('div');
+        box.className = 'metric';
+        const k = document.createElement('div');
+        k.className = 'k';
+        k.textContent = label;
+        const v = document.createElement('div');
+        v.className = 'v';
+        v.textContent = value;
+        box.append(k, v);
+        parent.appendChild(box);
+      }
+
+      function posToCanvas(pos, ctx) {
+        const sNorm = ((pos.ts0 * 64 + pos.s) / ctx.spec.circumferenceM) % 1;
+        const wrappedS = sNorm < 0 ? sNorm + 1 : sNorm;
+        const uNorm = Math.max(-1, Math.min(1, pos.u / ctx.halfWidthM));
+        return [wrappedS * netCanvas.width, ((uNorm + 1) * 0.5) * (netCanvas.height - 24) + 12];
+      }
+
+      function syncRing() {
+        const name = ringNameInput.value.trim() || 'pale-span';
+        const cls = ringClassSelect.value;
+        const cond = condSelect.value;
+        const key = `${name}|${cls}|${cond}`;
+        if (currentCtx && key === currentKey) return;
+        currentKey = key;
+
+        const baseSpec = ringSpecFromName(name, { ringClass: cls }).spec;
+        const spec = cond === 'auto' ? baseSpec : { ...baseSpec, condition: cond };
+        currentCtx = ringContext(spec);
+        const layout = getTransitLayout(currentCtx);
+
+        // Fetch stations cleanly across the whole ring (radiusM = half circumference) or large cap.
+        const nearby = stationsNear(
+          currentCtx,
+          { ts0: 0, s: 0, u: 0, h: 0 },
+          spec.circumferenceM * 0.5,
+        );
+        sampleStations = nearby.slice(0, Math.min(nearby.length, 400));
+
+        const prevFrom = fromSelect.value;
+        const prevTo = toSelect.value;
+        const optsA = [];
+        const optsB = [];
+        const optLimit = Math.min(sampleStations.length, 48);
+        for (let i = 0; i < optLimit; i++) {
+          const st = sampleStations[i];
+          const label = `${st.id} (${st.kind})`;
+          const o1 = document.createElement('option');
+          o1.value = st.id;
+          o1.textContent = label;
+          optsA.push(o1);
+          const o2 = document.createElement('option');
+          o2.value = st.id;
+          o2.textContent = label;
+          optsB.push(o2);
+        }
+        fromSelect.replaceChildren(...optsA);
+        toSelect.replaceChildren(...optsB);
+
+        if (sampleStations.some((s) => s.id === prevFrom)) {
+          fromSelect.value = prevFrom;
+        }
+        if (sampleStations.some((s) => s.id === prevTo)) {
+          toSelect.value = prevTo;
+        } else if (optLimit > 3) {
+          toSelect.selectedIndex = Math.min(optLimit - 1, Math.floor(optLimit * 0.5));
+        }
+
+        // Ensure layout referenced cleanly.
+        void layout;
+      }
+
+      function render() {
+        syncRing();
+        const ctx = currentCtx;
+        const layout = getTransitLayout(ctx);
+        const fromId = fromSelect.value;
+        const toId = toSelect.value;
+        const route =
+          fromId && toId
+            ? findTransitRoute(ctx, fromId, toId, { allowBroken: allowBrokenInput.checked })
+            : null;
+
+        netCtx.clearRect(0, 0, netCanvas.width, netCanvas.height);
+
+        // Draw trunk rows.
+        netCtx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        netCtx.lineWidth = 1;
+        for (const baseU of layout.rowBaseU) {
+          const y = ((baseU / ctx.halfWidthM + 1) * 0.5) * (netCanvas.height - 24) + 12;
+          netCtx.beginPath();
+          netCtx.moveTo(0, y);
+          netCtx.lineTo(netCanvas.width, y);
+          netCtx.stroke();
+        }
+
+        // Draw sampled stations.
+        for (const st of sampleStations) {
+          const [px, py] = posToCanvas(st.surfacePos, ctx);
+          netCtx.fillStyle = KIND_COLOR[st.kind] || '#e2e8f0';
+          netCtx.beginPath();
+          netCtx.arc(px, py, st.kind === 'rim-terminal' ? 4 : 3, 0, Math.PI * 2);
+          netCtx.fill();
+        }
+
+        // Draw active route hops.
+        if (route) {
+          netCtx.lineWidth = 2.5;
+          for (const hop of route.hops) {
+            const a = stationById(ctx, hop.fromId);
+            const b = stationById(ctx, hop.toId);
+            if (!a || !b) continue;
+            const [ax, ay] = posToCanvas(a.surfacePos, ctx);
+            const [bx, by] = posToCanvas(b.surfacePos, ctx);
+            netCtx.strokeStyle = SEG_COLOR[hop.state] || '#34d399';
+            netCtx.beginPath();
+            netCtx.moveTo(ax, ay);
+            if (Math.abs(bx - ax) < netCanvas.width * 0.5) {
+              netCtx.lineTo(bx, by);
+            } else {
+              // Seam-wrap across edges.
+              netCtx.lineTo(bx > ax ? 0 : netCanvas.width, 0.5 * (ay + by));
+            }
+            netCtx.stroke();
+          }
+        }
+
+        metricsEl.replaceChildren();
+        addMetric(metricsEl, 'Lattice Size', `${layout.cellsS} × ${layout.rowCount}`);
+        addMetric(metricsEl, 'Rim Express', layout.hasRimLines ? 'Active' : 'Disabled');
+        addMetric(metricsEl, 'Stations Listed', `${sampleStations.length}`);
+        addMetric(metricsEl, 'Route Dist', route ? `${(route.distanceM / 1000).toFixed(1)} km` : 'No path');
+        addMetric(metricsEl, 'Ride Time', route ? `${route.compressedRideS.toFixed(1)} s` : '—');
+        addMetric(metricsEl, 'Hops / Broken', route ? `${route.hops.length} / ${route.brokenHops}` : '—');
+
+        const rows = [];
+        if (route) {
+          for (let i = 0; i < route.hops.length; i++) {
+            const hop = route.hops[i];
+            const tr = document.createElement('tr');
+            const c0 = document.createElement('td');
+            c0.className = 'num';
+            c0.textContent = `${i + 1}`;
+            const c1 = document.createElement('td');
+            c1.textContent = hop.fromId;
+            const c2 = document.createElement('td');
+            c2.textContent = hop.toId;
+            const c3 = document.createElement('td');
+            c3.className = 'num';
+            c3.textContent = `${hop.lineId}`;
+            const c4 = document.createElement('td');
+            c4.style.color = SEG_COLOR[hop.state] || '#e2e8f0';
+            c4.textContent = hop.state;
+            const c5 = document.createElement('td');
+            c5.className = 'num';
+            c5.textContent = (hop.distanceM / 1000).toFixed(2);
+            const c6 = document.createElement('td');
+            c6.className = 'num';
+            c6.textContent = hop.durationS.toFixed(1);
+            tr.append(c0, c1, c2, c3, c4, c5, c6);
+            rows.push(tr);
+          }
+        }
+        hopsBody.replaceChildren(...rows);
+      }
+
+      for (const btn of document.querySelectorAll('[data-preset]')) {
+        btn.addEventListener('click', () => {
+          ringNameInput.value = btn.getAttribute('data-preset') || 'pale-span';
+          render();
+        });
+      }
+      el('swapBtn').addEventListener('click', () => {
+        const a = fromSelect.value;
+        fromSelect.value = toSelect.value;
+        toSelect.value = a;
+        render();
+      });
+      for (const ctrl of [
+        ringNameInput,
+        ringClassSelect,
+        condSelect,
+        fromSelect,
+        toSelect,
+        allowBrokenInput,
+      ]) {
+        ctrl.addEventListener('input', render);
+        ctrl.addEventListener('change', render);
+      }
+
+      render();
+    </script>
+  </body>
+</html>

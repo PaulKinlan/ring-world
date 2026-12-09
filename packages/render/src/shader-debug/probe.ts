@@ -188,10 +188,13 @@ export class ShaderDebugProbeSampler {
     try {
       device.queue.writeBuffer(reqBuf, 0, this.#reqData);
       const pass = encoder.beginComputePass({ label: 'shader-debug-probe' });
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      pass.dispatchWorkgroups(1);
-      pass.end();
+      try {
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.dispatchWorkgroups(1);
+      } finally {
+        pass.end();
+      }
       encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, PROBE_BYTES);
     } catch {
       finishRead(null);

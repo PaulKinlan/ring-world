@@ -69,8 +69,19 @@ export function publishCraftTelemetry(app: App, telemetry: UiCraftState): void {
   }
 }
 
+/** Returns the latest active `craft` telemetry snapshot for `app`, or `undefined` if inactive. */
+export function readLatestCraftTelemetry(app: App): UiCraftState | undefined {
+  return latestTelemetry.get(app);
+}
+
+/** Clears cached `craft` telemetry for `app` (e.g., on ring swap or controller teardown). */
+export function clearCraftTelemetry(app: App): void {
+  latestTelemetry.delete(app);
+}
+
 /** Sends a dismounted reset message to the render worker when tearing down an active craft controller. */
 export function resetCraftRenderState(app: App): void {
+  latestTelemetry.delete(app);
   app.render?.send({
     v: PROTOCOL_VERSION,
     type: 'setCraftState',

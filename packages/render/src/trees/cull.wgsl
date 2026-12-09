@@ -142,14 +142,25 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   let ds = tile.originAndAnchor.x + localDs;
   let du = tile.originAndAnchor.y + localDu;
   let impEnd = cfg.impFarBands.y;
-  // Straight-line distance is at least |du| for any ring radius; reject before cylinder trig.
-  if (!(abs(du) < impEnd)) {
+  let impEndSq = impEnd * impEnd;
+  let camH = frame.cameraRing.z;
+  let R = max(1000.0, frame.ring.x);
+  // Exact zero-trig distance lower bounds on the inner ring cylinder (#794):
+  // dist^2 >= du^2 + (h - camH)^2 everywhere, and for |ds| <= 0.05 * R law-of-cosines chord
+  // bound adds >= 0.999 * (max(0, 1 - max(camH, h) / R))^2 * ds^2 before any sincSafe/sqrt.
+  let dh = h - camH;
+  let duDhSq = du * du + dh * dh;
+  if (!(duDhSq < impEndSq)) {
     return res;
+  }
+  if (abs(ds) <= 0.05 * R) {
+    let rScale = max(0.0, 1.0 - max(camH, h) / R);
+    if (duDhSq + 0.999 * (rScale * rScale) * (ds * ds) >= impEndSq) {
+      return res;
+    }
   }
   let heightM = vInfo.dims.x * scale;
   let boundR = vInfo.dims.z * scale;
-  let camH = frame.cameraRing.z;
-  let R = max(1000.0, frame.ring.x);
 
   // Evaluate inner-cylinder trig once and reuse for both base distance and bounding-sphere center.
   let theta = ds / R;
@@ -164,13 +175,13 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   let baseCamRel = vec3<f32>(
     arcX - h * sinTheta,
     du,
-    (h - camH) + arcZ - h * twoSinHalfSq,
+    dh + arcZ - h * twoSinHalfSq,
   );
-  let distM = length(baseCamRel);
-
-  if (!(distM < impEnd)) {
+  let distSq = dot(baseCamRel, baseCamRel);
+  if (!(distSq < impEndSq)) {
     return res;
   }
+  let distM = sqrt(distSq);
 
   let fullFadeStart = cfg.meshBands.x;
   let fullEnd = cfg.meshBands.y;
@@ -320,47 +331,87 @@ fn csClear(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 var<workgroup> localCounts: array<atomic<u32>, 320>;
+var<workgroup> wgAnyVisible: atomic<u32>;
 
 @compute @workgroup_size(64)
 fn csCount(
   @builtin(workgroup_id) wgId: vec3<u32>,
   @builtin(local_invocation_id) localId: vec3<u32>,
 ) {
+  // wgId.x and tileMask are uniform across the workgroup; skip inactive band groups (typically
+  // 4 of 5 groups on distant impostor-only tiles) and skip global flushes on empty chunks (#794).
+  if (wgId.x >= cfg.countsAndCaps.y) {
+    return;
+  }
+  let packedChunk = chunks[wgId.x];
+  let tileIdx = packedChunk & 0xffffu;
+  let tile = cullTiles[tileIdx];
+  let tileMask = tile.slotInfo.z;
+  let hasFull = (tileMask & 1u) != 0u;
+  let hasSimple = (tileMask & 2u) != 0u;
+  let hasImp = (tileMask & 4u) != 0u;
+  if (!(hasFull || hasSimple || hasImp)) {
+    return;
+  }
+
   let activeVars = min(cfg.countsAndCaps.x, MAX_VARIANTS);
+  if (localId.x == 0u) {
+    atomicStore(&wgAnyVisible, 0u);
+  }
   if (localId.x < activeVars) {
-    for (var g: u32 = 0u; g < 5u; g = g + 1u) {
-      atomicStore(&localCounts[g * MAX_VARIANTS + localId.x], 0u);
+    if (hasFull) {
+      atomicStore(&localCounts[localId.x], 0u);
+      atomicStore(&localCounts[MAX_VARIANTS * 2u + localId.x], 0u);
+    }
+    if (hasSimple) {
+      atomicStore(&localCounts[MAX_VARIANTS + localId.x], 0u);
+      atomicStore(&localCounts[MAX_VARIANTS * 3u + localId.x], 0u);
+    }
+    if (hasImp) {
+      atomicStore(&localCounts[MESH_BUCKET_COUNT + localId.x], 0u);
     }
   }
   workgroupBarrier();
 
-  if (wgId.x < cfg.countsAndCaps.y) {
-    let packedChunk = chunks[wgId.x];
-    let tileIdx = packedChunk & 0xffffu;
-    let localIdx = ((packedChunk >> 16u) << 6u) + localId.x;
-    let tile = cullTiles[tileIdx];
-    if (localIdx < tile.slotInfo.y) {
-      let raw = packedPool[tile.slotInfo.x * MAX_INSTANCES_PER_TILE + localIdx];
-      let ev = evaluatePacked(tile, raw, false);
-      let m = ev.bucketMask;
-      if (m != 0u) {
-        if ((m & 1u) != 0u) { atomicAdd(&localCounts[ev.variantSlot], 1u); }
-        if ((m & 2u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS + ev.variantSlot], 1u); }
-        if ((m & 4u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS * 2u + ev.variantSlot], 1u); }
-        if ((m & 8u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS * 3u + ev.variantSlot], 1u); }
-        if ((m & 16u) != 0u) { atomicAdd(&localCounts[MESH_BUCKET_COUNT + ev.variantSlot], 1u); }
-      }
+  let localIdx = ((packedChunk >> 16u) << 6u) + localId.x;
+  if (localIdx < tile.slotInfo.y) {
+    let raw = packedPool[tile.slotInfo.x * MAX_INSTANCES_PER_TILE + localIdx];
+    let ev = evaluatePacked(tile, raw, false);
+    let m = ev.bucketMask;
+    if (m != 0u) {
+      atomicStore(&wgAnyVisible, 1u);
+      if ((m & 1u) != 0u) { atomicAdd(&localCounts[ev.variantSlot], 1u); }
+      if ((m & 2u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS + ev.variantSlot], 1u); }
+      if ((m & 4u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS * 2u + ev.variantSlot], 1u); }
+      if ((m & 8u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS * 3u + ev.variantSlot], 1u); }
+      if ((m & 16u) != 0u) { atomicAdd(&localCounts[MESH_BUCKET_COUNT + ev.variantSlot], 1u); }
     }
   }
   workgroupBarrier();
 
+  if (atomicLoad(&wgAnyVisible) == 0u) {
+    return;
+  }
   if (localId.x < activeVars) {
-    for (var g: u32 = 0u; g < 5u; g = g + 1u) {
-      let b = g * MAX_VARIANTS + localId.x;
-      let c = atomicLoad(&localCounts[b]);
-      if (c > 0u) {
-        atomicAdd(&counters[b], c);
-      }
+    if (hasFull) {
+      let c0 = atomicLoad(&localCounts[localId.x]);
+      if (c0 > 0u) { atomicAdd(&counters[localId.x], c0); }
+      let b2 = MAX_VARIANTS * 2u + localId.x;
+      let c2 = atomicLoad(&localCounts[b2]);
+      if (c2 > 0u) { atomicAdd(&counters[b2], c2); }
+    }
+    if (hasSimple) {
+      let b1 = MAX_VARIANTS + localId.x;
+      let c1 = atomicLoad(&localCounts[b1]);
+      if (c1 > 0u) { atomicAdd(&counters[b1], c1); }
+      let b3 = MAX_VARIANTS * 3u + localId.x;
+      let c3 = atomicLoad(&localCounts[b3]);
+      if (c3 > 0u) { atomicAdd(&counters[b3], c3); }
+    }
+    if (hasImp) {
+      let b4 = MESH_BUCKET_COUNT + localId.x;
+      let c4 = atomicLoad(&localCounts[b4]);
+      if (c4 > 0u) { atomicAdd(&counters[b4], c4); }
     }
   }
 }

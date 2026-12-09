@@ -657,6 +657,10 @@ describe('atlas panel', () => {
     expect(sheet.hidden).toBe(false);
 
     const rowBtn = must(el.querySelector<HTMLButtonElement>('.aw-atlas-row'), 'atlas row');
+    // Regression (#1294): `.aw-ui button.aw-atlas-row` beats base `.aw-ui button` specificity.
+    const rowStyle = getComputedStyle(rowBtn);
+    expect(rowStyle.borderTopColor).toBe('rgba(0, 0, 0, 0)');
+    expect(rowStyle.backgroundColor).toBe('rgba(255, 255, 255, 0.04)');
     const rmBtn = must(el.querySelector<HTMLButtonElement>('.aw-atlas-wp-rm'), 'wp remove');
     ui.destroy();
     rowBtn.click();

@@ -2,6 +2,34 @@
 // Public entry point. Other packages may import only from here.
 export { discoverPanels, type MountOptions, mountUi, UI_UPDATE_MS } from './mount.ts';
 export {
+  type A11ySettingsPanelHandle,
+  mountA11ySettingsPanel,
+} from './panels/a11y-settings/panel.ts';
+export {
+  A11Y_CAPTION_SCALE_MAX,
+  A11Y_CAPTION_SCALE_MIN,
+  A11Y_SCALE_PRESETS,
+  A11Y_SETTINGS_CHANGE_EVENT,
+  A11Y_SETTINGS_EVENT,
+  A11Y_SETTINGS_FLAG,
+  A11Y_SETTINGS_READY_EVENT,
+  A11Y_SETTINGS_STORAGE_KEY,
+  A11Y_UI_SCALE_MAX,
+  A11Y_UI_SCALE_MIN,
+  A11Y_UI_SCALE_STEP,
+  type A11yPreferences,
+  type A11ySettingsPanelDetail,
+  applyA11yPreferencesToHost,
+  clampA11yScale,
+  clampCaptionScale,
+  clampGain,
+  DEFAULT_A11Y_PREFERENCES,
+  loadA11yPreferences,
+  normalizeA11yPreferences,
+  normalizeA11ySettingsDetail,
+  saveA11yPreferences,
+} from './panels/a11y-settings/types.ts';
+export {
   MAX_VISIBLE_ARTIFACT_MARKERS,
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
@@ -23,6 +51,28 @@ export {
   type AudioCaptionCue,
   type AudioCaptionDirection,
 } from './panels/audio-captions/captions.ts';
+export {
+  type BuildingPanelHandle,
+  mountBuildingPanel,
+} from './panels/building/panel.ts';
+export {
+  BUILDING_ACTION_EVENT,
+  BUILDING_FLAG,
+  BUILDING_GRID_M,
+  BUILDING_HUD_EVENT,
+  BUILDING_MAX_PARTS,
+  BUILDING_PART_KINDS,
+  BUILDING_PART_META,
+  BUILDING_READY_EVENT,
+  BUILDING_STEP_H_M,
+  type BuildingActionDetail,
+  type BuildingEnclosedSummary,
+  type BuildingHudDetail,
+  type BuildingPartKind,
+  type BuildingPartMeta,
+  normalizeBuildingHudDetail,
+  normalizeBuildingYawDeg,
+} from './panels/building/types.ts';
 export {
   MAX_VISIBLE_CAIRN_MARKERS,
   SIGNAL_CAIRNS_ACTION_EVENT,
@@ -102,6 +152,61 @@ export {
   type UiJournalSummary,
 } from './panels/field-journal/types.ts';
 export {
+  type FlagHubPanelHandle,
+  type FlagHubPanelOptions,
+  mountFlagHubPanel,
+} from './panels/flag-hub/panel.ts';
+export {
+  applyPresetToFlags,
+  FLAG_HUB_APPLY_EVENT,
+  FLAG_HUB_CATALOG,
+  FLAG_HUB_EVENT,
+  FLAG_HUB_FLAG,
+  FLAG_HUB_MILESTONES,
+  FLAG_HUB_PRESETS,
+  FLAG_HUB_READY_EVENT,
+  type FlagHubApplyDetail,
+  type FlagHubApplySource,
+  type FlagHubDetail,
+  type FlagHubEntry,
+  type FlagHubItem,
+  type FlagHubMilestoneId,
+  type FlagHubMilestoneMeta,
+  type FlagHubPanelDetail,
+  type FlagHubPreset,
+  formatFlagsQuery,
+  matchingPresetId,
+  mergeEntriesWithAvailable,
+  type NormalizedFlagHubDetail,
+  normalizeFlagHubDetail,
+  normalizeFlagList,
+  normalizeFlagToken,
+  parseFlagsQuery,
+  toggleFlagInList,
+} from './panels/flag-hub/types.ts';
+export {
+  type InventoryPanelHandle,
+  mountInventoryPanel,
+} from './panels/inventory/panel.ts';
+export {
+  formatLoadBadge,
+  formatWeightKg,
+  INVENTORY_ACTION_EVENT,
+  INVENTORY_FLAG,
+  INVENTORY_HUD_EVENT,
+  INVENTORY_READY_EVENT,
+  type InventoryActionDetail,
+  type InventoryActionKind,
+  type InventoryHudDetail,
+  type InventoryItemKind,
+  type InventoryRecipeInput,
+  type InventoryRecipeStatus,
+  type InventorySlot,
+  normalizeInventoryHudDetail,
+  UI_INVENTORY_KIND_LABELS,
+  UI_INVENTORY_KINDS,
+} from './panels/inventory/types.ts';
+export {
   MAX_PRESENCE_MARKERS,
   SKY_ARCH_BEACONS_ACTION_EVENT,
   SKY_ARCH_BEACONS_EVENT,
@@ -112,6 +217,32 @@ export {
   type UiPresenceDistanceFilter,
   type UiPresenceVisibility,
 } from './panels/presence/types.ts';
+export {
+  mountScriptDecoderPanel,
+  type ScriptDecoderPanelHandle,
+} from './panels/script-decoder/panel.ts';
+export {
+  formatScriptBearing,
+  formatScriptHistoryAge,
+  normalizeScriptDecoderDetail,
+  SCRIPT_DECODER_ACTION_EVENT,
+  SCRIPT_DECODER_EVENT,
+  SCRIPT_DECODER_READY_EVENT,
+  type ScriptDecoderActionDetail,
+  type ScriptDecoderPanelDetail,
+  sanitizeBuilderGlyph,
+  UI_BUILDER_STYLE_FAMILIES,
+  UI_BUILDER_STYLE_LABELS,
+  UI_LORE_CONCEPT_IDS,
+  UI_LORE_CONCEPT_LABELS,
+  type UiBuilderGlyph,
+  type UiBuilderStyleFamily,
+  type UiDecodedInscription,
+  type UiDecodedToken,
+  type UiGlyphStroke,
+  type UiHistoryEvent,
+  type UiLoreConceptId,
+} from './panels/script-decoder/types.ts';
 export {
   buildSurveyCalloutPin,
   resolveSurveyCalloutPos,
@@ -127,6 +258,25 @@ export {
   type SurveyCalloutsDetail,
 } from './panels/survey-callouts/types.ts';
 export {
+  mountSurvivalPanel,
+  type SurvivalPanelHandle,
+} from './panels/survival/panel.ts';
+export {
+  formatSurvivalAlertLabel,
+  formatSurvivalStatBadge,
+  normalizeSurvivalHudDetail,
+  SIM_SURVIVAL_FLAG,
+  SURVIVAL_ACTION_EVENT,
+  SURVIVAL_HUD_EVENT,
+  SURVIVAL_READY_EVENT,
+  type SurvivalActionDetail,
+  type SurvivalActionKind,
+  type SurvivalAlertLevel,
+  type SurvivalHazardFlags,
+  type SurvivalHudDetail,
+  UI_SURVIVAL_ALERT_LABELS,
+} from './panels/survival/types.ts';
+export {
   type FormattedLiftReadout,
   formatAloftSubline,
   formatLiftReadout,
@@ -140,6 +290,55 @@ export {
   type ThermalLiftPolarity,
   VARIOMETER_FULL_SCALE_MPS,
 } from './panels/thermals/types.ts';
+export {
+  mountTransitRidePanel,
+  type TransitRidePanelHandle,
+} from './panels/transit-ride/panel.ts';
+export { renderTransitRouteSvg } from './panels/transit-ride/svg.ts';
+export {
+  clampShadowFlickerHz,
+  formatTransitDistanceKm,
+  formatTransitDurationS,
+  normalizeTransitRideDetail,
+  TRANSIT_RIDE_ACTION_EVENT,
+  TRANSIT_RIDE_EVENT,
+  TRANSIT_RIDE_READY_EVENT,
+  TRANSIT_UI_FLAG,
+  type TransitRideActionDetail,
+  type TransitRidePanelDetail,
+  UI_TRANSIT_PHASE_LABELS,
+  UI_TRANSIT_SEGMENT_STATE_LABELS,
+  UI_TRANSIT_SEGMENT_STATES,
+  UI_TRANSIT_STATION_KIND_LABELS,
+  UI_TRANSIT_STATION_KINDS,
+  type UiTransitActiveRide,
+  type UiTransitDirection,
+  type UiTransitRidePhase,
+  type UiTransitRoutePreview,
+  type UiTransitSegmentState,
+  type UiTransitStation,
+  type UiTransitStationKind,
+  WCAG_MAX_SHADOW_FLICKER_HZ,
+} from './panels/transit-ride/types.ts';
+export {
+  mountUniverseChartPanel,
+  type UniverseChartPanelHandle,
+} from './panels/universe-chart/panel.ts';
+export { renderUniverseChartSvg } from './panels/universe-chart/svg.ts';
+export {
+  formatDistanceLy,
+  formatStarRangeAu,
+  normalizeUniverseChartDetail,
+  SYSTEM_SPACE_FLAG,
+  UI_UNIVERSE_MODE_LABELS,
+  UNIVERSE_CHART_ACTION_EVENT,
+  UNIVERSE_CHART_EVENT,
+  UNIVERSE_CHART_READY_EVENT,
+  type UniverseChartActionDetail,
+  type UniverseChartPanelDetail,
+  type UniverseFlightMode,
+  type UniverseSystemEntry,
+} from './panels/universe-chart/types.ts';
 export {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,

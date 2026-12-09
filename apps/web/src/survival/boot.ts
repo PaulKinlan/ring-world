@@ -1,0 +1,523 @@
+// Lazy-loaded `?flags=survival` M5 Survival & Inventory HUD bridge
+// (`docs/tasks/web-survival-flag.md`, `#1379`, `27-survival.md`).
+// Keeps Explore mode (`?flags=survival` off) at zero runtime cost and zero bundle overhead.
+import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
+import {
+  computeAlertLevel,
+  consumePackItem,
+  craftPackRecipe,
+  createInventoryPack,
+  createSurvivalState,
+  DEFAULT_SURVIVAL_TUNING,
+  dropPackSlot,
+  exportInventorySnapshot,
+  grantPackItem,
+  INVENTORY_ACTION_EVENT,
+  INVENTORY_HUD_EVENT,
+  INVENTORY_READY_EVENT,
+  type InventoryActionDetail,
+  type InventoryHudDetail,
+  type InventoryPack,
+  type InventoryRecipeStatus,
+  importInventorySnapshot,
+  SURVIVAL_ACTION_EVENT,
+  SURVIVAL_HUD_EVENT,
+  SURVIVAL_READY_EVENT,
+  type SurvivalActionDetail,
+  type SurvivalHudDetail,
+  type SurvivalState,
+  type SurvivalStepInputs,
+  stepSurvivalState,
+  syncRecipeStatusList,
+} from '@arcward/sim';
+import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+
+/** Default HUD & survival poll cadence (2 Hz — calm pacing, < 0.1 ms/poll). */
+export const SURVIVAL_POLL_MS = 500;
+/** Collision-free hotkey toggling both survival vitals and pack HUDs without pausing sim. */
+export const SURVIVAL_TOGGLE_KEY = 'KeyB';
+
+const SHELTER_RADIUS_M = DEFAULT_SURVIVAL_TUNING.defaultShelterRadiusM;
+const STORAGE_PREFIX = 'arcward.survival.v1.';
+
+export interface SurvivalBridgeSnapshot {
+  readonly survival: SurvivalHudDetail;
+  readonly inventory: InventoryHudDetail;
+}
+
+export interface SurvivalBridgeController {
+  readonly visible: boolean;
+  setVisible(visible: boolean): void;
+  toggleVisible(): void;
+  sampleNow(): SurvivalBridgeSnapshot;
+  getSnapshot(): SurvivalBridgeSnapshot;
+  stop(): void;
+}
+
+export interface AttachSurvivalBridgeOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly intervalMs?: number;
+  /** Test seam overriding terrain surface height lookup cleanly without full worldgen context. */
+  readonly getGroundHeightM?: (spec: RingSpec, pos: RingPos) => number;
+  /** Test seam overriding datum sea level. */
+  readonly waterLevelM?: number;
+}
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+/** Guards `KeyB` against editable controls, modifiers, open modals, and Clean View. */
+export function shouldIgnoreSurvivalHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (e.defaultPrevented || e.repeat) return true;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  if (hasOpenModalDialog(doc)) return true;
+  if (
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    doc.querySelector?.('.aw-ui.aw-clean') !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function airDensityApprox(spec: RingSpec, hM: number): number {
+  const base = Math.max(0, Math.min(1.5, spec.atmosphere.density));
+  if (base <= 0) return 0;
+  const scaleH = 8500 / Math.max(0.25, spec.gravityG);
+  const alt = Math.max(0, hM);
+  return Math.max(0, Math.min(1, base * Math.exp(-alt / scaleH)));
+}
+
+function seedStarterInventory(pack: InventoryPack): void {
+  if (pack.slots.length > 0) return;
+  grantPackItem(pack, 'freshwater-flask', 1, true);
+  grantPackItem(pack, 'trail-ration', 1, true);
+  grantPackItem(pack, 'native-fruit', 3, true);
+  grantPackItem(pack, 'moss-kelp', 1, true);
+  grantPackItem(pack, 'reed-fibre', 3, true);
+  grantPackItem(pack, 'clay', 2, true);
+  grantPackItem(pack, 'resin-wood', 2, true);
+}
+
+function loadPackFromStorage(specKey: string, pack: InventoryPack): void {
+  try {
+    const raw = globalThis.localStorage?.getItem(`${STORAGE_PREFIX}${specKey}`);
+    if (!raw) {
+      seedStarterInventory(pack);
+      return;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!importInventorySnapshot(pack, parsed)) {
+      seedStarterInventory(pack);
+    }
+  } catch {
+    seedStarterInventory(pack);
+  }
+}
+
+function savePackToStorage(specKey: string, pack: Readonly<InventoryPack>): void {
+  try {
+    globalThis.localStorage?.setItem(
+      `${STORAGE_PREFIX}${specKey}`,
+      JSON.stringify(exportInventorySnapshot(pack)),
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions cleanly.
+  }
+}
+
+function syncSurvivalHudDetail(
+  target: {
+    active: boolean;
+    visible?: boolean;
+    hydration: number;
+    nutrition: number;
+    warmth: number;
+    air: number;
+    health: number;
+    ambientTempC: number;
+    airDensity: number;
+    wetness: number;
+    sheltered: boolean;
+    pressurized: boolean;
+    alert: SurvivalHudDetail['alert'];
+    hazards: SurvivalHudDetail['hazards'];
+    needsRespawn: boolean;
+    lastFallSpeedMps: number;
+    lastFallDamage: number;
+    respawnCount: number;
+  },
+  src: Readonly<SurvivalState>,
+  active: boolean,
+  visible: boolean,
+): void {
+  target.active = active;
+  target.visible = visible;
+  target.hydration = src.hydration;
+  target.nutrition = src.nutrition;
+  target.warmth = src.warmth;
+  target.air = src.air;
+  target.health = src.health;
+  target.ambientTempC = src.ambientTempC;
+  target.airDensity = src.airDensity;
+  target.wetness = src.wetness;
+  target.sheltered = src.sheltered;
+  target.pressurized = src.pressurized;
+  target.alert = src.alert;
+  target.hazards = src.hazards;
+  target.needsRespawn = src.needsRespawn;
+  target.lastFallSpeedMps = src.lastFallSpeedMps;
+  target.lastFallDamage = src.lastFallDamage;
+  target.respawnCount = src.respawnCount;
+}
+
+/** Attaches the lazy `?flags=survival` simulation & HUD bridge onto `app`. */
+export function attachSurvivalBridge(
+  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  opts: AttachSurvivalBridgeOptions = {},
+): SurvivalBridgeController {
+  const doc = opts.doc ?? globalThis.document;
+  const win = opts.win ?? globalThis.window;
+  const intervalMs = opts.intervalMs ?? SURVIVAL_POLL_MS;
+  const waterLevelM = opts.waterLevelM ?? 0;
+
+  let active = true;
+  let visible = true;
+  let stopped = false;
+
+  const lightScratch = createLightSample();
+  const recipeStatuses: InventoryRecipeStatus[] = [];
+  const survival: SurvivalState = createSurvivalState(true);
+  let pack: InventoryPack = createInventoryPack();
+
+  let curSpec = app.spec;
+  let curKey = curSpec ? ringKey(curSpec) : '';
+  let shelterPos: RingPos | null = null;
+  let lastClockS: number | null = null;
+
+  const resetForRing = (spec: RingSpec | undefined): void => {
+    curSpec = spec;
+    curKey = spec ? ringKey(spec) : '';
+    const base = createSurvivalState(true);
+    Object.assign(survival, base);
+    Object.assign(survival.hazards, base.hazards);
+    survival.sheltered = true;
+    survival.hazards.sheltered = true;
+    pack = createInventoryPack();
+    if (spec) loadPackFromStorage(curKey, pack);
+    const curView = app.readCurrentView?.();
+    shelterPos =
+      curView && isFinitePos(curView.pos) ? { ...curView.pos } : { ts0: 0, s: 0, u: 0, h: 0 };
+    lastClockS = curView && Number.isFinite(curView.timeS) ? curView.timeS : 0;
+  };
+
+  resetForRing(curSpec);
+
+  const survHud = {
+    active: true,
+    visible: true,
+    hydration: survival.hydration,
+    nutrition: survival.nutrition,
+    warmth: survival.warmth,
+    air: survival.air,
+    health: survival.health,
+    ambientTempC: survival.ambientTempC,
+    airDensity: survival.airDensity,
+    wetness: survival.wetness,
+    sheltered: survival.sheltered,
+    pressurized: survival.pressurized,
+    alert: survival.alert,
+    hazards: survival.hazards,
+    needsRespawn: survival.needsRespawn,
+    lastFallSpeedMps: survival.lastFallSpeedMps,
+    lastFallDamage: survival.lastFallDamage,
+    respawnCount: survival.respawnCount,
+  };
+
+  const invHud: {
+    active: boolean;
+    visible?: boolean;
+    maxSlots: number;
+    usedSlots: number;
+    weightKg: number;
+    maxWeightKg: number;
+    overloaded: boolean;
+    sheltered: boolean;
+    slots: InventoryHudDetail['slots'];
+    recipes: InventoryHudDetail['recipes'];
+    harvestedCount: number;
+    craftedCount: number;
+    salvagedCount: number;
+    dropOnDeathPolicy: 'drop-shelter';
+  } = {
+    active: true,
+    visible: true,
+    maxSlots: pack.maxSlots,
+    usedSlots: pack.slots.length,
+    weightKg: pack.weightKg,
+    maxWeightKg: pack.maxWeightKg,
+    overloaded: pack.weightKg > pack.maxWeightKg,
+    sheltered: survival.sheltered,
+    slots: pack.slots,
+    recipes: recipeStatuses,
+    harvestedCount: pack.harvestedCount,
+    craftedCount: pack.craftedCount,
+    salvagedCount: pack.salvagedCount,
+    dropOnDeathPolicy: 'drop-shelter',
+  };
+
+  const envScratch: SurvivalStepInputs = {
+    altitudeM: 0,
+    exerting: false,
+    inWater: false,
+    inFreshwater: false,
+    sheltered: true,
+    pressurized: false,
+    airDensity: 1,
+    sunVisible: 1,
+    biomeHeatC: 0,
+    precipCooling: 0,
+    windMps: 3,
+    stalledPlate: false,
+    breachProximity: 0,
+    landingSpeedMps: 0,
+    fallDampingFactor: 1,
+    crouchDrink: false,
+  };
+
+  const emitHud = (): void => {
+    if (!doc) return;
+    survival.active = active;
+    syncSurvivalHudDetail(survHud, survival, active, visible);
+    syncRecipeStatusList(pack, survival.sheltered, recipeStatuses);
+    invHud.active = active;
+    invHud.visible = visible;
+    invHud.maxSlots = pack.maxSlots;
+    invHud.usedSlots = pack.slots.length;
+    invHud.weightKg = pack.weightKg;
+    invHud.maxWeightKg = pack.maxWeightKg;
+    invHud.overloaded = pack.weightKg > pack.maxWeightKg;
+    invHud.sheltered = survival.sheltered;
+    invHud.slots = pack.slots;
+    invHud.recipes = recipeStatuses;
+    invHud.harvestedCount = pack.harvestedCount;
+    invHud.craftedCount = pack.craftedCount;
+    invHud.salvagedCount = pack.salvagedCount;
+
+    doc.dispatchEvent(new CustomEvent(SURVIVAL_HUD_EVENT, { detail: survHud }));
+    doc.dispatchEvent(new CustomEvent(INVENTORY_HUD_EVENT, { detail: invHud }));
+  };
+
+  const snapshot = (): SurvivalBridgeSnapshot => {
+    syncSurvivalHudDetail(survHud, survival, active, visible);
+    return {
+      survival: { ...survHud, hazards: { ...survival.hazards } },
+      inventory: { ...invHud, slots: [...invHud.slots], recipes: [...invHud.recipes] },
+    };
+  };
+
+  const sampleNow = (): SurvivalBridgeSnapshot => {
+    const spec = curSpec;
+    if (spec && active && !stopped) {
+      const view = app.readCurrentView?.();
+      if (!view) {
+        emitHud();
+        return snapshot();
+      }
+      const pos = view.pos;
+      const nowTimeS = Number.isFinite(view.timeS) ? view.timeS : (lastClockS ?? 0);
+      const dtS = lastClockS !== null ? Math.max(0, nowTimeS - lastClockS) : 0;
+      lastClockS = nowTimeS;
+
+      const sNorm =
+        floorMod(pos.ts0 * TILE_BASE_M + pos.s, spec.circumferenceM) / spec.circumferenceM;
+      lightAtInto(spec, sNorm, pos.u, nowTimeS, lightScratch);
+
+      let sheltered = false;
+      if (shelterPos && isFinitePos(pos)) {
+        const ds = deltaPosS(pos, shelterPos, spec.circumferenceM);
+        const du = pos.u - shelterPos.u;
+        sheltered = ds * ds + du * du <= SHELTER_RADIUS_M * SHELTER_RADIUS_M;
+      }
+
+      const groundH = opts.getGroundHeightM ? opts.getGroundHeightM(spec, pos) : pos.h;
+      const inWater = pos.h <= waterLevelM + 0.15;
+      const inFresh = inWater && groundH > waterLevelM - 4;
+
+      envScratch.altitudeM = pos.h;
+      envScratch.airDensity = airDensityApprox(spec, pos.h);
+      envScratch.sunVisible = lightScratch.sunVisible;
+      envScratch.inWater = inWater;
+      envScratch.inFreshwater = inFresh;
+      envScratch.sheltered = sheltered;
+      envScratch.pressurized = false;
+      envScratch.windMps = Math.max(0, pos.h * 0.01);
+      envScratch.exerting = false;
+
+      stepSurvivalState(survival, envScratch, dtS, DEFAULT_SURVIVAL_TUNING);
+    }
+    emitHud();
+    return snapshot();
+  };
+
+  const applyConsumable = (dH: number, dN: number, dW: number): void => {
+    survival.hydration = Math.min(100, survival.hydration + dH);
+    survival.nutrition = Math.min(100, survival.nutrition + dN);
+    survival.warmth = Math.min(100, survival.warmth + dW);
+    survival.hazards.dehydrated = survival.hydration <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+    survival.hazards.hungry = survival.nutrition <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+    survival.hazards.chilled =
+      survival.warmth <= DEFAULT_SURVIVAL_TUNING.warningThreshold ||
+      survival.ambientTempC < DEFAULT_SURVIVAL_TUNING.coldThresholdC;
+    survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
+  };
+
+  const onSurvivalAction = (ev: Event): void => {
+    if (stopped || !active) return;
+    const detail = (ev as CustomEvent<SurvivalActionDetail>).detail;
+    if (!detail) return;
+    if (detail.action === 'drink') {
+      const flaskIdx = pack.slots.findIndex(
+        (s) => s.itemId === 'freshwater-flask' || s.itemId === 'filter-canteen',
+      );
+      if (flaskIdx >= 0) {
+        const res = consumePackItem(pack, flaskIdx, true);
+        if (res.consumed) applyConsumable(res.hydrationGain, res.nutritionGain, res.warmthGain);
+      } else {
+        applyConsumable(survival.sheltered ? 35 : 20, 0, 0);
+      }
+    } else if (detail.action === 'eat') {
+      const foodIdx = pack.slots.findIndex(
+        (s) =>
+          s.itemId === 'trail-ration' || s.itemId === 'native-fruit' || s.itemId === 'moss-kelp',
+      );
+      if (foodIdx >= 0) {
+        const res = consumePackItem(pack, foodIdx, true);
+        if (res.consumed) applyConsumable(res.hydrationGain, res.nutritionGain, res.warmthGain);
+      } else if (survival.sheltered) {
+        applyConsumable(5, 30, 0);
+      }
+    } else if (detail.action === 'rest-warm') {
+      if (survival.sheltered) {
+        survival.warmth = Math.min(100, survival.warmth + 35);
+        survival.health = Math.min(100, survival.health + 10);
+        survival.hazards.chilled = survival.warmth <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+        survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
+      }
+    } else if (detail.action === 'respawn') {
+      survival.hydration = DEFAULT_SURVIVAL_TUNING.respawnHydration;
+      survival.nutrition = DEFAULT_SURVIVAL_TUNING.respawnNutrition;
+      survival.warmth = DEFAULT_SURVIVAL_TUNING.respawnWarmth;
+      survival.air = 100;
+      survival.health = DEFAULT_SURVIVAL_TUNING.respawnHealth;
+      survival.needsRespawn = false;
+      survival.respawnCount += 1;
+      survival.sheltered = true;
+      survival.hazards.sheltered = true;
+      survival.hazards.incapacitated = false;
+      survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
+    }
+    if (curSpec) savePackToStorage(curKey, pack);
+    emitHud();
+  };
+
+  const onInventoryAction = (ev: Event): void => {
+    if (stopped || !active) return;
+    const detail = (ev as CustomEvent<InventoryActionDetail>).detail;
+    if (!detail) return;
+    if (detail.action === 'craft' && detail.recipeId) {
+      craftPackRecipe(pack, detail.recipeId, survival.sheltered, true);
+    } else if (detail.action === 'consume' && typeof detail.slotIndex === 'number') {
+      const res = consumePackItem(pack, detail.slotIndex, true);
+      if (res.consumed) applyConsumable(res.hydrationGain, res.nutritionGain, res.warmthGain);
+    } else if (detail.action === 'drop-slot' && typeof detail.slotIndex === 'number') {
+      dropPackSlot(pack, detail.slotIndex, detail.quantity ?? 1);
+    } else if (detail.action === 'clear-overflow') {
+      while (pack.weightKg > pack.maxWeightKg && pack.slots.length > 0) {
+        dropPackSlot(pack, pack.slots.length - 1, 1);
+      }
+    }
+    if (curSpec) savePackToStorage(curKey, pack);
+    emitHud();
+  };
+
+  const onReady = (): void => {
+    if (!stopped) emitHud();
+  };
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.code !== SURVIVAL_TOGGLE_KEY || !doc) return;
+    if (shouldIgnoreSurvivalHotkey(e, doc)) return;
+    e.preventDefault();
+    visible = !visible;
+    emitHud();
+  };
+
+  doc?.addEventListener(SURVIVAL_READY_EVENT, onReady);
+  doc?.addEventListener(INVENTORY_READY_EVENT, onReady);
+  doc?.addEventListener(SURVIVAL_ACTION_EVENT, onSurvivalAction);
+  doc?.addEventListener(INVENTORY_ACTION_EVENT, onInventoryAction);
+  win?.addEventListener('keydown', onKeyDown as EventListener);
+
+  const unsubRing = app.onRingChange?.((next) => {
+    if (stopped) return;
+    if (curSpec) savePackToStorage(curKey, pack);
+    resetForRing(next.spec);
+    emitHud();
+  });
+
+  const timer =
+    intervalMs > 0
+      ? globalThis.setInterval(() => {
+          if (!stopped) sampleNow();
+        }, intervalMs)
+      : undefined;
+
+  emitHud();
+  obs.event('survival.boot', { ringKey: curKey });
+
+  return {
+    get visible() {
+      return visible;
+    },
+    setVisible(next: boolean) {
+      visible = Boolean(next);
+      if (!stopped) emitHud();
+    },
+    toggleVisible() {
+      visible = !visible;
+      if (!stopped) emitHud();
+    },
+    sampleNow,
+    getSnapshot: snapshot,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      active = false;
+      visible = false;
+      if (timer !== undefined) globalThis.clearInterval(timer);
+      unsubRing?.();
+      doc?.removeEventListener(SURVIVAL_READY_EVENT, onReady);
+      doc?.removeEventListener(INVENTORY_READY_EVENT, onReady);
+      doc?.removeEventListener(SURVIVAL_ACTION_EVENT, onSurvivalAction);
+      doc?.removeEventListener(INVENTORY_ACTION_EVENT, onInventoryAction);
+      win?.removeEventListener('keydown', onKeyDown as EventListener);
+      if (curSpec) savePackToStorage(curKey, pack);
+      emitHud();
+      obs.event('survival.stop', {});
+    },
+  };
+}

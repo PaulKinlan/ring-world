@@ -55,6 +55,44 @@ describe('content files', () => {
     expect(provinceStyles.length).toBeLessThanOrEqual(6);
     for (const p of provinceStyles) expect(STILLS, p.id).toContain(`../../../${p.concept}`);
   });
+
+  it('keep base terrain materials and province-shifted albedos within grounded linear PBR ranges (#1081)', () => {
+    const byKey = new Map(materials.map((m) => [m.key, m]));
+    const grass = byKey.get('grass');
+    const rock = byKey.get('rock');
+    const sand = byKey.get('sand');
+    const snow = byKey.get('snow');
+    if (!grass || !rock || !sand || !snow) throw new Error('missing core terrain materials');
+
+    // Physically plausible linear PBR base albedos (not sRGB-encoded values or neon/clipped peaks).
+    expect(grass.baseColorRGB[1]).toBeLessThanOrEqual(0.2);
+    expect(Math.max(...rock.baseColorRGB)).toBeLessThanOrEqual(0.2);
+    expect(Math.max(...sand.baseColorRGB)).toBeLessThanOrEqual(0.45);
+    expect(Math.max(...snow.baseColorRGB)).toBeLessThanOrEqual(0.8);
+
+    // Effective province-shifted albedos remain physically bounded without washing out under daylight.
+    const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+    for (const p of provinceStyles) {
+      for (const [key, offset] of Object.entries(p.paletteOffsets)) {
+        const base = byKey.get(key);
+        if (!base) continue;
+        const effective = [
+          clamp01(base.baseColorRGB[0] + offset[0]),
+          clamp01(base.baseColorRGB[1] + offset[1]),
+          clamp01(base.baseColorRGB[2] + offset[2]),
+        ] as const;
+        if (key === 'grass') {
+          expect(effective[1], `${p.id} grass G`).toBeLessThanOrEqual(0.25);
+        } else if (key === 'rock') {
+          expect(Math.max(...effective), `${p.id} rock max`).toBeLessThanOrEqual(0.35);
+        } else if (key === 'sand') {
+          expect(Math.max(...effective), `${p.id} sand max`).toBeLessThanOrEqual(0.65);
+        } else if (key === 'snow') {
+          expect(Math.max(...effective), `${p.id} snow max`).toBeLessThanOrEqual(0.85);
+        }
+      }
+    }
+  });
 });
 
 describe('ring classes follow design section 01', () => {
