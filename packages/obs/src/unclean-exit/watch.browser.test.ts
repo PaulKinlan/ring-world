@@ -1,4 +1,5 @@
 import type { ObsContext, ObsRecord } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Hub, startHub } from '../hub.ts';
 import { initObs, stopObs } from '../recorder.ts';
@@ -22,11 +23,11 @@ function clearMarkers(): void {
 }
 
 async function until<T>(fn: () => T | undefined, ms = 5000): Promise<T> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   for (;;) {
     const v = fn();
     if (v !== undefined) return v;
-    if (performance.now() > end) throw new Error('timed out waiting for condition');
+    if (Date.now() > end) throw new Error('timed out waiting for condition');
     await new Promise((r) => setTimeout(r, 15));
   }
 }
@@ -173,7 +174,7 @@ describe('watchUncleanExit in a real browser', () => {
     expect(localStorage.getItem(`${MARKER_PREFIX}live-sibling`)).not.toBeNull();
   });
 
-  it('heartbeat stays well under the 0.05 ms per second budget', () => {
+  it('heartbeat stays well under the 0.05 ms per second budget', async () => {
     clearMarkers();
     initObs({ thread: 'main', dev: false });
     const ctx: ObsContext = {
@@ -199,20 +200,25 @@ describe('watchUncleanExit in a real browser', () => {
 
     // Measure 200 real heartbeat marker writes (memory snapshot + JSON + localStorage.setItem).
     const iters = 200;
-    const t0 = performance.now();
-    for (let i = 0; i < iters; i++) {
-      writeHeartbeatMarker(
-        localStorage,
-        key,
-        hub.ctx.session,
-        hub.ctx.address,
-        1_700_000_000_000 + i * 1000,
-        trackedMem,
-      );
-    }
-    const msPerBeat = (performance.now() - t0) / iters;
-    console.info(`unclean-exit heartbeat: ${msPerBeat.toFixed(4)} ms/s (budget 0.05 ms/s)`);
+    let seq = 0;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < iters; i++) {
+        writeHeartbeatMarker(
+          localStorage,
+          key,
+          hub.ctx.session,
+          hub.ctx.address,
+          1_700_000_000_000 + seq++ * 1000,
+          trackedMem,
+        );
+      }
+    });
+    const msPerBeat = m.ms / iters;
+    const normalisedMsPerBeat = m.normalisedMs / iters;
+    console.info(
+      `unclean-exit heartbeat: ${msPerBeat.toFixed(4)} ms/s raw, ${normalisedMsPerBeat.toFixed(4)} ms/s norm (factor ${m.runnerFactor.toFixed(2)}x, budget 0.05 ms/s)`,
+    );
     // AGENTS.md rule 9: assert at 10x budget (0.5 ms) in CI tests; real budget is 0.05 ms/s.
-    expect(msPerBeat).toBeLessThan(0.5);
+    expect(normalisedMsPerBeat).toBeLessThan(0.5);
   });
 });

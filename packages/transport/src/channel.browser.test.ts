@@ -43,11 +43,11 @@ describe('Channel', () => {
 
   it('times out when nobody replies', async () => {
     const ch = echo();
-    const t0 = performance.now();
+    const t0 = Date.now();
     await expect(
       ch.request({ v: 1, type: 'never' }, undefined, { timeoutMs: 50 }),
     ).rejects.toBeInstanceOf(TimeoutError);
-    expect(performance.now() - t0).toBeGreaterThanOrEqual(45);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(45);
     expect(ch.pending).toBe(0);
   });
 
