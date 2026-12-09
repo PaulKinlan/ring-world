@@ -385,6 +385,24 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(matBuf?.destroyed).toBe(true);
   });
 
+  it('merges solid and fading buckets into one draw per (model, lod) when prepass depth equal applies (#736)', async () => {
+    const gpu = makeMockGpu();
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    await pass.init(gpu.device, RING);
+
+    const mixed = packInstances(2);
+    mixed[MODEL_INSTANCE_STRIDE + F.fade] = 0.5;
+    pass.setInstances(mixed, 2);
+
+    pass.encode(gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true }));
+    expect(pass.stats.drawsLit).toBe(1);
+
+    pass.encode(gpu.makeCtx({ frameSeq: 2, prepassRan: false }));
+    expect(pass.stats.drawsLit).toBe(2);
+
+    pass.destroy();
+  });
+
   it('streams real published .glb models via setManifest() + ModelStore and draws directly from GPU buffers (#1434)', async () => {
     const repoRoot = resolve(import.meta.dirname, '../../../..');
     const manifestPath = resolve(repoRoot, 'assets/models/manifest.json');

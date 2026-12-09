@@ -48,4 +48,19 @@ describe('model.wgsl optimization invariants (#736, #1116)', () => {
     expect(MODEL_SHADER_WGSL).toContain('dist2 < MODEL_SPEC_MAX_DIST2');
     expect(MODEL_SHADER_WGSL).toContain('if (ndoth > 1e-3 && (ndoth > 0.30 || shininess < 20.0))');
   });
+
+  it('uses modelRoughness in close prepass, drops unused uv varying, and gates unused 3D noise', () => {
+    expect(MODEL_SHADER_WGSL).toContain('fn modelRoughness(');
+    expect(MODEL_SHADER_WGSL).toContain('return modelRoughness(s);');
+    expect(MODEL_SHADER_WGSL).toContain('if (st.x > 0.0)');
+    expect(MODEL_SHADER_WGSL).toContain('if (st.y > 0.0)');
+    expect(MODEL_SHADER_WGSL).toContain('if (st.z > 0.0)');
+    expect(MODEL_SHADER_WGSL).toContain('if (modelMaterial.dust.w != 0.0 && dustFacing > 0.0)');
+    expect(MODEL_SHADER_WGSL).toContain('modelMaterial.coverRamp.z > 0.0');
+    const voutIdx = MODEL_SHADER_WGSL.indexOf('struct ModelVOut');
+    const vsIdx = MODEL_SHADER_WGSL.indexOf('fn vs(');
+    const voutSection = MODEL_SHADER_WGSL.slice(voutIdx, vsIdx);
+    expect(voutSection).not.toContain('uv:');
+    expect(MODEL_SHADER_WGSL).not.toContain('out.uv =');
+  });
 });

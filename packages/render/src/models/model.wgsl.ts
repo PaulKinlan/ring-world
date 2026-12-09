@@ -188,7 +188,6 @@ struct ModelVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
   @location(1) normal: vec3<f32>,
-  @location(2) uv: vec2<f32>,
   @location(3) masks: vec4<f32>,
   @location(4) modelPos: vec3<f32>,
   @location(5) @interpolate(flat) inst: vec3<f32>, // keepLo, keepHi, tintSeed
@@ -203,7 +202,6 @@ fn vs(v: ModelVertexIn) -> ModelVOut {
   out.pos = frame.viewProj * vec4<f32>(placed.camRelPos, 1.0);
   out.camRelPos = placed.camRelPos;
   out.normal = placed.normal;
-  out.uv = v.uv;
   out.masks = v.masks;
   out.modelPos = v.position;
   out.inst = vec3<f32>(inst.keepLo, inst.keepHi, inst.tintSeed);
@@ -371,7 +369,7 @@ function buildShadingLookupWgsl(hasModelMaterial: boolean): string {
   if (dist2 >= MODEL_PREPASS_MAT_DIST2) {
     return modelRoughnessMacro(s);
   }
-  return modelSurface(s).roughness;`
+  return modelRoughness(s);`
     : '  return modelSurface(s).roughness;';
   return /* wgsl */ `
 ${macroHelpers}

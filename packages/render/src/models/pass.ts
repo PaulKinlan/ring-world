@@ -1196,12 +1196,22 @@ export class ModelPass implements FrameHookPass {
   ): number {
     let draws = 0;
     pass.setPipeline(solid);
+    if (fade === solid) {
+      // Depth 'equal' after the prepass shares one pipeline for solid and fading copies, whose
+      // classes (C_SOLID_VISIBLE..C_FADE_OTHER_VISIBLE) sit contiguously in each (m, lod) bucket.
+      for (let m = 0; m <= this.#maxModel; m++) {
+        for (let lod = 0; lod < MODEL_LOD_COUNT; lod++) {
+          draws += this.#drawRange(pass, m, lod, C_SOLID_VISIBLE, C_FADE_OTHER_VISIBLE);
+        }
+      }
+      return draws;
+    }
     for (let m = 0; m <= this.#maxModel; m++) {
       for (let lod = 0; lod < MODEL_LOD_COUNT; lod++) {
         draws += this.#drawRange(pass, m, lod, C_SOLID_VISIBLE, C_SOLID_VISIBLE);
       }
     }
-    if (fade !== solid) pass.setPipeline(fade);
+    pass.setPipeline(fade);
     for (let m = 0; m <= this.#maxModel; m++) {
       for (let lod = 0; lod < MODEL_LOD_COUNT; lod++) {
         draws += this.#drawRange(pass, m, lod, C_FADE_DOM_VISIBLE, C_FADE_OTHER_VISIBLE);
