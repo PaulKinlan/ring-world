@@ -107,11 +107,13 @@ export function bindAtlasChannel(
  * flushes any queued write, and releases the database handle.
  */
 export function attachAtlasStore(
-  app: Pick<App, 'spec' | 'sim'>,
+  app: Pick<App, 'spec' | 'sim' | 'onRingChange'>,
   opts: AttachAtlasStoreOptions = {},
 ): () => void {
   if (!app.spec || !app.sim) return () => {};
-  const activeKey = ringKey(app.spec);
+  const link = channelAtlasLink(app.sim);
+  let disposed = false;
+  let activeKey = ringKey(app.spec);
   let rejected = false;
   const store = createAtlasStore({
     ...opts,
@@ -121,11 +123,29 @@ export function attachAtlasStore(
     },
   });
   const initialSnapshot = opts.initialSnapshots?.get(activeKey) ?? opts.initialSnapshot ?? null;
-  const binding = bindAtlasChannel(channelAtlasLink(app.sim), activeKey, store, {
+  let binding = bindAtlasChannel(link, activeKey, store, {
     wasRejected: () => rejected,
     initialSnapshot,
   });
+
+  const offRing = app.onRingChange?.((next) => {
+    if (disposed) return;
+    const nextKey = ringKey(next.spec);
+    if (nextKey === activeKey) return;
+    binding.stop();
+    void store.flush();
+    activeKey = nextKey;
+    rejected = false;
+    binding = bindAtlasChannel(link, activeKey, store, {
+      wasRejected: () => rejected,
+      initialSnapshot: opts.initialSnapshots?.get(activeKey) ?? null,
+    });
+  });
+
   return () => {
+    if (disposed) return;
+    disposed = true;
+    offRing?.();
     binding.stop();
     void store.flush().finally(() => store.dispose());
   };

@@ -27,7 +27,13 @@ async function defaultGetGround(spec: RingSpec): Promise<GroundSampler> {
   if (typeof spec.seed !== 'bigint' || typeof spec.ringClass !== 'string') return FLAT_GROUND;
   let cached = groundCache.get(spec);
   if (!cached) {
-    worldgenModulePromise ??= import('@arcward/worldgen');
+    if (!worldgenModulePromise) {
+      const pending = import('@arcward/worldgen').catch((err) => {
+        if (worldgenModulePromise === pending) worldgenModulePromise = undefined;
+        throw err;
+      });
+      worldgenModulePromise = pending;
+    }
     const { groundFor, ringContext } = await worldgenModulePromise;
     cached = groundFor(ringContext(spec));
     groundCache.set(spec, cached);

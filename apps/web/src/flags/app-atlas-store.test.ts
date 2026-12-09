@@ -2,8 +2,8 @@ import type { AtlasSnapshot, MainToSim, SimToMain } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import { Channel } from '@arcward/transport';
 import { describe, expect, it, vi } from 'vitest';
-import type { App } from '../app.ts';
-import { type AtlasSimLink, bindAtlasChannel } from '../atlas-store/boot.ts';
+import type { App, AppRingUpdate } from '../app.ts';
+import { type AtlasSimLink, attachAtlasStore, bindAtlasChannel } from '../atlas-store/boot.ts';
 import type { AtlasStore } from '../atlas-store/store.ts';
 import { buildRing } from '../world.ts';
 import flag from './app-atlas-store.ts';
@@ -127,5 +127,45 @@ describe('app-atlas-store synchronous early listener (#576)', () => {
     await b4.ready;
     expect(other.saved).toEqual([]);
     b4.stop();
+  });
+
+  it('rebinds attachAtlasStore on app.onRingChange so swapped rings load and save cleanly (#898)', async () => {
+    const { spec: smallSpec } = buildRing('amber-hollow', { ringClass: 'small' });
+    const { spec: bishopSpec } = buildRing('amber-hollow', { ringClass: 'bishop' });
+    const { port1, port2 } = new MessageChannel();
+    const mainSim = new Channel<SimToMain, MainToSim>(port1);
+    const workerSim = new Channel<MainToSim, SimToMain>(port2);
+    const loadMessages: MainToSim[] = [];
+    workerSim.on('loadAtlas', (msg) => loadMessages.push(msg));
+
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+    const app: Pick<App, 'spec' | 'sim' | 'onRingChange'> = {
+      spec: smallSpec,
+      sim: mainSim,
+      onRingChange(listener) {
+        ringListeners.add(listener);
+        return () => ringListeners.delete(listener);
+      },
+    };
+
+    const detach = attachAtlasStore(app, { indexedDB: null, eventTarget: null });
+    await vi.waitFor(() => {
+      expect(loadMessages).toHaveLength(1);
+    });
+    expect(ringListeners.size).toBe(1);
+
+    // Trigger live ring swap -> attachAtlasStore must rebind and dispatch a fresh loadAtlas for bishopSpec.
+    const update = { spec: bishopSpec } as unknown as AppRingUpdate;
+    for (const fn of ringListeners) fn(update);
+
+    await vi.waitFor(() => {
+      expect(loadMessages).toHaveLength(2);
+    });
+    expect(loadMessages[1]).toEqual({ v: 1, type: 'loadAtlas', snapshot: null });
+
+    detach();
+    expect(ringListeners.size).toBe(0);
+    mainSim.close();
+    workerSim.close();
   });
 });

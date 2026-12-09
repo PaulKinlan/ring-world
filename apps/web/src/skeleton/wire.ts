@@ -114,7 +114,13 @@ export function startSkeleton(
     applied,
     stop() {
       stopped = true;
-      for (const s of stops.splice(0).reverse()) s();
+      for (const s of stops.splice(0).reverse()) {
+        try {
+          s();
+        } catch (e) {
+          obs.error(e, { kind: 'skeleton.stop' });
+        }
+      }
       app.stop();
     },
   };

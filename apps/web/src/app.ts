@@ -275,6 +275,8 @@ export function startApp(opts: AppOptions): App {
   let exitInputPointerLock: (() => void) | undefined;
   let clearPendingUrlSync: (() => void) | undefined;
   let sendRingUpdate: ((next: AppRingUpdate) => void) | undefined;
+  let abortStartView: (() => void) | undefined;
+  let ringGen = 0;
   let viewReader: SnapshotViews | undefined;
   let lastView: AppViewSnapshot | null = null;
   let lastLiveSwapTick = -1;
@@ -430,6 +432,9 @@ export function startApp(opts: AppOptions): App {
     },
     updateRing(next: AppRingUpdate): void {
       if (stopped || !app.spec) return;
+      ringGen += 1;
+      abortStartView?.();
+      abortStartView = undefined;
       app.spec = next.spec;
       app.address = next.address;
       clearPendingUrlSync?.();
@@ -477,11 +482,24 @@ export function startApp(opts: AppOptions): App {
     stop() {
       if (stopped) return;
       stopped = true;
+      abortStartView = undefined;
       pendingSwapTarget = null;
       emitSize = undefined;
       viewReader = undefined;
-      for (const s of stops.splice(0).reverse()) s();
-      for (const w of live.splice(0)) w.terminate();
+      for (const s of stops.splice(0).reverse()) {
+        try {
+          s();
+        } catch (e) {
+          obs.error(e, { kind: 'app.stop' });
+        }
+      }
+      for (const w of live.splice(0)) {
+        try {
+          w.terminate();
+        } catch {
+          // Ignore terminate failures so all remaining workers still shut down.
+        }
+      }
       started.resolve(false);
     },
   };
@@ -661,8 +679,8 @@ export function startApp(opts: AppOptions): App {
         { v: 1, type: 'init', flags, snapshots, snapshotPort: simRender.port1, obs: simObs },
         [simRender.port1, simObs],
       );
-      const sendRing = (p: Place) => {
-        if (stopped) return;
+      const sendRing = (p: Place, expectedRingGen = ringGen) => {
+        if (stopped || ringGen !== expectedRingGen) return;
         const activeSpec = app.spec ?? spec;
         const timeS = app.address.t !== undefined ? timeForT(activeSpec, p.pos, app.address.t) : 0;
         lastView = {
@@ -707,21 +725,33 @@ export function startApp(opts: AppOptions): App {
       if (app.address.sector === undefined && place.altM === undefined) {
         // Run the start-view search lazily in a one-shot worker so module boot neither parses
         // worldgen/sim nor builds province water networks on the main thread (#277, #370).
+        const startGen = ringGen;
         const startViewAbort = new AbortController();
-        stops.push(() => startViewAbort.abort());
+        const cancelStartView = () => startViewAbort.abort();
+        abortStartView = cancelStartView;
+        stops.push(cancelStartView);
         ringSent = import('./integration/start-view-client.ts')
-          .then(({ findStartPlace }) =>
-            findStartPlace(spec, place, app.address.look !== undefined, {
+          .then(({ findStartPlace }) => {
+            if (stopped || ringGen !== startGen) return null;
+            return findStartPlace(spec, place, app.address.look !== undefined, {
               signal: startViewAbort.signal,
-            }),
-          )
-          .then(sendRing, (e) => {
-            if (stopped) return;
-            obs.error(e, { kind: 'boot.start-view' });
-            sendRing(place);
-          });
+            });
+          })
+          .then(
+            (found) => {
+              if (abortStartView === cancelStartView) abortStartView = undefined;
+              if (!found || stopped || ringGen !== startGen) return;
+              sendRing(found, startGen);
+            },
+            (e) => {
+              if (abortStartView === cancelStartView) abortStartView = undefined;
+              if (stopped || ringGen !== startGen) return;
+              obs.error(e, { kind: 'boot.start-view' });
+              sendRing(place, startGen);
+            },
+          );
       } else {
-        sendRing(place);
+        sendRing(place, ringGen);
       }
 
       for (let i = 0; i < genCount; i++) {
@@ -887,7 +917,11 @@ export function readAddress(
 }
 
 function readCookie(): string {
-  return (globalThis as { document?: { cookie: string } }).document?.cookie ?? '';
+  try {
+    return (globalThis as { document?: { cookie: string } }).document?.cookie ?? '';
+  } catch {
+    return '';
+  }
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve(v: T): void } {
