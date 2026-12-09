@@ -57,12 +57,24 @@ function fakeView(overrides: Partial<ViewState> = {}): ViewState {
 }
 
 function makeFakeDevice(
-  opts: { failOnBuffer?: number; failOnTexture?: number; failOnTextureLabel?: string } = {},
+  opts: {
+    failOnBuffer?: number;
+    failOnTexture?: number;
+    failOnTextureLabel?: string;
+    deferAsyncPipeline?: boolean;
+    failSpecPipeline?: boolean;
+    syncOnly?: boolean;
+  } = {},
 ) {
   let buffersCreated = 0;
   let texturesCreated = 0;
   const destroyed: string[] = [];
   const boundGroups: number[] = [];
+  const layoutEntries: GPUBindGroupLayoutDescriptor['entries'][] = [];
+  const pipelineCalls: { label?: string; async: boolean }[] = [];
+  const setPipelines: unknown[] = [];
+  const pendingResolvers: Array<{ resolve: (p: unknown) => void; reject: (e: unknown) => void }> =
+    [];
   let writeBufferCalls = 0;
   let beginPassCalls = 0;
   let drawCalls = 0;
@@ -76,10 +88,34 @@ function makeFakeDevice(
       writeTexture: () => {},
     },
     createShaderModule: () => ({}),
-    createBindGroupLayout: () => ({}),
+    createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+      if (desc.label === 'world-markings') {
+        layoutEntries.push(desc.entries);
+      }
+      return {};
+    },
     createPipelineLayout: () => ({}),
-    createRenderPipeline: () => ({}),
-    createRenderPipelineAsync: async () => ({}),
+    createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+      pipelineCalls.push({ label: desc.label, async: false });
+      return { label: desc.label ?? 'sync' };
+    },
+    ...(opts.syncOnly
+      ? {}
+      : {
+          createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+            pipelineCalls.push({ label: desc.label, async: true });
+            const pipe = { label: desc.label ?? 'async' };
+            if (opts.deferAsyncPipeline && desc.label !== 'world-markings') {
+              return new Promise((resolve, reject) => {
+                pendingResolvers.push({ resolve: () => resolve(pipe), reject });
+              });
+            }
+            if (opts.failSpecPipeline && desc.label !== 'world-markings') {
+              return Promise.reject(new Error(`spec fail ${desc.label}`));
+            }
+            return Promise.resolve(pipe);
+          },
+        }),
     createSampler: () => ({}),
     createBindGroup: () => {
       bindGroupCalls++;
@@ -117,7 +153,9 @@ function makeFakeDevice(
     beginRenderPass: () => {
       beginPassCalls++;
       return {
-        setPipeline: () => {},
+        setPipeline: (p: unknown) => {
+          setPipelines.push(p);
+        },
         setBindGroup: (index: number) => {
           boundGroups.push(index);
         },
@@ -134,6 +172,10 @@ function makeFakeDevice(
     encoder,
     destroyed,
     boundGroups,
+    layoutEntries,
+    pipelineCalls,
+    setPipelines,
+    pendingResolvers,
     stats: () => ({ writeBufferCalls, beginPassCalls, drawCalls, bindGroupCalls }),
   };
 }
@@ -578,5 +620,137 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     expect(dsAtt?.depthReadOnly).toBe(true);
     expect(dsAtt?.view).toBeUndefined();
     pass.destroy();
+  });
+
+  it('exposes WM_HAS_* overrides, enforces #5060 VERTEX|FRAGMENT visibility, and caches lazy specialized pipelines safely (#736, #5060)', async () => {
+    expect(decalBodyWgsl).toContain('override WM_HAS_NR: bool = true;');
+    expect(decalBodyWgsl).toContain('override WM_HAS_EMISSIVE: bool = true;');
+    expect(decalBodyWgsl).toContain('override WM_HAS_DIST_FADE: bool = true;');
+    expect(decalBodyWgsl).toContain('out.clipPos.z += zFence;');
+
+    // 1. Deferred async specialization: draws with default fallback until compiled, deduplicates in-flight warms, and swaps cleanly.
+    const fake = makeFakeDevice({ deferAsyncPipeline: true });
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+
+    // Bindings 2 (depthTex) and 3 (normalRoughTex) include VERTEX visibility for #5060 TBDR fence.
+    const entries = [...(fake.layoutEntries[0] ?? [])];
+    expect(entries.find((e) => e.binding === 2)?.visibility).toBe(
+      GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+    );
+    expect(entries.find((e) => e.binding === 3)?.visibility).toBe(
+      GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+    );
+
+    const ochreItem: WorldMarkingRenderItem = {
+      id: 'ochre-near',
+      pos: { ts0: 0, s: 10, u: 0, h: 2 },
+      normal: [-1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 0.5,
+      stampId: 'arrow',
+      pigment: 'ochre',
+      weathering: 0,
+    };
+    const sporeFarItem: WorldMarkingRenderItem = {
+      id: 'spore-far',
+      pos: { ts0: 0, s: 135, u: 0, h: 2 },
+      normal: [-1, 0, 0],
+      tangent: [0, 1, 0],
+      radiusM: 0.5,
+      stampId: 'handprint',
+      pigment: 'spore-ink',
+      weathering: 0,
+    };
+    pass.setMarkings([ochreItem]);
+
+    const ctx: FrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      view: fakeView(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      quality: 'high',
+      timeS: 10,
+    };
+
+    // Frame 1 & 2 before resolve: M1 + non-emissive + close -> specKey=0, deduped to 1 async compile, draws with base fallback.
+    pass.encode(ctx);
+    pass.encode(ctx);
+    expect(pass.lastSpecKey).toBe(0);
+    expect(fake.pipelineCalls).toHaveLength(2);
+    expect(fake.setPipelines[0]).toEqual({ label: 'world-markings' });
+    expect(fake.setPipelines[1]).toEqual({ label: 'world-markings' });
+
+    // Resolve spec.0 -> subsequent frames switch to world-markings.spec.0.
+    fake.pendingResolvers[0]?.resolve(undefined);
+    await Promise.resolve();
+    pass.encode(ctx);
+    expect(fake.setPipelines[2]).toEqual({ label: 'world-markings.spec.0' });
+
+    // HiFi + spore-ink + horizon distance -> specKey = 1 | 2 | 4 = 7 (already compiled at init!).
+    pass.setMarkings([sporeFarItem]);
+    pass.encode({
+      ...ctx,
+      targets: {
+        views: { normalRoughness: {} as GPUTextureView },
+        textures: {},
+        internalWidth: 1280,
+        internalHeight: 720,
+        outputWidth: 1280,
+        outputHeight: 720,
+        requestDepthCopy: () => {},
+      },
+    } as HifiFrameContext);
+    expect(pass.lastSpecKey).toBe(7);
+    expect(fake.pipelineCalls).toHaveLength(2);
+    expect(fake.setPipelines[3]).toEqual({ label: 'world-markings' });
+
+    // 2. Stale async specialization resolving after destroy() is ignored cleanly.
+    pass.setMarkings([ochreItem]);
+    pass.encode({
+      ...ctx,
+      targets: {
+        views: { normalRoughness: {} as GPUTextureView },
+        textures: {},
+        internalWidth: 1280,
+        internalHeight: 720,
+        outputWidth: 1280,
+        outputHeight: 720,
+        requestDepthCopy: () => {},
+      },
+    } as HifiFrameContext); // triggers specKey = 1
+    expect(fake.pendingResolvers).toHaveLength(2);
+    pass.destroy();
+    fake.pendingResolvers[1]?.resolve(undefined);
+    await Promise.resolve();
+    pass.encode(ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+
+    // 3. Rejection latches failure without throwing or retrying every frame, and syncOnly compiles synchronously.
+    const failFake = makeFakeDevice({ failSpecPipeline: true });
+    const failPass = createWorldMarkingsPass();
+    await failPass.init(failFake.device, ring);
+    failPass.setMarkings([ochreItem]);
+    failPass.encode({ ...ctx, device: failFake.device, encoder: failFake.encoder });
+    await Promise.resolve();
+    await Promise.resolve();
+    failPass.encode({ ...ctx, device: failFake.device, encoder: failFake.encoder });
+    expect(failFake.pipelineCalls).toHaveLength(2); // 1 base + 1 latched spec attempt
+    failPass.destroy();
+
+    const syncFake = makeFakeDevice({ syncOnly: true });
+    const syncPass = createWorldMarkingsPass();
+    await syncPass.init(syncFake.device, ring);
+    syncPass.setMarkings([ochreItem]);
+    syncPass.encode({ ...ctx, device: syncFake.device, encoder: syncFake.encoder });
+    expect(syncFake.setPipelines[0]).toEqual({ label: 'world-markings.spec.0' });
+    syncPass.destroy();
   });
 });
