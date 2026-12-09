@@ -1,4 +1,4 @@
-// Real Chromium DOM, SVG guides, Canvas2D PNG export & WCAG 2.2 AA tests for `?flags=photo-studio` (#3305).
+// Real Chromium DOM, SVG guides, Canvas2D PNG export & WCAG 2.2 AA tests for `?flags=photo-studio` (v2, #3698).
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
@@ -66,8 +66,13 @@ function makeTestSourceFrame(width = 640, height = 360): CapturedFrame {
 function makeFakeApp(): App {
   const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
   return {
-    spec: { ...spec, ends: 'caps', bands: 6 },
-    address: { ring: 'amber-hollow', overrides: {}, flags: [PHOTO_STUDIO_FLAG] },
+    spec: { ...spec, ends: 'caps', bands: 6, generator: 'alpine-fjord-v1' },
+    address: {
+      ring: 'amber-hollow',
+      gen: 'alpine-fjord-v1',
+      overrides: {},
+      flags: [PHOTO_STUDIO_FLAG],
+    },
     flags: [PHOTO_STUDIO_FLAG],
     sim: { send() {} },
     readLiveView: () => ({
@@ -119,23 +124,51 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     expect(activeCtrl.state.open).toBe(true);
     expect(panel?.hidden).toBe(false);
 
-    // Toggle Rule-of-Thirds & Golden Spiral guides (pointer-events: none).
+    // Toggle Rule-of-Thirds, Golden Spiral & Horizon Crosshair guides (pointer-events: none + explicit SVG display="none").
+    const thirdsEl = document.querySelector<SVGSVGElement>('[data-guide-svg="thirds"]');
+    const spiralEl = document.querySelector<SVGSVGElement>('[data-guide-svg="golden-spiral"]');
+    const crosshairEl = document.querySelector<SVGSVGElement>(
+      '[data-guide-svg="horizon-crosshair"]',
+    );
+
     document.querySelector<HTMLButtonElement>('button[data-guide="thirds"]')?.click();
     expect(stage?.hidden).toBe(false);
     expect(stage ? getComputedStyle(stage).pointerEvents : '').toBe('none');
-    expect(document.querySelector('[data-guide-svg="thirds"]')?.hasAttribute('hidden')).toBe(false);
-    expect(document.querySelector('[data-guide-svg="golden-spiral"]')?.hasAttribute('hidden')).toBe(
-      true,
-    );
+    expect(thirdsEl?.hasAttribute('hidden')).toBe(false);
+    expect(thirdsEl ? getComputedStyle(thirdsEl).display : '').not.toBe('none');
+    expect(spiralEl?.getAttribute('display')).toBe('none');
+    expect(spiralEl ? getComputedStyle(spiralEl).display : '').toBe('none');
+    expect(crosshairEl?.getAttribute('display')).toBe('none');
+    expect(crosshairEl ? getComputedStyle(crosshairEl).display : '').toBe('none');
 
     document.querySelector<HTMLButtonElement>('button[data-guide="golden-spiral"]')?.click();
-    expect(document.querySelector('[data-guide-svg="golden-spiral"]')?.hasAttribute('hidden')).toBe(
-      false,
-    );
+    expect(spiralEl?.hasAttribute('hidden')).toBe(false);
+    expect(spiralEl?.hasAttribute('display')).toBe(false);
+    expect(thirdsEl?.getAttribute('display')).toBe('none');
 
-    // Switch to 21:9 Cinema and export unstamped PNG -> exact 21:9 dimensions & ZERO guide pixels!
+    document.querySelector<HTMLButtonElement>('button[data-guide="horizon-crosshair"]')?.click();
+    expect(crosshairEl?.hasAttribute('hidden')).toBe(false);
+    expect(crosshairEl?.hasAttribute('display')).toBe(false);
+    expect(crosshairEl ? getComputedStyle(crosshairEl).display : '').not.toBe('none');
+    expect(spiralEl?.getAttribute('display')).toBe('none');
+
+    // Verify all 5 lighting presets incl. Twilight + default OFF Metadata Stamp role="switch".
+    const twilightBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-lighting="twilight"]',
+    );
+    expect(twilightBtn).not.toBeNull();
+    twilightBtn?.click();
+    expect(activeCtrl.state.lighting).toBe('twilight');
+
+    const stampSwitch = document.querySelector<HTMLButtonElement>(
+      'button[data-action="toggle-stamp"]',
+    );
+    expect(stampSwitch?.getAttribute('role')).toBe('switch');
+    expect(stampSwitch?.getAttribute('aria-checked')).toBe('false');
+    expect(activeCtrl.state.stampEnabled).toBe(false);
+
+    // Switch to 21:9 Cinema and export default unstamped PNG -> exact 21:9 dimensions & ZERO guide pixels!
     document.querySelector<HTMLButtonElement>('button[data-aspect="21:9"]')?.click();
-    activeCtrl.setStampEnabled(false);
     const unstamped = await activeCtrl.capturePostcard();
     expect(unstamped).not.toBeNull();
     expect(unstamped?.width).toBe(640);
@@ -152,14 +185,19 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     ).data;
     expect(Array.from(midPx ?? [])).toEqual([0x33, 0x66, 0x99, 255]);
 
-    // Enable Clean Postcard Stamp and export 1:1 Square -> exact 360x360 with dark stamp box in bottom-left!
+    // Toggle Metadata Stamp ON via switch click and export 1:1 Square -> exact 360x360 with rich stamp box!
     document.querySelector<HTMLButtonElement>('button[data-aspect="1:1"]')?.click();
-    activeCtrl.setStampEnabled(true);
+    stampSwitch?.click();
+    expect(stampSwitch?.getAttribute('aria-checked')).toBe('true');
     const stamped = await activeCtrl.capturePostcard();
     expect(stamped?.width).toBe(360);
     expect(stamped?.height).toBe(360);
     expect(stamped?.stamp.habitatPreset).toBe("O'Neill Cylinder · 3+3 Windows");
+    expect(stamped?.stamp.generatorLabel).toBe('Alpine Fjord');
     expect(stamped?.stamp.altitudeLabel).toBe('320 m AGL');
+    expect(stamped?.stamp.gravityLabel).toMatch(/^\d+\.\d{2} g$/);
+    expect(stamped?.stamp.localTimeLabel).toBe('18:50 LT');
+    expect(stamped?.stamp.captionLine).toContain('Alpine Fjord');
     const stampedCtx = stamped?.canvas.getContext('2d');
     const stampCornerPx = stampedCtx?.getImageData(24, 360 - 24, 1, 1).data;
     // Stamp dark ribbon reduces blue channel significantly below pure sky #336699 (0x99 = 153).
