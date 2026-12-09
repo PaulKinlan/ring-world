@@ -25,7 +25,6 @@ import {
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
-  TILE_LEVELS,
   TILE_QUADS,
   type TileData,
   type TileKey,
@@ -52,6 +51,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   GpuTileCache,
@@ -82,6 +82,7 @@ import {
 import {
   createSelectScratch,
   MAX_TILE_LEVEL,
+  maxTerrainLevelForCircumference,
   type SelectedTile,
   type SelectParams,
   selectTilesInto,
@@ -498,8 +499,8 @@ struct PrepassVOut {
   @location(3) detailCoord: vec2<f32>,
   // xyz: cosTheta, sinTheta, morph
   @location(4) cylAndMorph: vec3<f32>,
-  // xy: waterClearanceM, waterMask
-  @location(5) waterState: vec2<f32>,
+  // xy: waterClearanceM, waterMask; z: unwrapped Option B cylinder sBandCoord
+  @location(5) waterState: vec3<f32>,
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
   @location(7) prevClip: vec4<f32>,
 };
@@ -514,7 +515,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   out.parentUv = base.parentUv;
   out.detailCoord = base.detailCoord;
   out.cylAndMorph = base.cylAndMorph.xyz;
-  out.waterState = base.waterState.xy;
+  out.waterState = vec3<f32>(base.waterState.xy, base.waterState.w);
   out.layerInfo = base.layerInfo;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   return out;
@@ -528,7 +529,8 @@ struct PrepassOut {
 struct PrepassFarVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) prevClip: vec4<f32>,
-  @location(1) cylCosSin: vec2<f32>,
+  // xy: cylCosSin, z: unwrapped Option B cylinder sBandCoord
+  @location(1) cylCosSin: vec3<f32>,
 };
 
 @vertex
@@ -537,12 +539,18 @@ fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOu
   var out: PrepassFarVOut;
   out.pos = base.pos;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
-  out.cylCosSin = base.cylAndMorph.xy;
+  out.cylCosSin = vec3<f32>(base.cylAndMorph.xy, base.waterState.w);
   return out;
 }
 
 @fragment
 fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
+  if (terrain.detail.z > 0.0) {
+    let wPhase = fract(in.cylCosSin.z);
+    if (wPhase > 0.5125 && wPhase < 0.9875) {
+      discard;
+    }
+  }
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   var motionUv = vec2<f32>(2.0, 2.0);
@@ -561,12 +569,18 @@ fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
 @fragment
 fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   let surfacesOn = surfaceMat.flags.x > 0.0;
-  // Derivatives must be evaluated in uniform control flow before non-uniform distance early-out.
+  // Derivatives must be evaluated in uniform control flow before non-uniform distance early-out or discard.
   var surfDx = vec2<f32>(0.0);
   var surfDy = vec2<f32>(0.0);
   if (surfacesOn) {
     surfDx = dpdx(in.detailCoord);
     surfDy = dpdy(in.detailCoord);
+  }
+  if (terrain.detail.z > 0.0) {
+    let wPhase = fract(in.waterState.z);
+    if (wPhase > 0.5125 && wPhase < 0.9875) {
+      discard;
+    }
   }
 
   // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
@@ -834,6 +848,7 @@ export class TerrainPass implements RenderPass {
   readonly #midCoarseDraws: ResolvedDrawTile[] = [];
   readonly #farCoarseDraws: ResolvedDrawTile[] = [];
   readonly #selectParams: SelectParams;
+  #rootLevel = MAX_TILE_LEVEL;
   #hasPrevCam = false;
   #prevCamTimeS = 0;
   #velS = 0;
@@ -1400,6 +1415,7 @@ export class TerrainPass implements RenderPass {
 
   setRing(ring: RingSpec, ringKey?: RingKey): void {
     this.#ring = ring;
+    this.#rootLevel = maxTerrainLevelForCircumference(ring.circumferenceM);
     if (ringKey !== undefined) this.#explicitRingKey = ringKey;
     const nextKey = this.#explicitRingKey ?? computeRingKey(ring);
     if (nextKey !== this.#ringKey) {
@@ -1736,10 +1752,13 @@ export class TerrainPass implements RenderPass {
     // large absolute camera u in float32 (preserves sub-mm precision even at u = 4e8 m).
     if (this.#paramsBuffer) {
       const halfW = ctx.ring.widthM * 0.5;
+      const bandPairs = windowBandPairCount(ctx.ring);
       this.#paramsData[0] = -halfW - ctx.view.u;
       this.#paramsData[1] = halfW - ctx.view.u;
       this.#paramsData[2] = ctx.ring.rimWallHeightM;
       this.#paramsData[3] = WATER_LEVEL_M;
+      this.#paramsData[10] = bandPairs;
+      this.#paramsData[11] = bandPairs > 0 && C > 0 ? bandPairs / C : 0;
       device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
@@ -1859,9 +1878,10 @@ export class TerrainPass implements RenderPass {
       const parentIsCoarseFlag = k.level + 1 >= coarseMinLevel ? 0x20000000 : 0;
       const residentIsCoarseFlag = d.residentLevel >= coarseMinLevel ? 0x10000000 : 0;
       let packedParent = (isCoarseFlag | parentIsCoarseFlag | residentIsCoarseFlag) >>> 0;
+      const rootLevel = maxTerrainLevelForCircumference(C);
       if (
         d.residentLevel === k.level &&
-        k.level < TILE_LEVELS - 1 &&
+        k.level < rootLevel &&
         sel.distanceM + edgeM * Math.SQRT2 >= sel.morphStart
       ) {
         probe.level = k.level + 1;
@@ -2028,10 +2048,15 @@ export class TerrainPass implements RenderPass {
 
   #uploadParams(ring: RingSpec): void {
     const halfW = ring.widthM * 0.5;
+    const bandPairs = windowBandPairCount(ring);
+    const circ = ring.circumferenceM;
     this.#paramsData[0] = -halfW;
     this.#paramsData[1] = halfW;
     this.#paramsData[2] = ring.rimWallHeightM;
     this.#paramsData[3] = WATER_LEVEL_M;
+    this.#paramsData[10] = bandPairs;
+    this.#paramsData[11] =
+      bandPairs > 0 && Number.isFinite(circ) && circ > 0 ? bandPairs / circ : 0;
     if (this.#device && this.#paramsBuffer) {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
@@ -2052,7 +2077,8 @@ export class TerrainPass implements RenderPass {
     let curLevel = level;
     let curTs = ts;
     let curTu = tu;
-    while (curLevel < TILE_LEVELS) {
+    const rootLevel = this.#rootLevel;
+    while (curLevel <= rootLevel) {
       if (pool.getKnownHeightBoundsByCoords(curLevel, curTs, curTu, ringKey, this.#boundsScratch)) {
         // Exact tile pads for skirts/morph variance so steep coastal/ridge tiles near frustum
         // edges are never falsely culled (#1055); coarser ancestor adds a margin for omitted octaves.
@@ -2293,14 +2319,15 @@ export class TerrainPass implements RenderPass {
       outCount++;
     };
 
-    // 1. Pre-seed surrounding MAX_TILE_LEVEL roots so rapid 90/180-deg whips never show holes.
+    // 1. Pre-seed surrounding root-level tiles so rapid 90/180-deg whips never show holes.
     const C = ctx.ring.circumferenceM;
     const halfW = ctx.ring.widthM * 0.5;
-    const rootEdge = tileEdgeM(MAX_TILE_LEVEL);
-    const nRootAround = tilesAround(MAX_TILE_LEVEL, C);
+    const rootLevel = maxTerrainLevelForCircumference(C);
+    const rootEdge = tileEdgeM(rootLevel);
+    const nRootAround = tilesAround(rootLevel, C);
     const camRootTs = wrapTs(
-      Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << MAX_TILE_LEVEL)),
-      MAX_TILE_LEVEL,
+      Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << rootLevel)),
+      rootLevel,
       C,
     );
     const camRootTu = Math.floor(cam.u / rootEdge);
@@ -2310,9 +2337,9 @@ export class TerrainPass implements RenderPass {
     const spanTuEnd = Math.min(maxRimTu, camRootTu + 2);
     const spanTs = Math.min(2, Math.floor((nRootAround - 1) * 0.5));
     for (let dts = -spanTs; dts <= spanTs; dts++) {
-      const rts = wrapTs(camRootTs + dts, MAX_TILE_LEVEL, C);
+      const rts = wrapTs(camRootTs + dts, rootLevel, C);
       for (let rtu = spanTuStart; rtu <= spanTuEnd; rtu++) {
-        emit(MAX_TILE_LEVEL, rts, rtu, 1 + Math.abs(dts) * 100, 1_000, 1);
+        emit(rootLevel, rts, rtu, 1 + Math.abs(dts) * 100, 1_000, 1);
       }
     }
 
@@ -2392,7 +2419,8 @@ export class TerrainPass implements RenderPass {
     const carry = Math.floor(cam.s / TILE_BASE_M);
     const baseTs0 = cam.ts0 + carry;
     const probe = this.#probeKey;
-    for (let level = 0; level < TILE_LEVELS; level++) {
+    const rootLevel = maxTerrainLevelForCircumference(circumferenceM);
+    for (let level = 0; level <= rootLevel; level++) {
       const edge = tileEdgeM(level);
       probe.level = level;
       probe.ts = wrapTs(Math.floor(baseTs0 / (1 << level)), level, circumferenceM);

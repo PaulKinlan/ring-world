@@ -151,4 +151,31 @@ describe('horizon-skirt geometry', () => {
     expect(out[17]).toBe(0);
     expect(out[18]).toBe(0.5);
   });
+
+  it('packs Option B O-Neill window bandPairs into out[20] while keeping open rings and Option A at 0 (#2219)', () => {
+    const open = ringSpecFromName('amber-hollow', presets.small).spec;
+    const out = new Float32Array(SKIRT_UNIFORM_FLOATS);
+    packSkirtUniforms(open, { ts0: 0, s: 0, u: 0, h: 10 }, 64, 16, 4, out);
+    expect(out[20]).toBe(0);
+
+    const optA = {
+      ...open,
+      ends: 'caps' as const,
+      bands: 1,
+      radiusM: 3_200,
+      circumferenceM: 20_480,
+    };
+    packSkirtUniforms(optA, { ts0: 0, s: 0, u: 0, h: 10 }, 64, 16, 4, out);
+    expect(out[20]).toBe(0);
+
+    const optB = {
+      ...open,
+      ends: 'caps' as const,
+      bands: 6,
+      radiusM: 3_200,
+      circumferenceM: 20_480,
+    };
+    packSkirtUniforms(optB, { ts0: 0, s: 0, u: 0, h: 10 }, 64, 16, 4, out);
+    expect(out[20]).toBe(3);
+  });
 });
