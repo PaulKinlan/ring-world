@@ -7,7 +7,7 @@
 //   +x = +s (spinward tangent), +y = +u (across, parallel to axis), +z = +h (up toward axis).
 import { floorMod, type RingEnds, type RingSpec } from '@arcward/core';
 import { ringFraction } from '../frame/view.ts';
-import { isCappedCylinder, ringEndsOf, SKY_ENDCAP_SENTINEL } from './oneill.ts';
+import { encodeOneillWallSentinel, isCappedCylinder, ringEndsOf } from './oneill.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
@@ -280,7 +280,7 @@ export function writeSkyCameraUniforms(
     : Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0
       ? ring.rimWallHeightM
       : 0;
-  const wallOverR = capped ? SKY_ENDCAP_SENTINEL : wallH / R;
+  const wallOverR = capped ? encodeOneillWallSentinel(ring) : wallH / R;
   const airM = ringAirThicknessM(ring);
   const airOverR = airM / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);

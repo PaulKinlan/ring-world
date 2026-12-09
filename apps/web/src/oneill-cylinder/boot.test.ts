@@ -58,11 +58,17 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
     expect(oneillFlag.task).toBe('oneill-cylinder-renderer');
   });
 
-  it('parses ?cylinder= query overrides safely with rama default', () => {
+  it('parses ?cylinder= / ?preset= / ?bands= query overrides safely with rama default', () => {
     expect(resolveInitialCylinderSelection('')).toBe('rama');
     expect(resolveInitialCylinderSelection('?flags=oneill-cylinder')).toBe('rama');
     expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&cylinder=island-three')).toBe(
       'island-three',
+    );
+    expect(
+      resolveInitialCylinderSelection('?flags=oneill-cylinder&preset=island-three-banded'),
+    ).toBe('island-three-banded');
+    expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&ends=caps&bands=6')).toBe(
+      'island-three-banded',
     );
     expect(resolveInitialCylinderSelection('?cylinder=OPEN')).toBe('open');
     expect(resolveInitialCylinderSelection('?cylinder=unknown')).toBe('rama');
@@ -92,12 +98,14 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
     expect(first.look[0]).toBeCloseTo(Math.PI / 2, 5);
     expect(simSent).toContainEqual({ v: 1, type: 'setMode', mode: 'fly' });
 
-    ctrl.select('island-three');
+    ctrl.select('island-three-banded');
     expect(updates).toHaveLength(2);
     const second = updates[1] as AppRingUpdate;
     expect(isCappedCylinder(second.spec)).toBe(true);
     expect(second.spec.radiusM).toBe(3_200);
     expect(second.spec.widthM).toBe(32_000);
+    expect(second.spec.bands).toBe(6);
+    expect(second.spec.generator).toBe('oneill-banded-v1');
     expect(second.spec.oceanFraction).toBeGreaterThanOrEqual(0.85);
 
     ctrl.select('open');

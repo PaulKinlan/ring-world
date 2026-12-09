@@ -778,6 +778,24 @@ describe('SkyPass (WebGPU)', () => {
     const ramaOutside = (await captureFrame(r)).rgba;
     expect(ramaOutside.length).toBe(W * H * 4);
     expect(luma(px(ramaOutside, 2, 2))).toBeLessThan(30);
+
+    // Option B Island Three (bands = 6 -> 3 land + 3 window strips with 45° external solar mirrors):
+    // looking up across the cylinder overhead visibly opens window strips & bright mirror vs continuous Option A.
+    const banded = buildOneillCylinderRingSpec(base, 'island-three-banded');
+    r.setRing(islandThree);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayS * 0.42 },
+      true,
+    );
+    const optA = (await captureFrame(r)).rgba;
+
+    r.setRing(banded);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayS * 0.42 },
+      true,
+    );
+    const optB = (await captureFrame(r)).rgba;
+    expect(diffFraction(optA, optB, 10)).toBeGreaterThan(0.1);
   });
 });
 

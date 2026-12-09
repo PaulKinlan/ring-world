@@ -378,6 +378,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // --- 2. Analytic rim walls (ends === 'rim') or closed end-cap discs (ends === 'caps', #2219) ---
   let isCapped = wallOverR < -0.5;
+  let bandPairs = select(0.0, floor(max(-wallOverR - 1.0 + 0.5, 0.0)), isCapped);
   var tWall: f32 = 1e20;
   var hitWall = false;
   var wallCov: f32 = 0.0;
@@ -694,6 +695,29 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         starCol * spec;
       surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(sL.z, 0.0));
       surfaceCov = bandCov;
+      if (isCapped && bandPairs >= 0.5) {
+        let winEval = evalOneillWindowBand(
+          dir,
+          rc,
+          u0OverR,
+          halfWOverR,
+          camSNorm,
+          tRing,
+          ringUNorm,
+          sNorm,
+          bandPairs,
+          pixAng,
+          localSkyLight,
+          starCol,
+          tintRGB,
+          surfaceCol,
+        );
+        surfaceCol = winEval.col;
+        surfaceCov = bandCov * winEval.cov;
+        if (winEval.isWindow) {
+          surfaceLit = localSkyLight;
+        }
+      }
     }
   }
 
