@@ -389,86 +389,109 @@ export class PostPass implements FrameHookPass {
     const artGrain = opts.artDials ? opts.artDials[ART_DIAL.grain] : 1;
     const dtS = this.#resolveDt(opts.dtS);
 
-    const autoExp = this.#dials.autoExposure;
-    if (autoExp) {
-      const eo = this.#exposureOpts;
-      eo.frameUniforms = opts.frameUniforms;
-      eo.sceneView = opts.sourceView;
-      eo.width = opts.sourceWidth;
-      eo.height = opts.sourceHeight;
-      eo.stride = histogramStrideForQuality(opts.quality, opts.sourceWidth, opts.sourceHeight);
-      eo.dtS = dtS;
-      eo.starAngularRadiusRad = this.#ring?.star.angularRadiusRad ?? 0;
-      eo.range = this.#range;
-      eo.config = this.#exposureConfig;
-      exposure.prepare(eo);
-    }
-
-    const pack = this.#packScratch;
-    pack.dials = this.#dials;
-    pack.whiteBalance = this.#whiteBalance;
-    pack.grainSeed = Number.isFinite(opts.frameIndex)
-      ? ((Math.trunc(opts.frameIndex) % 97) + 97) % 97
-      : 0;
-    pack.artDialBloom = artBloom;
-    pack.artDialGrain = artGrain;
-    pack.exposureCompensationStops = opts.exposureCompensationStops ?? 0;
-    pack.useFrameArtDials = opts.artDials === undefined;
-    pack.useFrameExposureComp = opts.exposureCompensationStops === undefined;
-    packTonemapParams(this.#tonemapParams, pack as PackTonemapInputs);
-    // reserved.z > 0.5 enables direct 1:1 textureLoad in fsTonemap (avoids 4-texel bilinear overhead).
-    this.#tonemapParams[30] =
-      opts.sourceWidth === opts.outputTexture.width &&
-      opts.sourceHeight === opts.outputTexture.height
-        ? 1
-        : 0;
-
-    const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
-    let bloomView: GPUTextureView;
-    if (bloomActive) {
-      const maxQuarterLevels = QUALITY_LEVEL_OF[opts.quality] === 'laptop' ? 3 : undefined;
-      bloomView = bloom.prepare(
-        opts.sourceView,
-        opts.sourceWidth,
-        opts.sourceHeight,
-        this.#fireflyStrength,
-        this.#bloomRadius,
-        opts.artDials === undefined ? opts.frameUniforms : null,
-        maxQuarterLevels,
-      );
-    } else {
-      bloom.releaseTargets();
-      bloomView = opts.sourceView;
-    }
-
-    // Combine histogram metering, adaptation, and the entire 6-level dual-filter bloom pyramid
-    // into one compute pass encoder (eliminates 12 per-pass encoder boundaries on tile GPUs).
-    if (autoExp || bloomActive) {
-      const computePass = opts.encoder.beginComputePass(this.#computePassDesc);
-      if (autoExp) exposure.encodeIntoPass(computePass);
-      if (bloomActive) bloom.encodeIntoPass(computePass);
-      computePass.end();
-    }
-
+    const eo = this.#exposureOpts;
     const to = this.#tonemapOpts;
-    to.frameUniforms = opts.frameUniforms;
-    to.sceneView = opts.sourceView;
-    to.bloomView = bloomView;
-    to.exposureStateBuffer = exposure.stateBuffer;
-    to.outputView = opts.outputView;
-    to.outputFormat = opts.outputFormat;
-    to.params = this.#tonemapParams;
-    tonemap.encode(opts.encoder, to as TonemapEncodeOptions);
+    try {
+      const autoExp = this.#dials.autoExposure;
+      if (autoExp) {
+        eo.frameUniforms = opts.frameUniforms;
+        eo.sceneView = opts.sourceView;
+        eo.width = opts.sourceWidth;
+        eo.height = opts.sourceHeight;
+        eo.stride = histogramStrideForQuality(opts.quality, opts.sourceWidth, opts.sourceHeight);
+        eo.dtS = dtS;
+        eo.starAngularRadiusRad = this.#ring?.star.angularRadiusRad ?? 0;
+        eo.range = this.#range;
+        eo.config = this.#exposureConfig;
+        exposure.prepare(eo);
+      }
 
-    runPostToneMapHooks(
-      this.#hooks,
-      opts.extraHooks,
-      opts.encoder,
-      opts.outputView,
-      opts.outputTexture,
-    );
-    this.#frameCounter++;
-    return true;
+      const pack = this.#packScratch;
+      pack.dials = this.#dials;
+      pack.whiteBalance = this.#whiteBalance;
+      pack.grainSeed = Number.isFinite(opts.frameIndex)
+        ? ((Math.trunc(opts.frameIndex) % 97) + 97) % 97
+        : 0;
+      pack.artDialBloom = artBloom;
+      pack.artDialGrain = artGrain;
+      pack.exposureCompensationStops = opts.exposureCompensationStops ?? 0;
+      pack.useFrameArtDials = opts.artDials === undefined;
+      pack.useFrameExposureComp = opts.exposureCompensationStops === undefined;
+      packTonemapParams(this.#tonemapParams, pack as PackTonemapInputs);
+      // reserved.z > 0.5 enables direct 1:1 textureLoad in fsTonemap (avoids 4-texel bilinear overhead).
+      this.#tonemapParams[30] =
+        opts.sourceWidth === opts.outputTexture.width &&
+        opts.sourceHeight === opts.outputTexture.height
+          ? 1
+          : 0;
+
+      const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
+      let bloomView: GPUTextureView;
+      if (bloomActive) {
+        const maxQuarterLevels = QUALITY_LEVEL_OF[opts.quality] === 'laptop' ? 3 : undefined;
+        bloomView = bloom.prepare(
+          opts.sourceView,
+          opts.sourceWidth,
+          opts.sourceHeight,
+          this.#fireflyStrength,
+          this.#bloomRadius,
+          opts.artDials === undefined ? opts.frameUniforms : null,
+          maxQuarterLevels,
+        );
+      } else {
+        bloom.releaseTargets();
+        bloomView = opts.sourceView;
+      }
+
+      // Combine histogram metering, adaptation, and the entire 6-level dual-filter bloom pyramid
+      // into one compute pass encoder (eliminates 12 per-pass encoder boundaries on tile GPUs).
+      if (autoExp || bloomActive) {
+        const computePass = opts.encoder.beginComputePass(this.#computePassDesc);
+        try {
+          if (autoExp) exposure.encodeIntoPass(computePass);
+          if (bloomActive) bloom.encodeIntoPass(computePass);
+        } finally {
+          computePass.end();
+        }
+      }
+
+      to.frameUniforms = opts.frameUniforms;
+      to.sceneView = opts.sourceView;
+      to.bloomView = bloomView;
+      to.exposureStateBuffer = exposure.stateBuffer;
+      to.outputView = opts.outputView;
+      to.outputFormat = opts.outputFormat;
+      to.params = this.#tonemapParams;
+      tonemap.encode(opts.encoder, to as TonemapEncodeOptions);
+
+      runPostToneMapHooks(
+        this.#hooks,
+        opts.extraHooks,
+        opts.encoder,
+        opts.outputView,
+        opts.outputTexture,
+      );
+      this.#frameCounter++;
+      return true;
+    } finally {
+      // Clear transient per-frame GPU handles so swapchain views/textures and command encoders
+      // are never retained on scratch structs across idle frames or resizes (#1265).
+      eo.frameUniforms = undefined as unknown as GPUBuffer;
+      eo.sceneView = undefined as unknown as GPUTextureView;
+      to.frameUniforms = undefined as unknown as GPUBuffer;
+      to.sceneView = undefined as unknown as GPUTextureView;
+      to.bloomView = undefined as unknown as GPUTextureView;
+      to.exposureStateBuffer = undefined as unknown as GPUBuffer;
+      to.outputView = undefined as unknown as GPUTextureView;
+      const so = this.#standaloneOpts;
+      so.encoder = undefined as unknown as GPUCommandEncoder;
+      so.frameUniforms = undefined as unknown as GPUBuffer;
+      so.sourceView = undefined as unknown as GPUTextureView;
+      so.outputView = undefined as unknown as GPUTextureView;
+      so.outputTexture = undefined as unknown as GPUTexture;
+      so.artDials = undefined;
+      so.extraHooks = undefined;
+    }
   }
 
   destroy(): void {

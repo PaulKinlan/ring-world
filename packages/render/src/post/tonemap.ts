@@ -633,12 +633,17 @@ export class PostToneMapStage {
       this.#bindGroups.set(opts.sceneView, cached);
     }
 
+    const pipe = this.#pipelineFor(opts.outputFormat);
     this.#attachment.view = opts.outputView;
     const pass = encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(this.#pipelineFor(opts.outputFormat));
-    pass.setBindGroup(0, cached.group);
-    pass.draw(3);
-    pass.end();
+    try {
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, cached.group);
+      pass.draw(3);
+    } finally {
+      pass.end();
+      this.#attachment.view = undefined as unknown as GPUTextureView;
+    }
   }
 
   destroy(): void {

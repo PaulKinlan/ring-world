@@ -741,8 +741,11 @@ export class ExposureStage {
     if (this.#destroyed) return;
     this.prepare(opts);
     const pass = encoder.beginComputePass(this.#histPassDesc);
-    this.encodeIntoPass(pass);
-    pass.end();
+    try {
+      this.encodeIntoPass(pass);
+    } finally {
+      pass.end();
+    }
   }
 
   destroy(): void {
