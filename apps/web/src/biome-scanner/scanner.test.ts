@@ -22,6 +22,7 @@ import {
   scanBiomeField,
   shouldIgnoreBiomeScannerHotkey,
 } from './scanner.ts';
+import { createBiomeScannerUi } from './ui.ts';
 
 class StubDoc extends EventTarget {
   activeElement: Element | null = null;
@@ -294,5 +295,99 @@ describe('biome-scanner field survey, sector log, #5106 guards & controller', ()
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(BIOME_SCANNER_FLAG);
     expect(allFlags().some((f) => f.name === BIOME_SCANNER_FLAG)).toBe(true);
     expect(biomeScannerFlag.configure).toBeUndefined();
+  });
+
+  it('isolates keydown propagation on mounted UI container except Escape and Shift+J', () => {
+    const createNode = () => {
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      const node = {
+        hidden: false,
+        textContent: '',
+        setAttribute(k: string, v: string) {
+          attrs.set(k, v);
+        },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        append() {},
+        appendChild() {},
+        replaceChildren() {},
+        remove() {},
+        addEventListener(t: string, fn: (ev: unknown) => void) {
+          const arr = listeners.get(t) ?? [];
+          arr.push(fn);
+          listeners.set(t, arr);
+        },
+        removeEventListener(t: string, fn: (ev: unknown) => void) {
+          listeners.set(
+            t,
+            (listeners.get(t) ?? []).filter((f) => f !== fn),
+          );
+        },
+        dispatchKey(ev: unknown) {
+          for (const fn of listeners.get('keydown') ?? []) fn(ev);
+        },
+      };
+      return node;
+    };
+    const rootRef: { current?: ReturnType<typeof createNode> } = {};
+    const body = {
+      appendChild(node: ReturnType<typeof createNode>) {
+        rootRef.current = node;
+      },
+    };
+    const stubDoc = {
+      head: { appendChild() {} },
+      body,
+      createElement: () => createNode(),
+    } as unknown as Document;
+
+    const ui = createBiomeScannerUi(stubDoc, {
+      onToggleOpen() {},
+      onScanHere() {},
+      onCopyNote() {},
+    });
+    const root = rootRef.current;
+    expect(root).toBeDefined();
+
+    let spaceStopped = false;
+    root?.dispatchKey({
+      code: 'Space',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      stopPropagation() {
+        spaceStopped = true;
+      },
+    });
+    expect(spaceStopped).toBe(true);
+
+    let shiftJStopped = false;
+    root?.dispatchKey({
+      code: BIOME_SCANNER_TOGGLE_KEY,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      stopPropagation() {
+        shiftJStopped = true;
+      },
+    });
+    expect(shiftJStopped).toBe(false);
+
+    let escapeStopped = false;
+    root?.dispatchKey({
+      code: 'Escape',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      stopPropagation() {
+        escapeStopped = true;
+      },
+    });
+    expect(escapeStopped).toBe(false);
+
+    ui.dispose();
   });
 });

@@ -1,4 +1,4 @@
-// Safe-DOM Field Analysis Visor UI (`0` `innerHTML`, `0` `!important`, #5106 compliant).
+// Safe-DOM Field Analysis Visor UI (createElement/textContent only, #5106 compliant).
 import { type BiomeFieldScan, MAX_SCANNED_SECTORS, type ScannedSectorEntry } from './scanner.ts';
 
 const STYLE_CSS = `
@@ -162,7 +162,7 @@ function makeEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-/** Mounts the safe-DOM Field Analysis Visor (`0` `innerHTML`). */
+/** Mounts the safe-DOM Field Analysis Visor (createElement/textContent only). */
 export function createBiomeScannerUi(doc: Document, cb: BiomeScannerUiCallbacks): BiomeScannerUi {
   const styleEl = doc.createElement('style');
   styleEl.textContent = STYLE_CSS;
@@ -172,6 +172,13 @@ export function createBiomeScannerUi(doc: Document, cb: BiomeScannerUiCallbacks)
     class: 'aw-scanner-root',
     'data-biome-scanner': 'root',
   });
+  const onRootKeyDown = (ev: KeyboardEvent): void => {
+    // Allow Escape and Shift+J toggle through; block Space/Enter/WASD bubbling into game input.
+    if (ev.code === 'Escape' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) return;
+    if (ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.code === 'KeyJ') return;
+    ev.stopPropagation();
+  };
+  root.addEventListener('keydown', onRootKeyDown);
 
   const chip = makeEl(doc, 'div', { class: 'aw-scanner-chip' });
   const chipBtn = makeEl(
@@ -296,6 +303,11 @@ export function createBiomeScannerUi(doc: Document, cb: BiomeScannerUiCallbacks)
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      try {
+        root.removeEventListener('keydown', onRootKeyDown);
+      } catch {
+        // Ignore listener removal errors.
+      }
       try {
         root.remove();
       } catch {
