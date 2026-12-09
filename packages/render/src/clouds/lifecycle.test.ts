@@ -471,10 +471,15 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
 
     expect(CLOUD_MARCH_WGSL).toContain('@workgroup_size(16, 4, 1)');
     expect(CLOUD_MARCH_WGSL).toContain('if (t - lastWeatherT >= 300.0)');
+    expect(CLOUD_MARCH_WGSL).toContain('cachedInvCovRange = 1.0 / covReach;');
+    expect(CLOUD_MARCH_WGSL).toContain('if (activeSunDay > 1e-4)');
     expect(CLOUD_REPROJECT_WGSL).toContain(
       'let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);',
     );
     expect(CLOUD_COMPOSITE_WGSL).toContain('if (in.isMixed == 0u)');
+    expect(CLOUD_COMPOSITE_WGSL).toContain(
+      'if (in.isMixed == 0u && rawLimit >= CLOUD_MAX_DISTANCE_M - 0.05)',
+    );
 
     pass.destroy();
   });

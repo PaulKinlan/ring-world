@@ -195,7 +195,9 @@ fn fastHeightAboveFloor(px: f32, pz: f32, h0: f32, invTwoR: f32) -> f32 {
 fn sampleDensityWithWeather(
   p: vec3<f32>,
   heightM: f32,
-  cov: f32,
+  threshold: f32,
+  invCovRange: f32,
+  covScale: f32,
   invEffThick: f32,
   densityScale: f32,
   useDetail: bool,
@@ -204,8 +206,9 @@ fn sampleDensityWithWeather(
   if (hf <= 0.0 || hf >= 1.0) {
     return 0.0;
   }
-  let threshold = 1.0 - clamp(cov, 0.0, 1.0) * CLOUD_COVERAGE_REACH;
-  let hp = cloudHeightProfile(hf, cov);
+  let rise = smoothstep(0.0, 0.12, hf);
+  let fall = 1.0 - smoothstep(0.35, 1.0, hf * covScale);
+  let hp = rise * fall;
   if (hp <= threshold) {
     return 0.0;
   }
@@ -215,7 +218,7 @@ fn sampleDensityWithWeather(
     heightM * CLOUD_SHAPE_INV_PERIOD,
   );
   let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
-  var d = clamp((shapeVal * hp - threshold) / (1.0 - threshold), 0.0, 1.0);
+  var d = clamp((shapeVal * hp - threshold) * invCovRange, 0.0, 1.0);
   if (d <= 0.0) {
     return 0.0;
   }
@@ -387,7 +390,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var skipPhased = false;
   var lastWeatherT: f32 = -1e9;
   var cachedCov: f32 = 0.0;
+  var cachedEffThick: f32 = 1.0;
   var cachedInvEffThick: f32 = 0.0;
+  var cachedThreshold: f32 = 1.0;
+  var cachedInvCovRange: f32 = 0.0;
+  var cachedCovScale: f32 = 0.6;
   var cachedDensityScale: f32 = 1.0;
 
   loop {
@@ -416,8 +423,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let weather = textureSampleLevel(weatherTex, clampSampler, wUv, 0.0);
         cachedCov = weather.x;
         if (cachedCov >= 0.01) {
+          let covC = clamp(cachedCov, 0.0, 1.0);
+          let covReach = covC * CLOUD_COVERAGE_REACH;
+          cachedThreshold = 1.0 - covReach;
+          cachedInvCovRange = 1.0 / covReach;
+          cachedCovScale = 0.6 + 0.4 * covC;
           let typeScale = mix(1.0, mix(0.74, 1.0, weather.y), cu.weather.w);
-          cachedInvEffThick = 1.0 / max(thickness * typeScale, 1.0);
+          cachedEffThick = max(thickness * typeScale, 1.0);
+          cachedInvEffThick = 1.0 / cachedEffThick;
           cachedDensityScale = weather.z;
         }
         lastWeatherT = t;
@@ -429,16 +442,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         invEffThick = cachedInvEffThick;
         hf = (heightM - baseM) * invEffThick;
         if (hf > 0.0 && hf < 1.0) {
-          let threshold = 1.0 - clamp(cov, 0.0, 1.0) * CLOUD_COVERAGE_REACH;
-          let hp = cloudHeightProfile(hf, cov);
-          if (hp > threshold) {
+          let rise = smoothstep(0.0, 0.12, hf);
+          let fall = 1.0 - smoothstep(0.35, 1.0, hf * cachedCovScale);
+          let hp = rise * fall;
+          if (hp > cachedThreshold) {
             let sUv = vec3<f32>(
               p.x * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.x,
               p.y * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.y,
               heightM * CLOUD_SHAPE_INV_PERIOD,
             );
             let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
-            coarseD = clamp((shapeVal * hp - threshold) / (1.0 - threshold), 0.0, 1.0);
+            coarseD = clamp((shapeVal * hp - cachedThreshold) * cachedInvCovRange, 0.0, 1.0);
             densityScale = cachedDensityScale;
             hitCoarse = coarseD > 0.002;
           } else {
@@ -494,8 +508,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
           }
           var ls: f32 = CLOUD_LIGHT_STEP_M;
           var lt: f32 = 0.0;
-          let effTopM = baseM + 1.0 / invEffThick;
+          let effTopM = baseM + cachedEffThick;
           let detailInLight = detailAllowed && t < 10000.0 && T > 0.2;
+          let lThreshold = cachedThreshold;
+          let lInvCovRange = cachedInvCovRange;
+          let lCovScale = cachedCovScale;
           for (var k: i32 = 0; k < lightSteps; k = k + 1) {
             lt = lt + ls;
             let lp = p + sunDir * lt;
@@ -507,7 +524,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
               od = od + sampleDensityWithWeather(
                 lp,
                 lh,
-                cov,
+                lThreshold,
+                lInvCovRange,
+                lCovScale,
                 invEffThick,
                 densityScale,
                 detailInLight && k == 0 && CLOUD_DETAIL_LIGHT_STEPS > 0,
@@ -519,19 +538,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             ls = ls * growth;
           }
         }
-        let sOdL2 = -(CLOUD_SIGMA_PER_M * 1.44269504) * od;
-        let powder = 1.0 - exp2(-dens * (CLOUD_SIGMA_PER_M * CLOUD_POWDER_M * 1.44269504));
-        let powderTerm = mix(mix(1.0, powder, 0.55), 1.0, powderTermBase);
-        // Apply powder edge contrast only to 1st-order direct scattering and preserve isotropic
-        // deep water-droplet multiple scattering so sunlit cloud tops gleam bright white from
-        // above and away from the star instead of crushing into dark purple-grey.
-        let directMs = ph0 * exp2(sOdL2) * powderTerm;
-        let isoMs = (0.145 * (0.35 + 0.65 * hf)) * exp2(sOdL2 * 0.065);
-        let ms = directMs + ph1 * exp2(sOdL2 * msExt1) + ph2 * exp2(sOdL2 * msExt2) + isoMs;
         let heightAo = 0.48 + 0.52 * hf;
         let amb = mix(groundBounce, skyTop, 0.25 + 0.75 * hf) * heightAo + nightFill;
-        let sunRad = mix(sunRadBase, sunRadTop, hf);
-        let Ls = sunRad * ms + amb;
+        var Ls = amb;
+        if (activeSunDay > 1e-4) {
+          let sOdL2 = -(CLOUD_SIGMA_PER_M * 1.44269504) * od;
+          let powder = 1.0 - exp2(-dens * (CLOUD_SIGMA_PER_M * CLOUD_POWDER_M * 1.44269504));
+          let powderTerm = mix(mix(1.0, powder, 0.55), 1.0, powderTermBase);
+          // Apply powder edge contrast only to 1st-order direct scattering and preserve isotropic
+          // deep water-droplet multiple scattering so sunlit cloud tops gleam bright white from
+          // above and away from the star instead of crushing into dark purple-grey.
+          let directMs = ph0 * exp2(sOdL2) * powderTerm;
+          let isoMs = (0.145 * (0.35 + 0.65 * hf)) * exp2(sOdL2 * 0.065);
+          let ms = directMs + ph1 * exp2(sOdL2 * msExt1) + ph2 * exp2(sOdL2 * msExt2) + isoMs;
+          let sunRad = mix(sunRadBase, sunRadTop, hf);
+          Ls = Ls + sunRad * ms;
+        }
 
         let segT = exp2(-dens * (CLOUD_SIGMA_PER_M * 1.44269504) * dt);
         let w = T * (1.0 - segT);
@@ -976,7 +998,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (cu.controls.w > 0.0 && nearLen < cu.controls.w * depth) {
       return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    tLimit = min(nearLen / max(depth, 1e-30), CLOUD_MAX_DISTANCE_M);
+    let rawLimit = nearLen / max(depth, 1e-30);
+    // Distant Ring Arch / far horizon (>= 70 km) on interior sky tiles sits behind all clouds;
+    // reuse hardware bilinear cloudColorTex directly, matching depth <= 0.0 sky pixels.
+    if (in.isMixed == 0u && rawLimit >= CLOUD_MAX_DISTANCE_M - 0.05) {
+      return vec4<f32>(max(lin.rgb, vec3<f32>(0.0)), clamp(lin.a, 0.0, 1.0));
+    }
+    tLimit = min(rawLimit, CLOUD_MAX_DISTANCE_M);
     let invNear = 1.0 / max(nearLen, 1e-12);
     let dx = ray.x * invNear;
     let dz = ray.z * invNear;
