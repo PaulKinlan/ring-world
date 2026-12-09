@@ -28,6 +28,10 @@ import {
   type StingCaptionEvent,
   type StingKind,
   type StingPlayer,
+  type SurvivalAudioCueEvent,
+  type SurvivalAudioHandle,
+  type SurvivalAudioParams,
+  type SurvivalCueKind,
   type SystemSpaceAudioController,
   type SystemSpaceAudioEventKind,
   type SystemSpaceAudioParams,
@@ -38,6 +42,7 @@ import {
   startBuildingAudio,
   startFootstepAudio,
   startSoundscapeAudio,
+  startSurvivalAudio,
   startTransitAudio,
   startWeatherAudio,
   type ThunderArrivalEvent,
@@ -115,6 +120,12 @@ const trnViaduct = $<HTMLInputElement>('trn-viaduct');
 const trnTunnel = $<HTMLInputElement>('trn-tunnel');
 const trnRim = $<HTMLInputElement>('trn-rim');
 const trnPan = $<HTMLInputElement>('trn-pan');
+const srvActive = $<HTMLInputElement>('srv-active');
+const srvPressurized = $<HTMLInputElement>('srv-pressurized');
+const srvShelter = $<HTMLInputElement>('srv-shelter');
+const srvWarmth = $<HTMLInputElement>('srv-warmth');
+const srvExertion = $<HTMLInputElement>('srv-exertion');
+const srvOxygen = $<HTMLInputElement>('srv-oxygen');
 const statsEl = $<HTMLPreElement>('stats');
 
 const { shared, buffer } = createSnapshotBuffer(VIEW_SNAPSHOT_BYTES);
@@ -127,6 +138,7 @@ let lastStingCaption: StingCaptionEvent | null = null;
 let lastFaunaCue: FaunaCueEvent | null = null;
 let lastBuildingCue: BuildingAudioCueEvent | null = null;
 let lastTransitCue: TransitAudioCueEvent | null = null;
+let lastSurvivalCue: SurvivalAudioCueEvent | null = null;
 let lastSystemSpaceCue: SystemSpaceCueEvent | null = null;
 let stepFoot: -1 | 1 = -1;
 let ctx: AudioContext | null = null;
@@ -139,6 +151,7 @@ let stings: StingPlayer | null = null;
 let fauna: FaunaAudioController | null = null;
 let building: BuildingAudioHandle | null = null;
 let transit: TransitAudioHandle | null = null;
+let survival: SurvivalAudioHandle | null = null;
 let systemSpace: SystemSpaceAudioController | null = null;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let transitionSeq = 0;
@@ -245,6 +258,18 @@ function readTransitSliders(): TransitAudioParams {
   };
 }
 
+function readSurvivalSliders(): SurvivalAudioParams {
+  return {
+    airDensity: Number(dens.value),
+    pressurized: srvPressurized.checked,
+    shelterEnclosure: Number(srvShelter.value),
+    warmth: Number(srvWarmth.value),
+    exertion: Number(srvExertion.value),
+    oxygen: Number(srvOxygen.value),
+    mono: mono.checked,
+  };
+}
+
 function readSystemSpaceSliders(): SystemSpaceAudioParams {
   const phase = sysPhase.value as SystemSpaceAudioPhase;
   return {
@@ -323,6 +348,11 @@ function write(): void {
   $<HTMLOutputElement>('trn-tunnel-out').value = trnParams.tunnelMix.toFixed(2);
   $<HTMLOutputElement>('trn-rim-out').value = trnParams.rimExpress.toFixed(2);
   $<HTMLOutputElement>('trn-pan-out').value = trnParams.directionPan.toFixed(2);
+  const srvParams = readSurvivalSliders();
+  $<HTMLOutputElement>('srv-shelter-out').value = srvParams.shelterEnclosure.toFixed(2);
+  $<HTMLOutputElement>('srv-warmth-out').value = srvParams.warmth.toFixed(2);
+  $<HTMLOutputElement>('srv-exertion-out').value = srvParams.exertion.toFixed(2);
+  $<HTMLOutputElement>('srv-oxygen-out').value = srvParams.oxygen.toFixed(2);
   const sysParams = readSystemSpaceSliders();
   $<HTMLOutputElement>('sys-cabin-out').value = sysParams.cabinLevel.toFixed(2);
   $<HTMLOutputElement>('sys-launch-out').value = sysParams.launchDrive.toFixed(2);
@@ -366,6 +396,10 @@ function write(): void {
     transit.setActive(trnActive.checked);
     transit.setParams(trnParams);
   }
+  if (survival) {
+    survival.setActive(srvActive.checked);
+    survival.setParams(srvParams);
+  }
   if (systemSpace) {
     systemSpace.setSeed(seedVal);
     systemSpace.update(sysParams, nowMs);
@@ -397,6 +431,8 @@ function teardownActive(): Promise<void> {
   building = null;
   const prevTransit = transit;
   transit = null;
+  const prevSurvival = survival;
+  survival = null;
   const prevSystemSpace = systemSpace;
   systemSpace = null;
   const closing = ctx;
@@ -410,6 +446,7 @@ function teardownActive(): Promise<void> {
   prevFauna?.dispose();
   prevBuilding?.stop();
   prevTransit?.stop();
+  prevSurvival?.stop();
   prevSystemSpace?.dispose();
   if (closing) {
     pendingClose = pendingClose.then(() => closing.close().catch(() => {}));
@@ -534,6 +571,23 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
     }
   });
 
+  const activeSurvival = startSurvivalAudio(localCtx, {
+    volume,
+    seed: Number(stingSeed.value) || 0,
+    active: srvActive.checked,
+    initialParams: readSurvivalSliders(),
+    onCue: (cue) => {
+      lastSurvivalCue = cue;
+    },
+  });
+  survival = activeSurvival;
+  void activeSurvival.ready.catch(() => {
+    if (survival === activeSurvival) {
+      survival = null;
+      activeSurvival.stop();
+    }
+  });
+
   const activeSystemSpace = createSystemSpaceAudioController(localCtx, {
     volume,
     seed: Number(stingSeed.value) || 0,
@@ -558,6 +612,7 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
       activeFauna.dispose();
       activeBuilding.stop();
       activeTransit.stop();
+      activeSurvival.stop();
       activeSystemSpace.dispose();
       pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     }
@@ -572,6 +627,7 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
     activeFauna.dispose();
     activeBuilding.stop();
     activeTransit.stop();
+    activeSurvival.stop();
     activeSystemSpace.dispose();
     pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     return;
@@ -594,6 +650,7 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
             lastFaunaCue,
             lastBuildingCue,
             lastTransitCue,
+            lastSurvivalCue,
             lastSystemSpaceCue,
           },
           null,
@@ -655,6 +712,10 @@ for (const el of [
   trnTunnel,
   trnRim,
   trnPan,
+  srvShelter,
+  srvWarmth,
+  srvExertion,
+  srvOxygen,
   sysCabin,
   sysLaunch,
   sysSpeed,
@@ -668,6 +729,8 @@ for (const toggle of [
   trnActive,
   trnRiding,
   trnStation,
+  srvActive,
+  srvPressurized,
   sysActive,
   sysPressurized,
   sysPhase,
@@ -685,6 +748,7 @@ vol.oninput = () => {
   fauna?.setVolume(level);
   building?.setVolume(level);
   transit?.setVolume(level);
+  survival?.setVolume(level);
   systemSpace?.setVolume(level);
 };
 write();
@@ -742,6 +806,7 @@ function renderStatsSnapshot(tag: string): void {
       lastFaunaCue,
       lastBuildingCue,
       lastTransitCue,
+      lastSurvivalCue,
       lastSystemSpaceCue,
     },
     null,
@@ -803,6 +868,25 @@ function ensureStandaloneControllers(): void {
       if (transit === activeTransit) {
         transit = null;
         activeTransit.stop();
+      }
+    });
+  }
+
+  if (!survival && ctx) {
+    const activeSurvival = startSurvivalAudio(ctx, {
+      volume: Number(vol.value),
+      seed: Number(stingSeed.value) || 0,
+      active: srvActive.checked,
+      initialParams: readSurvivalSliders(),
+      onCue: (cue) => {
+        lastSurvivalCue = cue;
+      },
+    });
+    survival = activeSurvival;
+    void activeSurvival.ready.catch(() => {
+      if (survival === activeSurvival) {
+        survival = null;
+        activeSurvival.stop();
       }
     });
   }
@@ -920,6 +1004,69 @@ $<HTMLButtonElement>('trn-express').onclick = () => {
   renderStatsSnapshot('transit:rim-express');
 };
 $<HTMLButtonElement>('trn-beacon').onclick = () => triggerTransitCue('station-beacon');
+
+function triggerSurvivalCue(kind: SurvivalCueKind, pan = 0): void {
+  srvActive.checked = true;
+  ensureStandaloneControllers();
+  survival?.setActive(true);
+  survival?.setParams(readSurvivalSliders());
+  survival?.triggerCue(kind, pan, 0.9);
+  renderStatsSnapshot(`survival:${kind}`);
+}
+
+$<HTMLButtonElement>('srv-visor').onclick = () => {
+  srvPressurized.checked = true;
+  triggerSurvivalCue('visor-seal', 0);
+};
+$<HTMLButtonElement>('srv-pressurize').onclick = () => {
+  srvPressurized.checked = true;
+  triggerSurvivalCue('pressurize', 0);
+};
+$<HTMLButtonElement>('srv-depressurize').onclick = () => {
+  srvPressurized.checked = false;
+  triggerSurvivalCue('depressurize', 0);
+};
+$<HTMLButtonElement>('srv-warmth-cue').onclick = () => {
+  srvShelter.value = '0.9';
+  srvWarmth.value = '0.85';
+  triggerSurvivalCue('shelter-warmth', 0.15);
+};
+$<HTMLButtonElement>('srv-recover').onclick = () => {
+  srvExertion.value = '0.15';
+  srvOxygen.value = '0.95';
+  triggerSurvivalCue('stamina-recover', 0);
+};
+$<HTMLButtonElement>('srv-hypo').onclick = () => {
+  srvWarmth.value = '0.1';
+  srvShelter.value = '0';
+  triggerSurvivalCue('hypothermia-chime', -0.2);
+};
+$<HTMLButtonElement>('srv-cold-vac').onclick = () => {
+  srvActive.checked = true;
+  srvPressurized.checked = true;
+  dens.value = '0';
+  srvShelter.value = '0';
+  srvWarmth.value = '0.15';
+  srvExertion.value = '0.85';
+  srvOxygen.value = '0.35';
+  ensureStandaloneControllers();
+  write();
+  survival?.triggerCue('hypothermia-chime', 0, 0.85);
+  renderStatsSnapshot('survival:cold-vacuum');
+};
+$<HTMLButtonElement>('srv-warm-shelter').onclick = () => {
+  srvActive.checked = true;
+  srvPressurized.checked = false;
+  dens.value = '1.2';
+  srvShelter.value = '1';
+  srvWarmth.value = '0.92';
+  srvExertion.value = '0.05';
+  srvOxygen.value = '1';
+  ensureStandaloneControllers();
+  write();
+  survival?.triggerCue('shelter-warmth', 0, 0.85);
+  renderStatsSnapshot('survival:warm-sanctuary');
+};
 
 $<HTMLButtonElement>('sys-rim-launch').onclick = () => {
   sysPhase.value = 'launching';
