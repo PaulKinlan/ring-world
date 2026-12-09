@@ -31,7 +31,7 @@ Wire the Wave M4-D lazy feature flag (`?flags=lore-decoder`) inside `apps/web/sr
 - From `@arcward/worldgen` (`worldgen-lore`, merged on `main`): `LORE_CONCEPT_IDS`, `decodeInscription`, `featuresNear`, `generateRingHistory`, `generateSiteInscription`, `ringContext`.
 - From `@arcward/ringspec` (existing): `ringKey`.
 - From `@arcward/obs` (existing): `obs.event` (low-frequency study/decode lifecycle events only; never per-tick or raw coordinates).
-- From `@arcward/ui` (`ui-script-decoder` `#1297` / PR `#1314`, staged locally until `#1314` merges onto `main`): `SCRIPT_DECODER_EVENT`, `SCRIPT_DECODER_READY_EVENT`, `SCRIPT_DECODER_ACTION_EVENT`, `ScriptDecoderPanelDetail`, `ScriptDecoderActionDetail`.
+- From `@arcward/ui` (`ui-script-decoder` `#1297`, merged on `main`): `SCRIPT_DECODER_EVENT`, `SCRIPT_DECODER_READY_EVENT`, `SCRIPT_DECODER_ACTION_EVENT`, `ScriptDecoderPanelDetail`, `ScriptDecoderActionDetail`.
 - From `@arcward/perfkit` (existing devDep): `measureBudget`.
 
 ## Produces
