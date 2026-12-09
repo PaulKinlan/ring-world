@@ -13,6 +13,7 @@
 // internal resolution; NDC is +y up, so `ndc = (2 px.x / width, -2 px.y / height)`.
 //
 // Nothing here allocates after the module loads.
+import { applyJitterWasm, haltonWasm } from './wasm/runtime.ts';
 
 /** Phases in one cycle. */
 export const JITTER_PHASES = 16;
@@ -23,6 +24,8 @@ export function halton(index: number, base: number): number {
     throw new RangeError(`halton: base (${base}) must be an integer >= 2`);
   }
   if (!Number.isFinite(index) || index <= 0) return 0;
+  const wasm = haltonWasm(index, base);
+  if (wasm !== null) return wasm;
   let f = 1;
   let r = 0;
   let i = Math.floor(index);
@@ -106,6 +109,8 @@ export function applyJitter<T extends { [i: number]: number }>(
   jitterNdcY: number,
   out: T,
 ): T {
+  const wasm = applyJitterWasm(viewProj, jitterNdcX, jitterNdcY, out);
+  if (wasm !== null) return wasm;
   const jx = Number.isFinite(jitterNdcX) ? jitterNdcX : 0;
   const jy = Number.isFinite(jitterNdcY) ? jitterNdcY : 0;
   for (let c = 0; c < 16; c += 4) {

@@ -23,6 +23,7 @@
 // interval, but spare GPU time cannot, and probing upwards would oscillate.
 //
 // Nothing here allocates after construction.
+import { evalDynResStepWasm } from './wasm/runtime.ts';
 
 export interface DynResOptions {
   /** Lowest internal scale (core `QualityTierSettings.internalScaleMin`). */
@@ -184,6 +185,25 @@ export class DynamicResolution {
       this.#push(intervalMs);
     }
     if (this.#sinceStep < this.intervalFrames || this.#count < this.#minSamples) {
+      return this.scale;
+    }
+    const wasmEval = evalDynResStepWasm(
+      this.#samples,
+      this.#count,
+      this.#index,
+      this.#top,
+      this.min,
+      this.max,
+      this.step,
+      this.budgetMs,
+      this.#downAt,
+      this.#upAt,
+      this.#missedMs,
+      this.#gpuSeen,
+    );
+    if (wasmEval !== null) {
+      this.#lastStat = wasmEval.lastStatMs;
+      this.#stepTo(wasmEval.nextIndex);
       return this.scale;
     }
     this.#sort();

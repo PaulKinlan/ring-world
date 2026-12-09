@@ -12,6 +12,19 @@
 //   - History holds the resolved image without jitter, so a history uv is a plain uv.
 //
 // Matrices are column-major 4x4 (index = col * 4 + row). Nothing here allocates.
+import {
+  accumulateWasm,
+  cubicWeightsBatchWasm,
+  cubicWeightsWasm,
+  fromWorkBatchWasm,
+  fromWorkWasm,
+  reprojectFromDepthBatchWasm,
+  reprojectFromDepthWasm,
+  sampleWeightBatchWasm,
+  sampleWeightWasm,
+  toWorkBatchWasm,
+  toWorkWasm,
+} from './wasm/runtime.ts';
 
 /**
  * Where the scene point seen at `uv` (jitter-free, 0..1) with reversed-Z `depth` was on
@@ -25,6 +38,40 @@
  * (only the camera's rotation applies to it).
  */
 export function reprojectFromDepth<T extends { [i: number]: number }>(
+  uvX: number,
+  uvY: number,
+  depth: number,
+  invViewProj: ArrayLike<number>,
+  prevViewProj: ArrayLike<number>,
+  jitterNdcX: number,
+  jitterNdcY: number,
+  out: T,
+): boolean {
+  const wasm = reprojectFromDepthWasm(
+    uvX,
+    uvY,
+    depth,
+    invViewProj,
+    prevViewProj,
+    jitterNdcX,
+    jitterNdcY,
+    out,
+  );
+  if (wasm !== null) return wasm;
+  return reprojectFromDepthTs(
+    uvX,
+    uvY,
+    depth,
+    invViewProj,
+    prevViewProj,
+    jitterNdcX,
+    jitterNdcY,
+    out,
+  );
+}
+
+/** Pure-TS fallback for `reprojectFromDepth`. */
+export function reprojectFromDepthTs<T extends { [i: number]: number }>(
   uvX: number,
   uvY: number,
   depth: number,
@@ -140,6 +187,19 @@ export function toWork<T extends { [i: number]: number }>(
   expNow: number,
   out: T,
 ): T {
+  const wasm = toWorkWasm(r, g, b, expNow, out);
+  if (wasm !== null) return wasm;
+  return toWorkTs(r, g, b, expNow, out);
+}
+
+/** Pure-TS fallback for `toWork`. */
+export function toWorkTs<T extends { [i: number]: number }>(
+  r: number,
+  g: number,
+  b: number,
+  expNow: number,
+  out: T,
+): T {
   const safeExp = Number.isFinite(expNow) && expNow > 0 ? expNow : 1e-6;
   const s = scratchRgb;
   sane(r, g, b, s);
@@ -149,6 +209,19 @@ export function toWork<T extends { [i: number]: number }>(
 
 /** Working YCoCg back to bounded finite linear HDR. Mirrors `fromWork` in resolve.wgsl. */
 export function fromWork<T extends { [i: number]: number }>(
+  y: number,
+  co: number,
+  cg: number,
+  invExp: number,
+  out: T,
+): T {
+  const wasm = fromWorkWasm(y, co, cg, invExp, out);
+  if (wasm !== null) return wasm;
+  return fromWorkTs(y, co, cg, invExp, out);
+}
+
+/** Pure-TS fallback for `fromWork`. */
+export function fromWorkTs<T extends { [i: number]: number }>(
   y: number,
   co: number,
   cg: number,
@@ -193,6 +266,13 @@ export function toneInv<T extends { [i: number]: number }>(
  * blurring the history. At f = 0 every `c` gives the texel itself.
  */
 export function cubicWeights<T extends { [i: number]: number }>(f: number, c: number, out: T): T {
+  const wasm = cubicWeightsWasm(f, c, out);
+  if (wasm !== null) return wasm;
+  return cubicWeightsTs(f, c, out);
+}
+
+/** Pure-TS fallback for `cubicWeights`. */
+export function cubicWeightsTs<T extends { [i: number]: number }>(f: number, c: number, out: T): T {
   const f2 = f * f;
   const f3 = f2 * f;
   out[0] = -c * f3 + 2 * c * f2 - c * f;
@@ -234,6 +314,13 @@ export function cubicGain(f: number, c: number, cyclesPerPixel: number): number 
  * phase that lands closer. Mirrors `sampleWeight`.
  */
 export function sampleWeight(distanceOutputPx: number, falloff: number): number {
+  const wasm = sampleWeightWasm(distanceOutputPx, falloff);
+  if (wasm !== null) return wasm;
+  return sampleWeightTs(distanceOutputPx, falloff);
+}
+
+/** Pure-TS fallback for `sampleWeight`. */
+export function sampleWeightTs(distanceOutputPx: number, falloff: number): number {
   if (!Number.isFinite(distanceOutputPx)) return 0;
   if (!Number.isFinite(falloff) || falloff <= 0) return 1;
   return Math.exp(-falloff * distanceOutputPx * distanceOutputPx);
@@ -252,10 +339,84 @@ export function accumulate<T extends { [i: number]: number }>(
   wMax: number,
   out: T,
 ): number {
+  const wasm = accumulateWasm(w, s, wMax, out);
+  if (wasm !== null) return wasm;
+  return accumulateTs(w, s, wMax, out);
+}
+
+/** Pure-TS fallback for `accumulate`. */
+export function accumulateTs<T extends { [i: number]: number }>(
+  w: number,
+  s: number,
+  wMax: number,
+  out: T,
+): number {
   const sw = Number.isFinite(w) && w > 0 ? w : 0;
   const ss = Number.isFinite(s) && s > 0 ? s : 0;
   const sMax = Number.isFinite(wMax) && wMax > 0 ? wMax : 0;
   const alpha = ss / Math.max(sw + ss, 1e-6);
   out[0] = Math.min(sw + ss, sMax);
   return alpha;
+}
+
+/** Batch `reprojectFromDepth` over packed `[uvX, uvY, depth] * count` triples. */
+export function reprojectFromDepthBatch(
+  uvDepths: Float64Array,
+  count: number,
+  invViewProj: ArrayLike<number>,
+  prevViewProj: ArrayLike<number>,
+  jitterNdcX: number,
+  jitterNdcY: number,
+  outUvValid: Float64Array,
+): number {
+  return reprojectFromDepthBatchWasm(
+    uvDepths,
+    count,
+    invViewProj,
+    prevViewProj,
+    jitterNdcX,
+    jitterNdcY,
+    outUvValid,
+    reprojectFromDepthTs,
+  );
+}
+
+/** Batch `toWork` over packed `[r, g, b] * count` triples. */
+export function toWorkBatch(
+  rgb: Float64Array,
+  count: number,
+  expNow: number,
+  outYCoCg: Float64Array,
+): void {
+  toWorkBatchWasm(rgb, count, expNow, outYCoCg, toWorkTs);
+}
+
+/** Batch `fromWork` over packed `[y, co, cg] * count` triples. */
+export function fromWorkBatch(
+  ycocg: Float64Array,
+  count: number,
+  invExp: number,
+  outRgb: Float64Array,
+): void {
+  fromWorkBatchWasm(ycocg, count, invExp, outRgb, fromWorkTs);
+}
+
+/** Batch `cubicWeights` over `count` sub-texel fractions, writing `count * 4` weights. */
+export function cubicWeightsBatch(
+  fs: Float64Array,
+  count: number,
+  c: number,
+  outWeights: Float64Array,
+): void {
+  cubicWeightsBatchWasm(fs, count, c, outWeights, cubicWeightsTs);
+}
+
+/** Batch `sampleWeight` over `count` distances. */
+export function sampleWeightBatch(
+  distances: Float64Array,
+  count: number,
+  falloff: number,
+  outWeights: Float64Array,
+): void {
+  sampleWeightBatchWasm(distances, count, falloff, outWeights, sampleWeightTs);
 }
