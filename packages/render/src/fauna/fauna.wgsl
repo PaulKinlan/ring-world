@@ -221,7 +221,8 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
 
   var ao = 1.0;
   if (distM < 240.0) {
-    let invSize = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5);
+    let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
+    let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
     let screenUv = in.clipPos.xy * invSize;
     ao = ambientAt(screenUv, 1.0, distM);
   }
@@ -242,7 +243,8 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   let hemi = mix(groundBounce, skyCol, upFactor);
 
   // Subtle view-dependent rim sheen scaled by roughness (sleeker for shoaler/construct).
-  let fresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.0);
+  let omv = clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0);
+  let fresnel = omv * omv * omv;
   let rimAmt = (1.0 - in.matMeta.z) * 0.22 * fresnel;
   let emissive = select(vec3<f32>(0.0), in.albedo * (in.matMeta.x * 1.45), in.matMeta.x > 0.01);
 

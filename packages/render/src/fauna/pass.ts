@@ -173,7 +173,7 @@ export class FaunaPass implements RenderPass {
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
 
-      const pipeline = await device.createRenderPipelineAsync({
+      const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'fauna',
         layout: pipelineLayout,
         vertex: {
@@ -204,7 +204,11 @@ export class FaunaPass implements RenderPass {
           cullMode: 'back',
           frontFace: 'cw',
         },
-      });
+      };
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(pipelineDesc)
+          : device.createRenderPipeline(pipelineDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
         shadows.release();
@@ -379,8 +383,15 @@ export class FaunaPass implements RenderPass {
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        const rawW = hifiCtx.targets?.internalWidth ?? ctx.width;
-        const rawH = hifiCtx.targets?.internalHeight ?? ctx.height;
+        const targets = hifiCtx.targets;
+        const rawW =
+          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
+            ? targets.internalWidth
+            : ctx.width;
+        const rawH =
+          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
+            ? targets.internalHeight
+            : ctx.height;
         const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
         const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
         if (fbW > 0 && fbH > 0) {
@@ -421,11 +432,12 @@ export class FaunaPass implements RenderPass {
       }
     } finally {
       if (!coalesced) {
-        if (pass) {
-          pass.end();
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
         }
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
 
@@ -444,18 +456,30 @@ export class FaunaPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#meshRanges = [];
 
-    this.#vertexBuffer?.destroy();
+    try {
+      this.#vertexBuffer?.destroy();
+    } catch {}
     this.#vertexBuffer = null;
-    this.#indexBuffer?.destroy();
+    try {
+      this.#indexBuffer?.destroy();
+    } catch {}
     this.#indexBuffer = null;
-    this.#instanceBuffer?.destroy();
+    try {
+      this.#instanceBuffer?.destroy();
+    } catch {}
     this.#instanceBuffer = null;
-    this.#paramsBuffer?.destroy();
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {}
     this.#paramsBuffer = null;
 
-    this.#shadows?.release();
+    try {
+      this.#shadows?.release();
+    } catch {}
     this.#shadows = null;
-    this.#ambient?.release();
+    try {
+      this.#ambient?.release();
+    } catch {}
     this.#ambient = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
