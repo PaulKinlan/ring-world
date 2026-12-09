@@ -1,0 +1,359 @@
+// Auto-discovered O'Neill Cylinder 45° External Solar Mirror Specular Sky-Glint & Window-Mullion Light Bands pass
+// (`?flags=oneill-mirror-glint`, unused order 371 = PASS_ORDER.clouds + 61).
+// Coalesces cleanly into depthless & `hasReadOnlyDepth` `ctx.sharedColorPass` via
+// `createSharedColorPipelines`/`resolveSharedColorPipeline`, with dynres-safe `internalWidth`/`internalHeight`,
+// automatic `shader-f16` + `f32` fallback, strictly open-sky reversed-Z depth gating, strict 0-draw fast-skips
+// on open rings/Option A solid cylinders/wrecked/night/zero-viewport/disabled, zero per-frame allocations,
+// and exact 0-byte `reducedMotion` freeze.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import {
+  applySharedColorViewport,
+  createSharedColorPipelines,
+  type HifiFrameContext,
+  resolveSharedColorPipeline,
+} from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
+import { createOneillMirrorGlintScratch, packOneillMirrorGlintInto } from './model.ts';
+import oneillMirrorGlintBodyWgsl from './oneill-mirror-glint.wgsl?raw';
+import {
+  ONEILL_MIRROR_GLINT_FLAG,
+  ONEILL_MIRROR_GLINT_PASS_ORDER,
+  ONEILL_MIRROR_GLINT_UNIFORM_BYTES,
+  ONEILL_MIRROR_GLINT_UNIFORM_FLOATS,
+  type OneillMirrorGlintDebugOverride,
+  type OneillMirrorGlintOptions,
+  type OneillMirrorGlintSkipReason,
+} from './types.ts';
+
+// Numeric WebGPU bitflags so Node unit tests run cleanly without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const BUFFER_USAGE_UNIFORM = 0x40;
+
+/** Feature flag gating this pass (`?flags=oneill-mirror-glint`). */
+export const flag = ONEILL_MIRROR_GLINT_FLAG;
+export { ONEILL_MIRROR_GLINT_PASS_ORDER };
+
+const F32_ALIAS_WGSL = 'alias mg_f = f32;\nalias mg_vec3 = vec3<f32>;';
+const F16_ALIAS_WGSL = 'enable f16;\nalias mg_f = f16;\nalias mg_vec3 = vec3<f16>;';
+
+/** Full composed `f32` WGSL source for `OneillMirrorGlintPass`. */
+export const ONEILL_MIRROR_GLINT_SHADER_WGSL = composeWgsl(
+  F32_ALIAS_WGSL,
+  FRAME_UNIFORMS_WGSL,
+  oneillMirrorGlintBodyWgsl,
+);
+
+/** Full composed `shader-f16` WGSL source for `OneillMirrorGlintPass`. */
+export const ONEILL_MIRROR_GLINT_SHADER_F16_WGSL = composeWgsl(
+  F16_ALIAS_WGSL,
+  FRAME_UNIFORMS_WGSL,
+  oneillMirrorGlintBodyWgsl,
+);
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device cleanup errors during teardown.
+  }
+}
+
+export class OneillMirrorGlintPass implements RenderPass {
+  readonly name = 'oneill-mirror-glint';
+  readonly order = ONEILL_MIRROR_GLINT_PASS_ORDER;
+
+  #initToken = 0;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #ring: RingSpec | null = null;
+  #reducedMotion: boolean;
+  #override: OneillMirrorGlintDebugOverride | null = null;
+  #destroyed = false;
+  #usingF16 = false;
+
+  readonly #uniforms = new Float32Array(ONEILL_MIRROR_GLINT_UNIFORM_FLOATS);
+  readonly #scratch = createOneillMirrorGlintScratch();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor;
+
+  /** Last frame's encoded draw call count (`0` when fast-skipped). */
+  lastDrawCalls = 0;
+  /** Last frame's skip/active reason. */
+  lastSkipReason: OneillMirrorGlintSkipReason = 'uninitialized';
+  /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
+  lastCoalesced = false;
+  /** Last CPU encode duration in milliseconds. */
+  lastEncodeCpuMs = 0;
+
+  constructor(opts: OneillMirrorGlintOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#passDesc = {
+      label: 'oneill-mirror-glint',
+      colorAttachments: [this.#colorAttachment],
+    };
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  setDebugOverride(override: OneillMirrorGlintDebugOverride | null): void {
+    this.#override = override;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
+    this.#destroyed = false;
+    if (!ring || typeof ring !== 'object') return;
+    this.#ring = ring;
+
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const code = hasF16 ? ONEILL_MIRROR_GLINT_SHADER_F16_WGSL : ONEILL_MIRROR_GLINT_SHADER_WGSL;
+      const module = device.createShaderModule({
+        label: hasF16 ? 'oneill-mirror-glint.f16' : 'oneill-mirror-glint',
+        code,
+      });
+      const layout = device.createBindGroupLayout({
+        label: 'oneill-mirror-glint',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const baseDesc: GPURenderPipelineDescriptor = {
+        label: 'oneill-mirror-glint',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+
+      const pipelines = await createSharedColorPipelines(
+        device,
+        baseDesc,
+        () => this.#initToken !== token || this.#destroyed,
+      );
+      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      paramsBuffer = device.createBuffer({
+        label: 'oneill-mirror-glint-uniforms',
+        size: ONEILL_MIRROR_GLINT_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipelines.depthless;
+      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
+    } catch (err) {
+      safeDestroy(paramsBuffer);
+      if (this.#initToken === token) {
+        this.destroy();
+      }
+      throw err;
+    }
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
+  }
+
+  encode(ctx: FrameContext): void {
+    const t0 = performance.now();
+    this.lastDrawCalls = 0;
+    this.lastCoalesced = false;
+
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const ring = ctx?.ring ?? this.#ring;
+    if (
+      this.#destroyed ||
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.encoder
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      this.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const targetW = hifiCtx.targets?.internalWidth;
+    const targetH = hifiCtx.targets?.internalHeight;
+    const rawW =
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+    const rawH =
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+
+    const timeS = ctx.timeS ?? ctx.view.timeS;
+    const packed = packOneillMirrorGlintInto(
+      ring,
+      ctx.view,
+      timeS,
+      w,
+      h,
+      this.#reducedMotion,
+      this.#override,
+      this.#scratch,
+      this.#uniforms,
+    );
+    if (!packed.active) {
+      this.lastSkipReason = packed.reason;
+      this.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    this.lastSkipReason = 'active';
+
+    device.queue.writeBuffer(
+      paramsBuffer,
+      0,
+      this.#uniforms.buffer,
+      this.#uniforms.byteOffset,
+      ONEILL_MIRROR_GLINT_UNIFORM_BYTES,
+    );
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView
+    ) {
+      if (!this.#layout) {
+        this.lastEncodeCpuMs = performance.now() - t0;
+        return;
+      }
+      this.#bindGroup = device.createBindGroup({
+        label: 'oneill-mirror-glint',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+    }
+
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, w, h);
+      shared.encoder.setPipeline(sharedPipe);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3, 1);
+      this.lastDrawCalls = 1;
+      this.lastCoalesced = true;
+      this.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    let rp: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(3, 1);
+      this.lastDrawCalls = 1;
+    } finally {
+      rp?.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    }
+    this.lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  destroy(): void {
+    this.#initToken++;
+    this.#destroyed = true;
+    safeDestroy(this.#paramsBuffer);
+    this.#paramsBuffer = null;
+    this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#device = null;
+    this.#usingF16 = false;
+  }
+}
+
+export function createOneillMirrorGlintPass(
+  opts: OneillMirrorGlintOptions = {},
+): OneillMirrorGlintPass {
+  return new OneillMirrorGlintPass(opts);
+}
+
+const factory: RenderPassFactory = () => createOneillMirrorGlintPass();
+export default factory;
