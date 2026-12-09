@@ -1,13 +1,20 @@
 // Verification tests covering live Flag Hub catalog discovery and zero default `/` overhead (Refs #1413, #1793).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { FLAG_HUB_CATALOG, FLAG_HUB_PRESETS, normalizeFlagHubDetail } from '@arcward/ui';
+import {
+  applyPresetToFlags,
+  FLAG_HUB_CATALOG,
+  FLAG_HUB_PRESETS,
+  matchingPresetId,
+  normalizeFlagHubDetail,
+} from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import flagHubFlag, { FLAG_HUB_FLAG } from '../flags/flag-hub.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachFlagHub } from './boot.ts';
+import { WEB_FLAG_HUB_CONTROLS, WEB_FLAG_HUB_ENTRIES, WEB_FLAG_HUB_PRESETS } from './presets.ts';
 import { FLAG_HUB_EVENT, type FlagHubDetail } from './types.ts';
 
 function makeStubDocAndWin(search = '?flags=flag-hub,fauna') {
@@ -158,6 +165,62 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       if (ctrl.flag !== undefined) {
         expect(registeredNames.has(ctrl.flag)).toBe(true);
       }
+    }
+  });
+
+  it('covers all 15 live M2-M6 showcase flags with curated entries, controls, flycycle-flight & tonight-showcase presets', () => {
+    const registeredNames = new Set(allFlags().map((f) => f.name));
+    const entryById = new Map(WEB_FLAG_HUB_ENTRIES.map((e) => [e.id, e]));
+    const controlFlags = new Set(WEB_FLAG_HUB_CONTROLS.map((c) => c.flag).filter(Boolean));
+
+    // Every registered web flag has an explicit curated Flag Hub entry.
+    for (const name of registeredNames) {
+      const entry = entryById.get(name);
+      expect(entry, `missing WEB_FLAG_HUB_ENTRIES for ${name}`).toBeDefined();
+      expect(entry?.description.trim().length).toBeGreaterThan(0);
+    }
+
+    // All existing upstream preset IDs stay preserved alongside the dedicated flycycle-flight bundle.
+    const webPresetIds = new Set(WEB_FLAG_HUB_PRESETS.map((p) => p.id));
+    for (const base of FLAG_HUB_PRESETS) {
+      expect(webPresetIds.has(base.id)).toBe(true);
+    }
+    expect(webPresetIds.has('flycycle-flight')).toBe(true);
+
+    for (const preset of WEB_FLAG_HUB_PRESETS) {
+      for (const f of preset.flags) {
+        expect(registeredNames.has(f)).toBe(true);
+        expect(entryById.has(f)).toBe(true);
+      }
+      const next = applyPresetToFlags([FLAG_HUB_FLAG], preset, {
+        keepHubFlag: true,
+        catalog: WEB_FLAG_HUB_ENTRIES,
+      });
+      expect(matchingPresetId(next, WEB_FLAG_HUB_PRESETS)).toBe(preset.id);
+    }
+
+    const tonight = WEB_FLAG_HUB_PRESETS.find((p) => p.id === 'tonight-showcase');
+    expect(tonight).toBeDefined();
+    for (const m26Flag of [
+      'digging',
+      'underground-caves',
+      'terminator-weather',
+      'models',
+      'craft',
+      'signal-cairns',
+      'echo-stones',
+      'transit',
+      'system-space',
+      'ring-thermals',
+      'world-markings',
+      'building',
+      'fauna',
+      'ecology',
+      'survival',
+    ]) {
+      expect(registeredNames.has(m26Flag)).toBe(true);
+      expect(controlFlags.has(m26Flag), `missing control guide for ${m26Flag}`).toBe(true);
+      expect(tonight?.flags, `missing ${m26Flag} in tonight-showcase`).toContain(m26Flag);
     }
   });
 });
