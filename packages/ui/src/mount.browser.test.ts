@@ -721,4 +721,82 @@ describe('mountUi', () => {
       dialog.remove();
     }
   });
+
+  it('does not preventDefault Escape on modal dialogs mounted inside .aw-ui so native Escape-to-close works (#1024)', async () => {
+    const { root, panel } = mountFake();
+    const dialog = document.createElement('dialog');
+    const dialogBtn = document.createElement('button');
+    dialogBtn.type = 'button';
+    dialogBtn.textContent = 'Dialog action';
+    dialog.append(dialogBtn);
+    panel('time').append(dialog);
+
+    const windowEscapes: string[] = [];
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') windowEscapes.push(e.code);
+    };
+    window.addEventListener('keydown', onWinKey);
+
+    try {
+      dialog.showModal();
+      dialogBtn.focus();
+      expect(dialog.open).toBe(true);
+      expect(document.activeElement).toBe(dialogBtn);
+
+      // Synthetic Escape on the focused dialog button must not be defaultPrevented by onOverlayKey
+      // and must not leak past .aw-ui to window listeners.
+      const synth = dispatchKey({ code: 'Escape' }, dialogBtn);
+      expect(synth.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(dialogBtn);
+      expect(windowEscapes).toEqual([]);
+
+      // Real browser Escape keypress closes the native modal <dialog>.
+      await userEvent.keyboard('{Escape}');
+      expect(dialog.open).toBe(false);
+
+      // Outside a modal dialog, Escape on a regular overlay control still blurs back to the world.
+      const pauseBtn = panel('time').querySelector<HTMLButtonElement>(
+        'button[data-action="pause"]',
+      );
+      pauseBtn?.focus();
+      expect(document.activeElement).toBe(pauseBtn);
+      const blurEv = dispatchKey({ code: 'Escape' }, pauseBtn as HTMLElement);
+      expect(blurEv.defaultPrevented).toBe(true);
+      expect(root.contains(document.activeElement)).toBe(false);
+    } finally {
+      window.removeEventListener('keydown', onWinKey);
+      if (dialog.open) dialog.close();
+      dialog.remove();
+    }
+  });
+
+  it('composes perf-hud max-height across simultaneous craft, atlas, privacy-card, and presence panels (#1024)', () => {
+    const { root, panel } = mountFake({ dev: true });
+    const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+    const perfHud = panel('perf-hud');
+    const baseMaxH = Number.parseFloat(getComputedStyle(perfHud).maxHeight);
+
+    const craft = panel('craft');
+    const atlas = panel('atlas');
+    const presence = panel('presence');
+    const privacy = panel('telemetry-notice');
+
+    craft.hidden = false;
+    atlas.hidden = false;
+    presence.hidden = false;
+    const privacyCard = document.createElement('div');
+    privacyCard.className = 'aw-privacy-card';
+    privacy.append(privacyCard);
+
+    try {
+      const combinedMaxH = Number.parseFloat(getComputedStyle(perfHud).maxHeight);
+      expect(combinedMaxH).toBeLessThan(baseMaxH);
+      expect(getComputedStyle(host).getPropertyValue('--aw-rh-craft').trim()).toBe('112px');
+      expect(getComputedStyle(host).getPropertyValue('--aw-rh-atlas').trim()).toBe('60px');
+      expect(getComputedStyle(host).getPropertyValue('--aw-rh-privacy').trim()).toBe('228px');
+      expect(getComputedStyle(host).getPropertyValue('--aw-rh-presence').trim()).toBe('52px');
+    } finally {
+      privacyCard.remove();
+    }
+  });
 });
