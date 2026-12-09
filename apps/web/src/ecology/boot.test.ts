@@ -266,4 +266,75 @@ describe('ecology/boot (#1261)', () => {
     expect(motionListener).toBeNull();
     channel.port2.close();
   });
+
+  it('sanitizes NaN/Inf poll options, clamps negative applyLocalDamage, guards degenerate specs/hotkeys, and isolates stop() (#2010)', () => {
+    const { app, setTimeS } = makeFakeApp('verdant-halo');
+
+    // Non-finite colsPerPoll/maxCells/warmupSteps must fall back cleanly so stepping completes.
+    const ctrl = attachEcologyHud(app, {
+      intervalMs: 0,
+      colsPerPoll: Number.NaN,
+      maxCells: Number.POSITIVE_INFINITY,
+      warmupSteps: Number.NaN,
+    });
+    expect(ctrl.sampleNow()?.stepIndex).toBe(0);
+
+    // Negative damageQ16 must clamp to 0 (not wrap Uint16Array to 60536 / ~92% damage!).
+    expect(ctrl.applyLocalDamage(-5000)).toBe(true);
+    expect(ctrl.sampleNow()?.damage).toBe(0);
+    // Excessive damageQ16 must clamp to 1.0 (not wrap modulo 65536 to 0!).
+    expect(ctrl.applyLocalDamage(ECOLOGY_Q_MAX + 5000)).toBe(true);
+    expect(ctrl.sampleNow()?.damage).toBeCloseTo(1, 3);
+
+    // Stepping still advances to step 1 despite opts.colsPerPoll === NaN.
+    setTimeS(60);
+    let advanced = false;
+    for (let i = 0; i < 64; i++) {
+      const s = ctrl.sampleNow();
+      if (s && s.stepIndex >= 1) {
+        advanced = true;
+        break;
+      }
+    }
+    expect(advanced).toBe(true);
+    ctrl.stop();
+
+    // Degenerate RingSpec, missing readLiveView, and throwing unsubRing must not crash attach/stop.
+    let ringCb: ((next: AppRingUpdate) => void) | null = null;
+    const hostileApp = {
+      spec: { circumferenceM: 0, widthM: -10, seed: 1n } as unknown as App['spec'],
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringCb = fn;
+        return () => {
+          throw new Error('unsub boom');
+        };
+      },
+    } as unknown as App;
+    const ctrl2 = attachEcologyHud(hostileApp, { intervalMs: 0 });
+    expect(ctrl2.sampleNow()).toBeNull();
+    expect(() => ringCb?.(null as unknown as AppRingUpdate)).not.toThrow();
+    expect(() => ctrl2.stop()).not.toThrow();
+
+    // Nullish event/doc and hidden .aw-ui Clean View must ignore Shift+E cleanly.
+    expect(shouldIgnoreEcologyHotkey(null as unknown as KeyboardEvent, {} as Document)).toBe(true);
+    expect(
+      shouldIgnoreEcologyHotkey(
+        {
+          code: 'KeyE',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        {
+          activeElement: null,
+          documentElement: { classList: { contains: () => false } },
+          querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+  });
 });
