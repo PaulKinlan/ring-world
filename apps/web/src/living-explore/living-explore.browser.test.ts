@@ -1,4 +1,4 @@
-// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v3 (?flags=living-explore, #3455).
+// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v4 (?flags=living-explore, #3656).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -67,7 +67,7 @@ function makeFakeApp(): App {
   } as unknown as App;
 }
 
-describe('living-explore v3 browser UI', () => {
+describe('living-explore v4 browser UI', () => {
   let activeCtrl: LivingExploreController | null = null;
 
   afterEach(() => {
@@ -136,13 +136,32 @@ describe('living-explore v3 browser UI', () => {
       'debug',
     ]);
 
-    // Verify real wired bundle flag is ON while unwired placebo flags are NOT rendered and Debug switch is OFF.
+    // Verify real wired bundle flags & all 14 auto-discovered zero-HUD spectacles are ON while opt-in HUD tools remain OFF.
     const weatherSwitch = document.querySelector<HTMLButtonElement>(
       'button[data-flag="weather-coupled"]',
     );
     expect(weatherSwitch?.getAttribute('aria-checked')).toBe('true');
-    for (const unwired of ['arch-optics', 'sun-shafts', 'shore-glow', 'hero-landmarks']) {
-      expect(document.querySelector(`button[data-flag="${unwired}"]`)).toBeNull();
+
+    for (const spectacleFlag of [
+      'sun-shafts',
+      'sky-flocks',
+      'sea-traffic',
+      'coastal-surf',
+      'habitat-lights',
+      'geothermal-plumes',
+      'valley-mist',
+      'ice-halo',
+      'galactic-band',
+      'noctilucent',
+      'cloud-glory',
+    ]) {
+      const sw = document.querySelector<HTMLButtonElement>(`button[data-flag="${spectacleFlag}"]`);
+      expect(sw?.getAttribute('aria-checked')).toBe('true');
+    }
+
+    for (const optInFlag of ['field-guide', 'soaring-hud', 'sound-mixer', 'audio-compass']) {
+      const sw = document.querySelector<HTMLButtonElement>(`button[data-flag="${optInFlag}"]`);
+      expect(sw?.getAttribute('aria-checked')).toBe('false');
     }
 
     const notableSwitch = document.querySelector<HTMLButtonElement>(

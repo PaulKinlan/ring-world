@@ -7,6 +7,7 @@ import {
   CONTROLS_A11Y_STORAGE_KEY,
   DEFAULT_CONTROLS_A11Y,
   detectInitialInputMode,
+  filterControlGroups,
   mergeControlsA11yDetail,
   readControlsA11ySnapshot,
   shouldToggleControlsGuideKey,
@@ -49,15 +50,38 @@ describe('controls-guide pure bindings & A11y adaptation', () => {
     expect(mergeControlsA11yDetail(step2, [1, 2])).toBe(step2);
   });
 
-  it('adapts Traversal and Exploration bindings across Keyboard, Touch, Gamepad, and A11y presets', () => {
+  it('adapts 4 categorized control groups across Keyboard, Touch, Gamepad, A11y presets & all Alt+Shift+0..9 / Alt+Shift+N hotkeys', () => {
     const kbStd = buildControlGroups('keyboard', DEFAULT_CONTROLS_A11Y);
-    expect(kbStd.map((g) => g.id)).toEqual(['traversal', 'exploration']);
+    expect(kbStd.map((g) => g.id)).toEqual([
+      'movement-flight',
+      'world-oneill',
+      'navigation-tools',
+      'photo-audio-ai',
+    ]);
     expect(kbStd[0]?.rows.find((r) => r.action.includes('Sprint'))?.keys).toBe('Hold Shift');
     expect(kbStd[0]?.rows.find((r) => r.action.includes('Look'))?.keys).toContain('Drag Trackpad');
     expect(kbStd[0]?.rows.find((r) => r.action.includes('Auto-Walk'))?.keys).toBe('V');
     expect(kbStd[0]?.rows.find((r) => r.action.includes('Walk ↔ Fly'))?.keys).toContain(
       'Double-Tap Space',
     );
+
+    // Verify all Wave 500+ Alt+Shift+0..9 and Alt+Shift+N hotkeys are documented cleanly.
+    const allKeys = kbStd.flatMap((g) => g.rows.map((r) => r.keys)).join(' | ');
+    for (const hotkey of [
+      'Alt+Shift+0',
+      'Alt+Shift+1',
+      'Alt+Shift+2',
+      'Alt+Shift+3',
+      'Alt+Shift+4',
+      'Alt+Shift+5',
+      'Alt+Shift+6',
+      'Alt+Shift+7',
+      'Alt+Shift+8',
+      'Alt+Shift+9',
+      'Alt+Shift+N',
+    ]) {
+      expect(allKeys).toContain(hotkey);
+    }
 
     const kbLeftToggle = buildControlGroups('keyboard', {
       oneHandedPreset: 'left-hand',
@@ -87,6 +111,19 @@ describe('controls-guide pure bindings & A11y adaptation', () => {
     const gamepad = buildControlGroups('gamepad', DEFAULT_CONTROLS_A11Y);
     expect(gamepad[0]?.rows.some((r) => r.keys.includes('L3 Click'))).toBe(true);
     expect(gamepad[0]?.rows.some((r) => r.keys.includes('R2 / L2'))).toBe(true);
+
+    // Pure live filter matches action, keys, notes & category titles case-insensitively.
+    const byHotkey = filterControlGroups(kbStd, 'Alt+Shift+9');
+    expect(byHotkey.matchedRows).toBe(1);
+    expect(byHotkey.groups[0]?.id).toBe('photo-audio-ai');
+    expect(byHotkey.groups[0]?.rows[0]?.action).toContain('Photo Studio');
+
+    const byNote = filterControlGroups(kbStd, 'variometer');
+    expect(byNote.matchedRows).toBeGreaterThanOrEqual(2);
+
+    const noMatch = filterControlGroups(kbStd, 'nonexistent-xyz-999');
+    expect(noMatch.matchedRows).toBe(0);
+    expect(noMatch.groups).toEqual([]);
   });
 
   it('detects initial input mode across gamepad, coarse touch, and desktop keyboard', () => {
@@ -263,7 +300,40 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
     expect(handle.isOpen()).toBe(true);
     expect(exitPointerLock).toHaveBeenCalledOnce();
 
-    handle.close();
+    // Live filter state & capture-phase Escape clears filter first, then closes dialog.
+    handle.setFilterQuery('Alt+Shift+0');
+    expect(handle.getFilterQuery()).toBe('Alt+Shift+0');
+    const escEv1 = {
+      code: 'Escape',
+      defaultPrevented: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 27,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as Event;
+    for (const fn of winListeners.get('keydown') ?? []) fn(escEv1);
+    expect(handle.getFilterQuery()).toBe('');
+    expect(handle.isOpen()).toBe(true);
+
+    const escEv2 = {
+      code: 'Escape',
+      defaultPrevented: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 27,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as Event;
+    for (const fn of winListeners.get('keydown') ?? []) fn(escEv2);
     expect(handle.isOpen()).toBe(false);
 
     handle.stop();

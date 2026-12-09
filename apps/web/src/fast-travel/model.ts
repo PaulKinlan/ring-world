@@ -1,15 +1,19 @@
 // Pure deterministic Scenic Waypoint Scanner, Swoop-Warp Animator & Bookmark Store
 // for `?flags=fast-travel` (#331, #2219). Zero DOM or worker side effects.
+import { formatAddress } from '@arcward/address';
 import {
   absS,
   deltaPosS,
   floorMod,
   normalisePos,
+  type RingOverrides,
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
+  type WorldAddress,
 } from '@arcward/core';
 import { clamp, dcos, dhypot, dsin } from '@arcward/detmath';
+import { sectorOf } from '../world.ts';
 
 export const FAST_TRAVEL_STORAGE_KEY = 'arcward.fasttravel.v1';
 export const FAST_TRAVEL_SWOOP_DURATION_MS = 1_200;
@@ -71,11 +75,18 @@ export interface FastTravelKeyEvent {
   readonly metaKey: boolean;
   readonly code: string;
   readonly repeat?: boolean;
+  readonly defaultPrevented?: boolean;
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
 }
 
-/** Collision-free hotkey guard: strictly `Alt+Shift+2` (`Digit2`), ignoring bare `2` and `Shift+2`. */
-export function shouldToggleFastTravelKey(e: FastTravelKeyEvent): boolean {
-  if (e.repeat) return false;
+/**
+ * Collision-free hotkey guard: strictly unmodified-except-Alt+Shift `Alt+Shift+2` (`Digit2`),
+ * rejecting bare `2`, `Shift+2`, `repeat`, `defaultPrevented`, and IME (`isComposing` / `keyCode === 229`).
+ */
+export function shouldToggleFastTravelKey(e: FastTravelKeyEvent | null | undefined): boolean {
+  if (!e || typeof e !== 'object') return false;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   return e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'Digit2';
 }
 
@@ -579,23 +590,84 @@ export function removeFastTravelBookmark(
   return existing.filter((b) => b.id !== id);
 }
 
-/** Builds a safe relative shareable link for a saved bookmark preserving `/r/` vs `/w/`. */
+export interface BookmarkShareUrlOptions {
+  readonly overrides?: RingOverrides;
+  readonly flags?: readonly string[];
+  readonly gen?: string;
+}
+
+const RAD_TO_DEG = 180 / Math.PI;
+
+function roundKm(v: number): number {
+  return Number.isFinite(v) ? Math.round(v * 1_000) / 1_000 : 0;
+}
+
+/**
+ * Builds a canonical `@arcward/address` shareable link (`/r/<ring>/<sector>/<x>,<y>` or
+ * `/w/<ring>/<sector>/<x>,<y>`) that round-trips cleanly through `parseAddress` & `placeFromAddress`.
+ */
 export function buildBookmarkShareUrl(
   pathname: string,
   ringName: string,
-  bookmark: Pick<FastTravelBookmark, 'pos' | 'mode'>,
-  circumferenceM: number,
+  bookmark: Pick<FastTravelBookmark, 'pos' | 'mode'> & {
+    readonly look?: readonly [number, number];
+  },
+  specOrCircumference: RingSpec | number,
+  options?: BookmarkShareUrlOptions,
 ): string {
-  const prefix = pathname.startsWith('/w/') ? '/w/' : '/r/';
+  const shared = pathname.startsWith('/w/');
   const safeRing = ringName.replace(/[^a-zA-Z0-9_-]/g, '') || 'amber-hollow';
-  const sAbs = Math.round(absS(normalisePos(bookmark.pos, Math.max(TILE_BASE_M, circumferenceM))));
-  const u = Math.round(bookmark.pos.u);
-  const h = Math.round(bookmark.pos.h);
-  const params = new URLSearchParams({
-    s: String(sAbs),
-    u: String(u),
-    h: String(h),
-    mode: bookmark.mode,
-  });
-  return `${prefix}${safeRing}?${params.toString()}`;
+  const spec: RingSpec =
+    typeof specOrCircumference === 'number'
+      ? ({
+          name: safeRing,
+          circumferenceM: Math.max(
+            TILE_BASE_M,
+            Number.isFinite(specOrCircumference) ? specOrCircumference : 262_144,
+          ),
+          widthM: 64_000,
+          ringClass: 'bishop',
+          radiusM: 1_000_000,
+        } as RingSpec)
+      : specOrCircumference;
+
+  const normPos = normalisePos(bookmark.pos, Math.max(TILE_BASE_M, spec.circumferenceM));
+  const sec = sectorOf(spec, normPos);
+
+  const overrides: RingOverrides = options?.overrides
+    ? { ...options.overrides }
+    : spec.ringClass && spec.ringClass !== 'great'
+      ? { ringClass: spec.ringClass }
+      : {};
+  const flags = options?.flags ? [...options.flags] : [];
+
+  const addr: WorldAddress = {
+    ring: safeRing,
+    shared,
+    sector: sec.sector,
+    x: roundKm(sec.x),
+    y: roundKm(sec.y),
+    overrides,
+    flags,
+  };
+
+  if (bookmark.mode === 'fly' && Number.isFinite(normPos.h) && normPos.h > 0) {
+    addr.alt = Math.round(normPos.h);
+  }
+  if (
+    Array.isArray(bookmark.look) &&
+    bookmark.look.length >= 2 &&
+    Number.isFinite(bookmark.look[0]) &&
+    Number.isFinite(bookmark.look[1])
+  ) {
+    addr.look = [
+      floorMod(bookmark.look[0] * RAD_TO_DEG, 360),
+      clamp(bookmark.look[1] * RAD_TO_DEG, -90, 90),
+    ];
+  }
+  if (options?.gen) {
+    addr.gen = options.gen;
+  }
+
+  return formatAddress(addr);
 }

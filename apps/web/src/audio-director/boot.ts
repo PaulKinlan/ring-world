@@ -6,6 +6,9 @@
 import {
   type AmbientMusicController,
   type AudioDirector,
+  type BiomeAmbienceHandle,
+  type BiomeAmbienceSample,
+  type BiomeAmbienceTargets,
   createAmbientMusicController,
   getSharedAudioDirector,
   type HabitatAcousticProfile,
@@ -15,10 +18,12 @@ import {
   type MusicBloomKind,
   type MusicCaptionEvent,
   type PrecipitationKind,
+  type StartBiomeAmbienceOptions,
   type StartHabitatAcousticsOptions,
   type StartStormFrontAudioOptions,
   type StartTraversalAudioOptions,
   type StormFrontAudioHandle,
+  startBiomeAmbience,
   startHabitatAcoustics,
   startStormFrontAudio,
   startTraversalAudio,
@@ -46,6 +51,7 @@ import {
   evaluateEarnedMoment,
 } from '../audio/moments.ts';
 import {
+  AUDIO_DIRECTOR_BIOME_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
@@ -57,16 +63,20 @@ import {
   type AudioDirectorController,
   type AudioDirectorStatus,
   acousticCueToCaptionDetail,
+  buildBiomeAmbienceSample,
   clamp01,
   classifyTraversalMode,
   createEclipseTracker,
   deriveHabitatBiomeMix,
   detectEclipseTransition,
   extractStormWeatherSample,
+  isPoseInOptionBWindow,
+  resolveAudioDirectorBiomeStatus,
   resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
   ringSpecToMusicSeed,
   shouldToggleAudioDirectorMute,
+  WIND_INTENSITY_FULL_MPS,
   weatherDetailToStormIntensity,
   windSpeedToIntensity,
 } from './types.ts';
@@ -146,6 +156,14 @@ export interface AttachAudioDirectorOptions {
         destination: AudioNode | null,
         options: StartStormFrontAudioOptions,
       ) => StormFrontAudioHandle)
+    | null;
+  /** Optional injected `startBiomeAmbience` factory (defaults to `@arcward/audio` `startBiomeAmbience`). */
+  readonly startBiome?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartBiomeAmbienceOptions,
+      ) => BiomeAmbienceHandle)
     | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
@@ -267,6 +285,15 @@ export function attachAudioDirector(
   let lastAutoThunderMs = Number.NEGATIVE_INFINITY;
   let lastHandledWeatherEv: Event | null = null;
   let lastHandledFlashEv: Event | null = null;
+  let biomeHandle: BiomeAmbienceHandle | null = null;
+  let biomeActive = false;
+  let lastBiomeTargets: BiomeAmbienceTargets | null = null;
+  let lastBiomeOptionB = false;
+  let lastBiomeSubmerged = false;
+  let lastPos: RingPos | null = (() => {
+    const live = app.readLiveView?.();
+    return live?.pos ?? app.readCurrentView?.()?.pos ?? null;
+  })();
   let prevViewPos: RingPos | null = null;
   let prevViewYawRad: number | null = null;
   let prevViewTimeMs: number | null = null;
@@ -636,6 +663,88 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentBiomeSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): BiomeAmbienceSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_BIOME_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.soundscape;
+    const effectiveWindMps =
+      stormWindMps > 0 ? stormWindMps : windIntensity * WIND_INTENSITY_FULL_MPS;
+    return buildBiomeAmbienceSample({
+      spec: app.spec,
+      pos: lastPos,
+      altitudeM: lastHeightM,
+      groundH: lastGroundH,
+      windSpeedMps: effectiveWindMps,
+      daylight,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncBiomeParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !biomeHandle) return;
+    const sample = computeCurrentBiomeSample(prefs);
+    try {
+      lastBiomeTargets = biomeHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureBiomeStarted = (): void => {
+    if (disposed || biomeHandle || opts.startBiome === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startBiome === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startBiome ?? startBiomeAmbience;
+    const dest = director.categoryInput('soundscape') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentBiomeSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      biomeHandle = created;
+      biomeActive = true;
+      lastBiomeTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (biomeHandle === created) {
+            biomeActive = true;
+            syncBiomeParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (biomeHandle === created) {
+            biomeHandle = null;
+            biomeActive = false;
+            lastBiomeTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      biomeHandle = null;
+      biomeActive = false;
+      lastBiomeTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -654,6 +763,7 @@ export function attachAudioDirector(
     syncHabitatParams(prefs);
     syncTraversalParams(prefs);
     syncStormParams(prefs);
+    syncBiomeParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -694,6 +804,11 @@ export function attachAudioDirector(
         stormCellDistM,
         airDensity: getSpecAirDensity() <= 0.01 ? 0 : stormAirDensity,
       },
+      biome: resolveAudioDirectorBiomeStatus(
+        biomeActive && !disposed,
+        computeCurrentBiomeSample(),
+        lastBiomeTargets,
+      ),
     };
   };
 
@@ -732,6 +847,7 @@ export function attachAudioDirector(
     ensureHabitatStarted();
     ensureTraversalStarted();
     ensureStormStarted();
+    ensureBiomeStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -860,6 +976,7 @@ export function attachAudioDirector(
     if (changed) {
       music.setParams({ windIntensity, duck: stormDuck });
       syncHabitatParams();
+      syncBiomeParams();
     }
   };
 
@@ -903,6 +1020,7 @@ export function attachAudioDirector(
       syncHabitatParams();
       syncTraversalParams();
       syncStormParams();
+      syncBiomeParams();
       emitStatus();
     }
   };
@@ -922,6 +1040,7 @@ export function attachAudioDirector(
       syncHabitatParams();
       syncTraversalParams();
       syncStormParams();
+      syncBiomeParams();
       emitStatus();
     }
   };
@@ -978,6 +1097,7 @@ export function attachAudioDirector(
       listenerYawRad = m.look[0];
     }
     if (m.pos && Number.isFinite(m.pos.h)) {
+      lastPos = m.pos;
       lastHeightM = m.pos.h;
       const now = nowMs();
       const simMode: 'walk' | 'fly' = m.mode === 'fly' ? 'fly' : 'walk';
@@ -1004,9 +1124,18 @@ export function attachAudioDirector(
 
       const computeAgl = () => Math.max(0, m.pos.h - lastGroundH);
       let nextAgl = computeAgl();
+      const nextOptB = isPoseInOptionBWindow(app.spec, m.pos);
+      const nextSubmerged = (app.spec?.oceanFraction ?? 0.4) > 0.02 && m.pos.h < -0.25;
       if (Math.abs(nextAgl - lastAglM) >= 2) {
         lastAglM = nextAgl;
+        lastBiomeOptionB = nextOptB;
+        lastBiomeSubmerged = nextSubmerged;
         syncHabitatParams();
+        syncBiomeParams();
+      } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
+        lastBiomeOptionB = nextOptB;
+        lastBiomeSubmerged = nextSubmerged;
+        syncBiomeParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -1150,6 +1279,17 @@ export function attachAudioDirector(
       }
       syncStormParams();
     }
+    lastPos = null;
+    lastBiomeOptionB = false;
+    lastBiomeSubmerged = false;
+    if (biomeHandle) {
+      try {
+        biomeHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncBiomeParams();
+    }
     if (next.spec) {
       const nextProfile = music.setRing(ringSpecToMusicSeed(next.spec));
       const habitatRing = ringSpecToHabitatRing(next.spec);
@@ -1225,10 +1365,12 @@ export function attachAudioDirector(
     }
 
     const aglM = Math.max(0, live.pos.h - groundH);
+    lastPos = live.pos;
     lastGroundH = groundH;
     lastHeightM = live.pos.h;
     lastAglM = aglM;
     syncHabitatParams();
+    syncBiomeParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -1292,6 +1434,9 @@ export function attachAudioDirector(
     get storm(): StormFrontAudioHandle | null {
       return disposed ? null : stormHandle;
     },
+    get biome(): BiomeAmbienceHandle | null {
+      return disposed ? null : biomeHandle;
+    },
     get muted(): boolean {
       return director.getMixState().muted;
     },
@@ -1344,6 +1489,13 @@ export function attachAudioDirector(
         const toStop = stormHandle;
         stormHandle = null;
         stormActive = false;
+        safeCall(() => toStop.stop());
+      }
+      if (biomeHandle) {
+        const toStop = biomeHandle;
+        biomeHandle = null;
+        biomeActive = false;
+        lastBiomeTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;

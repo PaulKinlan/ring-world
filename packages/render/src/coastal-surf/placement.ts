@@ -13,7 +13,7 @@ import {
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
-import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 export const COASTAL_SURF_FLAG = 'coastal-surf';
 export const COASTAL_SURF_PASS_ORDER = PASS_ORDER.water + 4; // 284: after water (280), before sea-traffic (286) & shore-glow (290)
@@ -183,7 +183,7 @@ function sampleWorldHeight(
   const ts0 = Math.floor(wrapped / TILE_BASE_M);
   const localS = wrapped - ts0 * TILE_BASE_M;
   const h = sampler(ring, ts0, localS, worldU);
-  return Number.isFinite(h) ? h : -100;
+  return Number.isFinite(h) ? h : Number.NaN;
 }
 
 /** True when `worldS` lies inside (or on the glazing margin of) an O'Neill Option B window strip. */
@@ -241,13 +241,21 @@ function rebuildShorelineCache(
 
       // 5-point shoreline crossing probe (center + 4 cardinals) detects any h = 0 crossing cleanly.
       const hC = sampleWorldHeight(sampler, ring, cellCenterS, cellCenterU);
-      // Fast-reject deep ocean (< -28 m) or high inland (> +36 m) before sampling 4 neighbors.
-      if (hC < -28 || hC > 36) continue;
+      // Fast-reject non-finite samples, deep ocean (< -28 m), or high inland (> +36 m) before sampling neighbors.
+      if (!Number.isFinite(hC) || hC < -28 || hC > 36) continue;
 
       const hPs = sampleWorldHeight(sampler, ring, cellCenterS + halfStepS, cellCenterU);
       const hMs = sampleWorldHeight(sampler, ring, cellCenterS - halfStepS, cellCenterU);
       const hPu = sampleWorldHeight(sampler, ring, cellCenterS, cellCenterU + halfStepU);
       const hMu = sampleWorldHeight(sampler, ring, cellCenterS, cellCenterU - halfStepU);
+      if (
+        !Number.isFinite(hPs) ||
+        !Number.isFinite(hMs) ||
+        !Number.isFinite(hPu) ||
+        !Number.isFinite(hMu)
+      ) {
+        continue;
+      }
 
       const minH = Math.min(hC, hPs, hMs, hPu, hMu);
       const maxH = Math.max(hC, hPs, hMs, hPu, hMu);
@@ -344,7 +352,7 @@ export function packCoastalSurfInto(
   view: Readonly<CoastalSurfViewInput> | null | undefined,
   timeS: number,
   reducedMotion: boolean,
-  sampler: CoastalHeightSampler,
+  sampler: CoastalHeightSampler | null | undefined,
   override: CoastalSurfDebugOverride | null,
   scratch: CoastalSurfScratch,
   resultOut: {
@@ -395,7 +403,7 @@ export function packCoastalSurfInto(
   const cellSizeS = C / cellCountS;
   const centerCellS = floorMod(Math.floor(camS / cellSizeS), cellCountS);
   const centerCellU = Math.floor(camU / COASTAL_SURF_CELL_M);
-  const safeSampler = sampler ?? syntheticHeightAt;
+  const safeSampler = sampler ?? syntheticHeightRaw;
   const bandPairs = windowBandPairCount(ring);
   const ringSeed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
 
@@ -494,7 +502,7 @@ export function packCoastalSurfInto(
   const u = scratch.uniforms;
   // vec4[0]: info (instanceCount, frozen timeS under reducedMotion, reducedMotionFlag, airDensity)
   u[0] = instCount;
-  u[1] = reducedMotion ? 0 : safeTime % 3600;
+  u[1] = reducedMotion ? 0 : floorMod(safeTime, 3600);
   u[2] = reducedMotion ? 1 : 0;
   u[3] = clamp(airDensity, 0.05, 1.5);
 

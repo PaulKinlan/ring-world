@@ -2,23 +2,31 @@
 // - Compact WCAG 2.2 AA (`>= 4.5:1`), zero-`innerHTML`, `#5106`-compliant pill + expandable
 //   telemetry strip positioned cleanly at `top: 64px; left: 50%; transform: translateX(-50%)`
 //   (0 px overlap with RING, COMPASS, Share/PERFORMANCE, Walk/Fly, PRIVACY, and Captions).
+// - v2: active world generator & habitat mode badge, live Option B Land/Window strip sensor,
+//   live `tAt()` local solar clock (`HH:MM LT` + phase), `arcward:weather` wind/precip/storm
+//   telemetry row, and 1-click "Copy Physics Card" Markdown action with `aria-live="polite"`.
 // - Collision-free `Alt+Shift+Y` toggle, capture-phase `Escape` close, Clean View safe,
 //   `prefers-reduced-motion`, `forced-colors`, ref-counted `<style>`, and idempotent `stop()`.
-import { deltaPosS, type RingPos } from '@arcward/core';
+import { deltaPosS, floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
+import { tAt } from '../world.ts';
 import {
+  buildAstrophysicsMarkdownCard,
   computeHabitatTelemetry,
+  extractHabitatWeather,
   formatDistanceM,
   HABITAT_TELEMETRY_EVENT,
   HABITAT_TELEMETRY_TOGGLE_KEY,
+  HABITAT_WEATHER_EVENT,
   type HabitatTelemetrySnapshot,
+  type HabitatWeatherSummary,
   shouldToggleHabitatTelemetry,
 } from './model.ts';
 
 const STYLE_ATTR = 'data-aw-habitat-telemetry-style';
 const DEFAULT_SAMPLE_MS = 250;
 
-const TELEMETRY_CSS = `
+export const HABITAT_TELEMETRY_CSS = `
 .aw-ht-root {
   position: fixed;
   top: 64px;
@@ -56,12 +64,13 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
   border-color: rgba(186, 230, 253, 0.7);
 }
 .aw-ht-pill:focus-visible,
-.aw-ht-close:focus-visible {
+.aw-ht-close:focus-visible,
+.aw-ht-copy:focus-visible {
   outline: 2px solid #38bdf8;
   outline-offset: 2px;
 }
 .aw-ht-strip {
-  width: min(360px, calc(100vw - 28px));
+  width: min(392px, calc(100vw - 28px));
   border-radius: 12px;
   border: 1px solid rgba(148, 163, 184, 0.42);
   background: rgba(12, 18, 26, 0.94);
@@ -98,10 +107,48 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
   font-weight: 600;
   cursor: pointer;
 }
+.aw-ht-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.aw-ht-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  background: #172033;
+  color: #e2e8f0;
+  max-width: 100%;
+}
+.aw-ht-badge[hidden] {
+  display: none;
+}
+.aw-ht-badge--land {
+  background: #133126;
+  border-color: rgba(74, 222, 128, 0.55);
+  color: #dcfce7;
+}
+.aw-ht-badge--window {
+  background: #0f2942;
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #e0f2fe;
+}
 .aw-ht-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px 10px;
+}
+.aw-ht-env-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
 }
 .aw-ht-cell {
   display: flex;
@@ -137,16 +184,49 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
   background: #38bdf8;
   width: 0%;
 }
+.aw-ht-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+.aw-ht-copy {
+  appearance: none;
+  border: 1px solid rgba(125, 211, 252, 0.55);
+  border-radius: 7px;
+  background: #0369a1;
+  color: #f8fafc;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.aw-ht-copy:hover {
+  background: #0284c7;
+}
+.aw-ht-status {
+  font-size: 11px;
+  color: #bae6fd;
+  min-height: 15px;
+  text-align: right;
+  flex: 1 1 auto;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-ht-pill,
-  .aw-ht-meter-fill {
+  .aw-ht-meter-fill,
+  .aw-ht-copy {
     transition: none;
   }
 }
 @media (forced-colors: active) {
   .aw-ht-pill,
   .aw-ht-strip,
-  .aw-ht-close {
+  .aw-ht-close,
+  .aw-ht-badge,
+  .aw-ht-copy {
     forced-color-adjust: auto;
     border: 1px solid CanvasText;
   }
@@ -166,7 +246,7 @@ function acquireStyle(doc: Document): () => void {
   }
   const style = doc.createElement('style');
   style.setAttribute(STYLE_ATTR, '1');
-  style.textContent = TELEMETRY_CSS;
+  style.textContent = HABITAT_TELEMETRY_CSS;
   (doc.head ?? doc.documentElement)?.appendChild(style);
   styleRefCounts.set(doc, { node: style, refs: 1 });
   return () => releaseStyle(doc);
@@ -205,12 +285,44 @@ function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): 
   }
 }
 
+async function defaultCopyText(
+  text: string,
+  win: Window | null,
+  doc: Document | null,
+): Promise<boolean> {
+  try {
+    const clipboard = win?.navigator?.clipboard;
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      await clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback.
+  }
+  if (!doc || typeof doc.createElement !== 'function') return false;
+  try {
+    const ta = doc.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'true');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    (doc.body ?? doc.documentElement)?.appendChild(ta);
+    ta.select();
+    const ok = typeof doc.execCommand === 'function' ? doc.execCommand('copy') : false;
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
 export interface HabitatTelemetryController {
   readonly expanded: boolean;
   setExpanded(expanded: boolean): void;
   toggleExpanded(): boolean;
   sampleNow(): HabitatTelemetrySnapshot;
   getSnapshot(): HabitatTelemetrySnapshot;
+  getPhysicsCardMarkdown(): string;
   stop(): void;
 }
 
@@ -220,6 +332,8 @@ export interface AttachHabitatTelemetryOptions {
   readonly nowMs?: () => number;
   readonly sampleMs?: number;
   readonly readGroundH?: (pos: Readonly<RingPos>) => number | undefined;
+  readonly readDayFraction?: () => number | undefined;
+  readonly copyText?: (text: string) => boolean | Promise<boolean>;
   readonly mountHud?: boolean;
 }
 
@@ -246,19 +360,47 @@ export function attachHabitatTelemetry(
   let prevPos: RingPos | null = null;
   let prevTimeMs = Number.NaN;
   let lastVel = { vs: 0, vu: 0, vh: 0 };
+  let latestWeather: HabitatWeatherSummary | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
 
   let rootEl: HTMLDivElement | null = null;
   let pillBtn: HTMLButtonElement | null = null;
   let stripEl: HTMLDivElement | null = null;
   let titleEl: HTMLHeadingElement | null = null;
+  let genBadgeEl: HTMLSpanElement | null = null;
+  let stripBadgeEl: HTMLSpanElement | null = null;
   let cellLabels: HTMLSpanElement[] = [];
   let cellVals: HTMLSpanElement[] = [];
+  let solarValEl: HTMLSpanElement | null = null;
+  let weatherValEl: HTMLSpanElement | null = null;
   let meterWrapEl: HTMLDivElement | null = null;
   let meterLabelEl: HTMLSpanElement | null = null;
   let meterTrackEl: HTMLDivElement | null = null;
   let meterFillEl: HTMLDivElement | null = null;
+  let statusEl: HTMLSpanElement | null = null;
   let releaseStyle: (() => void) | null = null;
+
+  const readCurrentDayFraction = (pos: Readonly<RingPos>): number | undefined => {
+    if (typeof opts.readDayFraction === 'function') {
+      try {
+        const v = opts.readDayFraction();
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+      } catch {
+        // Fall through to app.readCurrentView.
+      }
+    }
+    if (app.spec) {
+      try {
+        const timeS = app.readCurrentView?.()?.timeS;
+        if (typeof timeS === 'number' && Number.isFinite(timeS)) {
+          return floorMod(tAt(app.spec, pos, timeS), 1);
+        }
+      } catch {
+        // Fallback handled inside computeSolarClock.
+      }
+    }
+    return undefined;
+  };
 
   let latest: HabitatTelemetrySnapshot = computeHabitatTelemetry(
     app.spec,
@@ -269,6 +411,30 @@ export function attachHabitatTelemetry(
   const renderSnapshot = (snap: HabitatTelemetrySnapshot): void => {
     if (stopped || !pillBtn || !titleEl || cellLabels.length < 4 || cellVals.length < 4) return;
     pillBtn.setAttribute('aria-expanded', String(expanded));
+    if (genBadgeEl) {
+      genBadgeEl.textContent = `${snap.generatorId} · ${snap.habitatModeLabel}`;
+    }
+    if (stripBadgeEl) {
+      if (snap.isCylinder && snap.stripBadge.kind !== 'continuous') {
+        stripBadgeEl.hidden = false;
+        stripBadgeEl.textContent = snap.stripBadge.label;
+        stripBadgeEl.className =
+          snap.stripBadge.kind === 'land'
+            ? 'aw-ht-badge aw-ht-badge--land'
+            : 'aw-ht-badge aw-ht-badge--window';
+      } else {
+        stripBadgeEl.hidden = true;
+      }
+    }
+    if (solarValEl) {
+      solarValEl.textContent = `${snap.solarClock.localTimeLabel} · ${snap.solarClock.phase}`;
+    }
+    if (weatherValEl) {
+      weatherValEl.textContent = snap.weather
+        ? snap.weather.summaryLabel
+        : 'Standby (?flags=weather)';
+    }
+
     if (snap.isCylinder) {
       const stripShort =
         snap.stripBadge.kind === 'continuous'
@@ -347,7 +513,11 @@ export function attachHabitatTelemetry(
       }
     }
 
-    latest = computeHabitatTelemetry(app.spec, pos, lastVel, groundH);
+    const dayFraction = readCurrentDayFraction(pos);
+    latest = computeHabitatTelemetry(app.spec, pos, lastVel, groundH, {
+      dayFraction,
+      weather: latestWeather,
+    });
     renderSnapshot(latest);
     dispatchDocEvent(doc, HABITAT_TELEMETRY_EVENT, { expanded, snapshot: latest });
     return latest;
@@ -364,6 +534,21 @@ export function attachHabitatTelemetry(
   const toggleExpanded = (): boolean => {
     setExpanded(!expanded);
     return expanded;
+  };
+
+  const getPhysicsCardMarkdown = (): string => buildAstrophysicsMarkdownCard(latest);
+
+  const handleCopyCard = async (): Promise<void> => {
+    if (stopped) return;
+    const text = getPhysicsCardMarkdown();
+    const ok =
+      typeof opts.copyText === 'function'
+        ? await Promise.resolve(opts.copyText(text))
+        : await defaultCopyText(text, win, doc);
+    if (stopped || !statusEl) return;
+    statusEl.textContent = ok
+      ? `Copied physics card for ${latest.ringName}.`
+      : 'Clipboard unavailable — select and copy manually.';
   };
 
   const onRootKeyDown = (ev: Event): void => {
@@ -385,6 +570,16 @@ export function attachHabitatTelemetry(
       !keyEv.metaKey;
     if (isPlainH || isToggle) return;
     keyEv.stopPropagation?.();
+  };
+
+  const onWeatherEvent = (ev: Event): void => {
+    if (stopped) return;
+    const parsed = extractHabitatWeather((ev as CustomEvent<unknown>).detail);
+    if (!parsed) return;
+    latestWeather = parsed;
+    latest = { ...latest, weather: parsed };
+    renderSnapshot(latest);
+    dispatchDocEvent(doc, HABITAT_TELEMETRY_EVENT, { expanded, snapshot: latest });
   };
 
   const shouldMountHud =
@@ -428,6 +623,18 @@ export function attachHabitatTelemetry(
     head.appendChild(titleEl);
     head.appendChild(closeBtn);
 
+    const badges = doc.createElement('div');
+    badges.className = 'aw-ht-badges';
+    genBadgeEl = doc.createElement('span');
+    genBadgeEl.className = 'aw-ht-badge';
+    genBadgeEl.setAttribute('data-ht-badge', 'generator');
+    stripBadgeEl = doc.createElement('span');
+    stripBadgeEl.className = 'aw-ht-badge';
+    stripBadgeEl.setAttribute('data-ht-badge', 'strip');
+    stripBadgeEl.hidden = true;
+    badges.appendChild(genBadgeEl);
+    badges.appendChild(stripBadgeEl);
+
     const grid = doc.createElement('div');
     grid.className = 'aw-ht-grid';
     cellLabels = [];
@@ -446,6 +653,34 @@ export function attachHabitatTelemetry(
       cellVals.push(val);
     }
 
+    const envRow = doc.createElement('div');
+    envRow.className = 'aw-ht-env-row';
+
+    const solarCell = doc.createElement('div');
+    solarCell.className = 'aw-ht-cell';
+    const solarLbl = doc.createElement('span');
+    solarLbl.className = 'aw-ht-label';
+    solarLbl.textContent = 'Local Solar Clock';
+    solarValEl = doc.createElement('span');
+    solarValEl.className = 'aw-ht-val';
+    solarValEl.setAttribute('data-ht-val', 'solar');
+    solarCell.appendChild(solarLbl);
+    solarCell.appendChild(solarValEl);
+
+    const weatherCell = doc.createElement('div');
+    weatherCell.className = 'aw-ht-cell';
+    const weatherLbl = doc.createElement('span');
+    weatherLbl.className = 'aw-ht-label';
+    weatherLbl.textContent = 'Live Weather';
+    weatherValEl = doc.createElement('span');
+    weatherValEl.className = 'aw-ht-val';
+    weatherValEl.setAttribute('data-ht-val', 'weather');
+    weatherCell.appendChild(weatherLbl);
+    weatherCell.appendChild(weatherValEl);
+
+    envRow.appendChild(solarCell);
+    envRow.appendChild(weatherCell);
+
     meterWrapEl = doc.createElement('div');
     meterWrapEl.className = 'aw-ht-meter-wrap';
     meterLabelEl = doc.createElement('span');
@@ -463,9 +698,29 @@ export function attachHabitatTelemetry(
     meterWrapEl.appendChild(meterLabelEl);
     meterWrapEl.appendChild(meterTrackEl);
 
+    const actionsRow = doc.createElement('div');
+    actionsRow.className = 'aw-ht-actions';
+    const copyBtn = doc.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'aw-ht-copy';
+    copyBtn.setAttribute('data-action', 'copy-card');
+    copyBtn.textContent = 'Copy Physics Card';
+    copyBtn.addEventListener('click', () => {
+      void handleCopyCard();
+    });
+    statusEl = doc.createElement('span');
+    statusEl.className = 'aw-ht-status';
+    statusEl.setAttribute('role', 'status');
+    statusEl.setAttribute('aria-live', 'polite');
+    actionsRow.appendChild(copyBtn);
+    actionsRow.appendChild(statusEl);
+
     stripEl.appendChild(head);
+    stripEl.appendChild(badges);
     stripEl.appendChild(grid);
+    stripEl.appendChild(envRow);
     stripEl.appendChild(meterWrapEl);
+    stripEl.appendChild(actionsRow);
 
     rootEl.appendChild(pillBtn);
     rootEl.appendChild(stripEl);
@@ -487,6 +742,9 @@ export function attachHabitatTelemetry(
   };
   // Capture phase ensures Escape closes the strip before packages/input/capture.ts intercepts it.
   win?.addEventListener?.('keydown', onWindowKeyDown, true);
+  // Subscribe to `arcward:weather` on window (+ document fallback) and detach both cleanly in stop().
+  win?.addEventListener?.(HABITAT_WEATHER_EVENT, onWeatherEvent);
+  doc?.addEventListener?.(HABITAT_WEATHER_EVENT, onWeatherEvent);
 
   const offView = app.sim?.on('view', () => {
     if (!stopped) sampleNow();
@@ -497,6 +755,7 @@ export function attachHabitatTelemetry(
     prevPos = null;
     prevTimeMs = Number.NaN;
     lastVel = { vs: 0, vu: 0, vh: 0 };
+    latestWeather = null;
     sampleNow();
   });
 
@@ -515,6 +774,7 @@ export function attachHabitatTelemetry(
     toggleExpanded,
     sampleNow,
     getSnapshot: () => latest,
+    getPhysicsCardMarkdown,
     stop(): void {
       if (stopped) return;
       stopped = true;
@@ -526,18 +786,25 @@ export function attachHabitatTelemetry(
       safeCall(offView);
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
+      safeCall(() => win?.removeEventListener?.(HABITAT_WEATHER_EVENT, onWeatherEvent));
+      safeCall(() => doc?.removeEventListener?.(HABITAT_WEATHER_EVENT, onWeatherEvent));
       safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
       safeCall(() => rootEl?.remove?.());
       rootEl = null;
       pillBtn = null;
       stripEl = null;
       titleEl = null;
+      genBadgeEl = null;
+      stripBadgeEl = null;
       cellLabels = [];
       cellVals = [];
+      solarValEl = null;
+      weatherValEl = null;
       meterWrapEl = null;
       meterLabelEl = null;
       meterTrackEl = null;
       meterFillEl = null;
+      statusEl = null;
       safeCall(releaseStyle);
       releaseStyle = null;
     },
