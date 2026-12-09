@@ -146,7 +146,7 @@ export function startAmbienceAudio(
 
   const ready = (async () => {
     await ctx.audioWorklet.addModule(ambienceUrl);
-    if (stopped) return;
+    if (stopped || failed) return;
     const processorOptions: AmbienceWorkletOptions = {
       view,
       paramsBuffer: sharedParamsBuf,
@@ -154,28 +154,34 @@ export function startAmbienceAudio(
       seed,
       fixedStrength: sanitizeStrength(opts.fixedStrength, FIXED_STRENGTH),
     };
-    node = new AudioWorkletNode(ctx, AMBIENCE_PROCESSOR, {
+    const workletNode = new AudioWorkletNode(ctx, AMBIENCE_PROCESSOR, {
       numberOfInputs: 0,
       numberOfOutputs: 1,
       outputChannelCount: [2],
       processorOptions,
     });
-    node.port.onmessage = (ev: MessageEvent<AmbienceOut>) => {
+    if (stopped || failed) {
+      safeTeardownWorklet(workletNode, output, false, true);
+      return;
+    }
+    node = workletNode;
+    workletNode.port.onmessage = (ev: MessageEvent<AmbienceOut>) => {
       const m = ev.data;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);
       w.resolve(m);
     };
-    node.onprocessorerror = () => {
+    workletNode.onprocessorerror = () => {
+      if (failed || stopped) return;
       failed = true;
-      teardown(false);
+      teardown(true);
       obs.error(new Error('ambience processor failed'));
       rejectWaiting('ambience processor failed');
     };
-    for (const m of pending) node.port.postMessage(m);
+    for (const m of pending) workletNode.port.postMessage(m);
     pending.length = 0;
-    node.connect(output);
+    workletNode.connect(output);
     if (pStats) {
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
@@ -188,10 +194,12 @@ export function startAmbienceAudio(
     });
   })();
   ready.catch((err: unknown) => {
-    failed = true;
-    teardown(false);
-    obs.error(err, { where: 'audio.ambience.start' });
-    rejectWaiting('ambience audio failed to start');
+    if (!failed && !stopped) {
+      failed = true;
+      teardown(node !== null);
+      obs.error(err, { where: 'audio.ambience.start' });
+      rejectWaiting('ambience audio failed to start');
+    }
   });
 
   return {
@@ -203,7 +211,12 @@ export function startAmbienceAudio(
     setVolume(v: number) {
       if (stopped || failed) return;
       const safe = Number.isFinite(v) ? Math.min(2, Math.max(0, v)) : 0;
-      output.gain.setTargetAtTime(safe, ctx.currentTime, 0.05);
+      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      try {
+        output.gain.setTargetAtTime(safe, t, 0.05);
+      } catch {
+        output.gain.value = safe;
+      }
     },
     setParams(patch: Readonly<Partial<AmbienceParams>>) {
       if (stopped || failed) return;

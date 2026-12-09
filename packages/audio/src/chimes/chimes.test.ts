@@ -464,4 +464,69 @@ describe('audio/chimes — startChimeAudio teardown lifecycle (#194)', () => {
     expect(posted).toContainEqual({ type: 'stop' });
     expect(output.disconnect).toHaveBeenCalledTimes(1);
   });
+
+  it('recovers underrun telemetry when playbackStats.underrunEvents starts as NaN (#1243)', async () => {
+    const original = globalThis.AudioWorkletNode;
+    const created: {
+      port: {
+        onmessage: ((ev: MessageEvent) => void) | null;
+        postMessage: ReturnType<typeof vi.fn>;
+        close: ReturnType<typeof vi.fn>;
+      };
+      onprocessorerror: ((ev: Event) => void) | null;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
+    class OkNode {
+      readonly port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        created.push(this);
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = OkNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const playbackStats = { underrunEvents: Number.NaN };
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      playbackStats,
+      createGain: () => output,
+      audioWorklet: { addModule: vi.fn(() => Promise.resolve()) },
+    } as unknown as BaseAudioContext;
+
+    const handle = startChimeAudio(ctx, { forceCopyParams: true });
+    await handle.ready;
+    playbackStats.underrunEvents = 3;
+    const p = handle.stats();
+    const last = created[0]?.port.postMessage.mock.calls.at(-1)?.[0] as { id?: number } | undefined;
+    created[0]?.port.onmessage?.({
+      data: {
+        type: 'stats',
+        id: last?.id,
+        blocks: 1,
+        paramReads: 0,
+        failedParamReads: 0,
+        chimeLevel: 0,
+        sharedParams: false,
+      },
+    } as MessageEvent);
+    expect((await p).underruns).toBe(3);
+    handle.stop();
+  });
 });

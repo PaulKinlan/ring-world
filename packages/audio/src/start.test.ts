@@ -129,11 +129,34 @@ describe('audio loader lifecycle teardown & sanitization (#820)', () => {
       await expect(pendingStats).rejects.toThrow('failed to start');
 
       const node = mock.created.at(-1);
+      expect(node?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });
       expect(node?.port.onmessage).toBeNull();
       expect(node?.onprocessorerror).toBeNull();
       expect(node?.port.close).toHaveBeenCalledTimes(1);
       expect(node?.disconnect).toHaveBeenCalledTimes(1);
       expect(output.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('guards non-finite ctx.currentTime and closed-context throws in setVolume (#1243)', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+
+    for (const kind of ['wind', 'ambience'] as const) {
+      const { ctx, output } = makeMockCtx();
+      (ctx as { currentTime: number }).currentTime = Number.NaN;
+      output.gain.setTargetAtTime.mockImplementationOnce(() => {
+        throw new Error('closed context');
+      });
+      const handle =
+        kind === 'wind'
+          ? startAudio(ctx, null)
+          : startAmbienceAudio(ctx, null, { forceCopyParams: true });
+      await handle.ready;
+      expect(() => handle.setVolume(0.75)).not.toThrow();
+      expect(output.gain.setTargetAtTime).toHaveBeenCalledWith(0.75, 0, 0.05);
+      expect(output.gain.value).toBe(0.75);
+      handle.stop();
     }
   });
 

@@ -199,7 +199,7 @@ export function startSoundscapeAudio(
   ready.catch((err: unknown) => {
     if (!failed && !stopped) {
       failed = true;
-      teardown(false);
+      teardown(node !== null);
       obs.error(err, { where: 'audio.soundscape.start' });
       rejectWaiting('soundscape audio failed to start');
     }
@@ -214,7 +214,12 @@ export function startSoundscapeAudio(
     setVolume(v: number) {
       if (stopped || failed) return;
       const safe = clampFinite(v, 0, 2, 0);
-      output.gain.setTargetAtTime(safe, ctx.currentTime, 0.05);
+      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      try {
+        output.gain.setTargetAtTime(safe, t, 0.05);
+      } catch {
+        output.gain.value = safe;
+      }
     },
     setParams(patch: Readonly<Partial<SoundscapeParams>>) {
       if (stopped || failed) return;

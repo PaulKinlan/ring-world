@@ -126,33 +126,39 @@ export function startAudio(
 
   const ready = (async () => {
     await ctx.audioWorklet.addModule(windUrl);
-    if (stopped) return;
+    if (stopped || failed) return;
     const options: WindOptions = {
       view,
       fixedStrength: sanitizeStrength(opts.fixedStrength, FIXED_STRENGTH),
     };
-    node = new AudioWorkletNode(ctx, WIND_PROCESSOR, {
+    const workletNode = new AudioWorkletNode(ctx, WIND_PROCESSOR, {
       numberOfInputs: 0,
       numberOfOutputs: 1,
       outputChannelCount: [2],
       processorOptions: options,
     });
-    node.port.onmessage = (ev: MessageEvent<WindOut>) => {
+    if (stopped || failed) {
+      safeTeardownWorklet(workletNode, output, false, true);
+      return;
+    }
+    node = workletNode;
+    workletNode.port.onmessage = (ev: MessageEvent<WindOut>) => {
       const m = ev.data;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);
       w.resolve(m);
     };
-    node.onprocessorerror = () => {
+    workletNode.onprocessorerror = () => {
+      if (failed || stopped) return;
       failed = true;
-      teardown(false);
+      teardown(true);
       obs.error(new Error('wind processor failed'));
       rejectWaiting('wind processor failed');
     };
-    for (const m of pending) node.port.postMessage(m);
+    for (const m of pending) workletNode.port.postMessage(m);
     pending.length = 0;
-    node.connect(output);
+    workletNode.connect(output);
     if (stats) {
       base = Number.isFinite(stats.underrunEvents) ? stats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
@@ -164,10 +170,12 @@ export function startAudio(
     });
   })();
   ready.catch((err: unknown) => {
-    failed = true;
-    teardown(false);
-    obs.error(err, { where: 'audio.start' });
-    rejectWaiting('audio failed to start');
+    if (!failed && !stopped) {
+      failed = true;
+      teardown(node !== null);
+      obs.error(err, { where: 'audio.start' });
+      rejectWaiting('audio failed to start');
+    }
   });
 
   return {
@@ -178,7 +186,13 @@ export function startAudio(
     },
     setVolume(v: number) {
       if (stopped || failed) return;
-      output.gain.setTargetAtTime(sanitizeVolume(v, 0), ctx.currentTime, 0.05);
+      const safe = sanitizeVolume(v, 0);
+      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      try {
+        output.gain.setTargetAtTime(safe, t, 0.05);
+      } catch {
+        output.gain.value = safe;
+      }
     },
     override(strength: number | null) {
       if (stopped || failed) return;

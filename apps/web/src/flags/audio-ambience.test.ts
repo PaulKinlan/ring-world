@@ -227,4 +227,51 @@ describe('audio-ambience flag', () => {
 
     dispose?.();
   });
+
+  it('tracks personal-ship speeds (>10 km/s) and resets previous pose on ring hot-swap (#1243)', async () => {
+    vi.useFakeTimers();
+    const { win } = fakeEnv();
+    const ringListeners: (() => void)[] = [];
+    const unsubscribe = vi.fn(() => {
+      ringListeners.length = 0;
+    });
+    let pose: LiveViewPose = {
+      tick: 1,
+      pos: { ts0: 0, s: 0, u: 0, h: 100 },
+      look: [0, 0],
+    };
+    const setParams = vi.fn();
+    const setWindOverride = vi.fn();
+    startAmbienceMock.mockReturnValue({
+      ready: Promise.resolve(),
+      setParams,
+      setWindOverride,
+      stop: vi.fn(),
+    });
+    const app = {
+      ...fakeApp({ circumferenceM: 10_000_000 }, () => pose),
+      onRingChange: vi.fn((fn: () => void) => {
+        ringListeners.push(fn);
+        return unsubscribe;
+      }),
+    } as unknown as App;
+
+    const dispose = flag.apply?.(app);
+    win.dispatch('pointerdown');
+    await vi.waitFor(() => expect(setParams).toHaveBeenCalledTimes(1));
+
+    // Move 1500 m in 100 ms (15 km/s personal ship) -> must not be dropped to 0.
+    pose = { tick: 2, pos: { ts0: 0, s: 1500, u: 0, h: 100 }, look: [0, 0] };
+    vi.advanceTimersByTime(100);
+    expect(windStrengthMock.mock.calls.at(-1)?.[1] ?? 0).toBeGreaterThan(10_000);
+
+    // Switch rings -> prevPos resets so jump to new ring spawn produces 0 m/s, not a bogus spike.
+    for (const fn of ringListeners) fn();
+    pose = { tick: 3, pos: { ts0: 0, s: 2500, u: 0, h: 100 }, look: [0, 0] };
+    vi.advanceTimersByTime(100);
+    expect(windStrengthMock.mock.calls.at(-1)?.[1]).toBe(0);
+
+    dispose?.();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
 });
