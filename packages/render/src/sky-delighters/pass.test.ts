@@ -7,7 +7,11 @@ import {
   fillCameraFrustumBasis,
   projectConeNdcBounds,
 } from './bounds.ts';
-import { SKY_DELIGHTERS_SHADER_WGSL, SkyDelightersPass } from './pass.ts';
+import {
+  buildSkyDelightersShaderWgsl,
+  SKY_DELIGHTERS_SHADER_WGSL,
+  SkyDelightersPass,
+} from './pass.ts';
 import {
   computeSisterRings,
   createArchStormPool,
@@ -26,6 +30,7 @@ function makeMockGpu(
     failCreatePipeline?: boolean;
     throwOnDraw?: boolean;
     deferAsyncPipeline?: boolean;
+    hasF16?: boolean;
   } = {},
 ) {
   const destroyed: string[] = [];
@@ -64,6 +69,9 @@ function makeMockGpu(
     }) as unknown as GPURenderPassEncoder;
 
   const device = {
+    features: {
+      has: vi.fn((name: string) => Boolean(options.hasF16 && name === 'shader-f16')),
+    },
     createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
     createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
     createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
@@ -870,5 +878,44 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
 
     extPass.destroy();
     pass.destroy();
+  });
+
+  it('selects shader-f16 precision cleanly with pure-f32 fallback and holds tight small-angle corona series error (#794)', async () => {
+    const f32Wgsl = buildSkyDelightersShaderWgsl(false);
+    const f16Wgsl = buildSkyDelightersShaderWgsl(true);
+    expect(f32Wgsl).toBe(SKY_DELIGHTERS_SHADER_WGSL);
+    expect(f32Wgsl).toContain('alias sdf16 = f32;');
+    expect(f32Wgsl).toContain('alias sdvec3 = vec3<f32>;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias sdf16 = f16;');
+    expect(f16Wgsl).toContain('alias sdvec3 = vec3<f16>;');
+    expect(f16Wgsl).toContain('dot(jewelDir, quad.c.xyz)');
+    expect(f16Wgsl).toContain('baseTint * vec3<f32>(accum16)');
+    expect(f16Wgsl).not.toMatch(/\bpow\s*\(/);
+
+    const gpuF16 = makeMockGpu({ hasF16: true });
+    const passF16 = new SkyDelightersPass();
+    await passF16.init(gpuF16.device, squaresRing());
+    expect(gpuF16.device.createShaderModule).toHaveBeenCalledWith(
+      expect.objectContaining({ code: f16Wgsl }),
+    );
+    passF16.destroy();
+
+    const gpuF32 = makeMockGpu({ hasF16: false });
+    const passF32 = new SkyDelightersPass();
+    await passF32.init(gpuF32.device, squaresRing());
+    expect(gpuF32.device.createShaderModule).toHaveBeenCalledWith(
+      expect.objectContaining({ code: f32Wgsl }),
+    );
+    passF32.destroy();
+
+    for (const ang of [0, 0.01, 0.05, 0.15, 0.35, 0.6, 0.8]) {
+      const u = 1 - Math.cos(ang);
+      const p = 1 + u * (0.08333333 + u * (0.01875 + u * 0.005580357));
+      const approx = Math.sqrt(2 * u) * p;
+      expect(Math.abs(approx - ang)).toBeLessThan(2e-5);
+      expect(Math.abs(2 * u * p * p - ang * ang)).toBeLessThan(2.5e-5);
+    }
   });
 });
