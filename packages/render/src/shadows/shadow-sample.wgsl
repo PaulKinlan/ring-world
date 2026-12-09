@@ -46,8 +46,11 @@ const SHADOW_HF_BLEND_FROM: f32 = 0.65;
 fn shadowRingPos(worldPos: vec3<f32>) -> vec3<f32> {
   let radius = max(1000.0, shadowU.hfInfo.z);
   let toAxis = radius - shadowU.hfInfo.w;
-  let theta = atan2(worldPos.x, toAxis - worldPos.z);
-  let h = shadowU.hfInfo.w + worldPos.z - worldPos.x * tan(0.5 * theta);
+  let dAxis = toAxis - worldPos.z;
+  let hasAngle = worldPos.x * worldPos.x + dAxis * dAxis > 1e-12;
+  let theta = select(0.0, atan2(worldPos.x, select(1.0, dAxis, hasAngle)), hasAngle);
+  let halfTheta = clamp(0.5 * theta, -1.5707, 1.5707);
+  let h = shadowU.hfInfo.w + worldPos.z - worldPos.x * tan(halfTheta);
   return vec3<f32>(theta * radius, worldPos.y, h);
 }
 
@@ -57,7 +60,7 @@ fn shadowRingOffset(worldPos: vec3<f32>) -> vec2<f32> {
 
 // Samples one height-field shadow level given its precomputed normalized offset `d` in (-1, 1).
 fn shadowHfSampleLevel(ringPosZ: f32, d: vec2<f32>, level: i32) -> f32 {
-  let texels = shadowU.hfInfo.y;
+  let texels = max(1.0, shadowU.hfInfo.y);
   // Texel k stands for the point (k - texels / 2) texels from the centre.
   let uv = (d * 0.5 * texels + 0.5 * texels + 0.5) / texels;
   let s = textureSampleLevel(shadowHf, shadowLinear, uv, level, 0.0);
@@ -71,16 +74,17 @@ fn shadowHfSampleLevel(ringPosZ: f32, d: vec2<f32>, level: i32) -> f32 {
 // One level of the height-field shadow at a ring position. x: visibility accounting for the
 // receiver's height above ground; y: how far the point is towards the level's edge (0..1).
 fn shadowHfLevel(ringPos: vec3<f32>, level: i32) -> vec2<f32> {
-  let lv = shadowU.hfLevel[level];
-  let d = (ringPos.xy - lv.xy) / lv.z;
+  let safeLevel = clamp(level, 0, 7);
+  let lv = shadowU.hfLevel[safeLevel];
+  let d = (ringPos.xy - lv.xy) / max(lv.z, 1e-3);
   let edge = max(abs(d.x), abs(d.y));
-  return vec2<f32>(shadowHfSampleLevel(ringPos.z, d, level), edge);
+  return vec2<f32>(shadowHfSampleLevel(ringPos.z, d, safeLevel), edge);
 }
 
 // The height-field terrain shadow: the finest level that covers the point, blended
 // into the next one towards its edge so there is no line where levels meet.
 fn shadowHeightfieldAt(worldPos: vec3<f32>) -> f32 {
-  let count = i32(shadowU.hfInfo.x);
+  let count = min(i32(shadowU.hfInfo.x), 8);
   if (count <= 0) {
     return 1.0;
   }
@@ -89,7 +93,7 @@ fn shadowHeightfieldAt(worldPos: vec3<f32>) -> f32 {
   var weight = 1.0;
   for (var i = 0; i < count; i++) {
     let lv = shadowU.hfLevel[i];
-    if (lv.w < 0.5) {
+    if (lv.w < 0.5 || lv.z <= 1e-3) {
       continue;
     }
     // Check level coverage BEFORE sampling `shadowHf` so distant pixels skip wasted fetches.
@@ -148,13 +152,13 @@ const SHADOW_CASCADE_BLEND: f32 = 0.1;
 // Each blends into the next over its last tenth, and the last one fades out to lit over
 // the distance in cascadeInfo.w, so there is no line where one ends.
 fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
-  let count = i32(shadowU.cascadeInfo.x);
+  let count = min(i32(shadowU.cascadeInfo.x), 4);
   if (count <= 0) {
     return 1.0;
   }
   let maxEnd = shadowU.cascadeFar[count - 1];
   let dist2 = dot(worldPos, worldPos);
-  if (dist2 >= maxEnd * maxEnd) {
+  if (maxEnd <= 0.0 || dist2 >= maxEnd * maxEnd) {
     return 1.0;
   }
   let dist = sqrt(dist2);
@@ -165,12 +169,14 @@ fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
     }
     let v = shadowCascadeOne(worldPos, normal, i);
     if (i == count - 1) {
-      return mix(v, 1.0, smoothstep(end - shadowU.cascadeInfo.w, end, dist));
+      let fadeSpan = shadowU.cascadeInfo.w;
+      let fade = select(0.0, smoothstep(end - max(fadeSpan, 1e-4), end, dist), fadeSpan > 1e-4);
+      return mix(v, 1.0, fade);
     }
     let blendFrom = end * (1.0 - SHADOW_CASCADE_BLEND);
     if (dist > blendFrom) {
       let next = shadowCascadeOne(worldPos, normal, i + 1);
-      return mix(v, next, (dist - blendFrom) / (end - blendFrom));
+      return mix(v, next, clamp((dist - blendFrom) / max(end - blendFrom, 1e-5), 0.0, 1.0));
     }
     return v;
   }
@@ -193,7 +199,7 @@ fn shadowContactAt(worldPos: vec3<f32>) -> f32 {
     return 1.0;
   }
   let fadeEnd = shadowU.contactInfo.z;
-  if (dot(worldPos, worldPos) >= fadeEnd * fadeEnd) {
+  if (fadeEnd <= 0.0 || dot(worldPos, worldPos) >= fadeEnd * fadeEnd) {
     return 1.0;
   }
   let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);

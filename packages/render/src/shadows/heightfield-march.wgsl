@@ -33,7 +33,7 @@ struct MarchParams {
 
 // Texel coordinates (fractional) of a point in a level whose centre is `centre`.
 fn texelOf(pos: vec2<f32>, centre: vec2<f32>, texelM: f32) -> vec2<f32> {
-  return (pos - centre) / texelM + HF_HALF_TEXELS;
+  return (pos - centre) / max(texelM, 1e-4) + HF_HALF_TEXELS;
 }
 
 fn inside(at: vec2<f32>) -> bool {
@@ -142,7 +142,7 @@ fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: 
   }
   let dir = sun.xy / horiz;
   let tanE = sun.z / horiz;
-  let texel = P.levels[level].z;
+  let texel = max(P.levels[level].z, 1e-4);
   let soft = max(P.sun.w, HF_MIN_SOFT_RAD);
   let penBias = 0.02 + 0.02 * texel;
   let h0 = h + penBias;
@@ -165,7 +165,7 @@ fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: 
   var full = 1.0;
   var far = 1.0;
   for (var k = 0; k < HF_STEPS; k++) {
-    let w = t * soft + minSoft;
+    let w = max(t * soft + minSoft, 1e-5);
     let rayH = h0 + t * tanE;
     if (canEarlyOut && rayH - w >= maxOccLimit) {
       break;
@@ -213,14 +213,14 @@ fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: 
 @compute @workgroup_size(8, 8)
 fn march(@builtin(global_invocation_id) id: vec3<u32>) {
   let level = i32(P.job.x);
-  let count = i32(P.job.w);
+  let count = min(i32(P.job.w), MAX_LEVELS);
   let row = id.y + u32(P.job.y);
-  if (id.x >= 256u || id.y >= u32(P.job.z) || row >= 256u) {
+  if (level < 0 || level >= MAX_LEVELS || id.x >= 256u || id.y >= u32(P.job.z) || row >= 256u) {
     return;
   }
   let cell = vec2<i32>(i32(id.x), i32(row));
   let cellF = vec2<f32>(cell);
-  let texel = P.levels[level].z;
+  let texel = max(P.levels[level].z, 1e-4);
   let pos = (cellF - HF_HALF_TEXELS) * texel;
   let h = textureLoad(newHeights, cell, 0).r;
   var r = marchVisibility(cellF, pos, h, level, count);

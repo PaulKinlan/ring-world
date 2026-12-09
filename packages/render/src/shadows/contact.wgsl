@@ -29,7 +29,8 @@ fn octDecodeContact(e: vec2<f32>) -> vec3<f32> {
     let sy = select(-1.0, 1.0, v.y >= 0.0);
     v = vec3<f32>((1.0 - abs(v.y)) * sx, (1.0 - abs(v.x)) * sy, v.z);
   }
-  return normalize(v);
+  let len2 = dot(v, v);
+  return select(vec3<f32>(0.0, 0.0, 1.0), v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
 }
 
 const CONTACT_FOLIAGE_CASTER_WEIGHT: f32 = 0.55;
@@ -45,7 +46,7 @@ fn traceContactShadow(
   jitter: f32,
 ) -> f32 {
   let sun = frame.sunDir.xyz;
-  if (depth <= 0.0 || sun.z <= 0.0 || frame.sunDir.w <= 0.0) {
+  if (depth <= 0.0 || sun.z <= 0.0 || frame.sunDir.w <= 0.0 || depthDims.x <= 0 || depthDims.y <= 0) {
     return 1.0;
   }
   if (dot(normal, sun) <= 0.0) {
@@ -131,6 +132,10 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
     return;
   }
   let depthDims = vec2<i32>(textureDimensions(depthTex));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
+    return;
+  }
   let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(outDims);
   let coord = clamp(vec2<i32>(floor(uv * vec2<f32>(depthDims))), vec2<i32>(0), depthDims - vec2<i32>(1));
   let depth = textureLoad(depthTex, coord, 0);

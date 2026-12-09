@@ -43,6 +43,8 @@ export class ShadowsPass implements RenderPass {
   #resources: ShadowResources | null = null;
   #autoTileSource: TerrainTileSource | null = null;
   #autoAdapter: TerrainTileSourceAdapter | null = null;
+  #initToken = 0;
+  #destroyed = false;
 
   constructor(heightfield = new HeightfieldPart(), cascades = new CascadeShadowPart()) {
     this.heightfield = heightfield;
@@ -56,6 +58,8 @@ export class ShadowsPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    const token = ++this.#initToken;
+    this.#destroyed = false;
     const prev = this.#resources;
     const resources = ShadowResources.acquire(device);
     this.#resources = null;
@@ -74,10 +78,21 @@ export class ShadowsPass implements RenderPass {
       for (const p of this.#parts) {
         await p.init(device, ring, resources);
         initialized.push(p);
+        if (this.#initToken !== token) {
+          if (this.#destroyed) {
+            for (let i = initialized.length - 1; i >= 0; i--) {
+              (initialized[i] as ShadowPart).destroy();
+            }
+          }
+          resources.release();
+          return;
+        }
       }
     } catch (err) {
-      for (let i = initialized.length - 1; i >= 0; i--) {
-        (initialized[i] as ShadowPart).destroy();
+      if (this.#initToken === token || this.#destroyed) {
+        for (let i = initialized.length - 1; i >= 0; i--) {
+          (initialized[i] as ShadowPart).destroy();
+        }
       }
       resources.release();
       throw err;
@@ -107,6 +122,8 @@ export class ShadowsPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#initToken++;
+    this.#destroyed = true;
     for (const p of this.#parts) p.destroy();
     this.#autoTileSource = null;
     this.#autoAdapter = null;
