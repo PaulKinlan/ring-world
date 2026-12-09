@@ -123,8 +123,13 @@ function makeMockCtx(
   let standaloneDraws = 0;
   let sharedDraws = 0;
   let viewportArgs: number[] | null = null;
+  let standaloneViewportArgs: number[] | null = null;
 
   const standaloneEncoder = {
+    setViewport(x: number, y: number, w: number, h: number) {
+      standaloneViewportArgs = [x, y, w, h];
+    },
+    setScissorRect() {},
     setPipeline() {},
     setBindGroup() {},
     draw() {
@@ -176,7 +181,7 @@ function makeMockCtx(
 
   return {
     ctx,
-    stats: () => ({ standaloneDraws, sharedDraws, viewportArgs }),
+    stats: () => ({ standaloneDraws, sharedDraws, viewportArgs, standaloneViewportArgs }),
   };
 }
 
@@ -378,12 +383,17 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(roDepth.stats().sharedDraws).toBe(1);
 
-    const rwDepth = makeMockCtx(ring, view, { sharedMode: 'writable-depth' });
+    const rwDepth = makeMockCtx(ring, view, {
+      sharedMode: 'writable-depth',
+      internalWidth: 960,
+      internalHeight: 540,
+    });
     pass.encode(rwDepth.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(rwDepth.stats().sharedDraws).toBe(0);
     expect(rwDepth.stats().standaloneDraws).toBe(1);
+    expect(rwDepth.stats().standaloneViewportArgs).toEqual([0, 0, 960, 540]);
 
     const cylCtx = makeMockCtx(cylinderRing(), view, { sharedMode: 'depthless' });
     pass.encode(cylCtx.ctx);

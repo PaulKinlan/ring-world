@@ -389,6 +389,31 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
     expect(pass.lastSkipReason).toBe('away-from-endcap');
     expect(writeBuffer).toHaveBeenCalledTimes(1);
 
+    // Standalone fallback applies 5-arg applySharedColorViewport & cleanly ends pass
+    const saViewport = vi.fn();
+    const saScissor = vi.fn();
+    const saEnd = vi.fn();
+    const saCtx = {
+      ...baseCtx,
+      sharedColorPass: undefined,
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: saViewport,
+          setScissorRect: saScissor,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: saEnd,
+        })),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext;
+    pass.encode(saCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(saViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(saScissor).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(saEnd).toHaveBeenCalledTimes(1);
+
     // Destroy cleans buffer and prevents further draws
     pass.destroy();
     expect(destroyBuffer).toHaveBeenCalledTimes(1);

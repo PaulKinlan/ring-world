@@ -195,6 +195,7 @@ interface CachedLagoonAnchor {
 export interface LagoonMantaScratch {
   readonly packed: Float32Array;
   readonly anchors: CachedLagoonAnchor[];
+  readonly result: PackLagoonMantaResult;
   anchorCount: number;
   cacheValid: boolean;
   cacheRingSeed: bigint;
@@ -227,6 +228,7 @@ export function createLagoonMantaScratch(): LagoonMantaScratch {
   return {
     packed: new Float32Array(LAGOON_MANTA_MAX_INSTANCES * LAGOON_MANTA_INSTANCE_FLOATS),
     anchors,
+    result: { visibleCount: 0, cacheHit: false },
     anchorCount: 0,
     cacheValid: false,
     cacheRingSeed: 0n,
@@ -243,8 +245,8 @@ export function createLagoonMantaScratch(): LagoonMantaScratch {
 }
 
 export interface PackLagoonMantaResult {
-  readonly visibleCount: number;
-  readonly cacheHit: boolean;
+  visibleCount: number;
+  cacheHit: boolean;
 }
 
 function rebuildLagoonMantaCache(
@@ -388,9 +390,15 @@ export function packLagoonMantaInto(
   maxInstances: number,
   heightSampler: LagoonMantaHeightSampler,
   scratch: LagoonMantaScratch,
+  resultOut?: PackLagoonMantaResult,
 ): PackLagoonMantaResult {
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) {
+    if (resultOut) {
+      resultOut.visibleCount = 0;
+      resultOut.cacheHit = false;
+      return resultOut;
+    }
     return { visibleCount: 0, cacheHit: false };
   }
 
@@ -469,5 +477,10 @@ export function packLagoonMantaInto(
     visible++;
   }
 
+  if (resultOut) {
+    resultOut.visibleCount = visible;
+    resultOut.cacheHit = cacheHit;
+    return resultOut;
+  }
   return { visibleCount: visible, cacheHit };
 }

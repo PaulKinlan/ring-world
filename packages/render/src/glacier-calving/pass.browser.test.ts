@@ -82,8 +82,8 @@ describe('GlacierCalvingPass (WebGPU, ?flags=glacier-calving)', () => {
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'glacier-calving')).toBe(true);
     expect(GLACIER_CALVING_PASS_ORDER).toBe(PASS_ORDER.clouds + 63);
 
-    const ring: RingSpec = { ...debugRing(), gen: 'glacial-icecap-v1', seed: 506373n };
-    const desertRing: RingSpec = { ...ring, gen: 'desert-dunes-v1' };
+    const ring: RingSpec = { ...debugRing(), generator: 'glacial-icecap-v1', seed: 506373n };
+    const desertRing: RingSpec = { ...ring, generator: 'desert-dunes-v1' };
     const vacuumRing: RingSpec = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
     const wreckedRing: RingSpec = { ...ring, condition: 'wrecked' };
     const oneillRing: RingSpec = {
@@ -223,7 +223,7 @@ describe('GlacierCalvingPass (WebGPU, ?flags=glacier-calving)', () => {
   });
 
   it('meets GPU timestamp budget at 1080p high on hardware GPUs (with SwiftShader CI guard)', async () => {
-    const ring: RingSpec = { ...debugRing(), gen: 'glacial-icecap-v1', seed: 506373n };
+    const ring: RingSpec = { ...debugRing(), generator: 'glacial-icecap-v1', seed: 506373n };
     const view = new FakeView();
     view.set(
       {

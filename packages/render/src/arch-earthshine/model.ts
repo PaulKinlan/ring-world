@@ -14,21 +14,48 @@ import {
 export interface ArchEarthshineScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly oppLight: ReturnType<typeof createLightSample>;
+  readonly result: ArchEarthshinePackResult;
+}
+
+export interface ArchEarthshinePackResult {
+  active: boolean;
+  reason: ArchEarthshineSkipReason;
+  sunElevRad: number;
+  oppArchIllum: number;
+  strength: number;
 }
 
 export function createArchEarthshineScratch(): ArchEarthshineScratch {
   return {
     light: createLightSample(),
     oppLight: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      sunElevRad: 0,
+      oppArchIllum: 0,
+      strength: 0,
+    },
   };
 }
 
-export interface ArchEarthshinePackResult {
-  readonly active: boolean;
-  readonly reason: ArchEarthshineSkipReason;
-  readonly sunElevRad: number;
-  readonly oppArchIllum: number;
-  readonly strength: number;
+function writeArchEarthshineOut(
+  target: ArchEarthshinePackResult | undefined,
+  active: boolean,
+  reason: ArchEarthshineSkipReason,
+  sunElevRad: number,
+  oppArchIllum: number,
+  strength: number,
+): ArchEarthshinePackResult {
+  if (!target) {
+    return { active, reason, sunElevRad, oppArchIllum, strength };
+  }
+  target.active = active;
+  target.reason = reason;
+  target.sunElevRad = sunElevRad;
+  target.oppArchIllum = oppArchIllum;
+  target.strength = strength;
+  return target;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -74,19 +101,20 @@ export function packArchEarthshineInto(
   override: ArchEarthshineDebugOverride | null,
   scratch: ArchEarthshineScratch,
   out: Float32Array,
+  resultOut?: ArchEarthshinePackResult,
 ): ArchEarthshinePackResult {
   if (!ring || typeof ring !== 'object') {
-    return { active: false, reason: 'uninitialized', sunElevRad: 0, oppArchIllum: 0, strength: 0 };
+    return writeArchEarthshineOut(resultOut, false, 'uninitialized', 0, 0, 0);
   }
   if (isCappedCylinder(ring)) {
-    return { active: false, reason: 'cylinder', sunElevRad: 0, oppArchIllum: 0, strength: 0 };
+    return writeArchEarthshineOut(resultOut, false, 'cylinder', 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return { active: false, reason: 'wrecked', sunElevRad: 0, oppArchIllum: 0, strength: 0 };
+    return writeArchEarthshineOut(resultOut, false, 'wrecked', 0, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= ARCH_EARTHSHINE_VACUUM_DENSITY) {
-    return { active: false, reason: 'vacuum', sunElevRad: 0, oppArchIllum: 0, strength: 0 };
+    return writeArchEarthshineOut(resultOut, false, 'vacuum', 0, 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -103,10 +131,10 @@ export function packArchEarthshineInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return { active: false, reason: 'invalid-view', sunElevRad: 0, oppArchIllum: 0, strength: 0 };
+    return writeArchEarthshineOut(resultOut, false, 'invalid-view', 0, 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return { active: false, reason: 'zero-viewport', sunElevRad: 0, oppArchIllum: 0, strength: 0 };
+    return writeArchEarthshineOut(resultOut, false, 'zero-viewport', 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -130,7 +158,7 @@ export function packArchEarthshineInto(
 
   const isEclipsed = sunVis <= 0.05;
   if (sunElevRad > ARCH_EARTHSHINE_MAX_SUN_ELEV_RAD && !isEclipsed) {
-    return { active: false, reason: 'daylight', sunElevRad, oppArchIllum: 0, strength: 0 };
+    return writeArchEarthshineOut(resultOut, false, 'daylight', sunElevRad, 0, 0);
   }
 
   // Sample sunlit illumination on the opposite Ringworld arch soaring overhead (`camAbsS + C/2`).
@@ -157,7 +185,7 @@ export function packArchEarthshineInto(
   const strength = clamp01(darkGate * rayleighGain * oppArchIllum * strengthScale);
 
   if (strength <= 1e-4) {
-    return { active: false, reason: 'disabled', sunElevRad, oppArchIllum, strength: 0 };
+    return writeArchEarthshineOut(resultOut, false, 'disabled', sunElevRad, oppArchIllum, 0);
   }
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
@@ -223,5 +251,5 @@ export function packArchEarthshineInto(
     out[23] = oppArchIllum;
   }
 
-  return { active: true, reason: 'active', sunElevRad, oppArchIllum, strength };
+  return writeArchEarthshineOut(resultOut, true, 'active', sunElevRad, oppArchIllum, strength);
 }

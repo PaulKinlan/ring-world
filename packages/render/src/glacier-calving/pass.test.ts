@@ -114,12 +114,12 @@ describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
 
   it('enforces generator-aware glacial gating, detects steep tidewater cliffs with warm 0-probe cache, rejects gentle beaches & dry inland cliffs, and excludes O’Neill Option B windows (even 6 & odd 3 bands)', () => {
     const base = debugRing();
-    const glacialRing: RingSpec = { ...base, gen: 'glacial-icecap-v1' };
-    const fjordRing: RingSpec = { ...base, gen: 'alpine-fjord-v1' };
-    const desertRing: RingSpec = { ...base, gen: 'desert-dunes-v1' };
-    const atollRing: RingSpec = { ...base, gen: 'coral-atoll-v1' };
-    const mesaRing: RingSpec = { ...base, gen: 'mesa-buttes-v1' };
-    const calderaRing: RingSpec = { ...base, gen: 'volcanic-caldera-v1' };
+    const glacialRing: RingSpec = { ...base, generator: 'glacial-icecap-v1' };
+    const fjordRing: RingSpec = { ...base, generator: 'alpine-fjord-v1' };
+    const desertRing: RingSpec = { ...base, generator: 'desert-dunes-v1' };
+    const atollRing: RingSpec = { ...base, generator: 'coral-atoll-v1' };
+    const mesaRing: RingSpec = { ...base, generator: 'mesa-buttes-v1' };
+    const calderaRing: RingSpec = { ...base, generator: 'volcanic-caldera-v1' };
     const vacuumRing: RingSpec = {
       ...glacialRing,
       atmosphere: { ...glacialRing.atmosphere, density: 0 },
@@ -278,7 +278,7 @@ describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
   });
 
   it('coalesces into depth-attached sharedColorPass with HiFi-TAA internal viewport, falls back cleanly when depthless, skips with 0 writeBuffer calls, and handles mid-init destroy()', async () => {
-    const ring: RingSpec = { ...debugRing(), gen: 'glacial-icecap-v1' };
+    const ring: RingSpec = { ...debugRing(), generator: 'glacial-icecap-v1' };
     const { device, destroyed, writeBuffer } = makeMockDevice(true);
     const pass = createGlacierCalvingPass({
       heightSampler: fjordIceCliffSampler,
@@ -342,13 +342,15 @@ describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(cmdEnc2.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
 
     // 3. Non-glacial desert world fast-skips with 0 draws and 0 writeBuffer calls.
     writeBuffer.mockClear();
     pass.encode({
       ...ctx1,
-      ring: { ...ring, gen: 'desert-dunes-v1' },
+      ring: { ...ring, generator: 'desert-dunes-v1' },
     } as unknown as HifiFrameContext);
     expect(pass.stats.drawCalls).toBe(0);
     expect(pass.stats.lastSkipReason).toBe('non-glacial');

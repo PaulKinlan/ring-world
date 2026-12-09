@@ -100,10 +100,10 @@ export interface PackGlacierCalvingOptions {
 }
 
 export interface PackGlacierCalvingResult {
-  readonly skipReason: GlacierCalvingSkipReason;
-  readonly visibleCount: number;
-  readonly cacheHit: boolean;
-  readonly probesThisFrame: number;
+  skipReason: GlacierCalvingSkipReason;
+  visibleCount: number;
+  cacheHit: boolean;
+  probesThisFrame: number;
 }
 
 interface CachedGlacierAnchor {
@@ -150,7 +150,7 @@ export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): 
 export function glacierCalvingBiomeMode(
   ring: RingSpec | null | undefined,
 ): GlacierCalvingBiomeMode {
-  const gen = ring?.gen ?? '';
+  const gen = ring?.generator ?? '';
   if (NON_GLACIAL_GENERATORS.has(gen)) return 'non-glacial';
   if (GLACIAL_RICH_GENERATORS.has(gen)) return 'glacial-rich';
   return 'selective';
@@ -204,6 +204,7 @@ export class GlacierCalvingCellCache {
   #probeStepM = 0;
   #spawnChance = 0;
   readonly anchors: CachedGlacierAnchor[] = [];
+  readonly syncResult = { cacheHit: false, probes: 0 };
 
   clear(): void {
     this.#ringRef = null;
@@ -222,7 +223,9 @@ export class GlacierCalvingCellCache {
     gridRadius: number,
     probeStepM: number,
     spawnChance: number,
+    syncOut?: { cacheHit: boolean; probes: number },
   ): { cacheHit: boolean; probes: number } {
+    const outSync = syncOut ?? this.syncResult;
     if (
       this.#ringRef === ring &&
       this.#samplerRef === sampler &&
@@ -233,7 +236,9 @@ export class GlacierCalvingCellCache {
       this.#probeStepM === probeStepM &&
       this.#spawnChance === spawnChance
     ) {
-      return { cacheHit: true, probes: 0 };
+      outSync.cacheHit = true;
+      outSync.probes = 0;
+      return outSync;
     }
 
     this.#ringRef = ring;
@@ -345,8 +350,27 @@ export class GlacierCalvingCellCache {
       }
     }
 
-    return { cacheHit: false, probes };
+    outSync.cacheHit = false;
+    outSync.probes = probes;
+    return outSync;
   }
+}
+
+function writeGlacierPackResult(
+  target: PackGlacierCalvingResult | undefined,
+  skipReason: GlacierCalvingSkipReason,
+  visibleCount: number,
+  cacheHit: boolean,
+  probesThisFrame: number,
+): PackGlacierCalvingResult {
+  if (!target) {
+    return { skipReason, visibleCount, cacheHit, probesThisFrame };
+  }
+  target.skipReason = skipReason;
+  target.visibleCount = visibleCount;
+  target.cacheHit = cacheHit;
+  target.probesThisFrame = probesThisFrame;
+  return target;
 }
 
 /**
@@ -363,10 +387,11 @@ export function packGlacierCalvingInto(
   cache: GlacierCalvingCellCache,
   out: Float32Array,
   opts: PackGlacierCalvingOptions = {},
+  resultOut?: PackGlacierCalvingResult,
 ): PackGlacierCalvingResult {
   const skip = glacierCalvingSkipReason(ring, camH, active);
   if (skip !== 'ok' || !ring) {
-    return { skipReason: skip, visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+    return writeGlacierPackResult(resultOut, skip, 0, false, 0);
   }
 
   const cellSizeM = opts.cellSizeM ?? GLACIER_CALVING_CELL_SIZE_M;
@@ -380,7 +405,7 @@ export function packGlacierCalvingInto(
     GLACIER_CALVING_MAX_INSTANCES,
   );
   if (maxInstances <= 0) {
-    return { skipReason: 'uninitialized', visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+    return writeGlacierPackResult(resultOut, 'uninitialized', 0, false, 0);
   }
 
   const circ = ring.circumferenceM;
@@ -397,6 +422,7 @@ export function packGlacierCalvingInto(
     gridRadius,
     probeStepM,
     spawnChance,
+    cache.syncResult,
   );
 
   const anchors = cache.anchors;
@@ -432,18 +458,8 @@ export function packGlacierCalvingInto(
   }
 
   if (visible === 0) {
-    return {
-      skipReason: 'no-glaciers',
-      visibleCount: 0,
-      cacheHit: synced.cacheHit,
-      probesThisFrame: synced.probes,
-    };
+    return writeGlacierPackResult(resultOut, 'no-glaciers', 0, synced.cacheHit, synced.probes);
   }
 
-  return {
-    skipReason: 'ok',
-    visibleCount: visible,
-    cacheHit: synced.cacheHit,
-    probesThisFrame: synced.probes,
-  };
+  return writeGlacierPackResult(resultOut, 'ok', visible, synced.cacheHit, synced.probes);
 }
