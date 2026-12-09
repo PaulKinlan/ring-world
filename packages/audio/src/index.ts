@@ -14,6 +14,7 @@ export * from './habitat-acoustics/public.ts';
 export * from './music/public.ts';
 export * from './soundscape/public.ts';
 export * from './stings/public.ts';
+export * from './storm-audio/public.ts';
 export * from './survival/public.ts';
 export * from './system-space/public.ts';
 export * from './transit/public.ts';
