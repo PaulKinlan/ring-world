@@ -13,6 +13,11 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  ALPINE_SPINDRIFT_PEAK_F64_STRIDE,
+  type AlpineSpindriftWasmRuntime,
+  getAlpineSpindriftWasmRuntime,
+} from './wasm/index.ts';
 
 export const ALPINE_SPINDRIFT_FLAG = 'alpine-spindrift';
 export const ALPINE_SPINDRIFT_PASS_ORDER = PASS_ORDER.atmosphere + 7; // 307: after waterfalls (305), before clouds (310)
@@ -158,6 +163,39 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function roundPos(x: number): number {
+  const f = Math.floor(x);
+  return x - f >= 0.5 ? f + 1 : f;
+}
+
+function detRem(a: number, n: number): number {
+  return a - Math.trunc(a / n) * n;
+}
+
+function detFloorMod(a: number, n: number): number {
+  if (a >= 0 && a < n) return a;
+  let r = detRem(a, n);
+  if (r === 0) return 0;
+  if (r < 0) {
+    r += n;
+    return r >= n ? 0 : r;
+  }
+  return r >= n ? 0 : r;
+}
+
+function detIsSpindriftWindow(bandPairs: number, worldS: number, circumferenceM: number): boolean {
+  if (bandPairs <= 0 || !(circumferenceM > 0)) return false;
+  const sNorm = detFloorMod(worldS, circumferenceM) / circumferenceM;
+  const f = detFloorMod(sNorm, 1);
+  const p = detFloorMod(f * bandPairs, 1);
+  if (p >= 0.5) return true;
+  return p >= 0.485 || p <= 0.015;
+}
+
+const scratchWasmRev = new WeakMap<object, number>();
+let nextWasmRev = 0;
+let loadedWasmRev = 0;
+
 function mixSeed32(seed: bigint | undefined): number {
   const s = typeof seed === 'bigint' ? seed : 0n;
   const mask = 0xffffffffn;
@@ -229,14 +267,16 @@ function rebuildPeakCache(
   sampler: AlpineHeightSampler,
   scratch: AlpineSpindriftScratch,
 ): void {
+  scratchWasmRev.delete(scratch);
   const C = ring.circumferenceM;
-  const cellCountS = Math.max(1, Math.round(C / ALPINE_SPINDRIFT_CELL_M));
+  const cellCountS = Math.max(1, roundPos(C / ALPINE_SPINDRIFT_CELL_M));
   const cellSizeS = C / cellCountS;
   const cellSizeU = ALPINE_SPINDRIFT_CELL_M;
   const halfWidth = Number.isFinite(ring.widthM) ? Math.max(0, ring.widthM * 0.5 - 80) : 25_000;
   const maxRange2 = ALPINE_SPINDRIFT_MAX_RANGE_M * ALPINE_SPINDRIFT_MAX_RANGE_M;
   const seed32 = mixSeed32(ring.seed);
-  const hasOneillWindows = windowBandPairCount(ring) > 0;
+  const bandPairs = windowBandPairCount(ring);
+  const hasOneillWindows = bandPairs > 0;
   const probeStep = 64;
 
   // Prevailing Coriolis spinward mountain wind (+s) with gentle ring-seeded cross-ridge angle.
@@ -247,15 +287,15 @@ function rebuildPeakCache(
   let count = 0;
 
   for (let dcs = -ALPINE_SPINDRIFT_GRID_RADIUS; dcs <= ALPINE_SPINDRIFT_GRID_RADIUS; dcs++) {
-    const wrappedCs = floorMod(centerCellS + dcs, cellCountS);
+    const wrappedCs = detFloorMod(centerCellS + dcs, cellCountS) | 0;
     for (let dcu = -ALPINE_SPINDRIFT_GRID_RADIUS; dcu <= ALPINE_SPINDRIFT_GRID_RADIUS; dcu++) {
-      const cu = centerCellU + dcu;
+      const cu = (centerCellU + dcu) | 0;
       const jS = 0.25 + 0.5 * hashCell01(seed32, wrappedCs, cu, 2);
       const jU = 0.25 + 0.5 * hashCell01(seed32, wrappedCs, cu, 3);
-      const peakS = floorMod((wrappedCs + jS) * cellSizeS, C);
-      const peakU = (cu + jU) * cellSizeU;
+      const peakS = detFloorMod((wrappedCs + jS) * cellSizeS, C);
+      const peakU = (centerCellU + dcu + jU) * cellSizeU;
       if (halfWidth > 0 && Math.abs(peakU) > halfWidth) continue;
-      if (hasOneillWindows && isSpindriftInOneillWindow(ring, peakS, C)) continue;
+      if (hasOneillWindows && detIsSpindriftWindow(bandPairs, peakS, C)) continue;
 
       const ds = wrapDeltaS(camS, peakS, C);
       const du = peakU - camU;
@@ -287,13 +327,13 @@ function rebuildPeakCache(
       // Gently deflect prevailing mountain wind toward the steeper leeward drop.
       const leeS = hMs - hPs;
       const leeU = hMu - hPu;
-      const leeLen = Math.hypot(leeS, leeU);
+      const leeLen = Math.sqrt(leeS * leeS + leeU * leeU);
       let wS = globalWindS;
       let wU = globalWindU;
       if (leeLen > 4) {
         wS = globalWindS * 0.72 + (leeS / leeLen) * 0.28;
         wU = globalWindU * 0.72 + (leeU / leeLen) * 0.28;
-        const wLen = Math.hypot(wS, wU);
+        const wLen = Math.sqrt(wS * wS + wU * wU);
         if (wLen > 1e-4) {
           wS /= wLen;
           wU /= wLen;
@@ -302,7 +342,7 @@ function rebuildPeakCache(
 
       const lengthM = 68 + prominence01 * 102;
       // Ensure banner downwind tail doesn't overhang an Option B window strip either.
-      if (hasOneillWindows && isSpindriftInOneillWindow(ring, peakS + wS * lengthM, C)) {
+      if (hasOneillWindows && detIsSpindriftWindow(bandPairs, peakS + wS * lengthM, C)) {
         continue;
       }
 
@@ -359,7 +399,7 @@ function rebuildPeakCache(
   scratch.cachedRing = ring;
   scratch.cachedRingSeed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
   scratch.cachedRingCirc = C;
-  scratch.cachedRingBands = windowBandPairCount(ring);
+  scratch.cachedRingBands = bandPairs;
   scratch.cachedSnowlineM = snowlineM;
   scratch.cachedSampler = sampler;
   scratch.cachedCenterCellS = centerCellS;
@@ -367,12 +407,139 @@ function rebuildPeakCache(
   scratch.cacheValid = true;
 }
 
+function rebuildPeakCacheWasm(
+  rt: AlpineSpindriftWasmRuntime,
+  ring: RingSpec,
+  camS: number,
+  camU: number,
+  centerCellS: number,
+  centerCellU: number,
+  snowlineM: number,
+  sampler: AlpineHeightSampler,
+  scratch: AlpineSpindriftScratch,
+): void {
+  const C = ring.circumferenceM;
+  const halfWidth = Number.isFinite(ring.widthM) ? Math.max(0, ring.widthM * 0.5 - 80) : 25_000;
+  const seed32 = mixSeed32(ring.seed);
+  const bandPairs = windowBandPairCount(ring);
+  const baseWindAngle = (hashCell01(seed32, 7, 13, 1) - 0.5) * 0.7;
+  const globalWindS = Math.cos(baseWindAngle);
+  const globalWindU = Math.sin(baseWindAngle);
+
+  const cellCount = rt.exports.collectSpindriftCells(
+    C,
+    halfWidth,
+    camS,
+    camU,
+    centerCellS,
+    centerCellU,
+    seed32,
+    bandPairs,
+  );
+
+  const cellF64 = rt.cellF64;
+  const heightsF64 = rt.heightsF64;
+  const probeStep = 64;
+
+  for (let i = 0; i < cellCount; i++) {
+    const cOff = i * 6;
+    const hOff = i * 5;
+    const peakS = cellF64[cOff] ?? 0;
+    const peakU = cellF64[cOff + 1] ?? 0;
+    const ts0 = cellF64[cOff + 3] ?? 0;
+    const localS = cellF64[cOff + 4] ?? 0;
+
+    const rawHC = sampler(ring, ts0, localS, peakU);
+    const hC = Number.isFinite(rawHC) ? rawHC : -100;
+    if (hC < snowlineM) {
+      heightsF64[hOff] = Number.NaN;
+      continue;
+    }
+
+    heightsF64[hOff] = hC;
+    heightsF64[hOff + 1] = sampleWorldHeight(sampler, ring, peakS + probeStep, peakU);
+    heightsF64[hOff + 2] = sampleWorldHeight(sampler, ring, peakS - probeStep, peakU);
+    heightsF64[hOff + 3] = sampleWorldHeight(sampler, ring, peakS, peakU + probeStep);
+    heightsF64[hOff + 4] = sampleWorldHeight(sampler, ring, peakS, peakU - probeStep);
+  }
+
+  const peakCount = rt.exports.buildSpindriftPeakCache(
+    cellCount,
+    C,
+    snowlineM,
+    seed32,
+    bandPairs,
+    globalWindS,
+    globalWindU,
+  );
+
+  const peaksF64 = rt.peaksF64;
+  const peakDist2F64 = rt.peakDist2F64;
+  for (let i = 0; i < peakCount; i++) {
+    const pOff = i * ALPINE_SPINDRIFT_PEAK_F64_STRIDE;
+    scratch.peakDist2[i] = peakDist2F64[i] ?? 0;
+    const slot = scratch.peaks[i];
+    if (!slot) continue;
+    slot.worldS = peaksF64[pOff] ?? 0;
+    slot.worldU = peaksF64[pOff + 1] ?? 0;
+    slot.worldH = peaksF64[pOff + 2] ?? 0;
+    slot.windS = peaksF64[pOff + 3] ?? 0;
+    slot.windU = peaksF64[pOff + 4] ?? 0;
+    slot.lengthM = peaksF64[pOff + 5] ?? 0;
+    slot.thicknessM = peaksF64[pOff + 6] ?? 0;
+    slot.curlDropM = peaksF64[pOff + 7] ?? 0;
+    slot.intensity = peaksF64[pOff + 8] ?? 0;
+    slot.phaseSeed = peaksF64[pOff + 9] ?? 0;
+    slot.prominence01 = peaksF64[pOff + 10] ?? 0;
+  }
+
+  scratch.peakCount = peakCount;
+  scratch.cachedRing = ring;
+  scratch.cachedRingSeed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
+  scratch.cachedRingCirc = C;
+  scratch.cachedRingBands = bandPairs;
+  scratch.cachedSnowlineM = snowlineM;
+  scratch.cachedSampler = sampler;
+  scratch.cachedCenterCellS = centerCellS;
+  scratch.cachedCenterCellU = centerCellU;
+  scratch.cacheValid = true;
+
+  const rev = ++nextWasmRev;
+  scratchWasmRev.set(scratch, rev);
+  loadedWasmRev = rev;
+}
+
+function uploadPeaksToWasm(rt: AlpineSpindriftWasmRuntime, scratch: AlpineSpindriftScratch): void {
+  const peaksF64 = rt.peaksF64;
+  const peakCount = scratch.peakCount;
+  for (let i = 0; i < peakCount; i++) {
+    const p = scratch.peaks[i];
+    if (!p) continue;
+    const pOff = i * ALPINE_SPINDRIFT_PEAK_F64_STRIDE;
+    peaksF64[pOff] = p.worldS;
+    peaksF64[pOff + 1] = p.worldU;
+    peaksF64[pOff + 2] = p.worldH;
+    peaksF64[pOff + 3] = p.windS;
+    peaksF64[pOff + 4] = p.windU;
+    peaksF64[pOff + 5] = p.lengthM;
+    peaksF64[pOff + 6] = p.thicknessM;
+    peaksF64[pOff + 7] = p.curlDropM;
+    peaksF64[pOff + 8] = p.intensity;
+    peaksF64[pOff + 9] = p.phaseSeed;
+    peaksF64[pOff + 10] = p.prominence01;
+  }
+  const existing = scratchWasmRev.get(scratch);
+  const rev = existing !== undefined ? existing : ++nextWasmRev;
+  if (existing === undefined) scratchWasmRev.set(scratch, rev);
+  loadedWasmRev = rev;
+}
+
 /**
- * Evaluates fast-skip conditions, updates the cached wrap-safe ridge-crest probe grid on cell
- * transitions, and packs backlit snow-spindrift banner instances into `scratch` with zero
- * per-frame heap allocations.
+ * Pure TypeScript reference implementation of `packAlpineSpindriftInto`.
+ * Uses identical range reduction (`detRem`/`detFloorMod`/`Math.sqrt`) to guarantee 0-ULP
+ * `Uint32Array` parity with `alpine-spindrift-kernel.wasm` in fallback environments.
  */
-export function packAlpineSpindriftInto(
+export function packAlpineSpindriftIntoTs(
   ring: Readonly<RingSpec> | null | undefined,
   view: Readonly<AlpineSpindriftViewInput> | null | undefined,
   timeS: number,
@@ -409,7 +576,7 @@ export function packAlpineSpindriftInto(
     return resultOut;
   }
 
-  const camS = floorMod(absS(view), C);
+  const camS = detFloorMod(absS(view), C);
   const camU = view.u;
   if (!Number.isFinite(camS) || !Number.isFinite(camU)) return resultOut;
 
@@ -419,9 +586,9 @@ export function packAlpineSpindriftInto(
       : computeAlpineSnowlineM(ring);
   resultOut.snowlineM = snowlineM;
 
-  const cellCountS = Math.max(1, Math.round(C / ALPINE_SPINDRIFT_CELL_M));
+  const cellCountS = Math.max(1, roundPos(C / ALPINE_SPINDRIFT_CELL_M));
   const cellSizeS = C / cellCountS;
-  const centerCellS = floorMod(Math.floor(camS / cellSizeS), cellCountS);
+  const centerCellS = detFloorMod(Math.floor(camS / cellSizeS), cellCountS);
   const centerCellU = Math.floor(camU / ALPINE_SPINDRIFT_CELL_M);
   const safeSampler = sampler ?? syntheticHeightAt;
   const bandPairs = windowBandPairCount(ring);
@@ -511,7 +678,7 @@ export function packAlpineSpindriftInto(
     if (!p) continue;
     const ds = wrapDeltaS(camS, p.worldS, C);
     const du = p.worldU - camU;
-    const dist = Math.hypot(ds, du);
+    const dist = Math.sqrt(ds * ds + du * du);
     if (!Number.isFinite(dist) || dist > ALPINE_SPINDRIFT_MAX_RANGE_M) continue;
 
     const distFade = 1 - smoothstep(1300, ALPINE_SPINDRIFT_MAX_RANGE_M, dist);
@@ -541,7 +708,7 @@ export function packAlpineSpindriftInto(
   const u = scratch.uniforms;
   // vec4[0]: info (bannerCount, frozen timeS under reducedMotion, reducedMotionFlag, airDensity)
   u[0] = bannerCount;
-  u[1] = reducedMotion ? 0 : safeTime % 3600;
+  u[1] = reducedMotion ? 0 : detRem(safeTime, 3600);
   u[2] = reducedMotion ? 1 : 0;
   u[3] = clamp(airDensity, 0.05, 1.5);
 
@@ -563,6 +730,210 @@ export function packAlpineSpindriftInto(
   u[13] = 1.15;
   u[14] = 0;
   u[15] = 0;
+
+  resultOut.skip = false;
+  resultOut.reason = 'ok';
+  resultOut.bannerCount = bannerCount;
+  return resultOut;
+}
+
+/**
+ * Evaluates fast-skip conditions, updates the cached wrap-safe ridge-crest probe grid on cell
+ * transitions, and packs backlit snow-spindrift banner instances into `scratch` with zero
+ * per-frame heap allocations. Runs `alpine-spindrift-kernel.wasm` when available and falls back
+ * transparently to `packAlpineSpindriftIntoTs` otherwise.
+ */
+export function packAlpineSpindriftInto(
+  ring: Readonly<RingSpec> | null | undefined,
+  view: Readonly<AlpineSpindriftViewInput> | null | undefined,
+  timeS: number,
+  reducedMotion: boolean,
+  sampler: AlpineHeightSampler,
+  override: AlpineSpindriftDebugOverride | null,
+  scratch: AlpineSpindriftScratch,
+  resultOut: {
+    skip: boolean;
+    reason: AlpineSpindriftSkipReason;
+    bannerCount: number;
+    cacheHit: boolean;
+    snowlineM: number;
+  },
+): AlpineSpindriftPackResult {
+  const rt = getAlpineSpindriftWasmRuntime();
+  if (
+    rt === null ||
+    !scratch ||
+    scratch.peaks.length < ALPINE_SPINDRIFT_MAX_BANNERS ||
+    scratch.instances.length < ALPINE_SPINDRIFT_STORAGE_FLOATS ||
+    scratch.uniforms.length < ALPINE_SPINDRIFT_UNIFORM_FLOATS
+  ) {
+    return packAlpineSpindriftIntoTs(
+      ring,
+      view,
+      timeS,
+      reducedMotion,
+      sampler,
+      override,
+      scratch,
+      resultOut,
+    );
+  }
+
+  resultOut.skip = true;
+  resultOut.reason = 'uninitialized';
+  resultOut.bannerCount = 0;
+  resultOut.cacheHit = false;
+  resultOut.snowlineM = 260;
+
+  if (!ring || !view) return resultOut;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= ALPINE_SPINDRIFT_CELL_M * 2) return resultOut;
+
+  const airDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
+  if (airDensity <= ALPINE_SPINDRIFT_MIN_AIR_DENSITY) {
+    resultOut.reason = 'vacuum';
+    return resultOut;
+  }
+
+  if (ring.condition === 'wrecked') {
+    resultOut.reason = 'wrecked';
+    return resultOut;
+  }
+
+  const camS = detFloorMod(absS(view), C);
+  const camU = view.u;
+  if (!Number.isFinite(camS) || !Number.isFinite(camU)) return resultOut;
+
+  const snowlineM =
+    override?.snowlineM !== undefined && Number.isFinite(override.snowlineM)
+      ? override.snowlineM
+      : computeAlpineSnowlineM(ring);
+  resultOut.snowlineM = snowlineM;
+
+  const cellCountS = Math.max(1, roundPos(C / ALPINE_SPINDRIFT_CELL_M));
+  const cellSizeS = C / cellCountS;
+  const centerCellS = detFloorMod(Math.floor(camS / cellSizeS), cellCountS);
+  const centerCellU = Math.floor(camU / ALPINE_SPINDRIFT_CELL_M);
+  const safeSampler = sampler ?? syntheticHeightAt;
+  const bandPairs = windowBandPairCount(ring);
+  const ringSeed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
+
+  const isHit =
+    scratch.cacheValid &&
+    scratch.cachedRing === ring &&
+    scratch.cachedRingSeed === ringSeed &&
+    scratch.cachedRingCirc === C &&
+    scratch.cachedRingBands === bandPairs &&
+    scratch.cachedSnowlineM === snowlineM &&
+    scratch.cachedSampler === safeSampler &&
+    scratch.cachedCenterCellS === centerCellS &&
+    scratch.cachedCenterCellU === centerCellU;
+
+  if (!isHit) {
+    rebuildPeakCacheWasm(
+      rt,
+      ring as RingSpec,
+      camS,
+      camU,
+      centerCellS,
+      centerCellU,
+      snowlineM,
+      safeSampler,
+      scratch,
+    );
+  } else if (
+    scratch.peakCount > 0 &&
+    (loadedWasmRev === 0 || scratchWasmRev.get(scratch) !== loadedWasmRev)
+  ) {
+    uploadPeaksToWasm(rt, scratch);
+  }
+  resultOut.cacheHit = isHit;
+
+  if (scratch.peakCount <= 0) {
+    resultOut.reason = 'no-peaks';
+    return resultOut;
+  }
+
+  const safeTime = Number.isFinite(timeS) ? timeS : 0;
+  let sx: number;
+  let syDir: number;
+  let sz: number;
+  let sunVis: number;
+  let skyLight: number;
+
+  if (override?.sunDir) {
+    const ox = override.sunDir[0];
+    const oy = override.sunDir[1];
+    const oz = override.sunDir[2];
+    const len = Math.hypot(ox, oy, oz);
+    if (Number.isFinite(len) && len > 1e-6) {
+      sx = ox / len;
+      syDir = oy / len;
+      sz = oz / len;
+    } else {
+      sx = 0;
+      syDir = 0;
+      sz = 1;
+    }
+    sunVis = clamp(override.sunVisible ?? 1, 0, 1);
+    skyLight = clamp(override.skyLight ?? 0.85, 0.08, 1);
+  } else {
+    lightAtInto(ring as RingSpec, camS, camU, safeTime, scratch.light);
+    sx = scratch.light.sunDirLocal[0];
+    syDir = scratch.light.sunDirLocal[1];
+    sz = scratch.light.sunDirLocal[2];
+    const len = Math.hypot(sx, syDir, sz);
+    if (Number.isFinite(len) && len > 1e-6) {
+      sx /= len;
+      syDir /= len;
+      sz /= len;
+    } else {
+      sx = 0;
+      syDir = 0;
+      sz = 1;
+    }
+    sunVis = clamp(override?.sunVisible ?? scratch.light.sunVisible, 0, 1);
+    skyLight = clamp(override?.skyLight ?? scratch.light.skyLight, 0.08, 1);
+  }
+
+  const sunR = clamp(override?.sunColor?.[0] ?? ring.star?.colorRGB?.[0] ?? 1.0, 0.2, 1.5);
+  const sunG = clamp(override?.sunColor?.[1] ?? ring.star?.colorRGB?.[1] ?? 0.96, 0.2, 1.5);
+  const sunB = clamp(override?.sunColor?.[2] ?? ring.star?.colorRGB?.[2] ?? 0.9, 0.2, 1.5);
+
+  const bannerCount = rt.exports.packSpindriftFrame(
+    scratch.peakCount,
+    C,
+    camS,
+    camU,
+    safeTime,
+    reducedMotion ? 1 : 0,
+    airDensity,
+    sx,
+    syDir,
+    sz,
+    sunVis,
+    sunR,
+    sunG,
+    sunB,
+    skyLight,
+  );
+  if (bannerCount <= 0) {
+    resultOut.reason = 'no-peaks';
+    return resultOut;
+  }
+
+  const outInst = scratch.instances;
+  const srcInst = rt.instF32;
+  const instFloatCount = bannerCount * ALPINE_SPINDRIFT_INSTANCE_FLOATS;
+  for (let i = 0; i < instFloatCount; i++) {
+    outInst[i] = srcInst[i] ?? 0;
+  }
+
+  const u = scratch.uniforms;
+  const srcU = rt.uniformsF32;
+  for (let i = 0; i < ALPINE_SPINDRIFT_UNIFORM_FLOATS; i++) {
+    u[i] = srcU[i] ?? 0;
+  }
 
   resultOut.skip = false;
   resultOut.reason = 'ok';
