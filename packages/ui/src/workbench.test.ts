@@ -19,6 +19,7 @@ import {
 } from './index.ts';
 import { discoverPanels } from './mount.ts';
 import { isValidUiCairnPhrase } from './panels/cairns/types.ts';
+import { FLAG_HUB_PRESETS } from './panels/flag-hub/types.ts';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const UI_ROOT = resolve(SRC_DIR, '..');
@@ -138,5 +139,81 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
     expect(payloads.worldMarkings.counts?.ringCount).toBeGreaterThanOrEqual(1);
     expect(UI_MARKING_STAMP_IDS.length).toBe(16);
     expect(UI_MARKING_PIGMENT_IDS.length).toBe(6);
+  });
+
+  test('core M1 workbench index.html and main.ts include a11y CSS, pagehide/pageshow cleanup, and zero innerHTML', () => {
+    const html = readFileSync(resolve(UI_ROOT, 'workbench/index.html'), 'utf8');
+    const main = readFileSync(resolve(UI_ROOT, 'workbench/main.ts'), 'utf8');
+    const allPanelsHtml = readFileSync(resolve(UI_ROOT, 'workbench/all-panels.html'), 'utf8');
+    const allPanelsTs = readFileSync(resolve(UI_ROOT, 'workbench/all-panels.ts'), 'utf8');
+
+    expect(html).toContain(':focus-visible');
+    expect(html).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(html).toContain('@media (forced-colors: active)');
+    expect(allPanelsHtml).toContain('.aw-wb-btn:focus-visible');
+
+    for (const ts of [main, allPanelsTs]) {
+      expect(ts).toContain('pagehide');
+      expect(ts).toContain('pageshow');
+      expect(ts).toContain('persisted');
+    }
+    for (const src of [html, main, allPanelsHtml, allPanelsTs]) {
+      expect(src).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+    }
+  });
+
+  test('demos/m2-m6-showcase/README.md flags, Flag Hub presets, and /wb/ links match repository sources', () => {
+    const repoRoot = resolve(UI_ROOT, '../..');
+    const readmePath = resolve(repoRoot, 'demos/m2-m6-showcase/README.md');
+    const readme = readFileSync(readmePath, 'utf8');
+    const flagsDir = resolve(repoRoot, 'apps/web/src/flags');
+
+    // Every `?flags=...` token in showcase URLs must map to a real flag module.
+    const flagMatches = readme.matchAll(/\?flags=([a-z0-9,-]+)/g);
+    let urlCount = 0;
+    for (const m of flagMatches) {
+      urlCount++;
+      const tokens = (m[1] ?? '').split(',').filter(Boolean);
+      expect(tokens.length).toBeGreaterThan(0);
+      for (const token of tokens) {
+        expect(
+          existsSync(resolve(flagsDir, `${token}.ts`)),
+          `missing flag module ${token}.ts`,
+        ).toBe(true);
+      }
+    }
+    expect(urlCount).toBeGreaterThan(0);
+
+    // Every Preset ID in Section 1 must match FLAG_HUB_PRESETS, and every preset must be listed.
+    const section1 = readme.split('## 2.')[0] ?? '';
+    const presetIds = new Set(FLAG_HUB_PRESETS.map((p) => p.id));
+    const listedPresets = new Set<string>();
+    for (const line of section1.split('\n')) {
+      if (!line.startsWith('| **')) continue;
+      const cols = line.split('|').map((c) => c.trim());
+      const presetCol = cols[2] ?? '';
+      const idMatch = /^`([a-z0-9-]+)`$/.exec(presetCol);
+      if (idMatch?.[1]) {
+        expect(presetIds.has(idMatch[1]), `unknown Flag Hub preset ID "${idMatch[1]}"`).toBe(true);
+        listedPresets.add(idMatch[1]);
+      }
+    }
+    for (const id of presetIds) {
+      expect(
+        listedPresets.has(id),
+        `FLAG_HUB_PRESETS "${id}" missing from showcase Section 1`,
+      ).toBe(true);
+    }
+
+    // Every `/wb/<pkg>/<file>.html` link in Section 3 must exist on disk.
+    const wbHtmlMatches = readme.matchAll(/\/wb\/([a-z0-9-]+)\/([a-z0-9-]+\.html)/g);
+    for (const m of wbHtmlMatches) {
+      const pkg = m[1];
+      const file = m[2];
+      expect(
+        existsSync(resolve(repoRoot, 'packages', pkg ?? '', 'workbench', file ?? '')),
+        `missing workbench HTML packages/${pkg}/workbench/${file}`,
+      ).toBe(true);
+    }
   });
 });

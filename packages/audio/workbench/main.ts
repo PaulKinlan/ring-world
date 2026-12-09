@@ -559,6 +559,29 @@ function teardownActive(): Promise<void> {
   return pendingClose;
 }
 
+function createWorkbenchAudioContext(): AudioContext | null {
+  if (typeof AudioContext !== 'function') return null;
+  try {
+    return new AudioContext();
+  } catch {
+    return null;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(
+    'pagehide',
+    () => {
+      transitionSeq++;
+      void teardownActive();
+    },
+    { once: true },
+  );
+  window.addEventListener('pageshow', (ev) => {
+    if (ev.persisted) window.location.reload();
+  });
+}
+
 async function stopActive(): Promise<void> {
   const seq = ++transitionSeq;
   await teardownActive();
@@ -570,8 +593,19 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
   await teardownActive();
   if (seq !== transitionSeq) return;
 
-  const localCtx = new AudioContext();
+  if (typeof AudioContext !== 'function') {
+    statsEl.textContent = 'Web Audio unavailable: AudioContext is not supported in this browser.';
+    return;
+  }
+  let localCtx: AudioContext;
+  try {
+    localCtx = new AudioContext();
+  } catch (err: unknown) {
+    statsEl.textContent = `AudioContext unavailable: ${String(err)}`;
+    return;
+  }
   ctx = localCtx;
+  statsEl.textContent = `Starting ${mode}…`;
   const view = shared ? (buffer as SharedArrayBuffer) : null;
   const volume = Number(vol.value);
   const active =
@@ -931,6 +965,7 @@ $<HTMLButtonElement>('thunder-far').onclick = () => weather?.scheduleThunder(10_
 function playSting(kind: StingKind): void {
   if (!stings) {
     // Allow standalone auditioning of stings even before starting wind/ambience/soundscape.
+    if (!ctx) ctx = createWorkbenchAudioContext();
     stings = createStingPlayer(ctx, {
       seed: Number(stingSeed.value) || 0,
       initialParams: {
@@ -974,12 +1009,8 @@ function renderStatsSnapshot(tag: string): void {
 }
 
 function ensureStandaloneControllers(): void {
-  if (!ctx && typeof AudioContext === 'function') {
-    try {
-      ctx = new AudioContext();
-    } catch {
-      ctx = null;
-    }
+  if (!ctx) {
+    ctx = createWorkbenchAudioContext();
   }
   if (!fauna) {
     fauna = createFaunaAudioController(ctx, {

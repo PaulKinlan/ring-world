@@ -87,10 +87,41 @@
         background: #16425b;
         color: #ffffff;
       }
+      .aw-wb-btn:focus-visible,
+      button:focus-visible {
+        outline: 2px solid #93e5ff;
+        outline-offset: 2px;
+      }
       #m3-m6-status {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 0.76rem;
         color: #bae6fd;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+        }
+      }
+      @media (forced-colors: active) {
+        #m3-m6-bar,
+        .aw-wb-btn {
+          border-color: ButtonText;
+          background: Canvas;
+          color: CanvasText;
+        }
+        .aw-wb-btn[aria-selected="true"],
+        .aw-wb-btn[aria-pressed="true"] {
+          border: 2px solid Highlight;
+          background: Highlight;
+          color: HighlightText;
+        }
+        .aw-wb-btn:focus-visible,
+        button:focus-visible {
+          outline: 2px solid Highlight;
+        }
       }
     </style>
   </head>

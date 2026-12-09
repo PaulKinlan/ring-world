@@ -188,5 +188,17 @@ describe('@arcward/ui M3–M6 workbench completeness (12 showcase tabs)', () => 
     for (const tabId of ['fauna-guide', 'weather-hud', 'caves-hud']) {
       expect(verifySource).toContain(tabId);
     }
+
+    expect(html).toContain(':focus-visible');
+    expect(html).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(html).toContain('@media (forced-colors: active)');
+
+    expect(tsSource).toContain('pagehide');
+    expect(tsSource).toContain('pageshow');
+    expect(tsSource).toContain('persisted');
+
+    for (const src of [html, tsSource]) {
+      expect(src).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+    }
   });
 });

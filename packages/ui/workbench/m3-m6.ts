@@ -780,15 +780,35 @@ export function emitShowcaseStates(
 
 /** Mounts the interactive 12-tab M3–M6 showcase workbench into the provided `Document`. */
 export function mountM3M6Showcase(doc: Document = document): void {
-  const uiRoot = doc.getElementById('ui') as HTMLElement;
-  const tabsContainer = doc.getElementById('m3-m6-tabs') as HTMLElement;
-  const statusEl = doc.getElementById('m3-m6-status') as HTMLElement;
-  const openModalBtn = doc.getElementById('wb-open-modal') as HTMLButtonElement;
-  const skyToggleBtn = doc.getElementById('wb-sky-toggle') as HTMLButtonElement;
-  const gameBackdrop = doc.getElementById('game') as HTMLElement;
+  const uiRootNode = doc.getElementById('ui');
+  const tabsNode = doc.getElementById('m3-m6-tabs');
+  const statusNode = doc.getElementById('m3-m6-status');
+  const openModalBtn = doc.getElementById('wb-open-modal') as HTMLButtonElement | null;
+  const skyToggleBtn = doc.getElementById('wb-sky-toggle') as HTMLButtonElement | null;
+  const gameBackdropNode = doc.getElementById('game');
+  if (
+    !uiRootNode ||
+    !tabsNode ||
+    !statusNode ||
+    !openModalBtn ||
+    !skyToggleBtn ||
+    !gameBackdropNode
+  ) {
+    return;
+  }
+  const uiRoot: HTMLElement = uiRootNode;
+  const tabsContainer: HTMLElement = tabsNode;
+  const statusEl: HTMLElement = statusNode;
+  const gameBackdrop: HTMLElement = gameBackdropNode;
 
   const api = fakeApi({ dev: true });
-  mountUi(uiRoot, api);
+  let ui: ReturnType<typeof mountUi>;
+  try {
+    ui = mountUi(uiRoot, api);
+  } catch (err: unknown) {
+    statusEl.textContent = `Failed to mount UI: ${String(err)}`;
+    return;
+  }
 
   const states = createInitialShowcaseStates();
   let activeTab: ShowcaseTabId = 'flag-hub';
@@ -799,7 +819,11 @@ export function mountM3M6Showcase(doc: Document = document): void {
 
   function closeOpenDialogs(): void {
     for (const dialog of doc.querySelectorAll<HTMLDialogElement>('dialog[open]')) {
-      dialog.close?.();
+      try {
+        dialog.close?.();
+      } catch {
+        // Synthetic DOM implementations without HTMLDialogElement.close().
+      }
     }
   }
 
@@ -1158,6 +1182,17 @@ export function mountM3M6Showcase(doc: Document = document): void {
       getActiveTab: () => activeTab,
       getLastStatus: () => lastActionSummary,
     };
+    win.addEventListener(
+      'pagehide',
+      () => {
+        closeOpenDialogs();
+        ui.destroy();
+      },
+      { once: true },
+    );
+    win.addEventListener('pageshow', (ev) => {
+      if (ev.persisted) win.location.reload();
+    });
   }
 
   selectTab('flag-hub', { openDialog: false });

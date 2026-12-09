@@ -2,14 +2,29 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Arcward audio workbench: wind, ambience &amp; soundscape</title>
     <style>
-      body { font: 16px system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; }
+      body { font: 16px system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; padding: 0 1rem; }
       label { display: block; margin: 0.75rem 0; }
       input[type='range'] { width: 100%; }
       output { font-variant-numeric: tabular-nums; }
       fieldset { margin-top: 1.25rem; border: 1px solid #ccc; padding: 0.75rem 1rem; }
-      button { margin-right: 0.5rem; }
+      button { margin-right: 0.5rem; margin-bottom: 0.25rem; }
+      pre { overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+      :focus-visible { outline: 2px solid #005fcc; outline-offset: 2px; }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          animation-duration: 0.001ms;
+          transition-duration: 0.001ms;
+          scroll-behavior: auto;
+        }
+      }
+      @media (forced-colors: active) {
+        fieldset { border-color: CanvasText; }
+        button { border: 1px solid ButtonText; }
+        :focus-visible { outline: 2px solid Highlight; }
+      }
     </style>
   </head>
   <body>
@@ -398,7 +413,7 @@
       <button id="ech-duck" type="button">Update proximity hum</button>
       <button id="ech-stop" type="button">Fade stop</button>
     </fieldset>
-    <pre id="stats">Not started.</pre>
+    <pre id="stats" aria-live="polite">Not started.</pre>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

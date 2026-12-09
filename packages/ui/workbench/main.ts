@@ -18,7 +18,10 @@ const params = new URLSearchParams(location.search);
 if (params.get('sky') === 'bright') {
   document.getElementById('game')?.classList.add('bright');
 }
-const uiRoot = document.getElementById('ui') as HTMLElement;
+const uiRoot = document.getElementById('ui');
+if (!uiRoot) {
+  throw new Error('UI workbench mount failed: missing #ui container.');
+}
 const scaleParam = params.get('scale');
 // `?phone=1`: allow the phone layout (task ui-mobile-layout) and show the touch controls;
 // open it in device emulation (a coarse pointer, short side under 500 px) to see it.
@@ -27,7 +30,13 @@ const api = fakeApi({
   dev: params.get('dev') !== '0',
   ...(phone ? { mobileLayout: true, setVirtualAction: () => {} } : {}),
 });
-const ui = mountUi(uiRoot, api);
+let ui: ReturnType<typeof mountUi>;
+try {
+  ui = mountUi(uiRoot, api);
+} catch (err: unknown) {
+  uiRoot.textContent = `UI workbench failed to mount: ${String(err)}`;
+  throw err;
+}
 if (scaleParam) {
   const host = uiRoot.querySelector<HTMLElement>('.aw-ui');
   host?.style.setProperty('--aw-scale', scaleParam);
@@ -51,7 +60,7 @@ api.setTimeScale = (x) => {
 api.setTimeOfDay = (f) => {
   day = f;
 };
-setInterval(() => {
+const dayTimer = setInterval(() => {
   day = (day + (scale * 0.5) / dayLengthS) % 1;
   ui.update({ dayFraction: day, address: { ...api.initial.address, t: day } });
 }, 500);
@@ -86,7 +95,7 @@ const feed = () =>
     { k: 'count', n: memMetric('ua.bytes'), th: 'main', t: Date.now(), v: 312e6 },
   ]);
 feed();
-setInterval(feed, 1000);
+const feedTimer = setInterval(feed, 1000);
 ui.sink.write([
   {
     k: 'error',
@@ -96,3 +105,16 @@ ui.sink.write([
   },
   { k: 'error', th: 'gen1', t: Date.now(), msg: 'tile 4/12/9 took 31 ms (fake)' },
 ]);
+
+window.addEventListener(
+  'pagehide',
+  () => {
+    clearInterval(dayTimer);
+    clearInterval(feedTimer);
+    ui.destroy();
+  },
+  { once: true },
+);
+window.addEventListener('pageshow', (ev) => {
+  if (ev.persisted) window.location.reload();
+});

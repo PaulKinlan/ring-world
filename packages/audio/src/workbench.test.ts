@@ -161,4 +161,22 @@ describe('audio workbench M1–M6 & 13-engine completeness (#1844)', () => {
     expect(workletCreated).toBe(0);
     handle.stop();
   });
+
+  it('includes a11y/reduced-motion/forced-colors CSS, AudioContext guards, and pagehide/pageshow lifecycle without innerHTML', () => {
+    expect(HTML).toContain('<meta name="viewport"');
+    expect(HTML).toContain('aria-live="polite"');
+    expect(HTML).toContain(':focus-visible');
+    expect(HTML).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(HTML).toContain('@media (forced-colors: active)');
+
+    expect(MAIN).toContain("typeof AudioContext !== 'function'");
+    expect(MAIN).toContain('createWorkbenchAudioContext');
+    expect(MAIN).toContain("addEventListener(\n    'pagehide'");
+    expect(MAIN).toContain("addEventListener('pageshow'");
+    expect(MAIN).toContain('ev.persisted');
+
+    for (const source of [HTML, MAIN]) {
+      expect(source).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+    }
+  });
 });

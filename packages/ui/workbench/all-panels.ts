@@ -623,7 +623,13 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
     max: p95 * 1.35,
   });
 
-  const ui = mountUi(uiRoot, api);
+  let ui: ReturnType<typeof mountUi>;
+  try {
+    ui = mountUi(uiRoot, api);
+  } catch (err: unknown) {
+    statusEl.textContent = `Failed to mount UI: ${String(err)}`;
+    return;
+  }
   ui.sink.write([
     makeHist('sim', tickMetric('sim'), 1.8),
     makeHist('render', gpuPassMetric('sky'), 0.9),
@@ -635,7 +641,11 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
 
   function closeOpenDialogs(): void {
     for (const dialog of doc.querySelectorAll<HTMLDialogElement>('dialog[open]')) {
-      dialog.close?.();
+      try {
+        dialog.close?.();
+      } catch {
+        // Synthetic DOM implementations without HTMLDialogElement.close().
+      }
     }
   }
 
@@ -785,6 +795,17 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
       selectPanel,
       getActivePanel: () => activePanelId,
     };
+    win.addEventListener(
+      'pagehide',
+      () => {
+        closeOpenDialogs();
+        ui.destroy();
+      },
+      { once: true },
+    );
+    win.addEventListener('pageshow', (ev) => {
+      if (ev.persisted) win.location.reload();
+    });
   }
 
   selectPanel(activePanelId, { openDialog: false });

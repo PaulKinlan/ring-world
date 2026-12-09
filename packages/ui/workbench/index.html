@@ -31,6 +31,23 @@
       #game.bright::after {
         border-top: 4px solid rgb(255 255 255 / 0.9);
       }
+      :focus-visible {
+        outline: 2px solid #93e5ff;
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+        }
+      }
+      @media (forced-colors: active) {
+        :focus-visible {
+          outline: 2px solid Highlight;
+        }
+      }
     </style>
   </head>
   <body>
