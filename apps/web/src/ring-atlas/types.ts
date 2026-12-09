@@ -1,5 +1,7 @@
 // Pure data model, Featured Worlds Gallery, personal bookmark storage (`arcward.atlas.v1`),
-// JSON import/export validation, and collision-free `Alt+Shift+Z` guards for `?flags=ring-atlas`.
+// O'Neill Option B strip geometry & safe teleport planner, JSON import/export validation,
+// and collision-free `Alt+Shift+Z` guards for `?flags=ring-atlas` (v2, #3812).
+import { floorMod, type RingSpec } from '@arcward/core';
 
 /** Canonical query flag enabling the Arcward World Atlas & Bookmark Warp Launcher. */
 export const RING_ATLAS_FLAG = 'ring-atlas';
@@ -48,6 +50,209 @@ export interface RingAtlasStatus {
   readonly ringKey: string;
   readonly pathKind: AtlasPathKind;
   readonly bookmarkCount: number;
+  readonly generatorId: string;
+  readonly habitatBadge: string;
+}
+
+export interface AtlasStripSegment {
+  readonly index: number;
+  readonly pairNumber: number;
+  readonly kind: 'land' | 'window';
+  readonly label: string;
+  readonly startFrac: number;
+  readonly endFrac: number;
+}
+
+export interface AtlasTeleportResult {
+  readonly s: number;
+  readonly u: number;
+  readonly h: number;
+  readonly mode: 'walk' | 'fly';
+  readonly adjusted: 'none' | 'snapped-to-land' | 'window-fly';
+  readonly reason: string;
+}
+
+/** Resolves the active world generator ID from `RingSpec` (`ring-v1` fallback). */
+export function resolveAtlasGeneratorId(spec: RingSpec | null | undefined): string {
+  const raw = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return raw || 'ring-v1';
+}
+
+/** Computes total alternating Option B strip count (handles both even `bands: 6` & odd `bands: 3` -> `6` strips = 3L+3W). */
+export function resolveOptionBStripCount(spec: RingSpec | null | undefined): number {
+  if (spec?.ends !== 'caps') return 0;
+  const rawBands =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
+  if (rawBands < 2) return 0;
+  return rawBands % 2 === 0 ? rawBands : rawBands * 2;
+}
+
+/** Formats a concise habitat badge label for the Ring Atlas header. */
+export function resolveAtlasHabitatBadge(spec: RingSpec | null | undefined): string {
+  if (spec?.ends !== 'caps') return 'Open Ring';
+  const stripCount = resolveOptionBStripCount(spec);
+  if (stripCount >= 2) {
+    const pairs = Math.floor(stripCount / 2);
+    return `O'Neill ${pairs}+${pairs} Banded`;
+  }
+  return "O'Neill Solid";
+}
+
+/** Returns alternating Land (`0, 2, ...`) and 60° Glass Window (`1, 3, ...`) strips for Option B cylinders. */
+export function describeAtlasStrips(spec: RingSpec | null | undefined): AtlasStripSegment[] {
+  const stripCount = resolveOptionBStripCount(spec);
+  if (stripCount < 2) return [];
+  const out: AtlasStripSegment[] = [];
+  for (let i = 0; i < stripCount; i++) {
+    const isWindow = i % 2 === 1;
+    const pairNumber = Math.floor(i / 2) + 1;
+    out.push({
+      index: i,
+      pairNumber,
+      kind: isWindow ? 'window' : 'land',
+      label: isWindow ? `W${pairNumber}` : `L${pairNumber}`,
+      startFrac: i / stripCount,
+      endFrac: (i + 1) / stripCount,
+    });
+  }
+  return out;
+}
+
+/** True when `sAbsM` falls on an Option B transparent glass window strip (handles even & odd `bands`). */
+export function isAtlasCoordinateOnWindowStrip(
+  spec: RingSpec | null | undefined,
+  sAbsM: number,
+): boolean {
+  const stripCount = resolveOptionBStripCount(spec);
+  if (stripCount < 2) return false;
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 1;
+  const wrapped = floorMod(Number.isFinite(sAbsM) ? sAbsM : 0, circ);
+  const idx = Math.floor((wrapped / circ) * stripCount) % stripCount;
+  return idx % 2 === 1;
+}
+
+/**
+ * Resolves a safe ring/cylinder teleport destination for a clicked Atlas map coordinate.
+ * On Option B cylinders (`ends === 'caps' && bands >= 2`), clicking a glass window strip in `walk`
+ * mode snaps cleanly to the nearest adjacent Land Strip edge with a clear status reason; in `fly`
+ * mode, keeps the target coordinate at safe interior flight altitude (`<= 0.86 * R`).
+ */
+export function resolveSafeAtlasTeleport(
+  spec: RingSpec | null | undefined,
+  targetS: number,
+  targetU: number,
+  currentMode: 'walk' | 'fly' = 'walk',
+): AtlasTeleportResult {
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const widthM =
+    typeof spec?.widthM === 'number' && Number.isFinite(spec.widthM) && spec.widthM > 0
+      ? spec.widthM
+      : 64_000;
+  const radiusM =
+    typeof spec?.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
+      ? spec.radiusM
+      : 41_721;
+
+  const wrappedS = floorMod(Number.isFinite(targetS) ? targetS : 0, circ);
+  const maxAbsU = spec?.ends === 'caps' ? widthM * 0.42 : widthM * 0.48;
+  const safeU = Math.max(-maxAbsU, Math.min(maxAbsU, Number.isFinite(targetU) ? targetU : 0));
+  const stripCount = resolveOptionBStripCount(spec);
+
+  if (stripCount >= 2 && isAtlasCoordinateOnWindowStrip(spec, wrappedS)) {
+    const stripWidthM = circ / stripCount;
+    const stripIndex = Math.floor((wrappedS / circ) * stripCount) % stripCount;
+    if (currentMode === 'fly') {
+      const flyH = Math.min(radiusM * 0.82, Math.max(40, Math.min(180, radiusM * 0.08)));
+      return {
+        s: roundCoord(wrappedS, 2) ?? wrappedS,
+        u: roundCoord(safeU, 2) ?? safeU,
+        h: roundCoord(flyH, 2) ?? flyH,
+        mode: 'fly',
+        adjusted: 'window-fly',
+        reason: `Over glass window strip W${Math.floor(stripIndex / 2) + 1} — holding safe flight altitude (${Math.round(flyH)} m).`,
+      };
+    }
+
+    const stripStartM = stripIndex * stripWidthM;
+    const stripEndM = (stripIndex + 1) * stripWidthM;
+    const distStart = wrappedS - stripStartM;
+    const distEnd = stripEndM - wrappedS;
+    const insetM = Math.min(32, stripWidthM * 0.12);
+    const snappedRaw = distStart <= distEnd ? stripStartM - insetM : stripEndM + insetM;
+    const snappedS = floorMod(snappedRaw, circ);
+    return {
+      s: roundCoord(snappedS, 2) ?? snappedS,
+      u: roundCoord(safeU, 2) ?? safeU,
+      h: 12,
+      mode: 'walk',
+      adjusted: 'snapped-to-land',
+      reason: `Snapped off glass window strip W${Math.floor(stripIndex / 2) + 1} onto nearest land strip edge (walk mode).`,
+    };
+  }
+
+  const defaultH =
+    currentMode === 'fly'
+      ? Math.min(radiusM * 0.82, Math.max(40, Math.min(160, radiusM * 0.08)))
+      : 12;
+  return {
+    s: roundCoord(wrappedS, 2) ?? wrappedS,
+    u: roundCoord(safeU, 2) ?? safeU,
+    h: roundCoord(defaultH, 2) ?? defaultH,
+    mode: currentMode,
+    adjusted: 'none',
+    reason: `Teleported to s ${Math.round(wrappedS)} m · u ${Math.round(safeU)} m.`,
+  };
+}
+
+/** Builds a shareable coordinate URL preserving ring slug, `/r` vs `/w`, generator, cylinder bands & pose. */
+export function buildCurrentCoordShareUrl(
+  input: {
+    readonly ringKey: string;
+    readonly pathKind: AtlasPathKind;
+    readonly s: number;
+    readonly u: number;
+    readonly h: number;
+    readonly yaw: number;
+    readonly pitch: number;
+    readonly spec?: RingSpec | null;
+  },
+  origin?: string,
+): string {
+  const ring = sanitizeRingSlug(input.ringKey);
+  const prefix = input.pathKind === '/w' ? '/w' : '/r';
+  const qs = new URLSearchParams();
+  if (input.pathKind === '/w') {
+    qs.set('flags', 'live-presence,explorer-avatars,shared-edits');
+  }
+  const gen = resolveAtlasGeneratorId(input.spec);
+  if (gen && gen !== 'ring-v1') {
+    qs.set('gen', gen);
+  }
+  if (input.spec?.ends === 'caps') {
+    qs.set('ends', 'caps');
+    const stripCount = resolveOptionBStripCount(input.spec);
+    if (stripCount >= 2) qs.set('bands', String(stripCount));
+  }
+  qs.set('s', String(roundCoord(input.s, 2) ?? 0));
+  qs.set('u', String(roundCoord(input.u, 2) ?? 0));
+  qs.set('h', String(roundCoord(input.h, 2) ?? 0));
+  qs.set('yaw', String(roundCoord(input.yaw, 3) ?? 0));
+  qs.set('pitch', String(roundCoord(input.pitch, 3) ?? 0));
+  const rel = `${prefix}/${ring}?${qs.toString()}`;
+  if (typeof origin === 'string' && origin.trim().length > 0 && origin !== 'null') {
+    return `${origin.trim().replace(/\/+$/, '')}${rel}`;
+  }
+  return rel;
 }
 
 export type BookmarkImportResult =
