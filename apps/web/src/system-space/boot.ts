@@ -139,6 +139,41 @@ function smootherstep01(t: number): number {
   return x * x * x * (x * (x * 6 - 15) + 10);
 }
 
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function dispatchDocEvent(
+  doc: Pick<Document, 'dispatchEvent'> | undefined,
+  type: string,
+  detail: unknown,
+): void {
+  if (!doc) return;
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(type, { detail }));
+    } else {
+      doc.dispatchEvent({ type, detail } as unknown as Event);
+    }
+  } catch {
+    // Ignore host DOM listener exceptions cleanly.
+  }
+}
+
+function safeObsEvent(name: string, payload: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Telemetry isolation: never disrupt flight loop or HUD events.
+  }
+}
+
 /**
  * Guards `Shift+U` cleanly against non-Shift `KeyU` (reserved for sky-arch beacons),
  * other modifiers, repeat events, open modal dialogs, editable fields, and `.aw-clean`.
@@ -148,7 +183,8 @@ export function shouldIgnoreSystemSpaceHotkey(
     KeyboardEvent,
     'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
   >,
-  doc: Pick<Document, 'activeElement' | 'documentElement' | 'querySelector'>,
+  doc: Pick<Document, 'activeElement' | 'documentElement'> &
+    Partial<Pick<Document, 'querySelector'>>,
 ): boolean {
   if (e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
@@ -156,7 +192,7 @@ export function shouldIgnoreSystemSpaceHotkey(
   if (hasOpenModalDialog(doc as Document)) return true;
   if (
     doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null)
   ) {
     return true;
   }
@@ -221,13 +257,26 @@ export function attachSystemSpace(
   let blendAlpha = 0;
 
   function readPose(): { pos: RingPos; timeS: number } {
-    const snap = app.readCurrentView?.();
+    let snap: ReturnType<NonNullable<typeof app.readCurrentView>> | null | undefined;
+    let live: ReturnType<typeof app.readLiveView> | null | undefined;
+    try {
+      snap = app.readCurrentView?.();
+    } catch {
+      snap = null;
+    }
     if (snap) {
       currentSimTimeS = Number.isFinite(snap.timeS) ? snap.timeS : currentSimTimeS;
-      return { pos: snap.pos, timeS: currentSimTimeS };
+      return {
+        pos: isFinitePos(snap.pos) ? snap.pos : { ts0: 0, s: 0, u: 0, h: 10 },
+        timeS: currentSimTimeS,
+      };
     }
-    const live = app.readLiveView();
-    if (live) return { pos: live.pos, timeS: currentSimTimeS };
+    try {
+      live = app.readLiveView();
+    } catch {
+      live = null;
+    }
+    if (live && isFinitePos(live.pos)) return { pos: live.pos, timeS: currentSimTimeS };
     return { pos: { ts0: 0, s: 0, u: 0, h: 10 }, timeS: currentSimTimeS };
   }
 
@@ -275,9 +324,13 @@ export function attachSystemSpace(
       gateAnglesRad: gateAngles,
       shadowPhaseRad,
     };
-    opts.onRenderSnapshot?.(renderSnap);
+    try {
+      opts.onRenderSnapshot?.(renderSnap);
+    } catch {
+      // Ignore isolated render snapshot listener errors.
+    }
     renderSender?.send(activeRingKey, renderSnap, isReducedMotion());
-    doc?.dispatchEvent(new CustomEvent(SYSTEM_SPACE_RENDER_EVENT, { detail: renderSnap }));
+    dispatchDocEvent(doc, SYSTEM_SPACE_RENDER_EVENT, renderSnap);
 
     const detail: UniverseChartPanelDetail = {
       active: true,
@@ -293,7 +346,7 @@ export function attachSystemSpace(
       systems: store.list(),
       statusMessage,
     };
-    doc?.dispatchEvent(new CustomEvent(UNIVERSE_CHART_EVENT, { detail }));
+    dispatchDocEvent(doc, UNIVERSE_CHART_EVENT, detail);
     return detail;
   }
 
@@ -347,7 +400,7 @@ export function attachSystemSpace(
         mode = 'whole-ring-reveal';
         phaseElapsedS = 0;
         statusMessage = `Spin departure stabilized (${Math.round(activeSpec.spinMps / 1_000)} km/s)`;
-        obs.event('web.system-space.reveal', { ring: activeSpec.name });
+        safeObsEvent('web.system-space.reveal', { ring: activeSpec.name });
         stopLoop();
       }
     } else if (mode === 'system-space') {
@@ -369,7 +422,7 @@ export function attachSystemSpace(
         restorePreLaunchMode();
         audioBridge.triggerDockSeal();
         statusMessage = `Docked safely at ${port.name}`;
-        obs.event('web.system-space.dock', { portId: port.id });
+        safeObsEvent('web.system-space.dock', { portId: port.id });
         stopLoop();
       }
     }
@@ -438,7 +491,7 @@ export function attachSystemSpace(
       pos: { ...activePort.pos },
       look: [0, 0.1],
     });
-    obs.event('web.system-space.launch', { portId: activePort.id });
+    safeObsEvent('web.system-space.launch', { portId: activePort.id });
     audioBridge.triggerLaunch();
     audioBridge.sync({ mode, phaseProgress: 0, spec: activeSpec });
     startLoop();
@@ -453,7 +506,7 @@ export function attachSystemSpace(
     mode = 'system-space';
     phaseElapsedS = 0;
     statusMessage = `Matching rim velocity for return to ${activePort.name}`;
-    obs.event('web.system-space.return', { portId: activePort.id });
+    safeObsEvent('web.system-space.return', { portId: activePort.id });
     audioBridge.sync({ mode, phaseProgress: 0, spec: activeSpec });
     startLoop();
     emitUi();
@@ -461,7 +514,7 @@ export function attachSystemSpace(
   }
 
   function jumpToSystem(systemId: string, method: 'gate' | 'jump-drive' = 'gate'): boolean {
-    if (stopped || !activeSpec) return false;
+    if (stopped || !activeSpec || typeof systemId !== 'string' || !systemId) return false;
     const entry = store.find(systemId);
     if (!entry) return false;
 
@@ -482,7 +535,7 @@ export function attachSystemSpace(
       method === 'gate'
         ? `Builders' Gate transit -> ${entry.name}`
         : `Jump drive spin-entry -> ${entry.name}`;
-    obs.event('web.system-space.jump', { target: entry.id, method });
+    safeObsEvent('web.system-space.jump', { target: entry.id, method });
     audioBridge.triggerGateJump(method);
 
     if (app.updateRing) {
@@ -547,24 +600,27 @@ export function attachSystemSpace(
   const onAction = (ev: Event): void => {
     if (stopped) return;
     const detail = (ev as CustomEvent<UniverseChartActionDetail | undefined>).detail;
-    if (!detail) return;
+    if (!detail || typeof detail !== 'object') return;
     if (detail.action === 'launch-rim-port') {
       launchFromRimPort();
     } else if (detail.action === 'return-rim-port') {
       returnToRimPort();
     } else if (detail.action === 'select-system') {
+      if (typeof detail.systemId !== 'string' || !detail.systemId) return;
       const target = store.find(detail.systemId);
       if (target) {
         statusMessage = `Selected ${target.name} (${target.ringClass})`;
         emitUi();
       }
     } else if (detail.action === 'jump-system') {
-      jumpToSystem(detail.systemId, detail.method);
+      if (typeof detail.systemId !== 'string' || !detail.systemId) return;
+      const method = detail.method === 'jump-drive' ? 'jump-drive' : 'gate';
+      jumpToSystem(detail.systemId, method);
     }
   };
 
   const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next) return;
     stopLoop();
     const prevRingKey = activeRingKey;
     const wasInFlight = mode !== 'on-ring';
@@ -584,20 +640,19 @@ export function attachSystemSpace(
       activeRingKey = '';
       ports = [];
       statusMessage = 'Ready at rim gate';
-      doc?.dispatchEvent(
-        new CustomEvent(UNIVERSE_CHART_EVENT, {
-          detail: { active: false, openDialog: false },
-        }),
-      );
-      doc?.dispatchEvent(
-        new CustomEvent(SYSTEM_SPACE_RENDER_EVENT, {
-          detail: { active: false },
-        }),
-      );
+      dispatchDocEvent(doc, UNIVERSE_CHART_EVENT, { active: false, openDialog: false });
+      dispatchDocEvent(doc, SYSTEM_SPACE_RENDER_EVENT, { active: false });
       return;
     }
-    activeRingKey = ringKey(activeSpec);
-    ports = rimPortsForRing(activeSpec);
+    try {
+      activeRingKey = ringKey(activeSpec);
+      ports = rimPortsForRing(activeSpec);
+    } catch {
+      activeSpec = undefined;
+      activeRingKey = '';
+      ports = [];
+      return;
+    }
     store.registerRing(activeSpec);
     audioBridge.onRingSwap(activeSpec);
     statusMessage = `Arrived at ${activeSpec.name}`;
@@ -643,14 +698,23 @@ export function attachSystemSpace(
     stop() {
       if (stopped) return;
       stopped = true;
+      dialogOpen = false;
       stopLoop();
       clearInterval(pollTimer);
-      offRingChange?.();
+      try {
+        offRingChange?.();
+      } catch {
+        // Isolate ring listener unsubscribe errors during teardown.
+      }
       win?.removeEventListener('keydown', onKeyDown);
       doc?.removeEventListener(UNIVERSE_CHART_READY_EVENT, onReady);
       doc?.removeEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction);
       if (mode !== 'on-ring') {
-        restorePreLaunchMode();
+        try {
+          restorePreLaunchMode();
+        } catch {
+          preLaunchMode = null;
+        }
       } else {
         preLaunchMode = null;
       }
@@ -658,17 +722,13 @@ export function attachSystemSpace(
       activePort = null;
       renderSender?.clear(activeRingKey);
       renderSender?.close();
-      audioBridge.stop();
-      doc?.dispatchEvent(
-        new CustomEvent(UNIVERSE_CHART_EVENT, {
-          detail: { active: false },
-        }),
-      );
-      doc?.dispatchEvent(
-        new CustomEvent(SYSTEM_SPACE_RENDER_EVENT, {
-          detail: { active: false },
-        }),
-      );
+      try {
+        audioBridge.stop();
+      } catch {
+        // Ignore isolated audio teardown errors.
+      }
+      dispatchDocEvent(doc, UNIVERSE_CHART_EVENT, { active: false });
+      dispatchDocEvent(doc, SYSTEM_SPACE_RENDER_EVENT, { active: false });
     },
   };
 }

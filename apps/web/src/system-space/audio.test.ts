@@ -175,4 +175,74 @@ describe('web-system-space-audio bridge (#1646)', () => {
     expect(disposed).toBe(true);
     expect(vi.fn()).toBeTypeOf('function');
   });
+
+  it('isolates throwing factories/controllers/DOM listeners, clamps NaN pan/intensity, and stays inert post-stop()', () => {
+    const { spec } = ringSpecFromName('salt-reef', { ringClass: 'small', radiusM: 5_000_000 });
+    const docEv = fakeEventsTarget();
+    const origDispatch = docEv.asDoc.dispatchEvent.bind(docEv.asDoc);
+    docEv.asDoc.dispatchEvent = (ev: Event) => {
+      origDispatch(ev);
+      throw new Error('dom boom');
+    };
+
+    // Factory throw does not throw from unlock/sync/triggerLaunch.
+    const badFactoryBridge = createSystemSpaceAudioBridge({
+      spec,
+      doc: docEv.asDoc,
+      win: null,
+      enableAudio: true,
+      createAudioController: () => {
+        throw new Error('audio init fail');
+      },
+    });
+    badFactoryBridge.unlock();
+    expect(() =>
+      badFactoryBridge.sync({ mode: 'rim-launch', phaseProgress: Number.NaN, dockPan: 99 }),
+    ).not.toThrow();
+    expect(() => badFactoryBridge.triggerLaunch(Number.NaN, 5)).not.toThrow();
+    badFactoryBridge.stop();
+
+    // Throwing controller methods & post-stop() calls never leak uncaught errors.
+    const pansSeen: Array<number | undefined> = [];
+    const flakyBridge = createSystemSpaceAudioBridge({
+      spec,
+      doc: docEv.asDoc,
+      win: null,
+      enableAudio: true,
+      createAudioController: () => ({
+        ready: Promise.resolve(),
+        disposed: false,
+        unlocked: true,
+        underruns: 0,
+        unlock() {},
+        setSeed() {
+          throw new Error('seed boom');
+        },
+        update: () => ({ activeVoices: 0, cabinMix: 0, launchMix: 0, plasmaMix: 0, launchHz: 54 }),
+        updateSnapshot: (input) => {
+          pansSeen.push(input.dockPan);
+          return { activeVoices: 1, cabinMix: 0, launchMix: 0, plasmaMix: 0, launchHz: 54 };
+        },
+        triggerEvent(_k, pan) {
+          pansSeen.push(pan);
+        },
+        setVolume() {},
+        stats: async () => null,
+        dispose() {
+          throw new Error('dispose boom');
+        },
+      }),
+    });
+    flakyBridge.unlock();
+    flakyBridge.sync({ mode: 'rim-launch', phaseProgress: 0.5, dockPan: -9 });
+    expect(pansSeen.at(-1)).toBe(-1);
+    flakyBridge.triggerLaunch(9, 2);
+    expect(pansSeen.at(-1)).toBe(1);
+    expect(() => flakyBridge.onRingSwap(spec)).not.toThrow();
+    expect(() => flakyBridge.stop()).not.toThrow();
+    const countAtStop = pansSeen.length;
+    flakyBridge.triggerLaunch(0, 1);
+    flakyBridge.onRingSwap(spec);
+    expect(pansSeen.length).toBe(countAtStop);
+  });
 });

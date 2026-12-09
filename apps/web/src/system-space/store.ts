@@ -90,12 +90,14 @@ function formatRingTitle(slug: string): string {
     .join(' ');
 }
 
+const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function sanitizeEntry(raw: unknown): UniverseSystemEntry | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.id !== 'string' || r.id.length > 80) return null;
   const id = r.id.trim();
-  if (id.length === 0) return null;
+  if (id.length === 0 || FORBIDDEN_IDS.has(id)) return null;
   if (typeof r.name !== 'string' || r.name.length > 80) return null;
   const name = r.name.trim();
   if (name.length === 0) return null;
@@ -121,7 +123,7 @@ function sanitizeEntry(raw: unknown): UniverseSystemEntry | null {
     gateLinked: Boolean(r.gateLinked),
     discovered: Boolean(r.discovered),
     address:
-      typeof r.address === 'string' && r.address.startsWith('/r/')
+      typeof r.address === 'string' && r.address.startsWith('/r/') && !/[\r\n]/.test(r.address)
         ? r.address
         : `/r/${encodeURIComponent(id)}`,
   };
@@ -169,33 +171,36 @@ export class DiscoveredUniverseStore {
   }
 
   list(): readonly UniverseSystemEntry[] {
-    return this.#entries;
+    return this.#entries.map((e) => ({ ...e }));
   }
 
   find(systemId: string): UniverseSystemEntry | null {
+    if (typeof systemId !== 'string' || systemId.length === 0) return null;
     for (let i = 0; i < this.#entries.length; i++) {
       const e = this.#entries[i];
-      if (e && e.id === systemId) return e;
+      if (e && e.id === systemId) return { ...e };
     }
     return null;
   }
 
   registerRing(spec: RingSpec): UniverseSystemEntry {
-    const existing = this.find(spec.name);
+    const rawId = typeof spec?.name === 'string' ? spec.name.trim() : '';
+    const safeId = rawId && !FORBIDDEN_IDS.has(rawId) ? rawId : 'ring';
+    const existing = this.find(safeId);
     if (existing) return existing;
 
-    const h = hashName(spec.name);
+    const h = hashName(safeId);
     const entry: UniverseSystemEntry = {
-      id: spec.name,
-      name: formatRingTitle(spec.name) || spec.name,
-      starClass: spec.star.starClass,
-      ringClass: spec.ringClass,
+      id: safeId,
+      name: formatRingTitle(safeId) || safeId,
+      starClass: spec?.star?.starClass ?? 'yellow',
+      ringClass: spec?.ringClass ?? 'great',
       xNorm: 0.14 + ((h & 0xffff) / 0xffff) * 0.72,
       yNorm: 0.14 + (((h >>> 16) & 0xffff) / 0xffff) * 0.72,
       distanceLy: Math.round(((h % 950) / 10 + 5) * 10) / 10,
       gateLinked: true,
       discovered: true,
-      address: `/r/${encodeURIComponent(spec.name)}?class=${encodeURIComponent(spec.ringClass)}`,
+      address: `/r/${encodeURIComponent(safeId)}?class=${encodeURIComponent(spec?.ringClass ?? 'great')}`,
     };
     const next = [...this.#entries, entry];
     this.#entries =
@@ -203,6 +208,6 @@ export class DiscoveredUniverseStore {
         ? next.slice(next.length - MAX_DISCOVERED_SYSTEMS)
         : next;
     this.#save();
-    return entry;
+    return { ...entry };
   }
 }

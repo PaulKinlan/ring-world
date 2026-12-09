@@ -463,4 +463,47 @@ describe('atlas-store Node guards', () => {
     await expect(badBinding.ready).resolves.toBeNull();
     expect(() => badBinding.stop()).not.toThrow();
   });
+
+  it('rejects array/oversized snapshots in save(), isolates throwing eventTarget.addEventListener, and skips empty sim atlas msgs', async () => {
+    const fake = createControlledIdb();
+    const throwingTarget = {
+      addEventListener() {
+        throw new Error('addEventListener blocked');
+      },
+      removeEventListener() {},
+    };
+    const store = createAtlasStore({
+      indexedDB: fake.idb,
+      eventTarget: throwingTarget,
+      debounceMs: 10,
+    });
+    store.save([] as unknown as AtlasSnapshot);
+    store.save({ ...makeSnapshot('x'.repeat(257), 1, 'TooLong'), ringKey: 'x'.repeat(257) });
+    await store.flush();
+    expect(fake.rows.size).toBe(0);
+
+    let onAtlasCb: ((msg: unknown) => void) | undefined;
+    const sent: Array<unknown> = [];
+    const stop = attachAtlasStore(
+      {
+        spec: makeMinimalSpec(9n),
+        sim: {
+          on(type: string, fn: (msg: unknown) => void) {
+            if (type === 'atlas') onAtlasCb = fn;
+            return () => {};
+          },
+          send(m: unknown) {
+            sent.push(m);
+          },
+        } as never,
+      },
+      { indexedDB: fake.idb, eventTarget: null },
+    );
+    expect(() => onAtlasCb?.(null)).not.toThrow();
+    expect(() => onAtlasCb?.({ type: 'atlas' })).not.toThrow();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sent).toHaveLength(1);
+    stop();
+    store.dispose();
+  });
 });

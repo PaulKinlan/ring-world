@@ -67,15 +67,26 @@ function clamp01(v: number): number {
   return Math.min(1, v);
 }
 
+function clampFinite(v: number | undefined, lo: number, hi: number, fallback: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  if (v <= lo) return lo;
+  if (v >= hi) return hi;
+  return v;
+}
+
 function dispatchDocEvent(
   doc: Pick<Document, 'dispatchEvent'>,
   type: string,
   detail: unknown,
 ): void {
-  if (typeof CustomEvent === 'function') {
-    doc.dispatchEvent(new CustomEvent(type, { detail }));
-  } else {
-    doc.dispatchEvent({ type, detail } as unknown as Event);
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(type, { detail }));
+    } else {
+      doc.dispatchEvent({ type, detail } as unknown as Event);
+    }
+  } catch {
+    // Ignore host DOM listener exceptions cleanly.
   }
 }
 
@@ -101,7 +112,6 @@ export function createSystemSpaceAudioBridge(
   let started = false;
   let unlocked = false;
   let firedPlasmaForReturn = false;
-  let lastMode: UniverseFlightMode = 'on-ring';
   let lastFrame: SystemSpaceAudioFrame = ZERO_FRAME;
 
   let a11y: AudioA11yPreferences = readStoredAudioA11yPreferences(opts.storage);
@@ -129,11 +139,15 @@ export function createSystemSpaceAudioBridge(
   const ensureController = (): SystemSpaceAudioController | null => {
     if (stopped || !enabled) return null;
     if (ctrl) return ctrl;
-    ctrl = factory({
-      seed: activeSpec?.seed,
-      volume: masterVolume(a11y),
-      onCue: emitCue,
-    });
+    try {
+      ctrl = factory({
+        seed: activeSpec?.seed,
+        volume: masterVolume(a11y),
+        onCue: emitCue,
+      });
+    } catch {
+      ctrl = null;
+    }
     return ctrl;
   };
 
@@ -168,7 +182,6 @@ export function createSystemSpaceAudioBridge(
     if (mode !== 'system-space') {
       firedPlasmaForReturn = false;
     }
-    lastMode = mode;
 
     if (mode === 'on-ring') {
       if (!ctrl) {
@@ -195,7 +208,7 @@ export function createSystemSpaceAudioBridge(
     started = true;
 
     scratchSnapshot.active = true;
-    scratchSnapshot.dockPan = input.dockPan ?? 0;
+    scratchSnapshot.dockPan = clampFinite(input.dockPan, -1, 1, 0);
     scratchSnapshot.masterGain = masterVolume(a11y);
     scratchSnapshot.mono = a11y.monoAudio;
 
@@ -217,23 +230,36 @@ export function createSystemSpaceAudioBridge(
       scratchSnapshot.airDensity = reentryAir;
       if (!firedPlasmaForReturn && reentryAir > 0.12 && progress >= 0.3) {
         firedPlasmaForReturn = true;
-        activeCtrl.triggerEvent('plasma-entry', scratchSnapshot.dockPan, 0.9);
+        try {
+          activeCtrl.triggerEvent('plasma-entry', scratchSnapshot.dockPan, 0.9);
+        } catch {
+          // Ignore transient audio event errors.
+        }
       }
     }
 
-    lastFrame = activeCtrl.updateSnapshot(scratchSnapshot);
+    try {
+      lastFrame = activeCtrl.updateSnapshot(scratchSnapshot);
+    } catch {
+      lastFrame = ZERO_FRAME;
+    }
     return lastFrame;
   };
 
   const a11ySub = subscribeAudioA11yPreferences(
     (prefs) => {
+      if (stopped) return;
       a11y = prefs;
       if (!ctrl) return;
-      ctrl.setVolume(masterVolume(prefs));
-      if (started) {
-        scratchSnapshot.masterGain = masterVolume(prefs);
-        scratchSnapshot.mono = prefs.monoAudio;
-        lastFrame = ctrl.updateSnapshot(scratchSnapshot);
+      try {
+        ctrl.setVolume(masterVolume(prefs));
+        if (started) {
+          scratchSnapshot.masterGain = masterVolume(prefs);
+          scratchSnapshot.mono = prefs.monoAudio;
+          lastFrame = ctrl.updateSnapshot(scratchSnapshot);
+        }
+      } catch {
+        // Ignore transient AudioWorklet sync failures.
       }
     },
     { doc, storage: opts.storage },
@@ -244,7 +270,11 @@ export function createSystemSpaceAudioBridge(
     unlocked = true;
     win?.removeEventListener('pointerdown', onGesture);
     win?.removeEventListener('keydown', onGesture);
-    ensureController()?.unlock();
+    try {
+      ensureController()?.unlock();
+    } catch {
+      // Ignore AudioContext resume/unlock rejection cleanly.
+    }
   };
 
   win?.addEventListener('pointerdown', onGesture, { passive: true });
@@ -258,31 +288,51 @@ export function createSystemSpaceAudioBridge(
     },
     sync: applySync,
     triggerLaunch(pan = 0, intensity = 1): void {
+      if (stopped) return;
       const c = ensureController();
       if (!c) return;
       started = true;
-      c.triggerEvent('rim-launch', pan, intensity);
+      try {
+        c.triggerEvent('rim-launch', clampFinite(pan, -1, 1, 0), clamp01(intensity));
+      } catch {
+        // Ignore isolated audio trigger errors.
+      }
     },
     triggerDockSeal(pan = 0, intensity = 0.9): void {
+      if (stopped) return;
       const c = ctrl;
       if (!c) return;
-      c.triggerEvent('dock-seal', pan, intensity);
+      try {
+        c.triggerEvent('dock-seal', clampFinite(pan, -1, 1, 0), clamp01(intensity));
+      } catch {
+        // Ignore isolated audio trigger errors.
+      }
     },
     triggerGateJump(method: 'gate' | 'jump-drive', pan = 0): void {
+      if (stopped) return;
       const c = ensureController();
       if (!c) return;
       started = true;
-      c.triggerEvent('gate-jump', pan, method === 'gate' ? 1 : 0.8);
+      try {
+        c.triggerEvent('gate-jump', clampFinite(pan, -1, 1, 0), method === 'gate' ? 1 : 0.8);
+      } catch {
+        // Ignore isolated audio trigger errors.
+      }
     },
     onRingSwap(nextSpec: RingSpec): void {
+      if (stopped || !nextSpec) return;
       activeSpec = nextSpec;
       firedPlasmaForReturn = false;
-      lastMode = 'on-ring';
-      ctrl?.setSeed(nextSpec.seed);
-      if (ctrl && lastMode === 'on-ring') {
-        scratchSnapshot.active = false;
-        scratchSnapshot.phase = 'on-ring';
-        lastFrame = ctrl.updateSnapshot(scratchSnapshot);
+      if (ctrl) {
+        try {
+          ctrl.setSeed(nextSpec.seed);
+          scratchSnapshot.active = false;
+          scratchSnapshot.phase = 'on-ring';
+          scratchSnapshot.airDensity = surfaceAirDensity(nextSpec);
+          lastFrame = ctrl.updateSnapshot(scratchSnapshot);
+        } catch {
+          // Ignore isolated audio ring-swap errors.
+        }
       }
     },
     stop(): void {
@@ -293,7 +343,11 @@ export function createSystemSpaceAudioBridge(
       a11ySub.stop();
       const activeCtrl = ctrl;
       ctrl = null;
-      activeCtrl?.dispose();
+      try {
+        activeCtrl?.dispose();
+      } catch {
+        // Ignore isolated disposal errors.
+      }
     },
   };
 }

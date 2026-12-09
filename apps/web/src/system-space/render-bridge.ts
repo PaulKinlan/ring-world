@@ -154,8 +154,12 @@ export function attachSystemSpaceRenderBridge(
     if (
       data.type === 'setState' &&
       typeof data.ringKey === 'string' &&
+      data.ringKey.length > 0 &&
+      data.ringKey.length <= 256 &&
       data.snapshot &&
-      typeof data.snapshot === 'object'
+      typeof data.snapshot === 'object' &&
+      !Array.isArray(data.snapshot) &&
+      typeof data.snapshot.active === 'boolean'
     ) {
       latest = {
         ringKey: data.ringKey,
@@ -169,7 +173,8 @@ export function attachSystemSpaceRenderBridge(
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
+    if (activePort === port) return;
+    if (activePort) {
       activePort.removeEventListener('message', onPortMessage);
       try {
         activePort.close();
@@ -192,7 +197,13 @@ export function attachSystemSpaceRenderBridge(
       baseHooks.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      let nextKey: RingKey;
+      try {
+        nextKey = ringKey(spec);
+      } catch {
+        baseHooks.onRing?.(spec);
+        return;
+      }
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -202,7 +213,11 @@ export function attachSystemSpaceRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
+      try {
+        activeRingKey = ringKey(ring);
+      } catch {
+        activeRingKey = null;
+      }
       takers = passes.filter(takesSystemSpace);
       replayActive();
       baseHooks.onPasses?.(passes, ring);

@@ -18,6 +18,7 @@ import {
   createSystemSpaceSender,
   type SystemSpaceRenderSnapshot,
 } from './render-bridge.ts';
+import { DiscoveredUniverseStore } from './store.ts';
 
 function fakeDoc(): {
   doc: Document;
@@ -560,5 +561,113 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
       'fly',
       'walk',
     ]);
+  });
+
+  it('hardens stub-doc Shift+U, store clone/prototype guards, idempotent bindPort, and throwing hooks', () => {
+    const minimalDoc = new EventTarget() as unknown as Document;
+    expect(shouldIgnoreSystemSpaceHotkey(keyEv(), minimalDoc)).toBe(false);
+
+    // DiscoveredUniverseStore rejects prototype IDs & arrays, sanitizes CR/LF addresses, and clones outputs.
+    const store = new DiscoveredUniverseStore({
+      getItem: () =>
+        JSON.stringify([
+          { id: '__proto__', name: 'Evil', ringClass: 'great' },
+          { id: 'constructor', name: 'Bad', ringClass: 'great' },
+          {
+            id: 'clean-sys',
+            name: 'Clean',
+            ringClass: 'orbital',
+            address: '/r/bad\r\nheader',
+          },
+        ]),
+      setItem: () => {},
+    });
+    expect(store.find('__proto__')).toBeNull();
+    expect(store.find('constructor')).toBeNull();
+    const cleanEntry = store.find('clean-sys');
+    expect(cleanEntry?.address).toBe('/r/clean-sys');
+    if (cleanEntry) (cleanEntry as { name: string }).name = 'Mutated';
+    expect(store.find('clean-sys')?.name).toBe('Clean');
+
+    // attachSystemSpaceRenderBridge deduplicates same-port binds & rejects invalid setState shapes.
+    const scope = new EventTarget();
+    const hooks = attachSystemSpaceRenderBridge(scope as never);
+    let addCalls = 0;
+    const msgListeners: Array<(ev: MessageEvent) => void> = [];
+    const fakePort = {
+      addEventListener(_t: string, fn: (ev: MessageEvent) => void) {
+        addCalls++;
+        msgListeners.push(fn);
+      },
+      removeEventListener() {},
+      start() {},
+      close() {},
+    } as unknown as MessagePort;
+    scope.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { __arcwardSystemSpacePort: true, port: fakePort },
+      }),
+    );
+    scope.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { __arcwardSystemSpacePort: true, port: fakePort },
+      }),
+    );
+    expect(addCalls).toBe(1);
+
+    const states: Array<SystemSpaceRenderSnapshot | null> = [];
+    const { spec } = ringSpecFromName('salt-reef', { ringClass: 'small', radiusM: 5_000_000 });
+    hooks.onPasses?.(
+      [
+        {
+          name: 'system-space',
+          order: 100,
+          init: async () => {},
+          encode: () => {},
+          destroy: () => {},
+          setSystemState(s: SystemSpaceRenderSnapshot | null) {
+            states.push(s);
+          },
+        } as never,
+      ],
+      spec,
+    );
+    for (const h of msgListeners) {
+      h({ data: { type: 'setState', ringKey: 'k', snapshot: [] } } as MessageEvent);
+    }
+    expect(states.at(-1)).toBeNull();
+
+    // Throwing readCurrentView / onRenderSnapshot / doc.dispatchEvent / sim hooks stay isolated.
+    const { doc } = fakeDoc();
+    doc.dispatchEvent = () => {
+      throw new Error('dom boom');
+    };
+    const ctrl = attachSystemSpace(
+      {
+        spec,
+        address: { ring: spec.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => {
+          throw new Error('live boom');
+        },
+        readCurrentView: () => {
+          throw new Error('view boom');
+        },
+        onRingChange: () => () => {
+          throw new Error('offRing boom');
+        },
+      },
+      {
+        doc,
+        pollMs: 0,
+        enableAudio: false,
+        storage: null,
+        onRenderSnapshot: () => {
+          throw new Error('snap cb boom');
+        },
+      },
+    );
+    expect(() => ctrl.sampleNow()).not.toThrow();
+    expect(() => ctrl.stop()).not.toThrow();
   });
 });
