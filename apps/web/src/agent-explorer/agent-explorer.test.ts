@@ -1,0 +1,508 @@
+// Unit and DOM lifecycle tests for `?flags=agent-explorer` — Live In-World AI Agent Explorer
+// Companion & Perception HUD (`engine.ts`, `lens.ts`, `boot.ts`, `flags/agent-explorer.ts`).
+import { deltaPosS, type RingPos, type RingSpec, type WorldAddress } from '@arcward/core';
+import { ringSpecFromSeed } from '@arcward/ringspec';
+import { AGENT_API_VERSION, type AgentLocalGrid } from '@arcward/sim';
+import { describe, expect, it, vi } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import agentExplorerFlag, { AGENT_EXPLORER_FLAG } from '../flags/agent-explorer.ts';
+import {
+  attachAgentExplorer,
+  EXPLORER_AVATARS_EVENT,
+  isSharedWorldPath,
+  shouldToggleAgentExplorerKey,
+} from './boot.ts';
+import { createAgentExplorerEngine } from './engine.ts';
+import { type PerceptionCanvas2DLike, renderPerceptionGridCanvas } from './lens.ts';
+import {
+  AGENT_EXPLORER_HOTKEY_CODE,
+  type ExplorerAvatarsBridgeDetail,
+  MAX_AGENT_COMPANIONS,
+  MAX_REASONING_ENTRIES,
+} from './types.ts';
+
+function makeTestRing(seed = 4242): RingSpec {
+  return ringSpecFromSeed(BigInt(seed), 'small').spec;
+}
+
+const ORIGIN: RingPos = { ts0: 0, s: 12, u: 0, h: 12 };
+
+function makeMockCanvas2D() {
+  const ops: string[] = [];
+  const ctx: PerceptionCanvas2DLike = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    clearRect: () => ops.push('clearRect'),
+    fillRect: () => ops.push('fillRect'),
+    beginPath: () => ops.push('beginPath'),
+    moveTo: () => ops.push('moveTo'),
+    lineTo: () => ops.push('lineTo'),
+    closePath: () => ops.push('closePath'),
+    arc: () => ops.push('arc'),
+    fill: () => ops.push('fill'),
+    stroke: () => ops.push('stroke'),
+  };
+  return { ctx, ops };
+}
+
+interface FakeEl {
+  tagName: string;
+  id: string;
+  className: string;
+  textContent: string;
+  title: string;
+  type: string;
+  hidden: boolean;
+  disabled: boolean;
+  width: number;
+  height: number;
+  dataset: Record<string, string>;
+  attrs: Map<string, string>;
+  children: FakeEl[];
+  parent: FakeEl | null;
+  listeners: Map<string, Array<(e: unknown) => void>>;
+  focused: boolean;
+  firstChild: FakeEl | null;
+  setAttribute(k: string, v: string): void;
+  getAttribute(k: string): string | null;
+  appendChild(child: FakeEl): FakeEl;
+  append(...kids: FakeEl[]): void;
+  remove(): void;
+  addEventListener(ev: string, fn: (e: unknown) => void): void;
+  click(): void;
+  focus(): void;
+  getContext(kind: string): PerceptionCanvas2DLike | null;
+}
+
+function makeFakeDom() {
+  const canvasMock = makeMockCanvas2D();
+  const byId = new Map<string, FakeEl>();
+  const dispatched: CustomEvent[] = [];
+  const winListeners = new Map<string, Array<{ fn: (e: unknown) => void; capture: boolean }>>();
+  let nextTimer = 1;
+  const activeTimers = new Map<number, () => void>();
+  let cleanView = false;
+  let openModal = false;
+
+  function makeEl(tag: string): FakeEl {
+    let idVal = '';
+    const el: FakeEl = {
+      tagName: tag.toUpperCase(),
+      get id() {
+        return idVal;
+      },
+      set id(v: string) {
+        if (idVal) byId.delete(idVal);
+        idVal = v;
+        if (v) byId.set(v, el);
+      },
+      className: '',
+      textContent: '',
+      title: '',
+      type: '',
+      hidden: false,
+      disabled: false,
+      width: 0,
+      height: 0,
+      dataset: {},
+      attrs: new Map(),
+      children: [],
+      parent: null,
+      listeners: new Map(),
+      focused: false,
+      get firstChild() {
+        return el.children[0] ?? null;
+      },
+      setAttribute(k, v) {
+        el.attrs.set(k, v);
+      },
+      getAttribute(k) {
+        return el.attrs.get(k) ?? null;
+      },
+      appendChild(child) {
+        child.parent = el;
+        el.children.push(child);
+        if (child.id) byId.set(child.id, child);
+        return child;
+      },
+      append(...kids) {
+        for (const k of kids) el.appendChild(k);
+      },
+      remove() {
+        if (el.id) byId.delete(el.id);
+        if (el.parent) {
+          const idx = el.parent.children.indexOf(el);
+          if (idx >= 0) el.parent.children.splice(idx, 1);
+          el.parent = null;
+        }
+      },
+      addEventListener(ev, fn) {
+        const list = el.listeners.get(ev) ?? [];
+        list.push(fn);
+        el.listeners.set(ev, list);
+      },
+      click() {
+        if (el.disabled) return;
+        for (const fn of el.listeners.get('click') ?? []) fn({});
+      },
+      focus() {
+        el.focused = true;
+      },
+      getContext(kind) {
+        return kind === '2d' ? canvasMock.ctx : null;
+      },
+    };
+    return el;
+  }
+
+  const head = makeEl('head');
+  const body = makeEl('body');
+
+  const doc = {
+    head,
+    body,
+    documentElement: body,
+    createElement: (tag: string) => makeEl(tag),
+    getElementById: (id: string) => byId.get(id) ?? null,
+    querySelector: (sel: string) => {
+      if (sel === '.aw-ui.aw-clean') return cleanView ? {} : null;
+      if (sel === 'dialog[open]') return openModal ? {} : null;
+      return null;
+    },
+    dispatchEvent: (ev: CustomEvent) => {
+      dispatched.push(ev);
+      return true;
+    },
+  } as unknown as Document;
+
+  const win = {
+    location: { pathname: '/r/test-ring' },
+    addEventListener: (ev: string, fn: (e: unknown) => void, capture = false) => {
+      const list = winListeners.get(ev) ?? [];
+      list.push({ fn, capture: Boolean(capture) });
+      winListeners.set(ev, list);
+    },
+    removeEventListener: (ev: string, fn: (e: unknown) => void, capture = false) => {
+      const list = winListeners.get(ev);
+      if (!list) return;
+      const idx = list.findIndex((item) => item.fn === fn && item.capture === Boolean(capture));
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    setInterval: (fn: () => void) => {
+      const id = nextTimer++;
+      activeTimers.set(id, fn);
+      return id;
+    },
+    clearInterval: (id: number) => {
+      activeTimers.delete(id);
+    },
+  } as unknown as Window;
+
+  function fireKey(e: Partial<KeyboardEvent>): void {
+    const ev = {
+      key: '',
+      code: '',
+      altKey: false,
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      repeat: false,
+      isComposing: false,
+      target: body,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+      ...e,
+    };
+    for (const item of [...(winListeners.get('keydown') ?? [])]) {
+      item.fn(ev);
+    }
+  }
+
+  return {
+    doc,
+    win,
+    body,
+    head,
+    dispatched,
+    winListeners,
+    activeTimers,
+    canvasMock,
+    setCleanView: (v: boolean) => {
+      cleanView = v;
+    },
+    setOpenModal: (v: boolean) => {
+      openModal = v;
+    },
+    fireKey,
+  };
+}
+
+function makeFakeApp(spec: RingSpec) {
+  const sentSim: unknown[] = [];
+  const ringListeners: Array<(next: AppRingUpdate) => void> = [];
+  const exitPointerLock = vi.fn();
+
+  const app = {
+    spec,
+    flags: [AGENT_EXPLORER_FLAG],
+    sim: {
+      send: (msg: unknown) => sentSim.push(msg),
+    },
+    readLiveView: () => ({ tick: 1, pos: { ...ORIGIN }, look: [0, 0] as const }),
+    onRingChange: (fn: (next: AppRingUpdate) => void) => {
+      ringListeners.push(fn);
+      return () => {
+        const idx = ringListeners.indexOf(fn);
+        if (idx >= 0) ringListeners.splice(idx, 1);
+      };
+    },
+    exitPointerLock,
+  } as unknown as App;
+
+  return {
+    app,
+    sentSim,
+    exitPointerLock,
+    emitRingChange: (nextSpec: RingSpec, spawn: RingPos) => {
+      for (const fn of [...ringListeners]) {
+        fn({
+          spec: nextSpec,
+          address: { ring: 'next', sector: 0, s: 0, u: 0 } as unknown as WorldAddress,
+          spawn,
+          look: [0, 0],
+          timeS: 0,
+          mode: 'walk',
+          fromClass: 'small',
+          toClass: 'small',
+          keepView: false,
+        });
+      }
+    },
+  };
+}
+
+describe('agent-explorer engine & perception lens (?flags=agent-explorer)', () => {
+  it('spawns 1-3 real sim-backed companions, advances across all 4 goals, and emits ExplorerAvatarsPass payloads', () => {
+    const spec = makeTestRing(101);
+    const engine = createAgentExplorerEngine({ spec, originPos: ORIGIN });
+
+    const scout = engine.spawn('scout', ORIGIN);
+    const surveyor = engine.spawn('surveyor', ORIGIN);
+    const glider = engine.spawn('glider', ORIGIN);
+    expect(scout).not.toBeNull();
+    expect(surveyor).not.toBeNull();
+    expect(glider).not.toBeNull();
+    expect(engine.count).toBe(MAX_AGENT_COMPANIONS);
+    // Enforces 3-companion cap cleanly.
+    expect(engine.spawn('scout', ORIGIN)).toBeNull();
+
+    if (!scout) throw new Error('expected scout companion');
+    // Verify 17x17 real perception grid & initial reasoning populated on spawn.
+    expect(scout.grid?.size).toBe(17);
+    expect(scout.surroundings?.pose.pos).toBeDefined();
+    expect(scout.reasoning.length).toBeGreaterThan(0);
+
+    const startPos = { ...scout.pos };
+    for (let i = 0; i < 12; i++) {
+      engine.step(0.1, ORIGIN);
+    }
+    const moved = engine.snapshots().find((s) => s.id === scout.id);
+    if (!moved) throw new Error('expected moved scout snapshot');
+    const movedDist = Math.hypot(
+      deltaPosS(startPos, moved.pos, spec.circumferenceM),
+      moved.pos.u - startPos.u,
+    );
+    expect(movedDist).toBeGreaterThan(1);
+
+    // Switch through all 4 goals and verify reasoning stays capped at MAX_REASONING_ENTRIES.
+    for (const goal of ['follow', 'high_peak', 'orbit_horizon', 'landmark'] as const) {
+      expect(engine.setGoal(scout.id, goal, ORIGIN)).toBe(true);
+      engine.step(0.1, ORIGIN);
+    }
+    const afterGoals = engine.snapshots().find((s) => s.id === scout.id);
+    expect(afterGoals?.reasoning.length).toBeLessThanOrEqual(MAX_REASONING_ENTRIES);
+
+    // Pause freezes motion and zeroes velocities.
+    expect(engine.setPaused(scout.id, true)).toBe(true);
+    const pausedSnap = engine.snapshots().find((s) => s.id === scout.id);
+    if (!pausedSnap) throw new Error('expected paused scout snapshot');
+    const pausedPos = { ...pausedSnap.pos };
+    engine.step(0.2, ORIGIN);
+    const stillPaused = engine.snapshots().find((s) => s.id === scout.id);
+    expect(stillPaused?.pos.s).toBeCloseTo(pausedPos.s, 6);
+    expect(stillPaused?.velS).toBe(0);
+
+    // Bridge detail matches ExplorerAvatarsPass contract verbatim.
+    const detail = engine.toAvatarsBridgeDetail('ring-101');
+    expect(detail.ringKey).toBe('ring-101');
+    expect(detail.clear).toBe(false);
+    expect(detail.avatars).toHaveLength(3);
+    expect(detail.avatars.map((a) => a.form)).toEqual(['explorer', 'flycycle', 'ship']);
+    expect(detail.avatars.every((a) => a.actorKind === 'agent')).toBe(true);
+
+    const cleared = engine.toAvatarsBridgeDetail('ring-101', { clear: true });
+    expect(cleared.clear).toBe(true);
+    expect(cleared.avatars).toHaveLength(0);
+  });
+
+  it('renders a 17x17 ego-oriented perception grid with impassable slashes, overlays, and center chevron', () => {
+    const { ctx, ops } = makeMockCanvas2D();
+    expect(renderPerceptionGridCanvas(ctx, 119, 119, null)).toBe(0);
+
+    const n = 17;
+    const grid: AgentLocalGrid = {
+      version: AGENT_API_VERSION,
+      size: n,
+      stepM: 6,
+      originPos: ORIGIN,
+      yawDeg: 45,
+      originHeightM: 12,
+      surface: `${'G'.repeat(n * n - 2)}RW`,
+      elevDeltaDm: new Array<number>(n * n).fill(12),
+      walkable: `${'1'.repeat(n * n - 2)}00`,
+      overlays: [
+        { id: 'lm-1', row: 2, col: 8, kind: 'landmark', label: 'Peak' },
+        { id: 'ex-1', row: 6, col: 10, kind: 'explorer', label: 'Scout' },
+        { id: 'cn-1', row: 11, col: 4, kind: 'cairn', label: 'Cairn' },
+      ],
+    };
+
+    const drawn = renderPerceptionGridCanvas(ctx, 119, 119, grid);
+    expect(drawn).toBe(289);
+    expect(ops.filter((o) => o === 'arc')).toHaveLength(3);
+    // 1 impassable non-water slash + 1 center chevron stroke = 2 strokes.
+    expect(ops.filter((o) => o === 'stroke')).toHaveLength(2);
+  });
+});
+
+describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
+  it('enforces hotkey guards, capture-phase Escape close, solo teleport vs /w/ AG3 lock, and full stop() teardown', () => {
+    const spec = makeTestRing(777);
+    const dom = makeFakeDom();
+    const fake = makeFakeApp(spec);
+
+    expect(isSharedWorldPath('/w/shared-ring')).toBe(true);
+    expect(isSharedWorldPath('/r/solo-ring')).toBe(false);
+
+    // Editable input and Clean View block Alt+Shift+G.
+    expect(
+      shouldToggleAgentExplorerKey(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          isComposing: false,
+          code: AGENT_EXPLORER_HOTKEY_CODE,
+          target: { tagName: 'INPUT', type: 'text' },
+        } as unknown as KeyboardEvent,
+        dom.doc,
+      ),
+    ).toBe(false);
+
+    dom.setCleanView(true);
+    expect(
+      shouldToggleAgentExplorerKey(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          isComposing: false,
+          code: AGENT_EXPLORER_HOTKEY_CODE,
+          target: dom.body,
+        } as unknown as KeyboardEvent,
+        dom.doc,
+      ),
+    ).toBe(false);
+    dom.setCleanView(false);
+
+    const ctrl = attachAgentExplorer(fake.app, {
+      doc: dom.doc,
+      win: dom.win,
+      pathname: '/r/solo-ring',
+      autoStartLoop: true,
+      tickMs: 100,
+    });
+
+    // Starts collapsed, capture-phase listener registered, style mounted.
+    expect(ctrl.open).toBe(false);
+    expect(dom.head.children.some((c) => c.id === 'aw-agent-explorer-styles')).toBe(true);
+    expect(dom.winListeners.get('keydown')?.[0]?.capture).toBe(true);
+
+    // Alt+Shift+G opens drawer and releases pointer lock; Escape closes cleanly.
+    dom.fireKey({ altKey: true, shiftKey: true, code: AGENT_EXPLORER_HOTKEY_CODE });
+    expect(ctrl.open).toBe(true);
+    expect(fake.exitPointerLock).toHaveBeenCalledTimes(1);
+
+    dom.fireKey({ key: 'Escape' });
+    expect(ctrl.open).toBe(false);
+
+    // Spawning dispatches ExplorerAvatarsPass CustomEvent and enables solo Jump-to-Agent + Ride-Along.
+    const snap = ctrl.spawn('surveyor');
+    if (!snap) throw new Error('expected surveyor snapshot');
+    const avatarEvents = () =>
+      dom.dispatched.filter((e) => e.type === EXPLORER_AVATARS_EVENT) as Array<
+        CustomEvent<ExplorerAvatarsBridgeDetail>
+      >;
+    expect(avatarEvents().at(-1)?.detail.avatars).toHaveLength(1);
+    expect(avatarEvents().at(-1)?.detail.avatars[0]?.form).toBe('flycycle');
+
+    expect(ctrl.jumpToAgent(snap.id)).toBe(true);
+    expect(fake.sentSim).toHaveLength(1);
+    const teleportMsg = fake.sentSim[0] as { v: number; type: string; pos: RingPos };
+    expect(teleportMsg.v).toBe(1);
+    expect(teleportMsg.type).toBe('teleport');
+    expect(teleportMsg.pos.s).toBeGreaterThanOrEqual(0);
+    expect(teleportMsg.pos.s).toBeLessThan(64);
+    expect(teleportMsg.pos.ts0).toBeGreaterThanOrEqual(0);
+
+    // Style uses centered bottom placement clear of .aw-bottom-left (mode/time) & top-right panels.
+    const styleEl = dom.head.children.find((c) => c.id === 'aw-agent-explorer-styles');
+    expect(styleEl?.textContent).toContain('left: 50%');
+    expect(styleEl?.textContent).toContain('transform: translateX(-50%)');
+
+    expect(ctrl.setRideAlong(snap.id)).toBe(true);
+    ctrl.step(0.1);
+    expect(fake.sentSim.length).toBeGreaterThanOrEqual(3);
+
+    // Ring hot-swap clears avatars and resets ride-along cleanly.
+    fake.emitRingChange(makeTestRing(888), ORIGIN);
+    expect(ctrl.count).toBe(0);
+    expect(ctrl.rideAlongId).toBeNull();
+    expect(avatarEvents().at(-1)?.detail.clear).toBe(true);
+
+    // stop() clears timers, listeners, DOM, ref-counted <style>, and dispatches clear: true.
+    ctrl.stop();
+    expect(dom.activeTimers.size).toBe(0);
+    expect(dom.winListeners.get('keydown') ?? []).toHaveLength(0);
+    expect(dom.body.children).toHaveLength(0);
+    expect(dom.head.children).toHaveLength(0);
+    expect(avatarEvents().at(-1)?.detail.clear).toBe(true);
+
+    // Shared /w/ world strictly blocks Jump-to-Agent & Ride-Along (AG3).
+    const sharedFake = makeFakeApp(spec);
+    const sharedCtrl = attachAgentExplorer(sharedFake.app, {
+      doc: dom.doc,
+      win: dom.win,
+      pathname: '/w/public-habitat',
+      autoStartLoop: false,
+    });
+    expect(sharedCtrl.isSharedWorld).toBe(true);
+    const s2 = sharedCtrl.spawn('scout');
+    if (!s2) throw new Error('expected scout snapshot on shared world');
+    expect(sharedCtrl.jumpToAgent(s2.id)).toBe(false);
+    expect(sharedCtrl.setRideAlong(s2.id)).toBe(false);
+    expect(sharedFake.sentSim).toHaveLength(0);
+    sharedCtrl.stop();
+  });
+
+  it('registers the cold-boot-diet-safe ?flags=agent-explorer FeatureFlag', () => {
+    expect(agentExplorerFlag.name).toBe(AGENT_EXPLORER_FLAG);
+    expect(agentExplorerFlag.task).toBe('agent-explorer-companion');
+    expect(typeof agentExplorerFlag.apply).toBe('function');
+  });
+});
