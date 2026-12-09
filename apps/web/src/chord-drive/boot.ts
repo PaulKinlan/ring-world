@@ -112,6 +112,14 @@ const IDLE_CONTROLS: CraftControls = {
   pitch: 0,
 };
 
+function safeObsEvent(name: string, detail: Record<string, unknown>): void {
+  try {
+    obs.event(name, detail);
+  } catch {
+    // Isolate telemetry errors cleanly from ballistic chord lifecycle.
+  }
+}
+
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     !!pos &&
@@ -130,7 +138,7 @@ export function shouldIgnoreChordHotkey(e: KeyboardEvent, doc: Document): boolea
   if (hasOpenModalDialog(doc)) return true;
   if (
     doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null)
   ) {
     return true;
   }
@@ -154,8 +162,12 @@ function sampleTargetGround(
   customFn?: (spec: RingSpec, pos: RingPos) => number,
 ): number {
   if (customFn) {
-    const h = customFn(spec, pos);
-    return Number.isFinite(h) ? Math.max(0, h) : 0;
+    try {
+      const h = customFn(spec, pos);
+      return Number.isFinite(h) ? Math.max(0, h) : 0;
+    } catch {
+      return 0;
+    }
   }
   if (!ctx) return 0;
   const C = spec.circumferenceM;
@@ -165,8 +177,12 @@ function sampleTargetGround(
   const sNorm = Number.isFinite(rawS) ? floorMod(rawS / tiles, 1) : 0;
   const halfW = Number.isFinite(spec.widthM) ? spec.widthM * 0.5 : 0;
   const uNorm = halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
-  const coarse = sampleCoarse(ctx, sNorm, uNorm);
-  return Number.isFinite(coarse.heightM) ? Math.max(0, coarse.heightM) : 0;
+  try {
+    const coarse = sampleCoarse(ctx, sNorm, uNorm);
+    return Number.isFinite(coarse.heightM) ? Math.max(0, coarse.heightM) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -328,6 +344,7 @@ export function attachChordDrive(
 
   let stopped = false;
   let cachedCtx: RingContext | null = null;
+  let ctxFailed = false;
   let craftBridgeSeen = false;
   let latestCraftTier: CraftTier = 'none';
   let latestCraftVelS = 0;
@@ -361,17 +378,32 @@ export function attachChordDrive(
   let publishingChordTelemetry = false;
 
   const getContext = (spec: RingSpec): RingContext | null => {
-    if (opts.getGroundHeightM) return null;
-    if (!cachedCtx) cachedCtx = ringContext(spec);
+    if (opts.getGroundHeightM || ctxFailed) return null;
+    if (!cachedCtx) {
+      try {
+        cachedCtx = ringContext(spec);
+      } catch {
+        ctxFailed = true;
+        cachedCtx = null;
+      }
+    }
     return cachedCtx;
   };
 
   const readPose = (): { pos: RingPos; look: readonly [number, number] } | null => {
-    const live = app.readLiveView();
-    const cur = app.readCurrentView?.() ?? null;
+    let live: ReturnType<typeof app.readLiveView> | null = null;
+    let cur: ReturnType<NonNullable<typeof app.readCurrentView>> | null = null;
+    try {
+      live = app.readLiveView();
+      cur = app.readCurrentView?.() ?? null;
+    } catch {
+      return null;
+    }
     const pos = live?.pos ?? cur?.pos ?? null;
     if (!isFinitePos(pos)) return null;
-    const look = live?.look ?? cur?.look ?? ([0, 0] as const);
+    const rawLook = live?.look ?? cur?.look;
+    const look: readonly [number, number] =
+      rawLook && Number.isFinite(rawLook[0]) && Number.isFinite(rawLook[1]) ? rawLook : [0, 0];
     return { pos, look };
   };
 
@@ -392,8 +424,16 @@ export function attachChordDrive(
   const dispatchHud = (detail: ChordDriveHudDetail): void => {
     hudPhase = detail.phase;
     lastDetail = detail;
-    if (!doc || typeof CustomEvent !== 'function') return;
-    doc.dispatchEvent(new CustomEvent(CHORD_DRIVE_EVENT, { detail }));
+    if (!doc) return;
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(CHORD_DRIVE_EVENT, { detail }));
+      } else {
+        doc.dispatchEvent({ type: CHORD_DRIVE_EVENT, detail } as unknown as Event);
+      }
+    } catch {
+      // Ignore host DOM listener exceptions cleanly.
+    }
   };
 
   const syncRenderCraftFx = (inFlight: boolean): void => {
@@ -511,6 +551,7 @@ export function attachChordDrive(
     const showAbortNotice =
       Number.isFinite(tNotice) &&
       Number.isFinite(lastAbortNoticeMs) &&
+      tNotice >= lastAbortNoticeMs &&
       tNotice - lastAbortNoticeMs < 2_500;
     const phase: ChordDrivePhase = showAbortNotice
       ? 'abort'
@@ -584,7 +625,7 @@ export function attachChordDrive(
     if (!plan.valid) {
       armedTarget = null;
       armedPreview = [];
-      obs.event('chord-drive.target.rejected', { reason: plan.rejectReason ?? 'invalid' });
+      safeObsEvent('chord-drive.target.rejected', { reason: plan.rejectReason ?? 'invalid' });
       sampleNow();
       return null;
     }
@@ -592,7 +633,7 @@ export function attachChordDrive(
     armedTarget = resolved;
     armedPreview = buildChordPreviewPoints(plan);
     lastAbortNoticeMs = -Infinity;
-    obs.event('chord-drive.target.lock', {
+    safeObsEvent('chord-drive.target.lock', {
       flightTimeS: plan.flightTimeS,
       minEffectiveG: plan.minEffectiveG,
       apexAltM: plan.apexAltM,
@@ -606,7 +647,7 @@ export function attachChordDrive(
     if (!armedTarget) return;
     armedTarget = null;
     armedPreview = [];
-    obs.event('chord-drive.target.clear', {});
+    safeObsEvent('chord-drive.target.clear', {});
     sampleNow();
   };
 
@@ -647,7 +688,7 @@ export function attachChordDrive(
     totalFlightElapsedS = 0;
     totalPlannedDurationS = 0;
     stopFlightLoop();
-    obs.event(`chord-drive.flight.${kind}`, {});
+    safeObsEvent(`chord-drive.flight.${kind}`, {});
     sampleNow();
   };
 
@@ -742,6 +783,7 @@ export function attachChordDrive(
       return false;
     }
     const spec = activeSpec;
+    if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
     const pose = readPose();
     if (!pose) return false;
     const curMode = app.readCurrentView?.()?.mode ?? currentSimMode;
@@ -864,13 +906,15 @@ export function attachChordDrive(
   });
 
   const offView = app.sim?.on('view', (m) => {
-    if (!stopped && !isInActiveFlight()) {
-      currentSimMode = m.mode;
+    if (!stopped && !isInActiveFlight() && m && typeof m === 'object') {
+      if (m.mode === 'walk' || m.mode === 'fly') {
+        currentSimMode = m.mode;
+      }
     }
   });
 
   const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next) return;
     const wasInFlight = isInActiveFlight();
     if (wasInFlight) {
       abortChordDrive(chordState, chordState);
@@ -888,12 +932,19 @@ export function attachChordDrive(
     }
     activeSpec = next.spec;
     cachedCtx = null;
+    ctxFailed = false;
     armedTarget = null;
     armedPreview = [];
+    scratchPlan.valid = false;
+    lastDetail = null;
     totalFlightElapsedS = 0;
     totalPlannedDurationS = 0;
     lastAbortNoticeMs = -Infinity;
-    if (!activeSpec) {
+    if (
+      !activeSpec ||
+      !Number.isFinite(activeSpec.circumferenceM) ||
+      activeSpec.circumferenceM <= 0
+    ) {
       dispatchHud({
         active: false,
         visible: false,
@@ -904,7 +955,8 @@ export function attachChordDrive(
       });
       return;
     }
-    chordState = createChordDriveState(next.spawn, activeSpec.circumferenceM, 0);
+    const spawnPos = isFinitePos(next.spawn) ? next.spawn : { ts0: 0, s: 0, u: 0, h: 0 };
+    chordState = createChordDriveState(spawnPos, activeSpec.circumferenceM, 0);
     sampleNow();
   });
 
@@ -914,6 +966,7 @@ export function attachChordDrive(
 
   sampleNow();
   const pollTimer = setInterval(() => {
+    if (stopped) return;
     if (isInActiveFlight()) {
       // Fallback step tick if RAF is throttled or running inside a headless JS timer environment.
       if (!rafId) {
@@ -965,21 +1018,16 @@ export function attachChordDrive(
       armedTarget = null;
       armedPreview = [];
       cachedCtx = null;
+      ctxFailed = false;
+      dispatchHud({
+        active: false,
+        visible: false,
+        phase: 'locked',
+        aboveAirSlab: false,
+        altitudeM: 0,
+        airSlabTopM: activeSpec ? craftAirThicknessM(activeSpec) : 30_000,
+      });
       lastDetail = null;
-      if (doc && typeof CustomEvent === 'function') {
-        doc.dispatchEvent(
-          new CustomEvent<ChordDriveHudDetail>(CHORD_DRIVE_EVENT, {
-            detail: {
-              active: false,
-              visible: false,
-              phase: 'locked',
-              aboveAirSlab: false,
-              altitudeM: 0,
-              airSlabTopM: activeSpec ? craftAirThicknessM(activeSpec) : 30_000,
-            },
-          }),
-        );
-      }
     },
   };
 }

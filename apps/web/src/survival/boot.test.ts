@@ -270,4 +270,80 @@ describe('survival/boot (#1379)', () => {
 
     ctrl.stop();
   });
+
+  it('guards minimal documents, malformed inventory actions, terrain/audio faults, and post-stop calls', () => {
+    const minimalDoc = new EventTarget() as unknown as Document;
+    expect(
+      shouldIgnoreSurvivalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          code: 'KeyB',
+          target: { tagName: 'BODY', isContentEditable: false },
+        } as unknown as KeyboardEvent,
+        minimalDoc,
+      ),
+    ).toBe(false);
+
+    const throwingDoc = new EventTarget() as unknown as Document;
+    const origDispatch = throwingDoc.dispatchEvent.bind(throwingDoc);
+    throwingDoc.dispatchEvent = (ev: Event) => {
+      origDispatch(ev);
+      if (ev.type === SURVIVAL_HUD_EVENT) {
+        throw new Error('hud error');
+      }
+      return true;
+    };
+
+    const { app, swapRing } = makeFakeApp('verdant-halo');
+    const throwingAudio = {
+      isStarted: () => false,
+      lastParams: () => {
+        throw new Error('params error');
+      },
+      unlock: () => {},
+      sync: () => {
+        throw new Error('audio sync boom');
+      },
+      triggerActionCue: () => {
+        throw new Error('audio cue boom');
+      },
+      onRingSwap: () => {
+        throw new Error('audio swap boom');
+      },
+      stop: () => {
+        throw new Error('audio stop boom');
+      },
+    };
+
+    const ctrl = attachSurvivalBridge(app, {
+      doc: throwingDoc,
+      win: new EventTarget() as unknown as Window,
+      intervalMs: Number.NaN,
+      getGroundHeightM: () => {
+        throw new Error('terrain fail');
+      },
+      audio: throwingAudio,
+    });
+
+    // Invalid inventory actions are ignored cleanly without mutating or crashing.
+    const usedBefore = ctrl.getSnapshot().inventory.usedSlots;
+    throwingDoc.dispatchEvent(
+      new CustomEvent(INVENTORY_ACTION_EVENT, {
+        detail: { action: 'drop-slot', slotIndex: -1, quantity: Number.NaN },
+      }),
+    );
+    expect(ctrl.getSnapshot().inventory.usedSlots).toBe(usedBefore);
+
+    swapRing('amber-arc');
+    ctrl.stop();
+    expect(ctrl.visible).toBe(false);
+    ctrl.setVisible(true);
+    ctrl.toggleVisible();
+    expect(ctrl.visible).toBe(false);
+  });
 });

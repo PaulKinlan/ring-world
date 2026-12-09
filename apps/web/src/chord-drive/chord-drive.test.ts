@@ -30,6 +30,7 @@ import {
   buildChordPreviewPoints,
   CHORD_DRIVE_TARGET_KEY,
   resolveChordAimTarget,
+  shouldIgnoreChordHotkey,
 } from './boot.ts';
 
 function makeSpec(id: 'small' | 'tuned' | 'great'): RingSpec {
@@ -583,5 +584,94 @@ describe('chord-drive controller (Node)', () => {
       expect(Number.isFinite(p.x)).toBe(true);
       expect(Number.isFinite(p.y)).toBe(true);
     }
+  });
+
+  it('allows hotkeys on minimal doc, clears stale target plan on ring swap, and isolates NaN look/ground faults', () => {
+    const minimalDoc = new MockEventTarget() as unknown as Document;
+    expect(
+      shouldIgnoreChordHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          code: CHORD_DRIVE_TARGET_KEY,
+          target: { tagName: 'BODY', isContentEditable: false },
+        } as unknown as KeyboardEvent,
+        minimalDoc,
+      ),
+    ).toBe(false);
+
+    const spec = makeSpec('small');
+    const airTop = craftAirThicknessM(spec);
+    const pos: RingPos = fromAbsS(0, spec.circumferenceM, 0, airTop + 1_500);
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+    const viewListeners = new Set<(m: unknown) => void>();
+    const throwingDoc = new EventTarget() as unknown as Document;
+    throwingDoc.dispatchEvent = () => {
+      throw new Error('chord hud boom');
+    };
+
+    const app = {
+      spec,
+      sim: {
+        send() {},
+        on(type: string, fn: (m: unknown) => void) {
+          if (type === 'view') viewListeners.add(fn);
+          return () => viewListeners.delete(fn);
+        },
+      } as unknown as App['sim'],
+      render: { send() {}, on: () => () => {} } as unknown as App['render'],
+      readLiveView: (): LiveViewPose => ({
+        tick: 1,
+        pos,
+        look: [Number.NaN, Number.POSITIVE_INFINITY],
+      }),
+      readCurrentView: (): AppViewSnapshot => ({
+        pos,
+        look: [Number.NaN, 0],
+        timeS: 0,
+        mode: 'fly',
+      }),
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    };
+
+    const ctrl = attachChordDrive(app, {
+      doc: throwingDoc,
+      win: new MockEventTarget() as unknown as Window,
+      pollMs: Number.NaN,
+      getGroundHeightM: () => {
+        throw new Error('terrain error');
+      },
+      getSectorName: () => 'safe-sector',
+    });
+
+    // Invalid view mode message is ignored cleanly; NaN look falls back cleanly on lockTarget.
+    for (const fn of viewListeners) fn({ mode: 'corrupt' });
+    const plan = ctrl.lockTarget();
+    expect(plan?.valid).toBe(true);
+    expect(ctrl.phase).toBe('armed');
+
+    // Ring swap with non-finite spawn clears armed target AND stale scratchPlan so engage() is blocked.
+    for (const fn of ringListeners) {
+      fn({
+        spec: makeSpec('tuned'),
+        address: { ring: 'tuned', overrides: {}, flags: [] } as unknown as AppRingUpdate['address'],
+        spawn: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+        fromClass: 'small',
+        toClass: 'tuned',
+        keepView: false,
+      });
+    }
+    expect(ctrl.engage()).toBe(false);
+    ctrl.stop();
   });
 });

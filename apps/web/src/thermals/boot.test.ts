@@ -405,4 +405,62 @@ describe('thermals/boot (Node)', () => {
     await new Promise((r) => setTimeout(r, 25));
     expect(dispatched.length).toBe(countAfterStop);
   });
+
+  it('allows hotkeys when querySelector is absent and isolates NaN timers, NaN repairedMask, and terrain/DOM errors', () => {
+    vi.useFakeTimers();
+    const minimalDoc = new EventTarget() as unknown as Document;
+    expect(shouldIgnoreThermalsHotkey(fakeKeyEvent(), minimalDoc)).toBe(false);
+
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const repairListeners = new Set<
+      (m: Extract<SimToMain, { type: 'artificialRepairs' }>) => void
+    >();
+    const app = {
+      spec,
+      sim: {
+        on(type: string, cb: (m: unknown) => void) {
+          if (type === 'artificialRepairs') {
+            const fn = cb as (m: Extract<SimToMain, { type: 'artificialRepairs' }>) => void;
+            repairListeners.add(fn);
+            return () => repairListeners.delete(fn);
+          }
+          return () => {};
+        },
+      },
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 40 }, look: [0, 0] }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 0, u: 0, h: 40 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const throwingDoc = new EventTarget() as unknown as Document;
+    throwingDoc.dispatchEvent = () => {
+      throw new Error('listener boom');
+    };
+
+    const ctrl = attachRingThermals(app, {
+      doc: throwingDoc,
+      win: new EventTarget() as unknown as Window,
+      intervalMs: Number.NaN,
+      featuresOverride: [],
+      getGroundHeightM: () => {
+        throw new Error('ground lookup failed');
+      },
+      nowMs: () => Number.NaN,
+    });
+
+    for (const fn of repairListeners) {
+      fn({ v: 1, type: 'artificialRepairs', repairedMask: 3 });
+      fn({ v: 1, type: 'artificialRepairs', repairedMask: Number.NaN });
+    }
+    const snap = ctrl.sampleNow();
+    expect(snap?.active).toBe(true);
+    expect(Number.isFinite(snap?.liftMps ?? Number.NaN)).toBe(true);
+    vi.advanceTimersByTime(150);
+    ctrl.stop();
+  });
 });

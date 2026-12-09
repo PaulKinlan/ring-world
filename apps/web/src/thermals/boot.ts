@@ -72,6 +72,14 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
+function safeObsEvent(name: string, detail: Record<string, unknown>): void {
+  try {
+    obs.event(name, detail);
+  } catch {
+    // Isolate telemetry errors cleanly from variometer lifecycle.
+  }
+}
+
 /**
  * Guards `KeyL` against open modal dialogs, editable typing controls, modifier/repeat keys,
  * and clean-view mode (`.aw-clean`), matching `docs/tasks/sim-ring-thermals.md`.
@@ -83,7 +91,7 @@ export function shouldIgnoreThermalsHotkey(e: KeyboardEvent, doc: Document): boo
   if (hasOpenModalDialog(doc)) return true;
   if (
     doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null)
   ) {
     return true;
   }
@@ -116,7 +124,10 @@ export function attachRingThermals(
 
   const doc = opts.doc ?? globalThis.document;
   const win = opts.win ?? globalThis.window;
-  const intervalMs = Math.max(20, opts.intervalMs ?? THERMALS_SAMPLE_MS);
+  const intervalMs =
+    typeof opts.intervalMs === 'number' && Number.isFinite(opts.intervalMs) && opts.intervalMs > 0
+      ? Math.min(2_147_483_647, Math.max(20, opts.intervalMs))
+      : THERMALS_SAMPLE_MS;
   const tuning = opts.tuning ?? DEFAULT_THERMAL_TUNING;
   const nowMs = opts.nowMs ?? (() => performance.now());
 
@@ -179,7 +190,11 @@ export function attachRingThermals(
             u: pos.u,
             h: mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h,
           };
-          featuresNear(ctx, footPos, Math.min(warmRadiusM, tuning.spireQueryRadiusM));
+          try {
+            featuresNear(ctx, footPos, Math.min(warmRadiusM, tuning.spireQueryRadiusM));
+          } catch {
+            break;
+          }
         }
       }
       await yieldAnimationFrame();
@@ -187,10 +202,12 @@ export function attachRingThermals(
       progressiveColsPending = false;
       hasLastColPos = false;
       sampleNow();
-    })();
+    })().catch(() => {
+      if (gen === progressiveGen) progressiveColsPending = false;
+    });
   };
 
-  const resetForRing = (nextSpec: RingSpec, nextTimeS?: number): void => {
+  const resetForRing = (nextSpec: RingSpec | undefined, nextTimeS?: number): void => {
     activeSpec = nextSpec;
     cachedCtx = null;
     ctxFailed = false;
@@ -203,20 +220,36 @@ export function attachRingThermals(
     simTimeS = nextTimeS !== undefined && Number.isFinite(nextTimeS) ? nextTimeS : null;
     repairedMask = 0;
     lastSource = 'none';
+    lastDetail = null;
   };
 
   const dispatchDetail = (detail: RingThermalsHudDetail): void => {
     lastDetail = detail;
-    if (!doc || typeof CustomEvent !== 'function') return;
-    doc.dispatchEvent(new CustomEvent(RING_THERMALS_EVENT, { detail }));
+    if (!doc) return;
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(RING_THERMALS_EVENT, { detail }));
+      } else {
+        doc.dispatchEvent({ type: RING_THERMALS_EVENT, detail } as unknown as Event);
+      }
+    } catch {
+      // Ignore host DOM listener exceptions cleanly.
+    }
   };
 
   const sampleNow = (): RingThermalsHudDetail | null => {
     if (stopped || !activeSpec) return null;
     const spec = activeSpec;
+    if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return null;
 
-    const live = app.readLiveView();
-    const cur = app.readCurrentView?.() ?? null;
+    let live: ReturnType<typeof app.readLiveView> | null = null;
+    let cur: ReturnType<NonNullable<typeof app.readCurrentView>> | null = null;
+    try {
+      live = app.readLiveView();
+      cur = app.readCurrentView?.() ?? null;
+    } catch {
+      return null;
+    }
     const pos = live?.pos ?? cur?.pos ?? null;
     if (!isFinitePos(pos)) {
       const idle: RingThermalsHudDetail = {
@@ -250,15 +283,19 @@ export function attachRingThermals(
           tuning.spireRefreshDistM);
     if (needsCols) {
       const ctxForCols = opts.featuresOverride !== undefined ? null : tryEnsureCtx(spec);
-      collectThermalColumns(
-        spec,
-        ctxForCols,
-        samplePos,
-        tuning.spireQueryRadiusM,
-        columns,
-        tuning,
-        opts.featuresOverride,
-      );
+      try {
+        collectThermalColumns(
+          spec,
+          ctxForCols,
+          samplePos,
+          tuning.spireQueryRadiusM,
+          columns,
+          tuning,
+          opts.featuresOverride,
+        );
+      } catch {
+        columns.length = 0;
+      }
       lastColPos.ts0 = pos.ts0;
       lastColPos.s = pos.s;
       lastColPos.u = pos.u;
@@ -273,11 +310,15 @@ export function attachRingThermals(
         GROUND_CACHE_DIST_M;
     if (needsGround) {
       let rawGroundH = 0;
-      if (opts.getGroundHeightM) {
-        rawGroundH = opts.getGroundHeightM(spec, pos);
-      } else {
-        const ctx = tryEnsureCtx(spec);
-        rawGroundH = ctx ? heightAt(ctx, pos.ts0, pos.s, pos.u) : 0;
+      try {
+        if (opts.getGroundHeightM) {
+          rawGroundH = opts.getGroundHeightM(spec, pos);
+        } else {
+          const ctx = tryEnsureCtx(spec);
+          rawGroundH = ctx ? heightAt(ctx, pos.ts0, pos.s, pos.u) : 0;
+        }
+      } catch {
+        rawGroundH = 0;
       }
       // Clamp underwater seabed (< 0) to sea surface (0 m) so AGL over oceans stays physical.
       cachedSurfaceH = Number.isFinite(rawGroundH) ? Math.max(0, rawGroundH) : 0;
@@ -301,10 +342,15 @@ export function attachRingThermals(
     );
 
     // Derive climb rate (dh/dt) and horizontal speed from consecutive poses without core changes.
-    const tMs = nowMs();
+    let tMs = 0;
+    try {
+      tMs = nowMs();
+    } catch {
+      tMs = Number.NaN;
+    }
     let climbMps = 0;
     let airspeedMps = 0;
-    if (hasPrevPos && prevSampleMs > 0) {
+    if (hasPrevPos && prevSampleMs > 0 && Number.isFinite(tMs) && tMs >= prevSampleMs) {
       const dtS = (tMs - prevSampleMs) * 0.001;
       if (dtS >= MIN_POSE_DT_S && dtS <= MAX_POSE_DT_S) {
         const ds = deltaPosS(prevPos, pos, spec.circumferenceM);
@@ -322,13 +368,13 @@ export function attachRingThermals(
     prevPos.u = pos.u;
     prevPos.h = pos.h;
     hasPrevPos = true;
-    prevSampleMs = tMs;
+    if (Number.isFinite(tMs) && tMs > 0) prevSampleMs = tMs;
 
     // Emit low-frequency source-entry telemetry only on transitions (zero coordinates).
     if (sampleScratch.dominantSource !== lastSource) {
       lastSource = sampleScratch.dominantSource;
       if (sampleScratch.dominantSource !== 'none') {
-        obs.event('thermals.source.enter', {
+        safeObsEvent('thermals.source.enter', {
           source: sampleScratch.dominantSource,
           phase: sampleScratch.terminatorPhase,
         });
@@ -366,7 +412,7 @@ export function attachRingThermals(
   const setVisible = (next: boolean): void => {
     if (stopped || visible === next) return;
     visible = next;
-    obs.event('thermals.hud.toggle', { visible });
+    safeObsEvent('thermals.hud.toggle', { visible });
     if (lastDetail) {
       dispatchDetail({ ...lastDetail, visible });
     } else {
@@ -397,18 +443,31 @@ export function attachRingThermals(
   };
 
   const offView = app.sim?.on('view', (m) => {
-    if (stopped || !Number.isFinite(m.timeS)) return;
+    if (stopped || !m || typeof m !== 'object' || !Number.isFinite(m.timeS)) return;
     simTimeS = m.timeS;
   });
 
   const offRepairs = app.sim?.on('artificialRepairs', (m) => {
-    if (stopped) return;
+    if (stopped || !m || typeof m !== 'object' || !Number.isFinite(m.repairedMask)) return;
     repairedMask = m.repairedMask >>> 0;
   });
 
   const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next) return;
     resetForRing(next.spec, next.timeS);
+    if (!next.spec) {
+      dispatchDetail({
+        active: false,
+        visible: false,
+        liftMps: 0,
+        source: 'none',
+        terminatorPhase: 'none',
+        gliding: false,
+        airspeedMps: 0,
+        effectiveG: 1,
+      });
+      return;
+    }
     startProgressiveWarm();
     sampleNow();
   });
@@ -420,7 +479,7 @@ export function attachRingThermals(
   startProgressiveWarm();
   sampleNow();
   const timer = setInterval(() => {
-    sampleNow();
+    if (!stopped) sampleNow();
   }, intervalMs);
 
   return {
@@ -441,18 +500,26 @@ export function attachRingThermals(
       offRingChange?.();
       doc?.removeEventListener(RING_THERMALS_READY_EVENT, onReady);
       win?.removeEventListener('keydown', onKeyDown);
-      if (doc && typeof CustomEvent === 'function') {
-        doc.dispatchEvent(
-          new CustomEvent(RING_THERMALS_EVENT, {
-            detail: {
-              active: false,
-              visible: false,
-              liftMps: 0,
-              source: 'none',
-              terminatorPhase: 'none',
-            } satisfies RingThermalsHudDetail,
-          }),
-        );
+      if (doc) {
+        try {
+          const inactiveDetail: RingThermalsHudDetail = {
+            active: false,
+            visible: false,
+            liftMps: 0,
+            source: 'none',
+            terminatorPhase: 'none',
+          };
+          if (typeof CustomEvent === 'function') {
+            doc.dispatchEvent(new CustomEvent(RING_THERMALS_EVENT, { detail: inactiveDetail }));
+          } else {
+            doc.dispatchEvent({
+              type: RING_THERMALS_EVENT,
+              detail: inactiveDetail,
+            } as unknown as Event);
+          }
+        } catch {
+          // Ignore host DOM listener exceptions during teardown.
+        }
       }
       cachedCtx = null;
       columns.length = 0;

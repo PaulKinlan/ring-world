@@ -267,4 +267,57 @@ describe('survival/audio (#1819)', () => {
 
     bridge.stop();
   });
+
+  it('allows internal suit cues in vacuum, isolates throwing hooks/listeners, and stays inert after stop()', () => {
+    const doc = new EventTarget() as unknown as Document;
+    const win = new EventTarget() as unknown as Window;
+    const captions: Array<Record<string, unknown>> = [];
+    doc.addEventListener(AUDIO_CAPTIONS_CUE_EVENT, (ev) => {
+      captions.push((ev as CustomEvent<Record<string, unknown>>).detail);
+    });
+    const origDispatch = doc.dispatchEvent.bind(doc);
+    doc.dispatchEvent = (ev: Event) => {
+      origDispatch(ev);
+      if (ev.type === AUDIO_CAPTIONS_CUE_EVENT) {
+        throw new Error('caption subscriber boom');
+      }
+      return true;
+    };
+
+    // Throwing createAudio does not wedge or throw out of sync/triggerActionCue.
+    const bridge = createSurvivalAudioBridge({
+      spec: ringSpecFromName('amber-arc').spec,
+      doc,
+      win,
+      enableAudio: true,
+      storage: null,
+      createAudio: () => {
+        throw new Error('worklet unavailable');
+      },
+    });
+    bridge.unlock();
+    bridge.sync({
+      airDensity: 0,
+      pressurized: false,
+      sheltered: false,
+      warmth: 75,
+      oxygen: 100,
+      exertion: 0,
+      nowMs: 1_000,
+    });
+    // Internal visor seal cue succeeds in vacuum unpressurized while external shelter warmth does not.
+    bridge.triggerActionCue('visor-seal');
+    bridge.triggerActionCue('shelter-warmth');
+    expect(captions.map((c) => c.kind)).toEqual(['visor-seal']);
+
+    // Clock rewind must not cause stale cooldown lockout.
+    bridge.stop();
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_A11Y_CHANGE_EVENT, {
+        detail: { monoAudio: true, effectsGain: 1 },
+      }),
+    );
+    bridge.triggerActionCue('visor-seal');
+    expect(captions).toHaveLength(1);
+  });
 });
