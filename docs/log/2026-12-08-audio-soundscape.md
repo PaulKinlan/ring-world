@@ -4,7 +4,7 @@
 - **Task:** `docs/tasks/audio-soundscape.md` (#178)
 - **Branches / PRs:**
   - PR 1/2: `antigravity/feat-178-audio-soundscape-p1` (`packages/audio/**`, `Refs #178`, PR `#874`)
-  - PR 2/2: `antigravity/feat-178-audio-soundscape-p2` (`packages/ui/src/panels/audio-captions/**`, `packages/ui/src/index.ts`, `apps/web/src/flags/audio-soundscape*`, `Closes #178`)
+  - PR 2/2: `antigravity/feat-178-audio-soundscape-p2` (`packages/ui/src/panels/audio-captions/**`, `packages/ui/src/index.ts`, `packages/ui/src/mount.browser.test.ts`, `apps/web/src/flags/audio-soundscape*`, `Closes #178`, PR `#887`)
 
 ## What was implemented (PR 1/2 — `@arcward/audio`)
 
@@ -25,3 +25,18 @@
 - `pnpm -s turbo run typecheck --force`: **`25/25` packages PASS**.
 - `pnpm --filter @arcward/web build`: **`391` modules built** cleanly in `407 ms` (`worklet-7empAn-j.js` `23.86 kB`).
 - `pnpm -s biome check .` and `node tools/check/src/cli.ts`: **PASS** (`0` errors, `0` warnings).
+
+## What was implemented (PR 2/2 — `@arcward/ui` + `@arcward/web`)
+
+- `packages/ui/src/panels/audio-captions/captions.ts`: Defines `AUDIO_SOUNDSCAPE_CUE_EVENT = 'arcward:audio-soundscape-cue'`, `AUDIO_CAPTIONS_STORAGE_KEY = 'arcward.ui.audioCaptions'`, `CAPTION_TTL_MS = 3500`, `MAX_CAPTIONS = 2`, directional formatting (`left` -> `‹ LEFT`, `center` -> `• AHEAD`, `right` -> `› RIGHT`), and pure `upsertCaption` / `pruneCaptions` helpers.
+- `packages/ui/src/panels/audio-captions/panel.ts`: Registers the `audio-captions` UI panel (`area: 'bottom-left'`, `order: 56`, fixed-width out-of-flow bottom-center container `width: min(28em, calc(100dvw - 32px))`), hidden via `:empty { display: none; }` unless enabled (`?flags=audio-soundscape`), with `role="status"`, `aria-live="polite"`, `aria-atomic="false"`, two pre-allocated pill slots (`${slot.chevron} ${slot.tag} `), `>= 4.5:1` adaptive scrim styling on `.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"]`, `api.storage` toggle persistence, `blur()` on pointer click, and `@media (prefers-reduced-motion: reduce)` + `@media (forced-colors: active)` support.
+- `packages/ui/src/index.ts` & `packages/ui/src/mount.browser.test.ts`: Re-exports `AUDIO_SOUNDSCAPE_CUE_EVENT` and caption event types/helpers from `@arcward/ui` and adds `'audio-captions'` to the expected `discoverPanels()` panel ID list in `mount.browser.test.ts`.
+- `apps/web/src/flags/audio-soundscape.ts` & `{.test.ts,.browser.test.ts}`: Lazy-loaded `?flags=audio-soundscape` feature flag binding `startSoundscapeAudio` strictly on first user gesture (`pointerdown` / `keydown`) while continuously mapping `ringWidthM`, `ringRadiusM`, `readCurrentView()?.timeS`, and position/altitude state (`computeRimWallProximity`, `computeRimWallPan`, `computeHighAltitudeFactor`) into snapshots and `arcward:audio-soundscape-cue` events (keeping captions active pre-gesture and when audio is muted).
+
+## Measurements (PR 2/2 — `080472f`)
+
+- `pnpm --filter @arcward/ui test` (`node` + `chromium-isolated`): **`37/37` files, `215/215` tests PASS** in `4.41 s` — `[audio-captions bench]` DOM cue update median **`0.0050 ms`** (budget `< 0.20 ms`), `ui panel audio-captions: 0.0001 ms per frame`.
+- `pnpm --filter @arcward/web exec vitest run --project node`: **`38/38` files, `224/224` tests PASS** in `10.54 s` (including `src/flags/audio-soundscape.test.ts`, `2/2` in `654 ms`).
+- `pnpm --filter @arcward/web exec vitest run --project "chromium-isolated" src/flags/audio-soundscape.browser.test.ts`: **`1/1` PASS** (`160 ms`).
+- `pnpm -s biome check .` (`1326` files, `0` errors, 1 pre-existing warning in `packages/noise/workbench/index.html`), `pnpm -s turbo run typecheck --force` (`25/25` packages PASS in `2.46 s`), `node tools/check/src/cli.ts`: **PASS** (`repo checks passed: layers, imports, determinism, task files, wgsl`).
+- Live Cloudflare Worker Preview (`https://ff128446-arcward.kinlan-test.workers.dev`, `080472f`): `default-off` (`childCount: 0`, `display: "none"`, `coi: true`, `errors: []`); `?flags=audio-soundscape` across `rim-wall`, `high-altitude` (`• AHEAD Thin high-altitude air (ahead or ambient)`), and `shadow-edge` (`status: 200`, `coi: true`, `canvases: 2`, `Captions: On`, `ariaPressed: "true"`, `errors: []`).

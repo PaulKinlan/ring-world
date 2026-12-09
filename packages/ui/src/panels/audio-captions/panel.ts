@@ -1,0 +1,291 @@
+// WCAG 2.2 AA directional sound caption overlay (`?flags=audio-soundscape`,
+// `docs/tasks/audio-soundscape.md`, `docs/design/30-accessibility.md`).
+// Stays completely empty (`:empty { display: none }`) unless activated by the flag or cue events.
+import { h, setAttr, setText } from '../../dom.ts';
+import type { Panel } from '../../types.ts';
+import {
+  AUDIO_CAPTIONS_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_CUE_EVENT,
+  type AudioCaptionCue,
+  CAPTION_TTL_MS,
+  type CaptionSlot,
+  MAX_CAPTIONS,
+  pruneCaptions,
+  upsertCaption,
+} from './captions.ts';
+
+const CSS = `
+.aw-panel.aw-p-audio-captions {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  box-shadow: none;
+  pointer-events: none;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35em;
+  width: min(28em, calc(100dvw - 32px));
+}
+.aw-panel.aw-p-audio-captions:empty { display: none; }
+.aw-ui.aw-clean .aw-panel.aw-p-audio-captions { display: none; }
+.aw-cap-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3em;
+}
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48em;
+  padding: 0.34em 0.78em;
+  border-radius: var(--aw-radius, 0.8em);
+  background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
+  background-color: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
+  border: 1px solid var(--aw-control-line, rgb(255 255 255 / 0.28));
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.36);
+  color: var(--aw-text, #f3f6fb);
+  font-size: 0.92em;
+  font-weight: 600;
+  line-height: 1.3;
+  transition: opacity 0.16s ease;
+}
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill[hidden] { display: none; }
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-dir {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+  color: var(--aw-accent, #ffc872);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-size: 0.86em;
+}
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-label {
+  color: var(--aw-text, #f3f6fb);
+}
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"] {
+  pointer-events: auto;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0.22em 0.72em;
+  border-radius: 999px;
+  border: 1px solid var(--aw-control-line, rgb(255 255 255 / 0.28));
+  background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
+  background-color: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
+  color: var(--aw-text, #f3f6fb);
+  font: inherit;
+  font-size: 0.78em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"] {
+  border-color: var(--aw-accent, #ffc872);
+}
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:hover {
+  border-color: var(--aw-accent, #ffc872);
+  background-color: var(--aw-bg-strong, rgb(10 13 20 / 0.94));
+}
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:focus-visible {
+  outline: 2px solid var(--aw-accent, #ffc872);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle {
+    transition: none;
+    transform: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"] {
+    background: Canvas;
+    background-color: Canvas;
+    color: CanvasText;
+    border-color: Highlight;
+  }
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-dir { color: Highlight; }
+}
+`;
+
+function safeStorage(
+  custom?: Pick<Storage, 'getItem' | 'setItem'>,
+): Pick<Storage, 'getItem' | 'setItem'> {
+  return {
+    getItem(k: string): string | null {
+      try {
+        return (custom ?? globalThis.localStorage)?.getItem(k) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    setItem(k: string, v: string): void {
+      try {
+        (custom ?? globalThis.localStorage)?.setItem(k, v);
+      } catch {
+        // Ignore restricted storage contexts cleanly.
+      }
+    },
+  };
+}
+
+interface PillRefs {
+  readonly li: HTMLLIElement;
+  readonly dir: HTMLSpanElement;
+  readonly label: HTMLSpanElement;
+}
+
+const panel: Panel = {
+  id: 'audio-captions',
+  area: 'bottom-left',
+  order: 56,
+  mount({ api, state, el }) {
+    const doc = el.ownerDocument;
+    const store = safeStorage(api.storage);
+    const styleEl = h('style', {}, CSS);
+
+    const list = h('ul', {
+      class: 'aw-cap-list',
+      role: 'status',
+      'aria-live': 'polite',
+      'aria-atomic': 'false',
+    });
+
+    const pillRefs: PillRefs[] = [];
+    for (let i = 0; i < MAX_CAPTIONS; i++) {
+      const dir = h('span', { class: 'aw-cap-dir', 'aria-hidden': 'true' });
+      const label = h('span', { class: 'aw-cap-label' });
+      const li = h('li', { class: 'aw-cap-pill', hidden: true }, dir, label);
+      pillRefs.push({ li, dir, label });
+      list.append(li);
+    }
+
+    const toggle = h('button', {
+      type: 'button',
+      class: 'aw-cap-toggle',
+      'aria-pressed': 'true',
+      'aria-label': 'Toggle directional audio captions',
+    });
+
+    let mountedDom = false;
+    let activatedByEvent = false;
+    let destroyed = false;
+    let enabled = store.getItem(AUDIO_CAPTIONS_STORAGE_KEY) !== 'off';
+    let slots: CaptionSlot[] = [];
+    let expireTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearExpire = () => {
+      if (expireTimer !== undefined) {
+        clearTimeout(expireTimer);
+        expireTimer = undefined;
+      }
+    };
+
+    const syncToggle = () => {
+      setAttr(toggle, 'aria-pressed', String(enabled));
+      setText(toggle, enabled ? 'Captions: On' : 'Captions: Off');
+    };
+
+    const syncSlots = () => {
+      for (let i = 0; i < MAX_CAPTIONS; i++) {
+        const ref = pillRefs[i];
+        if (!ref) continue;
+        const slot = enabled ? slots[i] : undefined;
+        if (!slot) {
+          ref.li.hidden = true;
+          setText(ref.dir, '');
+          setText(ref.label, '');
+          continue;
+        }
+        ref.li.hidden = false;
+        setText(ref.dir, `${slot.chevron} ${slot.tag} `);
+        setText(ref.label, slot.ariaText);
+      }
+    };
+
+    const schedulePrune = (nowMs: number) => {
+      clearExpire();
+      if (!enabled || slots.length === 0) return;
+      let nextDelay = CAPTION_TTL_MS;
+      for (const s of slots) {
+        const rem = Math.max(0, s.expiresAtMs - nowMs);
+        if (rem < nextDelay) nextDelay = rem;
+      }
+      expireTimer = setTimeout(() => {
+        expireTimer = undefined;
+        if (destroyed) return;
+        slots = pruneCaptions(slots, performance.now());
+        syncSlots();
+        schedulePrune(performance.now());
+      }, nextDelay + 5);
+    };
+
+    const ensureDom = () => {
+      if (mountedDom) return;
+      mountedDom = true;
+      syncToggle();
+      syncSlots();
+      el.append(styleEl, list, toggle);
+    };
+
+    const shouldActivate = () =>
+      activatedByEvent || state.address.flags.includes('audio-soundscape');
+
+    toggle.addEventListener('click', () => {
+      enabled = !enabled;
+      store.setItem(AUDIO_CAPTIONS_STORAGE_KEY, enabled ? 'on' : 'off');
+      if (!enabled) {
+        slots = [];
+        clearExpire();
+      }
+      syncToggle();
+      syncSlots();
+      // Return keyboard focus off the button immediately so Space/flight controls keep working.
+      toggle.blur();
+    });
+
+    const onCue = (e: Event) => {
+      if (destroyed) return;
+      const detail = (e as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      activatedByEvent = true;
+      ensureDom();
+      const cue = detail as AudioCaptionCue;
+      const nowMs = performance.now();
+      if (!enabled) return;
+      slots = upsertCaption(slots, cue, nowMs);
+      syncSlots();
+      schedulePrune(nowMs);
+    };
+
+    doc.addEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, onCue);
+
+    return {
+      render() {
+        if (destroyed) return;
+        if (shouldActivate()) ensureDom();
+      },
+      destroy() {
+        destroyed = true;
+        clearExpire();
+        doc.removeEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, onCue);
+      },
+    };
+  },
+};
+
+export default panel;

@@ -2,6 +2,12 @@
 // Public entry point. Other packages may import only from here.
 export { discoverPanels, type MountOptions, mountUi, UI_UPDATE_MS } from './mount.ts';
 export {
+  AUDIO_CAPTIONS_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_CUE_EVENT,
+  type AudioCaptionCue,
+  type AudioCaptionDirection,
+} from './panels/audio-captions/captions.ts';
+export {
   formatScrimAlpha,
   parseDatasetLuminance,
   SCENE_LUMINANCE_DATASET_KEY,

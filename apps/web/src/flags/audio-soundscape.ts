@@ -1,0 +1,377 @@
+// ?flags=audio-soundscape (docs/tasks/audio-soundscape.md): macro-space procedural soundscape
+// behind an AudioWorklet (rim-wall shear, thin upper-slab air, cave reverb/drips, shadow-edge
+// stillness per docs/design/25-audio.md) paired with WCAG 2.2 AA directional captions
+// (`docs/design/30-accessibility.md`). Starts AudioContext strictly on first user gesture
+// (`docs/design/31-onboarding.md`) while keeping captions active regardless of mute state.
+import type { SoundscapeAudioHandle, SoundscapeCueTracker, SoundscapeParams } from '@arcward/audio';
+import {
+  absS,
+  deltaPosS,
+  type LightSample,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type { RingContext } from '@arcward/worldgen';
+import type { App } from '../app.ts';
+import type { FeatureFlag } from '../skeleton/flags.ts';
+import { computeSlabThicknessM } from './audio-ambience.ts';
+
+const POLL_MS = 100;
+const SHORE_RANGE_M = 18;
+const SUBMERGE_DEPTH_M = 2;
+
+function clamp01(x: number): number {
+  if (!(x > 0)) return 0;
+  return Math.min(x, 1);
+}
+
+export interface SoundscapeAudioMath {
+  readonly computeRimWallProximity: (u: number, widthM: number, zoneM?: number) => number;
+  readonly computeRimWallPan: (u: number, yawRad: number) => number;
+  readonly computeHighAltitudeFactor: (
+    heightM: number,
+    airThicknessM: number,
+    airDensity: number,
+  ) => number;
+}
+
+export interface SoundscapePoseInput {
+  readonly spec: RingSpec;
+  readonly pos: RingPos;
+  readonly yawRad: number;
+  readonly speedMps: number;
+  readonly airThicknessM: number;
+  readonly light: Pick<LightSample, 'sunVisible' | 'skyLight'>;
+  readonly groundH?: number;
+}
+
+/**
+ * Computes sanitized `SoundscapeParams` from current pose, ring spec, local illumination, and
+ * optional terrain elevation without requiring live `AudioContext` state.
+ */
+export function computeSoundscapeSnapshotParams(
+  input: SoundscapePoseInput,
+  math: SoundscapeAudioMath,
+): Partial<SoundscapeParams> {
+  const { spec, pos, yawRad, airThicknessM, light, groundH } = input;
+  const density = Number.isFinite(spec.atmosphere.density)
+    ? Math.max(0, spec.atmosphere.density)
+    : 0;
+  const h = Number.isFinite(pos.h) ? pos.h : 0;
+
+  const hasOcean = (spec.oceanFraction ?? 0) > 0;
+  const submerged = hasOcean && h < 0 ? clamp01(-h / SUBMERGE_DEPTH_M) : 0;
+  const shore = hasOcean ? clamp01(1 - Math.abs(h) / SHORE_RANGE_M) : 0;
+  const waterProximity = Math.max(submerged, shore);
+
+  const rimProximity = math.computeRimWallProximity(pos.u, spec.widthM);
+  const rimPan = math.computeRimWallPan(pos.u, yawRad);
+  const highAltitude = math.computeHighAltitudeFactor(h, airThicknessM, density);
+
+  const sunVis = Number.isFinite(light.sunVisible) ? clamp01(light.sunVisible) : 1;
+  const skyLit = Number.isFinite(light.skyLight) ? clamp01(light.skyLight) : 1;
+  const daylight = clamp01(0.75 * sunVis + 0.25 * skyLit);
+
+  let enclosure = 0;
+  let caveDepth = 0;
+  let dripActivity = 0;
+  if (groundH !== undefined && Number.isFinite(groundH)) {
+    const depthBelowM = groundH - h;
+    if (depthBelowM > 1.2) {
+      enclosure = clamp01((depthBelowM - 1.2) / 14);
+      caveDepth = clamp01((depthBelowM - 2) / 45);
+      dripActivity =
+        hasOcean || depthBelowM > 4
+          ? clamp01(0.25 + 0.5 * (spec.oceanFraction ?? 0) + 0.25 * caveDepth)
+          : 0;
+    }
+  }
+
+  return {
+    airDensity: density,
+    airThicknessM,
+    submerged,
+    waterProximity,
+    waterFlow: 0.25,
+    rimProximity,
+    rimPan,
+    highAltitude,
+    enclosure,
+    caveDepth,
+    dripActivity,
+    daylight,
+  };
+}
+
+const flag: FeatureFlag = {
+  name: 'audio-soundscape',
+  task: 'audio-soundscape',
+  turnsOn:
+    'procedural AudioWorklet rim shear, upper-slab air, cave acoustics, shadow-edge stillness, and directional captions',
+  apply(app: App) {
+    if (typeof window === 'undefined') return undefined;
+
+    let disposed = false;
+    let audioStarted = false;
+    let ctx: AudioContext | null = null;
+    let handle: SoundscapeAudioHandle | null = null;
+    let timer: ReturnType<typeof setInterval> | undefined;
+
+    let lastTimeS = (() => {
+      const cur = app.readCurrentView?.();
+      return cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
+    })();
+    let hasSimTime = false;
+    let repairedMask = 0;
+    const prevPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    let hasPrev = false;
+    let prevTimeMs = 0;
+
+    let audioMod: typeof import('@arcward/audio') | undefined;
+    let lightMod: typeof import('@arcward/light') | undefined;
+    let uiMod: typeof import('@arcward/ui') | undefined;
+    let worldgenMod: typeof import('@arcward/worldgen') | undefined;
+    let lightScratch: LightSample | undefined;
+    let cueTracker: SoundscapeCueTracker | undefined;
+    let cueScratch: SoundscapeParams | undefined;
+    let cachedSpec: RingSpec | undefined;
+    let cachedCtx: RingContext | null = null;
+
+    const removeListeners = () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+    };
+
+    const releaseAudio = () => {
+      const active = handle;
+      handle = null;
+      active?.stop();
+      const closing = ctx;
+      ctx = null;
+      if (closing) void closing.close().catch(() => {});
+    };
+
+    const offView = app.sim?.on('view', (m) => {
+      if (disposed || !Number.isFinite(m.timeS)) return;
+      lastTimeS = m.timeS;
+      hasSimTime = true;
+    });
+
+    const offRepairs = app.sim?.on('artificialRepairs', (m) => {
+      if (disposed) return;
+      repairedMask = m.repairedMask >>> 0;
+    });
+
+    const syncFromPose = () => {
+      if (disposed || !audioMod || !lightMod || !lightScratch || !cueTracker || !cueScratch) {
+        return;
+      }
+      const spec = app.spec;
+      if (!spec) return;
+      const live = app.readLiveView();
+      if (
+        !live ||
+        !Number.isFinite(live.pos.ts0) ||
+        !Number.isFinite(live.pos.s) ||
+        !Number.isFinite(live.pos.u) ||
+        !Number.isFinite(live.pos.h)
+      ) {
+        return;
+      }
+
+      const now = performance.now();
+      let speedMps = 0;
+      if (hasPrev && now > prevTimeMs) {
+        const dtS = (now - prevTimeMs) / 1000;
+        const dS =
+          Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+            ? deltaPosS(prevPos, live.pos, spec.circumferenceM)
+            : (live.pos.ts0 - prevPos.ts0) * TILE_BASE_M + (live.pos.s - prevPos.s);
+        const dU = live.pos.u - prevPos.u;
+        const dH = live.pos.h - prevPos.h;
+        const dist = Math.hypot(dS, dU, dH);
+        if (Number.isFinite(dist) && dist < 1000 && dtS > 0.005) speedMps = dist / dtS;
+      }
+      prevPos.ts0 = live.pos.ts0;
+      prevPos.s = live.pos.s;
+      prevPos.u = live.pos.u;
+      prevPos.h = live.pos.h;
+      hasPrev = true;
+      prevTimeMs = now;
+
+      const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
+      const curView = hasSimTime ? null : app.readCurrentView?.();
+      const lightTimeS = curView && Number.isFinite(curView.timeS) ? curView.timeS : lastTimeS;
+      lightMod.lightAtInto(
+        spec,
+        absS(live.pos),
+        live.pos.u,
+        lightTimeS,
+        lightScratch,
+        repairedMask,
+      );
+
+      let groundH: number | undefined;
+      if (worldgenMod) {
+        if (cachedSpec !== spec) {
+          cachedSpec = spec;
+          try {
+            cachedCtx = worldgenMod.ringContext(spec);
+          } catch {
+            cachedCtx = null;
+          }
+        }
+        if (cachedCtx) {
+          try {
+            const gh = worldgenMod.heightAt(cachedCtx, live.pos.ts0, live.pos.s, live.pos.u);
+            if (Number.isFinite(gh)) groundH = gh;
+          } catch {
+            groundH = undefined;
+          }
+        }
+      }
+
+      const yawRad = Number.isFinite(live.look[0]) ? live.look[0] : 0;
+      const patch = computeSoundscapeSnapshotParams(
+        {
+          spec,
+          pos: live.pos,
+          yawRad,
+          speedMps,
+          airThicknessM,
+          light: lightScratch,
+          groundH,
+        },
+        audioMod,
+      );
+
+      // Keep directional captions updating at 10 Hz even before audio starts or when muted.
+      audioMod.mergeSoundscapeParams(cueScratch, patch);
+      const events = audioMod.evaluateSoundscapeCues(cueTracker, cueScratch, now);
+      if (uiMod && typeof document !== 'undefined' && events.length > 0) {
+        for (const ev of events) {
+          document.dispatchEvent(new CustomEvent(uiMod.AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: ev }));
+        }
+      }
+
+      if (handle) {
+        const density = Number.isFinite(spec.atmosphere.density)
+          ? Math.max(0, spec.atmosphere.density)
+          : 0;
+        const rawScale = audioMod.airDensityScale(density, live.pos.h, airThicknessM);
+        const effScale = Number.isFinite(rawScale) ? Math.max(0, rawScale) : 0;
+        const rawWind = audioMod.windStrength(live.pos.h, speedMps);
+        handle.setWindOverride(Number.isFinite(rawWind) ? clamp01(rawWind) : 0);
+        // With view = null the worklet evaluates wind at heightM = 0; square effectiveScale to
+        // preserve the exact altitude envelope while keeping full SoundscapeParams clean.
+        handle.setParams({
+          ...patch,
+          airDensity: effScale * effScale,
+          airThicknessM,
+        });
+      }
+    };
+
+    const lazyModules = Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/ui'),
+    ]).then(([a, l, u]) => {
+      if (disposed) return;
+      audioMod = a;
+      lightMod = l;
+      uiMod = u;
+      lightScratch = l.createLightSample();
+      cueTracker = a.createSoundscapeCueTracker();
+      cueScratch = a.emptySoundscapeParams();
+      syncFromPose();
+      if (timer === undefined) {
+        timer = setInterval(syncFromPose, POLL_MS);
+      }
+    });
+    lazyModules.catch((err: unknown) => {
+      if (!disposed) obs.error(err, { where: 'flag.audio-soundscape.init' });
+    });
+
+    void import('@arcward/worldgen')
+      .then((w) => {
+        if (!disposed) worldgenMod = w;
+      })
+      .catch(() => {});
+
+    const onGesture = () => {
+      if (disposed || audioStarted || typeof AudioContext === 'undefined') return;
+      audioStarted = true;
+      removeListeners();
+      let audioCtx: AudioContext;
+      try {
+        audioCtx = new AudioContext();
+      } catch (err: unknown) {
+        obs.error(err, { where: 'flag.audio-soundscape' });
+        return;
+      }
+      ctx = audioCtx;
+      const resumePromise = audioCtx.resume().catch(() => {});
+
+      void Promise.all([lazyModules, resumePromise])
+        .then(async () => {
+          if (disposed || !audioMod || !app.spec) {
+            releaseAudio();
+            return;
+          }
+          const spec = app.spec;
+          const density = Number.isFinite(spec.atmosphere.density)
+            ? Math.max(0, spec.atmosphere.density)
+            : 0;
+          const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
+          const live = app.readLiveView();
+          const initialH = live && Number.isFinite(live.pos.h) ? live.pos.h : 0;
+          const rawInitial = audioMod.airDensityScale(density, initialH, airThicknessM);
+          const initialScale = Number.isFinite(rawInitial) ? Math.max(0, rawInitial) : 0;
+
+          const active = audioMod.startSoundscapeAudio(audioCtx, null, {
+            seed: spec.seed ?? 0x9e37_79b9,
+            initialParams: {
+              airDensity: initialScale * initialScale,
+              airThicknessM,
+            },
+          });
+          handle = active;
+          try {
+            await active.ready;
+          } catch {
+            releaseAudio();
+            return;
+          }
+          if (disposed) {
+            releaseAudio();
+            return;
+          }
+          syncFromPose();
+        })
+        .catch((err: unknown) => {
+          obs.error(err, { where: 'flag.audio-soundscape' });
+          releaseAudio();
+        });
+    };
+
+    window.addEventListener('pointerdown', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture, { passive: true });
+
+    return () => {
+      disposed = true;
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+      offView?.();
+      offRepairs?.();
+      removeListeners();
+      releaseAudio();
+    };
+  },
+};
+
+export default flag;

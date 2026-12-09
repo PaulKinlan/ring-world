@@ -1,0 +1,174 @@
+import { describe, expect, it } from 'vitest';
+import { mountFake } from '../../test-mount.ts';
+import { fakeState } from '../../testing.ts';
+import { AUDIO_CAPTIONS_STORAGE_KEY, AUDIO_SOUNDSCAPE_CUE_EVENT } from './captions.ts';
+
+function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k) => m.get(k) ?? null,
+    setItem: (k, v) => void m.set(k, v),
+  };
+}
+
+interface Rgba {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+function parseColor(css: string): Rgba | null {
+  const m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)/.exec(css);
+  if (!m) return null;
+  return {
+    r: Number(m[1]),
+    g: Number(m[2]),
+    b: Number(m[3]),
+    a: m[4] === undefined ? 1 : Number(m[4]),
+  };
+}
+
+function composite(fg: Rgba, bg: Rgba): Rgba {
+  const a = fg.a + bg.a * (1 - fg.a);
+  if (a === 0) return { r: 0, g: 0, b: 0, a: 0 };
+  return {
+    r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / a,
+    g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / a,
+    b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / a,
+    a,
+  };
+}
+
+function relLuminance(c: Rgba): number {
+  const lin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+}
+
+function contrastRatio(a: Rgba, b: Rgba): number {
+  const la = relLuminance(a);
+  const lb = relLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function effectiveBackground(el: HTMLElement, backdrop: Rgba): Rgba {
+  const chain: Rgba[] = [];
+  let cur: HTMLElement | null = el;
+  while (cur && !cur.classList.contains('aw-ui')) {
+    const bg = parseColor(getComputedStyle(cur).backgroundColor);
+    if (bg && bg.a > 0) chain.push(bg);
+    cur = cur.parentElement;
+  }
+  let acc = backdrop;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const layer = chain[i];
+    if (layer) acc = composite(layer, acc);
+  }
+  return acc;
+}
+
+describe('audio-captions panel accessibility and budget (#178)', () => {
+  it('stays completely dormant (zero DOM nodes) unless audio-soundscape flag or cue event is active', () => {
+    const { panel, ui } = mountFake({
+      initial: fakeState(),
+    });
+    const el = panel('audio-captions');
+    expect(el.childElementCount).toBe(0);
+    expect(getComputedStyle(el).display).toBe('none');
+    ui.destroy();
+  });
+
+  it('meets WCAG 2.2 AA contrast, polite ARIA live region, toggle persistence, reduced motion, CLS=0, and < 0.2 ms update budget', () => {
+    const storage = memoryStorage();
+    const { panel, root, ui } = mountFake({
+      storage,
+      initial: fakeState({
+        address: { ring: 'r', overrides: {}, flags: ['audio-soundscape'] },
+      }),
+    });
+    const el = panel('audio-captions');
+    const toggle = el.querySelector<HTMLButtonElement>('.aw-cap-toggle');
+    const live = el.querySelector<HTMLElement>('[role="status"]');
+    expect(toggle).not.toBeNull();
+    expect(live).not.toBeNull();
+    expect(live?.getAttribute('aria-live')).toBe('polite');
+    expect(live?.getAttribute('aria-atomic')).toBe('false');
+    expect(toggle?.getAttribute('aria-pressed')).toBe('true');
+
+    // Measure zero-reflow positional stability & < 0.2 ms DOM update time across rapid cues.
+    const modePanel = panel('mode');
+    const beforeModeRect = modePanel.getBoundingClientRect();
+    const beforeRect = el.getBoundingClientRect();
+    const times: number[] = [];
+    for (let i = 0; i < 60; i++) {
+      const t0 = performance.now();
+      document.dispatchEvent(
+        new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+          detail: {
+            kind: i % 2 === 0 ? 'rim-shear' : 'cave-drips',
+            label: i % 2 === 0 ? 'Rim-wall shear' : 'Water drips echoing',
+            direction: i % 2 === 0 ? 'left' : 'right',
+            tsMs: 10_000 + i * 500,
+          },
+        }),
+      );
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    const medianMs = times[Math.floor(times.length / 2)] ?? 0;
+    console.info(
+      `[audio-captions bench] DOM cue update median=${medianMs.toFixed(4)} ms (budget < 0.20 ms)`,
+    );
+    // Real budget: < 0.2 ms; CI guard at 10x = 2.0 ms per AGENTS.md rule 9.
+    expect(medianMs).toBeLessThan(2.0);
+
+    const pills = [...el.querySelectorAll<HTMLElement>('.aw-cap-pill')].filter((p) => !p.hidden);
+    expect(pills).toHaveLength(2);
+    expect(el.textContent).toContain('Rim-wall shear');
+    expect(el.textContent).toContain('Water drips echoing');
+
+    const afterRect = el.getBoundingClientRect();
+    const afterModeRect = modePanel.getBoundingClientRect();
+    expect(afterRect.bottom).toBe(beforeRect.bottom);
+    expect(afterRect.left).toBe(beforeRect.left);
+    expect(afterModeRect.top).toBe(beforeModeRect.top);
+    expect(afterModeRect.left).toBe(beforeModeRect.left);
+
+    if (!toggle || !live) throw new Error('expected caption controls');
+
+    // WCAG 2.2 AA contrast (>= 4.5:1) over both worst-case pure white and pure black backdrops.
+    const WHITE: Rgba = { r: 255, g: 255, b: 255, a: 1 };
+    const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 };
+    for (const node of [toggle, ...pills]) {
+      const fg = parseColor(getComputedStyle(node).color);
+      if (!fg) throw new Error(`missing computed color on ${node.outerHTML}`);
+      expect(contrastRatio(fg, effectiveBackground(node, WHITE))).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(fg, effectiveBackground(node, BLACK))).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Target size >= 24x24 (WCAG 2.5.8).
+    const btnRect = toggle.getBoundingClientRect();
+    expect(btnRect.width).toBeGreaterThanOrEqual(24);
+    expect(btnRect.height).toBeGreaterThanOrEqual(24);
+
+    // Reduced-motion style rule declared cleanly inside panel CSS.
+    const styleText = el.querySelector('style')?.textContent ?? '';
+    expect(styleText).toContain('prefers-reduced-motion: reduce');
+    expect(styleText).toContain('transition: none');
+
+    // Toggle disables captions and persists state cleanly.
+    toggle.click();
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(storage.getItem(AUDIO_CAPTIONS_STORAGE_KEY)).toBe('off');
+    expect(
+      [...el.querySelectorAll<HTMLElement>('.aw-cap-pill')].filter((p) => !p.hidden),
+    ).toHaveLength(0);
+
+    // Clean unmount.
+    expect(root.contains(el)).toBe(true);
+    ui.destroy();
+  });
+});
