@@ -174,7 +174,7 @@ export function startWeatherAudio(
   ready.catch((err: unknown) => {
     if (!failed && !stopped) {
       failed = true;
-      teardown(false);
+      teardown(node !== null);
       obs.error(err, { where: 'audio.weather.start' });
       rejectWaiting('weather audio failed to start');
     }
@@ -188,7 +188,13 @@ export function startWeatherAudio(
     },
     setVolume(v: number) {
       if (stopped || failed) return;
-      output.gain.setTargetAtTime(clampFinite(v, 0, 2, 0), ctx.currentTime, 0.05);
+      const clamped = clampFinite(v, 0, 2, 0);
+      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      try {
+        output.gain.setTargetAtTime(clamped, t, 0.05);
+      } catch {
+        output.gain.value = clamped;
+      }
     },
     setParams(patch: Readonly<Partial<WeatherParams>>) {
       if (stopped || failed) return;

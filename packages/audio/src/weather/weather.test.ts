@@ -264,6 +264,18 @@ describe('WeatherVoice rainfall & speed-of-sound delayed thunder (#1189)', () =>
       created[0]?.onprocessorerror?.(new Event('processorerror'));
       await expect(pending).rejects.toThrow('audio processor error');
       expect(output.disconnect).toHaveBeenCalledTimes(1);
+
+      // connect() failure after node creation still sends `{ type: 'stop' }` via teardown(node !== null).
+      const failConnect = vi.fn(() => {
+        throw new Error('connect failed');
+      });
+      class FailConnectNode extends FakeNode {
+        override connect = failConnect;
+      }
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FailConnectNode;
+      const badHandle = startWeatherAudio(ctx);
+      await expect(badHandle.ready).rejects.toThrow('connect failed');
+      expect(created[1]?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });
     } finally {
       (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
     }
