@@ -16,6 +16,8 @@ const PLANNER_CSS = `
   position: fixed;
   left: 16px;
   bottom: 16px;
+  top: auto;
+  right: auto;
   z-index: 19;
   width: min(360px, calc(100vw - 32px));
   box-sizing: border-box;
@@ -30,11 +32,13 @@ const PLANNER_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+.aw-chord-planner[hidden],
 .aw-chord-planner[data-open='false'] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-chord-planner,
+.aw-clean .aw-chord-planner,
+body:has(.aw-ui.aw-clean) .aw-chord-planner {
   display: none;
 }
 .aw-cp-head {
@@ -249,7 +253,8 @@ export function createChordPlannerUi(opts: ChordPlannerUiOptions = {}): ChordPla
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-chord-planner');
+  const root = el(doc, 'aside', 'aw-chord-planner');
+  root.dataset.panel = 'chord-planner';
   root.setAttribute('aria-label', 'Ringworld Ballistic-Chord Planner');
   root.dataset.open = 'false';
   root.hidden = true;

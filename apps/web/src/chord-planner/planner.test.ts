@@ -405,15 +405,19 @@ describe('chord-planner UI, hotkeys, & lazy flag', () => {
     const css = styleEl?.textContent ?? '';
     expect(css).not.toContain('.aw-ui[hidden]');
     expect(css).not.toContain('!important');
-    expect(css).toContain('html.aw-clean .aw-ui');
-    expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-ui');
+    expect(css).toContain('.aw-chord-planner[hidden]');
+    expect(css).toContain('html.aw-clean .aw-chord-planner');
+    expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-chord-planner');
+    expect(css).not.toContain('html.aw-clean .aw-ui');
     expect(css).toContain(':focus-visible');
     expect(css).toContain('forced-colors: active');
     expect(css).toContain('Highlight');
     expect(css).toContain('prefers-reduced-motion: reduce');
 
     const rootEl = ui.root as unknown as FakeEl;
-    expect(rootEl.classList.contains('aw-ui')).toBe(true);
+    expect(rootEl.classList.contains('aw-ui')).toBe(false);
+    expect(rootEl.classList.contains('aw-chord-planner')).toBe(true);
+    expect(rootEl.dataset.panel).toBe('chord-planner');
     expect(rootEl.dataset.open).toBe('false');
     expect(rootEl.innerHTML).toBeUndefined();
     const svg = rootEl.querySelector('.aw-cp-svg');
