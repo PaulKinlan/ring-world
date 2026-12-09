@@ -24,6 +24,7 @@ import {
 } from '../context/ring-context.ts';
 import { GULLY_DEPTH_M } from '../water/carve/streams.ts';
 import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
+import { evalBaseHeightScalarWasm } from './wasm/scalar-runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
@@ -175,9 +176,23 @@ export function evalHeightNormalised(
 
 /**
  * As `evalHeightNormalised`, without the carving: the ground the water network is grown on
- * (rivers first, terrain to fit). Allocates nothing.
+ * (rivers first, terrain to fit). Allocates nothing; uses the synchronous WAT scalar kernel
+ * when available and falls back to `evalBaseHeightNormalisedTs`.
  */
 export function evalBaseHeightNormalised(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  octaveEnd: number,
+): number {
+  const wasmH = evalBaseHeightScalarWasm(ctx, ts0, s, u, octaveEnd);
+  if (wasmH !== null) return wasmH;
+  return evalBaseHeightNormalisedTs(ctx, ts0, s, u, octaveEnd);
+}
+
+/** Pure-TypeScript reference implementation of `evalBaseHeightNormalised`. */
+export function evalBaseHeightNormalisedTs(
   ctx: RingContext,
   ts0: number,
   s: number,

@@ -17,6 +17,7 @@ import {
   assertTileLevel,
   classifyMaterialAtSnowLine,
   evalBaseHeightNormalised,
+  evalBaseHeightNormalisedTs,
   evalCoarseBaseAtHoisted,
   evalRimScale,
   GULLY_MIN_OCTAVES,
@@ -147,7 +148,7 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
           ? (wasmBaseH[rowOff + col] as number)
           : coarseOnly
             ? evalCoarseBaseAtHoisted(ctx, colXB[col] as number, rowYB, rowBands, rowRimScale)
-            : evalBaseHeightNormalised(
+            : (useWasm ? evalBaseHeightNormalised : evalBaseHeightNormalisedTs)(
                 ctx,
                 colTs0[col] as number,
                 colS[col] as number,
