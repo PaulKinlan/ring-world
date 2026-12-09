@@ -17,13 +17,20 @@ import {
   type OutputFormat,
   runAutonomousExpedition,
 } from './expedition.ts';
+import {
+  fetchGeneratorPreview,
+  fetchHabitatProfile,
+  formatGeneratorPreview,
+  formatHabitatProfile,
+} from './v4.ts';
 
-export type CliCommand = 'explore' | 'compare-generators';
+export type CliCommand = 'explore' | 'compare-generators' | 'habitat-profile' | 'preview-generator';
 
 export interface CliConfig {
   readonly command: CliCommand;
   readonly url: string;
   readonly ringKey: string;
+  readonly seed?: string;
   readonly agentId: string;
   readonly bearerToken?: string;
   readonly steps: number;
@@ -36,6 +43,7 @@ export interface CliConfig {
   readonly ends?: 'rim' | 'caps';
   readonly bands?: number;
   readonly generator?: string;
+  readonly avoidWindowStrips: boolean;
   readonly leaveBeacon: boolean;
   readonly cardView: 'horizon' | 'topdown';
   readonly saveSvg?: string;
@@ -53,16 +61,21 @@ export const CLI_USAGE = `Arcward Remote MCP Explorer CLI
 Usage:
   node tools/mcp-explorer/src/cli.ts explore [options]
   node tools/mcp-explorer/src/cli.ts compare-generators --url <endpoint> [--json]
+  node tools/mcp-explorer/src/cli.ts habitat-profile --url <endpoint> --ring <name> [--ends caps --bands 6] [--json]
+  node tools/mcp-explorer/src/cli.ts preview-generator --url <endpoint> --generator <id> [--seed <name>] [--ends caps --bands 6] [--json]
   node tools/mcp-explorer/src/cli.ts [explore options]
 
 Commands:
   explore               Run an autonomous multi-step MCP expedition journal (default)
   compare-generators    List & compare registered pluggable world generators and presets
+  habitat-profile       Inspect Ringworld / O'Neill astrophysics, g(h), Coriolis & Option B strips
+  preview-generator     Preview any pluggable world generator's terrain stats & launch URL
 
 Options:
   --url <url>           MCP endpoint (default: ${DEFAULT_MCP_URL})
-  --ring <key>          Ring key to explore (default: amber-hollow)
+  --ring <key>          Ring key to explore or profile (default: amber-hollow)
   --preset <name>       Preset alias (amber-hollow, island-three, island-three-banded, rama)
+  --seed <name>         Optional ring seed for preview-generator
   --agent <id|name>     Agent ID (agent:<provider>:<slug>) or short slug (default: ${DEFAULT_AGENT_ID})
   --token <bearer>      Optional MCP Bearer token (or env ARCWARD_MCP_TOKEN)
   --steps <n>           Autopilot move_to steps to run (0..20, default: 3)
@@ -70,14 +83,15 @@ Options:
   --dist <m>            Distance per step in metres (default: 45)
   --mode <mode>         walk | glide | flycycle | ship (default: walk)
   --world-mode <m>      private | shared (default: private, or shared with --leave-beacon)
-  --generator <id>      Optional world generator override (e.g. oneill-banded-v1)
+  --generator <id>      World generator id (required for preview-generator; optional override elsewhere)
   --ends <rim|caps>     Optional ring ends override (rim = open ring, caps = O'Neill cylinder)
   --bands <n>           Optional O'Neill cylinder band count (1..12, e.g. 6 for 3+3 windows)
+  --avoid-windows       On explore, request plan_route avoidWindowStrips=true Option B ground detouring
   --leave-beacon        Place a shared-world beacon at expedition end (uses /w/<ring>)
   --card <view>         horizon | topdown SVG topo card (default: horizon)
   --save-svg <path>     Render and save SVG topo card to a file
   --format <fmt>        Output format for explore: text | md | json (default: text)
-  --json                Alias for --format json (also supported on compare-generators)
+  --json                Print JSON output (all commands)
   -h, --help            Show this help
 `;
 
@@ -98,13 +112,19 @@ export function parseCliArgs(
 ): CliConfig {
   let command: CliCommand = 'explore';
   let startIdx = 0;
-  if (argv[0] === 'explore' || argv[0] === 'compare-generators') {
+  if (
+    argv[0] === 'explore' ||
+    argv[0] === 'compare-generators' ||
+    argv[0] === 'habitat-profile' ||
+    argv[0] === 'preview-generator'
+  ) {
     command = argv[0];
     startIdx = 1;
   }
 
   let url = env.ARCWARD_MCP_URL ?? DEFAULT_MCP_URL;
   let ringKey = 'amber-hollow';
+  let seed: string | undefined;
   let agentId = env.ARCWARD_AGENT_ID ? normalizeAgentArg(env.ARCWARD_AGENT_ID) : DEFAULT_AGENT_ID;
   let bearerToken = env.ARCWARD_MCP_TOKEN;
   let steps = 3;
@@ -117,6 +137,7 @@ export function parseCliArgs(
   let ends: 'rim' | 'caps' | undefined;
   let bands: number | undefined;
   let generator: string | undefined;
+  let avoidWindowStrips = false;
   let leaveBeacon = false;
   let cardView: CliConfig['cardView'] = 'horizon';
   let saveSvg: string | undefined;
@@ -146,6 +167,10 @@ export function parseCliArgs(
       case '--ring':
       case '--preset':
         ringKey = takeValue(arg, i);
+        i += 1;
+        break;
+      case '--seed':
+        seed = takeValue(arg, i);
         i += 1;
         break;
       case '--agent':
@@ -221,6 +246,9 @@ export function parseCliArgs(
         i += 1;
         break;
       }
+      case '--avoid-windows':
+        avoidWindowStrips = true;
+        break;
       case '--leave-beacon':
         leaveBeacon = true;
         break;
@@ -260,10 +288,15 @@ export function parseCliArgs(
     worldMode = 'shared';
   }
 
+  if (command === 'preview-generator' && !help && !generator) {
+    throw new RangeError('preview-generator requires --generator <id>');
+  }
+
   return {
     command,
     url,
     ringKey,
+    ...(seed ? { seed } : {}),
     agentId,
     ...(bearerToken ? { bearerToken } : {}),
     steps,
@@ -276,6 +309,7 @@ export function parseCliArgs(
     ...(ends ? { ends } : {}),
     ...(bands !== undefined ? { bands } : {}),
     ...(generator ? { generator } : {}),
+    avoidWindowStrips,
     leaveBeacon,
     cardView,
     ...(saveSvg ? { saveSvg } : {}),
@@ -347,6 +381,26 @@ export async function executeCli(
     return { output: `${formatGeneratorComparison(report, cfg.jsonOutput)}\n` };
   }
 
+  if (cfg.command === 'habitat-profile') {
+    const report = await fetchHabitatProfile(client, {
+      ringKey: cfg.ringKey,
+      ...(cfg.ends ? { ends: cfg.ends } : {}),
+      ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
+      ...(cfg.generator ? { generator: cfg.generator } : {}),
+    });
+    return { output: `${formatHabitatProfile(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'preview-generator') {
+    const report = await fetchGeneratorPreview(client, {
+      generator: cfg.generator ?? '',
+      ...(cfg.seed ? { seed: cfg.seed } : {}),
+      ...(cfg.ends ? { ends: cfg.ends } : {}),
+      ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
+    });
+    return { output: `${formatGeneratorPreview(report, cfg.jsonOutput)}\n` };
+  }
+
   const journal = await runAutonomousExpedition(client, {
     ringKey: cfg.ringKey,
     steps: cfg.steps,
@@ -357,6 +411,7 @@ export async function executeCli(
     ...(cfg.ends ? { ends: cfg.ends } : {}),
     ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
     ...(cfg.generator ? { generator: cfg.generator } : {}),
+    avoidWindowStrips: cfg.avoidWindowStrips,
     leaveBeacon: cfg.leaveBeacon,
     renderCard: Boolean(cfg.saveSvg),
     cardView: cfg.cardView,
