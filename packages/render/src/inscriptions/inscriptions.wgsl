@@ -131,12 +131,14 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   let camDist = length(posCam);
-  let distFade = 1.0 - smoothstep(passParams.info.z, passParams.info.w, camDist);
+  let fadeStart = max(passParams.info.z, 0.0);
+  let drawDist = max(passParams.info.w, fadeStart + 1.0);
+  let distFade = 1.0 - smoothstep(fadeStart, drawDist, camDist);
   if (distFade <= 0.002) {
     discard;
   }
 
-  let glyphCount = max(1.0, floor(d.glyphMeta.x + 0.5));
+  let glyphCount = clamp(floor(d.glyphMeta.x + 0.5), 1.0, 4.0);
   let uBand = (lx * 0.5 + 0.5) * glyphCount;
   let cellIdx = u32(clamp(floor(uBand), 0.0, glyphCount - 1.0));
   let cellU = clamp(fract(uBand), 0.02, 0.98);

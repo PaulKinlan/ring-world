@@ -250,10 +250,18 @@ export class InscriptionPass implements RenderPass {
       });
 
       if (this.#initToken !== token || this.#destroyed) {
-        decalBuffer.destroy();
-        paramsBuffer.destroy();
-        atlasTex.destroy();
-        fallbackNrTex.destroy();
+        try {
+          decalBuffer.destroy();
+        } catch {}
+        try {
+          paramsBuffer.destroy();
+        } catch {}
+        try {
+          atlasTex.destroy();
+        } catch {}
+        try {
+          fallbackNrTex.destroy();
+        } catch {}
         return;
       }
 
@@ -418,8 +426,11 @@ export class InscriptionPass implements RenderPass {
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
     } finally {
-      pass?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
 
     this.stats.lastVisibleCount = visible;

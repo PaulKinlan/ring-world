@@ -33,24 +33,9 @@ function clamp(x: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, x));
 }
 
-function normalize3(
-  vx: number,
-  vy: number,
-  vz: number,
-  fx: number,
-  fy: number,
-  fz: number,
-): [number, number, number] {
-  const len = Math.hypot(vx, vy, vz);
-  if (len <= 1e-6) return [fx, fy, fz];
-  const inv = 1 / len;
-  return [vx * inv, vy * inv, vz * inv];
-}
+const DEFAULT_INLAY: readonly [number, number, number] = [0.88, 0.64, 0.24];
 
-function buildBasis(
-  normalIn: readonly [number, number, number] | undefined,
-  tangentIn: readonly [number, number, number] | undefined,
-): {
+interface BasisScratch {
   tx: number;
   ty: number;
   tz: number;
@@ -60,17 +45,46 @@ function buildBasis(
   nx: number;
   ny: number;
   nz: number;
-} {
-  const [nx, ny, nz] = normalIn
-    ? normalize3(normalIn[0], normalIn[1], normalIn[2], -1, 0, 0)
-    : [-1, 0, 0];
+}
+
+const basisScratch: BasisScratch = {
+  tx: 0,
+  ty: 1,
+  tz: 0,
+  bx: 0,
+  by: 0,
+  bz: 1,
+  nx: -1,
+  ny: 0,
+  nz: 0,
+};
+
+function buildBasisInto(
+  normalIn: readonly [number, number, number] | undefined,
+  tangentIn: readonly [number, number, number] | undefined,
+  out: BasisScratch,
+): void {
+  let nx = -1;
+  let ny = 0;
+  let nz = 0;
+  if (normalIn) {
+    const nLen = Math.hypot(normalIn[0], normalIn[1], normalIn[2]);
+    if (Number.isFinite(nLen) && nLen > 1e-6) {
+      const inv = 1 / nLen;
+      nx = normalIn[0] * inv;
+      ny = normalIn[1] * inv;
+      nz = normalIn[2] * inv;
+    }
+  }
 
   // Pick a clean reading axis orthogonal to normal (preferring +u / horizontal along wall).
   let rtx: number;
   let rty: number;
   let rtz: number;
   if (tangentIn) {
-    [rtx, rty, rtz] = tangentIn;
+    rtx = tangentIn[0];
+    rty = tangentIn[1];
+    rtz = tangentIn[2];
   } else if (Math.abs(nz) > 0.92) {
     // Ground floor slab: read along +s/+u with tangent pointing +s.
     rtx = 1;
@@ -87,33 +101,63 @@ function buildBasis(
   const fbRawX = Math.abs(ny) > 0.9 ? 1 : 0;
   const fbRawY = Math.abs(ny) > 0.9 ? 0 : 1;
   const fbDot = fbRawX * nx + fbRawY * ny;
-  const [ftx, fty, ftz] = normalize3(
-    fbRawX - fbDot * nx,
-    fbRawY - fbDot * ny,
-    -fbDot * nz,
-    1,
-    0,
-    0,
-  );
+  let ftx = fbRawX - fbDot * nx;
+  let fty = fbRawY - fbDot * ny;
+  let ftz = -fbDot * nz;
+  const fbLen = Math.hypot(ftx, fty, ftz);
+  if (Number.isFinite(fbLen) && fbLen > 1e-6) {
+    const inv = 1 / fbLen;
+    ftx *= inv;
+    fty *= inv;
+    ftz *= inv;
+  } else {
+    ftx = 1;
+    fty = 0;
+    ftz = 0;
+  }
 
   // Gram-Schmidt orthogonalize tangent against normal.
   const dotTN = rtx * nx + rty * ny + rtz * nz;
-  const [tx, ty, tz] = normalize3(
-    rtx - dotTN * nx,
-    rty - dotTN * ny,
-    rtz - dotTN * nz,
-    ftx,
-    fty,
-    ftz,
-  );
+  let tx = rtx - dotTN * nx;
+  let ty = rty - dotTN * ny;
+  let tz = rtz - dotTN * nz;
+  const tLen = Math.hypot(tx, ty, tz);
+  if (Number.isFinite(tLen) && tLen > 1e-6) {
+    const inv = 1 / tLen;
+    tx *= inv;
+    ty *= inv;
+    tz *= inv;
+  } else {
+    tx = ftx;
+    ty = fty;
+    tz = ftz;
+  }
 
   // Right-handed bitangent (`+v` up on plaque) = cross(normal, tangent).
   let bx = ny * tz - nz * ty;
   let by = nz * tx - nx * tz;
   let bz = nx * ty - ny * tx;
-  [bx, by, bz] = normalize3(bx, by, bz, 0, 0, 1);
+  const bLen = Math.hypot(bx, by, bz);
+  if (Number.isFinite(bLen) && bLen > 1e-6) {
+    const inv = 1 / bLen;
+    bx *= inv;
+    by *= inv;
+    bz *= inv;
+  } else {
+    bx = 0;
+    by = 0;
+    bz = 1;
+  }
 
-  return { tx, ty, tz, bx, by, bz, nx, ny, nz };
+  out.tx = tx;
+  out.ty = ty;
+  out.tz = tz;
+  out.bx = bx;
+  out.by = by;
+  out.bz = bz;
+  out.nx = nx;
+  out.ny = ny;
+  out.nz = nz;
 }
 
 /**
@@ -129,7 +173,15 @@ export function packVisibleInscriptionsInto(
   motionScale: number,
   maxDistM = INSCRIPTION_DRAW_DISTANCE_M,
 ): number {
-  if (items.length === 0 || !(maxDistM > 0) || !(circumferenceM > 0)) return 0;
+  if (
+    items.length === 0 ||
+    !Number.isFinite(maxDistM) ||
+    !(maxDistM > 0) ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0)
+  ) {
+    return 0;
+  }
   if (
     !Number.isFinite(camPos.ts0) ||
     !Number.isFinite(camPos.s) ||
@@ -149,15 +201,15 @@ export function packVisibleInscriptionsInto(
   let worstDistSq = -1;
 
   for (let i = 0; i < items.length; i++) {
-    const item = items[i] as InscriptionRenderItem;
-    if (item.concepts.length === 0) continue;
+    const item = items[i];
+    if (!item?.pos || !Array.isArray(item.concepts) || item.concepts.length === 0) continue;
     const ds = deltaPosS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;
     const dh = item.pos.h - camPos.h;
     if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) continue;
 
     const dSq = ds * ds + du * du + dh * dh;
-    if (dSq > maxDistSq) continue;
+    if (!(dSq <= maxDistSq)) continue;
 
     if (count < cap) {
       selIdx[count] = i;
@@ -202,16 +254,19 @@ export function packVisibleInscriptionsInto(
     let mult = 1;
     for (let g = 0; g < glyphCount; g++) {
       const concept = item.concepts[g];
-      const slot = concept ? (LORE_CONCEPT_INDEX[concept] ?? 0) : 0;
+      const slot =
+        typeof concept === 'string' && Object.hasOwn(LORE_CONCEPT_INDEX, concept)
+          ? LORE_CONCEPT_INDEX[concept as LoreConceptId]
+          : 0;
       packedSlots += slot * mult;
       mult *= 32;
-      if (concept && decodedConcepts.has(concept)) {
+      if (typeof concept === 'string' && decodedConcepts.has(concept)) {
         decodedMask |= 1 << g;
       }
     }
 
-    const basis = buildBasis(item.normal, item.tangent);
-    const inlay = item.inlayRgb ?? [0.88, 0.64, 0.24];
+    buildBasisInto(item.normal, item.tangent, basisScratch);
+    const inlay = item.inlayRgb ?? DEFAULT_INLAY;
     const base = k * INSCRIPTION_INSTANCE_FLOATS;
 
     // 0: centerHalfWidth (camera-relative center + band half-width m)
@@ -221,28 +276,28 @@ export function packVisibleInscriptionsInto(
     out[base + 3] = halfWidthM;
 
     // 1: tangentDepth
-    out[base + 4] = basis.tx;
-    out[base + 5] = basis.ty;
-    out[base + 6] = basis.tz;
+    out[base + 4] = basisScratch.tx;
+    out[base + 5] = basisScratch.ty;
+    out[base + 6] = basisScratch.tz;
     out[base + 7] = halfDepthM;
 
     // 2: bitangentHalfHeight
-    out[base + 8] = basis.bx;
-    out[base + 9] = basis.by;
-    out[base + 10] = basis.bz;
+    out[base + 8] = basisScratch.bx;
+    out[base + 9] = basisScratch.by;
+    out[base + 10] = basisScratch.bz;
     out[base + 11] = halfHeightM;
 
     // 3: normalPackedGlyphs (4x5-bit slot indices exactly representable in f32 < 2^20)
-    out[base + 12] = basis.nx;
-    out[base + 13] = basis.ny;
-    out[base + 14] = basis.nz;
+    out[base + 12] = basisScratch.nx;
+    out[base + 13] = basisScratch.ny;
+    out[base + 14] = basisScratch.nz;
     out[base + 15] = packedSlots;
 
     // 4: glyphMeta
     out[base + 16] = glyphCount;
     out[base + 17] = decodedMask;
     out[base + 18] = weather;
-    out[base + 19] = motionScale;
+    out[base + 19] = clamp(motionScale, 0, 1);
 
     // 5: inlayTone (warm decoded alloy RGB + unused alpha slot)
     out[base + 20] = clamp(inlay[0], 0.05, 1.0);
