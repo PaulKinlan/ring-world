@@ -7,6 +7,7 @@ import type {
   SurvivalStepInputs,
   SurvivalTuning,
 } from './types.ts';
+import { runSurvivalHorizonWasm } from './wasm/index.ts';
 
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
@@ -240,4 +241,26 @@ export function stepSurvivalState(
     state.needsRespawn = true;
   }
   state.alert = computeAlertLevel(state, tuning);
+}
+
+/**
+ * Advances `state` across `ticks` fixed `dtS` simulation steps via WAT/WASM when active,
+ * falling back cleanly to looping `stepSurvivalState` in pure TypeScript.
+ */
+export function stepSurvivalHorizon(
+  state: SurvivalState,
+  inputs: Readonly<SurvivalStepInputs>,
+  dtS: number,
+  ticks: number,
+  t: Readonly<SurvivalTuning> = DEFAULT_SURVIVAL_TUNING,
+): void {
+  if (!Number.isFinite(ticks) || ticks <= 0) return;
+  const n = Math.floor(ticks);
+  if (n <= 0) return;
+  if (n >= 2 && runSurvivalHorizonWasm(state, inputs, dtS, n, t)) {
+    return;
+  }
+  for (let i = 0; i < n; i++) {
+    stepSurvivalState(state, inputs, dtS, t);
+  }
 }
