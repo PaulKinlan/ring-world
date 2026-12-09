@@ -14,8 +14,10 @@ Claimed 2026-12-09 05:05 UTC. Pull request #1130.
 - `tools/models/src/lod/lods.ts`: `buildLods(mesh, kind)`. Each level is simplified from the
   one before, to at most `MODEL_LIMITS[kind].maxTrianglesPerLod[level]`. A level already
   under its ceiling is the previous level unchanged. Throws if a ceiling cannot be met.
-- `tools/models/src/lod/index.ts` re-exports both. `src/index.ts` belongs to tools-model-glb
-  (#1097); a line exporting `./lod/index.ts` goes there once its pull request (#1129) lands.
+- `tools/models/src/lod/index.ts` re-exports both, and `tools/models/src/index.ts` exports
+  them from the package (`@arcward/tool-models`), as its own block after the glb exports.
+- `tools/models/package.json`: added `@arcward/perfkit` (workspace package, no registry) to
+  devDependencies for the timing test; the lockfile change is that one importer link.
 - Tests in `simplify.test.ts`, with meshes built in code (`test-meshes.ts`): a uv sphere with
   a uv seam, split poles and a material border at the equator; a box with hard edges and one
   material per face; an open wavy sheet with a material seam down the middle.
@@ -54,8 +56,3 @@ Claimed 2026-12-09 05:05 UTC. Pull request #1130.
 ## Left for later
 
 - Impostors and billboards (out of scope).
-- Typecheck of `tools/models` as a whole waits on #1129: its `tsconfig.json` does not yet
-  include the DOM and WebGPU types `@arcward/core` needs (told that thread). My files type-check
-  cleanly; biome is clean.
-- `tools/models/package.json` needs `@arcward/perfkit` in devDependencies for the timing
-  test; asked on #1129, as that file is the glb task's.
