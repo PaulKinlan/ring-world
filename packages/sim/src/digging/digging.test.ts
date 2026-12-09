@@ -21,9 +21,12 @@ import { surveyView } from '../survey/survey.ts';
 import { sharedRingContext } from '../water/state.ts';
 import {
   DEFAULT_MAX_EDIT_HISTORY,
+  DIG_AUTHOR_LOCAL,
   DigEditLog,
   exportDigSnapshot,
   replayEdits,
+  sanitizeDigAuthor,
+  sanitizeDigAuthorKind,
 } from './edit-log.ts';
 import { digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
 import {
@@ -45,6 +48,7 @@ import {
   system as diggingSystem,
   exportWorldDigSnapshot,
   importWorldDigSnapshot,
+  rollbackWorldDigByAuthor,
   undoWorldDig,
 } from './system.ts';
 
@@ -1050,5 +1054,116 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
         expect(Number.isFinite(p.h)).toBe(true);
       }
     }
+  });
+
+  it('tracks author/authorKind, sanitizes inputs, and rolls back edits by author with exact replay parity', () => {
+    expect(sanitizeDigAuthor(undefined)).toBe(DIG_AUTHOR_LOCAL);
+    expect(sanitizeDigAuthor('  \u0000__proto__\n ')).toBe(DIG_AUTHOR_LOCAL);
+    expect(sanitizeDigAuthor('constructor')).toBe(DIG_AUTHOR_LOCAL);
+    expect(sanitizeDigAuthor('prototype')).toBe(DIG_AUTHOR_LOCAL);
+    expect(sanitizeDigAuthor('  agent:mcp:scout-1\u0007  ')).toBe('agent:mcp:scout-1');
+    expect(sanitizeDigAuthor('a'.repeat(120)).length).toBe(64);
+    expect(sanitizeDigAuthorKind('agent')).toBe('agent');
+    expect(sanitizeDigAuthorKind('human')).toBe('human');
+    expect(sanitizeDigAuthorKind('other')).toBe('human');
+
+    const spec = ringSpecFromName('dig-author-test', presets.small).spec;
+    const ctx = sharedRingContext(spec);
+    const h0 = heightAt(ctx, 2, 16, 16);
+    const store = createVolumeStore(ctx);
+    const log = new DigEditLog();
+
+    const opA = {
+      kind: 'dig' as const,
+      centre: { ts0: 2, s: 16, u: 16, h: h0 - 0.5 },
+      radiusM: 2.2,
+      strength: 1,
+    };
+    const opB = {
+      kind: 'dig' as const,
+      centre: { ts0: 2, s: 17.5, u: 16, h: h0 - 0.5 },
+      radiusM: 2.0,
+      strength: 1,
+    };
+    const opA2 = {
+      kind: 'fill' as const,
+      centre: { ts0: 2, s: 19, u: 16, h: h0 + 0.5 },
+      radiusM: 1.5,
+      strength: 1,
+      material: ctx.materialIds.rock,
+    };
+
+    const r1 = log.applyEdit(ctx, store, opA, 10, { author: 'griefer', authorKind: 'human' });
+    const r2 = log.applyEdit(ctx, store, opB, 20, { author: 'agent:scout', authorKind: 'agent' });
+    const r3 = log.applyEdit(ctx, store, opA2, 30, { author: 'griefer' });
+    expect(r1.entry?.author).toBe('griefer');
+    expect(r1.entry?.authorKind).toBe('human');
+    expect(r2.entry?.author).toBe('agent:scout');
+    expect(r2.entry?.authorKind).toBe('agent');
+    expect(r3.entry?.author).toBe('griefer');
+
+    expect(log.entriesByAuthor('griefer').map((e) => e.seq)).toEqual([1, 3]);
+    expect(log.entriesByAuthor('agent:scout').map((e) => e.seq)).toEqual([2]);
+    expect(log.entriesByAuthor('__proto__')).toEqual([]);
+
+    const allEntries = [...log.entries];
+    const rb = log.rollbackByAuthor(ctx, store, 'griefer');
+    expect(rb.author).toBe('griefer');
+    expect(rb.removedCount).toBe(2);
+    expect(rb.removed.map((e) => e.seq)).toEqual([1, 3]);
+    expect(rb.touched.length).toBeGreaterThan(0);
+    expect(log.entries.map((e) => e.seq)).toEqual([2]);
+    expect(log.entries[0]?.author).toBe('agent:scout');
+
+    // Resulting store must match deterministic replay excluding 'griefer' byte-for-byte.
+    const expectedStore = replayEdits(ctx, allEntries, { excludeAuthor: 'griefer' });
+    const actualKeys = store.listEditedChunks();
+    const expectedKeys = expectedStore.listEditedChunks();
+    expect(actualKeys).toEqual(expectedKeys);
+    for (const key of actualKeys) {
+      expect(new Uint8Array(store.packChunk(key))).toEqual(
+        new Uint8Array(expectedStore.packChunk(key)),
+      );
+    }
+
+    // Undoing the remaining surviving edit restores pristine 0-byte volume cleanly.
+    const undone = log.undoLastEdit(store);
+    expect(undone?.entry.seq).toBe(2);
+    expect(store.editedChunkCount).toBe(0);
+  });
+
+  it('forwards author options through applyDigOp and supports rollbackWorldDigByAuthor', () => {
+    const spec = ringSpecFromName('dig-author-world', presets.small).spec;
+    const ctx = sharedRingContext(spec);
+    const h0 = heightAt(ctx, 2, 16, 16);
+    const w = createWorld([DIGGING_FLAG]);
+    setRing(w, spec, { ts0: 2, s: 16, u: 16, h: h0 + 1.8 }, [0, -0.5]);
+
+    const first = applyDigOp(
+      w,
+      { kind: 'dig', centre: { ts0: 2, s: 16, u: 16, h: h0 - 0.5 }, radiusM: 2.0 },
+      { ignoreCadence: true, author: 'alice', authorKind: 'human' },
+    );
+    const second = applyDigOp(
+      w,
+      { kind: 'dig', centre: { ts0: 2, s: 18, u: 16, h: h0 - 0.5 }, radiusM: 2.0 },
+      { ignoreCadence: true, author: 'agent:helper', authorKind: 'agent' },
+    );
+    expect(first.applied).toBe(true);
+    expect(first.entry?.author).toBe('alice');
+    expect(second.applied).toBe(true);
+    expect(second.entry?.author).toBe('agent:helper');
+    expect(second.entry?.authorKind).toBe('agent');
+    drainDirtyChunks(w);
+
+    const rb = rollbackWorldDigByAuthor(w, 'alice');
+    expect(rb).not.toBeNull();
+    expect(rb?.removedCount).toBe(1);
+    expect(rb?.dirtyChunks.length).toBeGreaterThan(0);
+    expect(getDiggingState(w).log.entries.map((e) => e.author)).toEqual(['agent:helper']);
+
+    const rb2 = rollbackWorldDigByAuthor(w, 'agent:helper');
+    expect(rb2?.removedCount).toBe(1);
+    expect(getActiveDigVolume(w)).toBeNull();
   });
 });
