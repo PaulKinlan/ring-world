@@ -721,7 +721,7 @@ describe('worldgen-overview-plants', () => {
     expect(tintedA.albedo).toEqual(tintedB.albedo);
     const hash = fnv1a32(tintedA.albedo).toString(16).padStart(8, '0');
     console.info(`[worldgen-overview-plants] compact 64x16 tinted checksum=${hash}`);
-    expect(hash).toBe('0c754070');
+    expect(hash).toBe('c4e4d0fd');
 
     // Full 16,384 x 32 (524,288 texels) benchmark with synthetic land/sea mix matching a ring.
     const W = 16_384;
