@@ -42,6 +42,31 @@ export const TERMINATOR_WEATHER_SHADER_WGSL = composeWgsl(
   terminatorWeatherBodyWgsl,
 );
 
+const DEFAULT_SPEC_KEY = 7;
+const SPEC_KEY_COUNT = 8;
+const SPEC_CONSTANTS: readonly Record<string, number>[] = Array.from(
+  { length: SPEC_KEY_COUNT },
+  (_, key) => ({
+    TW_HAS_MIST: (key & 1) !== 0 ? 1 : 0,
+    TW_HAS_DEW: (key & 2) !== 0 ? 1 : 0,
+    TW_HAS_DUSK_WISP: (key & 4) !== 0 ? 1 : 0,
+  }),
+);
+const TW_PRIMITIVE: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
+const TW_BLEND_TARGETS: GPUColorTargetState[] = [
+  {
+    format: SCENE_COLOR_FORMAT,
+    blend: {
+      color: {
+        srcFactor: 'one',
+        dstFactor: 'one-minus-src-alpha',
+        operation: 'add',
+      },
+      alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    },
+  },
+];
+
 export class TerminatorWeatherPass implements RenderPass {
   readonly name = 'weather-terminator';
   readonly order = TERMINATOR_WEATHER_PASS_ORDER;
@@ -49,6 +74,8 @@ export class TerminatorWeatherPass implements RenderPass {
   #device: GPUDevice | null = null;
   #initToken = 0;
   #pipeline: GPURenderPipeline | null = null;
+  #module: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -58,6 +85,10 @@ export class TerminatorWeatherPass implements RenderPass {
   #seedUnit = 0.375;
   #repairedMask = 0;
   #override: TerminatorWeatherVisualOverride | null = null;
+  readonly #specPipes: Array<GPURenderPipeline | null> = new Array<GPURenderPipeline | null>(
+    SPEC_KEY_COUNT,
+  ).fill(null);
+  readonly #specPending = new Uint8Array(SPEC_KEY_COUNT);
 
   // Pre-allocated scratch buffers (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(TERMINATOR_WEATHER_UNIFORM_FLOATS);
@@ -112,28 +143,18 @@ export class TerminatorWeatherPass implements RenderPass {
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         ],
       });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
       const desc: GPURenderPipelineDescriptor = {
         label: 'weather-terminator',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs' },
         fragment: {
           module,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+          constants: SPEC_CONSTANTS[DEFAULT_SPEC_KEY],
+          targets: TW_BLEND_TARGETS,
         },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        primitive: TW_PRIMITIVE,
       };
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
@@ -154,15 +175,59 @@ export class TerminatorWeatherPass implements RenderPass {
       }
 
       this.#device = device;
+      this.#module = module;
+      this.#pipelineLayout = pipelineLayout;
       this.#layout = layout;
       this.#paramsBuffer = paramsBuffer;
       this.#pipeline = pipeline;
+      this.#specPipes[DEFAULT_SPEC_KEY] = pipeline;
     } catch (err) {
       try {
         paramsBuffer?.destroy();
       } catch {}
       throw err;
     }
+  }
+
+  #resolveSpecializedPipeline(device: GPUDevice, specKey: number): GPURenderPipeline | null {
+    const cached = this.#specPipes[specKey];
+    if (cached) return cached;
+    if (
+      specKey !== DEFAULT_SPEC_KEY &&
+      this.#specPending[specKey] === 0 &&
+      typeof device.createRenderPipelineAsync === 'function'
+    ) {
+      const module = this.#module;
+      const pipelineLayout = this.#pipelineLayout;
+      if (module && pipelineLayout) {
+        const token = this.#initToken;
+        this.#specPending[specKey] = 1;
+        void device
+          .createRenderPipelineAsync({
+            label: 'weather-terminator',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs' },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: SPEC_CONSTANTS[specKey],
+              targets: TW_BLEND_TARGETS,
+            },
+            primitive: TW_PRIMITIVE,
+          })
+          .then(
+            (pipe) => {
+              if (this.#initToken !== token) return;
+              this.#specPipes[specKey] = pipe;
+              this.#specPending[specKey] = 0;
+            },
+            () => {
+              // Keep pending marked to prevent infinite retry loops on driver failure.
+            },
+          );
+      }
+    }
+    return this.#pipeline;
   }
 
   setRing(ring: RingSpec): void {
@@ -198,12 +263,13 @@ export class TerminatorWeatherPass implements RenderPass {
       this.#override,
     );
 
-    if (
-      this.#visual.phase === 'none' ||
-      (this.#visual.mistDensity <= 1e-4 &&
-        this.#visual.dewGlint <= 1e-4 &&
-        this.#visual.gustLevel <= 1e-4)
-    ) {
+    const hifiCtx = ctx as HifiFrameContext;
+    const rawHazeScale = hifiCtx.artDials?.[0];
+    const hazeScale =
+      rawHazeScale !== undefined && Number.isFinite(rawHazeScale) ? Math.max(0, rawHazeScale) : 1;
+    const hasMist = this.#visual.mistDensity > 1e-4 && hazeScale > 1e-5;
+    const hasDew = this.#visual.dewGlint > 0.01;
+    if (this.#visual.phase === 'none' || (!hasMist && !hasDew)) {
       return;
     }
 
@@ -230,7 +296,12 @@ export class TerminatorWeatherPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
+    const specKey =
+      (hasMist ? 1 : 0) |
+      (hasDew ? 2 : 0) |
+      (hasMist && this.#visual.phaseSign < 0 && this.#visual.gustLevel > 1e-4 ? 4 : 0);
+    const activePipeline = this.#resolveSpecializedPipeline(device, specKey) ?? pipeline;
+
     const shared = hifiCtx.sharedColorPass;
     if (shared && !shared.hasDepth) {
       const tW = hifiCtx.targets?.internalWidth;
@@ -247,7 +318,7 @@ export class TerminatorWeatherPass implements RenderPass {
           shared.encoder.setScissorRect(0, 0, w, h);
         }
       }
-      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3, 1);
       this.lastDrawn = true;
@@ -259,7 +330,7 @@ export class TerminatorWeatherPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(activePipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
     } finally {
@@ -276,10 +347,14 @@ export class TerminatorWeatherPass implements RenderPass {
     } catch {}
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#module = null;
+    this.#pipelineLayout = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(0);
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
   }

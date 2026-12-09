@@ -34,6 +34,11 @@ describe('TerminatorWeatherPass WGSL & lifecycle (#1278)', () => {
     expect(bodyWgsl).toContain('if (mistScale > 1e-5 && dist > 2.0)');
     expect(bodyWgsl).toContain('if (phaseSign < 0.0 && gustLevel > 1e-4)');
     expect(bodyWgsl).toContain('if (sparkleHash > 0.92)');
+    expect(bodyWgsl).toContain('override TW_HAS_MIST: bool = true;');
+    expect(bodyWgsl).toContain('override TW_HAS_DEW: bool = true;');
+    expect(bodyWgsl).toContain('override TW_HAS_DUSK_WISP: bool = true;');
+    expect(bodyWgsl).toContain('(!TW_HAS_MIST && relLenSq >= 12100.0)');
+    expect(bodyWgsl).toContain('var h = vec4<u32>');
   });
 
   it('cancels stale async init without leaking buffers, sizes coalesced viewport to internal dims, and closes standalone pass in try/finally', async () => {
@@ -193,5 +198,145 @@ describe('TerminatorWeatherPass WGSL & lifecycle (#1278)', () => {
     pass.destroy();
     pass.destroy();
     expect(destroyedBuffers).toEqual(['weather-terminator-uniforms']);
+  });
+
+  it('skips gust-only/zero-haze empty frames and lazily specializes async override pipelines with #initToken cancellation', async () => {
+    const ring = testRing();
+    const pass = new TerminatorWeatherPass();
+    const compiled: Array<{
+      constants?: Record<string, number>;
+      pipeline: GPURenderPipeline;
+    }> = [];
+    const deferred: Array<{ resolve: () => void }> = [];
+    let deferNonDefault = true;
+    let writeBufferCalls = 0;
+
+    const asyncDevice = {
+      queue: {
+        writeBuffer: () => {
+          writeBufferCalls++;
+        },
+      },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      createRenderPipelineAsync(desc: GPURenderPipelineDescriptor) {
+        const constants = desc.fragment?.constants as Record<string, number> | undefined;
+        const pipeline = {
+          tag: `tw-${compiled.length}`,
+          constants,
+        } as unknown as GPURenderPipeline;
+        compiled.push({ constants, pipeline });
+        const isDefault =
+          constants?.TW_HAS_MIST === 1 &&
+          constants?.TW_HAS_DEW === 1 &&
+          constants?.TW_HAS_DUSK_WISP === 1;
+        if (!deferNonDefault || isDefault) {
+          return Promise.resolve(pipeline);
+        }
+        return new Promise<GPURenderPipeline>((res) => {
+          deferred.push({ resolve: () => res(pipeline) });
+        });
+      },
+    } as unknown as GPUDevice;
+
+    await pass.init(asyncDevice, ring);
+    // Only default key=7 (1,1,1) compiled during init.
+    expect(compiled).toHaveLength(1);
+    expect(compiled[0]?.constants).toEqual({
+      TW_HAS_MIST: 1,
+      TW_HAS_DEW: 1,
+      TW_HAS_DUSK_WISP: 1,
+    });
+
+    const usedPipelines: unknown[] = [];
+    const makeCtx = (hazeDial = 1): HifiFrameContext =>
+      ({
+        device: asyncDevice,
+        encoder: {
+          beginRenderPass: () => ({
+            setPipeline: (p: unknown) => usedPipelines.push(p),
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          }),
+        } as unknown as GPUCommandEncoder,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        frameUniforms: { id: 'fu' } as unknown as GPUBuffer,
+        width: 1280,
+        height: 720,
+        view: { ts0: 0, s: 100, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 10 },
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        quality: 'high',
+        timeS: 10,
+        artDials: [hazeDial, 1, 1, 1],
+      }) as unknown as HifiFrameContext;
+
+    // 1. Gust-only (no mist, no dew) skips uniform upload & draw.
+    pass.setDebugOverride({ phase: 'dusk', mistDensity: 0, dewGlint: 0, gustLevel: 0.7 });
+    pass.encode(makeCtx(1));
+    expect(pass.lastDrawn).toBe(false);
+    expect(writeBufferCalls).toBe(0);
+    expect(compiled).toHaveLength(1);
+
+    // 2. Mist with artDials.hazeScale == 0 and no dew skips draw.
+    pass.setDebugOverride({ phase: 'dusk', mistDensity: 0.7, dewGlint: 0, gustLevel: 0.7 });
+    pass.encode(makeCtx(0));
+    expect(pass.lastDrawn).toBe(false);
+    expect(writeBufferCalls).toBe(0);
+    expect(compiled).toHaveLength(1);
+
+    // 3. Dusk calm (key=1: TW_HAS_MIST=1, TW_HAS_DEW=0, TW_HAS_DUSK_WISP=0) warms async once and deduplicates.
+    pass.setDebugOverride({ phase: 'dusk', mistDensity: 0.7, dewGlint: 0, gustLevel: 0 });
+    pass.encode(makeCtx(1));
+    pass.encode(makeCtx(1));
+    expect(pass.lastDrawn).toBe(true);
+    expect(compiled).toHaveLength(2);
+    expect(compiled[1]?.constants).toEqual({
+      TW_HAS_MIST: 1,
+      TW_HAS_DEW: 0,
+      TW_HAS_DUSK_WISP: 0,
+    });
+    expect(usedPipelines).toEqual([compiled[0]?.pipeline, compiled[0]?.pipeline]);
+
+    deferred.shift()?.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    usedPipelines.length = 0;
+    pass.encode(makeCtx(1));
+    expect(compiled).toHaveLength(2);
+    expect(usedPipelines).toEqual([compiled[1]?.pipeline]);
+
+    // 4. Dusk squall (key=5: TW_HAS_MIST=1, TW_HAS_DEW=0, TW_HAS_DUSK_WISP=1) cancelled mid-compile on destroy().
+    pass.setDebugOverride({ phase: 'dusk', mistDensity: 0.7, dewGlint: 0, gustLevel: 0.8 });
+    pass.encode(makeCtx(1));
+    expect(compiled).toHaveLength(3);
+    pass.destroy();
+    deferred.shift()?.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 5. Re-init resets spec cache cleanly and switches immediately when sync-resolved.
+    deferNonDefault = false;
+    await pass.init(asyncDevice, ring);
+    pass.setDebugOverride({ phase: 'dawn', mistDensity: 0, dewGlint: 0.75, gustLevel: 0 });
+    pass.encode(makeCtx(1));
+    await Promise.resolve();
+    await Promise.resolve();
+    usedPipelines.length = 0;
+    pass.encode(makeCtx(1));
+    expect(usedPipelines).toHaveLength(1);
+    expect(usedPipelines[0]).toBe(compiled[4]?.pipeline);
+    expect(compiled[4]?.constants).toEqual({
+      TW_HAS_MIST: 0,
+      TW_HAS_DEW: 1,
+      TW_HAS_DUSK_WISP: 0,
+    });
+    pass.destroy();
   });
 });
