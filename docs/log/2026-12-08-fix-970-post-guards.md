@@ -19,5 +19,6 @@
 
 ## Checks
 
-- `pnpm --filter @arcward/render test --project node src/post/` — `4/4` files, `36/36` tests passed.
-- `node tools/check/src/cli.ts && pnpm turbo run typecheck lint --affected` — `4/4` tasks passed.
+- `pnpm --filter @arcward/render test --project node src/post/` — `4/4` files, `36/36` tests passed (`179 ms`).
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/post/pass.browser.test.ts` (`apple · metal-3`) — `1/1` file, `5/5` tests passed (`1.82 s`).
+- `node tools/check/src/cli.ts && pnpm turbo run typecheck lint --affected` — `4/4` tasks passed (`970 ms`).
