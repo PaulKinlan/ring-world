@@ -69,9 +69,32 @@ export const PORTRAIT_HINT = 'Turn your phone sideways for the full view';
 export const MOBILE_VIEWPORT =
   'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
 
+function isThenable(v: unknown): v is PromiseLike<unknown> {
+  return (
+    v !== null &&
+    (typeof v === 'object' || typeof v === 'function') &&
+    typeof (v as PromiseLike<unknown>).then === 'function'
+  );
+}
+
+function safeReleaseSentinel(s: SentinelLike | undefined): void {
+  if (!s || typeof s.release !== 'function') return;
+  try {
+    const r = s.release();
+    if (isThenable(r)) void Promise.resolve(r).catch(() => {});
+  } catch {
+    // Isolate synchronous release errors during teardown.
+  }
+}
+
 /** True on a device whose primary pointer is coarse (a phone or tablet). */
-export function isCoarsePointer(win: Pick<MobileWindow, 'matchMedia'>): boolean {
-  return win.matchMedia?.('(pointer: coarse)').matches ?? false;
+export function isCoarsePointer(win: Pick<MobileWindow, 'matchMedia'> | null | undefined): boolean {
+  if (!win || typeof win.matchMedia !== 'function') return false;
+  try {
+    return Boolean(win.matchMedia('(pointer: coarse)')?.matches);
+  } catch {
+    return false;
+  }
 }
 
 const STYLE_ID = 'aw-mobile-shell';
@@ -141,7 +164,14 @@ body:has(.aw-ui.aw-phone) .aw-mobile-hint {
  */
 export function installMobileShell(doc: Document, opts: MobileShellOptions): MobileShell {
   const win = (opts.win ?? doc.defaultView) as MobileWindow;
-  const report = opts.report ?? ((name, data) => obs.event(name, data));
+  const rawReport = opts.report ?? ((name, data) => obs.event(name, data));
+  const report = (name: string, data: Record<string, string | number | boolean>): void => {
+    try {
+      rawReport(name, data);
+    } catch {
+      // Isolate telemetry errors so mobile shell activation never fails.
+    }
+  };
   const parent = opts.parent ?? doc.body;
   const canvas = opts.canvas;
   const undo: Array<() => void> = [];
@@ -173,11 +203,26 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
   });
 
   // Page styles: no overscroll, no selection, no callout, no tap highlight, no double-tap zoom.
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = CSS;
-  doc.head.append(style);
-  undo.push(() => style.remove());
+  // Ref-counted so concurrent or re-installed shells never duplicate #aw-mobile-shell or strip styles early.
+  let style = doc.getElementById(STYLE_ID);
+  if (!style) {
+    style = doc.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = CSS;
+    style.dataset.refCount = '0';
+    doc.head.append(style);
+  }
+  const prevStyleRefs = Number.parseInt(style.dataset.refCount ?? '0', 10);
+  style.dataset.refCount = String(
+    (Number.isFinite(prevStyleRefs) && prevStyleRefs > 0 ? prevStyleRefs : 0) + 1,
+  );
+  const ownedStyle = style;
+  undo.push(() => {
+    const cur = Number.parseInt(ownedStyle.dataset.refCount ?? '1', 10);
+    const next = Math.max(0, (Number.isFinite(cur) ? cur : 1) - 1);
+    if (next === 0) ownedStyle.remove();
+    else ownedStyle.dataset.refCount = String(next);
+  });
   canvas.classList.add('aw-mobile-canvas');
   undo.push(() => canvas.classList.remove('aw-mobile-canvas'));
 
@@ -271,12 +316,19 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     if (sentinel && !sentinel.released) return Promise.resolve('ok');
     if (pendingWake) return pendingWake;
     const wl = win.navigator?.wakeLock;
-    if (!wl) return Promise.resolve('unsupported');
-    pendingWake = wl.request('screen').then(
+    if (!wl || typeof wl.request !== 'function') return Promise.resolve('unsupported');
+    let req: unknown;
+    try {
+      req = wl.request('screen');
+    } catch {
+      return Promise.resolve('refused');
+    }
+    if (!isThenable(req)) return Promise.resolve('refused');
+    pendingWake = Promise.resolve(req as PromiseLike<SentinelLike>).then(
       (s) => {
         pendingWake = undefined;
         if (disposed) {
-          void s.release().catch(() => {});
+          safeReleaseSentinel(s);
           return 'skipped';
         }
         sentinel = s;
@@ -300,7 +352,7 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
   undo.push(() => {
     wantWake = false;
     disposed = true;
-    void sentinel?.release().catch(() => {});
+    safeReleaseSentinel(sentinel);
     sentinel = undefined;
   });
 
@@ -317,21 +369,25 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     if (starting) return starting;
     // Everything that needs the tap's user activation is called before the first await.
     const root = doc.documentElement;
-    const fsCall: Promise<StartResult> = root.requestFullscreen
-      ? root.requestFullscreen({ navigationUI: 'hide' }).then(
-          () => 'ok' as const,
-          () => 'refused' as const,
-        )
-      : Promise.resolve('unsupported' as const);
+    let fsCall: Promise<StartResult> = Promise.resolve('unsupported');
+    if (typeof root?.requestFullscreen === 'function') {
+      try {
+        const res = root.requestFullscreen({ navigationUI: 'hide' });
+        fsCall = isThenable(res)
+          ? Promise.resolve(res).then(
+              () => 'ok' as const,
+              () => 'refused' as const,
+            )
+          : Promise.resolve('ok');
+      } catch {
+        fsCall = Promise.resolve('refused');
+      }
+    }
     let audioCall: Promise<StartResult> = Promise.resolve('skipped');
     if (opts.startAudio) {
       try {
         const r = opts.startAudio();
-        if (
-          r !== null &&
-          (typeof r === 'object' || typeof r === 'function') &&
-          typeof (r as PromiseLike<unknown>).then === 'function'
-        ) {
+        if (isThenable(r)) {
           audioCall = Promise.resolve(r).then(
             () => 'ok' as const,
             () => 'refused' as const,
@@ -346,38 +402,48 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
     wantWake = true;
     const wakeCall = acquireWake();
     starting = (async () => {
-      const fullscreen = await fsCall;
-      // The orientation lock needs full screen first.
-      let orientation: StartResult = 'unsupported';
-      const lock = win.screen?.orientation?.lock;
-      if (disposed) {
-        orientation = 'skipped';
-      } else if (lock && fullscreen === 'ok') {
-        orientation = await lock.call(win.screen?.orientation, 'landscape').then(
-          () => 'ok' as const,
-          () => 'refused' as const,
-        );
-      } else if (lock) {
-        orientation = 'skipped';
-      }
-      const [wakeLock, audio] = await Promise.all([wakeCall, audioCall]);
-      const results: Record<MobileFeature, StartResult> = {
-        fullscreen,
-        orientation,
-        wakeLock,
-        audio,
-      };
-      starting = undefined;
-      if (disposed) return results;
-      for (const [feature, result] of Object.entries(results)) {
-        if (result === 'refused' || result === 'unsupported') {
-          report('mobile.refused', { feature, result });
+      try {
+        const fullscreen = await fsCall;
+        // The orientation lock needs full screen first.
+        let orientation: StartResult = 'unsupported';
+        const lock = win.screen?.orientation?.lock;
+        if (disposed) {
+          orientation = 'skipped';
+        } else if (typeof lock === 'function' && fullscreen === 'ok') {
+          try {
+            const res = lock.call(win.screen?.orientation, 'landscape');
+            orientation = isThenable(res)
+              ? await Promise.resolve(res).then(
+                  () => 'ok' as const,
+                  () => 'refused' as const,
+                )
+              : 'ok';
+          } catch {
+            orientation = 'refused';
+          }
+        } else if (typeof lock === 'function') {
+          orientation = 'skipped';
         }
+        const [wakeLock, audio] = await Promise.all([wakeCall, audioCall]);
+        const results: Record<MobileFeature, StartResult> = {
+          fullscreen,
+          orientation,
+          wakeLock,
+          audio,
+        };
+        if (disposed) return results;
+        for (const [feature, result] of Object.entries(results)) {
+          if (result === 'refused' || result === 'unsupported') {
+            report('mobile.refused', { feature, result });
+          }
+        }
+        report('mobile.started', { ...results });
+        // A refused request fires no fullscreenchange: offer the button again from here too.
+        refreshFullButton();
+        return results;
+      } finally {
+        starting = undefined;
       }
-      report('mobile.started', { ...results });
-      // A refused request fires no fullscreenchange: offer the button again from here too.
-      refreshFullButton();
-      return results;
     })();
     return starting;
   };
@@ -417,7 +483,13 @@ export function installMobileShell(doc: Document, opts: MobileShellOptions): Mob
   return {
     start,
     dispose() {
-      for (const u of undo.splice(0).reverse()) u();
+      for (const u of undo.splice(0).reverse()) {
+        try {
+          u();
+        } catch {
+          // Isolate teardown throws so remaining viewport, style, and listener cleanups run.
+        }
+      }
     },
   };
 }

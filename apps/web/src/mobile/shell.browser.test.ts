@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import mobileFlag, { wantsMobileShell } from '../flags/mobile-shell.ts';
 import {
   installMobileShell,
+  isCoarsePointer,
   MOBILE_VIEWPORT,
   type MobileShell,
   type MobileWindow,
@@ -412,6 +413,63 @@ describe('mobile shell', () => {
     await Promise.resolve();
     expect(lateSentinel.released).toBe(true);
     expect(events).toEqual([]);
+  });
+
+  it('survives sync throws/non-thenables in fullscreen/orientation/wakeLock, nullish matchMedia, ref-counted CSS & throwing dispose (#2064)', async () => {
+    // 1. isCoarsePointer nullish / null-return / throwing matchMedia
+    expect(isCoarsePointer(null)).toBe(false);
+    expect(isCoarsePointer({ matchMedia: () => null as unknown as { matches: boolean } })).toBe(
+      false,
+    );
+    expect(
+      isCoarsePointer({
+        matchMedia: () => {
+          throw new Error('blocked');
+        },
+      }),
+    ).toBe(false);
+
+    // 2. Sync throws in requestFullscreen / orientation.lock / wakeLock.request + throwing report
+    const phone = fakePhone();
+    const syncThrowFs = vi
+      .spyOn(document.documentElement, 'requestFullscreen')
+      .mockImplementation(() => {
+        throw new Error('sync fs error');
+      });
+    phone.wakeRequest.mockImplementationOnce(() => {
+      throw new Error('sync wake error');
+    });
+    const badShell = installMobileShell(document, {
+      canvas,
+      win: phone.win,
+      report: () => {
+        throw new Error('telemetry failure');
+      },
+    });
+    const res1 = await badShell.start();
+    expect(res1.fullscreen).toBe('refused');
+    expect(res1.wakeLock).toBe('refused');
+
+    // Sync throw in orientation.lock must NOT permanently wedge starting
+    syncThrowFs.mockImplementationOnce(() => Promise.resolve());
+    phone.orientation.lock.mockImplementationOnce(() => {
+      throw new Error('sync orientation error');
+    });
+    const res2 = await badShell.start();
+    expect(res2.fullscreen).toBe('ok');
+    expect(res2.orientation).toBe('refused');
+
+    // 3. Ref-counted #aw-mobile-shell style: second shell survives disposal of first
+    const secondCanvas = document.createElement('canvas');
+    document.body.append(secondCanvas);
+    const secondShell = installMobileShell(document, { canvas: secondCanvas, win: phone.win });
+    expect(document.querySelectorAll('#aw-mobile-shell')).toHaveLength(1);
+    badShell.dispose();
+    expect(document.getElementById('aw-mobile-shell')).not.toBeNull();
+    secondShell.dispose();
+    expect(document.getElementById('aw-mobile-shell')).toBeNull();
+    secondCanvas.remove();
+    syncThrowFs.mockRestore();
   });
 });
 
