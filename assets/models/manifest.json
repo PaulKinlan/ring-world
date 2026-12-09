@@ -185,6 +185,51 @@
       ]
     },
     {
+      "id": "ruin/lore-obelisk",
+      "kind": "ruin",
+      "file": "ruin/lore-obelisk/lore-obelisk.23453070.glb",
+      "bytes": 204088,
+      "vertexCount": 6439,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 13284,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 13284,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 22284,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.1946122646331787,
+          0,
+          -1.9775270223617554
+        ],
+        "max": [
+          2.1946122646331787,
+          11.5,
+          1.9775270223617554
+        ],
+        "radius": 11.500011444091797
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/plinth-1",
       "kind": "ruin",
       "file": "ruin/plinth-1/plinth-1.dd1ddf4e.glb",
@@ -463,6 +508,51 @@
         "trim",
         "stone",
         "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/transit-portal",
+      "kind": "station",
+      "file": "station/transit-portal/transit-portal.b12813fa.glb",
+      "bytes": 260692,
+      "vertexCount": 7552,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 21048,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 21048,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 36048,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -9,
+          0,
+          -3.200000047683716
+        ],
+        "max": [
+          9,
+          16,
+          3.200000047683716
+        ],
+        "radius": 16.132034301757812
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
         "glass"
       ]
     }
