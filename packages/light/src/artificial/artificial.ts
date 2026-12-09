@@ -17,7 +17,7 @@ import {
   safeFract,
   safeHalfWidthOverR,
   safeNonNeg,
-  safeRadiusM,
+  writeLocalSunDir,
 } from '../sanitize.ts';
 
 /** Number of discrete emitter / power-rail segments around the ring (fits exact in f32 mantissa). */
@@ -376,11 +376,8 @@ export function artificialLightInto(
   const localFrac = safeFract(dayPhase - safeS);
   const delta = (localFrac - 0.5) * TWO_PI; // 0 at local noon, +-pi at midnight
   const q = TRACK_SUN_RADIUS_OVER_R;
-  const uOverR = safeFinite(u, 0) / safeRadiusM(spec.radiusM);
   const vx = q * dsin(delta);
-  const vy = -uOverR;
   const vz = 1 - q * dcos(delta);
-  const invLen = 1 / dsqrt(Math.max(1e-12, vx * vx + vy * vy + vz * vz));
 
   const beam = smoothstep(TRACK_BEAM_LO, TRACK_BEAM_HI, dcos(delta));
   const sunSNorm = fract(dayPhase + 0.5);
@@ -392,9 +389,7 @@ export function artificialLightInto(
   const skyLight =
     NIGHT_SKY_FLOOR + (1 - NIGHT_SKY_FLOOR) * clamp(0.75 * sunVisible + 0.25 * tw, 0, 1);
 
-  out.sunDirLocal[0] = vx * invLen + 0;
-  out.sunDirLocal[1] = vy * invLen + 0;
-  out.sunDirLocal[2] = vz * invLen;
+  writeLocalSunDir(vx, u, spec.radiusM, vz, out.sunDirLocal);
   out.sunVisible = sunVisible;
   out.skyLight = skyLight;
   return out;
