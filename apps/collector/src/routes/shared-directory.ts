@@ -91,6 +91,18 @@ function parsePositiveLimit(raw: string | null): number | null {
   return Math.min(MAX_DIRECTORY_LIMIT, n);
 }
 
+function isMissingTableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (/no such table/i.test(msg)) return true;
+  const cause =
+    err instanceof Error && 'cause' in err ? (err as { cause?: unknown }).cause : undefined;
+  if (cause !== undefined) {
+    const causeMsg = cause instanceof Error ? cause.message : String(cause ?? '');
+    if (/no such table/i.test(causeMsg)) return true;
+  }
+  return false;
+}
+
 async function safeAll<T>(
   db: D1Database,
   sql: string,
@@ -100,8 +112,9 @@ async function safeAll<T>(
     const stmt = params.length > 0 ? db.prepare(sql).bind(...params) : db.prepare(sql);
     const res = await stmt.all<T>();
     return Array.isArray(res.results) ? res.results : [];
-  } catch {
-    return [];
+  } catch (err) {
+    if (isMissingTableError(err)) return [];
+    throw err;
   }
 }
 
@@ -115,8 +128,9 @@ async function safeFirstCount(
     const res = await stmt.all<CountRow>();
     const val = res.results?.[0]?.cnt;
     return typeof val === 'number' && Number.isFinite(val) ? val : 0;
-  } catch {
-    return 0;
+  } catch (err) {
+    if (isMissingTableError(err)) return 0;
+    throw err;
   }
 }
 
@@ -249,7 +263,40 @@ export async function handleSharedDirectory(request: Request, env: Env): Promise
   }
 
   const db = worldDb(env);
-  const allEntries = db ? await queryDirectoryEntries(db) : [];
+  if (!db) {
+    if (request.method === 'HEAD') {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    const empty: SharedDirectoryResponse = { worlds: [], totalActiveRings: 0, limit };
+    const res = json(empty, 200);
+    res.headers.set('Cache-Control', 'no-store');
+    return res;
+  }
+
+  let allEntries: SharedDirectoryWorldEntry[];
+  try {
+    allEntries = await queryDirectoryEntries(db);
+  } catch {
+    if (request.method === 'HEAD') {
+      return new Response(null, {
+        status: 503,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    const errRes = json({ error: 'service_unavailable' }, 503);
+    errRes.headers.set('Cache-Control', 'no-store');
+    return errRes;
+  }
+
   const body: SharedDirectoryResponse = {
     worlds: allEntries.slice(0, limit),
     totalActiveRings: allEntries.length,

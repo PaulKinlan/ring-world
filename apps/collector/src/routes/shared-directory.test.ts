@@ -392,3 +392,127 @@ describe('Shared-Worlds Directory & Admin Summary live workerd + D1 E2E', () => 
     expect(sumJson.topAgents[0]?.authorId).toBe('agent:claude:dir-scout');
   });
 });
+
+describe('Shared-Worlds Directory & Admin Summary D1 fail-closed regressions (#2654)', () => {
+  it('returns Cache-Control: no-store for unbound DB on GET and HEAD /_/w/directory', async () => {
+    const unboundEnv = makeEnv(undefined, 'dev');
+    const getRes = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory'),
+      unboundEnv,
+    );
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(await getRes.json()).toEqual({ worlds: [], totalActiveRings: 0, limit: 20 });
+
+    const headRes = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory', { method: 'HEAD' }),
+      unboundEnv,
+    );
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  it('degrades gracefully ONLY for missing-table errors while failing closed on real D1 outages', async () => {
+    // 1. Missing table (older DB with world_ops only, missing shared_edit_ops) still degrades cleanly.
+    const raw = new DatabaseSync(':memory:');
+    raw.exec(sharedWorldSql);
+    raw
+      .prepare(
+        `INSERT INTO world_ops
+           (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'legacy-ring',
+        0,
+        0,
+        'cairn',
+        'place',
+        'c1',
+        'op1',
+        'human-1',
+        'human',
+        1,
+        1000,
+        0,
+        '{}',
+      );
+
+    const makeLegacyStmt = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
+      ({
+        bind(...values: unknown[]) {
+          return makeLegacyStmt(sql, values as SQLInputValue[]);
+        },
+        async all<T>() {
+          const results = raw.prepare(sql).all(...params) as T[];
+          return { results, success: true, meta: { changes: 0 } };
+        },
+      }) as unknown as D1PreparedStatement;
+    const legacyDb = { prepare: (sql: string) => makeLegacyStmt(sql) } as unknown as D1Database;
+    const legacyEnv = makeEnv(legacyDb, 'dev');
+
+    const legacyDir = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory'),
+      legacyEnv,
+    );
+    expect(legacyDir.status).toBe(200);
+    expect(legacyDir.headers.get('Cache-Control')).toBe('public, max-age=15');
+    const legacyBody = (await legacyDir.json()) as SharedDirectoryResponse;
+    expect(legacyBody.totalActiveRings).toBe(1);
+    expect(legacyBody.worlds[0]?.ringKey).toBe('legacy-ring');
+
+    const legacyAdmin = await handleAdminWorldSummary(
+      new Request('https://arcward.app/admin/api/world/summary'),
+      legacyEnv,
+      2000,
+    );
+    expect(legacyAdmin.status).toBe(200);
+    expect(((await legacyAdmin.json()) as AdminWorldSummaryResponse).totalWorldOps).toBe(1);
+
+    // 2. Real D1 outage (timeout / locked DB) fails closed: 503 no-store on /_/w/directory, 500 on /admin/api/world/summary.
+    const brokenDb = {
+      prepare() {
+        return {
+          bind() {
+            return this;
+          },
+          async all() {
+            throw new Error('D1_ERROR: database is locked (transient outage)');
+          },
+        };
+      },
+    } as unknown as D1Database;
+    const brokenEnv = makeEnv(brokenDb, 'dev');
+
+    const getBroken = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory'),
+      brokenEnv,
+    );
+    expect(getBroken.status).toBe(503);
+    expect(getBroken.headers.get('Cache-Control')).toBe('no-store');
+    expect(await getBroken.json()).toEqual({ error: 'service_unavailable' });
+
+    const headBroken = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory', { method: 'HEAD' }),
+      brokenEnv,
+    );
+    expect(headBroken.status).toBe(503);
+    expect(headBroken.headers.get('Cache-Control')).toBe('no-store');
+
+    await expect(
+      handleAdminWorldSummary(
+        new Request('https://arcward.app/admin/api/world/summary'),
+        brokenEnv,
+        2000,
+      ),
+    ).rejects.toThrow(/database is locked/);
+
+    const routedAdminBroken = await handleAdmin(
+      new Request('https://arcward.app/admin/api/world/summary'),
+      brokenEnv,
+    );
+    expect(routedAdminBroken.status).toBe(500);
+    expect(routedAdminBroken.headers.get('Cache-Control')).toBe('no-store');
+    expect(routedAdminBroken.headers.get('X-Robots-Tag')).toBe('noindex');
+  });
+});
