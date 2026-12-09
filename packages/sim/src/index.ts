@@ -530,6 +530,25 @@ export {
   waterEnabled,
 } from './water/state.ts';
 export {
+  createTerminatorMicroclimateSample,
+  evaluateTerminatorMicroclimateInto,
+} from './weather-terminator/field.ts';
+export {
+  getTerminatorWeatherState,
+  setTerminatorWeatherClimateProvider,
+  stepTerminatorWeather,
+  terminatorWeatherEnabled,
+} from './weather-terminator/state.ts';
+export {
+  DEFAULT_TERMINATOR_WEATHER_TUNING,
+  TERMINATOR_WEATHER_FLAG,
+  type TerminatorClimateProvider,
+  type TerminatorMicroclimateOptions,
+  type TerminatorMicroclimateSample,
+  type TerminatorWeatherPhase,
+  type TerminatorWeatherTuning,
+} from './weather-terminator/types.ts';
+export {
   CRAFT_TELEMETRY_EVERY,
   type SimWorkerHandle,
   startSimWorker,
