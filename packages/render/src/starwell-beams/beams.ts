@@ -1,6 +1,7 @@
 // Deterministic Starwell optical beam coordinate packing & constants
 // (`?flags=starwell-beams`, order 356, Refs #736). Zero GPU API dependencies.
 import { deltaPosS, PASS_ORDER, type RingPos } from '@arcward/core';
+import { packStarwellBeamsWasm } from './wasm/runtime.ts';
 
 export const STARWELL_BEAMS_FLAG = 'starwell-beams';
 export const STARWELL_BEAMS_PASS_ORDER = PASS_ORDER.clouds + 46; // 356, < PASS_ORDER.resolve (800)
@@ -68,10 +69,11 @@ export function starwellKindToId(kind: unknown): number {
 }
 
 /**
+ * Pure TypeScript reference implementation of `packStarwellBeamsInto`.
  * Packs up to `MAX_STARWELL_BEAMS` optical shafts in float64-wrapped ring coordinates without
  * heap allocation, returning active beam instance count (`0` when empty or vacuum).
  */
-export function packStarwellBeamsInto(
+export function packStarwellBeamsIntoTs(
   uniformOut: Float32Array,
   storageOut: Float32Array,
   beams: readonly StarwellBeamRenderInput[],
@@ -142,4 +144,51 @@ export function packStarwellBeamsInto(
   writeNormalizedVec(camUp[0], camUp[1], camUp[2], 0, 0, 1, uniformOut, 8, safeAir);
 
   return count;
+}
+
+/**
+ * WASM-accelerated Starwell optical beam packer with automatic pure-TS fallback.
+ * Packs up to `MAX_STARWELL_BEAMS` optical shafts in float64-wrapped ring coordinates without
+ * heap allocation, returning active beam instance count (`0` when empty or vacuum).
+ */
+export function packStarwellBeamsInto(
+  uniformOut: Float32Array,
+  storageOut: Float32Array,
+  beams: readonly StarwellBeamRenderInput[],
+  viewPos: Pick<RingPos, 'ts0' | 's' | 'u' | 'h'>,
+  circumferenceM: number,
+  timeS: number,
+  reducedMotion: boolean,
+  camRight: readonly [number, number, number],
+  camUp: readonly [number, number, number],
+  skyLight: number,
+  airDensity: number,
+): number {
+  const wasmCount = packStarwellBeamsWasm(
+    uniformOut,
+    storageOut,
+    beams,
+    viewPos,
+    circumferenceM,
+    timeS,
+    reducedMotion,
+    camRight,
+    camUp,
+    skyLight,
+    airDensity,
+  );
+  if (wasmCount !== null) return wasmCount;
+  return packStarwellBeamsIntoTs(
+    uniformOut,
+    storageOut,
+    beams,
+    viewPos,
+    circumferenceM,
+    timeS,
+    reducedMotion,
+    camRight,
+    camUp,
+    skyLight,
+    airDensity,
+  );
 }
