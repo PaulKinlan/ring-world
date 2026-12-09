@@ -90,32 +90,37 @@ const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1312
 
 const WATER_LEVEL_M = 0;
 
-const GC_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
-const GC_PARAMS_WIND_HOOKED =
-  '  wind: vec4<f32>,\n  prevWind: vec4<f32>,\n  windOrigin: vec4<f32>,';
 const GC_POS_ANCHOR = '  @builtin(position) pos: vec4<f32>,';
 const GC_POS_INVARIANT = '  @invariant @builtin(position) pos: vec4<f32>,';
 const GC_WIND_ANCHOR = [
-  '  let dsCam = bladeCamS + localS;',
-  '  let duCam = bladeCamU + localU;',
-  '  let wpH = groundH + slopeLift + localH;',
+  '  let dsCam = select(bladeCamS + localS, pollenDsCam, isPollen);',
+  '  let duCam = select(bladeCamU + localU, pollenDuCam, isPollen);',
+  '  let wpH = select(groundH + slopeLift + localH, pollenWpH, isPollen);',
 ].join('\n');
 const GC_WIND_HOOKED = [
   '  let windDist2 = rootCamS * rootCamS + rootCamU * rootCamU;',
   '  var sharedWind = vec3<f32>(0.0);',
-  '  if (lv > 0.0 && bladeHeight > 0.0 && windDist2 <= 2304.0) {',
+  '  if (!isPollen && motionScale > 0.0 && lv > 0.0 && bladeHeight > 0.0 && windDist2 <= 2304.0) {',
   '    let windWorldSU = (params.windOrigin.xy + frame.originToCamera.xy) + vec2<f32>(bladeCamS, bladeCamU);',
-  '    sharedWind = windBladeDisplacement(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind);',
+  '    sharedWind = windBladeDisplacement(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind) * (motionScale * select(1.0, 0.08, isLitter));',
   '  }',
-  '  let dsCam = bladeCamS + localS + sharedWind.x;',
-  '  let duCam = bladeCamU + localU + sharedWind.y;',
-  '  let wpH = groundH + slopeLift + localH + sharedWind.z;',
+  '  let dsCam = select(bladeCamS + localS + sharedWind.x, pollenDsCam, isPollen);',
+  '  let duCam = select(bladeCamU + localU + sharedWind.y, pollenDuCam, isPollen);',
+  '  let wpH = select(groundH + slopeLift + localH + sharedWind.z, pollenWpH, isPollen);',
 ].join('\n');
 const GC_LIT_BEGIN_MARKER = '  // @gc-lit-begin';
 const GC_LIT_END_MARKER = '  // @gc-lit-end';
 const GC_FOLIAGE_BEGIN_MARKER = '// @gc-foliage-begin';
 const GC_FOLIAGE_END_MARKER = '// @gc-foliage-end';
 const GC_LIT_BLOCK_HOOKED = [
+  '  if (ao < 0.0) {',
+  '    let shimmer = -ao;',
+  '    let backDot = max(-dot(V, L), 0.0);',
+  '    let forwardMie = backDot * backDot;',
+  '    let sh = shadowAt(in.camRelPos, vec3<f32>(0.0, 0.0, 1.0));',
+  '    let pollenLit = in.col * sunCol * (sunVis * (0.45 + 0.95 * sh) * (0.95 + 1.45 * forwardMie) * shimmer);',
+  '    return vec4<f32>(pollenLit, 1.0);',
+  '  }',
   '  let invScreen = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5);',
   '  let screenUv = in.pos.xy * invScreen;',
   '  let occ = ambientAt(screenUv, 1.0, distM);',
@@ -223,6 +228,12 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
 
   let cellSeed = inst.packed.z;
   let angleU = f32(inst.packed.w & 0xffffu) * (1.0 / 65535.0);
+  let microKind = (inst.packed.w >> 24u) & 0xffu;
+  let isReed = microKind == 1u;
+  let isLitter = microKind == 2u;
+  let isPollen = microKind == 3u;
+  let motionScale = params.windOrigin.z;
+  let driftT = params.windOrigin.w * motionScale;
 
   let bladeIdx = in.bladeVert.x;
   let lv = in.bladeVert.y;
@@ -237,7 +248,8 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   let facing = vec2<f32>(cos(bAngle), sin(bAngle));
   let across = vec2<f32>(-facing.y, facing.x);
 
-  let spreadR = radialScale * (0.04 + 0.09 * br1);
+  let spreadMul = select(select(1.0, 0.62, isReed), 2.05, isLitter);
+  let spreadR = radialScale * (0.04 + 0.09 * br1) * spreadMul;
   const COS_09: f32 = 0.62160997;
   const SIN_09: f32 = 0.78332691;
   let rootOffset = vec2<f32>(
@@ -250,11 +262,21 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   let bladeU = bladeCamU + frame.originToCamera.y;
 
   let bladeHeight = cellHeightM * mix(0.68, 1.16, br1);
-  let w = baseWidthM * (1.0 - lv * 0.88);
+  var w = baseWidthM * (1.0 - lv * 0.88);
+  if (isReed) {
+    w = baseWidthM * (1.0 - lv * 0.78 + 0.25 * smoothstep(0.74, 0.96, lv));
+  } else if (isLitter) {
+    w = baseWidthM * (0.45 + 0.85 * sin(lv * 3.14159265));
+  }
   let baseLocalS = across.x * side * w;
   let baseLocalU = across.y * side * w;
   let lv2 = lv * lv;
-  let localH = -0.02 + lv * bladeHeight * (1.0 - 0.24 * lv2 * (0.55 + 0.55 * br0));
+  var localH = -0.02 + lv * bladeHeight * (1.0 - 0.24 * lv2 * (0.55 + 0.55 * br0));
+  if (isReed) {
+    localH = -0.02 + lv * bladeHeight * (1.0 - 0.16 * lv2 * (0.45 + 0.45 * br0));
+  } else if (isLitter) {
+    localH = -0.006 + lv * bladeHeight * (0.48 - 0.34 * lv2) + (1.0 - abs(side)) * 0.008;
+  }
   let slopeLift = dot(slope, rootOffset);
 
   var windDisp: f32 = 0.0;
@@ -262,9 +284,9 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   var pWindDisp: f32 = 0.0;
   var pSharedWind = vec3<f32>(0.0);
   let windDist2 = rootCamS * rootCamS + rootCamU * rootCamU;
-  let evalPrevWind = abs(params.worldParams.w) > 1e-6 && windDist2 <= 784.0;
-  if (lv > 0.0) {
-    let windStr = params.worldParams.y;
+  let evalPrevWind = motionScale > 0.0 && abs(params.worldParams.w) > 1e-6 && windDist2 <= 784.0;
+  if (lv > 0.0 && !isPollen) {
+    let windStr = params.worldParams.y * motionScale;
     var swayOsc = 0.0;
     if (windStr > 1e-5) {
       let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
@@ -273,10 +295,16 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
       let flutter = cos(windArg.z) * 0.2;
       swayOsc = (wave * 0.22 + flutter * 0.08) * windStr;
     }
-    windDisp = (0.24 + 0.22 * br0 + swayOsc) * lv2 * bladeHeight;
+    if (isLitter) {
+      windDisp = (1.65 + 0.95 * br0 + swayOsc * 0.08) * lv * bladeHeight;
+    } else if (isReed) {
+      windDisp = (0.08 + 0.14 * br0) * lv2 * bladeHeight + (0.20 + swayOsc * 0.92) * lv2 * lv * bladeHeight;
+    } else {
+      windDisp = (0.24 + 0.22 * br0 + swayOsc) * lv2 * bladeHeight;
+    }
 
     if (evalPrevWind) {
-      let pWindStr = params.prevWind.w;
+      let pWindStr = params.prevWind.w * motionScale;
       var pSwayOsc = 0.0;
       if (pWindStr > 1e-5) {
         let pWindArg = params.prevWind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
@@ -285,25 +313,56 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
         let pFlutter = cos(pWindArg.z) * 0.2;
         pSwayOsc = (pWave * 0.22 + pFlutter * 0.08) * pWindStr;
       }
-      pWindDisp = (0.24 + 0.22 * br0 + pSwayOsc) * lv2 * bladeHeight;
+      if (isLitter) {
+        pWindDisp = (1.65 + 0.95 * br0 + pSwayOsc * 0.08) * lv * bladeHeight;
+      } else if (isReed) {
+        pWindDisp = (0.08 + 0.14 * br0) * lv2 * bladeHeight + (0.20 + pSwayOsc * 0.92) * lv2 * lv * bladeHeight;
+      } else {
+        pWindDisp = (0.24 + 0.22 * br0 + pSwayOsc) * lv2 * bladeHeight;
+      }
     }
 
-    if (bladeHeight > 0.0 && windDist2 <= 2304.0) {
+    if (motionScale > 0.0 && bladeHeight > 0.0 && windDist2 <= 2304.0) {
       let windWorldSU = (params.windOrigin.xy + frame.originToCamera.xy) + vec2<f32>(bladeCamS, bladeCamU);
       let gcWindSample = windAt(windWorldSU, frame.wind);
-      sharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind, gcWindSample);
+      let swMul = motionScale * select(1.0, 0.08, isLitter);
+      sharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind, gcWindSample) * swMul;
       if (evalPrevWind) {
         let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);
-        pSharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, pFrameWind, gcWindSample);
+        pSharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, pFrameWind, gcWindSample) * swMul;
       }
     }
   }
 
+  var pollenDsCam: f32 = 0.0;
+  var pollenDuCam: f32 = 0.0;
+  var pollenWpH: f32 = 0.0;
+  var pollenPhase: f32 = 0.0;
+  var driftS: f32 = 0.0;
+  var driftU: f32 = 0.0;
+  var driftH: f32 = 0.0;
+  if (isPollen) {
+    let mHash = hashU32(bHash ^ 0x27d4eb2fu);
+    pollenPhase = hashToUnit(mHash) * TAU;
+    let mOffS = (br0 - 0.5) * 0.90;
+    let mOffU = (br1 - 0.5) * 0.90;
+    let mBaseH = cellHeightM * mix(0.45, 1.15, hashToUnit(hashU32(mHash ^ 0x517cc1b7u)));
+    driftS = sin(driftT * 0.55 + pollenPhase) * 0.22 * motionScale;
+    driftU = cos(driftT * 0.43 + pollenPhase * 1.31) * 0.22 * motionScale;
+    driftH = sin(driftT * 0.38 + pollenPhase * 0.73) * 0.14 * motionScale;
+    let fleckR = baseWidthM * mix(0.75, 1.25, br1);
+    let fy = lv * 2.0 - 1.0;
+    let fx = side * (1.0 - abs(fy) * 0.75);
+    pollenDsCam = rootCamS + mOffS + driftS + across.x * fx * fleckR;
+    pollenDuCam = rootCamU + mOffU + driftU + across.y * fx * fleckR;
+    pollenWpH = groundH + mBaseH + driftH + fy * fleckR;
+  }
+
   let localS = baseLocalS + facing.x * windDisp;
   let localU = baseLocalU + facing.y * windDisp;
-  let dsCam = bladeCamS + localS + sharedWind.x;
-  let duCam = bladeCamU + localU + sharedWind.y;
-  let wpH = groundH + slopeLift + localH + sharedWind.z;
+  let dsCam = select(bladeCamS + localS + sharedWind.x, pollenDsCam, isPollen);
+  let duCam = select(bladeCamU + localU + sharedWind.y, pollenDuCam, isPollen);
+  let wpH = select(groundH + slopeLift + localH + sharedWind.z, pollenWpH, isPollen);
 
   let camH = frame.cameraRing.z;
   let invR = 1.0 / max(1000.0, frame.ring.x);
@@ -322,15 +381,30 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   );
 
   var prevCamRelPos = camRelPos;
-  if (evalPrevWind && lv > 0.0) {
-    let dDsR = ((facing.x * pWindDisp + pSharedWind.x) - (facing.x * windDisp + sharedWind.x)) * (1.0 - wpH * invR);
-    let dDu = (facing.y * pWindDisp + pSharedWind.y) - (facing.y * windDisp + sharedWind.y);
-    let dH = pSharedWind.z - sharedWind.z;
-    prevCamRelPos = camRelPos + vec3<f32>(
-      dDsR * cosTheta - dH * sinTheta,
-      dDu,
-      dDsR * sinTheta + dH * cosTheta,
-    );
+  if (evalPrevWind) {
+    if (isPollen) {
+      let prevDriftT = (params.windOrigin.w - params.worldParams.w) * motionScale;
+      let pDriftS = sin(prevDriftT * 0.55 + pollenPhase) * 0.22 * motionScale;
+      let pDriftU = cos(prevDriftT * 0.43 + pollenPhase * 1.31) * 0.22 * motionScale;
+      let pDriftH = sin(prevDriftT * 0.38 + pollenPhase * 0.73) * 0.14 * motionScale;
+      let dDsR = (pDriftS - driftS) * (1.0 - wpH * invR);
+      let dDu = pDriftU - driftU;
+      let dH = pDriftH - driftH;
+      prevCamRelPos = camRelPos + vec3<f32>(
+        dDsR * cosTheta - dH * sinTheta,
+        dDu,
+        dDsR * sinTheta + dH * cosTheta,
+      );
+    } else if (lv > 0.0) {
+      let dDsR = ((facing.x * pWindDisp + pSharedWind.x) - (facing.x * windDisp + sharedWind.x)) * (1.0 - wpH * invR);
+      let dDu = (facing.y * pWindDisp + pSharedWind.y) - (facing.y * windDisp + sharedWind.y);
+      let dH = pSharedWind.z - sharedWind.z;
+      prevCamRelPos = camRelPos + vec3<f32>(
+        dDsR * cosTheta - dH * sinTheta,
+        dDu,
+        dDsR * sinTheta + dH * cosTheta,
+      );
+    }
   }
 
   let bladeLocalN = vec3<f32>(
@@ -340,7 +414,8 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   ) * select(1.0558643, 1.0209383, abs(side) > 0.5);
   let tLen2 = 1.0 + dot(slope, slope);
   let terrainLocalN = vec3<f32>(-slope.x, -slope.y, 1.0) * inverseSqrt(tLen2);
-  let rawBlendedN = mix(bladeLocalN, terrainLocalN, 0.55);
+  let nBlend = select(0.55, 0.80, isLitter);
+  let rawBlendedN = mix(bladeLocalN, terrainLocalN, nBlend);
   let blendedLocalN = rawBlendedN * inverseSqrt(max(dot(rawBlendedN, rawBlendedN), 1e-8));
   let worldN = vec3<f32>(
     blendedLocalN.x * cosTheta - blendedLocalN.z * sinTheta,
@@ -406,7 +481,6 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
 /** Composes groundcover.wgsl with invariant clip position and the 4 M1.5 hooks (`vs` + `fs`). */
 export function buildGroundCoverShaderWgsl(): string {
   for (const [label, anchor] of [
-    ['params wind', GC_PARAMS_WIND_ANCHOR],
     ['position output', GC_POS_ANCHOR],
     ['wind hook', GC_WIND_ANCHOR],
     ['lighting hook start', GC_LIT_BEGIN_MARKER],
@@ -426,7 +500,6 @@ export function buildGroundCoverShaderWgsl(): string {
     GC_LIT_BLOCK_HOOKED +
     groundcoverWgsl.slice(litEnd + GC_LIT_END_MARKER.length);
   const hooked = withLit
-    .replace(GC_PARAMS_WIND_ANCHOR, GC_PARAMS_WIND_HOOKED)
     .replace(GC_POS_ANCHOR, GC_POS_INVARIANT)
     .replace(GC_WIND_ANCHOR, GC_WIND_HOOKED);
   return composeWgsl(
@@ -446,9 +519,7 @@ export function buildGroundCoverPrepassShaderWgsl(): string {
   if (vsIdx < 0) {
     throw new Error('groundcover.wgsl @vertex anchor not found');
   }
-  const prepassPrelude = groundcoverWgsl
-    .slice(0, vsIdx)
-    .replace(GC_PARAMS_WIND_ANCHOR, GC_PARAMS_WIND_HOOKED);
+  const prepassPrelude = groundcoverWgsl.slice(0, vsIdx);
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
@@ -505,6 +576,8 @@ export interface GroundCoverPassOptions {
   enabled?: boolean;
   /** Wind sway multiplier (default 1.0). */
   windStrength?: number;
+  /** Freeze blade sway & floating sunlit pollen drift for `prefers-reduced-motion` (default false). */
+  reducedMotion?: boolean;
 }
 
 export interface GroundCoverPassStats {
@@ -617,6 +690,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #quality: Quality;
   #enabled: boolean;
   #windStrength: number;
+  #reducedMotion: boolean;
   #speciesCount = 0;
   #maxDensityProb = 0;
 
@@ -649,6 +723,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       opts.windStrength !== undefined && Number.isFinite(opts.windStrength)
         ? Math.max(0, Math.min(3, opts.windStrength))
         : 1.0;
+    this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#materials = opts.materials ?? DEFAULT_TERRAIN_MATERIALS;
     this.#overrideSpecies = opts.species;
     this.#speciesList = resolveGroundCoverSpecies(opts.provinceStyleId, opts.species);
@@ -687,6 +762,14 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     if (Number.isFinite(windStrength)) {
       this.#windStrength = Math.max(0, Math.min(3, windStrength));
     }
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
   }
 
   /** Attaches or detaches an external terrain tile source (e.g. TerrainPass once #309 lands). */
@@ -1453,11 +1536,14 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         ? this.#prevWindTimeS
         : 0;
     const prevTimeS = this.#hasPrevWind ? this.#prevWindTimeS : timeS;
-    const prevWindStr = this.#hasPrevWind ? this.#prevWindStrength : this.#windStrength;
+    const effectiveWindStr = this.#reducedMotion ? 0 : this.#windStrength;
+    const prevWindStr = this.#hasPrevWind ? this.#prevWindStrength : effectiveWindStr;
+    const motionScale = this.#reducedMotion ? 0 : 1;
+    const microTimeS = this.#reducedMotion ? 0 : ((timeS % 628.31853) + 628.31853) % 628.31853;
     f32[PARAMS_OFF_WORLD] = WATER_LEVEL_M;
-    f32[PARAMS_OFF_WORLD + 1] = this.#windStrength;
+    f32[PARAMS_OFF_WORLD + 1] = effectiveWindStr;
     f32[PARAMS_OFF_WORLD + 2] = this.#maxDensityProb;
-    f32[PARAMS_OFF_WORLD + 3] = timeS - prevTimeS;
+    f32[PARAMS_OFF_WORLD + 3] = this.#reducedMotion ? 0 : timeS - prevTimeS;
     // Wind phases carry time and the floating origin's world position, so a rebase does not
     // shift either current or previous blade sway.
     computeWindPhasesInto(timeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_WIND);
@@ -1466,10 +1552,10 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     const windOrigin = wrapWindOriginSU(ctx.origin.absS, ctx.origin.u, this.#windOrigin);
     f32[PARAMS_OFF_WIND_ORIGIN] = windOrigin[0];
     f32[PARAMS_OFF_WIND_ORIGIN + 1] = windOrigin[1];
-    f32[PARAMS_OFF_WIND_ORIGIN + 2] = 0;
-    f32[PARAMS_OFF_WIND_ORIGIN + 3] = 0;
+    f32[PARAMS_OFF_WIND_ORIGIN + 2] = motionScale;
+    f32[PARAMS_OFF_WIND_ORIGIN + 3] = microTimeS;
     this.#prevWindTimeS = timeS;
-    this.#prevWindStrength = this.#windStrength;
+    this.#prevWindStrength = effectiveWindStr;
     this.#hasPrevWind = true;
 
     f32[PARAMS_OFF_CAM_FWD] = Math.cos(safeYaw);

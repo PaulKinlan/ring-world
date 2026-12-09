@@ -478,4 +478,140 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     );
     expect(prepassWgsl).not.toContain('octEncode(N)');
   });
+
+  it('packs near-field (< 25 m) micro-dressing shaders and freezes motion under reducedMotion', async () => {
+    // 1. WGSL invariants: shoreline reeds/pebbles, mossy stones/forest litter, warm-daylight pollen.
+    expect(scatterWgsl).toContain('const MICRO_MAX_RANGE_M: f32 = 25.0;');
+    expect(scatterWgsl).toContain('const MICRO_KIND_REED: u32 = 1u;');
+    expect(scatterWgsl).toContain('const MICRO_KIND_LITTER: u32 = 2u;');
+    expect(scatterWgsl).toContain('const MICRO_KIND_POLLEN: u32 = 3u;');
+    expect(scatterWgsl).toContain('isShorePebble');
+    expect(scatterWgsl).toContain('isMossyStone');
+
+    const litWgsl = buildGroundCoverShaderWgsl();
+    const prepassWgsl = buildGroundCoverPrepassShaderWgsl();
+    for (const shader of [litWgsl, prepassWgsl]) {
+      expect(shader).toContain('let isReed = microKind == 1u;');
+      expect(shader).toContain('let isLitter = microKind == 2u;');
+      expect(shader).toContain('let isPollen = microKind == 3u;');
+      expect(shader).toContain('let motionScale = params.windOrigin.z;');
+      expect(shader).toContain('let driftT = params.windOrigin.w * motionScale;');
+    }
+    expect(litWgsl).toContain('if (ao < 0.0)');
+    expect(rockWgsl).toContain('let nearDetail = 1.0 - smoothstep(14.0, 25.0, distM);');
+    expect(rockWgsl).toContain('let mossMottle =');
+    expect(rockWgsl).toContain('let wetPebbleMask =');
+
+    // 2. Uniform packing: reducedMotion zeroes windStrength, dt, motionScale, and microTimeS.
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+
+    const writtenParams: Float32Array[] = [];
+    const paramsBufTag = { destroy() {}, tag: 'params' };
+    const device = {
+      features: new Set<string>(),
+      limits: { maxTextureArrayLayers: 64 },
+      createBuffer(desc: GPUBufferDescriptor) {
+        if (desc.label === 'groundcover params') return paramsBufTag;
+        return { destroy() {} };
+      },
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      queue: {
+        writeBuffer(buf: unknown, _offset: number, data: ArrayBufferLike | ArrayBufferView) {
+          if (buf === paramsBufTag) {
+            const bytes = ArrayBuffer.isView(data)
+              ? new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4)
+              : new Float32Array(data);
+            writtenParams.push(new Float32Array(bytes));
+          }
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const fakeSource: GroundCoverTerrainSource = {
+      ringKey: 'test',
+      heightView: {} as GPUTextureView,
+      slopeView: {} as GPUTextureView,
+      materialView: {} as GPUTextureView,
+      generation: 1,
+      lookupSlot: () =>
+        ({
+          layer: 0,
+          minH: -2,
+          maxH: 20,
+          centerH: 0,
+          occupied: true,
+        }) as unknown as ReturnType<GroundCoverTerrainSource['lookupSlot']>,
+    };
+
+    const ring = debugRing();
+    const pass = new GroundCoverPass({ terrainSource: fakeSource, reducedMotion: false });
+    expect(pass.reducedMotion).toBe(false);
+    await pass.init(device, ring);
+
+    const makeCtx = (timeS: number): FrameContext =>
+      ({
+        device,
+        encoder: {
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          beginRenderPass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            setVertexBuffer() {},
+            setIndexBuffer() {},
+            drawIndexedIndirect() {},
+            end() {},
+          }),
+        } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), h: 2 },
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS,
+        quality: 'high',
+        width: 640,
+        height: 360,
+      }) as FrameContext;
+
+    pass.encode(makeCtx(12.5));
+    const active = writtenParams[0] as Float32Array;
+    expect(active[13]).toBeCloseTo(1.0, 5); // windStrength
+    expect(active[326]).toBe(1); // motionScale
+    expect(active[327]).toBeCloseTo(12.5, 4); // microTimeS
+
+    pass.setReducedMotion(true);
+    expect(pass.reducedMotion).toBe(true);
+    pass.encode(makeCtx(25.0));
+    const frozen = writtenParams[1] as Float32Array;
+    expect(frozen[13]).toBe(0); // windStrength frozen
+    expect(frozen[15]).toBe(0); // dt frozen
+    expect(frozen[326]).toBe(0); // motionScale frozen
+    expect(frozen[327]).toBe(0); // microTimeS frozen
+
+    pass.destroy();
+  });
 });
