@@ -15,6 +15,11 @@ import type {
   BuildingAudioTriggerAction,
   BuildingPartAudioKind,
 } from './types.ts';
+import {
+  BUILDING_WASM_MAX_CHUNK,
+  type BuildingWasmRuntime,
+  getBuildingWasmRuntime,
+} from './wasm/index.ts';
 
 const POOL_SIZE = 8;
 
@@ -223,6 +228,135 @@ export class BuildingVoice {
     const windGain = this.#smoothedWind * (0.045 - 0.028 * this.#smoothedEnclosure) * air;
     const hearthGain = this.#smoothedBeacon * this.#smoothedEnclosure * 0.025 * air;
 
+    let anySlot = false;
+    for (let s = 0; s < POOL_SIZE; s++) {
+      if ((this.#slotAmp[s] ?? 0) > 1e-4) {
+        anySlot = true;
+        break;
+      }
+    }
+
+    const rt = getBuildingWasmRuntime();
+    if (rt !== null) {
+      this.#renderWasm(rt, left, right, n, dt, air, windGain, hearthGain, downmixMono, anySlot);
+      return;
+    }
+
+    this.#renderTs(left, right, n, dt, air, windGain, hearthGain, downmixMono);
+  }
+
+  #initProfileTable(rt: BuildingWasmRuntime): void {
+    const table = rt.profileTable;
+    for (let i = 0; i < PROFILES.length; i++) {
+      const p = PROFILES[i];
+      if (!p) continue;
+      const base = i * 5;
+      table[base] = p.baseFreqHz;
+      table[base + 1] = p.endFreqHz;
+      table[base + 2] = p.harmonicRatio;
+      table[base + 3] = p.harmonicMix;
+      table[base + 4] = p.noiseMix;
+    }
+    rt.profileTableReady = true;
+  }
+
+  #renderWasm(
+    rt: BuildingWasmRuntime,
+    left: Float32Array,
+    right: Float32Array | null,
+    n: number,
+    dt: number,
+    air: number,
+    windGain: number,
+    hearthGain: number,
+    downmixMono: boolean,
+    anySlot: boolean,
+  ): void {
+    if (!rt.profileTableReady) this.#initProfileTable(rt);
+
+    rt.rng[0] = this.#rng.rng;
+    rt.i32[1] = downmixMono ? 1 : 0;
+    rt.i32[2] = anySlot ? 1 : 0;
+
+    const f = rt.f64;
+    f[0] = dt;
+    f[1] = air;
+    f[2] = windGain;
+    f[3] = hearthGain;
+    f[4] = this.#hearthPhaseA;
+    f[5] = this.#hearthPhaseB;
+    f[6] = 110 * dt;
+    f[7] = 165 * dt;
+
+    f[8] = this.#windLp.ic1;
+    f[9] = this.#windLp.ic2;
+    f[10] = this.#windLp.a1;
+    f[11] = this.#windLp.a2;
+    f[12] = this.#windLp.a3;
+
+    f[13] = this.#noiseBp.ic1;
+    f[14] = this.#noiseBp.ic2;
+    f[15] = this.#noiseBp.a1;
+    f[16] = this.#noiseBp.a2;
+    f[17] = this.#noiseBp.a3;
+
+    if (anySlot) {
+      rt.slotKind.set(this.#slotKind);
+      rt.slotAction.set(this.#slotAction);
+      rt.slotAgeS.set(this.#slotAgeS);
+      rt.slotDecayS.set(this.#slotDecayS);
+      rt.slotAmp.set(this.#slotAmp);
+      rt.slotLeftGain.set(this.#slotLeftGain);
+      rt.slotRightGain.set(this.#slotRightGain);
+      rt.slotPhaseA.set(this.#slotPhaseA);
+      rt.slotPhaseB.set(this.#slotPhaseB);
+    }
+
+    if (n === 128) {
+      rt.exports.renderBlock(128);
+      left.set(rt.outL128, 0);
+      if (right) right.set(rt.outR128, 0);
+    } else {
+      let offset = 0;
+      while (offset < n) {
+        const chunk = Math.min(n - offset, BUILDING_WASM_MAX_CHUNK);
+        rt.exports.renderBlock(chunk);
+        const outL = rt.outL;
+        const outR = rt.outR;
+        for (let k = 0; k < chunk; k++) {
+          left[offset + k] = outL[k] ?? 0;
+          if (right) right[offset + k] = outR[k] ?? 0;
+        }
+        offset += chunk;
+      }
+    }
+
+    this.#rng.rng = rt.rng[0] || 1;
+    this.#hearthPhaseA = f[4] ?? 0;
+    this.#hearthPhaseB = f[5] ?? 0;
+    this.#windLp.ic1 = f[8] ?? 0;
+    this.#windLp.ic2 = f[9] ?? 0;
+    this.#noiseBp.ic1 = f[13] ?? 0;
+    this.#noiseBp.ic2 = f[14] ?? 0;
+
+    if (anySlot) {
+      this.#slotAgeS.set(rt.slotAgeS);
+      this.#slotAmp.set(rt.slotAmp);
+      this.#slotPhaseA.set(rt.slotPhaseA);
+      this.#slotPhaseB.set(rt.slotPhaseB);
+    }
+  }
+
+  #renderTs(
+    left: Float32Array,
+    right: Float32Array | null,
+    n: number,
+    dt: number,
+    air: number,
+    windGain: number,
+    hearthGain: number,
+    downmixMono: boolean,
+  ): void {
     for (let f = 0; f < n; f++) {
       let lSum = 0;
       let rSum = 0;
