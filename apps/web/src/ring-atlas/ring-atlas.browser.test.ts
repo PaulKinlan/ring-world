@@ -160,11 +160,28 @@ describe('ring-atlas v2 HUD (browser)', () => {
     expect(ctrl.open).toBe(false);
     expect(dialog?.open).toBe(false);
 
-    // Docked centered below COMPASS clear of top-left RING picker
+    // Docked centered below COMPASS clear of top-left RING picker; yields below O'Neill / first-light bars
     const styleEl = document.querySelector('style[data-aw-ring-atlas-style]');
     expect(styleEl?.textContent).toContain('top: 60px;');
     expect(styleEl?.textContent).toContain('left: 50%;');
     expect(styleEl?.textContent).toContain('transform: translateX(-50%);');
+    expect(getComputedStyle(trigger as HTMLElement).top).toBe('60px');
+
+    const oneillPill = document.createElement('div');
+    oneillPill.className = 'aw-oneill-pill';
+    document.body.appendChild(oneillPill);
+    expect(getComputedStyle(trigger as HTMLElement).top).toBe('108px');
+    oneillPill.hidden = true;
+    expect(getComputedStyle(trigger as HTMLElement).top).toBe('60px');
+    oneillPill.remove();
+
+    const firstLight = document.createElement('div');
+    firstLight.className = 'aw-first-light';
+    document.body.appendChild(firstLight);
+    expect(getComputedStyle(trigger as HTMLElement).top).toBe('108px');
+    firstLight.hidden = true;
+    expect(getComputedStyle(trigger as HTMLElement).top).toBe('60px');
+    firstLight.remove();
 
     // Clean teardown removes trigger, dialog, and ref-counted <style>
     ctrl.stop();
