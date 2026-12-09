@@ -42,15 +42,19 @@ function sanitizePart(raw: unknown): BuildingPartRecord | null {
   if (!Number.isFinite(ts0 + s + u + h)) return null;
 
   const kind = r.kind as BuildingPartKind;
-  const rawId =
+  const parsedId =
     typeof r.id === 'number' && Number.isFinite(r.id) && r.id > 0
       ? Math.trunc(r.id)
       : typeof r.id === 'string' && r.id.startsWith('bld:')
-        ? Number.parseInt(r.id.slice(4), 10) || 1
-        : 1;
+        ? Number.parseInt(r.id.slice(4), 10)
+        : 0;
+  const validId =
+    Number.isSafeInteger(parsedId) && parsedId > 0 && parsedId < Number.MAX_SAFE_INTEGER
+      ? parsedId
+      : 0;
 
   return {
-    id: Math.max(1, rawId),
+    id: validId,
     kind,
     kindId: BUILDING_PART_KIND_ID[kind],
     pos: { ts0, s, u, h },
@@ -71,10 +75,18 @@ export function sanitizeBuildingRecord(raw: unknown, ringKey: string): BuildingR
   if (rec.version !== 1 || !Array.isArray(rec.parts)) return emptyBuildingSave(ringKey);
 
   const parts: BuildingPartRecord[] = [];
-  const cap = Math.min(BUILDING_MAX_PARTS, rec.parts.length);
-  for (let i = 0; i < cap; i++) {
+  const usedIds = new Set<number>();
+  let nextId = 1;
+  for (let i = 0; i < rec.parts.length && parts.length < BUILDING_MAX_PARTS; i++) {
     const clean = sanitizePart(rec.parts[i]);
-    if (clean) parts.push(clean);
+    if (!clean) continue;
+    let id = clean.id;
+    if (id <= 0 || usedIds.has(id)) {
+      while (usedIds.has(nextId)) nextId++;
+      id = nextId++;
+    }
+    usedIds.add(id);
+    parts.push(id === clean.id ? clean : { ...clean, id });
   }
   return { version: 1, ringKey, parts };
 }
