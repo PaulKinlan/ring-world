@@ -3,6 +3,11 @@
 // Sky-View join (zero terrain/sky seam) and hero-tier radial volumetric light shafts.
 // Prepended with FRAME_UNIFORMS_WGSL, SKY_LIGHT_WGSL, SKY_ATMOS_WGSL, and common.wgsl in apply-pass.ts.
 
+// Pipeline-overridable constant lets `AtmosphereHifiApplyPass` dead-code-eliminate vacuum and
+// exosphere solver branches on habitable-altitude frames to lower Metal 3 register pressure.
+// Default `false` keeps raw `HIFI_APPLY_SHADER_WGSL` (`fs`) dynamic for every altitude.
+override HIFI_APPLY_INSIDE_AIR: bool = false;
+
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> u: HifiAtmosUniforms;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
@@ -14,9 +19,10 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ray: vec3<f32>,
   @location(1) uv: vec2<f32>,
-  // x: dSafe (> 0 when inside air shell, -1 otherwise), y: 1/maxDist, z: (slices-1)/slices, w: 0.5/slices
+  // x: minExit (> 0 conservative upward air-exit height cap), y: 1/maxDist, z: (slices-1)/slices, w: 0.5/slices
   @location(2) @interpolate(flat) nearParams: vec4<f32>,
-  // x: dDownSafe (min(maxDist, minWall) inside air shell, -1 otherwise), y: -camH/HIFI_HORIZON_CAP_M, z: 1/R, w: 1/halfW
+  // x: dNearCap (min(maxDist, HIFI_HORIZON_CAP_M) inside air shell, -1 otherwise),
+  // y: wallPos (halfW - camU), z: wallNeg (halfW + camU), w: 1/R
   @location(3) @interpolate(flat) fastCaps: vec4<f32>,
 };
 
@@ -28,32 +34,36 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let maxDist = max(u.slab1.w, 1.0);
   let slices = max(u.ground.w, 1.0);
   let halfW = 0.5 * u.cam1.w;
-  var dSafe: f32 = -1.0;
-  var dDownSafe: f32 = -1.0;
+  var minExit: f32 = -1.0;
+  var dNearCap: f32 = -1.0;
   if (
-    u.flags.y <= 0.5 &&
-    u.slab0.x > 0.0 &&
-    u.cam0.w >= 0.0 &&
-    u.flags.z > -0.1 &&
-    u.flags.z < u.geom.x &&
-    abs(u.geom.z) <= 1.0 &&
-    u.flags.w > 0.0
+    HIFI_APPLY_INSIDE_AIR ||
+    (
+      u.flags.y <= 0.5 &&
+      u.slab0.x > 0.0 &&
+      u.cam0.w >= 0.0 &&
+      u.flags.z > -0.1 &&
+      u.flags.z < u.geom.x &&
+      abs(u.geom.z) <= 1.0 &&
+      u.flags.w > 0.0
+    )
   ) {
-    let minWall = halfW - abs(u.cam1.y);
-    let minExit = (u.slab0.x - u.cam0.w) * 0.999;
-    dDownSafe = min(u.slab1.w, minWall);
-    dSafe = min(min(minExit, HIFI_HORIZON_CAP_M), dDownSafe);
+    // Exact conservative upward exit bound for all ring radii (including small rings where
+    // airOverR is non-negligible): since sd < b = rc * dir.z, dExit > minExit / dir.z.
+    let exitFactor = (2.0 - u.geom.x - u.flags.z) / max(2.0 * u.flags.w, 1e-6);
+    minExit = max(0.0, (u.slab0.x - u.cam0.w) * min(exitFactor, 1.0) * 0.999);
+    dNearCap = min(u.slab1.w, HIFI_HORIZON_CAP_M);
   }
   var out: VOut;
   out.pos = vec4<f32>(x, y, 0.0, 1.0);
   out.ray = clip1.xyz / clip1.w;
   out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
-  out.nearParams = vec4<f32>(dSafe, 1.0 / maxDist, (slices - 1.0) / slices, 0.5 / slices);
+  out.nearParams = vec4<f32>(minExit, 1.0 / maxDist, (slices - 1.0) / slices, 0.5 / slices);
   out.fastCaps = vec4<f32>(
-    dDownSafe,
-    -u.cam0.w / HIFI_HORIZON_CAP_M,
+    dNearCap,
+    halfW - u.cam1.y,
+    halfW + u.cam1.y,
     1.0 / max(u.cam1.z, 1.0),
-    1.0 / max(halfW, 1.0),
   );
   return out;
 }
@@ -93,7 +103,7 @@ fn hifiEvalNearAerial(screenUv: vec2<f32>, dir: vec3<f32>, dNearM: f32) -> SkyAt
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  if (u.flags.y > 0.5 || u.slab0.x <= 0.0) {
+  if (!HIFI_APPLY_INSIDE_AIR && (u.flags.y > 0.5 || u.slab0.x <= 0.0)) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
@@ -104,11 +114,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let rayLen = length(in.ray);
   let distM = rayLen / max(depth, 1e-30);
+  let wallDist = select(in.fastCaps.z, in.fastCaps.y, in.ray.y > 0.0);
 
-  // Exact near-field fast path when the camera is inside the air shell and either `distM <= dSafe`
-  // or a below-horizon ray (`dir.z < -camH / HIFI_HORIZON_CAP_M`) stays within `min(maxDist, minWall)`,
-  // guaranteeing `dNearM == distM <= maxDist` and `m2 == 0` identically to the general solver.
-  if (distM <= in.nearParams.x || (in.ray.z < rayLen * in.fastCaps.y && distM <= in.fastCaps.x)) {
+  // Exact unified near-field fast path when inside the air shell: covers ALL downward,
+  // horizontal, and upward rays within `min(maxDist, HIFI_HORIZON_CAP_M)` that neither cross
+  // the facing rim wall (`abs(dir.y) * distM <= wallDist`) nor exit the air top
+  // (`distM * max(dir.z, 0) <= minExit`), guaranteeing `dNearM == distM <= maxDist` and `m2 == 0`.
+  if (
+    distM <= in.fastCaps.x &&
+    distM * max(in.ray.z, 0.0) <= rayLen * in.nearParams.x &&
+    abs(in.ray.y) * distM <= rayLen * wallDist
+  ) {
     let wNorm = sqrt(min(distM * in.nearParams.y, 1.0));
     let zUv = in.nearParams.w + wNorm * in.nearParams.z;
     let froxel = textureSampleLevel(
@@ -127,14 +143,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rc = u.flags.w;
   let cAir = u.geom.y;
   let u0Norm = u.geom.z;
-  let halfW = 0.5 * u.cam1.w;
 
   let dir = in.ray / max(rayLen, 1e-6);
   let R = u.cam1.z;
 
   // Clip ray path to the rim wall planes (u = +/-W/2) without dividing non-clipping rays.
   let absDy = abs(dir.y);
-  let wallDist = select(halfW + u.cam1.y, halfW - u.cam1.y, dir.y > 0.0);
   var dClip = distM;
   if (wallDist >= 0.0 && absDy * distM > wallDist) {
     dClip = wallDist / absDy;
@@ -147,7 +161,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var dNearM: f32 = 0.0;
   var m2: f32 = 0.0;
 
-  if (eh > -0.1 && eh < airOverR && abs(u0Norm) <= 1.0) {
+  if (HIFI_APPLY_INSIDE_AIR || (eh > -0.1 && eh < airOverR && abs(u0Norm) <= 1.0)) {
     if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
       dNearM = max(dClip, 0.0);
       // Same rule as hifi-sky.wgsl section 3, so terrain and the far arch agree: past the
@@ -189,10 +203,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var T2: f32 = 1.0;
   var farScatter = vec3<f32>(0.0);
   if (m2 > 0.0) {
-    let tHit = distM * in.fastCaps.z;
+    let tHit = distM * in.fastCaps.w;
     let phiHit = atan2(tHit * dir.x, -(tHit * dir.z - rc));
     let hitSNorm = fract(u.cam1.x + phiHit * HIFI_INV_TWO_PI);
-    let hitUNorm = clamp(u0Norm + distM * dir.y * in.fastCaps.w, -1.0, 1.0);
+    let hitUNorm = clamp(u0Norm + distM * dir.y * (2.0 / max(u.cam1.w, 1.0)), -1.0, 1.0);
     let hitLight = lightSampleAtVec4x4(u.light0, u.light1, u.light2, u.light3, hitSNorm, hitUNorm);
     let surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
     let farAtmos = skyFarAtmosphere(m2 * u.flags.x, u.cam0.xyz, u.star.xyz * HIFI_INV_SOLAR, surfaceLit);

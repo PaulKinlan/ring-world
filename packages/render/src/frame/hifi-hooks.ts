@@ -62,6 +62,12 @@ export interface FrameHookPass extends RenderPass {
    * resources read during `terrain`..`water`.
    */
   prepareShadows?(ctx: FrameContext): void;
+  /**
+   * Optional pre-composite compute hook run by `Renderer` immediately before passes `>= PASS_ORDER.water`
+   * (timed in the pass's own `GpuTimer` segment) so compute stages (e.g. `CloudsPass` march/reproject)
+   * run before the `[PASS_ORDER.water .. PASS_ORDER.resolve)` shared color pass opens.
+   */
+  preparePreComposite?(ctx: FrameContext): void;
   /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
   preparePrepass?(ctx: FrameContext): void;
   /**

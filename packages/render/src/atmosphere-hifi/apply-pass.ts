@@ -10,6 +10,7 @@ import {
 } from '@arcward/core';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ATMOS_WGSL } from '../sky/atmosphere.ts';
+import { clampSkyBasinHeightM, ringAirThicknessM } from '../sky/geometry.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import applyBodyWgsl from './apply.wgsl?raw';
 import commonWgsl from './common.wgsl?raw';
@@ -24,7 +25,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   readonly #prepare: HifiPrepareResolver;
   #device: GPUDevice | null = null;
   #initToken = 0;
-  #pipeline: GPURenderPipeline | null = null;
+  #pipelineGeneral: GPURenderPipeline | null = null;
+  #pipelineInsideAir: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
@@ -58,6 +60,39 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     this.#enabled = enabled;
   }
 
+  #pipelineDesc(
+    mod: GPUShaderModule,
+    pipelineLayout: GPUPipelineLayout,
+    insideAir: boolean,
+  ): GPURenderPipelineDescriptor {
+    const constants = { HIFI_APPLY_INSIDE_AIR: insideAir ? 1 : 0 };
+    return {
+      label: insideAir ? 'atmo-hifi apply (inside-air)' : 'atmo-hifi apply',
+      layout: pipelineLayout,
+      vertex: { module: mod, entryPoint: 'vs', constants },
+      fragment: {
+        module: mod,
+        entryPoint: 'fs',
+        constants,
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'less',
+      },
+      primitive: { topology: 'triangle-list' },
+    };
+  }
+
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
@@ -88,34 +123,16 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       label: 'atmo-hifi apply',
       code: HIFI_APPLY_SHADER_WGSL,
     });
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'atmo-hifi apply',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module: mod, entryPoint: 'vs' },
-      fragment: {
-        module: mod,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'less',
-      },
-      primitive: { topology: 'triangle-list' },
-    });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const [pipelineGeneral, pipelineInsideAir] = await Promise.all([
+      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, false)),
+      device.createRenderPipelineAsync(this.#pipelineDesc(mod, pipelineLayout, true)),
+    ]);
     if (this.#initToken !== token) return;
     this.#device = device;
     this.#layout = layout;
-    this.#pipeline = pipeline;
+    this.#pipelineGeneral = pipelineGeneral;
+    this.#pipelineInsideAir = pipelineInsideAir;
   }
 
   setRing(_ring: RingSpec): void {
@@ -125,10 +142,40 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   encode(ctx: FrameContext): void {
     if (!this.#enabled) return;
     const device = this.#device;
-    const pipeline = this.#pipeline;
+    const pipelineGeneral = this.#pipelineGeneral;
+    const pipelineInsideAir = this.#pipelineInsideAir;
     const layout = this.#layout;
     const res = this.#prepare.resources(ctx);
-    if (!device || !pipeline || !layout || !res || res.isVacuum) return;
+    if (!device || !pipelineGeneral || !pipelineInsideAir || !layout || !res || res.isVacuum) {
+      return;
+    }
+
+    const ring = ctx.ring;
+    const R = ring.radiusM;
+    const halfW = 0.5 * ring.widthM;
+    const airM = ringAirThicknessM(ring);
+    let insideAir = false;
+    if (
+      Number.isFinite(R) &&
+      R > 0 &&
+      Number.isFinite(halfW) &&
+      halfW > 0 &&
+      airM > 0 &&
+      Number.isFinite(ctx.view.u) &&
+      Number.isFinite(ctx.view.h)
+    ) {
+      const effH = clampSkyBasinHeightM(ring, ctx.view.u, ctx.view.h);
+      const ehF32 = Math.fround(effH / R);
+      const rcF32 = Math.fround(1 - effH / R);
+      const airOverRF32 = Math.fround(airM / R);
+      const u0NormF32 = Math.fround(ctx.view.u / halfW);
+      insideAir =
+        Math.fround(effH) >= 0 &&
+        ehF32 > -0.1 &&
+        ehF32 < airOverRF32 &&
+        Math.abs(u0NormF32) <= 1 &&
+        rcF32 > 0;
+    }
 
     if (
       !this.#bindGroup ||
@@ -162,7 +209,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     this.#color.view = ctx.colorView;
     this.#depth.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
+    pass.setPipeline(insideAir ? pipelineInsideAir : pipelineGeneral);
     pass.setBindGroup(0, this.#bindGroup);
     pass.draw(3);
     pass.end();
@@ -171,7 +218,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#prepare.reset();
-    this.#pipeline = null;
+    this.#pipelineGeneral = null;
+    this.#pipelineInsideAir = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

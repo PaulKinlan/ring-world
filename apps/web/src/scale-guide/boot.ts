@@ -1,6 +1,7 @@
 // Lazy runtime for ?flags=scale-guide (#167): attaches the Scale Comparator overlay,
 // tracks live view pose (shared ViewSnapshot or copy-fallback sim.on('view')), handles `K`,
 // suppresses cleanly during `?benchShot=1` or `.aw-ui.aw-clean` (`H`), and tears down cleanly.
+import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { createScaleGuideOverlay, type ScaleGuideOverlayHandle } from './overlay.ts';
@@ -9,10 +10,15 @@ const DEG_TO_RAD = Math.PI / 180;
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean };
+  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
   if (el.isContentEditable) return true;
   const tag = el.tagName?.toUpperCase();
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = el.type?.toLowerCase();
+    return type !== 'button' && type !== 'checkbox' && type !== 'radio' && type !== 'range';
+  }
+  return false;
 }
 
 export function isBenchShotSearch(search: string | undefined): boolean {
@@ -33,6 +39,7 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
   let fallbackPitchRad = (app.address.look?.[1] ?? 0) * DEG_TO_RAD;
   let fallbackUM = 0;
   let unsubscribeView: (() => void) | undefined;
+  let unsubscribeRing: (() => void) | undefined;
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (!overlay || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
@@ -61,6 +68,16 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
     );
   };
 
+  const mountForSpec = (spec: RingSpec, visible: boolean) => {
+    overlay?.destroy();
+    overlay = createScaleGuideOverlay(doc, spec, (on) => {
+      obs.event('scale_guide.toggle', { on, ringClass: spec.ringClass });
+      if (on) paint();
+    });
+    if (!visible) overlay.setVisible(false);
+    paint();
+  };
+
   const loop = () => {
     if (disposed) return;
     paint();
@@ -69,11 +86,7 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
 
   void app.started.then((ok) => {
     if (disposed || !ok || !app.spec) return;
-    const spec = app.spec;
-    overlay = createScaleGuideOverlay(doc, spec, (on) => {
-      obs.event('scale_guide.toggle', { on, ringClass: spec.ringClass });
-      if (on) paint();
-    });
+    mountForSpec(app.spec, true);
     if (app.sim) {
       unsubscribeView = app.sim.on('view', (msg) => {
         fallbackYawRad = msg.look[0];
@@ -81,8 +94,12 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
         fallbackUM = msg.pos.u;
       });
     }
+    unsubscribeRing = app.onRingChange?.((next) => {
+      if (disposed) return;
+      const wasVisible = overlay ? overlay.isVisible() : true;
+      mountForSpec(next.spec, wasVisible);
+    });
     win.addEventListener('keydown', onKeyDown);
-    paint();
     rafId = win.requestAnimationFrame(loop);
   });
 
@@ -91,6 +108,8 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
     disposed = true;
     if (rafId) win.cancelAnimationFrame(rafId);
     win.removeEventListener('keydown', onKeyDown);
+    unsubscribeRing?.();
+    unsubscribeRing = undefined;
     unsubscribeView?.();
     unsubscribeView = undefined;
     overlay?.destroy();

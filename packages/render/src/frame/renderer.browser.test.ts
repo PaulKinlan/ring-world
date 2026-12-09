@@ -1,11 +1,11 @@
 // The renderer in Chromium with real (or software) WebGPU: one frame of the debug grid
 // read back and compared with a stored image, device-loss recovery, CPU time per frame.
 // Software rendering times are never reported as performance (docs/tasks/render-core.md).
-import { PASS_ORDER } from '@arcward/core';
+import { type FrameContext, PASS_ORDER, type RenderPass } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
-import type { HifiFrameContext } from './hifi-hooks.ts';
+import type { FrameHookPass, HifiFrameContext } from './hifi-hooks.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
 import { MAX_RECOVERIES, Renderer } from './renderer.ts';
 import { captureFrame, FakeView } from './testing.ts';
@@ -493,6 +493,149 @@ describe('Renderer (WebGPU)', () => {
     expect(hostPassBegun).toBe(1);
     expect(skyGuestHasDepth).toBe(true);
     expect(sceneCopyShared).toBeUndefined();
+    expect(px(out, W / 2, H / 2)[1]).toBeGreaterThan(100);
+  });
+
+  it('runs preparePreComposite before order >= water and shares depthless pass with order 310 (#736)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const events: string[] = [];
+    let guestPipe: GPURenderPipeline | null = null;
+    let guestSawDepth: boolean | undefined;
+    let preCompSawShared: unknown = 'unset';
+    let atmoHostBegun = 0;
+
+    const preRefl: PassEntry = {
+      id: 'precomp-refl',
+      module: {
+        default: () => ({
+          name: 'precomp-refl',
+          order: PASS_ORDER.reflections,
+          init: async () => {},
+          setRing: () => {},
+          encode: () => {
+            events.push('encode:reflections');
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const preWater: PassEntry = {
+      id: 'precomp-water',
+      module: {
+        default: () => ({
+          name: 'precomp-water',
+          order: PASS_ORDER.water,
+          init: async () => {},
+          setRing: () => {},
+          encode: (ctx) => {
+            events.push('encode:water');
+            const rp = ctx.encoder.beginRenderPass({
+              label: 'water-depth',
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+              depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+            });
+            rp.end();
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const atmoApplyHost: PassEntry = {
+      id: 'precomp-atmo',
+      module: {
+        default: () => ({
+          name: 'precomp-atmo',
+          order: PASS_ORDER.atmosphere,
+          init: async () => {},
+          setRing: () => {},
+          encode: (ctx) => {
+            events.push('encode:atmo');
+            atmoHostBegun++;
+            const rp = ctx.encoder.beginRenderPass({
+              label: 'atmo-nodepth',
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+            });
+            rp.end();
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const cloudsPreGuest: PassEntry = {
+      id: 'precomp-clouds',
+      module: {
+        default: (): FrameHookPass & RenderPass => ({
+          name: 'precomp-clouds',
+          order: PASS_ORDER.clouds,
+          init: async (device) => {
+            const mod = device.createShaderModule({
+              code: `
+                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                  let x = select(-1.0, 3.0, i == 1u);
+                  let y = select(-1.0, 3.0, i == 2u);
+                  return vec4<f32>(x, y, 0.5, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4<f32> {
+                  return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+                }
+              `,
+            });
+            guestPipe = device.createRenderPipeline({
+              layout: 'auto',
+              vertex: { module: mod, entryPoint: 'vs' },
+              fragment: { module: mod, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] },
+            });
+          },
+          setRing: () => {},
+          preparePreComposite: (ctx: FrameContext) => {
+            events.push('preparePreComposite:clouds');
+            preCompSawShared = (ctx as HifiFrameContext).sharedColorPass;
+            const cp = ctx.encoder.beginComputePass({ label: 'clouds-compute-stub' });
+            cp.end();
+          },
+          encode: (ctx) => {
+            events.push('encode:clouds');
+            const shared = (ctx as HifiFrameContext).sharedColorPass;
+            guestSawDepth = shared?.hasDepth;
+            if (shared && !shared.hasDepth && guestPipe) {
+              shared.encoder.setPipeline(guestPipe);
+              shared.encoder.draw(3);
+            }
+          },
+          destroy: () => {
+            guestPipe = null;
+          },
+        }),
+      },
+    };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 3, h: 10, pitch: -0.35 }, true);
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set(),
+      quality: 'low',
+      passes: [preRefl, preWater, atmoApplyHost, cloudsPreGuest],
+      view,
+    });
+    made.push(r);
+    await r.start();
+    r.setRing(debugRing());
+    await waitFor(() => r.stats.passes.length === 4);
+    const out = await pixels(r);
+    expect(events).toEqual([
+      'encode:reflections',
+      'preparePreComposite:clouds',
+      'encode:water',
+      'encode:atmo',
+      'encode:clouds',
+    ]);
+    expect(preCompSawShared).toBeUndefined();
+    expect(atmoHostBegun).toBe(1);
+    expect(guestSawDepth).toBe(false);
     expect(px(out, W / 2, H / 2)[1]).toBeGreaterThan(100);
   });
 });

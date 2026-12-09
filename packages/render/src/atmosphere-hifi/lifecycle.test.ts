@@ -669,4 +669,63 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     expect(atmoFail.textures.every((t) => t.destroyed)).toBe(true);
     expect(atmoFail.buffers.every((b) => b.destroyed)).toBe(true);
   });
+
+  it('AtmosphereHifiApplyPass specializes inside-air vs general pipelines by camera altitude and rim bounds', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    const createdPipelines: Array<{ label: string; pipeline: GPURenderPipeline }> = [];
+    mock.device.createRenderPipelineAsync = (desc: GPURenderPipelineDescriptor) => {
+      const pipeline = { label: desc.label ?? '' } as unknown as GPURenderPipeline;
+      createdPipelines.push({ label: desc.label ?? '', pipeline });
+      return Promise.resolve(pipeline);
+    };
+
+    const usedPipelines: string[] = [];
+    const prep = createAtmosphereHifiPass();
+    await prep.init(mock.device, ring);
+    const apply = new AtmosphereHifiApplyPass(prep);
+    await apply.init(mock.device, ring);
+
+    expect(createdPipelines.map((p) => p.label)).toEqual([
+      'atmo-hifi apply',
+      'atmo-hifi apply (inside-air)',
+    ]);
+
+    const makeCtxAt = (u: number, h: number): FrameContext => {
+      const base = makeFakeFrameCtx(mock.device, ring);
+      const origBegin = base.encoder.beginRenderPass.bind(base.encoder);
+      base.encoder.beginRenderPass = (desc: GPURenderPassDescriptor) => {
+        const enc = origBegin(desc);
+        const origSet = enc.setPipeline.bind(enc);
+        enc.setPipeline = (p: GPURenderPipeline) => {
+          usedPipelines.push((p as unknown as { label?: string }).label ?? '');
+          origSet(p);
+        };
+        return enc;
+      };
+      return {
+        ...base,
+        view: { ...base.view, u, h },
+      };
+    };
+
+    // 1. Habitable altitude strictly inside air shell (debugRing has rimWallHeightM = 1000 m) -> specialized inside-air pipeline.
+    apply.encode(makeCtxAt(0, 200));
+    // 2. Exosphere / at or above airThicknessM -> general pipeline.
+    apply.encode(makeCtxAt(0, 1000));
+    // 3. Outside rim wall (|u| > halfW) -> general pipeline.
+    apply.encode(makeCtxAt(ring.widthM, 200));
+    // 4. Non-finite camera altitude -> safe fallback to general pipeline.
+    apply.encode(makeCtxAt(0, Number.NaN));
+
+    expect(usedPipelines).toEqual([
+      'atmo-hifi apply (inside-air)',
+      'atmo-hifi apply',
+      'atmo-hifi apply',
+      'atmo-hifi apply',
+    ]);
+
+    apply.destroy();
+    prep.destroy();
+  });
 });
