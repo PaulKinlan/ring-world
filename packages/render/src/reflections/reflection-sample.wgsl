@@ -14,7 +14,7 @@ const REFLECTION_PROBE_MAX_MIP: f32 = 4.0;
 
 fn sampleReflectionProbe(reflectDir: vec3<f32>, roughness: f32) -> vec3<f32> {
   let len2 = dot(reflectDir, reflectDir);
-  let dir = select(vec3<f32>(0.0, 0.0, 1.0), reflectDir * inverseSqrt(len2), len2 > 1e-12);
+  let dir = select(vec3<f32>(0.0, 0.0, 1.0), reflectDir * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12);
   let uv = octEncode(dir);
   let lod = clamp(roughness, 0.0, 1.0) * REFLECTION_PROBE_MAX_MIP;
   return textureSampleLevel(reflectionProbe, reflectionSampler, uv, lod).rgb;
