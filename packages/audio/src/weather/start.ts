@@ -23,6 +23,8 @@ import {
 } from './types.ts';
 import weatherUrl from './worklet.ts?worker&url';
 
+const MAX_PENDING_STRIKES = 16;
+
 export interface StartWeatherOptions {
   /** Master output volume, linear. Default `0.6`. */
   volume?: number;
@@ -87,9 +89,36 @@ export function startWeatherAudio(
     waiting.clear();
   };
   const pending: WeatherIn[] = [];
-  const send = (m: WeatherIn) => {
-    if (node) node.port.postMessage(m);
-    else pending.push(m);
+  const send = (m: WeatherIn): boolean => {
+    if (node) {
+      try {
+        node.port.postMessage(m);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (m.type === 'params') {
+      const idx = pending.findIndex((item) => item.type === 'params');
+      if (idx >= 0) pending[idx] = m;
+      else pending.push(m);
+      return true;
+    }
+    if (m.type === 'strike') {
+      let strikeCount = 0;
+      let firstStrikeIdx = -1;
+      for (let i = 0; i < pending.length; i++) {
+        if (pending[i]?.type === 'strike') {
+          if (firstStrikeIdx < 0) firstStrikeIdx = i;
+          strikeCount++;
+        }
+      }
+      if (strikeCount >= MAX_PENDING_STRIKES && firstStrikeIdx >= 0) {
+        pending.splice(firstStrikeIdx, 1);
+      }
+    }
+    pending.push(m);
+    return true;
   };
 
   const pStats = playbackStats(ctx);
@@ -224,7 +253,10 @@ export function startWeatherAudio(
           },
           reject,
         });
-        send({ type: 'stats', id });
+        if (!send({ type: 'stats', id })) {
+          waiting.delete(id);
+          reject(new Error('stats postMessage failed'));
+        }
       });
     },
     stop() {

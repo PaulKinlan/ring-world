@@ -280,4 +280,121 @@ describe('WeatherVoice rainfall & speed-of-sound delayed thunder (#1189)', () =>
       (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
     }
   });
+
+  it('downmixes right=null mono outputs for hard-right thunder and resets SVFs cleanly across idle/vacuum pauses (#1656)', () => {
+    // Hard-right thunderclap (pan = +1) with right === null must remain audible via mono collapse.
+    const voice = new WeatherVoice(RATE, 321);
+    voice.scheduleStrike(10, 1, 1);
+    const monoBuf = new Float32Array(BLOCK);
+    let sumSq = 0;
+    let totalSamples = 0;
+    const dry = emptyWeatherParams();
+    for (let b = 0; b < 240; b++) {
+      voice.render(monoBuf, null, BLOCK, dry);
+      for (let i = 0; i < BLOCK; i++) {
+        const s = monoBuf[i] ?? 0;
+        expect(Number.isFinite(s)).toBe(true);
+        sumSq += s * s;
+      }
+      totalSamples += BLOCK;
+    }
+    expect(Math.sqrt(sumSq / totalSamples)).toBeGreaterThan(0.02);
+
+    // Rain fade-out to natural idle silence resets rain SVFs cleanly and recovers deterministically.
+    const fadeVoice = new WeatherVoice(RATE, 654, { rainIntensity: 0.9 });
+    const l = new Float32Array(BLOCK);
+    const r = new Float32Array(BLOCK);
+    for (let b = 0; b < 40; b++) fadeVoice.render(l, r, BLOCK, { rainIntensity: 0.9 });
+    for (let b = 0; b < 700; b++) fadeVoice.render(l, r, BLOCK, { rainIntensity: 0 });
+    fadeVoice.render(l, r, BLOCK, { rainIntensity: 0 });
+    expect(rms(l)).toBe(0);
+    expect(rms(r)).toBe(0);
+
+    // Vacuum transition during active rain + thunder zeroes output and resets thunder/rain SVFs.
+    fadeVoice.scheduleStrike(5, -0.5, 1);
+    for (let b = 0; b < 40; b++) fadeVoice.render(l, r, BLOCK, { rainIntensity: 0.85 });
+    expect(fadeVoice.activeThunderVoices).toBeGreaterThan(0);
+    fadeVoice.render(l, r, BLOCK, { rainIntensity: 0.85, airDensity: 0 });
+    expect(rms(l)).toBe(0);
+    expect(rms(r)).toBe(0);
+    expect(fadeVoice.activeThunderVoices).toBe(0);
+    expect(fadeVoice.activeDrops).toBe(0);
+
+    // Resuming rain after idle/vacuum reset stays finite and audible.
+    let resumeSum = 0;
+    for (let b = 0; b < 40; b++) {
+      fadeVoice.render(l, r, BLOCK, { rainIntensity: 0.8, airDensity: 1 });
+      resumeSum += rms(l);
+    }
+    expect(resumeSum).toBeGreaterThan(0.05);
+  });
+
+  it('coalesces pending params, bounds pending strikes while preserving stats, and rejects cleanly on detached port (#1656)', async () => {
+    let resolveAddModule!: () => void;
+    const addModule = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAddModule = resolve;
+        }),
+    );
+    let throwOnNextPost = false;
+    const posted: unknown[] = [];
+
+    class MockWeatherNode {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn((m: unknown) => {
+          if (throwOnNextPost) throw new Error('port detached');
+          posted.push(m);
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    }
+
+    vi.stubGlobal('AudioWorkletNode', MockWeatherNode);
+    try {
+      const output = {
+        gain: { value: 0.6, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => output,
+        audioWorklet: { addModule },
+      } as unknown as BaseAudioContext;
+
+      const handle = startWeatherAudio(ctx);
+      // Enqueue many params updates, 25 strikes, and a stats request while addModule is pending.
+      for (let i = 0; i < 40; i++) handle.setParams({ rainIntensity: i / 40 });
+      for (let i = 0; i < 25; i++) handle.scheduleThunder(100 + i * 10, 0, 0.8);
+      const pendingStats = handle.stats();
+
+      resolveAddModule();
+      await handle.ready;
+
+      const paramMsgs = posted.filter((m) => (m as { type?: string }).type === 'params');
+      const strikeMsgs = posted.filter((m) => (m as { type?: string }).type === 'strike');
+      const statsMsgs = posted.filter((m) => (m as { type?: string }).type === 'stats');
+      expect(paramMsgs).toHaveLength(1);
+      expect(strikeMsgs).toHaveLength(16);
+      expect((strikeMsgs[0] as { distanceM: number }).distanceM).toBe(190);
+      expect(statsMsgs).toHaveLength(1);
+
+      // Detached port postMessage throws must reject stats() cleanly and not throw in setParams().
+      throwOnNextPost = true;
+      expect(() => handle.setParams({ rainIntensity: 0.2 })).not.toThrow();
+      await expect(handle.stats()).rejects.toThrow('stats postMessage failed');
+
+      handle.stop();
+      await expect(pendingStats).rejects.toThrow('audio stopped');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
