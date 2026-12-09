@@ -15,7 +15,11 @@ export class DeferredTextureRetirer {
   /** Destroys textures queued two frames ago and promotes this-frame retirements to `#prev`. */
   flushFrame(): void {
     for (let i = 0; i < this.#prev.length; i++) {
-      this.#prev[i]?.destroy();
+      try {
+        this.#prev[i]?.destroy();
+      } catch {
+        // Ignore device-lost destroy errors so remaining retired textures still release.
+      }
     }
     this.#prev.length = 0;
     if (this.#now.length > 0) {
@@ -28,10 +32,18 @@ export class DeferredTextureRetirer {
   /** Destroys every queued texture immediately during `destroy()` / `init()` teardown. */
   drain(): void {
     for (let i = 0; i < this.#prev.length; i++) {
-      this.#prev[i]?.destroy();
+      try {
+        this.#prev[i]?.destroy();
+      } catch {
+        // Ignore device-lost destroy errors during teardown.
+      }
     }
     for (let i = 0; i < this.#now.length; i++) {
-      this.#now[i]?.destroy();
+      try {
+        this.#now[i]?.destroy();
+      } catch {
+        // Ignore device-lost destroy errors during teardown.
+      }
     }
     this.#prev.length = 0;
     this.#now.length = 0;

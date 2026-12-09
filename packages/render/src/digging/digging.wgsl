@@ -314,7 +314,10 @@ fn digFoundationDetail(coord: vec3<f32>, fwXY: vec2<f32>, microFade: f32) -> Fou
   let groove1 = smoothstep(0.492 - max(0.008, fw1 * 1.2), 0.499 + fw1 * 0.3, edgeDist1) * 0.45 * microFade;
 
   // Brushed dark-scrith alloy micro-grain.
-  let brush = select(0.5, digNoise2Grad(vec2<f32>(coord.x * 4.0, coord.y * 0.5)).x, microFade > 0.01);
+  var brush = 0.5;
+  if (microFade > 0.01) {
+    brush = digNoise2Grad(vec2<f32>(coord.x * 4.0, coord.y * 0.5)).x;
+  }
   let plateTint = mix(vec3<f32>(0.034, 0.041, 0.054), vec3<f32>(0.050, 0.060, 0.076), brush);
   let grooveCol = vec3<f32>(0.014, 0.018, 0.024);
   let bevelCol = vec3<f32>(0.074, 0.088, 0.110);

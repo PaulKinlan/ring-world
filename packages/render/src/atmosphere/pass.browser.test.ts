@@ -15,7 +15,7 @@ import {
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { discoverPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
@@ -27,6 +27,7 @@ import { type SkyPresetId, skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
 import { generateSyntheticTile } from '../terrain/synthetic.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { type AtmospherePass, flag as atmosFlag, createAtmospherePass } from './pass.ts';
 
 const PRESETS: readonly SkyPresetId[] = ['great', 'orbital', 'tuned', 'small'];
@@ -42,7 +43,7 @@ async function waitFor(cond: () => boolean, ms = 5000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out waiting for passes');
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 5));
   }
 }
 
@@ -268,6 +269,48 @@ describe('AtmospherePass (WebGPU)', () => {
     while (cleanups.length) cleanups.pop()?.();
   });
 
+  // Reuse a single SkyPass + FlatGroundTestPass + AtmospherePass Renderer across preset/plate/clamp
+  // tests so SwiftShader CI compiles those 3 pipelines once instead of 6 separate GPUDevices.
+  let sharedGroundAtmos: {
+    renderer: Renderer;
+    view: FakeView;
+    ground: FlatGroundTestPass;
+    atmos: AtmospherePass;
+  } | null = null;
+  afterAll(() => {
+    sharedGroundAtmos?.renderer.destroy();
+    sharedGroundAtmos = null;
+  });
+
+  async function getSharedGroundAtmos(ring: RingSpec) {
+    if (!sharedGroundAtmos) {
+      const ground = new FlatGroundTestPass();
+      const atmos = createAtmospherePass();
+      const view = new FakeView();
+      const renderer = new Renderer({
+        size: { width: W, height: H },
+        flags: new Set<string>(),
+        quality: 'low',
+        view,
+        passes: [
+          { id: 'sky', module: { default: () => createSkyPass() } },
+          { id: ground.name, module: { default: () => ground } },
+          { id: atmos.name, module: { default: () => atmos } },
+        ],
+      });
+      renderer.uniforms.lightFill = skyLightFill;
+      renderer.setRing(ring);
+      await renderer.start();
+      await waitFor(() => renderer.stats.passes.length === 3);
+      sharedGroundAtmos = { renderer, view, ground, atmos };
+    }
+    sharedGroundAtmos.atmos.setEnabled(true);
+    sharedGroundAtmos.ground.maxDistM = 450_000;
+    sharedGroundAtmos.ground.albedo = [0.06, 0.14, 0.04];
+    sharedGroundAtmos.renderer.setRing(ring);
+    return sharedGroundAtmos;
+  }
+
   async function makeRenderer(
     passes: RenderPass[],
     ring: RingSpec,
@@ -333,12 +376,14 @@ describe('AtmospherePass (WebGPU)', () => {
 
   it('applies monotonic aerial haze that joins terrain seamlessly to sky across all presets', async () => {
     if (!(await hasWebGpu())) return;
+    const { renderer, view, ground, atmos } = await getSharedGroundAtmos(
+      skyPresetById('great').spec,
+    );
     for (const preset of PRESETS) {
       const ring = skyPresetById(preset).spec;
-      const ground = new FlatGroundTestPass();
       ground.maxDistM = 450_000;
-      const atmos = createAtmospherePass();
-      const { renderer, view } = await makeRenderer([createSkyPass(), ground, atmos], ring);
+      ground.albedo = [0.06, 0.14, 0.04];
+      renderer.setRing(ring);
       // Camera at 6 km with a 35 deg FOV so multiple rows at 128x72 resolve the 100..450 km horizon.
       view.set(
         {
@@ -389,14 +434,10 @@ describe('AtmospherePass (WebGPU)', () => {
 
     // Dawn/dusk boundary join on orbital ring (uses consistent camera-local illumination with SkyPass).
     const orbital = skyPresetById('orbital').spec;
-    const duskGround = new FlatGroundTestPass();
-    duskGround.maxDistM = 450_000;
-    const duskAtmos = createAtmospherePass();
-    const { renderer: duskR, view: duskV } = await makeRenderer(
-      [createSkyPass(), duskGround, duskAtmos],
-      orbital,
-    );
-    duskV.set(
+    ground.maxDistM = 450_000;
+    ground.albedo = [0.06, 0.14, 0.04];
+    renderer.setRing(orbital);
+    view.set(
       {
         ts0: 0,
         s: 0,
@@ -409,10 +450,10 @@ describe('AtmospherePass (WebGPU)', () => {
       },
       true,
     );
-    duskAtmos.setEnabled(false);
-    const duskRaw = (await captureFrame(duskR)).rgba;
-    duskAtmos.setEnabled(true);
-    const duskHazed = (await captureFrame(duskR)).rgba;
+    atmos.setEnabled(false);
+    const duskRaw = (await captureFrame(renderer)).rgba;
+    atmos.setEnabled(true);
+    const duskHazed = (await captureFrame(renderer)).rgba;
 
     let duskBoundaryY = -1;
     for (let y = 5; y < H - 10; y++) {
@@ -431,8 +472,8 @@ describe('AtmospherePass (WebGPU)', () => {
     expect(duskHazedStep).toBeLessThan(duskRawStep * 0.35);
 
     // Above-atmosphere (50 km) boundary join: far-shell skyFarAtmosphere shades terrain looking down.
-    duskGround.maxDistM = 500_000;
-    duskV.set(
+    ground.maxDistM = 500_000;
+    view.set(
       {
         ts0: 0,
         s: 0,
@@ -445,22 +486,20 @@ describe('AtmospherePass (WebGPU)', () => {
       },
       true,
     );
-    duskAtmos.setEnabled(false);
-    const highRaw = (await captureFrame(duskR)).rgba;
-    duskAtmos.setEnabled(true);
-    const highHazed = (await captureFrame(duskR)).rgba;
+    atmos.setEnabled(false);
+    const highRaw = (await captureFrame(renderer)).rgba;
+    atmos.setEnabled(true);
+    const highHazed = (await captureFrame(renderer)).rgba;
     expect(diffFraction(highRaw, highHazed, 2)).toBeGreaterThan(0.15);
   }, 120_000);
 
   it('dims aerial perspective under shadow plates and leaves vacuum rings unchanged', async () => {
     if (!(await hasWebGpu())) return;
     const great = skyPresetById('great').spec;
-    const ground = new FlatGroundTestPass();
+    const { renderer, view, ground, atmos } = await getSharedGroundAtmos(great);
     ground.maxDistM = 350_000;
     // Black test ground isolates pure atmospheric in-scatter from unlit test geometry.
     ground.albedo = [0, 0, 0];
-    const atmos = createAtmospherePass();
-    const { renderer, view } = await makeRenderer([createSkyPass(), ground, atmos], great);
 
     const basePose = {
       ts0: 0,
@@ -636,7 +675,9 @@ describe('AtmospherePass (WebGPU)', () => {
   });
 
   it('matches the 128x72 golden render with real SkyPass + TerrainPass + AtmospherePass and meets CPU budget', async () => {
-    if (!(await hasWebGpu())) return;
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const software = isSoftwareWebGpuAdapter(adapter);
     const ring = skyPresetById('orbital').spec;
     const sky = createSkyPass();
     const terrain = new TerrainPass({ initialQuality: 'low' });
@@ -679,18 +720,21 @@ describe('AtmospherePass (WebGPU)', () => {
     }
 
     // Warm up JIT and drain queued software-WebGPU work from preloading tiles before timing.
-    for (let i = 0; i < 3; i++) renderer.frame();
+    for (let i = 0; i < (software ? 2 : 3); i++) renderer.frame();
     await renderer.device?.queue.onSubmittedWorkDone();
 
-    const m = await measureBudget(() => {
-      renderer.frame();
-    });
+    const m = await measureBudget(
+      () => {
+        renderer.frame();
+      },
+      { warmups: software ? 0 : 1, rounds: software ? 1 : 3 },
+    );
     await renderer.device?.queue.onSubmittedWorkDone();
     // Real budget: FRAME_BUDGET_MS.renderCpu (3 ms) for the full 3-pass render frame
     // (SkyPass + TerrainPass + AtmospherePass); shared CI machines fail only at 10x
     // (AGENTS.md rule 9), normalised by runner speed via measureBudget.
     console.log(
-      `atmosphere CPU per frame (software WebGPU, not a performance figure): ${m.normalisedMs.toFixed(3)} ms (raw=${m.ms.toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)}x)`,
+      `atmosphere CPU per frame (${software ? 'software WebGPU' : 'hardware GPU'}, not a performance figure): ${m.normalisedMs.toFixed(3)} ms (raw=${m.ms.toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)}x)`,
     );
     expect(m.normalisedMs).toBeLessThan(FRAME_BUDGET_MS.renderCpu * 10);
 
@@ -701,10 +745,6 @@ describe('AtmospherePass (WebGPU)', () => {
   it('matches seamlessly across the LUT-clamp threshold and preserves small-ring far-shell scatter', async () => {
     if (!(await hasWebGpu())) return;
     const great = skyPresetById('great').spec;
-    const ground = new FlatGroundTestPass();
-    ground.maxDistM = 8_500_000;
-    ground.albedo = [0.35, 0.35, 0.35];
-    const atmos = createAtmospherePass();
     const belowClamp: RingSpec = {
       ...great,
       atmosphere: { ...great.atmosphere, density: 1.0, haze: 0.07999 },
@@ -713,7 +753,9 @@ describe('AtmospherePass (WebGPU)', () => {
       ...great,
       atmosphere: { ...great.atmosphere, density: 1.0, haze: 0.08001 },
     };
-    const { renderer, view } = await makeRenderer([createSkyPass(), ground, atmos], belowClamp);
+    const { renderer, view, ground, atmos } = await getSharedGroundAtmos(belowClamp);
+    ground.maxDistM = 8_500_000;
+    ground.albedo = [0.35, 0.35, 0.35];
     const grazingPose = {
       ts0: 0,
       s: 0,

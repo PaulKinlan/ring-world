@@ -1,0 +1,238 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import {
+  buildBuildingBatchFromItems,
+  createBuildingPackScratch,
+  generateProceduralSettlementBatch,
+  packBuildingBatchInto,
+} from './batch.ts';
+import { buildAllBuildingMeshes } from './meshes.ts';
+import {
+  BUILDING_INSTANCE_FLOATS,
+  type BuildingRenderBatch,
+  MAX_VISIBLE_BUILDINGS,
+} from './types.ts';
+import { BUILDING_KERNEL_WASM_B64 } from './wasm/bytes.ts';
+import { getBuildingWasmBytes, isBuildingWasmActive, setBuildingWasmDisabled } from './wasm.ts';
+
+const dir = dirname(fileURLToPath(import.meta.url));
+const wasmDir = join(dir, 'wasm');
+
+function hasWat2Wasm(): boolean {
+  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+    try {
+      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
+      return true;
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return false;
+}
+
+describe('render/building WAT/WASM batch packer & mesh builder', () => {
+  afterEach(() => {
+    setBuildingWasmDisabled(false);
+  });
+
+  it('compiles synchronously <= 4,096 B with zero imports and matches .wasm on disk', () => {
+    const bytes = getBuildingWasmBytes();
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    expect(bytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(bytes[0]).toBe(0x00);
+    expect(bytes[1]).toBe(0x61);
+    expect(bytes[2]).toBe(0x73);
+    expect(bytes[3]).toBe(0x6d);
+    expect(WebAssembly.validate(bytes)).toBe(true);
+
+    const mod = new WebAssembly.Module(bytes);
+    expect(WebAssembly.Module.imports(mod)).toEqual([]);
+
+    const onDisk = readFileSync(join(wasmDir, 'building-kernel.wasm'));
+    const b64Bytes = Buffer.from(BUILDING_KERNEL_WASM_B64, 'base64');
+    expect(Buffer.compare(b64Bytes, onDisk)).toBe(0);
+    expect(Buffer.compare(Buffer.from(bytes), onDisk)).toBe(0);
+    expect(isBuildingWasmActive()).toBe(true);
+
+    if (hasWat2Wasm()) {
+      execFileSync('node', [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
+  });
+
+  it('matches scalar TS buildAllBuildingMeshes across all 5 parts within <= 1e-5', () => {
+    setBuildingWasmDisabled(false);
+    const wasmBuilt = buildAllBuildingMeshes();
+
+    setBuildingWasmDisabled(true);
+    const tsBuilt = buildAllBuildingMeshes();
+
+    expect(wasmBuilt.ranges).toEqual(tsBuilt.ranges);
+    expect(Array.from(wasmBuilt.indices)).toEqual(Array.from(tsBuilt.indices));
+    expect(wasmBuilt.vertices.length).toBe(tsBuilt.vertices.length);
+    for (let i = 0; i < wasmBuilt.vertices.length; i++) {
+      expect(Math.abs((wasmBuilt.vertices[i] ?? 0) - (tsBuilt.vertices[i] ?? 0))).toBeLessThan(
+        1e-5,
+      );
+    }
+  });
+
+  it('matches scalar TS packBuildingBatchInto across ring presets, seam wrap, sim SoA, NaN/Inf, and cap', () => {
+    const presetKeys: Array<keyof typeof presets> = [
+      'bishop',
+      'small',
+      'tuned',
+      'orbital',
+      'great',
+    ];
+    const scratchW = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
+    const scratchT = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
+
+    for (const pk of presetKeys) {
+      const ring = ringSpecFromName(`bld-wasm-${pk}`, presets[pk]).spec;
+      const cam = { ts0: 2, s: 14, u: -5, h: 3.5 };
+      const batch = generateProceduralSettlementBatch(ring, `rk-${pk}`, cam, 600, 520);
+
+      setBuildingWasmDisabled(false);
+      const visW = packBuildingBatchInto(batch, cam, ring.circumferenceM, scratchW);
+
+      setBuildingWasmDisabled(true);
+      const visT = packBuildingBatchInto(batch, cam, ring.circumferenceM, scratchT);
+
+      expect(visW).toBe(visT);
+      expect(Array.from(scratchW.partCounts)).toEqual(Array.from(scratchT.partCounts));
+      expect(Array.from(scratchW.partOffsets)).toEqual(Array.from(scratchT.partOffsets));
+      const nFloats = visW * BUILDING_INSTANCE_FLOATS;
+      for (let i = 0; i < nFloats; i++) {
+        expect(
+          Math.abs((scratchW.instanceData[i] ?? 0) - (scratchT.instanceData[i] ?? 0)),
+        ).toBeLessThan(1e-5);
+      }
+    }
+
+    // Complex edge cases: Great Ring seam, Uint16Array partKindId, Float32Array s, NaNs/Inf, enclosed, patina, seed, provinceTint
+    const greatRing = { ...debugRing(), circumferenceM: 9.6e11, tileCountS: 15_000_000_000 };
+    const seamCam = { ts0: 15_000_000_000 - 1, s: 58, u: 0, h: 2 };
+    const seamBatch = buildBuildingBatchFromItems('great-seam', [
+      {
+        kind: 'shelter-beacon',
+        ts0: 0,
+        s: 4,
+        u: -3,
+        h: 2,
+        yawRad: 0.7,
+        pitchRad: -0.1,
+        scale: 1.5,
+        sheltered: true,
+        weathering: 0.8,
+        tintRgb: [2.0, -1.0, 0.3],
+      },
+      {
+        kind: 'timber-beam',
+        ts0: 0,
+        s: Number.NaN,
+        u: 0,
+        h: 2,
+        yawRad: 0,
+      },
+    ]);
+    setBuildingWasmDisabled(false);
+    expect(packBuildingBatchInto(seamBatch, seamCam, greatRing.circumferenceM, scratchW)).toBe(1);
+    setBuildingWasmDisabled(true);
+    expect(packBuildingBatchInto(seamBatch, seamCam, greatRing.circumferenceM, scratchT)).toBe(1);
+    for (let i = 0; i < BUILDING_INSTANCE_FLOATS; i++) {
+      expect(
+        Math.abs((scratchW.instanceData[i] ?? 0) - (scratchT.instanceData[i] ?? 0)),
+      ).toBeLessThan(1e-5);
+    }
+
+    // Float32 s + Uint16 partKindId + seed + scaleX/Y/Z + NaN yaw/tint + out-of-range kindId + provinceTint + short cap
+    const simBatch: BuildingRenderBatch = {
+      count: 4,
+      ts0: new Int32Array([0, 0, 0, 0]),
+      s: new Float32Array([102, 108, 115, 120]),
+      u: new Float64Array([1, -2, 3, 4]),
+      h: new Float32Array([2, 2, 2, 2]),
+      yawRad: new Float32Array([0.5, Number.NaN, 1.2, 0.1]),
+      pitchRad: new Float32Array([0.1, Number.POSITIVE_INFINITY, 0, 0]),
+      partKindId: new Uint16Array([0, 9, 4, 2]),
+      scaleX: new Float32Array([1.2, Number.NaN, 10, 0.01]),
+      scaleY: new Float32Array([0.9, 1.1, 1.2, 1.3]),
+      scaleZ: new Float32Array([1.4, 1.5, 1.6, 1.7]),
+      enclosed: new Uint8Array([0, 2, 1, 0]),
+      patina: new Float32Array([0.1, Number.NaN, 2.5, 0.4]),
+      seed: new Uint32Array([12, 255, 1024, 9]),
+      provinceTint: [0.3, 0.25, 0.2],
+    };
+    const simCam = { ts0: 0, s: 100, u: 0, h: 2 };
+    const capScratchW = createBuildingPackScratch(3);
+    const capScratchT = createBuildingPackScratch(3);
+    setBuildingWasmDisabled(false);
+    expect(packBuildingBatchInto(simBatch, simCam, debugRing().circumferenceM, capScratchW)).toBe(
+      3,
+    );
+    setBuildingWasmDisabled(true);
+    expect(packBuildingBatchInto(simBatch, simCam, debugRing().circumferenceM, capScratchT)).toBe(
+      3,
+    );
+    expect(Array.from(capScratchW.partCounts)).toEqual(Array.from(capScratchT.partCounts));
+    for (let i = 0; i < 3 * BUILDING_INSTANCE_FLOATS; i++) {
+      expect(
+        Math.abs((capScratchW.instanceData[i] ?? 0) - (capScratchT.instanceData[i] ?? 0)),
+      ).toBeLessThan(1e-5);
+    }
+
+    // Zero / degenerate inputs
+    const emptyBatch = { ...simBatch, count: 0 };
+    setBuildingWasmDisabled(false);
+    expect(packBuildingBatchInto(emptyBatch, simCam, 1000, scratchW)).toBe(0);
+    expect(Array.from(scratchW.partCounts)).toEqual([0, 0, 0, 0, 0]);
+    expect(
+      packBuildingBatchInto(simBatch, { ts0: 0, s: Number.NaN, u: 0, h: 0 }, 1000, scratchW),
+    ).toBe(0);
+    expect(packBuildingBatchInto(simBatch, simCam, 0, scratchW)).toBe(0);
+    expect(packBuildingBatchInto(simBatch, simCam, 1000, scratchW, 0)).toBe(0);
+
+    // Ragged short optional array cleanly delegates to TS fallback without throwing
+    const raggedBatch: BuildingRenderBatch = {
+      count: 2,
+      s: new Float64Array([102, 104]),
+      u: new Float64Array([0, 0]),
+      h: new Float32Array([2, 2]),
+      yawRad: new Float32Array([0, 0]),
+      kindId: new Uint8Array([0, 1]),
+      tintR: new Float32Array([0.5]),
+    };
+    setBuildingWasmDisabled(false);
+    expect(packBuildingBatchInto(raggedBatch, simCam, debugRing().circumferenceM, scratchW)).toBe(
+      2,
+    );
+    expect(scratchW.instanceData[16 + 8]).toBeCloseTo(0.34, 4);
+  });
+
+  it('packs 2,048 modular parts well under Rule-9 budget via measureBudget', async () => {
+    const ring = debugRing();
+    const cam = { ts0: 0, s: 100, u: 0, h: 2.5 };
+    const batch = generateProceduralSettlementBatch(ring, 'bench-building', cam, 2048, 360);
+    const scratch = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
+
+    setBuildingWasmDisabled(false);
+    for (let i = 0; i < 4; i++) packBuildingBatchInto(batch, cam, ring.circumferenceM, scratch);
+    const measured = await measureBudget(
+      () => {
+        packBuildingBatchInto(batch, cam, ring.circumferenceM, scratch);
+      },
+      { warmups: 4, rounds: 16 },
+    );
+    // Real budget <= 0.25 ms for 2,048 parts; Rule-9 10x CI limit = 2.50 ms.
+    console.info(
+      `[building-wasm] pack(2048): raw=${measured.ms.toFixed(4)} ms norm=${measured.normalisedMs.toFixed(4)} ms factor=${measured.runnerFactor.toFixed(2)}`,
+    );
+    expect(measured.normalisedMs).toBeLessThan(2.5);
+  });
+});

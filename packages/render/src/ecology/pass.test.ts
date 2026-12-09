@@ -261,7 +261,7 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     expect(p3.lastInstanceCount).toBe(ECOLOGY_HERO_COUNT);
     expect(m3.sharedEncoder.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
 
-    // hasDepth=true rejects coalescing and renders standalone laptop instance count.
+    // hasDepth=true without hasReadOnlyDepth rejects coalescing and renders standalone laptop instance count.
     p3.encode(
       makeCtx(m3.rpEncoder, {
         quality: 'low',
@@ -272,6 +272,20 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
       }),
     );
     expect(p3.lastCoalesced).toBe(false);
+    expect(p3.lastInstanceCount).toBe(ECOLOGY_LAPTOP_COUNT);
+
+    // hasDepth=true with hasReadOnlyDepth=true coalesces cleanly into the shared read-only depth pass (#2080).
+    p3.encode(
+      makeCtx(m3.rpEncoder, {
+        quality: 'low',
+        sharedColorPass: {
+          encoder: m3.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      }),
+    );
+    expect(p3.lastCoalesced).toBe(true);
     expect(p3.lastInstanceCount).toBe(ECOLOGY_LAPTOP_COUNT);
 
     // Inactive gate suppresses all GPU work.

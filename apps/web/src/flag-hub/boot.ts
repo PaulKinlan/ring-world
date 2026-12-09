@@ -32,6 +32,7 @@ export interface AttachFlagHubOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly availableFlags?: readonly FlagCatalogEntry[];
+  readonly controls?: FlagHubDetail['controls'];
   readonly navigate?: (url: string) => void;
 }
 
@@ -112,6 +113,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
       visible: open,
       activeFlags,
       availableFlags,
+      ...(opts.controls ? { controls: opts.controls } : {}),
       urlPreview,
     };
   }

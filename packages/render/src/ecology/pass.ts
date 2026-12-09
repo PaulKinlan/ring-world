@@ -12,7 +12,12 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  createSharedColorPipelines,
+  type HifiFrameContext,
+  resolveSharedColorPipeline,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import ecologyBodyWgsl from './ecology.wgsl?raw';
 import {
@@ -55,6 +60,7 @@ export class EcologyPass implements RenderPass {
   #initToken = 0;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -171,12 +177,12 @@ export class EcologyPass implements RenderPass {
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
 
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
-
-    if (this.#initToken !== token) return;
+    const pipes = await createSharedColorPipelines(
+      device,
+      pipelineDesc,
+      () => this.#initToken !== token,
+    );
+    if (!pipes) return;
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
@@ -194,7 +200,8 @@ export class EcologyPass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
-    this.#pipeline = pipeline;
+    this.#pipeline = pipes.depthless;
+    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
@@ -310,14 +317,10 @@ export class EcologyPass implements RenderPass {
 
     const instances = ecologyInstanceCountForQuality(ctx.quality);
     const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && !shared.hasDepth) {
-      if (typeof shared.encoder.setViewport === 'function') {
-        shared.encoder.setViewport(0, 0, w, h, 0, 1);
-      }
-      if (typeof shared.encoder.setScissorRect === 'function') {
-        shared.encoder.setScissorRect(0, 0, w, h);
-      }
-      shared.encoder.setPipeline(pipeline);
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, w, h);
+      shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, instances);
       this.lastInstanceCount = instances;
@@ -348,6 +351,7 @@ export class EcologyPass implements RenderPass {
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

@@ -107,9 +107,12 @@ const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
 const WATER_LEVEL_M = 0;
 const TERRAIN_PARAMS_FLOATS = 16;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
-/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055). */
+/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632). */
 const COARSE_MESH_MIN_LEVEL_LOW = 3;
-const COARSE_MESH_MIN_LEVEL_HIGH = 9;
+const COARSE_MESH_MIN_LEVEL_HIGH = 6;
+/** 2D horizontal distance threshold (m) matching fsPrepass 225 m normal/surface cutoff (+1 m pad). */
+const PREPASS_NEAR_RADIUS_M = 226;
+const PREPASS_NEAR_RADIUS_SQ = PREPASS_NEAR_RADIUS_M * PREPASS_NEAR_RADIUS_M;
 /** Velocity look-ahead prefetch thresholds (#212: speed > 50 m/s, 2-4 s horizon). */
 const LOOKAHEAD_MIN_SPEED_MPS = 50;
 const LOOKAHEAD_HORIZON_S = 3.5;
@@ -228,8 +231,10 @@ struct PrepassVOut {
   @location(1) atlasUv: vec2<f32>,
   @location(2) parentUv: vec2<f32>,
   @location(3) detailCoord: vec2<f32>,
-  @location(4) cylAndMorph: vec4<f32>,
-  @location(5) waterState: vec3<f32>,
+  // xyz: cosTheta, sinTheta, morph
+  @location(4) cylAndMorph: vec3<f32>,
+  // xy: waterClearanceM, waterMask
+  @location(5) waterState: vec2<f32>,
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
   @location(7) prevClip: vec4<f32>,
 };
@@ -243,8 +248,8 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   out.atlasUv = base.atlasUv;
   out.parentUv = base.parentUv;
   out.detailCoord = base.detailCoord;
-  out.cylAndMorph = base.cylAndMorph;
-  out.waterState = base.waterState;
+  out.cylAndMorph = base.cylAndMorph.xyz;
+  out.waterState = base.waterState.xy;
   out.layerInfo = base.layerInfo;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   return out;
@@ -255,53 +260,49 @@ struct PrepassOut {
   @location(1) motion: vec2<f32>,
 };
 
+struct PrepassFarVOut {
+  @invariant @builtin(position) pos: vec4<f32>,
+  @location(0) prevClip: vec4<f32>,
+  @location(1) cylCosSin: vec2<f32>,
+};
+
+@vertex
+fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOut {
+  let base = computeTerrainVert(in, instIdx);
+  var out: PrepassFarVOut;
+  out.pos = base.pos;
+  out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
+  out.cylCosSin = base.cylAndMorph.xy;
+  return out;
+}
+
+@fragment
+fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
+  let curUv =
+    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  var motionUv = vec2<f32>(2.0, 2.0);
+  if (in.prevClip.w > 1e-6) {
+    let prevNdc = in.prevClip.xy / in.prevClip.w;
+    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+    motionUv = curUv - prevUv;
+  }
+  let cylUp = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
+  var out: PrepassOut;
+  out.normalRoughness = vec4<f32>(octEncode(cylUp), 0.85, 1.0 / 255.0);
+  out.motion = motionUv;
+  return out;
+}
+
 @fragment
 fn fsPrepass(in: PrepassVOut) -> PrepassOut {
-  let minUv = vec2<f32>(MAT_UV_MIN);
-  let maxUv = vec2<f32>(MAT_UV_MAX);
-  let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
-  let rawSignedH = in.waterState.z;
-  let rawSignedFw = max(fwidth(rawSignedH), 0.04);
-  let layer = in.layerInfo.x;
-  let packedParent = in.layerInfo.y;
-  let morph = in.cylAndMorph.z;
-  let suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0);
   let surfacesOn = surfaceMat.flags.x > 0.0;
-
-  let matSample = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
-  var albedo = matSample.rgb;
-  var roughness = matSample.a;
-  var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
-  if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
-    let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
-    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-    let pMat = textureSampleLevel(materialTex, linearSampler, pMatUv, i32(parentLayer), 0.0);
-    let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
-    let pIsWater =
-      (1.0 - smoothstep(0.01, 0.08, length(pMat.rgb - terrain.waterMaterial.rgb))) *
-      (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
-    if (surfacesOn) {
-      albedo = mix(albedo, mix(pMat.rgb, albedo, pIsWater), morph);
-    }
-    roughness = mix(roughness, mix(pMat.a, roughness, pIsWater), morph);
-    slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
-  }
-
-  let waterClearanceM = in.waterState.x;
-  let waterMask = clamp(in.waterState.y, 0.0, 1.0);
-  let distM = length(in.camRelPos);
-  let closeShoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
-  let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
-  let shoreWater = mix(closeShoreWater, contourWater, smoothstep(1800.0, 3500.0, distM));
+  // Derivatives must be evaluated in uniform control flow before non-uniform distance early-out.
+  var surfDx = vec2<f32>(0.0);
+  var surfDy = vec2<f32>(0.0);
   if (surfacesOn) {
-    albedo = mix(albedo, terrain.waterMaterial.rgb, shoreWater);
+    surfDx = dpdx(in.detailCoord);
+    surfDy = dpdy(in.detailCoord);
   }
-  roughness = mix(roughness, terrain.waterMaterial.a, shoreWater);
-  slope = slope * (1.0 - shoreWater);
-
-  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
-  let cosTheta = in.cylAndMorph.x;
-  let sinTheta = in.cylAndMorph.y;
 
   // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
   let curUv =
@@ -313,37 +314,91 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
     motionUv = curUv - prevUv;
   }
 
+  let cosTheta = in.cylAndMorph.x;
+  let sinTheta = in.cylAndMorph.y;
+  let dist2 = dot(in.camRelPos, in.camRelPos);
+
   var out: PrepassOut;
-  // surfacesOn depends only on uniform surfaceMat.flags.x, so derivatives remain in uniform control flow.
-  if (surfacesOn) {
-    let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);
-    let surfDx = dpdx(surfDetailPos);
-    let surfDy = dpdy(surfDetailPos);
-    let surfMatId = classifyTerrainSurfaceId(shoreWater, albedo, roughness, localN.z);
-    let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);
-    out.normalRoughness = evaluateTerrainSurfacePrepassGrad(
-      surfDetailPos,
-      surfDx,
-      surfDy,
-      localN,
-      roughness,
-      surfMoisture,
-      surfMatId,
-      distM,
-      vec2<f32>(cosTheta, sinTheta),
-    );
-  } else {
-    // Orthogonal cylinder rotation of unit localN preserves unit length (no second normalize needed).
+  out.motion = motionUv;
+
+  // GTAO exits at 220 m, contact shadows exit at 45 m, and SSR skips terrain (nr.a <= 0.01).
+  // Beyond 225 m only depth, motion, and coarse flag metadata are needed — skip all tile/surface taps.
+  if (dist2 >= 225.0 * 225.0) {
+    let farWater = in.waterState.y > 0.5 && in.waterState.x < 0.15;
+    let flags = select(1.0 / 255.0, 2.0 / 255.0, farWater);
+    let cylUp = vec3<f32>(-sinTheta, 0.0, cosTheta);
+    out.normalRoughness = vec4<f32>(octEncode(cylUp), 0.85, flags);
+    return out;
+  }
+
+  let distM = sqrt(dist2);
+  let minUv = vec2<f32>(MAT_UV_MIN);
+  let maxUv = vec2<f32>(MAT_UV_MAX);
+  let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
+  let layer = in.layerInfo.x;
+  let packedParent = in.layerInfo.y;
+  let morph = in.cylAndMorph.z;
+
+  var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
+  let waterClearanceM = in.waterState.x;
+  let waterMask = clamp(in.waterState.y, 0.0, 1.0);
+  // distM < 225 m is well below the 1800 m contour transition, so shoreWater reduces to closeShoreWater.
+  let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+
+  if (!surfacesOn) {
+    if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+      let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
+      let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+      let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
+      slope = mix(slope, pSlope, morph);
+    }
+    slope = slope * (1.0 - shoreWater);
+    let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
     let N = vec3<f32>(
       localN.x * cosTheta - localN.z * sinTheta,
       localN.y,
       localN.x * sinTheta + localN.z * cosTheta,
     );
-    // Flag byte: 1 = opaque terrain land, 2 = flattened M1 water surface.
     let flags = select(1.0 / 255.0, 2.0 / 255.0, shoreWater > 0.5);
-    out.normalRoughness = vec4<f32>(octEncode(N), clamp(roughness, 0.0, 1.0), flags);
+    out.normalRoughness = vec4<f32>(octEncode(N), 0.85, flags);
+    return out;
   }
-  out.motion = motionUv;
+
+  let matSample = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
+  var albedo = matSample.rgb;
+  var roughness = matSample.a;
+  if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+    let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
+    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+    let pMat = textureSampleLevel(materialTex, linearSampler, pMatUv, i32(parentLayer), 0.0);
+    let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
+    let pIsWater =
+      (1.0 - smoothstep(0.01, 0.08, length(pMat.rgb - terrain.waterMaterial.rgb))) *
+      (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
+    albedo = mix(albedo, mix(pMat.rgb, albedo, pIsWater), morph);
+    roughness = mix(roughness, mix(pMat.a, roughness, pIsWater), morph);
+    slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
+  }
+
+  albedo = mix(albedo, terrain.waterMaterial.rgb, shoreWater);
+  roughness = mix(roughness, terrain.waterMaterial.a, shoreWater);
+  slope = slope * (1.0 - shoreWater);
+
+  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
+  let surfDetailPos = vec3<f32>(in.detailCoord, waterClearanceM);
+  let surfMatId = classifyTerrainSurfaceId(shoreWater, albedo, roughness, localN.z);
+  let surfMoisture = terrainSurfaceMoisture(waterClearanceM, localN.z);
+  out.normalRoughness = evaluateTerrainSurfacePrepassGrad(
+    surfDetailPos,
+    vec3<f32>(surfDx, 0.0),
+    vec3<f32>(surfDy, 0.0),
+    localN,
+    roughness,
+    surfMoisture,
+    surfMatId,
+    distM,
+    vec2<f32>(cosTheta, sinTheta),
+  );
   return out;
 }
 `;
@@ -473,8 +528,10 @@ export class TerrainPass implements RenderPass {
   readonly #probeKey: TileKey = { level: 0, ts: 0, tu: 0 };
   readonly #boundsScratch: [number, number] = [0, 0];
   readonly #sortedDraws: ResolvedDrawTile[] = [];
-  readonly #fineDraws: ResolvedDrawTile[] = [];
-  readonly #coarseDraws: ResolvedDrawTile[] = [];
+  readonly #nearFineDraws: ResolvedDrawTile[] = [];
+  readonly #farFineDraws: ResolvedDrawTile[] = [];
+  readonly #nearCoarseDraws: ResolvedDrawTile[] = [];
+  readonly #farCoarseDraws: ResolvedDrawTile[] = [];
   readonly #selectParams: SelectParams;
   #hasPrevCam = false;
   #prevCamTimeS = 0;
@@ -526,9 +583,14 @@ export class TerrainPass implements RenderPass {
   #pipeline: GPURenderPipeline | null = null;
   #pipelineEqual: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
+  #prepassFarPipeline: GPURenderPipeline | null = null;
   #preparedFrameSeq = -1;
   #preparedFineCount = 0;
   #preparedCoarseCount = 0;
+  #preparedNearFineCount = 0;
+  #preparedFarFineCount = 0;
+  #preparedNearCoarseCount = 0;
+  #preparedFarCoarseCount = 0;
   #bindGroupLayout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #shadows: ShadowResources | null = null;
@@ -869,7 +931,7 @@ export class TerrainPass implements RenderPass {
         frontFace: 'cw',
       };
 
-      const [pipeline, pipelineEqual, prepassPipeline] = await Promise.all([
+      const [pipeline, pipelineEqual, prepassPipeline, prepassFarPipeline] = await Promise.all([
         device.createRenderPipelineAsync({
           label: 'terrain',
           layout: pipelineLayout,
@@ -921,11 +983,31 @@ export class TerrainPass implements RenderPass {
             depthCompare: 'greater',
           },
         }),
+        device.createRenderPipelineAsync({
+          label: 'terrain.prepass.far',
+          layout: pipelineLayout,
+          vertex: { ...vertexState, entryPoint: 'vsPrepassFar' },
+          fragment: {
+            module,
+            entryPoint: 'fsPrepassFar',
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
       ]);
       if (token !== this.#initToken) return;
       this.#pipeline = pipeline;
       this.#pipelineEqual = pipelineEqual;
       this.#prepassPipeline = prepassPipeline;
+      this.#prepassFarPipeline = prepassFarPipeline;
     } catch (err) {
       if (token === this.#initToken) this.destroy();
       throw err;
@@ -1031,7 +1113,6 @@ export class TerrainPass implements RenderPass {
     const surfaces = this.#surfaces;
     if (!shadows || !ambient || !surfaces) return;
     shadows.flush();
-    pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
     pass.setBindGroup(1, shadows.bindGroup);
     // Prepass runs before AmbientPass and never samples ambientAt; bind the permanent fallback so
@@ -1042,15 +1123,57 @@ export class TerrainPass implements RenderPass {
     );
     pass.setBindGroup(3, surfaces.bindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
+
     const fineCount = this.#preparedFineCount;
     const coarseCount = this.#preparedCoarseCount;
+
+    if (!isPrepass) {
+      pass.setPipeline(pipeline);
+      if (fineCount > 0) {
+        pass.setIndexBuffer(indexBuffer, 'uint16');
+        pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
+      }
+      if (coarseCount > 0 && this.#coarseIndexBuffer) {
+        pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
+        pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, fineCount);
+      }
+      return;
+    }
+
+    const farPipeline = this.#prepassFarPipeline ?? pipeline;
+    const nearFine = this.#preparedNearFineCount;
+    const farFine = this.#preparedFarFineCount;
+    const nearCoarse = this.#preparedNearCoarseCount;
+    const farCoarse = this.#preparedFarCoarseCount;
+    let boundPipeline: GPURenderPipeline | null = null;
+    const bindPrepass = (next: GPURenderPipeline): void => {
+      if (boundPipeline !== next) {
+        pass.setPipeline(next);
+        boundPipeline = next;
+      }
+    };
+
     if (fineCount > 0) {
       pass.setIndexBuffer(indexBuffer, 'uint16');
-      pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
+      if (nearFine > 0) {
+        bindPrepass(pipeline);
+        pass.drawIndexed(this.#indexCount, nearFine, 0, 0, 0);
+      }
+      if (farFine > 0) {
+        bindPrepass(farPipeline);
+        pass.drawIndexed(this.#indexCount, farFine, 0, 0, nearFine);
+      }
     }
     if (coarseCount > 0 && this.#coarseIndexBuffer) {
       pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
-      pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, fineCount);
+      if (nearCoarse > 0) {
+        bindPrepass(pipeline);
+        pass.drawIndexed(this.#coarseIndexCount, nearCoarse, 0, 0, fineCount);
+      }
+      if (farCoarse > 0) {
+        bindPrepass(farPipeline);
+        pass.drawIndexed(this.#coarseIndexCount, farCoarse, 0, 0, fineCount + nearCoarse);
+      }
     }
   }
 
@@ -1112,6 +1235,10 @@ export class TerrainPass implements RenderPass {
       this.#lastDrawn = 0;
       this.#preparedFineCount = 0;
       this.#preparedCoarseCount = 0;
+      this.#preparedNearFineCount = 0;
+      this.#preparedFarFineCount = 0;
+      this.#preparedNearCoarseCount = 0;
+      this.#preparedFarCoarseCount = 0;
       return false;
     }
 
@@ -1164,6 +1291,10 @@ export class TerrainPass implements RenderPass {
     if (drawCount === 0) {
       this.#preparedFineCount = 0;
       this.#preparedCoarseCount = 0;
+      this.#preparedNearFineCount = 0;
+      this.#preparedFarFineCount = 0;
+      this.#preparedNearCoarseCount = 0;
+      this.#preparedFarCoarseCount = 0;
       return false;
     }
 
@@ -1197,17 +1328,52 @@ export class TerrainPass implements RenderPass {
     }
     const coarseMinLevel =
       this.#quality === 'high' ? COARSE_MESH_MIN_LEVEL_HIGH : COARSE_MESH_MIN_LEVEL_LOW;
-    const fineDraws = this.#fineDraws;
-    const coarseDraws = this.#coarseDraws;
-    let fineCount = 0;
-    let coarseCount = 0;
+    const nearFineDraws = this.#nearFineDraws;
+    const farFineDraws = this.#farFineDraws;
+    const nearCoarseDraws = this.#nearCoarseDraws;
+    const farCoarseDraws = this.#farCoarseDraws;
+    let nearFineCount = 0;
+    let farFineCount = 0;
+    let nearCoarseCount = 0;
+    let farCoarseCount = 0;
     for (let i = 0; i < drawCount; i++) {
       const d = sorted[i] as ResolvedDrawTile;
-      if (d.selected.key.level >= coarseMinLevel) {
-        coarseDraws[coarseCount++] = d;
+      const k = d.selected.key;
+      const edgeM = tileEdgeM(k.level);
+      const scale0 = 1 << k.level;
+      const tileTs0 = k.ts * scale0;
+      const centerTs0 = k.level === 0 ? tileTs0 : tileTs0 + (scale0 >> 1);
+      const centerS = k.level === 0 ? TILE_BASE_M * 0.5 : 0;
+      const dsCam0 = deltaAlong(cam.ts0, cam.s, centerTs0, centerS, C) - edgeM * 0.5;
+      const dsCam1 = dsCam0 + edgeM;
+      const duCam0 = k.tu * edgeM - cam.u;
+      const duCam1 = duCam0 + edgeM;
+      const minCamS = dsCam0 > 0 ? dsCam0 : Math.min(dsCam1, 0);
+      const minCamU = duCam0 > 0 ? duCam0 : Math.min(duCam1, 0);
+      const isNear = minCamS * minCamS + minCamU * minCamU < PREPASS_NEAR_RADIUS_SQ;
+      const isCoarseBatch = k.level >= coarseMinLevel;
+      if (isCoarseBatch) {
+        if (isNear) nearCoarseDraws[nearCoarseCount++] = d;
+        else farCoarseDraws[farCoarseCount++] = d;
       } else {
-        fineDraws[fineCount++] = d;
+        if (isNear) nearFineDraws[nearFineCount++] = d;
+        else farFineDraws[farFineCount++] = d;
       }
+    }
+    const fineCount = nearFineCount + farFineCount;
+    const coarseCount = nearCoarseCount + farCoarseCount;
+    let writeIdx = 0;
+    for (let i = 0; i < nearFineCount; i++) {
+      sorted[writeIdx++] = nearFineDraws[i] as ResolvedDrawTile;
+    }
+    for (let i = 0; i < farFineCount; i++) {
+      sorted[writeIdx++] = farFineDraws[i] as ResolvedDrawTile;
+    }
+    for (let i = 0; i < nearCoarseCount; i++) {
+      sorted[writeIdx++] = nearCoarseDraws[i] as ResolvedDrawTile;
+    }
+    for (let i = 0; i < farCoarseCount; i++) {
+      sorted[writeIdx++] = farCoarseDraws[i] as ResolvedDrawTile;
     }
 
     // Compute float64 tile corner offsets from the floating origin (exact wrap via tile center, zero alloc).
@@ -1222,7 +1388,7 @@ export class TerrainPass implements RenderPass {
 
     for (let i = 0; i < drawCount; i++) {
       const isCoarseBatch = i >= fineCount;
-      const d = isCoarseBatch ? coarseDraws[i - fineCount] : fineDraws[i];
+      const d = sorted[i];
       if (!d) continue;
       const sel = d.selected;
       const k = sel.key;
@@ -1300,6 +1466,10 @@ export class TerrainPass implements RenderPass {
     );
     this.#preparedFineCount = fineCount;
     this.#preparedCoarseCount = coarseCount;
+    this.#preparedNearFineCount = nearFineCount;
+    this.#preparedFarFineCount = farFineCount;
+    this.#preparedNearCoarseCount = nearCoarseCount;
+    this.#preparedFarCoarseCount = farCoarseCount;
     return true;
   }
 
@@ -1330,9 +1500,14 @@ export class TerrainPass implements RenderPass {
     this.#pipeline = null;
     this.#pipelineEqual = null;
     this.#prepassPipeline = null;
+    this.#prepassFarPipeline = null;
     this.#preparedFrameSeq = -1;
     this.#preparedFineCount = 0;
     this.#preparedCoarseCount = 0;
+    this.#preparedNearFineCount = 0;
+    this.#preparedFarFineCount = 0;
+    this.#preparedNearCoarseCount = 0;
+    this.#preparedFarCoarseCount = 0;
     this.#bindGroupLayout = null;
     this.#bindGroup = null;
     this.#shadows?.release();

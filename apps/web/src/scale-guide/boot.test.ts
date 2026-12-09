@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { attachScaleGuide, isBenchShotSearch, shouldIgnoreScaleGuideHotkey } from './boot.ts';
+
+function makeKeyEvent(over: Partial<KeyboardEvent> = {}): KeyboardEvent {
+  return {
+    code: 'KeyV',
+    defaultPrevented: false,
+    repeat: false,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    target: null,
+    preventDefault: () => {},
+    ...over,
+  } as unknown as KeyboardEvent;
+}
+
+describe('apps/web/scale-guide/boot (#2022)', () => {
+  it('guards KeyV against defaultPrevented, editable activeElement, dialogs, and Clean View', () => {
+    const plainDoc = {
+      activeElement: null,
+      querySelector: () => null,
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), plainDoc)).toBe(false);
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent({ defaultPrevented: true }), plainDoc)).toBe(
+      true,
+    );
+    expect(shouldIgnoreScaleGuideHotkey(null as unknown as KeyboardEvent, plainDoc)).toBe(true);
+
+    const focusedInputDoc = {
+      activeElement: { tagName: 'INPUT', type: 'text', isContentEditable: false },
+      querySelector: () => null,
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), focusedInputDoc)).toBe(true);
+
+    const cleanHtmlDoc = {
+      activeElement: null,
+      querySelector: () => null,
+      documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    } as unknown as Document;
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), cleanHtmlDoc)).toBe(true);
+
+    const hiddenUiDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), hiddenUiDoc)).toBe(true);
+
+    expect(isBenchShotSearch('?benchShot=1')).toBe(true);
+    expect(isBenchShotSearch('?flags=scale-guide')).toBe(false);
+    expect(isBenchShotSearch(undefined)).toBe(false);
+  });
+
+  it('handles rejected app.started cleanly without unhandled rejection', async () => {
+    const fakeDoc = {
+      defaultView: {
+        location: { search: '?flags=scale-guide' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+      },
+      documentElement: {
+        clientWidth: 1280,
+        clientHeight: 720,
+        classList: { contains: () => false },
+      },
+    } as unknown as Document;
+
+    const app = {
+      address: { ring: 'test', overrides: {}, flags: ['scale-guide'] },
+      started: Promise.reject(new Error('boot failed')),
+      spec: undefined,
+      readLiveView: () => null,
+    } as unknown as App;
+
+    const detach = attachScaleGuide(app, fakeDoc);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(() => detach()).not.toThrow();
+    expect(() => detach()).not.toThrow();
+  });
+});

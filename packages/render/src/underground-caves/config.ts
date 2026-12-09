@@ -104,17 +104,25 @@ export function caveGlowCountForQuality(quality: Quality): number {
   return quality === 'low' ? CAVE_GLOW_LOW_COUNT : CAVE_GLOW_HIGH_COUNT;
 }
 
+function wrapUnit(value: number, period: number): number {
+  if (!Number.isFinite(value)) return 0;
+  let frac = (value / period) % 1;
+  if (frac < 0) frac += 1;
+  return frac >= 1 || frac === 0 ? 0 : frac;
+}
+
+function safeRgbChannel(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback;
+}
+
 /**
  * Computes float64-wrapped camera offsets in `[0, 1)` for seamless subterranean torus wrapping
  * without floating-point jitter at `10^9 m` ring coordinates.
  */
 export function computeCaveWrapInto(absS: number, u: number, h: number, out: CaveWrap): CaveWrap {
-  const sf = Number.isFinite(absS) ? (absS / CAVE_GLOW_BOX_XY_M) % 1 : 0;
-  const uf = Number.isFinite(u) ? (u / CAVE_GLOW_BOX_XY_M) % 1 : 0;
-  const hf = Number.isFinite(h) ? (h / CAVE_GLOW_BOX_Z_M) % 1 : 0;
-  out.sFrac = sf < 0 ? sf + 1 : sf;
-  out.uFrac = uf < 0 ? uf + 1 : uf;
-  out.hFrac = hf < 0 ? hf + 1 : hf;
+  out.sFrac = wrapUnit(absS, CAVE_GLOW_BOX_XY_M);
+  out.uFrac = wrapUnit(u, CAVE_GLOW_BOX_XY_M);
+  out.hFrac = wrapUnit(h, CAVE_GLOW_BOX_Z_M);
   return out;
 }
 
@@ -147,11 +155,11 @@ export function computeCaveGlowStateInto(
   const encBoost = 0.55 + 0.45 * safeEnc;
   const presence = Math.max(shallowRamp, safeEnc * 0.85);
 
-  const rawAtmos = ring.atmosphere?.density;
+  const rawAtmos = ring?.atmosphere?.density;
   const atmos = Number.isFinite(rawAtmos) ? Math.max(0, rawAtmos) : 0;
   const airScale =
     atmos >= CAVE_GLOW_MIN_ATMOS_DENSITY ? smoothstep(CAVE_GLOW_MIN_ATMOS_DENSITY, 0.35, atmos) : 0;
-  const moisture = clamp01(ring.oceanFraction ?? 0.35);
+  const moisture = clamp01(ring?.oceanFraction ?? 0.35);
 
   // Fungal bioluminescence thrives in moist atmospheric caverns and fades gently near hot bedrock.
   const fungal =
@@ -169,7 +177,7 @@ export function computeCaveGlowStateInto(
   out.depthFactor = clamp01(safeDepth / 60);
 
   // Deterministic ring-seeded subterranean palette (cool teal/emerald fungi, cyan/violet minerals, warm amber seams).
-  const seed = caveSeedToU32(ring.seed);
+  const seed = caveSeedToU32(ring?.seed ?? 1);
   const hF = hashUnit(seed, 11);
   const hM = hashUnit(seed, 29);
   const hE = hashUnit(seed, 47);
@@ -214,15 +222,16 @@ export function packCaveGlowUniforms(
   const sp = Math.sin(safePitch);
 
   // vec4 0: camWrap (sFrac, uFrac, hFrac, timeS)
-  out[0] = Number.isFinite(wrap.sFrac) ? wrap.sFrac : 0;
-  out[1] = Number.isFinite(wrap.uFrac) ? wrap.uFrac : 0;
-  out[2] = Number.isFinite(wrap.hFrac) ? wrap.hFrac : 0;
+  out[0] = Number.isFinite(wrap?.sFrac) ? wrap.sFrac : 0;
+  out[1] = Number.isFinite(wrap?.uFrac) ? wrap.uFrac : 0;
+  out[2] = Number.isFinite(wrap?.hFrac) ? wrap.hFrac : 0;
   out[3] = safeTimeS;
 
   // vec4 1: box (boxXY, boxZ, seedFloat, maxPulseHz)
   out[4] = CAVE_GLOW_BOX_XY_M;
   out[5] = CAVE_GLOW_BOX_Z_M;
-  out[6] = (seedU32 & 0x00ff_ffff) / 16_777_216;
+  const safeSeedU32 = Number.isFinite(seedU32) ? seedU32 >>> 0 : 1;
+  out[6] = (safeSeedU32 & 0x00ff_ffff) / 16_777_216;
   out[7] = CAVE_GLOW_MAX_PULSE_HZ;
 
   // vec4 2: camRight (-sin yaw, cos yaw, 0, 0)
@@ -244,26 +253,26 @@ export function packCaveGlowUniforms(
   out[19] = 0;
 
   // vec4 5: gains (fungalGain, mineralGain, emberGain, depthFactor)
-  out[20] = clamp01(state.fungalGain);
-  out[21] = clamp01(state.mineralGain);
-  out[22] = clamp01(state.emberGain);
-  out[23] = clamp01(state.depthFactor);
+  out[20] = clamp01(state?.fungalGain);
+  out[21] = clamp01(state?.mineralGain);
+  out[22] = clamp01(state?.emberGain);
+  out[23] = clamp01(state?.depthFactor);
 
   // vec4 6: fungalRgb
-  out[24] = Number.isFinite(state.fungalRgb[0]) ? state.fungalRgb[0] : 0.2;
-  out[25] = Number.isFinite(state.fungalRgb[1]) ? state.fungalRgb[1] : 0.9;
-  out[26] = Number.isFinite(state.fungalRgb[2]) ? state.fungalRgb[2] : 0.7;
+  out[24] = safeRgbChannel(state?.fungalRgb?.[0], 0.2);
+  out[25] = safeRgbChannel(state?.fungalRgb?.[1], 0.9);
+  out[26] = safeRgbChannel(state?.fungalRgb?.[2], 0.7);
   out[27] = 0;
 
   // vec4 7: mineralRgb
-  out[28] = Number.isFinite(state.mineralRgb[0]) ? state.mineralRgb[0] : 0.35;
-  out[29] = Number.isFinite(state.mineralRgb[1]) ? state.mineralRgb[1] : 0.78;
-  out[30] = Number.isFinite(state.mineralRgb[2]) ? state.mineralRgb[2] : 1.0;
+  out[28] = safeRgbChannel(state?.mineralRgb?.[0], 0.35);
+  out[29] = safeRgbChannel(state?.mineralRgb?.[1], 0.78);
+  out[30] = safeRgbChannel(state?.mineralRgb?.[2], 1.0);
   out[31] = 0;
 
   // vec4 8: emberRgb
-  out[32] = Number.isFinite(state.emberRgb[0]) ? state.emberRgb[0] : 1.0;
-  out[33] = Number.isFinite(state.emberRgb[1]) ? state.emberRgb[1] : 0.54;
-  out[34] = Number.isFinite(state.emberRgb[2]) ? state.emberRgb[2] : 0.2;
+  out[32] = safeRgbChannel(state?.emberRgb?.[0], 1.0);
+  out[33] = safeRgbChannel(state?.emberRgb?.[1], 0.54);
+  out[34] = safeRgbChannel(state?.emberRgb?.[2], 0.2);
   out[35] = 0;
 }
