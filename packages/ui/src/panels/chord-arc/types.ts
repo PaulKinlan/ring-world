@@ -96,8 +96,20 @@ function finiteOr(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+/** Clamps into `[lo, hi]` and folds `-0` to `0` so the HUD never renders `-0`. */
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+  const c = Math.max(lo, Math.min(hi, v));
+  return c === 0 ? 0 : c;
+}
+
+/** Reads an own (non-inherited) property so polluted prototypes never leak into the HUD. */
+function own(r: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(r, key) ? r[key] : undefined;
+}
+
+function finiteNonNegative(v: unknown): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+  return v > 0 ? v : 0;
 }
 
 function sanitizeSector(raw: unknown): string | undefined {
@@ -112,11 +124,13 @@ function sanitizePreviewPoints(raw: unknown): readonly ChordArcPreviewPoint[] | 
   const out: ChordArcPreviewPoint[] = [];
   const cap = Math.min(raw.length, MAX_CHORD_PREVIEW_POINTS);
   for (let i = 0; i < cap; i++) {
-    const pt = raw[i] as Partial<ChordArcPreviewPoint> | null | undefined;
-    if (!pt || typeof pt !== 'object') continue;
-    if (typeof pt.x !== 'number' || !Number.isFinite(pt.x)) continue;
-    if (typeof pt.y !== 'number' || !Number.isFinite(pt.y)) continue;
-    out.push({ x: clamp(pt.x, 0, 1), y: clamp(pt.y, 0, 1) });
+    const pt = raw[i] as unknown;
+    if (!pt || typeof pt !== 'object' || Array.isArray(pt)) continue;
+    const x = own(pt as Record<string, unknown>, 'x');
+    const y = own(pt as Record<string, unknown>, 'y');
+    if (typeof x !== 'number' || !Number.isFinite(x)) continue;
+    if (typeof y !== 'number' || !Number.isFinite(y)) continue;
+    out.push({ x: clamp(x, 0, 1), y: clamp(y, 0, 1) });
   }
   return out.length >= 2 ? out : undefined;
 }
@@ -126,44 +140,39 @@ function sanitizePreviewPoints(raw: unknown): readonly ChordArcPreviewPoint[] | 
  * Returns `null` on non-objects; clamps non-finite numeric fields safely.
  */
 export function normalizeChordDriveDetail(raw: unknown): ChordDriveHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const active = Boolean(r.active);
-  const visible = r.visible === undefined ? true : Boolean(r.visible);
+  const active = Boolean(own(r, 'active'));
+  const rawVisible = own(r, 'visible');
+  const visible = rawVisible === undefined ? true : Boolean(rawVisible);
+  const rawPhase = own(r, 'phase');
   const phase: ChordDrivePhase =
-    typeof r.phase === 'string' && VALID_PHASES.has(r.phase)
-      ? (r.phase as ChordDrivePhase)
+    typeof rawPhase === 'string' && VALID_PHASES.has(rawPhase)
+      ? (rawPhase as ChordDrivePhase)
       : 'locked';
-  const airSlabTopM = clamp(finiteOr(r.airSlabTopM, 30_000), 1_000, 1_000_000);
-  const altitudeM = clamp(finiteOr(r.altitudeM, 0), -100_000, 1e12);
-  const aboveAirSlab =
-    r.aboveAirSlab === undefined ? altitudeM >= airSlabTopM : Boolean(r.aboveAirSlab);
+  const airSlabTopM = clamp(finiteOr(own(r, 'airSlabTopM'), 30_000), 1_000, 1_000_000);
+  const altitudeM = clamp(finiteOr(own(r, 'altitudeM'), 0), -100_000, 1e12);
+  const rawAbove = own(r, 'aboveAirSlab');
+  const aboveAirSlab = rawAbove === undefined ? altitudeM >= airSlabTopM : Boolean(rawAbove);
 
-  const bearingDeg =
-    typeof r.bearingDeg === 'number' && Number.isFinite(r.bearingDeg)
-      ? ((r.bearingDeg % 360) + 360) % 360
-      : undefined;
-  const distanceM =
-    typeof r.distanceM === 'number' && Number.isFinite(r.distanceM)
-      ? Math.max(0, r.distanceM)
-      : undefined;
-  const apexAltM =
-    typeof r.apexAltM === 'number' && Number.isFinite(r.apexAltM)
-      ? Math.max(0, r.apexAltM)
-      : undefined;
-  const etaS =
-    typeof r.etaS === 'number' && Number.isFinite(r.etaS) ? Math.max(0, r.etaS) : undefined;
+  const rawBearing = own(r, 'bearingDeg');
+  let bearingDeg: number | undefined;
+  if (typeof rawBearing === 'number' && Number.isFinite(rawBearing)) {
+    const wrapped = ((rawBearing % 360) + 360) % 360;
+    // A tiny negative bearing can round up to exactly 360 after wrapping.
+    bearingDeg = wrapped >= 360 || wrapped === 0 ? 0 : wrapped;
+  }
+  const distanceM = finiteNonNegative(own(r, 'distanceM'));
+  const apexAltM = finiteNonNegative(own(r, 'apexAltM'));
+  const etaS = finiteNonNegative(own(r, 'etaS'));
+  const rawG = own(r, 'effectiveG');
   const effectiveG =
-    typeof r.effectiveG === 'number' && Number.isFinite(r.effectiveG)
-      ? clamp(r.effectiveG, 0, 20)
-      : undefined;
-  const peakMach =
-    typeof r.peakMach === 'number' && Number.isFinite(r.peakMach)
-      ? Math.max(0, r.peakMach)
-      : undefined;
+    typeof rawG === 'number' && Number.isFinite(rawG) ? clamp(rawG, 0, 20) : undefined;
+  const peakMach = finiteNonNegative(own(r, 'peakMach'));
+  const rawProgress = own(r, 'progress');
   const progress =
-    typeof r.progress === 'number' && Number.isFinite(r.progress)
-      ? clamp(r.progress, 0, 1)
+    typeof rawProgress === 'number' && Number.isFinite(rawProgress)
+      ? clamp(rawProgress, 0, 1)
       : undefined;
 
   return {
@@ -173,7 +182,7 @@ export function normalizeChordDriveDetail(raw: unknown): ChordDriveHudDetail | n
     aboveAirSlab,
     altitudeM,
     airSlabTopM,
-    targetSector: sanitizeSector(r.targetSector),
+    targetSector: sanitizeSector(own(r, 'targetSector')),
     bearingDeg,
     distanceM,
     apexAltM,
@@ -181,7 +190,7 @@ export function normalizeChordDriveDetail(raw: unknown): ChordDriveHudDetail | n
     effectiveG,
     peakMach,
     progress,
-    previewPoints: sanitizePreviewPoints(r.previewPoints),
+    previewPoints: sanitizePreviewPoints(own(r, 'previewPoints')),
   };
 }
 
@@ -194,20 +203,20 @@ export function isWeightlessChord(effectiveG: number | undefined): boolean {
 }
 
 export function formatChordDistance(meters: number): string {
-  if (!Number.isFinite(meters) || meters <= 0) return '0 m';
+  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) return '0 m';
   if (meters >= 100_000) return `${Math.round(meters / 1_000).toLocaleString('en-US')} km`;
   if (meters >= 1_000) return `${(Math.round(meters / 100) / 10).toFixed(1)} km`;
   return `${Math.round(meters)} m`;
 }
 
 export function formatChordAltitude(meters: number): string {
-  if (!Number.isFinite(meters) || meters <= 0) return '0.0 km';
+  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) return '0.0 km';
   if (meters >= 100_000) return `${Math.round(meters / 1_000).toLocaleString('en-US')} km`;
   return `${(Math.round(meters / 100) / 10).toFixed(1)} km`;
 }
 
 export function formatChordEta(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0 s';
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '0 s';
   const total = Math.round(seconds);
   if (total < 60) return `${total} s`;
   const mins = Math.floor(total / 60);
@@ -216,7 +225,7 @@ export function formatChordEta(seconds: number): string {
 }
 
 export function formatChordBearing(deg: number): string {
-  if (!Number.isFinite(deg)) return '—';
+  if (typeof deg !== 'number' || !Number.isFinite(deg)) return '—';
   const norm = ((deg % 360) + 360) % 360;
   const rounded = Math.round(norm) % 360;
   const idx = Math.round(norm / 45) % 8;
@@ -224,6 +233,7 @@ export function formatChordBearing(deg: number): string {
 }
 
 export function formatChordReadinessLine(detail: ChordDriveHudDetail): string {
+  if (!detail || typeof detail !== 'object') return 'Chord drive offline';
   if (!detail.aboveAirSlab && (detail.phase === 'locked' || detail.phase === 'standby')) {
     const remainingM = Math.max(0, detail.airSlabTopM - detail.altitudeM);
     return `Climb above air slab: ${formatChordAltitude(remainingM)}`;
@@ -255,14 +265,20 @@ export function formatChordReadinessLine(detail: ChordDriveHudDetail): string {
 
 /** Builds a smooth SVG path string inside a `120 × 32` viewBox for the miniature arc preview. */
 export function buildChordArcSvgPath(points: readonly ChordArcPreviewPoint[] | undefined): string {
-  if (!points || points.length < 2) return '';
+  if (!Array.isArray(points) || points.length < 2) return '';
   let d = '';
+  let drawn = 0;
   for (let i = 0; i < points.length; i++) {
     const pt = points[i];
-    if (!pt) continue;
-    const sx = (4 + pt.x * 112).toFixed(1);
-    const sy = (28 - pt.y * 24).toFixed(1);
-    d += i === 0 ? `M${sx},${sy}` : ` L${sx},${sy}`;
+    if (!pt || typeof pt !== 'object') continue;
+    const { x, y } = pt;
+    // Skip non-finite points so the path never contains "NaN" and always starts with M.
+    if (typeof x !== 'number' || !Number.isFinite(x)) continue;
+    if (typeof y !== 'number' || !Number.isFinite(y)) continue;
+    const sx = (4 + clamp(x, 0, 1) * 112).toFixed(1);
+    const sy = (28 - clamp(y, 0, 1) * 24).toFixed(1);
+    d += drawn === 0 ? `M${sx},${sy}` : ` L${sx},${sy}`;
+    drawn++;
   }
-  return d;
+  return drawn >= 2 ? d : '';
 }

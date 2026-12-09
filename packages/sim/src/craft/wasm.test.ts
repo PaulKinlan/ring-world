@@ -20,7 +20,12 @@ import {
 } from './step.ts';
 import { DEFAULT_CRAFT_TUNING, MAX_COMFORT_ROLL_RAD, MIN_AXIS_CLEARANCE_M } from './tuning.ts';
 import type { CraftControls, CraftState } from './types.ts';
-import { getCraftWasmBytes, isCraftWasmAvailable, setCraftWasmFallbackForTests } from './wasm.ts';
+import {
+  getCraftWasmBytes,
+  isCraftWasmAvailable,
+  runCraftStepWasm,
+  setCraftWasmFallbackForTests,
+} from './wasm.ts';
 
 const craftDir = dirname(fileURLToPath(import.meta.url));
 const buildScriptPath = join(craftDir, 'wasm', 'build.ts');
@@ -349,5 +354,27 @@ describe('sim/craft WAT/WASM kernel (Node)', () => {
     expect(singleWasmUs / 1000).toBeLessThan(0.15);
     expect(trajWasm.normalisedMs).toBeLessThan(5.0);
     expect(flyTrajWasm.normalisedMs).toBeLessThan(5.0);
+  });
+
+  it('rejects nullish inputs, non-i32 ticks, non-finite dtS, and subnormal circumferenceM cleanly', () => {
+    const small = ringSpecFromName('craft-wasm-guards', presets.small).spec;
+    const ship = createCraftState({ ts0: 0, s: 0, u: 0, h: 100 }, small.circumferenceM, 'ship');
+    const aux = {
+      hoverTrimM: 2.5,
+      prevYaw: 0,
+      hasPrevYaw: false,
+      prevAscend: false,
+      hopCooldownS: 0,
+    };
+    const ctrl = controls();
+    expect(runCraftStepWasm(null as unknown as CraftState, aux, small, ctrl, DT, 1)).toBe(false);
+    expect(runCraftStepWasm(ship, null as unknown as typeof aux, small, ctrl, DT, 1)).toBe(false);
+    expect(runCraftStepWasm(ship, aux, small, ctrl, Number.NaN, 1)).toBe(false);
+    expect(runCraftStepWasm(ship, aux, small, ctrl, DT, Number.NaN)).toBe(false);
+    expect(runCraftStepWasm(ship, aux, small, ctrl, DT, 0)).toBe(false);
+    expect(runCraftStepWasm(ship, aux, small, ctrl, DT, 2 ** 32 + 1)).toBe(false);
+    expect(
+      runCraftStepWasm(ship, aux, { ...small, circumferenceM: Number.MIN_VALUE }, ctrl, DT, 1),
+    ).toBe(false);
   });
 });

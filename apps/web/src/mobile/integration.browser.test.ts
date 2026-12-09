@@ -48,7 +48,7 @@ async function until<T>(
     const v = f();
     if (v !== undefined && v !== null && v !== false) return v;
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 5));
   }
 }
 /** The DevTools session of the test page (Playwright provider; vitest types it as empty). */
@@ -163,7 +163,7 @@ function touchEvent(type: string, at: Pt, pointerId: number): Element {
 async function touchDrag(from: Pt, to: Pt, holdMs = 700): Promise<Element> {
   const id = nextPointerId++;
   const hit = touchEvent('pointerdown', from, id);
-  const steps = 8;
+  const steps = 6;
   for (let i = 1; i <= steps; i++) {
     const p = {
       x: from.x + ((to.x - from.x) * i) / steps,
@@ -181,7 +181,7 @@ async function touchDrag(from: Pt, to: Pt, holdMs = 700): Promise<Element> {
         composed: true,
       }),
     );
-    await sleep(16);
+    await sleep(10);
   }
   await sleep(holdMs);
   hit.dispatchEvent(
@@ -303,7 +303,7 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
 
     // Right thumb: a sideways drag in the right half turns the view.
     const preLook = await nextView(p);
-    expect(await touchDrag({ x: 560, y: 180 }, { x: 680, y: 180 }, 200)).toBe(p.canvas);
+    expect(await touchDrag({ x: 560, y: 180 }, { x: 680, y: 180 }, 150)).toBe(p.canvas);
     const looked = await nextView(p);
     expect(turned(looked, preLook)).toBeGreaterThan(0.05);
 

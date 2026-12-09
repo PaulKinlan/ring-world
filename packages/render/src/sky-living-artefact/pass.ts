@@ -45,6 +45,15 @@ const QUAD_KIND_VENT = 1;
 const QUAD_KIND_BEACON = 2;
 const QUAD_KIND_FAULT = 3;
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device destroy errors during teardown.
+  }
+}
+
 export interface SkyLivingArtefactDebugOverride {
   /** Override ring condition for deterministic unit/browser tests & workbenches. */
   readonly condition?: Condition;
@@ -165,7 +174,7 @@ export class SkyLivingArtefactPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#paramsBuffer = buffer;
     } catch (err) {
-      buffer?.destroy();
+      safeDestroy(buffer);
       if (this.#initToken === token) {
         this.destroy();
       }
@@ -221,6 +230,7 @@ export class SkyLivingArtefactPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
+    if (!ctx?.view) return;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -552,7 +562,7 @@ export class SkyLivingArtefactPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
-    this.#paramsBuffer?.destroy();
+    const paramsBuffer = this.#paramsBuffer;
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -562,6 +572,7 @@ export class SkyLivingArtefactPass implements RenderPass {
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#ring = null;
     this.#device = null;
+    safeDestroy(paramsBuffer);
   }
 }
 

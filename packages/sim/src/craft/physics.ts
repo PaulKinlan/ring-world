@@ -11,12 +11,13 @@ import {
 import type { CraftAccel } from './types.ts';
 
 /** Validated ring gravity in `g` units (defaults safely to 1 g on non-finite or <= 0 inputs). */
-export function safeGravityG(ring: Pick<RingSpec, 'gravityG'>): number {
-  return Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
+export function safeGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
+  const g = ring?.gravityG;
+  return typeof g === 'number' && Number.isFinite(g) && g > 0 ? g : 1;
 }
 
 /** Apparent centrifugal surface gravity on `ring`, m/s^2. */
-export function ringGravityMps2(ring: Pick<RingSpec, 'gravityG'>): number {
+export function ringGravityMps2(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
   return safeGravityG(ring) * STANDARD_GRAVITY_MPS2;
 }
 
@@ -25,8 +26,10 @@ export function ringGravityMps2(ring: Pick<RingSpec, 'gravityG'>): number {
  * Uses `ring.spinMps / ring.radiusM` when both are finite and positive, otherwise derives
  * `sqrt(g / R)` from `ringGravityMps2(ring)` (docs/design/01-physics-and-scale.md).
  */
-export function ringOmegaRadS(ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'>): number {
-  if (!Number.isFinite(ring.radiusM) || ring.radiusM <= 0) return 0;
+export function ringOmegaRadS(
+  ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'> | null | undefined,
+): number {
+  if (!ring || !Number.isFinite(ring.radiusM) || ring.radiusM <= 0) return 0;
   if (Number.isFinite(ring.spinMps) && ring.spinMps > 0) {
     return ring.spinMps / ring.radiusM;
   }
@@ -38,11 +41,14 @@ export function ringOmegaRadS(ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spi
  * `packages/render/src/sky/geometry.ts:102-106` so aerodynamic drag reaches exact zero at
  * the visible atmosphere top (`30 km` at 1 g with tall rims).
  */
-export function craftAirThicknessM(ring: Pick<RingSpec, 'gravityG' | 'rimWallHeightM'>): number {
+export function craftAirThicknessM(
+  ring: Pick<RingSpec, 'gravityG' | 'rimWallHeightM'> | null | undefined,
+): number {
   const g = Math.max(0.1, safeGravityG(ring));
   const scaled = AIR_THICKNESS_1G_M / g;
-  if (!Number.isFinite(ring.rimWallHeightM)) return scaled;
-  return Math.min(scaled, Math.max(100, ring.rimWallHeightM * 0.95));
+  const rimH = ring?.rimWallHeightM;
+  if (typeof rimH !== 'number' || !Number.isFinite(rimH)) return scaled;
+  return Math.min(scaled, Math.max(100, rimH * 0.95));
 }
 
 /**
@@ -51,9 +57,10 @@ export function craftAirThicknessM(ring: Pick<RingSpec, 'gravityG' | 'rimWallHei
  * with a smooth cubic Hermite taper across the top 15% of the atmosphere slab.
  */
 export function airDensityAt(
-  ring: Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'>,
+  ring: Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'> | null | undefined,
   heightM: number,
 ): number {
+  if (!ring) return 0;
   const d0 = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(d0) || d0 <= 0) return 0;
   const h = Number.isFinite(heightM) ? heightM : 0;
@@ -85,6 +92,7 @@ export function rotatingFrameAccel(
   velH: number,
   out: CraftAccel = { aS: 0, aU: 0, aH: 0 },
 ): CraftAccel {
+  const target = out && typeof out === 'object' ? out : { aS: 0, aU: 0, aH: 0 };
   const safeR = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : MIN_AXIS_CLEARANCE_M;
   const safeOmega = Number.isFinite(omega) ? omega : 0;
   const safeH = Number.isFinite(heightM) ? heightM : 0;
@@ -92,8 +100,8 @@ export function rotatingFrameAccel(
   const safeVH = Number.isFinite(velH) ? velH : 0;
   const rEff = Math.max(MIN_AXIS_CLEARANCE_M, safeR - safeH);
   const vTheta = safeOmega * rEff + safeVS;
-  out.aS = 2 * safeOmega * safeVH + (safeVS * safeVH) / rEff;
-  out.aU = 0;
-  out.aH = -(vTheta * vTheta) / rEff;
-  return out;
+  target.aS = 2 * safeOmega * safeVH + (safeVS * safeVH) / rEff;
+  target.aU = 0;
+  target.aH = -(vTheta * vTheta) / rEff;
+  return target;
 }

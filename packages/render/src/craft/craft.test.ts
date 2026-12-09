@@ -919,6 +919,39 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       expect(fsSection).not.toContain('cos(roll)');
       expect(fsSection).not.toContain('sin(roll)');
       expect(fsSection).toContain('if (v2 >= 1.0) {\n      discard;\n    }');
+      expect(CRAFT_SHADER_WGSL).toContain('ax >= halfSpan + aa || abs(dy) >= halfThick + aa * 0.7');
+      expect(CRAFT_SHADER_WGSL).toContain('ax < 0.0032');
+      expect(CRAFT_SHADER_WGSL).toContain('ax < 0.0034');
+
+      // 8. Defensive telemetry/tiers/ctx guards do not throw and clear frame stats safely.
+      const guardPass = new CraftPass();
+      await guardPass.init(device, ring);
+      expect(() => guardPass.setCraftState(null as unknown as CraftTelemetry)).not.toThrow();
+      expect(() =>
+        guardPass.setExternalModelTiers(
+          123 as unknown as Parameters<CraftPass['setExternalModelTiers']>[0],
+        ),
+      ).not.toThrow();
+      guardPass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 50,
+          altAglM: 120,
+          airDensity: 1,
+        }),
+      );
+      guardPass.encode(makeCtx(2.0));
+      expect(guardPass.stats.drawnFrameVerts).toBe(24);
+      guardPass.encode(makeCtx(2.016, { width: Number.NaN }));
+      expect(guardPass.stats).toMatchObject({
+        active: false,
+        drawnFrameVerts: 0,
+        drawnTrails: 0,
+        coalesced: false,
+        externalModelReplaced: false,
+      });
+      guardPass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

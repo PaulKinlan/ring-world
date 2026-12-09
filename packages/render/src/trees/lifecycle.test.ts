@@ -11,8 +11,14 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { GroundCoverPass } from '../groundcover/pass.ts';
 import { shadowCasters } from '../shadows/casters.ts';
+import impostorDrawWgsl from './impostor-draw.wgsl?raw';
 import { ImpostorAtlas } from './impostors.ts';
-import { TREE_IMPOSTOR_SHADER_WGSL, TREE_MESH_SHADER_WGSL, TreePass } from './pass.ts';
+import {
+  TREE_CULL_SHADER_WGSL,
+  TREE_IMPOSTOR_SHADER_WGSL,
+  TREE_MESH_SHADER_WGSL,
+  TreePass,
+} from './pass.ts';
 import { generateSyntheticTreeMesh } from './synthetic.ts';
 
 function stubGpuGlobals(): void {
@@ -834,6 +840,132 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       expect(computeBegins).toBe(prevBegins + 1);
       expect(computeEnds).toBe(prevEnds + 1);
 
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('TreePass draws Band 2 impostors as indexed 4-corner quads from the indexed indirect block', async () => {
+    // The impostor vertex shader is heavy and almost all per-instance, so drawing each billboard
+    // as 4 indexed corners (triangles 0-1-2 and 0-2-3) instead of a 6-vertex list cuts its work
+    // by a third while rasterising the exact same two triangles.
+    expect(impostorDrawWgsl).toContain('var corners = array<vec2<f32>, 4>(');
+    expect(impostorDrawWgsl).not.toContain('array<vec2<f32>, 6>');
+    // csPrefixSum keeps the tested 4 x u32 DrawIndirectArgs block and appends a 5 x u32
+    // DrawIndexedIndirectArgs block only when the bound buffer is large enough for it.
+    expect(TREE_CULL_SHADER_WGSL).toContain('const IMPOSTOR_INDEXED_ARGS_U32_OFFSET: u32 = 1536u;');
+    expect(TREE_CULL_SHADER_WGSL).toContain(
+      'if (impIdxArgBase + 4u < arrayLength(&indirectArgs)) {',
+    );
+
+    stubGpuGlobals();
+    try {
+      const indexWrites: number[][] = [];
+      const mock = makeMockDevice();
+      const origWrite = mock.device.queue.writeBuffer.bind(mock.device.queue);
+      (
+        mock.device.queue as unknown as {
+          writeBuffer: (buf: GPUBuffer, off: number, data: ArrayBufferView | ArrayBuffer) => void;
+        }
+      ).writeBuffer = (buf, off, data) => {
+        if (data instanceof Uint16Array) indexWrites.push(Array.from(data));
+        origWrite(buf, off, data as BufferSource);
+      };
+      const ring = debugRing();
+      const rk = computeRingKey(ring);
+      const pass = new TreePass({ initialQuality: 'high', ringKey: rk });
+      await pass.init(mock.device, ring);
+      expect(indexWrites).toContainEqual([0, 1, 2, 0, 2, 3]);
+
+      expect(pass.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0))).toBe(true);
+      // One tree in tile ts = 3 (768..1024 m ahead) sits inside the high-quality impostor band.
+      const instances = new Float32Array(PLANT_INSTANCE_FLOATS);
+      instances[PLANT_FIELD.ds] = 128;
+      instances[PLANT_FIELD.du] = 128;
+      instances[PLANT_FIELD.h] = 0;
+      instances[PLANT_FIELD.yaw] = 0;
+      instances[PLANT_FIELD.scale] = 1;
+      instances[PLANT_FIELD.species] = 0;
+      instances[PLANT_FIELD.variant] = 0;
+      instances[PLANT_FIELD.tint] = 0.5;
+      expect(
+        pass.preloadTile({
+          key: { level: PLANT_TILE_LEVEL, ts: 3, tu: 0 },
+          ringKey: rk,
+          count: 1,
+          instances,
+        }),
+      ).toBe(true);
+
+      const calls: string[] = [];
+      const makeEncoder = (): GPUCommandEncoder =>
+        ({
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            const record = desc.label === 'trees';
+            return {
+              setViewport() {},
+              setScissorRect() {},
+              setBindGroup() {},
+              setPipeline() {},
+              setVertexBuffer() {},
+              setIndexBuffer(_buf: GPUBuffer, format: GPUIndexFormat) {
+                if (record) calls.push(`ib:${format}`);
+              },
+              drawIndexed() {},
+              drawIndexedIndirect(_buf: GPUBuffer, offset: number) {
+                if (record) calls.push(`dii:${offset}`);
+              },
+              drawIndirect(_buf: GPUBuffer, offset: number) {
+                if (record) calls.push(`di:${offset}`);
+              },
+              end() {},
+            };
+          },
+          copyBufferToBuffer() {},
+          copyTextureToTexture() {},
+          clearBuffer() {},
+        }) as unknown as GPUCommandEncoder;
+      const makeCtx = (frameSeq: number): HifiFrameContext =>
+        ({
+          device: mock.device,
+          encoder: makeEncoder(),
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          ring,
+          quality: 'high',
+          width: 1280,
+          height: 720,
+          timeS: frameSeq,
+          frameSeq,
+          view: { ...emptyViewState(), ts0: 0, s: 2, u: 128, h: 12, yaw: 0, pitch: 0, fovRad: 1.2 },
+          origin: { absS: 2, u: 128, h: 12 },
+        }) as unknown as HifiFrameContext;
+
+      // Frame 1 bakes all 16 atlas views; frame 2 draws the ready variant's impostors.
+      pass.flushImpostorsNextFrame();
+      pass.encode(makeCtx(1));
+      calls.length = 0;
+      pass.encode(makeCtx(2));
+
+      const impostorDraws = calls
+        .filter((c) => c.startsWith('dii:'))
+        .map((c) => Number(c.slice(4)))
+        .filter((off) => off >= 6144);
+      expect(impostorDraws.length).toBeGreaterThan(0);
+      for (const off of impostorDraws) {
+        expect((off - 6144) % 20).toBe(0);
+        expect(off + 20).toBeLessThanOrEqual(7424);
+      }
+      expect(calls.some((c) => c.startsWith('di:'))).toBe(false);
+      expect(calls).toContain('ib:uint16');
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();
