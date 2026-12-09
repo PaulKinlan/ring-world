@@ -19,7 +19,7 @@ import { emptyWaterInfo } from '../water/carve/valley.ts';
 import { createWater } from '../water/water-at.ts';
 import { discoverJobHandlers, type WorldgenJobHandler } from '../worker.ts';
 import { featuresNear, sectorBoundsFor, sectorFeatures } from './index.ts';
-import { snapToStandableNear } from './probe.ts';
+import { probeStandableAbs, snapToStandableNear } from './probe.ts';
 
 const PRESET_NAMES = ['small', 'tuned', 'orbital', 'bishop', 'great'] as const;
 const MAX_WALKABLE_SLOPE = Math.tan(Math.PI / 4); // 1.0 (45 deg)
@@ -597,5 +597,37 @@ describe('notable features (worldgen)', () => {
     expect(Array.isArray(rimEdge)).toBe(true);
     expect(featuresNear(ctx, { ts0: 0, s: 16, u: ctx.halfWidthM + 5000, h: 10 }, 250)).toEqual([]);
     expect(featuresNear(ctx, { ts0: 0, s: 16, u: -ctx.halfWidthM - 5000, h: 10 }, 250)).toEqual([]);
+  });
+
+  it('wraps huge finite pos.ts0 without overflow or precision loss and rejects non-finite probe inputs (#1013)', () => {
+    const { spec } = ringSpecFromName('overflow-small', presets.small);
+    const ctx = ringContext(spec);
+    const dry = sampleDryPoints(ctx, 'overflow-dry', 1)[0] as RingPos;
+    expect(dry).toBeDefined();
+    const baseline = featuresNear(ctx, dry, 250);
+    expect(baseline.length).toBeGreaterThan(0);
+
+    // Safe-integer wrap multiple exceeding MAX_SAFE_INTEGER / TILE_BASE_M must match baseline exactly.
+    const nTiles = tilesAround(0, spec.circumferenceM);
+    const largeTurns = Math.floor(Number.MAX_SAFE_INTEGER / (nTiles * 2));
+    const wrappedTs0 = dry.ts0 + largeTurns * nTiles;
+    expect(Number.isSafeInteger(wrappedTs0)).toBe(true);
+    expect(wrappedTs0 * TILE_BASE_M).toBeGreaterThan(Number.MAX_SAFE_INTEGER);
+    expect(featuresNear(ctx, { ...dry, ts0: wrappedTs0 }, 250)).toEqual(baseline);
+
+    // Extreme finite ts0 (1e308) must not overflow ts0 * TILE_BASE_M into Infinity/NaN.
+    const extreme = featuresNear(ctx, { ...dry, ts0: 1e308 }, 250);
+    expect(Array.isArray(extreme)).toBe(true);
+    const expectedTs0 = floorMod(1e308, nTiles);
+    expect(extreme).toEqual(featuresNear(ctx, { ...dry, ts0: expectedTs0 }, 250));
+
+    // Non-finite probe inputs return null cleanly rather than bypassing bounds with NaN.
+    expect(probeStandableAbs(ctx, Number.NaN, 0)).toBeNull();
+    expect(probeStandableAbs(ctx, 0, Number.NaN)).toBeNull();
+    expect(probeStandableAbs(ctx, Number.POSITIVE_INFINITY, 0)).toBeNull();
+    expect(snapToStandableNear(ctx, Number.NaN, 0, 0, 100, -10, 10, 20)).toBeNull();
+    expect(snapToStandableNear(ctx, 50, 0, Number.NaN, 100, -10, 10, 20)).toBeNull();
+    expect(snapToStandableNear(ctx, 50, 0, 0, 100, -10, 10, Number.NaN)).toBeNull();
+    expect(snapToStandableNear(ctx, 50, 0, 0, 100, -10, 10, -5)).toBeNull();
   });
 });
