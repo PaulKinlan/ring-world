@@ -4,6 +4,7 @@
 import { resolve } from 'node:path';
 import { createServer, type Plugin, type ViteDevServer } from 'vite';
 import { REPO_ROOT } from './discover.ts';
+import { benchModelsPlugin } from './models.ts';
 import { benchSurfacesPlugin } from './surfaces.ts';
 
 export interface BenchServer {
@@ -42,7 +43,7 @@ export async function startBenchServer(repoRoot = REPO_ROOT): Promise<BenchServe
       strictPort: false,
       fs: { allow: [repoRoot] },
     },
-    plugins: [isolationAndSpaPlugin(), benchSurfacesPlugin(repoRoot)],
+    plugins: [isolationAndSpaPlugin(), benchSurfacesPlugin(repoRoot), benchModelsPlugin(repoRoot)],
   });
   try {
     await server.listen();
