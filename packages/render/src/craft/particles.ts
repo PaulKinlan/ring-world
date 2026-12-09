@@ -7,6 +7,7 @@ import {
   QUALITY_LEVEL_OF,
   type Quality,
 } from '@arcward/core';
+import { getCraftParticlesWasmKernel } from './wasm.ts';
 
 /** Pass execution order: strictly after atmosphere/clouds/micro-life, before resolve/post. */
 export const CRAFT_PASS_ORDER = PASS_ORDER.clouds + 20;
@@ -147,8 +148,37 @@ function slotHash(i: number, salt: number): number {
 /**
  * Advances smoothed craft visual state from 10 Hz `CraftTelemetry` and packs uniform +
  * instanced ribbon/plume buffers in place with zero heap allocation when `outResult` is reused.
+ * Uses the synchronous zero-import WASM kernel when supported, falling back to TS seamlessly.
  */
 export function computeCraftVisualUniformsInto(
+  state: CraftVisualState,
+  telemetry: CraftTelemetry,
+  dtS: number,
+  aspect: number,
+  quality: Quality,
+  outUniforms: Float32Array,
+  outInstances: Float32Array,
+  outResult: CraftVisualStepResult = { shouldDraw: false, trailCount: 0, frameVertCount: 0 },
+): CraftVisualStepResult {
+  const kernel = getCraftParticlesWasmKernel();
+  if (kernel) {
+    kernel.step(state, telemetry, dtS, aspect, quality, outUniforms, outInstances, outResult);
+    return outResult;
+  }
+  return computeCraftVisualUniformsIntoTs(
+    state,
+    telemetry,
+    dtS,
+    aspect,
+    quality,
+    outUniforms,
+    outInstances,
+    outResult,
+  );
+}
+
+/** Pure TypeScript reference path & `workerd` fallback for `computeCraftVisualUniformsInto`. */
+export function computeCraftVisualUniformsIntoTs(
   state: CraftVisualState,
   telemetry: CraftTelemetry,
   dtS: number,
