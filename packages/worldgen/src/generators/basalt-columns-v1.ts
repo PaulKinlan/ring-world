@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalBasaltColumnsTileWasm } from './basalt-columns-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -254,6 +255,26 @@ function basaltGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const amp = basaltAmplitudeM(ctx);
   const headlandCount = headlandPeriodS(ctx);
   const stackPeriod = stackCellPeriodS(ctx);
+  const wasmResult = evalBasaltColumnsTileWasm(
+    ctx,
+    step,
+    baseSM,
+    baseUM,
+    safeOct,
+    amp,
+    headlandCount,
+    stackPeriod,
+  );
+  if (wasmResult !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmResult.heights,
+      material: wasmResult.material,
+      minH: wasmResult.minH,
+      maxH: wasmResult.maxH,
+    };
+  }
   const stackScaleU = stackPeriod * invC;
   const coveBaseDepth = -clamp(amp * 0.055, 8, 22);
   const stackFbmSeed = (ctx.builderSeed + 211) >>> 0;
