@@ -3,8 +3,9 @@
 // `@arcward/sim` microclimate solver against live view pose, time, artificial repairs, and
 // `@arcward/worldgen` climate, emitting low-frequency `obs` transitions and WCAG 2.2 AA
 // directional captions (`AUDIO_SOUNDSCAPE_CUE_EVENT`) when entering dawn mist or dusk gusts.
-import { absS, floorMod, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingKey, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 import {
   createTerminatorMicroclimateSample,
   evaluateTerminatorMicroclimateInto,
@@ -20,6 +21,7 @@ import {
 import { climateInto, createClimateSample, type RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { createTerminatorWeatherSender, type TerminatorWeatherSender } from './render-bridge.ts';
 
 const DEFAULT_POLL_MS = 250;
 const CAPTION_COOLDOWN_MS = 12_000;
@@ -85,6 +87,15 @@ export function computeTerminatorCaptionCue(
   };
 }
 
+function safeRingKey(spec: RingSpec | undefined | null): RingKey | null {
+  if (!spec) return null;
+  try {
+    return ringKey(spec);
+  } catch {
+    return null;
+  }
+}
+
 export interface AttachTerminatorWeatherOptions {
   /** Override caption event target (defaults to `document` when available). */
   readonly doc?: Pick<Document, 'dispatchEvent'> | null;
@@ -94,6 +105,10 @@ export interface AttachTerminatorWeatherOptions {
   readonly climateProvider?: TerminatorClimateProvider | null;
   /** Override clock source for caption cooldown tests (defaults to `Date.now`). */
   readonly nowMs?: () => number;
+  /** Dedicated MessagePort connected to `apps/web/src/workers/render.ts`. */
+  readonly renderPort?: MessagePort | null;
+  /** Injectable render sender override for unit tests. */
+  readonly renderSender?: TerminatorWeatherSender | null;
 }
 
 export interface TerminatorWeatherController {
@@ -132,6 +147,27 @@ export function attachTerminatorWeather(
   const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
   const nowFn = opts.nowMs ?? (() => Date.now());
   const climateProvider = opts.climateProvider ?? null;
+  const ownsSender = opts.renderSender === undefined && opts.renderPort != null;
+  const renderSender: TerminatorWeatherSender | null =
+    opts.renderSender ?? (opts.renderPort ? createTerminatorWeatherSender(opts.renderPort) : null);
+
+  let activeRingKey: RingKey | null = safeRingKey(app.spec);
+  let lastSentRingKey: RingKey | null = null;
+  let lastSentMask = -1;
+
+  const syncRenderMask = (mask: number, force = false): void => {
+    if (!renderSender) return;
+    const rk = activeRingKey ?? safeRingKey(app.spec);
+    activeRingKey = rk;
+    if (rk === null) return;
+    const cleanMask = Number.isFinite(mask) ? mask >>> 0 : 0;
+    if (!force && lastSentRingKey === rk && lastSentMask === cleanMask) return;
+    lastSentRingKey = rk;
+    lastSentMask = cleanMask;
+    renderSender.send(rk, cleanMask);
+  };
+
+  syncRenderMask(repairedMask);
 
   const offView = app.sim?.on('view', (m) => {
     if (stopped || !Number.isFinite(m.timeS)) return;
@@ -144,10 +180,13 @@ export function attachTerminatorWeather(
       return;
     }
     repairedMask = m.repairedMask >>> 0;
+    syncRenderMask(repairedMask);
   });
 
   const offRing = app.onRingChange?.((next) => {
     if (stopped) return;
+    const prevKey = activeRingKey;
+    activeRingKey = safeRingKey(next.spec);
     lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     hasSimTime = true;
     repairedMask = 0;
@@ -157,6 +196,18 @@ export function attachTerminatorWeather(
     hasClimate = false;
     cachedSpec = null;
     cachedCtx = null;
+    if (renderSender) {
+      if (prevKey !== null && prevKey !== activeRingKey) {
+        renderSender.clear(prevKey);
+      } else {
+        renderSender.clear();
+      }
+      lastSentRingKey = activeRingKey;
+      lastSentMask = 0;
+      if (activeRingKey !== null && activeRingKey !== prevKey) {
+        renderSender.send(activeRingKey, 0);
+      }
+    }
   });
 
   const evaluateNow = (): Readonly<TerminatorMicroclimateSample> | null => {
@@ -288,6 +339,15 @@ export function attachTerminatorWeather(
       offView?.();
       offRepairs?.();
       offRing?.();
+      if (renderSender) {
+        renderSender.clear();
+        if (ownsSender) {
+          renderSender.close();
+        }
+      }
+      activeRingKey = null;
+      lastSentRingKey = null;
+      lastSentMask = -1;
       cachedSpec = null;
       cachedCtx = null;
       hasClimate = false;

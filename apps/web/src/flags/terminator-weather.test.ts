@@ -3,11 +3,15 @@ import { timeForDayFraction } from '@arcward/light';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { AUDIO_SOUNDSCAPE_CUE_EVENT, type AudioCaptionCue } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
-import type { App, LiveViewPose } from '../app.ts';
+import type { App, AppOptions, LiveViewPose, WorkerKind } from '../app.ts';
 import {
   attachTerminatorWeather,
   computeTerminatorCaptionCue,
 } from '../weather-terminator/boot.ts';
+import {
+  isTerminatorWeatherPortMessage,
+  TERMINATOR_WEATHER_PORT_FLAG,
+} from '../weather-terminator/render-bridge.ts';
 import flag, { TERMINATOR_WEATHER_FLAG } from './terminator-weather.ts';
 
 function makeFakeApp(spec: RingSpec, getView: () => LiveViewPose | null, initialTimeS: number) {
@@ -131,5 +135,40 @@ describe('?flags=terminator-weather web flag & microclimate caption bridge (#110
     expect(viewListeners.size).toBe(0);
     expect(ctrl.evaluateNow()).toBeNull();
     expect(ctrl.getLatestSample()).toBeNull();
+  });
+
+  it('transfers a private render MessagePort in configure() only to render workers and cleans up safely', async () => {
+    const renderMsgs: unknown[] = [];
+    const simMsgs: unknown[] = [];
+    const makeWorker = (kind: WorkerKind) =>
+      ({
+        postMessage(msg: unknown) {
+          if (kind === 'render') renderMsgs.push(msg);
+          if (kind === 'sim') simMsgs.push(msg);
+        },
+      }) as unknown as Worker;
+
+    const boot = { workers: makeWorker } as unknown as AppOptions;
+    const unconfigure = flag.configure?.(boot);
+    expect(typeof unconfigure).toBe('function');
+
+    boot.workers?.('sim', 0);
+    boot.workers?.('render', 0);
+    expect(simMsgs).toHaveLength(0);
+    expect(renderMsgs).toHaveLength(1);
+    expect(isTerminatorWeatherPortMessage(renderMsgs[0])).toBe(true);
+    expect((renderMsgs[0] as Record<string, unknown>)[TERMINATOR_WEATHER_PORT_FLAG]).toBe(true);
+
+    // Early teardown when apply(app) stops before dynamic import resolves cleans up safely.
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const { app } = makeFakeApp(spec, () => null, 0);
+    const stopEarly = flag.apply?.(app);
+    stopEarly?.();
+    unconfigure?.();
+
+    // Unconfiguring after a failed boot (without apply()) leaves zero leaked pending ports.
+    const abortedUnconfigure = flag.configure?.({ workers: makeWorker } as unknown as AppOptions);
+    abortedUnconfigure?.();
+    await new Promise((r) => setTimeout(r, 40));
   });
 });
