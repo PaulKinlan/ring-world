@@ -16,10 +16,14 @@ import {
 } from './probe.ts';
 import { sectorBoundsFor } from './sector.ts';
 import {
+  evalBaseHeightAbsWasm,
+  evalStencil8Wasm,
+  evalVistaEye17Wasm,
   fillSectorBaseHeightsWasm,
   getFeaturesGridKernelWasmBytes,
   getFeaturesProbeKernelWasmBytes,
   isFeaturesWasmAvailable,
+  snapFindBaseCandidateWasm,
 } from './wasm/runtime.ts';
 
 const PRESET_NAMES = ['small', 'tuned', 'orbital', 'bishop', 'great'] as const;
@@ -226,5 +230,40 @@ describe('worldgen features WAT/WASM kernels (#1446)', () => {
     expect(wasmGridM.normalisedMs).toBeLessThan(10);
     expect(vistaWasmM.normalisedMs).toBeLessThan(10);
     expect(snapWasmM.normalisedMs).toBeLessThan(50);
+  });
+
+  it('guards non-finite inputs, OOB octaves/dims, short buffers, and prevents lastRingKey cache aliasing (#1869)', () => {
+    const { spec } = ringSpecFromName('features-wasm-guards-1869', presets.small);
+    const ctx = ringContext(spec);
+    const xs = new Float64Array([0, 64]);
+    const ys = new Float64Array([0, 64]);
+    const out = new Float64Array(4);
+
+    expect(fillSectorBaseHeightsWasm(ctx, xs, ys, Number.NaN, 2, 6, out)).toBe(false);
+    expect(fillSectorBaseHeightsWasm(ctx, xs, ys, 2, 2, 99, out)).toBe(false);
+    expect(fillSectorBaseHeightsWasm(ctx, xs, ys, 2, 2, 6, new Float64Array(2))).toBe(false);
+    expect(
+      fillSectorBaseHeightsWasm(ctx, new Float64Array([Number.NaN, 0]), ys, 2, 2, 6, out),
+    ).toBe(false);
+
+    expect(evalBaseHeightAbsWasm(ctx, Number.NaN, 0, 6)).toBeNull();
+    expect(evalBaseHeightAbsWasm(ctx, 0, 0, 99)).toBeNull();
+    expect(evalVistaEye17Wasm(ctx, Number.POSITIVE_INFINITY, 0, 10, true)).toBeNull();
+    expect(evalStencil8Wasm(ctx, 0, 0, 10, 6, new Float64Array(4))).toBe(false);
+    expect(
+      snapFindBaseCandidateWasm(ctx, 25, 0, 0, 0, 10, 0, 10, 5, new Float64Array(2)),
+    ).toBeNull();
+    expect(
+      snapFindBaseCandidateWasm(ctx, 0, 0, 0, 0, 10, 0, 10, 5, new Float64Array(1)),
+    ).toBeNull();
+
+    // Cache aliasing check: aborted mid-loop table load on ringB must not poison subsequent ringA call.
+    const baseline = evalBaseHeightAbsWasm(ctx, 512, 128, 8);
+    expect(baseline).not.toBeNull();
+    const { spec: specB } = ringSpecFromName('features-wasm-guards-1869-b', presets.tuned);
+    const ctxB = ringContext(specB);
+    const brokenB = { ...ctxB, provinceStyles: [ctxB.provinceStyles[0], undefined] } as never;
+    expect(evalBaseHeightAbsWasm(brokenB, 512, 128, 8)).toBeNull();
+    expect(evalBaseHeightAbsWasm(ctx, 512, 128, 8)).toBe(baseline);
   });
 });

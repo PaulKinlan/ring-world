@@ -99,7 +99,7 @@ interface SharedKernelTables {
   readonly styleAmp: Float64Array;
   readonly styleRidge: Float64Array;
   readonly styleTerrace: Float64Array;
-  lastRingKey: string;
+  lastRingKey: string | null;
 }
 
 function populateRingTables(tables: SharedKernelTables, ctx: RingContext): boolean {
@@ -117,6 +117,8 @@ function populateRingTables(tables: SharedKernelTables, ctx: RingContext): boole
     return false;
   }
   if (tables.lastRingKey === ctx.ringKey) return true;
+  // Clear before mutating shared linear-memory tables so a mid-loop abort never aliases the old key.
+  tables.lastRingKey = null;
 
   for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
     tables.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
@@ -258,7 +260,7 @@ function getGridRuntime(): GridKernelRuntime | null {
       rowRimScale: new Float64Array(buffer, 10624, MAX_SECTOR_ROWS),
       rowYL: new Float64Array(buffer, 11008, MAX_SECTOR_ROWS),
       outBaseH: new Float64Array(buffer, 16384, MAX_SECTOR_CELLS),
-      lastRingKey: '',
+      lastRingKey: null,
     };
     return gridRuntime;
   } catch {
@@ -299,7 +301,7 @@ function getProbeRuntime(): ProbeKernelRuntime | null {
       scalarF64: new Float64Array(buffer, 6288, 14),
       scalarI32: new Int32Array(buffer, 6400, 3),
       outF64: new Float64Array(buffer, 7168, 32),
-      lastRingKey: '',
+      lastRingKey: null,
       lastSpecKey: '',
     };
     return probeRuntime;
@@ -310,12 +312,24 @@ function getProbeRuntime(): ProbeKernelRuntime | null {
 }
 
 function ensureProbeScalars(rt: ProbeKernelRuntime, ctx: RingContext): boolean {
+  const spec = ctx.spec;
+  if (
+    !Number.isFinite(spec.circumferenceM) ||
+    !(spec.circumferenceM > 0) ||
+    !Number.isFinite(spec.radiusM) ||
+    !(spec.radiusM > 0) ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    !(ctx.halfWidthM > 0) ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    !(ctx.tilesAround0 > 0)
+  ) {
+    return false;
+  }
   const tablesFresh = rt.lastRingKey !== ctx.ringKey;
   if (!populateRingTables(rt, ctx)) return false;
 
   const sf = rt.scalarF64;
   const si = rt.scalarI32;
-  const spec = ctx.spec;
   // Detect geometry changes too (same seed across modified circumference/width specs in tests).
   const specKey = `${ctx.ringKey}|${spec.circumferenceM}|${spec.widthM}|${spec.radiusM}|${ctx.waterLevelM}`;
   if (tablesFresh || rt.lastSpecKey !== specKey) {
@@ -360,12 +374,37 @@ export function fillSectorBaseHeightsWasm(
   octaveEnd: number,
   outHeights: Float64Array,
 ): boolean {
-  if (nx < 1 || ny < 1 || nx > MAX_SECTOR_COLS || ny > MAX_SECTOR_ROWS) return false;
+  if (
+    !Number.isInteger(nx) ||
+    !Number.isInteger(ny) ||
+    nx < 1 ||
+    ny < 1 ||
+    nx > MAX_SECTOR_COLS ||
+    ny > MAX_SECTOR_ROWS ||
+    !Number.isInteger(octaveEnd) ||
+    octaveEnd < 0 ||
+    octaveEnd > TERRAIN_OCTAVES ||
+    xs.length < nx ||
+    ys.length < ny ||
+    outHeights.length < nx * ny
+  ) {
+    return false;
+  }
+  const C = ctx.spec.circumferenceM;
+  const tilesAround0 = ctx.tilesAround0;
+  const invHalfW = ctx.invHalfWidthM;
+  if (
+    !Number.isFinite(C) ||
+    !(C > 0) ||
+    !Number.isFinite(tilesAround0) ||
+    !(tilesAround0 > 0) ||
+    !Number.isFinite(invHalfW)
+  ) {
+    return false;
+  }
   const rt = getGridRuntime();
   if (rt === null || !populateRingTables(rt, ctx)) return false;
 
-  const C = ctx.spec.circumferenceM;
-  const tilesAround0 = ctx.tilesAround0;
   const invTilesAround0 = ctx.invTilesAround0;
   const builderPeriodS = ctx.builderPeriodS;
   const localPeriodS = ctx.localPeriodS;
@@ -375,6 +414,7 @@ export function fillSectorBaseHeightsWasm(
 
   for (let ix = 0; ix < nx; ix++) {
     const absS = xs[ix] as number;
+    if (!Number.isFinite(absS)) return false;
     const wrapped = absS >= 0 && absS < C ? absS : floorMod(absS, C);
     let ts0 = Math.floor(wrapped * INV_TILE_BASE);
     let s = wrapped - ts0 * TILE_BASE_M;
@@ -397,7 +437,6 @@ export function fillSectorBaseHeightsWasm(
     colXL[ix] = xL;
   }
 
-  const invHalfW = ctx.invHalfWidthM;
   const builderSkew = ctx.builderSkew;
   const builderBandPhase = ctx.builderBandPhase;
   const builderBandAmp = ctx.builderBandAmp;
@@ -409,6 +448,7 @@ export function fillSectorBaseHeightsWasm(
 
   for (let iy = 0; iy < ny; iy++) {
     const u = ys[iy] as number;
+    if (!Number.isFinite(u)) return false;
     const uNorm = u * invHalfW;
     rowUNorm[iy] = uNorm;
     evalBuilderRowTerms(builderSkew, builderBandPhase, builderBandAmp, uNorm, rowBuilderScratch);
@@ -418,18 +458,22 @@ export function fillSectorBaseHeightsWasm(
     rowYL[iy] = u * INV_LOCAL_CELL0;
   }
 
-  rt.exports.fillSectorBaseHeights(
-    nx,
-    ny,
-    builderPeriodS,
-    ctx.builderSeaOffset,
-    ctx.provincePeriodS,
-    ctx.provinceSeed | 0,
-    ctx.provinceStyles.length,
-    localPeriodS,
-    octaveEnd,
-    LOCAL_OCTAVE_NORM,
-  );
+  try {
+    rt.exports.fillSectorBaseHeights(
+      nx,
+      ny,
+      builderPeriodS,
+      ctx.builderSeaOffset,
+      ctx.provincePeriodS,
+      ctx.provinceSeed | 0,
+      ctx.provinceStyles.length,
+      localPeriodS,
+      octaveEnd,
+      LOCAL_OCTAVE_NORM,
+    );
+  } catch {
+    return false;
+  }
   const count = nx * ny;
   outHeights.set(rt.outBaseH.subarray(0, count));
   return true;
@@ -445,11 +489,24 @@ export function evalBaseHeightAbsWasm(
   u: number,
   octaveEnd: number,
 ): number | null {
+  if (
+    !Number.isFinite(absS) ||
+    !Number.isFinite(u) ||
+    !Number.isInteger(octaveEnd) ||
+    octaveEnd < 0 ||
+    octaveEnd > TERRAIN_OCTAVES
+  ) {
+    return null;
+  }
   const rt = getProbeRuntime();
   if (rt === null || !ensureProbeScalars(rt, ctx)) return null;
   const C = ctx.spec.circumferenceM;
   const safeAbsS = absS < -C || absS >= 2 * C ? floorMod(absS, C) : absS;
-  return rt.exports.evalBaseAt(safeAbsS, u, octaveEnd);
+  try {
+    return rt.exports.evalBaseAt(safeAbsS, u, octaveEnd);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -462,11 +519,16 @@ export function evalVistaEye17Wasm(
   h0: number,
   detailed: boolean,
 ): number | null {
+  if (!Number.isFinite(absS) || !Number.isFinite(u) || !Number.isFinite(h0)) return null;
   const rt = getProbeRuntime();
   if (rt === null || !ensureProbeScalars(rt, ctx)) return null;
   const C = ctx.spec.circumferenceM;
   const safeAbsS = absS < -C || absS >= 2 * C ? floorMod(absS, C) : absS;
-  return rt.exports.evalVistaEye17(safeAbsS, u, h0, detailed ? 1 : 0);
+  try {
+    return rt.exports.evalVistaEye17(safeAbsS, u, h0, detailed ? 1 : 0);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -481,11 +543,26 @@ export function evalStencil8Wasm(
   octaveEnd: number,
   outHeights: Float64Array,
 ): boolean {
+  if (
+    !Number.isFinite(ps) ||
+    !Number.isFinite(pu) ||
+    !Number.isFinite(spanM) ||
+    !Number.isInteger(octaveEnd) ||
+    octaveEnd < 0 ||
+    octaveEnd > TERRAIN_OCTAVES ||
+    outHeights.length < 8
+  ) {
+    return false;
+  }
   const rt = getProbeRuntime();
   if (rt === null || !ensureProbeScalars(rt, ctx)) return false;
   const C = ctx.spec.circumferenceM;
   const safePs = ps < -C || ps >= 2 * C ? floorMod(ps, C) : ps;
-  rt.exports.evalStencil8(safePs, pu, spanM, octaveEnd);
+  try {
+    rt.exports.evalStencil8(safePs, pu, spanM, octaveEnd);
+  } catch {
+    return false;
+  }
   outHeights.set(rt.outF64.subarray(0, 8));
   return true;
 }
@@ -507,9 +584,29 @@ export function snapFindBaseCandidateWasm(
   radiusM: number,
   outCoords: Float64Array,
 ): number | null {
+  if (
+    !Number.isInteger(startK) ||
+    startK < 0 ||
+    startK > 24 ||
+    !Number.isFinite(sSafe) ||
+    !Number.isFinite(uSafe) ||
+    !Number.isFinite(sLo) ||
+    !Number.isFinite(sHi) ||
+    !Number.isFinite(uLo) ||
+    !Number.isFinite(uHi) ||
+    !Number.isFinite(radiusM) ||
+    outCoords.length < 2
+  ) {
+    return null;
+  }
   const rt = getProbeRuntime();
   if (rt === null || !ensureProbeScalars(rt, ctx)) return null;
-  const k = rt.exports.snapFindBaseCandidate(startK, sSafe, uSafe, sLo, sHi, uLo, uHi, radiusM);
+  let k: number;
+  try {
+    k = rt.exports.snapFindBaseCandidate(startK, sSafe, uSafe, sLo, sHi, uLo, uHi, radiusM);
+  } catch {
+    return null;
+  }
   if (k >= 0) {
     outCoords[0] = rt.outF64[0] as number;
     outCoords[1] = rt.outF64[1] as number;
