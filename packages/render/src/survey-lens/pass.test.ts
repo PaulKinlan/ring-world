@@ -263,6 +263,163 @@ describe('render-survey-lens (#1616, ?flags=gear)', () => {
     );
     expect(normMs).toBeLessThan(REAL_BUDGET_MS * 10);
   });
+
+  it('pins optimized lens.wgsl specialization overrides and normal/radius fast paths', () => {
+    expect(SURVEY_LENS_SHADER_WGSL).toContain('override SL_USE_SPEC: bool = false;');
+    expect(SURVEY_LENS_SHADER_WGSL).toContain('override SL_MARKER_COUNT: u32 = 4u;');
+    expect(SURVEY_LENS_SHADER_WGSL).toContain('override SL_REDUCED_MOTION: bool = false;');
+    expect(SURVEY_LENS_SHADER_WGSL).toContain('override SL_HAS_VIGNETTE: bool = true;');
+    expect(SURVEY_LENS_SHADER_WGSL).toContain('abs(nRaw.z)');
+    expect(SURVEY_LENS_SHADER_WGSL).toContain('dist2 < rangeM * rangeM');
+    expect(SURVEY_LENS_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
+    expect(SURVEY_LENS_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+  });
+
+  it('lazily warms specialized (markers, reducedMotion, vignette) pipelines without stalling encode', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    const pendingSpec: Array<{
+      desc: GPURenderPipelineDescriptor;
+      resolve: (pipe: GPURenderPipeline) => void;
+    }> = [];
+    const pipelineCalls: GPURenderPipelineDescriptor[] = [];
+    const baseDepthless = { id: 'base-depthless' } as unknown as GPURenderPipeline;
+    const baseRoDepth = { id: 'base-ro' } as unknown as GPURenderPipeline;
+    let specIdx = 0;
+
+    const setPipelineCalls: GPURenderPipeline[] = [];
+    const mockPass = {
+      setPipeline: vi.fn((p: GPURenderPipeline) => {
+        setPipelineCalls.push(p);
+      }),
+      setBindGroup: vi.fn(),
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const device = {
+      createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+      createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+      createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+      createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+        pipelineCalls.push(desc);
+        if (!desc.fragment?.constants) {
+          return Promise.resolve(desc.depthStencil ? baseRoDepth : baseDepthless);
+        }
+        return new Promise<GPURenderPipeline>((resolve) => {
+          pendingSpec.push({ desc, resolve });
+        });
+      }),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const encoder = {
+      beginRenderPass: vi.fn(() => mockPass),
+    } as unknown as GPUCommandEncoder;
+
+    const pass = createSurveyLensPass() as SurveyLensPass;
+    const ring = debugRing();
+    try {
+      await pass.init(device, ring);
+      // Baseline init compiles only the unspecialized (depthless + ro-depth) pair.
+      expect(pipelineCalls.length).toBe(2);
+      expect(pipelineCalls[0]?.fragment?.constants).toBeUndefined();
+      expect(pipelineCalls[1]?.fragment?.constants).toBeUndefined();
+
+      const ctx: HifiFrameContext = {
+        device,
+        encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: { size: FRAME_UNIFORMS_BYTES } as unknown as GPUBuffer,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 1,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      };
+
+      // Frame 1 (0 markers, motion enabled, vignette > 0): draws with baseline, queues 1 spec compile.
+      pass.setLensState({ active: true, mode: 'standard', vignetteWeight: 0.4 });
+      pass.encode(ctx);
+      expect(setPipelineCalls[0]).toBe(baseDepthless);
+      expect(pendingSpec.length).toBe(1);
+      expect(pendingSpec[0]?.desc.fragment?.constants).toEqual({
+        SL_USE_SPEC: 1,
+        SL_MARKER_COUNT: 0,
+        SL_REDUCED_MOTION: 0,
+        SL_HAS_VIGNETTE: 1,
+      });
+
+      // Frame 2 before promise settles: deduplicates and keeps baseline.
+      pass.encode(ctx);
+      expect(setPipelineCalls[1]).toBe(baseDepthless);
+      expect(pendingSpec.length).toBe(1);
+
+      // Finish depthless spec compile -> sequential read-only depth spec compile starts.
+      const spec0Depthless = { id: `spec-${specIdx++}` } as unknown as GPURenderPipeline;
+      const spec0RoDepth = { id: `spec-${specIdx++}` } as unknown as GPURenderPipeline;
+      pendingSpec[0]?.resolve(spec0Depthless);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(pendingSpec.length).toBe(2);
+      pendingSpec[1]?.resolve(spec0RoDepth);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Frame 3 & 4: uses cached specialized depthless & readOnlyDepth with 0 new compiles.
+      const sharedRoCtx: HifiFrameContext = {
+        ...ctx,
+        sharedColorPass: { encoder: mockPass, hasDepth: true, hasReadOnlyDepth: true },
+      };
+      pass.encode(ctx);
+      pass.encode(sharedRoCtx);
+      expect(setPipelineCalls[2]).toBe(spec0Depthless);
+      expect(setPipelineCalls[3]).toBe(spec0RoDepth);
+      expect(pendingSpec.length).toBe(2);
+
+      // Distinct variant (4 markers, reducedMotion=true, vignetteWeight=0) warms a separate slot;
+      // verify destroy() drops any unresolved in-flight specialization safely.
+      pass.setReducedMotion(true);
+      pass.setLensState({
+        active: true,
+        mode: 'script-decoder',
+        vignetteWeight: 0,
+        ruinMarkers: [
+          { camRelPosM: [10, 0, 0], radiusM: 40 },
+          { camRelPosM: [20, 0, 0], radiusM: 40 },
+          { camRelPosM: [30, 0, 0], radiusM: 40 },
+          { camRelPosM: [40, 0, 0], radiusM: 40 },
+        ],
+      });
+      pass.encode(ctx);
+      expect(pendingSpec.length).toBe(3);
+      expect(pendingSpec[2]?.desc.fragment?.constants).toEqual({
+        SL_USE_SPEC: 1,
+        SL_MARKER_COUNT: 4,
+        SL_REDUCED_MOTION: 1,
+        SL_HAS_VIGNETTE: 0,
+      });
+
+      expect(setPipelineCalls.length).toBe(5);
+      pass.destroy();
+      const stalePipe = { id: 'stale-spec' } as unknown as GPURenderPipeline;
+      pendingSpec[2]?.resolve(stalePipe);
+      await Promise.resolve();
+      expect(pendingSpec.length).toBe(3);
+      pass.encode(ctx);
+      expect(setPipelineCalls.length).toBe(5);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 function SURVEY_SHADER_NOT_EMPTY(src: string): boolean {

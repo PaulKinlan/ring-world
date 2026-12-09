@@ -14,6 +14,7 @@ import {
   createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
+  type SharedColorPipelinePair,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
@@ -42,6 +43,9 @@ const ALPHA_BLEND: GPUBlendState = {
   color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
   alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
 };
+const COLOR_TARGETS: GPUColorTargetState[] = [{ format: SCENE_COLOR_FORMAT, blend: ALPHA_BLEND }];
+const MAX_SPEC_MARKER_COUNT = 4;
+const SPEC_SLOT_COUNT = (MAX_SPEC_MARKER_COUNT + 1) * 4;
 
 export class SurveyLensPass implements RenderPass {
   readonly name = 'survey-lens';
@@ -58,8 +62,13 @@ export class SurveyLensPass implements RenderPass {
   #initToken = 0;
   #destroyed = false;
   #device: GPUDevice | null = null;
+  #module: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  readonly #specPipes: Array<SharedColorPipelinePair | null> =
+    new Array<SharedColorPipelinePair | null>(SPEC_SLOT_COUNT).fill(null);
+  readonly #specPending: boolean[] = new Array<boolean>(SPEC_SLOT_COUNT).fill(false);
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -96,8 +105,12 @@ export class SurveyLensPass implements RenderPass {
       this.#paramsBuffer?.destroy();
     } catch {}
     this.#paramsBuffer = null;
+    this.#module = null;
+    this.#pipelineLayout = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(false);
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
@@ -125,16 +138,20 @@ export class SurveyLensPass implements RenderPass {
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         ],
       });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'survey-lens',
+        bindGroupLayouts: [layout],
+      });
       const pipes = await createSharedColorPipelines(
         device,
         {
           label: 'survey-lens',
-          layout: device.createPipelineLayout({ label: 'survey-lens', bindGroupLayouts: [layout] }),
+          layout: pipelineLayout,
           vertex: { module: mod, entryPoint: 'vs' },
           fragment: {
             module: mod,
             entryPoint: 'fs',
-            targets: [{ format: SCENE_COLOR_FORMAT, blend: ALPHA_BLEND }],
+            targets: COLOR_TARGETS,
           },
           primitive: { topology: 'triangle-list' },
         },
@@ -154,6 +171,8 @@ export class SurveyLensPass implements RenderPass {
       }
 
       this.#device = device;
+      this.#module = mod;
+      this.#pipelineLayout = pipelineLayout;
       this.#layout = layout;
       this.#pipeline = pipes.depthless;
       this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
@@ -169,6 +188,68 @@ export class SurveyLensPass implements RenderPass {
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
+  }
+
+  #resolveSpecPipelines(
+    markerCount: number,
+    frozenPulse: boolean,
+    hasVignette: boolean,
+  ): SharedColorPipelinePair | null {
+    const clampedMarkers =
+      markerCount <= 0
+        ? 0
+        : markerCount >= MAX_SPEC_MARKER_COUNT
+          ? MAX_SPEC_MARKER_COUNT
+          : markerCount | 0;
+    const slot = (clampedMarkers * 2 + (frozenPulse ? 1 : 0)) * 2 + (hasVignette ? 1 : 0);
+    const cached = this.#specPipes[slot];
+    if (cached) return cached;
+
+    const device = this.#device;
+    const mod = this.#module;
+    const layout = this.#pipelineLayout;
+    if (this.#destroyed || !device || !mod || !layout || this.#specPending[slot]) {
+      return null;
+    }
+
+    this.#specPending[slot] = true;
+    const token = this.#initToken;
+    const constants = {
+      SL_USE_SPEC: 1,
+      SL_MARKER_COUNT: clampedMarkers,
+      SL_REDUCED_MOTION: frozenPulse ? 1 : 0,
+      SL_HAS_VIGNETTE: hasVignette ? 1 : 0,
+    };
+    void createSharedColorPipelines(
+      device,
+      {
+        label: `survey-lens-spec-${slot}`,
+        layout,
+        vertex: { module: mod, entryPoint: 'vs' },
+        fragment: {
+          module: mod,
+          entryPoint: 'fs',
+          targets: COLOR_TARGETS,
+          constants,
+        },
+        primitive: { topology: 'triangle-list' },
+      },
+      () => this.#destroyed || token !== this.#initToken,
+    ).then(
+      (pair) => {
+        if (this.#destroyed || token !== this.#initToken) return;
+        this.#specPending[slot] = false;
+        if (pair) {
+          this.#specPipes[slot] = pair;
+        }
+      },
+      () => {
+        if (token === this.#initToken) {
+          this.#specPending[slot] = false;
+        }
+      },
+    );
+    return null;
   }
 
   encode(ctx: FrameContext): void {
@@ -222,9 +303,17 @@ export class SurveyLensPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
+    const specPipes = this.#resolveSpecPipelines(
+      packed.markerCount,
+      this.#uniforms[8] === 0,
+      this.#uniforms[11] !== 0,
+    );
+    const activeDepthless = specPipes ? specPipes.depthless : pipeline;
+    const activeReadOnly = specPipes ? specPipes.readOnlyDepth : this.#readOnlyDepthPipeline;
+
     const hifi = ctx as HifiFrameContext;
     const shared = hifi.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const sharedPipe = resolveSharedColorPipeline(shared, activeDepthless, activeReadOnly);
     if (shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
@@ -245,7 +334,7 @@ export class SurveyLensPass implements RenderPass {
     let rp: GPURenderPassEncoder | null = null;
     try {
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(activeDepthless);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
       this.stats.lastDrawn = true;
