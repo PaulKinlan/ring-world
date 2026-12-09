@@ -38,6 +38,7 @@ describe('mountUi', () => {
         'time',
         'touch-controls',
         'waypoints',
+        'world-markings',
       ].sort(),
     );
   });
