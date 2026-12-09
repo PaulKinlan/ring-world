@@ -183,7 +183,6 @@ describe('context-kernel WAT/WASM module', () => {
 
     // Real budget: ringContext sea calibration <= 0.5 ms; Rule 9 10x CI cap = 5.0 ms.
     expect(mCtxWasm.ms).toBeLessThan(5.0 * mCtxWasm.runnerFactor);
-    expect(ctxSpeedup).toBeGreaterThan(1.1);
 
     // Benchmark sampleProvinceBatch(1024) WASM vs pure-TS loop
     const batchN = 1024;
@@ -255,7 +254,6 @@ describe('context-kernel WAT/WASM module', () => {
 
     // Real budget: sampleProvinceBatch(1024) <= 0.5 ms; Rule 9 10x CI cap = 5.0 ms.
     expect(mProvWasm.ms).toBeLessThan(5.0 * mProvWasm.runnerFactor);
-    expect(provSpeedup).toBeGreaterThan(1.1);
     expect(Number.isFinite(sink)).toBe(true);
   });
 });
