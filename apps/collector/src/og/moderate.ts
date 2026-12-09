@@ -131,7 +131,7 @@ const RING_CLASS_LABELS: Readonly<Record<KnownRingClass, string>> = {
 
 /** Normalizes any untrusted ring-class query string to the closed `KnownRingClass` allowlist. */
 export function normalizePreviewRingClass(raw: string | null | undefined): KnownRingClass {
-  const key = (raw ?? '').trim().toLowerCase();
+  const key = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (Object.hasOwn(RING_CLASS_LABELS, key)) return key as KnownRingClass;
   return 'tuned';
 }
@@ -184,7 +184,9 @@ function isGeneratedSyllableWord(word: string): boolean {
  * syllable names that pass the deterministic blocklist (`docs/design/22-multiplayer.md`).
  */
 export function isVerifiedPreviewRingName(normalisedRing: string): boolean {
-  if (!normalisedRing || normalisedRing.length > 64) return false;
+  if (typeof normalisedRing !== 'string' || !normalisedRing || normalisedRing.length > 64) {
+    return false;
+  }
   if (containsBlockedTerm(normalisedRing)) return false;
   if (CURATED_RING_NAMES.has(normalisedRing)) return true;
   const words = normalisedRing.split('-');
@@ -197,7 +199,7 @@ function formatRingClass(ringClass: RingClass): string {
 }
 
 function formatCircumference(circumferenceM: number): string {
-  const km = Math.max(1, Math.round(circumferenceM / 1000));
+  const km = Number.isFinite(circumferenceM) ? Math.max(1, Math.round(circumferenceM / 1000)) : 1;
   return `${km.toLocaleString('en-US')} km circumference`;
 }
 
@@ -237,12 +239,13 @@ function resolvePreviewRingSpec(name: string, overrides: RingOverrides): Preview
   const seed = fnv1a32Num(name || 'amber-hollow');
   const ringClass: KnownRingClass = normalizePreviewRingClass(overrides.ringClass);
   const base = CLASS_PROFILES[ringClass];
-  const radiusM =
+  const rawRadiusM =
     typeof overrides.radiusM === 'number' &&
     Number.isFinite(overrides.radiusM) &&
     overrides.radiusM > 0
       ? overrides.radiusM
       : base.radiusM;
+  const radiusM = Number.isFinite(2 * Math.PI * rawRadiusM) ? rawRadiusM : base.radiusM;
   const widthM =
     typeof overrides.widthM === 'number' &&
     Number.isFinite(overrides.widthM) &&
@@ -255,7 +258,10 @@ function resolvePreviewRingSpec(name: string, overrides: RingOverrides): Preview
     overrides.gravityG > 0
       ? overrides.gravityG
       : base.gravityG;
-  const starClass = (overrides.starClass as KnownStarClass | undefined) ?? base.starClass;
+  const starClass =
+    typeof overrides.starClass === 'string'
+      ? (overrides.starClass as KnownStarClass)
+      : base.starClass;
   const starColorRGB = Object.hasOwn(STAR_COLORS, starClass)
     ? STAR_COLORS[starClass]
     : STAR_COLORS[base.starClass];
@@ -359,7 +365,10 @@ function buildCardImageUrl(
  * and design class profiles.
  */
 export function buildOgMeta(url: URL): OgCardMeta {
-  const parsed = safeParseWorldUrl(url);
+  const safeUrl = url instanceof URL ? url : new URL('https://arcward.app/');
+  const safeOrigin =
+    safeUrl.origin && safeUrl.origin !== 'null' ? safeUrl.origin : 'https://arcward.app';
+  const parsed = safeParseWorldUrl(safeUrl);
   const worldMode: OgCardMeta['worldMode'] = parsed.shared ? 'Shared world' : 'Untouched ring';
   const spec = resolvePreviewRingSpec(parsed.ringNorm || 'amber-hollow', parsed.overrides);
 
@@ -390,7 +399,7 @@ export function buildOgMeta(url: URL): OgCardMeta {
       canonicalPath = canonicalPath.replace(/^\/r\//, '/w/');
     }
   }
-  const canonicalUrl = new URL(canonicalPath, url.origin).href;
+  const canonicalUrl = new URL(canonicalPath, safeOrigin).href;
 
   const phase = describeSkyPhase(parsed.address?.t);
   const atmoDesc =
@@ -405,7 +414,7 @@ export function buildOgMeta(url: URL): OgCardMeta {
     title,
     description,
     canonicalUrl,
-    imageUrl: buildCardImageUrl(url.origin, spec, parsed.address?.t, verifiedName),
+    imageUrl: buildCardImageUrl(safeOrigin, spec, parsed.address?.t, verifiedName),
     imageAlt,
     imageWidth: CARD_WIDTH,
     imageHeight: CARD_HEIGHT,

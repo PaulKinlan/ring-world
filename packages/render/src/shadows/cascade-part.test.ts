@@ -210,4 +210,87 @@ describe('CascadeShadowPart per-layer clear tracking and activeCascadeMask', () 
     part.destroy();
     resources.release();
   });
+
+  it('staggers far cascades (2, 3) with deltaCam reprojection and refreshes immediately on margin exit or caster change', () => {
+    const mock = createMockDevice();
+    const resources = ShadowResources.acquire(mock.device);
+    const part = new CascadeShadowPart({
+      star: (_ctx, out) => {
+        out.x = 0.2;
+        out.y = 0;
+        out.z = 0.98;
+        out.visible = 1;
+        out.angularRadius = 0.0047;
+      },
+    });
+    part.init(mock.device, smallRing, resources);
+
+    const drawn: number[] = [];
+    const unregister = registerShadowCaster(mock.device, {
+      name: 'forest',
+      drawShadow(_pass, cascade) {
+        drawn.push(cascade);
+      },
+    });
+    const view = emptyViewState();
+    view.s = 100;
+    view.h = 5;
+    const ctx = {
+      device: mock.device,
+      encoder: createMockEncoder(),
+      view,
+      ring: smallRing,
+      quality: 'high' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<CascadeShadowPart['encode']>[0];
+
+    // Frame 1: draws all 4 cascades.
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1, 2, 3]);
+
+    // Frame 2 with small 0.05 m walk: reuses cascades 2 & 3 cleanly, re-anchoring cascadeViewProj[2].
+    const prevTx2 = resources.uniformData[2 * 16 + 12] as number;
+    drawn.length = 0;
+    view.s += 0.05;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1]);
+    expect(resources.uniformData[2 * 16 + 12]).not.toBe(prevTx2);
+
+    // Frame 3: still within cascade 2 & 3 cadence.
+    drawn.length = 0;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1]);
+
+    // Frame 4: cascade 2 refreshes cleanly while cascade 3 waits (staggered).
+    drawn.length = 0;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1, 2]);
+
+    // Frame 5: cascade 3 refreshes on the next frame (never colliding with cascade 2).
+    drawn.length = 0;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1, 3]);
+
+    // Large camera jump forces immediate refresh of both far cascades.
+    drawn.length = 0;
+    view.s += 250;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1, 2, 3]);
+
+    // Registering a new caster immediately invalidates cached far cascades.
+    drawn.length = 0;
+    const unregisterExtra = registerShadowCaster(mock.device, {
+      name: 'extra',
+      drawShadow() {},
+    });
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1, 2, 3]);
+
+    unregisterExtra();
+    unregister();
+    part.destroy();
+    resources.release();
+  });
 });

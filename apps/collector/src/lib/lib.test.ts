@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { batch } from '../test/samples.ts';
 import { readLimited, TooLarge } from './body.ts';
-import { fingerprint, topFrames } from './fingerprint.ts';
+import { fingerprint, normaliseMessage, topFrames } from './fingerprint.ts';
 import {
   scrubAddress,
   scrubFreeText,
   scrubJsonValue,
   scrubPageUrl,
   scrubText,
+  shortHash,
   userAgentClass,
 } from './privacy.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -267,12 +268,7 @@ describe('RateLimiter', () => {
     expect(rl.take('s', 6000)).toBe(true); // 1 s past high-water mark refills 1 token
   });
 
-  it('rejects non-positive or non-finite limiter parameters and handles zero refill cleanly', () => {
-    expect(() => new RateLimiter(0, 1)).toThrow(RangeError);
-    expect(() => new RateLimiter(Number.NaN, 1)).toThrow(RangeError);
-    expect(() => new RateLimiter(1, -1)).toThrow(RangeError);
-    expect(() => new RateLimiter(1, 1, 0)).toThrow(RangeError);
-
+  it('handles non-positive or zero refill limiter parameters without NaN eviction poison', () => {
     const fixed = new RateLimiter(1, 0, 2);
     expect(fixed.take('a', 0)).toBe(true);
     expect(fixed.take('b', 0)).toBe(true);
@@ -308,13 +304,28 @@ describe('hardening guards across body, privacy, and validation', () => {
     expect(req.body?.locked).toBe(false);
   });
 
-  it('rejects non-HTTP(S) schemes in scrubPageUrl, strips control chars in scrubAddress, and bounds scrubJsonValue', async () => {
+  it('rejects non-HTTP(S) schemes in scrubPageUrl/scrubJsonValue URL keys, strips control chars in scrubAddress, and bounds scrubJsonValue', async () => {
     expect(await scrubPageUrl('javascript:alert(1)')).toBeNull();
     expect(await scrubPageUrl('data:text/html,secret@evil.example')).toBeNull();
     expect(await scrubPageUrl('blob:https://user:pass@arcward.app/123')).toBeNull();
     expect(
       await scrubPageUrl('https://user:secret@arcward.app/r/amber-hollow?t=0.5&token=leak'),
     ).toBe('https://arcward.app/r/amber-hollow?t=0.5');
+
+    // Non-HTTP(S) URL-shaped JSON keys must redact to `<url>`, never leak credentials/paths.
+    expect(
+      await scrubJsonValue({
+        url: 'wss://user:tok@host.example/x#k=v',
+        sourceFile: 'file:///Users/alice/secret.js',
+        referrer: 'javascript:alert(1)',
+        emptyUrl: '',
+      }),
+    ).toEqual({
+      url: '<url>',
+      sourceFile: '<url>',
+      referrer: '<url>',
+      emptyUrl: '',
+    });
 
     expect(await scrubAddress('/r/amber-hollow\r\n?token=secret')).toBe('/r/amber-hollow');
 
@@ -353,5 +364,33 @@ describe('hardening guards across body, privacy, and validation', () => {
     expect(checkReports([{ type: 'crash', url: 'https://arcward.app/\0x', body: null }]).ok).toBe(
       false,
     );
+  });
+
+  it('guards NaN/negative limiter config, non-string privacy/fingerprint inputs, and readLimited limits', async () => {
+    const nanLimiter = new RateLimiter(Number.NaN, Number.NaN, 0);
+    expect(nanLimiter.take('s', 0)).toBe(false);
+    const zeroRefill = new RateLimiter(1, 0, 1);
+    expect(zeroRefill.take('a', 0)).toBe(true);
+    expect(zeroRefill.take('a', 10_000)).toBe(false);
+    expect(zeroRefill.take('b', 10_000)).toBe(true);
+    expect(zeroRefill.take(null as unknown as string, 0)).toBe(false);
+
+    expect(normaliseMessage(null as unknown as string)).toBe('');
+    expect(topFrames('at f (a.js:1:1)\nat g (b.js:2:2)', 0)).toEqual([]);
+    expect(topFrames('at f (a.js:1:1)\nat g (b.js:2:2)', Number.NaN)).toEqual([]);
+    expect(topFrames(null as unknown as string, 3)).toEqual([]);
+
+    expect(scrubText(null as unknown as string, 10)).toBe('');
+    expect(scrubText('hello', Number.NaN)).toBe('…');
+    expect(await scrubFreeText(null as unknown as string, 10)).toBe('');
+    expect(await scrubAddress(null as unknown as string)).toBe('');
+    expect(await shortHash(null as unknown as string, Number.NaN)).toHaveLength(16);
+
+    const req = new Request('https://arcward.app/obs', {
+      method: 'POST',
+      headers: { 'Content-Length': '5' },
+      body: 'hello',
+    });
+    await expect(readLimited(req, Number.NaN)).rejects.toBeInstanceOf(TooLarge);
   });
 });

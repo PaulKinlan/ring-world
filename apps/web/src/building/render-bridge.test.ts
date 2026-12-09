@@ -137,4 +137,82 @@ describe('building render-bridge (#1717)', () => {
     sender.close();
     channel.port2.close();
   });
+
+  it('deduplicates port re-binds, rejects malformed batches, and replays state across device recovery', async () => {
+    const specA = ringSpecFromName('amber-reach').spec;
+    const rkA = ringKey(specA);
+    const scope = new FakeScope();
+    const hooks = attachBuildingRenderBridge(
+      scope as unknown as Pick<WorkerScope, 'addEventListener'>,
+    );
+
+    let addListenerCalls = 0;
+    const messageHandlers: Array<(ev: MessageEvent) => void> = [];
+    const fakePort = {
+      addEventListener(_t: string, fn: (ev: MessageEvent) => void) {
+        addListenerCalls++;
+        messageHandlers.push(fn);
+      },
+      removeEventListener() {},
+      start() {},
+      close() {},
+    } as unknown as MessagePort;
+
+    scope.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { __arcwardBuildingRenderPort: true, port: fakePort },
+      }),
+    );
+    scope.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { __arcwardBuildingRenderPort: true, port: fakePort },
+      }),
+    );
+    expect(addListenerCalls).toBe(1);
+
+    const received: Array<BuildingRenderBatchPayload | null> = [];
+    const mockPass = {
+      name: 'building',
+      order: 212,
+      init: async () => {},
+      encode: () => {},
+      destroy: () => {},
+      setBuildingBatch(b: BuildingRenderBatchPayload | null) {
+        received.push(b);
+      },
+    } as unknown as RenderPass;
+
+    hooks.onPasses?.([mockPass], specA);
+
+    // Corrupted setBatch (length mismatch / NaN count) must be ignored cleanly.
+    for (const h of messageHandlers) {
+      h({
+        data: {
+          type: 'setBatch',
+          ringKey: rkA,
+          reducedMotion: false,
+          batch: { count: 4, ts0: new Int32Array(1) },
+        },
+      } as MessageEvent);
+    }
+    expect(received.at(-1)).toBeNull();
+
+    // Valid batch survives worker device recovery (second onPasses invocation).
+    const snap = makeSnapshot(rkA, 2);
+    for (const h of messageHandlers) {
+      h({
+        data: {
+          type: 'setBatch',
+          ringKey: rkA,
+          reducedMotion: true,
+          batch: { ...snap.parts, count: 2, ringKey: rkA },
+        },
+      } as MessageEvent);
+    }
+    expect(received.at(-1)?.count).toBe(2);
+
+    received.length = 0;
+    hooks.onPasses?.([mockPass], specA);
+    expect(received.at(-1)?.count).toBe(2);
+  });
 });

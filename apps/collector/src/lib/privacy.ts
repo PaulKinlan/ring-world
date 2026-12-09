@@ -161,8 +161,10 @@ export async function scrubPageUrl(raw: unknown): Promise<string | null> {
  * text that can contain full URLs (messages, stacks, report bodies).
  */
 export function scrubText(text: string, max: number): string {
+  if (typeof text !== 'string') return '';
+  const safeMax = Number.isFinite(max) && max >= 0 ? Math.floor(max) : 0;
   const out = scrubEmailsInEncoded(text.replace(/\?[^\s'")]+/g, '?<query>'));
-  return out.length > max ? `${out.slice(0, max)}…` : out;
+  return out.length > safeMax ? `${out.slice(0, safeMax)}…` : out;
 }
 
 const URL_IN_TEXT_SOURCE = '\\bhttps?:\\/\\/[^\\s\'"()<>]+';
@@ -173,6 +175,8 @@ const URL_IN_TEXT_SOURCE = '\\bhttps?:\\/\\/[^\\s\'"()<>]+';
  * `:line:column` stack frame positions.
  */
 export async function scrubFreeText(text: string, max: number): Promise<string> {
+  if (typeof text !== 'string') return '';
+  const safeMax = Number.isFinite(max) && max >= 0 ? Math.floor(max) : 0;
   const urlRe = new RegExp(URL_IN_TEXT_SOURCE, 'g');
   const matches = [...new Set(text.match(urlRe) ?? [])];
   const safe = new Map<string, string>();
@@ -195,7 +199,7 @@ export async function scrubFreeText(text: string, max: number): Promise<string> 
     cursor = m.index + m[0].length;
   }
   if (cursor < text.length) scrubbed += scrubSpan(text.slice(cursor));
-  return scrubbed.length > max ? `${scrubbed.slice(0, max)}…` : scrubbed;
+  return scrubbed.length > safeMax ? `${scrubbed.slice(0, safeMax)}…` : scrubbed;
 }
 
 /**
@@ -207,6 +211,7 @@ export async function scrubFreeText(text: string, max: number): Promise<string> 
  * - Unrecognised strings are hashed so arbitrary personal text is never stored raw.
  */
 export async function scrubAddress(address: string): Promise<string> {
+  if (typeof address !== 'string') return '';
   const trimmed = stripControlChars(address).trim();
   if (trimmed.length === 0) return '';
   const bare = trimmed.replace(/[?#].*$/, '');
@@ -224,10 +229,13 @@ export async function scrubAddress(address: string): Promise<string> {
 }
 
 export async function shortHash(text: string, hexChars = 16): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  const safeText = typeof text === 'string' ? text : '';
+  const safeHexChars =
+    Number.isFinite(hexChars) && hexChars >= 0 ? Math.min(64, Math.floor(hexChars)) : 16;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(safeText));
   let hex = '';
   for (const b of new Uint8Array(digest)) hex += b.toString(16).padStart(2, '0');
-  return hex.slice(0, hexChars);
+  return hex.slice(0, safeHexChars);
 }
 
 /**
@@ -241,25 +249,33 @@ export async function scrubJsonValue(
   depth = 0,
   maxString = 4096,
 ): Promise<unknown> {
+  const safeKey = typeof key === 'string' ? key : '';
+  const safeDepth = Number.isFinite(depth) && depth >= 0 ? Math.floor(depth) : 0;
+  const safeMaxString = Number.isFinite(maxString) && maxString >= 0 ? Math.floor(maxString) : 4096;
   if (typeof value === 'string') {
-    if (/url|sourceFile|referrer/i.test(key)) {
-      const url = await scrubPageUrl(value);
+    if (/url|sourceFile|referrer/i.test(safeKey)) {
+      const trimmedUrl = stripControlChars(value).trim();
+      if (trimmedUrl.length === 0) return '';
+      const url = await scrubPageUrl(trimmedUrl);
       if (url) return url;
+      if (/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|\/\/)/.test(trimmedUrl)) {
+        return '<url>';
+      }
     }
-    return scrubFreeText(value, maxString);
+    return scrubFreeText(value, safeMaxString);
   }
   if (value === null || typeof value !== 'object') return value;
-  if (depth >= 8) return '<nested>';
+  if (safeDepth >= 8) return '<nested>';
   if (Array.isArray(value)) {
     const capped = value.length > MAX_JSON_ITEMS ? value.slice(0, MAX_JSON_ITEMS) : value;
-    return Promise.all(capped.map((v) => scrubJsonValue(v, key, depth + 1, maxString)));
+    return Promise.all(capped.map((v) => scrubJsonValue(v, safeKey, safeDepth + 1, safeMaxString)));
   }
   const out = Object.create(null) as Record<string, unknown>;
   let count = 0;
   for (const [k, v] of Object.entries(value)) {
     if (count >= MAX_JSON_KEYS) break;
-    const safeKey = k.length > 128 ? `${k.slice(0, 128)}…` : k;
-    out[safeKey] = await scrubJsonValue(v, safeKey, depth + 1, maxString);
+    const safePropKey = k.length > 128 ? `${k.slice(0, 128)}…` : k;
+    out[safePropKey] = await scrubJsonValue(v, safePropKey, safeDepth + 1, safeMaxString);
     count += 1;
   }
   return out;

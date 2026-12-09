@@ -6,6 +6,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import type { FrameHookPass, HifiFrameContext } from './hifi-hooks.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
 import { MAX_RECOVERIES, Renderer } from './renderer.ts';
@@ -60,7 +61,7 @@ async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out');
-    await new Promise((res) => setTimeout(res, 10));
+    await new Promise((res) => setTimeout(res, 2));
   }
 }
 
@@ -225,13 +226,16 @@ describe('Renderer (WebGPU)', () => {
   });
 
   it('keeps CPU time per frame small', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return t.skip();
+    const software = isSoftwareWebGpuAdapter(adapter);
     const { r, view } = setup();
     await r.start();
     r.setRing(debugRing());
     await waitFor(() => r.stats.passes.includes('debug'));
-    for (let i = 0; i < 30; i++) r.frame(); // warm up
-    const framesPerRound = 30;
+    const warmupFrames = software ? 4 : 30;
+    for (let i = 0; i < warmupFrames; i++) r.frame(); // warm up
+    const framesPerRound = software ? 8 : 30;
     const m = await measureBudget(
       () => {
         for (let i = 0; i < framesPerRound; i++) {
@@ -239,7 +243,7 @@ describe('Renderer (WebGPU)', () => {
           r.frame();
         }
       },
-      { warmups: 0 },
+      { warmups: 0, ...(software ? { rounds: 1 } : {}) },
     );
     const mean = m.normalisedMs / framesPerRound;
     console.log(

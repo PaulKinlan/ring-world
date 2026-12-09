@@ -445,4 +445,37 @@ describe('kinematic capsule controller', () => {
     expect(snapState.grounded).toBe(true);
     expect(Math.hypot(...snapState.groundNormal)).toBeCloseTo(1, 6);
   });
+
+  it('sanitizes NaN inputs before flat WASM fast-path and caps pathological heightfield sweep steps', () => {
+    const flat = createFlatGround(SMALL_C, 0);
+    const st = createCapsuleState({ ts0: 0, s: 10, u: 0, h: 0 }, SMALL_C, false);
+    st.velS = Number.NaN;
+    st.velU = Number.POSITIVE_INFINITY;
+    st.velH = Number.NaN;
+    stepCapsule(st, flat, SMALL_C, Number.NaN, Number.NaN, Number.POSITIVE_INFINITY, false, DT);
+    expect(Number.isFinite(st.localS)).toBe(true);
+    expect(Number.isFinite(st.localU)).toBe(true);
+    expect(Number.isFinite(st.localH)).toBe(true);
+    expect(Number.isFinite(st.velS)).toBe(true);
+    expect(Number.isFinite(st.velU)).toBe(true);
+    expect(Number.isFinite(st.velH)).toBe(true);
+
+    // Extreme 1e12 m heightfield sweep must terminate immediately via MAX_SWEEP_STEPS cap (no hang).
+    let heightCalls = 0;
+    const hf = createHeightFieldGround(() => {
+      heightCalls++;
+      return 0;
+    }, SMALL_C);
+    const hit = hf.sweepCapsule(
+      { ts0: 0, s: 10, u: 0, h: 10 },
+      { ts0: 0, s: 10, u: 0, h: 1e12 },
+      CAPSULE_RADIUS_M,
+      1.8,
+    );
+    expect(Number.isFinite(hit.pos.h)).toBe(true);
+    expect(heightCalls).toBeLessThan(1_000_000);
+
+    // Extreme ts0 + s carry overflow in evalHeight stays finite.
+    expect(Number.isFinite(hf.heightAt(1e308, 1e308, 0))).toBe(true);
+  });
 });

@@ -8,8 +8,9 @@ import {
   QUALITY_TIERS,
   type Quality,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { CascadeShadowPart } from './cascade-part.ts';
 import {
   registerShadowCaster,
@@ -27,10 +28,167 @@ import type { Star } from './star.ts';
 const O = SHADOW_UNIFORM_OFFSETS;
 const MAX_PROBES = 16;
 
-let adapterLogged = false;
+interface SharedCascadeGpu {
+  device: GPUDevice;
+  isSoftware: boolean;
+  tierWidth: number;
+  tierHeight: number;
+  boxPipeline: GPURenderPipeline;
+  probeLayout: GPUBindGroupLayout;
+  probeModule: GPUShaderModule;
+  probeIn: GPUBuffer;
+  probeOut: GPUBuffer;
+  probeRead: GPUBuffer;
+  probeGroup: GPUBindGroup;
+  colorTex: GPUTexture;
+  depthTex: GPUTexture;
+  colorView: GPUTextureView;
+  depthView: GPUTextureView;
+  frameUniforms: GPUBuffer;
+}
+
+let sharedGpuPromise: Promise<SharedCascadeGpu> | null = null;
+let activeErrors: string[] | null = null;
 const cleanups: (() => void)[] = [];
+
+async function getSharedCascadeGpu(): Promise<SharedCascadeGpu> {
+  if (!sharedGpuPromise) {
+    sharedGpuPromise = (async () => {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) throw new Error('no adapter');
+      const device = await adapter.requestDevice();
+      console.log(
+        `adapter: ${adapter.info.vendor} ${adapter.info.architecture} ${adapter.info.description}`,
+      );
+      device.addEventListener('uncapturederror', (e) => {
+        activeErrors?.push((e as GPUUncapturedErrorEvent).error.message);
+      });
+      const isSoftware = isSoftwareWebGpuAdapter(adapter);
+      const tier = tierForAdapter(adapter);
+
+      const boxModule = device.createShaderModule({
+        code: /* wgsl */ `${SHADOW_CASTER_WGSL}
+@vertex fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
+  return shadowCasterClip(p);
+}`,
+      });
+      const boxPipeline = device.createRenderPipeline({
+        label: 'box caster',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [shadowCasterLayout(device)] }),
+        vertex: {
+          module: boxModule,
+          entryPoint: 'vs',
+          buffers: [
+            {
+              arrayStride: 12,
+              attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+            },
+          ],
+        },
+        depthStencil: SHADOW_DEPTH_STENCIL,
+        primitive: { topology: 'triangle-list', frontFace: SHADOW_FRONT_FACE, cullMode: 'back' },
+      });
+
+      const probeLayout = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      });
+      const probeModule = device.createShaderModule({
+        code: /* wgsl */ `${SHADOW_UNIFORMS_WGSL}
+@group(0) @binding(${SHADOW_BINDING.uniforms}) var<uniform> shadow: ShadowUniforms;
+@group(0) @binding(${SHADOW_BINDING.cascadeMap}) var cascadeMap: texture_depth_2d_array;
+@group(0) @binding(${SHADOW_BINDING.cascadeSampler}) var cascadeSampler: sampler_comparison;
+struct Probes { at: array<vec4<f32>, ${MAX_PROBES}> }; // xyz: camera-relative position, w: cascade
+@group(1) @binding(0) var<uniform> probes: Probes;
+@group(1) @binding(1) var<storage, read_write> result: array<vec4<f32>, ${MAX_PROBES}>;
+
+@compute @workgroup_size(1) fn main() {
+  for (var i = 0u; i < ${MAX_PROBES}u; i++) {
+    let cascade = i32(probes.at[i].w);
+    let clip = shadow.cascadeViewProj[cascade] * vec4<f32>(probes.at[i].xyz, 1.0);
+    let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
+    let lit = textureSampleCompareLevel(cascadeMap, cascadeSampler, uv, cascade, clip.z);
+    let texel = vec2<i32>(uv * shadow.cascadeInfo.y);
+    let stored = textureLoad(cascadeMap, texel, cascade, 0);
+    result[i] = vec4<f32>(lit, stored, clip.z, 0.0);
+  }
+}`,
+      });
+      const probeIn = device.createBuffer({
+        size: MAX_PROBES * 16,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      const probeOut = device.createBuffer({
+        size: MAX_PROBES * 16,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+      });
+      const probeRead = device.createBuffer({
+        size: MAX_PROBES * 16,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const probeGroup = device.createBindGroup({
+        layout: probeLayout,
+        entries: [
+          { binding: 0, resource: { buffer: probeIn } },
+          { binding: 1, resource: { buffer: probeOut } },
+        ],
+      });
+      const colorTex = device.createTexture({
+        size: [1, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const depthTex = device.createTexture({
+        size: [1, 1],
+        format: 'depth32float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const frameUniforms = device.createBuffer({
+        size: FRAME_UNIFORMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      return {
+        device,
+        isSoftware,
+        tierWidth: isSoftware ? tier.laptop.width : 1280,
+        tierHeight: isSoftware ? tier.laptop.height : 720,
+        boxPipeline,
+        probeLayout,
+        probeModule,
+        probeIn,
+        probeOut,
+        probeRead,
+        probeGroup,
+        colorTex,
+        depthTex,
+        colorView: colorTex.createView(),
+        depthView: depthTex.createView(),
+        frameUniforms,
+      };
+    })();
+  }
+  return sharedGpuPromise;
+}
+
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
+  activeErrors = null;
+});
+
+afterAll(async () => {
+  if (!sharedGpuPromise) return;
+  const shared = await sharedGpuPromise.catch(() => null);
+  sharedGpuPromise = null;
+  if (!shared) return;
+  shared.probeIn.destroy();
+  shared.probeOut.destroy();
+  shared.probeRead.destroy();
+  shared.colorTex.destroy();
+  shared.depthTex.destroy();
+  shared.frameUniforms.destroy();
+  shared.device.destroy();
 });
 
 async function hasWebGpu(): Promise<boolean> {
@@ -95,31 +253,17 @@ interface BoxCaster extends ShadowCaster {
 }
 
 /** The fixture: a depth-only pipeline built exactly as casters.ts tells a caster to. */
-function boxCaster(device: GPUDevice, vertices: Float32Array): BoxCaster {
-  const module = device.createShaderModule({
-    code: /* wgsl */ `${SHADOW_CASTER_WGSL}
-@vertex fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
-  return shadowCasterClip(p);
-}`,
-  });
-  const pipeline = device.createRenderPipeline({
-    label: 'box caster',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [shadowCasterLayout(device)] }),
-    vertex: {
-      module,
-      entryPoint: 'vs',
-      buffers: [
-        { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
-      ],
-    },
-    depthStencil: SHADOW_DEPTH_STENCIL,
-    primitive: { topology: 'triangle-list', frontFace: SHADOW_FRONT_FACE, cullMode: 'back' },
-  });
+function boxCaster(
+  device: GPUDevice,
+  vertices: Float32Array,
+  pipeline: GPURenderPipeline,
+): BoxCaster {
   const buffer = device.createBuffer({
     size: vertices.byteLength,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
   device.queue.writeBuffer(buffer, 0, vertices);
+  cleanups.push(() => buffer.destroy());
   return {
     name: 'box',
     draws: [],
@@ -146,17 +290,10 @@ interface Sample {
 }
 
 async function rig(star: Star, useDefaultStar = false) {
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error('no adapter');
-  const device = await adapter.requestDevice();
-  if (!adapterLogged) {
-    adapterLogged = true;
-    console.log(
-      `adapter: ${adapter.info.vendor} ${adapter.info.architecture} ${adapter.info.description}`,
-    );
-  }
+  const shared = await getSharedCascadeGpu();
+  const { device } = shared;
   const errors: string[] = [];
-  device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+  activeErrors = errors;
   const resources = ShadowResources.for(device);
   const part = new CascadeShadowPart(
     useDefaultStar
@@ -175,13 +312,8 @@ async function rig(star: Star, useDefaultStar = false) {
   cleanups.push(() => {
     part.destroy();
     resources.destroy();
-    device.destroy();
   });
 
-  const target = (format: GPUTextureFormat) =>
-    device
-      .createTexture({ size: [1, 1], format, usage: GPUTextureUsage.RENDER_ATTACHMENT })
-      .createView();
   const view = emptyViewState();
   view.ts0 = 12;
   view.s = 40;
@@ -192,19 +324,16 @@ async function rig(star: Star, useDefaultStar = false) {
   const ctx: FrameContext = {
     device,
     encoder: null as unknown as GPUCommandEncoder,
-    colorView: target('rgba16float'),
-    depthView: target('depth32float'),
-    frameUniforms: device.createBuffer({
-      size: FRAME_UNIFORMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    }),
+    colorView: shared.colorView,
+    depthView: shared.depthView,
+    frameUniforms: shared.frameUniforms,
     view,
     origin: { absS: 12 * 64, u: 300, h: 0 },
     ring,
     timeS: 0,
     quality: 'low',
-    width: 1280,
-    height: 720,
+    width: shared.tierWidth,
+    height: shared.tierHeight,
   };
 
   /** One frame of the shadow pass, as pass.ts will run it. */
@@ -217,53 +346,11 @@ async function rig(star: Star, useDefaultStar = false) {
   }
 
   // Samples the cascade maps through the shared shadow bind group, as a lit pass does.
-  const probeLayout = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-    ],
-  });
   const probePipeline = device.createComputePipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts: [resources.layout, probeLayout] }),
-    compute: {
-      entryPoint: 'main',
-      module: device.createShaderModule({
-        code: /* wgsl */ `${SHADOW_UNIFORMS_WGSL}
-@group(0) @binding(${SHADOW_BINDING.uniforms}) var<uniform> shadow: ShadowUniforms;
-@group(0) @binding(${SHADOW_BINDING.cascadeMap}) var cascadeMap: texture_depth_2d_array;
-@group(0) @binding(${SHADOW_BINDING.cascadeSampler}) var cascadeSampler: sampler_comparison;
-struct Probes { at: array<vec4<f32>, ${MAX_PROBES}> }; // xyz: camera-relative position, w: cascade
-@group(1) @binding(0) var<uniform> probes: Probes;
-@group(1) @binding(1) var<storage, read_write> result: array<vec4<f32>, ${MAX_PROBES}>;
-
-@compute @workgroup_size(1) fn main() {
-  for (var i = 0u; i < ${MAX_PROBES}u; i++) {
-    let cascade = i32(probes.at[i].w);
-    let clip = shadow.cascadeViewProj[cascade] * vec4<f32>(probes.at[i].xyz, 1.0);
-    let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
-    let lit = textureSampleCompareLevel(cascadeMap, cascadeSampler, uv, cascade, clip.z);
-    let texel = vec2<i32>(uv * shadow.cascadeInfo.y);
-    let stored = textureLoad(cascadeMap, texel, cascade, 0);
-    result[i] = vec4<f32>(lit, stored, clip.z, 0.0);
-  }
-}`,
-      }),
-    },
-  });
-  const probeIn = device.createBuffer({
-    size: MAX_PROBES * 16,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-  const probeOut = device.createBuffer({
-    size: MAX_PROBES * 16,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-  });
-  const probeGroup = device.createBindGroup({
-    layout: probeLayout,
-    entries: [
-      { binding: 0, resource: { buffer: probeIn } },
-      { binding: 1, resource: { buffer: probeOut } },
-    ],
+    layout: device.createPipelineLayout({
+      bindGroupLayouts: [resources.layout, shared.probeLayout],
+    }),
+    compute: { entryPoint: 'main', module: shared.probeModule },
   });
 
   /** Samples cascade `p[3]` at the camera-relative point `p[0..3)`, for each `p`. */
@@ -273,24 +360,19 @@ struct Probes { at: array<vec4<f32>, ${MAX_PROBES}> }; // xyz: camera-relative p
     points.forEach((p, i) => {
       data.set(p, i * 4);
     });
-    device.queue.writeBuffer(probeIn, 0, data);
-    const read = device.createBuffer({
-      size: MAX_PROBES * 16,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
+    device.queue.writeBuffer(shared.probeIn, 0, data);
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginComputePass();
     pass.setPipeline(probePipeline);
     pass.setBindGroup(0, resources.bindGroup);
-    pass.setBindGroup(1, probeGroup);
+    pass.setBindGroup(1, shared.probeGroup);
     pass.dispatchWorkgroups(1);
     pass.end();
-    encoder.copyBufferToBuffer(probeOut, 0, read, 0, MAX_PROBES * 16);
+    encoder.copyBufferToBuffer(shared.probeOut, 0, shared.probeRead, 0, MAX_PROBES * 16);
     device.queue.submit([encoder.finish()]);
-    await read.mapAsync(GPUMapMode.READ);
-    const out = new Float32Array(read.getMappedRange().slice(0));
-    read.unmap();
-    read.destroy();
+    await shared.probeRead.mapAsync(GPUMapMode.READ);
+    const out = new Float32Array(shared.probeRead.getMappedRange().slice(0));
+    shared.probeRead.unmap();
     return points.map((_, i) => ({
       lit: out[i * 4] as number,
       stored: out[i * 4 + 1] as number,
@@ -304,7 +386,17 @@ struct Probes { at: array<vec4<f32>, ${MAX_PROBES}> }; // xyz: camera-relative p
     return errors;
   }
 
-  return { device, resources, part, view, ctx, frame, probe, settled };
+  return {
+    device,
+    boxPipeline: shared.boxPipeline,
+    resources,
+    part,
+    view,
+    ctx,
+    frame,
+    probe,
+    settled,
+  };
 }
 
 function star(x: number, y: number, z: number, visible = 1): Star {
@@ -315,7 +407,7 @@ describe('CascadeShadowPart (WebGPU)', () => {
   it('shades a point under a box and leaves a point beside it lit (star at the zenith)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const r = await rig(star(0, 0, 1));
-    const box = boxCaster(r.device, scene());
+    const box = boxCaster(r.device, scene(), r.boxPipeline);
     cleanups.push(registerShadowCaster(r.device, box));
     r.frame();
 
@@ -367,7 +459,7 @@ describe('CascadeShadowPart (WebGPU)', () => {
     if (!(await hasWebGpu())) return t.skip();
     const sun = unit(0.5, 0, 1);
     const r = await rig(star(sun[0], sun[1], sun[2]));
-    cleanups.push(registerShadowCaster(r.device, boxCaster(r.device, scene())));
+    cleanups.push(registerShadowCaster(r.device, boxCaster(r.device, scene(), r.boxPipeline)));
     r.frame();
     // The shadow of the box's centre lands 7 m of height further from the star: 3.5 m back.
     const texel = r.part.frame.texelM[0] as number;
@@ -394,7 +486,7 @@ describe('CascadeShadowPart (WebGPU)', () => {
   it('keeps the shadow under the box when the camera moves', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const r = await rig(star(0, 0, 1));
-    let remove = registerShadowCaster(r.device, boxCaster(r.device, scene()));
+    let remove = registerShadowCaster(r.device, boxCaster(r.device, scene(), r.boxPipeline));
     r.frame();
     const before = await r.probe([[20, 0, GROUND, 0]]);
     expect(before[0]?.lit).toBe(0);
@@ -405,7 +497,7 @@ describe('CascadeShadowPart (WebGPU)', () => {
     r.view.u += 2;
     const moved = new Float32Array(scene(5.3));
     for (let i = 1; i < moved.length; i += 3) moved[i] = (moved[i] as number) - 2;
-    remove = registerShadowCaster(r.device, boxCaster(r.device, moved));
+    remove = registerShadowCaster(r.device, boxCaster(r.device, moved, r.boxPipeline));
     cleanups.push(remove);
     r.frame();
     const [under, old] = await r.probe([
@@ -420,7 +512,7 @@ describe('CascadeShadowPart (WebGPU)', () => {
   it('uses 4 cascades of 2048 on the hero tier and remakes the maps when the tier changes', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const r = await rig(star(0, 0, 1));
-    const box = boxCaster(r.device, scene());
+    const box = boxCaster(r.device, scene(), r.boxPipeline);
     cleanups.push(registerShadowCaster(r.device, box));
     r.frame('low');
     const lowTexture = r.part.texture;
@@ -483,7 +575,7 @@ describe('CascadeShadowPart (WebGPU)', () => {
     if (!(await hasWebGpu())) return t.skip();
     const sky = star(0, 0, 1);
     const r = await rig(sky);
-    const box = boxCaster(r.device, scene());
+    const box = boxCaster(r.device, scene(), r.boxPipeline);
     const remove = registerShadowCaster(r.device, box);
     cleanups.push(remove);
     r.frame();
@@ -542,7 +634,7 @@ describe('CascadeShadowPart (WebGPU)', () => {
         throw new Error('must not be drawn after its prepare threw');
       },
     };
-    const box = boxCaster(r.device, scene());
+    const box = boxCaster(r.device, scene(), r.boxPipeline);
     cleanups.push(registerShadowCaster(r.device, broken));
     cleanups.push(registerShadowCaster(r.device, brokenPrepare));
     cleanups.push(registerShadowCaster(r.device, box));
@@ -559,7 +651,7 @@ describe('CascadeShadowPart (WebGPU)', () => {
   it('gives the maps back on destroy', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const r = await rig(star(0, 0, 1));
-    cleanups.push(registerShadowCaster(r.device, boxCaster(r.device, scene())));
+    cleanups.push(registerShadowCaster(r.device, boxCaster(r.device, scene(), r.boxPipeline)));
     r.frame();
     expect(r.resources.uniformData[O.cascadeInfo]).toBe(2);
     await r.settled();

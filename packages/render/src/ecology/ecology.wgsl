@@ -177,7 +177,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     let viewDir = rel / max(dist, 1e-4);
     let mieBase = max(dot(viewDir, eco.sunDir.xyz), 0.0);
     let mie2 = mieBase * mieBase;
-    let pulseFreq = select((0.12 + 0.13 * h3) * min(eco.box.w / 0.25, 1.0), 0.0, reducedMotion);
+    let pulseFreq = select((0.12 + 0.13 * h3) * clamp(eco.box.w / 0.25, 0.0, 1.0), 0.0, reducedMotion);
     let shimmer = 0.82 + 0.18 * sin(eco.camWrap.w * pulseFreq * ECO_TWO_PI + h4 * ECO_TWO_PI);
     let springCol = vec3<f32>(0.88, 1.0, 0.52);
     let summerCol = vec3<f32>(1.0, 0.90, 0.54);
@@ -192,7 +192,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     shape = 1.0;
   } else {
     sizeM = 0.042 + 0.032 * h5;
-    let pulseFreq = select((0.10 + 0.15 * h3) * min(eco.box.w / 0.25, 1.0), 0.0, reducedMotion);
+    let pulseFreq = select((0.10 + 0.15 * h3) * clamp(eco.box.w / 0.25, 0.0, 1.0), 0.0, reducedMotion);
     let wave = sin(eco.camWrap.w * pulseFreq * ECO_TWO_PI + h5 * ECO_TWO_PI);
     let w2 = wave * wave;
     let pulse = select(0.55 + 0.45 * (w2 * w2), 0.85, reducedMotion);

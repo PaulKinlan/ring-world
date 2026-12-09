@@ -107,4 +107,12 @@ describe('WindVoice', () => {
     }
     expect(l[8]).toBe(0);
   });
+
+  it('guards nullish left buffer and non-finite gust arguments', () => {
+    const v = new WindVoice(RATE, 0.5);
+    expect(() => v.render(null as unknown as Float32Array, null, BLOCK, 0.5)).not.toThrow();
+    expect(v.frames).toBe(0);
+    expect(Number.isFinite(v.gust(Number.NaN, Number.NaN))).toBe(true);
+    expect(Number.isFinite(v.gust(Number.POSITIVE_INFINITY, 10))).toBe(true);
+  });
 });

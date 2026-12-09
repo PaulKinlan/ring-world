@@ -6,9 +6,14 @@ export class TooLarge extends Error {}
  * Content-Length claims.
  */
 export async function readLimited(request: Request, limit: number): Promise<string> {
+  if (!request) return '';
   if (!Number.isFinite(limit) || limit < 0) throw new TooLarge();
+  const safeLimit = limit;
   const declared = Number(request.headers.get('Content-Length') ?? 'NaN');
-  if (Number.isFinite(declared) && declared > limit) throw new TooLarge();
+  if (Number.isFinite(declared) && declared > safeLimit) {
+    await request.body?.cancel().catch(() => {});
+    throw new TooLarge();
+  }
   if (!request.body) return '';
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -19,7 +24,7 @@ export async function readLimited(request: Request, limit: number): Promise<stri
       if (done) break;
       if (!value) continue;
       size += value.byteLength;
-      if (size > limit) {
+      if (size > safeLimit) {
         await reader.cancel().catch(() => {});
         throw new TooLarge();
       }

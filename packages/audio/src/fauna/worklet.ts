@@ -27,13 +27,14 @@ class FaunaProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<FaunaWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<FaunaWorkletOptions>;
     if (opts.initialParams) sanitizeFaunaAudioParams(opts.initialParams, this.#params);
     this.#voice = new FaunaVoice(sampleRate, opts.seed ?? 0x9e37_79b9, this.#params);
-    this.port.onmessage = (ev: MessageEvent<FaunaWorkletIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<FaunaWorkletIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: FaunaWorkletIn): void {
+  #onMessage(m: FaunaWorkletIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeFaunaAudioParams(this.#params, m.params);
@@ -49,7 +50,11 @@ class FaunaProcessor extends AudioWorkletProcessor {
           activeVoices: this.#voice.activeVoices,
           totalCalls: this.#voice.totalCalls,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':

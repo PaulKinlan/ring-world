@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
-import { applyFlagsStaggered, type FeatureFlag } from './flags.ts';
+import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
 
 function fakeApp(): App {
   return {} as App;
@@ -125,5 +125,61 @@ describe('skeleton/flags staggered multi-flag apply (#1578)', () => {
 
     expect(done).toBe(false);
     expect(applied).toEqual(['o1', 'o2', 'o3']);
+  });
+
+  it('sanitizes NaN/fractional sliceSize & maxSyncOptIn, guards nullish inputs & rejecting yieldFrame', async () => {
+    const appliedNan: string[] = [];
+    const flags: FeatureFlag[] = ['o1', 'o2', 'o3', 'o4', 'o5'].map((name) => ({
+      name,
+      task: 't',
+      turnsOn: name,
+      apply: () => {
+        appliedNan.push(name);
+        return undefined;
+      },
+    }));
+
+    // NaN / fractional sliceSize & NaN maxSyncOptIn previously skipped deferred flags or indexed deferred[1.5] -> TypeError.
+    expect(
+      await applyFlagsStaggered(flags, fakeApp(), {
+        sliceSize: Number.NaN,
+        maxSyncOptIn: Number.NaN,
+        yieldFrame: async () => {},
+      }),
+    ).toBe(true);
+    expect(appliedNan).toEqual(['o1', 'o2', 'o3', 'o4', 'o5']);
+
+    const appliedFrac: string[] = [];
+    const fracFlags: FeatureFlag[] = ['f1', 'f2', 'f3', 'f4'].map((name) => ({
+      name,
+      task: 't',
+      turnsOn: name,
+      apply: () => {
+        appliedFrac.push(name);
+        return undefined;
+      },
+    }));
+    expect(
+      await applyFlagsStaggered(fracFlags, fakeApp(), {
+        sliceSize: 1.9,
+        maxSyncOptIn: 0,
+        yieldFrame: async () => {
+          throw new Error('yield failed');
+        },
+      }),
+    ).toBe(true);
+    expect(appliedFrac).toEqual(['f1', 'f2', 'f3', 'f4']);
+
+    // Nullish flags / opts / names degrade cleanly.
+    expect(
+      applyFlagsStaggered(
+        null as unknown as FeatureFlag[],
+        fakeApp(),
+        null as unknown as Parameters<typeof applyFlagsStaggered>[2],
+      ),
+    ).toBe(true);
+    expect(flagsOn(null as unknown as string[], flags)).toEqual([]);
+    expect(flagsOn(['o1'], null as unknown as FeatureFlag[])).toEqual([]);
+    expect(allFlags(null as unknown as Record<string, FeatureFlag | undefined>)).toEqual([]);
   });
 });

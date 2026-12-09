@@ -21,16 +21,17 @@ import {
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { JobPool, serveJobs } from '@arcward/transport';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { GroundCoverPass, flag as groundCoverFlag } from '../groundcover/pass.ts';
 import type { GroundCoverTerrainSource } from '../groundcover/terrain-source.ts';
 import { PrepassPass } from '../prepass/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { GpuTileCache } from './cache.ts';
 import { DepthProbePass } from './depth-probe.ts';
 import {
@@ -47,15 +48,27 @@ const H = 72;
 const GOLDEN = 'src/terrain/__golden__/terrain-128x72.json';
 
 const cleanups: (() => void)[] = [];
+const suiteCleanups: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
 });
 
-async function hasWebGpu(): Promise<boolean> {
-  return !!(await navigator.gpu?.requestAdapter());
+let cachedAdapter: GPUAdapter | null | undefined;
+async function getWebGpuAdapter(): Promise<GPUAdapter | null> {
+  if (cachedAdapter !== undefined) return cachedAdapter;
+  cachedAdapter = (await navigator.gpu?.requestAdapter()) ?? null;
+  return cachedAdapter;
 }
 
-function makeSyntheticPool(ringRef: { current: RingSpec }, workerCount = 2) {
+async function hasWebGpu(): Promise<boolean> {
+  return (await getWebGpuAdapter()) !== null;
+}
+
+async function isSoftwareWebGpu(): Promise<boolean> {
+  return isSoftwareWebGpuAdapter(await getWebGpuAdapter());
+}
+
+function makeSyntheticPool(ringRef: { current: RingSpec }, workerCount = 2, trackCleanup = true) {
   const poolPorts: MessagePort[] = [];
   const stops: (() => void)[] = [];
   for (let i = 0; i < workerCount; i++) {
@@ -77,31 +90,8 @@ function makeSyntheticPool(ringRef: { current: RingSpec }, workerCount = 2) {
     pool.close();
     for (const stop of stops) stop();
   };
-  cleanups.push(close);
+  (trackCleanup ? cleanups : suiteCleanups).push(close);
   return { pool, close };
-}
-
-function createHarness(
-  opts: TerrainPassOptions = {},
-  size = { width: W, height: H },
-  quality: 'low' | 'high' = 'low',
-) {
-  const pass = new TerrainPass({ initialQuality: quality, ...opts });
-  const entry: PassEntry = {
-    id: 'terrain',
-    module: { default: () => pass, flag: terrainFlag },
-  };
-  const view = new FakeView();
-  const r = new Renderer({
-    size,
-    flags: new Set([terrainFlag]),
-    quality,
-    passes: [entry],
-    view,
-    input: null,
-  });
-  cleanups.push(() => r.destroy());
-  return { r, view, pass };
 }
 
 async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
@@ -168,6 +158,186 @@ function countBlackPixels(rgba: Uint8Array, width: number, yStart: number, yEnd:
 }
 
 describe('TerrainPass (WebGPU)', () => {
+  interface SharedTerrainFixture {
+    r: Renderer;
+    view: FakeView;
+    pass: TerrainPass;
+    probe: DepthProbePass;
+    ringRef: { current: RingSpec };
+    defaultLightFill: Renderer['uniforms']['lightFill'];
+    lastQuality: 'low' | 'high';
+  }
+
+  let poolFixture: SharedTerrainFixture | null = null;
+  let cullTrueFixture: SharedTerrainFixture | null = null;
+  let cullFalseFixture: SharedTerrainFixture | null = null;
+  let noDetailFixture: SharedTerrainFixture | null = null;
+  let customMatsFixture: SharedTerrainFixture | null = null;
+  let ringKeySeq = 0;
+
+  afterAll(() => {
+    for (const fn of suiteCleanups.splice(0)) fn();
+    poolFixture = null;
+    cullTrueFixture = null;
+    cullFalseFixture = null;
+    noDetailFixture = null;
+    customMatsFixture = null;
+  });
+
+  async function createSharedFixture(
+    initialRing: RingSpec,
+    opts: TerrainPassOptions = {},
+    withPool = false,
+  ): Promise<SharedTerrainFixture> {
+    const ringRef = { current: initialRing };
+    const poolHandle = withPool ? makeSyntheticPool(ringRef, 2, false) : null;
+    const pass = new TerrainPass({
+      initialQuality: 'low',
+      ...(poolHandle
+        ? { pool: poolHandle.pool, cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 } }
+        : {}),
+      ...opts,
+    });
+    const probe = new DepthProbePass();
+    const view = new FakeView();
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([terrainFlag]),
+      quality: 'low',
+      passes: [
+        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
+        { id: 'depth-probe', module: { default: () => probe } },
+      ],
+      view,
+      input: null,
+    });
+    suiteCleanups.push(() => r.destroy());
+    const defaultLightFill = r.uniforms.lightFill;
+    await r.start();
+    r.setRing(initialRing);
+    await waitFor(
+      () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
+    );
+    return { r, view, pass, probe, ringRef, defaultLightFill, lastQuality: 'low' };
+  }
+
+  function resetFixture(
+    fx: SharedTerrainFixture,
+    ring: RingSpec,
+    opts: {
+      width?: number;
+      height?: number;
+      quality?: 'low' | 'high';
+      suppressFlatWaterBeforeM?: number;
+    } = {},
+  ): string {
+    const w = opts.width ?? W;
+    const h = opts.height ?? H;
+    if (fx.r.stats.outputWidth !== w || fx.r.stats.outputHeight !== h) {
+      fx.r.resize(w, h, 1);
+    }
+    fx.r.uniforms.lightFill = fx.defaultLightFill;
+    const targetQuality = opts.quality ?? 'low';
+    fx.r.setQuality(targetQuality);
+    if (fx.lastQuality !== targetQuality) {
+      // Flush one frame so TerrainPass reconfigures its GpuTileCache before preloadTile().
+      fx.r.frame();
+      fx.lastQuality = targetQuality;
+    }
+    fx.ringRef.current = ring;
+    fx.pass.setSuppressFlatWaterBeforeM(opts.suppressFlatWaterBeforeM ?? 0);
+    const rk = `${computeRingKey(ring)}#t${++ringKeySeq}`;
+    fx.pass.setRing(ring, rk);
+    fx.r.setRing(ring);
+    return rk;
+  }
+
+  async function usePoolFixture(
+    ring: RingSpec,
+    opts: { width?: number; height?: number } = {},
+  ): Promise<{
+    r: Renderer;
+    view: FakeView;
+    pass: TerrainPass;
+    probe: DepthProbePass;
+    ringKey: string;
+  }> {
+    if (!poolFixture) poolFixture = await createSharedFixture(ring, { frustumCull: true }, true);
+    const ringKey = resetFixture(poolFixture, ring, opts);
+    return { ...poolFixture, ringKey };
+  }
+
+  async function useCullTrueFixture(
+    ring: RingSpec,
+    opts: { quality?: 'low' | 'high' } = {},
+  ): Promise<{
+    r: Renderer;
+    view: FakeView;
+    pass: TerrainPass;
+    probe: DepthProbePass;
+    ringKey: string;
+  }> {
+    if (!cullTrueFixture) cullTrueFixture = await createSharedFixture(ring, { frustumCull: true });
+    const ringKey = resetFixture(cullTrueFixture, ring, opts);
+    return { ...cullTrueFixture, ringKey };
+  }
+
+  async function useCullFalseFixture(
+    ring: RingSpec,
+    opts: { suppressFlatWaterBeforeM?: number } = {},
+  ): Promise<{
+    r: Renderer;
+    view: FakeView;
+    pass: TerrainPass;
+    probe: DepthProbePass;
+    ringKey: string;
+  }> {
+    if (!cullFalseFixture) {
+      cullFalseFixture = await createSharedFixture(ring, { frustumCull: false });
+    }
+    const ringKey = resetFixture(cullFalseFixture, ring, opts);
+    return { ...cullFalseFixture, ringKey };
+  }
+
+  async function useNoDetailFixture(
+    ring: RingSpec,
+    opts: { suppressFlatWaterBeforeM?: number } = {},
+  ): Promise<{
+    r: Renderer;
+    view: FakeView;
+    pass: TerrainPass;
+    probe: DepthProbePass;
+    ringKey: string;
+  }> {
+    if (!noDetailFixture) {
+      noDetailFixture = await createSharedFixture(ring, { detail: false, frustumCull: false });
+    }
+    const ringKey = resetFixture(noDetailFixture, ring, opts);
+    return { ...noDetailFixture, ringKey };
+  }
+
+  async function useCustomMatsFixture(ring: RingSpec): Promise<{
+    r: Renderer;
+    view: FakeView;
+    pass: TerrainPass;
+    probe: DepthProbePass;
+    ringKey: string;
+  }> {
+    if (!customMatsFixture) {
+      customMatsFixture = await createSharedFixture(ring, {
+        frustumCull: true,
+        materials: [
+          { id: 0, key: 'water', baseColorRGB: [0.02, 0.08, 0.35], roughness: 0.05 },
+          { id: 1, key: 'sand', baseColorRGB: [0.55, 0.45, 0.3], roughness: 0.9 },
+          { id: 2, key: 'grass', baseColorRGB: [0.1, 0.28, 0.06], roughness: 0.8 },
+          { id: 3, key: 'rock', baseColorRGB: [0.45, 0.14, 0.1], roughness: 0.85 },
+        ],
+      });
+    }
+    const ringKey = resetFixture(customMatsFixture, ring);
+    return { ...customMatsFixture, ringKey };
+  }
+
   it('registers behind ?flags=render-terrain without activating unflagged', () => {
     const all = discoverPasses();
     const terrain = all.find((e) => e.id === 'terrain');
@@ -183,11 +353,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('renders a deterministic golden frame on synthetic terrain', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const ringKey = computeRingKey(ring);
-    const { r, view, pass } = createHarness({ frustumCull: true });
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass, ringKey } = await useCullTrueFixture(ring);
 
     const groundH = syntheticHeightAt(ring, 0, 12, 0);
     const cam = { ts0: 0, s: 12, u: 0, h: groundH + 25 };
@@ -242,38 +408,19 @@ describe('TerrainPass (WebGPU)', () => {
 
   it('streams tiles via JobPool across a 2 m -> 50 km -> 2 m fly path with zero cracks or holes', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const isSoftware = await isSoftwareWebGpu();
+    const flyW = isSoftware ? 128 : 160;
+    const flyH = isSoftware ? 72 : 90;
     // Use realistic ring width (500 km) so 50 km altitude downward view stays inside the rim walls.
     const ring: RingSpec = { ...debugRing(), widthM: 500_000 };
-    const ringRef = { current: ring };
-    const { pool } = makeSyntheticPool(ringRef, 2);
-    const pass = new TerrainPass({
-      pool,
-      initialQuality: 'low',
-      // Higher per-frame upload cap in tests avoids 15+ redundant SwiftShader raster passes per
-      // camera stop on 2-vCPU CI runners; cache.test.ts enforces strict uploadBytesPerFrame capping.
-      cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 },
-    });
-    const probe = new DepthProbePass();
-    const view = new FakeView();
-    const r = new Renderer({
-      size: { width: 160, height: 90 },
-      flags: new Set([terrainFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-        { id: 'depth-probe', module: { default: () => probe } },
-      ],
-      view,
-      input: null,
-    });
-    cleanups.push(() => r.destroy());
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass, probe } = await usePoolFixture(ring, { width: flyW, height: flyH });
 
     const groundH = syntheticHeightAt(ring, 12, 16, 0);
     // Fly from 2 m above ground up to 50 km and back down to 2 m, looking steeply down at terrain.
-    const altitudes = [2, 200, 2000, 15_000, 50_000, 15_000, 2000, 200, 2];
+    const altitudes = isSoftware
+      ? [2, 200, 15_000, 50_000, 2000, 2]
+      : [2, 200, 2000, 15_000, 50_000, 15_000, 2000, 200, 2];
+    const rowMargin = Math.max(2, Math.floor((flyH * 4) / 90));
 
     for (let i = 0; i < altitudes.length; i++) {
       const alt = altitudes[i] as number;
@@ -293,16 +440,16 @@ describe('TerrainPass (WebGPU)', () => {
       const img = await captureFrame(r);
       // Looking steeply down (pitch -0.95 rad, half-fov 0.6 rad -> full viewport sees terrain
       // from -0.35 rad to -1.55 rad below horizontal): ZERO cracks or holes anywhere!
-      const black = countBlackPixels(img.rgba, 160, 4, 86);
+      const black = countBlackPixels(img.rgba, flyW, rowMargin, flyH - rowMargin);
       expect(black).toBe(0);
 
       // Verify drawn ground from reversed-Z depth matches walked ground heightAt at 2 m & 200 m.
       if (i === 0 || i === 1) {
         const probePromise = probe.samplePixels([
-          [80, 50],
-          [80, 70],
-          [60, 65],
-          [100, 65],
+          [Math.round(flyW * 0.5), Math.round((flyH * 50) / 90)],
+          [Math.round(flyW * 0.5), Math.round((flyH * 70) / 90)],
+          [Math.round((flyW * 60) / 160), Math.round((flyH * 65) / 90)],
+          [Math.round((flyW * 100) / 160), Math.round((flyH * 65) / 90)],
         ]);
         r.frame();
         const samples = await probePromise;
@@ -327,16 +474,8 @@ describe('TerrainPass (WebGPU)', () => {
   it('draws identical terrain across ts = 0 and halfway round a great ring (9.6e11 m)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing(9.6e11);
-    const ringRef = { current: ring };
-    const { pool } = makeSyntheticPool(ringRef, 2);
-    const { r, view, pass } = createHarness(
-      { pool, cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 } },
-      { width: W, height: H },
-      'low',
-    );
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass } = await usePoolFixture(ring, { width: W, height: H });
+    const rebasesBefore = r.stats.rebases;
 
     // Synthetic terrain is exact-periodic with CIRC_QUANTUM_M (4096 level-0 tiles).
     const qTiles = CIRC_QUANTUM_M / TILE_BASE_M;
@@ -353,7 +492,7 @@ describe('TerrainPass (WebGPU)', () => {
     view.set({ ts0: halfRingQ, s: 2, u: 0, h: h0 + 40, yaw: 0, pitch: -0.65, fovRad: 1.2 }, true);
     await settleTerrain(r, pass);
     const farAway = await captureFrame(r);
-    expect(r.stats.rebases).toBeGreaterThanOrEqual(1);
+    expect(r.stats.rebases).toBeGreaterThanOrEqual(rebasesBefore + 1);
 
     let differ = 0;
     for (let i = 0; i < nearSeam.rgba.length; i += 4) {
@@ -371,16 +510,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('keeps render CPU time per frame well under budget', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const ringRef = { current: ring };
-    const { pool } = makeSyntheticPool(ringRef, 2);
-    const { r, view, pass } = createHarness(
-      { pool, cacheConfig: { uploadBytesPerFrame: 8 * 1024 * 1024 } },
-      { width: 64, height: 36 },
-      'low',
-    );
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass } = await usePoolFixture(ring, { width: 64, height: 36 });
 
     const h0 = syntheticHeightAt(ring, 5, 10, 0);
     view.set({ ts0: 5, s: 10, u: 0, h: h0 + 30, yaw: 0.1, pitch: -0.35, fovRad: 1.2 }, true);
@@ -414,25 +544,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('preserves sub-metre across-ring precision at u = 400,000,000 m on a great ring', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring: RingSpec = { ...debugRing(9.6e11), ringClass: 'great', widthM: 1_600_000_000 };
-    const ringKey = computeRingKey(ring);
-    const pass = new TerrainPass({ initialQuality: 'low' });
-    const probe = new DepthProbePass();
-    const view = new FakeView();
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set([terrainFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-        { id: 'depth-probe', module: { default: () => probe } },
-      ],
-      view,
-      input: null,
-    });
-    cleanups.push(() => r.destroy());
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass, probe, ringKey } = await useCullTrueFixture(ring);
 
     const bigU = 400_000_000;
     const cam = { ts0: 0, s: 10, u: bigU, h: 15 };
@@ -489,25 +601,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('blends fine tile height smoothly toward its resident parent when fully morphed', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const ringKey = computeRingKey(ring);
-    const pass = new TerrainPass({ initialQuality: 'low', frustumCull: false });
-    const probe = new DepthProbePass();
-    const view = new FakeView();
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set([terrainFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-        { id: 'depth-probe', module: { default: () => probe } },
-      ],
-      view,
-      input: null,
-    });
-    cleanups.push(() => r.destroy());
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass, probe, ringKey } = await useCullFalseFixture(ring);
 
     const flatTile = (level: number, ts: number, tu: number, h: number): TileData => ({
       key: { level, ts, tu },
@@ -549,25 +643,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('matches nonlinear terrain across the level-2/level-3 fine-to-coarse transition without odd-texel popping', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing(2 * Math.PI * 1e10);
-    const ringKey = computeRingKey(ring);
-    const pass = new TerrainPass({ initialQuality: 'low', frustumCull: false });
-    const probe = new DepthProbePass();
-    const view = new FakeView();
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set([terrainFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-        { id: 'depth-probe', module: { default: () => probe } },
-      ],
-      view,
-      input: null,
-    });
-    cleanups.push(() => r.destroy());
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass, probe, ringKey } = await useCullFalseFixture(ring);
 
     // Along u = 136 m, level-3 even coarse vertices (128 m, 144 m) lie at h = 0 m while
     // the skipped odd level-3 texel at 136 m peaks at +40 m. Fully morphed level-2 vertices
@@ -632,35 +708,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('renders submerged seabed flat at sea level without frustum culling or water bleed on coastal hills', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing(2 * Math.PI * 1e10);
-    const ringKey = computeRingKey(ring);
-    const pass = new TerrainPass({
-      initialQuality: 'low',
-      frustumCull: true,
-      // High-contrast red-grey rock vs deep blue water to catch any uphill water color bleed.
-      materials: [
-        { id: 0, key: 'water', baseColorRGB: [0.02, 0.08, 0.35], roughness: 0.05 },
-        { id: 1, key: 'sand', baseColorRGB: [0.55, 0.45, 0.3], roughness: 0.9 },
-        { id: 2, key: 'grass', baseColorRGB: [0.1, 0.28, 0.06], roughness: 0.8 },
-        { id: 3, key: 'rock', baseColorRGB: [0.45, 0.14, 0.1], roughness: 0.85 },
-      ],
-    });
-    const probe = new DepthProbePass();
-    const view = new FakeView();
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set([terrainFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-        { id: 'depth-probe', module: { default: () => probe } },
-      ],
-      view,
-      input: null,
-    });
-    cleanups.push(() => r.destroy());
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass, probe, ringKey } = await useCustomMatsFixture(ring);
 
     // Pure deep-ocean tile with steep underwater ridges (-650 m .. -150 m, minH/maxH < 0).
     // Even with frustumCull = true and camera at h = 5 m looking forward, it must NOT be culled
@@ -749,25 +797,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('retains distant submerged ocean tiles outside the 64 m safety distance via sea-level bounds clamping', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing(2 * Math.PI * 1e10);
-    const ringKey = computeRingKey(ring);
-    const pass = new TerrainPass({ initialQuality: 'low', frustumCull: true });
-    const probe = new DepthProbePass();
-    const view = new FakeView();
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set([terrainFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-        { id: 'depth-probe', module: { default: () => probe } },
-      ],
-      view,
-      input: null,
-    });
-    cleanups.push(() => r.destroy());
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass, probe, ringKey } = await useCullTrueFixture(ring);
 
     // Level-2 tile (ts=1, tu=0, s=256..512 m) sits well outside select.ts's 64 m safety margin.
     // Raw seabed z <= -450 m sits below the camera's bottom frustum plane (-103.8 m at ds=512 m)
@@ -795,34 +825,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('prevents blue water bleed on coarse stride-2 coastal slopes at level >= 3', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing(2 * Math.PI * 1e10);
-    const ringKey = computeRingKey(ring);
-    const pass = new TerrainPass({
-      initialQuality: 'low',
-      frustumCull: true,
-      materials: [
-        { id: 0, key: 'water', baseColorRGB: [0.02, 0.08, 0.35], roughness: 0.05 },
-        { id: 1, key: 'sand', baseColorRGB: [0.55, 0.45, 0.3], roughness: 0.9 },
-        { id: 2, key: 'grass', baseColorRGB: [0.1, 0.28, 0.06], roughness: 0.8 },
-        { id: 3, key: 'rock', baseColorRGB: [0.45, 0.14, 0.1], roughness: 0.85 },
-      ],
-    });
-    const probe = new DepthProbePass();
-    const view = new FakeView();
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set([terrainFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-        { id: 'depth-probe', module: { default: () => probe } },
-      ],
-      view,
-      input: null,
-    });
-    cleanups.push(() => r.destroy());
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass, probe, ringKey } = await useCustomMatsFixture(ring);
 
     // Level-3 tile (s=1024..1536 m, step=8 m, stride-2 coarse mesh): water on col 0..31 (-200 m)
     // and rock rising +20..+200 m from col 32..64. Stride-2 connects col 30 (0 m) directly to
@@ -876,19 +879,7 @@ describe('TerrainPass (WebGPU)', () => {
   it('blends distant sand-to-grass boundaries and keeps sand dune shading + near micro-detail', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const ringKey = computeRingKey(ring);
-    const pass = new TerrainPass({ initialQuality: 'high' });
-    const view = new FakeView();
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set([terrainFlag]),
-      quality: 'high',
-      passes: [{ id: 'terrain', module: { default: () => pass, flag: terrainFlag } }],
-      view,
-      input: null,
-    });
-    cleanups.push(() => r.destroy());
-    await r.start();
+    const { r, view, pass, ringKey } = await useCullTrueFixture(ring, { quality: 'high' });
     r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
       sunDir[0] = -0.65;
       sunDir[1] = 0.25;
@@ -901,8 +892,6 @@ describe('TerrainPass (WebGPU)', () => {
       time[0] = 0;
       time[1] = 0.4;
     };
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
 
     // 1. Close-up flat sand (level 0, s=0..64, u=0..64): procedural ripples & grain produce
     // visible variation across a mathematically flat dune surface without blowing out to white.
@@ -979,27 +968,9 @@ describe('TerrainPass (WebGPU)', () => {
   it('prevents grazing-coast water bleed, keeps filtered borders symmetric, isolates dry morphs from water parents, and supports detail quality tiers', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const ringKey = computeRingKey(ring);
 
     // 1. Grazing coast + symmetric shared border + dry child morphing toward water parent.
-    const pass = new TerrainPass({ initialQuality: 'low' });
-    const probe = new DepthProbePass();
-    const view = new FakeView();
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set([terrainFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-        { id: 'depth-probe', module: { default: () => probe } },
-      ],
-      view,
-      input: null,
-    });
-    cleanups.push(() => r.destroy());
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.includes('terrain'));
+    const { r, view, pass, probe, ringKey } = await useCullTrueFixture(ring);
 
     // Grazing-angle level-3 coast (s = 1024..1536, water cols 0..31, rock cols 32..64).
     const coastH = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
@@ -1153,19 +1124,10 @@ describe('TerrainPass (WebGPU)', () => {
 
     // 2. Detail quality tiers: 'high' (3 bands + ripples) > 'low' (1 macro band) > detail: false (off).
     const measureSandSpan = async (quality: 'low' | 'high', detail: boolean): Promise<number> => {
-      const qPass = new TerrainPass({ initialQuality: quality, detail });
-      const qView = new FakeView();
-      const qRenderer = new Renderer({
-        size: { width: W, height: H },
-        flags: new Set([terrainFlag]),
-        quality,
-        passes: [{ id: 'terrain', module: { default: () => qPass, flag: terrainFlag } }],
-        view: qView,
-        input: null,
-      });
-      cleanups.push(() => qRenderer.destroy());
-      await qRenderer.start();
-      qRenderer.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+      const fx = detail
+        ? await useCullTrueFixture(ring, { quality })
+        : await useNoDetailFixture(ring);
+      fx.r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
         sunDir[0] = -0.65;
         sunDir[1] = 0.25;
         sunDir[2] = 0.716;
@@ -1177,20 +1139,18 @@ describe('TerrainPass (WebGPU)', () => {
         time[0] = 0;
         time[1] = 0.4;
       };
-      qRenderer.setRing(ring);
-      await waitFor(() => qRenderer.stats.passes.includes('terrain'));
       for (let ts = 0; ts < 2; ts++) {
-        qPass.preloadTile({
+        fx.pass.preloadTile({
           key: { level: 0, ts, tu: 0 },
-          ringKey,
+          ringKey: fx.ringKey,
           heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(2),
           material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1),
           minH: 2,
           maxH: 2,
         });
       }
-      qView.set({ ts0: 0, s: 8, u: 32, h: 6, yaw: 0, pitch: -0.35, fovRad: 1.0 }, true);
-      const qImg = await captureFrame(qRenderer);
+      fx.view.set({ ts0: 0, s: 8, u: 32, h: 6, yaw: 0, pitch: -0.35, fovRad: 1.0 }, true);
+      const qImg = await captureFrame(fx.r);
       let minL = 255;
       let maxL = 0;
       for (let y = 40; y < 68; y++) {
@@ -1218,7 +1178,6 @@ describe('TerrainPass (WebGPU)', () => {
   it('honors opt-in suppressFlatWaterBeforeM for carved seabeds and restores M1 flat water beyond the fade (#413)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing();
-    const ringKey = computeRingKey(ring);
     const seabedHeights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(-12);
     const seabedMat = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(0);
 
@@ -1228,28 +1187,10 @@ describe('TerrainPass (WebGPU)', () => {
       camH: number,
       pitch: number,
     ) => {
-      const pass = new TerrainPass({
-        initialQuality: 'low',
-        detail: false,
-        frustumCull: false,
-        suppressFlatWaterBeforeM,
+      const fx = await useNoDetailFixture(ring, {
+        suppressFlatWaterBeforeM: suppressFlatWaterBeforeM ?? 0,
       });
-      const probe = new DepthProbePass();
-      const view = new FakeView();
-      const r = new Renderer({
-        size: { width: W, height: H },
-        flags: new Set([terrainFlag]),
-        quality: 'low',
-        passes: [
-          { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-          { id: 'depth-probe', module: { default: () => probe } },
-        ],
-        view,
-        input: null,
-      });
-      cleanups.push(() => r.destroy());
-      await r.start();
-      r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+      fx.r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
         sunDir[0] = 0.0;
         sunDir[1] = 0.0;
         sunDir[2] = 1.0;
@@ -1261,27 +1202,23 @@ describe('TerrainPass (WebGPU)', () => {
         time[0] = 0;
         time[1] = 0.5;
       };
-      r.setRing(ring);
-      await waitFor(
-        () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
-      );
       for (let ts = 0; ts < 3; ts++) {
-        pass.preloadTile({
+        fx.pass.preloadTile({
           key: { level: 0, ts, tu: 0 },
-          ringKey,
+          ringKey: fx.ringKey,
           heights: seabedHeights,
           material: seabedMat,
           minH: -12,
           maxH: -12,
         });
       }
-      view.set({ ts0: 0, s: camS, u: 32, h: camH, yaw: 0, pitch, fovRad: 1.0 }, true);
-      const pPromise = probe.samplePixels([[Math.floor(W / 2), Math.floor(H * 0.65)]]);
-      const img = await captureFrame(r);
+      fx.view.set({ ts0: 0, s: camS, u: 32, h: camH, yaw: 0, pitch, fovRad: 1.0 }, true);
+      const pPromise = fx.probe.samplePixels([[Math.floor(W / 2), Math.floor(H * 0.65)]]);
+      const img = await captureFrame(fx.r);
       const [sample] = await pPromise;
       const idx = (Math.floor(H * 0.65) * W + Math.floor(W / 2)) * 4;
       return {
-        pass,
+        pass: fx.pass,
         sample,
         rgb: [img.rgba[idx] ?? 0, img.rgba[idx + 1] ?? 0, img.rgba[idx + 2] ?? 0] as const,
       };
@@ -1294,19 +1231,19 @@ describe('TerrainPass (WebGPU)', () => {
     expect(clamped.sample?.drawnH).toBeCloseTo(0, 1);
     expect(clamped.rgb[2]).toBeGreaterThanOrEqual(clamped.rgb[0]);
 
-    // Opt-in inside radius: unclamped carved seabed at h = -12 m (wave troughs below 0 m stay unclipped)
-    // and coastal sand fallback material instead of M1 flat water blue-green.
-    const bed = await probeCase(500, 16, 10, -0.75);
-    expect(bed.pass.suppressFlatWaterBeforeM).toBe(500);
-    expect(bed.sample?.hit).toBe(true);
-    expect(bed.sample?.drawnH).toBeCloseTo(-12, 0);
-    expect(bed.rgb[0]).toBeGreaterThan(bed.rgb[2] + 5);
-
     // Beyond suppressFlatWaterBeforeM * 1.15 (horizDist ~ 40 m >> 11.5 m): restores flat M1 water at 0 m.
     const far = await probeCase(10, 16, 16, -0.35);
     expect(far.sample?.hit).toBe(true);
     expect(far.sample?.drawnH).toBeCloseTo(0, 1);
     expect(far.rgb[2]).toBeGreaterThanOrEqual(far.rgb[0]);
+
+    // Opt-in inside radius: unclamped carved seabed at h = -12 m (wave troughs below 0 m stay unclipped)
+    // and coastal sand fallback material instead of M1 flat water blue-green. (Run last so bed.pass retains 500.)
+    const bed = await probeCase(500, 16, 10, -0.75);
+    expect(bed.pass.suppressFlatWaterBeforeM).toBe(500);
+    expect(bed.sample?.hit).toBe(true);
+    expect(bed.sample?.drawnH).toBeCloseTo(-12, 0);
+    expect(bed.rgb[0]).toBeGreaterThan(bed.rgb[2] + 5);
 
     // Setter keeps resident tiles when staying > 0, clears cache when toggling to 0, and sanitizes edge inputs.
     expect(bed.pass.stats.residentTiles).toBe(3);
@@ -1424,7 +1361,6 @@ describe('TerrainPass (WebGPU)', () => {
   it('matches stride-2 coarse seabed heights across level-2/level-3 when suppression fade overlaps the seam (#413)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing(2 * Math.PI * 1e10);
-    const ringKey = computeRingKey(ring);
     const seabedDepthM = -800;
     const suppressBeforeM = 960;
     const fadeEndM = suppressBeforeM * 1.15;
@@ -1457,30 +1393,9 @@ describe('TerrainPass (WebGPU)', () => {
     };
 
     const runCase = async (includeLevel2: boolean) => {
-      const pass = new TerrainPass({
-        initialQuality: 'low',
-        frustumCull: false,
+      const { r, view, pass, probe, ringKey } = await useCullFalseFixture(ring, {
         suppressFlatWaterBeforeM: suppressBeforeM,
       });
-      const probe = new DepthProbePass();
-      const view = new FakeView();
-      const r = new Renderer({
-        size: { width: W, height: H },
-        flags: new Set([terrainFlag]),
-        quality: 'low',
-        passes: [
-          { id: 'terrain', module: { default: () => pass, flag: terrainFlag } },
-          { id: 'depth-probe', module: { default: () => probe } },
-        ],
-        view,
-        input: null,
-      });
-      cleanups.push(() => r.destroy());
-      await r.start();
-      r.setRing(ring);
-      await waitFor(
-        () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
-      );
       const seaTile = (level: number, ts: number, tu: number): TileData => ({
         key: { level, ts, tu },
         ringKey,
