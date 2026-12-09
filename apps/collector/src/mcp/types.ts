@@ -28,6 +28,7 @@ export const JSONRPC_METHOD_NOT_FOUND = -32601;
 export const JSONRPC_INVALID_PARAMS = -32602;
 export const JSONRPC_INTERNAL_ERROR = -32603;
 export const JSONRPC_UNAUTHORIZED = -32001;
+export const JSONRPC_FORBIDDEN = -32003;
 export const JSONRPC_RATE_LIMITED = -32029;
 
 export type JsonRpcId = string | number | null;
@@ -76,6 +77,8 @@ export const MCP_TOOL_NAMES = [
   'list_nearby_landmarks',
   'plan_route',
   'get_shared_world_activity',
+  'list_world_generators',
+  'submit_shared_edit',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];

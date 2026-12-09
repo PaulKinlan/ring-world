@@ -9,6 +9,7 @@ import type { Env } from '../env.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
 import { executeMcpTool, isMcpToolName, MCP_TOOLS, type McpExecutionOptions } from './tools.ts';
 import {
+  JSONRPC_FORBIDDEN,
   JSONRPC_INTERNAL_ERROR,
   JSONRPC_INVALID_PARAMS,
   JSONRPC_INVALID_REQUEST,
@@ -208,6 +209,9 @@ export async function handleMcp(
       if (!outcome.ok) {
         if (outcome.error.kind === 'rate_limited') {
           return rpcErr(replyId, JSONRPC_RATE_LIMITED, outcome.error.message, 429);
+        }
+        if (outcome.error.kind === 'forbidden') {
+          return rpcErr(replyId, JSONRPC_FORBIDDEN, outcome.error.message, 403);
         }
         if (outcome.error.kind === 'conflict') {
           return rpcErr(replyId, JSONRPC_INVALID_PARAMS, outcome.error.message, 409);
