@@ -274,12 +274,12 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   // Returns (normal.x, normal.y, normal.z, foamNoise01) in camera-relative local frame.
   let cosT = in.cyl.x;
   let sinT = in.cyl.y;
-  let distFade = 1.0 - smoothstep(32.0, 180.0, distM);
-  if (distFade <= 0.001) {
+  if (distM >= 180.0) {
     let wn = in.waveNormal;
     let farN = normalize(vec3<f32>(wn.x * cosT - wn.z * sinT, wn.y, wn.x * sinT + wn.z * cosT));
     return vec4<f32>(farN, 0.5);
   }
+  let distFade = 1.0 - smoothstep(32.0, 180.0, distM);
   let flow = in.flowDepthCov.xy;
   let speed = length(flow);
   let timeS = water.emissiveAndTime.w;
@@ -311,15 +311,13 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   let detailKindScale = waveKindScaleW(u32(round(in.surfaceInfo.y)));
   let activity = max(waveScale * (0.35 + 0.65 * detailKindScale), clamp(speed * 0.38, 0.0, 1.0));
   let bumpAmp = activity * 0.24 * distFade;
-  let localN = normalize(vec3<f32>(
-    in.waveNormal.x - rSample.y * bumpAmp,
-    in.waveNormal.y - rSample.z * bumpAmp,
-    max(0.15, in.waveNormal.z),
-  ));
+  let lx = in.waveNormal.x - rSample.y * bumpAmp;
+  let ly = in.waveNormal.y - rSample.z * bumpAmp;
+  let lz = max(0.15, in.waveNormal.z);
   let worldN = normalize(vec3<f32>(
-    localN.x * cosT - localN.z * sinT,
-    localN.y,
-    localN.x * sinT + localN.z * cosT,
+    lx * cosT - lz * sinT,
+    ly,
+    lx * sinT + lz * cosT,
   ));
   return vec4<f32>(worldN, rSample.x);
 }
@@ -396,19 +394,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (cov <= 0.01 || depthM <= 0.0) {
     discard;
   }
-  let distM = length(in.camRelPos);
-  let farDistM = length(in.camRelPos.xy);
-  let farFade = 1.0 - smoothstep(water.tuning.x, water.tuning.y, farDistM);
-  if (farFade <= 0.005) {
-    discard;
+  let farDistSq = dot(in.camRelPos.xy, in.camRelPos.xy);
+  var farFade: f32 = 1.0;
+  if (water.tuning.x <= 0.0 || farDistSq > water.tuning.x * water.tuning.x) {
+    farFade = 1.0 - smoothstep(water.tuning.x, water.tuning.y, sqrt(farDistSq));
+    if (farFade <= 0.005) {
+      discard;
+    }
   }
+  let distM = length(in.camRelPos);
 
   let isHero = water.tuning.z > 0.5;
   let hasSceneCopy = water.tuning.w > 0.5;
   let detail = evaluateSurfaceDetail(in, distM);
   let N = detail.xyz;
   let foamNoise = detail.w;
-  let V = normalize(-in.camRelPos);
+  let V = -in.camRelPos / max(distM, 1e-6);
   let ndotv = clamp(dot(N, V), 0.001, 1.0);
   let R = reflect(-V, N);
 
@@ -433,11 +434,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let screenUv = in.pos.xy * invInternal;
   var underCol: vec3<f32>;
   if (isHero && hasSceneCopy) {
-    let edgeRefract = smoothstep(0.15, 0.9, depthM) * smoothstep(0.35, 0.95, cov);
-    let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * edgeRefract * (1.0 - smoothstep(20.0, 260.0, distM));
-    let refractUv = clamp(screenUv + N.xy * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
-    let bg = textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb;
-    underCol = bg * transmittance + bodyCol * (vec3<f32>(1.0) - transmittance);
+    // Deep opaque ocean/lake has negligible bed transmittance (< 0.2%); skip full-res sceneCopy fetch.
+    if (max(transmittance.r, max(transmittance.g, transmittance.b)) > 0.002) {
+      let edgeRefract = smoothstep(0.15, 0.9, depthM) * smoothstep(0.35, 0.95, cov);
+      let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * edgeRefract * (1.0 - smoothstep(20.0, 260.0, distM));
+      let refractUv = clamp(screenUv + N.xy * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
+      let bg = textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb;
+      underCol = bg * transmittance + bodyCol * (vec3<f32>(1.0) - transmittance);
+    } else {
+      underCol = bodyCol;
+    }
   } else {
     // Laptop tier: tinted Beer-Lambert depth fade without a distorted sceneCopy refraction tap.
     let shallowHint = vec3<f32>(0.24, 0.22, 0.17) * (sunCol * sunVis + skyAmbient);
@@ -455,19 +461,32 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Foam from shore shallows, downstream speed, steep surface drop, and wave crests.
-  let speed = length(in.flowDepthCov.xy);
-  let slope = in.surfaceInfo.x * 0.35;
-  let shoreBand = 1.0 - smoothstep(0.04, 0.72, depthM);
-  let shorePulse = 0.08 * sin(water.emissiveAndTime.w * 2.2 - depthM * 7.0);
-  let shoreFoam = shoreBand * smoothstep(0.24, 0.72, foamNoise + shoreBand * 0.46 + shorePulse);
-  let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
+  var shoreFoam: f32 = 0.0;
+  if (depthM < 0.72) {
+    let shoreBand = 1.0 - smoothstep(0.04, 0.72, depthM);
+    let shorePulse = 0.08 * sin(water.emissiveAndTime.w * 2.2 - depthM * 7.0);
+    shoreFoam = shoreBand * smoothstep(0.24, 0.72, foamNoise + shoreBand * 0.46 + shorePulse);
+  }
+  let flowSq = dot(in.flowDepthCov.xy, in.flowDepthCov.xy);
   let rapidsBoost = in.surfaceInfo.w;
-  let baseRapids = speedMask * smoothstep(0.32, 0.78, foamNoise + speedMask * 0.35);
-  let boostRapids = rapidsBoost * smoothstep(0.18, 0.68, foamNoise + rapidsBoost * 0.5);
-  let rapidsFoam = clamp((baseRapids + boostRapids) * water.rapids.z, 0.0, 1.0);
-  let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, slope);
-  let dropFoam = clamp(dropMask * smoothstep(0.2, 0.65, foamNoise + dropMask * 0.45) * water.rapids.z, 0.0, 1.0);
-  let crestFoam = smoothstep(0.55, 1.0, in.surfaceInfo.z) * smoothstep(0.35, 0.8, foamNoise) * 0.75;
+  var rapidsFoam: f32 = 0.0;
+  if (flowSq > 0.0 || rapidsBoost > 0.0) {
+    let speed = sqrt(flowSq);
+    let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
+    let baseRapids = speedMask * smoothstep(0.32, 0.78, foamNoise + speedMask * 0.35);
+    let boostRapids = rapidsBoost * smoothstep(0.18, 0.68, foamNoise + rapidsBoost * 0.5);
+    rapidsFoam = clamp((baseRapids + boostRapids) * water.rapids.z, 0.0, 1.0);
+  }
+  let slope = in.surfaceInfo.x * 0.35;
+  var dropFoam: f32 = 0.0;
+  if (slope > water.rapids.x) {
+    let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, slope);
+    dropFoam = clamp(dropMask * smoothstep(0.2, 0.65, foamNoise + dropMask * 0.45) * water.rapids.z, 0.0, 1.0);
+  }
+  var crestFoam: f32 = 0.0;
+  if (in.surfaceInfo.z > 0.55) {
+    crestFoam = smoothstep(0.55, 1.0, in.surfaceInfo.z) * smoothstep(0.35, 0.8, foamNoise) * 0.75;
+  }
   let foam = clamp(max(max(shoreFoam, rapidsFoam), max(dropFoam, crestFoam)), 0.0, 1.0);
 
   let oneMinusV = 1.0 - ndotv;
@@ -488,9 +507,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let surfaceCol = mix(underCol, reflCol, fresnel) + spec;
-  let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8) * water.rapids.w;
-  let glowDepth = 0.45 + 0.55 * (1.0 - exp(-depthM * 1.2)) + foam * 0.4;
-  let color = mix(surfaceCol, foamLit, foam) + emissive * glowDepth;
+  var color = surfaceCol;
+  if (foam > 0.0) {
+    let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8) * water.rapids.w;
+    color = mix(surfaceCol, foamLit, foam);
+  }
+  if (max(emissive.r, max(emissive.g, emissive.b)) > 1e-5) {
+    let glowDepth = 0.45 + 0.55 * (1.0 - exp(-depthM * 1.2)) + foam * 0.4;
+    color += emissive * glowDepth;
+  }
 
   let baseEdgeWidth = select(0.28, 0.08, isHero && hasSceneCopy);
   let edgeWidth = max(baseEdgeWidth, distM * 0.0018);
