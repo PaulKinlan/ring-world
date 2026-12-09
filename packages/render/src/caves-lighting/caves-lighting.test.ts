@@ -325,4 +325,182 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
     pass.destroy();
   });
+
+  it('guards WGSL u32/smoothstep bounds, non-finite packing, sync pipeline fallback, zero/NaN targets, throwing end(), and throwing destroy() (#1773)', async () => {
+    // 1. WGSL guards against negative float->u32 UB and degenerate radiusM smoothstep(low >= high) UB.
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('u32(max(cl.counts.x + 0.5, 0.0))');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('u32(max(cl.counts.y + 0.5, 0.0))');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('if (shOrig.w <= 1e-4)');
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('let radiusM = max(shOrig.w, 1e-3);');
+
+    // 2. Non-finite radii/intensities/colors and underflowing tiny radii never emit NaN/Infinity uniforms.
+    const out = new Float32Array(CAVES_LIGHTING_UNIFORM_FLOATS);
+    const res = createCaveLightingPackResult();
+    packCaveLightingUniformsInto(
+      out,
+      {
+        camAbsS: 100,
+        camU: 0,
+        camH: -15,
+        camFwdX: 1,
+        camFwdY: 0,
+        camFwdZ: 0,
+        circumferenceM: 100_000_000,
+        ringRadiusM: 15_915_494,
+        timeS: 10,
+        depthBelowM: 20,
+        enclosure: 0.8,
+        skyLight: 0.5,
+        sunVisible: 0.5,
+        sunRgb: [1, 1, 1],
+        shafts: [
+          {
+            kind: 'sinkhole',
+            absS: 105,
+            u: 0,
+            surfaceH: 5,
+            floorH: -20,
+            radiusM: Number.POSITIVE_INFINITY,
+          },
+        ],
+        pointLights: [
+          {
+            absS: 102,
+            u: 0,
+            h: -15,
+            radiusM: Number.POSITIVE_INFINITY,
+            colorRgb: [1, 1, 1],
+            intensity: 1,
+          },
+          {
+            absS: 102,
+            u: 0,
+            h: -15,
+            radiusM: 10,
+            colorRgb: [1, 1, 1],
+            intensity: Number.POSITIVE_INFINITY,
+          },
+          {
+            absS: 102,
+            u: 0,
+            h: -15,
+            radiusM: 1e-200,
+            colorRgb: [0, Number.NaN, -5],
+            intensity: 1.5,
+          },
+        ],
+        headlamp: {
+          enabled: true,
+          radiusM: Number.POSITIVE_INFINITY,
+          intensity: 1,
+          colorRgb: [1, 1, 1],
+        },
+      },
+      res,
+    );
+    expect(res.activeShaftCount).toBe(0);
+    // Headlamp + first two point lights rejected; only the third finite point light is packed.
+    expect(res.activePointCount).toBe(1);
+    for (let i = 0; i < out.length; i++) {
+      expect(Number.isFinite(out[i])).toBe(true);
+    }
+    // Legitimate 0 red channel preserved, NaN/negative green & blue sanitized to defaults.
+    expect(out[92]).toBe(0);
+    expect(out[93]).toBeCloseTo(0.65 * 1.5, 5);
+    expect(out[94]).toBeCloseTo(0.28 * 1.5, 5);
+
+    // 3. Synchronous createRenderPipeline fallback + throwing destroy() + throwing rp.end() + zero/NaN targets.
+    const throwingBufDestroy = vi.fn(() => {
+      throw new Error('device lost');
+    });
+    const syncDevice = {
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipeline: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: throwingBufDestroy })),
+      queue: { writeBuffer: vi.fn() },
+    };
+    const pass = new CavesLightingPass();
+    await pass.init(syncDevice as unknown as GPUDevice, debugRing());
+    expect(syncDevice.createRenderPipeline).toHaveBeenCalledTimes(1);
+
+    pass.setCaveContext(50, 0.85);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 30, intensity: 1.5 });
+
+    // Zero/NaN internal targets fall back to ctx.width/ctx.height.
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const sharedEnc = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const baseCtx = {
+      frame: 1,
+      timeS: 400,
+      width: 1024,
+      height: 576,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 10, u: 0, h: -10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      colorView: { label: 'swap' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+      targets: { internalWidth: 0, internalHeight: Number.NaN } as HifiFrameContext['targets'],
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 1024, 576, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1024, 576);
+
+    // Throwing rp.end() still clears cached #colorAttachment.view.
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const endThrowEncoder = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return {
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(() => {
+            throw new Error('end failed');
+          }),
+        };
+      }),
+    } as unknown as GPUCommandEncoder;
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        sharedColorPass: undefined,
+        targets: undefined,
+        encoder: endThrowEncoder,
+      } as unknown as HifiFrameContext),
+    ).toThrow('end failed');
+    const firstAtt = capturedDesc?.colorAttachments
+      ? Array.from(capturedDesc.colorAttachments)[0]
+      : undefined;
+    expect(firstAtt?.view).toBeUndefined();
+
+    // Degenerate ring skips cleanly without calling writeBuffer.
+    const writesBefore = syncDevice.queue.writeBuffer.mock.calls.length;
+    pass.setRing({ ...debugRing(), circumferenceM: 0 });
+    pass.encode(baseCtx);
+    expect(pass.lastActive).toBe(false);
+    expect(syncDevice.queue.writeBuffer).toHaveBeenCalledTimes(writesBefore);
+
+    // Throwing paramsBuffer.destroy() does not abort destroy() or leave stale handles live.
+    pass.setRing(debugRing());
+    expect(() => pass.destroy()).not.toThrow();
+    expect(throwingBufDestroy).toHaveBeenCalledTimes(1);
+    pass.encode(baseCtx);
+    expect(pass.lastActive).toBe(false);
+    expect(syncDevice.queue.writeBuffer).toHaveBeenCalledTimes(writesBefore);
+  });
 });

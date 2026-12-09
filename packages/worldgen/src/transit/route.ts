@@ -153,8 +153,11 @@ function shortestAbsDeltaS(aS: number, bS: number, circumferenceM: number): numb
 }
 
 function compressedDurationS(totalDistM: number, circumferenceM: number, widthM: number): number {
-  const maxSpan = circumferenceM * 0.5 + widthM;
-  const frac = maxSpan > 0 ? clamp(totalDistM / maxSpan, 0, 1) : 0;
+  const safeDist = Number.isFinite(totalDistM) && totalDistM > 0 ? totalDistM : 0;
+  const safeCirc = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 0;
+  const safeW = Number.isFinite(widthM) && widthM > 0 ? widthM : 0;
+  const maxSpan = safeCirc * 0.5 + safeW;
+  const frac = Number.isFinite(maxSpan) && maxSpan > 0 ? clamp(safeDist / maxSpan, 0, 1) : 0;
   return MIN_RIDE_S + RIDE_SPAN_S * dsqrt(frac);
 }
 
@@ -247,6 +250,7 @@ export function findTransitRoute(
   toId: string,
   opts?: TransitRouteOptions,
 ): TransitRoute | null {
+  if (!Number.isFinite(ctx.spec.circumferenceM) || ctx.spec.circumferenceM <= 0) return null;
   const layout = getTransitLayout(ctx);
   const start = parseStationId(layout, fromId);
   const goal = parseStationId(layout, toId);

@@ -60,6 +60,11 @@ fn skirtSincSafe(x: f32) -> f32 {
   return sin(x) / x;
 }
 
+fn skirtSafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12);
+}
+
 fn skirtWaterWeight(waterMask: f32) -> f32 {
   return smoothstep(0.15, 0.75, waterMask);
 }
@@ -85,11 +90,12 @@ fn skirtWorldNormal(uv: vec2<f32>, waterWeight: f32, cylCosSin: vec2<f32>) -> ve
   let localN = normalize(vec3<f32>(slopeS, slopeU, 1.0));
   let cosTheta = cylCosSin.x;
   let sinTheta = cylCosSin.y;
-  return normalize(vec3<f32>(
+  let rotN = vec3<f32>(
     localN.x * cosTheta - localN.z * sinTheta,
     localN.y,
     localN.x * sinTheta + localN.z * cosTheta,
-  ));
+  );
+  return skirtSafeNormalize(rotN, vec3<f32>(0.0, 0.0, 1.0));
 }
 
 fn computeSkirtVert(vid: u32) -> VOut {
@@ -112,7 +118,9 @@ fn computeSkirtVert(vid: u32) -> VOut {
   let r = skirt.radial.x * exp(t * skirt.radial.y);
   let angle = (f32(ai0 + da) / f32(ANGULAR_SEGS)) * SKIRT_TWO_PI;
   let ds = cos(angle) * r;
-  let du = clamp(sin(angle) * r, skirt.cam.z, skirt.cam.w);
+  let uLo = min(skirt.cam.z, skirt.cam.w);
+  let uHi = max(skirt.cam.z, skirt.cam.w);
+  let du = clamp(sin(angle) * r, uLo, uHi);
 
   let sNorm = fract(skirt.cam.x + ds * skirt.ring.x);
   let uNorm = clamp(skirt.ring.z + du * skirt.ring.y, -1.0, 1.0);
@@ -168,13 +176,17 @@ fn vsPrepass(@builtin(vertex_index) vid: u32) -> PrepassVOut {
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
-  let lod = clamp(in.distNorm * skirt.tex.z * 0.75, 0.0, skirt.tex.z);
+  let maxMip = max(skirt.tex.z, 0.0);
+  let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
   let waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod).a;
   let waterWeight = skirtWaterWeight(waterMask);
   // Horizon skirt sits >= 256 m (well beyond GTAO 220 m and contact-shadow 45 m fades),
   // so cylinder-up normal avoids 4 overviewHeights fetches per fragment (#794); lit `fs`
   // still evaluates the full finite-difference relief normal.
-  let n = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
+  let n = skirtSafeNormalize(
+    vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x),
+    vec3<f32>(0.0, 0.0, 1.0),
+  );
   let roughness = mix(0.88, 0.20, waterWeight);
 
   // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
@@ -195,7 +207,8 @@ fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let lod = clamp(in.distNorm * skirt.tex.z * 0.75, 0.0, skirt.tex.z);
+  let maxMip = max(skirt.tex.z, 0.0);
+  let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
   let ov = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod);
   let albedo = ov.rgb;
   let waterWeight = skirtWaterWeight(ov.a);
@@ -218,7 +231,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (waterWeight > 0.001) {
     let distM = max(length(in.camRelPos), 1.0);
     let V = -in.camRelPos / distM;
-    let nw = normalize(vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x));
+    let nw = skirtSafeNormalize(
+      vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x),
+      vec3<f32>(0.0, 0.0, 1.0),
+    );
     let ndotv = clamp(dot(nw, V), 0.001, 1.0);
     let omv = 1.0 - ndotv;
     let omv2 = omv * omv;
@@ -226,13 +242,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
     let R = reflect(-V, nw);
     let rUp = clamp(dot(R, nw), 0.0, 1.0);
-    let horizonLift = pow(1.0 - rUp, 2.2);
+    let omr = max(1.0 - rUp, 0.0);
+    let horizonLift = select(0.0, pow(max(omr, 1e-6), 2.2), omr > 1e-6);
     // Calibrated to match WaterPass sky probe & TerrainPass distant ocean reflection (#1319)
     // without over-bright pale-cyan horizon boost or glowing night water.
     let skyZen = skirt.tint.xyz * 0.52;
     let skyHor = mix(vec3<f32>(0.54, 0.64, 0.80), skirt.tint.xyz * 1.05, 0.50);
     let skyBase = mix(skyZen, skyHor, horizonLift);
-    let sunFwd = pow(max(dot(R, sunDir), 0.0), 6.0) * sunVis;
+    let sunDot = max(dot(R, sunDir), 0.0);
+    let sunDot2 = sunDot * sunDot;
+    let sunFwd = (sunDot2 * sunDot2 * sunDot2) * sunVis;
     let sunTint = mix(vec3<f32>(1.0), frame.sunColor.rgb, 0.45);
     let skyReflDay =
       (skyBase * sunTint * (0.14 + 0.86 * skyLight) + frame.sunColor.rgb * (sunFwd * 0.28)) *

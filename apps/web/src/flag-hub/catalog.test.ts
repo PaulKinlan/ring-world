@@ -1,0 +1,144 @@
+// Verification tests covering live Flag Hub catalog discovery and zero default `/` overhead (Refs #1413, #1793).
+import { parseFlags } from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import flagHubFlag, { FLAG_HUB_FLAG } from '../flags/flag-hub.ts';
+import { allFlags, flagsOn } from '../skeleton/flags.ts';
+import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+import { attachFlagHub } from './boot.ts';
+import { FLAG_HUB_EVENT, type FlagHubDetail } from './types.ts';
+
+function makeStubDocAndWin(search = '?flags=flag-hub,fauna') {
+  const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const emitted: Array<{ type: string; detail: unknown }> = [];
+
+  const doc = {
+    documentElement: { classList: { contains: () => false } },
+    activeElement: null,
+    querySelector: () => null,
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev: { type: string; detail?: unknown }) {
+      emitted.push({ type: ev.type, detail: ev.detail });
+      const set = docListeners.get(ev.type);
+      if (set) for (const fn of set) fn(ev);
+      return true;
+    },
+  };
+
+  const win = {
+    location: { pathname: '/r/amber-reach', search, hash: '' },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+
+  return { doc, win, emitted };
+}
+
+function makeFakeApp(flags = [FLAG_HUB_FLAG, 'fauna']): App {
+  const { spec } = ringSpecFromName('amber-reach');
+  return {
+    spec,
+    address: { ring: 'amber-reach', overrides: {}, flags },
+    flags,
+    readLiveView: () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 10, u: 0, h: 12 },
+      look: [0, 0] as const,
+    }),
+    readCurrentView: () => ({
+      pos: { ts0: 0, s: 10, u: 0, h: 12 },
+      look: [0, 0] as const,
+      timeS: 0,
+      mode: 'walk' as const,
+    }),
+  } as unknown as App;
+}
+
+describe('flag-hub catalog & default-off guard (#1793)', () => {
+  it('every flag returned by allFlags() has valid unique metadata and is hydrated by attachFlagHub', async () => {
+    const registered = allFlags();
+    expect(registered.length).toBeGreaterThan(0);
+
+    const seenNames = new Set<string>();
+    for (const entry of registered) {
+      expect(entry.name.trim().length).toBeGreaterThan(0);
+      expect(entry.task.trim().length).toBeGreaterThan(0);
+      expect(entry.turnsOn.trim().length).toBeGreaterThan(0);
+      expect(seenNames.has(entry.name)).toBe(false);
+      seenNames.add(entry.name);
+    }
+    expect(seenNames.has(FLAG_HUB_FLAG)).toBe(true);
+
+    const { doc, win, emitted } = makeStubDocAndWin('?flags=flag-hub,fauna');
+    const ctrl = attachFlagHub(makeFakeApp([FLAG_HUB_FLAG, 'fauna']), {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+    });
+
+    // Wait for dynamic import('../skeleton/flags.ts') inside attachFlagHub to settle.
+    let latestDetail: FlagHubDetail | undefined;
+    for (let i = 0; i < 20; i++) {
+      const candidate = [...emitted].reverse().find((e) => e.type === FLAG_HUB_EVENT)?.detail as
+        | FlagHubDetail
+        | undefined;
+      if (candidate?.availableFlags && candidate.availableFlags.length === registered.length) {
+        latestDetail = candidate;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    expect(latestDetail).toBeDefined();
+    const items = latestDetail?.availableFlags ?? [];
+    expect(items.length).toBe(registered.length);
+
+    const itemByName = new Map(items.map((item) => [item.name, item]));
+    expect(itemByName.size).toBe(registered.length);
+
+    for (const reg of registered) {
+      const surfaced = itemByName.get(reg.name);
+      expect(surfaced).toBeDefined();
+      expect(surfaced?.task).toBe(reg.task);
+      expect(surfaced?.turnsOn).toBe(reg.turnsOn);
+      expect(surfaced?.turnsOn.trim().length).toBeGreaterThan(0);
+      expect(surfaced?.active).toBe(reg.name === FLAG_HUB_FLAG || reg.name === 'fauna');
+    }
+
+    ctrl.stop();
+  });
+
+  it('keeps flag-hub strictly off bare `/` defaults for zero default overhead', () => {
+    expect(SKELETON_DEFAULT_FLAGS).not.toContain(FLAG_HUB_FLAG);
+
+    const bareRequested = parseFlags('');
+    const resolved = resolveSkeletonDefaultFlags(bareRequested);
+    expect(resolved).not.toContain(FLAG_HUB_FLAG);
+
+    const active = flagsOn(resolved, allFlags());
+    expect(active.some((f) => f.name === FLAG_HUB_FLAG)).toBe(false);
+
+    // Flag registration runs zero pre-boot configure() work and only lazy-imports on apply().
+    expect(flagHubFlag.configure).toBeUndefined();
+  });
+});

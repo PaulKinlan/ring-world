@@ -234,32 +234,35 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       : 0;
     const t0 = performance.now();
     const span = obs.begin('sim.tick');
-    if (replay) {
-      try {
-        stepWorld(world, r.systems, inputState, consumed, TICK_S);
-      } catch (err) {
-        obs.end(span);
-        if (replay.hasAnchor) emitReplaySnapshot(r, 0);
-        throw err;
-      }
-      if (world.ring) {
-        if (!replay.hasAnchor) {
-          resetReplayAnchor(r);
-        } else {
-          replay.record(
-            world,
-            inputState,
-            consumed.x - prevConsumedX,
-            consumed.y - prevConsumedY,
-            inputState.wheelAccum - prevWheel,
-            TICK_S,
-          );
+    try {
+      if (replay) {
+        try {
+          stepWorld(world, r.systems, inputState, consumed, TICK_S);
+        } catch (err) {
+          if (replay.hasAnchor) emitReplaySnapshot(r, 0);
+          throw err;
         }
+        if (world.ring) {
+          if (!replay.hasAnchor) {
+            resetReplayAnchor(r);
+          } else {
+            const wheelDelta = inputState.wheelAccum - prevWheel;
+            replay.record(
+              world,
+              inputState,
+              consumed.x - prevConsumedX,
+              consumed.y - prevConsumedY,
+              Number.isFinite(wheelDelta) ? wheelDelta : 0,
+              TICK_S,
+            );
+          }
+        }
+      } else {
+        stepWorld(world, r.systems, inputState, consumed, TICK_S);
       }
-    } else {
-      stepWorld(world, r.systems, inputState, consumed, TICK_S);
+    } finally {
+      obs.end(span);
     }
-    obs.end(span);
     tickHist.add(performance.now() - t0);
     writeViewSnapshot(r);
     for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
@@ -322,7 +325,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     if (m.name === 'input') run?.input.receive(m);
   });
   channel.on('setRing', (m) => {
-    if (!run) return;
+    if (!run || !m.spec || !m.spawn || !Array.isArray(m.look)) return;
     const prevRepairs = getArtificialRepairedMask(run.world);
     setRing(run.world, m.spec, m.spawn, m.look, m.altM);
     const nextRepairs = getArtificialRepairedMask(run.world);
@@ -358,7 +361,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     resetReplayAnchor(run);
   });
   channel.on('teleport', (m) => {
-    if (!run) return;
+    if (!run || !m.pos || !Array.isArray(m.look)) return;
     teleport(run.world, m.pos, m.look);
     resetReplayAnchor(run);
   });
@@ -385,9 +388,13 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
         const du = hop.du ?? 0;
         const dh = hop.dh ?? 0;
         if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) return;
+        const nextS = cur.s + ds;
+        const nextU = cur.u + du;
+        const nextH = cur.h + dh;
+        if (!Number.isFinite(nextS) || !Number.isFinite(nextU) || !Number.isFinite(nextH)) return;
         setMode(world, 'fly');
         dryWaterState(getWaterState(world));
-        teleport(world, { ts0: cur.ts0, s: cur.s + ds, u: cur.u + du, h: cur.h + dh }, look);
+        teleport(world, { ts0: cur.ts0, s: nextS, u: nextU, h: nextH }, look);
         break;
       }
       case 'altitude':
@@ -402,7 +409,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   }
 
   channel.on('setMode', (m) => {
-    if (!run) return;
+    if (!run || (m.mode !== 'walk' && m.mode !== 'fly')) return;
     setMode(run.world, m.mode);
     resetReplayAnchor(run);
   });
@@ -423,7 +430,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     resetReplayAnchor(run);
   });
   channel.on('followPath', (m) => {
-    if (!run) return;
+    if (!run || !Array.isArray(m.keyframes)) return;
     startPath(run.world, m.keyframes);
     resetReplayAnchor(run);
   });

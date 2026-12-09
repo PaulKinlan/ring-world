@@ -2,8 +2,10 @@ import { provinceStyles, type TreeSpecies } from '@arcward/content';
 import type { Rgb, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
+import { Pcg32 } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { growTree } from '../shapes/grow.ts';
+import { jitterRgb, mixRgb, rotateLinearHue } from './biosphere.ts';
 import {
   DRIFTER_STRANGENESS_THRESHOLD,
   deriveLineage,
@@ -15,6 +17,8 @@ import {
   MIN_LINEAGES,
   provinceAssemblage,
 } from './index.ts';
+import { deriveAllLineages } from './lineages.ts';
+import { deriveTreeSpeciesBatch, sanitizeSlug } from './species.ts';
 
 const ID_RE = /^[a-z][a-z0-9-]*$/;
 
@@ -483,5 +487,145 @@ describe('worldgen-tree-of-life', () => {
     ]) {
       expect(Number.isFinite(ch) && ch >= 0 && ch <= 1).toBe(true);
     }
+  });
+
+  it('guards malformed specs, NaN lineageCount recursion, empty landFlora, and NaN assemblage inputs (#1961)', () => {
+    const builtInStyle = provinceStyles[0];
+    if (!builtInStyle) throw new Error('expected at least one built-in provinceStyle');
+    const spec = makeSpec(42n, presets.small, { condition: 'weathered' });
+    const bio = generateBiosphere(spec);
+
+    // 1. biosphere.ts: invalid spec/seed, unknown condition/light, missing star, non-finite RGB helpers
+    expect(() => generateBiosphere(null as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => generateBiosphere({ ...spec, seed: 42 as unknown as bigint })).toThrow(RangeError);
+    const malformedBio = generateBiosphere(
+      {
+        ...spec,
+        condition: 'unknown-condition' as unknown as RingSpec['condition'],
+        light: { kind: 'unknown-light' } as unknown as RingSpec['light'],
+        star: null as unknown as RingSpec['star'],
+      },
+      null as unknown as Parameters<typeof generateBiosphere>[1],
+    );
+    expect(Number.isFinite(malformedBio.solarTracking)).toBe(true);
+    expect(Number.isFinite(malformedBio.dominanceSkew)).toBe(true);
+    for (const ch of [
+      ...malformedBio.primaryLeafRgb,
+      ...malformedBio.secondaryLeafRgb,
+      ...malformedBio.barkBaseRgb,
+    ]) {
+      expect(Number.isFinite(ch)).toBe(true);
+    }
+
+    const helperRng = new Pcg32(99n);
+    for (const rgb of [
+      rotateLinearHue([Number.NaN, 0.5, Number.POSITIVE_INFINITY], Number.NaN, 0.9, 0.2),
+      jitterRgb([Number.NaN, 0.3, 0.4], helperRng, Number.POSITIVE_INFINITY, 0.9, 0.2),
+      mixRgb([Number.NaN, 0.2, 0.3], [0.4, Number.POSITIVE_INFINITY, 0.6], Number.NaN, 0.9, 0.2),
+    ]) {
+      for (const ch of rgb) expect(Number.isFinite(ch)).toBe(true);
+    }
+
+    // 2. lineages.ts: NaN/OOB lineageCount must throw RangeError (never infinite recursion / OOM)
+    for (const badCount of [Number.NaN, 0, -3, 1.5, MAX_LINEAGES + 1]) {
+      const badBio = { ...bio, lineageCount: badCount };
+      expect(() => deriveAllLineages(badBio)).toThrow(RangeError);
+      expect(() => deriveLineage(badBio, 0)).toThrow(RangeError);
+    }
+    const nonFiniteBio = {
+      ...bio,
+      strangeness: Number.NaN,
+      aquaticFraction: Number.NaN,
+      heightScale: Number.NaN,
+      treeDepth: Number.NaN,
+      kingdoms: [],
+    };
+    const safeLineages = deriveAllLineages(nonFiniteBio).lineages;
+    expect(safeLineages.length).toBe(bio.lineageCount);
+    for (const l of safeLineages) {
+      expect(Number.isFinite(l.sizeRangeM[0]) && l.sizeRangeM[0] > 0).toBe(true);
+      expect(Number.isFinite(l.sizeRangeM[1]) && l.sizeRangeM[1] >= l.sizeRangeM[0]).toBe(true);
+      expect(Number.isFinite(l.limbCount)).toBe(true);
+      for (const ch of [...l.baseColour, ...l.accentColour]) {
+        expect(Number.isFinite(ch)).toBe(true);
+      }
+    }
+
+    // 3. species.ts: empty landFlora batch crash, missing paletteOffsets, non-string slug, negative index, NaN plan
+    expect(sanitizeSlug(null as unknown as string)).toBe('base');
+    const emptyFloraBatch = deriveTreeSpeciesBatch(bio, safeLineages, [], [builtInStyle], false);
+    expect(emptyFloraBatch.species.length).toBe(safeLineages.length * 2);
+
+    const floraLineage = deriveLineage(bio, 0);
+    const badLineage = {
+      ...floraLineage,
+      index: -5,
+      sizeRangeM: [Number.NaN, Number.POSITIVE_INFINITY] as const,
+      floraPlan: floraLineage.floraPlan
+        ? {
+            ...floraLineage.floraPlan,
+            trunkTaper: Number.NaN,
+            branchAngleDeg: [Number.NaN, Number.POSITIVE_INFINITY] as const,
+            branchesPerNode: [Number.NaN, Number.NaN] as const,
+            lengthRatio: Number.NaN,
+            levels: Number.NaN,
+            gravitropism: Number.NaN,
+            leafSizeM: Number.NaN,
+            leafDensity: Number.NaN,
+          }
+        : undefined,
+    };
+    const missingOffsetsStyle = {
+      ...builtInStyle,
+      paletteOffsets: undefined as unknown as (typeof builtInStyle)['paletteOffsets'],
+    };
+    const badDerived = deriveSpecies(bio, badLineage, 0, missingOffsetsStyle);
+    expect(Number.isFinite(badDerived.sizeRangeM[0]) && badDerived.sizeRangeM[0] > 0).toBe(true);
+    expect(Number.isFinite(badDerived.sizeRangeM[1])).toBe(true);
+    if (badDerived.plant && badDerived.plant.kind === 'tree') {
+      expect(Number.isFinite(badDerived.plant.shape.trunkTaper)).toBe(true);
+      expect(Number.isFinite(badDerived.plant.shape.levels)).toBe(true);
+    }
+    expect(() => deriveSpecies(null as unknown as typeof bio, floraLineage, 0)).toThrow(RangeError);
+    expect(() => deriveSpecies(bio, null as unknown as typeof floraLineage, 0)).toThrow(RangeError);
+
+    // 4. assemblage.ts: invalid args, NaN ruggedness/dominanceSkew, missing plant.provinceStyles
+    const tree = generateTreeOfLife(spec);
+    expect(() => provinceAssemblage(null as unknown as typeof tree, builtInStyle, 1n)).toThrow(
+      RangeError,
+    );
+    expect(() => provinceAssemblage(tree, null as unknown as typeof builtInStyle, 1n)).toThrow(
+      RangeError,
+    );
+    expect(() => provinceAssemblage(tree, builtInStyle, 1 as unknown as bigint)).toThrow(
+      RangeError,
+    );
+
+    const corruptedTree = {
+      ...tree,
+      biosphere: { ...tree.biosphere, dominanceSkew: Number.NaN },
+      species: tree.species.map((sp, i) => ({
+        ...sp,
+        climateAffinity:
+          i % 2 === 0 ? { ...sp.climateAffinity, ruggedness: Number.NaN } : sp.climateAffinity,
+        plant: sp.plant
+          ? {
+              ...sp.plant,
+              provinceStyles:
+                i === 0
+                  ? (undefined as unknown as typeof sp.plant.provinceStyles)
+                  : sp.plant.provinceStyles,
+            }
+          : undefined,
+      })),
+    };
+    const asm = provinceAssemblage(corruptedTree, builtInStyle, 77n);
+    expect(asm.members.length).toBeGreaterThan(0);
+    let sum = 0;
+    for (const m of asm.members) {
+      expect(Number.isFinite(m.abundance) && m.abundance > 0).toBe(true);
+      sum += m.abundance;
+    }
+    expect(sum).toBeCloseTo(1, 5);
   });
 });

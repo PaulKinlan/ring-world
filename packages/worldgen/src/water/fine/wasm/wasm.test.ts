@@ -14,7 +14,14 @@ import {
   networkAsGrid,
 } from '../sublattice.ts';
 import { WATER_FINE_KERNEL_WASM_B64 } from './bytes.ts';
-import { isWaterFineWasmActive, setWaterFineWasmFallbackForTest } from './index.ts';
+import {
+  applySubNoiseAndSeaWasm,
+  buildCarveBucketsAndLakeNearWasm,
+  floodSubLatticeWasm,
+  isWaterFineWasmActive,
+  propagateLevelsAndFlowWasm,
+  setWaterFineWasmFallbackForTest,
+} from './index.ts';
 
 afterEach(() => {
   setWaterFineWasmFallbackForTest(false);
@@ -142,5 +149,81 @@ describe('worldgen water/fine WAT/WASM parity & memory safety (#1517)', () => {
 
     // Real budget: <= BUDGETS.waterNetworkMs (50 ms) batch; 10x CI ceiling per AGENTS.md Rule 9.
     expect(wasmBench.normalisedMs).toBeLessThan(10 * BUDGETS.waterNetworkMs);
+  });
+
+  it('falls back cleanly on invalid dims, short buffers, and >1 GiB linear memory requests (#1845)', () => {
+    expect(
+      applySubNoiseAndSeaWasm({
+        nx: Number.NaN,
+        ny: 4,
+        netSeed: 1,
+        subSeed: 2,
+        parentCell: 0,
+        halfWidthM: 1000,
+        cellM: 10,
+        routeStep: 1,
+        routeAmp: 1,
+        routePeriod: 16,
+        seaLevelM: 0,
+        originU: 0,
+        colSw: new Float64Array(4),
+        colGi: new Int32Array(4),
+        flags: new Uint8Array(16),
+        ground: new Float64Array(16),
+        tie: new Uint32Array(16),
+      }),
+    ).toBe(-1);
+
+    expect(
+      floodSubLatticeWasm(
+        4,
+        4,
+        false,
+        [],
+        0,
+        new Uint8Array(2),
+        new Uint8Array(16),
+        new Float64Array(16),
+        new Float64Array(16),
+        new Int32Array(16),
+        new Uint8Array(16),
+        new Uint32Array(16),
+        new Int32Array(16),
+        [],
+      ),
+    ).toBeNull();
+
+    expect(
+      propagateLevelsAndFlowWasm(
+        4,
+        4,
+        99,
+        new Uint8Array(16),
+        new Int32Array(16),
+        new Float64Array(16),
+        new Float32Array(16),
+        new Float64Array(16),
+        new Float64Array(16),
+        new Float64Array(16),
+        new Int32Array(16),
+      ),
+    ).toBe(false);
+
+    // Oversized count * bn exceeding 1 GiB must return null (TS fallback) without throwing RangeError.
+    expect(
+      buildCarveBucketsAndLakeNearWasm(
+        1024,
+        1024,
+        1024,
+        0,
+        10,
+        new Float64Array(1024),
+        new Float64Array(1024),
+        new Float64Array(1024),
+        new Float64Array(1024),
+        new Float64Array(1024),
+        new Uint16Array(1024 * 1024),
+      ),
+    ).toBeNull();
   });
 });

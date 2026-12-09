@@ -44,7 +44,7 @@ export function lenSq3(a: Vec3): number {
 
 export function norm3(a: Vec3): Vec3 {
   const lSq = lenSq3(a);
-  if (lSq <= 1e-16) return { x: 0, y: 1, z: 0 };
+  if (!Number.isFinite(lSq) || lSq <= 1e-16) return { x: 0, y: 1, z: 0 };
   const inv = 1 / dsqrt(lSq);
   return { x: a.x * inv, y: a.y * inv, z: a.z * inv };
 }
@@ -123,18 +123,23 @@ export class MeshBuilder {
   iCount = 0;
 
   constructor(initialVerts = 4096, initialIndices = 16384) {
-    this.vCap = initialVerts;
-    this.iCap = initialIndices;
-    this.pos = new Float32Array(initialVerts * 3);
-    this.norm = new Float32Array(initialVerts * 3);
-    this.attr = new Float32Array(initialVerts * 2);
-    this.idx = new Uint32Array(initialIndices);
+    const vCap =
+      Number.isFinite(initialVerts) && initialVerts >= 1 ? Math.trunc(initialVerts) : 4096;
+    const iCap =
+      Number.isFinite(initialIndices) && initialIndices >= 1 ? Math.trunc(initialIndices) : 16384;
+    this.vCap = vCap;
+    this.iCap = iCap;
+    this.pos = new Float32Array(vCap * 3);
+    this.norm = new Float32Array(vCap * 3);
+    this.attr = new Float32Array(vCap * 2);
+    this.idx = new Uint32Array(iCap);
   }
 
   private ensureVerts(extra: number): void {
+    if (!Number.isFinite(extra) || extra <= 0) return;
     const needed = this.vCount + extra;
     if (needed <= this.vCap) return;
-    let nextCap = this.vCap * 2;
+    let nextCap = Math.max(1, this.vCap) * 2;
     while (nextCap < needed) nextCap *= 2;
     const nextPos = new Float32Array(nextCap * 3);
     nextPos.set(this.pos.subarray(0, this.vCount * 3));
@@ -149,9 +154,10 @@ export class MeshBuilder {
   }
 
   private ensureIndices(extra: number): void {
+    if (!Number.isFinite(extra) || extra <= 0) return;
     const needed = this.iCount + extra;
     if (needed <= this.iCap) return;
-    let nextCap = this.iCap * 2;
+    let nextCap = Math.max(1, this.iCap) * 2;
     while (nextCap < needed) nextCap *= 2;
     const nextIdx = new Uint32Array(nextCap);
     nextIdx.set(this.idx.subarray(0, this.iCount));
@@ -170,13 +176,30 @@ export class MeshBuilder {
     iDelta: number,
     srcIdx: Uint32Array,
   ): void {
+    if (
+      !Number.isInteger(vDelta) ||
+      vDelta < 0 ||
+      !Number.isInteger(iDelta) ||
+      iDelta < 0 ||
+      (vDelta === 0 && iDelta === 0)
+    ) {
+      return;
+    }
+    const vLen3 = vDelta * 3;
+    const vLen2 = vDelta * 2;
+    if (
+      srcPos.length < vLen3 ||
+      srcNorm.length < vLen3 ||
+      srcAttr.length < vLen2 ||
+      srcIdx.length < iDelta
+    ) {
+      return;
+    }
     this.ensureVerts(vDelta);
     this.ensureIndices(iDelta);
     const vStart = this.vCount;
     const pStart = vStart * 3;
     const aStart = vStart * 2;
-    const vLen3 = vDelta * 3;
-    const vLen2 = vDelta * 2;
     const iStart = this.iCount;
     if (vDelta <= 96) {
       const { pos, norm, attr, idx } = this;
@@ -230,7 +253,7 @@ export class MeshBuilder {
    * Optional `closeTip` caps the end cleanly with a short conical tip.
    */
   emitTube(rings: readonly TubeRing[], radialSides: number, closeTip: boolean): void {
-    if (rings.length < 2 || radialSides < 3) return;
+    if (!rings || rings.length < 2 || !Number.isInteger(radialSides) || radialSides < 3) return;
     if (tryEmitTubeWasm(this, rings, radialSides, closeTip)) return;
     const ringStarts: number[] = new Array(rings.length);
 
@@ -373,17 +396,25 @@ export class MeshBuilder {
 
   /** Pull the vertices from `fromVertex` on back inside the cylinder `y <= maxY`, `r <= maxR`. */
   clampFrom(fromVertex: number, maxY: number, maxR: number): void {
-    const maxRSq = maxR * maxR;
-    for (let i = fromVertex; i < this.vCount; i++) {
+    const start = Number.isFinite(fromVertex) ? Math.max(0, Math.trunc(fromVertex)) : 0;
+    const safeMaxY = Number.isFinite(maxY) ? maxY : Number.POSITIVE_INFINITY;
+    const safeMaxR = Number.isFinite(maxR) ? Math.max(0, maxR) : Number.POSITIVE_INFINITY;
+    const maxRSq = safeMaxR * safeMaxR;
+    for (let i = start; i < this.vCount; i++) {
       const p3 = i * 3;
       const x = this.pos[p3] as number;
       const z = this.pos[p3 + 2] as number;
-      if ((this.pos[p3 + 1] as number) > maxY) this.pos[p3 + 1] = maxY;
-      const rSq = x * x + z * z;
-      if (rSq > maxRSq) {
-        const k = maxR / dsqrt(rSq);
-        this.pos[p3] = x * k;
-        this.pos[p3 + 2] = z * k;
+      if ((this.pos[p3 + 1] as number) > safeMaxY) this.pos[p3 + 1] = safeMaxY;
+      if (safeMaxR === 0) {
+        this.pos[p3] = 0;
+        this.pos[p3 + 2] = 0;
+      } else if (Number.isFinite(safeMaxR)) {
+        const rSq = x * x + z * z;
+        if (rSq > maxRSq) {
+          const k = safeMaxR / dsqrt(rSq);
+          this.pos[p3] = x * k;
+          this.pos[p3 + 2] = z * k;
+        }
       }
     }
   }
@@ -405,7 +436,10 @@ export class MeshBuilder {
       const y = this.pos[i * 3 + 1] ?? 0;
       if (y > rawMaxY) rawMaxY = y;
     }
-    const scale = rawMaxY > 1e-6 ? targetHeightM / rawMaxY : 1;
+    const scale =
+      rawMaxY > 1e-6 && Number.isFinite(targetHeightM) && targetHeightM > 0
+        ? targetHeightM / rawMaxY
+        : 1;
 
     let maxY = 0;
     let maxRSq = 0;

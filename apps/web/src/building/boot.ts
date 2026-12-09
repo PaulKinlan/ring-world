@@ -75,6 +75,16 @@ export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boo
   return false;
 }
 
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 /** Snaps `(s, u, h)` onto `@arcward/sim`'s `2.0 m / 1.5 m` seam-safe grid and clamps across ring width. */
 export function snapBuildingPos(
   pos: RingPos,
@@ -85,8 +95,8 @@ export function snapBuildingPos(
   if (!snapEnabled) {
     const rawU = Number.isFinite(pos.u) ? pos.u : 0;
     return {
-      ts0: pos.ts0,
-      s: pos.s,
+      ts0: Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0,
+      s: Number.isFinite(pos.s) ? pos.s : 0,
       u: Math.max(-halfW, Math.min(halfW, rawU)),
       h: Number.isFinite(pos.h) ? pos.h : 0,
     };
@@ -119,7 +129,7 @@ function computeEnclosedShelter(
   parts: readonly BuildingPartRecord[],
   circumferenceM: number,
 ): EnclosedShelterStatus {
-  if (parts.length === 0) {
+  if (parts.length === 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
     return {
       sheltered: false,
       shelterCenter: null,
@@ -129,55 +139,82 @@ function computeEnclosedShelter(
     };
   }
 
-  let wallCount = 0;
-  let roofCount = 0;
-  let hasBeacon = false;
-  let anchor: RingPos | null = null;
+  let best: EnclosedShelterStatus | null = null;
+  let bestHasBeacon = false;
+  let evaluatedAny = false;
 
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    if (!p) continue;
-    if (p.kind === 'shelter-beacon') {
-      anchor = p.pos;
-      hasBeacon = true;
-      break;
+  const evalAnchor = (anchor: RingPos): void => {
+    evaluatedAny = true;
+    let wallCount = 0;
+    let roofCount = 0;
+    let hasBeacon = false;
+    let maxR = 0;
+    for (let j = 0; j < parts.length; j++) {
+      const q = parts[j];
+      if (!q) continue;
+      const ds = deltaPosS(anchor, q.pos, circumferenceM);
+      const du = q.pos.u - anchor.u;
+      const d = Math.hypot(ds, du);
+      if (d > SHELTER_GROUP_RADIUS_M) continue;
+      if (d > maxR) maxR = d;
+      if (q.kind === 'stone-wall') wallCount++;
+      else if (q.kind === 'roof-slate') roofCount++;
+      else if (q.kind === 'shelter-beacon') hasBeacon = true;
     }
-    if (!anchor && (p.kind === 'stone-wall' || p.kind === 'roof-slate')) {
-      anchor = p.pos;
-    }
-  }
-  if (!anchor) anchor = parts[0]?.pos ?? null;
-  if (!anchor) {
-    return {
-      sheltered: false,
-      shelterCenter: null,
-      radiusM: 0,
-      wallCount: 0,
-      roofCount: 0,
+    const sheltered = wallCount >= 3 && roofCount >= 1 && (hasBeacon || wallCount >= 4);
+    const candidate: EnclosedShelterStatus = {
+      sheltered,
+      shelterCenter: sheltered ? anchor : null,
+      radiusM: Math.round(maxR * 10) / 10,
+      wallCount,
+      roofCount,
     };
-  }
-
-  let maxR = 0;
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    if (!p) continue;
-    const ds = deltaPosS(anchor, p.pos, circumferenceM);
-    const du = p.pos.u - anchor.u;
-    const d = Math.hypot(ds, du);
-    if (d > SHELTER_GROUP_RADIUS_M) continue;
-    if (d > maxR) maxR = d;
-    if (p.kind === 'stone-wall') wallCount++;
-    if (p.kind === 'roof-slate') roofCount++;
-  }
-
-  const sheltered = wallCount >= 3 && roofCount >= 1 && (hasBeacon || wallCount >= 4);
-  return {
-    sheltered,
-    shelterCenter: sheltered ? anchor : null,
-    radiusM: Math.round(maxR * 10) / 10,
-    wallCount,
-    roofCount,
+    if (!best) {
+      best = candidate;
+      bestHasBeacon = hasBeacon;
+      return;
+    }
+    if (candidate.sheltered !== best.sheltered) {
+      if (candidate.sheltered) {
+        best = candidate;
+        bestHasBeacon = hasBeacon;
+      }
+      return;
+    }
+    if (hasBeacon !== bestHasBeacon) {
+      if (hasBeacon) {
+        best = candidate;
+        bestHasBeacon = hasBeacon;
+      }
+      return;
+    }
+    const score = candidate.wallCount + candidate.roofCount;
+    const bestScore = best.wallCount + best.roofCount;
+    if (score > bestScore || (score === bestScore && candidate.wallCount > best.wallCount)) {
+      best = candidate;
+      bestHasBeacon = hasBeacon;
+    }
   };
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.kind === 'shelter-beacon' || p.kind === 'roof-slate' || p.kind === 'stone-wall') {
+      evalAnchor(p.pos);
+    }
+  }
+  if (!evaluatedAny && parts[0]) {
+    evalAnchor(parts[0].pos);
+  }
+  return (
+    best ?? {
+      sheltered: false,
+      shelterCenter: null,
+      radiusM: 0,
+      wallCount: 0,
+      roofCount: 0,
+    }
+  );
 }
 
 /** Attaches the `?flags=building` modular snap-grid bridge cleanly to `app`. */
@@ -207,6 +244,7 @@ export function attachBuildingBridge(
   let currentSpec: RingSpec | undefined = app.spec;
   let currentKey = '';
   let parts: BuildingPartRecord[] = [];
+  let nextPartId = 1;
   let shelter: EnclosedShelterStatus = {
     sheltered: false,
     shelterCenter: null,
@@ -324,6 +362,7 @@ export function attachBuildingBridge(
     if (!spec) {
       currentKey = '';
       parts = [];
+      nextPartId = 1;
       wasSheltered = false;
       recomputeAndPublish(true);
       return;
@@ -331,15 +370,34 @@ export function attachBuildingBridge(
     currentKey = ringKey(spec);
     const saved = store.load(currentKey);
     parts = [...saved.parts];
+    let maxId = 0;
+    for (const p of parts) {
+      if (p.id > maxId && p.id < Number.MAX_SAFE_INTEGER) maxId = p.id;
+    }
+    nextPartId = maxId + 1;
     wasSheltered = false;
     recomputeAndPublish(true);
   }
 
+  function allocatePartId(): number {
+    if (nextPartId < Number.MAX_SAFE_INTEGER) {
+      return nextPartId++;
+    }
+    const used = new Set<number>();
+    for (const p of parts) used.add(p.id);
+    let id = 1;
+    while (used.has(id)) id++;
+    nextPartId = id + 1;
+    return id;
+  }
+
   function placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg = yawDeg): boolean {
-    if (stopped || !currentSpec || parts.length >= BUILDING_MAX_PARTS) return false;
+    if (stopped || !currentSpec || parts.length >= BUILDING_MAX_PARTS || !isFinitePos(rawPos)) {
+      return false;
+    }
     const snapped = snapBuildingPos(rawPos, currentSpec, snapEnabled);
     const normDeg = normalizeBuildingYawDeg(partYawDeg);
-    const seq = parts.length + 1;
+    const seq = allocatePartId();
     const kindId = BUILDING_PART_KIND_ID[kind];
     const rec: BuildingPartRecord = {
       id: seq,
@@ -366,7 +424,16 @@ export function attachBuildingBridge(
   }
 
   function removeNearest(refPos: RingPos): boolean {
-    if (stopped || !currentSpec || parts.length === 0) return false;
+    if (
+      stopped ||
+      !currentSpec ||
+      parts.length === 0 ||
+      !isFinitePos(refPos) ||
+      !Number.isFinite(currentSpec.circumferenceM) ||
+      currentSpec.circumferenceM <= 0
+    ) {
+      return false;
+    }
     const C = currentSpec.circumferenceM;
     let bestIdx = -1;
     let bestDist = REMOVE_MAX_RADIUS_M;

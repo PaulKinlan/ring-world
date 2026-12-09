@@ -192,6 +192,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     stop() {
       if (stopped) return;
       stopped = true;
+      open = false;
       offRing?.();
       doc?.removeEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener);
       doc?.removeEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener);

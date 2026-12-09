@@ -33,18 +33,36 @@ describe('ui-flag-hub types & flag list helpers', () => {
     const ids = FLAG_HUB_CATALOG.map((e) => e.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).not.toContain(FLAG_HUB_FLAG);
+    for (const entry of FLAG_HUB_CATALOG) {
+      expect(entry.label.trim().length).toBeGreaterThan(0);
+      expect(entry.description.trim().length).toBeGreaterThan(0);
+    }
     for (const required of [
+      'craft',
+      'chord-drive',
+      'digging',
+      'arch-sightlines',
       'gear',
       'audio-stings',
+      'audio-soundscape',
       'audio-ambience',
+      'fauna',
+      'ecology',
       'caves-lighting',
       'underground-caves',
+      'lore-decoder',
+      'transit',
+      'building',
+      'survival',
       'signal-cairns',
       'echo-stones',
       'world-markings',
+      'weather',
       'weather-precip',
       'terminator-weather',
       'overview-plants',
+      'render-hifi',
+      'atmo-hifi',
       'shader-debug',
       'system-space',
       'a11y-settings',
@@ -54,18 +72,58 @@ describe('ui-flag-hub types & flag list helpers', () => {
       expect(ids).toContain(required);
     }
     expect(FLAG_HUB_PRESETS.map((p) => p.label)).toEqual([
-      'Living Ring',
-      'Chord Flight',
-      'Survival + Building',
-      'Full Field Showcase',
-      'System Space',
+      'M2 Models & Landmarks',
+      'M3 Living Ring',
+      'M4 Shared Worlds & Transit',
+      'M5 Survival & Survey Visor',
+      'M6 Beyond the Ring',
+      'All M2–M6 Showcase',
     ]);
+    const presetIdSet = new Set<string>();
+    const catalogSet = new Set(ids);
+    for (const preset of FLAG_HUB_PRESETS) {
+      expect(preset.id.length).toBeGreaterThan(0);
+      expect(presetIdSet.has(preset.id)).toBe(false);
+      presetIdSet.add(preset.id);
+      expect(preset.summary.trim().length).toBeGreaterThan(0);
+      expect(preset.flags.length).toBeGreaterThanOrEqual(4);
+      for (const f of preset.flags) {
+        expect(catalogSet.has(f)).toBe(true);
+      }
+    }
   });
 
-  it('sanitizes interactive workbench quick-links safely', () => {
-    expect(FLAG_HUB_WORKBENCHES.length).toBeGreaterThanOrEqual(8);
+  it('sanitizes interactive workbench quick-links across all 6 packages and M3-M6 render harnesses', () => {
+    expect(FLAG_HUB_WORKBENCHES.length).toBeGreaterThanOrEqual(15);
+    const wbIds = new Set<string>();
+    const hrefs = new Set<string>();
     for (const wb of FLAG_HUB_WORKBENCHES) {
+      expect(wbIds.has(wb.id)).toBe(false);
+      wbIds.add(wb.id);
+      expect(wb.label.trim().length).toBeGreaterThan(0);
+      expect(wb.pkg.trim().length).toBeGreaterThan(0);
+      expect(wb.summary.trim().length).toBeGreaterThan(0);
       expect(sanitizeWorkbenchHref(wb.href)).toBe(wb.href);
+      hrefs.add(wb.href);
+    }
+    for (const requiredHref of [
+      '/wb/',
+      '/wb/render/',
+      '/wb/render/hifi.html',
+      '/wb/render/models.html',
+      '/wb/render/fauna.html',
+      '/wb/render/weather.html',
+      '/wb/render/building.html',
+      '/wb/render/caves-lighting.html',
+      '/wb/render/system-space.html',
+      '/wb/worldgen/',
+      '/wb/ui/m3-m6.html',
+      '/wb/ui/',
+      '/wb/audio/',
+      '/wb/light/',
+      '/wb/noise/',
+    ]) {
+      expect(hrefs.has(requiredHref)).toBe(true);
     }
     expect(sanitizeWorkbenchHref('/wb/')).toBe('/wb/');
     expect(sanitizeWorkbenchHref('/wb/ui/m3-m6.html')).toBe('/wb/ui/m3-m6.html');
@@ -119,7 +177,7 @@ describe('ui-flag-hub types & flag list helpers', () => {
     expect(keepsHub).toEqual(['flag-hub']);
   });
 
-  it('applies presets preserving flag-hub and unknown custom URL flags', () => {
+  it('applies presets preserving flag-hub and unknown custom URL flags and highlights exact bundles cleanly', () => {
     const preset = FLAG_HUB_PRESETS.find((p) => p.id === 'living-ring');
     expect(preset).toBeTruthy();
     if (!preset) return;
@@ -130,13 +188,23 @@ describe('ui-flag-hub types & flag list helpers', () => {
     expect(applied).toEqual([
       'flag-hub',
       'walking-skeleton',
-      'ecology',
       'fauna',
-      'micro-life',
       'weather',
+      'weather-precip',
+      'caves-lighting',
+      'ecology',
+      'micro-life',
+      'ring-thermals',
       'sky-delighters',
+      'underground-caves',
     ]);
     expect(matchingPresetId(applied)).toBe('living-ring');
+
+    // Every showcase preset resolves cleanly to its own id even when overlaps exist.
+    for (const bundle of FLAG_HUB_PRESETS) {
+      const next = applyPresetToFlags(['flag-hub'], bundle, { keepHubFlag: true });
+      expect(matchingPresetId(next)).toBe(bundle.id);
+    }
   });
 
   it('sanitizes malformed event detail payloads and web-flag-hub active/availableFlags bridge cleanly', () => {
