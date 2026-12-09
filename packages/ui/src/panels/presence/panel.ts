@@ -25,18 +25,36 @@ import {
 
 const CSS = `
 .aw-panel.aw-p-presence {
+  position: relative;
+  align-self: flex-start;
   width: auto;
   max-width: min(23em, calc(100dvw - 24px));
-  padding: 0.44em 0.62em;
+  padding: 0.4em 0.6em;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 0.45em;
   background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
 }
 .aw-ui.aw-clean .aw-p-presence,
-.aw-ui.aw-clean .aw-presence-layer {
+.aw-ui.aw-clean .aw-presence-layer,
+html.aw-clean .aw-p-presence,
+html.aw-clean .aw-presence-layer {
   display: none !important;
+}
+.aw-presence-flyout {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45em;
+}
+.aw-presence-flyout[hidden] { display: none; }
+@media (min-width: 760px) {
+  .aw-presence-flyout {
+    position: absolute;
+    top: 0;
+    left: calc(100% + 8px);
+    z-index: 20;
+  }
 }
 .aw-presence-toggle {
   display: inline-flex;
@@ -104,7 +122,7 @@ const CSS = `
   pointer-events: none;
   user-select: none;
   overflow: hidden;
-  z-index: 1;
+  z-index: 0;
 }
 .aw-presence-layer[hidden] { display: none; }
 @keyframes aw-arch-glint {
@@ -239,10 +257,12 @@ interface BeaconSlot {
   lastAria: string;
 }
 
+const DEFAULT_VERTICAL_FOV_RAD = 2 * Math.atan(Math.tan((80 * Math.PI) / 360) * (9 / 16));
+
 const panel: Panel = {
   id: 'presence',
-  area: 'top-right',
-  order: 56,
+  area: 'top-left',
+  order: 20,
   mount({ api, state, el, toast }) {
     const doc = el.ownerDocument;
     const win = doc.defaultView;
@@ -251,7 +271,7 @@ const panel: Panel = {
       pos: { ts0: 0, s: 0, u: 0, h: 0 },
       yaw: 0,
       pitch: 0,
-      fovRad: 1.2,
+      fovRad: DEFAULT_VERTICAL_FOV_RAD,
     };
     const projScratch: ProjectedMarker = {
       x: 0,
@@ -288,6 +308,7 @@ const panel: Panel = {
 
     const slots: BeaconSlot[] = [];
     let layerEl: HTMLDivElement | null = null;
+    let flyoutEl: HTMLDivElement | null = null;
     let toggleBtn: HTMLButtonElement | null = null;
     let countEl: HTMLSpanElement | null = null;
     let popoverEl: HTMLDivElement | null = null;
@@ -300,9 +321,17 @@ const panel: Panel = {
     let jumpBtn: HTMLButtonElement | null = null;
 
     const dispatchAction = (detail: SkyArchBeaconsActionDetail): void => {
+      if (destroyed) return;
       doc.dispatchEvent(
         new CustomEvent<SkyArchBeaconsActionDetail>(SKY_ARCH_BEACONS_ACTION_EVENT, { detail }),
       );
+    };
+
+    const syncFlyoutVisibility = (): void => {
+      if (!flyoutEl) return;
+      const showPopover = active && popoverOpen;
+      const showCard = active && overlayVisible && selectedId !== null && cardEl?.hidden === false;
+      flyoutEl.hidden = !showPopover && !showCard;
     };
 
     const findSelected = (): UiPresenceBeacon | null => {
@@ -331,18 +360,21 @@ const panel: Panel = {
       if (layerEl) {
         layerEl.hidden = !active || !overlayVisible;
       }
+      syncFlyoutVisibility();
     };
 
     const renderCard = (): void => {
       if (!cardEl || !cardTitleEl || !cardMetaEl || !jumpBtn) return;
       if (!active || !overlayVisible) {
         cardEl.hidden = true;
+        syncFlyoutVisibility();
         return;
       }
       const item = findSelected();
       if (!item) {
         selectedId = null;
         cardEl.hidden = true;
+        syncFlyoutVisibility();
         return;
       }
       cardEl.hidden = false;
@@ -352,6 +384,7 @@ const panel: Panel = {
         `${formatAngularOffsetDeg(item.phiRad)} · ${formatChordDistance(item.chordDistanceM)} · ${formatActivityLabel(item.primaryActivity)}`,
       );
       jumpBtn.hidden = !item.canJump;
+      syncFlyoutVisibility();
     };
 
     const stopLoop = (): void => {
@@ -412,8 +445,10 @@ const panel: Panel = {
           continue;
         }
         slot.button.hidden = false;
-        slot.beaconId = b.id;
-        setAttr(slot.button, 'data-beacon-id', b.id);
+        if (b.id !== slot.beaconId) {
+          slot.beaconId = b.id;
+          setAttr(slot.button, 'data-beacon-id', b.id);
+        }
         const archStr = String(b.isOverheadArch);
         if (archStr !== slot.lastArch) {
           slot.lastArch = archStr;
@@ -518,7 +553,7 @@ const panel: Panel = {
         layerEl.append(button);
       }
       const uiRoot = el.closest('.aw-ui') ?? doc.body;
-      uiRoot.append(layerEl);
+      uiRoot.prepend(layerEl);
 
       // 2. Corner presence pill + WCAG 2.2 AA privacy/filter popover
       countEl = h('span', { class: 'aw-presence-count' }, '0');
@@ -651,9 +686,30 @@ const panel: Panel = {
         h('div', { class: 'aw-presence-card-actions' }, jumpBtn),
       );
 
-      frag.append(toggleBtn, popoverEl, cardEl);
+      flyoutEl = h('div', { class: 'aw-presence-flyout', hidden: true }, popoverEl, cardEl);
+      frag.append(toggleBtn, flyoutEl);
       el.append(frag);
       syncControls();
+    };
+
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (destroyed || !active || e.code !== 'Escape' || e.defaultPrevented) return;
+      if (doc.querySelector('dialog[open]') !== null) return;
+      if (popoverOpen) {
+        const focusWasInside = popoverEl?.contains(doc.activeElement) ?? false;
+        popoverOpen = false;
+        syncControls();
+        if (focusWasInside) toggleBtn?.focus();
+        e.preventDefault();
+        return;
+      }
+      if (selectedId !== null) {
+        const focusWasInside = cardEl?.contains(doc.activeElement) ?? false;
+        selectedId = null;
+        renderCard();
+        if (focusWasInside) toggleBtn?.focus();
+        e.preventDefault();
+      }
     };
 
     const onPresenceEvent = (evt: Event): void => {
@@ -664,6 +720,7 @@ const panel: Panel = {
         beacons = [];
         selectedId = null;
         popoverOpen = false;
+        bridgeReadView = undefined;
         stopLoop();
         if (mountedDom) {
           hideAllSlots();
@@ -692,6 +749,10 @@ const panel: Panel = {
     };
 
     doc.addEventListener(SKY_ARCH_BEACONS_EVENT, onPresenceEvent);
+    // Listen on both `el` (before `.aw-ui`'s overlay keydown handler calls `stopPropagation`)
+    // and `doc` (for when focus sits on the canvas or a sky-arch beacon in `.aw-presence-layer`).
+    el.addEventListener('keydown', onKeyDown);
+    doc.addEventListener('keydown', onKeyDown);
     // Notify any already-booted `?flags=sky-arch-beacons` controller to replay its latest snapshot
     // if `mountUi` finished after the flag's dynamic import (prevents async startup race).
     dispatchAction({ type: 'ready' });
@@ -705,8 +766,11 @@ const panel: Panel = {
       destroy() {
         destroyed = true;
         active = false;
+        bridgeReadView = undefined;
         stopLoop();
         doc.removeEventListener(SKY_ARCH_BEACONS_EVENT, onPresenceEvent);
+        el.removeEventListener('keydown', onKeyDown);
+        doc.removeEventListener('keydown', onKeyDown);
         layerEl?.remove();
         layerEl = null;
       },
