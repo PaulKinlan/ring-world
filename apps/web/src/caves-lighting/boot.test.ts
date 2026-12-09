@@ -314,4 +314,120 @@ describe('caves-lighting/boot probe & render-bridge (#1421)', () => {
     expect(measured.normalisedMs).toBeLessThan(0.25 * 10);
     boot.stop();
   });
+
+  it('guards stub-doc hotkeys, invalid intervalMs/colorRgb, throwing seams, missing next.spec, and duplicate bindPort (#2076)', async () => {
+    // 1. Stub Document lacking querySelector must NOT falsely disable Shift+C.
+    const stubDoc = { activeElement: null } as unknown as Document;
+    expect(shouldIgnoreCavesHotkey(fakeKeyEvent(), stubDoc)).toBe(false);
+    expect(shouldIgnoreCavesHotkey(null, stubDoc)).toBe(true);
+    expect(shouldIgnoreCavesHotkey(fakeKeyEvent(), null)).toBe(true);
+
+    // .aw-ui[hidden] suppresses Shift+C.
+    const hiddenUiDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel.includes('.aw-ui[hidden]') ? {} : null),
+    } as unknown as Document;
+    expect(shouldIgnoreCavesHotkey(fakeKeyEvent(), hiddenUiDoc)).toBe(true);
+
+    // 2. Sanitize Infinity/NaN intervalMs, throwing getGroundHeightM/onRenderState, invalid colorRgb, missing next.spec, and throwing teardown.
+    const spec = ringSpecFromName('amber-arc').spec;
+    const intervals: number[] = [];
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+    const fakeWin = {
+      addEventListener() {},
+      removeEventListener() {
+        throw new Error('removeEventListener boom');
+      },
+      setInterval(_fn: () => void, ms: number) {
+        intervals.push(ms);
+        return 1 as unknown as ReturnType<typeof setInterval>;
+      },
+      clearInterval() {
+        throw new Error('clearInterval boom');
+      },
+    } as unknown as Window;
+
+    const app = {
+      spec,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 1e308, s: 12, u: 0, h: -20 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => null,
+      onRingChange(fn: (next: AppRingUpdate) => void) {
+        ringListeners.add(fn);
+        return () => {
+          ringListeners.delete(fn);
+          throw new Error('offRing boom');
+        };
+      },
+    } as unknown as App;
+
+    const boot = attachCavesLightingBoot(app, {
+      doc: createFakeDoc(),
+      win: fakeWin,
+      intervalMs: Number.POSITIVE_INFINITY,
+      getGroundHeightM: () => {
+        throw new Error('ground boom');
+      },
+      onRenderState: () => {
+        throw new Error('observer boom');
+      },
+    });
+    expect(intervals).toEqual([100]);
+
+    // Malformed colorRgb and extreme ts0 must produce finite lamp values.
+    expect(boot.placeLampAtPlayer([Number.NaN, -2, 0.5])).toBe(true);
+    const lamp = boot.getSnapshot().pointLights[0];
+    expect(lamp?.colorRgb).toEqual([1.0, 0.72, 0.38]);
+    expect(Number.isFinite(lamp?.absS)).toBe(true);
+
+    // Malformed onRingChange missing spec must be ignored cleanly.
+    for (const fn of ringListeners) fn({} as AppRingUpdate);
+    expect(boot.getSnapshot().pointLights).toHaveLength(1);
+
+    // Throwing teardown hooks must be isolated.
+    expect(() => boot.stop()).not.toThrow();
+
+    // 3. Duplicate bindPort(samePort) must not register duplicate message listeners.
+    const scope = new FakeEventTarget();
+    let setCalls = 0;
+    const pass: RenderPass & CavesLightingPassTaker = {
+      name: 'caves-lighting',
+      order: 324,
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      destroy: () => {},
+      setCaveContext() {
+        setCalls += 1;
+      },
+      setShafts() {},
+      setPointLights() {},
+      setSuitHeadlamp() {},
+    };
+    const hooks = attachCavesLightingRenderBridge(
+      scope as unknown as Pick<WorkerScope, 'addEventListener'>,
+    );
+    const ch = new MessageChannel();
+    const bindMsg = { __arcwardCavesLightingPort: true, port: ch.port2 };
+    scope.dispatchEvent(Object.assign(new Event('message'), { data: bindMsg }));
+    scope.dispatchEvent(Object.assign(new Event('message'), { data: bindMsg }));
+    hooks.onPasses?.([pass], spec);
+    setCalls = 0;
+
+    const sender = createCavesLightingSender(ch.port1);
+    sender.send(ringKey(spec), {
+      surfaceHeightM: 10,
+      enclosure: 0.5,
+      shafts: [],
+      pointLights: [],
+      headlamp: { enabled: true, radiusM: 28, intensity: 1.4, colorRgb: [1, 0.94, 0.85] },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(setCalls).toBe(1);
+    sender.close();
+    ch.port2.close();
+  });
 });
