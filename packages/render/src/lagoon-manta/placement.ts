@@ -7,6 +7,26 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  ANCHOR_F32_ANG_SPEED,
+  ANCHOR_F32_DEPTH_VIS,
+  ANCHOR_F32_FLAP_RATE,
+  ANCHOR_F32_KIND,
+  ANCHOR_F32_ORBIT_R,
+  ANCHOR_F32_PHASE,
+  ANCHOR_F32_SIZE,
+  CAND_F32_ANG_SPEED,
+  CAND_F32_FLAP_RATE,
+  CAND_F32_KIND,
+  CAND_F32_ORBIT_R,
+  CAND_F32_PHASE,
+  CAND_F32_SIZE,
+  createLagoonMantaWasmViews,
+  isLagoonMantaTsFallbackForced,
+  LAGOON_MANTA_ANCHOR_PROPS_STRIDE,
+  LAGOON_MANTA_CAND_PROPS_STRIDE,
+  type LagoonMantaWasmViews,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating gliding subsurface shallow-lagoon manta rays & reef schools. */
 export const LAGOON_MANTA_FLAG = 'lagoon-manta';
@@ -173,28 +193,9 @@ export function lagoonMantaSkipReason(
   return 'none';
 }
 
-interface CachedLagoonAnchor {
-  absS: number;
-  u: number;
-  /** Wingspan / school size (metres). */
-  sizeM: number;
-  /** Banking circular cruise radius (metres). */
-  orbitRadiusM: number;
-  /** Angular glide rate (rad/s, signed for CW/CCW arcs). */
-  angularSpeed: number;
-  /** Initial glide phase `[0, 2π)`. */
-  phase: number;
-  /** `0` = winged manta ray silhouette, `1` = companion reef-fish school. */
-  kind: number;
-  /** Water-depth visibility factor `[0.35, 1.0]` (crisper in shallow `-2..-7 m`, softer deeper). */
-  depthVis: number;
-  /** Wing-flap cadence / shimmer frequency (rad/s). */
-  flapRate: number;
-}
-
 export interface LagoonMantaScratch {
   readonly packed: Float32Array;
-  readonly anchors: CachedLagoonAnchor[];
+  readonly wasmViews: LagoonMantaWasmViews;
   readonly result: PackLagoonMantaResult;
   anchorCount: number;
   cacheValid: boolean;
@@ -211,23 +212,10 @@ export interface LagoonMantaScratch {
 }
 
 export function createLagoonMantaScratch(): LagoonMantaScratch {
-  const anchors: CachedLagoonAnchor[] = [];
-  for (let i = 0; i < LAGOON_MANTA_MAX_INSTANCES; i++) {
-    anchors.push({
-      absS: 0,
-      u: 0,
-      sizeM: 6,
-      orbitRadiusM: 12,
-      angularSpeed: 0.14,
-      phase: 0,
-      kind: 0,
-      depthVis: 0.85,
-      flapRate: 2.0,
-    });
-  }
+  const wasmViews = createLagoonMantaWasmViews();
   return {
-    packed: new Float32Array(LAGOON_MANTA_MAX_INSTANCES * LAGOON_MANTA_INSTANCE_FLOATS),
-    anchors,
+    packed: wasmViews.packed,
+    wasmViews,
     result: { visibleCount: 0, cacheHit: false },
     anchorCount: 0,
     cacheValid: false,
@@ -249,6 +237,55 @@ export interface PackLagoonMantaResult {
   cacheHit: boolean;
 }
 
+function evalLagoonCellTs(
+  v: LagoonMantaWasmViews,
+  seedKey: bigint,
+  keepThreshold: number,
+  cellS: number,
+  cellU: number,
+  centerS: number,
+  centerU: number,
+  bedCenter: number,
+  circ: number,
+): number {
+  const baseHash = mix64(
+    seedKey ^
+      (BigInt(cellS) * 0x9e3779b185ebca87n) ^
+      (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
+  );
+  if (u01(baseHash) > keepThreshold) return 0;
+
+  // Spawn 1 gliding manta ray (`kind 0`) plus an occasional companion reef school (`kind 1`).
+  const slotCount = bedCenter >= -10.5 && u01(mix64(baseHash ^ 0x1234n)) < 0.45 ? 2 : 1;
+
+  for (let slot = 0; slot < slotCount; slot++) {
+    const sh = mix64(baseHash ^ (BigInt(slot + 1) * 0x2545f4914f6cdd1dn));
+    const sh2 = mix64(sh ^ 0x94d049bb133111ebn);
+    const sh3 = mix64(sh2 ^ 0xbf58476d1ce4e5b9n);
+
+    const jitterS = (u01(sh) - 0.5) * LAGOON_MANTA_CELL_M * 0.65;
+    const jitterU = (u01(sh2) - 0.5) * LAGOON_MANTA_CELL_M * 0.65;
+    v.candAbsS[slot] = floorMod(centerS + jitterS, circ);
+    v.candU[slot] = centerU + jitterU;
+
+    const kind = slot === 0 ? (u01(sh3) < 0.72 ? 0 : 1) : 1;
+    const rSize = u01(mix64(sh3 ^ 0x4444n));
+    const rOrbit = u01(mix64(sh2 ^ 0x8888n));
+    const sign = u01(mix64(sh ^ 0xaaaaan)) < 0.5 ? 1 : -1;
+
+    const pOff = slot * LAGOON_MANTA_CAND_PROPS_STRIDE;
+    v.candProps[pOff + CAND_F32_SIZE] = kind === 0 ? 4.8 + rSize * 3.0 : 3.6 + rSize * 2.4;
+    v.candProps[pOff + CAND_F32_ORBIT_R] = kind === 0 ? 8.5 + rOrbit * 11.5 : 4.5 + rOrbit * 6.5;
+    v.candProps[pOff + CAND_F32_ANG_SPEED] =
+      sign * (kind === 0 ? 0.11 + rOrbit * 0.08 : 0.18 + rOrbit * 0.12);
+    v.candProps[pOff + CAND_F32_PHASE] = u01(mix64(sh ^ 0x5555n)) * Math.PI * 2;
+    v.candProps[pOff + CAND_F32_FLAP_RATE] = kind === 0 ? 1.85 + rSize * 0.75 : 3.2 + rSize * 1.4;
+    v.candProps[pOff + CAND_F32_KIND] = kind;
+  }
+
+  return slotCount;
+}
+
 function rebuildLagoonMantaCache(
   ring: RingSpec,
   camCellS: number,
@@ -268,6 +305,13 @@ function rebuildLagoonMantaCache(
     ring.generator === 'braided-delta-v1' ||
     ring.generator === 'archipelago-v1';
   const keepThreshold = isTropicalGen ? 0.78 : 0.62;
+
+  const v = scratch.wasmViews;
+  const evalWasm = !isLagoonMantaTsFallbackForced() ? v.evalLagoonCell : null;
+  if (evalWasm !== null) {
+    v.seedKeyU64[0] = seedKey;
+    v.keepThresholdF64[0] = keepThreshold;
+  }
 
   let count = 0;
 
@@ -293,26 +337,24 @@ function rebuildLagoonMantaCache(
           continue;
         }
 
-        const baseHash = mix64(
-          seedKey ^
-            (BigInt(cellS) * 0x9e3779b185ebca87n) ^
-            (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
-        );
-
-        if (u01(baseHash) > keepThreshold) continue;
-
-        // Spawn 1 gliding manta ray (`kind 0`) plus an occasional companion reef school (`kind 1`).
-        const slotCount = bedCenter >= -10.5 && u01(mix64(baseHash ^ 0x1234n)) < 0.45 ? 2 : 1;
+        const slotCount =
+          evalWasm !== null
+            ? evalWasm(cellS, cellU, centerS, centerU, bedCenter, C)
+            : evalLagoonCellTs(
+                v,
+                seedKey,
+                keepThreshold,
+                cellS,
+                cellU,
+                centerS,
+                centerU,
+                bedCenter,
+                C,
+              );
 
         for (let slot = 0; slot < slotCount && count < maxInstances; slot++) {
-          const sh = mix64(baseHash ^ (BigInt(slot + 1) * 0x2545f4914f6cdd1dn));
-          const sh2 = mix64(sh ^ 0x94d049bb133111ebn);
-          const sh3 = mix64(sh2 ^ 0xbf58476d1ce4e5b9n);
-
-          const jitterS = (u01(sh) - 0.5) * LAGOON_MANTA_CELL_M * 0.65;
-          const jitterU = (u01(sh2) - 0.5) * LAGOON_MANTA_CELL_M * 0.65;
-          const absS = floorMod(centerS + jitterS, C);
-          const u = centerU + jitterU;
+          const absS = v.candAbsS[slot] ?? 0;
+          const u = v.candU[slot] ?? 0;
           if (Math.abs(u) > maxU) continue;
           if (isLagoonMantaInOneillWindow(ring, absS)) continue;
 
@@ -325,7 +367,6 @@ function rebuildLagoonMantaCache(
             continue;
           }
 
-          const kind = slot === 0 ? (u01(sh3) < 0.72 ? 0 : 1) : 1;
           const depthT = clamp01(
             (-bedH - Math.abs(LAGOON_MANTA_MAX_BED_M)) /
               (Math.abs(LAGOON_MANTA_MIN_BED_M) - Math.abs(LAGOON_MANTA_MAX_BED_M)),
@@ -333,26 +374,17 @@ function rebuildLagoonMantaCache(
           // Shallow turquoise water (-2..-7 m) reveals crisp dark silhouettes; deeper water attenuates softly.
           const depthVis = 0.96 - 0.56 * smoothstep(0.05, 0.95, depthT);
 
-          const rSize = u01(mix64(sh3 ^ 0x4444n));
-          const rOrbit = u01(mix64(sh2 ^ 0x8888n));
-          const sign = u01(mix64(sh ^ 0xaaaaan)) < 0.5 ? 1 : -1;
-
-          const sizeM = kind === 0 ? 4.8 + rSize * 3.0 : 3.6 + rSize * 2.4;
-          const orbitRadiusM = kind === 0 ? 8.5 + rOrbit * 11.5 : 4.5 + rOrbit * 6.5;
-          const angularSpeed = sign * (kind === 0 ? 0.11 + rOrbit * 0.08 : 0.18 + rOrbit * 0.12);
-          const flapRate = kind === 0 ? 1.85 + rSize * 0.75 : 3.2 + rSize * 1.4;
-
-          const dst = scratch.anchors[count];
-          if (!dst) break;
-          dst.absS = absS;
-          dst.u = u;
-          dst.sizeM = sizeM;
-          dst.orbitRadiusM = orbitRadiusM;
-          dst.angularSpeed = angularSpeed;
-          dst.phase = u01(mix64(sh ^ 0x5555n)) * Math.PI * 2;
-          dst.kind = kind;
-          dst.depthVis = depthVis;
-          dst.flapRate = flapRate;
+          const cOff = slot * LAGOON_MANTA_CAND_PROPS_STRIDE;
+          const aOff = count * LAGOON_MANTA_ANCHOR_PROPS_STRIDE;
+          v.anchorAbsS[count] = absS;
+          v.anchorU[count] = u;
+          v.anchorProps[aOff + ANCHOR_F32_SIZE] = v.candProps[cOff + CAND_F32_SIZE] ?? 0;
+          v.anchorProps[aOff + ANCHOR_F32_ORBIT_R] = v.candProps[cOff + CAND_F32_ORBIT_R] ?? 0;
+          v.anchorProps[aOff + ANCHOR_F32_ANG_SPEED] = v.candProps[cOff + CAND_F32_ANG_SPEED] ?? 0;
+          v.anchorProps[aOff + ANCHOR_F32_PHASE] = v.candProps[cOff + CAND_F32_PHASE] ?? 0;
+          v.anchorProps[aOff + ANCHOR_F32_FLAP_RATE] = v.candProps[cOff + CAND_F32_FLAP_RATE] ?? 0;
+          v.anchorProps[aOff + ANCHOR_F32_KIND] = v.candProps[cOff + CAND_F32_KIND] ?? 0;
+          v.anchorProps[aOff + ANCHOR_F32_DEPTH_VIS] = depthVis;
           count++;
         }
       }
@@ -371,6 +403,56 @@ function rebuildLagoonMantaCache(
   scratch.cacheCellU = camCellU;
   scratch.cacheSampler = heightSampler;
   scratch.cacheMaxInstances = maxInstances;
+}
+
+function packLagoonMantasTs(
+  v: LagoonMantaWasmViews,
+  anchorCount: number,
+  cappedMax: number,
+  wrappedCamS: number,
+  camU: number,
+  hoverH: number,
+  circ: number,
+): number {
+  const out = v.packed;
+  const maxR2 = LAGOON_MANTA_MAX_RADIUS_M * LAGOON_MANTA_MAX_RADIUS_M;
+  const edge0 = LAGOON_MANTA_MAX_RADIUS_M * 0.62;
+  const edge1 = LAGOON_MANTA_MAX_RADIUS_M;
+
+  let visible = 0;
+  for (let i = 0; i < anchorCount && visible < cappedMax; i++) {
+    const absS = v.anchorAbsS[i] ?? 0;
+    const u = v.anchorU[i] ?? 0;
+
+    const ds = wrapDeltaS(wrappedCamS, absS, circ);
+    const du = u - camU;
+    const d2 = ds * ds + du * du;
+    if (!(d2 <= maxR2)) continue;
+
+    const dist = Math.sqrt(d2);
+    const distFade = 1.0 - smoothstep(edge0, edge1, dist);
+    if (!(distFade > 0.005)) continue;
+
+    const aOff = i * LAGOON_MANTA_ANCHOR_PROPS_STRIDE;
+    const base = visible * LAGOON_MANTA_INSTANCE_FLOATS;
+    out[base + 0] = ds;
+    out[base + 1] = du;
+    out[base + 2] = hoverH;
+    out[base + 3] = v.anchorProps[aOff + ANCHOR_F32_SIZE] ?? 0;
+
+    out[base + 4] = v.anchorProps[aOff + ANCHOR_F32_ORBIT_R] ?? 0;
+    out[base + 5] = v.anchorProps[aOff + ANCHOR_F32_ANG_SPEED] ?? 0;
+    out[base + 6] = v.anchorProps[aOff + ANCHOR_F32_PHASE] ?? 0;
+    out[base + 7] = v.anchorProps[aOff + ANCHOR_F32_FLAP_RATE] ?? 0;
+
+    out[base + 8] = v.anchorProps[aOff + ANCHOR_F32_KIND] ?? 0;
+    out[base + 9] = v.anchorProps[aOff + ANCHOR_F32_DEPTH_VIS] ?? 0;
+    out[base + 10] = distFade;
+    out[base + 11] = 0;
+
+    visible++;
+  }
+  return visible;
 }
 
 /**
@@ -438,44 +520,14 @@ export function packLagoonMantaInto(
     );
   }
 
-  const out = scratch.packed;
-  const maxR2 = LAGOON_MANTA_MAX_RADIUS_M * LAGOON_MANTA_MAX_RADIUS_M;
   // Subtle altitude-aware lift above water surface h = 0 avoids reversed-Z z-fighting from high altitude.
   const hoverH = 0.08 + Math.min(0.42, Math.max(0, camH - 20) * 0.00045);
-
-  let visible = 0;
-  for (let i = 0; i < scratch.anchorCount && visible < cappedMax; i++) {
-    const a = scratch.anchors[i];
-    if (!a) break;
-
-    const ds = wrapDeltaS(wrappedCamS, a.absS, C);
-    const du = a.u - camU;
-    const d2 = ds * ds + du * du;
-    if (d2 > maxR2) continue;
-
-    const dist = Math.sqrt(d2);
-    const distFade =
-      1.0 - smoothstep(LAGOON_MANTA_MAX_RADIUS_M * 0.62, LAGOON_MANTA_MAX_RADIUS_M, dist);
-    if (distFade <= 0.005) continue;
-
-    const base = visible * LAGOON_MANTA_INSTANCE_FLOATS;
-    out[base + 0] = ds;
-    out[base + 1] = du;
-    out[base + 2] = hoverH;
-    out[base + 3] = a.sizeM;
-
-    out[base + 4] = a.orbitRadiusM;
-    out[base + 5] = a.angularSpeed;
-    out[base + 6] = a.phase;
-    out[base + 7] = a.flapRate;
-
-    out[base + 8] = a.kind;
-    out[base + 9] = a.depthVis;
-    out[base + 10] = distFade;
-    out[base + 11] = 0;
-
-    visible++;
-  }
+  const v = scratch.wasmViews;
+  const packWasm = !isLagoonMantaTsFallbackForced() ? v.packLagoonMantas : null;
+  const visible =
+    packWasm !== null
+      ? packWasm(scratch.anchorCount, cappedMax, wrappedCamS, camU, hoverH, C)
+      : packLagoonMantasTs(v, scratch.anchorCount, cappedMax, wrappedCamS, camU, hoverH, C);
 
   if (resultOut) {
     resultOut.visibleCount = visible;
