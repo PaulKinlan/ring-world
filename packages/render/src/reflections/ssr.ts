@@ -1456,6 +1456,12 @@ export class SsrEngine {
     this.#device.queue.writeBuffer(this.#indirectInitBuf, 0, r);
   }
 
+  /** Destroys resize-retired targets from prior submitted encoders without running SSR. */
+  drainRetired(): void {
+    if (this.#destroyed) return;
+    this.#drainRetired();
+  }
+
   prepare(opts: SsrPrepareOptions): void {
     if (this.#destroyed) return;
     // Destroy targets retired on prior resize/frame now that prior command buffers were submitted (#771).

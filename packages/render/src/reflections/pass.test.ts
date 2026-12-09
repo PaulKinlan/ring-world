@@ -1,7 +1,13 @@
 import { GPU_PASS_BUDGETS_MS, PASS_ORDER, RENDER_TARGETS, renderTargetExtent } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import createReflectionsPass, { flag, REFLECTION_AT_WGSL, ReflectionsPass } from './pass.ts';
+import createReflectionsPass, {
+  flag,
+  REFLECTION_AT_WGSL,
+  type ReflectionFrameContext,
+  ReflectionsPass,
+} from './pass.ts';
 import {
   buildProbeUniformData,
   intersectRingArchCpu,
@@ -607,6 +613,214 @@ describe('ReflectionsPass contract', () => {
       ssr.destroy();
       expect(textures.every((t) => t.destroyed)).toBe(true);
       expect(buffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('drives reflection probe from live @arcward/light (day/night/sunVisible) and skips redundant dry-frame copy/SSR (#1258)', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+      VERTEX: 32,
+    });
+    vi.stubGlobal('GPUMapMode', { READ: 1 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+      RENDER_ATTACHMENT: 16,
+    });
+    try {
+      const ring = ringSpecFromSeed(7n, 'refl-live-light', presets.orbital).spec;
+
+      // 1. Probe uniform packing & dirty tracking for sunVisible.
+      const baseLight = {
+        ring,
+        sunDir: [0, 0, 1] as const,
+        sunColor: [1, 1, 1] as const,
+        skyLight: 1,
+        warmth: 0.2,
+        archBrightness: 1,
+      };
+      const packedDefault = new Float32Array(32);
+      buildProbeUniformData(baseLight, 0, 2, packedDefault, 0, false);
+      expect(packedDefault[29]).toBe(1);
+      const packedNight = new Float32Array(32);
+      buildProbeUniformData({ ...baseLight, sunVisible: 0 }, 0, 2, packedNight, 0, false);
+      expect(packedNight[29]).toBe(0);
+      expect(probeLightChanged(baseLight, { ...baseLight, sunVisible: 1 })).toBe(false);
+      expect(probeLightChanged(baseLight, { ...baseLight, sunVisible: 0 })).toBe(true);
+      expect(probeLightChanged(baseLight, { ...baseLight, sunVisible: Number.NaN })).toBe(true);
+
+      // 2. ReflectionsPass.encode evaluates live @arcward/light when ctx overrides are omitted.
+      let lastProbeU0: Float32Array | null = null;
+      const device = {
+        createSampler: () => ({}),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc: { label?: string; size?: { width?: number; height?: number } }) => ({
+          label: desc.label ?? '',
+          width: desc.size?.width ?? 64,
+          height: desc.size?.height ?? 64,
+          createView: () => ({}),
+          destroy: () => {},
+        }),
+        createBuffer: (desc: { label?: string }) => ({
+          label: desc.label ?? '',
+          destroy: () => {},
+        }),
+        queue: {
+          writeTexture: () => {},
+          writeBuffer: (
+            buf: { label?: string },
+            _offset: number,
+            data: ArrayBufferLike | ArrayBufferView,
+            byteOffset?: number,
+            byteLength?: number,
+          ) => {
+            if (buf.label === 'reflections.probe.u0') {
+              if (ArrayBuffer.isView(data)) {
+                lastProbeU0 = new Float32Array(
+                  data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+                );
+              } else {
+                const start = byteOffset ?? 0;
+                const end = byteLength !== undefined ? start + byteLength : data.byteLength;
+                lastProbeU0 = new Float32Array(data.slice(start, end));
+              }
+            }
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new ReflectionsPass();
+      await pass.init(device, ring);
+
+      let computePasses = 0;
+      let texCopies = 0;
+      const makeEncoder = () =>
+        ({
+          clearBuffer: () => {},
+          copyBufferToBuffer: () => {},
+          copyTextureToTexture: () => {
+            texCopies++;
+          },
+          beginComputePass: () => {
+            computePasses++;
+            return {
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              dispatchWorkgroups: () => {},
+              dispatchWorkgroupsIndirect: () => {},
+              end: () => {},
+            };
+          },
+          beginRenderPass: () => ({
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            setVertexBuffer: () => {},
+            draw: () => {},
+            drawIndirect: () => {},
+            end: () => {},
+          }),
+        }) as unknown as GPUCommandEncoder;
+
+      const fakeView = {} as GPUTextureView;
+      const fakeTargetTex = { width: 64, height: 64 } as GPUTexture;
+      const prepassStub = {
+        name: 'prepass',
+        order: PASS_ORDER.prepass,
+        stats: { opaqueDrawers: 2, waterDrawers: 1 },
+        init: async () => {},
+        setRing: () => {},
+        encode: () => {},
+        destroy: () => {},
+      };
+      const makeCtx = (timeS: number, quality: 'high' | 'low'): ReflectionFrameContext =>
+        ({
+          encoder: makeEncoder(),
+          frameUniforms: {} as GPUBuffer,
+          colorView: fakeView,
+          depthView: fakeView,
+          width: 128,
+          height: 128,
+          quality,
+          ring,
+          timeS,
+          origin: { ts0: 0, s: 0, u: 0, h: 10 },
+          view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1, timeS },
+          prepassRan: true,
+          passes: [prepassStub],
+          targets: {
+            internalWidth: 128,
+            internalHeight: 128,
+            outputWidth: 128,
+            outputHeight: 128,
+            views: {
+              sceneCopy: fakeView,
+              waterSurface: fakeView,
+              normalRoughness: fakeView,
+              motion: fakeView,
+            },
+            textures: { reflection: fakeTargetTex },
+          },
+        }) as unknown as ReflectionFrameContext;
+
+      const noonS = timeForDayFraction(ring, 0, 0.5);
+      const nightS = timeForDayFraction(ring, 0, 0.0);
+
+      // Frame 1: Noon with waterDrawers = 1 -> probe gets bright skyLight & sunVisible > 0.5, copy runs.
+      pass.encode(makeCtx(noonS, 'high'));
+      expect(pass.probeRebuildCount).toBe(1);
+      expect(texCopies).toBe(1);
+      expect(lastProbeU0).not.toBeNull();
+      const noonSkyLight = lastProbeU0?.[6] ?? 0;
+      const noonSunVis = lastProbeU0?.[29] ?? 0;
+      expect(noonSkyLight).toBeGreaterThan(0.5);
+      expect(noonSunVis).toBeGreaterThan(0.5);
+
+      // Frame 2: Midnight -> live light updates probe with dark skyLight & sunVisible === 0 (triggers rebuild).
+      pass.encode(makeCtx(nightS, 'high'));
+      expect(pass.probeRebuildCount).toBe(2);
+      const nightSkyLight = lastProbeU0?.[6] ?? 1;
+      const nightSunVis = lastProbeU0?.[29] ?? 1;
+      expect(nightSkyLight).toBeLessThan(noonSkyLight * 0.25);
+      expect(nightSunVis).toBe(0);
+
+      // Frame 3: Explicit overrides still take precedence over live @arcward/light.
+      pass.encode({ ...makeCtx(nightS, 'high'), skyLight: 0.9, sunVisible: 0.75, warmth: 0.6 });
+      expect(pass.probeRebuildCount).toBe(3);
+      expect(lastProbeU0?.[6]).toBeCloseTo(0.9, 5);
+      expect(lastProbeU0?.[7]).toBeCloseTo(0.6, 5);
+      expect(lastProbeU0?.[29]).toBeCloseTo(0.75, 5);
+
+      // Frame 4: Dry high-quality frame (waterDrawers = 0) skips redundant copyTextureToTexture.
+      prepassStub.stats.waterDrawers = 0;
+      const copiesBeforeDryHigh = texCopies;
+      pass.encode(makeCtx(noonS, 'high'));
+      expect(texCopies).toBe(copiesBeforeDryHigh);
+
+      // Frame 5 & 6: Dry low-quality frame (waterDrawers = 0, ssrOpaque = false) skips SSR & copy completely
+      // once the probe is clean (0 compute passes on steady dry frame).
+      pass.encode(makeCtx(noonS, 'low')); // probe already clean at noonS -> 0 compute passes!
+      const computeBeforeSteadyDryLow = computePasses;
+      const copiesBeforeSteadyDryLow = texCopies;
+      pass.encode(makeCtx(noonS, 'low'));
+      expect(computePasses).toBe(computeBeforeSteadyDryLow);
+      expect(texCopies).toBe(copiesBeforeSteadyDryLow);
+
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

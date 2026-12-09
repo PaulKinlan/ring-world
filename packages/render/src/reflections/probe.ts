@@ -34,6 +34,8 @@ export interface ProbeLightState {
   readonly skyLight: number;
   readonly warmth: number;
   readonly archBrightness: number;
+  /** Star disc visibility in `[0, 1]` (defaults to `1` when omitted for compatibility). */
+  readonly sunVisible?: number;
   readonly groundAlbedo?: Rgb;
 }
 
@@ -109,6 +111,9 @@ export function probeLightChanged(prev: ProbeLightState | null, next: ProbeLight
   }
   if (!(Math.abs(prev.warmth - next.warmth) <= 0.01)) return true;
   if (!(Math.abs(prev.archBrightness - next.archBrightness) <= 0.01)) return true;
+  const prevSunVis = prev.sunVisible === undefined ? 1 : prev.sunVisible;
+  const nextSunVis = next.sunVisible === undefined ? 1 : next.sunVisible;
+  if (!(Math.abs(prevSunVis - nextSunVis) <= 0.01)) return true;
   for (let i = 0; i < 3; i++) {
     if (!(Math.abs((prev.sunColor[i] ?? 0) - (next.sunColor[i] ?? 0)) <= 0.005)) return true;
     if (!(Math.abs((pr.atmosphere.tintRGB[i] ?? 0) - (nr.atmosphere.tintRGB[i] ?? 0)) <= 0.005)) {
@@ -228,7 +233,7 @@ export function buildProbeUniformData(
   out[27] = safeMip;
 
   out[28] = useHifiSkyView ? 1 : 0;
-  out[29] = 0;
+  out[29] = clamp(light.sunVisible ?? 1, 0, 1, 1);
   out[30] = 0;
   out[31] = 0;
 }
@@ -446,6 +451,7 @@ export class ReflectionProbe {
       skyLight: Math.max(0, finiteOr(light.skyLight, 0)),
       warmth: clamp(light.warmth, 0, 1),
       archBrightness: Math.max(0, finiteOr(light.archBrightness, DEFAULT_ARCH_BRIGHTNESS)),
+      sunVisible: clamp(light.sunVisible ?? 1, 0, 1, 1),
     };
     for (let m = 0; m < PROBE_MIPS; m++) {
       buildProbeUniformData(light, safeCamUM, safeCamHM, this.#scratch, m, useSkyView);
@@ -458,6 +464,11 @@ export class ReflectionProbe {
       );
     }
     return true;
+  }
+
+  /** True when `prepare()` queued a probe bake/prefilter dispatch for the current frame. */
+  get pendingDispatch(): boolean {
+    return this.#pendingDispatch;
   }
 
   /** Dispatches mip-0 bake and mip 1..4 octahedral pre-filtering inside an open compute pass. */
