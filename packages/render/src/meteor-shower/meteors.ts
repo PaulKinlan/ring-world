@@ -1,5 +1,10 @@
 // Shared CPU/GPU packing types and constants for `?flags=meteor-shower` (Refs #736).
 import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
+import {
+  getMeteorsWasmRuntime,
+  METEORS_WASM_MAX_CHUNK,
+  type MeteorsWasmRuntime,
+} from './wasm/runtime.ts';
 
 export const METEOR_SHOWER_FLAG = 'meteor-shower';
 export const METEOR_SHOWER_PASS_ORDER = PASS_ORDER.clouds + 40; // 350
@@ -63,6 +68,131 @@ function isFiniteRingPos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
+function loadMeteorChunkIntoWasm(
+  rt: MeteorsWasmRuntime,
+  nodes: readonly MeteorStreakInput[],
+  start: number,
+  chunkLen: number,
+): number {
+  const {
+    inTs0,
+    inS,
+    inU,
+    inH,
+    inDirS,
+    inDirU,
+    inDirH,
+    inLen,
+    inWidth,
+    inDrop,
+    inIntensity,
+    inPhase,
+    inPalette,
+  } = rt;
+  let n = 0;
+  for (let i = 0; i < chunkLen; i++) {
+    const node = nodes[start + i];
+    const pos = node?.pos;
+    if (
+      !node ||
+      !pos ||
+      typeof pos.ts0 !== 'number' ||
+      typeof pos.s !== 'number' ||
+      typeof pos.u !== 'number' ||
+      typeof pos.h !== 'number'
+    ) {
+      continue;
+    }
+    inTs0[n] = pos.ts0;
+    inS[n] = pos.s;
+    inU[n] = pos.u;
+    inH[n] = pos.h;
+    inDirS[n] = node.dirS;
+    inDirU[n] = node.dirU;
+    inDirH[n] = node.dirH;
+    inLen[n] = node.lengthM;
+    inWidth[n] = node.widthM;
+    inDrop[n] = node.dropM;
+    inIntensity[n] = node.intensity;
+    inPhase[n] = node.phaseSeed ?? 0;
+    inPalette[n] = node.palette === 'emerald' ? 1 : node.palette === 'amber' ? 2 : 0;
+    n++;
+  }
+  return n;
+}
+
+function packMeteorShowerWasm(
+  rt: MeteorsWasmRuntime,
+  uniforms: Float32Array,
+  storage: Float32Array,
+  nodes: readonly MeteorStreakInput[],
+  circM: number,
+  view: ViewState,
+  twilightFade: number,
+  timeS: number,
+  reducedMotion: boolean,
+): PackedMeteorsResult {
+  const total = nodes.length;
+  const redFlag = reducedMotion ? 1 : 0;
+  let count: number;
+  if (total <= METEOR_MAX_STREAKS) {
+    const validLen = loadMeteorChunkIntoWasm(rt, nodes, 0, total);
+    count =
+      validLen > 0
+        ? rt.exports.packMeteorsSinglePass(
+            validLen,
+            view.ts0,
+            view.s,
+            view.u,
+            circM,
+            twilightFade,
+            timeS,
+            redFlag,
+          )
+        : 0;
+  } else {
+    let curCount = 0;
+    let offset = 0;
+    let step = METEOR_MAX_STREAKS;
+    while (offset < total && curCount < METEOR_MAX_STREAKS) {
+      const len = Math.min(step, total - offset);
+      const validLen = loadMeteorChunkIntoWasm(rt, nodes, offset, len);
+      if (validLen > 0) {
+        curCount = rt.exports.packMeteorsChunk(
+          validLen,
+          curCount,
+          view.ts0,
+          view.s,
+          view.u,
+          circM,
+          twilightFade,
+        );
+      }
+      offset += len;
+      step = METEORS_WASM_MAX_CHUNK;
+    }
+    count =
+      curCount > 0 ? rt.exports.writeMeteorUniforms(curCount, twilightFade, timeS, redFlag) : 0;
+  }
+  if (count <= 0) {
+    uniforms.fill(0);
+    return { instances: 0, reason: 'out-of-range' };
+  }
+  if (uniforms.length >= METEOR_UNIFORM_FLOATS) {
+    uniforms.set(rt.outUniforms);
+  } else {
+    for (let i = 0; i < uniforms.length; i++) uniforms[i] = rt.outUniforms[i] as number;
+  }
+  const copyFloats = Math.min(count * METEOR_NODE_FLOATS, storage.length);
+  if (copyFloats === METEOR_STORAGE_FLOATS && storage.length >= METEOR_STORAGE_FLOATS) {
+    storage.set(rt.outStorage);
+  } else {
+    const src = rt.outStorage;
+    for (let i = 0; i < copyFloats; i++) storage[i] = src[i] as number;
+  }
+  return { instances: count, reason: 'ok' };
+}
+
 /**
  * Packs visible upper-atmosphere meteoroid ablation streaks into preallocated uniform and
  * storage buffers with zero heap allocations, skipping vacuum worlds and bright noon daylight.
@@ -107,6 +237,20 @@ export function packMeteorShowerInto(
 
   // Smooth visibility fade across dusk terminator without popping.
   const twilightFade = Math.min(1, Math.max(0.22, 1.0 - sunVis * 1.15));
+  const rt = getMeteorsWasmRuntime();
+  if (rt) {
+    return packMeteorShowerWasm(
+      rt,
+      uniforms,
+      storage,
+      nodes,
+      circM,
+      view,
+      twilightFade,
+      timeS,
+      reducedMotion,
+    );
+  }
   const maxRangeSq = METEOR_MAX_RANGE_M * METEOR_MAX_RANGE_M;
   let count = 0;
 
