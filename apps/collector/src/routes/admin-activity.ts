@@ -1,7 +1,16 @@
 // Admin Live AI-Agent & Multiplayer Activity Observatory (`GET /admin/api/activity`, behind
 // Cloudflare Access `/admin`). Queries D1 `shared_edit_ops` + `world_ops` (`hidden = 0`) with
-// clean missing-table and absent-D1 fallback, returning Human vs AI Agent counts, active worlds,
-// and recent activity feed with validated 1-click `/?r=<ringKey>&flags=shared-edits` deep links.
+// clean missing-table and absent-D1 fallback, returning Human vs AI Agent counts, World Generator
+// & Habitat breakdowns, Agent/MCP Explorer summaries, active worlds, and recent activity feed
+// with validated 1-click `/?r=<ringKey>&flags=shared-edits` deep links.
+import {
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
+  DEFAULT_WORLD_GENERATOR,
+  type RingEnds,
+} from '@arcward/core';
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed } from '../lib/body.ts';
 
@@ -10,14 +19,28 @@ export const ADMIN_ACTIVITY_ENDPOINT = '/admin/api/activity';
 export type AdminActivityAuthorFilter = 'all' | 'agent' | 'human';
 export type AdminActivityAuthorType = 'agent' | 'human';
 export type AdminActivitySource = 'shared_edit' | 'world_op';
+export type AdminActivityHabitatType = 'open' | 'oneill-option-a' | 'oneill-option-b';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 const MAX_ACTIVE_WORLDS = 25;
+const MAX_TOP_AGENTS = 10;
 const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const VALID_GENERATOR_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
+export interface AdminActivityWorldMetadata {
+  readonly generator: string;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly habitatType: AdminActivityHabitatType;
+  readonly habitatLabel: string;
+}
 
 export interface AdminActivityWorldRow {
   readonly ringKey: string;
+  readonly generator: string;
+  readonly habitatType: AdminActivityHabitatType;
+  readonly habitatLabel: string;
   readonly totalOps: number;
   readonly humanOps: number;
   readonly agentOps: number;
@@ -25,6 +48,57 @@ export interface AdminActivityWorldRow {
   readonly worldOps: number;
   readonly lastActivityMs: number;
   readonly visitUrl: string | null;
+}
+
+export interface AdminActivityGeneratorStat {
+  readonly generator: string;
+  readonly worldsCount: number;
+  readonly totalOps: number;
+  readonly humanOps: number;
+  readonly agentOps: number;
+  readonly sharedEdits: number;
+  readonly worldOps: number;
+  readonly lastActivityMs: number;
+}
+
+export interface AdminActivityHabitatStat {
+  readonly habitatType: AdminActivityHabitatType;
+  readonly habitatLabel: string;
+  readonly worldsCount: number;
+  readonly totalOps: number;
+  readonly humanOps: number;
+  readonly agentOps: number;
+  readonly sharedEdits: number;
+  readonly worldOps: number;
+  readonly lastActivityMs: number;
+}
+
+export interface AdminActivityAgentProviderStat {
+  readonly provider: string;
+  readonly distinctAgents: number;
+  readonly totalOps: number;
+  readonly sharedEdits: number;
+  readonly worldOps: number;
+  readonly lastActivityMs: number;
+}
+
+export interface AdminActivityAgentStat {
+  readonly authorId: string;
+  readonly provider: string;
+  readonly totalOps: number;
+  readonly sharedEdits: number;
+  readonly worldOps: number;
+  readonly worldsCount: number;
+  readonly lastActivityMs: number;
+}
+
+export interface AdminActivityAgentSummary {
+  readonly totalAgentOps: number;
+  readonly distinctAgents: number;
+  readonly agentSharePct: number;
+  readonly agentActiveWorlds: number;
+  readonly providers: readonly AdminActivityAgentProviderStat[];
+  readonly topAgents: readonly AdminActivityAgentStat[];
 }
 
 export interface AdminActivityEntry {
@@ -59,6 +133,9 @@ export interface AdminActivityResponse {
     readonly distinctAgents: number;
     readonly activeWorldsCount: number;
   };
+  readonly generatorBreakdown: readonly AdminActivityGeneratorStat[];
+  readonly habitatBreakdown: readonly AdminActivityHabitatStat[];
+  readonly agentSummary: AdminActivityAgentSummary;
   readonly activeWorlds: readonly AdminActivityWorldRow[];
   readonly entries: readonly AdminActivityEntry[];
 }
@@ -91,6 +168,19 @@ interface RawAuthorRow {
   readonly author_kind: string;
 }
 
+interface RawAgentAggRow {
+  readonly author_id: string;
+  readonly ring_key: string;
+  readonly total_ops: number;
+  readonly last_activity_ms: number;
+}
+
+interface PayloadWorldHints {
+  readonly generator?: string;
+  readonly ends?: RingEnds;
+  readonly bands?: number;
+}
+
 /**
  * Builds a validated 1-click Visit World deep link (`/?r=<ringKey>&flags=shared-edits`)
  * for `/admin#activity`. Returns `null` if `ringKey` fails the canonical ring-key pattern.
@@ -99,6 +189,143 @@ export function buildActivityVisitUrl(ringKey: string): string | null {
   const k = typeof ringKey === 'string' ? ringKey.trim() : '';
   if (!VALID_RING_KEY_RE.test(k)) return null;
   return `/?r=${encodeURIComponent(k)}&flags=shared-edits`;
+}
+
+/** Classifies a habitat (`open` vs `oneill-option-a` vs `oneill-option-b`) from ends/bands/generator. */
+export function classifyActivityHabitat(
+  ends: RingEnds,
+  bands: number,
+  generator: string,
+): { readonly habitatType: AdminActivityHabitatType; readonly habitatLabel: string } {
+  const isCylinder =
+    ends === 'caps' || generator === 'oneill-banded-v1' || generator === 'oneill-habitat-v1';
+  if (!isCylinder) {
+    return { habitatType: 'open', habitatLabel: 'Open Ringworld' };
+  }
+  const safeBands = Number.isFinite(bands) ? Math.floor(bands) : DEFAULT_RING_BANDS;
+  if (safeBands >= 2 || generator === 'oneill-banded-v1') {
+    return { habitatType: 'oneill-option-b', habitatLabel: "O'Neill Option B" };
+  }
+  return { habitatType: 'oneill-option-a', habitatLabel: "O'Neill Option A" };
+}
+
+/** Extracts provider namespace from an agent author ID (e.g. `agent:claude:scout-1` -> `claude`). */
+export function extractAgentProvider(authorId: string): string {
+  const trimmed = typeof authorId === 'string' ? authorId.trim() : '';
+  if (!trimmed) return 'unknown';
+  const parts = trimmed.split(':').filter(Boolean);
+  if (parts[0]?.toLowerCase() === 'agent') {
+    const candidate = parts[1]?.toLowerCase() ?? '';
+    return candidate && /^[a-z0-9._-]{1,32}$/.test(candidate) ? candidate : 'unknown';
+  }
+  const first = parts[0]?.toLowerCase() ?? '';
+  return first && /^[a-z0-9._-]{1,32}$/.test(first) ? first : 'unknown';
+}
+
+function parsePayloadHints(payloadJson: string): PayloadWorldHints | null {
+  if (!payloadJson || payloadJson === '{}') return null;
+  try {
+    const parsed: unknown = JSON.parse(payloadJson);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    const rawGen = typeof rec.generator === 'string' ? rec.generator.trim() : '';
+    const generator = rawGen && VALID_GENERATOR_ID_RE.test(rawGen) ? rawGen : undefined;
+    const rawEnds = typeof rec.ends === 'string' ? rec.ends.trim().toLowerCase() : '';
+    const ends: RingEnds | undefined =
+      rawEnds === 'caps' ? 'caps' : rawEnds === 'rim' || rawEnds === 'open' ? 'rim' : undefined;
+    const rawBands =
+      typeof rec.bands === 'number' && Number.isFinite(rec.bands)
+        ? Math.max(1, Math.min(12, Math.floor(rec.bands)))
+        : undefined;
+    if (!generator && !ends && rawBands === undefined) return null;
+    return { generator, ends, bands: rawBands };
+  } catch {
+    return null;
+  }
+}
+
+let cachedGeneratorSlugs: readonly { readonly id: string; readonly prefix: string }[] | null = null;
+
+function getGeneratorSlugs(): readonly { readonly id: string; readonly prefix: string }[] {
+  if (!cachedGeneratorSlugs) {
+    cachedGeneratorSlugs = listWorldGenerators()
+      .map((g) => ({
+        id: g.id,
+        prefix: g.id.replace(/-v\d+$/i, '').toLowerCase(),
+      }))
+      .sort((a, b) => b.prefix.length - a.prefix.length);
+  }
+  return cachedGeneratorSlugs;
+}
+
+/**
+ * Resolves World Generator & Habitat metadata for a `ringKey`, layering explicit op-payload hints
+ * over canonical O'Neill presets, registered `@arcward/worldgen` slug matches, and deterministic
+ * `@arcward/ringspec` defaults when metadata is absent.
+ */
+export function resolveActivityWorldMetadata(
+  ringKey: string,
+  hints?: PayloadWorldHints | null,
+): AdminActivityWorldMetadata {
+  const lower = ringKey.trim().toLowerCase();
+
+  let baseEnds: RingEnds = DEFAULT_RING_ENDS;
+  let baseBands: number = DEFAULT_RING_BANDS;
+  let baseGenerator: string = DEFAULT_WORLD_GENERATOR;
+
+  if (lower === 'island-three-banded' || lower.includes('island-three-banded')) {
+    baseEnds = cylinderPresets.islandThreeBanded.ends ?? 'caps';
+    baseBands = cylinderPresets.islandThreeBanded.bands ?? 6;
+    baseGenerator = cylinderPresets.islandThreeBanded.generator ?? 'oneill-banded-v1';
+  } else if (lower === 'island-three' || lower.startsWith('island-three-')) {
+    baseEnds = cylinderPresets.islandThree.ends ?? 'caps';
+    baseBands = cylinderPresets.islandThree.bands ?? 1;
+    baseGenerator = cylinderPresets.islandThree.generator ?? 'oneill-habitat-v1';
+  } else if (lower === 'rama' || lower.startsWith('rama-')) {
+    baseEnds = cylinderPresets.rama.ends ?? 'caps';
+    baseBands = cylinderPresets.rama.bands ?? 1;
+    baseGenerator = cylinderPresets.rama.generator ?? 'oneill-habitat-v1';
+  } else {
+    const matchedGen = getGeneratorSlugs().find(
+      (g) => lower === g.id.toLowerCase() || lower === g.prefix || lower.startsWith(`${g.prefix}-`),
+    );
+    if (matchedGen) {
+      baseGenerator = matchedGen.id;
+      if (matchedGen.id === 'oneill-banded-v1') {
+        baseEnds = 'caps';
+        baseBands = 6;
+      } else if (matchedGen.id === 'oneill-habitat-v1') {
+        baseEnds = 'caps';
+        baseBands = 1;
+      }
+    } else if (lower.includes('oneill') && lower.includes('band')) {
+      baseEnds = 'caps';
+      baseBands = 6;
+      baseGenerator = 'oneill-banded-v1';
+    } else if (lower.includes('oneill') || lower.includes('cylinder')) {
+      baseEnds = 'caps';
+      baseBands = 1;
+      baseGenerator = 'oneill-habitat-v1';
+    } else {
+      try {
+        const { spec } = ringSpecFromName(ringKey);
+        baseEnds = spec.ends ?? DEFAULT_RING_ENDS;
+        baseBands = spec.bands ?? DEFAULT_RING_BANDS;
+        baseGenerator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
+      } catch {
+        // Safe defaults already initialized above.
+      }
+    }
+  }
+
+  const generator = hints?.generator ?? baseGenerator;
+  const ends: RingEnds =
+    hints?.ends ??
+    (generator === 'oneill-banded-v1' || generator === 'oneill-habitat-v1' ? 'caps' : baseEnds);
+  const bands = hints?.bands ?? (generator === 'oneill-banded-v1' && baseBands < 2 ? 6 : baseBands);
+
+  const { habitatType, habitatLabel } = classifyActivityHabitat(ends, bands, generator);
+  return { generator, ends, bands, habitatType, habitatLabel };
 }
 
 function classifyAuthor(authorKind: string, authorId: string): AdminActivityAuthorType {
@@ -217,6 +444,16 @@ function emptyActivityResponse(
       distinctAgents: 0,
       activeWorldsCount: 0,
     },
+    generatorBreakdown: [],
+    habitatBreakdown: [],
+    agentSummary: {
+      totalAgentOps: 0,
+      distinctAgents: 0,
+      agentSharePct: 0,
+      agentActiveWorlds: 0,
+      providers: [],
+      topAgents: [],
+    },
     activeWorlds: [],
     entries: [],
   };
@@ -237,7 +474,8 @@ function selectDatabase(
 
 /**
  * Admin API handler (`GET /admin/api/activity`, behind Cloudflare Access `/admin`).
- * Returns live Human vs AI Agent shared-world counts, active worlds, and recent activity feed.
+ * Returns live Human vs AI Agent shared-world counts, World Generator & Habitat breakdowns,
+ * Agent & MCP Explorer activity summary, active worlds, and recent activity feed.
  */
 export async function handleAdminActivity(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -291,6 +529,7 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
   // remain comparable while toggling the author filter; entries & world rows honor `author`.
   const scopeWhere = buildWhereClause(ringKey, 'all');
   const feedWhere = buildWhereClause(ringKey, authorFilter);
+  const agentWhere = buildWhereClause(ringKey, 'agent');
 
   const aggSelect = `
     SELECT ring_key,
@@ -299,43 +538,84 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
            SUM(CASE WHEN author_kind != 'agent' AND author_id NOT LIKE 'agent:%' THEN 1 ELSE 0 END) AS human_ops,
            MAX(created_at) AS last_activity_ms`;
 
+  const agentAggSelect = `
+    SELECT author_id, ring_key,
+           COUNT(*) AS total_ops,
+           MAX(created_at) AS last_activity_ms`;
+
   const rowSelect = `
     SELECT seq, ring_key, rs, ru, kind, action, entity_id, author_id, author_kind,
            sim_time_s, created_at, payload_json`;
 
-  const [editWorldRows, opWorldRows, editAuthors, opAuthors, recentEdits, recentWorldOps] =
-    await Promise.all([
-      safeAll<RawWorldAggRow>(
-        db,
-        `${aggSelect} FROM shared_edit_ops ${scopeWhere.sql} GROUP BY ring_key`,
-        scopeWhere.params,
-      ),
-      safeAll<RawWorldAggRow>(
-        db,
-        `${aggSelect} FROM world_ops ${scopeWhere.sql} GROUP BY ring_key`,
-        scopeWhere.params,
-      ),
-      safeAll<RawAuthorRow>(
-        db,
-        `SELECT DISTINCT author_id, author_kind FROM shared_edit_ops ${scopeWhere.sql}`,
-        scopeWhere.params,
-      ),
-      safeAll<RawAuthorRow>(
-        db,
-        `SELECT DISTINCT author_id, author_kind FROM world_ops ${scopeWhere.sql}`,
-        scopeWhere.params,
-      ),
-      safeAll<RawOpRow>(
-        db,
-        `${rowSelect} FROM shared_edit_ops ${feedWhere.sql} ORDER BY created_at DESC, seq DESC LIMIT ?`,
-        [...feedWhere.params, limit],
-      ),
-      safeAll<RawOpRow>(
-        db,
-        `${rowSelect} FROM world_ops ${feedWhere.sql} ORDER BY created_at DESC, seq DESC LIMIT ?`,
-        [...feedWhere.params, limit],
-      ),
-    ]);
+  const [
+    editWorldRows,
+    opWorldRows,
+    editAuthors,
+    opAuthors,
+    editAgentAggRows,
+    opAgentAggRows,
+    recentEdits,
+    recentWorldOps,
+  ] = await Promise.all([
+    safeAll<RawWorldAggRow>(
+      db,
+      `${aggSelect} FROM shared_edit_ops ${scopeWhere.sql} GROUP BY ring_key`,
+      scopeWhere.params,
+    ),
+    safeAll<RawWorldAggRow>(
+      db,
+      `${aggSelect} FROM world_ops ${scopeWhere.sql} GROUP BY ring_key`,
+      scopeWhere.params,
+    ),
+    safeAll<RawAuthorRow>(
+      db,
+      `SELECT DISTINCT author_id, author_kind FROM shared_edit_ops ${scopeWhere.sql}`,
+      scopeWhere.params,
+    ),
+    safeAll<RawAuthorRow>(
+      db,
+      `SELECT DISTINCT author_id, author_kind FROM world_ops ${scopeWhere.sql}`,
+      scopeWhere.params,
+    ),
+    safeAll<RawAgentAggRow>(
+      db,
+      `${agentAggSelect} FROM shared_edit_ops ${agentWhere.sql} GROUP BY author_id, ring_key`,
+      agentWhere.params,
+    ),
+    safeAll<RawAgentAggRow>(
+      db,
+      `${agentAggSelect} FROM world_ops ${agentWhere.sql} GROUP BY author_id, ring_key`,
+      agentWhere.params,
+    ),
+    safeAll<RawOpRow>(
+      db,
+      `${rowSelect} FROM shared_edit_ops ${feedWhere.sql} ORDER BY created_at DESC, seq DESC LIMIT ?`,
+      [...feedWhere.params, limit],
+    ),
+    safeAll<RawOpRow>(
+      db,
+      `${rowSelect} FROM world_ops ${feedWhere.sql} ORDER BY created_at DESC, seq DESC LIMIT ?`,
+      [...feedWhere.params, limit],
+    ),
+  ]);
+
+  // Harvest optional generator/ends/bands hints from the newest op payloads per ring.
+  const worldHints = new Map<string, PayloadWorldHints>();
+  const allRecentRows = [...recentEdits, ...recentWorldOps].sort(
+    (a, b) => Number(b.created_at) - Number(a.created_at) || Number(b.seq) - Number(a.seq),
+  );
+  for (const row of allRecentRows) {
+    const k = String(row.ring_key);
+    const existing = worldHints.get(k);
+    if (existing?.generator && existing.ends && existing.bands !== undefined) continue;
+    const hints = parsePayloadHints(String(row.payload_json ?? ''));
+    if (!hints) continue;
+    worldHints.set(k, {
+      generator: existing?.generator ?? hints.generator,
+      ends: existing?.ends ?? hints.ends,
+      bands: existing?.bands ?? hints.bands,
+    });
+  }
 
   let sharedEditsCount = 0;
   let worldOpsCount = 0;
@@ -401,7 +681,220 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     }
   }
 
-  const allWorlds: AdminActivityWorldRow[] = [...worldsMap.values()]
+  // Enrich every world with deterministic generator & habitat metadata and build breakdowns.
+  const generatorMap = new Map<
+    string,
+    {
+      generator: string;
+      worldsCount: number;
+      totalOps: number;
+      humanOps: number;
+      agentOps: number;
+      sharedEdits: number;
+      worldOps: number;
+      lastActivityMs: number;
+    }
+  >();
+  const habitatMap = new Map<
+    AdminActivityHabitatType,
+    {
+      habitatType: AdminActivityHabitatType;
+      habitatLabel: string;
+      worldsCount: number;
+      totalOps: number;
+      humanOps: number;
+      agentOps: number;
+      sharedEdits: number;
+      worldOps: number;
+      lastActivityMs: number;
+    }
+  >();
+
+  let agentActiveWorlds = 0;
+  const enrichedWorlds: AdminActivityWorldRow[] = [];
+
+  for (const w of worldsMap.values()) {
+    if (w.agentOps > 0) agentActiveWorlds += 1;
+    const meta = resolveActivityWorldMetadata(w.ringKey, worldHints.get(w.ringKey));
+    const genEntry = generatorMap.get(meta.generator);
+    if (genEntry) {
+      genEntry.worldsCount += 1;
+      genEntry.totalOps += w.totalOps;
+      genEntry.humanOps += w.humanOps;
+      genEntry.agentOps += w.agentOps;
+      genEntry.sharedEdits += w.sharedEdits;
+      genEntry.worldOps += w.worldOps;
+      genEntry.lastActivityMs = Math.max(genEntry.lastActivityMs, w.lastActivityMs);
+    } else {
+      generatorMap.set(meta.generator, {
+        generator: meta.generator,
+        worldsCount: 1,
+        totalOps: w.totalOps,
+        humanOps: w.humanOps,
+        agentOps: w.agentOps,
+        sharedEdits: w.sharedEdits,
+        worldOps: w.worldOps,
+        lastActivityMs: w.lastActivityMs,
+      });
+    }
+
+    const habEntry = habitatMap.get(meta.habitatType);
+    if (habEntry) {
+      habEntry.worldsCount += 1;
+      habEntry.totalOps += w.totalOps;
+      habEntry.humanOps += w.humanOps;
+      habEntry.agentOps += w.agentOps;
+      habEntry.sharedEdits += w.sharedEdits;
+      habEntry.worldOps += w.worldOps;
+      habEntry.lastActivityMs = Math.max(habEntry.lastActivityMs, w.lastActivityMs);
+    } else {
+      habitatMap.set(meta.habitatType, {
+        habitatType: meta.habitatType,
+        habitatLabel: meta.habitatLabel,
+        worldsCount: 1,
+        totalOps: w.totalOps,
+        humanOps: w.humanOps,
+        agentOps: w.agentOps,
+        sharedEdits: w.sharedEdits,
+        worldOps: w.worldOps,
+        lastActivityMs: w.lastActivityMs,
+      });
+    }
+
+    enrichedWorlds.push({
+      ...w,
+      generator: meta.generator,
+      habitatType: meta.habitatType,
+      habitatLabel: meta.habitatLabel,
+      visitUrl: buildActivityVisitUrl(w.ringKey),
+    });
+  }
+
+  const generatorBreakdown: AdminActivityGeneratorStat[] = [...generatorMap.values()].sort(
+    (a, b) =>
+      b.totalOps - a.totalOps ||
+      b.worldsCount - a.worldsCount ||
+      a.generator.localeCompare(b.generator),
+  );
+
+  const habitatBreakdown: AdminActivityHabitatStat[] = [...habitatMap.values()].sort(
+    (a, b) =>
+      b.totalOps - a.totalOps ||
+      b.worldsCount - a.worldsCount ||
+      a.habitatType.localeCompare(b.habitatType),
+  );
+
+  // Build Agent & MCP Explorer summary across providers and top active agents.
+  const agentMap = new Map<
+    string,
+    {
+      authorId: string;
+      provider: string;
+      totalOps: number;
+      sharedEdits: number;
+      worldOps: number;
+      worlds: Set<string>;
+      lastActivityMs: number;
+    }
+  >();
+  const providerMap = new Map<
+    string,
+    {
+      provider: string;
+      agents: Set<string>;
+      totalOps: number;
+      sharedEdits: number;
+      worldOps: number;
+      lastActivityMs: number;
+    }
+  >();
+
+  const accumulateAgent = (row: RawAgentAggRow, isEdit: boolean) => {
+    const authorId = String(row.author_id);
+    const rk = String(row.ring_key);
+    const total = Number(row.total_ops) || 0;
+    const lastMs = Number(row.last_activity_ms) || 0;
+    const provider = extractAgentProvider(authorId);
+
+    const a = agentMap.get(authorId);
+    if (a) {
+      a.totalOps += total;
+      if (isEdit) a.sharedEdits += total;
+      else a.worldOps += total;
+      a.worlds.add(rk);
+      a.lastActivityMs = Math.max(a.lastActivityMs, lastMs);
+    } else {
+      agentMap.set(authorId, {
+        authorId,
+        provider,
+        totalOps: total,
+        sharedEdits: isEdit ? total : 0,
+        worldOps: isEdit ? 0 : total,
+        worlds: new Set([rk]),
+        lastActivityMs: lastMs,
+      });
+    }
+
+    const p = providerMap.get(provider);
+    if (p) {
+      p.agents.add(authorId);
+      p.totalOps += total;
+      if (isEdit) p.sharedEdits += total;
+      else p.worldOps += total;
+      p.lastActivityMs = Math.max(p.lastActivityMs, lastMs);
+    } else {
+      providerMap.set(provider, {
+        provider,
+        agents: new Set([authorId]),
+        totalOps: total,
+        sharedEdits: isEdit ? total : 0,
+        worldOps: isEdit ? 0 : total,
+        lastActivityMs: lastMs,
+      });
+    }
+  };
+
+  for (const row of editAgentAggRows) accumulateAgent(row, true);
+  for (const row of opAgentAggRows) accumulateAgent(row, false);
+
+  const providers: AdminActivityAgentProviderStat[] = [...providerMap.values()]
+    .map((p) => ({
+      provider: p.provider,
+      distinctAgents: p.agents.size,
+      totalOps: p.totalOps,
+      sharedEdits: p.sharedEdits,
+      worldOps: p.worldOps,
+      lastActivityMs: p.lastActivityMs,
+    }))
+    .sort(
+      (a, b) =>
+        b.totalOps - a.totalOps ||
+        b.distinctAgents - a.distinctAgents ||
+        a.provider.localeCompare(b.provider),
+    );
+
+  const topAgents: AdminActivityAgentStat[] = [...agentMap.values()]
+    .map((a) => ({
+      authorId: a.authorId,
+      provider: a.provider,
+      totalOps: a.totalOps,
+      sharedEdits: a.sharedEdits,
+      worldOps: a.worldOps,
+      worldsCount: a.worlds.size,
+      lastActivityMs: a.lastActivityMs,
+    }))
+    .sort(
+      (a, b) =>
+        b.totalOps - a.totalOps ||
+        b.lastActivityMs - a.lastActivityMs ||
+        a.authorId.localeCompare(b.authorId),
+    )
+    .slice(0, MAX_TOP_AGENTS);
+
+  const totalOps = sharedEditsCount + worldOpsCount;
+  const agentSharePct = totalOps > 0 ? Math.round((agentOps / totalOps) * 1000) / 10 : 0;
+
+  const allWorlds: AdminActivityWorldRow[] = enrichedWorlds
     .filter((w) => {
       if (authorFilter === 'agent') return w.agentOps > 0;
       if (authorFilter === 'human') return w.humanOps > 0;
@@ -413,11 +906,7 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
         b.totalOps - a.totalOps ||
         a.ringKey.localeCompare(b.ringKey),
     )
-    .slice(0, MAX_ACTIVE_WORLDS)
-    .map((w) => ({
-      ...w,
-      visitUrl: buildActivityVisitUrl(w.ringKey),
-    }));
+    .slice(0, MAX_ACTIVE_WORLDS);
 
   const toEntry = (row: RawOpRow, source: AdminActivitySource): AdminActivityEntry => {
     const k = String(row.ring_key);
@@ -458,7 +947,7 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     authorFilter,
     limit,
     summary: {
-      totalOps: sharedEditsCount + worldOpsCount,
+      totalOps,
       humanOps,
       agentOps,
       sharedEditsCount,
@@ -466,6 +955,16 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
       distinctHumans: distinctHumansSet.size,
       distinctAgents: distinctAgentsSet.size,
       activeWorldsCount: worldsMap.size,
+    },
+    generatorBreakdown,
+    habitatBreakdown,
+    agentSummary: {
+      totalAgentOps: agentOps,
+      distinctAgents: distinctAgentsSet.size,
+      agentSharePct,
+      agentActiveWorlds,
+      providers,
+      topAgents,
     },
     activeWorlds: allWorlds,
     entries,
