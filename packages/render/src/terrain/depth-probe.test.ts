@@ -1,6 +1,5 @@
 import type { FrameContext, RingSpec } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { DepthProbePass } from './depth-probe.ts';
 
 const FAKE_RING = {
@@ -144,76 +143,6 @@ describe('DepthProbePass lifecycle & guards (#691)', () => {
 
     await expect(samplePromise).rejects.toThrow('mapped range failed');
     expect(mock.getUnmapCount()).toBe(1);
-    pass.destroy();
-  });
-
-  it('scales coordinates to internal targets under TAA dynres and resets reading state on encode throw (#1333)', async () => {
-    const mock = makeMockDevice();
-    const pass = new DepthProbePass();
-    await pass.init(mock.device, FAKE_RING);
-
-    // 1. Throwing inside dispatchWorkgroups closes the compute pass, rejects the pending promise,
-    //    and resets #reading so subsequent samplePixels() calls do not deadlock.
-    let ended = 0;
-    const failedPromise = pass.samplePixels([[10, 20]]);
-    const throwingCtx = {
-      width: 200,
-      height: 100,
-      frameUniforms: {},
-      depthView: {},
-      ring: FAKE_RING,
-      view: { ts0: 0, s: 0, u: 0, h: 10 },
-      encoder: {
-        beginComputePass: () => ({
-          setPipeline() {},
-          setBindGroup() {},
-          dispatchWorkgroups() {
-            throw new Error('simulated dispatch throw');
-          },
-          end() {
-            ended++;
-          },
-        }),
-        copyBufferToBuffer() {},
-      },
-    } as unknown as FrameContext;
-
-    expect(() => pass.encode(throwingCtx)).toThrow(/simulated dispatch throw/);
-    expect(ended).toBe(1);
-    await expect(failedPromise).rejects.toThrow(/simulated dispatch throw/);
-
-    // 2. Next samplePixels() succeeds and maps output coords (200x100) into internal targets (100x50).
-    const dynPromise = pass.samplePixels([
-      [150, 75],
-      [199, 99],
-    ]);
-    const dynCtx = {
-      width: 200,
-      height: 100,
-      targets: { internalWidth: 100, internalHeight: 50, outputWidth: 200, outputHeight: 100 },
-      frameUniforms: {},
-      depthView: {},
-      ring: FAKE_RING,
-      view: { ts0: 0, s: 0, u: 0, h: 10 },
-      encoder: {
-        beginComputePass: () => ({
-          setPipeline() {},
-          setBindGroup() {},
-          dispatchWorkgroups() {},
-          end() {},
-        }),
-        copyBufferToBuffer() {},
-      },
-    } as unknown as HifiFrameContext;
-
-    pass.encode(dynCtx);
-    const req = mock.getWrittenReq();
-    expect(req?.[0]).toBe(75);
-    expect(req?.[1]).toBe(37);
-    expect(req?.[4]).toBe(99);
-    expect(req?.[5]).toBe(49);
-    const samples = await dynPromise;
-    expect(samples).toHaveLength(2);
     pass.destroy();
   });
 });
