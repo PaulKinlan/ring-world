@@ -64,6 +64,7 @@ function isBlockedDecodedPath(candidate: string): boolean {
  * multi-encoded forms). The public router must answer these with HTTP 404.
  */
 export function isBlockedSourceMapPath(pathname: string): boolean {
+  if (typeof pathname !== 'string') return true;
   let current = pathname;
   for (let pass = 0; pass <= MAX_DECODE_PASSES; pass++) {
     if (isBlockedDecodedPath(current)) return true;
@@ -81,6 +82,7 @@ export function isBlockedSourceMapPath(pathname: string): boolean {
  * the private prefix or alter URL parsing.
  */
 export function privateMapPath(scriptPathname: string): string | null {
+  if (typeof scriptPathname !== 'string') return null;
   const decoded = safeDecodePath(scriptPathname).replace(/\\/g, '/');
   if (!decoded.startsWith('/')) return null;
   const segments = decoded.split('/').filter(Boolean);
@@ -149,14 +151,14 @@ export interface AssetsStoreOptions {
 export function createAssetsMapStore(
   assets: Pick<Fetcher, 'fetch'>,
   origin: string,
-  opts: AssetsStoreOptions = {},
+  opts: AssetsStoreOptions | null = {},
 ): SourceMapStore {
-  const rawMaxEntries = opts.maxEntries;
+  const rawMaxEntries = opts?.maxEntries;
   const maxEntries =
     rawMaxEntries !== undefined && Number.isFinite(rawMaxEntries)
       ? Math.max(1, Math.floor(rawMaxEntries))
       : DEFAULT_MAX_CACHED_MAPS;
-  const rawMaxMapBytes = opts.maxMapBytes;
+  const rawMaxMapBytes = opts?.maxMapBytes;
   const maxMapBytes =
     rawMaxMapBytes !== undefined && Number.isFinite(rawMaxMapBytes)
       ? Math.max(1, Math.floor(rawMaxMapBytes))
@@ -175,7 +177,9 @@ export function createAssetsMapStore(
   return {
     async get(scriptPathname: string): Promise<ParsedSourceMap | null> {
       const mapPath = privateMapPath(scriptPathname);
-      if (!mapPath) return null;
+      if (!mapPath || !assets || typeof assets.fetch !== 'function' || typeof origin !== 'string') {
+        return null;
+      }
 
       if (cache.has(mapPath)) {
         const hit = cache.get(mapPath) ?? null;

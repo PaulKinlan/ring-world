@@ -1,6 +1,7 @@
 import { shortHash } from './privacy.ts';
 
 const TOP_FRAMES = 3;
+const MAX_FRAME_LINE_LEN = 4096;
 
 /**
  * Groups the same error across sessions and builds: a hash of the message (with
@@ -14,6 +15,7 @@ export function fingerprint(message: string, stack: string | undefined): Promise
 }
 
 export function normaliseMessage(message: string): string {
+  if (typeof message !== 'string') return '';
   return message
     .replace(/(["'`]).*?\1/g, '$1…$1')
     .replace(/0x[0-9a-f]+/gi, 'N')
@@ -23,16 +25,20 @@ export function normaliseMessage(message: string): string {
 
 /** Frames from a V8, SpiderMonkey or JavaScriptCore stack, reduced to `fn@file`. */
 export function topFrames(stack: string, n: number): string[] {
+  if (typeof stack !== 'string' || !Number.isFinite(n) || n <= 0) return [];
+  const limit = Math.floor(n);
+  if (limit <= 0) return [];
   const out: string[] = [];
   for (const line of stack.split('\n')) {
     const frame = parseFrame(line.trim());
     if (frame) out.push(frame);
-    if (out.length >= n) break;
+    if (out.length >= limit) break;
   }
   return out;
 }
 
 function parseFrame(line: string): string | null {
+  if (!line || line.length > MAX_FRAME_LINE_LEN) return null;
   // V8: "at fn (file:line:col)" or "at file:line:col"
   let m = /^at (?:(.*?) \()?(.*?):\d+:\d+\)?$/.exec(line);
   // SpiderMonkey / JSC: "fn@file:line:col"
