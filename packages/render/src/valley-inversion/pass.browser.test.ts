@@ -82,8 +82,8 @@ describe('ValleyInversionPass (WebGPU, ?flags=valley-inversion)', () => {
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'valley-inversion')).toBe(true);
     expect(VALLEY_INVERSION_PASS_ORDER).toBe(PASS_ORDER.clouds + 68);
 
-    const ring: RingSpec = { ...debugRing(), gen: 'karst-towers-v1', seed: 506378n };
-    const desertRing: RingSpec = { ...ring, gen: 'desert-dunes-v1' };
+    const ring: RingSpec = { ...debugRing(), generator: 'karst-towers-v1', seed: 506378n };
+    const desertRing: RingSpec = { ...ring, generator: 'desert-dunes-v1' };
     const vacuumRing: RingSpec = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
     const wreckedRing: RingSpec = { ...ring, condition: 'wrecked' };
     const oneillRing: RingSpec = {
@@ -248,7 +248,7 @@ describe('ValleyInversionPass (WebGPU, ?flags=valley-inversion)', () => {
   });
 
   it('meets GPU timestamp budget at 1080p high on hardware GPUs (with SwiftShader CI guard)', async () => {
-    const ring: RingSpec = { ...debugRing(), gen: 'karst-towers-v1', seed: 506378n };
+    const ring: RingSpec = { ...debugRing(), generator: 'karst-towers-v1', seed: 506378n };
     const dawnSun: [number, number, number] = [Math.cos(0.1), 0, Math.sin(0.1)];
     const view = new FakeView();
     view.set(

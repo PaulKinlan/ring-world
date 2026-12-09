@@ -37,6 +37,9 @@ interface MockDeviceCapture {
   writeCalls: Array<{ buffer: GPUBuffer; offset: number; floats: Float32Array }>;
   drawCalls: Array<{ v: number; i: number; coalesced: boolean }>;
   viewports: Array<[number, number, number, number]>;
+  scissors: Array<[number, number, number, number]>;
+  standaloneDescs: GPURenderPassDescriptor[];
+  standaloneEnds: number;
   standalonePasses: number;
   destroyedBuffers: number;
 }
@@ -45,11 +48,16 @@ function makeMockDevice(hasF16 = false): MockDeviceCapture {
   const writeCalls: MockDeviceCapture['writeCalls'] = [];
   const drawCalls: MockDeviceCapture['drawCalls'] = [];
   const viewports: MockDeviceCapture['viewports'] = [];
+  const scissors: MockDeviceCapture['scissors'] = [];
+  const standaloneDescs: GPURenderPassDescriptor[] = [];
   const capture: MockDeviceCapture = {
     device: null as unknown as GPUDevice,
     writeCalls,
     drawCalls,
     viewports,
+    scissors,
+    standaloneDescs,
+    standaloneEnds: 0,
     standalonePasses: 0,
     destroyedBuffers: 0,
   };
@@ -114,6 +122,7 @@ function makeFrameCtx(
     sharedColorPass?: boolean;
     hasDepth?: boolean;
     frameUniforms?: GPUBuffer;
+    throwOnStandaloneDraw?: boolean;
   } = {},
 ): HifiFrameContext {
   const view = emptyViewState();
@@ -127,6 +136,9 @@ function makeFrameCtx(
     setViewport(x: number, y: number, w: number, h: number) {
       capture.viewports.push([x, y, w, h]);
     },
+    setScissorRect(x: number, y: number, w: number, h: number) {
+      capture.scissors.push([x, y, w, h]);
+    },
     setPipeline() {},
     setBindGroup() {},
     draw(v: number, i = 1) {
@@ -135,15 +147,25 @@ function makeFrameCtx(
   } as unknown as GPURenderPassEncoder;
 
   const encoder = {
-    beginRenderPass() {
+    beginRenderPass(desc: GPURenderPassDescriptor) {
+      capture.standaloneDescs.push(desc);
       capture.standalonePasses++;
       return {
+        setViewport(x: number, y: number, w: number, h: number) {
+          capture.viewports.push([x, y, w, h]);
+        },
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          capture.scissors.push([x, y, w, h]);
+        },
         setPipeline() {},
         setBindGroup() {},
         draw(v: number, i = 1) {
+          if (opts.throwOnStandaloneDraw) throw new Error('standalone-draw-boom');
           capture.drawCalls.push({ v, i, coalesced: false });
         },
-        end() {},
+        end() {
+          capture.standaloneEnds++;
+        },
       };
     },
   } as unknown as GPUCommandEncoder;
@@ -249,13 +271,14 @@ describe('RiverDragonfliesPass (?flags=river-dragonflies, order 386)', () => {
       scratchA,
       countingDelta,
     );
+    const firstVisibleCount = first.visibleCount;
     expect(first.skipReason).toBe('none');
     expect(first.cacheHit).toBe(false);
-    expect(first.visibleCount).toBeGreaterThan(25);
-    expect(first.visibleCount).toBeLessThanOrEqual(RIVER_DRAGONFLIES_CAPS.high);
+    expect(firstVisibleCount).toBeGreaterThan(25);
+    expect(firstVisibleCount).toBeLessThanOrEqual(RIVER_DRAGONFLIES_CAPS.high);
     expect(probes).toBeGreaterThan(0);
 
-    // Warm frame performs 0 height probes and preserves bit-identical output.
+    // Warm frame performs 0 height probes, mutates & returns pre-allocated scratch.result, and preserves bit-identical output.
     const probesBeforeWarm = probes;
     const warm = packRiverDragonfliesInto(
       deltaRing,
@@ -267,8 +290,10 @@ describe('RiverDragonfliesPass (?flags=river-dragonflies, order 386)', () => {
       scratchA,
       countingDelta,
     );
+    expect(warm).toBe(first);
+    expect(warm).toBe(scratchA.result);
     expect(warm.cacheHit).toBe(true);
-    expect(warm.visibleCount).toBe(first.visibleCount);
+    expect(warm.visibleCount).toBe(firstVisibleCount);
     expect(probes).toBe(probesBeforeWarm);
 
     // Determinism across fresh scratch buffers.
@@ -282,10 +307,10 @@ describe('RiverDragonfliesPass (?flags=river-dragonflies, order 386)', () => {
       scratchB,
       BRAIDED_DELTA_SAMPLER,
     );
-    expect(second.visibleCount).toBe(first.visibleCount);
+    expect(second.visibleCount).toBe(firstVisibleCount);
     expect(
       Array.from(
-        scratchA.packed.subarray(0, first.visibleCount * RIVER_DRAGONFLIES_INSTANCE_FLOATS),
+        scratchA.packed.subarray(0, firstVisibleCount * RIVER_DRAGONFLIES_INSTANCE_FLOATS),
       ),
     ).toEqual(
       Array.from(
@@ -488,15 +513,43 @@ describe('RiverDragonfliesPass (?flags=river-dragonflies, order 386)', () => {
     expect(capture.drawCalls[0]).toEqual({ v: 6, i: pass.stats.lastVisibleCount, coalesced: true });
     expect(capture.standalonePasses).toBe(0);
 
-    // Standalone fallback when sharedColorPass is absent
+    // Standalone fallback when sharedColorPass is absent: applies 5-arg viewport/scissor & reuses descriptor
     pass.encode(
       makeFrameCtx(capture, ring, {
+        width: 1280,
+        height: 720,
+        internalWidth: 640,
+        internalHeight: 360,
         sharedColorPass: false,
         timeS: 44.2,
       }),
     );
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(capture.standalonePasses).toBe(1);
+    expect(capture.standaloneEnds).toBe(1);
+    expect(capture.viewports[1]).toEqual([0, 0, 640, 360]);
+    expect(capture.scissors[1]).toEqual([0, 0, 640, 360]);
+
+    // Repeat standalone pass & verify descriptor identity reuse + nested try/finally cleanup when draw throws.
+    expect(() =>
+      pass.encode(
+        makeFrameCtx(capture, ring, {
+          width: 1280,
+          height: 720,
+          internalWidth: 640,
+          internalHeight: 360,
+          sharedColorPass: false,
+          throwOnStandaloneDraw: true,
+        }),
+      ),
+    ).toThrow('standalone-draw-boom');
+    expect(capture.standalonePasses).toBe(2);
+    expect(capture.standaloneEnds).toBe(2);
+    expect(capture.standaloneDescs[0]).toBe(capture.standaloneDescs[1]);
+    expect(
+      (capture.standaloneDescs[0]?.colorAttachments as GPURenderPassColorAttachment[])?.[0]?.view,
+    ).toBeUndefined();
+    expect(capture.standaloneDescs[0]?.depthStencilAttachment?.view).toBeUndefined();
 
     // Exact reducedMotion freeze writes RIVER_DRAGONFLIES_FROZEN_TIME_S regardless of ctx.timeS
     pass.setReducedMotion(true);

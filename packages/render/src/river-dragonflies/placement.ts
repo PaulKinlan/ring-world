@@ -227,6 +227,22 @@ export interface RiverDragonfliesScratch {
   /** Preallocated index arrays for zero-alloc distance selection. */
   readonly sortIdx: Int32Array;
   readonly sortDistSq: Float32Array;
+  /** Preallocated return slot so packRiverDragonfliesInto performs 0 heap allocations. */
+  readonly result: PackRiverDragonfliesResult;
+  cacheSeed: bigint | number;
+  cacheCirc: number;
+  cacheWidth: number;
+  cacheEnds: string;
+  cacheBands: number;
+  cacheGen: string;
+  cacheCond: string;
+  cacheGroundSeed: bigint | number;
+  cacheGroundCirc: number;
+  cacheGroundWidth: number;
+  cacheGroundEnds: string;
+  cacheGroundBands: number;
+  cacheGroundGen: string;
+  cacheGroundCond: string;
 }
 
 export function createRiverDragonfliesScratch(): RiverDragonfliesScratch {
@@ -259,6 +275,21 @@ export function createRiverDragonfliesScratch(): RiverDragonfliesScratch {
     cacheValid: false,
     sortIdx: new Int32Array(MAX_CACHED_DRAGONFLIES),
     sortDistSq: new Float32Array(MAX_CACHED_DRAGONFLIES),
+    result: { visibleCount: 0, cacheHit: false, skipReason: 'none' },
+    cacheSeed: 0,
+    cacheCirc: Number.NaN,
+    cacheWidth: Number.NaN,
+    cacheEnds: '',
+    cacheBands: 0,
+    cacheGen: '',
+    cacheCond: '',
+    cacheGroundSeed: 0,
+    cacheGroundCirc: Number.NaN,
+    cacheGroundWidth: Number.NaN,
+    cacheGroundEnds: '',
+    cacheGroundBands: 0,
+    cacheGroundGen: '',
+    cacheGroundCond: '',
   };
 }
 
@@ -268,16 +299,40 @@ export interface PackRiverDragonfliesResult {
   skipReason: RiverDragonfliesSkipReason;
 }
 
-function ringCacheKey(ring: RingSpec): string {
-  return [
-    ring.seed.toString(),
-    ring.circumferenceM,
-    ring.widthM,
-    ring.ends ?? '',
-    ring.bands ?? 0,
-    ring.generator ?? '',
-    ring.condition ?? '',
-  ].join('|');
+function matchesRingCellCache(scratch: RiverDragonfliesScratch, ring: RingSpec): boolean {
+  return (
+    scratch.cacheSeed === ring.seed &&
+    scratch.cacheCirc === ring.circumferenceM &&
+    scratch.cacheWidth === ring.widthM &&
+    scratch.cacheEnds === (ring.ends ?? '') &&
+    scratch.cacheBands === (ring.bands ?? 0) &&
+    scratch.cacheGen === (ring.generator ?? '') &&
+    scratch.cacheCond === (ring.condition ?? '')
+  );
+}
+
+function matchesRingGroundCache(scratch: RiverDragonfliesScratch, ring: RingSpec): boolean {
+  return (
+    scratch.cacheGroundSeed === ring.seed &&
+    scratch.cacheGroundCirc === ring.circumferenceM &&
+    scratch.cacheGroundWidth === ring.widthM &&
+    scratch.cacheGroundEnds === (ring.ends ?? '') &&
+    scratch.cacheGroundBands === (ring.bands ?? 0) &&
+    scratch.cacheGroundGen === (ring.generator ?? '') &&
+    scratch.cacheGroundCond === (ring.condition ?? '')
+  );
+}
+
+function writePackResult(
+  scratch: RiverDragonfliesScratch,
+  visibleCount: number,
+  cacheHit: boolean,
+  skipReason: RiverDragonfliesSkipReason,
+): PackRiverDragonfliesResult {
+  scratch.result.visibleCount = visibleCount;
+  scratch.result.cacheHit = cacheHit;
+  scratch.result.skipReason = skipReason;
+  return scratch.result;
 }
 
 /**
@@ -292,9 +347,8 @@ export function resolveRiverDragonfliesAglM(
   scratch: RiverDragonfliesScratch,
   heightSampler: RiverDragonfliesHeightSampler = defaultRiverDragonfliesHeightSampler,
 ): number {
-  const key = ringCacheKey(ring);
   const circumferenceM = ring.circumferenceM;
-  let needsGroundProbe = !scratch.cacheCamGroundValid || scratch.cacheKey !== key;
+  let needsGroundProbe = !scratch.cacheCamGroundValid || !matchesRingGroundCache(scratch, ring);
   if (!needsGroundProbe && Number.isFinite(circumferenceM) && circumferenceM > 0) {
     const ds = wrapDeltaS(scratch.cacheCamGroundS, camAbsS, circumferenceM);
     const du = camU - scratch.cacheCamGroundU;
@@ -308,6 +362,13 @@ export function resolveRiverDragonfliesAglM(
     scratch.cacheCamGroundS = camAbsS;
     scratch.cacheCamGroundU = camU;
     scratch.cacheCamGroundValid = true;
+    scratch.cacheGroundSeed = ring.seed;
+    scratch.cacheGroundCirc = ring.circumferenceM;
+    scratch.cacheGroundWidth = ring.widthM;
+    scratch.cacheGroundEnds = ring.ends ?? '';
+    scratch.cacheGroundBands = ring.bands ?? 0;
+    scratch.cacheGroundGen = ring.generator ?? '';
+    scratch.cacheGroundCond = ring.condition ?? '';
   }
   return camHM - scratch.cacheCamGroundH;
 }
@@ -329,17 +390,17 @@ export function packRiverDragonfliesInto(
 ): PackRiverDragonfliesResult {
   const staticSkip = riverDragonfliesStaticSkipReason(ring, enabled);
   if (staticSkip !== 'none') {
-    return { visibleCount: 0, cacheHit: false, skipReason: staticSkip };
+    return writePackResult(scratch, 0, false, staticSkip);
   }
 
   const aglM = resolveRiverDragonfliesAglM(ring, camAbsS, camU, camHM, scratch, heightSampler);
   if (!Number.isFinite(aglM) || aglM > RIVER_DRAGONFLIES_MAX_AGL_M) {
-    return { visibleCount: 0, cacheHit: true, skipReason: 'high-altitude' };
+    return writePackResult(scratch, 0, true, 'high-altitude');
   }
 
   const circumferenceM = ring.circumferenceM;
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
-    return { visibleCount: 0, cacheHit: false, skipReason: 'no-riverbanks' };
+    return writePackResult(scratch, 0, false, 'no-riverbanks');
   }
 
   const cellsAround = Math.max(1, Math.round(circumferenceM / RIVER_DRAGONFLIES_CELL_M));
@@ -347,16 +408,21 @@ export function packRiverDragonfliesInto(
   const wrappedCamS = floorMod(camAbsS, circumferenceM);
   const camCellS = Math.floor(wrappedCamS / actualCellS);
   const camCellU = Math.floor(camU / RIVER_DRAGONFLIES_CELL_M);
-  const key = ringCacheKey(ring);
 
   const cacheHit =
     scratch.cacheValid &&
-    scratch.cacheKey === key &&
+    matchesRingCellCache(scratch, ring) &&
     scratch.cacheCellS === camCellS &&
     scratch.cacheCellU === camCellU;
 
   if (!cacheHit) {
-    scratch.cacheKey = key;
+    scratch.cacheSeed = ring.seed;
+    scratch.cacheCirc = ring.circumferenceM;
+    scratch.cacheWidth = ring.widthM;
+    scratch.cacheEnds = ring.ends ?? '';
+    scratch.cacheBands = ring.bands ?? 0;
+    scratch.cacheGen = ring.generator ?? '';
+    scratch.cacheCond = ring.condition ?? '';
     scratch.cacheCellS = camCellS;
     scratch.cacheCellU = camCellU;
     scratch.cacheValid = true;
@@ -498,7 +564,7 @@ export function packRiverDragonfliesInto(
   }
 
   if (scratch.recordCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-riverbanks' };
+    return writePackResult(scratch, 0, cacheHit, 'no-riverbanks');
   }
 
   const maxR = RIVER_DRAGONFLIES_MAX_RADIUS_M;
@@ -518,7 +584,7 @@ export function packRiverDragonfliesInto(
   }
 
   if (candidateCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-riverbanks' };
+    return writePackResult(scratch, 0, cacheHit, 'no-riverbanks');
   }
 
   const cap = RIVER_DRAGONFLIES_CAPS[quality];
@@ -576,5 +642,5 @@ export function packRiverDragonfliesInto(
     packed[base + 11] = 0;
   }
 
-  return { visibleCount, cacheHit, skipReason: 'none' };
+  return writePackResult(scratch, visibleCount, cacheHit, 'none');
 }

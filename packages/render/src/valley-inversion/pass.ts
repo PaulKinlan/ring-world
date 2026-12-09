@@ -489,16 +489,23 @@ export class ValleyInversionPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(VALLEY_INVERSION_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
-    } finally {
       try {
-        pass?.end();
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.draw(VALLEY_INVERSION_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
       } finally {
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        pass.end();
       }
+    } finally {
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     }
 
     this.#stats.drawCalls = 1;

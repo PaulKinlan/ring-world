@@ -35,7 +35,7 @@ describe('pluggable world generators: salt-flats-v1 & cloud-forest-v1 (#2219)', 
   const openBase = ringSpecFromName('uyuni-roraima', { ringClass: 'bishop' }).spec;
   const cylinderBase = ringSpecFromName('uyuni-roraima', cylinderPresets.islandThree).spec;
 
-  it('registers salt-flats-v1 & cloud-forest-v1 alongside all built-in generators (18 total) and dispatches live', () => {
+  it('registers salt-flats-v1 & cloud-forest-v1 alongside all built-in generators and dispatches live', () => {
     const ids = listWorldGenerators().map((g) => g.id);
     expect(ids.length).toBeGreaterThanOrEqual(17);
     for (const expected of [
