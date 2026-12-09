@@ -117,7 +117,7 @@ function ensureStyles(doc: Document): void {
 .aw-st-root {
   position: fixed;
   left: 50%;
-  bottom: 14px;
+  bottom: 68px;
   transform: translateX(-50%);
   z-index: 23;
   display: flex;
@@ -127,6 +127,9 @@ function ensureStyles(doc: Document): void {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
   pointer-events: none;
+}
+body:has(.aw-ui .aw-p-audio-captions:not([hidden]):not(:empty)) .aw-st-root {
+  bottom: 106px;
 }
 body:has(.aw-ui.aw-clean) .aw-st-root {
   display: none;

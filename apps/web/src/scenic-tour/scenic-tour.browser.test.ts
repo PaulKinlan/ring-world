@@ -56,9 +56,21 @@ describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', (
     expect(styleEl).not.toBeNull();
 
     if (!root) throw new Error('expected scenic-tour root');
-    // Bottom-center positioning stays clear of .aw-bottom-left (mode/time) and top-right panels.
+    // Bottom-center positioning clears .aw-toast (`bottom: 24px`, e.g. Fly mode toast on O'Neill
+    // launch) at `bottom: 68px`, and shifts to `106px` when audio captions are active.
     const rect = root.getBoundingClientRect();
     expect(rect.left + rect.width * 0.5).toBeCloseTo(window.innerWidth * 0.5, -1);
+    expect(getComputedStyle(root).bottom).toBe('68px');
+
+    const capHud = document.createElement('div');
+    capHud.className = 'aw-ui';
+    const capEl = document.createElement('div');
+    capEl.className = 'aw-p-audio-captions';
+    capEl.textContent = 'Wind rising';
+    capHud.appendChild(capEl);
+    document.body.appendChild(capHud);
+    expect(getComputedStyle(root).bottom).toBe('106px');
+    capHud.remove();
 
     // Play -> WASD immediately triggers player takeover pause.
     expect(ctrl.play()).toBe(true);
