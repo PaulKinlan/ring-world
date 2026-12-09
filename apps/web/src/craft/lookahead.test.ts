@@ -2,6 +2,7 @@
 import type { CraftTelemetry, GenJob, GenResult } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  attachCraftLookaheadRenderBridge,
   CRAFT_PREFETCH_MAX_PER_TICK,
   CraftPrefetchController,
   type CraftPrefetchPool,
@@ -185,5 +186,65 @@ describe('CraftPrefetchController (#1101)', () => {
     expect(ctrl.stats.inFlight).toBe(0);
     ctrl.sync(pool, 'ring-x', [], false);
     expect(ctrl.sync(pool, 'ring-x', [req0], true)).toBe(1);
+  });
+
+  it('isolates throwing pool.cancel()/submit() in sync(), guards non-array requests/null keys, and isolates throwing bridge targets', () => {
+    let nextId = 1;
+    let cancelAttempts = 0;
+    const pool: CraftPrefetchPool = {
+      submit(job) {
+        const id = nextId++;
+        if (job.kind === 'genTile' && job.key.ts === 99) {
+          throw new Error('submit boom');
+        }
+        return {
+          id,
+          result: new Promise<GenResult>(() => {}),
+        };
+      },
+      cancel() {
+        cancelAttempts++;
+        throw new Error('sync cancel boom');
+      },
+    };
+    const ctrl = new CraftPrefetchController();
+    const reqA = { key: { level: 3, ts: 1, tu: 0 }, forwardM: 100 };
+    const reqB = { key: { level: 3, ts: 2, tu: 0 }, forwardM: 200 };
+    const reqThrow = { key: { level: 3, ts: 99, tu: 0 }, forwardM: 300 };
+    expect(ctrl.sync(pool, 'ring-g', [reqA, reqB], true)).toBe(2);
+
+    // Non-array requests and null markResident key do not crash.
+    expect(() => ctrl.markResident('ring-g', null as never)).not.toThrow();
+    expect(() => ctrl.sync(pool, 'ring-g', null as never, true)).not.toThrow();
+    expect(ctrl.stats.inFlight).toBe(0);
+
+    // Throwing pool.cancel() during corridor shift and throwing pool.submit() stay isolated.
+    expect(ctrl.sync(pool, 'ring-g', [reqA], true)).toBe(1);
+    expect(ctrl.sync(pool, 'ring-g', [reqThrow, reqB], true)).toBe(1);
+    expect(cancelAttempts).toBeGreaterThanOrEqual(2);
+    expect(ctrl.stats.inFlight).toBe(1);
+
+    // attachCraftLookaheadRenderBridge guards nullish scope/target and throwing target consumer.
+    expect(() => attachCraftLookaheadRenderBridge(null as never, null as never)()).not.toThrow();
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const detach = attachCraftLookaheadRenderBridge(
+      {
+        addEventListener(_t, fn) {
+          listeners.push(fn);
+        },
+        removeEventListener() {
+          throw new Error('detach fault');
+        },
+      },
+      {
+        setCraftLookaheadTelemetry() {
+          throw new Error('target fault');
+        },
+      },
+    );
+    expect(() =>
+      listeners[0]?.({ data: { type: 'setRing', spec: {} } } as MessageEvent),
+    ).not.toThrow();
+    expect(() => detach()).not.toThrow();
   });
 });

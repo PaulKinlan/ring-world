@@ -241,4 +241,33 @@ describe('web/craft/soundscape-bridge — resolveCraftSoundscape (#331)', () => 
     expect(nanSafe.waterSkimProximity).toBe(0);
     expect(nanSafe.waterSkimFlow).toBe(0);
   });
+
+  it('guards nullish input, extreme horizontal velocity overflow, and throwing computeCraftAirspeedFactor', () => {
+    const nullRes = resolveCraftSoundscape(null as never);
+    expect(nullRes.speedMps).toBe(0);
+    expect(nullRes.craftAirspeed).toBe(0);
+    expect(nullRes.groundedOverride).toBeUndefined();
+
+    const extremeRes = resolveCraftSoundscape({
+      craft: makeCraft({
+        tier: 'ship',
+        mounted: true,
+        speedMps: 100,
+        velS: 1.5e308,
+        velU: 1.5e308,
+        airDensity: 1,
+      }),
+      poseSpeedMps: 50,
+      poseHorizontalSpeedMps: 40,
+      surfaceAirDensity: 1,
+      airThicknessM: 30_000,
+      heightM: 100,
+      computeCraftAirspeedFactor: () => {
+        throw new Error('airspeed factor fault');
+      },
+    });
+    expect(Number.isFinite(extremeRes.horizontalSpeedMps)).toBe(true);
+    expect(extremeRes.horizontalSpeedMps).toBe(40);
+    expect(extremeRes.craftAirspeed).toBe(0);
+  });
 });

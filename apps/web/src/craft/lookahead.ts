@@ -124,7 +124,7 @@ export class CraftPrefetchController {
 
   /** Marks a tile as already resident (e.g. uploaded by TerrainPass) so prefetch skips it. */
   markResident(ringKey: RingKey, key: TileKey): void {
-    if (this.#ringKey !== ringKey) return;
+    if (this.#ringKey !== ringKey || !key || typeof key !== 'object') return;
     if (this.#completed.size >= 512) this.#completed.clear();
     this.#completed.add(tileKeyString(key));
   }
@@ -146,7 +146,7 @@ export class CraftPrefetchController {
       }
       return 0;
     }
-    if (requests.length === 0) {
+    if (!Array.isArray(requests) || requests.length === 0) {
       if (this.#inFlight.size > 0) this.reset(pool);
       return 0;
     }
@@ -159,14 +159,18 @@ export class CraftPrefetchController {
     this.#wantedScratch.clear();
     for (let i = 0; i < requests.length; i++) {
       const r = requests[i];
-      if (r) this.#wantedScratch.add(tileKeyString(r.key));
+      if (r?.key && typeof r.key === 'object') this.#wantedScratch.add(tileKeyString(r.key));
     }
 
     // Cancel any in-flight prefetch that fell outside the current forward corridor.
     for (const [k, req] of this.#inFlight) {
       if (!this.#wantedScratch.has(k)) {
         req.cancelled = true;
-        pool.cancel(req.id);
+        try {
+          pool.cancel(req.id);
+        } catch {
+          // Isolate throwing cancel() implementations so remaining stale entries still clear.
+        }
         this.#inFlight.delete(k);
         this.#cancelled++;
       }
@@ -181,19 +185,25 @@ export class CraftPrefetchController {
       i++
     ) {
       const req = requests[i];
-      if (!req) continue;
+      if (!req?.key || typeof req.key !== 'object') continue;
       const k = tileKeyString(req.key);
       if (this.#completed.has(k) || this.#inFlight.has(k)) continue;
 
       const fwd = Number.isFinite(req.forwardM) ? Math.max(0, req.forwardM) : 0;
       const priority = CRAFT_PREFETCH_JOB_PRIORITY + fwd * 0.01;
-      const submitted = pool.submit({ kind: 'genTile', ringKey, key: req.key }, priority);
+      let submitted: { id: number; result: Promise<GenResult> } | null = null;
+      try {
+        submitted = pool.submit({ kind: 'genTile', ringKey, key: req.key }, priority);
+      } catch {
+        submitted = null;
+      }
+      if (!submitted || typeof submitted !== 'object') continue;
       const entry: PendingPrefetch = { id: submitted.id, ringKey, cancelled: false };
       this.#inFlight.set(k, entry);
       this.#submitted++;
       dispatched++;
 
-      void submitted.result.then(
+      void Promise.resolve(submitted.result).then(
         (res) => {
           if (entry.cancelled || this.#ringKey !== entry.ringKey) return;
           if (this.#inFlight.get(k) === entry) {
@@ -237,16 +247,28 @@ export function attachCraftLookaheadRenderBridge(
   scope: CraftLookaheadMessageScope,
   target: CraftLookaheadTelemetryTarget,
 ): () => void {
+  if (!scope || typeof scope.addEventListener !== 'function' || !target) {
+    return () => {};
+  }
   const onMessage = (ev: MessageEvent): void => {
-    if (!isMessage(ev.data)) return;
-    if (ev.data.type === 'setCraftState') {
-      target.setCraftLookaheadTelemetry(ev.data);
-    } else if (ev.data.type === 'setRing') {
-      target.setCraftLookaheadTelemetry(null);
+    const data = ev?.data;
+    if (!isMessage(data)) return;
+    try {
+      if (data.type === 'setCraftState') {
+        target.setCraftLookaheadTelemetry(data);
+      } else if (data.type === 'setRing') {
+        target.setCraftLookaheadTelemetry(null);
+      }
+    } catch {
+      // Isolate telemetry consumer errors from worker message dispatch.
     }
   };
   scope.addEventListener('message', onMessage);
   return () => {
-    scope.removeEventListener?.('message', onMessage);
+    try {
+      scope.removeEventListener?.('message', onMessage);
+    } catch {
+      // Ignore teardown faults on mocked scopes.
+    }
   };
 }

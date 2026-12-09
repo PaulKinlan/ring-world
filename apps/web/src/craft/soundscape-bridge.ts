@@ -73,6 +73,17 @@ export interface CraftSoundscapeResolution {
  * or craft controllers into the initial boot bundle.
  */
 export function resolveCraftSoundscape(input: CraftSoundscapeInput): CraftSoundscapeResolution {
+  if (!input || typeof input !== 'object') {
+    return {
+      speedMps: 0,
+      horizontalSpeedMps: 0,
+      craftAirspeed: 0,
+      waterSkimProximity: 0,
+      waterSkimFlow: 0,
+      groundedOverride: undefined,
+      resetFootstepCadence: false,
+    };
+  }
   const poseSpeed = safeNonNeg(input.poseSpeedMps);
   const poseHoriz = safeNonNeg(input.poseHorizontalSpeedMps ?? poseSpeed);
   const surfaceDensity = safeNonNeg(input.surfaceAirDensity);
@@ -82,10 +93,11 @@ export function resolveCraftSoundscape(input: CraftSoundscapeInput): CraftSounds
   const craft = input.craft && input.craft.tier !== 'none' ? input.craft : undefined;
   const speedMps =
     craft && Number.isFinite(craft.speedMps) ? Math.max(0, craft.speedMps) : poseSpeed;
-  const horizontalSpeedMps =
+  const rawHoriz =
     craft && Number.isFinite(craft.velS) && Number.isFinite(craft.velU)
       ? Math.hypot(craft.velS, craft.velU)
       : poseHoriz;
+  const horizontalSpeedMps = Number.isFinite(rawHoriz) ? rawHoriz : poseHoriz;
 
   const hasAtmosphereSlab = surfaceDensity > 0 && airThicknessM > 0 && heightM < airThicknessM;
   const altFrac = hasAtmosphereSlab ? clamp01(heightM / airThicknessM) : 1;
@@ -101,10 +113,14 @@ export function resolveCraftSoundscape(input: CraftSoundscapeInput): CraftSounds
       : 0;
   const localAirScale = hasAtmosphereSlab ? lidScale * densityScale : 0;
 
-  const baseAirspeed =
-    localAirScale > 0 && input.computeCraftAirspeedFactor
-      ? clamp01(input.computeCraftAirspeedFactor(speedMps))
-      : 0;
+  let baseAirspeed = 0;
+  if (localAirScale > 0 && typeof input.computeCraftAirspeedFactor === 'function') {
+    try {
+      baseAirspeed = clamp01(input.computeCraftAirspeedFactor(speedMps));
+    } catch {
+      baseAirspeed = 0;
+    }
+  }
 
   let craftAirspeed = 0;
   let waterSkimProximity = 0;
