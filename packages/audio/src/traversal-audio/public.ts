@@ -1,0 +1,37 @@
+// Public surface of `packages/audio/src/traversal-audio/`.
+export { TraversalAudioEngine } from './engine.ts';
+export {
+  type StartTraversalAudioOptions,
+  startTraversalAudio,
+  type TraversalAudioHandle,
+} from './start.ts';
+export {
+  advanceTraversalCadence,
+  createTraversalCadence,
+  DEFAULT_TRAVERSAL_AUDIO_PARAMS,
+  emptyTraversalAudioParams,
+  isTraversalMode,
+  isTraversalSurface,
+  mergeTraversalAudioParams,
+  resolveTraversalSurfaceId,
+  sanitizeTraversalAudioParams,
+  sanitizeTraversalTrigger,
+  strideLengthForSpeedMps,
+  TRAVERSAL_AUDIO_PROCESSOR_NAME,
+  TRAVERSAL_JUMP_UP_SPEED_MPS,
+  TRAVERSAL_LAND_DOWN_SPEED_MPS,
+  TRAVERSAL_MIN_WALK_SPEED_MPS,
+  TRAVERSAL_MODES,
+  TRAVERSAL_SPEED_BANDS_MPS,
+  TRAVERSAL_STRIDE_PAN,
+  TRAVERSAL_SURFACES,
+  TRAVERSAL_VACUUM_DENSITY_CUTOFF,
+  type TraversalAudioParams,
+  type TraversalAudioStats,
+  type TraversalCadenceInput,
+  type TraversalCadenceState,
+  type TraversalImpulseKind,
+  type TraversalImpulseTrigger,
+  type TraversalMode,
+  type TraversalSurface,
+} from './types.ts';
