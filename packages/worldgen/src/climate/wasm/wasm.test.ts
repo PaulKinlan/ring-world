@@ -8,6 +8,8 @@ import {
   getClimateKernelWasmModule,
   isClimateWasmAvailable,
   setClimateWasmDisabledForTest,
+  tryBuildClimateGridWasm,
+  trySampleClimateWasm,
 } from './index.ts';
 
 describe('worldgen/climate WAT/WASM kernel (#1479)', () => {
@@ -141,5 +143,77 @@ describe('worldgen/climate WAT/WASM kernel (#1479)', () => {
     expect(mGridW.normalisedMs).toBeLessThan(50);
     // Real climateInto per-sample WASM budget: < 200 ns; 10x CI cap 2000 ns (AGENTS.md Rule 9)
     expect(nsW).toBeLessThan(2000);
+  });
+
+  it('rejects malformed build/sample inputs before the kernel instead of trapping (#1644)', () => {
+    setClimateWasmDisabledForTest(false);
+    const ctx = ringContext(ringSpecFromName('climate-wasm-harden', presets.small).spec);
+    const g = ringClimate(ctx);
+    const k = { landKeep: 0.9, seaKeep: 0.9, landMeanK: 0.95, seaMeanK: 0.95, perLength: 1 };
+    type Ctx = typeof ctx;
+    type K = typeof k;
+
+    // Build: nullish ctx, bad wind sign, missing or non-finite step constants.
+    expect(tryBuildClimateGridWasm(null as unknown as Ctx, g.ns, g.nu, 1, k, k, 1)).toBeNull();
+    expect(tryBuildClimateGridWasm(ctx, g.ns, g.nu, 0 as 1, k, k, 1)).toBeNull();
+    expect(tryBuildClimateGridWasm(ctx, g.ns, g.nu, 1, null as unknown as K, k, 1)).toBeNull();
+    for (const field of ['landKeep', 'seaKeep', 'landMeanK', 'seaMeanK', 'perLength'] as const) {
+      const bad = { ...k, [field]: Number.NaN };
+      expect(tryBuildClimateGridWasm(ctx, g.ns, g.nu, 1, bad, k, 1)).toBeNull();
+      expect(tryBuildClimateGridWasm(ctx, g.ns, g.nu, 1, k, bad, 1)).toBeNull();
+    }
+    // A huge (finite) builder skew makes row y overflow the kernel's i32 floor: refused up front.
+    expect(
+      tryBuildClimateGridWasm({ ...ctx, builderSkew: 1e300 }, g.ns, g.nu, 1, k, k, 1),
+    ).toBeNull();
+    expect(
+      tryBuildClimateGridWasm({ ...ctx, builderSkew: -1e300 }, g.ns, g.nu, 1, k, k, 1),
+    ).toBeNull();
+    // ... and ringClimate on such a context falls back to the TypeScript build, staying finite.
+    const skewed = ringClimate({ ...ctx, builderSkew: 1e300 });
+    expect(skewed.rain.every((v) => Number.isFinite(v))).toBe(true);
+    // A valid build still goes through the kernel afterwards.
+    expect(tryBuildClimateGridWasm(ctx, g.ns, g.nu, 1, k, k, 1)).not.toBeNull();
+
+    // Sample: nullish grid/out, non-Float32Array grids, missing noiseOctaves.
+    const out = createClimateSample();
+    type G = typeof g;
+    expect(trySampleClimateWasm(null as unknown as G, 0, 0.2, 0, out)).toBe(false);
+    expect(trySampleClimateWasm(g, 0, 0.2, 0, null as unknown as typeof out)).toBe(false);
+    expect(
+      trySampleClimateWasm(
+        { ...g, heightM: Array.from(g.heightM) as unknown as Float32Array },
+        0,
+        0.2,
+        0,
+        out,
+      ),
+    ).toBe(false);
+    expect(
+      trySampleClimateWasm(
+        { ...g, rain: new Float64Array(g.rain) as unknown as Float32Array },
+        0,
+        0.2,
+        0,
+        out,
+      ),
+    ).toBe(false);
+    expect(
+      trySampleClimateWasm({ ...g, noiseOctaves: undefined } as unknown as G, 0, 0.2, 0, out),
+    ).toBe(false);
+    expect(out).toEqual(createClimateSample());
+
+    // Valid sampling is unaffected and matches the pure-TypeScript path bit-for-bit.
+    const want = createClimateSample();
+    expect(trySampleClimateWasm(g, ctx.waterLevelM, 0.37, -0.4, out)).toBe(true);
+    climateInto(ctx, 0.37, -0.4, want);
+    expect(out).toEqual(want);
+    setClimateWasmDisabledForTest(true);
+    try {
+      const ctxT = ringContext(ctx.spec);
+      expect(climateInto(ctxT, 0.37, -0.4, createClimateSample())).toEqual(want);
+    } finally {
+      setClimateWasmDisabledForTest(false);
+    }
   });
 });

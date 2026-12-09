@@ -16,7 +16,11 @@ import {
   RECHARGE_LENGTH_M,
   ringClimate,
 } from './climate.ts';
-import { tryBuildClimateGridWasm, trySampleClimateWasm } from './wasm/index.ts';
+import {
+  setClimateWasmDisabledForTest,
+  tryBuildClimateGridWasm,
+  trySampleClimateWasm,
+} from './wasm/index.ts';
 
 const ctxFor = (name: string, overrides = presets.small) =>
   ringContext(ringSpecFromName(name, overrides).spec);
@@ -372,5 +376,164 @@ describe('climate fields', () => {
         fullOut,
       ),
     ).toThrow(RangeError);
+  });
+
+  it('keeps valid-input climate bits unchanged on both the WASM and TypeScript paths (#1644)', () => {
+    // FNV-1a over the float64 bits of grids and samples for every preset. The digest was
+    // taken on main before the #1644 guards and must not move: guards only add early-outs.
+    const bits = new Float64Array(1);
+    const bytes = new Uint8Array(bits.buffer);
+    let hash = 0x811c9dc5;
+    const put = (x: number) => {
+      bits[0] = x;
+      for (let b = 0; b < 8; b++) hash = Math.imul(hash ^ (bytes[b] as number), 0x01000193);
+    };
+    for (const disabled of [false, true]) {
+      setClimateWasmDisabledForTest(disabled);
+      try {
+        for (const [name, overrides] of Object.entries(presets)) {
+          const ctx = ctxFor(`climate-pin-${name}`, overrides);
+          const g = ringClimate(ctx);
+          for (let i = 0; i < g.rain.length; i += 7) {
+            put(g.rain[i] as number);
+            put(g.heightM[i] as number);
+          }
+          put(g.seaLevelTempC);
+          put(g.windSign);
+          put(g.noiseOctaves.firstPeriodX);
+          const c = createClimateSample();
+          for (let k = 0; k < 256; k++) {
+            const s = ((k * 0.6180339887) % 1.3) - 0.15;
+            const u = ((k * 0.414213562) % 2.4) - 1.2;
+            climateInto(ctx, s, u, c);
+            put(c.rainMm);
+            put(c.tempC);
+            put(c.wetness);
+            climateInto(ctx, s, u, c, (k % 50) * 37 - 300);
+            put(c.rainMm);
+            put(c.tempC);
+            put(c.wetness);
+          }
+        }
+      } finally {
+        setClimateWasmDisabledForTest(false);
+      }
+    }
+    const h = new Float32Array([-50, 10, 400, 1200, -5, 30, 2500, 80, -200, 15]);
+    for (const ws of [1, -1] as const) {
+      const out = new Float64Array(h.length);
+      const q = new Float64Array(h.length);
+      marchRow(h, ws, 0, 30_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out, q);
+      for (const v of out) put(v);
+      for (const v of q) put(v);
+      marchAcross(h, 0.7, 0, 30_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out);
+      for (const v of out) put(v);
+    }
+    expect((hash >>> 0).toString(16)).toBe('4e5484dc');
+  });
+
+  it('guards malformed contexts, specs, outputs and march buffers without touching valid paths (#1644)', () => {
+    const ctx = ctxFor('climate-harden');
+    const g = ringClimate(ctx);
+
+    // 1. ringClimate rejects malformed contexts on a cache miss instead of building NaN grids.
+    expect(() => ringClimate(null as unknown as typeof ctx)).toThrow(RangeError);
+    expect(() => ringClimate({} as unknown as typeof ctx)).toThrow(RangeError);
+    expect(() => ringClimate({ ...ctx, spec: null } as unknown as typeof ctx)).toThrow(RangeError);
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => ringClimate({ ...ctx, waterLevelM: bad })).toThrow(RangeError);
+    }
+    for (const bad of [Number.NaN, Number.NEGATIVE_INFINITY, 0, -4]) {
+      expect(() => ringClimate({ ...ctx, builderPeriodS: bad })).toThrow(RangeError);
+    }
+
+    // 2. A non-finite province period falls back to a 2-cell noise period and stays finite.
+    const nanProv = { ...ctx, provincePeriodS: Number.NaN };
+    expect(ringClimate(nanProv).noiseOctaves.firstPeriodX).toBe(2);
+    const nanProvSample = climateAt(nanProv, 0.3, 0.2);
+    expect(Number.isFinite(nanProvSample.rainMm)).toBe(true);
+    expect(Number.isFinite(nanProvSample.tempC)).toBe(true);
+    expect(Number.isFinite(nanProvSample.wetness)).toBe(true);
+    // The finite-period path is untouched: same context fields give the same grid.
+    expect(ringClimate({ ...ctx }).rain).toEqual(g.rain);
+
+    // 3. Missing light / artificial / atmosphere blocks read as working light and 1 atm.
+    const spec = ctx.spec;
+    const tempOf = (s: unknown) => ringClimate({ ...ctx, spec: s as typeof spec }).seaLevelTempC;
+    const working = {
+      ...spec,
+      light: {
+        kind: 'artificial' as const,
+        artificial: { kind: 'axis-line' as const, dayLengthS: 86_400, phase: 0, condition: 1 },
+      },
+    };
+    expect(tempOf({ ...working, light: { kind: 'artificial' } })).toBe(tempOf(working));
+    const oneAtm = { ...spec, atmosphere: { ...spec.atmosphere, density: 1 } };
+    expect(tempOf({ ...spec, atmosphere: undefined })).toBe(tempOf(oneAtm));
+    expect(tempOf({ ...spec, light: undefined })).toBe(
+      tempOf({
+        ...spec,
+        light: { kind: 'orbital', orbit: { tiltRad: 0, dayLengthS: 1, phase: 0 } },
+      }),
+    );
+
+    // 4. climateInto with a nullish/primitive out falls back to a fresh sample.
+    const want = climateAt(ctx, 0.41, -0.3);
+    for (const badOut of [null, undefined, 0]) {
+      expect(
+        climateInto(ctx, 0.41, -0.3, badOut as unknown as ReturnType<typeof createClimateSample>),
+      ).toEqual(want);
+    }
+    // -0 coordinates sample exactly like +0.
+    expect(climateAt(ctx, -0, -0)).toEqual(climateAt(ctx, 0, 0));
+
+    // 5. marchRow / marchAcross reject non-typed buffers and invalid wind signs.
+    const h = new Float32Array([10, 20, 30]);
+    const out = new Float64Array(3);
+    const asF32 = (x: unknown) => x as Float32Array;
+    const asF64 = (x: unknown) => x as Float64Array;
+    for (const bad of [
+      null,
+      undefined,
+      [10, 20, 30],
+      { length: 3 },
+      new DataView(new ArrayBuffer(24)),
+    ]) {
+      expect(() =>
+        marchRow(asF32(bad), 1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out),
+      ).toThrow(RangeError);
+      expect(() =>
+        marchRow(h, 1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, asF64(bad)),
+      ).toThrow(RangeError);
+      expect(() =>
+        marchAcross(asF32(bad), 0.5, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out),
+      ).toThrow(RangeError);
+      expect(() =>
+        marchAcross(h, 0.5, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, asF64(bad)),
+      ).toThrow(RangeError);
+    }
+    expect(() =>
+      marchRow(h, 1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out, asF64({ length: 3 })),
+    ).toThrow(RangeError);
+    for (const ws of [0, 2, Number.NaN]) {
+      expect(() =>
+        marchRow(h, ws as 1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out),
+      ).toThrow(RangeError);
+    }
+    // An explicit null qIn is treated as "not given".
+    const a = new Float64Array(3);
+    const b = new Float64Array(3);
+    marchRow(h, -1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, a);
+    marchRow(
+      h,
+      -1,
+      0,
+      20_000,
+      RAINOUT_LENGTH_M,
+      RECHARGE_LENGTH_M,
+      b,
+      null as unknown as undefined,
+    );
+    expect(Array.from(b)).toEqual(Array.from(a));
   });
 });

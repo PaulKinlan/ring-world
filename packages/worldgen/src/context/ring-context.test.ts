@@ -1,6 +1,6 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { Pcg32, seedFromName } from '@arcward/rng';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createProvinceBlend,
   evalBuilderRaw,
@@ -255,5 +255,159 @@ describe('ringContext & provinces', () => {
       3,
     );
     expect(badTileBlend.count).toBe(0);
+  });
+});
+
+describe('ringContext hardening (#1644)', () => {
+  afterEach(() => {
+    vi.doUnmock('@arcward/content');
+    vi.resetModules();
+  });
+
+  it('keeps valid-input context and province bits unchanged', () => {
+    // FNV-1a over the float64 bits of every numeric context field, palette offsets, builder
+    // terms and province blends for every preset; taken on main before the #1644 guards.
+    const bits = new Float64Array(1);
+    const bytes = new Uint8Array(bits.buffer);
+    let hash = 0x811c9dc5;
+    const put = (x: number) => {
+      bits[0] = x;
+      for (let b = 0; b < 8; b++) hash = Math.imul(hash ^ (bytes[b] as number), 0x01000193);
+    };
+    const blend = createProvinceBlend();
+    const row = { yB: 0, bands: 0 };
+    for (const [name, overrides] of Object.entries(presets)) {
+      const ctx = ringContext(ringSpecFromName(`ctx-pin-${name}`, overrides).spec);
+      const rec = ctx as unknown as Record<string, unknown>;
+      for (const key of Object.keys(rec).sort()) {
+        const v = rec[key];
+        if (typeof v === 'number') put(v);
+      }
+      for (const v of ctx.provinceCdf) put(v);
+      for (const e of ctx.provinceStyles) {
+        for (const v of e.offsetR) put(v);
+        for (const v of e.offsetG) put(v);
+        for (const v of e.offsetB) put(v);
+      }
+      for (let i = 0; i < 400; i++) {
+        const s = ((i * 0.6180339887) % 1.3) - 0.15;
+        const u = ((i * 0.414213562) % 2.4) - 1.2;
+        sampleProvinceInto(ctx, s, u, blend);
+        put(blend.dominantIndex);
+        put(blend.count);
+        put(blend.heightAmplitudeM);
+        put(blend.ridgeWeight);
+        for (const w of blend.weights) put(w);
+        evalBuilderRowTerms(ctx.builderSkew, ctx.builderBandPhase, ctx.builderBandAmp, u, row);
+        put(row.yB);
+        put(row.bands);
+        put(
+          evalBuilderRaw(
+            ctx.builderSeed,
+            ctx.builderPeriodS,
+            ctx.builderSkew,
+            ctx.builderBandPhase,
+            ctx.builderBandAmp,
+            ctx.builderOctaves,
+            s,
+            u,
+          ),
+        );
+        put(provinceBlendAt(ctx, i * 7, (i % 97) - 10, u * 1000).heightAmplitudeM);
+      }
+    }
+    expect((hash >>> 0).toString(16)).toBe('d01045a5');
+  });
+
+  it('guards nullish builder outputs/octaves and undersized province scratch', () => {
+    const ctx = ringContext(ringSpecFromName('ctx-harden', presets.small).spec);
+    type Row = { yB: number; bands: number };
+    expect(() =>
+      evalBuilderRowTerms(
+        ctx.builderSkew,
+        ctx.builderBandPhase,
+        ctx.builderBandAmp,
+        0.3,
+        null as unknown as Row,
+      ),
+    ).not.toThrow();
+    for (const oct of [null, undefined]) {
+      expect(
+        evalBuilderRaw(
+          ctx.builderSeed,
+          ctx.builderPeriodS,
+          ctx.builderSkew,
+          ctx.builderBandPhase,
+          ctx.builderBandAmp,
+          oct as unknown as RingContext['builderOctaves'],
+          0.3,
+          0.1,
+        ),
+      ).toBe(0);
+    }
+
+    type Blend = ReturnType<typeof createProvinceBlend>;
+    const sentinel = { dominantIndex: 7, count: 3 };
+    for (const bad of [
+      { ...sentinel },
+      { ...sentinel, weights: new Float64Array(9) },
+      { ...sentinel, weights: new Float64Array(4), styleIndices: new Int32Array(9) },
+      { ...sentinel, weights: new Float64Array(9), styleIndices: new Int32Array(2) },
+    ]) {
+      expect(() => sampleProvinceInto(ctx, 0.2, 0.1, bad as unknown as Blend)).not.toThrow();
+      expect(bad.dominantIndex).toBe(7);
+      expect(bad.count).toBe(3);
+    }
+
+    // -0 coordinates blend exactly like +0; a valid scratch is still filled.
+    const a = createProvinceBlend();
+    const b = createProvinceBlend();
+    sampleProvinceInto(ctx, -0, -0, a);
+    sampleProvinceInto(ctx, 0, 0, b);
+    expect(a).toEqual(b);
+    expect(a.count).toBeGreaterThan(0);
+  });
+
+  it('rejects malformed province-style content and tolerates missing palettes', async () => {
+    const mockStyles = async (patch: (styles: Record<string, unknown>[]) => unknown[]) => {
+      vi.resetModules();
+      vi.doMock('@arcward/content', async (importOriginal) => {
+        const real = await importOriginal<typeof import('@arcward/content')>();
+        const copies = real.provinceStyles.map((st) => ({ ...st }) as Record<string, unknown>);
+        return { ...real, provinceStyles: patch(copies) };
+      });
+      return import('./ring-context.ts');
+    };
+    const spec = ringSpecFromName('ctx-content', presets.small).spec;
+
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+      const mod = await mockStyles((st) =>
+        st.map((x, i) => (i === 0 ? { ...x, drawWeight: bad } : x)),
+      );
+      expect(() => mod.ringContext(spec)).toThrow(/drawWeight/);
+    }
+    const zero = await mockStyles((st) => st.map((x) => ({ ...x, drawWeight: 0 })));
+    expect(() => zero.ringContext(spec)).toThrow(/sum to 0/);
+
+    const noPalette = await mockStyles((st) =>
+      st.map((x, i) =>
+        i === 0
+          ? { ...x, paletteOffsets: undefined }
+          : i === 1
+            ? { ...x, paletteOffsets: { sand: 5 } }
+            : x,
+      ),
+    );
+    const ctx = noPalette.ringContext(spec);
+    const sumAbs = (e: (typeof ctx.provinceStyles)[number]) =>
+      [...e.offsetR, ...e.offsetG, ...e.offsetB].reduce((acc, v) => acc + Math.abs(v), 0);
+    const first = ctx.provinceStyles.find((e) => e.data.paletteOffsets === undefined);
+    expect(first).toBeDefined();
+    expect(sumAbs(first as (typeof ctx.provinceStyles)[number])).toBe(0);
+    for (const e of ctx.provinceStyles) {
+      expect([...e.offsetR, ...e.offsetG, ...e.offsetB].every((v) => Number.isFinite(v))).toBe(
+        true,
+      );
+    }
   });
 });

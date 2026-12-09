@@ -108,15 +108,16 @@ function coarseHeightAt(ctx: RingContext, sNorm: number, uNorm: number, uAbs: nu
 function ringSeaLevelTemp(ctx: RingContext, paramSeed: number): number {
   const spec = ctx.spec;
   let t = BASE_SEA_LEVEL_TEMP_C + (toUnit(hash2(paramSeed, 1, 0)) * 14 - 6);
-  // Built light that is failing gives less heat (condition 1 working, 0 dead).
-  if (spec.light.kind === 'artificial') {
-    const cond = Number.isFinite(spec.light.artificial.condition)
-      ? clamp(spec.light.artificial.condition, 0, 1)
-      : 1;
+  // Built light that is failing gives less heat (condition 1 working, 0 dead). A missing
+  // light or artificial block (malformed spec) reads as working light.
+  if (spec.light?.kind === 'artificial') {
+    const condition = spec.light.artificial?.condition;
+    const cond = Number.isFinite(condition) ? clamp(condition as number, 0, 1) : 1;
     t -= (1 - cond) * 18;
   }
-  // Thin air holds less heat (a weak greenhouse); thick air more.
-  const density = Number.isFinite(spec.atmosphere.density) ? spec.atmosphere.density : 1;
+  // Thin air holds less heat (a weak greenhouse); thick air more. Missing air reads as 1 atm.
+  const rawDensity = spec.atmosphere?.density;
+  const density = Number.isFinite(rawDensity) ? (rawDensity as number) : 1;
   t += clamp((density - 1) * 6, -10, 8);
   return t;
 }
@@ -167,6 +168,11 @@ function stepK(cellM: number, rainoutM: number, rechargeM: number): StepK {
 
 /** Rain factor of the last {@link stepCell}. */
 let stepRain = 0;
+
+/** True for a numeric typed array (not a DataView, plain object or nullish value). */
+function isNumericArray(x: unknown): x is Float32Array | Float64Array {
+  return ArrayBuffer.isView(x) && !(x instanceof DataView);
+}
 
 /**
  * Carry air with moisture `qIn` across one cell of height `h` (upwind cell `hUp`);
@@ -276,6 +282,15 @@ export function marchRow(
   out: Float64Array,
   qIn?: Float64Array,
 ): void {
+  if (!isNumericArray(heights) || !isNumericArray(out)) {
+    throw new RangeError('climate: marchRow heights and out must be typed arrays');
+  }
+  if (qIn !== undefined && qIn !== null && !isNumericArray(qIn)) {
+    throw new RangeError('climate: marchRow qIn must be a typed array when given');
+  }
+  if (windSign !== 1 && windSign !== -1) {
+    throw new RangeError(`climate: windSign (${windSign}) must be 1 or -1`);
+  }
   if (heights.length === 0) return;
   if (!Number.isFinite(waterM)) {
     throw new RangeError(`climate: waterM (${waterM}) must be finite`);
@@ -342,6 +357,9 @@ export function marchAcross(
   rechargeM: number,
   out: Float64Array,
 ): void {
+  if (!isNumericArray(heights) || !isNumericArray(out)) {
+    throw new RangeError('climate: marchAcross heights and out must be typed arrays');
+  }
   const nu = heights.length;
   if (nu === 0) return;
   if (!Number.isFinite(qCentre) || !Number.isFinite(waterM)) {
@@ -374,6 +392,19 @@ function blurRowsOnce(src: Float32Array, dst: Float32Array, ns: number, nu: numb
 export function ringClimate(ctx: RingContext): RingClimate {
   const hit = climates.get(ctx);
   if (hit) return hit;
+
+  // Cache misses only: a malformed context fails loudly instead of building a NaN grid.
+  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('ringClimate: ctx must be a RingContext built by ringContext()');
+  }
+  if (!Number.isFinite(ctx.waterLevelM)) {
+    throw new RangeError(`ringClimate: waterLevelM (${ctx.waterLevelM}) must be finite`);
+  }
+  if (!Number.isFinite(ctx.builderPeriodS) || ctx.builderPeriodS <= 0) {
+    throw new RangeError(
+      `ringClimate: builderPeriodS (${ctx.builderPeriodS}) must be finite and > 0`,
+    );
+  }
 
   const climateSeed64 = deriveSeed(deriveSeed(ctx.spec.seed, 'worldgen', ctx.spec.gen), 'climate');
   const paramSeed = seed32(deriveSeed(climateSeed64, 'params'));
@@ -448,7 +479,10 @@ export function ringClimate(ctx: RingContext): RingClimate {
     octaves: 2,
     lacunarity: 2,
     gain: 0.5,
-    firstPeriodX: Math.max(2, Math.round(ctx.provincePeriodS / 2)),
+    // A non-finite province period (malformed context) falls back to the 2-cell minimum.
+    firstPeriodX: Number.isFinite(ctx.provincePeriodS)
+      ? Math.max(2, Math.round(ctx.provincePeriodS / 2))
+      : 2,
     firstPeriodY: 0,
   };
   const out: RingClimate = {
@@ -493,9 +527,11 @@ export function climateInto(
   ctx: RingContext,
   sNorm: number,
   uNorm: number,
-  out: ClimateSample,
+  outArg: ClimateSample,
   groundM?: number,
 ): ClimateSample {
+  // A missing output object falls back to a fresh sample (allocates only on that misuse).
+  const out = outArg !== null && typeof outArg === 'object' ? outArg : createClimateSample();
   if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
     throw new RangeError(`climateInto: sNorm=${sNorm} uNorm=${uNorm} must be finite`);
   }

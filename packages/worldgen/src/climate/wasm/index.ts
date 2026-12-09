@@ -10,6 +10,24 @@ import { CLIMATE_KERNEL_WASM_B64 } from './bytes.ts';
 const GRADIENTS = 256;
 const MAX_GRID_S = 1024;
 const MAX_GRID_U = 25;
+/** Largest |row y| handed to the kernel: far inside i32 range after 4x octave scaling. */
+const MAX_KERNEL_ROW_Y = 0x0100_0000;
+
+function isFiniteStep(k: ClimateStepConstants | null | undefined): boolean {
+  return (
+    k !== null &&
+    typeof k === 'object' &&
+    Number.isFinite(k.landKeep) &&
+    Number.isFinite(k.seaKeep) &&
+    Number.isFinite(k.landMeanK) &&
+    Number.isFinite(k.seaMeanK) &&
+    Number.isFinite(k.perLength)
+  );
+}
+
+function isF32Grid(x: unknown): x is Float32Array {
+  return x instanceof Float32Array;
+}
 
 // xxHash32 constants matching @arcward/rng & @arcward/noise bit-for-bit.
 const P2 = 0x85eb_ca77;
@@ -201,6 +219,11 @@ export function tryBuildClimateGridWasm(
   noiseSeed: number,
 ): { heightM: Float32Array; rain: Float32Array } | null {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    (windSign !== 1 && windSign !== -1) ||
+    !isFiniteStep(kRow) ||
+    !isFiniteStep(kU) ||
     !Number.isInteger(ns) ||
     !Number.isInteger(nu) ||
     ns <= 0 ||
@@ -240,6 +263,10 @@ export function tryBuildClimateGridWasm(
     rt.rowYB[j] = rowScratch.yB;
     rt.rowBands[j] = rowScratch.bands;
     rt.rowRimScale[j] = evalRimScale(uAbs);
+    // The kernel floors `yB` (times up to 4 for the third octave) into an i32 with a
+    // non-saturating `i32.trunc_f64_s`; refuse rows that could trap and let the TypeScript
+    // path (which clamps) build the grid. Valid rings have |yB| below about 3.
+    if (!(rowScratch.yB <= MAX_KERNEL_ROW_Y && rowScratch.yB >= -MAX_KERNEL_ROW_Y)) return null;
   }
 
   try {
@@ -292,9 +319,19 @@ export function trySampleClimateWasm(
 ): boolean {
   const rt = getRuntime();
   if (!rt) return false;
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    !out ||
+    typeof out !== 'object' ||
+    !isF32Grid(g.heightM) ||
+    !isF32Grid(g.rain)
+  ) {
+    return false;
+  }
   const ns = g.ns;
   const nu = g.nu;
-  const firstPeriodX = g.noiseOctaves.firstPeriodX;
+  const firstPeriodX = g.noiseOctaves?.firstPeriodX;
   if (
     !Number.isInteger(ns) ||
     !Number.isInteger(nu) ||
