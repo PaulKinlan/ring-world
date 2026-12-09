@@ -1,0 +1,327 @@
+import {
+  type CraftTelemetry,
+  deltaPosS,
+  normalisePos,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
+import { clamp, dexp, dhypot, dsqrt, floorMod } from '@arcward/detmath';
+
+export type FlightDeckProfile = 'walk' | 'flycycle' | 'ship';
+export type FlightEnvelopeStatus = 'nominal' | 'boost' | 'stall' | 'overspeed' | 'vacuum';
+
+export interface ProfileEnvelope {
+  readonly label: string;
+  readonly stallMps: number;
+  readonly overspeedMps: number;
+  readonly maxBoostDrainPerS: number;
+  readonly rechargePerS: number;
+}
+
+export interface FlightDeckInput {
+  readonly spec: RingSpec;
+  readonly pos: RingPos;
+  readonly prevPos?: RingPos | null;
+  readonly look: readonly [number, number];
+  readonly prevLook?: readonly [number, number] | null;
+  readonly dtS?: number;
+  readonly profile?: FlightDeckProfile;
+  readonly craft?: CraftTelemetry | null;
+  readonly boostCharge01?: number;
+  readonly boosting?: boolean;
+}
+
+export interface FlightDeckTelemetry {
+  readonly profile: FlightDeckProfile;
+  readonly profileLabel: string;
+  readonly status: FlightEnvelopeStatus;
+  readonly statusLabel: string;
+  readonly speedMps: number;
+  readonly speedKph: number;
+  readonly spinwardVelMps: number;
+  readonly lateralVelMps: number;
+  readonly verticalVelMps: number;
+  readonly mach: number | null;
+  readonly soundSpeedMps: number;
+  readonly airDensity: number;
+  readonly scaleHeightM: number;
+  readonly altMslM: number;
+  readonly altAglM: number;
+  readonly headingDeg: number;
+  readonly pitchDeg: number;
+  readonly bankDeg: number;
+  readonly baseG: number;
+  readonly deltaCentrifugalG: number;
+  readonly coriolisSpinwardMps2: number;
+  readonly coriolisTotalMps2: number;
+  readonly effectiveG: number;
+  readonly boostCharge01: number;
+  readonly boostChargePct: number;
+  readonly boostActive: boolean;
+}
+
+const TWO_PI = 2 * Math.PI;
+const RAD_TO_DEG = 180 / Math.PI;
+const EARTH_G0_MPS2 = 9.80665;
+const EARTH_SCALE_HEIGHT_M = 8500;
+const SEA_LEVEL_SOUND_MPS = 340.3;
+const STRATO_SOUND_MPS = 295.0;
+const STRATO_ALT_M = 11000;
+const MIN_RADIUS_M = 1000;
+const DEFAULT_CIRC_M = 1_000_000;
+
+const PROFILE_ENVELOPES: Record<FlightDeckProfile, ProfileEnvelope> = {
+  walk: {
+    label: 'Foot / Suit',
+    stallMps: 0,
+    overspeedMps: 85,
+    maxBoostDrainPerS: 0.35,
+    rechargePerS: 0.22,
+  },
+  flycycle: {
+    label: 'Flycycle',
+    stallMps: 18,
+    overspeedMps: 380,
+    maxBoostDrainPerS: 0.28,
+    rechargePerS: 0.18,
+  },
+  ship: {
+    label: 'Ship',
+    stallMps: 32,
+    overspeedMps: 1400,
+    maxBoostDrainPerS: 0.22,
+    rechargePerS: 0.2,
+  },
+};
+
+function finiteOr(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+export function normZero(v: number): number {
+  if (!Number.isFinite(v) || v === 0) return 0;
+  return v;
+}
+
+function safeCircM(spec: RingSpec | undefined): number {
+  const raw = spec?.circumferenceM;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  const r = spec?.radiusM;
+  if (typeof r === 'number' && Number.isFinite(r) && r > 0) return r * TWO_PI;
+  return DEFAULT_CIRC_M;
+}
+
+function safeRadiusM(spec: RingSpec | undefined, circM: number): number {
+  const r = spec?.radiusM;
+  if (typeof r === 'number' && Number.isFinite(r) && r >= MIN_RADIUS_M) return r;
+  return Math.max(MIN_RADIUS_M, circM / TWO_PI);
+}
+
+function safeGravityG(spec: RingSpec | undefined): number {
+  const g = spec?.gravityG;
+  if (typeof g === 'number' && Number.isFinite(g) && g > 0.01) return clamp(g, 0.01, 20);
+  return 1;
+}
+
+function safeSpinMps(spec: RingSpec | undefined, baseG: number, radiusM: number): number {
+  const spin = spec?.spinMps;
+  if (typeof spin === 'number' && Number.isFinite(spin) && spin > 0) return spin;
+  return dsqrt(baseG * EARTH_G0_MPS2 * radiusM);
+}
+
+function safeRingPos(pos: RingPos, circM: number): RingPos {
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
+  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
+  const rawU = Number.isFinite(pos.u) ? pos.u : 0;
+  const rawH = Number.isFinite(pos.h) ? pos.h : 0;
+  return normalisePos({ ts0: rawTs0, s: rawS, u: rawU, h: rawH }, circM);
+}
+
+function shortestAngleDiffRad(prevRad: number, nextRad: number): number {
+  return floorMod(nextRad - prevRad + Math.PI, TWO_PI) - Math.PI;
+}
+
+export function getFlightProfileEnvelope(profile: FlightDeckProfile): ProfileEnvelope {
+  return PROFILE_ENVELOPES[profile];
+}
+
+export function profileFromCraftTier(tier: CraftTelemetry['tier'] | undefined): FlightDeckProfile {
+  if (tier === 'ship') return 'ship';
+  if (tier === 'flycycle') return 'flycycle';
+  return 'walk';
+}
+
+/** Deterministic boost capacitor step for standalone HUD telemetry when `craft` telemetry is inactive. */
+export function stepBoostCharge01(
+  current01: number,
+  boosting: boolean,
+  dtS: number,
+  profile: FlightDeckProfile,
+): number {
+  const safeCur = clamp(finiteOr(current01, 1), 0, 1);
+  const safeDt = clamp(finiteOr(dtS, 0), 0, 1);
+  if (safeDt === 0) return normZero(safeCur);
+  const env = PROFILE_ENVELOPES[profile];
+  const next = boosting
+    ? safeCur - env.maxBoostDrainPerS * safeDt
+    : safeCur + env.rechargePerS * safeDt;
+  return normZero(clamp(next, 0, 1));
+}
+
+/**
+ * Computes Ringworld cockpit flight & rotating-frame telemetry deterministically
+ * using `@arcward/detmath` (`0` raw `Math.*`, `Date`, or `**`).
+ */
+export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTelemetry {
+  const circM = safeCircM(input.spec);
+  const radiusM = safeRadiusM(input.spec, circM);
+  const baseG = safeGravityG(input.spec);
+  const spinMps = safeSpinMps(input.spec, baseG, radiusM);
+  const omega = spinMps / radiusM;
+  const profile: FlightDeckProfile =
+    input.profile ?? (input.craft ? profileFromCraftTier(input.craft.tier) : 'flycycle');
+  const envelope = PROFILE_ENVELOPES[profile];
+
+  const curPos = safeRingPos(input.pos, circM);
+  const dtS = finiteOr(input.dtS, 0);
+
+  let velS = 0;
+  let velU = 0;
+  let velH = 0;
+  if (input.craft) {
+    velS = finiteOr(input.craft.velS, 0);
+    velU = finiteOr(input.craft.velU, 0);
+    velH = finiteOr(input.craft.velH, 0);
+  } else if (input.prevPos && dtS > 1e-4) {
+    const prevPos = safeRingPos(input.prevPos, circM);
+    const ds = deltaPosS(prevPos, curPos, circM);
+    velS = ds / dtS;
+    velU = (curPos.u - prevPos.u) / dtS;
+    velH = (curPos.h - prevPos.h) / dtS;
+  }
+
+  const derivedSpeed = dhypot(dhypot(velS, velU), velH);
+  const speedMps = normZero(
+    input.craft ? Math.max(0, finiteOr(input.craft.speedMps, derivedSpeed)) : derivedSpeed,
+  );
+  const speedKph = normZero(speedMps * 3.6);
+
+  const altMslM = normZero(curPos.h);
+  const altAglM = normZero(
+    input.craft ? finiteOr(input.craft.altAglM, Math.max(0, curPos.h)) : Math.max(0, curPos.h),
+  );
+
+  // Atmospheric scale height H = H_0 * (g_0 / g) from docs/design/01-physics-and-scale.md
+  const scaleHeightM = normZero(EARTH_SCALE_HEIGHT_M * (1 / baseG));
+  const atmoBaseDensity = clamp(finiteOr(input.spec?.atmosphere?.density, 1), 0, 4);
+  const computedDensity =
+    atmoBaseDensity <= 0
+      ? 0
+      : clamp(atmoBaseDensity * dexp(-Math.max(0, altMslM) / Math.max(1, scaleHeightM)), 0, 4);
+  const airDensity = normZero(
+    input.craft ? clamp(finiteOr(input.craft.airDensity, computedDensity), 0, 4) : computedDensity,
+  );
+
+  const tropoFrac = clamp(Math.max(0, altMslM) / STRATO_ALT_M, 0, 1);
+  const soundSpeedMps = normZero(
+    SEA_LEVEL_SOUND_MPS - (SEA_LEVEL_SOUND_MPS - STRATO_SOUND_MPS) * tropoFrac,
+  );
+  const mach = airDensity >= 0.005 && soundSpeedMps > 1 ? normZero(speedMps / soundSpeedMps) : null;
+
+  const yawRad = finiteOr(input.look[0], 0);
+  const pitchRad = finiteOr(input.look[1], 0);
+  const headingDeg = normZero(floorMod(yawRad * RAD_TO_DEG, 360));
+  const pitchDeg = normZero(clamp(pitchRad * RAD_TO_DEG, -89.9, 89.9));
+
+  let bankDeg = 0;
+  if (input.craft) {
+    bankDeg = clamp(finiteOr(input.craft.rollRad, 0) * RAD_TO_DEG, -85, 85);
+  } else if (input.prevLook && dtS > 1e-4) {
+    const prevYaw = finiteOr(input.prevLook[0], yawRad);
+    const yawRate = shortestAngleDiffRad(prevYaw, yawRad) / dtS;
+    bankDeg = clamp(-yawRate * 14, -60, 60);
+  }
+  bankDeg = normZero(bankDeg);
+
+  // Exact rotating-frame difference: ((v_spin + v_s)^2 - v_spin^2) / R = (2*v_spin*v_s + v_s^2) / R
+  const deltaCentrifugalMps2 = (2 * spinMps * velS + velS * velS) / radiusM;
+  const deltaCentrifugalG = normZero(deltaCentrifugalMps2 / EARTH_G0_MPS2);
+  const coriolisSpinwardMps2 = normZero(2 * omega * velS);
+  const coriolisTotalMps2 = normZero(2 * omega * dhypot(velS, velH));
+  const computedEffG = Math.max(0, baseG + deltaCentrifugalG);
+  const effectiveG = normZero(
+    input.craft ? Math.max(0, finiteOr(input.craft.effectiveG, computedEffG)) : computedEffG,
+  );
+
+  const boostCharge01 = normZero(
+    clamp(input.craft ? finiteOr(input.craft.energy, 1) : finiteOr(input.boostCharge01, 1), 0, 1),
+  );
+  const boostChargePct = normZero(Math.round(boostCharge01 * 100));
+  const boostActive = Boolean(input.craft ? input.craft.boostActive : input.boosting);
+
+  let status: FlightEnvelopeStatus = 'nominal';
+  let statusLabel = 'NOMINAL';
+  if (airDensity < 0.005) {
+    status = 'vacuum';
+    statusLabel = 'VACUUM / RCS';
+  } else if (speedMps > envelope.overspeedMps || effectiveG > 4.5) {
+    status = 'overspeed';
+    statusLabel = 'OVERSPEED';
+  } else if (
+    envelope.stallMps > 0 &&
+    altAglM > 8 &&
+    speedMps > 0.25 &&
+    speedMps < envelope.stallMps &&
+    !input.craft?.grounded
+  ) {
+    status = 'stall';
+    statusLabel = 'LOW SPD / STALL';
+  } else if (boostActive) {
+    status = 'boost';
+    statusLabel = 'BOOST ACTIVE';
+  }
+
+  return {
+    profile,
+    profileLabel: envelope.label,
+    status,
+    statusLabel,
+    speedMps: normZero(speedMps),
+    speedKph,
+    spinwardVelMps: normZero(velS),
+    lateralVelMps: normZero(velU),
+    verticalVelMps: normZero(velH),
+    mach,
+    soundSpeedMps,
+    airDensity,
+    scaleHeightM,
+    altMslM,
+    altAglM,
+    headingDeg,
+    pitchDeg,
+    bankDeg,
+    baseG: normZero(baseG),
+    deltaCentrifugalG,
+    coriolisSpinwardMps2,
+    coriolisTotalMps2,
+    effectiveG,
+    boostCharge01,
+    boostChargePct,
+    boostActive,
+  };
+}
+
+export function formatCompassCardinal(headingDeg: number): string {
+  const wrapped = floorMod(finiteOr(headingDeg, 0), 360);
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+  const idx = Math.floor((wrapped + 22.5) / 45) % 8;
+  return dirs[idx < 0 ? idx + 8 : idx] ?? 'N';
+}
+
+export function formatSigned(value: number, decimals: number): string {
+  const safe = normZero(finiteOr(value, 0));
+  const scale = decimals === 0 ? 1 : decimals === 1 ? 10 : decimals === 2 ? 100 : 1000;
+  const rounded = Math.round(Math.abs(safe) * scale) / scale;
+  if (rounded === 0) return (0).toFixed(decimals);
+  return `${safe >= 0 ? '+' : '-'}${rounded.toFixed(decimals)}`;
+}
