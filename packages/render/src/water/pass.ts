@@ -36,15 +36,21 @@ import {
 import { NEAR_M } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { deltaAlong } from '../frame/view.ts';
+import { deltaAlong, ringFraction } from '../frame/view.ts';
 import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   buildTerrainCoarseIndices,
   buildTerrainGridMesh,
   GRID_VERTEX_STRIDE_BYTES,
 } from '../terrain/mesh.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
-import { DEFAULT_FLOW_CYCLE_S, DEFAULT_FLOW_STRENGTH_M, packWaterLook } from './math.ts';
+import {
+  DEFAULT_FLOW_CYCLE_S,
+  DEFAULT_FLOW_STRENGTH_M,
+  isWaterSpanStrictlyInOneillWindow,
+  packWaterLook,
+} from './math.ts';
 import { createFallbackSkyArchProbe } from './synthetic.ts';
 import {
   createWaterRippleTexture,
@@ -94,7 +100,7 @@ const PREPASS_MID_WATER_GRID_STEP = 2;
 export const PREPASS_WATER_MAX_DIST_M = 1_800;
 const INSTANCE_FLOATS = 8; // 2 * vec4<f32> = 32 bytes
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
-const WATER_PARAMS_FLOATS = 28; // 7 * vec4<f32> = 112 bytes
+const WATER_PARAMS_FLOATS = 32; // 8 * vec4<f32> = 128 bytes
 const WATER_PARAMS_BYTES = WATER_PARAMS_FLOATS * 4;
 const UNDERWATER_PARAMS_BYTES = 48; // 3 * vec4<f32>
 const WATER_LIT_VARIANTS = 16; // 4 boolean override bits (hero, emissive, sceneCopy, refl)
@@ -961,16 +967,27 @@ export class WaterPass implements RenderPass {
     }
 
     // Underwater fog + tint overlay when camera is submerged below resident water surface.
+    // On O'Neill Option B banded cylinders, transparent window strips have no water body.
+    const camInOneillWindow =
+      windowBandPairCount(ctx.ring) > 0 &&
+      Number.isFinite(ctx.ring.circumferenceM) &&
+      ctx.ring.circumferenceM > 0 &&
+      isOneillWindowStrip(
+        ctx.ring,
+        ringFraction(ctx.view.ts0, ctx.view.s, ctx.ring.circumferenceM),
+      );
     const rawSubDepth =
       this.#explicitUnderwaterDepthM !== null
         ? this.#explicitUnderwaterDepthM
-        : (this.#cache?.sampleSubmersionDepth(
-            ctx.view.ts0,
-            ctx.view.s,
-            ctx.view.u,
-            ctx.view.h,
-            ctx.ring.circumferenceM,
-          ) ?? 0);
+        : camInOneillWindow
+          ? 0
+          : (this.#cache?.sampleSubmersionDepth(
+              ctx.view.ts0,
+              ctx.view.s,
+              ctx.view.u,
+              ctx.view.h,
+              ctx.ring.circumferenceM,
+            ) ?? 0);
     const subDepth = Number.isFinite(rawSubDepth) ? Math.max(0, rawSubDepth) : 0;
     this.#lastUnderwaterDepthM = subDepth;
     if (subDepth > 0 && this.#underwaterPipeline && this.#underwaterBuffer) {
@@ -1243,6 +1260,7 @@ export class WaterPass implements RenderPass {
     const terrainSource =
       hasView && hasCamH && R >= 10_000 ? findTerrainTileSource(ctx.passes) : null;
     const camAbsS = camTs0 * TILE_BASE_M + camS;
+    const oneillBandPairs = windowBandPairCount(ctx.ring);
     const hasCoarseMesh = this.#coarseIndexBuffer !== null && this.#coarseIndexCount > 0;
     const out = this.#instanceData;
     const midOut = this.#midInstanceData;
@@ -1288,6 +1306,12 @@ export class WaterPass implements RenderPass {
       const nearU = camDu0 > 0 ? camDu0 : Math.min(camDu1, 0);
       const nearDistSq = nearS * nearS + nearU * nearU;
       if (nearDistSq > farMaxSq) continue;
+      if (
+        oneillBandPairs > 0 &&
+        isWaterSpanStrictlyInOneillWindow(camAbsS, camDs0, camDs1, C, oneillBandPairs)
+      ) {
+        continue;
+      }
 
       if (wedgeActive && Math.max(Math.abs(camDs0), Math.abs(camDs1)) < 0.45 * Math.PI * R) {
         const spanTheta = Math.abs(camDs1 - camDs0) / R;
@@ -1448,6 +1472,10 @@ export class WaterPass implements RenderPass {
     p[25] = this.#rapidsSpeedThresholdMs;
     p[26] = this.#rapidsFoamGain;
     p[27] = this.#rapidsFoamBrightness;
+    p[28] = oneillBandPairs;
+    p[29] = oneillBandPairs > 0 ? oneillBandPairs / C : 0;
+    p[30] = oneillBandPairs > 0 ? floorMod(ringFraction(camTs0, camS, C) * oneillBandPairs, 1) : 0;
+    p[31] = 0;
     device.queue.writeBuffer(paramsBuf, 0, p);
 
     if (midFineCount > 0) {
