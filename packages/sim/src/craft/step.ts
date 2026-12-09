@@ -39,6 +39,7 @@ import {
   SHIP_SPIN_SPEED_CAP_FACTOR,
 } from './tuning.ts';
 import type { CraftAccel, CraftControls, CraftState, CraftTier, CraftTierParams } from './types.ts';
+import { runCraftLiveStepWasm } from './wasm/live.ts';
 import { runCraftStepWasm } from './wasm.ts';
 
 interface StepAux {
@@ -173,6 +174,7 @@ function tuningFor(
   tuning: CraftTuning | null | undefined,
   tier: Exclude<CraftTier, 'none'>,
 ): CraftTuning {
+  if (tuning === DEFAULT_CRAFT_TUNING) return DEFAULT_CRAFT_TUNING;
   if (
     tuning !== null &&
     typeof tuning === 'object' &&
@@ -890,13 +892,28 @@ export function stepCraft(
   // Clamp before dispatch so the WASM kernel and the TS reference integrate the same tick.
   const dtS = Math.min(rawDtS, MAX_CRAFT_STEP_DT_S);
   const controls = safeControls(rawControls);
-  if (
-    ground === null &&
-    water === null &&
-    (state.tier === 'flycycle' || state.tier === 'ship') &&
-    runCraftStepWasm(state, getAux(state), ring, controls, dtS, 1, tuningFor(tuning, state.tier))
-  ) {
-    return state;
+  if (state.tier === 'flycycle' || state.tier === 'ship') {
+    const aux = getAux(state);
+    const tierTuning = tuningFor(tuning, state.tier);
+    if (ground === null && water === null) {
+      if (runCraftStepWasm(state, aux, ring, controls, dtS, 1, tierTuning)) {
+        return state;
+      }
+    } else if (
+      runCraftLiveStepWasm(
+        state,
+        aux,
+        ring,
+        ground,
+        water,
+        controls,
+        dtS,
+        sampleCraftSupport,
+        tierTuning,
+      )
+    ) {
+      return state;
+    }
   }
   return stepCraftTs(state, ring, ground, water, controls, dtS, tuning);
 }
