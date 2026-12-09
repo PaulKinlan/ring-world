@@ -36,14 +36,38 @@ import {
 /** Feature flag gating procedural fauna rendering (`?flags=fauna`). */
 export const flag = FAUNA_FLAG;
 
-/** Full composed WGSL shader source (exported for unit/browser inspection). */
-export const FAUNA_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  CYLINDER_MATH_WGSL,
-  shadowAtWgsl(1),
-  ambientSampleWgsl(2),
-  faunaBodyWgsl,
-);
+const FAUNA_F32_ALIASES = [
+  'alias ff16 = f32;',
+  'alias fvec2 = vec2<f32>;',
+  'alias fvec3 = vec3<f32>;',
+  'alias fvec4 = vec4<f32>;',
+].join('\n');
+
+const FAUNA_F16_ALIASES = [
+  'enable f16;',
+  'alias ff16 = f16;',
+  'alias fvec2 = vec2<f16>;',
+  'alias fvec3 = vec3<f16>;',
+  'alias fvec4 = vec4<f16>;',
+].join('\n');
+
+/**
+ * Composes WGSL for `FaunaPass`, enabling `shader-f16` packed varyings and indirect/rim
+ * shading when supported by the adapter (`f32` fallback for SwiftShader/non-f16).
+ */
+export function buildFaunaShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? FAUNA_F16_ALIASES : FAUNA_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    shadowAtWgsl(1),
+    ambientSampleWgsl(2),
+    faunaBodyWgsl,
+  );
+}
+
+/** Full composed WGSL shader source (f32 fallback exported for unit/browser inspection). */
+export const FAUNA_SHADER_WGSL = buildFaunaShaderWgsl(false);
 
 const FAUNA_PARAMS_BYTES = 16;
 
@@ -140,9 +164,11 @@ export class FaunaPass implements RenderPass {
 
     try {
       const atlas = buildAllFaunaMeshes();
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const module = device.createShaderModule({
         label: 'fauna',
-        code: FAUNA_SHADER_WGSL,
+        code: hasF16 ? buildFaunaShaderWgsl(true) : FAUNA_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
