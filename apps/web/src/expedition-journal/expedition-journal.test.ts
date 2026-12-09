@@ -10,15 +10,24 @@ import { attachExpeditionJournal } from './boot.ts';
 import {
   computeCylinderGravityG,
   createEmptyExpeditionRecord,
+  createJournalEntry,
   EXPEDITION_JOURNAL_STORAGE_KEY,
   EXPEDITION_MILESTONES,
+  filterJournalEntries,
+  formatAltitudeMetric,
   formatDistanceMetric,
   formatDurationMetric,
   formatExpeditionTravelogue,
+  formatJournalEntriesMarkdown,
   isTwilightDayFraction,
   loadJournalStore,
   MAX_TELEPORT_STEP_M,
   mergeExpeditionRecords,
+  mergeJournalEntries,
+  resolveJournalBandPairs,
+  resolveJournalGeneratorId,
+  resolveJournalHabitatClass,
+  resolveJournalStripLabel,
   ringJournalKey,
   saveJournalStore,
   shouldIgnoreExpeditionJournalHotkey,
@@ -238,6 +247,189 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(ctrl.record.walkDistanceM).toBe(0);
     expect(storage.getItem(EXPEDITION_JOURNAL_STORAGE_KEY)).toContain('"walkDistanceM":0');
     ctrl.stop();
+    ctrl.stop();
+  });
+
+  it('v2: auto-stamps generator, habitat class & even/odd Option B strips, pins/filters entries, exports Markdown & stays v1-storage compatible', async () => {
+    // Backwards-compatible load of legacy v1 payload lacking `entries`.
+    const storage = makeMemoryStorage();
+    const openSpec = makeRingSpec({ ends: 'rim', generator: undefined });
+    storage.setItem(
+      EXPEDITION_JOURNAL_STORAGE_KEY,
+      JSON.stringify({
+        v: 1,
+        rings: {
+          [ringJournalKey(openSpec)]: {
+            ...createEmptyExpeditionRecord(),
+            walkDistanceM: 88,
+          },
+        },
+      }),
+    );
+    const legacy = loadJournalStore(storage);
+    expect(legacy.rings[ringJournalKey(openSpec)]?.walkDistanceM).toBe(88);
+    expect(legacy.entries).toEqual([]);
+
+    // Generator, habitat class (Ringworld / Island Three / Rama) & even/odd Option B strip math.
+    expect(resolveJournalGeneratorId(openSpec)).toBe('ring-v1');
+    expect(resolveJournalHabitatClass(openSpec)).toBe('Ringworld');
+    expect(resolveJournalStripLabel(openSpec, { ts0: 0, s: 0, u: 0, h: 10 })).toBeNull();
+
+    const islandEven = makeRingSpec({
+      name: 'island-three-even',
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      radiusM: 3200,
+      circumferenceM: 20480,
+      widthM: 32000,
+      gravityG: 1,
+    });
+    const islandOdd = makeRingSpec({
+      name: 'island-three-odd',
+      ends: 'caps',
+      bands: 3,
+      generator: 'oneill-banded-v1',
+      radiusM: 3200,
+      circumferenceM: 20480,
+      widthM: 32000,
+      gravityG: 1,
+    });
+    const ramaSpec = makeRingSpec({
+      name: 'rama-sea',
+      ends: 'caps',
+      bands: 1,
+      generator: 'rama-sea-v1',
+      radiusM: 7823,
+      circumferenceM: 49152,
+      widthM: 50000,
+      gravityG: 0.7,
+    });
+
+    expect(resolveJournalBandPairs(islandEven)).toBe(3);
+    expect(resolveJournalBandPairs(islandOdd)).toBe(3);
+    expect(resolveJournalBandPairs(ramaSpec)).toBe(0);
+    expect(resolveJournalHabitatClass(islandEven)).toBe('Island Three');
+    expect(resolveJournalHabitatClass(islandOdd)).toBe('Island Three');
+    expect(resolveJournalHabitatClass(ramaSpec)).toBe('Rama');
+    expect(resolveJournalStripLabel(islandOdd, { ts0: 0, s: (20480 * 1) / 12, u: 0, h: 10 })).toBe(
+      'Land Strip 1/3',
+    );
+    expect(resolveJournalStripLabel(islandEven, { ts0: 0, s: 20480 * 0.25, u: 0, h: 10 })).toBe(
+      'Window Strip 1/3',
+    );
+    expect(resolveJournalStripLabel(ramaSpec, { ts0: 0, s: 100, u: 0, h: 10 })).toBe(
+      'Continuous Land',
+    );
+    expect(formatAltitudeMetric(1600)).toBe('1.60 km');
+    expect(formatAltitudeMetric(-14)).toBe('-14 m');
+
+    // Pure createJournalEntry + filter + merge + Markdown export.
+    const e1 = createJournalEntry({
+      spec: islandOdd,
+      pos: { ts0: 0, s: (20480 * 1) / 12, u: 240, h: 1600 },
+      mode: 'fly',
+      note: 'Ridge above mirror gallery',
+      nowMs: 10_000,
+      id: 'entry-1',
+    });
+    const e2 = createJournalEntry({
+      spec: openSpec,
+      pos: { ts0: 0, s: 500, u: -120, h: 18 },
+      mode: 'walk',
+      note: 'Coastal inlet',
+      nowMs: 20_000,
+      id: 'entry-2',
+    });
+    expect(e1.generator).toBe('oneill-banded-v1');
+    expect(e1.habitatClass).toBe('Island Three');
+    expect(e1.stripLabel).toBe('Land Strip 1/3');
+    expect(e1.gravityG).toBeCloseTo(0.5, 3);
+    expect(e2.generator).toBe('ring-v1');
+    expect(e2.habitatClass).toBe('Ringworld');
+    expect(e2.stripLabel).toBeNull();
+
+    const merged = mergeJournalEntries([{ ...e1, pinned: true }], [e1, e2]);
+    expect(merged.map((x) => x.id)).toEqual(['entry-2', 'entry-1']);
+    expect(merged.find((x) => x.id === 'entry-1')?.pinned).toBe(true);
+    expect(filterJournalEntries(merged, 'all', e1.ringKey).length).toBe(2);
+    expect(filterJournalEntries(merged, 'this-world', e1.ringKey).map((x) => x.id)).toEqual([
+      'entry-1',
+    ]);
+    expect(filterJournalEntries(merged, 'pinned', e1.ringKey).map((x) => x.id)).toEqual([
+      'entry-1',
+    ]);
+
+    const md = formatJournalEntriesMarkdown({
+      entries: filterJournalEntries(merged, 'pinned', e1.ringKey),
+      filter: 'pinned',
+      worldName: 'island-three-odd',
+    });
+    expect(md).toContain('# Arcward Expedition Log — Pinned (1)');
+    expect(md).toContain('★ island-three-odd');
+    expect(md).toContain('oneill-banded-v1');
+    expect(md).toContain('Land Strip 1/3');
+    expect(md).toContain('Ridge above mirror gallery');
+    expect(md).toContain('1.60 km');
+
+    // Controller integration: addEntry, togglePin, setFilter, copyMarkdownLog, removeEntry & persistence.
+    let activeSpec: RingSpec = islandOdd;
+    let activePos = { ts0: 0, s: (20480 * 1) / 12, u: 0, h: 1600 };
+    const ringListeners = new Set<(u: { spec: RingSpec }) => void>();
+    let copied = '';
+    const app = {
+      get spec() {
+        return activeSpec;
+      },
+      address: { ring: 'island-three-odd', overrides: {}, flags: [EXPEDITION_JOURNAL_FLAG] },
+      flags: [EXPEDITION_JOURNAL_FLAG],
+      readLiveView: () => ({ tick: 1, pos: activePos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: activePos,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'fly' as const,
+      }),
+      onRingChange(cb: (u: { spec: RingSpec }) => void) {
+        ringListeners.add(cb);
+        return () => ringListeners.delete(cb);
+      },
+    } as unknown as App;
+
+    const ctrl = attachExpeditionJournal(app, {
+      storage,
+      sampleMs: 10000,
+      now: () => 50_000,
+      copyText: async (txt) => {
+        copied = txt;
+      },
+    });
+    const added1 = ctrl.addEntry('First O’Neill overlook', 50_000);
+    expect(added1?.stripLabel).toBe('Land Strip 1/3');
+    expect(added1?.generator).toBe('oneill-banded-v1');
+    expect(ctrl.togglePin(added1?.id ?? '')).toBe(true);
+
+    // Switch world and log second unpinned entry.
+    activeSpec = openSpec;
+    activePos = { ts0: 0, s: 1200, u: 50, h: 40 };
+    for (const fn of ringListeners) fn({ spec: activeSpec });
+    const added2 = ctrl.addEntry('Open ring meadow', 60_000);
+    expect(added2?.habitatClass).toBe('Ringworld');
+    expect(ctrl.entries.length).toBe(2);
+
+    ctrl.setFilter('pinned');
+    expect(ctrl.filter).toBe('pinned');
+    const logMd = await ctrl.copyMarkdownLog();
+    expect(logMd).toContain('First O’Neill overlook');
+    expect(logMd).not.toContain('Open ring meadow');
+    expect(copied).toBe(logMd);
+
+    expect(ctrl.removeEntry(added2?.id ?? '')).toBe(true);
+    expect(ctrl.entries.length).toBe(1);
+    const reloaded = loadJournalStore(storage);
+    expect(reloaded.entries?.length).toBe(1);
+    expect(reloaded.entries?.[0]?.pinned).toBe(true);
+
     ctrl.stop();
   });
 });

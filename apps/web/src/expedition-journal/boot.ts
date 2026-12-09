@@ -1,5 +1,5 @@
-// Lazy-loaded Live Explorer Odometer, Journey Milestones & Shareable Travelogue (`?flags=expedition-journal`, #3540).
-// `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `body:has(.aw-ui.aw-clean)`.
+// Lazy-loaded Live Explorer Odometer, Journey Milestones, Auto-Stamped Field Log & Shareable Travelogue (`?flags=expedition-journal`, #3540, v2 #3927).
+// `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
 import { formatAddress } from '@arcward/address';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -7,17 +7,28 @@ import type { App } from '../app.ts';
 import { addressFromView } from '../world.ts';
 import {
   createEmptyExpeditionRecord,
+  createJournalEntry,
   EXPEDITION_JOURNAL_EVENT,
   EXPEDITION_JOURNAL_HOTKEY,
   EXPEDITION_JOURNAL_STORAGE_KEY,
   EXPEDITION_MILESTONES,
+  type ExpeditionJournalEntry,
   type ExpeditionMilestoneId,
   type ExpeditionRecord,
+  filterJournalEntries,
+  formatAltitudeMetric,
   formatDistanceMetric,
   formatDurationMetric,
   formatExpeditionTravelogue,
+  formatJournalEntriesMarkdown,
+  type JournalFilterMode,
   loadJournalStore,
+  MAX_JOURNAL_ENTRIES,
   mergeExpeditionRecords,
+  mergeJournalEntries,
+  resolveJournalGeneratorId,
+  resolveJournalHabitatClass,
+  resolveJournalStripLabel,
   ringJournalKey,
   saveJournalStore,
   shouldIgnoreExpeditionJournalHotkey,
@@ -65,8 +76,8 @@ const EXPEDITION_JOURNAL_CSS = `
 }
 dialog.aw-ej-dialog {
   box-sizing: border-box;
-  width: min(440px, calc(100vw - 24px));
-  max-height: min(82vh, calc(100vh - 36px));
+  width: min(468px, calc(100vw - 24px));
+  max-height: min(84vh, calc(100vh - 36px));
   margin: auto;
   padding: 14px 16px;
   border-radius: 14px;
@@ -234,21 +245,249 @@ dialog.aw-ej-dialog::backdrop {
   outline: 2px solid #8cd2ff;
   outline-offset: 2px;
 }
+.aw-ej-stamp-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.aw-ej-stamp-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(180, 224, 255, 0.28);
+  background: #162435;
+  color: #d8e6f5;
+  font-size: 10px;
+  font-weight: 700;
+}
+.aw-ej-stamp-chip--gen {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #9fd0ff;
+}
+.aw-ej-stamp-chip--strip {
+  color: #9ef0d8;
+}
+.aw-ej-stamp-chip[hidden] {
+  display: none;
+}
+.aw-ej-entry-form {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+dialog.aw-ej-dialog input.aw-ej-note-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 224, 255, 0.34);
+  background: #121c2a;
+  color: #edf6ff;
+  font: inherit;
+}
+dialog.aw-ej-dialog input.aw-ej-note-input::placeholder {
+  color: #9fb8d4;
+}
+dialog.aw-ej-dialog input.aw-ej-note-input:focus-visible {
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+dialog.aw-ej-dialog button.aw-ej-log-btn {
+  appearance: none;
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #7be0c3;
+  background: #7be0c3;
+  color: #071620;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+dialog.aw-ej-dialog button.aw-ej-log-btn:hover,
+dialog.aw-ej-dialog button.aw-ej-log-btn:focus-visible {
+  background: #9ef0d8;
+  outline: 2px solid #edf6ff;
+  outline-offset: 1px;
+}
+.aw-ej-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.aw-ej-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+dialog.aw-ej-dialog button.aw-ej-filter-btn {
+  appearance: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(180, 224, 255, 0.3);
+  background: #162435;
+  color: #d8e6f5;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"] {
+  border-color: #7be0c3;
+  background: #7be0c3;
+  color: #071620;
+  font-weight: 700;
+}
+dialog.aw-ej-dialog button.aw-ej-filter-btn:focus-visible {
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+.aw-ej-filter-count {
+  font-size: 11px;
+  color: #c4dcf2;
+  font-variant-numeric: tabular-nums;
+}
+.aw-ej-entry-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.aw-ej-entry-list[hidden] {
+  display: none;
+}
+.aw-ej-entry-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 224, 255, 0.2);
+  background: #121c2a;
+}
+.aw-ej-entry-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.aw-ej-entry-note {
+  font-weight: 600;
+  color: #edf6ff;
+  word-break: break-word;
+}
+.aw-ej-entry-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10px;
+  color: #c4dcf2;
+}
+.aw-ej-entry-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #1c2c40;
+  color: #d8e6f5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.aw-ej-entry-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+dialog.aw-ej-dialog button.aw-ej-pin-btn,
+dialog.aw-ej-dialog button.aw-ej-del-btn {
+  appearance: none;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(180, 224, 255, 0.3);
+  background: #182436;
+  color: #edf6ff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"] {
+  border-color: #f5c96b;
+  background: #f5c96b;
+  color: #071620;
+}
+dialog.aw-ej-dialog button.aw-ej-pin-btn:focus-visible,
+dialog.aw-ej-dialog button.aw-ej-del-btn:focus-visible {
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+.aw-ej-empty {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed rgba(180, 224, 255, 0.24);
+  background: #101925;
+  font-size: 11px;
+  color: #c4dcf2;
+  text-align: center;
+}
+.aw-ej-empty[hidden] {
+  display: none;
+}
 .aw-ej-status {
   margin: 8px 0 0;
   min-height: 16px;
   font-size: 11px;
   color: #c4dcf2;
 }
+html.aw-clean .aw-ej-host,
 body:has(.aw-ui.aw-clean) .aw-ej-host,
 .aw-clean .aw-ej-host {
   display: none;
+}
+@media (forced-colors: active) {
+  .aw-ej-trigger,
+  dialog.aw-ej-dialog,
+  .aw-ej-stat,
+  .aw-ej-milestone,
+  .aw-ej-entry-item,
+  .aw-ej-stamp-chip,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn,
+  dialog.aw-ej-dialog button.aw-ej-del-btn,
+  dialog.aw-ej-dialog button.aw-ej-log-btn,
+  .aw-ej-primary,
+  .aw-ej-secondary,
+  .aw-ej-close {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+  }
+  dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"],
+  dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-ej-trigger,
   .aw-ej-close,
   .aw-ej-primary,
-  .aw-ej-secondary {
+  .aw-ej-secondary,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn,
+  dialog.aw-ej-dialog button.aw-ej-log-btn {
     transition: none;
   }
 }
@@ -258,9 +497,16 @@ export interface ExpeditionJournalController {
   readonly open: boolean;
   readonly record: ExpeditionRecord;
   readonly ringKey: string;
+  readonly entries: readonly ExpeditionJournalEntry[];
+  readonly filter: JournalFilterMode;
   setOpen(open: boolean): void;
   sampleNow(nowMs?: number): ExpeditionRecord;
+  addEntry(note?: string, nowMs?: number): ExpeditionJournalEntry | null;
+  togglePin(id: string): boolean;
+  removeEntry(id: string): boolean;
+  setFilter(filter: JournalFilterMode): void;
   copyTravelogue(): Promise<string | null>;
+  copyMarkdownLog(): Promise<string | null>;
   resetRecord(): void;
   stop(): void;
 }
@@ -354,6 +600,9 @@ interface JournalDom {
   readonly host: HTMLElement;
   readonly trigger: HTMLButtonElement;
   readonly dialog: HTMLDialogElement;
+  readonly stampGenEl: HTMLElement;
+  readonly stampHabitatEl: HTMLElement;
+  readonly stampStripEl: HTMLElement;
   readonly walkEl: HTMLElement;
   readonly flightEl: HTMLElement;
   readonly altEl: HTMLElement;
@@ -361,6 +610,11 @@ interface JournalDom {
   readonly timeEl: HTMLElement;
   readonly gravCard: HTMLElement;
   readonly gravEl: HTMLElement;
+  readonly noteInput: HTMLInputElement;
+  readonly filterButtons: Map<JournalFilterMode, HTMLButtonElement>;
+  readonly filterCountEl: HTMLElement;
+  readonly entryListEl: HTMLElement;
+  readonly entryEmptyEl: HTMLElement;
   readonly milestoneBadges: Map<ExpeditionMilestoneId, HTMLElement>;
   readonly statusEl: HTMLElement;
   readonly remove: () => void;
@@ -372,7 +626,12 @@ function mountJournalDom(
     onToggleOpen: () => void;
     onClose: () => void;
     onCopy: () => void;
+    onCopyMarkdownLog: () => void;
     onReset: () => void;
+    onAddEntry: (note: string) => void;
+    onFilterChange: (filter: JournalFilterMode) => void;
+    onTogglePin: (id: string) => void;
+    onDeleteEntry: (id: string) => void;
   },
 ): JournalDom | null {
   if (!doc?.body || typeof doc.createElement !== 'function') return null;
@@ -416,6 +675,26 @@ function mountJournalDom(
     head.appendChild(closeBtn);
     dialog.appendChild(head);
 
+    const stampBar = doc.createElement('div');
+    stampBar.className = 'aw-ej-stamp-bar';
+    stampBar.dataset.journalStamp = 'bar';
+    const stampGenEl = doc.createElement('span');
+    stampGenEl.className = 'aw-ej-stamp-chip aw-ej-stamp-chip--gen';
+    stampGenEl.dataset.journalStamp = 'generator';
+    stampGenEl.textContent = 'ring-v1';
+    const stampHabitatEl = doc.createElement('span');
+    stampHabitatEl.className = 'aw-ej-stamp-chip';
+    stampHabitatEl.dataset.journalStamp = 'habitat';
+    stampHabitatEl.textContent = 'Ringworld';
+    const stampStripEl = doc.createElement('span');
+    stampStripEl.className = 'aw-ej-stamp-chip aw-ej-stamp-chip--strip';
+    stampStripEl.dataset.journalStamp = 'strip';
+    stampStripEl.hidden = true;
+    stampBar.appendChild(stampGenEl);
+    stampBar.appendChild(stampHabitatEl);
+    stampBar.appendChild(stampStripEl);
+    dialog.appendChild(stampBar);
+
     const grid = doc.createElement('div');
     grid.className = 'aw-ej-grid';
 
@@ -444,6 +723,98 @@ function mountJournalDom(
     const grav = makeStat('gravity', 'Min Gravity', '—');
     grav.box.hidden = true;
     dialog.appendChild(grid);
+
+    const logHeading = doc.createElement('h3');
+    logHeading.className = 'aw-ej-section-title';
+    logHeading.textContent = 'Field Log Entries';
+    dialog.appendChild(logHeading);
+
+    const entryForm = doc.createElement('form');
+    entryForm.className = 'aw-ej-entry-form';
+    const noteInput = doc.createElement('input') as HTMLInputElement;
+    noteInput.type = 'text';
+    noteInput.className = 'aw-ej-note-input';
+    noteInput.dataset.input = 'entry-note';
+    noteInput.setAttribute('aria-label', 'Expedition log note');
+    noteInput.setAttribute('placeholder', 'Add field note (optional)...');
+    noteInput.maxLength = 240;
+    const addBtn = doc.createElement('button');
+    addBtn.type = 'submit';
+    addBtn.className = 'aw-ej-log-btn';
+    addBtn.dataset.action = 'add-entry';
+    addBtn.textContent = 'Log Entry';
+    const onSubmit = (ev: Event) => {
+      ev.preventDefault();
+      const text = noteInput.value;
+      noteInput.value = '';
+      handlers.onAddEntry(text);
+    };
+    entryForm.addEventListener('submit', onSubmit);
+    removers.push(() => entryForm.removeEventListener('submit', onSubmit));
+    entryForm.appendChild(noteInput);
+    entryForm.appendChild(addBtn);
+    dialog.appendChild(entryForm);
+
+    const filterRow = doc.createElement('div');
+    filterRow.className = 'aw-ej-filter-row';
+    const filterGroup = doc.createElement('div');
+    filterGroup.className = 'aw-ej-filter-group';
+    filterGroup.setAttribute('role', 'group');
+    filterGroup.setAttribute('aria-label', 'Filter journal entries');
+
+    const filterDefs: ReadonlyArray<{ readonly id: JournalFilterMode; readonly label: string }> = [
+      { id: 'all', label: 'All' },
+      { id: 'this-world', label: 'This World' },
+      { id: 'pinned', label: 'Pinned' },
+    ];
+    const filterButtons = new Map<JournalFilterMode, HTMLButtonElement>();
+    for (const def of filterDefs) {
+      const btn = doc.createElement('button') as HTMLButtonElement;
+      btn.type = 'button';
+      btn.className = 'aw-ej-filter-btn';
+      btn.dataset.filter = def.id;
+      btn.setAttribute('aria-pressed', def.id === 'all' ? 'true' : 'false');
+      btn.textContent = def.label;
+      const onClick = () => handlers.onFilterChange(def.id);
+      btn.addEventListener('click', onClick);
+      removers.push(() => btn.removeEventListener('click', onClick));
+      filterButtons.set(def.id, btn);
+      filterGroup.appendChild(btn);
+    }
+
+    const filterCountEl = doc.createElement('span');
+    filterCountEl.className = 'aw-ej-filter-count';
+    filterCountEl.dataset.journalCount = 'entries';
+    filterCountEl.textContent = '0 entries';
+    filterRow.appendChild(filterGroup);
+    filterRow.appendChild(filterCountEl);
+    dialog.appendChild(filterRow);
+
+    const entryListEl = doc.createElement('ul');
+    entryListEl.className = 'aw-ej-entry-list';
+    entryListEl.dataset.journalEntries = 'list';
+    entryListEl.hidden = true;
+    const onEntryClick = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      const btn = target?.closest?.('button[data-action]') as HTMLButtonElement | null;
+      if (!btn) return;
+      const entryId = btn.dataset.entryId;
+      if (!entryId) return;
+      if (btn.dataset.action === 'toggle-pin') {
+        handlers.onTogglePin(entryId);
+      } else if (btn.dataset.action === 'delete-entry') {
+        handlers.onDeleteEntry(entryId);
+      }
+    };
+    entryListEl.addEventListener('click', onEntryClick);
+    removers.push(() => entryListEl.removeEventListener('click', onEntryClick));
+    dialog.appendChild(entryListEl);
+
+    const entryEmptyEl = doc.createElement('p');
+    entryEmptyEl.className = 'aw-ej-empty';
+    entryEmptyEl.dataset.journalEmpty = 'true';
+    entryEmptyEl.textContent = 'No entries logged yet. Click "Log Entry" to stamp your location.';
+    dialog.appendChild(entryEmptyEl);
 
     const msHeading = doc.createElement('h3');
     msHeading.className = 'aw-ej-section-title';
@@ -491,6 +862,14 @@ function mountJournalDom(
     resetBtn.addEventListener('click', handlers.onReset);
     removers.push(() => resetBtn.removeEventListener('click', handlers.onReset));
 
+    const copyLogBtn = doc.createElement('button');
+    copyLogBtn.type = 'button';
+    copyLogBtn.className = 'aw-ej-secondary';
+    copyLogBtn.dataset.action = 'copy-markdown-log';
+    copyLogBtn.textContent = 'Copy Markdown Log';
+    copyLogBtn.addEventListener('click', handlers.onCopyMarkdownLog);
+    removers.push(() => copyLogBtn.removeEventListener('click', handlers.onCopyMarkdownLog));
+
     const copyBtn = doc.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'aw-ej-primary';
@@ -500,6 +879,7 @@ function mountJournalDom(
     removers.push(() => copyBtn.removeEventListener('click', handlers.onCopy));
 
     actions.appendChild(resetBtn);
+    actions.appendChild(copyLogBtn);
     actions.appendChild(copyBtn);
     dialog.appendChild(actions);
 
@@ -517,6 +897,15 @@ function mountJournalDom(
     dialog.addEventListener('cancel', onCancel);
     removers.push(() => dialog.removeEventListener('cancel', onCancel));
 
+    const onDialogKeyDown = (ev: Event) => {
+      const ke = ev as KeyboardEvent;
+      if (ke.code !== 'Escape') {
+        ev.stopPropagation();
+      }
+    };
+    dialog.addEventListener('keydown', onDialogKeyDown);
+    removers.push(() => dialog.removeEventListener('keydown', onDialogKeyDown));
+
     host.appendChild(trigger);
     host.appendChild(dialog);
     doc.body.appendChild(host);
@@ -525,6 +914,9 @@ function mountJournalDom(
       host,
       trigger,
       dialog,
+      stampGenEl,
+      stampHabitatEl,
+      stampStripEl,
       walkEl: walk.val,
       flightEl: flight.val,
       altEl: alt.val,
@@ -532,10 +924,17 @@ function mountJournalDom(
       timeEl: time.val,
       gravCard: grav.box,
       gravEl: grav.val,
+      noteInput,
+      filterButtons,
+      filterCountEl,
+      entryListEl,
+      entryEmptyEl,
       milestoneBadges,
       statusEl,
       remove() {
         for (const fn of removers) safeCall(fn);
+        filterButtons.clear();
+        milestoneBadges.clear();
         safeCall(() => {
           if (dialog.open) {
             if (typeof dialog.close === 'function') dialog.close();
@@ -581,6 +980,9 @@ export function attachExpeditionJournal(
   let currentKey = ringJournalKey(activeSpec);
   let store = loadJournalStore(storage);
   let record: ExpeditionRecord = store.rings[currentKey] ?? createEmptyExpeditionRecord();
+  let entries: ExpeditionJournalEntry[] = [...(store.entries ?? [])];
+  let filter: JournalFilterMode = 'all';
+  let entrySeq = 0;
   let prevPos: RingPos | null = null;
   let prevSampleMs: number | null = null;
   let dirty = false;
@@ -594,7 +996,7 @@ export function attachExpeditionJournal(
     }
     if (!dirty) return;
     dirty = false;
-    store = { v: 1, rings: { ...store.rings, [currentKey]: record } };
+    store = { v: 1, rings: { ...store.rings, [currentKey]: record }, entries };
     saveJournalStore(storage, store);
   };
 
@@ -610,7 +1012,7 @@ export function attachExpeditionJournal(
   const emitEvent = (): void => {
     if (!doc || typeof doc.dispatchEvent !== 'function') return;
     try {
-      const detail = { active: !stopped, open, ringKey: currentKey, record };
+      const detail = { active: !stopped, open, ringKey: currentKey, record, entries, filter };
       if (typeof CustomEvent === 'function') {
         doc.dispatchEvent(new CustomEvent(EXPEDITION_JOURNAL_EVENT, { detail }));
       } else {
@@ -621,17 +1023,116 @@ export function attachExpeditionJournal(
     }
   };
 
+  const renderEntriesDom = (): void => {
+    if (!dom || !doc) return;
+    for (const [modeId, btn] of dom.filterButtons.entries()) {
+      btn.setAttribute('aria-pressed', modeId === filter ? 'true' : 'false');
+    }
+    const filtered = filterJournalEntries(entries, filter, currentKey);
+    dom.filterCountEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'entry' : 'entries'}`;
+
+    while (dom.entryListEl.firstChild) {
+      dom.entryListEl.removeChild(dom.entryListEl.firstChild);
+    }
+
+    if (filtered.length === 0) {
+      dom.entryListEl.hidden = true;
+      dom.entryEmptyEl.hidden = false;
+      dom.entryEmptyEl.textContent =
+        filter === 'pinned'
+          ? 'No pinned entries yet. Star an entry to pin it.'
+          : filter === 'this-world'
+            ? 'No entries logged on this world yet.'
+            : 'No entries logged yet. Click "Log Entry" to stamp your location.';
+      return;
+    }
+
+    dom.entryListEl.hidden = false;
+    dom.entryEmptyEl.hidden = true;
+
+    for (const item of filtered) {
+      const li = doc.createElement('li');
+      li.className = 'aw-ej-entry-item';
+      li.dataset.entryId = item.id;
+
+      const body = doc.createElement('div');
+      body.className = 'aw-ej-entry-body';
+
+      const noteEl = doc.createElement('span');
+      noteEl.className = 'aw-ej-entry-note';
+      noteEl.textContent = item.note;
+      body.appendChild(noteEl);
+
+      const meta = doc.createElement('div');
+      meta.className = 'aw-ej-entry-meta';
+
+      const worldTag = doc.createElement('span');
+      worldTag.className = 'aw-ej-entry-tag';
+      worldTag.textContent = `${item.worldName} · ${item.generator}`;
+      meta.appendChild(worldTag);
+
+      const habTag = doc.createElement('span');
+      habTag.className = 'aw-ej-entry-tag';
+      habTag.textContent = item.stripLabel
+        ? `${item.habitatClass} · ${item.stripLabel}`
+        : item.habitatClass;
+      meta.appendChild(habTag);
+
+      const coordTag = doc.createElement('span');
+      coordTag.className = 'aw-ej-entry-tag';
+      const gravTxt = item.gravityG !== null ? ` · ${item.gravityG.toFixed(2)}g` : '';
+      coordTag.textContent = `${formatAltitudeMetric(item.altitudeM)}${gravTxt} · s=${Math.round(item.posS)}m`;
+      meta.appendChild(coordTag);
+
+      body.appendChild(meta);
+
+      const btns = doc.createElement('div');
+      btns.className = 'aw-ej-entry-btns';
+
+      const pinBtn = doc.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'aw-ej-pin-btn';
+      pinBtn.dataset.action = 'toggle-pin';
+      pinBtn.dataset.entryId = item.id;
+      pinBtn.setAttribute('aria-pressed', item.pinned ? 'true' : 'false');
+      pinBtn.setAttribute('aria-label', item.pinned ? 'Unpin entry' : 'Pin entry');
+      pinBtn.textContent = item.pinned ? '★' : '☆';
+
+      const delBtn = doc.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'aw-ej-del-btn';
+      delBtn.dataset.action = 'delete-entry';
+      delBtn.dataset.entryId = item.id;
+      delBtn.setAttribute('aria-label', 'Delete entry');
+      delBtn.textContent = '×';
+
+      btns.appendChild(pinBtn);
+      btns.appendChild(delBtn);
+
+      li.appendChild(body);
+      li.appendChild(btns);
+      dom.entryListEl.appendChild(li);
+    }
+  };
+
   const syncDom = (): void => {
     if (!dom) return;
     const unlockedCount = Object.keys(record.milestones).length;
     dom.trigger.textContent = `Journal · ${unlockedCount}/${EXPEDITION_MILESTONES.length}`;
     dom.trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const spec = activeSpec ?? app?.spec;
+    const sample = readPoseSample(app);
+    dom.stampGenEl.textContent = resolveJournalGeneratorId(spec);
+    dom.stampHabitatEl.textContent = resolveJournalHabitatClass(spec);
+    const strip = resolveJournalStripLabel(spec, sample.pos);
+    dom.stampStripEl.hidden = strip === null;
+    dom.stampStripEl.textContent = strip ?? '';
     dom.walkEl.textContent = formatDistanceMetric(record.walkDistanceM);
     dom.flightEl.textContent = formatDistanceMetric(record.flightDistanceM);
     dom.altEl.textContent = `${Math.round(record.peakAltitudeM)} m`;
     dom.speedEl.textContent = `${record.peakSpeedMps.toFixed(1)} m/s`;
     dom.timeEl.textContent = formatDurationMetric(record.timeExploringS);
-    const isCyl = activeSpec?.ends === 'caps';
+    const isCyl = spec?.ends === 'caps';
     dom.gravCard.hidden = !isCyl;
     dom.gravEl.textContent =
       record.minGravityG !== null ? `${record.minGravityG.toFixed(2)} g` : '1.00 g';
@@ -642,6 +1143,7 @@ export function attachExpeditionJournal(
       badge.textContent = on ? 'UNLOCKED' : 'LOCKED';
       badge.className = on ? 'aw-ej-badge aw-ej-badge--on' : 'aw-ej-badge';
     }
+    renderEntriesDom();
   };
 
   const setOpen = (next: boolean): void => {
@@ -724,22 +1226,125 @@ export function attachExpeditionJournal(
     return `${origin}${path}${search}`;
   };
 
+  const writeClipboardText = async (text: string): Promise<void> => {
+    if (typeof safeOpts.copyText === 'function') {
+      await safeOpts.copyText(text);
+      return;
+    }
+    if (typeof navigator?.clipboard?.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    if (
+      doc?.body &&
+      typeof doc.createElement === 'function' &&
+      typeof doc.execCommand === 'function'
+    ) {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      doc.body.appendChild(ta);
+      try {
+        ta.select();
+        if (!doc.execCommand('copy')) throw new Error('execCommand copy failed');
+      } finally {
+        ta.remove();
+      }
+      return;
+    }
+    throw new Error('clipboard unavailable');
+  };
+
+  const addEntry = (note?: string, nowMs = nowFn()): ExpeditionJournalEntry | null => {
+    if (stopped) return null;
+    const spec = activeSpec ?? app?.spec;
+    if (!spec) return null;
+    const sample = readPoseSample(app);
+    const worldName = spec.name || app?.address?.ring || 'Arcward Ring';
+    entrySeq += 1;
+    const entry = createJournalEntry({
+      spec,
+      pos: sample.pos,
+      mode: sample.mode,
+      note,
+      worldName,
+      deepLinkUrl: buildDeepLink(),
+      nowMs,
+      id: `ej-${Math.trunc(nowMs).toString(36)}-${entrySeq.toString(36)}`,
+    });
+    entries = [entry, ...entries].slice(0, MAX_JOURNAL_ENTRIES);
+    dirty = true;
+    flushStorage();
+    syncDom();
+    if (dom) {
+      const stripNote = entry.stripLabel ? ` (${entry.stripLabel})` : '';
+      dom.statusEl.textContent = `Logged entry on ${entry.generator}${stripNote}.`;
+    }
+    emitEvent();
+    return entry;
+  };
+
+  const togglePin = (id: string): boolean => {
+    if (stopped) return false;
+    let found = false;
+    let nextPinned = false;
+    entries = entries.map((item) => {
+      if (item.id !== id) return item;
+      found = true;
+      nextPinned = !item.pinned;
+      return { ...item, pinned: nextPinned };
+    });
+    if (!found) return false;
+    dirty = true;
+    flushStorage();
+    syncDom();
+    if (dom) {
+      dom.statusEl.textContent = nextPinned ? 'Entry pinned.' : 'Entry unpinned.';
+    }
+    emitEvent();
+    return true;
+  };
+
+  const removeEntry = (id: string): boolean => {
+    if (stopped) return false;
+    const next = entries.filter((item) => item.id !== id);
+    if (next.length === entries.length) return false;
+    entries = next;
+    dirty = true;
+    flushStorage();
+    syncDom();
+    if (dom) dom.statusEl.textContent = 'Entry removed from journal.';
+    emitEvent();
+    return true;
+  };
+
+  const setFilter = (nextFilter: JournalFilterMode): void => {
+    if (stopped) return;
+    if (nextFilter !== 'all' && nextFilter !== 'this-world' && nextFilter !== 'pinned') return;
+    filter = nextFilter;
+    syncDom();
+    emitEvent();
+  };
+
   const copyTravelogue = async (): Promise<string | null> => {
     if (stopped) return null;
     sampleNow();
-    const worldName = activeSpec?.name || app?.address?.ring || 'Arcward Ring';
+    const spec = activeSpec ?? app?.spec;
+    const sample = readPoseSample(app);
+    const worldName = spec?.name || app?.address?.ring || 'Arcward Ring';
     const md = formatExpeditionTravelogue({
       worldName,
-      isCylinder: activeSpec?.ends === 'caps',
+      isCylinder: spec?.ends === 'caps',
       record,
       deepLinkUrl: buildDeepLink(),
+      generator: resolveJournalGeneratorId(spec),
+      habitatClass: resolveJournalHabitatClass(spec),
+      stripLabel: resolveJournalStripLabel(spec, sample.pos),
     });
     try {
-      if (typeof safeOpts.copyText === 'function') {
-        await safeOpts.copyText(md);
-      } else if (typeof navigator?.clipboard?.writeText === 'function') {
-        await navigator.clipboard.writeText(md);
-      }
+      await writeClipboardText(md);
       if (dom) dom.statusEl.textContent = 'Copied Markdown travelogue to clipboard.';
       safeCall(() =>
         obs.event('expedition-journal.copy', { milestones: Object.keys(record.milestones).length }),
@@ -747,6 +1352,27 @@ export function attachExpeditionJournal(
       return md;
     } catch {
       if (dom) dom.statusEl.textContent = 'Could not copy travelogue to clipboard.';
+      return null;
+    }
+  };
+
+  const copyMarkdownLog = async (): Promise<string | null> => {
+    if (stopped) return null;
+    const spec = activeSpec ?? app?.spec;
+    const worldName = spec?.name || app?.address?.ring || 'Arcward Ring';
+    const filtered = filterJournalEntries(entries, filter, currentKey);
+    const md = formatJournalEntriesMarkdown({ entries: filtered, filter, worldName });
+    try {
+      await writeClipboardText(md);
+      const filterText =
+        filter === 'pinned' ? 'Pinned' : filter === 'this-world' ? 'This World' : 'All';
+      if (dom) {
+        dom.statusEl.textContent = `Copied ${filtered.length} ${filtered.length === 1 ? 'entry' : 'entries'} (${filterText}) as Markdown.`;
+      }
+      safeCall(() => obs.event('expedition-journal.copy_log', { count: filtered.length, filter }));
+      return md;
+    } catch {
+      if (dom) dom.statusEl.textContent = 'Could not copy Markdown log to clipboard.';
       return null;
     }
   };
@@ -770,7 +1396,20 @@ export function attachExpeditionJournal(
       onCopy: () => {
         void copyTravelogue();
       },
+      onCopyMarkdownLog: () => {
+        void copyMarkdownLog();
+      },
       onReset: () => resetRecord(),
+      onAddEntry: (note) => {
+        addEntry(note);
+      },
+      onFilterChange: (nextFilter) => setFilter(nextFilter),
+      onTogglePin: (id) => {
+        togglePin(id);
+      },
+      onDeleteEntry: (id) => {
+        removeEntry(id);
+      },
     });
   }
 
@@ -783,6 +1422,7 @@ export function attachExpeditionJournal(
           currentKey = ringJournalKey(activeSpec);
           store = loadJournalStore(storage);
           record = store.rings[currentKey] ?? createEmptyExpeditionRecord();
+          entries = [...mergeJournalEntries(entries, store.entries ?? [])];
           prevPos = null;
           prevSampleMs = null;
           syncDom();
@@ -795,9 +1435,17 @@ export function attachExpeditionJournal(
     if (ev.key !== null && ev.key !== EXPEDITION_JOURNAL_STORAGE_KEY) return;
     const remoteStore = loadJournalStore(storage);
     const remoteRec = remoteStore.rings[currentKey];
+    let changed = false;
     if (remoteRec) {
       record = mergeExpeditionRecords(record, remoteRec);
-      store = { v: 1, rings: { ...remoteStore.rings, [currentKey]: record } };
+      changed = true;
+    }
+    if (remoteStore.entries && remoteStore.entries.length > 0) {
+      entries = [...mergeJournalEntries(entries, remoteStore.entries)];
+      changed = true;
+    }
+    if (changed) {
+      store = { v: 1, rings: { ...remoteStore.rings, [currentKey]: record }, entries };
       syncDom();
       emitEvent();
     }
@@ -844,9 +1492,20 @@ export function attachExpeditionJournal(
     get ringKey() {
       return currentKey;
     },
+    get entries() {
+      return entries;
+    },
+    get filter() {
+      return filter;
+    },
     setOpen,
     sampleNow,
+    addEntry,
+    togglePin,
+    removeEntry,
+    setFilter,
     copyTravelogue,
+    copyMarkdownLog,
     resetRecord,
     stop() {
       if (stopped) return;
