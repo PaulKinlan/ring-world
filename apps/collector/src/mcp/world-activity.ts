@@ -1,0 +1,443 @@
+// Multi-agent shared-world activity aggregator for Remote Headless MCP v5:
+//   - Tool: `list_world_activity` (optional `ringKey`, `limit`, `authorType`)
+//   - Resource template: `arcward://world/{ringKey}/activity`
+// Queries D1 `shared_edit_ops` + `world_ops` cleanly (with graceful fallback when D1 or a
+// table is absent), classifies human vs AI-agent collaborators, and computes Option B
+// land-strip-safe `safePos` coordinates ready for `observe_surroundings` / `plan_route`.
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import type { Env } from '../env.ts';
+import { WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
+import { classifyHabitatStrip, type HabitatStripStatus, safeAbsS } from './habitat.ts';
+import { parseOptionalRingPos } from './types.ts';
+import { resolveRingRuntime } from './world-session.ts';
+
+export type WorldActivityAuthorFilter = 'all' | 'agent' | 'human';
+export type WorldActivityAuthorType = 'agent' | 'human';
+export type WorldActivitySource = 'shared_edit' | 'world_op';
+
+export interface WorldActivityEntry {
+  readonly source: WorldActivitySource;
+  readonly seq: number;
+  readonly ringKey: string;
+  readonly region: { readonly rs: number; readonly ru: number };
+  readonly kind: string;
+  readonly action: string;
+  readonly entityId: string;
+  readonly authorId: string;
+  readonly authorType: WorldActivityAuthorType;
+  readonly createdAt: number;
+  readonly simTimeS: number;
+  readonly pos: RingPos;
+  readonly safePos: RingPos;
+  readonly stripStatus: HabitatStripStatus;
+  readonly optionBSafe: boolean;
+  readonly summary: string;
+}
+
+export interface ActiveWorldSummary {
+  readonly ringKey: string;
+  readonly totalOps: number;
+  readonly humanOps: number;
+  readonly agentOps: number;
+  readonly lastActivityMs: number;
+}
+
+export interface WorldActivitySnapshot {
+  readonly scope: 'ring' | 'global';
+  readonly ringKey: string | null;
+  readonly authorType: WorldActivityAuthorFilter;
+  readonly stats: {
+    readonly totalEntries: number;
+    readonly sharedEditsCount: number;
+    readonly worldOpsCount: number;
+    readonly humanEntries: number;
+    readonly agentEntries: number;
+    readonly uniqueAuthors: number;
+    readonly uniqueHumans: number;
+    readonly uniqueAgents: number;
+    readonly activeRings: readonly ActiveWorldSummary[];
+  };
+  readonly collaborators: {
+    readonly humans: readonly string[];
+    readonly agents: readonly string[];
+  };
+  readonly entries: readonly WorldActivityEntry[];
+}
+
+export interface QueryWorldActivityOptions {
+  readonly ringKey?: string;
+  readonly limit?: number;
+  readonly authorType?: WorldActivityAuthorFilter;
+}
+
+interface SharedEditRow {
+  readonly seq: number;
+  readonly ring_key: string;
+  readonly rs: number;
+  readonly ru: number;
+  readonly kind: string;
+  readonly action: string;
+  readonly entity_id: string;
+  readonly author_id: string;
+  readonly author_kind: string;
+  readonly sim_time_s: number;
+  readonly created_at: number;
+  readonly payload_json: string;
+}
+
+interface WorldOpRow {
+  readonly seq: number;
+  readonly ring_key: string;
+  readonly rs: number;
+  readonly ru: number;
+  readonly kind: string;
+  readonly action: string;
+  readonly entity_id: string;
+  readonly author_id: string;
+  readonly author_kind: string;
+  readonly sim_time_s: number;
+  readonly created_at: number;
+  readonly payload_json: string;
+}
+
+const DEFAULT_ACTIVITY_LIMIT = 20;
+const MAX_ACTIVITY_LIMIT = 50;
+
+function resolveSpec(ringKey: string): RingSpec {
+  const runtime = resolveRingRuntime(ringKey);
+  if (runtime) return runtime.spec;
+  return ringSpecFromName(ringKey).spec;
+}
+
+function classifyAuthor(authorKind: string, authorId: string): WorldActivityAuthorType {
+  if (authorKind === 'agent' || authorId.startsWith('agent:')) return 'agent';
+  return 'human';
+}
+
+function isMissingTableOrUnavailable(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (/no such table|not a function|cannot read/i.test(msg)) return true;
+  const cause =
+    err instanceof Error && 'cause' in err ? (err as { cause?: unknown }).cause : undefined;
+  if (cause !== undefined) {
+    const causeMsg = cause instanceof Error ? cause.message : String(cause ?? '');
+    if (/no such table/i.test(causeMsg)) return true;
+  }
+  return false;
+}
+
+async function safeQueryAll<T>(
+  db: D1Database | undefined,
+  sql: string,
+  binds: readonly (string | number)[],
+): Promise<T[]> {
+  if (!db || typeof db.prepare !== 'function') return [];
+  try {
+    const stmt = binds.length > 0 ? db.prepare(sql).bind(...binds) : db.prepare(sql);
+    const res = await stmt.all<T>();
+    return Array.isArray(res.results) ? res.results : [];
+  } catch (err) {
+    if (isMissingTableOrUnavailable(err)) return [];
+    return [];
+  }
+}
+
+function parsePayloadObject(raw: string): Record<string, unknown> {
+  try {
+    const p: unknown = JSON.parse(raw);
+    if (typeof p === 'object' && p !== null && !Array.isArray(p)) {
+      return p as Record<string, unknown>;
+    }
+  } catch {
+    // Ignore malformed payload JSON.
+  }
+  return {};
+}
+
+function regionCenterPos(rs: number, ru: number, spec: RingSpec): RingPos {
+  const tilesPerRegion = WORLD_REGION_EDGE_M / TILE_BASE_M; // 32 exact
+  const tilesAround = Math.max(1, Math.round(spec.circumferenceM / TILE_BASE_M));
+  const rawTs0 = Math.trunc(rs) * tilesPerRegion + Math.floor(tilesPerRegion / 2);
+  const ts0 = floorMod(rawTs0, tilesAround);
+  const halfW = spec.widthM * 0.5;
+  const rawU = Math.trunc(ru) * WORLD_REGION_EDGE_M + WORLD_REGION_EDGE_M * 0.5;
+  const u = Math.max(-halfW + 100, Math.min(halfW - 100, rawU));
+  return { ts0, s: 0, u, h: 0 };
+}
+
+function extractPos(
+  payload: Record<string, unknown>,
+  rs: number,
+  ru: number,
+  spec: RingSpec,
+): RingPos {
+  const fromPos = parseOptionalRingPos(payload.pos);
+  if (fromPos) return fromPos;
+  const fromCenter = parseOptionalRingPos(payload.center);
+  if (fromCenter) return fromCenter;
+  return regionCenterPos(rs, ru, spec);
+}
+
+/**
+ * Ensures Option B cylinder coordinates stay safely on a solid Land Strip (`stripStatus !== 'window'`).
+ * When `pos` falls on a transparent glass window strip, snaps circumferentially onto the nearest
+ * adjacent Land Strip interior margin (`15%` inside the land strip) while preserving `(u, h)`.
+ */
+export function resolveOptionBSafePos(
+  spec: RingSpec,
+  pos: Readonly<RingPos>,
+): {
+  readonly stripStatus: HabitatStripStatus;
+  readonly optionBSafe: boolean;
+  readonly safePos: RingPos;
+} {
+  const { stripStatus, stripIndex, windowPairCount } = classifyHabitatStrip(spec, pos);
+  if (stripStatus !== 'window' || windowPairCount <= 0 || spec.circumferenceM <= 0) {
+    return {
+      stripStatus,
+      optionBSafe: true,
+      safePos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
+    };
+  }
+  const stripCount = windowPairCount * 2;
+  const stripWidthM = spec.circumferenceM / stripCount;
+  const absS = safeAbsS(pos, spec.circumferenceM);
+  const posInStrip = absS - stripIndex * stripWidthM;
+  const goPrev = posInStrip < stripWidthM * 0.5;
+  const targetStrip = floorMod(goPrev ? stripIndex - 1 : stripIndex + 1, stripCount);
+  const insetM = stripWidthM * (goPrev ? 0.85 : 0.15);
+  const targetAbsS = floorMod(targetStrip * stripWidthM + insetM, spec.circumferenceM);
+  const tilesAround = Math.max(1, Math.round(spec.circumferenceM / TILE_BASE_M));
+  const ts0 = floorMod(Math.floor(targetAbsS / TILE_BASE_M), tilesAround);
+  const s =
+    Math.round((targetAbsS - Math.floor(targetAbsS / TILE_BASE_M) * TILE_BASE_M) * 100) / 100;
+  return {
+    stripStatus,
+    optionBSafe: false,
+    safePos: { ts0, s, u: pos.u, h: pos.h },
+  };
+}
+
+function describeEntrySummary(
+  source: WorldActivitySource,
+  kind: string,
+  action: string,
+  payload: Record<string, unknown>,
+): string {
+  if (source === 'shared_edit') {
+    const partKind = typeof payload.partKind === 'string' ? payload.partKind : '';
+    const material = typeof payload.material === 'string' ? payload.material : '';
+    if (kind === 'build' && partKind) {
+      return material ? `${action} ${material} ${partKind}` : `${action} ${partKind}`;
+    }
+    const radiusM =
+      typeof payload.radiusM === 'number' && Number.isFinite(payload.radiusM)
+        ? ` (r=${payload.radiusM.toFixed(1)}m)`
+        : '';
+    return `${kind} ${action}${radiusM}`;
+  }
+  const cairnKind = typeof payload.cairnKind === 'string' ? payload.cairnKind : '';
+  const phrase = typeof payload.phrase === 'string' ? payload.phrase : '';
+  if (cairnKind) {
+    return phrase ? `${cairnKind} cairn (${phrase})` : `${cairnKind} cairn`;
+  }
+  return phrase ? `${kind} ${action} (${phrase})` : `${kind} ${action}`;
+}
+
+/**
+ * Queries recent multi-agent + human activity across `shared_edit_ops` and `world_ops`,
+ * computing collaborator breakdowns and Option B safe coordinates.
+ */
+export async function queryWorldActivity(
+  env: Env,
+  opts: Readonly<QueryWorldActivityOptions> = {},
+): Promise<WorldActivitySnapshot> {
+  const ringKey = opts.ringKey?.trim() || null;
+  const authorType: WorldActivityAuthorFilter = opts.authorType ?? 'all';
+  const limit =
+    typeof opts.limit === 'number' && Number.isFinite(opts.limit)
+      ? Math.max(1, Math.min(MAX_ACTIVITY_LIMIT, Math.floor(opts.limit)))
+      : DEFAULT_ACTIVITY_LIMIT;
+  const db = env.WORLD_DB ?? env.OBS_DB;
+
+  const editClauses = ['hidden = 0'];
+  const editBinds: (string | number)[] = [];
+  const opClauses = ['hidden = 0'];
+  const opBinds: (string | number)[] = [];
+
+  if (ringKey) {
+    editBinds.push(ringKey);
+    editClauses.push(`ring_key = ?${editBinds.length}`);
+    opBinds.push(ringKey);
+    opClauses.push(`ring_key = ?${opBinds.length}`);
+  }
+  if (authorType !== 'all') {
+    editBinds.push(authorType);
+    editClauses.push(`author_kind = ?${editBinds.length}`);
+    opBinds.push(authorType);
+    opClauses.push(`author_kind = ?${opBinds.length}`);
+  }
+  editBinds.push(limit);
+  opBinds.push(limit);
+
+  const [editRows, opRows] = await Promise.all([
+    safeQueryAll<SharedEditRow>(
+      db,
+      `SELECT seq, ring_key, rs, ru, kind, action, entity_id, author_id, author_kind,
+              sim_time_s, created_at, payload_json
+       FROM shared_edit_ops
+       WHERE ${editClauses.join(' AND ')}
+       ORDER BY created_at DESC, seq DESC
+       LIMIT ?${editBinds.length}`,
+      editBinds,
+    ),
+    safeQueryAll<WorldOpRow>(
+      db,
+      `SELECT seq, ring_key, rs, ru, kind, action, entity_id, author_id, author_kind,
+              sim_time_s, created_at, payload_json
+       FROM world_ops
+       WHERE ${opClauses.join(' AND ')}
+       ORDER BY created_at DESC, seq DESC
+       LIMIT ?${opBinds.length}`,
+      opBinds,
+    ),
+  ]);
+
+  const specCache = new Map<string, RingSpec>();
+  const getSpec = (rk: string): RingSpec => {
+    let spec = specCache.get(rk);
+    if (!spec) {
+      spec = resolveSpec(rk);
+      specCache.set(rk, spec);
+    }
+    return spec;
+  };
+
+  const merged: WorldActivityEntry[] = [];
+
+  for (const row of editRows) {
+    const rk = String(row.ring_key);
+    const spec = getSpec(rk);
+    const payload = parsePayloadObject(row.payload_json);
+    const pos = extractPos(payload, row.rs, row.ru, spec);
+    const { stripStatus, optionBSafe, safePos } = resolveOptionBSafePos(spec, pos);
+    merged.push({
+      source: 'shared_edit',
+      seq: Number(row.seq) || 0,
+      ringKey: rk,
+      region: { rs: Number(row.rs) || 0, ru: Number(row.ru) || 0 },
+      kind: String(row.kind),
+      action: String(row.action),
+      entityId: String(row.entity_id),
+      authorId: String(row.author_id),
+      authorType: classifyAuthor(String(row.author_kind), String(row.author_id)),
+      createdAt: Number(row.created_at) || 0,
+      simTimeS: Number(row.sim_time_s) || 0,
+      pos,
+      safePos,
+      stripStatus,
+      optionBSafe,
+      summary: describeEntrySummary('shared_edit', String(row.kind), String(row.action), payload),
+    });
+  }
+
+  for (const row of opRows) {
+    const rk = String(row.ring_key);
+    const spec = getSpec(rk);
+    const payload = parsePayloadObject(row.payload_json);
+    const pos = extractPos(payload, row.rs, row.ru, spec);
+    const { stripStatus, optionBSafe, safePos } = resolveOptionBSafePos(spec, pos);
+    merged.push({
+      source: 'world_op',
+      seq: Number(row.seq) || 0,
+      ringKey: rk,
+      region: { rs: Number(row.rs) || 0, ru: Number(row.ru) || 0 },
+      kind: String(row.kind),
+      action: String(row.action),
+      entityId: String(row.entity_id),
+      authorId: String(row.author_id),
+      authorType: classifyAuthor(String(row.author_kind), String(row.author_id)),
+      createdAt: Number(row.created_at) || 0,
+      simTimeS: Number(row.sim_time_s) || 0,
+      pos,
+      safePos,
+      stripStatus,
+      optionBSafe,
+      summary: describeEntrySummary('world_op', String(row.kind), String(row.action), payload),
+    });
+  }
+
+  merged.sort((a, b) => {
+    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+    if (b.seq !== a.seq) return b.seq - a.seq;
+    return a.source.localeCompare(b.source);
+  });
+  const entries = merged.slice(0, limit);
+
+  let sharedEditsCount = 0;
+  let worldOpsCount = 0;
+  let humanEntries = 0;
+  let agentEntries = 0;
+  const humanSet = new Set<string>();
+  const agentSet = new Set<string>();
+  const ringMap = new Map<
+    string,
+    { totalOps: number; humanOps: number; agentOps: number; lastActivityMs: number }
+  >();
+
+  for (const e of entries) {
+    if (e.source === 'shared_edit') sharedEditsCount += 1;
+    else worldOpsCount += 1;
+    if (e.authorType === 'agent') {
+      agentEntries += 1;
+      agentSet.add(e.authorId);
+    } else {
+      humanEntries += 1;
+      humanSet.add(e.authorId);
+    }
+    const existing = ringMap.get(e.ringKey);
+    if (!existing) {
+      ringMap.set(e.ringKey, {
+        totalOps: 1,
+        humanOps: e.authorType === 'human' ? 1 : 0,
+        agentOps: e.authorType === 'agent' ? 1 : 0,
+        lastActivityMs: e.createdAt,
+      });
+    } else {
+      existing.totalOps += 1;
+      if (e.authorType === 'human') existing.humanOps += 1;
+      else existing.agentOps += 1;
+      if (e.createdAt > existing.lastActivityMs) existing.lastActivityMs = e.createdAt;
+    }
+  }
+
+  const activeRings: ActiveWorldSummary[] = [...ringMap.entries()]
+    .map(([rk, info]) => ({ ringKey: rk, ...info }))
+    .sort((a, b) => b.lastActivityMs - a.lastActivityMs || b.totalOps - a.totalOps);
+
+  const humans = [...humanSet];
+  const agents = [...agentSet];
+
+  return {
+    scope: ringKey ? 'ring' : 'global',
+    ringKey,
+    authorType,
+    stats: {
+      totalEntries: entries.length,
+      sharedEditsCount,
+      worldOpsCount,
+      humanEntries,
+      agentEntries,
+      uniqueAuthors: humans.length + agents.length,
+      uniqueHumans: humans.length,
+      uniqueAgents: agents.length,
+      activeRings,
+    },
+    collaborators: {
+      humans,
+      agents,
+    },
+    entries,
+  };
+}
