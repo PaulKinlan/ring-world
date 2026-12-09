@@ -450,7 +450,7 @@ describe('terrain TileStreamer', () => {
 
     // After backoff expires, allow submit to succeed; throwing store.put must not prevent upload.
     failSubmit = false;
-    const futureMs = performance.now() + 5_000;
+    const futureMs = Date.now() + 5_000;
     streamer.update(selected, cache, ring, 'ring-guard', 2, futureMs, TILE_UPLOAD_BYTES * 4);
     await flushMicrotasks();
     const job = innerPool.submitted.find(

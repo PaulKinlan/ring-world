@@ -13,6 +13,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -37,9 +38,9 @@ async function hasWebGpu(): Promise<boolean> {
 }
 
 async function waitFor(cond: () => boolean, ms = 60_000): Promise<void> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out waiting for passes');
+    if (Date.now() > end) throw new Error('timed out waiting for passes');
     await new Promise((r) => setTimeout(r, 10));
   }
 }
@@ -516,25 +517,17 @@ describe('AtmosphereHifi (WebGPU)', () => {
     for (let i = 0; i < 3; i++) renderer.frame();
     await renderer.device?.queue.onSubmittedWorkDone();
 
-    const samples: number[] = [];
-    const N = 11;
-    for (let i = 0; i < N; i++) {
-      const t0 = performance.now();
+    const m = await measureBudget(() => {
       renderer.frame();
-      samples.push(performance.now() - t0);
-    }
+    });
     await renderer.device?.queue.onSubmittedWorkDone();
-    samples.sort((a, b) => a - b);
-    const medianCpuMs = samples[Math.floor(N / 2)] ?? 0;
-    const meanCpuMs = samples.reduce((sum, v) => sum + v, 0) / N;
-    const maxCpuMs = samples[N - 1] ?? 0;
     console.log(
-      `atmo-hifi CPU per frame (software WebGPU, not a performance figure): median=${medianCpuMs.toFixed(3)} ms, mean=${meanCpuMs.toFixed(3)} ms, max=${maxCpuMs.toFixed(3)} ms`,
+      `atmo-hifi CPU per frame (software WebGPU, not a performance figure): ${m.normalisedMs.toFixed(3)} ms (raw=${m.ms.toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)}x)`,
     );
     // Real budget: FRAME_BUDGET_MS.renderCpu (3 ms) for the full 3-pass render frame
     // (HifiSky + Terrain + AtmosphereHifiApply); shared CI machines fail only at 10x
-    // (AGENTS.md rule 9) on the median of 11 frames so a single SwiftShader stall does not flake.
-    expect(medianCpuMs).toBeLessThan(FRAME_BUDGET_MS.renderCpu * 10);
+    // (AGENTS.md rule 9), normalised by runner speed via measureBudget.
+    expect(m.normalisedMs).toBeLessThan(FRAME_BUDGET_MS.renderCpu * 10);
     expect(errors).toEqual([]);
 
     const img = (await captureFrame(renderer)).rgba;

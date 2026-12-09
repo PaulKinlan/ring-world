@@ -40,8 +40,8 @@ describe('render worker light', () => {
         },
       }),
     );
-    const end = performance.now() + 20_000;
-    while (!handle.renderer && performance.now() < end) {
+    const end = Date.now() + 20_000;
+    while (!handle.renderer && Date.now() < end) {
       await new Promise((r) => setTimeout(r, 20));
     }
     const r = handle.renderer;

@@ -2,6 +2,7 @@
 // read back and compared with a stored image, device-loss recovery, CPU time per frame.
 // Software rendering times are never reported as performance (docs/tasks/render-core.md).
 import { type FrameContext, PASS_ORDER, type RenderPass } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
@@ -56,9 +57,9 @@ function setup(flags = ['debug-grid'], onPasses?: (names: string[]) => void) {
 }
 
 async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out');
+    if (Date.now() > end) throw new Error('timed out');
     await new Promise((res) => setTimeout(res, 10));
   }
 }
@@ -230,19 +231,22 @@ describe('Renderer (WebGPU)', () => {
     r.setRing(debugRing());
     await waitFor(() => r.stats.passes.includes('debug'));
     for (let i = 0; i < 30; i++) r.frame(); // warm up
-    const n = 300;
-    let total = 0;
-    for (let i = 0; i < n; i++) {
-      view.set({ s: (i * 0.1) % 64 });
-      r.frame();
-      total += r.stats.lastCpuMs;
-    }
-    const mean = total / n;
+    const framesPerRound = 30;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < framesPerRound; i++) {
+          view.set({ s: (i * 0.1) % 64 });
+          r.frame();
+        }
+      },
+      { warmups: 0 },
+    );
+    const mean = m.normalisedMs / framesPerRound;
     console.log(
-      `render CPU per frame (software WebGPU, not a performance figure): ${mean.toFixed(3)} ms`,
+      `render CPU per frame (software WebGPU, not a performance figure): ${mean.toFixed(3)} ms (raw=${(m.ms / framesPerRound).toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)}x)`,
     );
     // Real budget: under 1 ms on a laptop (task) and FRAME_BUDGET_MS.renderCpu = 3 ms.
-    // Shared CI machines: fail only at ten times the 1 ms target.
+    // Shared CI machines: fail only at ten times the 1 ms target, normalised by measureBudget.
     expect(mean).toBeLessThan(10);
   });
 

@@ -33,9 +33,9 @@ async function hasWebGpu(): Promise<boolean> {
 }
 
 async function waitFor(pred: () => boolean, ms = 60_000): Promise<void> {
-  const deadline = performance.now() + ms;
+  const deadline = Date.now() + ms;
   while (!pred()) {
-    if (performance.now() > deadline) throw new Error(`waitFor timed out after ${ms} ms`);
+    if (Date.now() > deadline) throw new Error(`waitFor timed out after ${ms} ms`);
     await new Promise((r) => setTimeout(r, 10));
   }
 }
