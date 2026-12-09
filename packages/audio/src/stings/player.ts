@@ -128,7 +128,7 @@ export function createStingPlayer(
     const resumable = audioCtx as { resume?: () => Promise<void> };
     if (audioCtx.state === 'suspended' && typeof resumable.resume === 'function') {
       try {
-        void resumable.resume().catch(() => {});
+        void Promise.resolve(resumable.resume()).catch(() => {});
       } catch {
         // Ignore gesture-policy resume rejection.
       }
@@ -148,7 +148,13 @@ export function createStingPlayer(
       if (!(catGain > 0)) return false;
 
       const caption = formatStingCaption(kind);
-      if (caption) opts.onCaption?.(caption);
+      if (caption) {
+        try {
+          opts.onCaption?.(caption);
+        } catch {
+          // Isolate UI caption listener errors so audio playback stays intact.
+        }
+      }
 
       const c = ensureContext();
       if (
@@ -283,7 +289,7 @@ export function createStingPlayer(
         const closable = audioCtx as { close?: () => Promise<void> };
         if (typeof closable.close === 'function') {
           try {
-            void closable.close().catch(() => {});
+            void Promise.resolve(closable.close()).catch(() => {});
           } catch {
             // Ignore close errors.
           }

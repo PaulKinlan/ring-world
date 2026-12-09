@@ -304,5 +304,37 @@ describe('audio/stings — procedural UI cues & ring-seeded earned stings (#1263
     vMute.render(outL, outR, BLOCK, { musicGain: 1 });
     expect(rms(outL)).toBe(0);
     expect(rms(outR)).toBe(0);
+
+    // 5. Throwing onCaption and non-thenable resume()/close() never abort sting playback or dispose (#2094).
+    const startedSrc = vi.fn();
+    const mockCtx = {
+      state: 'suspended',
+      sampleRate: RATE,
+      destination: {},
+      resume: vi.fn(() => undefined),
+      close: vi.fn(() => undefined),
+      createGain: vi.fn(() => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() })),
+      createBuffer: vi.fn((ch: number, len: number) => {
+        const channels = Array.from({ length: ch }, () => new Float32Array(len));
+        return { getChannelData: (idx: number) => channels[idx] as Float32Array };
+      }),
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: startedSrc,
+        stop: vi.fn(),
+        onended: null,
+      })),
+    } as unknown as BaseAudioContext;
+    const pCap = createStingPlayer(null, {
+      createContext: () => mockCtx,
+      onCaption() {
+        throw new Error('caption ui crash');
+      },
+    });
+    expect(pCap.play('discovery')).toBe(true);
+    expect(startedSrc).toHaveBeenCalledTimes(1);
+    expect(() => pCap.dispose()).not.toThrow();
   });
 });

@@ -215,6 +215,7 @@ export function evaluateSoundscapeCues(
   params: Readonly<SoundscapeParams>,
   nowMs: number,
 ): SoundscapeCueEvent[] {
+  if (!tracker || !params) return [];
   const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
   const hasAir =
     Number.isFinite(params.airDensity) &&
@@ -237,8 +238,8 @@ export function evaluateSoundscapeCues(
     }
 
     if (intensity >= rule.enterThreshold) {
-      const elapsed = safeNow - tracker.lastEmittedMs[rule.kind];
-      if (elapsed >= SOUNDSCAPE_CUE_COOLDOWN_MS) {
+      const last = tracker.lastEmittedMs[rule.kind];
+      if (safeNow < last || safeNow - last >= SOUNDSCAPE_CUE_COOLDOWN_MS) {
         tracker.active[rule.kind] = true;
         tracker.lastEmittedMs[rule.kind] = safeNow;
         const pan = rule.pan(params);

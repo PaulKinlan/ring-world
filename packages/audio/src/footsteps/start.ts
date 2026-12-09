@@ -180,8 +180,20 @@ export function startFootstepAudio(
       obs.error(new Error('footstep audio processor error'));
       rejectWaiting('audio processor error');
     };
-    for (const m of pending) workletNode.port.postMessage(m);
-    pending.length = 0;
+    const queued = pending.splice(0, pending.length);
+    for (const m of queued) {
+      try {
+        workletNode.port.postMessage(m);
+      } catch {
+        if (m.type === 'stats') {
+          const w = waiting.get(m.id);
+          if (w) {
+            waiting.delete(m.id);
+            w.reject(new Error('footstep audio port closed'));
+          }
+        }
+      }
+    }
     workletNode.connect(output);
     if (pStats) {
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
