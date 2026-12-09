@@ -957,4 +957,98 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
       ),
     ).toThrow(RangeError);
   });
+
+  it('guards nullish DigEditLog ops, non-array/sparse replayEdits, array snapshots, and nullish digRaycastView inputs', () => {
+    const ring = smallRing();
+    const { ctx, pos } = drySpot(ring);
+    const store = createVolumeStore(ctx);
+    const log = new DigEditLog(4);
+
+    // Nullish op or missing centre throws RangeError cleanly instead of TypeError.
+    expect(() =>
+      log.applyEdit(ctx, store, null as unknown as Parameters<DigEditLog['applyEdit']>[2], 1),
+    ).toThrow(RangeError);
+    expect(() =>
+      log.applyEdit(
+        ctx,
+        store,
+        { kind: 'dig', centre: null as unknown as RingPos, radiusM: 2, strength: 1 },
+        1,
+      ),
+    ).toThrow(RangeError);
+
+    // Non-array or sparse/nullish entries in replayEdits return a valid store without crashing.
+    expect(
+      replayEdits(ctx, null as unknown as Parameters<typeof replayEdits>[1]).editedChunkCount,
+    ).toBe(0);
+    expect(
+      replayEdits(ctx, [
+        null as unknown as Parameters<typeof replayEdits>[1][number],
+        {
+          seq: 1,
+          tick: 1,
+          op: null as unknown as Parameters<DigEditLog['applyEdit']>[2],
+        } as unknown as Parameters<typeof replayEdits>[1][number],
+      ]).editedChunkCount,
+    ).toBe(0);
+
+    // Array snapshot is rejected as RangeError (not coerced as object).
+    const world = makeDigWorld(ring, true);
+    expect(() => importWorldDigSnapshot(world, [])).toThrow(RangeError);
+
+    // Degenerate ctx in captureAffectedBefore does not throw or corrupt history.
+    const seed = log.applyEdit(
+      ctx,
+      store,
+      { kind: 'dig', centre: pos, radiusM: 2, strength: 1 },
+      1,
+    );
+    expect(seed.entry).not.toBeNull();
+    const degenerateCtx = {
+      ...ctx,
+      tilesAround0: 0,
+      spec: { ...ctx.spec, circumferenceM: 0 },
+    };
+    const stubStore: VolumeStore = new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === 'applyBrush') {
+          return () => ({ touched: [], hitFoundation: false, clampedVoxels: 0 });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const degRes = log.applyEdit(
+      degenerateCtx,
+      stubStore,
+      { kind: 'dig', centre: pos, radiusM: 2, strength: 1 },
+      2,
+    );
+    expect(degRes.entry).toBeNull();
+
+    // Nullish ctx, ctx.spec, view, or view.pos in digRaycastView return finite miss coordinates.
+    const nullCases = [
+      digRaycastView(null as unknown as typeof ctx, null, { pos, yaw: 0, pitch: -0.5 }),
+      digRaycastView({ ...ctx, spec: null as unknown as typeof ctx.spec }, null, {
+        pos,
+        yaw: 0,
+        pitch: -0.5,
+      }),
+      digRaycastView(ctx, null, null as unknown as Parameters<typeof digRaycastView>[2]),
+      digRaycastView(ctx, null, {
+        pos: null as unknown as RingPos,
+        yaw: 0,
+        pitch: -0.5,
+      }),
+    ];
+    for (const hit of nullCases) {
+      expect(hit.hit).toBe(false);
+      expect(hit.distM).toBe(0);
+      for (const p of [hit.pos, hit.digAnchor, hit.placeAnchor]) {
+        expect(Number.isFinite(p.ts0)).toBe(true);
+        expect(Number.isFinite(p.s)).toBe(true);
+        expect(Number.isFinite(p.u)).toBe(true);
+        expect(Number.isFinite(p.h)).toBe(true);
+      }
+    }
+  });
 });
