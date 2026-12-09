@@ -74,29 +74,32 @@ export function digRaycastView(
 ): DigRayHit {
   const C = ctx.spec.circumferenceM;
   const halfW = ctx.spec.widthM * 0.5;
+  const validRing = Number.isFinite(C) && C > 0 && Number.isFinite(halfW) && halfW > 0;
   const validPos =
     Number.isFinite(view.pos.ts0) &&
     Number.isFinite(view.pos.s) &&
     Number.isFinite(view.pos.u) &&
     Number.isFinite(view.pos.h);
   if (
+    !validRing ||
     !validPos ||
     !Number.isFinite(maxReachM) ||
     maxReachM <= 0 ||
     !Number.isFinite(view.yaw) ||
     !Number.isFinite(view.pitch)
   ) {
-    const safePos = validPos
-      ? normalisePos(
-          {
-            ts0: view.pos.ts0,
-            s: view.pos.s,
-            u: Math.min(halfW, Math.max(-halfW, view.pos.u)),
-            h: view.pos.h,
-          },
-          C,
-        )
-      : { ts0: 0, s: 0, u: 0, h: 0 };
+    const safePos =
+      validRing && validPos
+        ? normalisePos(
+            {
+              ts0: view.pos.ts0,
+              s: view.pos.s,
+              u: Math.min(halfW, Math.max(-halfW, view.pos.u)),
+              h: view.pos.h,
+            },
+            C,
+          )
+        : { ts0: 0, s: 0, u: 0, h: 0 };
     return {
       hit: false,
       pos: safePos,
@@ -139,7 +142,7 @@ export function digRaycastView(
   }
 
   const totalDistM = tStart + rawHit.distM;
-  if (totalDistM > reachM + 1e-6) {
+  if (!Number.isFinite(totalDistM) || totalDistM < 0 || totalDistM > reachM + 1e-6) {
     return miss(reachM);
   }
 

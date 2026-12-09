@@ -89,6 +89,10 @@ function cloneOp(op: VolumeBrushOp): VolumeBrushOp {
         radiusM: op.radiusM,
         ...(op.strength !== undefined ? { strength: op.strength } : {}),
       };
+    default: {
+      const unknownKind = (op as { kind?: unknown }).kind;
+      throw new RangeError(`unknown dig brush kind: ${String(unknownKind)}`);
+    }
   }
 }
 
@@ -280,15 +284,10 @@ export function exportDigSnapshot(store: VolumeStore): DigSnapshot {
 }
 
 /**
- * Validates and atomically imports a `DigSnapshot` into `store`.
- * Invalid or tampered chunk buffers throw `RangeError` cleanly without mutating `store`.
- * Returns the sorted list of imported chunk keys (plus any previously edited chunks cleared).
+ * Validates and stages a `DigSnapshot` into a fresh `VolumeStore` without touching live state.
+ * Throws `RangeError` on invalid or tampered snapshots.
  */
-export function importDigSnapshot(
-  ctx: RingContext,
-  store: VolumeStore,
-  snapshot: unknown,
-): VolumeChunkKey[] {
+export function stageDigSnapshot(ctx: RingContext, snapshot: unknown): VolumeStore {
   if (typeof snapshot !== 'object' || snapshot === null) {
     throw new RangeError('invalid dig snapshot: expected object');
   }
@@ -309,7 +308,14 @@ export function importDigSnapshot(
     }
     staging.unpackChunk(buf);
   }
+  return staging;
+}
 
+/** Atomically commits a previously validated `staging` store into `store`, returning all dirty keys. */
+export function commitStagedDigSnapshot(
+  staging: VolumeStore,
+  store: VolumeStore,
+): VolumeChunkKey[] {
   const dirtyMap = new Map<string, VolumeChunkKey>();
   for (const prev of store.listEditedChunks()) {
     dirtyMap.set(chunkKeyId(prev.cs, prev.cu, prev.ch), prev);
@@ -325,4 +331,18 @@ export function importDigSnapshot(
   const touched = [...dirtyMap.values()];
   touched.sort((a, b) => a.cs - b.cs || a.cu - b.cu || a.ch - b.ch);
   return touched;
+}
+
+/**
+ * Validates and atomically imports a `DigSnapshot` into `store`.
+ * Invalid or tampered chunk buffers throw `RangeError` cleanly without mutating `store`.
+ * Returns the sorted list of imported chunk keys (plus any previously edited chunks cleared).
+ */
+export function importDigSnapshot(
+  ctx: RingContext,
+  store: VolumeStore,
+  snapshot: unknown,
+): VolumeChunkKey[] {
+  const staging = stageDigSnapshot(ctx, snapshot);
+  return commitStagedDigSnapshot(staging, store);
 }

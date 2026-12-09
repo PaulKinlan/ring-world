@@ -35,6 +35,7 @@ import {
   MAX_DIG_RADIUS_M,
   MIN_DIG_CADENCE_TICKS,
   MIN_DIG_RADIUS_M,
+  recordDirtyChunks,
   setDigBrush,
   setWorldDigging,
 } from './state.ts';
@@ -833,5 +834,127 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
 
     const zeroReach = applyDigAtView(world, { ignoreCadence: true, maxReachM: 0 });
     expect(zeroReach.applied).toBe(true);
+  });
+
+  it('avoids eager VolumeStore allocation on missed sky rays, rejected ops, cross-ring undos, and invalid/empty snapshots (#1690)', () => {
+    const ringA = smallRing();
+    const ringB = ringSpecFromName('dig-test-ring-lazy-b', presets.small).spec;
+    const { ctx, pos } = drySpot(ringA);
+    const world = makeDigWorld(ringA, true);
+
+    // 1. Aiming straight into open sky must miss without allocating rt.store.
+    teleport(world, { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h + 50 }, [0, Math.PI / 2 - 0.01]);
+    const skyMiss = applyDigAtView(world, { ignoreCadence: true });
+    expect(skyMiss.applied).toBe(false);
+    expect(skyMiss.reason).toBe('no-hit');
+    expect(getDiggingState(world).store).toBeNull();
+
+    // 2. Rejected applyDigOp calls (unknown kind, foundation fill, out-of-reach, NaN tick cadence)
+    // must return clean reasons without allocating rt.store or throwing.
+    const badKind = applyDigOp(
+      world,
+      { kind: 'carve' as unknown as 'dig', centre: pos, radiusM: 2, strength: 1 },
+      { ignoreCadence: true },
+    );
+    expect(badKind.applied).toBe(false);
+    expect(badKind.reason).toBe('invalid-op');
+    expect(getDiggingState(world).store).toBeNull();
+
+    const foundationFill = applyDigOp(
+      world,
+      {
+        kind: 'fill',
+        centre: world.view.pos,
+        radiusM: 2,
+        strength: 1,
+        material: ctx.materialIds.foundation,
+      },
+      { ignoreCadence: true },
+    );
+    expect(foundationFill.applied).toBe(false);
+    expect(foundationFill.reason).toBe('invalid-op');
+    expect(getDiggingState(world).store).toBeNull();
+
+    const farOp = applyDigOp(
+      world,
+      { kind: 'dig', centre: { ...pos, h: pos.h - 200 }, radiusM: 2, strength: 1 },
+      { ignoreCadence: true },
+    );
+    expect(farOp.applied).toBe(false);
+    expect(farOp.reason).toBe('out-of-reach');
+    expect(getDiggingState(world).store).toBeNull();
+
+    world.tick = Number.NaN;
+    const nanTick = applyDigOp(world, { kind: 'dig', centre: world.view.pos, radiusM: 2 });
+    expect(nanTick.applied).toBe(false);
+    expect(nanTick.reason).toBe('cadence');
+    expect(getDiggingState(world).store).toBeNull();
+    expect(getDiggingState(world).lastEditTick).toBe(Number.NEGATIVE_INFINITY);
+
+    // 3. Invalid/tampered and empty snapshots must not allocate rt.store on an untouched world.
+    expect(() => importWorldDigSnapshot(world, { version: 99, chunks: [] })).toThrow(RangeError);
+    expect(getDiggingState(world).store).toBeNull();
+    expect(importWorldDigSnapshot(world, { version: 1, chunks: [] })).toEqual([]);
+    expect(getDiggingState(world).store).toBeNull();
+
+    // 4. After a real edit on ringA, switching to ringB and calling undoWorldDig resets ringA's
+    // state without allocating a brand-new empty VolumeStore for ringB.
+    world.tick = 10;
+    teleport(world, { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h + EYE_HEIGHT_M }, [
+      0,
+      -Math.PI / 2,
+    ]);
+    const realEdit = applyDigOp(world, { kind: 'dig', centre: pos, radiusM: 2, strength: 1 });
+    expect(realEdit.applied).toBe(true);
+    expect(getDiggingState(world).store).not.toBeNull();
+    expect(getDiggingState(world).lastEditTick).toBe(10);
+
+    // Cadence still blocks NaN ticks and does not poison lastEditTick.
+    world.tick = Number.NaN;
+    expect(applyDigOp(world, { kind: 'dig', centre: pos, radiusM: 2 }).reason).toBe('cadence');
+    expect(getDiggingState(world).lastEditTick).toBe(10);
+    world.tick = 11;
+    expect(applyDigOp(world, { kind: 'dig', centre: pos, radiusM: 2 }).reason).toBe('cadence');
+
+    setRing(world, ringB, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    expect(undoWorldDig(world)).toBeNull();
+    expect(getDiggingState(world).store).toBeNull();
+    expect(getDiggingState(world).ring).toBe(ringB);
+  });
+
+  it('guards degenerate RingSpec in digRaycastView/recordDirtyChunks and unknown op.kind in DigEditLog (#1690)', () => {
+    const ring = smallRing();
+    const { ctx, pos } = drySpot(ring);
+    const badCtx = {
+      ...ctx,
+      tilesAround0: 0,
+      spec: { ...ctx.spec, circumferenceM: 0, widthM: -10 },
+    };
+
+    const hit = digRaycastView(badCtx, null, { pos, yaw: 0, pitch: -0.5 }, MAX_DIG_REACH_M);
+    expect(hit.hit).toBe(false);
+    expect(hit.distM).toBe(0);
+    for (const p of [hit.pos, hit.digAnchor, hit.placeAnchor]) {
+      expect(Number.isFinite(p.ts0)).toBe(true);
+      expect(Number.isFinite(p.s)).toBe(true);
+      expect(Number.isFinite(p.u)).toBe(true);
+      expect(Number.isFinite(p.h)).toBe(true);
+    }
+
+    const world = makeDigWorld(ring, true);
+    expect(recordDirtyChunks(getDiggingState(world), badCtx, [{ cs: 0, cu: 0, ch: 0 }])).toEqual(
+      [],
+    );
+
+    const log = new DigEditLog(4);
+    const store = createVolumeStore(ctx);
+    expect(() =>
+      log.applyEdit(
+        ctx,
+        store,
+        { kind: 'unknown' as unknown as 'dig', centre: pos, radiusM: 2, strength: 1 },
+        1,
+      ),
+    ).toThrow(RangeError);
   });
 });
