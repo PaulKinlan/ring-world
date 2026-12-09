@@ -398,6 +398,35 @@ fn evaluateTerrainSurfaceFar(
       }
     }
 
+    // Talus/scree foothill transition & steep cliff geological strata/crevices (matching evaluateTerrainSurfaceGrad).
+    if (slope > 0.30 && d < 4800.0) {
+      let talusRes = applyTalusScreeTransition(
+        detailPosM,
+        macroN,
+        albedo,
+        roughness,
+        localN,
+        slope,
+        materialId,
+        snowMask,
+        d,
+      );
+      let cliffRes = applyCliffGeology(
+        detailPosM,
+        macroN,
+        talusRes.albedo,
+        talusRes.roughness,
+        talusRes.localNormal,
+        slope,
+        materialId,
+        snowMask,
+        d,
+      );
+      albedo = cliffRes.albedo;
+      roughness = cliffRes.roughness;
+      localN = cliffRes.localNormal;
+    }
+
     // Province-canopy-matched macro forest continuity (> 260 m, matching evaluateTerrainSurfaceGrad).
     let canopyRes = applyFarForestCanopy(
       detailPosM,
@@ -416,16 +445,28 @@ fn evaluateTerrainSurfaceFar(
   }
 
   if (snowMask > 0.005) {
-    let snowAlb = mix(safeBase, surfaceMat.snowColor.rgb, tintBlend);
-    let snowR = clamp(surfaceMat.strataColorA.a, 0.08, 0.96);
+    let rawSnowAlb = mix(safeBase, surfaceMat.snowColor.rgb, tintBlend);
+    let rawSnowR = clamp(surfaceMat.strataColorA.a, 0.08, 0.96);
+    let sastrugi = applyAlpineSnowSastrugi(
+      detailPosM,
+      macroN,
+      rawSnowAlb,
+      rawSnowR,
+      macroN,
+      slope,
+      d,
+    );
+    let snowAlb = sastrugi.albedo;
+    let snowR = sastrugi.roughness;
+    let snowN = sastrugi.localNormal;
     if (snowFull) {
       albedo = snowAlb;
       roughness = snowR;
-      localN = macroN;
+      localN = snowN;
     } else {
       albedo = mix(albedo, snowAlb, snowMask);
       roughness = mix(roughness, snowR, snowMask);
-      localN = surfaceSafeNormalize(mix(localN, macroN, snowMask), macroN);
+      localN = surfaceSafeNormalize(mix(localN, snowN, snowMask), macroN);
     }
   }
 
