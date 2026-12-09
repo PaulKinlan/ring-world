@@ -49,6 +49,29 @@ export {
   type UiPresenceVisibility,
 } from './panels/presence/types.ts';
 export {
+  buildSurveyCalloutPin,
+  type CalloutRect,
+  resolveCalloutOverlaps,
+  resolveSurveyCalloutPos,
+  shouldUpdateTransform,
+} from './panels/survey-callouts/callout.ts';
+export {
+  type CalloutMountAdapter,
+  createCalloutMountAdapter,
+  detectHtmlInCanvasSupport,
+  type HtmlInCanvasHost,
+} from './panels/survey-callouts/html-in-canvas.ts';
+export {
+  type CalloutRenderMode,
+  MAX_SURVEY_CALLOUTS,
+  SURVEY_CALLOUTS_DATASET_KEY,
+  SURVEY_CALLOUTS_EVENT,
+  SURVEY_CALLOUTS_FLAG,
+  SURVEY_CALLOUTS_READY_EVENT,
+  type SurveyCalloutPin,
+  type SurveyCalloutsDetail,
+} from './panels/survey-callouts/types.ts';
+export {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,
   isValidUiMarkingPigmentId,
