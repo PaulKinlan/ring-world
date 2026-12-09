@@ -140,7 +140,8 @@ export function stepThermalGlide(
 
   if (!state.active) {
     rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch);
-    state.effectiveG = -rotScratch.aH / STANDARD_GRAVITY_MPS2;
+    const tdAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
+    state.effectiveG = -tdAH / STANDARD_GRAVITY_MPS2;
     const gH = safeGroundHeight(ground, state.pos);
     const wH = safeWaterSurface(water, state.pos);
     state.altAglM = Math.max(0, state.pos.h - Math.max(gH, wH));
@@ -238,10 +239,16 @@ export function stepThermalGlide(
   const maxU = Math.max(0, ring.widthM * 0.5 - RIM_MARGIN_M);
   const maxH = Math.max(0, ring.radiusM - MIN_AXIS_CLEARANCE_M);
 
+  const stepS = state.velS * dtS;
+  const stepU = state.velU * dtS;
+  const stepH = state.velH * dtS;
+  const nextS = state.pos.s + stepS;
+  const nextU = state.pos.u + stepU;
+  const nextH = state.pos.h + stepH;
   toScratch.ts0 = state.pos.ts0;
-  toScratch.s = state.pos.s + state.velS * dtS;
-  toScratch.u = clamp(state.pos.u + state.velU * dtS, -maxU, maxU);
-  toScratch.h = Math.min(maxH, state.pos.h + state.velH * dtS);
+  toScratch.s = Number.isFinite(nextS) ? nextS : state.pos.s;
+  toScratch.u = clamp(Number.isFinite(nextU) ? nextU : state.pos.u, -maxU, maxU);
+  toScratch.h = Math.min(maxH, Number.isFinite(nextH) ? nextH : state.pos.h);
   if (Math.abs(toScratch.u) >= maxU && maxU > 0) {
     if ((toScratch.u > 0 && state.velU > 0) || (toScratch.u < 0 && state.velU < 0)) {
       state.velU = 0;
@@ -279,7 +286,8 @@ export function stepThermalGlide(
     state.discontinuity = true;
     state.altAglM = Math.max(0, state.pos.h - surfaceH);
     rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch);
-    state.effectiveG = -rotScratch.aH / STANDARD_GRAVITY_MPS2;
+    const tdAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
+    state.effectiveG = -tdAH / STANDARD_GRAVITY_MPS2;
     state.liftMps = safeFinite(thermal.liftMps);
     state.dominantSource = thermal.dominantSource;
     return;

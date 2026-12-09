@@ -97,7 +97,7 @@ export class TransitRidePass implements RenderPass {
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'transit-ride',
       layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
@@ -115,7 +115,11 @@ export class TransitRidePass implements RenderPass {
         ],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
 
     if (gen !== this.#initGen) return;
 
@@ -187,8 +191,10 @@ export class TransitRidePass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
       const targets = (ctx as HifiFrameContext).targets;
-      const rawW = targets ? targets.internalWidth : ctx.width;
-      const rawH = targets ? targets.internalHeight : ctx.height;
+      const tW = targets?.internalWidth;
+      const tH = targets?.internalHeight;
+      const rawW = tW !== undefined && Number.isFinite(tW) && tW >= 1 ? tW : ctx.width;
+      const rawH = tH !== undefined && Number.isFinite(tH) && tH >= 1 ? tH : ctx.height;
       const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
@@ -217,8 +223,11 @@ export class TransitRidePass implements RenderPass {
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastActive = true;
     this.lastSpeedNorm = packed.speedNorm;
@@ -227,7 +236,9 @@ export class TransitRidePass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
-    this.#paramsBuffer?.destroy();
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {}
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#layout = null;

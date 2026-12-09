@@ -46,7 +46,7 @@ fn lightSampleAtVec4x4(
   let p1 = l1;
   let p2 = l2;
   let kind = header.x;
-  let alpha = header.y;
+  let alpha = max(header.y, 1e-6);
   let halfWidthOverR = header.z;
   let nightFloor = header.w;
 
@@ -57,7 +57,7 @@ fn lightSampleAtVec4x4(
     let halfLen = p1.z;
     let slotPhase0 = p1.w;
     let slotAngle = p2.x;
-    let twilightHalf = p2.z;
+    let twilightHalf = max(p2.z, 1e-6);
 
     let f = fract(slotPhase0 - count * sNorm);
     let signedSlot = select(f, f - 1.0, f >= 0.5);
@@ -86,7 +86,7 @@ fn lightSampleAtVec4x4(
     let sinTilt = p1.y;
     let spinPhaseRad = p1.z;
     let twilightLo = p2.x;
-    let twilightHi = p2.y;
+    let twilightHi = max(p2.y, twilightLo + 1e-6);
 
     let psi = LIGHT_TWO_PI * sNorm + spinPhaseRad;
     let sx = cosTilt * sin(psi);

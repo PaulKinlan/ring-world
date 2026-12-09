@@ -380,4 +380,102 @@ describe('JobPool, serveJobs, and Channel lifecycle (#512)', () => {
     expect(goodWorker.sent).toEqual([{ v: 1, type: 'setRing' }]);
     pool.close();
   });
+
+  it('supports cross-realm thenables, halts post-close Channel dispatch, and guards JobPool/serveJobs teardown & job IDs (#1725)', async () => {
+    // 1. Channel.handle() awaits cross-realm thenables (not instanceof Promise) and replies cleanly.
+    const { port1, port2 } = new MessageChannel();
+    const client = new Channel<{ v: 1; type: 'ask'; rid?: number }, { v: 1; type: 'ask' }>(port1);
+    const server = new Channel<{ v: 1; type: 'ask'; rid?: number }, { v: 1; type: 'ask' }>(port2);
+    server.handle('ask', () =>
+      Object.defineProperty({}, 'then', {
+        value(onFulfilled: (v: number) => void) {
+          queueMicrotask(() => onFulfilled(42));
+        },
+      }),
+    );
+    await expect(client.request<number>({ v: 1, type: 'ask' })).resolves.toBe(42);
+    client.close();
+    server.close();
+    port1.close();
+    port2.close();
+
+    // 2. Channel.#onMessage stops invoking subsequent listeners if an earlier listener calls close().
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const fakePort: PortLike = {
+      postMessage() {},
+      addEventListener(_t: 'message', fn: (ev: MessageEvent) => void) {
+        listeners.push(fn);
+      },
+      removeEventListener() {},
+    };
+    const ch = new Channel<{ v: 1; type: 'ping' }, { v: 1; type: 'ping' }>(fakePort);
+    const calls: string[] = [];
+    ch.on('ping', () => {
+      calls.push('first');
+      ch.close();
+    });
+    ch.on('ping', () => {
+      calls.push('second');
+    });
+    for (const fn of listeners) fn({ data: { v: 1, type: 'ping' } } as MessageEvent);
+    expect(calls).toEqual(['first']);
+
+    // 3. JobPool ignores late sticky-port messages after close() without corrupting stats.inFlight.
+    const stickyPoolListeners: Array<(ev: MessageEvent) => void> = [];
+    const stickyPoolPort: PortLike = {
+      postMessage() {},
+      addEventListener(_t: 'message', fn: (ev: MessageEvent) => void) {
+        stickyPoolListeners.push(fn);
+      },
+      removeEventListener() {},
+    };
+    const pool = new JobPool<{ id: number }, number>([stickyPoolPort], { maxInFlightPerWorker: 1 });
+    const submitted = pool.submit({ id: 1 }, 0);
+    pool.close();
+    await expect(submitted.result).rejects.toThrow();
+    for (const fn of stickyPoolListeners) {
+      fn({ data: { v: 1, type: 'jobDone', job: submitted.id, result: 99 } } as MessageEvent);
+    }
+    expect(pool.stats().inFlight).toBe(0);
+
+    // 4. serveJobs drops non-safe-integer job IDs (NaN/Infinity) and ignores sticky-port messages after stop().
+    const stickyWorkerListeners: Array<(ev: MessageEvent) => void> = [];
+    const sentBack: unknown[] = [];
+    const stickyWorkerPort: PortLike = {
+      postMessage(m: unknown) {
+        sentBack.push(m);
+      },
+      addEventListener(_t: 'message', fn: (ev: MessageEvent) => void) {
+        stickyWorkerListeners.push(fn);
+      },
+      removeEventListener() {},
+    };
+    const ran: unknown[] = [];
+    const otherMsgs: unknown[] = [];
+    const stop = serveJobs<string, string>(
+      stickyWorkerPort,
+      (payload) => {
+        ran.push(payload);
+        return { result: payload, transfer: [] };
+      },
+      { onMessage: (m) => otherMsgs.push(m) },
+    );
+    for (const fn of stickyWorkerListeners) {
+      fn({ data: { v: 1, type: 'job', job: Number.NaN, payload: 'bad-nan' } } as MessageEvent);
+      fn({
+        data: { v: 1, type: 'job', job: Number.POSITIVE_INFINITY, payload: 'bad-inf' },
+      } as MessageEvent);
+    }
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ran).toEqual([]);
+    expect(otherMsgs).toEqual([]);
+    expect(sentBack).toEqual([]);
+
+    stop();
+    for (const fn of stickyWorkerListeners) {
+      fn({ data: { v: 1, type: 'job', job: 1, payload: 'after-stop' } } as MessageEvent);
+    }
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ran).toEqual([]);
+  });
 });

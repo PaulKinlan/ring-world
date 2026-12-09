@@ -174,12 +174,22 @@ export class Channel<In extends Msg, Out extends Msg> {
         this.#replyError(re, e);
         return;
       }
-      if (out instanceof Promise)
-        out.then(
-          (v) => this.#replyValue(msg, v),
-          (e) => this.#replyError(re, e),
-        );
-      else this.#replyValue(msg, out);
+      if (
+        out !== null &&
+        (typeof out === 'object' || typeof out === 'function') &&
+        typeof (out as PromiseLike<unknown>).then === 'function'
+      ) {
+        try {
+          (out as PromiseLike<unknown>).then(
+            (v) => this.#replyValue(msg, v),
+            (e) => this.#replyError(re, e),
+          );
+        } catch (e) {
+          this.#replyError(re, e);
+        }
+      } else {
+        this.#replyValue(msg, out);
+      }
     });
   }
 
@@ -266,6 +276,7 @@ export class Channel<In extends Msg, Out extends Msg> {
       return;
     }
     for (let i = 0; i < list.length; i++) {
+      if (this.#closed) break;
       try {
         (list[i] as (msg: unknown) => void)(m);
       } catch (e) {

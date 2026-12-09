@@ -2,7 +2,12 @@ import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { angularOffsetAndChordM, clusterPresenceBeacons, ringPosFromNorm } from './cluster.ts';
+import {
+  angularOffsetAndChordM,
+  batchAngularOffsetsAndChords,
+  clusterPresenceBeacons,
+  ringPosFromNorm,
+} from './cluster.ts';
 import { createDemoPresenceFeed } from './demo-feed.ts';
 import {
   ARCH_CLUSTER_MERGE_PHI_RAD,
@@ -697,5 +702,121 @@ describe('sim/presence/demo-feed', () => {
     unsub1();
     unsub2();
     feed2.dispose();
+  });
+
+  it('guards batchAngularOffsetsAndChords bounds, viewerSNorm/count overflow & demo-feed seed/dispose/exactPos (#1779)', () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
+    const rk = ringKey(spec);
+    const viewer: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+    // 1. batchAngularOffsetsAndChords rejects NaN, non-integer, and OOB n cleanly.
+    const sNorms = new Float64Array([0.1, 0.2]);
+    const uNorms = new Float64Array([0, 0]);
+    const outPhi = new Float64Array(2);
+    const outChord = new Float64Array(2);
+    expect(
+      batchAngularOffsetsAndChords(spec, viewer, sNorms, uNorms, Number.NaN, outPhi, outChord),
+    ).toBe(false);
+    expect(batchAngularOffsetsAndChords(spec, viewer, sNorms, uNorms, 1.5, outPhi, outChord)).toBe(
+      false,
+    );
+    expect(batchAngularOffsetsAndChords(spec, viewer, sNorms, uNorms, 5, outPhi, outChord)).toBe(
+      false,
+    );
+
+    // 2. Extreme viewerPos.ts0 (1e308) must not overflow viewerSNorm to NaN, and huge counts must not overflow to Infinity.
+    const extremeViewer: RingPos = { ts0: 1e308, s: 1e308, u: 0, h: 0 };
+    const extremeOut = clusterPresenceBeacons(
+      spec,
+      extremeViewer,
+      [
+        {
+          sector: 'huge-a',
+          sNorm: 0.25,
+          uNorm: 0,
+          activity: 'walking',
+          updatedSimS: 100,
+          count: 1e308,
+        },
+        {
+          sector: 'huge-a',
+          sNorm: 0.25,
+          uNorm: 0,
+          activity: 'walking',
+          updatedSimS: 100,
+          count: 1e308,
+        },
+        {
+          sector: 'huge-b',
+          sNorm: 0.5,
+          uNorm: 0,
+          activity: 'camped',
+          updatedSimS: 100,
+          count: 1e308,
+        },
+      ],
+      { simTimeS: 100 },
+    );
+    expect(extremeOut.length).toBeGreaterThanOrEqual(1);
+    for (const c of extremeOut) {
+      expect(Number.isFinite(c.count)).toBe(true);
+      expect(Number.isFinite(c.chordDistanceM)).toBe(true);
+      expect(Number.isFinite(c.phiRad)).toBe(true);
+    }
+
+    // 3. createDemoPresenceFeed handles non-bigint seed / degenerate dims without throwing TypeError.
+    const partialSpec = { ...spec, seed: undefined as unknown as bigint, circumferenceM: 0 };
+    expect(() => createDemoPresenceFeed(partialSpec, rk)).not.toThrow();
+
+    // 4. publishHeartbeat rejects whitespace-only sector and strips non-finite exactPos on rally beacons.
+    const feed = createDemoPresenceFeed(spec, rk, {
+      initialSimTimeS: 100,
+      initialVisibility: 'public',
+    });
+    let latest: readonly PresenceHeartbeat[] = [];
+    feed.subscribe((hbs) => {
+      latest = hbs;
+    });
+    expect(
+      feed.publishHeartbeat({
+        sector: '   ',
+        sNorm: 0.1,
+        uNorm: 0,
+        activity: 'walking',
+        updatedSimS: 100,
+      }),
+    ).toBe(false);
+    expect(
+      feed.publishHeartbeat({
+        sector: 'rally-sec',
+        sNorm: 0.1,
+        uNorm: 0,
+        activity: 'rally',
+        updatedSimS: 100,
+        exactPos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+      }),
+    ).toBe(true);
+    const rallyHb = latest.find((h) => h.sector === 'rally-sec');
+    expect(rallyHb).toBeDefined();
+    expect(rallyHb?.exactPos).toBeUndefined();
+
+    // 5. Disposing inside an earlier listener prevents subsequent listeners from firing during notify().
+    const feedDisp = createDemoPresenceFeed(spec, rk, {
+      initialSimTimeS: 100,
+      initialVisibility: 'stealth',
+    });
+    let secondCalls = 0;
+    let armed = false;
+    feedDisp.subscribe(() => {
+      if (armed) feedDisp.dispose();
+    });
+    feedDisp.subscribe(() => {
+      if (armed) secondCalls++;
+    });
+    armed = true;
+    feedDisp.setVisibility('public');
+    expect(secondCalls).toBe(0);
+
+    feed.dispose();
   });
 });

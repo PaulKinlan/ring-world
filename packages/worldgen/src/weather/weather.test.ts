@@ -18,6 +18,7 @@ import {
   weatherAt,
   weatherInto,
 } from './index.ts';
+import { setWeatherBandWasmDisabled, tryAcquireWeatherBandSynBuffer } from './wasm/runtime.ts';
 
 const ctxFor = (name: string, overrides = presets.small) =>
   ringContext(ringSpecFromName(name, overrides).spec);
@@ -328,5 +329,50 @@ describe('weather fields', () => {
     for (let i = 0; i < outCloud.length; i++) cloudSum += outCloud[i] as number;
     expect(cloudSum).toBeGreaterThan(0);
     expect(ringClimate(ctx).windSign).toBe(1);
+  });
+
+  it('guards extreme timeS/pos advection overflow in weatherInto & sampleWeatherBand and WASM bounds (#1805)', () => {
+    const ctx = ringContext(ringSpecFromName('weather-guard-1805', presets.small).spec);
+    const sample = createWeatherSample();
+
+    // 1. Extreme finite timeS (1e308) and extreme finite coordinates (1e308) must never NaN-poison WeatherSample.
+    weatherInto(ctx, { ts0: 1e308, s: 1e308, u: 1e308, h: 120 }, 1e308, sample, {
+      lit: Number.NaN,
+      litGradS: Number.POSITIVE_INFINITY,
+    });
+    expect(Number.isFinite(sample.windS_mps)).toBe(true);
+    expect(Number.isFinite(sample.windU_mps)).toBe(true);
+    expect(Number.isFinite(sample.cloudCover)).toBe(true);
+    expect(Number.isFinite(sample.precipRate)).toBe(true);
+    expect(Number.isFinite(sample.visibilityM)).toBe(true);
+    expect(Number.isFinite(sample.seasonPhase)).toBe(true);
+    expect(Number.isFinite(sample.tempC)).toBe(true);
+    expect(Number.isFinite(sample.airDensity)).toBe(true);
+
+    // 2. sampleWeatherBand at extreme timeS (1e308) produces finite, WASM/TS-identical bands.
+    const w = 64;
+    const h = 8;
+    const cloudWasm = new Uint8Array(w * h);
+    const precipWasm = new Uint8Array(w * h);
+    const cloudTs = new Uint8Array(w * h);
+    const precipTs = new Uint8Array(w * h);
+
+    sampleWeatherBand(ctx, w, h, 1e308, cloudWasm, precipWasm);
+    setWeatherBandWasmDisabled(true);
+    try {
+      sampleWeatherBand(ctx, w, h, 1e308, cloudTs, precipTs);
+    } finally {
+      setWeatherBandWasmDisabled(false);
+    }
+    expect(cloudWasm).toEqual(cloudTs);
+    expect(precipWasm).toEqual(precipTs);
+    let bandSum = 0;
+    for (let i = 0; i < cloudWasm.length; i++) bandSum += cloudWasm[i] as number;
+    expect(bandSum).toBeGreaterThan(0);
+
+    // 3. Oversized or non-integer WASM buffer requests degrade cleanly to null without throwing.
+    const rain = ringClimate(ctx).rain;
+    expect(tryAcquireWeatherBandSynBuffer(rain, 16, 4, 1_000_000, 1_000_000)).toBeNull();
+    expect(tryAcquireWeatherBandSynBuffer(rain, 16, 4, Number.NaN, 8)).toBeNull();
   });
 });

@@ -80,7 +80,8 @@ fn shadeBakeAlbedo(
 
   let rootCollar = mix(0.72, 1.0, smoothstep(0.0, 0.14, hNorm));
   let underCanopy = 1.0 - 0.18 * smoothstep(0.45, 0.85, hNorm) * (1.0 - 0.5 * rNorm);
-  let angle = select(0.0, atan2(modelPos.z, modelPos.x), rSq > 1e-8);
+  let hasAngle = rSq > 1e-8;
+  let angle = select(0.0, atan2(modelPos.z, select(1.0, modelPos.x, hasAngle)), hasAngle);
   let furrow = sin(angle * 7.0 + modelPos.y * 0.45) * 0.65 +
     cos(angle * 13.0 - modelPos.y * 0.9) * 0.35;
   let barkFurrow = 0.98 + 0.10 * furrow;
@@ -118,7 +119,7 @@ fn fs(in: VOut) -> FOut {
   let colors = palette.entries[spIdx];
 
   let nLen = length(in.localNormal);
-  let n = select(vec3<f32>(0.0, 0.0, 1.0), in.localNormal / nLen, nLen > 1e-5);
+  let n = select(vec3<f32>(0.0, 0.0, 1.0), in.localNormal / max(nLen, 1e-5), nLen > 1e-5);
   let albedo = shadeBakeAlbedo(
     in.modelPos,
     n.z,
