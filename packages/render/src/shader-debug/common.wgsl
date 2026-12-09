@@ -18,7 +18,9 @@ fn unprojectPixel(coord: vec2<i32>, dims: vec2<i32>, depth: f32) -> vec3<f32> {
   let ndcX = ((f32(coord.x) + 0.5) * invDims.x) * 2.0 - 1.0;
   let ndcY = 1.0 - ((f32(coord.y) + 0.5) * invDims.y) * 2.0;
   let u = frame.invViewProj * vec4<f32>(ndcX, ndcY, depth, 1.0);
-  return u.xyz / u.w;
+  let validW = abs(u.w) > 1e-12;
+  let safeW = select(1.0, u.w, validW);
+  return select(vec3<f32>(0.0), u.xyz / safeW, validW);
 }
 
 fn reconstructSurfaceNormal(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec4<f32> {
