@@ -119,64 +119,56 @@ export function emptyFaunaActivityWeights(): FaunaActivityWeights {
 
 /** Sanitizes `input` into preallocated `out`, clamping every numeric field cleanly. */
 export function sanitizeFaunaAudioParams(
-  input: Readonly<Partial<FaunaAudioParams>>,
+  input: Readonly<Partial<FaunaAudioParams>> | null | undefined,
   out: FaunaAudioParams,
 ): FaunaAudioParams {
-  out.faunaDensity = clampFinite(input.faunaDensity, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.faunaDensity);
-  out.ecologyHealth = clampFinite(
-    input.ecologyHealth,
-    0,
-    1,
-    DEFAULT_FAUNA_AUDIO_PARAMS.ecologyHealth,
-  );
-  out.birdActivity = clampFinite(input.birdActivity, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.birdActivity);
+  const s = input && typeof input === 'object' ? input : {};
+  out.faunaDensity = clampFinite(s.faunaDensity, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.faunaDensity);
+  out.ecologyHealth = clampFinite(s.ecologyHealth, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.ecologyHealth);
+  out.birdActivity = clampFinite(s.birdActivity, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.birdActivity);
   out.insectActivity = clampFinite(
-    input.insectActivity,
+    s.insectActivity,
     0,
     1,
     DEFAULT_FAUNA_AUDIO_PARAMS.insectActivity,
   );
   out.gliderActivity = clampFinite(
-    input.gliderActivity,
+    s.gliderActivity,
     0,
     1,
     DEFAULT_FAUNA_AUDIO_PARAMS.gliderActivity,
   );
-  out.gliderPan = clampFinite(input.gliderPan, -1, 1, DEFAULT_FAUNA_AUDIO_PARAMS.gliderPan);
-  out.herdProximity = clampFinite(
-    input.herdProximity,
-    0,
-    1,
-    DEFAULT_FAUNA_AUDIO_PARAMS.herdProximity,
-  );
-  out.herdPan = clampFinite(input.herdPan, -1, 1, DEFAULT_FAUNA_AUDIO_PARAMS.herdPan);
-  out.daylight = clampFinite(input.daylight, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.daylight);
+  out.gliderPan = clampFinite(s.gliderPan, -1, 1, DEFAULT_FAUNA_AUDIO_PARAMS.gliderPan);
+  out.herdProximity = clampFinite(s.herdProximity, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.herdProximity);
+  out.herdPan = clampFinite(s.herdPan, -1, 1, DEFAULT_FAUNA_AUDIO_PARAMS.herdPan);
+  out.daylight = clampFinite(s.daylight, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.daylight);
   out.dawnDuskFactor = clampFinite(
-    input.dawnDuskFactor,
+    s.dawnDuskFactor,
     0,
     1,
     DEFAULT_FAUNA_AUDIO_PARAMS.dawnDuskFactor,
   );
-  out.shelter = clampFinite(input.shelter, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.shelter);
-  out.submerged = clampFinite(input.submerged, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.submerged);
-  out.airDensity = clampFinite(input.airDensity, 0, 4, DEFAULT_FAUNA_AUDIO_PARAMS.airDensity);
+  out.shelter = clampFinite(s.shelter, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.shelter);
+  out.submerged = clampFinite(s.submerged, 0, 1, DEFAULT_FAUNA_AUDIO_PARAMS.submerged);
+  out.airDensity = clampFinite(s.airDensity, 0, 4, DEFAULT_FAUNA_AUDIO_PARAMS.airDensity);
   out.airThicknessM = clampFinite(
-    input.airThicknessM,
+    s.airThicknessM,
     0,
     1e7,
     DEFAULT_FAUNA_AUDIO_PARAMS.airThicknessM,
   );
-  out.heightM = clampFinite(input.heightM, -1e6, 1e7, DEFAULT_FAUNA_AUDIO_PARAMS.heightM);
-  out.faunaGain = clampFinite(input.faunaGain, 0, 2, DEFAULT_FAUNA_AUDIO_PARAMS.faunaGain);
-  out.mono = typeof input.mono === 'boolean' ? input.mono : DEFAULT_FAUNA_AUDIO_PARAMS.mono;
+  out.heightM = clampFinite(s.heightM, -1e6, 1e7, DEFAULT_FAUNA_AUDIO_PARAMS.heightM);
+  out.faunaGain = clampFinite(s.faunaGain, 0, 2, DEFAULT_FAUNA_AUDIO_PARAMS.faunaGain);
+  out.mono = typeof s.mono === 'boolean' ? s.mono : DEFAULT_FAUNA_AUDIO_PARAMS.mono;
   return out;
 }
 
 /** Merges a partial patch over `target` with full finite sanitization. */
 export function mergeFaunaAudioParams(
   target: FaunaAudioParams,
-  patch: Readonly<Partial<FaunaAudioParams>>,
+  patch: Readonly<Partial<FaunaAudioParams>> | null | undefined,
 ): FaunaAudioParams {
+  if (!patch || typeof patch !== 'object') return target;
   target.faunaDensity = clampFinite(patch.faunaDensity, 0, 1, target.faunaDensity);
   target.ecologyHealth = clampFinite(patch.ecologyHealth, 0, 1, target.ecologyHealth);
   target.birdActivity = clampFinite(patch.birdActivity, 0, 1, target.birdActivity);
@@ -198,7 +190,8 @@ export function mergeFaunaAudioParams(
 }
 
 /** Idle zero-node gate predicate: false whenever wildlife audio must stay strictly silent. */
-export function isFaunaAudioActive(p: Readonly<FaunaAudioParams>): boolean {
+export function isFaunaAudioActive(p: Readonly<FaunaAudioParams> | null | undefined): boolean {
+  if (!p || typeof p !== 'object') return false;
   if (
     !(p.faunaGain > 0) ||
     !(p.airDensity > 0) ||
@@ -222,9 +215,18 @@ export function isFaunaAudioActive(p: Readonly<FaunaAudioParams>): boolean {
  * Allocates zero objects when caller passes `out`.
  */
 export function computeFaunaActivityWeights(
-  p: Readonly<FaunaAudioParams>,
+  p: Readonly<FaunaAudioParams> | null | undefined,
   out: FaunaActivityWeights = emptyFaunaActivityWeights(),
 ): FaunaActivityWeights {
+  if (!p || typeof p !== 'object') {
+    out.birdMix = 0;
+    out.insectMix = 0;
+    out.gliderMix = 0;
+    out.herdMix = 0;
+    out.dawnBoost = 1;
+    out.envScale = 0;
+    return out;
+  }
   const air = airDensityScale(p.airDensity, p.heightM, p.airThicknessM);
   const dry = 1 - clamp01(p.submerged);
   const shelterAtt = 1 - 0.72 * clamp01(p.shelter);
@@ -256,17 +258,18 @@ export function computeFaunaActivityWeights(
 
 /** Converts high-level ecology & nearby wildlife counts into sanitized `FaunaAudioParams`. */
 export function faunaParamsFromWorldState(
-  input: FaunaWorldAudioInput,
+  input: FaunaWorldAudioInput | null | undefined,
   out: FaunaAudioParams = emptyFaunaAudioParams(),
 ): FaunaAudioParams {
-  const eco = clampFinite(input.ecologyHealth, 0, 1, 0.65);
-  const daylight = clampFinite(input.daylight, 0, 1, 0.75);
+  const s: Partial<FaunaWorldAudioInput> = input && typeof input === 'object' ? input : {};
+  const eco = clampFinite(s.ecologyHealth, 0, 1, 0.65);
+  const daylight = clampFinite(s.daylight, 0, 1, 0.75);
   const dawnDusk = clamp01(4 * daylight * (1 - daylight));
-  const gliderAct = clamp01((input.gliderCount ?? 0) * 0.35);
-  const herdAct = clamp01(((input.grazerCount ?? 0) + (input.burrowerCount ?? 0) * 0.4) * 0.2);
-  const birdAct = clampFinite(input.birdScore, 0, 1, eco * 0.65 * (0.4 + 0.6 * daylight));
+  const gliderAct = clamp01((s.gliderCount ?? 0) * 0.35);
+  const herdAct = clamp01(((s.grazerCount ?? 0) + (s.burrowerCount ?? 0) * 0.4) * 0.2);
+  const birdAct = clampFinite(s.birdScore, 0, 1, eco * 0.65 * (0.4 + 0.6 * daylight));
   const insectAct = clampFinite(
-    input.insectScore,
+    s.insectScore,
     0,
     1,
     eco * 0.6 * (0.35 + 0.65 * clamp01(1 - daylight + 0.35 * dawnDusk)),
@@ -278,17 +281,17 @@ export function faunaParamsFromWorldState(
   out.birdActivity = birdAct;
   out.insectActivity = insectAct;
   out.gliderActivity = gliderAct;
-  out.gliderPan = clampFinite(input.gliderPan, -1, 1, 0);
+  out.gliderPan = clampFinite(s.gliderPan, -1, 1, 0);
   out.herdProximity = herdAct;
-  out.herdPan = clampFinite(input.herdPan, -1, 1, 0);
+  out.herdPan = clampFinite(s.herdPan, -1, 1, 0);
   out.daylight = daylight;
   out.dawnDuskFactor = dawnDusk;
-  out.shelter = clampFinite(input.shelter, 0, 1, 0);
-  out.submerged = clampFinite(input.submerged, 0, 1, 0);
-  out.airDensity = clampFinite(input.airDensity, 0, 4, 1);
-  out.airThicknessM = clampFinite(input.airThicknessM, 0, 1e7, DEFAULT_AIR_THICKNESS_M);
-  out.heightM = clampFinite(input.heightM, -1e6, 1e7, 0);
-  out.faunaGain = clampFinite(input.faunaGain, 0, 2, 1);
-  out.mono = Boolean(input.mono);
+  out.shelter = clampFinite(s.shelter, 0, 1, 0);
+  out.submerged = clampFinite(s.submerged, 0, 1, 0);
+  out.airDensity = clampFinite(s.airDensity, 0, 4, 1);
+  out.airThicknessM = clampFinite(s.airThicknessM, 0, 1e7, DEFAULT_AIR_THICKNESS_M);
+  out.heightM = clampFinite(s.heightM, -1e6, 1e7, 0);
+  out.faunaGain = clampFinite(s.faunaGain, 0, 2, 1);
+  out.mono = Boolean(s.mono);
   return out;
 }
