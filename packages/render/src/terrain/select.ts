@@ -21,6 +21,15 @@ import {
 } from '@arcward/core';
 import { NEAR_M } from '../frame/camera.ts';
 import { deltaAlong } from '../frame/view.ts';
+import {
+  getTerrainSelectWasmKernel,
+  TERRAIN_SELECT_FLAG_BOUNDS_QUERY,
+  TERRAIN_SELECT_FLAG_EXPLICIT_BOUNDS,
+  TERRAIN_SELECT_FLAG_FRUSTUM,
+  TERRAIN_SELECT_FLAG_HAS_CAP,
+  TERRAIN_SELECT_WASM_TILE_STRIDE,
+  type TerrainSelectWasmKernel,
+} from './wasm.ts';
 
 export const MAX_TILE_LEVEL = TILE_LEVELS - 1;
 /** Minimum CDLOD split multiplier C (> 2 * sqrt(2)) preserving 2:1 balance and morph alignment. */
@@ -371,25 +380,222 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   const tileHeightBounds = params.tileHeightBounds;
 
   const baseLodC = computeLodMultiplier(quality, viewportHeight, fovRad);
+  const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(Math.max(0.1, fovRad) * 0.5));
+  const dz = cam.h - refH;
+  const minPhysH = -Math.min(R * 0.1, 20_000);
+  const maxPhysH = Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
+  const planes = scratch.planes;
+
+  if (frustumCull) {
+    buildFrustumPlanes(yaw, pitch, fovRad, aspect, planes);
+  }
+
+  const wasm = getTerrainSelectWasmKernel();
+  if (wasm && TILE_BASE_M === 64 && MAX_TILE_LEVEL === 12) {
+    const status = selectTilesIntoWasm(
+      wasm,
+      C,
+      R,
+      halfW,
+      cam.ts0,
+      cam.s,
+      cam.u,
+      cam.h,
+      dz,
+      yaw,
+      pitch,
+      focalPx,
+      baseLodC,
+      baseDrawDist,
+      cap,
+      frustumCull,
+      explicitBounds,
+      tileHeightBounds,
+      minPhysH,
+      maxPhysH,
+      planes,
+      scratch,
+    );
+    if (status === 0) {
+      return scratch.count;
+    }
+  }
+
+  return selectTilesIntoTs(params, scratch, {
+    C,
+    R,
+    halfW,
+    fovRad,
+    aspect,
+    viewportHeight,
+    refH,
+    frustumCull,
+    baseDrawDist,
+    cap,
+    baseLodC,
+    focalPx,
+    dz,
+    minPhysH,
+    maxPhysH,
+  });
+}
+
+function selectTilesIntoWasm(
+  wasm: TerrainSelectWasmKernel,
+  C: number,
+  R: number,
+  halfW: number,
+  camTs0: number,
+  camS: number,
+  camU: number,
+  camH: number,
+  dz: number,
+  yaw: number,
+  pitch: number,
+  focalPx: number,
+  baseLodC: number,
+  baseDrawDist: number,
+  cap: number,
+  frustumCull: boolean,
+  explicitBounds: readonly [number, number] | undefined,
+  tileHeightBounds: SelectParams['tileHeightBounds'] | undefined,
+  minPhysH: number,
+  maxPhysH: number,
+  planes: Float64Array,
+  scratch: SelectScratch,
+): number {
+  const rootEdge = tileEdgeM(MAX_TILE_LEVEL);
+  const nAround = tilesAround(MAX_TILE_LEVEL, C);
+  const camRootTs = floorMod(
+    Math.floor((camTs0 + Math.floor(camS / TILE_BASE_M)) / (1 << MAX_TILE_LEVEL)),
+    nAround,
+  );
+  const camRootTu = Math.floor(camU / rootEdge);
+  const minRimTu = Math.floor(-halfW / rootEdge);
+  const maxRimTu = Math.ceil(halfW / rootEdge) - 1;
+  const cp = Math.cos(pitch);
+  const hasExplicit = explicitBounds !== undefined;
+  const hasCap = Number.isFinite(cap);
+
+  let flags = 0;
+  if (frustumCull) flags |= TERRAIN_SELECT_FLAG_FRUSTUM;
+  if (tileHeightBounds) flags |= TERRAIN_SELECT_FLAG_BOUNDS_QUERY;
+  if (hasExplicit) flags |= TERRAIN_SELECT_FLAG_EXPLICIT_BOUNDS;
+  if (hasCap) flags |= TERRAIN_SELECT_FLAG_HAS_CAP;
+
+  const cfg = wasm.cfg;
+  cfg[0] = C;
+  cfg[1] = R;
+  cfg[2] = halfW;
+  cfg[3] = camTs0;
+  cfg[4] = camS;
+  cfg[5] = camU;
+  cfg[6] = camH;
+  cfg[7] = dz;
+  cfg[8] = focalPx;
+  cfg[9] = cp * Math.cos(yaw);
+  cfg[10] = cp * Math.sin(yaw);
+  cfg[11] = Math.sin(pitch);
+  cfg[12] = baseLodC;
+  cfg[13] = baseDrawDist;
+  cfg[14] = cap;
+  cfg[15] = explicitBounds ? explicitBounds[0] : 0;
+  cfg[16] = explicitBounds ? explicitBounds[1] : 0;
+  cfg[17] = minPhysH;
+  cfg[18] = maxPhysH;
+  cfg[19] = rootEdge;
+  cfg[20] = nAround;
+  cfg[21] = camRootTs;
+  cfg[22] = camRootTu;
+  cfg[23] = minRimTu;
+  cfg[24] = maxRimTu;
+  cfg[25] = flags;
+
+  if (frustumCull) {
+    wasm.planes.set(planes);
+  }
+
+  let status = wasm.selectBegin();
+  while (status === 1 && tileHeightBounds) {
+    const qLevel = wasm.hdr[2] as number;
+    const qTs = wasm.queryCoords[2] as number;
+    const qTu = wasm.queryCoords[3] as number;
+    const b = tileHeightBounds(qLevel, qTs, qTu);
+    status = b ? wasm.selectResume(1, b[0], b[1]) : wasm.selectResume(0, 0, 0);
+  }
+  if (status !== 0) {
+    return status;
+  }
+
+  const count = wasm.hdr[1] as number;
+  const out = wasm.outTiles;
+  const tiles = scratch.tiles;
+  for (let i = 0; i < count; i++) {
+    const o = i * TERRAIN_SELECT_WASM_TILE_STRIDE;
+    let slot = tiles[i];
+    if (!slot) {
+      slot = {
+        key: { level: 0, ts: 0, tu: 0 },
+        morph: 0,
+        morphStart: 0,
+        morphEnd: 0,
+        distanceM: 0,
+        screenPx: 0,
+        viewDot: 1,
+      };
+      tiles[i] = slot;
+    }
+    slot.key.level = out[o] as number;
+    slot.key.ts = out[o + 1] as number;
+    slot.key.tu = out[o + 2] as number;
+    slot.morph = out[o + 3] as number;
+    slot.morphStart = out[o + 4] as number;
+    slot.morphEnd = out[o + 5] as number;
+    slot.distanceM = out[o + 6] as number;
+    slot.screenPx = out[o + 7] as number;
+    slot.viewDot = out[o + 8] as number;
+  }
+  scratch.count = count;
+  return 0;
+}
+
+function selectTilesIntoTs(
+  params: SelectParams,
+  scratch: SelectScratch,
+  resolved: {
+    readonly C: number;
+    readonly R: number;
+    readonly halfW: number;
+    readonly fovRad: number;
+    readonly aspect: number;
+    readonly viewportHeight: number;
+    readonly refH: number;
+    readonly frustumCull: boolean;
+    readonly baseDrawDist: number;
+    readonly cap: number;
+    readonly baseLodC: number;
+    readonly focalPx: number;
+    readonly dz: number;
+    readonly minPhysH: number;
+    readonly maxPhysH: number;
+  },
+): number {
+  const { cam, yaw, pitch } = params;
+  const { C, R, halfW, frustumCull, baseDrawDist, cap, baseLodC, focalPx, dz, minPhysH, maxPhysH } =
+    resolved;
+  const explicitBounds = params.heightBoundsM;
+  const tileHeightBounds = params.tileHeightBounds;
   let lodC = baseLodC;
   let morphStartRatio = computeMorphStartRatio(lodC);
   let maxDrawDist = baseDrawDist;
   let countOnly = false;
   let stopAtCap = false;
   let overflowed = false;
-  const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(Math.max(0.1, fovRad) * 0.5));
-  const dz = cam.h - refH;
-  const minPhysH = -Math.min(R * 0.1, 20_000);
-  const maxPhysH = Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
   const planes = scratch.planes;
   const cp = Math.cos(pitch);
   const fwdX = cp * Math.cos(yaw);
   const fwdY = cp * Math.sin(yaw);
   const fwdZ = Math.sin(pitch);
-
-  if (frustumCull) {
-    buildFrustumPlanes(yaw, pitch, fovRad, aspect, planes);
-  }
 
   const pushTile = (
     level: number,
