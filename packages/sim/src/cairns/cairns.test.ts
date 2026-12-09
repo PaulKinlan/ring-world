@@ -38,6 +38,7 @@ import {
   CAIRN_AUTHOR_LOCAL,
   CAIRN_AUTO_RECHARGE_MIN_AGE_S,
   CAIRN_BEACON_COOLDOWN_TICKS,
+  CAIRN_MAX_OP_HISTORY,
   CAIRN_TRAIL_COOLDOWN_TICKS,
   CAIRN_WEATHERING_WINDOW_S,
   MAX_BEACONS_PER_RING,
@@ -423,5 +424,117 @@ describe('sim-signal-cairns — placement validation, protected zones, seam wrap
     // Real budgets: idle < 0.005 ms (5 us), active(80) < 0.05 ms (50 us); test guard at 10x (AGENTS.md rule 9).
     expect(idleMs).toBeLessThan(0.05);
     expect(activeMs).toBeLessThan(0.5);
+  });
+
+  it('rejects NaN water depth & NaN tick cooldown, hardens importSnapshot/replayCairnOps, and clears state on world.ring === null (#1661)', () => {
+    const { world, ring } = makeWorld(C, true);
+
+    // 1. Non-finite surface-water depth must be rejected as 'in-water' (never allowed as dry land).
+    const nanWater: Water = {
+      waterAt: () => ({ kind: 'sea', surfaceM: 0, depthM: Number.NaN, flowS: 0, flowU: 0 }),
+    };
+    setWorldWater(world, nanWater);
+    const wetOut = placeWorldCairn(world, {
+      kind: 'trail',
+      pos: { ts0: 0, s: 11, u: 0, h: 0 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(wetOut.ok).toBe(false);
+    expect(wetOut.reason).toBe('in-water');
+    setWorldWater(world, null);
+
+    // NaN world.tick must be rejected as 'cooldown' when ignoreCooldown is not set.
+    world.tick = Number.NaN;
+    const nanTickOut = placeWorldCairn(world, {
+      kind: 'trail',
+      pos: { ts0: 0, s: 11, u: 0, h: 0 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(nanTickOut.ok).toBe(false);
+    expect(nanTickOut.reason).toBe('cooldown');
+    world.tick = 10;
+
+    // 2. importSnapshot validates ALL ops (even before CAIRN_MAX_OP_HISTORY tail), MAX_SAFE_INTEGER, circumferenceM, and author type.
+    const okPlace = placeWorldCairn(world, {
+      kind: 'trail',
+      pos: { ts0: 0, s: 11, u: 0, h: 0 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(okPlace.ok).toBe(true);
+    const snap = exportWorldCairnSnapshot(world);
+    if (!snap) throw new Error('expected cairn snapshot');
+
+    const log = new RingCairnLog(snap.ringKey);
+    expect(log.importSnapshot(snap, Number.NaN)).toBe(false);
+    expect(log.importSnapshot(snap, -100)).toBe(false);
+    expect(
+      log.importSnapshot({ ...snap, nextSeq: Number.MAX_SAFE_INTEGER }, ring.circumferenceM),
+    ).toBe(false);
+    expect(
+      log.importSnapshot(
+        {
+          ...snap,
+          cairns: [
+            { ...(snap.cairns[0] as (typeof snap.cairns)[number]), seq: Number.MAX_SAFE_INTEGER },
+          ],
+        },
+        ring.circumferenceM,
+      ),
+    ).toBe(false);
+    expect(
+      log.importSnapshot(
+        {
+          ...snap,
+          cairns: [
+            {
+              ...(snap.cairns[0] as (typeof snap.cairns)[number]),
+              author: 123 as unknown as string,
+            },
+          ],
+        },
+        ring.circumferenceM,
+      ),
+    ).toBe(false);
+
+    // Corrupt op placed BEFORE the last CAIRN_MAX_OP_HISTORY entries must still cause rejection!
+    const validOp = snap.ops[0] as (typeof snap.ops)[number];
+    const longOps = [
+      { ...validOp, kind: 'bogus' as unknown as 'place' },
+      ...Array.from({ length: CAIRN_MAX_OP_HISTORY }, (_, idx) => ({
+        ...validOp,
+        seq: idx + 2,
+      })),
+    ];
+    expect(log.importSnapshot({ ...snap, ops: longOps }, ring.circumferenceM)).toBe(false);
+    expect(log.count).toBe(0);
+
+    // 3. replayCairnOps safely ignores null/malformed ops and breaks equal-seq ties deterministically (place -> recharge -> remove).
+    const replayed = replayCairnOps(
+      snap.ringKey,
+      [
+        null as unknown as (typeof snap.ops)[number],
+        { kind: 'remove', seq: 5, author: 'a', simTimeS: 20, id: 'c:tie' },
+        {
+          kind: 'place',
+          seq: 5,
+          author: 'a',
+          simTimeS: 10,
+          id: 'c:tie',
+          cairnKind: 'trail',
+          pos: { ts0: 0, s: 12, u: 0, h: 0 },
+          phrase: DEFAULT_CAIRN_PHRASE,
+        },
+      ],
+      ring.circumferenceM,
+    );
+    expect(replayed.count).toBe(0);
+
+    // 4. Clearing world.ring = null and stepping resets stale log & spawnAnchor if same RingSpec is re-attached.
+    setWorldCairnSpawnAnchor(world, { ts0: 0, s: 10, u: 0, h: 0 });
+    expect(listWorldCairns(world)).toHaveLength(1);
+    world.ring = null;
+    stepCairns(world);
+    world.ring = ring;
+    expect(listWorldCairns(world)).toHaveLength(0);
   });
 });

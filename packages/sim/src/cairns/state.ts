@@ -186,10 +186,18 @@ const RECHARGE_RADIUS_SQ = CAIRN_RECHARGE_RADIUS_M * CAIRN_RECHARGE_RADIUS_M;
  * Strictly O(1) zero-allocation when disabled or no cairns are present on the ring.
  */
 export function stepCairns(world: World): void {
-  if (!cairnsEnabled(world) || !world.ring) return;
+  if (!cairnsEnabled(world)) return;
   const rt = runtimes.get(world);
   if (!rt?.log) return;
   const ring = world.ring;
+  if (!ring) {
+    rt.log = null;
+    rt.lastRing = null;
+    rt.spawnAnchor = null;
+    rt.lastTrailTick = Number.NEGATIVE_INFINITY;
+    rt.lastBeaconTick = Number.NEGATIVE_INFINITY;
+    return;
+  }
   if (rt.lastRing !== ring) {
     activeLog(rt, ring);
     return;
