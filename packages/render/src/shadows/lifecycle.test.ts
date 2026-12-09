@@ -231,11 +231,16 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     expect(clampedTex.height).toBe(1);
     expect(pass.texture).not.toBeNull();
 
-    // Downgrading to a laptop tier destroys the screen-sized contact texture immediately.
+    // Downgrading to a laptop tier detaches the screen-sized contact texture from ShadowResources
+    // immediately while deferring GPU destruction across the active command buffer (#1190).
     pass.encode(encoder, resources, frameBuf, depthView, 1920, 1080, 'low');
-    expect(clampedTex.destroyed).toBe(true);
+    expect(clampedTex.destroyed).toBe(false);
     expect(pass.texture).toBeNull();
     expect(pass.view).toBeNull();
+    // Two subsequent frames (or destroy()) flush the deferred retirement queue cleanly.
+    pass.encode(encoder, resources, frameBuf, depthView, 1920, 1080, 'low');
+    pass.encode(encoder, resources, frameBuf, depthView, 1920, 1080, 'low');
+    expect(clampedTex.destroyed).toBe(true);
 
     pass.destroy();
     resources.release();
@@ -496,22 +501,41 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     expect(activeTex?.height).toBe(720);
     expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(1);
 
-    // 3. Dropping prepassRan releases the target texture and disables contactInfo.x = 0.
+    // 3. Dropping prepassRan detaches contactInfo.x = 0 immediately and defers texture destroy (#1190).
     pass.encode(baseCtx);
-    expect(activeTex?.destroyed).toBe(true);
+    expect(activeTex?.destroyed).toBe(false);
     expect(pass.contact?.texture).toBeNull();
     expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(0);
 
-    // 4. Re-enabling then switching to laptop ('low') releases target cleanly.
+    // 4. Re-enabling then switching to laptop ('low') retires the second target cleanly and flushes activeTex.
     pass.encode({ ...baseCtx, prepassRan: true } as typeof baseCtx);
     const secondTex = pass.contact?.texture as unknown as TrackedTex | null;
     expect(secondTex).not.toBeNull();
     pass.encode({ ...baseCtx, prepassRan: true, quality: 'low' } as typeof baseCtx);
-    expect(secondTex?.destroyed).toBe(true);
+    expect(activeTex?.destroyed).toBe(true);
+    expect(secondTex?.destroyed).toBe(false);
     expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(0);
 
-    // 5. Destroy releases all GPU textures and clears ShadowResources.
+    // 5. Dynamic-resolution resize defers previous texture destruction until post-submit frames.
+    pass.encode({ ...baseCtx, prepassRan: true } as typeof baseCtx);
+    const fullTex = pass.contact?.texture as unknown as TrackedTex | null;
+    expect(fullTex).not.toBeNull();
+    pass.encode({
+      ...baseCtx,
+      prepassRan: true,
+      targets: {
+        internalWidth: 960,
+        internalHeight: 540,
+        views: { normalRoughness: normalView },
+      },
+    } as unknown as typeof baseCtx);
+    expect(fullTex?.destroyed).toBe(false);
+    expect(pass.contact?.texture).not.toBe(fullTex);
+
+    // 6. Destroy releases active and deferred GPU textures immediately and clears ShadowResources.
     pass.destroy();
+    expect(fullTex?.destroyed).toBe(true);
+    expect(secondTex?.destroyed).toBe(true);
     expect(pass.resources).toBeNull();
     expect(pass.contact).toBeNull();
     expect(textures.every((t) => t.destroyed)).toBe(true);

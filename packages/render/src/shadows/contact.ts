@@ -27,6 +27,11 @@ export class ContactShadowPass {
   #boundFrame: GPUBuffer | null = null;
   #boundDepth: GPUTextureView | null = null;
   #boundNr: GPUTextureView | null = null;
+  // Two-slot deferred retirement queue matching CloudShadowMap (#1190): any pass running
+  // earlier in the same CommandEncoder (e.g. PrepassPass at order 150) may still bind the
+  // previous frame's ShadowResources.bindGroup referencing the replaced contact-shadow texture.
+  #retirePrev: GPUTexture[] = [];
+  #retireNow: GPUTexture[] = [];
   #destroyed = false;
 
   constructor(device: GPUDevice) {
@@ -111,9 +116,10 @@ export class ContactShadowPass {
     normalRoughnessView?: GPUTextureView,
   ): void {
     if (this.#destroyed) return;
+    this.#flushRetired();
     const tier = QUALITY_TIERS[QUALITY_LEVEL_OF[quality]];
     if (!tier.contactShadows) {
-      this.#releaseTarget();
+      this.#retireCurrentTarget();
       resources.setContactShadow(null);
       resources.flush();
       return;
@@ -146,7 +152,8 @@ export class ContactShadowPass {
       this.#width = w;
       this.#height = h;
       this.#bindGroup = null;
-      prevTex?.destroy();
+      // Defer destruction until after this frame's CommandEncoder has been submitted (#1190).
+      if (prevTex) this.#retireNow.push(prevTex);
     }
 
     const nr = normalRoughnessView ?? this.#fallbackNrView;
@@ -181,19 +188,46 @@ export class ContactShadowPass {
     resources.flush();
   }
 
-  /** Releases the screen-space contact shadow texture while keeping pipelines alive. */
+  /** Retires the screen-space contact shadow texture safely for post-submit cleanup. */
   releaseTarget(): void {
-    this.#releaseTarget();
+    if (this.#destroyed) return;
+    this.#flushRetired();
+    this.#retireCurrentTarget();
   }
 
   destroy(): void {
     this.#destroyed = true;
-    this.#releaseTarget();
+    this.#tex?.destroy();
+    this.#clearTargetState();
+    for (let i = 0; i < this.#retireNow.length; i++) {
+      this.#retireNow[i]?.destroy();
+    }
+    this.#retireNow.length = 0;
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      this.#retirePrev[i]?.destroy();
+    }
+    this.#retirePrev.length = 0;
     this.#fallbackNr.destroy();
   }
 
-  #releaseTarget(): void {
-    this.#tex?.destroy();
+  #flushRetired(): void {
+    for (let i = 0; i < this.#retirePrev.length; i++) {
+      this.#retirePrev[i]?.destroy();
+    }
+    this.#retirePrev.length = 0;
+    if (this.#retireNow.length > 0) {
+      const tmp = this.#retirePrev;
+      this.#retirePrev = this.#retireNow;
+      this.#retireNow = tmp;
+    }
+  }
+
+  #retireCurrentTarget(): void {
+    if (this.#tex) this.#retireNow.push(this.#tex);
+    this.#clearTargetState();
+  }
+
+  #clearTargetState(): void {
     this.#tex = null;
     this.#view = null;
     this.#width = 0;

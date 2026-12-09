@@ -540,8 +540,120 @@ fn main() {
     expect(foliageOnFoliageVis).toBeGreaterThan(0.6);
     expect(foliageOnFoliageVis).toBeLessThan(0.85);
 
+    // Regression guard (#1190): simulate an earlier pass in the SAME CommandEncoder binding
+    // ShadowResources.bindGroup (holding the previous frame's contact shadow texture) BEFORE
+    // ContactShadowsRenderPass resizes, downgrades to 'low', or releases on prepassRan=false.
+    // Must submit cleanly with zero "Destroyed texture [Texture \"contact shadows\"]" errors.
+    const smallW = 96;
+    const smallH = 54;
+    const smallDepth = device.createTexture({
+      size: { width: smallW, height: smallH },
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const smallNr = device.createTexture({
+      size: { width: smallW, height: smallH },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const evalIoBg = device.createBindGroup({
+      layout: evalIoLayout,
+      entries: [
+        { binding: 0, resource: { buffer: fBuf } },
+        { binding: 1, resource: { buffer: outBuf } },
+      ],
+    });
+    const runPreBoundTransition = async (opts: {
+      w: number;
+      h: number;
+      depth: GPUTexture;
+      nr: GPUTexture;
+      quality: 'high' | 'low';
+      prepassRan: boolean;
+    }): Promise<void> => {
+      const enc = device.createCommandEncoder();
+      // Earlier pass (order < 155) binds previous frame's ShadowResources.bindGroup.
+      const pre = enc.beginComputePass();
+      pre.setPipeline(evalPipe);
+      pre.setBindGroup(0, evalIoBg);
+      pre.setBindGroup(1, resources.bindGroup);
+      pre.dispatchWorkgroups(1);
+      pre.end();
+
+      // ContactShadowsRenderPass (order 155) resizes / downgrades / releases in the SAME encoder.
+      contactPass.encode({
+        device,
+        encoder: enc,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: opts.depth.createView(),
+        frameUniforms: fBuf,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: camH },
+        ring,
+        timeS: 0,
+        quality: opts.quality,
+        width: opts.w,
+        height: opts.h,
+        prepassRan: opts.prepassRan,
+        targets: {
+          internalWidth: opts.w,
+          internalHeight: opts.h,
+          views: { normalRoughness: opts.nr.createView() },
+        },
+      } as unknown as HifiFrameContext);
+
+      // Downstream lit pass (order > 155) binds the updated ShadowResources.bindGroup.
+      const post = enc.beginComputePass();
+      post.setPipeline(evalPipe);
+      post.setBindGroup(0, evalIoBg);
+      post.setBindGroup(1, resources.bindGroup);
+      post.dispatchWorkgroups(1);
+      post.end();
+
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+    };
+
+    // 1. Dynamic-resolution resize 128x72 -> 96x54 in same CommandEncoder.
+    await runPreBoundTransition({
+      w: smallW,
+      h: smallH,
+      depth: smallDepth,
+      nr: smallNr,
+      quality: 'high',
+      prepassRan: true,
+    });
+    // 2. Hero -> laptop ('low') downgrade in same CommandEncoder.
+    await runPreBoundTransition({
+      w: smallW,
+      h: smallH,
+      depth: smallDepth,
+      nr: smallNr,
+      quality: 'low',
+      prepassRan: true,
+    });
+    // 3. Re-enable hero then drop prepassRan=false in same CommandEncoder.
+    await runPreBoundTransition({
+      w: W,
+      h: H,
+      depth: depthTex,
+      nr: nrTex,
+      quality: 'high',
+      prepassRan: true,
+    });
+    await runPreBoundTransition({
+      w: W,
+      h: H,
+      depth: depthTex,
+      nr: nrTex,
+      quality: 'high',
+      prepassRan: false,
+    });
+
     cleanups.push(() => {
       contactPass.destroy();
+      smallDepth.destroy();
+      smallNr.destroy();
       readBuf.destroy();
       outBuf.destroy();
       opaqueFlagBuf.destroy();
