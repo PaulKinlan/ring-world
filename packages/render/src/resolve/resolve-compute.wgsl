@@ -34,11 +34,17 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let xp = min(texel.x + 1, inDim.x - 1);
   let ym = max(texel.y - 1, 0);
   let yp = min(texel.y + 1, inDim.y - 1);
+  let pL = vec2<i32>(xm, texel.y);
+  let pR = vec2<i32>(xp, texel.y);
+  let pU = vec2<i32>(texel.x, ym);
+  let pD = vec2<i32>(texel.x, yp);
+
+  // Issue all 7 sceneColor loads together so Metal overlaps texture fetch latency across lanes.
   let centre = toWorkFast(textureLoad(sceneColor, texel, 0).rgb, expNow, expInvKnee);
-  let cL = toWorkFast(textureLoad(sceneColor, vec2<i32>(xm, texel.y), 0).rgb, expNow, expInvKnee);
-  let cR = toWorkFast(textureLoad(sceneColor, vec2<i32>(xp, texel.y), 0).rgb, expNow, expInvKnee);
-  let cU = toWorkFast(textureLoad(sceneColor, vec2<i32>(texel.x, ym), 0).rgb, expNow, expInvKnee);
-  let cD = toWorkFast(textureLoad(sceneColor, vec2<i32>(texel.x, yp), 0).rgb, expNow, expInvKnee);
+  let cL = toWorkFast(textureLoad(sceneColor, pL, 0).rgb, expNow, expInvKnee);
+  let cR = toWorkFast(textureLoad(sceneColor, pR, 0).rgb, expNow, expInvKnee);
+  let cU = toWorkFast(textureLoad(sceneColor, pU, 0).rgb, expNow, expInvKnee);
+  let cD = toWorkFast(textureLoad(sceneColor, pD, 0).rgb, expNow, expInvKnee);
   let flip = ((outCoord.x ^ outCoord.y) & 1) == 0;
   let d0 = toWorkFast(textureLoad(sceneColor, select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip), 0).rgb, expNow, expInvKnee);
   let d1 = toWorkFast(textureLoad(sceneColor, select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip), 0).rgb, expNow, expInvKnee);
@@ -47,10 +53,6 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let lo = min(min(centre, min(d0, d1)), min(min(cL, cR), min(cU, cD)));
   let hi = max(max(centre, max(d0, d1)), max(max(cL, cR), max(cU, cD)));
 
-  let pL = vec2<i32>(xm, texel.y);
-  let pR = vec2<i32>(xp, texel.y);
-  let pU = vec2<i32>(texel.x, ym);
-  let pD = vec2<i32>(texel.x, yp);
   var nearDepth = textureLoad(sceneDepth, texel, 0);
   var nearTexel = texel;
   let dL = textureLoad(sceneDepth, pL, 0);

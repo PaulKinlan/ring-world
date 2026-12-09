@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BLOOM_LEVELS,
   BLOOM_WGSL,
+  BloomPyramid,
   bloomUpsampleWeight,
   computeBloomMips,
   computePyramidSizes,
@@ -132,6 +133,76 @@ describe('dual-filter bloom mip pyramid', () => {
     expect(small.quarterMode).toBe(false);
     expect(small.sizes).toHaveLength(BLOOM_LEVELS);
     expect(small.sizes[0]).toEqual({ width: 32, height: 32 });
+  });
+
+  it('skips top up[0] texture and upsample dispatch in quarter-mode while preserving <512 half-res pyramid', () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, STORAGE_BINDING: 8 });
+    try {
+      const textures: string[] = [];
+      const dispatches: Array<[number, number, number]> = [];
+      const views: Array<{ label: string }> = [];
+      const device = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc: { label?: string }) => {
+          const label = desc.label ?? '';
+          textures.push(label);
+          return {
+            createView: () => {
+              const v = { label };
+              views.push(v);
+              return v;
+            },
+            destroy() {},
+          };
+        },
+        createBuffer: () => ({ destroy() {} }),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const pass = {
+        setPipeline() {},
+        setBindGroup() {},
+        dispatchWorkgroups: (x: number, y = 1, z = 1) => dispatches.push([x, y, z]),
+        dispatchWorkgroupsIndirect() {},
+      } as unknown as GPUComputePassEncoder;
+
+      const pyramid = new BloomPyramid(device);
+      const srcView = { label: 'src' } as unknown as GPUTextureView;
+
+      // Full-size quarter mode with maxQuarterLevels = 2 skips up[0], allocating 2 down textures and 2 dispatches.
+      const outQuarter = pyramid.prepare(srcView, 2560, 1440, 1.0, 1.0, null, 2);
+      pyramid.encodeIntoPass(pass);
+      expect(textures).toEqual(['post.bloom.down0', 'post.bloom.down1']);
+      expect((outQuarter as unknown as { label: string }).label).toBe('post.bloom.down1');
+      expect(dispatches).toHaveLength(2);
+
+      // Below 512 px keeps the full 11-texture half-res pyramid and 11 dispatches (6 down + 5 up).
+      textures.length = 0;
+      dispatches.length = 0;
+      const outSmall = pyramid.prepare(srcView, 256, 256, 1.0, 1.0, null, 2);
+      pyramid.encodeIntoPass(pass);
+      expect(textures).toHaveLength(11);
+      expect((outSmall as unknown as { label: string }).label).toBe('post.bloom.up0');
+      expect(dispatches).toHaveLength(11);
+      expect(views.length).toBeGreaterThan(0);
+
+      pyramid.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('clamps compute dstTex and baseTex bounds in bloom.wgsl (#1671)', () => {
