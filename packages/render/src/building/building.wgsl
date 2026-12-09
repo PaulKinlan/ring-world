@@ -33,8 +33,8 @@ struct VOut {
   @location(0) worldNormal: vec3<f32>,
   @location(1) camRelPos: vec3<f32>,
   @location(2) albedo: vec3<f32>,
-  // x: roughness, y: weathering [0..1], z: warm beacon glow, w: distance fade [0..1]
-  @location(3) matMeta: vec4<f32>,
+  // x: roughness, y: weathering [0..1], z: warm beacon glow
+  @location(3) matMeta: vec3<f32>,
 };
 
 @vertex
@@ -49,6 +49,11 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let drawDist = max(60.0, bParams.config.x);
   let fadeStart = min(max(40.0, bParams.config.y), drawDist - 1.0);
   let distFade = 1.0 - smoothstep(fadeStart, drawDist, approxDist);
+  if (distFade <= 0.01) {
+    var dead: VOut;
+    dead.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return dead;
+  }
 
   let sPos = in.posAccent.xyz * inst.scalePitch.xyz * distFade;
   let pitch = inst.scalePitch.w;
@@ -66,7 +71,20 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldDs = ds0 + ls;
   let worldDu = du0 + lu;
   let worldH = absH + pz;
-  let camRelPos = cylinderCamRelPos(worldDs, worldDu, worldH, frame.cameraRing.z, frame.ring.x);
+
+  let R = max(1000.0, frame.ring.x);
+  let theta = worldDs / R;
+  let halfTheta = 0.5 * theta;
+  let s1 = sincSafe(theta);
+  let s2 = sincSafe(halfTheta);
+  let sinTheta = theta * s1;
+  let sinHalf = halfTheta * s2;
+  let cosTheta = 1.0 - 2.0 * sinHalf * sinHalf;
+  let camRelPos = vec3<f32>(
+    worldDs * s1 - worldH * sinTheta,
+    worldDu,
+    (worldH - frame.cameraRing.z) + worldDs * (s2 * sinHalf) - 2.0 * worldH * (sinHalf * sinHalf),
+  );
 
   // Transform non-uniformly scaled normal accurately by inverse transpose scale.
   let invScale = vec3<f32>(1.0) / max(inst.scalePitch.xyz, vec3<f32>(0.05));
@@ -80,12 +98,16 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let npX = nScaled.x * cp - nScaled.z * sp;
   let npZ = nScaled.x * sp + nScaled.z * cp;
   let nRot = vec3<f32>(npX * cy - nScaled.y * sy, npX * sy + nScaled.y * cy, npZ);
-  let rotWorldN = cylinderRotateNormal(nRot, worldDs, frame.ring.x);
-  let rotWorldNLen2 = dot(rotWorldN, rotWorldN);
+  let rotWorldN = vec3<f32>(
+    nRot.x * cosTheta - nRot.z * sinTheta,
+    nRot.y,
+    nRot.x * sinTheta + nRot.z * cosTheta,
+  );
+  let nLen2 = dot(rotWorldN, rotWorldN);
   let worldNormal = select(
     vec3<f32>(0.0, 0.0, 1.0),
-    rotWorldN * inverseSqrt(max(rotWorldNLen2, 1e-8)),
-    rotWorldNLen2 > 1e-8,
+    rotWorldN * inverseSqrt(max(nLen2, 1e-8)),
+    nLen2 > 1e-8,
   );
 
   let kindId = i32(inst.stateMeta.x + 0.5);
@@ -98,27 +120,18 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   out.worldNormal = worldNormal;
   out.camRelPos = camRelPos;
   out.albedo = mix(inst.tintSheltered.rgb, accentTint, clamp(in.posAccent.w, 0.0, 1.0));
-  out.matMeta = vec4<f32>(
+  out.matMeta = vec3<f32>(
     clamp(in.normRough.w, 0.15, 0.95),
     inst.stateMeta.y,
     beaconGlow,
-    distFade,
   );
   return out;
 }
 
 @fragment
 fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
-  if (in.matMeta.w <= 0.01) {
-    discard;
-  }
-
-  let nLen2 = dot(in.worldNormal, in.worldNormal);
-  let N = select(
-    vec3<f32>(0.0, 0.0, 1.0),
-    in.worldNormal * inverseSqrt(max(nLen2, 1e-8)),
-    nLen2 > 1e-8,
-  );
+  // All prism/quad normals are flat per-face unit vectors normalized in vsBuilding.
+  let N = in.worldNormal;
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDist;
@@ -134,44 +147,56 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   let sunCol = frame.sunColor.rgb;
 
   var ao = 1.0;
-  if (distM < 260.0) {
+  if (distM < 260.0 && ambientSampleParams.x > 0.0) {
     let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
     let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
     let screenUv = in.clipPos.xy * invSize;
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  var sh = 1.0;
-  if (sunVis > 1e-5) {
-    sh = shadowAt(in.camRelPos, N);
-  }
-
   // Subtle architectural weathering speckle modulated along structural faces.
-  let wp = floor(in.camRelPos.xy * 6.5);
-  let speckle = fract(sin(dot(wp, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-  let weatherDarken = 1.0 - in.matMeta.y * 0.24 * smoothstep(0.55, 0.95, speckle);
+  var weatherDarken = 1.0;
+  if (in.matMeta.y > 1e-4) {
+    let wp = floor(in.camRelPos.xy * 6.5);
+    let speckle = fract(sin(dot(wp, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    weatherDarken = 1.0 - in.matMeta.y * 0.24 * smoothstep(0.55, 0.95, speckle);
+  }
   let albedo = in.albedo * weatherDarken;
 
-  let ndotl = max(dot(N, L), 0.0);
-  let direct = albedo * sunCol * (ndotl * 1.9 * sunVis * sh);
+  let rawNdotL = dot(N, L);
+  let ndotl = max(rawNdotL, 0.0);
+  // H = normalize(L + V) => dot(N, H) > 0 iff dot(N, L) + dot(N, V) > 0 (or L == -V fallback).
+  let maybeSpec = rawNdotL + dot(N, V) > 0.0 || dot(L + V, L + V) <= 1e-8;
+
+  var direct = vec3<f32>(0.0);
+  var specAmt = 0.0;
+  if (sunVis > 1e-5 && (ndotl > 0.0 || maybeSpec)) {
+    let sh = shadowAt(in.camRelPos, N);
+    if (sh > 0.0) {
+      let sunLit = sunVis * sh;
+      direct = albedo * sunCol * (ndotl * 1.9 * sunLit);
+      // Architectural alloy/slate specular glint (stronger on low-roughness alloy struts/collars).
+      if (maybeSpec) {
+        let hv = L + V;
+        let hvLen2 = dot(hv, hv);
+        let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
+        let ndoth = max(dot(N, H), 0.0);
+        if (ndoth > 1e-6) {
+          let specPow = mix(6.0, 48.0, 1.0 - in.matMeta.x);
+          specAmt =
+            select(0.0, pow(max(ndoth, 1e-6), specPow), ndoth > 1e-6) *
+            (1.0 - in.matMeta.x) *
+            0.28 *
+            sunLit;
+        }
+      }
+    }
+  }
 
   let upFactor = 0.5 + 0.5 * N.z;
   let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
   let groundBounce = vec3<f32>(0.065, 0.058, 0.046) * (0.3 + 0.7 * sunVis);
   let hemi = mix(groundBounce, skyCol, upFactor);
-
-  // Architectural alloy/slate specular glint (stronger on low-roughness alloy struts/collars).
-  let hv = L + V;
-  let hvLen2 = dot(hv, hv);
-  let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
-  let ndoth = max(dot(N, H), 0.0);
-  let specPow = mix(6.0, 48.0, 1.0 - in.matMeta.x);
-  let specAmt =
-    select(0.0, pow(max(ndoth, 1e-6), specPow), ndoth > 1e-6) *
-    (1.0 - in.matMeta.x) *
-    0.28 *
-    sunVis *
-    sh;
 
   // Steady non-flashing warm hearth/beacon light when enclosed or active.
   let hearth = vec3<f32>(1.15, 0.72, 0.28) * in.matMeta.z;
