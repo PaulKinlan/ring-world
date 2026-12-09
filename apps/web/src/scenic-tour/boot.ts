@@ -1,0 +1,616 @@
+// Lazy-loaded `?flags=scenic-tour` controller & minimal WCAG 2.2 AA Tour Bar:
+// Drives a 5-stop world-aware scenic flyover for Open Ringworlds & O'Neill Cylinders with
+// smooth Catmull-Rom spline camera motion, instant player take-over on WASD/drag/tap,
+// discrete reduced-motion viewpoint stepping, strict `/w/` AG3 read-only guard,
+// collision-free `Alt+Shift+U` hotkey, and capture-phase `Escape` close.
+import type { RingPos, RingSpec } from '@arcward/core';
+import type { App, AppRingUpdate } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  createScenicTourDirector,
+  type ScenicTourDirector,
+  type ScenicTourPauseReason,
+  type ScenicTourPose,
+  type ScenicTourSnapshot,
+} from './director.ts';
+import { buildScenicTourRoute, SCENIC_TOUR_HOTKEY_CODE, type ScenicTourRoute } from './routes.ts';
+
+export const SCENIC_TOUR_STATUS_EVENT = 'arcward:scenic-tour-status';
+export const SCENIC_TOUR_TICK_MS = 60;
+
+const STYLE_ID = 'aw-scenic-tour-styles';
+const TAKEOVER_CODES = new Set([
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Space',
+]);
+
+const styleRefCounts = new WeakMap<Document, number>();
+
+export interface ScenicTourController {
+  readonly open: boolean;
+  readonly playing: boolean;
+  readonly isSharedWorld: boolean;
+  readonly route: ScenicTourRoute | null;
+  setOpen(next: boolean): void;
+  play(): boolean;
+  pause(reason?: ScenicTourPauseReason): void;
+  togglePlay(): boolean;
+  next(): void;
+  prev(): void;
+  goTo(index: number): void;
+  step(dtS?: number): void;
+  snapshot(): ScenicTourSnapshot | null;
+  stop(): void;
+}
+
+export interface AttachScenicTourOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly pathname?: string;
+  readonly tickMs?: number;
+  readonly autoStartLoop?: boolean;
+  readonly initialOpen?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly route?: ScenicTourRoute;
+}
+
+export function isSharedWorldPath(pathname: string | null | undefined): boolean {
+  if (typeof pathname !== 'string') return false;
+  return pathname === '/w' || pathname.startsWith('/w/');
+}
+
+function isCleanViewActive(doc: Document | undefined): boolean {
+  if (!doc || typeof doc.querySelector !== 'function') return false;
+  try {
+    return doc.querySelector('.aw-ui.aw-clean') != null;
+  } catch {
+    return false;
+  }
+}
+
+export function shouldToggleScenicTourKey(e: KeyboardEvent, doc?: Document): boolean {
+  if (e.repeat || e.isComposing) return false;
+  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return false;
+  if (e.code !== SCENIC_TOUR_HOTKEY_CODE) return false;
+  if (isEditableKeyTarget(e.target)) return false;
+  if (doc && (hasOpenModalDialog(doc) || isCleanViewActive(doc))) return false;
+  return true;
+}
+
+export function isPlayerTakeoverKey(e: KeyboardEvent): boolean {
+  if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return false;
+  if (isEditableKeyTarget(e.target)) return false;
+  return TAKEOVER_CODES.has(e.code);
+}
+
+function readPlayerPos(app: App): RingPos {
+  const live = app.readLiveView?.();
+  if (live?.pos) return live.pos;
+  const cur = app.readCurrentView?.();
+  if (cur?.pos) return cur.pos;
+  return { ts0: 0, s: 0, u: 0, h: 12 };
+}
+
+function readReducedMotion(win: Window | undefined, override?: boolean): boolean {
+  if (typeof override === 'boolean') return override;
+  try {
+    return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  } catch {
+    return false;
+  }
+}
+
+function ensureStyles(doc: Document): void {
+  const count = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, count + 1);
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = `
+.aw-st-root {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 23;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #f0f6fc;
+  pointer-events: none;
+}
+body:has(.aw-ui.aw-clean) .aw-st-root {
+  display: none;
+}
+.aw-st-bar,
+.aw-st-pill {
+  pointer-events: auto;
+  background: rgba(11, 18, 32, 0.92);
+  border: 1px solid rgba(118, 184, 255, 0.42);
+  border-radius: 999px;
+  color: #f0f6fc;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+.aw-st-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  max-width: calc(100vw - 24px);
+}
+.aw-st-bar[hidden],
+.aw-st-pill[hidden],
+.aw-st-sub[hidden] {
+  display: none;
+}
+.aw-st-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-st-btn {
+  min-height: 30px;
+  min-width: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(140, 185, 240, 0.36);
+  background: rgba(20, 34, 58, 0.94);
+  color: #f2f7ff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.aw-st-btn[aria-pressed="true"] {
+  background: rgba(34, 92, 140, 0.96);
+  border-color: #7ee7ff;
+  color: #ffffff;
+}
+.aw-st-btn:hover,
+.aw-st-pill:hover {
+  background: rgba(28, 46, 78, 0.96);
+  border-color: rgba(126, 200, 255, 0.78);
+}
+.aw-st-btn:focus-visible,
+.aw-st-pill:focus-visible {
+  outline: 2px solid #7ee7ff;
+  outline-offset: 2px;
+}
+.aw-st-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.aw-st-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #eef6ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+  font-variant-numeric: tabular-nums;
+}
+.aw-st-sub {
+  pointer-events: auto;
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(11, 18, 32, 0.88);
+  border: 1px solid rgba(118, 184, 255, 0.26);
+  color: #cde0f5;
+  font-size: 11px;
+  text-align: center;
+  max-width: min(460px, calc(100vw - 28px));
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-st-btn,
+  .aw-st-pill {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-st-bar,
+  .aw-st-pill,
+  .aw-st-btn,
+  .aw-st-sub {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}
+`;
+  (doc.head ?? doc.documentElement ?? doc.body)?.appendChild(style);
+}
+
+function releaseStyles(doc: Document): void {
+  const next = (styleRefCounts.get(doc) ?? 0) - 1;
+  if (next <= 0) {
+    styleRefCounts.delete(doc);
+    doc.getElementById(STYLE_ID)?.remove();
+  } else {
+    styleRefCounts.set(doc, next);
+  }
+}
+
+function createButton(doc: Document, label: string, className: string): HTMLButtonElement {
+  const btn = doc.createElement('button');
+  btn.type = 'button';
+  btn.className = className;
+  btn.textContent = label;
+  return btn;
+}
+
+export function attachScenicTour(
+  app: App,
+  opts: AttachScenicTourOptions = {},
+): ScenicTourController {
+  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const tickMs = Math.max(30, Math.floor(opts.tickMs ?? SCENIC_TOUR_TICK_MS));
+  const autoStartLoop = opts.autoStartLoop ?? true;
+
+  const initialPathname =
+    opts.pathname ?? (typeof win?.location?.pathname === 'string' ? win.location.pathname : '/r/');
+  let sharedWorld = isSharedWorldPath(initialPathname);
+  let activeSpec: RingSpec | undefined = app.spec;
+  let route: ScenicTourRoute | null =
+    opts.route ?? (activeSpec ? buildScenicTourRoute(activeSpec, readPlayerPos(app)) : null);
+  let open = opts.initialOpen ?? true;
+  let flyModeSent = false;
+  let stopped = false;
+
+  const director: ScenicTourDirector | null =
+    route && activeSpec
+      ? createScenicTourDirector(route, activeSpec, {
+          reducedMotion: readReducedMotion(win, opts.reducedMotion),
+        })
+      : null;
+
+  function ensureFlyMode(): void {
+    if (sharedWorld || !app.sim || flyModeSent) return;
+    flyModeSent = true;
+    app.sim.send({ v: 1, type: 'setMode', mode: 'fly' });
+  }
+
+  function applyPose(pose: ScenicTourPose): boolean {
+    if (sharedWorld || !app.sim) return false;
+    ensureFlyMode();
+    app.sim.send({
+      v: 1,
+      type: 'teleport',
+      pos: pose.pos,
+      look: [pose.look[0], pose.look[1]],
+    });
+    return true;
+  }
+
+  function dispatchStatus(): void {
+    if (!doc || typeof doc.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {
+      return;
+    }
+    const snap = director?.snapshot() ?? null;
+    doc.dispatchEvent(
+      new CustomEvent(SCENIC_TOUR_STATUS_EVENT, {
+        detail: {
+          open,
+          playing: snap?.playing ?? false,
+          stopIndex: snap?.stopIndex ?? 0,
+          stopCount: snap?.stopCount ?? 0,
+          label: snap?.currentStop.label ?? '',
+          sharedWorld,
+        },
+      }),
+    );
+  }
+
+  let root: HTMLDivElement | null = null;
+  let bar: HTMLElement | null = null;
+  let pill: HTMLButtonElement | null = null;
+  let prevBtn: HTMLButtonElement | null = null;
+  let playBtn: HTMLButtonElement | null = null;
+  let nextBtn: HTMLButtonElement | null = null;
+  let closeBtn: HTMLButtonElement | null = null;
+  let labelEl: HTMLSpanElement | null = null;
+  let subEl: HTMLParagraphElement | null = null;
+
+  function isInsideTourUi(target: EventTarget | null): boolean {
+    if (!root || !target || typeof target !== 'object') return false;
+    if (typeof root.contains === 'function') {
+      try {
+        return root.contains(target as Node);
+      } catch {
+        return false;
+      }
+    }
+    return target === root;
+  }
+
+  function renderHud(): void {
+    if (!root || !bar || !pill) return;
+    const snap = director?.snapshot() ?? null;
+    bar.hidden = !open;
+    pill.hidden = open;
+    pill.setAttribute('aria-expanded', open ? 'true' : 'false');
+
+    if (prevBtn) prevBtn.disabled = !snap;
+    if (nextBtn) nextBtn.disabled = !snap;
+    if (playBtn) {
+      const canPlay = Boolean(snap && !sharedWorld && app.sim);
+      playBtn.disabled = !canPlay;
+      playBtn.setAttribute('aria-pressed', snap?.playing ? 'true' : 'false');
+      playBtn.textContent = snap?.playing ? 'Pause' : 'Play';
+      playBtn.title = sharedWorld
+        ? 'Solo /r/ worlds only (AG3)'
+        : snap?.playing
+          ? 'Pause guided flyover'
+          : 'Start guided flyover';
+    }
+    if (labelEl) {
+      labelEl.textContent = snap
+        ? `Stop ${snap.stopIndex + 1}/${snap.stopCount} · ${snap.currentStop.label}`
+        : 'Scenic Tour';
+    }
+    if (subEl) {
+      subEl.hidden = !open || !snap;
+      if (snap) {
+        if (sharedWorld) {
+          subEl.textContent = `${snap.currentStop.subtitle} · Read-only preview on /w/ shared world (AG3)`;
+        } else if (snap.pauseReason === 'player-takeover') {
+          subEl.textContent = `${snap.currentStop.subtitle} · Paused for manual control`;
+        } else if (snap.reducedMotion && snap.playing) {
+          subEl.textContent = `${snap.currentStop.subtitle} · Reduced-motion calm viewpoint mode`;
+        } else {
+          subEl.textContent = snap.currentStop.subtitle;
+        }
+      }
+    }
+  }
+
+  if (doc?.body) {
+    ensureStyles(doc);
+    root = doc.createElement('div');
+    root.className = 'aw-st-root';
+    root.dataset.panel = 'scenic-tour';
+
+    subEl = doc.createElement('p');
+    subEl.className = 'aw-st-sub';
+    subEl.setAttribute('aria-live', 'polite');
+
+    bar = doc.createElement('section');
+    bar.className = 'aw-st-bar';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', 'Scenic Tour Controls');
+
+    prevBtn = createButton(doc, 'Prev', 'aw-st-btn');
+    prevBtn.setAttribute('aria-label', 'Previous scenic stop');
+    prevBtn.addEventListener('click', () => controller.prev());
+
+    playBtn = createButton(doc, 'Play', 'aw-st-btn');
+    playBtn.addEventListener('click', () => controller.togglePlay());
+
+    labelEl = doc.createElement('span');
+    labelEl.className = 'aw-st-label';
+
+    nextBtn = createButton(doc, 'Next', 'aw-st-btn');
+    nextBtn.setAttribute('aria-label', 'Next scenic stop');
+    nextBtn.addEventListener('click', () => controller.next());
+
+    closeBtn = createButton(doc, 'Hide', 'aw-st-btn');
+    closeBtn.setAttribute('aria-label', 'Hide Scenic Tour bar');
+    closeBtn.addEventListener('click', () => controller.setOpen(false));
+
+    bar.append(prevBtn, playBtn, labelEl, nextBtn, closeBtn);
+
+    pill = createButton(doc, 'Scenic Tour · Alt+Shift+U', 'aw-st-pill');
+    pill.addEventListener('click', () => controller.setOpen(true));
+
+    root.append(subEl, bar, pill);
+    doc.body.appendChild(root);
+  }
+
+  // Capture-phase keyboard handler: handles Escape close, Alt+Shift+U toggle, and instant WASD take-over.
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (stopped) return;
+    if (e.key === 'Escape' && open) {
+      if (isEditableKeyTarget(e.target) || (doc && hasOpenModalDialog(doc))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      controller.setOpen(false);
+      pill?.focus?.();
+      return;
+    }
+    if (shouldToggleScenicTourKey(e, doc)) {
+      e.preventDefault();
+      e.stopPropagation();
+      controller.setOpen(!open);
+      return;
+    }
+    if (director?.snapshot().playing && isPlayerTakeoverKey(e)) {
+      controller.pause('player-takeover');
+    }
+  };
+
+  const onPointerTakeover = (e: Event): void => {
+    if (stopped || !director?.snapshot().playing) return;
+    if (isInsideTourUi(e.target)) return;
+    controller.pause('player-takeover');
+  };
+
+  win?.addEventListener('keydown', onKeyDown, true);
+  win?.addEventListener('pointerdown', onPointerTakeover, true);
+  win?.addEventListener('touchstart', onPointerTakeover, true);
+  win?.addEventListener('wheel', onPointerTakeover, true);
+
+  let mql: MediaQueryList | null = null;
+  const onMotionChange = (ev: MediaQueryListEvent): void => {
+    if (stopped) return;
+    director?.setReducedMotion(ev.matches);
+    renderHud();
+  };
+  if (typeof opts.reducedMotion !== 'boolean' && typeof win?.matchMedia === 'function') {
+    try {
+      mql = win.matchMedia('(prefers-reduced-motion: reduce)');
+      mql.addEventListener?.('change', onMotionChange);
+    } catch {
+      mql = null;
+    }
+  }
+
+  const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
+    if (stopped) return;
+    activeSpec = next.spec;
+    flyModeSent = false;
+    sharedWorld = isSharedWorldPath(
+      typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
+    );
+    route = buildScenicTourRoute(next.spec, next.spawn);
+    director?.setRoute(route, next.spec);
+    renderHud();
+    dispatchStatus();
+  });
+
+  const timerId =
+    autoStartLoop && win
+      ? win.setInterval(() => {
+          if (stopped) return;
+          controller.step(tickMs / 1000);
+        }, tickMs)
+      : null;
+
+  const controller: ScenicTourController = {
+    get open(): boolean {
+      return open;
+    },
+    get playing(): boolean {
+      return director?.snapshot().playing ?? false;
+    },
+    get isSharedWorld(): boolean {
+      return sharedWorld;
+    },
+    get route(): ScenicTourRoute | null {
+      return route;
+    },
+
+    setOpen(next: boolean): void {
+      if (stopped) return;
+      open = Boolean(next);
+      if (!open && director?.snapshot().playing) {
+        director.pause('closed');
+      } else if (open) {
+        app.exitPointerLock?.();
+      }
+      renderHud();
+      dispatchStatus();
+    },
+
+    play(): boolean {
+      if (stopped || !director || sharedWorld || !app.sim) return false;
+      const ok = director.play();
+      if (ok) {
+        applyPose(director.snapshot().pose);
+      }
+      renderHud();
+      dispatchStatus();
+      return ok;
+    },
+
+    pause(reason: ScenicTourPauseReason = 'manual'): void {
+      if (stopped || !director) return;
+      director.pause(reason);
+      renderHud();
+      dispatchStatus();
+    },
+
+    togglePlay(): boolean {
+      if (stopped || !director || sharedWorld || !app.sim) return false;
+      const nowPlaying = director.togglePlay();
+      if (nowPlaying) {
+        applyPose(director.snapshot().pose);
+      }
+      renderHud();
+      dispatchStatus();
+      return nowPlaying;
+    },
+
+    next(): void {
+      if (stopped || !director) return;
+      const pose = director.next();
+      applyPose(pose);
+      renderHud();
+      dispatchStatus();
+    },
+
+    prev(): void {
+      if (stopped || !director) return;
+      const pose = director.prev();
+      applyPose(pose);
+      renderHud();
+      dispatchStatus();
+    },
+
+    goTo(index: number): void {
+      if (stopped || !director) return;
+      const pose = director.goTo(index);
+      applyPose(pose);
+      renderHud();
+      dispatchStatus();
+    },
+
+    step(dtS = tickMs / 1000): void {
+      if (stopped || !director || sharedWorld) return;
+      const before = director.snapshot();
+      if (!before.playing) return;
+      const prevIdx = before.stopIndex;
+      const pose = director.step(dtS);
+      const after = director.snapshot();
+      // In reduced-motion mode, only teleport when stepping onto a new stop.
+      if (!after.reducedMotion || after.stopIndex !== prevIdx) {
+        applyPose(pose);
+      }
+      if (after.stopIndex !== prevIdx) {
+        renderHud();
+        dispatchStatus();
+      }
+    },
+
+    snapshot(): ScenicTourSnapshot | null {
+      return director?.snapshot() ?? null;
+    },
+
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      director?.pause('closed');
+      if (timerId !== null && win) {
+        win.clearInterval(timerId);
+      }
+      win?.removeEventListener('keydown', onKeyDown, true);
+      win?.removeEventListener('pointerdown', onPointerTakeover, true);
+      win?.removeEventListener('touchstart', onPointerTakeover, true);
+      win?.removeEventListener('wheel', onPointerTakeover, true);
+      mql?.removeEventListener?.('change', onMotionChange);
+      unsubRing?.();
+      root?.remove();
+      root = null;
+      if (doc) releaseStyles(doc);
+    },
+  };
+
+  renderHud();
+  dispatchStatus();
+  return controller;
+}
