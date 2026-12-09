@@ -96,7 +96,7 @@ describe('shouldIgnoreOverlookHotkey (#1974)', () => {
     ).toBe(true);
     expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ dialogOpen: true }))).toBe(true);
     expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ cleanUi: true }))).toBe(true);
-    expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ hiddenUi: true }))).toBe(true);
+    expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ hiddenUi: true }))).toBe(false);
     expect(shouldIgnoreOverlookHotkey(baseEv(), fakeDoc({ rootClean: true }))).toBe(true);
   });
 

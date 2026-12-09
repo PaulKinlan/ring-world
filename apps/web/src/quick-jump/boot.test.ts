@@ -70,7 +70,8 @@ describe('resolveQuickJumpKeyAction', () => {
       ),
     ).toBe('ignore');
     expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc({ ariaModal: true }))).toBe('ignore');
-    expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc({ hidden: true }))).toBe('ignore');
+    expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc({ clean: true }))).toBe('ignore');
+    expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc({ hidden: true }))).toBe('toggle');
     expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc({ rootClean: true }))).toBe('ignore');
   });
 

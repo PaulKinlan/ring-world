@@ -137,10 +137,7 @@ function isCleanViewActive(doc?: DocShellSnapshot): boolean {
   const d = getDocSnapshot(doc);
   if (!d) return false;
   if (d.documentElement?.classList?.contains('aw-clean')) return true;
-  return (
-    typeof d.querySelector === 'function' &&
-    (d.querySelector('.aw-ui.aw-clean') !== null || d.querySelector('.aw-ui[hidden]') !== null)
-  );
+  return typeof d.querySelector === 'function' && d.querySelector('.aw-ui.aw-clean') !== null;
 }
 
 function prefersReducedMotion(): boolean {

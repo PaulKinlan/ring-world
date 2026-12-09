@@ -18,7 +18,7 @@
 3. **`apps/web/src/quick-jump/target.ts` & `apps/web/src/quick-jump/boot.ts`:**
    - Reduced `pos.ts0` modulo `tiles` before adding sub-tile `pos.s / TILE_BASE_M` in `intersectArchCylinder` so large tile indices (e.g. `1e16`) preserve sub-tile precision.
    - Exported `isFiniteRingPos` and `isValidRingDimensions`; guarded `resolveQuickJumpTarget` and `planQuickJumpLanding` against non-finite positions, zero/non-finite ray directions, degenerate `RingSpec` dimensions, and non-finite `coarse.heightM` / `waterLevelM` / `materialId` (`Terrain` badge fallback).
-   - Extracted `resolveQuickJumpKeyAction` enforcing IME composition, Shadow DOM `composedPath()` editable/interactive targets, `[aria-modal="true"]`, `.aw-ui.aw-clean`, and `.aw-ui[hidden]`.
+   - Extracted `resolveQuickJumpKeyAction` enforcing IME composition, Shadow DOM `composedPath()` editable/interactive targets, `[aria-modal="true"]:not([hidden])`, and `.aw-ui.aw-clean`.
    - Hardened `attachQuickJump` to clamp reticle coordinates within the resized viewport, wrap `app.exitPointerLock()` in `try/catch`, reject poisoned non-finite `sim.on('view')` / `readLiveView()` poses, auto-deactivate if a modal or Clean View opens during hover/click aiming, ignore `NaN`/`Infinity` `landing` coordinates before firing the arrival veil or `teleport`, and run every teardown step in `stop()` safely.
 
 ## Verification

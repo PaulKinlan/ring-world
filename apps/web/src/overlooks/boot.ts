@@ -151,7 +151,7 @@ export function shouldIgnoreOverlookHotkey(
     ) {
       return true;
     }
-    if (doc.querySelector('.aw-ui.aw-clean') || doc.querySelector('.aw-ui[hidden]')) return true;
+    if (doc.querySelector('.aw-ui.aw-clean')) return true;
   }
   if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
   return false;
