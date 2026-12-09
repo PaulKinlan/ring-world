@@ -466,13 +466,57 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     const throwAtt = Array.from(throwDesc?.colorAttachments ?? [])[0];
     expect(throwAtt?.view).toBeUndefined();
 
-    // 5. WGSL guards box divisors, singular centerClip.w, and empty depthDims (#1608).
+    // 5. WGSL guards box divisors, singular centerClip.w, empty depthDims, u32 cast & freq clamp (#1608).
     expect(MICRO_LIFE_SHADER_WGSL).toContain('max(ml.box.x, 1e-4)');
     expect(MICRO_LIFE_SHADER_WGSL).toContain('max(ml.box.y, 1e-4)');
     expect(MICRO_LIFE_SHADER_WGSL).toContain('centerClip.w <= 1e-6');
     expect(MICRO_LIFE_SHADER_WGSL).toContain('depthDims.x > 0 && depthDims.y > 0');
     expect(MICRO_LIFE_SHADER_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('u32(clamp(ml.box.z, 0.0, 1.0) * 65535.0)');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('clamp(ml.box.w / 0.55, 0.0, 1.0)');
 
-    pass.destroy();
+    // 6. Throwing rp.end() clears #colorAttachment.view, extreme ts0 wraps finitely, and throwing destroy() is isolated.
+    let endThrowDesc: GPURenderPassDescriptor | undefined;
+    expect(() =>
+      pass.encode({
+        device: mock.device,
+        frameUniforms: {} as GPUBuffer,
+        colorView: { tag: 'color-end-throw' } as unknown as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: 10 },
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        view: { ts0: 1e308, s: 14, u: 0, h: 10, yaw: 0, pitch: 0 },
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            endThrowDesc = desc;
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw() {},
+              end() {
+                throw new Error('simulated rp.end throw');
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+      } as unknown as FrameContext),
+    ).toThrow(/simulated rp\.end throw/);
+    expect(Array.from(endThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
+    const throwingDestroyDevice = {
+      ...mock.device,
+      createBuffer: () => ({
+        destroy() {
+          throw new Error('device lost');
+        },
+      }),
+    } as unknown as GPUDevice;
+    await pass.init(throwingDestroyDevice, ring);
+    expect(() => pass.destroy()).not.toThrow();
+    expect(() => pass.destroy()).not.toThrow();
   });
 });

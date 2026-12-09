@@ -1,7 +1,7 @@
 // Pure Float64 star-centered coordinate math and whole-ring parameter packer (`?flags=system-space`, #1394).
 // Keeps 64-bit precision across 1 AU Great Rings (`radiusM ~ 1.5e11 m`) before normalising into
 // star-unit (`r = 1.0`) float32 GPU uniforms. Zero per-frame heap allocations.
-import { absS, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
+import { absS, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import {
   MAX_SYSTEM_GATE_BEACONS,
   SYSTEM_SPACE_UNIFORM_FLOATS,
@@ -37,7 +37,37 @@ function breachStrengthForCondition(condition: RingSpec['condition']): number {
       return 0.35;
     case 'wrecked':
       return 0.72;
+    default:
+      return 0.0;
   }
+}
+
+function safeSeedNorm(seed: RingSpec['seed'] | number | undefined): number {
+  if (typeof seed === 'bigint') {
+    return (Number(BigInt.asUintN(32, seed)) >>> 0) / 4294967296;
+  }
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    return (seed >>> 0) / 4294967296;
+  }
+  return 0;
+}
+
+function safeThetaRad(pos: Readonly<RingPos>, radiusM: number, circumferenceM: number): number {
+  const invR = 1 / radiusM;
+  const rawAbsS = absS(pos);
+  if (Number.isFinite(rawAbsS)) {
+    const t = rawAbsS * invR;
+    if (Number.isFinite(t)) return t;
+  }
+  const circM =
+    Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 2 * Math.PI * radiusM;
+  const tilesAround = circM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
+  const ts0 = Number.isFinite(pos?.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos?.s) ? pos.s : 0;
+  const wrappedS = (ts0 % tilesAround) * TILE_BASE_M + (s % circM);
+  const t = wrappedS * invR;
+  return Number.isFinite(t) ? t : 0;
 }
 
 /**
@@ -53,14 +83,14 @@ export function buildSystemSpaceUniformsInto(
   reducedMotion: boolean,
   out40: Float32Array,
 ): boolean {
-  if (!snapshot?.active) return false;
-  const radiusM = Math.max(1_000, ring.radiusM);
+  if (!snapshot?.active || !ring) return false;
+  const radiusM = Number.isFinite(ring.radiusM) ? Math.max(1_000, ring.radiusM) : 1_000;
   const invR = 1 / radiusM;
   const blendAlpha = clamp(snapshot.blendAlpha ?? 1, 0, 1);
   if (blendAlpha <= 0.002) return false;
 
   const pos: RingPos = snapshot.ringPos ?? view;
-  const theta = absS(pos) * invR;
+  const theta = safeThetaRad(pos, radiusM, ring.circumferenceM);
   const cosT = Math.cos(theta);
   const sinT = Math.sin(theta);
 
@@ -69,14 +99,19 @@ export function buildSystemSpaceUniformsInto(
   let cy: number;
   let cz: number;
   if (snapshot.camStarPosM) {
-    cx = (snapshot.camStarPosM[0] ?? 0) * invR;
-    cy = (snapshot.camStarPosM[1] ?? 0) * invR;
-    cz = (snapshot.camStarPosM[2] ?? 0) * invR;
+    const rawX = (snapshot.camStarPosM[0] ?? 0) * invR;
+    const rawY = (snapshot.camStarPosM[1] ?? 0) * invR;
+    const rawZ = (snapshot.camStarPosM[2] ?? 0) * invR;
+    cx = Number.isFinite(rawX) ? rawX : 1;
+    cy = Number.isFinite(rawY) ? rawY : 0;
+    cz = Number.isFinite(rawZ) ? rawZ : 0;
   } else {
-    const rhoR = 1 - pos.h * invR;
+    const safeH = Number.isFinite(pos?.h) ? pos.h : 0;
+    const safeU = Number.isFinite(pos?.u) ? pos.u : 0;
+    const rhoR = Number.isFinite(1 - safeH * invR) ? 1 - safeH * invR : 1;
     cx = rhoR * cosT;
     cy = rhoR * sinT;
-    cz = pos.u * invR;
+    cz = Number.isFinite(safeU * invR) ? safeU * invR : 0;
   }
 
   // Camera orientation: tangent spinward=+s, cross=+u, inward-up=-radial.
@@ -159,27 +194,41 @@ export function buildSystemSpaceUniformsInto(
     [ux, uy, uz] = normalize3(ux, uy, uz, -cosT, -sinT, 0);
   }
 
-  const aspect = width > 0 && height > 0 ? width / height : 16 / 9;
+  const rawAspect =
+    Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+      ? width / height
+      : 16 / 9;
+  const aspect = Number.isFinite(rawAspect) && rawAspect > 0 ? rawAspect : 16 / 9;
   const tanHalfFov = Math.tan(clamp(snapshot.fovRad ?? view.fovRad, 0.25, 2.4) * 0.5);
 
-  const halfWidthR = clamp(ring.widthM * 0.5 * invR, 0.0005, 0.45);
-  const rimHeightR = clamp(ring.rimWallHeightM * invR, 0.00005, 0.05);
-  const starR = clamp(Math.sin(clamp(ring.star.angularRadiusRad, 0.001, 0.35)), 0.003, 0.25);
+  const halfWidthR = clamp((ring.widthM ?? 0) * 0.5 * invR, 0.0005, 0.45);
+  const rimHeightR = clamp((ring.rimWallHeightM ?? 0) * invR, 0.00005, 0.05);
+  const starR = clamp(
+    Math.sin(clamp(ring.star?.angularRadiusRad ?? 0.01, 0.001, 0.35)),
+    0.003,
+    0.25,
+  );
 
-  const plates = ring.light.kind === 'squares' ? ring.light.plates : null;
+  const plates = ring.light?.kind === 'squares' ? ring.light.plates : null;
   const shadowOrbitR = plates ? clamp(plates.plateRadiusM * invR, 0.08, 0.85) : 0.35;
-  const shadowCount = plates ? Math.max(1, plates.count) : 0;
-  const shadowDuty = plates
-    ? clamp((plates.angularLength * shadowCount) / (Math.PI * 2), 0.05, 0.9)
-    : 0.5;
+  const shadowCount = plates && Number.isFinite(plates.count) ? Math.max(1, plates.count) : 0;
+  const shadowDuty =
+    plates && shadowCount > 0
+      ? clamp((plates.angularLength * shadowCount) / (Math.PI * 2), 0.05, 0.9)
+      : 0.5;
   const timeS = Number.isFinite(view.timeS) ? view.timeS : 0;
-  const shadowPhase =
+  const rawShadowPhase =
     snapshot.shadowPhaseRad ??
-    (plates ? plates.phase + (timeS / Math.max(60, plates.periodS)) * (Math.PI * 2) : 0);
+    (plates
+      ? (Number.isFinite(plates.phase) ? plates.phase : 0) +
+        (timeS / (Number.isFinite(plates.periodS) ? Math.max(60, plates.periodS) : 86_400)) *
+          (Math.PI * 2)
+      : 0);
+  const shadowPhase = Number.isFinite(rawShadowPhase) ? rawShadowPhase : 0;
 
-  const seed32 = (Number(BigInt.asUintN(32, ring.seed)) >>> 0) / 4294967296;
+  const seed32 = safeSeedNorm(ring.seed);
   const breachAmt = breachStrengthForCondition(ring.condition);
-  const gates = snapshot.gateAnglesRad ?? [0.35, 2.45, 4.55];
+  const gates = Array.isArray(snapshot.gateAnglesRad) ? snapshot.gateAnglesRad : [0.35, 2.45, 4.55];
   const effectiveHalfW = Math.max(halfWidthR, 0.0045);
   const progress = clamp(snapshot.launchArcProgress ?? 0.65, 0, 1);
 
@@ -209,9 +258,9 @@ export function buildSystemSpaceUniformsInto(
   out40[15] = reducedMotion ? 0 : timeS;
 
   // 4: starColorRGB, starR
-  out40[16] = clamp(ring.star.colorRGB[0], 0.1, 4.0);
-  out40[17] = clamp(ring.star.colorRGB[1], 0.1, 4.0);
-  out40[18] = clamp(ring.star.colorRGB[2], 0.1, 4.0);
+  out40[16] = clamp(ring.star?.colorRGB?.[0] ?? 1, 0.1, 4.0);
+  out40[17] = clamp(ring.star?.colorRGB?.[1] ?? 1, 0.1, 4.0);
+  out40[18] = clamp(ring.star?.colorRGB?.[2] ?? 1, 0.1, 4.0);
   out40[19] = starR;
 
   // 5: halfWidthR, rimHeightR, breachAmt, oceanFraction
@@ -229,7 +278,7 @@ export function buildSystemSpaceUniformsInto(
   // 7: ringSeedNorm, launchArcProgress, luminositySun, motionScale
   out40[28] = seed32;
   out40[29] = progress;
-  out40[30] = clamp(ring.star.luminositySun, 0.05, 8.0);
+  out40[30] = clamp(ring.star?.luminositySun ?? 1, 0.05, 8.0);
   out40[31] = reducedMotion ? 0 : 1;
 
   // 8..11: Precomputed Builders' Gate beacon world positions (x, y, z, enabled).
@@ -247,7 +296,7 @@ export function buildSystemSpaceUniformsInto(
   }
 
   // 12..15: Precomputed launch trajectory arc control points (x, y, z, enabled).
-  const camTheta = Math.atan2(cy, cx);
+  const camTheta = Number.isFinite(cx) && Number.isFinite(cy) ? Math.atan2(cy, cx) : 0;
   for (let k = 0; k < 4; k++) {
     const fk = (k / 3) * progress;
     const ang = camTheta + fk * 0.55;

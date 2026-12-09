@@ -60,11 +60,11 @@ export class SystemSpacePass implements RenderPass {
   };
 
   setSystemState(snapshot: SystemSpaceSnapshot | null): void {
-    this.#snapshot = snapshot;
+    this.#snapshot = snapshot ?? null;
   }
 
   setReducedMotion(reduced: boolean): void {
-    this.#reducedMotion = reduced;
+    this.#reducedMotion = Boolean(reduced);
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -228,8 +228,12 @@ export class SystemSpacePass implements RenderPass {
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       if (shared) {
-        const rawW = hifi.targets?.internalWidth ?? ctx.width;
-        const rawH = hifi.targets?.internalHeight ?? ctx.height;
+        const targetW = hifi.targets?.internalWidth;
+        const targetH = hifi.targets?.internalHeight;
+        const rawW =
+          targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+        const rawH =
+          targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
         const vpW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
         const vpH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
         if (vpW > 0 && vpH > 0) {
@@ -244,8 +248,11 @@ export class SystemSpacePass implements RenderPass {
       pass.draw(3);
     } finally {
       if (!shared) {
-        pass?.end();
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
 

@@ -58,7 +58,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   out.color = vec3<f32>(0.0);
   out.shape = 0.0;
 
-  let seedSalt = u32(ml.box.z * 65535.0) * 977u;
+  let seedSalt = u32(clamp(ml.box.z, 0.0, 1.0) * 65535.0) * 977u;
   let baseId = iid * 7u + seedSalt + 13u;
 
   // Partition instances deterministically: 0..45% pollen, 46..73% fireflies, 74..99% wind debris.
@@ -169,7 +169,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   if (isFirefly) {
     // Smooth WCAG-safe sin^2 glow wave strictly <= maxPulseHz (0.55 Hz << 3 Hz).
-    let freq = (0.16 + 0.36 * h3) * min(ml.box.w / 0.55, 1.0);
+    let freq = (0.16 + 0.36 * h3) * clamp(ml.box.w / 0.55, 0.0, 1.0);
     let wave = sin(t * freq * ML_TWO_PI + h4 * ML_TWO_PI);
     let w2 = wave * wave;
     let pulse = 0.14 + 0.86 * (w2 * w2);

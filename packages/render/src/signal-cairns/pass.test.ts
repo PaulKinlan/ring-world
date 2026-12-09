@@ -306,4 +306,127 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     expect(stats.normalisedMs).toBeLessThan(0.3 * 10);
     pass.destroy();
   });
+
+  it('guards WGSL clamps, nullish/negative packer inputs, 0-target fallback, non-array setCairns & throwing end/destroy', async () => {
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('clamp(cairns.starTint.w, 0.0, 0.25)');
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('clamp(cairns.sunDir.w, 0.0, 1.0)');
+
+    const ring = debugRing();
+    const u = new Float32Array(SIGNAL_CAIRNS_UNIFORM_FLOATS);
+    const scratch = createSignalCairnPackScratch();
+    const res = { instanceCount: 9 };
+    packSignalCairnsInto(
+      u,
+      scratch,
+      ring,
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      0,
+      0,
+      0,
+      null as unknown as readonly [number, number, number],
+      [-1, Number.NaN, 2],
+      0.5,
+      false,
+      null as unknown as SignalCairnRenderInput[],
+      res,
+    );
+    expect(res.instanceCount).toBe(0);
+
+    packSignalCairnsInto(
+      u,
+      scratch,
+      ring,
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      0,
+      0,
+      0,
+      null as unknown as readonly [number, number, number],
+      [-1, Number.NaN, 2],
+      0.5,
+      false,
+      [{ kind: 'cairn', pos: { ts0: 0, s: 25, u: 0, h: 0 } }],
+      res,
+    );
+    expect(res.instanceCount).toBe(1);
+    expect(u[12]).toBe(0);
+    expect(u[13]).toBe(1);
+    expect(u[14]).toBe(2);
+
+    let destroyCalls = 0;
+    const endThrowRp = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(() => {
+        throw new Error('simulated cairns rp.end throw');
+      }),
+    };
+    const sharedEncoder = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+    const device = {
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipeline: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({
+        destroy: vi.fn(() => {
+          destroyCalls++;
+          throw new Error('device lost');
+        }),
+      })),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = createSignalCairnsPass() as SignalCairnsPass;
+    await pass.init(device, ring);
+    pass.setCairns(null as unknown as SignalCairnRenderInput[]);
+    pass.encode(makeCtx(endThrowRp));
+    expect(pass.lastSkipReason).toBe('empty');
+
+    pass.setCairns([{ kind: 'beacon', pos: { ts0: 0, s: 80, u: 0, h: 0 } }]);
+    pass.encode(
+      makeCtx(endThrowRp, {
+        width: 1440,
+        height: 900,
+        targets: {
+          internalWidth: 0,
+          internalHeight: -2,
+          outputWidth: 1440,
+          outputHeight: 900,
+        } as unknown as HifiFrameContext['targets'],
+        sharedColorPass: {
+          encoder: sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: false,
+        },
+      }),
+    );
+    expect(pass.lastActive).toBe(true);
+    expect(sharedEncoder.setViewport).toHaveBeenCalledWith(0, 0, 1440, 900, 0, 1);
+
+    let lastDesc: GPURenderPassDescriptor | undefined;
+    expect(() =>
+      pass.encode(
+        makeCtx(endThrowRp, {
+          encoder: {
+            beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+              lastDesc = desc;
+              return endThrowRp;
+            }),
+          } as unknown as GPUCommandEncoder,
+          colorView: { tag: 'cairns-end-throw' } as unknown as GPUTextureView,
+        }),
+      ),
+    ).toThrow(/simulated cairns rp\.end throw/);
+    expect(Array.from(lastDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
+    expect(() => pass.destroy()).not.toThrow();
+    expect(destroyCalls).toBe(1);
+    expect(() => pass.destroy()).not.toThrow();
+  });
 });

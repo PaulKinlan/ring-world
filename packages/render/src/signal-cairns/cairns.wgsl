@@ -126,7 +126,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   // Pre-compute stone shading color once per vertex.
   let baseStone = mix(vec3<f32>(0.38, 0.34, 0.29), vec3<f32>(0.28, 0.31, 0.33), patina);
   let sunLit = max(dot(safeNorm3(toCam + vec3<f32>(0.0, 0.0, 0.35), vec3<f32>(0.0, 0.0, 1.0)), cairns.sunDir.xyz), 0.12);
-  let skyAmb = mix(vec3<f32>(0.08, 0.10, 0.14), vec3<f32>(0.24, 0.27, 0.34), cairns.sunDir.w);
+  let skyAmb = mix(vec3<f32>(0.08, 0.10, 0.14), vec3<f32>(0.24, 0.27, 0.34), clamp(cairns.sunDir.w, 0.0, 1.0));
 
   out.pos = clip;
   out.uv = q;
@@ -195,12 +195,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let reducedMotion = cairns.camUp.w > 0.5;
   let t = cairns.camRight.w;
-  let freq = select(cairns.starTint.w, 0.0, reducedMotion);
+  let freq = select(clamp(cairns.starTint.w, 0.0, 0.25), 0.0, reducedMotion);
   let wave = sin(t * freq * CAIRN_TWO_PI + in.patina * CAIRN_TWO_PI);
   let breath = select(0.84 + 0.16 * (wave * wave), 0.92, reducedMotion);
 
   // Dimmer at midday, subtly warmer and brighter at dusk/night while remaining calm.
-  let nightBoost = mix(1.45, 0.55, cairns.sunDir.w);
+  let nightBoost = mix(1.45, 0.55, clamp(cairns.sunDir.w, 0.0, 1.0));
   let glowStrength = in.charge * breath * nightBoost * select(0.95, 1.65, isBeacon);
   let lanternHue = mix(vec3<f32>(1.0, 0.72, 0.28), vec3<f32>(1.0, 0.90, 0.56), clamp(w2, 0.0, 1.0));
   let glowRgb = lanternHue * ((w4 * 0.45 + w8 * 1.15) * glowStrength);

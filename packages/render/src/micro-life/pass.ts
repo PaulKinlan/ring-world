@@ -11,6 +11,7 @@ import {
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import {
@@ -24,6 +25,7 @@ import {
   type CameraWrap,
   computeCameraWrapInto,
   computeMicroLifeBlendInto,
+  MICRO_LIFE_BOX_XY_M,
   MICRO_LIFE_UNIFORM_BYTES,
   MICRO_LIFE_UNIFORM_FLOATS,
   type MicroLifeBlend,
@@ -32,6 +34,16 @@ import {
   seedToU32,
 } from './config.ts';
 import microLifeBodyWgsl from './micro-life.wgsl?raw';
+
+const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
 
 /** Feature flag gating this pass (`?flags=micro-life`). */
 export const flag = 'micro-life';
@@ -97,14 +109,14 @@ export class MicroLifePass implements RenderPass {
 
   /** Sets optional test/workbench overrides (`null` clears). */
   setDebugOverride(override: MicroLifeDebugOverride | null): void {
-    this.#override = override;
+    this.#override = override ?? null;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
     this.#ring = ring;
-    this.#seedU32 = seedToU32(ring.seed);
+    this.#seedU32 = seedToU32(ring?.seed ?? 1);
 
     const module = device.createShaderModule({
       label: 'micro-life',
@@ -163,7 +175,7 @@ export class MicroLifePass implements RenderPass {
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
-    this.#seedU32 = seedToU32(ring.seed);
+    this.#seedU32 = seedToU32(ring?.seed ?? 1);
   }
 
   encode(ctx: FrameContext): void {
@@ -179,7 +191,17 @@ export class MicroLifePass implements RenderPass {
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
     const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    let camAbsS = 0;
+    let wrapAbsS = 0;
+    if (Number.isFinite(rawAbsS)) {
+      camAbsS = rawAbsS;
+      wrapAbsS = rawAbsS;
+    } else {
+      const ts0 = Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0;
+      const s = Number.isFinite(ctx.view.s) ? ctx.view.s : 0;
+      // lcm(TILE_BASE_M = 64, MICRO_LIFE_BOX_XY_M = 28) = 448 = 7 * 64.
+      wrapAbsS = (ts0 % 7) * TILE_BASE_M + (s % MICRO_LIFE_BOX_XY_M);
+    }
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const sample = this.#lightSample;
     lightAtInto(ring, camAbsS, camUClamped, safeTimeS, sample);
@@ -200,7 +222,7 @@ export class MicroLifePass implements RenderPass {
       return;
     }
 
-    computeCameraWrapInto(camAbsS, rawU, camH, this.#wrap);
+    computeCameraWrapInto(wrapAbsS, rawU, camH, this.#wrap);
     packMicroLifeUniforms(
       this.#uniforms,
       this.#wrap,
@@ -209,7 +231,7 @@ export class MicroLifePass implements RenderPass {
       safeTimeS,
       this.#seedU32,
       this.#blend,
-      ring.star.colorRGB,
+      ring.star?.colorRGB ?? DEFAULT_STAR_RGB,
       sample.sunDirLocal,
     );
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
@@ -262,15 +284,18 @@ export class MicroLifePass implements RenderPass {
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastInstanceCount = instances;
   }
 
   destroy(): void {
+    const paramsBuffer = this.#paramsBuffer;
     this.#initToken++;
-    this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
@@ -280,6 +305,7 @@ export class MicroLifePass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    safeDestroy(paramsBuffer);
   }
 }
 
