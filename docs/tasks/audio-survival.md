@@ -7,7 +7,7 @@ package: packages/audio
 owns:
   - docs/tasks/audio-survival.md
   - packages/audio/src/survival/**
-  - packages/audio/src/index.ts      # additive re-exports strictly between ./stings/ and ./system-space/ once unblocked (#1607)
+  - packages/audio/src/index.ts
 depends_on:
   - audio-skeleton
 critical_path: false

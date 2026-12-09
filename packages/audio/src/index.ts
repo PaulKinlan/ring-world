@@ -288,6 +288,27 @@ export {
 } from './stings/types.ts';
 export { renderStingToBuffers, StingVoice } from './stings/voice.ts';
 export {
+  type StartSurvivalAudioOptions,
+  type SurvivalAudioHandle,
+  type SurvivalAudioStats,
+  startSurvivalAudio,
+} from './survival/start.ts';
+export {
+  AUDIO_SURVIVAL_FLAG,
+  BUDGET_SURVIVAL_AUDIO_BLOCK_MS,
+  emptySurvivalAudioParams,
+  formatSurvivalCue,
+  isSurvivalCueKind,
+  mergeSurvivalAudioParams,
+  SURVIVAL_CUE_KINDS,
+  SURVIVAL_VACUUM_DENSITY,
+  type SurvivalAudioCueEvent,
+  type SurvivalAudioParams,
+  type SurvivalCueKind,
+  sanitizeSurvivalAudioParams,
+} from './survival/types.ts';
+export { SurvivalVoice } from './survival/voice.ts';
+export {
   AUDIO_SYSTEM_SPACE_CUE_EVENT,
   type CreateSystemSpaceAudioOptions,
   computeSystemSpaceMixTargets,
