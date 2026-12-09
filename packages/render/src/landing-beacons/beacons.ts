@@ -2,6 +2,7 @@
 // for LandingBeaconsPass (`?flags=landing-beacons`, Refs #331, #1115).
 import { deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { cylinderCamRelPos } from '../wgsl/index.ts';
+import { packLandingBeaconsWasm, slopeDegFromSamplesWasm } from './wasm/runtime.ts';
 
 /** Canonical URL flag gating landing-zone beacons & glide-slope HUD (`?flags=landing-beacons`). */
 export const LANDING_BEACONS_FLAG = 'landing-beacons';
@@ -96,22 +97,32 @@ export function evaluateLandingSlope(
   const safeS = Number.isFinite(sM) ? floorMod(sM, circM) : 0;
   const safeU = Number.isFinite(uM) ? uM : 0;
   let hC = 0;
-  let dhS = 0;
-  let dhU = 0;
+  let sPosVal = Number.NaN;
+  let sNegVal = Number.NaN;
+  let uPosVal = Number.NaN;
+  let uNegVal = Number.NaN;
   try {
     const c = elevationAt(safeS, safeU);
-    const sPos = elevationAt(floorMod(safeS + stepM, circM), safeU);
-    const sNeg = elevationAt(floorMod(safeS - stepM, circM), safeU);
-    const uPos = elevationAt(safeS, safeU + stepM);
-    const uNeg = elevationAt(safeS, safeU - stepM);
+    sPosVal = elevationAt(floorMod(safeS + stepM, circM), safeU);
+    sNegVal = elevationAt(floorMod(safeS - stepM, circM), safeU);
+    uPosVal = elevationAt(safeS, safeU + stepM);
+    uNegVal = elevationAt(safeS, safeU - stepM);
     hC = Number.isFinite(c) ? c : 0;
-    if (Number.isFinite(sPos) && Number.isFinite(sNeg)) dhS = (sPos - sNeg) / (stepM * 2);
-    if (Number.isFinite(uPos) && Number.isFinite(uNeg)) dhU = (uPos - uNeg) / (stepM * 2);
   } catch {
     return { heightM: 0, slopeDeg: 45, state: 'steep' };
   }
-  const grad = Math.sqrt(dhS * dhS + dhU * dhU);
-  const slopeDeg = (Math.atan(grad) * 180) / Math.PI;
+  const wasmSlope = slopeDegFromSamplesWasm(sPosVal, sNegVal, uPosVal, uNegVal, stepM);
+  let slopeDeg: number;
+  if (wasmSlope !== null) {
+    slopeDeg = wasmSlope;
+  } else {
+    const dhS =
+      Number.isFinite(sPosVal) && Number.isFinite(sNegVal) ? (sPosVal - sNegVal) / (stepM * 2) : 0;
+    const dhU =
+      Number.isFinite(uPosVal) && Number.isFinite(uNegVal) ? (uPosVal - uNegVal) / (stepM * 2) : 0;
+    const grad = Math.sqrt(dhS * dhS + dhU * dhU);
+    slopeDeg = (Math.atan(grad) * 180) / Math.PI;
+  }
   const state: 'clear' | 'steep' = hC > 0.5 && slopeDeg <= 10 ? 'clear' : 'steep';
   return { heightM: hC, slopeDeg, state };
 }
@@ -135,6 +146,46 @@ export function createLandingBeaconPackScratch(): LandingBeaconPackScratch {
  * and packs up to `MAX_LANDING_BEACONS` pads into `outUniforms` with zero heap allocations.
  */
 export function packLandingBeaconsInto(
+  outUniforms: Float32Array,
+  scratch: LandingBeaconPackScratch,
+  ring: Readonly<RingSpec>,
+  camPos: Readonly<RingPos>,
+  yaw: number,
+  pitch: number,
+  timeS: number,
+  reducedMotion: boolean,
+  beacons: readonly LandingBeaconRenderInput[],
+  outResult: PackedLandingBeaconsResult,
+): PackedLandingBeaconsResult {
+  const wasm = packLandingBeaconsWasm(
+    outUniforms,
+    scratch,
+    ring,
+    camPos,
+    yaw,
+    pitch,
+    timeS,
+    reducedMotion,
+    beacons,
+    outResult,
+  );
+  if (wasm !== null) return wasm;
+  return packLandingBeaconsIntoTs(
+    outUniforms,
+    scratch,
+    ring,
+    camPos,
+    yaw,
+    pitch,
+    timeS,
+    reducedMotion,
+    beacons,
+    outResult,
+  );
+}
+
+/** Pure-TS fallback for `packLandingBeaconsInto`. */
+export function packLandingBeaconsIntoTs(
   outUniforms: Float32Array,
   scratch: LandingBeaconPackScratch,
   ring: Readonly<RingSpec>,
