@@ -42,11 +42,16 @@ export function adminPage(who: string, env: string): string {
   td.time { white-space: nowrap; color: var(--mute); font-variant-numeric: tabular-nums; }
   td pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, monospace; max-height: 16em; overflow: auto; }
   details summary { cursor: pointer; }
-  .bad { color: var(--bad); font-weight: 600; } .warn { color: var(--warn); }
+  .bad { color: var(--bad); font-weight: 600; } .warn { color: var(--warn); } .ok { color: var(--ok); font-weight: 600; }
   a { color: var(--accent); }
   .empty, .note { color: var(--mute); padding: 8px 0; }
   .more { margin-top: 10px; }
   .error { color: var(--bad); white-space: pre-wrap; }
+  .card-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; background: var(--card);
+    border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-top: 8px; }
+  .card-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--mute); }
+  .card-form button.danger { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+  .status-line { margin: 8px 0 0; font-size: 12px; }
 </style>
 <header>
   <h1><span>Arcward</span> admin</h1>
@@ -67,7 +72,7 @@ export function adminPage(who: string, env: string): string {
 const API = '/admin/api';
 const TABS = [
   ['summary', 'Summary'], ['errors', 'Errors'], ['reports', 'Reports and crashes'], ['events', 'Events'],
-  ['perf', 'Perf'], ['sessions', 'Sessions'], ['api', 'API'],
+  ['perf', 'Perf'], ['sessions', 'Sessions'], ['worlds', 'Shared worlds'], ['api', 'API'],
 ];
 const $ = (id) => document.getElementById(id);
 const main = $('main');
@@ -75,7 +80,10 @@ const main = $('main');
 function el(tag, attrs = {}, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
-    if (k === 'class') n.className = v; else if (k === 'onclick') n.onclick = v; else n.setAttribute(k, v);
+    if (k === 'class') n.className = v;
+    else if (k === 'onclick') n.onclick = v;
+    else if (k === 'onsubmit') n.onsubmit = v;
+    else n.setAttribute(k, v);
   }
   for (const k of kids.flat()) if (k != null) n.append(k instanceof Node ? k : String(k));
   return n;
@@ -98,6 +106,21 @@ async function api(path, params = {}) {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries({ db: $('db').value, ...params })) if (v !== '' && v != null) p.set(k, v);
   const res = await fetch(API + path + '?' + p, { credentials: 'same-origin' });
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch {}
+  if (!res.ok) throw new Error((body && body.error) || ('HTTP ' + res.status + (res.statusText ? ' ' + res.statusText : '')));
+  if (body == null) throw new Error('Unexpected non-JSON response (HTTP ' + res.status + ')');
+  return body;
+}
+
+async function apiPost(path, payload) {
+  const res = await fetch(API + path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
   const text = await res.text();
   let body = null;
   try { body = text ? JSON.parse(text) : null; } catch {}
@@ -228,6 +251,100 @@ const views = {
       ['last_seen', 'Last seen', 'time'], ['session', 'Session', 'session'], ['first_seen', 'Started', 'time'],
       ['records', 'Records', 'num'], ['events', 'Events', 'num'], ['errors', 'Errors', 'num'], ['reports', 'Reports', 'num'],
       ['build', 'Build'], ['address', 'Where', 'address']], (r) => r.errors ? 'warn' : '');
+  },
+  async worlds() {
+    const w = await api('/world/summary');
+    const a = w.actorCounts || { humanOps: 0, agentOps: 0, distinctHumans: 0, distinctAgents: 0 };
+    const tile = (n, label, cls) => el('div', { class: 'tile' }, el('b', cls ? { class: cls } : {}, fmtNum(n)), el('span', {}, label));
+    const authorInput = el('input', { type: 'text', name: 'authorId', placeholder: 'agent:provider:slug or human-id', size: '28', required: '' });
+    const ringInput = el('input', { type: 'text', name: 'ringKey', placeholder: 'optional (blank = all rings)', size: '22' });
+    const scopeSelect = el('select', { name: 'scope' },
+      el('option', { value: 'edits' }, 'Shared edits (/world/rollback-edits)'),
+      el('option', { value: 'world' }, 'World ops (/world/rollback)'),
+    );
+    const submitBtn = el('button', { type: 'submit', class: 'danger' }, 'Rollback author');
+    const statusLine = el('p', { class: 'status-line', role: 'status', 'aria-live': 'polite' });
+    const form = el('form', {
+      class: 'card-form',
+      onsubmit: async (ev) => {
+        ev.preventDefault();
+        const authorId = authorInput.value.trim();
+        const ringKey = ringInput.value.trim();
+        if (!authorId) return;
+        const endpoint = scopeSelect.value === 'world' ? '/world/rollback' : '/world/rollback-edits';
+        submitBtn.disabled = true;
+        statusLine.className = 'status-line note';
+        statusLine.textContent = 'Rolling back ' + authorId + '…';
+        try {
+          const payload = ringKey ? { authorId, ringKey } : { authorId };
+          const res = await apiPost(endpoint, payload);
+          statusLine.className = 'status-line ok';
+          const chunksPart = typeof res.invalidatedChunks === 'number'
+            ? ', invalidated ' + fmtNum(res.invalidatedChunks) + ' chunk snapshot(s)'
+            : '';
+          statusLine.textContent = 'Hidden ' + fmtNum(res.hiddenCount ?? 0) + ' op(s) for ' + res.authorId +
+            (res.ringKey ? ' on ' + res.ringKey : ' across all rings') + chunksPart + '.';
+          setTimeout(() => { if (current() === 'worlds') render(); }, 400);
+        } catch (err) {
+          statusLine.className = 'status-line bad';
+          statusLine.textContent = 'Rollback failed: ' + String(err.message || err);
+        } finally {
+          submitBtn.disabled = false;
+        }
+      },
+    },
+      el('label', {}, 'Author ID', authorInput),
+      el('label', {}, 'Ring key (optional)', ringInput),
+      el('label', {}, 'Target table', scopeSelect),
+      submitBtn,
+    );
+    const ringLink = (r) => {
+      const k = String(r.ringKey || '');
+      return /^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)
+        ? el('a', { href: '/w/' + encodeURIComponent(k), target: '_blank', rel: 'noopener' }, '/w/' + k)
+        : k;
+    };
+    const fillAction = (r) => el('button', {
+      type: 'button',
+      onclick: () => {
+        authorInput.value = String(r.authorId || '');
+        authorInput.focus();
+      },
+    }, 'Select for rollback');
+    return [
+      el('div', { class: 'tiles' },
+        tile(w.totalWorldOps, 'world ops'),
+        tile(w.totalSharedEdits, 'shared edits'),
+        tile(w.totalSnapshots, 'chunk snapshots'),
+        tile(w.activeRings24h, 'active rings (24h)'),
+        tile(a.humanOps, 'human ops'),
+        tile(a.agentOps, 'AI agent ops'),
+        tile(a.distinctHumans, 'distinct humans'),
+        tile(a.distinctAgents, 'distinct AI agents'),
+        tile(w.hiddenOpsCount, 'rolled-back ops', w.hiddenOpsCount ? 'warn' : ''),
+      ),
+      el('h2', {}, '1-Click Author Rollback'),
+      form,
+      statusLine,
+      el('h2', {}, 'Top Active Shared Worlds'),
+      table(w.topRings || [], [
+        [ringLink, 'World'],
+        ['worldOpCount', 'World ops', 'num'],
+        ['editOpCount', 'Shared edits', 'num'],
+        ['regionCount', 'Regions', 'num'],
+        [(r) => r.hasAgentActivity ? 'yes' : 'no', 'AI activity'],
+        ['lastActivityMs', 'Last activity', 'time'],
+      ]),
+      el('h2', {}, 'Top Active AI Agents'),
+      table(w.topAgents || [], [
+        ['authorId', 'Agent ID'],
+        ['worldOps', 'World ops', 'num'],
+        ['sharedEdits', 'Shared edits', 'num'],
+        ['totalOps', 'Total ops', 'num'],
+        ['lastActivityMs', 'Last activity', 'time'],
+        [fillAction, 'Moderation'],
+      ]),
+    ];
   },
   async api() {
     const idx = await api('');
