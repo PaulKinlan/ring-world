@@ -9,7 +9,12 @@ import { ringContext } from '../../../context/ring-context.ts';
 import { generateWaterNetwork } from '../../network/network.ts';
 import { provinceIdAt } from '../../network/province.ts';
 import { clearProvinceCarveCache, prepareProvince } from '../prepare.ts';
-import { hasWaterCarveWasmRuntime, setForceWaterCarveTsFallback } from './index.ts';
+import {
+  ensureBucketItemsCapacity,
+  getWaterCarveWasmRuntime,
+  hasWaterCarveWasmRuntime,
+  setForceWaterCarveTsFallback,
+} from './index.ts';
 
 const wasmPath = join(dirname(fileURLToPath(import.meta.url)), 'carve-kernel.wasm');
 
@@ -118,5 +123,16 @@ describe('worldgen water-carve WAT/WASM kernel (#1492)', () => {
     );
     // Rule-9 CI ceiling: stay well below 20 ms even on great rings.
     expect(wasmPerMs).toBeLessThan(20);
+  });
+
+  it('rejects negative, NaN, and >1 GiB item capacities in ensureBucketItemsCapacity (#1845)', () => {
+    const rt = getWaterCarveWasmRuntime();
+    expect(rt).not.toBeNull();
+    if (!rt) return;
+    expect(ensureBucketItemsCapacity(rt, -1)).toBe(false);
+    expect(ensureBucketItemsCapacity(rt, Number.NaN)).toBe(false);
+    expect(ensureBucketItemsCapacity(rt, 1.5)).toBe(false);
+    expect(ensureBucketItemsCapacity(rt, 0x2000_0000)).toBe(false);
+    expect(ensureBucketItemsCapacity(rt, 64)).toBe(true);
   });
 });

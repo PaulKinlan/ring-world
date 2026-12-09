@@ -84,13 +84,23 @@ function refreshViews(s: NetworkWasmState): void {
   }
 }
 
-function ensureBytes(s: NetworkWasmState, neededBytes: number): void {
+const MAX_WASM_BYTES = 0x4000_0000;
+
+function ensureBytes(s: NetworkWasmState, neededBytes: number): boolean {
+  if (!Number.isFinite(neededBytes) || neededBytes < 0 || neededBytes > MAX_WASM_BYTES) {
+    return false;
+  }
   const curBytes = s.exports.mem.buffer.byteLength;
   if (neededBytes > curBytes) {
     const pages = Math.ceil((neededBytes - curBytes) / 65_536);
-    s.exports.mem.grow(pages);
+    try {
+      s.exports.mem.grow(pages);
+    } catch {
+      return false;
+    }
   }
   refreshViews(s);
+  return s.exports.mem.buffer.byteLength >= neededBytes;
 }
 
 function getState(): NetworkWasmState | null {
@@ -120,7 +130,7 @@ export function isWaterNetworkWasmReady(): boolean {
 }
 
 function align8(n: number): number {
-  return (n + 7) & ~7;
+  return Math.ceil(n / 8) * 8;
 }
 
 /** Wasm-accelerated 3x3 Voronoi cell search matching `province.ts` `nearestCell` bit-for-bit. */
@@ -213,11 +223,33 @@ export function terminalLakesWasm(
   closedLakes: Set<number>,
 ): boolean {
   const s = getState();
-  if (!s || n <= 0) return false;
+  if (
+    !s ||
+    !Number.isSafeInteger(n) ||
+    n <= 0 ||
+    level.length < n ||
+    lakeRaw.length < n ||
+    !Number.isFinite(evap) ||
+    !(evap > 0) ||
+    !Number.isFinite(cellArea) ||
+    !(cellArea > 0)
+  ) {
+    return false;
+  }
   let maxBasin = 0;
   for (let i = 0; i < basins.length; i++) {
     const b = basins[i];
     if (b) {
+      if (
+        !Number.isSafeInteger(b.start) ||
+        !Number.isSafeInteger(b.end) ||
+        b.start < 0 ||
+        b.end > order.length ||
+        b.seed < 0 ||
+        b.seed >= q.length
+      ) {
+        return false;
+      }
       const sz = b.end - b.start;
       if (sz > maxBasin) maxBasin = sz;
     }
@@ -231,7 +263,7 @@ export function terminalLakesWasm(
   const prefMaxPtr = align8(orderPtr + maxBasin * 4);
   const badPtr = align8(prefMaxPtr + maxBasin * 8);
   const endBytes = align8(badPtr + (maxBasin + 2) * 4);
-  ensureBytes(s, endBytes);
+  if (!ensureBytes(s, endBytes)) return false;
 
   const posIdx = posPtr >> 2;
   const downIdx = downPtr >> 2;
@@ -243,7 +275,7 @@ export function terminalLakesWasm(
   for (let i = 0; i < n; i++) {
     s.i32[downIdx + i] = downFn(i);
   }
-  s.f64.set(level, levelIdx);
+  s.f64.set(level.subarray(0, n), levelIdx);
 
   for (let bi = 0; bi < basins.length; bi++) {
     const basin = basins[bi];
@@ -291,8 +323,11 @@ export function keepFourConnectedWasm(
   deepest: number,
 ): boolean {
   const s = getState();
-  if (!s) return false;
+  if (!s || !Number.isSafeInteger(nx) || !Number.isSafeInteger(ny) || nx <= 0 || ny <= 0) {
+    return false;
+  }
   const n = nx * ny;
+  if (!Number.isSafeInteger(n)) return false;
   const wetCount = wet.length;
   if (wetCount <= 1) return true;
 
@@ -300,14 +335,16 @@ export function keepFourConnectedWasm(
   const wetPtr = align8(tagPtr + n);
   const queuePtr = align8(wetPtr + wetCount * 4);
   const endBytes = align8(queuePtr + wetCount * 4);
-  ensureBytes(s, endBytes);
+  if (!ensureBytes(s, endBytes)) return false;
 
   // `filterFourConnected` clears every touched tag cell before returning.
   // Clear `tagPtr` slice defensively in case prior unrelated calls wrote over WORKSPACE_BASE.
   s.u8.fill(0, tagPtr, tagPtr + n);
   const wetIdx = wetPtr >> 2;
   for (let i = 0; i < wetCount; i++) {
-    s.i32[wetIdx + i] = wet[i] as number;
+    const wi = wet[i] as number;
+    if (!Number.isInteger(wi) || wi < 0 || wi >= n) return false;
+    s.i32[wetIdx + i] = wi;
   }
   const kept = s.exports.filterFourConnected(nx, ny, wetCount, deepest, wetPtr, tagPtr, queuePtr);
   for (let i = 0; i < kept; i++) {
@@ -342,10 +379,20 @@ export function createLakeOutlineScratch(
   lakeIndex: Uint16Array,
 ): LakeOutlineScratch | null {
   const s = getState();
-  if (!s) return null;
+  if (!s || !Number.isSafeInteger(nx) || !Number.isSafeInteger(ny) || nx <= 0 || ny <= 0) {
+    return null;
+  }
   const n = nx * ny;
   const vertCount = (nx + 1) * (ny + 1);
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(vertCount) || lakeIndex.length < n) {
+    return null;
+  }
   const vw = nx + 1;
+
+  const lakeIdxPtr = WORKSPACE_BASE;
+  const edgesPtr = align8(lakeIdxPtr + n * 2);
+  const neededInit = align8(edgesPtr + (4 * n + 8) * 8);
+  if (!ensureBytes(s, neededInit)) return null;
 
   if (cachedOut0.length < vertCount) {
     cachedOut0 = new Int32Array(vertCount).fill(-1);
@@ -355,24 +402,21 @@ export function createLakeOutlineScratch(
     cachedTouched = new Int32Array(n * 4);
   }
 
-  const lakeIdxPtr = WORKSPACE_BASE;
-  const edgesPtr = align8(lakeIdxPtr + n * 2);
   const out0 = cachedOut0;
   const out1 = cachedOut1;
   const touchedVerts = cachedTouched;
   const loopBuf = sharedLoopBuf;
   const ptsBuf = sharedPtsBuf;
 
-  const neededInit = align8(edgesPtr + (4 * n + 8) * 8);
-  ensureBytes(s, neededInit);
-  s.u16.set(lakeIndex, lakeIdxPtr >> 1);
+  s.u16.set(lakeIndex.subarray(0, n), lakeIdxPtr >> 1);
 
   return {
     markLake(wet: readonly number[], index: number): void {
       refreshViews(s);
       const base = lakeIdxPtr >> 1;
       for (let i = 0; i < wet.length; i++) {
-        s.u16[base + (wet[i] as number)] = index;
+        const wi = wet[i] as number;
+        if (wi >= 0 && wi < n) s.u16[base + wi] = index;
       }
     },
     extractOutline(
@@ -382,8 +426,9 @@ export function createLakeOutlineScratch(
       cellM: number,
       cellCount: number,
     ): Float32Array {
-      const maxEdgesBytes = align8(edgesPtr + (4 * cellCount + 8) * 8);
-      ensureBytes(s, maxEdgesBytes);
+      const safeCells = Number.isSafeInteger(cellCount) && cellCount >= 0 ? cellCount : n;
+      const maxEdgesBytes = align8(edgesPtr + (4 * safeCells + 8) * 8);
+      if (!ensureBytes(s, maxEdgesBytes)) return new Float32Array(0);
 
       const edgeCount = s.exports.scanLakeEdges(lxNx, lxNy, lakeIdxPtr, targetIndex, edgesPtr);
       const edgeBase = edgesPtr >> 2;

@@ -27,7 +27,12 @@ import {
 } from '../province.ts';
 import { type Build, CELL_IN, DOWN_NONE } from '../tree.ts';
 import { WATER_NETWORK_KERNEL_WASM_B64 } from './bytes.ts';
-import { isWaterNetworkWasmReady } from './index.ts';
+import {
+  createLakeOutlineScratch,
+  isWaterNetworkWasmReady,
+  keepFourConnectedWasm,
+  terminalLakesWasm,
+} from './index.ts';
 
 const CLASSES = Object.keys(presets).sort();
 
@@ -311,5 +316,31 @@ describe('water/network/wasm (#1502)', () => {
     // fail only at 10x ceiling so shared-CI runners never flake on relative WASM vs TS noise.
     expect(mProvWasm.normalisedMs).toBeLessThan(10.0);
     expect(mLakeWasm.normalisedMs).toBeLessThan(50.0);
+  });
+
+  it('falls back cleanly on invalid dims, OOB indices, and >1 GiB memory requests (#1845)', () => {
+    expect(
+      terminalLakesWasm(
+        4,
+        100,
+        0,
+        1,
+        86_400,
+        [{ start: 0, end: 4, seed: 0 }],
+        new Int32Array(4),
+        new Float64Array(4),
+        new Float64Array(4),
+        () => 255,
+        new Int32Array(4),
+        [],
+        new Set(),
+      ),
+    ).toBe(false);
+
+    expect(keepFourConnectedWasm(Number.NaN, 4, [0, 1], 0)).toBe(false);
+    expect(keepFourConnectedWasm(2, 2, [0, 99], 0)).toBe(false);
+
+    expect(createLakeOutlineScratch(100_000, 100_000, new Uint16Array(4))).toBeNull();
+    expect(createLakeOutlineScratch(4, 4, new Uint16Array(2))).toBeNull();
   });
 });
