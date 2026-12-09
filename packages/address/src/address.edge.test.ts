@@ -128,8 +128,15 @@ describe('review edge cases', () => {
     expect(formatAddress(ok(upperAndInvalid))).toBe(upperAndInvalid);
   });
 
-  it('omits invalid sector words (and their x,y) in formatAddress so output always round-trips (#1018)', () => {
-    for (const badSector of ['not-a-sector', 'tavu-mirek', 'tavu-mirel/evil', 'bad?t=0.5']) {
+  it('omits malformed sector path segments (and their x,y) in formatAddress while preserving single-token display sectors (#1018)', () => {
+    for (const badSector of [
+      'tavu--mirel',
+      'tavu-mirel/evil',
+      'bad?t=0.5',
+      'bad#frag',
+      'has space',
+      '-leading',
+    ]) {
       const link = formatAddress({
         ring: 'x',
         sector: badSector,
@@ -141,5 +148,15 @@ describe('review edge cases', () => {
       expect(link).toBe('/r/x?flags=hud');
       expect(formatAddress(ok(link))).toBe(link);
     }
+    expect(
+      formatAddress({
+        ring: 'brightwater',
+        sector: 'kalo',
+        x: 1.5,
+        y: -2,
+        overrides: {},
+        flags: [],
+      }),
+    ).toBe('/r/brightwater/kalo/1.5,-2');
   });
 });
