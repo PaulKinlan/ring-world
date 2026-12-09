@@ -1,0 +1,23 @@
+# 2026-12-09 — `web-system-space-flag` (`#1411`)
+
+- **Tool / Model:** `[antigravity gemini-flash-next]`
+- **Issue:** `#1411`
+- **Branch:** `antigravity/feat-web-system-space-flag`
+- **Status:** Draft with isolated `mirror.ts` while upstream dependencies `#1406` (`sim-system-space`), `#1405` (`render-system-space`), and `#1400` (`ui-universe-chart`) clear 15m cutoffs (`~06:40Z–06:45Z`).
+
+## What I Did
+
+1. Authored `docs/tasks/web-system-space-flag.md` and `apps/web/src/flags/system-space{.ts,.test.ts}` (lazy dynamic `import('../system-space/boot.ts')`, zero main-bundle bloat when `?flags=system-space` is off).
+2. Implemented `apps/web/src/system-space/`:
+   - `mirror.ts`: isolated temporary contract mirror matching `#1406` (`sim-system-space`), `#1405` (`render-system-space` `camStarPosM`, `launchArcProgress`, `shadowPhaseRad`), and `#1400` (`UNIVERSE_CHART_*` events); ready to delete & swap to direct `@arcward/sim` / `@arcward/ui` imports on merge.
+   - `store.ts`: `localStorage` (`arcward.universe.v1`) persisted discovered star system catalog (`DiscoveredUniverseStore`, max `32` validated records).
+   - `boot.ts`: `attachSystemSpace` managing collision-free `Shift+U` chart toggle (`KeyU` kept free for `sky-arch-beacons`), rim-port launch -> whole-ring reveal flight (`rim-launch` -> `whole-ring-reveal`), quintic spin-matched return docking (`dockPos`), Builders' Gate / Jump Drive `updateRing` hot-swap preserving `?flags=...`, and `onRingChange` resets.
+   - `boot.test.ts`: guards, handshake replay, full launch/reveal/return/jump lifecycle, and `measureBudget` latency guard.
+
+## Verification
+
+- `pnpm biome check --write ...`: `Checked 6 files in 10ms. No fixes applied.` (`0/0`)
+- `pnpm --filter @arcward/web typecheck`: PASS
+- `pnpm --filter @arcward/web exec vitest run --project node src/flags/system-space.test.ts src/system-space/boot.test.ts`: `2/2` files (`4/4` tests PASS, `measureBudget` `sampleNow = 0.89 us/call` `factor=1.00` vs `100 us` budget)
+- `node tools/check/src/cli.ts`: PASS
+- `pnpm --filter @arcward/web build`: `585 modules` (`built in 572ms`)
