@@ -314,15 +314,10 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
       prevLs += pPrimary * 0.84 - pSecondary * 0.54 + pFlutter;
       prevLu += pPrimary * 0.54 + pSecondary * 0.84 - pFlutter * 0.6;
     }
-    let phw = g.aux1.zw;
-    let prevSharedWind = vec3<f32>(
-      phw * sway,
-      -min(dot(phw, phw) * (sway * sway) * 0.28, 0.35 * sway),
-    );
     prevCamRelPos = treeCylinderCamRelPos(
-      inst.posScale.x + prevLs + prevSharedWind.x,
-      inst.posScale.y + prevLu + prevSharedWind.y,
-      inst.posScale.z + g.lh + prevSharedWind.z,
+      inst.posScale.x + prevLs,
+      inst.posScale.y + prevLu,
+      inst.posScale.z + g.lh,
       frame.cameraRing.z,
       frame.ring.x,
     );
@@ -404,25 +399,7 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
     if (prevWindStr > 0.0) {
       prevSwayOffset = sin(prevWindT * 1.15 + phase) * (0.16 * prevWindStr * effScale * topSq);
     }
-    var dtWind = treeParams.wind.x - prevWindT;
-    if (dtWind < -512.0) { dtWind += 1024.0; } else if (dtWind > 512.0) { dtWind -= 1024.0; }
-    let prevFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - dtWind);
-    let windPos = vec3<f32>(
-      treeParams.windOrigin.x + g.posScale.x,
-      treeParams.windOrigin.y + g.posScale.y,
-      g.posScale.z,
-    );
-    let windFade = 1.0 - smoothstep(420.0, 600.0, g.distM);
-    let prevSharedWind = windOffset(windPos, 1.0 - topSq, phase, prevFrameWind) * windFade;
-    let sinTheta = g.rotTrig.z;
-    let cosTheta = g.rotTrig.w;
-    let prevWorldSharedWind = vec3<f32>(
-      prevSharedWind.x * cosTheta - prevSharedWind.z * sinTheta,
-      prevSharedWind.y,
-      prevSharedWind.x * sinTheta + prevSharedWind.z * cosTheta,
-    );
-    let prevWindDelta =
-      g.worldRight * (prevSwayOffset - g.windMeta.z) + (prevWorldSharedWind - g.worldSharedWind);
+    let prevWindDelta = g.worldRight * (prevSwayOffset - g.windMeta.z);
     prevCamRelPos = g.camRelPos + prevWindDelta;
   }
   let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
@@ -440,16 +417,16 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
   return out;
 }
 
+override IMP_ALLOW_CLOSE_NORMAL: bool = true;
+
 @fragment
 fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
   if (!treeDitherKeep(in.clipPos.xy, in.impMeta.z)) {
     discard;
   }
   let elevT = in.impMeta.y;
-  var elevRow = 0.0;
-  if (elevT >= 1.0) {
-    elevRow = IMPOSTOR_INV_ELEVATIONS;
-  } else if (elevT > 0.0) {
+  var elevRow = select(0.0, IMPOSTOR_INV_ELEVATIONS, elevT >= 1.0);
+  if (elevT > 0.0 && elevT < 1.0) {
     let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
     elevRow = select(0.0, IMPOSTOR_INV_ELEVATIONS, elevNoise < elevT);
   }
@@ -466,7 +443,8 @@ fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
   var encN = in.farOct;
   // Beyond 240 m (past GTAO 220 m and contact-shadow 40 m fades; foliage roughness 0.76 never
   // triggers wet SSR), skip the normalDepthAtlas fetch and use the precomputed flat canopy up normal.
-  if (in.impMeta.w <= 240.0) {
+  // On high quality (simpleFadeStartM > 240 m), pipeline specialization folds this branch away completely.
+  if (IMP_ALLOW_CLOSE_NORMAL && in.impMeta.w <= 240.0) {
     let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
     let nLocal = ndSample.rgb * 2.0 - 1.0;
     let cy = in.rotTrig.x;
@@ -846,6 +824,8 @@ export class TreePass implements RenderPass {
   #meshOpaquePrepassPipeline: GPURenderPipeline | null = null;
   #meshFadePrepassPipeline: GPURenderPipeline | null = null;
   #impostorPrepassPipeline: GPURenderPipeline | null = null;
+  #impostorPrepassFarPipeline: GPURenderPipeline | null = null;
+  #preparedImpSkipCloseNormal = false;
   #preparedFrameSeq = -1;
   #opaquePrepassFrameSeq = -1;
   #preparedReady = false;
@@ -1286,6 +1266,7 @@ export class TreePass implements RenderPass {
         meshOpaquePreP,
         meshFadePreP,
         impostorPreP,
+        impostorPreFarP,
       ] = await Promise.all([
         impostorsPromise,
         shadowCasterPromise,
@@ -1405,6 +1386,19 @@ export class TreePass implements RenderPass {
           primitive: impostorPrimitive,
           depthStencil: depthGreater,
         }),
+        device.createRenderPipelineAsync({
+          label: 'trees impostor prepass far',
+          layout: impostorPrepassPipelineLayout,
+          vertex: { module: impostorModule, entryPoint: 'vsPrepass' },
+          fragment: {
+            module: impostorModule,
+            entryPoint: 'fsPrepass',
+            targets: prepassTargets,
+            constants: { IMP_ALLOW_CLOSE_NORMAL: 0 },
+          },
+          primitive: impostorPrimitive,
+          depthStencil: depthGreater,
+        }),
       ]);
 
       if (gen !== this.#initGen || !impostors || !shadowCaster) return;
@@ -1420,6 +1414,7 @@ export class TreePass implements RenderPass {
       this.#meshOpaquePrepassPipeline = meshOpaquePreP;
       this.#meshFadePrepassPipeline = meshFadePreP;
       this.#impostorPrepassPipeline = impostorPreP;
+      this.#impostorPrepassFarPipeline = impostorPreFarP;
       this.#variantsDirty = true;
       if (this.#shadowCaster) {
         this.#unregisterShadowCaster = registerShadowCaster(device, this.#shadowCaster);
@@ -1488,12 +1483,16 @@ export class TreePass implements RenderPass {
     ) {
       return;
     }
+    const impPrepass =
+      this.#preparedImpSkipCloseNormal && this.#impostorPrepassFarPipeline
+        ? this.#impostorPrepassFarPipeline
+        : this.#impostorPrepassPipeline;
     this.#opaquePrepassFrameSeq = ctx.frameSeq !== undefined ? ctx.frameSeq : -2;
     this.#recordDraws(
       rpass,
       this.#meshOpaquePrepassPipeline,
       this.#meshFadePrepassPipeline,
-      this.#impostorPrepassPipeline,
+      impPrepass,
       true,
       true,
       false,
@@ -1519,12 +1518,16 @@ export class TreePass implements RenderPass {
     const opaqueAlreadyRan =
       (seq !== undefined && this.#opaquePrepassFrameSeq === seq) ||
       (seq === undefined && this.#opaquePrepassFrameSeq === -2);
+    const impPrepass =
+      this.#preparedImpSkipCloseNormal && this.#impostorPrepassFarPipeline
+        ? this.#impostorPrepassFarPipeline
+        : this.#impostorPrepassPipeline;
     this.#opaquePrepassFrameSeq = -1;
     this.#recordDraws(
       rpass,
       this.#meshOpaquePrepassPipeline,
       this.#meshFadePrepassPipeline,
-      this.#impostorPrepassPipeline,
+      impPrepass,
       true,
       !opaqueAlreadyRan,
       true,
@@ -2090,6 +2093,8 @@ export class TreePass implements RenderPass {
     this.#meshOpaquePrepassPipeline = null;
     this.#meshFadePrepassPipeline = null;
     this.#impostorPrepassPipeline = null;
+    this.#impostorPrepassFarPipeline = null;
+    this.#preparedImpSkipCloseNormal = false;
     this.#preparedFrameSeq = -1;
     this.#opaquePrepassFrameSeq = -1;
     this.#preparedReady = false;
@@ -2332,6 +2337,7 @@ export class TreePass implements RenderPass {
     f32[20] = b.fullFadeStartM;
     f32[21] = b.fullEndM;
     f32[22] = b.simpleFadeStartM;
+    this.#preparedImpSkipCloseNormal = b.simpleFadeStartM > 240.0;
     f32[23] = b.simpleEndM;
     f32[24] = b.impostorDenseFadeStartM;
     f32[25] = b.impostorDenseEndM;
