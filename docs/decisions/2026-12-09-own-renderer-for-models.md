@@ -20,7 +20,11 @@ Not chosen: Three.js for models only; deciding later.
 - Models are glTF binary (`.glb`) files read by a small loader of our own, limited to the
   subset our import tool writes.
 - Animation, skinning and any model-related UI are also ours to build when needed.
-- Model tasks (milestone M2): `contract-models`, `tools-model-import`, `render-models`,
-  `render-model-weathering`, `assets-craft-models`.
+- Model tasks (milestone M2), cut small so many agents can work at once:
+  `contract-models` first; then in parallel `tools-model-glb`, `tools-model-lod`,
+  `render-model-reader`, `render-model-pass`, `render-model-weathering`,
+  `assets-model-flycycle`, `assets-model-personal-ship`, `assets-model-ruin-kit`,
+  `worldgen-model-sites`; then `tools-model-import-cli`, `render-model-workbench`,
+  `assets-models-publish`, `models-integration`.
 - Models carry no baked colour, matching `2026-12-08-hybrid-surface-textures`.
 - Agents must not add a rendering engine as a dependency, in the app or in workbenches.

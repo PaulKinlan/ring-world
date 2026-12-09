@@ -1,6 +1,6 @@
 ---
 id: contract-models
-title: "Core contracts for 3D models: manifest, colour-free channels, budgets"
+title: "Core contracts for 3D models: meshes, manifest, instances, budgets"
 milestone: M2
 wave: 13
 package: packages/core
@@ -17,36 +17,32 @@ design: [04-rendering.md, 15-province-themes.md, 33-visual-target.md, 34-renderi
 
 ## Goal
 
-The types every model task shares, so the import tool, the loader and the material shader can be built in parallel. Follows decision `2026-12-09-own-renderer-for-models`: our own WebGPU renderer, models in glTF binary (`.glb`), no engine dependency.
+The types every model task shares, written so that the nine tasks behind it can all start at once and meet only at these types. Decision `2026-12-09-own-renderer-for-models`: our own WebGPU renderer, no engine. Written by the planning thread.
 
 ## Consumes
 
-`RingKey`, `Rgb`, `Quality` and `BUDGETS` from `@arcward/core`. The colour-free rule of `2026-12-08-hybrid-surface-textures`.
+`RingKey`, `Rgb`, `TileKey` and `BUDGETS` from `@arcward/core`. The colour-free rule of `2026-12-08-hybrid-surface-textures`.
 
 ## Produces
 
-In `packages/core/src/models.ts`, types and constants only:
-
-- `ModelId` (string, the folder name under `assets/models/`), `MODEL_MANIFEST_VERSION = 1`.
-- `ModelLod { level: 0 | 1 | 2; triangles: number; file: string; byteLength: number; sha256: string }`.
-- `ModelEntry { id; kind: ModelKind; lods: ModelLod[]; boundsM: [number, number, number, number, number, number]; materials: number; source: string; licence: string }` and `ModelManifest { version; models: ModelEntry[] }`.
-- `ModelKind = 'prop' | 'ruin' | 'station' | 'craft'` as an open list with `MODEL_KIND_IDS` (never renumber, only add).
-- The vertex layout the runtime file uses, as named constants: position (float32 x3), octahedral normal (snorm16 x2), uv (unorm16 x2), and one colour-free mask word (unorm8 x4: material id, ambient occlusion, edge wear, spare). No baked colour anywhere.
-- `MODEL_LIMITS`: per-kind ceilings checked by the import tool (triangles per LOD, materials, file bytes). First values: `prop` 20,000 / 5,000 / 1,000 triangles, `craft` 40,000 / 10,000 / 2,000, `ruin` and `station` 80,000 / 20,000 / 4,000; at most 8 materials; runtime file at most 1 MiB per LOD.
-- Budgets added to `BUDGETS`: `modelsGpuMs` (0.8 laptop at 1080p), `modelLoadMs` (8, one model decoded and uploaded in the render worker), `modelsVramMb` (64 laptop).
+- `SourceMesh { positions: Float32Array; normals: Float32Array; uvs: Float32Array; materialIds: Uint8Array; indices: Uint32Array }`: what generator scripts return and the import tool reads. Metres, right-handed, +h up, origin at the model's base centre.
+- `DecodedModel { positions: Float32Array; normalsOct: Int16Array; uvs: Uint16Array; masks: Uint8Array; indices: Uint32Array | Uint16Array; boundsM: ModelBounds }`: what the runtime reader returns and the pass uploads. `masks` is 4 bytes a vertex: material id, ambient occlusion, edge wear, spare. No colour anywhere.
+- `MODEL_VERTEX_LAYOUT`: attribute names, formats, byte offsets and stride of the runtime file, as constants both the tool writer and the render reader use.
+- `ModelId`, `ModelKind = 'prop' | 'ruin' | 'station' | 'craft'` with `MODEL_KIND_IDS` (never renumber), `ModelLod`, `ModelEntry`, `ModelManifest`, `MODEL_MANIFEST_VERSION = 1`.
+- `MODEL_INSTANCE_STRIDE = 8` floats and named offsets: camera-relative x, y, z, yaw, scale, model index, tint seed, fade.
+- `ModelSite { modelKind; pos: RingPos; yawRad; scale; seed }` and `ModelSites { key: TileKey; sites: ModelSite[] }`: what worldgen placement returns.
+- `MODEL_LIMITS` per kind (triangles per LOD, at most 8 materials, at most 1 MiB a runtime file) and `BUDGETS.modelsGpuMs` (0.8), `modelLoadMs` (8), `modelsVramMb` (64), `modelSitesMs` (1 per tile).
 
 ## Steps
 
-1. Write `models.test.ts` first: ids stable and unique, limits present for every kind, a manifest sample survives `structuredClone`, budgets defined.
-2. Add `models.ts`, the budget lines and the export.
-3. Run whole-workspace `pnpm check`.
+1. Tests first: ids stable and unique, layout offsets add up to the stride, limits for every kind, samples survive `structuredClone`.
+2. Add `models.ts`, budget lines, export.
+3. Whole-workspace `pnpm check`.
 
 ## Definition of done
 
-- Strictly additive: no existing export changes.
-- Whole-workspace typecheck, lint and tests pass.
-- The planning thread merges it (core contract).
+- Strictly additive; whole-workspace typecheck, lint and tests pass.
 
 ## Out of scope
 
-Animation, skinning and creatures (their own contract when 12 needs them). Compressed textures. Any code that reads a file.
+Animation, skinning, creatures. Textures. Any code that reads or writes a file.
