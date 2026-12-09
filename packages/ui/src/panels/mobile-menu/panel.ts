@@ -8,6 +8,7 @@
 import { h, setAttr, uid } from '../../dom.ts';
 import {
   BOTTOM_CENTRE_PANEL_IDS,
+  classifyPhonePanel,
   isPortrait,
   MENU_PANEL_IDS,
   PHONE_CSS,
@@ -235,13 +236,15 @@ const panel: Panel = {
     const moved: Moved[] = [];
     const panelEl = (id: string) =>
       host.querySelector<HTMLElement>(`.aw-area > [data-panel="${id}"]`);
-    const move = (id: string, into: HTMLElement) => {
-      const p = panelEl(id);
-      if (!p) return;
+    const moveEl = (p: HTMLElement | null, id: string, into: HTMLElement) => {
+      if (!p || p.parentElement === into) return;
       const mark = doc.createComment(`aw-phone:${id}`);
       p.replaceWith(mark);
       into.append(p);
       moved.push({ el: p, mark });
+    };
+    const move = (id: string, into: HTMLElement) => {
+      moveEl(panelEl(id), id, into);
     };
 
     /** A first-run notice (the privacy card) is waiting inside the closed sheet. */
@@ -349,6 +352,16 @@ const panel: Panel = {
       for (const id of MENU_PANEL_IDS) {
         if (id === 'telemetry-notice') body.append(qualityPanel);
         move(id, body);
+      }
+      // Dynamically fold any remaining M2–M6 or opt-in panels into the sheet so none
+      // can intrude into the landscape/portrait thumb zones.
+      if (typeof host.querySelectorAll === 'function') {
+        for (const extra of host.querySelectorAll<HTMLElement>('.aw-area > [data-panel]')) {
+          const id = extra.dataset?.panel ?? extra.getAttribute?.('data-panel') ?? '';
+          if (classifyPhonePanel(id) === 'sheet') {
+            moveEl(extra, id, body);
+          }
+        }
       }
       if (!qualityPanel.isConnected) body.append(qualityPanel);
       syncQuality();

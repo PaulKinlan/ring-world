@@ -112,6 +112,40 @@ export const TOP_CENTRE_PANEL_IDS: readonly string[] = ['survey-readout'];
  */
 export const BOTTOM_CENTRE_PANEL_IDS: readonly string[] = ['controls-hint'];
 
+/**
+ * Panels that stay in place on a phone (the Menu trigger itself, thumb touch controls, and
+ * non-interactive full-viewport or top-bar HUD overlays that never intrude into thumb zones).
+ * Every other panel (M1–M6 and future opt-in panels) automatically folds into `.aw-sheet`.
+ */
+export const PHONE_STAY_PANEL_IDS: ReadonlySet<string> = new Set([
+  'mobile-menu',
+  'touch-controls',
+  'reticle',
+  'compass',
+  'waypoints',
+  'survey-callouts',
+  'discovery-toast',
+  'audio-captions',
+]);
+
+const TOP_CENTRE_SET: ReadonlySet<string> = new Set(TOP_CENTRE_PANEL_IDS);
+const BOTTOM_CENTRE_SET: ReadonlySet<string> = new Set(BOTTOM_CENTRE_PANEL_IDS);
+
+export type PhonePanelPlacement = 'sheet' | 'top-centre' | 'bottom-centre' | 'stay';
+
+/**
+ * Decides where a mounted overlay panel lives when the phone layout is active.
+ * Any panel not explicitly in the HUD/touch stay list or centre slots folds dynamically into
+ * `.aw-sheet` so M2–M6 panels cannot intrude into landscape/portrait thumb zones.
+ */
+export function classifyPhonePanel(panelId: string | null | undefined): PhonePanelPlacement {
+  if (!panelId) return 'stay';
+  if (TOP_CENTRE_SET.has(panelId)) return 'top-centre';
+  if (BOTTOM_CENTRE_SET.has(panelId)) return 'bottom-centre';
+  if (PHONE_STAY_PANEL_IDS.has(panelId)) return 'stay';
+  return 'sheet';
+}
+
 /** The phone layout's CSS. All of it is under `.aw-ui.aw-phone`. */
 export const PHONE_CSS = `
 /* The corner areas are layout only on a phone: thumbs dragging over their empty parts

@@ -20,6 +20,7 @@ export * from './panels/script-decoder/public.ts';
 export * from './panels/survey-callouts/public.ts';
 export * from './panels/survival/public.ts';
 export * from './panels/thermals/public.ts';
+export * from './panels/tool-dock/public.ts';
 export * from './panels/transit-ride/public.ts';
 export * from './panels/universe-chart/public.ts';
 export * from './panels/weather-hud/public.ts';
