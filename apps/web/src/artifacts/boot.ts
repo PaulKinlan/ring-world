@@ -98,7 +98,8 @@ export function shouldIgnoreArtifactHotkey(
   if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
     return true;
   }
-  if (isEditableTarget(e.target)) return true;
+  const activeEl = (doc as Document | undefined)?.activeElement ?? null;
+  if (isEditableTarget(e.target) || isEditableTarget(activeEl)) return true;
   if (doc?.querySelector('dialog[open]')) return true;
   if (
     doc?.querySelector('.aw-ui.aw-clean') ||
@@ -127,10 +128,23 @@ const REJECT_MESSAGES: Readonly<Record<ArtifactRejectReason, string>> = {
   'protected-zone': 'Move at least 35 m clear of landmarks and spawn overlooks.',
 };
 
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos !== null &&
+    pos !== undefined &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 function horizontalDistSq(a: RingPos, b: RingPos, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return Number.POSITIVE_INFINITY;
   const ds = deltaPosS(a, b, circumferenceM);
   const du = b.u - a.u;
-  return ds * ds + du * du;
+  const d2 = ds * ds + du * du;
+  return Number.isFinite(d2) ? d2 : Number.POSITIVE_INFINITY;
 }
 
 function defaultFeatureSourceForSpec(spec: RingSpec): ArtifactFeatureSource {
@@ -458,7 +472,7 @@ export function attachPhysicalArtifacts(
   win?.addEventListener('keydown', startAudioOnce, { passive: true });
 
   const offView = app.sim?.on('view', (m) => {
-    if (stopped) return;
+    if (stopped || !isFinitePos(m.pos)) return;
     const spec = activeSpec;
     if (spawnAnchor === null) spawnAnchor = { ...m.pos };
 
@@ -479,7 +493,12 @@ export function attachPhysicalArtifacts(
     lastViewTimeMs = nowMs;
     const prevPos = lastViewPos;
     lastViewPos = { ...m.pos };
-    if (Array.isArray(m.look) && m.look.length >= 2) {
+    if (
+      Array.isArray(m.look) &&
+      m.look.length >= 2 &&
+      Number.isFinite(m.look[0]) &&
+      Number.isFinite(m.look[1])
+    ) {
       lastViewLook = [m.look[0], m.look[1]];
     }
 
@@ -514,19 +533,37 @@ export function attachPhysicalArtifacts(
 
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped) return;
+    void store.flush();
     arrivalPreview = null;
-    spawnAnchor = { ...next.spawn };
-    lastViewPos = { ...next.spawn };
-    lastViewLook = [0, 0];
+    spawnAnchor = isFinitePos(next.spawn) ? { ...next.spawn } : null;
+    lastViewPos = isFinitePos(next.spawn) ? { ...next.spawn } : null;
+    lastViewLook =
+      Array.isArray(next.look) &&
+      next.look.length >= 2 &&
+      Number.isFinite(next.look[0]) &&
+      Number.isFinite(next.look[1])
+        ? [next.look[0], next.look[1]]
+        : [0, 0];
     lastViewTimeMs = 0;
     lastSpeedMps = 0;
-    lastSimTimeS = 0;
-    lastSimTick = 0;
+    lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
+    lastSimTick = Math.round(lastSimTimeS * TICK_HZ);
     lastPlaceTick = -10_000;
     lastAudibleId = null;
     lastStatus = null;
     chimeAudio?.setParams({ gain: 0 });
-    void loadRing(next.spec, next.spawn);
+    if (!next.spec) {
+      loadGen++;
+      activeSpec = undefined;
+      activeRingKey = '';
+      log = new RingArtifactLog('');
+      water = null;
+      waterAttempted = false;
+      featureSource = null;
+      publish();
+      return;
+    }
+    void loadRing(next.spec, isFinitePos(next.spawn) ? next.spawn : null);
   });
 
   const onAction = (ev: Event): void => {
@@ -699,6 +736,7 @@ export function attachPhysicalArtifacts(
     if (stopped || e.code !== 'KeyY') return;
     if (shouldIgnoreArtifactHotkey(e, doc)) return;
     e.preventDefault();
+    app.exitPointerLock?.();
     publish({ open: true });
   };
 
@@ -708,8 +746,10 @@ export function attachPhysicalArtifacts(
 
   if (activeSpec) {
     const initialView = app.readLiveView();
-    if (initialView && spawnAnchor === null) spawnAnchor = { ...initialView.pos };
-    void loadRing(activeSpec, initialView?.pos ?? null);
+    if (initialView && isFinitePos(initialView.pos) && spawnAnchor === null) {
+      spawnAnchor = { ...initialView.pos };
+    }
+    void loadRing(activeSpec, initialView && isFinitePos(initialView.pos) ? initialView.pos : null);
   }
 
   return {
@@ -723,7 +763,11 @@ export function attachPhysicalArtifacts(
       win?.removeEventListener('keydown', onKeyDown);
       offView?.();
       offRingChange?.();
-      chimeAudio?.stop();
+      try {
+        chimeAudio?.stop();
+      } catch {
+        // Ignore teardown errors from detached audio worklets.
+      }
       chimeAudio = null;
       if (ownedAudioCtx) {
         void ownedAudioCtx.close().catch(() => {});
@@ -731,6 +775,8 @@ export function attachPhysicalArtifacts(
       }
       if (ownsStore) {
         void store.flush().finally(() => store.dispose());
+      } else {
+        void store.flush();
       }
       if (doc) {
         doc.dispatchEvent(

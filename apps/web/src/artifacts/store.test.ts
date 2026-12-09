@@ -1,6 +1,7 @@
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { type ArtifactSnapshot, RingArtifactLog } from '@arcward/sim';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { shouldIgnoreArtifactHotkey } from './boot.ts';
 import { buildArtifactPermalink, parseArtifactPermalinkParam } from './permalink.ts';
 import {
   artifactFileNameForRingKey,
@@ -198,5 +199,93 @@ describe('apps/web/artifacts/store & permalink (#194)', () => {
     expect(parseArtifactPermalinkParam('?artifact=bottle.zzzz')).toBeNull();
     expect(parseArtifactPermalinkParam('?artifact=chime.invalid.brass')).toBeNull();
     expect(parseArtifactPermalinkParam('?artifact=hello-world')).toBeNull();
+  });
+
+  it('serializes concurrent flush() calls and guards doc.activeElement in shouldIgnoreArtifactHotkey (#1936)', async () => {
+    const files = new Map<string, string>();
+    let releaseClose!: () => void;
+    let closeStarted = false;
+    const dir: OpfsDirectoryHandleLike = {
+      async getDirectoryHandle() {
+        return dir;
+      },
+      async getFileHandle(name) {
+        return {
+          async getFile() {
+            return {
+              async text() {
+                return files.get(name) ?? '';
+              },
+            };
+          },
+          async createWritable() {
+            let buf = '';
+            return {
+              async write(data: string) {
+                buf += data;
+              },
+              async close() {
+                closeStarted = true;
+                await new Promise<void>((r) => {
+                  releaseClose = r;
+                });
+                files.set(name, buf);
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    const snap = makeSnapshot(key, spec.circumferenceM);
+    const store = createArtifactStore({
+      debounceMs: 5_000,
+      getOpfsRoot: async () => dir,
+      indexedDB: null,
+      eventTarget: null,
+    });
+
+    store.save(snap);
+    const flush1 = store.flush();
+    await vi.waitFor(() => {
+      expect(closeStarted).toBe(true);
+    });
+
+    let flush2Resolved = false;
+    const flush2 = store.flush().then(() => {
+      flush2Resolved = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(flush2Resolved).toBe(false);
+
+    releaseClose();
+    await Promise.all([flush1, flush2]);
+    expect(flush2Resolved).toBe(true);
+    expect(files.has(artifactFileNameForRingKey(key))).toBe(true);
+    store.dispose();
+
+    // shouldIgnoreArtifactHotkey must respect editable document.activeElement even when e.target is non-editable.
+    const fakeDoc = {
+      activeElement: { tagName: 'INPUT', type: 'text', isContentEditable: false },
+      querySelector: () => null,
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    expect(
+      shouldIgnoreArtifactHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+        },
+        fakeDoc,
+      ),
+    ).toBe(true);
   });
 });
