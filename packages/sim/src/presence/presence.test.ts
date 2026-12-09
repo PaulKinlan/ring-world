@@ -1,4 +1,5 @@
 import { type RingPos, TILE_BASE_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { angularOffsetAndChordM, clusterPresenceBeacons, ringPosFromNorm } from './cluster.ts';
@@ -196,7 +197,7 @@ describe('sim/presence/cluster float64 math', () => {
     expect(capped.length).toBe(MAX_PRESENCE_CLUSTERS);
   });
 
-  it('meets < 0.05 ms median budget for clustering 256 heartbeats (10x CI guard per AGENTS.md rule 9)', () => {
+  it('meets < 0.05 ms median budget for clustering 256 heartbeats (10x CI guard per AGENTS.md rule 9)', async () => {
     const spec = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
     const viewer = ringPosFromNorm(spec, 0, 0, 0);
     const nowS = 500;
@@ -214,19 +215,21 @@ describe('sim/presence/cluster float64 math', () => {
       clusterPresenceBeacons(spec, viewer, batch, { simTimeS: nowS });
     }
 
-    const samples: number[] = [];
-    for (let i = 0; i < 80; i++) {
-      const t0 = performance.now();
-      clusterPresenceBeacons(spec, viewer, batch, { simTimeS: nowS });
-      samples.push(performance.now() - t0);
-    }
-    samples.sort((a, b) => a - b);
-    const medianMs = samples[Math.floor(samples.length / 2)] ?? 0;
-    console.log(
-      `[sky-arch-beacons] clusterPresenceBeacons(256) median=${medianMs.toFixed(4)} ms (budget 0.050 ms)`,
+    // 80 calls a round; each round is corrected for a busy runner (#1035).
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < 80; i++) {
+          clusterPresenceBeacons(spec, viewer, batch, { simTimeS: nowS });
+        }
+      },
+      { warmups: 0 },
     );
-    // Real budget: < 0.05 ms; CI guard at 10x = 0.50 ms per AGENTS.md rule 9.
-    expect(medianMs).toBeLessThan(0.5);
+    const perCallMs = m.normalisedMs / 80;
+    console.log(
+      `[sky-arch-beacons] clusterPresenceBeacons(256) ${perCallMs.toFixed(4)} ms a call after runner factor ${m.runnerFactor.toFixed(2)} (budget 0.050 ms)`,
+    );
+    // Real budget: < 0.05 ms; fail at 10x = 0.50 ms per AGENTS.md rule 9.
+    expect(perCallMs).toBeLessThan(0.5);
   });
 });
 

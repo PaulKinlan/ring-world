@@ -349,4 +349,113 @@ describe('audio/chimes — startChimeAudio teardown lifecycle (#194)', () => {
     handle.stop();
     expect(output.disconnect).toHaveBeenCalledTimes(1);
   });
+
+  it('sends stop to worklet on connect() throw, guards setVolume, validates seqlock wrap/size, and clears ChimeVoice state (#1014)', async () => {
+    // 1. chimeViews enforces full CHIME_SNAPSHOT_BYTES and 4-byte alignment.
+    expect(() => chimeViews(new ArrayBuffer(36))).toThrow(RangeError);
+    expect(() => chimeViews(new ArrayBuffer(CHIME_SNAPSHOT_BYTES + 1))).toThrow(RangeError);
+
+    // 2. writeChimeParams wraps signed int32 seq from -2 directly to 2 in one release.
+    const { buffer } = createChimeBuffer();
+    const views = chimeViews(buffer);
+    Atomics.store(views.i32, SEQ_INDEX, -2);
+    writeChimeParams(views, { ...emptyChimeParams(), gain: 0.6, windStrength: 0.5, seed: 77 });
+    expect(Atomics.load(views.i32, SEQ_INDEX)).toBe(2);
+    const readOut = emptyChimeParams();
+    expect(readChimeParams(views, readOut)).toBe(true);
+    expect(readOut.seed).toBe(77);
+
+    // 3. ChimeVoice clears stale resonator state on gain === 0 and clamps fundamental at low sampleRate.
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+    const v = new ChimeVoice(48_000, {
+      ...emptyChimeParams(),
+      gain: 1,
+      windStrength: 0.95,
+      gustStrength: 0.8,
+      seed: 42,
+    });
+    for (let b = 0; b < 16; b++) {
+      v.render(left, right, 128, v.paramsSnapshot());
+    }
+    expect(v.chimeLevel).toBeGreaterThan(0.01);
+    // Drop gain to 0 -> exact silence AND resonator state cleared.
+    v.render(left, right, 128, { ...v.paramsSnapshot(), gain: 0 });
+    expect(v.chimeLevel).toBe(0);
+    // Return gain to 1 with calm wind (< 0.03): must remain silent (no phantom stale burst).
+    v.render(left, right, 128, {
+      ...v.paramsSnapshot(),
+      gain: 1,
+      windStrength: 0,
+      gustStrength: 0,
+    });
+    for (let i = 0; i < 128; i++) {
+      expect(left[i]).toBe(0);
+      expect(right[i]).toBe(0);
+    }
+
+    const lowSrVoice = new ChimeVoice(1_000, {
+      ...emptyChimeParams(),
+      scaleId: 3,
+      gain: 1,
+      windStrength: 0.9,
+      seed: 12,
+    });
+    for (let b = 0; b < 8; b++) {
+      lowSrVoice.render(left, right, 128, lowSrVoice.paramsSnapshot());
+      for (let i = 0; i < 128; i++) {
+        const l = left[i] ?? 0;
+        const r = right[i] ?? 0;
+        expect(Number.isFinite(l) && Number.isFinite(r)).toBe(true);
+        expect(Math.abs(l)).toBeLessThanOrEqual(0.5);
+        if (l !== 0) expect(Math.abs(l)).toBeGreaterThanOrEqual(1e-20);
+      }
+    }
+
+    // 4. startChimeAudio sends `{ type: 'stop' }` if workletNode.connect(output) throws and guards setVolume.
+    const posted: unknown[] = [];
+    const original = globalThis.AudioWorkletNode;
+    class FailingConnectNode {
+      readonly port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn((m: unknown) => {
+          posted.push(m);
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn(() => {
+        throw new Error('connect boom');
+      });
+      disconnect = vi.fn();
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FailingConnectNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const output = {
+      gain: {
+        value: 1,
+        setTargetAtTime: vi.fn(() => {
+          throw new Error('closed context');
+        }),
+      },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: Number.NaN,
+      destination: {},
+      createGain: () => output,
+      audioWorklet: { addModule: vi.fn(() => Promise.resolve()) },
+    } as unknown as BaseAudioContext;
+
+    const handle = startChimeAudio(ctx, { forceCopyParams: true });
+    expect(() => handle.setVolume(0.5)).not.toThrow();
+    await expect(handle.ready).rejects.toThrow('connect boom');
+    expect(posted).toContainEqual({ type: 'stop' });
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+  });
 });
