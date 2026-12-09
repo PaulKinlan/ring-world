@@ -5,6 +5,12 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  BLOSSOM_DRIFT_WASM_MAX_CAP,
+  type BlossomDriftWasmRuntime,
+  getBlossomDriftWasmRuntime,
+  invalidateBlossomDriftWasmOwner,
+} from './wasm/index.ts';
 
 /** Feature flag gating wind-swept forest blossom petals & golden leaf drift. */
 export const BLOSSOM_DRIFT_FLAG = 'blossom-drift';
@@ -232,11 +238,53 @@ export function createBlossomDriftScratch(
   };
 }
 
+function copyWasmAnchorsToScratch(
+  rt: BlossomDriftWasmRuntime,
+  scratch: BlossomDriftScratch,
+  count: number,
+): void {
+  for (let i = 0; i < count; i++) {
+    scratch.anchorAbsS[i] = rt.anchorAbsS[i] as number;
+    scratch.anchorU[i] = rt.anchorU[i] as number;
+    scratch.anchorGroundH[i] = rt.anchorGroundH[i] as number;
+    scratch.anchorBaseAgl[i] = rt.anchorBaseAgl[i] as number;
+    scratch.anchorFallSpeed[i] = rt.anchorFallSpeed[i] as number;
+    scratch.anchorDriftSpeed[i] = rt.anchorDriftSpeed[i] as number;
+    scratch.anchorTumbleHz[i] = rt.anchorTumbleHz[i] as number;
+    scratch.anchorPhaseRad[i] = rt.anchorPhaseRad[i] as number;
+    scratch.anchorKind[i] = rt.anchorKind[i] as number;
+    scratch.anchorHueSeed[i] = rt.anchorHueSeed[i] as number;
+    scratch.anchorSizeM[i] = rt.anchorSizeM[i] as number;
+    scratch.anchorAspect[i] = rt.anchorAspect[i] as number;
+  }
+}
+
+function copyScratchAnchorsToWasm(
+  scratch: BlossomDriftScratch,
+  rt: BlossomDriftWasmRuntime,
+  count: number,
+): void {
+  for (let i = 0; i < count; i++) {
+    rt.anchorAbsS[i] = scratch.anchorAbsS[i] ?? 0;
+    rt.anchorU[i] = scratch.anchorU[i] ?? 0;
+    rt.anchorGroundH[i] = scratch.anchorGroundH[i] ?? 20;
+    rt.anchorBaseAgl[i] = scratch.anchorBaseAgl[i] ?? 8;
+    rt.anchorFallSpeed[i] = scratch.anchorFallSpeed[i] ?? 0.8;
+    rt.anchorDriftSpeed[i] = scratch.anchorDriftSpeed[i] ?? 2.8;
+    rt.anchorTumbleHz[i] = scratch.anchorTumbleHz[i] ?? 1.8;
+    rt.anchorPhaseRad[i] = scratch.anchorPhaseRad[i] ?? 0;
+    rt.anchorKind[i] = scratch.anchorKind[i] ?? 0;
+    rt.anchorHueSeed[i] = scratch.anchorHueSeed[i] ?? 0.5;
+    rt.anchorSizeM[i] = scratch.anchorSizeM[i] ?? 0.24;
+    rt.anchorAspect[i] = scratch.anchorAspect[i] ?? 0.7;
+  }
+}
+
 /**
- * Populates `scratch.instances` for the current camera position with zero heap allocations.
- * Warm frames staying within the same `18 m` cell perform `0` height probes.
+ * Pure TypeScript reference implementation of `packBlossomDriftInto` used as automatic fallback
+ * when WebAssembly is disabled or capacities/coordinates exceed kernel bounds.
  */
-export function packBlossomDriftInto(
+export function packBlossomDriftIntoTs(
   ring: RingSpec,
   camAbsS: number,
   camU: number,
@@ -272,6 +320,7 @@ export function packBlossomDriftInto(
   scratch.lastCacheHit = cacheHit;
 
   if (!cacheHit) {
+    invalidateBlossomDriftWasmOwner(scratch);
     scratch.cachedRing = ring;
     scratch.cachedSeed = ring.seed;
     scratch.cachedC = C;
@@ -396,5 +445,166 @@ export function packBlossomDriftInto(
     visible++;
   }
 
+  return visible;
+}
+
+/**
+ * Populates `scratch.instances` for the current camera position with zero heap allocations.
+ * Warm frames staying within the same `18 m` cell perform `0` height probes.
+ */
+export function packBlossomDriftInto(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  sampler: BlossomHeightSampler,
+  scratch: BlossomDriftScratch,
+): number {
+  const C =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
+  if (C <= 0) {
+    scratch.lastCacheHit = false;
+    scratch.lastProbeCount = 0;
+    return 0;
+  }
+
+  const totalCellsS = Math.max(1, Math.round(C / BLOSSOM_DRIFT_CELL_M));
+  const cellStepS = C / totalCellsS;
+  const wrappedCamS = floorMod(camAbsS, C);
+  const centerCellS = Math.floor(wrappedCamS / cellStepS) % totalCellsS;
+  const centerCellU = Math.floor(camU / BLOSSOM_DRIFT_CELL_M);
+
+  const rt = getBlossomDriftWasmRuntime();
+  if (
+    rt === null ||
+    scratch.capacity > BLOSSOM_DRIFT_WASM_MAX_CAP ||
+    scratch.anchorCount > BLOSSOM_DRIFT_WASM_MAX_CAP ||
+    !Number.isSafeInteger(totalCellsS) ||
+    !Number.isFinite(wrappedCamS) ||
+    !Number.isFinite(camU) ||
+    Math.abs(centerCellU) + BLOSSOM_DRIFT_CELL_RADIUS >= 0x3fff0000
+  ) {
+    return packBlossomDriftIntoTs(ring, camAbsS, camU, sampler, scratch);
+  }
+
+  const bands = typeof ring.bands === 'number' ? ring.bands : 0;
+  const ends = ring.ends ?? 'rim';
+
+  const cacheHit =
+    scratch.cachedRing === ring &&
+    scratch.cachedSeed === ring.seed &&
+    scratch.cachedC === C &&
+    scratch.cachedBands === bands &&
+    scratch.cachedEnds === ends &&
+    scratch.cachedSampler === sampler &&
+    scratch.cachedCellS === centerCellS &&
+    scratch.cachedCellU === centerCellU;
+
+  scratch.lastCacheHit = cacheHit;
+
+  if (!cacheHit) {
+    scratch.cachedRing = ring;
+    scratch.cachedSeed = ring.seed;
+    scratch.cachedC = C;
+    scratch.cachedBands = bands;
+    scratch.cachedEnds = ends;
+    scratch.cachedSampler = sampler;
+    scratch.cachedCellS = centerCellS;
+    scratch.cachedCellU = centerCellU;
+
+    const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
+    const ceilingM = computeBlossomCeilingM(ring);
+    const R = BLOSSOM_DRIFT_CELL_RADIUS;
+    const cap = scratch.capacity;
+    const pairs = windowBandPairCount(ring);
+    const margin = pairs > 0 ? ONEILL_WINDOW_MARGIN_FRAC / pairs : 0;
+    const uSeed = BigInt.asUintN(64, ring.seed);
+    rt.exports.beginRebuild(
+      Number(uSeed & 0xffffffffn) | 0,
+      Number((uSeed >> 32n) & 0xffffffffn) | 0,
+      C,
+      pairs,
+      margin,
+    );
+
+    let count = 0;
+    let probes = 0;
+
+    for (let du = -R; du <= R && count < cap; du++) {
+      const cu = centerCellU + du;
+      const cellCenterU = (cu + 0.5) * BLOSSOM_DRIFT_CELL_M;
+      if (halfW > 0 && Math.abs(cellCenterU) > halfW - BLOSSOM_DRIFT_CELL_M) continue;
+
+      for (let ds = -R; ds <= R && count < cap; ds++) {
+        if (ds * ds + du * du > R * R + 2) continue;
+
+        const cs = (((centerCellS + ds) % totalCellsS) + totalCellsS) % totalCellsS;
+        const cellCenterS = (cs + 0.5) * cellStepS;
+
+        // Strict O'Neill Option B window-strip exclusion
+        if (pairs > 0 && rt.exports.isWindowStrip(cellCenterS) !== 0) continue;
+
+        probes++;
+        const groundH = sampler(ring, cellCenterS, cellCenterU);
+        if (
+          !Number.isFinite(groundH) ||
+          groundH < BLOSSOM_DRIFT_MIN_GROUND_M ||
+          groundH > ceilingM
+        ) {
+          continue;
+        }
+
+        count = rt.exports.emitCell(
+          count,
+          cap,
+          cs,
+          cu,
+          cellCenterS,
+          cellCenterU,
+          cellStepS,
+          groundH,
+        );
+      }
+    }
+
+    if (count > 0) {
+      copyWasmAnchorsToScratch(rt, scratch, count);
+    }
+    scratch.anchorCount = count;
+    scratch.lastProbeCount = probes;
+    rt.owner = scratch;
+  } else {
+    scratch.lastProbeCount = 0;
+    if (rt.owner !== scratch) {
+      if (scratch.anchorCount > 0) {
+        copyScratchAnchorsToWasm(scratch, rt, scratch.anchorCount);
+      }
+      rt.owner = scratch;
+    }
+  }
+
+  const anchorCount = scratch.anchorCount;
+  if (anchorCount <= 0) {
+    return 0;
+  }
+
+  const maxR2 = BLOSSOM_DRIFT_MAX_RADIUS_M * BLOSSOM_DRIFT_MAX_RADIUS_M;
+  const visible = rt.exports.packVisible(anchorCount, wrappedCamS, camU, C, maxR2);
+  const out = scratch.instances;
+  const src = rt.outInstances;
+  for (let i = 0; i < visible; i++) {
+    const b = i * BLOSSOM_DRIFT_INSTANCE_FLOATS;
+    out[b] = src[b] as number;
+    out[b + 1] = src[b + 1] as number;
+    out[b + 2] = src[b + 2] as number;
+    out[b + 3] = src[b + 3] as number;
+    out[b + 4] = src[b + 4] as number;
+    out[b + 5] = src[b + 5] as number;
+    out[b + 6] = src[b + 6] as number;
+    out[b + 7] = src[b + 7] as number;
+    out[b + 8] = src[b + 8] as number;
+    out[b + 9] = src[b + 9] as number;
+    out[b + 10] = src[b + 10] as number;
+    out[b + 11] = src[b + 11] as number;
+  }
   return visible;
 }
