@@ -89,6 +89,8 @@ describe('OG deterministic 1200x630 PNG card renderer (#175)', () => {
         name: 'my-secret-xss-ring',
       }),
     );
+    expect(params.ringClass).toBe('tuned');
+    expect(parseCardParams(new URLSearchParams({ class: 'nonexistent' })).ringClass).toBe('tuned');
     const png = await renderOgCardPng(params);
     expect(png.byteLength).toBeGreaterThan(200);
     expect(Buffer.from(png).includes('script')).toBe(false);

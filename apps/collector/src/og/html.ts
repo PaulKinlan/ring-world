@@ -50,6 +50,16 @@ export async function injectOgMeta(response: Response, meta: OgCardMeta): Promis
   if (response.status !== 200) return response;
   const ct = (response.headers.get('content-type') ?? '').toLowerCase();
   if (!ct.includes('text/html')) return response;
+  if (response.body === null) {
+    const headers = new Headers(response.headers);
+    headers.delete('content-length');
+    headers.delete('etag');
+    return new Response(null, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
 
   const html = await response.text();
   const titleTag = `<title>${escapeHtml(meta.title)}</title>`;
@@ -57,15 +67,16 @@ export async function injectOgMeta(response: Response, meta: OgCardMeta): Promis
 
   let nextHtml: string;
   if (/<title>[\s\S]*?<\/title>/i.test(html)) {
-    nextHtml = html.replace(/<title>[\s\S]*?<\/title>/i, `${titleTag}${tagsHtml}`);
+    nextHtml = html.replace(/<title>[\s\S]*?<\/title>/i, () => `${titleTag}${tagsHtml}`);
   } else if (/<\/head>/i.test(html)) {
-    nextHtml = html.replace(/<\/head>/i, `${titleTag}${tagsHtml}</head>`);
+    nextHtml = html.replace(/<\/head>/i, () => `${titleTag}${tagsHtml}</head>`);
   } else {
     nextHtml = `${html}${titleTag}${tagsHtml}`;
   }
 
   const headers = new Headers(response.headers);
   headers.delete('content-length');
+  headers.delete('etag');
   return new Response(nextHtml, {
     status: response.status,
     statusText: response.statusText,

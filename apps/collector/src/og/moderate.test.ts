@@ -1,5 +1,6 @@
 import { randomRingName } from '@arcward/address';
 import { describe, expect, it } from 'vitest';
+import { injectOgMeta } from './html.ts';
 import { buildOgMeta, isVerifiedPreviewRingName } from './moderate.ts';
 
 function mulberry32(seed: number): () => number {
@@ -68,6 +69,7 @@ describe('OG ring name moderation & metadata (#175)', () => {
     expect(meta.imageAlt.toLowerCase()).not.toContain('script');
     expect(meta.imageUrl.toLowerCase()).not.toContain('script');
     expect(meta.imageUrl.toLowerCase()).not.toContain('custom');
+    expect(meta.canonicalUrl).toBe('https://arcward.app/');
     expect(meta.description).toContain('Bishop Ring');
     expect(meta.description).toContain('06:00');
   });
@@ -82,5 +84,54 @@ describe('OG ring name moderation & metadata (#175)', () => {
     expect(unverified.title).not.toContain('secret');
     expect(unverified.description).toContain('Shared world');
     expect(unverified.description).not.toContain('secret');
+    expect(unverified.canonicalUrl).toBe('https://arcward.app/');
+
+    const bogusClass = buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=nonexistent'));
+    expect(bogusClass.title).toBe('amber-hollow — Tuned Ring · Arcward');
+    expect(bogusClass.description).toContain('Tuned Ring');
+    expect(bogusClass.imageUrl).toContain('c=tuned');
+  });
+
+  it('prevents String.prototype.replace $ pattern injection, strips static ETag, and preserves null-body HEAD (#932)', async () => {
+    const base = buildOgMeta(new URL('https://arcward.app/r/amber-hollow'));
+    const trickyMeta = {
+      ...base,
+      title: `amber-hollow $& $' $\` $$`,
+      canonicalUrl: `https://arcward.app/r/amber-hollow/deep/$'$$$&$\``,
+    };
+    const template =
+      '<!doctype html><html><head><title>Arcward</title></head><body><script>boot()</script></body></html>';
+    const injected = await injectOgMeta(
+      new Response(template, {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8', etag: '"static-etag"' },
+      }),
+      trickyMeta,
+    );
+    expect(injected.headers.get('etag')).toBeNull();
+    expect(injected.headers.get('content-length')).toBeNull();
+    const out = await injected.text();
+    // Exact single <title> tag — never duplicated or expanded inside href/content attributes.
+    expect(out.match(/<title>/g)).toHaveLength(1);
+    expect(out.match(/<script>/g)).toHaveLength(1);
+    expect(out).toContain(
+      '<link rel="canonical" href="https://arcward.app/r/amber-hollow/deep/$&#39;$$$&amp;$`">',
+    );
+
+    const headRes = await injectOgMeta(
+      new Response(null, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-length': '123',
+          etag: '"static-etag"',
+        },
+      }),
+      base,
+    );
+    expect(headRes.body).toBeNull();
+    expect(headRes.headers.get('etag')).toBeNull();
+    expect(headRes.headers.get('content-length')).toBeNull();
+    expect(await headRes.text()).toBe('');
   });
 });

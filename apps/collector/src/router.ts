@@ -87,6 +87,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // and inject verified Open Graph / Twitter Card metadata (#175).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
     const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+    if (request.method === 'HEAD') {
+      const headers = new Headers(res.headers);
+      headers.delete('content-length');
+      headers.delete('etag');
+      return new Response(null, { status: res.status, statusText: res.statusText, headers });
+    }
     return injectOgMeta(res, buildOgMeta(new URL(request.url)));
   }
   // Everything else is the game: files from the Vite build, and index.html for
