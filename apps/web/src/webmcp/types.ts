@@ -396,6 +396,40 @@ export interface WebMcpExpeditionBriefResponse {
   readonly briefMarkdown: string;
 }
 
+export type WebMcpScenicCircuitMode = 'fly' | 'soar' | 'walk';
+
+export interface WebMcpScenicCircuitWaypoint {
+  readonly index: number;
+  readonly label: string;
+  readonly feature: string;
+  readonly pos: RingPos;
+  readonly sM: number;
+  readonly wM: number;
+  readonly groundM: number;
+  readonly targetAltM: number;
+  readonly legDistanceM: number;
+  readonly stripKind: WebMcpHabitatStripStatus;
+}
+
+export interface WebMcpScenicCircuitResponse {
+  readonly ringKey: string;
+  readonly habitatClass: WebMcpHabitatClass;
+  readonly generatorId: string;
+  readonly generatorLabel: string;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly normalizedBandPairs: number;
+  readonly mode: WebMcpScenicCircuitMode;
+  readonly loop: boolean;
+  readonly started: boolean;
+  readonly optionBSafe: boolean;
+  readonly totalDistanceM: number;
+  readonly totalKm: number;
+  readonly estimatedDurationS: number;
+  readonly waypoints: readonly WebMcpScenicCircuitWaypoint[];
+  readonly shareUrl: string;
+}
+
 export interface WebMcpToolOutcomeMap {
   arcward_observe_surroundings: WebMcpObserveSurroundingsResponse;
   arcward_sample_local_grid: AgentLocalGrid;
@@ -412,6 +446,7 @@ export interface WebMcpToolOutcomeMap {
   arcward_navigate_habitat: WebMcpNavigateHabitatResponse;
   arcward_compare_generators: WebMcpCompareGeneratorsResponse;
   arcward_get_expedition_brief: WebMcpExpeditionBriefResponse;
+  arcward_plan_scenic_circuit: WebMcpScenicCircuitResponse;
 }
 
 export type WebMcpToolName = keyof WebMcpToolOutcomeMap;

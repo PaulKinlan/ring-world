@@ -257,11 +257,75 @@ export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Obj
     floraAndPhenomena: 'Shallow caustics, sandy shoals, wetland bird flocks & warm delta updrafts.',
     elevationZones: 'Channels & oxbows (-6..0 m) · Sandbars (1–18 m) · Outer bluffs (25–140 m)',
   },
+  {
+    id: 'fist-of-god-v1',
+    name: 'Fist-of-God Impact Spire',
+    geology:
+      'Colossal Ringworld underside-meteor impact spire encircled by terraced caldera walls and six glacial canyons.',
+    floraAndPhenomena:
+      'High-altitude spindrift, glacial meltwater cascades, valley inversions & stratospheric vistas.',
+    elevationZones:
+      'Caldera floor (-15..20 m) · Glacial canyons (60–420 m) · Impact spire (> 1,200 m)',
+  },
+  {
+    id: 'mesa-buttes-v1',
+    name: 'Stratified Mesa Buttes',
+    geology:
+      'Monument-Valley layered red-rock mesas, broad flat-topped sandstone buttes, dry arroyos & oasis basins.',
+    floraAndPhenomena:
+      'Escarpment ridge thermals, wheeling canyon swifts, desert heat mirages & dust devils.',
+    elevationZones:
+      'Oasis basins (0–25 m) · Arroyo flats (30–140 m) · Flat-topped mesas (220–560 m)',
+  },
+  {
+    id: 'basalt-columns-v1',
+    name: 'Coastal Basalt Columns',
+    geology:
+      'Stepped hexagonal columnar basalt headlands, vertical coastal sea-stacks & sheltered emerald coves.',
+    floraAndPhenomena:
+      'Cliffside surf spray, sea-stack swift flocks, littoral caustics & brisk sea-breeze lift.',
+    elevationZones:
+      'Emerald coves (-14..0 m) · Stepped causeways (2–45 m) · Columnar cliffs (60–340 m)',
+  },
+  {
+    id: 'salt-flats-v1',
+    name: 'Mirror Salt Flats',
+    geology:
+      'Vast polygonal hexagonal halite salar crust, shallow seasonal mirror-brine sheets & salt ridges.',
+    floraAndPhenomena:
+      'Inferior sky-reflection heat mirages, solar ice-pillars, dry thermal columns & horizon glare.',
+    elevationZones:
+      'Mirror brine (-0.3..0.2 m) · Polygonal crust (0.2–8 m) · Rim benches (15–160 m)',
+  },
+  {
+    id: 'cloud-forest-v1',
+    name: 'Highland Cloud Forest',
+    geology:
+      'Sheer flat-topped tepui mesas, misty cascading waterfalls & lush mossy emerald valley basins.',
+    floraAndPhenomena:
+      'Valley radiation fog seas, backlit canopy shafts, fluttering butterflies & tropical thermals.',
+    elevationZones:
+      'Mossy valleys (10–140 m) · Cloud shelves (160–420 m) · Tepui plateaus (480–950 m)',
+  },
 ]);
 
 const BIOME_PROFILE_MAP = new Map<string, FieldGuideBiomeProfile>(
   FIELD_GUIDE_BIOME_PROFILES.map((p) => [p.id, p]),
 );
+
+/** Filters biome ecology profiles by case-insensitive substring across id, name, geology, flora & zones. */
+export function filterFieldGuideBiomeProfiles(
+  profiles: readonly FieldGuideBiomeProfile[],
+  rawQuery: string,
+): readonly FieldGuideBiomeProfile[] {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return profiles;
+  return profiles.filter((p) =>
+    `${p.id} ${p.name} ${p.geology} ${p.floraAndPhenomena} ${p.elevationZones}`
+      .toLowerCase()
+      .includes(q),
+  );
+}
 
 /** Resolves the ecology profile for any `RingSpec.generator` ID with graceful fallback. */
 export function resolveGeneratorEcologyProfile(rawId: unknown): FieldGuideBiomeProfile {
@@ -480,6 +544,34 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
     liveNotes,
     triggeredMilestones,
   };
+}
+
+/** Builds a clean shareable Markdown/plain field note summarizing active ecology, habitat & strip state. */
+export function buildFieldGuideNoteText(
+  ctx: FieldGuideContext,
+  discovered: readonly FieldGuideMilestoneId[] = [],
+): string {
+  const lines: string[] = [
+    `# Arcward Field Note — ${ctx.ringName}`,
+    `Habitat: ${ctx.habitatClass} | Generator: ${ctx.biomeProfile.name} (${ctx.generatorId})`,
+    `Strip Sensor: ${ctx.stripInfo.label} | Local Gravity: ${ctx.effectiveGravityG.toFixed(2)} g | Altitude: ${Math.round(ctx.altitudeM)} m (${Math.round(ctx.aglM)} m AGL)`,
+    `Geology: ${ctx.biomeProfile.geology}`,
+    `Flora & Phenomena: ${ctx.biomeProfile.floraAndPhenomena}`,
+    `Elevation Zones: ${ctx.biomeProfile.elevationZones}`,
+  ];
+  const liveLines = ctx.activeEntryIds
+    .map((id) => {
+      const entry = FIELD_GUIDE_ENTRIES.find((e) => e.id === id);
+      const note = ctx.liveNotes[id];
+      if (!entry) return null;
+      return note ? `- ${entry.title}: ${note}` : `- ${entry.title}`;
+    })
+    .filter((v): v is string => v !== null);
+  if (liveLines.length > 0) {
+    lines.push('Live Phenomena:', ...liveLines);
+  }
+  lines.push(`Discoveries: ${discovered.length}/${FIELD_GUIDE_MILESTONES.length} milestones`);
+  return lines.join('\n');
 }
 
 /** Sanitizes an arbitrary JSON value into a deduplicated set of known milestone IDs. */

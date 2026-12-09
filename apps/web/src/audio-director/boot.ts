@@ -11,6 +11,9 @@ import {
   type BiomeAmbienceHandle,
   type BiomeAmbienceSample,
   type BiomeAmbienceTargets,
+  type CylinderResonanceHandle,
+  type CylinderResonanceSample,
+  type CylinderResonanceTargets,
   createAmbientMusicController,
   getSharedAudioDirector,
   type HabitatAcousticProfile,
@@ -22,21 +25,28 @@ import {
   type PrecipitationKind,
   type StartBeaconChimesOptions,
   type StartBiomeAmbienceOptions,
+  type StartCylinderResonanceOptions,
   type StartHabitatAcousticsOptions,
   type StartStormFrontAudioOptions,
   type StartTraversalAudioOptions,
+  type StartVolcanicGeothermalOptions,
   type StartWaterAcousticsOptions,
   type StormFrontAudioHandle,
   startBeaconChimes,
   startBiomeAmbience,
+  startCylinderResonance,
   startHabitatAcoustics,
   startStormFrontAudio,
   startTraversalAudio,
+  startVolcanicGeothermal,
   startWaterAcoustics,
   type TraversalAudioHandle,
   type TraversalAudioParams,
   type TraversalMode,
   type TraversalSurface,
+  type VolcanicGeothermalHandle,
+  type VolcanicGeothermalSample,
+  type VolcanicGeothermalTargets,
   type WaterAcousticsHandle,
   type WaterAcousticsSample,
   type WaterAcousticsTargets,
@@ -62,6 +72,7 @@ import {
 import {
   AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
+  AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
@@ -70,6 +81,7 @@ import {
   AUDIO_DIRECTOR_STORM_BASE_GAIN,
   AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
   AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN,
+  AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN,
   AUDIO_DIRECTOR_WATER_BASE_GAIN,
   type AudioDirectorController,
   type AudioDirectorStatus,
@@ -77,6 +89,8 @@ import {
   type BeaconLandmarkCandidate,
   buildBeaconChimeParams,
   buildBiomeAmbienceSample,
+  buildCylinderResonanceSample,
+  buildVolcanicGeothermalSample,
   buildWaterAcousticsSample,
   clamp01,
   classifyTraversalMode,
@@ -87,6 +101,8 @@ import {
   isPoseInOptionBWindow,
   resolveAudioDirectorBeaconStatus,
   resolveAudioDirectorBiomeStatus,
+  resolveAudioDirectorCylinderStatus,
+  resolveAudioDirectorVolcanicStatus,
   resolveAudioDirectorWaterStatus,
   resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
@@ -201,6 +217,22 @@ export interface AttachAudioDirectorOptions {
         destination: AudioNode | null,
         options: StartWaterAcousticsOptions,
       ) => WaterAcousticsHandle)
+    | null;
+  /** Optional injected `startCylinderResonance` factory (defaults to `@arcward/audio` `startCylinderResonance`). */
+  readonly startCylinder?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartCylinderResonanceOptions,
+      ) => CylinderResonanceHandle)
+    | null;
+  /** Optional injected `startVolcanicGeothermal` factory (defaults to `@arcward/audio` `startVolcanicGeothermal`). */
+  readonly startVolcanic?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartVolcanicGeothermalOptions,
+      ) => VolcanicGeothermalHandle)
     | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
@@ -333,6 +365,12 @@ export function attachAudioDirector(
   let waterHandle: WaterAcousticsHandle | null = null;
   let waterActive = false;
   let lastWaterTargets: WaterAcousticsTargets | null = null;
+  let cylinderHandle: CylinderResonanceHandle | null = null;
+  let cylinderActive = false;
+  let lastCylinderTargets: CylinderResonanceTargets | null = null;
+  let volcanicHandle: VolcanicGeothermalHandle | null = null;
+  let volcanicActive = false;
+  let lastVolcanicTargets: VolcanicGeothermalTargets | null = null;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -959,6 +997,163 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentCylinderSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): CylinderResonanceSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_CYLINDER_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildCylinderResonanceSample({
+      spec: app.spec,
+      pos: lastPos,
+      altitudeM: lastHeightM,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncCylinderParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !cylinderHandle) return;
+    const sample = computeCurrentCylinderSample(prefs);
+    try {
+      lastCylinderTargets = cylinderHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureCylinderStarted = (): void => {
+    if (disposed || cylinderHandle || opts.startCylinder === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startCylinder === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startCylinder ?? startCylinderResonance;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentCylinderSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      cylinderHandle = created;
+      cylinderActive = true;
+      lastCylinderTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (cylinderHandle === created) {
+            cylinderActive = true;
+            syncCylinderParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (cylinderHandle === created) {
+            cylinderHandle = null;
+            cylinderActive = false;
+            lastCylinderTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      cylinderHandle = null;
+      cylinderActive = false;
+      lastCylinderTargets = null;
+    }
+  };
+
+  const computeCurrentVolcanicSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): VolcanicGeothermalSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildVolcanicGeothermalSample({
+      spec: app.spec,
+      pos: lastPos,
+      altitudeM: lastHeightM,
+      groundH: lastGroundH,
+      windIntensity,
+      stormIntensity,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncVolcanicParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !volcanicHandle) return;
+    const sample = computeCurrentVolcanicSample(prefs);
+    try {
+      lastVolcanicTargets = volcanicHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureVolcanicStarted = (): void => {
+    if (disposed || volcanicHandle || opts.startVolcanic === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startVolcanic === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startVolcanic ?? startVolcanicGeothermal;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentVolcanicSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      volcanicHandle = created;
+      volcanicActive = true;
+      lastVolcanicTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (volcanicHandle === created) {
+            volcanicActive = true;
+            syncVolcanicParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (volcanicHandle === created) {
+            volcanicHandle = null;
+            volcanicActive = false;
+            lastVolcanicTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      volcanicHandle = null;
+      volcanicActive = false;
+      lastVolcanicTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -980,6 +1175,8 @@ export function attachAudioDirector(
     syncBiomeParams(prefs);
     syncBeaconParams(prefs);
     syncWaterParams(prefs);
+    syncCylinderParams(prefs);
+    syncVolcanicParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -1034,6 +1231,16 @@ export function attachAudioDirector(
         computeCurrentWaterSample(),
         lastWaterTargets,
       ),
+      cylinder: resolveAudioDirectorCylinderStatus(
+        cylinderActive && !disposed,
+        computeCurrentCylinderSample(),
+        lastCylinderTargets,
+      ),
+      volcanic: resolveAudioDirectorVolcanicStatus(
+        volcanicActive && !disposed,
+        computeCurrentVolcanicSample(),
+        lastVolcanicTargets,
+      ),
     };
   };
 
@@ -1075,6 +1282,8 @@ export function attachAudioDirector(
     ensureBiomeStarted();
     ensureBeaconsStarted();
     ensureWaterStarted();
+    ensureCylinderStarted();
+    ensureVolcanicStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -1205,6 +1414,7 @@ export function attachAudioDirector(
       syncHabitatParams();
       syncBiomeParams();
       syncWaterParams();
+      syncVolcanicParams();
     }
   };
 
@@ -1251,6 +1461,8 @@ export function attachAudioDirector(
       syncBiomeParams();
       syncBeaconParams();
       syncWaterParams();
+      syncCylinderParams();
+      syncVolcanicParams();
       emitStatus();
     }
   };
@@ -1273,6 +1485,8 @@ export function attachAudioDirector(
       syncBiomeParams();
       syncBeaconParams();
       syncWaterParams();
+      syncCylinderParams();
+      syncVolcanicParams();
       emitStatus();
     }
   };
@@ -1366,13 +1580,19 @@ export function attachAudioDirector(
         syncHabitatParams();
         syncBiomeParams();
         syncWaterParams();
+        syncCylinderParams();
+        syncVolcanicParams();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
         syncBiomeParams();
         syncWaterParams();
+        syncCylinderParams();
+        syncVolcanicParams();
       } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
         syncWaterParams();
+        syncCylinderParams();
+        syncVolcanicParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -1587,6 +1807,24 @@ export function attachAudioDirector(
       }
       syncWaterParams();
     }
+    if (cylinderHandle) {
+      lastCylinderTargets = null;
+      try {
+        cylinderHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncCylinderParams();
+    }
+    if (volcanicHandle) {
+      lastVolcanicTargets = null;
+      try {
+        volcanicHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncVolcanicParams();
+    }
     emitStatus();
   });
 
@@ -1647,6 +1885,8 @@ export function attachAudioDirector(
     syncBiomeParams();
     syncBeaconParams();
     syncWaterParams();
+    syncCylinderParams();
+    syncVolcanicParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -1718,6 +1958,12 @@ export function attachAudioDirector(
     },
     get water(): WaterAcousticsHandle | null {
       return disposed ? null : waterHandle;
+    },
+    get cylinder(): CylinderResonanceHandle | null {
+      return disposed ? null : cylinderHandle;
+    },
+    get volcanic(): VolcanicGeothermalHandle | null {
+      return disposed ? null : volcanicHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -1792,6 +2038,20 @@ export function attachAudioDirector(
         waterHandle = null;
         waterActive = false;
         lastWaterTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (cylinderHandle) {
+        const toStop = cylinderHandle;
+        cylinderHandle = null;
+        cylinderActive = false;
+        lastCylinderTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (volcanicHandle) {
+        const toStop = volcanicHandle;
+        volcanicHandle = null;
+        volcanicActive = false;
+        lastVolcanicTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;

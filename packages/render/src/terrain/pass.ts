@@ -57,6 +57,12 @@ import {
   GpuTileCache,
   qualityTerrainConfig,
   type TerrainQualityConfig,
+  TILE_LAYER_FLAG_CANOPY,
+  TILE_LAYER_FLAG_SLOPE_20,
+  TILE_LAYER_FLAG_SLOPE_28,
+  TILE_LAYER_FLAG_SNOW_MAT,
+  TILE_LAYER_FLAG_WATER,
+  TILE_LAYER_FLAG_WET,
   type TileSlot,
 } from './cache.ts';
 import {
@@ -115,11 +121,29 @@ const COARSE_MESH_MIN_LEVEL_HIGH = 6;
 const PREPASS_NEAR_RADIUS_M = 226;
 const PREPASS_NEAR_RADIUS_SQ = PREPASS_NEAR_RADIUS_M * PREPASS_NEAR_RADIUS_M;
 /**
+ * 2D horizontal distance threshold (m) beyond which close fine textures (<=220 m),
+ * triplanar blending (<=260 m), micro patch noise (<=145 m), and GTAO (<=240 m) fade to 0.
+ */
+const SURFACES_MID_MIN_RADIUS_M = 261;
+const SURFACES_MID_MIN_RADIUS_SQ = SURFACES_MID_MIN_RADIUS_M * SURFACES_MID_MIN_RADIUS_M;
+/**
  * 2D horizontal distance threshold (m) beyond which fine (<=220 m), triplanar (<=260 m),
  * macro (<=520 m), and GTAO (<=240 m) surface/ambient effects have all faded to 0.
  */
 const SURFACES_FAR_MIN_RADIUS_M = 530;
 const SURFACES_FAR_MIN_RADIUS_SQ = SURFACES_FAR_MIN_RADIUS_M * SURFACES_FAR_MIN_RADIUS_M;
+/** Aggregated bucket snow flag (either snow/ice texel or maxH above snowLine - 90 m). */
+const TILE_BAND_FLAG_SNOW = 1 << 6;
+/** Draw partition buckets ordered contiguous by Prepass band (< 226 vs >= 226) and Color band + slope. */
+const BUCKET_COUNT = 8;
+const BUCKET_PRE_NEAR_FLAT = 0;
+const BUCKET_PRE_NEAR_STEEP = 1;
+const BUCKET_RING_NEAR_FLAT = 2;
+const BUCKET_RING_NEAR_STEEP = 3;
+const BUCKET_MID_FLAT = 4;
+const BUCKET_MID_STEEP = 5;
+const BUCKET_FAR_FLAT = 6;
+const BUCKET_FAR_STEEP = 7;
 /** Velocity look-ahead prefetch thresholds (#212: speed > 50 m/s, 2-4 s horizon). */
 const LOOKAHEAD_MIN_SPEED_MPS = 50;
 const LOOKAHEAD_HORIZON_S = 3.5;
@@ -309,7 +333,7 @@ fn classifyTerrainSurfaceId(
 }
 
 fn terrainSurfaceMoisture(heightAboveWaterM: f32, localNz: f32) -> f32 {
-  if (heightAboveWaterM >= 12.0 || localNz <= 0.65) {
+  if (!TER_HAS_WET || heightAboveWaterM >= 12.0 || localNz <= 0.65) {
     return 0.0;
   }
   let nearShore = 1.0 - smoothstep(0.0, 12.0, heightAboveWaterM);
@@ -346,7 +370,11 @@ fn evaluateTerrainSurfaceFar(
     passOut.normal = worldN;
     passOut.localNormal = macroN;
     passOut.roughness = rClamp;
-    passOut.normalRoughness = vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte);
+    passOut.normalRoughness = select(
+      vec4<f32>(0.0),
+      vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte),
+      TER_HAS_NORMAL_ROUGHNESS,
+    );
     return passOut;
   }
 
@@ -439,7 +467,7 @@ fn evaluateTerrainSurfaceFar(
     }
 
     // Talus/scree foothill transition & steep cliff geological strata/crevices (matching evaluateTerrainSurfaceGrad).
-    if (slope > 0.30 && d < 4800.0) {
+    if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0) {
       let talusRes = applyTalusScreeTransition(
         detailPosM,
         macroN,
@@ -526,7 +554,11 @@ fn evaluateTerrainSurfaceFar(
   out.normal = worldN;
   out.localNormal = finalLocalN;
   out.roughness = finalRough;
-  out.normalRoughness = vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+  out.normalRoughness = select(
+    vec4<f32>(0.0),
+    vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte),
+    TER_HAS_NORMAL_ROUGHNESS,
+  );
   return out;
 }
 `;
@@ -586,7 +618,7 @@ fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOu
 
 @fragment
 fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
-  if (terrain.detail.z > 0.0) {
+  if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {
     let wPhase = fract(in.cylCosSin.z);
     if (wPhase > 0.5125 && wPhase < 0.9875) {
       discard;
@@ -617,7 +649,7 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
     surfDx = dpdx(in.detailCoord);
     surfDy = dpdy(in.detailCoord);
   }
-  if (terrain.detail.z > 0.0) {
+  if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {
     let wPhase = fract(in.waterState.z);
     if (wPhase > 0.5125 && wPhase < 0.9875) {
       discard;
@@ -766,53 +798,71 @@ const F16_TERRAIN_ALIASES_ENABLED = [
   'alias tv4 = vec4<f16>;',
 ].join('\n');
 
-type PipelineConstantsTable = readonly Record<string, number>[];
+function buildM1SpecConstants(key: number): Record<string, number> {
+  return {
+    TER_HAS_AO: (key & 1) !== 0 ? 1 : 0,
+    TER_HAS_DETAIL: (key & 2) !== 0 ? 1 : 0,
+    TER_HAS_SUPPRESS: (key & 4) !== 0 ? 1 : 0,
+    TER_HAS_WINDOW_CUTOUT: (key & 8) !== 0 ? 1 : 0,
+  };
+}
 
-const M1_SPEC_COUNT = 8;
-const M1_SPEC_CONSTANTS: PipelineConstantsTable = Array.from({ length: M1_SPEC_COUNT }, (_, k) =>
-  Object.freeze({
-    TER_HAS_AO: (k & 1) !== 0 ? 1 : 0,
-    TER_HAS_DETAIL: (k & 2) !== 0 ? 1 : 0,
-    TER_HAS_SUPPRESS: (k & 4) !== 0 ? 1 : 0,
-  }),
-);
-const M1_DEFAULT_KEY = 7;
+function buildSurfSpecConstants(key: number): Record<string, number> {
+  return {
+    TER_HAS_AO: (key & 1) !== 0 ? 1 : 0,
+    TER_HAS_DETAIL: 0,
+    TER_HAS_SUPPRESS: (key & 2) !== 0 ? 1 : 0,
+    TER_HAS_STRATA: (key & 4) !== 0 ? 1 : 0,
+    TER_HAS_CANOPY: (key & 8) !== 0 ? 1 : 0,
+    TER_HAS_SNOW: (key & 16) !== 0 ? 1 : 0,
+    TER_HAS_WET: (key & 32) !== 0 ? 1 : 0,
+    TER_HAS_TRIPLANAR: (key & 64) !== 0 ? 1 : 0,
+    TER_HAS_GEOLOGY: (key & 128) !== 0 ? 1 : 0,
+    TER_HAS_FINE: (key & 256) !== 0 ? 1 : 0,
+    TER_MAX_2_LAYERS: (key & 512) !== 0 ? 1 : 0,
+    TER_HAS_WINDOW_CUTOUT: (key & 1024) !== 0 ? 1 : 0,
+    TER_HAS_NORMAL_ROUGHNESS: 0,
+    TER_SURFACES_ACTIVE: 1,
+  };
+}
 
-const SURF_SPEC_COUNT = 16;
-const SURF_SPEC_CONSTANTS: PipelineConstantsTable = Array.from(
-  { length: SURF_SPEC_COUNT },
-  (_, k) =>
-    Object.freeze({
-      TER_HAS_AO: (k & 1) !== 0 ? 1 : 0,
-      TER_HAS_DETAIL: 0,
-      TER_HAS_SUPPRESS: (k & 2) !== 0 ? 1 : 0,
-      TER_HAS_STRATA: (k & 4) !== 0 ? 1 : 0,
-      TER_HAS_CANOPY: (k & 8) !== 0 ? 1 : 0,
-      TER_SURFACES_ACTIVE: 1,
-    }),
-);
-const SURF_DEFAULT_KEY = 15;
+function buildSurfFarSpecConstants(key: number): Record<string, number> {
+  return {
+    TER_HAS_AO: 0,
+    TER_HAS_DETAIL: 0,
+    TER_HAS_SUPPRESS: (key & 1) !== 0 ? 1 : 0,
+    TER_HAS_STRATA: (key & 2) !== 0 ? 1 : 0,
+    TER_HAS_CANOPY: (key & 4) !== 0 ? 1 : 0,
+    TER_HAS_SNOW: (key & 8) !== 0 ? 1 : 0,
+    TER_HAS_GEOLOGY: (key & 16) !== 0 ? 1 : 0,
+    TER_HAS_WINDOW_CUTOUT: (key & 32) !== 0 ? 1 : 0,
+    TER_HAS_NORMAL_ROUGHNESS: 0,
+    TER_SURFACES_ACTIVE: 1,
+  };
+}
 
-const SURF_FAR_SPEC_COUNT = 8;
-const SURF_FAR_SPEC_CONSTANTS: PipelineConstantsTable = Array.from(
-  { length: SURF_FAR_SPEC_COUNT },
-  (_, k) =>
-    Object.freeze({
-      TER_HAS_AO: 0,
-      TER_HAS_DETAIL: 0,
-      TER_HAS_SUPPRESS: (k & 1) !== 0 ? 1 : 0,
-      TER_HAS_STRATA: (k & 2) !== 0 ? 1 : 0,
-      TER_HAS_CANOPY: (k & 4) !== 0 ? 1 : 0,
-      TER_SURFACES_ACTIVE: 1,
-    }),
-);
-const SURF_FAR_DEFAULT_KEY = 7;
+function buildPrepassSpecConstants(key: number): Record<string, number> {
+  const cutout = (key & 2) !== 0 ? 1 : 0;
+  if ((key & 1) === 0) {
+    return {
+      TER_SURFACES_ACTIVE: 0,
+      TER_HAS_WINDOW_CUTOUT: cutout,
+    };
+  }
+  return {
+    TER_SURFACES_ACTIVE: 1,
+    TER_HAS_WINDOW_CUTOUT: cutout,
+    TER_HAS_SNOW: (key & 4) !== 0 ? 1 : 0,
+    TER_HAS_WET: (key & 8) !== 0 ? 1 : 0,
+    TER_MAX_2_LAYERS: (key & 16) !== 0 ? 1 : 0,
+  };
+}
 
-const PREPASS_SPEC_COUNT = 2;
-const PREPASS_SPEC_CONSTANTS: PipelineConstantsTable = [
-  Object.freeze({ TER_SURFACES_ACTIVE: 0 }),
-  Object.freeze({ TER_SURFACES_ACTIVE: 1 }),
-];
+function buildPrepassFarSpecConstants(key: number): Record<string, number> {
+  return {
+    TER_HAS_WINDOW_CUTOUT: (key & 1) !== 0 ? 1 : 0,
+  };
+}
 
 const TERRAIN_COLOR_TARGETS: GPUColorTargetState[] = [{ format: 'rgba16float' }];
 const TERRAIN_PREPASS_TARGETS: GPUColorTargetState[] = [
@@ -988,12 +1038,14 @@ export class TerrainPass implements RenderPass {
   readonly #probeKey: TileKey = { level: 0, ts: 0, tu: 0 };
   readonly #boundsScratch: [number, number] = [0, 0];
   readonly #sortedDraws: ResolvedDrawTile[] = [];
-  readonly #nearFineDraws: ResolvedDrawTile[] = [];
-  readonly #midFineDraws: ResolvedDrawTile[] = [];
-  readonly #farFineDraws: ResolvedDrawTile[] = [];
-  readonly #nearCoarseDraws: ResolvedDrawTile[] = [];
-  readonly #midCoarseDraws: ResolvedDrawTile[] = [];
-  readonly #farCoarseDraws: ResolvedDrawTile[] = [];
+  readonly #fineBuckets: ResolvedDrawTile[][] = Array.from({ length: BUCKET_COUNT }, () => []);
+  readonly #coarseBuckets: ResolvedDrawTile[][] = Array.from({ length: BUCKET_COUNT }, () => []);
+  readonly #fineBucketCounts = new Uint16Array(BUCKET_COUNT);
+  readonly #coarseBucketCounts = new Uint16Array(BUCKET_COUNT);
+  readonly #bucketMetaFlags = new Uint8Array(BUCKET_COUNT);
+  readonly #colorBucketPipes: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    BUCKET_COUNT,
+  ).fill(null);
   readonly #selectParams: SelectParams;
   #rootLevel = MAX_TILE_LEVEL;
   #hasPrevCam = false;
@@ -1056,31 +1108,21 @@ export class TerrainPass implements RenderPass {
   #pipelineSurfacesFarEqual: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
   #prepassFarPipeline: GPURenderPipeline | null = null;
-  readonly #specM1: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
-    M1_SPEC_COUNT * 2,
-  ).fill(null);
-  readonly #specM1Pending = new Uint8Array(M1_SPEC_COUNT * 2);
-  readonly #specSurf: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
-    SURF_SPEC_COUNT * 2,
-  ).fill(null);
-  readonly #specSurfPending = new Uint8Array(SURF_SPEC_COUNT * 2);
-  readonly #specSurfFar: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
-    SURF_FAR_SPEC_COUNT * 2,
-  ).fill(null);
-  readonly #specSurfFarPending = new Uint8Array(SURF_FAR_SPEC_COUNT * 2);
-  readonly #specPrepass: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
-    PREPASS_SPEC_COUNT,
-  ).fill(null);
-  readonly #specPrepassPending = new Uint8Array(PREPASS_SPEC_COUNT);
+  readonly #specM1 = new Map<number, GPURenderPipeline>();
+  readonly #specM1Pending = new Set<number>();
+  readonly #specSurf = new Map<number, GPURenderPipeline>();
+  readonly #specSurfPending = new Set<number>();
+  readonly #specSurfFar = new Map<number, GPURenderPipeline>();
+  readonly #specSurfFarPending = new Set<number>();
+  readonly #specPrepass = new Map<number, GPURenderPipeline>();
+  readonly #specPrepassPending = new Set<number>();
+  readonly #specPrepassFar = new Map<number, GPURenderPipeline>();
+  readonly #specPrepassFarPending = new Set<number>();
   #preparedFrameSeq = -1;
   #preparedFineCount = 0;
   #preparedCoarseCount = 0;
-  #preparedNearFineCount = 0;
-  #preparedMidFineCount = 0;
-  #preparedFarFineCount = 0;
-  #preparedNearCoarseCount = 0;
-  #preparedMidCoarseCount = 0;
-  #preparedFarCoarseCount = 0;
+  #preparedPreNearFineCount = 0;
+  #preparedPreNearCoarseCount = 0;
   #bindGroupLayout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #shadows: ShadowResources | null = null;
@@ -1544,13 +1586,16 @@ export class TerrainPass implements RenderPass {
       this.#pipelineSurfacesFarEqual = pipelineSurfacesFarEqual;
       this.#prepassPipeline = prepassPipeline;
       this.#prepassFarPipeline = prepassFarPipeline;
-      this.#specM1[M1_DEFAULT_KEY] = pipeline;
-      this.#specM1[M1_SPEC_COUNT + M1_DEFAULT_KEY] = pipelineEqual;
-      this.#specSurf[SURF_DEFAULT_KEY] = pipelineSurfaces;
-      this.#specSurf[SURF_SPEC_COUNT + SURF_DEFAULT_KEY] = pipelineSurfacesEqual;
-      this.#specSurfFar[SURF_FAR_DEFAULT_KEY] = pipelineSurfacesFar;
-      this.#specSurfFar[SURF_FAR_SPEC_COUNT + SURF_FAR_DEFAULT_KEY] = pipelineSurfacesFarEqual;
-      this.#specPrepass[1] = prepassPipeline;
+      this.#specM1.clear();
+      this.#specM1Pending.clear();
+      this.#specSurf.clear();
+      this.#specSurfPending.clear();
+      this.#specSurfFar.clear();
+      this.#specSurfFarPending.clear();
+      this.#specPrepass.clear();
+      this.#specPrepassPending.clear();
+      this.#specPrepassFar.clear();
+      this.#specPrepassFarPending.clear();
     } catch (err) {
       if (token === this.#initToken) this.destroy();
       throw err;
@@ -1586,7 +1631,20 @@ export class TerrainPass implements RenderPass {
     const seq = (ctx as HifiFrameContext).frameSeq;
     this.#preparedFrameSeq = seq !== undefined ? seq : -2;
     if (hasDraws) {
-      const prepassKey = this.#surfacesEnabled ? 1 : 0;
+      const hasCutout = (this.#paramsData[10] ?? 0) > 0;
+      let prepassKey: number;
+      if (!this.#surfacesEnabled) {
+        prepassKey = hasCutout ? 2 : 0;
+      } else {
+        const preFlags =
+          (this.#bucketMetaFlags[BUCKET_PRE_NEAR_FLAT] ?? 0) |
+          (this.#bucketMetaFlags[BUCKET_PRE_NEAR_STEEP] ?? 0);
+        const hasSnow = (preFlags & TILE_BAND_FLAG_SNOW) !== 0;
+        const hasWet = (preFlags & TILE_LAYER_FLAG_WET) !== 0;
+        const max2 = this.#quality === 'low';
+        prepassKey =
+          1 | (hasCutout ? 2 : 0) | (hasSnow ? 4 : 0) | (hasWet ? 8 : 0) | (max2 ? 16 : 0);
+      }
       const activePrepass = this.#resolveSpecializedPipeline(
         this.#specPrepass,
         this.#specPrepassPending,
@@ -1597,9 +1655,30 @@ export class TerrainPass implements RenderPass {
         TERRAIN_PREPASS_TARGETS,
         this.#prepassVertexState,
         TERRAIN_DEPTH_GREATER,
-        PREPASS_SPEC_CONSTANTS[prepassKey] as Record<string, number>,
+        buildPrepassSpecConstants,
       );
-      this.#drawGeometry(pass, activePrepass, vertexBuffer, indexBuffer, true);
+      const hasFarPre =
+        this.#preparedFineCount +
+          this.#preparedCoarseCount -
+          this.#preparedPreNearFineCount -
+          this.#preparedPreNearCoarseCount >
+        0;
+      const farFallback = this.#prepassFarPipeline ?? activePrepass;
+      const activePrepassFar = hasFarPre
+        ? this.#resolveSpecializedPipeline(
+            this.#specPrepassFar,
+            this.#specPrepassFarPending,
+            hasCutout ? 1 : 0,
+            farFallback,
+            'terrain.prepass.far',
+            'fsPrepassFar',
+            TERRAIN_PREPASS_TARGETS,
+            this.#vertexState ? { ...this.#vertexState, entryPoint: 'vsPrepassFar' } : null,
+            TERRAIN_DEPTH_GREATER,
+            buildPrepassFarSpecConstants,
+          )
+        : farFallback;
+      this.#drawGeometry(pass, activePrepass, vertexBuffer, indexBuffer, true, activePrepassFar);
     }
     this.#lastEncodeCpuMs = performance.now() - t0;
   }
@@ -1634,64 +1713,234 @@ export class TerrainPass implements RenderPass {
     const hasAo = (this.#ambient?.gtaoStrength ?? 0) > 0;
     const hasDetail = this.#detailEnabled;
     const hasSuppress = this.#suppressFlatWaterBeforeM > 0;
+    const hasCutout = (this.#paramsData[10] ?? 0) > 0;
     const prov = this.#surfaces?.province;
     const hasStrata = prov ? prov.strataStepM > 0 && prov.strataStrength > 0 : true;
     const hasCanopy = prov ? (prov.canopyStrength ?? 0) > 0.001 : true;
+    const max2 = this.#quality === 'low';
 
     let activePipeline: GPURenderPipeline;
-    let farColorPipeline: GPURenderPipeline | null = null;
+    let useBucketPipes = false;
     if (this.#surfacesEnabled) {
+      useBucketPipes = true;
       const surfFallback = useEqual
         ? (this.#pipelineSurfacesEqual ?? (this.#pipelineEqual as GPURenderPipeline))
         : (this.#pipelineSurfaces ?? pipeline);
-      const surfKey =
-        (hasAo ? 1 : 0) | (hasSuppress ? 2 : 0) | (hasStrata ? 4 : 0) | (hasCanopy ? 8 : 0);
-      const surfSlot = (useEqual ? SURF_SPEC_COUNT : 0) + surfKey;
-      activePipeline = this.#resolveSpecializedPipeline(
-        this.#specSurf,
-        this.#specSurfPending,
-        surfSlot,
-        surfFallback,
-        useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
-        'fs',
-        TERRAIN_COLOR_TARGETS,
-        this.#vertexState,
-        depthState,
-        SURF_SPEC_CONSTANTS[surfKey] as Record<string, number>,
-      );
-
       const farFallback = useEqual
-        ? (this.#pipelineSurfacesFarEqual ?? activePipeline)
-        : (this.#pipelineSurfacesFar ?? activePipeline);
-      const farKey = (hasSuppress ? 1 : 0) | (hasStrata ? 2 : 0) | (hasCanopy ? 4 : 0);
-      const farSlot = (useEqual ? SURF_FAR_SPEC_COUNT : 0) + farKey;
-      farColorPipeline = this.#resolveSpecializedPipeline(
-        this.#specSurfFar,
-        this.#specSurfFarPending,
-        farSlot,
-        farFallback,
-        useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
-        'fsSurfacesFar',
-        TERRAIN_COLOR_TARGETS,
-        this.#vertexState,
-        depthState,
-        SURF_FAR_SPEC_CONSTANTS[farKey] as Record<string, number>,
-      );
+        ? (this.#pipelineSurfacesFarEqual ?? surfFallback)
+        : (this.#pipelineSurfacesFar ?? surfFallback);
+      const fineCounts = this.#fineBucketCounts;
+      const coarseCounts = this.#coarseBucketCounts;
+      const flagsArr = this.#bucketMetaFlags;
+      const bucketPipes = this.#colorBucketPipes;
+      const equalSurfBit = useEqual ? 2048 : 0;
+      const equalFarBit = useEqual ? 64 : 0;
+      const strataBit = hasStrata ? 4 : 0;
+      const canopyBit = hasCanopy ? 8 : 0;
+      const max2Bit = max2 ? 512 : 0;
+      const cutoutSurfBit = hasCutout ? 1024 : 0;
+      const farStrataBit = hasStrata ? 2 : 0;
+      const farCutoutBit = hasCutout ? 32 : 0;
+
+      const nearAny =
+        (fineCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) +
+          (fineCounts[BUCKET_PRE_NEAR_STEEP] ?? 0) +
+          (fineCounts[BUCKET_RING_NEAR_FLAT] ?? 0) +
+          (fineCounts[BUCKET_RING_NEAR_STEEP] ?? 0) +
+          (coarseCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) +
+          (coarseCounts[BUCKET_PRE_NEAR_STEEP] ?? 0) +
+          (coarseCounts[BUCKET_RING_NEAR_FLAT] ?? 0) +
+          (coarseCounts[BUCKET_RING_NEAR_STEEP] ?? 0) >
+        0;
+      const nearFlags =
+        (flagsArr[BUCKET_PRE_NEAR_FLAT] ?? 0) |
+        (flagsArr[BUCKET_PRE_NEAR_STEEP] ?? 0) |
+        (flagsArr[BUCKET_RING_NEAR_FLAT] ?? 0) |
+        (flagsArr[BUCKET_RING_NEAR_STEEP] ?? 0);
+      const nearSup = hasSuppress && (nearFlags & TILE_LAYER_FLAG_WATER) !== 0;
+      const nearSnow = (nearFlags & TILE_BAND_FLAG_SNOW) !== 0;
+      const nearWet = (nearFlags & TILE_LAYER_FLAG_WET) !== 0;
+      const nearCanopy = hasCanopy && (nearFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
+      const nearBaseKey =
+        (hasAo ? 1 : 0) |
+        (nearSup ? 2 : 0) |
+        strataBit |
+        (nearCanopy ? canopyBit : 0) |
+        (nearSnow ? 16 : 0) |
+        (nearWet ? 32 : 0) |
+        256 | // TER_HAS_FINE
+        max2Bit |
+        cutoutSurfBit |
+        equalSurfBit;
+      const nearFlatActive =
+        (fineCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) +
+          (fineCounts[BUCKET_RING_NEAR_FLAT] ?? 0) +
+          (coarseCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) +
+          (coarseCounts[BUCKET_RING_NEAR_FLAT] ?? 0) >
+        0;
+      const nearSteepActive =
+        (fineCounts[BUCKET_PRE_NEAR_STEEP] ?? 0) +
+          (fineCounts[BUCKET_RING_NEAR_STEEP] ?? 0) +
+          (coarseCounts[BUCKET_PRE_NEAR_STEEP] ?? 0) +
+          (coarseCounts[BUCKET_RING_NEAR_STEEP] ?? 0) >
+        0;
+      const nearFlatPipe =
+        nearAny && nearFlatActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              nearBaseKey,
+              surfFallback,
+              useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+            )
+          : surfFallback;
+      const nearSteepPipe =
+        nearAny && nearSteepActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              nearBaseKey | 64 | 128, // TER_HAS_TRIPLANAR | TER_HAS_GEOLOGY
+              surfFallback,
+              useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+            )
+          : surfFallback;
+      bucketPipes[BUCKET_PRE_NEAR_FLAT] = nearFlatPipe;
+      bucketPipes[BUCKET_RING_NEAR_FLAT] = nearFlatPipe;
+      bucketPipes[BUCKET_PRE_NEAR_STEEP] = nearSteepPipe;
+      bucketPipes[BUCKET_RING_NEAR_STEEP] = nearSteepPipe;
+
+      const midFlatActive =
+        (fineCounts[BUCKET_MID_FLAT] ?? 0) + (coarseCounts[BUCKET_MID_FLAT] ?? 0) > 0;
+      const midSteepActive =
+        (fineCounts[BUCKET_MID_STEEP] ?? 0) + (coarseCounts[BUCKET_MID_STEEP] ?? 0) > 0;
+      if (midFlatActive || midSteepActive) {
+        const midFlags = (flagsArr[BUCKET_MID_FLAT] ?? 0) | (flagsArr[BUCKET_MID_STEEP] ?? 0);
+        const midSup = hasSuppress && (midFlags & TILE_LAYER_FLAG_WATER) !== 0;
+        const midSnow = (midFlags & TILE_BAND_FLAG_SNOW) !== 0;
+        const midWet = (midFlags & TILE_LAYER_FLAG_WET) !== 0;
+        const midCanopy = hasCanopy && (midFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
+        // TER_HAS_AO=0, TER_HAS_FINE=0, TER_HAS_TRIPLANAR=0 beyond 261 m
+        const midBaseKey =
+          (midSup ? 2 : 0) |
+          strataBit |
+          (midCanopy ? canopyBit : 0) |
+          (midSnow ? 16 : 0) |
+          (midWet ? 32 : 0) |
+          max2Bit |
+          cutoutSurfBit |
+          equalSurfBit;
+        bucketPipes[BUCKET_MID_FLAT] = midFlatActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              midBaseKey,
+              surfFallback,
+              useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+            )
+          : surfFallback;
+        bucketPipes[BUCKET_MID_STEEP] = midSteepActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              midBaseKey | 128, // TER_HAS_GEOLOGY
+              surfFallback,
+              useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+            )
+          : surfFallback;
+      } else {
+        bucketPipes[BUCKET_MID_FLAT] = surfFallback;
+        bucketPipes[BUCKET_MID_STEEP] = surfFallback;
+      }
+
+      const farFlatActive =
+        (fineCounts[BUCKET_FAR_FLAT] ?? 0) + (coarseCounts[BUCKET_FAR_FLAT] ?? 0) > 0;
+      const farSteepActive =
+        (fineCounts[BUCKET_FAR_STEEP] ?? 0) + (coarseCounts[BUCKET_FAR_STEEP] ?? 0) > 0;
+      if (farFlatActive || farSteepActive) {
+        const farFlags = (flagsArr[BUCKET_FAR_FLAT] ?? 0) | (flagsArr[BUCKET_FAR_STEEP] ?? 0);
+        const farSup = hasSuppress && (farFlags & TILE_LAYER_FLAG_WATER) !== 0;
+        const farSnow = (farFlags & TILE_BAND_FLAG_SNOW) !== 0;
+        const farCanopy = hasCanopy && (farFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
+        const farBaseKey =
+          (farSup ? 1 : 0) |
+          farStrataBit |
+          (farCanopy ? 4 : 0) |
+          (farSnow ? 8 : 0) |
+          farCutoutBit |
+          equalFarBit;
+        bucketPipes[BUCKET_FAR_FLAT] = farFlatActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurfFar,
+              this.#specSurfFarPending,
+              farBaseKey,
+              farFallback,
+              useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
+              'fsSurfacesFar',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfFarSpecConstants,
+            )
+          : farFallback;
+        bucketPipes[BUCKET_FAR_STEEP] = farSteepActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurfFar,
+              this.#specSurfFarPending,
+              farBaseKey | 16, // TER_HAS_GEOLOGY
+              farFallback,
+              useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
+              'fsSurfacesFar',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfFarSpecConstants,
+            )
+          : farFallback;
+      } else {
+        bucketPipes[BUCKET_FAR_FLAT] = farFallback;
+        bucketPipes[BUCKET_FAR_STEEP] = farFallback;
+      }
+
+      activePipeline = nearFlatPipe;
     } else {
       const m1Fallback = useEqual ? (this.#pipelineEqual as GPURenderPipeline) : pipeline;
-      const m1Key = (hasAo ? 1 : 0) | (hasDetail ? 2 : 0) | (hasSuppress ? 4 : 0);
-      const m1Slot = (useEqual ? M1_SPEC_COUNT : 0) + m1Key;
+      const m1Key =
+        (hasAo ? 1 : 0) |
+        (hasDetail ? 2 : 0) |
+        (hasSuppress ? 4 : 0) |
+        (hasCutout ? 8 : 0) |
+        (useEqual ? 16 : 0);
       activePipeline = this.#resolveSpecializedPipeline(
         this.#specM1,
         this.#specM1Pending,
-        m1Slot,
+        m1Key,
         m1Fallback,
         useEqual ? 'terrain.equal' : 'terrain',
         'fsM1',
         TERRAIN_COLOR_TARGETS,
         this.#vertexState,
         depthState,
-        M1_SPEC_CONSTANTS[m1Key] as Record<string, number>,
+        buildM1SpecConstants,
       );
     }
     this.#color.view = ctx.colorView;
@@ -1704,7 +1953,15 @@ export class TerrainPass implements RenderPass {
     let pass: GPURenderPassEncoder | null = null;
     try {
       pass = ctx.encoder.beginRenderPass(desc);
-      this.#drawGeometry(pass, activePipeline, vertexBuffer, indexBuffer, false, farColorPipeline);
+      this.#drawGeometry(
+        pass,
+        activePipeline,
+        vertexBuffer,
+        indexBuffer,
+        false,
+        null,
+        useBucketPipes ? this.#colorBucketPipes : null,
+      );
     } finally {
       pass?.end();
       const none = undefined as unknown as GPUTextureView;
@@ -1723,7 +1980,8 @@ export class TerrainPass implements RenderPass {
     vertexBuffer: GPUBuffer,
     indexBuffer: GPUBuffer,
     isPrepass = false,
-    farColorPipeline: GPURenderPipeline | null = null,
+    prepassFarPipeline: GPURenderPipeline | null = null,
+    colorBucketPipes: (GPURenderPipeline | null)[] | null = null,
   ): void {
     const shadows = this.#shadows;
     const ambient = this.#ambient;
@@ -1745,7 +2003,7 @@ export class TerrainPass implements RenderPass {
     const coarseCount = this.#preparedCoarseCount;
 
     if (!isPrepass) {
-      if (!farColorPipeline || farColorPipeline === pipeline) {
+      if (!colorBucketPipes) {
         pass.setPipeline(pipeline);
         if (fineCount > 0) {
           pass.setIndexBuffer(indexBuffer, 'uint16');
@@ -1758,48 +2016,56 @@ export class TerrainPass implements RenderPass {
         return;
       }
 
-      const nearFine = this.#preparedNearFineCount + this.#preparedMidFineCount;
-      const farFine = this.#preparedFarFineCount;
-      const nearCoarse = this.#preparedNearCoarseCount + this.#preparedMidCoarseCount;
-      const farCoarse = this.#preparedFarCoarseCount;
       let boundColor: GPURenderPipeline | null = null;
-      const bindColor = (next: GPURenderPipeline): void => {
-        if (boundColor !== next) {
-          pass.setPipeline(next);
-          boundColor = next;
+      const drawCoalesced = (counts: Uint16Array, idxCount: number, baseInst: number): void => {
+        let off = baseInst;
+        let b = 0;
+        while (b < BUCKET_COUNT) {
+          const cnt = counts[b] ?? 0;
+          if (cnt === 0) {
+            b++;
+            continue;
+          }
+          const pipe = (colorBucketPipes[b] as GPURenderPipeline | null) ?? pipeline;
+          let runCnt = cnt;
+          let next = b + 1;
+          while (next < BUCKET_COUNT) {
+            const nextCnt = counts[next] ?? 0;
+            if (
+              nextCnt > 0 &&
+              ((colorBucketPipes[next] as GPURenderPipeline | null) ?? pipeline) !== pipe
+            ) {
+              break;
+            }
+            runCnt += nextCnt;
+            next++;
+          }
+          if (boundColor !== pipe) {
+            pass.setPipeline(pipe);
+            boundColor = pipe;
+          }
+          pass.drawIndexed(idxCount, runCnt, 0, 0, off);
+          off += runCnt;
+          b = next;
         }
       };
 
       if (fineCount > 0) {
         pass.setIndexBuffer(indexBuffer, 'uint16');
-        if (nearFine > 0) {
-          bindColor(pipeline);
-          pass.drawIndexed(this.#indexCount, nearFine, 0, 0, 0);
-        }
-        if (farFine > 0) {
-          bindColor(farColorPipeline);
-          pass.drawIndexed(this.#indexCount, farFine, 0, 0, nearFine);
-        }
+        drawCoalesced(this.#fineBucketCounts, this.#indexCount, 0);
       }
       if (coarseCount > 0 && this.#coarseIndexBuffer) {
         pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
-        if (nearCoarse > 0) {
-          bindColor(pipeline);
-          pass.drawIndexed(this.#coarseIndexCount, nearCoarse, 0, 0, fineCount);
-        }
-        if (farCoarse > 0) {
-          bindColor(farColorPipeline);
-          pass.drawIndexed(this.#coarseIndexCount, farCoarse, 0, 0, fineCount + nearCoarse);
-        }
+        drawCoalesced(this.#coarseBucketCounts, this.#coarseIndexCount, fineCount);
       }
       return;
     }
 
-    const farPipeline = this.#prepassFarPipeline ?? pipeline;
-    const nearFine = this.#preparedNearFineCount;
-    const farFine = this.#preparedMidFineCount + this.#preparedFarFineCount;
-    const nearCoarse = this.#preparedNearCoarseCount;
-    const farCoarse = this.#preparedMidCoarseCount + this.#preparedFarCoarseCount;
+    const farPipeline = prepassFarPipeline ?? this.#prepassFarPipeline ?? pipeline;
+    const nearFine = this.#preparedPreNearFineCount;
+    const farFine = fineCount - nearFine;
+    const nearCoarse = this.#preparedPreNearCoarseCount;
+    const farCoarse = coarseCount - nearCoarse;
     let boundPipeline: GPURenderPipeline | null = null;
     const bindPrepass = (next: GPURenderPipeline): void => {
       if (boundPipeline !== next) {
@@ -1890,12 +2156,11 @@ export class TerrainPass implements RenderPass {
       this.#lastDrawn = 0;
       this.#preparedFineCount = 0;
       this.#preparedCoarseCount = 0;
-      this.#preparedNearFineCount = 0;
-      this.#preparedMidFineCount = 0;
-      this.#preparedFarFineCount = 0;
-      this.#preparedNearCoarseCount = 0;
-      this.#preparedMidCoarseCount = 0;
-      this.#preparedFarCoarseCount = 0;
+      this.#preparedPreNearFineCount = 0;
+      this.#preparedPreNearCoarseCount = 0;
+      this.#fineBucketCounts.fill(0);
+      this.#coarseBucketCounts.fill(0);
+      this.#bucketMetaFlags.fill(0);
       return false;
     }
 
@@ -1948,12 +2213,11 @@ export class TerrainPass implements RenderPass {
     if (drawCount === 0) {
       this.#preparedFineCount = 0;
       this.#preparedCoarseCount = 0;
-      this.#preparedNearFineCount = 0;
-      this.#preparedMidFineCount = 0;
-      this.#preparedFarFineCount = 0;
-      this.#preparedNearCoarseCount = 0;
-      this.#preparedMidCoarseCount = 0;
-      this.#preparedFarCoarseCount = 0;
+      this.#preparedPreNearFineCount = 0;
+      this.#preparedPreNearCoarseCount = 0;
+      this.#fineBucketCounts.fill(0);
+      this.#coarseBucketCounts.fill(0);
+      this.#bucketMetaFlags.fill(0);
       return false;
     }
 
@@ -1990,21 +2254,23 @@ export class TerrainPass implements RenderPass {
     }
     const coarseMinLevel =
       this.#quality === 'high' ? COARSE_MESH_MIN_LEVEL_HIGH : COARSE_MESH_MIN_LEVEL_LOW;
-    const nearFineDraws = this.#nearFineDraws;
-    const midFineDraws = this.#midFineDraws;
-    const farFineDraws = this.#farFineDraws;
-    const nearCoarseDraws = this.#nearCoarseDraws;
-    const midCoarseDraws = this.#midCoarseDraws;
-    const farCoarseDraws = this.#farCoarseDraws;
-    let nearFineCount = 0;
-    let midFineCount = 0;
-    let farFineCount = 0;
-    let nearCoarseCount = 0;
-    let midCoarseCount = 0;
-    let farCoarseCount = 0;
+    const fineBuckets = this.#fineBuckets;
+    const coarseBuckets = this.#coarseBuckets;
+    const fineCounts = this.#fineBucketCounts;
+    const coarseCounts = this.#coarseBucketCounts;
+    const bucketFlags = this.#bucketMetaFlags;
+    fineCounts.fill(0);
+    coarseCounts.fill(0);
+    bucketFlags.fill(0);
+    const probePre = this.#probeKey;
+    const rootLevelPre = maxTerrainLevelForCircumference(C);
+    const snowLineM = this.#surfaces?.province.snowLineM ?? 420;
+    const snowAltThresholdM = snowLineM - 90;
+
     for (let i = 0; i < drawCount; i++) {
       const d = sorted[i] as ResolvedDrawTile;
-      const k = d.selected.key;
+      const sel = d.selected;
+      const k = sel.key;
       const edgeM = tileEdgeM(k.level);
       const scale0 = 1 << k.level;
       const tileTs0 = k.ts * scale0;
@@ -2017,39 +2283,70 @@ export class TerrainPass implements RenderPass {
       const minCamS = dsCam0 > 0 ? dsCam0 : Math.min(dsCam1, 0);
       const minCamU = duCam0 > 0 ? duCam0 : Math.min(duCam1, 0);
       const minDistSq = minCamS * minCamS + minCamU * minCamU;
-      const isNearPrepass = minDistSq < PREPASS_NEAR_RADIUS_SQ;
-      const isFarColor = minDistSq >= SURFACES_FAR_MIN_RADIUS_SQ;
-      const isCoarseBatch = k.level >= coarseMinLevel;
-      if (isCoarseBatch) {
-        if (isNearPrepass) nearCoarseDraws[nearCoarseCount++] = d;
-        else if (isFarColor) farCoarseDraws[farCoarseCount++] = d;
-        else midCoarseDraws[midCoarseCount++] = d;
+
+      let flags = cache.layerMetaFlags(d.residentLayer);
+      let maxH = cache.layerMaxH(d.residentLayer);
+      if (
+        d.residentLevel === k.level &&
+        k.level < rootLevelPre &&
+        sel.distanceM + edgeM * Math.SQRT2 >= sel.morphStart
+      ) {
+        probePre.level = k.level + 1;
+        probePre.ts = Math.floor(k.ts / 2);
+        probePre.tu = Math.floor(k.tu / 2);
+        const parentSlot = cache.pool.get(probePre, this.#ringKey);
+        if (parentSlot) {
+          flags |= cache.layerMetaFlags(parentSlot.layer);
+          if (parentSlot.maxH > maxH) maxH = parentSlot.maxH;
+        }
+      }
+      if ((flags & TILE_LAYER_FLAG_SNOW_MAT) !== 0 || maxH > snowAltThresholdM) {
+        flags |= TILE_BAND_FLAG_SNOW;
+      }
+
+      let bucket: number;
+      if (minDistSq < PREPASS_NEAR_RADIUS_SQ) {
+        bucket =
+          (flags & TILE_LAYER_FLAG_SLOPE_20) !== 0 ? BUCKET_PRE_NEAR_STEEP : BUCKET_PRE_NEAR_FLAT;
+      } else if (minDistSq < SURFACES_MID_MIN_RADIUS_SQ) {
+        bucket =
+          (flags & TILE_LAYER_FLAG_SLOPE_20) !== 0 ? BUCKET_RING_NEAR_STEEP : BUCKET_RING_NEAR_FLAT;
+      } else if (minDistSq < SURFACES_FAR_MIN_RADIUS_SQ) {
+        bucket = (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_MID_STEEP : BUCKET_MID_FLAT;
       } else {
-        if (isNearPrepass) nearFineDraws[nearFineCount++] = d;
-        else if (isFarColor) farFineDraws[farFineCount++] = d;
-        else midFineDraws[midFineCount++] = d;
+        bucket = (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_FAR_STEEP : BUCKET_FAR_FLAT;
+      }
+
+      bucketFlags[bucket] = (bucketFlags[bucket] ?? 0) | flags;
+      if (k.level >= coarseMinLevel) {
+        const idx = coarseCounts[bucket] ?? 0;
+        (coarseBuckets[bucket] as ResolvedDrawTile[])[idx] = d;
+        coarseCounts[bucket] = idx + 1;
+      } else {
+        const idx = fineCounts[bucket] ?? 0;
+        (fineBuckets[bucket] as ResolvedDrawTile[])[idx] = d;
+        fineCounts[bucket] = idx + 1;
       }
     }
-    const fineCount = nearFineCount + midFineCount + farFineCount;
-    const coarseCount = nearCoarseCount + midCoarseCount + farCoarseCount;
+
     let writeIdx = 0;
-    for (let i = 0; i < nearFineCount; i++) {
-      sorted[writeIdx++] = nearFineDraws[i] as ResolvedDrawTile;
+    let fineCount = 0;
+    for (let b = 0; b < BUCKET_COUNT; b++) {
+      const cnt = fineCounts[b] ?? 0;
+      const list = fineBuckets[b] as ResolvedDrawTile[];
+      for (let i = 0; i < cnt; i++) {
+        sorted[writeIdx++] = list[i] as ResolvedDrawTile;
+      }
+      fineCount += cnt;
     }
-    for (let i = 0; i < midFineCount; i++) {
-      sorted[writeIdx++] = midFineDraws[i] as ResolvedDrawTile;
-    }
-    for (let i = 0; i < farFineCount; i++) {
-      sorted[writeIdx++] = farFineDraws[i] as ResolvedDrawTile;
-    }
-    for (let i = 0; i < nearCoarseCount; i++) {
-      sorted[writeIdx++] = nearCoarseDraws[i] as ResolvedDrawTile;
-    }
-    for (let i = 0; i < midCoarseCount; i++) {
-      sorted[writeIdx++] = midCoarseDraws[i] as ResolvedDrawTile;
-    }
-    for (let i = 0; i < farCoarseCount; i++) {
-      sorted[writeIdx++] = farCoarseDraws[i] as ResolvedDrawTile;
+    let coarseCount = 0;
+    for (let b = 0; b < BUCKET_COUNT; b++) {
+      const cnt = coarseCounts[b] ?? 0;
+      const list = coarseBuckets[b] as ResolvedDrawTile[];
+      for (let i = 0; i < cnt; i++) {
+        sorted[writeIdx++] = list[i] as ResolvedDrawTile;
+      }
+      coarseCount += cnt;
     }
 
     // Compute float64 tile corner offsets from the floating origin (exact wrap via tile center, zero alloc).
@@ -2143,12 +2440,10 @@ export class TerrainPass implements RenderPass {
     );
     this.#preparedFineCount = fineCount;
     this.#preparedCoarseCount = coarseCount;
-    this.#preparedNearFineCount = nearFineCount;
-    this.#preparedMidFineCount = midFineCount;
-    this.#preparedFarFineCount = farFineCount;
-    this.#preparedNearCoarseCount = nearCoarseCount;
-    this.#preparedMidCoarseCount = midCoarseCount;
-    this.#preparedFarCoarseCount = farCoarseCount;
+    this.#preparedPreNearFineCount =
+      (fineCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) + (fineCounts[BUCKET_PRE_NEAR_STEEP] ?? 0);
+    this.#preparedPreNearCoarseCount =
+      (coarseCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) + (coarseCounts[BUCKET_PRE_NEAR_STEEP] ?? 0);
     return true;
   }
 
@@ -2189,23 +2484,25 @@ export class TerrainPass implements RenderPass {
     this.#pipelineLayout = null;
     this.#vertexState = null;
     this.#prepassVertexState = null;
-    this.#specM1.fill(null);
-    this.#specM1Pending.fill(0);
-    this.#specSurf.fill(null);
-    this.#specSurfPending.fill(0);
-    this.#specSurfFar.fill(null);
-    this.#specSurfFarPending.fill(0);
-    this.#specPrepass.fill(null);
-    this.#specPrepassPending.fill(0);
+    this.#specM1.clear();
+    this.#specM1Pending.clear();
+    this.#specSurf.clear();
+    this.#specSurfPending.clear();
+    this.#specSurfFar.clear();
+    this.#specSurfFarPending.clear();
+    this.#specPrepass.clear();
+    this.#specPrepassPending.clear();
+    this.#specPrepassFar.clear();
+    this.#specPrepassFarPending.clear();
+    this.#colorBucketPipes.fill(null);
+    this.#fineBucketCounts.fill(0);
+    this.#coarseBucketCounts.fill(0);
+    this.#bucketMetaFlags.fill(0);
     this.#preparedFrameSeq = -1;
     this.#preparedFineCount = 0;
     this.#preparedCoarseCount = 0;
-    this.#preparedNearFineCount = 0;
-    this.#preparedMidFineCount = 0;
-    this.#preparedFarFineCount = 0;
-    this.#preparedNearCoarseCount = 0;
-    this.#preparedMidCoarseCount = 0;
-    this.#preparedFarCoarseCount = 0;
+    this.#preparedPreNearFineCount = 0;
+    this.#preparedPreNearCoarseCount = 0;
     this.#bindGroupLayout = null;
     this.#bindGroup = null;
     this.#shadows?.release();
@@ -2221,31 +2518,31 @@ export class TerrainPass implements RenderPass {
   }
 
   #resolveSpecializedPipeline(
-    cache: (GPURenderPipeline | null)[],
-    pending: Uint8Array,
-    slotIndex: number,
+    cache: Map<number, GPURenderPipeline>,
+    pending: Set<number>,
+    key: number,
     fallback: GPURenderPipeline,
     label: string,
     entryPoint: string,
     targets: GPUColorTargetState[],
     vertexState: GPUVertexState | null,
     depthStencil: GPUDepthStencilState,
-    constants: Record<string, number>,
+    buildConstants: (k: number) => Record<string, number>,
   ): GPURenderPipeline {
-    const cached = cache[slotIndex];
+    const cached = cache.get(key);
     if (cached) return cached;
     const device = this.#device;
     const module = this.#shaderModule;
     const layout = this.#pipelineLayout;
     if (
-      pending[slotIndex] === 0 &&
+      !pending.has(key) &&
       device &&
       module &&
       layout &&
       vertexState &&
       typeof device.createRenderPipelineAsync === 'function'
     ) {
-      pending[slotIndex] = 1;
+      pending.add(key);
       const token = this.#initToken;
       void device
         .createRenderPipelineAsync({
@@ -2256,7 +2553,7 @@ export class TerrainPass implements RenderPass {
             module,
             entryPoint,
             targets,
-            constants,
+            constants: buildConstants(key),
           },
           primitive: TERRAIN_PRIMITIVE_STATE,
           depthStencil,
@@ -2264,7 +2561,7 @@ export class TerrainPass implements RenderPass {
         .then(
           (compiled) => {
             if (token === this.#initToken) {
-              cache[slotIndex] = compiled;
+              cache.set(key, compiled);
             }
           },
           () => {

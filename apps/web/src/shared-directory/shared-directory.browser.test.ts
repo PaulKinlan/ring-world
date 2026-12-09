@@ -41,9 +41,10 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 
 afterEach(() => {
   while (active.length > 0) active.pop()?.stop();
-  document.querySelectorAll('.aw-ui').forEach((el) => {
+  document.querySelectorAll('.aw-ui, .aw-oneill-pill, .aw-first-light').forEach((el) => {
     el.remove();
   });
+  document.getElementById('aw-sd-yield-fixture-style')?.remove();
 });
 
 function makeApp(): App {
@@ -217,5 +218,91 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
     ctrl.stop();
     expect(document.querySelector('.aw-sd-host')).toBeNull();
     expect(document.getElementById('aw-shared-directory-styles')).toBeNull();
+  });
+
+  it('yields .aw-sd-host cleanly below .aw-oneill-pill and .aw-first-light with 0 bounding-box overlap (#3087)', () => {
+    const fixtureStyle = document.createElement('style');
+    fixtureStyle.id = 'aw-sd-yield-fixture-style';
+    fixtureStyle.textContent = `
+      .aw-oneill-pill {
+        position: fixed;
+        top: 64px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 220px;
+        height: 36px;
+      }
+      .aw-first-light {
+        position: fixed;
+        top: 64px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 220px;
+        height: 38px;
+      }
+      body:has(.aw-oneill-pill:not([hidden])) .aw-first-light {
+        top: 108px;
+      }
+    `;
+    document.head.appendChild(fixtureStyle);
+
+    const ctrl = attachSharedDirectory(makeApp(), {
+      doc: document,
+      win: window,
+      pathname: '/r/private-ring',
+    });
+    active.push(ctrl);
+
+    const host = document.querySelector<HTMLElement>('.aw-sd-host[data-panel="shared-directory"]');
+    if (!host) throw new Error('expected shared-directory host');
+
+    const overlaps = (a: DOMRect, b: DOMRect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+    // 1. Standalone: top 60px.
+    expect(getComputedStyle(host).top).toBe('60px');
+
+    // 2. Visible .aw-oneill-pill: yields to 108px with 0 overlap.
+    const oneillPill = document.createElement('div');
+    oneillPill.className = 'aw-oneill-pill';
+    oneillPill.textContent = "O'Neill Banded";
+    document.body.appendChild(oneillPill);
+
+    expect(getComputedStyle(host).top).toBe('108px');
+    expect(overlaps(host.getBoundingClientRect(), oneillPill.getBoundingClientRect())).toBe(false);
+    expect(host.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      oneillPill.getBoundingClientRect().bottom + 4,
+    );
+
+    // 3. Hidden .aw-oneill-pill restores to 60px.
+    oneillPill.hidden = true;
+    expect(getComputedStyle(host).top).toBe('60px');
+
+    // 4. Visible .aw-first-light alone: yields to 108px with 0 overlap.
+    const firstLight = document.createElement('div');
+    firstLight.className = 'aw-first-light';
+    firstLight.textContent = 'First Light';
+    document.body.appendChild(firstLight);
+
+    expect(getComputedStyle(host).top).toBe('108px');
+    expect(overlaps(host.getBoundingClientRect(), firstLight.getBoundingClientRect())).toBe(false);
+    expect(host.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      firstLight.getBoundingClientRect().bottom + 4,
+    );
+
+    // 5. Both .aw-oneill-pill and .aw-first-light visible: yields to 152px with 0 overlap against both.
+    oneillPill.hidden = false;
+    expect(getComputedStyle(host).top).toBe('152px');
+    expect(overlaps(host.getBoundingClientRect(), oneillPill.getBoundingClientRect())).toBe(false);
+    expect(overlaps(host.getBoundingClientRect(), firstLight.getBoundingClientRect())).toBe(false);
+    expect(host.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      firstLight.getBoundingClientRect().bottom + 4,
+    );
+
+    // 6. Removing both restores to 60px cleanly.
+    oneillPill.remove();
+    firstLight.remove();
+    fixtureStyle.remove();
+    expect(getComputedStyle(host).top).toBe('60px');
   });
 });

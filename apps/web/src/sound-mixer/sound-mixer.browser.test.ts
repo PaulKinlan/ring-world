@@ -46,13 +46,25 @@ function contrastRatio(fgCss: string, bgCss: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false;
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
 describe('sound-mixer (Chromium)', () => {
-  it('mounts WCAG AA mixer, toggles via Alt+Shift+4, updates sliders/mono/mute, closes via capture-phase Escape, and cleans up on stop()', () => {
+  it('mounts WCAG AA mixer, toggles via Alt+Shift+4, updates sliders/mono/mute, yields cleanly across all 8 caption/toast states, copies mix snapshot, and cleans up on stop()', async () => {
     localStorage.removeItem(SOUND_MIXER_STORAGE_KEY);
     const baseSpec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
     const circM = 20_480;
     const stripLen = circM / 6;
-    const spec = { ...baseSpec, ends: 'caps' as const, bands: 3, circumferenceM: circM };
+    const spec = {
+      ...baseSpec,
+      ends: 'caps' as const,
+      bands: 3,
+      circumferenceM: circM,
+      generator: 'oneill-banded-v1',
+    };
+    const copied: string[] = [];
     const viewListeners = new Set<
       (m: { pos: { ts0: number; s: number; u: number; h: number } }) => void
     >();
@@ -74,7 +86,11 @@ describe('sound-mixer (Chromium)', () => {
     };
     document.addEventListener(A11Y_SETTINGS_CHANGE_EVENT_NAME, onPatch);
 
-    const ctrl = attachSoundMixer(app);
+    const ctrl = attachSoundMixer(app, {
+      copyText: async (text) => {
+        copied.push(text);
+      },
+    });
     try {
       const root = document.querySelector('.aw-sm-root') as HTMLElement | null;
       const pill = document.querySelector('.aw-sm-pill') as HTMLButtonElement | null;
@@ -140,9 +156,40 @@ describe('sound-mixer (Chromium)', () => {
         contrastRatio(winStripStyle.color, winStripStyle.backgroundColor),
       ).toBeGreaterThanOrEqual(4.5);
 
-      // 5 acoustic preset buttons with WCAG AA contrast + aria-live announcement
+      // Generator Soundscape Inspector renders active procedural layers with WCAG AA contrast
+      // and updates to Glass Window · Muted on Option B window strips.
+      const layersWrap = panel?.querySelector('[data-sm-layers="true"]') as HTMLElement | null;
+      expect(layersWrap?.textContent).toContain('cylinder-resonance');
+      const firstLayerChip = layersWrap?.querySelector('.aw-sm-layer-chip') as HTMLElement | null;
+      expect(firstLayerChip).not.toBeNull();
+      const layerStyle = getComputedStyle(firstLayerChip as HTMLElement);
+      expect(contrastRatio(layerStyle.color, layerStyle.backgroundColor)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+      expect(panel?.querySelector('.aw-sm-soundscape-head')?.textContent).toContain(
+        'Glass Window · Muted',
+      );
+
+      // 7 acoustic preset buttons with WCAG AA contrast + aria-live announcement (incl. Volcanic & Glacial)
       const presetButtons = panel?.querySelectorAll('.aw-sm-preset-btn') ?? [];
-      expect(presetButtons.length).toBe(5);
+      expect(presetButtons.length).toBe(7);
+      const volcanicBtn = panel?.querySelector(
+        '.aw-sm-preset-btn[data-preset="volcanic"]',
+      ) as HTMLButtonElement | null;
+      expect(volcanicBtn).not.toBeNull();
+      volcanicBtn?.click();
+      expect(ctrl.getState().preset).toBe('volcanic');
+      const liveRegion = panel?.querySelector('.aw-sm-live[aria-live="polite"]');
+      expect(liveRegion?.textContent).toContain('Volcanic Caldera');
+
+      const glacialBtn = panel?.querySelector(
+        '.aw-sm-preset-btn[data-preset="glacial"]',
+      ) as HTMLButtonElement | null;
+      expect(glacialBtn).not.toBeNull();
+      glacialBtn?.click();
+      expect(ctrl.getState().preset).toBe('glacial');
+      expect(liveRegion?.textContent).toContain('Glacial Sanctuary');
+
       const natureBtn = panel?.querySelector(
         '.aw-sm-preset-btn[data-preset="nature"]',
       ) as HTMLButtonElement | null;
@@ -150,7 +197,6 @@ describe('sound-mixer (Chromium)', () => {
       natureBtn?.click();
       expect(natureBtn?.getAttribute('aria-pressed')).toBe('true');
       expect(ctrl.getState().preset).toBe('nature');
-      const liveRegion = panel?.querySelector('.aw-sm-live[aria-live="polite"]');
       expect(liveRegion?.textContent).toContain('Nature Focus');
       const natureStyle = getComputedStyle(natureBtn as HTMLElement);
       expect(contrastRatio(natureStyle.color, panelStyle.backgroundColor)).toBeGreaterThanOrEqual(
@@ -169,6 +215,18 @@ describe('sound-mixer (Chromium)', () => {
       balancedBtn?.click();
       expect(ctrl.getState().preset).toBe('balanced');
       expect(ctrl.getState().muted).toBe(false);
+
+      // 1-click Copy Mix Snapshot button copies snapshot & announces via aria-live="polite"
+      const copyBtn = panel?.querySelector(
+        '[data-sm-action="copy-snapshot"]',
+      ) as HTMLButtonElement | null;
+      expect(copyBtn).not.toBeNull();
+      copyBtn?.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain("Arcward Sound Mixer Snapshot — O'Neill Banded Interior");
+      expect(copied[0]).toContain('Zone: Glass Window · Muted');
+      expect(liveRegion?.textContent).toBe('Copied mix preset snapshot to clipboard.');
 
       // Live engine telemetry chips update on audio-director status event
       document.dispatchEvent(
@@ -200,32 +258,135 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.expanded).toBe(true);
       document.documentElement.classList.remove('aw-clean');
 
-      // Docked at bottom: 14px; right: 372px — clears .aw-lock-hint, PERFORMANCE, PRIVACY, and yields above visible .aw-toast.aw-show
+      // Progressive #3053-aligned 8-state bottom-center yield + real Chromium bounding-box 0-overlap verification
       const rootStyle = getComputedStyle(root as HTMLElement);
       expect(rootStyle.bottom).toBe('14px');
       expect(rootStyle.right).toBe('372px');
       expect(rootStyle.flexDirection).toBe('column-reverse');
 
-      const toast = document.createElement('div');
-      toast.className = 'aw-toast aw-show';
-      document.body.appendChild(toast);
-      expect(getComputedStyle(root as HTMLElement).bottom).toBe('68px');
+      const fixtureStyle = document.createElement('style');
+      fixtureStyle.textContent = [
+        '.aw-p-audio-captions{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;display:flex;flex-direction:column;align-items:center;gap:6px;}',
+        '.aw-cap-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;}',
+        '.aw-cap-pill{height:28px;padding:0 10px;line-height:28px;}',
+        '.aw-cap-toggle{height:30px;padding:0 10px;}',
+        '.aw-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;height:32px;padding:0 12px;display:none;}',
+        '.aw-toast.aw-show{display:flex;align-items:center;}',
+        'body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-toast{bottom:64px;}',
+        'body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-toast{bottom:116px;}',
+        'body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-toast{bottom:152px;}',
+      ].join('\n');
+      document.head.appendChild(fixtureStyle);
 
-      const captions = document.createElement('div');
+      const toast = document.createElement('div');
+      toast.className = 'aw-toast';
+      toast.textContent = 'Viewpoint saved';
+      document.body.appendChild(toast);
+
+      const captions = document.createElement('section');
       captions.className = 'aw-p-audio-captions';
       document.body.appendChild(captions);
-      // Empty captions container does not shift above the toast
-      expect(getComputedStyle(root as HTMLElement).bottom).toBe('68px');
 
-      captions.textContent = 'Wind gust';
-      expect(getComputedStyle(root as HTMLElement).bottom).toBe('108px');
+      // 1. Empty captions container keeps bottom: 14px (no false lift)
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
+
+      // 2. Toast only -> 68px (0 overlap with toast)
+      toast.classList.add('aw-show');
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('68px');
+      expect(
+        rectsOverlap((root as HTMLElement).getBoundingClientRect(), toast.getBoundingClientRect()),
+      ).toBe(false);
+
+      // 3. Bare non-empty captions (toggle button only) without toast -> 64px
+      toast.classList.remove('aw-show');
+      const capList = document.createElement('ul');
+      capList.className = 'aw-cap-list';
+      const capToggle = document.createElement('button');
+      capToggle.className = 'aw-cap-toggle';
+      capToggle.textContent = 'Captions: On';
+      captions.appendChild(capList);
+      captions.appendChild(capToggle);
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('64px');
+      expect(
+        rectsOverlap(
+          (root as HTMLElement).getBoundingClientRect(),
+          captions.getBoundingClientRect(),
+        ),
+      ).toBe(false);
+
+      // 4. Bare non-empty captions + toast -> 112px
+      toast.classList.add('aw-show');
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('112px');
+      expect(
+        rectsOverlap(
+          (root as HTMLElement).getBoundingClientRect(),
+          captions.getBoundingClientRect(),
+        ),
+      ).toBe(false);
+      expect(
+        rectsOverlap((root as HTMLElement).getBoundingClientRect(), toast.getBoundingClientRect()),
+      ).toBe(false);
+
+      // 5. 1 live .aw-cap-pill without toast -> 116px
+      toast.classList.remove('aw-show');
+      const pill1 = document.createElement('li');
+      pill1.className = 'aw-cap-pill';
+      pill1.textContent = '[Wind] Coastal breeze';
+      capList.appendChild(pill1);
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('116px');
+      expect(
+        rectsOverlap(
+          (root as HTMLElement).getBoundingClientRect(),
+          captions.getBoundingClientRect(),
+        ),
+      ).toBe(false);
+
+      // 6. 1 live .aw-cap-pill + toast -> 162px
+      toast.classList.add('aw-show');
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('162px');
+      expect(
+        rectsOverlap(
+          (root as HTMLElement).getBoundingClientRect(),
+          captions.getBoundingClientRect(),
+        ),
+      ).toBe(false);
+      expect(
+        rectsOverlap((root as HTMLElement).getBoundingClientRect(), toast.getBoundingClientRect()),
+      ).toBe(false);
+
+      // 7. 2 live .aw-cap-pills without toast -> 152px
+      toast.classList.remove('aw-show');
+      const pill2 = document.createElement('li');
+      pill2.className = 'aw-cap-pill';
+      pill2.textContent = '[Surf] Shoreline waves';
+      capList.appendChild(pill2);
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('152px');
+      expect(
+        rectsOverlap(
+          (root as HTMLElement).getBoundingClientRect(),
+          captions.getBoundingClientRect(),
+        ),
+      ).toBe(false);
+
+      // 8. 2 live .aw-cap-pills + toast -> 198px
+      toast.classList.add('aw-show');
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('198px');
+      expect(
+        rectsOverlap(
+          (root as HTMLElement).getBoundingClientRect(),
+          captions.getBoundingClientRect(),
+        ),
+      ).toBe(false);
+      expect(
+        rectsOverlap((root as HTMLElement).getBoundingClientRect(), toast.getBoundingClientRect()),
+      ).toBe(false);
 
       toast.classList.remove('aw-show');
-      expect(getComputedStyle(root as HTMLElement).bottom).toBe('108px');
       captions.hidden = true;
       expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
       captions.remove();
       toast.remove();
+      fixtureStyle.remove();
 
       // Capture-phase Escape yields to [aria-modal="true"], then closes cleanly when clear
       const modal = document.createElement('div');

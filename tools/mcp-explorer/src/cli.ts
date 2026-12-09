@@ -40,6 +40,21 @@ import {
   formatGeneratorPreview,
   formatHabitatProfile,
 } from './v4.ts';
+import {
+  fetchExpeditionBrief,
+  fetchLiveGeneratorComparison,
+  formatExpeditionBrief,
+  formatLiveGeneratorComparison,
+  parseGeneratorsCsv,
+} from './v6.ts';
+import {
+  fetchPartyExpedition,
+  fetchScenicCircuit,
+  formatPartyExpedition,
+  formatScenicCircuit,
+  type ScenicCircuitEnds,
+  type ScenicCircuitMode,
+} from './v7.ts';
 
 export type CliCommand =
   | 'explore'
@@ -49,7 +64,11 @@ export type CliCommand =
   | 'resources'
   | 'prompts'
   | 'activity'
-  | 'join';
+  | 'join'
+  | 'brief'
+  | 'compare-live'
+  | 'circuit'
+  | 'party';
 
 export interface CliConfig {
   readonly command: CliCommand;
@@ -64,11 +83,17 @@ export interface CliConfig {
   readonly explicitBearing: boolean;
   readonly stepDistM: number;
   readonly mode: 'walk' | 'glide' | 'flycycle' | 'ship';
+  readonly circuitMode?: ScenicCircuitMode;
+  readonly stops?: number;
+  readonly loop: boolean;
+  readonly partySize?: number;
   readonly worldMode: 'private' | 'shared';
   readonly explicitWorldMode: boolean;
   readonly ends?: 'rim' | 'caps';
+  readonly circuitEnds?: ScenicCircuitEnds;
   readonly bands?: number;
   readonly generator?: string;
+  readonly generators?: readonly string[];
   readonly readUri?: string;
   readonly promptName?: string;
   readonly goal?: string;
@@ -84,6 +109,7 @@ export interface CliConfig {
 }
 
 const VALID_MODES = new Set(['walk', 'glide', 'flycycle', 'ship']);
+const VALID_CIRCUIT_MODES = new Set(['fly', 'soar', 'walk']);
 const VALID_FORMATS = new Set(['text', 'md', 'json']);
 const VALID_AUTHORS = new Set(['all', 'agent', 'human']);
 const SHORT_AGENT_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
@@ -99,6 +125,10 @@ Usage:
   node tools/mcp-explorer/src/cli.ts prompts --url <endpoint> [--get <name>] [--ring <name>] [--bands <n>] [--ends rim|caps] [--goal <text>] [--json]
   node tools/mcp-explorer/src/cli.ts activity --url <endpoint> [--ring <name>] [--author all|agent|human] [--limit <n>] [--json]
   node tools/mcp-explorer/src/cli.ts join --url <endpoint> [--ring <name>] [--goal <text>] [--avoid-windows] [--json]
+  node tools/mcp-explorer/src/cli.ts brief --url <endpoint> --ring <name> [--json]
+  node tools/mcp-explorer/src/cli.ts compare-live --url <endpoint> [--generators a,b,c] [--ring <name>] [--ends rim|caps] [--bands <n>] [--json]
+  node tools/mcp-explorer/src/cli.ts circuit --url <endpoint> [--ring <name>] [--generator <id>] [--stops 3..6] [--mode fly|soar|walk] [--loop|--no-loop] [--ends open|rim|caps] [--bands <n>] [--json]
+  node tools/mcp-explorer/src/cli.ts party --url <endpoint> [--ring <name>] [--party-size 1..8] [--goal <text>] [--json]
   node tools/mcp-explorer/src/cli.ts [explore options]
 
 Commands:
@@ -110,17 +140,25 @@ Commands:
   prompts               List native MCP prompts or render a mission briefing with prompts/get
   activity              Inspect live shared-world human & AI agent activity with Option B safe coords
   join                  Plan a collaborative expedition toward the latest community activity
+  brief                 Fetch 1-page LLM-ready Markdown expedition brief (arcward://world/<ring>/expedition-brief)
+  compare-live          Compare up to 6 world generators in 1 round-trip via compare_world_generators
+  circuit               Plan a wrap-safe multi-waypoint scenic circuit via plan_scenic_circuit
+  party                 Bootstrap a shared multi-agent party expedition (activity + plan_multi_agent_expedition)
 
 Options:
   --url <url>           MCP endpoint (default: ${DEFAULT_MCP_URL})
-  --ring <key>          Ring key to explore, profile, filter activity, or join (default: amber-hollow)
+  --ring <key>          Ring key to explore, profile, filter activity, join, brief, circuit, or party (default: amber-hollow)
   --preset <name>       Preset alias (amber-hollow, island-three, island-three-banded, rama)
   --seed <name>         Optional ring seed for preview-generator
   --read <uri>          Resource URI to fetch via resources/read (e.g. arcward://generators)
   --get <name>          Prompt name to render via prompts/get (e.g. explore-ringworld)
-  --goal <text>         Optional mission goal for prompts or join
+  --goal <text>         Optional mission goal for prompts, join, or party
   --author <filter>     Author filter for activity: all | agent | human (default: all)
   --limit <n>           Maximum activity entries to fetch (1..50)
+  --generators <csv>    Comma-separated list of 1..6 generator IDs for compare-live
+  --stops <n>           Number of scenic circuit stops (3..6, default: 4)
+  --loop / --no-loop    Close scenic circuit back to Stop 1 (default: --loop)
+  --party-size <n>      Number of explorers for party command (1..8, default: 2)
   --agent <id|name>     Agent ID (agent:<provider>:<slug>) or short slug (default: ${DEFAULT_AGENT_ID})
   --token <bearer>      Optional MCP Bearer token (or env ARCWARD_MCP_TOKEN)
   --steps <n>           Autopilot move_to steps to run (0..20, default: 3)
@@ -165,7 +203,11 @@ export function parseCliArgs(
     argv[0] === 'resources' ||
     argv[0] === 'prompts' ||
     argv[0] === 'activity' ||
-    argv[0] === 'join'
+    argv[0] === 'join' ||
+    argv[0] === 'brief' ||
+    argv[0] === 'compare-live' ||
+    argv[0] === 'circuit' ||
+    argv[0] === 'party'
   ) {
     command = argv[0];
     startIdx = 1;
@@ -182,11 +224,17 @@ export function parseCliArgs(
   let explicitBearing = false;
   let stepDistM = 45;
   let mode: CliConfig['mode'] = 'walk';
+  let circuitMode: ScenicCircuitMode | undefined;
+  let stops: number | undefined;
+  let loop = true;
+  let partySize: number | undefined;
   let worldMode: CliConfig['worldMode'] = 'private';
   let explicitWorldMode = false;
   let ends: 'rim' | 'caps' | undefined;
+  let circuitEnds: ScenicCircuitEnds | undefined;
   let bands: number | undefined;
   let generator: string | undefined;
+  let generators: string[] | undefined;
   let readUri: string | undefined;
   let promptName: string | undefined;
   let goal: string | undefined;
@@ -293,10 +341,41 @@ export function parseCliArgs(
       }
       case '--mode': {
         const v = takeValue(arg, i);
-        if (!VALID_MODES.has(v)) {
-          throw new RangeError('--mode must be walk, glide, flycycle, or ship');
+        if (command === 'circuit') {
+          if (!VALID_CIRCUIT_MODES.has(v)) {
+            throw new RangeError('--mode for circuit must be fly, soar, or walk');
+          }
+          circuitMode = v as ScenicCircuitMode;
+        } else {
+          if (!VALID_MODES.has(v)) {
+            throw new RangeError('--mode must be walk, glide, flycycle, or ship');
+          }
+          mode = v as CliConfig['mode'];
         }
-        mode = v as CliConfig['mode'];
+        i += 1;
+        break;
+      }
+      case '--stops': {
+        const n = Number(takeValue(arg, i));
+        if (!Number.isSafeInteger(n) || n < 3 || n > 6) {
+          throw new RangeError('--stops must be an integer between 3 and 6');
+        }
+        stops = n;
+        i += 1;
+        break;
+      }
+      case '--loop':
+        loop = true;
+        break;
+      case '--no-loop':
+        loop = false;
+        break;
+      case '--party-size': {
+        const n = Number(takeValue(arg, i));
+        if (!Number.isSafeInteger(n) || n < 1 || n > 8) {
+          throw new RangeError('--party-size must be an integer between 1 and 8');
+        }
+        partySize = n;
         i += 1;
         break;
       }
@@ -314,12 +393,21 @@ export function parseCliArgs(
         generator = takeValue(arg, i);
         i += 1;
         break;
+      case '--generators':
+        generators = parseGeneratorsCsv(takeValue(arg, i));
+        i += 1;
+        break;
       case '--ends': {
         const v = takeValue(arg, i);
-        if (v !== 'rim' && v !== 'caps') {
-          throw new RangeError('--ends must be rim or caps');
+        if (command === 'circuit' && v === 'open') {
+          circuitEnds = 'open';
+          ends = 'rim';
+        } else if (v === 'rim' || v === 'caps') {
+          ends = v;
+          circuitEnds = v;
+        } else {
+          throw new RangeError('--ends must be rim or caps (or open for circuit)');
         }
-        ends = v;
         i += 1;
         break;
       }
@@ -391,11 +479,17 @@ export function parseCliArgs(
     explicitBearing,
     stepDistM,
     mode,
+    ...(circuitMode ? { circuitMode } : {}),
+    ...(stops !== undefined ? { stops } : {}),
+    loop,
+    ...(partySize !== undefined ? { partySize } : {}),
     worldMode,
     explicitWorldMode,
     ...(ends ? { ends } : {}),
+    ...(circuitEnds ? { circuitEnds } : {}),
     ...(bands !== undefined ? { bands } : {}),
     ...(generator ? { generator } : {}),
+    ...(generators ? { generators } : {}),
     ...(readUri ? { readUri } : {}),
     ...(promptName ? { promptName } : {}),
     ...(goal ? { goal } : {}),
@@ -540,6 +634,43 @@ export async function executeCli(
       ...(cfg.generator ? { generator: cfg.generator } : {}),
     });
     return { output: `${formatCollaborativeJoin(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'brief') {
+    const report = await fetchExpeditionBrief(client, cfg.ringKey);
+    return { output: `${formatExpeditionBrief(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'compare-live') {
+    const report = await fetchLiveGeneratorComparison(client, {
+      ...(cfg.generators ? { generators: cfg.generators } : {}),
+      ...(cfg.explicitRing ? { ringKey: cfg.ringKey } : {}),
+      ...(cfg.ends ? { ends: cfg.ends } : {}),
+      ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
+    });
+    return { output: `${formatLiveGeneratorComparison(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'circuit') {
+    const report = await fetchScenicCircuit(client, {
+      ...(cfg.explicitRing ? { ringKey: cfg.ringKey } : {}),
+      ...(cfg.generator ? { generatorId: cfg.generator } : {}),
+      ...(cfg.stops !== undefined ? { stops: cfg.stops } : {}),
+      ...(cfg.circuitMode ? { mode: cfg.circuitMode } : {}),
+      loop: cfg.loop,
+      ...(cfg.circuitEnds ? { ends: cfg.circuitEnds } : {}),
+      ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
+    });
+    return { output: `${formatScenicCircuit(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'party') {
+    const report = await fetchPartyExpedition(client, {
+      ...(cfg.explicitRing ? { ringKey: cfg.ringKey } : {}),
+      ...(cfg.partySize !== undefined ? { partySize: cfg.partySize } : {}),
+      ...(cfg.goal ? { goal: cfg.goal } : {}),
+    });
+    return { output: `${formatPartyExpedition(report, cfg.jsonOutput)}\n` };
   }
 
   const journal = await runAutonomousExpedition(client, {

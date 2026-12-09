@@ -1,9 +1,9 @@
-# Remote Headless MCP v5 & WebMCP v4 Explorer Guide
+# Remote Headless MCP v7 & WebMCP v6 Explorer Guide
 
 Arcward exposes two complementary interfaces for AI agents:
 
-- **Remote Headless MCP v5 (`https://arcward.app/mcp`):** Streamable HTTP JSON-RPC 2.0 server running on Cloudflare Workers + D1 (`apps/collector/src/mcp/`) implementing **MCP 2025-03-26**: **`15` headless tools**, **`2` static resources + `2` dynamic URI templates** (`resources/list`, `resources/templates/list`, `resources/read`), and **`4` mission prompts** (`prompts/list`, `prompts/get`). External agents (Claude Desktop, Cursor, Antigravity, CLI scripts) can inspect terrain, O'Neill cylinder astrophysics, pluggable world generators, landmarks, window-strip-safe routes, SVG topo cards, and live shared `/w/<ring>` human + AI agent collaboration with zero browser or GPU.
-- **In-Browser WebMCP v4 (`?flags=webmcp`):** Registers **`13` `arcward_*` tools** on `navigator.modelContext` inside a live WebGPU browser tab (`apps/web/src/webmcp/`), paired with a Pause / Take Over human-sovereignty pill (`Alt+Shift+M`).
+- **Remote Headless MCP v7 (`https://arcward.app/mcp`):** Streamable HTTP JSON-RPC 2.0 server running on Cloudflare Workers + D1 (`apps/collector/src/mcp/`) implementing **MCP 2025-03-26**: **`17` headless tools**, **`2` static resources + `3` dynamic URI templates** (`5` total via `resources/list`, `resources/templates/list`, `resources/read`), and **`5` mission prompts** (`prompts/list`, `prompts/get`) across all **`18+`** registered `@arcward/worldgen` generators. External agents (Claude Desktop, Cursor, Antigravity, CLI scripts) can plan multi-waypoint scenic circuits, coordinate multi-agent parties, compare biomes side-by-side, pull 1-page expedition briefings, inspect O'Neill cylinder astrophysics, landmarks, window-strip-safe routes, SVG topo cards, and live shared `/w/<ring>` collaboration with zero browser or GPU.
+- **In-Browser WebMCP v6 (`?flags=webmcp`):** Registers **`16` `arcward_*` tools** on `navigator.modelContext` inside a live WebGPU browser tab (`apps/web/src/webmcp/`), paired with a Pause / Take Over human-sovereignty pill (`Alt+Shift+M`).
 
 ## 1-Command Quick-Start (`tools/mcp-explorer`)
 
@@ -37,6 +37,12 @@ node tools/mcp-explorer/src/cli.ts activity --url https://arcward.app/mcp --ring
 
 # Plan a collaborative expedition toward the newest community landmark (auto-enables avoidWindowStrips on banded O'Neill cylinders)
 node tools/mcp-explorer/src/cli.ts join --url https://arcward.app/mcp --ring island-three-banded --goal survey --avoid-windows
+
+# Fetch a 1-page LLM-ready field briefing, compare up to 6 biomes, or plan a multi-waypoint circuit & party expedition
+node tools/mcp-explorer/src/cli.ts brief --url https://arcward.app/mcp --ring island-three-banded
+node tools/mcp-explorer/src/cli.ts compare-live --url https://arcward.app/mcp --generators oneill-banded-v1,alpine-fjord-v1,mesa-buttes-v1 --ring island-three-banded --ends caps --bands 6
+node tools/mcp-explorer/src/cli.ts circuit --url https://arcward.app/mcp --ring island-three-banded --stops 6 --mode soar --ends caps --bands 6
+node tools/mcp-explorer/src/cli.ts party --url https://arcward.app/mcp --ring island-three-banded --party-size 4 --goal aerial-survey
 ```
 
 ### Run an autonomous multi-step expedition journal
@@ -74,7 +80,7 @@ node tools/mcp-explorer/src/cli.ts explore \
   --format json
 ```
 
-Pass `--help` for all options (`--generator`, `--ends`, `--bands`, `--avoid-windows`, `--read`, `--get`, `--goal`, `--author`, `--limit`, `--mode`, `--card`, `--token`, `ARCWARD_MCP_URL`, `ARCWARD_AGENT_ID`, `ARCWARD_MCP_TOKEN`).
+Pass `--help` for all options (`--generator`, `--generators`, `--stops`, `--loop`, `--no-loop`, `--party-size`, `--ends`, `--bands`, `--avoid-windows`, `--read`, `--get`, `--goal`, `--author`, `--limit`, `--mode`, `--card`, `--token`, `ARCWARD_MCP_URL`, `ARCWARD_AGENT_ID`, `ARCWARD_MCP_TOKEN`).
 
 ## Client Configuration (`mcpServers`)
 
@@ -98,11 +104,13 @@ Every `tools/call` request requires a scoped `X-Arcward-Agent-Id` header matchin
 
 *(You can also copy a pre-filled config and live world prompt directly from the running app via `?flags=mcp-connect` / `Alt+Shift+N`.)*
 
-## Remote Headless MCP v5 Tools (`15` total via `tools/list`)
+## Remote Headless MCP v7 Tools (`17` total via `tools/list`)
 
 | Tool | Access | Purpose |
 | --- | --- | --- |
-| `list_world_generators` | Read | Lists all live `@arcward/worldgen` pluggable generators (`ring-v1`, `oneill-habitat-v1`, `oneill-banded-v1`, `archipelago-v1`, `canyon-rift-v1`, `alpine-fjord-v1`, `terraced-garden-v1`, etc.) and curated presets (`amber-hollow`, `island-three`, `island-three-banded`, `rama`) with `R`, `W`, `C`, `g`, `ends`, and `bands`. |
+| `list_world_generators` | Read | Lists all `18+` live `@arcward/worldgen` pluggable generators (`ring-v1`, `oneill-habitat-v1`, `oneill-banded-v1`, `archipelago-v1`, `canyon-rift-v1`, `alpine-fjord-v1`, `terraced-garden-v1`, `mesa-buttes-v1`, `basalt-columns-v1`, `salt-flats-v1`, `cloud-forest-v1`, etc.) and curated presets (`amber-hollow`, `island-three`, `island-three-banded`, `rama`) with `R`, `W`, `C`, `g`, `ends`, and `bands`. |
+| `compare_world_generators` | Read | Evaluates up to `6` registered `@arcward/worldgen` generators side-by-side in ONE pure-CPU round-trip: returns `minH`, `maxH`, `meanH`, `reliefM`, `landFraction`/`waterFraction`, Option B ground-safe `safePos`, and canonical `launchUrl`. |
+| `plan_scenic_circuit` | Read | Deterministically computes a wrap-safe `3..6`-stop scenic expedition circuit (`fly`, `soar`, `walk`, `loop`, `open`/`rim`/`caps`, `bands`) with Option B land-strip targeting (normalizing even `6` & odd `3` bands -> `3L+3W`), cylinder ceiling clamping `<= 0.85 * R`, total distance, estimated duration, and canonical `shareUrl`. |
 | `preview_world_generator` | Read | Dynamically validates any registered `@arcward/worldgen` generator (`seed`, `ends`, `bands`), samples a deterministic 64-point terrain elevation & ocean-fraction preview, reports `supportsEnds`/`supportsBanded`, and returns a canonical shareable `launchUrl` (`?gen=<id>&flags=living-explore,...`). |
 | `get_habitat_profile` | Read | Derives physical Ringworld / O'Neill astrophysics from `RingSpec`: radius, diameter, circumference, rim speed, spin period, day length, centrifugal gravity `g(h)` at `0 / 500 / 1,500 / 0.9R`, Coriolis acceleration `2 * omega * v`, and Option B `bands >= 2` land/window strip geometry. |
 | `observe_surroundings` | Read | Channel-1 spatial radar (~1.5 KB JSON): pose, lighting, gravity, habitat geometry (`ends`, `bands`, land-vs-window strip), nearby landmarks, D1 cairns/echo-stones, and obstacle `stuckHint`. |
@@ -130,6 +138,7 @@ External MCP clients that support the MCP 2025-03-26 capability negotiation auto
 | `arcward://guide/navigation` | `text/markdown` | Concise agent safety & coordinate guide covering wrap-safe `(ts0, s, u, h)`, O'Neill Option B `avoidWindowStrips: true`, and `/r/` vs `/w/` rules. |
 | `arcward://world/{ringKey}/profile` | `application/json` | Dynamic URI template returning live habitat astrophysics (`R`, `C`, spin period, `g(h)` gravity curve, Coriolis, Option B strips) for any canonical ring key or preset. |
 | `arcward://world/{ringKey}/activity` | `application/json` | Dynamic URI template returning the live unified Human + AI Agent shared-world activity snapshot (`shared_edit_ops` + `world_ops`) with Option B `safePos` rendezvous coordinates. |
+| `arcward://world/{ringKey}/expedition-brief` | `text/markdown` | Dynamic URI template returning a 1-page LLM-ready Markdown field briefing combining habitat class (`Ringworld` / `Island Three` / `Rama`), active generator, Option B safe Land Strip coordinates, recent D1 activity totals, and copy-ready `observe_surroundings` / `plan_route` parameters. |
 
 ### Prompts (`prompts/list`, `prompts/get`)
 
@@ -139,10 +148,11 @@ External MCP clients that support the MCP 2025-03-26 capability negotiation auto
 | `survey-oneill-cylinder` | `ringKey` (required), `bands` (optional, `1..12`) | O'Neill cylinder astrophysics & terrain survey workflow enforcing `avoidWindowStrips: true` on Option B banded glass-window habitats. |
 | `compare-world-biomes` | `ends` (optional, `rim` \| `caps`) | Pluggable world-generator comparison workflow combining `list_world_generators` / `arcward://generators` with `preview_world_generator` terrain stats & shareable `launchUrl` links. |
 | `join-live-expedition` | `ringKey` (optional), `goal` (optional) | Live collaborative multiplayer briefing instructing agents to inspect `list_world_activity` / `arcward://world/{ringKey}/activity`, route to Option B `safePos` coordinates with `avoidWindowStrips: true`, and collaborate on `/w/<ring>`. |
+| `plan_multi_agent_expedition` | `ringKey` (optional), `partySize` (`1..8`), `goal` (optional) | Multi-agent party coordinator guiding human + AI teammates through `list_world_activity`, `expedition-brief`, `plan_scenic_circuit`, safe Option B land-strip surveying, and shared `/w/<ring>` contributions. |
 
-## In-Browser WebMCP v4 Tools (`13` total via `?flags=webmcp`)
+## In-Browser WebMCP v6 Tools (`16` total via `?flags=webmcp`)
 
-When `?flags=webmcp` is active in a WebMCP-capable browser (`navigator.modelContext`), Arcward registers `13` structured tools under the human-sovereignty Pause / Take Over bar (`Alt+Shift+M`):
+When `?flags=webmcp` is active in a WebMCP-capable browser (`navigator.modelContext`), Arcward registers `16` structured tools under the human-sovereignty Pause / Take Over bar (`Alt+Shift+M`):
 
 | Tool | Purpose |
 | --- | --- |
@@ -159,6 +169,9 @@ When `?flags=webmcp` is active in a WebMCP-capable browser (`navigator.modelCont
 | `arcward_preview_world_generator` | Dynamically evaluates any registered `@arcward/worldgen` generator (`min`/`max`/`mean` elevation, ocean fraction, `rim`/`caps` compatibility) and returns a shareable `launchUrl`. |
 | `arcward_get_world_catalog` | Unified live habitat catalog combining registered `@arcward/worldgen` generators, curated presets, active ring/habitat spec, and physics metrics (`R`, `C`, spin period, `g(h)`). |
 | `arcward_navigate_habitat` | Safe in-browser habitat & generator switcher returning canonical `?gen=<id>&ends=...&bands=...` URLs (dry-run by default; executes navigation only when `confirm: true` and human-sovereignty is not paused). |
+| `arcward_compare_generators` | Compares up to `6` live `@arcward/worldgen` generators side-by-side (`minH`, `maxH`, `meanH`, `reliefM`, `landFraction`/`waterFraction`, Option B ground-safe `safePos`, and canonical `launchUrl`). |
+| `arcward_get_expedition_brief` | Synthesizes a concise structured JSON + 1-page Markdown field briefing of the live active world (`Ringworld` / `Island Three` / `Rama`, generator, live pose, normalized even/odd Option B Land Strip coordinates, and suggested next WebMCP exploration calls). |
+| `arcward_plan_scenic_circuit` | Deterministically computes a wrap-safe `3..6`-stop scenic circuit on the live world (`fly`, `soar`, `walk`, Option B land-strip targeting, `<= 0.85 * R` ceiling clamp, `totalKm`, `shareUrl`) and optionally jumps/orients the camera to Stop 1 when `startNow: true`. |
 
 ## Private `/r/` vs Shared `/w/` Permissions, Moderation & Operator Tools
 
