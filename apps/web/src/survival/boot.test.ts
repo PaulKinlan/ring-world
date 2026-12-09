@@ -12,6 +12,8 @@ import {
 } from '@arcward/sim';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
+import { AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
+import { SURVIVAL_AUDIO_CUE_EVENT } from './audio.ts';
 import { attachSurvivalBridge, SURVIVAL_TOGGLE_KEY, shouldIgnoreSurvivalHotkey } from './boot.ts';
 
 class MockDoc extends EventTarget {
@@ -28,6 +30,7 @@ function makeFakeApp(initialName = 'amber-arc') {
   let pos = { ts0: 10, s: 8, u: 0, h: 15 };
   let mode: 'walk' | 'fly' = 'walk';
   let ringListener: ((next: AppRingUpdate) => void) | null = null;
+  let simListener: ((msg: unknown) => void) | null = null;
 
   const app = {
     get spec() {
@@ -51,6 +54,14 @@ function makeFakeApp(initialName = 'amber-arc') {
         if (ringListener === fn) ringListener = null;
       };
     },
+    sim: {
+      on(fn: (msg: unknown) => void) {
+        simListener = fn;
+        return () => {
+          if (simListener === fn) simListener = null;
+        };
+      },
+    },
   } as unknown as App;
 
   return {
@@ -63,6 +74,9 @@ function makeFakeApp(initialName = 'amber-arc') {
     },
     setMode(next: 'walk' | 'fly') {
       mode = next;
+    },
+    emitSim(msg: unknown) {
+      simListener?.(msg);
     },
     swapRing(name: string) {
       spec = ringSpecFromName(name).spec;
@@ -215,6 +229,45 @@ describe('survival/boot (#1379)', () => {
       `[web-survival-flag] sampleNow: ${(msPerCall * 1000).toFixed(2)} us/poll (raw ${((m.ms / iters) * 1000).toFixed(2)} us, runner ${m.runnerFactor.toFixed(2)}, budget 400 us)`,
     );
     expect(msPerCall).toBeLessThan(4.0);
+    ctrl.stop();
+  });
+
+  it('drives survival audio cues, ship pressurization & WCAG captions cleanly from boot vitals', () => {
+    const doc = new MockDoc();
+    const { app, setPos, setTimeS, emitSim } = makeFakeApp('verdant-halo');
+    const cues: Array<Record<string, unknown>> = [];
+    const captions: Array<Record<string, unknown>> = [];
+    doc.addEventListener(SURVIVAL_AUDIO_CUE_EVENT, (ev) => {
+      cues.push((ev as CustomEvent<Record<string, unknown>>).detail);
+    });
+    doc.addEventListener(AUDIO_CAPTIONS_CUE_EVENT, (ev) => {
+      captions.push((ev as CustomEvent<Record<string, unknown>>).detail);
+    });
+
+    const ctrl = attachSurvivalBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      intervalMs: 0,
+      getGroundHeightM: () => 12,
+      waterLevelM: 0,
+      audioOptions: { enableAudio: false, storage: null },
+    });
+
+    // Walk away from shelter, return -> shelter-warmth cue + WCAG caption.
+    setPos({ ts0: 20, s: 100, u: 120, h: 15 });
+    setTimeS(10);
+    ctrl.sampleNow();
+    setPos({ ts0: 10, s: 8, u: 0, h: 15 });
+    setTimeS(20);
+    ctrl.sampleNow();
+    expect(cues.some((c) => c.kind === 'shelter-warmth')).toBe(true);
+    expect(captions.some((c) => c.kind === 'shelter-warmth')).toBe(true);
+
+    // Mount pressurized Personal Ship via sim craft message -> pressurize cue & pressurized state.
+    emitSim({ type: 'craft', telemetry: { mounted: true, tier: 'ship' } });
+    expect(ctrl.getSnapshot().survival.pressurized).toBe(true);
+    expect(cues.some((c) => c.kind === 'pressurize')).toBe(true);
+
     ctrl.stop();
   });
 });
