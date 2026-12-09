@@ -39,8 +39,19 @@ export const supersededBy: readonly string[] = ['atmo-hifi'];
 /** Full composed WGSL source for the LUT builder pass. */
 export const ATMOS_LUT_SHADER_WGSL = `${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${lutBodyWgsl}`;
 
-/** Full composed WGSL source for the aerial perspective screen pass. */
-export const ATMOS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${atmosphereBodyWgsl}`;
+/** Builds the aerial perspective screen WGSL, enabling `shader-f16` color math when supported. */
+export function buildAtmosShaderWgsl(useShaderF16 = false): string {
+  const body = useShaderF16
+    ? atmosphereBodyWgsl
+        .replace('alias hf = f32;', 'alias hf = f16;')
+        .replace('alias hvec3 = vec3<f32>;', 'alias hvec3 = vec3<f16>;')
+        .replace('alias hvec4 = vec4<f32>;', 'alias hvec4 = vec4<f16>;')
+    : atmosphereBodyWgsl;
+  return `${useShaderF16 ? 'enable f16;\n' : ''}${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${body}`;
+}
+
+/** Full composed WGSL source for the aerial perspective screen pass (pure f32 fallback). */
+export const ATMOS_SHADER_WGSL = buildAtmosShaderWgsl(false);
 
 const LUT_UNIFORM_FLOATS = 8; // 2 vec4s = 32 bytes
 const LUT_UNIFORM_BYTES = LUT_UNIFORM_FLOATS * 4;
@@ -348,9 +359,10 @@ export class AtmospherePass implements RenderPass {
         label: 'atmosphere scatter blend',
         code: SCATTER_BLEND_WGSL,
       });
+      const useShaderF16 = Boolean(device.features?.has('shader-f16'));
       const module = device.createShaderModule({
         label: 'atmosphere',
-        code: ATMOS_SHADER_WGSL,
+        code: buildAtmosShaderWgsl(useShaderF16),
       });
 
       const lutPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [lutLayout] });

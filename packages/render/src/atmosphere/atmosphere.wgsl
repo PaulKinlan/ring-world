@@ -18,6 +18,9 @@ override ATMOS_SLAB_MODE: u32 = 0u;
 override ATMOS_CLAMP_LUT: bool = false;
 // ATMOS_SKY_MODE: 0 = dynamic (`skyLight > 1e-5`), 1 = lit (`skyLight > 1e-5`), 2 = night (`skyLight <= 1e-5`).
 override ATMOS_SKY_MODE: u32 = 0u;
+alias hf = f32;
+alias hvec3 = vec3<f32>;
+alias hvec4 = vec4<f32>;
 
 const ATMOS_INV_TWO_PI: f32 = 0.15915494309189535;
 
@@ -70,18 +73,18 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   return out;
 }
 
-fn evalNearSlabLut(m1: f32, sunDot: f32, invRayLen: f32, verticalTau: f32) -> vec4<f32> {
-  let T1 = exp(-m1 * verticalTau);
-  let nightGlow = atmos.localExtra.yzw * (1.0 - T1);
-  let skyLight = atmos.localIllum.x;
-  let hasSky = ATMOS_SKY_MODE == 1u || (ATMOS_SKY_MODE == 0u && skyLight > 1e-5);
+fn evalNearSlabLut(m1: f32, sunDot: f32, invRayLen: f32, verticalTau: f32) -> hvec4 {
+  let T1 = hf(exp(-m1 * verticalTau));
+  let nightGlow = hvec3(atmos.localExtra.yzw) * (hf(1.0) - T1);
+  let skyLight = hf(atmos.localIllum.x);
+  let hasSky = ATMOS_SKY_MODE == 1u || (ATMOS_SKY_MODE == 0u && atmos.localIllum.x > 1e-5);
   if (hasSky) {
     let sunCos = clamp(sunDot * invRayLen, atmos.star.w, 1.0);
     let lutUv = atmosFastLutUv(m1, sunCos);
-    let scatterRgb = textureSampleLevel(scatterLut, lutSampler, lutUv, 0.0).rgb;
-    return vec4<f32>(max(scatterRgb * skyLight + nightGlow, vec3<f32>(0.0)), T1);
+    let scatterRgb = hvec3(textureSampleLevel(scatterLut, lutSampler, lutUv, 0.0).rgb);
+    return hvec4(max(scatterRgb * skyLight + nightGlow, hvec3(0.0)), T1);
   }
-  return vec4<f32>(max(nightGlow, vec3<f32>(0.0)), T1);
+  return hvec4(max(nightGlow, hvec3(0.0)), T1);
 }
 
 @fragment
@@ -92,11 +95,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
-  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDims.x <= 0 || depthDims.y <= 0) {
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  var depthPx = vec2<i32>(in.pos.xy);
+  if (ATMOS_SLAB_MODE == 0u) {
+    let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDims.x <= 0 || depthDims.y <= 0) {
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    depthPx = clamp(depthPx, vec2<i32>(0), depthDims - vec2<i32>(1));
   }
-  let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDims - vec2<i32>(1));
   let depth = textureLoad(depthTex, depthPx, 0);
   if (ATMOS_SLAB_MODE == 0u && depth <= 0.0) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -108,8 +114,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let sunDot = in.raySun.w;
   let rayLenSq = dot(ray, ray);
   let invRayLen = inverseSqrt(max(rayLenSq, 1e-12));
-  let dir = ray * invRayLen;
-  let distM = (rayLenSq * invRayLen) / max(depth, 1e-30);
+  let invDepth = 1.0 / max(depth, 1e-30);
+  let distM = (rayLenSq * invRayLen) * invDepth;
   let invAirThicknessM = select(
     atmos.cam1.y,
     1.0 / max(airThicknessM, 1e-6),
@@ -118,22 +124,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let distToPosWall = atmos.slab1.x;
   let distToNegWall = atmos.slab1.y;
-  let absDy = abs(dir.y);
-  let wallDist = select(distToNegWall, distToPosWall, dir.y > 0.0);
+  let wallDist = select(distToNegWall, distToPosWall, ray.y > 0.0);
+  let absDyDist = abs(ray.y) * invDepth;
 
   // Exact inside-slab fast path: level/downward rays (rc > 0, dir.z <= 0) and rays terminating
   // strictly beneath the upper air lid (distM <= airMinusH * 0.999) before either rim wall never
   // exit the local slab, so m1 = distM / airThicknessM and m2 = 0 identically.
   if (ATMOS_SLAB_MODE == 1u) {
-    let insideLid = dir.z <= 0.0 || distM <= atmos.slab0.y * 0.999;
-    if (distM > 0.0 && insideLid && absDy * distM <= wallDist * 0.999) {
+    let insideLid = ray.z <= 0.0 || distM <= atmos.slab0.y * 0.999;
+    if (distM > 0.0 && insideLid && absDyDist <= wallDist * 0.999) {
       let m1 = distM * invAirThicknessM;
       if (ATMOS_CLAMP_LUT || m1 <= ATMOS_LUT_MAX_M) {
         let near = evalNearSlabLut(m1, sunDot, invRayLen, verticalTau);
-        return vec4<f32>(near.rgb, clamp(near.a, 0.0, 1.0));
+        return vec4<f32>(vec3<f32>(near.rgb), clamp(f32(near.a), 0.0, 1.0));
       }
     }
   }
+  let dir = ray * invRayLen;
+  let absDy = abs(dir.y);
 
   let camSNorm = atmos.cam0.x;
   let eh = atmos.cam0.y;
@@ -197,8 +205,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let starCol = atmos.star.xyz;
 
   // 1. Far air shell (m2 > 0): only evaluated above atmosphere (h > H_air) or small-ring re-entry.
-  var T2: f32 = 1.0;
-  var farScatter = vec3<f32>(0.0);
+  var T2: hf = hf(1.0);
+  var farScatter = hvec3(0.0);
   if (m2 > 0.0) {
     let fl0 = frame.light[0];
     let useFrameLight = (abs(fl0.x) + abs(fl0.y) + abs(fl0.z) + abs(fl0.w)) > 0.0;
@@ -217,22 +225,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, hitSNorm, hitUNorm);
     let surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
     let farAtmos = skyFarAtmosphere(m2 * verticalTau, tintRGB, starCol, surfaceLit);
-    T2 = farAtmos.transmittance;
-    farScatter = farAtmos.inScatter;
+    T2 = hf(farAtmos.transmittance);
+    farScatter = hvec3(farAtmos.inScatter);
   }
 
   // 2. Near air slab (m1 > 0): analytic skyNearAtmosphere beyond the 250-airmass LUT ceiling
   //    when !ATMOS_CLAMP_LUT (ultra-thin atmospheres), otherwise analytic T1 + single-sample
   //    pre-blended scatter LUT.
-  var T1: f32 = 1.0;
-  var nearScatter = vec3<f32>(0.0);
+  var T1: hf = hf(1.0);
+  var nearScatter = hvec3(0.0);
   if (ATMOS_SLAB_MODE != 2u && m1 > 0.0) {
     if (!ATMOS_CLAMP_LUT && m1 > ATMOS_LUT_MAX_M) {
       let skyLight = atmos.localIllum.x;
       let sunCos = clamp(sunDot * invRayLen, atmos.star.w, 1.0);
       let near = skyNearAtmosphere(m1 * verticalTau, tintRGB, starCol, skyLight, atmos.localIllum.y, sunCos);
-      T1 = near.transmittance;
-      nearScatter = max(near.inScatter, vec3<f32>(0.0));
+      T1 = hf(near.transmittance);
+      nearScatter = max(hvec3(near.inScatter), hvec3(0.0));
     } else {
       let near = evalNearSlabLut(m1, sunDot, invRayLen, verticalTau);
       T1 = near.a;
@@ -241,7 +249,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Exact compositing matching sky.wgsl: (terrain * T2 + farScatter) * T1 + nearScatter.
-  let totalT = clamp(T1 * T2, 0.0, 1.0);
-  let totalInScatter = max(farScatter * T1 + nearScatter, vec3<f32>(0.0));
-  return vec4<f32>(totalInScatter, totalT);
+  let totalT = clamp(T1 * T2, hf(0.0), hf(1.0));
+  let totalInScatter = max(farScatter * T1 + nearScatter, hvec3(0.0));
+  return vec4<f32>(vec3<f32>(totalInScatter), f32(totalT));
 }
