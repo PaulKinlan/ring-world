@@ -23,5 +23,6 @@ export * from './system-space/public.ts';
 export * from './transit/public.ts';
 export * from './traversal-audio/public.ts';
 export * from './unified-worklet/public.ts';
+export * from './volcanic-geothermal/public.ts';
 export * from './water-acoustics/public.ts';
 export * from './weather/public.ts';
