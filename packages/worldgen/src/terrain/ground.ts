@@ -41,6 +41,7 @@ function considerHemispherePoint(
   rSq: number,
   out: SurfaceSample,
 ): void {
+  if (!Number.isFinite(z)) return;
   const d2 = dx * dx + dy * dy;
   if (d2 > rSq + 1e-12) return;
   if (z >= cH) {
@@ -200,6 +201,14 @@ function sampleSurface(
   out: SurfaceSample,
 ): void {
   const g = sampleNormalisedHeight(ts0, s, u);
+  if (!Number.isFinite(g)) {
+    out.clearance = Number.POSITIVE_INFINITY;
+    out.ns = 0;
+    out.nu = 0;
+    out.nh = 1;
+    out.underground = false;
+    return;
+  }
   const rOuter = Math.max(0, radiusM - OUTER_RIM_INSET_M);
   const gradEps = radiusM > 0 ? Math.max(MIN_GRAD_EPS_M, rOuter) : 0.25;
   const invTwoEps = 1 / (2 * gradEps);
@@ -208,9 +217,12 @@ function sampleSurface(
   const zMS = sampleWrappedHeight(ts0, s - gradEps, u);
   const zPU = sampleWrappedHeight(ts0, s, u + gradEps);
   const zMU = sampleWrappedHeight(ts0, s, u - gradEps);
-  const dhds = (zPS - zMS) * invTwoEps;
-  const dhdu = (zPU - zMU) * invTwoEps;
-  const gradSq = dhds * dhds + dhdu * dhdu;
+  const finiteCardinals =
+    Number.isFinite(zPS) && Number.isFinite(zMS) && Number.isFinite(zPU) && Number.isFinite(zMU);
+  const dhds = finiteCardinals ? (zPS - zMS) * invTwoEps : 0;
+  const dhdu = finiteCardinals ? (zPU - zMU) * invTwoEps : 0;
+  const rawGradSq = dhds * dhds + dhdu * dhdu;
+  const gradSq = Number.isFinite(rawGradSq) ? rawGradSq : 0;
 
   const cH = h + radiusM;
 
@@ -331,10 +343,26 @@ function scaledNorm3(a: number, b: number, c: number): number {
   return maxAbs * Math.sqrt(sa * sa + sb * sb + sc * sc);
 }
 
-function isFinitePos(p: RingPos): boolean {
+function isFinitePos(p: RingPos | null | undefined): p is RingPos {
   return (
-    Number.isFinite(p.ts0) && Number.isFinite(p.s) && Number.isFinite(p.u) && Number.isFinite(p.h)
+    !!p &&
+    Number.isFinite(p.ts0) &&
+    Number.isFinite(p.s) &&
+    Number.isFinite(p.u) &&
+    Number.isFinite(p.h)
   );
+}
+
+function safeNormaliseGroundPos(p: RingPos, circumferenceM: number, tilesAround0: number): RingPos {
+  const raw = p.ts0 * TILE_BASE_M + p.s;
+  if (Number.isFinite(raw)) {
+    const n = normalisePos(p, circumferenceM);
+    if (isFinitePos(n)) return n;
+  }
+  const ts0 = floorMod(p.ts0, tilesAround0);
+  const s = floorMod(p.s, circumferenceM);
+  const n = normalisePos({ ts0, s, u: p.u, h: p.h }, circumferenceM);
+  return isFinitePos(n) ? n : { ts0: 0, s: 0, u: p.u, h: p.h };
 }
 
 function clampU(u: number, uLimit: number): number {
@@ -417,7 +445,12 @@ export function groundFromHeight(
   sampleWrappedHeight: HeightSampler,
   sampleNormalisedHeight: HeightSampler = sampleWrappedHeight,
 ): Ground {
-  const tilesAround0 = Math.round(circumferenceM / TILE_BASE_M);
+  const validDims =
+    Number.isFinite(circumferenceM) &&
+    circumferenceM > 0 &&
+    Number.isFinite(halfWidthM) &&
+    halfWidthM >= 0;
+  const tilesAround0 = validDims ? Math.round(circumferenceM / TILE_BASE_M) : 0;
   const sample: SurfaceSample = { clearance: 0, ns: 0, nu: 0, nh: 1, underground: false };
 
   return {
@@ -430,11 +463,14 @@ export function groundFromHeight(
       if (!isFinitePos(from)) {
         return { pos: { ts0: 0, s: 0, u: 0, h: 0 } };
       }
-      const f = normalisePos(from, circumferenceM);
+      if (!validDims || !(tilesAround0 > 0)) {
+        return { pos: { ts0: from.ts0, s: from.s, u: from.u, h: from.h } };
+      }
+      const f = safeNormaliseGroundPos(from, circumferenceM, tilesAround0);
       if (!isFinitePos(to)) {
         return { pos: f };
       }
-      const tPos = normalisePos(to, circumferenceM);
+      const tPos = safeNormaliseGroundPos(to, circumferenceM, tilesAround0);
       const ds = deltaPosS(f, tPos, circumferenceM);
       const du = tPos.u - f.u;
       const dh = tPos.h - f.h;

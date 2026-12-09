@@ -24,6 +24,20 @@ const HIT_EPS_M = 1e-4;
 const BISECT_ITERS = 28;
 const MAX_MARCH_STEPS = 200_000;
 
+function safeNormaliseStart(from: RingPos, c: number, tilesAround0: number): RingPos {
+  const raw = from.ts0 * TILE_BASE_M + from.s;
+  if (Number.isFinite(raw)) {
+    const p = normalisePos(from, c);
+    if (Number.isFinite(p.ts0) && Number.isFinite(p.s)) return p;
+  }
+  const ts0 = floorMod(from.ts0, tilesAround0);
+  const s = floorMod(from.s, c);
+  const p = normalisePos({ ts0, s, u: from.u, h: from.h }, c);
+  return Number.isFinite(p.ts0) && Number.isFinite(p.s)
+    ? p
+    : { ts0: 0, s: 0, u: from.u, h: from.h };
+}
+
 function positionAtT(
   start: RingPos,
   ds: number,
@@ -33,6 +47,11 @@ function positionAtT(
   tilesAround0: number,
 ): RingPos {
   const sOff = start.s + ds * t;
+  const u = start.u + du * t;
+  const h = start.h + dh * t;
+  if (!Number.isFinite(sOff) || !Number.isFinite(u) || !Number.isFinite(h)) {
+    return { ts0: start.ts0, s: start.s, u: start.u, h: start.h };
+  }
   let carry = Math.floor(sOff / TILE_BASE_M);
   let s = sOff - carry * TILE_BASE_M;
   if (s >= TILE_BASE_M) {
@@ -41,11 +60,15 @@ function positionAtT(
   } else if (s < 0) {
     s = 0;
   }
+  const ts0Sum = start.ts0 + carry;
+  const ts0 = Number.isFinite(ts0Sum)
+    ? floorMod(ts0Sum, tilesAround0)
+    : floorMod(floorMod(start.ts0, tilesAround0) + floorMod(carry, tilesAround0), tilesAround0);
   return {
-    ts0: floorMod(start.ts0 + carry, tilesAround0),
+    ts0,
     s,
-    u: start.u + du * t,
-    h: start.h + dh * t,
+    u,
+    h,
   };
 }
 
@@ -58,6 +81,11 @@ function clearanceAtT(
   t: number,
 ): number {
   const sOff = start.s + ds * t;
+  const u = start.u + du * t;
+  const rayH = start.h + dh * t;
+  if (!Number.isFinite(sOff) || !Number.isFinite(u) || !Number.isFinite(rayH)) {
+    return Number.NaN;
+  }
   let carry = Math.floor(sOff / TILE_BASE_M);
   let s = sOff - carry * TILE_BASE_M;
   if (s >= TILE_BASE_M) {
@@ -66,9 +94,13 @@ function clearanceAtT(
   } else if (s < 0) {
     s = 0;
   }
-  const ts0 = floorMod(start.ts0 + carry, ctx.tilesAround0);
-  const u = start.u + du * t;
-  const rayH = start.h + dh * t;
+  const ts0Sum = start.ts0 + carry;
+  const ts0 = Number.isFinite(ts0Sum)
+    ? floorMod(ts0Sum, ctx.tilesAround0)
+    : floorMod(
+        floorMod(start.ts0, ctx.tilesAround0) + floorMod(carry, ctx.tilesAround0),
+        ctx.tilesAround0,
+      );
   return rayH - evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES);
 }
 
@@ -82,11 +114,18 @@ export function raycastGround(
   dir: readonly [number, number, number],
   maxDistM: number,
 ): RaycastHit {
+  const c = ctx.spec.circumferenceM;
+  const tilesAround0 = ctx.tilesAround0;
   if (
+    !from ||
     !Number.isFinite(from.ts0) ||
     !Number.isFinite(from.s) ||
     !Number.isFinite(from.u) ||
-    !Number.isFinite(from.h)
+    !Number.isFinite(from.h) ||
+    !Number.isFinite(c) ||
+    !(c > 0) ||
+    !Number.isFinite(tilesAround0) ||
+    !(tilesAround0 > 0)
   ) {
     return {
       hit: false,
@@ -95,8 +134,7 @@ export function raycastGround(
       material: ctx.materialIds.water,
     };
   }
-  const c = ctx.spec.circumferenceM;
-  const start = normalisePos(from, c);
+  const start = safeNormaliseStart(from, c, tilesAround0);
   const miss = (): RaycastHit => ({
     hit: false,
     pos: start,
@@ -104,7 +142,7 @@ export function raycastGround(
     material: ctx.materialIds.water,
   });
 
-  if (maxDistM <= 0 || !Number.isFinite(maxDistM)) return miss();
+  if (maxDistM <= 0 || !Number.isFinite(maxDistM) || !dir) return miss();
   const maxAbs = Math.max(Math.abs(dir[0]), Math.abs(dir[1]), Math.abs(dir[2]));
   if (maxAbs === 0 || !Number.isFinite(maxAbs)) return miss();
 
@@ -119,6 +157,7 @@ export function raycastGround(
 
   // Starting on or below the surface is an immediate hit at distance 0.
   const c0 = clearanceAtT(ctx, start, ds, du, dh, 0);
+  if (!Number.isFinite(c0)) return miss();
   if (c0 <= 0) {
     return {
       hit: true,
@@ -133,7 +172,7 @@ export function raycastGround(
   if (start.h > ctx.maxPossibleHeightM) {
     if (dh >= 0) return miss();
     t = (ctx.maxPossibleHeightM - start.h) / dh;
-    if (t > maxDistM) return miss();
+    if (!Number.isFinite(t) || t > maxDistM) return miss();
   }
 
   // A ray climbing steeper than the maximum possible terrain slope can never intersect.
@@ -145,6 +184,7 @@ export function raycastGround(
 
   let tPrev = t;
   let cPrev = t === 0 ? c0 : clearanceAtT(ctx, start, ds, du, dh, t);
+  if (!Number.isFinite(cPrev)) return miss();
   let directHitT: number | null = null;
   if (cPrev <= 0) {
     // Entered the bounding envelope already below the surface (should not happen given exact
@@ -204,7 +244,7 @@ export function raycastGround(
     let lo = tPrev;
     let hi = t;
     for (let i = 0; i < BISECT_ITERS; i++) {
-      const mid = (lo + hi) * 0.5;
+      const mid = lo + (hi - lo) * 0.5;
       if (clearanceAtT(ctx, start, ds, du, dh, mid) > 0) lo = mid;
       else hi = mid;
     }
