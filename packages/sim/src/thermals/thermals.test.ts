@@ -999,5 +999,25 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
     expect(Number.isFinite(glider.velH)).toBe(true);
     expect(Number.isFinite(glider.effectiveG)).toBe(true);
     expect(Number.isFinite(glider.airspeedMps)).toBe(true);
+
+    // 5. NaN / Infinity velocities must reset to 0 (never clamp to -MAX_GLIDER_VEL_MPS).
+    const nanGlider = createGliderState({ ts0: 10, s: 0, u: 0, h: 500 }, ringA.circumferenceM);
+    nanGlider.active = true;
+    nanGlider.velS = Number.NaN;
+    nanGlider.velU = Number.POSITIVE_INFINITY;
+    nanGlider.velH = Number.NaN;
+    stepThermalGlide(
+      nanGlider,
+      ringA,
+      groundA,
+      null,
+      sample,
+      { forward: 0, strafe: 0, flare: false, dive: false, yaw: 0, pitch: 0 },
+      TICK_S,
+    );
+    expect(nanGlider.active).toBe(true);
+    expect(Math.abs(nanGlider.velS)).toBeLessThan(50);
+    expect(Math.abs(nanGlider.velU)).toBeLessThan(50);
+    expect(Math.abs(nanGlider.velH)).toBeLessThan(50);
   });
 });

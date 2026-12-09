@@ -34,6 +34,11 @@ function safeFinite(v: number, fallback = 0): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
+function clampVel(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(Math.max(v, -MAX_GLIDER_VEL_MPS), MAX_GLIDER_VEL_MPS);
+}
+
 function sanitisePosInPlace(pos: RingPos): void {
   if (!Number.isFinite(pos.ts0)) pos.ts0 = 0;
   if (!Number.isFinite(pos.s)) pos.s = 0;
@@ -119,9 +124,9 @@ export function stepThermalGlide(
 ): void {
   state.discontinuity = false;
   sanitisePosInPlace(state.pos);
-  state.velS = clamp(state.velS, -MAX_GLIDER_VEL_MPS, MAX_GLIDER_VEL_MPS);
-  state.velU = clamp(state.velU, -MAX_GLIDER_VEL_MPS, MAX_GLIDER_VEL_MPS);
-  state.velH = clamp(state.velH, -MAX_GLIDER_VEL_MPS, MAX_GLIDER_VEL_MPS);
+  state.velS = clampVel(state.velS);
+  state.velU = clampVel(state.velU);
+  state.velH = clampVel(state.velH);
   if (!Number.isFinite(state.rollRad)) state.rollRad = 0;
 
   if (!isValidRing(ring) || !Number.isFinite(dtS) || dtS <= 0) {
@@ -208,9 +213,9 @@ export function stepThermalGlide(
     state.velS += safeRotAS * dtS;
     state.velH += safeRotAH * dtS;
   }
-  state.velS = clamp(state.velS, -MAX_GLIDER_VEL_MPS, MAX_GLIDER_VEL_MPS);
-  state.velU = clamp(state.velU, -MAX_GLIDER_VEL_MPS, MAX_GLIDER_VEL_MPS);
-  state.velH = clamp(state.velH, -MAX_GLIDER_VEL_MPS, MAX_GLIDER_VEL_MPS);
+  state.velS = clampVel(state.velS);
+  state.velU = clampVel(state.velU);
+  state.velH = clampVel(state.velH);
 
   // Comfort-clamped visual roll (0.25x ceiling under reducedMotion).
   const maxRoll =
