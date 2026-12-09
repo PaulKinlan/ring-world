@@ -26,6 +26,23 @@ import {
   WORLD_OP_KINDS,
   WORLD_REGION_EDGE_M,
 } from '../routes/world-validate.ts';
+import {
+  compactChunkSnapshot,
+  HourlyEditRateLimiter,
+  submitSharedEditOp,
+} from '../shared-edits/store.ts';
+import {
+  BUILD_EDIT_ACTIONS,
+  BUILD_MATERIALS,
+  BUILD_PART_KINDS,
+  DIG_EDIT_ACTIONS,
+  type ProtectedZoneAnchor,
+  SHARED_EDIT_KINDS,
+  SHARED_EDIT_MAX_DIG_RADIUS_M,
+  SHARED_EDIT_MIN_DIG_RADIUS_M,
+  SHARED_EDIT_PROTECTED_ZONE_M,
+} from '../shared-edits/validate.ts';
+import { buildWorldGeneratorCatalog } from './catalog.ts';
 import { describeHabitatGeometry } from './habitat.ts';
 import {
   listNearbyLandmarks,
@@ -33,6 +50,11 @@ import {
   type PlanRouteTarget,
   planRoute,
 } from './navigation.ts';
+import {
+  classifyWorldAccess,
+  emitAgentPresencePose,
+  type McpAgentPresenceEvent,
+} from './presence-hook.ts';
 import { renderTopoCard, type TopoCardView } from './topo-card.ts';
 import {
   MCP_MAX_MOVE_DURATION_S,
@@ -112,6 +134,15 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         simTimeS: { type: 'number', minimum: 0, description: 'Simulation clock seconds.' },
         radiusM: { type: 'number', minimum: 10, maximum: 25_000 },
         maxItems: { type: 'integer', minimum: 1, maximum: 64 },
+        worldMode: {
+          type: 'string',
+          enum: ['shared', 'private'],
+          description: 'Set to "shared" (or pass worldPath "/w/<ring>") to emit live 3D presence.',
+        },
+        worldPath: {
+          type: 'string',
+          description: 'Optional "/w/<ring>" or "/r/<ring>" world path.',
+        },
       },
     },
   },
@@ -156,6 +187,8 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         arrivalRadiusM: { type: 'number', minimum: 0.5, maximum: 500 },
         maxDurationS: { type: 'number', minimum: 0.5, maximum: MCP_MAX_MOVE_DURATION_S },
         run: { type: 'boolean' },
+        worldMode: { type: 'string', enum: ['shared', 'private'] },
+        worldPath: { type: 'string' },
       },
     },
   },
@@ -313,6 +346,50 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'list_world_generators',
+    description:
+      "Returns the live catalog of pluggable @arcward/worldgen generators and curated Ringworld / O'Neill Cylinder presets (with R, W, C, g, ends, bands) so agents can discover and spawn into any world geometry.",
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {},
+    },
+  },
+  {
+    name: 'submit_shared_edit',
+    description:
+      'Submits an authoritative Phase-3 shared-world dig (0.2..3.0 m) or closed-catalog build op to a /w/<ring> shared world under your mandatory agent: badge (128 ops/hr quota, 35 m spawn-zone protection, idempotent via clientOpId; strictly forbidden on private /r/ worlds).',
+    annotations: { readOnlyHint: false, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['ringKey', 'kind', 'action', 'payload'],
+      properties: {
+        ringKey: { type: 'string' },
+        worldMode: { type: 'string', enum: ['shared', 'private'] },
+        worldPath: {
+          type: 'string',
+          description: 'Must start with "/w/" (private "/r/" rejected).',
+        },
+        kind: { type: 'string', enum: [...SHARED_EDIT_KINDS] },
+        action: { type: 'string', enum: [...DIG_EDIT_ACTIONS, ...BUILD_EDIT_ACTIONS] },
+        entityId: { type: 'string', maxLength: 64 },
+        clientOpId: { type: 'string', maxLength: 64 },
+        simTimeS: { type: 'number', minimum: 0 },
+        chunkX: { type: 'integer' },
+        chunkY: { type: 'integer' },
+        chunkZ: { type: 'integer' },
+        rs: { type: 'integer' },
+        ru: { type: 'integer' },
+        payload: {
+          type: 'object',
+          description: `Dig: { pos, radiusM (${SHARED_EDIT_MIN_DIG_RADIUS_M}..${SHARED_EDIT_MAX_DIG_RADIUS_M}), strength }. Build place: { pos, partKind (${BUILD_PART_KINDS.join('|')}), material (${BUILD_MATERIALS.join('|')}), yawDeg }. Build remove: {}.`,
+        },
+      },
+    },
+  },
 ];
 
 const TOOL_NAME_SET = new Set<string>(MCP_TOOLS.map((t) => t.name));
@@ -322,7 +399,7 @@ export function isMcpToolName(name: string): name is McpToolName {
 }
 
 export interface McpToolExecutionError {
-  readonly kind: 'invalid_params' | 'rate_limited' | 'conflict' | 'internal';
+  readonly kind: 'invalid_params' | 'forbidden' | 'rate_limited' | 'conflict' | 'internal';
   readonly message: string;
 }
 
@@ -333,11 +410,23 @@ export type McpToolExecutionOutcome =
 export interface McpExecutionOptions {
   readonly readLimiter?: RateLimiter;
   readonly writeLimiter?: RateLimiter;
+  readonly sharedEditLimiter?: HourlyEditRateLimiter;
+  readonly protectedZones?: readonly ProtectedZoneAnchor[];
+  readonly onAgentPose?: (event: McpAgentPresenceEvent) => void | Promise<void>;
   readonly now?: () => number;
 }
 
 const defaultReadLimiter = new RateLimiter(6, 2);
 const defaultWriteLimiter = new RateLimiter(4, 0.1);
+const defaultSharedEditLimiter = new HourlyEditRateLimiter();
+const DEFAULT_SPAWN_PROTECTED_ZONES: readonly ProtectedZoneAnchor[] = Object.freeze([
+  Object.freeze({
+    id: 'spawn-origin',
+    kind: 'spawn',
+    pos: Object.freeze({ ts0: 0, s: 0, u: 0, h: 0 }),
+    radiusM: SHARED_EDIT_PROTECTED_ZONE_M,
+  }),
+]);
 
 function okResult(
   structured: Record<string, unknown>,
@@ -690,17 +779,13 @@ export async function executeMcpTool(
       error: { kind: 'invalid_params', message: 'arguments must be a JSON object' },
     };
   }
-  const ringKey = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
-  if (!ringKey) {
-    return {
-      ok: false,
-      error: { kind: 'invalid_params', message: 'ringKey must be a valid canonical ring key' },
-    };
-  }
 
   const now = opts.now ?? (() => Date.now());
   const nowMs = now();
-  const isWrite = toolName === 'place_cairn' || toolName === 'place_echo_stone';
+  const isWrite =
+    toolName === 'place_cairn' ||
+    toolName === 'place_echo_stone' ||
+    toolName === 'submit_shared_edit';
   const limiter = isWrite
     ? (opts.writeLimiter ?? defaultWriteLimiter)
     : (opts.readLimiter ?? defaultReadLimiter);
@@ -712,6 +797,115 @@ export async function executeMcpTool(
         message: `rate limit exceeded for ${identity.authorId}`,
       },
     };
+  }
+
+  if (toolName === 'list_world_generators') {
+    const catalog = buildWorldGeneratorCatalog();
+    return okResult({
+      generators: catalog.generators,
+      presets: catalog.presets,
+    });
+  }
+
+  const worldAccess = classifyWorldAccess(args);
+  if (toolName === 'submit_shared_edit' && worldAccess === 'private') {
+    return {
+      ok: false,
+      error: {
+        kind: 'forbidden',
+        message:
+          'submit_shared_edit is disabled on private /r/ worlds; target a shared /w/<ring> world',
+      },
+    };
+  }
+
+  const ringKey = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+  if (!ringKey) {
+    return {
+      ok: false,
+      error: { kind: 'invalid_params', message: 'ringKey must be a valid canonical ring key' },
+    };
+  }
+
+  if (toolName === 'submit_shared_edit') {
+    const db = env.WORLD_DB ?? env.OBS_DB;
+    if (!db) {
+      return {
+        ok: false,
+        error: { kind: 'internal', message: 'shared world database is not configured' },
+      };
+    }
+    const session = await createHeadlessMcpSession({ ringKey, hydrateD1: false }, env);
+    if (!session) {
+      return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
+    }
+    const entityId =
+      typeof args.entityId === 'string' && args.entityId.trim()
+        ? args.entityId.trim()
+        : makeDeterministicId('edit', identity.authorId, ringKey, nowMs);
+    const clientOpId =
+      typeof args.clientOpId === 'string' && args.clientOpId.trim()
+        ? args.clientOpId.trim()
+        : makeDeterministicId('mcpedit', identity.authorId, ringKey, nowMs);
+    const simTimeS = finiteOpt(args.simTimeS) ?? 0;
+
+    const result = await submitSharedEditOp(
+      db,
+      ringKey,
+      {
+        kind: args.kind,
+        action: args.action,
+        entityId,
+        clientOpId,
+        authorId: identity.authorId,
+        authorKind: 'agent',
+        simTimeS,
+        ...(args.chunkX !== undefined ? { chunkX: args.chunkX } : {}),
+        ...(args.chunkY !== undefined ? { chunkY: args.chunkY } : {}),
+        ...(args.chunkZ !== undefined ? { chunkZ: args.chunkZ } : {}),
+        ...(args.rs !== undefined ? { rs: args.rs } : {}),
+        ...(args.ru !== undefined ? { ru: args.ru } : {}),
+        payload: args.payload,
+      },
+      {
+        circumferenceM: session.runtime.spec.circumferenceM,
+        protectedZones: opts.protectedZones ?? DEFAULT_SPAWN_PROTECTED_ZONES,
+        limiter: opts.sharedEditLimiter ?? defaultSharedEditLimiter,
+        now,
+      },
+    );
+
+    if (!result.ok) {
+      if (result.status === 429) {
+        return { ok: false, error: { kind: 'rate_limited', message: result.error } };
+      }
+      if (result.status === 409) {
+        return { ok: false, error: { kind: 'conflict', message: result.error } };
+      }
+      if (result.status === 403) {
+        return { ok: false, error: { kind: 'forbidden', message: result.error } };
+      }
+      return { ok: false, error: { kind: 'invalid_params', message: result.error } };
+    }
+
+    let snapshotHash: string | undefined;
+    if (result.needsCompaction && !result.duplicate) {
+      const snap = await compactChunkSnapshot(db, ringKey, result.op.chunk, { now });
+      if (snap) snapshotHash = snap.snapshotHash;
+    }
+
+    return okResult({
+      ok: true,
+      duplicate: result.duplicate,
+      seq: result.seq,
+      ringKey,
+      chunk: result.op.chunk,
+      region: { rs: result.op.rs, ru: result.op.ru, edgeM: WORLD_REGION_EDGE_M },
+      chunkOpCount: result.chunkOpCount,
+      needsCompaction: result.needsCompaction,
+      ...(snapshotHash !== undefined ? { compacted: true, snapshotHash } : {}),
+      op: result.op,
+    });
   }
 
   const parsedPos = parseOptionalRingPos(args.pos);
@@ -837,6 +1031,21 @@ export async function executeMcpTool(
       maxItems: finiteOpt(args.maxItems),
     });
     const habitat = describeHabitatGeometry(session.runtime.spec, surroundings.pose.pos);
+    if (worldAccess === 'shared') {
+      await emitAgentPresencePose(
+        {
+          ringKey,
+          authorId: identity.authorId,
+          mode: 'walk',
+          pos: surroundings.pose.pos,
+          yawRad: (surroundings.pose.yawDeg * Math.PI) / 180,
+          pitchRad: (surroundings.pose.pitchDeg * Math.PI) / 180,
+          circumferenceM: session.runtime.spec.circumferenceM,
+        },
+        env,
+        opts.onAgentPose,
+      );
+    }
     return okResult({
       ringKey,
       canonicalRingKey: session.canonicalRingKey,
@@ -1010,6 +1219,21 @@ export async function executeMcpTool(
       },
       1 / 20, // 20 Hz headless steps keep Worker CPU < 10 ms even for full 20 s walks
     );
+    if (worldAccess === 'shared') {
+      await emitAgentPresencePose(
+        {
+          ringKey,
+          authorId: identity.authorId,
+          mode,
+          pos: runResult.finalPos,
+          yawRad: (runResult.surroundings.pose.yawDeg * Math.PI) / 180,
+          pitchRad: (runResult.surroundings.pose.pitchDeg * Math.PI) / 180,
+          circumferenceM: session.runtime.spec.circumferenceM,
+        },
+        env,
+        opts.onAgentPose,
+      );
+    }
     return okResult({
       ringKey,
       authorId: identity.authorId,
