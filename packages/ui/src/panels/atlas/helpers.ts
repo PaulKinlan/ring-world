@@ -95,7 +95,12 @@ export function watchGamepadButton(
   let destroyed = false;
 
   const readState = (): { connected: boolean; down: boolean } => {
-    const pads = getGamepads();
+    let pads: readonly (Gamepad | null)[];
+    try {
+      pads = getGamepads();
+    } catch {
+      return { connected: false, down: false };
+    }
     let connected = false;
     let down = false;
     for (let i = 0; i < pads.length; i++) {

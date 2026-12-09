@@ -102,7 +102,13 @@ function syncTelemetryUrl(next: boolean, doc: Document, loc: Location): string |
   } catch {
     return null;
   }
-  const stored = telemetryEnabled({ search: '', cookie: doc.cookie, gpc: false }) === next;
+  let cookie = '';
+  try {
+    cookie = doc.cookie;
+  } catch {
+    // Restricted embed or sandboxed document.
+  }
+  const stored = telemetryEnabled({ search: '', cookie, gpc: false }) === next;
   const existing = url.searchParams.get('telemetry');
   if (!stored) {
     url.searchParams.set('telemetry', next ? 'on' : 'off');

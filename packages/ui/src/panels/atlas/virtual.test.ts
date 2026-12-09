@@ -1,6 +1,6 @@
 import { type AtlasEntry, featureRefKey } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
-import { formatFeatureKind, safeFeatureRefKey } from './helpers.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { formatFeatureKind, safeFeatureRefKey, watchGamepadButton } from './helpers.ts';
 import {
   filterByKind,
   formatCount,
@@ -97,5 +97,25 @@ describe('atlas virtual list helpers', () => {
     // Malformed feature refs degrade safely without throwing RangeError.
     expect(safeFeatureRefKey({ i: 4, j: -2, id: 9 })).toBe('4/-2/9');
     expect(safeFeatureRefKey({ i: Number.NaN, j: 1.5, id: 9 })).toBe('NaN/1.5/9');
+  });
+
+  it('survives getGamepads() throwing SecurityError under strict permissions policy (#905)', () => {
+    const fakeWin = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      requestAnimationFrame: vi.fn(() => 1),
+      cancelAnimationFrame: vi.fn(),
+    } as unknown as Window;
+    const watcher = watchGamepadButton(
+      fakeWin,
+      8,
+      () => true,
+      vi.fn(),
+      () => {
+        throw new DOMException('gamepad policy blocked', 'SecurityError');
+      },
+    );
+    expect(() => watcher.sync()).not.toThrow();
+    watcher.destroy();
   });
 });
