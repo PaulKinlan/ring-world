@@ -11,6 +11,9 @@ owns:
 depends_on:
   - app-shell
   - worldgen-fauna
+  - sim-fauna
+  - render-fauna
+  - audio-fauna
 critical_path: false
 size: M
 design:
@@ -34,7 +37,3 @@ Enable the full Wave M3-B living fauna vertical slice behind `?flags=fauna` (`OF
    - Evaluates active `< 400 m` local fauna around the player camera from `@arcward/worldgen` + `sim-fauna` with preallocated typed arrays (zero per-frame heap churn, `<= 0.50 ms/tick` real budget / `<= 5.0 ms` CI 10× cap).
    - Emits `FaunaRenderBatch` packets over the transferred `MessagePort` and provides composable `attachFaunaRenderBridge(scope, hooks)` for `FaunaPass.setFaunaBatch(...)`.
    - Drives gesture-gated spatial wildlife soundscapes via `audio-fauna` (`gliderPan`, `herdPan`, dawn/dusk `@arcward/light` weighting, air-density/submersion scaling), emits WCAG 2.2 AA `arcward:audio-fauna-cue` accessibility captions, dispatches `arcward:fauna` status updates, and resets cleanly on `app.onRingChange`.
-
-## Note on Upstream Integrations
-
-Until `sim-fauna` (`#1299`), `render-fauna` (`#1304`), and `audio-fauna` (`#1309`) finish merging onto `main`, this task stages compatible isolated contract mirrors inside `apps/web/src/fauna/mirror.ts` while calling live `@arcward/worldgen` and `@arcward/light` APIs directly; once upstream PRs land, `mirror.ts` is deleted and swapped to direct package imports before marking Ready.

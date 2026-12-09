@@ -4,8 +4,7 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachFaunaExperience, FAUNA_STATE_EVENT } from './boot.ts';
-import type { FaunaRenderBatch } from './mirror.ts';
-import { attachFaunaRenderBridge } from './render-bridge.ts';
+import { attachFaunaRenderBridge, type FaunaRenderBatch } from './render-bridge.ts';
 
 function makeFakeApp(initialName = 'amber-arc') {
   let spec = ringSpecFromName(initialName).spec;

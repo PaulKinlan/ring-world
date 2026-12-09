@@ -2,11 +2,39 @@
 // Transfers a private `MessagePort` into the render worker so active creature SoA batches can be
 // sent directly to `FaunaPass.setFaunaBatch(...)`, replayed on `onPasses`, and cleared cleanly
 // across ring swaps (`onRing`).
-import type { RenderPass, RingKey, RingSpec, WorkerScope } from '@arcward/core';
+import type { RenderPass, Rgb, RingKey, RingSpec, WorkerScope } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
-import type { FaunaRenderBatch, FaunaSpeciesRenderSpec } from './mirror.ts';
+import type { FaunaBodyPlan } from '@arcward/worldgen';
+
+export interface FaunaSpeciesRenderSpec {
+  readonly id: number;
+  readonly bodyPlan: FaunaBodyPlan;
+  readonly bodyLengthM: number;
+  readonly shoulderHeightM: number;
+  readonly cruiseSpeedMps: number;
+  readonly baseRgb: Rgb;
+  readonly accentRgb: Rgb;
+}
+
+export interface FaunaRenderBatch {
+  readonly ringKey: RingKey;
+  readonly count: number;
+  readonly ts0?: Float64Array | Int32Array;
+  readonly s: Float64Array | Float32Array;
+  readonly u: Float64Array;
+  readonly h: Float32Array;
+  readonly yawRad: Float32Array;
+  readonly pitchRad?: Float32Array;
+  readonly speedMps?: Float32Array;
+  readonly velS?: Float32Array;
+  readonly velU?: Float32Array;
+  readonly phaseOffset?: Float32Array;
+  readonly gaitPhase?: Float32Array;
+  readonly speciesId: Uint16Array;
+  readonly species: readonly FaunaSpeciesRenderSpec[];
+}
 
 export const FAUNA_PORT_FLAG = '__arcwardFaunaPort';
 

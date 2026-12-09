@@ -1,35 +1,37 @@
 // Lazy-loaded `?flags=fauna` end-to-end web coordinator (`docs/tasks/web-fauna-flag.md`, #1356).
-// Bridges live `@arcward/worldgen` fauna catalogs & placements, `@arcward/light` solar phase,
-// `sim-fauna` local steering, `render-fauna` transferable `FaunaRenderBatch` MessagePort frames,
-// and gesture-gated `audio-fauna` stereo soundscapes + WCAG 2.2 AA directional accessibility cues.
-import {
-  absS,
-  deltaPosS,
-  floorMod,
-  type RingKey,
-  type RingPos,
-  type RingSpec,
-} from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
-import { obs } from '@arcward/obs';
-import { ringKey } from '@arcward/ringspec';
-import type { App, AppRingUpdate } from '../app.ts';
+// Bridges LIVE `@arcward/worldgen` fauna catalogs & placements, `@arcward/light` solar phase,
+// `@arcward/sim` `stepFauna` local steering, `render-fauna` transferable `FaunaRenderBatch`
+// MessagePort frames, and gesture-gated `@arcward/audio` `audio-fauna` stereo soundscapes +
+// WCAG 2.2 AA directional accessibility cues (`arcward:audio-fauna-cue`).
 import {
   AUDIO_FAUNA_CUE_EVENT,
-  createMirrorFaunaAudioController,
-  createMirrorFaunaSimulation,
-  FAUNA_MAX_CREATURES,
+  createFaunaAudioController,
   type FaunaAudioController,
   type FaunaAudioFrame,
   type FaunaCueEvent,
   type FaunaWorldAudioInput,
-  type MirrorFaunaSim,
-  probeFaunaSubmerged,
-} from './mirror.ts';
+} from '@arcward/audio';
+import { deltaPosS, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
+import {
+  createWorld,
+  FAUNA_MAX_CREATURES,
+  getFaunaState,
+  SIM_FAUNA_FLAG,
+  setRing,
+  stepFauna,
+  teleport,
+  triggerFaunaScatter,
+  type World,
+} from '@arcward/sim';
+import { type FaunaCatalog, type RingContext, ringContext } from '@arcward/worldgen';
+import type { App, AppRingUpdate } from '../app.ts';
 import {
   createFaunaBatchPacker,
   createFaunaRenderSender,
   type FaunaRenderSender,
+  type FaunaSpeciesRenderSpec,
 } from './render-bridge.ts';
 
 /** CustomEvent name dispatched on `window` whenever `?flags=fauna` steps a frame. */
@@ -70,6 +72,7 @@ export interface AttachFaunaOptions {
   readonly nowMs?: () => number;
   readonly createAudioController?: (opts: {
     readonly onCue?: (cue: FaunaCueEvent) => void;
+    readonly seed?: bigint | number;
   }) => FaunaAudioController;
 }
 
@@ -106,9 +109,22 @@ function clamp01(x: number): number {
   return x > 0 ? Math.min(x, 1) : 0;
 }
 
+function buildRenderSpecs(catalog: FaunaCatalog): FaunaSpeciesRenderSpec[] {
+  return catalog.species.map((sp) => ({
+    id: sp.id,
+    bodyPlan: sp.bodyPlan,
+    bodyLengthM: sp.bodyLengthM,
+    shoulderHeightM: sp.shoulderHeightM,
+    cruiseSpeedMps: sp.cruiseSpeedMps,
+    baseRgb: sp.baseRgb,
+    accentRgb: sp.accentRgb,
+  }));
+}
+
 /**
- * Attaches the lazy `?flags=fauna` end-to-end simulation, render MessagePort bridge, and
- * gesture-gated audio + accessibility cue loop to `app`.
+ * Attaches the lazy `?flags=fauna` end-to-end simulation (`@arcward/sim`), render MessagePort
+ * bridge (`render-fauna`), and gesture-gated audio + accessibility cue loop (`@arcward/audio`)
+ * to `app`.
  */
 export function attachFaunaExperience(
   app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
@@ -121,8 +137,11 @@ export function attachFaunaExperience(
   const dtS = Math.max(0.01, Math.min(0.25, intervalMs / 1000));
 
   let stopped = false;
-  let sim: MirrorFaunaSim | null = null;
+  const simWorld: World = createWorld([SIM_FAUNA_FLAG]);
+  let ctx: RingContext | null = null;
   let currentRingKey: RingKey | null = null;
+  let lastCatalog: FaunaCatalog | null = null;
+  let cachedRenderSpecs: readonly FaunaSpeciesRenderSpec[] = [];
   let lastSnapshot: FaunaStatusSnapshot | null = null;
 
   const packer = createFaunaBatchPacker(FAUNA_MAX_CREATURES);
@@ -136,16 +155,17 @@ export function attachFaunaExperience(
   };
 
   const audio: FaunaAudioController = (
-    opts.createAudioController ?? ((audioOpts) => createMirrorFaunaAudioController(audioOpts))
+    opts.createAudioController ?? ((audioOpts) => createFaunaAudioController(null, audioOpts))
   )({
+    seed: app.spec?.seed,
     onCue: emitCue,
   });
 
   // Reusable zero-allocation scratch state for steady-state 20 Hz stepping.
-  const lightSample = createLightSample();
   const creaturePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const initLook: [number, number] = [0, 0];
   const audioInput: MutableWorldAudioInput = {
-    ecologyHealth: 0.7,
+    ecologyHealth: 0.72,
     birdScore: 0.5,
     insectScore: 0.4,
     gliderCount: 0,
@@ -164,25 +184,29 @@ export function attachFaunaExperience(
   };
 
   const initRing = (spec: RingSpec): void => {
-    sim = createMirrorFaunaSimulation(spec);
-    currentRingKey = ringKey(spec);
-    sender?.clear(currentRingKey);
-    obs.event('web.fauna.ring', {
-      ring: spec.name,
-      speciesCount: sim.catalog.species.length,
-    });
-  };
+    const view = app.readCurrentView?.() ?? app.readLiveView?.();
+    const spawnPos: RingPos = isFinitePos(view?.pos) ? view.pos : { ts0: 0, s: 0, u: 0, h: 10 };
+    const spawnLook: readonly [number, number] = view?.look ?? initLook;
 
-  const handleUnlock = (): void => {
-    if (stopped) return;
-    audio.unlock();
-    removeUnlockListeners();
+    ctx = ringContext(spec);
+    setRing(simWorld, spec, spawnPos, spawnLook);
+    currentRingKey = ringKey(spec);
+    lastCatalog = null;
+    cachedRenderSpecs = [];
+    sender?.clear(currentRingKey);
+    obs.event('web.fauna.ring', { ring: spec.name });
   };
 
   const removeUnlockListeners = (): void => {
     if (!doc) return;
     doc.removeEventListener('pointerdown', handleUnlock, true);
     doc.removeEventListener('keydown', handleUnlock, true);
+  };
+
+  const handleUnlock = (): void => {
+    if (stopped) return;
+    audio.unlock();
+    removeUnlockListeners();
   };
 
   if (doc) {
@@ -204,12 +228,12 @@ export function attachFaunaExperience(
     if (stopped) return null;
     const spec = app.spec;
     if (!spec) return null;
-    if (!sim || currentRingKey !== ringKey(spec)) {
+    if (!ctx || currentRingKey !== ringKey(spec)) {
       initRing(spec);
     }
-    const activeSim = sim;
+    const activeCtx = ctx;
     const rk = currentRingKey;
-    if (!activeSim || !rk) return null;
+    if (!activeCtx || !rk) return null;
 
     const currentView = app.readCurrentView?.() ?? null;
     const liveView = app.readLiveView?.() ?? null;
@@ -221,21 +245,30 @@ export function attachFaunaExperience(
       : Number.isFinite(liveView?.look?.[0])
         ? (liveView?.look?.[0] as number)
         : 0;
+    const lookPitch = Number.isFinite(currentView?.look?.[1])
+      ? (currentView?.look?.[1] as number)
+      : Number.isFinite(liveView?.look?.[1])
+        ? (liveView?.look?.[1] as number)
+        : 0;
     const timeS = currentView && Number.isFinite(currentView.timeS) ? currentView.timeS : 43_200;
 
-    activeSim.step(pos, timeS, dtS);
+    teleport(simWorld, pos, [lookYaw, lookPitch]);
+    simWorld.clock.timeS = timeS;
+    simWorld.tick = (simWorld.tick + 1) | 0;
+    stepFauna(simWorld, dtS);
 
-    const sAbs = floorMod(absS(pos), spec.circumferenceM);
-    lightAtInto(spec, sAbs, pos.u, timeS, lightSample);
-    const daylight = clamp01(
-      Number.isFinite(lightSample.sunDirLocal[2])
-        ? lightSample.sunDirLocal[2] * lightSample.sunVisible
-        : 0.75,
-    );
-    const submerged = probeFaunaSubmerged(activeSim.ctx, pos);
+    const state = getFaunaState(simWorld);
+    if (!state?.catalog) return lastSnapshot;
+    if (lastCatalog !== state.catalog) {
+      lastCatalog = state.catalog;
+      cachedRenderSpecs = buildRenderSpecs(state.catalog);
+    }
 
-    const creatures = activeSim.creatures;
-    const species = activeSim.catalog.species;
+    const daylight = clamp01(Number.isFinite(state.sunDotUp) ? state.sunDotUp : 0.75);
+    const submerged = pos.h < activeCtx.waterLevelM - 0.5;
+
+    const creatures = state.creatures;
+    const species = state.catalog.species;
     let gliderCount = 0;
     let grazerCount = 0;
     let burrowerCount = 0;
@@ -243,7 +276,7 @@ export function attachFaunaExperience(
     let herdPanSum = 0;
     const C = spec.circumferenceM;
 
-    for (let i = 0; i < creatures.count; i++) {
+    for (let i = 0; i < state.creatureCount; i++) {
       const sp = species[creatures.speciesId[i] as number];
       if (!sp) continue;
       creaturePos.ts0 = creatures.ts0[i] as number;
@@ -287,7 +320,7 @@ export function attachFaunaExperience(
     const audioFrame = audio.updateWorldState(audioInput as FaunaWorldAudioInput, nowMs());
 
     if (sender) {
-      const batch = packer.pack(rk, creatures.count, creatures, activeSim.speciesRenderSpecs);
+      const batch = packer.pack(rk, state.creatureCount, creatures, cachedRenderSpecs);
       sender.send(batch);
     }
 
@@ -295,7 +328,7 @@ export function attachFaunaExperience(
       active: true,
       ringKey: rk,
       speciesCount: species.length,
-      creatureCount: creatures.count,
+      creatureCount: state.creatureCount,
       gliderCount,
       grazerCount,
       burrowerCount,
@@ -313,7 +346,6 @@ export function attachFaunaExperience(
     return snapshot;
   };
 
-  // Run first tick cleanly so `?flags=fauna` populates immediately, then tick at steady cadence.
   stepNow();
   const timerId = win ? win.setInterval(stepNow, intervalMs) : setInterval(stepNow, intervalMs);
 
@@ -323,10 +355,10 @@ export function attachFaunaExperience(
     },
     stepNow,
     triggerScatter(radiusM = 80): number {
-      if (stopped || !sim) return 0;
+      if (stopped) return 0;
       const pos = app.readCurrentView?.()?.pos ?? app.readLiveView?.()?.pos;
       if (!isFinitePos(pos)) return 0;
-      return sim.scatter(pos, radiusM);
+      return triggerFaunaScatter(simWorld, pos, radiusM);
     },
     unlockAudio(): void {
       if (!stopped) handleUnlock();
