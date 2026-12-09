@@ -1,0 +1,451 @@
+// Auto-discovered OBB glyph inscription decal pass (`?flags=lore-decoder`, order 255, #1347).
+// Zero allocations inside `encode()`, TAA dynamic-resolution safe, and zero-draw skip when empty.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import { buildFallbackGlyphScript, rasterizeGlyphAtlasInto } from './atlas.ts';
+import { createInscriptionPackScratch, packVisibleInscriptionsInto } from './batch.ts';
+import inscriptionsBodyWgsl from './inscriptions.wgsl?raw';
+import {
+  GLYPH_ATLAS_HEIGHT,
+  GLYPH_ATLAS_WIDTH,
+  INSCRIPTION_DRAW_DISTANCE_M,
+  INSCRIPTION_FADE_START_M,
+  INSCRIPTION_INSTANCE_BYTES,
+  INSCRIPTIONS_FLAG,
+  INSCRIPTIONS_PASS_ORDER,
+  type InscriptionPassStats,
+  type InscriptionRenderItem,
+  type LoreConceptId,
+  MAX_VISIBLE_INSCRIPTIONS,
+  type RingHistoryRenderSpec,
+} from './types.ts';
+
+/** Feature flag gating procedural builders' inscriptions (`?flags=lore-decoder`). */
+export const flag = INSCRIPTIONS_FLAG;
+
+/** Full composed WGSL shader source. */
+export const INSCRIPTIONS_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  DEPTH_RECONSTRUCT_WGSL,
+  OCTAHEDRAL_WGSL,
+  SKY_LIGHT_WGSL,
+  inscriptionsBodyWgsl,
+);
+
+const CUBE_VERTEX_COUNT = 36;
+const PARAMS_BYTES = 16;
+const STORAGE_BYTES = MAX_VISIBLE_INSCRIPTIONS * INSCRIPTION_INSTANCE_BYTES;
+
+export class InscriptionPass implements RenderPass {
+  readonly name = 'inscriptions';
+  readonly order = INSCRIPTIONS_PASS_ORDER;
+
+  readonly stats: InscriptionPassStats = {
+    lastVisibleCount: 0,
+    lastDrawCalls: 0,
+    lastAtlasBakes: 0,
+    lastBindGroupRebuilds: 0,
+  };
+
+  #initToken = 0;
+  #destroyed = false;
+  #device: GPUDevice | null = null;
+  #ring: RingSpec | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #decalBuffer: GPUBuffer | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #atlasTex: GPUTexture | null = null;
+  #atlasView: GPUTextureView | null = null;
+  #atlasSampler: GPUSampler | null = null;
+  #fallbackNrTex: GPUTexture | null = null;
+  #fallbackNrView: GPUTextureView | null = null;
+
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #boundNrView: GPUTextureView | null = null;
+  #lastHasNr = -1;
+
+  #items: readonly InscriptionRenderItem[] = [];
+  #customHistory: RingHistoryRenderSpec | null = null;
+  #atlasDirty = true;
+  #reducedMotion = false;
+  readonly #decodedConcepts = new Set<string>();
+
+  readonly #atlasBytes = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
+  readonly #scratch = createInscriptionPackScratch(MAX_VISIBLE_INSCRIPTIONS);
+  readonly #paramsData = new Float32Array(4);
+  readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'inscriptions',
+    colorAttachments: [this.#colorAttachment],
+  };
+
+  /** Sets `worldgen-lore` `RingHistory` script glyphs (or null to use `ring.seed` fallback). */
+  setRingHistory(history: RingHistoryRenderSpec | null): void {
+    this.#customHistory = history;
+    this.#atlasDirty = true;
+  }
+
+  /** Updates active inscription plaques near the player (accepts `SiteInscription[]` directly). */
+  setInscriptions(items: readonly InscriptionRenderItem[]): void {
+    this.#items = items;
+  }
+
+  /** Marks which of the 24 concepts have been decoded so their chisel inlay glows subtly. */
+  setDecodedConcepts(concepts: Iterable<LoreConceptId | string>): void {
+    this.#decodedConcepts.clear();
+    for (const c of concepts) this.#decodedConcepts.add(c);
+  }
+
+  /** Freezes decoded inlay breathing when `prefers-reduced-motion` is enabled. */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = reduced;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    const token = ++this.#initToken;
+    this.#ring = ring;
+    this.#atlasDirty = true;
+
+    let decalBuffer: GPUBuffer | null = null;
+    let paramsBuffer: GPUBuffer | null = null;
+    let atlasTex: GPUTexture | null = null;
+    let fallbackNrTex: GPUTexture | null = null;
+
+    try {
+      const mod = device.createShaderModule({
+        label: 'inscriptions',
+        code: INSCRIPTIONS_SHADER_WGSL,
+      });
+
+      const layout = device.createBindGroupLayout({
+        label: 'inscriptions',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'read-only-storage' },
+          },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+          {
+            binding: 3,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'unfilterable-float' },
+          },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        ],
+      });
+
+      const pipeline = await device.createRenderPipelineAsync({
+        label: 'inscriptions',
+        layout: device.createPipelineLayout({
+          label: 'inscriptions',
+          bindGroupLayouts: [layout],
+        }),
+        vertex: { module: mod, entryPoint: 'vs' },
+        fragment: {
+          module: mod,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'src-alpha',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+              },
+            },
+          ],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          frontFace: 'ccw',
+          cullMode: 'front',
+        },
+      });
+
+      decalBuffer = device.createBuffer({
+        label: 'inscriptions-decals',
+        size: STORAGE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+
+      paramsBuffer = device.createBuffer({
+        label: 'inscriptions-params',
+        size: PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+
+      atlasTex = device.createTexture({
+        label: 'inscriptions-glyph-atlas',
+        size: [GLYPH_ATLAS_WIDTH, GLYPH_ATLAS_HEIGHT],
+        format: 'r8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      const atlasView = atlasTex.createView();
+
+      fallbackNrTex = device.createTexture({
+        label: 'inscriptions-fallback-nr',
+        size: [1, 1],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      device.queue.writeTexture(
+        { texture: fallbackNrTex },
+        new Uint8Array([0, 0, 0, 0]),
+        { bytesPerRow: 4 },
+        [1, 1],
+      );
+      const fallbackNrView = fallbackNrTex.createView();
+
+      const atlasSampler = device.createSampler({
+        label: 'inscriptions-sampler',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+
+      if (this.#initToken !== token || this.#destroyed) {
+        decalBuffer.destroy();
+        paramsBuffer.destroy();
+        atlasTex.destroy();
+        fallbackNrTex.destroy();
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#decalBuffer = decalBuffer;
+      this.#paramsBuffer = paramsBuffer;
+      this.#atlasTex = atlasTex;
+      this.#atlasView = atlasView;
+      this.#atlasSampler = atlasSampler;
+      this.#fallbackNrTex = fallbackNrTex;
+      this.#fallbackNrView = fallbackNrView;
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+      this.#boundDepthView = null;
+      this.#boundNrView = null;
+      this.#lastHasNr = -1;
+    } catch (err) {
+      try {
+        decalBuffer?.destroy();
+      } catch {}
+      try {
+        paramsBuffer?.destroy();
+      } catch {}
+      try {
+        atlasTex?.destroy();
+      } catch {}
+      try {
+        fallbackNrTex?.destroy();
+      } catch {}
+      throw err;
+    }
+  }
+
+  setRing(ring: RingSpec): void {
+    if (this.#ring?.seed !== ring.seed) {
+      this.#atlasDirty = true;
+    }
+    this.#ring = ring;
+  }
+
+  #uploadAtlasIfDirty(): void {
+    if (!this.#atlasDirty || !this.#device || !this.#atlasTex || !this.#ring) return;
+    const spec = this.#customHistory ?? buildFallbackGlyphScript(this.#ring.seed);
+    rasterizeGlyphAtlasInto(spec.glyphs, this.#atlasBytes);
+    this.#device.queue.writeTexture(
+      { texture: this.#atlasTex },
+      this.#atlasBytes,
+      { bytesPerRow: GLYPH_ATLAS_WIDTH },
+      [GLYPH_ATLAS_WIDTH, GLYPH_ATLAS_HEIGHT],
+    );
+    this.#atlasDirty = false;
+    this.stats.lastAtlasBakes++;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+
+    if (
+      this.#destroyed ||
+      !this.#device ||
+      !this.#pipeline ||
+      !this.#layout ||
+      !this.#decalBuffer ||
+      !this.#paramsBuffer ||
+      !this.#atlasView ||
+      !this.#atlasSampler ||
+      !this.#fallbackNrView ||
+      !this.#ring ||
+      this.#items.length === 0
+    ) {
+      return;
+    }
+
+    if (
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width < 1 ||
+      ctx.height < 1
+    ) {
+      return;
+    }
+
+    this.#camPos.ts0 = ctx.view.ts0;
+    this.#camPos.s = ctx.view.s;
+    this.#camPos.u = ctx.view.u;
+    this.#camPos.h = ctx.view.h;
+
+    const motionScale = this.#reducedMotion ? 0 : 1;
+    const visible = packVisibleInscriptionsInto(
+      this.#items,
+      this.#camPos,
+      this.#ring.circumferenceM,
+      this.#decodedConcepts,
+      this.#scratch,
+      motionScale,
+    );
+    if (visible === 0) return;
+
+    this.#uploadAtlasIfDirty();
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const nrView = hifiCtx.targets?.views.normalRoughness ?? null;
+    const activeNrView = nrView ?? this.#fallbackNrView;
+    const hasNr = nrView !== null ? 1 : 0;
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView ||
+      this.#boundNrView !== activeNrView
+    ) {
+      this.#bindGroup = this.#device.createBindGroup({
+        label: 'inscriptions',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: this.#decalBuffer } },
+          { binding: 2, resource: ctx.depthView },
+          { binding: 3, resource: activeNrView },
+          { binding: 4, resource: this.#atlasView },
+          { binding: 5, resource: this.#atlasSampler },
+          { binding: 6, resource: { buffer: this.#paramsBuffer } },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+      this.#boundNrView = activeNrView;
+      this.stats.lastBindGroupRebuilds++;
+    }
+
+    this.#device.queue.writeBuffer(
+      this.#decalBuffer,
+      0,
+      this.#scratch.instanceData.buffer,
+      this.#scratch.instanceData.byteOffset,
+      visible * INSCRIPTION_INSTANCE_BYTES,
+    );
+
+    if (
+      this.#lastHasNr !== hasNr ||
+      this.#paramsData[1] !== visible ||
+      this.#paramsData[2] !== INSCRIPTION_FADE_START_M ||
+      this.#paramsData[3] !== INSCRIPTION_DRAW_DISTANCE_M
+    ) {
+      this.#paramsData[0] = hasNr;
+      this.#paramsData[1] = visible;
+      this.#paramsData[2] = INSCRIPTION_FADE_START_M;
+      this.#paramsData[3] = INSCRIPTION_DRAW_DISTANCE_M;
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      this.#lastHasNr = hasNr;
+    }
+
+    this.#colorAttachment.view = ctx.colorView;
+    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    try {
+      pass.setPipeline(this.#pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
+    } finally {
+      pass.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    }
+
+    this.stats.lastVisibleCount = visible;
+    this.stats.lastDrawCalls = 1;
+  }
+
+  destroy(): void {
+    this.#initToken++;
+    this.#destroyed = true;
+    try {
+      this.#decalBuffer?.destroy();
+    } catch {}
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {}
+    try {
+      this.#atlasTex?.destroy();
+    } catch {}
+    try {
+      this.#fallbackNrTex?.destroy();
+    } catch {}
+    this.#decalBuffer = null;
+    this.#paramsBuffer = null;
+    this.#atlasTex = null;
+    this.#atlasView = null;
+    this.#atlasSampler = null;
+    this.#fallbackNrTex = null;
+    this.#fallbackNrView = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#boundNrView = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#device = null;
+    this.#lastHasNr = -1;
+  }
+}
+
+const createInscriptionPass: RenderPassFactory = () => new InscriptionPass();
+
+export default createInscriptionPass;
