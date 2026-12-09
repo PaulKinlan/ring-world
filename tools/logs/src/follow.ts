@@ -31,9 +31,14 @@ export interface FollowLine {
 }
 
 export const DEFAULT_LOG_DIR = join(REPO_ROOT, '.logs');
+const TABLE_SET = new Set<string>(TABLES);
+const MAX_DATE_MS = 8.64e15;
 
 /** `.logs/2026-12-08.jsonl`, by the UTC date of `ms`. */
 export function logFile(dir: string, ms: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) {
+    throw new RangeError(`logFile: ms must be a valid epoch ms, got ${String(ms)}`);
+  }
   return join(dir, `${new Date(ms).toISOString().slice(0, 10)}.jsonl`);
 }
 
@@ -66,12 +71,18 @@ export class Follower {
     if (!Number.isFinite(from)) {
       throw new RangeError(`Follower: from must be a finite epoch ms, got ${String(from)}`);
     }
+    if (!Array.isArray(tables)) {
+      throw new RangeError('Follower: tables must be an array');
+    }
     this.db = db;
     this.tables = tables;
     this.session = session;
     this.from = from;
     this.errorCursor = from;
     for (const t of tables) {
+      if (!TABLE_SET.has(t)) {
+        throw new RangeError(`Follower: unknown table "${String(t)}"`);
+      }
       if (t === 'errors') continue;
       // Start just before the first row received since `from`, or after the last row.
       const first = db
@@ -102,8 +113,10 @@ export class Follower {
         )
         .all(cursor, this.from, ...sessionParam, BATCH) as Record<string, unknown>[];
       for (const { _rowid, ...row } of rows) {
-        cursor = _rowid as number;
-        out.push({ table: t, ...row });
+        if (typeof _rowid === 'number' && Number.isFinite(_rowid)) {
+          cursor = _rowid;
+        }
+        out.push({ ...row, table: t });
       }
       this.rowCursor.set(t, cursor);
     }
@@ -116,14 +129,14 @@ export class Follower {
       .all(this.errorCursor - ERROR_LOOKBACK_MS, ...sessionParam) as Record<string, unknown>[];
     let newest = this.errorCursor;
     for (const row of rows) {
-      const at = row.last_seen as number;
-      if (at < this.from) continue;
+      const at = row.last_seen;
+      if (typeof at !== 'number' || !Number.isFinite(at) || at < this.from) continue;
       // An error row keeps its id while its count grows: key by id and count.
-      const key = `${row.id}:${row.count}`;
+      const key = `${String(row.id ?? '')}:${String(row.count ?? '')}`;
       if (this.errorSeen.has(key)) continue;
       this.errorSeen.set(key, at);
       newest = Math.max(newest, at);
-      out.push({ table: 'errors', ...row });
+      out.push({ ...row, table: 'errors' });
     }
     this.errorCursor = newest;
     const forget = newest - 2 * ERROR_LOOKBACK_MS;
@@ -134,7 +147,7 @@ export class Follower {
 /** Appends lines to the day's file, creating `.logs/` if needed. */
 export function appendLines(dir: string, lines: FollowLine[], now = Date.now()): string {
   const file = logFile(dir, now);
-  if (lines.length === 0) return file;
+  if (!Array.isArray(lines) || lines.length === 0) return file;
   mkdirSync(dir, { recursive: true });
   appendFileSync(file, `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
   return file;

@@ -106,7 +106,6 @@ export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): bool
     try {
       if (
         doc.querySelector('.aw-ui.aw-clean') !== null ||
-        doc.querySelector('.aw-ui[hidden]') !== null ||
         doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
       ) {
         return true;

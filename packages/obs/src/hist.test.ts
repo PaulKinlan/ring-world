@@ -76,5 +76,11 @@ describe('Hist', () => {
     expect(h.percentile(Number.NaN)).toBe(0);
     expect(h.percentile(-0.5)).toBe(h.percentile(0));
     expect(h.percentile(1.5)).toBe(4);
+
+    // Huge extreme values keep percentile finite and <= max.
+    const huge = new Hist('huge');
+    huge.add(1e308);
+    expect(Number.isFinite(huge.percentile(0.5))).toBe(true);
+    expect(huge.percentile(1)).toBeLessThanOrEqual(1e308);
   });
 });

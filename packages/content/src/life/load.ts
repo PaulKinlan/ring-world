@@ -56,7 +56,11 @@ function rangeOk(r: Range | undefined): boolean {
  * with a precomputed `provinceStyleId -> species indices` map. Does not validate.
  */
 export function loadPlantSpecies(modules: JsonModules): LoadedPlantSpecies {
-  const files: Loaded<PlantSpecies>[] = Object.entries(modules)
+  const entries =
+    modules && typeof modules === 'object' && !Array.isArray(modules)
+      ? Object.entries(modules)
+      : [];
+  const files: Loaded<PlantSpecies>[] = entries
     .map(([file, mod]) => {
       const raw = unwrap(mod);
       if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -110,6 +114,10 @@ export function validatePlantSpecies(
 ): ContentIssue[] {
   const issues: ContentIssue[] = [];
   const add = (file: string, message: string) => issues.push({ file, message });
+  if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.files)) {
+    add('life/', 'loaded plant species missing');
+    return issues;
+  }
 
   // 1. JSON Schema checks.
   for (const { file, data } of loaded.files) {
@@ -129,12 +137,14 @@ export function validatePlantSpecies(
   }
 
   // 3. Semantic & cross-reference checks.
+  const refStyles = Array.isArray(refs?.provinceStyles) ? refs.provinceStyles : [];
+  const refMaterials = Array.isArray(refs?.materials) ? refs.materials : [];
   const validStyles = new Set<string>();
-  for (const p of refs.provinceStyles) {
+  for (const p of refStyles) {
     if (typeof p === 'object' && p !== null && typeof p.id === 'string') validStyles.add(p.id);
   }
   const validMaterials = new Set<string>();
-  for (const m of refs.materials) {
+  for (const m of refMaterials) {
     if (typeof m === 'object' && m !== null && typeof m.key === 'string') validMaterials.add(m.key);
   }
   const treeCountByStyle = new Map<string, number>();
@@ -192,7 +202,7 @@ export function validatePlantSpecies(
   }
 
   // 4. Every province style needs at least two trees and one ground cover.
-  for (const ps of refs.provinceStyles) {
+  for (const ps of refStyles) {
     if (typeof ps !== 'object' || ps === null || typeof ps.id !== 'string') continue;
     const trees = treeCountByStyle.get(ps.id) ?? 0;
     const covers = coverCountByStyle.get(ps.id) ?? 0;

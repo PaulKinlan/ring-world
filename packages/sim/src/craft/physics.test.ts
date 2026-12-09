@@ -7,6 +7,7 @@ import {
   ringGravityMps2,
   ringOmegaRadS,
   rotatingFrameAccel,
+  safeGravityG,
 } from './physics.ts';
 import { AIR_THICKNESS_1G_M, MIN_AXIS_CLEARANCE_M } from './tuning.ts';
 
@@ -137,5 +138,22 @@ describe('craft physics — ring gravity, spin omega, atmosphere, rotating-frame
     rotatingFrameAccel(R, omega, R + 500, 0, 0, out);
     expect(Number.isFinite(out.aH)).toBe(true);
     expect(out.aH).toBeCloseTo(-omega * omega * MIN_AXIS_CLEARANCE_M, 10);
+  });
+
+  it('guards nullish ring and out parameters cleanly', () => {
+    expect(safeGravityG(null)).toBe(1);
+    expect(ringGravityMps2(null)).toBeCloseTo(STANDARD_GRAVITY_MPS2, 10);
+    expect(ringOmegaRadS(null)).toBe(0);
+    expect(craftAirThicknessM(null)).toBeGreaterThan(0);
+    expect(airDensityAt(null, 0)).toBe(0);
+    const out = rotatingFrameAccel(
+      1e6,
+      0.003,
+      0,
+      0,
+      0,
+      null as unknown as { aS: number; aU: number; aH: number },
+    );
+    expect(Number.isFinite(out.aH)).toBe(true);
   });
 });

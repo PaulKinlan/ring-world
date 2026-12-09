@@ -160,5 +160,34 @@ describe('micro-life deterministic config (#192 PR 2)', () => {
     for (let i = 0; i < buf.length; i++) {
       expect(Number.isFinite(buf[i])).toBe(true);
     }
+
+    // Strict [0, 1) wrap on tiny negative & negative exact multiples (never 1.0 or -0), plus nullish/negative uniform guards.
+    computeCameraWrapInto(-1e-17, -MICRO_LIFE_BOX_XY_M, -MICRO_LIFE_BOX_Z_M, wrap);
+    expect(wrap.sFrac).toBe(0);
+    expect(Object.is(wrap.sFrac, -0)).toBe(false);
+    expect(wrap.uFrac).toBe(0);
+    expect(Object.is(wrap.uFrac, -0)).toBe(false);
+    expect(wrap.hFrac).toBe(0);
+    expect(Object.is(wrap.hFrac, -0)).toBe(false);
+
+    computeMicroLifeBlendInto(null as unknown as typeof ring, 0.9, 1, 0.5, blend);
+    expect(blend).toEqual({ pollenGain: 0, fireflyGain: 0, debrisGain: 0, coolTint: 0 });
+
+    packMicroLifeUniforms(
+      buf,
+      null as unknown as typeof wrap,
+      0,
+      0,
+      0,
+      Number.NaN,
+      null as unknown as typeof blend,
+      [-2, Number.NaN, 1],
+      null as unknown as readonly [number, number, number],
+    );
+    for (let i = 0; i < buf.length; i++) {
+      expect(Number.isFinite(buf[i]), `buf[${i}]`).toBe(true);
+    }
+    expect(buf[24]).toBe(0);
+    expect(buf[25]).toBe(1);
   });
 });

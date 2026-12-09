@@ -14,6 +14,9 @@
 export const CPU_REF_BASELINE_MS = 4;
 /** The most a slow or busy machine may stretch a limit. */
 export const MAX_RUNNER_FACTOR = 6;
+const MAX_BUDGET_ROUNDS = 10_000;
+const MAX_BUDGET_WARMUPS = 1_000;
+const MAX_BUDGET_PAUSE_MS = 60_000;
 
 const CPU_REF_ITERS = 400_000;
 let cpuRefSink = 0;
@@ -60,18 +63,24 @@ export async function measureBudget(
   fn: () => unknown,
   options: MeasureBudgetOptions = {},
 ): Promise<BudgetMeasurement> {
+  if (typeof fn !== 'function') {
+    throw new TypeError('measureBudget: expected callback function');
+  }
   const opts = options && typeof options === 'object' ? options : {};
+  const rawRounds = opts.rounds;
   const rounds =
-    typeof opts.rounds === 'number' && Number.isFinite(opts.rounds)
-      ? Math.max(1, Math.floor(opts.rounds))
+    typeof rawRounds === 'number' && Number.isFinite(rawRounds)
+      ? Math.min(MAX_BUDGET_ROUNDS, Math.max(1, Math.floor(rawRounds)))
       : 5;
+  const rawWarmups = opts.warmups;
   const warmups =
-    typeof opts.warmups === 'number' && Number.isFinite(opts.warmups)
-      ? Math.max(0, Math.floor(opts.warmups))
+    typeof rawWarmups === 'number' && Number.isFinite(rawWarmups)
+      ? Math.min(MAX_BUDGET_WARMUPS, Math.max(0, Math.floor(rawWarmups)))
       : 1;
+  const rawPauseMs = opts.pauseMs;
   const pauseMs =
-    typeof opts.pauseMs === 'number' && Number.isFinite(opts.pauseMs)
-      ? Math.max(0, opts.pauseMs)
+    typeof rawPauseMs === 'number' && Number.isFinite(rawPauseMs) && rawPauseMs >= 0
+      ? Math.min(MAX_BUDGET_PAUSE_MS, rawPauseMs)
       : 50;
   const now = typeof opts.now === 'function' ? opts.now : () => performance.now();
   const cpuRef = typeof opts.cpuRef === 'function' ? opts.cpuRef : runCpuRef;
@@ -98,8 +107,11 @@ export async function measureBudget(
     const t1 = now();
     cpuRef();
     const t2 = now();
-    const rawMs = t1 - t0;
-    const ms = Number.isFinite(rawMs) && rawMs >= 0 ? rawMs : 0;
+    const ms = t1 - t0;
+    if (!Number.isFinite(t0) || !Number.isFinite(t1) || !Number.isFinite(ms) || ms < 0) {
+      // Skip a glitched round (backward or NaN clock) so a later valid round can win.
+      continue;
+    }
     const rawRefMs = t2 - t1;
     const refMs = Number.isFinite(rawRefMs) && rawRefMs >= 0 ? rawRefMs : 0;
     const runnerFactor = Math.min(MAX_RUNNER_FACTOR, Math.max(1, refMs / CPU_REF_BASELINE_MS));
@@ -108,5 +120,10 @@ export async function measureBudget(
     if (normalisedMs < best.normalisedMs) best = { ms, normalisedMs, runnerFactor };
   }
   if (!Number.isFinite(cpuRefSink)) cpuRefSink = 0;
+  if (!Number.isFinite(bestMs)) {
+    // Every round had an unusable clock reading: report a finite zero rather than
+    // Infinity or NaN (#1981).
+    return { ms: 0, normalisedMs: 0, runnerFactor: 1 };
+  }
   return { ...best, ms: bestMs };
 }

@@ -190,7 +190,7 @@ function matchesModuleSignature(
  * signature are ignored so they cannot poison lazy instantiation.
  */
 export function seedDetmathWasmModules(modules: Partial<DetmathWasmModules>): void {
-  if (!modules || typeof modules !== 'object') return;
+  if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return;
   if (elemModule === null && matchesModuleSignature(modules.elem, ELEM_EXPORTS)) {
     elemModule = modules.elem;
   }
@@ -379,7 +379,13 @@ function runBinaryBatch(
 }
 
 function resolveUnaryOut(xs: Float64Array, out: Float64Array | undefined): Float64Array {
+  if (!(xs instanceof Float64Array)) {
+    throw new RangeError('detmath batch input must be a Float64Array');
+  }
   if (out !== undefined) {
+    if (!(out instanceof Float64Array)) {
+      throw new RangeError('detmath batch output must be a Float64Array');
+    }
     if (out.length < xs.length) {
       throw new RangeError(`output buffer length ${out.length} < input length ${xs.length}`);
     }
@@ -393,10 +399,16 @@ function resolveBinaryOut(
   b: Float64Array,
   out: Float64Array | undefined,
 ): Float64Array {
+  if (!(a instanceof Float64Array) || !(b instanceof Float64Array)) {
+    throw new RangeError('detmath batch inputs must be Float64Arrays');
+  }
   if (a.length !== b.length) {
     throw new RangeError(`input buffer lengths differ (${a.length} !== ${b.length})`);
   }
   if (out !== undefined) {
+    if (!(out instanceof Float64Array)) {
+      throw new RangeError('detmath batch output must be a Float64Array');
+    }
     if (out.length < a.length) {
       throw new RangeError(`output buffer length ${out.length} < input length ${a.length}`);
     }

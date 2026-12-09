@@ -674,7 +674,7 @@ describe('notable features (worldgen)', () => {
         () => {
           sectorFeatures(wCtxs[runIdx++] as ReturnType<typeof ringContext>, targetI, targetJ);
         },
-        { rounds, warmups },
+        { rounds, warmups, pauseMs: 5 },
       );
 
       const coldCtx = ringContext(spec);
@@ -705,7 +705,7 @@ describe('notable features (worldgen)', () => {
           sink += res.length;
         }
       },
-      { rounds: 4, warmups: 1 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
     const bestUs = (lookupM.ms * 1000) / iters;
     const normUs = (lookupM.normalisedMs * 1000) / iters;
