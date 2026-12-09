@@ -147,8 +147,9 @@ export const PRESETS: Record<PresetName, Preset> = {
 
 /** Applies `--categories a,b,-c`: adds `a` and `b`, removes `c`. */
 export function withCategories(base: readonly string[], spec: string | undefined): string[] {
-  if (!spec) return [...base];
-  const out = new Set(base);
+  const safeBase = Array.isArray(base) ? base : [];
+  if (typeof spec !== 'string' || !spec) return [...safeBase];
+  const out = new Set(safeBase);
   for (const raw of spec.split(',')) {
     const c = raw.trim();
     if (!c) continue;
@@ -159,5 +160,5 @@ export function withCategories(base: readonly string[], spec: string | undefined
 }
 
 export function isPreset(s: string): s is PresetName {
-  return Object.hasOwn(PRESETS, s);
+  return typeof s === 'string' && Object.hasOwn(PRESETS, s);
 }
