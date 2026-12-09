@@ -8,17 +8,31 @@ import { computeSisterRings } from './schedule.ts';
 const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
 
-function makeMockGpu(options: { failCreatePipeline?: boolean; throwOnDraw?: boolean } = {}) {
+function makeMockGpu(
+  options: {
+    failCreatePipeline?: boolean;
+    throwOnDraw?: boolean;
+    deferAsyncPipeline?: boolean;
+  } = {},
+) {
   const destroyed: string[] = [];
   const draws: Array<{ vertexCount: number; instanceCount?: number }> = [];
+  const viewports: Array<[number, number, number, number, number, number]> = [];
   const scissors: Array<[number, number, number, number]> = [];
+  const passDescs: GPURenderPassDescriptor[] = [];
   const writes: Float32Array[] = [];
   let passBegins = 0;
   let passEnds = 0;
   let sharedEnds = 0;
+  let resolveAsync: ((pipeline: GPURenderPipeline) => void) | null = null;
 
   const makePassEncoder = (isShared: boolean) =>
     ({
+      setViewport: vi.fn(
+        (x: number, y: number, w: number, h: number, minD: number, maxD: number) => {
+          viewports.push([x, y, w, h, minD, maxD]);
+        },
+      ),
       setScissorRect: vi.fn((x: number, y: number, w: number, h: number) => {
         scissors.push([x, y, w, h]);
       }),
@@ -45,6 +59,17 @@ function makeMockGpu(options: { failCreatePipeline?: boolean; throwOnDraw?: bool
         throw new Error('mock pipeline failure');
       }
       return {} as GPURenderPipeline;
+    }),
+    createRenderPipelineAsync: vi.fn(() => {
+      if (options.failCreatePipeline) {
+        return Promise.reject(new Error('mock pipeline failure'));
+      }
+      if (options.deferAsyncPipeline) {
+        return new Promise<GPURenderPipeline>((resolve) => {
+          resolveAsync = resolve;
+        });
+      }
+      return Promise.resolve({} as GPURenderPipeline);
     }),
     createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
     createBuffer: vi.fn((desc: { label?: string }) => ({
@@ -75,13 +100,16 @@ function makeMockGpu(options: { failCreatePipeline?: boolean; throwOnDraw?: bool
       fovRad?: number;
       width?: number;
       height?: number;
+      internalWidth?: number;
+      internalHeight?: number;
       sharedHasDepth?: boolean;
       useShared?: boolean;
     } = {},
   ) => {
     const sharedEncoder = makePassEncoder(true);
     const encoder = {
-      beginRenderPass: vi.fn(() => {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        passDescs.push(desc);
         passBegins++;
         return makePassEncoder(false);
       }),
@@ -94,6 +122,14 @@ function makeMockGpu(options: { failCreatePipeline?: boolean; throwOnDraw?: bool
       depthView: {} as GPUTextureView,
       width: overrides.width ?? 1920,
       height: overrides.height ?? 1080,
+      ...(overrides.internalWidth !== undefined || overrides.internalHeight !== undefined
+        ? {
+            targets: {
+              internalWidth: overrides.internalWidth ?? overrides.width ?? 1920,
+              internalHeight: overrides.internalHeight ?? overrides.height ?? 1080,
+            },
+          }
+        : {}),
       quality: 'high',
       timeS: 10,
       dtS: 1 / 60,
@@ -126,8 +162,11 @@ function makeMockGpu(options: { failCreatePipeline?: boolean; throwOnDraw?: bool
     device,
     destroyed,
     draws,
+    viewports,
     scissors,
+    passDescs,
     writes,
+    finishAsyncPipeline: () => resolveAsync?.({} as GPURenderPipeline),
     getPassCounts: () => ({ passBegins, passEnds, sharedEnds }),
     makeCtx,
   };
@@ -288,17 +327,58 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
     expect(gpu.getPassCounts()).toEqual({ passBegins: 1, passEnds: 1, sharedEnds: 0 });
   });
 
-  it('destroys created uniform buffer and ignores encode when init fails during pipeline creation', async () => {
-    const gpu = makeMockGpu({ failCreatePipeline: true });
+  it('avoids leaking uniform buffer on pipeline failure, cancels stale async init, clamps dynres viewport/scissor, and clears standalone views (#1305)', async () => {
+    const gpuFail = makeMockGpu({ failCreatePipeline: true });
     const pass = new SkyDelightersPass();
     const ring = squaresRing();
-    await expect(pass.init(gpu.device, ring)).rejects.toThrow('mock pipeline failure');
-    expect(gpu.destroyed).toContain('sky-delighters-uniforms');
+    await expect(pass.init(gpuFail.device, ring)).rejects.toThrow('mock pipeline failure');
+    expect(gpuFail.device.createBuffer).not.toHaveBeenCalled();
+    expect(gpuFail.destroyed).toEqual([]);
 
     pass.setDebugOverride({ nightGain: 1, sunVisible: 0.2 });
-    pass.encode(gpu.makeCtx().ctx);
-    expect(gpu.writes.length).toBe(0);
-    expect(gpu.draws.length).toBe(0);
+    pass.encode(gpuFail.makeCtx().ctx);
+    expect(gpuFail.writes.length).toBe(0);
+    expect(gpuFail.draws.length).toBe(0);
+
+    // Mid-init destroy() cancels stale async pipeline completion without allocating paramsBuffer.
+    const gpuSlow = makeMockGpu({ deferAsyncPipeline: true });
+    const pending = pass.init(gpuSlow.device, ring);
+    pass.destroy();
+    gpuSlow.finishAsyncPipeline();
+    await pending;
+    expect(gpuSlow.device.createBuffer).not.toHaveBeenCalled();
+
+    // Coalesced sharedColorPass under 2x TAA dynres sizes viewport & scissor from targets.internalWidth/Height.
+    const gpuDyn = makeMockGpu();
+    await pass.init(gpuDyn.device, ring);
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.2 });
+    pass.encode(
+      gpuDyn.makeCtx({
+        width: 1920,
+        height: 1080,
+        internalWidth: 960,
+        internalHeight: 540,
+        useShared: true,
+        sharedHasDepth: true,
+      }).ctx,
+    );
+    expect(gpuDyn.viewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+    expect(gpuDyn.scissors.length).toBeGreaterThan(0);
+    for (const [x, y, w, h] of gpuDyn.scissors) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(x + w).toBeLessThanOrEqual(960);
+      expect(y + h).toBeLessThanOrEqual(540);
+    }
+    expect(gpuDyn.scissors.at(-1)).toEqual([0, 0, 960, 540]);
+
+    // Standalone pass clears #color.view and #depth.view in finally.
+    pass.encode(gpuDyn.makeCtx({ useShared: false }).ctx);
+    const desc = gpuDyn.passDescs.at(-1);
+    const colors = Array.from(desc?.colorAttachments ?? []);
+    expect(colors[0]?.view).toBeUndefined();
+    expect(desc?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
   });
 
   it('avoids WGSL pow(<0, 2.0) NaN hazard in evalCoronaQuad and 0*Inf in fs normalize', () => {

@@ -112,6 +112,7 @@ export class SkyDelightersPass implements RenderPass {
   #ring: RingSpec | null = null;
   #sisters: readonly SisterRingSpec[] = [];
   #override: SkyDelightersDebugOverride | null = null;
+  #initToken = 0;
   #destroyed = false;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
@@ -147,11 +148,12 @@ export class SkyDelightersPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
+    const token = ++this.#initToken;
     this.#destroyed = false;
-    this.#device = device;
     this.#ring = ring;
     this.#sisters = computeSisterRings(ring.seed);
 
+    let paramsBuffer: GPUBuffer | null = null;
     try {
       const module = device.createShaderModule({
         label: 'sky-delighters',
@@ -172,13 +174,7 @@ export class SkyDelightersPass implements RenderPass {
           },
         ],
       });
-      this.#layout = layout;
-      this.#paramsBuffer = device.createBuffer({
-        label: 'sky-delighters-uniforms',
-        size: UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      this.#pipeline = device.createRenderPipeline({
+      const desc: GPURenderPipelineDescriptor = {
         label: 'sky-delighters',
         layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
         vertex: { module, entryPoint: 'vs' },
@@ -201,9 +197,31 @@ export class SkyDelightersPass implements RenderPass {
           depthWriteEnabled: false,
           depthCompare: 'equal',
         },
+      };
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(desc)
+          : device.createRenderPipeline(desc);
+
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      paramsBuffer = device.createBuffer({
+        label: 'sky-delighters-uniforms',
+        size: UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#paramsBuffer = paramsBuffer;
     } catch (err) {
-      this.destroy();
+      paramsBuffer?.destroy();
+      if (this.#initToken === token) {
+        this.destroy();
+      }
       throw err;
     }
   }
@@ -249,8 +267,21 @@ export class SkyDelightersPass implements RenderPass {
       return;
     }
 
-    const fbW = Math.floor(ctx.width);
-    const fbH = Math.floor(ctx.height);
+    const hifiCtx = ctx as HifiFrameContext;
+    const rawW =
+      hifiCtx.targets &&
+      Number.isFinite(hifiCtx.targets.internalWidth) &&
+      hifiCtx.targets.internalWidth >= 1
+        ? hifiCtx.targets.internalWidth
+        : ctx.width;
+    const rawH =
+      hifiCtx.targets &&
+      Number.isFinite(hifiCtx.targets.internalHeight) &&
+      hifiCtx.targets.internalHeight >= 1
+        ? hifiCtx.targets.internalHeight
+        : ctx.height;
+    const fbW = Math.floor(rawW);
+    const fbH = Math.floor(rawH);
     if (fbW <= 0 || fbH <= 0) return;
 
     const halfW = 0.5 * ring.widthM;
@@ -543,7 +574,7 @@ export class SkyDelightersPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const shared = hifiCtx.sharedColorPass;
     let pass: GPURenderPassEncoder;
     let ownPass = false;
     if (shared?.hasDepth) {
@@ -557,9 +588,14 @@ export class SkyDelightersPass implements RenderPass {
     const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
     let scissorApplied = false;
     try {
+      if (!ownPass && typeof pass.setViewport === 'function') {
+        pass.setViewport(0, 0, fbW, fbH, 0, 1);
+      }
       if (clipScissor) {
         pass.setScissorRect(scX, scY, scW, scH);
         scissorApplied = true;
+      } else if (!ownPass && typeof pass.setScissorRect === 'function') {
+        pass.setScissorRect(0, 0, fbW, fbH);
       }
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
@@ -567,11 +603,16 @@ export class SkyDelightersPass implements RenderPass {
       this.lastDrawCalls = 1;
     } finally {
       if (scissorApplied) pass.setScissorRect(0, 0, fbW, fbH);
-      if (ownPass) pass.end();
+      if (ownPass) {
+        pass.end();
+        this.#color.view = undefined as unknown as GPUTextureView;
+        this.#depth.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#destroyed = true;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
