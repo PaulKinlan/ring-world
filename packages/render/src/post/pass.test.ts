@@ -851,7 +851,7 @@ describe('PostPass contract and hook ordering', () => {
       expect(renderPasses).toBe(2);
       expect(tonemapParamWrites.at(-1)?.[3]).toBe(0);
       const dispatchesBloomOnly = dispatchCount;
-      expect(dispatchesBloomOnly).toBe(3); // csGateBloom + quarter-res csDownFirst + csDown
+      expect(dispatchesBloomOnly).toBe(2); // csGateBloom + fused quarter-res csDownFused
 
       // 3. autoExposure: true, bloom: 1 -> restores exposure histogram + reduce + bloom cleanly
       pass.setDials({ autoExposure: true, bloom: 1 });
@@ -859,7 +859,7 @@ describe('PostPass contract and hook ordering', () => {
       expect(computePasses).toBe(2);
       expect(renderPasses).toBe(3);
       expect(tonemapParamWrites.at(-1)?.[3]).toBe(1);
-      expect(dispatchCount - dispatchesBloomOnly).toBe(5); // histogram + reduce + 3 bloom dispatches
+      expect(dispatchCount - dispatchesBloomOnly).toBe(4); // histogram + reduce + csGateBloom + fused csDownFused
 
       pass.destroy();
     } finally {

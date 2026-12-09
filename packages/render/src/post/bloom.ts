@@ -24,6 +24,8 @@ export function buildBloomWgsl(useF16: boolean): string {
 const BLOOM_FORMAT: GPUTextureFormat = 'rgba16float';
 const BLOOM_WG_X = 8;
 const BLOOM_WG_Y = 8;
+const BLOOM_FUSED_WG_X = 16;
+const BLOOM_FUSED_WG_Y = 8;
 const BLOOM_PARAMS_FLOATS = 8;
 const BLOOM_PARAMS_BYTES = BLOOM_PARAMS_FLOATS * 4; // 32
 const INDIRECT_STRIDE_BYTES = 12; // 3 * u32 per mip level
@@ -214,6 +216,9 @@ export class BloomPyramid {
   readonly #downFirstPipeline: GPUComputePipeline;
   readonly #downFirstSpec: Array<GPUComputePipeline | null> = [null, null, null, null];
   readonly #downFirstSpecPending: boolean[] = [false, false, false, false];
+  readonly #downFusedPipeline: GPUComputePipeline;
+  readonly #downFusedSpec: Array<GPUComputePipeline | null> = [null, null];
+  readonly #downFusedSpecPending: boolean[] = [false, false];
   readonly #downPipeline: GPUComputePipeline;
   readonly #upPipeline: GPUComputePipeline;
   readonly #gateLayout: GPUBindGroupLayout;
@@ -230,6 +235,7 @@ export class BloomPyramid {
   #sourceWidth = 0;
   #sourceHeight = 0;
   #quarterMode = false;
+  #fusedQuarter = false;
   #requestedMaxQuarter = 0;
   #level0DownBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   #level0DownBindGroup: GPUBindGroup | null = null;
@@ -295,6 +301,11 @@ export class BloomPyramid {
         label: 'post.bloom.downFirst',
         layout: downPipeLayout,
         compute: { module, entryPoint: 'csDownFirst' },
+      });
+      this.#downFusedPipeline = device.createComputePipeline({
+        label: 'post.bloom.downFused',
+        layout: downPipeLayout,
+        compute: { module, entryPoint: 'csDownFused' },
       });
       this.#downPipeline = device.createComputePipeline({
         label: 'post.bloom.down',
@@ -381,7 +392,20 @@ export class BloomPyramid {
     this.#releaseSlots(true);
 
     const { sizes, quarterMode } = computePyramidSizes(w, h, this.#levels, maxQuarterLevels);
+    const sz0 = sizes[0];
+    const sz1 = sizes[1];
+    // When 2-level quarter-res bloom has an exact 2:1 step from quarter-res (down0) to 1/8-res
+    // (down1), fuse both passes into one `csDownFused` 16x8 dispatch writing `down1` directly
+    // (eliminates `down0` VRAM, its write/read bandwidth, compute barrier, and second dispatch).
+    const fusedQuarter =
+      quarterMode &&
+      sizes.length === 2 &&
+      sz0 !== undefined &&
+      sz1 !== undefined &&
+      sz0.width === sz1.width * 2 &&
+      sz0.height === sz1.height * 2;
     this.#quarterMode = quarterMode;
+    this.#fusedQuarter = fusedQuarter;
     this.#requestedMaxQuarter = reqMax;
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
     const downTexs: GPUTexture[] = [];
@@ -391,99 +415,134 @@ export class BloomPyramid {
     const createdUniforms: GPUBuffer[] = [];
 
     try {
-      for (let i = 0; i < sizes.length; i++) {
-        const sz = sizes[i] as BloomMipSize;
+      const slots: MipSlot[] = [];
+      if (fusedQuarter && sz0 && sz1) {
         const dt = this.#device.createTexture({
-          label: `post.bloom.down${i}`,
-          size: { width: sz.width, height: sz.height },
+          label: 'post.bloom.down1',
+          size: { width: sz1.width, height: sz1.height },
           format: BLOOM_FORMAT,
           usage,
         });
         downTexs.push(dt);
-        downViews.push(dt.createView());
-        // Quarter-mode scenes (>= 512 px) skip the top up[0] pass so down[1]/up[1] feeds
-        // fsTonemap's bilinear sampler at 1/8 res, saving a full 1/4-res pass & VRAM buffer.
-        const needUp = (quarterMode && sizes.length >= 2 ? i > 0 : true) && i < sizes.length - 1;
-        if (needUp) {
-          const ut = this.#device.createTexture({
-            label: `post.bloom.up${i}`,
-            size: { width: sz.width, height: sz.height },
-            format: BLOOM_FORMAT,
-            usage,
-          });
-          upTexs.push(ut);
-          upViews.push(ut.createView());
-        } else {
-          upTexs.push(null);
-          upViews.push(null);
-        }
-      }
-
-      const slots: MipSlot[] = [];
-      for (let i = 0; i < sizes.length; i++) {
-        const sz = sizes[i] as BloomMipSize;
-        const downView = downViews[i] as GPUTextureView;
-        const upView = upViews[i] ?? null;
+        const downView = dt.createView();
+        downViews.push(downView);
         const downUniform = this.#device.createBuffer({
-          label: `post.bloom.down.u${i}`,
+          label: 'post.bloom.down.u1',
           size: BLOOM_PARAMS_BYTES,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
         createdUniforms.push(downUniform);
-        const downBindGroup =
-          i === 0
-            ? null
-            : this.#device.createBindGroup({
-                label: `post.bloom.down.bg${i}`,
-                layout: this.#downLayout,
-                entries: [
-                  { binding: 0, resource: downViews[i - 1] as GPUTextureView },
-                  { binding: 1, resource: this.#sampler },
-                  { binding: 2, resource: downView },
-                  { binding: 3, resource: { buffer: downUniform } },
-                ],
-              });
-
-        const hasUp = upView !== null;
-        const upUniform = hasUp
-          ? this.#device.createBuffer({
-              label: `post.bloom.up.u${i}`,
-              size: BLOOM_PARAMS_BYTES,
-              usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-            })
-          : null;
-        if (upUniform) createdUniforms.push(upUniform);
-        const coarseView = hasUp ? (upViews[i + 1] ?? (downViews[i + 1] as GPUTextureView)) : null;
-        const upBindGroup =
-          hasUp && upUniform && coarseView
-            ? this.#device.createBindGroup({
-                label: `post.bloom.up.bg${i}`,
-                layout: this.#upLayout,
-                entries: [
-                  { binding: 0, resource: coarseView },
-                  { binding: 1, resource: this.#sampler },
-                  { binding: 2, resource: upView },
-                  { binding: 3, resource: { buffer: upUniform } },
-                  { binding: 4, resource: downView },
-                ],
-              })
-            : null;
-
         slots.push({
-          width: sz.width,
-          height: sz.height,
-          wgX: Math.ceil(sz.width / BLOOM_WG_X),
-          wgY: Math.ceil(sz.height / BLOOM_WG_Y),
-          downTexture: downTexs[i] as GPUTexture,
+          width: sz1.width,
+          height: sz1.height,
+          wgX: Math.ceil(sz0.width / BLOOM_FUSED_WG_X),
+          wgY: Math.ceil(sz0.height / BLOOM_FUSED_WG_Y),
+          downTexture: dt,
           downView,
           downUniform,
-          downBindGroup,
-          upTexture: upTexs[i] ?? null,
-          upView,
-          upUniform,
-          upBindGroup,
-          upWeight: bloomUpsampleWeight(i, sizes.length),
+          downBindGroup: null,
+          upTexture: null,
+          upView: null,
+          upUniform: null,
+          upBindGroup: null,
+          upWeight: 0,
         });
+      } else {
+        for (let i = 0; i < sizes.length; i++) {
+          const sz = sizes[i] as BloomMipSize;
+          const dt = this.#device.createTexture({
+            label: `post.bloom.down${i}`,
+            size: { width: sz.width, height: sz.height },
+            format: BLOOM_FORMAT,
+            usage,
+          });
+          downTexs.push(dt);
+          downViews.push(dt.createView());
+          // Quarter-mode scenes (>= 512 px) skip the top up[0] pass so down[1]/up[1] feeds
+          // fsTonemap's bilinear sampler at 1/8 res, saving a full 1/4-res pass & VRAM buffer.
+          const needUp = (quarterMode && sizes.length >= 2 ? i > 0 : true) && i < sizes.length - 1;
+          if (needUp) {
+            const ut = this.#device.createTexture({
+              label: `post.bloom.up${i}`,
+              size: { width: sz.width, height: sz.height },
+              format: BLOOM_FORMAT,
+              usage,
+            });
+            upTexs.push(ut);
+            upViews.push(ut.createView());
+          } else {
+            upTexs.push(null);
+            upViews.push(null);
+          }
+        }
+
+        for (let i = 0; i < sizes.length; i++) {
+          const sz = sizes[i] as BloomMipSize;
+          const downView = downViews[i] as GPUTextureView;
+          const upView = upViews[i] ?? null;
+          const downUniform = this.#device.createBuffer({
+            label: `post.bloom.down.u${i}`,
+            size: BLOOM_PARAMS_BYTES,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          });
+          createdUniforms.push(downUniform);
+          const downBindGroup =
+            i === 0
+              ? null
+              : this.#device.createBindGroup({
+                  label: `post.bloom.down.bg${i}`,
+                  layout: this.#downLayout,
+                  entries: [
+                    { binding: 0, resource: downViews[i - 1] as GPUTextureView },
+                    { binding: 1, resource: this.#sampler },
+                    { binding: 2, resource: downView },
+                    { binding: 3, resource: { buffer: downUniform } },
+                  ],
+                });
+
+          const hasUp = upView !== null;
+          const upUniform = hasUp
+            ? this.#device.createBuffer({
+                label: `post.bloom.up.u${i}`,
+                size: BLOOM_PARAMS_BYTES,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+              })
+            : null;
+          if (upUniform) createdUniforms.push(upUniform);
+          const coarseView = hasUp
+            ? (upViews[i + 1] ?? (downViews[i + 1] as GPUTextureView))
+            : null;
+          const upBindGroup =
+            hasUp && upUniform && coarseView
+              ? this.#device.createBindGroup({
+                  label: `post.bloom.up.bg${i}`,
+                  layout: this.#upLayout,
+                  entries: [
+                    { binding: 0, resource: coarseView },
+                    { binding: 1, resource: this.#sampler },
+                    { binding: 2, resource: upView },
+                    { binding: 3, resource: { buffer: upUniform } },
+                    { binding: 4, resource: downView },
+                  ],
+                })
+              : null;
+
+          slots.push({
+            width: sz.width,
+            height: sz.height,
+            wgX: Math.ceil(sz.width / BLOOM_WG_X),
+            wgY: Math.ceil(sz.height / BLOOM_WG_Y),
+            downTexture: downTexs[i] as GPUTexture,
+            downView,
+            downUniform,
+            downBindGroup,
+            upTexture: upTexs[i] ?? null,
+            upView,
+            upUniform,
+            upBindGroup,
+            upWeight: bloomUpsampleWeight(i, sizes.length),
+          });
+        }
       }
       this.#slots = slots;
       this.#sourceWidth = w;
@@ -507,6 +566,7 @@ export class BloomPyramid {
       this.#slots = [];
       this.#sourceWidth = 0;
       this.#sourceHeight = 0;
+      this.#fusedQuarter = false;
       throw err;
     }
   }
@@ -516,6 +576,28 @@ export class BloomPyramid {
     this.#lastFirefly = fireflyStrength;
     this.#lastRadius = radius;
     const s = this.#scratch;
+    if (this.#fusedQuarter) {
+      const slot = this.#slots[0] as MipSlot | undefined;
+      if (!slot) return;
+      const qW = slot.width * 2;
+      const qH = slot.height * 2;
+      s[0] = 1 / this.#sourceWidth;
+      s[1] = 1 / this.#sourceHeight;
+      s[2] = 1 / qW;
+      s[3] = 1 / qH;
+      s[4] = slot.width;
+      s[5] = slot.height;
+      s[6] = fireflyStrength;
+      s[7] = 1;
+      this.#device.queue.writeBuffer(
+        slot.downUniform,
+        0,
+        s.buffer,
+        s.byteOffset,
+        BLOOM_PARAMS_BYTES,
+      );
+      return;
+    }
     for (let i = 0; i < this.#slots.length; i++) {
       const slot = this.#slots[i] as MipSlot;
       const srcW = i === 0 ? this.#sourceWidth : (this.#slots[i - 1] as MipSlot).width;
@@ -654,6 +736,43 @@ export class BloomPyramid {
     return this.#downFirstPipeline;
   }
 
+  #resolveDownFusedPipeline(): GPUComputePipeline {
+    const hasFirefly = this.#lastFirefly > 0;
+    const slot = hasFirefly ? 1 : 0;
+    const cached = this.#downFusedSpec[slot];
+    if (cached) return cached;
+
+    const createAsync = this.#device.createComputePipelineAsync;
+    if (typeof createAsync === 'function' && !this.#downFusedSpecPending[slot]) {
+      this.#downFusedSpecPending[slot] = true;
+      void createAsync
+        .call(this.#device, {
+          label: `post.bloom.downFused.spec-${slot}`,
+          layout: this.#downPipeLayout,
+          compute: {
+            module: this.#module,
+            entryPoint: 'csDownFused',
+            constants: {
+              BL_USE_SPEC: 1,
+              BL_HAS_FIREFLY: hasFirefly ? 1 : 0,
+            },
+          },
+        })
+        .then(
+          (pipe) => {
+            this.#downFusedSpecPending[slot] = false;
+            if (!this.#destroyed) {
+              this.#downFusedSpec[slot] = pipe;
+            }
+          },
+          () => {
+            this.#downFusedSpecPending[slot] = false;
+          },
+        );
+    }
+    return this.#downFusedPipeline;
+  }
+
   /** Dispatches all downsample and upsample levels inside an open `GPUComputePassEncoder`. */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
     if (this.#destroyed) return;
@@ -666,7 +785,9 @@ export class BloomPyramid {
       pass.setBindGroup(0, gateBg);
       pass.dispatchWorkgroups(1);
     }
-    pass.setPipeline(this.#resolveDownFirstPipeline());
+    pass.setPipeline(
+      this.#fusedQuarter ? this.#resolveDownFusedPipeline() : this.#resolveDownFirstPipeline(),
+    );
     pass.setBindGroup(0, this.#level0DownBindGroup);
     if (gateBg) {
       pass.dispatchWorkgroupsIndirect(this.#indirectBuf, 0);
@@ -761,6 +882,7 @@ export class BloomPyramid {
     this.#sourceWidth = 0;
     this.#sourceHeight = 0;
     this.#quarterMode = false;
+    this.#fusedQuarter = false;
     this.#requestedMaxQuarter = 0;
     this.#lastFirefly = -1;
     this.#lastRadius = -1;
@@ -778,6 +900,8 @@ export class BloomPyramid {
     safeDestroy(this.#indirectBuf);
     this.#downFirstSpec.fill(null);
     this.#downFirstSpecPending.fill(false);
+    this.#downFusedSpec.fill(null);
+    this.#downFusedSpecPending.fill(false);
     this.#gateBindGroups = new WeakMap();
     this.#activeGateBindGroup = null;
   }

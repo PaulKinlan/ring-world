@@ -20,6 +20,7 @@ const NON_ENGINE_DIRS = new Set([
   'storm-audio',
   'traversal-audio',
   'unified-worklet',
+  'water-acoustics',
   'worklet',
   '__tests__',
   'testing',

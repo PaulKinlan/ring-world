@@ -11,12 +11,23 @@ import {
   type AirglowLimbSkipReason,
 } from './types.ts';
 
+export interface MutableAirglowLimbPackResult {
+  active: boolean;
+  reason: AirglowLimbSkipReason;
+  sunElevRad: number;
+  strength: number;
+}
+
 export interface AirglowLimbScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: MutableAirglowLimbPackResult;
 }
 
 export function createAirglowLimbScratch(): AirglowLimbScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: { active: false, reason: 'uninitialized', sunElevRad: 0, strength: 0 },
+  };
 }
 
 export interface AirglowLimbPackResult {
@@ -24,6 +35,20 @@ export interface AirglowLimbPackResult {
   readonly reason: AirglowLimbSkipReason;
   readonly sunElevRad: number;
   readonly strength: number;
+}
+
+function writeResult(
+  dst: MutableAirglowLimbPackResult,
+  active: boolean,
+  reason: AirglowLimbSkipReason,
+  sunElevRad: number,
+  strength: number,
+): AirglowLimbPackResult {
+  dst.active = active;
+  dst.reason = reason;
+  dst.sunElevRad = sunElevRad;
+  dst.strength = strength;
+  return dst;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -67,18 +92,19 @@ export function packAirglowLimbInto(
   scratch: AirglowLimbScratch,
   out: Float32Array,
 ): AirglowLimbPackResult {
+  const dst = scratch.result;
   if (!ring || typeof ring !== 'object') {
-    return { active: false, reason: 'uninitialized', sunElevRad: 0, strength: 0 };
+    return writeResult(dst, false, 'uninitialized', 0, 0);
   }
   if (isCappedCylinder(ring)) {
-    return { active: false, reason: 'cylinder', sunElevRad: 0, strength: 0 };
+    return writeResult(dst, false, 'cylinder', 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return { active: false, reason: 'wrecked', sunElevRad: 0, strength: 0 };
+    return writeResult(dst, false, 'wrecked', 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= AIRGLOW_LIMB_VACUUM_DENSITY) {
-    return { active: false, reason: 'vacuum', sunElevRad: 0, strength: 0 };
+    return writeResult(dst, false, 'vacuum', 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -95,10 +121,10 @@ export function packAirglowLimbInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return { active: false, reason: 'invalid-view', sunElevRad: 0, strength: 0 };
+    return writeResult(dst, false, 'invalid-view', 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return { active: false, reason: 'zero-viewport', sunElevRad: 0, strength: 0 };
+    return writeResult(dst, false, 'zero-viewport', 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -121,7 +147,7 @@ export function packAirglowLimbInto(
       : computedSunElev;
 
   if (sunElevRad > AIRGLOW_LIMB_MAX_SUN_ELEV_RAD) {
-    return { active: false, reason: 'daylight', sunElevRad, strength: 0 };
+    return writeResult(dst, false, 'daylight', sunElevRad, 0);
   }
 
   const airFactor = clamp01((density - AIRGLOW_LIMB_VACUUM_DENSITY) / 0.85);
@@ -134,7 +160,7 @@ export function packAirglowLimbInto(
   const strength = clamp01(darkGate * (0.55 + 0.45 * airFactor) * altBoost * strengthScale);
 
   if (strength <= 1e-4) {
-    return { active: false, reason: 'disabled', sunElevRad, strength: 0 };
+    return writeResult(dst, false, 'disabled', sunElevRad, 0);
   }
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
@@ -194,5 +220,5 @@ export function packAirglowLimbInto(
     out[23] = 6.6;
   }
 
-  return { active: true, reason: 'active', sunElevRad, strength };
+  return writeResult(dst, true, 'active', sunElevRad, strength);
 }

@@ -4,6 +4,7 @@ import { luminanceRec709 } from './exposure.ts';
 import {
   acesFitted,
   applyGradePreset,
+  buildTonemapWgsl,
   computeStarWhiteBalance,
   DEFAULT_POST_DIALS,
   DEMO_BLOOM_MIX,
@@ -402,8 +403,8 @@ describe('star-class white balance and art dials', () => {
     }
   });
 
-  it('guards WGSL pow(0) UB, clamps 1:1 sceneTex loads, and clears #attachment.view when beginRenderPass throws (#1531)', () => {
-    expect(POST_TONEMAP_WGSL).toContain('pow(max(x, vec3<f32>(0.0031308))');
+  it('guards WGSL log2(0)/pow(0) UB, guards empty sceneTex dims, and clears #attachment.view when beginRenderPass throws (#1531)', () => {
+    expect(POST_TONEMAP_WGSL).toContain('log2(max(x, tvec3(tf16(0.0031308))))');
     expect(POST_TONEMAP_WGSL).toContain('pow(max(c, vec3<f32>(1e-7))');
     expect(POST_TONEMAP_WGSL).toContain('textureDimensions(sceneTex, 0)');
 
@@ -544,9 +545,15 @@ describe('star-class white balance and art dials', () => {
     }
   });
 
-  it('pins tonemap.wgsl specialization overrides and lazily caches steady-state specialized pipelines', async () => {
+  it('pins tonemap.wgsl specialization overrides, conditional shader-f16, zero flat varyings, and lazy caching', async () => {
+    expect(POST_TONEMAP_WGSL).not.toContain('enable f16;');
+    expect(POST_TONEMAP_WGSL).not.toContain('@interpolate(flat)');
+    expect(buildTonemapWgsl(false)).toBe(POST_TONEMAP_WGSL);
+    const f16Wgsl = buildTonemapWgsl(true);
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias tf16 = f16;');
+    expect(f16Wgsl).toContain('alias tvec3 = vec3<f16>;');
     expect(POST_TONEMAP_WGSL).toContain('override TM_USE_SPEC: bool = false;');
-    expect(POST_TONEMAP_WGSL).toContain('override TM_DIRECT_LOAD: bool = true;');
     expect(POST_TONEMAP_WGSL).toContain('override TM_HAS_BLOOM: bool = true;');
     expect(POST_TONEMAP_WGSL).toContain('override TM_HAS_GRAIN: bool = true;');
     expect(POST_TONEMAP_WGSL).toContain('override TM_HAS_GAMMA: bool = false;');
@@ -561,25 +568,31 @@ describe('star-class white balance and art dials', () => {
     try {
       const basePipe = { id: 'base-pipe' } as unknown as GPURenderPipeline;
       const usedPipes: GPURenderPipeline[] = [];
+      const shaderCodes: string[] = [];
       const pending: Array<{
         desc: GPURenderPipelineDescriptor;
         resolve: (p: GPURenderPipeline) => void;
       }> = [];
-      const device = {
-        createSampler: () => ({}),
-        createBuffer: () => ({ destroy() {} }),
-        createBindGroupLayout: () => ({}),
-        createPipelineLayout: () => ({}),
-        createShaderModule: () => ({}),
-        createRenderPipeline: () => basePipe,
-        createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
-          return new Promise<GPURenderPipeline>((resolve) => {
-            pending.push({ desc, resolve });
-          });
-        }),
-        createBindGroup: () => ({}),
-        queue: { writeBuffer() {} },
-      } as unknown as GPUDevice;
+      const makeDevice = (hasF16: boolean) =>
+        ({
+          features: new Set(hasF16 ? ['shader-f16'] : []),
+          createSampler: () => ({}),
+          createBuffer: () => ({ destroy() {} }),
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createShaderModule: (desc: { code: string }) => {
+            shaderCodes.push(desc.code);
+            return {};
+          },
+          createRenderPipeline: () => basePipe,
+          createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+            return new Promise<GPURenderPipeline>((resolve) => {
+              pending.push({ desc, resolve });
+            });
+          }),
+          createBindGroup: () => ({}),
+          queue: { writeBuffer() {} },
+        }) as unknown as GPUDevice;
       const encoder = {
         beginRenderPass: () => ({
           setPipeline: (p: GPURenderPipeline) => usedPipes.push(p),
@@ -589,14 +602,19 @@ describe('star-class white balance and art dials', () => {
         }),
       } as unknown as GPUCommandEncoder;
 
-      const stage = new PostToneMapStage(device);
+      // Pure-f32 fallback when shader-f16 is absent.
+      const f32Stage = new PostToneMapStage(makeDevice(false));
+      expect(shaderCodes[0]?.startsWith('enable f16;\n')).toBe(false);
+      f32Stage.destroy();
+
+      const stage = new PostToneMapStage(makeDevice(true));
+      expect(shaderCodes[1]?.startsWith('enable f16;\n')).toBe(true);
       const params = new Float32Array(TONEMAP_PARAMS_FLOATS);
       packTonemapParams(params, {
         dials: DEFAULT_POST_DIALS,
         whiteBalance: [1, 1, 1],
         grainSeed: 3,
       });
-      params[30] = 1; // 1:1 direct load
 
       const baseOpts = {
         frameUniforms: {} as GPUBuffer,
@@ -615,7 +633,6 @@ describe('star-class white balance and art dials', () => {
       expect(pending[0]?.desc.fragment?.constants).toEqual({
         GAMMA_ENCODE: 1,
         TM_USE_SPEC: 1,
-        TM_DIRECT_LOAD: 1,
         TM_HAS_BLOOM: 1,
         TM_HAS_GRAIN: 1,
         TM_HAS_GAMMA: 0,
@@ -643,13 +660,11 @@ describe('star-class white balance and art dials', () => {
         grainSeed: 0,
         useFrameArtDials: true,
       });
-      params[30] = 0;
       stage.encode(encoder, { ...baseOpts, outputFormat: 'rgba8unorm-srgb' });
       expect(pending).toHaveLength(2);
       expect(pending[1]?.desc.fragment?.constants).toEqual({
         GAMMA_ENCODE: 0,
         TM_USE_SPEC: 1,
-        TM_DIRECT_LOAD: 0,
         TM_HAS_BLOOM: 0,
         TM_HAS_GRAIN: 0,
         TM_HAS_GAMMA: 0,

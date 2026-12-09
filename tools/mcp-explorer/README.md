@@ -37,7 +37,28 @@ node tools/mcp-explorer/src/cli.ts preview-generator \
   --bands 6
 ```
 
-### 4. Run an autonomous multi-step expedition journal
+### 4. Inspect native MCP 2025-03-26 resources (`resources`)
+
+List static resources (`resources/list`) and URI templates (`resources/templates/list`), or read any `arcward://` URI (`resources/read`):
+
+```bash
+node tools/mcp-explorer/src/cli.ts resources --url https://arcward.app/mcp
+node tools/mcp-explorer/src/cli.ts resources --url https://arcward.app/mcp --read arcward://guide/navigation
+node tools/mcp-explorer/src/cli.ts resources --url https://arcward.app/mcp --read arcward://world/island-three-banded/profile --json
+```
+
+### 5. List & render native MCP mission prompts (`prompts`)
+
+List server prompts (`prompts/list`) or render a mission briefing (`prompts/get`):
+
+```bash
+node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp
+node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get explore-ringworld --ring amber-hollow --goal overlook
+node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get survey-oneill-cylinder --ring island-three-banded --bands 6
+node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get compare-world-biomes --ends caps --json
+```
+
+### 6. Run an autonomous multi-step expedition journal
 
 Explore an O'Neill Island Three banded cylinder (`3+3` land/window strips) with Option B ground-safe window-strip detouring (`--avoid-windows`) and print a Markdown Expedition Journal with elevation profile, biomes visited, landmarks reached, and an ASCII topographic mini-map:
 
@@ -84,5 +105,5 @@ node tools/mcp-explorer/src/cli.ts explore \
 ## Running Tests
 
 ```bash
-node --test tools/mcp-explorer/src/client.test.ts tools/mcp-explorer/src/expedition.test.ts
+node --test tools/mcp-explorer/src/client.test.ts tools/mcp-explorer/src/expedition.test.ts tools/mcp-explorer/src/v4.test.ts tools/mcp-explorer/src/resources-prompts.test.ts
 ```
