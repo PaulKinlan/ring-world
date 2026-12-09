@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · world-markings workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 640px;
+        justify-content: flex-end;
+      }
+      #hud button,
+      #hud select {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.8);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-weathering" title="Surface weathering intensity">
+        <option value="0">Fresh (0.00)</option>
+        <option value="0.15" selected>Light Patina (0.15)</option>
+        <option value="0.55">Weathered (0.55)</option>
+        <option value="0.88">Ancient Faded (0.88)</option>
+      </select>
+      <select id="sel-spacing" title="Stamp gallery spacing">
+        <option value="1.1">Compact (1.1 m)</option>
+        <option value="1.35" selected>Gallery (1.35 m)</option>
+        <option value="1.75">Wide (1.75 m)</option>
+      </select>
+      <select id="sel-time" title="Daylight phase">
+        <option value="0.27">Dawn (0.27)</option>
+        <option value="0.48" selected>Noon (0.48)</option>
+        <option value="0.72">Amber Dusk (0.72)</option>
+        <option value="0.06">Night Glow (0.06)</option>
+      </select>
+      <button id="btn-cave" type="button">Env: Exposed Sun</button>
+      <button id="btn-quality" type="button">Quality: low</button>
+      <button id="btn-reset" type="button">Reset Camera</button>
+    </div>
+    <script type="module">
+      import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
+      import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../src/frame/targets.ts';
+      import { skyPresetById } from '../src/sky/presets.ts';
+      import createWorldMarkingsPass from '../src/world-markings/pass.ts';
+      import { WORLD_MARKINGS_FLAG } from '../src/world-markings/types.ts';
+      import { buildMarkingsGallery } from '../src/world-markings/workbench.ts';
+      import { startWorkbenchHost } from './_shared.ts';
+
+      const STONE_WALL_WGSL = /* wgsl */ `
+        ${FRAME_UNIFORMS_WGSL}
+
+        struct WallUniforms {
+          originDelta: vec4<f32>,
+          albedo: vec4<f32>,
+        };
+
+        @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+        @group(0) @binding(1) var<uniform> wall: WallUniforms;
+
+        struct VIn {
+          @location(0) pos: vec3<f32>,
+          @location(1) normal: vec3<f32>,
+        };
+
+        struct VOut {
+          @builtin(position) clip: vec4<f32>,
+          @location(0) worldLocal: vec3<f32>,
+          @location(1) normal: vec3<f32>,
+        };
+
+        @vertex
+        fn vs(in: VIn) -> VOut {
+          var out: VOut;
+          let rel = in.pos + wall.originDelta.xyz - frame.originToCamera.xyz;
+          out.clip = frame.viewProj * vec4<f32>(rel, 1.0);
+          out.worldLocal = in.pos;
+          out.normal = in.normal;
+          return out;
+        }
+
+        @fragment
+        fn fs(in: VOut) -> @location(0) vec4<f32> {
+          let n = normalize(in.normal);
+          let strata = sin(in.worldLocal.z * 3.1 + sin(in.worldLocal.y * 1.4) * 0.4) * 0.08;
+          let grain = fract(sin(dot(floor(in.worldLocal * 18.0), vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453) * 0.06 - 0.03;
+          let sunLit = max(0.0, dot(n, normalize(frame.sunDir.xyz))) * 0.72 + 0.28;
+          let color = wall.albedo.rgb * sunLit * (1.0 + strata + grain);
+          return vec4<f32>(max(color, vec3<f32>(0.01)), 1.0);
+        }
+      `;
+
+      function createStoneBackdropPass(wallAbsS) {
+        let device = null;
+        let pipeline = null;
+        let layout = null;
+        let vertexBuf = null;
+        let indexBuf = null;
+        let uniformBuf = null;
+        let bindGroup = null;
+        let boundFrameUniforms = null;
+        let indexCount = 0;
+        let darkRock = false;
+
+        const uboData = new Float32Array(8);
+        const colorAtt = { view: undefined, loadOp: 'load', storeOp: 'store' };
+        const depthAtt = { view: undefined, depthLoadOp: 'load', depthStoreOp: 'store' };
+        const desc = {
+          label: 'workbench-markings-stone-wall',
+          colorAttachments: [colorAtt],
+          depthStencilAttachment: depthAtt,
+        };
+
+        const pushQuad = (verts, idx, a, b, c, d, n) => {
+          const base = verts.length / 6;
+          for (const p of [a, b, c, d]) {
+            verts.push(p[0], p[1], p[2], n[0], n[1], n[2]);
+          }
+          idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        };
+
+        return {
+          name: 'workbench-markings-stone',
+          order: 205,
+          setDark(dark) {
+            darkRock = Boolean(dark);
+          },
+          async init(dev) {
+            const v = [];
+            const i = [];
+            // Vertical rock cliff face at ds = 0 (world s = wallAbsS), u in [-8..8], h in [-1.5..6.5]
+            pushQuad(
+              v,
+              i,
+              [0, -8, -1.5],
+              [0, 8, -1.5],
+              [0, 8, 6.5],
+              [0, -8, 6.5],
+              [-1, 0, 0],
+            );
+            // Horizontal stone quarry apron in front of cliff: s in [-14..0], h = -1.5
+            pushQuad(
+              v,
+              i,
+              [-14, -8, -1.5],
+              [0, -8, -1.5],
+              [0, 8, -1.5],
+              [-14, 8, -1.5],
+              [0, 0, 1],
+            );
+            const verts = new Float32Array(v);
+            const indices = new Uint16Array(i);
+            indexCount = indices.length;
+
+            vertexBuf = dev.createBuffer({
+              label: 'markings-stone-vb',
+              size: verts.byteLength,
+              usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+            });
+            dev.queue.writeBuffer(vertexBuf, 0, verts);
+
+            indexBuf = dev.createBuffer({
+              label: 'markings-stone-ib',
+              size: indices.byteLength,
+              usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+            });
+            dev.queue.writeBuffer(indexBuf, 0, indices);
+
+            uniformBuf = dev.createBuffer({
+              label: 'markings-stone-ubo',
+              size: uboData.byteLength,
+              usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+            });
+
+            layout = dev.createBindGroupLayout({
+              entries: [
+                {
+                  binding: 0,
+                  visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+                  buffer: { type: 'uniform' },
+                },
+                {
+                  binding: 1,
+                  visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+                  buffer: { type: 'uniform' },
+                },
+              ],
+            });
+            const mod = dev.createShaderModule({ code: STONE_WALL_WGSL });
+            pipeline = await dev.createRenderPipelineAsync({
+              layout: dev.createPipelineLayout({ bindGroupLayouts: [layout] }),
+              vertex: {
+                module: mod,
+                entryPoint: 'vs',
+                buffers: [
+                  {
+                    arrayStride: 24,
+                    attributes: [
+                      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+                      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+                    ],
+                  },
+                ],
+              },
+              fragment: {
+                module: mod,
+                entryPoint: 'fs',
+                targets: [{ format: SCENE_COLOR_FORMAT }],
+              },
+              depthStencil: {
+                format: SCENE_DEPTH_FORMAT,
+                depthWriteEnabled: true,
+                depthCompare: 'greater',
+              },
+              primitive: { topology: 'triangle-list', cullMode: 'none' },
+            });
+            device = dev;
+          },
+          setRing() {},
+          encode(ctx) {
+            if (!device || !pipeline || !vertexBuf || !indexBuf || !uniformBuf || !layout) return;
+            uboData[0] = wallAbsS - ctx.origin.absS;
+            uboData[1] = -ctx.origin.u;
+            uboData[2] = -ctx.origin.h;
+            uboData[3] = 0;
+            if (darkRock) {
+              uboData[4] = 0.032;
+              uboData[5] = 0.035;
+              uboData[6] = 0.042;
+            } else {
+              uboData[4] = 0.24;
+              uboData[5] = 0.21;
+              uboData[6] = 0.175;
+            }
+            uboData[7] = 1;
+            device.queue.writeBuffer(uniformBuf, 0, uboData);
+
+            if (!bindGroup || boundFrameUniforms !== ctx.frameUniforms) {
+              bindGroup = device.createBindGroup({
+                layout,
+                entries: [
+                  { binding: 0, resource: { buffer: ctx.frameUniforms } },
+                  { binding: 1, resource: { buffer: uniformBuf } },
+                ],
+              });
+              boundFrameUniforms = ctx.frameUniforms;
+            }
+
+            const shared = ctx.sharedColorPass;
+            const rp = shared
+              ? shared.encoder
+              : (() => {
+                  colorAtt.view = ctx.colorView;
+                  depthAtt.view = ctx.depthView;
+                  return ctx.encoder.beginRenderPass(desc);
+                })();
+            rp.setPipeline(pipeline);
+            rp.setBindGroup(0, bindGroup);
+            rp.setVertexBuffer(0, vertexBuf);
+            rp.setIndexBuffer(indexBuf, 'uint16');
+            rp.drawIndexed(indexCount);
+            if (!shared) {
+              rp.end();
+              colorAtt.view = undefined;
+              depthAtt.view = undefined;
+            }
+          },
+          destroy() {
+            vertexBuf?.destroy();
+            indexBuf?.destroy();
+            uniformBuf?.destroy();
+            vertexBuf = null;
+            indexBuf = null;
+            uniformBuf = null;
+            bindGroup = null;
+            boundFrameUniforms = null;
+            pipeline = null;
+            layout = null;
+            device = null;
+            colorAtt.view = undefined;
+            depthAtt.view = undefined;
+          },
+        };
+      }
+
+      const INITIAL_CAM = {
+        s: -3.2,
+        u: 0,
+        h: 1.5,
+        yaw: 0,
+        pitch: 0.0,
+        fovRad: 0.96,
+      };
+
+      const weatheringSel = document.getElementById('sel-weathering');
+      const spacingSel = document.getElementById('sel-spacing');
+      const timeSel = document.getElementById('sel-time');
+      const caveBtn = document.getElementById('btn-cave');
+      const qualityBtn = document.getElementById('btn-quality');
+      const resetBtn = document.getElementById('btn-reset');
+
+      const ring = skyPresetById('tuned').spec;
+      const wallPass = createStoneBackdropPass(6.0);
+      const markingsPass = createWorldMarkingsPass();
+
+      let quality = new URLSearchParams(location.search).get('quality') === 'high' ? 'high' : 'low';
+      let weathering = Number(weatheringSel.value) || 0.15;
+      let spacingM = Number(spacingSel.value) || 1.35;
+      let sheltered = false;
+
+      function syncGallery() {
+        wallPass.setDark(sheltered);
+        markingsPass.setMarkings(
+          buildMarkingsGallery({
+            weathering,
+            sheltered,
+            spacingM,
+            normal: [-1, 0, 0],
+            tangent: [0, 1, 0],
+          }),
+        );
+      }
+
+      const host = await startWorkbenchHost({
+        id: 'world-markings',
+        ring,
+        enableTerrain: false,
+        enableAtmosphere: true,
+        initialCamera: INITIAL_CAM,
+        initialTimeFrac: Number(timeSel.value) || 0.48,
+        flags: [WORLD_MARKINGS_FLAG],
+        extraPasses: [
+          { id: 'workbench-markings-stone', module: { default: () => wallPass } },
+          {
+            id: 'world-markings',
+            module: { default: () => markingsPass, flag: WORLD_MARKINGS_FLAG },
+          },
+        ],
+        formatExtraStats: () =>
+          `visible=${markingsPass.lastVisibleCount}/16 · draws=${markingsPass.lastDrawCalls} · weather=${weathering.toFixed(2)} · sheltered=${String(sheltered)}`,
+      });
+
+      syncGallery();
+      qualityBtn.textContent = `Quality: ${quality}`;
+
+      weatheringSel.addEventListener('change', () => {
+        weathering = Number(weatheringSel.value) || 0;
+        syncGallery();
+      });
+      spacingSel.addEventListener('change', () => {
+        spacingM = Number(spacingSel.value) || 1.35;
+        syncGallery();
+      });
+      timeSel.addEventListener('change', () => {
+        host.handle.setTimeFrac(Number(timeSel.value));
+      });
+      caveBtn.addEventListener('click', () => {
+        sheltered = !sheltered;
+        caveBtn.textContent = sheltered ? 'Env: Sheltered Cave' : 'Env: Exposed Sun';
+        syncGallery();
+      });
+      qualityBtn.addEventListener('click', () => {
+        quality = quality === 'low' ? 'high' : 'low';
+        qualityBtn.textContent = `Quality: ${quality}`;
+        host.handle.setQuality(quality);
+      });
+      resetBtn.addEventListener('click', () => {
+        Object.assign(host.camera, INITIAL_CAM);
+      });
+    </script>
+  </body>
+</html>

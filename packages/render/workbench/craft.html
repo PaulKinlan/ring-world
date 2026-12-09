@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · craft workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 620px;
+        justify-content: flex-end;
+      }
+      #hud button,
+      #hud select {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.8);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Craft & speed-feel preset">
+        <option value="unmounted">Unmounted (5 m/s)</option>
+        <option value="suit-boost">Suit Boost (32 m/s)</option>
+        <option value="flycycle-water">Flycycle · Water Skim (68 m/s)</option>
+        <option value="flycycle-land" selected>Flycycle · Overland (74 m/s)</option>
+        <option value="ship-mach">Ship · Atmospheric Mach (440 m/s)</option>
+        <option value="ship-vacuum">Ship · Outer Vacuum (900 m/s)</option>
+      </select>
+      <select id="sel-tier" title="Render quality tier">
+        <option value="high">Quality: high</option>
+        <option value="low" selected>Quality: low</option>
+      </select>
+      <button id="btn-coalesce" type="button">Coalesced: ON</button>
+      <button id="btn-reduced" type="button">Reduced motion: OFF</button>
+    </div>
+    <script type="module" src="../src/craft/workbench.ts"></script>
+  </body>
+</html>
