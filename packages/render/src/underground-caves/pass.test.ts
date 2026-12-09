@@ -2,7 +2,12 @@ import type { FrameContext } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { flag, UNDERGROUND_CAVES_PASS_ORDER, UndergroundCavesPass } from './pass.ts';
+import {
+  flag,
+  UNDERGROUND_CAVES_PASS_ORDER,
+  UNDERGROUND_CAVES_SHADER_WGSL,
+  UndergroundCavesPass,
+} from './pass.ts';
 
 function makeMockDevice(failPipeline = false): {
   device: GPUDevice;
@@ -178,6 +183,59 @@ describe('UndergroundCavesPass lifecycle (Node)', () => {
       expect(ended).toBe(1);
       const att = Array.from(lastDesc?.colorAttachments ?? [])[0];
       expect(att?.view).toBeUndefined();
+
+      // 4. Partial `targets` falls back to ctx.width/ctx.height, and beginRenderPass throw clears #colorAttachment.view (#1596).
+      sharedCalls.length = 0;
+      pass.encode({
+        device: ok.device,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: -25 },
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: -25, yaw: 0, pitch: 0 },
+        encoder: {} as GPUCommandEncoder,
+        targets: {} as unknown as HifiFrameContext['targets'],
+        sharedColorPass: { encoder: sharedPass, hasDepth: false },
+      } as unknown as HifiFrameContext);
+      expect(sharedCalls).toEqual(['viewport:0,0,1920,1080', 'scissor:0,0,1920,1080']);
+
+      let throwDesc: GPURenderPassDescriptor | undefined;
+      expect(() =>
+        pass.encode({
+          device: ok.device,
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color-throw' } as unknown as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          ring,
+          origin: { absS: 0, u: 0, h: -25 },
+          quality: 'high',
+          width: 1280,
+          height: 720,
+          timeS: 10,
+          view: { ts0: 0, s: 0, u: 0, h: -25, yaw: 0, pitch: 0 },
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              throwDesc = desc;
+              throw new Error('simulated beginRenderPass throw');
+            },
+          } as unknown as GPUCommandEncoder,
+        } as unknown as FrameContext),
+      ).toThrow(/simulated beginRenderPass throw/);
+      const throwAtt = Array.from(throwDesc?.colorAttachments ?? [])[0];
+      expect(throwAtt?.view).toBeUndefined();
+
+      // 5. WGSL guards box divisors, singular centerClip.w, and empty depthDims (#1596).
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('max(cave.box.x, 1e-4)');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('max(cave.box.y, 1e-4)');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('centerClip.w <= 1e-6');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('depthDims.x > 0 && depthDims.y > 0');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
+
       pass.destroy();
     } finally {
       g.GPUShaderStage = prevStage;
