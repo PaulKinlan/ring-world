@@ -26,7 +26,8 @@ describe('world-lab panel', () => {
   it('stays dormant until activated, opens on Alt+Shift+0 with guards, switches presets/bands/generators, and launches', async () => {
     const exitPointerLock = vi.fn();
     const releaseGameInput = vi.fn();
-    const { panel, ui } = mountFake({ exitPointerLock, releaseGameInput });
+    const copyText = vi.fn().mockResolvedValue(undefined);
+    const { panel, ui } = mountFake({ exitPointerLock, releaseGameInput, copyText });
     const el = panel('world-lab');
 
     expect(el.hidden).toBe(true);
@@ -150,7 +151,7 @@ describe('world-lab panel', () => {
     expect(band6Btn.disabled).toBe(true);
     expect(physicsSection.hidden).toBe(true);
 
-    // All 5 pluggable world generators are selectable in the <select>.
+    // All 7 pluggable world generators are selectable in the grouped <select> with style badges.
     const genOptions = [
       ...dialog.querySelectorAll<HTMLOptionElement>('.aw-worldlab-select option'),
     ].map((o) => o.value);
@@ -160,19 +161,45 @@ describe('world-lab panel', () => {
       'oneill-banded-v1',
       'archipelago-v1',
       'canyon-rift-v1',
+      'alpine-fjord-v1',
+      'terraced-garden-v1',
     ]);
+    const optGroupLabels = [
+      ...dialog.querySelectorAll<HTMLOptGroupElement>('.aw-worldlab-select optgroup'),
+    ].map((g) => g.label);
+    expect(optGroupLabels).toEqual(['Classic', "O'Neill Habitat", 'Biomes']);
+
+    // Selecting alpine-fjord-v1 updates category badge to Biomes.
+    const genSelect = dialog.querySelector<HTMLSelectElement>(
+      '.aw-worldlab-select',
+    ) as HTMLSelectElement;
+    const catBadge = dialog.querySelector<HTMLElement>('.aw-worldlab-cat-badge') as HTMLElement;
+    genSelect.value = 'alpine-fjord-v1';
+    genSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(catBadge.textContent).toBe('Biomes');
+    expect(
+      contrastRatio(getComputedStyle(catBadge).color, getComputedStyle(catBadge).backgroundColor),
+    ).toBeGreaterThanOrEqual(4.5);
 
     // 1-click Island Three · Banded preset selects ends=caps, bands=6, oneill-banded-v1 & shows physics!
     const bandedBtn = dialog.querySelector<HTMLButtonElement>(
       'button[data-preset="island-three-banded"]',
     ) as HTMLButtonElement;
     bandedBtn.click();
+    expect(catBadge.textContent).toBe("O'Neill Habitat");
     expect(band6Btn.disabled).toBe(false);
     expect(band6Btn.getAttribute('aria-pressed')).toBe('true');
     expect(physicsSection.hidden).toBe(false);
     expect(physicsSection.querySelector('[data-metric="gravity"]')?.textContent).toBe('1.00 g');
     expect(physicsSection.querySelector('[data-metric="diameter"]')?.textContent).toBe('6.4 km');
     expect(physicsSection.querySelector('[data-metric="zero-g"]')?.textContent).toBe('3.20 km');
+
+    // "Launch with Living Explore" switch defaults to ON (aria-checked="true") and adds living-explore to URL.
+    const livingSwitch = dialog.querySelector<HTMLButtonElement>(
+      'button[data-action="toggle-living-explore"]',
+    ) as HTMLButtonElement;
+    expect(livingSwitch.getAttribute('role')).toBe('switch');
+    expect(livingSwitch.getAttribute('aria-checked')).toBe('true');
 
     // WCAG 2.2 AA contrast on cylinder physics readout.
     const physicsBox = physicsSection.querySelector<HTMLElement>(
@@ -193,11 +220,30 @@ describe('world-lab panel', () => {
     expect(urlPreview.textContent).toContain('bands=6');
     expect(urlPreview.textContent).toContain('gen=oneill-banded-v1');
     expect(urlPreview.textContent).toContain('oneill-cylinder');
+    expect(urlPreview.textContent).toContain('living-explore');
+
+    // 1-click Copy Shareable World Link updates aria-live="polite" status & copies full link.
+    const copyBtn = dialog.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-link"]',
+    ) as HTMLButtonElement;
+    const copyStatus = dialog.querySelector<HTMLElement>('[data-status="copy"]') as HTMLElement;
+    expect(copyStatus.getAttribute('aria-live')).toBe('polite');
+    copyBtn.click();
+    await vi.waitFor(() => {
+      expect(copyText).toHaveBeenCalledTimes(1);
+      expect(copyStatus.textContent).toContain('Copied');
+    });
+    expect(copyText.mock.calls[0]?.[0]).toContain('living-explore');
+
+    // Toggling Living Explore OFF removes living-explore from preview, then back ON restores it.
+    livingSwitch.click();
+    expect(livingSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(urlPreview.textContent).not.toContain('living-explore');
+    livingSwitch.click();
+    expect(livingSwitch.getAttribute('aria-checked')).toBe('true');
+    expect(urlPreview.textContent).toContain('living-explore');
 
     // Capture-phase Escape inside <select class="aw-worldlab-select"> must NOT close the dialog.
-    const genSelect = dialog.querySelector<HTMLSelectElement>(
-      '.aw-worldlab-select',
-    ) as HTMLSelectElement;
     genSelect.focus();
     genSelect.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -250,10 +296,12 @@ describe('world-lab panel', () => {
         ends: 'caps',
         bands: 6,
         generator: 'oneill-banded-v1',
+        livingExplore: true,
       });
       expect(applied[0]?.url).toContain('/w/brightwater?');
       expect(applied[0]?.url).toContain('ends=caps');
       expect(applied[0]?.url).toContain('bands=6');
+      expect(applied[0]?.url).toContain('living-explore');
     } finally {
       document.removeEventListener(WORLD_LAB_APPLY_EVENT, onApply);
     }

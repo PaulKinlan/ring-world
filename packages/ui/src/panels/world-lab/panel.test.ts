@@ -69,7 +69,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       generator: 'ring-v1',
     });
 
-    // Island Three Banded (3+3 windows) round-trip + all 4 presets & 5 generators
+    // Island Three Banded (3+3 windows) round-trip + all 4 presets & 7 generators with categories
     expect(WORLD_LAB_PRESETS.map((p) => p.id)).toEqual([
       'open-ring',
       'island-three',
@@ -82,7 +82,40 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'oneill-banded-v1',
       'archipelago-v1',
       'canyon-rift-v1',
+      'alpine-fjord-v1',
+      'terraced-garden-v1',
     ]);
+    expect(WORLD_LAB_DEFAULT_GENERATORS.map((g) => g.category)).toEqual([
+      'Classic',
+      "O'Neill Habitat",
+      "O'Neill Habitat",
+      'Biomes',
+      'Biomes',
+      'Biomes',
+      'Biomes',
+    ]);
+
+    // Launch with Living Explore appends `living-explore` alongside `world-lab` & `oneill-cylinder`
+    const livingBandedUrl = buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab', {
+      preset: 'island-three-banded',
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      livingExplore: true,
+    });
+    expect(livingBandedUrl).toBe(
+      '/r/amber?ends=caps&bands=6&gen=oneill-banded-v1&radius=3200&width=32000&flags=world-lab%2Coneill-cylinder%2Cliving-explore',
+    );
+    expect(
+      buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab,living-explore', {
+        preset: 'open-ring',
+        ends: 'rim',
+        bands: 1,
+        generator: 'alpine-fjord-v1',
+        livingExplore: false,
+      }),
+    ).toBe('/r/amber?gen=alpine-fjord-v1&flags=world-lab');
+
     const bandedUrl = buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab', {
       preset: 'island-three-banded',
       ends: 'caps',
@@ -99,22 +132,28 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       generator: 'oneill-banded-v1',
     });
 
-    // Open Ring with pluggable generator (archipelago-v1 / canyon-rift-v1)
+    // Open Ring with pluggable generator (archipelago-v1 / canyon-rift-v1 / terraced-garden-v1)
     expect(
       buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab', {
         preset: 'open-ring',
         ends: 'rim',
         bands: 1,
-        generator: 'archipelago-v1',
+        generator: 'terraced-garden-v1',
+        livingExplore: true,
       }),
-    ).toBe('/r/amber?gen=archipelago-v1&flags=world-lab');
+    ).toBe('/r/amber?gen=terraced-garden-v1&flags=world-lab%2Cliving-explore');
 
     const norm = normalizeWorldLabDetail({
       active: true,
       currentHref: '/r/amber',
       selection: { preset: 'island-three', ends: 'caps', bands: 6, generator: 'custom-gen-2' },
       generators: [
-        { id: 'custom-gen-2', label: 'Custom Gen 2', description: 'Experimental' },
+        {
+          id: 'custom-gen-2',
+          label: 'Custom Gen 2',
+          description: 'Experimental',
+          category: 'Biomes',
+        },
         { id: 'BAD ID!', label: 'Rejected' },
       ],
     });
@@ -124,8 +163,10 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       ends: 'caps',
       bands: 6,
       generator: 'custom-gen-2',
+      livingExplore: true,
     });
     expect(norm.generators).toHaveLength(1);
+    expect(norm.generators?.[0]?.category).toBe('Biomes');
   });
 
   it('computes authentic cylinder rotational physics readout and returns null for open rings', () => {

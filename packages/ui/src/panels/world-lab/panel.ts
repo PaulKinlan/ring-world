@@ -184,6 +184,29 @@ button.aw-worldlab-band:disabled {
   font-size: 0.8em;
   color: #a9bed9;
 }
+.aw-worldlab-gen-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.38rem;
+}
+.aw-worldlab-gen-head .aw-worldlab-label {
+  margin: 0;
+}
+.aw-worldlab-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid #486285;
+  background: #1a2a42;
+  color: #b8dcff;
+  font-size: 0.72em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
 .aw-worldlab-select {
   box-sizing: border-box;
   width: 100%;
@@ -240,9 +263,60 @@ button.aw-worldlab-band:disabled {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
+  justify-content: space-between;
+  gap: 0.6rem;
   margin-top: 0.85rem;
+}
+.aw-worldlab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.aw-ui button.aw-worldlab-switch,
+button.aw-worldlab-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 36px;
+  padding: 0.36rem 0.68rem;
+  border-radius: 999px;
+  border: 1px solid #486285;
+  background: #141c2c;
+  color: #f4f7fc;
+  font-size: 0.84em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-worldlab-switch-badge {
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  font-size: 0.76em;
+  font-weight: 700;
+  background: #1c2a3a;
+  color: #d8e6f5;
+}
+.aw-worldlab-switch[aria-checked="true"] .aw-worldlab-switch-badge {
+  background: #7be0c3;
+  color: #071620;
+}
+.aw-ui button.aw-worldlab-secondary,
+button.aw-worldlab-secondary {
+  min-height: 38px;
+  padding: 0.45rem 0.88rem;
+  border-radius: 999px;
+  border: 1px solid #6b87ad;
+  background: #141c2c;
+  color: #f4f7fc;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-worldlab-copy-status {
+  margin: 0.35rem 0 0;
+  min-height: 1.2em;
+  font-size: 0.8em;
+  color: #bae6fd;
+  text-align: end;
 }
 .aw-ui button.aw-worldlab-primary,
 button.aw-worldlab-primary {
@@ -297,7 +371,30 @@ button.aw-worldlab-primary {
     color: HighlightText;
     border-color: Highlight;
   }
-  .aw-worldlab-select {
+  .aw-worldlab-gen-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.38rem;
+}
+.aw-worldlab-gen-head .aw-worldlab-label {
+  margin: 0;
+}
+.aw-worldlab-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid #486285;
+  background: #1a2a42;
+  color: #b8dcff;
+  font-size: 0.72em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.aw-worldlab-select {
     background: Field;
     color: FieldText;
     border: 1px solid FieldText;
@@ -399,6 +496,7 @@ const panel: Panel = {
       ends: 'rim',
       bands: 1,
       generator: 'ring-v1',
+      livingExplore: true,
     };
     let generators: readonly WorldLabGeneratorOption[] = WORLD_LAB_DEFAULT_GENERATORS;
     let specPhysics: WorldLabSpecPhysics | undefined;
@@ -416,8 +514,12 @@ const panel: Panel = {
     let physicsPeriodEl: HTMLElement | null = null;
     let physicsZeroGEl: HTMLElement | null = null;
     let genSelect: HTMLSelectElement | null = null;
+    let genCategoryEl: HTMLElement | null = null;
     let genDescEl: HTMLParagraphElement | null = null;
     let urlCodeEl: HTMLElement | null = null;
+    let livingSwitchBtn: HTMLButtonElement | null = null;
+    let livingSwitchBadge: HTMLElement | null = null;
+    let copyStatusEl: HTMLParagraphElement | null = null;
     let returnFocusEl: HTMLElement | null = null;
     let dialogWasOpen = false;
 
@@ -479,9 +581,19 @@ const panel: Panel = {
           genSelect.value = selection.generator;
         }
         const match = generators.find((g) => g.id === selection.generator);
+        if (genCategoryEl) {
+          const cat = match?.category ?? 'Classic';
+          genCategoryEl.textContent = cat;
+          setAttr(genCategoryEl, 'data-gen-category', cat);
+        }
         if (genDescEl) {
           genDescEl.textContent = match?.description ?? '';
         }
+      }
+      if (livingSwitchBtn && livingSwitchBadge) {
+        const enabled = selection.livingExplore !== false;
+        setAttr(livingSwitchBtn, 'aria-checked', String(enabled));
+        livingSwitchBadge.textContent = enabled ? 'ON' : 'OFF';
       }
       if (urlCodeEl) {
         urlCodeEl.textContent = buildWorldLabUrl(currentHref, selection);
@@ -506,9 +618,25 @@ const panel: Panel = {
       if (!genSelect) return;
       const frag = doc.createDocumentFragment();
       let hasSelected = false;
-      for (const g of generators) {
-        if (g.id === selection.generator) hasSelected = true;
-        frag.append(h('option', { value: g.id }, g.label));
+      const hasCategories = generators.some((g) => Boolean(g.category));
+      if (hasCategories) {
+        const groups = new Map<string, HTMLOptGroupElement>();
+        for (const g of generators) {
+          if (g.id === selection.generator) hasSelected = true;
+          const cat = g.category ?? 'Classic';
+          let grp = groups.get(cat);
+          if (!grp) {
+            grp = h('optgroup', { label: cat }) as HTMLOptGroupElement;
+            groups.set(cat, grp);
+            frag.append(grp);
+          }
+          grp.append(h('option', { value: g.id }, g.label));
+        }
+      } else {
+        for (const g of generators) {
+          if (g.id === selection.generator) hasSelected = true;
+          frag.append(h('option', { value: g.id }, g.label));
+        }
       }
       if (!hasSelected) {
         frag.append(h('option', { value: selection.generator }, selection.generator));
@@ -609,6 +737,7 @@ const panel: Panel = {
             ends: p.ends,
             bands: p.defaultBands,
             generator: p.defaultGenerator,
+            livingExplore: selection.livingExplore !== false,
           };
           populateGeneratorOptions();
           syncControls();
@@ -673,9 +802,20 @@ const panel: Panel = {
               : nextBands === 6
                 ? 'island-three-banded'
                 : 'island-three';
-        selection = { preset: nextPreset, ends: nextEnds, bands: nextBands, generator: nextId };
+        selection = {
+          preset: nextPreset,
+          ends: nextEnds,
+          bands: nextBands,
+          generator: nextId,
+          livingExplore: selection.livingExplore !== false,
+        };
         syncControls();
       });
+      genCategoryEl = h(
+        'span',
+        { class: 'aw-worldlab-cat-badge', 'data-gen-category': 'Classic' },
+        'Classic',
+      );
       genDescEl = h('p', { class: 'aw-worldlab-note' }) as HTMLParagraphElement;
 
       physicsGravityEl = h('span', { class: 'aw-worldlab-metric-v', 'data-metric': 'gravity' }, '');
@@ -713,10 +853,40 @@ const panel: Panel = {
 
       urlCodeEl = h('code', { class: 'aw-worldlab-url' });
 
+      livingSwitchBadge = h('span', { class: 'aw-worldlab-switch-badge' }, 'ON');
+      livingSwitchBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-worldlab-switch',
+          role: 'switch',
+          'aria-checked': 'true',
+          'data-action': 'toggle-living-explore',
+        },
+        'Launch with Living Explore',
+        livingSwitchBadge,
+      ) as HTMLButtonElement;
+      livingSwitchBtn.addEventListener('click', () => {
+        if (destroyed) return;
+        selection = { ...selection, livingExplore: selection.livingExplore === false };
+        syncControls();
+      });
+
+      copyStatusEl = h('p', {
+        class: 'aw-worldlab-copy-status',
+        role: 'status',
+        'aria-live': 'polite',
+        'data-status': 'copy',
+      }) as HTMLParagraphElement;
+
       const copyBtn = h(
         'button',
-        { type: 'button', 'data-action': 'copy-link' },
-        'Copy link',
+        {
+          type: 'button',
+          class: 'aw-worldlab-secondary',
+          'data-action': 'copy-link',
+        },
+        'Copy Shareable World Link',
       ) as HTMLButtonElement;
       copyBtn.addEventListener('click', () => {
         if (destroyed) return;
@@ -726,15 +896,21 @@ const panel: Panel = {
         void Promise.resolve()
           .then(() => writer(full))
           .then(
-            () => toast('Copied World Lab link'),
-            () => toast('Could not copy link'),
+            () => {
+              if (copyStatusEl) copyStatusEl.textContent = 'Copied shareable World Lab link.';
+              toast('Copied World Lab link');
+            },
+            () => {
+              if (copyStatusEl) copyStatusEl.textContent = 'Could not copy shareable link.';
+              toast('Could not copy link');
+            },
           );
       });
 
       const launchBtn = h(
         'button',
         { type: 'button', class: 'aw-worldlab-primary', 'data-action': 'launch' },
-        'Launch world',
+        'Apply World',
       ) as HTMLButtonElement;
       launchBtn.addEventListener('click', () => {
         if (destroyed) return;
@@ -766,7 +942,7 @@ const panel: Panel = {
         h(
           'p',
           { class: 'aw-worldlab-sub' },
-          'Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and pluggable worldgen profiles.',
+          'Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and 7 pluggable worldgen profiles.',
         ),
         h(
           'div',
@@ -785,7 +961,12 @@ const panel: Panel = {
         h(
           'div',
           { class: 'aw-worldlab-section' },
-          h('label', { class: 'aw-worldlab-label', for: genSelectId }, 'World Generator Profile'),
+          h(
+            'div',
+            { class: 'aw-worldlab-gen-head' },
+            h('label', { class: 'aw-worldlab-label', for: genSelectId }, 'World Generator Profile'),
+            genCategoryEl,
+          ),
           genSelect,
           genDescEl,
         ),
@@ -795,7 +976,13 @@ const panel: Panel = {
           h('span', { class: 'aw-worldlab-label' }, 'Shareable Link'),
           urlCodeEl,
         ),
-        h('div', { class: 'aw-worldlab-footer' }, copyBtn, launchBtn),
+        h(
+          'div',
+          { class: 'aw-worldlab-footer' },
+          livingSwitchBtn,
+          h('div', { class: 'aw-worldlab-actions' }, copyBtn, launchBtn),
+        ),
+        copyStatusEl,
       ) as HTMLDialogElement;
 
       dialog = dlg;
@@ -843,8 +1030,12 @@ const panel: Panel = {
       physicsPeriodEl = null;
       physicsZeroGEl = null;
       genSelect = null;
+      genCategoryEl = null;
       genDescEl = null;
       urlCodeEl = null;
+      livingSwitchBtn = null;
+      livingSwitchBadge = null;
+      copyStatusEl = null;
       el.replaceChildren();
       el.hidden = true;
       setStyleActive(false);

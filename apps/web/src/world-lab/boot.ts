@@ -75,6 +75,7 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
       ends: detail.selection?.ends ?? 'rim',
       bands: detail.selection?.bands ?? 1,
       generator: detail.selection?.generator ?? 'ring-v1',
+      livingExplore: detail.selection?.livingExplore !== false,
     });
     if (opts.navigate) {
       opts.navigate(detail.url);
