@@ -472,6 +472,152 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
     }
   });
 
+  it('culls out-of-frustum vertical tiles, wet sub-boxes, covered parents, and batches distant shoreline tiles coarse (#736)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const device = {
+        limits: { maxTextureArrayLayers: 16 },
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ cacheCapacity: 16, farFadeStartM: 1200, farFadeEndM: 2000 });
+      await pass.init(device, ring);
+
+      // 1. Covered parent deduplication: parent (1, 0, 0) + its 4 children (0, 0..1, 0..1) -> only 4 children draw.
+      const parent = generateSyntheticWaterTile(
+        ring,
+        'r:w',
+        { level: 1, ts: 0, tu: 0 },
+        'stormy-sea',
+      );
+      pass.upsertTile(parent);
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          pass.upsertTile(
+            generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: dx, tu: dy }, 'stormy-sea'),
+          );
+        }
+      }
+      // 2. Distant mixed shoreline at level 3 (ts=2, tu=0 -> s=1024..1536, edge=512m): switches to coarse batch.
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 3, ts: 2, tu: 0 }, 'stormy-sea'),
+      );
+
+      const drawCalls: Array<{ indexCount: number; instanceCount: number }> = [];
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn((indexCount: number, instanceCount: number) => {
+            drawCalls.push({ indexCount, instanceCount });
+          }),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+
+      const baseCtx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1920,
+        height: 1080,
+        quality: 'high',
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: 10 },
+      };
+
+      // Looking straight ahead from s=-10 m at h=10 m:
+      // 4 children + L3 tile draw (5 total, parent (1,0,0) skipped; near L0 children are fine, far L0/L3 are coarse).
+      pass.encode({
+        ...baseCtx,
+        view: { ts0: 0, s: -10, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.0 },
+      } as unknown as WaterFrameContext);
+      expect(pass.stats.drawnTiles).toBe(5);
+      expect(drawCalls).toHaveLength(2);
+      const indexCounts = drawCalls.map((c) => c.indexCount).sort((a, b) => a - b);
+      expect(indexCounts[0]).toBeLessThan(indexCounts[1] ?? 0);
+      const beginMock = encoder.beginRenderPass as ReturnType<typeof vi.fn>;
+      expect(
+        (beginMock.mock.calls[0]?.[0] as GPURenderPassDescriptor | undefined)
+          ?.depthStencilAttachment,
+      ).toBeUndefined();
+
+      // Re-encoding with the same depthView reuses the cached water.depth bind group (0 extra creates).
+      const bgMock = device.createBindGroup as ReturnType<typeof vi.fn>;
+      const depthCreatesAfterFirst = bgMock.mock.calls.filter(
+        (c) => (c[0] as { label?: string })?.label === 'water.depth',
+      ).length;
+      expect(depthCreatesAfterFirst).toBe(1);
+      pass.encode({
+        ...baseCtx,
+        view: { ts0: 0, s: -10, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.0 },
+      } as unknown as WaterFrameContext);
+      expect(
+        bgMock.mock.calls.filter((c) => (c[0] as { label?: string })?.label === 'water.depth')
+          .length,
+      ).toBe(1);
+
+      // Depthless sharedColorPass draws directly without opening a new render pass.
+      const sharedCalls: number[] = [];
+      const sharedEnc = {
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn((_ic: number, inst: number) => sharedCalls.push(inst)),
+      } as unknown as GPURenderPassEncoder;
+      const passesBeforeShared = beginMock.mock.calls.length;
+      pass.encode({
+        ...baseCtx,
+        sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+        view: { ts0: 0, s: -10, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.0 },
+      } as unknown as WaterFrameContext);
+      expect(beginMock.mock.calls.length).toBe(passesBeforeShared);
+      expect(sharedCalls.reduce((a, b) => a + b, 0)).toBe(5);
+
+      // Looking sharply up (pitch = +0.9 rad, camera at h = 250 m above water h = 0 m) culls near-below tiles outside vertical frustum.
+      drawCalls.length = 0;
+      pass.clearTiles();
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 4, tu: 0 }, 'stormy-sea'),
+      );
+      pass.encode({
+        ...baseCtx,
+        origin: { absS: 0, u: 0, h: 250 },
+        view: { ts0: 0, s: 0, u: 0, h: 250, yaw: 0, pitch: 0.9, fovRad: 0.8 },
+      } as unknown as WaterFrameContext);
+      expect(pass.stats.drawnTiles).toBe(0);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('preparePrepass sets hasPrepassWork for dry vs wet frames, reuses prepared batches, and resets on clearTiles/destroy', async () => {
     vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
     vi.stubGlobal('GPUBufferUsage', {

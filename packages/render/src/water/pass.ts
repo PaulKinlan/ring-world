@@ -46,6 +46,7 @@ import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/in
 import { DEFAULT_FLOW_CYCLE_S, DEFAULT_FLOW_STRENGTH_M, packWaterLook } from './math.ts';
 import { createFallbackSkyArchProbe } from './synthetic.ts';
 import {
+  createWaterRippleTexture,
   GpuWaterTileCache,
   type PackWaterTileOptions,
   packWaterTileData,
@@ -78,6 +79,8 @@ export const MAX_WATER_DRAW_TILES = 256;
 /** Distant / coarse-level wet tiles switch to a stride-4 16x16 grid (16x fewer triangles). */
 const COARSE_WATER_MIN_LEVEL = 2;
 const COARSE_WATER_DIST_M = 96;
+const COARSE_WATER_SHORELINE_MIN_LEVEL = 3;
+const COARSE_WATER_SHORELINE_DIST_M = 512;
 const COARSE_WATER_GRID_STEP = 4;
 const INSTANCE_FLOATS = 8; // 2 * vec4<f32> = 32 bytes
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
@@ -240,10 +243,14 @@ export class WaterPass implements RenderPass {
   #dummyBlackView: GPUTextureView | null = null;
   #fallbackProbe: GPUTexture | null = null;
   #fallbackProbeView: GPUTextureView | null = null;
+  #rippleTex: GPUTexture | null = null;
+  #rippleView: GPUTextureView | null = null;
+  #rippleSampler: GPUSampler | null = null;
   #explicitProbeView: GPUTextureView | null = null;
   #explicitUnderwaterDepthM: number | null = null;
   #explicitTimeS: number | null = null;
   #layout: GPUBindGroupLayout | null = null;
+  #depthLayout: GPUBindGroupLayout | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
   #underwaterLayout: GPUBindGroupLayout | null = null;
@@ -257,6 +264,8 @@ export class WaterPass implements RenderPass {
     emptyBindGroupSlot(),
   ];
   #bgNextSlot: 0 | 1 = 0;
+  #depthBindGroup: GPUBindGroup | null = null;
+  #boundLitDepth: GPUTextureView | null = null;
   #uwBindGroup: GPUBindGroup | null = null;
   #boundUwDepth: GPUTextureView | null = null;
 
@@ -269,14 +278,9 @@ export class WaterPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
-  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
-    view: undefined as unknown as GPUTextureView,
-    depthReadOnly: true,
-  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'water',
     colorAttachments: [this.#colorAttachment],
-    depthStencilAttachment: this.#depthAttachment,
   };
   readonly #uwColorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -445,6 +449,14 @@ export class WaterPass implements RenderPass {
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 10, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    const depthLayout = device.createBindGroupLayout({
+      label: 'water.depth',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
     const underwaterLayout = device.createBindGroupLayout({
@@ -460,7 +472,10 @@ export class WaterPass implements RenderPass {
       label: 'water.underwater',
       code: UNDERWATER_FOG_WGSL,
     });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const prepassPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const litPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [layout, depthLayout],
+    });
     const vertexState: GPUVertexState = {
       module: waterMod,
       entryPoint: 'vs',
@@ -480,7 +495,7 @@ export class WaterPass implements RenderPass {
     const [pipeline, prepassPipeline, underwaterPipeline] = await Promise.all([
       device.createRenderPipelineAsync({
         label: 'water.lit',
-        layout: pipelineLayout,
+        layout: litPipelineLayout,
         vertex: vertexState,
         fragment: {
           module: waterMod,
@@ -500,15 +515,10 @@ export class WaterPass implements RenderPass {
           ],
         },
         primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater',
-        },
       }),
       device.createRenderPipelineAsync({
         label: 'water.prepass',
-        layout: pipelineLayout,
+        layout: prepassPipelineLayout,
         vertex: vertexState,
         fragment: {
           module: waterMod,
@@ -555,6 +565,7 @@ export class WaterPass implements RenderPass {
       this.#device = device;
       this.#ring = ring;
       this.#layout = layout;
+      this.#depthLayout = depthLayout;
       this.#underwaterLayout = underwaterLayout;
       const maxLayers = device.limits?.maxTextureArrayLayers ?? 256;
       const cap =
@@ -638,6 +649,10 @@ export class WaterPass implements RenderPass {
       const probe = createFallbackSkyArchProbe(device, false);
       this.#fallbackProbe = probe.texture;
       this.#fallbackProbeView = probe.view;
+      const ripples = createWaterRippleTexture(device);
+      this.#rippleTex = ripples.texture;
+      this.#rippleView = ripples.view;
+      this.#rippleSampler = ripples.sampler;
       this.#pipeline = pipeline;
       this.#prepassPipeline = prepassPipeline;
       this.#underwaterPipeline = underwaterPipeline;
@@ -654,10 +669,17 @@ export class WaterPass implements RenderPass {
     }
   }
 
-  #drawBatches(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline): void {
+  #drawBatches(
+    pass: GPURenderPassEncoder,
+    pipeline: GPURenderPipeline,
+    depthBindGroup: GPUBindGroup | null,
+  ): void {
     if (!this.#bindGroup || !this.#vertexBuffer || !this.#indexBuffer) return;
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.#bindGroup);
+    if (depthBindGroup) {
+      pass.setBindGroup(1, depthBindGroup);
+    }
     pass.setVertexBuffer(0, this.#vertexBuffer);
     const fineCount = this.#preparedFineCount;
     const coarseCount = this.#preparedCoarseCount;
@@ -705,7 +727,7 @@ export class WaterPass implements RenderPass {
       this.#preparedDrawCount = drawCount;
     }
     if (drawCount === 0 || !this.#bindGroup) return;
-    this.#drawBatches(pass, prepassPipeline);
+    this.#drawBatches(pass, prepassPipeline, null);
   }
 
   encode(baseCtx: FrameContext): void {
@@ -727,11 +749,19 @@ export class WaterPass implements RenderPass {
     }
     this.#lastDrawn = drawCount;
     if (drawCount > 0 && this.#bindGroup) {
-      this.#colorAttachment.view = ctx.colorView;
-      this.#depthAttachment.view = ctx.depthView;
-      const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      this.#drawBatches(pass, pipeline);
-      pass.end();
+      this.#ensureDepthBindGroup(device, ctx.depthView);
+      if (this.#depthBindGroup) {
+        const shared =
+          ctx.sharedColorPass && !ctx.sharedColorPass.hasDepth ? ctx.sharedColorPass.encoder : null;
+        if (shared) {
+          this.#drawBatches(shared, pipeline, this.#depthBindGroup);
+        } else {
+          this.#colorAttachment.view = ctx.colorView;
+          const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+          this.#drawBatches(pass, pipeline, this.#depthBindGroup);
+          pass.end();
+        }
+      }
     }
 
     // Underwater fog + tint overlay when camera is submerged below resident water surface.
@@ -877,8 +907,12 @@ export class WaterPass implements RenderPass {
     const camTs0 = hasView ? view.ts0 : origTs0;
     const camS = hasView ? view.s : origS;
     const camU = hasView ? view.u : origU;
+    const hasCamH = hasView && Number.isFinite(view.h);
+    const camH = hasCamH ? view.h : 0;
+    const R =
+      Number.isFinite(ctx.ring.radiusM) && ctx.ring.radiusM > 1000 ? ctx.ring.radiusM : 1000;
 
-    // Horizontal frustum wedge planes matching terrain/select.ts (+ wave safety pad).
+    // 3D frustum wedge planes matching terrain/select.ts (+ wave/curvature safety pad).
     let wedgeActive = false;
     let cy = 1;
     let sy = 0;
@@ -887,6 +921,10 @@ export class WaterPass implements RenderPass {
     let rAx = 0;
     let rAy = 0;
     let nearLimit = 0;
+    let botFwd = 1;
+    let botZ = 1;
+    let topFwd = 1;
+    let topZ = -1;
     if (hasView) {
       cy = Math.cos(view.yaw);
       sy = Math.sin(view.yaw);
@@ -911,6 +949,10 @@ export class WaterPass implements RenderPass {
         rAx = cy - df * rx;
         rAy = sy - df * ry;
         nearLimit = denom * NEAR_M - 8;
+        botFwd = cp - f * sp;
+        botZ = sp + f * cp;
+        topFwd = cp + f * sp;
+        topZ = sp - f * cp;
       }
     }
 
@@ -918,6 +960,7 @@ export class WaterPass implements RenderPass {
     const farMax = this.#farFadeEndM + (hasView ? 8 : 1064);
     const farMaxSq = farMax * farMax;
     const coarseDistSq = COARSE_WATER_DIST_M * COARSE_WATER_DIST_M;
+    const coarseShoreDistSq = COARSE_WATER_SHORELINE_DIST_M * COARSE_WATER_SHORELINE_DIST_M;
     const hasCoarseMesh = this.#coarseIndexBuffer !== null && this.#coarseIndexCount > 0;
     const out = this.#instanceData;
     const coarseOut = this.#coarseInstanceData;
@@ -927,6 +970,7 @@ export class WaterPass implements RenderPass {
     for (let i = 0; i < resident.length && fineCount + coarseCount < MAX_WATER_DRAW_TILES; i++) {
       const slot = resident[i] as ResidentWaterTile;
       const k = slot.key;
+      if (k.level > 0 && cache.hasAllChildren(k, C)) continue;
       const edgeM = tileEdgeM(k.level);
       const scale0 = 1 << k.level;
       const tileTs0 = k.ts * scale0;
@@ -937,10 +981,12 @@ export class WaterPass implements RenderPass {
         ? deltaAlong(camTs0, camS, centerTs0, centerS, C)
         : deltaAlong(origTs0, origS, centerTs0, centerS, C);
       const halfEdge = edgeM * 0.5;
-      const camDs0 = camDsCenter - halfEdge;
-      const camDs1 = camDsCenter + halfEdge;
-      const camDu0 = k.tu * edgeM - camU;
-      const camDu1 = camDu0 + edgeM;
+      const camDs0Tile = camDsCenter - halfEdge;
+      const camDu0Tile = k.tu * edgeM - camU;
+      const camDs0 = camDs0Tile + slot.wetS0Frac * edgeM;
+      const camDs1 = camDs0Tile + slot.wetS1Frac * edgeM;
+      const camDu0 = camDu0Tile + slot.wetU0Frac * edgeM;
+      const camDu1 = camDu0Tile + slot.wetU1Frac * edgeM;
       const nearS = camDs0 > 0 ? camDs0 : Math.min(camDs1, 0);
       const nearU = camDu0 > 0 ? camDu0 : Math.min(camDu1, 0);
       const nearDistSq = nearS * nearS + nearU * nearU;
@@ -955,18 +1001,47 @@ export class WaterPass implements RenderPass {
           if (maxL < 0) continue;
           const maxR = (rAx >= 0 ? camDs1 : camDs0) * rAx + (rAy >= 0 ? camDu1 : camDu0) * rAy;
           if (maxR < 0) continue;
+          if (hasCamH) {
+            const minFwd = (cy >= 0 ? camDs0 : camDs1) * cy + (sy >= 0 ? camDu0 : camDu1) * sy;
+            const absDsMin =
+              camDs0 <= 0 && camDs1 >= 0 ? 0 : Math.min(Math.abs(camDs0), Math.abs(camDs1));
+            const absDsMax = Math.max(Math.abs(camDs0), Math.abs(camDs1));
+            let minCurv: number;
+            let maxCurv: number;
+            if (absDsMax >= Math.PI * R) {
+              minCurv = Math.min(0, 2 * (R - slot.maxSurfaceM));
+              maxCurv = Math.max(0, 2 * (R - slot.minSurfaceM));
+            } else {
+              const sHalfMin = Math.sin((0.5 * absDsMin) / R);
+              const sHalfMax = Math.sin((0.5 * absDsMax) / R);
+              const cA = (R - slot.maxSurfaceM) * (2 * sHalfMin * sHalfMin);
+              const cB = (R - slot.minSurfaceM) * (2 * sHalfMax * sHalfMax);
+              minCurv = Math.min(cA, cB);
+              maxCurv = Math.max(cA, cB);
+            }
+            const dhMin = slot.minSurfaceM - 3 - camH + minCurv;
+            const dhMax = slot.maxSurfaceM + 3 - camH + maxCurv;
+            const maxBot =
+              (botFwd >= 0 ? maxFwd : minFwd) * botFwd + (botZ >= 0 ? dhMax : dhMin) * botZ;
+            if (maxBot < 0) continue;
+            const maxTop =
+              (topFwd >= 0 ? maxFwd : minFwd) * topFwd + (topZ >= 0 ? dhMax : dhMin) * topZ;
+            if (maxTop < 0) continue;
+          }
         }
       }
 
       cache.touchSlot(slot);
 
       const dsCenter = hasView ? deltaAlong(origTs0, origS, centerTs0, centerS, C) : camDsCenter;
-      // Keep mixed shoreline tiles on the exact 64x64 mesh so island/bank contours match terrain
-      // 1:1; only fully-wet open-water tiles use the stride-4 16x16 coarse grid (#792).
+      // Keep mixed shoreline tiles <= 512 m at level <= 2 on the exact 64x64 mesh; open water and
+      // distant/coarse flat or substantial shoreline tiles use the stride-4 16x16 coarse grid (#736).
       const useCoarse =
         hasCoarseMesh &&
-        slot.wetCount >= WATER_SAMPLE_COUNT &&
-        (k.level >= COARSE_WATER_MIN_LEVEL || nearDistSq >= coarseDistSq);
+        ((slot.wetCount >= WATER_SAMPLE_COUNT &&
+          (k.level >= COARSE_WATER_MIN_LEVEL || nearDistSq >= coarseDistSq)) ||
+          ((k.level >= COARSE_WATER_SHORELINE_MIN_LEVEL || nearDistSq >= coarseShoreDistSq) &&
+            (slot.flatSurface || slot.wetCount >= WATER_SAMPLE_COUNT * 0.25)));
       const dst = useCoarse ? coarseOut : out;
       const o = (useCoarse ? coarseCount++ : fineCount++) * INSTANCE_FLOATS;
       dst[o] = dsCenter - halfEdge;
@@ -1054,7 +1129,16 @@ export class WaterPass implements RenderPass {
         return;
       }
     }
-    if (!this.#layout || !this.#paramsBuffer || !this.#instanceBuffer || !this.#sampler) return;
+    if (
+      !this.#layout ||
+      !this.#paramsBuffer ||
+      !this.#instanceBuffer ||
+      !this.#sampler ||
+      !this.#rippleView ||
+      !this.#rippleSampler
+    ) {
+      return;
+    }
     const group = device.createBindGroup({
       label: 'water',
       layout: this.#layout,
@@ -1068,6 +1152,8 @@ export class WaterPass implements RenderPass {
         { binding: 6, resource: reflection },
         { binding: 7, resource: probe },
         { binding: 8, resource: this.#sampler },
+        { binding: 9, resource: this.#rippleView },
+        { binding: 10, resource: this.#rippleSampler },
       ],
     });
     const dst = this.#bgSlots[this.#bgNextSlot];
@@ -1080,6 +1166,17 @@ export class WaterPass implements RenderPass {
     dst.reflection = reflection;
     dst.probe = probe;
     this.#bindGroup = group;
+  }
+
+  #ensureDepthBindGroup(device: GPUDevice, depthView: GPUTextureView): void {
+    if (this.#depthBindGroup && this.#boundLitDepth === depthView) return;
+    if (!this.#depthLayout) return;
+    this.#depthBindGroup = device.createBindGroup({
+      label: 'water.depth',
+      layout: this.#depthLayout,
+      entries: [{ binding: 0, resource: depthView }],
+    });
+    this.#boundLitDepth = depthView;
   }
 
   #ensureUnderwaterBindGroup(device: GPUDevice, depthView: GPUTextureView): void {
@@ -1118,6 +1215,7 @@ export class WaterPass implements RenderPass {
     this.#underwaterBuffer = null;
     this.#sampler = null;
     this.#layout = null;
+    this.#depthLayout = null;
     this.#underwaterLayout = null;
     this.#dummyBlack?.destroy();
     this.#dummyBlack = null;
@@ -1125,6 +1223,10 @@ export class WaterPass implements RenderPass {
     this.#fallbackProbe?.destroy();
     this.#fallbackProbe = null;
     this.#fallbackProbeView = null;
+    this.#rippleTex?.destroy();
+    this.#rippleTex = null;
+    this.#rippleView = null;
+    this.#rippleSampler = null;
     this.#bindGroup = null;
     for (let i = 0; i < 2; i++) {
       const slot = this.#bgSlots[i];
@@ -1138,6 +1240,8 @@ export class WaterPass implements RenderPass {
       slot.probe = null;
     }
     this.#bgNextSlot = 0;
+    this.#depthBindGroup = null;
+    this.#boundLitDepth = null;
     this.#uwBindGroup = null;
     this.#boundUwDepth = null;
     this.#preparedFrameSeq = -1;

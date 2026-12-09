@@ -233,4 +233,65 @@ describe('packWaterTileData', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('tracks tight wet bounds, flatness, and hasAllChildren quadtree cover (#736)', () => {
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const makeSingleCornerTile = (key: { level: number; ts: number; tu: number }) => {
+        const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(10);
+        const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1);
+        const waterSurface = new Float32Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(
+          Number.NaN,
+        );
+        const waterFlow = new Int8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 2);
+        const waterKind = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(
+          WATER_KIND_IDS.none,
+        );
+        // Only the north-east corner sample (x=64, y=64) is wet at h = 0 m.
+        const last = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES - 1;
+        waterKind[last] = WATER_KIND_IDS.sea;
+        waterSurface[last] = 0;
+        heights[(TILE_MATERIAL_SAMPLES + 1) * TILE_HEIGHT_SAMPLES - 2] = -2;
+        return {
+          key,
+          ringKey: 'r:wetbox',
+          heights,
+          material,
+          minH: -2,
+          maxH: 10,
+          waterSurface,
+          waterFlow,
+          waterKind,
+        } satisfies TileData;
+      };
+
+      const cornerPacked = packWaterTileData(makeSingleCornerTile({ level: 3, ts: 0, tu: 0 }));
+      expect(cornerPacked).not.toBeNull();
+      expect(cornerPacked?.flatSurface).toBe(true);
+      expect(cornerPacked?.wetS0Frac).toBeCloseTo(63 / 64, 6);
+      expect(cornerPacked?.wetS1Frac).toBe(1);
+      expect(cornerPacked?.wetU0Frac).toBeCloseTo(63 / 64, 6);
+      expect(cornerPacked?.wetU1Frac).toBe(1);
+
+      const dev = {
+        createTexture: vi.fn(() => ({ createView: () => ({}), destroy: vi.fn() })),
+        queue: { writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+      const cache = new GpuWaterTileCache(dev, 8);
+      const parent = packWaterTileData(makeSingleCornerTile({ level: 1, ts: 0, tu: 0 }));
+      expect(parent).not.toBeNull();
+      if (parent) cache.upsert(parent);
+      expect(cache.hasAllChildren({ level: 1, ts: 0, tu: 0 }, ring.circumferenceM)).toBe(false);
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const child = packWaterTileData(makeSingleCornerTile({ level: 0, ts: dx, tu: dy }));
+          if (child) cache.upsert(child);
+        }
+      }
+      expect(cache.hasAllChildren({ level: 1, ts: 0, tu: 0 }, ring.circumferenceM)).toBe(true);
+      cache.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
