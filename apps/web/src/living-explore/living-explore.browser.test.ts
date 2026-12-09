@@ -1,4 +1,4 @@
-// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v3 (?flags=living-explore, #3455).
+// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v4 (?flags=living-explore, #3656).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -67,7 +67,7 @@ function makeFakeApp(): App {
   } as unknown as App;
 }
 
-describe('living-explore v3 browser UI', () => {
+describe('living-explore v4 browser UI', () => {
   let activeCtrl: LivingExploreController | null = null;
 
   afterEach(() => {
@@ -136,10 +136,28 @@ describe('living-explore v3 browser UI', () => {
       'debug',
     ]);
 
-    const sunShaftsSwitch = document.querySelector<HTMLButtonElement>(
-      'button[data-flag="sun-shafts"]',
-    );
-    expect(sunShaftsSwitch?.getAttribute('aria-checked')).toBe('true');
+    // Verify default v4 zero-HUD spectacles are ON while opt-in HUD tools & Debug remain OFF.
+    for (const spectacleFlag of [
+      'sun-shafts',
+      'sky-flocks',
+      'sea-traffic',
+      'coastal-surf',
+      'habitat-lights',
+      'geothermal-plumes',
+      'valley-mist',
+      'ice-halo',
+      'galactic-band',
+      'noctilucent',
+      'cloud-glory',
+    ]) {
+      const sw = document.querySelector<HTMLButtonElement>(`button[data-flag="${spectacleFlag}"]`);
+      expect(sw?.getAttribute('aria-checked')).toBe('true');
+    }
+
+    for (const optInFlag of ['field-guide', 'soaring-hud', 'sound-mixer', 'audio-compass']) {
+      const sw = document.querySelector<HTMLButtonElement>(`button[data-flag="${optInFlag}"]`);
+      expect(sw?.getAttribute('aria-checked')).toBe('false');
+    }
 
     const notableSwitch = document.querySelector<HTMLButtonElement>(
       `button[data-flag="${DEBUG_NOTABLE_FEATURES_FLAG}"]`,
