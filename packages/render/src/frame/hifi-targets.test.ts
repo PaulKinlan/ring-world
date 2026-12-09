@@ -28,6 +28,7 @@ import {
 import { computeRenderTargetsBytes, HifiTargets, type TextureCreator } from './hifi-targets.ts';
 import { TextureOutput } from './output.ts';
 import { SceneTargets } from './targets.ts';
+import { TONEMAP_WGSL, ToneMap } from './tonemap.ts';
 import { FrameUniformWriter } from './uniforms.ts';
 
 interface FakeTextureRecord {
@@ -292,6 +293,10 @@ describe('HifiTargets', () => {
       expect(scene.ensure(device, 800, 600)).toBe(true);
       expect(scene.depthView).not.toBeNull();
       expect(scene.colorView).not.toBeNull();
+      scene.destroy();
+      const clearColor = [...scene.clear.colorAttachments][0];
+      expect(clearColor?.view).toBeUndefined();
+      expect(scene.clear.depthStencilAttachment?.view).toBeUndefined();
 
       // 4. TextureOutput: resize OOM keeps existing live texture instead of returning destroyed handle.
       const beforeOut = records.length;
@@ -494,6 +499,58 @@ describe('M1.5 pass order and frame hooks', () => {
         expect(got[1]).toBeCloseTo(expectedPrev[1], 7);
         expect(got[2]).toBeCloseTo(expectedPrev[2], 7);
       }
+    }
+  });
+
+  it('clamps ToneMap textureLoad, closes render pass in try/finally, and releases swapchain view (#1308)', () => {
+    expect(TONEMAP_WGSL).toContain('textureDimensions(scene)');
+    expect(TONEMAP_WGSL).toContain('clamp(vec2<i32>(pos.xy)');
+
+    vi.stubGlobal('GPUShaderStage', { FRAGMENT: 2, VERTEX: 1, COMPUTE: 4 });
+    try {
+      const device = {
+        createBindGroupLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+      } as unknown as GPUDevice;
+      const tonemap = new ToneMap(device, 'bgra8unorm', {} as GPUBuffer);
+
+      let lastDesc: GPURenderPassDescriptor | null = null;
+      let ends = 0;
+      let throwOnDraw = false;
+      const encoder = {
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          lastDesc = desc;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {
+              if (throwOnDraw) throw new Error('simulated tonemap draw error');
+            },
+            end() {
+              ends++;
+            },
+          };
+        },
+      } as unknown as GPUCommandEncoder;
+      const sceneView = {} as GPUTextureView;
+      const canvasView = {} as GPUTextureView;
+
+      tonemap.encode(encoder, sceneView, canvasView);
+      expect(ends).toBe(1);
+      const att = [...((lastDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [])][0];
+      expect(att?.view).toBeUndefined();
+
+      throwOnDraw = true;
+      expect(() => tonemap.encode(encoder, sceneView, canvasView)).toThrow(
+        'simulated tonemap draw error',
+      );
+      expect(ends).toBe(2);
+      expect(att?.view).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

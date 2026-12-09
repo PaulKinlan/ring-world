@@ -99,6 +99,8 @@ export class SceneTargets {
     this.depth = null;
     this.colorView = null;
     this.depthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.width = 0;
     this.height = 0;
   }

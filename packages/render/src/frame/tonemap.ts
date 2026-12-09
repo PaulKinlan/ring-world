@@ -29,7 +29,9 @@ fn srgb(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let hdr = textureLoad(scene, vec2<i32>(pos.xy), 0).rgb;
+  let maxPx = max(vec2<i32>(textureDimensions(scene)) - vec2<i32>(1), vec2<i32>(0));
+  let px = clamp(vec2<i32>(pos.xy), vec2<i32>(0), maxPx);
+  let hdr = textureLoad(scene, px, 0).rgb;
   let exposure = select(1.0, frame.time.w, frame.time.w > 0.0);
   var c = aces(max(hdr, vec3<f32>(0.0)) * exposure);
   if (SRGB_ENCODE) { c = srgb(c); }
@@ -102,9 +104,13 @@ export class ToneMap {
     }
     this.#attachment.view = canvas;
     const pass = encoder.beginRenderPass(this.#desc);
-    pass.setPipeline(this.#pipeline);
-    pass.setBindGroup(0, bindGroup);
-    pass.draw(3);
-    pass.end();
+    try {
+      pass.setPipeline(this.#pipeline);
+      pass.setBindGroup(0, bindGroup);
+      pass.draw(3);
+    } finally {
+      pass.end();
+      this.#attachment.view = undefined as unknown as GPUTextureView;
+    }
   }
 }
