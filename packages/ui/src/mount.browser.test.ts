@@ -26,6 +26,7 @@ describe('mountUi', () => {
         'controls-hint',
         'craft',
         'discovery-toast',
+        'echo-stones',
         'errors',
         'mobile-menu',
         'mode',
