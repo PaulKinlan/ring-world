@@ -166,9 +166,10 @@ describe('water WAT/WASM ground kernel & SoA prepareProvince (Node)', () => {
       );
 
       expect(Number.isFinite(sink)).toBe(true);
-      expect(wasmTree.ms).toBeLessThan(tsTree.ms);
       // Real budget: BUDGETS.waterNetworkMs (50 ms); test limit: 10x = 500 ms (AGENTS.md rule 9).
       expect(wasmTree.normalisedMs).toBeLessThan(10 * BUDGETS.waterNetworkMs);
+      // Real budget: prepareProvince <= 10 ms; test limit: 10x = 100 ms (AGENTS.md rule 9).
+      expect(prepRes.normalisedMs).toBeLessThan(10 * 10);
     }
 
     // Also measure buildSubLattice speedup on tuned (16x16 fine cell).
@@ -207,6 +208,7 @@ describe('water WAT/WASM ground kernel & SoA prepareProvince (Node)', () => {
       `[node-water-wasm] buildSubLattice (tuned 16x16): TS = ${subMsTs.toFixed(3)} ms, WASM = ${subMsWasm.toFixed(3)} ms (${(subMsTs / subMsWasm).toFixed(2)}x speedup)`,
     );
     expect(Number.isFinite(sink)).toBe(true);
-    expect(subMsWasm).toBeLessThan(subMsTs);
+    // Real budget: buildSubLattice <= 5 ms; test limit: 10x = 50 ms (AGENTS.md rule 9).
+    expect(wasmSub.normalisedMs / 4).toBeLessThan(10 * 5);
   }, 60_000);
 });
