@@ -611,8 +611,10 @@ export class WaterfallsPass implements RenderPass {
     // Coalesce into the open depthless post-opaque TBDR pass (Water -> Atmo -> Waterfalls -> Clouds, #1147).
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
-      const fbW = Math.floor(widthPx);
-      const fbH = Math.floor(heightPx);
+      const rawW = ctx.targets?.internalWidth ?? widthPx;
+      const rawH = ctx.targets?.internalHeight ?? heightPx;
+      const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
         if (typeof shared.encoder.setViewport === 'function') {
           shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
