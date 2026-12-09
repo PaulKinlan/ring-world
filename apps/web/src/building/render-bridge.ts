@@ -70,6 +70,48 @@ export function isBuildingRenderPortMessage(value: unknown): value is BuildingRe
   );
 }
 
+const MAX_RENDER_BATCH_PARTS = 4096;
+
+function isValidBatchPayload(raw: unknown): raw is BuildingRenderBatchPayload {
+  if (!raw || typeof raw !== 'object') return false;
+  const b = raw as Partial<BuildingRenderBatchPayload>;
+  if (
+    typeof b.count !== 'number' ||
+    !Number.isInteger(b.count) ||
+    b.count <= 0 ||
+    b.count > MAX_RENDER_BATCH_PARTS
+  ) {
+    return false;
+  }
+  const n = b.count;
+  return (
+    b.ts0 !== undefined &&
+    b.ts0.length >= n &&
+    b.s !== undefined &&
+    b.s.length >= n &&
+    b.u !== undefined &&
+    b.u.length >= n &&
+    b.h !== undefined &&
+    b.h.length >= n &&
+    b.yawRad !== undefined &&
+    b.yawRad.length >= n &&
+    b.partKindId !== undefined &&
+    b.partKindId.length >= n &&
+    b.scaleX !== undefined &&
+    b.scaleX.length >= n &&
+    b.scaleY !== undefined &&
+    b.scaleY.length >= n &&
+    b.scaleZ !== undefined &&
+    b.scaleZ.length >= n &&
+    b.enclosed !== undefined &&
+    b.enclosed.length >= n &&
+    b.patina !== undefined &&
+    b.patina.length >= n &&
+    b.seed !== undefined &&
+    b.seed.length >= n
+  );
+}
+
 /** Creates a main-thread sender streaming sliced `ArrayBuffer` transfers to the render worker. */
 export function createBuildingRenderSender(port: MessagePort): BuildingRenderSender {
   let closed = false;
@@ -98,7 +140,22 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
       }
 
       const src = snapshot.parts;
-      const count = Math.min(snapshot.count, src.count);
+      const count = Math.min(
+        snapshot.count,
+        src.count,
+        src.ts0.length,
+        src.s.length,
+        src.u.length,
+        src.h.length,
+        src.yawRad.length,
+        src.partKindId.length,
+        src.scaleX.length,
+        src.scaleY.length,
+        src.scaleZ.length,
+        src.enclosed.length,
+        src.patina.length,
+        src.seed.length,
+      );
       if (count <= 0) {
         post({ type: 'clear', ringKey: snapshot.ringKey });
         return;
@@ -219,8 +276,9 @@ export function attachBuildingRenderBridge(
     if (
       data.type === 'setBatch' &&
       typeof data.ringKey === 'string' &&
-      data.batch &&
-      typeof data.batch === 'object'
+      data.ringKey.length > 0 &&
+      data.ringKey.length <= 256 &&
+      isValidBatchPayload(data.batch)
     ) {
       const reduced = Boolean(data.reducedMotion);
       latestState = { ringKey: data.ringKey, reducedMotion: reduced, batch: data.batch };
@@ -231,7 +289,8 @@ export function attachBuildingRenderBridge(
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
+    if (activePort === port) return;
+    if (activePort) {
       activePort.removeEventListener('message', onPortMessage);
       try {
         activePort.close();

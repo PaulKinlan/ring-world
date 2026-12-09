@@ -155,4 +155,16 @@ describe('soundscape semantic cues', () => {
     });
     expect(hallByKind.has('cliff-echo')).toBe(false);
   });
+
+  it('handles backward clock jumps and nullish inputs in evaluateSoundscapeCues (#2094)', () => {
+    expect(evaluateSoundscapeCues(null as never, emptySoundscapeParams(), 1_000)).toEqual([]);
+    const tracker = createSoundscapeCueTracker();
+    const active = { ...emptySoundscapeParams(), rimProximity: 0.7 };
+    const quiet = { ...emptySoundscapeParams(), rimProximity: 0 };
+
+    expect(evaluateSoundscapeCues(tracker, active, 10_000)).toHaveLength(1);
+    expect(evaluateSoundscapeCues(tracker, quiet, 10_200)).toHaveLength(0);
+    // Clock rewinds below 10_000 -> cue must still emit cleanly instead of stalling until t >= 12_500.
+    expect(evaluateSoundscapeCues(tracker, active, 500)).toHaveLength(1);
+  });
 });

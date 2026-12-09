@@ -224,5 +224,43 @@ describe('transit audio bridge & WCAG directional captions (#1664)', () => {
     bridge.stop();
     expect(closed).toBe(true);
     expect(bridge.hasHandle()).toBe(false);
+
+    // Post-stop calls are silent no-ops and never re-allocate AudioContext or handles.
+    const eventsAfterStop = docEv.dispatched.length;
+    bridge.onDeparture(rimStation, 'spinward', true, spec);
+    bridge.syncRide({
+      spec,
+      altitudeM: -10,
+      visualSpeedMps: Number.NaN,
+      physicalSpeedMps: Number.NaN,
+      direction: 'spinward',
+      isRimExpress: false,
+    });
+    bridge.onArrival(vaultStation, 'spinward', spec);
+    bridge.onAbort({ ts0: 0, s: 0, u: 0, h: 0 }, spec);
+    bridge.onStationDiscovered(rimStation);
+    bridge.onRingSwap(spec);
+    expect(bridge.hasHandle()).toBe(false);
+    expect(docEv.dispatched.length).toBe(eventsAfterStop);
+
+    // Throwing createAudioHandle isolates AudioWorklet failure cleanly.
+    const brokenBridge = createTransitAudioBridge({
+      spec,
+      doc: docEv.target,
+      win: winEv.target,
+      enableAudio: true,
+      createAudioContext: () =>
+        ({
+          state: 'running',
+          resume: async () => {},
+          close: async () => {},
+        }) as unknown as BaseAudioContext,
+      createAudioHandle: () => {
+        throw new Error('worklet init boom');
+      },
+    });
+    expect(() => brokenBridge.unlock()).not.toThrow();
+    expect(brokenBridge.hasHandle()).toBe(false);
+    brokenBridge.stop();
   });
 });

@@ -15,7 +15,7 @@ import {
   type LoreInscriptionRenderItem,
   type LoreRingHistoryRenderSpec,
 } from './render-bridge.ts';
-import { createMemoryLoreStore } from './store.ts';
+import { createBrowserLoreStore, createMemoryLoreStore, sanitizeLoreProgress } from './store.ts';
 import {
   LORE_INSCRIPTIONS_EVENT,
   SCRIPT_DECODER_ACTION_EVENT,
@@ -456,5 +456,201 @@ describe('lore-decoder/boot (#1353)', () => {
     await new Promise((r) => setTimeout(r, 25));
     expect(itemBatches.at(-1)).toEqual([]);
     expect(mqlHandlers).toHaveLength(0);
+  });
+
+  it('guards stub docs, .aw-ui[hidden], extreme ts0, throwing store/teardown, and null storage (#2096)', () => {
+    // Stub document without querySelector must NOT disable Shift+L!
+    const stubDocNoQs = {
+      activeElement: null,
+    } as unknown as Document;
+    const keyEv = {
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: true,
+      code: 'KeyL',
+      target: null,
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreLoreHotkey(keyEv, stubDocNoQs)).toBe(false);
+    expect(shouldIgnoreLoreHotkey(null as unknown as KeyboardEvent, stubDocNoQs)).toBe(true);
+    expect(shouldIgnoreLoreHotkey(keyEv, null as unknown as Document)).toBe(true);
+
+    const hiddenUiDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
+    } as unknown as Document;
+    expect(shouldIgnoreLoreHotkey(keyEv, hiddenUiDoc)).toBe(true);
+
+    // sanitizeLoreProgress rejects array sightings & non-string ringKey; createBrowserLoreStore(null) stays memory-only.
+    const sanitized = sanitizeLoreProgress(
+      { version: 1, sightings: [1, 2, 3], decoded: ['water', 'invalid'], studiedSites: ['a'] },
+      null as unknown as string,
+    );
+    expect(sanitized.ringKey).toBe('');
+    expect(sanitized.sightings).toEqual({});
+    expect(sanitized.decoded).toEqual(['water']);
+
+    const memOnly = createBrowserLoreStore(null);
+    memOnly.save(null as unknown as never);
+    memOnly.save({
+      version: 1,
+      ringKey: 'k1',
+      sightings: { water: 2 },
+      decoded: ['water'],
+      studiedSites: ['s1'],
+    });
+    expect(memOnly.load('k1').decoded).toEqual(['water']);
+
+    // Extreme ts0 (1e308), non-finite intervalMs, throwing store.save(), and throwing teardown all stay isolated.
+    const env = makeStubEnv(false);
+    const { app, setPos } = makeFakeApp('verdant-halo');
+    setPos({ ts0: 1e308, s: 12, u: 0, h: 10 });
+    let cleared = 0;
+    let closed = 0;
+    const throwingStore = {
+      load() {
+        throw new Error('storage corrupted');
+      },
+      save() {
+        throw new Error('quota exceeded');
+      },
+    };
+    const origOffRing = app.onRingChange;
+    (app as { onRingChange?: unknown }).onRingChange = (fn: (next: AppRingUpdate) => void) => {
+      origOffRing?.(fn);
+      return () => {
+        throw new Error('offRing boom');
+      };
+    };
+
+    const ctrl = attachLoreDecoder(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      store: throwingStore,
+      intervalMs: Number.NaN,
+      renderSender: {
+        send() {},
+        clear() {
+          cleared++;
+        },
+        close() {
+          closed++;
+        },
+      },
+    });
+    const detail = ctrl.refreshNow(true);
+    expect(detail?.active).toBe(true);
+    expect((detail?.inscriptions ?? []).length).toBeGreaterThan(0);
+    for (const ins of detail?.inscriptions ?? []) {
+      expect(ins.siteId).not.toContain('NaN');
+      expect(ins.siteId).not.toContain(':-');
+    }
+
+    const firstSite = detail?.inscriptions?.[0];
+    expect(firstSite).toBeDefined();
+    if (firstSite) {
+      expect(ctrl.studyInscription(firstSite.siteId)).toBe(true);
+    }
+
+    // Throwing offRing must not prevent sender.clear or deactivation dispatch in stop().
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(cleared).toBeGreaterThanOrEqual(1);
+    expect(closed).toBe(0);
+    const lastEv = env.events.at(-1);
+    expect(lastEv?.type).toBe(LORE_INSCRIPTIONS_EVENT);
+    expect((lastEv?.detail as { active?: boolean })?.active).toBe(false);
+  });
+
+  it('guards Shift+L against IME composition, Shadow DOM inputs, and visible aria-modal dialogs, and rejects arrays in lore store', () => {
+    expect(sanitizeLoreProgress([], 'r')).toEqual({
+      version: 1,
+      ringKey: 'r',
+      sightings: {},
+      decoded: [],
+      studiedSites: [],
+    });
+
+    const memBacked: Record<string, string> = {};
+    const store = createBrowserLoreStore({
+      getItem: (k: string) => memBacked[k] ?? null,
+      setItem: (k: string, v: string) => {
+        memBacked[k] = v;
+      },
+    } as Storage);
+    store.save([] as unknown as ReturnType<typeof sanitizeLoreProgress>);
+    expect(Object.keys(memBacked)).toHaveLength(0);
+
+    const env = makeStubEnv(false);
+    const makeModalDoc = (visible: boolean) =>
+      ({
+        ...env.doc,
+        querySelector: (sel: string) =>
+          sel === '[aria-modal="true"]:not([hidden])' && visible ? {} : null,
+      }) as unknown as Document;
+
+    expect(
+      shouldIgnoreLoreHotkey(
+        {
+          code: 'KeyL',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: true,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreLoreHotkey(
+        {
+          code: 'KeyL',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          composedPath: () => [{ tagName: 'TEXTAREA' } as unknown as EventTarget],
+          target: { tagName: 'CUSTOM-HOST' } as unknown as EventTarget,
+        } as unknown as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreLoreHotkey(
+        {
+          code: 'KeyL',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(true),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreLoreHotkey(
+        {
+          code: 'KeyL',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeModalDoc(false),
+      ),
+    ).toBe(false);
   });
 });

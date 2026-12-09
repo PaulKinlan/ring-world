@@ -8,5 +8,7 @@ import type { App } from '../app.ts';
 export const MOBILE_LAYOUT_FLAG = 'ui-mobile-layout';
 
 export function mobileLayoutUiApi(app: Pick<App, 'flags'>): Pick<UiApi, 'mobileLayout'> {
-  return app.flags.includes(MOBILE_LAYOUT_FLAG) ? { mobileLayout: true } : {};
+  return Array.isArray(app?.flags) && app.flags.includes(MOBILE_LAYOUT_FLAG)
+    ? { mobileLayout: true }
+    : {};
 }

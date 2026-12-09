@@ -123,45 +123,47 @@ function createA11yEvent(type: string, detail: unknown): Event {
   return { type, detail } as unknown as Event;
 }
 
+function safeCall(fn: (() => void) | undefined | null): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Teardown and external listener errors must never break remaining cleanup or state updates.
+  }
+}
+
 function applyDocumentAccessibilityTokens(doc: Document | undefined, prefs: A11yPreferences): void {
   const rootEl = doc?.documentElement;
   if (!rootEl) return;
-  try {
-    rootEl.style?.setProperty?.('--aw-caption-scale', String(prefs.captionScale));
-    if (prefs.softenFlashes) {
-      rootEl.setAttribute?.('data-aw-soften-flashes', 'true');
-    } else {
-      rootEl.removeAttribute?.('data-aw-soften-flashes');
-    }
-    if (prefs.reducedMotion) {
-      rootEl.setAttribute?.('data-aw-reduced-motion', 'true');
-    } else {
-      rootEl.removeAttribute?.('data-aw-reduced-motion');
-    }
-  } catch {
-    // Ignore detached or read-only root style/attribute environments.
+  safeCall(() => rootEl.style?.setProperty?.('--aw-caption-scale', String(prefs.captionScale)));
+  if (prefs.softenFlashes) {
+    safeCall(() => rootEl.setAttribute?.('data-aw-soften-flashes', 'true'));
+  } else {
+    safeCall(() => rootEl.removeAttribute?.('data-aw-soften-flashes'));
+  }
+  if (prefs.reducedMotion) {
+    safeCall(() => rootEl.setAttribute?.('data-aw-reduced-motion', 'true'));
+  } else {
+    safeCall(() => rootEl.removeAttribute?.('data-aw-reduced-motion'));
   }
 }
 
 function clearDocumentAccessibilityTokens(doc: Document | undefined): void {
   const rootEl = doc?.documentElement;
   if (!rootEl) return;
-  try {
-    rootEl.removeAttribute?.('data-aw-soften-flashes');
-    rootEl.removeAttribute?.('data-aw-reduced-motion');
-    rootEl.style?.removeProperty?.('--aw-caption-scale');
-  } catch {
-    // Ignore detached or read-only root cleanup errors.
-  }
+  safeCall(() => rootEl.removeAttribute?.('data-aw-soften-flashes'));
+  safeCall(() => rootEl.removeAttribute?.('data-aw-reduced-motion'));
+  safeCall(() => rootEl.style?.removeProperty?.('--aw-caption-scale'));
 }
 
 export function attachA11ySettings(
   app: App,
   opts: AttachA11ySettingsOptions = {},
 ): A11ySettingsController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  let storage: Pick<Storage, 'getItem'> | null | undefined = opts.storage;
+  const safeOpts: AttachA11ySettingsOptions = opts ?? {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  let storage: Pick<Storage, 'getItem'> | null | undefined = safeOpts.storage;
   if (storage === undefined) {
     try {
       storage = win?.localStorage ?? null;
@@ -174,22 +176,24 @@ export function attachA11ySettings(
   const initial = resolveInitialPreferences(win, storage);
   let explicitReducedMotion = initial.explicitReducedMotion;
   let prefs = initial.prefs;
-  let lastRing = app.spec?.name ?? '';
+  let lastRing = app?.spec?.name ?? '';
 
   function broadcastActivate(): void {
     if (stopped || !doc) return;
-    doc.dispatchEvent?.(
-      createA11yEvent(A11Y_SETTINGS_EVENT, {
-        active: true,
-        preferences: { ...prefs },
-      }),
-    );
+    safeCall(() => {
+      doc.dispatchEvent?.(
+        createA11yEvent(A11Y_SETTINGS_EVENT, {
+          active: true,
+          preferences: { ...prefs },
+        }),
+      );
+    });
   }
 
   function applyPrefs(next: A11yPreferences): void {
     prefs = next;
     applyDocumentAccessibilityTokens(doc, prefs);
-    opts.onApplyPreferences?.({ ...prefs });
+    safeCall(() => safeOpts.onApplyPreferences?.({ ...prefs }));
   }
 
   function onReady(): void {
@@ -239,7 +243,7 @@ export function attachA11ySettings(
   }
   reducedMotionQuery?.addEventListener?.('change', onMediaChange);
 
-  const unsubRing = app.onRingChange?.((next) => {
+  const unsubRing = app?.onRingChange?.((next) => {
     if (stopped) return;
     const nextRing = next?.spec?.name;
     if (nextRing && nextRing !== lastRing) {
@@ -248,9 +252,9 @@ export function attachA11ySettings(
     }
   });
 
-  doc?.addEventListener?.(A11Y_SETTINGS_READY_EVENT, onReady);
-  doc?.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT, onChange);
-  win?.addEventListener?.('storage', onStorage);
+  safeCall(() => doc?.addEventListener?.(A11Y_SETTINGS_READY_EVENT, onReady));
+  safeCall(() => doc?.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT, onChange));
+  safeCall(() => win?.addEventListener?.('storage', onStorage));
 
   applyPrefs(prefs);
   broadcastActivate();
@@ -260,21 +264,13 @@ export function attachA11ySettings(
     stop() {
       if (stopped) return;
       stopped = true;
-      for (const cleanup of [
-        () => unsubRing?.(),
-        () => doc?.removeEventListener?.(A11Y_SETTINGS_READY_EVENT, onReady),
-        () => doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT, onChange),
-        () => win?.removeEventListener?.('storage', onStorage),
-        () => reducedMotionQuery?.removeEventListener?.('change', onMediaChange),
-        () => doc?.dispatchEvent?.(createA11yEvent(A11Y_SETTINGS_EVENT, { active: false })),
-        () => clearDocumentAccessibilityTokens(doc),
-      ]) {
-        try {
-          cleanup();
-        } catch {
-          // Continue full teardown even if one listener or DOM hook throws.
-        }
-      }
+      safeCall(unsubRing);
+      safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_READY_EVENT, onReady));
+      safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT, onChange));
+      safeCall(() => win?.removeEventListener?.('storage', onStorage));
+      safeCall(() => reducedMotionQuery?.removeEventListener?.('change', onMediaChange));
+      safeCall(() => doc?.dispatchEvent?.(createA11yEvent(A11Y_SETTINGS_EVENT, { active: false })));
+      clearDocumentAccessibilityTokens(doc);
     },
   };
 }

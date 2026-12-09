@@ -76,12 +76,22 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore secondary GPU teardown errors (e.g., lost device).
+  }
+}
+
 function skyArtSegValueCpu(
   idx: number,
   deadMask: number,
   dimMask: number,
   dimGain: number,
 ): number {
+  if (idx < 0 || idx >= 32) return 1;
   if (((deadMask >>> idx) & 1) !== 0) return 0;
   if (((dimMask >>> idx) & 1) !== 0) return dimGain;
   return 1;
@@ -182,7 +192,7 @@ export class SkyPass implements RenderPass {
 
   #flushRetired(): void {
     for (let i = 0; i < this.#retireTexPrev.length; i++) {
-      this.#retireTexPrev[i]?.destroy();
+      safeDestroy(this.#retireTexPrev[i]);
     }
     this.#retireTexPrev.length = 0;
     for (let i = 0; i < this.#retireTexNow.length; i++) {
@@ -193,9 +203,9 @@ export class SkyPass implements RenderPass {
   }
 
   #drainRetired(): void {
-    for (let i = 0; i < this.#retireTexPrev.length; i++) this.#retireTexPrev[i]?.destroy();
+    for (let i = 0; i < this.#retireTexPrev.length; i++) safeDestroy(this.#retireTexPrev[i]);
     this.#retireTexPrev.length = 0;
-    for (let i = 0; i < this.#retireTexNow.length; i++) this.#retireTexNow[i]?.destroy();
+    for (let i = 0; i < this.#retireTexNow.length; i++) safeDestroy(this.#retireTexNow[i]);
     this.#retireTexNow.length = 0;
   }
 
@@ -223,7 +233,11 @@ export class SkyPass implements RenderPass {
 
   async #prewarmSecondary(device: GPUDevice, kind: SkyLightKindIndex, gen: number): Promise<void> {
     try {
-      const pipeline = await device.createRenderPipelineAsync(this.#pipelineDesc(kind));
+      const desc = this.#pipelineDesc(kind);
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(desc)
+          : device.createRenderPipeline(desc);
       if (gen === this.#compileGen && this.#device === device && this.#pipelines[kind] === null) {
         this.#pipelines[kind] = pipeline;
       }
@@ -281,9 +295,11 @@ export class SkyPass implements RenderPass {
       // Compile ONLY the active ring's lighting scheme on the boot critical path, then pre-warm
       // the remaining two schemes asynchronously in the background (#182).
       const primaryKind = skyLightKindForRing(ring);
-      const primaryPipeline = await device.createRenderPipelineAsync(
-        this.#pipelineDesc(primaryKind),
-      );
+      const primaryDesc = this.#pipelineDesc(primaryKind);
+      const primaryPipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(primaryDesc)
+          : device.createRenderPipeline(primaryDesc);
       if (gen !== this.#compileGen || this.#device !== device) return;
       this.#pipelines[primaryKind] = primaryPipeline;
       this.#pipelineReadyMs = performance.now();
@@ -352,8 +368,8 @@ export class SkyPass implements RenderPass {
         nextHeightsView = nextHeightsTex.createView();
         nextShadow = new Uint8Array(band.width * band.height * 4);
       } catch (err) {
-        nextHeightsTex?.destroy();
-        nextAlbedoTex.destroy();
+        safeDestroy(nextHeightsTex);
+        safeDestroy(nextAlbedoTex);
         throw err;
       }
       const prevAlbedo = this.#albedoTex;
@@ -486,7 +502,7 @@ export class SkyPass implements RenderPass {
     d[16] = this.#overviewWidth;
     d[17] = this.#overviewHeight;
     d[18] = this.#overviewMaxMip;
-    d[19] = CONDITION_SCORE[ring.condition] ?? 1;
+    d[19] = Object.hasOwn(CONDITION_SCORE, ring.condition) ? CONDITION_SCORE[ring.condition] : 1;
 
     const inertialAngleRad = finiteOr(d[15], 0);
     d[20] = Math.cos(inertialAngleRad);
@@ -714,10 +730,13 @@ export class SkyPass implements RenderPass {
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(3);
       } finally {
-        pass?.end();
-        const none = undefined as unknown as GPUTextureView;
-        this.#color.view = none;
-        this.#depth.view = none;
+        try {
+          pass?.end();
+        } finally {
+          const none = undefined as unknown as GPUTextureView;
+          this.#color.view = none;
+          this.#depth.view = none;
+        }
       }
     }
 
@@ -736,10 +755,9 @@ export class SkyPass implements RenderPass {
 
   destroy(): void {
     this.#compileGen++;
-    this.#drainRetired();
-    this.#paramsBuffer?.destroy();
-    this.#albedoTex?.destroy();
-    this.#heightsTex?.destroy();
+    const paramsBuffer = this.#paramsBuffer;
+    const albedoTex = this.#albedoTex;
+    const heightsTex = this.#heightsTex;
     this.#paramsBuffer = null;
     this.#albedoTex = null;
     this.#heightsTex = null;
@@ -761,6 +779,10 @@ export class SkyPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#albedoShadow = null;
     this.#device = null;
+    this.#drainRetired();
+    safeDestroy(paramsBuffer);
+    safeDestroy(albedoTex);
+    safeDestroy(heightsTex);
   }
 }
 

@@ -7,8 +7,8 @@ export class FrameRing {
   length = 0;
 
   constructor(capacity: number) {
-    this.capacity = capacity;
-    this.buf = new Float32Array(capacity);
+    this.capacity = Number.isFinite(capacity) && capacity >= 1 ? Math.floor(capacity) : 1;
+    this.buf = new Float32Array(this.capacity);
   }
 
   push(ms: number): void {
@@ -30,7 +30,10 @@ export class FrameRing {
 
   /** The i-th oldest frame time. */
   at(i: number): number {
-    return this.buf[(this.start + i) % this.capacity] ?? 0;
+    if (!Number.isFinite(i)) return 0;
+    const idx = Math.floor(i);
+    if (idx < 0 || idx >= this.length) return 0;
+    return this.buf[(this.start + idx) % this.capacity] ?? 0;
   }
 
   stats(): { count: number; mean: number; max: number } {

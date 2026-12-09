@@ -10,14 +10,22 @@ import {
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  createSharedColorPipelines,
+  type HifiFrameContext,
+  resolveSharedColorPipeline,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import ecologyBodyWgsl from './ecology.wgsl?raw';
 import {
   computeEcologyBlendInto,
   computeEcologyCameraWrapInto,
+  ECOLOGY_ALTITUDE_FADE_END_M,
+  ECOLOGY_BOX_XY_M,
   ECOLOGY_FLAG,
   ECOLOGY_PASS_ORDER,
   ECOLOGY_UNIFORM_BYTES,
@@ -30,6 +38,16 @@ import {
   packEcologyUniformsInto,
   seedToEcologyU32,
 } from './types.ts';
+
+const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
 
 /** Feature flag gating this pass (`?flags=ecology`). */
 export const flag = ECOLOGY_FLAG;
@@ -55,6 +73,7 @@ export class EcologyPass implements RenderPass {
   #initToken = 0;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -111,29 +130,29 @@ export class EcologyPass implements RenderPass {
 
   /** Enables or mutes ecological overlay rendering cleanly with zero GPU work when off. */
   setActive(active: boolean): void {
-    this.#active = active;
+    this.#active = Boolean(active);
   }
 
   /** Updates simulation-driven vitality/stress/moisture metrics (`null` restores ring baseline). */
   setEcologyState(state: EcologyFieldState | null): void {
-    this.#fieldState = state;
+    this.#fieldState = state ?? null;
   }
 
   /** Reduces motion drift and eliminates pulse modulation for `prefers-reduced-motion`. */
   setReducedMotion(reduced: boolean): void {
-    this.#reducedMotion = reduced;
+    this.#reducedMotion = Boolean(reduced);
   }
 
   /** Optional deterministic override for unit/browser/workbench verification (`null` clears). */
   setDebugOverride(override: EcologyDebugOverride | null): void {
-    this.#override = override;
+    this.#override = override ?? null;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
     this.#ring = ring;
-    this.#seedU32 = seedToEcologyU32(ring.seed);
+    this.#seedU32 = seedToEcologyU32(ring?.seed ?? 1);
 
     const module = device.createShaderModule({
       label: 'ecology',
@@ -171,12 +190,12 @@ export class EcologyPass implements RenderPass {
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
 
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
-
-    if (this.#initToken !== token) return;
+    const pipes = await createSharedColorPipelines(
+      device,
+      pipelineDesc,
+      () => this.#initToken !== token,
+    );
+    if (!pipes) return;
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
@@ -186,7 +205,7 @@ export class EcologyPass implements RenderPass {
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
     } catch (err) {
-      paramsBuffer?.destroy();
+      safeDestroy(paramsBuffer);
       this.destroy();
       throw err;
     }
@@ -194,12 +213,13 @@ export class EcologyPass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
-    this.#pipeline = pipeline;
+    this.#pipeline = pipes.depthless;
+    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
-    this.#seedU32 = seedToEcologyU32(ring.seed);
+    this.#seedU32 = seedToEcologyU32(ring?.seed ?? 1);
   }
 
   encode(ctx: FrameContext): void {
@@ -222,10 +242,12 @@ export class EcologyPass implements RenderPass {
     }
 
     const targets = (ctx as HifiFrameContext).targets;
+    const targetW = targets?.internalWidth;
+    const targetH = targets?.internalHeight;
     const rawW =
-      targets && Number.isFinite(targets.internalWidth) ? targets.internalWidth : ctx.width;
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
     const rawH =
-      targets && Number.isFinite(targets.internalHeight) ? targets.internalHeight : ctx.height;
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
     const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
     const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
     if (w <= 0 || h <= 0) {
@@ -247,7 +269,17 @@ export class EcologyPass implements RenderPass {
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
     const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    let camAbsS = 0;
+    let wrapAbsS = 0;
+    if (Number.isFinite(rawAbsS)) {
+      camAbsS = rawAbsS;
+      wrapAbsS = rawAbsS;
+    } else {
+      const ts0 = Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0;
+      const s = Number.isFinite(ctx.view.s) ? ctx.view.s : 0;
+      // lcm(TILE_BASE_M = 64, ECOLOGY_BOX_XY_M = 28) = 448 = 7 * 64.
+      wrapAbsS = (ts0 % 7) * TILE_BASE_M + (s % ECOLOGY_BOX_XY_M);
+    }
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
 
     const sample = this.#lightSample;
@@ -269,11 +301,11 @@ export class EcologyPass implements RenderPass {
       this.#blend.sporeGain <= 0.002 &&
       this.#blend.mistGain <= 0.002
     ) {
-      this.lastSkipReason = altitudeM >= 140 ? 'altitude' : 'low-gain';
+      this.lastSkipReason = altitudeM >= ECOLOGY_ALTITUDE_FADE_END_M ? 'altitude' : 'low-gain';
       return;
     }
 
-    computeEcologyCameraWrapInto(camAbsS, rawU, altitudeM, this.#wrap);
+    computeEcologyCameraWrapInto(wrapAbsS, rawU, altitudeM, this.#wrap);
     packEcologyUniformsInto(
       this.#uniforms,
       this.#wrap,
@@ -282,7 +314,7 @@ export class EcologyPass implements RenderPass {
       safeTimeS,
       this.#seedU32,
       this.#blend,
-      ring.star.colorRGB,
+      ring.star?.colorRGB ?? DEFAULT_STAR_RGB,
       sample.sunDirLocal,
       this.#reducedMotion,
     );
@@ -310,14 +342,10 @@ export class EcologyPass implements RenderPass {
 
     const instances = ecologyInstanceCountForQuality(ctx.quality);
     const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && !shared.hasDepth) {
-      if (typeof shared.encoder.setViewport === 'function') {
-        shared.encoder.setViewport(0, 0, w, h, 0, 1);
-      }
-      if (typeof shared.encoder.setScissorRect === 'function') {
-        shared.encoder.setScissorRect(0, 0, w, h);
-      }
-      shared.encoder.setPipeline(pipeline);
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, w, h);
+      shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, instances);
       this.lastInstanceCount = instances;
@@ -335,8 +363,11 @@ export class EcologyPass implements RenderPass {
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastInstanceCount = instances;
     this.lastActive = true;
@@ -344,10 +375,11 @@ export class EcologyPass implements RenderPass {
   }
 
   destroy(): void {
+    const paramsBuffer = this.#paramsBuffer;
     this.#initToken++;
-    this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
@@ -358,6 +390,7 @@ export class EcologyPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastActive = false;
     this.lastSkipReason = 'uninitialized';
+    safeDestroy(paramsBuffer);
   }
 }
 

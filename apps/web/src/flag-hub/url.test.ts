@@ -141,4 +141,50 @@ describe('flag-hub/url (#1413, #1793)', () => {
     });
     expect(cleared).toBe('/r/verdant-halo?custom=keep#anchor');
   });
+
+  it('guards nullish/string sanitizeFlagList inputs, throwing views, malformed look, and bare hashes', () => {
+    expect(sanitizeFlagList(null as unknown as Iterable<string>)).toEqual([]);
+    expect(sanitizeFlagList(undefined as unknown as Iterable<string>)).toEqual([]);
+    expect(sanitizeFlagList(123 as unknown as Iterable<string>)).toEqual([]);
+    // Strings are iterable in JS; must not split into single-letter flags.
+    expect(sanitizeFlagList('fauna' as unknown as Iterable<string>)).toEqual([]);
+
+    const throwingApp = {
+      spec: ringSpecFromName('amber-reach').spec,
+      address: { ring: 'amber-reach', overrides: {}, flags: [] },
+      readCurrentView() {
+        throw new Error('view unavailable');
+      },
+    } as unknown as App;
+    const fromThrow = buildFlagHubUrl(throwingApp, ['fauna'], {
+      pathname: '/r/amber-reach',
+      search: '?q=low',
+      hash: 'section',
+    });
+    expect(fromThrow).toContain('/r/amber-reach');
+    expect(fromThrow).toContain('flags=fauna');
+    expect(fromThrow.endsWith('#section')).toBe(true);
+
+    const malformedLookApp = {
+      spec: ringSpecFromName('amber-reach').spec,
+      address: { ring: 'amber-reach', overrides: {}, flags: [] },
+      readCurrentView: () => ({ pos: { ts0: 0, s: 0, u: 0, h: 0 }, look: null }),
+    } as unknown as App;
+    expect(() =>
+      buildFlagHubUrl(malformedLookApp, ['gear'], {
+        pathname: '/r/amber-reach',
+        search: '',
+        hash: '',
+      }),
+    ).not.toThrow();
+
+    // Null app falls back cleanly to relative pathname + normalized hash.
+    expect(
+      buildFlagHubUrl(null as unknown as App, ['gear'], {
+        pathname: '',
+        search: '?q=low',
+        hash: 'top',
+      }),
+    ).toBe('/?q=low&flags=gear#top');
+  });
 });

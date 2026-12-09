@@ -24,14 +24,14 @@ export interface WaterLookRefs {
 }
 
 function unwrap(mod: unknown): unknown {
-  if (typeof mod === 'object' && mod !== null && 'default' in mod) {
+  if (typeof mod === 'object' && mod !== null && Object.hasOwn(mod, 'default')) {
     return (mod as { default: unknown }).default;
   }
   return mod;
 }
 
 function keyOf(data: unknown): string {
-  if (typeof data === 'object' && data !== null && 'key' in data) {
+  if (typeof data === 'object' && data !== null && Object.hasOwn(data, 'key')) {
     const key = (data as { key: unknown }).key;
     if (typeof key === 'string') return key;
   }
@@ -85,7 +85,7 @@ export function validateWaterLooks(loaded: LoadedWaterLooks, refs: WaterLookRefs
   const seen = new Map<string, string>();
   for (const { file, data } of loaded.files) {
     const prev = seen.get(data.key);
-    if (prev) add(file, `key ${JSON.stringify(data.key)} is already used by ${prev}`);
+    if (prev !== undefined) add(file, `key ${JSON.stringify(data.key)} is already used by ${prev}`);
     seen.set(data.key, file);
     if (baseName(file) !== data.key)
       add(file, `file name must be "${data.key}.json" to match its key`);

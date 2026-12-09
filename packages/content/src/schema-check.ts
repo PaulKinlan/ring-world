@@ -48,10 +48,24 @@ export function assertSupported(schema: unknown, path = '#'): void {
   for (const [k, v] of Object.entries(schema)) {
     if (!KNOWN.has(k)) throw new Error(`schema keyword "${k}" at ${path} is not supported`);
     if (k === 'properties' || k === '$defs') {
-      for (const [pk, pv] of Object.entries(v as object)) assertSupported(pv, `${path}/${k}/${pk}`);
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) {
+        throw new Error(`schema keyword "${k}" at ${path} must be an object`);
+      }
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+        assertSupported(pv, `${path}/${k}/${pk}`);
+      }
     } else if (k === 'items' || k === 'additionalProperties') {
       assertSupported(v, `${path}/${k}`);
     }
+  }
+}
+
+function safeFormatValue(value: unknown): string {
+  try {
+    const out = JSON.stringify(value);
+    return out === undefined ? String(value) : out;
+  } catch {
+    return String(value);
   }
 }
 
@@ -61,17 +75,27 @@ export function checkSchema(
   schema: Schema,
   root: Schema = schema,
   path = '',
+  seenRefs?: ReadonlySet<string>,
 ): string[] {
   if (schema.$ref) {
-    const name = schema.$ref.replace(/^#\/\$defs\//, '');
+    const ref = schema.$ref;
+    if (!ref.startsWith('#/$defs/')) {
+      return [`${path || '/'}: schema $ref ${ref} is not supported`];
+    }
+    if (seenRefs?.has(ref)) {
+      return [`${path || '/'}: cyclic schema $ref ${ref}`];
+    }
+    const name = ref.slice('#/$defs/'.length);
     const target = root.$defs && Object.hasOwn(root.$defs, name) ? root.$defs[name] : undefined;
-    if (!target) return [`${path || '/'}: schema $ref ${schema.$ref} not found`];
-    return checkSchema(value, target, root, path);
+    if (!target) return [`${path || '/'}: schema $ref ${ref} not found`];
+    const nextSeen = new Set(seenRefs);
+    nextSeen.add(ref);
+    return checkSchema(value, target, root, path, nextSeen);
   }
   const at = path || '/';
   const errors: string[] = [];
   if (schema.enum && !schema.enum.includes(value)) {
-    errors.push(`${at}: ${JSON.stringify(value)} is not one of ${JSON.stringify(schema.enum)}`);
+    errors.push(`${at}: ${safeFormatValue(value)} is not one of ${JSON.stringify(schema.enum)}`);
   }
   switch (schema.type) {
     case 'object': {
@@ -90,7 +114,10 @@ export function checkSchema(
         if (sub) errors.push(...checkSchema(v, sub, root, `${path}/${key}`));
         else if (schema.additionalProperties === false) {
           errors.push(`${at}: unknown property "${key}"`);
-        } else if (typeof schema.additionalProperties === 'object') {
+        } else if (
+          typeof schema.additionalProperties === 'object' &&
+          schema.additionalProperties !== null
+        ) {
           errors.push(...checkSchema(v, schema.additionalProperties, root, `${path}/${key}`));
         }
       }
@@ -106,9 +133,9 @@ export function checkSchema(
       }
       if (schema.items) {
         const items = schema.items;
-        value.forEach((v, i) => {
-          errors.push(...checkSchema(v, items, root, `${path}/${i}`));
-        });
+        for (let i = 0; i < value.length; i++) {
+          errors.push(...checkSchema(value[i], items, root, `${path}/${i}`));
+        }
       }
       break;
     }
