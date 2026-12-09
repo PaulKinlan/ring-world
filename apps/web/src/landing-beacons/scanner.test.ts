@@ -104,6 +104,7 @@ describe('landing-beacons scanner & render-bridge', () => {
         },
       };
       const setBeacons = vi.fn();
+      const setActive = vi.fn();
       const setReducedMotion = vi.fn();
       const { spec } = ringSpecFromName('amber-hollow', {});
       const hooks = attachLandingBeaconsRenderBridge(
@@ -120,11 +121,13 @@ describe('landing-beacons scanner & render-bridge', () => {
             encode: () => {},
             destroy: () => {},
             setBeacons,
+            setActive,
             setReducedMotion,
           } as never,
         ],
         spec,
       );
+      expect(setActive).toHaveBeenLastCalledWith(false);
       for (const fn of listeners.get('message') ?? []) {
         fn({ data: [{ __arcwardLandingBeaconsPort: true, port: ch.port2 }] } as MessageEvent);
         fn({
@@ -137,6 +140,13 @@ describe('landing-beacons scanner & render-bridge', () => {
       await vi.waitFor(
         () => {
           expect(setReducedMotion).toHaveBeenCalledWith(true);
+        },
+        { interval: 5 },
+      );
+      sender.clear();
+      await vi.waitFor(
+        () => {
+          expect(setActive).toHaveBeenLastCalledWith(false);
         },
         { interval: 5 },
       );
@@ -405,5 +415,35 @@ describe('landing-beacons scanner & render-bridge', () => {
     for (const p of transferredPorts) {
       p.close();
     }
+  });
+
+  it('keeps editable input check when querySelector throws and puts aria-live on statusSpan only', () => {
+    const throwingDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => {
+        throw new Error('stub qs boom');
+      },
+    } as unknown as Document;
+
+    const shiftDInput = {
+      code: 'KeyD',
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 68,
+      target: { tagName: 'INPUT' },
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreBeaconKeyEvent(shiftDInput, throwingDoc)).toBe(true);
+
+    const shiftDDiv = {
+      ...shiftDInput,
+      target: { tagName: 'DIV' },
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreBeaconKeyEvent(shiftDDiv, throwingDoc)).toBe(false);
   });
 });

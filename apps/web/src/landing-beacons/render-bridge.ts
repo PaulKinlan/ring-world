@@ -149,7 +149,7 @@ export function attachLandingBeaconsRenderBridge(
     if (latestBatch !== null && (activeRingKey === null || latestBatch.ringKey === activeRingKey)) {
       pushToTakers(latestBatch.beacons, latestBatch.active, latestReducedMotion);
     } else {
-      pushToTakers([], true, latestReducedMotion);
+      pushToTakers([], false, latestReducedMotion);
     }
   };
 
@@ -165,7 +165,7 @@ export function attachLandingBeaconsRenderBridge(
         activeRingKey === null ||
         data.ringKey === activeRingKey
       ) {
-        pushToTakers([], true, latestReducedMotion);
+        pushToTakers([], false, latestReducedMotion);
       }
       return;
     }

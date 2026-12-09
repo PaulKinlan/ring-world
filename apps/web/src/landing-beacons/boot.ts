@@ -121,7 +121,7 @@ export function shouldIgnoreBeaconKeyEvent(e: KeyboardEvent, doc: Document): boo
     try {
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
     } catch {
-      return false;
+      // Ignore partial stub querySelector errors and continue to editable target checks.
     }
   }
   const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
@@ -165,10 +165,10 @@ export function attachLandingBeacons(
   ensureStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-lb-hud';
-  host.setAttribute('role', 'status');
-  host.setAttribute('aria-live', 'polite');
 
   const statusSpan = doc.createElement('span');
+  statusSpan.setAttribute('role', 'status');
+  statusSpan.setAttribute('aria-live', 'polite');
   const cycleBtn = doc.createElement('button');
   cycleBtn.type = 'button';
   cycleBtn.className = 'aw-lb-btn';

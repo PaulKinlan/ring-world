@@ -305,12 +305,15 @@ export class LandingBeaconsPass implements RenderPass {
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
-      rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
-      rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(4, drawInstances);
+      try {
+        rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        rp.setPipeline(pipeline);
+        rp.setBindGroup(0, this.#bindGroup);
+        rp.draw(4, drawInstances);
+      } finally {
+        rp?.end();
+      }
     } finally {
-      rp?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
     this.lastInstanceCount = packed.instanceCount;

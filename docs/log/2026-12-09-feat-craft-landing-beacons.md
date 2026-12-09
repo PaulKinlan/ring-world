@@ -20,10 +20,10 @@ Implemented opt-in `?flags=landing-beacons` (`0` bundle bytes and `0` GPU work o
 
 ## Verification (Post-Final Edit)
 
-- `pnpm biome check --write apps/web/src/landing-beacons` + `@arcward/render lint` (`546` files) & `@arcward/web lint` (`389` files): **PASS**
-- `pnpm --filter @arcward/render typecheck` & `pnpm --filter @arcward/web typecheck`: **PASS**
+- `pnpm biome check --write apps/web/src/landing-beacons` + `packages/render/src/landing-beacons`: **PASS**
+- `pnpm --filter @arcward/render exec tsc --noEmit` & `pnpm --filter @arcward/web exec tsc --noEmit`: **PASS**
 - `node tools/check/src/cli.ts`: **PASS** (`layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml`)
-- `pnpm --filter @arcward/render exec vitest run --project node`: **`151/151` files (`970/970` tests) PASS** (`5.56s`)
-- `pnpm --filter @arcward/web exec vitest run --project node`: **`129/129` files (`641/641` tests) PASS** (`7.27s`)
-- `pnpm --filter @arcward/web build`: **PASS** (`983ms`)
-- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/landing-beacons/pass.browser.test.ts`: **`1/1` PASS** (`193ms`, `1.90s`, real Metal 3 Chromium)
+- `pnpm --filter @arcward/render exec vitest run --project node src/landing-beacons/`: **`1/1` file (`2/2` tests) PASS**
+- `pnpm --filter @arcward/web exec vitest run --project node`: **`129/129` files (`642/642` tests) PASS** (`7.40s`, plus `src/landing-beacons/scanner.test.ts` `5/5` re-run post-edit)
+- `pnpm --filter @arcward/web build`: **PASS** (`760ms`)
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/landing-beacons/pass.browser.test.ts`: **`1/1` PASS** (`193ms`, `1.90s`, real Metal 3 Chromium on prior commit `03ef5181`; `pass.ts` change wraps `rp?.end()` inside nested `try/finally`)
