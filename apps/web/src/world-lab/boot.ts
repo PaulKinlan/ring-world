@@ -50,7 +50,14 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
   const onApply = (ev: Event) => {
     if (disposed) return;
     const detail = (ev as CustomEvent<WorldLabApplyDetail | undefined>).detail;
-    if (!detail || typeof detail.url !== 'string' || !detail.url.startsWith('/')) return;
+    if (
+      !detail ||
+      typeof detail.url !== 'string' ||
+      !detail.url.startsWith('/') ||
+      detail.url.startsWith('//')
+    ) {
+      return;
+    }
     obs.event('world_lab.launch', {
       preset: detail.selection?.preset ?? 'open-ring',
       ends: detail.selection?.ends ?? 'rim',

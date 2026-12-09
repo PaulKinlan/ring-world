@@ -60,10 +60,15 @@ describe('attachWorldLab lifecycle & navigation', () => {
     docTarget.dispatchEvent(new CustomEvent(WORLD_LAB_READY_EVENT));
     expect(published).toHaveLength(2);
 
-    // Unsafe external URL is rejected; valid relative path navigates cleanly.
+    // Unsafe external and protocol-relative URLs are rejected; valid relative path navigates cleanly.
     docTarget.dispatchEvent(
       new CustomEvent(WORLD_LAB_APPLY_EVENT, {
         detail: { url: 'https://evil.example/r/x' },
+      }),
+    );
+    docTarget.dispatchEvent(
+      new CustomEvent(WORLD_LAB_APPLY_EVENT, {
+        detail: { url: '//evil.example/r/x' },
       }),
     );
     expect(navigate).not.toHaveBeenCalled();
