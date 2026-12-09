@@ -179,8 +179,15 @@ fn reconstructDepthNormal(
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (dims.x <= 0 || dims.y <= 0) {
+    discard;
+  }
   let invInternal = 1.0 / vec2<f32>(max(dims, vec2<i32>(1, 1)));
-  let pix = clamp(vec2<i32>(in.clipPos.xy), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
+  let pix = clamp(
+    vec2<i32>(in.clipPos.xy),
+    vec2<i32>(0, 0),
+    max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)),
+  );
   let depth = textureLoad(depthTex, pix, 0);
   if (depth <= 0.0) {
     discard;
@@ -227,10 +234,18 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   var surfN = d.normalWeather.xyz;
   if (passParams.info.x > 0.5) {
     let nrDims = vec2<i32>(textureDimensions(normalRoughTex, 0));
-    let nrPix = clamp(pix, vec2<i32>(0, 0), nrDims - vec2<i32>(1, 1));
-    let nr = textureLoad(normalRoughTex, nrPix, 0);
-    if (nr.w > 0.001 || nr.z > 0.001) {
-      surfN = octDecode(nr.xy);
+    if (nrDims.x > 0 && nrDims.y > 0) {
+      let nrPix = clamp(
+        pix,
+        vec2<i32>(0, 0),
+        max(nrDims - vec2<i32>(1, 1), vec2<i32>(0, 0)),
+      );
+      let nr = textureLoad(normalRoughTex, nrPix, 0);
+      if (nr.w > 0.001 || nr.z > 0.001) {
+        surfN = octDecode(nr.xy);
+      } else {
+        surfN = reconstructDepthNormal(pix, dims, posCam, invInternal, d.normalWeather.xyz);
+      }
     } else {
       surfN = reconstructDepthNormal(pix, dims, posCam, invInternal, d.normalWeather.xyz);
     }

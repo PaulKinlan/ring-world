@@ -5,8 +5,9 @@ import {
   TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { ShadowResources } from '../shadows/resources.ts';
 import decalBodyWgsl from './decal.wgsl?raw';
 import {
   createWorldMarkingsPass,
@@ -393,5 +394,76 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     expect(pass.lastVisibleCount).toBe(16);
     expect(pass.lastDrawCalls).toBe(1);
     pass.destroy();
+  });
+
+  it('flushes ShadowResources, skips stale normalRoughness when prepassRan is false, clears colorAttachment.view on beginRenderPass throw, and guards WGSL texture dims (#1493)', async () => {
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('if (nrDims.x > 0 && nrDims.y > 0)');
+
+    const fake = makeFakeDevice();
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+    pass.setMarkings(buildMarkingsGallery());
+
+    const flushSpy = vi.spyOn(ShadowResources.prototype, 'flush');
+    try {
+      const staleNr = { id: 'stale-nr' } as unknown as GPUTextureView;
+      const depthView = { id: 'depth-view' } as unknown as GPUTextureView;
+      const frameUniforms = { id: 'fu' } as unknown as GPUBuffer;
+      let lastDesc: GPURenderPassDescriptor | null = null;
+      let shouldThrowOnBegin = false;
+
+      const makeCtx = (prepassRan: boolean): HifiFrameContext => ({
+        device: fake.device,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            lastDesc = desc;
+            if (shouldThrowOnBegin) throw new Error('simulated beginRenderPass failure');
+            return fake.encoder.beginRenderPass(desc);
+          },
+        } as unknown as GPUCommandEncoder,
+        colorView: { id: 'scene-color' } as unknown as GPUTextureView,
+        depthView,
+        frameUniforms,
+        width: 1280,
+        height: 720,
+        view: fakeView(),
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        quality: 'high',
+        timeS: 10,
+        prepassRan,
+        targets: {
+          views: { normalRoughness: staleNr },
+          textures: {},
+          internalWidth: 1280,
+          internalHeight: 720,
+          outputWidth: 1280,
+          outputHeight: 720,
+          requestDepthCopy: () => {},
+        },
+      });
+
+      pass.encode(makeCtx(false));
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+      expect(pass.lastBindGroupRebuilds).toBe(1);
+
+      // Switching prepassRan from false -> true swaps from fallbackNrView to real staleNr -> rebuilds bind group.
+      pass.encode(makeCtx(true));
+      expect(flushSpy).toHaveBeenCalledTimes(2);
+      expect(pass.lastBindGroupRebuilds).toBe(2);
+
+      // Throwing inside beginRenderPass must still clear #colorAttachment.view in finally.
+      shouldThrowOnBegin = true;
+      expect(() => pass.encode(makeCtx(true))).toThrow('simulated beginRenderPass failure');
+      const colorAtt = [
+        ...((lastDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      expect(colorAtt?.view).toBeUndefined();
+    } finally {
+      flushSpy.mockRestore();
+      pass.destroy();
+    }
   });
 });

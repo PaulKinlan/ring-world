@@ -554,7 +554,8 @@ export class WorldMarkingsPass implements RenderPass {
     if (visible === 0) return;
 
     const hifiCtx = ctx as HifiFrameContext;
-    const nrView = hifiCtx.targets?.views.normalRoughness ?? null;
+    const nrView =
+      hifiCtx.prepassRan !== false ? (hifiCtx.targets?.views.normalRoughness ?? null) : null;
     const activeNrView = nrView ?? this.#fallbackNrView;
     const hasNr = nrView !== null ? 1 : 0;
 
@@ -606,16 +607,18 @@ export class WorldMarkingsPass implements RenderPass {
       this.#lastHasNr = hasNr;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    this.#shadows.flush();
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setBindGroup(1, this.#shadows.bindGroup);
       pass.setBindGroup(2, this.#ambient.bindGroup);
       pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
     } finally {
-      pass.end();
+      pass?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
 
