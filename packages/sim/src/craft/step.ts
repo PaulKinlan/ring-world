@@ -68,6 +68,7 @@ function getAux(state: CraftState): StepAux {
 
 /** Resets internal trim/turn trackers for `state` (called on mount/tier switch/teleport). */
 export function resetCraftAux(state: CraftState, hoverTargetM?: number): void {
+  if (!state || typeof state !== 'object') return;
   const aux = getAux(state);
   aux.hoverTrimM =
     hoverTargetM !== undefined && Number.isFinite(hoverTargetM) && hoverTargetM >= 0
@@ -82,6 +83,8 @@ export function resetCraftAux(state: CraftState, hoverTargetM?: number): void {
 /** Returns true when every coordinate of `pos` is finite. */
 export function isFinitePos(pos: Readonly<RingPos>): boolean {
   return (
+    pos != null &&
+    typeof pos === 'object' &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -91,6 +94,7 @@ export function isFinitePos(pos: Readonly<RingPos>): boolean {
 
 /** Replaces any non-finite coordinate fields in `pos` in-place with `0` (`fallbackH` for `h`). */
 export function sanitisePos(pos: RingPos, fallbackH = 0): void {
+  if (!pos || typeof pos !== 'object') return;
   if (!Number.isFinite(pos.ts0)) pos.ts0 = 0;
   if (!Number.isFinite(pos.s)) pos.s = 0;
   if (!Number.isFinite(pos.u)) pos.u = 0;
@@ -105,10 +109,10 @@ export function createCraftState(
 ): CraftState {
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 64;
   const p: RingPos = {
-    ts0: pos.ts0,
-    s: pos.s,
-    u: pos.u,
-    h: pos.h,
+    ts0: pos?.ts0 ?? 0,
+    s: pos?.s ?? 0,
+    u: pos?.u ?? 0,
+    h: pos?.h ?? 0,
   };
   sanitisePos(p);
   wrapPos(p, safeC);
@@ -171,33 +175,43 @@ export function sampleCraftSupport(
   water: Water | null,
   out: SupportSample = scratchSupport,
 ): SupportSample {
-  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
-  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
+  const target = out && typeof out === 'object' ? out : scratchSupport;
+  const safeTs0 = Number.isFinite(pos?.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos?.s) ? pos.s : 0;
+  const safeU = Number.isFinite(pos?.u) ? pos.u : 0;
   let groundH = 0;
-  if (ground) {
-    const gh = ground.heightAt(safeTs0, safeS, safeU);
-    if (Number.isFinite(gh)) groundH = gh;
+  if (ground && typeof ground.heightAt === 'function') {
+    try {
+      const gh = ground.heightAt(safeTs0, safeS, safeU);
+      if (Number.isFinite(gh)) groundH = gh;
+    } catch {
+      groundH = 0;
+    }
   }
   let supportH = groundH;
   let overWater = false;
-  if (water) {
-    const sample = water.waterAt(safeTs0, safeS, safeU);
-    if (
-      isSurfaceWater(sample.kind) &&
-      Number.isFinite(sample.depthM) &&
-      sample.depthM > 0 &&
-      Number.isFinite(sample.surfaceM) &&
-      sample.surfaceM >= groundH
-    ) {
-      supportH = sample.surfaceM;
-      overWater = true;
+  if (water && typeof water.waterAt === 'function') {
+    try {
+      const sample = water.waterAt(safeTs0, safeS, safeU);
+      if (
+        sample != null &&
+        isSurfaceWater(sample.kind) &&
+        Number.isFinite(sample.depthM) &&
+        sample.depthM > 0 &&
+        Number.isFinite(sample.surfaceM) &&
+        sample.surfaceM >= groundH
+      ) {
+        supportH = sample.surfaceM;
+        overWater = true;
+      }
+    } catch {
+      // Leave terrain support fallback intact.
     }
   }
-  out.groundH = groundH;
-  out.supportH = supportH;
-  out.overWater = overWater;
-  return out;
+  target.groundH = groundH;
+  target.supportH = supportH;
+  target.overWater = overWater;
+  return target;
 }
 
 function advanceCapacitor(
@@ -280,7 +294,8 @@ function updateTelemetry(
 ): void {
   const sup = sampleCraftSupport(state.pos, ground, water, scratchSupport);
   state.overWater = sup.overWater;
-  state.altAglM = Math.max(0, state.pos.h - sup.supportH);
+  const rawAgl = state.pos.h - sup.supportH;
+  state.altAglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
   if (state.tier === 'flycycle') {
     state.grounded = state.altAglM <= hoverTrimM + 0.6;
   } else if (state.tier === 'ship') {
@@ -320,7 +335,18 @@ export function stepCraftTs(
   dtS: number,
   tuning: Readonly<Record<Exclude<CraftTier, 'none'>, CraftTierParams>> = DEFAULT_CRAFT_TUNING,
 ): CraftState {
-  if (!Number.isFinite(dtS) || dtS <= 0) return state;
+  if (
+    !state ||
+    typeof state !== 'object' ||
+    !state.pos ||
+    typeof state.pos !== 'object' ||
+    !ring ||
+    typeof ring !== 'object' ||
+    !Number.isFinite(dtS) ||
+    dtS <= 0
+  ) {
+    return state;
+  }
   const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : MIN_AXIS_CLEARANCE_M;
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 64;
@@ -333,15 +359,15 @@ export function stepCraftTs(
 
   sanitiseState(state, C);
 
-  const fwd = clampFinite(controls.forward, -1, 1);
-  const str = clampFinite(controls.strafe, -1, 1);
-  const ascend = Boolean(controls.ascend);
-  const descend = Boolean(controls.descend);
-  const boostHeld = Boolean(controls.boost);
-  const boostPressed = Boolean(controls.boostPressed);
-  const yaw = Number.isFinite(controls.yaw) ? controls.yaw : 0;
-  const pitch = Number.isFinite(controls.pitch) ? clampPitch(controls.pitch) : 0;
-  const reducedMotion = Boolean(controls.reducedMotion);
+  const fwd = clampFinite(controls?.forward ?? 0, -1, 1);
+  const str = clampFinite(controls?.strafe ?? 0, -1, 1);
+  const ascend = Boolean(controls?.ascend);
+  const descend = Boolean(controls?.descend);
+  const boostHeld = Boolean(controls?.boost);
+  const boostPressed = Boolean(controls?.boostPressed);
+  const yaw = Number.isFinite(controls?.yaw) ? controls.yaw : 0;
+  const pitch = Number.isFinite(controls?.pitch) ? clampPitch(controls.pitch) : 0;
+  const reducedMotion = Boolean(controls?.reducedMotion);
 
   const prevVelS = state.velS;
   const prevVelU = state.velU;
@@ -356,7 +382,15 @@ export function stepCraftTs(
     return state;
   }
 
-  const params = tuning[state.tier];
+  const cfg = tuning && typeof tuning === 'object' ? tuning : DEFAULT_CRAFT_TUNING;
+  const params = cfg[state.tier];
+  if (!params) {
+    state.mounted = false;
+    state.boostActive = false;
+    state.rollRad = 0;
+    updateTelemetry(state, ring, omega, ground, water, 0, 0);
+    return state;
+  }
   const aux = getAux(state);
 
   // --- Tier 1: Suit mid-air jet dash ---
@@ -417,14 +451,19 @@ export function stepCraftTs(
       sanitisePos(scratchSweepTo, state.pos.h);
       wrapPos(scratchSweepTo, C);
 
-      if (ground) {
-        const hit = ground.sweepCapsule(
-          scratchSweepFrom,
-          scratchSweepTo,
-          CAPSULE_RADIUS_M,
-          CAPSULE_HEIGHT_M,
-        );
-        if (isFinitePos(hit.pos)) {
+      if (ground && typeof ground.sweepCapsule === 'function') {
+        let hit: ReturnType<Ground['sweepCapsule']> | null = null;
+        try {
+          hit = ground.sweepCapsule(
+            scratchSweepFrom,
+            scratchSweepTo,
+            CAPSULE_RADIUS_M,
+            CAPSULE_HEIGHT_M,
+          );
+        } catch {
+          hit = null;
+        }
+        if (hit && isFinitePos(hit.pos)) {
           state.pos.ts0 = hit.pos.ts0;
           state.pos.s = hit.pos.s;
           state.pos.u = hit.pos.u;
@@ -436,7 +475,7 @@ export function stepCraftTs(
           state.pos.h = scratchSweepTo.h;
         }
         wrapPos(state.pos, C);
-        if (hit.hitNormal) {
+        if (hit?.hitNormal) {
           const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
           if (Number.isFinite(nLen) && nLen > 1e-9) {
             const ns = hit.hitNormal[0] / nLen;
@@ -798,7 +837,7 @@ export function stepCraft(
   dtS: number,
   tuning: Readonly<Record<Exclude<CraftTier, 'none'>, CraftTierParams>> = DEFAULT_CRAFT_TUNING,
 ): CraftState {
-  if (!Number.isFinite(dtS) || dtS <= 0) return state;
+  if (!state || typeof state !== 'object' || !Number.isFinite(dtS) || dtS <= 0) return state;
   if (
     ground === null &&
     water === null &&
@@ -819,7 +858,18 @@ export function stepCraftTrajectoryTs(
   ticks: number,
   tuning: Readonly<Record<Exclude<CraftTier, 'none'>, CraftTierParams>> = DEFAULT_CRAFT_TUNING,
 ): CraftState {
-  if (!Number.isFinite(dtS) || dtS <= 0 || !Number.isFinite(ticks) || ticks <= 0) return state;
+  if (
+    !state ||
+    typeof state !== 'object' ||
+    !ring ||
+    typeof ring !== 'object' ||
+    !Number.isFinite(dtS) ||
+    dtS <= 0 ||
+    !Number.isFinite(ticks) ||
+    ticks <= 0
+  ) {
+    return state;
+  }
   const count = Math.floor(ticks);
   for (let i = 0; i < count; i++) {
     stepCraftTs(state, ring, null, null, controls, dtS, tuning);
@@ -839,7 +889,18 @@ export function stepCraftTrajectory(
   ticks: number,
   tuning: Readonly<Record<Exclude<CraftTier, 'none'>, CraftTierParams>> = DEFAULT_CRAFT_TUNING,
 ): CraftState {
-  if (!Number.isFinite(dtS) || dtS <= 0 || !Number.isFinite(ticks) || ticks <= 0) return state;
+  if (
+    !state ||
+    typeof state !== 'object' ||
+    !ring ||
+    typeof ring !== 'object' ||
+    !Number.isFinite(dtS) ||
+    dtS <= 0 ||
+    !Number.isFinite(ticks) ||
+    ticks <= 0
+  ) {
+    return state;
+  }
   const count = Math.floor(ticks);
   if (count <= 0) return state;
   if (

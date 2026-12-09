@@ -38,10 +38,22 @@ const scratchControls: CraftControls = {
 
 const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
 
-function safeGroundHeight(ground: Ground, pos: Readonly<RingPos>): number {
-  if (!isFinitePos(pos)) return 0;
-  const h = ground.heightAt(pos.ts0, pos.s, pos.u);
-  return Number.isFinite(h) ? h : 0;
+function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Isolate telemetry errors from deterministic craft ticks.
+  }
+}
+
+function safeGroundHeight(ground: Ground | null | undefined, pos: Readonly<RingPos>): number {
+  if (!ground || typeof ground.heightAt !== 'function' || !isFinitePos(pos)) return 0;
+  try {
+    const h = ground.heightAt(pos.ts0, pos.s, pos.u);
+    return Number.isFinite(h) ? h : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function posChangedExternally(
@@ -77,15 +89,20 @@ function posChangedExternally(
 const DEEP_WATER_HANDOFF_DEPTH_M = 0.5;
 
 function plungedIntoDeepWater(pos: Readonly<RingPos>, velH: number, water: Water | null): boolean {
-  if (!water || velH > 0) return false;
-  const sample = water.waterAt(pos.ts0, pos.s, pos.u);
-  return (
-    isSurfaceWater(sample.kind) &&
-    Number.isFinite(sample.depthM) &&
-    sample.depthM > SWIM_DEPTH_M &&
-    Number.isFinite(sample.surfaceM) &&
-    pos.h <= sample.surfaceM - DEEP_WATER_HANDOFF_DEPTH_M
-  );
+  if (!water || typeof water.waterAt !== 'function' || velH > 0 || !isFinitePos(pos)) return false;
+  try {
+    const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+    return (
+      sample != null &&
+      isSurfaceWater(sample.kind) &&
+      Number.isFinite(sample.depthM) &&
+      sample.depthM > SWIM_DEPTH_M &&
+      Number.isFinite(sample.surfaceM) &&
+      pos.h <= sample.surfaceM - DEEP_WATER_HANDOFF_DEPTH_M
+    );
+  } catch {
+    return false;
+  }
 }
 
 function endSuitDash(rt: CraftRuntime, world: World): void {
@@ -125,7 +142,8 @@ export const system: System = {
   name: 'craft',
   order: 120,
   tick(world, dtS) {
-    if (!world.flags.has(CRAFT_FLAG) || !world.ring) {
+    if (!world || typeof world !== 'object') return;
+    if (!world.flags?.has(CRAFT_FLAG) || !world.ring || !world.view?.pos || !world.input?.cur) {
       const existing = peekCraftRuntime(world);
       if (existing) resetOnDisabledOrCleared(existing, world);
       else setCraftControllingView(world, false);
@@ -209,7 +227,7 @@ export const system: System = {
         stepCraft(state, ring, ground, water, scratchControls, dtS);
         if (chainDash && state.energy < preEnergy) {
           state.discontinuity = true;
-          obs.event('craft.boost.start', { tier: 'suit', energy: state.energy });
+          safeObsEvent('craft.boost.start', { tier: 'suit', energy: state.energy });
         }
 
         view.pos.ts0 = state.pos.ts0;
@@ -300,8 +318,8 @@ export const system: System = {
         rt.lastRing = ring;
         setCraftControllingView(world, keepDash);
 
-        obs.event('craft.boost.start', { tier: 'suit', energy: state.energy });
         if (!keepDash) endSuitDash(rt, world);
+        safeObsEvent('craft.boost.start', { tier: 'suit', energy: state.energy });
         return;
       }
 
@@ -321,7 +339,8 @@ export const system: System = {
       if (!ringChanged) state.discontinuity = false;
       const sup = sampleCraftSupport(state.pos, ground, water);
       state.overWater = sup.overWater;
-      state.altAglM = Math.max(0, state.pos.h - sup.supportH);
+      const rawAgl = state.pos.h - sup.supportH;
+      state.altAglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
       state.airDensity = airDensityAt(ring, state.pos.h);
       const omega = ringOmegaRadS(ring);
       const rot = rotatingFrameAccel(
@@ -369,7 +388,7 @@ export const system: System = {
     }
 
     const boostHeld = (cur.buttons & INPUT_BUTTONS.run) !== 0;
-    const prevBoostHeld = (input.prev.buttons & INPUT_BUTTONS.run) !== 0;
+    const prevBoostHeld = ((input.prev?.buttons ?? 0) & INPUT_BUTTONS.run) !== 0;
 
     scratchControls.forward = cur.moveY;
     scratchControls.strafe = cur.moveX;
@@ -386,10 +405,11 @@ export const system: System = {
     sanitisePos(state.pos);
     wrapPos(state.pos, C);
 
-    if (state.boostActive && !rt.prevBoostActive) {
-      obs.event('craft.boost.start', { tier: state.tier, energy: state.energy });
-    }
+    const startedBoost = state.boostActive && !rt.prevBoostActive;
     rt.prevBoostActive = state.boostActive;
+    if (startedBoost) {
+      safeObsEvent('craft.boost.start', { tier: state.tier, energy: state.energy });
+    }
 
     view.pos.ts0 = state.pos.ts0;
     view.pos.s = state.pos.s;
