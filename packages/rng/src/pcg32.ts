@@ -91,7 +91,10 @@ export class Pcg32 {
   range(lo: number, hi: number): number {
     const u = this.nextFloat();
     const span = hi - lo;
-    return Number.isFinite(span) ? lo + span * u : lo * (1 - u) + hi * u;
+    if (Number.isFinite(span)) return lo + span * u;
+    if (Number.isNaN(lo) || Number.isNaN(hi)) return Number.NaN;
+    if (lo === hi || u === 0) return lo;
+    return lo * (1 - u) + hi * u;
   }
 
   /** A uniformly chosen element of a non-empty array (floor(u32 * n / 2^32): bias under n / 2^32). */

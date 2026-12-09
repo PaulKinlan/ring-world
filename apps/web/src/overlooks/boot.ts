@@ -76,28 +76,47 @@ export function pickNextOverlookIndex(
   return start;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
+function isEditableTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    type?: string;
+    getAttribute?: (name: string) => string | null;
+  };
   if (el.isContentEditable) return true;
+  const ce = el.getAttribute?.('contenteditable')?.toLowerCase();
+  if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+  const role = el.getAttribute?.('role')?.toLowerCase();
+  if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
   const tag = el.tagName?.toUpperCase();
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
     const type = el.type?.toLowerCase();
-    return type !== 'button' && type !== 'checkbox' && type !== 'radio' && type !== 'range';
+    return (
+      type !== 'button' &&
+      type !== 'submit' &&
+      type !== 'reset' &&
+      type !== 'checkbox' &&
+      type !== 'radio' &&
+      type !== 'range' &&
+      type !== 'file' &&
+      type !== 'color' &&
+      type !== 'image'
+    );
   }
   return false;
 }
 
 /**
- * Guards `G` so already-prevented events, repeat/modified shortcuts, editable targets or
- * focused inputs (`activeElement`), open `<dialog>` modals, and Clean View never trigger a hop.
+ * Guards `G` so already-prevented/IME-composing events, repeat/modified shortcuts, editable targets
+ * (including Shadow DOM `composedPath()` and `activeElement`), open modals, and Clean View never hop.
  */
 export function shouldIgnoreOverlookHotkey(
   ev: Pick<
     KeyboardEvent,
     'key' | 'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
-  >,
+  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
   doc:
     | (Pick<Document, 'querySelector'> & {
         readonly activeElement?: Element | null;
@@ -105,14 +124,34 @@ export function shouldIgnoreOverlookHotkey(
       })
     | undefined,
 ): boolean {
-  if (ev.defaultPrevented || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) {
+  if (
+    ev.defaultPrevented ||
+    ev.repeat ||
+    ev.isComposing ||
+    ev.ctrlKey ||
+    ev.metaKey ||
+    ev.altKey ||
+    ev.shiftKey
+  ) {
     return true;
   }
   if (ev.key !== 'g' && ev.key !== 'G') return true;
-  if (isEditableTarget(ev.target) || isEditableTarget(doc?.activeElement ?? null)) return true;
+  const composedTarget = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : undefined;
+  if (
+    isEditableTarget(ev.target) ||
+    isEditableTarget(composedTarget) ||
+    isEditableTarget(doc?.activeElement ?? null)
+  ) {
+    return true;
+  }
   if (doc && typeof doc.querySelector === 'function') {
-    if (doc.querySelector('dialog[open]')) return true;
-    if (doc.querySelector('.aw-ui.aw-clean') || doc.querySelector('.aw-ui[hidden]')) return true;
+    if (
+      doc.querySelector('dialog[open]') ||
+      doc.querySelector('[aria-modal="true"]:not([hidden])')
+    ) {
+      return true;
+    }
+    if (doc.querySelector('.aw-ui.aw-clean')) return true;
   }
   if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
   return false;
@@ -186,7 +225,18 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
     if (disposed || busy) return;
     const spec = app.spec;
     const sim = app.sim;
-    if (!spec || !sim || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return;
+    if (
+      !spec ||
+      !sim ||
+      !Number.isFinite(spec.radiusM) ||
+      spec.radiusM <= 0 ||
+      !Number.isFinite(spec.widthM) ||
+      spec.widthM <= 0 ||
+      !Number.isFinite(spec.circumferenceM) ||
+      spec.circumferenceM <= 0
+    ) {
+      return;
+    }
 
     if (cachedSpec !== spec) {
       cachedSpec = spec;
@@ -261,6 +311,7 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
+    if (disposed) return;
     const doc = typeof document !== 'undefined' ? document : undefined;
     if (shouldIgnoreOverlookHotkey(ev, doc)) return;
     ev.preventDefault();
@@ -296,6 +347,7 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
       btn.setAttribute('aria-label', 'Jump to next scenic overlook (shortcut G)');
       applyBtnPlacement(false);
       btn.addEventListener('click', () => {
+        if (disposed) return;
         void hop();
       });
 

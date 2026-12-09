@@ -136,6 +136,12 @@ html.aw-clean .aw-panel.aw-p-thermals,
   .aw-p-thermals .aw-th-fill-neg {
     background: Highlight;
   }
+  .aw-p-thermals .aw-th-bar {
+    border-color: CanvasText;
+  }
+  .aw-p-thermals .aw-th-zero {
+    background: CanvasText;
+  }
 }
 `;
 
@@ -163,7 +169,7 @@ const panel: Panel = {
     let lastNegTransform = '';
 
     const ensureDom = (): void => {
-      if (built) return;
+      if (built || destroyed) return;
       built = true;
       styleEl = h('style', {}, CSS);
       rateEl = h('span', { class: 'aw-th-rate', 'data-polarity': 'calm' }, '0.0 m/s ·');
@@ -197,7 +203,7 @@ const panel: Panel = {
     };
 
     const applySnapshot = (detail: RingThermalsHudDetail): void => {
-      if (destroyed) return;
+      if (destroyed || !detail) return;
       if (!detail.active || detail.visible === false) {
         el.hidden = true;
         return;
@@ -218,7 +224,9 @@ const panel: Panel = {
         setText(badgeEl, sourceLabel);
       }
       if (barEl) {
-        const clampedVal = Math.max(-16, Math.min(16, detail.liftMps));
+        // Inside the calm deadband report exactly 0.0 (never "-0.0") to assistive tech.
+        const clampedVal =
+          lift.polarity === 'calm' ? 0 : Math.max(-16, Math.min(16, detail.liftMps));
         setAttr(barEl, 'aria-valuenow', clampedVal.toFixed(1));
         setAttr(barEl, 'aria-valuetext', `${lift.text} ${sourceLabel}`);
       }
@@ -254,7 +262,7 @@ const panel: Panel = {
     };
 
     const onThermalEvent = (ev: Event): void => {
-      if (destroyed) return;
+      if (destroyed || !ev || typeof ev !== 'object') return;
       const custom = ev as CustomEvent<unknown>;
       const detail = normalizeThermalDetail(custom.detail);
       if (!detail) return;
@@ -263,7 +271,11 @@ const panel: Panel = {
 
     doc.addEventListener(RING_THERMALS_EVENT, onThermalEvent);
     // Notify boot.ts in case it initialized before mountUi finished (#959).
-    doc.dispatchEvent(new CustomEvent(RING_THERMALS_READY_EVENT));
+    try {
+      doc.dispatchEvent(new CustomEvent(RING_THERMALS_READY_EVENT));
+    } catch {
+      // Best-effort replay request; a throwing host listener must not abort mount.
+    }
 
     return {
       // Event-driven panel: render() is an O(1) zero-allocation no-op on normal UI flushes.
@@ -271,8 +283,15 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        built = false;
+        lastAnnouncedKey = '';
+        lastPosTransform = '';
+        lastNegTransform = '';
         doc.removeEventListener(RING_THERMALS_EVENT, onThermalEvent);
         styleEl?.remove();
+        // Return the host to its dormant state: hidden with zero child nodes.
+        el.replaceChildren();
+        el.hidden = true;
         styleEl = null;
         rateEl = null;
         badgeEl = null;

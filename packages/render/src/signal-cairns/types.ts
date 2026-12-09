@@ -49,6 +49,10 @@ function clampFinite(v: number | undefined, lo: number, hi: number, fallback: nu
   return Math.max(lo, Math.min(hi, v));
 }
 
+function safeNonNegChannel(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback;
+}
+
 function writeNormalizedBasis(
   x: number,
   y: number,
@@ -120,6 +124,10 @@ export function packSignalCairnsInto(
   const safePitch = Number.isFinite(pitch) ? pitch : 0;
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
   const safeSky = clampFinite(skyLight, 0, 1, 0.5);
+  if (!ring || !camPos || !Array.isArray(items) || items.length === 0) {
+    outResult.instanceCount = 0;
+    return outResult;
+  }
   const circM =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1e6;
   const radiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 1000 ? ring.radiusM : 1e5;
@@ -221,9 +229,9 @@ export function packSignalCairnsInto(
   writeNormalizedBasis(ux, uy, uz, 0, 0, 1, outUniforms, 4, reducedMotion ? 1 : 0);
   // vec4[2]: sunDir + skyLight
   writeNormalizedBasis(
-    sunDirLocal[0],
-    sunDirLocal[1],
-    sunDirLocal[2],
+    sunDirLocal?.[0] ?? 0,
+    sunDirLocal?.[1] ?? 0,
+    sunDirLocal?.[2] ?? 1,
     0,
     0,
     1,
@@ -232,9 +240,9 @@ export function packSignalCairnsInto(
     safeSky,
   );
   // vec4[3]: starTint RGB + pulseHz
-  outUniforms[12] = Number.isFinite(starTint[0]) ? starTint[0] : 1;
-  outUniforms[13] = Number.isFinite(starTint[1]) ? starTint[1] : 1;
-  outUniforms[14] = Number.isFinite(starTint[2]) ? starTint[2] : 1;
+  outUniforms[12] = safeNonNegChannel(starTint?.[0], 1);
+  outUniforms[13] = safeNonNegChannel(starTint?.[1], 1);
+  outUniforms[14] = safeNonNegChannel(starTint?.[2], 1);
   outUniforms[15] = reducedMotion ? 0 : SIGNAL_CAIRN_WCAG_PULSE_HZ;
 
   const base = SIGNAL_CAIRNS_HEADER_VEC4S * 4;

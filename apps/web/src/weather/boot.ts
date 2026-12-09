@@ -26,6 +26,11 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import {
+  createWeatherRenderSender,
+  WEATHER_PORT_FLAG,
+  type WeatherRenderSender,
+} from './render-bridge.ts';
 
 /** CustomEvent name dispatched whenever the local synoptic weather readout updates. */
 export const WEATHER_HUD_EVENT = 'arcward:weather';
@@ -66,6 +71,10 @@ export interface WeatherHudController {
 }
 
 export interface AttachWeatherHudOptions {
+  /** Dedicated MessagePort connected to `apps/web/src/workers/render.ts`. */
+  readonly renderPort?: MessagePort | null;
+  /** Injectable render sender (tests). */
+  readonly renderSender?: WeatherRenderSender | null;
   readonly doc?: Document;
   readonly win?: Window;
   readonly intervalMs?: number;
@@ -164,6 +173,38 @@ export function attachWeatherHud(
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const intervalMs = opts.intervalMs ?? WEATHER_POLL_MS;
   const enableAudio = opts.enableAudio ?? true;
+
+  let ownsSender = false;
+  let renderSender: WeatherRenderSender | null = null;
+  if (opts.renderSender !== undefined) {
+    renderSender = opts.renderSender ?? null;
+  } else if (opts.renderPort) {
+    renderSender = createWeatherRenderSender(opts.renderPort);
+    ownsSender = true;
+  } else {
+    const rawRender = app.render as unknown as {
+      postMessage?: (msg: unknown, transfer?: Transferable[]) => void;
+    };
+    if (
+      rawRender &&
+      typeof rawRender.postMessage === 'function' &&
+      typeof MessageChannel === 'function'
+    ) {
+      const ch = new MessageChannel();
+      try {
+        rawRender.postMessage({ [WEATHER_PORT_FLAG]: true, port: ch.port2 }, [ch.port2]);
+        renderSender = createWeatherRenderSender(ch.port1);
+        ownsSender = true;
+      } catch {
+        try {
+          ch.port1.close();
+          ch.port2.close();
+        } catch {
+          // Ignore close failures on cleanup.
+        }
+      }
+    }
+  }
 
   let stopped = false;
   let visible = opts.initialVisible ?? true;
@@ -280,8 +321,14 @@ export function attachWeatherHud(
   }
 
   function initRingFor(spec: RingSpec | undefined): void {
+    const prevKey = ctx?.ringKey;
     activeSpec = spec;
     ctx = spec ? sharedMainRingContext(spec) : null;
+    if (prevKey && prevKey !== ctx?.ringKey) {
+      renderSender?.clear(prevKey);
+    } else if (!ctx) {
+      renderSender?.clear();
+    }
     lastStrikeTimeS = Number.NEGATIVE_INFINITY;
     lastCaption = null;
     if (captionEl) captionEl.textContent = '';
@@ -327,6 +374,18 @@ export function attachWeatherHud(
     const timeS = curView && Number.isFinite(curView.timeS) ? curView.timeS : 0;
 
     weatherInto(ctx, pos, timeS, sampleScratch);
+    renderSender?.send(ctx.ringKey, {
+      precipKind: sampleScratch.precipKind,
+      precipRate: sampleScratch.precipRate,
+      windS_mps: sampleScratch.windS_mps,
+      windU_mps: sampleScratch.windU_mps,
+      cloudCover: sampleScratch.cloudCover,
+      visibilityM: sampleScratch.visibilityM,
+      stormCellDistM: sampleScratch.stormCellDistM,
+      seasonPhase: sampleScratch.seasonPhase,
+      tempC: sampleScratch.tempC,
+      airDensity: sampleScratch.airDensity,
+    });
     const windSpeedMps = Math.hypot(sampleScratch.windS_mps, sampleScratch.windU_mps);
 
     if (audioHandle) {
@@ -543,6 +602,18 @@ export function attachWeatherHud(
       win?.removeEventListener('keydown', onKeyDown);
       unsubRing?.();
       stopAudio();
+      try {
+        renderSender?.clear(ctx?.ringKey);
+      } catch {
+        // Isolate teardown errors so remaining cleanup runs.
+      }
+      if (ownsSender) {
+        try {
+          renderSender?.close();
+        } catch {
+          // Ignore already-closed ports.
+        }
+      }
       mountObserver?.disconnect();
       mountObserver = null;
       rootEl?.remove();
