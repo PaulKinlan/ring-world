@@ -15,6 +15,8 @@ const ROUTER_CSS = `
   position: fixed;
   right: 16px;
   top: 210px;
+  left: auto;
+  bottom: auto;
   z-index: 19;
   width: min(368px, calc(100vw - 32px));
   box-sizing: border-box;
@@ -29,11 +31,13 @@ const ROUTER_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+.aw-boost-router[hidden],
 .aw-boost-router[data-open='false'] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-boost-router,
+.aw-clean .aw-boost-router,
+body:has(.aw-ui.aw-clean) .aw-boost-router {
   display: none;
 }
 .aw-br-head {
@@ -246,7 +250,8 @@ export function createBoostRouterUi(opts: BoostRouterUiOptions = {}): BoostRoute
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-boost-router');
+  const root = el(doc, 'aside', 'aw-boost-router');
+  root.dataset.panel = 'boost-router';
   root.setAttribute('aria-label', 'Ship & Kzinti Flycycle Power/Boost Pip Router');
   root.dataset.open = 'false';
   root.hidden = true;
