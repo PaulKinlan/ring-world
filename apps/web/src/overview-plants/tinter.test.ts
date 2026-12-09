@@ -1,4 +1,5 @@
-import type { OverviewData } from '@arcward/core';
+import type { OverviewData, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { generateOverview, ringContext } from '@arcward/worldgen';
@@ -192,5 +193,121 @@ describe('overview-plants render-worker tinter & bridge', () => {
     // Real budgets: cold prep + tint < 40 ms, warm band tint < 5 ms; 10x CI guard (AGENTS.md rule 9).
     expect(coldM.normalisedMs).toBeLessThan(400);
     expect(warmM.normalisedMs).toBeLessThan(50);
+  });
+
+  it('sanitizes NaN/negative/null options, fails closed on degenerate inputs & isolates bridge errors (#2073)', () => {
+    const specA = ringSpecFromName('guard-alpha', presets.small).spec;
+    const specB = ringSpecFromName('guard-beta', presets.small).spec;
+    const specC = ringSpecFromName('guard-gamma', presets.small).spec;
+    const bandA = generateOverview(ringContext(specA), 32, 8, [0, 8]);
+    const bandB = generateOverview(ringContext(specB), 32, 8, [0, 8]);
+    const bandC = generateOverview(ringContext(specC), 32, 8, [0, 8]);
+
+    // 1. Null/NaN/negative options never throw or leak unbounded cache entries.
+    const tNull = createOverviewPlantsTinter(
+      null as unknown as Parameters<typeof createOverviewPlantsTinter>[0],
+    );
+    expect(tNull.tintBand(specA, bandA).changed).toBe(true);
+
+    const prepSpy = vi.spyOn(obs, 'event');
+    try {
+      const tNan = createOverviewPlantsTinter({
+        maxCells: Number.NaN,
+        warmupSteps: -5,
+        maxRings: Number.NaN,
+      });
+      tNan.tintBand(specA, bandA);
+      tNan.tintBand(specB, bandB);
+      tNan.tintBand(specC, bandC);
+      const countAfterThree = prepSpy.mock.calls.filter(
+        (c) => c[0] === 'worldgen.overview-plants.prep',
+      ).length;
+      expect(countAfterThree).toBe(3);
+      // With sanitized default maxRings = 2, specA was evicted so tinting specA rebuilds once.
+      tNan.tintBand(specA, bandA);
+      const countAfterEvict = prepSpy.mock.calls.filter(
+        (c) => c[0] === 'worldgen.overview-plants.prep',
+      ).length;
+      expect(countAfterEvict).toBe(4);
+
+      // maxRings = 0 disables caching cleanly without leaking.
+      const tZero = createOverviewPlantsTinter({ maxRings: 0 });
+      tZero.tintBand(specA, bandA);
+      tZero.tintBand(specA, bandA);
+      const countAfterZero = prepSpy.mock.calls.filter(
+        (c) => c[0] === 'worldgen.overview-plants.prep',
+      ).length;
+      expect(countAfterZero).toBe(6);
+    } finally {
+      prepSpy.mockRestore();
+    }
+
+    // 2. Throwing obs.event telemetry does not break tintBand().
+    const throwSpy = vi.spyOn(obs, 'event').mockImplementation(() => {
+      throw new Error('obs failure');
+    });
+    try {
+      const tObs = createOverviewPlantsTinter();
+      expect(tObs.tintBand(specA, bandA).changed).toBe(true);
+    } finally {
+      throwSpy.mockRestore();
+    }
+
+    // 3. Degenerate / nullish spec, base, target, and malformed dirtyRows fail closed safely.
+    const t = createOverviewPlantsTinter();
+    expect(t.tintBand(null as unknown as RingSpec, bandA)).toEqual({ band: bandA, changed: false });
+    expect(t.tintBand(specA, null as unknown as OverviewData)).toEqual({
+      band: null,
+      changed: false,
+    });
+    const badSpec = { ...specA, circumferenceM: 0 };
+    expect(t.tintBand(badSpec, bandA)).toEqual({ band: bandA, changed: false });
+
+    // Malformed dirtyRows ([NaN, 4]) falls back to full-band tint instead of throwing.
+    const first = t.tintBand(specA, bandA);
+    const nanDirty = t.tintBand(specA, bandA, first.band, [Number.NaN, 4]);
+    expect(nanDirty.band).toBe(first.band);
+    expect(nanDirty.changed).toBe(false);
+
+    // Mismatched target.heights length refuses target reuse cleanly.
+    const badTarget: OverviewData = {
+      ...cloneOverview(bandA),
+      heights: new Float32Array(1),
+    };
+    const safeNew = t.tintBand(specA, bandA, badTarget);
+    expect(safeNew.band).not.toBe(badTarget);
+    expect(safeNew.changed).toBe(true);
+
+    // 4. Bridge guards nullish scope/target/ev, isolates target throws, and makes detach idempotent.
+    expect(() =>
+      attachOverviewPlantsRenderBridge(
+        null as unknown as Parameters<typeof attachOverviewPlantsRenderBridge>[0],
+        null as unknown as Parameters<typeof attachOverviewPlantsRenderBridge>[1],
+      )(),
+    ).not.toThrow();
+
+    let listener: ((ev: MessageEvent) => void) | undefined;
+    let removeCount = 0;
+    const throwingScope = {
+      addEventListener(_type: 'message', fn: (ev: MessageEvent) => void) {
+        listener = fn;
+      },
+      removeEventListener() {
+        removeCount++;
+        throw new Error('remove failed');
+      },
+    };
+    const detach = attachOverviewPlantsRenderBridge(throwingScope, {
+      setOverviewPlantsEnabled() {
+        throw new Error('toggle failed');
+      },
+    });
+    expect(() => listener?.(null as unknown as MessageEvent)).not.toThrow();
+    expect(() =>
+      listener?.({ data: { __arcwardOverviewPlants: true, enabled: true } } as MessageEvent),
+    ).not.toThrow();
+    expect(() => detach()).not.toThrow();
+    expect(() => detach()).not.toThrow();
+    expect(removeCount).toBe(1);
   });
 });
