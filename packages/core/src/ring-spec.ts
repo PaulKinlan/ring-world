@@ -16,6 +16,35 @@ export type LightKind = 'squares' | 'orbital' | 'artificial';
 export type Condition = 'pristine' | 'weathered' | 'failing' | 'wrecked';
 export type Rgb = readonly [number, number, number];
 
+/**
+ * End boundary geometry along ±u (design 36, #2219):
+ * - `'rim'` (default): open ring with rim walls along ±widthM/2.
+ * - `'caps'`: closed O'Neill cylinder with end-cap discs closing both ends.
+ */
+export type RingEnds = 'rim' | 'caps';
+/** Built-in pluggable world-generation profile ids. */
+export type KnownWorldGenerator = 'ring-v1' | 'oneill-habitat-v1' | 'oneill-banded-v1';
+/**
+ * A pluggable world-generation profile id (open, like `RingClass` and `StarClass`).
+ * Omitted or `'ring-v1'` runs the canonical ringworld generator bit-for-bit.
+ */
+export type WorldGeneratorId = KnownWorldGenerator | (string & {});
+
+/** Default end boundary geometry when `RingSpec.ends` is omitted. */
+export const DEFAULT_RING_ENDS: RingEnds = 'rim';
+/** Default strip count when `RingSpec.bands` is omitted (1 = continuous land). */
+export const DEFAULT_RING_BANDS = 1;
+/** Default world-generation profile when `RingSpec.generator` is omitted. */
+export const DEFAULT_WORLD_GENERATOR: KnownWorldGenerator = 'ring-v1';
+/**
+ * Tile-aligned circumference quantum (metres) for closed O'Neill cylinders (`ends === 'caps'`).
+ * Exact multiple of `TILE_BASE_M = 64 m` (64 level-0 tiles = 1 level-6 tile = 4,096 m = worldgen
+ * `LOCAL_CELL0_M`), guaranteeing exact integer noise-period and level-0..6 tile wrapping (and
+ * exact Level-5 2,048 m multiplayer shard alignment) for small habitats like Island Three (~20 km)
+ * and Rama (~49 km) while open rings keep `CIRC_QUANTUM_M = 262,144 m`.
+ */
+export const CYLINDER_CIRC_QUANTUM_M = 4_096;
+
 /** Scheme A (02): plates on an inner ring between the star and the ring. */
 export interface ShadowPlates {
   count: number;
@@ -75,7 +104,11 @@ export interface RingSpec {
   ringClass: RingClass;
   radiusM: number;
   widthM: number;
-  /** Always a whole multiple of CIRC_QUANTUM_M; radiusM = circumferenceM / 2π. */
+  /**
+   * Whole multiple of `CIRC_QUANTUM_M` for open rings (`ends !== 'caps'`), or
+   * `CYLINDER_CIRC_QUANTUM_M` for closed cylinders (`ends === 'caps'`);
+   * `radiusM = circumferenceM / 2π`.
+   */
   circumferenceM: number;
   gravityG: number;
   spinMps: number;
@@ -86,6 +119,15 @@ export interface RingSpec {
   atmosphere: AtmosphereSpec;
   condition: Condition;
   rimWallHeightM: number;
+  /** End boundary geometry: `'rim'` (default when omitted) or `'caps'` (closed cylinder). */
+  ends?: RingEnds;
+  /**
+   * Circumferential land/window strip count: `1` (default when omitted) is continuous land;
+   * an even integer >= 2 alternates land and window strips around the cylinder (Option B).
+   */
+  bands?: number;
+  /** Pluggable world-generation profile id (`'ring-v1'` when omitted). */
+  generator?: WorldGeneratorId;
 }
 
 /** Hand-set properties from the URL (07). Anything absent comes from the name. */
@@ -98,6 +140,9 @@ export interface RingOverrides {
   gravityG?: number;
   oceanFraction?: number;
   starClass?: StarClass;
+  ends?: RingEnds;
+  bands?: number;
+  generator?: WorldGeneratorId;
 }
 
 /** `${gen}:${seed as 16 hex digits}:${hash of canonical overrides}`. Built by ringspec.ringKey. */
