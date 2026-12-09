@@ -641,6 +641,52 @@
       ]
     },
     {
+      "id": "ruin/pagoda-belvedere",
+      "kind": "ruin",
+      "file": "ruin/pagoda-belvedere/pagoda-belvedere.3dcbe67e.glb",
+      "bytes": 218884,
+      "vertexCount": 6898,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15168,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 15168,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 24168,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -3.331254720687866,
+          0,
+          -3.331254720687866
+        ],
+        "max": [
+          3.331254720687866,
+          11.399999618530273,
+          4.21999979019165
+        ],
+        "radius": 11.400064468383789
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/plinth-1",
       "kind": "ruin",
       "file": "ruin/plinth-1/plinth-1.dd1ddf4e.glb",
@@ -1107,6 +1153,52 @@
       ]
     },
     {
+      "id": "station/desert-pavilion",
+      "kind": "station",
+      "file": "station/desert-pavilion/desert-pavilion.f1c5012d.glb",
+      "bytes": 195508,
+      "vertexCount": 5018,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18840,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18840,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33840,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.039999961853027,
+          0,
+          -4.130000114440918
+        ],
+        "max": [
+          4.039999961853027,
+          5.415621757507324,
+          4.170000076293945
+        ],
+        "radius": 7.159278869628906
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/explorer-bivouac",
       "kind": "station",
       "file": "station/explorer-bivouac/explorer-bivouac.56001029.glb",
@@ -1187,6 +1279,52 @@
           6.980000019073486
         ],
         "radius": 7.6862616539001465
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/ice-outpost",
+      "kind": "station",
+      "file": "station/ice-outpost/ice-outpost.2c6effba.glb",
+      "bytes": 219196,
+      "vertexCount": 6143,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17184,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17184,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32184,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -3.5999999046325684,
+          0,
+          -3.619999885559082
+        ],
+        "max": [
+          3.5999999046325684,
+          8.600000381469727,
+          4.351190090179443
+        ],
+        "radius": 8.600061416625977
       },
       "materials": [
         "primary",
@@ -1371,6 +1509,52 @@
           7.014999866485596
         ],
         "radius": 9.500199317932129
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/tidal-lock-gate",
+      "kind": "station",
+      "file": "station/tidal-lock-gate/tidal-lock-gate.274fe61f.glb",
+      "bytes": 214732,
+      "vertexCount": 5949,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17280,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17280,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32280,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.800000190734863,
+          0,
+          -5.199999809265137
+        ],
+        "max": [
+          5.800000190734863,
+          9.199999809265137,
+          5.199999809265137
+        ],
+        "radius": 9.405295372009277
       },
       "materials": [
         "primary",
