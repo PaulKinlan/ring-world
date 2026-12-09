@@ -415,7 +415,11 @@ export class AmbientPass implements RenderPass {
 
   /** Overrides selected GTAO runtime parameters without reallocating GPU pipelines. */
   setConfig(partial: Partial<GtaoConfig>): void {
-    Object.assign(this.#config, partial);
+    for (const [k, v] of Object.entries(partial)) {
+      if (v !== undefined) {
+        (this.#config as unknown as Record<string, unknown>)[k] = v;
+      }
+    }
   }
 
   get config(): Readonly<GtaoConfig> {
@@ -505,15 +509,18 @@ export class AmbientPass implements RenderPass {
     )?.textures;
     const externalAmbientTex = ext?.ambientTexture ?? targetTextures?.ambient ?? null;
     const needFallbackAmbient = !this.#skipR8Blit && externalAmbient === undefined;
+    const externalAmbientFits =
+      externalAmbientTex !== null &&
+      ((externalAmbientTex.usage ?? 0) & GPUTextureUsage.COPY_DST) !== 0 &&
+      externalAmbientTex.width >= halfW &&
+      externalAmbientTex.height >= halfH;
     const canCopyPack =
       !this.#skipR8Blit &&
       typeof ctx.encoder.copyBufferToTexture === 'function' &&
       this.#packPipeline !== null &&
       this.#packBgl !== null &&
       this.#packParamsBuf !== null &&
-      (externalAmbientTex !== null
-        ? ((externalAmbientTex.usage ?? 0) & GPUTextureUsage.COPY_DST) !== 0
-        : needFallbackAmbient);
+      (externalAmbientTex !== null ? externalAmbientFits : needFallbackAmbient);
 
     this.#ensureTargets(
       this.#device,
@@ -531,6 +538,7 @@ export class AmbientPass implements RenderPass {
     const blitBgs = this.#blitBindGroups;
     if (!gtaoBgs || !denoiseBgs || !blitBgs) {
       this.stats.enabled = false;
+      this.#resources?.clear();
       this.stats.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
@@ -697,97 +705,114 @@ export class AmbientPass implements RenderPass {
     const stageChanged = needR8Stage !== (this.#r8StageBuf !== null);
     if (!sizeChanged && !fallbackChanged && !stageChanged) return;
 
-    if (sizeChanged) {
-      this.#destroyTargets();
-      const usage =
-        GPUTextureUsage.STORAGE_BINDING |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC;
-      const desc: GPUTextureDescriptor = {
-        size: { width: halfW, height: halfH },
-        format: 'r32uint',
-        usage,
-      };
-      let rawTex: GPUTexture | null = null;
-      let h0: GPUTexture | null = null;
-      let h1: GPUTexture | null = null;
-      try {
-        rawTex = device.createTexture({ ...desc, label: 'ambient raw packed' });
-        const rawView = rawTex.createView();
-        h0 = device.createTexture({ ...desc, label: 'ambient history 0' });
-        h1 = device.createTexture({ ...desc, label: 'ambient history 1' });
-        const h0View = h0.createView();
-        const h1View = h1.createView();
-        this.#rawTex = rawTex;
-        this.#rawView = rawView;
-        this.#historyTex = [h0, h1];
-        this.#historyViews = [h0View, h1View];
-      } catch (err) {
-        h1?.destroy();
-        h0?.destroy();
-        rawTex?.destroy();
+    try {
+      if (sizeChanged) {
+        this.#destroyTargets();
+        const usage =
+          GPUTextureUsage.STORAGE_BINDING |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC;
+        const desc: GPUTextureDescriptor = {
+          size: { width: halfW, height: halfH },
+          format: 'r32uint',
+          usage,
+        };
+        let rawTex: GPUTexture | null = null;
+        let h0: GPUTexture | null = null;
+        let h1: GPUTexture | null = null;
+        try {
+          rawTex = device.createTexture({ ...desc, label: 'ambient raw packed' });
+          const rawView = rawTex.createView();
+          h0 = device.createTexture({ ...desc, label: 'ambient history 0' });
+          h1 = device.createTexture({ ...desc, label: 'ambient history 1' });
+          const h0View = h0.createView();
+          const h1View = h1.createView();
+          this.#rawTex = rawTex;
+          this.#rawView = rawView;
+          this.#historyTex = [h0, h1];
+          this.#historyViews = [h0View, h1View];
+        } catch (err) {
+          h1?.destroy();
+          h0?.destroy();
+          rawTex?.destroy();
+          this.#invalidateBindGroups();
+          this.resetHistory();
+          throw err;
+        }
+        this.#internalWidth = internalW;
+        this.#internalHeight = internalH;
+        this.#halfWidth = halfW;
+        this.#halfHeight = halfH;
         this.#invalidateBindGroups();
         this.resetHistory();
-        throw err;
       }
-      this.#internalWidth = internalW;
-      this.#internalHeight = internalH;
-      this.#halfWidth = halfW;
-      this.#halfHeight = halfH;
-      this.#invalidateBindGroups();
-      this.resetHistory();
-    }
 
-    if (needFallbackAmbient && !this.#fallbackAmbientTex) {
-      this.#fallbackAmbientTex = device.createTexture({
-        label: 'ambient r8unorm fallback',
-        size: { width: halfW, height: halfH },
-        format: AMBIENT_TARGET_FORMAT,
-        usage:
-          GPUTextureUsage.RENDER_ATTACHMENT |
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_SRC |
-          GPUTextureUsage.COPY_DST,
-      });
-      this.#fallbackAmbientView = this.#fallbackAmbientTex.createView();
-    } else if (!needFallbackAmbient && this.#fallbackAmbientTex) {
-      this.#fallbackAmbientTex.destroy();
-      this.#fallbackAmbientTex = null;
-      this.#fallbackAmbientView = null;
-    }
-
-    if (needR8Stage && !this.#r8StageBuf) {
-      const bpr = align256(halfW);
-      this.#r8StageBytesPerRow = bpr;
-      this.#r8StageBuf = device.createBuffer({
-        label: 'ambient r8 pack stage',
-        size: bpr * halfH,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-      });
-      if (this.#packParamsBuf) {
-        this.#packParamsU32[0] = halfW >>> 0;
-        this.#packParamsU32[1] = halfH >>> 0;
-        this.#packParamsU32[2] = (bpr >>> 2) >>> 0;
-        this.#packParamsU32[3] = 0;
-        device.queue.writeBuffer(this.#packParamsBuf, 0, this.#packParamsU32);
+      if (needFallbackAmbient && !this.#fallbackAmbientTex) {
+        let fallbackTex: GPUTexture | null = null;
+        try {
+          fallbackTex = device.createTexture({
+            label: 'ambient r8unorm fallback',
+            size: { width: halfW, height: halfH },
+            format: AMBIENT_TARGET_FORMAT,
+            usage:
+              GPUTextureUsage.RENDER_ATTACHMENT |
+              GPUTextureUsage.TEXTURE_BINDING |
+              GPUTextureUsage.COPY_SRC |
+              GPUTextureUsage.COPY_DST,
+          });
+          const fallbackView = fallbackTex.createView();
+          this.#fallbackAmbientTex = fallbackTex;
+          this.#fallbackAmbientView = fallbackView;
+        } catch (err) {
+          fallbackTex?.destroy();
+          throw err;
+        }
+      } else if (!needFallbackAmbient && this.#fallbackAmbientTex) {
+        this.#fallbackAmbientTex.destroy();
+        this.#fallbackAmbientTex = null;
+        this.#fallbackAmbientView = null;
       }
-      this.#packBindGroups = null;
-    } else if (!needR8Stage && this.#r8StageBuf) {
-      this.#r8StageBuf.destroy();
-      this.#r8StageBuf = null;
-      this.#r8StageBytesPerRow = 0;
-      this.#packBindGroups = null;
-    }
 
-    const stageBytes = this.#r8StageBuf ? this.#r8StageBytesPerRow * halfH : 0;
-    const bytes =
-      halfW * halfH * (12 + (this.#fallbackAmbientTex ? 1 : 0)) +
-      stageBytes +
-      GTAO_UNIFORM_BYTES +
-      PACK_R8_UNIFORM_BYTES;
-    const delta = bytes - this.stats.vramBytes;
-    this.stats.vramBytes = bytes;
-    if (delta !== 0) obs.count(memMetric('ambient'), delta);
+      if (needR8Stage && !this.#r8StageBuf) {
+        const bpr = align256(halfW);
+        const stageBuf = device.createBuffer({
+          label: 'ambient r8 pack stage',
+          size: bpr * halfH,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+        });
+        this.#r8StageBuf = stageBuf;
+        this.#r8StageBytesPerRow = bpr;
+        if (this.#packParamsBuf) {
+          this.#packParamsU32[0] = halfW >>> 0;
+          this.#packParamsU32[1] = halfH >>> 0;
+          this.#packParamsU32[2] = (bpr >>> 2) >>> 0;
+          this.#packParamsU32[3] = 0;
+          device.queue.writeBuffer(this.#packParamsBuf, 0, this.#packParamsU32);
+        }
+        this.#packBindGroups = null;
+      } else if (!needR8Stage && this.#r8StageBuf) {
+        this.#r8StageBuf.destroy();
+        this.#r8StageBuf = null;
+        this.#r8StageBytesPerRow = 0;
+        this.#packBindGroups = null;
+      }
+    } finally {
+      const activeHalfPixels = this.#halfWidth * this.#halfHeight;
+      const packedBytes =
+        (this.#rawTex ? activeHalfPixels * 4 : 0) + (this.#historyTex ? activeHalfPixels * 8 : 0);
+      const fallbackBytes = this.#fallbackAmbientTex ? activeHalfPixels : 0;
+      const stageBytes = this.#r8StageBuf ? this.#r8StageBytesPerRow * this.#halfHeight : 0;
+      const bytes =
+        packedBytes +
+        fallbackBytes +
+        stageBytes +
+        (packedBytes > 0 || fallbackBytes > 0 || stageBytes > 0
+          ? GTAO_UNIFORM_BYTES + PACK_R8_UNIFORM_BYTES
+          : 0);
+      const delta = bytes - this.stats.vramBytes;
+      this.stats.vramBytes = bytes;
+      if (delta !== 0) obs.count(memMetric('ambient'), delta);
+    }
   }
 
   #ensureBindGroups(
@@ -923,6 +948,10 @@ export class AmbientPass implements RenderPass {
     this.#r8StageBuf = null;
     this.#r8StageBytesPerRow = 0;
     this.#packBindGroups = null;
+    this.#blitAttachment.view = undefined as unknown as GPUTextureView;
+    this.#copySrc.buffer = undefined as unknown as GPUBuffer;
+    this.#copySrc.bytesPerRow = 0;
+    this.#copyDst.texture = undefined as unknown as GPUTexture;
     this.#internalWidth = 0;
     this.#internalHeight = 0;
     this.#halfWidth = 0;

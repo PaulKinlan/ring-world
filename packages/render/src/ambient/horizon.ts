@@ -101,7 +101,7 @@ export function sampleHorizonOcclusionAt(
       if (slope > maxSlope) maxSlope = slope;
       r *= 2;
     }
-    occ += maxSlope / Math.sqrt(1 + maxSlope * maxSlope);
+    occ += maxSlope >= 1e8 ? 1 : maxSlope / Math.sqrt(1 + maxSlope * maxSlope);
   }
   const ao = 1 - (occ / HORIZON_DIRECTIONS) * safeGainVal;
   return ao <= 0 ? 0 : Math.min(1, ao);
