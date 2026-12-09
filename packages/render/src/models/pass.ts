@@ -147,6 +147,7 @@ export class ModelPass implements FrameHookPass {
   readonly #band: number;
 
   #device: GPUDevice | null = null;
+  #initToken = 0;
   #shadows: ShadowResources | null = null;
   #ambient: AmbientResources | null = null;
   #unregisterCaster: (() => void) | null = null;
@@ -155,6 +156,10 @@ export class ModelPass implements FrameHookPass {
   #bindGroupUniforms: GPUBuffer | null = null;
   #instanceBuffer: GPUBuffer | null = null;
   #entryCapacity = 0;
+  readonly #retireBufPrev: GPUBuffer[] = [];
+  readonly #retireBufNow: GPUBuffer[] = [];
+  #lastRetireEncoder: GPUCommandEncoder | null = null;
+  #lastRetireSeq: number | undefined = undefined;
 
   #pPrepass: GPURenderPipeline | null = null;
   #pPrepassFade: GPURenderPipeline | null = null;
@@ -286,134 +291,147 @@ export class ModelPass implements FrameHookPass {
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
     this.destroy();
-    this.#device = device;
-    const shadows = ShadowResources.acquire(device);
-    const ambient = AmbientResources.acquire(device);
-    this.#shadows = shadows;
-    this.#ambient = ambient;
+    const token = ++this.#initToken;
+    let shadows: ShadowResources | null = null;
+    let ambient: AmbientResources | null = null;
+    try {
+      shadows = ShadowResources.acquire(device);
+      ambient = AmbientResources.acquire(device);
 
-    const groupLayout = device.createBindGroupLayout({
-      label: 'models',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-      ],
-    });
-    this.#groupLayout = groupLayout;
-
-    const module = device.createShaderModule({ label: 'models', code: MODEL_SHADER_WGSL });
-    const casterModule = device.createShaderModule({
-      label: 'models.shadow',
-      code: MODEL_CASTER_WGSL,
-    });
-    const layout = device.createPipelineLayout({
-      label: 'models',
-      bindGroupLayouts: orderedLayouts(groupLayout, shadows.layout, ambient.layout),
-    });
-    const casterLayout = device.createPipelineLayout({
-      label: 'models.shadow',
-      bindGroupLayouts: [shadowCasterLayout(device), groupLayout],
-    });
-    const vertexBuffers: GPUVertexBufferLayout[] = [
-      {
-        arrayStride: MODEL_VERTEX_LAYOUT.strideBytes,
-        stepMode: 'vertex',
-        attributes: MODEL_VERTEX_LAYOUT.attributes.map((a) => ({
-          format: a.format,
-          offset: a.offset,
-          shaderLocation: a.shaderLocation,
-        })),
-      },
-    ];
-    const primitive: GPUPrimitiveState = {
-      topology: 'triangle-list',
-      frontFace: 'cw',
-      cullMode: 'back',
-    };
-    const vertex: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers };
-    const writeDepth: GPUDepthStencilState = {
-      format: 'depth32float',
-      depthWriteEnabled: true,
-      depthCompare: 'greater',
-    };
-    const prepassTargets: GPUColorTargetState[] = [
-      { format: RENDER_TARGETS.normalRoughness.format },
-      { format: RENDER_TARGETS.motion.format },
-    ];
-    const litTargets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
-    const lit = (label: string, entryPoint: string, depthStencil: GPUDepthStencilState) =>
-      device.createRenderPipelineAsync({
-        label,
-        layout,
-        vertex,
-        fragment: { module, entryPoint, targets: litTargets },
-        primitive,
-        depthStencil,
+      const groupLayout = device.createBindGroupLayout({
+        label: 'models',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
       });
-    const pre = (label: string, entryPoint: string) =>
-      device.createRenderPipelineAsync({
-        label,
-        layout,
-        vertex,
-        fragment: { module, entryPoint, targets: prepassTargets },
-        primitive,
-        depthStencil: writeDepth,
-      });
-    const casterVertex: GPUVertexState = {
-      module: casterModule,
-      entryPoint: 'vsShadow',
-      buffers: vertexBuffers,
-    };
-    const casterPrimitive: GPUPrimitiveState = {
-      topology: 'triangle-list',
-      frontFace: SHADOW_FRONT_FACE,
-      cullMode: 'back',
-    };
 
-    const [pPrepass, pPrepassFade, pLit, pLitFade, pLitEqual, pShadow, pShadowFade] =
-      await Promise.all([
-        pre('models.prepass', 'fsPrepass'),
-        pre('models.prepass.fade', 'fsPrepassFade'),
-        lit('models.lit', 'fs', writeDepth),
-        lit('models.lit.fade', 'fsFade', writeDepth),
-        lit('models.lit.equal', 'fs', {
-          format: 'depth32float',
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        }),
+      const module = device.createShaderModule({ label: 'models', code: MODEL_SHADER_WGSL });
+      const casterModule = device.createShaderModule({
+        label: 'models.shadow',
+        code: MODEL_CASTER_WGSL,
+      });
+      const layout = device.createPipelineLayout({
+        label: 'models',
+        bindGroupLayouts: orderedLayouts(groupLayout, shadows.layout, ambient.layout),
+      });
+      const casterLayout = device.createPipelineLayout({
+        label: 'models.shadow',
+        bindGroupLayouts: [shadowCasterLayout(device), groupLayout],
+      });
+      const vertexBuffers: GPUVertexBufferLayout[] = [
+        {
+          arrayStride: MODEL_VERTEX_LAYOUT.strideBytes,
+          stepMode: 'vertex',
+          attributes: MODEL_VERTEX_LAYOUT.attributes.map((a) => ({
+            format: a.format,
+            offset: a.offset,
+            shaderLocation: a.shaderLocation,
+          })),
+        },
+      ];
+      const primitive: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        frontFace: 'cw',
+        cullMode: 'back',
+      };
+      const vertex: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers };
+      const writeDepth: GPUDepthStencilState = {
+        format: 'depth32float',
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      };
+      const prepassTargets: GPUColorTargetState[] = [
+        { format: RENDER_TARGETS.normalRoughness.format },
+        { format: RENDER_TARGETS.motion.format },
+      ];
+      const litTargets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
+      const lit = (label: string, entryPoint: string, depthStencil: GPUDepthStencilState) =>
         device.createRenderPipelineAsync({
-          label: 'models.shadow',
-          layout: casterLayout,
-          vertex: casterVertex,
-          primitive: casterPrimitive,
-          depthStencil: SHADOW_DEPTH_STENCIL,
-        }),
+          label,
+          layout,
+          vertex,
+          fragment: { module, entryPoint, targets: litTargets },
+          primitive,
+          depthStencil,
+        });
+      const pre = (label: string, entryPoint: string) =>
         device.createRenderPipelineAsync({
-          label: 'models.shadow.fade',
-          layout: casterLayout,
-          vertex: casterVertex,
-          fragment: { module: casterModule, entryPoint: 'fsShadowFade', targets: [] },
-          primitive: casterPrimitive,
-          depthStencil: SHADOW_DEPTH_STENCIL,
-        }),
-      ]);
-    if (this.#device !== device) return; // destroyed or re-initialised meanwhile
-    this.#pPrepass = pPrepass;
-    this.#pPrepassFade = pPrepassFade;
-    this.#pLit = pLit;
-    this.#pLitFade = pLitFade;
-    this.#pLitEqual = pLitEqual;
-    this.#pShadow = pShadow;
-    this.#pShadowFade = pShadowFade;
-    this.#unregisterCaster = registerShadowCaster(device, this.#caster);
+          label,
+          layout,
+          vertex,
+          fragment: { module, entryPoint, targets: prepassTargets },
+          primitive,
+          depthStencil: writeDepth,
+        });
+      const casterVertex: GPUVertexState = {
+        module: casterModule,
+        entryPoint: 'vsShadow',
+        buffers: vertexBuffers,
+      };
+      const casterPrimitive: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        frontFace: SHADOW_FRONT_FACE,
+        cullMode: 'back',
+      };
+
+      const [pPrepass, pPrepassFade, pLit, pLitFade, pLitEqual, pShadow, pShadowFade] =
+        await Promise.all([
+          pre('models.prepass', 'fsPrepass'),
+          pre('models.prepass.fade', 'fsPrepassFade'),
+          lit('models.lit', 'fs', writeDepth),
+          lit('models.lit.fade', 'fsFade', writeDepth),
+          lit('models.lit.equal', 'fs', {
+            format: 'depth32float',
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          }),
+          device.createRenderPipelineAsync({
+            label: 'models.shadow',
+            layout: casterLayout,
+            vertex: casterVertex,
+            primitive: casterPrimitive,
+            depthStencil: SHADOW_DEPTH_STENCIL,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'models.shadow.fade',
+            layout: casterLayout,
+            vertex: casterVertex,
+            fragment: { module: casterModule, entryPoint: 'fsShadowFade', targets: [] },
+            primitive: casterPrimitive,
+            depthStencil: SHADOW_DEPTH_STENCIL,
+          }),
+        ]);
+      if (this.#initToken !== token) {
+        shadows.release();
+        ambient.release();
+        return;
+      }
+      this.#device = device;
+      this.#shadows = shadows;
+      this.#ambient = ambient;
+      this.#groupLayout = groupLayout;
+      this.#pPrepass = pPrepass;
+      this.#pPrepassFade = pPrepassFade;
+      this.#pLit = pLit;
+      this.#pLitFade = pLitFade;
+      this.#pLitEqual = pLitEqual;
+      this.#pShadow = pShadow;
+      this.#pShadowFade = pShadowFade;
+      this.#unregisterCaster = registerShadowCaster(device, this.#caster);
+    } catch (err) {
+      shadows?.release();
+      ambient?.release();
+      throw err;
+    }
   }
 
   setRing(_ring: RingSpec): void {
@@ -456,6 +474,37 @@ export class ModelPass implements FrameHookPass {
     const fade = useEqual ? this.#pLitEqual : this.#pLitFade;
     if (!solid || !fade) return;
 
+    // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1431).
+    const shared = ctx.sharedColorPass;
+    shadows.flush();
+    if (useEqual && shared?.hasDepth) {
+      const rawW =
+        ctx.targets && Number.isFinite(ctx.targets.internalWidth) && ctx.targets.internalWidth >= 1
+          ? ctx.targets.internalWidth
+          : ctx.width;
+      const rawH =
+        ctx.targets &&
+        Number.isFinite(ctx.targets.internalHeight) &&
+        ctx.targets.internalHeight >= 1
+          ? ctx.targets.internalHeight
+          : ctx.height;
+      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+      }
+      shared.encoder.setBindGroup(MODEL_GROUP, bindGroup);
+      shared.encoder.setBindGroup(MODEL_SHADOW_GROUP, shadows.bindGroup);
+      shared.encoder.setBindGroup(MODEL_AMBIENT_GROUP, ambient.bindGroup);
+      this.#stats.drawsLit = this.#drawScreen(shared.encoder, solid, fade);
+      return;
+    }
+
     this.#color.view = ctx.colorView;
     let desc: GPURenderPassDescriptor;
     if (useEqual) {
@@ -465,16 +514,23 @@ export class ModelPass implements FrameHookPass {
       this.#depth.view = ctx.depthView;
       desc = this.#passDesc;
     }
-    shadows.flush();
     const pass = ctx.encoder.beginRenderPass(desc);
-    pass.setBindGroup(MODEL_GROUP, bindGroup);
-    pass.setBindGroup(MODEL_SHADOW_GROUP, shadows.bindGroup);
-    pass.setBindGroup(MODEL_AMBIENT_GROUP, ambient.bindGroup);
-    this.#stats.drawsLit = this.#drawScreen(pass, solid, fade);
-    pass.end();
+    try {
+      pass.setBindGroup(MODEL_GROUP, bindGroup);
+      pass.setBindGroup(MODEL_SHADOW_GROUP, shadows.bindGroup);
+      pass.setBindGroup(MODEL_AMBIENT_GROUP, ambient.bindGroup);
+      this.#stats.drawsLit = this.#drawScreen(pass, solid, fade);
+    } finally {
+      pass.end();
+      const none = undefined as unknown as GPUTextureView;
+      this.#color.view = none;
+      this.#depth.view = none;
+      this.#depthReadOnly.view = none;
+    }
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#unregisterCaster?.();
     this.#unregisterCaster = null;
     for (const mesh of this.#meshes.values()) {
@@ -485,6 +541,7 @@ export class ModelPass implements FrameHookPass {
     this.#meshBytes = 0;
     this.#instanceBuffer?.destroy();
     this.#instanceBuffer = null;
+    this.#flushAllRetired();
     this.#entryCapacity = 0;
     this.#bindGroup = null;
     this.#bindGroupUniforms = null;
@@ -502,6 +559,7 @@ export class ModelPass implements FrameHookPass {
     this.#pShadowFade = null;
     this.#device = null;
     this.#preparedFor = null;
+    this.#preparedSeq = undefined;
     this.#entries = 0;
     this.#visibleEntries = 0;
     this.#radiusKnown.fill(0);
@@ -516,6 +574,7 @@ export class ModelPass implements FrameHookPass {
   /** Sorts the instances into buckets and uploads them, once per frame (per encoder). */
   #prepare(ctx: FrameContext): void {
     const seq = (ctx as HifiFrameContext).frameSeq;
+    this.#flushRetired(ctx.encoder, seq);
     if (this.#preparedFor === ctx.encoder && this.#preparedSeq === seq) return;
     this.#preparedFor = ctx.encoder;
     this.#preparedSeq = seq;
@@ -701,16 +760,48 @@ export class ModelPass implements FrameHookPass {
     out[at + 7] = range[1] as number;
   }
 
+  #flushRetired(encoder: GPUCommandEncoder, seq: number | undefined): void {
+    if (this.#lastRetireEncoder === encoder && this.#lastRetireSeq === seq) return;
+    this.#lastRetireEncoder = encoder;
+    this.#lastRetireSeq = seq;
+    for (let i = 0; i < this.#retireBufPrev.length; i++) {
+      this.#retireBufPrev[i]?.destroy();
+    }
+    this.#retireBufPrev.length = 0;
+    for (let i = 0; i < this.#retireBufNow.length; i++) {
+      this.#retireBufPrev.push(this.#retireBufNow[i] as GPUBuffer);
+    }
+    this.#retireBufNow.length = 0;
+  }
+
+  #flushAllRetired(): void {
+    for (let i = 0; i < this.#retireBufPrev.length; i++) {
+      this.#retireBufPrev[i]?.destroy();
+    }
+    this.#retireBufPrev.length = 0;
+    for (let i = 0; i < this.#retireBufNow.length; i++) {
+      this.#retireBufNow[i]?.destroy();
+    }
+    this.#retireBufNow.length = 0;
+    this.#lastRetireEncoder = null;
+    this.#lastRetireSeq = undefined;
+  }
+
   #ensureEntryCapacity(device: GPUDevice, entries: number, frameUniforms: GPUBuffer): void {
     if (entries > this.#entryCapacity || !this.#instanceBuffer) {
       let cap = Math.max(MIN_ENTRY_CAPACITY, this.#entryCapacity);
       while (cap < entries) cap *= 2;
-      this.#instanceBuffer?.destroy();
-      this.#instanceBuffer = device.createBuffer({
+      // Allocate before retiring so OOM preserves the live buffer, and defer destruction
+      // across 2 frames so earlier shadow/prepass draws on the same encoder stay valid (#1431).
+      const next = device.createBuffer({
         label: 'models.instances',
         size: cap * INSTANCE_BYTES,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
+      if (this.#instanceBuffer) {
+        this.#retireBufNow.push(this.#instanceBuffer);
+      }
+      this.#instanceBuffer = next;
       this.#entryCapacity = cap;
       this.#bindGroup = null;
     }
@@ -841,11 +932,17 @@ export class ModelPass implements FrameHookPass {
     const indexFormat: GPUIndexFormat = idx instanceof Uint16Array ? 'uint16' : 'uint32';
     // writeBuffer sizes must be multiples of 4: pad uint16 data.
     const indexBytes = (idx.byteLength + 3) & ~3;
-    const indexBuffer = device.createBuffer({
-      label: 'models.indices',
-      size: Math.max(4, indexBytes),
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-    });
+    let indexBuffer: GPUBuffer;
+    try {
+      indexBuffer = device.createBuffer({
+        label: 'models.indices',
+        size: Math.max(4, indexBytes),
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+    } catch (err) {
+      vertexBuffer.destroy();
+      throw err;
+    }
     if (indexBytes === idx.byteLength) {
       device.queue.writeBuffer(indexBuffer, 0, idx.buffer, idx.byteOffset, idx.byteLength);
     } else {
