@@ -1,6 +1,6 @@
 // Instanced procedural fauna vertex-animation & lit PBR pass (`#1304`, `?flags=fauna`).
-// Prepended by `pass.ts` with FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, shadowAtWgsl(1),
-// and ambientSampleWgsl(2).
+// Prepended by `pass.ts` with f16/f32 type aliases (`ff16`, `fvec2..fvec4`), FRAME_UNIFORMS_WGSL,
+// CYLINDER_MATH_WGSL, shadowAtWgsl(1), and ambientSampleWgsl(2).
 
 struct FaunaParams {
   // x: animTimeS, y: motionScale (0 when reducedMotion), z: drawDistanceM, w: reserved
@@ -31,11 +31,11 @@ struct VIn {
 
 struct VOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) worldNormal: vec3<f32>,
+  // xyz: worldNormal, w: roughness
+  @location(0) normRough: fvec4,
   @location(1) camRelPos: vec3<f32>,
-  @location(2) albedo: vec3<f32>,
-  // x: construct emissive glow [0..1], y: roughness
-  @location(3) matMeta: vec2<f32>,
+  // rgb: linear albedo, w: construct emissive glow [0..1]
+  @location(2) albedoGlow: fvec4,
 };
 
 fn animateLocalPos(
@@ -124,9 +124,16 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let absH = inst.posScale.z;
 
   // Smooth horizon scale taper in outer 12% of draw distance; cull collapsed instances in VS so FS has no discard.
-  let approxDist = length(vec3<f32>(ds0, du0, absH - frame.cameraRing.z));
+  let dz0 = absH - frame.cameraRing.z;
+  let approxDistSq = ds0 * ds0 + du0 * du0 + dz0 * dz0;
   let drawDist = max(50.0, faunaParams.config.z);
-  let distFade = 1.0 - smoothstep(drawDist * 0.88, drawDist, approxDist);
+  let fadeStart = drawDist * 0.88;
+  var distFade = 1.0;
+  if (approxDistSq >= drawDist * drawDist) {
+    distFade = 0.0;
+  } else if (approxDistSq > fadeStart * fadeStart) {
+    distFade = 1.0 - smoothstep(fadeStart, drawDist, sqrt(approxDistSq));
+  }
 
   var out: VOut;
   if (distFade <= 0.01) {
@@ -168,8 +175,8 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldH = absH + pz;
 
   // Combine camera-relative cylinder transform and normal tangent rotation into one trig evaluation.
-  let R = max(1000.0, frame.ring.x);
-  let theta = worldDs / R;
+  let invR = 1.0 / max(1000.0, frame.ring.x);
+  let theta = worldDs * invR;
   let halfTheta = 0.5 * theta;
   let s1 = sincSafe(theta);
   let s2 = sincSafe(halfTheta);
@@ -193,39 +200,42 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     nRot.x * sinTheta + nRot.z * cosTheta,
   );
   let nLenSq = dot(rotNorm, rotNorm);
-  let nLen = sqrt(nLenSq);
   let worldNormal = select(
     vec3<f32>(0.0, 0.0, 1.0),
     rotNorm * inverseSqrt(max(nLenSq, 1e-12)),
-    nLen > 1e-6,
+    nLenSq > 1e-12,
   );
 
-  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.worldNormal = worldNormal;
-  out.camRelPos = camRelPos;
-  out.albedo = mix(inst.baseAspect.rgb, inst.accentPlan.rgb, clamp(in.posTone.w, 0.0, 1.0));
   let constructGlow = select(0.0, clamp((in.posTone.w - 0.82) * 5.5, 0.0, 1.0), planId == 4);
   let rough = select(0.62, 0.34, planId == 2 || planId == 4);
-  out.matMeta = vec2<f32>(constructGlow, rough);
+  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
+  out.normRough = fvec4(fvec3(worldNormal), ff16(rough));
+  out.camRelPos = camRelPos;
+  out.albedoGlow = fvec4(
+    fvec3(mix(inst.baseAspect.rgb, inst.accentPlan.rgb, clamp(in.posTone.w, 0.0, 1.0))),
+    ff16(constructGlow),
+  );
   return out;
 }
 
 @fragment
 fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   // All creature geometry quads are flat per-face unit normals normalized in vsFauna.
-  let N = in.worldNormal;
+  let N = in.normRough.xyz;
+  let albedo = in.albedoGlow.rgb;
+  let glow = in.albedoGlow.w;
+  let rough = in.normRough.w;
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDist;
-  let V = -in.camRelPos * invDist;
+  let V = fvec3(-in.camRelPos * invDist);
 
   let sunLenSq = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-  let sunLen = sqrt(sunLenSq);
-  let L = select(
+  let L = fvec3(select(
     vec3<f32>(0.0, 0.0, 1.0),
     frame.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
-    sunLen > 1e-6,
-  );
+    sunLenSq > 1e-12,
+  ));
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 
@@ -237,29 +247,30 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  let rawNdotL = dot(N, L);
+  let rawNdotL = f32(dot(N, L));
   var direct = vec3<f32>(0.0);
   if (sunVis > 1e-5 && rawNdotL > -0.35) {
-    let sh = shadowAt(in.camRelPos, N);
+    let sh = shadowAt(in.camRelPos, vec3<f32>(N));
     if (sh > 0.0) {
       let ndotl = max(rawNdotL, 0.0);
       // Subtle wrap + fresnel scatter so curved carapace/fur silhouettes remain legible in shade.
       let wrap = max(0.0, (rawNdotL + 0.35) * (1.0 / 1.35));
-      direct = in.albedo * sunCol * ((ndotl * 1.85 + wrap * 0.25) * sunVis * sh);
+      direct = vec3<f32>(albedo) * sunCol * ((ndotl * 1.85 + wrap * 0.25) * sunVis * sh);
     }
   }
 
-  let upFactor = 0.5 + 0.5 * N.z;
-  let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
-  let groundBounce = vec3<f32>(0.06, 0.055, 0.045) * (0.3 + 0.7 * sunVis);
+  let sunVisH = ff16(sunVis);
+  let upFactor = ff16(0.5) + ff16(0.5) * N.z;
+  let skyCol = max(fvec3(sunCol) * (ff16(0.28) * sunVisH), fvec3(ff16(0.035), ff16(0.048), ff16(0.072)));
+  let groundBounce = fvec3(ff16(0.06), ff16(0.055), ff16(0.045)) * (ff16(0.3) + ff16(0.7) * sunVisH);
   let hemi = mix(groundBounce, skyCol, upFactor);
 
   // Subtle view-dependent rim sheen scaled by roughness (sleeker for shoaler/construct).
-  let omv = clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0);
+  let omv = clamp(ff16(1.0) - max(dot(N, V), ff16(0.0)), ff16(0.0), ff16(1.0));
   let fresnel = omv * omv * omv;
-  let rimAmt = (1.0 - in.matMeta.y) * 0.22 * fresnel;
-  let emissive = select(vec3<f32>(0.0), in.albedo * (in.matMeta.x * 1.45), in.matMeta.x > 0.01);
+  let rimAmt = (ff16(1.0) - rough) * ff16(0.22) * fresnel;
+  let emissive = select(fvec3(ff16(0.0)), albedo * (glow * ff16(1.45)), glow > ff16(0.01));
 
-  let color = in.albedo * hemi * ao + direct + skyCol * rimAmt + emissive;
+  let color = vec3<f32>(albedo * hemi * ff16(ao) + skyCol * rimAmt + emissive) + direct;
   return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
 }

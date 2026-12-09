@@ -13,7 +13,7 @@ import {
   packFaunaBatchInto,
 } from './batch.ts';
 import { buildAllFaunaMeshes } from './meshes.ts';
-import { FAUNA_SHADER_WGSL, FaunaPass, flag } from './pass.ts';
+import { buildFaunaShaderWgsl, FAUNA_SHADER_WGSL, FaunaPass, flag } from './pass.ts';
 import {
   FAUNA_BODY_PLANS,
   FAUNA_FLAG,
@@ -432,9 +432,14 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       expect(fallbackViewports).toEqual([[0, 0, 1280, 720, 0, 1]]);
       expect(fallbackScissors).toEqual([[0, 0, 1280, 720]]);
 
-      // 6) WGSL guards against pow(0) UB, zero-length normal/sunDir, partial internalSize, and fragment discard.
-      expect(FAUNA_SHADER_WGSL).toContain('sunLen > 1e-6');
-      expect(FAUNA_SHADER_WGSL).toContain('nLen > 1e-6');
+      // 6) WGSL guards against pow(0) UB, zero-length normal/sunDir, partial internalSize, fragment discard,
+      // and packs f16 varyings/shading conditionally without changing f32 baseline parity (#736).
+      expect(FAUNA_SHADER_WGSL).toContain('sunLenSq > 1e-12');
+      expect(FAUNA_SHADER_WGSL).toContain('nLenSq > 1e-12');
+      expect(FAUNA_SHADER_WGSL).toContain('approxDistSq > fadeStart * fadeStart');
+      expect(FAUNA_SHADER_WGSL).toContain('let invR = 1.0 / max(1000.0, frame.ring.x);');
+      expect(FAUNA_SHADER_WGSL).toContain('normRough: fvec4');
+      expect(FAUNA_SHADER_WGSL).toContain('albedoGlow: fvec4');
       expect(FAUNA_SHADER_WGSL).toContain(
         'frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5',
       );
@@ -446,6 +451,27 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       expect(FAUNA_SHADER_WGSL).not.toContain(
         'pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.0)',
       );
+      expect(FAUNA_SHADER_WGSL.startsWith('alias ff16 = f32;')).toBe(true);
+      expect(FAUNA_SHADER_WGSL).not.toContain('enable f16;');
+
+      const f16Shader = buildFaunaShaderWgsl(true);
+      expect(f16Shader.startsWith('enable f16;\nalias ff16 = f16;')).toBe(true);
+      expect(f16Shader).toContain('alias fvec4 = vec4<f16>;');
+
+      // 6b) FaunaPass.init() activates enable f16; only when device.features.has('shader-f16').
+      const shaderCodes: string[] = [];
+      const f16Device = {
+        ...mockDevice,
+        features: new Set(['shader-f16']),
+        createShaderModule(desc: GPUShaderModuleDescriptor) {
+          shaderCodes.push(desc.code);
+          return {};
+        },
+      } as unknown as GPUDevice;
+      const f16Pass = new FaunaPass();
+      await f16Pass.init(f16Device, small);
+      expect(shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+      f16Pass.destroy();
 
       pass.destroy();
 
