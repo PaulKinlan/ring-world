@@ -423,41 +423,43 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     const ctx = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 1 });
     ctx.view.pitch = 0;
     pass.encode(ctx);
-    // Initial frame at 64x36 quarter-res (full wgY = 5): shadow(16) + march(3) + reproj(3) -> march/reproj < 5.
+    // Initial frame at 64x36 quarter-res: march uses (16, 4) (full wgY = 9), reproj uses (8, 8) (full wgY = 5).
     const initialDispatches = gpu.computeDispatches.slice(-2);
-    expect(initialDispatches[0]?.[1]).toBeLessThan(5);
+    expect(initialDispatches[0]?.[0]).toBe(4);
+    expect(initialDispatches[0]?.[1]).toBeLessThan(9);
+    expect(initialDispatches[1]?.[0]).toBe(8);
     expect(initialDispatches[1]?.[1]).toBeLessThan(5);
 
-    // Pitch straight up so horizon is below screen -> full qH = 36 rows (wgY = 5) execute.
+    // Pitch straight up so horizon is below screen -> full qH = 36 rows (march wgY = 9, reproj wgY = 5) execute.
     gpu.computeDispatches.length = 0;
     const upCtx1 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 2 });
     upCtx1.view.pitch = 0.7;
     pass.encode(upCtx1);
-    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([5, 5]);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([9, 5]);
 
     const upCtx2 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 3 });
     upCtx2.view.pitch = 0.7;
     pass.encode(upCtx2);
-    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([5, 5]);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([9, 5]);
 
-    // Pitch back down (pitch = 0): march drops immediately (< 5); both ping-pong buffers clear old bottom band over 2 frames, then reproj drops too.
+    // Pitch back down (pitch = 0): march drops immediately (< 9); both ping-pong buffers clear old bottom band over 2 frames, then reproj drops too.
     gpu.computeDispatches.length = 0;
     const down1 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 4 });
     down1.view.pitch = 0;
     pass.encode(down1);
-    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([3, 5]);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([6, 5]);
 
     gpu.computeDispatches.length = 0;
     const down2 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 5 });
     down2.view.pitch = 0;
     pass.encode(down2);
-    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([3, 5]);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([6, 5]);
 
     gpu.computeDispatches.length = 0;
     const down3 = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 6 });
     down3.view.pitch = 0;
     pass.encode(down3);
-    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([3, 3]);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([6, 3]);
 
     // shadowOverlay disables horizon pruning cleanly.
     pass.shadowOverlay = true;
@@ -465,7 +467,14 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     const ovCtx = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 7 });
     ovCtx.view.pitch = 0;
     pass.encode(ovCtx);
-    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([5, 5]);
+    expect(gpu.computeDispatches.slice(-2).map((d) => d[1])).toEqual([9, 5]);
+
+    expect(CLOUD_MARCH_WGSL).toContain('@workgroup_size(16, 4, 1)');
+    expect(CLOUD_MARCH_WGSL).toContain('if (t - lastWeatherT >= 300.0)');
+    expect(CLOUD_REPROJECT_WGSL).toContain(
+      'let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);',
+    );
+    expect(CLOUD_COMPOSITE_WGSL).toContain('if (in.isMixed == 0u)');
 
     pass.destroy();
   });
