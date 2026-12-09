@@ -310,8 +310,8 @@ export function trySampleClimateWasm(
     !g ||
     typeof g !== 'object' ||
     !g.noiseOctaves ||
-    !g.heightM ||
-    !g.rain ||
+    !(g.heightM instanceof Float32Array) ||
+    !(g.rain instanceof Float32Array) ||
     !out ||
     typeof out !== 'object'
   ) {
