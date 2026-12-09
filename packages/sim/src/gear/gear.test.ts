@@ -1,10 +1,11 @@
 // Deterministic TDD & measureBudget tests for opt-in M5-C `sim-gear` (#1422).
-import { emptyInputState } from '@arcward/core';
+import { emptyInputState, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
+import type { World } from '../core/types.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
 import { grantPackItem } from '../inventory/pack.ts';
 import { getInventoryPack } from '../inventory/system.ts';
@@ -34,6 +35,7 @@ import {
   GEAR_FLAG,
   GEAR_SNAPSHOT_VERSION,
   GEAR_SYSTEM_ORDER,
+  type GearSnapshot,
 } from './types.ts';
 
 function makeSmallWorld(flags: string[] = []) {
@@ -403,5 +405,34 @@ describe('sim/gear (#1422)', () => {
     expect(stateRef.active).toBe(false);
     expect(hudRef.active).toBe(false);
     expect(hudRef.visible).toBe(false);
+  });
+
+  it('guards nullish world/spec/opts, non-string beacon labels, and array snapshots cleanly', () => {
+    expect(computeGearSurveyRangeM(null as unknown as RingSpec, 'long-range')).toBe(0);
+    expect(gearEnabled(null as unknown as World)).toBe(false);
+    expect(() => setGearEnabled(null as unknown as World, true)).not.toThrow();
+    expect(getGearState(null as unknown as World).active).toBe(false);
+    expect(getGearHudDetail(null as unknown as World).active).toBe(false);
+    expect(exportGearSnapshot(null as unknown as World).ringKey).toBe('no-ring');
+    expect(importGearSnapshot(null as unknown as World, {} as GearSnapshot)).toBe(false);
+    expect(() => gearSystem.tick(null as unknown as World, 1 / 60)).not.toThrow();
+
+    const world = createWorld([GEAR_FLAG]);
+    const small = presets.small;
+    if (!small) throw new Error('Missing small preset');
+    const ring = ringSpecFromName('gear-null-guards-ring', { ...small, gravityG: 1 }).spec;
+    setRing(world, ring, { ts0: 0, s: 10, u: 0, h: 2 }, [0, 0]);
+    grantPackItem(getInventoryPack(world), 'shelter-beacon', 2, true);
+
+    expect(importGearSnapshot(world, [] as unknown as GearSnapshot)).toBe(false);
+    expect(
+      deployShelterBeacon(world, null as unknown as Parameters<typeof deployShelterBeacon>[1]).ok,
+    ).toBe(true);
+    expect(
+      deployShelterBeacon(world, {
+        label: 123 as unknown as string,
+      }).ok,
+    ).toBe(true);
+    expect(getGearHudDetail(world).beacons).toHaveLength(2);
   });
 });

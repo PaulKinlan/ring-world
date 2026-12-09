@@ -49,9 +49,21 @@ interface GearRuntime {
 
 const runtimes = new WeakMap<World, GearRuntime>();
 
+function isWorldObject(world: World | null | undefined): world is World {
+  return world != null && typeof world === 'object';
+}
+
+function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Isolate telemetry errors from deterministic sim mutations.
+  }
+}
+
 function activeRingKey(spec: RingSpec | null | undefined): string {
-  if (!spec) return 'no-ring';
-  return `${spec.ringClass}:${spec.seed}`;
+  if (!spec || typeof spec !== 'object') return 'no-ring';
+  return `${typeof spec.ringClass === 'string' ? spec.ringClass : 'unknown'}:${String(spec.seed)}`;
 }
 
 function bitmaskCount(mask: number): number {
@@ -82,7 +94,7 @@ function suitMask(unlocked: ReadonlySet<SuitGearTier>): number {
 }
 
 function createInitialRuntime(world: World): GearRuntime {
-  const active = world.flags.has(GEAR_FLAG);
+  const active = Boolean(world.flags?.has(GEAR_FLAG));
   const ringKey = activeRingKey(world.ring);
   const unlockedLenses = new Set<SurveyLensId>(['standard']);
   const unlockedSuits = new Set<SuitGearTier>(['none']);
@@ -279,13 +291,15 @@ function consumeMaterialsIfRequired(
 
 /** True when opt-in survival gear progression is enabled on `world`. */
 export function gearEnabled(world: World): boolean {
+  if (!isWorldObject(world)) return false;
   const rt = runtimes.get(world);
   if (rt && rt.enabledOverride !== undefined) return rt.enabledOverride;
-  return world.flags.has(GEAR_FLAG);
+  return Boolean(world.flags?.has(GEAR_FLAG));
 }
 
 /** Programmatically enables or disables `sim-gear` (`undefined` defers to `world.flags`). */
 export function setGearEnabled(world: World, enabled: boolean | undefined): void {
+  if (!isWorldObject(world)) return;
   const rt = getOrCreateRuntime(world);
   rt.enabledOverride = enabled;
   syncRingReset(world, rt);
@@ -299,6 +313,26 @@ export function setGearEnabled(world: World, enabled: boolean | undefined): void
 
 /** Returns zero-allocation per-world gear state snapshot. */
 export function getGearState(world: World): GearState {
+  if (!isWorldObject(world)) {
+    return {
+      active: false,
+      activeLens: 'standard',
+      equippedSuit: 'none',
+      pressurized: false,
+      climbGripFactor: 1.0,
+      warmthProtection: 0,
+      surveyRangeFactor: 1.0,
+      scriptDecodeRangeM: 0,
+      thermalRevealRangeM: 0,
+      unlockedLenses: 1,
+      unlockedSuits: 1,
+      deployedBeaconCount: 0,
+      activeBeaconId: null,
+      repairedTransitCount: 0,
+      repairedLightMask: 0,
+      repairedLightCount: 0,
+    };
+  }
   const rt = getOrCreateRuntime(world);
   syncRingReset(world, rt);
   syncDerivedState(world, rt, false);
@@ -307,6 +341,27 @@ export function getGearState(world: World): GearState {
 
 /** Returns UI-ready gear summary reusing preallocated payload fields. */
 export function getGearHudDetail(world: World): GearHudDetail {
+  if (!isWorldObject(world)) {
+    return {
+      active: false,
+      visible: false,
+      activeLens: 'standard',
+      unlockedLensIds: ['standard'],
+      equippedSuit: 'none',
+      unlockedSuitTiers: ['none'],
+      pressurized: false,
+      climbGripFactor: 1.0,
+      warmthProtection: 0,
+      surveyRangeFactor: 1.0,
+      scriptDecodeRangeM: 0,
+      thermalRevealRangeM: 0,
+      activeBeaconId: null,
+      beacons: [],
+      repairedTransitCount: 0,
+      repairedLightMask: 0,
+      repairedLightCount: 0,
+    };
+  }
   const rt = getOrCreateRuntime(world);
   syncRingReset(world, rt);
   syncDerivedState(world, rt, true);
@@ -332,7 +387,7 @@ export function unlockSurveyLens(
   rt.unlockedLenses.add(lensId);
   if (autoSelect) rt.activeLens = lensId;
   syncDerivedState(world, rt, true);
-  obs.event('gear.lens.unlocked', { lensId });
+  safeObsEvent('gear.lens.unlocked', { lensId });
   return { ok: true, reason: 'ok' };
 }
 
@@ -369,7 +424,7 @@ export function unlockAndEquipSuitGear(
   rt.equippedSuit = suitTier;
   if (!spec.pressurized) clearAppliedPressurized(world, rt);
   syncDerivedState(world, rt, true);
-  obs.event('gear.suit.equipped', { suitTier, pressurized: spec.pressurized ? 1 : 0 });
+  safeObsEvent('gear.suit.equipped', { suitTier, pressurized: spec.pressurized ? 1 : 0 });
   return { ok: true, reason: 'ok' };
 }
 
@@ -405,7 +460,8 @@ export function deployShelterBeacon(
   if (rt.beacons.length >= MAX_DEPLOYED_BEACONS) {
     return { ok: false, reason: 'limit-reached' };
   }
-  const rawPos = opts.pos ?? world.view.pos;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const rawPos = safeOpts.pos ?? world.view?.pos;
   const circM = world.ring.circumferenceM;
   if (!isFiniteRingPos(rawPos) || !Number.isFinite(circM) || circM <= 0) {
     return { ok: false, reason: 'invalid-target' };
@@ -414,7 +470,7 @@ export function deployShelterBeacon(
   if (!isFiniteRingPos(pos)) {
     return { ok: false, reason: 'invalid-target' };
   }
-  const consumeItem = opts.consumeBeaconItem ?? true;
+  const consumeItem = safeOpts.consumeBeaconItem ?? true;
   if (consumeItem) {
     const pack = getInventoryPack(world);
     if (countPackItem(pack, 'shelter-beacon') < 1) {
@@ -424,14 +480,16 @@ export function deployShelterBeacon(
   }
 
   const id = allocateBeaconId(rt);
-  const label = opts.label?.trim() || `Shelter Beacon ${rt.beacons.length + 1}`;
+  const rawLabel = typeof safeOpts.label === 'string' ? safeOpts.label.trim() : '';
+  const label = rawLabel || `Shelter Beacon ${rt.beacons.length + 1}`;
+  const rawTimeS = world.clock?.timeS;
   const rec: ShelterBeaconRecord = {
     id,
     label,
     ringKey: rt.ringKey,
     pos,
     radiusM: DEFAULT_BEACON_SHELTER_RADIUS_M,
-    deployedAtTimeS: Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0,
+    deployedAtTimeS: typeof rawTimeS === 'number' && Number.isFinite(rawTimeS) ? rawTimeS : 0,
   };
   rt.beacons.push(rec);
   rt.activeBeaconId = id;
@@ -439,7 +497,7 @@ export function deployShelterBeacon(
     setSurvivalShelterPos(world, rec.pos, rec.radiusM);
   }
   syncDerivedState(world, rt, true);
-  obs.event('gear.beacon.deployed', { count: rt.beacons.length });
+  safeObsEvent('gear.beacon.deployed', { count: rt.beacons.length });
   return { ok: true, reason: 'ok' };
 }
 
@@ -490,7 +548,7 @@ export function repairTransitRelayWithGear(
   rt.repairedTransitSegments.add(key);
   repairTransitSegment(world, fromId, toId);
   syncDerivedState(world, rt, true);
-  obs.event('gear.transit.repaired', { total: rt.repairedTransitSegments.size });
+  safeObsEvent('gear.transit.repaired', { total: rt.repairedTransitSegments.size });
   return { ok: true, reason: 'ok' };
 }
 
@@ -522,12 +580,30 @@ export function repairArtificialLightRelay(
   }
   rt.repairedLightMask = (rt.repairedLightMask | bit) >>> 0;
   syncDerivedState(world, rt, true);
-  obs.event('gear.light_relay.repaired', { relayIndex, count: bitmaskCount(rt.repairedLightMask) });
+  safeObsEvent('gear.light_relay.repaired', {
+    relayIndex,
+    count: bitmaskCount(rt.repairedLightMask),
+  });
   return { ok: true, reason: 'ok' };
 }
 
 /** Exports deterministic JSON-serializable state for localStorage / session persistence. */
 export function exportGearSnapshot(world: World): GearSnapshot {
+  if (!isWorldObject(world)) {
+    return {
+      version: GEAR_SNAPSHOT_VERSION,
+      ringKey: 'no-ring',
+      activeLens: 'standard',
+      equippedSuit: 'none',
+      unlockedLensIds: ['standard'],
+      unlockedSuitTiers: ['none'],
+      activeBeaconId: null,
+      beacons: [],
+      repairedTransitSegments: [],
+      repairedLightMask: 0,
+      nextBeaconSeq: 1,
+    };
+  }
   const rt = getOrCreateRuntime(world);
   syncRingReset(world, rt);
   return {
@@ -547,7 +623,13 @@ export function exportGearSnapshot(world: World): GearSnapshot {
 
 /** Restores gear progression, active beacons, and repairs from a saved snapshot. */
 export function importGearSnapshot(world: World, snapshot: GearSnapshot): boolean {
-  if (!snapshot || typeof snapshot !== 'object' || snapshot.version !== GEAR_SNAPSHOT_VERSION) {
+  if (
+    !isWorldObject(world) ||
+    !snapshot ||
+    typeof snapshot !== 'object' ||
+    Array.isArray(snapshot) ||
+    snapshot.version !== GEAR_SNAPSHOT_VERSION
+  ) {
     return false;
   }
   const rt = getOrCreateRuntime(world);
@@ -673,9 +755,12 @@ export const system: System = {
   name: 'gear',
   order: GEAR_SYSTEM_ORDER,
   tick(world: World, dtS: number): void {
+    if (!isWorldObject(world)) return;
     const rt = runtimes.get(world);
     const enabled =
-      rt && rt.enabledOverride !== undefined ? rt.enabledOverride : world.flags.has(GEAR_FLAG);
+      rt && rt.enabledOverride !== undefined
+        ? rt.enabledOverride
+        : Boolean(world.flags?.has(GEAR_FLAG));
     if (!enabled) {
       if (rt) {
         const ringChanged = syncRingReset(world, rt);
@@ -723,7 +808,7 @@ export const system: System = {
         ) {
           survival.air = activeRt.prevAir;
         }
-        if (Number.isFinite(survival.air)) {
+        if (Number.isFinite(survival.air) && survival.hazards) {
           survival.hazards.hypoxia = survival.air < 25;
         }
       } else {
@@ -737,7 +822,9 @@ export const system: System = {
         const drop = activeRt.prevWarmth - survival.warmth;
         if (drop > 0) {
           survival.warmth = Math.min(100, survival.warmth + drop * state.warmthProtection);
-          survival.hazards.chilled = survival.warmth < 25;
+          if (survival.hazards) {
+            survival.hazards.chilled = survival.warmth < 25;
+          }
         }
       }
       // Re-sample finite post-suit vitals for next-tick delta regulation cleanly.

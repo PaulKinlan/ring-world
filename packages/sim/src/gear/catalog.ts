@@ -105,8 +105,17 @@ export function getSuitGearSpec(tier: SuitGearTier): SuitGearSpec | undefined {
 
 /** Computes effective ground survey range (metres) with the equipped lens multiplier applied. */
 export function computeGearSurveyRangeM(spec: RingSpec, lensId: SurveyLensId): number {
-  const baseRange = groundSurveyRangeM(spec);
+  if (!spec || typeof spec !== 'object') return 0;
+  let baseRange: number;
+  try {
+    baseRange = groundSurveyRangeM(spec);
+  } catch {
+    return 0;
+  }
+  if (!Number.isFinite(baseRange) || baseRange <= 0) return 0;
   const lens = getSurveyLensSpec(lensId);
   if (!lens) return baseRange;
-  return Math.min(lens.maxSurveyCapM, Math.round(baseRange * lens.surveyRangeFactor));
+  const scaled = Math.round(baseRange * lens.surveyRangeFactor);
+  if (!Number.isFinite(scaled) || scaled <= 0) return baseRange;
+  return Math.min(lens.maxSurveyCapM, scaled);
 }
