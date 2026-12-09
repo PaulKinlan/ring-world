@@ -178,51 +178,6 @@ export class AmbienceVoice {
     const t = this.#targets;
     computeAmbienceTargets(heightM, speedMps, params, t, windStrengthOverride);
 
-    const k = this.#sampleSmooth;
-    const blockAlpha = 1 - (1 - k) ** count;
-
-    // Slew filter frequencies once per quantum at the block rate to avoid per-sample tan().
-    this.#windBodyHz += (t.windBodyCutoffHz - this.#windBodyHz) * blockAlpha;
-    this.#windWhistleHz += (t.windWhistleCutoffHz - this.#windWhistleHz) * blockAlpha;
-    this.#windWhistleQ += (t.windWhistleQ - this.#windWhistleQ) * blockAlpha;
-    this.#waterHz += (t.waterCutoffHz - this.#waterHz) * blockAlpha;
-    this.#waterFlow += (t.waterFlow - this.#waterFlow) * blockAlpha;
-    this.#masterHz += (t.masterCutoffHz - this.#masterHz) * blockAlpha;
-
-    const timeS = this.frames / this.sampleRate;
-    const gustWave =
-      0.62 * Math.sin(TWO_PI * this.#gustHzA * timeS) +
-      0.38 * Math.sin(TWO_PI * this.#gustHzB * timeS + this.#gustPhase);
-    const gustAmp = 1 + 0.34 * gustWave;
-    const gustFreq = this.#windTint * (1 + 0.16 * gustWave);
-
-    // Slow irregular shore-lap envelope at low waterFlow, flattening to steady rush at waterFlow = 1.
-    const lapRaw =
-      0.5 +
-      0.32 * Math.sin(TWO_PI * 0.21 * timeS + 0.4) +
-      0.18 * Math.sin(TWO_PI * 0.137 * timeS + 2.1);
-    const lapPulse = 0.14 + 0.86 * lapRaw * lapRaw;
-    const flow = this.#waterFlow;
-    const waterEnv = lapPulse + (1 - lapPulse) * flow;
-    const waterFreqMod = 0.72 + 0.28 * waterEnv;
-
-    const wb = this.#windBody;
-    const ww = this.#windWhistle;
-    const wat = this.#waterBed;
-    const mst = this.#masterLp;
-    const sr = this.sampleRate;
-    wb.set(this.#windBodyHz * gustFreq, 0.85, sr);
-    ww.set(this.#windWhistleHz * gustFreq, this.#windWhistleQ, sr);
-    wat.set(this.#waterHz * waterFreqMod, 0.72, sr);
-    mst.set(this.#masterHz, Math.SQRT1_2, sr);
-
-    const wnL = this.#windNoiseL;
-    const wnR = this.#windNoiseR;
-    const qnL = this.#waterNoiseL;
-    const qnR = this.#waterNoiseR;
-    const mono = t.mono;
-    const hasRight = right !== null;
-
     let wbG = this.#windBodyGain;
     let wwG = this.#windWhistleGain;
     let waGL = this.#waterGainL;
@@ -232,37 +187,10 @@ export class AmbienceVoice {
     const tWaGL = t.waterGainL;
     const tWaGR = t.waterGainR;
 
-    const wbA1 = wb.a1;
-    const wbA2 = wb.a2;
-    const wbA3 = wb.a3;
-    let wb1L = wb.ic1L;
-    let wb2L = wb.ic2L;
-    let wb1R = wb.ic1R;
-    let wb2R = wb.ic2R;
-
-    const wwA1 = ww.a1;
-    const wwA2 = ww.a2;
-    const wwA3 = ww.a3;
-    let ww1L = ww.ic1L;
-    let ww2L = ww.ic2L;
-    let ww1R = ww.ic1R;
-    let ww2R = ww.ic2R;
-
-    const waA1 = wat.a1;
-    const waA2 = wat.a2;
-    const waA3 = wat.a3;
-    let wa1L = wat.ic1L;
-    let wa2L = wat.ic2L;
-    let wa1R = wat.ic1R;
-    let wa2R = wat.ic2R;
-
-    const mA1 = mst.a1;
-    const mA2 = mst.a2;
-    const mA3 = mst.a3;
-    let m1L = mst.ic1L;
-    let m2L = mst.ic2L;
-    let m1R = mst.ic1R;
-    let m2R = mst.ic2R;
+    const wb = this.#windBody;
+    const ww = this.#windWhistle;
+    const wat = this.#waterBed;
+    const mst = this.#masterLp;
 
     const active =
       wbG > 1e-6 ||
@@ -303,6 +231,79 @@ export class AmbienceVoice {
       return;
     }
 
+    const k = this.#sampleSmooth;
+    const blockAlpha = 1 - (1 - k) ** count;
+
+    // Slew filter frequencies once per quantum at the block rate to avoid per-sample tan().
+    this.#windBodyHz += (t.windBodyCutoffHz - this.#windBodyHz) * blockAlpha;
+    this.#windWhistleHz += (t.windWhistleCutoffHz - this.#windWhistleHz) * blockAlpha;
+    this.#windWhistleQ += (t.windWhistleQ - this.#windWhistleQ) * blockAlpha;
+    this.#waterHz += (t.waterCutoffHz - this.#waterHz) * blockAlpha;
+    this.#waterFlow += (t.waterFlow - this.#waterFlow) * blockAlpha;
+    this.#masterHz += (t.masterCutoffHz - this.#masterHz) * blockAlpha;
+
+    const timeS = this.frames / this.sampleRate;
+    const gustWave =
+      0.62 * Math.sin(TWO_PI * this.#gustHzA * timeS) +
+      0.38 * Math.sin(TWO_PI * this.#gustHzB * timeS + this.#gustPhase);
+    const gustAmp = 1 + 0.34 * gustWave;
+    const gustFreq = this.#windTint * (1 + 0.16 * gustWave);
+
+    // Slow irregular shore-lap envelope at low waterFlow, flattening to steady rush at waterFlow = 1.
+    const lapRaw =
+      0.5 +
+      0.32 * Math.sin(TWO_PI * 0.21 * timeS + 0.4) +
+      0.18 * Math.sin(TWO_PI * 0.137 * timeS + 2.1);
+    const lapPulse = 0.14 + 0.86 * lapRaw * lapRaw;
+    const flow = this.#waterFlow;
+    const waterEnv = lapPulse + (1 - lapPulse) * flow;
+    const waterFreqMod = 0.72 + 0.28 * waterEnv;
+
+    const sr = this.sampleRate;
+    wb.set(this.#windBodyHz * gustFreq, 0.85, sr);
+    ww.set(this.#windWhistleHz * gustFreq, this.#windWhistleQ, sr);
+    wat.set(this.#waterHz * waterFreqMod, 0.72, sr);
+    mst.set(this.#masterHz, Math.SQRT1_2, sr);
+
+    const wnL = this.#windNoiseL;
+    const wnR = this.#windNoiseR;
+    const qnL = this.#waterNoiseL;
+    const qnR = this.#waterNoiseR;
+    const mono = t.mono;
+    const hasRight = right !== null;
+
+    const wbA1 = wb.a1;
+    const wbA2 = wb.a2;
+    const wbA3 = wb.a3;
+    let wb1L = wb.ic1L;
+    let wb2L = wb.ic2L;
+    let wb1R = wb.ic1R;
+    let wb2R = wb.ic2R;
+
+    const wwA1 = ww.a1;
+    const wwA2 = ww.a2;
+    const wwA3 = ww.a3;
+    let ww1L = ww.ic1L;
+    let ww2L = ww.ic2L;
+    let ww1R = ww.ic1R;
+    let ww2R = ww.ic2R;
+
+    const waA1 = wat.a1;
+    const waA2 = wat.a2;
+    const waA3 = wat.a3;
+    let wa1L = wat.ic1L;
+    let wa2L = wat.ic2L;
+    let wa1R = wat.ic1R;
+    let wa2R = wat.ic2R;
+
+    const mA1 = mst.a1;
+    const mA2 = mst.a2;
+    const mA3 = mst.a3;
+    let m1L = mst.ic1L;
+    let m2L = mst.ic2L;
+    let m1R = mst.ic1R;
+    let m2R = mst.ic2R;
+
     for (let i = 0; i < count; i++) {
       wbG += (tWbG - wbG) * k;
       wwG += (tWwG - wwG) * k;
@@ -311,7 +312,9 @@ export class AmbienceVoice {
 
       const wg = wbG * gustAmp;
       const whg = wwG * gustAmp;
-      const wl = waGL * waterEnv;
+      const wl = hasRight
+        ? waGL * waterEnv
+        : Math.sqrt(waGL * waGL + waGR * waGR) * Math.SQRT1_2 * waterEnv;
       const wr = waGR * waterEnv;
 
       // Left channel noise & SVF stack.

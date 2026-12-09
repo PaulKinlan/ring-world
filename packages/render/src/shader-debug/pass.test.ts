@@ -568,4 +568,70 @@ describe('shader-debug pure math', () => {
       (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
     }
   });
+
+  it('clears #color.view when beginRenderPass throws, falls back to sync createRenderPipeline, and guards WGSL (#1625)', async () => {
+    const prevStage = (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage;
+    const prevUsage = (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = {
+      VERTEX: 1,
+      FRAGMENT: 2,
+      COMPUTE: 4,
+    };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      UNIFORM: 64,
+      COPY_DST: 8,
+    };
+    try {
+      let syncCreated = 0;
+      const syncDevice = {
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => {
+          syncCreated++;
+          return {};
+        },
+        createBindGroup: () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const pass = new ShaderDebugPass({ mode: 'depth' });
+      await pass.init(syncDevice, {} as RingSpec);
+      expect(syncCreated).toBe(1);
+
+      let capturedDesc: GPURenderPassDescriptor | null = null;
+      const throwingBeginEnc = {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          capturedDesc = desc;
+          throw new Error('simulated beginRenderPass failure');
+        },
+      } as unknown as GPUCommandEncoder;
+
+      expect(() =>
+        pass.encode({
+          encoder: throwingBeginEnc,
+          colorView: { label: 'transient-color' } as unknown as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+        } as unknown as Parameters<ShaderDebugPass['encode']>[0]),
+      ).toThrow('simulated beginRenderPass failure');
+
+      const attachments = Array.from(
+        (capturedDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? [],
+      );
+      expect(attachments[0]?.view).toBeUndefined();
+
+      expect(SHADER_DEBUG_WGSL).toContain('abs(u.w) > 1e-12');
+      expect(SHADER_DEBUG_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
+      expect(SHADER_DEBUG_WGSL).toContain('nearM / max(depth, 1e-30)');
+      expect(SHADER_DEBUG_PROBE_WGSL).toContain('abs(u.w) > 1e-12');
+      expect(SHADER_DEBUG_PROBE_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
+
+      pass.destroy();
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+    }
+  });
 });

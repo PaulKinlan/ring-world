@@ -108,9 +108,23 @@ export function startAmbienceAudio(
     waiting.clear();
   };
   const pending: AmbienceIn[] = [];
-  const send = (m: AmbienceIn) => {
-    if (node) node.port.postMessage(m);
-    else pending.push(m);
+  const send = (m: AmbienceIn): boolean => {
+    if (node) {
+      try {
+        node.port.postMessage(m);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (m.type === 'params' || m.type === 'windOverride') {
+      const idx = pending.findIndex((item) => item.type === m.type);
+      if (idx >= 0) pending[idx] = m;
+      else pending.push(m);
+      return true;
+    }
+    pending.push(m);
+    return true;
   };
 
   const pStats = playbackStats(ctx);
@@ -215,7 +229,11 @@ export function startAmbienceAudio(
       try {
         output.gain.setTargetAtTime(safe, t, 0.05);
       } catch {
-        output.gain.value = safe;
+        try {
+          output.gain.value = safe;
+        } catch {
+          // Ignore InvalidStateError if the AudioContext closed concurrently.
+        }
       }
     },
     setParams(patch: Readonly<Partial<AmbienceParams>>) {
@@ -244,7 +262,10 @@ export function startAmbienceAudio(
           },
           reject,
         });
-        send({ type: 'stats', id });
+        if (!send({ type: 'stats', id })) {
+          waiting.delete(id);
+          reject(new Error('stats postMessage failed'));
+        }
       });
     },
     stop() {

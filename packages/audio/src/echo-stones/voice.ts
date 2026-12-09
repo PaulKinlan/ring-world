@@ -501,6 +501,9 @@ export class EchoStoneVoice {
       }
       if (!audible) {
         this.#humGain = 0;
+        this.#formant1.reset();
+        this.#formant2.reset();
+        this.#patinaLp.reset();
       }
       if (this.#playing) {
         this.#playSample += count;
@@ -523,12 +526,12 @@ export class EchoStoneVoice {
       return this.#writeFrame(direction, outFrame);
     }
 
-    // Constant-power stereo pan (collapsing to identical center gains when `mono: true`).
-    writeConstantPowerPan(s.pan, s.mono, this.#panScratch, 0);
+    // Constant-power stereo pan (collapsing to equal-power mono when `mono: true` or `right === null`).
+    const hasRight = right !== null;
+    const mono = s.mono || !hasRight;
+    writeConstantPowerPan(s.pan, mono, this.#panScratch, 0);
     const panL = this.#panScratch[0] ?? Math.SQRT1_2;
     const panR = this.#panScratch[1] ?? Math.SQRT1_2;
-    const hasRight = right !== null;
-    const mono = s.mono;
 
     const sr = this.sampleRate;
     const nyquistSafe = sr * 0.44;

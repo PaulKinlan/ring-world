@@ -12,11 +12,11 @@ import {
   type LoreConceptId,
   type RingContext,
   type RingHistory,
-  ringContext,
   type SiteInscription,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { createBrowserLoreStore, type LoreDecoderStore, type LoreProgressRecord } from './store.ts';
 import {
   LORE_INSCRIPTIONS_EVENT,
@@ -138,7 +138,7 @@ export function attachLoreDecoder(
       return;
     }
     currentKey = ringKey(spec);
-    ctx = ringContext(spec);
+    ctx = sharedMainRingContext(spec);
     history = generateRingHistory(spec);
     progress = store.load(currentKey);
     decodedSet = new Set<LoreConceptId>(progress.decoded);

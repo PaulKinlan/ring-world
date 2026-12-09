@@ -222,4 +222,87 @@ describe('audio/stings — procedural UI cues & ring-seeded earned stings (#1263
     player.dispose();
     expect(createdGains[0]?.disconnect).toHaveBeenCalledTimes(1);
   });
+
+  it('guards createContext retries/throws, connect() cleanup, unknown trigger kinds, and muted partial resets', () => {
+    // 1. Unavailable or throwing createContext is attempted once (no retry storm or unhandled throw).
+    const nullFactory = vi.fn(() => null);
+    const pNull = createStingPlayer(null, { createContext: nullFactory });
+    expect(pNull.play('ui-click')).toBe(false);
+    expect(pNull.play('ui-click')).toBe(false);
+    expect(nullFactory).toHaveBeenCalledTimes(1);
+
+    const throwingFactory = vi.fn(() => {
+      throw new Error('blocked');
+    });
+    const pThrow = createStingPlayer(null, { createContext: throwingFactory });
+    expect(() => pThrow.play('ui-click')).not.toThrow();
+    expect(pThrow.play('ui-click')).toBe(false);
+    expect(throwingFactory).toHaveBeenCalledTimes(1);
+
+    // 2. A throwing shotGain.connect(out) disconnects both src and shotGain instead of leaking nodes.
+    const failSrcs: { disconnect: ReturnType<typeof vi.fn> }[] = [];
+    const failShotGains: { disconnect: ReturnType<typeof vi.fn> }[] = [];
+    let gainCalls = 0;
+    const ctxFailConnect = {
+      sampleRate: RATE,
+      state: 'running',
+      destination: {},
+      createGain: vi.fn(() => {
+        gainCalls++;
+        const isOutput = gainCalls === 1;
+        const g = {
+          gain: { value: 1 },
+          connect: vi.fn(() => {
+            if (!isOutput) throw new Error('connect failed');
+          }),
+          disconnect: vi.fn(),
+        };
+        if (!isOutput) failShotGains.push(g);
+        return g;
+      }),
+      createBuffer: vi.fn((ch: number, len: number) => {
+        const channels = Array.from({ length: ch }, () => new Float32Array(len));
+        return { getChannelData: (idx: number) => channels[idx] as Float32Array };
+      }),
+      createBufferSource: vi.fn(() => {
+        const src = {
+          buffer: null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null as (() => void) | null,
+        };
+        failSrcs.push(src);
+        return src;
+      }),
+    } as unknown as BaseAudioContext;
+
+    const pConnect = createStingPlayer(ctxFailConnect);
+    expect(pConnect.play('ui-click')).toBe(false);
+    expect(failSrcs[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(failShotGains[0]?.disconnect).toHaveBeenCalledTimes(1);
+    pConnect.dispose();
+
+    // 3. Unknown runtime kind returns 0 duration cleanly without NaN buffers.
+    const vUnknown = new StingVoice(RATE, 11);
+    expect(vUnknown.trigger('not-a-sting' as unknown as 'ui-click')).toBe(0);
+    expect(vUnknown.activePartials).toBe(0);
+    const empty = renderStingToBuffers('not-a-sting' as unknown as 'ui-click', RATE);
+    expect(empty.left.length).toBe(0);
+    expect(empty.right.length).toBe(0);
+
+    // 4. Muting a playing voice resets active partials so later unmuting does not burst stale audio.
+    const vMute = new StingVoice(RATE, 13);
+    vMute.trigger('discovery', { seed: 13 });
+    expect(vMute.activePartials).toBeGreaterThan(0);
+    const outL = new Float32Array(BLOCK);
+    const outR = new Float32Array(BLOCK);
+    vMute.render(outL, outR, BLOCK, { musicGain: 0 });
+    expect(vMute.activePartials).toBe(0);
+    expect(rms(outL)).toBe(0);
+    vMute.render(outL, outR, BLOCK, { musicGain: 1 });
+    expect(rms(outL)).toBe(0);
+    expect(rms(outR)).toBe(0);
+  });
 });
