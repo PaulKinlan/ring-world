@@ -1,7 +1,7 @@
 // Tests for the flycycle generator (task assets-model-flycycle, #1105).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { MODEL_LIMITS, type SourceMesh } from '@arcward/core';
+import { isModelMaterialName, MODEL_LIMITS, type SourceMesh } from '@arcward/core';
 import { describe, it } from 'vitest';
 import { buildFlycycle, buildFlycycleModel, FLYCYCLE_MATERIAL, FLYCYCLE_SIZE } from './flycycle.ts';
 
@@ -55,9 +55,7 @@ describe('buildFlycycle', () => {
   it('names every material id it uses, with valid names, one material per triangle', () => {
     const { materials } = buildFlycycleModel();
     assert.ok(materials.length <= MODEL_LIMITS.craft.maxMaterials);
-    // Local mirror of isModelMaterialName (@arcward/core, PR 2321); switch to the import once it merges.
-    const isName = (n: string) => /^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,31}$/.test(n);
-    for (const n of materials) assert.ok(isName(n), n);
+    for (const n of materials) assert.ok(isModelMaterialName(n), n);
     assert.equal(new Set(materials).size, materials.length);
     const used = new Set<number>();
     for (let t = 0; t < triCount; t++) {
