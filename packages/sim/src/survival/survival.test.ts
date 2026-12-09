@@ -11,6 +11,7 @@ import { setWorldWater } from '../water/state.ts';
 import { system as waterSystem } from '../water/system.ts';
 import {
   BUDGET_SURVIVAL_TICK_MS,
+  computeAlertLevel,
   consumeNativeFood,
   createSurvivalState,
   DEFAULT_SURVIVAL_TUNING,
@@ -377,5 +378,124 @@ describe('sim/survival (#1329)', () => {
     drinkInput.buttons = INPUT_BUTTONS.crouch;
     stepWorld(wBasin, [waterSystem, survivalSystem], drinkInput, { x: 0, y: 0 }, 1);
     expect(basinState.hydration).toBeGreaterThan(40);
+  });
+
+  it('clears all hazards & alert on respawn, guards NaN wetness/vitals, resets fall pose when disabled, and guards drink/light inputs (#1732)', () => {
+    // 1. NaN wetness in stepSurvivalState must recover cleanly instead of poisoning ambientTempC to -200 C.
+    const st = createSurvivalState(true);
+    st.wetness = Number.NaN;
+    stepSurvivalState(
+      st,
+      {
+        altitudeM: 0,
+        exerting: false,
+        inWater: false,
+        inFreshwater: false,
+        sheltered: false,
+        pressurized: false,
+        airDensity: 1,
+        sunVisible: 1,
+        biomeHeatC: 0,
+        precipCooling: 0,
+        windMps: 0,
+        stalledPlate: false,
+        breachProximity: 0,
+        landingSpeedMps: 0,
+        fallDampingFactor: 1,
+        crouchDrink: false,
+      },
+      1,
+    );
+    expect(Number.isFinite(st.wetness)).toBe(true);
+    expect(st.wetness).toBe(0);
+    expect(st.ambientTempC).toBeGreaterThan(10);
+
+    // NaN vital in computeAlertLevel must escalate to 'critical', never silently return 'nominal'.
+    const nanAlert = createSurvivalState(true);
+    nanAlert.hydration = Number.NaN;
+    expect(computeAlertLevel(nanAlert)).toBe('critical');
+
+    // 2. respawnAtShelter clears all hazard flags, recomputes alert, and sanitizes non-finite fallback pos/yaw/pitch.
+    const spec = makeRing();
+    const w = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(w, spec, { ts0: 1, s: 2, u: 0, h: 10 }, [0, 0]);
+    const s = getSurvivalState(w);
+    s.health = 0;
+    s.hydration = 5;
+    s.nutrition = 5;
+    s.warmth = 5;
+    s.air = 5;
+    s.needsRespawn = true;
+    s.alert = 'critical';
+    s.hazards.dehydrated = true;
+    s.hazards.hungry = true;
+    s.hazards.chilled = true;
+    s.hazards.hypoxia = true;
+    s.hazards.overheated = true;
+    s.hazards.incapacitated = true;
+    s.hazards.fallImpact = true;
+    w.view.pos.s = Number.NaN;
+    w.view.yaw = Number.NaN;
+    w.view.pitch = Number.POSITIVE_INFINITY;
+
+    expect(respawnAtShelter(w)).toBe(true);
+    expect(s.hazards.dehydrated).toBe(false);
+    expect(s.hazards.hungry).toBe(false);
+    expect(s.hazards.chilled).toBe(false);
+    expect(s.hazards.hypoxia).toBe(false);
+    expect(s.hazards.overheated).toBe(false);
+    expect(s.hazards.incapacitated).toBe(false);
+    expect(s.hazards.fallImpact).toBe(false);
+    expect(s.alert).toBe('nominal');
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    expect(Number.isFinite(w.view.yaw)).toBe(true);
+    expect(Number.isFinite(w.view.pitch)).toBe(true);
+
+    // 3. Disabling survival resets fall pose tracking so re-enabling after a height drop deals 0 fall damage.
+    const wToggle = createWorld([SIM_SURVIVAL_FLAG]);
+    setPlayerGround(wToggle, {
+      heightAt: () => 0,
+      sweepCapsule: (_from, to) =>
+        to.h <= 0 ? { pos: { ...to, h: 0 }, hitNormal: [0, 0, 1] } : { pos: { ...to } },
+    });
+    setRing(wToggle, spec, { ts0: 10, s: 0, u: 0, h: 400 }, [0, 0]);
+    const idleInput = emptyInputState();
+    for (let i = 0; i < 6; i++) {
+      stepWorld(wToggle, [playerSystem, survivalSystem], idleInput, { x: 0, y: 0 }, 1 / 60);
+    }
+    setSurvivalEnabled(wToggle, false);
+    survivalSystem.tick(wToggle, 1 / 60);
+    // Land while survival is disabled, then re-enable survival.
+    wToggle.view.pos.h = 1.75;
+    wToggle.view.prev.h = 1.75;
+    setSurvivalEnabled(wToggle, true);
+    stepWorld(wToggle, [playerSystem, survivalSystem], idleInput, { x: 0, y: 0 }, 1 / 60);
+    expect(getSurvivalState(wToggle).lastFallDamage).toBe(0);
+    expect(getSurvivalState(wToggle).health).toBe(100);
+
+    // 4. drinkFreshwater skips non-finite view.pos waterAt queries, recovers NaN hydration, and recomputes alert;
+    // degenerate circumferenceM <= 0 skips lightAtInto without NaN ambientTempC.
+    let waterQueried = false;
+    setWorldWater(w, {
+      waterAt: () => {
+        waterQueried = true;
+        return { kind: 'river', surfaceM: 10, depthM: 1, flowS: 0, flowU: 0 };
+      },
+    });
+    w.view.pos.s = Number.NaN;
+    expect(drinkFreshwater(w, 30, false)).toBe(false);
+    expect(waterQueried).toBe(false);
+    s.hydration = Number.NaN;
+    s.alert = 'critical';
+    expect(drinkFreshwater(w, 60, true)).toBe(true);
+    expect(s.hydration).toBe(60);
+    expect(s.hazards.dehydrated).toBe(false);
+    expect(s.alert).toBe('nominal');
+
+    const badSpec = { ...spec, circumferenceM: 0 };
+    const wBadRing = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wBadRing, badSpec, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+    survivalSystem.tick(wBadRing, 1 / 60);
+    expect(Number.isFinite(getSurvivalState(wBadRing).ambientTempC)).toBe(true);
   });
 });

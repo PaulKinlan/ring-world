@@ -55,9 +55,15 @@ export function computeAlertLevel(
   s: Readonly<SurvivalState>,
   t: Readonly<SurvivalTuning> = DEFAULT_SURVIVAL_TUNING,
 ): SurvivalAlertLevel {
-  if (s.needsRespawn || s.health <= t.criticalThreshold) return 'critical';
-  const minNeed = Math.min(s.hydration, s.nutrition, s.warmth, s.air);
-  if (minNeed <= t.criticalThreshold || s.health <= t.warningThreshold) return 'critical';
+  const health = clamp(s.health, 0, 100);
+  if (s.needsRespawn || health <= t.criticalThreshold) return 'critical';
+  const minNeed = Math.min(
+    clamp(s.hydration, 0, 100),
+    clamp(s.nutrition, 0, 100),
+    clamp(s.warmth, 0, 100),
+    clamp(s.air, 0, 100),
+  );
+  if (minNeed <= t.criticalThreshold || health <= t.warningThreshold) return 'critical';
   if (minNeed <= t.warningThreshold || s.hazards.hypoxia) return 'warning';
   if (minNeed <= t.advisoryThreshold || s.hazards.chilled || s.hazards.overheated) {
     return 'advisory';
@@ -89,6 +95,7 @@ export function stepSurvivalState(
   state.airDensity = effectiveAirDensity;
 
   // Wetness saturates in surface water or steady precipitation and dries gradually in air.
+  state.wetness = clamp(state.wetness, 0, 1);
   if (inputs.inWater) {
     state.wetness = 1;
   } else {
