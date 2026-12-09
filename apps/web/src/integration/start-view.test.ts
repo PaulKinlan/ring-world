@@ -297,6 +297,42 @@ describe('findStartPlace', () => {
       globalThis.Worker = origWorker;
     }
   });
+
+  it('falls back to main-thread search instead of hanging when the worker sends a malformed reply (#1034)', async () => {
+    const { spec, from } = ring('small');
+    const expected = openStartForRing(spec, from);
+    let terminated = 0;
+    class MalformedWorker {
+      private listeners = new Map<string, Array<(ev: unknown) => void>>();
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener() {}
+      postMessage(msg: unknown) {
+        if (isDetmathSeedMessage(msg)) return;
+        queueMicrotask(() => {
+          for (const fn of [...(this.listeners.get('message') ?? [])]) {
+            fn({ data: null });
+          }
+        });
+      }
+      terminate() {
+        terminated++;
+      }
+    }
+    const origWorker = globalThis.Worker;
+    globalThis.Worker = MalformedWorker as unknown as typeof Worker;
+    try {
+      const p = await findStartPlace(spec, { pos: from, look: [0, 0] }, false);
+      expect(p.pos).toEqual({ ...expected.pos, h: 0 });
+      expect(p.look).toEqual(expected.look);
+      expect(terminated).toBe(1);
+    } finally {
+      globalThis.Worker = origWorker;
+    }
+  });
 });
 
 describe('app-sector-link-landing (#472)', () => {

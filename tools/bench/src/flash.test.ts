@@ -193,4 +193,50 @@ describe('WCAG 2.2 SC 2.3.1 3 Hz flash-rate gate (#184)', () => {
     expect(Number.isFinite(cleanRes.durationMs)).toBe(true);
     expect(Number.isFinite(cleanRes.maxDeltaL)).toBe(true);
   });
+
+  it('handles fractional maxFlashesPerSecond, areaFraction=0 on safe scenes, and leading empty cellLuminance (#1034)', () => {
+    // 1. Fractional maxFlashesPerSecond = 2.5: 3 flashes/s in 1/2 of cells must fail regional check.
+    const threeHzRegion: FlashSample[] = Array.from({ length: 8 }, (_, i) => {
+      const lum = i % 2 === 0 ? 0.05 : 0.85;
+      return {
+        atMs: i * 150,
+        frameLuminance: 0.4,
+        cellLuminance: [lum, 0.4],
+      };
+    });
+    const fracRes = analyzeFlashSequence(threeHzRegion, {
+      maxFlashesPerSecond: 2.5,
+      areaFraction: 0.25,
+    });
+    expect(fracRes.maxRegionalGeneralFlashesPerS).toBe(3);
+    expect(fracRes.peakGeneralRegionFraction).toBe(0.5);
+    expect(fracRes.passed).toBe(false);
+
+    // 2. areaFraction = 0 must not falsely fail a scene where zero cells exceeded the flash limit.
+    const safeSingleFlash: FlashSample[] = [
+      { atMs: 0, frameLuminance: 0.1, cellLuminance: [0.1, 0.1] },
+      { atMs: 200, frameLuminance: 0.7, cellLuminance: [0.7, 0.7] },
+      { atMs: 400, frameLuminance: 0.1, cellLuminance: [0.1, 0.1] },
+    ];
+    const zeroAreaSafe = analyzeFlashSequence(safeSingleFlash, { areaFraction: 0 });
+    expect(zeroAreaSafe.maxRegionalGeneralFlashesPerS).toBe(1);
+    expect(zeroAreaSafe.peakGeneralRegionFraction).toBe(0);
+    expect(zeroAreaSafe.passed).toBe(true);
+
+    // 3. Leading frame with empty cellLuminance must not silence regional detection on later frames.
+    const leadingEmpty: FlashSample[] = [
+      { atMs: 0, frameLuminance: 0.4, cellLuminance: [] },
+      ...Array.from({ length: 10 }, (_, i) => {
+        const lum = i % 2 === 0 ? 0.05 : 0.85;
+        return {
+          atMs: (i + 1) * 100,
+          frameLuminance: 0.4,
+          cellLuminance: [lum, 0.4],
+        };
+      }),
+    ];
+    const emptyLeadRes = analyzeFlashSequence(leadingEmpty);
+    expect(emptyLeadRes.maxRegionalGeneralFlashesPerS).toBeGreaterThan(3);
+    expect(emptyLeadRes.passed).toBe(false);
+  });
 });

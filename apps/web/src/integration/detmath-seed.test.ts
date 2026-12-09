@@ -188,4 +188,98 @@ describe('detmath worker module seeding (#342)', () => {
     ch.port1.close();
     ch.port2.close();
   });
+
+  it('drops duplicate seed messages, survives throwing seed installation, and stops replay on mid-replay dispose (#1034)', async () => {
+    // 1. Duplicate seed message arriving during loadAndStart is dropped rather than replayed.
+    const ch = new MessageChannel();
+    const received: unknown[] = [];
+    let loadStarted = false;
+    let releaseImport!: () => void;
+    const importGate = new Promise<void>((r) => {
+      releaseImport = r;
+    });
+    const seedSpy = vi.spyOn(detmath, 'seedDetmathWasmModules').mockImplementation(() => {
+      throw new Error('simulated seed failure');
+    });
+    try {
+      const done = new Promise<void>((resolveDone) => {
+        bootstrapSeededWorker(async () => {
+          loadStarted = true;
+          await importGate;
+          ch.port2.addEventListener('message', (ev) => {
+            received.push(ev.data);
+            resolveDone();
+          });
+        }, ch.port2);
+      });
+
+      // Even if seedDetmathWasmModules throws, bootstrapSeededWorker still runs loadAndStart.
+      seedWorkerDetmath(ch.port1);
+      await vi.waitFor(() => {
+        expect(loadStarted).toBe(true);
+      });
+      // Duplicate seed arriving while loadAndStart is pending must not be forwarded.
+      seedWorkerDetmath(ch.port1);
+      ch.port1.postMessage({ v: 1, type: 'init' });
+      // Wait for MessageChannel delivery into onEarlyMessage before releasing importGate.
+      await new Promise((r) => setTimeout(r, 10));
+      releaseImport();
+      await done;
+      expect(received).toEqual([{ v: 1, type: 'init' }]);
+    } finally {
+      seedSpy.mockRestore();
+      ch.port1.close();
+      ch.port2.close();
+    }
+
+    // 2. Disposing during synchronous replay halts remaining dispatches and closes their ports.
+    const mc1 = new MessageChannel();
+    const mc2 = new MessageChannel();
+    const closeSpy2 = vi.spyOn(mc2.port1, 'close');
+    const dispatched: unknown[] = [];
+    const listeners = new Set<(ev: { data: unknown; ports?: readonly MessagePort[] }) => void>();
+    let dispose!: () => void;
+    const fakeScope = {
+      addEventListener(
+        _type: 'message',
+        fn: (ev: { data: unknown; ports?: readonly MessagePort[] }) => void,
+      ) {
+        listeners.add(fn);
+      },
+      removeEventListener(
+        _type: 'message',
+        fn: (ev: { data: unknown; ports?: readonly MessagePort[] }) => void,
+      ) {
+        listeners.delete(fn);
+      },
+      dispatchEvent(ev: Event) {
+        dispatched.push((ev as MessageEvent).data);
+        dispose();
+        return true;
+      },
+    };
+    let releaseReplay!: () => void;
+    const replayGate = new Promise<void>((r) => {
+      releaseReplay = r;
+    });
+    try {
+      dispose = bootstrapSeededWorker(async () => {
+        await replayGate;
+      }, fakeScope);
+      for (const fn of listeners) {
+        fn({ data: { v: 1, type: 'first' }, ports: [mc1.port1] });
+        fn({ data: { v: 1, type: 'second' }, ports: [mc2.port1] });
+      }
+      releaseReplay();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(dispatched).toEqual([{ v: 1, type: 'first' }]);
+      expect(closeSpy2).toHaveBeenCalledTimes(1);
+    } finally {
+      mc1.port1.close();
+      mc1.port2.close();
+      mc2.port1.close();
+      mc2.port2.close();
+    }
+  });
 });

@@ -956,4 +956,76 @@ describe('linkWorldgen', () => {
     );
     expect(afterSwitchJobs).toHaveLength(WATERFALLS_IN_FLIGHT);
   });
+
+  it('frees waterfalls/inland job slots on unexpected result kind and isolates throwing uploadOverview takers (#1034)', async () => {
+    const smallSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(2));
+    link.onRing?.(smallSpec);
+
+    const wfPass = {
+      name: 'waterfalls',
+      upsertProvinceFeatures: () => 0,
+    } as unknown as RenderPass;
+    link.onPasses?.([wfPass], smallSpec);
+
+    // Resolve all initial WATERFALLS_IN_FLIGHT jobs with a wrong result kind:
+    // slots must be freed and subsequent provinces must still be pumped.
+    const initialCount = f.sent.filter((s) => s.job.kind === 'genWaterNetwork').length;
+    expect(initialCount).toBe(WATERFALLS_IN_FLIGHT);
+    for (const entry of f.sent.slice(0, initialCount)) {
+      entry.resolve({ kind: 'tile', data: {} } as unknown as GenResult);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    const afterUnexpected = f.sent.filter((s) => s.job.kind === 'genWaterNetwork').length;
+    expect(afterUnexpected).toBeGreaterThan(initialCount);
+
+    // Throwing overview taker on onPasses / cache replay must not block subsequent takers.
+    const receivedBySecond: OverviewData[] = [];
+    const badSky = {
+      name: 'bad-sky',
+      uploadOverview() {
+        throw new Error('boom');
+      },
+    } as unknown as RenderPass;
+    const goodSky = {
+      name: 'good-sky',
+      uploadOverview(b: OverviewData) {
+        receivedBySecond.push(b);
+      },
+    } as unknown as RenderPass;
+    link.onPasses?.([badSky, goodSky], smallSpec);
+    const overviewJobs = f.sent.filter((s) => s.job.kind === 'genOverview');
+    expect(overviewJobs.length).toBeGreaterThan(0);
+    for (const entry of overviewJobs) {
+      if (entry.job.kind === 'genOverview') {
+        entry.resolve(band(entry.job));
+      }
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(receivedBySecond.length).toBe(overviewJobs.length);
+
+    // Unexpected result kind on inland-water genWaterNetwork jobs must free slots and keep pumping.
+    const inlandJobs = f.sent.filter(
+      (s) => s.job.kind === 'genWaterNetwork' && s.priority >= INLAND_WATER_PRIORITY,
+    );
+    expect(inlandJobs).toHaveLength(INLAND_WATER_IN_FLIGHT);
+    for (const entry of inlandJobs) {
+      entry.resolve({ kind: 'tile', data: {} } as unknown as GenResult);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    const inlandJobsAfter = f.sent.filter(
+      (s) => s.job.kind === 'genWaterNetwork' && s.priority >= INLAND_WATER_PRIORITY,
+    );
+    expect(inlandJobsAfter.length).toBeGreaterThan(inlandJobs.length);
+
+    // Re-running onPasses replays cached bands to goodSky even though badSky throws.
+    receivedBySecond.length = 0;
+    expect(() => link.onPasses?.([badSky, goodSky], smallSpec)).not.toThrow();
+    expect(receivedBySecond.length).toBe(overviewJobs.length);
+  });
 });
