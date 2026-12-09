@@ -1,8 +1,9 @@
-// ?flags=audio-soundscape (docs/tasks/audio-soundscape.md): macro-space procedural soundscape
-// behind an AudioWorklet (rim-wall shear, thin upper-slab air, cave reverb/drips, shadow-edge
-// stillness per docs/design/25-audio.md) paired with WCAG 2.2 AA directional captions
-// (`docs/design/30-accessibility.md`). Starts AudioContext strictly on first user gesture
-// (`docs/design/31-onboarding.md`) while keeping captions active regardless of mute state.
+// ?flags=audio-soundscape (docs/tasks/audio-soundscape.md, #1131, #1132): macro-space & living-world
+// procedural soundscape behind an AudioWorklet (rim-wall shear, thin upper-slab air, cave
+// reverb/drips, canyon cliff echo, spatial surf/rivers/waterfalls, living canopy & chorus, craft
+// slipstream, shadow-edge stillness per docs/design/25-audio.md) paired with WCAG 2.2 AA
+// directional captions (`docs/design/30-accessibility.md`). Starts AudioContext strictly on first
+// user gesture (`docs/design/31-onboarding.md`) while keeping captions active regardless of mute.
 import type { SoundscapeAudioHandle, SoundscapeCueTracker, SoundscapeParams } from '@arcward/audio';
 import {
   absS,
@@ -13,14 +14,22 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import type { RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import {
+  type AcousticWorldQueries,
+  createWorldgenAcousticQueries,
+  probeWorldAcoustics,
+  type WorldAcousticProbe,
+  type WorldgenAcousticModule,
+} from '../audio/world-probe.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { computeSlabThicknessM } from './audio-ambience.ts';
 
 const POLL_MS = 100;
 const SHORE_RANGE_M = 18;
 const SUBMERGE_DEPTH_M = 2;
+/** Distances larger than this in one 100 ms poll are treated as teleports/ring jumps, not speed. */
+const TELEPORT_POLL_M = 50_000;
 
 function clamp01(x: number): number {
   if (!(x > 0)) return 0;
@@ -35,6 +44,7 @@ export interface SoundscapeAudioMath {
     airThicknessM: number,
     airDensity: number,
   ) => number;
+  readonly computeCraftAirspeedFactor?: (speedMps: number) => number;
 }
 
 export interface SoundscapePoseInput {
@@ -45,30 +55,62 @@ export interface SoundscapePoseInput {
   readonly airThicknessM: number;
   readonly light: Pick<LightSample, 'sunVisible' | 'skyLight'>;
   readonly groundH?: number;
+  readonly probe?: WorldAcousticProbe;
 }
 
 /**
  * Computes sanitized `SoundscapeParams` from current pose, ring spec, local illumination, and
- * optional terrain elevation without requiring live `AudioContext` state.
+ * optional worldgen spatial probe without requiring live `AudioContext` state.
  */
 export function computeSoundscapeSnapshotParams(
   input: SoundscapePoseInput,
   math: SoundscapeAudioMath,
 ): Partial<SoundscapeParams> {
-  const { spec, pos, yawRad, airThicknessM, light, groundH } = input;
+  const { spec, pos, yawRad, speedMps, airThicknessM, light, groundH, probe } = input;
   const density = Number.isFinite(spec.atmosphere.density)
     ? Math.max(0, spec.atmosphere.density)
     : 0;
   const h = Number.isFinite(pos.h) ? pos.h : 0;
 
   const hasOcean = (spec.oceanFraction ?? 0) > 0;
-  const submerged = hasOcean && h < 0 ? clamp01(-h / SUBMERGE_DEPTH_M) : 0;
-  const shore = hasOcean ? clamp01(1 - Math.abs(h) / SHORE_RANGE_M) : 0;
-  const waterProximity = Math.max(submerged, shore);
+  const effectiveGroundH = probe ? probe.groundH : groundH;
+
+  let submerged: number;
+  let waterProximity: number;
+  let waterFlow: number;
+  let waterPan: number;
+  let waterfallProximity = 0;
+  let waterfallPan = 0;
+  let shelter = 0;
+  let cliffEcho = 0;
+  let foliageRustle = 0;
+  let biomeChorus = 0;
+
+  if (probe) {
+    submerged = probe.submerged;
+    waterProximity = probe.waterProximity;
+    waterFlow = probe.waterFlow;
+    waterPan = probe.waterPan;
+    waterfallProximity = probe.waterfallProximity;
+    waterfallPan = probe.waterfallPan;
+    shelter = probe.shelter;
+    cliffEcho = probe.cliffEcho;
+    foliageRustle = probe.foliageRustle;
+    biomeChorus = probe.biomeChorus;
+  } else {
+    submerged = hasOcean && h < 0 ? clamp01(-h / SUBMERGE_DEPTH_M) : 0;
+    const shore = hasOcean ? clamp01(1 - Math.abs(h) / SHORE_RANGE_M) : 0;
+    waterProximity = Math.max(submerged, shore);
+    waterFlow = 0.25;
+    waterPan = 0;
+  }
 
   const rimProximity = math.computeRimWallProximity(pos.u, spec.widthM);
   const rimPan = math.computeRimWallPan(pos.u, yawRad);
   const highAltitude = math.computeHighAltitudeFactor(h, airThicknessM, density);
+  const craftAirspeed = math.computeCraftAirspeedFactor
+    ? math.computeCraftAirspeedFactor(speedMps)
+    : 0;
 
   const sunVis = Number.isFinite(light.sunVisible) ? clamp01(light.sunVisible) : 1;
   const skyLit = Number.isFinite(light.skyLight) ? clamp01(light.skyLight) : 1;
@@ -77,14 +119,15 @@ export function computeSoundscapeSnapshotParams(
   let enclosure = 0;
   let caveDepth = 0;
   let dripActivity = 0;
-  if (groundH !== undefined && Number.isFinite(groundH)) {
-    const depthBelowM = groundH - h;
+  if (effectiveGroundH !== undefined && Number.isFinite(effectiveGroundH)) {
+    const depthBelowM = effectiveGroundH - h;
     if (depthBelowM > 1.2) {
       enclosure = clamp01((depthBelowM - 1.2) / 14);
       caveDepth = clamp01((depthBelowM - 2) / 45);
+      const localWetness = probe ? probe.wetness : clamp01(spec.oceanFraction ?? 0);
       dripActivity =
-        hasOcean || depthBelowM > 4
-          ? clamp01(0.25 + 0.5 * (spec.oceanFraction ?? 0) + 0.25 * caveDepth)
+        hasOcean || depthBelowM > 4 || localWetness > 0.2
+          ? clamp01(0.2 + 0.55 * localWetness + 0.25 * caveDepth)
           : 0;
     }
   }
@@ -92,9 +135,11 @@ export function computeSoundscapeSnapshotParams(
   return {
     airDensity: density,
     airThicknessM,
+    shelter,
     submerged,
     waterProximity,
-    waterFlow: 0.25,
+    waterFlow,
+    waterPan,
     rimProximity,
     rimPan,
     highAltitude,
@@ -102,6 +147,12 @@ export function computeSoundscapeSnapshotParams(
     caveDepth,
     dripActivity,
     daylight,
+    foliageRustle,
+    biomeChorus,
+    waterfallProximity,
+    waterfallPan,
+    cliffEcho,
+    craftAirspeed,
   };
 }
 
@@ -109,7 +160,7 @@ const flag: FeatureFlag = {
   name: 'audio-soundscape',
   task: 'audio-soundscape',
   turnsOn:
-    'procedural AudioWorklet rim shear, upper-slab air, cave acoustics, shadow-edge stillness, and directional captions',
+    'procedural AudioWorklet rim shear, upper-slab air, cave & canyon acoustics, spatial water/waterfalls, living canopy/chorus, craft slipstream, shadow-edge stillness, and directional captions',
   apply(app: App) {
     if (typeof window === 'undefined') return undefined;
 
@@ -132,12 +183,12 @@ const flag: FeatureFlag = {
     let audioMod: typeof import('@arcward/audio') | undefined;
     let lightMod: typeof import('@arcward/light') | undefined;
     let uiMod: typeof import('@arcward/ui') | undefined;
-    let worldgenMod: typeof import('@arcward/worldgen') | undefined;
+    let worldgenMod: WorldgenAcousticModule | undefined;
     let lightScratch: LightSample | undefined;
     let cueTracker: SoundscapeCueTracker | undefined;
     let cueScratch: SoundscapeParams | undefined;
     let cachedSpec: RingSpec | undefined;
-    let cachedCtx: RingContext | null = null;
+    let cachedQueries: AcousticWorldQueries | null = null;
 
     const removeListeners = () => {
       window.removeEventListener('pointerdown', onGesture);
@@ -171,7 +222,7 @@ const flag: FeatureFlag = {
       hasSimTime = true;
       repairedMask = 0;
       cachedSpec = undefined;
-      cachedCtx = null;
+      cachedQueries = null;
       if (audioMod) cueTracker = audioMod.createSoundscapeCueTracker();
     });
 
@@ -203,7 +254,7 @@ const flag: FeatureFlag = {
         const dU = live.pos.u - prevPos.u;
         const dH = live.pos.h - prevPos.h;
         const dist = Math.hypot(dS, dU, dH);
-        if (Number.isFinite(dist) && dist < 1000 && dtS > 0.005) speedMps = dist / dtS;
+        if (Number.isFinite(dist) && dist < TELEPORT_POLL_M && dtS > 0.005) speedMps = dist / dtS;
       }
       prevPos.ts0 = live.pos.ts0;
       prevPos.s = live.pos.s;
@@ -224,27 +275,26 @@ const flag: FeatureFlag = {
         repairedMask,
       );
 
-      let groundH: number | undefined;
+      const yawRad = Number.isFinite(live.look[0]) ? live.look[0] : 0;
+      let probe: WorldAcousticProbe | undefined;
       if (worldgenMod) {
         if (cachedSpec !== spec) {
           cachedSpec = spec;
           try {
-            cachedCtx = worldgenMod.ringContext(spec);
+            cachedQueries = createWorldgenAcousticQueries(worldgenMod, spec);
           } catch {
-            cachedCtx = null;
+            cachedQueries = null;
           }
         }
-        if (cachedCtx) {
+        if (cachedQueries) {
           try {
-            const gh = worldgenMod.heightAt(cachedCtx, live.pos.ts0, live.pos.s, live.pos.u);
-            if (Number.isFinite(gh)) groundH = gh;
+            probe = probeWorldAcoustics(spec, live.pos, yawRad, cachedQueries);
           } catch {
-            groundH = undefined;
+            probe = undefined;
           }
         }
       }
 
-      const yawRad = Number.isFinite(live.look[0]) ? live.look[0] : 0;
       const patch = computeSoundscapeSnapshotParams(
         {
           spec,
@@ -253,7 +303,7 @@ const flag: FeatureFlag = {
           speedMps,
           airThicknessM,
           light: lightScratch,
-          groundH,
+          probe,
         },
         audioMod,
       );
@@ -268,20 +318,10 @@ const flag: FeatureFlag = {
       }
 
       if (handle) {
-        const density = Number.isFinite(spec.atmosphere.density)
-          ? Math.max(0, spec.atmosphere.density)
-          : 0;
-        const rawScale = audioMod.airDensityScale(density, live.pos.h, airThicknessM);
-        const effScale = Number.isFinite(rawScale) ? Math.max(0, rawScale) : 0;
-        const rawWind = audioMod.windStrength(live.pos.h, speedMps);
-        handle.setWindOverride(Number.isFinite(rawWind) ? clamp01(rawWind) : 0);
-        // With view = null the worklet evaluates wind at heightM = 0; square effectiveScale to
-        // preserve the exact altitude envelope while keeping full SoundscapeParams clean.
-        handle.setParams({
-          ...patch,
-          airDensity: effScale * effScale,
-          airThicknessM,
-        });
+        // Stream true altitude & speed directly into SoundscapeProcessor so upper-slab
+        // high-altitude hiss, rim-wall shear, and wind-vs-speed whistle keep exact physics (#1131).
+        handle.setMotion(live.pos.h, speedMps);
+        handle.setParams(patch);
       }
     };
 
@@ -339,13 +379,13 @@ const flag: FeatureFlag = {
           const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
           const live = app.readLiveView();
           const initialH = live && Number.isFinite(live.pos.h) ? live.pos.h : 0;
-          const rawInitial = audioMod.airDensityScale(density, initialH, airThicknessM);
-          const initialScale = Number.isFinite(rawInitial) ? Math.max(0, rawInitial) : 0;
 
           const active = audioMod.startSoundscapeAudio(audioCtx, null, {
             seed: spec.seed ?? 0x9e37_79b9,
+            initialHeightM: initialH,
+            initialSpeedMps: 0,
             initialParams: {
-              airDensity: initialScale * initialScale,
+              airDensity: density,
               airThicknessM,
             },
           });
@@ -381,7 +421,7 @@ const flag: FeatureFlag = {
       offView?.();
       offRepairs?.();
       cachedSpec = undefined;
-      cachedCtx = null;
+      cachedQueries = null;
       removeListeners();
       releaseAudio();
     };

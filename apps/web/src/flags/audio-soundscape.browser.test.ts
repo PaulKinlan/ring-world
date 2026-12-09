@@ -95,5 +95,18 @@ describe('audio-soundscape browser flag (#178)', () => {
 
     expect(captionsPanel.textContent).toContain('Rim-wall shear');
     expect(captionsPanel.textContent).toContain('RIGHT');
+
+    document.dispatchEvent(
+      new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+        detail: {
+          kind: 'waterfall-roar',
+          label: 'Waterfall cascading',
+          direction: 'left',
+        },
+      }),
+    );
+
+    expect(captionsPanel.textContent).toContain('Waterfall cascading');
+    expect(captionsPanel.textContent).toContain('LEFT');
   });
 });
