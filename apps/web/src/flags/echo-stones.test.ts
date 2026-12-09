@@ -16,6 +16,7 @@ import {
 } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
+import { AUDIO_A11Y_CHANGE_EVENT } from '../audio/a11y-bridge.ts';
 import { attachEchoStones, shouldIgnoreEchoStoneHotkey } from '../echo-stones/boot.ts';
 import { createEchoStoneStore } from '../echo-stones/store.ts';
 import echoStonesFlag, { ECHO_STONES_FLAG } from './echo-stones.ts';
@@ -69,7 +70,9 @@ function makeFakePlayer() {
       spatialUpdates.push({ ...params });
       return frame();
     },
-    setVolume() {},
+    setVolume(v: number) {
+      calls.push(`vol:${v.toFixed(2)}`);
+    },
     getDuckGain: () => (playing ? 0.42 : 1),
     getFrame: () => frame(),
     dispose() {
@@ -250,6 +253,15 @@ describe('flags/echo-stones', () => {
       expect(ctrl.getPolicy()).toBe('auto');
       harness.moveTo({ ts0: 2, s: 20, u: 0, h: 2 }, 40);
       expect(calls.filter((c) => c === 'play:brass:wonder').length).toBe(2);
+
+      // Live ?flags=a11y-settings monoAudio + effectsGain updates player volume & mono spatial state (#1824)
+      doc.dispatchEvent(
+        new CustomEvent(AUDIO_A11Y_CHANGE_EVENT, {
+          detail: { monoAudio: true, ambienceGain: 1, effectsGain: 0.4, uiGain: 1 },
+        }),
+      );
+      expect(spatialUpdates.at(-1)?.mono).toBe(true);
+      expect(calls).toContain('vol:0.34');
     } finally {
       ctrl.stop();
       store.dispose();

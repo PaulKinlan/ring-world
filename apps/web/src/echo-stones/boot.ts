@@ -37,6 +37,7 @@ import {
   type UiEchoStoneItem,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   createEchoStoneStore,
@@ -111,6 +112,8 @@ export function shouldIgnoreEchoStoneHotkey(e: KeyboardEvent, doc: Document): bo
   return false;
 }
 
+const ECHO_STONE_BASE_VOLUME = 0.85;
+
 const REJECT_MESSAGES: Readonly<Record<EchoStoneRejectReason, string>> = {
   disabled: 'Echo-Stones are not enabled on this ring.',
   'no-ring': 'Ring is still loading; try again in a moment.',
@@ -183,9 +186,26 @@ export function attachEchoStones(
   const store = opts.store ?? createEchoStoneStore(opts);
   const ownsPlayer = opts.player === undefined;
   const player = opts.player ?? createEchoStonePlayer();
-  const mono = Boolean(opts.mono);
+  const forcedMono = Boolean(opts.mono);
 
   let stopped = false;
+  const a11ySub = subscribeAudioA11yPreferences(
+    (prefs) => {
+      if (stopped) return;
+      mono = forcedMono || prefs.monoAudio;
+      player.setVolume(ECHO_STONE_BASE_VOLUME * prefs.effectsGain);
+      player.updateSpatial({ mono });
+    },
+    { doc: doc ?? null },
+  );
+  const initialA11y = a11ySub.get();
+  let mono = forcedMono || initialA11y.monoAudio;
+  if (initialA11y.effectsGain !== 1) {
+    player.setVolume(ECHO_STONE_BASE_VOLUME * initialA11y.effectsGain);
+  }
+  if (mono) {
+    player.updateSpatial({ mono: true });
+  }
   let loadGen = 0;
   let openComposerNonce = 0;
   let statusNonce = 0;
@@ -728,6 +748,7 @@ export function attachEchoStones(
       stopped = true;
       loadGen++;
       clearPlaybackTimer();
+      a11ySub.stop();
       playingStoneId = null;
       offView?.();
       offRingChange?.();

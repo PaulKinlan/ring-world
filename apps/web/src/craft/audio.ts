@@ -5,7 +5,10 @@
 // tears down idempotently on `stop()`.
 import { type CraftAudioController, createCraftAudioController } from '@arcward/audio';
 import type { App } from '../app.ts';
+import { type AudioA11yEventTarget, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { subscribeCraftTelemetry } from './bridge.ts';
+
+const CRAFT_AUDIO_BASE_VOLUME = 0.75;
 
 export interface CraftAudioEventTarget {
   addEventListener(type: string, listener: EventListener, options?: AddEventListenerOptions): void;
@@ -15,6 +18,10 @@ export interface CraftAudioEventTarget {
 export interface AttachCraftAudioOptions {
   /** Override gesture event target (defaults to `window`). */
   readonly win?: CraftAudioEventTarget | null;
+  /** Override accessibility event target (defaults to `document`). */
+  readonly doc?: AudioA11yEventTarget | null;
+  /** Override persisted accessibility storage (defaults to `window.localStorage`). */
+  readonly storage?: Pick<Storage, 'getItem'> | null;
   /** Override audio controller factory (defaults to `createCraftAudioController`). */
   readonly createController?: () => CraftAudioController;
 }
@@ -38,6 +45,22 @@ export function attachCraftAudio(
 
   let stopped = false;
   let gestureAttached = false;
+
+  const a11ySub = subscribeAudioA11yPreferences(
+    (prefs) => {
+      if (stopped) return;
+      ctrl.setVolume(CRAFT_AUDIO_BASE_VOLUME * prefs.effectsGain);
+      ctrl.update({ mono: prefs.monoAudio });
+    },
+    { doc: opts.doc, storage: opts.storage },
+  );
+  const initialA11y = a11ySub.get();
+  if (initialA11y.effectsGain !== 1) {
+    ctrl.setVolume(CRAFT_AUDIO_BASE_VOLUME * initialA11y.effectsGain);
+  }
+  if (initialA11y.monoAudio) {
+    ctrl.update({ mono: true });
+  }
 
   const removeGestureListeners = (): void => {
     if (!gestureAttached || !win) return;
@@ -76,6 +99,7 @@ export function attachCraftAudio(
     stop() {
       if (stopped) return;
       stopped = true;
+      a11ySub.stop();
       removeGestureListeners();
       offTelemetry();
       offRing?.();

@@ -8,6 +8,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
+import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import { attachWeatherHud, shouldIgnoreWeatherHotkey, WEATHER_HUD_EVENT } from './boot.ts';
 
 function makeFakeApp(initialName = 'amber-arc') {
@@ -223,5 +224,86 @@ describe('weather/boot (#1369)', () => {
     ctrl.stop();
     // Budget 0.5 ms/poll; fails only at 10x (5.0 ms) per AGENTS.md rule 9.
     expect(perPollMs).toBeLessThan(5.0);
+  });
+
+  it('syncs ?flags=a11y-settings rain/thunder gains + mono and forwards thunder captions to WCAG HUD (#1824)', () => {
+    const { app } = makeFakeApp('amber-arc');
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+    const docEvents: CustomEvent[] = [];
+    const doc = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: CustomEvent) {
+        docEvents.push(ev);
+        for (const fn of [...(docListeners.get(ev.type) ?? [])]) fn(ev);
+        return true;
+      },
+    } as unknown as Document;
+
+    const paramUpdates: Record<string, unknown>[] = [];
+    let onThunder: ((ev: ThunderArrivalEvent) => void) | undefined;
+
+    const ctrl = attachWeatherHud(app, {
+      doc,
+      intervalMs: 0,
+      createAudio: (_spec, opts) => {
+        onThunder = opts.onThunderArrive;
+        return {
+          ready: Promise.resolve(),
+          output: {} as GainNode,
+          underruns: null,
+          setVolume: () => {},
+          setParams: (p) => paramUpdates.push({ ...p }),
+          scheduleThunder: () => true,
+          stats: async () => ({
+            blocks: 0,
+            activeDrops: 0,
+            pendingThunder: 0,
+            activeThunder: 0,
+            totalThunderArrived: 0,
+            underruns: null,
+          }),
+          stop: () => {},
+        } as WeatherAudioHandle;
+      },
+    });
+
+    ctrl.triggerThunder(2_400, -0.5, 0.9);
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_A11Y_CHANGE_EVENT, {
+        detail: { monoAudio: true, ambienceGain: 0.3, effectsGain: 0.6, uiGain: 1 },
+      }),
+    );
+    expect(paramUpdates.at(-1)).toMatchObject({
+      rainGain: 0.3,
+      thunderGain: 0.6,
+      mono: true,
+    });
+
+    onThunder?.({
+      kind: 'thunder',
+      label: 'Distant thunder',
+      direction: 'left',
+      distanceM: 2_400,
+      pan: -0.5,
+      intensity: 0.9,
+    });
+    expect(docEvents.find((e) => e.type === AUDIO_CAPTIONS_CUE_EVENT)?.detail).toMatchObject({
+      kind: 'weather-thunder',
+      label: 'Distant thunder',
+      direction: 'left',
+    });
+
+    ctrl.stop();
+    expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
   });
 });

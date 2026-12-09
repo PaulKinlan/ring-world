@@ -3,6 +3,7 @@ import type { CraftAudioController } from '@arcward/audio';
 import type { CraftTelemetry } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
+import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_A11Y_STORAGE_KEY } from '../audio/a11y-bridge.ts';
 import { attachCraftAudio } from './audio.ts';
 import { publishCraftTelemetry } from './bridge.ts';
 
@@ -157,5 +158,55 @@ describe('web/craft/audio — attachCraftAudio lazy gesture, telemetry & ring re
     expect(win.count('keydown')).toBe(0);
     expect(ctrl.unlockSpy).not.toHaveBeenCalled();
     expect(ctrl.disposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('hydrates and live-syncs ?flags=a11y-settings monoAudio and effectsGain (#1824)', () => {
+    const win = makeFakeWin();
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+    const doc = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatch(type: string, detail: unknown) {
+        const ev = new CustomEvent(type, { detail });
+        for (const fn of [...(docListeners.get(type) ?? [])]) fn(ev);
+      },
+    };
+    const storage = {
+      getItem: (key: string) =>
+        key === AUDIO_A11Y_STORAGE_KEY
+          ? JSON.stringify({ monoAudio: true, ambienceGain: 1, effectsGain: 0.4, uiGain: 1 })
+          : null,
+    };
+    const ctrl = makeFakeController();
+    const handle = attachCraftAudio({} as unknown as App, {
+      win,
+      doc,
+      storage,
+      createController: () => ctrl,
+    });
+
+    expect(ctrl.setVolume).toHaveBeenLastCalledWith(0.75 * 0.4);
+    expect(ctrl.updateSpy).toHaveBeenLastCalledWith({ mono: true });
+
+    doc.dispatch(AUDIO_A11Y_CHANGE_EVENT, {
+      monoAudio: false,
+      ambienceGain: 1,
+      effectsGain: 0.8,
+      uiGain: 1,
+    });
+    expect(ctrl.setVolume).toHaveBeenLastCalledWith(0.75 * 0.8);
+    expect(ctrl.updateSpy).toHaveBeenLastCalledWith({ mono: false });
+
+    handle.stop();
+    expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
   });
 });
