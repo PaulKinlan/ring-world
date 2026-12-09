@@ -4,6 +4,10 @@
 // with additive HDR blend and explicit reversed-Z depth reads (`textureLoad(depthTex, ...)`),
 // avoiding depthStencilAttachment loads on TBDR GPUs. Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
 
+override CAVE_HAS_FUNGAL: bool = true;
+override CAVE_HAS_MINERAL: bool = true;
+override CAVE_HAS_EMBER: bool = true;
+
 const CAVE_TWO_PI: f32 = 6.283185307179586;
 
 struct CaveGlowUniforms {
@@ -34,8 +38,8 @@ struct CaveGlowUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
-  @location(1) color: vec3<f32>,
-  @location(2) @interpolate(flat) shape: f32,
+  // xyz: HDR additive tint, w: shape (0 = soft fungal spore halo, 1 = elongated crystal/ember)
+  @location(1) @interpolate(flat) colorShape: vec4<f32>,
 };
 
 fn caveHash(n: u32) -> f32 {
@@ -57,16 +61,19 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   var out: VOut;
   out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
   out.uv = vec2<f32>(0.0);
-  out.color = vec3<f32>(0.0);
-  out.shape = 0.0;
+  out.colorShape = vec4<f32>(0.0);
 
   let seedSalt = u32(clamp(cave.box.z, 0.0, 1.0) * 65535.0) * 1301u;
   let baseId = iid * 7u + seedSalt + 29u;
 
   // Deterministic partition: 0..48% fungal spores, 48..84% mineral crystal seams, 84..100% deep embers.
   let kindSel = caveHash(baseId + 6u);
-  let isFungal = kindSel < 0.48;
-  let isMineral = kindSel >= 0.48 && kindSel < 0.84;
+  let isFungal = CAVE_HAS_FUNGAL && kindSel < 0.48;
+  let isMineral = CAVE_HAS_MINERAL && kindSel >= 0.48 && kindSel < 0.84;
+  let isEmber = CAVE_HAS_EMBER && kindSel >= 0.84;
+  if (!isFungal && !isMineral && !isEmber) {
+    return out;
+  }
 
   var gain: f32 = 0.0;
   if (isFungal) {
@@ -96,9 +103,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   var driftU: f32 = 0.0;
   var driftH: f32 = 0.0;
   if (isFungal) {
-    driftS = sin(t * (0.14 + 0.12 * h3) + h4 * CAVE_TWO_PI) * 0.35 / boxXY;
-    driftU = cos(t * (0.12 + 0.11 * h5) + h3 * CAVE_TWO_PI) * 0.35 / boxXY;
-    driftH = sin(t * (0.18 + 0.10 * h4) + h5 * CAVE_TWO_PI) * 0.25 / boxZ;
+    let invBoxXY = 1.0 / boxXY;
+    let invBoxZ = 1.0 / boxZ;
+    driftS = sin(t * (0.14 + 0.12 * h3) + h4 * CAVE_TWO_PI) * (0.35 * invBoxXY);
+    driftU = cos(t * (0.12 + 0.11 * h5) + h3 * CAVE_TWO_PI) * (0.35 * invBoxXY);
+    driftH = sin(t * (0.18 + 0.10 * h4) + h5 * CAVE_TWO_PI) * (0.25 * invBoxZ);
   }
 
   let wrapS = fract(h0 + driftS - cave.camWrap.x) - 0.5;
@@ -121,11 +130,15 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   if (dist2 <= 0.25 || dist2 >= maxDist * maxDist) {
     return out;
   }
-  let dist = sqrt(dist2);
-  let nearFade = smoothstep(0.5, 1.8, dist);
-  let farFade = 1.0 - smoothstep(boxXY * 0.30, maxDist, dist);
-  let zFade = 1.0 - smoothstep(boxZ * 0.34, maxRelZ, absRelZ);
-  let envFade = nearFade * farFade * zFade;
+  let farStart = boxXY * 0.30;
+  var radialFade = 1.0;
+  if (dist2 < 3.24) {
+    radialFade = smoothstep(0.5, 1.8, sqrt(dist2));
+  } else if (dist2 > farStart * farStart) {
+    radialFade = 1.0 - smoothstep(farStart, maxDist, sqrt(dist2));
+  }
+  let zFade = select(1.0, 1.0 - smoothstep(boxZ * 0.34, maxRelZ, absRelZ), absRelZ > boxZ * 0.34);
+  let envFade = radialFade * zFade;
   if (envFade <= 0.002) {
     return out;
   }
@@ -160,7 +173,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let corner = caveQuadCorner(vid);
   // Smooth WCAG-safe breathing wave strictly <= maxPulseHz (0.45 Hz << 3 Hz).
   let freq = (0.10 + 0.30 * h3) * clamp(cave.box.w / 0.45, 0.0, 1.0);
-  let wave = sin(t * freq * CAVE_TWO_PI + h4 * CAVE_TWO_PI);
+  let wave = sin((t * freq + h4) * CAVE_TWO_PI);
   let w2 = wave * wave;
 
   var sizeM: f32 = 0.08;
@@ -186,13 +199,13 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     shape = 1.0;
   }
 
-  let stretch = select(vec2<f32>(1.0, 1.0), vec2<f32>(2.1, 0.42), shape > 0.5);
-  var rotQ = corner * stretch;
-  if (shape > 0.5) {
+  var rotQ = corner;
+  if (!isFungal) {
+    let stretched = corner * vec2<f32>(2.1, 0.42);
     let angle = h5 * CAVE_TWO_PI;
     let ca = cos(angle);
     let sa = sin(angle);
-    rotQ = vec2<f32>(rotQ.x * ca - rotQ.y * sa, rotQ.x * sa + rotQ.y * ca);
+    rotQ = vec2<f32>(stretched.x * ca - stretched.y * sa, stretched.x * sa + stretched.y * ca);
   }
 
   let worldOffset = cave.camRight.xyz * (rotQ.x * sizeM) + cave.camUp.xyz * (rotQ.y * sizeM);
@@ -200,8 +213,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   out.pos = clip;
   out.uv = corner;
-  out.color = col;
-  out.shape = shape;
+  out.colorShape = vec4<f32>(col, shape);
   return out;
 }
 
@@ -225,8 +237,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let w2 = w * w;
   let w4 = w2 * w2;
   let w8 = w4 * w4;
-  let isCrystal = in.shape > 0.5;
+  let isCrystal = in.colorShape.w > 0.5;
   let falloff = select(w4 * w, w4, isCrystal);
   let core = (w8 * w4 * w2) * select(0.55, 0.85, isCrystal);
-  return vec4<f32>(in.color * (falloff + core), 0.0);
+  return vec4<f32>(in.colorShape.rgb * (falloff + core), 0.0);
 }

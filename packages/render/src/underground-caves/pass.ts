@@ -54,12 +54,27 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   }
 }
 
+const CAVE_SPEC_SLOT_COUNT = 8;
+const DEFAULT_CAVE_SPEC_KEY = 7; // (fungal=1, mineral=1, ember=1)
+
+const CAVE_BLEND_TARGET: GPUColorTargetState = {
+  format: SCENE_COLOR_FORMAT,
+  blend: {
+    color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+    alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+  },
+};
+
 export class UndergroundCavesPass implements RenderPass {
   readonly name = 'underground-caves';
   readonly order = UNDERGROUND_CAVES_PASS_ORDER;
 
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #pipeLayout: GPUPipelineLayout | null = null;
+  #shaderModule: GPUShaderModule | null = null;
+  #specPipes: (GPURenderPipeline | null)[] = new Array(CAVE_SPEC_SLOT_COUNT).fill(null);
+  #specPending: (Promise<void> | null)[] = new Array(CAVE_SPEC_SLOT_COUNT).fill(null);
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -138,27 +153,11 @@ export class UndergroundCavesPass implements RenderPass {
       size: CAVE_GLOW_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    let pipeLayout: GPUPipelineLayout;
     let pipeline: GPURenderPipeline;
     try {
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'underground-caves',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      };
+      pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const pipelineDesc = this.#makePipelineDesc(pipeLayout, module, DEFAULT_CAVE_SPEC_KEY);
       pipeline =
         typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(pipelineDesc)
@@ -173,8 +172,75 @@ export class UndergroundCavesPass implements RenderPass {
     }
     this.#device = device;
     this.#layout = layout;
+    this.#pipeLayout = pipeLayout;
+    this.#shaderModule = module;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipeline;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(null);
+    this.#specPipes[DEFAULT_CAVE_SPEC_KEY] = pipeline;
+  }
+
+  #makePipelineDesc(
+    layout: GPUPipelineLayout,
+    module: GPUShaderModule,
+    specKey: number,
+  ): GPURenderPipelineDescriptor {
+    return {
+      label: 'underground-caves',
+      layout,
+      vertex: {
+        module,
+        entryPoint: 'vs',
+        constants: {
+          CAVE_HAS_FUNGAL: (specKey & 4) !== 0 ? 1 : 0,
+          CAVE_HAS_MINERAL: (specKey & 2) !== 0 ? 1 : 0,
+          CAVE_HAS_EMBER: (specKey & 1) !== 0 ? 1 : 0,
+        },
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [CAVE_BLEND_TARGET],
+      },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+    };
+  }
+
+  #resolveSpecializedPipeline(device: GPUDevice, specKey: number): GPURenderPipeline | null {
+    const cached = this.#specPipes[specKey];
+    if (cached) return cached;
+    if (this.#specPending[specKey]) return this.#pipeline;
+    const pipeLayout = this.#pipeLayout;
+    const module = this.#shaderModule;
+    if (!pipeLayout || !module) return this.#pipeline;
+    const token = this.#initToken;
+    const desc = this.#makePipelineDesc(pipeLayout, module, specKey);
+    if (typeof device.createRenderPipelineAsync !== 'function') {
+      try {
+        const syncPipe = device.createRenderPipeline(desc);
+        this.#specPipes[specKey] = syncPipe;
+        return syncPipe;
+      } catch {
+        return this.#pipeline;
+      }
+    }
+    this.#specPending[specKey] = device
+      .createRenderPipelineAsync(desc)
+      .then((compiled) => {
+        if (this.#initToken === token) {
+          this.#specPipes[specKey] = compiled;
+        }
+      })
+      .catch(() => {
+        // Leave fallback base pipeline active; reset pending so callers can retry safely.
+      })
+      .finally(() => {
+        if (this.#initToken === token) {
+          this.#specPending[specKey] = null;
+        }
+      });
+    return this.#pipeline;
   }
 
   setRing(ring: RingSpec): void {
@@ -279,6 +345,12 @@ export class UndergroundCavesPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
+    const specKey =
+      (this.#state.fungalGain > 0.002 ? 4 : 0) |
+      (this.#state.mineralGain > 0.002 ? 2 : 0) |
+      (this.#state.emberGain > 0.002 ? 1 : 0);
+    const activePipeline = this.#resolveSpecializedPipeline(device, specKey) ?? pipeline;
+
     const instances = caveGlowCountForQuality(ctx.quality);
     if (useShared && shared) {
       if (typeof shared.encoder.setViewport === 'function') {
@@ -287,7 +359,7 @@ export class UndergroundCavesPass implements RenderPass {
       if (typeof shared.encoder.setScissorRect === 'function') {
         shared.encoder.setScissorRect(0, 0, w, h);
       }
-      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, instances);
       this.lastInstanceCount = instances;
@@ -299,7 +371,7 @@ export class UndergroundCavesPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(activePipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);
     } finally {
@@ -317,6 +389,10 @@ export class UndergroundCavesPass implements RenderPass {
     this.#initToken++;
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#pipeLayout = null;
+    this.#shaderModule = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(null);
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

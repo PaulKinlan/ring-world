@@ -452,6 +452,102 @@ describe('UndergroundCavesPass lifecycle (Node)', () => {
       } as unknown as HifiFrameContext);
       expect(guardPass.lastInstanceCount).toBeGreaterThan(0);
       guardPass.destroy();
+
+      // 6. Specialization overrides, packed flat VOut, deferred sqrt, and async slot caching (#736).
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('override CAVE_HAS_FUNGAL: bool = true;');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('override CAVE_HAS_MINERAL: bool = true;');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('override CAVE_HAS_EMBER: bool = true;');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain(
+        '@location(1) @interpolate(flat) colorShape: vec4<f32>',
+      );
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('let invBoxXY = 1.0 / boxXY;');
+      expect(UNDERGROUND_CAVES_SHADER_WGSL).not.toContain('discard;');
+
+      const compiledSpecs: Array<Record<string, number> | undefined> = [];
+      const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
+      const usedPipes: unknown[] = [];
+      const specDevice = {
+        createShaderModule: () => ({}) as GPUShaderModule,
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+        createBindGroup: () => ({}) as GPUBindGroup,
+        createRenderPipelineAsync(desc: GPURenderPipelineDescriptor) {
+          compiledSpecs.push(desc.vertex.constants as Record<string, number> | undefined);
+          const tag = `pipe-${compiledSpecs.length}`;
+          return new Promise<GPURenderPipeline>((res) => {
+            if (compiledSpecs.length === 1) {
+              res({ tag } as unknown as GPURenderPipeline);
+            } else {
+              pendingResolvers.push(() => res({ tag } as unknown as GPURenderPipeline));
+            }
+          });
+        },
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const specPass = new UndergroundCavesPass();
+      await specPass.init(specDevice, ring);
+      expect(compiledSpecs).toEqual([
+        { CAVE_HAS_FUNGAL: 1, CAVE_HAS_MINERAL: 1, CAVE_HAS_EMBER: 1 },
+      ]);
+
+      // Shallow cave (emberGain <= 0.002) triggers slot 6 async compile once without blocking frame 1.
+      specPass.setDebugOverride({ depthBelowM: 16, enclosure: 0.85 });
+      const specSharedPass = {
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline(p: unknown) {
+          usedPipes.push(p);
+        },
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      } as unknown as GPURenderPassEncoder;
+      const shallowCtx = {
+        device: specDevice,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: -16 },
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: -16, yaw: 0, pitch: 0 },
+        encoder: {} as GPUCommandEncoder,
+        sharedColorPass: { encoder: specSharedPass, hasDepth: false },
+      } as unknown as HifiFrameContext;
+
+      specPass.encode(shallowCtx);
+      specPass.encode(shallowCtx);
+      expect(compiledSpecs).toEqual([
+        { CAVE_HAS_FUNGAL: 1, CAVE_HAS_MINERAL: 1, CAVE_HAS_EMBER: 1 },
+        { CAVE_HAS_FUNGAL: 1, CAVE_HAS_MINERAL: 1, CAVE_HAS_EMBER: 0 },
+      ]);
+      expect(usedPipes[0]).toEqual({ tag: 'pipe-1' });
+      expect(usedPipes[1]).toEqual({ tag: 'pipe-1' });
+
+      pendingResolvers[0]?.({} as GPURenderPipeline);
+      await Promise.resolve();
+      await Promise.resolve();
+      specPass.encode(shallowCtx);
+      expect(usedPipes[2]).toEqual({ tag: 'pipe-2' });
+
+      // Vacuum ring (fungalGain == 0, emberGain == 0) cancelled by destroy() ignores late resolve.
+      const vacRing = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
+      specPass.setRing(vacRing);
+      specPass.encode({ ...shallowCtx, ring: vacRing });
+      expect(compiledSpecs.length).toBe(3);
+      expect(compiledSpecs[2]).toEqual({
+        CAVE_HAS_FUNGAL: 0,
+        CAVE_HAS_MINERAL: 1,
+        CAVE_HAS_EMBER: 0,
+      });
+      specPass.destroy();
+      pendingResolvers[1]?.({} as GPURenderPipeline);
+      await Promise.resolve();
     } finally {
       g.GPUShaderStage = prevStage;
       g.GPUBufferUsage = prevUsage;
