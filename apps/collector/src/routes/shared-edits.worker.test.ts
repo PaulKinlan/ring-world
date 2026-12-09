@@ -112,21 +112,35 @@ describe('Phase-3 shared-edits HTTP routes in live workerd + D1', () => {
     expect(humanOnly.ops).toHaveLength(1);
     expect(humanOnly.ops[0]?.authorKind).toBe('human');
 
-    // 6. Ring-scoped self-rollback hides human op
-    const selfRb = await w.fetch('/_/w/amber-hollow/edits/rollback', {
+    // 6. Anonymous public rollback is rejected (403 forbidden) and leaves edits untouched (#2584)
+    const anonRb = await w.fetch('/_/w/amber-hollow/edits/rollback', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ authorId: 'e2e-human-1' }),
     });
-    expect(selfRb.status).toBe(200);
-    expect(await selfRb.json()).toMatchObject({
+    expect(anonRb.status).toBe(403);
+    expect(await anonRb.json()).toMatchObject({ ok: false, code: 'forbidden' });
+
+    const stillPresentRes = await w.fetch(
+      `/_/w/amber-hollow/edits/${chunkX}/${chunkY}/${chunkZ}?since=0`,
+    );
+    expect(stillPresentRes.status).toBe(200);
+    expect(((await stillPresentRes.json()) as { ops: unknown[] }).ops).toHaveLength(2);
+
+    // 7. Admin rollback-edits hides human & agent ops behind /admin (open in ENV=dev)
+    const adminHumanRb = await w.fetch('/admin/api/world/rollback-edits', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ authorId: 'e2e-human-1', ringKey: 'amber-hollow' }),
+    });
+    expect(adminHumanRb.status).toBe(200);
+    expect(await adminHumanRb.json()).toMatchObject({
       ok: true,
-      ringKey: 'amber-hollow',
       authorId: 'e2e-human-1',
+      ringKey: 'amber-hollow',
       hiddenCount: 1,
     });
 
-    // 7. Admin rollback-edits hides agent op behind /admin (open in ENV=dev)
     const adminRb = await w.fetch('/admin/api/world/rollback-edits', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

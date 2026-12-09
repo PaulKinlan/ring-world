@@ -36,6 +36,7 @@ export const WORLD_LAB_CSS = `
 }
 .aw-panel.aw-p-world-lab[hidden],
 html.aw-clean .aw-panel.aw-p-world-lab,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-lab,
 .aw-ui.aw-clean .aw-panel.aw-p-world-lab {
   display: none;
 }
@@ -265,9 +266,9 @@ button.aw-worldlab-primary {
   .aw-p-world-lab *,
   dialog.aw-worldlab-dialog,
   dialog.aw-worldlab-dialog * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
@@ -337,10 +338,16 @@ function isEditableTarget(target: EventTarget | null | undefined): boolean {
     getAttribute?: (name: string) => string | null;
   };
   if (el.isContentEditable) return true;
-  const ce = el.getAttribute?.('contenteditable')?.toLowerCase();
-  if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
-  const role = el.getAttribute?.('role')?.toLowerCase();
-  if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+  if (typeof el.getAttribute === 'function') {
+    try {
+      const ce = el.getAttribute('contenteditable')?.toLowerCase();
+      if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+      const role = el.getAttribute('role')?.toLowerCase();
+      if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+    } catch {
+      // Ignore attribute lookup failures on synthetic or restricted targets.
+    }
+  }
   const tag = el.tagName?.toUpperCase();
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
@@ -412,16 +419,39 @@ const panel: Panel = {
     let genDescEl: HTMLParagraphElement | null = null;
     let urlCodeEl: HTMLElement | null = null;
     let returnFocusEl: HTMLElement | null = null;
+    let dialogWasOpen = false;
 
-    const hasOpenModal = (): boolean =>
-      typeof doc.querySelector === 'function' &&
-      (doc.querySelector('dialog[open]') !== null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null);
+    const hasOpenModal = (): boolean => {
+      if (typeof doc.querySelector !== 'function') return false;
+      try {
+        return (
+          doc.querySelector('dialog[open]') !== null ||
+          doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
+        );
+      } catch {
+        return false;
+      }
+    };
 
-    const isClean = (): boolean =>
-      Boolean(
-        el.closest?.('.aw-ui.aw-clean') || doc.documentElement?.classList?.contains('aw-clean'),
-      );
+    const isClean = (): boolean => {
+      try {
+        if (el.closest?.('.aw-ui.aw-clean')) return true;
+      } catch {
+        // Ignore selector errors on detached or mock nodes.
+      }
+      try {
+        if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+      } catch {
+        // Ignore classList errors on mock documents.
+      }
+      try {
+        return (
+          typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null
+        );
+      } catch {
+        return false;
+      }
+    };
 
     const setStyleActive = (need: boolean) => {
       if (need === styleAcquired) return;
@@ -487,18 +517,24 @@ const panel: Panel = {
       genSelect.value = selection.generator;
     };
 
+    const syncClosedState = () => {
+      if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+      if (!dialogWasOpen) return;
+      dialogWasOpen = false;
+      const target = returnFocusEl?.isConnected ? returnFocusEl : openBtn;
+      returnFocusEl = null;
+      if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
+        target.focus();
+      }
+    };
+
     const closeDialog = () => {
       if (!dialog) return;
       if (dialog.open) {
         if (typeof dialog.close === 'function') dialog.close();
         else dialog.removeAttribute('open');
       }
-      if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
-      const target = returnFocusEl?.isConnected ? returnFocusEl : openBtn;
-      returnFocusEl = null;
-      if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
-        target.focus();
-      }
+      syncClosedState();
     };
 
     const openDialog = () => {
@@ -508,6 +544,7 @@ const panel: Panel = {
       releaseForDialog(api, doc);
       populateGeneratorOptions();
       syncControls();
+      dialogWasOpen = true;
       if (typeof dialog.showModal === 'function') dialog.showModal();
       else setAttr(dialog, 'open', '');
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'true');
@@ -528,8 +565,8 @@ const panel: Panel = {
           'aria-haspopup': 'dialog',
           'aria-controls': dialogId,
           'aria-expanded': 'false',
-          'aria-keyshortcuts': 'Alt+Shift+W',
-          title: 'Open World Lab geometry & generator switcher (Alt+Shift+W)',
+          'aria-keyshortcuts': 'Alt+Shift+0',
+          title: 'Open World Lab geometry & generator switcher (Alt+Shift+0)',
         },
         'World Lab',
       ) as HTMLButtonElement;
@@ -766,11 +803,14 @@ const panel: Panel = {
         e.preventDefault();
         closeDialog();
       });
+      dlg.addEventListener('close', () => {
+        if (!destroyed) syncClosedState();
+      });
       dlg.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !e.defaultPrevented) {
-          e.preventDefault();
-          closeDialog();
-        }
+        if (!shouldHandleEscape(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeDialog();
       });
       dlg.addEventListener('click', (e) => {
         if (e.target !== dlg) return;
@@ -831,6 +871,21 @@ const panel: Panel = {
       else if (detail.open === false) closeDialog();
     };
 
+    const isEditableEventTarget = (e: KeyboardEvent): boolean => {
+      if (isEditableTarget(e.target)) return true;
+      try {
+        const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+        if (isEditableTarget(composed)) return true;
+      } catch {
+        // Synthetic or shadow-DOM events may restrict composedPath.
+      }
+      try {
+        return isEditableTarget(doc.activeElement);
+      } catch {
+        return false;
+      }
+    };
+
     const onDocKeyDown = (e: KeyboardEvent) => {
       if (
         destroyed ||
@@ -838,6 +893,7 @@ const panel: Panel = {
         e.defaultPrevented ||
         e.repeat ||
         e.isComposing ||
+        e.keyCode === 229 ||
         e.ctrlKey ||
         e.metaKey ||
         !e.altKey ||
@@ -845,15 +901,8 @@ const panel: Panel = {
       ) {
         return;
       }
-      if (e.code !== 'KeyW' && e.key !== 'W' && e.key !== 'w') return;
-      const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
-      if (
-        isEditableTarget(e.target) ||
-        isEditableTarget(composed) ||
-        isEditableTarget(doc.activeElement)
-      ) {
-        return;
-      }
+      if (e.code !== 'Digit0' && e.key !== '0' && e.key !== ')') return;
+      if (isEditableEventTarget(e)) return;
       if (isClean()) return;
       if (dialog?.open) {
         e.preventDefault();
@@ -865,13 +914,21 @@ const panel: Panel = {
       openDialog();
     };
 
+    const shouldHandleEscape = (e: KeyboardEvent): boolean =>
+      !destroyed &&
+      Boolean(dialog?.open) &&
+      !e.defaultPrevented &&
+      !e.repeat &&
+      !e.isComposing &&
+      e.keyCode !== 229 &&
+      (e.key === 'Escape' || e.code === 'Escape') &&
+      !isEditableEventTarget(e);
+
     const onCaptureEscape = (e: KeyboardEvent) => {
-      if (destroyed || !dialog?.open) return;
-      if (e.key === 'Escape' || e.code === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        closeDialog();
-      }
+      if (!shouldHandleEscape(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeDialog();
     };
 
     doc.addEventListener(WORLD_LAB_EVENT, onLabEvent);

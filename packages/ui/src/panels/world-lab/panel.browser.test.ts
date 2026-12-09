@@ -23,7 +23,7 @@ function contrastRatio(fg: string, bg: string): number {
 }
 
 describe('world-lab panel', () => {
-  it('stays dormant until activated, opens on Alt+Shift+W with guards, switches presets/bands/generators, and launches', () => {
+  it('stays dormant until activated, opens on Alt+Shift+0 with guards, switches presets/bands/generators, and launches', async () => {
     const exitPointerLock = vi.fn();
     const releaseGameInput = vi.fn();
     const { panel, ui } = mountFake({ exitPointerLock, releaseGameInput });
@@ -47,13 +47,13 @@ describe('world-lab panel', () => {
       'dialog.aw-worldlab-dialog',
     ) as HTMLDialogElement;
     expect(openBtn).not.toBeNull();
+    expect(openBtn.getAttribute('aria-keyshortcuts')).toBe('Alt+Shift+0');
     expect(dialog.open).toBe(false);
 
     const openCs = getComputedStyle(openBtn);
     expect(contrastRatio(openCs.color, openCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
 
-    // Clean View blocks Alt+Shift+W.
-    ui.toggleCleanView?.(true);
+    // Legacy Alt+Shift+W must NOT open World Lab (moved to collision-free Alt+Shift+0).
     document.dispatchEvent(
       new KeyboardEvent('keydown', {
         code: 'KeyW',
@@ -65,14 +65,71 @@ describe('world-lab panel', () => {
       }),
     );
     expect(dialog.open).toBe(false);
+
+    // Clean View (via .aw-ui.aw-clean and html.aw-clean) blocks Alt+Shift+0.
+    ui.toggleCleanView?.(true);
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Digit0',
+        key: '0',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(dialog.open).toBe(false);
     ui.toggleCleanView?.(false);
 
-    // Alt+Shift+W opens modal dialog, exits pointer lock, and releases input.
+    document.documentElement.classList.add('aw-clean');
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Digit0',
+        key: '0',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(dialog.open).toBe(false);
+    document.documentElement.classList.remove('aw-clean');
+
+    // Non-native aria-modal dialog and IME keyCode 229 block Alt+Shift+0.
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(ariaModal);
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Digit0',
+        key: '0',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(dialog.open).toBe(false);
+    ariaModal.remove();
+
+    const imeKeyDown = new KeyboardEvent('keydown', {
+      code: 'Digit0',
+      key: '0',
+      altKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(imeKeyDown, 'keyCode', { value: 229 });
+    document.dispatchEvent(imeKeyDown);
+    expect(dialog.open).toBe(false);
+
+    // Alt+Shift+0 opens modal dialog, exits pointer lock, and releases input.
     openBtn.focus();
     document.dispatchEvent(
       new KeyboardEvent('keydown', {
-        code: 'KeyW',
-        key: 'W',
+        code: 'Digit0',
+        key: '0',
         altKey: true,
         shiftKey: true,
         bubbles: true,
@@ -137,7 +194,23 @@ describe('world-lab panel', () => {
     expect(urlPreview.textContent).toContain('gen=oneill-banded-v1');
     expect(urlPreview.textContent).toContain('oneill-cylinder');
 
-    // Capture-phase Escape closes dialog cleanly and restores focus.
+    // Capture-phase Escape inside <select class="aw-worldlab-select"> must NOT close the dialog.
+    const genSelect = dialog.querySelector<HTMLSelectElement>(
+      '.aw-worldlab-select',
+    ) as HTMLSelectElement;
+    genSelect.focus();
+    genSelect.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(dialog.open).toBe(true);
+
+    // Capture-phase Escape on a non-editable control closes dialog cleanly and restores focus.
+    bandedBtn.focus();
     document.dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 'Escape',
@@ -148,6 +221,16 @@ describe('world-lab panel', () => {
     );
     expect(dialog.open).toBe(false);
     expect(document.activeElement).toBe(openBtn);
+
+    // Re-open via trigger button; native dialog.close() syncs aria-expanded and restores focus via 'close' event.
+    openBtn.click();
+    expect(dialog.open).toBe(true);
+    expect(openBtn.getAttribute('aria-expanded')).toBe('true');
+    dialog.close();
+    await vi.waitFor(() => {
+      expect(openBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(openBtn);
+    });
 
     // Re-open via trigger button and launch.
     openBtn.click();

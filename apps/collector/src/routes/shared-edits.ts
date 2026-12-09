@@ -1,16 +1,16 @@
 // Phase-3 shared-world digging & building HTTP routes (`docs/design/37-mcp-webmcp-and-shared-worlds.md`):
 //   - `POST /_/w/:ringKey/edits`
 //   - `GET  /_/w/:ringKey/edits/:chunkX/:chunkY/:chunkZ?since=<seq>&limit=<n>&hideAgents=1`
-//   - `POST /_/w/:ringKey/edits/rollback` (ring-scoped author self-rollback)
+//   - `POST /_/w/:ringKey/edits/rollback` -> `403 forbidden` (rollback is strictly gated behind `/admin/api/world/rollback-edits`)
 //   - `POST /admin/api/world/rollback-edits` (behind Cloudflare Access `/admin`)
 //
 // Matches the exact URL paths, status codes (`201`/`200`, `400`, `403` `protected_zone` /
-// `forbidden_owner`, `409` `conflict`, `413`, `415`, `429` `rate_limited`), and JSON payloads
+// `forbidden_owner` / `forbidden`, `409` `conflict`, `413`, `415`, `429` `rate_limited`), and JSON payloads
 // consumed by `apps/web/src/shared-edits/client.ts` (`?flags=shared-edits`).
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
-import { RateLimiter } from '../lib/rate-limit.ts';
+import type { RateLimiter } from '../lib/rate-limit.ts';
 import {
   compactChunkSnapshot,
   HourlyEditRateLimiter,
@@ -32,9 +32,6 @@ const MAX_RING_CIRCUMFERENCE_CACHE = 32;
 
 /** Isolate-scoped hourly edit quota bucket (`256 ops/hr` human, `128 ops/hr` agent). */
 const defaultHourlyLimiter = new HourlyEditRateLimiter();
-
-/** Isolate-scoped rate limiter for public ring-scoped rollback requests (`4 burst + 0.1/s`). */
-const defaultRollbackLimiter = new RateLimiter(4, 0.1);
 
 /** Default 35 m protected spawn anchor at ring origin `(ts0: 0, s: 0, u: 0)`. */
 export const DEFAULT_SPAWN_PROTECTED_ZONE: ProtectedZoneAnchor = Object.freeze({
@@ -238,65 +235,10 @@ async function handleChunkEditsGet(
   });
 }
 
-async function handlePublicRingRollbackPost(
-  request: Request,
-  ringKey: string,
-  env: Env,
-  opts: SharedEditsHandlerOptions,
-): Promise<Response> {
-  const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
-  if (ct !== 'application/json') {
-    return noStoreJson(
-      { ok: false, code: 'unsupported_media_type', error: 'unsupported content type' },
-      415,
-    );
-  }
-
-  let text: string;
-  try {
-    text = await readLimited(request, 4096);
-  } catch (e) {
-    if (e instanceof TooLarge) {
-      return noStoreJson({ ok: false, code: 'payload_too_large', error: 'body too large' }, 413);
-    }
-    throw e;
-  }
-
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
-  }
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    return noStoreJson({ ok: false, code: 'invalid_input', error: 'body must be an object' }, 400);
-  }
-
-  const authorId = parseAuthorId((body as Record<string, unknown>).authorId);
-  if (!authorId) {
-    return noStoreJson({ ok: false, code: 'invalid_input', error: 'authorId invalid' }, 400);
-  }
-
-  const now = (opts.now ?? Date.now)();
-  const limiter = opts.rollbackLimiter ?? defaultRollbackLimiter;
-  if (!limiter.take(`${ringKey}:${authorId}`, now)) {
-    return noStoreJson({ ok: false, code: 'rate_limited', error: 'rollback rate limited' }, 429);
-  }
-
-  const result = await rollbackSharedEditsByAuthor(worldDb(env), authorId, ringKey);
-  return noStoreJson({
-    ok: true,
-    ringKey,
-    authorId,
-    hiddenCount: result.hiddenCount,
-    invalidatedChunks: result.invalidatedChunks,
-  });
-}
-
 /**
  * Routes Phase-3 shared-edit HTTP endpoints under `/_/w/:ringKey/edits`:
  * - `POST /_/w/:ringKey/edits`
- * - `POST /_/w/:ringKey/edits/rollback`
+ * - `POST /_/w/:ringKey/edits/rollback` (blocked with `403 forbidden`; requires `/admin`)
  * - `GET  /_/w/:ringKey/edits/:chunkX/:chunkY/:chunkZ`
  */
 export async function handleSharedEdits(
@@ -328,7 +270,16 @@ export async function handleSharedEdits(
 
   if (segs.length === 3 && segs[1] === 'edits' && segs[2] === 'rollback') {
     if (request.method !== 'POST') return methodNotAllowed('POST');
-    return handlePublicRingRollbackPost(request, ringKey, env, opts);
+    // Unauthenticated callers have no identity/ownership credential (#2584): never allow
+    // anonymous mass-rollback on public routes; rollback is strictly admin-only.
+    return noStoreJson(
+      {
+        ok: false,
+        code: 'forbidden',
+        error: 'public rollback disabled; use Cloudflare Access /admin/api/world/rollback-edits',
+      },
+      403,
+    );
   }
 
   if (segs.length === 5 && segs[1] === 'edits') {
