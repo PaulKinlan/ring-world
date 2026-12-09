@@ -19,13 +19,14 @@ export type AudioCompassCueCategory = (typeof AUDIO_COMPASS_CUE_CATEGORIES)[numb
 
 export type AudioCompassConcreteCategory = Exclude<AudioCompassCueCategory, 'all'>;
 
-/** Human-readable soundscape profile mapped across all 18+ built-in world generators. */
+/** Human-readable soundscape profile mapped across all 20 built-in world generators. */
 const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
-  'ring-v1': 'Ringworld Temperate',
+  'ring-v1': 'Open Ring Temperate',
   'oneill-habitat-v1': "O'Neill Interior FDN",
   'oneill-banded-v1': "O'Neill Banded Interior",
   'volcanic-caldera-v1': 'Volcanic Geothermal',
   'glacial-icecap-v1': 'Glacial Icecap',
+  'glacial-lagoons-v1': 'Glacial Lagoon & Icebergs',
   'alpine-fjord-v1': 'Alpine Fjord & Calving',
   'braided-delta-v1': 'Braided Delta Rapids',
   'coral-atoll-v1': 'Coral Atoll Surf',
@@ -36,6 +37,7 @@ const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
   'salt-flats-v1': 'Salar Salt-Flat Stillness',
   'desert-dunes-v1': 'Desert Dune Wind',
   'mesa-buttes-v1': 'Mesa Canyon Wind',
+  'badlands-hoodoos-v1': 'Badlands Hoodoo Wind',
   'basalt-columns-v1': 'Basalt Sea-Stack Surf',
   'terraced-garden-v1': 'Terraced Garden Breeze',
   'fist-of-god-v1': 'High-Peak Alpine Wind',
@@ -54,7 +56,7 @@ export function resolveAudioCompassSoundscapeClass(
       ? "O'Neill Banded Interior"
       : "O'Neill Interior FDN";
   }
-  return 'Ringworld Temperate';
+  return 'Open Ring Temperate';
 }
 
 /** Live acoustic habitat classification shown in the Audio Compass status strip. */
@@ -75,7 +77,7 @@ export interface AudioCompassHabitatStatus {
   readonly detailLabel: string;
   /** Concise Option B acoustic zone tag (`Glass Window · Muted` on window strips, else `detailLabel`). */
   readonly zoneStatusLabel: string;
-  /** Active generator procedural soundscape class (across all 18 built-in generators). */
+  /** Active generator procedural soundscape class (across all 20 built-in generators). */
   readonly soundscapeClass: string;
   /** Combined human-readable status text. */
   readonly summaryLabel: string;
@@ -358,7 +360,11 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
       panDirection: 'center',
       intensity: 0.68,
     });
-  } else if (genId === 'glacial-icecap-v1' || genId === 'alpine-fjord-v1') {
+  } else if (
+    genId === 'glacial-icecap-v1' ||
+    genId === 'glacial-lagoons-v1' ||
+    genId === 'alpine-fjord-v1'
+  ) {
     cues.push({
       id: 'nature-glacial-ice',
       category: 'nature',
@@ -409,6 +415,7 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
   } else if (
     genId === 'desert-dunes-v1' ||
     genId === 'mesa-buttes-v1' ||
+    genId === 'badlands-hoodoos-v1' ||
     genId === 'salt-flats-v1'
   ) {
     cues.push({

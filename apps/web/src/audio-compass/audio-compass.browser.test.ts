@@ -197,6 +197,27 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     );
     expect(ctrl.open).toBe(false);
 
+    // Verify Forced Colors Mode CSSOM rules cover (0,2,0) hover/focus-visible + ButtonFace/Highlight system colors.
+    const styleEl = document.getElementById('aw-audio-compass-style') as HTMLStyleElement | null;
+    expect(styleEl?.sheet).not.toBeNull();
+    const fcRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+    );
+    expect(fcRule).toBeDefined();
+    const fcCss = (fcRule?.cssText ?? '').toLowerCase();
+    expect(fcCss).toContain('.aw-ac-pill:hover');
+    expect(fcCss).toContain('.aw-ac-btn:hover');
+    expect(fcCss).toContain('.aw-ac-btn-primary:focus-visible');
+    expect(fcCss).toContain('.aw-ac-btn[aria-pressed="true"]');
+    expect(fcCss).toContain('.aw-ac-filter-btn:hover');
+    expect(fcCss).toContain(':focus-visible');
+    expect(fcCss).toContain('buttonface');
+    expect(fcCss).toContain('buttontext');
+    expect(fcCss).toContain('highlight');
+    expect(fcCss).toContain('highlighttext');
+    expect(fcCss).toContain('canvastext');
+
     ctrl.stop();
     expect(document.querySelector('[data-flag="audio-compass"]')).toBeNull();
     expect(document.getElementById('aw-audio-compass-style')).toBeNull();

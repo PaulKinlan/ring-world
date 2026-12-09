@@ -1,11 +1,16 @@
 // Lazy-loaded `?flags=scenic-tour` controller & minimal WCAG 2.2 AA Tour Bar:
-// Drives a 5-stop world-aware scenic flyover for Open Ringworlds & O'Neill Cylinders with
+// Drives a 5-stop world-aware scenic flyover for Open Ring Habitats & O'Neill Cylinders with
 // smooth Catmull-Rom spline camera motion, instant player take-over on WASD/drag/tap,
 // discrete reduced-motion viewpoint stepping, strict `/w/` AG3 read-only guard,
 // collision-free `Alt+Shift+U` hotkey, and capture-phase `Escape` close.
 import type { Ground, RingPos, RingSpec } from '@arcward/core';
 import type { App, AppRingUpdate } from '../app.ts';
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import {
   createScenicTourDirector,
   SCENIC_TOUR_PACE_LABELS,
@@ -87,15 +92,6 @@ export interface AttachScenicTourOptions {
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
   if (typeof pathname !== 'string') return false;
   return pathname === '/w' || pathname.startsWith('/w/');
-}
-
-function isCleanViewActive(doc: Document | undefined): boolean {
-  if (!doc || typeof doc.querySelector !== 'function') return false;
-  try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
-  } catch {
-    return false;
-  }
 }
 
 export function shouldToggleScenicTourKey(e: KeyboardEvent, doc?: Document): boolean {
@@ -326,23 +322,59 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
 }
 @media (forced-colors: active) {
   .aw-st-bar,
-  .aw-st-pill,
-  .aw-st-btn,
   .aw-st-pace,
-  .aw-st-pace-btn,
   .aw-st-alt,
-  .aw-st-alt-btn,
   .aw-st-sub {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
+  .aw-st-label {
+    color: CanvasText;
+  }
+  .aw-st-pill,
+  .aw-st-pill:hover,
+  .aw-st-pill:focus-visible,
+  .aw-st-btn,
+  .aw-st-btn:hover,
+  .aw-st-btn:focus-visible,
+  .aw-st-copy-btn,
+  .aw-st-copy-btn:hover,
+  .aw-st-copy-btn:focus-visible,
+  .aw-st-pace-btn,
+  .aw-st-pace-btn:hover,
+  .aw-st-pace-btn:focus-visible,
+  .aw-st-alt-btn,
+  .aw-st-alt-btn:hover,
+  .aw-st-alt-btn:focus-visible {
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
   .aw-st-btn[aria-pressed="true"],
+  .aw-st-btn[aria-pressed="true"]:hover,
   .aw-st-pace-btn[aria-pressed="true"],
-  .aw-st-alt-btn[aria-pressed="true"] {
+  .aw-st-pace-btn[aria-pressed="true"]:hover,
+  .aw-st-alt-btn[aria-pressed="true"],
+  .aw-st-alt-btn[aria-pressed="true"]:hover {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-st-btn:disabled,
+  .aw-st-btn:disabled:hover {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-st-pill:focus-visible,
+  .aw-st-btn:focus-visible,
+  .aw-st-copy-btn:focus-visible,
+  .aw-st-pace-btn:focus-visible,
+  .aw-st-alt-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -617,13 +649,11 @@ export function attachScenicTour(
   // Capture-phase keyboard handler: handles Escape close, Alt+Shift+U toggle, and instant WASD take-over.
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
-    if (e.key === 'Escape' && open) {
-      if (e.defaultPrevented || e.repeat || e.isComposing) return;
-      if (isEditableKeyTarget(e.target) || (doc && hasOpenModalDialog(doc))) return;
+    if (open && shouldHandlePanelEscape(e, doc)) {
       e.preventDefault();
       e.stopPropagation();
       controller.setOpen(false);
-      pill?.focus?.();
+      if (!isCleanViewActive(doc)) pill?.focus?.();
       return;
     }
     if (shouldToggleScenicTourKey(e, doc)) {

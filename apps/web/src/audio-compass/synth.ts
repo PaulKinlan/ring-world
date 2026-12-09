@@ -99,7 +99,7 @@ export function yawRadToBearingDeg(yawRad: number): number {
   return Math.round(deg) % 360;
 }
 
-/** Returns the nearest Ringworld cardinal label for a given yaw in radians. */
+/** Returns the nearest Arcward ring cardinal label for a given yaw in radians. */
 export function nearestCardinalForYaw(yawRad: number): CardinalEarcon {
   const deg = yawRadToBearingDeg(yawRad);
   if (deg >= 315 || deg < 45) return CARDINAL_EARCONS[0] as CardinalEarcon;
@@ -109,7 +109,7 @@ export function nearestCardinalForYaw(yawRad: number): CardinalEarcon {
 }
 
 /**
- * Detects whether turning from `prevYawRad` to `nextYawRad` crossed one of the 4 Ringworld
+ * Detects whether turning from `prevYawRad` to `nextYawRad` crossed one of the 4 ring
  * cardinals (`0`, `±pi/2`, `pi`) within a normal interactive turn (`|delta| < pi/2`).
  */
 export function detectCardinalCrossing(

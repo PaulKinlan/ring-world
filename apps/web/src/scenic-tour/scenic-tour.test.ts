@@ -95,7 +95,7 @@ function makeFakeApp(spec: RingSpec) {
 }
 
 describe('scenic-tour routes & wrap-safe Catmull-Rom director (?flags=scenic-tour)', () => {
-  it('builds 5 tailored stops for Open Ringworlds, O’Neill Continuous, and O’Neill Banded worlds', () => {
+  it('builds 5 tailored stops for Open Ring Habitats, O’Neill Continuous, and O’Neill Banded worlds', () => {
     const open = makeOpenRing();
     const openRoute = buildScenicTourRoute(open, ORIGIN, { ground: FLAT_GROUND });
     expect(openRoute.kind).toBe('ringworld');
@@ -437,11 +437,11 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     ctrl.stop();
   });
 
-  it('Scenic Tour v4 covers all 18 live @arcward/worldgen generators, strict Option B land-strip stops & 0.85*R cap, 3 altitude profiles, leg ETA & Copy Tour Link', async () => {
-    // 1. Every live built-in generator in @arcward/worldgen (18+) has a curated Scenic Tour v4 itinerary.
+  it('Scenic Tour v4 covers all 20 live @arcward/worldgen generators, strict Option B land-strip stops & 0.85*R cap, 3 altitude profiles, leg ETA & Copy Tour Link', async () => {
+    // 1. Every live built-in generator in @arcward/worldgen (20+) has a curated Scenic Tour v4 itinerary.
     const liveIds = listWorldGenerators().map((g) => g.id);
-    expect(liveIds.length).toBeGreaterThanOrEqual(18);
-    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(18);
+    expect(liveIds.length).toBeGreaterThanOrEqual(20);
+    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(20);
     const baseOpen = makeOpenRing(4040);
     // A generator added without a hand-written itinerary still gets a derived five-stop tour, so
     // adding one in @arcward/worldgen never turns main red here (AGENTS.md rule 8, #3183).
@@ -462,12 +462,15 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
       expect(route.generatorId).toBe(id);
     }
 
-    // Spot-check the 5 newly curated v4 generators.
+    // Spot-check Open Ring title and newly curated v4 & #3086 generators.
+    expect(getScenicGeneratorProfile('ring-v1').title).toBe('Open Ring Scenic Flyover');
     expect(getScenicGeneratorProfile('fist-of-god-v1').title).toContain('Fist-of-God');
     expect(getScenicGeneratorProfile('mesa-buttes-v1').title).toContain('Mesas');
     expect(getScenicGeneratorProfile('basalt-columns-v1').title).toContain('Basalt Columns');
     expect(getScenicGeneratorProfile('salt-flats-v1').title).toContain('Salt Flats');
     expect(getScenicGeneratorProfile('cloud-forest-v1').title).toContain('Cloud Forest');
+    expect(getScenicGeneratorProfile('badlands-hoodoos-v1').title).toContain('Badlands & Hoodoos');
+    expect(getScenicGeneratorProfile('glacial-lagoons-v1').title).toContain('Glacial Lagoons');
 
     // 2. Every single O'Neill Option B stop (1..5) stays on a solid Land Strip (phase in (0, 0.5))
     // and strictly <= 0.85 * R across both even (6) and odd (3) band counts & all 3 altitude profiles.

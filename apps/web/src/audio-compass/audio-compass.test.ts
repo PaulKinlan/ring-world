@@ -1,3 +1,4 @@
+import { listWorldGenerators } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
@@ -753,13 +754,14 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     expect(dom.winListenerCount('arcward:weather-coupled')).toBe(0);
   });
 
-  it('maps all 18 built-in generators to soundscape classes, silences wrecked hulks, emits generator-aware nature cues & exports 1-click acoustic snapshots', async () => {
+  it('maps all 20 built-in generators to soundscape classes, silences wrecked hulks, emits generator-aware nature cues & exports 1-click acoustic snapshots', async () => {
     const expectedGenerators: ReadonlyArray<readonly [string, string]> = [
-      ['ring-v1', 'Ringworld Temperate'],
+      ['ring-v1', 'Open Ring Temperate'],
       ['oneill-habitat-v1', "O'Neill Interior FDN"],
       ['oneill-banded-v1', "O'Neill Banded Interior"],
       ['volcanic-caldera-v1', 'Volcanic Geothermal'],
       ['glacial-icecap-v1', 'Glacial Icecap'],
+      ['glacial-lagoons-v1', 'Glacial Lagoon & Icebergs'],
       ['alpine-fjord-v1', 'Alpine Fjord & Calving'],
       ['braided-delta-v1', 'Braided Delta Rapids'],
       ['coral-atoll-v1', 'Coral Atoll Surf'],
@@ -770,14 +772,24 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       ['salt-flats-v1', 'Salar Salt-Flat Stillness'],
       ['desert-dunes-v1', 'Desert Dune Wind'],
       ['mesa-buttes-v1', 'Mesa Canyon Wind'],
+      ['badlands-hoodoos-v1', 'Badlands Hoodoo Wind'],
       ['basalt-columns-v1', 'Basalt Sea-Stack Surf'],
       ['terraced-garden-v1', 'Terraced Garden Breeze'],
       ['fist-of-god-v1', 'High-Peak Alpine Wind'],
     ];
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(20);
+    // Every curated generator exists in @arcward/worldgen, and future generators fall back cleanly (#3183).
     for (const [gen, label] of expectedGenerators) {
+      expect(liveIds).toContain(gen);
       expect(resolveAudioCompassSoundscapeClass({ ends: 'rim', bands: 0, generator: gen })).toBe(
         label,
       );
+    }
+    for (const id of liveIds) {
+      expect(
+        resolveAudioCompassSoundscapeClass({ ends: 'rim', bands: 0, generator: id }).length,
+      ).toBeGreaterThan(0);
     }
 
     // Wrecked hulk silences nature & weather cues identically to vacuum while labeling Wrecked Hulk — Silent.
@@ -822,9 +834,11 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     const natureCases: ReadonlyArray<readonly [string, string]> = [
       ['volcanic-caldera-v1', 'Geothermal Steam Vents & Sub-Tremor'],
       ['glacial-icecap-v1', 'Glacial Ice-Shelf & Spindrift'],
+      ['glacial-lagoons-v1', 'Glacial Ice-Shelf & Spindrift'],
       ['alpine-fjord-v1', 'Glacial Ice-Shelf & Spindrift'],
       ['braided-delta-v1', 'River Rapids & Cascades'],
       ['desert-dunes-v1', 'Arid Basin Wind'],
+      ['badlands-hoodoos-v1', 'Arid Basin Wind'],
     ];
     for (const [gen, expectedLabel] of natureCases) {
       const spec = { ...baseSpec, generator: gen };

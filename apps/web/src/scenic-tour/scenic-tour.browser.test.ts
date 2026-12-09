@@ -273,6 +273,42 @@ describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', (
 
     // Restores back to default 68px cleanly.
     expect(getComputedStyle(root).bottom).toBe('68px');
+
+    // Verify Forced Colors Mode CSSOM rules cover (0,2,0) hover/focus-visible + ButtonFace/Highlight/GrayText system colors.
+    const styleEl = document.getElementById('aw-scenic-tour-styles') as HTMLStyleElement | null;
+    expect(styleEl?.sheet).not.toBeNull();
+    const fcRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+    );
+    expect(fcRule).toBeDefined();
+    const fcCss = (fcRule?.cssText ?? '').toLowerCase();
+    expect(fcCss).toContain('.aw-st-pill:hover');
+    expect(fcCss).toContain('.aw-st-btn:hover');
+    expect(fcCss).toContain('.aw-st-copy-btn:hover');
+    expect(fcCss).toContain('.aw-st-pace-btn:hover');
+    expect(fcCss).toContain('.aw-st-alt-btn:hover');
+    expect(fcCss).toContain(':focus-visible');
+    expect(fcCss).toContain('buttonface');
+    expect(fcCss).toContain('buttontext');
+    expect(fcCss).toContain('highlight');
+    expect(fcCss).toContain('highlighttext');
+    expect(fcCss).toContain('graytext');
+    expect(fcCss).toContain('canvastext');
+
+    // Clean View blocks capture Escape (never steals Escape or focuses hidden pill).
+    document.documentElement.classList.add('aw-clean');
+    const escClean = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escClean);
+    expect(escClean.defaultPrevented).toBe(false);
+    expect(ctrl.open).toBe(true);
+    document.documentElement.classList.remove('aw-clean');
+
     ctrl.stop();
   });
 });
