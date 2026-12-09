@@ -586,4 +586,100 @@ describe('WaterPass (WebGPU)', () => {
     );
     expect(frameMs).toBeLessThan(50);
   });
+
+  it('discards water fragments strictly inside O’Neill Option B window strips while keeping land-strip water & Option A intact', async () => {
+    if (!(await hasWebGpu())) return;
+    const bandedRing = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionARing = {
+      ...bandedRing,
+      bands: 1,
+      generator: 'oneill-habitat-v1' as const,
+    };
+
+    const makeUniformSeaTile = (ringKeyStr: string, ts: number, tu: number): TileData => {
+      const hCount = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+      const mCount = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+      return {
+        ringKey: ringKeyStr,
+        key: { level: 3, ts, tu },
+        minH: -12,
+        maxH: 0,
+        heights: new Float32Array(hCount).fill(-12),
+        material: new Uint8Array(mCount).fill(2),
+        waterKind: new Uint8Array(hCount).fill(WATER_KIND_IDS.sea),
+        waterSurface: new Float32Array(hCount).fill(0),
+        waterFlow: new Int8Array(hCount * 2),
+      };
+    };
+
+    // Boundary between Land Strip 0 (p < 0.5) and Window Strip 1 (p >= 0.5) is at s = 20480 / 6 = 3413.33 m.
+    // Level-3 tile ts = 6 covers s = 3072..3584 m, straddling the exact boundary right under the camera!
+    // Aim nearly straight down along +s (yaw = 0, pitch = -1.45):
+    // - Upper image band (y in 8..24) sees +ds > 0 -> Window Strip 1 (p >= 0.5)
+    // - Lower image band (y in 48..64) sees -ds < 0 -> Land Strip 0 (p < 0.5)
+    const water = createWaterPass({ look: waterLooks()[0], cacheCapacity: 16 });
+    const view = new FakeView();
+    view.set(
+      { ts0: 53, s: 21.3333, u: 0, h: 160, yaw: 0, pitch: -1.45, fovRad: 1.0, timeS: 43_200 },
+      true,
+    );
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([waterFlag]),
+      quality: 'high',
+      passes: [{ id: 'water', module: { default: () => water } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(bandedRing);
+    await waitFor(() => r.stats.passes.length === 1);
+
+    const bandedRk = computeRingKey(bandedRing);
+    for (let ts = 5; ts <= 7; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        water.upsertTile(makeUniformSeaTile(bandedRk, ts, tu));
+      }
+    }
+
+    const countLitBand = (rgba: Uint8Array, w: number, y0: number, y1: number) => {
+      let lit = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = 24; x < w - 24; x++) {
+          const i = (y * w + x) * 4;
+          if ((rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0) > 6) lit++;
+        }
+      }
+      return lit;
+    };
+
+    const bandedShot = await captureFrame(r);
+    const windowLitBanded = countLitBand(bandedShot.rgba, bandedShot.width, 6, 22);
+    const landLitBanded = countLitBand(bandedShot.rgba, bandedShot.width, 50, 66);
+    expect(landLitBanded).toBeGreaterThan(200);
+    expect(windowLitBanded).toBe(0);
+
+    // Flip to Option A (bands = 1) with the exact same wet tiles: BOTH halves must draw water!
+    r.setRing(optionARing);
+    const optARk = computeRingKey(optionARing);
+    for (let ts = 5; ts <= 7; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        water.upsertTile(makeUniformSeaTile(optARk, ts, tu));
+      }
+    }
+    const optAShot = await captureFrame(r);
+    const windowLitOptA = countLitBand(optAShot.rgba, optAShot.width, 6, 22);
+    const landLitOptA = countLitBand(optAShot.rgba, optAShot.width, 50, 66);
+    expect(landLitOptA).toBeGreaterThan(200);
+    expect(windowLitOptA).toBeGreaterThan(200);
+  });
 });

@@ -17,6 +17,7 @@ import {
   evaluateGerstner,
   flowPhase,
   gerstnerCountForTier,
+  isWaterSpanStrictlyInOneillWindow,
   packWaterLook,
   sampleTwoPhaseFlow,
   WATER_DETAIL_PERIOD_M,
@@ -214,5 +215,27 @@ describe('Gerstner waves, foam, coarse log depth, and WaterLook packing', () => 
     expect(deep[1]).toBeGreaterThan(deep[0]);
     expect(deep[1]).toBeLessThan(shallow[1] * 0.5);
     expect(deep[2] / deep[1]).toBeGreaterThan(shallow[2] / shallow[1]);
+  });
+
+  it('culls only water spans strictly inside O’Neill Option B window strips while keeping land & boundaries', () => {
+    const C = 20_480; // Island Three: 3 pairs -> 3,413.33 m per 60 deg strip
+    // Inactive on open rings & Option A (bandPairs === 0).
+    expect(isWaterSpanStrictlyInOneillWindow(4_000, 0, 64, C, 0)).toBe(false);
+    expect(isWaterSpanStrictlyInOneillWindow(4_000, 0, 64, C, -1)).toBe(false);
+    // Non-finite safety.
+    expect(isWaterSpanStrictlyInOneillWindow(Number.NaN, 0, 64, C, 3)).toBe(false);
+    expect(isWaterSpanStrictlyInOneillWindow(4_000, 0, 64, 0, 3)).toBe(false);
+    // Strip 0 Land [0, 3413.33): never culled.
+    expect(isWaterSpanStrictlyInOneillWindow(1_000, 0, 64, C, 3)).toBe(false);
+    // Strip 1 Window [3413.33, 6826.67): strictly interior tile is culled.
+    expect(isWaterSpanStrictlyInOneillWindow(4_000, 0, 64, C, 3)).toBe(true);
+    // Negative wrap into Strip 5 Window [17066.67, 20480): strictly interior tile is culled.
+    expect(isWaterSpanStrictlyInOneillWindow(0, -200, -136, C, 3)).toBe(true);
+    // Boundary-straddling tiles across p = 0.5 (3413.33 m), p = 1.0 (6826.67 m), or s = 0 are NOT culled.
+    expect(isWaterSpanStrictlyInOneillWindow(3_400, 0, 64, C, 3)).toBe(false);
+    expect(isWaterSpanStrictlyInOneillWindow(6_800, 0, 64, C, 3)).toBe(false);
+    expect(isWaterSpanStrictlyInOneillWindow(0, -32, 32, C, 3)).toBe(false);
+    // Tile wider than one window strip is never culled on CPU (GPU discards per-fragment).
+    expect(isWaterSpanStrictlyInOneillWindow(4_000, 0, 4_096, C, 3)).toBe(false);
   });
 });
