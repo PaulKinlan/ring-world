@@ -146,7 +146,7 @@ describe('physical-artifacts Chromium integration (#194)', () => {
     cleanups.push(() => ctrl1.stop());
 
     const host = root.querySelector('[data-panel="artifacts"]') as HTMLElement;
-    await vi.waitFor(() => expect(host.hidden).toBe(false));
+    await vi.waitFor(() => expect(host.hidden).toBe(false), { interval: 5 });
 
     // Guarded KeyY checks: Ctrl+Y ignored, clean KeyY opens composer.
     window.dispatchEvent(
@@ -221,9 +221,12 @@ describe('physical-artifacts Chromium integration (#194)', () => {
     });
     cleanups.push(() => ctrl2.stop());
 
-    await vi.waitFor(() => {
-      expect(host.querySelector('.aw-artifact-badge')?.textContent).toBe('2');
-    });
+    await vi.waitFor(
+      () => {
+        expect(host.querySelector('.aw-artifact-badge')?.textContent).toBe('2');
+      },
+      { interval: 5 },
+    );
   });
 
   it('hydrates late-mounted artifacts panel cleanly via PHYSICAL_ARTIFACTS_READY_EVENT and preserves ?artifact= across replaceState', async () => {
@@ -261,7 +264,9 @@ describe('physical-artifacts Chromium integration (#194)', () => {
     const stopFlag = physicalArtifactsFlag.apply?.(fakeApp);
     if (stopFlag) cleanups.push(stopFlag);
 
-    await new Promise((r) => setTimeout(r, 40));
+    // Ensure the flag's dynamic import resolves and emits READY before mountUi() attaches.
+    await import('../artifacts/boot.ts');
+    await Promise.resolve();
 
     const root = document.createElement('div');
     document.body.append(root);
@@ -278,9 +283,12 @@ describe('physical-artifacts Chromium integration (#194)', () => {
     cleanups.push(() => ui.destroy());
 
     const host = root.querySelector('[data-panel="artifacts"]') as HTMLElement;
-    await vi.waitFor(() => {
-      expect(host.hidden).toBe(false);
-    });
+    await vi.waitFor(
+      () => {
+        expect(host.hidden).toBe(false);
+      },
+      { interval: 5 },
+    );
     const arrival = host.querySelector<HTMLElement>('.aw-artifact-arrival');
     expect(arrival?.hidden).toBe(false);
     expect(arrival?.textContent).toContain('Lydian · Glass Chime');
@@ -377,7 +385,7 @@ describe('physical-artifacts Chromium integration (#194)', () => {
     cleanups.push(() => ctrl.stop());
 
     const host = root.querySelector('[data-panel="artifacts"]') as HTMLElement;
-    await vi.waitFor(() => expect(host.hidden).toBe(false));
+    await vi.waitFor(() => expect(host.hidden).toBe(false), { interval: 5 });
 
     // Place a chime BEFORE store.load resolves -> must survive load resolution and project a visible marker!
     document.dispatchEvent(
@@ -398,7 +406,7 @@ describe('physical-artifacts Chromium integration (#194)', () => {
       chimes: [],
       ops: [],
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 0));
     expect(host.querySelector('.aw-artifact-badge')?.textContent).toBe('1');
 
     // Trigger gesture to start chimeAudio, then switch rings -> audio immediately silences (gain: 0).

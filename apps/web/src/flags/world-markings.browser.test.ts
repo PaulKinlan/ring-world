@@ -1,7 +1,7 @@
 import type { RenderPass, RingPos, SimToMain, WorkerScope } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { discoverPanels, mountUi, type UiApi } from '@arcward/ui';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { attachWorldMarkings, type WorldMarkingsController } from '../world-markings/boot.ts';
 import {
@@ -95,10 +95,6 @@ function createFakeApp(initialPos: RingPos) {
       for (const cb of viewListeners) cb(msg);
     },
   };
-}
-
-async function flushPort(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 20));
 }
 
 describe('flags/world-markings end-to-end (Chromium)', () => {
@@ -237,9 +233,8 @@ describe('flags/world-markings end-to-end (Chromium)', () => {
       ?.click();
     dialog.querySelector<HTMLButtonElement>('button[data-action="stamp"]')?.click();
 
-    await flushPort();
+    await vi.waitFor(() => expect(renderBatches.at(-1)).toHaveLength(1), { interval: 5 });
     expect(status?.dataset.kind).toBe('info');
-    expect(renderBatches.at(-1)).toHaveLength(1);
     expect(renderBatches.at(-1)?.[0]).toMatchObject({
       pos: hitPos,
       stampId: 'glyph-star',
@@ -273,10 +268,9 @@ describe('flags/world-markings end-to-end (Chromium)', () => {
       featureSource: { featuresNear: () => [] },
     });
     await activeCtrl.ready;
-    await flushPort();
+    await vi.waitFor(() => expect(renderBatches.at(-1)).toHaveLength(1), { interval: 5 });
 
     // Reloaded marking must be pushed back into the render pass and counted in UI badge!
-    expect(renderBatches.at(-1)).toHaveLength(1);
     expect(renderBatches.at(-1)?.[0]?.pigment).toBe('spore-ink');
     expect(root.querySelector('.aw-markings-badge')?.textContent).toBe('1');
 
@@ -284,8 +278,7 @@ describe('flags/world-markings end-to-end (Chromium)', () => {
     const eraseBtn = dialog.querySelector<HTMLButtonElement>('button[data-action="erase-nearest"]');
     expect(eraseBtn?.disabled).toBe(false);
     eraseBtn?.click();
-    await flushPort();
-    expect(renderBatches.at(-1)).toEqual([]);
+    await vi.waitFor(() => expect(renderBatches.at(-1)).toEqual([]), { interval: 5 });
     expect(root.querySelector('.aw-markings-badge')?.textContent).toBe('0');
 
     activeCtrl.stop();

@@ -186,11 +186,15 @@ describe('flags/transit end-to-end with UI panel (Chromium)', () => {
           keepView: false,
         });
       }
-      await new Promise((r) => setTimeout(r, 20));
-      expect(mode).toBe('walk');
-      expect(bootCtrl.getSnapshot().ride).toBeNull();
-      const clears = renderMsgs.filter((m) => m.type === 'clear');
-      expect(clears.some((m) => m.ringKey === keyA)).toBe(true);
+      await vi.waitFor(
+        () => {
+          expect(mode).toBe('walk');
+          expect(bootCtrl?.getSnapshot().ride).toBeNull();
+          const clears = renderMsgs.filter((m) => m.type === 'clear');
+          expect(clears.some((m) => m.ringKey === keyA)).toBe(true);
+        },
+        { interval: 5 },
+      );
 
       // Board again on specB and call stop() mid-ride -> restores walk mode cleanly.
       host.querySelector<HTMLButtonElement>('button.aw-transit-open')?.click();

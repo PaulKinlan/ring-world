@@ -111,10 +111,13 @@ describe('web-survival-flag Chromium integration (#1379)', () => {
     expect(typeof cleanup).toBe('function');
     if (cleanup) cleanups.push(cleanup);
 
-    await vi.waitFor(() => {
-      expect(survHost.hidden).toBe(false);
-      expect(invHost.hidden).toBe(false);
-    });
+    await vi.waitFor(
+      () => {
+        expect(survHost.hidden).toBe(false);
+        expect(invHost.hidden).toBe(false);
+      },
+      { interval: 5 },
+    );
 
     expect(survHost.textContent).toContain('Exploration Vitals');
     expect(survHost.textContent).toContain('Shelter');

@@ -2,7 +2,7 @@ import type { RingPos, SimToMain } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { AUDIO_SOUNDSCAPE_CUE_EVENT, type AudioCaptionCue } from '@arcward/ui';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import {
   attachTerminatorWeather,
@@ -117,11 +117,12 @@ describe('?flags=terminator-weather browser DOM & lazy dynamic import (#1106 PR 
       // Verify lazy dynamic import lifecycle through `flag.apply(app)`.
       activeCleanup = flag.apply?.(app) as (() => void) | undefined;
       expect(typeof activeCleanup).toBe('function');
-      const deadline = Date.now() + 3_000;
-      while (viewListeners.size === 0 && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 10));
-      }
-      expect(viewListeners.size).toBe(1);
+      await vi.waitFor(
+        () => {
+          expect(viewListeners.size).toBe(1);
+        },
+        { timeout: 3_000, interval: 5 },
+      );
       activeCleanup?.();
       activeCleanup = undefined;
       expect(viewListeners.size).toBe(0);
