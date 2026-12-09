@@ -10,6 +10,12 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { cylinderCamRelPos } from '../wgsl/index.ts';
+import {
+  GATES_WASM_MAX_PACK_CHUNK,
+  GATES_WASM_MAX_TRIG_ARG,
+  type GatesWasmRuntime,
+  getGatesWasmRuntime,
+} from './wasm/runtime.ts';
 
 /** Canonical URL flag gating airborne boost gates (`?flags=craft-boost-gates`). */
 export const CRAFT_BOOST_GATES_FLAG = 'craft-boost-gates';
@@ -125,6 +131,52 @@ export function generateValleyBoostCourse(
   const circM =
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM >= 100 ? spec.circumferenceM : 1e6;
   const widthM = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM : 4000;
+  const rt = getGatesWasmRuntime();
+  if (rt) {
+    const seedLo =
+      (typeof spec.seed === 'bigint' ? Number(BigInt.asUintN(32, spec.seed)) : 0x517c_c1b7) | 0;
+    const seedHi =
+      (typeof spec.seed === 'bigint' ? Number(BigInt.asUintN(32, spec.seed >> 32n)) : 0x9e37_79b9) |
+      0;
+    const safeOffset = (Number.isFinite(seedOffset) ? seedOffset : 0) | 0;
+    const count = rt.exports.planCourseLayout(
+      seedLo,
+      seedHi,
+      circM,
+      widthM,
+      originS,
+      originU,
+      safeOffset,
+    );
+    if (typeof elevationAt === 'function') {
+      for (let i = 0; i < count; i++) {
+        try {
+          const sampled = elevationAt(rt.cRawS[i] ?? 0, rt.cRawU[i] ?? 0);
+          if (Number.isFinite(sampled)) rt.cGroundH[i] = sampled;
+        } catch {
+          rt.cGroundH[i] = 0;
+        }
+      }
+    }
+    rt.exports.finalizeCourseGates(count, circM);
+    const gates: BoostGateSpec[] = new Array(count);
+    for (let i = 0; i < count; i++) {
+      gates[i] = {
+        id: i,
+        pos: {
+          ts0: rt.cOutTs0[i] ?? 0,
+          s: rt.cOutS[i] ?? 0,
+          u: rt.cRawU[i] ?? 0,
+          h: rt.cOutH[i] ?? 0,
+        },
+        radiusM: rt.cRadius[i] ?? 18,
+        fwdS: rt.cOutFwdS[i] ?? 1,
+        fwdU: rt.cOutFwdU[i] ?? 0,
+        state: i === 0 ? 'next' : 'upcoming',
+      };
+    }
+    return gates;
+  }
   const waterM = 0;
   const halfRimSafe = Math.max(0, widthM * 0.42);
   const safeOriginS = Number.isFinite(originS) ? floorMod(originS, circM) : 0;
@@ -253,6 +305,136 @@ function writeNormBasis(
   out[offset + 3] = Number.isFinite(wVal) ? wVal : 0;
 }
 
+function loadPackChunkIntoWasm(
+  rt: GatesWasmRuntime,
+  gates: readonly BoostGateRenderInput[],
+  start: number,
+  chunkLen: number,
+): number {
+  const { inTs0, inS, inU, inH, inFwdS, inFwdU, inRad, inState } = rt;
+  let n = 0;
+  for (let i = 0; i < chunkLen; i++) {
+    const g = gates[start + i];
+    if (!g?.pos) continue;
+    inTs0[n] = g.pos.ts0;
+    inS[n] = g.pos.s;
+    inU[n] = g.pos.u;
+    inH[n] = g.pos.h;
+    inFwdS[n] = g.fwdS ?? 1;
+    inFwdU[n] = g.fwdU ?? 0;
+    inRad[n] = g.radiusM ?? Number.NaN;
+    inState[n] = stateToCode(g.state);
+    n++;
+  }
+  return n;
+}
+
+function packBoostGatesWasm(
+  rt: GatesWasmRuntime,
+  outUniforms: Float32Array,
+  camPos: Readonly<RingPos>,
+  circM: number,
+  radiusM: number,
+  camU: number,
+  camH: number,
+  safeYaw: number,
+  safePitch: number,
+  safeTime: number,
+  sunDirLocal: readonly [number, number, number],
+  safeSky: number,
+  reducedMotion: boolean,
+  gates: readonly BoostGateRenderInput[],
+  outResult: PackedBoostGatesResult,
+): PackedBoostGatesResult {
+  const total = gates.length;
+  if (total === 0) {
+    outResult.instanceCount = 0;
+    return outResult;
+  }
+  const sunX = sunDirLocal?.[0] ?? 0;
+  const sunY = sunDirLocal?.[1] ?? 0;
+  const sunZ = sunDirLocal?.[2] ?? 1;
+  const redFlag = reducedMotion ? 1 : 0;
+  let count: number;
+  if (total <= MAX_VISIBLE_GATES) {
+    const validLen = loadPackChunkIntoWasm(rt, gates, 0, total);
+    count =
+      validLen > 0
+        ? rt.exports.packVisibleGates(
+            validLen,
+            camPos.ts0,
+            camPos.s,
+            camU,
+            camH,
+            circM,
+            radiusM,
+            safeYaw,
+            safePitch,
+            safeTime,
+            sunX,
+            sunY,
+            sunZ,
+            safeSky,
+            redFlag,
+          )
+        : 0;
+  } else {
+    let curCount = 0;
+    let offset = 0;
+    let step = MAX_VISIBLE_GATES;
+    while (offset < total && curCount < MAX_VISIBLE_GATES) {
+      const len = Math.min(step, total - offset);
+      const validLen = loadPackChunkIntoWasm(rt, gates, offset, len);
+      if (validLen > 0) {
+        curCount = rt.exports.filterPackChunk(
+          validLen,
+          curCount,
+          camPos.ts0,
+          camPos.s,
+          camU,
+          camH,
+          circM,
+          radiusM,
+        );
+      }
+      offset += len;
+      step = GATES_WASM_MAX_PACK_CHUNK;
+    }
+    count =
+      curCount > 0
+        ? rt.exports.finalizePackUniforms(
+            curCount,
+            safeYaw,
+            safePitch,
+            safeTime,
+            sunX,
+            sunY,
+            sunZ,
+            safeSky,
+            redFlag,
+          )
+        : 0;
+  }
+  if (count <= 0) {
+    outResult.instanceCount = 0;
+    return outResult;
+  }
+  const src = rt.outUniforms;
+  const copyLen = Math.min(
+    BOOST_GATES_HEADER_VEC4S * 4 + count * BOOST_GATES_ITEM_VEC4S * 4,
+    outUniforms.length,
+  );
+  if (copyLen === BOOST_GATES_UNIFORM_FLOATS && outUniforms.length >= BOOST_GATES_UNIFORM_FLOATS) {
+    outUniforms.set(src);
+  } else {
+    for (let i = 0; i < copyLen; i++) {
+      outUniforms[i] = src[i] as number;
+    }
+  }
+  outResult.instanceCount = count;
+  return outResult;
+}
+
 /**
  * Filters, wraps across the `s = 0` seam via `deltaPosS` + `cylinderCamRelPos`, sorts back-to-front,
  * and packs up to `MAX_VISIBLE_GATES` boost gates into `outUniforms` with zero heap allocations.
@@ -285,6 +467,31 @@ export function packBoostGatesInto(
   const radiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 1000 ? ring.radiusM : 1e5;
   const camH = Number.isFinite(camPos.h) ? camPos.h : 0;
   const camU = Number.isFinite(camPos.u) ? camPos.u : 0;
+
+  const rt = getGatesWasmRuntime();
+  if (
+    rt &&
+    Math.abs(safeYaw) < GATES_WASM_MAX_TRIG_ARG &&
+    Math.abs(safePitch) < GATES_WASM_MAX_TRIG_ARG
+  ) {
+    return packBoostGatesWasm(
+      rt,
+      outUniforms,
+      camPos,
+      circM,
+      radiusM,
+      camU,
+      camH,
+      safeYaw,
+      safePitch,
+      safeTime,
+      sunDirLocal,
+      safeSky,
+      reducedMotion,
+      gates,
+      outResult,
+    );
+  }
 
   let count = 0;
   for (let i = 0; i < gates.length && count < MAX_VISIBLE_GATES; i++) {
