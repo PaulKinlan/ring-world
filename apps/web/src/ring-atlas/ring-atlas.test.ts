@@ -4,12 +4,16 @@ import type { App, LiveViewPose } from '../app.ts';
 import flag, { RING_ATLAS_FLAG } from '../flags/ring-atlas.ts';
 import { attachRingAtlas } from './boot.ts';
 import {
+  ATLAS_LANDMARK_FILTERS,
+  buildAtlasLandmarks,
+  buildAtlasPinShareUrl,
   buildBookmarkShareUrl,
   buildCurrentCoordShareUrl,
   buildFeaturedWorlds,
   describeAtlasStrips,
   detectAtlasPathKind,
   exportBookmarksJson,
+  filterAtlasLandmarks,
   importBookmarksJson,
   isAtlasCoordinateOnWindowStrip,
   isSafeRelativeAtlasUrl,
@@ -467,5 +471,107 @@ describe('apps/web/src/ring-atlas', () => {
     expect(ctrl2.getCurrentCoordShareUrl()).toContain('gen=oneill-banded-v1');
     ctrl2.recenterOnExplorer();
     ctrl2.stop();
+  });
+
+  it('v3: builds generator-aware landmarks, filters by category & query, annotates Option B 3+3 sectors (even 6 & odd 3) & copies 1-click Pin Links', async () => {
+    expect(ATLAS_LANDMARK_FILTERS.map((f) => f.id)).toEqual([
+      'all',
+      'peaks',
+      'coasts',
+      'structures',
+      'strips',
+    ]);
+
+    const bandedEven = {
+      name: 'island-three',
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+      radiusM: 3_200,
+      generator: 'oneill-banded-v1',
+    } as unknown as RingSpec;
+    const bandedOdd = { ...bandedEven, bands: 3 } as unknown as RingSpec;
+
+    const stripsEven = describeAtlasStrips(bandedEven);
+    const stripsOdd = describeAtlasStrips(bandedOdd);
+    expect(stripsEven.map((s) => s.sectorLabel)).toEqual([
+      'Land 1/3',
+      'Window 1/3',
+      'Land 2/3',
+      'Window 2/3',
+      'Land 3/3',
+      'Window 3/3',
+    ]);
+    expect(stripsOdd.map((s) => s.sectorLabel)).toEqual(stripsEven.map((s) => s.sectorLabel));
+
+    const lmsEven = buildAtlasLandmarks(bandedEven);
+    const lmsOdd = buildAtlasLandmarks(bandedOdd);
+    expect(lmsEven.length).toBe(10);
+    expect(lmsOdd.length).toBe(10);
+    expect(filterAtlasLandmarks(lmsEven, 'peaks').length).toBe(2);
+    expect(filterAtlasLandmarks(lmsEven, 'coasts').length).toBe(2);
+    expect(filterAtlasLandmarks(lmsEven, 'structures').length).toBe(2);
+    expect(filterAtlasLandmarks(lmsEven, 'strips').length).toBe(4);
+    expect(filterAtlasLandmarks(lmsEven, 'strips', 'land strip 2').map((l) => l.id)).toEqual([
+      'strip-land-2',
+    ]);
+
+    // All non-window landmarks on Option B cylinders sit cleanly on solid Land Strips.
+    for (const lm of lmsEven) {
+      if (lm.id !== 'strip-window-1') {
+        expect(isAtlasCoordinateOnWindowStrip(bandedEven, lm.s)).toBe(false);
+      } else {
+        expect(isAtlasCoordinateOnWindowStrip(bandedEven, lm.s)).toBe(true);
+      }
+    }
+
+    // Generator-aware landmark naming on cloud-forest-v1 & salt-flats-v1
+    const tepuiLms = buildAtlasLandmarks({
+      name: 'tepui-ring',
+      ends: 'rim',
+      circumferenceM: 262_144,
+      widthM: 64_000,
+      radiusM: 3e9,
+      generator: 'cloud-forest-v1',
+    } as unknown as RingSpec);
+    expect(tepuiLms.some((l) => l.title === 'Tepui Emerald Tableland')).toBe(true);
+    expect(filterAtlasLandmarks(tepuiLms, 'strips').length).toBe(2);
+
+    // 1-click Pin Link builder + controller copyPinLink seam
+    const copied: string[] = [];
+    const ctrl = attachRingAtlas(
+      {
+        spec: bandedEven,
+        sim: { send() {} },
+        readLiveView: () => ({ pos: { ts0: 0, s: 1700, u: 0, h: 80 }, look: [0, 0] as const }),
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 1700, u: 0, h: 80 },
+          look: [0, 0] as const,
+          timeS: 0,
+          mode: 'walk' as const,
+        }),
+      } as unknown as App,
+      {
+        mountHud: false,
+        storage: null,
+        origin: 'https://arcward.app',
+        copyText: (text) => {
+          copied.push(text);
+        },
+      },
+    );
+    ctrl.setLandmarkFilter('strips');
+    ctrl.setLandmarkQuery('L2');
+    expect(ctrl.getLandmarks().map((l) => l.id)).toEqual(['strip-land-2']);
+    const lm = ctrl.getLandmarks()[0];
+    const url = await ctrl.copyPinLink(lm);
+    expect(url).toBe(
+      lm && buildAtlasPinShareUrl(lm, 'island-three', '/r', bandedEven, 'https://arcward.app'),
+    );
+    expect(copied.at(-1)).toContain('https://arcward.app/r/island-three?');
+    expect(copied.at(-1)).toContain('ends=caps');
+    expect(copied.at(-1)).toContain('bands=6');
+    ctrl.stop();
   });
 });

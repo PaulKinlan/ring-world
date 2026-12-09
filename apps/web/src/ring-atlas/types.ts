@@ -1,6 +1,7 @@
 // Pure data model, Featured Worlds Gallery, personal bookmark storage (`arcward.atlas.v1`),
-// O'Neill Option B strip geometry & safe teleport planner, JSON import/export validation,
-// and collision-free `Alt+Shift+Z` guards for `?flags=ring-atlas` (v2, #3812).
+// O'Neill Option B strip geometry & safe teleport planner, landmark catalog & filter,
+// 1-click pin link builder, JSON import/export validation, and collision-free `Alt+Shift+Z`
+// guards for `?flags=ring-atlas` (v3, #4173, Refs #2219).
 import { floorMod, type RingSpec } from '@arcward/core';
 
 /** Canonical query flag enabling the Arcward World Atlas & Bookmark Warp Launcher. */
@@ -59,9 +60,38 @@ export interface AtlasStripSegment {
   readonly pairNumber: number;
   readonly kind: 'land' | 'window';
   readonly label: string;
+  readonly sectorLabel: string;
   readonly startFrac: number;
   readonly endFrac: number;
 }
+
+export type AtlasLandmarkCategory = 'peaks' | 'coasts' | 'structures' | 'strips';
+
+export type AtlasLandmarkFilter = 'all' | AtlasLandmarkCategory;
+
+export interface AtlasLandmarkFilterOption {
+  readonly id: AtlasLandmarkFilter;
+  readonly label: string;
+}
+
+export interface AtlasLandmarkEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly category: AtlasLandmarkCategory;
+  readonly badge: string;
+  readonly summary: string;
+  readonly s: number;
+  readonly u: number;
+  readonly h: number;
+}
+
+export const ATLAS_LANDMARK_FILTERS: readonly AtlasLandmarkFilterOption[] = [
+  { id: 'all', label: 'All' },
+  { id: 'peaks', label: 'Peaks' },
+  { id: 'coasts', label: 'Coasts' },
+  { id: 'structures', label: 'Structures' },
+  { id: 'strips', label: 'Strips' },
+];
 
 export interface AtlasTeleportResult {
   readonly s: number;
@@ -103,6 +133,7 @@ export function describeAtlasStrips(spec: RingSpec | null | undefined): AtlasStr
   const stripCount = resolveOptionBStripCount(spec);
   if (stripCount < 2) return [];
   const out: AtlasStripSegment[] = [];
+  const pairs = Math.floor(stripCount / 2);
   for (let i = 0; i < stripCount; i++) {
     const isWindow = i % 2 === 1;
     const pairNumber = Math.floor(i / 2) + 1;
@@ -111,6 +142,7 @@ export function describeAtlasStrips(spec: RingSpec | null | undefined): AtlasStr
       pairNumber,
       kind: isWindow ? 'window' : 'land',
       label: isWindow ? `W${pairNumber}` : `L${pairNumber}`,
+      sectorLabel: isWindow ? `Window ${pairNumber}/${pairs}` : `Land ${pairNumber}/${pairs}`,
       startFrac: i / stripCount,
       endFrac: (i + 1) / stripCount,
     });
@@ -253,6 +285,218 @@ export function buildCurrentCoordShareUrl(
     return `${origin.trim().replace(/\/+$/, '')}${rel}`;
   }
   return rel;
+}
+
+/**
+ * Builds deterministic Atlas landmarks tailored to the active ring or O'Neill cylinder geometry
+ * across `peaks`, `coasts`, `structures`, and `strips` (placing solid-land landmarks inside Land
+ * Strips on Option B cylinders and normalizing even `6` & odd `3` bands identically).
+ */
+export function buildAtlasLandmarks(spec: RingSpec | null | undefined): AtlasLandmarkEntry[] {
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const widthM =
+    typeof spec?.widthM === 'number' && Number.isFinite(spec.widthM) && spec.widthM > 0
+      ? spec.widthM
+      : 64_000;
+  const radiusM =
+    typeof spec?.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
+      ? spec.radiusM
+      : 41_721;
+  const stripCount = resolveOptionBStripCount(spec);
+  const isBanded = stripCount >= 2;
+  const isCyl = spec?.ends === 'caps';
+  const gen = resolveAtlasGeneratorId(spec);
+  const safeU = (frac: number): number => Math.round(widthM * frac);
+  const safeS = (frac: number): number => Math.round(floorMod(frac * circ, circ));
+  const safeAlt = (m: number): number => (isCyl ? Math.min(Math.floor(radiusM * 0.8), m) : m);
+
+  // On Option B 3+3 banded cylinders, land centers sit at 1/12, 5/12, 9/12 of circumference.
+  const landFrac1 = isBanded ? 0.5 / stripCount : 0.08;
+  const landFrac2 = isBanded ? 2.5 / stripCount : 0.42;
+  const landFrac3 = isBanded ? 4.5 / stripCount : 0.76;
+
+  const peakTitle =
+    gen === 'cloud-forest-v1'
+      ? 'Tepui Emerald Tableland'
+      : gen === 'volcanic-caldera-v1'
+        ? 'Caldera Rim Overlook'
+        : gen === 'karst-towers-v1'
+          ? 'Karst Spire Ridge'
+          : gen === 'mesa-buttes-v1'
+            ? 'Sunlit Mesa Crown'
+            : 'High Arch Summit';
+  const coastTitle =
+    gen === 'braided-delta-v1'
+      ? 'Braided Delta Estuary'
+      : gen === 'coral-atoll-v1'
+        ? 'Turquoise Lagoon Atoll'
+        : gen === 'salt-flats-v1'
+          ? 'Salar Mirror Brine Pan'
+          : 'Spinward Coastal Bay';
+
+  const entries: AtlasLandmarkEntry[] = [
+    {
+      id: 'peak-high-arch',
+      title: peakTitle,
+      category: 'peaks',
+      badge: 'Peak',
+      summary: `Elevated ridge vista tuned for ${gen} overlooking the horizon curve.`,
+      s: safeS(landFrac1),
+      u: safeU(0.18),
+      h: safeAlt(280),
+    },
+    {
+      id: 'peak-rim-crest',
+      title: isCyl ? 'Axial End-Cap Overlook' : 'Rimward Mountain Crest',
+      category: 'peaks',
+      badge: 'Peak',
+      summary: isCyl
+        ? 'High-elevation vantage framing the curved end-cap hemisphere.'
+        : 'Highland crest with long sightlines toward the ring rim wall.',
+      s: safeS(landFrac2),
+      u: safeU(-0.22),
+      h: safeAlt(360),
+    },
+    {
+      id: 'coast-lagoon-bay',
+      title: coastTitle,
+      category: 'coasts',
+      badge: 'Coast',
+      summary: 'Lowland shoreline basin ideal for coastal surf, reflections & reefs.',
+      s: safeS(landFrac2),
+      u: safeU(0.06),
+      h: safeAlt(36),
+    },
+    {
+      id: 'coast-anti-spin-cape',
+      title: 'Anti-Spinward Harbor Cape',
+      category: 'coasts',
+      badge: 'Coast',
+      summary: 'Sheltered cape framing low-angle sunlight across calm waters.',
+      s: safeS(landFrac3),
+      u: safeU(-0.12),
+      h: safeAlt(44),
+    },
+    {
+      id: 'struct-meridian-beacon',
+      title: isCyl ? 'Zero-G Axial Dock Vista' : 'Rim-Wall Meridian Beacon',
+      category: 'structures',
+      badge: 'Structure',
+      summary: isCyl
+        ? 'Central cylindrical landmark corridor beneath the spin axis.'
+        : 'Survey outpost aligned with the prime meridian and overhead ring arch.',
+      s: safeS(landFrac1),
+      u: safeU(-0.08),
+      h: safeAlt(120),
+    },
+    {
+      id: 'struct-solar-observatory',
+      title: 'Solar Meridian Observatory',
+      category: 'structures',
+      badge: 'Structure',
+      summary: 'High-contrast landmark site oriented along the spinward daylight arc.',
+      s: safeS(landFrac3),
+      u: safeU(0.14),
+      h: safeAlt(140),
+    },
+  ];
+
+  if (isBanded) {
+    const pairs = Math.floor(stripCount / 2);
+    for (let p = 0; p < Math.min(3, pairs); p++) {
+      const num = p + 1;
+      const frac = (p * 2 + 0.5) / stripCount;
+      entries.push({
+        id: `strip-land-${num}`,
+        title: `Land Strip ${num}/${pairs} Center (L${num})`,
+        category: 'strips',
+        badge: `L${num} · Land`,
+        summary: `Centered inside solid O'Neill Land Strip ${num} of ${pairs}.`,
+        s: safeS(frac),
+        u: 0,
+        h: safeAlt(80),
+      });
+    }
+    entries.push({
+      id: 'strip-window-1',
+      title: `Window Strip 1/${pairs} Edge (W1)`,
+      category: 'strips',
+      badge: 'W1 · Glass',
+      summary:
+        '60° sunlit glass window sector — safe-warp nudges walk clicks onto solid land automatically.',
+      s: safeS(1.5 / stripCount),
+      u: 0,
+      h: safeAlt(120),
+    });
+  } else {
+    entries.push(
+      {
+        id: 'strip-prime-meridian',
+        title: 'Prime Meridian Corridor (0°)',
+        category: 'strips',
+        badge: 'Sector',
+        summary: 'Zero-degree circumferential reference meridian.',
+        s: 0,
+        u: 0,
+        h: safeAlt(60),
+      },
+      {
+        id: 'strip-antipode-meridian',
+        title: 'Antipodal Meridian Corridor (180°)',
+        category: 'strips',
+        badge: 'Sector',
+        summary: 'Opposite hemisphere meridian halfway around the habitat circumference.',
+        s: safeS(0.5),
+        u: 0,
+        h: safeAlt(60),
+      },
+    );
+  }
+
+  return entries;
+}
+
+/** Filters Atlas landmarks by category chip (`all | peaks | coasts | structures | strips`) and search query. */
+export function filterAtlasLandmarks(
+  landmarks: readonly AtlasLandmarkEntry[],
+  filter: AtlasLandmarkFilter,
+  query = '',
+): AtlasLandmarkEntry[] {
+  const q = query.trim().toLowerCase();
+  return landmarks.filter((lm) => {
+    if (filter !== 'all' && lm.category !== filter) return false;
+    if (!q) return true;
+    const hay = `${lm.title} ${lm.badge} ${lm.summary} ${lm.category}`.toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+/** Builds a shareable 1-click Pin Link URL for an Atlas landmark or clicked map pin. */
+export function buildAtlasPinShareUrl(
+  pin: { readonly s: number; readonly u: number; readonly h?: number },
+  ringKey: string,
+  pathKind: AtlasPathKind,
+  spec?: RingSpec | null,
+  origin?: string,
+): string {
+  return buildCurrentCoordShareUrl(
+    {
+      ringKey,
+      pathKind,
+      s: pin.s,
+      u: pin.u,
+      h: typeof pin.h === 'number' && Number.isFinite(pin.h) ? pin.h : 12,
+      yaw: 0,
+      pitch: 0,
+      spec,
+    },
+    origin,
+  );
 }
 
 export type BookmarkImportResult =
