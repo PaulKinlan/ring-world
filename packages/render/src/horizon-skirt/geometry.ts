@@ -13,8 +13,12 @@ export const SKIRT_PASS_ORDER = 210;
 export const SKIRT_ANGULAR_SEGS = 160;
 /** Exponential radial rings from `innerM` out to `outerM` (160 * 32 * 2 = 10,240 triangles). */
 export const SKIRT_RADIAL_RINGS = 32;
-/** Total procedural vertex invocations issued by the single bufferless draw call. */
+/** Total procedural triangle index count across the exponential polar skirt grid (`160 * 32 * 6 = 30,720`). */
 export const SKIRT_VERTEX_COUNT = SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6;
+/** Index count matching the indexed draw call (`SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6 = 30,720`). */
+export const SKIRT_INDEX_COUNT = SKIRT_VERTEX_COUNT;
+/** Unique vertices in the shared `(ANGULAR_SEGS + 1) x (RADIAL_RINGS + 1)` polar grid (`5,313`). */
+export const SKIRT_UNIQUE_VERTEX_COUNT = (SKIRT_ANGULAR_SEGS + 1) * (SKIRT_RADIAL_RINGS + 1);
 /** Uniform buffer layout size in float32 lanes (5 × vec4<f32> = 80 bytes). */
 export const SKIRT_UNIFORM_FLOATS = 20;
 export const SKIRT_UNIFORM_BYTES = SKIRT_UNIFORM_FLOATS * 4;
@@ -109,4 +113,29 @@ export function packSkirtUniforms(
   out[17] = finiteOr(tint[1], 0);
   out[18] = finiteOr(tint[2], 0);
   out[19] = 1 / range.outerM;
+}
+
+/**
+ * Builds the static `uint16` triangle index buffer sharing polar-grid corner vertices across
+ * adjacent quads (`30,720` indices referencing `5,313` unique vertices instead of `30,720` VS runs).
+ */
+export function buildSkirtIndices(): Uint16Array {
+  const indices = new Uint16Array(SKIRT_INDEX_COUNT);
+  const stride = SKIRT_ANGULAR_SEGS + 1;
+  let ptr = 0;
+  for (let ri = 0; ri < SKIRT_RADIAL_RINGS; ri++) {
+    for (let ai = 0; ai < SKIRT_ANGULAR_SEGS; ai++) {
+      const v00 = ri * stride + ai;
+      const v10 = (ri + 1) * stride + ai;
+      const v11 = (ri + 1) * stride + (ai + 1);
+      const v01 = ri * stride + (ai + 1);
+      indices[ptr++] = v00;
+      indices[ptr++] = v10;
+      indices[ptr++] = v11;
+      indices[ptr++] = v00;
+      indices[ptr++] = v11;
+      indices[ptr++] = v01;
+    }
+  }
+  return indices;
 }

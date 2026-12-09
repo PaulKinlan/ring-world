@@ -19,9 +19,11 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { buildAlbedoMipLevels, overviewMipCount, prepareOverviewBand } from '../sky/overview.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
+  buildSkirtIndices,
   packSkirtUniforms,
   SKIRT_ANGULAR_SEGS,
   SKIRT_FLAG,
+  SKIRT_INDEX_COUNT,
   SKIRT_PASS_ORDER,
   SKIRT_RADIAL_RINGS,
   SKIRT_UNIFORM_BYTES,
@@ -55,6 +57,7 @@ export class OverviewSkirtPass implements FrameHookPass {
   #prepassPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #uniformBuffer: GPUBuffer | null = null;
+  #indexBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
   #albedoTex: GPUTexture | null = null;
   #heightsTex: GPUTexture | null = null;
@@ -235,6 +238,25 @@ export class OverviewSkirtPass implements FrameHookPass {
         minFilter: 'linear',
         mipmapFilter: 'linear',
       });
+      if (typeof GPUBufferUsage !== 'undefined' && typeof GPUBufferUsage.INDEX === 'number') {
+        const indices = buildSkirtIndices();
+        const indexBuffer = device.createBuffer({
+          label: 'horizon-skirt indices',
+          size: indices.byteLength,
+          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+          mappedAtCreation: true,
+        });
+        if (
+          typeof indexBuffer.getMappedRange === 'function' &&
+          typeof indexBuffer.unmap === 'function'
+        ) {
+          new Uint16Array(indexBuffer.getMappedRange()).set(indices);
+          indexBuffer.unmap();
+        } else {
+          device.queue.writeBuffer(indexBuffer, 0, indices as Uint16Array<ArrayBuffer>);
+        }
+        this.#indexBuffer = indexBuffer;
+      }
     } catch (err) {
       this.destroy();
       throw err;
@@ -449,6 +471,20 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#preparedFrameSeq = ok ? (seq !== undefined ? seq : -2) : -1;
   }
 
+  #drawSkirt(pass: GPURenderPassEncoder): void {
+    const indexBuffer = this.#indexBuffer;
+    if (
+      indexBuffer &&
+      typeof pass.setIndexBuffer === 'function' &&
+      typeof pass.drawIndexed === 'function'
+    ) {
+      pass.setIndexBuffer(indexBuffer, 'uint16');
+      pass.drawIndexed(SKIRT_INDEX_COUNT);
+      return;
+    }
+    pass.draw(SKIRT_VERTEX_COUNT);
+  }
+
   prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
     const prepassPipeline = this.#prepassPipeline;
     if (!prepassPipeline) return;
@@ -469,7 +505,7 @@ export class OverviewSkirtPass implements FrameHookPass {
     if (!this.#bindGroup) return;
     pass.setPipeline(prepassPipeline);
     pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(SKIRT_VERTEX_COUNT);
+    this.#drawSkirt(pass);
   }
 
   encode(ctx: FrameContext): void {
@@ -519,7 +555,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       }
       shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(SKIRT_VERTEX_COUNT);
+      this.#drawSkirt(shared.encoder);
       return;
     }
 
@@ -535,7 +571,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       pass = ctx.encoder.beginRenderPass(desc);
       pass.setPipeline(activePipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(SKIRT_VERTEX_COUNT);
+      this.#drawSkirt(pass);
     } finally {
       try {
         pass?.end();
@@ -559,9 +595,11 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#overviewHeight = 0;
     this.#overviewMaxMip = 0;
     const uniformBuffer = this.#uniformBuffer;
+    const indexBuffer = this.#indexBuffer;
     const albedoTex = this.#albedoTex;
     const heightsTex = this.#heightsTex;
     this.#uniformBuffer = null;
+    this.#indexBuffer = null;
     this.#albedoTex = null;
     this.#heightsTex = null;
     this.#albedoView = null;
@@ -582,6 +620,11 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#device = null;
     try {
       uniformBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors during teardown.
+    }
+    try {
+      indexBuffer?.destroy();
     } catch {
       // Ignore lost-device destroy errors during teardown.
     }
