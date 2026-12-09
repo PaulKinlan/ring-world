@@ -2,7 +2,11 @@ import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
 import { json, noContent, readLimited, TooLarge } from '../lib/body.ts';
 import { scrubJsonValue, scrubPageUrl, userAgentClass } from '../lib/privacy.ts';
+import { RateLimiter } from '../lib/rate-limit.ts';
 import { type BrowserReport, checkReports } from '../lib/validate.ts';
+
+/** Per-client Reporting API throttle: 30 bursts (up to 3k reports), then 1 delivery per 2 s (#1167). */
+const limiter = new RateLimiter(30, 0.5);
 
 const MAX_BYTES = 65536;
 const MAX_BODY_JSON = 16384;
@@ -16,7 +20,11 @@ const ACCEPTED = ['application/reports+json', 'application/json'];
  * The browser sends them without credentials only for cross-origin endpoints; ours is
  * same-origin, so the opt-out cookie arrives and such deliveries are dropped.
  */
-export async function handleReports(request: Request, env: Env): Promise<Response> {
+export async function handleReports(
+  request: Request,
+  env: Env,
+  rateLimiter: RateLimiter = limiter,
+): Promise<Response> {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 });
   if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
   if (hasOptedOut(request)) return noContent();
@@ -40,6 +48,8 @@ export async function handleReports(request: Request, env: Env): Promise<Respons
   if (check.value.length === 0) return noContent();
 
   const now = Date.now();
+  const clientKey = request.headers.get('CF-Connecting-IP')?.trim() || 'default';
+  if (!rateLimiter.take(clientKey, now)) return json({ error: 'rate limited' }, 429);
   const headerUa = request.headers.get('User-Agent');
   const rows = await Promise.all(check.value.map((r) => reportRow(r, now, headerUa)));
   await env.OBS_DB.batch(
