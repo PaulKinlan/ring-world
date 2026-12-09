@@ -14,10 +14,15 @@ export interface SoundscapeWorkletOptions {
   seed: number;
   /** Fallback wind exposure used before a shared view snapshot arrives. */
   fixedStrength: number;
+  /** Optional initial listener altitude above datum (metres). */
+  initialHeightM?: number;
+  /** Optional initial listener speed (m/s). */
+  initialSpeedMps?: number;
 }
 
 export type SoundscapeIn =
   | { type: 'params'; params: Partial<SoundscapeParams> }
+  | { type: 'motion'; heightM: number; speedMps: number }
   | { type: 'windOverride'; strength: number | null }
   | { type: 'stats'; id: number }
   | { type: 'stop' };
@@ -32,6 +37,9 @@ export interface SoundscapeWorkletStats {
   waterLevel: number;
   rimLevel: number;
   caveLevel: number;
+  waterfallLevel: number;
+  foliageLevel: number;
+  craftLevel: number;
   sharedView: boolean;
   sharedParams: boolean;
 }

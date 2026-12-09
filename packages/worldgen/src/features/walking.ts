@@ -1,27 +1,40 @@
 // Walking-scale notable feature grid (`~256 m` cells computed on demand, design 20).
 // Evaluates only the cells overlapping `(pos, radiusM)` with bounded per-RingContext caching
 // and combines them with sector-scale landmarks inside `radiusM`.
-import { FEATURE_KIND_IDS, type Feature, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import {
+  FEATURE_KIND_IDS,
+  type Feature,
+  type FeatureKind,
+  floorMod,
+  type RingPos,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
 import { groundAndWaterAt } from '../terrain/layers.ts';
-import { emptyWaterInfo } from '../water/carve/valley.ts';
+import { createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
   analyseStencil,
   baseHeightAtAbs,
   computeNameSeed,
+  evalVistaEye17,
+  findCellWaterfall,
   makeNormPos,
   normaliseRingPos,
   posToAbsS,
+  probeAdjacentWaterM,
   probeStandableAbs,
   SECTOR_ID_OFFSET,
   type StandableProbe,
+  scoreShoreFeature,
+  scoreWaterfallFeature,
   shortestDeltaS,
   snapToStandableNear,
   WALK_CELL_M,
   WALK_ROW_STRIDE,
+  type WaterfallCandidate,
 } from './probe.ts';
 import { sectorBoundsFor, sectorFeatures } from './sector.ts';
 
@@ -47,6 +60,7 @@ interface WalkCache {
 
 const walkCaches = new WeakMap<RingContext, WalkCache>();
 const walkWaterScratch = emptyWaterInfo();
+const walkCarveSet = createCarveSet();
 
 function getWalkCache(ctx: RingContext): WalkCache {
   let entry = walkCaches.get(ctx);
@@ -163,6 +177,59 @@ function getWalkCellFeature(
   if (uHi <= uLo) return null;
 
   const sStart = wx * WALK_CELL_M;
+  const sEnd = sStart + WALK_CELL_M;
+  const C = ctx.spec.circumferenceM;
+
+  // Check O(1) CSR water-carve buckets for any steep wet waterfall reach centered in this 256 m cell.
+  gatherRegion(ctx, sStart + WALK_CELL_M * 0.5, WALK_CELL_M * 0.5, uLo, uHi, walkCarveSet);
+  let wfCand: WaterfallCandidate | null = null;
+  let wfMetric = -1;
+  let hasInlandWater = false;
+  for (let pIdx = 0; pIdx < walkCarveSet.provinces.length; pIdx++) {
+    const p = walkCarveSet.provinces[pIdx];
+    if (!p) continue;
+    if (p.count > 0 || p.lakeLevel.length > 0) hasInlandWater = true;
+    const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
+    if (hit) {
+      const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
+      if (m > wfMetric) {
+        wfMetric = m;
+        wfCand = hit;
+      }
+    }
+  }
+
+  if (wfCand) {
+    const wfProbe =
+      snapToStandableNear(
+        ctx,
+        wfCand.absS,
+        clamp(wfCand.u, uLo, uHi),
+        sStart + 1,
+        sEnd - 1,
+        uLo,
+        uHi,
+        Math.min(110, WALK_CELL_M * 0.45),
+      ) ?? pickCellCandidate(ctx, cache, wx, cy, sStart, uLo, uHi);
+    if (wfProbe) {
+      const vistaScore = evalVistaEye17(ctx, wfProbe.absS, wfProbe.pos.u, wfProbe.pos.h, false);
+      const score = scoreWaterfallFeature(wfCand.dropM, wfCand.dischargeM3s, vistaScore, false);
+      const id = walkingFeatureId(ctx, cache, wx, cy, wfProbe.absS, wfProbe.pos.u);
+      const sizeM = Math.round(clamp(28 + score * 36, 26, 68));
+      const nameSeed = computeNameSeed(cache.seeds.nameSeed, wx, cy, FEATURE_KIND_IDS.waterfall);
+      const feature: Feature = {
+        id,
+        kind: 'waterfall',
+        pos: wfProbe.pos,
+        score,
+        sizeM,
+        nameSeed,
+      };
+      storeWalkCell(cache, key, feature);
+      return feature;
+    }
+  }
+
   const probe = pickCellCandidate(ctx, cache, wx, cy, sStart, uLo, uHi);
   if (!probe) {
     storeWalkCell(cache, key, null);
@@ -195,20 +262,64 @@ function getWalkCellFeature(
     36,
     false,
   );
-  if (analysis.baseScore < WALK_SCORE_FLOOR) {
+
+  let finalKind: FeatureKind = analysis.kind;
+  let finalScore = analysis.baseScore;
+
+  // Promote coastal headlands/beaches and inland lake/river shores to 'shore'.
+  let seaWetCount = 0;
+  if (hE <= ctx.waterLevelM) seaWetCount++;
+  if (hW <= ctx.waterLevelM) seaWetCount++;
+  if (hN <= ctx.waterLevelM) seaWetCount++;
+  if (hS <= ctx.waterLevelM) seaWetCount++;
+  if (hNE <= ctx.waterLevelM) seaWetCount++;
+  if (hNW <= ctx.waterLevelM) seaWetCount++;
+  if (hSE <= ctx.waterLevelM) seaWetCount++;
+  if (hSW <= ctx.waterLevelM) seaWetCount++;
+
+  if (
+    seaWetCount > 0 &&
+    probe.pos.h <= ctx.waterLevelM + 95 &&
+    (probe.pos.h <= ctx.waterLevelM + 35 || (seaWetCount >= 2 && analysis.vistaScore >= 0.35))
+  ) {
+    finalKind = 'shore';
+    finalScore = scoreShoreFeature(
+      ctx,
+      probe,
+      analysis.reliefM,
+      analysis.vistaScore,
+      seaWetCount,
+      ctx.waterLevelM,
+    );
+  } else if (hasInlandWater) {
+    const adjWaterM = probeAdjacentWaterM(ctx, ps, pu, 28);
+    if (Number.isFinite(adjWaterM) && probe.pos.h - adjWaterM <= 30) {
+      finalKind = 'shore';
+      finalScore = scoreShoreFeature(
+        ctx,
+        probe,
+        analysis.reliefM,
+        analysis.vistaScore,
+        2,
+        adjWaterM,
+      );
+    }
+  }
+
+  if (finalScore < WALK_SCORE_FLOOR) {
     storeWalkCell(cache, key, null);
     return null;
   }
 
   const id = walkingFeatureId(ctx, cache, wx, cy, ps, pu);
-  const sizeM = Math.round(clamp(22 + analysis.baseScore * 28, 20, 52));
-  const nameSeed = computeNameSeed(cache.seeds.nameSeed, wx, cy, FEATURE_KIND_IDS[analysis.kind]);
+  const sizeM = Math.round(clamp(22 + finalScore * 28, 20, 52));
+  const nameSeed = computeNameSeed(cache.seeds.nameSeed, wx, cy, FEATURE_KIND_IDS[finalKind]);
 
   const feature: Feature = {
     id,
-    kind: analysis.kind,
+    kind: finalKind,
     pos: probe.pos,
-    score: analysis.baseScore,
+    score: finalScore,
     sizeM,
     nameSeed,
   };

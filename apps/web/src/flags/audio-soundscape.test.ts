@@ -1,4 +1,5 @@
 import {
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,
@@ -10,6 +11,7 @@ import { buildRing } from '../world.ts';
 import flag, { computeSoundscapeSnapshotParams } from './audio-soundscape.ts';
 
 const mathFns = {
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,
@@ -65,17 +67,25 @@ function fakeEnv() {
       contexts.push(this);
     }
   }
+  const nodes: FakeAudioWorkletNode[] = [];
   class FakeAudioWorkletNode {
     port = { onmessage: null, postMessage: vi.fn(), close: vi.fn() };
     onprocessorerror = null;
     connect = vi.fn();
     disconnect = vi.fn();
+    name: string;
+    options: unknown;
+    constructor(_ctx: unknown, name: string, options?: unknown) {
+      this.name = name;
+      this.options = options;
+      nodes.push(this);
+    }
   }
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', doc);
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
-  return { win, docEvents, contexts };
+  return { win, docEvents, contexts, nodes };
 }
 
 function fakeApp(spec: RingSpec, getView: () => LiveViewPose | null): App {
@@ -230,5 +240,144 @@ describe('audio-soundscape flag math and lifecycle', () => {
 
     dispose?.();
     expect(ringListeners.size).toBe(0);
+  });
+
+  it('forwards world-probe spatial acoustics, craft slipstream, and true surface airDensity + setMotion (#1131, #1132)', async () => {
+    await Promise.all([import('@arcward/audio'), import('@arcward/light'), import('@arcward/ui')]);
+    const spec = fakeSpec({ widthM: 40_000 });
+    const lightDay = {
+      sunDirLocal: [0, 0, 1] as [number, number, number],
+      sunVisible: 1,
+      skyLight: 1,
+    };
+
+    const withProbe = computeSoundscapeSnapshotParams(
+      {
+        spec,
+        pos: { ts0: 0, s: 10, u: 0, h: 120 },
+        yawRad: 0,
+        speedMps: 240,
+        airThicknessM: 30_000,
+        light: lightDay,
+        probe: {
+          groundH: 100,
+          submerged: 0,
+          waterProximity: 0.72,
+          waterFlow: 0.85,
+          waterPan: -0.65,
+          waterfallProximity: 0.9,
+          waterfallPan: 0.75,
+          shelter: 0.3,
+          cliffEcho: 0.6,
+          foliageRustle: 0.7,
+          biomeChorus: 0.55,
+          wetness: 0.8,
+          surfaceMaterial: 'grass',
+        },
+      },
+      mathFns,
+    );
+    expect(withProbe.waterProximity).toBe(0.72);
+    expect(withProbe.waterFlow).toBe(0.85);
+    expect(withProbe.waterPan).toBe(-0.65);
+    expect(withProbe.waterfallProximity).toBe(0.9);
+    expect(withProbe.waterfallPan).toBe(0.75);
+    expect(withProbe.cliffEcho).toBe(0.6);
+    expect(withProbe.foliageRustle).toBe(0.7);
+    expect(withProbe.biomeChorus).toBe(0.55);
+    expect(withProbe.craftAirspeed).toBeGreaterThan(0.4);
+
+    // Live high-altitude pose streams true heightM via motion message + unmodified surface airDensity.
+    vi.useFakeTimers();
+    const { win, nodes } = fakeEnv();
+    const highAltM = 19_500;
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 0, u: 0, h: highAltM },
+      look: [0, 0],
+    }));
+
+    const dispose = flag.apply?.(app);
+    await vi.advanceTimersByTimeAsync(50);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    const worklet = nodes[0];
+    expect(worklet).toBeDefined();
+    const procOpts = (
+      worklet?.options as
+        | {
+            processorOptions?: { initialHeightM?: number; initialParams?: { airDensity?: number } };
+          }
+        | undefined
+    )?.processorOptions;
+    expect(procOpts?.initialHeightM).toBe(highAltM);
+    expect(procOpts?.initialParams?.airDensity).toBeCloseTo(spec.atmosphere.density, 5);
+    expect(worklet?.port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'motion', heightM: highAltM }),
+    );
+    dispose?.();
+  });
+
+  it('triggers material-aware footsteps when walking on terrain and stops footsteps cleanly on dispose (#1172)', async () => {
+    vi.useFakeTimers();
+    // Use a dry land spec so ts0=0 is guaranteed dry terrain above sea level.
+    const spec = fakeSpec({ oceanFraction: 0 });
+    const { win, nodes } = fakeEnv();
+
+    const worldgen = await import('@arcward/worldgen');
+    const rctx = worldgen.ringContext(spec);
+    const ts0 = 0;
+
+    let stepS = 0;
+    let curTs0 = ts0;
+    let extraAltM = 0;
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: {
+        ts0: curTs0,
+        s: stepS,
+        u: 0,
+        h: worldgen.heightAt(rctx, curTs0, stepS, 0) + 1.65 + extraAltM,
+      },
+      look: [0, 0],
+    }));
+
+    const dispose = flag.apply?.(app);
+    await vi.advanceTimersByTimeAsync(150);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    const footstepNode = nodes.find((n) => n.name === 'arcward-footsteps');
+    expect(footstepNode).toBeDefined();
+
+    // Walk 6 m at ~5 m/s across 12 polls (100 ms each) -> must emit stride footstep triggers.
+    for (let i = 1; i <= 12; i++) {
+      stepS = i * 0.5;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    const triggerCalls =
+      footstepNode?.port.postMessage.mock.calls.filter(
+        (c) => (c[0] as { type?: string } | undefined)?.type === 'trigger',
+      ) ?? [];
+    expect(triggerCalls.length).toBeGreaterThanOrEqual(2);
+
+    // High-altitude Atlas teleport (>50 km) directly down onto ground must reset cadence and NOT
+    // fire a spurious max-intensity landing thud.
+    extraAltM = 5_000;
+    await vi.advanceTimersByTimeAsync(100);
+    const callsBeforeTeleport = footstepNode?.port.postMessage.mock.calls.length ?? 0;
+    curTs0 = 2_000; // 128 km spinward teleport
+    extraAltM = 0;
+    await vi.advanceTimersByTimeAsync(100);
+    const landCallsAfterTeleport =
+      footstepNode?.port.postMessage.mock.calls.slice(callsBeforeTeleport).filter((c) => {
+        const m = c[0] as { type?: string; kind?: string } | undefined;
+        return m?.type === 'trigger' && m.kind === 'land';
+      }) ?? [];
+    expect(landCallsAfterTeleport).toHaveLength(0);
+
+    dispose?.();
+    expect(footstepNode?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });
   });
 });

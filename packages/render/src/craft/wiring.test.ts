@@ -10,6 +10,7 @@ import {
 } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { startRenderWorker } from '../worker.ts';
 import createCraftPass, { CraftPass } from './pass.ts';
@@ -321,5 +322,139 @@ describe('Renderer.setCraftState & worker craft wiring (#331)', () => {
       obsCh.port1.close();
       obsCh.port2.close();
     }
+  });
+
+  it('forwards setCraftLookaheadState with enabled=true only when ?flags=craft is active (#1101)', async () => {
+    const runWithFlags = async (flags: Set<string>): Promise<boolean[]> => {
+      const { gpu } = makeMockGpu();
+      const receivedEnabled: boolean[] = [];
+      const mockTerrain: RenderPass & {
+        setCraftLookaheadState(state: CraftTelemetry, enabled: boolean): void;
+      } = {
+        name: 'terrain-mock',
+        order: 200,
+        async init() {},
+        setRing() {},
+        encode() {},
+        destroy() {},
+        setCraftLookaheadState(_state, enabled) {
+          receivedEnabled.push(enabled);
+        },
+      };
+      const renderer = new Renderer({
+        gpu,
+        size: { width: 128, height: 72 },
+        quality: 'low',
+        flags,
+        passes: [{ id: 'terrain-mock', module: { default: () => mockTerrain } }],
+      });
+      await renderer.start();
+      renderer.setRing(debugRing());
+      await vi.waitFor(() => {
+        expect(renderer.stats.passes).toContain('terrain-mock');
+      });
+      renderer.setCraftState(makeTelemetry({ tier: 'flycycle', mounted: true, velS: 80 }));
+      renderer.destroy();
+      return receivedEnabled;
+    };
+
+    expect(await runWithFlags(new Set())).toEqual([false]);
+    expect(await runWithFlags(new Set([CRAFT_FLAG]))).toEqual([true]);
+  });
+
+  it('sizes coalesced sharedColorPass viewport/scissor from internal targets and clears attachment view (#1291)', async () => {
+    const { device } = makeMockGpu();
+    const pass = new CraftPass();
+    await pass.init(device as unknown as GPUDevice, debugRing());
+    pass.setCraftState(
+      makeTelemetry({ tier: 'ship', mounted: true, speedMps: 600, boostActive: true }),
+    );
+
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const sharedEncoder = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const baseCtx: HifiFrameContext = {
+      frame: 1,
+      timeS: 1.0,
+      width: 1920,
+      height: 1080,
+      quality: 'high',
+      ring: debugRing(),
+      view: {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 50,
+        fwd: new Float64Array([1, 0, 0]),
+        up: new Float64Array([0, 0, 1]),
+        right: new Float64Array([0, 1, 0]),
+        fovYRad: 1,
+      },
+      flags: new Set([CRAFT_FLAG]),
+      encoder: device.createCommandEncoder() as unknown as GPUCommandEncoder,
+      colorView: { label: 'swap' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+      targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(pass.stats.coalesced).toBe(true);
+
+    // Without optional viewport/scissor methods on encoder, encoding does not throw.
+    const minimalEncoder = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    pass.encode({
+      ...baseCtx,
+      timeS: 1.016,
+      sharedColorPass: { encoder: minimalEncoder, hasDepth: false },
+      targets: undefined,
+    } as unknown as HifiFrameContext);
+    expect(minimalEncoder.draw).toHaveBeenCalled();
+
+    // Standalone pass clears cached attachment view after encoding (even when draw throws).
+    const throwingRp = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(() => {
+        throw new Error('draw failure');
+      }),
+      end: vi.fn(),
+    };
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const standaloneEncoder = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return throwingRp;
+      }),
+    } as unknown as GPUCommandEncoder;
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        timeS: 1.032,
+        encoder: standaloneEncoder,
+        sharedColorPass: undefined,
+        targets: undefined,
+      } as unknown as HifiFrameContext),
+    ).toThrow('draw failure');
+    expect(throwingRp.end).toHaveBeenCalledTimes(1);
+    const firstAttachment = capturedDesc?.colorAttachments
+      ? Array.from(capturedDesc.colorAttachments)[0]
+      : undefined;
+    expect(firstAttachment?.view).toBeUndefined();
+
+    pass.destroy();
   });
 });

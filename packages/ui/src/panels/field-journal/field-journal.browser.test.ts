@@ -1,0 +1,206 @@
+import { measureBudget } from '@arcward/perfkit';
+import { afterEach, describe, expect, it } from 'vitest';
+import { mountFake } from '../../test-mount.ts';
+import {
+  FIELD_JOURNAL_ACTION_EVENT,
+  FIELD_JOURNAL_EVENT,
+  FIELD_JOURNAL_READY_EVENT,
+  type FieldJournalActionDetail,
+  type FieldJournalPanelDetail,
+  type UiJournalEntry,
+  type UiJournalSummary,
+} from './types.ts';
+
+const cleanups: (() => void)[] = [];
+
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()?.();
+});
+
+function sampleSummary(): UiJournalSummary {
+  return {
+    ringLabel: 'Amber Hollow',
+    totalEntries: 2,
+    pinnedCount: 1,
+    visitedProvinceCount: 1,
+    decodedGlyphCount: 1,
+    distanceTraveledM: 1_250,
+    glyphSightings: {
+      water: 3,
+      station: 1,
+      passage: 0,
+      plates: 0,
+      foundation: 0,
+      shelter: 0,
+      danger: 0,
+      star: 0,
+    },
+  };
+}
+
+function sampleEntries(): UiJournalEntry[] {
+  return [
+    {
+      id: 'j-sur-2',
+      seq: 2,
+      kind: 'survey',
+      addressLabel: '/r/amber-hollow/tavu/12,0',
+      provinceId: 3,
+      sectorCode: 'tavu',
+      elevationM: 48,
+      distanceM: 310,
+      tags: ['vista', 'rim-view'],
+      glyph: 'water',
+      simTimeS: 20,
+      pinned: true,
+    },
+    {
+      id: 'j-pro-1',
+      seq: 1,
+      kind: 'province',
+      addressLabel: '/r/amber-hollow/tavu/0,0',
+      provinceId: 3,
+      sectorCode: 'tavu',
+      elevationM: 12,
+      distanceM: 0,
+      tags: [],
+      glyph: null,
+      simTimeS: 5,
+      pinned: false,
+    },
+  ];
+}
+
+function relativeLuminance(rgb: string): number {
+  const m = rgb.match(/\d+(?:\.\d+)?/g);
+  if (!m || m.length < 3) return 0;
+  const ch = m.slice(0, 3).map((s) => {
+    const v = Number(s) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('ui/panels/field-journal (Chromium #1109)', () => {
+  it('stays dormant with zero DOM nodes until activated and emits READY handshake', () => {
+    let readyCount = 0;
+    const onReady = () => {
+      readyCount++;
+    };
+    document.addEventListener(FIELD_JOURNAL_READY_EVENT, onReady);
+    cleanups.push(() => document.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
+
+    const mounted = mountFake();
+    cleanups.push(() => mounted.ui.destroy());
+
+    expect(readyCount).toBe(1);
+    const host = mounted.panel('field-journal');
+    expect(host.hidden).toBe(true);
+    expect(host.childElementCount).toBe(0);
+  });
+
+  it('opens an accessible zero-free-text dialog with WCAG AA contrast and dispatches actions', () => {
+    const mounted = mountFake();
+    cleanups.push(() => mounted.ui.destroy());
+    const host = mounted.panel('field-journal');
+
+    const actions: FieldJournalActionDetail[] = [];
+    const onAction = (e: Event) => {
+      actions.push((e as CustomEvent<FieldJournalActionDetail>).detail);
+    };
+    document.addEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction);
+    cleanups.push(() => document.removeEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
+
+    document.dispatchEvent(
+      new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
+        detail: {
+          active: true,
+          openDialog: true,
+          entries: sampleEntries(),
+          summary: sampleSummary(),
+        },
+      }),
+    );
+
+    expect(host.hidden).toBe(false);
+    const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-journal-dialog');
+    expect(dialog?.open).toBe(true);
+    expect(dialog?.querySelectorAll('input[type="text"], textarea').length).toBe(0);
+
+    // WCAG 2.2 AA contrast check (>= 4.5:1) on dialog text & primary CTA.
+    const heading = dialog?.querySelector<HTMLElement>('.aw-journal-title');
+    const primaryBtn = dialog?.querySelector<HTMLButtonElement>('button.aw-journal-primary');
+    expect(heading).not.toBeNull();
+    expect(primaryBtn).not.toBeNull();
+    if (dialog && heading && primaryBtn) {
+      const dlgBg = getComputedStyle(dialog).backgroundColor;
+      const headFg = getComputedStyle(heading).color;
+      expect(contrastRatio(headFg, dlgBg)).toBeGreaterThanOrEqual(4.5);
+
+      const btnBg = getComputedStyle(primaryBtn).backgroundColor;
+      const btnFg = getComputedStyle(primaryBtn).color;
+      expect(contrastRatio(btnFg, btnBg)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Filter to Pinned -> only 1 card shown.
+    const pinnedFilter = [
+      ...(dialog?.querySelectorAll<HTMLButtonElement>('button.aw-journal-chip') ?? []),
+    ].find((b) => b.textContent === 'Pinned');
+    pinnedFilter?.click();
+    expect(dialog?.querySelectorAll('.aw-journal-card').length).toBe(1);
+
+    // Select tag 'Vista', glyph 'Station', and submit observation.
+    const vistaBtn = [
+      ...(dialog?.querySelectorAll<HTMLButtonElement>('button.aw-journal-chip') ?? []),
+    ].find((b) => b.textContent === 'Vista');
+    const stationBtn = [
+      ...(dialog?.querySelectorAll<HTMLButtonElement>('button.aw-journal-chip') ?? []),
+    ].find((b) => b.textContent === 'Station');
+    vistaBtn?.click();
+    stationBtn?.click();
+    primaryBtn?.click();
+
+    expect(actions.length).toBe(1);
+    expect(actions[0]).toEqual({
+      action: 'log-entry',
+      kind: 'survey',
+      tags: ['vista'],
+      glyph: 'station',
+      pinned: false,
+    });
+
+    // Deactivating closes dialog and hides panel.
+    document.dispatchEvent(
+      new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
+        detail: { active: false },
+      }),
+    );
+    expect(dialog?.open).toBe(false);
+    expect(host.hidden).toBe(true);
+  });
+
+  it('meets < 0.10 ms idle panel update budget via measureBudget', async () => {
+    const mounted = mountFake();
+    cleanups.push(() => mounted.ui.destroy());
+
+    const N = 200;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        mounted.ui.update({ dayFraction: (i % 100) / 100 });
+        mounted.ui.flush();
+      }
+    });
+    const perUpdateMs = m.normalisedMs / N;
+    console.log(
+      `[field-journal/ui] idleUpdate=${perUpdateMs.toFixed(5)} ms (factor=${m.runnerFactor.toFixed(2)}, budget 0.100 ms)`,
+    );
+    // Real budget < 0.10 ms (10x CI guard per AGENTS.md rule 9).
+    expect(perUpdateMs).toBeLessThan(1.0);
+  });
+});

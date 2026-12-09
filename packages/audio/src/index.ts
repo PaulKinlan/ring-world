@@ -133,6 +133,33 @@ export {
 } from './echo-stones/types.ts';
 export { EchoStoneVoice } from './echo-stones/voice.ts';
 export {
+  type FootstepAudioHandle,
+  type FootstepAudioStats,
+  type StartFootstepOptions,
+  startFootstepAudio,
+} from './footsteps/start.ts';
+export {
+  advanceFootstepCadence,
+  createFootstepCadence,
+  DEFAULT_FOOTSTEP_PARAMS,
+  emptyFootstepParams,
+  FOOTSTEP_LAND_SPEED_MPS,
+  FOOTSTEP_MATERIALS,
+  FOOTSTEP_MIN_SPEED_MPS,
+  FOOTSTEP_STRIDE_PAN,
+  type FootstepCadenceInput,
+  type FootstepCadenceState,
+  type FootstepKind,
+  type FootstepMaterial,
+  type FootstepParams,
+  type FootstepTrigger,
+  isFootstepMaterial,
+  mergeFootstepParams,
+  resolveFootstepMaterialId,
+  sanitizeFootstepParams,
+} from './footsteps/types.ts';
+export { FootstepVoice } from './footsteps/voice.ts';
+export {
   createSoundscapeCueTracker,
   cueDirectionFromPan,
   evaluateSoundscapeCues,
@@ -144,6 +171,7 @@ export {
 } from './soundscape/cues.ts';
 export {
   AUDIO_SOUNDSCAPE_FLAG,
+  computeCraftAirspeedFactor,
   computeHighAltitudeFactor,
   computeRimWallPan,
   computeRimWallProximity,
@@ -186,6 +214,26 @@ export {
   startAudio,
   UNDERRUN_POLL_MS,
 } from './start.ts';
+export {
+  type StartWeatherOptions,
+  startWeatherAudio,
+  type WeatherAudioHandle,
+  type WeatherAudioStats,
+} from './weather/start.ts';
+export {
+  computeThunderPropagation,
+  DEFAULT_WEATHER_PARAMS,
+  emptyWeatherParams,
+  formatThunderCaption,
+  MAX_THUNDER_DISTANCE_M,
+  mergeWeatherParams,
+  SPEED_OF_SOUND_MPS,
+  sanitizeWeatherParams,
+  type ThunderArrivalEvent,
+  type ThunderPropagation,
+  type WeatherParams,
+} from './weather/types.ts';
+export { WeatherVoice } from './weather/voice.ts';
 export {
   FIXED_STRENGTH,
   windCutoffHz,

@@ -1,10 +1,19 @@
+import {
+  emptyViewState,
+  PLANT_FIELD,
+  PLANT_INSTANCE_FLOATS,
+  PLANT_TILE_LEVEL,
+} from '@arcward/core';
+import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { CloudsPass } from '../clouds/pass.ts';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { GroundCoverPass } from '../groundcover/pass.ts';
 import { shadowCasters } from '../shadows/casters.ts';
 import { ImpostorAtlas } from './impostors.ts';
 import { TREE_IMPOSTOR_SHADER_WGSL, TREE_MESH_SHADER_WGSL, TreePass } from './pass.ts';
+import { generateSyntheticTreeMesh } from './synthetic.ts';
 
 function stubGpuGlobals(): void {
   vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
@@ -407,6 +416,263 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
         expect(wgsl).toContain('if (invLinZ > (1.0 / 240.0))');
         expect(wgsl).toContain('if (sunVis > 1e-5)');
       }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('TreePass coalesces into sharedColorPass when prepassRan reused and falls back cleanly otherwise (#1170)', async () => {
+    stubGpuGlobals();
+    try {
+      const mock = makeMockDevice();
+      const ring = debugRing();
+      const rk = computeRingKey(ring);
+      const pass = new TreePass({ initialQuality: 'high' });
+      await pass.init(mock.device, ring);
+
+      pass.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0));
+      const instances = new Float32Array(PLANT_INSTANCE_FLOATS);
+      instances[PLANT_FIELD.ds] = 24;
+      instances[PLANT_FIELD.du] = 24;
+      instances[PLANT_FIELD.h] = 0;
+      instances[PLANT_FIELD.yaw] = 0;
+      instances[PLANT_FIELD.scale] = 1.0;
+      instances[PLANT_FIELD.species] = 0;
+      instances[PLANT_FIELD.variant] = 0;
+      instances[PLANT_FIELD.tint] = 0.5;
+      expect(
+        pass.preloadTile({
+          key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+          ringKey: rk,
+          count: 1,
+          instances,
+        }),
+      ).toBe(true);
+
+      const sharedCalls: string[] = [];
+      const sharedEncoder = {
+        setViewport(x: number, y: number, w: number, h: number) {
+          sharedCalls.push(`vp:${x},${y},${w},${h}`);
+        },
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          sharedCalls.push(`sc:${x},${y},${w},${h}`);
+        },
+        setBindGroup() {
+          sharedCalls.push('bg');
+        },
+        setPipeline() {
+          sharedCalls.push('pipe');
+        },
+        setVertexBuffer() {},
+        setIndexBuffer() {},
+        drawIndexedIndirect() {
+          sharedCalls.push('draw');
+        },
+        drawIndirect() {
+          sharedCalls.push('draw');
+        },
+        end() {
+          sharedCalls.push('end');
+        },
+      } as unknown as GPURenderPassEncoder;
+
+      const openedDescs: GPURenderPassDescriptor[] = [];
+      let standaloneEnds = 0;
+      let throwOnDraw = false;
+      const makeEncoder = (): GPUCommandEncoder =>
+        ({
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            const isBake = desc.label?.includes('bake') ?? false;
+            if (!isBake) openedDescs.push(desc);
+            return {
+              setViewport() {},
+              setScissorRect() {},
+              setBindGroup() {},
+              setPipeline() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexed() {},
+              drawIndexedIndirect() {
+                if (throwOnDraw) throw new Error('simulated tree draw throw');
+              },
+              drawIndirect() {
+                if (throwOnDraw) throw new Error('simulated tree draw throw');
+              },
+              end() {
+                if (!isBake) standaloneEnds++;
+              },
+            };
+          },
+          copyBufferToBuffer() {},
+          clearBuffer() {},
+        }) as unknown as GPUCommandEncoder;
+
+      const makeCtx = (extra: Partial<HifiFrameContext>): HifiFrameContext =>
+        ({
+          device: mock.device,
+          encoder: makeEncoder(),
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          ring,
+          quality: 'high',
+          width: 1440,
+          height: 900,
+          timeS: 1,
+          view: { ...emptyViewState(), ts0: 0, s: 2, u: 24, h: 12, yaw: 0, pitch: 0, fovRad: 1.2 },
+          origin: { absS: 2, u: 24, h: 12 },
+          ...extra,
+        }) as unknown as HifiFrameContext;
+
+      // 1. M1.5 prepass reused + depth-attached sharedColorPass -> coalesces with 0 beginRenderPass calls.
+      const hifiCtx = makeCtx({
+        frameSeq: 7,
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      });
+      pass.preparePrepass(hifiCtx);
+      expect(pass.hasPrepassWork).toBe(true);
+      pass.encode(hifiCtx);
+      expect(openedDescs).toHaveLength(0);
+      expect(sharedCalls[0]).toBe('vp:0,0,1440,900');
+      expect(sharedCalls[1]).toBe('sc:0,0,1440,900');
+      expect(sharedCalls).toContain('draw');
+      expect(sharedCalls).not.toContain('end');
+
+      // 2. Without preparePrepass (`reused === false`), compute culling runs on `ctx.encoder`,
+      //    so encode must open a standalone depthReadOnly pass even if sharedColorPass was set.
+      const unPreparedCtx = makeCtx({
+        frameSeq: 8,
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      });
+      pass.encode(unPreparedCtx);
+      expect(openedDescs).toHaveLength(1);
+      expect(openedDescs[0]?.depthStencilAttachment?.depthReadOnly).toBe(true);
+      expect(standaloneEnds).toBe(1);
+
+      // 3. Reused prepass with depthless sharedColorPass falls back to standalone depthReadOnly pass,
+      //    and closes it via try/finally even if drawing throws.
+      const depthlessCtx = makeCtx({
+        frameSeq: 9,
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+      });
+      pass.preparePrepass(depthlessCtx);
+      throwOnDraw = true;
+      expect(() => pass.encode(depthlessCtx)).toThrow(/simulated tree draw throw/);
+      expect(openedDescs).toHaveLength(2);
+      expect(standaloneEnds).toBe(2);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('TreePass defers packedPoolBuffer destruction by 2 frames on live quality toggle and flushes on destroy (#1221)', async () => {
+    stubGpuGlobals();
+    try {
+      const poolBuffers: Array<{ id: number; label: string; destroyed: boolean }> = [];
+      const mock = makeMockDevice();
+      const origCreateBuffer = mock.device.createBuffer.bind(mock.device);
+      (
+        mock.device as unknown as { createBuffer: (desc: GPUBufferDescriptor) => GPUBuffer }
+      ).createBuffer = (desc: GPUBufferDescriptor) => {
+        const buf = origCreateBuffer(desc);
+        if (desc.label?.startsWith('trees plant pool')) {
+          const rec = { id: poolBuffers.length + 1, label: desc.label, destroyed: false };
+          poolBuffers.push(rec);
+          const origDestroy = buf.destroy.bind(buf);
+          buf.destroy = () => {
+            rec.destroyed = true;
+            origDestroy();
+          };
+        }
+        return buf;
+      };
+
+      const ring = debugRing();
+      const pass = new TreePass({ initialQuality: 'high' });
+      await pass.init(mock.device, ring);
+      expect(poolBuffers).toHaveLength(1);
+      expect(poolBuffers[0]?.destroyed).toBe(false);
+
+      const makeCtx = (quality: 'low' | 'high', frameSeq: number): HifiFrameContext =>
+        ({
+          device: mock.device,
+          encoder: {
+            beginComputePass: () => ({
+              setPipeline() {},
+              setBindGroup() {},
+              dispatchWorkgroups() {},
+              end() {},
+            }),
+            beginRenderPass: () => ({
+              setViewport() {},
+              setScissorRect() {},
+              setBindGroup() {},
+              setPipeline() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexed() {},
+              drawIndexedIndirect() {},
+              drawIndirect() {},
+              end() {},
+            }),
+            copyBufferToBuffer() {},
+            clearBuffer() {},
+          } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          ring,
+          quality,
+          width: 1280,
+          height: 720,
+          timeS: frameSeq,
+          frameSeq,
+          view: { ...emptyViewState(), h: 12 },
+          origin: { absS: 0, u: 0, h: 12 },
+        }) as unknown as HifiFrameContext;
+
+      // Frame 1: live toggle high -> low creates pool #2 and MUST NOT destroy pool #1 yet.
+      pass.preparePrepass(makeCtx('low', 1));
+      expect(poolBuffers).toHaveLength(2);
+      expect(poolBuffers[0]?.destroyed).toBe(false);
+      expect(poolBuffers[1]?.destroyed).toBe(false);
+
+      // Frame 2: toggle back low -> high creates pool #3; pool #1 shifts to prev, pool #2 to now (still alive).
+      pass.preparePrepass(makeCtx('high', 2));
+      expect(poolBuffers).toHaveLength(3);
+      expect(poolBuffers[0]?.destroyed).toBe(false);
+      expect(poolBuffers[1]?.destroyed).toBe(false);
+      expect(poolBuffers[2]?.destroyed).toBe(false);
+
+      // Frame 3: steady high reclaims pool #1; pool #2 stays alive one more frame.
+      pass.preparePrepass(makeCtx('high', 3));
+      expect(poolBuffers[0]?.destroyed).toBe(true);
+      expect(poolBuffers[1]?.destroyed).toBe(false);
+      expect(poolBuffers[2]?.destroyed).toBe(false);
+
+      // Frame 4: steady high reclaims pool #2; only active pool #3 remains live.
+      pass.preparePrepass(makeCtx('high', 4));
+      expect(poolBuffers[1]?.destroyed).toBe(true);
+      expect(poolBuffers[2]?.destroyed).toBe(false);
+
+      // Frame 5: toggle high -> low, then immediate destroy() must reclaim BOTH retired #3 and active #4.
+      pass.preparePrepass(makeCtx('low', 5));
+      expect(poolBuffers).toHaveLength(4);
+      expect(poolBuffers[2]?.destroyed).toBe(false);
+      expect(poolBuffers[3]?.destroyed).toBe(false);
+      pass.destroy();
+      expect(poolBuffers.every((b) => b.destroyed)).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }

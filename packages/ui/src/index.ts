@@ -2,6 +2,34 @@
 // Public entry point. Other packages may import only from here.
 export { discoverPanels, type MountOptions, mountUi, UI_UPDATE_MS } from './mount.ts';
 export {
+  type A11ySettingsPanelHandle,
+  mountA11ySettingsPanel,
+} from './panels/a11y-settings/panel.ts';
+export {
+  A11Y_CAPTION_SCALE_MAX,
+  A11Y_CAPTION_SCALE_MIN,
+  A11Y_SCALE_PRESETS,
+  A11Y_SETTINGS_CHANGE_EVENT,
+  A11Y_SETTINGS_EVENT,
+  A11Y_SETTINGS_FLAG,
+  A11Y_SETTINGS_READY_EVENT,
+  A11Y_SETTINGS_STORAGE_KEY,
+  A11Y_UI_SCALE_MAX,
+  A11Y_UI_SCALE_MIN,
+  A11Y_UI_SCALE_STEP,
+  type A11yPreferences,
+  type A11ySettingsPanelDetail,
+  applyA11yPreferencesToHost,
+  clampA11yScale,
+  clampCaptionScale,
+  clampGain,
+  DEFAULT_A11Y_PREFERENCES,
+  loadA11yPreferences,
+  normalizeA11yPreferences,
+  normalizeA11ySettingsDetail,
+  saveA11yPreferences,
+} from './panels/a11y-settings/types.ts';
+export {
   MAX_VISIBLE_ARTIFACT_MARKERS,
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
@@ -38,6 +66,31 @@ export {
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
 export {
+  type ChordArcPanelHandle,
+  mountChordArcPanel,
+} from './panels/chord-arc/panel.ts';
+export {
+  buildChordArcSvgPath,
+  CHORD_DRIVE_ACTION_EVENT,
+  CHORD_DRIVE_EVENT,
+  CHORD_DRIVE_READY_EVENT,
+  CHORD_PHASE_LABELS,
+  type ChordArcPreviewPoint,
+  type ChordDriveAction,
+  type ChordDriveActionDetail,
+  type ChordDriveHudDetail,
+  type ChordDrivePhase,
+  formatChordAltitude,
+  formatChordBearing,
+  formatChordDistance,
+  formatChordEta,
+  formatChordReadinessLine,
+  isWeightlessChord,
+  MAX_CHORD_PREVIEW_POINTS,
+  normalizeChordDriveDetail,
+  WEIGHTLESS_CHORD_G_THRESHOLD,
+} from './panels/chord-arc/types.ts';
+export {
   DEFAULT_UI_ECHO_CADENCE,
   DEFAULT_UI_ECHO_TIMBRE,
   ECHO_STONES_ACTION_EVENT,
@@ -57,6 +110,26 @@ export {
   type UiEchoTimbre,
 } from './panels/echo-stones/types.ts';
 export {
+  FIELD_JOURNAL_ACTION_EVENT,
+  FIELD_JOURNAL_EVENT,
+  FIELD_JOURNAL_READY_EVENT,
+  type FieldJournalActionDetail,
+  type FieldJournalPanelDetail,
+  type FieldJournalStatus,
+  formatJournalDistance,
+  UI_JOURNAL_GLYPH_LABELS,
+  UI_JOURNAL_GLYPHS,
+  UI_JOURNAL_KIND_LABELS,
+  UI_JOURNAL_LOG_KINDS,
+  UI_JOURNAL_TAG_LABELS,
+  UI_JOURNAL_TAGS,
+  type UiJournalBuilderGlyph,
+  type UiJournalEntry,
+  type UiJournalEntryKind,
+  type UiJournalFieldTag,
+  type UiJournalSummary,
+} from './panels/field-journal/types.ts';
+export {
   MAX_PRESENCE_MARKERS,
   SKY_ARCH_BEACONS_ACTION_EVENT,
   SKY_ARCH_BEACONS_EVENT,
@@ -67,6 +140,32 @@ export {
   type UiPresenceDistanceFilter,
   type UiPresenceVisibility,
 } from './panels/presence/types.ts';
+export {
+  mountScriptDecoderPanel,
+  type ScriptDecoderPanelHandle,
+} from './panels/script-decoder/panel.ts';
+export {
+  formatScriptBearing,
+  formatScriptHistoryAge,
+  normalizeScriptDecoderDetail,
+  SCRIPT_DECODER_ACTION_EVENT,
+  SCRIPT_DECODER_EVENT,
+  SCRIPT_DECODER_READY_EVENT,
+  type ScriptDecoderActionDetail,
+  type ScriptDecoderPanelDetail,
+  sanitizeBuilderGlyph,
+  UI_BUILDER_STYLE_FAMILIES,
+  UI_BUILDER_STYLE_LABELS,
+  UI_LORE_CONCEPT_IDS,
+  UI_LORE_CONCEPT_LABELS,
+  type UiBuilderGlyph,
+  type UiBuilderStyleFamily,
+  type UiDecodedInscription,
+  type UiDecodedToken,
+  type UiGlyphStroke,
+  type UiHistoryEvent,
+  type UiLoreConceptId,
+} from './panels/script-decoder/types.ts';
 export {
   buildSurveyCalloutPin,
   resolveSurveyCalloutPos,
@@ -82,6 +181,25 @@ export {
   type SurveyCalloutsDetail,
 } from './panels/survey-callouts/types.ts';
 export {
+  mountSurvivalPanel,
+  type SurvivalPanelHandle,
+} from './panels/survival/panel.ts';
+export {
+  formatSurvivalAlertLabel,
+  formatSurvivalStatBadge,
+  normalizeSurvivalHudDetail,
+  SIM_SURVIVAL_FLAG,
+  SURVIVAL_ACTION_EVENT,
+  SURVIVAL_HUD_EVENT,
+  SURVIVAL_READY_EVENT,
+  type SurvivalActionDetail,
+  type SurvivalActionKind,
+  type SurvivalAlertLevel,
+  type SurvivalHazardFlags,
+  type SurvivalHudDetail,
+  UI_SURVIVAL_ALERT_LABELS,
+} from './panels/survival/types.ts';
+export {
   type FormattedLiftReadout,
   formatAloftSubline,
   formatLiftReadout,
@@ -95,6 +213,36 @@ export {
   type ThermalLiftPolarity,
   VARIOMETER_FULL_SCALE_MPS,
 } from './panels/thermals/types.ts';
+export {
+  mountTransitRidePanel,
+  type TransitRidePanelHandle,
+} from './panels/transit-ride/panel.ts';
+export { renderTransitRouteSvg } from './panels/transit-ride/svg.ts';
+export {
+  clampShadowFlickerHz,
+  formatTransitDistanceKm,
+  formatTransitDurationS,
+  normalizeTransitRideDetail,
+  TRANSIT_RIDE_ACTION_EVENT,
+  TRANSIT_RIDE_EVENT,
+  TRANSIT_RIDE_READY_EVENT,
+  TRANSIT_UI_FLAG,
+  type TransitRideActionDetail,
+  type TransitRidePanelDetail,
+  UI_TRANSIT_PHASE_LABELS,
+  UI_TRANSIT_SEGMENT_STATE_LABELS,
+  UI_TRANSIT_SEGMENT_STATES,
+  UI_TRANSIT_STATION_KIND_LABELS,
+  UI_TRANSIT_STATION_KINDS,
+  type UiTransitActiveRide,
+  type UiTransitDirection,
+  type UiTransitRidePhase,
+  type UiTransitRoutePreview,
+  type UiTransitSegmentState,
+  type UiTransitStation,
+  type UiTransitStationKind,
+  WCAG_MAX_SHADOW_FLICKER_HZ,
+} from './panels/transit-ride/types.ts';
 export {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,

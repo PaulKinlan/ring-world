@@ -386,6 +386,16 @@ importers:
 
   tools/logs: {}
 
+  tools/models:
+    dependencies:
+      '@arcward/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+    devDependencies:
+      '@arcward/perfkit':
+        specifier: workspace:*
+        version: link:../../packages/perfkit
+
   tools/new-package: {}
 
   tools/surfaces: {}

@@ -15,8 +15,11 @@ import { presets, ringSpecFromName, sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
-import { groundAndWaterAt, heightAt } from '../terrain/layers.ts';
+import { baseHeightAt, groundAndWaterAt, heightAt } from '../terrain/layers.ts';
+import { provinceCarve, SEG_DRY } from '../water/carve/prepare.ts';
 import { emptyWaterInfo } from '../water/carve/valley.ts';
+import { WATERFALL_DROP_M, WATERFALL_SLOPE } from '../water/network/features.ts';
+import { provinceIdAt, provinceNode } from '../water/network/province.ts';
 import { createWater } from '../water/water-at.ts';
 import { discoverJobHandlers, type WorldgenJobHandler } from '../worker.ts';
 import { featuresNear, sectorBoundsFor, sectorFeatures } from './index.ts';
@@ -391,6 +394,183 @@ describe('notable features (worldgen)', () => {
     expect(seenKinds.has('canyon')).toBe(true);
     expect(seenKinds.has('basin')).toBe(true);
     expect(seenKinds.has('vista')).toBe(true);
+  });
+
+  it('emits dry standable coastal shore landmarks near water at sector and walking scales (#1137)', () => {
+    const shorePresets = ['small', 'bishop', 'orbital', 'great'] as const;
+    let totalShores = 0;
+
+    for (const presetName of shorePresets) {
+      const { spec } = ringSpecFromName(`shore-${presetName}`, presets[presetName]);
+      const ctx = ringContext(spec);
+      const water = createWater(ctx);
+      const S = sectorSizeM(spec);
+      const countS = Math.ceil(spec.circumferenceM / S);
+
+      let presetShores: Feature[] = [];
+      for (let i = 0; i < Math.min(8, countS) && presetShores.length === 0; i++) {
+        const sf = sectorFeatures(ctx, i, 0);
+        presetShores = sf.features.filter((f) => f.kind === 'shore');
+      }
+      expect(presetShores.length).toBeGreaterThan(0);
+      totalShores += presetShores.length;
+
+      for (const f of presetShores) {
+        assertStandable(ctx, water, f);
+        // Verify water genuinely lies within coastal sightline of the shore landmark.
+        const probeSpan = Math.max(96, Math.min(1200, S * 0.03));
+        const offsets = [
+          [probeSpan, 0],
+          [-probeSpan, 0],
+          [0, probeSpan],
+          [0, -probeSpan],
+          [probeSpan * 0.35, 0],
+          [-probeSpan * 0.35, 0],
+          [0, probeSpan * 0.35],
+          [0, -probeSpan * 0.35],
+          [48, 0],
+          [-48, 0],
+          [0, 48],
+          [0, -48],
+        ] as const;
+        let nearWater = false;
+        for (const [ds, du] of offsets) {
+          const nu = f.pos.u + du;
+          if (Math.abs(nu) > ctx.halfWidthM) continue;
+          const nh = baseHeightAt(ctx, f.pos.ts0, f.pos.s + ds, nu);
+          if (nh <= ctx.waterLevelM + 2) {
+            nearWater = true;
+            break;
+          }
+          const ws = water.waterAt(f.pos.ts0, f.pos.s + ds, nu);
+          if (ws.kind !== 'none' && ws.depthM > 0.01) {
+            nearWater = true;
+            break;
+          }
+        }
+        expect(nearWater).toBe(true);
+      }
+
+      // Walking-scale featuresNear around a coastal shore landmark must also emit at least one 'shore' feature.
+      const anchor = presetShores[0] as Feature;
+      const walkNear = featuresNear(ctx, anchor.pos, 600);
+      expect(walkNear.some((f) => f.kind === 'shore')).toBe(true);
+      for (const wf of walkNear) {
+        if (wf.kind === 'shore') assertStandable(ctx, water, wf);
+      }
+    }
+    expect(totalShores).toBeGreaterThanOrEqual(shorePresets.length);
+  });
+
+  it('emits dry standable waterfall landmarks from steep wet river drops and flowing rim cascades (#1137)', () => {
+    // 1. Real steep river drop on a small ring (deterministic provinceCarve waterfall segment).
+    const { spec: smallSpec } = ringSpecFromName('waterfall-small', presets.small);
+    const smallCtx = ringContext(smallSpec);
+    const smallWater = createWater(smallCtx);
+    const S = sectorSizeM(smallSpec);
+    const countS = Math.ceil(smallSpec.circumferenceM / S);
+
+    let foundSegPos: { sAbs: number; u: number; secI: number; secJ: number } | null = null;
+    for (let si = 0; si < Math.min(12, countS) && !foundSegPos; si++) {
+      const bounds = sectorBoundsFor(smallSpec, si, 0);
+      const midS = (bounds.sStart + bounds.sEnd) * 0.5;
+      const midU = (bounds.uStart + bounds.uEnd) * 0.5;
+      const ts0 = Math.floor(midS / TILE_BASE_M);
+      const pid = provinceIdAt(smallCtx, ts0, midS - ts0 * TILE_BASE_M, midU);
+      const pc = provinceCarve(smallCtx, pid);
+      for (let k = 0; k < pc.count; k++) {
+        if (((pc.flags[k] as number) & SEG_DRY) !== 0) continue;
+        const drop = (pc.sa[k] as number) - (pc.sb[k] as number);
+        if (drop < WATERFALL_DROP_M) continue;
+        const dx = (pc.bx[k] as number) - (pc.ax[k] as number);
+        const dy = (pc.by[k] as number) - (pc.ay[k] as number);
+        const len = Math.sqrt(dx * dx + dy * dy);
+        if (len <= 1e-6 || drop / len < WATERFALL_SLOPE) continue;
+        const sAbs = floorMod(
+          pc.originS + ((pc.ax[k] as number) + (pc.bx[k] as number)) * 0.5,
+          smallSpec.circumferenceM,
+        );
+        const u = pc.originU + ((pc.ay[k] as number) + (pc.by[k] as number)) * 0.5;
+        if (sAbs >= bounds.sStart && sAbs < bounds.sEnd && u >= bounds.uStart && u <= bounds.uEnd) {
+          foundSegPos = { sAbs, u, secI: si, secJ: 0 };
+          break;
+        }
+      }
+    }
+    expect(foundSegPos).not.toBeNull();
+    if (foundSegPos) {
+      // Sector scale surfaces a waterfall in that sector.
+      const sf = sectorFeatures(smallCtx, foundSegPos.secI, foundSegPos.secJ);
+      const sectorFalls = sf.features.filter((f) => f.kind === 'waterfall');
+      expect(sectorFalls.length).toBeGreaterThan(0);
+      for (const wf of sectorFalls) assertStandable(smallCtx, smallWater, wf);
+
+      // Walking scale surfaces a standable waterfall within walking distance of the plunge midpoint.
+      const qTs0 = Math.floor(foundSegPos.sAbs / TILE_BASE_M);
+      const qPos: RingPos = {
+        ts0: qTs0,
+        s: foundSegPos.sAbs - qTs0 * TILE_BASE_M,
+        u: foundSegPos.u,
+        h: 0,
+      };
+      const near = featuresNear(smallCtx, qPos, 400);
+      const walkFalls = near.filter((f) => f.kind === 'waterfall');
+      expect(walkFalls.length).toBeGreaterThan(0);
+      for (const wf of walkFalls) assertStandable(smallCtx, smallWater, wf);
+
+      // Determinism & neighbour-order independence for waterfall sector.
+      const freshCtx = ringContext(smallSpec);
+      sectorFeatures(freshCtx, (foundSegPos.secI + 1) % countS, foundSegPos.secJ);
+      expect(sectorFeatures(freshCtx, foundSegPos.secI, foundSegPos.secJ)).toEqual(sf);
+    }
+
+    // 2. Flowing rim cascade on a pristine bishop ring (rim-wall sector j = ±maxSecJ).
+    const { spec: baseBishop } = ringSpecFromName('cascade-bishop', presets.bishop);
+    const pristineBishop: RingSpec = { ...baseBishop, condition: 'pristine' };
+    const bCtx = ringContext(pristineBishop);
+    const bWater = createWater(bCtx);
+    const bS = sectorSizeM(pristineBishop);
+    const bCountS = Math.ceil(pristineBishop.circumferenceM / bS);
+    const maxSecJ = Math.max(0, Math.ceil(pristineBishop.widthM / (2 * bS) + 0.5) - 1);
+
+    let rimFalls: Feature[] = [];
+    for (let si = 0; si < Math.min(16, bCountS) && rimFalls.length === 0; si++) {
+      for (const sj of [-maxSecJ, maxSecJ]) {
+        const bounds = sectorBoundsFor(pristineBishop, si, sj);
+        const midS = (bounds.sStart + bounds.sEnd) * 0.5;
+        const rimU = sj < 0 ? -bCtx.halfWidthM + 50 : bCtx.halfWidthM - 50;
+        const ts0 = Math.floor(midS / TILE_BASE_M);
+        const pid = provinceIdAt(bCtx, ts0, midS - ts0 * TILE_BASE_M, rimU);
+        if (provinceNode(bCtx, pid).cascade !== 1) continue;
+        const sf = sectorFeatures(bCtx, si, sj);
+        rimFalls = sf.features.filter((f) => f.kind === 'waterfall');
+        if (rimFalls.length > 0) break;
+      }
+    }
+    expect(rimFalls.length).toBeGreaterThan(0);
+    for (const rf of rimFalls) assertStandable(bCtx, bWater, rf);
+
+    // 3. Dry rim cascades (node.cascade === 2 on failing/wrecked rings) must not be emitted as waterfalls.
+    const wreckedBishop: RingSpec = { ...baseBishop, condition: 'wrecked', oceanFraction: 0 };
+    const wCtx = ringContext(wreckedBishop);
+    for (let si = 0; si < Math.min(16, bCountS); si++) {
+      for (const sj of [-maxSecJ, maxSecJ]) {
+        const bounds = sectorBoundsFor(wreckedBishop, si, sj);
+        const midS = (bounds.sStart + bounds.sEnd) * 0.5;
+        const rimU = sj < 0 ? -wCtx.halfWidthM + 50 : wCtx.halfWidthM - 50;
+        const ts0 = Math.floor(midS / TILE_BASE_M);
+        const pid = provinceIdAt(wCtx, ts0, midS - ts0 * TILE_BASE_M, rimU);
+        const node = provinceNode(wCtx, pid);
+        if (node.cascade !== 2) continue;
+        const sf = sectorFeatures(wCtx, si, sj);
+        // No rim-wall waterfall should be emitted at the dry cascade's rim edge.
+        const nearDryRim = sf.features.filter(
+          (f) => f.kind === 'waterfall' && Math.abs(Math.abs(f.pos.u) - wCtx.halfWidthM) < 1500,
+        );
+        expect(nearDryRim).toHaveLength(0);
+        break;
+      }
+    }
   });
 
   it('meets the 250 m density rule (>= 95% on 200 random dry points across all 5 ring classes)', () => {

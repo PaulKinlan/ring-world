@@ -67,10 +67,48 @@ export function packedNetworkLayout(n: number) {
 const layout = packedNetworkLayout;
 
 export function packNetwork(net: WaterNetwork): ArrayBuffer {
+  if (
+    !Number.isInteger(net.nx) ||
+    net.nx < 0 ||
+    net.nx > 0xffff ||
+    !Number.isInteger(net.ny) ||
+    net.ny < 0 ||
+    net.ny > 0xffff
+  ) {
+    throw new RangeError(`water network: invalid dimensions (${net.nx}x${net.ny})`);
+  }
   const n = net.nx * net.ny;
+  if (
+    !Number.isFinite(net.originS) ||
+    !Number.isFinite(net.originU) ||
+    !Number.isFinite(net.cellM) ||
+    (n > 0 ? net.cellM <= 0 : net.cellM < 0)
+  ) {
+    throw new RangeError(
+      `water network: invalid geometry (originS=${net.originS}, originU=${net.originU}, cellM=${net.cellM})`,
+    );
+  }
+  if (
+    net.flags.length < n ||
+    net.down.length < n ||
+    net.groundM.length < n ||
+    net.levelM.length < n ||
+    net.dischargeM3s.length < n ||
+    net.widthM.length < n ||
+    net.depthM.length < n ||
+    net.speedMps.length < n ||
+    net.lakeIndex.length < n
+  ) {
+    throw new RangeError(`water network: typed arrays shorter than ${net.nx}x${net.ny} (${n})`);
+  }
   const L = layout(n);
   let polyFloats = 0;
-  for (const l of net.lakes) polyFloats += l.polygon.length;
+  for (const l of net.lakes) {
+    if (l.polygon.length % 2 !== 0) {
+      throw new RangeError('water network: odd lake polygon float count');
+    }
+    polyFloats += l.polygon.length;
+  }
   const crossAt = L.end;
   const lakeAt = crossAt + net.crossings.length * CROSSING_BYTES;
   const polyAt = lakeAt + net.lakes.length * LAKE_BYTES;
@@ -94,8 +132,8 @@ export function packNetwork(net: WaterNetwork): ArrayBuffer {
   v.setUint32(48, polyFloats, true);
 
   const u8 = new Uint8Array(buf);
-  u8.set(net.flags, L.flags);
-  u8.set(net.down, L.down);
+  u8.set(net.flags.subarray(0, n), L.flags);
+  u8.set(net.down.subarray(0, n), L.down);
   const f32s: [number, Float32Array][] = [
     [L.ground, net.groundM],
     [L.level, net.levelM],
