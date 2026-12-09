@@ -1,4 +1,5 @@
 import type { RenderPass, RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
@@ -196,17 +197,21 @@ describe('SunPillarsPass (WebGPU, ?flags=sun-pillars)', () => {
 
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
-    const samples: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      rPerf.frame();
-      if (i >= 2) samples.push(passPerf.lastEncodeCpuMs);
-    }
-    samples.sort((a, b) => a - b);
-    const p50 = samples[Math.floor(samples.length / 2)] ?? 0;
+    const batch = 20;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < batch; i++) {
+          rPerf.frame();
+        }
+      },
+      { rounds: 5, warmups: 2, pauseMs: 10 },
+    );
+    const perFrameNormMs = m.normalisedMs / batch;
     console.info(
-      `[sun-pillars] 1080p high warm encode CPU p50 = ${p50.toFixed(4)} ms (f16=${passPerf.usingF16}, sw=${isSoftware})`,
+      `[sun-pillars] 1080p high warm encode: norm=${perFrameNormMs.toFixed(4)} ms/frame (raw=${(m.ms / batch).toFixed(4)} ms, factor=${m.runnerFactor.toFixed(2)}, f16=${passPerf.usingF16}, sw=${isSoftware})`,
     );
     expect(passPerf.lastDrawCalls).toBe(1);
-    expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.5);
+    // Rule 9: real hardware budget < 0.25 ms/frame (10x CI cap = 2.5 ms; SwiftShader software cap = 25 ms).
+    expect(perFrameNormMs).toBeLessThan(isSoftware ? 25.0 : 2.5);
   });
 });
