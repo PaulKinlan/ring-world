@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ui workbench: M3–M6 interactive panel showcase</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #050a14;
+        color: #f4f7fc;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        overflow: hidden;
+      }
+      #game {
+        position: absolute;
+        inset: 0;
+        background:
+          radial-gradient(ellipse 140% 40% at 50% 112%, #2f4a2a 0 40%, transparent 41%),
+          linear-gradient(#0b1a3d 0%, #2f5d9a 45%, #9cc0de 70%, #e8d7b4 82%, #5a6b3c 83%, #34452a 100%);
+      }
+      #game::after {
+        content: '';
+        position: absolute;
+        left: -10%;
+        right: -10%;
+        top: 8%;
+        height: 60%;
+        border-top: 3px solid rgb(220 230 255 / 0.55);
+        border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+      }
+      #game.bright {
+        background:
+          radial-gradient(ellipse 68% 42% at 50% 24%, #ffffff 0%, #fff8dc 40%, transparent 74%),
+          linear-gradient(#c8e4ff 0%, #eef7ff 36%, #fffbf0 68%, #f2e8cf 82%, #b7c296 83%, #8e9e6d 100%);
+      }
+      #game.bright::after {
+        border-top: 4px solid rgb(255 255 255 / 0.9);
+      }
+      #ui {
+        position: absolute;
+        inset: 3.35rem 0 0;
+      }
+      #m3-m6-bar {
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 40;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.45rem;
+        padding: 0.5rem 0.75rem;
+        background: #0d1422;
+        border-bottom: 1px solid #49678e;
+        box-shadow: 0 4px 16px rgb(0 0 0 / 0.45);
+      }
+      #m3-m6-tabs,
+      #m3-m6-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.35rem;
+      }
+      .aw-wb-btn {
+        padding: 0.34rem 0.65rem;
+        border-radius: 0.45rem;
+        border: 1px solid #6b88b4;
+        background: #182338;
+        color: #f4f7fc;
+        font-size: 0.8rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .aw-wb-btn[aria-selected="true"],
+      .aw-wb-btn[aria-pressed="true"] {
+        border-color: #93e5ff;
+        background: #16425b;
+        color: #ffffff;
+      }
+      #m3-m6-status {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.76rem;
+        color: #bae6fd;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="game"></div>
+    <header id="m3-m6-bar">
+      <div id="m3-m6-tabs" role="tablist" aria-label="Showcase tabs"></div>
+      <div id="m3-m6-controls">
+        <button id="wb-open-modal" type="button" class="aw-wb-btn">Open Modal</button>
+        <button id="wb-sky-toggle" type="button" class="aw-wb-btn" aria-pressed="false">Bright Sky</button>
+        <span id="m3-m6-status" aria-live="polite">Initializing…</span>
+      </div>
+    </header>
+    <div id="ui"></div>
+    <script type="module" src="./m3-m6.ts"></script>
+  </body>
+</html>
