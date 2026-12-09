@@ -541,4 +541,78 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
     ]);
     ctrl.stop();
   });
+
+  it('injects #5106-clean :has() top-center yield rules beneath .aw-oneill-pill and .aw-first-light (#3087)', () => {
+    const styles: Array<{ id: string; textContent: string; remove: () => void }> = [];
+    const fakeDoc = {
+      head: {
+        appendChild(node: { id: string; textContent: string; remove: () => void }) {
+          styles.push(node);
+          return node;
+        },
+      },
+      body: {
+        appendChild() {},
+      },
+      getElementById(id: string) {
+        return styles.find((s) => s.id === id) ?? null;
+      },
+      createElement(tag: string) {
+        const el = {
+          tagName: tag.toUpperCase(),
+          id: '',
+          className: '',
+          textContent: '',
+          dataset: {} as Record<string, string>,
+          attributes: {} as Record<string, string>,
+          hidden: false,
+          open: false,
+          type: '',
+          value: '',
+          disabled: false,
+          setAttribute(k: string, v: string) {
+            this.attributes[k] = v;
+          },
+          getAttribute(k: string) {
+            return this.attributes[k] ?? null;
+          },
+          removeAttribute(k: string) {
+            delete this.attributes[k];
+          },
+          addEventListener() {},
+          removeEventListener() {},
+          append() {},
+          appendChild() {},
+          replaceChildren() {},
+          focus() {},
+          remove() {
+            const idx = styles.indexOf(this as unknown as (typeof styles)[number]);
+            if (idx >= 0) styles.splice(idx, 1);
+          },
+        };
+        return el;
+      },
+    } as unknown as Document;
+
+    const ctrl = attachSharedDirectory(makeFakeApp(), {
+      doc: fakeDoc,
+      pathname: '/r/private-ring',
+    });
+
+    const sheet = styles.find((s) => s.id === 'aw-shared-directory-styles');
+    expect(sheet).toBeDefined();
+    const css = sheet?.textContent ?? '';
+    expect(css).toContain('top: 60px;');
+    expect(css).toContain('body:has(.aw-oneill-pill:not([hidden])) .aw-sd-host');
+    expect(css).toContain('body:has(.aw-first-light:not([hidden])) .aw-sd-host');
+    expect(css).toContain('top: 108px;');
+    expect(css).toContain(
+      'body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-sd-host',
+    );
+    expect(css).toContain('top: 152px;');
+    expect(css).not.toContain('!important');
+
+    ctrl.stop();
+    expect(styles).toHaveLength(0);
+  });
 });
