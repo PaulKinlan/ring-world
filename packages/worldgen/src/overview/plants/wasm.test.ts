@@ -11,6 +11,7 @@ import { generateOverview } from '../overview.ts';
 import { applyOverviewPlants, applyOverviewPlantsTs } from './apply.ts';
 import { buildOverviewPlantPalette } from './palette.ts';
 import {
+  applyOverviewPlantsWasm,
   getOverviewPlantsKernelWasmBytes,
   getOverviewPlantsKernelWasmModule,
   isOverviewPlantsWasmAvailable,
@@ -165,5 +166,228 @@ describe('overview-plants WAT/WASM kernel (Node)', () => {
     // Real budget: 40 ms for 16384x32 overview plant overlay (AGENTS Rule 9 allows 10x = 400 ms).
     // Relative comparison `mWasm < mTs` flaked on shared CI runners (#1546), so print speedup only.
     expect(mWasm.normalisedMs).toBeLessThan(400);
+  });
+
+  it('guards invalid dimensions, row bounds, buffer lengths, non-finite params, and 256 MiB cap (#1924)', () => {
+    const cur = new Uint16Array(4 * 2 * 2);
+    const slots = new Uint16Array(2);
+    const gain = new Float64Array(2);
+    const wr = new Float64Array(2);
+    const wg = new Float64Array(2);
+    const wb = new Float64Array(2);
+    const heights = new Float32Array(8 * 4);
+    const albedo = new Uint8Array(8 * 4 * 4);
+    const noopFill = () => {};
+
+    // Invalid dims, negative activeCount, OOB row range, short buffers, non-finite params, and >256 MiB cap return -1.
+    expect(
+      applyOverviewPlantsWasm(
+        cur,
+        0,
+        2,
+        2,
+        slots,
+        gain,
+        wr,
+        wg,
+        wb,
+        1,
+        heights,
+        albedo,
+        albedo,
+        8,
+        4,
+        0,
+        0,
+        4,
+        0,
+        0.8,
+        0.5,
+        noopFill,
+      ),
+    ).toBe(-1);
+    expect(
+      applyOverviewPlantsWasm(
+        cur,
+        4,
+        2,
+        2,
+        slots,
+        gain,
+        wr,
+        wg,
+        wb,
+        -1,
+        heights,
+        albedo,
+        albedo,
+        8,
+        4,
+        0,
+        0,
+        4,
+        0,
+        0.8,
+        0.5,
+        noopFill,
+      ),
+    ).toBe(-1);
+    expect(
+      applyOverviewPlantsWasm(
+        cur,
+        4,
+        2,
+        2,
+        slots,
+        gain,
+        wr,
+        wg,
+        wb,
+        1,
+        heights,
+        albedo,
+        albedo,
+        8,
+        4,
+        0,
+        2,
+        6,
+        0,
+        0.8,
+        0.5,
+        noopFill,
+      ),
+    ).toBe(-1);
+    expect(
+      applyOverviewPlantsWasm(
+        cur,
+        4,
+        2,
+        2,
+        slots,
+        gain,
+        wr,
+        wg,
+        wb,
+        1,
+        new Float32Array(2),
+        albedo,
+        albedo,
+        8,
+        4,
+        0,
+        0,
+        4,
+        0,
+        0.8,
+        0.5,
+        noopFill,
+      ),
+    ).toBe(-1);
+    expect(
+      applyOverviewPlantsWasm(
+        cur,
+        4,
+        2,
+        2,
+        slots,
+        gain,
+        wr,
+        wg,
+        wb,
+        1,
+        heights,
+        albedo,
+        albedo,
+        8,
+        4,
+        0,
+        0,
+        4,
+        Number.NaN,
+        0.8,
+        0.5,
+        noopFill,
+      ),
+    ).toBe(-1);
+    expect(
+      applyOverviewPlantsWasm(
+        cur,
+        4,
+        2,
+        2,
+        slots,
+        gain,
+        wr,
+        wg,
+        wb,
+        1,
+        heights,
+        albedo,
+        albedo,
+        8,
+        4,
+        0,
+        0,
+        4,
+        0,
+        0.8,
+        0,
+        noopFill,
+      ),
+    ).toBe(-1);
+    expect(
+      applyOverviewPlantsWasm(
+        cur,
+        100_000,
+        100_000,
+        16,
+        slots,
+        gain,
+        wr,
+        wg,
+        wb,
+        1,
+        heights,
+        albedo,
+        albedo,
+        8,
+        4,
+        0,
+        0,
+        4,
+        0,
+        0.8,
+        0.5,
+        noopFill,
+      ),
+    ).toBe(-1);
+    // Empty band (yStart === yEnd) returns 0 cleanly without allocating.
+    expect(
+      applyOverviewPlantsWasm(
+        cur,
+        4,
+        2,
+        2,
+        slots,
+        gain,
+        wr,
+        wg,
+        wb,
+        1,
+        heights,
+        albedo,
+        albedo,
+        8,
+        4,
+        0,
+        2,
+        2,
+        0,
+        0.8,
+        0.5,
+        noopFill,
+      ),
+    ).toBe(0);
   });
 });
