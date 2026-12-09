@@ -56,6 +56,14 @@ function outletValleyCountS(ctx: RingContext): number {
   return Math.max(4, Math.min(20, Math.round(ctx.builderPeriodS * 0.75)));
 }
 
+function nunatakMassifPeriodS(ctx: RingContext): number {
+  // Broad massif wavelength (~2,200 m open rings, ~1,200 m closed cylinders) keeps nunatak
+  // bases spanning dozens of CDLOD cells with sculpted granite shoulders instead of sub-cell
+  // needle spikes, while remaining strictly integer-periodic across s = 0 / C.
+  const targetWavelengthM = ctx.spec.ends === 'caps' ? 1_200 : 2_200;
+  return Math.max(8, Math.round(ctx.spec.circumferenceM / targetWavelengthM));
+}
+
 function evalIcecapSample(
   ctx: RingContext,
   sWrapM: number,
@@ -84,10 +92,11 @@ function evalIcecapSample(
   const outletReach = smoothstep(0.18, 0.55, absU);
   const outletMask = (1 - smoothstep(0.06, 0.24, outletDist)) * outletReach;
 
-  // 3. Dramatic dark-granite nunatak peaks piercing cleanly through the polar ice sheet.
+  // 3. Broad-shouldered dark-granite nunatak massifs piercing cleanly through the polar ice sheet.
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
+  const nunatakPeriodS = nunatakMassifPeriodS(ctx);
   let snowDriftH = 0;
-  let ridgeVal = 0.35;
+  let massifRidge = 0.35;
   if (safeOct > 0) {
     const lx = sWrapM * INV_LOCAL_CELL0;
     const ly = uM * INV_LOCAL_CELL0;
@@ -102,14 +111,25 @@ function evalIcecapSample(
             firstPeriodY: 0,
           };
     snowDriftH = fbm2(ctx.fbmSeed, lx, ly, localOct) * amp * 0.08;
-    ridgeVal = ridged2(ctx.ridgedSeed, lx, ly, localOct);
+    const nunatakOct = {
+      octaves: 1,
+      lacunarity: 2 as const,
+      gain: 0.5,
+      firstPeriodX: nunatakPeriodS,
+      firstPeriodY: 0,
+    };
+    const nx = sNorm * nunatakPeriodS;
+    const ny = uM * (nunatakPeriodS / ctx.spec.circumferenceM);
+    massifRidge = ridged2(ctx.ridgedSeed, nx, ny, nunatakOct);
   }
 
-  // Nunataks emerge where macro highland + ridged spires punch above the ice-dome surface.
-  const nunatakSignal = ridgeVal * 0.65 + (macroFbm * 0.5 + 0.5) * 0.35;
+  // Nunataks emerge where macro highland + broad massif ridges rise above the ice-dome surface
+  // with a wide smooth shoulder transition (`0.48..0.92`) preventing sub-grid needle aliasing.
+  const nunatakSignal = massifRidge * 0.65 + (macroFbm * 0.5 + 0.5) * 0.35;
   const nunatakMask =
-    smoothstep(0.64, 0.78, nunatakSignal) * (1 - outletMask) * (1 - coastalBay * 0.8);
-  const nunatakSpireH = nunatakMask * amp * 0.58;
+    smoothstep(0.48, 0.92, nunatakSignal) * (1 - outletMask) * (1 - coastalBay * 0.8);
+  const nunatakShoulder = nunatakMask * (0.65 + 0.35 * nunatakMask);
+  const nunatakSpireH = nunatakShoulder * amp * 0.44 + nunatakMask * snowDriftH * 0.4;
 
   // Combine domed ice plateau, dark granite nunatak spires, outlet troughs, and coastal bay shelf.
   const iceDomeH = (0.18 + 0.44 * domeProfile + macroFbm * 0.14) * amp + snowDriftH;
@@ -200,6 +220,7 @@ function icecapSampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): Coa
 const colSNorm = new Float64Array(TILE_HEIGHT_SAMPLES);
 const colMacroX = new Float64Array(TILE_HEIGHT_SAMPLES);
 const colLx = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colNx = new Float64Array(TILE_HEIGHT_SAMPLES);
 
 function icecapGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const { level, ts, tu } = key;
@@ -221,6 +242,8 @@ function icecapGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const invC = 1 / c;
   const amp = icecapAmplitudeM(ctx);
   const outlets = outletValleyCountS(ctx);
+  const nunatakPeriodS = nunatakMassifPeriodS(ctx);
+  const nunatakScaleU = nunatakPeriodS * invC;
   const bayFloorH = -0.26 * amp;
 
   const localOct =
@@ -235,6 +258,16 @@ function icecapGenerateTile(ctx: RingContext, key: TileKey): TileData {
             firstPeriodY: 0,
           }
         : null;
+  const nunatakOct =
+    safeOct > 0
+      ? {
+          octaves: 1,
+          lacunarity: 2 as const,
+          gain: 0.5,
+          firstPeriodX: nunatakPeriodS,
+          firstPeriodY: 0,
+        }
+      : null;
 
   for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
     const sWrapM = floorMod(baseSM + (col - 1) * step, c);
@@ -242,6 +275,7 @@ function icecapGenerateTile(ctx: RingContext, key: TileKey): TileData {
     colSNorm[col] = sNorm;
     colMacroX[col] = sNorm * ctx.builderPeriodS;
     colLx[col] = sWrapM * INV_LOCAL_CELL0;
+    colNx[col] = sNorm * nunatakPeriodS;
   }
 
   const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
@@ -255,6 +289,7 @@ function icecapGenerateTile(ctx: RingContext, key: TileKey): TileData {
     const absU = Math.abs(uNorm);
     const macroY = uNorm * 2.4;
     const ly = uM * INV_LOCAL_CELL0;
+    const ny = uM * nunatakScaleU;
     const domeProfile = 1 - smoothstep(0.54, 0.94, absU);
     const rowOutletWarp = 0.24 * dsin(uNorm * TWO_PI * 1.5 + ctx.builderBandPhase);
     const outletReach = smoothstep(0.18, 0.55, absU);
@@ -272,17 +307,18 @@ function icecapGenerateTile(ctx: RingContext, key: TileKey): TileData {
       const outletMask = (1 - smoothstep(0.06, 0.24, outletDist)) * outletReach;
 
       let snowDriftH = 0;
-      let ridgeVal = 0.35;
-      if (localOct) {
+      let massifRidge = 0.35;
+      if (localOct && nunatakOct) {
         const lx = colLx[col] as number;
         snowDriftH = fbm2(ctx.fbmSeed, lx, ly, localOct) * amp * 0.08;
-        ridgeVal = ridged2(ctx.ridgedSeed, lx, ly, localOct);
+        massifRidge = ridged2(ctx.ridgedSeed, colNx[col] as number, ny, nunatakOct);
       }
 
-      const nunatakSignal = ridgeVal * 0.65 + (macroFbm * 0.5 + 0.5) * 0.35;
+      const nunatakSignal = massifRidge * 0.65 + (macroFbm * 0.5 + 0.5) * 0.35;
       const nunatakMask =
-        smoothstep(0.64, 0.78, nunatakSignal) * (1 - outletMask) * (1 - coastalBay * 0.8);
-      const nunatakSpireH = nunatakMask * amp * 0.58;
+        smoothstep(0.48, 0.92, nunatakSignal) * (1 - outletMask) * (1 - coastalBay * 0.8);
+      const nunatakShoulder = nunatakMask * (0.65 + 0.35 * nunatakMask);
+      const nunatakSpireH = nunatakShoulder * amp * 0.44 + nunatakMask * snowDriftH * 0.4;
 
       const iceDomeH = (0.18 + 0.44 * domeProfile + macroFbm * 0.14) * amp + snowDriftH;
       const outletFloorH = -0.18 * amp + snowDriftH * 0.25;
