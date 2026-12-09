@@ -1,6 +1,7 @@
 // Public exports for packages/worldgen/src/generators (#2219).
 export { alpineFjordV1Generator } from './alpine-fjord-v1.ts';
 export { archipelagoV1Generator } from './archipelago-v1.ts';
+export { badlandsHoodoosV1Generator } from './badlands-hoodoos-v1.ts';
 export { basaltColumnsV1Generator } from './basalt-columns-v1.ts';
 export { braidedDeltaV1Generator } from './braided-delta-v1.ts';
 export { canyonRiftV1Generator } from './canyon-rift-v1.ts';
@@ -9,6 +10,7 @@ export { coralAtollV1Generator } from './coral-atoll-v1.ts';
 export { desertDunesV1Generator } from './desert-dunes-v1.ts';
 export { fistOfGodV1Generator } from './fist-of-god-v1.ts';
 export { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
+export { glacialLagoonsV1Generator } from './glacial-lagoons-v1.ts';
 export { karstTowersV1Generator } from './karst-towers-v1.ts';
 export { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
 export {

@@ -3,6 +3,7 @@
 import { DEFAULT_WORLD_GENERATOR, type RingSpec, type WorldGeneratorId } from '@arcward/core';
 import { alpineFjordV1Generator } from './alpine-fjord-v1.ts';
 import { archipelagoV1Generator } from './archipelago-v1.ts';
+import { badlandsHoodoosV1Generator } from './badlands-hoodoos-v1.ts';
 import { basaltColumnsV1Generator } from './basalt-columns-v1.ts';
 import { braidedDeltaV1Generator } from './braided-delta-v1.ts';
 import { canyonRiftV1Generator } from './canyon-rift-v1.ts';
@@ -12,6 +13,7 @@ import { desertDunesV1Generator } from './desert-dunes-v1.ts';
 import { worldGeneratorStore } from './dispatch.ts';
 import { fistOfGodV1Generator } from './fist-of-god-v1.ts';
 import { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
+import { glacialLagoonsV1Generator } from './glacial-lagoons-v1.ts';
 import { karstTowersV1Generator } from './karst-towers-v1.ts';
 import { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
 import { oneillBandedV1Generator } from './oneill-banded-v1.ts';
@@ -40,6 +42,8 @@ worldGeneratorStore.set(mesaButtesV1Generator.id, mesaButtesV1Generator);
 worldGeneratorStore.set(basaltColumnsV1Generator.id, basaltColumnsV1Generator);
 worldGeneratorStore.set(saltFlatsV1Generator.id, saltFlatsV1Generator);
 worldGeneratorStore.set(cloudForestV1Generator.id, cloudForestV1Generator);
+worldGeneratorStore.set(badlandsHoodoosV1Generator.id, badlandsHoodoosV1Generator);
+worldGeneratorStore.set(glacialLagoonsV1Generator.id, glacialLagoonsV1Generator);
 
 const registry = worldGeneratorStore;
 
