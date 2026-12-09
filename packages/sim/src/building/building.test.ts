@@ -205,4 +205,102 @@ describe('sim/building (#1370)', () => {
     );
     expect(perTickMs).toBeLessThan(BUDGET_BUILDING_TICK_MS * 10);
   });
+
+  it('clears parts and shelter on ring switch, evaluates all beacon/roof anchors, clamps imported scales & deduplicates IDs, and snaps Great Ring tiles locally (#1522)', () => {
+    const small = presets.small;
+    if (!small) throw new Error('Missing small ring preset');
+    const ringA = ringSpecFromName('ring-a', { ...small, gravityG: 1 }).spec;
+    const ringB = ringSpecFromName('ring-b', { ...small, gravityG: 1 }).spec;
+
+    const w = createWorld([BUILDING_FLAG]);
+    setRing(w, ringA, { ts0: 5, s: 0, u: 0, h: 1.8 }, [0, 0]);
+    setBuildingGround(w, createFlatGround(ringA.circumferenceM, 0));
+
+    // 1. Place an OPEN standalone beacon first, then build an ENCLOSED shelter 24 m away.
+    placeWorldBuildingPart(w, { kind: 'shelter-beacon', pos: { ts0: 5, s: 0, u: 0, h: 0 } });
+    // Move player near second shelter site so reach check passes.
+    w.view.pos.s = 24;
+    placeWorldBuildingPart(w, { kind: 'shelter-beacon', pos: { ts0: 5, s: 24, u: 0, h: 0 } });
+    placeWorldBuildingPart(w, { kind: 'stone-wall', pos: { ts0: 5, s: 28, u: 0, h: 0 } });
+    placeWorldBuildingPart(w, { kind: 'stone-wall', pos: { ts0: 5, s: 24, u: 4, h: 0 } });
+    placeWorldBuildingPart(w, { kind: 'stone-wall', pos: { ts0: 5, s: 24, u: -4, h: 0 } });
+    placeWorldBuildingPart(w, {
+      kind: 'roof-slate',
+      pos: { ts0: 5, s: 24, u: 0, h: BUILDING_STEP_H_M },
+    });
+
+    const stA = getBuildingState(w);
+    expect(stA.count).toBe(6);
+    expect(stA.enclosedShelter.sheltered).toBe(true);
+    expect(stA.enclosedShelter.shelterCenter?.s).toBeCloseTo(24, 5);
+    const bufA = getBuildingInstanceBuffer(w);
+    expect(bufA.enclosed[0]).toBe(0); // open beacon is NOT marked enclosed
+    expect(bufA.enclosed[1]).toBe(1); // enclosed cabin beacon IS marked enclosed
+
+    // 2. Switching rings must clear Ring A's parts and enclosed shelter completely.
+    setRing(w, ringB, { ts0: 0, s: 0, u: 0, h: 1.8 }, [0, 0]);
+    const stB = getBuildingState(w);
+    expect(stB.count).toBe(0);
+    expect(getBuildingInstanceBuffer(w).count).toBe(0);
+    expect(stB.enclosedShelter.sheltered).toBe(false);
+    expect(stB.enclosedShelter.shelterCenter).toBeNull();
+    expect(exportWorldBuildingSnapshot(w).parts).toHaveLength(0);
+
+    // 3. importSnapshot clamps scales to [0.25, 4] and deduplicates duplicate part IDs.
+    expect(
+      importWorldBuildingSnapshot(w, {
+        v: 1,
+        nextId: 2,
+        parts: [
+          {
+            id: 5,
+            kind: 'stone-wall',
+            pos: { ts0: 0, s: 2, u: 0, h: 0 },
+            yawRad: 0,
+            scaleX: 1e6,
+            scaleY: 0.01,
+            scaleZ: 99,
+            patina: 0,
+            seed: 1,
+            createdTick: 0,
+          },
+          {
+            id: 5,
+            kind: 'timber-beam',
+            pos: { ts0: 0, s: 4, u: 0, h: 0 },
+            yawRad: 0,
+            scaleX: 2,
+            scaleY: 2,
+            scaleZ: 2,
+            patina: 0,
+            seed: 2,
+            createdTick: 0,
+          },
+        ],
+      }),
+    ).toBe(true);
+    const imported = exportWorldBuildingSnapshot(w);
+    expect(imported.parts).toHaveLength(2);
+    expect(imported.parts[0]?.scaleX).toBe(4);
+    expect(imported.parts[0]?.scaleY).toBe(0.25);
+    expect(imported.parts[0]?.scaleZ).toBe(4);
+    expect(imported.parts[0]?.id).toBe(5);
+    expect(imported.parts[1]?.id).toBe(6);
+    expect(imported.nextId).toBe(7);
+
+    // 4. Great Ring tile-local snap preserves exact ts0 at 15,000,000,000 tiles (C = 9.6e11 m).
+    const greatC = 15_000_000_000 * TILE_BASE_M;
+    const snappedMid = snapBuildingGridPos(
+      { ts0: 14_999_999_999, s: 10.7, u: -3.2, h: 1.4 },
+      greatC,
+    );
+    expect(snappedMid.ts0).toBe(14_999_999_999);
+    expect(snappedMid.s).toBe(10);
+    const snappedWrap = snapBuildingGridPos(
+      { ts0: 14_999_999_999, s: TILE_BASE_M - 0.3, u: 0, h: 0 },
+      greatC,
+    );
+    expect(snappedWrap.ts0).toBe(0);
+    expect(snappedWrap.s).toBe(0);
+  });
 });

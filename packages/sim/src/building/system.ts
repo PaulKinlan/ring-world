@@ -61,6 +61,21 @@ function getOrCreateRuntime(world: World): BuildingRuntime {
   return rt;
 }
 
+function syncRing(world: World, rt: BuildingRuntime): void {
+  if (rt.lastRing === world.ring) return;
+  rt.lastRing = world.ring;
+  rt.state.ringKey = world.ring ? ringKeyForSpec(world.ring) : 'unknown';
+  rt.log.clear();
+  rt.parts.count = 0;
+  rt.state.count = 0;
+  rt.lastPatinaSyncTick = -1;
+  rt.state.enclosedShelter.sheltered = false;
+  rt.state.enclosedShelter.shelterCenter = null;
+  rt.state.enclosedShelter.radiusM = BUILDING_SHELTER_RADIUS_M;
+  rt.state.enclosedShelter.wallCount = 0;
+  rt.state.enclosedShelter.roofCount = 0;
+}
+
 /** True when opt-in modular building is active on `world`. */
 export function buildingEnabled(world: World): boolean {
   const rt = runtimes.get(world);
@@ -94,11 +109,7 @@ export function getBuildingInstanceBuffer(world: World): BuildingPartInstanceBuf
 export function getBuildingState(world: World): BuildingStateSnapshot {
   const rt = getOrCreateRuntime(world);
   rt.state.active = buildingEnabled(world);
-  if (world.ring && rt.lastRing !== world.ring) {
-    rt.lastRing = world.ring;
-    rt.state.ringKey = ringKeyForSpec(world.ring);
-    rt.log.dirty = true;
-  }
+  syncRing(world, rt);
   if (rt.log.dirty && world.ring) {
     rt.log.syncToBuffer(rt.parts, world.tick, world.ring.circumferenceM, rt.state.enclosedShelter);
     rt.state.count = rt.parts.count;
@@ -112,6 +123,7 @@ export function placeWorldBuildingPart(
   req: BuildingPlaceRequest,
 ): BuildingPlaceOutcome {
   const rt = getOrCreateRuntime(world);
+  syncRing(world, rt);
   if (!buildingEnabled(world) || !world.ring) {
     return { placed: false, reason: 'inactive' };
   }
@@ -128,6 +140,7 @@ export function placeWorldBuildingPart(
 /** Removes an existing placed part by ID and refreshes shelter evaluation. */
 export function removeWorldBuildingPart(world: World, partId: number): boolean {
   const rt = getOrCreateRuntime(world);
+  syncRing(world, rt);
   if (!buildingEnabled(world)) return false;
   const ok = rt.log.remove(partId);
   if (ok && world.ring) {
@@ -139,11 +152,14 @@ export function removeWorldBuildingPart(world: World, partId: number): boolean {
 }
 
 export function exportWorldBuildingSnapshot(world: World): BuildingSnapshot {
-  return getOrCreateRuntime(world).log.exportSnapshot();
+  const rt = getOrCreateRuntime(world);
+  syncRing(world, rt);
+  return rt.log.exportSnapshot();
 }
 
 export function importWorldBuildingSnapshot(world: World, raw: unknown): boolean {
   const rt = getOrCreateRuntime(world);
+  syncRing(world, rt);
   if (!world.ring) return false;
   const ok = rt.log.importSnapshot(raw, world.ring.circumferenceM);
   if (ok) {
@@ -162,20 +178,18 @@ export const system: System = {
     const enabled =
       rt && rt.enabledOverride !== undefined ? rt.enabledOverride : world.flags.has(BUILDING_FLAG);
     if (!enabled) {
-      if (rt) rt.state.active = false;
+      if (rt) {
+        syncRing(world, rt);
+        rt.state.active = false;
+      }
       return;
     }
 
     const activeRt = rt ?? getOrCreateRuntime(world);
     activeRt.state.active = true;
+    syncRing(world, activeRt);
     const ring = world.ring;
     if (!ring) return;
-
-    if (activeRt.lastRing !== ring) {
-      activeRt.lastRing = ring;
-      activeRt.state.ringKey = ringKeyForSpec(ring);
-      activeRt.log.dirty = true;
-    }
 
     // Re-sync SoA instance buffer on placement mutations or once per 600 ticks for patina drift.
     if (activeRt.log.dirty || world.tick - activeRt.lastPatinaSyncTick >= 600) {
