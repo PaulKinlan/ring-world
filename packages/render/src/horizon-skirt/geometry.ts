@@ -4,6 +4,7 @@
 // distant terrain edges.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { ringFraction } from '../frame/view.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating OverviewSkirtPass during rollout (`?flags=overview-skirt`). */
 export const SKIRT_FLAG = 'overview-skirt';
@@ -19,8 +20,8 @@ export const SKIRT_VERTEX_COUNT = SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6;
 export const SKIRT_INDEX_COUNT = SKIRT_VERTEX_COUNT;
 /** Unique vertices in the shared `(ANGULAR_SEGS + 1) x (RADIAL_RINGS + 1)` polar grid (`5,313`). */
 export const SKIRT_UNIQUE_VERTEX_COUNT = (SKIRT_ANGULAR_SEGS + 1) * (SKIRT_RADIAL_RINGS + 1);
-/** Uniform buffer layout size in float32 lanes (5 × vec4<f32> = 80 bytes). */
-export const SKIRT_UNIFORM_FLOATS = 20;
+/** Uniform buffer layout size in float32 lanes (6 × vec4<f32> = 96 bytes). */
+export const SKIRT_UNIFORM_FLOATS = 24;
 export const SKIRT_UNIFORM_BYTES = SKIRT_UNIFORM_FLOATS * 4;
 
 /** Default inner radius (metres) around the camera where the fallback skirt starts. */
@@ -129,6 +130,11 @@ export function packSkirtUniforms(
   out[17] = Math.max(0, finiteOr(tint?.[1], 0));
   out[18] = Math.max(0, finiteOr(tint?.[2], 0));
   out[19] = 1 / range.outerM;
+  // band: x = Option B O'Neill window bandPairs (0 on open rings & Option A; e.g. 3 for bands=6)
+  out[20] = windowBandPairCount(ring);
+  out[21] = 0;
+  out[22] = 0;
+  out[23] = 0;
 }
 
 const SKIRT_INDEX_TILE_COLS = 16;

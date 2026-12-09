@@ -17,6 +17,8 @@ struct TerrainParams {
   waterMaterial: vec4<f32>,
   // x: procedural micro-detail level (1.0 = high, 0.5 = low 1-band, 0.0 = off)
   // y: suppress flat M1 water clamping/shading within this horizontal distance (m); 0 = M1 flat water
+  // z: Option B O'Neill cylinder window bandPairs (0 on open rings & Option A; e.g. 3 for bands=6)
+  // w: Option B bandPairs / circumferenceM (0 on open rings & Option A)
   detail: vec4<f32>,
   // rgb: linear seabed fallback albedo displayed on water-tagged texels when flat water is suppressed,
   // a: seabed fallback roughness (keeps materialTex tagged as waterMaterial for pIsWater morph checks)
@@ -59,8 +61,9 @@ struct VOut {
   // x: cosTheta, y: sinTheta, z: morph in [0, 1], w: flat-water suppression factor in [0, 1]
   @location(4) cylAndMorph: vec4<f32>,
   // x: height above water level (m, clamped when flat water active), y: water-vertex coverage (0..1),
-  // z: true unclamped signed height above water level (m) for smooth sub-quad coastline contours
-  @location(5) waterState: vec3<f32>,
+  // z: true unclamped signed height above water level (m) for smooth sub-quad coastline contours,
+  // w: unwrapped Option B cylinder strip-pair coordinate `sNorm * bandPairs` (0 on open rings & Option A)
+  @location(5) waterState: vec4<f32>,
   // x: resident layer, y: packedParent bitfield
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
 };
@@ -586,7 +589,8 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   out.detailCoord =
     vec2<f32>(tile.atlasUvAndStep.w, tile.morphParams.w) + vec2<f32>(morphedNorm.x, sampleNormU) * edgeM;
   out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, effectiveSuppress);
-  out.waterState = vec3<f32>(h - waterLevel, surface.y, surface.z - waterLevel);
+  let sBandCoord = frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w;
+  out.waterState = vec4<f32>(h - waterLevel, surface.y, surface.z - waterLevel, sBandCoord);
   out.layerInfo = vec2<u32>(layer, packedParent);
   return out;
 }
@@ -772,6 +776,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     localN.y,
     localN.x * sinTheta + localN.z * cosTheta,
   ));
+
+  // Option B O'Neill cylinder window-strip cutout: runs after all fragment derivatives (uniform-safe)
+  // and keeps a 2.5% strip-width (0.0125 phase) structural retaining-wall lip along 0.0 / 0.5
+  // matching `oneill.ts` (`0.015` border rib) so external solar mirrors & deep space shine through.
+  if (terrain.detail.z > 0.0) {
+    let wPhase = fract(in.waterState.w);
+    if (wPhase > 0.5125 && wPhase < 0.9875) {
+      discard;
+    }
+  }
 
   let L = normalize(frame.sunDir.xyz);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);

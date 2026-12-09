@@ -17,7 +17,6 @@ import {
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
-  TILE_LEVELS,
   type TileData,
   type TileKey,
   tileEdgeM,
@@ -29,9 +28,8 @@ import { CancelledError } from '@arcward/transport';
 import { type CraftLookaheadVector, velocityBiasedTilePriority } from '../craft/lookahead.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { TILE_UPLOAD_BYTES, type TileLayerPool, type TileSlot, UploadBudget } from './cache.ts';
-import type { SelectedTile } from './select.ts';
+import { maxTerrainLevelForCircumference, type SelectedTile } from './select.ts';
 
-const MAX_LEVEL = TILE_LEVELS - 1;
 const PREFETCH_PRIORITY_BASE = 20_000;
 const SURROUND_ROOT_PRIORITY_BASE = -2_000;
 const PREFETCH_INFLIGHT_RATIO = 0.85;
@@ -316,6 +314,8 @@ export class TileStreamer {
     fallbackDeps.clear();
     missingFallbackLayer.clear();
 
+    const rootLevel = maxTerrainLevelForCircumference(ring.circumferenceM);
+
     // 1. Touch resident tiles & nearest resident ancestors; collect missing tiles and track
     //    fallback-only dependency counts so ready leaves can safely replace fallbacks once
     //    their dependents are covered (preventing cache-pinning deadlocks).
@@ -328,9 +328,9 @@ export class TileStreamer {
         if (this.#prefetchedKeys.delete(keyStr)) {
           this.stats.prefetchHits++;
         }
-        // Keep active quadrant's coarse MAX_LEVEL root resident when pool has capacity so
+        // Keep active quadrant's coarse root resident when pool has capacity so
         // rapid turns/motion never lose fallback coverage and trigger visible holes.
-        if (cache.capacity >= 64 && sel.key.level < MAX_LEVEL) {
+        if (cache.capacity >= 64 && sel.key.level < rootLevel) {
           // Also keep the immediate parent L+1 warm for tiles entering their morph zone when
           // the cache has headroom so octave transitions stay morphed and zoom-outs never pop (#1055).
           if (cache.capacity >= 128 && cache.size < cache.capacity - 24 && sel.morph > 0) {
@@ -339,7 +339,7 @@ export class TileStreamer {
             if (pSlot) protectedRootLayers.add(pSlot.layer);
           }
           let root: TileKey = sel.key;
-          while (root.level < MAX_LEVEL) {
+          while (root.level < rootLevel) {
             root = parentKey(root);
           }
           const rootSlot = cache.touchByString(tileKeyString(root), ringKey, frame);
@@ -349,7 +349,7 @@ export class TileStreamer {
       }
 
       // Exact tile is missing: find nearest resident ancestor and pin it for this frame.
-      const ancestor = this.#findResidentAncestor(sel.key, ringKey, cache, frame);
+      const ancestor = this.#findResidentAncestor(sel.key, ringKey, cache, frame, rootLevel);
       if (ancestor) {
         missingFallbackLayer.set(keyStr, ancestor.layer);
         fallbackDeps.set(ancestor.layer, (fallbackDeps.get(ancestor.layer) ?? 0) + 1);
@@ -364,9 +364,9 @@ export class TileStreamer {
 
       // If NO ancestor is resident yet, also request the coarse root with hole-filling
       // urgency so a complete fallback covers the viewport within a few ms.
-      if (!ancestor && sel.key.level < MAX_LEVEL) {
+      if (!ancestor && sel.key.level < rootLevel) {
         let root: TileKey = sel.key;
-        while (root.level < MAX_LEVEL) {
+        while (root.level < rootLevel) {
           root = parentKey(root);
         }
         const rootStr = tileKeyString(root);
@@ -385,13 +385,13 @@ export class TileStreamer {
 
     // 1b. Pre-seed motion-vector look-ahead tiles (2-4 s ahead) using read-only residency
     //     checks so current-frame LRU pinning is untouched and active tiles keep priority.
-    //     Surrounding MAX_LEVEL horizon roots (only when cache.capacity >= 64) are kept touched
+    //     Surrounding root-level horizon roots (only when cache.capacity >= 64) are kept touched
     //     and prioritized ahead of prefetch children so camera whips never expose empty holes.
     if (prefetch && safePrefetchCount > 0) {
       for (let i = 0; i < safePrefetchCount; i++) {
         const pf = prefetch[i] as SelectedTile;
         const pfStr = tileKeyString(pf.key);
-        const isSurroundRoot = cache.capacity >= 64 && pf.key.level === MAX_LEVEL;
+        const isSurroundRoot = cache.capacity >= 64 && pf.key.level === rootLevel;
         const residentPf = isSurroundRoot
           ? cache.touchByString(pfStr, ringKey, frame)
           : cache.getByString(pfStr, ringKey);
@@ -504,7 +504,7 @@ export class TileStreamer {
         onUpload?.(slot.layer, item.data);
         const w = wanted.get(item.keyStr);
         if (w?.isSelectedLeaf) exactLayers.add(slot.layer);
-        if (cache.capacity >= 64 && item.data.key.level === MAX_LEVEL) {
+        if (cache.capacity >= 64 && item.data.key.level === rootLevel) {
           protectedRootLayers.add(slot.layer);
         }
         if (fbLayer !== undefined) {
@@ -593,7 +593,7 @@ export class TileStreamer {
         this.#setDraw(drawCount++, sel, exact, 0, 0, 1);
         continue;
       }
-      const ancestor = this.#findResidentAncestor(sel.key, ringKey, cache, frame);
+      const ancestor = this.#findResidentAncestor(sel.key, ringKey, cache, frame, rootLevel);
       if (ancestor) {
         const deltaLevel = ancestor.level - sel.key.level;
         const div = 1 << deltaLevel;
@@ -651,9 +651,10 @@ export class TileStreamer {
     ringKey: RingKey,
     cache: TileLayerPool,
     frame: number,
+    rootLevel: number,
   ): TileSlot | null {
     let cur = key;
-    while (cur.level < MAX_LEVEL) {
+    while (cur.level < rootLevel) {
       cur = parentKey(cur);
       const hit = cache.touch(cur, ringKey, frame);
       if (hit) return hit;
