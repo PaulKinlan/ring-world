@@ -73,7 +73,8 @@ fn sampleGtaoHorizon(
   biasX: f32,
   scaleY: f32,
   biasY: f32,
-  radiusM: f32,
+  dMin: f32,
+  dMax: f32,
   radiusM2: f32,
   startM: f32,
   invFalloffSpan: f32,
@@ -82,14 +83,12 @@ fn sampleGtaoHorizon(
   cosH: f32,
 ) -> f32 {
   let d = textureLoad(depthTex, sampleCoord, 0);
-  if (d <= 0.0) {
+  // Precomputed reversed-Z bounds cull sky (d == 0) and |z - linZ| >= radiusM before division.
+  if (d <= dMin || d >= dMax) {
     return cosH;
   }
   let z = REVERSED_Z_NEAR_M / d;
   let dz = z - linZ;
-  if (abs(dz) >= radiusM) {
-    return cosH;
-  }
   let cf = vec2<f32>(sampleCoord);
   let diff = vec3<f32>(
     (cf.x * scaleX + biasX) * z - P.x,
@@ -168,6 +167,8 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let radiusM = cfg.radiusParams.x;
   let radiusM2 = radiusM * radiusM;
+  let dMin = REVERSED_Z_NEAR_M / (linZ + radiusM);
+  let dMax = select(2.0, REVERSED_Z_NEAR_M / (linZ - radiusM), linZ > radiusM);
   let maxRadPx = cfg.radiusParams.z;
   let biasRad = cfg.radiusParams.w;
   let sinBias = cfg.grading.y;
@@ -194,13 +195,21 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   let invSlices = 1.0 / f32(slices);
   let invSteps = 1.0 / f32(steps);
   let nLimit = HALF_PI - 1e-4;
+  let dPhi = PI * invSlices;
+  let dRot = vec2<f32>(cos(dPhi), sin(dPhi));
+  let phi0 = noisePhi * dPhi;
+  var omega = vec2<f32>(cos(phi0), sin(phi0));
 
   var visSum: f32 = 0.0;
   var weightSum: f32 = 0.0;
 
   for (var sIdx: u32 = 0u; sIdx < slices; sIdx = sIdx + 1u) {
-    let phi = (f32(sIdx) + noisePhi) * (PI * invSlices);
-    let omega = vec2<f32>(cos(phi), sin(phi));
+    if (sIdx > 0u) {
+      omega = vec2<f32>(
+        omega.x * dRot.x - omega.y * dRot.y,
+        omega.x * dRot.y + omega.y * dRot.x,
+      );
+    }
     // Screen +v runs downward while view +y runs upward.
     let dirStepFull = vec2<f32>(omega.x, -omega.y);
 
@@ -243,11 +252,11 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
       let cNeg = clamp(vec2<i32>(round(centerFullF - deltaPx)), vec2<i32>(0), maxFull);
       cosH2 = sampleGtaoHorizon(
         cPos, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
-        radiusM, radiusM2, startM, invFalloffSpan, sinBias2, cosMaxH2, cosH2,
+        dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMaxH2, cosH2,
       );
       cosH1 = sampleGtaoHorizon(
         cNeg, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
-        radiusM, radiusM2, startM, invFalloffSpan, sinBias2, cosMinH1, cosH1,
+        dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMinH1, cosH1,
       );
     }
 
