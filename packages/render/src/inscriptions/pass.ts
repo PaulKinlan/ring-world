@@ -10,7 +10,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
@@ -35,14 +35,25 @@ import {
 /** Feature flag gating procedural builders' inscriptions (`?flags=lore-decoder`). */
 export const flag = INSCRIPTIONS_FLAG;
 
-/** Full composed WGSL shader source. */
-export const INSCRIPTIONS_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  OCTAHEDRAL_WGSL,
-  SKY_LIGHT_WGSL,
-  inscriptionsBodyWgsl,
-);
+/** Builds the inscriptions OBB decal WGSL shader (pure `f32` fallback or optional `shader-f16` hybrid). */
+export function buildInscriptionsShaderWgsl(useShaderF16 = false): string {
+  const body = useShaderF16
+    ? inscriptionsBodyWgsl
+        .replace('alias insf16 = f32;', 'alias insf16 = f16;')
+        .replace('alias insvec3 = vec3<f32>;', 'alias insvec3 = vec3<f16>;')
+    : inscriptionsBodyWgsl;
+  const composed = composeWgsl(
+    FRAME_UNIFORMS_WGSL,
+    DEPTH_RECONSTRUCT_WGSL,
+    OCTAHEDRAL_WGSL,
+    SKY_LIGHT_WGSL,
+    body,
+  );
+  return useShaderF16 ? `enable f16;\n${composed}` : composed;
+}
+
+/** Full composed pure-`f32` WGSL shader source. */
+export const INSCRIPTIONS_SHADER_WGSL = buildInscriptionsShaderWgsl(false);
 
 const CUBE_VERTEX_COUNT = 36;
 const PARAMS_BYTES = 32;
@@ -183,9 +194,10 @@ export class InscriptionPass implements RenderPass {
     let fallbackNrTex: GPUTexture | null = null;
 
     try {
+      const useF16 = device.features?.has?.('shader-f16') === true;
       const mod = device.createShaderModule({
         label: 'inscriptions',
-        code: INSCRIPTIONS_SHADER_WGSL,
+        code: buildInscriptionsShaderWgsl(useF16),
       });
 
       const layout = device.createBindGroupLayout({
@@ -434,6 +446,11 @@ export class InscriptionPass implements RenderPass {
       !this.#atlasSampler ||
       !this.#fallbackNrView ||
       !this.#ring ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder ||
       this.#items.length === 0
     ) {
       return;
@@ -472,7 +489,7 @@ export class InscriptionPass implements RenderPass {
 
     const hifiCtx = ctx as HifiFrameContext;
     const nrView =
-      hifiCtx.prepassRan !== false ? (hifiCtx.targets?.views.normalRoughness ?? null) : null;
+      hifiCtx.prepassRan !== false ? (hifiCtx.targets?.views?.normalRoughness ?? null) : null;
     const activeNrView = nrView ?? this.#fallbackNrView;
     const hasNr = nrView !== null ? 1 : 0;
     const hasDecoded = this.#decodedConcepts.size > 0;
@@ -558,6 +575,13 @@ export class InscriptionPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
