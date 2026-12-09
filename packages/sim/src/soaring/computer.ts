@@ -8,6 +8,7 @@ import {
   effectiveGravityAt,
   isClosedCylinderPhysics,
 } from '../cylinder-physics/physics.ts';
+import { getSoaringKernelRuntime } from './wasm/runtime.ts';
 
 /** Default sailplane nominal lift-to-drag ratio (matches `DEFAULT_THERMAL_TUNING.gliderNominalLD`). */
 export const DEFAULT_GLIDER_NOMINAL_LD = 10;
@@ -144,11 +145,20 @@ function safeFinite(v: number, fallback = 0): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
+const TWO_PI = 2 * Math.PI;
+const HINTS: readonly ThermalCenteringHint[] = ['search', 'centered', 'turn-left', 'turn-right'];
+const MODES: readonly VarioAudioMode[] = ['zero', 'lift', 'sink'];
+
 function wrapDeltaAngle(cur: number, prev: number): number {
-  let d = cur - prev;
-  while (d > Math.PI) d -= 2 * Math.PI;
-  while (d < -Math.PI) d += 2 * Math.PI;
-  return d;
+  const raw = cur - prev;
+  if (!Number.isFinite(raw)) return 0;
+  if (raw >= -Math.PI && raw <= Math.PI) return raw === 0 ? 0 : raw;
+  if (Math.abs(raw) > 1e15) return 0;
+  const k = Math.floor(raw / TWO_PI + 0.5);
+  let d = raw - k * TWO_PI;
+  if (d > Math.PI) d -= TWO_PI;
+  else if (d < -Math.PI) d += TWO_PI;
+  return d === 0 ? 0 : d;
 }
 
 /** Creates a fresh reusable `VariometerState`. */
@@ -214,6 +224,39 @@ export function stepVariometer(
   const reducedMotion = Boolean(input.reducedMotion);
 
   const localGMps2 = Math.max(VARIO_MIN_G_MPS2, effectiveGravityAt(spec, altM, 0));
+
+  const rt = getSoaringKernelRuntime();
+  if (rt) {
+    const f = rt.varioF64;
+    const iv = rt.varioI32;
+    f[0] = state.prevAirspeedMps;
+    f[1] = state.prevYawRad;
+    f[2] = state.prevTeClimbMps;
+    f[3] = state.teClimbMps;
+    f[4] = state.rawClimbMps;
+    f[5] = state.yawRateRadS;
+    f[6] = state.beepPhase;
+    iv[0] = state.initialized ? 1 : 0;
+    iv[1] = state.lastGoodTurnDir;
+    rt.exports.stepVariometer(velH, airspeed, yaw, reducedMotion ? 1 : 0, dtS, localGMps2);
+    state.initialized = (iv[0] as number) !== 0;
+    state.lastGoodTurnDir = (iv[1] as number) > 0 ? 1 : -1;
+    state.centeringHint = HINTS[iv[2] as number] ?? 'search';
+    state.prevAirspeedMps = f[0] as number;
+    state.prevYawRad = f[1] as number;
+    state.prevTeClimbMps = f[2] as number;
+    state.teClimbMps = f[3] as number;
+    state.rawClimbMps = f[4] as number;
+    state.yawRateRadS = f[5] as number;
+    state.beepPhase = f[6] as number;
+    const cue = state.cue;
+    cue.mode = MODES[iv[3] as number] ?? 'zero';
+    cue.pitchHz = f[7] as number;
+    cue.cadenceHz = f[8] as number;
+    cue.dutyCycle = f[9] as number;
+    cue.beepOn = (iv[4] as number) !== 0;
+    return state;
+  }
 
   let dvAirDt = 0;
   let yawRate = 0;
@@ -309,9 +352,6 @@ export function computeGlideReach(
 ): GlideReachResult {
   const C =
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
-  const ds = deltaPosS(query.from, query.target, C);
-  const du = safeFinite(query.target.u, 0) - safeFinite(query.from.u, 0);
-  const distanceM = Math.hypot(ds, du);
 
   const nominalLD = Math.max(
     1,
@@ -334,6 +374,54 @@ export function computeGlideReach(
     const localG = effectiveGravityAt(spec, fromH, 0);
     gravityRatio = clamp(localG / gSurface, 0.05, 1);
   }
+
+  const fromTs0 = query.from.ts0;
+  const fromS = query.from.s;
+  const targetTs0 = query.target.ts0;
+  const targetS = query.target.s;
+  const rt = getSoaringKernelRuntime();
+  if (
+    rt &&
+    Number.isFinite(fromTs0) &&
+    Number.isFinite(fromS) &&
+    Number.isFinite(targetTs0) &&
+    Number.isFinite(targetS) &&
+    Math.abs(targetTs0 - fromTs0) <= 1e14 &&
+    Math.abs(targetS - fromS) <= 1e14
+  ) {
+    rt.exports.computeGlideReach(
+      fromTs0,
+      fromS,
+      safeFinite(query.from.u, 0),
+      fromH,
+      targetTs0,
+      targetS,
+      safeFinite(query.target.u, 0),
+      targetH,
+      C,
+      gravityRatio,
+      nominalLD,
+      cruiseMps,
+      headwindMps,
+      safetyMarginM,
+    );
+    const rf = rt.reachF64;
+    return {
+      distanceM: rf[0] as number,
+      gravityRatio: rf[1] as number,
+      effectiveLD: rf[2] as number,
+      trackLD: rf[3] as number,
+      requiredAltitudeM: rf[4] as number,
+      altitudeMarginM: rf[5] as number,
+      reachable: (rt.reachI32[0] as number) !== 0,
+      maxReachM: rf[6] as number,
+      etaSeconds: rf[7] as number,
+    };
+  }
+
+  const ds = deltaPosS(query.from, query.target, C);
+  const du = safeFinite(query.target.u, 0) - safeFinite(query.from.u, 0);
+  const distanceM = Math.hypot(ds, du);
 
   const effectiveLD = Math.min(MAX_EFFECTIVE_GLIDE_LD, nominalLD / gravityRatio);
   const groundSpeedMps = Math.max(2, cruiseMps - headwindMps);
@@ -403,6 +491,46 @@ export function stepCrossCountrySession(
   const s = safeFinite(pos.s, 0);
   const u = safeFinite(pos.u, 0);
   const h = safeFinite(pos.h, 0);
+
+  const rt = getSoaringKernelRuntime();
+  if (
+    rt &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Math.abs(ts0 - state.lastTs0) <= 1e14 &&
+    Math.abs(s - state.lastS) <= 1e14
+  ) {
+    const xf = rt.xcF64;
+    const xi = rt.xcI32;
+    xf[0] = state.lastTs0;
+    xf[1] = state.lastS;
+    xf[2] = state.lastU;
+    xf[3] = state.currentFlightDistanceM;
+    xf[4] = state.longestFlightDistanceM;
+    xf[5] = state.totalDistanceM;
+    xf[6] = state.totalGlideTimeS;
+    xf[7] = state.maxAltitudeM;
+    xf[8] = state.maxAglM;
+    xf[9] = state.peakClimbMps;
+    xi[0] = state.activeFlight ? 1 : 0;
+    xi[1] = state.hasLastPos ? 1 : 0;
+    xi[2] = state.flightCount;
+    rt.exports.stepCrossCountry(ts0, s, u, h, circumferenceM, 1, altAglM, teClimbMps, dtS);
+    state.activeFlight = (xi[0] as number) !== 0;
+    state.hasLastPos = (xi[1] as number) !== 0;
+    state.flightCount = xi[2] as number;
+    state.lastTs0 = xf[0] as number;
+    state.lastS = xf[1] as number;
+    state.lastU = xf[2] as number;
+    state.currentFlightDistanceM = xf[3] as number;
+    state.longestFlightDistanceM = xf[4] as number;
+    state.totalDistanceM = xf[5] as number;
+    state.totalGlideTimeS = xf[6] as number;
+    state.maxAltitudeM = xf[7] as number;
+    state.maxAglM = xf[8] as number;
+    state.peakClimbMps = xf[9] as number;
+    return state;
+  }
 
   if (!state.activeFlight) {
     state.activeFlight = true;
