@@ -72,6 +72,11 @@ export class CraftAudioVoice {
   #masterEnv = 0;
   #boostEnv = 0;
   #smoothedSpeed = 0;
+  #wasActive = false;
+  #lastEngineCut = -1;
+  #lastEngineQ = -1;
+  #lastSlipCut = -1;
+  #lastHullCut = -1;
 
   // Oscillator phase accumulators.
   #pRotorL = 0;
@@ -107,6 +112,11 @@ export class CraftAudioVoice {
     this.#masterEnv = 0;
     this.#boostEnv = 0;
     this.#smoothedSpeed = 0;
+    this.#wasActive = false;
+    this.#lastEngineCut = -1;
+    this.#lastEngineQ = -1;
+    this.#lastSlipCut = -1;
+    this.#lastHullCut = -1;
     this.#pRotorL = 0;
     this.#pRotorR = 0;
     this.#pTurbine = 0;
@@ -184,6 +194,17 @@ export class CraftAudioVoice {
     if (targetMaster <= 0 && this.#masterEnv <= 1e-6) {
       this.#masterEnv = 0;
       this.#boostEnv = 0;
+      if (this.#wasActive) {
+        this.#smoothedSpeed = 0;
+        this.#engineFilter.reset();
+        this.#slipFilter.reset();
+        this.#hullLp.reset();
+        this.#lastEngineCut = -1;
+        this.#lastEngineQ = -1;
+        this.#lastSlipCut = -1;
+        this.#lastHullCut = -1;
+        this.#wasActive = false;
+      }
       for (let i = 0; i < count; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
@@ -191,6 +212,7 @@ export class CraftAudioVoice {
       this.frames += count;
       return this.#writeFrame(0, 0, 0, 0, outFrame);
     }
+    this.#wasActive = true;
 
     const sr = this.sampleRate;
     const nyquistSafe = sr * 0.44;
@@ -233,21 +255,30 @@ export class CraftAudioVoice {
         : 0;
     const waterSpray = groundProximity > 0 && s.overWater ? groundProximity * airMedium : 0;
 
-    // Configure 3 pre-allocated TPT SVF filters once per block (zero per-sample trig).
+    // Configure 3 pre-allocated TPT SVF filters once per block only when cutoffs/Q change.
     const engineCutoff = isShip
       ? 180 + 520 * speedNorm + 260 * boostEnv
       : isFlycycle
         ? 240 + 920 * speedNorm + 380 * boostEnv
         : 480 + 950 * boostEnv;
     const engineQ = isFlycycle ? 2.1 : isShip ? 1.5 : 1.2;
-    this.#engineFilter.set(Math.min(nyquistSafe, engineCutoff), engineQ, sr);
+    const clampedEngineCut = Math.min(nyquistSafe, engineCutoff);
+    if (Math.abs(clampedEngineCut - this.#lastEngineCut) > 0.5 || engineQ !== this.#lastEngineQ) {
+      this.#engineFilter.set(clampedEngineCut, engineQ, sr);
+      this.#lastEngineCut = clampedEngineCut;
+      this.#lastEngineQ = engineQ;
+    }
 
     const slipCutoff = isShip
       ? 360 + 2_400 * speedNorm + 650 * boostEnv
       : isFlycycle
         ? 440 + 1_550 * speedNorm + (s.overWater ? 650 : 0)
         : 900 + 1_100 * boostEnv;
-    this.#slipFilter.set(Math.min(nyquistSafe, slipCutoff), 1.15, sr);
+    const clampedSlipCut = Math.min(nyquistSafe, slipCutoff);
+    if (Math.abs(clampedSlipCut - this.#lastSlipCut) > 0.5) {
+      this.#slipFilter.set(clampedSlipCut, 1.15, sr);
+      this.#lastSlipCut = clampedSlipCut;
+    }
 
     // In vacuum, external air conduction disappears so the cockpit hull muffles high frequencies.
     const hullCutoff = inVacuum
@@ -255,7 +286,11 @@ export class CraftAudioVoice {
         ? 420 + 220 * boostEnv
         : 520 + 280 * boostEnv
       : 6_500 + 2_500 * airMedium;
-    this.#hullLp.set(Math.min(nyquistSafe, hullCutoff), Math.SQRT1_2, sr);
+    const clampedHullCut = Math.min(nyquistSafe, hullCutoff);
+    if (Math.abs(clampedHullCut - this.#lastHullCut) > 0.5) {
+      this.#hullLp.set(clampedHullCut, Math.SQRT1_2, sr);
+      this.#lastHullCut = clampedHullCut;
+    }
 
     // Compute oscillator phase increments (strictly Nyquist-clamped).
     const baseHz = isShip
@@ -275,13 +310,13 @@ export class CraftAudioVoice {
     const incChord2 = Math.min(nyquistSafe, chordRootHz * 1.5) * twoPiOverSr;
     const incChord3 = Math.min(nyquistSafe, chordRootHz * 2.25) * twoPiOverSr;
 
-    // Comfort-clamped bank tilt stereo pan (bit-identical center when `mono: true`).
-    const bankPan = s.mono ? 0 : clampFinite(s.rollRad * 1.35, -0.45, 0.45, 0);
-    writeConstantPowerPan(bankPan, s.mono, this.#panScratch, 0);
+    // Comfort-clamped bank tilt stereo pan (centered constant-power when `mono: true` or `right === null`).
+    const hasRight = right !== null;
+    const mono = s.mono || !hasRight;
+    const bankPan = mono ? 0 : clampFinite(s.rollRad * 1.35, -0.45, 0.45, 0);
+    writeConstantPowerPan(bankPan, mono, this.#panScratch, 0);
     const panL = this.#panScratch[0] ?? Math.SQRT1_2;
     const panR = this.#panScratch[1] ?? Math.SQRT1_2;
-    const hasRight = right !== null;
-    const mono = s.mono;
 
     // Component gains.
     const vacEngineScale = inVacuum ? 0.58 : 1.0;
