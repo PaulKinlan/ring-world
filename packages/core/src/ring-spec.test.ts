@@ -16,9 +16,10 @@ describe('ring-spec parametric geometry & generator contract (#2219)', () => {
     expect(DEFAULT_WORLD_GENERATOR).toBe('ring-v1');
   });
 
-  it('aligns CYLINDER_CIRC_QUANTUM_M to level-5 tiles and divides CIRC_QUANTUM_M cleanly', () => {
-    expect(CYLINDER_CIRC_QUANTUM_M).toBe(2048);
-    expect(CYLINDER_CIRC_QUANTUM_M).toBe(tileEdgeM(5));
+  it('aligns CYLINDER_CIRC_QUANTUM_M to level-6 tiles (LOCAL_CELL0_M) and divides CIRC_QUANTUM_M cleanly', () => {
+    expect(CYLINDER_CIRC_QUANTUM_M).toBe(4096);
+    expect(CYLINDER_CIRC_QUANTUM_M).toBe(tileEdgeM(6));
+    expect(CYLINDER_CIRC_QUANTUM_M % tileEdgeM(5)).toBe(0);
     expect(CYLINDER_CIRC_QUANTUM_M % TILE_BASE_M).toBe(0);
     expect(CIRC_QUANTUM_M % CYLINDER_CIRC_QUANTUM_M).toBe(0);
   });

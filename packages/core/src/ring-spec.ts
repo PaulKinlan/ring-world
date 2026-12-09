@@ -38,11 +38,12 @@ export const DEFAULT_RING_BANDS = 1;
 export const DEFAULT_WORLD_GENERATOR: KnownWorldGenerator = 'ring-v1';
 /**
  * Tile-aligned circumference quantum (metres) for closed O'Neill cylinders (`ends === 'caps'`).
- * Exact multiple of `TILE_BASE_M = 64 m` (32 level-0 tiles = 1 level-5 tile = 2,048 m),
- * so small habitats like Island Three (~20 km) and Rama (~51 km) preserve tight overhead
- * curvature with zero wrap seam while open rings keep `CIRC_QUANTUM_M = 262,144 m`.
+ * Exact multiple of `TILE_BASE_M = 64 m` (64 level-0 tiles = 1 level-6 tile = 4,096 m = worldgen
+ * `LOCAL_CELL0_M`), guaranteeing exact integer noise-period and level-0..6 tile wrapping (and
+ * exact Level-5 2,048 m multiplayer shard alignment) for small habitats like Island Three (~20 km)
+ * and Rama (~49 km) while open rings keep `CIRC_QUANTUM_M = 262,144 m`.
  */
-export const CYLINDER_CIRC_QUANTUM_M = 2_048;
+export const CYLINDER_CIRC_QUANTUM_M = 4_096;
 
 /** Scheme A (02): plates on an inner ring between the star and the ring. */
 export interface ShadowPlates {

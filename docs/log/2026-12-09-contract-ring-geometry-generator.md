@@ -16,7 +16,7 @@ Following Paul's approval of `#2219` (O'Neill Cylinders Option A -> Option B + p
   - `DEFAULT_RING_ENDS = 'rim'`
   - `DEFAULT_RING_BANDS = 1`
   - `DEFAULT_WORLD_GENERATOR = 'ring-v1'`
-  - `CYLINDER_CIRC_QUANTUM_M = 2_048` (`tileEdgeM(5)`, exact multiple of `TILE_BASE_M = 64 m` and divisor of `CIRC_QUANTUM_M = 262,144 m`, enabling tight Island Three ~20 km and Rama ~51 km cylinder circumferences with zero wrap seam while leaving open rings untouched)
+  - `CYLINDER_CIRC_QUANTUM_M = 4_096` (`tileEdgeM(6)` = `LOCAL_CELL0_M`, exact multiple of `TILE_BASE_M = 64 m` and level-5 `2,048 m` shard size, and divisor of `CIRC_QUANTUM_M = 262,144 m`, guaranteeing exact integer first-octave terrain noise periods and tight Island Three ~20.5 km / Rama ~49.2 km cylinder circumferences with zero wrap seam while leaving open rings untouched)
 - Optional additive fields on `RingSpec` and `RingOverrides`:
   - `ends?: RingEnds`
   - `bands?: number`
