@@ -22,6 +22,8 @@ const HORIZ_AERO_RATE_PER_S = 2.2;
 const VERT_AERO_RATE_PER_S = 3.5;
 const ROLL_SMOOTH_RATE_PER_S = 6.0;
 const TOUCHDOWN_TOLERANCE_M = 0.05;
+/** Upper speed clamp guarding rotating-frame `velS * velS` against `Infinity`/`NaN` overflow. */
+const MAX_GLIDER_VEL_MPS = 1e6;
 
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
@@ -30,6 +32,11 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function safeFinite(v: number, fallback = 0): number {
   return Number.isFinite(v) ? v : fallback;
+}
+
+function clampVel(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(Math.max(v, -MAX_GLIDER_VEL_MPS), MAX_GLIDER_VEL_MPS);
 }
 
 function sanitisePosInPlace(pos: RingPos): void {
@@ -117,9 +124,9 @@ export function stepThermalGlide(
 ): void {
   state.discontinuity = false;
   sanitisePosInPlace(state.pos);
-  if (!Number.isFinite(state.velS)) state.velS = 0;
-  if (!Number.isFinite(state.velU)) state.velU = 0;
-  if (!Number.isFinite(state.velH)) state.velH = 0;
+  state.velS = clampVel(state.velS);
+  state.velU = clampVel(state.velU);
+  state.velH = clampVel(state.velH);
   if (!Number.isFinite(state.rollRad)) state.rollRad = 0;
 
   if (!isValidRing(ring) || !Number.isFinite(dtS) || dtS <= 0) {
@@ -165,7 +172,9 @@ export function stepThermalGlide(
 
   // Current rotating-frame Coriolis & apparent gravity at current velocity.
   rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
-  const currentEffectiveG = -rotScratch.aH / STANDARD_GRAVITY_MPS2;
+  const safeRotAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
+  const safeRotAS = Number.isFinite(rotScratch.aS) ? rotScratch.aS : 0;
+  const currentEffectiveG = -safeRotAH / STANDARD_GRAVITY_MPS2;
 
   if (rhoFactor > 0) {
     // Desired air-relative horizontal velocity along heading with gentle lateral bank slip.
@@ -198,12 +207,15 @@ export function stepThermalGlide(
     state.velH += (targetVelH - state.velH) * vertBlend;
 
     // Exact spinward/anti-spinward Coriolis deflection from vertical velocity.
-    state.velS += rotScratch.aS * dtS;
+    state.velS += safeRotAS * dtS;
   } else {
     // Vacuum / above atmosphere top: pure rotating-frame ballistic motion.
-    state.velS += rotScratch.aS * dtS;
-    state.velH += rotScratch.aH * dtS;
+    state.velS += safeRotAS * dtS;
+    state.velH += safeRotAH * dtS;
   }
+  state.velS = clampVel(state.velS);
+  state.velU = clampVel(state.velU);
+  state.velH = clampVel(state.velH);
 
   // Comfort-clamped visual roll (0.25x ceiling under reducedMotion).
   const maxRoll =
@@ -280,8 +292,10 @@ export function stepThermalGlide(
   wrapPos(state.pos, C);
 
   rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
-  state.effectiveG = -rotScratch.aH / STANDARD_GRAVITY_MPS2;
-  state.airspeedMps = Math.hypot(state.velS - windS, state.velU - windU);
+  const finalAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
+  state.effectiveG = -finalAH / STANDARD_GRAVITY_MPS2;
+  const finalAirspeed = Math.hypot(state.velS - windS, state.velU - windU);
+  state.airspeedMps = Number.isFinite(finalAirspeed) ? finalAirspeed : 0;
   state.altAglM = Math.max(0, state.pos.h - surfaceH);
   state.liftMps = safeFinite(thermal.liftMps);
   state.dominantSource = thermal.dominantSource;

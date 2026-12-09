@@ -14,10 +14,11 @@ import {
   lightAtInto,
   timeForDayFraction,
 } from '@arcward/light';
+import { obs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { ringContext } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { startPath } from '../core/path.ts';
 import { stepWorld, TICK_S } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
@@ -28,6 +29,7 @@ import { setCraftTier } from '../craft/state.ts';
 import { CRAFT_FLAG } from '../craft/types.ts';
 import { createFlatGround, EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
+import { setWorldWater } from '../water/state.ts';
 import {
   collectThermalColumns,
   conditionStrengthFactor,
@@ -861,5 +863,161 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
     );
     // Real budget: 0.05 ms (50 us); test fails only at 10x = 0.5 ms per AGENTS.md rule 9.
     expect(perTickMs).toBeLessThan(0.5);
+  });
+
+  it('isolates cross-ring & flag-disable glider state, guards 1e200 velocities from NaN/Infinity, and emits water splashdown reason (#1549)', () => {
+    const systems = discoverSystems();
+    const { spec: ringA } = ringSpecFromName('therm-a', presets.small);
+    const { spec: ringB } = ringSpecFromName('therm-b', presets.tuned);
+    const groundA = createFlatGround(ringA.circumferenceM, 0);
+    const groundB = createFlatGround(ringB.circumferenceM, 0);
+
+    const flags = new Set<string>([RING_THERMALS_FLAG]);
+    const world = createWorld(flags);
+    setPlayerGround(world, groundA);
+    setThermalsGround(world, groundA);
+    setThermalsFeatureSource(world, () => [
+      {
+        id: 1,
+        kind: 'peak',
+        pos: { ts0: 10, s: 0, u: 0, h: 0 },
+        score: 0.95,
+        sizeM: 200,
+        nameSeed: 1,
+      },
+    ]);
+    setRing(world, ringA, { ts0: 10, s: 0, u: 0, h: 40 + EYE_HEIGHT_M }, [0, 0]);
+    const consumed = { x: 0, y: 0 };
+
+    // Deploy glider on Ring A above a spire thermal.
+    stepWorld(world, systems, input(), consumed, TICK_S);
+    stepWorld(world, systems, input(), consumed, TICK_S);
+    stepWorld(
+      world,
+      systems,
+      input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }),
+      consumed,
+      TICK_S,
+    );
+    expect(getGliderState(world)?.active).toBe(true);
+    expect(getThermalState(world)?.dominantSource).toBe('spire');
+
+    // 1. Immediately after setRing(world, ringB, ...), getters MUST return null (zero cross-ring leak).
+    const events: Array<{ name: string; data?: Record<string, unknown> }> = [];
+    const spy = vi.spyOn(obs, 'event').mockImplementation((name, data) => {
+      events.push({ name, data });
+    });
+    try {
+      setRing(world, ringB, { ts0: 10, s: 0, u: 0, h: 40 + EYE_HEIGHT_M }, [0, 0]);
+      expect(getThermalState(world)).toBeNull();
+      expect(getGliderState(world)).toBeNull();
+
+      // Stepping on Ring B inside a spire thermal must re-emit 'thermals.source.enter' (reset lastDominantSource).
+      setPlayerGround(world, groundB);
+      setThermalsGround(world, groundB);
+      stepWorld(world, systems, input({ jumpPresses: 1 }), consumed, TICK_S);
+      expect(getGliderState(world)?.active).toBe(false);
+      expect(
+        events.some((e) => e.name === 'thermals.source.enter' && e.data?.source === 'spire'),
+      ).toBe(true);
+
+      // 2. Removing RING_THERMALS_FLAG mid-glide disengages active glider cleanly on tick.
+      stepWorld(world, systems, input({ jumpPresses: 1 }), consumed, TICK_S);
+      stepWorld(
+        world,
+        systems,
+        input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 2 }),
+        consumed,
+        TICK_S,
+      );
+      expect(getGliderState(world)?.active).toBe(true);
+      (world.flags as Set<string>).delete(RING_THERMALS_FLAG);
+      stepWorld(world, systems, input({ jumpPresses: 2 }), consumed, TICK_S);
+      expect(getGliderState(world)).toBeNull();
+      (world.flags as Set<string>).add(RING_THERMALS_FLAG);
+      stepWorld(world, systems, input({ jumpPresses: 2 }), consumed, TICK_S);
+      expect(getGliderState(world)?.active).toBe(false);
+
+      // 3. Descending onto deep sea emits reason: 'water' instead of 'touchdown'.
+      const deepSea: Water = {
+        waterAt: () => ({ kind: 'sea', surfaceM: 10, depthM: 25, flowS: 0, flowU: 0 }),
+      };
+      setWorldWater(world, deepSea);
+      setThermalsFeatureSource(world, () => []);
+      teleport(world, { ts0: 10, s: 0, u: 0, h: 16 + EYE_HEIGHT_M }, [0, 0]);
+      stepWorld(world, systems, input({ jumpPresses: 2 }), consumed, TICK_S);
+      stepWorld(world, systems, input({ jumpPresses: 2 }), consumed, TICK_S);
+      stepWorld(
+        world,
+        systems,
+        input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 3 }),
+        consumed,
+        TICK_S,
+      );
+      expect(getGliderState(world)?.active).toBe(true);
+      events.length = 0;
+      for (let i = 0; i < 400 && getGliderState(world)?.active; i++) {
+        stepWorld(
+          world,
+          systems,
+          input({ buttons: INPUT_BUTTONS.crouch, jumpPresses: 3 }),
+          consumed,
+          TICK_S,
+        );
+      }
+      expect(getGliderState(world)?.active).toBe(false);
+      expect(
+        events.some((e) => e.name === 'thermals.glide.end' && e.data?.reason === 'water'),
+      ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 4. Extreme 1e200 velocities in stepThermalGlide must remain strictly finite (zero NaN/Infinity).
+    const glider = createGliderState({ ts0: 10, s: 0, u: 0, h: 500 }, ringA.circumferenceM);
+    glider.active = true;
+    glider.velS = 1e200;
+    glider.velU = -1e200;
+    glider.velH = 1e200;
+    const sample = createThermalSample();
+    sample.airDensity = 1;
+    stepThermalGlide(
+      glider,
+      ringA,
+      groundA,
+      null,
+      sample,
+      { forward: 1, strafe: 0, flare: false, dive: false, yaw: 0, pitch: 0 },
+      TICK_S,
+    );
+    expect(Number.isFinite(glider.pos.ts0)).toBe(true);
+    expect(Number.isFinite(glider.pos.s)).toBe(true);
+    expect(Number.isFinite(glider.pos.u)).toBe(true);
+    expect(Number.isFinite(glider.pos.h)).toBe(true);
+    expect(Number.isFinite(glider.velS)).toBe(true);
+    expect(Number.isFinite(glider.velU)).toBe(true);
+    expect(Number.isFinite(glider.velH)).toBe(true);
+    expect(Number.isFinite(glider.effectiveG)).toBe(true);
+    expect(Number.isFinite(glider.airspeedMps)).toBe(true);
+
+    // 5. NaN / Infinity velocities must reset to 0 (never clamp to -MAX_GLIDER_VEL_MPS).
+    const nanGlider = createGliderState({ ts0: 10, s: 0, u: 0, h: 500 }, ringA.circumferenceM);
+    nanGlider.active = true;
+    nanGlider.velS = Number.NaN;
+    nanGlider.velU = Number.POSITIVE_INFINITY;
+    nanGlider.velH = Number.NaN;
+    stepThermalGlide(
+      nanGlider,
+      ringA,
+      groundA,
+      null,
+      sample,
+      { forward: 0, strafe: 0, flare: false, dive: false, yaw: 0, pitch: 0 },
+      TICK_S,
+    );
+    expect(nanGlider.active).toBe(true);
+    expect(Math.abs(nanGlider.velS)).toBeLessThan(50);
+    expect(Math.abs(nanGlider.velU)).toBeLessThan(50);
+    expect(Math.abs(nanGlider.velH)).toBeLessThan(50);
   });
 });
