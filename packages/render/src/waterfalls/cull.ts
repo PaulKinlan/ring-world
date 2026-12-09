@@ -4,7 +4,7 @@
 // evaluates every visible feature smoothly with zero per-frame allocations and zero popping.
 import { TILE_BASE_M } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
-import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
+import { sincSafe } from '../wgsl/cylinder.ts';
 import type { WaterfallFeature } from './features.ts';
 
 export type MistMode = 'none' | 'billboards' | 'volume';
@@ -52,6 +52,32 @@ export const MAX_RIM_CASCADE_DIST_M = 500_000;
 export const HERO_VOLUME_RANGE_M = 12_000;
 /** Maximum distance (m) for rim cascade ray-marched mist volumes before billboard mist columns. */
 export const RIM_VOLUME_RANGE_M = 180_000;
+
+const scratchCamRel = new Float64Array(3);
+
+/**
+ * Allocation-free mirror of `cylinderCamRelPos` writing `[x, y, z]` into `out` at `offset`.
+ * Keeps `cullWaterfallsInto` and `mist.ts` on one shared hot-path implementation.
+ */
+export function writeCylinderCamRelPos(
+  ds: number,
+  du: number,
+  h: number,
+  camH: number,
+  radiusM: number,
+  out: Float32Array | Float64Array,
+  offset = 0,
+): void {
+  const cylR = Math.max(1000, radiusM);
+  const theta = ds / cylR;
+  const halfTheta = 0.5 * theta;
+  const s1 = sincSafe(theta);
+  const s2 = sincSafe(halfTheta);
+  const sinHalf = halfTheta * s2;
+  out[offset] = ds * s1 - h * (theta * s1);
+  out[offset + 1] = du;
+  out[offset + 2] = h - camH + ds * (s2 * sinHalf) - 2 * h * (sinHalf * sinHalf);
+}
 
 function smoothstep(e0: number, e1: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
@@ -102,12 +128,15 @@ export function evaluateWaterfallVisibility(
     !Number.isFinite(feature.lipH) ||
     !Number.isFinite(feature.dropM) ||
     !(feature.dropM > 0) ||
+    !Number.isFinite(feature.dischargeM3s) ||
+    feature.dischargeM3s < 0 ||
     !Number.isFinite(feature.widthM) ||
     !(feature.widthM > 0) ||
     !Number.isFinite(feature.chuteRunM) ||
     feature.chuteRunM < 0 ||
     !Number.isFinite(feature.flowDirS) ||
-    !Number.isFinite(feature.flowDirU)
+    !Number.isFinite(feature.flowDirU) ||
+    !(Math.hypot(feature.flowDirS, feature.flowDirU) > 1e-6)
   ) {
     return null;
   }
@@ -122,8 +151,12 @@ export function evaluateWaterfallVisibility(
   const centerS = lipMinusCamS + feature.flowDirS * feature.chuteRunM * 0.5;
   const centerU = lipMinusCamU + feature.flowDirU * feature.chuteRunM * 0.5;
   const centerH = feature.lipH - feature.dropM * 0.5;
-  const [rx, ry, rz] = cylinderCamRelPos(centerS, centerU, centerH, cam.camH, radiusM);
-  const distanceM = Math.hypot(rx, ry, rz);
+  writeCylinderCamRelPos(centerS, centerU, centerH, cam.camH, radiusM, scratchCamRel, 0);
+  const distanceM = Math.hypot(
+    scratchCamRel[0] as number,
+    scratchCamRel[1] as number,
+    scratchCamRel[2] as number,
+  );
 
   const maxDist = maxWaterfallDistanceM(feature);
   if (!Number.isFinite(distanceM) || distanceM > maxDist) return null;
@@ -138,6 +171,9 @@ export function evaluateWaterfallVisibility(
 
   // Loose sphere-cone frustum check against camera forward axis.
   if (distanceM > boundR) {
+    const rx = scratchCamRel[0] as number;
+    const ry = scratchCamRel[1] as number;
+    const rz = scratchCamRel[2] as number;
     const cy = Math.cos(cam.yaw);
     const sy = Math.sin(cam.yaw);
     const cp = Math.cos(cam.pitch);
@@ -223,22 +259,8 @@ export function cullWaterfallsInto(
 ): number {
   visible.length = 0;
   const cap = Number.isFinite(maxInstances) ? Math.floor(maxInstances) : 0;
-  if (cap <= 0 || features.length === 0) return 0;
-  const dummyLip: WaterfallFeature = features[0] ?? {
-    id: '',
-    kind: 'waterfall',
-    ts0: 0,
-    s: 0,
-    u: 0,
-    lipH: 0,
-    dropM: 10,
-    dischargeM3s: 10,
-    widthM: 10,
-    chuteRunM: 5,
-    flowDirS: 1,
-    flowDirU: 0,
-    rapidsRadiusM: 10,
-  };
+  const firstFeature = features[0];
+  if (cap <= 0 || !firstFeature) return 0;
 
   let poolIdx = 0;
   for (let i = 0; i < features.length; i++) {
@@ -247,7 +269,7 @@ export function cullWaterfallsInto(
     let slot = pool[poolIdx];
     if (!slot) {
       slot = {
-        feature: dummyLip,
+        feature: firstFeature,
         lipMinusCamS: 0,
         lipMinusCamU: 0,
         distanceM: 0,

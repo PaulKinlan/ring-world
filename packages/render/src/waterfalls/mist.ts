@@ -3,8 +3,7 @@
 //   continuous periodic sin^2(pi * phase) density lifecycle (zero popping when cycles wrap).
 // - Hero (large interior falls & near/mid rim cascades): compact oriented ray-marched mist volume
 //   proxy box (`cullMode: 'front'` with outward `'cw'` winding so walking inside never clips it).
-import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
-import type { VisibleWaterfall } from './cull.ts';
+import { type VisibleWaterfall, writeCylinderCamRelPos } from './cull.ts';
 import type { WaterfallFeature } from './features.ts';
 
 /** Floats per mist billboard instance: centerCamRel(xyz)+radiusM(w), uvScale/opacity/kind/phase, flowDir/seed/softDepthM. */
@@ -95,39 +94,70 @@ function hash01(a: number, b: number): number {
   return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
 }
 
-/** Oriented bounds for a ray-marched hero mist volume covering plunge spray + rim mist breakup. */
-export function computeMistVolumeBounds(feature: WaterfallFeature): MistVolumeBounds {
+interface MutableMistVolumeBounds {
+  centerOffsetForwardM: number;
+  centerH: number;
+  halfAcrossM: number;
+  halfForwardM: number;
+  halfVerticalM: number;
+  softDepthM: number;
+  density: number;
+  steps: number;
+}
+
+const scratchBounds: MutableMistVolumeBounds = {
+  centerOffsetForwardM: 0,
+  centerH: 0,
+  halfAcrossM: 0,
+  halfForwardM: 0,
+  halfVerticalM: 0,
+  softDepthM: 0,
+  density: 0,
+  steps: 0,
+};
+
+function writeMistVolumeBoundsInto(feature: WaterfallFeature, out: MutableMistVolumeBounds): void {
   const isRim = feature.kind === 'rimCascade';
   if (isRim) {
     // Rim cascade mist turns the lower 75% of the 2..6 km fall into a wide sunlit column.
     const plumeH = feature.dropM * 0.88;
-    const baseH = feature.lipH - feature.dropM * 0.56;
-    const halfAcross = Math.max(feature.widthM * 2.8, feature.dropM * 0.14);
-    const halfForward = Math.max(feature.chuteRunM * 0.85, feature.dropM * 0.14);
-    return {
-      centerOffsetForwardM: feature.chuteRunM * 0.72,
-      centerH: baseH,
-      halfAcrossM: halfAcross,
-      halfForwardM: halfForward,
-      halfVerticalM: plumeH * 0.5,
-      softDepthM: Math.min(280, feature.dropM * 0.08),
-      density: 1.35,
-      steps: 10,
-    };
+    out.centerOffsetForwardM = feature.chuteRunM * 0.72;
+    out.centerH = feature.lipH - feature.dropM * 0.56;
+    out.halfAcrossM = Math.max(feature.widthM * 2.8, feature.dropM * 0.14);
+    out.halfForwardM = Math.max(feature.chuteRunM * 0.85, feature.dropM * 0.14);
+    out.halfVerticalM = plumeH * 0.5;
+    out.softDepthM = Math.min(280, feature.dropM * 0.08);
+    out.density = 1.35;
+    out.steps = 10;
+    return;
   }
   const baseH = feature.lipH - feature.dropM + Math.min(48, Math.max(6, feature.dropM * 0.14));
   const spread = Math.max(feature.widthM * 1.45, Math.min(95, feature.dropM * 0.28 + 10));
   const plumeH = Math.min(feature.dropM * 0.58 + 10, Math.max(12, feature.dropM * 0.36 + 8));
-  return {
-    centerOffsetForwardM: feature.chuteRunM * 0.96,
-    centerH: baseH,
-    halfAcrossM: spread,
-    halfForwardM: spread * 0.95,
-    halfVerticalM: plumeH * 0.5,
-    softDepthM: Math.min(24, Math.max(3, spread * 0.28)),
-    density: 1.45,
-    steps: 9,
+  out.centerOffsetForwardM = feature.chuteRunM * 0.96;
+  out.centerH = baseH;
+  out.halfAcrossM = spread;
+  out.halfForwardM = spread * 0.95;
+  out.halfVerticalM = plumeH * 0.5;
+  out.softDepthM = Math.min(24, Math.max(3, spread * 0.28));
+  out.density = 1.45;
+  out.steps = 9;
+}
+
+/** Oriented bounds for a ray-marched hero mist volume covering plunge spray + rim mist breakup. */
+export function computeMistVolumeBounds(feature: WaterfallFeature): MistVolumeBounds {
+  const out: MutableMistVolumeBounds = {
+    centerOffsetForwardM: 0,
+    centerH: 0,
+    halfAcrossM: 0,
+    halfForwardM: 0,
+    halfVerticalM: 0,
+    softDepthM: 0,
+    density: 0,
+    steps: 0,
   };
+  writeMistVolumeBoundsInto(feature, out);
+  return out;
 }
 
 /**
@@ -228,12 +258,9 @@ export function fillMistBillboardsInto(
       const rightU = f.flowDirS;
       const ds = v.lipMinusCamS + f.flowDirS * localForward + rightS * localAcross;
       const du = v.lipMinusCamU + f.flowDirU * localForward + rightU * localAcross;
-      const [cx, cy, cz] = cylinderCamRelPos(ds, du, localH, camH, radiusM);
 
       const o = count * MIST_BILLBOARD_INSTANCE_FLOATS;
-      out[o] = cx;
-      out[o + 1] = cy;
-      out[o + 2] = cz;
+      writeCylinderCamRelPos(ds, du, localH, camH, radiusM, out, o);
       out[o + 3] = puffRadius;
       out[o + 4] = baseOpacity * lifeAlpha * effWeight;
       out[o + 5] = isRim ? 1 : 0;
@@ -270,34 +297,31 @@ export function fillMistVolumesInto(
       continue;
     }
     const f = v.feature;
-    const bounds = computeMistVolumeBounds(f);
-    const ds = v.lipMinusCamS + f.flowDirS * bounds.centerOffsetForwardM;
-    const du = v.lipMinusCamU + f.flowDirU * bounds.centerOffsetForwardM;
-    const [cx, cy, cz] = cylinderCamRelPos(ds, du, bounds.centerH, camH, radiusM);
+    writeMistVolumeBoundsInto(f, scratchBounds);
+    const ds = v.lipMinusCamS + f.flowDirS * scratchBounds.centerOffsetForwardM;
+    const du = v.lipMinusCamU + f.flowDirU * scratchBounds.centerOffsetForwardM;
     const theta = ds / Math.max(1000, radiusM);
     const cosT = Math.cos(theta);
     const sinT = Math.sin(theta);
 
     const o = count * MIST_VOLUME_INSTANCE_FLOATS;
     // vec4 centerAndDist: xyz camera-relative center (m), w center distanceM
-    out[o] = cx;
-    out[o + 1] = cy;
-    out[o + 2] = cz;
+    writeCylinderCamRelPos(ds, du, scratchBounds.centerH, camH, radiusM, out, o);
     out[o + 3] = v.distanceM;
     // vec4 halfExtentsAndSoft: across (m), forward (m), vertical (m), softDepthM
-    out[o + 4] = bounds.halfAcrossM;
-    out[o + 5] = bounds.halfForwardM;
-    out[o + 6] = bounds.halfVerticalM;
-    out[o + 7] = bounds.softDepthM;
+    out[o + 4] = scratchBounds.halfAcrossM;
+    out[o + 5] = scratchBounds.halfForwardM;
+    out[o + 6] = scratchBounds.halfVerticalM;
+    out[o + 7] = scratchBounds.softDepthM;
     // vec4 flowAndDensity: flowDirS, flowDirU, density * opacity * volumeWeight, isRimCascade
     out[o + 8] = f.flowDirS;
     out[o + 9] = f.flowDirU;
-    out[o + 10] = bounds.density * v.opacityScale * v.volumeWeight;
+    out[o + 10] = scratchBounds.density * v.opacityScale * v.volumeWeight;
     out[o + 11] = f.kind === 'rimCascade' ? 1 : 0;
     // vec4 cylAndSteps: cosTheta, sinTheta, raySteps, dropM
     out[o + 12] = cosT;
     out[o + 13] = sinT;
-    out[o + 14] = bounds.steps;
+    out[o + 14] = scratchBounds.steps;
     out[o + 15] = f.dropM;
     count++;
   }
