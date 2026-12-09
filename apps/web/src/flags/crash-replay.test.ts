@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
-import crashReplayFlag, { attachCrashReplay, isDevOrPreviewHost } from './crash-replay.ts';
+import { attachCrashReplay, isDevOrPreviewHost } from '../crash-replay/boot.ts';
+import crashReplayFlag from './crash-replay.ts';
 
 function makeFakeApp(opts: { dev: boolean; telemetry: boolean }) {
   const sent: unknown[] = [];

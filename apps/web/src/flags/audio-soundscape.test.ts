@@ -191,7 +191,12 @@ describe('audio-soundscape flag math and lifecycle', () => {
   });
 
   it('starts AudioContext strictly on the first user gesture while feeding captions cleanly and cleans up on dispose', async () => {
-    await Promise.all([import('@arcward/audio'), import('@arcward/light'), import('@arcward/ui')]);
+    await Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/ui'),
+      import('../audio/soundscape-boot.ts'),
+    ]);
     vi.useFakeTimers();
     const { win, docEvents, contexts } = fakeEnv();
     const spec = fakeSpec({ widthM: 40_000 });
@@ -222,7 +227,12 @@ describe('audio-soundscape flag math and lifecycle', () => {
   });
 
   it('resets cue hysteresis and unsubscribes cleanly on app.onRingChange (#940)', async () => {
-    await Promise.all([import('@arcward/audio'), import('@arcward/light'), import('@arcward/ui')]);
+    await Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/ui'),
+      import('../audio/soundscape-boot.ts'),
+    ]);
     vi.useFakeTimers();
     const { docEvents } = fakeEnv();
     const specA = fakeSpec({ widthM: 40_000 });
@@ -267,7 +277,12 @@ describe('audio-soundscape flag math and lifecycle', () => {
   });
 
   it('forwards world-probe spatial acoustics, craft slipstream, and true surface airDensity + setMotion (#1131, #1132)', async () => {
-    await Promise.all([import('@arcward/audio'), import('@arcward/light'), import('@arcward/ui')]);
+    await Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/ui'),
+      import('../audio/soundscape-boot.ts'),
+    ]);
     const spec = fakeSpec({ widthM: 40_000 });
     const lightDay = {
       sunDirLocal: [0, 0, 1] as [number, number, number],

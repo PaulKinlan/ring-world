@@ -4,7 +4,6 @@ import { absS, type DebugHop, deltaPosS, fromAbsS, PROTOCOL_VERSION } from '@arc
 import { dayFractionAt, dayLengthS, ringSpectacles, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
-import { MAX_SPEED_LOG10, MIN_SPEED_LOG10, NOTCHES_PER_DECADE } from '@arcward/sim';
 import type { DebugHopKind } from '@arcward/ui';
 import { DEFAULT_START_DAY_FRACTION } from '../app.ts';
 import { craftUiApi, subscribeCraftTelemetry } from '../craft/bridge.ts';
@@ -18,6 +17,10 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 import { addressFromView, placeFromAddress } from '../world.ts';
 
 const FRESH_NAV_KEY = 'arcward.ui.freshNav';
+/** Matches `MIN_SPEED_LOG10`, `MAX_SPEED_LOG10`, and `NOTCHES_PER_DECADE` in `@arcward/sim` (`packages/sim/src/fly/fly.ts`), inlined to keep `@arcward/sim` and `@arcward/worldgen` off the cold-boot main thread. */
+export const UI_MIN_SPEED_LOG10 = 0;
+export const UI_MAX_SPEED_LOG10 = 6;
+export const UI_NOTCHES_PER_DECADE = 4;
 
 let pendingArrival: 'fresh' | 'shared' | undefined;
 
@@ -204,13 +207,13 @@ const flag: FeatureFlag = {
             },
             setFlySpeedLog10(log10) {
               if (!Number.isFinite(log10)) return;
-              const clamped = Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, log10));
+              const clamped = Math.min(UI_MAX_SPEED_LOG10, Math.max(UI_MIN_SPEED_LOG10, log10));
               app.sim?.send({ v: PROTOCOL_VERSION, type: 'setFlySpeed', speedLog10: clamped });
               ui.update({ flySpeedLog10: clamped });
             },
             adjustFlySpeedDecade(delta) {
               if (!Number.isFinite(delta)) return;
-              app.adjustSpeed(delta * NOTCHES_PER_DECADE);
+              app.adjustSpeed(delta * UI_NOTCHES_PER_DECADE);
             },
             debugHop(kind) {
               const hop = toDebugHop(kind);
