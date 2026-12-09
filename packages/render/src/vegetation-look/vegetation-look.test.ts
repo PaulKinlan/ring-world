@@ -545,4 +545,16 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
     );
     expect(VEGETATION_PREVIEW_WGSL).toContain('if (a <= 1e-12 || disc <= 0.0)');
   });
+
+  it('preserves Metal 3 WGSL optimization invariants and safe inverseSqrt clamps', () => {
+    expect(FOLIAGE_WGSL).toContain('if (microFade > 0.0)');
+    expect(FOLIAGE_WGSL).toContain('inverseSqrt(max(1.1225 + 0.7 * ndotl, 1e-10))');
+    expect(FOLIAGE_WGSL).toContain('inverseSqrt(max(hLen2, 1e-10))');
+    expect(FOLIAGE_WGSL).not.toContain('inverseSqrt(bLen2)');
+    expect(FOLIAGE_WGSL).not.toContain('inverseSqrt(hLen2)');
+    expect(WIND_WGSL).toContain('fn windHash2Mixed(');
+    expect(WIND_WGSL).toContain('fn windWrapPeriod4(');
+    expect(VEGETATION_PREVIEW_WGSL).toContain('if (useBacklit)');
+    expect(VEGETATION_PREVIEW_WGSL).toContain('if (nearMask > 0.0)');
+  });
 });

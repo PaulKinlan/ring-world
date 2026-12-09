@@ -112,7 +112,6 @@ fn foliageClumpDetail(
 
   let q = detailPos * 0.85;
   let clump = foliageClumpField(q);
-  let micro = foliageNoise3(detailPos * 3.4 + vec3<f32>(3.1, 17.9, 23.3));
 
   let eps = 0.25;
   let gx = foliageClumpField(q + vec3<f32>(eps, 0.0, 0.0)) - clump;
@@ -121,7 +120,11 @@ fn foliageClumpDetail(
   let perturbedN = foliageSafeNormalize(nBase - vec3<f32>(gx, gy, gz) * (0.48 * detailFade / eps), nBase);
 
   let macroGain = mix(1.0, 0.64 + 0.72 * clump, detailFade);
-  let microGain = mix(1.0, 0.86 + 0.28 * micro, microFade);
+  var microGain = 1.0;
+  if (microFade > 0.0) {
+    let micro = foliageNoise3(detailPos * 3.4 + vec3<f32>(3.1, 17.9, 23.3));
+    microGain = mix(1.0, 0.86 + 0.28 * micro, microFade);
+  }
   // Brighten protruding outer lobe tips slightly with a saturated warm-lifted hue shift.
   let tipMask = smoothstep(0.60, 0.84, clump) * detailFade * (0.24 + 0.14 * clamp(tint, 0.0, 1.0));
   let tipTint = max(safeAlb * vec3<f32>(1.32, 1.24, 1.08) + vec3<f32>(0.03, 0.02, 0.005), safeAlb);
@@ -142,11 +145,11 @@ fn foliageClumpDetail(
 // glow naturally without crushing any dominant channel.
 fn foliageTransmissionTint(albedo: vec3<f32>) -> vec3<f32> {
   let safeAlb = max(albedo, vec3<f32>(0.0));
-  let luma = max(dot(safeAlb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+  let invLuma = 1.0 / max(dot(safeAlb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
   // Mild chroma enrichment mimics Beer-Lambert double-pass filtering inside thin leaves.
-  let enriched = safeAlb * (safeAlb / luma);
-  let filtered = mix(safeAlb, min(enriched, safeAlb * 2.1), 0.42);
-  let warmth = clamp((safeAlb.r + safeAlb.g * 0.8 - safeAlb.b * 1.4) / max(safeAlb.r + safeAlb.g + safeAlb.b, 1e-4), 0.0, 1.0);
+  let filtered = safeAlb * (0.58 + 0.42 * min(safeAlb * invLuma, vec3<f32>(2.1)));
+  let invSum = 1.0 / max(safeAlb.r + safeAlb.g + safeAlb.b, 1e-4);
+  let warmth = clamp((safeAlb.r + safeAlb.g * 0.8 - safeAlb.b * 1.4) * invSum, 0.0, 1.0);
   let shift = mix(vec3<f32>(0.96, 1.06, 1.02), vec3<f32>(1.14, 0.92, 0.56), warmth);
   return filtered * shift;
 }
@@ -181,9 +184,10 @@ fn shadeFoliage(
   let V = foliageSafeNormalize(viewDir, vec3<f32>(1.0, 0.0, 0.0));
   let L = foliageSafeNormalize(sunDir, vec3<f32>(0.0, 0.0, 1.0));
   var N = foliageSafeNormalize(normal, vec3<f32>(0.0, 0.0, 1.0));
-  let ndotv = dot(N, V);
-  if (ndotv < 0.0) {
-    N = foliageSafeNormalize(N - 1.4 * ndotv * V, -N);
+  var curNdotv = dot(N, V);
+  if (curNdotv < 0.0) {
+    N = foliageSafeNormalize(N - 1.4 * curNdotv * V, -N);
+    curNdotv = dot(N, V);
   }
 
   let safeAlb = max(albedo, vec3<f32>(0.0));
@@ -191,37 +195,42 @@ fn shadeFoliage(
   let clampNdotl = max(ndotl, 0.0);
 
   // Soft wrap diffuse contribution around the foliage terminator beyond clamped Lambertian.
-  let wrapDiffuse = max(ndotl + 0.48, 0.0) / 1.48;
+  let wrapDiffuse = max(ndotl + 0.48, 0.0) * (1.0 / 1.48);
   let wrapLift = max(wrapDiffuse - clampNdotl, 0.0) * (0.58 * trans);
 
-  // Normal-distorted forward subsurface peak (into-the-star glow) + broad reverse-side transmission.
-  let backVec = foliageSafeNormalize(L + N * 0.35, L);
-  let vDotBack = clamp(dot(V, -backVec), 0.0, 1.0);
+  // Normal-distorted forward subsurface peak (into-the-star glow) without forming L + N*0.35 in 3D:
+  // since |L|=1 and |N|=1, |L + 0.35*N|^2 == 1.1225 + 0.7 * dot(N, L) >= 0.4225.
+  let vDotL = dot(V, L);
+  let vNegDotB = -(vDotL + 0.35 * curNdotv);
   var backTerm = 0.0;
-  if (vDotBack > 0.0) {
-    backTerm = vDotBack * vDotBack * vDotBack * 1.45 + vDotBack * sqrt(vDotBack) * 0.22;
+  if (vNegDotB > 0.0) {
+    let vDotBack = min(vNegDotB * inverseSqrt(max(1.1225 + 0.7 * ndotl, 1e-10)), 1.0);
+    backTerm = vDotBack * (vDotBack * vDotBack * 1.45 + sqrt(vDotBack) * 0.22);
   }
-  let revWrap = max(dot(-N, L) + 0.40, 0.0) * (1.0 / 1.40);
+  let revWrap = max(0.40 - ndotl, 0.0) * (1.0 / 1.40);
   let transColor = foliageTransmissionTint(safeAlb);
   // Thin backlit fringes pick up the brightest glow; dense canopies keep grounded shadow masses.
   let transAmount = trans * (0.45 + 0.55 * trans);
   let scatter = transColor * ((backTerm + revWrap * 0.34) * transAmount);
 
-  // Subtle grazing waxy cuticle highlight on lit foliage faces (smoothstep(-0.08, 0.28, ndotl) == 0 below -0.08).
-  var sheen = vec3<f32>(0.0);
+  // Subtle grazing waxy cuticle highlight on lit foliage faces using |L + V|^2 == 2 + 2 * dot(V, L).
+  var sheen = 0.0;
   if (ndotl > -0.08) {
-    let halfVec = foliageSafeNormalize(L + V, N);
-    let ndoth = clamp(dot(N, halfVec), 0.0, 1.0);
-    let h2 = ndoth * ndoth;
-    let h4 = h2 * h2;
-    let h16 = h4 * h4 * h4 * h4;
-    let omv = 1.0 - clamp(dot(N, V), 0.0, 1.0);
-    let fresnel = omv * omv * omv;
-    let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);
-    sheen = vec3<f32>(h16 * 0.08 * trans * sheenMask);
+    let hLen2 = 2.0 + 2.0 * vDotL;
+    let nDotHVec = ndotl + curNdotv;
+    if (hLen2 <= 1e-10 || nDotHVec > 0.0) {
+      let ndoth = select(1.0, min(nDotHVec * inverseSqrt(max(hLen2, 1e-10)), 1.0), hLen2 > 1e-10);
+      let h2 = ndoth * ndoth;
+      let h4 = h2 * h2;
+      let h16 = h4 * h4 * h4 * h4;
+      let omv = 1.0 - clamp(curNdotv, 0.0, 1.0);
+      let fresnel = omv * omv * omv;
+      let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);
+      sheen = h16 * 0.08 * trans * sheenMask;
+    }
   }
 
-  let added = (safeAlb * wrapLift + scatter + sheen) * (safeSun * vis * (2.2 * FOLIAGE_INV_PI));
+  let added = (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI)));
   return safeBase + added;
 }
 
