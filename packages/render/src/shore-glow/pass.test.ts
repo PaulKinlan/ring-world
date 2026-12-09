@@ -13,6 +13,7 @@ import {
   shouldSkipShoreGlow,
 } from './model.ts';
 import createShoreGlowPass, {
+  buildShoreGlowShaderWgsl,
   flag,
   SHORE_GLOW_PASS_ORDER,
   SHORE_GLOW_SHADER_WGSL,
@@ -272,6 +273,67 @@ describe('ShoreGlowPass lifecycle, coalescing, and WGSL safety (Node mock GPU)',
       expect(passEnded).toBe(2);
 
       pass.destroy();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+
+  it('conditionally enables shader-f16 with pure-f32 fallback and zero pow/derivatives', async () => {
+    const wgslF32 = buildShoreGlowShaderWgsl(false);
+    const wgslF16 = buildShoreGlowShaderWgsl(true);
+    expect(wgslF32).toBe(SHORE_GLOW_SHADER_WGSL);
+    expect(wgslF32).not.toContain('enable f16;');
+    expect(wgslF32).toContain('alias sf16 = f32;');
+    expect(wgslF32).toContain('alias svec3 = vec3<f32>;');
+    expect(wgslF16.startsWith('enable f16;\n')).toBe(true);
+    expect(wgslF16).toContain('alias sf16 = f16;');
+    expect(wgslF16).toContain('alias svec3 = vec3<f16>;');
+    expect(wgslF16).not.toMatch(/\bpow\s*\(/);
+    expect(wgslF16).not.toContain('dpdx(');
+    expect(wgslF16).not.toContain('dpdy(');
+    expect(wgslF16).not.toContain('fwidth(');
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8 };
+    try {
+      const makeDevice = (hasF16: boolean) => {
+        const codes: string[] = [];
+        const device = {
+          features: new Set<string>(hasF16 ? ['shader-f16'] : []),
+          createShaderModule: (desc: { code: string }) => {
+            codes.push(desc.code);
+            return {} as GPUShaderModule;
+          },
+          createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+          createPipelineLayout: () => ({}) as GPUPipelineLayout,
+          createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+          createRenderPipelineAsync: () => Promise.resolve({} as GPURenderPipeline),
+          createBindGroup: () => ({}) as GPUBindGroup,
+          queue: { writeBuffer: () => {} },
+        } as unknown as GPUDevice;
+        return { device, codes };
+      };
+
+      const ring = makeSpec();
+      const f32Gpu = makeDevice(false);
+      const passF32 = createShoreGlowPass();
+      await passF32.init(f32Gpu.device, ring);
+      expect(f32Gpu.codes[0]).toBe(SHORE_GLOW_SHADER_WGSL);
+      expect(f32Gpu.codes[0]).not.toContain('enable f16;');
+      passF32.destroy();
+
+      const f16Gpu = makeDevice(true);
+      const passF16 = createShoreGlowPass();
+      await passF16.init(f16Gpu.device, ring);
+      expect(f16Gpu.codes[0]?.startsWith('enable f16;\n')).toBe(true);
+      expect(f16Gpu.codes[0]).toContain('alias sf16 = f16;');
+      passF16.destroy();
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;
       else g.GPUShaderStage = prevStage;

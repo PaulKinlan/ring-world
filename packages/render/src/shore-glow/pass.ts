@@ -40,12 +40,32 @@ import {
 /** Feature flag gating this pass (`?flags=shore-glow`). */
 export const flag = SHORE_GLOW_FLAG;
 
-/** Full composed WGSL source for `ShoreGlowPass`. */
+const SHORE_GLOW_F32_ALIASES =
+  'alias sf16 = f32;\nalias svec2 = vec2<f32>;\nalias svec3 = vec3<f32>;';
+const SHORE_GLOW_F16_ALIASES =
+  'alias sf16 = f16;\nalias svec2 = vec2<f16>;\nalias svec3 = vec3<f16>;';
+
+/** Full composed WGSL source (pure-`f32` default) for `ShoreGlowPass`. */
 export const SHORE_GLOW_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
   DEPTH_RECONSTRUCT_WGSL,
   shoreGlowBodyWgsl,
 );
+
+/** Builds the shore-glow shader WGSL, enabling `shader-f16` when supported by the GPU device. */
+export function buildShoreGlowShaderWgsl(useF16: boolean): string {
+  if (!useF16) return SHORE_GLOW_SHADER_WGSL;
+  return `enable f16;\n${SHORE_GLOW_SHADER_WGSL.replace(SHORE_GLOW_F32_ALIASES, SHORE_GLOW_F16_ALIASES)}`;
+}
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device cleanup errors during teardown.
+  }
+}
 
 export { SHORE_GLOW_PASS_ORDER };
 
@@ -67,10 +87,24 @@ export class ShoreGlowPass implements RenderPass {
   #reducedMotion = false;
   #explicitTimeS: number | null = null;
   #debugOverride: ShoreGlowDebugOverride | null = null;
+  #destroyed = false;
 
   readonly #uniforms = new Float32Array(SHORE_GLOW_UNIFORM_FLOATS);
   readonly #scratchLight = createLightSample();
   readonly #accentRGB: [number, number, number] = [0.06, 0.88, 0.96];
+  readonly #uniformInput = {
+    camAbsS: 0,
+    camU: 0,
+    camH: 0,
+    animTimeS: 0,
+    nightStrength: 0,
+    accentRGB: [0.06, 0.88, 0.96] as [number, number, number],
+    windS: 2.0,
+    windU: 0.5,
+    radiusM: 100_000,
+    seedUnit: 0.5,
+    reducedMotion: false,
+  };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -87,6 +121,7 @@ export class ShoreGlowPass implements RenderPass {
 
   constructor(opts: ShoreGlowOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#uniformInput.accentRGB = this.#accentRGB;
     this.#passDesc = {
       label: 'shore-glow',
       colorAttachments: [this.#colorAttachment],
@@ -113,58 +148,73 @@ export class ShoreGlowPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
+    this.#destroyed = false;
     this.#ring = ring;
     this.#seedUnit = shoreGlowSeedUnit(ring.seed);
     shoreGlowHueAccent(this.#seedUnit, this.#accentRGB);
 
-    const module = device.createShaderModule({
-      label: 'shore-glow',
-      code: SHORE_GLOW_SHADER_WGSL,
-    });
-    const layout = device.createBindGroupLayout({
-      label: 'shore-glow',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
-      ],
-    });
-    const desc: GPURenderPipelineDescriptor = {
-      label: 'shore-glow',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const useF16 = device.features?.has('shader-f16') ?? false;
+      const module = device.createShaderModule({
+        label: 'shore-glow',
+        code: buildShoreGlowShaderWgsl(useF16),
+      });
+      const layout = device.createBindGroupLayout({
+        label: 'shore-glow',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    };
+      });
+      const desc: GPURenderPipelineDescriptor = {
+        label: 'shore-glow',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
 
-    const pipes = await createSharedColorPipelines(device, desc, () => token !== this.#initToken);
-    if (!pipes) {
-      return;
+      const pipes = await createSharedColorPipelines(
+        device,
+        desc,
+        () => token !== this.#initToken || this.#destroyed,
+      );
+      if (!pipes || token !== this.#initToken || this.#destroyed) {
+        return;
+      }
+
+      paramsBuffer = device.createBuffer({
+        label: 'shore-glow-uniforms',
+        size: SHORE_GLOW_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#paramsBuffer = paramsBuffer;
+      this.#pipeline = pipes.depthless;
+      this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    } catch (err) {
+      safeDestroy(paramsBuffer);
+      if (this.#initToken === token) {
+        this.destroy();
+      }
+      throw err;
     }
-
-    const paramsBuffer = device.createBuffer({
-      label: 'shore-glow-uniforms',
-      size: SHORE_GLOW_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-
-    this.#device = device;
-    this.#layout = layout;
-    this.#paramsBuffer = paramsBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
@@ -181,7 +231,7 @@ export class ShoreGlowPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring ?? ctx.ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) {
+    if (this.#destroyed || !device || !pipeline || !paramsBuffer || !ring) {
       this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
@@ -230,20 +280,25 @@ export class ShoreGlowPass implements RenderPass {
     const rawWindS = (ctx as FrameContext & { windS?: number }).windS;
     const rawWindU = (ctx as FrameContext & { windU?: number }).windU;
 
-    packShoreGlowUniforms(this.#uniforms, {
-      camAbsS,
-      camU,
-      camH,
-      animTimeS,
-      nightStrength,
-      accentRGB: this.#accentRGB,
-      windS: rawWindS !== undefined && Number.isFinite(rawWindS) ? rawWindS : 2.0,
-      windU: rawWindU !== undefined && Number.isFinite(rawWindU) ? rawWindU : 0.5,
-      radiusM: ring.radiusM,
-      seedUnit,
-      reducedMotion: this.#reducedMotion,
-    });
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+    const uIn = this.#uniformInput;
+    uIn.camAbsS = camAbsS;
+    uIn.camU = camU;
+    uIn.camH = camH;
+    uIn.animTimeS = animTimeS;
+    uIn.nightStrength = nightStrength;
+    uIn.windS = rawWindS !== undefined && Number.isFinite(rawWindS) ? rawWindS : 2.0;
+    uIn.windU = rawWindU !== undefined && Number.isFinite(rawWindU) ? rawWindU : 0.5;
+    uIn.radiusM = ring.radiusM;
+    uIn.seedUnit = seedUnit;
+    uIn.reducedMotion = this.#reducedMotion;
+    packShoreGlowUniforms(this.#uniforms, uIn);
+    device.queue.writeBuffer(
+      paramsBuffer,
+      0,
+      this.#uniforms.buffer,
+      this.#uniforms.byteOffset,
+      SHORE_GLOW_UNIFORM_BYTES,
+    );
 
     if (
       !this.#bindGroup ||
@@ -296,15 +351,19 @@ export class ShoreGlowPass implements RenderPass {
       rp.draw(3, 1);
       this.lastDrawn = true;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {
     ++this.#initToken;
-    this.#paramsBuffer?.destroy();
+    this.#destroyed = true;
+    safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
