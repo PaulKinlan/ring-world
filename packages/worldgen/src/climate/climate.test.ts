@@ -16,6 +16,7 @@ import {
   RECHARGE_LENGTH_M,
   ringClimate,
 } from './climate.ts';
+import { tryBuildClimateGridWasm, trySampleClimateWasm } from './wasm/index.ts';
 
 const ctxFor = (name: string, overrides = presets.small) =>
   ringContext(ringSpecFromName(name, overrides).spec);
@@ -267,5 +268,109 @@ describe('climate fields', () => {
     expect(() => climateInto(ctx, Number.NaN, 0, sample)).toThrow(RangeError);
     expect(() => climateInto(ctx, 0.5, Number.POSITIVE_INFINITY, sample)).toThrow(RangeError);
     expect(() => climateInto(ctx, 0.5, 0, sample, Number.NaN)).toThrow(RangeError);
+  });
+
+  it('prevents WASM activeGridRef cross-ring aliasing, validates WASM/march bounds, and guards NaN density/condition (#1842)', () => {
+    // 1. Direct tryBuildClimateGridWasm for ring B must invalidate ring A's activeGridRef cache.
+    const ctxA = ctxFor('climate-alias-a', presets.small);
+    const ctxB = ctxFor('climate-alias-b', presets.small);
+    const gridA = ringClimate(ctxA);
+    const baselineA = climateAt(ctxA, 0.37, 0.25);
+
+    const kDummy = {
+      landKeep: 0.9,
+      seaKeep: 0.9,
+      landMeanK: 0.95,
+      seaMeanK: 0.95,
+      perLength: 1,
+    };
+    const rebuiltB = tryBuildClimateGridWasm(ctxB, gridA.ns, gridA.nu, 1, kDummy, kDummy, 12345);
+    expect(rebuiltB).not.toBeNull();
+    // Sampling ctxA again must reload gridA instead of returning ctxB's overwritten linear memory.
+    const afterB = climateAt(ctxA, 0.37, 0.25);
+    expect(afterB).toEqual(baselineA);
+
+    // 2. Malformed WASM build/sample inputs reject cleanly without trapping.
+    expect(tryBuildClimateGridWasm(ctxA, 256, 1, 1, kDummy, kDummy, 1)).toBeNull();
+    expect(tryBuildClimateGridWasm(ctxA, 12.5, 25, 1, kDummy, kDummy, 1)).toBeNull();
+    const out = createClimateSample();
+    expect(trySampleClimateWasm(gridA, 0, Number.NaN, 0, out)).toBe(false);
+    expect(trySampleClimateWasm(gridA, Number.NaN, 0.2, 0, out)).toBe(false);
+    expect(
+      trySampleClimateWasm(
+        { ...gridA, nu: 1, heightM: new Float32Array(gridA.ns) },
+        0,
+        0.2,
+        0,
+        out,
+      ),
+    ).toBe(false);
+    expect(trySampleClimateWasm({ ...gridA, heightM: new Float32Array(4) }, 0, 0.2, 0, out)).toBe(
+      false,
+    );
+    expect(
+      trySampleClimateWasm({ ...gridA, noiseOctaves: { firstPeriodX: 0 } }, 0, 0.2, 0, out),
+    ).toBe(false);
+    expect(
+      trySampleClimateWasm(
+        { ...gridA, noiseOctaves: { firstPeriodX: 0x4000_0000 } },
+        0,
+        0.2,
+        0,
+        out,
+      ),
+    ).toBe(false);
+
+    // 3. NaN atmosphere.density or artificial.condition must not poison seaLevelTempC to NaN.
+    const baseSpec = ringSpecFromName('climate-nan-spec', presets.small).spec;
+    const nanSpec = {
+      ...baseSpec,
+      atmosphere: { ...baseSpec.atmosphere, density: Number.NaN },
+      light: {
+        kind: 'artificial' as const,
+        artificial: {
+          kind: 'axis-line' as const,
+          dayLengthS: 86_400,
+          phase: 0,
+          condition: Number.NaN,
+        },
+      },
+    };
+    const nanCtx = ringContext(nanSpec);
+    const nanSample = climateAt(nanCtx, 0.4, 0.1);
+    expect(Number.isFinite(nanSample.tempC)).toBe(true);
+    expect(Number.isFinite(nanSample.rainMm)).toBe(true);
+    expect(Number.isFinite(nanSample.wetness)).toBe(true);
+
+    // 4. marchRow / marchAcross reject short output buffers and non-finite waterM / qCentre.
+    const h = new Float32Array([10, 20, 30]);
+    const shortOut = new Float64Array(2);
+    const fullOut = new Float64Array(3);
+    expect(() => marchRow(h, 1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, shortOut)).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      marchRow(h, 1, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, fullOut, shortOut),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchRow(h, 1, Number.NaN, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, fullOut),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchAcross(h, 0.5, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, shortOut),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchAcross(h, Number.NaN, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, fullOut),
+    ).toThrow(RangeError);
+    expect(() =>
+      marchAcross(
+        h,
+        0.5,
+        Number.POSITIVE_INFINITY,
+        20_000,
+        RAINOUT_LENGTH_M,
+        RECHARGE_LENGTH_M,
+        fullOut,
+      ),
+    ).toThrow(RangeError);
   });
 });

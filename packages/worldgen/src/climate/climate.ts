@@ -109,10 +109,15 @@ function ringSeaLevelTemp(ctx: RingContext, paramSeed: number): number {
   const spec = ctx.spec;
   let t = BASE_SEA_LEVEL_TEMP_C + (toUnit(hash2(paramSeed, 1, 0)) * 14 - 6);
   // Built light that is failing gives less heat (condition 1 working, 0 dead).
-  if (spec.light.kind === 'artificial')
-    t -= (1 - clamp(spec.light.artificial.condition, 0, 1)) * 18;
+  if (spec.light.kind === 'artificial') {
+    const cond = Number.isFinite(spec.light.artificial.condition)
+      ? clamp(spec.light.artificial.condition, 0, 1)
+      : 1;
+    t -= (1 - cond) * 18;
+  }
   // Thin air holds less heat (a weak greenhouse); thick air more.
-  t += clamp((spec.atmosphere.density - 1) * 6, -10, 8);
+  const density = Number.isFinite(spec.atmosphere.density) ? spec.atmosphere.density : 1;
+  t += clamp((density - 1) * 6, -10, 8);
   return t;
 }
 
@@ -272,6 +277,19 @@ export function marchRow(
   qIn?: Float64Array,
 ): void {
   if (heights.length === 0) return;
+  if (!Number.isFinite(waterM)) {
+    throw new RangeError(`climate: waterM (${waterM}) must be finite`);
+  }
+  if (out.length < heights.length) {
+    throw new RangeError(
+      `climate: out.length (${out.length}) < heights.length (${heights.length})`,
+    );
+  }
+  if (qIn && qIn.length < heights.length) {
+    throw new RangeError(
+      `climate: qIn.length (${qIn.length}) < heights.length (${heights.length})`,
+    );
+  }
   const k = stepK(cellM, rainoutM, rechargeM);
   marchRowAt(heights, windSign, waterM, k, out, qIn, 0, heights.length);
 }
@@ -326,6 +344,12 @@ export function marchAcross(
 ): void {
   const nu = heights.length;
   if (nu === 0) return;
+  if (!Number.isFinite(qCentre) || !Number.isFinite(waterM)) {
+    throw new RangeError(`climate: qCentre (${qCentre}) and waterM (${waterM}) must be finite`);
+  }
+  if (out.length < nu) {
+    throw new RangeError(`climate: out.length (${out.length}) < heights.length (${nu})`);
+  }
   const c = (nu - 1) >> 1;
   const k = stepK(cellM, rainoutM, rechargeM);
   marchColumnDir(heights, 0, 1, nu, -1, qCentre, waterM, k, out, 1, false);
@@ -447,7 +471,7 @@ function readGrid(g: RingClimate, grid: Float32Array, sNorm: number, uNorm: numb
   const x = sNorm * g.ns;
   const y = (clamp(uNorm, -1, 1) + 1) * 0.5 * (g.nu - 1);
   const i0 = Math.floor(x);
-  const j0 = Math.min(g.nu - 2, Math.floor(y));
+  const j0 = Math.max(0, Math.min(g.nu - 2, Math.floor(y)));
   const fx = x - i0;
   const fy = y - j0;
   const ia = floorMod(i0, g.ns);
