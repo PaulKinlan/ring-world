@@ -397,13 +397,27 @@ describe('apps/web/src/shared-edits', () => {
   it('guards in-flight flushQueue() against concurrent undoLastLocalOp() and setRing() races', async () => {
     const pos: RingPos = { ts0: 0, s: 115, u: 10, h: 4 };
     const resolvers: Array<() => void> = [];
+    const waiters: Array<(resolve: () => void) => void> = [];
 
     const fetchFn = ((_input: RequestInfo | URL, _init?: RequestInit) =>
       new Promise<Response>((resolve) => {
-        resolvers.push(() =>
-          resolve(new Response(JSON.stringify({ ok: true, seq: 99 }), { status: 201 })),
-        );
+        const complete = () =>
+          resolve(new Response(JSON.stringify({ ok: true, seq: 99 }), { status: 201 }));
+        const waiter = waiters.shift();
+        if (waiter) {
+          waiter(complete);
+        } else {
+          resolvers.push(complete);
+        }
       })) as unknown as typeof fetch;
+
+    const nextRequestResolver = (): Promise<() => void> => {
+      const existing = resolvers.shift();
+      if (existing) return Promise.resolve(existing);
+      return new Promise<() => void>((resolve) => {
+        waiters.push(resolve);
+      });
+    };
 
     const client = createSharedEditsClient({
       origin: 'https://arcward.app',
@@ -412,6 +426,7 @@ describe('apps/web/src/shared-edits', () => {
       authorId: 'explorer-1',
       sharedMode: true,
       fetchFn,
+      now: () => 1_000,
       pollIntervalMs: 0,
       doc: null,
       win: null,
@@ -439,11 +454,9 @@ describe('apps/web/src/shared-edits', () => {
       payload: { pos, radiusM: 1.2 },
     });
     // Resolve op-1's stale POST -> must NOT confirm op-1 and must NOT splice op-2!
-    resolvers.shift()?.();
-    // Wait microtask for op-2's POST to start, then resolve op-2
-    await Promise.resolve();
-    await Promise.resolve();
-    resolvers.shift()?.();
+    (await nextRequestResolver())();
+    // Wait deterministically for op-2's POST to arrive in fetchFn, then resolve op-2
+    (await nextRequestResolver())();
     await flush1;
 
     expect(client.activeOps().map((o) => o.clientOpId)).toEqual(['op-2']);
@@ -459,7 +472,7 @@ describe('apps/web/src/shared-edits', () => {
     });
     const flush2 = client.flushQueue();
     client.setRing('velvet-ridge', 262_144, true);
-    resolvers.shift()?.();
+    (await nextRequestResolver())();
     await flush2;
 
     expect(client.activeOps()).toEqual([]);
