@@ -1,0 +1,394 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Env } from '../env.ts';
+import { route } from '../router.ts';
+import { compactChunkSnapshot } from '../shared-edits/store.ts';
+import { startTestWorker, type TestWorker } from '../test/worker.ts';
+import { handleAdmin } from './admin.ts';
+import {
+  type AdminWorldSummaryResponse,
+  handleAdminWorldSummary,
+  handleSharedDirectory,
+  type SharedDirectoryResponse,
+} from './shared-directory.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const sharedWorldSql = readFileSync(
+  join(here, '..', '..', 'migrations', '2026-12-09-shared-world.sql'),
+  'utf8',
+);
+const sharedEditsSql = readFileSync(
+  join(here, '..', '..', 'migrations', '2026-12-09-shared-edits.sql'),
+  'utf8',
+);
+
+function makeSqliteD1(): { db: D1Database; raw: DatabaseSync } {
+  const raw = new DatabaseSync(':memory:');
+  raw.exec(sharedWorldSql);
+  raw.exec(sharedEditsSql);
+
+  const makeStatement = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
+    ({
+      bind(...values: unknown[]) {
+        return makeStatement(sql, values as SQLInputValue[]);
+      },
+      async first<T>() {
+        const row = raw.prepare(sql).get(...params) as T | undefined;
+        return row ?? null;
+      },
+      async all<T>() {
+        const results = raw.prepare(sql).all(...params) as T[];
+        return { results, success: true, meta: { changes: 0 } };
+      },
+      async run() {
+        const info = raw.prepare(sql).run(...params);
+        return { results: [], success: true, meta: { changes: Number(info.changes ?? 0) } };
+      },
+    }) as unknown as D1PreparedStatement;
+
+  const db = {
+    prepare(sql: string) {
+      return makeStatement(sql);
+    },
+  } as unknown as D1Database;
+
+  return { db, raw };
+}
+
+function makeEnv(db?: D1Database, envMode: Env['ENV'] = 'dev'): Env {
+  return {
+    ASSETS: {} as Fetcher,
+    OBS_DB: db as D1Database,
+    ISOLATION_MODE: 'enforce',
+    ENV: envMode,
+  };
+}
+
+describe('Shared-Worlds Directory (/_/w/directory) & Admin World Summary (/admin/api/world/summary)', () => {
+  it('aggregates active /w/ worlds with zero PII, excludes hidden rows, enforces limit/methods, and handles unbound DB', async () => {
+    const { db, raw } = makeSqliteD1();
+    const now = 1_700_000_000_000;
+
+    // Seed amber-hollow: 2 visible world_ops (region 0,0 and 1,0) + 1 visible agent edit in region (0,0) + 1 hidden op
+    raw
+      .prepare(
+        `INSERT INTO world_ops
+           (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'amber-hollow',
+        0,
+        0,
+        'cairn',
+        'place',
+        'c1',
+        'op1',
+        'secret-human-ada',
+        'human',
+        10,
+        now - 10_000,
+        0,
+        '{}',
+      );
+    raw
+      .prepare(
+        `INSERT INTO world_ops
+           (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'amber-hollow',
+        1,
+        0,
+        'echo-stone',
+        'place',
+        'e1',
+        'op2',
+        'secret-human-bob',
+        'human',
+        12,
+        now - 5_000,
+        0,
+        '{}',
+      );
+    raw
+      .prepare(
+        `INSERT INTO world_ops
+           (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'hidden-ring',
+        0,
+        0,
+        'cairn',
+        'place',
+        'c-hidden',
+        'op-hidden',
+        'secret-griefer',
+        'human',
+        15,
+        now - 1_000,
+        1,
+        '{}',
+      );
+
+    raw
+      .prepare(
+        `INSERT INTO shared_edit_ops
+           (ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'amber-hollow',
+        1,
+        0,
+        1,
+        0,
+        0,
+        'build',
+        'place',
+        'wall-1',
+        'ed1',
+        'agent:gemini:builder-7',
+        'agent',
+        20,
+        now - 2_000,
+        0,
+        '{}',
+      );
+
+    // Older ring (>48h old) with 1 human edit only
+    raw
+      .prepare(
+        `INSERT INTO shared_edit_ops
+           (ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'cobalt-arch',
+        2,
+        0,
+        0,
+        0,
+        0,
+        'dig',
+        'carve',
+        'dig-1',
+        'ed2',
+        'secret-human-ada',
+        'human',
+        5,
+        now - 200_000_000,
+        0,
+        '{}',
+      );
+
+    // Compact 1 chunk snapshot on amber-hollow so totalSnapshots === 1
+    await compactChunkSnapshot(
+      db,
+      'amber-hollow',
+      { chunkX: 1, chunkY: 0, chunkZ: 1 },
+      { now: () => now },
+    );
+
+    const devEnv = makeEnv(db, 'dev');
+    const prodEnv = makeEnv(db, 'prod');
+
+    // 1. Public directory returns sorted aggregate counts, ZERO author IDs, and max-age=15
+    const dirRes = await route(new Request('https://arcward.app/_/w/directory?limit=10'), devEnv);
+    expect(dirRes.status).toBe(200);
+    expect(dirRes.headers.get('Cache-Control')).toBe('public, max-age=15');
+    const dirText = await dirRes.text();
+    expect(dirText).not.toContain('secret-human-ada');
+    expect(dirText).not.toContain('secret-human-bob');
+    expect(dirText).not.toContain('agent:gemini:builder-7');
+    expect(dirText).not.toContain('hidden-ring');
+    const dirJson = JSON.parse(dirText) as SharedDirectoryResponse;
+    expect(dirJson.totalActiveRings).toBe(2);
+    expect(dirJson.worlds).toEqual([
+      {
+        ringKey: 'amber-hollow',
+        worldOpCount: 2,
+        editOpCount: 1,
+        regionCount: 2, // Union of (0,0) and (1,0) — no double-counting!
+        lastActivityMs: now - 2_000,
+        hasAgentActivity: true,
+      },
+      {
+        ringKey: 'cobalt-arch',
+        worldOpCount: 0,
+        editOpCount: 1,
+        regionCount: 1,
+        lastActivityMs: now - 200_000_000,
+        hasAgentActivity: false,
+      },
+    ]);
+
+    // 2. Limit slicing & invalid limit/method rejection & unbound DB graceful empty list
+    const sliced = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory?limit=1'),
+      devEnv,
+    );
+    const slicedJson = (await sliced.json()) as SharedDirectoryResponse;
+    expect(slicedJson.worlds).toHaveLength(1);
+    expect(slicedJson.totalActiveRings).toBe(2);
+
+    expect(
+      (
+        await handleSharedDirectory(
+          new Request('https://arcward.app/_/w/directory?limit=0'),
+          devEnv,
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await handleSharedDirectory(
+          new Request('https://arcward.app/_/w/directory', { method: 'POST' }),
+          devEnv,
+        )
+      ).status,
+    ).toBe(405);
+
+    const unboundRes = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory'),
+      makeEnv(undefined, 'dev'),
+    );
+    expect(unboundRes.status).toBe(200);
+    expect(await unboundRes.json()).toEqual({ worlds: [], totalActiveRings: 0, limit: 20 });
+
+    // 3. Admin summary blocked (404) in prod without Cloudflare Access JWT
+    const unauthed = await handleAdmin(
+      new Request('https://arcward.app/admin/api/world/summary'),
+      prodEnv,
+    );
+    expect(unauthed.status).toBe(404);
+
+    // 4. Admin summary returns exact operational metrics in dev with noindex + no-store
+    const adminRes = await handleAdminWorldSummary(
+      new Request('https://arcward.app/admin/api/world/summary'),
+      devEnv,
+      now,
+    );
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.headers.get('Cache-Control')).toBe('no-store');
+    const summary = (await adminRes.json()) as AdminWorldSummaryResponse;
+    expect(summary.totalWorldOps).toBe(2);
+    expect(summary.totalSharedEdits).toBe(2);
+    expect(summary.totalSnapshots).toBe(1);
+    expect(summary.hiddenOpsCount).toBe(1);
+    expect(summary.activeRings24h).toBe(1); // Only amber-hollow was active in last 24h!
+    expect(summary.actorCounts).toEqual({
+      humanOps: 3,
+      agentOps: 1,
+      distinctHumans: 2,
+      distinctAgents: 1,
+    });
+    expect(summary.topAgents).toEqual([
+      {
+        authorId: 'agent:gemini:builder-7',
+        worldOps: 0,
+        sharedEdits: 1,
+        totalOps: 1,
+        lastActivityMs: now - 2_000,
+      },
+    ]);
+
+    // Full route() dispatches /admin/api/world/summary with X-Robots-Tag: noindex
+    const routedAdmin = await route(
+      new Request('https://arcward.app/admin/api/world/summary'),
+      devEnv,
+    );
+    expect(routedAdmin.status).toBe(200);
+    expect(routedAdmin.headers.get('X-Robots-Tag')).toBe('noindex');
+    expect(routedAdmin.headers.get('Cache-Control')).toBe('no-store');
+  });
+});
+
+describe('Shared-Worlds Directory & Admin Summary live workerd + D1 E2E', () => {
+  let w: TestWorker;
+  beforeAll(async () => {
+    w = await startTestWorker();
+  });
+  afterAll(async () => {
+    await w?.dispose();
+  });
+
+  it('serves live /_/w/directory and /admin/api/world/summary over real D1 in workerd', async () => {
+    // Seed 1 cairn + 1 agent shared edit on amber-hollow
+    const cairnRes = await w.fetch('/_/w/amber-hollow/ops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rs: 0,
+        ru: 0,
+        kind: 'cairn',
+        action: 'place',
+        entityId: 'dir-e2e-cairn',
+        clientOpId: 'dir-e2e-op-1',
+        authorId: 'dir-e2e-human',
+        authorKind: 'human',
+        simTimeS: 5,
+        payload: {
+          cairnKind: 'trail',
+          pos: { ts0: 4, s: 10, u: 10, h: 12 },
+          phrase: { direction: 'spinward', subject: 'overlook', distance: '200m', glyph: 'arch' },
+        },
+      }),
+    });
+    expect(cairnRes.status).toBe(201);
+
+    const editRes = await w.fetch('/_/w/amber-hollow/edits', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'build',
+        action: 'place',
+        entityId: 'dir-e2e-pillar',
+        clientOpId: 'dir-e2e-ed-1',
+        authorId: 'agent:claude:dir-scout',
+        authorKind: 'agent',
+        simTimeS: 8,
+        payload: {
+          pos: { ts0: 5, s: 20, u: 60, h: 10 },
+          partKind: 'pillar',
+          material: 'stone',
+          yawDeg: 0,
+        },
+      }),
+    });
+    expect(editRes.status).toBe(201);
+
+    // 1. Public directory returns amber-hollow with zero author PII & max-age=15
+    const dirRes = await w.fetch('/_/w/directory?limit=5');
+    expect(dirRes.status).toBe(200);
+    expect(dirRes.headers.get('cache-control')).toBe('public, max-age=15');
+    expect(dirRes.headers.get('cross-origin-opener-policy')).toBeTruthy();
+    const dirText = await dirRes.text();
+    expect(dirText).not.toContain('dir-e2e-human');
+    expect(dirText).not.toContain('agent:claude:dir-scout');
+    const dirJson = JSON.parse(dirText) as SharedDirectoryResponse;
+    expect(dirJson.worlds[0]).toMatchObject({
+      ringKey: 'amber-hollow',
+      worldOpCount: 1,
+      editOpCount: 1,
+      hasAgentActivity: true,
+    });
+
+    // 2. Admin world summary returns operational totals + topAgents with noindex
+    const sumRes = await w.fetch('/admin/api/world/summary');
+    expect(sumRes.status).toBe(200);
+    expect(sumRes.headers.get('x-robots-tag')).toBe('noindex');
+    const sumJson = (await sumRes.json()) as AdminWorldSummaryResponse;
+    expect(sumJson.totalWorldOps).toBe(1);
+    expect(sumJson.totalSharedEdits).toBe(1);
+    expect(sumJson.activeRings24h).toBe(1);
+    expect(sumJson.actorCounts).toMatchObject({ humanOps: 1, agentOps: 1 });
+    expect(sumJson.topAgents[0]?.authorId).toBe('agent:claude:dir-scout');
+  });
+});

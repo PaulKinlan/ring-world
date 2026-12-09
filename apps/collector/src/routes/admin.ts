@@ -11,6 +11,7 @@ import {
 import { json, methodNotAllowed } from '../lib/body.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
+import { handleAdminWorldSummary } from './shared-directory.ts';
 import { handleAdminSharedEditsRollback } from './shared-edits.ts';
 import { handleAdminWorldRollback } from './world.ts';
 
@@ -59,6 +60,12 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   } else if (pathname === `${API_PREFIX}/world/rollback-edits`) {
     try {
       res = await handleAdminSharedEditsRollback(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === `${API_PREFIX}/world/summary`) {
+    try {
+      res = await handleAdminWorldSummary(request, env);
     } catch (e) {
       res = json({ error: String(e) }, 500);
     }
