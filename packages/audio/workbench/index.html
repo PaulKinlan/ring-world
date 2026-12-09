@@ -112,6 +112,49 @@
         <input id="biomegain" type="range" min="0" max="2" step="0.05" value="1" />
       </label>
     </fieldset>
+    <fieldset>
+      <legend>M2 Footsteps &amp; Weather audition (#1172, #1189)</legend>
+      <label>Footstep surface material:
+        <select id="step-mat">
+          <option value="grass">grass</option>
+          <option value="sand">sand</option>
+          <option value="rock">rock</option>
+          <option value="snow">snow</option>
+          <option value="water">water</option>
+          <option value="foundation">foundation (scrith)</option>
+          <option value="metal">metal (builder)</option>
+        </select>
+      </label>
+      <label>Footstep intensity: <output id="step-int-out">0.70</output>
+        <input id="step-int" type="range" min="0.1" max="1" step="0.05" value="0.7" />
+      </label>
+      <button id="step-once" type="button">Trigger step (L/R)</button>
+      <button id="step-land" type="button">Trigger landing impact</button>
+      <label>Rain intensity: <output id="rain-out">0.00</output>
+        <input id="rain" type="range" min="0" max="1" step="0.01" value="0" />
+      </label>
+      <button id="thunder-near" type="button">Thunder 0.5 km (1.5 s)</button>
+      <button id="thunder-mid" type="button">Thunder 3 km (8.7 s)</button>
+      <button id="thunder-far" type="button">Thunder 10 km (29.2 s)</button>
+    </fieldset>
+    <fieldset>
+      <legend>M2 UI &amp; Ring-Seeded Earned Stings (#1263)</legend>
+      <label>Ring seed: <output id="sting-palette">lydian 261.6 Hz</output>
+        <input id="sting-seed" type="number" min="0" step="1" value="42" />
+      </label>
+      <label>UI cue gain: <output id="ui-gain-out">0.70</output>
+        <input id="ui-gain" type="range" min="0" max="2" step="0.05" value="0.7" />
+      </label>
+      <label>Earned music gain: <output id="music-gain-out">0.65</output>
+        <input id="music-gain" type="range" min="0" max="2" step="0.05" value="0.65" />
+      </label>
+      <button id="sting-click" type="button">UI click</button>
+      <button id="sting-tick" type="button">Survey tick</button>
+      <button id="sting-wp" type="button">Waypoint lock</button>
+      <button id="sting-disc" type="button">Discovery</button>
+      <button id="sting-dawn" type="button">Dawn</button>
+      <button id="sting-arch" type="button">Arch reveal</button>
+    </fieldset>
     <pre id="stats">Not started.</pre>
     <script type="module" src="./main.ts"></script>
   </body>

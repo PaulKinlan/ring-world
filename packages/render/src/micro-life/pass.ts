@@ -61,6 +61,7 @@ export class MicroLifePass implements RenderPass {
   #boundDepthView: GPUTextureView | null = null;
   #ring: RingSpec | null = null;
   #seedU32 = 1;
+  #initToken = 0;
   #override: MicroLifeDebugOverride | null = null;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
@@ -95,6 +96,7 @@ export class MicroLifePass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
+    const token = ++this.#initToken;
     this.#ring = ring;
     this.#seedU32 = seedToU32(ring.seed);
 
@@ -119,30 +121,38 @@ export class MicroLifePass implements RenderPass {
       size: MICRO_LIFE_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    const pipelineDesc: GPURenderPipelineDescriptor = {
+      label: 'micro-life',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+    };
     let pipeline: GPURenderPipeline;
     try {
-      pipeline = device.createRenderPipeline({
-        label: 'micro-life',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      });
+      pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(pipelineDesc)
+          : device.createRenderPipeline(pipelineDesc);
     } catch (err) {
       paramsBuffer.destroy();
       throw err;
+    }
+    if (this.#initToken !== token) {
+      paramsBuffer.destroy();
+      return;
     }
     this.#device = device;
     this.#layout = layout;
@@ -227,11 +237,18 @@ export class MicroLifePass implements RenderPass {
     // Coalesce only into depthless host passes (e.g. CloudsPass composite) since #bindGroup binds
     // ctx.depthView as texture_depth_2d, avoiding an extra full-res rgba16float TBDR load/store.
     if (shared && !shared.hasDepth) {
-      const w = Number.isFinite(ctx.width) && ctx.width >= 1 ? Math.floor(ctx.width) : 0;
-      const h = Number.isFinite(ctx.height) && ctx.height >= 1 ? Math.floor(ctx.height) : 0;
+      const targets = (ctx as HifiFrameContext).targets;
+      const rawW = targets ? targets.internalWidth : ctx.width;
+      const rawH = targets ? targets.internalHeight : ctx.height;
+      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
-        shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        shared.encoder.setScissorRect(0, 0, w, h);
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, w, h, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, w, h);
+        }
       }
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
@@ -243,14 +260,19 @@ export class MicroLifePass implements RenderPass {
 
     this.#colorAttachment.view = ctx.colorView;
     const rp = ctx.encoder.beginRenderPass(this.#passDesc);
-    rp.setPipeline(pipeline);
-    rp.setBindGroup(0, this.#bindGroup);
-    rp.draw(4, instances);
-    rp.end();
+    try {
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(4, instances);
+    } finally {
+      rp.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    }
     this.lastInstanceCount = instances;
   }
 
   destroy(): void {
+    this.#initToken++;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;

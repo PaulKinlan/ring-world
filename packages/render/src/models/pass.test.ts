@@ -1,240 +1,425 @@
+// Pure-Node lifecycle, TBDR sharedColorPass coalescing, TAA dynamic-resolution viewport/scissor,
+// 2-frame deferred instanceBuffer retirement, and initGen/OOM rollback tests for ModelPass (#1432).
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   type DecodedModel,
   emptyViewState,
-  type FrameContext,
+  MODEL_INSTANCE_FIELD as F,
   MODEL_INSTANCE_STRIDE,
+  type ModelManifest,
+  type RingSpec,
 } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
-import { debugRing } from '../debug/ring.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { skyPresetById } from '../sky/presets.ts';
 import { MODEL_MATERIAL_UNIFORM_BYTES } from './material/index.ts';
-import { MODEL_MATERIAL_GROUP } from './model.wgsl.ts';
+import { MODEL_MATERIAL_GROUP, MODEL_SHADER_WGSL } from './model.wgsl.ts';
 import { ModelPass } from './pass.ts';
 
-// Minimal WebGPU numeric flags so ModelPass.init() runs cleanly under Node tests.
-if (!('GPUBufferUsage' in globalThis)) {
-  Object.assign(globalThis, {
-    GPUBufferUsage: { VERTEX: 32, INDEX: 16, UNIFORM: 64, STORAGE: 128, COPY_DST: 8 },
-    GPUShaderStage: { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 },
-    GPUTextureUsage: {
-      TEXTURE_BINDING: 4,
-      RENDER_ATTACHMENT: 16,
-      COPY_DST: 2,
-      COPY_SRC: 1,
-    },
-  });
-}
+const RING: RingSpec = skyPresetById('tuned').spec;
 
-function makeFakeModel(): DecodedModel {
+function makeUnitTriangleModel(): DecodedModel {
   return {
     positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
     normalsOct: new Int16Array([0, 0, 0, 0, 0, 0]),
-    uvs: new Uint16Array([0, 0, 65535, 0, 0, 65535]),
-    masks: new Uint8Array([0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0]),
+    uvs: new Uint16Array([0, 0, 0, 0, 0, 0]),
+    masks: new Uint8Array(12),
     indices: new Uint16Array([0, 1, 2]),
-    lods: [{ firstIndex: 0, indexCount: 3 }],
+    lods: [
+      { firstIndex: 0, indexCount: 3 },
+      { firstIndex: 0, indexCount: 3 },
+      { firstIndex: 0, indexCount: 3 },
+    ],
     boundsM: { min: [0, 0, 0], max: [1, 1, 0], radius: 1 },
   };
 }
 
-interface FakeBuffer {
-  label?: string;
-  size: number;
-  destroyed: boolean;
-  destroy(): void;
+function packInstances(count: number): Float32Array {
+  const arr = new Float32Array(count * MODEL_INSTANCE_STRIDE);
+  for (let i = 0; i < count; i++) {
+    const o = i * MODEL_INSTANCE_STRIDE;
+    arr[o + F.x] = 20;
+    arr[o + F.y] = 0;
+    arr[o + F.z] = 0;
+    arr[o + F.yaw] = 0;
+    arr[o + F.scale] = 1;
+    arr[o + F.modelIndex] = 0;
+    arr[o + F.tintSeed] = 0.5;
+    arr[o + F.fade] = 1;
+  }
+  return arr;
 }
 
-function makeFakeDevice() {
-  const buffers: FakeBuffer[] = [];
-  const writes: { buffer: FakeBuffer; bytes: Uint8Array }[] = [];
+interface TrackedBuf {
+  label: string;
+  size: number;
+  destroyed: boolean;
+}
+
+function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: boolean }) {
+  const buffers: TrackedBuf[] = [];
+  const writes: Array<{ label: string; bytes: Uint8Array }> = [];
+  const sharedCalls: string[] = [];
+  const boundGroups: number[] = [];
+  const standaloneDescs: GPURenderPassDescriptor[] = [];
+  const pendingPipelines: Array<() => void> = [];
+  let standaloneEnds = 0;
+  let throwOnDraw = false;
+
+  const makeBuf = (desc: GPUBufferDescriptor): GPUBuffer => {
+    const rec: TrackedBuf = { label: desc.label ?? '', size: desc.size, destroyed: false };
+    buffers.push(rec);
+    return {
+      label: rec.label,
+      size: rec.size,
+      destroy: () => {
+        rec.destroyed = true;
+      },
+    } as unknown as GPUBuffer;
+  };
 
   const device = {
-    createBindGroupLayout: () => ({}),
-    createPipelineLayout: () => ({}),
-    createShaderModule: () => ({}),
-    createRenderPipelineAsync: async () => ({}),
-    createSampler: () => ({}),
-    createTexture: () => ({
-      createView: () => ({}),
-      destroy: () => {},
-    }),
-    createBindGroup: (desc: unknown) => ({ desc }),
-    createBuffer: (desc: { label?: string; size: number }) => {
-      const b: FakeBuffer = {
-        label: desc.label,
-        size: desc.size,
-        destroyed: false,
-        destroy() {
-          b.destroyed = true;
-        },
-      };
-      buffers.push(b);
-      return b;
+    createBuffer: (desc: GPUBufferDescriptor) => makeBuf(desc),
+    createTexture: (desc: GPUTextureDescriptor) =>
+      ({
+        label: desc.label ?? '',
+        createView: () => ({ label: `${desc.label ?? ''}.view` }) as unknown as GPUTextureView,
+        destroy: () => {},
+      }) as unknown as GPUTexture,
+    createSampler: () => ({}) as unknown as GPUSampler,
+    createShaderModule: () => ({}) as unknown as GPUShaderModule,
+    createBindGroupLayout: () => ({}) as unknown as GPUBindGroupLayout,
+    createPipelineLayout: () => ({}) as unknown as GPUPipelineLayout,
+    createBindGroup: () => ({}) as unknown as GPUBindGroup,
+    createRenderPipelineAsync: () => {
+      if (opts?.failPipeline) return Promise.reject(new Error('mock pipeline failure'));
+      if (!opts?.deferAsyncPipelines) return Promise.resolve({} as GPURenderPipeline);
+      return new Promise<GPURenderPipeline>((resolve) => {
+        pendingPipelines.push(() => resolve({} as GPURenderPipeline));
+      });
     },
     queue: {
       writeBuffer: (
-        buffer: FakeBuffer,
+        buf: GPUBuffer,
         _offset: number,
         data: ArrayBufferLike | ArrayBufferView,
         dataOffset = 0,
         size?: number,
       ) => {
-        const src = ArrayBuffer.isView(data)
+        const bytes = ArrayBuffer.isView(data)
           ? new Uint8Array(data.buffer, data.byteOffset + dataOffset, size ?? data.byteLength)
           : new Uint8Array(data, dataOffset, size);
-        writes.push({ buffer, bytes: new Uint8Array(src) });
+        writes.push({ label: buf.label ?? '', bytes: new Uint8Array(bytes) });
       },
       writeTexture: () => {},
+      submit: () => {},
     },
   } as unknown as GPUDevice;
 
-  return { device, buffers, writes };
-}
-
-function packInstances(count: number): Float32Array {
-  const out = new Float32Array(count * MODEL_INSTANCE_STRIDE);
-  for (let i = 0; i < count; i++) {
-    out.set([10 + i * 0.01, 0, 0, 0, 1, 0, 0.5, 1], i * MODEL_INSTANCE_STRIDE);
-  }
-  return out;
-}
-
-function makeCtx(device: GPUDevice, frameSeq: number, opts: { throwInDraw?: boolean } = {}) {
-  const seenDescs: GPURenderPassDescriptor[] = [];
-  const boundGroups: number[] = [];
-  let ended = 0;
-
-  const encoder = {
-    beginRenderPass(desc: GPURenderPassDescriptor) {
-      seenDescs.push(desc);
-      return {
-        setBindGroup(index: number) {
-          boundGroups.push(index);
-        },
-        setPipeline() {},
-        setVertexBuffer() {},
-        setIndexBuffer() {},
-        drawIndexed() {
-          if (opts.throwInDraw) throw new Error('simulated draw failure');
-        },
-        end() {
-          ended++;
-        },
-      } as unknown as GPURenderPassEncoder;
+  const sharedEncoder = {
+    setViewport(x: number, y: number, w: number, h: number) {
+      sharedCalls.push(`vp:${x},${y},${w},${h}`);
     },
-  } as unknown as GPUCommandEncoder;
+    setScissorRect(x: number, y: number, w: number, h: number) {
+      sharedCalls.push(`sc:${x},${y},${w},${h}`);
+    },
+    setPipeline() {},
+    setBindGroup(index: number) {
+      boundGroups.push(index);
+    },
+    setVertexBuffer() {},
+    setIndexBuffer() {},
+    drawIndexed() {
+      sharedCalls.push('draw');
+    },
+    end() {
+      sharedCalls.push('end');
+    },
+  } as unknown as GPURenderPassEncoder;
 
-  const view = emptyViewState();
-  view.fovRad = 1.2;
-  const ctx: HifiFrameContext = {
-    device,
-    encoder,
-    colorView: { id: 'color' } as unknown as GPUTextureView,
-    depthView: { id: 'depth' } as unknown as GPUTextureView,
-    frameUniforms: {} as GPUBuffer,
-    view,
-    origin: { absS: 0, u: 0, h: 0 },
-    ring: debugRing(),
-    timeS: 0,
-    quality: 'low',
-    width: 640,
-    height: 360,
-    frameSeq,
+  const makeEncoder = (): GPUCommandEncoder =>
+    ({
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        standaloneDescs.push(desc);
+        return {
+          setPipeline() {},
+          setBindGroup(index: number) {
+            boundGroups.push(index);
+          },
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          drawIndexed() {
+            if (throwOnDraw) throw new Error('simulated model draw throw');
+          },
+          end() {
+            standaloneEnds++;
+          },
+        } as unknown as GPURenderPassEncoder;
+      },
+    }) as unknown as GPUCommandEncoder;
+
+  const frameUniforms = makeBuf({ label: 'frameUniforms', size: 528, usage: 0 });
+  const colorView = { label: 'scene.color' } as unknown as GPUTextureView;
+  const depthView = { label: 'scene.depth' } as unknown as GPUTextureView;
+
+  const makeCtx = (o: {
+    frameSeq: number;
+    prepassRan?: boolean;
+    sharedHasDepth?: boolean;
+    width?: number;
+    height?: number;
+    internalWidth?: number;
+    internalHeight?: number;
+  }): HifiFrameContext => {
+    const w = o.width ?? 1440;
+    const h = o.height ?? 900;
+    return {
+      device,
+      encoder: makeEncoder(),
+      colorView,
+      depthView,
+      frameUniforms,
+      ring: RING,
+      view: { ...emptyViewState(), yaw: 0, pitch: 0, fovRad: 1.0, h: 10 },
+      origin: { absS: 0, u: 0, h: 10 },
+      width: w,
+      height: h,
+      timeS: o.frameSeq,
+      quality: 'high',
+      frameSeq: o.frameSeq,
+      prepassRan: o.prepassRan ?? false,
+      targets:
+        o.internalWidth !== undefined && o.internalHeight !== undefined
+          ? ({
+              internalWidth: o.internalWidth,
+              internalHeight: o.internalHeight,
+              outputWidth: w,
+              outputHeight: h,
+              views: {},
+              textures: {},
+              requestDepthCopy: () => {},
+            } as unknown as HifiFrameContext['targets'])
+          : undefined,
+      sharedColorPass:
+        o.sharedHasDepth !== undefined
+          ? { encoder: sharedEncoder, hasDepth: o.sharedHasDepth }
+          : undefined,
+    };
   };
 
-  return { ctx, seenDescs, boundGroups, getEnded: () => ended };
+  return {
+    device,
+    buffers,
+    writes,
+    boundGroups,
+    sharedCalls,
+    standaloneDescs,
+    makeCtx,
+    flushPipelines() {
+      while (pendingPipelines.length > 0) pendingPipelines.shift()?.();
+    },
+    setThrowOnDraw(v: boolean) {
+      throwOnDraw = v;
+    },
+    getStandaloneEnds() {
+      return standaloneEnds;
+    },
+  };
 }
 
-describe('ModelPass material & lifecycle hygiene (#1434)', () => {
-  it('uploads colour-free material uniforms on init, setRing, and setMaterial (never per frame) and binds group 3', async () => {
-    const { device, buffers, writes } = makeFakeDevice();
-    const ring = debugRing();
-    const pass = new ModelPass({ getModel: () => makeFakeModel() });
-    await pass.init(device, ring);
+describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifecycle (#1432)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+      INDEX: 16,
+      VERTEX: 32,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_SRC: 1,
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      STORAGE_BINDING: 8,
+      RENDER_ATTACHMENT: 16,
+    });
+  });
 
-    const matBuf = buffers.find((b) => b.label === 'models.material');
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('coalesces into depth-attached sharedColorPass with internal TAA dynres viewport/scissor and clears standalone attachment views in try/finally', async () => {
+    const gpu = makeMockGpu();
+    const model = makeUnitTriangleModel();
+    const pass = new ModelPass({ getModel: () => model });
+    await pass.init(gpu.device, RING);
+    pass.setInstances(packInstances(4), 4);
+
+    // 1. prepassRan + sharedColorPass.hasDepth coalesces with 0 beginRenderPass calls and internal targets size.
+    const dynCtx = gpu.makeCtx({
+      frameSeq: 1,
+      prepassRan: true,
+      sharedHasDepth: true,
+      width: 1440,
+      height: 900,
+      internalWidth: 720,
+      internalHeight: 450,
+    });
+    pass.preparePrepass(dynCtx);
+    pass.encode(dynCtx);
+    expect(gpu.standaloneDescs).toHaveLength(0);
+    expect(gpu.sharedCalls[0]).toBe('vp:0,0,720,450');
+    expect(gpu.sharedCalls[1]).toBe('sc:0,0,720,450');
+    expect(gpu.sharedCalls).toContain('draw');
+    expect(gpu.sharedCalls).not.toContain('end');
+
+    // 2. Standalone pass closes cleanly and clears attachment views even when drawing throws.
+    gpu.setThrowOnDraw(true);
+    expect(() =>
+      pass.encode(
+        gpu.makeCtx({
+          frameSeq: 2,
+          prepassRan: false,
+          sharedHasDepth: false,
+        }),
+      ),
+    ).toThrow('simulated model draw throw');
+    expect(gpu.getStandaloneEnds()).toBe(1);
+    const desc = gpu.standaloneDescs[0];
+    const colorAtt = Array.isArray(desc?.colorAttachments) ? desc.colorAttachments[0] : undefined;
+    expect(colorAtt?.view).toBeUndefined();
+    expect(desc?.depthStencilAttachment?.view).toBeUndefined();
+
+    pass.destroy();
+  });
+
+  it('defers old instanceBuffer destruction by 2 frames on capacity growth and drains on destroy', async () => {
+    const gpu = makeMockGpu();
+    const model = makeUnitTriangleModel();
+    const pass = new ModelPass({ getModel: () => model });
+    await pass.init(gpu.device, RING);
+
+    // Frame 1: initial 256-entry instanceBuffer.
+    pass.setInstances(packInstances(10), 10);
+    pass.encode(gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true }));
+    const instBufs1 = gpu.buffers.filter((b) => b.label === 'models.instances');
+    expect(instBufs1).toHaveLength(1);
+    const firstBuf = instBufs1[0];
+    expect(firstBuf?.destroyed).toBe(false);
+
+    // Frame 2: grow beyond 256 entries -> old buffer must NOT be destroyed immediately.
+    pass.setInstances(packInstances(300), 300);
+    pass.encode(gpu.makeCtx({ frameSeq: 2, prepassRan: true, sharedHasDepth: true }));
+    expect(gpu.buffers.filter((b) => b.label === 'models.instances')).toHaveLength(2);
+    expect(firstBuf?.destroyed).toBe(false);
+
+    // Frame 3: 1 frame later -> still alive in Prev queue.
+    pass.encode(gpu.makeCtx({ frameSeq: 3, prepassRan: true, sharedHasDepth: true }));
+    expect(firstBuf?.destroyed).toBe(false);
+
+    // Frame 4: 2 frames later -> retired instanceBuffer is destroyed cleanly.
+    pass.encode(gpu.makeCtx({ frameSeq: 4, prepassRan: true, sharedHasDepth: true }));
+    expect(firstBuf?.destroyed).toBe(true);
+
+    // Grow again and verify destroy() drains queued retired buffer immediately.
+    const secondBuf = gpu.buffers.filter((b) => b.label === 'models.instances')[1];
+    pass.setInstances(packInstances(600), 600);
+    pass.encode(gpu.makeCtx({ frameSeq: 5, prepassRan: true, sharedHasDepth: true }));
+    expect(secondBuf?.destroyed).toBe(false);
+    pass.destroy();
+    expect(secondBuf?.destroyed).toBe(true);
+  });
+
+  it('fences overlapping same-device init() calls via #initGen and cleans up on pipeline rejection', async () => {
+    const gpu = makeMockGpu({ deferAsyncPipelines: true });
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+
+    const p1 = pass.init(gpu.device, RING);
+    const p2 = pass.init(gpu.device, RING);
+    gpu.flushPipelines();
+    await Promise.all([p1, p2]);
+    pass.destroy();
+
+    const failGpu = makeMockGpu({ failPipeline: true });
+    await expect(pass.init(failGpu.device, RING)).rejects.toThrow('mock pipeline failure');
+    expect(failGpu.buffers.filter((b) => b.label === 'models.material')).toHaveLength(0);
+    pass.destroy();
+  });
+
+  it('wires colour-free weathering material at @group(3), updates on init/setRing/setMaterial only, and guards WGSL normalizations (#1434)', async () => {
+    expect(MODEL_SHADER_WGSL).toContain('var<uniform> modelMaterial: ModelMaterial');
+    expect(MODEL_SHADER_WGSL).toContain('inverseSqrt(max(rotLen2, 1e-8))');
+    expect(MODEL_SHADER_WGSL).toContain('inverseSqrt(max(nLen2, 1e-8))');
+    expect(MODEL_SHADER_WGSL).toContain('inverseSqrt(max(sunLen2, 1e-8))');
+    expect(MODEL_SHADER_WGSL).toContain('if (hvLen2 > 1e-8)');
+    expect(MODEL_SHADER_WGSL).toContain('frame.viewport.zw');
+
+    const gpu = makeMockGpu();
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    await pass.init(gpu.device, RING);
+
+    const matBuf = gpu.buffers.find((b) => b.label === 'models.material');
     expect(matBuf).toBeDefined();
     expect(matBuf?.size).toBe(MODEL_MATERIAL_UNIFORM_BYTES);
-    const matWrites = () => writes.filter((w) => w.buffer === matBuf);
-    expect(matWrites().length).toBe(1);
+    const matWrites = () => gpu.writes.filter((w) => w.label === 'models.material');
+    expect(matWrites()).toHaveLength(1);
 
-    pass.setInstances(packInstances(1), 1);
-    const frame1 = makeCtx(device, 1);
-    pass.encode(frame1.ctx as FrameContext);
-    expect(frame1.boundGroups).toContain(MODEL_MATERIAL_GROUP);
-    // Steady-state encode does not re-upload material uniforms.
-    expect(matWrites().length).toBe(1);
+    pass.setInstances(packInstances(2), 2);
+    pass.encode(gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true }));
+    expect(gpu.boundGroups).toContain(MODEL_MATERIAL_GROUP);
+    // Steady-state frames do not re-upload material uniforms.
+    expect(matWrites()).toHaveLength(1);
 
-    pass.setRing({ ...ring, condition: 'wrecked', seed: ring.seed + 1n });
-    expect(matWrites().length).toBe(2);
+    pass.setRing({ ...RING, condition: 'wrecked', seed: RING.seed + 1n });
+    expect(matWrites()).toHaveLength(2);
     expect(matWrites()[1]?.bytes).not.toEqual(matWrites()[0]?.bytes);
 
     pass.setMaterial({ province: 'highland' });
-    expect(matWrites().length).toBe(3);
+    expect(matWrites()).toHaveLength(3);
 
     pass.destroy();
     expect(matBuf?.destroyed).toBe(true);
   });
 
-  it('closes render pass and clears attachment view refs on both normal exit and throw', async () => {
-    const { device } = makeFakeDevice();
-    const pass = new ModelPass({ getModel: () => makeFakeModel() });
-    await pass.init(device, debugRing());
+  it('streams real published .glb models via setManifest() + ModelStore and draws directly from GPU buffers (#1434)', async () => {
+    const repoRoot = resolve(import.meta.dirname, '../../../..');
+    const manifestPath = resolve(repoRoot, 'assets/models/manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as ModelManifest;
+    expect(manifest.models.length).toBeGreaterThan(0);
+
+    let fetchCount = 0;
+    const gpu = makeMockGpu();
+    const pass = new ModelPass();
+    await pass.init(gpu.device, RING);
+    pass.setManifest(manifest, {
+      fetchBytes: async (file) => {
+        fetchCount++;
+        const buf = readFileSync(resolve(repoRoot, 'assets/models', file));
+        return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      },
+    });
     pass.setInstances(packInstances(1), 1);
 
-    // Normal exit (lit depth-write path).
-    const ok = makeCtx(device, 1);
-    pass.encode(ok.ctx as FrameContext);
-    expect(ok.getEnded()).toBe(1);
-    const okDesc = ok.seenDescs[0];
-    expect(okDesc).toBeDefined();
-    expect(
-      (Array.from(okDesc?.colorAttachments ?? [])[0] as GPURenderPassColorAttachment).view,
-    ).toBeUndefined();
-    expect(okDesc?.depthStencilAttachment?.view).toBeUndefined();
+    // Frame 1 triggers a single lazy fetch for model 0; draws 0 while loading.
+    pass.encode(gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true }));
+    expect(fetchCount).toBe(1);
+    expect(pass.stats.drawsLit).toBe(0);
 
-    // Throwing path (equal-depth path).
-    const boom = makeCtx(device, 2, { throwInDraw: true });
-    boom.ctx.prepassRan = true;
-    expect(() => pass.encode(boom.ctx as FrameContext)).toThrow('simulated draw failure');
-    expect(boom.getEnded()).toBe(1);
-    const boomDesc = boom.seenDescs[0];
-    expect(
-      (Array.from(boomDesc?.colorAttachments ?? [])[0] as GPURenderPassColorAttachment).view,
-    ).toBeUndefined();
-    expect(boomDesc?.depthStencilAttachment?.view).toBeUndefined();
+    // Let the async fetch + GLB decode + upload settle.
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Frame 2 draws directly from the resident ModelStore buffers with zero extra fetches.
+    pass.encode(gpu.makeCtx({ frameSeq: 2, prepassRan: true, sharedHasDepth: true }));
+    expect(fetchCount).toBe(1);
+    expect(pass.stats.drawsLit).toBe(1);
+    expect(pass.stats.meshes).toBe(1);
+    expect(pass.meshBytes).toBeGreaterThan(0);
 
     pass.destroy();
-  });
-
-  it('defers old instance-buffer destruction across 2 frames when capacity grows', async () => {
-    const { device, buffers } = makeFakeDevice();
-    const pass = new ModelPass({ getModel: () => makeFakeModel() });
-    await pass.init(device, debugRing());
-
-    // Frame 1: initial buffer (capacity 256).
-    pass.setInstances(packInstances(1), 1);
-    pass.encode(makeCtx(device, 1).ctx as FrameContext);
-    const instBuffers = () => buffers.filter((b) => b.label === 'models.instances');
-    expect(instBuffers().length).toBe(1);
-    const firstBuf = instBuffers()[0] as FakeBuffer;
-    expect(firstBuf.destroyed).toBe(false);
-
-    // Frame 2: grow capacity to 512 — old buffer is retired, NOT immediately destroyed.
-    pass.setInstances(packInstances(300), 300);
-    pass.encode(makeCtx(device, 2).ctx as FrameContext);
-    expect(instBuffers().length).toBe(2);
-    expect(firstBuf.destroyed).toBe(false);
-
-    // Frame 3: moves from retireNow -> retirePrev, still alive during frame 3.
-    pass.encode(makeCtx(device, 3).ctx as FrameContext);
-    expect(firstBuf.destroyed).toBe(false);
-
-    // Frame 4: retired buffer is now destroyed.
-    pass.encode(makeCtx(device, 4).ctx as FrameContext);
-    expect(firstBuf.destroyed).toBe(true);
-
-    pass.destroy();
-    expect(instBuffers().every((b) => b.destroyed)).toBe(true);
+    expect(pass.meshBytes).toBe(0);
   });
 });
