@@ -1,5 +1,6 @@
 // Deterministic TDD unit, DSP invariant, spectral patina, CPU budget, and player lifecycle tests
 // for Procedural Resonance Echo-Stones (`docs/tasks/audio-echo-stones.md`, Refs #193).
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createEchoStonePlayer,
@@ -498,7 +499,7 @@ describe('audio/echo-stones — EchoStoneVoice DSP invariants (#193)', () => {
     }
   });
 
-  it('logs 100-block (128 frames @ 48 kHz) render telemetry cleanly without fixed wall-clock asserts', () => {
+  it('logs 100-block (128 frames @ 48 kHz) render telemetry cleanly with measureBudget', async () => {
     const voice = new EchoStoneVoice(SR);
     const left = new Float32Array(BLOCK);
     const right = new Float32Array(BLOCK);
@@ -516,28 +517,24 @@ describe('audio/echo-stones — EchoStoneVoice DSP invariants (#193)', () => {
       gain: 1,
     };
 
-    // Warm up JIT.
-    voice.trigger('crystal', 'wonder', 42_424, 0.35);
-    for (let i = 0; i < 64; i++) {
-      voice.render(left, right, BLOCK, params, frame);
-    }
-
-    voice.trigger('crystal', 'wonder', 42_424, 0.35);
-    const samplesMs: number[] = [];
-    for (let i = 0; i < 100; i++) {
-      const t0 = performance.now();
-      voice.render(left, right, BLOCK, params, frame);
-      samplesMs.push(performance.now() - t0);
-    }
-    samplesMs.sort((a, b) => a - b);
-    const medianMs = samplesMs[Math.floor(samplesMs.length / 2)] ?? 0;
-    console.info(
-      `[audio-echo-stones] EchoStoneVoice block(128) median=${(medianMs * 1000).toFixed(2)} us (budget 100 us)`,
+    const N = 200;
+    const m = await measureBudget(
+      () => {
+        voice.trigger('crystal', 'wonder', 42_424, 0.35);
+        for (let i = 0; i < N; i++) {
+          voice.render(left, right, BLOCK, params, frame);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
     );
-    // Telemetry-only timing check per #1036 / #114 rule (no single-run performance.now() cap).
-    expect(Number.isFinite(medianMs)).toBe(true);
-    expect(medianMs).toBeGreaterThanOrEqual(0);
-    expect(voice.frames).toBe(164 * BLOCK);
+    const rawUs = (m.ms / N) * 1000;
+    const normMs = m.normalisedMs / N;
+    console.info(
+      `[audio-echo-stones] EchoStoneVoice block(128): raw=${rawUs.toFixed(2)} us, norm=${(normMs * 1000).toFixed(2)} us (runner ${m.runnerFactor.toFixed(2)}x, budget 100 us)`,
+    );
+    // Real budget: < 0.10 ms per 128-frame block; test guard at 10x = 1.0 ms (AGENTS.md rule 9).
+    expect(normMs).toBeLessThan(1.0);
+    expect(voice.frames).toBeGreaterThanOrEqual(N * BLOCK);
   });
 });
 

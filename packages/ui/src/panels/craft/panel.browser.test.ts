@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
@@ -129,7 +130,7 @@ describe('craft panel (#331)', () => {
     expect(calls).toEqual(['suit', 'flycycle']);
   });
 
-  it('meets 200% text scaling, touch targets (>=24px), and fast panel render budget', () => {
+  it('meets 200% text scaling, touch targets (>=24px), and fast panel render budget', async () => {
     const { root, panel, ui } = mountFake({
       initial: fakeState({ craft: craftSample({ boostActive: true }) }),
       setCraftTier: () => {},
@@ -149,16 +150,24 @@ describe('craft panel (#331)', () => {
     }
 
     // Budget: < 0.2 ms/panel (10x CI threshold = 2.0 ms per AGENTS.md Rule 9).
-    const t0 = performance.now();
-    for (let i = 0; i < 20; i++) {
-      ui.update({
-        craft: craftSample({ speedMps: 30 + i, energy: (i % 10) / 10 }),
-      });
-      ui.flush();
-    }
-    const perRenderMs = (performance.now() - t0) / 20;
-    console.info(`craft panel render mean: ${perRenderMs.toFixed(3)} ms (budget 0.200 ms)`);
-    expect(perRenderMs).toBeLessThan(2.0);
+    const n = 20;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          ui.update({
+            craft: craftSample({ speedMps: 30 + i, energy: (i % 10) / 10 }),
+          });
+          ui.flush();
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawMs = m.ms / n;
+    const normMs = m.normalisedMs / n;
+    console.info(
+      `craft panel render: raw=${rawMs.toFixed(3)} ms, norm=${normMs.toFixed(3)} ms (runner ${m.runnerFactor.toFixed(2)}x, budget 0.200 ms)`,
+    );
+    expect(normMs).toBeLessThan(2.0);
   });
 
   it('maintains WCAG AA text contrast (>= 4.5:1) over white and black skies across scrim bounds', () => {

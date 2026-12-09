@@ -4,6 +4,7 @@
 // adaptive scrim luminance (0..1) and `--aw-scale` (0.75..2.0), `prefers-reduced-motion`,
 // `.aw-clean` auto-hide + rAF stop, zero duplicate `aria-live`, and < 0.20 ms frame budget.
 import { emptyViewState, type ViewState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { discoverPanels, mountUi } from '../../mount.ts';
@@ -527,24 +528,26 @@ describe('ui/panels/survey-callouts (Chromium #166)', () => {
 
     dispatchCallouts({ enabled: true, visible: true, pins });
 
-    // Warm up 20 frames, then measure 200 frames of live yaw rotation + forced projection.
-    // Real budget: < 0.20 ms median per frame (telemetry logged; avoids uncalibrated single-run
-    // wall-clock assertions on shared CI runners per #1035 / #1036).
-    const samples: number[] = [];
-    for (let i = 0; i < 220; i++) {
-      pose.yaw = (i * 0.015) % (Math.PI * 2);
-      const t0 = performance.now();
-      ui.update({ ring: { ...makeState().ring } });
-      ui.flush();
-      const dt = performance.now() - t0;
-      if (i >= 20) samples.push(dt);
-    }
-    samples.sort((a, b) => a - b);
-    const medianMs = samples[Math.floor(samples.length * 0.5)] ?? 0;
-    console.info(
-      `[ui-survey-callouts] 3-pin update median=${(medianMs * 1000).toFixed(1)} us (${medianMs.toFixed(4)} ms, budget 0.200 ms)`,
+    // Measure 200 frames of live yaw rotation + forced projection using calibrated measureBudget.
+    // Real budget: < 0.20 ms per frame; CI guard at 10x = 2.0 ms per AGENTS.md rule 9.
+    const N = 200;
+    const ring = makeState().ring;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          pose.yaw = (i * 0.015) % (Math.PI * 2);
+          ui.update({ ring: { ...ring } });
+          ui.flush();
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
     );
-    expect(Number.isFinite(medianMs)).toBe(true);
+    const rawMs = m.ms / N;
+    const normMs = m.normalisedMs / N;
+    console.info(
+      `[ui-survey-callouts] 3-pin update: raw=${(rawMs * 1000).toFixed(1)} us, norm=${(normMs * 1000).toFixed(1)} us (runner ${m.runnerFactor.toFixed(2)}x, budget 200 us)`,
+    );
+    expect(normMs).toBeLessThan(2.0);
     const visibleSlots = [...panelEl.querySelectorAll<HTMLElement>('.aw-sc-pin')].filter(
       (el) => !el.hidden,
     );

@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
@@ -81,7 +82,7 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
     ui.destroy();
   });
 
-  it('meets WCAG 2.2 AA contrast, polite ARIA live region, toggle persistence, reduced motion, CLS=0, and < 0.2 ms update budget', () => {
+  it('meets WCAG 2.2 AA contrast, polite ARIA live region, toggle persistence, reduced motion, CLS=0, and < 0.2 ms update budget', async () => {
     const storage = memoryStorage();
     const { panel, root, ui } = mountFake({
       storage,
@@ -102,28 +103,33 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
     const modePanel = panel('mode');
     const beforeModeRect = modePanel.getBoundingClientRect();
     const beforeRect = el.getBoundingClientRect();
-    const times: number[] = [];
-    for (let i = 0; i < 60; i++) {
-      const t0 = performance.now();
-      document.dispatchEvent(
-        new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
-          detail: {
-            kind: i % 2 === 0 ? 'rim-shear' : 'cave-drips',
-            label: i % 2 === 0 ? 'Rim-wall shear' : 'Water drips echoing',
-            direction: i % 2 === 0 ? 'left' : 'right',
-            tsMs: 10_000 + i * 500,
-          },
-        }),
-      );
-      times.push(performance.now() - t0);
-    }
-    times.sort((a, b) => a - b);
-    const medianMs = times[Math.floor(times.length / 2)] ?? 0;
+    const N = 60;
+    let cueSeq = 0;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          const step = cueSeq++;
+          document.dispatchEvent(
+            new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+              detail: {
+                kind: step % 2 === 0 ? 'rim-shear' : 'cave-drips',
+                label: step % 2 === 0 ? 'Rim-wall shear' : 'Water drips echoing',
+                direction: step % 2 === 0 ? 'left' : 'right',
+                tsMs: 10_000 + step * 500,
+              },
+            }),
+          );
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawMs = m.ms / N;
+    const normMs = m.normalisedMs / N;
     console.info(
-      `[audio-captions bench] DOM cue update median=${medianMs.toFixed(4)} ms (budget < 0.20 ms)`,
+      `[audio-captions bench] DOM cue update: raw=${rawMs.toFixed(4)} ms, norm=${normMs.toFixed(4)} ms (runner ${m.runnerFactor.toFixed(2)}x, budget < 0.20 ms)`,
     );
     // Real budget: < 0.2 ms; CI guard at 10x = 2.0 ms per AGENTS.md rule 9.
-    expect(medianMs).toBeLessThan(2.0);
+    expect(normMs).toBeLessThan(2.0);
 
     const pills = [...el.querySelectorAll<HTMLElement>('.aw-cap-pill')].filter((p) => !p.hidden);
     expect(pills).toHaveLength(2);

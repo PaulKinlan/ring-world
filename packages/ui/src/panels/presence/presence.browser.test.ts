@@ -1,4 +1,5 @@
 import type { ViewState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
 import type { UiApi, UiState } from '../../types.ts';
@@ -199,7 +200,7 @@ describe('ui/panels/presence (Chromium)', () => {
     }
   });
 
-  it('meets < 0.20 ms per update budget across 24 projected clusters (10x CI guard)', () => {
+  it('meets < 0.20 ms per update budget across 24 projected clusters (10x CI guard)', async () => {
     mountPresenceUi({ ts0: 0, s: 0, u: 0, h: 2, yaw: 0, pitch: 0.3 });
     const baseTile = Math.floor((CIRC_M / 64) * 0.08);
     const batch: UiPresenceBeacon[] = Array.from({ length: MAX_PRESENCE_MARKERS }, (_, i) =>
@@ -219,21 +220,28 @@ describe('ui/panels/presence (Chromium)', () => {
     });
 
     const N = 200;
-    const t0 = performance.now();
-    for (let i = 0; i < N; i++) {
-      dispatchPresence({
-        active: true,
-        overlayVisible: true,
-        visibility: 'stealth',
-        filter: 'all',
-        totalExplorers: 24,
-        beacons: batch,
-      });
-    }
-    const avgMs = (performance.now() - t0) / N;
-    console.log(`[sky-arch-beacons-ui] panelUpdate(24)=${avgMs.toFixed(4)} ms (budget 0.200 ms)`);
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          dispatchPresence({
+            active: true,
+            overlayVisible: true,
+            visibility: 'stealth',
+            filter: 'all',
+            totalExplorers: 24,
+            beacons: batch,
+          });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawMs = m.ms / N;
+    const normMs = m.normalisedMs / N;
+    console.log(
+      `[sky-arch-beacons-ui] panelUpdate(24): raw=${rawMs.toFixed(4)} ms, norm=${normMs.toFixed(4)} ms (runner ${m.runnerFactor.toFixed(2)}x, budget 0.200 ms)`,
+    );
     // Real budget: < 0.20 ms; CI guard at 10x = 2.0 ms per AGENTS.md rule 9.
-    expect(avgMs).toBeLessThan(2.0);
+    expect(normMs).toBeLessThan(2.0);
   });
 
   it('prepends .aw-presence-layer behind .aw-area with z-index 0, supports Escape dismiss + focus restore, and guards dialog[open]', () => {

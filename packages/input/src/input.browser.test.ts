@@ -6,6 +6,7 @@ import {
   readInput,
   snapshotViews,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import {
@@ -770,26 +771,17 @@ describe('startInput', () => {
         events.push(new KeyboardEvent(i % 8 === 3 ? 'keydown' : 'keyup', { code: 'KeyW' }));
       } else events.push(new PointerEvent(moveEvent, { movementX: 1, movementY: 1 }));
     }
-    const runs: number[] = [];
-    for (let r = -5; r < 20; r++) {
-      // Short yield between timed rounds prevents one 62-task CI preemption burst from
-      // skewing every sample back-to-back.
-      if (r >= 0) await new Promise((resolve) => setTimeout(resolve, 15));
-      const t0 = performance.now();
-      for (const e of events) (e instanceof KeyboardEvent ? window : target).dispatchEvent(e);
-      if (r >= 0) runs.push(performance.now() - t0); // the first 5 runs warm the JIT
-    }
-    runs.sort((a, b) => a - b);
-    const median = runs[runs.length >> 1] ?? Infinity;
-    const min = runs[0] ?? Infinity;
-    console.log(
-      `[input budget] 1000 events (750 ${moveEvent}, 250 key), median ${median.toFixed(3)} ms, min ${min.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
+    const m = await measureBudget(
+      () => {
+        for (const e of events) (e instanceof KeyboardEvent ? window : target).dispatchEvent(e);
+      },
+      { rounds: 5, warmups: 2, pauseMs: 25 },
     );
-    // The budget is 2 ms. Shared CI runners are several times slower and noisier than a
-    // laptop, so the test fails only at ten times the budget (AGENTS.md rule on timing);
-    // spacing the 20 runs with short yields avoids one CI preemption burst skewing the
-    // median, while the benchmark run holds the real number.
-    expect(median).toBeLessThan(20);
+    console.log(
+      `[input budget] 1000 events (750 ${moveEvent}, 250 key): raw=${m.ms.toFixed(3)} ms, norm=${m.normalisedMs.toFixed(3)} ms (runner ${m.runnerFactor.toFixed(2)}x)`,
+    );
+    // The budget is 2 ms; CI guard at 10x = 20 ms (AGENTS.md rule 9).
+    expect(m.normalisedMs).toBeLessThan(20);
   });
 });
 
@@ -957,22 +949,26 @@ describe('gamepad', () => {
     expect(read().buttons).toBe(0);
   });
 
-  it('meets the budget: a poll of two pads in well under 0.1 ms', () => {
+  it('meets the budget: a poll of two pads in well under 0.1 ms', async () => {
     pads = [pad, fakePad()];
     pad.axes = [0.5, -0.5, 0.3, 0.2];
     const n = 1000;
-    for (let i = 0; i < 100; i++) handle.pollGamepads(i * 16);
-    const t0 = performance.now();
-    for (let i = 0; i < n; i++) {
-      setButton(pad, PAD.a, (i & 1) === 0);
-      handle.pollGamepads(10000 + i * 16);
-    }
-    const per = (performance.now() - t0) / n;
-    console.log(`[input budget] gamepad poll, 2 pads: ${(per * 1000).toFixed(2)} us per poll`);
-    // The budget is 0.1 ms. Shared CI runners are several times slower and noisier than a
-    // laptop, so the test fails only at ten times the budget (AGENTS.md rule on timing);
-    // the benchmark run holds the real number.
-    expect(per).toBeLessThan(1);
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          setButton(pad, PAD.a, (i & 1) === 0);
+          handle.pollGamepads(10000 + i * 16);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawUs = (m.ms / n) * 1000;
+    const normMs = m.normalisedMs / n;
+    console.log(
+      `[input budget] gamepad poll, 2 pads: raw=${rawUs.toFixed(2)} us, norm=${(normMs * 1000).toFixed(2)} us per poll (runner ${m.runnerFactor.toFixed(2)}x)`,
+    );
+    // The budget is 0.1 ms; CI guard at 10x = 1 ms (AGENTS.md rule 9).
+    expect(normMs).toBeLessThan(1);
   });
 
   it('clamps out-of-range options, guards non-finite timestamps, and ignores listener registration after stop() (#740)', () => {

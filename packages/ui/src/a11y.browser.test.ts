@@ -2,6 +2,7 @@
 // (docs/design/30-accessibility.md): semantics, ARIA validity, keyboard reachability,
 // touch target sizes (24x24), contrast over worst-case white & black skies, and scaling.
 import { frameMetric, gpuPassMetric, type ObsRecord, tickMetric } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { UI_CSS } from './style.ts';
@@ -487,7 +488,7 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
     auditOverlay(root, 'fly+hud+atlas-open');
   });
 
-  it('keeps ring-picker Keep view toggle WCAG 2.2 AA compliant across scales and within frame budget (#179)', () => {
+  it('keeps ring-picker Keep view toggle WCAG 2.2 AA compliant across scales and within frame budget (#179)', async () => {
     const { root, ui, panel } = mountFake({
       storage: memoryStorage(),
       switchPreset: () => {},
@@ -504,20 +505,27 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
     auditOverlay(root, 'keep-view-0.75x');
     host.style.removeProperty('--aw-scale');
 
-    const t0 = performance.now();
     const n = 20;
     const base = fakeState();
-    for (let i = 0; i < n; i++) {
-      ui.update({
-        ring: { ...base.ring, ringClass: i % 2 === 0 ? 'class-a' : 'class-b' },
-        dayFraction: (i * 0.05) % 1,
-      });
-      ui.flush();
-    }
-    const perFrameMs = (performance.now() - t0) / n;
-    console.log(`[ui ring-picker keep-view] ${perFrameMs.toFixed(3)} ms/update`);
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          ui.update({
+            ring: { ...base.ring, ringClass: i % 2 === 0 ? 'class-a' : 'class-b' },
+            dayFraction: (i * 0.05) % 1,
+          });
+          ui.flush();
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawMs = m.ms / n;
+    const normMs = m.normalisedMs / n;
+    console.log(
+      `[ui ring-picker keep-view] raw=${rawMs.toFixed(3)} ms, norm=${normMs.toFixed(3)} ms/update (runner ${m.runnerFactor.toFixed(2)}x)`,
+    );
     // Real budget: < 1 ms/frame (and < 0.2 ms/panel); CI asserts 10x per AGENTS.md rule 9.
-    expect(perFrameMs).toBeLessThan(10);
+    expect(normMs).toBeLessThan(10);
   });
 
   it('passes WCAG 2.2 AA contrast at both sceneLuminance: 0 and sceneLuminance: 1 across scales (#166)', () => {

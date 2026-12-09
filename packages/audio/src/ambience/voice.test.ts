@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { type AmbienceParams, emptyAmbienceParams, ringSeedToAudioSeed } from './params.ts';
 import { AmbienceVoice } from './voice.ts';
@@ -164,28 +165,28 @@ describe('AmbienceVoice', () => {
     }
   });
 
-  it('renders a 128-frame stereo quantum well within 10x the 0.15 ms real-time budget', () => {
+  it('renders a 128-frame stereo quantum well within 10x the 0.15 ms real-time budget', async () => {
     const p = emptyAmbienceParams();
     p.waterProximity = 0.7;
     p.waterFlow = 0.4;
     const voice = new AmbienceVoice(RATE, 0x9e3779b9, p);
     const l = new Float32Array(BLOCK);
     const r = new Float32Array(BLOCK);
-    for (let i = 0; i < 200; i++) voice.render(l, r, BLOCK, 600, 18, p);
-    const batches = 11;
     const blocksPerBatch = 1000;
-    const perBlockMs: number[] = [];
-    for (let b = 0; b < batches; b++) {
-      const t0 = performance.now();
-      for (let i = 0; i < blocksPerBatch; i++) voice.render(l, r, BLOCK, 600, 18, p);
-      perBlockMs.push((performance.now() - t0) / blocksPerBatch);
-    }
-    perBlockMs.sort((a, b) => a - b);
-    const medianMs = perBlockMs[Math.floor(batches / 2)] ?? 0;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < blocksPerBatch; i++) voice.render(l, r, BLOCK, 600, 18, p);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawPerBlockMs = m.ms / blocksPerBatch;
+    const normPerBlockMs = m.normalisedMs / blocksPerBatch;
     // Real budget: 0.15 ms per 128-frame stereo quantum at 48 kHz (2.67 ms deadline);
     // test fails only at 10x (AGENTS.md rule 9) to avoid shared-CI wall-clock flakes.
-    console.log(`AmbienceVoice.render 128-frame stereo median: ${medianMs.toFixed(5)} ms`);
-    expect(medianMs).toBeLessThan(0.15 * 10);
+    console.log(
+      `AmbienceVoice.render 128-frame stereo: raw=${rawPerBlockMs.toFixed(5)} ms, norm=${normPerBlockMs.toFixed(5)} ms (runner ${m.runnerFactor.toFixed(2)}x)`,
+    );
+    expect(normPerBlockMs).toBeLessThan(0.15 * 10);
   });
 
   it('guards non-finite sampleRate and invalid or oversized frame counts (#820)', () => {

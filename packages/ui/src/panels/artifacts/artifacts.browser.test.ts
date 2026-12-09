@@ -1,4 +1,5 @@
 import { emptyViewState, type ViewState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
 import { fakeApi, fakeState } from '../../testing.ts';
@@ -296,7 +297,7 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
     }
   });
 
-  it('meets < 0.2 ms panel update budget with 12 projected markers (10x CI guard per AGENTS.md rule 9)', () => {
+  it('meets < 0.2 ms panel update budget with 12 projected markers (10x CI guard per AGENTS.md rule 9)', async () => {
     const artifactsPanel = discoverPanels().find((p) => p.id === 'artifacts');
     expect(artifactsPanel).toBeDefined();
     if (!artifactsPanel) return;
@@ -328,16 +329,21 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
       });
 
       const rounds = 200;
-      const t0 = performance.now();
-      for (let i = 0; i < rounds; i++) {
-        view.yaw = (i % 60) * 0.01;
-        ui.flush();
-      }
-      const perUpdateMs = (performance.now() - t0) / rounds;
-      console.log(
-        `[physical-artifacts-ui] panelUpdate=${perUpdateMs.toFixed(4)} ms (budget 0.200 ms)`,
+      const m = await measureBudget(
+        () => {
+          for (let i = 0; i < rounds; i++) {
+            view.yaw = (i % 60) * 0.01;
+            ui.flush();
+          }
+        },
+        { rounds: 5, warmups: 1, pauseMs: 25 },
       );
-      expect(perUpdateMs).toBeLessThan(2.0);
+      const rawMs = m.ms / rounds;
+      const normMs = m.normalisedMs / rounds;
+      console.log(
+        `[physical-artifacts-ui] panelUpdate: raw=${rawMs.toFixed(4)} ms, norm=${normMs.toFixed(4)} ms (runner ${m.runnerFactor.toFixed(2)}x, budget 0.200 ms)`,
+      );
+      expect(normMs).toBeLessThan(2.0);
     } finally {
       ui.destroy();
     }
