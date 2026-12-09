@@ -6,7 +6,9 @@ import { TextureOutput } from '../frame/output.ts';
 import { SceneTargets } from '../frame/targets.ts';
 import { CascadeShadowPart } from './cascade-part.ts';
 import { ContactShadowPass } from './contact.ts';
+import { CONTACT_SHADOWS_PASS_ORDER, ContactShadowsRenderPass } from './contact-pass.ts';
 import { HeightfieldPart } from './heightfield.ts';
+import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 
@@ -444,5 +446,83 @@ describe('render core GPU lifecycle and target dimension guards', () => {
 
     resources.release();
     expect(textures.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('wires ContactShadowsRenderPass cleanly after prepass, releases on prepass-off/laptop, and rolls back on OOM (#1056)', async () => {
+    const { device, textures } = createFakeDevice();
+    const encoder = createFakeEncoder();
+    const pass = new ContactShadowsRenderPass();
+    expect(pass.name).toBe('contact-shadows');
+    expect(pass.order).toBe(CONTACT_SHADOWS_PASS_ORDER);
+
+    await pass.init(device, smallRing);
+    const resources = pass.resources;
+    expect(resources).not.toBeNull();
+
+    const frameUniforms = {} as GPUBuffer;
+    const depthView = {} as GPUTextureView;
+    const normalView = {} as GPUTextureView;
+    const baseCtx = {
+      device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView,
+      frameUniforms,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 1.7 },
+      ring: smallRing,
+      timeS: 0,
+      quality: 'high' as const,
+      width: 1280,
+      height: 720,
+      prepassRan: false,
+      targets: {
+        internalWidth: 1280,
+        internalHeight: 720,
+        views: { normalRoughness: normalView },
+      },
+    } as unknown as Parameters<ContactShadowsRenderPass['encode']>[0];
+
+    // 1. Without prepassRan, no contact shadow target is allocated and contactInfo.x remains 0.
+    pass.encode(baseCtx);
+    expect(pass.contact?.texture).toBeNull();
+    expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(0);
+
+    // 2. With prepassRan on hero ('high'), allocates target and enables contactInfo.x = 1.
+    pass.encode({ ...baseCtx, prepassRan: true } as typeof baseCtx);
+    const activeTex = pass.contact?.texture as unknown as TrackedTex | null;
+    expect(activeTex).not.toBeNull();
+    expect(activeTex?.width).toBe(1280);
+    expect(activeTex?.height).toBe(720);
+    expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(1);
+
+    // 3. Dropping prepassRan releases the target texture and disables contactInfo.x = 0.
+    pass.encode(baseCtx);
+    expect(activeTex?.destroyed).toBe(true);
+    expect(pass.contact?.texture).toBeNull();
+    expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(0);
+
+    // 4. Re-enabling then switching to laptop ('low') releases target cleanly.
+    pass.encode({ ...baseCtx, prepassRan: true } as typeof baseCtx);
+    const secondTex = pass.contact?.texture as unknown as TrackedTex | null;
+    expect(secondTex).not.toBeNull();
+    pass.encode({ ...baseCtx, prepassRan: true, quality: 'low' } as typeof baseCtx);
+    expect(secondTex?.destroyed).toBe(true);
+    expect(resources?.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(0);
+
+    // 5. Destroy releases all GPU textures and clears ShadowResources.
+    pass.destroy();
+    expect(pass.resources).toBeNull();
+    expect(pass.contact).toBeNull();
+    expect(textures.every((t) => t.destroyed)).toBe(true);
+
+    // 6. OOM during ContactShadowPass constructor rolls back acquired ShadowResources cleanly.
+    // ShadowResources creates 3 textures (noCascades, noHf, white); call #4 is ContactShadowPass fallbackNr.
+    const oom = createFakeDevice({ failTextureOnCall: 4 });
+    const oomPass = new ContactShadowsRenderPass();
+    await expect(oomPass.init(oom.device, smallRing)).rejects.toThrow(/createTexture #4/);
+    expect(oomPass.resources).toBeNull();
+    expect(oom.textures.every((t) => t.destroyed)).toBe(true);
+    expect(oom.buffers.every((b) => b.destroyed)).toBe(true);
   });
 });
