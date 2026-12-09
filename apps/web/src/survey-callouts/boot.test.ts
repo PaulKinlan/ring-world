@@ -1,4 +1,4 @@
-import type { RingPos, SimToMain, SurveyResult } from '@arcward/core';
+import type { RingPos, SimToMain, SurveyResult, ViewState } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
   MAX_SURVEY_CALLOUTS,
@@ -9,7 +9,7 @@ import {
 } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachSurveyCallouts } from './boot.ts';
+import { attachSurveyCallouts, shouldIgnoreSurveyCalloutsHotkey } from './boot.ts';
 
 function createFakeDom() {
   const docTarget = new EventTarget();
@@ -138,6 +138,128 @@ describe('survey-callouts/boot (#166 Part 2)', () => {
 
     // Stop clears dataset key and dispatches disabled payload.
     ctrl.stop();
+    expect(dataset[SURVEY_CALLOUTS_DATASET_KEY]).toBeUndefined();
+    expect(received[received.length - 1]?.enabled).toBe(false);
+  });
+
+  it('guards nullish/non-finite pose & spec, malformed atlas/ring events, hotkey nulls, and isolated stop() throws', () => {
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey(
+        null as unknown as KeyboardEvent,
+        null as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey(
+        { code: 'KeyI', repeat: false, defaultPrevented: false } as unknown as KeyboardEvent,
+        {} as unknown as Document,
+      ),
+    ).toBe(false);
+
+    const { doc, win, dataset, received } = createFakeDom();
+    const spec = ringSpecFromName('guard-ring', { ringClass: 'small' }).spec;
+    let surveyCb: ((m: Extract<SimToMain, { type: 'survey' }>) => void) | undefined;
+    let atlasCb: ((m: Extract<SimToMain, { type: 'atlas' }>) => void) | undefined;
+    let ringCb: ((next: AppRingUpdate) => void) | undefined;
+    let ringDisposed = false;
+    let currentPos: RingPos | null = { ts0: Number.NaN, s: 0, u: 0, h: 10 };
+
+    const app: Pick<App, 'spec' | 'sim' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> = {
+      spec,
+      sim: {
+        on(type: string, cb: (m: never) => void) {
+          if (type === 'survey') {
+            surveyCb = cb as typeof surveyCb;
+            return () => {
+              throw new Error('offSurvey failed');
+            };
+          }
+          if (type === 'atlas') {
+            atlasCb = cb as typeof atlasCb;
+            return () => {
+              throw new Error('offAtlas failed');
+            };
+          }
+          return () => {};
+        },
+      } as unknown as NonNullable<App['sim']>,
+      readLiveView: () =>
+        currentPos
+          ? ({ tick: 1, pos: currentPos, look: [0, 0] } as ReturnType<App['readLiveView']>)
+          : null,
+      readCurrentView: () => null,
+      onRingChange: (cb) => {
+        ringCb = cb;
+        return () => {
+          ringDisposed = true;
+        };
+      },
+    };
+
+    const ctrl = attachSurveyCallouts(app, { doc, win });
+
+    // readView returns false cleanly on NaN pos or null out.
+    const latestReadView = received[received.length - 1]?.readView;
+    expect(latestReadView).toBeTruthy();
+    const out = {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+      yaw: 0,
+      pitch: 0,
+      fovRad: 1,
+      timeS: 0,
+    } as unknown as ViewState;
+    expect(latestReadView?.(out)).toBe(false);
+    expect(latestReadView?.(null as unknown as ViewState)).toBe(false);
+
+    // Malformed atlas message and survey with non-finite pose do not throw or add NaN pins.
+    expect(() =>
+      atlasCb?.({ v: 1, type: 'atlas', snapshot: null } as unknown as Extract<
+        SimToMain,
+        { type: 'atlas' }
+      >),
+    ).not.toThrow();
+    expect(() =>
+      surveyCb?.({
+        v: 1,
+        type: 'survey',
+        kind: 'ground',
+        sector: 's',
+        distanceM: 100,
+        material: 1,
+      }),
+    ).not.toThrow();
+    expect(ctrl.getPins()).toHaveLength(0);
+
+    // Degenerate spec on ring change is ignored without crashing, and null ring update is ignored.
+    expect(() => ringCb?.(null as unknown as AppRingUpdate)).not.toThrow();
+    currentPos = { ts0: 5, s: 0, u: 0, h: 10 };
+    ringCb?.({
+      spec: { ...spec, circumferenceM: 0, radiusM: 0 },
+      address: { ring: spec.name, overrides: {}, flags: [] },
+      spawn: { ts0: 0, s: 0, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 0,
+      mode: 'walk',
+      fromClass: 'small',
+      toClass: 'small',
+      keepView: false,
+    });
+    surveyCb?.({
+      v: 1,
+      type: 'survey',
+      kind: 'ground',
+      sector: 'bad',
+      distanceM: 100,
+      material: 1,
+    });
+    expect(ctrl.getPins()).toHaveLength(0);
+
+    // Throwing offSurvey / offAtlas in stop() still runs offRing, deletes dataset key, and dispatches disabled.
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(ringDisposed).toBe(true);
     expect(dataset[SURVEY_CALLOUTS_DATASET_KEY]).toBeUndefined();
     expect(received[received.length - 1]?.enabled).toBe(false);
   });
