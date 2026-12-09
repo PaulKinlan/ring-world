@@ -85,6 +85,11 @@ describe('OG ring name moderation & metadata (#175)', () => {
     expect(unverified.description).toContain('Shared world');
     expect(unverified.description).not.toContain('secret');
     expect(unverified.canonicalUrl).toBe('https://arcward.app/');
+
+    const bogusClass = buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=nonexistent'));
+    expect(bogusClass.title).toBe('amber-hollow — Tuned Ring · Arcward');
+    expect(bogusClass.description).toContain('Tuned Ring');
+    expect(bogusClass.imageUrl).toContain('c=tuned');
   });
 
   it('prevents String.prototype.replace $ pattern injection, strips static ETag, and preserves null-body HEAD (#932)', async () => {

@@ -1,7 +1,12 @@
 // Deterministic zero-dependency 1200x630 Open Graph PNG card generator (#175).
 // Uses indexed 256-color PNG scanlines + Web-standard CompressionStream('deflate') so every
 // render finishes in a few milliseconds (< 15 ms CPU budget) and compresses well under 40 KiB.
-import { CARD_HEIGHT, CARD_WIDTH, isVerifiedPreviewRingName } from './moderate.ts';
+import {
+  CARD_HEIGHT,
+  CARD_WIDTH,
+  isVerifiedPreviewRingName,
+  normalizePreviewRingClass,
+} from './moderate.ts';
 
 export { CARD_HEIGHT, CARD_WIDTH };
 
@@ -78,8 +83,7 @@ function parseFiniteNum(raw: string | null, fallback: number, min: number, max: 
 }
 
 function sanitizeRingClassLabel(raw: string | null): string {
-  const cleaned = (raw ?? 'tuned').toLowerCase().replace(/[^a-z0-9-]/g, '');
-  return cleaned.slice(0, 20) || 'tuned';
+  return normalizePreviewRingClass(raw);
 }
 
 /** Sanitizes untrusted query parameters for `/_/og/card.png`. */

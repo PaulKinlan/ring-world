@@ -16,8 +16,10 @@ Audited newly-merged `#175` Open Graph code in `apps/collector/src/{og/**,router
    - Preserved a `null` body on `HEAD /r/*` and `HEAD /w/*` requests (stripping stale `content-length` and `etag`) instead of letting `injectOgMeta` synthesize a non-empty body on a `HEAD` response.
 3. **`apps/collector/src/og/moderate.ts`**
    - Restricted `canonicalUrl` to verified ring addresses (`canonicalPath = '/'` when `verifiedName === null`, canonical `formatAddress` for verified rings) so unverified/blocked/XSS ring names and unvalidated trailing path suffixes never leak into `<link rel="canonical">` or `<meta property="og:url">`.
+   - Restricted `?c=` / `?class=` ring-class labels strictly to the closed `KnownRingClass` allowlist (`great`, `tuned`, `small`, `orbital`, `bishop`, defaulting to `'tuned'`) via `normalizePreviewRingClass`, preventing arbitrary untrusted `?class=<text>` strings from rendering into OG metadata or the public `1200×630` PNG (caught alongside live shakeout report).
    - Guarded `radiusM`, `widthM`, `gravityG`, and `oceanFraction` overrides with `Number.isFinite(...)`.
 4. **`apps/collector/src/og/render-png.ts`**
+   - Reused `normalizePreviewRingClass` in `sanitizeRingClassLabel` so `parseCardParams` never echoes untrusted `?c=` / `?class=` strings into bitmap pixels.
    - Awaited `Promise.all([readPromise, writePromise])` in `zlibCompress` instead of `void writer.write(...)` / `void writer.close()` so stream errors propagate cleanly without unhandled rejections or backpressure deadlock.
 
 ## Verification
