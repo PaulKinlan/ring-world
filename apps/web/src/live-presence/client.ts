@@ -1,0 +1,654 @@
+// Stateful Phase-2 live-presence client (`docs/design/37-mcp-webmcp-and-shared-worlds.md`).
+// Connects to `RingPresenceDO` + active Level-5 (2,048 m) `RegionShardDO` + up to 3 read-only
+// border-neighbor shards (< 256 m border margin), enforces `'stealth'` privacy default and
+// `/r/` zero-network silence, adapts pose send rate (`10 Hz` walk / `15 Hz` craft / `0 Hz` idle),
+// and emits decoded remote human + AI-agent poses for `ExplorerAvatarsPass` (`arcward:explorer-avatars`).
+import { deltaPosS, type RingPos } from '@arcward/core';
+import {
+  neighborRegionCoords,
+  regionCoordForPos,
+  regionKey,
+  SHARED_WORLD_BORDER_MARGIN_M,
+  type SharedWorldRegionCoord,
+} from '../shared-world/types.ts';
+import {
+  buildRegionShardWsUrl,
+  buildRingPresenceWsUrl,
+  decodePosePacket,
+  encodePosePacket,
+  type ManagedSocket,
+  openManagedSocket,
+  POSE_PACKET_BYTES,
+  type PosePacket,
+  type PresenceActorKind,
+  type PresenceEmote,
+  type PresenceMoveMode,
+  posePacketFromJson,
+  posePacketToRingPos,
+  poseSendIntervalMs,
+  ringPosToRegionLocal,
+  type WebSocketFactory,
+} from './wire.ts';
+
+export type LivePresenceVisibility = 'stealth' | 'public';
+
+export interface LocalExplorerSample {
+  readonly pos: RingPos;
+  readonly yaw: number;
+  readonly pitch: number;
+  readonly vx?: number;
+  readonly vy?: number;
+  readonly vz?: number;
+  readonly mode?: PresenceMoveMode;
+  readonly emote?: PresenceEmote;
+  readonly simTick?: number;
+}
+
+export interface RemoteExplorerActor {
+  readonly entityId: number;
+  readonly actorKind: PresenceActorKind;
+  readonly mode: PresenceMoveMode;
+  readonly emote: PresenceEmote;
+  readonly pos: RingPos;
+  readonly yaw: number;
+  readonly pitch: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly vz: number;
+  readonly rs: number;
+  readonly ru: number;
+  readonly lastSeenMs: number;
+}
+
+export interface ExplorerAvatarsPayload {
+  readonly ringKey: string;
+  readonly hideAgents: boolean;
+  readonly actors: readonly RemoteExplorerActor[];
+}
+
+export interface LivePresenceStatus {
+  readonly active: boolean;
+  readonly sharedMode: boolean;
+  readonly ringKey: string;
+  readonly visibility: LivePresenceVisibility;
+  readonly hideAgents: boolean;
+  readonly activeRegion: SharedWorldRegionCoord | null;
+  readonly neighborRegions: readonly SharedWorldRegionCoord[];
+  readonly connectedShards: number;
+  readonly presenceConnected: boolean;
+  readonly nearbyHumans: number;
+  readonly nearbyAgents: number;
+  readonly ringHumans: number;
+  readonly ringAgents: number;
+  readonly idling: boolean;
+}
+
+export interface LivePresenceClientOptions {
+  readonly ringKey: string;
+  readonly circumferenceM: number;
+  /** True only on canonical shared `/w/<ring>` routes; false keeps zero network activity. */
+  readonly sharedMode: boolean;
+  /** Collector origin (`https://...` or `wss://...`). Defaults to `location.origin`. */
+  readonly origin?: string;
+  /** Local numeric entity id (`1..65535`). Auto-generated if omitted. */
+  readonly localEntityId?: number;
+  /** Initial privacy visibility (`32-telemetry-privacy.md`: MUST default to `'stealth'`). */
+  readonly initialVisibility?: LivePresenceVisibility;
+  /** Initial AI explorer filter (`false` = show with distinct AI holo-badge). */
+  readonly initialHideAgents?: boolean;
+  /** Border margin in metres for read-only neighbor shard subscriptions (default `256 m`). */
+  readonly borderMarginM?: number;
+  /** Stale remote actor timeout in ms (default `12,000 ms`). */
+  readonly stalePeerMs?: number;
+  /** RingPresenceDO coarse heartbeat interval in ms (default `30,000 ms`). */
+  readonly heartbeatIntervalMs?: number;
+  /** Idle duration threshold (ms) before dropping pose send rate to `0 Hz` (default `1,500 ms`). */
+  readonly idleThresholdMs?: number;
+  /** Optional WebSocket factory override for deterministic unit tests. */
+  readonly createSocket?: WebSocketFactory;
+  /** Optional clock override in ms (defaults to `Date.now`). */
+  readonly nowMs?: () => number;
+  /** Live view reader invoked on ticks. */
+  readonly readSample?: () => LocalExplorerSample | null;
+  /** Callback when remote avatar list changes (wired to `arcward:explorer-avatars`). */
+  readonly onAvatarsChange?: (payload: ExplorerAvatarsPayload) => void;
+  /** Callback when client status updates. */
+  readonly onStatusChange?: (status: LivePresenceStatus) => void;
+}
+
+export interface LivePresenceClient {
+  status(): LivePresenceStatus;
+  actors(): readonly RemoteExplorerActor[];
+  setVisibility(visibility: LivePresenceVisibility): void;
+  setHideAgents(hide: boolean): void;
+  setRing(ringKey: string, circumferenceM: number): void;
+  tick(sample?: LocalExplorerSample | null): void;
+  stop(): void;
+}
+
+interface ShardConnection {
+  readonly key: string;
+  readonly coord: SharedWorldRegionCoord;
+  readOnly: boolean;
+  socket: ManagedSocket;
+}
+
+const DEFAULT_STALE_PEER_MS = 12_000;
+const DEFAULT_HEARTBEAT_MS = 30_000;
+const DEFAULT_IDLE_THRESHOLD_MS = 1_500;
+const IDLE_POS_EPS_M = 0.05;
+const IDLE_ANGLE_EPS_RAD = 0.01;
+const MAX_REMOTE_ACTORS = 64;
+
+function defaultSocketFactory(): WebSocketFactory | null {
+  const WS = (globalThis as { WebSocket?: new (url: string) => unknown }).WebSocket;
+  if (typeof WS !== 'function') return null;
+  return (url: string) => new WS(url) as ReturnType<WebSocketFactory>;
+}
+
+function defaultOrigin(): string {
+  try {
+    return globalThis.location?.origin ?? 'https://arcward.app';
+  } catch {
+    return 'https://arcward.app';
+  }
+}
+
+function randomEntityId(): number {
+  const buf = new Uint16Array(1);
+  try {
+    globalThis.crypto?.getRandomValues?.(buf);
+  } catch {
+    // Fallback below.
+  }
+  const v = buf[0] ?? Math.floor(Math.random() * 65_534) + 1;
+  return v === 0 ? 1 : v;
+}
+
+function isValidPos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+/** Creates the stateful Phase-2 live-presence client. */
+export function createLivePresenceClient(opts: LivePresenceClientOptions): LivePresenceClient {
+  const nowMs = opts.nowMs ?? (() => Date.now());
+  const createSocket = opts.createSocket ?? defaultSocketFactory();
+  const origin = opts.origin ?? defaultOrigin();
+  const sharedMode = opts.sharedMode === true;
+  const borderMarginM =
+    typeof opts.borderMarginM === 'number' && Number.isFinite(opts.borderMarginM)
+      ? Math.max(0, opts.borderMarginM)
+      : SHARED_WORLD_BORDER_MARGIN_M;
+  const stalePeerMs =
+    typeof opts.stalePeerMs === 'number' && Number.isFinite(opts.stalePeerMs)
+      ? Math.max(1_000, opts.stalePeerMs)
+      : DEFAULT_STALE_PEER_MS;
+  const heartbeatIntervalMs =
+    typeof opts.heartbeatIntervalMs === 'number' && Number.isFinite(opts.heartbeatIntervalMs)
+      ? Math.max(5_000, opts.heartbeatIntervalMs)
+      : DEFAULT_HEARTBEAT_MS;
+  const idleThresholdMs =
+    typeof opts.idleThresholdMs === 'number' && Number.isFinite(opts.idleThresholdMs)
+      ? Math.max(250, opts.idleThresholdMs)
+      : DEFAULT_IDLE_THRESHOLD_MS;
+  const localEntityId =
+    Number.isInteger(opts.localEntityId) &&
+    (opts.localEntityId as number) >= 1 &&
+    (opts.localEntityId as number) <= 0xffff
+      ? (opts.localEntityId as number)
+      : randomEntityId();
+
+  let ringKey = typeof opts.ringKey === 'string' ? opts.ringKey : '';
+  let circumferenceM =
+    typeof opts.circumferenceM === 'number' &&
+    Number.isFinite(opts.circumferenceM) &&
+    opts.circumferenceM > 0
+      ? opts.circumferenceM
+      : 0;
+  // Strictly default to `'stealth'` per `32-telemetry-privacy.md`.
+  let visibility: LivePresenceVisibility =
+    opts.initialVisibility === 'public' ? 'public' : 'stealth';
+  let hideAgents = opts.initialHideAgents === true;
+  let stopped = false;
+
+  let activeRegion: SharedWorldRegionCoord | null = null;
+  let neighborRegions: SharedWorldRegionCoord[] = [];
+  let presenceSocket: ManagedSocket | null = null;
+  const shards = new Map<string, ShardConnection>();
+  const remotePeers = new Map<number, RemoteExplorerActor>();
+
+  let ringHumans = 0;
+  let ringAgents = 0;
+  let lastPoseSentMs = -1;
+  let lastHeartbeatSentMs = -1;
+  let lastMovementMs = nowMs();
+  let idling = false;
+  let lastLocalSample: { pos: RingPos; yaw: number; pitch: number } | null = null;
+  const poseScratch = new Uint8Array(POSE_PACKET_BYTES);
+
+  const emitStatus = (): void => {
+    if (!opts.onStatusChange) return;
+    try {
+      opts.onStatusChange(buildStatus());
+    } catch {
+      // Isolate user listener throws.
+    }
+  };
+
+  const buildVisibleActors = (): RemoteExplorerActor[] => {
+    const out: RemoteExplorerActor[] = [];
+    for (const actor of remotePeers.values()) {
+      if (hideAgents && actor.actorKind === 'agent') continue;
+      out.push(actor);
+      if (out.length >= MAX_REMOTE_ACTORS) break;
+    }
+    return out;
+  };
+
+  const emitAvatars = (): void => {
+    if (!opts.onAvatarsChange) return;
+    try {
+      opts.onAvatarsChange({
+        ringKey,
+        hideAgents,
+        actors: buildVisibleActors(),
+      });
+    } catch {
+      // Isolate avatar listener throws.
+    }
+  };
+
+  const buildStatus = (): LivePresenceStatus => {
+    let connectedShards = 0;
+    for (const conn of shards.values()) {
+      if (conn.socket.isOpen()) connectedShards++;
+    }
+    let nearbyHumans = 0;
+    let nearbyAgents = 0;
+    for (const peer of remotePeers.values()) {
+      if (peer.actorKind === 'agent') {
+        if (!hideAgents) nearbyAgents++;
+      } else {
+        nearbyHumans++;
+      }
+    }
+    return {
+      active: !stopped,
+      sharedMode,
+      ringKey,
+      visibility,
+      hideAgents,
+      activeRegion,
+      neighborRegions,
+      connectedShards,
+      presenceConnected: presenceSocket?.isOpen() ?? false,
+      nearbyHumans,
+      nearbyAgents,
+      ringHumans,
+      ringAgents: hideAgents ? 0 : ringAgents,
+      idling,
+    };
+  };
+
+  const ingestRemotePacket = (packet: PosePacket | null): void => {
+    if (!packet || stopped) return;
+    if (packet.entityId === localEntityId) return;
+    const now = nowMs();
+    const pos = posePacketToRingPos(packet, circumferenceM);
+    const actor: RemoteExplorerActor = {
+      entityId: packet.entityId,
+      actorKind: packet.actorKind,
+      mode: packet.mode,
+      emote: packet.emote,
+      pos,
+      yaw: packet.yaw,
+      pitch: packet.pitch,
+      vx: packet.vx,
+      vy: packet.vy,
+      vz: packet.vz,
+      rs: packet.rs,
+      ru: packet.ru,
+      lastSeenMs: now,
+    };
+    remotePeers.set(packet.entityId, actor);
+    emitAvatars();
+    emitStatus();
+  };
+
+  const handleShardJson = (msg: unknown): void => {
+    if (!msg || typeof msg !== 'object' || stopped) return;
+    const m = msg as Record<string, unknown>;
+    if (m.type === 'pose') {
+      ingestRemotePacket(posePacketFromJson(m.pose ?? m));
+      return;
+    }
+    if ((m.type === 'peer_left' || m.type === 'leave') && Number.isInteger(m.entityId)) {
+      if (remotePeers.delete(m.entityId as number)) {
+        emitAvatars();
+        emitStatus();
+      }
+    }
+  };
+
+  const handlePresenceJson = (msg: unknown): void => {
+    if (!msg || typeof msg !== 'object' || stopped) return;
+    const m = msg as Record<string, unknown>;
+    if (m.type === 'summary' || m.type === 'constellation') {
+      if (typeof m.humanCount === 'number' && Number.isFinite(m.humanCount) && m.humanCount >= 0) {
+        ringHumans = Math.floor(m.humanCount);
+      }
+      if (typeof m.agentCount === 'number' && Number.isFinite(m.agentCount) && m.agentCount >= 0) {
+        ringAgents = Math.floor(m.agentCount);
+      }
+      emitStatus();
+    }
+  };
+
+  const ensurePresenceSocket = (): void => {
+    if (stopped || !sharedMode || !ringKey || !createSocket) return;
+    if (presenceSocket) return;
+    const url = buildRingPresenceWsUrl(origin, ringKey);
+    presenceSocket = openManagedSocket(url, createSocket, {
+      onOpen: () => {
+        presenceSocket?.sendJson({
+          type: 'hello',
+          entityId: localEntityId,
+          actorKind: 'human',
+          visibility,
+          hideAgents,
+        });
+        emitStatus();
+      },
+      onJson: handlePresenceJson,
+      onClose: () => {
+        presenceSocket = null;
+        emitStatus();
+      },
+    });
+  };
+
+  const openShard = (coord: SharedWorldRegionCoord, readOnly: boolean): ShardConnection | null => {
+    if (stopped || !sharedMode || !ringKey || !createSocket) return null;
+    const key = regionKey(coord);
+    const url = buildRegionShardWsUrl(origin, ringKey, coord, { readOnly, hideAgents });
+    const socket = openManagedSocket(url, createSocket, {
+      onOpen: () => {
+        socket.sendJson({
+          type: 'subscribe',
+          entityId: localEntityId,
+          actorKind: 'human',
+          readOnly,
+          visibility,
+          hideAgents,
+        });
+        emitStatus();
+      },
+      onBinary: (bytes) => {
+        ingestRemotePacket(decodePosePacket(bytes));
+      },
+      onJson: handleShardJson,
+      onClose: () => {
+        const current = shards.get(key);
+        if (current?.socket === socket) {
+          shards.delete(key);
+          emitStatus();
+        }
+      },
+    });
+    const conn: ShardConnection = { key, coord, readOnly, socket };
+    shards.set(key, conn);
+    return conn;
+  };
+
+  const syncRegionSockets = (pos: RingPos): void => {
+    if (stopped || !sharedMode || !ringKey || circumferenceM <= 0 || !createSocket) return;
+    const active = regionCoordForPos(pos, circumferenceM);
+    const all = neighborRegionCoords(pos, circumferenceM, borderMarginM);
+    const activeKey = regionKey(active);
+    const desiredKeys = new Set<string>();
+    const nextNeighbors: SharedWorldRegionCoord[] = [];
+
+    for (const c of all) {
+      const k = regionKey(c);
+      desiredKeys.add(k);
+      if (k !== activeKey) nextNeighbors.push(c);
+    }
+
+    // Close exited shards cleanly.
+    for (const [key, conn] of shards) {
+      if (!desiredKeys.has(key)) {
+        shards.delete(key);
+        conn.socket.close();
+      }
+    }
+
+    // Open or promote active shard (read/write) + open up to 3 border neighbors (read-only).
+    for (const c of all) {
+      const k = regionKey(c);
+      const wantReadOnly = k !== activeKey;
+      const existing = shards.get(k);
+      if (!existing) {
+        openShard(c, wantReadOnly);
+      } else if (existing.readOnly !== wantReadOnly) {
+        // Re-notify role transition (border neighbor promoted to active shard or vice versa).
+        existing.readOnly = wantReadOnly;
+        existing.socket.sendJson({
+          type: 'subscribe',
+          entityId: localEntityId,
+          actorKind: 'human',
+          readOnly: wantReadOnly,
+          visibility,
+          hideAgents,
+        });
+      }
+    }
+
+    activeRegion = active;
+    neighborRegions = nextNeighbors;
+  };
+
+  const closeAllSockets = (): void => {
+    if (presenceSocket) {
+      const s = presenceSocket;
+      presenceSocket = null;
+      s.close();
+    }
+    for (const conn of shards.values()) {
+      conn.socket.close();
+    }
+    shards.clear();
+    activeRegion = null;
+    neighborRegions = [];
+  };
+
+  const pruneStalePeers = (now: number): void => {
+    let removed = false;
+    for (const [id, peer] of remotePeers) {
+      if (now - peer.lastSeenMs > stalePeerMs) {
+        remotePeers.delete(id);
+        removed = true;
+      }
+    }
+    if (removed) {
+      emitAvatars();
+      emitStatus();
+    }
+  };
+
+  const detectMovement = (sample: LocalExplorerSample, now: number): boolean => {
+    const speedMps = Math.hypot(sample.vx ?? 0, sample.vy ?? 0, sample.vz ?? 0);
+    if (speedMps >= IDLE_POS_EPS_M) {
+      lastMovementMs = now;
+      lastLocalSample = { pos: { ...sample.pos }, yaw: sample.yaw, pitch: sample.pitch };
+      return true;
+    }
+    if (!lastLocalSample) {
+      lastMovementMs = now;
+      lastLocalSample = { pos: { ...sample.pos }, yaw: sample.yaw, pitch: sample.pitch };
+      return true;
+    }
+    const ds = Math.abs(deltaPosS(lastLocalSample.pos, sample.pos, circumferenceM));
+    const du = Math.abs(sample.pos.u - lastLocalSample.pos.u);
+    const dh = Math.abs(sample.pos.h - lastLocalSample.pos.h);
+    const dyaw = Math.abs(sample.yaw - lastLocalSample.yaw);
+    const dpitch = Math.abs(sample.pitch - lastLocalSample.pitch);
+    if (
+      ds >= IDLE_POS_EPS_M ||
+      du >= IDLE_POS_EPS_M ||
+      dh >= IDLE_POS_EPS_M ||
+      dyaw >= IDLE_ANGLE_EPS_RAD ||
+      dpitch >= IDLE_ANGLE_EPS_RAD
+    ) {
+      lastMovementMs = now;
+      lastLocalSample = { pos: { ...sample.pos }, yaw: sample.yaw, pitch: sample.pitch };
+      return true;
+    }
+    return now - lastMovementMs < idleThresholdMs;
+  };
+
+  const maybeSendHeartbeat = (sample: LocalExplorerSample, now: number): void => {
+    if (!presenceSocket?.isOpen()) return;
+    if (lastHeartbeatSentMs >= 0 && now - lastHeartbeatSentMs < heartbeatIntervalMs) return;
+    lastHeartbeatSentMs = now;
+    const coord = regionCoordForPos(sample.pos, circumferenceM);
+    // In `'stealth'` mode send only privacy-safe stealth state (no exact position broadcast).
+    presenceSocket.sendJson({
+      type: 'heartbeat',
+      entityId: localEntityId,
+      actorKind: 'human',
+      visibility,
+      activity: sample.mode ?? 'walk',
+      ...(visibility === 'public' ? { rs: coord.rs, ru: coord.ru } : {}),
+    });
+  };
+
+  const maybeSendPose = (sample: LocalExplorerSample, now: number): void => {
+    // Enforce `'stealth'` privacy default: never transmit live pose until explicitly `'public'`.
+    if (visibility !== 'public') {
+      idling = true;
+      return;
+    }
+    const mode: PresenceMoveMode = sample.mode ?? 'walk';
+    const moving = detectMovement(sample, now);
+    idling = !moving;
+    const intervalMs = poseSendIntervalMs(mode, moving);
+    if (!Number.isFinite(intervalMs)) return;
+    if (lastPoseSentMs >= 0 && now - lastPoseSentMs < intervalMs) return;
+    if (!activeRegion) return;
+    const conn = shards.get(regionKey(activeRegion));
+    if (!conn || conn.readOnly || !conn.socket.isOpen()) return;
+
+    const local = ringPosToRegionLocal(sample.pos, circumferenceM);
+    encodePosePacket(
+      {
+        actorKind: 'human',
+        mode,
+        emote: sample.emote ?? 'none',
+        entityId: localEntityId,
+        simTick: sample.simTick ?? Math.floor(now / 16) >>> 0,
+        rs: local.rs,
+        ru: local.ru,
+        sRegionM: local.sRegionM,
+        uRegionM: local.uRegionM,
+        h: sample.pos.h,
+        yaw: Number.isFinite(sample.yaw) ? sample.yaw : 0,
+        pitch: Number.isFinite(sample.pitch) ? sample.pitch : 0,
+        vx: Number.isFinite(sample.vx) ? (sample.vx as number) : 0,
+        vy: Number.isFinite(sample.vy) ? (sample.vy as number) : 0,
+        vz: Number.isFinite(sample.vz) ? (sample.vz as number) : 0,
+      },
+      poseScratch,
+    );
+    conn.socket.sendBinary(poseScratch);
+    lastPoseSentMs = now;
+  };
+
+  return {
+    status: buildStatus,
+    actors: buildVisibleActors,
+
+    setVisibility(next: LivePresenceVisibility): void {
+      if (stopped) return;
+      const sanitized: LivePresenceVisibility = next === 'public' ? 'public' : 'stealth';
+      if (sanitized === visibility) return;
+      visibility = sanitized;
+      lastPoseSentMs = -1;
+      lastHeartbeatSentMs = -1;
+      presenceSocket?.sendJson({
+        type: 'visibility',
+        entityId: localEntityId,
+        visibility,
+      });
+      for (const conn of shards.values()) {
+        conn.socket.sendJson({
+          type: 'visibility',
+          entityId: localEntityId,
+          visibility,
+        });
+      }
+      emitStatus();
+    },
+
+    setHideAgents(hide: boolean): void {
+      if (stopped) return;
+      const next = hide === true;
+      if (next === hideAgents) return;
+      hideAgents = next;
+      presenceSocket?.sendJson({ type: 'set_hide_agents', hideAgents });
+      for (const conn of shards.values()) {
+        conn.socket.sendJson({ type: 'set_hide_agents', hideAgents });
+      }
+      emitAvatars();
+      emitStatus();
+    },
+
+    setRing(nextRingKey: string, nextCircumferenceM: number): void {
+      if (stopped) return;
+      const cleanKey = typeof nextRingKey === 'string' ? nextRingKey : '';
+      const cleanC =
+        Number.isFinite(nextCircumferenceM) && nextCircumferenceM > 0 ? nextCircumferenceM : 0;
+      if (cleanKey === ringKey && cleanC === circumferenceM) return;
+      closeAllSockets();
+      remotePeers.clear();
+      ringHumans = 0;
+      ringAgents = 0;
+      lastPoseSentMs = -1;
+      lastHeartbeatSentMs = -1;
+      lastLocalSample = null;
+      ringKey = cleanKey;
+      circumferenceM = cleanC;
+      emitAvatars();
+      emitStatus();
+    },
+
+    tick(explicitSample?: LocalExplorerSample | null): void {
+      if (stopped) return;
+      const now = nowMs();
+      pruneStalePeers(now);
+      if (!sharedMode || !ringKey || circumferenceM <= 0) return;
+      const sample = explicitSample !== undefined ? explicitSample : (opts.readSample?.() ?? null);
+      if (!sample || !isValidPos(sample.pos)) return;
+      ensurePresenceSocket();
+      syncRegionSockets(sample.pos);
+      maybeSendHeartbeat(sample, now);
+      maybeSendPose(sample, now);
+    },
+
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      closeAllSockets();
+      remotePeers.clear();
+      ringHumans = 0;
+      ringAgents = 0;
+      emitAvatars();
+      emitStatus();
+    },
+  };
+}

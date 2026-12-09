@@ -1,0 +1,38 @@
+// ?flags=contextual-hud (Concept Sweep Lens 1 #4, #2822):
+// Smoothly hides dormant telemetry panels (thermals, caves-hud, weather-hud, craft, flight-deck)
+// until live explorer/craft/weather/cave state makes them relevant, with `Alt+Shift+K` peek-all.
+import { obs } from '@arcward/obs';
+import type { ContextualHudHandle } from '../contextual-hud/boot.ts';
+import type { FeatureFlag } from '../skeleton/flags.ts';
+
+export const CONTEXTUAL_HUD_FLAG = 'contextual-hud';
+
+const flag: FeatureFlag = {
+  name: CONTEXTUAL_HUD_FLAG,
+  task: 'contextual-hud',
+  turnsOn:
+    'Contextual auto-show HUD declutter hiding dormant telemetry panels until relevant (Alt+Shift+K peek all)',
+  apply(app) {
+    let stopped = false;
+    let handle: ContextualHudHandle | undefined;
+
+    void import('../contextual-hud/boot.ts')
+      .then(({ attachContextualHud }) => {
+        if (stopped) return;
+        handle = attachContextualHud(app);
+      })
+      .catch((err: unknown) => {
+        if (!stopped) {
+          obs.error(err, { source: 'contextual-hud-flag' });
+        }
+      });
+
+    return () => {
+      stopped = true;
+      handle?.stop();
+      handle = undefined;
+    };
+  },
+};
+
+export default flag;

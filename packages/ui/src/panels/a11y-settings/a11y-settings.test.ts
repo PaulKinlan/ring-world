@@ -11,6 +11,7 @@ import {
   loadA11yPreferences,
   normalizeA11yPreferences,
   saveA11yPreferences,
+  surveyAimAssistDeg,
 } from './types.ts';
 
 describe('ui/panels/a11y-settings pure helpers', () => {
@@ -47,6 +48,9 @@ describe('ui/panels/a11y-settings pure helpers', () => {
       ambienceGain: 0.7,
       effectsGain: 1,
       uiGain: 0.4,
+      holdToToggleInput: false,
+      surveyAimAssist: 'off',
+      oneHandedPreset: 'standard',
     });
 
     const store = new Map<string, string>();
@@ -72,6 +76,31 @@ describe('ui/panels/a11y-settings pure helpers', () => {
     expect(loadA11yPreferences(throwingStorage)).toEqual(DEFAULT_A11Y_PREFERENCES);
   });
 
+  it('normalizes motor & input controls cleanly, falls back on invalid enums, and maps aim-assist snap degrees', () => {
+    expect(surveyAimAssistDeg('off')).toBe(0);
+    expect(surveyAimAssistDeg('gentle')).toBe(4);
+    expect(surveyAimAssistDeg('wide')).toBe(9);
+    expect(surveyAimAssistDeg(undefined)).toBe(0);
+
+    const motor = normalizeA11yPreferences({
+      holdToToggleInput: true,
+      surveyAimAssist: 'wide',
+      oneHandedPreset: 'left-hand',
+    });
+    expect(motor.holdToToggleInput).toBe(true);
+    expect(motor.surveyAimAssist).toBe('wide');
+    expect(motor.oneHandedPreset).toBe('left-hand');
+
+    const bad = normalizeA11yPreferences({
+      holdToToggleInput: 'yes',
+      surveyAimAssist: 'extreme',
+      oneHandedPreset: 'foot-pedal',
+    });
+    expect(bad.holdToToggleInput).toBe(false);
+    expect(bad.surveyAimAssist).toBe('off');
+    expect(bad.oneHandedPreset).toBe('standard');
+  });
+
   it('applies CSS custom properties and data attributes onto .aw-ui root cleanly', () => {
     const props = new Map<string, string>();
     const attrs = new Map<string, string>();
@@ -94,17 +123,26 @@ describe('ui/panels/a11y-settings pure helpers', () => {
       highContrast: true,
       reducedMotion: true,
       captionScale: 1.25,
+      holdToToggleInput: true,
+      surveyAimAssist: 'gentle',
+      oneHandedPreset: 'right-hand',
     });
     expect(props.get('--aw-scale')).toBe('1.50');
     expect(props.get('--aw-caption-scale')).toBe('1.25');
     expect(props.get('--aw-bg-alpha')).toBe('0.96');
     expect(attrs.get('data-aw-hc')).toBe('true');
     expect(attrs.get('data-aw-reduced-motion')).toBe('true');
+    expect(attrs.get('data-aw-hold-toggle')).toBe('true');
+    expect(attrs.get('data-aw-survey-assist')).toBe('gentle');
+    expect(attrs.get('data-aw-one-handed')).toBe('right-hand');
 
     applyA11yPreferencesToHost(fakeHost, DEFAULT_A11Y_PREFERENCES);
     expect(props.get('--aw-scale')).toBe('1.00');
     expect(props.has('--aw-bg-alpha')).toBe(false);
     expect(attrs.has('data-aw-hc')).toBe(false);
     expect(attrs.has('data-aw-reduced-motion')).toBe(false);
+    expect(attrs.has('data-aw-hold-toggle')).toBe(false);
+    expect(attrs.has('data-aw-survey-assist')).toBe(false);
+    expect(attrs.has('data-aw-one-handed')).toBe(false);
   });
 });

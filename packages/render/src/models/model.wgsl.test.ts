@@ -63,4 +63,15 @@ describe('model.wgsl optimization invariants (#736, #1116)', () => {
     expect(voutSection).not.toContain('uv:');
     expect(MODEL_SHADER_WGSL).not.toContain('out.uv =');
   });
+
+  it('specializes material weathering stages, bounds mmFbm octaves, and gates direct lighting on shadow > 0', () => {
+    expect(MODEL_SHADER_WGSL).toContain('override MM_HAS_STAIN: bool = true;');
+    expect(MODEL_SHADER_WGSL).toContain('override MM_HAS_RUST: bool = true;');
+    expect(MODEL_SHADER_WGSL).toContain('override MM_HAS_HEAVY: bool = true;');
+    expect(MODEL_SHADER_WGSL).toContain('override MM_HAS_DUST: bool = true;');
+    expect(MODEL_SHADER_WGSL).toContain('override MM_HAS_COVER: bool = true;');
+    expect(MODEL_SHADER_WGSL).toContain('fn mmFbmBand(');
+    expect(MODEL_SHADER_WGSL).toContain('if (shadow > 0.0 && ndotl > 0.0 && sunVis > 0.0)');
+    expect(MODEL_SHADER_WGSL).toContain('let upFacing = dot(i.normal, i.up);');
+  });
 });

@@ -462,6 +462,8 @@ export interface WeatherUpdateInput {
   coverage: number;
   /** 32-bit unsigned ring weather seed. */
   seed: number;
+  /** Optional expanded world span (metres) for high-altitude flying cloud horizon reach. */
+  weatherExtentM?: number;
 }
 
 interface SharedVolumeCache {
@@ -623,6 +625,8 @@ export class CloudNoise {
   /** Last weather map centre relative to the current frame's camera, metres (s, u). */
   centreRelS = 0;
   centreRelU = 0;
+  /** Active weather map world span used by the last `updateWeather()` dispatch, metres. */
+  activeWeatherExtentM: number;
   /** Number of weather map compute dispatches issued since construction. */
   weatherUpdates = 0;
 
@@ -638,6 +642,7 @@ export class CloudNoise {
   #lastWindS = Number.NaN;
   #lastWindU = Number.NaN;
   #lastCov = Number.NaN;
+  #lastExtentM = Number.NaN;
   #lastSeed = -1;
   #destroyed = false;
 
@@ -654,6 +659,7 @@ export class CloudNoise {
       opts.weatherExtentM > 0
         ? opts.weatherExtentM
         : WEATHER_EXTENT_M;
+    this.activeWeatherExtentM = this.weatherExtentM;
 
     const volumes = acquireBakedVolumes(device, this.shapeSize, this.detailSize);
     let weatherTexture: GPUTexture | null = null;
@@ -754,13 +760,20 @@ export class CloudNoise {
     const rawWindU = Number.isFinite(input.windOffsetUM) ? input.windOffsetUM : 0;
     const coverage = Number.isFinite(input.coverage) ? Math.min(Math.max(input.coverage, 0), 1) : 0;
 
-    const texelM = this.weatherExtentM / this.weatherSize;
+    const extentM =
+      input.weatherExtentM !== undefined &&
+      Number.isFinite(input.weatherExtentM) &&
+      input.weatherExtentM > 0
+        ? input.weatherExtentM
+        : this.weatherExtentM;
+    const texelM = extentM / this.weatherSize;
     const snapS = Math.round(camAbsSM / texelM);
     const snapU = Math.round(camUM / texelM);
     const centreAbsS = snapS * texelM;
     const centreAbsU = snapU * texelM;
     this.centreRelS = centreAbsS - camAbsSM;
     this.centreRelU = centreAbsU - camUM;
+    this.activeWeatherExtentM = extentM;
 
     const windS = wrapPeriod(rawWindS, WEATHER_PERIOD_M);
     const windU = wrapPeriod(rawWindU, WEATHER_PERIOD_M);
@@ -770,6 +783,7 @@ export class CloudNoise {
       seed !== this.#lastSeed ||
       snapS !== this.#lastSnapS ||
       snapU !== this.#lastSnapU ||
+      Math.abs(extentM - this.#lastExtentM) > 1 ||
       Math.abs(coverage - this.#lastCov) > WEATHER_COV_EPS ||
       Math.abs(windS - this.#lastWindS) >= WEATHER_WIND_EPS_M ||
       Math.abs(windU - this.#lastWindU) >= WEATHER_WIND_EPS_M;
@@ -780,9 +794,10 @@ export class CloudNoise {
     this.#lastWindS = windS;
     this.#lastWindU = windU;
     this.#lastCov = coverage;
+    this.#lastExtentM = extentM;
     this.#lastSeed = seed;
 
-    const half = this.weatherExtentM * 0.5;
+    const half = extentM * 0.5;
     const cornerModS = wrapPeriod(
       wrapPeriod(centreAbsS - half, WEATHER_PERIOD_M) + windS,
       WEATHER_PERIOD_M,
@@ -795,7 +810,7 @@ export class CloudNoise {
     const f32 = this.#weatherF32;
     f32[0] = cornerModS / WEATHER_PERIOD_M;
     f32[1] = cornerModU / WEATHER_PERIOD_M;
-    f32[2] = this.weatherExtentM / WEATHER_PERIOD_M;
+    f32[2] = extentM / WEATHER_PERIOD_M;
     f32[3] = coverage;
     this.#weatherU32[4] = seed;
     f32[5] = 1 / this.weatherSize;

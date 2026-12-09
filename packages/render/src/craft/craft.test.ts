@@ -956,4 +956,228 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       vi.unstubAllGlobals();
     }
   });
+
+  it('specializes frame and trail pipelines asynchronously by tier/state while preserving fallback and destroy safety (#736)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 });
+    try {
+      expect(CRAFT_SHADER_WGSL).toContain('override C_USE_SPEC: bool = false;');
+      expect(CRAFT_SHADER_WGSL).toContain('override C_TIER: u32 = 0u;');
+      expect(CRAFT_SHADER_WGSL).toContain('override C_HAS_ROLL: bool = true;');
+      expect(CRAFT_SHADER_WGSL).toContain('override C_HAS_MACH: bool = true;');
+      expect(CRAFT_SHADER_WGSL).toContain('override C_HAS_PULSE: bool = true;');
+      expect(CRAFT_SHADER_WGSL).toContain('override C_HAS_WAKE: bool = true;');
+      expect(CRAFT_SHADER_WGSL).toContain('override C_HAS_WASH: bool = true;');
+      expect(CRAFT_SHADER_WGSL).toContain('override C_REDUCED_MOTION: bool = false;');
+      expect(CRAFT_SHADER_WGSL).toContain('override C_TRAIL_KIND: u32 = 0u;');
+      expect(CRAFT_SHADER_WGSL).toContain('@location(1) @interpolate(flat) colorAlpha: vec4<f32>,');
+      expect(CRAFT_SHADER_WGSL).toContain('if (peak * longTaper <= 0.002)');
+
+      interface PipeCall {
+        label?: string;
+        vEntry?: string;
+        fEntry?: string;
+        vConst?: Record<string, number>;
+        fConst?: Record<string, number>;
+        resolve: (p: GPURenderPipeline) => void;
+        reject: (err: unknown) => void;
+      }
+      const pipeCalls: PipeCall[] = [];
+      let failNext = false;
+      const createRenderPipelineAsync = vi.fn(
+        (desc: {
+          label?: string;
+          vertex: { entryPoint?: string; constants?: Record<string, number> };
+          fragment: { entryPoint?: string; constants?: Record<string, number> };
+        }) => {
+          if (failNext) {
+            failNext = false;
+            return Promise.reject(new Error('spec compile fail'));
+          }
+          return new Promise<GPURenderPipeline>((resolve, reject) => {
+            pipeCalls.push({
+              label: desc.label,
+              vEntry: desc.vertex.entryPoint,
+              fEntry: desc.fragment.entryPoint,
+              vConst: desc.vertex.constants,
+              fConst: desc.fragment.constants,
+              resolve,
+              reject,
+            });
+          });
+        },
+      );
+
+      const device = {
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync,
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = new CraftPass();
+      const initP = pass.init(device, ring);
+      expect(pipeCalls).toHaveLength(2);
+      const baseFrame = { label: 'craft.frame', tag: 'base-frame' } as unknown as GPURenderPipeline;
+      const baseTrails = {
+        label: 'craft.trails',
+        tag: 'base-trails',
+      } as unknown as GPURenderPipeline;
+      pipeCalls[0]?.resolve(baseFrame);
+      pipeCalls[1]?.resolve(baseTrails);
+      await initP;
+
+      const usedPipes: Array<{ label: string; tag?: string }> = [];
+      const sharedPass = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn((p: { label: string; tag?: string }) => {
+          usedPipes.push(p);
+        }),
+        setBindGroup: vi.fn(),
+        draw: vi.fn(),
+      } as unknown as GPURenderPassEncoder;
+
+      const mkCtx = (timeS: number): HifiFrameContext =>
+        ({
+          encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1920,
+          height: 1080,
+          quality: 'high',
+          timeS,
+          ring,
+          origin: { absS: 0, u: 0 },
+          view: { ts0: 0, s: 0, u: 0, h: 1200, yaw: 0, pitch: 0, fovRad: 1 },
+          sharedColorPass: { encoder: sharedPass, hasDepth: false },
+        }) as unknown as HifiFrameContext;
+
+      // 1. Ship atmospheric Mach boost: emits 1 specialized frame + 1 specialized slipstream trail.
+      pass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 880,
+          airDensity: 1,
+          altAglM: 1200,
+          boostActive: true,
+          rollRad: 0.15,
+        }),
+      );
+      usedPipes.length = 0;
+      pass.encode(mkCtx(1.0));
+      // Frame 0 uses baseline fallbacks while async specialization compiles.
+      expect(usedPipes.map((p) => p.tag)).toEqual(['base-trails', 'base-frame']);
+      expect(pipeCalls).toHaveLength(4);
+      const specFrameCall = pipeCalls[2];
+      const specTrailCall = pipeCalls[3];
+      if (!specFrameCall || !specTrailCall) throw new Error('expected specialized calls');
+      expect(specFrameCall.label).toBe('craft.frame');
+      expect(specFrameCall.vConst).toEqual({
+        C_USE_SPEC: 1,
+        C_TIER: 3,
+        C_HAS_ROLL: 1,
+        C_HAS_WASH: 0,
+      });
+      expect(specFrameCall.fConst).toEqual({
+        C_USE_SPEC: 1,
+        C_TIER: 3,
+        C_HAS_ROLL: 1,
+        C_HAS_MACH: 1,
+        C_HAS_PULSE: 0,
+        C_HAS_WAKE: 1,
+        C_HAS_WASH: 0,
+        C_REDUCED_MOTION: 0,
+      });
+      expect(specTrailCall.label).toBe('craft.trails');
+      expect(specTrailCall.vConst).toEqual({ C_USE_SPEC: 1, C_TIER: 3, C_TRAIL_KIND: 1 });
+      expect(specTrailCall.fConst).toEqual({
+        C_USE_SPEC: 1,
+        C_REDUCED_MOTION: 0,
+        C_TRAIL_KIND: 1,
+      });
+
+      // Deduplicated while pending on repeat frame.
+      pass.encode(mkCtx(1.016));
+      expect(pipeCalls).toHaveLength(4);
+
+      const specFrame = { label: 'craft.frame', tag: 'spec-frame' } as unknown as GPURenderPipeline;
+      const specTrails = {
+        label: 'craft.trails',
+        tag: 'spec-trails',
+      } as unknown as GPURenderPipeline;
+      specFrameCall.resolve(specFrame);
+      specTrailCall.resolve(specTrails);
+      await Promise.resolve();
+
+      usedPipes.length = 0;
+      pass.encode(mkCtx(1.032));
+      expect(usedPipes.map((p) => p.tag)).toEqual(['spec-trails', 'spec-frame']);
+
+      // 2. Async rejection fallback preserves baseline rendering without crashing or retrying on every frame.
+      failNext = true;
+      pass.setCraftState(
+        makeTelemetry({
+          tier: 'flycycle',
+          mounted: true,
+          speedMps: 95,
+          altAglM: 1.5,
+          overWater: true,
+          boostActive: true,
+        }),
+      );
+      usedPipes.length = 0;
+      pass.encode(mkCtx(1.048));
+      await Promise.resolve();
+      expect(usedPipes.map((p) => p.tag)).toEqual(['base-trails', 'base-frame']);
+      const callCountAfterFail = createRenderPipelineAsync.mock.calls.length;
+      pass.encode(mkCtx(1.064));
+      expect(createRenderPipelineAsync.mock.calls.length).toBe(callCountAfterFail);
+
+      // 3. Stale async specialization settled after destroy() + re-init() is discarded safely.
+      pass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 120,
+          altAglM: 400,
+          airDensity: 1,
+          boostActive: false,
+          rollRad: 0,
+        }),
+      );
+      pass.encode(mkCtx(1.08));
+      const staleCall = pipeCalls[pipeCalls.length - 1];
+      if (!staleCall) throw new Error('expected stale specialization call');
+      pass.destroy();
+      const reInitP = pass.init(device, ring);
+      const reBaseFrame = {
+        label: 'craft.frame',
+        tag: 're-base-f',
+      } as unknown as GPURenderPipeline;
+      const reBaseTrails = {
+        label: 'craft.trails',
+        tag: 're-base-t',
+      } as unknown as GPURenderPipeline;
+      pipeCalls[pipeCalls.length - 2]?.resolve(reBaseFrame);
+      pipeCalls[pipeCalls.length - 1]?.resolve(reBaseTrails);
+      await reInitP;
+
+      const stalePipe = { label: 'craft.frame', tag: 'stale-spec' } as unknown as GPURenderPipeline;
+      staleCall.resolve(stalePipe);
+      await Promise.resolve();
+
+      usedPipes.length = 0;
+      pass.encode(mkCtx(2.0));
+      expect(usedPipes.every((p) => p.tag !== 'stale-spec')).toBe(true);
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

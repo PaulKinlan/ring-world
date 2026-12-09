@@ -1,0 +1,603 @@
+// Runtime integration for `?flags=audio-director` (Concept Sweep Lens 3 #1c):
+// Wires `getSharedAudioDirector()` + `createAmbientMusicController()` + `AcousticCueBus` into
+// `apps/web`, synchronizing RingSpec DNA, earned-moment blooms, live wind/enclosure/daylight/
+// eclipse modulation, `a11y-settings` mono/gain mix, WCAG 2.2 AA directional captions, and
+// a lightweight status/mute hook (`window.__arcwardAudioDirector` + `Alt+Shift+D`).
+import {
+  type AmbientMusicController,
+  type AudioDirector,
+  createAmbientMusicController,
+  getSharedAudioDirector,
+  type MusicBloomKind,
+  type MusicCaptionEvent,
+} from '@arcward/audio';
+import { absS, type LightSample, type RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type { RingContext } from '@arcward/worldgen';
+import type { App } from '../app.ts';
+import {
+  AUDIO_CAPTIONS_CUE_EVENT,
+  type AudioA11yPreferences,
+  subscribeAudioA11yPreferences,
+} from '../audio/a11y-bridge.ts';
+import {
+  claimDiscoveryMoment,
+  createEarnedMomentTracker,
+  evaluateEarnedMoment,
+} from '../audio/moments.ts';
+import {
+  AUDIO_DIRECTOR_GLOBAL_KEY,
+  AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
+  AUDIO_DIRECTOR_POLL_MS,
+  AUDIO_DIRECTOR_STATUS_EVENT,
+  type AudioDirectorController,
+  type AudioDirectorStatus,
+  acousticCueToCaptionDetail,
+  clamp01,
+  createEclipseTracker,
+  detectEclipseTransition,
+  ringSpecToMusicSeed,
+  shouldToggleAudioDirectorMute,
+  windSpeedToIntensity,
+} from './types.ts';
+
+/** Matches `WEATHER_HUD_EVENT` in `apps/web/src/weather/boot.ts` (avoiding cross-feature import). */
+const WEATHER_EVENT_NAME = 'arcward:weather';
+
+/** Matches `UNDERGROUND_CAVE_ACOUSTICS_EVENT` in `apps/web/src/flags/underground-caves.ts`. */
+const CAVE_ACOUSTICS_EVENT_NAME = 'arcward:underground-cave-acoustics';
+
+export interface LightModuleLike {
+  readonly createLightSample: () => LightSample;
+  readonly lightAtInto: (
+    spec: RingSpec,
+    sM: number,
+    uM: number,
+    timeS: number,
+    out: LightSample,
+    repairedMask?: number,
+  ) => unknown;
+}
+
+export interface WorldgenHeightLike {
+  readonly ringContext: (spec: RingSpec) => RingContext;
+  readonly heightAt: (ctx: RingContext, ts0: number, s: number, u: number) => number;
+}
+
+export interface AttachAudioDirectorOptions {
+  /** Override the shared `AudioDirector` (useful in deterministic tests). */
+  readonly director?: AudioDirector;
+  /** Override the ambient music controller factory (useful in deterministic tests). */
+  readonly createMusic?: (
+    ctx: BaseAudioContext | null,
+    onCaption: (ev: MusicCaptionEvent) => void,
+    initialSpec: RingSpec | undefined,
+  ) => AmbientMusicController;
+  /** Override `window` target (defaults to `globalThis.window`). */
+  readonly win?: (Window & Record<string, unknown>) | null;
+  /** Override `document` target (defaults to `globalThis.document`). */
+  readonly doc?: Document | null;
+  /** Override `localStorage` for `a11y-settings` hydration. */
+  readonly storage?: Pick<Storage, 'getItem'> | null;
+  /** Override monotonic clock in milliseconds (defaults to `performance.now`). */
+  readonly nowMs?: () => number;
+  /** Override light poll cadence in milliseconds (defaults to `500 ms`; `0` disables interval). */
+  readonly pollMs?: number;
+  /** Optional injected `@arcward/light` module (defaults to lazy dynamic import). */
+  readonly lightMod?: LightModuleLike | null;
+  /** Optional injected `@arcward/worldgen` module (defaults to lazy dynamic import). */
+  readonly worldgenMod?: WorldgenHeightLike | null;
+  /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
+  readonly disposeDirectorOnStop?: boolean;
+  /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
+  readonly initialGestureUnlocked?: boolean;
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate listener or teardown errors.
+  }
+}
+
+function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): void {
+  if (!doc || typeof doc.dispatchEvent !== 'function') return;
+  try {
+    const EvCtor = typeof CustomEvent === 'function' ? CustomEvent : null;
+    const ev = EvCtor ? new EvCtor(type, { detail }) : ({ type, detail } as unknown as Event);
+    doc.dispatchEvent(ev);
+  } catch {
+    // Isolate synthetic/headless document dispatch failures.
+  }
+}
+
+function syncA11yToDirector(director: AudioDirector, prefs: AudioA11yPreferences): void {
+  director.setMono(prefs.monoAudio);
+  director.setCategoryGain('ambience', prefs.ambienceGain);
+  director.setCategoryGain('soundscape', prefs.ambienceGain);
+  director.setCategoryGain('weather', prefs.ambienceGain);
+  director.setCategoryGain('stings', prefs.effectsGain);
+  director.setCategoryGain('fauna', prefs.effectsGain);
+  director.setCategoryGain('craft', prefs.effectsGain);
+  director.setCategoryGain('footsteps', prefs.effectsGain);
+  director.setCategoryGain('echoStones', prefs.effectsGain);
+  director.setCategoryGain('ui', prefs.uiGain);
+}
+
+/**
+ * Wires the unified `AudioDirector`, ring-seeded generative ambient music (`createAmbientMusicController`),
+ * and `AcousticCueBus` into `apps/web` for `?flags=audio-director`.
+ */
+export function attachAudioDirector(
+  app: App,
+  opts: AttachAudioDirectorOptions = {},
+): AudioDirectorController {
+  const win =
+    opts.win !== undefined
+      ? opts.win
+      : typeof window !== 'undefined'
+        ? (window as unknown as Window & Record<string, unknown>)
+        : null;
+  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+  const nowMs =
+    typeof opts.nowMs === 'function'
+      ? opts.nowMs
+      : () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const pollMs =
+    opts.pollMs !== undefined && Number.isFinite(opts.pollMs) && opts.pollMs >= 0
+      ? Math.floor(opts.pollMs)
+      : AUDIO_DIRECTOR_POLL_MS;
+
+  const director = opts.director ?? getSharedAudioDirector({ nowMs });
+  let disposed = false;
+  let unlocked = false;
+  let lastBloom: MusicBloomKind | null = null;
+  let windIntensity = 0.2;
+  let stormDuck = 0;
+  let enclosure = 0;
+  let daylight = 0.85;
+  let eclipse = 0;
+
+  let lastTimeS = (() => {
+    const cur = app.readCurrentView?.();
+    return cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
+  })();
+  let hasSimTime = false;
+  let repairedMask = 0;
+  let listenerYawRad = (() => {
+    const live = app.readLiveView?.();
+    return live && Number.isFinite(live.look[0]) ? live.look[0] : 0;
+  })();
+
+  let momentTracker = createEarnedMomentTracker();
+  let eclipseTracker = createEclipseTracker();
+
+  let lightMod: LightModuleLike | null = opts.lightMod ?? null;
+  let lightScratch: LightSample | null = lightMod ? lightMod.createLightSample() : null;
+  let worldgenMod: WorldgenHeightLike | null = opts.worldgenMod ?? null;
+  let cachedSpec: RingSpec | undefined;
+  let cachedWorldCtx: RingContext | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+
+  const handleMusicCaption = (ev: MusicCaptionEvent): void => {
+    if (disposed) return;
+    director.emitCue({
+      id: `music-${ev.kind}`,
+      kind: 'chime',
+      caption: ev.label,
+      intensity: 0.72,
+      ttlMs: 3_500,
+    });
+  };
+
+  const a11ySub = subscribeAudioA11yPreferences(
+    (prefs) => {
+      if (disposed) return;
+      syncA11yToDirector(director, prefs);
+      syncMusicMix(prefs);
+      emitStatus();
+    },
+    { doc, storage: opts.storage },
+  );
+
+  const initialA11y = a11ySub.get();
+  syncA11yToDirector(director, initialA11y);
+
+  const music: AmbientMusicController = opts.createMusic
+    ? opts.createMusic(director.context, handleMusicCaption, app.spec)
+    : createAmbientMusicController(director.context, {
+        ring: ringSpecToMusicSeed(app.spec),
+        params: {
+          gain: director.getMixState().muted
+            ? 0
+            : AUDIO_DIRECTOR_MUSIC_BASE_GAIN * initialA11y.ambienceGain,
+          daylight,
+          eclipse,
+          windIntensity,
+          enclosure,
+          duck: stormDuck,
+          mono: initialA11y.monoAudio,
+        },
+        onCaption: handleMusicCaption,
+        nowMs,
+      });
+
+  const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed) return;
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_MUSIC_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    music.setParams({
+      gain: effectiveGain,
+      mono: mix.mono,
+      windIntensity,
+      enclosure,
+      daylight,
+      eclipse,
+      duck: stormDuck,
+    });
+  };
+
+  const getStatus = (): AudioDirectorStatus => {
+    const mix = director.getMixState();
+    return {
+      active: !disposed,
+      unlocked: unlocked && !disposed,
+      muted: mix.muted,
+      mono: mix.mono,
+      mix,
+      musicProfile: music.profile,
+      lastBloom,
+      windIntensity,
+      enclosure,
+      daylight,
+      eclipse,
+    };
+  };
+
+  const emitStatus = (): void => {
+    if (disposed) return;
+    dispatchDocEvent(doc, AUDIO_DIRECTOR_STATUS_EVENT, getStatus());
+  };
+
+  // Forward every AcousticCue emitted on the shared bus straight to WCAG 2.2 AA directional captions.
+  const offCues = director.cues.subscribe((cue) => {
+    if (disposed) return;
+    const live = app.readLiveView?.();
+    if (live && Number.isFinite(live.look[0])) {
+      listenerYawRad = live.look[0];
+    }
+    const detail = acousticCueToCaptionDetail(cue, listenerYawRad);
+    dispatchDocEvent(doc, AUDIO_CAPTIONS_CUE_EVENT, detail);
+  });
+
+  const triggerBloom = (kind: MusicBloomKind): boolean => {
+    if (disposed) return false;
+    const fired = music.triggerBloom(kind);
+    if (fired) {
+      lastBloom = kind;
+      emitStatus();
+    }
+    return fired;
+  };
+
+  const unlock = (): void => {
+    if (disposed) return;
+    unlocked = true;
+    removeGestureListeners();
+    void director.resume();
+    music.unlock();
+    syncMusicMix();
+    emitStatus();
+  };
+
+  const setMuted = (muted: boolean): void => {
+    if (disposed) return;
+    const next = Boolean(muted);
+    director.setMuted(next);
+    syncMusicMix();
+    director.emitCue({
+      id: 'audio-director-mute',
+      kind: 'ambient',
+      caption: next ? 'Audio muted' : 'Audio unmuted',
+      intensity: 0.5,
+      ttlMs: 2_200,
+    });
+    emitStatus();
+  };
+
+  const toggleMute = (): boolean => {
+    const next = !director.getMixState().muted;
+    setMuted(next);
+    return next;
+  };
+
+  const onGesture = (): void => {
+    unlock();
+  };
+
+  const removeGestureListeners = (): void => {
+    safeCall(() => win?.removeEventListener?.('pointerdown', onGesture));
+    safeCall(() => win?.removeEventListener?.('keydown', onGesture));
+  };
+
+  win?.addEventListener?.('pointerdown', onGesture, { passive: true });
+  win?.addEventListener?.('keydown', onGesture, { passive: true });
+
+  const onKeyDown = (ev: Event): void => {
+    if (disposed) return;
+    const keyEv = ev as KeyboardEvent;
+    if (!shouldToggleAudioDirectorMute(keyEv, doc)) return;
+    keyEv.preventDefault?.();
+    toggleMute();
+  };
+  win?.addEventListener?.('keydown', onKeyDown);
+
+  const onWeather = (ev: Event): void => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    let changed = false;
+    if (typeof detail.windSpeedMps === 'number' && Number.isFinite(detail.windSpeedMps)) {
+      const nextWind = windSpeedToIntensity(detail.windSpeedMps);
+      if (Math.abs(nextWind - windIntensity) >= 0.005) {
+        windIntensity = nextWind;
+        changed = true;
+      }
+    }
+    if (typeof detail.severity === 'string') {
+      const nextDuck =
+        detail.severity === 'warning' || detail.severity === 'storm'
+          ? 0.35
+          : detail.severity === 'watch' || detail.severity === 'gale'
+            ? 0.2
+            : 0;
+      if (nextDuck !== stormDuck) {
+        stormDuck = nextDuck;
+        changed = true;
+      }
+    }
+    if (changed) {
+      music.setParams({ windIntensity, duck: stormDuck });
+    }
+  };
+
+  const onCaveAcoustics = (ev: Event): void => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (typeof detail.enclosure === 'number' && Number.isFinite(detail.enclosure)) {
+      const nextEnc = clamp01(detail.enclosure);
+      if (Math.abs(nextEnc - enclosure) >= 0.005) {
+        enclosure = nextEnc;
+        music.setParams({ enclosure });
+      }
+    }
+  };
+
+  doc?.addEventListener?.(WEATHER_EVENT_NAME, onWeather);
+  doc?.addEventListener?.(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics);
+
+  const offView = app.sim?.on('view', (m) => {
+    if (disposed) return;
+    if (Number.isFinite(m.timeS)) {
+      lastTimeS = m.timeS;
+      hasSimTime = true;
+    }
+    if (Array.isArray(m.look) && Number.isFinite(m.look[0])) {
+      listenerYawRad = m.look[0];
+    }
+  });
+
+  const offRepairs = app.sim?.on('artificialRepairs', (m) => {
+    if (disposed) return;
+    repairedMask = m.repairedMask >>> 0;
+  });
+
+  const offDiscovery = app.sim?.on('discovery', () => {
+    if (disposed) return;
+    if (claimDiscoveryMoment(momentTracker, nowMs())) {
+      triggerBloom('overlook');
+    }
+  });
+
+  const offSurvey = app.sim?.on('survey', () => {
+    if (disposed) return;
+    if (claimDiscoveryMoment(momentTracker, nowMs())) {
+      triggerBloom('horizon');
+    }
+  });
+
+  const offRing = app.onRingChange?.((next) => {
+    if (disposed) return;
+    momentTracker = createEarnedMomentTracker();
+    eclipseTracker = createEclipseTracker();
+    lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
+    hasSimTime = true;
+    repairedMask = 0;
+    cachedSpec = undefined;
+    cachedWorldCtx = null;
+    if (next.spec) {
+      const nextProfile = music.setRing(ringSpecToMusicSeed(next.spec));
+      try {
+        obs.event('audio.director.ring', {
+          mode: nextProfile.modeName,
+          starClass: nextProfile.starClass,
+          rootHz: Math.round(nextProfile.rootHz * 10) / 10,
+        });
+      } catch {
+        // Isolate telemetry errors.
+      }
+    }
+    emitStatus();
+  });
+
+  const pollWorldState = (): void => {
+    if (disposed || !lightMod || !lightScratch) return;
+    const spec = app.spec;
+    if (!spec) return;
+    const live = app.readLiveView?.();
+    if (
+      !live ||
+      !Number.isFinite(live.pos.ts0) ||
+      !Number.isFinite(live.pos.s) ||
+      !Number.isFinite(live.pos.u) ||
+      !Number.isFinite(live.pos.h)
+    ) {
+      return;
+    }
+    if (Number.isFinite(live.look[0])) {
+      listenerYawRad = live.look[0];
+    }
+
+    const curView = hasSimTime ? null : app.readCurrentView?.();
+    const lightTimeS = curView && Number.isFinite(curView.timeS) ? curView.timeS : lastTimeS;
+    lightMod.lightAtInto(spec, absS(live.pos), live.pos.u, lightTimeS, lightScratch, repairedMask);
+
+    const sunVis = Number.isFinite(lightScratch.sunVisible) ? clamp01(lightScratch.sunVisible) : 1;
+    const skyLit = Number.isFinite(lightScratch.skyLight) ? clamp01(lightScratch.skyLight) : 1;
+    daylight = clamp01(0.75 * sunVis + 0.25 * skyLit);
+    eclipse = skyLit >= ECLIPSE_SKY_MIN_FOR_PARAM ? clamp01(1 - sunVis) : 0;
+    music.setParams({ daylight, eclipse });
+
+    let groundH = 0;
+    if (worldgenMod) {
+      if (cachedSpec !== spec) {
+        cachedSpec = spec;
+        try {
+          cachedWorldCtx = worldgenMod.ringContext(spec);
+        } catch {
+          cachedWorldCtx = null;
+        }
+      }
+      if (cachedWorldCtx) {
+        try {
+          const h = worldgenMod.heightAt(cachedWorldCtx, live.pos.ts0, live.pos.s, live.pos.u);
+          if (Number.isFinite(h)) groundH = h;
+        } catch {
+          groundH = 0;
+        }
+      }
+    }
+
+    const now = nowMs();
+    if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
+      triggerBloom('eclipse');
+      return;
+    }
+
+    const pitchRad = Number.isFinite(live.look[1]) ? live.look[1] : 0;
+    const moment = evaluateEarnedMoment(momentTracker, {
+      daylight,
+      aglM: Math.max(0, live.pos.h - groundH),
+      groundH,
+      pitchRad,
+      nowMs: now,
+    });
+    if (moment === 'dawn') {
+      triggerBloom('dawn');
+    } else if (moment === 'arch-reveal') {
+      triggerBloom('arch-rise');
+    }
+  };
+
+  const startPolling = (): void => {
+    if (disposed) return;
+    pollWorldState();
+    if (pollMs > 0 && pollTimer === undefined) {
+      pollTimer = setInterval(pollWorldState, pollMs);
+    }
+  };
+
+  if (lightMod) {
+    startPolling();
+  } else if (opts.lightMod !== null) {
+    void Promise.all([
+      import('@arcward/light'),
+      opts.worldgenMod === undefined
+        ? import('@arcward/worldgen').catch(() => null)
+        : Promise.resolve(opts.worldgenMod),
+    ])
+      .then(([l, w]) => {
+        if (disposed) return;
+        lightMod = l;
+        lightScratch = l.createLightSample();
+        worldgenMod = w;
+        startPolling();
+      })
+      .catch((err: unknown) => {
+        if (!disposed) obs.error(err, { where: 'audio-director.init' });
+      });
+  }
+
+  const controller: AudioDirectorController = {
+    director,
+    music,
+    get muted(): boolean {
+      return director.getMixState().muted;
+    },
+    get unlocked(): boolean {
+      return unlocked && !disposed;
+    },
+    getStatus,
+    setMuted,
+    toggleMute,
+    triggerBloom,
+    sampleNow: pollWorldState,
+    unlock,
+    stop(): void {
+      if (disposed) return;
+      disposed = true;
+      if (pollTimer !== undefined) {
+        clearInterval(pollTimer);
+        pollTimer = undefined;
+      }
+      safeCall(offCues);
+      safeCall(offRing);
+      safeCall(offDiscovery);
+      safeCall(offSurvey);
+      safeCall(offView);
+      safeCall(offRepairs);
+      safeCall(() => a11ySub.stop());
+      removeGestureListeners();
+      safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
+      safeCall(() => doc?.removeEventListener?.(WEATHER_EVENT_NAME, onWeather));
+      safeCall(() => doc?.removeEventListener?.(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics));
+      cachedSpec = undefined;
+      cachedWorldCtx = null;
+      music.stop();
+      if (opts.disposeDirectorOnStop) {
+        director.dispose();
+      }
+      if (win && win[AUDIO_DIRECTOR_GLOBAL_KEY] === controller) {
+        try {
+          delete win[AUDIO_DIRECTOR_GLOBAL_KEY];
+        } catch {
+          win[AUDIO_DIRECTOR_GLOBAL_KEY] = undefined;
+        }
+      }
+      dispatchDocEvent(doc, AUDIO_DIRECTOR_STATUS_EVENT, getStatus());
+    },
+  };
+
+  if (win) {
+    try {
+      win[AUDIO_DIRECTOR_GLOBAL_KEY] = controller;
+    } catch {
+      // Ignore read-only window hosts.
+    }
+  }
+
+  if (opts.initialGestureUnlocked) {
+    unlock();
+  } else {
+    emitStatus();
+  }
+
+  return controller;
+}
+
+const ECLIPSE_SKY_MIN_FOR_PARAM = 0.08;

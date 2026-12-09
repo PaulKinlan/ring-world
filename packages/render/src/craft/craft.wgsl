@@ -4,6 +4,16 @@
 // Draws strictly within perimeter strips (<= 14% bottom occlusion, 0% center sightline) and
 // coalesces directly into sharedColorPass.
 
+override C_USE_SPEC: bool = false;
+override C_TIER: u32 = 0u;
+override C_HAS_ROLL: bool = true;
+override C_HAS_MACH: bool = true;
+override C_HAS_PULSE: bool = true;
+override C_HAS_WAKE: bool = true;
+override C_HAS_WASH: bool = true;
+override C_REDUCED_MOTION: bool = false;
+override C_TRAIL_KIND: u32 = 0u;
+
 struct CraftParams {
   // x: tierId (0=none, 1=suit, 2=flycycle, 3=ship), y: mountedBlend, z: boostRamp, w: rollRad
   tierAndMotion: vec4<f32>,
@@ -103,7 +113,7 @@ fn vsFrame(@builtin(vertex_index) vid: u32) -> FrameVOut {
 
   let invH = select(frame.viewport.w, frame.internalSize.w, frame.internalSize.y > 0.5);
   let aa = clamp(max(invH * 1.45, 0.0014), 0.0014, 0.012);
-  let tierId = i32(round(craft.tierAndMotion.x));
+  let tierId = select(i32(round(craft.tierAndMotion.x)), i32(C_TIER), C_USE_SPEC && C_TIER > 0u);
   let airDensity = clamp(craft.aero.y, 0.0, 1.0);
   let pulseGlow = select(0.0, craft.tierAndMotion.z * (1.0 - airDensity), tierId == 3);
   let altNorm = 1.0 - airDensity;
@@ -118,9 +128,13 @@ fn vsFrame(@builtin(vertex_index) vid: u32) -> FrameVOut {
     craft.state.x,
   ) * (0.28 + 0.65 * sunVis) * (1.0 - 0.65 * altNorm);
   let roll = craft.tierAndMotion.w;
-  let cr = cos(roll);
-  let sr = sin(roll);
-  let sunlitWash = craft.washTint.rgb * (0.45 + 0.55 * sunKey);
+  let cr = select(cos(roll), 1.0, C_USE_SPEC && !C_HAS_ROLL);
+  let sr = select(sin(roll), 0.0, C_USE_SPEC && !C_HAS_ROLL);
+  let sunlitWash = select(
+    craft.washTint.rgb * (0.45 + 0.55 * sunKey),
+    vec3<f32>(0.0),
+    C_USE_SPEC && !C_HAS_WASH,
+  );
   let sunH = safeNormalizeCraft(sunL + vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, 1.0));
   let backRimWrap = 0.45 + 0.55 * max(-sunL.z, 0.0);
 
@@ -216,13 +230,16 @@ fn evalEnergyBar(
 
 @fragment
 fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
-  let tierId = i32(round(craft.tierAndMotion.x));
+  let tierId = select(i32(round(craft.tierAndMotion.x)), i32(C_TIER), C_USE_SPEC && C_TIER > 0u);
   let boost = craft.tierAndMotion.z;
   let sunVis = in.sunKeyVis.w;
   let cx = in.uv.x - 0.5;
   let cy = in.uv.y;
 
   if (tierId == 1) {
+    if (boost <= 0.002 || cy >= 0.115 || abs(cx) <= 0.24) {
+      discard;
+    }
     // 'suit': zero foreground frame; smooth peripheral bottom-corner thermal bloom strictly while boosting.
     let edgeX = smoothstep(0.24, 0.50, abs(cx));
     let edgeY = 1.0 - smoothstep(0.0, 0.115, cy);
@@ -235,20 +252,20 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
   }
 
   let mounted = craft.tierAndMotion.y;
-  let machGlow = craft.aero.z;
-  let skim = craft.aero.w;
+  let machGlow = select(craft.aero.z, 0.0, C_USE_SPEC && !C_HAS_MACH);
+  let skim = select(craft.aero.w, 0.0, C_USE_SPEC && !C_HAS_WASH);
   let energy = craft.state.y;
-  let reducedMotion = craft.state.z > 0.5;
+  let reducedMotion = select(craft.state.z > 0.5, C_REDUCED_MOTION, C_USE_SPEC);
   let aspect = max(0.35, craft.viewMeta.x);
-  let groundWash = craft.washAndSlip.x;
-  let slipstream = craft.washAndSlip.y;
-  let orbitalWake = craft.washAndSlip.z;
+  let groundWash = select(craft.washAndSlip.x, 0.0, C_USE_SPEC && !C_HAS_WASH);
+  let slipstream = select(craft.washAndSlip.y, 0.0, C_USE_SPEC && !C_HAS_WASH);
+  let orbitalWake = select(craft.washAndSlip.z, 0.0, C_USE_SPEC && !C_HAS_WAKE);
   let washScale = craft.washTint.w;
   let aa = in.sunLAa.w;
   let sunL = in.sunLAa.xyz;
   let sunKey = in.sunKeyVis.xyz;
   let skyFill = in.skyFillPulse.xyz;
-  let pulseGlow = in.skyFillPulse.w;
+  let pulseGlow = select(in.skyFillPulse.w, 0.0, C_USE_SPEC && !C_HAS_PULSE);
   let groundBounce = in.groundBounceCr.xyz;
   let cr = in.groundBounceCr.w;
   let sr = in.rollSrWash.x;
@@ -258,7 +275,7 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
 
   // Smoothly bounded roll coordinates so cowls & nose bows tilt with C-infinity curvature
   // and never clip or kink at the perimeter strip boundaries even at full comfort bank.
-  let hasRoll = abs(sr) > 1e-4;
+  let hasRoll = (!C_USE_SPEC || C_HAS_ROLL) && abs(sr) > 1e-4;
   let rollShift = select(0.0, 0.026 * tanh((cx * sr * 0.62) / 0.026), hasRoll);
   let rx = select(cx, cx * cr - (cy - 0.045) * sr * 0.48, hasRoll);
   let ry = cy + rollShift;
@@ -268,35 +285,61 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
   var alpha: f32 = 0.0;
 
   if (tierId == 2) {
+    if (in.uv.y >= 0.138) {
+      discard;
+    }
+    if (
+      C_USE_SPEC &&
+      !C_HAS_WASH &&
+      !C_HAS_ROLL &&
+      (in.uv.y >= 0.112 + aa || abs(cx) >= 0.445 + aa)
+    ) {
+      discard;
+    }
+    if (C_USE_SPEC && !C_HAS_ROLL && in.uv.y >= 0.122 && in.uv.y >= 0.112 + aa) {
+      discard;
+    }
     // 'flycycle': Niven-inspired sculpted anodized fairing cowl, anchored swept stabilizer winglets,
     // subtle Fresnel windscreen rim, and recessed segmented capacitor/horizon gauge (<= 14% bottom).
-    let dorsalCrest = 0.0085 * exp(-ax * ax * 95.0);
-    let cowlHeight = 0.084 + dorsalCrest - ax * ax * 0.245;
-    let cowlSpan = 1.0 - smoothstep(0.415 - aa, 0.445 + aa, ax);
-    let cowlMask = (1.0 - smoothstep(cowlHeight - aa, cowlHeight + aa, ry)) * cowlSpan;
+    var cowlHeight: f32 = 0.0;
+    var cowlMask: f32 = 0.0;
+    var vaneMask: f32 = 0.0;
+    var visorH: f32 = 0.0;
+    var visorBand: f32 = 0.0;
+    var bodyMask: f32 = 0.0;
+    if (ax < 0.445 + aa && mounted > 0.0) {
+      let bandCap = 1.0 - smoothstep(0.128, 0.138, in.uv.y);
+      let dorsalCrest = 0.0085 * exp(-ax * ax * 95.0);
+      cowlHeight = 0.084 + dorsalCrest - ax * ax * 0.245;
+      let cowlSpan = 1.0 - smoothstep(0.415 - aa, 0.445 + aa, ax);
+      cowlMask = (1.0 - smoothstep(cowlHeight - aa, cowlHeight + aa, ry)) * cowlSpan;
 
-    // Anchored twin swept aerodynamic winglets rising cleanly from the cowl shoulders (ax = 0.27..0.41).
-    let vaneProgress = clamp((ax - 0.265) / 0.145, 0.0, 1.0);
-    let vaneTop = 0.068 + vaneProgress * 0.030 - vaneProgress * vaneProgress * 0.012;
-    let vaneBot = 0.046 + vaneProgress * 0.036;
-    let vaneHoriz = smoothstep(0.255, 0.282, ax) * (1.0 - smoothstep(0.395, 0.415, ax));
-    let vaneMask =
-      (1.0 - smoothstep(vaneTop - aa, vaneTop + aa, ry)) *
-      smoothstep(vaneBot - aa, vaneBot + aa, ry) *
-      vaneHoriz;
+      // Anchored twin swept aerodynamic winglets rising cleanly from the cowl shoulders (ax = 0.27..0.41).
+      if (ax > 0.255 && ax < 0.415) {
+        let vaneProgress = clamp((ax - 0.265) / 0.145, 0.0, 1.0);
+        let vaneTop = 0.068 + vaneProgress * 0.030 - vaneProgress * vaneProgress * 0.012;
+        let vaneBot = 0.046 + vaneProgress * 0.036;
+        let vaneHoriz = smoothstep(0.255, 0.282, ax) * (1.0 - smoothstep(0.395, 0.415, ax));
+        vaneMask =
+          (1.0 - smoothstep(vaneTop - aa, vaneTop + aa, ry)) *
+          smoothstep(vaneBot - aa, vaneBot + aa, ry) *
+          vaneHoriz;
+      }
 
-    // Smooth upper-band safety feather strictly below y = 0.138 so no hard quad boundary can appear.
-    let bandCap = 1.0 - smoothstep(0.128, 0.138, in.uv.y);
-    let bodyMask = clamp(max(cowlMask, vaneMask), 0.0, 1.0) * bandCap * mounted;
+      // Smooth upper-band safety feather strictly below y = 0.138 so no hard quad boundary can appear.
+      bodyMask = clamp(max(cowlMask, vaneMask), 0.0, 1.0) * bandCap * mounted;
 
-    // Ultra-subtle diegetic curved windscreen glass edge just above the central cowl crest.
-    let visorH = cowlHeight + 0.017 * (1.0 - smoothstep(0.08, 0.23, ax));
-    let visorBand =
-      smoothstep(cowlHeight - aa, cowlHeight + aa * 1.5, ry) *
-      (1.0 - smoothstep(visorH - aa, visorH + aa, ry)) *
-      (1.0 - smoothstep(0.19, 0.235, ax)) *
-      bandCap *
-      mounted;
+      // Ultra-subtle diegetic curved windscreen glass edge just above the central cowl crest.
+      if (ax < 0.235) {
+        visorH = cowlHeight + 0.017 * (1.0 - smoothstep(0.08, 0.23, ax));
+        visorBand =
+          smoothstep(cowlHeight - aa, cowlHeight + aa * 1.5, ry) *
+          (1.0 - smoothstep(visorH - aa, visorH + aa, ry)) *
+          (1.0 - smoothstep(0.19, 0.235, ax)) *
+          bandCap *
+          mounted;
+      }
+    }
     if (visorBand > 0.002) {
       let visorLip = 1.0 - smoothstep(0.0, aa * 2.2, abs(ry - visorH));
       let glassCol = mix(skyFill * 1.85 + vec3<f32>(0.06, 0.14, 0.18), sunKey * 0.95 + vec3<f32>(0.25, 0.45, 0.55), visorLip);
@@ -374,24 +417,44 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
     }
 
     // Soft peripheral skim mist, ground-wash dust veil, & slipstream underglow smoothly feathered inside bottom band.
-    let underY = 1.0 - smoothstep(0.0, 0.122, cy);
-    let underX = smoothstep(0.16, 0.48, abs(cx));
-    let washMix = max(skim, groundWash) * washScale;
-    let mistAlpha = underY * underY * underX * clamp(washMix * 0.26 + slipstream * 0.22, 0.0, 0.36);
-    if (mistAlpha > 0.002) {
-      let mistCol = mix(craft.accent.rgb, sunlitWash, clamp(washMix, 0.0, 1.0));
-      let underComposite = mistAlpha * (1.0 - alpha);
-      col = mix(col, mistCol, underComposite / max(0.001, alpha + underComposite));
-      alpha = clamp(alpha + underComposite, 0.0, 0.985);
+    if ((!C_USE_SPEC || C_HAS_WASH) && cy < 0.122 && abs(cx) > 0.16) {
+      let washMix = max(skim, groundWash) * washScale;
+      if (washMix > 0.0 || slipstream > 0.0) {
+        let underY = 1.0 - smoothstep(0.0, 0.122, cy);
+        let underX = smoothstep(0.16, 0.48, abs(cx));
+        let mistAlpha = underY * underY * underX * clamp(washMix * 0.26 + slipstream * 0.22, 0.0, 0.36);
+        if (mistAlpha > 0.002) {
+          let mistCol = mix(craft.accent.rgb, sunlitWash, clamp(washMix, 0.0, 1.0));
+          let underComposite = mistAlpha * (1.0 - alpha);
+          col = mix(col, mistCol, underComposite / max(0.001, alpha + underComposite));
+          alpha = clamp(alpha + underComposite, 0.0, 0.985);
+        }
+      }
     }
   } else if (tierId == 3) {
     // 'ship': sleek dark titanium aerospace cockpit framing with seamless corner struts,
     // view-space sun specular bevels, and C2-smooth exterior Mach/pulse glow strictly BEHIND struts.
+    if (C_USE_SPEC) {
+      let sideC = min(in.uv.x, 1.0 - in.uv.x);
+      let hasRimSpec = C_HAS_MACH || C_HAS_PULSE || C_HAS_WAKE;
+      let safeSide = max(0.066, 0.052 + aa * 3.8);
+      let rollPad = select(0.0, 0.026, C_HAS_ROLL);
+      let safeBot = select(
+        0.087 + rollPad + aa * 3.8,
+        max(0.120, 0.087 + rollPad + aa * 3.8),
+        C_HAS_WASH || hasRimSpec,
+      );
+      let safeTop = select(0.95825 - aa * 3.8, min(0.940, 0.95825 - aa * 3.8), hasRimSpec);
+      let clearX = select(sideC >= 0.052 + aa * 3.8, sideC >= safeSide, hasRimSpec);
+      if (clearX && in.uv.y >= safeBot && in.uv.y <= safeTop) {
+        discard;
+      }
+    }
 
     // 1. Exterior atmospheric Mach compression plasma & vacuum pulse-drive rim glow (drawn behind hull).
     //    Normalized inward distances hit 1.0 strictly BEFORE the inner quad boundaries (x=0.08, y=0.14, y=0.93),
     //    guaranteeing zero visible box seams or corner creases.
-    if (machGlow > 0.002 || pulseGlow > 0.002 || orbitalWake > 0.002) {
+    if ((!C_USE_SPEC || C_HAS_MACH || C_HAS_PULSE || C_HAS_WAKE) && (machGlow > 0.002 || pulseGlow > 0.002 || orbitalWake > 0.002)) {
       let dX = min(in.uv.x, 1.0 - in.uv.x) / 0.066;
       let dBot = in.uv.y / 0.112;
       let dTop = (1.0 - in.uv.y) / 0.060;
@@ -401,12 +464,11 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
       let smoothEdge = 1.0 - (1.0 - fx * fx) * (1.0 - fy * fy);
 
       if (smoothEdge > 0.001) {
-        if (machGlow > 0.002) {
-          let shimmerWave = select(
-            0.92 + 0.08 * sin(in.uv.x * aspect * 13.0 + in.uv.y * 8.0 + craft.state.w * 2.2),
-            1.0,
-            reducedMotion,
-          );
+        if ((!C_USE_SPEC || C_HAS_MACH) && machGlow > 0.002) {
+          var shimmerWave: f32 = 1.0;
+          if (!reducedMotion) {
+            shimmerWave = 0.92 + 0.08 * sin(in.uv.x * aspect * 13.0 + in.uv.y * 8.0 + craft.state.w * 2.2);
+          }
           let machCore = smoothEdge * machGlow * shimmerWave;
           // Outer superheated plasma amber-gold cooling smoothly toward crimson-orange inward.
           let machCol = mix(
@@ -418,13 +480,12 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
           alpha = clamp(machCore * 0.34, 0.0, 0.40);
         }
 
-        if (pulseGlow > 0.002) {
+        if ((!C_USE_SPEC || C_HAS_PULSE) && pulseGlow > 0.002) {
           // Subtle cool sapphire-cyan exospheric pulse-drive edge harmonic strictly during vacuum boost.
-          let harmonic = select(
-            0.94 + 0.06 * cos(in.uv.y * 16.0 - craft.state.w * 2.0),
-            1.0,
-            reducedMotion,
-          );
+          var harmonic: f32 = 1.0;
+          if (!reducedMotion) {
+            harmonic = 0.94 + 0.06 * cos(in.uv.y * 16.0 - craft.state.w * 2.0);
+          }
           let pulseCol = mix(vec3<f32>(0.24, 0.52, 1.25), vec3<f32>(0.68, 0.92, 1.45), smoothEdge);
           let pulseA = clamp(smoothEdge * pulseGlow * harmonic * 0.24, 0.0, 0.28);
           col = mix(col, pulseCol, pulseA / max(0.001, alpha + pulseA));
@@ -433,12 +494,11 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
 
         // Exterior orbital wake shimmer (#1104), feathered smoothly
         // inside perimeter bounds and composited strictly BEHIND the opaque metallic canopy frame.
-        if (orbitalWake > 0.002) {
-          let wakeWave = select(
-            0.86 + 0.14 * sin((in.uv.y * 10.0 + in.uv.x * aspect * 6.0) - craft.state.w * 1.8),
-            1.0,
-            reducedMotion,
-          );
+        if ((!C_USE_SPEC || C_HAS_WAKE) && orbitalWake > 0.002) {
+          var wakeWave: f32 = 1.0;
+          if (!reducedMotion) {
+            wakeWave = 0.86 + 0.14 * sin((in.uv.y * 10.0 + in.uv.x * aspect * 6.0) - craft.state.w * 1.8);
+          }
           let wakeCol = mix(
             vec3<f32>(0.42, 0.86, 1.32),
             vec3<f32>(0.78, 0.58, 1.38),
@@ -453,7 +513,7 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
       }
     }
 
-    if (groundWash > 0.002 && in.uv.y < 0.12) {
+    if ((!C_USE_SPEC || C_HAS_WASH) && groundWash > 0.002 && in.uv.y < 0.12) {
       let lowY = 1.0 - smoothstep(0.0, 0.118, cy);
       let lowX = smoothstep(0.14, 0.48, abs(cx));
       let washAlpha = clamp(lowY * lowY * lowX * groundWash * washScale * 0.28, 0.0, 0.34);
@@ -466,14 +526,12 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
     // 2. Cohesive chamfered cockpit canopy framing: nose bow + mitered A-pillar struts + slim header.
     let sideDist = min(in.uv.x, 1.0 - in.uv.x);
     let nearBot = in.uv.y < 0.17;
-    let bandCap = select(0.0, 1.0 - smoothstep(0.128, 0.138, in.uv.y), in.uv.y < 0.14);
 
     // Sculpted lower instrument bow with subtle center console crest (<= 11% bottom height).
     var noseH: f32 = 0.080 - ax * ax * 0.105;
     if (nearBot) {
       noseH += 0.007 * exp(-ax * ax * 65.0);
     }
-    let noseMask = select(0.0, (1.0 - smoothstep(noseH - aa, noseH + aa, ry)) * bandCap, in.uv.y < 0.14);
 
     // Sleek upper canopy header curving slightly down at the outer corners to join the A-pillars cleanly.
     let headerY = 0.972 - (in.uv.x - 0.5) * (in.uv.x - 0.5) * 0.055;
@@ -485,7 +543,6 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
     let pillarInner = mix(0.036, 0.015, smoothstep(0.08, 0.96, yNorm)) +
       0.016 * (pillarBotT * pillarBotT) +
       0.014 * (pillarTopT * pillarTopT);
-    let pillarMask = 1.0 - smoothstep(pillarInner - aa, pillarInner + aa, sideDist);
 
     // Unified signed distance to the cockpit window opening (>0 inside clear glass, <0 inside opaque frame).
     // Driving both the glass rim and metallic bevel from this single SDF gives seamless mitered corners
@@ -511,6 +568,9 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
     }
 
     if (frameMask > 0.002) {
+      let bandCap = select(0.0, 1.0 - smoothstep(0.128, 0.138, in.uv.y), in.uv.y < 0.14);
+      let noseMask = select(0.0, (1.0 - smoothstep(noseH - aa, noseH + aa, ry)) * bandCap, in.uv.y < 0.14);
+      let pillarMask = 1.0 - smoothstep(pillarInner - aa, pillarInner + aa, sideDist);
       // Unified mitered chamfer bevel along the entire window perimeter.
       let frameDepth = max(-openDist, 0.0);
       let bevel = 1.0 - smoothstep(0.0, 0.011, frameDepth);
@@ -525,16 +585,14 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
       let hullN = vec3<f32>(nX, nY, nZ);
 
       // Dark matte-satin aerospace titanium with crisp machined panel grooves on the nose bow.
-      let panelGroove = select(
-        0.0,
-        noseMask * (1.0 - smoothstep(0.0012, 0.0030, abs(ax - 0.165))) * smoothstep(0.0, 0.055, ry),
-        noseMask > 0.002,
-      );
-      let strutRib = select(
-        0.0,
-        pillarMask * (1.0 - smoothstep(0.002, 0.0045, abs(fract(in.uv.y * 5.0) - 0.5))),
-        pillarMask > 0.002,
-      );
+      var panelGroove: f32 = 0.0;
+      if (noseMask > 0.002) {
+        panelGroove = noseMask * (1.0 - smoothstep(0.0012, 0.0030, abs(ax - 0.165))) * smoothstep(0.0, 0.055, ry);
+      }
+      var strutRib: f32 = 0.0;
+      if (pillarMask > 0.002) {
+        strutRib = pillarMask * (1.0 - smoothstep(0.002, 0.0045, abs(fract(in.uv.y * 5.0) - 0.5)));
+      }
       var albedo = mix(
         vec3<f32>(0.026, 0.032, 0.044),
         vec3<f32>(0.052, 0.062, 0.078),
@@ -591,7 +649,7 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
 struct TrailVOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) localUv: vec2<f32>,
-  @location(1) colorAlpha: vec4<f32>,
+  @location(1) @interpolate(flat) colorAlpha: vec4<f32>,
 };
 
 @vertex
@@ -603,8 +661,12 @@ fn vsTrail(
   let corner = QUAD_CORNERS[vid % 6u];
   let local = corner * 2.0 - vec2<f32>(1.0);
   let aspect = max(0.35, craft.viewMeta.x);
-  let tierId = i32(round(craft.tierAndMotion.x));
-  let isSlipstream = inst.colorAlpha.a < 0.0;
+  let tierId = select(i32(round(craft.tierAndMotion.x)), i32(C_TIER), C_USE_SPEC && C_TIER > 0u);
+  let isSlipstream = select(
+    inst.colorAlpha.a < 0.0,
+    C_TRAIL_KIND == 1u,
+    C_USE_SPEC && C_TRAIL_KIND != 0u,
+  );
 
   var offset = local * inst.posScale.zw;
   if (isSlipstream && (tierId == 3 || tierId == 2)) {
@@ -639,11 +701,12 @@ fn vsTrail(
 @fragment
 fn fsTrail(in: TrailVOut) -> @location(0) vec4<f32> {
   let rawAlpha = in.colorAlpha.a;
-  let reducedMotion = craft.state.z > 0.5;
+  let reducedMotion = select(craft.state.z > 0.5, C_REDUCED_MOTION, C_USE_SPEC);
+  let isSlip = select(rawAlpha < 0.0, C_TRAIL_KIND == 1u, C_USE_SPEC && C_TRAIL_KIND != 0u);
 
   // Negative alpha selects volumetric boost slipstream ribbon (crisp core filament + tapered wake);
   // positive alpha selects billowy ground-wash dust / skim spray puff.
-  if (rawAlpha < 0.0) {
+  if (isSlip) {
     let peak = -rawAlpha;
     let v = in.localUv.y;
     let v2 = v * v;
@@ -652,7 +715,7 @@ fn fsTrail(in: TrailVOut) -> @location(0) vec4<f32> {
     }
     let u = in.localUv.x;
     let longTaper = smoothstep(-1.0, -0.32, u) * (1.0 - smoothstep(0.12, 1.0, u));
-    if (longTaper <= 0.002) {
+    if (peak * longTaper <= 0.002) {
       discard;
     }
     let sheath = (1.0 - v2) * (1.0 - v2);
@@ -672,11 +735,10 @@ fn fsTrail(in: TrailVOut) -> @location(0) vec4<f32> {
   if (d2 >= 1.0) {
     discard;
   }
-  let curl = select(
-    0.86 + 0.14 * sin(in.localUv.x * 3.14159 + in.localUv.y * 2.0 + craft.state.w * 1.4),
-    1.0,
-    reducedMotion,
-  );
+  var curl: f32 = 1.0;
+  if (!reducedMotion) {
+    curl = 0.86 + 0.14 * sin(in.localUv.x * 3.14159 + in.localUv.y * 2.0 + craft.state.w * 1.4);
+  }
   let falloff = (1.0 - d2) * (1.0 - d2) * curl;
   let a = clamp(rawAlpha * falloff, 0.0, 0.85);
   if (a <= 0.002) {
