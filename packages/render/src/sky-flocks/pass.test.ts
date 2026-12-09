@@ -1,0 +1,334 @@
+// Node unit & determinism tests for `SkyFlocksPass` (`?flags=sky-flocks`, order 238).
+import {
+  emptyViewState,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { buildSkyBirdMesh } from './mesh.ts';
+import createSkyFlocksPass, {
+  buildSkyFlocksShaderWgsl,
+  flag,
+  SKY_FLOCKS_SHADER_WGSL,
+  SkyFlocksPass,
+} from './pass.ts';
+import {
+  createSkyFlocksPackScratch,
+  packSkyFlocksInto,
+  SKY_BIRD_INSTANCE_BYTES,
+  SKY_BIRD_INSTANCE_FLOATS,
+  SKY_BIRD_VERTEX_FLOATS,
+  SKY_FLOCK_DEFAULT_DRAW_DIST_M,
+  SKY_FLOCK_MAX_BIRDS,
+  SKY_FLOCKS_FLAG,
+  SKY_FLOCKS_PASS_ORDER,
+  skyFlocksSkipReason,
+} from './placement.ts';
+
+function cylinderRing(): RingSpec {
+  const base = debugRing();
+  const circumferenceM = 20_480;
+  return {
+    ...base,
+    name: 'island-three-flocks',
+    seed: 0x4f4e45494c4cn,
+    circumferenceM,
+    radiusM: circumferenceM / (Math.PI * 2),
+    widthM: 32_000,
+    ends: 'caps',
+    bands: 6,
+  };
+}
+
+function makeFakeDevice() {
+  const draws: Array<{ indexCount: number; instanceCount: number }> = [];
+  let beginPassCount = 0;
+  const makePassEncoder = () => ({
+    setPipeline() {},
+    setBindGroup() {},
+    setVertexBuffer() {},
+    setIndexBuffer() {},
+    setViewport() {},
+    setScissorRect() {},
+    drawIndexed(indexCount: number, instanceCount: number) {
+      draws.push({ indexCount, instanceCount });
+    },
+    end() {},
+  });
+
+  const device = {
+    features: { has: () => false },
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createRenderPipelineAsync: async () => ({}),
+    createBuffer: (desc: GPUBufferDescriptor) => ({
+      size: desc.size,
+      destroy() {},
+    }),
+    createBindGroup: () => ({}),
+    queue: { writeBuffer() {} },
+  } as unknown as GPUDevice;
+
+  const encoder = {
+    beginRenderPass: () => {
+      beginPassCount++;
+      return makePassEncoder();
+    },
+  } as unknown as GPUCommandEncoder;
+
+  return {
+    device,
+    encoder,
+    draws,
+    makePassEncoder,
+    get beginPassCount() {
+      return beginPassCount;
+    },
+  };
+}
+
+describe('SkyFlocksPass (Node)', () => {
+  it('auto-discovers strictly behind ?flags=sky-flocks at order 238 (between trees and groundcover)', () => {
+    expect(flag).toBe(SKY_FLOCKS_FLAG);
+    expect(SKY_FLOCKS_PASS_ORDER).toBe(PASS_ORDER.trees + 18);
+    expect(SKY_FLOCKS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.trees);
+    expect(SKY_FLOCKS_PASS_ORDER).toBeLessThan(PASS_ORDER.groundcover);
+
+    const all = discoverPasses();
+    const entry = all.find((e) => e.id === 'sky-flocks');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe('sky-flocks');
+
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'sky-flocks')).toBe(false);
+    expect(enabledPasses(all, new Set([SKY_FLOCKS_FLAG])).some((e) => e.id === 'sky-flocks')).toBe(
+      true,
+    );
+
+    const pass = createSkyFlocksPass();
+    expect(pass).toBeInstanceOf(SkyFlocksPass);
+    expect(pass.order).toBe(SKY_FLOCKS_PASS_ORDER);
+  });
+
+  it('builds a compact outward-CW articulated bird silhouette within tight VRAM budget', () => {
+    const mesh = buildSkyBirdMesh();
+    expect(mesh.indices.length).toBeGreaterThanOrEqual(48);
+    expect(mesh.indices.length % 3).toBe(0);
+
+    const totalVram =
+      mesh.vertices.byteLength +
+      mesh.indices.byteLength +
+      SKY_FLOCK_MAX_BIRDS * SKY_BIRD_INSTANCE_BYTES;
+    expect(totalVram).toBeLessThan(32 * 1024);
+
+    let maxWingMask = 0;
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const i0 = mesh.indices[i] ?? 0;
+      const i1 = mesh.indices[i + 1] ?? 0;
+      const i2 = mesh.indices[i + 2] ?? 0;
+      const o0 = i0 * SKY_BIRD_VERTEX_FLOATS;
+      const o1 = i1 * SKY_BIRD_VERTEX_FLOATS;
+      const o2 = i2 * SKY_BIRD_VERTEX_FLOATS;
+
+      const ax = mesh.vertices[o0] ?? 0;
+      const ay = mesh.vertices[o0 + 1] ?? 0;
+      const az = mesh.vertices[o0 + 2] ?? 0;
+      const bx = mesh.vertices[o1] ?? 0;
+      const by = mesh.vertices[o1 + 1] ?? 0;
+      const bz = mesh.vertices[o1 + 2] ?? 0;
+      const cx = mesh.vertices[o2] ?? 0;
+      const cy = mesh.vertices[o2 + 1] ?? 0;
+      const cz = mesh.vertices[o2 + 2] ?? 0;
+
+      maxWingMask = Math.max(
+        maxWingMask,
+        mesh.vertices[o0 + 3] ?? 0,
+        mesh.vertices[o1 + 3] ?? 0,
+        mesh.vertices[o2 + 3] ?? 0,
+      );
+
+      const nx = mesh.vertices[o0 + 4] ?? 0;
+      const ny = mesh.vertices[o0 + 5] ?? 0;
+      const nz = mesh.vertices[o0 + 6] ?? 0;
+      expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
+
+      const abx = bx - ax;
+      const aby = by - ay;
+      const abz = bz - az;
+      const acx = cx - ax;
+      const acy = cy - ay;
+      const acz = cz - az;
+      const fnx = aby * acz - abz * acy;
+      const fny = abz * acx - abx * acz;
+      const fnz = abx * acy - aby * acx;
+      const fLen = Math.hypot(fnx, fny, fnz);
+      expect(fLen).toBeGreaterThan(1e-6);
+      expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.99);
+    }
+    expect(maxWingMask).toBeCloseTo(1.0, 2);
+  });
+
+  it('fast-skips night (sunVis <= 0.15), airless vacuum, and wrecked worlds, and packs wrap-safe O’Neill-safe flocks', () => {
+    const ring = debugRing();
+    expect(skyFlocksSkipReason(ring, 0.0)).toBe('night');
+    expect(skyFlocksSkipReason(ring, 0.15)).toBe('night');
+    expect(skyFlocksSkipReason(ring, 0.4)).toBe('none');
+
+    const airless: RingSpec = { ...ring, atmosphere: { ...ring.atmosphere, density: 0.02 } };
+    expect(skyFlocksSkipReason(airless, 1.0)).toBe('uninhabitable');
+
+    const wrecked: RingSpec = { ...ring, condition: 'wrecked' };
+    expect(skyFlocksSkipReason(wrecked, 1.0)).toBe('uninhabitable');
+
+    const sA = createSkyFlocksPackScratch();
+    const sB = createSkyFlocksPackScratch();
+    const camPreWrap: RingPos = { ts0: 0, s: 140, u: 0, h: 160 };
+    const tilesAround = Math.round(ring.circumferenceM / TILE_BASE_M);
+    const camWrapped: RingPos = { ts0: tilesAround, s: 140, u: 0, h: 160 };
+
+    const countA = packSkyFlocksInto(
+      ring,
+      camPreWrap,
+      0.2,
+      1.2,
+      SKY_FLOCK_DEFAULT_DRAW_DIST_M,
+      12.5,
+      sA,
+      () => 30.0,
+    );
+    const countB = packSkyFlocksInto(
+      ring,
+      camWrapped,
+      0.2,
+      1.2,
+      SKY_FLOCK_DEFAULT_DRAW_DIST_M,
+      12.5,
+      sB,
+      () => 30.0,
+    );
+
+    expect(countA).toBeGreaterThan(20);
+    expect(countB).toBe(countA);
+    for (let i = 0; i < countA * SKY_BIRD_INSTANCE_FLOATS; i++) {
+      expect(sB.instances[i]).toBeCloseTo(sA.instances[i] ?? 0, 5);
+    }
+
+    // O'Neill cylinder altitude ceiling holds for every packed bird.
+    const cyl = cylinderRing();
+    const sCyl = createSkyFlocksPackScratch();
+    const cylCount = packSkyFlocksInto(
+      cyl,
+      { ts0: 0, s: 100, u: 0, h: 150 },
+      0,
+      1.2,
+      2_000,
+      4.0,
+      sCyl,
+      () => 25.0,
+    );
+    expect(cylCount).toBeGreaterThan(8);
+    const maxCap = Math.min(700, cyl.radiusM * 0.42) + 0.01;
+    for (let i = 0; i < cylCount; i++) {
+      const birdH = sCyl.instances[i * SKY_BIRD_INSTANCE_FLOATS + 2] ?? 0;
+      expect(birdH).toBeGreaterThanOrEqual(40);
+      expect(birdH).toBeLessThanOrEqual(maxCap);
+    }
+  });
+
+  it('enforces WGSL invariants: f16/f32 parity, zero scale shrinking, zero pow(), and reducedMotion freeze', () => {
+    const f32Wgsl = SKY_FLOCKS_SHADER_WGSL;
+    const f16Wgsl = buildSkyFlocksShaderWgsl(true);
+
+    expect(f32Wgsl).toContain('alias sff16 = f32;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias sff16 = f16;');
+    expect(f32Wgsl).not.toMatch(/spanM\s*\*\s*distFade/);
+    expect(f32Wgsl).toContain('ignDither(in.clipPos.xy) > distFade');
+    expect(f32Wgsl).toContain('motionScale');
+
+    const bodyStart = f32Wgsl.indexOf('fn ignDither');
+    expect(bodyStart).toBeGreaterThan(0);
+    const bodyNoComments = f32Wgsl.slice(bodyStart).replace(/\/\/.*$/gm, '');
+    expect(bodyNoComments).not.toMatch(/\bpow\s*\(/);
+  });
+
+  it('coalesces 1 single draw into sharedColorPass, skips 0 draws at night, and meets CPU packing budget', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    try {
+      const ring = debugRing();
+      const fake = makeFakeDevice();
+      const pass = new SkyFlocksPass();
+      pass.setGroundSampler(() => 25.0);
+      await pass.init(fake.device, ring);
+
+      const view = emptyViewState();
+      view.h = 160;
+      view.fovRad = 1.2;
+
+      const sharedPassEncoder = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+      const hifiCtx: HifiFrameContext = {
+        device: fake.device,
+        encoder: fake.encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 10.0,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        sharedColorPass: { encoder: sharedPassEncoder, hasDepth: true },
+        prepassRan: false,
+      };
+
+      // Night -> 0 draw calls, 0 beginRenderPass calls.
+      pass.setDebugOverride({ sunVisible: 0.05 });
+      pass.encode(hifiCtx);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(pass.stats.lastSkippedReason).toBe('night');
+      expect(fake.draws).toHaveLength(0);
+
+      // Daylight -> 1 single coalesced instanced draw call.
+      pass.setDebugOverride({ sunVisible: 0.9 });
+      pass.encode(hifiCtx);
+      expect(pass.stats.lastVisibleCount).toBeGreaterThan(20);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(fake.draws).toHaveLength(1);
+      expect(fake.beginPassCount).toBe(0);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // CPU packing budget: real target < 0.25 ms; 10x CI threshold = 2.5 ms.
+    const ring = debugRing();
+    const scratch = createSkyFlocksPackScratch();
+    const cam: RingPos = { ts0: 2, s: 120, u: 180, h: 180 };
+    const bench = await measureBudget(() => {
+      packSkyFlocksInto(ring, cam, 0.3, 1.2, SKY_FLOCK_DEFAULT_DRAW_DIST_M, 15.0, scratch);
+    });
+    console.log(
+      `[sky-flocks] CPU pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
+    );
+    expect(bench.normalisedMs).toBeLessThan(2.5);
+  });
+});
