@@ -406,4 +406,92 @@ describe('postcard overlay (#251)', () => {
     expect(pillRect).toBeTruthy();
     expect(pillRect?.right ?? 9999).toBeLessThanOrEqual(shareRect.left - 4);
   });
+
+  it('guards Escape against open modal dialogs and respects defaultPrevented on Escape and KeyP (#985)', async () => {
+    const source = makePaintedCanvas(160, 90, '#224466');
+    const dialog = document.createElement('dialog');
+    const dialogBtn = document.createElement('button');
+    dialogBtn.textContent = 'Keep focus';
+    dialog.append(dialogBtn);
+    document.body.append(source, dialog);
+    elements.push(source, dialog);
+
+    let captures = 0;
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({ address: ADDRESS, origin: 'https://arcward.app' }),
+      provider: async () => {
+        captures++;
+        const bitmap = await createImageBitmap(source);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          via: 'provider',
+          release: () => bitmap.close(),
+        };
+      },
+      copyText: async () => {},
+      downloadBlob: () => {},
+    });
+    handles.push(handle);
+
+    const pill = handle.element.querySelector('.aw-postcard-pill') as HTMLButtonElement;
+    const popover = handle.element.querySelector('.aw-postcard-popover') as HTMLElement;
+    pill.click();
+    expect(popover.hidden).toBe(false);
+
+    // 1. Open modal dialog: Escape must not close popover, preventDefault, or steal focus to pill.
+    dialog.showModal();
+    dialogBtn.focus();
+    try {
+      const escInModal = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        cancelable: true,
+        bubbles: true,
+      });
+      dialog.dispatchEvent(escInModal);
+      expect(escInModal.defaultPrevented).toBe(false);
+      expect(popover.hidden).toBe(false);
+      expect(document.activeElement).toBe(dialogBtn);
+    } finally {
+      dialog.close();
+    }
+
+    // 2. defaultPrevented Escape must not close the popover.
+    const preventedEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      cancelable: true,
+      bubbles: true,
+    });
+    preventedEsc.preventDefault();
+    document.dispatchEvent(preventedEsc);
+    expect(popover.hidden).toBe(false);
+
+    // 3. defaultPrevented KeyP must not trigger a capture.
+    const preventedP = new KeyboardEvent('keydown', {
+      key: 'p',
+      code: 'KeyP',
+      cancelable: true,
+      bubbles: true,
+    });
+    preventedP.preventDefault();
+    document.dispatchEvent(preventedP);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(captures).toBe(0);
+
+    // 4. Normal Escape with no modal dialog closes the popover and restores focus to pill.
+    const normalEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      cancelable: true,
+      bubbles: true,
+    });
+    document.dispatchEvent(normalEsc);
+    expect(normalEsc.defaultPrevented).toBe(true);
+    expect(popover.hidden).toBe(true);
+    expect(document.activeElement).toBe(pill);
+  });
 });
