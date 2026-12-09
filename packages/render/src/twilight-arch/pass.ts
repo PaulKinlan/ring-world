@@ -1,0 +1,360 @@
+// Auto-discovered Belt of Venus Antitwilight Arch & Zodiacal Light pass (`?flags=twilight-arch`, order 341).
+// Coalesces cleanly into depthless & `hasReadOnlyDepth` `ctx.sharedColorPass` via
+// `createSharedColorPipelines`/`resolveSharedColorPipeline`, with dynres-safe `internalWidth`/`internalHeight`,
+// automatic `shader-f16` + `f32` fallback, strict open-sky reversed-Z depth gating, 0-draw fast-skips
+// on cylinders/vacuum/wrecked/daylight, zero per-frame allocations, and exact 0-byte `reducedMotion` freeze.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import {
+  applySharedColorViewport,
+  createSharedColorPipelines,
+  type HifiFrameContext,
+  resolveSharedColorPipeline,
+} from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
+import { createTwilightArchScratch, packTwilightArchInto } from './model.ts';
+import twilightArchBodyWgsl from './twilight-arch.wgsl?raw';
+import {
+  TWILIGHT_ARCH_FLAG,
+  TWILIGHT_ARCH_PASS_ORDER,
+  TWILIGHT_ARCH_UNIFORM_BYTES,
+  TWILIGHT_ARCH_UNIFORM_FLOATS,
+  type TwilightArchDebugOverride,
+  type TwilightArchOptions,
+  type TwilightArchRegime,
+  type TwilightArchSkipReason,
+} from './types.ts';
+
+// Numeric WebGPU bitflags so Node unit tests run cleanly without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const BUFFER_USAGE_UNIFORM = 0x40;
+
+/** Feature flag gating this pass (`?flags=twilight-arch`). */
+export const flag = TWILIGHT_ARCH_FLAG;
+export { TWILIGHT_ARCH_PASS_ORDER };
+
+const F32_ALIAS_WGSL = 'alias ta_f = f32;\nalias ta_vec3 = vec3<f32>;';
+const F16_ALIAS_WGSL = 'enable f16;\nalias ta_f = f16;\nalias ta_vec3 = vec3<f16>;';
+
+/** Full composed `f32` WGSL source for `TwilightArchPass`. */
+export const TWILIGHT_ARCH_SHADER_WGSL = composeWgsl(
+  F32_ALIAS_WGSL,
+  FRAME_UNIFORMS_WGSL,
+  twilightArchBodyWgsl,
+);
+
+/** Full composed `shader-f16` WGSL source for `TwilightArchPass`. */
+export const TWILIGHT_ARCH_SHADER_F16_WGSL = composeWgsl(
+  F16_ALIAS_WGSL,
+  FRAME_UNIFORMS_WGSL,
+  twilightArchBodyWgsl,
+);
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device cleanup errors during teardown.
+  }
+}
+
+export class TwilightArchPass implements RenderPass {
+  readonly name = 'twilight-arch';
+  readonly order = TWILIGHT_ARCH_PASS_ORDER;
+
+  #initToken = 0;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #ring: RingSpec | null = null;
+  #reducedMotion: boolean;
+  #override: TwilightArchDebugOverride | null = null;
+  #destroyed = false;
+  #usingF16 = false;
+
+  readonly #uniforms = new Float32Array(TWILIGHT_ARCH_UNIFORM_FLOATS);
+  readonly #scratch = createTwilightArchScratch();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor;
+
+  /** Last frame's encoded draw call count (`0` when fast-skipped). */
+  lastDrawCalls = 0;
+  /** Last frame's skip/active reason. */
+  lastSkipReason: TwilightArchSkipReason = 'uninitialized';
+  /** Last active atmospheric regime (`'twilight' | 'zodiacal' | 'blend' | null`). */
+  lastRegime: TwilightArchRegime | null = null;
+  /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
+  lastCoalesced = false;
+  /** Last CPU encode duration in milliseconds. */
+  lastEncodeCpuMs = 0;
+
+  constructor(opts: TwilightArchOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#passDesc = {
+      label: 'twilight-arch',
+      colorAttachments: [this.#colorAttachment],
+    };
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  setDebugOverride(override: TwilightArchDebugOverride | null): void {
+    this.#override = override;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
+    this.#destroyed = false;
+    if (!ring || typeof ring !== 'object') return;
+    this.#ring = ring;
+
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const code = hasF16 ? TWILIGHT_ARCH_SHADER_F16_WGSL : TWILIGHT_ARCH_SHADER_WGSL;
+      const module = device.createShaderModule({
+        label: hasF16 ? 'twilight-arch.f16' : 'twilight-arch',
+        code,
+      });
+      const layout = device.createBindGroupLayout({
+        label: 'twilight-arch',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const baseDesc: GPURenderPipelineDescriptor = {
+        label: 'twilight-arch',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+
+      const pipelines = await createSharedColorPipelines(
+        device,
+        baseDesc,
+        () => this.#initToken !== token || this.#destroyed,
+      );
+      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      paramsBuffer = device.createBuffer({
+        label: 'twilight-arch-uniforms',
+        size: TWILIGHT_ARCH_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipelines.depthless;
+      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
+    } catch (err) {
+      safeDestroy(paramsBuffer);
+      if (this.#initToken === token) {
+        this.destroy();
+      }
+      throw err;
+    }
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
+  }
+
+  encode(ctx: FrameContext): void {
+    const t0 = performance.now();
+    this.lastDrawCalls = 0;
+    this.lastCoalesced = false;
+    this.lastRegime = null;
+
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const ring = ctx?.ring ?? this.#ring;
+    if (
+      this.#destroyed ||
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.encoder
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      this.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const targetW = hifiCtx.targets?.internalWidth;
+    const targetH = hifiCtx.targets?.internalHeight;
+    const rawW =
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+    const rawH =
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+
+    const timeS = ctx.timeS ?? ctx.view.timeS;
+    const packed = packTwilightArchInto(
+      ring,
+      ctx.view,
+      timeS,
+      w,
+      h,
+      this.#reducedMotion,
+      this.#override,
+      this.#scratch,
+      this.#uniforms,
+    );
+    if (!packed.active) {
+      this.lastSkipReason = packed.reason;
+      this.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    this.lastSkipReason = 'active';
+    this.lastRegime = packed.regime;
+
+    device.queue.writeBuffer(
+      paramsBuffer,
+      0,
+      this.#uniforms.buffer,
+      this.#uniforms.byteOffset,
+      TWILIGHT_ARCH_UNIFORM_BYTES,
+    );
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView
+    ) {
+      if (!this.#layout) {
+        this.lastEncodeCpuMs = performance.now() - t0;
+        return;
+      }
+      this.#bindGroup = device.createBindGroup({
+        label: 'twilight-arch',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+    }
+
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, w, h);
+      shared.encoder.setPipeline(sharedPipe);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3, 1);
+      this.lastDrawCalls = 1;
+      this.lastCoalesced = true;
+      this.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    let rp: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(3, 1);
+      this.lastDrawCalls = 1;
+    } finally {
+      rp?.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    }
+    this.lastEncodeCpuMs = performance.now() - t0;
+  }
+
+  destroy(): void {
+    this.#initToken++;
+    this.#destroyed = true;
+    safeDestroy(this.#paramsBuffer);
+    this.#paramsBuffer = null;
+    this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#device = null;
+    this.#usingF16 = false;
+  }
+}
+
+export function createTwilightArchPass(opts: TwilightArchOptions = {}): TwilightArchPass {
+  return new TwilightArchPass(opts);
+}
+
+const factory: RenderPassFactory = () => createTwilightArchPass();
+export default factory;
