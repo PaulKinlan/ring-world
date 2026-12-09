@@ -404,13 +404,13 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
 
     // Safe MCP Join CLI builder validates ringKey & origin strictly.
     expect(buildMcpJoinCliCommand('Island-Three-Banded', 'https://arcward.app/')).toBe(
-      'node tools/mcp-explorer/src/cli.ts join --url https://arcward.app/mcp --ring island-three-banded',
+      'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring island-three-banded --world-mode shared',
     );
     expect(buildMcpJoinCliCommand('solstice-bay', 'http://localhost:8787')).toBe(
-      'node tools/mcp-explorer/src/cli.ts join --url http://localhost:8787/mcp --ring solstice-bay',
+      'node tools/mcp-explorer/src/cli.ts explore --url http://localhost:8787/mcp --ring solstice-bay --world-mode shared',
     );
     expect(buildMcpJoinCliCommand('solstice-bay', 'javascript:evil;rm -rf /')).toBe(
-      'node tools/mcp-explorer/src/cli.ts join --url https://arcward.app/mcp --ring solstice-bay',
+      'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring solstice-bay --world-mode shared',
     );
     expect(buildMcpJoinCliCommand('   ')).toBeNull();
 
@@ -537,7 +537,7 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
 
     expect(await ctrl.copyMcpJoinCommand('island-three-banded')).toBe(true);
     expect(copied).toEqual([
-      'node tools/mcp-explorer/src/cli.ts join --url https://arcward.app/mcp --ring island-three-banded',
+      'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring island-three-banded --world-mode shared',
     ]);
     ctrl.stop();
   });

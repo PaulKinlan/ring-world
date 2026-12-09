@@ -204,7 +204,7 @@ export function buildMcpJoinCliCommand(
   const safeOrigin = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(trimmedOrigin)
     ? trimmedOrigin
     : 'https://arcward.app';
-  return `node tools/mcp-explorer/src/cli.ts join --url ${safeOrigin}/mcp --ring ${slug}`;
+  return `node tools/mcp-explorer/src/cli.ts explore --url ${safeOrigin}/mcp --ring ${slug} --world-mode shared`;
 }
 
 export type SharedDirectoryFetchResult =

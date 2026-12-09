@@ -179,8 +179,8 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
     await Promise.resolve();
     await Promise.resolve();
     expect(copied).toHaveLength(1);
-    expect(copied[0]).toContain('node tools/mcp-explorer/src/cli.ts join --url ');
-    expect(copied[0]).toContain('--ring island-three-banded');
+    expect(copied[0]).toContain('node tools/mcp-explorer/src/cli.ts explore --url ');
+    expect(copied[0]).toContain('--ring island-three-banded --world-mode shared');
     expect(copyStatus?.textContent).toContain('island-three-banded');
 
     // Search filter with zero matches shows Reset Filters button; clicking restores full list.
