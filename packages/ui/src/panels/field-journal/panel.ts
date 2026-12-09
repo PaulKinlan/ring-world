@@ -430,7 +430,10 @@ export const panel: Panel = {
     }
 
     function closeDialog(): void {
-      if (!dialog) return;
+      if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
+        returnFocusEl = null;
+        return;
+      }
       if (dialog.open && typeof dialog.close === 'function') {
         try {
           dialog.close();

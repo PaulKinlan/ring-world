@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import panel from './panel.ts';
 import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
@@ -87,5 +88,106 @@ describe('ui/panels/field-journal types (#1109)', () => {
 
     const badEntries = normalizeFieldJournalDetail({ active: true, entries: 'not-an-array' });
     expect(badEntries?.entries).toEqual([]);
+  });
+
+  it('does not steal focus onto the Journal button when openDialog:false arrives while closed', () => {
+    const focusCalls: string[] = [];
+    const makeEl = (tag: string): Record<string, unknown> => {
+      const attrs = new Map<string, string>();
+      const classes = new Set<string>();
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        hidden: false,
+        textContent: '',
+        id: '',
+        type: '',
+        dataset: {} as Record<string, string>,
+        style: {} as Record<string, string>,
+        open: false,
+        classList: {
+          add: (...c: string[]) => {
+            for (const x of c) classes.add(x);
+          },
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => {
+          attrs.set(k, v);
+          if (k === 'open') el.open = true;
+        },
+        hasAttribute: (k: string) => attrs.has(k),
+        removeAttribute: (k: string) => {
+          attrs.delete(k);
+          if (k === 'open') el.open = false;
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        append: () => {},
+        replaceChildren: () => {},
+        focus: () => focusCalls.push(String(attrs.get('class') || el.tagName)),
+      };
+      if (tag === 'dialog') {
+        el.showModal = () => {
+          attrs.set('open', '');
+          el.open = true;
+        };
+        el.close = () => {
+          attrs.delete('open');
+          el.open = false;
+        };
+      }
+      return el;
+    };
+
+    const target = new EventTarget();
+    const head = makeEl('head');
+    const stubDoc = {
+      head,
+      documentElement: makeEl('html'),
+      activeElement: null,
+      contains: () => false,
+      getElementById: () => null,
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target),
+    } as unknown as Document;
+
+    const host = makeEl('div');
+    host.ownerDocument = stubDoc;
+    const origCustomEvent = globalThis.CustomEvent;
+    const origDocument = globalThis.document;
+    globalThis.document = stubDoc;
+    try {
+      const handle = panel.mount({
+        el: host as unknown as HTMLElement,
+        api: {},
+      } as unknown as Parameters<typeof panel.mount>[0]);
+
+      stubDoc.dispatchEvent(
+        new origCustomEvent(FIELD_JOURNAL_EVENT, {
+          detail: { active: true, openDialog: false, entries: [] },
+        }),
+      );
+      stubDoc.dispatchEvent(
+        new origCustomEvent(FIELD_JOURNAL_EVENT, { detail: { active: false } }),
+      );
+      expect(focusCalls).toHaveLength(0);
+
+      stubDoc.dispatchEvent(
+        new origCustomEvent(FIELD_JOURNAL_EVENT, {
+          detail: { active: true, openDialog: true, entries: [] },
+        }),
+      );
+      stubDoc.dispatchEvent(
+        new origCustomEvent(FIELD_JOURNAL_EVENT, {
+          detail: { active: true, openDialog: false, entries: [] },
+        }),
+      );
+      expect(focusCalls.length).toBeGreaterThanOrEqual(1);
+      handle.destroy?.();
+    } finally {
+      globalThis.document = origDocument;
+    }
   });
 });
