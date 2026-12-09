@@ -313,10 +313,10 @@ export function previewWorldGenerator(
 
   const flags = ['living-explore', ...(ends === 'caps' ? ['oneill-cylinder'] : [])];
   const params = new URLSearchParams();
-  params.set('flags', flags.join(','));
-  if (entry.id !== DEFAULT_WORLD_GENERATOR) params.set('generator', entry.id);
   if (ends === 'caps') params.set('ends', 'caps');
   if (ends === 'caps' && bands >= 2) params.set('bands', String(bands));
+  if (entry.id !== DEFAULT_WORLD_GENERATOR) params.set('gen', entry.id);
+  params.set('flags', flags.join(','));
   const launchUrl = `${LAUNCH_BASE_URL}/r/${encodeURIComponent(ringKey)}?${params.toString()}`;
 
   return {

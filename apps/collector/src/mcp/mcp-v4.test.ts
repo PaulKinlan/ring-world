@@ -87,6 +87,7 @@ describe('Remote Headless MCP v4 tools', () => {
     expect(bandedBody.result.structuredContent.generator.supportsBanded).toBe(true);
     expect(bandedBody.result.structuredContent.bands).toBe(6);
     expect(bandedBody.result.structuredContent.launchUrl).toContain('bands=6');
+    expect(bandedBody.result.structuredContent.launchUrl).toContain('gen=oneill-banded-v1');
 
     // Unknown generator and incompatible ends fail cleanly with JSON-RPC -32602.
     const unknownRes = await handleMcp(
