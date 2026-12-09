@@ -295,4 +295,109 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
 
     pass.destroy();
   });
+
+  it('cancels stale async pipeline init on destroy(), uses targets.internalWidth/Height in coalesced pass, and closes standalone pass in finally (#1295)', async () => {
+    const ring = debugRing();
+    const pass = new MicroLifePass();
+
+    // 1. Stale async init destroyed mid-flight must discard its paramsBuffer and not bind state.
+    let resolvePipe!: (p: GPURenderPipeline) => void;
+    let asyncCalls = 0;
+    const destroyedBuffers: string[] = [];
+    const asyncDevice = {
+      queue: { writeBuffer() {} },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBuffer: (desc: { label?: string }) => ({
+        destroy: () => destroyedBuffers.push(desc.label ?? 'buf'),
+      }),
+      createRenderPipelineAsync: () => {
+        asyncCalls++;
+        return new Promise<GPURenderPipeline>((res) => {
+          resolvePipe = res;
+        });
+      },
+      createBindGroup: () => ({}),
+    } as unknown as GPUDevice;
+
+    const pendingInit = pass.init(asyncDevice, ring);
+    pass.destroy();
+    resolvePipe({} as GPURenderPipeline);
+    await pendingInit;
+    expect(asyncCalls).toBe(1);
+    expect(destroyedBuffers).toEqual(['micro-life-uniforms']);
+
+    // 2. Coalesced pass prefers targets.internalWidth/Height over output ctx.width/height.
+    const mock = makeMockDevice();
+    await pass.init(mock.device, ring);
+    pass.setDebugOverride({ skyLight: 0.8, sunVisible: 1, gustStrength: 0.5 });
+
+    const sharedCalls: string[] = [];
+    const sharedPass = {
+      setViewport(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`vp:${x},${y},${w},${h}`);
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`sc:${x},${y},${w},${h}`);
+      },
+      setPipeline() {},
+      setBindGroup() {},
+      draw() {},
+    } as unknown as GPURenderPassEncoder;
+
+    pass.encode({
+      device: mock.device,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      ring,
+      origin: { absS: 0, u: 0, h: 10 },
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      timeS: 10,
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0 } as FrameContext['view'],
+      encoder: {} as GPUCommandEncoder,
+      targets: { internalWidth: 1280, internalHeight: 720, outputWidth: 1920, outputHeight: 1080 },
+      sharedColorPass: { encoder: sharedPass, hasDepth: false },
+    } as unknown as HifiFrameContext);
+    expect(sharedCalls).toEqual(['vp:0,0,1280,720', 'sc:0,0,1280,720']);
+
+    // 3. Standalone pass closes rp.end() and clears colorAttachment.view even when draw() throws.
+    let endCalled = 0;
+    let capturedDesc: GPURenderPassDescriptor | null = null;
+    expect(() =>
+      pass.encode({
+        frameUniforms: {} as GPUBuffer,
+        colorView: { tag: 'transient-color' } as unknown as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        quality: 'high',
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0 },
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            capturedDesc = desc;
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw() {
+                throw new Error('draw boom');
+              },
+              end() {
+                endCalled++;
+              },
+            };
+          },
+        },
+      } as unknown as FrameContext),
+    ).toThrow('draw boom');
+    expect(endCalled).toBe(1);
+    const att = Array.from(
+      (capturedDesc as unknown as GPURenderPassDescriptor).colorAttachments,
+    )[0];
+    expect(att?.view).toBeUndefined();
+
+    pass.destroy();
+  });
 });
