@@ -329,4 +329,55 @@ describe('JobPool, serveJobs, and Channel lifecycle (#512)', () => {
     expect(p1.sent).toHaveLength(1);
     expect(p2.sent).toHaveLength(1);
   });
+
+  it('clamps Channel.request timeoutMs to 32-bit timer max, validates SnapshotReader SAB size, and isolates publish/broadcast port throws (#1018)', async () => {
+    // 1. timeoutMs > 2^31 - 1 must not overflow setTimeout to 1 ms and reject immediately.
+    const chPort = makeFakePort();
+    const ch = new Channel<{ v: 1; type: 'slow'; rid?: number }, { v: 1; type: 'slow' }>(chPort);
+    let settled = false;
+    const req = ch.request({ v: 1, type: 'slow' }, undefined, { timeoutMs: 2_147_483_648 });
+    req.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await new Promise((r) => setTimeout(r, 25));
+    expect(settled).toBe(false);
+    expect(ch.pending).toBe(1);
+    ch.close();
+    await expect(req).rejects.toThrow('channel closed');
+
+    // 2. SnapshotReader rejects a SharedArrayBuffer whose byteLength does not match opts.bytes.
+    const sab = new SharedArrayBuffer(16);
+    expect(() => new SnapshotReader(sab, { name: 'view', bytes: 64 })).toThrow(RangeError);
+
+    // 3. SnapshotWriter.publish() delivers copies to healthy ports even if an earlier port throws.
+    const badSnapPort = makeFakePort();
+    badSnapPort.postMessage = () => {
+      throw new Error('detached reader 0');
+    };
+    const goodSnapPort = makeFakePort();
+    const writer = new SnapshotWriter(new ArrayBuffer(64), {
+      name: 'view',
+      ports: [badSnapPort, goodSnapPort],
+    });
+    expect(() => writer.publish()).toThrow('detached reader 0');
+    expect(goodSnapPort.sent).toHaveLength(1);
+
+    // 4. JobPool.broadcast() delivers to healthy workers even if an earlier worker port throws.
+    const badWorker = makeFakePort();
+    badWorker.postMessage = () => {
+      throw new Error('detached worker 0');
+    };
+    const goodWorker = makeFakePort();
+    const pool = new JobPool<{ id: number }, number>([badWorker, goodWorker], {
+      maxInFlightPerWorker: 1,
+    });
+    expect(() => pool.broadcast({ v: 1, type: 'setRing' })).toThrow('detached worker 0');
+    expect(goodWorker.sent).toEqual([{ v: 1, type: 'setRing' }]);
+    pool.close();
+  });
 });

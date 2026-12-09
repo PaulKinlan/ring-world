@@ -96,6 +96,12 @@ export function wordToNumber(word: string, maxSyllables: number): number | null 
   const digits = splitSyllables(word);
   if (digits === null || digits.length > maxSyllables) return null;
   let v = 0;
-  for (const d of digits) v = v * SYLLABLE_COUNT + d;
-  return start(digits.length) + v;
+  for (const d of digits) {
+    v = v * SYLLABLE_COUNT + d;
+    if (!Number.isSafeInteger(v)) return null;
+  }
+  const offset = start(digits.length);
+  if (!Number.isSafeInteger(offset)) return null;
+  const out = offset + v;
+  return Number.isSafeInteger(out) ? out : null;
 }

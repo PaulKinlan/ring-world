@@ -17,6 +17,9 @@ type Handler = (msg: never) => void;
 /** Reserved message type for replies to `request`. */
 export const REPLY_TYPE = '$reply';
 
+/** Maximum signed 32-bit timer delay accepted by setTimeout without overflowing to 1 ms. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 interface Reply {
   v: 1;
   type: typeof REPLY_TYPE;
@@ -125,10 +128,11 @@ export class Channel<In extends Msg, Out extends Msg> {
         onAbort: undefined,
       };
       if (timeoutMs !== undefined) {
+        const delayMs = Math.min(timeoutMs, MAX_TIMEOUT_MS);
         p.timer = setTimeout(() => {
           this.#settle(id);
           reject(new TimeoutError(`request '${msg.type}' timed out after ${timeoutMs} ms`));
-        }, timeoutMs);
+        }, delayMs);
       }
       if (signal) {
         p.onAbort = () => {

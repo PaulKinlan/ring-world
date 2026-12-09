@@ -7,6 +7,7 @@ const LIGHT_KINDS: readonly LightKind[] = ['squares', 'orbital', 'artificial'];
 const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 const GEN = /^[a-z0-9][a-z0-9.-]*$/;
 const CLASS_NAME = /^[a-z][a-z0-9-]*$/;
+const SECTOR_TOKEN = /^[a-z]+(?:-[a-z]+)*$/;
 const FLAG = /^[a-z0-9-]+$/;
 const DAY = /^(\d+(?:\.\d*)?|\.\d+)(s|m|h|d)?$/;
 const UNIT_S = { s: 1, m: 60, h: 3600, d: 86400 } as const;
@@ -197,7 +198,8 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
  */
 export function formatAddress(a: WorldAddress): string {
   let path = `/r/${encodeURIComponent(normaliseRingName(a.ring))}`;
-  const sector = a.sector?.trim().toLowerCase();
+  const rawSector = a.sector?.trim().toLowerCase();
+  const sector = rawSector && SECTOR_TOKEN.test(rawSector) ? rawSector : undefined;
   if (sector) {
     path += `/${sector}`;
     if (

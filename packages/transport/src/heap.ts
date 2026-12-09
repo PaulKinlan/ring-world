@@ -23,6 +23,10 @@ export class IndexedHeap<T extends HeapItem> {
   }
 
   push(item: T): void {
+    if (this.has(item)) {
+      this.update(item);
+      return;
+    }
     item.heapIndex = this.#items.length;
     this.#items.push(item);
     this.#up(item.heapIndex);
