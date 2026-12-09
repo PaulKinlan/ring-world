@@ -26,6 +26,11 @@ struct ArtificialSourceResult {
   sunCos: f32,
 };
 
+fn skyArtSafeAtan2(y: f32, x: f32) -> f32 {
+  let ok = x * x + y * y > 1e-12;
+  return select(0.0, atan2(y, select(1.0, x, ok)), ok);
+}
+
 fn skyArtSegValue(idx: u32, deadMask: u32, dimMask: u32, dimGain: f32) -> f32 {
   if (idx >= 32u) {
     return 1.0;
@@ -164,7 +169,7 @@ fn evalAxisLineCore(
         if (distTube < 0.85) {
           let rpx = tNear * dir.x;
           let rpz = tNear * dir.z - rc;
-          let th = select(0.0, atan2(rpx, -rpz), rpx * rpx + rpz * rpz > 1e-12);
+          let th = skyArtSafeAtan2(rpx, -rpz);
           let sSeg = fract(camSNorm + th * SKY_ART_INV_TWO_PI);
           let segHealth = skyArtSegHealth(sSeg, segCountF, deadMaskF, dimMaskF, dimGain);
 
@@ -242,7 +247,7 @@ fn evalTrackSunCore(
             if (railCov > 0.001) {
               let rpx = tRail * dir.x;
               let rpz = tRail * dir.z - rc;
-              let th = select(0.0, atan2(rpx, -rpz), rpx * rpx + rpz * rpz > 1e-12);
+              let th = skyArtSafeAtan2(rpx, -rpz);
               let sRail = fract(camSNorm + th * SKY_ART_INV_TWO_PI);
               let rHealth = skyArtSegHealth(sRail, segCountF, deadMaskF, dimMaskF, dimGain);
               let railDark = vec3<f32>(0.018, 0.022, 0.03);

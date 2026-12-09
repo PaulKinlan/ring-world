@@ -505,18 +505,21 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
   it('guards WGSL vacuum smoothstep/shift>=32/atan2(0,0), supports sync pipeline fallback, rejects prototype condition keys, and isolates destroy()/pass.end() throws (#1932)', async () => {
     const ring = debugRing();
 
-    // 1. WGSL invariants: vacuum rim-wall airOverR > 1e-12 guard, smoothstep edge guards,
-    //    clamped overview max mip, guarded atan2(0,0) (including star center cOff), and shift >= 32u guard.
-    expect(skyWgsl).toContain('airOverR > 1e-12');
+    // 1. WGSL invariants: non-eager vacuum rim-wall airOverR > 1e-12 branch, smoothstep edge guards,
+    //    clamped overview max mip, non-eager skySafeAtan2/skyArtSafeAtan2, and shift >= 32u guard.
+    expect(skyWgsl).toContain('if (airOverR > 1e-12)');
     expect(skyWgsl).toContain('let safeAlpha = max(alpha, 1e-5);');
     expect(skyWgsl).toContain('let safeTwHalf = max(twilightHalf, 1e-5);');
     expect(skyWgsl).toContain('let safeTwHi = max(twilightHi, twilightLo + 1e-5);');
     expect(skyWgsl).toContain('max(sky.overview.z, 0.0)');
-    expect(skyWgsl).toContain('cOff.x * cOff.x + cOff.y * cOff.y > 1e-12');
+    expect(skyWgsl).toContain('fn skySafeAtan2(y: f32, x: f32) -> f32');
+    expect(skyWgsl).toContain('atan2(y, select(1.0, x, ok))');
+    expect(skyWgsl).toContain('skySafeAtan2(cOff.y, cOff.x)');
     expect(SKY_ARTIFICIAL_WGSL).toContain('if (idx >= 32u)');
     expect(SKY_ARTIFICIAL_WGSL).toContain('u32(round(max(segCountF, 1.0)))');
     expect(SKY_ARTIFICIAL_WGSL).toContain('u32(max(floor(scaled), 0.0)) % segCount');
-    expect(SKY_ARTIFICIAL_WGSL).toContain('rpx * rpx + rpz * rpz > 1e-12');
+    expect(SKY_ARTIFICIAL_WGSL).toContain('fn skyArtSafeAtan2(y: f32, x: f32) -> f32');
+    expect(SKY_ARTIFICIAL_WGSL).toContain('atan2(y, select(1.0, x, ok))');
 
     // 2. Sync createRenderPipeline fallback (no createRenderPipelineAsync), prototype condition key ('toString'),
     //    isolated destroy() throws across retired + active resources, and view clearing when pass.end() throws.

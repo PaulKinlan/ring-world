@@ -146,6 +146,11 @@ fn starLayer(
   return tint * lum;
 }
 
+fn skySafeAtan2(y: f32, x: f32) -> f32 {
+  let ok = x * x + y * y > 1e-12;
+  return select(0.0, atan2(y, select(1.0, x, ok)), ok);
+}
+
 fn evalStarfield(dir: vec3<f32>, ca: f32, sa: f32, pixAng: f32, starVis: f32) -> vec3<f32> {
   let dIn = vec3<f32>(ca * dir.x - sa * dir.z, dir.y, sa * dir.x + ca * dir.z);
 
@@ -163,7 +168,7 @@ fn evalStarfield(dir: vec3<f32>, ca: f32, sa: f32, pixAng: f32, starVis: f32) ->
     if (galLat < 0.42) {
       let galFade = smoothstep(0.02, 0.06, starVis);
       let band = exp(-galLat * galLat * 24.0);
-      let dustAz = select(0.0, atan2(dIn.z, dIn.x), dIn.x * dIn.x + dIn.z * dIn.z > 1e-12);
+      let dustAz = skySafeAtan2(dIn.z, dIn.x);
       let dust = vnoise2(vec2<f32>(dustAz * 3.5, dIn.y * 5.0));
       col += vec3<f32>(0.012, 0.015, 0.024) * (band * galFade) * (0.55 + 0.9 * dust);
     }
@@ -402,7 +407,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
                 wallHOverR = wallH;
                 wallHNorm = clamp(wallH / wallOverR, 0.0, 1.0);
                 wallSideSign = outSign;
-                wallPhi = select(0.0, atan2(wqx, -wqz), wqx * wqx + wqz * wqz > 1e-12);
+                wallPhi = skySafeAtan2(wqx, -wqz);
               }
             }
           }
@@ -428,7 +433,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
                   wallHOverR = wallH;
                   wallHNorm = clamp(wallH / wallOverR, 0.0, 1.0);
                   wallSideSign = sideSign;
-                  wallPhi = select(0.0, atan2(wqx, -wqz), wqx * wqx + wqz * wqz > 1e-12);
+                  wallPhi = skySafeAtan2(wqx, -wqz);
                 }
               }
             }
@@ -504,11 +509,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let sTex = wallSNorm * max(sky.overview.x * 0.25, 32.0);
     let strata = 0.5 + 0.5 * vnoise2(vec2<f32>(sTex, wallHNorm * 16.0));
     let buttress = 0.5 + 0.5 * vnoise2(vec2<f32>(sTex * 3.5, wallHNorm * 6.0));
-    let inAirFrac = select(
-      0.0,
-      1.0 - smoothstep(airOverR * 0.65, airOverR * 1.45, wallHOverR),
-      airOverR > 1e-12,
-    );
+    var inAirFrac: f32 = 0.0;
+    if (airOverR > 1e-12) {
+      inAirFrac = 1.0 - smoothstep(airOverR * 0.65, airOverR * 1.45, wallHOverR);
+    }
     let baseRock = mix(vec3<f32>(0.15, 0.14, 0.14), vec3<f32>(0.27, 0.25, 0.23), strata);
     let vacuumWall = mix(vec3<f32>(0.08, 0.09, 0.115), vec3<f32>(0.16, 0.175, 0.21), strata * 0.55 + buttress * 0.45);
     var rock = mix(vacuumWall, baseRock, inAirFrac);
@@ -524,7 +528,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   } else if (hitRing) {
     let qx = tRing * dir.x;
     let qz = tRing * dir.z - rc;
-    let phi = select(0.0, atan2(qx, -qz), qx * qx + qz * qz > 1e-12);
+    let phi = skySafeAtan2(qx, -qz);
     let sNorm = fract(camSNorm + phi * SKY_INV_TWO_PI);
     let uSample = clamp(ringUNorm, -1.0, 1.0);
     let uv = vec2<f32>(sNorm, uSample * 0.5 + 0.5);
@@ -668,7 +672,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           if (abs(ppY) < zp + uAA) {
             let ppx = tNear * dir.x;
             let ppz = tNear * dir.z - rc;
-            let th = select(0.0, atan2(ppx, -ppz), ppx * ppx + ppz * ppz > 1e-12);
+            let th = skySafeAtan2(ppx, -ppz);
             let sPlate = fract(camSNorm + th * SKY_INV_TWO_PI);
             let fSlot = fract(slotPhase0 - count * sPlate + 0.5) - 0.5;
             let deltaAng = abs(fSlot) * slotAngle;
@@ -690,7 +694,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           if (abs(ppY) < zp + uAA) {
             let ppx = tFar * dir.x;
             let ppz = tFar * dir.z - rc;
-            let th = select(0.0, atan2(ppx, -ppz), ppx * ppx + ppz * ppz > 1e-12);
+            let th = skySafeAtan2(ppx, -ppz);
             let sPlate = fract(camSNorm + th * SKY_INV_TWO_PI);
             let fSlot = fract(slotPhase0 - count * sPlate + 0.5) - 0.5;
             let deltaAng = abs(fSlot) * slotAngle;
@@ -734,7 +738,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       }
       gCore = exp(-(ang * ang) * sky.atmosPre3.w) * 1.45;
       let cOff = dir - starAxisDir * cosStar;
-      let az = select(0.0, atan2(cOff.y, cOff.x), cOff.x * cOff.x + cOff.y * cOff.y > 1e-12);
+      let az = skySafeAtan2(cOff.y, cOff.x);
       let streamers = 0.82 + 0.16 * cos(az * 2.0 - 0.5) + 0.09 * sin(az * 5.0 + 1.1) + 0.05 * cos(az * 9.0 - 0.8);
       let radial = max(ang - effAlpha * 0.92, 0.0);
       let coronaRadial = exp(-radial / (effAlpha * 3.8)) * 0.85 + exp(-radial / (effAlpha * 14.0)) * 0.12;
