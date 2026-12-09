@@ -7,8 +7,8 @@ package: packages/sim
 owns:
   - packages/sim/src/weather-terminator/**
   - packages/sim/src/index.ts                 # additive re-exports only
-  - packages/render/src/ambient/**            # PR 2/2: optional additive mist/dew modulation seam
-  - apps/web/src/weather-terminator/**        # PR 2/2: render + audio bridge
+  - packages/render/src/weather-terminator/** # PR 2/2: fullscreen depth-aware mist/dew/gust pass
+  - apps/web/src/weather-terminator/**        # PR 2/2: sim + directional caption bridge
   - apps/web/src/flags/terminator-weather.ts
   - apps/web/src/flags/terminator-weather.test.ts
   - apps/web/src/flags/terminator-weather.browser.test.ts
@@ -60,9 +60,10 @@ Additive exports from `packages/sim/src/index.ts` backed by `packages/sim/src/we
   - Auto-discovered `system` (`name: 'weather-terminator'`, `order: 224`, after `echo-stones` `222`; O(1) zero-allocation no-op when `?flags=terminator-weather` is absent).
   - Imperative APIs: `terminatorWeatherEnabled(world)`, `getTerminatorWeatherState(world)`, `setTerminatorWeatherClimateProvider(world, provider)`, `stepTerminatorWeather(world)`.
 
-### PR 2/2 — Render/audio bridge and `?flags=terminator-weather` (`packages/render`, `apps/web`)
+### PR 2/2 — Fullscreen depth-aware render pass and `?flags=terminator-weather` (`packages/render`, `apps/web`)
 
-- Additive ambient mist/dew modulation hook and audio wind-gust boost wired solely behind `apps/web/src/flags/terminator-weather.ts` (lazy-loaded only when `?flags=terminator-weather` is present; `0` bytes / `0 ms` on default pages).
+- Auto-discovered `TerminatorWeatherPass` (`packages/render/src/weather-terminator/**`, `PASS_ORDER.clouds + 15`, depthless `sharedColorPass` coalescing, explicit reversed-Z `textureLoad(depthTex)`, analytical height-slab dawn mist, specular ground dew glint, dusk cooling-front haze, `0` draws at noon/midnight/vacuum).
+- Lazy `apps/web/src/flags/terminator-weather.ts` + `apps/web/src/weather-terminator/boot.ts` evaluating `@arcward/sim` `evaluateTerminatorMicroclimateInto` against live view/climate and emitting WCAG 2.2 AA directional captions (`AUDIO_SOUNDSCAPE_CUE_EVENT`) (`0` bytes / `0 ms` on default pages).
 
 ## Steps
 

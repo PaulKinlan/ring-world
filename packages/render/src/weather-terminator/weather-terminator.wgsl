@@ -1,0 +1,142 @@
+// Fullscreen depth-aware Ringworld Shadow-Square Terminator Microclimate pass
+// (`?flags=terminator-weather`, docs/tasks/terminator-microclimate.md, #1106).
+//
+// Renders analytical height-slab dawn mist, grazing specular ground dew glint, and dusk
+// cooling-front wind haze via explicit reversed-Z `textureLoad(depthTex, ...)` with zero
+// depthStencilAttachment (coalesces into depthless `sharedColorPass` on TBDR GPUs) and
+// zero fragment derivatives (`fwidth`/`dpdx`/`dpdy`).
+// Prepended with FRAME_UNIFORMS_WGSL and DEPTH_RECONSTRUCT_WGSL in pass.ts.
+
+struct TerminatorWeatherUniforms {
+  // x: mistDensity [0,1], y: mistHeightM (m), z: dewGlint [0,1], w: gustLevel [0,1]
+  metrics: vec4<f32>,
+  // x: camHeightM (m), y: wrappedTimeS (s), z: phaseSign (+1 dawn / -1 dusk), w: penumbra [0,1]
+  env: vec4<f32>,
+  // xyz: HDR mist tint, w: deterministic ring seed in [0,1)
+  mistColor: vec4<f32>,
+  // xyz: local unit sun direction, w: gust direction sign along +s
+  sunAndGust: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> tw: TerminatorWeatherUniforms;
+@group(0) @binding(2) var depthTex: texture_depth_2d;
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+  let x = f32((vid << 1u) & 2u) * 2.0 - 1.0;
+  let y = 1.0 - f32(vid & 2u) * 2.0;
+  return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+fn twHash21(cell: vec2<i32>, salt: u32) -> f32 {
+  let ux = bitcast<u32>(cell.x);
+  let uy = bitcast<u32>(cell.y);
+  var h = (ux * 374761393u) ^ (uy * 668265263u) ^ (salt * 2246822519u);
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  h = h ^ (h >> 16u);
+  return f32(h & 0x00ffffffu) / 16777216.0;
+}
+
+fn twValueNoise2(p: vec2<f32>, salt: u32) -> f32 {
+  let f = floor(p);
+  let i = vec2<i32>(i32(f.x), i32(f.y));
+  let u = p - f;
+  let s = u * u * (3.0 - 2.0 * u);
+  let a = twHash21(i, salt);
+  let b = twHash21(i + vec2<i32>(1, 0), salt);
+  let c = twHash21(i + vec2<i32>(0, 1), salt);
+  let d = twHash21(i + vec2<i32>(1, 1), salt);
+  return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+@fragment
+fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
+  let mistDensity = tw.metrics.x;
+  let mistHeightM = max(8.0, tw.metrics.y);
+  let dewGlint = tw.metrics.z;
+  let gustLevel = tw.metrics.w;
+  if (mistDensity <= 1e-4 && dewGlint <= 1e-4 && gustLevel <= 1e-4) {
+    return vec4<f32>(0.0);
+  }
+
+  let dims = vec2<i32>(textureDimensions(depthTex));
+  let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+  let depth = textureLoad(depthTex, coord, 0);
+
+  // Reversed-Z sky pixels have depth == 0: skip cleanly so overhead arch and stars stay crisp.
+  if (depth <= 1e-6) {
+    return vec4<f32>(0.0);
+  }
+
+  let ndc = pixelToNdc(fragPos.xy, frame.viewport.zw);
+  let rel = unprojectReversedZ(ndc, depth, frame.invViewProj);
+  let dist = length(rel);
+  if (!(dist > 0.1)) {
+    return vec4<f32>(0.0);
+  }
+
+  let camH = tw.env.x;
+  let t = tw.env.y;
+  let phaseSign = tw.env.z;
+  let hazeScale = max(0.0, frame.artDials.x);
+  let seedSalt = u32(tw.mistColor.w * 65535.0) + 17u;
+
+  // Approximate ground datum beneath the camera so elevated plateaus still collect valley mist.
+  let camAgl = max(0.0, frame.originToCamera.w);
+  let baseH = max(0.0, camH - camAgl);
+  let z0 = max(0.0, camH - baseH);
+  let z1 = max(0.0, (camH + rel.z) - baseH);
+
+  // World-anchored low-frequency mist curl & dusk gust streaks.
+  let worldXY = frame.originToCamera.xy + rel.xy;
+  let drift = vec2<f32>(tw.sunAndGust.w * t * (1.2 + 3.5 * gustLevel), t * 0.35);
+  let curl = twValueNoise2((worldXY - drift) * 0.014, seedSalt);
+  let gustStreak = twValueNoise2(
+    vec2<f32>((worldXY.x - drift.x * 2.2) * 0.008, worldXY.y * 0.045),
+    seedSalt + 97u,
+  );
+
+  // Analytical exponential height-slab integral along camera->surface ray.
+  let scaleH = max(10.0, mistHeightM * 0.65);
+  let segDist = min(dist, 2200.0);
+  let dz = z1 - z0;
+  var heightAvg = exp(-0.5 * (z0 + z1) / scaleH);
+  if (abs(dz) > 1e-2) {
+    let e0 = exp(-z0 / scaleH);
+    let e1 = exp(-z1 / scaleH);
+    heightAvg = clamp((e0 - e1) / (dz / scaleH), 0.0, 1.0);
+  }
+
+  let duskWispBoost = select(1.0 + 0.45 * gustLevel * gustStreak, 1.0, phaseSign >= 0.0);
+  let nearFade = smoothstep(2.0, 22.0, dist);
+  let sigma = (0.0022 + 0.0038 * curl) * mistDensity * duskWispBoost * hazeScale;
+  let tau = sigma * segDist * heightAvg * nearFade;
+  let mistAlpha = clamp((1.0 - exp(-tau)) * 0.78, 0.0, 0.78);
+
+  // Forward scattering glow toward low grazing starlight.
+  let rayDir = rel / dist;
+  let sunDir = normalize(tw.sunAndGust.xyz + vec3<f32>(0.0, 0.0, 1e-4));
+  let forwardPhase = pow(max(0.0, dot(rayDir, sunDir)), 4.0);
+  let mistRgb = tw.mistColor.rgb * (0.72 + 0.55 * forwardPhase);
+
+  // Grazing specular dewdrop micro-glint on damp near/mid ground (strongest at dawn).
+  var dewRgb = vec3<f32>(0.0);
+  if (dewGlint > 0.01 && dist > 0.5 && dist < 110.0) {
+    let viewDir = -rayDir;
+    let halfVec = normalize(viewDir + sunDir);
+    let grazingSpec = pow(max(0.0, halfVec.z), 20.0);
+    let cell = vec2<i32>(floor(worldXY * 2.8));
+    let sparkleHash = twHash21(cell, seedSalt + 313u);
+    let sparkle = smoothstep(0.92, 0.995, sparkleHash);
+    let dewDistFade = smoothstep(110.0, 14.0, dist) * smoothstep(0.5, 3.0, dist);
+    let dewAltFade = exp(-z1 / 42.0);
+    let glintIntensity =
+      dewGlint * sparkle * (0.35 + 0.65 * grazingSpec) * dewDistFade * dewAltFade * 1.15;
+    dewRgb = (tw.mistColor.rgb * 0.6 + vec3<f32>(0.55, 0.52, 0.48)) * glintIntensity;
+  }
+
+  // Premultiplied alpha-over output into rgba16float scene color.
+  let outRgb = mistRgb * mistAlpha + dewRgb;
+  return vec4<f32>(outRgb, mistAlpha);
+}
