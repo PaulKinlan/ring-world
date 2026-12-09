@@ -7,7 +7,9 @@ import {
   CYLINDER_MAX_ALTITUDE_FRAC,
   createFlightAutopilotState,
   type FlightAutopilotSpec,
+  type FlightAutopilotWaypoint,
   resetFlightAutopilotState,
+  resolveAutopilotBandPairs,
   stepFlightAutopilot,
 } from './autopilot.ts';
 
@@ -266,5 +268,222 @@ describe('sim autopilot: terrain-following cruise, waypoint intercept/orbit & Oâ
     );
     // Rule-9 10x CI cap: 500 us/step (real budget 50 us/step = 0.05 ms/step)
     expect(usPerStep).toBeLessThan(500);
+  });
+
+  it('tracks dramatic terrain contours smoothly with ocean-surface floor guard and strict <= 0.85 * R cylinder ceiling', () => {
+    const open = makeOpenRingSpec();
+    const state = createFlightAutopilotState('cruise');
+
+    // Dramatic mesa + deep ocean trench profile: 280 m mesa -> -160 m abyssal trench -> 140 m ridge
+    const biomeHeight = (ts0: number, s: number): number => {
+      const sAbs = ts0 * TILE_BASE_M + s;
+      if (sAbs < 500) return 280;
+      if (sAbs < 1_600) return -160;
+      return 140;
+    };
+
+    let pos: RingPos = { ts0: 0, s: 20, u: 0, h: 380 };
+    const dt = 0.05;
+    const speed = 70;
+    let minAltOverOcean = Number.POSITIVE_INFINITY;
+    let climbedBackForRidge = false;
+
+    for (let i = 0; i < 640; i++) {
+      stepFlightAutopilot(
+        state,
+        {
+          spec: open,
+          pos,
+          yawRad: 0,
+          speedMps: speed,
+          mode: 'cruise',
+          targetAglM: 100,
+          contourFollow: true,
+          desiredHeadingRad: 0,
+          sampleHeightM: biomeHeight,
+        },
+        dt,
+      );
+      expect(state.contourFollowActive).toBe(true);
+      pos = normalisePos(
+        {
+          ts0: pos.ts0,
+          s: pos.s + speed * dt,
+          u: pos.u,
+          h: pos.h + state.commandedClimbMps * dt,
+        },
+        open.circumferenceM,
+      );
+      const sAbs = pos.ts0 * TILE_BASE_M + pos.s;
+      if (sAbs > 700 && sAbs < 1_450) {
+        if (pos.h < minAltOverOcean) minAltOverOcean = pos.h;
+      }
+      if (sAbs > 1_750 && pos.h > 225) climbedBackForRidge = true;
+      // Never hits terrain or ocean surface
+      expect(pos.h).toBeGreaterThan(Math.max(0, biomeHeight(pos.ts0, pos.s)));
+    }
+
+    // Ocean-surface floor guard keeps craft smoothly descending toward max(0, groundH) + 100 m (never < 90 m!)
+    expect(minAltOverOcean).toBeGreaterThanOrEqual(90);
+    expect(minAltOverOcean).toBeLessThan(260);
+    expect(climbedBackForRidge).toBe(true);
+
+    // Closed O'Neill cylinder strict <= 0.85 * R ceiling clamp
+    const banded = makeBandedIslandThree();
+    expect(CYLINDER_MAX_ALTITUDE_FRAC).toBe(0.85);
+    resetFlightAutopilotState(state, 'cruise');
+    stepFlightAutopilot(
+      state,
+      {
+        spec: banded,
+        pos: { ts0: 26, s: 40, u: 0, h: 2_500 },
+        yawRad: 0,
+        speedMps: 75,
+        mode: 'cruise',
+        targetAglM: 4_000,
+        contourFollow: true,
+        sampleHeightM: () => 200,
+      },
+      0.05,
+    );
+    expect(state.cylinderCeilingGuardActive).toBe(true);
+    expect(state.targetAltitudeM).toBeCloseTo(banded.radiusM * 0.85, 3);
+    expect(state.contourTargetAltM).toBeLessThanOrEqual(banded.radiusM * 0.85);
+  });
+
+  it('flies wrap-safe multi-waypoint circuit across s = 0 / C, loops cleanly, and enforces Option B window deflection (even 6 & odd 3 bands)', () => {
+    const open = makeOpenRingSpec();
+    const state = createFlightAutopilotState('circuit');
+
+    // 3-waypoint triangle straddling the s = 0 / C circumferential wrap seam!
+    const wp0S = open.circumferenceM - 250;
+    const waypoints: readonly FlightAutopilotWaypoint[] = [
+      {
+        pos: { ts0: Math.floor(wp0S / TILE_BASE_M), s: wp0S % TILE_BASE_M, u: 0, h: 160 },
+        arrivalRadiusM: 120,
+      },
+      {
+        pos: { ts0: Math.floor(250 / TILE_BASE_M), s: 250 % TILE_BASE_M, u: 180, h: 180 },
+        arrivalRadiusM: 120,
+      },
+      {
+        pos: { ts0: Math.floor(50 / TILE_BASE_M), s: 50 % TILE_BASE_M, u: -180, h: 160 },
+        arrivalRadiusM: 120,
+      },
+    ];
+
+    let pos: RingPos = {
+      ts0: Math.floor((open.circumferenceM - 550) / TILE_BASE_M),
+      s: (open.circumferenceM - 550) % TILE_BASE_M,
+      u: 0,
+      h: 160,
+    };
+    let yaw = 0;
+    const speed = 75;
+    const dt = 0.05;
+
+    for (let i = 0; i < 650; i++) {
+      stepFlightAutopilot(
+        state,
+        {
+          spec: open,
+          pos,
+          yawRad: yaw,
+          speedMps: speed,
+          mode: 'circuit',
+          waypoints,
+          loop: true,
+          sampleHeightM: () => 20,
+        },
+        dt,
+      );
+      yaw += state.commandedYawRateRadS * dt;
+      pos = normalisePos(
+        {
+          ts0: pos.ts0,
+          s: pos.s + Math.cos(yaw) * speed * dt,
+          u: pos.u + Math.sin(yaw) * speed * dt,
+          h: pos.h + state.commandedClimbMps * dt,
+        },
+        open.circumferenceM,
+      );
+    }
+
+    expect(state.completedLaps).toBeGreaterThanOrEqual(1);
+    expect(state.circuitCompleted).toBe(false);
+
+    // Non-looping circuit completes and transitions smoothly into final-waypoint orbit
+    resetFlightAutopilotState(state, 'circuit');
+    pos = {
+      ts0: Math.floor((open.circumferenceM - 450) / TILE_BASE_M),
+      s: (open.circumferenceM - 450) % TILE_BASE_M,
+      u: 0,
+      h: 160,
+    };
+    yaw = 0;
+    for (let i = 0; i < 500; i++) {
+      stepFlightAutopilot(
+        state,
+        {
+          spec: open,
+          pos,
+          yawRad: yaw,
+          speedMps: speed,
+          mode: 'circuit',
+          waypoints,
+          loop: false,
+          sampleHeightM: () => 20,
+        },
+        dt,
+      );
+      yaw += state.commandedYawRateRadS * dt;
+      pos = normalisePos(
+        {
+          ts0: pos.ts0,
+          s: pos.s + Math.cos(yaw) * speed * dt,
+          u: pos.u + Math.sin(yaw) * speed * dt,
+          h: pos.h + state.commandedClimbMps * dt,
+        },
+        open.circumferenceM,
+      );
+    }
+    expect(state.circuitCompleted).toBe(true);
+    expect(state.arrivedAtWaypoint).toBe(true);
+
+    // O'Neill Option B window-strip deflection works identically for even (bands: 6) and odd (bands: 3)
+    const even6 = makeBandedIslandThree();
+    const odd3: FlightAutopilotSpec = { ...even6, bands: 3 };
+    expect(resolveAutopilotBandPairs(even6)).toBe(3);
+    expect(resolveAutopilotBandPairs(odd3)).toBe(3);
+
+    const winS = even6.circumferenceM * (0.72 / 3);
+    const winPos: RingPos = {
+      ts0: Math.floor(winS / TILE_BASE_M),
+      s: winS % TILE_BASE_M,
+      u: 0,
+      h: 240,
+    };
+    const circuitWp: readonly FlightAutopilotWaypoint[] = [
+      { pos: { ts0: 100, s: 0, u: 500, h: 240 } },
+    ];
+    for (const cylSpec of [even6, odd3]) {
+      const sCyl = createFlightAutopilotState('circuit');
+      stepFlightAutopilot(
+        sCyl,
+        {
+          spec: cylSpec,
+          pos: winPos,
+          yawRad: 0,
+          speedMps: 65,
+          mode: 'circuit',
+          waypoints: circuitWp,
+          stayOnLandStrip: true,
+          sampleHeightM: () => 0,
+        },
+        0.1,
+      );
+      expect(sCyl.landStripGuardActive).toBe(true);
+      expect(Math.abs(sCyl.commandedYawRateRadS)).toBeGreaterThan(0.1);
+    }
   });
 });
