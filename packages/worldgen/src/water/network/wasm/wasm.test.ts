@@ -1,7 +1,7 @@
 // 0-ULP parity, edge-case coverage, and Rule-9 measureBudget speedups for
 // `packages/worldgen/src/water/network/wasm` (#1502).
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
@@ -26,6 +26,7 @@ import {
   siteY,
 } from '../province.ts';
 import { type Build, CELL_IN, DOWN_NONE } from '../tree.ts';
+import { WATER_NETWORK_KERNEL_WASM_B64 } from './bytes.ts';
 import { isWaterNetworkWasmReady } from './index.ts';
 
 const CLASSES = Object.keys(presets).sort();
@@ -119,6 +120,16 @@ function populateMultiLakeBuild(nx: number, ny: number, lakeCount: number): Buil
   return b;
 }
 
+function hasWat2Wasm(): boolean {
+  if (existsSync('/opt/homebrew/bin/wat2wasm')) return true;
+  try {
+    execFileSync('wat2wasm', ['--version'], { stdio: 'pipe' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 describe('water/network/wasm (#1502)', () => {
   it('compiles synchronously under 4,096 B and matches committed .wasm + bytes.ts', () => {
     expect(isWaterNetworkWasmReady()).toBe(true);
@@ -126,7 +137,10 @@ describe('water/network/wasm (#1502)', () => {
     const bytes = readFileSync(join(wasmDir, 'network-kernel.wasm'));
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
     expect(WebAssembly.validate(bytes)).toBe(true);
-    execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    expect(bytes.equals(Buffer.from(WATER_NETWORK_KERNEL_WASM_B64, 'base64'))).toBe(true);
+    if (hasWat2Wasm()) {
+      execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
   });
 
   it('matches pure-TS nearestCell, onlyPairNearest, and neighboursOf bit-for-bit across all 5 ring classes', () => {

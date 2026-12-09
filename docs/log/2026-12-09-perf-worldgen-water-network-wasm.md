@@ -32,3 +32,7 @@
 - `pnpm --filter @arcward/worldgen exec vitest run src/water/network/wasm/wasm.test.ts`: **`1/1` (`4/4` tests) PASS** (`559ms`)
 - `pnpm --filter @arcward/worldgen exec vitest run --project node`: **`51 passed | 1 skipped (52)`, `278 passed | 1 skipped (279)`** (`15.79s`; includes `golden.test.ts` and `network.test.ts`; `1` pre-existing skip in `src/overview/picture.test.ts`)
 - `pnpm --filter @arcward/web build`: PASS (`646ms`)
+
+## CI Fix
+
+- Guarded `build.ts --check` in `packages/worldgen/src/water/network/wasm/wasm.test.ts` behind `hasWat2Wasm()` so Linux CI runners without `wat2wasm` still verify `.wasm` size (`<= 4,096 B`), `WebAssembly.validate`, and byte-for-byte parity against `WATER_NETWORK_KERNEL_WASM_B64`, while local/dev runs with `wat2wasm` also verify `.wat` rebuild reproducibility.
