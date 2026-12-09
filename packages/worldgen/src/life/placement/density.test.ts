@@ -162,4 +162,17 @@ describe('plant cover and species density', () => {
       expect(speciesDensity(ctx, treeIdx, ts0, s, u)).toBe(0);
     }
   });
+
+  it('does not overflow to NaN on extreme finite (ts0, s) coordinates in plantCover and speciesDensity (#1013)', () => {
+    const { spec } = ringSpecFromName('density-overflow', presets.small);
+    const ctx = ringContext(spec);
+    const treeIdx = plantSpecies().findIndex((s) => s.kind === 'tree');
+    const c = plantCover(ctx, 1.79e308, 1.79e308, 0);
+    expect(Number.isFinite(c)).toBe(true);
+    expect(c).toBeGreaterThanOrEqual(0);
+    expect(c).toBeLessThanOrEqual(1);
+    const d = speciesDensity(ctx, treeIdx, 1.79e308, 1.79e308, 0);
+    expect(Number.isFinite(d)).toBe(true);
+    expect(d).toBeGreaterThanOrEqual(0);
+  });
 });

@@ -241,9 +241,14 @@ const scratchBlend: ProvinceBlend = createProvinceBlend();
 
 /** Normalise (ts0, s) into canonical ring coordinates [0, tilesAround0) x [0, TILE_BASE_M). */
 export function normaliseTS(ctx: RingContext, ts0: number, s: number, out: [number, number]): void {
-  let nTs0 = ts0;
+  const tiles = ctx.tilesAround0;
+  let nTs0 = ts0 < 0 || ts0 >= tiles ? floorMod(ts0, tiles) : ts0;
   let nS = s;
   if (nS < 0 || nS >= TILE_BASE_M) {
+    const C = ctx.spec.circumferenceM;
+    if (Math.abs(nS) >= C) {
+      nS = floorMod(nS, C);
+    }
     let carry = Math.floor(nS * INV_TILE_BASE);
     nS -= carry * TILE_BASE_M;
     if (nS >= TILE_BASE_M) {
@@ -252,10 +257,10 @@ export function normaliseTS(ctx: RingContext, ts0: number, s: number, out: [numb
     } else if (nS < 0) {
       nS = 0;
     }
-    nTs0 += carry;
+    nTs0 += carry < 0 || carry >= tiles ? floorMod(carry, tiles) : carry;
   }
-  if (nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
-    nTs0 = floorMod(nTs0, ctx.tilesAround0);
+  if (nTs0 < 0 || nTs0 >= tiles) {
+    nTs0 = floorMod(nTs0, tiles);
   }
   out[0] = nTs0;
   out[1] = nS;

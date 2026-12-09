@@ -83,8 +83,16 @@ function provinceIdAtIndex(periodS: number, startCol: number, index: number): nu
   return provinceIdOf(cs, PROVINCE_ROW_MIN + rowIdx);
 }
 
+function assertPositiveFinite(caller: string, label: string, value: number): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${caller}: ${label} (${value}) must be finite and > 0`);
+  }
+}
+
 /** Total province count around `spec` without building a `RingContext` or ID array. */
 export function overviewProvinceCount(spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>): number {
+  assertPositiveFinite('overviewProvinceCount', 'circumferenceM', spec.circumferenceM);
+  assertPositiveFinite('overviewProvinceCount', 'widthM', spec.widthM);
   return provincePeriodSOf(spec) * PROVINCE_ROW_COUNT;
 }
 
@@ -93,6 +101,8 @@ export function overviewStartColumn(
   spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
   sM: number,
 ): number {
+  assertPositiveFinite('overviewStartColumn', 'circumferenceM', spec.circumferenceM);
+  assertPositiveFinite('overviewStartColumn', 'widthM', spec.widthM);
   if (!Number.isFinite(sM)) {
     throw new RangeError(`overviewStartColumn: sM (${sM}) must be finite`);
   }
@@ -146,6 +156,8 @@ function makeOverviewInlandWater(
   height: number,
   rgb: readonly [number, number, number],
 ): OverviewInlandWater {
+  assertPositiveFinite('overviewInlandWater', 'circumferenceM', circumferenceM);
+  assertPositiveFinite('overviewInlandWater', 'widthM', widthM);
   if (!Number.isSafeInteger(width) || width < 1) {
     throw new RangeError(`overviewInlandWater: width (${width}) must be a positive safe integer`);
   }
@@ -232,6 +244,9 @@ function accumulateCellOverlap(
 ): boolean {
   const xa = Math.floor(sa * invTexelS);
   const xb = Math.floor((sb - 1e-9) * invTexelS);
+  if (!Number.isSafeInteger(xa) || !Number.isSafeInteger(xb) || xb < xa || xb - xa > w.width) {
+    return false;
+  }
   const texelS = w.texelS;
   const texelU = w.texelU;
   const width = w.width;
@@ -286,15 +301,37 @@ export function addNetworkToOverview(
   w: OverviewInlandWater,
   net: WaterNetwork,
 ): [number, number] | null {
+  assertPositiveFinite('addNetworkToOverview', 'widthM', ctx.spec.widthM);
+  assertPositiveFinite('addNetworkToOverview', 'texelS', w.texelS);
+  assertPositiveFinite('addNetworkToOverview', 'texelU', w.texelU);
+  const maxCellM = w.texelS * w.width;
   const cellM = net.cellM;
+  const cellA = cellM * cellM;
   if (
     !Number.isFinite(net.originS) ||
     !Number.isFinite(net.originU) ||
     !Number.isFinite(cellM) ||
-    cellM <= 0
+    cellM <= 0 ||
+    !Number.isFinite(cellA) ||
+    cellM > maxCellM
   ) {
     throw new RangeError(
       `addNetworkToOverview: invalid network geometry (originS=${net.originS}, originU=${net.originU}, cellM=${cellM})`,
+    );
+  }
+  if (!Number.isSafeInteger(net.nx) || net.nx < 0 || !Number.isSafeInteger(net.ny) || net.ny < 0) {
+    throw new RangeError(`addNetworkToOverview: invalid grid dimensions (${net.nx}x${net.ny})`);
+  }
+  const cellCount = net.nx * net.ny;
+  if (
+    !Number.isSafeInteger(cellCount) ||
+    net.flags.length < cellCount ||
+    net.levelM.length < cellCount ||
+    net.widthM.length < cellCount ||
+    net.lakeIndex.length < cellCount
+  ) {
+    throw new RangeError(
+      `addNetworkToOverview: network buffers shorter than ${net.nx}x${net.ny} (${cellCount})`,
     );
   }
   if (w.added.has(net.provinceId)) return null;
@@ -302,7 +339,6 @@ export function addNetworkToOverview(
   const W = ctx.spec.widthM;
   const half = W * 0.5;
   const invTexelS = 1 / w.texelS;
-  const cellA = cellM * cellM;
   let r0 = w.height;
   let r1 = -1;
   for (let j = 0; j < net.ny; j++) {
@@ -365,6 +401,9 @@ export function addPackedNetworkToOverview(
   w: OverviewInlandWater,
   buf: ArrayBuffer,
 ): [number, number] | null {
+  assertPositiveFinite('addPackedNetworkToOverview', 'widthM', spec.widthM);
+  assertPositiveFinite('addPackedNetworkToOverview', 'texelS', w.texelS);
+  assertPositiveFinite('addPackedNetworkToOverview', 'texelU', w.texelU);
   if (!(buf instanceof ArrayBuffer) || buf.byteLength < PACKED_NETWORK_HEADER_BYTES) {
     throw new RangeError('water network: buffer too short');
   }
@@ -393,11 +432,15 @@ export function addPackedNetworkToOverview(
   const originS = v.getFloat64(8, true);
   const originU = v.getFloat64(16, true);
   const cellM = v.getFloat32(24, true);
+  const cellA = cellM * cellM;
+  const maxCellM = w.texelS * w.width;
   if (
     !Number.isFinite(originS) ||
     !Number.isFinite(originU) ||
     !Number.isFinite(cellM) ||
-    cellM <= 0
+    cellM <= 0 ||
+    !Number.isFinite(cellA) ||
+    cellM > maxCellM
   ) {
     throw new RangeError(
       `water network: invalid geometry (originS=${originS}, originU=${originU}, cellM=${cellM})`,
@@ -406,7 +449,6 @@ export function addPackedNetworkToOverview(
   if (w.added.has(provinceId)) return null;
   w.added.add(provinceId);
 
-  const cellA = cellM * cellM;
   const W = spec.widthM;
   const half = W * 0.5;
   const invTexelS = 1 / w.texelS;

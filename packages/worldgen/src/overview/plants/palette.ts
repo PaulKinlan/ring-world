@@ -61,6 +61,16 @@ export interface OverviewPlantPalette {
   readonly canopyGain: Float32Array;
 }
 
+const INV_2 = 0.5;
+
+function finiteOrZero(v: number): number {
+  return Number.isFinite(v) ? v : 0;
+}
+
+function clampUnitChannel(v: number): number {
+  return Number.isFinite(v) ? clamp(v, 0, 1) : 0;
+}
+
 /**
  * Builds the flat per-ecology-slot pigment and canopy-gain table for `applyOverviewPlants`.
  * Selects only terrestrial and wall `producer` slots (`habitat !== 'sea' && habitat !== 'air'`).
@@ -124,25 +134,25 @@ export function buildOverviewPlantPalette(
     if (plant !== undefined) {
       const leaf0 = plant.leafColours[0];
       const leaf1 = plant.leafColours[1];
-      let cr = (leaf0[0] + leaf1[0]) * 0.5;
-      let cg = (leaf0[1] + leaf1[1]) * 0.5;
-      let cb = (leaf0[2] + leaf1[2]) * 0.5;
+      let cr = (finiteOrZero(leaf0[0]) + finiteOrZero(leaf1[0])) * INV_2;
+      let cg = (finiteOrZero(leaf0[1]) + finiteOrZero(leaf1[1])) * INV_2;
+      let cb = (finiteOrZero(leaf0[2]) + finiteOrZero(leaf1[2])) * INV_2;
       if (plant.kind === 'tree') {
         isTree[i] = 1;
-        cr = lerp(cr, plant.barkColour[0], barkWeight);
-        cg = lerp(cg, plant.barkColour[1], barkWeight);
-        cb = lerp(cb, plant.barkColour[2], barkWeight);
+        cr = lerp(cr, finiteOrZero(plant.barkColour[0]), barkWeight);
+        cg = lerp(cg, finiteOrZero(plant.barkColour[1]), barkWeight);
+        cb = lerp(cb, finiteOrZero(plant.barkColour[2]), barkWeight);
         canopyGain[i] = treeCanopyGain;
       } else {
         canopyGain[i] = groundcoverCanopyGain;
       }
-      r[i] = clamp(cr, 0, 1);
-      g[i] = clamp(cg, 0, 1);
-      b[i] = clamp(cb, 0, 1);
+      r[i] = clampUnitChannel(cr);
+      g[i] = clampUnitChannel(cg);
+      b[i] = clampUnitChannel(cb);
     } else {
-      r[i] = clamp(sp.baseColour[0], 0, 1);
-      g[i] = clamp(sp.baseColour[1], 0, 1);
-      b[i] = clamp(sp.baseColour[2], 0, 1);
+      r[i] = clampUnitChannel(sp.baseColour[0]);
+      g[i] = clampUnitChannel(sp.baseColour[1]);
+      b[i] = clampUnitChannel(sp.baseColour[2]);
       canopyGain[i] = groundcoverCanopyGain;
     }
   }

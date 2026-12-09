@@ -17,6 +17,10 @@ import {
 const INV_255 = 1 / 255;
 const INV_Q_MAX = 1 / ECOLOGY_Q_MAX;
 
+function clampUnit(v: number): number {
+  return Number.isFinite(v) ? clamp(v, 0, 1) : 0;
+}
+
 /** Exact file-local mirror of `@arcward/detmath`'s `clamp(lerp(b / 255, c, cov), 0, 1)` for hot-loop inlining. */
 function blendChannelByte(baseByte: number, canopyUnit: number, cov: number): number {
   const a = baseByte * INV_255;
@@ -71,7 +75,21 @@ function validateBlendAndPalette(
   densityScratch: Float32Array | undefined,
   caller: string,
 ): void {
-  const speciesCount = grid.layout.speciesCount;
+  const { cols, rows, speciesCount } = grid.layout;
+  if (!Number.isSafeInteger(cols) || cols < 1 || !Number.isSafeInteger(rows) || rows < 1) {
+    throw new RangeError(`${caller}: grid layout (${cols}x${rows}) must be positive safe integers`);
+  }
+  if (!Number.isSafeInteger(speciesCount) || speciesCount < 0) {
+    throw new RangeError(
+      `${caller}: grid speciesCount (${speciesCount}) must be a non-negative safe integer`,
+    );
+  }
+  const requiredEntries = cols * rows * speciesCount;
+  if (!Number.isSafeInteger(requiredEntries) || grid.current.length < requiredEntries) {
+    throw new RangeError(
+      `${caller}: grid.current length (${grid.current.length}) < required (${requiredEntries})`,
+    );
+  }
   if (palette.ringKey !== grid.ringKey) {
     throw new Error(
       `${caller}: ringKey mismatch (palette=${palette.ringKey}, grid=${grid.ringKey})`,
@@ -155,15 +173,17 @@ function sampleOverviewPlantColorUnchecked(
     if (mask[i] === 0) continue;
     const d = densityScratch[i] ?? 0;
     if (!Number.isFinite(d) || d <= 0) continue;
-    const w = d * (gain[i] ?? 0);
-    if (w <= 0) continue;
+    const g = gain[i] ?? 0;
+    if (!Number.isFinite(g) || g <= 0) continue;
+    const w = d * g;
+    if (!Number.isFinite(w) || w <= 0) continue;
     totalWeight += w;
-    sumR += w * (pr[i] ?? 0);
-    sumG += w * (pg[i] ?? 0);
-    sumB += w * (pb[i] ?? 0);
+    sumR += w * clampUnit(pr[i] ?? 0);
+    sumG += w * clampUnit(pg[i] ?? 0);
+    sumB += w * clampUnit(pb[i] ?? 0);
   }
 
-  if (totalWeight <= 0) {
+  if (!Number.isFinite(totalWeight) || totalWeight <= 0) {
     return resetSample(out);
   }
 
@@ -174,15 +194,17 @@ function sampleOverviewPlantColorUnchecked(
         (1 - OVERVIEW_PLANT_SHORE_MIN) *
           smoothstep(0, OVERVIEW_PLANT_SHORE_HEIGHT_M, heightAboveWaterM);
   const effectiveBiomass = totalWeight * altFactor * shoreFactor;
-  const cover = clamp(maxBlend * (effectiveBiomass / (effectiveBiomass + halfSat)), 0, maxBlend);
-  if (cover <= 0) {
+  const cover = !Number.isFinite(effectiveBiomass)
+    ? maxBlend
+    : clamp(maxBlend * (effectiveBiomass / (effectiveBiomass + halfSat)), 0, maxBlend);
+  if (!Number.isFinite(cover) || cover <= 0) {
     return resetSample(out);
   }
 
   const invWeight = 1 / totalWeight;
-  out.r = clamp(sumR * invWeight, 0, 1);
-  out.g = clamp(sumG * invWeight, 0, 1);
-  out.b = clamp(sumB * invWeight, 0, 1);
+  out.r = clampUnit(sumR * invWeight);
+  out.g = clampUnit(sumG * invWeight);
+  out.b = clampUnit(sumB * invWeight);
   out.cover = cover;
   return out;
 }
@@ -391,12 +413,12 @@ export function applyOverviewPlants(
     for (let i = 0; i < speciesCount; i++) {
       if (palette.mask[i] === 0) continue;
       const g = palette.canopyGain[i] as number;
-      if (g <= 0) continue;
+      if (!Number.isFinite(g) || g <= 0) continue;
       activeSlots[activeCount] = i;
       activeGain[activeCount] = g;
-      activeWR[activeCount] = g * (palette.r[i] as number);
-      activeWG[activeCount] = g * (palette.g[i] as number);
-      activeWB[activeCount] = g * (palette.b[i] as number);
+      activeWR[activeCount] = g * clampUnit(palette.r[i] as number);
+      activeWG[activeCount] = g * clampUnit(palette.g[i] as number);
+      activeWB[activeCount] = g * clampUnit(palette.b[i] as number);
       activeCount++;
     }
   }

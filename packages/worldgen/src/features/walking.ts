@@ -13,6 +13,7 @@ import {
   baseHeightAtAbs,
   computeNameSeed,
   makeNormPos,
+  normaliseRingPos,
   posToAbsS,
   probeStandableAbs,
   SECTOR_ID_OFFSET,
@@ -253,7 +254,7 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   }
   const cache = getWalkCache(ctx);
   const C = ctx.spec.circumferenceM;
-  const absPos = posToAbsS(makeNormPos(ctx, pos.ts0 * TILE_BASE_M + pos.s, pos.u, pos.h));
+  const absPos = posToAbsS(normaliseRingPos(ctx, pos));
   const u = pos.u;
   if (u - radiusM > ctx.halfWidthM || u + radiusM < -ctx.halfWidthM) {
     return [];

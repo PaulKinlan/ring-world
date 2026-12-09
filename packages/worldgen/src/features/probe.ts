@@ -39,6 +39,37 @@ const DIR8_SIN = [0, Math.SQRT1_2, 1, Math.SQRT1_2, 0, -Math.SQRT1_2, -1, -Math.
 const DIR4_COS = [1, 0, -1, 0];
 const DIR4_SIN = [0, 1, 0, -1];
 
+/** Normalise `(ts0, s, u, h)` safely without overflowing `ts0 * TILE_BASE_M` on large finite `ts0` or `s`. */
+export function normaliseRingPos(ctx: RingContext, pos: RingPos): RingPos {
+  const tiles = ctx.tilesAround0;
+  let nTs0 = pos.ts0 < 0 || pos.ts0 >= tiles ? floorMod(pos.ts0, tiles) : pos.ts0;
+  let nS = pos.s;
+  if (!Number.isInteger(nTs0)) {
+    const whole = Math.floor(nTs0);
+    nS += (nTs0 - whole) * TILE_BASE_M;
+    nTs0 = whole;
+  }
+  if (nS < 0 || nS >= TILE_BASE_M) {
+    const C = ctx.spec.circumferenceM;
+    if (Math.abs(nS) >= C) {
+      nS = floorMod(nS, C);
+    }
+    let carry = Math.floor(nS * INV_TILE_BASE);
+    nS -= carry * TILE_BASE_M;
+    if (nS >= TILE_BASE_M) {
+      nS = 0;
+      carry += 1;
+    } else if (nS < 0) {
+      nS = 0;
+    }
+    nTs0 += carry < 0 || carry >= tiles ? floorMod(carry, tiles) : carry;
+  }
+  if (nTs0 < 0 || nTs0 >= tiles) {
+    nTs0 = floorMod(nTs0, tiles);
+  }
+  return { ts0: nTs0, s: nS, u: pos.u, h: pos.h };
+}
+
 /** Normalise absolute `(absS, u, h)` onto `[0, C) x [-halfW, halfW]` as a canonical `RingPos`. */
 export function makeNormPos(ctx: RingContext, absS: number, u: number, h: number): RingPos {
   const C = ctx.spec.circumferenceM;
@@ -119,7 +150,13 @@ export function probeStandableAbs(
   absS: number,
   u: number,
 ): StandableProbe | null {
-  if (Math.abs(u) > ctx.halfWidthM - MAX_U_MARGIN_M) return null;
+  if (
+    !Number.isFinite(absS) ||
+    !Number.isFinite(u) ||
+    Math.abs(u) > ctx.halfWidthM - MAX_U_MARGIN_M
+  ) {
+    return null;
+  }
   const pos = makeNormPos(ctx, absS, u, 0);
   const h = groundAndWaterAt(ctx, pos.ts0, pos.s, pos.u, scratchWater);
   if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return null;
@@ -128,13 +165,15 @@ export function probeStandableAbs(
   const hPS = heightAt(ctx, pos.ts0, pos.s + SLOPE_EPS_M, pos.u);
   const hMS = heightAt(ctx, pos.ts0, pos.s - SLOPE_EPS_M, pos.u);
   const dhds = (hPS - hMS) * INV_TWO_SLOPE_EPS;
-  if (dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) return null;
+  if (!Number.isFinite(dhds) || dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) {
+    return null;
+  }
 
   const hPU = heightAt(ctx, pos.ts0, pos.s, pos.u + SLOPE_EPS_M);
   const hMU = heightAt(ctx, pos.ts0, pos.s, pos.u - SLOPE_EPS_M);
   const dhdu = (hPU - hMU) * INV_TWO_SLOPE_EPS;
   const slopeSq = dhds * dhds + dhdu * dhdu;
-  if (slopeSq > MAX_STANDABLE_SLOPE * MAX_STANDABLE_SLOPE) return null;
+  if (!Number.isFinite(slopeSq) || slopeSq > MAX_STANDABLE_SLOPE * MAX_STANDABLE_SLOPE) return null;
 
   const slope = Math.sqrt(slopeSq);
   const uAbs = (u < 0 ? -u : u) * ctx.invHalfWidthM;
@@ -366,7 +405,20 @@ export function snapToStandableNear(
   uMax: number,
   radiusM: number,
 ): StandableProbe | null {
-  if (sMax < sMin || uMax < uMin) return null;
+  if (
+    !Number.isFinite(absS) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(sMin) ||
+    !Number.isFinite(sMax) ||
+    !Number.isFinite(uMin) ||
+    !Number.isFinite(uMax) ||
+    !Number.isFinite(radiusM) ||
+    radiusM < 0 ||
+    sMax < sMin ||
+    uMax < uMin
+  ) {
+    return null;
+  }
   const sPad = Math.min(0.5, (sMax - sMin) * 0.5);
   const uPad = Math.min(0.5, (uMax - uMin) * 0.5);
   const sLo = sMin + sPad;
