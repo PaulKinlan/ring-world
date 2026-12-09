@@ -15,18 +15,19 @@ import {
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { createAtmospherePass } from '../atmosphere/pass.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
-import { createSkyPass } from '../sky/pass.ts';
+import { createSkyPass, type SkyPass } from '../sky/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { WaterPass, flag as waterFlag } from '../water/pass.ts';
 import {
   buildWaterfallPreset,
@@ -40,26 +41,159 @@ import {
   WaterfallsPass,
   flag as waterfallsFlag,
 } from './pass.ts';
-import { createSyntheticWaterfallScene } from './synthetic.ts';
+import { createSyntheticWaterfallScene, type SyntheticWaterfallScene } from './synthetic.ts';
 
 const W = 128;
 const H = 72;
+const HW_RIM_W = 256;
+const HW_RIM_H = 144;
 const GOLDEN_PATH = 'src/waterfalls/__golden__/waterfalls-128x72.json';
 
-const created: Renderer[] = [];
-afterEach(() => {
-  for (const r of created.splice(0)) r.destroy();
-});
-
-async function hasWebGpu(): Promise<boolean> {
-  return !!(await navigator.gpu?.requestAdapter());
+interface WaterfallTestHarness {
+  readonly isSoftware: boolean;
+  readonly r: Renderer;
+  readonly view: FakeView;
+  readonly terrainPass: TerrainPass;
+  readonly waterPass: WaterPass;
+  readonly wfPass: WaterfallsPass;
+  readonly fatals: string[];
 }
+
+interface CachedWaterfallScenes {
+  readonly ring: RingSpec;
+  readonly overview: OverviewData;
+  readonly cataract: SyntheticWaterfallScene;
+  readonly rim: ReturnType<typeof buildWaterfallPreset>;
+  readonly cascade10: SyntheticWaterfallScene;
+  readonly cataractTiles: ReturnType<SyntheticWaterfallScene['buildTiles']>;
+  readonly cascade10Tiles: ReturnType<SyntheticWaterfallScene['buildTiles']>;
+  readonly ridge10Tiles: ReturnType<SyntheticWaterfallScene['buildTiles']>;
+}
+
+let cachedScenes: CachedWaterfallScenes | null = null;
+let sharedHarnessPromise: Promise<WaterfallTestHarness | null> | null = null;
+
+function getScenes(): CachedWaterfallScenes {
+  if (!cachedScenes) {
+    const ring = skyPresetById('tuned').spec;
+    const overview = buildOverview(ring);
+    const cataract = createSyntheticWaterfallScene('cataract-300m', ring);
+    const rim = buildWaterfallPreset('rim-cascade-5km', ring);
+    const cascade10 = createSyntheticWaterfallScene('cascade-10m', ring);
+    const cataractTiles = cataract.buildTiles();
+    const cascade10Tiles = cascade10.buildTiles();
+    const ceilingH = cascade10.features[0]?.lipH ? cascade10.features[0].lipH + 80 : 120;
+    const ridge10Tiles = cascade10Tiles.map((tile) => {
+      // Raise foreground terrain ceiling well above lipH + 80 m everywhere so the fall is hidden
+      // behind uniform rock (updating bounds & clearing stale material/water fields so adjacent
+      // tile edges do not trigger a 1-LSB Metal rasterization tie; #1804).
+      const heights = new Float32Array(tile.heights.length).fill(ceilingH);
+      const material = new Uint8Array(tile.material.length).fill(3);
+      const waterSurface = tile.waterSurface
+        ? new Float32Array(tile.waterSurface.length).fill(Number.NaN)
+        : undefined;
+      const waterKind = tile.waterKind ? new Uint8Array(tile.waterKind.length) : undefined;
+      const waterFlow = tile.waterFlow ? new Int8Array(tile.waterFlow.length) : undefined;
+      return {
+        ...tile,
+        heights,
+        material,
+        minH: ceilingH,
+        maxH: ceilingH,
+        waterSurface,
+        waterKind,
+        waterFlow,
+      };
+    });
+    cachedScenes = {
+      ring,
+      overview,
+      cataract,
+      rim,
+      cascade10,
+      cataractTiles,
+      cascade10Tiles,
+      ridge10Tiles,
+    };
+  }
+  return cachedScenes;
+}
+
+async function getSharedHarness(): Promise<WaterfallTestHarness | null> {
+  if (!sharedHarnessPromise) {
+    sharedHarnessPromise = (async () => {
+      const adapter = await navigator.gpu?.requestAdapter();
+      if (!adapter) return null;
+      const isSoftware = isSoftwareWebGpuAdapter(adapter);
+      const scenes = getScenes();
+      const view = new FakeView();
+      let skyPass!: SkyPass;
+      const terrainPass = new TerrainPass({ initialQuality: 'low', detail: false });
+      const sceneCopyPass = new SceneCopyPass();
+      const waterPass = new WaterPass({ initialQuality: 'low' });
+      const atmosPass = createAtmospherePass();
+      const wfPass = createWaterfallsPass({
+        look: waterLookFor('clear-teal'),
+        initialFeatures: [],
+      });
+      const fatals: string[] = [];
+
+      const r = new Renderer({
+        size: { width: W, height: H },
+        flags: new Set([
+          'render-sky',
+          'render-terrain',
+          HIFI_FLAG,
+          waterFlag,
+          'render-atmosphere',
+          waterfallsFlag,
+        ]),
+        quality: 'low',
+        passes: [
+          {
+            id: 'sky',
+            module: {
+              default: () => {
+                skyPass = createSkyPass();
+                return skyPass;
+              },
+            },
+          },
+          { id: 'terrain', module: { default: () => terrainPass } },
+          { id: 'scene-copy', module: { default: () => sceneCopyPass } },
+          { id: 'water', module: { default: () => waterPass } },
+          { id: 'atmosphere', module: { default: () => atmosPass } },
+          { id: 'waterfalls', module: { default: () => wfPass } },
+        ],
+        view,
+        input: null,
+        onFatal: (reason) => fatals.push(reason),
+      });
+      r.uniforms.lightFill = skyLightFill;
+
+      await r.start();
+      r.setRing(scenes.ring);
+      await waitFor(() => r.stats.passes.length === 6);
+      skyPass.uploadOverview(scenes.overview);
+
+      return { isSoftware, r, view, terrainPass, waterPass, wfPass, fatals };
+    })();
+  }
+  return sharedHarnessPromise;
+}
+
+afterAll(async () => {
+  if (!sharedHarnessPromise) return;
+  const harness = await sharedHarnessPromise.catch(() => null);
+  sharedHarnessPromise = null;
+  harness?.r.destroy();
+});
 
 async function waitFor(cond: () => boolean, ms = 15_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out waiting for passes');
-    await new Promise((r) => setTimeout(r, 15));
+    await new Promise((r) => setTimeout(r, 2));
   }
 }
 
@@ -202,50 +336,24 @@ describe('WaterfallsPass WebGPU integration', () => {
   });
 
   it('renders 300 m cataract golden shot with laptop billboards and hero ray-marched mist volume', async (t) => {
-    if (!(await hasWebGpu())) {
+    const harness = await getSharedHarness();
+    if (!harness) {
       t.skip('No WebGPU adapter in browser environment');
       return;
     }
 
-    const ring = skyPresetById('tuned').spec;
-    const synth = createSyntheticWaterfallScene('cataract-300m', ring);
-    const view = new FakeView();
-    const skyPass = createSkyPass();
-    const terrainPass = new TerrainPass({ initialQuality: 'low', detail: false });
-    const atmosPass = createAtmospherePass();
-    const wfPass = createWaterfallsPass({
-      look: waterLookFor('clear-teal'),
-      initialFeatures: synth.features,
-    });
-
-    const passes: PassEntry[] = [
-      { id: 'sky', module: { default: () => skyPass } },
-      { id: 'terrain', module: { default: () => terrainPass } },
-      { id: 'atmosphere', module: { default: () => atmosPass } },
-      { id: 'waterfalls', module: { default: () => wfPass } },
-    ];
-    const fatals: string[] = [];
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set(['render-sky', 'render-terrain', 'render-atmosphere', waterfallsFlag]),
-      quality: 'low',
-      passes,
-      view,
-      input: null,
-      onFatal: (reason) => fatals.push(reason),
-    });
-    r.uniforms.lightFill = skyLightFill;
-    created.push(r);
-
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.length === 4);
-    skyPass.uploadOverview(buildOverview(ring));
-    for (const tile of synth.buildTiles()) {
+    const { isSoftware, r, view, terrainPass, wfPass, fatals } = harness;
+    const { ring, cataract, cataractTiles } = getScenes();
+    fatals.length = 0;
+    r.setQuality('low');
+    r.resize(W, H, 1);
+    terrainPass.setSuppressFlatWaterBeforeM(0);
+    for (const tile of cataractTiles) {
       terrainPass.preloadTile(tile);
     }
+    wfPass.setFeatures(cataract.features);
 
-    const cam = synth.defaultCamera;
+    const cam = cataract.defaultCamera;
     const ts0 = Math.floor(cam.s / 64);
     view.set(
       {
@@ -262,10 +370,12 @@ describe('WaterfallsPass WebGPU integration', () => {
       true,
     );
 
-    // Render empty warmup + verify golden frame on laptop tier (billboards).
+    // Warm up on hardware GPU; skip redundant warmup frames on software rasterizers.
     wfPass.setAnimationTime(2.0);
-    for (let i = 0; i < 3; i++) r.frame(1000 + i * 16.6);
-    await r.device?.queue.onSubmittedWorkDone();
+    if (!isSoftware) {
+      for (let i = 0; i < 3; i++) r.frame(1000 + i * 16.6);
+      await r.device?.queue.onSubmittedWorkDone();
+    }
 
     const laptopRgba = (await captureFrame(r)).rgba;
     expect(wfPass.stats.drawnRibbons).toBe(1);
@@ -287,184 +397,105 @@ describe('WaterfallsPass WebGPU integration', () => {
   }, 90_000);
 
   it('draws visible sunlit 5 km rim cascade at 200 km distance and respects terrain depth occlusion', async (t) => {
-    if (!(await hasWebGpu())) {
+    const harness = await getSharedHarness();
+    if (!harness) {
       t.skip('No WebGPU adapter in browser environment');
       return;
     }
 
-    const ring = skyPresetById('tuned').spec;
-    const presetRim = buildWaterfallPreset('rim-cascade-5km', ring);
-    const view = new FakeView();
-    const skyPass = createSkyPass();
-    const atmosPass = createAtmospherePass();
-    const wfPass = createWaterfallsPass({ initialFeatures: presetRim.features });
+    const { isSoftware, r, view, terrainPass, wfPass, fatals } = harness;
+    const { ring, rim: presetRim, cascade10, ridge10Tiles } = getScenes();
+    fatals.length = 0;
+    r.setQuality('low');
+    r.resize(isSoftware ? W : HW_RIM_W, isSoftware ? H : HW_RIM_H, 1);
 
-    const r = new Renderer({
-      size: { width: 256, height: 144 },
-      flags: new Set(['render-sky', 'render-atmosphere', waterfallsFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'sky', module: { default: () => skyPass } },
-        { id: 'atmosphere', module: { default: () => atmosPass } },
-        { id: 'waterfalls', module: { default: () => wfPass } },
-      ],
-      view,
-      input: null,
-    });
-    r.uniforms.lightFill = skyLightFill;
-    created.push(r);
+    try {
+      const rim = presetRim.features[0];
+      if (!rim) throw new Error('missing rim cascade');
+      const lipS = rim.ts0 * 64 + rim.s;
+      const camS = lipS - 28_000;
+      const camTs0 = Math.floor(camS / 64);
+      const camU = rim.u - 198_030;
+      view.set(
+        {
+          ts0: camTs0,
+          s: camS - camTs0 * 64,
+          u: camU,
+          h: 1100,
+          yaw: Math.atan2(rim.u - camU, 28_000),
+          pitch: 0.012,
+          fovRad: (50 * Math.PI) / 180,
+          timeS: timeForDayFraction(ring, lipS, 0.42),
+          mode: VIEW_MODE.fly,
+        },
+        true,
+      );
 
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.length === 3);
-    skyPass.uploadOverview(buildOverview(ring));
+      // Baseline without cascade features vs with 5 km rim cascade at 200 km.
+      wfPass.setFeatures([]);
+      const bgOnly = (await captureFrame(r)).rgba;
+      expect(wfPass.stats.drawnRibbons).toBe(0);
 
-    const rim = presetRim.features[0];
-    if (!rim) throw new Error('missing rim cascade');
-    const lipS = rim.ts0 * 64 + rim.s;
-    const camS = lipS - 28_000;
-    const camTs0 = Math.floor(camS / 64);
-    const camU = rim.u - 198_030;
-    view.set(
-      {
-        ts0: camTs0,
-        s: camS - camTs0 * 64,
-        u: camU,
-        h: 1100,
-        yaw: Math.atan2(rim.u - camU, 28_000),
-        pitch: 0.012,
-        fovRad: (50 * Math.PI) / 180,
-        timeS: timeForDayFraction(ring, lipS, 0.42),
-        mode: VIEW_MODE.fly,
-      },
-      true,
-    );
+      wfPass.setFeatures(presetRim.features);
+      wfPass.setAnimationTime(4.0);
+      const withCascade = (await captureFrame(r)).rgba;
+      expect(wfPass.stats.drawnRibbons).toBe(1);
+      expect(wfPass.stats.drawnBillboards).toBeGreaterThanOrEqual(8);
+      expect(maxPixelDiff(bgOnly, withCascade)).toBeGreaterThan(8);
+      expect(meanRgb(withCascade)).toBeGreaterThan(meanRgb(bgOnly));
 
-    // Baseline without cascade features vs with 5 km rim cascade at 200 km.
-    wfPass.setFeatures([]);
-    const bgOnly = (await captureFrame(r)).rgba;
-    expect(wfPass.stats.drawnRibbons).toBe(0);
-
-    wfPass.setFeatures(presetRim.features);
-    wfPass.setAnimationTime(4.0);
-    const withCascade = (await captureFrame(r)).rgba;
-    expect(wfPass.stats.drawnRibbons).toBe(1);
-    expect(wfPass.stats.drawnBillboards).toBeGreaterThanOrEqual(8);
-    expect(maxPixelDiff(bgOnly, withCascade)).toBeGreaterThan(8);
-    expect(meanRgb(withCascade)).toBeGreaterThan(meanRgb(bgOnly));
-
-    // Depth occlusion check: a tall foreground ridge between camera and waterfall hides it cleanly.
-    const synth10 = createSyntheticWaterfallScene('cascade-10m', ring);
-    const cam10 = synth10.defaultCamera;
-    const ridgePass = new TerrainPass({ initialQuality: 'low', detail: false });
-    const occWf = createWaterfallsPass({ initialFeatures: [] });
-    const occR = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set(['render-sky', 'render-terrain', waterfallsFlag]),
-      quality: 'low',
-      passes: [
-        { id: 'sky', module: { default: () => createSkyPass() } },
-        { id: 'terrain', module: { default: () => ridgePass } },
-        { id: 'waterfalls', module: { default: () => occWf } },
-      ],
-      view,
-      input: null,
-    });
-    occR.uniforms.lightFill = skyLightFill;
-    created.push(occR);
-    await occR.start();
-    occR.setRing(ring);
-    await waitFor(() => occR.stats.passes.length === 3);
-    const ceilingH = synth10.features[0]?.lipH ? synth10.features[0].lipH + 80 : 120;
-    const ridgeTiles = synth10.buildTiles();
-    for (const tile of ridgeTiles) {
-      // Raise foreground terrain ceiling well above lipH + 80 m everywhere so the fall is hidden
-      // behind uniform rock (updating bounds & clearing stale material/water fields so adjacent
-      // tile edges do not trigger a 1-LSB Metal rasterization tie; #1804).
-      tile.heights.fill(ceilingH);
-      tile.material.fill(3);
-      tile.waterSurface?.fill(Number.NaN);
-      tile.waterKind?.fill(0);
-      tile.waterFlow?.fill(0);
-      ridgePass.preloadTile({ ...tile, minH: ceilingH, maxH: ceilingH });
+      // Depth occlusion check: a tall foreground ridge between camera and waterfall hides it cleanly.
+      r.resize(W, H, 1);
+      terrainPass.setSuppressFlatWaterBeforeM(0);
+      for (const tile of ridge10Tiles) {
+        terrainPass.preloadTile(tile);
+      }
+      const cam10 = cascade10.defaultCamera;
+      const cam10Ts0 = Math.floor(cam10.s / 64);
+      view.set(
+        {
+          ts0: cam10Ts0,
+          s: cam10.s - cam10Ts0 * 64,
+          u: cam10.u,
+          h: (cascade10.features[0]?.lipH ?? 12) + 84,
+          yaw: cam10.yaw,
+          pitch: -0.05,
+          fovRad: 1.0,
+          timeS: timeForDayFraction(ring, cam10.s, 0.46),
+          mode: VIEW_MODE.fly,
+        },
+        true,
+      );
+      wfPass.setFeatures([]);
+      const occBg = (await captureFrame(r)).rgba;
+      // Place waterfall directly underneath/behind the elevated ceiling slab.
+      wfPass.setFeatures(cascade10.features);
+      const occWithFall = (await captureFrame(r)).rgba;
+      expect(wfPass.stats.drawnRibbons).toBeGreaterThanOrEqual(1);
+      expect(maxPixelDiff(occBg, occWithFall)).toBe(0);
+      expect(fatals).toEqual([]);
+    } finally {
+      r.resize(W, H, 1);
     }
-    const cam10Ts0 = Math.floor(cam10.s / 64);
-    view.set(
-      {
-        ts0: cam10Ts0,
-        s: cam10.s - cam10Ts0 * 64,
-        u: cam10.u,
-        h: (synth10.features[0]?.lipH ?? 12) + 84,
-        yaw: cam10.yaw,
-        pitch: -0.05,
-        fovRad: 1.0,
-        timeS: timeForDayFraction(ring, cam10.s, 0.46),
-        mode: VIEW_MODE.fly,
-      },
-      true,
-    );
-    const occBg = (await captureFrame(occR)).rgba;
-    // Place waterfall directly underneath/behind the elevated ceiling slab.
-    occWf.setFeatures(synth10.features);
-    const occWithFall = (await captureFrame(occR)).rgba;
-    expect(occWf.stats.drawnRibbons).toBeGreaterThanOrEqual(1);
-    expect(maxPixelDiff(occBg, occWithFall)).toBe(0);
   }, 90_000);
 
   it('wires live WaterPass setRapidsTuning and rapidsBoostAt along a 10 m waterfall and rapids reach', async (t) => {
-    if (!(await hasWebGpu())) {
+    const harness = await getSharedHarness();
+    if (!harness) {
       t.skip('No WebGPU adapter in browser environment');
       return;
     }
 
-    const ring = skyPresetById('tuned').spec;
-    const synth10 = createSyntheticWaterfallScene('cascade-10m', ring);
-    const view = new FakeView();
-    const skyPass = createSkyPass();
-    const terrainPass = new TerrainPass({ initialQuality: 'low', detail: false });
+    const { r, view, terrainPass, waterPass, wfPass, fatals } = harness;
+    const { ring, cascade10, cascade10Tiles } = getScenes();
+    fatals.length = 0;
+    r.setQuality('low');
+    r.resize(W, H, 1);
     terrainPass.setSuppressFlatWaterBeforeM(3600);
-    const sceneCopyPass = new SceneCopyPass();
-    const waterPass = new WaterPass({ initialQuality: 'low' });
-    const atmosPass = createAtmospherePass();
-    const wfPass = createWaterfallsPass({
-      look: waterLookFor('clear-teal'),
-      initialFeatures: synth10.features,
-    });
+    wfPass.setFeatures(cascade10.features);
     wfPass.connectWaterPass(waterPass);
 
-    const fatals: string[] = [];
-    const r = new Renderer({
-      size: { width: W, height: H },
-      flags: new Set([
-        'render-sky',
-        'render-terrain',
-        HIFI_FLAG,
-        waterFlag,
-        'render-atmosphere',
-        waterfallsFlag,
-      ]),
-      quality: 'low',
-      passes: [
-        { id: 'sky', module: { default: () => skyPass } },
-        { id: 'terrain', module: { default: () => terrainPass } },
-        { id: 'scene-copy', module: { default: () => sceneCopyPass } },
-        { id: 'water', module: { default: () => waterPass } },
-        { id: 'atmosphere', module: { default: () => atmosPass } },
-        { id: 'waterfalls', module: { default: () => wfPass } },
-      ],
-      view,
-      input: null,
-      onFatal: (reason) => fatals.push(reason),
-    });
-    r.uniforms.lightFill = skyLightFill;
-    created.push(r);
-
-    await r.start();
-    r.setRing(ring);
-    await waitFor(() => r.stats.passes.length === 6);
-    skyPass.uploadOverview(buildOverview(ring));
-
-    for (const tile of synth10.buildTiles()) {
+    for (const tile of cascade10Tiles) {
       terrainPass.preloadTile(tile);
       if (tile.key.level === 0) {
         waterPass.upsertTile(tile, { rapidsBoostAt: wfPass.rapidsBoostAt });
@@ -472,12 +503,12 @@ describe('WaterfallsPass WebGPU integration', () => {
     }
     expect(waterPass.stats.residentTiles).toBeGreaterThan(0);
 
-    const rap = synth10.features.find((f) => f.kind === 'rapids');
+    const rap = cascade10.features.find((f) => f.kind === 'rapids');
     if (!rap) throw new Error('missing rapids feature in cascade-10m');
     expect(wfPass.rapidsBoostAt(rap.ts0 * 64 + rap.s + 24, rap.u)).toBeGreaterThan(0.5);
     expect(wfPass.rapidsBoostAt(rap.ts0 * 64 + rap.s, rap.u + 200)).toBe(0);
 
-    const cam = synth10.defaultCamera;
+    const cam = cascade10.defaultCamera;
     const camTs0 = Math.floor(cam.s / 64);
     view.set(
       {
