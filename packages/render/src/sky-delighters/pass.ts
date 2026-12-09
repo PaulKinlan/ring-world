@@ -60,6 +60,23 @@ const QUAD_KIND_METEOR = 1;
 const QUAD_KIND_STORM = 2;
 const QUAD_KIND_CORONA = 3;
 
+// Specialized pipeline slots: sister(0/1 = archInside false/true), storm(2/3), meteor(4), corona(5).
+const SPEC_SLOT_COUNT = 6;
+const COLOR_TARGETS: GPUColorTargetState[] = [
+  {
+    format: SCENE_COLOR_FORMAT,
+    blend: {
+      color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    },
+  },
+];
+const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'equal',
+};
+
 export interface SkyDelightersDebugOverride {
   /** Override night visibility in `[0, 1]` for deterministic tests/workbenches. */
   readonly nightGain?: number;
@@ -108,6 +125,8 @@ export class SkyDelightersPass implements RenderPass {
 
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #module: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -117,6 +136,12 @@ export class SkyDelightersPass implements RenderPass {
   #override: SkyDelightersDebugOverride | null = null;
   #initToken = 0;
   #destroyed = false;
+
+  // Pre-allocated lazy pipeline specialization cache and per-kind segment slices (zero per-frame allocations).
+  readonly #specPipes: Array<GPURenderPipeline | null> = new Array(SPEC_SLOT_COUNT).fill(null);
+  readonly #specPending: boolean[] = new Array(SPEC_SLOT_COUNT).fill(false);
+  readonly #segFirst = new Int32Array(4);
+  readonly #segCount = new Int32Array(4);
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #skyCamScratch = new Float32Array(16);
@@ -179,29 +204,18 @@ export class SkyDelightersPass implements RenderPass {
           },
         ],
       });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
       const desc: GPURenderPipelineDescriptor = {
         label: 'sky-delighters',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs' },
         fragment: {
           module,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+          targets: COLOR_TARGETS,
         },
         primitive: { topology: 'triangle-list' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
+        depthStencil: DEPTH_STENCIL_STATE,
       };
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
@@ -219,6 +233,8 @@ export class SkyDelightersPass implements RenderPass {
       });
 
       this.#device = device;
+      this.#module = module;
+      this.#pipelineLayout = pipelineLayout;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#paramsBuffer = paramsBuffer;
@@ -375,6 +391,7 @@ export class SkyDelightersPass implements RenderPass {
     let quadCount = 0;
 
     // 1. Distant sister rings (pre-transformed from inertial frame into local sky frame on CPU).
+    const sisterFirst = 0;
     if (nightGain > 0.001 && this.#sisters.length > 0) {
       const ca = Math.cos(inertialAngle);
       const sa = Math.sin(inertialAngle);
@@ -430,7 +447,10 @@ export class SkyDelightersPass implements RenderPass {
       }
     }
 
+    const sisterCount = quadCount - sisterFirst;
+
     // 2. Oblique grazing meteoroids (3-sphere capsule bound culled per slot).
+    const meteorFirst = quadCount;
     if (activeMeteors > 0 && nightGain > 0.001) {
       const tmp = this.#meteorRectTmp;
       for (let i = 0; i < this.#meteors.length && quadCount < MAX_QUADS; i++) {
@@ -518,7 +538,10 @@ export class SkyDelightersPass implements RenderPass {
       }
     }
 
+    const meteorCount = quadCount - meteorFirst;
+
     // 3. Distant dark-arch thunderstorm glows.
+    const stormFirst = quadCount;
     if (activeStorms > 0) {
       for (let i = 0; i < this.#storms.length && quadCount < MAX_QUADS; i++) {
         const st = this.#storms[i];
@@ -559,7 +582,10 @@ export class SkyDelightersPass implements RenderPass {
       }
     }
 
+    const stormCount = quadCount - stormFirst;
+
     // 4. Shadow-plate diamond-ring solar corona during partial occultation.
+    const coronaFirst = quadCount;
     if (coronaStrength > 0.001 && quadCount < MAX_QUADS) {
       const c = this.#corona;
       const alpha = Math.max(c.starAlpha, 0.003);
@@ -592,8 +618,18 @@ export class SkyDelightersPass implements RenderPass {
         quadCount++;
       }
     }
+    const coronaCount = quadCount - coronaFirst;
 
     if (quadCount === 0) return;
+
+    this.#segFirst[0] = sisterFirst;
+    this.#segCount[0] = sisterCount;
+    this.#segFirst[1] = meteorFirst;
+    this.#segCount[1] = meteorCount;
+    this.#segFirst[2] = stormFirst;
+    this.#segCount[2] = stormCount;
+    this.#segFirst[3] = coronaFirst;
+    this.#segCount[3] = coronaCount;
 
     let minNdcX = 1;
     let minNdcY = 1;
@@ -670,10 +706,42 @@ export class SkyDelightersPass implements RenderPass {
       } else if (!ownPass && typeof pass.setScissorRect === 'function') {
         pass.setScissorRect(0, 0, fbW, fbH);
       }
-      pass.setPipeline(pipeline);
+      const archInside = (this.#skyCamScratch[3] ?? 0) >= 0;
       pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(6, quadCount);
-      this.lastDrawCalls = 1;
+      let boundPipe: GPURenderPipeline | null = null;
+      let runPipe: GPURenderPipeline | null = null;
+      let runFirst = 0;
+      let runCount = 0;
+      let draws = 0;
+      for (let i = 0; i < 4; i++) {
+        const c = this.#segCount[i] ?? 0;
+        if (c <= 0) continue;
+        const f = this.#segFirst[i] ?? 0;
+        const p = this.#resolveSpecPipeline(device, pipeline, i, archInside);
+        if (p === runPipe && runFirst + runCount === f) {
+          runCount += c;
+        } else {
+          if (runPipe !== null && runCount > 0) {
+            if (runPipe !== boundPipe) {
+              pass.setPipeline(runPipe);
+              boundPipe = runPipe;
+            }
+            pass.draw(6, runCount, 0, runFirst);
+            draws++;
+          }
+          runPipe = p;
+          runFirst = f;
+          runCount = c;
+        }
+      }
+      if (runPipe !== null && runCount > 0) {
+        if (runPipe !== boundPipe) {
+          pass.setPipeline(runPipe);
+        }
+        pass.draw(6, runCount, 0, runFirst);
+        draws++;
+      }
+      this.lastDrawCalls = draws;
     } finally {
       if (ownPass) {
         try {
@@ -688,6 +756,73 @@ export class SkyDelightersPass implements RenderPass {
     }
   }
 
+  #resolveSpecPipeline(
+    device: GPUDevice,
+    fallback: GPURenderPipeline,
+    kind: number,
+    archInside: boolean,
+  ): GPURenderPipeline {
+    const slot =
+      kind === QUAD_KIND_SISTER
+        ? archInside
+          ? 1
+          : 0
+        : kind === QUAD_KIND_STORM
+          ? archInside
+            ? 3
+            : 2
+          : kind === QUAD_KIND_METEOR
+            ? 4
+            : 5;
+    const cached = this.#specPipes[slot];
+    if (cached) return cached;
+
+    const module = this.#module;
+    const layout = this.#pipelineLayout;
+    if (
+      !this.#specPending[slot] &&
+      module &&
+      layout &&
+      typeof device.createRenderPipelineAsync === 'function'
+    ) {
+      this.#specPending[slot] = true;
+      const token = this.#initToken;
+      const useArchInside = kind === QUAD_KIND_SISTER || kind === QUAD_KIND_STORM;
+      const fragConstants: Record<string, number> = useArchInside
+        ? { SD_KIND: kind, SD_ARCH_INSIDE: archInside ? 1 : 0 }
+        : { SD_KIND: kind };
+      device
+        .createRenderPipelineAsync({
+          label: `sky-delighters-kind-${kind}`,
+          layout,
+          vertex: { module, entryPoint: 'vs', constants: { SD_KIND: kind } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: fragConstants,
+            targets: COLOR_TARGETS,
+          },
+          primitive: { topology: 'triangle-list' },
+          depthStencil: DEPTH_STENCIL_STATE,
+        })
+        .then(
+          (compiled) => {
+            if (this.#initToken !== token || this.#destroyed || this.#device !== device) {
+              return;
+            }
+            this.#specPipes[slot] = compiled;
+            this.#specPending[slot] = false;
+          },
+          () => {
+            if (this.#initToken === token) {
+              this.#specPending[slot] = false;
+            }
+          },
+        );
+    }
+    return fallback;
+  }
+
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
@@ -698,6 +833,10 @@ export class SkyDelightersPass implements RenderPass {
     }
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#module = null;
+    this.#pipelineLayout = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(false);
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

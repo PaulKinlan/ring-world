@@ -129,10 +129,11 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(sumRgb(dayFrame.rgba)).toBe(0);
 
-    // 2. Night shooting star + sister ring frame draws cleanly onto open sky.
+    // 2. Night shooting star + sister ring frame draws cleanly onto open sky (1 draw per active kind once specialized).
     pass.setDebugOverride({ nightGain: 1, sunVisible: 0 });
     const nightFrame = await captureFrame(r);
-    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastDrawCalls).toBeGreaterThanOrEqual(1);
+    expect(pass.lastDrawCalls).toBeLessThanOrEqual(4);
     expect(sumRgb(nightFrame.rgba)).toBeGreaterThan(50);
 
     // 3. Partial eclipse corona aimed straight at the overhead star (+z).
@@ -151,7 +152,8 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     );
     pass.setDebugOverride({ nightGain: 0.5, sunVisible: 0.2 });
     const eclipseFrame = await captureFrame(r);
-    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastDrawCalls).toBeGreaterThanOrEqual(1);
+    expect(pass.lastDrawCalls).toBeLessThanOrEqual(4);
     expect(sumRgb(eclipseFrame.rgba)).toBeGreaterThan(200);
 
     // 4. Warm CPU encode stays well under 0.5 ms (10x rule-9 guard < 5 ms).
