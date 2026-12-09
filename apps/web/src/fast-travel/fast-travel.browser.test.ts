@@ -146,13 +146,41 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
     const backBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="warp-back"]');
     expect(backBtn?.disabled).toBe(false);
 
+    // Forced-colors CSSOM rules cover hover/disabled/placeholder/focus-visible (#3036)
+    const styleTag = document.getElementById('aw-fast-travel-styles') as HTMLStyleElement | null;
+    const forcedRule = Array.from(styleTag?.sheet?.cssRules ?? []).find(
+      (r): r is CSSMediaRule =>
+        typeof CSSMediaRule !== 'undefined' &&
+        r instanceof CSSMediaRule &&
+        r.conditionText.includes('forced-colors: active'),
+    );
+    expect(forcedRule).toBeDefined();
+    const forcedCss = Array.from(forcedRule?.cssRules ?? [])
+      .map((r) => r.cssText)
+      .join('\n');
+    const forcedCssLower = forcedCss.toLowerCase();
+    expect(forcedCss).toContain('.aw-ft-pill:hover');
+    expect(forcedCss).toContain('.aw-ft-btn:hover');
+    expect(forcedCss).toContain('.aw-ft-btn-primary:hover');
+    expect(forcedCss).toContain('.aw-ft-btn[aria-pressed="true"]:hover');
+    expect(forcedCss).toContain('.aw-ft-btn:disabled');
+    expect(forcedCss).toContain('.aw-ft-input::placeholder');
+    expect(forcedCssLower).toContain('buttonface');
+    expect(forcedCssLower).toContain('buttontext');
+    expect(forcedCssLower).toContain('fieldtext');
+    expect(forcedCssLower).toContain('graytext');
+    expect(forcedCssLower).toContain('highlighttext');
+
     // Capture-phase Escape closes dialog cleanly
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
     expect(activeCtrl.open).toBe(false);
     expect(dialog?.open).toBe(false);
 
-    // Idempotent teardown removes DOM and ref-counted style tag
+    // Calling stop() while open resets activeCtrl.open cleanly & removes DOM/style (#3036)
+    activeCtrl.setOpen(true);
+    expect(activeCtrl.open).toBe(true);
     activeCtrl.stop();
+    expect(activeCtrl.open).toBe(false);
     expect(document.querySelector('.aw-ft-host')).toBeNull();
     expect(document.querySelector('dialog.aw-ft-dialog')).toBeNull();
     expect(document.getElementById('aw-fast-travel-styles')).toBeNull();

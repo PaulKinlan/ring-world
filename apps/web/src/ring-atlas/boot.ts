@@ -26,6 +26,7 @@ import {
   exportBookmarksJson,
   filterAtlasLandmarks,
   importBookmarksJson,
+  isAtlasCleanViewActive,
   isAtlasCoordinateOnWindowStrip,
   isSafeRelativeAtlasUrl,
   RING_ATLAS_MAX_BOOKMARKS,
@@ -40,6 +41,7 @@ import {
   resolveSafeAtlasTeleport,
   sanitizeBookmark,
   sanitizeRingSlug,
+  shouldCloseRingAtlasOnEscape,
   shouldToggleRingAtlas,
   writeStoredBookmarks,
 } from './types.ts';
@@ -320,7 +322,10 @@ body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
   border-color: #7dd3fc;
 }
 .aw-atlas-btn-primary:hover {
-  background: #0284c7;
+  background: #075985;
+}
+.aw-atlas-chip[aria-pressed="true"]:hover {
+  background: #075985;
 }
 .aw-atlas-input,
 .aw-atlas-textarea {
@@ -380,18 +385,99 @@ body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
 @media (forced-colors: active) {
   .aw-atlas-trigger,
   .aw-atlas-dialog,
+  .aw-atlas-map-wrap,
   .aw-atlas-card,
   .aw-atlas-landmark-item,
+  .aw-atlas-item,
+  .aw-atlas-badge,
+  .aw-atlas-sector-summary,
   .aw-atlas-btn,
-  .aw-atlas-chip {
+  .aw-atlas-chip,
+  .aw-atlas-search-input,
+  .aw-atlas-input,
+  .aw-atlas-textarea {
     forced-color-adjust: auto;
+    box-shadow: none;
+  }
+  .aw-atlas-dialog,
+  .aw-atlas-map-wrap,
+  .aw-atlas-card,
+  .aw-atlas-landmark-item,
+  .aw-atlas-item,
+  .aw-atlas-badge,
+  .aw-atlas-sector-summary {
+    background: Canvas;
+    color: CanvasText;
     border: 1px solid CanvasText;
   }
+  .aw-atlas-title,
+  .aw-atlas-section-title,
+  .aw-atlas-card-title,
+  .aw-atlas-desc,
+  .aw-atlas-item-meta,
+  .aw-atlas-status,
+  .aw-atlas-count,
+  .aw-atlas-map-legend {
+    color: CanvasText;
+  }
+  .aw-atlas-swatch {
+    border-color: CanvasText;
+  }
+  .aw-atlas-trigger,
+  .aw-atlas-trigger:hover,
+  .aw-atlas-trigger:focus-visible,
+  .aw-atlas-btn,
+  .aw-atlas-btn:hover,
+  .aw-atlas-btn:focus-visible,
+  .aw-atlas-chip,
+  .aw-atlas-chip:hover,
+  .aw-atlas-chip:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
   .aw-atlas-chip[aria-pressed="true"],
-  .aw-atlas-btn-primary {
+  .aw-atlas-chip[aria-pressed="true"]:hover,
+  .aw-atlas-chip[aria-pressed="true"]:focus-visible,
+  .aw-atlas-btn-primary,
+  .aw-atlas-btn-primary:hover,
+  .aw-atlas-btn-primary:focus-visible {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-atlas-btn:disabled,
+  .aw-atlas-btn:disabled:hover,
+  .aw-atlas-chip:disabled,
+  .aw-atlas-chip:disabled:hover {
+    opacity: 1;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .aw-atlas-search-input,
+  .aw-atlas-input,
+  .aw-atlas-textarea {
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
+  }
+  .aw-atlas-search-input::placeholder,
+  .aw-atlas-input::placeholder,
+  .aw-atlas-textarea::placeholder {
+    color: GrayText;
+    opacity: 1;
+  }
+  .aw-atlas-trigger:focus-visible,
+  .aw-atlas-btn:focus-visible,
+  .aw-atlas-btn-primary:focus-visible,
+  .aw-atlas-chip:focus-visible,
+  .aw-atlas-chip[aria-pressed="true"]:focus-visible,
+  .aw-atlas-input:focus-visible,
+  .aw-atlas-search-input:focus-visible,
+  .aw-atlas-textarea:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -1172,7 +1258,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
         } catch {
           dialogEl.removeAttribute('open');
         }
-        triggerBtn?.focus?.();
+        if (!isAtlasCleanViewActive(doc)) safeCall(() => triggerBtn?.focus?.());
       }
     }
     emitStatus();
@@ -1240,8 +1326,10 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const onDialogKeyDown = (ev: Event): void => {
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape') {
+    if (keyEv.code === 'Escape' || keyEv.key === 'Escape') {
+      if (!shouldCloseRingAtlasOnEscape(keyEv, doc, dialogEl)) return;
       keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
       setOpen(false);
       return;
     }
@@ -1270,7 +1358,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     if (stopped || !dialogOpen) return;
     dialogOpen = false;
     if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'false');
-    safeCall(() => triggerBtn?.focus?.());
+    if (!isAtlasCleanViewActive(doc)) safeCall(() => triggerBtn?.focus?.());
     emitStatus();
   };
 
@@ -1597,8 +1685,9 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape' && dialogOpen) {
+    if (dialogOpen && shouldCloseRingAtlasOnEscape(keyEv, doc, dialogEl)) {
       keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
       setOpen(false);
       return;
     }

@@ -309,16 +309,44 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   .aw-ft-bm,
   .aw-ft-input,
   .aw-ft-progress,
+  .aw-ft-kbd,
+  .aw-ft-btn,
+  .aw-ft-btn-danger,
+  .aw-ft-btn-primary {
+    forced-color-adjust: auto;
+    box-shadow: none;
+  }
+  .aw-ft-dialog,
+  .aw-ft-card,
+  .aw-ft-bm,
+  .aw-ft-progress,
   .aw-ft-kbd {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-ft-pill,
+  .aw-ft-pill:hover,
+  .aw-ft-pill:focus-visible,
   .aw-ft-btn,
-  .aw-ft-btn-danger {
+  .aw-ft-btn:hover,
+  .aw-ft-btn:focus-visible,
+  .aw-ft-btn-danger,
+  .aw-ft-btn-danger:hover,
+  .aw-ft-btn-danger:focus-visible {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+  }
+  .aw-ft-input,
+  .aw-ft-input:focus-visible {
+    background: Field;
+    color: FieldText;
+    border-color: FieldText;
+  }
+  .aw-ft-input::placeholder {
+    color: GrayText;
+    opacity: 1;
   }
   .aw-ft-title,
   .aw-ft-sub,
@@ -329,15 +357,29 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
     color: CanvasText;
   }
   .aw-ft-btn-primary,
-  .aw-ft-btn[aria-pressed="true"] {
+  .aw-ft-btn-primary:hover,
+  .aw-ft-btn-primary:focus-visible,
+  .aw-ft-btn[aria-pressed="true"],
+  .aw-ft-btn[aria-pressed="true"]:hover,
+  .aw-ft-btn[aria-pressed="true"]:focus-visible {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ft-btn:disabled,
+  .aw-ft-btn:disabled:hover {
+    opacity: 1;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+  }
   .aw-ft-pill:focus-visible,
   .aw-ft-btn:focus-visible,
+  .aw-ft-btn-primary:focus-visible,
+  .aw-ft-btn-danger:focus-visible,
   .aw-ft-input:focus-visible {
     outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -1429,6 +1471,7 @@ export function attachFastTravel(
     stop() {
       if (stopped) return;
       stopped = true;
+      open = false;
       cancelWarp();
       win?.removeEventListener?.('keydown', onKeyDown, true);
       try {

@@ -26,6 +26,7 @@ import {
   resolveSafeAtlasTeleport,
   sanitizeBookmark,
   sanitizeRingSlug,
+  shouldCloseRingAtlasOnEscape,
   shouldToggleRingAtlas,
   writeStoredBookmarks,
 } from './types.ts';
@@ -219,6 +220,36 @@ describe('apps/web/src/ring-atlas', () => {
         },
       ),
     ).toBe(false);
+
+    // shouldCloseRingAtlasOnEscape guards IME/229, repeat, modifiers, editable controls, higher modals, & Clean View.
+    expect(
+      shouldCloseRingAtlasOnEscape(
+        { code: 'Escape' },
+        { querySelector: (sel: string) => (sel.includes('dialog') ? ownDialog : null) },
+        ownDialog,
+      ),
+    ).toBe(true);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape', isComposing: true })).toBe(false);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape', keyCode: 229 })).toBe(false);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape', repeat: true })).toBe(false);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape', defaultPrevented: true })).toBe(false);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape', shiftKey: true })).toBe(false);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape', target: { tagName: 'INPUT' } })).toBe(
+      false,
+    );
+    expect(
+      shouldCloseRingAtlasOnEscape(
+        { code: 'Escape' },
+        { documentElement: { classList: { contains: (cls: string) => cls === 'aw-clean' } } },
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseRingAtlasOnEscape(
+        { code: 'Escape' },
+        { querySelectorAll: () => [ownDialog, {} as Element] },
+        ownDialog,
+      ),
+    ).toBe(false);
   });
 
   it('syncs dialogOpen, aria-expanded, focus, and listener cleanup on native dialog.close() (#2575)', () => {
@@ -295,19 +326,27 @@ describe('apps/web/src/ring-atlas', () => {
       return node;
     };
 
+    let cleanView = false;
+    let foreignModal = false;
     const head = makeNode('head');
     const body = makeNode('body');
     const created: NodeStub[] = [];
     const doc = {
       head,
       body,
+      documentElement: {
+        classList: { contains: (cls: string) => cleanView && cls === 'aw-clean' },
+      },
       createElement(tag: string) {
         const el = makeNode(tag);
         created.push(el);
         return el;
       },
       getElementById: () => null,
-      querySelector: () => null,
+      querySelector: (sel: string) =>
+        foreignModal && sel.includes('aria-modal') ? ({} as Element) : null,
+      querySelectorAll: (sel: string) =>
+        foreignModal && sel.includes('aria-modal') ? ([{} as Element] as Element[]) : [],
     } as unknown as Document;
     const win = {
       addEventListener(t: string, fn: (ev: Event) => void) {
@@ -350,7 +389,56 @@ describe('apps/web/src/ring-atlas', () => {
     expect(ctrl.toggleOpen()).toBe(true);
     expect(dialogEl.open).toBe(true);
 
+    // Capture Escape yields to IME, foreign modals, and Clean View; Clean View never focuses hidden trigger on close.
+    const dispatchWinEsc = (over: Record<string, unknown> = {}) => {
+      let prevented = false;
+      let stoppedProp = false;
+      const ev = {
+        code: 'Escape',
+        key: 'Escape',
+        defaultPrevented: false,
+        repeat: false,
+        isComposing: false,
+        keyCode: 0,
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        preventDefault() {
+          prevented = true;
+          this.defaultPrevented = true;
+        },
+        stopPropagation() {
+          stoppedProp = true;
+        },
+        ...over,
+      };
+      for (const fn of winListeners.get('keydown') ?? []) fn(ev as unknown as Event);
+      return { prevented, stoppedProp };
+    };
+    expect(dispatchWinEsc({ isComposing: true })).toEqual({ prevented: false, stoppedProp: false });
+    expect(ctrl.open).toBe(true);
+    foreignModal = true;
+    expect(dispatchWinEsc()).toEqual({ prevented: false, stoppedProp: false });
+    expect(ctrl.open).toBe(true);
+    foreignModal = false;
+
+    cleanView = true;
+    expect(dispatchWinEsc()).toEqual({ prevented: false, stoppedProp: false });
+    expect(ctrl.open).toBe(true);
+    triggerBtn.focused = false;
+    dialogEl.close();
+    expect(ctrl.open).toBe(false);
+    expect(triggerBtn.focused).toBe(false);
+    cleanView = false;
+
+    ctrl.setOpen(true);
+    expect(dispatchWinEsc()).toEqual({ prevented: true, stoppedProp: true });
+    expect(ctrl.open).toBe(false);
+
+    ctrl.setOpen(true);
     ctrl.stop();
+    expect(ctrl.open).toBe(false);
     expect(dialogEl.listeners.get('close')?.size ?? 0).toBe(0);
   });
 

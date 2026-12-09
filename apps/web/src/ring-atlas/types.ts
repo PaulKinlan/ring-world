@@ -770,6 +770,7 @@ export function importBookmarksJson(
 
 interface KeyLikeEvent {
   readonly code?: string;
+  readonly key?: string;
   readonly altKey?: boolean;
   readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
@@ -801,12 +802,78 @@ function isEditableNode(node: unknown): boolean {
   return false;
 }
 
+function isEventEditableTarget(ev: KeyLikeEvent, doc?: AtlasKeyDocLike | null): boolean {
+  if (isEditableNode(ev.target)) return true;
+  if (typeof ev.composedPath === 'function') {
+    try {
+      const path = ev.composedPath();
+      for (let i = 0; i < path.length; i++) {
+        if (isEditableNode(path[i])) return true;
+      }
+    } catch {
+      // Ignore synthetic event path failures.
+    }
+  }
+  if (doc) {
+    try {
+      if (isEditableNode(doc.activeElement)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface AtlasKeyDocLike {
   querySelector?: (selectors: string) => Element | null;
+  querySelectorAll?: (selectors: string) => Iterable<Element> | ArrayLike<Element>;
   readonly activeElement?: unknown;
   readonly documentElement?: {
     readonly classList?: { contains?: (cls: string) => boolean };
   } | null;
+}
+
+/** True when Clean View (`html.aw-clean` or `.aw-ui.aw-clean`) is currently active. */
+export function isAtlasCleanViewActive(doc?: AtlasKeyDocLike | null): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null) {
+      return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+function hasForeignModalOpen(doc?: AtlasKeyDocLike | null, ownDialog?: Element | null): boolean {
+  if (!doc) return false;
+  const selector = 'dialog[open], [aria-modal="true"]:not([hidden])';
+  try {
+    if (typeof doc.querySelectorAll === 'function') {
+      const list = doc.querySelectorAll(selector);
+      const count = 'length' in list ? (list.length as number) : undefined;
+      if (typeof count === 'number') {
+        for (let i = 0; i < count; i++) {
+          const item = (list as ArrayLike<Element>)[i];
+          if (item && item !== ownDialog) return true;
+        }
+        return false;
+      }
+      for (const item of list as Iterable<Element>) {
+        if (item && item !== ownDialog) return true;
+      }
+      return false;
+    }
+    if (typeof doc.querySelector === 'function') {
+      const openModal = doc.querySelector(selector);
+      return openModal !== null && openModal !== ownDialog;
+    }
+  } catch {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -825,30 +892,30 @@ export function shouldToggleRingAtlas(
   if (ev.code !== RING_ATLAS_TOGGLE_KEY) return false;
   if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
 
-  if (isEditableNode(ev.target)) return false;
-  if (typeof ev.composedPath === 'function') {
-    try {
-      const path = ev.composedPath();
-      for (let i = 0; i < path.length; i++) {
-        if (isEditableNode(path[i])) return false;
-      }
-    } catch {
-      // Ignore synthetic event path failures.
-    }
-  }
+  if (isEventEditableTarget(ev, doc)) return false;
+  if (isAtlasCleanViewActive(doc)) return false;
+  if (hasForeignModalOpen(doc, ownDialog)) return false;
+  return true;
+}
 
-  if (doc) {
-    try {
-      if (isEditableNode(doc.activeElement)) return false;
-      if (doc.documentElement?.classList?.contains?.('aw-clean')) return false;
-      if (typeof doc.querySelector === 'function') {
-        if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
-        const openModal = doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');
-        if (openModal !== null && openModal !== ownDialog) return false;
-      }
-    } catch {
-      return false;
-    }
+/**
+ * Guards capture-phase `Escape` against `defaultPrevented`, `repeat`, modifiers,
+ * IME composition (`isComposing || keyCode === 229`), editable text controls,
+ * higher/foreign open modals, and Clean View (`html.aw-clean` / `.aw-ui.aw-clean`).
+ */
+export function shouldCloseRingAtlasOnEscape(
+  ev: KeyLikeEvent,
+  doc?: AtlasKeyDocLike | null,
+  ownDialog?: Element | null,
+): boolean {
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) {
+    return false;
   }
+  if (ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
+  if (ev.code !== 'Escape' && ev.key !== 'Escape') return false;
+
+  if (isEventEditableTarget(ev, doc)) return false;
+  if (isAtlasCleanViewActive(doc)) return false;
+  if (hasForeignModalOpen(doc, ownDialog)) return false;
   return true;
 }

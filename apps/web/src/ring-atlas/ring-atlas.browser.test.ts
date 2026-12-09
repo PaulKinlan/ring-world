@@ -238,10 +238,80 @@ describe('ring-atlas v2 HUD (browser)', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: RING_ATLAS_STORAGE_KEY }));
     expect(ctrl.getBookmarks().map((b) => b.id)).toEqual(['tab2-bm']);
 
-    // Capture-phase Escape closes dialog cleanly
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    // Primary hover is darkened to >= 4.5:1 (no #0284c7 regression) & forced-colors CSSOM covers :hover/Field/focus (#3103).
+    const styleSheetEl = document.querySelector<HTMLStyleElement>(
+      'style[data-aw-ring-atlas-style]',
+    );
+    expect(styleSheetEl?.textContent).not.toContain('#0284c7');
+    expect(contrastRatio('rgb(248, 250, 252)', 'rgb(7, 89, 133)')).toBeGreaterThanOrEqual(4.5);
+    const forcedRule = Array.from(styleSheetEl?.sheet?.cssRules ?? []).find(
+      (r): r is CSSMediaRule =>
+        typeof CSSMediaRule !== 'undefined' &&
+        r instanceof CSSMediaRule &&
+        r.conditionText.includes('forced-colors: active'),
+    );
+    expect(forcedRule).toBeDefined();
+    const forcedCss = Array.from(forcedRule?.cssRules ?? [])
+      .map((r) => r.cssText)
+      .join('\n');
+    const forcedCssLower = forcedCss.toLowerCase();
+    expect(forcedCss).toContain('.aw-atlas-trigger:hover');
+    expect(forcedCss).toContain('.aw-atlas-btn:hover');
+    expect(forcedCss).toContain('.aw-atlas-btn-primary:hover');
+    expect(forcedCss).toContain('.aw-atlas-chip[aria-pressed="true"]:hover');
+    expect(forcedCss).toContain('.aw-atlas-search-input::placeholder');
+    expect(forcedCss).toContain('.aw-atlas-sector-summary');
+    expect(forcedCss).toContain('.aw-atlas-btn-primary:focus-visible');
+    expect(forcedCssLower).toContain('buttonface');
+    expect(forcedCssLower).toContain('buttontext');
+    expect(forcedCssLower).toContain('highlighttext');
+    expect(forcedCssLower).toContain('fieldtext');
+    expect(forcedCssLower).toContain('graytext');
+
+    // Escape yields to higher [aria-modal="true"] and Clean View, skips focusing hidden trigger in Clean View, and stopsPropagation() when clear.
+    const foreignModal = document.createElement('div');
+    foreignModal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(foreignModal);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(ctrl.open).toBe(true);
+    foreignModal.remove();
+
+    const focusSentinel = document.createElement('button');
+    document.body.appendChild(focusSentinel);
+    focusSentinel.focus();
+    document.documentElement.classList.add('aw-clean');
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(ctrl.open).toBe(true);
+    ctrl.setOpen(false);
     expect(ctrl.open).toBe(false);
-    expect(dialog?.open).toBe(false);
+    expect(document.activeElement).not.toBe(trigger);
+    document.documentElement.classList.remove('aw-clean');
+    focusSentinel.remove();
+
+    ctrl.setOpen(true);
+    let docEscBubble = 0;
+    const onDocEsc = (e: Event) => {
+      if ((e as KeyboardEvent).code === 'Escape') docEscBubble += 1;
+    };
+    document.addEventListener('keydown', onDocEsc);
+    try {
+      const escEv = new KeyboardEvent('keydown', {
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(escEv);
+      expect(escEv.defaultPrevented).toBe(true);
+      expect(docEscBubble).toBe(0);
+      expect(ctrl.open).toBe(false);
+      expect(dialog?.open).toBe(false);
+    } finally {
+      document.removeEventListener('keydown', onDocEsc);
+    }
 
     // Docked centered below COMPASS clear of top-left RING picker; yields below O'Neill / first-light bars
     const styleEl = document.querySelector('style[data-aw-ring-atlas-style]');

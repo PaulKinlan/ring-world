@@ -704,17 +704,32 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     const ratio = (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
     expect(ratio).toBeGreaterThanOrEqual(4.5);
 
-    // Forced-colors block covers progress, kbd, danger button, status, and focus-visible without hex colors.
+    // Forced-colors block covers hover/disabled/placeholder/focus-visible with ButtonFace/Field/GrayText and zero hex colors.
     const fcStart = css.indexOf('@media (forced-colors: active)');
     expect(fcStart).toBeGreaterThan(0);
     const fcBlock = css.slice(fcStart);
     expect(fcBlock).toContain('.aw-ft-progress');
     expect(fcBlock).toContain('.aw-ft-kbd');
     expect(fcBlock).toContain('.aw-ft-btn-danger');
+    expect(fcBlock).toContain('.aw-ft-pill:hover');
+    expect(fcBlock).toContain('.aw-ft-btn:hover');
+    expect(fcBlock).toContain('.aw-ft-btn-primary:hover');
+    expect(fcBlock).toContain('.aw-ft-btn[aria-pressed="true"]:hover');
+    expect(fcBlock).toContain('.aw-ft-btn:disabled');
+    expect(fcBlock).toContain('.aw-ft-input::placeholder');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Field');
+    expect(fcBlock).toContain('FieldText');
+    expect(fcBlock).toContain('GrayText');
     expect(fcBlock).toContain(':focus-visible');
     expect(fcBlock).not.toMatch(/#[0-9a-f]{3,8}\b/i);
 
+    // Calling stop() while open resets ctrl.open to false (#3036).
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
     ctrl.stop();
+    expect(ctrl.open).toBe(false);
     expect(dialogNode?.listeners.get('close')?.size ?? 0).toBe(0);
     expect(winKeyListeners.size).toBe(0);
   });
