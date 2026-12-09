@@ -63,18 +63,29 @@ const walkWaterScratch = emptyWaterInfo();
 const walkCarveSet = createCarveSet();
 const walkStencilScratch = new Float64Array(8);
 
+function maxSectorJ(widthM: number, halfWidthM: number, S: number): number {
+  let maxJ = Math.max(0, Math.ceil(widthM / (2 * S) + 0.5) - 1);
+  while (maxJ > 0 && (maxJ - 0.5) * S >= halfWidthM) {
+    maxJ--;
+  }
+  return maxJ;
+}
+
 function getWalkCache(ctx: RingContext): WalkCache {
   let entry = walkCaches.get(ctx);
   if (!entry) {
     const featSeed64 = deriveSeed(ctx.spec.seed, 'features', 'walking');
     const S = sectorSizeM(ctx.spec);
+    if (!Number.isFinite(S) || S <= 0) {
+      throw new RangeError(`featuresNear: sectorSizeM (${S}) must be finite and positive`);
+    }
     entry = {
       seeds: {
         anchorSeed: seed32(deriveSeed(featSeed64, 'anchor')),
         nameSeed: seed32(deriveSeed(featSeed64, 'name')),
       },
-      cellsAroundS: Math.round(ctx.spec.circumferenceM / WALK_CELL_M),
-      sectorCountS: Math.ceil(ctx.spec.circumferenceM / S),
+      cellsAroundS: Math.max(1, Math.round(ctx.spec.circumferenceM / WALK_CELL_M)),
+      sectorCountS: Math.max(1, Math.ceil(ctx.spec.circumferenceM / S)),
       sectorSizeM: S,
       cells: new Map(),
     };
@@ -101,7 +112,7 @@ function walkingFeatureId(
 ): number {
   const S = cache.sectorSizeM;
   const secI = floorMod(Math.floor(absS / S), cache.sectorCountS);
-  const maxSecJ = Math.max(0, Math.ceil(ctx.spec.widthM / (2 * S) + 0.5) - 1);
+  const maxSecJ = maxSectorJ(ctx.spec.widthM, ctx.halfWidthM, S);
   let secJ = clamp(Math.round(u / S), -maxSecJ, maxSecJ);
   if (secJ === 0) secJ = 0; // avoid -0
   const bounds = sectorBoundsFor(ctx.spec, secI, secJ);
@@ -352,17 +363,31 @@ function cellMinDistSq(absS: number, u: number, cs: number, cy: number): number 
  * horizontal distance `radiusM` of `pos`, sorted best-first by `score`.
  */
 export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): Feature[] {
+  if (
+    !ctx?.spec ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.spec.widthM) ||
+    ctx.spec.widthM <= 0 ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM <= 0 ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0
+  ) {
+    throw new RangeError('featuresNear: ctx must have valid finite positive ring bounds');
+  }
   if (!Number.isFinite(radiusM) || radiusM < 0) {
     throw new RangeError(`featuresNear: radiusM (${radiusM}) must be finite and >= 0`);
   }
   if (
+    !pos ||
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s) ||
     !Number.isFinite(pos.u) ||
     !Number.isFinite(pos.h)
   ) {
     throw new RangeError(
-      `featuresNear: pos (${pos.ts0}, ${pos.s}, ${pos.u}, ${pos.h}) must be finite`,
+      `featuresNear: pos (${pos?.ts0}, ${pos?.s}, ${pos?.u}, ${pos?.h}) must be finite`,
     );
   }
   const cache = getWalkCache(ctx);
@@ -379,29 +404,33 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
 
   // 1. Sector-scale features from sector(s) overlapping [pos - radiusM, pos + radiusM],
   // splitting at actual circumference boundaries [0, C) so shorter remainder sectors still bridge to sector 0.
+  // Clamp `a` as well as `b` to `secCountS - 1` so tiny negative `minRawS` on Great rings
+  // (where float64 `minRawS + C === C`) still includes the last sector across the wrap seam.
   const S = cache.sectorSizeM;
   const secCountS = cache.sectorCountS;
   const minRawS = absPos - radiusM;
   const maxRawS = absPos + radiusM;
   const secISet = new Set<number>();
   const addClampedSectors = (s0: number, s1: number): void => {
-    const a = Math.max(0, Math.floor(s0 / S));
-    const b = Math.min(secCountS - 1, Math.floor(s1 / S));
+    if (s1 < s0) return;
+    const a = Math.min(secCountS - 1, Math.max(0, Math.floor(s0 / S)));
+    const b = Math.min(secCountS - 1, Math.max(0, Math.floor(s1 / S)));
     for (let si = a; si <= b; si++) secISet.add(si);
   };
-  if (radiusM * 2 >= C) {
+  if (!Number.isFinite(radiusM * 2) || radiusM * 2 >= C) {
     for (let si = 0; si < secCountS; si++) secISet.add(si);
   } else if (minRawS < 0) {
-    addClampedSectors(minRawS + C, C - 1e-6);
+    const wrapStart = minRawS + C;
+    addClampedSectors(Math.min(wrapStart, C), C);
     addClampedSectors(0, maxRawS);
   } else if (maxRawS >= C) {
-    addClampedSectors(minRawS, C - 1e-6);
+    addClampedSectors(minRawS, C);
     addClampedSectors(0, maxRawS - C);
   } else {
     addClampedSectors(minRawS, maxRawS);
   }
 
-  const maxSecJ = Math.max(0, Math.ceil(ctx.spec.widthM / (2 * S) + 0.5) - 1);
+  const maxSecJ = maxSectorJ(ctx.spec.widthM, ctx.halfWidthM, S);
   const uLo = clamp(u - radiusM, -ctx.halfWidthM, ctx.halfWidthM);
   const uHi = clamp(u + radiusM, -ctx.halfWidthM, ctx.halfWidthM);
   const rawMinSecJ = Math.max(-maxSecJ, Math.ceil(uLo / S - 0.5));
@@ -431,9 +460,10 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   // 2. Walking-scale grid cells overlapping the search disk (dedupe by wrapped ring cell key `(wx, cy)`).
   const cellsAround = cache.cellsAroundS;
   const maxSpanCs = Math.ceil(radiusM / WALK_CELL_M);
+  const fullRingWalk = !Number.isFinite(maxSpanCs) || maxSpanCs * 2 + 1 >= cellsAround;
   let minCs: number;
   let maxCs: number;
-  if (maxSpanCs * 2 + 1 >= cellsAround) {
+  if (fullRingWalk) {
     minCs = 0;
     maxCs = cellsAround - 1;
   } else {
@@ -448,7 +478,7 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
 
   for (let cy = minCu; cy <= maxCu; cy++) {
     for (let cs = minCs; cs <= maxCs; cs++) {
-      if (maxSpanCs * 2 + 1 < cellsAround && cellMinDistSq(absPos, u, cs, cy) > rSq) continue;
+      if (!fullRingWalk && cellMinDistSq(absPos, u, cs, cy) > rSq) continue;
       const wx = floorMod(cs, cellsAround);
       const cellKey = walkCacheKey(cache, wx, cy);
       if (seenWalkKeys.has(cellKey)) continue;
