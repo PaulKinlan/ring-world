@@ -12,6 +12,7 @@ import {
   shouldSkipGalacticBand,
 } from './model.ts';
 import {
+  buildGalacticBandShaderWgsl,
   createGalacticBandPass,
   flag,
   GALACTIC_BAND_PASS_ORDER,
@@ -87,9 +88,12 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
   let sharedEnds = 0;
   let resolveAsync: ((pipeline: GPURenderPipeline) => void) | null = null;
 
+  const standaloneViewports: Array<[number, number, number, number]> = [];
   const makeEncoder = (isShared: boolean) =>
     ({
-      setViewport: vi.fn(),
+      setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
+        if (!isShared) standaloneViewports.push([x, y, w, h]);
+      }),
       setScissorRect: vi.fn(),
       setPipeline: vi.fn(),
       setBindGroup: vi.fn(),
@@ -199,6 +203,7 @@ function makeMockGpu(options: { deferAsync?: boolean } = {}) {
     draws,
     writes,
     passDescs,
+    standaloneViewports,
     getPassBegins: () => passBegins,
     getPassEnds: () => passEnds,
     getSharedEnds: () => sharedEnds,
@@ -351,18 +356,23 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
     expect(perFrameMs).toBeLessThan(0.5);
   });
 
-  it('enforces WGSL safety invariants (no pow, no fragment derivatives, reversed-Z sky plane, Option B end-cap occlusion)', () => {
-    expect(GALACTIC_BAND_SHADER_WGSL).not.toContain('pow(');
-    expect(GALACTIC_BAND_SHADER_WGSL).not.toContain('dpdx(');
-    expect(GALACTIC_BAND_SHADER_WGSL).not.toContain('dpdy(');
-    expect(GALACTIC_BAND_SHADER_WGSL).not.toContain('fwidth(');
-    expect(GALACTIC_BAND_SHADER_WGSL).toContain('vec4<f32>(ndc, 0.0, 1.0)');
-    expect(GALACTIC_BAND_SHADER_WGSL).toContain('fn gbOpenSpaceMask(');
-    expect(GALACTIC_BAND_SHADER_WGSL).toContain('fn gbCubeStarLayer(');
-    // Regression #2681: axial rays (a <= 1e-12) inside capped O'Neill cylinders must occlude before returning 1.0.
-    expect(GALACTIC_BAND_SHADER_WGSL).toContain(
-      'if (isCapped && abs(u0Norm) <= 1.0 && cCyl >= 0.0)',
-    );
+  it('enforces WGSL safety invariants (no pow, no fragment derivatives, reversed-Z sky plane, f16 fallback, Option B end-cap occlusion)', () => {
+    const f16Wgsl = buildGalacticBandShaderWgsl(true);
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(GALACTIC_BAND_SHADER_WGSL).not.toContain('enable f16;');
+    for (const wgsl of [GALACTIC_BAND_SHADER_WGSL, f16Wgsl]) {
+      expect(wgsl).not.toContain('pow(');
+      expect(wgsl).not.toContain('dpdx(');
+      expect(wgsl).not.toContain('dpdy(');
+      expect(wgsl).not.toContain('fwidth(');
+      expect(wgsl).toContain('vec4<f32>(ndc, 0.0, 1.0)');
+      expect(wgsl).toContain('fn gbOpenSpaceMask(');
+      expect(wgsl).toContain('fn gbCubeStarLayer(');
+      expect(wgsl).toContain('override GB_IS_CAPPED: bool');
+      expect(wgsl).toContain('override GB_HAS_AIR: bool');
+      // Regression #2681: axial rays (a <= 1e-12) inside capped O'Neill cylinders must occlude before returning 1.0.
+      expect(wgsl).toContain('if (isCapped && abs(u0Norm) <= 1.0 && cCyl >= 0.0)');
+    }
 
     const cappedInterior = {
       rc: 0.99,
@@ -418,13 +428,14 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
     expect(gpu.getPassBegins()).toBe(0);
     expect(gpu.getSharedEnds()).toBe(0);
 
-    // Standalone fallback uses depthReadOnly: true and closes cleanly
+    // Standalone fallback uses depthReadOnly: true, applies viewport, and closes cleanly
     pass.encode(gpu.makeCtx(ring, { s: halfCirc, timeS: 0, useShared: false }));
     expect(pass.lastDrawn).toBe(true);
     expect(pass.lastCoalesced).toBe(false);
     expect(gpu.getPassBegins()).toBe(1);
     expect(gpu.getPassEnds()).toBe(1);
     expect(gpu.passDescs[0]?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(gpu.standaloneViewports).toEqual([[0, 0, 1920, 1080]]);
 
     // Destroy cleans up buffer
     pass.destroy();
