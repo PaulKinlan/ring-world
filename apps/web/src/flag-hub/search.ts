@@ -69,7 +69,7 @@ dialog.aw-flaghub-dialog button.aw-flaghub-copy-url {
   padding: 0.3rem 0.72rem;
   border-radius: 0.45em;
   border: 1px solid #7dd3fc;
-  background: #0369a1;
+  background: #075985;
   color: #f8fafc;
   font: inherit;
   font-size: 0.8em;
@@ -79,7 +79,7 @@ dialog.aw-flaghub-dialog button.aw-flaghub-copy-url {
 }
 dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:hover,
 dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:focus-visible {
-  background: #0284c7;
+  background: #0369a1;
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
