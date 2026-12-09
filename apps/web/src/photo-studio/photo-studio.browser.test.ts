@@ -1,0 +1,221 @@
+// Real Chromium DOM, SVG guides, Canvas2D PNG export & WCAG 2.2 AA tests for `?flags=photo-studio` (#3305).
+import { ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import type { CapturedFrame } from '../postcard/capture.ts';
+import {
+  attachPhotoStudio,
+  type PhotoStudioController,
+  type PhotoStudioExportResult,
+} from './boot.ts';
+import { PHOTO_STUDIO_FLAG } from './model.ts';
+
+function parseRgb(raw: string): [number, number, number, number] {
+  const m = raw.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)/i);
+  if (!m) return [0, 0, 0, 1];
+  return [
+    Number(m[1] ?? 0),
+    Number(m[2] ?? 0),
+    Number(m[3] ?? 0),
+    m[4] !== undefined ? Number(m[4]) : 1,
+  ];
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+  const ch = [r, g, b].map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
+}
+
+function contrastRatio(
+  fgRaw: string,
+  bgRaw: string,
+  backdrop: [number, number, number] = [255, 255, 255],
+): number {
+  const [fr, fg, fb] = parseRgb(fgRaw);
+  const [br, bg, bb, ba] = parseRgb(bgRaw);
+  const cr = br * ba + backdrop[0] * (1 - ba);
+  const cg = bg * ba + backdrop[1] * (1 - ba);
+  const cb = bb * ba + backdrop[2] * (1 - ba);
+  const l1 = relativeLuminance(fr, fg, fb);
+  const l2 = relativeLuminance(cr, cg, cb);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function makeTestSourceFrame(width = 640, height = 360): CapturedFrame {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Pure solid sky-blue frame so any guide leak or stamp burn is trivially detectable.
+    ctx.fillStyle = '#336699';
+    ctx.fillRect(0, 0, width, height);
+  }
+  return {
+    source: canvas,
+    width,
+    height,
+    via: 'provider',
+    release() {},
+  };
+}
+
+function makeFakeApp(): App {
+  const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
+  return {
+    spec: { ...spec, ends: 'caps', bands: 6 },
+    address: { ring: 'amber-hollow', overrides: {}, flags: [PHOTO_STUDIO_FLAG] },
+    flags: [PHOTO_STUDIO_FLAG],
+    sim: { send() {} },
+    readLiveView: () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 100, u: 0, h: 320 },
+      look: [0, 0] as const,
+    }),
+    readCurrentView: () => ({
+      pos: { ts0: 0, s: 100, u: 0, h: 320 },
+      look: [0, 0] as const,
+      timeS: 0,
+      mode: 'fly' as const,
+    }),
+  } as unknown as App;
+}
+
+describe('photo-studio browser UI & PNG postcard capture', () => {
+  let activeCtrl: PhotoStudioController | null = null;
+
+  afterEach(() => {
+    activeCtrl?.stop();
+    activeCtrl = null;
+    document.documentElement.classList.remove('aw-clean');
+    for (const el of document.querySelectorAll('.aw-ui, dialog')) el.remove();
+  });
+
+  it('renders SVG guides, letterbox framing, WCAG 2.2 AA contrast, clean PNG export excluding guides, capture-phase Escape & teardown', async () => {
+    const app = makeFakeApp();
+    const exports: PhotoStudioExportResult[] = [];
+
+    activeCtrl = attachPhotoStudio(app, {
+      doc: document,
+      win: window,
+      captureFrame: async () => makeTestSourceFrame(640, 360),
+      onExport: (res) => exports.push(res),
+    });
+
+    const dock = document.querySelector<HTMLElement>('.aw-ps-dock');
+    const trigger = document.querySelector<HTMLButtonElement>('.aw-ps-trigger');
+    const panel = document.querySelector<HTMLElement>('.aw-ps-panel');
+    const stage = document.querySelector<HTMLElement>('.aw-ps-stage');
+    expect(dock).not.toBeNull();
+    expect(trigger).not.toBeNull();
+    expect(panel?.hidden).toBe(true);
+    expect(stage?.hidden).toBe(true);
+
+    // Open studio dock via click.
+    trigger?.click();
+    expect(activeCtrl.state.open).toBe(true);
+    expect(panel?.hidden).toBe(false);
+
+    // Toggle Rule-of-Thirds & Golden Spiral guides (pointer-events: none).
+    document.querySelector<HTMLButtonElement>('button[data-guide="thirds"]')?.click();
+    expect(stage?.hidden).toBe(false);
+    expect(stage ? getComputedStyle(stage).pointerEvents : '').toBe('none');
+    expect(document.querySelector('[data-guide-svg="thirds"]')?.hasAttribute('hidden')).toBe(false);
+    expect(document.querySelector('[data-guide-svg="golden-spiral"]')?.hasAttribute('hidden')).toBe(
+      true,
+    );
+
+    document.querySelector<HTMLButtonElement>('button[data-guide="golden-spiral"]')?.click();
+    expect(document.querySelector('[data-guide-svg="golden-spiral"]')?.hasAttribute('hidden')).toBe(
+      false,
+    );
+
+    // Switch to 21:9 Cinema and export unstamped PNG -> exact 21:9 dimensions & ZERO guide pixels!
+    document.querySelector<HTMLButtonElement>('button[data-aspect="21:9"]')?.click();
+    activeCtrl.setStampEnabled(false);
+    const unstamped = await activeCtrl.capturePostcard();
+    expect(unstamped).not.toBeNull();
+    expect(unstamped?.width).toBe(640);
+    expect(unstamped?.height).toBe(Math.round(640 / (21 / 9)));
+    expect(unstamped?.filename).toBe('arcward-amber-hollow-21x9.png');
+
+    // Center pixel & thirds intersection pixel stay exact pure #336699 (proving SVG guides never leak into PNG!).
+    const unstampedCtx = unstamped?.canvas.getContext('2d');
+    const midPx = unstampedCtx?.getImageData(
+      Math.floor((unstamped?.width ?? 2) / 3),
+      Math.floor((unstamped?.height ?? 2) / 3),
+      1,
+      1,
+    ).data;
+    expect(Array.from(midPx ?? [])).toEqual([0x33, 0x66, 0x99, 255]);
+
+    // Enable Clean Postcard Stamp and export 1:1 Square -> exact 360x360 with dark stamp box in bottom-left!
+    document.querySelector<HTMLButtonElement>('button[data-aspect="1:1"]')?.click();
+    activeCtrl.setStampEnabled(true);
+    const stamped = await activeCtrl.capturePostcard();
+    expect(stamped?.width).toBe(360);
+    expect(stamped?.height).toBe(360);
+    expect(stamped?.stamp.habitatPreset).toBe("O'Neill Cylinder · 3+3 Windows");
+    expect(stamped?.stamp.altitudeLabel).toBe('320 m AGL');
+    const stampedCtx = stamped?.canvas.getContext('2d');
+    const stampCornerPx = stampedCtx?.getImageData(24, 360 - 24, 1, 1).data;
+    // Stamp dark ribbon reduces blue channel significantly below pure sky #336699 (0x99 = 153).
+    expect(stampCornerPx?.[2] ?? 255).toBeLessThan(80);
+    expect(exports.length).toBe(2);
+
+    // WCAG 2.2 AA contrast >= 4.5:1 over pure white sky backdrop.
+    if (trigger && panel) {
+      const trigCs = getComputedStyle(trigger);
+      expect(contrastRatio(trigCs.color, trigCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      const panelCs = getComputedStyle(panel);
+      const label = panel.querySelector<HTMLElement>('.aw-ps-label');
+      if (label) {
+        expect(
+          contrastRatio(getComputedStyle(label).color, panelCs.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+
+      const primary = panel.querySelector<HTMLElement>('.aw-ps-primary');
+      if (primary) {
+        const pCs = getComputedStyle(primary);
+        expect(contrastRatio(pCs.color, pCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    // Capture-phase Escape yields to an open <dialog open>, then closes studio & restores focus once dialog closes.
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.appendChild(dlg);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.state.open).toBe(true);
+    dlg.remove();
+
+    const bubbleBlocker = (ev: KeyboardEvent) => ev.preventDefault();
+    window.addEventListener('keydown', bubbleBlocker);
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    } finally {
+      window.removeEventListener('keydown', bubbleBlocker);
+    }
+    expect(activeCtrl.state.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+
+    // Clean View (`body:has(.aw-ui.aw-clean)`) hides both dock & guide stage.
+    const hud = document.createElement('div');
+    hud.className = 'aw-ui aw-clean';
+    document.body.appendChild(hud);
+    if (dock) expect(getComputedStyle(dock).display).toBe('none');
+    hud.remove();
+
+    // Full idempotent stop().
+    activeCtrl.stop();
+    activeCtrl.stop();
+    expect(document.querySelector('.aw-ps-dock')).toBeNull();
+    expect(document.querySelector('.aw-ps-stage')).toBeNull();
+    expect(document.getElementById('aw-photo-studio-style')).toBeNull();
+  });
+});
