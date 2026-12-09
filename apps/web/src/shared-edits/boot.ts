@@ -439,7 +439,8 @@ export function attachSharedEdits(
     keyEv.preventDefault?.();
     toggleOpen();
   };
-  win?.addEventListener?.('keydown', onWindowKeyDown);
+  // Use capture phase so Escape closes the drawer before input capture calls preventDefault().
+  win?.addEventListener?.('keydown', onWindowKeyDown, true);
 
   const onOpEvent = (ev: Event): void => {
     if (stopped) return;
@@ -484,7 +485,7 @@ export function attachSharedEdits(
       stopped = true;
       drawerOpen = false;
       safeCall(offRing);
-      safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown));
+      safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.(SHARED_EDITS_OP_EVENT, onOpEvent));
       safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
       safeCall(() => rootEl?.remove?.());
