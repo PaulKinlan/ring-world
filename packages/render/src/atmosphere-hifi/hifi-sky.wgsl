@@ -662,6 +662,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
 
   // --- 2. Analytic rim walls (ends === 'rim') or closed end-cap discs (ends === 'caps', #2219) ---
   let isCapped = wallOverR < -0.5;
+  let bandPairs = select(0.0, floor(max(-wallOverR - 1.0 + 0.5, 0.0)), isCapped);
   var tWall: f32 = 1e20;
   var hitWall = false;
   var wallCov: f32 = 0.0;
@@ -814,12 +815,7 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
     }
   }
 
-  let surfaceCov = select(select(0.0, bandCov, hitRing), wallCov, hitWall);
-  let starFade = select(
-    1.0,
-    1.0 - clamp(sky.localMeta.x * 1.25 * (1.0 - sv.a * 0.5), 0.0, 0.96),
-    hasNear && surfaceCov <= 0.01,
-  );
+  var surfaceCov = select(select(0.0, bandCov, hitRing), wallCov, hitWall);
   // Shade surfaces before starfield so surface VGPRs expire cleanly before stars execute,
   // matching mix(stars, shaded, surfaceCov) = shaded * surfaceCov + stars * (1 - surfaceCov).
   var col = vec3<f32>(0.0);
@@ -839,9 +835,38 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
       shaded = vec3<f32>(0.11, 0.12, 0.14) * (sky.starInfo.xyz * (0.04 + 0.55 * ndl) + vec3<f32>(0.008, 0.01, 0.015));
     } else {
       shaded = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2);
+      if (isCapped && bandPairs >= 0.5) {
+        let qx = tRing * dir.x;
+        let qz = tRing * dir.z - rc;
+        let phi = hifiFastAtan2(qx, -qz);
+        let sNorm = fract(sky.cam.x + phi * HSKY_INV_TWO_PI);
+        let winEval = evalOneillWindowBand(
+          dir,
+          rc,
+          sky.band.w,
+          sky.band.x,
+          sky.cam.x,
+          tRing,
+          ringUNorm,
+          sNorm,
+          bandPairs,
+          pixAng,
+          sky.localMeta.x,
+          sky.starInfo.xyz,
+          sky.atmos.xyz,
+          shaded,
+        );
+        shaded = winEval.col;
+        surfaceCov = bandCov * winEval.cov;
+      }
     }
     col = shaded * surfaceCov;
   }
+  let starFade = select(
+    1.0,
+    1.0 - clamp(sky.localMeta.x * 1.25 * (1.0 - sv.a * 0.5), 0.0, 0.96),
+    hasNear && surfaceCov <= 0.01,
+  );
   if (HSKY_STAR_MODE != 0u && surfaceCov < 0.999) {
     let skyLuma = select(0.0, dot(sv.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), hasNear);
     col += hskyStarfieldVisible(dir, pixAng, starFade * sv.a, skyLuma) * (1.0 - surfaceCov);

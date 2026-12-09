@@ -928,5 +928,31 @@ describe('AtmosphereHifi (WebGPU)', () => {
       0.7152 * (cappedFrame[cx + 1] ?? 0) +
       0.0722 * (cappedFrame[cx + 2] ?? 0);
     expect(centerLuma).toBeGreaterThan(35);
+
+    // Option B banded cylinder (bands = 6 -> 3 land + 3 window strips + 45° solar mirrors)
+    // differs cleanly from continuous Option A overhead with 0 WebGPU validation errors.
+    const banded = buildOneillCylinderRingSpec(base, 'island-three-banded');
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayTimeS },
+      true,
+    );
+    const optAFrame = (await captureFrame(renderer)).rgba;
+
+    renderer.setRing(banded);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayTimeS },
+      true,
+    );
+    const optBFrame = (await captureFrame(renderer)).rgba;
+    expect(errors).toEqual([]);
+
+    let bandChanged = 0;
+    for (let i = 0; i < optBFrame.length; i += 4) {
+      const dr = Math.abs((optBFrame[i] ?? 0) - (optAFrame[i] ?? 0));
+      const dg = Math.abs((optBFrame[i + 1] ?? 0) - (optAFrame[i + 1] ?? 0));
+      const db = Math.abs((optBFrame[i + 2] ?? 0) - (optAFrame[i + 2] ?? 0));
+      if (dr > 10 || dg > 10 || db > 10) bandChanged++;
+    }
+    expect(bandChanged / total).toBeGreaterThan(0.08);
   }, 60_000);
 });
