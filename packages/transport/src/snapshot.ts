@@ -86,6 +86,8 @@ export class SnapshotWriter {
   /** Copy mode: posts the current bytes to every port. Shared mode: does nothing. */
   publish(): void {
     if (this.shared) return;
+    let firstError: unknown;
+    let hasError = false;
     for (let i = 0; i < this.#ports.length; i++) {
       const copy = (this.#buffer as ArrayBuffer).slice(0);
       const msg: SnapshotCopy = {
@@ -94,8 +96,16 @@ export class SnapshotWriter {
         name: this.#name,
         buffer: copy,
       };
-      (this.#ports[i] as PortLike).postMessage(msg, [copy]);
+      try {
+        (this.#ports[i] as PortLike).postMessage(msg, [copy]);
+      } catch (err) {
+        if (!hasError) {
+          firstError = err;
+          hasError = true;
+        }
+      }
     }
+    if (hasError) throw firstError;
   }
 }
 
@@ -116,6 +126,11 @@ export class SnapshotReader {
     this.#name = opts.name;
     this.shared = source !== null;
     const safeBytes = assertSnapshotBytes('SnapshotReader', opts.bytes);
+    if (source !== null && source.byteLength !== safeBytes) {
+      throw new RangeError(
+        `SnapshotReader: shared buffer length (${source.byteLength}) does not match expected bytes (${safeBytes})`,
+      );
+    }
     const buffer = source ?? new ArrayBuffer(safeBytes);
     this.#bytes = new Uint8Array(buffer);
     this.views = snapshotViews(buffer);

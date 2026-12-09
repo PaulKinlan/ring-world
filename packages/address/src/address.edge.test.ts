@@ -127,4 +127,19 @@ describe('review edge cases', () => {
     expect(upperAndInvalid).toBe('/r/x/tavu-mirel?gen=2-dev');
     expect(formatAddress(ok(upperAndInvalid))).toBe(upperAndInvalid);
   });
+
+  it('omits invalid sector words (and their x,y) in formatAddress so output always round-trips (#1018)', () => {
+    for (const badSector of ['not-a-sector', 'tavu-mirek', 'tavu-mirel/evil', 'bad?t=0.5']) {
+      const link = formatAddress({
+        ring: 'x',
+        sector: badSector,
+        x: 10,
+        y: 20,
+        overrides: {},
+        flags: ['hud'],
+      });
+      expect(link).toBe('/r/x?flags=hud');
+      expect(formatAddress(ok(link))).toBe(link);
+    }
+  });
 });

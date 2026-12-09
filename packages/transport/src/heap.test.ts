@@ -40,4 +40,21 @@ describe('IndexedHeap', () => {
     expect(got).toEqual(expected);
     expect(h.size).toBe(0);
   });
+
+  it('treats re-pushing an item already in the heap as an update without duplicating it (#1018)', () => {
+    const h = new IndexedHeap<Item>(less);
+    const a: Item = { heapIndex: -1, key: 10, seq: 0 };
+    const b: Item = { heapIndex: -1, key: 5, seq: 1 };
+    h.push(a);
+    h.push(b);
+    a.key = 1;
+    h.push(a);
+    expect(h.size).toBe(2);
+    expect(h.peek()).toBe(a);
+    expect(h.remove(a)).toBe(true);
+    expect(h.has(a)).toBe(false);
+    expect(h.size).toBe(1);
+    expect(h.pop()).toBe(b);
+    expect(h.pop()).toBeUndefined();
+  });
 });
