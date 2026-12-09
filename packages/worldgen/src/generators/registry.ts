@@ -6,6 +6,7 @@ import { archipelagoV1Generator } from './archipelago-v1.ts';
 import { basaltColumnsV1Generator } from './basalt-columns-v1.ts';
 import { braidedDeltaV1Generator } from './braided-delta-v1.ts';
 import { canyonRiftV1Generator } from './canyon-rift-v1.ts';
+import { cloudForestV1Generator } from './cloud-forest-v1.ts';
 import { coralAtollV1Generator } from './coral-atoll-v1.ts';
 import { desertDunesV1Generator } from './desert-dunes-v1.ts';
 import { worldGeneratorStore } from './dispatch.ts';
@@ -16,6 +17,7 @@ import { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
 import { oneillBandedV1Generator } from './oneill-banded-v1.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
 import { ringV1Generator } from './ring-v1.ts';
+import { saltFlatsV1Generator } from './salt-flats-v1.ts';
 import { terracedGardenV1Generator } from './terraced-garden-v1.ts';
 import type { WorldGenerator } from './types.ts';
 import { volcanicCalderaV1Generator } from './volcanic-caldera-v1.ts';
@@ -36,6 +38,8 @@ worldGeneratorStore.set(karstTowersV1Generator.id, karstTowersV1Generator);
 worldGeneratorStore.set(braidedDeltaV1Generator.id, braidedDeltaV1Generator);
 worldGeneratorStore.set(mesaButtesV1Generator.id, mesaButtesV1Generator);
 worldGeneratorStore.set(basaltColumnsV1Generator.id, basaltColumnsV1Generator);
+worldGeneratorStore.set(saltFlatsV1Generator.id, saltFlatsV1Generator);
+worldGeneratorStore.set(cloudForestV1Generator.id, cloudForestV1Generator);
 
 const registry = worldGeneratorStore;
 
