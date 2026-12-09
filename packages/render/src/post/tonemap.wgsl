@@ -111,7 +111,8 @@ fn grainHash(p: vec2<f32>) -> f32 {
 fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
   let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
   let lo = x * 12.92;
-  let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055;
+  // Clamp pow() base strictly positive so eager select() never evaluates pow(0.0, 1.0/2.4) UB (#1531).
+  let hi = 1.055 * pow(max(x, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055;
   return select(hi, lo, x <= vec3<f32>(0.0031308));
 }
 
@@ -119,7 +120,9 @@ fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
 fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   var hdrRaw: vec3<f32>;
   if (params.reserved.z > 0.5) {
-    hdrRaw = textureLoad(sceneTex, vec2<i32>(in.pos.xy), 0).rgb;
+    let sceneMax = max(vec2<i32>(textureDimensions(sceneTex, 0)) - vec2<i32>(1), vec2<i32>(0));
+    let loadCoord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), sceneMax);
+    hdrRaw = textureLoad(sceneTex, loadCoord, 0).rgb;
   } else {
     hdrRaw = textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb;
   }
@@ -145,7 +148,11 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   let gain = max(params.gainPad.xyz, vec3<f32>(0.0));
   c = clamp(c * gain + lift * (vec3<f32>(1.0) - c), vec3<f32>(0.0), vec3<f32>(1.0));
   if (in.invGammaFlags.w > 0.5) {
-    c = pow(c, in.invGammaFlags.xyz);
+    c = select(
+      vec3<f32>(0.0),
+      pow(max(c, vec3<f32>(1e-7)), in.invGammaFlags.xyz),
+      c > vec3<f32>(0.0),
+    );
   }
 
   // Saturation and vignette (also carries comfort vignette when boosted per design 30).
