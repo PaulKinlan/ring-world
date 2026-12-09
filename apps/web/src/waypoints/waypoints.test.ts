@@ -22,6 +22,7 @@ import {
   WAYPOINT_CYCLE_KEY,
   WAYPOINT_DROP_KEY,
 } from './state.ts';
+import { createWaypointsUi } from './ui.ts';
 
 class StubDoc extends EventTarget {
   activeElement: Element | null = null;
@@ -331,5 +332,104 @@ describe('waypoints & compass math, CRUD, #5106 guards, and controller', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(WAYPOINTS_FLAG);
     expect(allFlags().some((f) => f.name === WAYPOINTS_FLAG)).toBe(true);
     expect(waypointsFlag.configure).toBeUndefined();
+  });
+
+  it('isolates keydown propagation on mounted UI container except Escape and Shift+M/N', () => {
+    const createNode = () => {
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      return {
+        hidden: false,
+        textContent: '',
+        style: { left: '' },
+        setAttribute(k: string, v: string) {
+          attrs.set(k, v);
+        },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        append() {},
+        appendChild() {},
+        replaceChildren() {},
+        remove() {},
+        addEventListener(t: string, fn: (ev: unknown) => void) {
+          const arr = listeners.get(t) ?? [];
+          arr.push(fn);
+          listeners.set(t, arr);
+        },
+        removeEventListener(t: string, fn: (ev: unknown) => void) {
+          listeners.set(
+            t,
+            (listeners.get(t) ?? []).filter((f) => f !== fn),
+          );
+        },
+        dispatchKey(ev: unknown) {
+          for (const fn of listeners.get('keydown') ?? []) fn(ev);
+        },
+      };
+    };
+    const rootRef: { current?: ReturnType<typeof createNode> } = {};
+    const stubDoc = {
+      head: { appendChild() {} },
+      body: {
+        appendChild(node: ReturnType<typeof createNode>) {
+          rootRef.current = node;
+        },
+      },
+      createElement: () => createNode(),
+    } as unknown as Document;
+
+    const ui = createWaypointsUi(stubDoc, {
+      onToggleOpen() {},
+      onDropPin() {},
+      onCycleNext() {},
+      onSetProfile() {},
+      onSelect() {},
+      onCopyLink() {},
+      onDeletePin() {},
+    });
+    const root = rootRef.current;
+    expect(root).toBeDefined();
+
+    let spaceStopped = false;
+    root?.dispatchKey({
+      code: 'Space',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      stopPropagation() {
+        spaceStopped = true;
+      },
+    });
+    expect(spaceStopped).toBe(true);
+
+    for (const code of [WAYPOINT_DROP_KEY, WAYPOINT_CYCLE_KEY]) {
+      let stopped = false;
+      root?.dispatchKey({
+        code,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation() {
+          stopped = true;
+        },
+      });
+      expect(stopped).toBe(false);
+    }
+
+    let escapeStopped = false;
+    root?.dispatchKey({
+      code: 'Escape',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      stopPropagation() {
+        escapeStopped = true;
+      },
+    });
+    expect(escapeStopped).toBe(false);
+
+    ui.dispose();
   });
 });

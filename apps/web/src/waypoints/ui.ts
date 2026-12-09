@@ -1,4 +1,4 @@
-// Safe-DOM top-edge azimuth compass strip, bearing pill & accessible waypoint drawer (`0` `innerHTML`, #5106 compliant).
+// Safe-DOM top-edge azimuth compass strip, bearing pill & accessible waypoint drawer (createElement/textContent only, #5106 compliant).
 import {
   formatDistanceM,
   formatEta,
@@ -200,7 +200,7 @@ function makeEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-/** Mounts the safe-DOM azimuth compass strip, bearing pill, and waypoint drawer (`0` `innerHTML`). */
+/** Mounts the safe-DOM azimuth compass strip, bearing pill, and waypoint drawer (createElement/textContent only). */
 export function createWaypointsUi(doc: Document, cb: WaypointsUiCallbacks): WaypointsUi {
   const styleEl = doc.createElement('style');
   styleEl.textContent = STYLE_CSS;
@@ -210,6 +210,21 @@ export function createWaypointsUi(doc: Document, cb: WaypointsUiCallbacks): Wayp
     class: 'aw-waypoints-root',
     'data-waypoints': 'root',
   });
+  const onRootKeyDown = (ev: KeyboardEvent): void => {
+    // Allow Escape and Shift+M/Shift+N hotkeys through; block Space/Enter/WASD bubbling into game input.
+    if (ev.code === 'Escape' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) return;
+    if (
+      ev.shiftKey &&
+      !ev.ctrlKey &&
+      !ev.metaKey &&
+      !ev.altKey &&
+      (ev.code === 'KeyM' || ev.code === 'KeyN')
+    ) {
+      return;
+    }
+    ev.stopPropagation();
+  };
+  root.addEventListener('keydown', onRootKeyDown);
 
   const compass = makeEl(doc, 'div', {
     class: 'aw-wp-compass',
@@ -347,6 +362,11 @@ export function createWaypointsUi(doc: Document, cb: WaypointsUiCallbacks): Wayp
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      try {
+        root.removeEventListener('keydown', onRootKeyDown);
+      } catch {
+        // Ignore listener removal errors.
+      }
       try {
         root.remove();
       } catch {
