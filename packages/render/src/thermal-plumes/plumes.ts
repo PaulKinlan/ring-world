@@ -1,13 +1,18 @@
-// Deterministic thermal updraft plume data packing & coordinate math
-// (`?flags=thermal-plumes`, Refs #331, #736). Zero GPU API dependencies.
-import { deltaPosS, PASS_ORDER, type RingPos } from '@arcward/core';
+// Deterministic thermal updraft plume data packing, wrap-safe seeded ambient column placement,
+// & coordinate math (`?flags=thermal-plumes`, Refs #331, #736). Zero GPU API dependencies.
+import { absS, deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 
 export const THERMAL_PLUMES_FLAG = 'thermal-plumes';
 export const THERMAL_PLUMES_PASS_ORDER = PASS_ORDER.clouds + 28; // 338, < PASS_ORDER.resolve (800)
 export const MAX_THERMAL_PLUMES = 12;
 export const THERMAL_RIBBONS_PER_PLUME = 16;
 export const THERMAL_PLUMES_WCAG_MAX_PULSE_HZ = 0.35;
-export const THERMAL_PLUMES_UNIFORM_FLOATS = 12; // 48 bytes (info, camRight, camUp)
+export const THERMAL_PLUMES_MIN_SUN_VIS = 0.15;
+export const THERMAL_PLUMES_SEEDED_MAX_COUNT = 8;
+export const THERMAL_PLUMES_SEEDED_CELL_M = 450;
+export const THERMAL_PLUMES_SEEDED_MIN_DIST_M = 50;
+export const THERMAL_PLUMES_SEEDED_MAX_DIST_M = 1_800;
+export const THERMAL_PLUMES_UNIFORM_FLOATS = 16; // 64 bytes (info, camRight, camUp, optics)
 export const THERMAL_PLUMES_UNIFORM_BYTES = THERMAL_PLUMES_UNIFORM_FLOATS * 4;
 export const THERMAL_PLUMES_FLOATS_PER_ITEM = 8; // 32 bytes (2 x vec4f)
 export const THERMAL_PLUMES_STORAGE_FLOATS = MAX_THERMAL_PLUMES * THERMAL_PLUMES_FLOATS_PER_ITEM;
@@ -24,12 +29,37 @@ export interface ThermalPlumeRenderInput {
   readonly phaseOffset?: number;
 }
 
+export interface MutableThermalPlumeSlot {
+  pos: { ts0: number; s: number; u: number; h: number };
+  radiusM: number;
+  heightM: number;
+  peakLiftMps: number;
+  kind: ThermalPlumeKind;
+  phaseOffset: number;
+}
+
+export interface PackThermalPlumesOptions {
+  readonly sunVisScale?: number;
+  readonly nearFadeStartM?: number;
+  readonly farFadeEndM?: number;
+  readonly seededAmbient?: boolean;
+  readonly maxCount?: number;
+}
+
 const KIND_ID_MAP: Readonly<Record<ThermalPlumeKind, number>> = {
   spire: 0,
   waterfall: 1,
   cascade: 2,
   terminator: 3,
 };
+
+const SEEDED_GRID_RADIUS = 4; // 9x9 cells of 450 m covers +-1,800 m cleanly.
+const SEEDED_CELL_SPAWN_PROB = 0.42;
+
+function floorMod(value: number, modulus: number): number {
+  const r = value % modulus;
+  return r < 0 ? r + modulus : r === 0 ? 0 : r;
+}
 
 function cleanFinite(value: number, fallback: number): number {
   if (!Number.isFinite(value)) return fallback;
@@ -40,6 +70,28 @@ function clamp(value: number, lo: number, hi: number): number {
   if (!Number.isFinite(value)) return lo;
   const clamped = Math.min(Math.max(value, lo), hi);
   return clamped === 0 ? 0 : clamped;
+}
+
+function mixSeed32(seed: bigint): number {
+  const mask = 0xffffffffn;
+  const lo = Number(seed & mask) | 0;
+  const hi = Number((seed >> 32n) & mask) | 0;
+  let h = (lo ^ Math.imul(hi, 0x9e3779b1)) | 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) | 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) | 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+function cellHashU32(seed32: number, cellS: number, cellU: number, salt: number): number {
+  let h = (seed32 ^ Math.imul(cellS | 0, 0x27d4eb2d) ^ Math.imul(cellU | 0, 0x165667b1)) | 0;
+  h = (h ^ Math.imul(salt | 0, 0x9e3779b9)) | 0;
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b) | 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) | 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+function hashToUnit(u32: number): number {
+  return (u32 >>> 0) / 4294967296;
 }
 
 function writeNormalizedBasisVec(
@@ -69,6 +121,148 @@ export function plumeKindToId(kind: unknown): number {
   return 0;
 }
 
+/** Pre-allocates a reusable pool for zero-allocation per-frame seeded ambient thermal generation. */
+export function createSeededThermalPool(
+  capacity = THERMAL_PLUMES_SEEDED_MAX_COUNT,
+): MutableThermalPlumeSlot[] {
+  const safeCap = Math.max(1, Math.min(Math.floor(capacity), MAX_THERMAL_PLUMES));
+  const pool: MutableThermalPlumeSlot[] = [];
+  for (let i = 0; i < safeCap; i++) {
+    pool.push({
+      pos: { ts0: 0, s: 0, u: 0, h: 0 },
+      radiusM: 28,
+      heightM: 220,
+      peakLiftMps: 4,
+      kind: 'spire',
+      phaseOffset: 0,
+    });
+  }
+  return pool;
+}
+
+const seededDistScratch = new Float64Array(MAX_THERMAL_PLUMES);
+
+/**
+ * Deterministically populates `outPool` with up to `outPool.length` wrap-safe sunlit ambient
+ * thermal updraft columns within `[50 m, 1,800 m]` of `viewPos`, seeded strictly by `ring.seed`.
+ * Zero per-frame heap allocations; returns the number of active slots written.
+ */
+export function generateSeededThermalPlumesInto(
+  ring: Readonly<RingSpec> | null | undefined,
+  viewPos: Readonly<RingPos> | null | undefined,
+  outPool: MutableThermalPlumeSlot[],
+): number {
+  if (!ring || !viewPos || !Array.isArray(outPool) || outPool.length === 0) return 0;
+  const airDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
+  if (airDensity <= 0.005) return 0;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= THERMAL_PLUMES_SEEDED_MIN_DIST_M * 2) return 0;
+  if (
+    !Number.isFinite(viewPos.ts0) ||
+    !Number.isFinite(viewPos.s) ||
+    !Number.isFinite(viewPos.u) ||
+    !Number.isFinite(viewPos.h)
+  ) {
+    return 0;
+  }
+
+  const wrappedCamS = floorMod(absS(viewPos), C);
+  if (!Number.isFinite(wrappedCamS)) return 0;
+
+  const cap = Math.min(outPool.length, THERMAL_PLUMES_SEEDED_MAX_COUNT, MAX_THERMAL_PLUMES);
+  const cellCountS = Math.max(1, Math.round(C / THERMAL_PLUMES_SEEDED_CELL_M));
+  const cellSizeS = C / cellCountS;
+  const cellSizeU = THERMAL_PLUMES_SEEDED_CELL_M;
+  const centerCellS = Math.floor(wrappedCamS / cellSizeS);
+  const centerCellU = Math.floor(viewPos.u / cellSizeU);
+  const halfWidth = Number.isFinite(ring.widthM) ? Math.max(0, ring.widthM * 0.5 - 120) : 25_000;
+  const maxHeightCap =
+    ring.ends === 'caps' && Number.isFinite(ring.radiusM) && ring.radiusM > 0
+      ? Math.max(80, Math.min(380, ring.radiusM * 0.35))
+      : 380;
+
+  const seed32 = mixSeed32(typeof ring.seed === 'bigint' ? ring.seed : 0n);
+  const minDist2 = THERMAL_PLUMES_SEEDED_MIN_DIST_M * THERMAL_PLUMES_SEEDED_MIN_DIST_M;
+  const maxDist2 = THERMAL_PLUMES_SEEDED_MAX_DIST_M * THERMAL_PLUMES_SEEDED_MAX_DIST_M;
+
+  let count = 0;
+
+  for (let dcs = -SEEDED_GRID_RADIUS; dcs <= SEEDED_GRID_RADIUS; dcs++) {
+    const wrappedCellS = floorMod(centerCellS + dcs, cellCountS);
+    for (let dcu = -SEEDED_GRID_RADIUS; dcu <= SEEDED_GRID_RADIUS; dcu++) {
+      const cellU = centerCellU + dcu;
+      const prob = hashToUnit(cellHashU32(seed32, wrappedCellS, cellU, 1));
+      if (prob >= SEEDED_CELL_SPAWN_PROB) continue;
+
+      const jS = 0.14 + 0.72 * hashToUnit(cellHashU32(seed32, wrappedCellS, cellU, 2));
+      const jU = 0.14 + 0.72 * hashToUnit(cellHashU32(seed32, wrappedCellS, cellU, 3));
+      const colS = floorMod((wrappedCellS + jS) * cellSizeS, C);
+      const colU = (cellU + jU) * cellSizeU;
+      if (halfWidth > 0 && Math.abs(colU) > halfWidth) continue;
+
+      let ds = colS - wrappedCamS;
+      const halfC = C * 0.5;
+      if (ds > halfC) ds -= C;
+      else if (ds < -halfC) ds += C;
+      const du = colU - viewPos.u;
+      const dist2 = ds * ds + du * du;
+      if (!Number.isFinite(dist2) || dist2 < minDist2 || dist2 > maxDist2) continue;
+
+      // Insertion-sort into fixed-size nearest buffer (zero allocation).
+      let insertAt = count;
+      if (count < cap) {
+        count++;
+      } else if (dist2 >= (seededDistScratch[cap - 1] ?? Number.POSITIVE_INFINITY)) {
+        continue;
+      } else {
+        insertAt = cap - 1;
+      }
+
+      while (insertAt > 0 && dist2 < (seededDistScratch[insertAt - 1] ?? 0)) {
+        seededDistScratch[insertAt] = seededDistScratch[insertAt - 1] ?? 0;
+        const dst = outPool[insertAt];
+        const src = outPool[insertAt - 1];
+        if (dst && src) {
+          dst.pos.ts0 = src.pos.ts0;
+          dst.pos.s = src.pos.s;
+          dst.pos.u = src.pos.u;
+          dst.pos.h = src.pos.h;
+          dst.radiusM = src.radiusM;
+          dst.heightM = src.heightM;
+          dst.peakLiftMps = src.peakLiftMps;
+          dst.kind = src.kind;
+          dst.phaseOffset = src.phaseOffset;
+        }
+        insertAt--;
+      }
+
+      const slot = outPool[insertAt];
+      if (!slot) continue;
+      const shapeU = hashToUnit(cellHashU32(seed32, wrappedCellS, cellU, 4));
+      const heightU = hashToUnit(cellHashU32(seed32, wrappedCellS, cellU, 5));
+      const liftU = hashToUnit(cellHashU32(seed32, wrappedCellS, cellU, 6));
+      const phaseU = hashToUnit(cellHashU32(seed32, wrappedCellS, cellU, 7));
+
+      const rimRatio = halfWidth > 1 ? Math.abs(colU) / halfWidth : 0;
+      const kind: ThermalPlumeKind =
+        rimRatio > 0.72 ? 'cascade' : shapeU > 0.78 ? 'waterfall' : 'spire';
+
+      seededDistScratch[insertAt] = dist2;
+      slot.pos.ts0 = 0;
+      slot.pos.s = colS;
+      slot.pos.u = colU;
+      slot.pos.h = Math.round(shapeU * 45);
+      slot.radiusM = 18 + shapeU * 24;
+      slot.heightM = Math.min(165 + heightU * 205, maxHeightCap);
+      slot.peakLiftMps = 2.8 + liftU * 2.8;
+      slot.kind = kind;
+      slot.phaseOffset = phaseU;
+    }
+  }
+
+  return count;
+}
+
 /**
  * Packs up to `MAX_THERMAL_PLUMES` thermal updraft columns in float64-wrapped camera-relative
  * coordinates without heap allocation, returning total ribbon instances (`0` when empty or vacuum).
@@ -84,6 +278,7 @@ export function packThermalPlumesInto(
   yaw: number,
   pitch: number,
   reducedMotion: boolean,
+  opts?: PackThermalPlumesOptions,
 ): number {
   if (
     !uniformOut ||
@@ -111,8 +306,25 @@ export function packThermalPlumesInto(
     return 0;
   }
 
+  const sunVisScale = clamp(opts?.sunVisScale ?? 1, 0, 1);
+  if (sunVisScale <= THERMAL_PLUMES_MIN_SUN_VIS) {
+    return 0;
+  }
+
+  const farFadeEndM = clamp(opts?.farFadeEndM ?? 6200, 200, 6500);
+  const nearFadeStartM = clamp(opts?.nearFadeStartM ?? 10, 0, 200);
+  const seededAmbient = opts?.seededAmbient === true;
+  const maxAllowed = clamp(
+    opts?.maxCount !== undefined ? Math.floor(opts.maxCount) : MAX_THERMAL_PLUMES,
+    0,
+    MAX_THERMAL_PLUMES,
+  );
+  const limit = Math.min(plumes.length, maxAllowed);
+  const maxDistCull = Math.max(farFadeEndM + 300, 2100);
+  const maxDistCull2 = maxDistCull * maxDistCull;
+
   let count = 0;
-  for (let i = 0; i < plumes.length && count < MAX_THERMAL_PLUMES; i++) {
+  for (let i = 0; i < limit && count < MAX_THERMAL_PLUMES; i++) {
     const item = plumes[i];
     if (!item?.pos) continue;
     const p = item.pos;
@@ -133,7 +345,7 @@ export function packThermalPlumesInto(
     const du = p.u - viewPos.u;
     const dh = p.h - viewPos.h;
     if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) continue;
-    if (ds * ds + du * du > 6500 * 6500) continue;
+    if (ds * ds + du * du > maxDistCull2) continue;
 
     const intensity = clamp(peakLift / 6.0, 0.15, 1.35);
     const kindId = plumeKindToId(item.kind);
@@ -155,7 +367,8 @@ export function packThermalPlumesInto(
 
   const safeYaw = cleanFinite(yaw, 0);
   const safePitch = cleanFinite(pitch, 0);
-  const safeTime = cleanFinite(timeS, 0);
+  // Freeze timeS in uniform packing as well as WGSL so reducedMotion is exact 0-byte identical.
+  const safeTime = reducedMotion ? 0 : cleanFinite(timeS, 0);
 
   const cy = Math.cos(safeYaw);
   const sy = Math.sin(safeYaw);
@@ -183,6 +396,12 @@ export function packThermalPlumesInto(
 
   // vec4[2]: camUp + ribbonsPerPlume
   writeNormalizedBasisVec(ux, uy, uz, 0, 0, 1, uniformOut, 8, THERMAL_RIBBONS_PER_PLUME);
+
+  // vec4[3]: optics (sunVisScale, nearFadeStartM, farFadeEndM, seededAmbientFlag)
+  uniformOut[12] = sunVisScale;
+  uniformOut[13] = nearFadeStartM;
+  uniformOut[14] = farFadeEndM;
+  uniformOut[15] = seededAmbient ? 1 : 0;
 
   return count * THERMAL_RIBBONS_PER_PLUME;
 }

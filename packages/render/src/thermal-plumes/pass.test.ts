@@ -1,4 +1,5 @@
-import { PASS_ORDER } from '@arcward/core';
+import { deltaPosS, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -9,12 +10,87 @@ import createThermalPlumesPass, {
   type ThermalPlumesPass,
 } from './pass.ts';
 import {
+  createSeededThermalPool,
+  generateSeededThermalPlumesInto,
   MAX_THERMAL_PLUMES,
   packThermalPlumesInto,
+  THERMAL_PLUMES_MIN_SUN_VIS,
+  THERMAL_PLUMES_SEEDED_MAX_COUNT,
+  THERMAL_PLUMES_SEEDED_MAX_DIST_M,
+  THERMAL_PLUMES_SEEDED_MIN_DIST_M,
   THERMAL_PLUMES_STORAGE_FLOATS,
   THERMAL_PLUMES_UNIFORM_FLOATS,
   THERMAL_RIBBONS_PER_PLUME,
 } from './plumes.ts';
+
+function makeMockGpuHarness() {
+  let writeBufferCalls = 0;
+  let drawCalls = 0;
+  let beginPassCalls = 0;
+  const fakeDevice = {
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipelineAsync: async () => ({}),
+    createBuffer: () => ({ destroy: () => {} }),
+    createBindGroup: () => ({}),
+    queue: {
+      writeBuffer: () => {
+        writeBufferCalls++;
+      },
+    },
+  } as unknown as GPUDevice;
+
+  const makeCtx = (timeS: number, sharedHasReadOnlyDepth = false) =>
+    ({
+      view: { ts0: 0, s: 0, u: 0, h: 120, yaw: 0, pitch: -0.05, fovRad: 1.15 },
+      timeS,
+      width: 1920,
+      height: 1080,
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass: () => {
+          beginPassCalls++;
+          return {
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {
+              drawCalls++;
+            },
+            end: () => {},
+          };
+        },
+      },
+      sharedColorPass: sharedHasReadOnlyDepth
+        ? {
+            hasDepth: true,
+            hasReadOnlyDepth: true,
+            encoder: {
+              setViewport: () => {},
+              setScissorRect: () => {},
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {
+                drawCalls++;
+              },
+            },
+          }
+        : undefined,
+    }) as unknown as Parameters<ThermalPlumesPass['encode']>[0];
+
+  return {
+    fakeDevice,
+    makeCtx,
+    getCounts: () => ({ writeBufferCalls, drawCalls, beginPassCalls }),
+    resetCounts: () => {
+      writeBufferCalls = 0;
+      drawCalls = 0;
+      beginPassCalls = 0;
+    },
+  };
+}
 
 describe('ThermalPlumesPass (Node unit)', () => {
   it('registers behind ?flags=thermal-plumes at order 338 between clouds and resolve', () => {
@@ -28,7 +104,7 @@ describe('ThermalPlumesPass (Node unit)', () => {
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'thermal-plumes')).toBe(true);
   });
 
-  it('packs seam-wrapped float64 coordinates cleanly, skips vacuum/empty, and clamps WCAG pulse in reducedMotion', () => {
+  it('packs seam-wrapped float64 coordinates cleanly, skips vacuum/empty/night, and freezes reducedMotion bytes', () => {
     const ring = debugRing();
     const C = ring.circumferenceM;
     const uniforms = new Float32Array(THERMAL_PLUMES_UNIFORM_FLOATS);
@@ -72,6 +148,31 @@ describe('ThermalPlumesPass (Node unit)', () => {
       ),
     ).toBe(0);
 
+    // Night sunVis <= THERMAL_PLUMES_MIN_SUN_VIS skips cleanly with 0 instances.
+    expect(
+      packThermalPlumesInto(
+        uniforms,
+        storage,
+        [
+          {
+            pos: { ts0: 0, s: 80, u: 0, h: 10 },
+            radiusM: 32,
+            heightM: 180,
+            peakLiftMps: 5,
+            kind: 'spire',
+          },
+        ],
+        { ts0: 0, s: 0, u: 0, h: 50 },
+        C,
+        1,
+        10,
+        0,
+        0,
+        false,
+        { sunVisScale: THERMAL_PLUMES_MIN_SUN_VIS },
+      ),
+    ).toBe(0);
+
     // Seam-wrapping across s = C - 20 -> s = +15 yields +35 m deltaS.
     const countInstances = packThermalPlumesInto(
       uniforms,
@@ -102,8 +203,35 @@ describe('ThermalPlumesPass (Node unit)', () => {
     );
     expect(countInstances).toBe(THERMAL_RIBBONS_PER_PLUME);
     expect(storage[0]).toBeCloseTo(35, 3);
+    expect(uniforms[1]).toBe(0);
     expect(uniforms[2]).toBe(1);
     expect(uniforms[3]).toBe(0);
+
+    // Exact 0-byte uniform & storage freeze across advancing timeS in reducedMotion.
+    const uSnap = new Uint8Array(uniforms.buffer.slice(0));
+    const sSnap = new Uint8Array(storage.buffer.slice(0));
+    packThermalPlumesInto(
+      uniforms,
+      storage,
+      [
+        {
+          pos: { ts0: 0, s: 15, u: 10, h: 20 },
+          radiusM: 32,
+          heightM: 180,
+          peakLiftMps: 6,
+          kind: 'waterfall',
+        },
+      ],
+      { ts0: 0, s: C - 20, u: 10, h: 20 },
+      C,
+      1.0,
+      9876.5,
+      0,
+      0,
+      true,
+    );
+    expect(new Uint8Array(uniforms.buffer)).toEqual(uSnap);
+    expect(new Uint8Array(storage.buffer)).toEqual(sSnap);
 
     // Overflow plume count clamps cleanly at MAX_THERMAL_PLUMES * THERMAL_RIBBONS_PER_PLUME.
     const many = Array.from({ length: MAX_THERMAL_PLUMES + 6 }, (_, i) => ({
@@ -130,16 +258,137 @@ describe('ThermalPlumesPass (Node unit)', () => {
     expect(uniforms[3]).toBeLessThanOrEqual(0.4);
   });
 
-  it('guards lifecycle, dormant/empty encode, mid-init destroy cancellation, and WGSL bindings', async () => {
+  it('generates deterministic, wrap-safe seeded ambient columns in [50 m, 1,800 m] and honors O-Neill height caps', () => {
+    const ringA: RingSpec = { ...debugRing(), seed: 4201337n };
+    const ringB: RingSpec = { ...debugRing(), seed: 9999991n };
+    const vacuumRing: RingSpec = { ...ringA, atmosphere: { ...ringA.atmosphere, density: 0 } };
+    const oneillRing: RingSpec = {
+      ...ringA,
+      ends: 'caps',
+      radiusM: 400,
+      circumferenceM: 2 * Math.PI * 400,
+      widthM: 2_000,
+    };
+
+    const pool1 = createSeededThermalPool();
+    const pool2 = createSeededThermalPool();
+    const viewNearSeam = { ts0: 0, s: ringA.circumferenceM - 25, u: 120, h: 110 };
+
+    const n1 = generateSeededThermalPlumesInto(ringA, viewNearSeam, pool1);
+    const n2 = generateSeededThermalPlumesInto(ringA, viewNearSeam, pool2);
+    expect(n1).toBeGreaterThan(0);
+    expect(n1).toBeLessThanOrEqual(THERMAL_PLUMES_SEEDED_MAX_COUNT);
+    expect(n2).toBe(n1);
+    for (let i = 0; i < n1; i++) {
+      expect(pool1[i]).toEqual(pool2[i]);
+      const p = pool1[i];
+      if (!p) throw new Error('expected populated thermal slot');
+      const ds = deltaPosS(viewNearSeam, p.pos, ringA.circumferenceM);
+      const du = p.pos.u - viewNearSeam.u;
+      const dist = Math.hypot(ds, du);
+      expect(dist).toBeGreaterThanOrEqual(THERMAL_PLUMES_SEEDED_MIN_DIST_M - 1e-3);
+      expect(dist).toBeLessThanOrEqual(THERMAL_PLUMES_SEEDED_MAX_DIST_M + 1e-3);
+      expect(Math.abs(p.pos.u)).toBeLessThanOrEqual(ringA.widthM * 0.5);
+    }
+
+    // Crossing the s = 0 / C seam produces the same world-anchored columns smoothly.
+    const poolAcross = createSeededThermalPool();
+    const nAcross = generateSeededThermalPlumesInto(
+      ringA,
+      { ts0: 0, s: 25, u: 120, h: 110 },
+      poolAcross,
+    );
+    expect(nAcross).toBeGreaterThan(0);
+    const sharedWorldCoords = pool1
+      .slice(0, n1)
+      .filter((a) =>
+        poolAcross
+          .slice(0, nAcross)
+          .some((b) => Math.abs(a.pos.s - b.pos.s) < 1e-3 && Math.abs(a.pos.u - b.pos.u) < 1e-3),
+      );
+    expect(sharedWorldCoords.length).toBeGreaterThan(0);
+
+    // Distinct seed yields distinct column locations.
+    const poolB = createSeededThermalPool();
+    const nB = generateSeededThermalPlumesInto(ringB, viewNearSeam, poolB);
+    expect(nB).toBeGreaterThan(0);
+    expect(poolB[0]?.pos.s).not.toBeCloseTo(pool1[0]?.pos.s ?? -1, 1);
+
+    // Vacuum emits zero seeded columns.
+    expect(generateSeededThermalPlumesInto(vacuumRing, viewNearSeam, pool1)).toBe(0);
+
+    // O'Neill cylinder caps plume height below 0.35 * R.
+    const poolOneill = createSeededThermalPool();
+    const nOneill = generateSeededThermalPlumesInto(
+      oneillRing,
+      { ts0: 0, s: 500, u: 0, h: 40 },
+      poolOneill,
+    );
+    expect(nOneill).toBeGreaterThan(0);
+    for (let i = 0; i < nOneill; i++) {
+      expect(poolOneill[i]?.heightM).toBeLessThanOrEqual(oneillRing.radiusM * 0.35 + 1e-3);
+    }
+  });
+
+  it('fast-skips with 0 GPU writes/draws at night, coalesces into readOnlyDepth shared pass, and guards lifecycle & WGSL', async () => {
     const pass = createThermalPlumesPass() as ThermalPlumesPass;
     expect(THERMAL_PLUMES_SHADER_WGSL).toContain('fn vs(');
     expect(THERMAL_PLUMES_SHADER_WGSL).toContain('fn fs(');
     expect(THERMAL_PLUMES_SHADER_WGSL).toContain('textureLoad(depthTex');
+    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('frame.sunDir.w');
+    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('miePhase');
+    expect(THERMAL_PLUMES_SHADER_WGSL).not.toContain('pow(');
+    expect(THERMAL_PLUMES_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
 
     pass.encode({} as never);
     expect(pass.lastInstanceCount).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
 
+    const ring = { ...debugRing(), seed: 736331n };
+    const harness = makeMockGpuHarness();
+    await pass.init(harness.fakeDevice, ring);
+
+    // Midnight on debugRing -> strict 0-draw night fast-skip.
+    const midnightS = timeForDayFraction(ring, 0, 0.0);
+    pass.encode(harness.makeCtx(midnightS));
+    expect(pass.lastSkipReason).toBe('night');
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+
+    // Noon on debugRing -> seeded ambient columns draw & coalesce into readOnlyDepth shared pass.
+    const noonS = timeForDayFraction(ring, 0, 0.5);
+    pass.encode(harness.makeCtx(noonS, true));
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastSeededMode).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastInstanceCount).toBeGreaterThan(0);
+    expect(harness.getCounts().drawCalls).toBe(1);
+    expect(harness.getCounts().beginPassCalls).toBe(0);
+
+    // Explicit dark override skips explicit plumes too with 0 GPU work.
+    harness.resetCounts();
+    pass.setPlumes([
+      {
+        pos: { ts0: 0, s: 120, u: 0, h: 10 },
+        radiusM: 28,
+        heightM: 180,
+        peakLiftMps: 5,
+        kind: 'spire',
+      },
+    ]);
+    pass.setSunVisible(0.05);
+    pass.encode(harness.makeCtx(noonS));
+    expect(pass.lastSkipReason).toBe('night');
+    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+
+    // Seeded fallback disabled + empty explicit plumes -> 'empty' 0-draw skip.
+    pass.setDebugOverride({ sunVisible: null, seededFallback: false });
+    pass.setPlumes([]);
+    pass.encode(harness.makeCtx(noonS));
+    expect(pass.lastSkipReason).toBe('empty');
+    expect(harness.getCounts()).toEqual({ writeBufferCalls: 0, drawCalls: 0, beginPassCalls: 0 });
+
+    // Lifecycle & mid-init destroy cancellation.
     pass.setActive(false);
     expect(pass.active).toBe(false);
     pass.setReducedMotion(true);
@@ -148,9 +397,8 @@ describe('ThermalPlumesPass (Node unit)', () => {
     pass.destroy();
     pass.destroy();
 
-    const ring = debugRing();
     let triggerResolve: () => void = () => {};
-    const fakeDevice = {
+    const slowDevice = {
       createShaderModule: () => ({}),
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
@@ -161,7 +409,7 @@ describe('ThermalPlumesPass (Node unit)', () => {
       createBuffer: () => ({ destroy: () => {} }),
     } as unknown as GPUDevice;
 
-    const initPromise = pass.init(fakeDevice, ring);
+    const initPromise = pass.init(slowDevice, ring);
     pass.destroy();
     triggerResolve();
     await initPromise;

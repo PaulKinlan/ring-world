@@ -66,14 +66,22 @@ export class ContactShadowsRenderPass implements RenderPass {
       return;
     }
 
-    const w =
-      Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-        ? targets.internalWidth
-        : ctx.width;
-    const h =
-      Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-        ? targets.internalHeight
-        : ctx.height;
+    const hasInternalDims =
+      Number.isFinite(targets.internalWidth) &&
+      targets.internalWidth >= 1 &&
+      Number.isFinite(targets.internalHeight) &&
+      targets.internalHeight >= 1;
+    const w = hasInternalDims ? targets.internalWidth : ctx.width;
+    const h = hasInternalDims ? targets.internalHeight : ctx.height;
+    const sceneDepthTex = targets.sceneDepthTexture;
+    const nrTex = targets.textures?.normalRoughness;
+    const sameDims =
+      hasInternalDims &&
+      targets.views.normalRoughness != null &&
+      (sceneDepthTex
+        ? sceneDepthTex.width === w && sceneDepthTex.height === h
+        : w === ctx.width && h === ctx.height) &&
+      (!nrTex || (nrTex.width === w && nrTex.height === h));
 
     contact.encode(
       ctx.encoder,
@@ -84,6 +92,7 @@ export class ContactShadowsRenderPass implements RenderPass {
       h,
       ctx.quality,
       targets.views.normalRoughness,
+      sameDims,
     );
   }
 

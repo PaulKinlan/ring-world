@@ -83,7 +83,10 @@ function makeFakeDom() {
   let nextTimer = 1;
   const activeTimers = new Map<number, () => void>();
   let cleanView = false;
+  let htmlClean = false;
   let openModal = false;
+  let ariaModal = false;
+  let activeEl: unknown = null;
 
   function makeEl(tag: string): FakeEl {
     let idVal = '';
@@ -162,12 +165,20 @@ function makeFakeDom() {
   const doc = {
     head,
     body,
-    documentElement: body,
+    documentElement: {
+      classList: {
+        contains: (name: string) => name === 'aw-clean' && htmlClean,
+      },
+    },
+    get activeElement() {
+      return activeEl;
+    },
     createElement: (tag: string) => makeEl(tag),
     getElementById: (id: string) => byId.get(id) ?? null,
     querySelector: (sel: string) => {
       if (sel === '.aw-ui.aw-clean') return cleanView ? {} : null;
       if (sel === 'dialog[open]') return openModal ? {} : null;
+      if (sel === '[aria-modal="true"]:not([hidden])') return ariaModal ? {} : null;
       return null;
     },
     dispatchEvent: (ev: CustomEvent) => {
@@ -199,7 +210,7 @@ function makeFakeDom() {
     },
   } as unknown as Window;
 
-  function fireKey(e: Partial<KeyboardEvent>): void {
+  function fireKey(e: Partial<KeyboardEvent>) {
     const ev = {
       key: '',
       code: '',
@@ -217,6 +228,7 @@ function makeFakeDom() {
     for (const item of [...(winListeners.get('keydown') ?? [])]) {
       item.fn(ev);
     }
+    return ev;
   }
 
   return {
@@ -231,8 +243,17 @@ function makeFakeDom() {
     setCleanView: (v: boolean) => {
       cleanView = v;
     },
+    setHtmlClean: (v: boolean) => {
+      htmlClean = v;
+    },
     setOpenModal: (v: boolean) => {
       openModal = v;
+    },
+    setAriaModal: (v: boolean) => {
+      ariaModal = v;
+    },
+    setActiveElement: (el: unknown) => {
+      activeEl = el;
     },
     fireKey,
   };
@@ -504,5 +525,147 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
     expect(agentExplorerFlag.name).toBe(AGENT_EXPLORER_FLAG);
     expect(agentExplorerFlag.task).toBe('agent-explorer-companion');
     expect(typeof agentExplorerFlag.apply).toBe('function');
+  });
+
+  it('enforces html.aw-clean CSS & JS, IME keyCode 229, defaultPrevented, composedPath/ARIA editable, and aria-modal Escape guards', () => {
+    const spec = makeTestRing(777);
+    const dom = makeFakeDom();
+    const fake = makeFakeApp(spec);
+    const ctrl = attachAgentExplorer(fake.app, {
+      doc: dom.doc,
+      win: dom.win,
+      pathname: '/r/solo-ring',
+      autoStartLoop: false,
+    });
+
+    try {
+      const styleEl = dom.head.children.find((c) => c.id === 'aw-agent-explorer-styles');
+      expect(styleEl?.textContent).toContain('html.aw-clean .aw-ae-root');
+
+      // html.aw-clean blocks hotkey toggle.
+      dom.setHtmlClean(true);
+      dom.fireKey({ altKey: true, shiftKey: true, code: AGENT_EXPLORER_HOTKEY_CODE });
+      expect(ctrl.open).toBe(false);
+      dom.setHtmlClean(false);
+
+      // defaultPrevented, repeat, IME keyCode 229, composedPath() editable, ARIA textbox, activeElement input, aria-modal block toggle.
+      expect(
+        shouldToggleAgentExplorerKey(
+          {
+            defaultPrevented: true,
+            altKey: true,
+            shiftKey: true,
+            code: AGENT_EXPLORER_HOTKEY_CODE,
+            target: dom.body,
+          } as unknown as KeyboardEvent,
+          dom.doc,
+        ),
+      ).toBe(false);
+      expect(
+        shouldToggleAgentExplorerKey(
+          {
+            keyCode: 229,
+            altKey: true,
+            shiftKey: true,
+            code: AGENT_EXPLORER_HOTKEY_CODE,
+            target: dom.body,
+          } as unknown as KeyboardEvent,
+          dom.doc,
+        ),
+      ).toBe(false);
+      expect(
+        shouldToggleAgentExplorerKey(
+          {
+            altKey: true,
+            shiftKey: true,
+            code: AGENT_EXPLORER_HOTKEY_CODE,
+            target: dom.body,
+            composedPath: () => [{ tagName: 'INPUT', type: 'text' }],
+          } as unknown as KeyboardEvent,
+          dom.doc,
+        ),
+      ).toBe(false);
+      expect(
+        shouldToggleAgentExplorerKey(
+          {
+            altKey: true,
+            shiftKey: true,
+            code: AGENT_EXPLORER_HOTKEY_CODE,
+            target: { getAttribute: (n: string) => (n === 'role' ? 'textbox' : null) },
+          } as unknown as KeyboardEvent,
+          dom.doc,
+        ),
+      ).toBe(false);
+      dom.setActiveElement({ tagName: 'TEXTAREA' });
+      expect(
+        shouldToggleAgentExplorerKey(
+          {
+            altKey: true,
+            shiftKey: true,
+            code: AGENT_EXPLORER_HOTKEY_CODE,
+            target: dom.body,
+          } as unknown as KeyboardEvent,
+          dom.doc,
+        ),
+      ).toBe(false);
+      dom.setActiveElement(null);
+
+      // Open drawer, then verify capture-phase Escape guards do NOT close it or steal focus.
+      dom.fireKey({ altKey: true, shiftKey: true, code: AGENT_EXPLORER_HOTKEY_CODE });
+      expect(ctrl.open).toBe(true);
+      const pill = dom.body.children[0]?.children.find((c) => c.className === 'aw-ae-pill');
+      expect(pill).toBeDefined();
+      if (pill) pill.focused = false;
+
+      const blockedEscapes: Array<Partial<KeyboardEvent> & { setup?: () => void }> = [
+        { key: 'Escape', code: 'Escape', defaultPrevented: true },
+        { key: 'Escape', code: 'Escape', repeat: true },
+        { key: 'Escape', code: 'Escape', isComposing: true },
+        { key: 'Escape', code: 'Escape', keyCode: 229 },
+        {
+          key: 'Escape',
+          code: 'Escape',
+          composedPath: () => [{ tagName: 'SELECT' } as unknown as EventTarget],
+        },
+        {
+          key: 'Escape',
+          code: 'Escape',
+          target: {
+            getAttribute: (n: string) => (n === 'role' ? 'combobox' : null),
+          } as unknown as EventTarget,
+        },
+        {
+          key: 'Escape',
+          code: 'Escape',
+          setup: () => dom.setAriaModal(true),
+        },
+        {
+          key: 'Escape',
+          code: 'Escape',
+          setup: () => {
+            dom.setAriaModal(false);
+            dom.setHtmlClean(true);
+          },
+        },
+      ];
+
+      for (const specCase of blockedEscapes) {
+        specCase.setup?.();
+        const ev = dom.fireKey(specCase);
+        expect(ctrl.open).toBe(true);
+        expect(ev.preventDefault).not.toHaveBeenCalled();
+        expect(pill?.focused).toBe(false);
+      }
+      dom.setHtmlClean(false);
+      dom.setAriaModal(false);
+
+      // Plain Escape still closes when unblocked and restores focus to pill.
+      const closeEv = dom.fireKey({ key: 'Escape', code: 'Escape' });
+      expect(ctrl.open).toBe(false);
+      expect(closeEv.preventDefault).toHaveBeenCalledTimes(1);
+      expect(pill?.focused).toBe(true);
+    } finally {
+      ctrl.stop();
+    }
   });
 });

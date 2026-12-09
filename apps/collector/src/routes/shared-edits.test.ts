@@ -400,13 +400,47 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     expect(snapJson.snapshot?.opCount).toBe(3);
     expect(snapJson.ops).toHaveLength(0);
 
-    // Public ring-scoped rollback hides amber-hollow edits & invalidates snapshot, leaving cobalt-arch intact
-    const rbRes = await handleSharedEdits(
+    // Public unauthenticated rollback is rejected (403 forbidden) and leaves edits & snapshot intact (#2584)
+    const anonRbRes = await handleSharedEdits(
       postJson('https://arcward.app/_/w/amber-hollow/edits/rollback', {
         authorId: 'explorer-ada',
       }),
       env,
       opts,
+    );
+    expect(anonRbRes.status).toBe(403);
+    expect(await anonRbRes.json()).toMatchObject({ ok: false, code: 'forbidden' });
+
+    const routedAnonRb = await route(
+      postJson('https://arcward.app/_/w/amber-hollow/edits/rollback', {
+        authorId: 'explorer-ada',
+      }),
+      makeEnv(db, 'prod'),
+    );
+    expect(routedAnonRb.status).toBe(403);
+    expect(await routedAnonRb.json()).toMatchObject({ ok: false, code: 'forbidden' });
+
+    // amber-hollow snapshot and ops remain untouched after anonymous rollback attempt
+    const intactAfterAnon = await handleSharedEdits(
+      new Request(
+        `https://arcward.app/_/w/amber-hollow/edits/${chunk.chunkX}/${chunk.chunkY}/${chunk.chunkZ}?since=0`,
+      ),
+      env,
+      opts,
+    );
+    const intactJson = (await intactAfterAnon.json()) as {
+      snapshot: { opCount: number } | null;
+      ops: unknown[];
+    };
+    expect(intactJson.snapshot?.opCount).toBe(3);
+
+    // Authoritative ring-scoped rollback behind /admin hides amber-hollow edits & invalidates snapshot
+    const rbRes = await handleAdminSharedEditsRollback(
+      postJson('https://arcward.app/admin/api/world/rollback-edits', {
+        authorId: 'explorer-ada',
+        ringKey: 'amber-hollow',
+      }),
+      env,
     );
     expect(rbRes.status).toBe(200);
     const rbJson = (await rbRes.json()) as {
@@ -452,25 +486,13 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
       env,
     );
     expect(adminRb.status).toBe(200);
+    expect(adminRb.headers.get('Cache-Control')).toBe('no-store');
     expect(await adminRb.json()).toMatchObject({
       ok: true,
       authorId: 'explorer-ada',
       hiddenCount: 1,
       invalidatedChunks: 0,
     });
-
-    // Public rollback enforces rate limit (429 on 3rd burst call)
-    await handleSharedEdits(
-      postJson('https://arcward.app/_/w/amber-hollow/edits/rollback', { authorId: 'explorer-ada' }),
-      env,
-      opts,
-    );
-    const rbLimited = await handleSharedEdits(
-      postJson('https://arcward.app/_/w/amber-hollow/edits/rollback', { authorId: 'explorer-ada' }),
-      env,
-      opts,
-    );
-    expect(rbLimited.status).toBe(429);
   });
 
   it('rejects malformed methods, media types, oversized bodies, invalid params, and unauthed admin calls', async () => {

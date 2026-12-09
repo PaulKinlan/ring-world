@@ -5,6 +5,9 @@ import type {
   AmbientMusicController,
   AudioDirector,
   AudioMixState,
+  HabitatAcousticsHandle,
+  HabitatBiomeKind,
+  HabitatRingInput,
   MusicBloomKind,
   RingMusicProfile,
   RingMusicSeedInput,
@@ -29,6 +32,9 @@ export const AUDIO_DIRECTOR_POLL_MS = 500;
 /** Default base gain for the generative ambient music layer (scaled by `a11y.ambienceGain`). */
 export const AUDIO_DIRECTOR_MUSIC_BASE_GAIN = 0.55;
 
+/** Default base gain for `habitat-acoustics` (O'Neill FDN reverb + biome micro-ambience). */
+export const AUDIO_DIRECTOR_HABITAT_BASE_GAIN = 0.65;
+
 /** Reference wind speed (m/s) mapping to normalized `windIntensity = 1`. */
 export const WIND_INTENSITY_FULL_MPS = 24;
 
@@ -48,6 +54,16 @@ export interface AudioCaptionDetail {
   readonly tsMs: number;
 }
 
+/** Live status snapshot for the `habitat-acoustics` AudioWorklet bridge. */
+export interface AudioDirectorHabitatStatus {
+  readonly active: boolean;
+  readonly isEnclosedCylinder: boolean;
+  readonly rt60S: number;
+  readonly aglM: number;
+  readonly stormIntensity: number;
+  readonly reducedMotion: boolean;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -61,12 +77,14 @@ export interface AudioDirectorStatus {
   readonly enclosure: number;
   readonly daylight: number;
   readonly eclipse: number;
+  readonly habitat: AudioDirectorHabitatStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
 export interface AudioDirectorController {
   readonly director: AudioDirector;
   readonly music: AmbientMusicController;
+  readonly habitat: HabitatAcousticsHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -125,6 +143,71 @@ export function ringSpecToMusicSeed(spec: RingSpec | null | undefined): RingMusi
 export function windSpeedToIntensity(windSpeedMps: number): number {
   if (!Number.isFinite(windSpeedMps) || windSpeedMps <= 0) return 0;
   return clamp01(windSpeedMps / WIND_INTENSITY_FULL_MPS);
+}
+
+/** Extracts `@arcward/audio` `HabitatRingInput` from a live `RingSpec` (O'Neill caps vs open rim). */
+export function ringSpecToHabitatRing(spec: RingSpec | null | undefined): HabitatRingInput | null {
+  if (!spec || typeof spec !== 'object') return null;
+  return {
+    seed: spec.seed,
+    ends: spec.ends,
+    bands: spec.bands,
+    radiusM: spec.radiusM,
+    widthM: spec.widthM,
+    gravityG: spec.gravityG,
+    atmosphere: spec.atmosphere,
+  };
+}
+
+/** Maps an `arcward:weather` event detail payload to normalized `[0, 1]` storm intensity. */
+export function weatherDetailToStormIntensity(detail: Record<string, unknown>): number | null {
+  if (typeof detail.stormIntensity === 'number' && Number.isFinite(detail.stormIntensity)) {
+    return clamp01(detail.stormIntensity);
+  }
+  if (typeof detail.severity === 'string') {
+    const s = detail.severity.toLowerCase();
+    if (s === 'storm' || s === 'warning' || s === 'severe') return 0.85;
+    if (s === 'gale' || s === 'watch') return 0.45;
+    if (s === 'rain' || s === 'squall' || s === 'breeze') return 0.25;
+    return 0;
+  }
+  if (typeof detail.precipitation === 'number' && Number.isFinite(detail.precipitation)) {
+    return clamp01(detail.precipitation);
+  }
+  return null;
+}
+
+/** Derives habitat micro-ambience biome weights from local terrain height & AGL altitude. */
+export function deriveHabitatBiomeMix(
+  groundH: number,
+  aglM: number,
+  oceanFraction = 0.4,
+): {
+  readonly biome: HabitatBiomeKind;
+  readonly forestCanopy: number;
+  readonly meadowOpenness: number;
+  readonly coastProximity: number;
+} {
+  const safeGround = Number.isFinite(groundH) ? groundH : 12;
+  const safeAgl = Number.isFinite(aglM) ? Math.max(0, aglM) : 2;
+  const hasOcean = Number.isFinite(oceanFraction) && oceanFraction > 0.05;
+
+  if (safeAgl > 550 || safeGround > 450) {
+    return { biome: 'alpine', forestCanopy: 0.1, meadowOpenness: 0.45, coastProximity: 0 };
+  }
+  if (hasOcean && safeGround <= 10) {
+    const prox = clamp01(1 - Math.max(0, safeGround) / 12);
+    return {
+      biome: 'coast',
+      forestCanopy: 0.15,
+      meadowOpenness: 0.35,
+      coastProximity: Math.max(0.35, prox),
+    };
+  }
+  if (safeGround > 160) {
+    return { biome: 'meadow', forestCanopy: 0.3, meadowOpenness: 0.75, coastProximity: 0 };
+  }
+  return { biome: 'forest', forestCanopy: 0.65, meadowOpenness: 0.3, coastProximity: 0 };
 }
 
 /**

@@ -16,8 +16,14 @@ import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import applyBodyWgsl from './apply.wgsl?raw';
 import commonWgsl from './common.wgsl?raw';
 import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
+import { hifiPrecisionHeaderWgsl } from './wgsl-precision.ts';
 
-export const HIFI_APPLY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${commonWgsl}\n${applyBodyWgsl}`;
+/** Builds the order-300 aerial-perspective apply shader with `f16` or `f32` color aliases. */
+export function buildHifiApplyShaderWgsl(useF16 = false): string {
+  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${commonWgsl}\n${applyBodyWgsl}`;
+}
+
+export const HIFI_APPLY_SHADER_WGSL = buildHifiApplyShaderWgsl(false);
 
 export class AtmosphereHifiApplyPass implements RenderPass {
   readonly name = 'atmo-hifi-apply';
@@ -110,9 +116,10 @@ export class AtmosphereHifiApplyPass implements RenderPass {
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
+    const useF16 = Boolean(device.features?.has('shader-f16'));
     const mod = device.createShaderModule({
       label: 'atmo-hifi apply',
-      code: HIFI_APPLY_SHADER_WGSL,
+      code: buildHifiApplyShaderWgsl(useF16),
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const compile = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>

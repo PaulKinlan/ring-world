@@ -1,4 +1,5 @@
 import { PASS_ORDER, type RenderPass } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -18,6 +19,16 @@ function sumRgb(rgba: Uint8Array): number {
     total += (rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0);
   }
   return total;
+}
+
+function maxByteDiff(a: Uint8Array, b: Uint8Array): number {
+  let diff = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const d = Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+    if (d > diff) diff = d;
+  }
+  return diff;
 }
 
 function nearDepthOccluderPass(): RenderPass {
@@ -116,18 +127,22 @@ describe('ThermalPlumesPass (WebGPU, ?flags=thermal-plumes)', () => {
     expect(pass.lastSkipReason).toBe('inactive');
     expect(sumRgb(mutedFrame.rgba)).toBe(0);
 
-    // 3. Active atmospheric thermal columns render visible glowing spiral ribbons.
+    // 3. Active atmospheric thermal columns render visible sunlit spiral ribbons.
     pass.setActive(true);
     const activeFrame = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(2 * THERMAL_RIBBONS_PER_PLUME);
     expect(pass.lastSkipReason).toBe('ok');
     expect(sumRgb(activeFrame.rgba)).toBeGreaterThan(80);
 
-    // 4. Reduced motion freezes helical drift & pulse while preserving clear visual guidance.
+    // 4. Reduced motion freezes helical drift & pulse to exact 0-byte diff across advancing timeS.
     pass.setReducedMotion(true);
-    const reducedFrame = await captureFrame(r);
+    const reducedFrameA = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(2 * THERMAL_RIBBONS_PER_PLUME);
-    expect(sumRgb(reducedFrame.rgba)).toBeGreaterThan(80);
+    expect(sumRgb(reducedFrameA.rgba)).toBeGreaterThan(80);
+    view.set({ timeS: 53.5 }, true);
+    const reducedFrameB = await captureFrame(r);
+    expect(maxByteDiff(reducedFrameA.rgba, reducedFrameB.rgba)).toBe(0);
+    view.set({ timeS: 8.5 }, true);
 
     // 5. Reversed-Z near occluder (depth = 0.99) occludes every ribbon cleanly.
     const occPass = createThermalPlumesPass() as ThermalPlumesPass;
@@ -184,5 +199,81 @@ describe('ThermalPlumesPass (WebGPU, ?flags=thermal-plumes)', () => {
 
     const m = await measureBudget(() => rCoal.frame(), { rounds: 5, warmups: 1, pauseMs: 10 });
     expect(m.normalisedMs).toBeLessThan(50);
+  });
+
+  it('renders seeded ambient sunlit ribbons at noon, 0-draw skips at night, and meets 1080p Metal 3 budget', async () => {
+    const ring = { ...debugRing(), seed: 4201337n };
+    const noonS = timeForDayFraction(ring, 0, 0.5);
+    const midnightS = timeForDayFraction(ring, 0, 0.0);
+
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 120,
+        yaw: 0,
+        pitch: -0.02,
+        fovRad: 1.35,
+        timeS: midnightS,
+      },
+      true,
+    );
+
+    const pass = createThermalPlumesPass() as ThermalPlumesPass;
+    const r = new Renderer({
+      size: { width: 192, height: 108 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'thermal-plumes', module: { default: () => pass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+
+    // Midnight -> strict 0-draw night fast-skip.
+    const nightFrame = await captureFrame(r);
+    expect(pass.lastSkipReason).toBe('night');
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(sumRgb(nightFrame.rgba)).toBe(0);
+
+    // Noon -> seeded sunlit ambient columns draw automatically with 0 setPlumes() call.
+    view.set({ timeS: noonS }, true);
+    let maxNoonRgb = 0;
+    for (let k = 0; k < 4; k++) {
+      view.set({ yaw: (k * Math.PI) / 2, timeS: noonS }, true);
+      const dayFrame = await captureFrame(r);
+      expect(pass.lastSkipReason).toBe('ok');
+      expect(pass.lastSeededMode).toBe(true);
+      expect(pass.lastInstanceCount).toBeGreaterThan(0);
+      const rgb = sumRgb(dayFrame.rgba);
+      if (rgb > maxNoonRgb) maxNoonRgb = rgb;
+    }
+    expect(maxNoonRgb).toBeGreaterThan(40);
+
+    // 1080p warm frame CPU budget check (real budget < 0.15 ms; CI limit 10x relaxed per AGENTS.md rule 9).
+    const perfPass = createThermalPlumesPass() as ThermalPlumesPass;
+    const r1080 = new Renderer({
+      size: { width: 1920, height: 1080 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'thermal-plumes', module: { default: () => perfPass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(r1080);
+    r1080.setRing(ring);
+    await r1080.start();
+    const budget = await measureBudget(() => r1080.frame(), {
+      rounds: 8,
+      warmups: 2,
+      pauseMs: 5,
+    });
+    console.info(
+      `[thermal-plumes 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, instances=${perfPass.lastInstanceCount}`,
+    );
+    expect(perfPass.lastSkipReason).toBe('ok');
+    expect(budget.normalisedMs).toBeLessThan(50);
   });
 });

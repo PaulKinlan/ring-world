@@ -1,7 +1,12 @@
 // Verifies live `@group(3)` terrain-material.wgsl wiring on TerrainPass (reserving `@group(2)`
 // for AmbientResources #158) and flag-gated activation via `?flags=surfaces` (#161, #152).
 import { provinceStyles } from '@arcward/content';
-import { PASS_ORDER } from '@arcward/core';
+import {
+  PASS_ORDER,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  type TileData,
+} from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -150,6 +155,163 @@ describe('TerrainPass live surface material hook wiring (WebGPU)', () => {
     } finally {
       surfacesPass.destroy();
       rOn.destroy();
+    }
+  }, 120_000);
+
+  it('renders steep cliff strata/crevices, foothill talus transition, and alpine snow sastrugi with zero GPU errors', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+
+    const makeCliffTile = (ts: number, tu: number): TileData => {
+      const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+      for (let iy = 0; iy < TILE_HEIGHT_SAMPLES; iy++) {
+        for (let ix = 0; ix < TILE_HEIGHT_SAMPLES; ix++) {
+          const sWorld = ts * 64 + (ix - 1);
+          // Steep ramp rising 2.1 m/m (slope ~ 0.57 > 0.42) so applyCliffGeology activates cleanly.
+          heights[iy * TILE_HEIGHT_SAMPLES + ix] = 10 + Math.max(0, sWorld - 16) * 2.1;
+        }
+      }
+      const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(3); // rock
+      return { ringKey: rk, key: { level: 0, ts, tu }, heights, material, minH: 10, maxH: 260 };
+    };
+
+    const makeSnowTile = (ts: number, tu: number): TileData => {
+      const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(2400);
+      const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(4); // snow
+      return { ringKey: rk, key: { level: 0, ts, tu }, heights, material, minH: 2400, maxH: 2400 };
+    };
+
+    // 1. Steep cliff face: sedimentary bedding bands + vertical fracture crevices produce crisp tonal contrast.
+    {
+      let gpuDevice: GPUDevice | null = null;
+      const terrain = new TerrainPass({
+        initialQuality: 'high',
+        surfaces: true,
+        surfaceAutoStream: false,
+        frustumCull: false,
+      });
+      const view = new FakeView();
+      view.set({ ts0: 0, s: 10, u: 32, h: 55, yaw: 0, pitch: -0.05, fovRad: 1.0 }, true);
+      const r = new Renderer({
+        size: { width: 128, height: 72 },
+        flags: new Set([SURFACES_FLAG]),
+        quality: 'high',
+        passes: [{ id: 'terrain', module: { default: () => terrain } }],
+        view,
+        input: null,
+        onDevice: (gpu) => {
+          gpuDevice = gpu.device;
+        },
+      });
+      try {
+        await r.start();
+        r.setRing(ring);
+        await waitFor(() => r.stats.passes.includes('terrain'));
+        for (let ts = 0; ts <= 2; ts++) {
+          for (let tu = -1; tu <= 1; tu++) {
+            terrain.preloadTile(makeCliffTile(ts, tu));
+          }
+        }
+        if (!gpuDevice) throw new Error('device unavailable');
+        const dev = gpuDevice as GPUDevice;
+        dev.pushErrorScope('validation');
+        const img = await captureFrame(r);
+        await dev.queue.onSubmittedWorkDone();
+        expect(await dev.popErrorScope()).toBeNull();
+
+        let minLuma = 255;
+        let maxLuma = 0;
+        for (let y = 24; y < 56; y++) {
+          for (let x = 24; x < 104; x++) {
+            const i = (y * 128 + x) * 4;
+            const lum =
+              0.2126 * (img.rgba[i] ?? 0) +
+              0.7152 * (img.rgba[i + 1] ?? 0) +
+              0.0722 * (img.rgba[i + 2] ?? 0);
+            if (lum < minLuma) minLuma = lum;
+            if (lum > maxLuma) maxLuma = lum;
+          }
+        }
+        expect(maxLuma - minLuma).toBeGreaterThanOrEqual(15);
+      } finally {
+        r.destroy();
+      }
+    }
+
+    // 2. Alpine snowfield: wind-sculpted sastrugi ripples & cool glacial blue troughs add micro-relief.
+    {
+      let gpuDevice: GPUDevice | null = null;
+      const terrain = new TerrainPass({
+        initialQuality: 'high',
+        surfaces: true,
+        surfaceAutoStream: false,
+        frustumCull: false,
+      });
+      const view = new FakeView();
+      view.set({ ts0: 0, s: 16, u: 32, h: 2430, yaw: 0.4, pitch: -0.55, fovRad: 1.0 }, true);
+      const r = new Renderer({
+        size: { width: 128, height: 72 },
+        flags: new Set([SURFACES_FLAG]),
+        quality: 'high',
+        passes: [{ id: 'terrain', module: { default: () => terrain } }],
+        view,
+        input: null,
+        onDevice: (gpu) => {
+          gpuDevice = gpu.device;
+        },
+      });
+      try {
+        await r.start();
+        // Low-angle raking alpine sun highlights wind-carved sastrugi crests & cool glacial hollows.
+        r.uniforms.lightFill = (_ring, _view, sunDir, sunColor, _light, time) => {
+          sunDir[0] = 0.78;
+          sunDir[1] = -0.45;
+          sunDir[2] = 0.43;
+          sunDir[3] = 1.0;
+          sunColor[0] = 1.0;
+          sunColor[1] = 0.97;
+          sunColor[2] = 0.94;
+          sunColor[3] = 0.01;
+          time[0] = 0;
+          time[1] = 0.36;
+        };
+        r.setRing(ring);
+        await waitFor(() => r.stats.passes.includes('terrain'));
+        for (let ts = 0; ts <= 2; ts++) {
+          for (let tu = -1; tu <= 1; tu++) {
+            terrain.preloadTile(makeSnowTile(ts, tu));
+          }
+        }
+        if (!gpuDevice) throw new Error('device unavailable');
+        const dev = gpuDevice as GPUDevice;
+        dev.pushErrorScope('validation');
+        const img = await captureFrame(r);
+        await dev.queue.onSubmittedWorkDone();
+        expect(await dev.popErrorScope()).toBeNull();
+
+        let minLuma = 255;
+        let maxLuma = 0;
+        let sumR = 0;
+        let sumB = 0;
+        for (let y = 28; y < 62; y++) {
+          for (let x = 24; x < 104; x++) {
+            const i = (y * 128 + x) * 4;
+            const red = img.rgba[i] ?? 0;
+            const grn = img.rgba[i + 1] ?? 0;
+            const blu = img.rgba[i + 2] ?? 0;
+            sumR += red;
+            sumB += blu;
+            const lum = 0.2126 * red + 0.7152 * grn + 0.0722 * blu;
+            if (lum < minLuma) minLuma = lum;
+            if (lum > maxLuma) maxLuma = lum;
+          }
+        }
+        expect(maxLuma - minLuma).toBeGreaterThanOrEqual(8);
+        expect(sumB).toBeGreaterThanOrEqual(sumR);
+      } finally {
+        r.destroy();
+      }
     }
   }, 120_000);
 });

@@ -1,7 +1,7 @@
-// Curated `?flags=living-explore` umbrella preset composition (Concept Sweep Lens 1 #1, #2822).
+// Curated `?flags=living-explore` umbrella preset composition (Living Explore v2, #3255).
 // Pure, deterministic flag planner: composes the verified exploration core stack, strictly honors
 // `no-<flag>` / `-<flag>` opt-outs, deduplicates against explicit & default flags, and safely skips
-// any flag not yet registered on `main`.
+// any flag not yet registered on `main` via `flagByName()`.
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { AppOptions } from '../app.ts';
@@ -9,6 +9,13 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** Canonical query flag enabling the curated Living Explore bundle (`?flags=living-explore`). */
 export const LIVING_EXPLORE_FLAG = 'living-explore';
+
+/**
+ * Debug cyan landmark banner flag — intentionally excluded from default `LIVING_EXPLORE_FLAGS`
+ * (fixes `@visual-qa` `#3119` Catch #3 bottom-center collision with `Captions: On`) and exposed
+ * strictly as an opt-in Debug toggle in the Explore Modes drawer.
+ */
+export const DEBUG_NOTABLE_FEATURES_FLAG = 'worldgen-notable-features';
 
 /** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
 function isOptedOut(requested: ReadonlySet<string>, flag: string): boolean {
@@ -41,27 +48,54 @@ export function discoverSiblingFlags(): FeatureFlag[] {
 }
 
 /**
- * Curated 15-flag "Living Explore" core game bundle:
- * landmarks + atlas + survey callouts + adaptive contrast + photo mode + accessibility +
- * flag hub + living soundscape + ergonomic interaction/traversal + First Light + Tool Dock.
+ * Safe runtime lookup for a sibling web flag by canonical name (`living-explore` itself is
+ * excluded so callers never recurse). Returns `undefined` if the flag is not yet registered on
+ * `main`, allowing Living Explore v2 to skip unmerged features without coupling.
+ */
+export function flagByName(
+  name: string,
+  registeredFlags: readonly FeatureFlag[] = discoverSiblingFlags(),
+): FeatureFlag | undefined {
+  if (!name || name === LIVING_EXPLORE_FLAG) return undefined;
+  for (const f of registeredFlags) {
+    if (f && typeof f.name === 'string' && f.name === name) {
+      return f;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Curated 18-flag "Living Explore v2" core game bundle:
+ * ergonomic interaction, brisk traversal, adaptive controls guide, contextual auto-HUD,
+ * accessibility settings, adaptive contrast scrim, Tool Dock, Flag Hub, coupled living weather,
+ * adaptive Audio Director + soundscape/ambience/stings, First Light, Photo Mode, Atlas & Survey.
+ *
+ * `worldgen-notable-features` is intentionally excluded by default (moved to the drawer's opt-in
+ * Debug section) so the debug cyan banner never collides with `Captions: On`.
  */
 export const LIVING_EXPLORE_FLAGS: readonly string[] = [
-  'worldgen-notable-features',
-  'app-atlas-store',
-  'ui-atlas-and-waypoints',
-  'ui-survey-callouts',
-  'ui-adaptive-scrim',
-  'photo-mode',
+  'interaction-v2',
+  'traversal-feel',
+  'controls-guide',
+  'contextual-hud',
   'a11y-settings',
+  'ui-adaptive-scrim',
+  'ui-tool-dock',
   'flag-hub',
+  'weather-coupled',
+  'audio-director',
   'audio-ambience',
   'audio-soundscape',
   'audio-stings',
-  'interaction-v2',
-  'traversal-feel',
   'first-light',
-  'ui-tool-dock',
+  'photo-mode',
+  'app-atlas-store',
+  'ui-atlas-and-waypoints',
+  'ui-survey-callouts',
 ];
+
+const LIVING_EXPLORE_BUNDLE_SET: ReadonlySet<string> = new Set(LIVING_EXPLORE_FLAGS);
 
 /**
  * Bundle flags that take effect directly in `@arcward/sim` / `@arcward/render` workers even when
@@ -76,40 +110,351 @@ export interface ExploreModePreset {
   readonly flags: readonly string[];
 }
 
-/** Curated one-click presets exposed in the Living Explore Mode Drawer. */
-export const EXPLORE_MODE_PRESETS: readonly ExploreModePreset[] = [
+/** Three curated one-click Preset Packs displayed at the top of the Living Explore v2 drawer. */
+export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
   {
-    id: 'living-explore',
-    label: 'Living Explore',
-    summary: 'Landmarks, Atlas, Survey, Audio, Photo Mode, A11y & brisk traversal.',
-    flags: [LIVING_EXPLORE_FLAG],
-  },
-  {
-    id: 'flight-and-craft',
-    label: 'Flight & Craft',
-    summary: 'Living Explore + 3D Flycycle & Ship, Thermals, Chord Drive & Boost Gates.',
+    id: 'cinematic-explore',
+    label: 'Cinematic Explore',
+    summary: 'Living Explore + hi-fi sky, coupled weather, Audio Director & auto-declutter HUD.',
     flags: [
       LIVING_EXPLORE_FLAG,
-      'models',
-      'craft',
-      'ring-thermals',
-      'chord-drive',
-      'craft-boost-gates',
+      'render-hifi',
+      'atmo-hifi',
+      'sky-delighters',
+      'weather-coupled',
+      'audio-director',
+      'contextual-hud',
     ],
   },
   {
-    id: 'shared-traces',
-    label: 'Shared Traces',
-    summary: 'Living Explore + Signal Cairns, Echo-Stones, World Markings & Lore Decoder.',
-    flags: [LIVING_EXPLORE_FLAG, 'signal-cairns', 'echo-stones', 'world-markings', 'lore-decoder'],
+    id: 'oneill-habitat-lab',
+    label: "O'Neill Habitat Lab",
+    summary: 'Living Explore + World Lab, O’Neill cylinder optics, 3D craft & ring thermals.',
+    flags: [
+      LIVING_EXPLORE_FLAG,
+      'world-lab',
+      'oneill-cylinder',
+      'models',
+      'craft',
+      'ring-thermals',
+    ],
   },
   {
-    id: 'bare-minimal',
-    label: 'Bare Minimal',
-    summary: 'Default M1.5 visual stack only — zero extra HUD panels or audio.',
-    flags: [],
+    id: 'ai-explorers',
+    label: 'AI Explorers',
+    summary:
+      'Living Explore + WebMCP, Invite AI Agent, explorer companions, avatars & shared edits.',
+    flags: [
+      LIVING_EXPLORE_FLAG,
+      'webmcp',
+      'mcp-connect',
+      'agent-explorer',
+      'explorer-avatars',
+      'live-presence',
+      'shared-edits',
+    ],
   },
 ];
+
+/** Clean reset preset stripping all opt-in flags back to the bare M1.5 visual stack. */
+export const BARE_MINIMAL_PRESET: ExploreModePreset = {
+  id: 'bare-minimal',
+  label: 'Bare Minimal',
+  summary: 'Default M1.5 visual stack only — zero extra HUD panels or audio.',
+  flags: [],
+};
+
+/** All selectable presets (the 3 headline Preset Packs plus the Bare Minimal reset). */
+export const EXPLORE_MODE_PRESETS: readonly ExploreModePreset[] = [
+  ...EXPLORE_PRESET_PACKS,
+  BARE_MINIMAL_PRESET,
+];
+
+export type ExploreModeCategoryId =
+  | 'traversal-controls'
+  | 'atmosphere-world'
+  | 'ai-habitats'
+  | 'debug';
+
+export interface ExploreModeModuleItem {
+  readonly flag: string;
+  readonly label: string;
+  readonly summary: string;
+  /** True when included in default `LIVING_EXPLORE_FLAGS`. */
+  readonly defaultInBundle: boolean;
+  /** True for opt-in diagnostic tools hidden from the default bundle. */
+  readonly debug?: boolean;
+}
+
+export interface ExploreModeCategory {
+  readonly id: ExploreModeCategoryId;
+  readonly label: string;
+  readonly items: readonly ExploreModeModuleItem[];
+}
+
+/**
+ * Categorized Living Explore v2 drawer sections:
+ * Traversal & Controls, Atmosphere & World, AI Agents & Habitats, and opt-in Debug.
+ */
+export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
+  {
+    id: 'traversal-controls',
+    label: 'Traversal & Controls',
+    items: [
+      {
+        flag: 'interaction-v2',
+        label: 'Ergonomic Interaction',
+        summary: 'One-tap inspect, hover hints & pointer comfort.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'traversal-feel',
+        label: 'Brisk Traversal',
+        summary: 'Tuned acceleration, stride cadence & aerial momentum.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'controls-guide',
+        label: 'Controls Guide (?)',
+        summary: 'Adaptive keyboard, touch & gamepad reference overlay.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'contextual-hud',
+        label: 'Contextual Auto-HUD',
+        summary: 'Fades idle chrome quietly; hover or press Alt+Shift+K.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'ui-tool-dock',
+        label: 'Tool Dock',
+        summary: 'Compact quick-access switcher for exploration tools.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'a11y-settings',
+        label: 'Accessibility Settings',
+        summary: 'Hold-to-toggle, survey aim assist & one-handed presets.',
+        defaultInBundle: true,
+      },
+    ],
+  },
+  {
+    id: 'atmosphere-world',
+    label: 'Atmosphere & World',
+    items: [
+      {
+        flag: 'weather-coupled',
+        label: 'Living Weather',
+        summary: 'World-coupled rainstorms, gusts & shifting cloud decks.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'audio-director',
+        label: 'Audio Director',
+        summary: 'Adaptive soundscape mixing across biome, altitude & weather.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'photo-mode',
+        label: 'Photo Mode',
+        summary: 'Free camera, time-of-day scrub & postcard capture.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'first-light',
+        label: 'First Light',
+        summary: 'Warm sunrise arrival cues & dawn orientation.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'ui-atlas-and-waypoints',
+        label: 'Atlas & Waypoints',
+        summary: 'Ring overview map & pinned horizon landmarks.',
+        defaultInBundle: true,
+      },
+      {
+        flag: 'ui-survey-callouts',
+        label: 'Survey Callouts',
+        summary: 'In-world geological & elevation callout cards.',
+        defaultInBundle: true,
+      },
+    ],
+  },
+  {
+    id: 'ai-habitats',
+    label: 'AI Agents & Habitats',
+    items: [
+      {
+        flag: 'world-lab',
+        label: 'World Lab',
+        summary: 'Switch Ringworld, O’Neill Banded, Rama & 5 world generators.',
+        defaultInBundle: false,
+      },
+      {
+        flag: 'oneill-cylinder',
+        label: "O'Neill Cylinder Optics",
+        summary: 'Closed end-caps, 3+3 window bands & axial vistas.',
+        defaultInBundle: false,
+      },
+      {
+        flag: 'webmcp',
+        label: 'WebMCP Bridge',
+        summary: 'Expose live exploration tools to connected AI agents.',
+        defaultInBundle: false,
+      },
+      {
+        flag: 'mcp-connect',
+        label: 'Invite AI Agent',
+        summary: 'Copy MCP config, explorer prompt & live tool status.',
+        defaultInBundle: false,
+      },
+      {
+        flag: 'agent-explorer',
+        label: 'AI Explorer Companion',
+        summary: 'Autonomous in-world AI companions & perception HUD.',
+        defaultInBundle: false,
+      },
+      {
+        flag: 'explorer-avatars',
+        label: 'Explorer Avatars',
+        summary: '3D diamond avatars for nearby players & AI explorers.',
+        defaultInBundle: false,
+      },
+      {
+        flag: 'live-presence',
+        label: 'Live Shared Presence',
+        summary: 'Real-time multiplayer beacons on /w/ shared worlds.',
+        defaultInBundle: false,
+      },
+      {
+        flag: 'shared-edits',
+        label: 'Shared World Edits',
+        summary: 'Collaborative synced digging & building on /w/ worlds.',
+        defaultInBundle: false,
+      },
+    ],
+  },
+  {
+    id: 'debug',
+    label: 'Debug (Opt-In)',
+    items: [
+      {
+        flag: DEBUG_NOTABLE_FEATURES_FLAG,
+        label: 'Notable Features Banner',
+        summary: 'Diagnostic cyan landmark readout (off by default to clear Captions).',
+        defaultInBundle: false,
+        debug: true,
+      },
+      {
+        flag: 'perf-profiler',
+        label: 'Perf Profiler HUD',
+        summary: '300-frame sparkline & live GPU pass timing breakdown.',
+        defaultInBundle: false,
+        debug: true,
+      },
+    ],
+  },
+];
+
+/**
+ * Resolves a preset's target flag list safely against the currently registered flag catalog so
+ * unmerged flags are skipped gracefully rather than emitting dead query tokens.
+ */
+export function resolvePresetFlags(
+  preset: ExploreModePreset,
+  registeredFlags: readonly FeatureFlag[] = discoverSiblingFlags(),
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const name of preset.flags) {
+    if (seen.has(name)) continue;
+    if (
+      name === LIVING_EXPLORE_FLAG ||
+      LIVING_EXPLORE_WORKER_FLAGS.has(name) ||
+      flagByName(name, registeredFlags) !== undefined
+    ) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns the categorized drawer sections filtered via `flagByName()` so every rendered toggle
+ * corresponds to a registered web or worker flag on `main`.
+ */
+export function resolveVisibleExploreCategories(
+  registeredFlags: readonly FeatureFlag[] = discoverSiblingFlags(),
+): ExploreModeCategory[] {
+  const out: ExploreModeCategory[] = [];
+  for (const cat of EXPLORE_MODE_CATEGORIES) {
+    const items = cat.items.filter(
+      (item) =>
+        LIVING_EXPLORE_WORKER_FLAGS.has(item.flag) ||
+        flagByName(item.flag, registeredFlags) !== undefined,
+    );
+    if (items.length > 0) {
+      out.push({ id: cat.id, label: cat.label, items });
+    }
+  }
+  return out;
+}
+
+/** True when a drawer module is currently active (composed by Living Explore or explicitly requested). */
+export function isExploreModuleActive(
+  flagName: string,
+  plan: LivingExplorePlan,
+  requested: ReadonlySet<string>,
+): boolean {
+  if (isOptedOut(requested, flagName)) return false;
+  return plan.activeNames.includes(flagName) || requested.has(flagName);
+}
+
+/**
+ * Computes the next `?flags=` list after toggling `flagName` inside the Living Explore drawer:
+ * - Bundle defaults toggle via `no-<flag>` opt-out (preserving `living-explore`).
+ * - Opt-in modules (including Debug toggles like `worldgen-notable-features`) add/remove cleanly.
+ */
+export function buildToggledLivingExploreFlags(
+  currentFlags: Iterable<string>,
+  flagName: string,
+  currentlyActive: boolean,
+): string[] {
+  const next = new Set<string>();
+  for (const raw of currentFlags) {
+    const clean = raw.trim().toLowerCase();
+    if (clean) next.add(clean);
+  }
+  const cleanTarget = flagName.trim().toLowerCase();
+  if (!cleanTarget) return Array.from(next);
+
+  const isBundleMember = LIVING_EXPLORE_BUNDLE_SET.has(cleanTarget);
+  const optOutNo = `no-${cleanTarget}`;
+  const optOutDash = `-${cleanTarget}`;
+
+  if (isBundleMember) {
+    if (currentlyActive) {
+      next.delete(cleanTarget);
+      next.delete(optOutDash);
+      next.add(optOutNo);
+    } else {
+      next.delete(optOutNo);
+      next.delete(optOutDash);
+    }
+  } else {
+    next.delete(optOutNo);
+    next.delete(optOutDash);
+    if (currentlyActive) {
+      next.delete(cleanTarget);
+    } else {
+      next.add(cleanTarget);
+    }
+  }
+
+  return Array.from(next);
+}
 
 export interface LivingExplorePlan {
   /** Ordered, deduplicated member flags active for this session. */
@@ -138,13 +483,6 @@ export function resolveLivingExplorePlan(
   existingWorkerFlags: readonly string[] = [],
   defaultFlags: ReadonlySet<string> = new Set(),
 ): LivingExplorePlan {
-  const byName = new Map<string, FeatureFlag>();
-  for (const f of registeredFlags) {
-    if (f && typeof f.name === 'string' && f.name !== LIVING_EXPLORE_FLAG) {
-      byName.set(f.name, f);
-    }
-  }
-
   const workerSeen = new Set<string>();
   for (const w of existingWorkerFlags) workerSeen.add(w);
   for (const r of requested) workerSeen.add(r);
@@ -165,7 +503,7 @@ export function resolveLivingExplorePlan(
       continue;
     }
 
-    const webFlag = byName.get(name);
+    const webFlag = flagByName(name, registeredFlags);
     const isWorkerFlag = LIVING_EXPLORE_WORKER_FLAGS.has(name);
     if (!webFlag && !isWorkerFlag) {
       missingNames.push(name);

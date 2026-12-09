@@ -672,8 +672,11 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(gtaoWgsl).toContain('fn fastAcos(');
     expect(gtaoWgsl).toContain('dotDiffN * dotDiffN <= sinBias2 * dist2');
     expect(gtaoWgsl).toContain('m1 < 8.999');
-    expect(gtaoWgsl).toContain('if (hCos <= cosH)');
-    expect(gtaoWgsl).toContain('fn accumBilateralTap(');
+    expect(gtaoWgsl).toContain('fn evalGtaoTap(');
+    expect(gtaoWgsl).toContain('j + 1u < steps');
+    expect(gtaoWgsl).toContain('array<bilat_v2, 180>');
+    expect(gtaoWgsl).toContain('@workgroup_size(16, 8)');
+    expect(gtaoWgsl).toContain('dot(axAo, axW) + dot(diAo, diW)');
     expect(AMBIENT_PACK_R8_WGSL).toContain('pack4x8unorm');
     expect(AMBIENT_PACK_R8_WGSL).toContain('@workgroup_size(16, 4)');
     expect(AMBIENT_PACK_R8_WGSL).toContain('x0 + 3u < p.halfW && dims.x >= i32(p.halfW)');

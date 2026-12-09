@@ -341,6 +341,12 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     win.dispatchKey({ code: 'Escape' });
     expect(card.hidden).toBe(true);
 
+    // Docked centered at bottom-center clear of .aw-bottom-left TIME and Walk/Fly panels.
+    const styleEl = head.children[0];
+    expect(styleEl?.textContent).toContain('left: 50%;');
+    expect(styleEl?.textContent).toContain('bottom: 14px;');
+    expect(styleEl?.textContent).toContain('transform: translateX(-50%);');
+
     // stop() removes DOM, <style>, obs sink, window listener, and global helper.
     ctrl.stop();
     expect(sinks.size).toBe(0);

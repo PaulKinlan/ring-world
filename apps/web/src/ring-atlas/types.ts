@@ -352,14 +352,22 @@ function isEditableNode(node: unknown): boolean {
   return false;
 }
 
+export interface AtlasKeyDocLike {
+  querySelector?: (selectors: string) => Element | null;
+  readonly activeElement?: unknown;
+  readonly documentElement?: {
+    readonly classList?: { contains?: (cls: string) => boolean };
+  } | null;
+}
+
 /**
  * Guards collision-free `Alt+Shift+Z` toggle against bare `KeyZ` (`transit`),
  * Ctrl/Meta combos, IME composition, key repeat, editable controls (including Shadow DOM),
- * foreign open modal dialogs, and Clean View (`.aw-ui.aw-clean`).
+ * foreign open modal dialogs, and Clean View (`html.aw-clean` / `.aw-ui.aw-clean`).
  */
 export function shouldToggleRingAtlas(
   ev: KeyLikeEvent,
-  doc?: Pick<Document, 'querySelector'> | null,
+  doc?: AtlasKeyDocLike | null,
   ownDialog?: Element | null,
 ): boolean {
   if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) {
@@ -380,11 +388,15 @@ export function shouldToggleRingAtlas(
     }
   }
 
-  if (doc && typeof doc.querySelector === 'function') {
+  if (doc) {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
-      const openModal = doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');
-      if (openModal !== null && openModal !== ownDialog) return false;
+      if (isEditableNode(doc.activeElement)) return false;
+      if (doc.documentElement?.classList?.contains?.('aw-clean')) return false;
+      if (typeof doc.querySelector === 'function') {
+        if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
+        const openModal = doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');
+        if (openModal !== null && openModal !== ownDialog) return false;
+      }
     } catch {
       return false;
     }

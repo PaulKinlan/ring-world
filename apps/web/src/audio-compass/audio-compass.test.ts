@@ -1,0 +1,533 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
+import {
+  AUDIO_COMPASS_GLOBAL_KEY,
+  attachAudioCompass,
+  shouldIgnoreAudioCompassHotkey,
+} from './boot.ts';
+import {
+  bearingToStereoPan,
+  computeVariometerCue,
+  createSpatialAudioCompassSynth,
+  describeRelativeDirection,
+  detectCardinalCrossing,
+  findNearestRingLandmark,
+  landmarkDistanceToPitchHz,
+  normalizeAngleRad,
+  yawRadToBearingDeg,
+} from './synth.ts';
+
+function createFakeAudioContext() {
+  const oscs: Array<{ freq: number; started: boolean; stopped: boolean; disconnected: boolean }> =
+    [];
+  const panners: Array<{ pan: number }> = [];
+  const closeSpy = vi.fn(async () => {});
+  const resumeSpy = vi.fn(async () => {});
+
+  const ctx = {
+    currentTime: 1.0,
+    destination: { label: 'dest' },
+    resume: resumeSpy,
+    close: closeSpy,
+    createGain() {
+      return {
+        gain: {
+          value: 1,
+          setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+          setTargetAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+    },
+    createStereoPanner() {
+      const rec = { pan: 0 };
+      panners.push(rec);
+      return {
+        pan: {
+          get value() {
+            return rec.pan;
+          },
+          set value(v: number) {
+            rec.pan = v;
+          },
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+    },
+    createOscillator() {
+      const rec = { freq: 440, started: false, stopped: false, disconnected: false };
+      oscs.push(rec);
+      return {
+        type: 'sine',
+        frequency: {
+          get value() {
+            return rec.freq;
+          },
+          set value(v: number) {
+            rec.freq = v;
+          },
+          setTargetAtTime: vi.fn((v: number) => {
+            rec.freq = v;
+          }),
+        },
+        onended: null as (() => void) | null,
+        connect: vi.fn(),
+        disconnect: vi.fn(() => {
+          rec.disconnected = true;
+        }),
+        start: vi.fn(() => {
+          rec.started = true;
+        }),
+        stop: vi.fn(() => {
+          rec.stopped = true;
+        }),
+      };
+    },
+  } as unknown as BaseAudioContext;
+
+  return { ctx, oscs, panners, closeSpy, resumeSpy };
+}
+
+interface FakeEl {
+  tagName: string;
+  id: string;
+  className: string;
+  textContent: string;
+  hidden: boolean;
+  type: string;
+  attrs: Map<string, string>;
+  children: FakeEl[];
+  parent: FakeEl | null;
+  listeners: Map<string, Set<(ev: unknown) => void>>;
+  focused: boolean;
+  setAttribute(k: string, v: string): void;
+  getAttribute(k: string): string | null;
+  appendChild(c: FakeEl): FakeEl;
+  remove(): void;
+  addEventListener(type: string, fn: (ev: unknown) => void): void;
+  removeEventListener(type: string, fn: (ev: unknown) => void): void;
+  focus(): void;
+}
+
+function createFakeDom() {
+  const winListeners = new Map<string, Set<{ fn: (ev: unknown) => void; capture: boolean }>>();
+  const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const docEvents: Array<{ type: string; detail: unknown }> = [];
+  const byId = new Map<string, FakeEl>();
+  let clean = false;
+  let modalOpen = false;
+
+  const makeEl = (tag: string): FakeEl => ({
+    tagName: tag.toUpperCase(),
+    id: '',
+    className: '',
+    textContent: '',
+    hidden: false,
+    type: '',
+    attrs: new Map(),
+    children: [],
+    parent: null,
+    listeners: new Map(),
+    focused: false,
+    setAttribute(k, v) {
+      this.attrs.set(k, v);
+      if (k === 'id') {
+        this.id = v;
+        byId.set(v, this);
+      }
+    },
+    getAttribute(k) {
+      return this.attrs.get(k) ?? null;
+    },
+    appendChild(child) {
+      child.parent = this;
+      this.children.push(child);
+      if (child.id) byId.set(child.id, child);
+      return child;
+    },
+    remove() {
+      if (this.id) byId.delete(this.id);
+      if (this.parent) {
+        const i = this.parent.children.indexOf(this);
+        if (i >= 0) this.parent.children.splice(i, 1);
+        this.parent = null;
+      }
+    },
+    addEventListener(type, fn) {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type, fn) {
+      this.listeners.get(type)?.delete(fn);
+    },
+    focus() {
+      this.focused = true;
+    },
+  });
+
+  const head = makeEl('head');
+  const body = makeEl('body');
+
+  const doc = {
+    head,
+    body,
+    documentElement: {
+      classList: { contains: (cls: string) => cls === 'aw-clean' && clean },
+    },
+    createElement: (tag: string) => makeEl(tag),
+    getElementById: (id: string) => byId.get(id) ?? null,
+    querySelector: (sel: string) => {
+      if (sel.includes('aw-clean')) return clean ? ({} as Element) : null;
+      if (sel.includes('dialog')) return modalOpen ? ({} as Element) : null;
+      return null;
+    },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev: Event) {
+      const detail = (ev as CustomEvent<unknown>).detail;
+      docEvents.push({ type: ev.type, detail });
+      for (const fn of Array.from(docListeners.get(ev.type) ?? [])) fn(ev);
+      return true;
+    },
+  };
+
+  const win: Record<string, unknown> & {
+    addEventListener: (type: string, fn: (ev: unknown) => void, capture?: boolean) => void;
+    removeEventListener: (type: string, fn: (ev: unknown) => void, capture?: boolean) => void;
+    dispatchKey: (ev: Partial<KeyboardEvent>) => { defaultPrevented: boolean; stopped: boolean };
+  } = {
+    addEventListener(type: string, fn: (ev: unknown) => void, capture = false) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add({ fn, capture: Boolean(capture) });
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void, capture = false) {
+      const set = winListeners.get(type);
+      if (!set) return;
+      for (const entry of Array.from(set)) {
+        if (entry.fn === fn && entry.capture === Boolean(capture)) set.delete(entry);
+      }
+    },
+    dispatchKey(partial: Partial<KeyboardEvent>) {
+      let defaultPrevented = Boolean(partial.defaultPrevented);
+      let stopped = false;
+      const ev = {
+        code: '',
+        repeat: false,
+        isComposing: false,
+        keyCode: 0,
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        target: null,
+        composedPath: () => [],
+        ...partial,
+        get defaultPrevented() {
+          return defaultPrevented;
+        },
+        preventDefault() {
+          defaultPrevented = true;
+        },
+        stopPropagation() {
+          stopped = true;
+        },
+      };
+      const all = Array.from(winListeners.get('keydown') ?? []);
+      for (const l of all.filter((x) => x.capture)) {
+        l.fn(ev);
+        if (stopped) return { defaultPrevented, stopped };
+      }
+      for (const l of all.filter((x) => !x.capture)) {
+        l.fn(ev);
+        if (stopped) return { defaultPrevented, stopped };
+      }
+      return { defaultPrevented, stopped };
+    },
+  };
+
+  return {
+    win,
+    doc,
+    body,
+    byId,
+    docEvents,
+    setClean: (v: boolean) => {
+      clean = v;
+    },
+    setModalOpen: (v: boolean) => {
+      modalOpen = v;
+    },
+    emitDoc: (type: string, detail: unknown) => {
+      doc.dispatchEvent({ type, detail } as unknown as Event);
+    },
+    winListenerCount: (type: string) => winListeners.get(type)?.size ?? 0,
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('audio-compass — pure bearing, landmark pitch, variometer & Web Audio synth', () => {
+  it('detects cardinal crossings, maps bearing to stereo/mono pan, and scales landmark pitch by distance', () => {
+    expect(normalizeAngleRad(Math.PI * 3)).toBeCloseTo(Math.PI, 4);
+    expect(yawRadToBearingDeg(-Math.PI / 2)).toBe(270);
+
+    expect(detectCardinalCrossing(-0.08, 0.06)?.id).toBe('spinward');
+    expect(detectCardinalCrossing(Math.PI * 0.5 - 0.1, Math.PI * 0.5 + 0.05)?.id).toBe('port-rim');
+    expect(detectCardinalCrossing(0.2, 0.35)).toBeNull();
+    // Large snap turns (>= pi/2) do not fire spurious cardinal ticks
+    expect(detectCardinalCrossing(-1.0, 1.0)).toBeNull();
+
+    expect(bearingToStereoPan(Math.PI / 2, false)).toBe(1);
+    expect(bearingToStereoPan(-Math.PI / 2, false)).toBe(-1);
+    expect(bearingToStereoPan(Math.PI / 2, true)).toBe(0);
+
+    expect(describeRelativeDirection(0.05).phrase).toBe('ahead');
+    expect(describeRelativeDirection(Math.PI / 2).phrase).toBe('right');
+    expect(describeRelativeDirection(-Math.PI / 2).phrase).toBe('left');
+
+    const closeHz = landmarkDistanceToPitchHz(40);
+    const farHz = landmarkDistanceToPitchHz(3500);
+    expect(closeHz).toBeGreaterThan(farHz * 1.8);
+
+    const spec = { seed: 0x1234n, widthM: 1_000_000, circumferenceM: 20_480 };
+    const lm0 = findNearestRingLandmark(spec, { ts0: 0, s: 20, u: 50 });
+    const lmFar = findNearestRingLandmark(spec, { ts0: 200, s: 20, u: 50 });
+    expect(lm0.distanceM).toBeGreaterThanOrEqual(5);
+    expect(lm0.distanceM).toBeLessThan(2000);
+    // Distant tiles (`ts0 = 0` vs `ts0 = 200`, 12.8 km apart) resolve distinct landmarks.
+    expect(Math.hypot(lmFar.s - lm0.s, lmFar.u - lm0.u)).toBeGreaterThan(2000);
+
+    // Moving 100 m along `lm0.bearingRad` strictly decreases distance to `lm0`.
+    const stepS = 20 + Math.cos(lm0.bearingRad) * 100;
+    const stepU = 50 + Math.sin(lm0.bearingRad) * 100;
+    const closer = findNearestRingLandmark(spec, {
+      ts0: Math.floor(stepS / 64),
+      s: ((stepS % 64) + 64) % 64,
+      u: stepU,
+    });
+    expect(closer.distanceM).toBeLessThan(lm0.distanceM);
+
+    // Circumference wrap seam (`ts0 = 319, s = 60` -> `20,476 m` on `20,480 m` cylinder) wraps cleanly.
+    const seam = findNearestRingLandmark(spec, { ts0: 319, s: 60, u: 50 });
+    expect(seam.distanceM).toBeLessThan(1500);
+  });
+
+  it('computes WCAG-calm airborne variometer (silent grounded/level, rising climb, no pulse under reducedMotion) and never closes shared ctx', () => {
+    // Grounded or level cruise is strictly silent
+    expect(computeVariometerCue(10, 4.0, false).kind).toBe('silent');
+    expect(computeVariometerCue(120, 0.2, false).kind).toBe('silent');
+    expect(computeVariometerCue(120, -0.8, false).kind).toBe('silent');
+
+    // Airborne climb rises in pitch & pulses; reducedMotion removes pulse cadence
+    const climb = computeVariometerCue(120, 3.2, false);
+    expect(climb.kind).toBe('climb');
+    expect(climb.freqHz).toBeGreaterThan(600);
+    expect(climb.pulseHz).toBeGreaterThan(1.4);
+
+    const climbReduced = computeVariometerCue(120, 3.2, true);
+    expect(climbReduced.kind).toBe('climb');
+    expect(climbReduced.pulseHz).toBe(0);
+
+    const sink = computeVariometerCue(120, -4.5, false);
+    expect(sink.kind).toBe('sink');
+    expect(sink.freqHz).toBeLessThan(330);
+    expect(sink.pulseHz).toBe(0);
+
+    // Synth respects shared context ownership (never calls close() on stop!)
+    const fake = createFakeAudioContext();
+    const synth = createSpatialAudioCompassSynth({ context: fake.ctx });
+    const ping = synth.playLandmarkPing(Math.PI / 2, 240, {
+      gain: 1,
+      mono: false,
+      reducedMotion: false,
+      muted: false,
+    });
+    expect(ping.played).toBe(true);
+    expect(ping.pan).toBe(1);
+    expect(fake.panners[0]?.pan).toBe(1);
+
+    const monoPing = synth.playLandmarkPing(Math.PI / 2, 240, {
+      gain: 1,
+      mono: true,
+      reducedMotion: false,
+      muted: false,
+    });
+    expect(monoPing.pan).toBe(0);
+    expect(fake.panners[1]?.pan).toBe(0);
+
+    synth.updateVariometer(120, 2.5, true, {
+      gain: 1,
+      mono: false,
+      reducedMotion: false,
+      muted: false,
+    });
+    synth.stop();
+    expect(fake.closeSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe variometer', () => {
+  it('enforces #5106 Alt+Shift+8 guards, capture Escape, landmark ping captions, a11y sync & idempotent stop()', () => {
+    const dom = createFakeDom();
+    const fake = createFakeAudioContext();
+    const viewHandlers = new Set<(m: Record<string, unknown>) => void>();
+    let now = 1_000;
+
+    const app = {
+      spec: { seed: 0x9999n, widthM: 1_000_000 },
+      sim: {
+        on(type: string, fn: (m: Record<string, unknown>) => void) {
+          if (type === 'view') {
+            viewHandlers.add(fn);
+            return () => viewHandlers.delete(fn);
+          }
+          return () => {};
+        },
+      },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 0, u: 0, h: 4 },
+        look: [-0.08, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 0, u: 0, h: 4 },
+        look: [-0.08, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachAudioCompass(app, {
+      win: dom.win as unknown as Window & Record<string, unknown>,
+      doc: dom.doc as unknown as Document,
+      storage: null,
+      context: fake.ctx,
+      nowMs: () => now,
+      resolveNearestLandmark: () => ({
+        label: 'Arch Cairn',
+        bearingRad: Math.PI / 2,
+        distanceM: 320,
+        s: 0,
+        u: 320,
+      }),
+    });
+
+    expect(dom.win[AUDIO_COMPASS_GLOBAL_KEY]).toBe(ctrl);
+    expect(dom.byId.has('aw-audio-compass-style')).toBe(true);
+    expect(ctrl.open).toBe(false);
+
+    // Hotkey guard matrix (`Alt+Shift+8`)
+    const baseKey = {
+      code: 'Digit8',
+      defaultPrevented: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 56,
+      altKey: true,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      target: null,
+      composedPath: () => [],
+    };
+    expect(shouldIgnoreAudioCompassHotkey(baseKey, dom.doc as unknown as Document)).toBe(false);
+    expect(
+      shouldIgnoreAudioCompassHotkey({ ...baseKey, altKey: false }, dom.doc as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreAudioCompassHotkey({ ...baseKey, ctrlKey: true }, dom.doc as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreAudioCompassHotkey(
+        { ...baseKey, isComposing: true },
+        dom.doc as unknown as Document,
+      ),
+    ).toBe(true);
+    dom.setClean(true);
+    expect(shouldIgnoreAudioCompassHotkey(baseKey, dom.doc as unknown as Document)).toBe(true);
+    dom.setClean(false);
+    dom.setModalOpen(true);
+    expect(shouldIgnoreAudioCompassHotkey(baseKey, dom.doc as unknown as Document)).toBe(true);
+    dom.setModalOpen(false);
+
+    // Alt+Shift+8 opens drawer; capture-phase Escape closes it cleanly.
+    expect(
+      dom.win.dispatchKey({ code: 'Digit8', altKey: true, shiftKey: true }).defaultPrevented,
+    ).toBe(true);
+    expect(ctrl.open).toBe(true);
+    const esc = dom.win.dispatchKey({ code: 'Escape' });
+    expect(esc.defaultPrevented).toBe(true);
+    expect(esc.stopped).toBe(true);
+    expect(ctrl.open).toBe(false);
+
+    // Cardinal crossing emits a caption cue; landmark ping emits stereo pan + polite announcement.
+    now += 200;
+    for (const fn of viewHandlers) {
+      fn({ pos: { ts0: 0, s: 0, u: 0, h: 4 }, look: [0.06, 0] });
+    }
+    expect(dom.docEvents.some((e) => e.type === AUDIO_CAPTIONS_CUE_EVENT)).toBe(true);
+
+    const pingRes = ctrl.pingNearestLandmark();
+    expect(pingRes.announcement).toContain('Arch Cairn');
+    expect(pingRes.announcement).toContain('320 metres');
+    expect(pingRes.pan).toBeGreaterThan(0.8);
+
+    // Switching to mono folds landmark pan to exact 0.
+    dom.emitDoc(AUDIO_A11Y_CHANGE_EVENT, {
+      monoAudio: true,
+      effectsGain: 0.8,
+      reducedMotion: true,
+    });
+    expect(ctrl.getStatus().mono).toBe(true);
+    expect(ctrl.getStatus().reducedMotion).toBe(true);
+    expect(ctrl.pingNearestLandmark().pan).toBe(0);
+
+    // Establish airborne baseline at h = 40 m, then climb smoothly at +5 m/s across 120 Hz (8 ms) ticks.
+    now += 6000;
+    for (const fn of viewHandlers) {
+      fn({ pos: { ts0: 0, s: 0, u: 0, h: 40 }, look: [0.06, 0] });
+    }
+    for (let i = 1; i <= 10; i++) {
+      now += 8;
+      for (const fn of viewHandlers) {
+        fn({ pos: { ts0: 0, s: 0, u: 0, h: 40 + i * 0.04 }, look: [0.06, 0] });
+      }
+    }
+    expect(ctrl.getStatus().vario.kind).toBe('climb');
+    expect(ctrl.getStatus().vario.pulseHz).toBe(0); // reducedMotion active
+
+    // Clean idempotent teardown removes DOM, <style>, listeners, and preserves shared ctx.
+    ctrl.stop();
+    ctrl.stop();
+    expect(dom.body.children).toHaveLength(0);
+    expect(dom.byId.has('aw-audio-compass-style')).toBe(false);
+    expect(dom.win[AUDIO_COMPASS_GLOBAL_KEY]).toBeUndefined();
+    expect(dom.winListenerCount('keydown')).toBe(0);
+    expect(fake.closeSpy).not.toHaveBeenCalled();
+  });
+});

@@ -27,6 +27,8 @@ import {
   createWorkerFrameCapture,
   type WorkerFrameCaptureHandle,
 } from '../postcard/worker-capture.ts';
+import { buildWebMcpWorldCatalog, describeWebMcpHabitat } from './habitat.ts';
+import { planWebMcpRoute, type WebMcpPlanRouteTarget } from './route-planner.ts';
 import { planAutopilotTrajectory, type ShadowWorldCache } from './shadow-world.ts';
 import {
   WEBMCP_CAPTURE_DEFAULT_DIM,
@@ -39,6 +41,7 @@ import {
   type WebMcpCapturePayload,
   type WebMcpLocomotionResponse,
   type WebMcpMoveResponse,
+  type WebMcpObserveSurroundingsResponse,
   type WebMcpProbeResponse,
   type WebMcpScoutResponse,
   type WebMcpToolDefinition,
@@ -145,8 +148,9 @@ export interface WebMcpToolBundle {
 }
 
 /**
- * Builds the 7 rate-limited, human-sovereignty-gated WebMCP tools wired directly to `app`,
- * `@arcward/sim`'s `agent-api`, `captureFrame`, `probeShaderDebug`, and `followPath`.
+ * Builds the 9 rate-limited, human-sovereignty-gated WebMCP tools wired directly to `app`,
+ * `@arcward/sim`'s `agent-api`, `@arcward/worldgen` generators/route-planner, `captureFrame`,
+ * `probeShaderDebug`, and `followPath`.
  */
 export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
   let lastObserveMs = Number.NEGATIVE_INFINITY;
@@ -284,7 +288,7 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
       name: 'arcward_observe_surroundings',
       title: 'Observe Surroundings',
       description:
-        'Returns structured explorer pose, ring environment (sun/time/weather/thermals), sorted nearby radar contacts (landmarks, cairns, echo-stones, explorers), and forward obstacle/stuck hints.',
+        "Returns structured explorer pose, ring environment (sun/time/weather/thermals), O'Neill cylinder / ring habitat geometry & local effective gravity g(h), sorted nearby radar contacts, and forward obstacle/stuck hints.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         type: 'object',
@@ -310,7 +314,11 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
             radiusM,
             maxItems,
           });
-          return okResult(res);
+          const enriched: WebMcpObserveSurroundingsResponse = {
+            ...res,
+            habitat: describeWebMcpHabitat(synced.spec, res.pose.pos),
+          };
+          return okResult(enriched);
         }),
     },
     {
@@ -662,6 +670,74 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const probe = await requestProbe(normX, normY);
           const payload: WebMcpProbeResponse = { probe };
           return okResult(payload);
+        }),
+    },
+    {
+      name: 'arcward_list_world_generators',
+      title: 'List World Generators & Habitat Presets',
+      description:
+        "Returns all registered pluggable @arcward/worldgen generators, curated Open Ringworld & O'Neill Cylinder Option A/B presets with physical parameters, and the currently loaded world summary.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      execute: () =>
+        runTool('arcward_list_world_generators', () => {
+          const limited = guardObserveRate('arcward_list_world_generators');
+          if (limited) return limited;
+          return okResult(buildWebMcpWorldCatalog(rt.app?.spec ?? null));
+        }),
+    },
+    {
+      name: 'arcward_plan_route',
+      title: 'Plan Deterministic Waypoint Route',
+      description:
+        "Computes a pure-CPU wrap-safe waypoint route over @arcward/worldgen with elevation profile, slope/boundary warnings, O'Neill window-strip checks, and recommended locomotion mode.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pos: {
+            type: 'object',
+            properties: {
+              ts0: { type: 'integer' },
+              s: { type: 'number' },
+              u: { type: 'number' },
+              h: { type: 'number' },
+            },
+            required: ['ts0', 's', 'u', 'h'],
+          },
+          bearingDeg: { type: 'number' },
+          distM: { type: 'number', minimum: 1, maximum: 10_000 },
+          steps: { type: 'integer', minimum: 4, maximum: 24 },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_plan_route', () => {
+          const limited = guardObserveRate('arcward_plan_route');
+          if (limited) return limited;
+          const synced = rt.shadow.sync(rt.app);
+          if (!synced) return errResult('Ringworld is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+          let target: WebMcpPlanRouteTarget | null = null;
+          const parsedPos = parseRingPos(safeArgs.pos);
+          if (parsedPos) {
+            target = { kind: 'pos', pos: parsedPos };
+          } else {
+            const bearingDeg = readFiniteNumber(safeArgs, 'bearingDeg');
+            const distM = readFiniteNumber(safeArgs, 'distM');
+            if (bearingDeg !== undefined && distM !== undefined && distM > 0) {
+              target = { kind: 'bearing', bearingDeg, distM };
+            }
+          }
+          if (!target) {
+            return errResult('Provide either { pos: { ts0, s, u, h } } or { bearingDeg, distM }.');
+          }
+          const steps = readFiniteNumber(safeArgs, 'steps') ?? 12;
+          return okResult(planWebMcpRoute(synced, target, steps));
         }),
     },
   ];
