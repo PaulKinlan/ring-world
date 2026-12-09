@@ -312,7 +312,7 @@ const panel: Panel = {
     let active = false;
     let styleAcquired = false;
     let items: readonly ToolDockItem[] = [];
-    let filtered: readonly ToolDockItem[] = [];
+    let renderedItems: ToolDockItem[] = [];
     let selectedIndex = 0;
 
     let openBtn: HTMLButtonElement | null = null;
@@ -365,26 +365,34 @@ const panel: Panel = {
     const renderList = () => {
       if (!listEl) return;
       const query = searchInput?.value ?? '';
-      filtered = filterToolDockItems(items, query);
+      const filtered = filterToolDockItems(items, query);
       if (filtered.length === 0) {
+        renderedItems = [];
         selectedIndex = 0;
         listEl.replaceChildren(
           h('p', { class: 'aw-tooldock-empty' }, 'No matching tools or actions.'),
         );
         return;
       }
-      selectedIndex = Math.max(0, Math.min(selectedIndex, filtered.length - 1));
-      const frag = doc.createDocumentFragment();
-      let flatIdx = 0;
+      const ordered: ToolDockItem[] = [];
+      const groups: Array<{ label: string; items: ToolDockItem[] }> = [];
       for (const cat of TOOL_DOCK_CATEGORIES) {
         const groupItems = filtered.filter((item) => item.category === cat.id);
         if (groupItems.length === 0) continue;
+        groups.push({ label: cat.label, items: groupItems });
+        for (const item of groupItems) ordered.push(item);
+      }
+      renderedItems = ordered;
+      selectedIndex = Math.max(0, Math.min(selectedIndex, renderedItems.length - 1));
+      const frag = doc.createDocumentFragment();
+      let flatIdx = 0;
+      for (const grp of groups) {
         const group = h(
           'div',
-          { class: 'aw-tooldock-group', role: 'group', 'aria-label': cat.label },
-          h('h3', { class: 'aw-tooldock-group-title' }, cat.label),
+          { class: 'aw-tooldock-group', role: 'group', 'aria-label': grp.label },
+          h('h3', { class: 'aw-tooldock-group-title' }, grp.label),
         );
-        for (const item of groupItems) {
+        for (const item of grp.items) {
           const idx = flatIdx++;
           const metaChildren: Node[] = [];
           if (item.shortcut) {
@@ -482,17 +490,17 @@ const panel: Panel = {
       });
       searchInput.addEventListener('keydown', (e) => {
         if (destroyed) return;
-        if (e.key === 'ArrowDown' && filtered.length > 0) {
+        if (e.key === 'ArrowDown' && renderedItems.length > 0) {
           e.preventDefault();
-          selectedIndex = (selectedIndex + 1) % filtered.length;
+          selectedIndex = (selectedIndex + 1) % renderedItems.length;
           renderList();
-        } else if (e.key === 'ArrowUp' && filtered.length > 0) {
+        } else if (e.key === 'ArrowUp' && renderedItems.length > 0) {
           e.preventDefault();
-          selectedIndex = (selectedIndex - 1 + filtered.length) % filtered.length;
+          selectedIndex = (selectedIndex - 1 + renderedItems.length) % renderedItems.length;
           renderList();
-        } else if (e.key === 'Enter' && filtered.length > 0) {
+        } else if (e.key === 'Enter' && renderedItems.length > 0) {
           e.preventDefault();
-          const chosen = filtered[selectedIndex] ?? filtered[0];
+          const chosen = renderedItems[selectedIndex] ?? renderedItems[0];
           if (chosen) invokeItem(chosen);
         }
       });

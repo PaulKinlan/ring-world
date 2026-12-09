@@ -101,15 +101,43 @@ describe('tool-dock panel', () => {
     ) as HTMLInputElement;
     expect(document.activeElement).toBe(search);
 
-    // Filter to Cairns and invoke via Enter -> closes dialog and dispatches TOOL_DOCK_ACTION_EVENT.
+    // Unfiltered mixed-category ordering + ArrowDown/Enter + filtered Enter invocation.
     const actions: ToolDockActionDetail[] = [];
     const onAction = (e: Event) => actions.push((e as CustomEvent<ToolDockActionDetail>).detail);
     document.addEventListener(TOOL_DOCK_ACTION_EVENT, onAction);
     try {
-      search.value = 'cairn';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-      expect(dialog.querySelectorAll('.aw-tooldock-item')).toHaveLength(1);
+      // Photo Mode ('craft') is input index 0, Signal Cairns ('build') renders visually FIRST ->
+      // visual row 0 data-selected="true" and Enter MUST both invoke 'cairns'!
+      expect(
+        dialog.querySelector<HTMLButtonElement>('.aw-tooldock-item[data-selected="true"]')?.dataset
+          .toolId,
+      ).toBe('cairns');
+      search.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(dialog.open).toBe(false);
+      expect(actions).toEqual([{ id: 'cairns', flag: 'cairns', active: false }]);
 
+      // Re-open, press ArrowDown -> visual row 1 ('photo-mode'), Enter invokes 'photo-mode'.
+      openBtn.click();
+      expect(dialog.open).toBe(true);
+      search.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowDown',
+          code: 'ArrowDown',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(
+        dialog.querySelector<HTMLButtonElement>('.aw-tooldock-item[data-selected="true"]')?.dataset
+          .toolId,
+      ).toBe('photo-mode');
       search.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'Enter',
@@ -120,7 +148,10 @@ describe('tool-dock panel', () => {
       );
       expect(dialog.open).toBe(false);
       expect(document.activeElement).toBe(openBtn);
-      expect(actions).toEqual([{ id: 'cairns', flag: 'cairns', active: false }]);
+      expect(actions).toEqual([
+        { id: 'cairns', flag: 'cairns', active: false },
+        { id: 'photo-mode', flag: 'photo-mode', active: true },
+      ]);
     } finally {
       document.removeEventListener(TOOL_DOCK_ACTION_EVENT, onAction);
     }
