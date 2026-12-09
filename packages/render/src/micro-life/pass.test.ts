@@ -2,9 +2,10 @@ import type { FrameContext } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { MicroLifePass } from './pass.ts';
+import { MICRO_LIFE_SHADER_WGSL, MicroLifePass } from './pass.ts';
 
 function makeMockDevice(opts: { throwOnPipeline?: boolean } = {}) {
+  const createdBuffers: string[] = [];
   const destroyedBuffers: string[] = [];
   const bindGroupBufferIds: number[] = [];
   const bindGroupDepthViews: unknown[] = [];
@@ -18,6 +19,7 @@ function makeMockDevice(opts: { throwOnPipeline?: boolean } = {}) {
     createBuffer(desc: { label?: string }) {
       const id = ++bufferId;
       const label = `${desc.label ?? 'buf'}-${id}`;
+      createdBuffers.push(label);
       return {
         __id: id,
         destroy: () => destroyedBuffers.push(label),
@@ -37,7 +39,7 @@ function makeMockDevice(opts: { throwOnPipeline?: boolean } = {}) {
     },
   } as unknown as GPUDevice;
 
-  return { device, destroyedBuffers, bindGroupBufferIds, bindGroupDepthViews };
+  return { device, createdBuffers, destroyedBuffers, bindGroupBufferIds, bindGroupDepthViews };
 }
 
 describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
@@ -110,10 +112,11 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     expect(mock.bindGroupBufferIds).toEqual([1, 1, 2]);
     expect(mock.bindGroupDepthViews).toEqual([depthView1, depthView2, depthView2]);
 
-    // Pipeline creation error must destroy the newly allocated paramsBuffer without leaking.
+    // Pipeline creation error must fail before allocating any paramsBuffer (0 VRAM leaked).
     const failing = makeMockDevice({ throwOnPipeline: true });
     await expect(pass.init(failing.device, ring)).rejects.toThrow('pipeline failed');
-    expect(failing.destroyedBuffers).toEqual(['micro-life-uniforms-1']);
+    expect(failing.createdBuffers).toEqual([]);
+    expect(failing.destroyedBuffers).toEqual([]);
     pass.destroy();
   });
 
@@ -300,17 +303,18 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     const ring = debugRing();
     const pass = new MicroLifePass();
 
-    // 1. Stale async pipeline compilation destroyed mid-flight releases its paramsBuffer cleanly.
+    // 1. Stale async pipeline compilation destroyed mid-flight allocates zero paramsBuffers.
     let resolveStale!: (p: GPURenderPipeline) => void;
-    const staleDestroyed: string[] = [];
+    const staleCreated: string[] = [];
     const asyncDevice = {
       queue: { writeBuffer() {} },
       createShaderModule: () => ({}),
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createBuffer(desc: { label?: string }) {
+        staleCreated.push(desc.label ?? 'buf');
         return {
-          destroy: () => staleDestroyed.push(desc.label ?? 'buf'),
+          destroy: () => {},
         };
       },
       createRenderPipelineAsync() {
@@ -325,7 +329,7 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     pass.destroy();
     resolveStale({} as GPURenderPipeline);
     await pendingInit;
-    expect(staleDestroyed).toEqual(['micro-life-uniforms']);
+    expect(staleCreated).toEqual([]);
 
     // 2. Coalesced sharedColorPass uses targets.internalWidth/Height instead of output ctx.width/Height.
     const mock = makeMockDevice();
@@ -399,6 +403,61 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     expect(ended).toBe(1);
     const att = Array.from(lastDesc?.colorAttachments ?? [])[0];
     expect(att?.view).toBeUndefined();
+
+    // 4. Partial/invalid `targets` falls back to ctx.width/ctx.height, and beginRenderPass throw clears #colorAttachment.view (#1608).
+    sharedCalls.length = 0;
+    pass.encode({
+      device: mock.device,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      ring,
+      origin: { absS: 0, u: 0, h: 10 },
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      timeS: 10,
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0 },
+      encoder: {} as GPUCommandEncoder,
+      targets: {
+        internalWidth: Number.NaN,
+        internalHeight: 0,
+      } as unknown as HifiFrameContext['targets'],
+      sharedColorPass: { encoder: sharedPass, hasDepth: false },
+    } as unknown as HifiFrameContext);
+    expect(sharedCalls).toEqual(['viewport:0,0,1920,1080', 'scissor:0,0,1920,1080']);
+
+    let throwDesc: GPURenderPassDescriptor | undefined;
+    expect(() =>
+      pass.encode({
+        device: mock.device,
+        frameUniforms: {} as GPUBuffer,
+        colorView: { tag: 'color-throw' } as unknown as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        ring,
+        origin: { absS: 0, u: 0, h: 10 },
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0 },
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            throwDesc = desc;
+            throw new Error('simulated beginRenderPass throw');
+          },
+        } as unknown as GPUCommandEncoder,
+      } as unknown as FrameContext),
+    ).toThrow(/simulated beginRenderPass throw/);
+    const throwAtt = Array.from(throwDesc?.colorAttachments ?? [])[0];
+    expect(throwAtt?.view).toBeUndefined();
+
+    // 5. WGSL guards box divisors, singular centerClip.w, and empty depthDims (#1608).
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('max(ml.box.x, 1e-4)');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('max(ml.box.y, 1e-4)');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('centerClip.w <= 1e-6');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('depthDims.x > 0 && depthDims.y > 0');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
 
     pass.destroy();
   });

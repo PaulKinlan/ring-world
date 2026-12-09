@@ -366,4 +366,43 @@ describe('thermals/boot (Node)', () => {
     expect(repairListeners.size).toBe(0);
     expect(viewListeners.size).toBe(0);
   });
+
+  it('supports progressiveInit without blocking synchronous attach and cleans up cleanly on stop (#1578)', async () => {
+    const spec = ringSpecFromName('kulnon-berosrus', { ringClass: 'small' }).spec;
+    const doc = new FakeEventBus();
+    const win = new EventTarget();
+    const dispatched: RingThermalsHudDetail[] = [];
+    doc.addEventListener(RING_THERMALS_EVENT, (ev) => {
+      dispatched.push((ev as CustomEvent<RingThermalsHudDetail>).detail);
+    });
+
+    const app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 100, u: 0, h: 12 }, look: [0, 0] }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+      }),
+      onRingChange: () => () => {},
+    };
+
+    const ctrl = attachRingThermals(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      intervalMs: 500,
+      progressiveInit: true,
+    });
+
+    // Synchronous attach emits initial sample immediately without waiting for progressive column warm-up.
+    expect(dispatched.length).toBe(1);
+    expect(dispatched[0]?.active).toBe(true);
+
+    // Stopping mid-warmup cancels queued column scans cleanly without throwing or dispatching extra events.
+    ctrl.stop();
+    const countAfterStop = dispatched.length;
+    await new Promise((r) => setTimeout(r, 25));
+    expect(dispatched.length).toBe(countAfterStop);
+  });
 });

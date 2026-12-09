@@ -25,6 +25,7 @@ import {
   safeRatio,
   writeLocalSunDir,
 } from './sanitize.ts';
+import { evalSquaresLightWasmInto } from './wasm/runtime.ts';
 
 /** Length of one local day-night cycle in seconds: one plate passes per day. */
 export function squaresDayLengthS(plates: ShadowPlates): number {
@@ -105,8 +106,8 @@ export function squaresDuskDurationS(spec: RingSpec, plates: ShadowPlates): numb
   return omegaP > 0 ? safeRatio(2 * phiEdge, omegaP, 0) : 0;
 }
 
-/** Evaluates shadow-squares light into `out` without allocating. */
-export function squaresLightInto(
+/** Pure TypeScript fallback evaluator for Scheme A shadow-squares lighting (#1599). */
+export function squaresLightIntoTs(
   spec: RingSpec,
   plates: ShadowPlates,
   sNorm: number,
@@ -139,6 +140,21 @@ export function squaresLightInto(
   out.sunVisible = sunVisible;
   out.skyLight = skyLight;
   return out;
+}
+
+/** Evaluates shadow-squares light into `out` without allocating. */
+export function squaresLightInto(
+  spec: RingSpec,
+  plates: ShadowPlates,
+  sNorm: number,
+  u: number,
+  timeS: number,
+  out: LightSample,
+): LightSample {
+  if (evalSquaresLightWasmInto(spec, sNorm, u, timeS, out.sunDirLocal, out)) {
+    return out;
+  }
+  return squaresLightIntoTs(spec, plates, sNorm, u, timeS, out);
 }
 
 /** Packs shadow-squares light parameters into the 16-float uniform block. */

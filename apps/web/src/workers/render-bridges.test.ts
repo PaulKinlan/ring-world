@@ -1,0 +1,56 @@
+import type { RenderPass, WorkerScope } from '@arcward/core';
+import type { RenderWorkerHooks } from '@arcward/render';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  collectRenderWorkerBridgeAttachers,
+  composeRenderWorkerBridges,
+} from './render-bridges.ts';
+
+describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () => {
+  it('discovers all existing ../*/render-bridge.ts adapters with zero missing hooks', () => {
+    const attachers = collectRenderWorkerBridgeAttachers();
+    // Covers caves-lighting, fauna, system-space, transit, world-markings (+ any future bridges).
+    expect(attachers.length).toBeGreaterThanOrEqual(5);
+    for (const fn of attachers) {
+      expect(typeof fn).toBe('function');
+    }
+  });
+
+  it('rejects malformed render-bridge modules missing an attach*RenderBridge export', () => {
+    expect(() =>
+      collectRenderWorkerBridgeAttachers({
+        '../broken/render-bridge.ts': { unrelatedHelper: () => {} },
+      }),
+    ).toThrow(/attachRenderBridge/);
+  });
+
+  it('composes discovered bridges atop baseHooks preserving onInit, onRing, and onPasses', () => {
+    const events: string[] = [];
+    const scopeListeners: EventListener[] = [];
+    const scope = {
+      addEventListener(_type: string, fn: EventListener) {
+        scopeListeners.push(fn);
+      },
+    } as unknown as Pick<WorkerScope, 'addEventListener'>;
+
+    const baseHooks: RenderWorkerHooks = {
+      onInit: vi.fn(() => events.push('base:init')),
+      onRing: vi.fn(() => events.push('base:ring')),
+      onPasses: vi.fn(() => events.push('base:passes')),
+    };
+
+    const composed = composeRenderWorkerBridges(scope, baseHooks);
+    expect(scopeListeners.length).toBeGreaterThanOrEqual(4);
+
+    const { spec } = ringSpecFromName('bridge-glob-test', { ringClass: 'small' });
+    composed.onInit?.({} as Parameters<NonNullable<RenderWorkerHooks['onInit']>>[0]);
+    composed.onRing?.(spec);
+    composed.onPasses?.([] as readonly RenderPass[], spec);
+
+    expect(events).toEqual(['base:init', 'base:ring', 'base:passes']);
+    expect(baseHooks.onInit).toHaveBeenCalledTimes(1);
+    expect(baseHooks.onRing).toHaveBeenCalledTimes(1);
+    expect(baseHooks.onPasses).toHaveBeenCalledTimes(1);
+  });
+});

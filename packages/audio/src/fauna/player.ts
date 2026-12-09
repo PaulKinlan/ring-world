@@ -134,6 +134,7 @@ export function createFaunaAudioController(
   let output: GainNode | null = null;
   let outputConnected = false;
   let node: AudioWorkletNode | null = null;
+  let startGen = 0;
   let workletLoading = false;
   let workletFailed = false;
   let startedAudio = false;
@@ -209,11 +210,13 @@ export function createFaunaAudioController(
   };
 
   const teardownWorklet = (sendStop: boolean): void => {
+    startGen++;
     if (timer !== undefined) {
       clearInterval(timer);
       timer = undefined;
     }
     pending.length = 0;
+    hasSent = false;
     const cur = node;
     node = null;
     workletLoading = false;
@@ -284,6 +287,7 @@ export function createFaunaAudioController(
     const out = ensureOutput(c);
     if (!out) return;
 
+    const gen = ++startGen;
     workletLoading = true;
     startedAudio = true;
 
@@ -295,7 +299,7 @@ export function createFaunaAudioController(
 
     const startup = (async () => {
       await c.audioWorklet.addModule(workletUrl);
-      if (disposed || workletFailed) return;
+      if (disposed || workletFailed || gen !== startGen) return;
       const processorOptions: FaunaWorkletOptions = {
         seed,
         initialParams: { ...current },
@@ -306,7 +310,7 @@ export function createFaunaAudioController(
         outputChannelCount: [2],
         processorOptions,
       });
-      if (disposed || workletFailed) {
+      if (disposed || workletFailed || gen !== startGen) {
         safeTeardownWorklet(workletNode, out, false, true);
         return;
       }
@@ -324,7 +328,7 @@ export function createFaunaAudioController(
       };
 
       workletNode.onprocessorerror = () => {
-        if (workletFailed || disposed) return;
+        if (workletFailed || disposed || gen !== startGen) return;
         workletFailed = true;
         teardownWorklet(true);
         obs.error(new Error('fauna audio processor error'));
@@ -362,7 +366,7 @@ export function createFaunaAudioController(
     })();
 
     readyPromise = startup.catch((err: unknown) => {
-      if (!workletFailed && !disposed) {
+      if (!workletFailed && !disposed && gen === startGen) {
         workletFailed = true;
         teardownWorklet(node !== null);
         obs.error(err, { where: 'audio.fauna.start' });
@@ -477,10 +481,11 @@ export function createFaunaAudioController(
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
       if (output && audioCtx && audioCtx.state !== 'closed') {
+        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
         try {
-          output.gain.setTargetAtTime(masterVolume, audioCtx.currentTime, 0.04);
+          output.gain.setTargetAtTime(masterVolume, t, 0.04);
         } catch {
-          // Ignore immutable or closed AudioParam errors.
+          output.gain.value = masterVolume;
         }
       }
     },

@@ -730,4 +730,13 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       expect(mockRetire.liveBuffers.size).toBe(0);
     });
   });
+
+  it('keeps steep-wall triplanar, layer pruning, and distance-taper guards intact in terrain-material.wgsl (#1579)', () => {
+    expect(TERRAIN_MATERIAL_WGSL).toContain('sampleMacroHr: bool');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('if (sampleMacroHr && !useFine)');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('triWeights.x > 0.06');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('min(surfaceMat.distances.y, 220.0)');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('min(surfaceMat.distances.w, 520.0)');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('let domCutoff = maxTop - 1e-6;');
+  });
 });
