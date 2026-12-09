@@ -16,6 +16,8 @@ override W_IS_HERO: bool = true;
 override W_HAS_EMISSIVE: bool = true;
 override W_HAS_SCENE_COPY: bool = true;
 override W_HAS_REFL: bool = true;
+override W_CAN_FLY: bool = true;
+override W_HAS_MICRO: bool = true;
 
 // Replaced with `enable f16;` + f16 aliases in WaterPass when `shader-f16` is supported.
 alias wf16 = f32;
@@ -432,7 +434,7 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32, kindIdFs: u32, flyFactor: f32) ->
   var foamNoise = wf16(0.5);
   var hasMicro = false;
 
-  if (distM < 110.0) {
+  if (W_HAS_MICRO && distM < 110.0) {
     let distFade = wf16(1.0 - smoothstep(28.0, 110.0, distM));
     let isHero = W_IS_HERO && (water.tuning.z > 0.5);
     let cycleS = max(0.5, water.flowAndDepth.x);
@@ -502,10 +504,11 @@ fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
   let timeS = water.emissiveAndTime.w;
   let windVel = frame.wind.xy * 0.12 + vec2<f32>(0.22, 0.14);
   let effFlow = select(windVel, flow, speed > 0.05);
-  let distM = sqrt(distSq);
+  let invDist = inverseSqrt(max(distSq, 1e-8));
+  let distM = distSq * invDist;
   var nXY = wvec2(in.worldNormal.xy);
 
-  if (distSq < 12100.0) {
+  if (W_HAS_MICRO && distSq < 12100.0) {
     let distFade = wf16(1.0 - smoothstep(28.0, 110.0, distM));
     // Keep prepass reflection normals smooth across calm inland ponds so 8-bit octahedral
     // quantization in waterSurface does not scatter quarter-res SSR rays into a crosshatch.
@@ -533,7 +536,7 @@ fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
     let gB = wvec2(tB.gb) * wf16(WATER_RIPPLE_SCALE) - wf16(WATER_RIPPLE_BIAS);
     let grB = wvec2(gB.x + gB.y, -gB.x + gB.y) * wf16(0.70710678);
     let kindScale = waveKindScaleW(u32(max(round(in.worldCoordInfo.w), 0.0)));
-    let prepassFly = smoothstep(40.0, 320.0, max(-in.camRelAndAct.z, 0.0));
+    let prepassFly = select(0.0, smoothstep(40.0, 320.0, max(-in.camRelAndAct.z, 0.0)), W_CAN_FLY);
     let macroAmp = wf16(in.camRelAndAct.w * (0.08 + 0.16 * kindScale) * (1.0 + 0.45 * prepassFly)) * macroFade;
     nXY -= grB * macroAmp;
   }
@@ -591,49 +594,29 @@ fn sampleSmoothWaterReflection(
   roughness: f32,
   invSize: vec2<f32>,
 ) -> vec3<f32> {
-  let c0 = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
   let d = invSize * 1.25;
-  let s0 = textureSampleLevel(
-    reflectionTex,
-    reflectionSampler,
-    clamp(c0 + vec2<f32>(-d.x, -d.y), vec2<f32>(0.0), vec2<f32>(1.0)),
-    0.0,
-  );
-  let s1 = textureSampleLevel(
-    reflectionTex,
-    reflectionSampler,
-    clamp(c0 + vec2<f32>(d.x, -d.y), vec2<f32>(0.0), vec2<f32>(1.0)),
-    0.0,
-  );
-  let s2 = textureSampleLevel(
-    reflectionTex,
-    reflectionSampler,
-    clamp(c0 + vec2<f32>(-d.x, d.y), vec2<f32>(0.0), vec2<f32>(1.0)),
-    0.0,
-  );
-  let s3 = textureSampleLevel(
-    reflectionTex,
-    reflectionSampler,
-    clamp(c0 + vec2<f32>(d.x, d.y), vec2<f32>(0.0), vec2<f32>(1.0)),
-    0.0,
-  );
-  let w0 = select(0.0, 1.0, s0.r + s0.g + s0.b + s0.a > 1e-4);
-  let w1 = select(0.0, 1.0, s1.r + s1.g + s1.b + s1.a > 1e-4);
-  let w2 = select(0.0, 1.0, s2.r + s2.g + s2.b + s2.a > 1e-4);
-  let w3 = select(0.0, 1.0, s3.r + s3.g + s3.b + s3.a > 1e-4);
+  let s0 = wvec4(textureSampleLevel(reflectionTex, reflectionSampler, uv + vec2<f32>(-d.x, -d.y), 0.0));
+  let s1 = wvec4(textureSampleLevel(reflectionTex, reflectionSampler, uv + vec2<f32>(d.x, -d.y), 0.0));
+  let s2 = wvec4(textureSampleLevel(reflectionTex, reflectionSampler, uv + vec2<f32>(-d.x, d.y), 0.0));
+  let s3 = wvec4(textureSampleLevel(reflectionTex, reflectionSampler, uv + vec2<f32>(d.x, d.y), 0.0));
+  let ones = wvec4(wf16(1.0));
+  let w0 = select(wf16(0.0), wf16(1.0), dot(s0, ones) > wf16(1e-4));
+  let w1 = select(wf16(0.0), wf16(1.0), dot(s1, ones) > wf16(1e-4));
+  let w2 = select(wf16(0.0), wf16(1.0), dot(s2, ones) > wf16(1e-4));
+  let w3 = select(wf16(0.0), wf16(1.0), dot(s3, ones) > wf16(1e-4));
   let wSum = w0 + w1 + w2 + w3;
-  if (wSum <= 0.5) {
-    return reflectionAt(c0, reflectDir, roughness);
+  if (wSum <= wf16(0.5)) {
+    return sampleReflectionProbe(reflectDir, roughness);
   }
   let ssr = (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3) / wSum;
   let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
-  let inBounds = 1.0 - smoothstep(0.92, 1.0, edge);
-  let weight = clamp(ssr.a, 0.0, 1.0) * inBounds;
-  if (weight >= 0.999) {
-    return ssr.rgb;
+  let inBounds = wf16(1.0 - smoothstep(0.92, 1.0, edge));
+  let weight = clamp(ssr.a, wf16(0.0), wf16(1.0)) * inBounds;
+  if (weight >= wf16(0.999)) {
+    return vec3<f32>(ssr.rgb);
   }
-  let probe = sampleReflectionProbe(reflectDir, roughness);
-  return mix(probe, ssr.rgb, weight);
+  let probe = wvec3(sampleReflectionProbe(reflectDir, roughness));
+  return vec3<f32>(mix(probe, ssr.rgb, weight));
 }
 
 @fragment
@@ -681,7 +664,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // ground/shoreline views remain 100% bit-exact while flying (300–1,500 m AGL) unlocks full
   // multi-scale swells, shallow-turquoise -> deep-cobalt bathymetry, glint sparkle, and whitecaps.
   let camAboveWater = max(-camRelPos.z, 0.0);
-  let flyFactor = smoothstep(40.0, 320.0, camAboveWater);
+  let flyFactor = select(0.0, smoothstep(40.0, 320.0, camAboveWater), W_CAN_FLY);
   let detail = evaluateSurfaceDetail(in, distM, kindIdFs, flyFactor);
   let N = detail.xyz;
   let foamNoise = detail.w;
@@ -720,8 +703,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (flyFactor > 0.001) {
     // High-altitude bathymetric absorption gradient: luminous shallow-turquoise shelves
     // transitioning smoothly into rich deep-cobalt basins & open ocean (zero extra fetches).
-    let shallowShelf = smoothstep(0.25, 2.2, depthM) * (1.0 - smoothstep(4.5, 16.0, depthM));
-    deepBasin = smoothstep(5.5, 34.0, depthM);
+    let d16 = wf16(min(depthM, 64.0));
+    let shallowShelf = f32(
+      smoothstep(wf16(0.25), wf16(2.2), d16) * (wf16(1.0) - smoothstep(wf16(4.5), wf16(16.0), d16)),
+    );
+    deepBasin = f32(smoothstep(wf16(5.5), wf16(34.0), d16));
     let shelfTint = mix(
       wvec3(wf16(1.0)),
       wvec3(wf16(0.58), wf16(1.36), wf16(1.30)),
@@ -805,34 +791,34 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // on calm inland ponds while preserving scalloped, broken coastal surf on open seas.
     let wc = in.worldCoordInfo.xy;
     let tShore = water.emissiveAndTime.w;
-    let shorePatch = textureSampleLevel(
+    let shorePatch = wf16(textureSampleLevel(
       rippleTex,
       rippleSampler,
       wc * (1.0 / 24.0) - vec2<f32>(tShore * 0.012, tShore * 0.008),
       1.0,
-    ).r;
-    let shoreLace = textureSampleLevel(
+    ).r);
+    let shoreLace = wf16(textureSampleLevel(
       rippleTex,
       rippleSampler,
       vec2<f32>(wc.x * 0.8 - wc.y * 0.6, wc.x * 0.6 + wc.y * 0.8) * (1.0 / 9.0) +
         vec2<f32>(tShore * 0.025, -tShore * 0.018),
       0.5,
-    ).r;
-    let organic = f32(foamNoise) * 0.42 + shoreLace * 0.38 + shorePatch * 0.20;
-    let warpedDepth = depthM / max(0.35, 0.55 + shorePatch * 0.90);
+    ).r);
+    let organic = foamNoise * wf16(0.42) + shoreLace * wf16(0.38) + shorePatch * wf16(0.20);
+    let warpedDepth = depthM / max(0.35, 0.55 + f32(shorePatch) * 0.90);
     let innerFade = smoothstep(0.015, 0.12, depthM);
-    let shoreBand = (1.0 - smoothstep(0.04, shoreMaxDepth, warpedDepth)) * innerFade;
-    let shorePulse = 0.09 * sin(tShore * 1.9 - warpedDepth * 6.5 + shorePatch * 4.2);
-    let farFoamFade = select(1.0, 1.0 - 0.35 * smoothstep(240.0, 2200.0, distM), kindIdFs == 1u);
-    let foamLo = select(0.46, mix(0.34, 0.44, smoothstep(120.0, 600.0, distM)), kindIdFs == 1u);
-    let foamHi = select(0.84, 0.78, kindIdFs == 1u);
-    let shoreWave = smoothstep(foamLo, foamHi, organic + shoreBand * 0.22 + shorePulse);
+    let shoreBand = wf16((1.0 - smoothstep(0.04, shoreMaxDepth, warpedDepth)) * innerFade);
+    let shorePulse = wf16(0.09 * sin(tShore * 1.9 - warpedDepth * 6.5 + f32(shorePatch) * 4.2));
+    let farFoamFade = wf16(select(1.0, 1.0 - 0.35 * smoothstep(240.0, 2200.0, distM), kindIdFs == 1u));
+    let foamLo = wf16(select(0.46, mix(0.34, 0.44, smoothstep(120.0, 600.0, distM)), kindIdFs == 1u));
+    let foamHi = wf16(select(0.84, 0.78, kindIdFs == 1u));
+    let shoreWave = smoothstep(foamLo, foamHi, organic + shoreBand * wf16(0.22) + shorePulse);
     let patchGate = select(
-      smoothstep(0.30, 0.76, shorePatch * 0.70 + shoreLace * 0.30),
-      0.35 + 0.65 * smoothstep(0.18, 0.65, shorePatch),
+      smoothstep(wf16(0.30), wf16(0.76), shorePatch * wf16(0.70) + shoreLace * wf16(0.30)),
+      wf16(0.35) + wf16(0.65) * smoothstep(wf16(0.18), wf16(0.65), shorePatch),
       kindIdFs == 1u,
     );
-    foam = wf16(shoreBand * shoreWave * patchGate * shoreKindGain * farFoamFade);
+    foam = shoreBand * shoreWave * patchGate * wf16(shoreKindGain) * farFoamFade;
   }
   if (max(max(speedMask, rapidsBoost), max(dropMask, crestMask)) > wf16(0.001)) {
     var dynamicFoam = wf16(0.0);
@@ -872,12 +858,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let o2 = oneMinusV * oneMinusV;
   // Near the 0..0.26 m bank contact edge, the rising shore occludes the grazing horizon sky probe
   // so shallow edges blend smoothly into the bank instead of flashing a 1-px sky-probe hairline.
-  let shoreHorizonOcc = smoothstep(0.02, 0.26, depthM);
-  let fresnelAlt = mix(1.0, 0.78, flyFactor * deepBasin * smoothstep(0.18, 0.65, f32(ndotv)));
+  let shoreHorizonOcc = smoothstep(wf16(0.02), wf16(0.26), wf16(min(depthM, 1.0)));
+  let fresnelAlt = mix(wf16(1.0), wf16(0.78), wf16(flyFactor * deepBasin) * smoothstep(wf16(0.18), wf16(0.65), ndotv));
   let fresnel =
     (wf16(0.02) + wf16(0.98) * o2 * o2 * oneMinusV) *
     (wf16(1.0) - foam * wf16(0.85)) *
-    wf16(mix(0.18, 1.0, shoreHorizonOcc) * fresnelAlt);
+    mix(wf16(0.18), wf16(1.0), shoreHorizonOcc) * fresnelAlt;
 
   var surfaceCol = underCol;
   if (foam < wf16(0.995)) {
@@ -927,9 +913,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           let spA2 = spA * spA;
           let spDenom = ndoth * ndoth * (spA2 - 1.0) + 1.0;
           let spD = (spA2 * 0.318309886) / (spDenom * spDenom);
-          let grazing = smoothstep(0.08, 0.78, 1.0 - f32(ndotv));
-          let facetGate = 0.25 + 1.15 * smoothstep(0.50, 0.86, f32(foamNoise));
-          let sparkle = min(spD * f32(fresnel * ndotl) * grazing * facetGate * flyFactor * 0.32, 14.0);
+          let grazing = smoothstep(wf16(0.08), wf16(0.78), wf16(1.0) - ndotv);
+          let facetGate = wf16(0.25) + wf16(1.15) * smoothstep(wf16(0.50), wf16(0.86), foamNoise);
+          let sparkle = min(spD * f32(fresnel * ndotl * grazing * facetGate) * flyFactor * 0.32, 14.0);
           glintF = min(glintF + sparkle, 20.0);
         }
         let glint = wf16(glintF);
