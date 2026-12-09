@@ -7,6 +7,20 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  createOceanDolphinsWasmViews,
+  isOceanDolphinsTsFallbackForced,
+  OCEAN_DOLPHINS_PROPS_STRIDE,
+  type OceanDolphinsWasmViews,
+  OD_F32_ARC_H,
+  OD_F32_BODY_LEN,
+  OD_F32_CYCLE_HZ,
+  OD_F32_DIR_S,
+  OD_F32_DIR_U,
+  OD_F32_FACING,
+  OD_F32_LEAP_SPAN,
+  OD_F32_PHASE,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating breaching coastal dolphin pods & sunlit silver splash arcs. */
 export const OCEAN_DOLPHINS_FLAG = 'ocean-dolphins';
@@ -173,26 +187,6 @@ export function oceanDolphinsSkipReason(
   return 'none';
 }
 
-interface CachedDolphinAnchor {
-  absS: number;
-  u: number;
-  /** Pod travel direction unit vector `(dirS, dirU)`. */
-  dirS: number;
-  dirU: number;
-  /** Maximum parabolic breach apex height (`2.2..4.5 m`). */
-  arcHeightM: number;
-  /** Horizontal leap span (`7..12 m`). */
-  leapSpanM: number;
-  /** Body length scale (`2.8..4.0 m`). */
-  bodyLenM: number;
-  /** Periodic leap cadence (cycles/s, ~0.18..0.28 Hz -> 3.5..5.5 s per cycle). */
-  cycleHz: number;
-  /** Deterministic staggered leap phase `[0, 1)`. */
-  phase: number;
-  /** Facing flip (`+1` or `-1` left/right in screen projection). */
-  facing: number;
-}
-
 export interface PackOceanDolphinsResult {
   readonly visibleCount: number;
   readonly cacheHit: boolean;
@@ -205,7 +199,7 @@ export interface MutablePackOceanDolphinsResult {
 
 export interface OceanDolphinsScratch {
   readonly packed: Float32Array;
-  readonly anchors: CachedDolphinAnchor[];
+  readonly wasmViews: OceanDolphinsWasmViews;
   readonly result: MutablePackOceanDolphinsResult;
   anchorCount: number;
   cacheValid: boolean;
@@ -222,24 +216,10 @@ export interface OceanDolphinsScratch {
 }
 
 export function createOceanDolphinsScratch(): OceanDolphinsScratch {
-  const anchors: CachedDolphinAnchor[] = [];
-  for (let i = 0; i < OCEAN_DOLPHINS_MAX_INSTANCES; i++) {
-    anchors.push({
-      absS: 0,
-      u: 0,
-      dirS: 1,
-      dirU: 0,
-      arcHeightM: 3.4,
-      leapSpanM: 9.5,
-      bodyLenM: 3.4,
-      cycleHz: 0.22,
-      phase: 0,
-      facing: 1,
-    });
-  }
+  const wasmViews = createOceanDolphinsWasmViews();
   return {
-    packed: new Float32Array(OCEAN_DOLPHINS_MAX_INSTANCES * OCEAN_DOLPHINS_INSTANCE_FLOATS),
-    anchors,
+    packed: wasmViews.packed,
+    wasmViews,
     result: { visibleCount: 0, cacheHit: false },
     anchorCount: 0,
     cacheValid: false,
@@ -254,6 +234,68 @@ export function createOceanDolphinsScratch(): OceanDolphinsScratch {
     cacheSampler: null,
     cacheMaxInstances: 0,
   };
+}
+
+function evalDolphinPodTs(
+  v: OceanDolphinsWasmViews,
+  seedKey: bigint,
+  keepThreshold: number,
+  cellS: number,
+  cellU: number,
+  centerS: number,
+  centerU: number,
+  circ: number,
+): number {
+  const baseHash = mix64(
+    seedKey ^
+      (BigInt(cellS) * 0x9e3779b185ebca87n) ^
+      (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
+  );
+  if (u01(baseHash) > keepThreshold) return 0;
+
+  const podHeading = u01(mix64(baseHash ^ 0x1111n)) * Math.PI * 2;
+  const dirS = Math.cos(podHeading);
+  const dirU = Math.sin(podHeading);
+  const sideS = -dirU;
+  const sideU = dirS;
+  const podCycleHz = 0.19 + u01(mix64(baseHash ^ 0x2222n)) * 0.08;
+  const podBasePhase = u01(mix64(baseHash ^ 0x3333n));
+  const podSize = u01(mix64(baseHash ^ 0x4444n)) < 0.55 ? 3 : 4;
+
+  const podJitterS = (u01(mix64(baseHash ^ 0x5555n)) - 0.5) * OCEAN_DOLPHINS_CELL_M * 0.45;
+  const podJitterU = (u01(mix64(baseHash ^ 0x6666n)) - 0.5) * OCEAN_DOLPHINS_CELL_M * 0.45;
+  const facing = dirS >= 0 ? 1 : -1;
+
+  for (let member = 0; member < podSize; member++) {
+    const mh = mix64(baseHash ^ (BigInt(member + 1) * 0x2545f4914f6cdd1dn));
+    const mh2 = mix64(mh ^ 0x94d049bb133111ebn);
+
+    // Echelon pod formation: abreast + staggered slightly back along heading
+    const lateralOff = (member - (podSize - 1) * 0.5) * 4.8 + (u01(mh) - 0.5) * 1.4;
+    const trailOff = -member * 3.2 + (u01(mh2) - 0.5) * 1.6;
+    v.candAbsS[member] = floorMod(
+      centerS + podJitterS + dirS * trailOff + sideS * lateralOff,
+      circ,
+    );
+    v.candU[member] = centerU + podJitterU + dirU * trailOff + sideU * lateralOff;
+
+    const rArc = u01(mix64(mh ^ 0x7777n));
+    const rBody = u01(mix64(mh2 ^ 0x8888n));
+    // Synchronized pod wave: staggered 0.11 phase step so dolphins arc sequentially like a real pod
+    const phase = (podBasePhase + member * 0.11 + (u01(mh) - 0.5) * 0.03 + 1.0) % 1.0;
+
+    const pOff = member * OCEAN_DOLPHINS_PROPS_STRIDE;
+    v.candProps[pOff + OD_F32_ARC_H] = 2.4 + rArc * 2.1;
+    v.candProps[pOff + OD_F32_LEAP_SPAN] = 7.5 + rArc * 4.5;
+    v.candProps[pOff + OD_F32_DIR_S] = dirS;
+    v.candProps[pOff + OD_F32_DIR_U] = dirU;
+    v.candProps[pOff + OD_F32_BODY_LEN] = 2.9 + rBody * 1.1;
+    v.candProps[pOff + OD_F32_CYCLE_HZ] = podCycleHz;
+    v.candProps[pOff + OD_F32_PHASE] = phase;
+    v.candProps[pOff + OD_F32_FACING] = facing;
+  }
+
+  return podSize;
 }
 
 function rebuildOceanDolphinsCache(
@@ -276,6 +318,13 @@ function rebuildOceanDolphinsCache(
     ring.generator === 'braided-delta-v1' ||
     ring.generator === 'basalt-columns-v1';
   const podKeepThreshold = isCoastalRich ? 0.56 : 0.44;
+
+  const v = scratch.wasmViews;
+  const evalWasm = !isOceanDolphinsTsFallbackForced() ? v.evalDolphinPod : null;
+  if (evalWasm !== null) {
+    v.seedKeyU64[0] = seedKey;
+    v.keepThresholdF64[0] = podKeepThreshold;
+  }
 
   let count = 0;
 
@@ -305,55 +354,29 @@ function rebuildOceanDolphinsCache(
           continue;
         }
 
-        const baseHash = mix64(
-          seedKey ^
-            (BigInt(cellS) * 0x9e3779b185ebca87n) ^
-            (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
-        );
-
-        if (u01(baseHash) > podKeepThreshold) continue;
-
-        const podHeading = u01(mix64(baseHash ^ 0x1111n)) * Math.PI * 2;
-        const dirS = Math.cos(podHeading);
-        const dirU = Math.sin(podHeading);
-        const sideS = -dirU;
-        const sideU = dirS;
-        const podCycleHz = 0.19 + u01(mix64(baseHash ^ 0x2222n)) * 0.08;
-        const podBasePhase = u01(mix64(baseHash ^ 0x3333n));
-        const podSize = u01(mix64(baseHash ^ 0x4444n)) < 0.55 ? 3 : 4;
-
-        const podJitterS = (u01(mix64(baseHash ^ 0x5555n)) - 0.5) * OCEAN_DOLPHINS_CELL_M * 0.45;
-        const podJitterU = (u01(mix64(baseHash ^ 0x6666n)) - 0.5) * OCEAN_DOLPHINS_CELL_M * 0.45;
+        const podSize =
+          evalWasm !== null
+            ? evalWasm(cellS, cellU, centerS, centerU, C)
+            : evalDolphinPodTs(v, seedKey, podKeepThreshold, cellS, cellU, centerS, centerU, C);
 
         for (let member = 0; member < podSize && count < maxInstances; member++) {
-          const mh = mix64(baseHash ^ (BigInt(member + 1) * 0x2545f4914f6cdd1dn));
-          const mh2 = mix64(mh ^ 0x94d049bb133111ebn);
-
-          // Echelon pod formation: abreast + staggered slightly back along heading
-          const lateralOff = (member - (podSize - 1) * 0.5) * 4.8 + (u01(mh) - 0.5) * 1.4;
-          const trailOff = -member * 3.2 + (u01(mh2) - 0.5) * 1.6;
-          const absS = floorMod(centerS + podJitterS + dirS * trailOff + sideS * lateralOff, C);
-          const u = centerU + podJitterU + dirU * trailOff + sideU * lateralOff;
+          const absS = v.candAbsS[member] ?? 0;
+          const u = v.candU[member] ?? 0;
           if (Math.abs(u) > maxU) continue;
           if (isOceanDolphinsInOneillWindow(ring, absS)) continue;
 
-          const rArc = u01(mix64(mh ^ 0x7777n));
-          const rBody = u01(mix64(mh2 ^ 0x8888n));
-          // Synchronized pod wave: staggered 0.11 phase step so dolphins arc sequentially like a real pod
-          const phase = (podBasePhase + member * 0.11 + (u01(mh) - 0.5) * 0.03 + 1.0) % 1.0;
-
-          const dst = scratch.anchors[count];
-          if (!dst) break;
-          dst.absS = absS;
-          dst.u = u;
-          dst.dirS = dirS;
-          dst.dirU = dirU;
-          dst.arcHeightM = 2.4 + rArc * 2.1; // 2.4..4.5 m
-          dst.leapSpanM = 7.5 + rArc * 4.5; // 7.5..12.0 m
-          dst.bodyLenM = 2.9 + rBody * 1.1; // 2.9..4.0 m
-          dst.cycleHz = podCycleHz;
-          dst.phase = phase;
-          dst.facing = dirS >= 0 ? 1 : -1;
+          const cOff = member * OCEAN_DOLPHINS_PROPS_STRIDE;
+          const aOff = count * OCEAN_DOLPHINS_PROPS_STRIDE;
+          v.anchorAbsS[count] = absS;
+          v.anchorU[count] = u;
+          v.anchorProps[aOff + OD_F32_ARC_H] = v.candProps[cOff + OD_F32_ARC_H] ?? 0;
+          v.anchorProps[aOff + OD_F32_LEAP_SPAN] = v.candProps[cOff + OD_F32_LEAP_SPAN] ?? 0;
+          v.anchorProps[aOff + OD_F32_DIR_S] = v.candProps[cOff + OD_F32_DIR_S] ?? 0;
+          v.anchorProps[aOff + OD_F32_DIR_U] = v.candProps[cOff + OD_F32_DIR_U] ?? 0;
+          v.anchorProps[aOff + OD_F32_BODY_LEN] = v.candProps[cOff + OD_F32_BODY_LEN] ?? 0;
+          v.anchorProps[aOff + OD_F32_CYCLE_HZ] = v.candProps[cOff + OD_F32_CYCLE_HZ] ?? 0;
+          v.anchorProps[aOff + OD_F32_PHASE] = v.candProps[cOff + OD_F32_PHASE] ?? 0;
+          v.anchorProps[aOff + OD_F32_FACING] = v.candProps[cOff + OD_F32_FACING] ?? 1;
           count++;
         }
       }
@@ -372,6 +395,56 @@ function rebuildOceanDolphinsCache(
   scratch.cacheCellU = camCellU;
   scratch.cacheSampler = heightSampler;
   scratch.cacheMaxInstances = maxInstances;
+}
+
+function packOceanDolphinsTs(
+  v: OceanDolphinsWasmViews,
+  anchorCount: number,
+  cappedMax: number,
+  wrappedCamS: number,
+  camU: number,
+  circ: number,
+): number {
+  const out = v.packed;
+  const maxR2 = OCEAN_DOLPHINS_MAX_RADIUS_M * OCEAN_DOLPHINS_MAX_RADIUS_M;
+
+  let visible = 0;
+  for (let i = 0; i < anchorCount && visible < cappedMax; i++) {
+    const absS = v.anchorAbsS[i] ?? 0;
+    const u = v.anchorU[i] ?? 0;
+
+    const ds = wrapDeltaS(wrappedCamS, absS, circ);
+    const du = u - camU;
+    const d2 = ds * ds + du * du;
+    if (!(d2 <= maxR2)) continue;
+
+    const dist = Math.sqrt(d2);
+    const nearFade = smoothstep(3.0, 10.0, dist);
+    const farFade =
+      1.0 - smoothstep(OCEAN_DOLPHINS_MAX_RADIUS_M * 0.65, OCEAN_DOLPHINS_MAX_RADIUS_M, dist);
+    const distFade = nearFade * farFade;
+    if (!(distFade > 0.005)) continue;
+
+    const aOff = i * OCEAN_DOLPHINS_PROPS_STRIDE;
+    const base = visible * OCEAN_DOLPHINS_INSTANCE_FLOATS;
+    out[base + 0] = ds;
+    out[base + 1] = du;
+    out[base + 2] = v.anchorProps[aOff + OD_F32_ARC_H] ?? 0;
+    out[base + 3] = v.anchorProps[aOff + OD_F32_LEAP_SPAN] ?? 0;
+
+    out[base + 4] = v.anchorProps[aOff + OD_F32_DIR_S] ?? 0;
+    out[base + 5] = v.anchorProps[aOff + OD_F32_DIR_U] ?? 0;
+    out[base + 6] = v.anchorProps[aOff + OD_F32_BODY_LEN] ?? 0;
+    out[base + 7] = v.anchorProps[aOff + OD_F32_CYCLE_HZ] ?? 0;
+
+    out[base + 8] = v.anchorProps[aOff + OD_F32_PHASE] ?? 0;
+    out[base + 9] = v.anchorProps[aOff + OD_F32_FACING] ?? 1;
+    out[base + 10] = distFade;
+    out[base + 11] = 0;
+
+    visible++;
+  }
+  return visible;
 }
 
 /**
@@ -435,44 +508,12 @@ export function packOceanDolphinsInto(
     );
   }
 
-  const out = scratch.packed;
-  const maxR2 = OCEAN_DOLPHINS_MAX_RADIUS_M * OCEAN_DOLPHINS_MAX_RADIUS_M;
-
-  let visible = 0;
-  for (let i = 0; i < scratch.anchorCount && visible < cappedMax; i++) {
-    const a = scratch.anchors[i];
-    if (!a) break;
-
-    const ds = wrapDeltaS(wrappedCamS, a.absS, C);
-    const du = a.u - camU;
-    const d2 = ds * ds + du * du;
-    if (d2 > maxR2) continue;
-
-    const dist = Math.sqrt(d2);
-    const nearFade = smoothstep(3.0, 10.0, dist);
-    const farFade =
-      1.0 - smoothstep(OCEAN_DOLPHINS_MAX_RADIUS_M * 0.65, OCEAN_DOLPHINS_MAX_RADIUS_M, dist);
-    const distFade = nearFade * farFade;
-    if (distFade <= 0.005) continue;
-
-    const base = visible * OCEAN_DOLPHINS_INSTANCE_FLOATS;
-    out[base + 0] = ds;
-    out[base + 1] = du;
-    out[base + 2] = a.arcHeightM;
-    out[base + 3] = a.leapSpanM;
-
-    out[base + 4] = a.dirS;
-    out[base + 5] = a.dirU;
-    out[base + 6] = a.bodyLenM;
-    out[base + 7] = a.cycleHz;
-
-    out[base + 8] = a.phase;
-    out[base + 9] = a.facing;
-    out[base + 10] = distFade;
-    out[base + 11] = 0;
-
-    visible++;
-  }
+  const v = scratch.wasmViews;
+  const packWasm = !isOceanDolphinsTsFallbackForced() ? v.packOceanDolphins : null;
+  const visible =
+    packWasm !== null
+      ? packWasm(scratch.anchorCount, cappedMax, wrappedCamS, camU, C)
+      : packOceanDolphinsTs(v, scratch.anchorCount, cappedMax, wrappedCamS, camU, C);
 
   resultOut.visibleCount = visible;
   resultOut.cacheHit = cacheHit;
