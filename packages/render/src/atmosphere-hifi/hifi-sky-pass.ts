@@ -11,6 +11,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from '../sky/artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
@@ -571,6 +572,24 @@ export class HifiSkyPass implements RenderPass {
     if (!pipeline) return;
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, HIFI_SKY_UNIFORM_BYTES);
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    if (shared?.hasDepth) {
+      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
+      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+      }
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3);
+      return;
+    }
 
     this.#colorAttachment.view = ctx.colorView;
     this.#depthAttachment.view = ctx.depthView;

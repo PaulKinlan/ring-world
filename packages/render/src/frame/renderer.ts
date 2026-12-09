@@ -73,11 +73,13 @@ export const MAX_RECOVERIES = 3;
 const DEFAULT_FRAME_MS = 1000 / 60;
 const MAX_FRAME_DELTA_MS = 250;
 /**
- * Minimum order of the post-opaque sky band (`SKY_PASS_ORDER` / `HIFI_SKY_PASS_ORDER` = 260)
- * coalesced ahead of `PASS_ORDER.sceneCopy` (270) so `SkyPass`/`HifiSkyPass` and
- * `SkyDelightersPass` share a single `rgba16float` + `depthReadOnly` render pass.
+ * Minimum order of the opaque-to-sky color pass band (`PASS_ORDER.terrain` = 200) coalesced ahead
+ * of `PASS_ORDER.sceneCopy` (270) so `HifiSkyPass` (260) and `SkyDelightersPass` (265) can append
+ * directly into the open TBDR `(colorView, depthView)` render pass left by the final opaque drawer
+ * (`TerrainPass`, `DiggingPass`, `TreesPass`, or `GroundCoverPass`), eliminating an extra full-res
+ * `rgba16float` load/store + `depth32float` load before `SceneCopyPass` (#736).
  */
-const SKY_COALESCE_START_ORDER = 260;
+const OPAQUE_SKY_COALESCE_START_ORDER = PASS_ORDER.terrain;
 
 /** What the renderer reads snapshots through: @arcward/transport's SnapshotReader fits. */
 export interface SnapshotSource {
@@ -708,7 +710,7 @@ export class Renderer {
             hidUnpopulatedMotion = true;
           }
           const coalesceHere =
-            (p.order >= SKY_COALESCE_START_ORDER && p.order < PASS_ORDER.sceneCopy) ||
+            (p.order >= OPAQUE_SKY_COALESCE_START_ORDER && p.order < PASS_ORDER.sceneCopy) ||
             (p.order >= PASS_ORDER.water && p.order < PASS_ORDER.resolve);
           if (!coalesceHere) coalescer.flush();
           coalescer.setEligible(coalesceHere);
