@@ -1,0 +1,445 @@
+// Lazy-loaded runtime for `?flags=first-light` (docs/design/31-onboarding.md, Lens 1 #2):
+// Times arrival to an upcoming dawn/eclipse window via `ringSpectacles(spec)`, frames a nearby
+// high-notability ridge/arch vista on fresh starts, and renders a 1-line non-blocking reactive
+// prompt centered below the compass that auto-completes purely on player behavior (zero modal,
+// zero HUD overlap, zero innerHTML, Clean View & reduced-motion safe).
+import { PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type { RingContext } from '@arcward/worldgen';
+import type { App, AppRingUpdate } from '../app.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
+import {
+  advanceFirstLightOnDiscovery,
+  advanceFirstLightOnSurvey,
+  advanceFirstLightOnView,
+  createFirstLightState,
+  dismissFirstLight,
+  FIRST_LIGHT_ARCH_PITCH_RAD,
+  FIRST_LIGHT_SPECTACLE_LEAD_S,
+  FIRST_LIGHT_STEPS,
+  type FirstLightState,
+  formatFirstLightPrompt,
+  pickFirstLightSpectacle,
+  pickFirstLightTarget,
+} from './sequence.ts';
+
+/** CustomEvent name dispatched on `window` whenever First Light progress updates. */
+export const FIRST_LIGHT_EVENT = 'arcward:first-light';
+
+/** Delay before the completion banner gently fades away automatically (ms). */
+const COMPLETE_AUTO_HIDE_MS = 4_500;
+
+/** Fallback spawn when no live view snapshot has arrived yet. */
+const FALLBACK_POS: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+export interface FirstLightController {
+  getState(): FirstLightState;
+  dismiss(): void;
+  stop(): void;
+}
+
+export interface AttachFirstLightOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  /** Lead seconds before optical dawn/eclipse onset (default 24 s). */
+  readonly spectacleLeadS?: number;
+  /** Override auto-hide duration after completion (0 disables auto-hide timer, useful in tests). */
+  readonly completeHideMs?: number;
+  /** Optional clock override (ms) for deterministic timing tests. */
+  readonly nowMs?: () => number;
+  /** Optional RingContext factory override for unit tests. */
+  readonly getRingContext?: (spec: RingSpec) => RingContext | null;
+}
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos != null &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function ensureStyle(doc: Document): HTMLStyleElement | null {
+  if (!doc.head) return null;
+  const existing = doc.getElementById('aw-first-light-style');
+  if (existing) return existing as HTMLStyleElement;
+  const style = doc.createElement('style');
+  style.id = 'aw-first-light-style';
+  style.textContent = [
+    '.aw-first-light {',
+    '  position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 23;',
+    '  display: inline-flex; align-items: center; gap: 10px;',
+    '  max-width: min(560px, calc(100vw - 32px)); padding: 7px 12px 7px 14px;',
+    '  border-radius: 999px; border: 1px solid rgba(148,163,184,0.34);',
+    '  background: rgba(11,15,24,0.86); color: #f1f5f9;',
+    '  backdrop-filter: blur(8px); font: 500 12.5px/1.35 system-ui, -apple-system, sans-serif;',
+    '  pointer-events: auto; user-select: none; box-shadow: 0 6px 20px rgba(0,0,0,0.35);',
+    '  transition: opacity 220ms ease-out, border-color 220ms ease-out;',
+    '}',
+    '.aw-first-light[data-step="complete"] { border-color: rgba(126,242,166,0.65); }',
+    '.aw-first-light[hidden], .aw-clean .aw-first-light, body:has(.aw-ui.aw-clean) .aw-first-light { display: none !important; }',
+    '.aw-fl-dots { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }',
+    '.aw-fl-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(148,163,184,0.38); }',
+    '.aw-fl-dot[data-state="active"] { background: #38bdf8; box-shadow: 0 0 0 2px rgba(56,189,248,0.28); }',
+    '.aw-fl-dot[data-state="done"] { background: #7ef2a6; }',
+    '.aw-fl-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #f8fafc; }',
+    '.aw-fl-dismiss {',
+    '  flex: 0 0 auto; width: 22px; height: 22px; padding: 0;',
+    '  display: inline-flex; align-items: center; justify-content: center;',
+    '  border-radius: 50%; border: 1px solid transparent; background: transparent;',
+    '  color: #cbd5e1; font: 600 14px/1 system-ui, sans-serif; cursor: pointer;',
+    '}',
+    '.aw-fl-dismiss:hover { background: rgba(148,163,184,0.2); color: #ffffff; }',
+    '.aw-fl-dismiss:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
+    '@media (prefers-reduced-motion: reduce) { .aw-first-light { transition: none; } }',
+    '@media (forced-colors: active) {',
+    '  .aw-first-light { background: Canvas; color: CanvasText; border-color: Highlight; }',
+    '  .aw-fl-text { color: CanvasText; }',
+    '  .aw-fl-dot[data-state="active"], .aw-fl-dot[data-state="done"] { background: Highlight; }',
+    '  .aw-fl-dismiss { color: ButtonText; border-color: ButtonText; }',
+    '}',
+  ].join('\n');
+  doc.head.append(style);
+  return style;
+}
+
+/**
+ * Attaches the `?flags=first-light` reactive arrival experience to `app`.
+ */
+export function attachFirstLight(
+  app: App,
+  opts: AttachFirstLightOptions = {},
+): FirstLightController {
+  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const leadS = opts.spectacleLeadS ?? FIRST_LIGHT_SPECTACLE_LEAD_S;
+  const completeHideMs = opts.completeHideMs ?? COMPLETE_AUTO_HIDE_MS;
+  const nowMs = opts.nowMs ?? (() => performance.now());
+  const getCtx =
+    opts.getRingContext ??
+    ((spec: RingSpec): RingContext | null => {
+      try {
+        return sharedMainRingContext(spec);
+      } catch {
+        return null;
+      }
+    });
+
+  let stopped = false;
+  let activeSpec: RingSpec | undefined = app.spec;
+  let state: FirstLightState = createFirstLightState({
+    spectacleLeadS: leadS,
+    startedAtMs: nowMs(),
+  });
+
+  let rootEl: HTMLElement | null = null;
+  let textEl: HTMLElement | null = null;
+  const dotEls: HTMLElement[] = [];
+  let hideTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearHideTimer(): void {
+    if (hideTimer !== null) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  }
+
+  function renderDom(): void {
+    if (!rootEl || !textEl) return;
+    if (state.dismissed) {
+      rootEl.hidden = true;
+      return;
+    }
+    rootEl.hidden = false;
+    rootEl.setAttribute('data-step', state.step);
+    textEl.textContent = formatFirstLightPrompt(state);
+
+    const doneSet = new Set(state.completedSteps);
+    for (let i = 0; i < dotEls.length; i++) {
+      const dot = dotEls[i];
+      const stepId = FIRST_LIGHT_STEPS[i];
+      if (!dot || !stepId) continue;
+      const dotState = doneSet.has(stepId) ? 'done' : state.step === stepId ? 'active' : 'pending';
+      dot.setAttribute('data-state', dotState);
+    }
+  }
+
+  function emitState(): void {
+    renderDom();
+    if (win && typeof CustomEvent !== 'undefined') {
+      try {
+        win.dispatchEvent(new CustomEvent<FirstLightState>(FIRST_LIGHT_EVENT, { detail: state }));
+      } catch {
+        // Isolate custom listener exceptions.
+      }
+    }
+  }
+
+  function scheduleCompletionHide(): void {
+    clearHideTimer();
+    if (completeHideMs <= 0) return;
+    hideTimer = setTimeout(() => {
+      hideTimer = null;
+      if (stopped) return;
+      state = dismissFirstLight(state);
+      emitState();
+    }, completeHideMs);
+  }
+
+  function recordTransition(
+    next: FirstLightState,
+    changed: boolean,
+    newlyCompleted: readonly string[],
+  ): void {
+    state = next;
+    if (!changed) return;
+    const elapsedMs = Math.max(0, Math.round(nowMs() - state.startedAtMs));
+    for (let i = 0; i < newlyCompleted.length; i++) {
+      const stepName = newlyCompleted[i];
+      try {
+        obs.event('onboarding.first_light.step', {
+          step: stepName,
+          elapsedMs,
+        });
+      } catch {
+        // Never block gameplay on telemetry failure.
+      }
+    }
+    if (state.step === 'complete') {
+      try {
+        obs.event('onboarding.first_light.complete', {
+          elapsedMs,
+          travelledM: Math.round(state.travelledM),
+        });
+      } catch {
+        // Never block gameplay on telemetry failure.
+      }
+      scheduleCompletionHide();
+    }
+    emitState();
+  }
+
+  function configureForRing(spec: RingSpec | undefined, applyArrivalFraming: boolean): void {
+    clearHideTimer();
+    activeSpec = spec;
+    if (!spec) {
+      state = dismissFirstLight(createFirstLightState({ startedAtMs: nowMs() }));
+      emitState();
+      return;
+    }
+
+    const curView = app.readCurrentView?.() ?? null;
+    const liveView = curView ? null : (app.readLiveView?.() ?? null);
+    const rawPos = curView?.pos ?? liveView?.pos ?? null;
+    const pos = isFinitePos(rawPos) ? rawPos : FALLBACK_POS;
+    const look = curView?.look ?? liveView?.look ?? null;
+    const initialYaw = Array.isArray(look) && Number.isFinite(look[0]) ? look[0] : 0;
+
+    const spectacleChoice = pickFirstLightSpectacle(spec, pos, leadS);
+    const ctx = getCtx(spec);
+    const target = pickFirstLightTarget(spec, ctx, pos);
+
+    // On a fresh start (no explicit ?t= or sector in URL), time arrival to an upcoming dawn/eclipse
+    // and gently aim toward the scenic landmark + rising ring arch without moving the player's spot.
+    const hasExplicitTime = app.address?.t !== undefined && Number.isFinite(app.address.t);
+    const hasExplicitPlace = app.address?.sector !== undefined;
+
+    if (applyArrivalFraming && !hasExplicitTime && spectacleChoice && app.sim) {
+      try {
+        app.sim.send({
+          v: PROTOCOL_VERSION,
+          type: 'setTime',
+          timeS: spectacleChoice.timeS,
+        });
+      } catch {
+        // Ignore if sim channel is closed.
+      }
+    }
+
+    let framedYaw = initialYaw;
+    if (applyArrivalFraming && !hasExplicitPlace && app.sim && isFinitePos(rawPos)) {
+      framedYaw = target ? target.yawRad : initialYaw;
+      const framedPitch = target ? target.pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD;
+      try {
+        app.sim.send({
+          v: PROTOCOL_VERSION,
+          type: 'teleport',
+          pos,
+          look: [framedYaw, framedPitch],
+        });
+      } catch {
+        // Ignore if sim channel is closed.
+      }
+    }
+
+    state = createFirstLightState({
+      spectacleLabel: spectacleChoice?.spectacle.label ?? 'First Light',
+      spectacleLeadS: spectacleChoice?.spectacle.leadS ?? leadS,
+      target,
+      originPos: isFinitePos(rawPos) ? rawPos : null,
+      initialYawRad: framedYaw,
+      startedAtMs: nowMs(),
+    });
+
+    try {
+      obs.event('onboarding.first_light.start', {
+        spectacle: state.spectacleLabel,
+        hasTarget: target !== null,
+        targetDistM: target ? Math.round(target.distanceM) : -1,
+      });
+    } catch {
+      // Never block gameplay on telemetry failure.
+    }
+    emitState();
+  }
+
+  function dismiss(): void {
+    if (stopped || state.dismissed) return;
+    clearHideTimer();
+    const elapsedMs = Math.max(0, Math.round(nowMs() - state.startedAtMs));
+    try {
+      obs.event('onboarding.first_light.dismiss', {
+        step: state.step,
+        elapsedMs,
+      });
+    } catch {
+      // Ignore telemetry failures.
+    }
+    state = dismissFirstLight(state);
+    emitState();
+  }
+
+  // Mount sleek 1-line reactive arrival pill centered below the top compass (zero innerHTML).
+  if (doc?.body) {
+    ensureStyle(doc);
+    const pill = doc.createElement('aside');
+    pill.className = 'aw-first-light';
+    pill.setAttribute('role', 'status');
+    pill.setAttribute('aria-label', 'First Light arrival guide');
+
+    const dots = doc.createElement('span');
+    dots.className = 'aw-fl-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < FIRST_LIGHT_STEPS.length; i++) {
+      const dot = doc.createElement('span');
+      dot.className = 'aw-fl-dot';
+      dot.setAttribute('data-state', i === 0 ? 'active' : 'pending');
+      dotEls.push(dot);
+      dots.append(dot);
+    }
+
+    const text = doc.createElement('span');
+    text.className = 'aw-fl-text';
+    text.setAttribute('aria-live', 'polite');
+
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'aw-fl-dismiss';
+    closeBtn.setAttribute('aria-label', 'Dismiss First Light guide');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => dismiss());
+
+    pill.append(dots, text, closeBtn);
+    doc.body.append(pill);
+    rootEl = pill;
+    textEl = text;
+  }
+
+  let offView: (() => void) | undefined;
+  let offSurvey: (() => void) | undefined;
+  let offDiscovery: (() => void) | undefined;
+  let simAttached = false;
+
+  function attachSimListeners(): void {
+    if (stopped || simAttached || !app.sim) return;
+    simAttached = true;
+    offView = app.sim.on('view', (m) => {
+      if (stopped || !activeSpec || !m) return;
+      const tr = advanceFirstLightOnView(
+        state,
+        { pos: m.pos, look: m.look, mode: m.mode },
+        activeSpec.circumferenceM,
+      );
+      recordTransition(tr.state, tr.changed, tr.newlyCompleted);
+    });
+
+    offSurvey = app.sim.on('survey', (m) => {
+      if (stopped || !m) return;
+      const raw = m as {
+        kind?: string;
+        distanceM?: number;
+        distance?: number;
+        feature?: { name?: string };
+      };
+      const tr = advanceFirstLightOnSurvey(state, {
+        kind: raw.kind,
+        distanceM: raw.distanceM ?? raw.distance,
+        featureName: raw.feature?.name,
+      });
+      recordTransition(tr.state, tr.changed, tr.newlyCompleted);
+    });
+
+    offDiscovery = app.sim.on('discovery', (m) => {
+      if (stopped || !m) return;
+      const entry = (m as { entry?: { name?: string } }).entry;
+      const tr = advanceFirstLightOnDiscovery(state, entry?.name ?? null);
+      recordTransition(tr.state, tr.changed, tr.newlyCompleted);
+    });
+  }
+
+  const offRing = app.onRingChange?.((next: AppRingUpdate) => {
+    if (stopped || !next) return;
+    configureForRing(next.spec, false);
+  });
+
+  if (app.sim || !app.started) {
+    attachSimListeners();
+    configureForRing(app.spec, true);
+  } else {
+    void app.started.then(
+      (ok) => {
+        if (!ok || stopped) return;
+        attachSimListeners();
+        configureForRing(app.spec, true);
+      },
+      () => {},
+    );
+  }
+
+  return {
+    getState: () => state,
+    dismiss,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      clearHideTimer();
+      try {
+        offView?.();
+      } catch {
+        // Isolate listener teardown.
+      }
+      try {
+        offSurvey?.();
+      } catch {
+        // Isolate listener teardown.
+      }
+      try {
+        offDiscovery?.();
+      } catch {
+        // Isolate listener teardown.
+      }
+      try {
+        offRing?.();
+      } catch {
+        // Isolate listener teardown.
+      }
+      rootEl?.remove();
+      rootEl = null;
+      textEl = null;
+      dotEls.length = 0;
+      activeSpec = undefined;
+    },
+  };
+}
