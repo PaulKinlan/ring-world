@@ -529,4 +529,128 @@ describe('audio/chimes — startChimeAudio teardown lifecycle (#194)', () => {
     expect((await p).underruns).toBe(3);
     handle.stop();
   });
+
+  it('preserves hard-right wind chimes on right === null mono outputs (#1694)', () => {
+    const base = {
+      ...emptyChimeParams(),
+      scaleId: 1,
+      materialId: 0,
+      gain: 1,
+      windStrength: 0.9,
+      gustStrength: 0.7,
+      seed: 99,
+    };
+    const vRight = new ChimeVoice(48_000, { ...base, pan: 1, mono: false });
+    const vMono = new ChimeVoice(48_000, { ...base, pan: 0, mono: true });
+    const outRight = new Float32Array(256);
+    const outMono = new Float32Array(256);
+    let peak = 0;
+    for (let b = 0; b < 8; b++) {
+      vRight.render(outRight, null, 256, { ...base, pan: 1, mono: false });
+      vMono.render(outMono, null, 256, { ...base, pan: 0, mono: true });
+      for (let i = 0; i < 256; i++) {
+        expect(outRight[i]).toBe(outMono[i]);
+        peak = Math.max(peak, Math.abs(outRight[i] ?? 0));
+      }
+    }
+    expect(peak).toBeGreaterThan(0.01);
+  });
+
+  it('coalesces pending params, preserves stats, rejects detached-port stats, and falls back in setVolume (#1694)', async () => {
+    const original = globalThis.AudioWorkletNode;
+    let throwOnPost = false;
+    const posted: unknown[] = [];
+    class QueuedNode {
+      readonly port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn((m: unknown) => {
+          if (throwOnPost) throw new Error('detached port');
+          posted.push(m);
+        }),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    }
+    let lastNode: QueuedNode | null = null;
+    class TrackingNode extends QueuedNode {
+      constructor() {
+        super();
+        lastNode = this;
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = TrackingNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const resolvers: Array<() => void> = [];
+    const output = {
+      gain: {
+        value: 0.7,
+        setTargetAtTime: vi.fn(() => {
+          throw new Error('immutable');
+        }),
+      },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => output,
+      audioWorklet: {
+        addModule: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolvers.push(resolve);
+            }),
+        ),
+      },
+    } as unknown as BaseAudioContext;
+
+    const handle = startChimeAudio(ctx, { forceCopyParams: true });
+    // Multiple setParams during addModule must coalesce into a single latest params entry.
+    handle.setParams({ gain: 0.2, windStrength: 0.3 });
+    handle.setParams({ gain: 0.5, windStrength: 0.6 });
+    handle.setParams({ gain: 0.9, windStrength: 0.8 });
+    const queuedStats = handle.stats();
+
+    // setVolume falls back to gain.value when setTargetAtTime throws.
+    handle.setVolume(0.45);
+    expect(output.gain.value).toBe(0.45);
+
+    for (const r of resolvers) r();
+    await handle.ready;
+
+    const paramsMsgs = posted.filter(
+      (m) => typeof m === 'object' && m !== null && (m as { type?: string }).type === 'params',
+    );
+    expect(paramsMsgs).toHaveLength(1);
+    expect((paramsMsgs[0] as { params: { gain: number } }).params.gain).toBe(0.9);
+
+    const statsMsg = posted.find(
+      (m) => typeof m === 'object' && m !== null && (m as { type?: string }).type === 'stats',
+    ) as { id: number } | undefined;
+    expect(statsMsg).toBeDefined();
+    (lastNode as QueuedNode | null)?.port.onmessage?.({
+      data: {
+        type: 'stats',
+        id: statsMsg?.id,
+        blocks: 2,
+        paramReads: 1,
+        failedParamReads: 0,
+        chimeLevel: 0.1,
+        sharedParams: false,
+      },
+    } as MessageEvent);
+    expect((await queuedStats).blocks).toBe(2);
+
+    // Detached port must reject stats() immediately instead of leaking an unresolved promise.
+    throwOnPost = true;
+    await expect(handle.stats()).rejects.toThrow(/port closed/);
+    handle.stop();
+  });
 });
