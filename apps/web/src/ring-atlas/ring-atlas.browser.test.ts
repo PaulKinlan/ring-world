@@ -1,3 +1,4 @@
+import { parseAddress } from '@arcward/address';
 import type { RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
@@ -94,15 +95,24 @@ describe('ring-atlas v2 HUD (browser)', () => {
       'none',
     );
 
-    // 1-Click Copy Shareable Coord Link copies full URL with gen, ends=caps & bands=6
+    // 1-Click Copy Shareable Coord Link copies canonical @arcward/address URL (no ?s=&u=&h=).
     const copyCoordBtn = dialog?.querySelector<HTMLButtonElement>(
       'button[data-action="copy-coord-link"]',
     );
     copyCoordBtn?.click();
-    expect(copied.at(-1)).toContain('https://arcward.app/r/amber-hollow?');
-    expect(copied.at(-1)).toContain('gen=oneill-banded-v1');
-    expect(copied.at(-1)).toContain('ends=caps');
-    expect(copied.at(-1)).toContain('bands=6');
+    const coordUrl = copied.at(-1) ?? '';
+    expect(coordUrl).toContain('https://arcward.app/r/amber-hollow/');
+    const coordParams = new URL(coordUrl).searchParams;
+    expect(coordParams.has('s')).toBe(false);
+    expect(coordParams.has('u')).toBe(false);
+    expect(coordParams.has('h')).toBe(false);
+    const parsedCoord = parseAddress(coordUrl);
+    expect('error' in parsedCoord).toBe(false);
+    if (!('error' in parsedCoord)) {
+      expect(parsedCoord.ring).toBe('amber-hollow');
+      expect(parsedCoord.gen).toBe('oneill-banded-v1');
+      expect(parsedCoord.flags).toContain('oneill-cylinder');
+    }
 
     // Featured Worlds: 6 cards; clicking Launch on the 6th (/w/) navigates to shared world
     const launchBtns = Array.from(
@@ -124,12 +134,14 @@ describe('ring-atlas v2 HUD (browser)', () => {
     expect(ctrl.getBookmarks().length).toBe(1);
     expect(ctrl.getBookmarks()[0]?.label).toBe('High Arch Dawn');
 
-    // Copy Share URL button copies full URL
+    // Copy Share URL button copies canonical @arcward/address URL
     const copyUrlBtn = Array.from(
       dialog?.querySelectorAll<HTMLButtonElement>('.aw-atlas-item button') ?? [],
     ).find((b) => b.textContent === 'Copy URL');
     copyUrlBtn?.click();
-    expect(copied.at(-1)).toContain('https://arcward.app/r/amber-hollow?');
+    const bmUrl = copied.at(-1) ?? '';
+    expect(bmUrl).toContain('https://arcward.app/r/amber-hollow/');
+    expect('error' in parseAddress(bmUrl)).toBe(false);
 
     // Cross-tab storage event refreshes bookmarks
     window.localStorage.setItem(
@@ -155,16 +167,41 @@ describe('ring-atlas v2 HUD (browser)', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: RING_ATLAS_STORAGE_KEY }));
     expect(ctrl.getBookmarks().map((b) => b.id)).toEqual(['tab2-bm']);
 
-    // Capture-phase Escape closes dialog cleanly
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    // Escape guards: IME/229, editable input focus, stacked aria-modal, and Clean View do NOT close.
+    const labelInput = dialog?.querySelector<HTMLInputElement>('.aw-atlas-input');
+    labelInput?.focus();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }),
+    );
+    expect(ctrl.open).toBe(true);
+    labelInput?.blur();
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 229, bubbles: true }),
+    );
+    expect(ctrl.open).toBe(true);
+
+    document.documentElement.classList.add('aw-clean');
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }),
+    );
+    expect(ctrl.open).toBe(true);
+    document.documentElement.classList.remove('aw-clean');
+
+    // Capture-phase Escape closes dialog cleanly when clear
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }),
+    );
     expect(ctrl.open).toBe(false);
     expect(dialog?.open).toBe(false);
 
-    // Docked centered below COMPASS clear of top-left RING picker
+    // Docked centered below COMPASS clear of top-left RING picker + complete forced-colors rules
     const styleEl = document.querySelector('style[data-aw-ring-atlas-style]');
     expect(styleEl?.textContent).toContain('top: 60px;');
     expect(styleEl?.textContent).toContain('left: 50%;');
     expect(styleEl?.textContent).toContain('transform: translateX(-50%);');
+    expect(styleEl?.textContent).toContain('@media (forced-colors: active)');
+    expect(styleEl?.textContent).toContain('HighlightText');
 
     // Clean teardown removes trigger, dialog, and ref-counted <style>
     ctrl.stop();

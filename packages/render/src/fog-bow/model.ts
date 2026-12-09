@@ -13,19 +13,37 @@ import {
   type FogBowSkipReason,
 } from './types.ts';
 
+export interface FogBowPackResult {
+  active: boolean;
+  reason: FogBowSkipReason;
+  sunElevRad: number;
+  strength: number;
+}
+
 export interface FogBowScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: FogBowPackResult;
 }
 
 export function createFogBowScratch(): FogBowScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: { active: false, reason: 'uninitialized', sunElevRad: 0, strength: 0 },
+  };
 }
 
-export interface FogBowPackResult {
-  readonly active: boolean;
-  readonly reason: FogBowSkipReason;
-  readonly sunElevRad: number;
-  readonly strength: number;
+function writePackResult(
+  out: FogBowPackResult,
+  active: boolean,
+  reason: FogBowSkipReason,
+  sunElevRad: number,
+  strength: number,
+): FogBowPackResult {
+  out.active = active;
+  out.reason = reason;
+  out.sunElevRad = sunElevRad;
+  out.strength = strength;
+  return out;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -70,14 +88,14 @@ export function packFogBowInto(
   out: Float32Array,
 ): FogBowPackResult {
   if (!ring || typeof ring !== 'object') {
-    return { active: false, reason: 'uninitialized', sunElevRad: 0, strength: 0 };
+    return writePackResult(scratch.result, false, 'uninitialized', 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return { active: false, reason: 'wrecked', sunElevRad: 0, strength: 0 };
+    return writePackResult(scratch.result, false, 'wrecked', 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= FOG_BOW_VACUUM_DENSITY) {
-    return { active: false, reason: 'vacuum', sunElevRad: 0, strength: 0 };
+    return writePackResult(scratch.result, false, 'vacuum', 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -94,14 +112,14 @@ export function packFogBowInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return { active: false, reason: 'invalid-view', sunElevRad: 0, strength: 0 };
+    return writePackResult(scratch.result, false, 'invalid-view', 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return { active: false, reason: 'zero-viewport', sunElevRad: 0, strength: 0 };
+    return writePackResult(scratch.result, false, 'zero-viewport', 0, 0);
   }
 
   if (view.h < FOG_BOW_MIN_ALTITUDE_M) {
-    return { active: false, reason: 'low-altitude', sunElevRad: 0, strength: 0 };
+    return writePackResult(scratch.result, false, 'low-altitude', 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -123,10 +141,10 @@ export function packFogBowInto(
       : computedSunElev;
 
   if (sunElevRad <= FOG_BOW_MIN_SUN_ELEV_RAD) {
-    return { active: false, reason: 'night', sunElevRad, strength: 0 };
+    return writePackResult(scratch.result, false, 'night', sunElevRad, 0);
   }
   if (override?.sunElevRad === undefined && sunVis <= 0.05) {
-    return { active: false, reason: 'night', sunElevRad, strength: 0 };
+    return writePackResult(scratch.result, false, 'night', sunElevRad, 0);
   }
 
   const horizLen = Math.hypot(rawNsx, rawNsy);
@@ -171,7 +189,7 @@ export function packFogBowInto(
   const cosCamToAnti = Math.max(-1, Math.min(1, fx * asx + fy * asy + fz * asz));
   const camAngleToAnti = Math.acos(cosCamToAnti);
   if (camAngleToAnti > 0.8 + halfDiagFov) {
-    return { active: false, reason: 'away-from-antisolar', sunElevRad, strength: 0 };
+    return writePackResult(scratch.result, false, 'away-from-antisolar', sunElevRad, 0);
   }
 
   const airFactor = clamp01((density - FOG_BOW_VACUUM_DENSITY) / 0.85);
@@ -187,7 +205,7 @@ export function packFogBowInto(
   );
 
   if (strength <= 1e-4) {
-    return { active: false, reason: 'disabled', sunElevRad, strength: 0 };
+    return writePackResult(scratch.result, false, 'disabled', sunElevRad, 0);
   }
 
   const rawAnimTimeS =
@@ -228,5 +246,5 @@ export function packFogBowInto(
     out[23] = reducedMotion ? 1 : 0;
   }
 
-  return { active: true, reason: 'active', sunElevRad, strength };
+  return writePackResult(scratch.result, true, 'active', sunElevRad, strength);
 }

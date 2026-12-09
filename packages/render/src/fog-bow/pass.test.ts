@@ -292,6 +292,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(res).toBe(scratch.result);
     expect(res.active).toBe(true);
     expect(res.reason).toBe('active');
     expect(res.strength).toBeGreaterThan(0.8);
@@ -322,6 +323,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(frozen).toBe(scratch.result);
     expect(frozen.active).toBe(true);
     expect(out[16]).toBe(0);
     expect(out[23]).toBe(1);

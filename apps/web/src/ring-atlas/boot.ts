@@ -9,6 +9,11 @@
 import { absS, floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
+  isCleanViewActive,
+  type KeyboardGuardDocumentLike,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
+import {
   type AtlasPathKind,
   type AtlasTeleportResult,
   type BookmarkImportResult,
@@ -65,8 +70,12 @@ const ATLAS_CSS = `
   background: rgba(20, 30, 44, 0.96);
   border-color: rgba(186, 230, 253, 0.7);
 }
+html.aw-clean .aw-atlas-trigger,
 .aw-clean .aw-atlas-trigger,
-body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
+body:has(.aw-ui.aw-clean) .aw-atlas-trigger,
+html.aw-clean .aw-atlas-dialog,
+.aw-clean .aw-atlas-dialog,
+body:has(.aw-ui.aw-clean) .aw-atlas-dialog {
   display: none;
 }
 .aw-atlas-trigger:focus-visible,
@@ -299,10 +308,53 @@ body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
 @media (forced-colors: active) {
   .aw-atlas-trigger,
   .aw-atlas-dialog,
+  .aw-atlas-map-wrap,
+  .aw-atlas-map-svg,
   .aw-atlas-card,
+  .aw-atlas-item,
+  .aw-atlas-badge,
   .aw-atlas-btn {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .aw-atlas-input,
+  .aw-atlas-textarea {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+  .aw-atlas-dialog::backdrop {
+    background: Canvas;
+  }
+  .aw-atlas-title,
+  .aw-atlas-section-title,
+  .aw-atlas-card-title,
+  .aw-atlas-desc,
+  .aw-atlas-item-meta,
+  .aw-atlas-map-legend,
+  .aw-atlas-status {
+    color: CanvasText;
+  }
+  .aw-atlas-btn {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-atlas-btn-primary {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-atlas-trigger:focus-visible,
+  .aw-atlas-btn:focus-visible,
+  .aw-atlas-input:focus-visible,
+  .aw-atlas-textarea:focus-visible {
+    outline-color: Highlight;
   }
 }
 `;
@@ -834,7 +886,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       warpBtn.className = 'aw-atlas-btn aw-atlas-btn-primary';
       warpBtn.textContent = 'Warp';
       warpBtn.addEventListener('click', () => {
-        navigate(buildBookmarkShareUrl(bm));
+        navigate(buildBookmarkShareUrl(bm, undefined, activeSpec));
       });
 
       const copyBtn = doc.createElement('button');
@@ -842,7 +894,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       copyBtn.className = 'aw-atlas-btn';
       copyBtn.textContent = 'Copy URL';
       copyBtn.addEventListener('click', () => {
-        const shareUrl = buildBookmarkShareUrl(bm, resolveOrigin());
+        const shareUrl = buildBookmarkShareUrl(bm, resolveOrigin(), activeSpec);
         void copyText(shareUrl).then((ok) => {
           setNotice(ok ? `Copied share URL for "${bm.label}".` : shareUrl);
         });
@@ -865,6 +917,50 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       bookmarkListEl.appendChild(row);
     }
   };
+
+  const focusTriggerIfVisible = (): void => {
+    if (stopped || !triggerBtn || triggerBtn.hidden || isCleanViewActive(doc)) return;
+    if (typeof win?.getComputedStyle === 'function' && triggerBtn.isConnected) {
+      try {
+        if (win.getComputedStyle(triggerBtn).display === 'none') return;
+      } catch {
+        // Ignore computed style lookup failures on synthetic DOM stubs.
+      }
+    }
+    safeCall(() => triggerBtn?.focus?.());
+  };
+
+  const escapeGuardDoc: KeyboardGuardDocumentLike | undefined = doc
+    ? {
+        get activeElement() {
+          return doc.activeElement;
+        },
+        get documentElement() {
+          return doc.documentElement;
+        },
+        querySelector(selector: string) {
+          if (selector === 'dialog[open]' || selector === '[aria-modal="true"]:not([hidden])') {
+            if (typeof doc.querySelectorAll === 'function') {
+              try {
+                const matches = doc.querySelectorAll(selector);
+                for (let i = 0; i < matches.length; i++) {
+                  if (matches[i] && matches[i] !== dialogEl) return matches[i];
+                }
+                return null;
+              } catch {
+                // Fall through to querySelector below.
+              }
+            }
+            if (typeof doc.querySelector === 'function') {
+              const found = doc.querySelector(selector);
+              return found && found !== dialogEl ? found : null;
+            }
+            return null;
+          }
+          return typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
+        },
+      }
+    : undefined;
 
   const setOpen = (next: boolean): void => {
     if (stopped) return;
@@ -896,7 +992,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
         } catch {
           dialogEl.removeAttribute('open');
         }
-        triggerBtn?.focus?.();
+        focusTriggerIfVisible();
       }
     }
     emitStatus();
@@ -964,8 +1060,10 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const onDialogKeyDown = (ev: Event): void => {
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape') {
+    if (keyEv.code === 'Escape' || keyEv.key === 'Escape') {
+      if (!shouldHandlePanelEscape(keyEv, escapeGuardDoc)) return;
       keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
       setOpen(false);
       return;
     }
@@ -980,9 +1078,30 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   };
 
   const onDialogClick = (ev: Event): void => {
-    if (ev.target === dialogEl && dialogOpen) {
-      setOpen(false);
+    if (!dialogEl || !dialogOpen || ev.target !== dialogEl) return;
+    const me = ev as MouseEvent;
+    if (
+      typeof me.clientX === 'number' &&
+      typeof me.clientY === 'number' &&
+      Number.isFinite(me.clientX) &&
+      Number.isFinite(me.clientY) &&
+      typeof dialogEl.getBoundingClientRect === 'function'
+    ) {
+      try {
+        const rect = dialogEl.getBoundingClientRect();
+        if (rect && rect.width > 0 && rect.height > 0) {
+          const inside =
+            me.clientX >= rect.left &&
+            me.clientX <= rect.right &&
+            me.clientY >= rect.top &&
+            me.clientY <= rect.bottom;
+          if (inside) return;
+        }
+      } catch {
+        // Fall through on minimal DOM stubs.
+      }
     }
+    setOpen(false);
   };
 
   const onDialogCancel = (ev: Event): void => {
@@ -994,7 +1113,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     if (stopped || !dialogOpen) return;
     dialogOpen = false;
     if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'false');
-    safeCall(() => triggerBtn?.focus?.());
+    focusTriggerIfVisible();
     emitStatus();
   };
 
@@ -1245,8 +1364,12 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (keyEv.code === 'Escape' && dialogOpen) {
+    const isCurrentlyOpen =
+      dialogOpen || Boolean(dialogEl?.open || dialogEl?.hasAttribute?.('open'));
+    if (isCurrentlyOpen && (keyEv.code === 'Escape' || keyEv.key === 'Escape')) {
+      if (!shouldHandlePanelEscape(keyEv, escapeGuardDoc)) return;
       keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
       setOpen(false);
       return;
     }

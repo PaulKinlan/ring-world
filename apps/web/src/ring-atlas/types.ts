@@ -1,7 +1,20 @@
 // Pure data model, Featured Worlds Gallery, personal bookmark storage (`arcward.atlas.v1`),
 // O'Neill Option B strip geometry & safe teleport planner, JSON import/export validation,
 // and collision-free `Alt+Shift+Z` guards for `?flags=ring-atlas` (v2, #3812).
-import { floorMod, type RingSpec } from '@arcward/core';
+import { formatAddress } from '@arcward/address';
+import {
+  floorMod,
+  fromAbsS,
+  type RingOverrides,
+  type RingSpec,
+  type WorldAddress,
+} from '@arcward/core';
+import {
+  isCleanViewActive,
+  isEditableKeyTarget,
+  type KeyboardGuardDocumentLike,
+} from '../keyboard-guards.ts';
+import { sectorOf } from '../world.ts';
 
 /** Canonical query flag enabling the Arcward World Atlas & Bookmark Warp Launcher. */
 export const RING_ATLAS_FLAG = 'ring-atlas';
@@ -214,8 +227,46 @@ export function resolveSafeAtlasTeleport(
   };
 }
 
-/** Builds a shareable coordinate URL preserving ring slug, `/r` vs `/w`, generator, cylinder bands & pose. */
-export function buildCurrentCoordShareUrl(
+const RAD_TO_DEG = 180 / Math.PI;
+
+function resolveShareRingSpec(ringKey: string, spec?: RingSpec | null): RingSpec {
+  const circumferenceM =
+    spec &&
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const widthM =
+    spec && typeof spec.widthM === 'number' && Number.isFinite(spec.widthM) && spec.widthM >= 0
+      ? spec.widthM
+      : 64_000;
+  const radiusM =
+    spec && typeof spec.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
+      ? spec.radiusM
+      : 41_721;
+  const ringClass =
+    spec?.ringClass === 'small' || spec?.ringClass === 'bishop' || spec?.ringClass === 'great'
+      ? spec.ringClass
+      : 'great';
+  return {
+    ...(spec ?? {}),
+    name: ringKey,
+    circumferenceM,
+    widthM,
+    radiusM,
+    ringClass,
+  } as RingSpec;
+}
+
+function formatOriginUrl(relPath: string, origin?: string): string {
+  if (typeof origin === 'string' && origin.trim().length > 0 && origin !== 'null') {
+    return `${origin.trim().replace(/\/+$/, '')}${relPath}`;
+  }
+  return relPath;
+}
+
+function buildCanonicalCoordShareUrl(
   input: {
     readonly ringKey: string;
     readonly pathKind: AtlasPathKind;
@@ -229,30 +280,73 @@ export function buildCurrentCoordShareUrl(
   origin?: string,
 ): string {
   const ring = sanitizeRingSlug(input.ringKey);
-  const prefix = input.pathKind === '/w' ? '/w' : '/r';
-  const qs = new URLSearchParams();
+  const resolvedSpec = resolveShareRingSpec(ring, input.spec);
+  const circ = resolvedSpec.circumferenceM;
+  const halfW = resolvedSpec.widthM * 0.5;
+  const wrappedS = floorMod(Number.isFinite(input.s) ? input.s : 0, circ);
+  const clampedU = Math.max(-halfW, Math.min(halfW, Number.isFinite(input.u) ? input.u : 0));
+  const safeH = Number.isFinite(input.h) ? Math.max(0, input.h) : 0;
+  const sec = sectorOf(resolvedSpec, fromAbsS(wrappedS, circ, clampedU, safeH));
+
+  const overrides: RingOverrides = {};
+  if (resolvedSpec.ringClass === 'small' || resolvedSpec.ringClass === 'bishop') {
+    overrides.ringClass = resolvedSpec.ringClass;
+  }
+  if (resolvedSpec.ends === 'caps') {
+    if (Number.isFinite(resolvedSpec.radiusM) && resolvedSpec.radiusM > 0) {
+      overrides.radiusM = resolvedSpec.radiusM;
+    }
+    if (Number.isFinite(resolvedSpec.widthM) && resolvedSpec.widthM > 0) {
+      overrides.widthM = resolvedSpec.widthM;
+    }
+  }
+
+  const flags: string[] = [];
+  if (resolvedSpec.ends === 'caps') {
+    flags.push('oneill-cylinder');
+  }
   if (input.pathKind === '/w') {
-    qs.set('flags', 'live-presence,explorer-avatars,shared-edits');
+    flags.push('live-presence', 'explorer-avatars', 'shared-edits');
+  }
+
+  const yawRad = Number.isFinite(input.yaw) ? input.yaw : 0;
+  const pitchRad = Number.isFinite(input.pitch) ? input.pitch : 0;
+  const addr: WorldAddress = {
+    ring,
+    shared: input.pathKind === '/w',
+    sector: sec.sector,
+    x: roundCoord(sec.x, 3) ?? 0,
+    y: roundCoord(sec.y, 3) ?? 0,
+    look: [floorMod(yawRad * RAD_TO_DEG, 360), Math.max(-90, Math.min(90, pitchRad * RAD_TO_DEG))],
+    overrides,
+    flags,
+  };
+  if (safeH > 0) {
+    addr.alt = roundCoord(safeH, 1) ?? 0;
   }
   const gen = resolveAtlasGeneratorId(input.spec);
-  if (gen && gen !== 'ring-v1') {
-    qs.set('gen', gen);
+  if (input.spec && gen && gen !== 'ring-v1') {
+    addr.gen = gen;
   }
-  if (input.spec?.ends === 'caps') {
-    qs.set('ends', 'caps');
-    const stripCount = resolveOptionBStripCount(input.spec);
-    if (stripCount >= 2) qs.set('bands', String(stripCount));
-  }
-  qs.set('s', String(roundCoord(input.s, 2) ?? 0));
-  qs.set('u', String(roundCoord(input.u, 2) ?? 0));
-  qs.set('h', String(roundCoord(input.h, 2) ?? 0));
-  qs.set('yaw', String(roundCoord(input.yaw, 3) ?? 0));
-  qs.set('pitch', String(roundCoord(input.pitch, 3) ?? 0));
-  const rel = `${prefix}/${ring}?${qs.toString()}`;
-  if (typeof origin === 'string' && origin.trim().length > 0 && origin !== 'null') {
-    return `${origin.trim().replace(/\/+$/, '')}${rel}`;
-  }
-  return rel;
+
+  return formatOriginUrl(formatAddress(addr), origin);
+}
+
+/** Builds a canonical `@arcward/address` shareable coordinate URL preserving ring, sector, pose & generator. */
+export function buildCurrentCoordShareUrl(
+  input: {
+    readonly ringKey: string;
+    readonly pathKind: AtlasPathKind;
+    readonly s: number;
+    readonly u: number;
+    readonly h: number;
+    readonly yaw: number;
+    readonly pitch: number;
+    readonly spec?: RingSpec | null;
+  },
+  origin?: string,
+): string {
+  return buildCanonicalCoordShareUrl(input, origin);
 }
 
 export type BookmarkImportResult =
@@ -380,24 +474,25 @@ export function sanitizeBookmark(raw: unknown): RingAtlasBookmark | null {
   return { id, ringKey, pathKind, s, u, h, yaw, pitch, label, createdAt };
 }
 
-/** Builds a clean shareable relative (or origin-prefixed) URL for a saved waypoint bookmark. */
-export function buildBookmarkShareUrl(bookmark: RingAtlasBookmark, origin?: string): string {
-  const ring = sanitizeRingSlug(bookmark.ringKey);
-  const prefix = bookmark.pathKind === '/w' ? '/w' : '/r';
-  const qs = new URLSearchParams();
-  if (bookmark.pathKind === '/w') {
-    qs.set('flags', 'live-presence,explorer-avatars,shared-edits');
-  }
-  qs.set('s', String(roundCoord(bookmark.s, 2) ?? 0));
-  qs.set('u', String(roundCoord(bookmark.u, 2) ?? 0));
-  qs.set('h', String(roundCoord(bookmark.h, 2) ?? 0));
-  qs.set('yaw', String(roundCoord(bookmark.yaw, 3) ?? 0));
-  qs.set('pitch', String(roundCoord(bookmark.pitch, 3) ?? 0));
-  const rel = `${prefix}/${ring}?${qs.toString()}`;
-  if (typeof origin === 'string' && origin.trim().length > 0 && origin !== 'null') {
-    return `${origin.trim().replace(/\/+$/, '')}${rel}`;
-  }
-  return rel;
+/** Builds a canonical `@arcward/address` shareable URL for a saved waypoint bookmark. */
+export function buildBookmarkShareUrl(
+  bookmark: RingAtlasBookmark,
+  origin?: string,
+  spec?: RingSpec | null,
+): string {
+  return buildCanonicalCoordShareUrl(
+    {
+      ringKey: bookmark.ringKey,
+      pathKind: bookmark.pathKind,
+      s: bookmark.s,
+      u: bookmark.u,
+      h: bookmark.h,
+      yaw: bookmark.yaw,
+      pitch: bookmark.pitch,
+      spec,
+    },
+    origin,
+  );
 }
 
 /** Deduplicates, sanitizes, and caps a bookmark list to `RING_ATLAS_MAX_BOOKMARKS` (`50`). */
@@ -538,25 +633,6 @@ interface KeyLikeEvent {
   composedPath?: () => unknown[];
 }
 
-function isEditableNode(node: unknown): boolean {
-  if (!node || typeof node !== 'object') return false;
-  const el = node as {
-    tagName?: string;
-    isContentEditable?: boolean;
-    getAttribute?: (name: string) => string | null;
-  };
-  if (el.isContentEditable) return true;
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (typeof el.getAttribute === 'function') {
-    const role = el.getAttribute('role');
-    if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
-    const ce = el.getAttribute('contenteditable');
-    if (ce !== null && ce !== 'false') return true;
-  }
-  return false;
-}
-
 export interface AtlasKeyDocLike {
   querySelector?: (selectors: string) => Element | null;
   readonly activeElement?: unknown;
@@ -581,22 +657,11 @@ export function shouldToggleRingAtlas(
   if (ev.code !== RING_ATLAS_TOGGLE_KEY) return false;
   if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
 
-  if (isEditableNode(ev.target)) return false;
-  if (typeof ev.composedPath === 'function') {
-    try {
-      const path = ev.composedPath();
-      for (let i = 0; i < path.length; i++) {
-        if (isEditableNode(path[i])) return false;
-      }
-    } catch {
-      // Ignore synthetic event path failures.
-    }
-  }
-
+  const guardDoc = doc as KeyboardGuardDocumentLike | null | undefined;
+  if (isEditableKeyTarget(ev as never, guardDoc)) return false;
   if (doc) {
     try {
-      if (isEditableNode(doc.activeElement)) return false;
-      if (doc.documentElement?.classList?.contains?.('aw-clean')) return false;
+      if (isCleanViewActive(guardDoc)) return false;
       if (typeof doc.querySelector === 'function') {
         if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
         const openModal = doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');

@@ -39,11 +39,11 @@ const styleRefCounts = new WeakMap<Document, number>();
 const SOUND_MIXER_CSS = `
 .aw-sm-root {
   position: fixed;
-  bottom: 14px;
-  right: 372px;
+  top: 112px;
+  right: 14px;
   z-index: 37;
   display: flex;
-  flex-direction: column-reverse;
+  flex-direction: column;
   align-items: flex-end;
   gap: 6px;
   pointer-events: none;
@@ -245,6 +245,60 @@ const SOUND_MIXER_CSS = `
   justify-content: space-between;
   gap: 6px;
   flex-wrap: wrap;
+}
+@media (forced-colors: active) {
+  .aw-sm-root,
+  .aw-sm-pill,
+  .aw-sm-panel,
+  .aw-sm-btn,
+  .aw-sm-preset-btn,
+  .aw-sm-badge,
+  .aw-sm-chip {
+    forced-color-adjust: auto;
+    box-shadow: none;
+  }
+  .aw-sm-pill,
+  .aw-sm-panel,
+  .aw-sm-badge,
+  .aw-sm-chip {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-sm-title,
+  .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="oneill-hall"] .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="vacuum"] .aw-sm-badge-title,
+  .aw-sm-badge-detail,
+  .aw-sm-section-label,
+  .aw-sm-live,
+  .aw-sm-row-label,
+  .aw-sm-row-val {
+    color: CanvasText;
+  }
+  .aw-sm-btn,
+  .aw-sm-preset-btn {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-sm-btn[aria-pressed="true"],
+  .aw-sm-btn[aria-checked="true"],
+  .aw-sm-preset-btn[aria-pressed="true"],
+  .aw-sm-chip[data-active="true"],
+  .aw-sm-chip[data-chip="mute"][data-active="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-sm-pill:focus-visible,
+  .aw-sm-btn:focus-visible,
+  .aw-sm-preset-btn:focus-visible {
+    outline-color: Highlight;
+  }
+  .aw-sm-range {
+    accent-color: Highlight;
+  }
 }
 html.aw-clean .aw-sm-root,
 body:has(.aw-ui.aw-clean) .aw-sm-root,

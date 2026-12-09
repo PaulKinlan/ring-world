@@ -148,11 +148,14 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.expanded).toBe(true);
       document.documentElement.classList.remove('aw-clean');
 
-      // Docked at bottom: 14px; right: 372px — clears .aw-lock-hint, PERFORMANCE, PRIVACY, and bottom-center toasts/captions
+      // Right-rail placement (`top: 112px; right: 14px`) clears .aw-lock-hint, bottom docks, and minimap (#2733)
       const rootStyle = getComputedStyle(root as HTMLElement);
-      expect(rootStyle.bottom).toBe('14px');
-      expect(rootStyle.right).toBe('372px');
-      expect(rootStyle.flexDirection).toBe('column-reverse');
+      expect(rootStyle.top).toBe('112px');
+      expect(rootStyle.right).toBe('14px');
+      expect(rootStyle.flexDirection).toBe('column');
+
+      const styleEl = document.getElementById('aw-sound-mixer-style');
+      expect(styleEl?.textContent).toContain('@media (forced-colors: active)');
 
       // Capture-phase Escape yields to [aria-modal="true"], then closes cleanly when clear
       const modal = document.createElement('div');

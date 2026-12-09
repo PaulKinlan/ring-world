@@ -1,3 +1,4 @@
+import { parseAddress } from '@arcward/address';
 import type { RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
@@ -97,9 +98,20 @@ describe('apps/web/src/ring-atlas', () => {
     expect(saved?.h).toBe(120.5);
 
     const shareUrl = saved ? buildBookmarkShareUrl(saved, 'https://arcward.app') : '';
-    expect(shareUrl).toContain('https://arcward.app/w/velvet-ridge?');
-    expect(shareUrl).toContain('s=140.5');
-    expect(shareUrl).toContain('flags=live-presence%2Cexplorer-avatars%2Cshared-edits');
+    expect(shareUrl).toContain('https://arcward.app/w/velvet-ridge/');
+    const shareParams = new URL(shareUrl).searchParams;
+    expect(shareParams.has('s')).toBe(false);
+    expect(shareParams.has('u')).toBe(false);
+    expect(shareParams.has('h')).toBe(false);
+    const parsedShare = parseAddress(shareUrl);
+    expect('error' in parsedShare).toBe(false);
+    if (!('error' in parsedShare)) {
+      expect(parsedShare.ring).toBe('velvet-ridge');
+      expect(parsedShare.shared).toBe(true);
+      expect(parsedShare.sector).toBeTruthy();
+      expect(parsedShare.alt).toBe(120.5);
+      expect(parsedShare.flags).toEqual(['explorer-avatars', 'live-presence', 'shared-edits']);
+    }
 
     // Stored cleanly under arcward.atlas.v1
     expect(storage.getItem(RING_ATLAS_STORAGE_KEY)).toBeTruthy();
@@ -415,7 +427,7 @@ describe('apps/web/src/ring-atlas', () => {
       expect(flyRes.h).toBeGreaterThanOrEqual(40);
       expect(flyRes.h).toBeLessThanOrEqual(3_260 * 0.82);
 
-      // Shareable coord URL includes gen, ends=caps, bands=6, and pose.
+      // Canonical @arcward/address coordinate URL includes sector, pose, gen & cylinder overrides/flag (no ?s=&u=&h=).
       const shareUrl = buildCurrentCoordShareUrl(
         {
           ringKey: 'island-three',
@@ -429,10 +441,22 @@ describe('apps/web/src/ring-atlas', () => {
         },
         'https://arcward.app',
       );
-      expect(shareUrl).toContain('https://arcward.app/r/island-three?');
-      expect(shareUrl).toContain('gen=oneill-banded-v1');
-      expect(shareUrl).toContain('ends=caps');
-      expect(shareUrl).toContain('bands=6');
+      expect(shareUrl).toContain('https://arcward.app/r/island-three/');
+      const coordParams = new URL(shareUrl).searchParams;
+      expect(coordParams.has('s')).toBe(false);
+      expect(coordParams.has('u')).toBe(false);
+      expect(coordParams.has('h')).toBe(false);
+      const parsedCoord = parseAddress(shareUrl);
+      expect('error' in parsedCoord).toBe(false);
+      if (!('error' in parsedCoord)) {
+        expect(parsedCoord.ring).toBe('island-three');
+        expect(parsedCoord.sector).toBeTruthy();
+        expect(parsedCoord.alt).toBe(25);
+        expect(parsedCoord.gen).toBe('oneill-banded-v1');
+        expect(parsedCoord.overrides.radiusM).toBe(3260);
+        expect(parsedCoord.overrides.widthM).toBe(32000);
+        expect(parsedCoord.flags).toContain('oneill-cylinder');
+      }
     }
 
     // Controller teleportToCoord forwards safe teleport message to app.sim.send().
@@ -464,8 +488,198 @@ describe('apps/web/src/ring-atlas', () => {
     expect(tp.adjusted).toBe('snapped-to-land');
     expect(sent.length).toBe(1);
     expect((sent[0] as { type: string }).type).toBe('teleport');
-    expect(ctrl2.getCurrentCoordShareUrl()).toContain('gen=oneill-banded-v1');
+    const liveCoordUrl = ctrl2.getCurrentCoordShareUrl();
+    const parsedLive = parseAddress(liveCoordUrl);
+    expect('error' in parsedLive).toBe(false);
+    if (!('error' in parsedLive)) {
+      expect(parsedLive.gen).toBe('oneill-banded-v1');
+    }
     ctrl2.recenterOnExplorer();
     ctrl2.stop();
+  });
+
+  it('guards capture-phase Escape, Clean View focus, and dialog padding clicks (#2902)', () => {
+    const winListeners = new Map<string, Set<(ev: Event) => void>>();
+    let cleanView = false;
+    let foreignModal: Record<string, unknown> | null = null;
+    interface StubNode {
+      tagName: string;
+      className: string;
+      textContent: string;
+      open: boolean;
+      focused: boolean;
+      attrs: Map<string, string>;
+      listeners: Map<string, Set<(ev: Event) => void>>;
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      hasAttribute(k: string): boolean;
+      removeAttribute(k: string): void;
+      appendChild<T>(c: T): T;
+      replaceChildren(): void;
+      addEventListener(type: string, fn: (ev: Event) => void): void;
+      removeEventListener(type: string, fn: (ev: Event) => void): void;
+      dispatch(type: string, ev?: Record<string, unknown>): void;
+      getBoundingClientRect(): {
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+      };
+      showModal(): void;
+      close(): void;
+      focus(): void;
+      remove(): void;
+    }
+    const makeNode = (tag: string): StubNode => ({
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      open: false,
+      focused: false,
+      attrs: new Map(),
+      listeners: new Map(),
+      setAttribute(k, v) {
+        this.attrs.set(k, v);
+      },
+      getAttribute(k) {
+        return this.attrs.get(k) ?? null;
+      },
+      hasAttribute(k) {
+        return this.attrs.has(k);
+      },
+      removeAttribute(k) {
+        this.attrs.delete(k);
+      },
+      appendChild(c) {
+        return c;
+      },
+      replaceChildren() {},
+      addEventListener(type, fn) {
+        let set = this.listeners.get(type);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type, fn) {
+        this.listeners.get(type)?.delete(fn);
+      },
+      dispatch(type, ev = {}) {
+        for (const fn of this.listeners.get(type) ?? []) fn({ type, ...ev } as unknown as Event);
+      },
+      getBoundingClientRect: () => ({
+        left: 100,
+        right: 700,
+        top: 80,
+        bottom: 520,
+        width: 600,
+        height: 440,
+      }),
+      showModal() {
+        this.open = true;
+      },
+      close() {
+        this.open = false;
+        this.dispatch('close');
+      },
+      focus() {
+        this.focused = true;
+      },
+      remove() {},
+    });
+    const created: StubNode[] = [];
+    const doc = {
+      head: makeNode('head'),
+      body: makeNode('body'),
+      documentElement: { classList: { contains: (c: string) => c === 'aw-clean' && cleanView } },
+      activeElement: null as unknown,
+      createElement(tag: string) {
+        const el = makeNode(tag);
+        created.push(el);
+        return el;
+      },
+      createElementNS: (_ns: string, tag: string) => makeNode(tag),
+      querySelectorAll: (sel: string) => {
+        if ((sel === 'dialog[open]' || sel.includes('aria-modal')) && foreignModal) {
+          return [foreignModal];
+        }
+        return [];
+      },
+      querySelector: (sel: string) => {
+        if (sel === '.aw-ui.aw-clean') return cleanView ? {} : null;
+        if ((sel === 'dialog[open]' || sel.includes('aria-modal')) && foreignModal) {
+          return foreignModal;
+        }
+        return null;
+      },
+    } as unknown as Document;
+    const win = {
+      addEventListener(t: string, fn: (ev: Event) => void) {
+        let set = winListeners.get(t);
+        if (!set) {
+          set = new Set();
+          winListeners.set(t, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(t: string, fn: (ev: Event) => void) {
+        winListeners.get(t)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const ctrl = attachRingAtlas(makeFakeApp('amber-hollow'), { doc, win, storage: null });
+    const triggerBtn = created.find((e) => e.className.includes('aw-atlas-trigger'));
+    const dialogEl = created.find((e) => e.tagName === 'DIALOG');
+    expect(triggerBtn).toBeDefined();
+    expect(dialogEl).toBeDefined();
+    if (!triggerBtn || !dialogEl) return;
+
+    const dispatchEsc = (extra: Record<string, unknown> = {}) => {
+      for (const fn of winListeners.get('keydown') ?? []) {
+        fn({
+          key: 'Escape',
+          code: 'Escape',
+          preventDefault() {},
+          stopPropagation() {},
+          ...extra,
+        } as unknown as Event);
+      }
+    };
+
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+
+    // Editable target, IME 229, stacked modal, and Clean View do NOT close dialog on Escape.
+    dispatchEsc({ target: { tagName: 'INPUT', type: 'text' } });
+    expect(ctrl.open).toBe(true);
+    dispatchEsc({ keyCode: 229 });
+    expect(ctrl.open).toBe(true);
+    foreignModal = {};
+    dispatchEsc();
+    expect(ctrl.open).toBe(true);
+    foreignModal = null;
+
+    cleanView = true;
+    dispatchEsc();
+    expect(ctrl.open).toBe(true);
+    // Clean View active suppresses trigger focus even on native dialog.close()
+    triggerBtn.focused = false;
+    dialogEl.close();
+    expect(ctrl.open).toBe(false);
+    expect(triggerBtn.focused).toBe(false);
+    cleanView = false;
+
+    // Padding click inside <dialog> rect does NOT close; outer backdrop click DOES close.
+    ctrl.setOpen(true);
+    dialogEl.dispatch('click', { target: dialogEl, clientX: 200, clientY: 200 });
+    expect(ctrl.open).toBe(true);
+    dialogEl.dispatch('click', { target: dialogEl, clientX: 10, clientY: 10 });
+    expect(ctrl.open).toBe(false);
+    expect(triggerBtn.focused).toBe(true);
+
+    ctrl.stop();
   });
 });
