@@ -1,6 +1,6 @@
 // Lifecycle, re-init/mid-init cancellation, partial-throw cleanup, and non-finite guards (#746).
 import type { FrameContext } from '@arcward/core';
-import { timeForDayFraction } from '@arcward/light';
+import { createLightSample, lightAtInto, timeForDayFraction } from '@arcward/light';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -17,6 +17,7 @@ import {
   buildBillboardOctagonMesh,
   buildWaterfallsShaderWgsl,
   createWaterfallsPass,
+  isMistRainbowVisibleInView,
   WATERFALLS_SHADER_WGSL,
 } from './pass.ts';
 import { buildRibbonMesh, ribbonLipOverlapM, ribbonPlungeSinkM } from './ribbon.ts';
@@ -480,7 +481,8 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
 
     // 6. WGSL guards pow(0, non-int) UB, depthTex dims > 0, and wallDist / max(absDy, 1e-9) (#1571).
     expect(waterfallsBodyWgsl).toContain('pow(max(v, 1e-6), 1.85)');
-    expect(waterfallsBodyWgsl).toContain('pow(max(backDot, 1e-6), 2.5)');
+    expect(waterfallsBodyWgsl).toContain('if (backDot > 1e-6)');
+    expect(waterfallsBodyWgsl).toContain('backDot * backDot * sqrt(backDot)');
     expect(waterfallsBodyWgsl).toContain('if (dims.x <= 0 || dims.y <= 0)');
     expect(waterfallsBodyWgsl).toContain('wallDist / max(absDy, 1e-9)');
 
@@ -771,6 +773,208 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     );
     expect(liveFloats[15]).toBeCloseTo(123.4, 3);
     expect(liveFloats[51]).toBe(0);
+    pass.destroy();
+  });
+
+  it('culls antisolar mist rainbow cone conservatively against camera frustum bounds', () => {
+    // Sun behind camera at 42° elevation: antisolar axis aligns directly with yaw=0, pitch=-42°.
+    const el = (42 * Math.PI) / 180;
+    const sunBehind = [-Math.cos(el), 0, Math.sin(el)] as const;
+
+    // Gated out cleanly when below daylight visibility/elevation gates or non-finite inputs.
+    expect(
+      isMistRainbowVisibleInView(
+        sunBehind[0],
+        sunBehind[1],
+        sunBehind[2],
+        0.15,
+        0,
+        0,
+        1.05,
+        16 / 9,
+      ),
+    ).toBe(false);
+    expect(isMistRainbowVisibleInView(1, 0, 0.02, 1.0, 0, 0, 1.05, 16 / 9)).toBe(false);
+    expect(isMistRainbowVisibleInView(Number.NaN, 0, 0.5, 1.0, 0, 0, 1.05, 16 / 9)).toBe(false);
+
+    // Conservative fallback (`true`) when view frustum args are malformed.
+    expect(
+      isMistRainbowVisibleInView(
+        sunBehind[0],
+        sunBehind[1],
+        sunBehind[2],
+        1.0,
+        0,
+        0,
+        Number.NaN,
+        16 / 9,
+      ),
+    ).toBe(true);
+    expect(
+      isMistRainbowVisibleInView(sunBehind[0], sunBehind[1], sunBehind[2], 1.0, 0, 0, 0, 16 / 9),
+    ).toBe(true);
+
+    // Camera looking away from sun (yaw=0, pitch=0): 42° ring intersects frustum directly (`true`).
+    expect(
+      isMistRainbowVisibleInView(sunBehind[0], sunBehind[1], sunBehind[2], 1.0, 0, 0, 1.05, 16 / 9),
+    ).toBe(true);
+
+    // Camera facing sun (yaw=PI, pitch=0): cosAnti < 0 everywhere in frustum (`false`).
+    expect(
+      isMistRainbowVisibleInView(
+        sunBehind[0],
+        sunBehind[1],
+        sunBehind[2],
+        1.0,
+        Math.PI,
+        0,
+        1.05,
+        16 / 9,
+      ),
+    ).toBe(false);
+
+    // Narrow telephoto aimed squarely inside the <39.4° inner antisolar hole (`false`).
+    expect(
+      isMistRainbowVisibleInView(
+        sunBehind[0],
+        sunBehind[1],
+        sunBehind[2],
+        1.0,
+        0,
+        -el,
+        0.25,
+        16 / 9,
+      ),
+    ).toBe(false);
+
+    // Sideways sun where forward.dot(anti) <= 0 (aF <= 0) yet horizontal mid-edge enters >= 0.720.
+    // aF = 0, aR = 1, aU = 0 at fovRad = 1.15, aspect = 16/9 -> tx = 1.158 -> cos(tx, 0) = 0.757 > 0.720.
+    expect(isMistRainbowVisibleInView(0, -1, 0.3, 1.0, 0, 0, 1.15, 16 / 9)).toBe(true);
+  });
+
+  it('specializes WF_WARM_RIM/WF_RAINBOW lazily, packs VS mist scalars, and sets standalone viewport (#736)', async () => {
+    // 1. Shader invariants for Phase 4 hoisting & override flags (both f32 & f16 builds).
+    for (const src of [buildWaterfallsShaderWgsl(false), buildWaterfallsShaderWgsl(true)]) {
+      expect(src).toContain('override WF_WARM_RIM: bool = true;');
+      expect(src).toContain('override WF_RAINBOW: bool = true;');
+      expect(src).toContain('metaMaxDepthSun: vec4<f32>');
+      expect(src).toContain('sunDir: vec4<f32>');
+      expect(src).not.toContain('pow(max(backDot');
+    }
+
+    // 2. Daytime camera facing sunward specializes WF_RAINBOW=0 on billboard/volume while keeping ribbon unchanged;
+    //    standalone render path also calls setViewport/setScissorRect via applySharedColorViewport.
+    const preset = buildWaterfallPreset('cataract-300m', ring);
+    const feat = preset.features[0];
+    if (!feat) throw new Error('missing preset feature');
+
+    const pipelineCalls: Array<Record<string, unknown>> = [];
+    const fake = makeFakeDevice();
+    (fake.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      vi.fn((desc: Record<string, unknown>) => {
+        pipelineCalls.push(desc);
+        return Promise.resolve({ id: pipelineCalls.length } as unknown as GPURenderPipeline);
+      });
+
+    const pass = createWaterfallsPass({ initialFeatures: [feat] });
+    await pass.init(fake.device, ring);
+
+    const standaloneOps: string[] = [];
+    const standalonePassEnc = {
+      setViewport: vi.fn((x: number, y: number, w: number, h: number) =>
+        standaloneOps.push(`vp:${x},${y},${w},${h}`),
+      ),
+      setScissorRect: vi.fn((x: number, y: number, w: number, h: number) =>
+        standaloneOps.push(`sc:${x},${y},${w},${h}`),
+      ),
+      setBindGroup: vi.fn(),
+      setPipeline: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+      end: vi.fn(() => standaloneOps.push('end')),
+    };
+    const camPosS = feat.ts0 * 64 + feat.s - 250;
+    const sample = createLightSample();
+    let sunwardDayTimeS = timeForDayFraction(ring, camPosS, 0.5);
+    for (const frac of [0.22, 0.28, 0.34, 0.4, 0.5, 0.6, 0.68, 0.75]) {
+      const t = timeForDayFraction(ring, camPosS, frac);
+      lightAtInto(ring, camPosS, feat.u, t, sample);
+      if (
+        sample.sunVisible > 0.15 &&
+        sample.sunDirLocal[2] > 0.02 &&
+        !isMistRainbowVisibleInView(
+          sample.sunDirLocal[0],
+          sample.sunDirLocal[1],
+          sample.sunDirLocal[2],
+          sample.sunVisible,
+          0,
+          0.05,
+          1.0,
+          1440 / 900,
+        )
+      ) {
+        sunwardDayTimeS = t;
+        break;
+      }
+    }
+    const ctx = {
+      device: fake.device,
+      encoder: {
+        beginRenderPass: vi.fn(() => standalonePassEnc),
+      } as unknown as GPUCommandEncoder,
+      frame: 1,
+      dt: 1 / 60,
+      width: 1440,
+      height: 900,
+      quality: 'high' as const,
+      ring,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      timeS: sunwardDayTimeS,
+      targets: {
+        internalWidth: 1080,
+        internalHeight: 675,
+        outputWidth: 1440,
+        outputHeight: 900,
+        views: {},
+      },
+      view: {
+        ts0: feat.ts0,
+        s: feat.s - 250,
+        u: feat.u,
+        h: feat.lipH + 20,
+        yaw: 0,
+        pitch: 0.05,
+        fovRad: 1.0,
+        timeS: sunwardDayTimeS,
+      },
+      origin: { absS: camPosS, u: feat.u, h: 0 },
+    } as unknown as FrameContext & HifiFrameContext;
+
+    pass.encode(ctx);
+    expect(pass.stats.drawnRibbons).toBe(1);
+    expect(standaloneOps[0]).toBe('vp:0,0,1080,675');
+    expect(standaloneOps[1]).toBe('sc:0,0,1080,675');
+    expect(standaloneOps).toContain('end');
+
+    // Warmed triplet: calls 3..5 (ribbon, volume, billboard) keep ribbon unchanged & specialize WF_RAINBOW=0.
+    expect(pipelineCalls.length).toBe(6);
+    const ribVert = (pipelineCalls[3]?.vertex as { constants?: Record<string, number> })?.constants;
+    const ribFrag = (pipelineCalls[3]?.fragment as { constants?: Record<string, number> })
+      ?.constants;
+    const volFrag = (pipelineCalls[4]?.fragment as { constants?: Record<string, number> })
+      ?.constants;
+    const bilVert = (pipelineCalls[5]?.vertex as { constants?: Record<string, number> })?.constants;
+    const bilFrag = (pipelineCalls[5]?.fragment as { constants?: Record<string, number> })
+      ?.constants;
+    expect(ribVert).toEqual({ WF_HAS_ATMOS: 1 });
+    expect(ribFrag).toEqual({ WF_HAS_DEPTH: 1, WF_SUN_LIT: 1 });
+    expect(volFrag).toMatchObject({ WF_HAS_DEPTH: 1, WF_SUN_LIT: 1, WF_RAINBOW: 0 });
+    expect(bilVert).toMatchObject({ WF_HAS_ATMOS: 1, WF_SUN_LIT: 1, WF_RAINBOW: 0 });
+    expect(bilFrag).toMatchObject({ WF_HAS_DEPTH: 1, WF_SUN_LIT: 1, WF_RAINBOW: 0 });
+
     pass.destroy();
   });
 });

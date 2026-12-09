@@ -22,7 +22,7 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { computeAtmosWarmth } from '../atmosphere/lut.ts';
 import { NEAR_M } from '../frame/camera.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { AIR_THICKNESS_1G_M } from '../sky/geometry.ts';
@@ -56,6 +56,111 @@ import {
   ribbonPlungeSinkM,
 } from './ribbon.ts';
 import waterfallsBodyWgsl from './waterfalls.wgsl?raw';
+
+const MIST_RAINBOW_COS_OUTER = 0.72;
+const MIST_RAINBOW_COS_INNER = 0.772;
+const MIST_RAINBOW_COS_MARGIN = 0.02;
+
+/**
+ * Returns true if the 39.5°-44.0° antisolar mist rainbow annulus can intersect the camera view
+ * frustum under active daylight (`sunVis > 0.15`, `sunDirZ > 0.02`).
+ */
+export function isMistRainbowVisibleInView(
+  sunDirX: number,
+  sunDirY: number,
+  sunDirZ: number,
+  sunVis: number,
+  yaw: number,
+  pitch: number,
+  fovRad: number,
+  aspect: number,
+): boolean {
+  if (
+    !Number.isFinite(sunDirX) ||
+    !Number.isFinite(sunDirY) ||
+    !Number.isFinite(sunDirZ) ||
+    !Number.isFinite(sunVis) ||
+    sunVis <= 0.15 ||
+    sunDirZ <= 0.02
+  ) {
+    return false;
+  }
+  if (
+    !Number.isFinite(yaw) ||
+    !Number.isFinite(pitch) ||
+    !Number.isFinite(fovRad) ||
+    !(fovRad > 0) ||
+    !(fovRad < Math.PI) ||
+    !Number.isFinite(aspect) ||
+    !(aspect > 0)
+  ) {
+    return true;
+  }
+  const sunLen = Math.hypot(sunDirX, sunDirY, sunDirZ);
+  if (!(sunLen > 1e-6)) return true;
+  const ax = -sunDirX / sunLen;
+  const ay = -sunDirY / sunLen;
+  const az = -sunDirZ / sunLen;
+
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  // Forward, right, up in local cylindrical coordinates matching FrameUniformWriter (`uniforms.ts`).
+  const fx = cp * cy;
+  const fy = cp * sy;
+  const fz = sp;
+  const rx = -sy;
+  const ry = cy;
+  const ux = -sp * cy;
+  const uy = -sp * sy;
+  const uz = cp;
+
+  const aF = ax * fx + ay * fy + az * fz;
+  const aR = ax * rx + ay * ry;
+  const aU = ax * ux + ay * uy + az * uz;
+  const ty = Math.tan(0.5 * fovRad);
+  const tx = ty * aspect;
+
+  let maxCos: number;
+  if (aF > 1e-5) {
+    const px = Math.max(-tx, Math.min(tx, aR / aF));
+    const py = Math.max(-ty, Math.min(ty, aU / aF));
+    maxCos = (aF + px * aR + py * aU) / Math.hypot(1, px, py);
+  } else {
+    // Exact 1D extrema along the outer rectangle edges x = +-tx and y = +-ty when aF <= 0.
+    const absR = Math.abs(aR);
+    const absU = Math.abs(aU);
+    const cX = aF + tx * absR;
+    const cosX =
+      cX > 1e-6
+        ? (() => {
+            const yOpt = Math.max(-ty, Math.min(ty, (aU * (1 + tx * tx)) / cX));
+            return (cX + yOpt * aU) / Math.hypot(1, tx, yOpt);
+          })()
+        : (cX + ty * absU) / Math.hypot(1, tx, ty);
+    const cY = aF + ty * absU;
+    const cosY =
+      cY > 1e-6
+        ? (() => {
+            const xOpt = Math.max(-tx, Math.min(tx, (aR * (1 + ty * ty)) / cY));
+            return (cY + xOpt * aR) / Math.hypot(1, xOpt, ty);
+          })()
+        : (cY + tx * absR) / Math.hypot(1, tx, ty);
+    maxCos = Math.max(cosX, cosY);
+  }
+  if (maxCos + MIST_RAINBOW_COS_MARGIN < MIST_RAINBOW_COS_OUTER) {
+    return false;
+  }
+
+  // Min cosine on convex frustum rectangle occurs at one of the four corners.
+  const invCornerLen = 1 / Math.hypot(1, tx, ty);
+  const cMin = (aF - tx * Math.abs(aR) - ty * Math.abs(aU)) * invCornerLen;
+  if (cMin - MIST_RAINBOW_COS_MARGIN > MIST_RAINBOW_COS_INNER) {
+    return false;
+  }
+  return true;
+}
 
 /** Feature flag gating this pass behind `?flags=render-waterfalls`. */
 export const flag = 'render-waterfalls';
@@ -205,9 +310,14 @@ export class WaterfallsPass implements RenderPass {
   #volumePipeline: GPURenderPipeline | null = null;
   #billboardPipeline: GPURenderPipeline | null = null;
   #baseTriplet: WaterfallsPipelineTriplet | null = null;
-  readonly #specPipes: (WaterfallsPipelineTriplet | null)[] = [null, null, null, null];
-  readonly #specPending: boolean[] = [false, false, false, false];
+  readonly #specPipes: (WaterfallsPipelineTriplet | null)[] = new Array(16).fill(null);
+  readonly #specPending: boolean[] = new Array(16).fill(false);
   #lastHasAtmos = true;
+  #lastSunVis = 1;
+  #lastWarmth = 1;
+  #lastSunDirX = 0;
+  #lastSunDirY = 0;
+  #lastSunDirZ = 1;
 
   #ribbonVbo: GPUBuffer | null = null;
   #ribbonIbo: GPUBuffer | null = null;
@@ -500,7 +610,7 @@ export class WaterfallsPass implements RenderPass {
         billboard: billboardPipeline,
       };
       this.#baseTriplet = baseTriplet;
-      this.#specPipes[3] = baseTriplet;
+      this.#specPipes[15] = baseTriplet;
     } catch (err) {
       if (this.#initToken === token) this.destroy();
       throw err;
@@ -706,11 +816,25 @@ export class WaterfallsPass implements RenderPass {
     this.#writeUniformParams(device, paramsBuf, ctx, camAbsS, animTimeS);
 
     const sunLit = this.#anyDrawnFeatureSunLit(ctx, ribbonCount, timeS);
-    const specKey = (this.#lastHasAtmos ? 2 : 0) | (sunLit ? 1 : 0);
+    const warmRim = sunLit && this.#lastWarmth > 0.01;
+    const rainbow =
+      sunLit &&
+      isMistRainbowVisibleInView(
+        this.#lastSunDirX,
+        this.#lastSunDirY,
+        this.#lastSunDirZ,
+        this.#lastSunVis,
+        ctx.view.yaw,
+        ctx.view.pitch,
+        fovRad,
+        camState.aspect,
+      );
+    const specKey =
+      (this.#lastHasAtmos ? 8 : 0) | (sunLit ? 4 : 0) | (warmRim ? 2 : 0) | (rainbow ? 1 : 0);
     let activeTriplet = this.#specPipes[specKey];
     if (!activeTriplet) {
       if (!this.#specPending[specKey]) {
-        this.#warmSpecTriplet(specKey, this.#lastHasAtmos, sunLit);
+        this.#warmSpecTriplet(specKey, this.#lastHasAtmos, sunLit, warmRim, rainbow);
       }
       activeTriplet = this.#baseTriplet;
     }
@@ -721,20 +845,13 @@ export class WaterfallsPass implements RenderPass {
     // Coalesce into the open depthless post-opaque TBDR pass (Water -> Atmo -> Waterfalls -> Clouds, #1147).
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
-      const tW = ctx.targets?.internalWidth;
-      const tH = ctx.targets?.internalHeight;
-      const rawW = tW !== undefined && Number.isFinite(tW) && tW >= 1 ? tW : widthPx;
-      const rawH = tH !== undefined && Number.isFinite(tH) && tH >= 1 ? tH : heightPx;
-      const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
-      }
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        widthPx,
+        heightPx,
+      );
       this.#drawIntoPass(
         shared.encoder,
         activeRibbonPipe,
@@ -749,6 +866,13 @@ export class WaterfallsPass implements RenderPass {
       try {
         this.#colorAttachment.view = ctx.colorView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          widthPx,
+          heightPx,
+        );
         this.#drawIntoPass(
           pass,
           activeRibbonPipe,
@@ -784,15 +908,33 @@ export class WaterfallsPass implements RenderPass {
     return false;
   }
 
-  #warmSpecTriplet(specKey: number, hasAtmos: boolean, sunLit: boolean): void {
+  #warmSpecTriplet(
+    specKey: number,
+    hasAtmos: boolean,
+    sunLit: boolean,
+    warmRim: boolean,
+    rainbow: boolean,
+  ): void {
     const device = this.#device;
     const pipeLayout = this.#pipeLayout;
     const module = this.#shaderModule;
     if (!device || !pipeLayout || !module) return;
     this.#specPending[specKey] = true;
     const token = this.#initToken;
-    const vertConsts = { WF_HAS_ATMOS: hasAtmos ? 1 : 0 };
-    const fragConsts = { WF_HAS_DEPTH: 1, WF_SUN_LIT: sunLit ? 1 : 0 };
+    const baseVertConsts = { WF_HAS_ATMOS: hasAtmos ? 1 : 0 };
+    const baseFragConsts = { WF_HAS_DEPTH: 1, WF_SUN_LIT: sunLit ? 1 : 0 };
+    const mistVertConsts = {
+      WF_HAS_ATMOS: hasAtmos ? 1 : 0,
+      WF_SUN_LIT: sunLit ? 1 : 0,
+      WF_WARM_RIM: warmRim ? 1 : 0,
+      WF_RAINBOW: rainbow ? 1 : 0,
+    };
+    const mistFragConsts = {
+      WF_HAS_DEPTH: 1,
+      WF_SUN_LIT: sunLit ? 1 : 0,
+      WF_WARM_RIM: warmRim ? 1 : 0,
+      WF_RAINBOW: rainbow ? 1 : 0,
+    };
     Promise.all([
       device.createRenderPipelineAsync({
         label: 'waterfalls.ribbon',
@@ -801,13 +943,13 @@ export class WaterfallsPass implements RenderPass {
           module,
           entryPoint: 'vsRibbon',
           buffers: [WATERFALL_VERTEX_LAYOUT],
-          constants: vertConsts,
+          constants: baseVertConsts,
         },
         fragment: {
           module,
           entryPoint: 'fsRibbon',
           targets: [WATERFALL_TARGET_STATE],
-          constants: fragConsts,
+          constants: baseFragConsts,
         },
         primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
       }),
@@ -818,13 +960,13 @@ export class WaterfallsPass implements RenderPass {
           module,
           entryPoint: 'vsVolume',
           buffers: [WATERFALL_VERTEX_LAYOUT],
-          constants: vertConsts,
+          constants: baseVertConsts,
         },
         fragment: {
           module,
           entryPoint: 'fsVolume',
           targets: [WATERFALL_TARGET_STATE],
-          constants: fragConsts,
+          constants: mistFragConsts,
         },
         primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'front' },
       }),
@@ -835,13 +977,13 @@ export class WaterfallsPass implements RenderPass {
           module,
           entryPoint: 'vsBillboard',
           buffers: [WATERFALL_VERTEX_LAYOUT],
-          constants: vertConsts,
+          constants: mistVertConsts,
         },
         fragment: {
           module,
           entryPoint: 'fsBillboard',
           targets: [WATERFALL_TARGET_STATE],
-          constants: fragConsts,
+          constants: mistFragConsts,
         },
         primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
       }),
@@ -936,6 +1078,11 @@ export class WaterfallsPass implements RenderPass {
     const sunZ = finiteOr(this.#scratchLight.sunDirLocal[2], 0);
     const skyLight = Math.max(0, finiteOr(this.#scratchLight.skyLight, 0));
     const warmth = finiteOr(computeAtmosWarmth(ring.light.kind, sunVis, sunZ), 0);
+    this.#lastSunVis = sunVis;
+    this.#lastWarmth = warmth;
+    this.#lastSunDirX = finiteOr(this.#scratchLight.sunDirLocal[0], 0);
+    this.#lastSunDirY = finiteOr(this.#scratchLight.sunDirLocal[1], 0);
+    this.#lastSunDirZ = sunZ;
     const sunCosFloor = ring.light.kind === 'artificial' ? 0 : -1;
 
     const cy = Math.cos(ctx.view.yaw);
@@ -1073,11 +1220,16 @@ export class WaterfallsPass implements RenderPass {
     this.#volumePipeline = null;
     this.#billboardPipeline = null;
     this.#baseTriplet = null;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 16; i++) {
       this.#specPipes[i] = null;
       this.#specPending[i] = false;
     }
     this.#lastHasAtmos = true;
+    this.#lastSunVis = 1;
+    this.#lastWarmth = 1;
+    this.#lastSunDirX = 0;
+    this.#lastSunDirY = 0;
+    this.#lastSunDirZ = 1;
     this.#bindGroup = null;
     this.#boundUniforms = null;
     this.#boundDepthView = null;

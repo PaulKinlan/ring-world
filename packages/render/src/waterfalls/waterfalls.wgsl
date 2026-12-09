@@ -87,6 +87,8 @@ alias wf16v2 = vec2<f32>;
 override WF_HAS_DEPTH: bool = true;
 override WF_HAS_ATMOS: bool = true;
 override WF_SUN_LIT: bool = true;
+override WF_WARM_RIM: bool = true;
+override WF_RAINBOW: bool = true;
 
 fn hash21W(p: vec2<f32>) -> f32 {
   var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
@@ -552,7 +554,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   if (WF_SUN_LIT && sunVis > 1e-4) {
     let backDot = max(0.0, dot(V, -L));
     if (backDot > 1e-6) {
-      backLit = pow(max(backDot, 1e-6), 2.5) * (0.65 + 0.18 * foamMask) * sunVis;
+      backLit = backDot * backDot * sqrt(backDot) * (0.65 + 0.18 * foamMask) * sunVis;
     }
   }
   let foamRgb = wf.foamLook.xyz * wf.foamLook.w *
@@ -697,8 +699,12 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   if (WF_SUN_LIT && sunVis > 1e-4) {
     let sunCos = dot(rd, sunDir);
     phase = 0.58 * hgPhaseW(sunCos, 0.56) + 0.42 * hgPhaseW(sunCos, -0.18);
-    rainbowRgb = evalMistRainbow(rd, sunDir, sunVis) * wf.starAndGain.xyz * (0.48 * wf.starAndGain.w);
-    warmRim = evalWarmMistRim(rd, sunDir, sunVis, wf.sunInfo.y) * wf.starAndGain.xyz * (0.28 * wf.starAndGain.w);
+    if (WF_RAINBOW) {
+      rainbowRgb = evalMistRainbow(rd, sunDir, sunVis) * wf.starAndGain.xyz * (0.48 * wf.starAndGain.w);
+    }
+    if (WF_WARM_RIM) {
+      warmRim = evalWarmMistRim(rd, sunDir, sunVis, wf.sunInfo.y) * wf.starAndGain.xyz * (0.28 * wf.starAndGain.w);
+    }
   }
   let mistBaseCol = in.mistStarAndIsRim.xyz * (0.72 + phase * 2.4) + in.mistSkyAndTime.xyz + warmRim + rainbowRgb;
 
@@ -833,9 +839,10 @@ struct BillboardVOut {
   @location(1) localAndDrift: vec4<f32>,
   // xyz: atmos.inScatter, w: atmos.transmittance
   @location(2) atmos: vec4<f32>,
-  // x: maxAlphaScale, y: invSoftDepth, z: sunVis
-  @location(3) @interpolate(flat) metaMaxDepthSun: vec3<f32>,
-  @location(4) @interpolate(flat) sunDir: vec3<f32>,
+  // x: maxAlphaScale, y: invSoftDepth, z: sunVis, w: hoisted quadratic warm-rim scale
+  @location(3) @interpolate(flat) metaMaxDepthSun: vec4<f32>,
+  // xyz: sunDir, w: hoisted rainbow day-gate gain
+  @location(4) @interpolate(flat) sunDir: vec4<f32>,
   @location(5) @interpolate(flat) sunPhaseScale: vec3<f32>,
   @location(6) @interpolate(flat) baseLitColor: vec3<f32>,
 };
@@ -855,8 +862,8 @@ fn vsBillboard(in: BillboardVIn, @builtin(instance_index) instIdx: u32) -> Billb
     out.camRelPos = vec3<f32>(0.0);
     out.localAndDrift = vec4<f32>(0.0);
     out.atmos = vec4<f32>(0.0);
-    out.metaMaxDepthSun = vec3<f32>(0.0);
-    out.sunDir = vec3<f32>(0.0, 0.0, 1.0);
+    out.metaMaxDepthSun = vec4<f32>(0.0);
+    out.sunDir = vec4<f32>(0.0, 0.0, 1.0, 0.0);
     out.sunPhaseScale = vec3<f32>(0.0);
     out.baseLitColor = vec3<f32>(0.0);
     return out;
@@ -883,14 +890,27 @@ fn vsBillboard(in: BillboardVIn, @builtin(instance_index) instIdx: u32) -> Billb
   let sunColorBase = wf.starAndGain.xyz * (sunVis * wf.starAndGain.w * rimGain) * foamCol;
   let ambientColor = skyAmbient * (2.0 * rimGain) * foamCol;
 
+  // Hoist per-instance warm-rim base and rainbow daylight gate out of `fsBillboard`.
+  var warmQuadScale: f32 = 0.0;
+  var baseLit = sunColorBase * 0.74 + ambientColor;
+  if (WF_WARM_RIM && WF_SUN_LIT && sunVis > 0.05 && wf.sunInfo.y > 0.01) {
+    let warmFactor = smoothstep(0.05, 0.45, sunVis) * clamp(wf.sunInfo.y, 0.0, 1.0) * (0.24 * wf.starAndGain.w);
+    baseLit = baseLit + (vec3<f32>(1.22, 0.74, 0.42) * wf.starAndGain.xyz) * (0.28 * warmFactor);
+    warmQuadScale = 0.72 * warmFactor;
+  }
+  var rainbowDayGain: f32 = 0.0;
+  if (WF_RAINBOW && WF_SUN_LIT && sunVis > 0.15 && sunDir.z > 0.02) {
+    rainbowDayGain = 0.42 * wf.starAndGain.w * smoothstep(0.15, 0.45, sunVis) * smoothstep(0.02, 0.22, sunDir.z);
+  }
+
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.camRelPos = camRelPos;
   out.localAndDrift = vec4<f32>(p, driftCoord);
   out.atmos = vec4<f32>(atm.inScatter, atm.transmittance);
-  out.metaMaxDepthSun = vec3<f32>(maxAlphaScale, 1.0 / max(0.5, inst.style1.z), sunVis);
-  out.sunDir = sunDir;
+  out.metaMaxDepthSun = vec4<f32>(maxAlphaScale, 1.0 / max(0.5, inst.style1.z), sunVis, warmQuadScale);
+  out.sunDir = vec4<f32>(sunDir, rainbowDayGain);
   out.sunPhaseScale = sunColorBase * 2.4;
-  out.baseLitColor = sunColorBase * 0.74 + ambientColor;
+  out.baseLitColor = baseLit;
   return out;
 }
 
@@ -942,16 +962,32 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
   }
 
   var phase: f32 = 0.0;
-  var rainbowRgb = vec3<f32>(0.0);
-  var warmRim = vec3<f32>(0.0);
+  var specTint = vec3<f32>(0.0);
   if (WF_SUN_LIT && sunVis > 1e-4) {
-    let sunCos = dot(rd, in.sunDir);
-    phase = 0.6 * hgPhaseW(sunCos, 0.52) + 0.4 * hgPhaseW(sunCos, -0.2);
-    rainbowRgb = evalMistRainbow(rd, in.sunDir, sunVis) * wf.starAndGain.xyz * (0.42 * wf.starAndGain.w);
-    warmRim = evalWarmMistRim(rd, in.sunDir, sunVis, wf.sunInfo.y) * wf.starAndGain.xyz * (0.24 * wf.starAndGain.w);
+    let sunCos = dot(rd, in.sunDir.xyz);
+    let invS0 = inverseSqrt(max(1.2704 - 1.04 * sunCos, 0.001));
+    let invS1 = inverseSqrt(max(1.04 + 0.40 * sunCos, 0.001));
+    phase = (0.034835834 * (invS0 * invS0 * invS0)) + (0.030557749 * (invS1 * invS1 * invS1));
+    var specMul = vec3<f32>(0.0);
+    if (WF_RAINBOW && in.sunDir.w > 0.0) {
+      let cosAnti = -sunCos;
+      if (cosAnti > 0.720 && cosAnti < 0.772) {
+        let t = clamp((cosAnti - 0.720) / (0.772 - 0.720), 0.0, 1.0);
+        let env = smoothstep(0.0, 0.18, t) * (1.0 - smoothstep(0.82, 1.0, t));
+        let rr = wfRainbowBell(t, 0.27, 0.24) + 0.34 * wfRainbowBell(t, 0.87, 0.16);
+        let gg = wfRainbowBell(t, 0.50, 0.26);
+        let bb = wfRainbowBell(t, 0.77, 0.24);
+        specMul = vec3<f32>(rr, gg, bb) * (env * in.sunDir.w);
+      }
+    }
+    if (WF_WARM_RIM && in.metaMaxDepthSun.w > 0.0) {
+      let rimAlign = clamp(sunCos * 0.5 + 0.5, 0.0, 1.0);
+      specMul = specMul + vec3<f32>(1.22, 0.74, 0.42) * (in.metaMaxDepthSun.w * rimAlign * rimAlign);
+    }
+    specTint = specMul * wf.starAndGain.xyz;
   }
   let topHighlight = 0.88 + 0.26 * p.y;
-  let lit = (in.baseLitColor + in.sunPhaseScale * phase + warmRim + rainbowRgb) * topHighlight;
+  let lit = (in.baseLitColor + in.sunPhaseScale * phase + specTint) * topHighlight;
 
   return vec4<f32>((lit * in.atmos.w + in.atmos.xyz) * alpha, alpha);
 }
