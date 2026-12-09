@@ -10,6 +10,7 @@ import {
   type BuildingRenderItem,
   MAX_VISIBLE_BUILDINGS,
 } from './types.ts';
+import { packBuildingBatchWithWasm } from './wasm.ts';
 
 export interface BuildingPackScratch {
   readonly maxVisible: number;
@@ -91,6 +92,20 @@ export function packBuildingBatchInto(
     batch.h.length,
     kindsArr.length,
   );
+  if (limit <= 0) return 0;
+
+  const wasmVisible = packBuildingBatchWithWasm(
+    batch,
+    camPos.ts0,
+    camPos.s,
+    camPos.u,
+    camPos.h,
+    circumferenceM,
+    maxDistSq,
+    scratch,
+    limit,
+  );
+  if (wasmVisible >= 0) return wasmVisible;
 
   let visible = 0;
   const bIdx = scratch.bucketIndices;
