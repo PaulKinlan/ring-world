@@ -105,6 +105,24 @@ export function defaultCraftTelemetry(): MutableCraftTelemetry {
 }
 
 export function copyCraftTelemetry(dst: MutableCraftTelemetry, src: CraftTelemetry): void {
+  if (!src || typeof src !== 'object' || Array.isArray(src)) {
+    dst.tier = 'none';
+    dst.mounted = false;
+    dst.speedMps = 0;
+    dst.velS = 0;
+    dst.velU = 0;
+    dst.velH = 0;
+    dst.altAglM = 0;
+    dst.energy = 1;
+    dst.boostActive = false;
+    dst.overWater = false;
+    dst.grounded = true;
+    dst.airDensity = 1;
+    dst.effectiveG = 1;
+    dst.rollRad = 0;
+    dst.reducedMotion = false;
+    return;
+  }
   dst.tier = isCraftTier(src.tier) ? src.tier : 'none';
   dst.mounted = Boolean(src.mounted);
   dst.speedMps = src.speedMps;
@@ -204,7 +222,7 @@ export class CraftPass implements RenderPass {
   /** Replaces the complete set of tiers rendered by an external 3D model pass (`null` clears all). */
   setExternalModelTiers(tiers: Iterable<CraftTier> | null): void {
     let mask = 0;
-    if (tiers) {
+    if (tiers != null && typeof (tiers as Iterable<unknown>)[Symbol.iterator] === 'function') {
       for (const tier of tiers) {
         if (isCraftTier(tier)) {
           mask |= craftTierMaskBit(tier);
@@ -332,7 +350,18 @@ export class CraftPass implements RenderPass {
     const trailPipeline = this.#trailPipeline;
     const paramsBuffer = this.#paramsBuffer;
     const trailBuffer = this.#trailBuffer;
-    if (!device || !framePipeline || !trailPipeline || !paramsBuffer || !trailBuffer) {
+    if (
+      !ctx ||
+      !device ||
+      !framePipeline ||
+      !trailPipeline ||
+      !paramsBuffer ||
+      !trailBuffer ||
+      !Number.isFinite(ctx.width) ||
+      ctx.width <= 0 ||
+      !Number.isFinite(ctx.height) ||
+      ctx.height <= 0
+    ) {
       this.#lastDrawnFrameVerts = 0;
       this.#lastDrawnTrails = 0;
       this.#lastCoalesced = false;

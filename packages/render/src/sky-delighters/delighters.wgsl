@@ -113,10 +113,20 @@ fn evalSisterQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let rEll = sqrt(lx * lx + ey * ey);
   let ringDist = abs(rEll - angRad);
   let lineWidth = max(pixAng * 1.35, angRad * 0.055);
-  let hairline = exp(-(ringDist * ringDist) / (lineWidth * lineWidth));
+  let lineW2 = lineWidth * lineWidth;
+  let ringD2 = ringDist * ringDist;
+  var hairline = 0.0;
+  // exp(-16) = 1.1e-7 < fp16 subnormal impact, skipping exp() across off-ring pixels.
+  if (ringD2 < lineW2 * 16.0) {
+    hairline = exp(-ringD2 / lineW2);
+  }
 
   let starR2 = lx * lx + ly * ly;
-  let starCore = exp(-starR2 / max(pixAng * pixAng * 2.2, 1e-8)) * 0.55;
+  let starDenom = max(pixAng * pixAng * 2.2, 1e-8);
+  var starCore = 0.0;
+  if (starR2 < starDenom * 16.0) {
+    starCore = exp(-starR2 / starDenom) * 0.55;
+  }
   if (hairline + starCore <= 0.0005) {
     return vec3<f32>(0.0);
   }
@@ -126,8 +136,11 @@ fn evalSisterQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
     return vec3<f32>(0.0);
   }
 
-  let theta = atan2(ey, select(lx, 1e-7, abs(lx) < 1e-7 && abs(ey) < 1e-7));
-  let lit = 0.28 + 0.72 * smoothstep(-0.35, 0.55, cos(theta - q.c.w));
+  var lit = 0.0;
+  if (hairline > 0.0) {
+    let theta = atan2(ey, select(lx, 1e-7, abs(lx) < 1e-7 && abs(ey) < 1e-7));
+    lit = 0.28 + 0.72 * smoothstep(-0.35, 0.55, cos(theta - q.c.w));
+  }
 
   return q.c.xyz * ((hairline * lit + starCore) * openSky);
 }
@@ -169,13 +182,23 @@ fn evalMeteorQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
 
   let tailPos = clamp((sClamped - tailStart) / max(uHead - tailStart, 1e-4), 0.0, 1.0);
   let width = max(pixAng * (0.95 + 1.15 * tailPos), 0.00055);
-  let core = exp(-(perp * perp) / (width * width));
+  let perp2 = perp * perp;
+  let w2 = width * width;
+  var core = 0.0;
+  if (perp2 < w2 * 16.0) {
+    core = exp(-perp2 / w2);
+  }
   let tailFade = tailPos * tailPos;
 
-  let headDir = q.d.yzw;
-  let headDist = length(dir - headDir);
+  let headVec = dir - q.d.yzw;
+  let headD2 = dot(headVec, headVec);
   let headW = max(pixAng * 1.9, 0.0011);
-  let headGlow = exp(-(headDist * headDist) / (headW * headW)) * 1.45;
+  let headW2 = headW * headW;
+  var headGlow = 0.0;
+  if (headD2 < headW2 * 16.0) {
+    let headDist = length(headVec);
+    headGlow = exp(-(headDist * headDist) / headW2) * 1.45;
+  }
 
   return col * (core * tailFade + headGlow);
 }
@@ -215,7 +238,11 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let rNorm = ang / alpha;
 
   let limbT = (rNorm - 1.08) / max(0.32, pixAng / alpha);
-  let limbBand = exp(-(limbT * limbT));
+  let limbT2 = limbT * limbT;
+  var limbBand = 0.0;
+  if (limbT2 < 16.0) {
+    limbBand = exp(-limbT2);
+  }
   let outerHalo = exp(-max(rNorm - 1.0, 0.0) * 0.42) * smoothstep(0.82, 1.12, rNorm);
 
   let diamondDir = q.c.xyz;
@@ -246,9 +273,14 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
     jewelRaw * inverseSqrt(max(jewelLen2, 1e-8)),
     jewelLen2 > 1e-8,
   );
-  let jewelAng = acos(clamp(dot(dir, jewelDir), -1.0, 1.0));
   let jewelW = max(alpha * 0.65, pixAng * 2.2);
-  let jewel = exp(-(jewelAng * jewelAng) / (jewelW * jewelW)) * 1.35;
+  let cosJewel = clamp(dot(dir, jewelDir), -1.0, 1.0);
+  let jMax = min(jewelW * 4.0, 3.0);
+  var jewel = 0.0;
+  if (cosJewel > 1.0 - 0.5 * jMax * jMax) {
+    let jewelAng = acos(cosJewel);
+    jewel = exp(-(jewelAng * jewelAng) / (jewelW * jewelW)) * 1.35;
+  }
 
   let coronaIntensity = (limbBand * 0.68 + outerHalo * 0.36 * streamers + jewel);
   return q.b.xyz * coronaIntensity;
