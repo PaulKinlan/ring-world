@@ -195,7 +195,11 @@ export function attachCavesLightingRenderBridge(
       data.type === 'setState' &&
       typeof data.ringKey === 'string' &&
       data.state &&
-      typeof data.state === 'object'
+      typeof data.state === 'object' &&
+      Array.isArray(data.state.shafts) &&
+      Array.isArray(data.state.pointLights) &&
+      data.state.headlamp &&
+      typeof data.state.headlamp === 'object'
     ) {
       latestState = { ringKey: data.ringKey, state: data.state };
       if (activeRingKey === null || data.ringKey === activeRingKey) {
@@ -204,9 +208,22 @@ export function attachCavesLightingRenderBridge(
     }
   };
 
+  const safeRingKey = (spec: RingSpec): RingKey | null => {
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
+
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore teardown errors on prior port.
+      }
       try {
         activePort.close();
       } catch {
@@ -228,7 +245,7 @@ export function attachCavesLightingRenderBridge(
       baseHooks.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -238,7 +255,7 @@ export function attachCavesLightingRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
+      activeRingKey = safeRingKey(ring);
       takers = passes.filter(takesCavesLighting);
       replayActive();
       baseHooks.onPasses?.(passes, ring);

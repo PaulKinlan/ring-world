@@ -175,4 +175,82 @@ describe('web-system-space-audio bridge (#1646)', () => {
     expect(disposed).toBe(true);
     expect(vi.fn()).toBeTypeOf('function');
   });
+
+  it('isolates throwing factory, nullish sync/onRingSwap, non-finite pan/intensity, and throwing stop() listeners', () => {
+    const { spec } = ringSpecFromName('salt-reef', { ringClass: 'small', radiusM: 5_000_000 });
+    const docEv = fakeEventsTarget();
+    let failFactory = true;
+    let disposed = false;
+    const triggerCalls: Array<{
+      kind: string;
+      pan: number | undefined;
+      intensity: number | undefined;
+    }> = [];
+
+    const bridge = createSystemSpaceAudioBridge({
+      spec,
+      doc: docEv.asDoc,
+      win: {
+        addEventListener() {},
+        removeEventListener() {
+          throw new Error('removeEventListener threw');
+        },
+      } as unknown as Window,
+      storage: null,
+      enableAudio: true,
+      createAudioController() {
+        if (failFactory) {
+          failFactory = false;
+          throw new Error('AudioWorklet init failed');
+        }
+        return {
+          ready: Promise.resolve(),
+          disposed: false,
+          unlocked: true,
+          underruns: 0,
+          unlock() {},
+          setSeed() {},
+          update: () => ({
+            activeVoices: 1,
+            cabinMix: 0.5,
+            launchMix: 0.5,
+            plasmaMix: 0,
+            launchHz: 80,
+          }),
+          updateSnapshot: () => ({
+            activeVoices: 1,
+            cabinMix: 0.5,
+            launchMix: 0.5,
+            plasmaMix: 0,
+            launchHz: 80,
+          }),
+          triggerEvent(kind, pan, intensity) {
+            triggerCalls.push({ kind, pan, intensity });
+          },
+          setVolume() {},
+          stats: async () => null,
+          dispose() {
+            disposed = true;
+          },
+        };
+      },
+    });
+
+    // Nullish sync input returns zero frame without crashing.
+    expect(bridge.sync(null as unknown as Parameters<typeof bridge.sync>[0]).activeVoices).toBe(0);
+    // First factory call throws -> caught cleanly, returns zero frame.
+    expect(bridge.sync({ mode: 'rim-launch', phaseProgress: 0.5, spec }).activeVoices).toBe(0);
+    // Next call recovers and sanitizes NaN pan/intensity.
+    expect(
+      bridge.sync({ mode: 'rim-launch', phaseProgress: 0.5, dockPan: Number.NaN, spec })
+        .activeVoices,
+    ).toBe(1);
+    bridge.triggerLaunch(Number.NaN, Number.POSITIVE_INFINITY);
+    expect(triggerCalls[0]).toEqual({ kind: 'rim-launch', pan: 0, intensity: 1 });
+    // Nullish onRingSwap does not throw.
+    expect(() => bridge.onRingSwap(null as unknown as typeof spec)).not.toThrow();
+    // Throwing win.removeEventListener still disposes controller.
+    expect(() => bridge.stop()).not.toThrow();
+    expect(disposed).toBe(true);
+  });
 });

@@ -6,6 +6,7 @@ import { numberToWord, SYLLABLE_COUNT } from './syllables.ts';
  * Letters and digits of any script are kept. Returns '' when nothing is left.
  */
 export function normaliseRingName(input: string): string {
+  if (typeof input !== 'string') return '';
   return (
     input
       // Lowercase first: some capitals lowercase to a letter plus a mark (İ -> i + U+0307).
@@ -26,6 +27,7 @@ export function normaliseRingName(input: string): string {
 }
 
 function unitRand(rand: () => number): number {
+  if (typeof rand !== 'function') return 0;
   const v = rand();
   if (!Number.isFinite(v) || v <= 0) return 0;
   return v >= 1 ? 1 - Number.EPSILON : v;

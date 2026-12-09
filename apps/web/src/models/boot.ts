@@ -72,6 +72,44 @@ function isValidManifest(value: unknown): value is ModelManifest {
   return rec.version === MODEL_MANIFEST_VERSION && Array.isArray(rec.models);
 }
 
+function sanitizePositiveFinite(value: number | undefined, fallback: number, min: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.max(min, value);
+}
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos != null &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function safeYaw(look: readonly number[] | null | undefined, fallback = 0): number {
+  const yaw = look?.[0];
+  return typeof yaw === 'number' && Number.isFinite(yaw) ? yaw : fallback;
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): string {
+  if (!spec || typeof spec !== 'object') return '';
+  try {
+    return ringKey(spec);
+  } catch {
+    return '';
+  }
+}
+
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Ignore teardown errors so every cleanup step runs.
+  }
+}
+
 async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | null> {
   if (typeof fetch !== 'function') return null;
   const url = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}manifest.json`;
@@ -95,10 +133,16 @@ export function attachModels(
   app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachModelsOptions = {},
 ): ModelsController {
-  const baseUrl = opts.baseUrl ?? DEFAULT_MODELS_BASE_URL;
-  const maxInstances = Math.max(1, opts.maxInstances ?? MODELS_MAX_INSTANCES);
-  const fadeStartM = opts.fadeStartM ?? MODELS_FADE_START_M;
-  const maxDistM = opts.maxDistM ?? MODELS_DRAW_DISTANCE_M;
+  const baseUrl =
+    typeof opts.baseUrl === 'string' && opts.baseUrl.length > 0
+      ? opts.baseUrl
+      : DEFAULT_MODELS_BASE_URL;
+  const maxInstances = Math.max(
+    1,
+    Math.floor(sanitizePositiveFinite(opts.maxInstances, MODELS_MAX_INSTANCES, 1)),
+  );
+  const fadeStartM = sanitizePositiveFinite(opts.fadeStartM, MODELS_FADE_START_M, 0);
+  const maxDistM = sanitizePositiveFinite(opts.maxDistM, MODELS_DRAW_DISTANCE_M, 1);
   const ownsSender = opts.renderSender === undefined && opts.renderPort != null;
   const sender: ModelsSender | null =
     opts.renderSender ?? (opts.renderPort ? createModelsSender(opts.renderPort) : null);
@@ -115,7 +159,7 @@ export function attachModels(
 
   let stopped = false;
   let activeSpec: RingSpec | undefined = app.spec;
-  let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
+  let activeRingKey = safeRingKey(activeSpec);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
@@ -125,15 +169,15 @@ export function attachModels(
   let activeCraft: { tier: CraftTier; mounted: boolean } | null = null;
 
   const currentCamera = (): { readonly pos: RingPos; readonly yawRad: number } | null => {
-    const live = app.readLiveView();
-    if (live) {
-      return { pos: live.pos, yawRad: live.look[0] };
+    const live = app.readLiveView?.();
+    if (live && isFinitePos(live.pos)) {
+      return { pos: live.pos, yawRad: safeYaw(live.look, lastYawRad) };
     }
     const snap = app.readCurrentView?.();
-    if (snap) {
-      return { pos: snap.pos, yawRad: snap.look[0] };
+    if (snap && isFinitePos(snap.pos)) {
+      return { pos: snap.pos, yawRad: safeYaw(snap.look, lastYawRad) };
     }
-    if (lastViewPos) {
+    if (lastViewPos && isFinitePos(lastViewPos)) {
       return { pos: lastViewPos, yawRad: lastYawRad };
     }
     return null;
@@ -212,37 +256,49 @@ export function attachModels(
   });
 
   const offRingChange = app.onRingChange?.((next) => {
-    if (stopped) return;
+    if (stopped || !next?.spec) return;
+    const prevRingKey = activeRingKey;
     activeSpec = next.spec;
-    activeRingKey = ringKey(next.spec);
-    lastViewPos = next.spawn;
-    lastYawRad = Number.isFinite(next.look[0]) ? next.look[0] : 0;
+    activeRingKey = safeRingKey(next.spec);
+    if (isFinitePos(next.spawn)) {
+      lastViewPos = next.spawn;
+    }
+    lastYawRad = safeYaw(next.look, 0);
     lastSentCount = -1;
     lastSentRingKey = '';
     cache.clear();
-    sender?.clear();
+    // Clear only the departing ring's instances so the loaded manifest and CraftPass external
+    // 3D model state stay active across ring switches (unscoped clear is reserved for stop()).
+    if (prevRingKey) {
+      sender?.clear(prevRingKey);
+    }
     refresh();
   });
 
   const initialSnap = app.readCurrentView?.();
-  if (initialSnap) {
+  if (initialSnap && isFinitePos(initialSnap.pos)) {
     lastViewPos = initialSnap.pos;
-    lastYawRad = Number.isFinite(initialSnap.look[0]) ? initialSnap.look[0] : 0;
+    lastYawRad = safeYaw(initialSnap.look, 0);
   } else {
-    const initialLive = app.readLiveView();
-    if (initialLive) {
+    const initialLive = app.readLiveView?.();
+    if (initialLive && isFinitePos(initialLive.pos)) {
       lastViewPos = initialLive.pos;
-      lastYawRad = Number.isFinite(initialLive.look[0]) ? initialLive.look[0] : 0;
+      lastYawRad = safeYaw(initialLive.look, 0);
     }
   }
 
   const loadManifestFn = opts.fetchManifest ?? defaultFetchManifest;
-  const ready = loadManifestFn(baseUrl).then((loaded) => {
-    if (stopped || !loaded) return;
-    manifest = loaded;
-    sender?.setManifest(loaded, baseUrl);
-    refresh();
-  });
+  const ready = Promise.resolve()
+    .then(() => loadManifestFn(baseUrl))
+    .then((loaded) => {
+      if (stopped || !loaded || !isValidManifest(loaded)) return;
+      manifest = loaded;
+      sender?.setManifest(loaded, baseUrl);
+      refresh();
+    })
+    .catch((err) => {
+      obs.error(err, { kind: 'models.manifest.load', baseUrl });
+    });
 
   return {
     ready,
@@ -258,17 +314,17 @@ export function attachModels(
     stop() {
       if (stopped) return;
       stopped = true;
-      offView?.();
-      offCraft?.();
-      offCraftBridge();
-      offRingChange?.();
-      cache.clear();
+      safeCall(offView);
+      safeCall(offCraft);
+      safeCall(offCraftBridge);
+      safeCall(offRingChange);
+      safeCall(() => cache.clear());
       lastInstanceCount = 0;
       lastSentCount = -1;
       lastSentRingKey = '';
-      sender?.clear();
+      safeCall(() => sender?.clear());
       if (ownsSender) {
-        sender?.close();
+        safeCall(() => sender?.close());
       }
     },
   };

@@ -59,7 +59,7 @@ function clamp01(v: number): number {
 }
 
 function clampByte(v: number): number {
-  return Math.max(0, Math.min(255, Math.round(v)));
+  return Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -67,7 +67,7 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 function parseHexColor(raw: string | null): readonly [number, number, number] {
-  if (!raw || !/^[0-9a-f]{6}$/i.test(raw)) return [255, 240, 210];
+  if (typeof raw !== 'string' || !/^[0-9a-f]{6}$/i.test(raw)) return [255, 240, 210];
   return [
     Number.parseInt(raw.slice(0, 2), 16),
     Number.parseInt(raw.slice(2, 4), 16),
@@ -76,7 +76,7 @@ function parseHexColor(raw: string | null): readonly [number, number, number] {
 }
 
 function parseFiniteNum(raw: string | null, fallback: number, min: number, max: number): number {
-  if (raw === null) return fallback;
+  if (typeof raw !== 'string' || raw.trim() === '') return fallback;
   const v = Number(raw);
   if (!Number.isFinite(v)) return fallback;
   return Math.max(min, Math.min(max, v));
@@ -88,20 +88,22 @@ function sanitizeRingClassLabel(raw: string | null): string {
 
 /** Sanitizes untrusted query parameters for `/_/og/card.png`. */
 export function parseCardParams(searchParams: URLSearchParams): OgRenderParams {
-  const ringClass = sanitizeRingClassLabel(searchParams.get('c') ?? searchParams.get('class'));
-  const tRaw = parseFiniteNum(searchParams.get('t'), 0.5, -100, 100);
+  const sp =
+    searchParams && typeof searchParams.get === 'function' ? searchParams : new URLSearchParams();
+  const ringClass = sanitizeRingClassLabel(sp.get('c') ?? sp.get('class'));
+  const tRaw = parseFiniteNum(sp.get('t'), 0.5, -100, 100);
   const t = ((tRaw % 1) + 1) % 1;
-  const radiusKm = parseFiniteNum(searchParams.get('rad'), 347_000, 1, 10_000_000);
-  const widthKm = parseFiniteNum(searchParams.get('w'), 14_400, 1, 1_000_000);
-  const starRgb = parseHexColor(searchParams.get('star'));
-  const atmosphereDensity = parseFiniteNum(searchParams.get('atmo'), 1, 0, 2);
-  const oceanFraction = parseFiniteNum(searchParams.get('ocean'), 0.45, 0, 1);
-  const seedHex = searchParams.get('seed') ?? '1a2b3c4d';
+  const radiusKm = parseFiniteNum(sp.get('rad'), 347_000, 1, 10_000_000);
+  const widthKm = parseFiniteNum(sp.get('w'), 14_400, 1, 1_000_000);
+  const starRgb = parseHexColor(sp.get('star'));
+  const atmosphereDensity = parseFiniteNum(sp.get('atmo'), 1, 0, 2);
+  const oceanFraction = parseFiniteNum(sp.get('ocean'), 0.45, 0, 1);
+  const seedHex = sp.get('seed') ?? '1a2b3c4d';
   const parsedSeed = Number.parseInt(
     seedHex.replace(/[^0-9a-f]/gi, '').slice(0, 8) || '1a2b3c4d',
     16,
   );
-  const rawV = (searchParams.get('v') ?? '').trim().toLowerCase();
+  const rawV = (sp.get('v') ?? '').trim().toLowerCase();
   const verifiedTitle = rawV && isVerifiedPreviewRingName(rawV) ? rawV : null;
 
   return {
@@ -284,7 +286,8 @@ function drawTextBitmap(
   const upper = text.toUpperCase();
   let cursorX = startX;
   for (let c = 0; c < upper.length; c += 1) {
-    const glyph = GLYPHS[upper[c] ?? ' '] ?? GLYPHS[' '];
+    const ch = upper[c] ?? ' ';
+    const glyph = Object.hasOwn(GLYPHS, ch) ? GLYPHS[ch] : GLYPHS[' '];
     if (!glyph) continue;
     for (let gx = 0; gx < 5; gx += 1) {
       const col = glyph[gx] ?? 0;
@@ -314,11 +317,58 @@ async function zlibCompress(raw: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(ab);
 }
 
+function sanitizeRenderParams(raw: OgRenderParams | null | undefined): OgRenderParams {
+  const p = raw && typeof raw === 'object' ? raw : undefined;
+  const ringClass = normalizePreviewRingClass(p?.ringClass);
+  const rawT = typeof p?.t === 'number' && Number.isFinite(p.t) ? p.t : 0.5;
+  const t = ((rawT % 1) + 1) % 1;
+  const radiusKm =
+    typeof p?.radiusKm === 'number' && Number.isFinite(p.radiusKm) && p.radiusKm > 0
+      ? Math.max(1, Math.min(10_000_000, p.radiusKm))
+      : 347_000;
+  const widthKm =
+    typeof p?.widthKm === 'number' && Number.isFinite(p.widthKm) && p.widthKm > 0
+      ? Math.max(1, Math.min(1_000_000, p.widthKm))
+      : 14_400;
+  const rawRgb = p?.starRgb;
+  const starRgb: readonly [number, number, number] =
+    Array.isArray(rawRgb) && rawRgb.length >= 3
+      ? [
+          typeof rawRgb[0] === 'number' && Number.isFinite(rawRgb[0]) ? clampByte(rawRgb[0]) : 255,
+          typeof rawRgb[1] === 'number' && Number.isFinite(rawRgb[1]) ? clampByte(rawRgb[1]) : 240,
+          typeof rawRgb[2] === 'number' && Number.isFinite(rawRgb[2]) ? clampByte(rawRgb[2]) : 210,
+        ]
+      : [255, 240, 210];
+  const atmosphereDensity =
+    typeof p?.atmosphereDensity === 'number' && Number.isFinite(p.atmosphereDensity)
+      ? Math.max(0, Math.min(2, p.atmosphereDensity))
+      : 1;
+  const oceanFraction =
+    typeof p?.oceanFraction === 'number' && Number.isFinite(p.oceanFraction)
+      ? Math.max(0, Math.min(1, p.oceanFraction))
+      : 0.45;
+  const seed = typeof p?.seed === 'number' && Number.isFinite(p.seed) ? p.seed >>> 0 : 0x1a2b3c4d;
+  const verifiedTitle =
+    typeof p?.verifiedTitle === 'string' && p.verifiedTitle.length > 0 ? p.verifiedTitle : null;
+  return {
+    ringClass,
+    t,
+    radiusKm,
+    widthKm,
+    starRgb,
+    atmosphereDensity,
+    oceanFraction,
+    seed,
+    verifiedTitle,
+  };
+}
+
 /**
  * Renders a deterministic `1200×630` Open Graph preview PNG directly in memory from `RingSpec`
  * atmospheric, solar, orbital geometry, and clock inputs.
  */
-export async function renderOgCardPng(params: OgRenderParams): Promise<Uint8Array> {
+export async function renderOgCardPng(rawParams: OgRenderParams): Promise<Uint8Array> {
+  const params = sanitizeRenderParams(rawParams);
   const { plte, dayFactor } = buildPalette(params);
   const rowStride = 1 + CARD_WIDTH;
   const raw = new Uint8Array(rowStride * CARD_HEIGHT);

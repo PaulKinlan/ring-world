@@ -115,6 +115,10 @@ function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
   return s && typeof s.underrunEvents === 'number' ? s : null;
 }
 
+function isFaunaCallKind(kind: unknown): kind is FaunaCallKind {
+  return kind === 'bird' || kind === 'glider' || kind === 'herd';
+}
+
 /**
  * Creates a zero-overhead lazy-unlocked procedural wildlife audio controller (`?flags=fauna`).
  */
@@ -122,14 +126,15 @@ export function createFaunaAudioController(
   ctx?: BaseAudioContext | null,
   opts: CreateFaunaAudioControllerOptions = {},
 ): FaunaAudioController {
-  const createCtxFn = opts.createContext ?? defaultCreateContext;
-  const seed = ringSeedToAudioSeed(opts.seed ?? 0x9e37_79b9);
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const createCtxFn = safeOpts.createContext ?? defaultCreateContext;
+  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x9e37_79b9);
 
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
   let contextAttempted = Boolean(ctx);
   let unlocked = false;
-  let masterVolume = opts.volume === undefined ? 0.65 : clampFinite(opts.volume, 0, 2, 0);
+  let masterVolume = safeOpts.volume === undefined ? 0.65 : clampFinite(safeOpts.volume, 0, 2, 0);
 
   let output: GainNode | null = null;
   let outputConnected = false;
@@ -259,6 +264,9 @@ export function createFaunaAudioController(
       return;
     }
     if (workletLoading) {
+      // `ensureWorkletStarted` reads latest `current` into `processorOptions.initialParams`
+      // right when constructing `AudioWorkletNode`, so skip queuing stale pre-boot `'params'`.
+      if (msg.type === 'params') return;
       if (pending.length >= MAX_PENDING_MESSAGES) pending.shift();
       pending.push(msg);
     }
@@ -334,14 +342,15 @@ export function createFaunaAudioController(
         obs.error(new Error('fauna audio processor error'));
       };
 
-      for (const m of pending) {
+      const queued = pending.splice(0, pending.length);
+      for (const m of queued) {
+        if (m.type === 'params') continue;
         try {
           workletNode.port.postMessage(m);
         } catch {
           // Ignore detached port errors.
         }
       }
-      pending.length = 0;
       workletNode.connect(out);
 
       if (pStats) {
@@ -379,7 +388,7 @@ export function createFaunaAudioController(
     const resumable = c as { resume?: () => Promise<void> };
     if (typeof resumable.resume !== 'function') return;
     try {
-      void resumable.resume().catch(() => {
+      void Promise.resolve(resumable.resume()).catch(() => {
         // Ignore gesture policy rejections cleanly.
       });
     } catch {
@@ -390,10 +399,14 @@ export function createFaunaAudioController(
   const tryCreateContext = (): void => {
     if (audioCtx || contextAttempted) return;
     contextAttempted = true;
-    const created = createCtxFn();
-    if (created) {
-      audioCtx = created;
-      ownsContext = true;
+    try {
+      const created = createCtxFn();
+      if (created) {
+        audioCtx = created;
+        ownsContext = true;
+      }
+    } catch {
+      // Isolate throwing AudioContext factories.
     }
   };
 
@@ -410,12 +423,17 @@ export function createFaunaAudioController(
   };
 
   const emitCues = (nowMs?: number): void => {
-    if (!opts.onCue) return;
+    if (!safeOpts.onCue) return;
     const ts = nowMs ?? (typeof performance !== 'undefined' ? performance.now() : 0);
     evaluateFaunaCues(cueTracker, current, ts, cueBuffer);
     for (let i = 0; i < cueBuffer.length; i++) {
       const ev = cueBuffer[i];
-      if (ev) opts.onCue(ev);
+      if (!ev) continue;
+      try {
+        safeOpts.onCue(ev);
+      } catch {
+        // Isolate UI caption listener throws from audio updates.
+      }
     }
   };
 
@@ -467,7 +485,7 @@ export function createFaunaAudioController(
     },
 
     triggerCall(kind: FaunaCallKind, pan = 0, intensity = 0.75): void {
-      if (disposed || !isFaunaAudioActive(current)) return;
+      if (disposed || !isFaunaCallKind(kind) || !isFaunaAudioActive(current)) return;
       maybeStartIfActive(true);
       sendToWorklet({
         type: 'trigger',
@@ -485,7 +503,11 @@ export function createFaunaAudioController(
         try {
           output.gain.setTargetAtTime(masterVolume, t, 0.04);
         } catch {
-          output.gain.value = masterVolume;
+          try {
+            output.gain.value = masterVolume;
+          } catch {
+            // Ignore read-only/closed AudioParam fallback errors.
+          }
         }
       }
     },
@@ -517,7 +539,7 @@ export function createFaunaAudioController(
         const closable = audioCtx as { close?: () => Promise<void> };
         if (typeof closable.close === 'function') {
           try {
-            void closable.close().catch(() => {
+            void Promise.resolve(closable.close()).catch(() => {
               // Ignore close errors.
             });
           } catch {

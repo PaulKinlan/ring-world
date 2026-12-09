@@ -1,19 +1,22 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import {
+  buildSkirtIndices,
   computeSkirtRange,
   packSkirtUniforms,
   SKIRT_ANGULAR_SEGS,
   SKIRT_BIAS_BASE_M,
   SKIRT_BIAS_SLOPE,
+  SKIRT_INDEX_COUNT,
   SKIRT_OUTER_MAX_M,
   SKIRT_RADIAL_RINGS,
   SKIRT_UNIFORM_FLOATS,
+  SKIRT_UNIQUE_VERTEX_COUNT,
   SKIRT_VERTEX_COUNT,
 } from './geometry.ts';
 
 describe('horizon-skirt geometry', () => {
-  it('computes bounded exponential radial spans across ring presets', () => {
+  it('computes bounded exponential radial spans across ring presets and indexed grid topology', () => {
     for (const preset of [
       presets.small,
       presets.bishop,
@@ -30,6 +33,27 @@ describe('horizon-skirt geometry', () => {
       expect(range.logRatio).toBeCloseTo(Math.log(range.outerM / range.innerM), 10);
     }
     expect(SKIRT_VERTEX_COUNT).toBe(SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6);
+    expect(SKIRT_INDEX_COUNT).toBe(SKIRT_VERTEX_COUNT);
+    expect(SKIRT_UNIQUE_VERTEX_COUNT).toBe((SKIRT_ANGULAR_SEGS + 1) * (SKIRT_RADIAL_RINGS + 1));
+
+    const indices = buildSkirtIndices();
+    expect(indices).toBeInstanceOf(Uint16Array);
+    expect(indices.length).toBe(SKIRT_INDEX_COUNT);
+    let minIdx = Number.POSITIVE_INFINITY;
+    let maxIdx = -1;
+    const seen = new Uint8Array(SKIRT_UNIQUE_VERTEX_COUNT);
+    for (let i = 0; i < indices.length; i++) {
+      const idx = indices[i] as number;
+      if (idx < minIdx) minIdx = idx;
+      if (idx > maxIdx) maxIdx = idx;
+      seen[idx] = 1;
+    }
+    expect(minIdx).toBe(0);
+    expect(maxIdx).toBe(SKIRT_UNIQUE_VERTEX_COUNT - 1);
+    expect(seen.every((v) => v === 1)).toBe(true);
+    // Quad 0: (ri=0, ai=0)-(1,0)-(1,1) and (0,0)-(1,1)-(0,1).
+    const stride = SKIRT_ANGULAR_SEGS + 1;
+    expect(Array.from(indices.subarray(0, 6))).toEqual([0, stride, stride + 1, 0, stride + 1, 1]);
   });
 
   it('reduces camSNorm in float64 across the ts0 = 0 seam and clamps rim offsets on presets.great', () => {

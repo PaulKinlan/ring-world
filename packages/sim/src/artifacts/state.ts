@@ -243,7 +243,16 @@ export function stepArtifacts(world: World, dtS = TICK_S): void {
     return;
   }
   if (rt.log.driftingCount === 0) return;
-  if (!Number.isFinite(dtS) || dtS <= 0) return;
+  if (
+    !Number.isFinite(dtS) ||
+    dtS <= 0 ||
+    !Number.isFinite(ring.circumferenceM) ||
+    ring.circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0
+  ) {
+    return;
+  }
   const water = activeWater(world);
   if (!water) return;
   rt.log.stepDrifting(ring, water, dtS);

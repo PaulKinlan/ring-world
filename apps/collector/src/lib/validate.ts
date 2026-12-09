@@ -1,5 +1,5 @@
 import type { ObsBatch, ObsContext, ObsRecord } from '@arcward/core';
-import { MAX_ADDRESS_LEN } from './privacy.ts';
+import { hasControlChars, MAX_ADDRESS_LEN } from './privacy.ts';
 
 /** At most this many records in one batch (a 64 KB batch of tiny records). */
 export const MAX_RECORDS = 2000;
@@ -11,6 +11,9 @@ export const MAX_RECORDS = 2000;
 export const MAX_ANALYTICS_RECORDS = 250;
 const MAX_NAME = 128;
 const MAX_CTX = 256;
+const MAX_ERROR_MSG = 16_384;
+const MAX_ERROR_STACK = 32_768;
+const MAX_ERROR_SRC = 4096;
 const MAX_REPORT_URL = 4096;
 const MAX_REPORT_UA = 1024;
 
@@ -22,7 +25,7 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 function str(v: unknown, max: number): v is string {
-  return typeof v === 'string' && v.length <= max;
+  return typeof v === 'string' && v.length <= max && !v.includes('\0');
 }
 function num(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
@@ -64,7 +67,7 @@ function checkRecord(r: unknown): string | null {
     case 'hist':
       if (!str(r.n, MAX_NAME)) return 'n invalid';
       if (!num(r.t)) return 't invalid';
-      if (!nonNegNum(r.count) || !Number.isInteger(r.count)) return 'count invalid';
+      if (!nonNegNum(r.count) || !Number.isSafeInteger(r.count)) return 'count invalid';
       for (const f of ['p50', 'p95', 'p99', 'max'] as const) {
         if (!nonNegNum(r[f])) return `${f} invalid`;
       }
@@ -78,9 +81,9 @@ function checkRecord(r: unknown): string | null {
       return r.d === undefined || isObj(r.d) ? null : 'd invalid';
     case 'error':
       if (!num(r.t)) return 't invalid';
-      if (typeof r.msg !== 'string') return 'msg invalid';
-      if (r.stack !== undefined && typeof r.stack !== 'string') return 'stack invalid';
-      if (r.src !== undefined && typeof r.src !== 'string') return 'src invalid';
+      if (!str(r.msg, MAX_ERROR_MSG)) return 'msg invalid';
+      if (r.stack !== undefined && !str(r.stack, MAX_ERROR_STACK)) return 'stack invalid';
+      if (r.src !== undefined && !str(r.src, MAX_ERROR_SRC)) return 'src invalid';
       return r.d === undefined || isObj(r.d) ? null : 'd invalid';
     default:
       return 'unknown kind';
@@ -103,7 +106,9 @@ export function checkReports(data: unknown): Check<BrowserReport[]> {
   for (let i = 0; i < data.length; i++) {
     const r = data[i] as unknown;
     if (!isObj(r)) return { ok: false, error: `reports[${i}] is not an object` };
-    if (!str(r.type, 64) || r.type.length === 0) return { ok: false, error: `reports[${i}].type` };
+    if (!str(r.type, 64) || r.type.trim().length === 0 || hasControlChars(r.type)) {
+      return { ok: false, error: `reports[${i}].type` };
+    }
     if (!str(r.url, MAX_REPORT_URL)) return { ok: false, error: `reports[${i}].url` };
     if (r.user_agent !== undefined && !str(r.user_agent, MAX_REPORT_UA)) {
       return { ok: false, error: `reports[${i}].user_agent` };

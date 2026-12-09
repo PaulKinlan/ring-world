@@ -5,19 +5,20 @@ import {
   type ViewState,
   type WorkerScope,
 } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
-import { DEFAULT_FOV_RAD } from '@arcward/sim';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { type CairnSnapshot, DEFAULT_FOV_RAD, RingCairnLog } from '@arcward/sim';
 import {
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
   SIGNAL_CAIRNS_READY_EVENT,
+  type SignalCairnsPanelDetail,
 } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import signalCairnsFlag from '../flags/signal-cairns.ts';
-import { attachSignalCairns } from './boot.ts';
+import { attachSignalCairns, shouldIgnoreCairnHotkey } from './boot.ts';
 import { attachSignalCairnsRenderBridge, type SignalCairnRenderInput } from './render-bridge.ts';
-import { createCairnStore } from './store.ts';
+import { type CairnStore, createCairnStore } from './store.ts';
 
 class FakeDoc extends EventTarget {
   querySelector(): null {
@@ -143,6 +144,84 @@ describe('cairns boot integration (#959)', () => {
     } finally {
       stop?.();
     }
+  });
+
+  it('merges pre-load cairn placements instead of clobbering them when async store.load resolves and guards NaN live.tick (#1898)', async () => {
+    const doc = new FakeDoc();
+    const win = new FakeWin('?flags=signal-cairns');
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+    const key = ringKey(spec);
+
+    const persistedLog = new RingCairnLog(key);
+    persistedLog.applyPlace(
+      { ts0: 2, s: 10, u: 0, h: 10 },
+      'beacon',
+      { direction: 'spinward', subject: 'water', distance: '200m', glyph: 'wave' },
+      100,
+      spec.circumferenceM,
+      'local',
+    );
+    const persistedSnap = persistedLog.exportSnapshot();
+
+    let resolveLoad!: (snap: CairnSnapshot | null) => void;
+    const savedSnaps: CairnSnapshot[] = [];
+    const slowStore: CairnStore = {
+      load: () =>
+        new Promise<CairnSnapshot | null>((r) => {
+          resolveLoad = r;
+        }),
+      save: (snap) => savedSnaps.push(snap),
+      flush: async () => {},
+      backend: () => 'memory',
+      dispose: () => {},
+    };
+
+    const events: SignalCairnsPanelDetail[] = [];
+    doc.addEventListener(SIGNAL_CAIRNS_EVENT, (ev) => {
+      events.push((ev as CustomEvent<SignalCairnsPanelDetail>).detail);
+    });
+
+    const app = {
+      spec,
+      address: { ring: spec.name, overrides: {}, flags: ['signal-cairns'] },
+      // Non-finite live.tick must not poison lastSimTick / cooldown validation.
+      readLiveView: () => ({
+        tick: Number.NaN,
+        pos: { ts0: 5, s: 20, u: 0, h: 10 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+      exitPointerLock: () => {},
+      sim: { on: () => () => {}, send: () => {} },
+    } as unknown as App;
+
+    const ctrl = attachSignalCairns(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store: slowStore,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 10 },
+    });
+
+    // Place a cairn BEFORE slowStore.load() resolves.
+    doc.dispatchEvent(
+      new CustomEvent(SIGNAL_CAIRNS_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          kind: 'trail',
+          phrase: { direction: 'spinward', subject: 'cascade', distance: '1km', glyph: 'arch' },
+        },
+      }),
+    );
+    expect(events.at(-1)?.counts?.trail).toBe(1);
+
+    // Now async persisted load completes — BOTH persisted beacon and newly placed trail cairn survive!
+    resolveLoad(persistedSnap);
+    await ctrl.ready;
+    expect(events.at(-1)?.counts?.beacon).toBe(1);
+    expect(events.at(-1)?.counts?.trail).toBe(1);
+    expect(savedSnaps.at(-1)?.cairns).toHaveLength(2);
+    ctrl.stop();
   });
 
   it('streams placed/removed/recharged cairns over MessagePort with terrain grounding, ring isolation, and reduced-motion sync (#1868)', async () => {
@@ -408,5 +487,125 @@ describe('cairns boot integration (#959)', () => {
       store.dispose();
       ch.port2.close();
     }
+  });
+
+  it('guards KeyB hotkey (isComposing, Shadow DOM composedPath, :not([hidden]) modal) and isolates stop() throws', async () => {
+    const cleanDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: (selector: string) => {
+        if (selector.includes(':not([hidden])')) return null;
+        return null;
+      },
+    } as unknown as Document;
+
+    // isComposing blocks KeyB; valid event passes.
+    expect(
+      shouldIgnoreCairnHotkey({ isComposing: true } as unknown as KeyboardEvent, cleanDoc),
+    ).toBe(true);
+    expect(
+      shouldIgnoreCairnHotkey(
+        {
+          isComposing: false,
+          composedPath: () => [{ tagName: 'INPUT', type: 'text' }],
+          target: { tagName: 'CANVAS' },
+        } as unknown as KeyboardEvent,
+        cleanDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreCairnHotkey(
+        {
+          isComposing: false,
+          composedPath: () => [{ tagName: 'CANVAS' }],
+          target: { tagName: 'CANVAS' },
+        } as unknown as KeyboardEvent,
+        cleanDoc,
+      ),
+    ).toBe(false);
+
+    // Hidden aria-modal element must NOT block KeyB; visible aria-modal DOES block KeyB.
+    const visibleModalDoc = {
+      ...cleanDoc,
+      querySelector: (sel: string) =>
+        sel.includes('[aria-modal="true"]:not([hidden])') ? {} : null,
+    } as unknown as Document;
+    expect(
+      shouldIgnoreCairnHotkey({ isComposing: false } as unknown as KeyboardEvent, visibleModalDoc),
+    ).toBe(true);
+
+    // Throwing offView / sender.clear / removeEventListener during stop() must still close owned renderPort, clear listeners, dispatch inactive panel event, and flush store once.
+    const specA = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const renderSender = {
+      send: vi.fn(),
+      setReducedMotion: vi.fn(),
+      clear: vi.fn(() => {
+        throw new Error('clear failed');
+      }),
+      close: vi.fn(),
+    };
+    const flushSpy = vi.fn(async () => {});
+    const store = {
+      load: async () => null,
+      save: () => {},
+      flush: flushSpy,
+      backend: () => 'memory' as const,
+      dispose: () => {},
+    };
+    const doc = new FakeDoc();
+    const dispatched: SignalCairnsPanelDetail[] = [];
+    doc.addEventListener(SIGNAL_CAIRNS_EVENT, (ev) => {
+      dispatched.push((ev as CustomEvent<SignalCairnsPanelDetail>).detail);
+    });
+    const win = new EventTarget();
+    const app = {
+      spec: specA,
+      address: { ring: specA.name, overrides: { ringClass: 'ringlet' }, flags: ['signal-cairns'] },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {
+        throw new Error('offRingChange failed');
+      },
+      exitPointerLock: () => {},
+      sim: {
+        on: () => () => {
+          throw new Error('offView failed');
+        },
+        send: () => {},
+      },
+    } as unknown as App;
+
+    const ctrl = attachSignalCairns(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      renderSender,
+    });
+    await ctrl.ready;
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(() => ctrl.stop()).not.toThrow();
+    await vi.waitFor(() => {
+      expect(renderSender.clear).toHaveBeenCalledTimes(1);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(dispatched.at(-1)?.active).toBe(false);
+
+    // Owned renderPort whose postMessage throws on clear() still reaches close() during stop().
+    const closePortSpy = vi.fn();
+    const throwingPort = {
+      postMessage: vi.fn(() => {
+        throw new Error('port closed');
+      }),
+      close: closePortSpy,
+    } as unknown as MessagePort;
+    const ctrlPort = attachSignalCairns(app, {
+      doc: new FakeDoc() as unknown as Document,
+      win: new EventTarget() as unknown as Window,
+      store,
+      renderPort: throwingPort,
+    });
+    await ctrlPort.ready;
+    expect(() => ctrlPort.stop()).not.toThrow();
+    expect(closePortSpy).toHaveBeenCalledTimes(1);
   });
 });

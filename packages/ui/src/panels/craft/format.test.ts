@@ -98,5 +98,14 @@ describe('craft panel formatting (#331)', () => {
     }
     expect(formatCraftRoll(1e308, false)).toBe('0° level');
     expect(formatCraftRoll(-1e308, true)).toBe('0° level');
+    expect(formatCraftSpeed(null as unknown as { speedMps: number; velS: number })).toBe('0 m/s');
+    expect(formatCraftAltitude(null as unknown as { altAglM: number; overWater: boolean })).toBe(
+      '0 m AGL',
+    );
+    expect(formatCraftGravity(null as unknown as { effectiveG: number; mounted: boolean })).toBe(
+      '1.00 g',
+    );
+    expect(formatCraftGravity({ effectiveG: 1e25, mounted: false })).not.toContain('e+');
+    expect(formatCraftAtmosphere(1e25)).not.toContain('e+');
   });
 });

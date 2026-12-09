@@ -11,6 +11,17 @@ const SECTOR_TOKEN = /^[a-z]+(?:-[a-z]+)*$/;
 const FLAG = /^[a-z0-9-]+$/;
 const DAY = /^(\d+(?:\.\d*)?|\.\d+)(s|m|h|d)?$/;
 const UNIT_S = { s: 1, m: 60, h: 3600, d: 86400 } as const;
+const MAX_ADDRESS_LENGTH = 8192;
+const MAX_TOKEN_LENGTH = 64;
+const MAX_FLAGS = 128;
+
+function hasControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
 
 /** Rounds to `dp` decimal places; -0 becomes 0. */
 function round(v: number, dp: number): number {
@@ -48,21 +59,34 @@ function wrapHeading(h: number): number {
   return (((Math.round(h * 10) % 3600) + 3600) % 3600) / 10;
 }
 
-function oneOf<T extends string>(list: readonly T[], s: string | null): T | undefined {
-  return s !== null && (list as readonly string[]).includes(s) ? (s as T) : undefined;
+function oneOf<T extends string>(list: readonly T[], s: unknown): T | undefined {
+  return typeof s === 'string' && (list as readonly string[]).includes(s) ? (s as T) : undefined;
 }
 
-function className(s: string | null): string | undefined {
-  return s !== null && CLASS_NAME.test(s) ? s : undefined;
+function className(s: unknown): string | undefined {
+  return typeof s === 'string' && s.length <= MAX_TOKEN_LENGTH && CLASS_NAME.test(s)
+    ? s
+    : undefined;
 }
 
-function normaliseGen(s: string | null | undefined): string | undefined {
-  const gen = s?.trim().toLowerCase();
-  return gen && GEN.test(gen) ? gen : undefined;
+function normaliseGen(s: unknown): string | undefined {
+  if (typeof s !== 'string') return undefined;
+  const gen = s.trim().toLowerCase();
+  return gen && gen.length <= MAX_TOKEN_LENGTH && GEN.test(gen) ? gen : undefined;
 }
 
-function normaliseFlags(raw: readonly string[]): string[] {
-  return [...new Set(raw.map((f) => f.trim().toLowerCase()).filter((f) => FLAG.test(f)))].sort();
+function normaliseFlags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const valid = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const f = item.trim().toLowerCase();
+    if (f.length <= MAX_TOKEN_LENGTH && FLAG.test(f)) {
+      valid.add(f);
+      if (valid.size >= MAX_FLAGS) break;
+    }
+  }
+  return [...valid].sort();
 }
 
 /** Day length like `6h`, `3d`, `90m`, `45s`; a bare number means hours. Whole seconds. */
@@ -100,7 +124,16 @@ function decodeSegment(s: string): string | null {
  * link with one damaged extra still opens the place; unknown parameters are ignored.
  */
 export function parseAddress(pathAndQuery: string): WorldAddress | { error: string } {
+  if (typeof pathAndQuery !== 'string') {
+    return { error: 'not a ring address: expected /r/<ring>' };
+  }
   let input = pathAndQuery.trim();
+  if (input.length > MAX_ADDRESS_LENGTH) {
+    return { error: 'address is too long' };
+  }
+  if (hasControlChars(input)) {
+    return { error: 'not a ring address: invalid control characters' };
+  }
   const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(input);
   if (origin) input = input.slice(origin[0].length);
   const hash = input.indexOf('#');
@@ -177,7 +210,19 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   const star = className(query.get('star'));
   if (star) o.starClass = star;
 
-  a.flags = normaliseFlags(query.getAll('flags').flatMap((v) => v.split(',')));
+  const flagTokens: string[] = [];
+  for (const rawParam of query.getAll('flags')) {
+    let start = 0;
+    while (start <= rawParam.length && flagTokens.length < MAX_FLAGS * 4) {
+      const comma = rawParam.indexOf(',', start);
+      const token = comma === -1 ? rawParam.slice(start) : rawParam.slice(start, comma);
+      if (token !== '') flagTokens.push(token);
+      if (comma === -1) break;
+      start = comma + 1;
+    }
+    if (flagTokens.length >= MAX_FLAGS * 4) break;
+  }
+  a.flags = normaliseFlags(flagTokens);
   return a;
 }
 
@@ -197,8 +242,15 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
  * for example the app shell omits `gen` when it is the latest version.
  */
 export function formatAddress(a: WorldAddress): string {
-  let path = `/r/${encodeURIComponent(normaliseRingName(a.ring))}`;
-  const rawSector = a.sector?.trim().toLowerCase();
+  if (!a || typeof a !== 'object') {
+    throw new RangeError('formatAddress: address must be an object');
+  }
+  const ring = normaliseRingName(a.ring);
+  if (ring === '') {
+    throw new RangeError('formatAddress: invalid or empty ring name');
+  }
+  let path = `/r/${encodeURIComponent(ring)}`;
+  const rawSector = typeof a.sector === 'string' ? a.sector.trim().toLowerCase() : undefined;
   const sector = rawSector && SECTOR_TOKEN.test(rawSector) ? rawSector : undefined;
   if (sector) {
     path += `/${sector}`;
@@ -219,7 +271,7 @@ export function formatAddress(a: WorldAddress): string {
     q.push(`t=${num(wrapT(a.t), 3)}`);
   }
   if (
-    a.look &&
+    Array.isArray(a.look) &&
     Number.isFinite(a.look[0]) &&
     Math.abs(a.look[0]) <= MAX_ABS &&
     Number.isFinite(a.look[1])
@@ -232,7 +284,7 @@ export function formatAddress(a: WorldAddress): string {
   }
   const gen = normaliseGen(a.gen);
   if (gen) q.push(`gen=${gen}`);
-  const o = a.overrides;
+  const o: RingOverrides = a.overrides && typeof a.overrides === 'object' ? a.overrides : {};
   const ringClass = className(o.ringClass ?? null);
   if (ringClass) q.push(`class=${ringClass}`);
   const radiusStr = formatPositiveOverride(o.radiusM, 3, 1000);

@@ -10,6 +10,8 @@ export const ACCESS_JWT_HEADER = 'Cf-Access-Jwt-Assertion';
 const SKEW_S = 60;
 /** How long fetched signing keys are trusted before they are fetched again. */
 const CERTS_TTL_MS = 60 * 60 * 1000;
+const MAX_JWT_BYTES = 8192;
+const MAX_JWKS_KEYS = 64;
 
 export interface Jwk extends JsonWebKey {
   kid?: string;
@@ -77,9 +79,20 @@ export function clearAccessKeyCache(): void {
 
 async function importKeys(jwks: Jwk[]): Promise<Map<string, CryptoKey>> {
   const out = new Map<string, CryptoKey>();
-  for (const jwk of jwks) {
-    if (jwk.kty !== 'RSA' || !jwk.kid) continue;
+  if (!Array.isArray(jwks)) return out;
+  for (const jwk of jwks.slice(0, MAX_JWKS_KEYS)) {
+    if (
+      !jwk ||
+      typeof jwk !== 'object' ||
+      jwk.kty !== 'RSA' ||
+      typeof jwk.kid !== 'string' ||
+      !jwk.kid
+    ) {
+      continue;
+    }
     if (jwk.use !== undefined && jwk.use !== 'sig') continue;
+    if (jwk.alg !== undefined && jwk.alg !== 'RS256') continue;
+    if (Array.isArray(jwk.key_ops) && !jwk.key_ops.includes('verify')) continue;
     const { kid, ...material } = jwk;
     try {
       const key = await crypto.subtle.importKey(
@@ -98,11 +111,12 @@ async function importKeys(jwks: Jwk[]): Promise<Map<string, CryptoKey>> {
 }
 
 async function keyFor(kid: string, url: string, now: number, fetchKeys: FetchKeys) {
+  if (!Number.isFinite(now)) return undefined;
   const hit = cache.get(url);
-  const fresh = hit !== undefined && now - hit.at < CERTS_TTL_MS;
+  const fresh = hit !== undefined && now >= hit.at && now - hit.at < CERTS_TTL_MS;
   if (fresh && hit.keys.has(kid)) return hit.keys.get(kid);
   // Known keys, recently fetched: an unknown kid is not worth another fetch.
-  if (hit && now - hit.at < REFETCH_MIN_MS) return undefined;
+  if (hit && now >= hit.at && now - hit.at < REFETCH_MIN_MS) return undefined;
   let pending = inflight.get(url);
   if (!pending) {
     pending = fetchKeys(url)
@@ -153,34 +167,67 @@ export async function verifyAccessJwt(
   config: AccessConfig,
   opts: { now?: number; fetchKeys?: FetchKeys } = {},
 ): Promise<AccessIdentity> {
-  const now = opts.now ?? Date.now();
+  if (typeof token !== 'string' || token.length === 0 || token.length > MAX_JWT_BYTES) {
+    throw new AccessDenied('malformed token');
+  }
+  if (
+    !config ||
+    typeof config !== 'object' ||
+    typeof config.teamDomain !== 'string' ||
+    typeof config.aud !== 'string'
+  ) {
+    throw new AccessDenied('misconfigured access');
+  }
+  const teamDomain = config.teamDomain.trim();
+  if (!teamDomain || /[\s/@?#:]/u.test(teamDomain) || !config.aud.trim()) {
+    throw new AccessDenied('misconfigured access');
+  }
+  const resolvedOpts = opts && typeof opts === 'object' ? opts : {};
+  const now = resolvedOpts.now ?? Date.now();
+  if (typeof now !== 'number' || !Number.isFinite(now)) {
+    throw new AccessDenied('invalid clock');
+  }
   const parts = token.split('.');
   if (parts.length !== 3) throw new AccessDenied('malformed token');
   const [h, p, sig] = parts as [string, string, string];
   const header = b64urlJson(h);
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string') {
+  if (
+    header.alg !== 'RS256' ||
+    typeof header.kid !== 'string' ||
+    header.kid.length === 0 ||
+    header.crit !== undefined
+  ) {
     throw new AccessDenied('unsupported token');
   }
   const signature = b64urlBytes(sig);
   const claims = b64urlJson(p);
-  const issuer = `https://${config.teamDomain}`;
+  const issuer = `https://${teamDomain}`;
   // Claims first: they are cheap, and a token for another app never costs a key fetch.
   // They count only once the signature below checks out.
   const auds = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (!auds.includes(config.aud)) throw new AccessDenied('wrong audience');
   if (claims.iss !== issuer) throw new AccessDenied('wrong issuer');
   const nowS = now / 1000;
-  if (typeof claims.exp !== 'number' || claims.exp + SKEW_S < nowS) {
+  if (
+    typeof claims.exp !== 'number' ||
+    !Number.isFinite(claims.exp) ||
+    claims.exp + SKEW_S < nowS
+  ) {
     throw new AccessDenied('expired');
   }
-  if (typeof claims.nbf === 'number' && claims.nbf - SKEW_S > nowS) {
-    throw new AccessDenied('not yet valid');
+  if (claims.nbf !== undefined) {
+    if (typeof claims.nbf !== 'number' || !Number.isFinite(claims.nbf)) {
+      throw new AccessDenied('malformed token');
+    }
+    if (claims.nbf - SKEW_S > nowS) {
+      throw new AccessDenied('not yet valid');
+    }
   }
   const key = await keyFor(
     header.kid,
     `${issuer}/cdn-cgi/access/certs`,
     now,
-    opts.fetchKeys ?? defaultFetchKeys,
+    resolvedOpts.fetchKeys ?? defaultFetchKeys,
   );
   if (!key) throw new AccessDenied('unknown signing key');
   const ok = await crypto.subtle.verify(

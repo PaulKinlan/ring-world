@@ -5,6 +5,7 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachFlagHub, shouldIgnoreFlagHubHotkey } from './boot.ts';
+import { WEB_FLAG_HUB_CONTROLS, WEB_FLAG_HUB_ENTRIES, WEB_FLAG_HUB_PRESETS } from './presets.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
   FLAG_HUB_EVENT,
@@ -180,6 +181,9 @@ describe('flag-hub/boot (#1413)', () => {
     const { app, swapRing } = makeFakeApp('amber-reach');
     const navigated: string[] = [];
 
+    const customControls = [
+      { id: 'c1', keys: 'Shift+K', action: 'Guide', summary: 'Beast guide', flag: 'fauna' },
+    ];
     const ctrl = attachFlagHub(app, {
       doc: env.doc as unknown as Document,
       win: env.win as unknown as Window,
@@ -187,6 +191,7 @@ describe('flag-hub/boot (#1413)', () => {
         { name: 'fauna', task: 'sim-fauna', turnsOn: 'Creatures & audio' },
         { name: 'transit', task: 'sim-transit', turnsOn: 'Under-floor tubes' },
       ],
+      controls: customControls,
       navigate: (url) => navigated.push(url),
     });
 
@@ -194,6 +199,7 @@ describe('flag-hub/boot (#1413)', () => {
     expect(initial.active).toBe(true);
     expect(initial.activeFlags).toContain('fauna');
     expect(initial.activeFlags).toContain('flag-hub');
+    expect(initial.controls).toEqual(customControls);
 
     const countBefore = env.events.length;
     env.dispatchReady();
@@ -339,5 +345,110 @@ describe('flag-hub/boot (#1413)', () => {
     );
     // Real budget: 0.05 ms/call (Rule 9: CI limit is 10x).
     expect(perCallMs).toBeLessThan(0.5);
+  });
+
+  it('guards stub docs, .aw-ui[hidden], non-iterable applyFlags, throwing navigate, and isolated stop()', () => {
+    const keyEv = {
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: true,
+      code: 'KeyF',
+      target: null,
+    } as unknown as KeyboardEvent;
+
+    // Stub document without querySelector must NOT disable Shift+F.
+    const stubDocNoQs = { activeElement: null } as unknown as Document;
+    expect(shouldIgnoreFlagHubHotkey(keyEv, stubDocNoQs)).toBe(false);
+    expect(shouldIgnoreFlagHubHotkey(null as unknown as KeyboardEvent, stubDocNoQs)).toBe(true);
+    expect(shouldIgnoreFlagHubHotkey(keyEv, null as unknown as Document)).toBe(true);
+
+    const hiddenUiDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
+    } as unknown as Document;
+    expect(shouldIgnoreFlagHubHotkey(keyEv, hiddenUiDoc)).toBe(true);
+
+    const env = makeStubEnv(false);
+    const { app } = makeFakeApp('amber-reach');
+    const origOffRing = app.onRingChange;
+    (app as { onRingChange?: unknown }).onRingChange = (fn: (next: AppRingUpdate) => void) => {
+      origOffRing?.(fn);
+      return () => {
+        throw new Error('offRing boom');
+      };
+    };
+
+    const ctrl = attachFlagHub(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      availableFlags: [
+        null as unknown as { name: string; task: string; turnsOn: string },
+        { name: 'fauna', task: 'sim-fauna', turnsOn: 'Creatures' },
+      ],
+      navigate: () => {
+        throw new Error('nav blocked');
+      },
+    });
+
+    // Non-iterable rawFlags and throwing navigate() still produce a valid URL without throwing.
+    const url = ctrl.applyFlags(null as unknown as readonly string[], true);
+    expect(url).toContain('flags=flag-hub');
+
+    // Throwing offRing must not prevent listener cleanup or deactivation dispatch in stop().
+    expect(() => ctrl.stop()).not.toThrow();
+    const stoppedDetail = [...env.events].reverse().find((e) => e.type === FLAG_HUB_EVENT)
+      ?.detail as FlagHubDetail;
+    expect(stoppedDetail.active).toBe(false);
+  });
+
+  it('guards isComposing, Shadow DOM composedPath(), aria-modal, and emits curated presets/controls by default', () => {
+    const env = makeStubEnv(false);
+    const { app } = makeFakeApp('amber-reach');
+    const mkKey = (over: Record<string, unknown> = {}): KeyboardEvent =>
+      ({
+        defaultPrevented: false,
+        repeat: false,
+        isComposing: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+        code: 'KeyF',
+        target: null,
+        ...over,
+      }) as unknown as KeyboardEvent;
+
+    expect(
+      shouldIgnoreFlagHubHotkey(mkKey({ isComposing: true }), env.doc as unknown as Document),
+    ).toBe(true);
+
+    const shadowInput = { tagName: 'INPUT', type: 'text' };
+    const shadowHost = { tagName: 'DIV', composedPath: () => [shadowInput] };
+    expect(
+      shouldIgnoreFlagHubHotkey(
+        mkKey({ target: shadowHost, composedPath: () => [shadowInput, shadowHost] }),
+        env.doc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    const ariaModalDoc = {
+      ...env.doc,
+      querySelector: (sel: string) => (sel === '[aria-modal="true"]:not([hidden])' ? {} : null),
+    };
+    expect(shouldIgnoreFlagHubHotkey(mkKey(), ariaModalDoc as unknown as Document)).toBe(true);
+
+    const ctrl = attachFlagHub(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      availableFlags: [{ name: 'craft', task: 'ui-craft', turnsOn: 'Craft flight' }],
+    });
+    const detail = env.events.find((e) => e.type === FLAG_HUB_EVENT)?.detail as FlagHubDetail;
+    expect(detail.entries).toEqual(WEB_FLAG_HUB_ENTRIES);
+    expect(detail.presets).toEqual(WEB_FLAG_HUB_PRESETS);
+    expect(detail.controls).toEqual(WEB_FLAG_HUB_CONTROLS);
+    ctrl.stop();
   });
 });

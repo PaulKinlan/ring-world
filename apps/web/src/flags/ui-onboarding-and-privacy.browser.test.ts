@@ -146,7 +146,7 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?flags=ui-onboarding-and-privacy',
           hash: '',
         },
@@ -180,7 +180,7 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?flags=ui-onboarding-and-privacy',
           hash: '',
         },
@@ -263,7 +263,7 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?flags=no-ui-onboarding-and-privacy',
           hash: '',
         },
@@ -296,7 +296,7 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
           canvas,
           message,
           location: {
-            pathname: '/r/amber-hollow',
+            pathname: '/r/amber-hollow/ba-bil',
             search: '?flags=ui-onboarding-and-privacy',
             hash: '',
           },
@@ -325,7 +325,7 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
           if (!el) throw new Error('perf-hud panel not mounted yet');
           return el;
         },
-        { timeout: 15_000, interval: 20 },
+        { timeout: 15_000, interval: 5 },
       );
       console.info(`perf-hud mounted ${Date.now() - t0} ms after first frame (dev: ${dev})`);
       expect(hud).not.toBeNull();
@@ -351,11 +351,14 @@ describe('fly speed presets and debug transport hops (#327)', () => {
   }
 
   async function waitForModePanel(): Promise<HTMLElement> {
-    return vi.waitFor(() => {
-      const el = document.querySelector<HTMLElement>('[data-panel="mode"]');
-      if (!el) throw new Error('waiting for @arcward/ui mount');
-      return el;
-    });
+    return vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('[data-panel="mode"]');
+        if (!el) throw new Error('waiting for @arcward/ui mount');
+        return el;
+      },
+      { interval: 5 },
+    );
   }
 
   it('sends MainToSim setFlySpeed and debugHop directly without wheel-notch resets or client teleport math (#432)', async () => {
@@ -367,7 +370,7 @@ describe('fly speed presets and debug transport hops (#327)', () => {
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?flags=ui-onboarding-and-privacy',
           hash: '',
         },
@@ -436,7 +439,7 @@ describe('fly speed presets and debug transport hops (#327)', () => {
           canvas,
           message,
           location: {
-            pathname: '/r/amber-hollow',
+            pathname: '/r/amber-hollow/ba-bil',
             search: '?flags=ui-onboarding-and-privacy,ui-mobile-layout,input-touch-and-drag-look',
             hash: '',
           },
@@ -452,11 +455,14 @@ describe('fly speed presets and debug transport hops (#327)', () => {
 
       expect(await sk.app.started).toBe(true);
       expect(await sk.applied).toBe(true);
-      const menuBtn = await vi.waitFor(() => {
-        const el = document.querySelector<HTMLButtonElement>('.aw-menu-btn');
-        if (!el) throw new Error('waiting for mobile-menu button');
-        return el;
-      });
+      const menuBtn = await vi.waitFor(
+        () => {
+          const el = document.querySelector<HTMLButtonElement>('.aw-menu-btn');
+          if (!el) throw new Error('waiting for mobile-menu button');
+          return el;
+        },
+        { interval: 5 },
+      );
       const input = sk.app.input;
       if (!input) throw new Error('expected app.input');
       const releaseSpy = vi.spyOn(input, 'releaseAll');
@@ -485,7 +491,7 @@ describe('fly speed presets and debug transport hops (#327)', () => {
         canvas,
         message,
         location: {
-          pathname: '/r/amber-hollow',
+          pathname: '/r/amber-hollow/ba-bil',
           search: '?flags=ui-onboarding-and-privacy',
           hash: '',
         },
@@ -525,7 +531,7 @@ describe('fly speed presets and debug transport hops (#327)', () => {
         if (!btn || btn.hidden) throw new Error('waiting for Repair segment button');
         return btn;
       },
-      { timeout: 2_000 },
+      { timeout: 2_000, interval: 5 },
     );
     repairBtn.click();
     await flushMicrotasks();

@@ -44,7 +44,7 @@ function isNotFoundError(err: unknown): boolean {
 function parseSnapshotText(raw: string, expectedRingKey: RingKey): FieldJournalSnapshot | null {
   try {
     const parsed = JSON.parse(raw) as Partial<FieldJournalSnapshot>;
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     if (parsed.version !== FIELD_JOURNAL_SNAPSHOT_VERSION) return null;
     if (parsed.ringKey !== expectedRingKey) return null;
     if (!Array.isArray(parsed.entries)) return null;
@@ -64,7 +64,7 @@ async function resolveOpfsDir(
         : typeof navigator !== 'undefined' && navigator.storage?.getDirectory
           ? await navigator.storage.getDirectory()
           : null;
-    if (!root) return null;
+    if (!root || typeof root.getDirectoryHandle !== 'function') return null;
     return await root.getDirectoryHandle(OPFS_DIR, { create: true });
   } catch {
     return null;
@@ -120,7 +120,10 @@ function idbPut(db: IDBDatabase, key: string, value: string): Promise<boolean> {
 export async function createFieldJournalStore(
   opts: FieldJournalStoreOptions = {},
 ): Promise<FieldJournalStore> {
-  const debounceMs = opts.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+  const debounceMs =
+    opts.debounceMs !== undefined && Number.isFinite(opts.debounceMs) && opts.debounceMs >= 0
+      ? opts.debounceMs
+      : DEFAULT_DEBOUNCE_MS;
   const mem = new Map<string, string>();
   let opfsDir: FileSystemDirectoryHandle | null = null;
   let idb: IDBDatabase | null = null;
@@ -139,6 +142,7 @@ export async function createFieldJournalStore(
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   const pending = new Map<RingKey, () => FieldJournalSnapshot | null>();
+  let inFlightFlush: Promise<void> | null = null;
   let disposed = false;
 
   async function readRaw(ringKey: RingKey): Promise<string | null> {
@@ -161,23 +165,59 @@ export async function createFieldJournalStore(
 
   async function writeRaw(ringKey: RingKey, text: string): Promise<boolean> {
     const fileKey = `${hashRingKey(ringKey)}.json`;
-    mem.set(fileKey, text);
     if (opfsDir) {
+      let writable: FileSystemWritableFileStream | null = null;
       try {
         const handle = await opfsDir.getFileHandle(fileKey, { create: true });
-        const writable = await handle.createWritable();
+        writable = await handle.createWritable();
         await writable.write(text);
         await writable.close();
+        mem.delete(fileKey);
         return true;
       } catch {
+        if (writable) {
+          try {
+            await writable.abort?.();
+          } catch {
+            // Ignore abort errors on already-closed or stubbed streams.
+          }
+        }
         // Fall through to IDB / memory safely without throwing.
       }
     }
     if (idb) {
       const ok = await idbPut(idb, fileKey, text);
-      if (ok) return true;
+      if (ok) {
+        mem.delete(fileKey);
+        return true;
+      }
     }
+    mem.set(fileKey, text);
     return true;
+  }
+
+  async function drainPending(): Promise<void> {
+    while (pending.size > 0) {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      const entries = [...pending.entries()];
+      pending.clear();
+      for (const [rk, getter] of entries) {
+        let raw: string | null = null;
+        try {
+          const snap = getter();
+          if (!snap || typeof snap !== 'object' || Array.isArray(snap)) continue;
+          const serialized = JSON.stringify(snap);
+          if (typeof serialized !== 'string') continue;
+          raw = serialized;
+        } catch {
+          continue;
+        }
+        await writeRaw(rk, raw);
+      }
+    }
   }
 
   async function flush(): Promise<void> {
@@ -185,12 +225,16 @@ export async function createFieldJournalStore(
       clearTimeout(timer);
       timer = null;
     }
-    const entries = [...pending.entries()];
-    pending.clear();
-    for (const [rk, getter] of entries) {
-      const snap = getter();
-      if (!snap) continue;
-      await writeRaw(rk, JSON.stringify(snap));
+    while (inFlightFlush !== null || pending.size > 0) {
+      if (inFlightFlush !== null) {
+        await inFlightFlush;
+        continue;
+      }
+      const run = drainPending().finally(() => {
+        if (inFlightFlush === run) inFlightFlush = null;
+      });
+      inFlightFlush = run;
+      await run;
     }
   }
 
@@ -206,20 +250,39 @@ export async function createFieldJournalStore(
       return backend;
     },
     async load(ringKey: RingKey): Promise<FieldJournalSnapshot | null> {
+      if (typeof ringKey !== 'string' || ringKey.length === 0) return null;
       const raw = await readRaw(ringKey);
       if (!raw) return null;
       return parseSnapshotText(raw, ringKey);
     },
     async save(ringKey: RingKey, snapshot: FieldJournalSnapshot): Promise<boolean> {
-      if (disposed) return false;
+      if (
+        disposed ||
+        typeof ringKey !== 'string' ||
+        ringKey.length === 0 ||
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        Array.isArray(snapshot)
+      ) {
+        return false;
+      }
       try {
-        return await writeRaw(ringKey, JSON.stringify(snapshot));
+        const serialized = JSON.stringify(snapshot);
+        if (typeof serialized !== 'string') return false;
+        return await writeRaw(ringKey, serialized);
       } catch {
         return false;
       }
     },
     scheduleSave(ringKey: RingKey, getSnapshot: () => FieldJournalSnapshot | null): void {
-      if (disposed) return;
+      if (
+        disposed ||
+        typeof ringKey !== 'string' ||
+        ringKey.length === 0 ||
+        typeof getSnapshot !== 'function'
+      ) {
+        return;
+      }
       pending.set(ringKey, getSnapshot);
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(() => {

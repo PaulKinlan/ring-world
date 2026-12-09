@@ -260,4 +260,225 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       obsCh.port2.close();
     }
   });
+
+  it('isolates throwing destroy()/stopViewListen() during init failure and stop() (#1907)', async () => {
+    const scope = makeFakeScope();
+    const startSpy = vi
+      .spyOn(Renderer.prototype, 'start')
+      .mockRejectedValueOnce(new Error('adapter lost'));
+    const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {
+      throw new Error('destroy boom');
+    });
+
+    let portClosed = false;
+    const fakeSnapPort = {
+      addEventListener() {},
+      removeEventListener() {
+        throw new Error('removeListener boom');
+      },
+      start() {},
+      close() {
+        portClosed = true;
+      },
+    } as unknown as MessagePort;
+    const obsCh = new MessageChannel();
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const handle = startRenderWorker(scope as unknown as WorkerScope);
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'low',
+          flags: [],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: fakeSnapPort,
+          obs: obsCh.port2,
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(unhandled).toEqual([]);
+      expect(destroySpy).toHaveBeenCalledTimes(1);
+      expect(portClosed).toBe(true);
+      expect(scope.listenerCount('message')).toBe(0);
+      expect(scope.posted).toEqual([
+        { v: PROTOCOL_VERSION, type: 'fatal', reason: 'adapter lost' },
+      ]);
+      expect(() => handle.stop()).not.toThrow();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      startSpy.mockRestore();
+      destroySpy.mockRestore();
+      obsCh.port1.close();
+      obsCh.port2.close();
+    }
+  });
+
+  it('isolates apply() throws during early drain, coalesces early state, slices captureFrame subarrays & guards tick() post-stop (#1907)', async () => {
+    const rafQueue: Array<(t: number) => void> = [];
+    const posted: Array<{ msg: unknown; transfer?: unknown[] }> = [];
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const scope = {
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+      postMessage(msg: unknown, transfer?: unknown[]) {
+        posted.push({ msg, transfer });
+      },
+      requestAnimationFrame(cb: (t: number) => void) {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame() {},
+      dispatch(type: string, ev: unknown) {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+      },
+    };
+
+    const resizeCalls: Array<[number, number, number]> = [];
+    const frameTimes: number[] = [];
+    let stopOnNextFrame = false;
+    let handle!: ReturnType<typeof startRenderWorker>;
+
+    const startSpy = vi.spyOn(Renderer.prototype, 'start').mockResolvedValueOnce({
+      info: { vendor: 'test', architecture: '', device: '', description: '' },
+      features: [],
+    } as never);
+    const resizeSpy = vi
+      .spyOn(Renderer.prototype, 'resize')
+      .mockImplementation((w: number, h: number, dpr: number) => {
+        resizeCalls.push([w, h, dpr]);
+      });
+    const setQualitySpy = vi.spyOn(Renderer.prototype, 'setQuality').mockImplementation(() => {
+      throw new Error('bad quality');
+    });
+    const setRingSpy = vi.spyOn(Renderer.prototype, 'setRing').mockImplementation(() => {});
+    const frameSpy = vi.spyOn(Renderer.prototype, 'frame').mockImplementation((t?: number) => {
+      if (t !== undefined) frameTimes.push(t);
+      if (stopOnNextFrame) handle.stop();
+    });
+    const captureSpy = vi
+      .spyOn(Renderer.prototype, 'captureOneShot')
+      .mockImplementationOnce(() => {
+        throw new Error('sync capture fail');
+      })
+      .mockResolvedValueOnce({
+        width: 1,
+        height: 1,
+        rgba: new Uint8Array(new Uint8Array([9, 9, 10, 20, 30, 255, 8, 8]).buffer, 2, 4),
+      });
+    const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+
+    const snapCh = new MessageChannel();
+    const obsCh = new MessageChannel();
+
+    try {
+      handle = startRenderWorker(scope as unknown as WorkerScope);
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {} as OffscreenCanvas,
+          quality: 'low',
+          flags: [],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: snapCh.port2,
+          obs: obsCh.port2,
+        },
+      });
+
+      // Queue early messages: repeated resize (should coalesce), stale repairs before setRing,
+      // throwing setQuality (must NOT abort remaining early drain or scheduleFrame), and sync-throwing captureFrame.
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'resize', width: 100, height: 100, dpr: 1 },
+      });
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'resize', width: 640, height: 360, dpr: 2 },
+      });
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'setArtificialRepairs', repairedMask: 0xff },
+      });
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'setRing', spec: {} },
+      });
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'setQuality', quality: 'high' },
+      });
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'captureFrame', id: 'cap-sync' },
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(resizeCalls).toEqual([[640, 360, 2]]);
+      expect(setRingSpy).toHaveBeenCalledTimes(1);
+      expect(setQualitySpy).toHaveBeenCalledTimes(1);
+      expect(handle.renderer?.uniforms.artificialRepairs).toBe(0);
+      expect(rafQueue.length).toBe(1);
+      expect(
+        posted.some(
+          (p) =>
+            (p.msg as { type?: string; id?: string; error?: string }).type === 'capturedFrame' &&
+            (p.msg as { id?: string }).id === 'cap-sync' &&
+            (p.msg as { error?: string }).error === 'sync capture fail',
+        ),
+      ).toBe(true);
+
+      // Subarray rgba in captureFrame must slice before transferring ArrayBuffer.
+      scope.dispatch('message', {
+        data: { v: PROTOCOL_VERSION, type: 'captureFrame', id: 'cap-sub' },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const subReply = posted.find((p) => (p.msg as { id?: string }).id === 'cap-sub');
+      expect(subReply).toBeDefined();
+      if (!subReply) throw new Error('expected cap-sub reply');
+      const subBuf = (subReply.msg as { rgba: ArrayBuffer }).rgba;
+      expect(subBuf.byteLength).toBe(4);
+      expect([...new Uint8Array(subBuf)]).toEqual([10, 20, 30, 255]);
+
+      // Non-finite RAF timestamp is replaced with finite performance.now().
+      const cb1 = rafQueue.shift() as (t: number) => void;
+      cb1(Number.NaN);
+      expect(frameTimes.length).toBe(1);
+      expect(Number.isFinite(frameTimes[0])).toBe(true);
+      expect(rafQueue.length).toBe(1);
+
+      // Synchronous stop() inside renderer.frame() must NOT throw on renderer.firstFrameMs or schedule next frame.
+      stopOnNextFrame = true;
+      const cb2 = rafQueue.shift() as (t: number) => void;
+      expect(() => cb2(32)).not.toThrow();
+      expect(handle.renderer).toBeNull();
+      expect(rafQueue.length).toBe(0);
+    } finally {
+      startSpy.mockRestore();
+      resizeSpy.mockRestore();
+      setQualitySpy.mockRestore();
+      setRingSpy.mockRestore();
+      frameSpy.mockRestore();
+      captureSpy.mockRestore();
+      destroySpy.mockRestore();
+      snapCh.port1.close();
+      snapCh.port2.close();
+      obsCh.port1.close();
+      obsCh.port2.close();
+    }
+  });
 });

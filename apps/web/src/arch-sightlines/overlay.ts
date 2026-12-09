@@ -79,7 +79,8 @@ function drawRoundedRect(
   h: number,
   r: number,
 ): void {
-  const rad = Math.min(r, w * 0.5, h * 0.5);
+  if (!(w > 0 && h > 0)) return;
+  const rad = Math.max(0, Math.min(Number.isFinite(r) ? r : 0, w * 0.5, h * 0.5));
   ctx.beginPath();
   ctx.moveTo(x + rad, y);
   ctx.arcTo(x + w, y, x + w, y + h, rad);
@@ -108,7 +109,7 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
   overlay.style.cssText = `position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:${ARCH_OVERLAY_Z_INDEX};`;
   overlay.dataset.flag = ARCH_SIGHTLINES_FLAG;
   overlay.setAttribute('aria-hidden', 'true');
-  (hostCanvas.parentElement ?? doc.body).append(overlay);
+  (hostCanvas?.parentElement ?? doc.body)?.append?.(overlay);
   const ctx2d = overlay.getContext('2d');
 
   let enabled = opts.initialEnabled ?? true;
@@ -123,14 +124,36 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
   let cssH = 0;
   let dpr = 1;
   const syncBounds = () => {
-    const rect = hostCanvas.getBoundingClientRect();
-    leftCss = rect.left;
-    topCss = rect.top;
-    cssW = Math.max(1, Math.round(rect.width || win.innerWidth || 1));
-    cssH = Math.max(1, Math.round(rect.height || win.innerHeight || 1));
-    dpr = Math.min(2, win.devicePixelRatio || 1);
-    const pxW = Math.round(cssW * dpr);
-    const pxH = Math.round(cssH * dpr);
+    let rect: { left?: number; top?: number; width?: number; height?: number } | null = null;
+    try {
+      rect = hostCanvas?.getBoundingClientRect?.() ?? null;
+    } catch {
+      rect = null;
+    }
+    leftCss = typeof rect?.left === 'number' && Number.isFinite(rect.left) ? rect.left : 0;
+    topCss = typeof rect?.top === 'number' && Number.isFinite(rect.top) ? rect.top : 0;
+    const rawW =
+      typeof rect?.width === 'number' && Number.isFinite(rect.width) && rect.width > 0
+        ? rect.width
+        : typeof win?.innerWidth === 'number' &&
+            Number.isFinite(win.innerWidth) &&
+            win.innerWidth > 0
+          ? win.innerWidth
+          : 1;
+    const rawH =
+      typeof rect?.height === 'number' && Number.isFinite(rect.height) && rect.height > 0
+        ? rect.height
+        : typeof win?.innerHeight === 'number' &&
+            Number.isFinite(win.innerHeight) &&
+            win.innerHeight > 0
+          ? win.innerHeight
+          : 1;
+    cssW = Math.max(1, Math.round(rawW));
+    cssH = Math.max(1, Math.round(rawH));
+    const rawDpr = win.devicePixelRatio;
+    dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? Math.min(2, rawDpr) : 1;
+    const pxW = Math.max(1, Math.round(cssW * dpr));
+    const pxH = Math.max(1, Math.round(cssH * dpr));
     if (overlay.width !== pxW || overlay.height !== pxH) {
       overlay.width = pxW;
       overlay.height = pxH;
@@ -177,9 +200,17 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
   let cachedUiRoot: Element | null = null;
 
   const isCleanView = (): boolean => {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
     if (cachedUiRoot && !cachedUiRoot.isConnected) cachedUiRoot = null;
-    if (!cachedUiRoot) cachedUiRoot = doc.querySelector('.aw-ui');
-    return cachedUiRoot?.classList.contains('aw-clean') ?? false;
+    if (!cachedUiRoot && typeof doc.querySelector === 'function') {
+      try {
+        cachedUiRoot = doc.querySelector('.aw-ui');
+      } catch {
+        cachedUiRoot = null;
+      }
+    }
+    if (!cachedUiRoot) return false;
+    return cachedUiRoot.classList.contains('aw-clean') || cachedUiRoot.hasAttribute('hidden');
   };
 
   const ensureLandmarkSectors = (camPos: RingPos, camSNorm: number): void => {
@@ -259,8 +290,28 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
       if (dirtyClear) clearOverlay();
       return;
     }
-    const view = readView();
-    if (!view) {
+    let view: ArchViewSample | null = null;
+    try {
+      view = readView();
+    } catch {
+      view = null;
+    }
+    if (
+      !view?.pos ||
+      !Number.isFinite(view.pos.ts0) ||
+      !Number.isFinite(view.pos.s) ||
+      !Number.isFinite(view.pos.u) ||
+      !Number.isFinite(view.pos.h) ||
+      !Number.isFinite(view.yaw) ||
+      !Number.isFinite(view.pitch) ||
+      !Number.isFinite(view.timeS) ||
+      !Number.isFinite(spec.radiusM) ||
+      spec.radiusM <= 0 ||
+      !Number.isFinite(spec.widthM) ||
+      spec.widthM <= 0 ||
+      !Number.isFinite(spec.circumferenceM) ||
+      spec.circumferenceM <= 0
+    ) {
       if (dirtyClear) clearOverlay();
       return;
     }
@@ -270,7 +321,10 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
     dirtyClear = true;
 
     const { pos, yaw, pitch, timeS } = view;
-    const fovY = view.fovRad && view.fovRad > 0 ? view.fovRad : DEFAULT_FOV_RAD;
+    const fovY =
+      typeof view.fovRad === 'number' && Number.isFinite(view.fovRad) && view.fovRad > 0
+        ? view.fovRad
+        : DEFAULT_FOV_RAD;
     const halfW = 0.5 * spec.widthM;
     const camSNorm = ringFractionOfPos(pos, spec.circumferenceM);
     ensureLandmarkSectors(pos, camSNorm);
@@ -521,7 +575,8 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
     ctx2d.font = '500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     const w2 = eclipseLine ? ctx2d.measureText(eclipseLine).width : 0;
     const twoLines = gazeLine.length > 0 && eclipseLine.length > 0;
-    const capW = Math.min(cssW - MARGIN_X * 2, Math.ceil(Math.max(w1, w2)) + 20);
+    const maxCapW = Math.max(16, cssW - MARGIN_X * 2);
+    const capW = Math.max(16, Math.min(maxCapW, Math.ceil(Math.max(w1, w2)) + 20));
     const capH = twoLines ? 38 : 24;
     const capX = Math.round((cssW - capW) * 0.5);
     const capY = Math.max(MARGIN_TOP, cssH - capH - MARGIN_BOTTOM);
@@ -564,18 +619,23 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (shouldIgnoreToggleEvent(ev)) return;
-    if (typeof doc.querySelector === 'function' && doc.querySelector('dialog[open]')) return;
+    if (disposed || shouldIgnoreToggleEvent(ev, doc)) return;
     setEnabled(!enabled);
   };
-  win.addEventListener('keydown', onKeyDown);
+  if (typeof win?.addEventListener === 'function') {
+    win.addEventListener('keydown', onKeyDown);
+  }
 
   const tick = () => {
     if (disposed) return;
-    rafId = win.requestAnimationFrame(tick);
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(tick);
+    }
     renderNow();
   };
-  rafId = win.requestAnimationFrame(tick);
+  if (typeof win?.requestAnimationFrame === 'function') {
+    rafId = win.requestAnimationFrame(tick);
+  }
 
   return {
     canvas: overlay,
@@ -585,12 +645,32 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
     dispose() {
       if (disposed) return;
       disposed = true;
-      win.cancelAnimationFrame(rafId);
-      win.removeEventListener('keydown', onKeyDown);
-      win.removeEventListener('resize', syncBounds);
-      resizeObserver?.disconnect();
+      try {
+        win.cancelAnimationFrame(rafId);
+      } catch {
+        // Ignore teardown errors so listeners and DOM still clean up.
+      }
+      try {
+        win.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Ignore listener removal errors during teardown.
+      }
+      try {
+        win.removeEventListener('resize', syncBounds);
+      } catch {
+        // Ignore listener removal errors during teardown.
+      }
+      try {
+        resizeObserver?.disconnect();
+      } catch {
+        // Ignore observer errors during teardown.
+      }
       resizeObserver = undefined;
-      overlay.remove();
+      try {
+        overlay.remove();
+      } catch {
+        // Ignore DOM removal errors during teardown.
+      }
     },
   };
 }

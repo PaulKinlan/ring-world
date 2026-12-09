@@ -4,7 +4,6 @@
 // surf/rivers/waterfalls, living-world foliage & chorus, canyon cliff echo, and wind shelter.
 import type { FootstepMaterial } from '@arcward/audio';
 import {
-  absS,
   deltaPosS,
   type Feature,
   type MaterialId,
@@ -167,9 +166,36 @@ const DRY_WATER: Readonly<WaterSample> = {
   flowU: 0,
 };
 
+function safeSNorm(ts0: number, s: number, circM: number): number {
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const n = (((raw / circM) % 1) + 1) % 1;
+    return n >= 1 || !Number.isFinite(n) ? 0 : n;
+  }
+  const tiles = circM / TILE_BASE_M;
+  const wrappedTs0 = ((ts0 % tiles) + tiles) % tiles;
+  const wrappedS = ((s % circM) + circM) % circM;
+  const n = ((((wrappedTs0 * TILE_BASE_M + wrappedS) / circM) % 1) + 1) % 1;
+  return n >= 1 || !Number.isFinite(n) ? 0 : n;
+}
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    !!pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 function safeWater(queries: AcousticWorldQueries, ts0: number, s: number, u: number): WaterSample {
   try {
-    return queries.waterAt(ts0, s, u);
+    const w = queries.waterAt(ts0, s, u);
+    return w && typeof w === 'object' && !Array.isArray(w) ? w : DRY_WATER;
   } catch {
     return DRY_WATER;
   }
@@ -185,10 +211,38 @@ export function probeWorldAcoustics(
   yawRad: number,
   queries: AcousticWorldQueries,
 ): WorldAcousticProbe {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !queries ||
+    typeof queries !== 'object' ||
+    Array.isArray(queries)
+  ) {
+    return {
+      groundH: 0,
+      submerged: 0,
+      waterProximity: 0,
+      waterFlow: 0.25,
+      waterPan: 0,
+      waterfallProximity: 0,
+      waterfallPan: 0,
+      shelter: 0,
+      cliffEcho: 0,
+      foliageRustle: 0,
+      biomeChorus: 0,
+      wetness: 0,
+      surfaceMaterial: 'grass',
+    };
+  }
   const h = Number.isFinite(pos.h) ? pos.h : 0;
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
   const s = Number.isFinite(pos.s) ? pos.s : 0;
   const u = Number.isFinite(pos.u) ? pos.u : 0;
+  const safePos: RingPos = { ts0, s, u, h };
   const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 1e6;
 
   const groundH = safeHeight(queries, ts0, s, u, h);
@@ -218,7 +272,9 @@ export function probeWorldAcoustics(
     const vertDist = Math.abs(h - centerWater.surfaceM);
     const prox = clamp01(1 - vertDist / 28);
     if (prox > waterProx) waterProx = prox;
-    const flowSpeed = Math.hypot(centerWater.flowS, centerWater.flowU);
+    const flowS = Number.isFinite(centerWater.flowS) ? centerWater.flowS : 0;
+    const flowU = Number.isFinite(centerWater.flowU) ? centerWater.flowU : 0;
+    const flowSpeed = Math.hypot(flowS, flowU);
     const baseFlow =
       centerWater.kind === 'river' || centerWater.kind === 'stream'
         ? clamp01(0.32 + flowSpeed * 0.22)
@@ -267,7 +323,9 @@ export function probeWorldAcoustics(
       waterDirU += (du / horizDist) * prox;
       waterDirWeight += prox;
 
-      const flowSpeed = Math.hypot(sampleW.flowS, sampleW.flowU);
+      const flowS = Number.isFinite(sampleW.flowS) ? sampleW.flowS : 0;
+      const flowU = Number.isFinite(sampleW.flowU) ? sampleW.flowU : 0;
+      const flowSpeed = Math.hypot(flowS, flowU);
       const isShoreBoundary = !centerWet && sampleW.kind === 'sea';
       const sampleFlow =
         sampleW.kind === 'river' || sampleW.kind === 'stream'
@@ -284,7 +342,9 @@ export function probeWorldAcoustics(
     // Detect steep flowing cascades / waterfalls directly from water surface drop & flow velocity.
     const isFlowing = sampleW.kind === 'river' || sampleW.kind === 'stream';
     if (isFlowing) {
-      const flowSpeed = Math.hypot(sampleW.flowS, sampleW.flowU);
+      const flowS = Number.isFinite(sampleW.flowS) ? sampleW.flowS : 0;
+      const flowU = Number.isFinite(sampleW.flowU) ? sampleW.flowU : 0;
+      const flowSpeed = Math.hypot(flowS, flowU);
       const surfDrop = centerWet ? Math.abs(sampleW.surfaceM - centerWater.surfaceM) : 0;
       const bedDrop = Math.abs(sampleH - groundH);
       const cascadeScore =
@@ -307,27 +367,29 @@ export function probeWorldAcoustics(
   // Also check notable waterfall & rim-cascade features within 220 m for long-range roaring stereo.
   if (queries.featuresNear && agl < WATERFALL_FEATURE_RADIUS_M) {
     try {
-      const nearby = queries.featuresNear(pos, WATERFALL_FEATURE_RADIUS_M);
-      const circM =
-        Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 0;
-      for (const feat of nearby) {
-        if (feat.kind !== 'waterfall') continue;
-        const dS =
-          circM > 0
-            ? deltaPosS(pos, feat.pos, circM)
-            : (feat.pos.ts0 - ts0) * TILE_BASE_M + (feat.pos.s - s);
-        const dU = feat.pos.u - u;
-        const dH = feat.pos.h - h;
-        const dist3 = Math.hypot(dS, dU, dH);
-        if (!Number.isFinite(dist3) || dist3 >= WATERFALL_FEATURE_RADIUS_M) continue;
-        const t = clamp01(1 - dist3 / WATERFALL_FEATURE_RADIUS_M);
-        const fProx = t * t;
-        if (fProx > wfProx) wfProx = fProx;
-        const horiz = Math.hypot(dS, dU);
-        if (horiz > 1) {
-          wfDirS += (dS / horiz) * fProx;
-          wfDirU += (dU / horiz) * fProx;
-          wfDirWeight += fProx;
+      const nearby = queries.featuresNear(safePos, WATERFALL_FEATURE_RADIUS_M);
+      if (Array.isArray(nearby)) {
+        const circM =
+          Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 0;
+        for (const feat of nearby) {
+          if (feat?.kind !== 'waterfall' || !isFinitePos(feat.pos)) continue;
+          const dS =
+            circM > 0
+              ? deltaPosS(safePos, feat.pos, circM)
+              : (feat.pos.ts0 - ts0) * TILE_BASE_M + (feat.pos.s - s);
+          const dU = feat.pos.u - u;
+          const dH = feat.pos.h - h;
+          const dist3 = Math.hypot(dS, dU, dH);
+          if (!Number.isFinite(dist3) || dist3 >= WATERFALL_FEATURE_RADIUS_M) continue;
+          const t = clamp01(1 - dist3 / WATERFALL_FEATURE_RADIUS_M);
+          const fProx = t * t;
+          if (fProx > wfProx) wfProx = fProx;
+          const horiz = Math.hypot(dS, dU);
+          if (horiz > 1) {
+            wfDirS += (dS / horiz) * fProx;
+            wfDirU += (dU / horiz) * fProx;
+            wfDirWeight += fProx;
+          }
         }
       }
     } catch {
@@ -358,14 +420,16 @@ export function probeWorldAcoustics(
 
   const circM =
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
-  const sNorm = (((absS(pos) / circM) % 1) + 1) % 1;
+  const sNorm = safeSNorm(ts0, s, circM);
   const uNorm = Math.max(-1, Math.min(1, u / halfW));
 
   let tempC = 14;
   try {
     const clim = queries.climateAt(sNorm, uNorm, groundH);
-    if (Number.isFinite(clim.wetness)) wetness = clamp01(clim.wetness);
-    if (Number.isFinite(clim.tempC)) tempC = clim.tempC;
+    if (clim && typeof clim === 'object') {
+      if (Number.isFinite(clim.wetness)) wetness = clamp01(clim.wetness);
+      if (Number.isFinite(clim.tempC)) tempC = clim.tempC;
+    }
   } catch {
     // Keep ring-level wetness fallback cleanly.
   }
@@ -394,7 +458,8 @@ export function probeWorldAcoustics(
     surfaceMaterial = 'water';
   } else if (agl <= 4 && queries.materialAt) {
     try {
-      surfaceMaterial = queries.materialAt(ts0, s, u);
+      const mat = queries.materialAt(ts0, s, u);
+      if (typeof mat === 'string' && mat.length > 0) surfaceMaterial = mat;
     } catch {
       surfaceMaterial = 'grass';
     }

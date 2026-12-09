@@ -36,7 +36,13 @@ export const system: System = {
       return;
     }
     const water = activeWater(world);
-    const sample = water?.waterAt(pos.ts0, pos.s, pos.u);
+    let sample: ReturnType<NonNullable<typeof water>['waterAt']> | undefined;
+    try {
+      sample = water?.waterAt(pos.ts0, pos.s, pos.u);
+    } catch {
+      dryWaterState(state);
+      return;
+    }
     if (
       !sample ||
       !isSurfaceWater(sample.kind) ||

@@ -97,6 +97,16 @@ describe('SceneCopyPass (#1392)', () => {
     expect(copies.at(-1)?.src.texture).toBeUndefined();
     expect(copies.at(-1)?.dst.texture).toBeUndefined();
 
+    // 6. Nullish targets.textures skips cleanly without throwing.
+    throwOnCall = 0;
+    expect(() =>
+      pass.encode(
+        makeCtx({
+          textures: undefined as unknown as NonNullable<HifiFrameContext['targets']>['textures'],
+        }),
+      ),
+    ).not.toThrow();
+
     pass.destroy();
   });
 });

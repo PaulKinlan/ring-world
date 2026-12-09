@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { gpuErrorScope, watchDevice } from './gpu.ts';
 import {
   attachLocal,
+  errorRecord,
   flushAll,
   flushObs,
   initObs,
@@ -325,5 +326,94 @@ describe('recorder with a listener', () => {
     const spans = got.filter((r) => r.k === 'span');
     expect(spans).toHaveLength(1);
     expect(spans[0]?.n).toBe('obs.other');
+  });
+
+  it('isolates throwing local/sink re-entrancy, unprintable Error values, and undefined GPU lost info', async () => {
+    const nullProtoEvil = Object.create(null) as Record<symbol, () => string>;
+    nullProtoEvil[Symbol.toPrimitive] = () => {
+      throw new Error('cannot stringify');
+    };
+    expect(errorRecord(nullProtoEvil, undefined, 'sim')).toMatchObject({
+      k: 'error',
+      th: 'sim',
+    });
+
+    const throwingErr = new Error('ignored');
+    Object.defineProperty(throwingErr, 'message', {
+      get() {
+        throw new Error('msg getter boom');
+      },
+    });
+    expect(errorRecord(throwingErr, undefined, 'render')).toMatchObject({
+      k: 'error',
+      th: 'render',
+      msg: 'Error: [unprintable]',
+    });
+    expect(errorRecord({ seed: 42n }, undefined, 'main')).toMatchObject({
+      k: 'error',
+      msg: '{"seed":"42"}',
+    });
+
+    // Re-entrant obs.error() inside throwing local deliver terminates cleanly without stack overflow.
+    initObs({ thread: 'main', dev: false });
+    let calls = 0;
+    attachLocal(() => {
+      calls++;
+      obs.error(new Error('nested'));
+      throw new Error('local deliver boom');
+    });
+    expect(() => obs.error(new Error('root'))).not.toThrow();
+    expect(calls).toBeLessThanOrEqual(4);
+
+    // watchDevice handles undefined device.lost info and throwing ev.error.message safely.
+    stopObs();
+    initObs({ thread: 'render', dev: false });
+    const got = capture();
+    let errorCb: ((ev: Event) => void) | undefined;
+    watchDevice({
+      addEventListener(_type: string, fn: (ev: Event) => void) {
+        errorCb = fn;
+      },
+      lost: Promise.resolve(undefined as unknown as GPUDeviceLostInfo),
+    } as unknown as GPUDevice);
+    expect(() =>
+      errorCb?.({
+        error: {
+          get message() {
+            throw new Error('bad gpu error');
+          },
+        },
+      } as unknown as Event),
+    ).not.toThrow();
+    await Promise.resolve();
+    flushObs();
+    expect(got.some((r) => r.k === 'error' && r.d?.kind === 'gpu.uncaptured')).toBe(true);
+    expect(got.some((r) => r.k === 'error' && r.d?.kind === 'gpu.lost')).toBe(true);
+  });
+});
+
+describe('recorder flush depth', () => {
+  it('starts from a clean depth after stopObs() runs inside a flush (#2179 review)', () => {
+    // stopObs() inside a deliver callback zeroes the depth, then the outer flush's finally
+    // takes it to -1. initObs() must reset it, or the nesting cap rises by one.
+    initObs({ thread: 'main', dev: false });
+    attachLocal(() => stopObs());
+    obs.count('teardown', 1);
+    flushObs();
+
+    initObs({ thread: 'main', dev: false });
+    let depth = 0;
+    let maxDepth = 0;
+    attachLocal(() => {
+      depth++;
+      maxDepth = Math.max(maxDepth, depth);
+      obs.count('nested', 1);
+      flushObs();
+      depth--;
+    });
+    obs.count('root', 1);
+    flushObs();
+    // MAX_FLUSH_DEPTH (recorder.ts) is 4 nested deliveries.
+    expect(maxDepth).toBe(4);
   });
 });

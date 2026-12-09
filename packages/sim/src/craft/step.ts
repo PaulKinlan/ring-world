@@ -39,6 +39,7 @@ import {
   SHIP_SPIN_SPEED_CAP_FACTOR,
 } from './tuning.ts';
 import type { CraftAccel, CraftControls, CraftState, CraftTier, CraftTierParams } from './types.ts';
+import { runCraftStepWasm } from './wasm.ts';
 
 interface StepAux {
   hoverTrimM: number;
@@ -135,6 +136,70 @@ export function createCraftState(
 
 const MAX_CRAFT_VEL_MPS = 1e7;
 
+/**
+ * Longest tick one call integrates, seconds. The fixed sim tick is 1/60 s; a host stall
+ * (tab sleep, debugger) handing over seconds would otherwise blow up the flycycle hover
+ * spring, whose 16-substep cap cannot keep `omega * dt` small, and fling the craft.
+ */
+export const MAX_CRAFT_STEP_DT_S = 0.25;
+/** Most ticks one trajectory call steps (about 18 minutes at 60 Hz). */
+export const MAX_CRAFT_TRAJECTORY_TICKS = 65_536;
+
+type CraftTuning = Readonly<Record<Exclude<CraftTier, 'none'>, CraftTierParams>>;
+
+const NEUTRAL_CONTROLS: Readonly<CraftControls> = {
+  forward: 0,
+  strafe: 0,
+  ascend: false,
+  descend: false,
+  boost: false,
+  boostPressed: false,
+  yaw: 0,
+  pitch: 0,
+  reducedMotion: false,
+};
+
+/** True for the four craft tiers (rejects corrupted strings and prototype keys). */
+export function isCraftTier(tier: unknown): tier is CraftTier {
+  return tier === 'none' || tier === 'suit' || tier === 'flycycle' || tier === 'ship';
+}
+
+/** `tuning` when it has its own parameter object for `tier`, else the default tuning. */
+function tuningFor(
+  tuning: CraftTuning | null | undefined,
+  tier: Exclude<CraftTier, 'none'>,
+): CraftTuning {
+  if (
+    tuning !== null &&
+    typeof tuning === 'object' &&
+    Object.hasOwn(tuning, tier) &&
+    tuning[tier] !== null &&
+    typeof tuning[tier] === 'object'
+  ) {
+    return tuning;
+  }
+  return DEFAULT_CRAFT_TUNING;
+}
+
+/** Neutral controls for a missing or non-object `controls`. */
+function safeControls(
+  controls: Readonly<CraftControls> | null | undefined,
+): Readonly<CraftControls> {
+  return controls !== null && typeof controls === 'object' ? controls : NEUTRAL_CONTROLS;
+}
+
+/** True when `state` and `ring` are objects a step can read (`state.pos` included). */
+function canStep(state: CraftState | null | undefined, ring: RingSpec | null | undefined): boolean {
+  return (
+    state !== null &&
+    typeof state === 'object' &&
+    state.pos !== null &&
+    typeof state.pos === 'object' &&
+    ring !== null &&
+    typeof ring === 'object'
+  );
+}
+
 function clampFinite(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return 0;
   return Math.min(hi, Math.max(lo, v));
@@ -183,6 +248,7 @@ export function sampleCraftSupport(
   if (water) {
     const sample = water.waterAt(safeTs0, safeS, safeU);
     if (
+      sample &&
       isSurfaceWater(sample.kind) &&
       Number.isFinite(sample.depthM) &&
       sample.depthM > 0 &&
@@ -309,20 +375,21 @@ function sanitiseState(state: CraftState, circumferenceM: number): void {
   wrapPos(state.pos, circumferenceM);
 }
 
-/**
- * Advances `state` in place by one tick `dtS` under `controls`, mutating `state` with zero
- * heap allocations on the steady path.
- */
-export function stepCraft(
+/** Pure-TypeScript reference RK2 craft integrator (used directly when ground/water callbacks or WASM fallback apply). */
+export function stepCraftTs(
   state: CraftState,
   ring: RingSpec,
   ground: Ground | null,
   water: Water | null,
-  controls: Readonly<CraftControls>,
-  dtS: number,
-  tuning: Readonly<Record<Exclude<CraftTier, 'none'>, CraftTierParams>> = DEFAULT_CRAFT_TUNING,
+  rawControls: Readonly<CraftControls>,
+  rawDtS: number,
+  rawTuning: CraftTuning = DEFAULT_CRAFT_TUNING,
 ): CraftState {
-  if (!Number.isFinite(dtS) || dtS <= 0) return state;
+  if (!Number.isFinite(rawDtS) || rawDtS <= 0 || !canStep(state, ring)) return state;
+  const dtS = Math.min(rawDtS, MAX_CRAFT_STEP_DT_S);
+  const controls = safeControls(rawControls);
+  // A corrupted tier (or a prototype key such as 'toString') steps as 'none'.
+  if (!isCraftTier(state.tier)) state.tier = 'none';
   const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : MIN_AXIS_CLEARANCE_M;
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 64;
@@ -358,7 +425,7 @@ export function stepCraft(
     return state;
   }
 
-  const params = tuning[state.tier];
+  const params = tuningFor(rawTuning, state.tier)[state.tier];
   const aux = getAux(state);
 
   // --- Tier 1: Suit mid-air jet dash ---
@@ -426,7 +493,7 @@ export function stepCraft(
           CAPSULE_RADIUS_M,
           CAPSULE_HEIGHT_M,
         );
-        if (isFinitePos(hit.pos)) {
+        if (hit?.pos && isFinitePos(hit.pos)) {
           state.pos.ts0 = hit.pos.ts0;
           state.pos.s = hit.pos.s;
           state.pos.u = hit.pos.u;
@@ -438,7 +505,7 @@ export function stepCraft(
           state.pos.h = scratchSweepTo.h;
         }
         wrapPos(state.pos, C);
-        if (hit.hitNormal) {
+        if (hit?.hitNormal) {
           const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
           if (Number.isFinite(nLen) && nLen > 1e-9) {
             const ns = hit.hitNormal[0] / nLen;
@@ -785,4 +852,86 @@ export function stepCraft(
   aux.prevAscend = ascend;
   aux.hopCooldownS = Math.max(0, aux.hopCooldownS - dtS);
   return state;
+}
+
+/**
+ * Advances `state` in place by one tick `dtS` under `controls`, mutating `state` with zero
+ * heap allocations on the steady path (accelerating null-ground/water mounted tiers via WASM).
+ */
+export function stepCraft(
+  state: CraftState,
+  ring: RingSpec,
+  ground: Ground | null,
+  water: Water | null,
+  rawControls: Readonly<CraftControls>,
+  rawDtS: number,
+  tuning: CraftTuning = DEFAULT_CRAFT_TUNING,
+): CraftState {
+  if (!Number.isFinite(rawDtS) || rawDtS <= 0 || !canStep(state, ring)) return state;
+  // Clamp before dispatch so the WASM kernel and the TS reference integrate the same tick.
+  const dtS = Math.min(rawDtS, MAX_CRAFT_STEP_DT_S);
+  const controls = safeControls(rawControls);
+  if (
+    ground === null &&
+    water === null &&
+    (state.tier === 'flycycle' || state.tier === 'ship') &&
+    runCraftStepWasm(state, getAux(state), ring, controls, dtS, 1, tuningFor(tuning, state.tier))
+  ) {
+    return state;
+  }
+  return stepCraftTs(state, ring, ground, water, controls, dtS, tuning);
+}
+
+/** Pure-TypeScript reference trajectory stepper (steps `ticks` consecutive fixed-dt steps). */
+export function stepCraftTrajectoryTs(
+  state: CraftState,
+  ring: RingSpec,
+  controls: Readonly<CraftControls>,
+  dtS: number,
+  ticks: number,
+  tuning: CraftTuning = DEFAULT_CRAFT_TUNING,
+): CraftState {
+  if (!Number.isFinite(dtS) || dtS <= 0 || !Number.isFinite(ticks) || ticks <= 0) return state;
+  const count = Math.min(Math.floor(ticks), MAX_CRAFT_TRAJECTORY_TICKS);
+  for (let i = 0; i < count; i++) {
+    stepCraftTs(state, ring, null, null, controls, dtS, tuning);
+  }
+  return state;
+}
+
+/**
+ * Batched free-space craft trajectory stepper (`ground === null && water === null`): steps `ticks`
+ * consecutive fixed-`dtS` RK2 ticks in a single synchronous WASM call (or TS fallback).
+ */
+export function stepCraftTrajectory(
+  state: CraftState,
+  ring: RingSpec,
+  rawControls: Readonly<CraftControls>,
+  rawDtS: number,
+  ticks: number,
+  tuning: CraftTuning = DEFAULT_CRAFT_TUNING,
+): CraftState {
+  if (!Number.isFinite(rawDtS) || rawDtS <= 0 || !Number.isFinite(ticks) || ticks <= 0) {
+    return state;
+  }
+  if (!canStep(state, ring)) return state;
+  const count = Math.min(Math.floor(ticks), MAX_CRAFT_TRAJECTORY_TICKS);
+  if (count <= 0) return state;
+  const dtS = Math.min(rawDtS, MAX_CRAFT_STEP_DT_S);
+  const controls = safeControls(rawControls);
+  if (
+    (state.tier === 'flycycle' || state.tier === 'ship') &&
+    runCraftStepWasm(
+      state,
+      getAux(state),
+      ring,
+      controls,
+      dtS,
+      count,
+      tuningFor(tuning, state.tier),
+    )
+  ) {
+    return state;
+  }
+  return stepCraftTrajectoryTs(state, ring, controls, dtS, count, tuning);
 }

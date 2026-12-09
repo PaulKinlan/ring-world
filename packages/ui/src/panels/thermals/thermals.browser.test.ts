@@ -179,4 +179,30 @@ describe('ring-thermals lift-variometer panel (#173)', () => {
     sendThermal({ active: true, liftMps: 12.0, source: 'waterfall' });
     expect(rate.textContent).not.toBe('+12.0 m/s ↑');
   });
+
+  it('ignores array/null payloads, reports aria-valuenow 0.0 in the calm deadband, and returns to dormant on destroy (batch 3 guards)', () => {
+    const { panel, ui } = mountFake();
+    const el = panel('thermals');
+
+    expect(() =>
+      document.dispatchEvent(new CustomEvent(RING_THERMALS_EVENT, { detail: [{ active: true }] })),
+    ).not.toThrow();
+    expect(() =>
+      document.dispatchEvent(new CustomEvent(RING_THERMALS_EVENT, { detail: null })),
+    ).not.toThrow();
+    expect(el.hidden).toBe(true);
+    expect(el.childElementCount).toBe(0);
+
+    sendThermal({ active: true, liftMps: -0.04, source: 'none' });
+    expect(el.hidden).toBe(false);
+    const bar = el.querySelector('.aw-th-bar') as HTMLElement;
+    expect(bar.getAttribute('aria-valuenow')).toBe('0.0');
+    expect(el.textContent).not.toContain('-0.0');
+
+    ui.destroy();
+    expect(el.hidden).toBe(true);
+    expect(el.childElementCount).toBe(0);
+    sendThermal({ active: true, liftMps: 6, source: 'spire' });
+    expect(el.childElementCount).toBe(0);
+  });
 });

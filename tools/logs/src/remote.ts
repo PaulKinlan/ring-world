@@ -22,13 +22,45 @@ import type {
 export class RemoteError extends Error {}
 
 export const REMOTE_TIMEOUT_MS = 15_000;
+const MAX_REMOTE_TIMEOUT_MS = 2_147_483_647;
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
-function requireArray<T>(obj: Record<string, unknown>, key: string, url: string): T[] {
-  const value = obj[key];
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function sanitizeUrlForError(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) {
+      parsed.username = '[REDACTED]';
+      parsed.password = '[REDACTED]';
+    }
+    return parsed.toString();
+  } catch {
+    return '[invalid-url]';
+  }
+}
+
+function redactSecrets(text: string, secrets: readonly string[]): string {
+  let out = text.replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]@');
+  for (const s of secrets) {
+    if (s.length >= 6) {
+      out = out.replaceAll(s, '[REDACTED]');
+    }
+  }
+  return out;
+}
+
+function requireArray<T>(obj: Record<string, unknown>, key: string, safeUrl: string): T[] {
+  const value = Object.hasOwn(obj, key) ? obj[key] : undefined;
   if (!Array.isArray(value)) {
-    throw new RemoteError(`${url}: expected "${key}" array in response`);
+    throw new RemoteError(`${safeUrl}: expected "${key}" array in response`);
   }
   return value as T[];
 }
@@ -36,23 +68,34 @@ function requireArray<T>(obj: Record<string, unknown>, key: string, url: string)
 /** The API request for one command. */
 export function remoteUrl(a: LogsArgs): string {
   if (!a.command) throw new ArgError('--remote needs a command');
+  if (!Number.isSafeInteger(a.limit) || a.limit < 1) {
+    throw new ArgError('--limit: expected a positive integer');
+  }
+  if (!Number.isFinite(a.budget) || a.budget <= 0) {
+    throw new ArgError('--budget: expected a positive number');
+  }
+  const base = a.url.replace(/\/+$/, '');
   if (a.command === 'phone-report') {
     // The report is an obs event: read the recent ones and pick it out.
     const p = new URLSearchParams({ limit: String(PHONE_SEARCH_LIMIT) });
     if (a.preview) p.set('db', 'preview');
-    if (a.since !== undefined) p.set('since', String(Math.floor(a.since)));
+    if (a.since !== undefined && Number.isFinite(a.since)) {
+      p.set('since', String(Math.floor(a.since)));
+    }
     if (a.session) p.set('session', a.session);
     p.set('name', PHONE_EVENT);
-    return `${a.url}/admin/api/events?${p}`;
+    return `${base}/admin/api/events?${p}`;
   }
   const p = new URLSearchParams({ limit: String(a.limit) });
   if (a.preview) p.set('db', 'preview');
-  if (a.since !== undefined) p.set('since', String(Math.floor(a.since)));
+  if (a.since !== undefined && Number.isFinite(a.since)) {
+    p.set('since', String(Math.floor(a.since)));
+  }
   if (a.session) p.set('session', a.session);
   if (a.command === 'events' && a.name) p.set('name', a.name);
   if (a.command === 'reports' && a.type) p.set('type', a.type);
   if (a.command === 'slow' || a.command === 'frames') p.set('budget', String(a.budget));
-  return `${a.url}/admin/api/${a.command}?${p}`;
+  return `${base}/admin/api/${a.command}?${p}`;
 }
 
 /** Runs one command against the admin API and returns what to print. */
@@ -62,17 +105,30 @@ export async function runRemote(
   fetchFn: Fetch = fetch,
   timeoutMs = REMOTE_TIMEOUT_MS,
 ): Promise<string> {
-  const id = env.ARCWARD_ACCESS_CLIENT_ID;
-  const secret = env.ARCWARD_ACCESS_CLIENT_SECRET;
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  const rawId = safeEnv.ARCWARD_ACCESS_CLIENT_ID;
+  const rawSecret = safeEnv.ARCWARD_ACCESS_CLIENT_SECRET;
+  const id = typeof rawId === 'string' ? rawId.trim() : '';
+  const secret = typeof rawSecret === 'string' ? rawSecret.trim() : '';
   if (!id || !secret) {
     throw new ArgError(
       '--remote needs a Cloudflare Access service token in ARCWARD_ACCESS_CLIENT_ID and\n' +
         'ARCWARD_ACCESS_CLIENT_SECRET. Ask Paul for one; docs/ops/admin.md says how to make it.',
     );
   }
+  if (hasControlChars(id) || hasControlChars(secret)) {
+    throw new ArgError(
+      'ARCWARD_ACCESS_CLIENT_ID and ARCWARD_ACCESS_CLIENT_SECRET must not contain control characters.',
+    );
+  }
+  // Longest first, so a token that contains the other is replaced whole, not around it.
+  const secrets = [id, secret].sort((x, y) => y.length - x.length);
   const url = remoteUrl(a);
+  const safeUrl = sanitizeUrlForError(url);
   const resolvedTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : REMOTE_TIMEOUT_MS;
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(MAX_REMOTE_TIMEOUT_MS, Math.max(1, Math.floor(timeoutMs)))
+      : REMOTE_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(
     () =>
@@ -91,23 +147,23 @@ export async function runRemote(
     });
     if (res.status >= 300 && res.status < 400) {
       throw new RemoteError(
-        `${url}: Cloudflare Access asked for a login, so the service token was not accepted ` +
+        `${safeUrl}: Cloudflare Access asked for a login, so the service token was not accepted ` +
           '(wrong id or secret, expired, or not in the "arcward agents" policy).',
       );
     }
     if (res.status === 401 || res.status === 403) {
-      throw new RemoteError(`${url}: HTTP ${res.status}: the service token was refused by Access.`);
+      throw new RemoteError(
+        `${safeUrl}: HTTP ${res.status}: the service token was refused by Access.`,
+      );
     }
     text = await res.text();
   } catch (err) {
     if (err instanceof RemoteError) throw err;
     if (controller.signal.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
-      throw new RemoteError(`${url}: request timed out after ${resolvedTimeoutMs} ms`, {
-        cause: err,
-      });
+      throw new RemoteError(`${safeUrl}: request timed out after ${resolvedTimeoutMs} ms`);
     }
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new RemoteError(`${url}: request failed: ${msg}`, { cause: err });
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    throw new RemoteError(`${safeUrl}: request failed: ${redactSecrets(rawMsg, secrets)}`);
   } finally {
     clearTimeout(timer);
   }
@@ -116,7 +172,10 @@ export async function runRemote(
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new RemoteError(`${url}: HTTP ${res.status}, not JSON: ${text.slice(0, 200)}`);
+    // Redact before truncating: a secret straddling the cut would otherwise leave its prefix.
+    throw new RemoteError(
+      `${safeUrl}: HTTP ${res.status}, not JSON: ${redactSecrets(text, secrets).slice(0, 200)}`,
+    );
   }
   const body =
     typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
@@ -126,46 +185,44 @@ export async function runRemote(
     const rawErr = body?.error;
     const detail =
       rawErr === undefined
-        ? text.slice(0, 200)
-        : typeof rawErr === 'string'
-          ? rawErr
-          : JSON.stringify(rawErr);
-    throw new RemoteError(`${url}: HTTP ${res.status}: ${detail}`);
+        ? redactSecrets(text, secrets).slice(0, 200)
+        : redactSecrets(typeof rawErr === 'string' ? rawErr : JSON.stringify(rawErr), secrets);
+    throw new RemoteError(`${safeUrl}: HTTP ${res.status}: ${detail}`);
   }
   if (!body) {
-    throw new RemoteError(`${url}: expected a JSON object response`);
+    throw new RemoteError(`${safeUrl}: expected a JSON object response`);
   }
 
   switch (a.command) {
     case 'errors': {
-      const rows = requireArray<ErrorRow>(body, 'rows', url);
+      const rows = requireArray<ErrorRow>(body, 'rows', safeUrl);
       return a.json ? JSON.stringify(rows) : formatErrors(rows, { rawStack: a.rawStack });
     }
     case 'reports': {
-      const rows = requireArray<ReportRow>(body, 'rows', url);
+      const rows = requireArray<ReportRow>(body, 'rows', safeUrl);
       return a.json ? JSON.stringify(rows) : formatReports(rows);
     }
     case 'events': {
-      const rows = requireArray<EventRow>(body, 'rows', url);
+      const rows = requireArray<EventRow>(body, 'rows', safeUrl);
       return a.json ? JSON.stringify(rows) : formatEvents(rows);
     }
     case 'slow': {
       if (typeof body.budget !== 'number' || !Number.isFinite(body.budget)) {
-        throw new RemoteError(`${url}: expected numeric "budget" in slow response`);
+        throw new RemoteError(`${safeUrl}: expected numeric "budget" in slow response`);
       }
       const r: SlowReport = {
         budget: body.budget,
-        frames: requireArray<SlowFrame>(body, 'frames', url),
-        hists: requireArray<SlowHist>(body, 'hists', url),
+        frames: requireArray<SlowFrame>(body, 'frames', safeUrl),
+        hists: requireArray<SlowHist>(body, 'hists', safeUrl),
       };
       return a.json ? JSON.stringify(r) : formatSlow(r);
     }
     case 'frames': {
-      const rows = requireArray<HistSummary>(body, 'rows', url);
+      const rows = requireArray<HistSummary>(body, 'rows', safeUrl);
       return a.json ? JSON.stringify(rows) : formatFrames(rows, a.budget);
     }
     case 'phone-report': {
-      const row = pickPhoneReport(requireArray<EventRow>(body, 'rows', url), a.run);
+      const row = pickPhoneReport(requireArray<EventRow>(body, 'rows', safeUrl), a.run);
       return a.json ? JSON.stringify(row ?? null) : formatPhoneReport(row, a.run);
     }
     default:

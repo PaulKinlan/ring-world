@@ -34,8 +34,8 @@ struct VOut {
   @location(0) worldNormal: vec3<f32>,
   @location(1) camRelPos: vec3<f32>,
   @location(2) albedo: vec3<f32>,
-  // x: construct emissive glow [0..1], y: distance fade [0..1], z: roughness
-  @location(3) matMeta: vec3<f32>,
+  // x: construct emissive glow [0..1], y: roughness
+  @location(3) matMeta: vec2<f32>,
 };
 
 fn animateLocalPos(
@@ -54,14 +54,10 @@ fn animateLocalPos(
     if (partId == 0) {
       p.z += 0.022 * amp * cos(phase * 2.0);
     } else if (partId >= 1 && partId <= 4) {
-      var legPhase = phase;
-      if (partId == 2 || partId == 3) {
-        legPhase += 3.14159265;
-      }
+      let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
       let lever = max(0.0, 0.54 - p.z);
-      let s = sin(legPhase);
-      p.x += s * stride * lever * 1.9;
-      p.z += max(0.0, cos(legPhase)) * 0.09 * amp * lever;
+      p.x += (sin(phase) * signFlip) * stride * lever * 1.9;
+      p.z += max(0.0, cos(phase) * signFlip) * 0.09 * amp * lever;
     } else if (partId == 5) {
       let tailFlex = max(0.0, -0.34 - p.x) * 4.5;
       p.y += sin(phase * 1.15) * 0.08 * tailFlex;
@@ -86,19 +82,16 @@ fn animateLocalPos(
     let wave = sin(phase - p.x * 6.2) * (0.04 + 0.15 * amp) * (tailProx * tailProx);
     p.y += wave;
     if (partId == 1 || partId == 2) {
-      p.z += sin(phase * 1.5 + select(0.0, 3.14159265, partId == 2)) * 0.025;
+      p.z += sin(phase * 1.5) * select(1.0, -1.0, partId == 2) * 0.025;
     }
   } else if (planId == 3) {
     // Burrower: rapid alternating tripod scuttle + forward digging-claw sweep.
     let scuttle = phase * 1.8;
     if (partId >= 1 && partId <= 4) {
       let lever = max(0.0, 0.22 - p.z);
-      var lp = scuttle;
-      if (partId == 2 || partId == 3) {
-        lp += 3.14159265;
-      }
-      p.x += sin(lp) * 0.18 * amp * lever * 4.5;
-      p.z += max(0.0, cos(lp)) * 0.07 * amp * lever * 4.5;
+      let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
+      p.x += (sin(scuttle) * signFlip) * 0.18 * amp * lever * 4.5;
+      p.z += max(0.0, cos(scuttle) * signFlip) * 0.07 * amp * lever * 4.5;
     } else if (partId == 0) {
       p.z += 0.015 * amp * sin(scuttle * 2.0);
     } else if (partId == 5) {
@@ -106,8 +99,7 @@ fn animateLocalPos(
     }
   } else {
     // Construct: calm harmonic hover levitation + slow rotating upper sensor crown.
-    let hoverZ = sin(phase * 0.75) * 0.04;
-    p.z += hoverZ;
+    p.z += sin(phase * 0.75) * 0.04;
     if (partId == 1) {
       let rot = phase * 0.35;
       let c = cos(rot);
@@ -130,8 +122,19 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let ds0 = inst.posScale.x;
   let du0 = inst.posScale.y;
   let absH = inst.posScale.z;
-  let scaleM = inst.posScale.w;
 
+  // Smooth horizon scale taper in outer 12% of draw distance; cull collapsed instances in VS so FS has no discard.
+  let approxDist = length(vec3<f32>(ds0, du0, absH - frame.cameraRing.z));
+  let drawDist = max(50.0, faunaParams.config.z);
+  let distFade = 1.0 - smoothstep(drawDist * 0.88, drawDist, approxDist);
+
+  var out: VOut;
+  if (distFade <= 0.01) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+
+  let scaleM = inst.posScale.w;
   let yaw = inst.orientMotion.x;
   let pitch = inst.orientMotion.y;
   let speedNorm = inst.orientMotion.z;
@@ -144,11 +147,6 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
   let animPos = animateLocalPos(in.posTone.xyz, partId, planId, animPhase, speedNorm);
   let heightRatio = inst.baseAspect.w;
-
-  // Smooth horizon scale taper in outer 12% of draw distance so creatures never pop.
-  let approxDist = length(vec3<f32>(ds0, du0, absH - frame.cameraRing.z));
-  let drawDist = max(50.0, faunaParams.config.z);
-  let distFade = 1.0 - smoothstep(drawDist * 0.88, drawDist, approxDist);
 
   let sx = animPos.x * scaleM * distFade;
   let sy = animPos.y * scaleM * distFade;
@@ -168,74 +166,88 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldDs = ds0 + ls;
   let worldDu = du0 + lu;
   let worldH = absH + pz;
-  let camRelPos = cylinderCamRelPos(worldDs, worldDu, worldH, frame.cameraRing.z, frame.ring.x);
+
+  // Combine camera-relative cylinder transform and normal tangent rotation into one trig evaluation.
+  let R = max(1000.0, frame.ring.x);
+  let theta = worldDs / R;
+  let halfTheta = 0.5 * theta;
+  let s1 = sincSafe(theta);
+  let s2 = sincSafe(halfTheta);
+  let sinTheta = theta * s1;
+  let sinHalf = halfTheta * s2;
+  let cosTheta = 1.0 - 2.0 * sinHalf * sinHalf;
+  let camRelPos = vec3<f32>(
+    worldDs * s1 - worldH * sinTheta,
+    worldDu,
+    (worldH - frame.cameraRing.z) + worldDs * (s2 * sinHalf) - 2.0 * worldH * (sinHalf * sinHalf),
+  );
 
   // Transform local normal into camera-relative curved cylinder frame.
   let nIn = in.normPart.xyz;
   let npX = nIn.x * cp - nIn.z * sp;
   let npZ = nIn.x * sp + nIn.z * cp;
   let nRot = vec3<f32>(npX * cy - nIn.y * syaw, npX * syaw + nIn.y * cy, npZ);
-  let rotNorm = cylinderRotateNormal(nRot, worldDs, frame.ring.x);
-  let rotNormLen = length(rotNorm);
+  let rotNorm = vec3<f32>(
+    nRot.x * cosTheta - nRot.z * sinTheta,
+    nRot.y,
+    nRot.x * sinTheta + nRot.z * cosTheta,
+  );
+  let nLenSq = dot(rotNorm, rotNorm);
+  let nLen = sqrt(nLenSq);
   let worldNormal = select(
     vec3<f32>(0.0, 0.0, 1.0),
-    rotNorm / max(rotNormLen, 1e-6),
-    rotNormLen > 1e-6,
+    rotNorm * inverseSqrt(max(nLenSq, 1e-12)),
+    nLen > 1e-6,
   );
 
-  var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.worldNormal = worldNormal;
   out.camRelPos = camRelPos;
   out.albedo = mix(inst.baseAspect.rgb, inst.accentPlan.rgb, clamp(in.posTone.w, 0.0, 1.0));
   let constructGlow = select(0.0, clamp((in.posTone.w - 0.82) * 5.5, 0.0, 1.0), planId == 4);
   let rough = select(0.62, 0.34, planId == 2 || planId == 4);
-  out.matMeta = vec3<f32>(constructGlow, distFade, rough);
+  out.matMeta = vec2<f32>(constructGlow, rough);
   return out;
 }
 
 @fragment
 fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
-  if (in.matMeta.y <= 0.01) {
-    discard;
-  }
-  let nLen = length(in.worldNormal);
-  let N = select(
-    vec3<f32>(0.0, 0.0, 1.0),
-    in.worldNormal / max(nLen, 1e-6),
-    nLen > 1e-6,
-  );
+  // All creature geometry quads are flat per-face unit normals normalized in vsFauna.
+  let N = in.worldNormal;
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDist;
   let V = -in.camRelPos * invDist;
 
-  let sunLen = length(frame.sunDir.xyz);
+  let sunLenSq = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+  let sunLen = sqrt(sunLenSq);
   let L = select(
     vec3<f32>(0.0, 0.0, 1.0),
-    frame.sunDir.xyz / max(sunLen, 1e-6),
+    frame.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
     sunLen > 1e-6,
   );
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 
   var ao = 1.0;
-  if (distM < 240.0) {
+  if (distM < 240.0 && ambientSampleParams.x > 0.0) {
     let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
     let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
     let screenUv = in.clipPos.xy * invSize;
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  var sh = 1.0;
-  if (sunVis > 1e-5) {
-    sh = shadowAt(in.camRelPos, N);
+  let rawNdotL = dot(N, L);
+  var direct = vec3<f32>(0.0);
+  if (sunVis > 1e-5 && rawNdotL > -0.35) {
+    let sh = shadowAt(in.camRelPos, N);
+    if (sh > 0.0) {
+      let ndotl = max(rawNdotL, 0.0);
+      // Subtle wrap + fresnel scatter so curved carapace/fur silhouettes remain legible in shade.
+      let wrap = max(0.0, (rawNdotL + 0.35) * (1.0 / 1.35));
+      direct = in.albedo * sunCol * ((ndotl * 1.85 + wrap * 0.25) * sunVis * sh);
+    }
   }
-
-  let ndotl = max(dot(N, L), 0.0);
-  // Subtle wrap + fresnel scatter so curved carapace/fur silhouettes remain legible in shade.
-  let wrap = max(0.0, (dot(N, L) + 0.35) / 1.35);
-  let direct = in.albedo * sunCol * ((ndotl * 1.85 + wrap * 0.25) * sunVis * sh);
 
   let upFactor = 0.5 + 0.5 * N.z;
   let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
@@ -245,7 +257,7 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   // Subtle view-dependent rim sheen scaled by roughness (sleeker for shoaler/construct).
   let omv = clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0);
   let fresnel = omv * omv * omv;
-  let rimAmt = (1.0 - in.matMeta.z) * 0.22 * fresnel;
+  let rimAmt = (1.0 - in.matMeta.y) * 0.22 * fresnel;
   let emissive = select(vec3<f32>(0.0), in.albedo * (in.matMeta.x * 1.45), in.matMeta.x > 0.01);
 
   let color = in.albedo * hemi * ao + direct + skyCol * rimAmt + emissive;

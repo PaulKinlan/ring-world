@@ -492,4 +492,106 @@ describe('audio/system-space DSP & accessibility (#1441)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('downmixes right===null hard-right events, guards prototype event kinds & backward cue clocks, falls back in setVolume(), and isolates throwing onCue (#2062)', async () => {
+    const voice = new SystemSpaceVoice(48_000, 42, {
+      active: true,
+      phase: 'orbital',
+      cabinPressurized: false,
+      airDensity: 0,
+      masterGain: 0.9,
+      mono: false,
+    });
+
+    // Unknown / prototype event kind must be ignored without incrementing totalEvents.
+    voice.triggerEvent('toString' as never, 0, 1);
+    expect(voice.totalEvents).toBe(0);
+
+    // Hard-right panned gate-jump event must remain audible on 1-channel mono output (right === null).
+    voice.triggerEvent('gate-jump', 1, 1);
+    expect(voice.totalEvents).toBe(1);
+    const left = new Float32Array(128);
+    let peak = 0;
+    for (let b = 0; b < 40; b++) {
+      voice.render(left, null, 128);
+      for (let i = 0; i < 128; i++) {
+        expect(Number.isFinite(left[i])).toBe(true);
+        const a = Math.abs(left[i] ?? 0);
+        if (a > peak) peak = a;
+      }
+    }
+    expect(peak).toBeGreaterThan(0.02);
+
+    // formatSystemSpaceEventCue guards prototype keys; evaluateSystemSpaceCues handles backward clock jump.
+    const safeCue = formatSystemSpaceEventCue('toString' as never, 0, 0.8, 1000);
+    expect(safeCue.kind).toBe('dock-seal');
+    expect(safeCue.label).not.toContain('function');
+
+    const tracker = createSystemSpaceCueTracker();
+    const cues: SystemSpaceCueEvent[] = [];
+    const activeCabin = {
+      ...emptySystemSpaceAudioParams(),
+      active: true,
+      cabinPressurized: true,
+      cabinLevel: 0.8,
+    };
+    const silentCabin = { ...activeCabin, cabinLevel: 0 };
+    evaluateSystemSpaceCues(tracker, activeCabin, 10_000, cues);
+    expect(cues).toHaveLength(1);
+    evaluateSystemSpaceCues(tracker, silentCabin, 10_100, cues);
+    // Clock rewinds below 10_000 -> cue must still fire instead of stalling until t >= 13_000.
+    evaluateSystemSpaceCues(tracker, activeCabin, 500, cues);
+    expect(cues).toHaveLength(1);
+
+    // Controller: invalid triggerEvent kind does not wake worklet, throwing onCue is isolated, setVolume falls back to .value.
+    const addModuleSpy = vi.fn(async () => {});
+    const gainParam = {
+      value: 0.75,
+      setTargetAtTime: vi.fn(() => {
+        throw new Error('no automation');
+      }),
+    };
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: Number.NaN,
+      destination: {},
+      audioWorklet: { addModule: addModuleSpy },
+      createGain: vi.fn(() => ({
+        gain: gainParam,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      })),
+    } as unknown as BaseAudioContext;
+
+    class FakeNode {
+      connect = vi.fn();
+      disconnect = vi.fn();
+      port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null };
+      onprocessorerror = null;
+    }
+    vi.stubGlobal('AudioWorkletNode', FakeNode);
+    try {
+      const ctrl = createSystemSpaceAudioController(fakeCtx, {
+        onCue() {
+          throw new Error('ui caption crash');
+        },
+      });
+      ctrl.update({ active: true, phase: 'orbital', cabinPressurized: false, airDensity: 0 }, 100);
+      ctrl.triggerEvent('toString' as never, 0, 1, 200);
+      expect(addModuleSpy).not.toHaveBeenCalled();
+
+      // Valid event with throwing onCue still wakes the worklet cleanly.
+      expect(() => ctrl.triggerEvent('gate-jump', 0.4, 0.9, 300)).not.toThrow();
+      expect(addModuleSpy).toHaveBeenCalledTimes(1);
+      await ctrl.ready;
+
+      // setVolume() falls back to gain.value when setTargetAtTime throws / currentTime is NaN.
+      ctrl.setVolume(0.33);
+      expect(gainParam.value).toBeCloseTo(0.33, 6);
+      ctrl.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

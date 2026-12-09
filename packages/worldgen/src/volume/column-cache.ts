@@ -57,6 +57,7 @@ export function peekColumnSlice(
   cs: number,
   cu: number,
 ): VolumeColumnSlice | undefined {
+  if (!ctx || !Number.isSafeInteger(cs) || !Number.isSafeInteger(cu)) return undefined;
   const cache = ringCaches.get(ctx);
   if (cache === undefined) return undefined;
   if (cache.lastSlice !== undefined && cache.lastCs === cs && cache.lastCu === cu) {
@@ -67,6 +68,12 @@ export function peekColumnSlice(
 
 /** Returns the cached `16 × 16` carved ground/water column for wrapped `(cs, cu)`. */
 export function getColumnSlice(ctx: RingContext, cs: number, cu: number): VolumeColumnSlice {
+  if (!ctx?.spec) {
+    throw new RangeError('volume column cache: invalid ring context');
+  }
+  if (!Number.isSafeInteger(cs) || !Number.isSafeInteger(cu)) {
+    throw new RangeError(`volume column cache: invalid chunk coords (${cs}, ${cu})`);
+  }
   let cache = ringCaches.get(ctx);
   if (cache === undefined) {
     cache = { map: new Map(), lastCs: 0, lastCu: 0, lastSlice: undefined };
@@ -165,6 +172,9 @@ export function getColumnSlice(ctx: RingContext, cs: number, cu: number): Volume
 
 /** Lazily populates and returns the `16 × 16` foundation elevations for `slice`. */
 export function ensureColumnFoundation(ctx: RingContext, slice: VolumeColumnSlice): Float64Array {
+  if (!ctx?.spec || !slice?.ground) {
+    throw new RangeError('volume column cache: invalid context or slice');
+  }
   if (slice.foundation !== null) return slice.foundation;
   chunkOriginS(slice.cs, originScratch);
   const ts0 = originScratch[0];
@@ -191,6 +201,9 @@ export function ensureColumnFoundation(ctx: RingContext, slice: VolumeColumnSlic
 
 /** Lazily populates and returns the `16 × 16` solid surface skin materials (never `water`). */
 export function ensureColumnSurfaceMat(ctx: RingContext, slice: VolumeColumnSlice): Uint8Array {
+  if (!ctx?.spec || !slice?.ground || !slice.waterSurface) {
+    throw new RangeError('volume column cache: invalid context or slice');
+  }
   if (slice.surfaceMat !== null) return slice.surfaceMat;
   chunkOriginS(slice.cs, originScratch);
   const ts0 = originScratch[0];

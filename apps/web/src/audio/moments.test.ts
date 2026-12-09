@@ -82,4 +82,49 @@ describe('audio/moments — earned-moment sting detector (#1401)', () => {
     expect(claimDiscoveryMoment(t, 12_000)).toBe(false);
     expect(claimDiscoveryMoment(t, 15_000)).toBe(true);
   });
+
+  it('rebases dawn and discovery cooldowns on backward wall-clock jumps (#2074)', () => {
+    const t = createEarnedMomentTracker();
+    // Earn initial dawn at t = 200_000.
+    for (let ms = 180_000; ms <= 196_000; ms += 4_000) {
+      evaluateEarnedMoment(t, { daylight: 0.05, aglM: 2, groundH: 20, pitchRad: 0, nowMs: ms });
+    }
+    expect(
+      evaluateEarnedMoment(t, { daylight: 0.8, aglM: 2, groundH: 20, pitchRad: 0, nowMs: 200_000 }),
+    ).toBe('dawn');
+
+    // Backward clock jump to 1_000 must not permanently lock out dawn or discovery stings.
+    for (let ms = 1_000; ms <= 17_000; ms += 4_000) {
+      evaluateEarnedMoment(t, { daylight: 0.05, aglM: 2, groundH: 20, pitchRad: 0, nowMs: ms });
+    }
+    expect(
+      evaluateEarnedMoment(t, { daylight: 0.8, aglM: 2, groundH: 20, pitchRad: 0, nowMs: 18_000 }),
+    ).toBe('dawn');
+
+    expect(claimDiscoveryMoment(t, 50_000)).toBe(true);
+    expect(claimDiscoveryMoment(t, 1_000)).toBe(true);
+
+    // Rejects array trackers/samples and normalizes -0 timestamps cleanly.
+    expect(
+      evaluateEarnedMoment([] as unknown as ReturnType<typeof createEarnedMomentTracker>, {
+        daylight: 0.9,
+        aglM: 0,
+        groundH: 0,
+        pitchRad: 0,
+        nowMs: 1_000,
+      }),
+    ).toBeNull();
+    expect(
+      claimDiscoveryMoment([] as unknown as ReturnType<typeof createEarnedMomentTracker>, -0),
+    ).toBe(false);
+    const negZeroTracker = createEarnedMomentTracker();
+    evaluateEarnedMoment(negZeroTracker, {
+      daylight: 0.9,
+      aglM: 0,
+      groundH: 0,
+      pitchRad: 0,
+      nowMs: -0,
+    });
+    expect(Object.is(negZeroTracker.lastSampleMs, 0)).toBe(true);
+  });
 });

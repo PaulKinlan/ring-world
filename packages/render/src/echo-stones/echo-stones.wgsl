@@ -42,9 +42,10 @@ struct MonoVOut {
   @location(3) glowColor: vec3<f32>,
   // x: roughness, y: patina [0..1], z: accent, w: pulseEnvelope * activation
   @location(4) matData: vec4<f32>,
-  // x: distFade [0..1]
-  @location(5) fadeData: f32,
 };
+
+// Clip position outside the view volume (x > w): every triangle of a culled instance is rejected before rasterization.
+const ECHO_CULLED_CLIP: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 
 struct StoneBasis {
   tangentAxis: vec3<f32>,
@@ -74,9 +75,16 @@ fn buildStoneBasis(rawUp: vec3<f32>, seedPhase: f32) -> StoneBasis {
 fn vsMonolith(in: MonoVIn, @builtin(instance_index) instIdx: u32) -> MonoVOut {
   let inst = stones[instIdx];
   let drawDist = max(40.0, echoParams.config.x);
-  let fadeStart = max(20.0, echoParams.config.y);
+  let fadeStart = min(max(20.0, echoParams.config.y), drawDist - 1.0);
   let distM = inst.baseColorDist.w;
   let distFade = 1.0 - smoothstep(fadeStart, drawDist, distM);
+  // Instances faded to 1% or less are culled here rather than discarded per fragment, so fsMonolith
+  // contains no `discard` and Apple TBDR hidden-surface removal / early depth stay enabled.
+  if (distFade <= 0.01) {
+    var culled: MonoVOut;
+    culled.clipPos = ECHO_CULLED_CLIP;
+    return culled;
+  }
 
   let basis = buildStoneBasis(inst.upAndPatina.xyz, inst.pulseInfo.z);
   let scale = max(0.5, inst.relOriginScale.w) * distFade;
@@ -122,16 +130,11 @@ fn vsMonolith(in: MonoVIn, @builtin(instance_index) instIdx: u32) -> MonoVOut {
     in.posAccent.w,
     (0.32 + 0.68 * act) * wave,
   );
-  out.fadeData = distFade;
   return out;
 }
 
 @fragment
 fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
-  if (in.fadeData <= 0.01) {
-    discard;
-  }
-
   let nLen2 = dot(in.worldNormal, in.worldNormal);
   let N = select(
     vec3<f32>(0.0, 0.0, 1.0),
@@ -160,11 +163,6 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  var sh = 1.0;
-  if (sunVis > 1e-5) {
-    sh = shadowAt(in.camRelPos, N);
-  }
-
   let patina = in.matData.y;
   let accent = in.matData.z;
   let brassColor = mix(vec3<f32>(0.54, 0.40, 0.18), vec3<f32>(0.24, 0.30, 0.22), patina);
@@ -177,20 +175,24 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
   albedo = mix(albedo, crystalDark, isCrystal);
 
   let ndotl = max(dot(N, L), 0.0);
-  let direct = albedo * sunCol * (ndotl * 1.85 * sunVis * sh);
+  var direct = vec3<f32>(0.0);
+  var specAmt = 0.0;
+  if (ndotl > 0.0 && sunVis > 1e-5) {
+    let sh = shadowAt(in.camRelPos, N);
+    direct = albedo * sunCol * (ndotl * 1.85 * sunVis * sh);
+    let hv = L + V;
+    let hvLen2 = dot(hv, hv);
+    let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
+    let ndoth = max(dot(N, H), 1e-4);
+    let rough = in.matData.x;
+    let specPow = mix(6.0, 56.0, 1.0 - rough);
+    specAmt = pow(ndoth, specPow) * (1.0 - rough) * 0.35 * sunVis * sh;
+  }
 
   let upFactor = 0.5 + 0.5 * N.z;
   let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
   let groundBounce = vec3<f32>(0.06, 0.055, 0.045) * (0.3 + 0.7 * sunVis);
   let hemi = mix(groundBounce, skyCol, upFactor);
-
-  let hv = L + V;
-  let hvLen2 = dot(hv, hv);
-  let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
-  let ndoth = max(dot(N, H), 1e-4);
-  let rough = in.matData.x;
-  let specPow = mix(6.0, 56.0, 1.0 - rough);
-  let specAmt = pow(ndoth, specPow) * (1.0 - rough) * 0.35 * sunVis * sh;
 
   let emissiveStrength = isCrystal * in.matData.w * (1.0 - 0.38 * patina);
   let emissive = in.glowColor * emissiveStrength * 1.45;
@@ -214,9 +216,15 @@ fn vsPulseRing(
 ) -> RingVOut {
   let inst = stones[instIdx];
   let drawDist = max(40.0, echoParams.config.x);
-  let fadeStart = max(20.0, echoParams.config.y);
+  let fadeStart = min(max(20.0, echoParams.config.y), drawDist - 1.0);
   let distM = inst.baseColorDist.w;
   let distFade = 1.0 - smoothstep(fadeStart, drawDist, distM);
+  // fsPulseRing adds nothing when distFade <= 0.01, so skip rasterizing the quad entirely.
+  if (distFade <= 0.01) {
+    var culled: RingVOut;
+    culled.clipPos = ECHO_CULLED_CLIP;
+    return culled;
+  }
 
   var corners = array<vec2<f32>, 4>(
     vec2<f32>(-1.0, -1.0),

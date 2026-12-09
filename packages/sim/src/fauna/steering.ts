@@ -29,6 +29,7 @@ const scratchTargetSpd = new Float64Array(FAUNA_MAX_CREATURES);
 const scratchBehavior = new Uint8Array(FAUNA_MAX_CREATURES);
 const tmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const anchorTmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const safePlayerScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 /** Per-world staggered terrain-height cache indexed by active creature slot. */
 export interface FaunaGroundCache {
@@ -49,10 +50,11 @@ export function createFaunaGroundCache(): FaunaGroundCache {
 }
 
 function wrapAnglePi(a: number): number {
+  if (!Number.isFinite(a)) return 0;
   let x = a;
   if (x >= Math.PI) x -= TWO_PI * Math.floor((x + Math.PI) / TWO_PI);
   else if (x < -Math.PI) x += TWO_PI * Math.ceil((-x - Math.PI) / TWO_PI);
-  return x;
+  return Number.isFinite(x) ? x : 0;
 }
 
 /**
@@ -115,8 +117,9 @@ function advanceHerdsInPlace(
     }
     const sp = catalog.species[herds.speciesId[hIdx] as number];
     if (!sp) continue;
-    const driftSpeed = sp.cruiseSpeedMps * 0.12;
-    const hd = herds.headingRad[hIdx] as number;
+    const driftSpeed = Number.isFinite(sp.cruiseSpeedMps) ? sp.cruiseSpeedMps * 0.12 : 0;
+    const rawHd = herds.headingRad[hIdx] as number;
+    const hd = Number.isFinite(rawHd) ? rawHd : 0;
     const nextAnchorS = (herds.anchorS[hIdx] as number) + Math.cos(hd) * driftSpeed * dtS;
     writeNormalizedTileS(
       herds.anchorTs0,
@@ -126,9 +129,15 @@ function advanceHerdsInPlace(
       nextAnchorS,
       tilesAround0,
     );
-    const nextU = (herds.anchorU[hIdx] as number) + Math.sin(hd) * driftSpeed * dtS;
-    const boundU = Math.max(0, halfWidthM - 8);
-    if (nextU < -boundU || nextU > boundU) {
+    const curU = Number.isFinite(herds.anchorU[hIdx] as number)
+      ? (herds.anchorU[hIdx] as number)
+      : 0;
+    const nextU = curU + Math.sin(hd) * driftSpeed * dtS;
+    const boundU = Number.isFinite(halfWidthM) ? Math.max(0, halfWidthM - 8) : 1e6;
+    if (!Number.isFinite(nextU)) {
+      herds.anchorU[hIdx] = 0;
+      herds.headingRad[hIdx] = 0;
+    } else if (nextU < -boundU || nextU > boundU) {
       herds.headingRad[hIdx] = wrapAnglePi(-hd);
       herds.anchorU[hIdx] = Math.max(-boundU, Math.min(boundU, nextU));
     } else {
@@ -178,7 +187,8 @@ function computeSteeringForcesTs(
       continue;
     }
 
-    const herdIdx = buf.herdIndex[i] as number;
+    const rawHerdIdx = buf.herdIndex[i] as number;
+    const herdIdx = herds.count > 0 && rawHerdIdx >= 0 && rawHerdIdx < herds.count ? rawHerdIdx : 0;
     const relS = scratchRelS[i] as number;
     const relU = scratchRelU[i] as number;
     const distSqPlayer = relS * relS + relU * relU;
@@ -226,14 +236,26 @@ function computeSteeringForcesTs(
       }
     }
 
-    anchorTmpPos.ts0 = herds.anchorTs0[herdIdx] as number;
-    anchorTmpPos.s = herds.anchorS[herdIdx] as number;
-    anchorTmpPos.u = herds.anchorU[herdIdx] as number;
+    if (herds.count > 0) {
+      anchorTmpPos.ts0 = Number.isFinite(herds.anchorTs0[herdIdx])
+        ? (herds.anchorTs0[herdIdx] as number)
+        : 0;
+      anchorTmpPos.s = Number.isFinite(herds.anchorS[herdIdx])
+        ? (herds.anchorS[herdIdx] as number)
+        : 0;
+      anchorTmpPos.u = Number.isFinite(herds.anchorU[herdIdx])
+        ? (herds.anchorU[herdIdx] as number)
+        : 0;
+    } else {
+      anchorTmpPos.ts0 = buf.ts0[i] as number;
+      anchorTmpPos.s = buf.s[i] as number;
+      anchorTmpPos.u = buf.u[i] as number;
+    }
     tmpPos.ts0 = buf.ts0[i] as number;
     tmpPos.s = buf.s[i] as number;
     tmpPos.u = buf.u[i] as number;
-    const homeS = deltaPosS(tmpPos, anchorTmpPos, circumferenceM);
-    const homeU = anchorTmpPos.u - tmpPos.u;
+    const homeS = herds.count > 0 ? deltaPosS(tmpPos, anchorTmpPos, circumferenceM) : 0;
+    const homeU = herds.count > 0 ? anchorTmpPos.u - tmpPos.u : 0;
 
     let steerS = sepS * 2.2 + homeS * 0.08;
     let steerU = sepU * 2.2 + homeU * 0.08;
@@ -331,10 +353,31 @@ function stepCreaturesInternal(
     return;
   }
 
-  advanceHerdsInPlace(herds, catalog, halfWidthM, tilesAround0, dtS);
+  const safeHalfW = Number.isFinite(halfWidthM) && halfWidthM > 0 ? halfWidthM : 1e6;
+  const safeDt = Math.min(dtS, 10);
+  const pRawTs0 =
+    playerPos && Number.isFinite(playerPos.ts0) ? floorMod(playerPos.ts0, tilesAround0) : 0;
+  let pRawS = playerPos && Number.isFinite(playerPos.s) ? playerPos.s : 0;
+  let pTs0 = pRawTs0;
+  if (pRawS < 0 || pRawS >= TILE_BASE_M) {
+    const carry = Math.floor(pRawS / TILE_BASE_M);
+    pRawS = floorMod(pRawS, TILE_BASE_M);
+    if (Number.isFinite(carry)) pTs0 = floorMod(pTs0 + carry, tilesAround0);
+  }
+  safePlayerScratch.ts0 = Number.isFinite(pTs0) ? pTs0 : 0;
+  safePlayerScratch.s = Number.isFinite(pRawS) ? pRawS : 0;
+  safePlayerScratch.u =
+    playerPos && Number.isFinite(playerPos.u)
+      ? Math.max(-safeHalfW, Math.min(safeHalfW, playerPos.u))
+      : 0;
+  safePlayerScratch.h = playerPos && Number.isFinite(playerPos.h) ? playerPos.h : 0;
+
+  advanceHerdsInPlace(herds, catalog, safeHalfW, tilesAround0, safeDt);
 
   const invHalfPI = 1 / TWO_PI;
-  const maxU = Math.max(8, halfWidthM - 4);
+  const maxU = Math.max(8, safeHalfW - 4);
+  const safePlayerSpd = Number.isFinite(playerSpeedMps) ? playerSpeedMps : 0;
+  const safeSunDot = Number.isFinite(sunDotUp) ? sunDotUp : 1;
 
   const kernel = useWasm ? getFaunaSteeringWasmKernel() : null;
   const usedWasm =
@@ -342,15 +385,15 @@ function stepCreaturesInternal(
       buf,
       herds,
       catalog,
-      playerPos.ts0,
-      playerPos.s,
-      playerPos.u,
-      playerSpeedMps,
-      sunDotUp,
+      safePlayerScratch.ts0,
+      safePlayerScratch.s,
+      safePlayerScratch.u,
+      safePlayerSpd,
+      safeSunDot,
       circumferenceM,
       tilesAround0,
       maxU,
-      dtS,
+      safeDt,
       tickSeq,
     ) ?? false;
 
@@ -359,9 +402,9 @@ function stepCreaturesInternal(
       buf,
       herds,
       catalog,
-      playerPos,
-      playerSpeedMps,
-      sunDotUp,
+      safePlayerScratch,
+      safePlayerSpd,
+      safeSunDot,
       circumferenceM,
       tickSeq,
     );
@@ -387,7 +430,8 @@ function stepCreaturesInternal(
     const desiredBehavior = rawBehavior & 127;
     const integratedInWasm = usedWasm && (rawBehavior & 128) === 0;
 
-    const herdIdx = buf.herdIndex[i] as number;
+    const rawHerdIdx = buf.herdIndex[i] as number;
+    const herdIdx = herds.count > 0 && rawHerdIdx >= 0 && rawHerdIdx < herds.count ? rawHerdIdx : 0;
     const relS = relSArr[i] as number;
     const relU = relUArr[i] as number;
 
@@ -399,12 +443,18 @@ function stepCreaturesInternal(
     let speedMag: number;
 
     if (integratedInWasm) {
-      vS = steerSArr[i] as number;
-      vU = steerUArr[i] as number;
-      speedMag = targetSpdArr[i] as number;
-      nextTs0 = wTs0[i] as number;
-      nextS = wS[i] as number;
-      nextU = wU[i] as number;
+      const rawVS = steerSArr[i] as number;
+      const rawVU = steerUArr[i] as number;
+      const rawSpd = targetSpdArr[i] as number;
+      const rawTs0 = wTs0[i] as number;
+      const rawS = wS[i] as number;
+      const rawU = wU[i] as number;
+      vS = Number.isFinite(rawVS) ? rawVS : 0;
+      vU = Number.isFinite(rawVU) ? rawVU : 0;
+      speedMag = Number.isFinite(rawSpd) ? rawSpd : 0;
+      nextTs0 = Number.isFinite(rawTs0) ? floorMod(rawTs0, tilesAround0) : 0;
+      nextS = Number.isFinite(rawS) ? floorMod(rawS, TILE_BASE_M) : 0;
+      nextU = Number.isFinite(rawU) ? Math.max(-maxU, Math.min(maxU, rawU)) : 0;
       buf.ts0[i] = nextTs0;
       buf.s[i] = nextS;
     } else {
@@ -413,11 +463,11 @@ function stepCreaturesInternal(
       const targetSpeed = targetSpdArr[i] as number;
 
       // Smooth steering acceleration toward desired velocity.
-      vS = (buf.velS[i] as number) + steerS * dtS * 2.4;
-      vU = (buf.velU[i] as number) + steerU * dtS * 2.4;
+      vS = (buf.velS[i] as number) + steerS * safeDt * 2.4;
+      vU = (buf.velU[i] as number) + steerU * safeDt * 2.4;
       const curSpd = Math.sqrt(vS * vS + vU * vU);
       if (curSpd > 1e-4) {
-        const blendSpd = curSpd + (targetSpeed - curSpd) * Math.min(1, dtS * 3.5);
+        const blendSpd = curSpd + (targetSpeed - curSpd) * Math.min(1, safeDt * 3.5);
         const scale = blendSpd / curSpd;
         vS *= scale;
         vU *= scale;
@@ -433,11 +483,11 @@ function stepCreaturesInternal(
         vU = 0;
       }
 
-      const rawNextS = (buf.s[i] as number) + vS * dtS;
+      const rawNextS = (buf.s[i] as number) + vS * safeDt;
       writeNormalizedTileS(buf.ts0, buf.s, i, buf.ts0[i] as number, rawNextS, tilesAround0);
       nextTs0 = buf.ts0[i] as number;
       nextS = buf.s[i] as number;
-      nextU = (buf.u[i] as number) + vU * dtS;
+      nextU = (buf.u[i] as number) + vU * safeDt;
       if (nextU < -maxU) {
         nextU = -maxU;
         vU = Math.abs(vU);
@@ -465,7 +515,8 @@ function stepCreaturesInternal(
         const sampled = ground.heightAt(nextTs0, nextS, nextU);
         gH = Number.isFinite(sampled) ? sampled : gH;
       } else {
-        gH = herds.baseH[herdIdx] as number;
+        const bh = herds.count > 0 ? (herds.baseH[herdIdx] as number) : 0;
+        gH = Number.isFinite(bh) ? bh : 0;
       }
       cacheGroundH[i] = gH;
       cacheLastS[i] = relS;
@@ -473,11 +524,12 @@ function stepCreaturesInternal(
       cacheHas[i] = 1;
     }
 
+    const waterRefM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
     // Vertical conformance strictly honoring habitat body-plan invariants.
-    let nextH = buf.h[i] as number;
+    let nextH = Number.isFinite(buf.h[i] as number) ? (buf.h[i] as number) : waterRefM;
     let vH = buf.velH[i] as number;
     if (sp.bodyPlan === 'grazer' || sp.bodyPlan === 'construct') {
-      const targetH = Math.max(gH, waterLevelM);
+      const targetH = Math.max(gH, waterRefM);
       vH = (targetH - nextH) / Math.max(dtS, 1e-3);
       nextH = targetH;
     } else if (sp.bodyPlan === 'burrower') {
@@ -485,21 +537,21 @@ function stepCreaturesInternal(
         desiredBehavior === FAUNA_BEHAVIOR_ID.burrow
           ? -Math.min(0.45, sp.shoulderHeightM * 0.6)
           : 0;
-      const targetH = Math.max(gH, waterLevelM) + duckOffset;
+      const targetH = Math.max(gH, waterRefM) + duckOffset;
       nextH = nextH + (targetH - nextH) * Math.min(1, dtS * 8);
       vH = (nextH - (buf.h[i] as number)) / Math.max(dtS, 1e-3);
     } else if (sp.bodyPlan === 'shoaler') {
       const seaFloor = gH;
       const minH = seaFloor + 0.15;
-      const maxWaterH = waterLevelM - 0.1;
+      const maxWaterH = waterRefM - 0.1;
       const bob = Math.sin((buf.gaitPhase[i] as number) * 0.5) * 0.35;
       const targetH =
         minH < maxWaterH ? Math.max(minH, Math.min(maxWaterH, minH + 0.8 + bob)) : maxWaterH;
-      nextH = Math.min(waterLevelM - 0.05, nextH + (targetH - nextH) * Math.min(1, dtS * 5));
+      nextH = Math.min(waterRefM - 0.05, nextH + (targetH - nextH) * Math.min(1, dtS * 5));
       vH = (nextH - (buf.h[i] as number)) / Math.max(dtS, 1e-3);
     } else {
       // 'glider': enforce >= 15 m AGL above dry terrain or coastal sea surface.
-      const surfRef = Math.max(gH, waterLevelM);
+      const surfRef = Math.max(gH, waterRefM);
       const cruiseAlt = 22 + ((buf.seed[i] as number) & 31);
       const targetH = surfRef + cruiseAlt + Math.sin((tickSeq + i) * 0.04) * 1.5;
       nextH = nextH + (targetH - nextH) * Math.min(1, dtS * 2.5);

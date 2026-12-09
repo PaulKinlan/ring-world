@@ -34,6 +34,30 @@ export const CRAFT_MODEL_IDS: Readonly<Partial<Record<CraftTier, string>>> = {
   ship: 'craft/personal-ship',
 };
 
+/**
+ * Default camera-relative chase-view placement for mounted 3D craft models.
+ *
+ * `ModelPass` (`modelToLocal` in `packages/render/src/models/model.wgsl.ts`) maps model
+ * `+z -> +s` (forward) and `+x -> +u` (starboard), whereas craft generators
+ * (`tools/models/generate/personal-ship.ts`) build nose along `+x` and starboard along `-z`.
+ * Rotating by `yawOffsetRad = -Math.PI / 2` aligns the craft nose with camera forward
+ * `(cos(yaw), sin(yaw))` and starboard with camera right `(-sin(yaw), cos(yaw))`.
+ *
+ * Placing the opaque exterior craft mesh ahead (`+forwardM`) and below (`upM < 0`) the camera
+ * keeps the pilot eye outside the closed hull and canopy so the forward horizon and ruins stay
+ * completely unobstructed (#1926).
+ */
+export interface CraftModelPlacement {
+  readonly forwardM: number;
+  readonly upM: number;
+  readonly yawOffsetRad: number;
+}
+
+export const CRAFT_MODEL_PLACEMENT: Readonly<Partial<Record<CraftTier, CraftModelPlacement>>> = {
+  flycycle: { forwardM: 5.5, upM: -1.6, yawOffsetRad: -Math.PI / 2 },
+  ship: { forwardM: 11.0, upM: -2.8, yawOffsetRad: -Math.PI / 2 },
+};
+
 export interface ModelManifestIndex {
   readonly manifest: ModelManifest;
   readonly byKind: Readonly<Record<ModelKind, readonly number[]>>;
@@ -181,6 +205,8 @@ export interface MountedCraftModelPose {
   readonly yawRad: number;
   /** Offset in metres from camera to craft model base in local `(x=+s, y=+u, z=+h)` frame. */
   readonly localOffsetM?: readonly [number, number, number];
+  /** Override for model heading offset (defaults to `CRAFT_MODEL_PLACEMENT[tier].yawOffsetRad`). */
+  readonly yawOffsetRad?: number;
   readonly scale?: number;
   readonly tintSeed?: number;
 }
@@ -207,12 +233,25 @@ export function appendCraftModelInstance(
   const modelIndex = manifestIndex.byId.get(wantedId);
   if (modelIndex === undefined) return count;
 
-  const offset = craft.localOffsetM ?? [0, 0, -1.2];
+  const safeYaw = Number.isFinite(craft.yawRad) ? craft.yawRad : 0;
+  const placement = CRAFT_MODEL_PLACEMENT[craft.tier];
+  const defaultX = placement ? placement.forwardM * Math.cos(safeYaw) : 0;
+  const defaultY = placement ? placement.forwardM * Math.sin(safeYaw) : 0;
+  const defaultZ = placement ? placement.upM : -1.2;
+  const yawOffset =
+    craft.yawOffsetRad !== undefined && Number.isFinite(craft.yawOffsetRad)
+      ? craft.yawOffsetRad
+      : (placement?.yawOffsetRad ?? 0);
+
+  const offset = craft.localOffsetM;
   const base = count * MODEL_INSTANCE_STRIDE;
-  out[base + MODEL_INSTANCE_FIELD.x] = Number.isFinite(offset[0]) ? offset[0] : 0;
-  out[base + MODEL_INSTANCE_FIELD.y] = Number.isFinite(offset[1]) ? offset[1] : 0;
-  out[base + MODEL_INSTANCE_FIELD.z] = Number.isFinite(offset[2]) ? offset[2] : -1.2;
-  out[base + MODEL_INSTANCE_FIELD.yaw] = Number.isFinite(craft.yawRad) ? craft.yawRad : 0;
+  out[base + MODEL_INSTANCE_FIELD.x] =
+    offset !== undefined && Number.isFinite(offset[0]) ? offset[0] : defaultX;
+  out[base + MODEL_INSTANCE_FIELD.y] =
+    offset !== undefined && Number.isFinite(offset[1]) ? offset[1] : defaultY;
+  out[base + MODEL_INSTANCE_FIELD.z] =
+    offset !== undefined && Number.isFinite(offset[2]) ? offset[2] : defaultZ;
+  out[base + MODEL_INSTANCE_FIELD.yaw] = safeYaw + yawOffset;
   out[base + MODEL_INSTANCE_FIELD.scale] =
     craft.scale !== undefined && Number.isFinite(craft.scale) && craft.scale > 0 ? craft.scale : 1;
   out[base + MODEL_INSTANCE_FIELD.modelIndex] = modelIndex;

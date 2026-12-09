@@ -219,6 +219,55 @@ describe('DebugGridPass ordering (#455)', () => {
       expect(DEBUG_GRID_WGSL).not.toContain('camH / -dir.z');
       expect(DEBUG_GRID_WGSL).not.toContain('normalize(near.xyz / near.w)');
 
+      // 8. Throwing pass.end() clears both color/depth views, nullish ring/origin skips cleanly, and throwing destroy() is isolated.
+      let endThrowDesc: GPURenderPassDescriptor | undefined;
+      expect(() =>
+        pass.encode({
+          ring: { circumferenceM: 1000 } as RingSpec,
+          origin: { absS: 10, u: 0, h: 5 },
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color-end-throw' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth-end-throw' } as unknown as GPUTextureView,
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              endThrowDesc = desc;
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {},
+                end() {
+                  throw new Error('simulated debug grid end error');
+                },
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+        } as unknown as FrameContext),
+      ).toThrow(/simulated debug grid end error/);
+      expect(Array.from(endThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+      expect(endThrowDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+      expect(() =>
+        pass.encode({
+          ring: null,
+          origin: null,
+        } as unknown as FrameContext),
+      ).not.toThrow();
+
+      const throwingDestroyPass = debugGridFactory();
+      await throwingDestroyPass.init(
+        {
+          ...makeDevice(false),
+          createBuffer: () => ({
+            destroy() {
+              throw new Error('lost device');
+            },
+          }),
+        } as unknown as GPUDevice,
+        {} as RingSpec,
+      );
+      expect(() => throwingDestroyPass.destroy()).not.toThrow();
+      expect(() => throwingDestroyPass.destroy()).not.toThrow();
+
       pass.destroy();
       expect(createdBuffers.every((b) => b.destroyed)).toBe(true);
     } finally {
