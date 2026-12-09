@@ -70,7 +70,7 @@ html[data-chud-active="true"][data-chud-flight-deck="hide"] .aw-flight-deck:not(
 }
 .aw-chud-peek-pill {
   position: fixed;
-  top: 12px;
+  top: 60px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 22;
