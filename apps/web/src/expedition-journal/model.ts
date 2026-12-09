@@ -27,7 +27,7 @@ export const JOURNAL_FILTER_MODES: readonly JournalFilterMode[] = [
   'this-world',
 ];
 
-/** Human-readable titles covering all 18 live `@arcward/worldgen` generators. */
+/** Human-readable titles covering all 20 live `@arcward/worldgen` generators. */
 export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'ring-v1': 'Classic Ringworld',
   'oneill-habitat-v1': "O'Neill Valley",
@@ -47,6 +47,8 @@ export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'basalt-columns-v1': 'Basalt Columns',
   'salt-flats-v1': 'Mirror Salt Flats',
   'cloud-forest-v1': 'Cloud Forest',
+  'badlands-hoodoos-v1': 'Painted Badlands & Hoodoos',
+  'glacial-lagoons-v1': 'Iceberg Glacial Lagoons',
 };
 
 /** Returns a human-readable generator label for any built-in or custom generator ID. */

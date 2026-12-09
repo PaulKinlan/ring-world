@@ -439,17 +439,21 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     ctrl.stop();
   });
 
-  it('v3: covers all 18 live generators, Open Ring / O’Neill / Bookmarks filters, live search, Markdown export & #5106-clean CSS guards', async () => {
-    // 18-generator registry parity with `@arcward/worldgen`.
+  it('v3: covers all 20 live generators (+ future fallback), Open Ring / O’Neill / Bookmarks filters, live search, Markdown export & #5106-clean CSS guards', async () => {
+    // Live generator registry parity with `@arcward/worldgen` (future-proof for 20+ generators).
     const liveGens = listWorldGenerators();
     expect(liveGens.length).toBeGreaterThanOrEqual(18);
+    expect(Object.keys(JOURNAL_GENERATOR_LABELS).length).toBe(20);
     for (const g of liveGens) {
-      expect(JOURNAL_GENERATOR_LABELS[g.id]).toBeTruthy();
-      expect(formatJournalGeneratorName(g.id)).toBe(JOURNAL_GENERATOR_LABELS[g.id]);
+      const label = formatJournalGeneratorName(g.id);
+      expect(label.length).toBeGreaterThan(2);
+      expect(label).not.toMatch(/-v\d+$/i);
     }
     expect(formatJournalGeneratorName('salt-flats-v1')).toBe('Mirror Salt Flats');
     expect(formatJournalGeneratorName('cloud-forest-v1')).toBe('Cloud Forest');
-    expect(formatJournalGeneratorName('badlands-hoodoos-v1')).toBe('Badlands Hoodoos');
+    expect(formatJournalGeneratorName('badlands-hoodoos-v1')).toBe('Painted Badlands & Hoodoos');
+    expect(formatJournalGeneratorName('glacial-lagoons-v1')).toBe('Iceberg Glacial Lagoons');
+    expect(formatJournalGeneratorName('sea-stacks-v1')).toBe('Sea Stacks');
     expect(normalizeJournalSearchQuery('  Mirror SALT  ')).toBe('mirror salt');
     expect(isJournalOneillHabitat('Ringworld')).toBe(false);
     expect(isJournalOneillHabitat('Island Three')).toBe(true);

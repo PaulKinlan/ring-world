@@ -2,6 +2,7 @@
 import type { RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachExpeditionJournal, type ExpeditionJournalController } from './boot.ts';
 import {
@@ -66,6 +67,7 @@ describe('expedition-journal browser UI', () => {
   });
 
   it('mounts mid-left zero-overlap trigger, opens native <dialog> on Alt+Shift+1, syncs storage, copies travelogue, yields Escape to higher dialog & cleans up', async () => {
+    await page.viewport(1440, 900);
     const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
     const cylSpec: RingSpec = {
       ...baseSpec,
