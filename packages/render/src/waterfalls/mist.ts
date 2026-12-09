@@ -5,6 +5,7 @@
 //   proxy box (`cullMode: 'front'` with outward `'cw'` winding so walking inside never clips it).
 import { type VisibleWaterfall, writeCylinderCamRelPos } from './cull.ts';
 import type { WaterfallFeature } from './features.ts';
+import { tryFillMistBillboardsWasm } from './wasm.ts';
 
 /** Floats per mist billboard instance: centerCamRel(xyz)+radiusM(w), uvScale/opacity/kind/phase, flowDir/seed/softDepthM. */
 export const MIST_BILLBOARD_INSTANCE_FLOATS = 12;
@@ -161,12 +162,10 @@ export function computeMistVolumeBounds(feature: WaterfallFeature): MistVolumeBo
 }
 
 /**
- * Populates instanced soft mist billboards into `out` (`MIST_BILLBOARD_INSTANCE_FLOATS` stride).
- * Handles:
- * - Near-base rising spray puffs for interior falls (at `laptop` and mid/far LOD)
- * - Kilometres-tall sunlit drifting mist columns for `rimCascade` (even beyond 200 km)
+ * Pure TypeScript reference implementation of `fillMistBillboardsInto` used as a fallback on
+ * runtimes without synchronous WASM instantiation (`workerd`) and as the parity baseline.
  */
-export function fillMistBillboardsInto(
+export function fillMistBillboardsIntoTs(
   visible: readonly VisibleWaterfall[],
   camH: number,
   radiusM: number,
@@ -326,4 +325,35 @@ export function fillMistVolumesInto(
     count++;
   }
   return count;
+}
+
+/**
+ * Populates instanced soft mist billboards into `out` (`MIST_BILLBOARD_INSTANCE_FLOATS` stride).
+ * Handles:
+ * - Near-base rising spray puffs for interior falls (at `laptop` and mid/far LOD)
+ * - Kilometres-tall sunlit drifting mist columns for `rimCascade` (even beyond 200 km)
+ * Uses the zero-import synchronous WASM kernel when available and falls back cleanly to pure TS.
+ */
+export function fillMistBillboardsInto(
+  visible: readonly VisibleWaterfall[],
+  camH: number,
+  radiusM: number,
+  timeS: number,
+  windS: number,
+  windU: number,
+  maxBillboards: number,
+  out: Float32Array,
+): number {
+  const wasmCount = tryFillMistBillboardsWasm(
+    visible,
+    camH,
+    radiusM,
+    timeS,
+    windS,
+    windU,
+    maxBillboards,
+    out,
+  );
+  if (wasmCount !== null) return wasmCount;
+  return fillMistBillboardsIntoTs(visible, camH, radiusM, timeS, windS, windU, maxBillboards, out);
 }
