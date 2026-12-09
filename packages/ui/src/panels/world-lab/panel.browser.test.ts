@@ -151,7 +151,7 @@ describe('world-lab panel', () => {
     expect(band6Btn.disabled).toBe(true);
     expect(physicsSection.hidden).toBe(true);
 
-    // All 11 pluggable world generators are selectable in the grouped <select> with style badges.
+    // All 13 pluggable world generators are selectable in the grouped <select> with style badges.
     const genOptions = [
       ...dialog.querySelectorAll<HTMLOptionElement>('.aw-worldlab-select option'),
     ].map((o) => o.value);
@@ -167,12 +167,85 @@ describe('world-lab panel', () => {
       'coral-atoll-v1',
       'desert-dunes-v1',
       'glacial-icecap-v1',
+      'karst-towers-v1',
+      'braided-delta-v1',
     ]);
     const optGroupLabels = [
       ...dialog.querySelectorAll<HTMLOptGroupElement>('.aw-worldlab-select optgroup'),
     ].map((g) => g.label);
     expect(optGroupLabels).toEqual(['Classic', "O'Neill Habitat", 'Biomes']);
-    expect(dialog.querySelectorAll('button.aw-worldlab-showcase')).toHaveLength(9);
+    expect(dialog.querySelectorAll('button.aw-worldlab-showcase')).toHaveLength(11);
+
+    // Showcase Category Filter (`All | Habitats | Water & Coast | Peaks & Canyons | Extreme`) filters cards cleanly with WCAG AA contrast.
+    const catFilterBtns = [
+      ...dialog.querySelectorAll<HTMLButtonElement>('button.aw-worldlab-cat-filter'),
+    ];
+    expect(catFilterBtns.map((b) => b.dataset.showcaseCategory)).toEqual([
+      'all',
+      'habitats',
+      'water-coast',
+      'peaks-canyons',
+      'extreme',
+    ]);
+    const peaksFilter = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase-category="peaks-canyons"]',
+    ) as HTMLButtonElement;
+    const waterFilter = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase-category="water-coast"]',
+    ) as HTMLButtonElement;
+    const allFilter = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase-category="all"]',
+    ) as HTMLButtonElement;
+    const showcaseCount = dialog.querySelector<HTMLElement>('[data-showcase-count]') as HTMLElement;
+    expect(showcaseCount.getAttribute('aria-live')).toBe('polite');
+    expect(showcaseCount.textContent).toBe('11 showcases');
+
+    peaksFilter.click();
+    expect(peaksFilter.getAttribute('aria-pressed')).toBe('true');
+    expect(allFilter.getAttribute('aria-pressed')).toBe('false');
+    const peaksFilterCs = getComputedStyle(peaksFilter);
+    expect(
+      contrastRatio(peaksFilterCs.color, peaksFilterCs.backgroundColor),
+    ).toBeGreaterThanOrEqual(4.5);
+    const visiblePeaks = [
+      ...dialog.querySelectorAll<HTMLButtonElement>('button.aw-worldlab-showcase'),
+    ].filter((b) => !b.hidden);
+    expect(visiblePeaks.map((b) => b.dataset.showcase)).toEqual([
+      'glaciated-fjords',
+      'red-rock-canyons',
+      'karst-spires',
+    ]);
+    expect(showcaseCount.textContent).toContain('3 of 11');
+
+    const karstShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="karst-spires"]',
+    ) as HTMLButtonElement;
+    const genSelect = dialog.querySelector<HTMLSelectElement>(
+      '.aw-worldlab-select',
+    ) as HTMLSelectElement;
+    const catBadge = dialog.querySelector<HTMLElement>('.aw-worldlab-cat-badge') as HTMLElement;
+    karstShowcase.click();
+    expect(karstShowcase.getAttribute('aria-pressed')).toBe('true');
+    expect(genSelect.value).toBe('karst-towers-v1');
+    expect(catBadge.textContent).toBe('Biomes');
+
+    waterFilter.click();
+    const visibleWater = [
+      ...dialog.querySelectorAll<HTMLButtonElement>('button.aw-worldlab-showcase'),
+    ].filter((b) => !b.hidden);
+    expect(visibleWater.map((b) => b.dataset.showcase)).toEqual([
+      'emerald-coral-atolls',
+      'braided-delta',
+    ]);
+    const deltaShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="braided-delta"]',
+    ) as HTMLButtonElement;
+    deltaShowcase.click();
+    expect(deltaShowcase.getAttribute('aria-pressed')).toBe('true');
+    expect(genSelect.value).toBe('braided-delta-v1');
+
+    allFilter.click();
+    expect(showcaseCount.textContent).toBe('11 showcases');
 
     // 1-Click Showcase Presets (incl. Golden Dune Ergs & Polar Icecap) pre-fill cleanly with WCAG 2.2 AA contrast.
     const dunesShowcase = dialog.querySelector<HTMLButtonElement>(
@@ -185,10 +258,6 @@ describe('world-lab panel', () => {
     expect(icecapShowcase).not.toBeNull();
     dunesShowcase.click();
     expect(dunesShowcase.getAttribute('aria-pressed')).toBe('true');
-    const genSelect = dialog.querySelector<HTMLSelectElement>(
-      '.aw-worldlab-select',
-    ) as HTMLSelectElement;
-    const catBadge = dialog.querySelector<HTMLElement>('.aw-worldlab-cat-badge') as HTMLElement;
     expect(genSelect.value).toBe('desert-dunes-v1');
     expect(catBadge.textContent).toBe('Biomes');
 

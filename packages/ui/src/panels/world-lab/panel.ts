@@ -7,6 +7,7 @@ import {
   buildWorldLabUrl,
   computeCylinderPhysicsReadout,
   extractWorldSeedFromHref,
+  filterWorldLabShowcaseCards,
   formatCylinderPhysicsReadout,
   normalizeWorldLabDetail,
   presetById,
@@ -19,11 +20,13 @@ import {
   WORLD_LAB_PRESETS,
   WORLD_LAB_READY_EVENT,
   WORLD_LAB_SHOWCASE_CARDS,
+  WORLD_LAB_SHOWCASE_CATEGORIES,
   type WorldLabApplyDetail,
   type WorldLabBands,
   type WorldLabGeneratorOption,
   type WorldLabPresetId,
   type WorldLabSelection,
+  type WorldLabShowcaseCategory,
   type WorldLabSpecPhysics,
 } from './types.ts';
 
@@ -118,10 +121,54 @@ dialog.aw-worldlab-dialog::backdrop {
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
   gap: 0.45rem;
 }
+.aw-worldlab-showcase-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.36rem;
+}
+.aw-worldlab-showcase-head .aw-worldlab-label {
+  margin: 0;
+}
+.aw-worldlab-showcase-count {
+  font-size: 0.76em;
+  font-weight: 600;
+  color: #c2d2e8;
+  font-variant-numeric: tabular-nums;
+}
+.aw-worldlab-cat-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+  margin-bottom: 0.45rem;
+}
+.aw-ui button.aw-worldlab-cat-filter,
+button.aw-worldlab-cat-filter {
+  min-height: 28px;
+  padding: 0.22rem 0.58rem;
+  border-radius: 999px;
+  border: 1px solid #486285;
+  background: #141c2c;
+  color: #f4f7fc;
+  font-size: 0.76em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-worldlab-cat-filter[aria-pressed="true"],
+button.aw-worldlab-cat-filter[aria-pressed="true"] {
+  background: #1e3a5f;
+  border-color: #93e5ff;
+  color: #f8fafc;
+}
 .aw-worldlab-showcases {
   display: flex;
   flex-wrap: wrap;
   gap: 0.38rem;
+}
+.aw-ui button.aw-worldlab-showcase[hidden],
+button.aw-worldlab-showcase[hidden] {
+  display: none;
 }
 .aw-ui button.aw-worldlab-showcase,
 button.aw-worldlab-showcase {
@@ -427,6 +474,7 @@ button.aw-worldlab-primary {
   .aw-ui button.aw-worldlab-card[aria-pressed="true"],
   .aw-ui button.aw-worldlab-band[aria-pressed="true"],
   .aw-ui button.aw-worldlab-showcase[aria-pressed="true"],
+  .aw-ui button.aw-worldlab-cat-filter[aria-pressed="true"],
   .aw-ui button.aw-worldlab-primary {
     background: Highlight;
     color: HighlightText;
@@ -542,9 +590,13 @@ const panel: Panel = {
 
     let openBtn: HTMLButtonElement | null = null;
     let dialog: HTMLDialogElement | null = null;
+    let subEl: HTMLParagraphElement | null = null;
     let closeBtn: HTMLButtonElement | null = null;
     let presetButtons: Map<WorldLabPresetId, HTMLButtonElement> = new Map();
     let showcaseButtons: Map<string, HTMLButtonElement> = new Map();
+    let showcaseFilterButtons: Map<WorldLabShowcaseCategory, HTMLButtonElement> = new Map();
+    let showcaseCountEl: HTMLElement | null = null;
+    let activeShowcaseCategory: WorldLabShowcaseCategory = 'all';
     let bandButtons: Map<WorldLabBands, HTMLButtonElement> = new Map();
     let bandNoteEl: HTMLParagraphElement | null = null;
     let physicsSectionEl: HTMLDivElement | null = null;
@@ -605,12 +657,31 @@ const panel: Panel = {
     };
 
     const syncControls = () => {
+      if (subEl) {
+        subEl.textContent = `Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and ${generators.length} pluggable worldgen profiles.`;
+      }
       for (const [id, btn] of presetButtons) {
         setAttr(btn, 'aria-pressed', String(selection.preset === id));
+      }
+      const visibleShowcases = filterWorldLabShowcaseCards(activeShowcaseCategory);
+      const visibleIds = new Set(visibleShowcases.map((c) => c.id));
+      for (const cat of WORLD_LAB_SHOWCASE_CATEGORIES) {
+        const filterBtn = showcaseFilterButtons.get(cat.id);
+        if (filterBtn) {
+          setAttr(filterBtn, 'aria-pressed', String(activeShowcaseCategory === cat.id));
+        }
+      }
+      if (showcaseCountEl) {
+        const catMeta = WORLD_LAB_SHOWCASE_CATEGORIES.find((c) => c.id === activeShowcaseCategory);
+        showcaseCountEl.textContent =
+          activeShowcaseCategory === 'all'
+            ? `${visibleShowcases.length} showcases`
+            : `${visibleShowcases.length} of ${WORLD_LAB_SHOWCASE_CARDS.length} · ${catMeta?.label ?? activeShowcaseCategory}`;
       }
       for (const card of WORLD_LAB_SHOWCASE_CARDS) {
         const btn = showcaseButtons.get(card.id);
         if (!btn) continue;
+        btn.hidden = !visibleIds.has(card.id);
         const matched =
           selection.preset === card.preset &&
           selection.ends === card.ends &&
@@ -769,6 +840,42 @@ const panel: Panel = {
       closeBtn.addEventListener('click', () => {
         if (!destroyed) closeDialog();
       });
+
+      showcaseFilterButtons = new Map();
+      const showcaseFilterRow = h('div', {
+        class: 'aw-worldlab-cat-filters',
+        role: 'group',
+        'aria-label': 'Filter showcase worlds by category',
+      });
+      for (const cat of WORLD_LAB_SHOWCASE_CATEGORIES) {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-worldlab-cat-filter',
+            'data-showcase-category': cat.id,
+            'aria-pressed': String(cat.id === activeShowcaseCategory),
+          },
+          cat.label,
+        ) as HTMLButtonElement;
+        btn.addEventListener('click', () => {
+          if (destroyed) return;
+          activeShowcaseCategory = cat.id;
+          syncControls();
+        });
+        showcaseFilterButtons.set(cat.id, btn);
+        showcaseFilterRow.append(btn);
+      }
+      showcaseCountEl = h(
+        'span',
+        {
+          class: 'aw-worldlab-showcase-count',
+          'data-showcase-count': '',
+          role: 'status',
+          'aria-live': 'polite',
+        },
+        `${WORLD_LAB_SHOWCASE_CARDS.length} showcases`,
+      );
 
       showcaseButtons = new Map();
       const showcaseRow = h('div', {
@@ -1068,6 +1175,12 @@ const panel: Panel = {
         );
       });
 
+      subEl = h(
+        'p',
+        { class: 'aw-worldlab-sub' },
+        `Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and ${generators.length} pluggable worldgen profiles.`,
+      ) as HTMLParagraphElement;
+
       const dlg = h(
         'dialog',
         {
@@ -1081,15 +1194,17 @@ const panel: Panel = {
           h('h2', { id: titleId, class: 'aw-worldlab-title' }, 'World Lab · Geometry & Generator'),
           closeBtn,
         ),
-        h(
-          'p',
-          { class: 'aw-worldlab-sub' },
-          'Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and 11 pluggable worldgen profiles.',
-        ),
+        subEl,
         h(
           'div',
           { class: 'aw-worldlab-section' },
-          h('span', { class: 'aw-worldlab-label' }, '1-Click Showcase Presets'),
+          h(
+            'div',
+            { class: 'aw-worldlab-showcase-head' },
+            h('span', { class: 'aw-worldlab-label' }, '1-Click Showcase Presets'),
+            showcaseCountEl,
+          ),
+          showcaseFilterRow,
           showcaseRow,
         ),
         h(
@@ -1173,9 +1288,13 @@ const panel: Panel = {
       closeDialog();
       openBtn = null;
       dialog = null;
+      subEl = null;
       closeBtn = null;
       presetButtons.clear();
       showcaseButtons.clear();
+      showcaseFilterButtons.clear();
+      showcaseCountEl = null;
+      activeShowcaseCategory = 'all';
       bandButtons.clear();
       bandNoteEl = null;
       physicsSectionEl = null;

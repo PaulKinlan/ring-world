@@ -12,6 +12,7 @@ import {
   type WorldLabDetail,
   type WorldLabGeneratorOption,
 } from '@arcward/ui';
+import { listWorldGenerators } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 
 export interface AttachWorldLabOptions {
@@ -19,9 +20,49 @@ export interface AttachWorldLabOptions {
   readonly generators?: readonly WorldLabGeneratorOption[];
 }
 
+/**
+ * Merges `@arcward/worldgen`'s live registered generators with `@arcward/ui`'s curated
+ * World Lab catalog metadata so newly registered generators automatically appear in World Lab.
+ */
+export function resolveLiveWorldLabGenerators(): readonly WorldLabGeneratorOption[] {
+  const curatedById = new Map<string, WorldLabGeneratorOption>(
+    WORLD_LAB_DEFAULT_GENERATORS.map((g) => [g.id, g]),
+  );
+  const live = listWorldGenerators();
+  const liveById = new Map(live.map((g) => [g.id, g]));
+  const ordered: WorldLabGeneratorOption[] = [];
+  const seen = new Set<string>();
+
+  for (const curated of WORLD_LAB_DEFAULT_GENERATORS) {
+    if (liveById.size === 0 || liveById.has(curated.id)) {
+      ordered.push(curated);
+      seen.add(curated.id);
+    }
+  }
+  for (const gen of live) {
+    if (seen.has(gen.id)) continue;
+    const curated = curatedById.get(gen.id);
+    if (curated) {
+      ordered.push(curated);
+    } else {
+      const capsOnly = gen.supportsEnds.length === 1 && gen.supportsEnds[0] === 'caps';
+      ordered.push({
+        id: gen.id,
+        label: `${gen.label} (${gen.id})`,
+        description: gen.summary,
+        category: capsOnly ? "O'Neill Habitat" : 'Biomes',
+        recommendedEnds: capsOnly ? 'caps' : 'rim',
+        recommendedBands: 1,
+      });
+    }
+    seen.add(gen.id);
+  }
+  return ordered.length > 0 ? ordered : WORLD_LAB_DEFAULT_GENERATORS;
+}
+
 /** Attaches the `?flags=world-lab` bridge once `app.started` resolves. */
 export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () => void {
-  const generators = opts.generators ?? WORLD_LAB_DEFAULT_GENERATORS;
+  const generators = opts.generators ?? resolveLiveWorldLabGenerators();
   let disposed = false;
   let offRing: (() => void) | undefined;
 
