@@ -65,7 +65,7 @@ describe('arch-dust GPU pass (WebGPU)', () => {
   it('renders crisp midday sunlit arch scatter veils, freezes on reducedMotion, and meets GPU/CPU budgets', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const view = new FakeView();
-    // Look along +s pitched slightly upward toward the rising Ringworld arch dust belts.
+    // Look along +s pitched slightly upward toward the rising arch dust belts.
     view.set({ s: 12_000, u: 0, h: 160, yaw: 0, pitch: 0.22, timeS: 43_200 }, true);
 
     const discovered = discoverPasses();

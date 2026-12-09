@@ -1,7 +1,7 @@
-// Deterministic wrap-safe placement for Niven Ringworld High-Altitude Lit Arch Dust-Lane
-// Scatter Veils (`?flags=arch-dust`, order 392 = PASS_ORDER.clouds + 82).
+// Deterministic wrap-safe placement for Arcward High-Altitude Lit Arch Dust-Lane
+// Scatter Veils (`?flags=arch-dust`, order 420 = PASS_ORDER.clouds + 110).
 // Bounded O(1) arc-cell + local-horizon placement scaling seamlessly from 3.2 km O'Neill
-// cylinders (`0.18-0.46 * R`) to 1 AU Niven Ringworlds (`900-9,500 m` stratospheric bands),
+// cylinders (`0.18-0.46 * R`) to 1 AU orbital rings (`900-9,500 m` stratospheric bands),
 // strict Option B glass window exclusion via `windowBandPairCount`, full 32-bit salted PRNG
 // (`mixHashU32`), and zero per-frame heap allocations.
 import { absS, floorMod, PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
@@ -11,10 +11,10 @@ import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../s
 export const ARCH_DUST_FLAG = 'arch-dust';
 
 /**
- * Pass order: unused slot `PASS_ORDER.clouds + 82 = 392` (disjoint from `380..391`
+ * Pass order: unused slot `PASS_ORDER.clouds + 110 = 420` (after `warp-gates` 419
  * and strictly before `PASS_ORDER.resolve` 800).
  */
-export const ARCH_DUST_PASS_ORDER = PASS_ORDER.clouds + 82; // 392
+export const ARCH_DUST_PASS_ORDER = PASS_ORDER.clouds + 110; // 420
 
 /** Angular arc cells partitioning the ring circumference (`2.5 deg` per cell). */
 export const ARCH_DUST_ARC_CELLS = 144;
@@ -45,7 +45,7 @@ export const ARCH_DUST_UNDERGROUND_H_M = -12;
 /**
  * Symmetric O(1) arc-cell offsets relative to the camera's cell (`2.5 deg` steps).
  * Covers nearby high-altitude sunlit belts (`±1 .. ±6` cells = `2.5..15 deg` elevation curve)
- * plus sweeping mid/upper Ringworld arch lanes (`±8 .. ±34` cells).
+ * plus sweeping mid/upper arch lanes (`±8 .. ±34` cells).
  */
 const ARCH_DUST_ARC_OFFSETS: readonly number[] = [
   1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 8, -8, 10, -10, 13, -13, 17, -17, 22, -22, 28, -28, 34,
@@ -160,7 +160,7 @@ export interface PackArchDustOptions {
  * Deterministically packs up to `ARCH_DUST_MAX_COUNT` high-altitude sunlit arch dust-lane
  * scatter veil filaments around `view` into `out` (zero heap allocations).
  *
- * - Bounded `O(1)` arc scan supporting any radius (`3.2 km` O'Neill up to `1 AU` Ringworld).
+ * - Bounded `O(1)` arc scan supporting any radius (`3.2 km` O'Neill up to `1 AU` open ring).
  * - Seamless wrap across `s = 0 / circumferenceM`.
  * - Strictly excludes Option B O'Neill glass window strips across filament span.
  * - Preserves `f32` precision at high session timestamps via `floorMod(timeS, 4096)`.

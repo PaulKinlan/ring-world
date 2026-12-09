@@ -1,5 +1,5 @@
-// Auto-discovered Niven Ringworld High-Altitude Lit Arch Dust-Lane Scatter Veils pass
-// (`?flags=arch-dust`, order 392 = PASS_ORDER.clouds + 82).
+// Auto-discovered Arcward High-Altitude Lit Arch Dust-Lane Scatter Veils pass
+// (`?flags=arch-dust`, order 420 = PASS_ORDER.clouds + 110).
 // Coalesces directly into depth-attached `ctx.sharedColorPass` via `applySharedColorViewport(...)`,
 // also calls `applySharedColorViewport(...)` in standalone fallback inside nested `try/finally`,
 // uses `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, conditional

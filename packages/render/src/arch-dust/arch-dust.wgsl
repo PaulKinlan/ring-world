@@ -1,4 +1,4 @@
-// Niven Ringworld High-Altitude Lit Arch Dust-Lane Scatter Veils (`?flags=arch-dust`, order 392).
+// Arcward High-Altitude Lit Arch Dust-Lane Scatter Veils (`?flags=arch-dust`, order 420).
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw call (`draw(84, visible)` = 14 curved filament segments x 6 verts),
 // premultiplied alpha blending, depthWriteEnabled: false, reversed-Z depthCompare: 'greater-equal',
@@ -99,7 +99,7 @@ fn vs(
   let du = dv.centerAndLen.y + dirU * alongOffset + perpU * (acrossSign * halfWHere + windSway);
   let altWave = dv.centerAndLen.z + cos((t + phase01) * AD_TAU + animTimeS * 0.09) * 140.0;
 
-  // Inner-cylinder placement bends long stratospheric veil belts seamlessly along Ringworld R.
+  // Inner-cylinder placement bends long stratospheric veil belts seamlessly along ring radius R.
   let worldRelPos = cylinderCamRelPos(ds, du, altWave, frame.cameraRing.z, frame.ring.x);
 
   let driftPhase = animTimeS * 0.28 + phase01 * AD_TAU;

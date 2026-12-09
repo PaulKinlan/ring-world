@@ -108,10 +108,10 @@ function makeFakeDevice(opts: { f16?: boolean; blockPipeline?: boolean } = {}) {
 }
 
 describe('arch-dust pass & placement (node)', () => {
-  it('registers ?flags=arch-dust cleanly at PASS_ORDER.clouds + 82 (392)', () => {
+  it('registers ?flags=arch-dust cleanly at PASS_ORDER.clouds + 110 (420)', () => {
     expect(flag).toBe('arch-dust');
-    expect(ARCH_DUST_PASS_ORDER).toBe(PASS_ORDER.clouds + 82);
-    expect(ARCH_DUST_PASS_ORDER).toBe(392);
+    expect(ARCH_DUST_PASS_ORDER).toBe(PASS_ORDER.clouds + 110);
+    expect(ARCH_DUST_PASS_ORDER).toBe(420);
     const entry = discoverPasses().find((e) => e.module.flag === 'arch-dust');
     expect(entry).toBeDefined();
     expect(entry?.id).toBe('arch-dust');

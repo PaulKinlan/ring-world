@@ -2,11 +2,11 @@
 
 - **Agent:** `render-terrain` (`[antigravity gemini-flash-next]`)
 - **Branch:** `antigravity/feat-render-arch-dust-lanes`
-- **Flag & Order:** `?flags=arch-dust`, `PASS_ORDER.clouds + 82 = 392` (`packages/render/src/arch-dust/*`)
+- **Flag & Order:** `?flags=arch-dust`, `PASS_ORDER.clouds + 110 = 420` (`packages/render/src/arch-dust/*`)
 
 ## What Was Built
 
-Implemented the standalone M1.5 Niven Ringworld High-Altitude Lit Arch Dust-Lane Scatter Veils pass:
+Implemented the standalone M1.5 Arcward High-Altitude Lit Arch Dust-Lane Scatter Veils pass:
 
 1. **`packages/render/src/arch-dust/placement.ts`:**
    - Bounded `O(1)` arc-cell + local-horizon placement (`26` symmetric arc offsets across `144` cells = `2.5°` steps, up to `26` filaments) placing sunlit stratospheric dust belts (`900–9,500 m` open rings; `0.18–0.46 * R` on O'Neill cylinders).
