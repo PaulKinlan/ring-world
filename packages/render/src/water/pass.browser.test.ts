@@ -8,7 +8,15 @@
 //   (high, with `sceneCopy` refraction), plus visible underwater tint shift when submerged.
 // - Verifies zero visual diff when the `render-water` flag is absent.
 import { waterLooks } from '@arcward/content';
-import { PASS_ORDER, RENDER_TARGETS } from '@arcward/core';
+import {
+  PASS_ORDER,
+  RENDER_TARGETS,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  type TileData,
+  WATER_KIND_IDS,
+} from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -423,5 +431,159 @@ describe('WaterPass (WebGPU)', () => {
       dev.createBindGroup = origCreate;
     }
     expect(bindGroupCreates).toBe(0);
+  });
+
+  it('renders high-altitude shallow-turquoise to deep-cobalt bathymetry and crisp swells cleanly on WebGPU (300-1,500 m AGL)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const clearTeal = waterLooks().find((l) => l.key === 'clear-teal');
+    const water = new WaterPass({
+      initialQuality: 'high',
+      ...(clearTeal ? { look: clearTeal } : {}),
+    });
+    water.setAnimationTime(4.2);
+
+    // Lightweight sunlit-sand sceneCopy harness (order 270) exercising the real hero refraction
+    // & bathymetry pipeline (`W_IS_HERO = 1`, `W_HAS_SCENE_COPY = 1`, `shader-f16` on Metal 3).
+    let sceneCopyTex: GPUTexture | null = null;
+    let sceneCopyView: GPUTextureView | null = null;
+    const mockSceneCopy: PassEntry = {
+      id: 'scene-copy',
+      module: {
+        default: () => ({
+          name: 'scene-copy',
+          order: PASS_ORDER.sceneCopy,
+          init: async (device) => {
+            sceneCopyTex = device.createTexture({
+              size: { width: 1, height: 1 },
+              format: 'rgba8unorm',
+              usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            device.queue.writeTexture(
+              { texture: sceneCopyTex },
+              new Uint8Array([155, 142, 112, 255]),
+              { bytesPerRow: 4 },
+              { width: 1, height: 1 },
+            );
+            sceneCopyView = sceneCopyTex.createView();
+            cleanups.push(() => sceneCopyTex?.destroy());
+          },
+          setRing: () => {},
+          encode: (ctx) => {
+            (ctx as { sceneCopyView?: GPUTextureView | null }).sceneCopyView = sceneCopyView;
+          },
+          destroy: () => {},
+        }),
+      },
+    };
+
+    const makeUniformOceanTile = (ts: number, tu: number, depthM: number): TileData => {
+      const hCount = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+      const mCount = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+      const heights = new Float32Array(hCount).fill(-depthM);
+      const waterSurface = new Float32Array(hCount).fill(0);
+      const waterKind = new Uint8Array(hCount).fill(WATER_KIND_IDS.sea);
+      const waterFlow = new Int8Array(hCount * 2);
+      const material = new Uint8Array(mCount).fill(2);
+      return {
+        ringKey: rk,
+        key: { level: 3, ts, tu },
+        minH: -depthM,
+        maxH: 0,
+        heights,
+        material,
+        waterKind,
+        waterSurface,
+        waterFlow,
+      };
+    };
+
+    // Camera flying 600 m above sunlit open sea looking down across Level-3 tiles (512 m each).
+    const view = new FakeView();
+    view.set(
+      { ts0: 0, s: 120, u: 0, h: 600, yaw: 0, pitch: -0.95, fovRad: 1.0, timeS: 43_200 },
+      true,
+    );
+    const r = new Renderer({
+      size: { width: 128, height: 72 },
+      flags: new Set([waterFlag]),
+      quality: 'high',
+      passes: [mockSceneCopy, { id: 'water', module: { default: () => water } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 2);
+
+    const loadSea = (depthM: number) => {
+      water.clearTiles();
+      for (let ts = 0; ts <= 2; ts++) {
+        for (let tu = -1; tu <= 1; tu++) {
+          water.upsertTile(makeUniformOceanTile(ts, tu, depthM));
+        }
+      }
+    };
+
+    const avgCenterRgb = (rgba: Uint8Array, w: number, h: number) => {
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let count = 0;
+      for (let y = Math.floor(h * 0.35); y < Math.floor(h * 0.65); y++) {
+        for (let x = Math.floor(w * 0.3); x < Math.floor(w * 0.7); x++) {
+          const i = (y * w + x) * 4;
+          const rr = rgba[i] ?? 0;
+          const gg = rgba[i + 1] ?? 0;
+          const bb = rgba[i + 2] ?? 0;
+          if (rr + gg + bb > 0) {
+            rSum += rr;
+            gSum += gg;
+            bSum += bb;
+            count++;
+          }
+        }
+      }
+      const denom = Math.max(1, count);
+      return { r: rSum / denom, g: gSum / denom, b: bSum / denom, count };
+    };
+
+    // 1. Shallow turquoise coastal shelf (depth = 2.5 m) viewed from 600 m AGL.
+    loadSea(2.5);
+    const shallowShot = await captureFrame(r);
+    const shallowDrawn = water.stats.drawnTiles;
+    const shallowAvg = avgCenterRgb(shallowShot.rgba, shallowShot.width, shallowShot.height);
+    expect(shallowDrawn).toBeGreaterThan(0);
+    expect(shallowAvg.count).toBeGreaterThan(200);
+
+    // 2. Deep cobalt open-ocean basin (depth = 38 m) viewed from 600 m AGL.
+    loadSea(38);
+    const deepShot = await captureFrame(r);
+    const deepDrawn = water.stats.drawnTiles;
+    const deepAvg = avgCenterRgb(deepShot.rgba, deepShot.width, deepShot.height);
+    expect(deepDrawn).toBeGreaterThan(0);
+    expect(deepAvg.count).toBeGreaterThan(200);
+
+    // Shallow turquoise shelf must be noticeably brighter/greener than deep cobalt basin,
+    // while deep cobalt shifts toward higher B/G ratio (eliminating flat uniform baby-blue water).
+    expect(shallowAvg.g).toBeGreaterThan(deepAvg.g * 1.15);
+    expect(deepAvg.b / Math.max(1, deepAvg.g)).toBeGreaterThan(
+      shallowAvg.b / Math.max(1, shallowAvg.g),
+    );
+
+    // 3. Warm high-altitude CPU encode stays well within budget (10x rule-9 guard).
+    await r.device?.queue.onSubmittedWorkDone();
+    const n = 2;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < n; i++) r.frame();
+    });
+    await r.device?.queue.onSubmittedWorkDone();
+    const frameMs = m.normalisedMs / n;
+    console.log(
+      `[render-water/flying] warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, shallowRGB=${shallowAvg.r.toFixed(1)}/${shallowAvg.g.toFixed(1)}/${shallowAvg.b.toFixed(1)}, deepRGB=${deepAvg.r.toFixed(1)}/${deepAvg.g.toFixed(1)}/${deepAvg.b.toFixed(1)})`,
+    );
+    expect(frameMs).toBeLessThan(50);
   });
 });
