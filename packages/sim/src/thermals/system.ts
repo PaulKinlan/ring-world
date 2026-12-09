@@ -136,7 +136,7 @@ function maybeRefreshColumns(
     const ds = deltaPosS(rt.columnOrigin, pos, C);
     const du = pos.u - rt.columnOrigin.u;
     const threshold = DEFAULT_THERMAL_TUNING.spireRefreshDistM;
-    if (ds * ds + du * du > threshold * threshold) {
+    if (!(ds * ds + du * du <= threshold * threshold)) {
       needRefresh = true;
     }
   }
@@ -178,6 +178,19 @@ function mirrorReadOnlyGlider(
   rt.glider.discontinuity = false;
 }
 
+function resetRuntimeState(existing: ThermalRuntime, nextRing: World['ring']): void {
+  if (existing.glider.active) {
+    endGlide(existing, 'yield');
+  }
+  existing.hasSample = false;
+  existing.hasColumns = false;
+  existing.columns.length = 0;
+  existing.wasAirborne = false;
+  existing.hasLastEye = false;
+  existing.lastDominantSource = 'none';
+  existing.lastRing = nextRing;
+}
+
 /** Ringworld thermal field & MV2 glider system (`order: 125`). */
 export const system: System = {
   name: 'thermals',
@@ -185,24 +198,22 @@ export const system: System = {
   tick(world, dtS) {
     if (!world.flags.has(RING_THERMALS_FLAG) || !world.ring) {
       const existing = peekThermalRuntime(world);
-      if (existing) {
-        if (existing.glider.active) {
-          endGlide(existing, 'yield');
-        }
-        existing.hasSample = false;
-        existing.hasColumns = false;
-        existing.columns.length = 0;
-        existing.wasAirborne = false;
-        existing.hasLastEye = false;
-        existing.lastDominantSource = 'none';
-        existing.lastRing = world.ring;
-      }
+      if (existing) resetRuntimeState(existing, world.ring);
       return;
     }
 
     const ring = world.ring;
     const C = ring.circumferenceM;
-    if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(ring.radiusM) || ring.radiusM <= 0) {
+    if (
+      !Number.isFinite(C) ||
+      C <= 0 ||
+      !Number.isFinite(ring.radiusM) ||
+      ring.radiusM <= 0 ||
+      !Number.isFinite(ring.widthM) ||
+      ring.widthM <= 0
+    ) {
+      const existing = peekThermalRuntime(world);
+      if (existing) resetRuntimeState(existing, null);
       return;
     }
 

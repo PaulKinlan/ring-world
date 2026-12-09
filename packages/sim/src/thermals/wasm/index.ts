@@ -155,9 +155,13 @@ function packColumnsRange(
       !Number.isFinite(col.pos.s) ||
       !Number.isFinite(col.pos.u) ||
       !Number.isFinite(col.pos.h) ||
+      !Number.isFinite(col.radiusM) ||
       !(col.radiusM > 0) ||
+      !Number.isFinite(col.heightM) ||
       !(col.heightM > 0) ||
+      !Number.isFinite(col.peakLiftMps) ||
       !(col.peakLiftMps > 0) ||
+      !Number.isFinite(col.conditionScale) ||
       !(col.conditionScale > 0)
     ) {
       continue;
@@ -225,9 +229,12 @@ export function evalThermalColumnsWasm(
       rhoFactor,
       spireEmAssistFloor,
     );
-    out.spireLift = rt.outLifts[0] ?? 0;
-    out.cascadeOnlyLift = rt.outLifts[1] ?? 0;
-    out.waterfallLift = rt.outLifts[2] ?? 0;
+    const s0 = rt.outLifts[0] ?? 0;
+    const c0 = rt.outLifts[1] ?? 0;
+    const w0 = rt.outLifts[2] ?? 0;
+    out.spireLift = Number.isFinite(s0) ? s0 : 0;
+    out.cascadeOnlyLift = Number.isFinite(c0) ? c0 : 0;
+    out.waterfallLift = Number.isFinite(w0) ? w0 : 0;
     return true;
   }
 
@@ -249,14 +256,17 @@ export function evalThermalColumnsWasm(
       rhoFactor,
       spireEmAssistFloor,
     );
-    spireTotal += rt.outLifts[0] ?? 0;
-    cascadeTotal += rt.outLifts[1] ?? 0;
-    waterfallTotal += rt.outLifts[2] ?? 0;
+    const s0 = rt.outLifts[0] ?? 0;
+    const c0 = rt.outLifts[1] ?? 0;
+    const w0 = rt.outLifts[2] ?? 0;
+    if (Number.isFinite(s0)) spireTotal += s0;
+    if (Number.isFinite(c0)) cascadeTotal += c0;
+    if (Number.isFinite(w0)) waterfallTotal += w0;
   }
   residentListRef = null;
-  out.spireLift = spireTotal;
-  out.cascadeOnlyLift = cascadeTotal;
-  out.waterfallLift = waterfallTotal;
+  out.spireLift = Number.isFinite(spireTotal) ? spireTotal : 0;
+  out.cascadeOnlyLift = Number.isFinite(cascadeTotal) ? cascadeTotal : 0;
+  out.waterfallLift = Number.isFinite(waterfallTotal) ? waterfallTotal : 0;
   return true;
 }
 

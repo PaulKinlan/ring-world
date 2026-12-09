@@ -1020,4 +1020,85 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
     expect(Math.abs(nanGlider.velU)).toBeLessThan(50);
     expect(Math.abs(nanGlider.velH)).toBeLessThan(50);
   });
+
+  it('resets runtime on degenerate ring dimensions, guards ts0/dtS overflow, and skips Infinity columns (#1803)', () => {
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+    const flat = createFlatGround(ring.circumferenceM, 0);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+
+    // 1. Switching from an active gliding ring to a degenerate ring (widthM = 0) resets glider & sample cleanly.
+    const world = createWorld([RING_THERMALS_FLAG, 'no-sim-water']);
+    setRing(world, ring, { ts0: 10, s: 0, u: 0, h: 40 + EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(world, flat);
+    setThermalsGround(world, flat);
+    stepWorld(world, systems, input({ jumpPresses: 0 }), consumed, TICK_S);
+    stepWorld(
+      world,
+      systems,
+      input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }),
+      consumed,
+      TICK_S,
+    );
+    expect(getGliderState(world)?.active).toBe(true);
+
+    world.ring = { ...ring, widthM: 0 };
+    stepWorld(world, systems, input({ jumpPresses: 1 }), consumed, TICK_S);
+    expect(getGliderState(world)).toBeNull();
+    expect(getThermalState(world)).toBeNull();
+
+    // Switching back to a valid ring starts cleanly without stale active glide.
+    setRing(world, ring, { ts0: 10, s: 0, u: 0, h: 40 + EYE_HEIGHT_M }, [0, 0]);
+    stepWorld(world, systems, input({ jumpPresses: 1 }), consumed, TICK_S);
+    expect(getGliderState(world)?.active).toBe(false);
+
+    // 2. Extreme ts0 (1e308) and Infinity column fields stay strictly finite in evaluateThermalField.
+    const out = createThermalSample();
+    evaluateThermalField(
+      ring,
+      { ts0: 1e308, s: 12, u: 0, h: 200 },
+      200,
+      1000,
+      [
+        {
+          id: 'inf-col',
+          kind: 'spire',
+          pos: { ts0: 0, s: 0, u: 0, h: 0 },
+          radiusM: Number.POSITIVE_INFINITY,
+          heightM: Number.POSITIVE_INFINITY,
+          peakLiftMps: Number.POSITIVE_INFINITY,
+          conditionScale: 1,
+        },
+      ],
+      0,
+      out,
+    );
+    expect(Number.isFinite(out.liftMps)).toBe(true);
+    expect(Number.isFinite(out.terminatorLiftMps)).toBe(true);
+    expect(Number.isFinite(out.spireLiftMps)).toBe(true);
+    expect(out.spireLiftMps).toBe(0);
+
+    // 3. Huge dtS (1e308) in stepThermalGlide does not overflow glider pos to NaN.
+    const glider = createGliderState({ ts0: 10, s: 0, u: 0, h: 500 }, ring.circumferenceM);
+    glider.active = true;
+    glider.velS = 20;
+    glider.velU = 5;
+    glider.velH = 2;
+    const sample = createThermalSample();
+    sample.airDensity = 1;
+    stepThermalGlide(
+      glider,
+      ring,
+      flat,
+      null,
+      sample,
+      { forward: 0, strafe: 0, flare: false, dive: false, yaw: 0, pitch: 0 },
+      1e308,
+    );
+    expect(Number.isFinite(glider.pos.ts0)).toBe(true);
+    expect(Number.isFinite(glider.pos.s)).toBe(true);
+    expect(Number.isFinite(glider.pos.u)).toBe(true);
+    expect(Number.isFinite(glider.pos.h)).toBe(true);
+    expect(Number.isFinite(glider.effectiveG)).toBe(true);
+  });
 });
