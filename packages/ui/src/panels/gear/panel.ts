@@ -334,6 +334,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
   const relayButtons: HTMLButtonElement[] = [];
 
   function emitAction(detail: GearActionDetail): void {
+    if (destroyed) return;
     options.onAction?.(detail);
     doc.dispatchEvent(new CustomEvent<GearActionDetail>(GEAR_ACTION_EVENT, { detail }));
   }
@@ -383,7 +384,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
   }
 
   function openDialog(): void {
-    if (!dialog) return;
+    if (destroyed || !dialog) return;
     isOpen = true;
     const alreadyOpen = dialog.open || dialog.hasAttribute('open');
     if (!alreadyOpen) {
@@ -414,7 +415,11 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     const wasOpen = Boolean(dialog && (dialog.open || dialog.hasAttribute('open')));
     if (dialog && wasOpen) {
       if (typeof dialog.close === 'function' && dialog.open) {
-        dialog.close();
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
       } else {
         dialog.removeAttribute('open');
       }
@@ -445,6 +450,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     }) as HTMLButtonElement;
     setText(openBtn, 'Gear');
     openBtn.addEventListener('click', () => {
+      if (destroyed) return;
       if (isOpen) closeDialog();
       else openDialog();
     });
@@ -474,7 +480,9 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
       'aria-label': 'Close Expedition Gear panel',
     }) as HTMLButtonElement;
     setText(closeBtn, 'Close');
-    closeBtn.addEventListener('click', () => closeDialog());
+    closeBtn.addEventListener('click', () => {
+      if (!destroyed) closeDialog();
+    });
     head.append(titleWrap, closeBtn);
 
     const statsGrid = h('div', { class: 'aw-gear-stats' });
@@ -515,6 +523,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
         'aria-pressed': 'false',
       }) as HTMLButtonElement;
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         const entry = lensControls.get(meta.id);
         const action = entry?.unlocked ? 'select-lens' : 'unlock-lens';
         emitAction({ action, lensId: meta.id });
@@ -544,6 +553,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
         'aria-pressed': 'false',
       }) as HTMLButtonElement;
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         const entry = suitControls.get(meta.tier);
         const action = entry?.unlocked ? 'equip-suit' : 'unlock-suit';
         emitAction({ action, suitTier: meta.tier });
@@ -567,6 +577,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     }) as HTMLButtonElement;
     setText(deployBtn, 'Deploy Shelter Beacon');
     deployBtn.addEventListener('click', () => {
+      if (destroyed) return;
       emitAction({ action: 'deploy-beacon' });
     });
     beaconRow.append(beaconCountEl, deployBtn);
@@ -587,6 +598,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
       }) as HTMLButtonElement;
       setText(rBtn, `Repair Relay #${idx + 1}`);
       rBtn.addEventListener('click', () => {
+        if (destroyed) return;
         emitAction({ action: 'repair-light-relay', lightRelayIndex: idx });
       });
       relayButtons.push(rBtn);
@@ -716,6 +728,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
           }) as HTMLButtonElement;
           setText(actBtn, isCurrent ? 'Respawn Active' : 'Set Respawn');
           actBtn.addEventListener('click', () => {
+            if (destroyed) return;
             emitAction({ action: 'activate-beacon', beaconId: beacon.id });
           });
           row.appendChild(actBtn);
@@ -745,8 +758,9 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
   }
 
   function onGearEvent(event: Event): void {
+    if (destroyed || !event || typeof event !== 'object') return;
     const custom = event as CustomEvent<GearHudDetail>;
-    if (!custom.detail || typeof custom.detail !== 'object') return;
+    if (!custom.detail || typeof custom.detail !== 'object' || Array.isArray(custom.detail)) return;
     apply(custom.detail);
   }
 
@@ -763,6 +777,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
   return {
     apply,
     setOpen(open: boolean) {
+      if (destroyed) return;
       isOpen = open;
       if (state.active) renderDom();
     },
@@ -772,10 +787,26 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      built = false;
+      isOpen = false;
+      lastBeaconKey = '';
       doc.removeEventListener(GEAR_HUD_EVENT, onGearEvent);
       closeDialog(false);
       root.hidden = true;
       root.textContent = '';
+      openBtn = null;
+      dialog = null;
+      statLensVal = null;
+      statSuitVal = null;
+      statSignalsVal = null;
+      statRepairVal = null;
+      deployBtn = null;
+      beaconCountEl = null;
+      beaconsWrap = null;
+      relaysWrap = null;
+      lensControls.clear();
+      suitControls.clear();
+      relayButtons.length = 0;
       if (styleAcquired) {
         styleAcquired = false;
         releaseStyle(doc);

@@ -67,4 +67,37 @@ describe('ui/panels/inventory pure helpers', () => {
     expect(clean?.sheltered).toBe(true);
     expect(clean?.weightKg).toBe(7.2);
   });
+
+  it('rejects arrays, prototype keys, NaN/Infinity, and -0 in inventory payloads and formatters', () => {
+    expect(normalizeInventoryHudDetail([])).toBeNull();
+    expect(formatWeightKg(Number.NaN)).toBe('0.0 kg');
+    expect(formatWeightKg(-0)).toBe('0.0 kg');
+    expect(formatLoadBadge(Number.NaN, 36)).toBe('OK');
+    expect(formatLoadBadge(-0, 36)).toBe('OK');
+    expect(formatLoadBadge(10, Number.NaN)).toBe('FULL');
+
+    const weird = normalizeInventoryHudDetail({
+      active: true,
+      maxSlots: Number.NaN,
+      usedSlots: -0,
+      weightKg: -0,
+      maxWeightKg: Number.POSITIVE_INFINITY,
+      slots: [
+        [],
+        { itemId: 'p', kind: '__proto__', count: 1 },
+        { itemId: 'a', kind: 'flora', totalWeightKg: -0 },
+      ],
+      recipes: [[], { id: 'r', inputs: [[], { itemId: 'a', count: Number.NaN }], outputCount: -0 }],
+      salvagedCount: -0,
+    });
+    expect(weird).not.toBeNull();
+    expect(Object.is(weird?.weightKg, 0)).toBe(true);
+    expect(Object.is(weird?.usedSlots, 0)).toBe(true);
+    expect(Object.is(weird?.salvagedCount, 0)).toBe(true);
+    expect(weird?.slots).toHaveLength(1);
+    expect(Object.is(weird?.slots[0]?.totalWeightKg, 0)).toBe(true);
+    expect(weird?.recipes).toHaveLength(1);
+    expect(weird?.recipes[0]?.inputs).toEqual([{ itemId: 'a', count: 1 }]);
+    expect(weird?.recipes[0]?.outputCount).toBe(1);
+  });
 });

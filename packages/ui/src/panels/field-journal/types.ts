@@ -167,8 +167,131 @@ export const UI_JOURNAL_GLYPHS: readonly UiJournalBuilderGlyph[] = [
 ];
 
 export function formatJournalDistance(meters: number): string {
-  if (!Number.isFinite(meters) || meters <= 0) return '0 m';
+  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) return '0 m';
   if (meters >= 10_000) return `${Math.round(meters / 1000)} km`;
   if (meters >= 1000) return `${(Math.round(meters / 100) / 10).toFixed(1)} km`;
   return `${Math.round(meters)} m`;
+}
+
+function finiteNonNeg(raw: unknown, fallback = 0): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  const clamped = Math.max(0, raw);
+  return clamped === 0 ? 0 : clamped;
+}
+
+function finiteIntNonNeg(raw: unknown, fallback = 0): number {
+  const n = Math.round(finiteNonNeg(raw, fallback));
+  return n === 0 ? 0 : n;
+}
+
+function normalizeGlyphSightings(raw: unknown): Record<UiJournalBuilderGlyph, number> {
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const out = {} as Record<UiJournalBuilderGlyph, number>;
+  for (const glyph of UI_JOURNAL_GLYPHS) {
+    out[glyph] = Object.hasOwn(src, glyph) ? finiteIntNonNeg(src[glyph], 0) : 0;
+  }
+  return out;
+}
+
+function sanitizeJournalEntry(raw: unknown): UiJournalEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const e = raw as Record<string, unknown>;
+  if (typeof e.id !== 'string' || e.id.length === 0) return null;
+  if (typeof e.kind !== 'string' || !Object.hasOwn(UI_JOURNAL_KIND_LABELS, e.kind)) return null;
+  const tagsRaw = Array.isArray(e.tags) ? e.tags : [];
+  const tags: UiJournalFieldTag[] = [];
+  for (const tag of tagsRaw) {
+    if (
+      typeof tag === 'string' &&
+      Object.hasOwn(UI_JOURNAL_TAG_LABELS, tag) &&
+      !tags.includes(tag as UiJournalFieldTag)
+    ) {
+      tags.push(tag as UiJournalFieldTag);
+    }
+  }
+  const glyph =
+    typeof e.glyph === 'string' && Object.hasOwn(UI_JOURNAL_GLYPH_LABELS, e.glyph)
+      ? (e.glyph as UiJournalBuilderGlyph)
+      : null;
+  const elevRaw =
+    typeof e.elevationM === 'number' && Number.isFinite(e.elevationM) ? e.elevationM : 0;
+  return {
+    id: e.id,
+    seq: finiteIntNonNeg(e.seq, 0),
+    kind: e.kind as UiJournalEntryKind,
+    addressLabel:
+      typeof e.addressLabel === 'string' && e.addressLabel.trim().length > 0
+        ? e.addressLabel.trim()
+        : 'Survey Site',
+    provinceId: finiteIntNonNeg(e.provinceId, 0),
+    sectorCode: typeof e.sectorCode === 'string' ? e.sectorCode : '',
+    elevationM: elevRaw === 0 ? 0 : elevRaw,
+    distanceM: finiteNonNeg(e.distanceM, 0),
+    tags,
+    glyph,
+    simTimeS: finiteNonNeg(e.simTimeS, 0),
+    pinned: Boolean(e.pinned),
+  };
+}
+
+export function normalizeFieldJournalDetail(raw: unknown): FieldJournalPanelDetail | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const d = raw as Record<string, unknown>;
+
+  let entries: UiJournalEntry[] | undefined;
+  if ('entries' in d && d.entries !== undefined) {
+    entries = Array.isArray(d.entries)
+      ? d.entries.map(sanitizeJournalEntry).filter((x): x is UiJournalEntry => x !== null)
+      : [];
+  }
+
+  let summary: UiJournalSummary | null | undefined;
+  if ('summary' in d && d.summary !== undefined) {
+    if (d.summary === null) {
+      summary = null;
+    } else if (typeof d.summary === 'object' && !Array.isArray(d.summary)) {
+      const s = d.summary as Record<string, unknown>;
+      summary = {
+        ringLabel:
+          typeof s.ringLabel === 'string' && s.ringLabel.trim().length > 0
+            ? s.ringLabel.trim()
+            : 'Current Ring',
+        totalEntries: finiteIntNonNeg(s.totalEntries, entries?.length ?? 0),
+        pinnedCount: finiteIntNonNeg(s.pinnedCount, 0),
+        visitedProvinceCount: finiteIntNonNeg(s.visitedProvinceCount, 0),
+        decodedGlyphCount: finiteIntNonNeg(s.decodedGlyphCount, 0),
+        distanceTraveledM: finiteNonNeg(s.distanceTraveledM, 0),
+        glyphSightings: normalizeGlyphSightings(s.glyphSightings),
+      };
+    } else {
+      summary = null;
+    }
+  }
+
+  let status: FieldJournalStatus | null | undefined;
+  if ('status' in d && d.status !== undefined) {
+    if (d.status === null) {
+      status = null;
+    } else if (typeof d.status === 'object' && !Array.isArray(d.status)) {
+      const st = d.status as Record<string, unknown>;
+      if (typeof st.text === 'string') {
+        const kind =
+          st.kind === 'ok' || st.kind === 'error' || st.kind === 'info' ? st.kind : 'info';
+        status = { kind, text: st.text };
+      } else {
+        status = null;
+      }
+    } else {
+      status = null;
+    }
+  }
+
+  return {
+    active: Boolean(d.active),
+    openDialog: typeof d.openDialog === 'boolean' ? d.openDialog : undefined,
+    entries,
+    summary,
+    status,
+  };
 }

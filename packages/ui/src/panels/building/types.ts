@@ -99,25 +99,26 @@ const VALID_KINDS = new Set<string>(BUILDING_PART_KINDS);
 
 /** Normalize snapped yaw angle into `[0, 360)` degrees. */
 export function normalizeBuildingYawDeg(deg: number): number {
-  if (!Number.isFinite(deg)) return 0;
+  if (typeof deg !== 'number' || !Number.isFinite(deg)) return 0;
   const wrapped = ((Math.round(deg) % 360) + 360) % 360;
-  return wrapped;
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 function finiteNonNeg(raw: unknown, fallback = 0): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
-  return Math.max(0, raw);
+  const clamped = Math.max(0, raw);
+  return clamped === 0 ? 0 : clamped;
 }
 
 export function normalizeBuildingHudDetail(raw: unknown): BuildingHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
   const selectedPart: BuildingPartKind =
     typeof d.selectedPart === 'string' && VALID_KINDS.has(d.selectedPart)
       ? (d.selectedPart as BuildingPartKind)
       : 'stone-wall';
   const encRaw =
-    d.enclosedShelter && typeof d.enclosedShelter === 'object'
+    d.enclosedShelter && typeof d.enclosedShelter === 'object' && !Array.isArray(d.enclosedShelter)
       ? (d.enclosedShelter as Record<string, unknown>)
       : {};
   const unlockedRaw = Array.isArray(d.unlockedKinds) ? d.unlockedKinds : undefined;

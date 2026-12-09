@@ -76,12 +76,13 @@ const VALID_KINDS = new Set<string>(UI_INVENTORY_KINDS);
 
 function finiteNonNeg(raw: unknown, fallback = 0): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
-  return Math.max(0, raw);
+  const clamped = Math.max(0, raw);
+  return clamped === 0 ? 0 : clamped;
 }
 
 /** Format mass cleanly to 1 decimal place in kilograms. */
 export function formatWeightKg(kg: number): string {
-  if (!Number.isFinite(kg) || kg <= 0) return '0.0 kg';
+  if (typeof kg !== 'number' || !Number.isFinite(kg) || kg <= 0) return '0.0 kg';
   return `${kg.toFixed(1)} kg`;
 }
 
@@ -91,7 +92,17 @@ export function formatLoadBadge(
   maxWeightKg: number,
   overloaded = false,
 ): 'OK' | 'HEAVY' | 'FULL' {
-  if (overloaded || !Number.isFinite(maxWeightKg) || maxWeightKg <= 0) return 'FULL';
+  if (
+    overloaded ||
+    typeof maxWeightKg !== 'number' ||
+    !Number.isFinite(maxWeightKg) ||
+    maxWeightKg <= 0
+  ) {
+    return 'FULL';
+  }
+  if (typeof weightKg !== 'number' || !Number.isFinite(weightKg) || weightKg <= 0) {
+    return 'OK';
+  }
   const ratio = weightKg / maxWeightKg;
   if (ratio >= 1) return 'FULL';
   if (ratio >= 0.78) return 'HEAVY';
@@ -99,7 +110,7 @@ export function formatLoadBadge(
 }
 
 function sanitizeSlot(raw: unknown): InventorySlot | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const s = raw as Record<string, unknown>;
   if (typeof s.itemId !== 'string' || !s.itemId) return null;
   if (typeof s.kind !== 'string' || !VALID_KINDS.has(s.kind)) return null;
@@ -107,7 +118,9 @@ function sanitizeSlot(raw: unknown): InventorySlot | null {
   const unitWeightKg = finiteNonNeg(s.unitWeightKg, 0);
   const totalWeightKg =
     typeof s.totalWeightKg === 'number' && Number.isFinite(s.totalWeightKg)
-      ? Math.max(0, s.totalWeightKg)
+      ? Math.max(0, s.totalWeightKg) === 0
+        ? 0
+        : Math.max(0, s.totalWeightKg)
       : unitWeightKg * count;
   return {
     itemId: s.itemId,
@@ -121,7 +134,7 @@ function sanitizeSlot(raw: unknown): InventorySlot | null {
 }
 
 function sanitizeRecipeInput(raw: unknown): InventoryRecipeInput | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const g = raw as Record<string, unknown>;
   if (typeof g.itemId !== 'string' || !g.itemId) return null;
   return {
@@ -131,7 +144,7 @@ function sanitizeRecipeInput(raw: unknown): InventoryRecipeInput | null {
 }
 
 function sanitizeRecipe(raw: unknown): InventoryRecipeStatus | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.id !== 'string' || !r.id) return null;
   const inputsRaw = Array.isArray(r.inputs) ? r.inputs : [];
@@ -153,7 +166,7 @@ function sanitizeRecipe(raw: unknown): InventoryRecipeStatus | null {
 }
 
 export function normalizeInventoryHudDetail(raw: unknown): InventoryHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
   const slotsRaw = Array.isArray(d.slots) ? d.slots : [];
   const recipesRaw = Array.isArray(d.recipes) ? d.recipes : [];

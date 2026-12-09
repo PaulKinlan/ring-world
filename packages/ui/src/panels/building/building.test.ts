@@ -53,4 +53,36 @@ describe('ui/panels/building pure helpers', () => {
     expect(clean?.enclosedShelter.wallCount).toBe(4);
     expect(clean?.count).toBe(14);
   });
+
+  it('rejects arrays, prototype keys, NaN/Infinity, and -0 in building HUD snapshots', () => {
+    expect(normalizeBuildingHudDetail([])).toBeNull();
+    expect(normalizeBuildingYawDeg(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(Object.is(normalizeBuildingYawDeg(-0.1), 0)).toBe(true);
+    expect(normalizeBuildingYawDeg(Number.NaN as number)).toBe(0);
+
+    const weird = normalizeBuildingHudDetail({
+      active: true,
+      selectedPart: '__proto__',
+      yawDeg: Number.NaN,
+      count: -0,
+      maxParts: Number.NEGATIVE_INFINITY,
+      unlockedKinds: ['constructor', 'toString', 'stone-wall'],
+      enclosedShelter: [],
+    });
+    expect(weird).not.toBeNull();
+    expect(weird?.selectedPart).toBe('stone-wall');
+    expect(Object.is(weird?.count, 0)).toBe(true);
+    expect(weird?.maxParts).toBe(512);
+    expect(weird?.yawDeg).toBe(0);
+    expect(weird?.unlockedKinds).toEqual(['stone-wall']);
+    expect(weird?.enclosedShelter).toEqual({
+      sheltered: false,
+      wallCount: 0,
+      roofCount: 0,
+      radiusM: 0,
+    });
+
+    const zeroMax = normalizeBuildingHudDetail({ active: true, maxParts: -0 });
+    expect(zeroMax?.maxParts).toBe(1);
+  });
 });
