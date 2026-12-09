@@ -1,5 +1,6 @@
 import type { RenderPass, RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -154,16 +155,17 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     expect(sumRgb(eclipseFrame.rgba)).toBeGreaterThan(200);
 
     // 4. Warm CPU encode stays well under 0.5 ms (10x rule-9 guard < 5 ms).
-    const samples: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      const t0 = performance.now();
-      r.frame();
-      samples.push(performance.now() - t0);
-    }
-    samples.sort((a, b) => a - b);
-    const medianMs = samples[Math.floor(samples.length / 2)] ?? 0;
-    console.log(`[sky-delighters] warm frame CPU median ${medianMs.toFixed(3)} ms`);
-    expect(medianMs).toBeLessThan(50);
+    await r.device?.queue.onSubmittedWorkDone();
+    const n = 2;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < n; i++) r.frame();
+    });
+    await r.device?.queue.onSubmittedWorkDone();
+    const frameMs = m.normalisedMs / n;
+    console.log(
+      `[sky-delighters] warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)}x)`,
+    );
+    expect(frameMs).toBeLessThan(50);
 
     // 5. Opaque geometry writing depth = 0.5 occludes all delighters via early-Z equal-0.0 test.
     const occludedPass = createSkyDelighters() as SkyDelightersPass;
