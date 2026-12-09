@@ -126,7 +126,7 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
     '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
     '  pointer-events: auto; user-select: none;',
     '}',
-    '.aw-eco-pill[hidden], .aw-clean .aw-eco-pill { display: none !important; }',
+    '.aw-eco-pill[hidden], .aw-clean .aw-eco-pill, body:has(.aw-ui.aw-clean) .aw-eco-pill { display: none !important; }',
     '.aw-eco-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }',
     '.aw-eco-title { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #34d399; }',
     '.aw-eco-meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #94a3b8; }',
@@ -139,6 +139,7 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
     '  padding: 3px 6px; font: 11px system-ui, sans-serif; cursor: pointer;',
     '}',
     '.aw-eco-btn:hover { border-color: #34d399; }',
+    '.aw-eco-btn:focus-visible { outline: 2px solid #34d399; outline-offset: 2px; }',
   ].join('\n');
   doc.head.append(style);
   return style;
@@ -353,7 +354,6 @@ export function attachEcologyHud(
     const pill = doc.createElement('aside');
     pill.className = 'aw-eco-pill';
     pill.setAttribute('aria-label', 'Ecology field readout');
-    pill.setAttribute('aria-live', 'polite');
     pill.hidden = !visible;
 
     const head = doc.createElement('div');
