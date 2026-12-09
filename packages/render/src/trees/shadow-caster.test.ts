@@ -4,6 +4,9 @@ import {
   MAX_TREE_SHADOW_CASCADES,
   SHADOW_CASCADE_MAX_INSTANCES,
   SHADOW_CASCADE_MAX_RANK,
+  SHADOW_MIN_BOUND_TEXELS,
+  TREE_SHADOW_CULL_SHADER_WGSL,
+  TREE_SHADOW_DRAW_SHADER_WGSL,
   tileCascadeOverlapMask,
   treeShadowReachM,
 } from './shadow-caster.ts';
@@ -78,5 +81,24 @@ describe('TreeShadowCaster tileCascadeOverlapMask (#1067)', () => {
     expect(SHADOW_CASCADE_MAX_RANK[2]).toBeLessThan(SHADOW_CASCADE_MAX_RANK[1]);
     expect(SHADOW_CASCADE_MAX_RANK[3]).toBe(0);
     expect(SHADOW_CASCADE_MAX_INSTANCES[3]).toBe(0);
+  });
+
+  it('uses workgroup histogramming, sub-texel filtering, and precomputed vertex transforms (#1067)', () => {
+    expect(SHADOW_MIN_BOUND_TEXELS[0]).toBe(0);
+    expect(SHADOW_MIN_BOUND_TEXELS[1]).toBeGreaterThan(0);
+    expect(SHADOW_MIN_BOUND_TEXELS[2]).toBeGreaterThan(0);
+    expect(SHADOW_MIN_BOUND_TEXELS[3]).toBe(0);
+
+    // Shadow cull shader uses LOD 1 whenever available and workgroup-local histogramming.
+    expect(TREE_SHADOW_CULL_SHADER_WGSL).toContain('let useLod1 = vInfo.lods.w > 0u;');
+    expect(TREE_SHADOW_CULL_SHADER_WGSL).toContain('var<workgroup> wgCounts');
+
+    // Shadow depth vertex shader consumes precomputed cos/sin(yaw) and primary wind sway (no per-vertex trig).
+    const vsBody = TREE_SHADOW_DRAW_SHADER_WGSL.slice(
+      TREE_SHADOW_DRAW_SHADER_WGSL.indexOf('fn vsShadow'),
+    );
+    expect(vsBody).toContain('inst.yawAndSway');
+    expect(vsBody).not.toContain('cos(');
+    expect(vsBody).not.toContain('sin(');
   });
 });

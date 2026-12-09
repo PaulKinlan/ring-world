@@ -36,7 +36,7 @@ const SHADOW_BUCKET_COUNT = MAX_CASCADES * MAX_TREE_VARIANTS; // 256
 const SHADOW_COUNTERS_U32S = SHADOW_BUCKET_COUNT * 3; // counts, cursors, bases
 const SHADOW_ARG_STRIDE_BYTES = 20; // 5 x u32 DrawIndexedIndirectArgs
 const SHADOW_INDIRECT_BYTES = SHADOW_BUCKET_COUNT * SHADOW_ARG_STRIDE_BYTES; // 5120
-const SHADOW_CONFIG_BYTES = 128; // 8 x vec4 (sunAndReach + 4 spheres + countsAndCaps + limits + cascadeCaps)
+const SHADOW_CONFIG_BYTES = 160; // 10 x vec4 (sunAndReach + 4 spheres + countsAndCaps + limits + cascadeCaps + minBoundR + windParams)
 const SHADOW_DRAW_BUCKET_BYTES = 32; // ids: vec4<u32>, dims: vec4<f32>
 const VISIBLE_SHADOW_TREE_BYTES = 32; // 2 x vec4<f32>
 /** Maximum cascades receiving tree depth draws (Cascades 0..2; Cascade 3 relies on HeightfieldPart). */
@@ -45,6 +45,8 @@ export const MAX_TREE_SHADOW_CASCADES = 3;
 export const SHADOW_CASCADE_MAX_RANK: readonly [number, number, number, number] = [
   1.0, 0.65, 0.25, 0.0,
 ];
+/** Per-cascade minimum unpadded tree bound radius as a multiple of cascade texel size (cascades 0..3). */
+export const SHADOW_MIN_BOUND_TEXELS: readonly [number, number, number, number] = [0, 2.5, 4.5, 0];
 /** Per-cascade instance ceilings preventing dense dawn forests from saturating rasterization (#1198). */
 export const SHADOW_CASCADE_MAX_INSTANCES: readonly [number, number, number, number] = [
   1536, 2048, 2048, 0,
@@ -141,6 +143,8 @@ export interface TreeShadowPrepareCallbacks {
 
 export class TreeShadowCaster implements ShadowCaster {
   readonly name = 'trees';
+  /** Bitmask (bit `c` = cascade `c`) of cascades with overlapping tree tiles this frame. */
+  activeCascadeMask = 0;
 
   readonly #device: GPUDevice;
   readonly #callbacks: TreeShadowPrepareCallbacks;
@@ -363,8 +367,7 @@ export class TreeShadowCaster implements ShadowCaster {
                 arrayStride: TREE_VERTEX_STRIDE_BYTES,
                 attributes: [
                   { shaderLocation: 0, offset: 0, format: 'float32x3' },
-                  { shaderLocation: 1, offset: 12, format: 'float32x3' },
-                  { shaderLocation: 2, offset: 24, format: 'float32x2' },
+                  { shaderLocation: 1, offset: 24, format: 'float32x2' },
                 ],
               },
             ],
@@ -398,6 +401,7 @@ export class TreeShadowCaster implements ShadowCaster {
 
   prepareShadow(ctx: FrameContext, cascades: CascadeFrame): void {
     this.#active = false;
+    this.activeCascadeMask = 0;
     this.#activeCascades = 0;
     this.#activeVariantCount = 0;
     this.#activeMeshes = null;
@@ -486,6 +490,14 @@ export class TreeShadowCaster implements ShadowCaster {
 
     if (tileCount === 0 || chunkCount === 0) return;
 
+    let activeMask = 0;
+    for (let c = 0; c < cCount; c++) {
+      if ((this.#cascadeMaskLo[c] ?? 0) !== 0 || (this.#cascadeMaskHi[c] ?? 0) !== 0) {
+        activeMask |= 1 << c;
+      }
+    }
+    if (activeMask === 0) return;
+
     this.#ensureBindGroups(
       ctx.frameUniforms,
       src.variantTableBuffer,
@@ -527,6 +539,14 @@ export class TreeShadowCaster implements ShadowCaster {
     u32[29] = SHADOW_CASCADE_MAX_INSTANCES[1] >>> 0;
     u32[30] = SHADOW_CASCADE_MAX_INSTANCES[2] >>> 0;
     u32[31] = SHADOW_CASCADE_MAX_INSTANCES[3] >>> 0;
+    for (let c = 0; c < MAX_CASCADES; c++) {
+      const texelM = c < cCount ? (cascades.texelM[c] ?? 0) : 0;
+      f32[32 + c] = texelM * (SHADOW_MIN_BOUND_TEXELS[c] ?? 0);
+    }
+    f32[36] = src.windTimeS;
+    f32[37] = src.windStrength;
+    f32[38] = 0;
+    f32[39] = 0;
 
     this.#drawParamsF32[0] = src.windTimeS;
     this.#drawParamsF32[1] = src.windStrength;
@@ -552,6 +572,7 @@ export class TreeShadowCaster implements ShadowCaster {
     cpass.end();
 
     this.#active = true;
+    this.activeCascadeMask = activeMask;
     this.#activeCascades = cCount;
     this.#activeVariantCount = src.variantCount;
     this.#activeMeshes = src.meshes;
@@ -600,6 +621,7 @@ export class TreeShadowCaster implements ShadowCaster {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#active = false;
+    this.activeCascadeMask = 0;
     this.#activeMeshes = null;
     this.#configBuffer.destroy();
     this.#drawParamsBuffer.destroy();
