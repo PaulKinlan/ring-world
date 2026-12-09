@@ -46,6 +46,26 @@ import {
 
 const MAX_SAFE_RING_COORD = 1e15;
 
+function isValidId(id: unknown): id is string {
+  return (
+    typeof id === 'string' &&
+    id.length > 0 &&
+    id.length <= 64 &&
+    id !== '__proto__' &&
+    id !== 'constructor' &&
+    id !== 'prototype'
+  );
+}
+
+function isValidSeq(seq: unknown): seq is number {
+  return (
+    typeof seq === 'number' &&
+    Number.isSafeInteger(seq) &&
+    seq >= 1 &&
+    seq < Number.MAX_SAFE_INTEGER - 1
+  );
+}
+
 function isFinitePos(pos: RingPos | undefined | null): pos is RingPos {
   return (
     !!pos &&
@@ -362,11 +382,11 @@ export class RingArtifactLog {
   }
 
   #allocSeq(explicitSeq?: number): number {
+    if (this.#nextSeq >= Number.MAX_SAFE_INTEGER) {
+      throw new RangeError('artifact sequence space exhausted');
+    }
     const seq =
-      explicitSeq !== undefined &&
-      Number.isSafeInteger(explicitSeq) &&
-      explicitSeq >= this.#nextSeq &&
-      explicitSeq < Number.MAX_SAFE_INTEGER
+      explicitSeq !== undefined && isValidSeq(explicitSeq) && explicitSeq >= this.#nextSeq
         ? explicitSeq
         : this.#nextSeq;
     this.#nextSeq = seq + 1;
@@ -391,7 +411,7 @@ export class RingArtifactLog {
     explicitSeq?: number,
   ): { readonly bottle: BottleRecord; readonly op: ArtifactOp } {
     const seq = this.#allocSeq(explicitSeq);
-    const id = explicitId && explicitId.length > 0 ? explicitId : `b:${seq}`;
+    const id = isValidId(explicitId) ? explicitId : `b:${seq}`;
     const safeSimS = Number.isFinite(simTimeS) ? simTimeS : 0;
     const safeAuthor = sanitizeAuthor(author);
     const normPos = normArtifactPos(pos, circumferenceM);
@@ -443,7 +463,7 @@ export class RingArtifactLog {
     explicitSeq?: number,
   ): { readonly chime: ChimeRecord; readonly op: ArtifactOp } {
     const seq = this.#allocSeq(explicitSeq);
-    const id = explicitId && explicitId.length > 0 ? explicitId : `ch:${seq}`;
+    const id = isValidId(explicitId) ? explicitId : `ch:${seq}`;
     const safeSimS = Number.isFinite(simTimeS) ? simTimeS : 0;
     const safeAuthor = sanitizeAuthor(author);
     const normPos = normArtifactPos(pos, circumferenceM);
@@ -671,7 +691,7 @@ export class RingArtifactLog {
    * `obs.event('artifacts.store.rejected', ...)` without mutating live state.
    */
   importSnapshot(raw: unknown, circumferenceM: number): boolean {
-    if (typeof raw !== 'object' || raw === null) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
       obs.event('artifacts.store.rejected', { reason: 'not-object' });
       return false;
     }
@@ -708,6 +728,10 @@ export class RingArtifactLog {
       obs.event('artifacts.store.rejected', { reason: 'capacity-exceeded' });
       return false;
     }
+    if (snap.ops.length > ARTIFACT_MAX_OP_HISTORY * 8) {
+      obs.event('artifacts.store.rejected', { reason: 'ops-history-exceeded' });
+      return false;
+    }
 
     const seenIds = new Set<string>();
     const nextBottles = new Map<string, BottleRecord>();
@@ -718,10 +742,10 @@ export class RingArtifactLog {
     for (let i = 0; i < snap.bottles.length; i++) {
       const b = snap.bottles[i] as Partial<BottleRecord> | undefined;
       if (
-        b?.kind !== 'bottle' ||
-        typeof b.id !== 'string' ||
-        b.id.length === 0 ||
-        b.id.length > 64 ||
+        !b ||
+        Array.isArray(b) ||
+        b.kind !== 'bottle' ||
+        !isValidId(b.id) ||
         seenIds.has(b.id) ||
         !isFinitePos(b.originPos) ||
         !isFinitePos(b.pos) ||
@@ -731,9 +755,7 @@ export class RingArtifactLog {
         (b.traveledM as number) < 0 ||
         !Number.isFinite(b.createdSimS) ||
         !Number.isFinite(b.lastSimS) ||
-        !Number.isSafeInteger(b.seq) ||
-        (b.seq as number) < 1 ||
-        (b.seq as number) >= Number.MAX_SAFE_INTEGER
+        !isValidSeq(b.seq)
       ) {
         obs.event('artifacts.store.rejected', { reason: 'invalid-bottle', index: i });
         return false;
@@ -766,18 +788,16 @@ export class RingArtifactLog {
     for (let i = 0; i < snap.chimes.length; i++) {
       const c = snap.chimes[i] as Partial<ChimeRecord> | undefined;
       if (
-        c?.kind !== 'chime' ||
-        typeof c.id !== 'string' ||
-        c.id.length === 0 ||
-        c.id.length > 64 ||
+        !c ||
+        Array.isArray(c) ||
+        c.kind !== 'chime' ||
+        !isValidId(c.id) ||
         seenIds.has(c.id) ||
         !isFinitePos(c.pos) ||
         !isValidChimeScale(c.scale) ||
         !isValidChimeMaterial(c.material) ||
         !Number.isFinite(c.createdSimS) ||
-        !Number.isSafeInteger(c.seq) ||
-        (c.seq as number) < 1 ||
-        (c.seq as number) >= Number.MAX_SAFE_INTEGER
+        !isValidSeq(c.seq)
       ) {
         obs.event('artifacts.store.rejected', { reason: 'invalid-chime', index: i });
         return false;
@@ -807,12 +827,10 @@ export class RingArtifactLog {
       const op = snap.ops[i] as Partial<ArtifactOp> | undefined;
       if (
         !op ||
-        typeof op.id !== 'string' ||
-        op.id.length === 0 ||
-        op.id.length > 64 ||
-        !Number.isSafeInteger(op.seq) ||
-        (op.seq as number) < 1 ||
-        (op.seq as number) >= Number.MAX_SAFE_INTEGER ||
+        typeof op !== 'object' ||
+        Array.isArray(op) ||
+        !isValidId(op.id) ||
+        !isValidSeq(op.seq) ||
         !Number.isFinite(op.simTimeS)
       ) {
         obs.event('artifacts.store.rejected', { reason: 'invalid-op', index: i });
@@ -908,12 +926,9 @@ export class RingArtifactLog {
       if (
         !op ||
         typeof op !== 'object' ||
-        typeof op.id !== 'string' ||
-        op.id.length === 0 ||
-        op.id.length > 64 ||
-        !Number.isSafeInteger(op.seq) ||
-        op.seq < 1 ||
-        op.seq >= Number.MAX_SAFE_INTEGER ||
+        Array.isArray(op) ||
+        !isValidId(op.id) ||
+        !isValidSeq(op.seq) ||
         !Number.isFinite(op.simTimeS)
       ) {
         continue;

@@ -395,5 +395,49 @@ describe('packages/sim/src/journal (#1109)', () => {
       }),
     ).toBe(false);
     expect(copy.size).toBe(0);
+
+    // 5. Outputs from list()/get()/queryEntries()/recordEntry() are isolated clones; prototype IDs, arrays, huge tag lists, and degenerate rings are rejected cleanly.
+    const added = log.recordEntry({
+      kind: 'survey',
+      pos: pos(0, 2, 0, 10),
+      simTimeS: 6,
+      tags: ['water-source'],
+    });
+    expect(added.ok).toBe(true);
+    if (added.ok) {
+      added.entry.pos.s = 9999;
+      (added.entry.tags as string[]).push('hazard');
+    }
+    const listed = log.list();
+    expect(listed).toHaveLength(2);
+    expect(listed[1]?.pos.s).toBeCloseTo(2, 6);
+    expect(listed[1]?.tags).toEqual(['water-source']);
+    (listed as unknown[]).push({ bad: true });
+    expect(log.list()).toHaveLength(2);
+    const queried = log.queryEntries({}, { circumferenceM: 0 }, pos(0, 2, 0, 10));
+    expect(queried).toHaveLength(2);
+
+    expect(copy.importSnapshot([])).toBe(false);
+    expect(
+      copy.importSnapshot({
+        ...baseSnap,
+        entries: [{ ...baseSnap.entries[0], id: '__proto__' }],
+      }),
+    ).toBe(false);
+    expect(
+      copy.importSnapshot({
+        ...baseSnap,
+        entries: [{ ...baseSnap.entries[0], seq: Number.MAX_SAFE_INTEGER - 1 }],
+      }),
+    ).toBe(false);
+    expect(
+      copy.importSnapshot({
+        ...baseSnap,
+        entries: [{ ...baseSnap.entries[0], tags: new Array(65).fill('water-source') }],
+      }),
+    ).toBe(false);
+
+    const wDegen = makeWorld({ ...ring, circumferenceM: 0 }, [FIELD_JOURNAL_FLAG]);
+    expect(getWorldJournalSummary(wDegen)).toBeNull();
   });
 });

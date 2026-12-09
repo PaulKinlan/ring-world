@@ -536,5 +536,39 @@ describe('sim-signal-cairns — placement validation, protected zones, seam wrap
     stepCairns(world);
     world.ring = ring;
     expect(listWorldCairns(world)).toHaveLength(0);
+
+    // 5. importSnapshot rejects arrays, prototype IDs, extreme pos coordinates, seq = MAX_SAFE_INTEGER-1, and huge ops payloads.
+    const guardLog = new RingCairnLog(snap.ringKey);
+    expect(guardLog.importSnapshot([], ring.circumferenceM)).toBe(false);
+    expect(
+      guardLog.importSnapshot(
+        {
+          ...snap,
+          cairns: snap.cairns.map((c) => ({ ...c, id: '__proto__' })),
+        },
+        ring.circumferenceM,
+      ),
+    ).toBe(false);
+    expect(
+      guardLog.importSnapshot(
+        {
+          ...snap,
+          cairns: snap.cairns.map((c) => ({ ...c, seq: Number.MAX_SAFE_INTEGER - 1 })),
+        },
+        ring.circumferenceM,
+      ),
+    ).toBe(false);
+    expect(
+      guardLog.importSnapshot(
+        {
+          ...snap,
+          cairns: snap.cairns.map((c) => ({ ...c, pos: { ts0: 0, s: 1e308, u: 0, h: 0 } })),
+        },
+        ring.circumferenceM,
+      ),
+    ).toBe(false);
+    const hugeOps = new Array(CAIRN_MAX_OP_HISTORY * 8 + 1).fill(snap.ops[0]);
+    expect(guardLog.importSnapshot({ ...snap, ops: hugeOps }, ring.circumferenceM)).toBe(false);
+    expect(guardLog.count).toBe(0);
   });
 });

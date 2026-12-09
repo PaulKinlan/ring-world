@@ -81,9 +81,38 @@ function sanitizeAuthor(raw: unknown): string {
   return /^[a-z0-9_-]+$/i.test(trimmed) ? trimmed : JOURNAL_AUTHOR_LOCAL;
 }
 
+function isValidEntryId(id: unknown): id is string {
+  return (
+    typeof id === 'string' &&
+    id.length > 0 &&
+    id.length <= 64 &&
+    id !== '__proto__' &&
+    id !== 'constructor' &&
+    id !== 'prototype'
+  );
+}
+
+function isValidJournalSeq(seq: unknown): seq is number {
+  return (
+    typeof seq === 'number' &&
+    Number.isSafeInteger(seq) &&
+    seq >= 1 &&
+    seq < Number.MAX_SAFE_INTEGER - 1
+  );
+}
+
+function cloneEntry(e: FieldJournalEntry): FieldJournalEntry {
+  return {
+    ...e,
+    pos: { ts0: e.pos.ts0, s: e.pos.s, u: e.pos.u, h: e.pos.h },
+    tags: [...e.tags],
+  };
+}
+
 function clonePos(pos: RingPos, circumferenceM?: number): RingPos {
   if (circumferenceM !== undefined && Number.isFinite(circumferenceM) && circumferenceM > 0) {
-    return normalisePos({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, circumferenceM);
+    const norm = normalisePos({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, circumferenceM);
+    if (isFinitePos(norm)) return norm;
   }
   return { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
 }
@@ -143,11 +172,12 @@ export class FieldJournalLog {
   }
 
   get(id: string): FieldJournalEntry | undefined {
-    return this.#byId.get(id);
+    const rec = this.#byId.get(id);
+    return rec ? cloneEntry(rec) : undefined;
   }
 
   list(): readonly FieldJournalEntry[] {
-    return this.#entries;
+    return this.#entries.map(cloneEntry);
   }
 
   hasVisitedProvince(provinceId: number): boolean {
@@ -189,6 +219,9 @@ export class FieldJournalLog {
       }
     }
 
+    if (this.#nextSeq >= Number.MAX_SAFE_INTEGER) {
+      throw new RangeError('field-journal sequence space exhausted');
+    }
     const seq = this.#nextSeq++;
     const pos = clonePos(req.pos, this.#circumferenceM);
     const provinceId = sanitizeProvinceId(req.provinceId);
@@ -222,7 +255,7 @@ export class FieldJournalLog {
 
     this.#entries.push(entry);
     this.#byId.set(entry.id, entry);
-    return { ok: true, entry, evictedId };
+    return { ok: true, entry: cloneEntry(entry), evictedId };
   }
 
   /**
@@ -255,7 +288,7 @@ export class FieldJournalLog {
     const updated: FieldJournalEntry = { ...prev, pinned: !prev.pinned };
     this.#entries[idx] = updated;
     this.#byId.set(id, updated);
-    return updated;
+    return cloneEntry(updated);
   }
 
   /** Replaces closed expedition tags on an existing entry. */
@@ -267,7 +300,7 @@ export class FieldJournalLog {
     const updated: FieldJournalEntry = { ...prev, tags: sanitizeJournalTags(tags) };
     this.#entries[idx] = updated;
     this.#byId.set(id, updated);
-    return updated;
+    return cloneEntry(updated);
   }
 
   /** Removes an entry by ID. */
@@ -285,7 +318,9 @@ export class FieldJournalLog {
     spec?: Pick<RingSpec, 'circumferenceM'> | null,
     origin?: RingPos | null,
   ): readonly FieldJournalQueryResult[] {
-    const circ = spec?.circumferenceM ?? this.#circumferenceM;
+    const specC = spec?.circumferenceM;
+    const circ =
+      specC !== undefined && Number.isFinite(specC) && specC > 0 ? specC : this.#circumferenceM;
     const hasOrigin = origin !== undefined && origin !== null && isFinitePos(origin);
     const maxDistM =
       typeof filter.maxDistM === 'number' &&
@@ -304,7 +339,7 @@ export class FieldJournalLog {
 
       const dist = hasOrigin ? distanceBetween(origin, entry.pos, circ) : 0;
       if (maxDistM !== null && hasOrigin && dist > maxDistM) continue;
-      results.push({ entry, distanceM: dist });
+      results.push({ entry: cloneEntry(entry), distanceM: dist });
     }
 
     if (filter.sort === 'nearest' && hasOrigin) {
@@ -382,11 +417,7 @@ export class FieldJournalLog {
       nextSeq: this.#nextSeq,
       distanceTraveledM: this.#distanceTraveledM,
       visitedProvinces: [...this.#visitedProvinces].sort((a, b) => a - b),
-      entries: this.#entries.map((e) => ({
-        ...e,
-        pos: { ts0: e.pos.ts0, s: e.pos.s, u: e.pos.u, h: e.pos.h },
-        tags: [...e.tags],
-      })),
+      entries: this.#entries.map(cloneEntry),
     };
   }
 
@@ -395,7 +426,7 @@ export class FieldJournalLog {
    * Returns `false` without mutating live state on any schema, ringKey, or coordinate violation.
    */
   importSnapshot(raw: unknown): boolean {
-    if (!raw || typeof raw !== 'object') return false;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     const snap = raw as Partial<FieldJournalSnapshot>;
     if (snap.version !== FIELD_JOURNAL_SNAPSHOT_VERSION) return false;
     if (snap.ringKey !== this.ringKey) return false;
@@ -436,16 +467,11 @@ export class FieldJournalLog {
     let maxSeenSeq = 0;
 
     for (const item of snap.entries) {
-      if (!item || typeof item !== 'object') return false;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
       const e = item as Partial<FieldJournalEntry>;
-      if (typeof e.id !== 'string' || e.id.length === 0 || e.id.length > 64) return false;
+      if (!isValidEntryId(e.id)) return false;
       if (nextById.has(e.id)) return false;
-      if (
-        typeof e.seq !== 'number' ||
-        !Number.isSafeInteger(e.seq) ||
-        e.seq < 1 ||
-        e.seq >= Number.MAX_SAFE_INTEGER
-      ) {
+      if (!isValidJournalSeq(e.seq)) {
         return false;
       }
       if (!isValidJournalEntryKind(e.kind)) return false;
@@ -457,7 +483,7 @@ export class FieldJournalLog {
       if (e.glyph !== null && e.glyph !== undefined && !isValidJournalBuilderGlyph(e.glyph)) {
         return false;
       }
-      if (e.tags !== undefined && !Array.isArray(e.tags)) return false;
+      if (e.tags !== undefined && (!Array.isArray(e.tags) || e.tags.length > 64)) return false;
       if (Array.isArray(e.tags)) {
         for (const t of e.tags) {
           if (typeof t !== 'string') return false;

@@ -144,6 +144,9 @@ export function stepRiverBottle(
     return false;
   }
 
+  if (!Number.isFinite(bottle.traveledM) || bottle.traveledM < 0) {
+    bottle.traveledM = 0;
+  }
   const halfW = W * 0.5;
   if (
     !writeClampedPos(bottle.pos.ts0, bottle.pos.s, bottle.pos.u, bottle.pos.h, C, halfW, bottle.pos)

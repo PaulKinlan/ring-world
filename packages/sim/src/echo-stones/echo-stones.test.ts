@@ -652,5 +652,34 @@ describe('audio-echo-stones PR 2/3 — auto-discovered system & CPU budgets (#19
       `echo-stones active(24) stepEchoStones: ${(activeMs * 1000).toFixed(3)} us/tick (factor ${activeM.runnerFactor.toFixed(2)}, budget 50 us)`,
     );
     expect(activeMs).toBeLessThan(0.5); // real budget 0.05 ms (10x Rule 9 CI guard)
+
+    // 3. importSnapshot rejects array payloads, prototype IDs, seq = MAX_SAFE_INTEGER-1, and huge ops payloads.
+    const baseSnap = exportWorldEchoStoneSnapshot(activeWorld);
+    if (!baseSnap) throw new Error('expected snapshot');
+    const guardLog = new RingEchoStoneLog(baseSnap.ringKey);
+    expect(guardLog.importSnapshot([], C)).toBe(false);
+    expect(
+      guardLog.importSnapshot(
+        {
+          ...baseSnap,
+          stones: baseSnap.stones.map((s, idx) => (idx === 0 ? { ...s, id: 'constructor' } : s)),
+        },
+        C,
+      ),
+    ).toBe(false);
+    expect(
+      guardLog.importSnapshot(
+        {
+          ...baseSnap,
+          stones: baseSnap.stones.map((s, idx) =>
+            idx === 0 ? { ...s, seq: Number.MAX_SAFE_INTEGER - 1 } : s,
+          ),
+        },
+        C,
+      ),
+    ).toBe(false);
+    const hugeOps = new Array(ECHO_STONE_MAX_OP_HISTORY * 8 + 1).fill(baseSnap.ops[0]);
+    expect(guardLog.importSnapshot({ ...baseSnap, ops: hugeOps }, C)).toBe(false);
+    expect(guardLog.count).toBe(0);
   });
 });
