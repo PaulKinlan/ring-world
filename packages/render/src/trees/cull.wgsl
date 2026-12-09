@@ -365,49 +365,89 @@ fn csCount(
   }
 }
 
-@compute @workgroup_size(1)
-fn csPrefixSum() {
+var<workgroup> prefixScan: array<u32, MESH_BUCKET_COUNT>;
+
+// Parallel Hillis-Steele prefix sum over all 256 mesh buckets and 64 impostor buckets.
+@compute @workgroup_size(256)
+fn csPrefixSum(@builtin(local_invocation_id) localId: vec3<u32>) {
+  let lid = localId.x;
   let maxMesh = cfg.countsAndCaps.z;
   let maxImp = cfg.countsAndCaps.w;
-  var meshCursor: u32 = 0u;
-  for (var b: u32 = 0u; b < MESH_BUCKET_COUNT; b = b + 1u) {
-    let requested = atomicLoad(&counters[b]);
-    let avail = maxMesh - meshCursor;
-    let granted = min(requested, avail);
-    atomicStore(&counters[b], granted);
-    atomicStore(&counters[BASE_OFFSET + b], meshCursor);
-    atomicStore(&counters[CURSOR_OFFSET + b], 0u);
-    meshCursor = meshCursor + granted;
 
-    let groupIdx = b / MAX_VARIANTS;
-    let vSlot = b % MAX_VARIANTS;
-    let isLod1 = (groupIdx & 1u) != 0u;
-    let vInfo = variants.entries[vSlot];
-    let argBase = b * 5u;
-    indirectArgs[argBase + 0u] = select(vInfo.lods.y, vInfo.lods.w, isLod1);
-    indirectArgs[argBase + 1u] = granted;
-    indirectArgs[argBase + 2u] = select(vInfo.lods.x, vInfo.lods.z, isLod1);
-    indirectArgs[argBase + 3u] = vInfo.header.z;
-    indirectArgs[argBase + 4u] = 0u;
+  let requestedMesh = atomicLoad(&counters[lid]);
+  prefixScan[lid] = requestedMesh;
+  workgroupBarrier();
+  for (var offset: u32 = 1u; offset < MESH_BUCKET_COUNT; offset = offset << 1u) {
+    var addVal: u32 = 0u;
+    if (lid >= offset) {
+      addVal = prefixScan[lid - offset];
+    }
+    workgroupBarrier();
+    if (lid >= offset) {
+      prefixScan[lid] = prefixScan[lid] + addVal;
+    }
+    workgroupBarrier();
   }
 
-  var impCursor: u32 = maxMesh;
-  let impLimit = maxMesh + maxImp;
-  for (var v: u32 = 0u; v < MAX_VARIANTS; v = v + 1u) {
-    let b = MESH_BUCKET_COUNT + v;
-    let requested = atomicLoad(&counters[b]);
-    let avail = impLimit - impCursor;
-    let granted = min(requested, avail);
-    atomicStore(&counters[b], granted);
-    atomicStore(&counters[BASE_OFFSET + b], impCursor);
-    atomicStore(&counters[CURSOR_OFFSET + b], 0u);
-    impCursor = impCursor + granted;
+  var prevMesh: u32 = 0u;
+  if (lid > 0u) {
+    prevMesh = prefixScan[lid - 1u];
+  }
+  let meshStart = min(prevMesh, maxMesh);
+  let meshEnd = min(prefixScan[lid], maxMesh);
+  let grantedMesh = meshEnd - meshStart;
+  atomicStore(&counters[lid], grantedMesh);
+  atomicStore(&counters[BASE_OFFSET + lid], meshStart);
+  atomicStore(&counters[CURSOR_OFFSET + lid], 0u);
 
-    let argBase = IMPOSTOR_ARGS_U32_OFFSET + v * 4u;
-    indirectArgs[argBase + 0u] = 6u;
-    indirectArgs[argBase + 1u] = granted;
-    indirectArgs[argBase + 2u] = 0u;
-    indirectArgs[argBase + 3u] = 0u;
+  let groupIdx = lid / MAX_VARIANTS;
+  let vSlot = lid % MAX_VARIANTS;
+  let isLod1 = (groupIdx & 1u) != 0u;
+  let vInfo = variants.entries[vSlot];
+  let argBase = lid * 5u;
+  indirectArgs[argBase + 0u] = select(vInfo.lods.y, vInfo.lods.w, isLod1);
+  indirectArgs[argBase + 1u] = grantedMesh;
+  indirectArgs[argBase + 2u] = select(vInfo.lods.x, vInfo.lods.z, isLod1);
+  indirectArgs[argBase + 3u] = vInfo.header.z;
+  indirectArgs[argBase + 4u] = 0u;
+
+  var requestedImp: u32 = 0u;
+  if (lid < MAX_VARIANTS) {
+    requestedImp = atomicLoad(&counters[MESH_BUCKET_COUNT + lid]);
+  }
+  workgroupBarrier();
+  prefixScan[lid] = requestedImp;
+  workgroupBarrier();
+  for (var offset: u32 = 1u; offset < MAX_VARIANTS; offset = offset << 1u) {
+    var addVal: u32 = 0u;
+    if (lid < MAX_VARIANTS && lid >= offset) {
+      addVal = prefixScan[lid - offset];
+    }
+    workgroupBarrier();
+    if (lid < MAX_VARIANTS && lid >= offset) {
+      prefixScan[lid] = prefixScan[lid] + addVal;
+    }
+    workgroupBarrier();
+  }
+
+  if (lid < MAX_VARIANTS) {
+    let b = MESH_BUCKET_COUNT + lid;
+    var prevImp: u32 = 0u;
+    if (lid > 0u) {
+      prevImp = prefixScan[lid - 1u];
+    }
+    let impStart = min(prevImp, maxImp);
+    let impEnd = min(prefixScan[lid], maxImp);
+    let grantedImp = impEnd - impStart;
+    atomicStore(&counters[b], grantedImp);
+    atomicStore(&counters[BASE_OFFSET + b], maxMesh + impStart);
+    atomicStore(&counters[CURSOR_OFFSET + b], 0u);
+
+    let impArgBase = IMPOSTOR_ARGS_U32_OFFSET + lid * 4u;
+    indirectArgs[impArgBase + 0u] = 6u;
+    indirectArgs[impArgBase + 1u] = grantedImp;
+    indirectArgs[impArgBase + 2u] = 0u;
+    indirectArgs[impArgBase + 3u] = 0u;
   }
 }
 

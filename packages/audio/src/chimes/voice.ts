@@ -101,7 +101,7 @@ export class ChimeVoice {
     const decayOver = Math.exp(-LN_1000 / (Math.max(0.08, t.decayS * 0.48) * sr));
 
     for (let i = 0; i < CHIME_TUBE_COUNT; i++) {
-      const f = this.#freqs[i] ?? 440;
+      const f = Math.min(nyquistSafe, this.#freqs[i] ?? 440);
       const w = (TWO_PI * f) / sr;
       this.#a1[i] = 2 * decayFund * Math.cos(w);
       this.#a2[i] = -(decayFund * decayFund);
@@ -112,6 +112,12 @@ export class ChimeVoice {
       this.#oa1[i] = 2 * decayOver * Math.cos(wo);
       this.#oa2[i] = -(decayOver * decayOver);
       this.#oSinW[i] = Math.sin(wo);
+
+      // Clear resonator history on mode/pole switch to avoid transient IIR spikes.
+      this.#y1[i] = 0;
+      this.#y2[i] = 0;
+      this.#oy1[i] = 0;
+      this.#oy2[i] = 0;
     }
   }
 
@@ -187,7 +193,15 @@ export class ChimeVoice {
         Math.abs(oy2Arr[k] ?? 0);
     }
     if (t.strikeDrive <= 0 && (t.gain <= 0 || energy <= 1e-12)) {
-      if (t.gain <= 0) this.#currentGain = 0;
+      if (t.gain <= 0) {
+        this.#currentGain = 0;
+        for (let k = 0; k < CHIME_TUBE_COUNT; k++) {
+          y1Arr[k] = 0;
+          y2Arr[k] = 0;
+          oy1Arr[k] = 0;
+          oy2Arr[k] = 0;
+        }
+      }
       for (let i = 0; i < count; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
@@ -244,7 +258,8 @@ export class ChimeVoice {
       const rawL = sumL * g;
       const outL =
         rawL === 0 ? 0 : (PEAK_CEILING * rawL) / (PEAK_CEILING + (rawL < 0 ? -rawL : rawL));
-      const cleanL = Object.is(outL, -0) ? 0 : outL;
+      const flushedL = flushDenormal(outL);
+      const cleanL = flushedL === 0 ? 0 : flushedL;
       left[i] = cleanL;
       const absL = cleanL < 0 ? -cleanL : cleanL;
       if (absL > maxOut) maxOut = absL;
@@ -256,7 +271,8 @@ export class ChimeVoice {
           const rawR = sumR * g;
           const outR =
             rawR === 0 ? 0 : (PEAK_CEILING * rawR) / (PEAK_CEILING + (rawR < 0 ? -rawR : rawR));
-          const cleanR = Object.is(outR, -0) ? 0 : outR;
+          const flushedR = flushDenormal(outR);
+          const cleanR = flushedR === 0 ? 0 : flushedR;
           right[i] = cleanR;
           const absR = cleanR < 0 ? -cleanR : cleanR;
           if (absR > maxOut) maxOut = absR;

@@ -55,11 +55,22 @@ const CONDITION_SCORE: Record<RingSpec['condition'], number> = {
   wrecked: 0.2,
 };
 
+function finiteOr(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function finiteNonNeg(v: number | undefined, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
 function clamp(x: number, lo: number, hi: number): number {
+  if (!Number.isFinite(x)) return lo;
   return Math.min(hi, Math.max(lo, x));
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (!Number.isFinite(edge0) || !Number.isFinite(edge1) || !Number.isFinite(x)) return 0;
+  if (edge0 === edge1) return x < edge0 ? 0 : 1;
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
@@ -277,16 +288,17 @@ export class SkyPass implements RenderPass {
    * albedo (`rgba8unorm`, mipmapped) and heights (`r16float`) textures.
    */
   uploadOverview(data: OverviewData): void {
-    this.#hasRealOverview = true;
-    this.#uploadOverviewData(data);
+    if (this.#uploadOverviewData(data)) {
+      this.#hasRealOverview = true;
+    }
   }
 
-  #uploadOverviewData(data: OverviewData): void {
+  #uploadOverviewData(data: OverviewData): boolean {
     const device = this.#device;
-    if (!device) return;
+    if (!device) return false;
     const maxDim = device.limits.maxTextureDimension2D;
     const band = prepareOverviewBand(data, maxDim);
-    if (band.rowCount <= 0) return;
+    if (band.rowCount <= 0) return false;
 
     const resized =
       !this.#albedoTex ||
@@ -306,6 +318,7 @@ export class SkyPass implements RenderPass {
       let nextHeightsTex: GPUTexture | undefined;
       let nextAlbedoView: GPUTextureView;
       let nextHeightsView: GPUTextureView;
+      let nextShadow: Uint8Array;
       try {
         nextHeightsTex = device.createTexture({
           label: 'sky overview heights',
@@ -315,6 +328,7 @@ export class SkyPass implements RenderPass {
         });
         nextAlbedoView = nextAlbedoTex.createView();
         nextHeightsView = nextHeightsTex.createView();
+        nextShadow = new Uint8Array(band.width * band.height * 4);
       } catch (err) {
         nextHeightsTex?.destroy();
         nextAlbedoTex.destroy();
@@ -329,7 +343,7 @@ export class SkyPass implements RenderPass {
       this.#overviewWidth = band.width;
       this.#overviewHeight = band.height;
       this.#overviewMaxMip = mips - 1;
-      this.#albedoShadow = new Uint8Array(band.width * band.height * 4);
+      this.#albedoShadow = nextShadow;
       // Force bind group rebuild next encode.
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
@@ -340,7 +354,7 @@ export class SkyPass implements RenderPass {
     const albedoTex = this.#albedoTex;
     const heightsTex = this.#heightsTex;
     const shadow = this.#albedoShadow;
-    if (!albedoTex || !heightsTex || !shadow) return;
+    if (!albedoTex || !heightsTex || !shadow) return false;
 
     // Upload mip 0 for this row band and mirror into CPU shadow for mip regeneration.
     device.queue.writeTexture(
@@ -371,6 +385,7 @@ export class SkyPass implements RenderPass {
       { bytesPerRow: band.width * 2, rowsPerImage: band.rowCount },
       { width: band.width, height: band.rowCount },
     );
+    return true;
   }
 
   encode(ctx: FrameContext): void {
@@ -447,9 +462,9 @@ export class SkyPass implements RenderPass {
     d[16] = this.#overviewWidth;
     d[17] = this.#overviewHeight;
     d[18] = this.#overviewMaxMip;
-    d[19] = CONDITION_SCORE[ring.condition];
+    d[19] = CONDITION_SCORE[ring.condition] ?? 1;
 
-    const inertialAngleRad = d[15] ?? 0;
+    const inertialAngleRad = finiteOr(d[15], 0);
     d[20] = Math.cos(inertialAngleRad);
     d[21] = Math.sin(inertialAngleRad);
     d[22] = 1 / Math.max(this.#overviewWidth, 1);
@@ -464,18 +479,28 @@ export class SkyPass implements RenderPass {
     const localLight = this.#localLight;
     lightAtInto(ring, absS(ctx.view), camUClamped, timeS, localLight);
 
-    const lightKind = fb[0] ?? 0;
-    const rawAlpha = fb[1] ?? 0;
-    const starAlpha = Math.max(rawAlpha > 0 ? rawAlpha : ring.star.angularRadiusRad, 1e-5);
+    const lightKind = finiteOr(fb[0], 0);
+    const rawAlpha = finiteNonNeg(fb[1], 0);
+    const fallbackAlpha = finiteNonNeg(ring.star.angularRadiusRad, 0.00465);
+    const starAlpha = Math.max(rawAlpha > 0 ? rawAlpha : fallbackAlpha, 1e-5);
     const rawCol = ring.star.colorRGB;
-    const colMag2 = rawCol[0] * rawCol[0] + rawCol[1] * rawCol[1] + rawCol[2] * rawCol[2];
-    const starR = colMag2 > 1e-6 ? rawCol[0] : 1.0;
-    const starG = colMag2 > 1e-6 ? rawCol[1] : 0.92;
-    const starB = colMag2 > 1e-6 ? rawCol[2] : 0.85;
+    const cR = finiteNonNeg(rawCol[0], 0);
+    const cG = finiteNonNeg(rawCol[1], 0);
+    const cB = finiteNonNeg(rawCol[2], 0);
+    const colMag = Math.hypot(cR, cG, cB);
+    const validStarCol = Number.isFinite(colMag) && colMag > 1e-3 && colMag < 1e12;
+    const starR = validStarCol ? cR : 1.0;
+    const starG = validStarCol ? cG : 0.92;
+    const starB = validStarCol ? cB : 0.85;
 
-    const camSNorm = d[0] ?? 0;
-    const rc = d[2] ?? 1;
-    const u0OverR = d[7] ?? 0;
+    const camSNorm = finiteOr(d[0], 0);
+    const rc = finiteOr(d[2], 1);
+    const u0OverR = finiteOr(d[7], 0);
+    const sunVis = clamp(finiteOr(localLight.sunVisible, 0), 0, 1);
+    const skyLight = finiteNonNeg(localLight.skyLight, 0);
+    const sunDirX = finiteOr(localLight.sunDirLocal[0], 0);
+    const sunDirY = finiteOr(localLight.sunDirLocal[1], 0);
+    const sunDirZ = finiteOr(localLight.sunDirLocal[2], 1);
 
     let starAxisX = 0;
     let starAxisY = 0;
@@ -497,33 +522,32 @@ export class SkyPass implements RenderPass {
       starAxisZ = sz * invD;
       effAlpha = clamp(starAlpha / Math.max(starDist, 0.05), 1e-5, 0.45);
       coneEdge = Math.max(effAlpha * 130, 0.08);
-      const eclipseAmt = 1 - localLight.sunVisible;
-      const penumbra = 4 * localLight.sunVisible * eclipseAmt;
+      const eclipseAmt = 1 - sunVis;
+      const penumbra = 4 * sunVis * eclipseAmt;
       auxY = eclipseAmt;
       auxZ = penumbra;
       warmth = penumbra * 0.75;
     } else if (lightKind < 1.5) {
-      const sd = localLight.sunDirLocal;
-      const invD = 1 / Math.max(Math.hypot(sd[0], sd[1], sd[2]), 1e-5);
-      starAxisX = sd[0] * invD;
-      starAxisY = sd[1] * invD;
-      starAxisZ = sd[2] * invD;
+      const invD = 1 / Math.max(Math.hypot(sunDirX, sunDirY, sunDirZ), 1e-5);
+      starAxisX = sunDirX * invD;
+      starAxisY = sunDirY * invD;
+      starAxisZ = sunDirZ * invD;
       const sunUp = smoothstep(-0.04, 0.06, starAxisZ);
       const lowWarm = 1 - smoothstep(0, 0.3, starAxisZ);
       warmth = lowWarm * smoothstep(-0.18, 0.04, starAxisZ);
       coneEdge = Math.max(starAlpha * 18, 0.08);
       auxY = sunUp;
-      auxZ = Math.max(localLight.sunVisible, 0.18 * sunUp);
+      auxZ = Math.max(sunVis, 0.18 * sunUp);
       auxW = lowWarm;
     } else {
-      const artKind = fb[4] ?? 0;
-      const dayPhase = fb[5] ?? 0;
-      const q = Math.max(fb[7] ?? 0, 0);
-      const globalFlicker = fb[8] ?? 1;
-      const segCountF = Math.max(fb[9] ?? 1, 1);
-      const deadMaskF = fb[10] ?? 0;
-      const dimMaskF = fb[11] ?? 0;
-      const dimGain = fb[12] ?? 1;
+      const artKind = finiteOr(fb[4], 0);
+      const dayPhase = finiteOr(fb[5], 0);
+      const q = finiteNonNeg(fb[7], 0);
+      const globalFlicker = finiteOr(fb[8], 1);
+      const segCountF = Math.max(finiteOr(fb[9], 1), 1);
+      const deadMaskF = finiteNonNeg(fb[10], 0);
+      const dimMaskF = finiteNonNeg(fb[11], 0);
+      const dimGain = finiteOr(fb[12], 1);
       if (artKind < 0.5) {
         const cycle = smoothstep(-0.35, 0.45, -Math.cos(TWO_PI * dayPhase));
         const masterBright = clamp(cycle * globalFlicker, 0, 1);
@@ -561,43 +585,43 @@ export class SkyPass implements RenderPass {
       }
     }
 
-    d[24] = localLight.sunDirLocal[0];
-    d[25] = localLight.sunDirLocal[1];
-    d[26] = localLight.sunDirLocal[2];
-    d[27] = localLight.sunVisible;
-    d[28] = Math.max(0, localLight.skyLight);
+    d[24] = sunDirX;
+    d[25] = sunDirY;
+    d[26] = sunDirZ;
+    d[27] = sunVis;
+    d[28] = skyLight;
     d[29] = clamp(warmth, 0, 1);
     d[30] = lightKind;
     d[31] = starAlpha;
-    d[32] = starAxisX;
-    d[33] = starAxisY;
-    d[34] = starAxisZ;
-    d[35] = starDist;
+    d[32] = finiteOr(starAxisX, 0);
+    d[33] = finiteOr(starAxisY, 0);
+    d[34] = finiteOr(starAxisZ, 1);
+    d[35] = finiteOr(starDist, 1);
     d[36] = starR;
     d[37] = starG;
     d[38] = starB;
-    d[39] = coneEdge;
-    d[40] = effAlpha;
-    d[41] = auxY;
-    d[42] = auxZ;
-    d[43] = auxW;
+    d[39] = finiteOr(coneEdge, 0.08);
+    d[40] = finiteOr(effAlpha, starAlpha);
+    d[41] = finiteOr(auxY, 0);
+    d[42] = finiteOr(auxZ, 0);
+    d[43] = finiteOr(auxW, 0);
 
-    for (let i = 0; i < 16; i++) d[44 + i] = fb[i] ?? 0;
+    for (let i = 0; i < 16; i++) d[44 + i] = finiteOr(fb[i], 0);
 
     // Precomputed per-frame atmosphere & glare constants matching SKY_ATMOS_WGSL (zero per-pixel work).
-    const tintR = ring.atmosphere.tintRGB[0];
-    const tintG = ring.atmosphere.tintRGB[1];
-    const tintB = ring.atmosphere.tintRGB[2];
+    const tintR = finiteNonNeg(ring.atmosphere.tintRGB[0], 0);
+    const tintG = finiteNonNeg(ring.atmosphere.tintRGB[1], 0);
+    const tintB = finiteNonNeg(ring.atmosphere.tintRGB[2], 0);
     const zenR = tintR * 0.78;
     const zenG = tintG * 0.86;
     const zenB = tintB * 0.94;
     const horR = 0.72 * 0.75 + tintR * 0.25;
     const horG = 0.82 * 0.75 + tintG * 0.25;
     const horB = 0.96 * 0.75 + tintB * 0.25;
-    const airOverR = d[9] ?? 0;
+    const airOverR = finiteNonNeg(d[9], 0);
     const tauPerR = airOverR > 0 && verticalTau > 0 ? verticalTau / airOverR : 0;
     const clampedWarmth = clamp(warmth, 0, 1);
-    const skyLightScale = Math.max(0, localLight.skyLight) * 1.45;
+    const skyLightScale = skyLight * 1.45;
     const cosConeEdge = Math.cos(Math.min(Math.PI, coneEdge + 0.06));
     const coreAlpha = lightKind < 0.5 ? effAlpha : lightKind < 1.5 ? starAlpha : effAlpha;
     const coreCoeff = lightKind < 0.5 ? 24 : lightKind < 1.5 ? 28 : 24;
@@ -606,7 +630,7 @@ export class SkyPass implements RenderPass {
     d[60] = zenR;
     d[61] = zenG;
     d[62] = zenB;
-    d[63] = tauPerR;
+    d[63] = finiteNonNeg(tauPerR, 0);
     d[64] = horR - zenR;
     d[65] = horG - zenG;
     d[66] = horB - zenB;
@@ -618,7 +642,7 @@ export class SkyPass implements RenderPass {
     d[72] = tintR * 0.008;
     d[73] = tintG * 0.011;
     d[74] = tintB * 0.016;
-    d[75] = invStarCoreDenom;
+    d[75] = finiteNonNeg(invStarCoreDenom, 1);
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
 
@@ -633,10 +657,13 @@ export class SkyPass implements RenderPass {
     this.#color.view = ctx.colorView;
     this.#depth.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(3);
-    pass.end();
+    try {
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(3);
+    } finally {
+      pass.end();
+    }
 
     if (!this.#firstFrameEmitted) {
       this.#firstFrameEmitted = true;
