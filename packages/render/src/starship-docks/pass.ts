@@ -89,7 +89,8 @@ export class StarshipDocksPass implements RenderPass {
   #destroyed = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
-  #pipeline: GPURenderPipeline | null = null;
+  #pipelineDither: GPURenderPipeline | null = null;
+  #pipelineNoDither: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -99,6 +100,7 @@ export class StarshipDocksPass implements RenderPass {
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #usesShaderF16 = false;
+  #lastEarlyZNoDither = false;
 
   #enabled = true;
   #reducedMotion = false;
@@ -133,6 +135,11 @@ export class StarshipDocksPass implements RenderPass {
   /** Whether the initialized render pipeline uses `shader-f16` packed varyings. */
   get usesShaderF16(): boolean {
     return this.#usesShaderF16;
+  }
+
+  /** Whether the last draw selected the Early-Z `SD_ALLOW_DITHER=false` specialization pipeline. */
+  get lastEarlyZNoDither(): boolean {
+    return this.#lastEarlyZNoDither;
   }
 
   /** Enables or disables starship dock rendering (0-draw fast-skip when disabled). */
@@ -240,10 +247,26 @@ export class StarshipDocksPass implements RenderPass {
         },
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+      const createPipe = (label: string, allowDither: boolean): Promise<GPURenderPipeline> => {
+        const desc: GPURenderPipelineDescriptor = {
+          ...pipelineDesc,
+          label,
+          fragment: {
+            module,
+            entryPoint: 'fsStarshipDock',
+            constants: { SD_ALLOW_DITHER: allowDither ? 1 : 0 },
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
+      };
+
+      const [pipelineDither, pipelineNoDither] = await Promise.all([
+        createPipe('starship-docks:dither', true),
+        createPipe('starship-docks:no-dither', false),
+      ]);
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -284,7 +307,8 @@ export class StarshipDocksPass implements RenderPass {
       }
 
       this.#device = device;
-      this.#pipeline = pipeline;
+      this.#pipelineDither = pipelineDither;
+      this.#pipelineNoDither = pipelineNoDither;
       this.#layout = layout;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
@@ -317,6 +341,7 @@ export class StarshipDocksPass implements RenderPass {
     this.stats.lastApproachingCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.#lastEarlyZNoDither = false;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'disabled';
@@ -326,14 +351,16 @@ export class StarshipDocksPass implements RenderPass {
     if (
       this.#destroyed ||
       !this.#device ||
-      !this.#pipeline ||
+      !this.#pipelineDither ||
+      !this.#pipelineNoDither ||
       !this.#layout ||
       !this.#vertexBuffer ||
       !this.#indexBuffer ||
       this.#indexCount <= 0 ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx.frameUniforms
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
@@ -431,6 +458,16 @@ export class StarshipDocksPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
+    let needsDither = false;
+    const instances = this.#scratch.instances;
+    for (let i = 0; i < visible; i++) {
+      if ((instances[i * STARSHIP_DOCK_INSTANCE_FLOATS + 6] ?? 1) < 0.995) {
+        needsDither = true;
+        break;
+      }
+    }
+    const pipeline = needsDither ? this.#pipelineDither : this.#pipelineNoDither;
+
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
     const coalesced = Boolean(
@@ -451,9 +488,16 @@ export class StarshipDocksPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
-      pass.setPipeline(this.#pipeline);
+      pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setVertexBuffer(0, this.#vertexBuffer);
       pass.setIndexBuffer(this.#indexBuffer, 'uint32');
@@ -474,18 +518,21 @@ export class StarshipDocksPass implements RenderPass {
     this.stats.lastDrawCalls = 1;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
+    this.#lastEarlyZNoDither = !needsDither;
   }
 
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
     this.#device = null;
-    this.#pipeline = null;
+    this.#pipelineDither = null;
+    this.#pipelineNoDither = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#indexCount = 0;
     this.#usesShaderF16 = false;
+    this.#lastEarlyZNoDither = false;
 
     try {
       this.#vertexBuffer?.destroy();

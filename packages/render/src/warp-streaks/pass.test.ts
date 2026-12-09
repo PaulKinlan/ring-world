@@ -81,6 +81,7 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
 
     for (const wgsl of [f32Wgsl, f16Wgsl]) {
       expect(wgsl).toContain('WS_HARD_EXCLUSION_R');
+      expect(wgsl).toContain('smoothstep(wsf16(0.0), wsf16(1.0), crossH)');
       expect(wgsl).not.toMatch(/\bpow\s*\(/);
       expect(wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       expect(wgsl).not.toMatch(/\b(workgroupBarrier|storageBarrier)\b/);
@@ -290,13 +291,17 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
     expect(pass.lastDrawCalls).toBe(0);
     pass.setReducedMotion(false);
 
-    // Standalone fallback calls end() in finally even if draw() throws.
+    // 5. Standalone fallback calls applySharedColorViewport & end() in finally even if draw() throws.
     let standaloneEnds = 0;
+    const standaloneVp = vi.fn();
+    const standaloneScissor = vi.fn();
     const throwCtx = {
       ...baseCtx,
       sharedColorPass: undefined,
       encoder: {
         beginRenderPass: vi.fn(() => ({
+          setViewport: standaloneVp,
+          setScissorRect: standaloneScissor,
           setPipeline: vi.fn(),
           setBindGroup: vi.fn(),
           draw: vi.fn(() => {
@@ -311,6 +316,8 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
     expect(() =>
       pass.encode(throwCtx as unknown as Parameters<WarpStreaksPass['encode']>[0]),
     ).toThrow('draw fail');
+    expect(standaloneVp).toHaveBeenCalledWith(0, 0, 96, 54, 0, 1);
+    expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 96, 54);
     expect(standaloneEnds).toBe(1);
 
     // Idempotent destroy destroys uniform buffer once.

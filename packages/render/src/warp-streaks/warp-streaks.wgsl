@@ -115,11 +115,14 @@ fn vsWarpStreaks(
 
 @fragment
 fn fsWarpStreaks(in: VOut) -> @location(0) vec4<f32> {
-  let cross = abs(f32(in.uv.x));
-  let along = clamp(f32(in.uv.y), 0.0, 1.0);
-  let core = wsf16(1.0 - smoothstep(0.0, 0.42, cross));
-  let halo = wsf16(1.0 - smoothstep(0.0, 1.0, cross));
-  let taper = wsf16(smoothstep(0.0, 0.24, along) * (1.0 - smoothstep(0.76, 1.0, along)));
+  // Keep narrow inner-core cutoff exact in f32 while executing halo, longitudinal taper & blend in native f16.
+  let crossH = abs(in.uv.x);
+  let along = clamp(in.uv.y, wsf16(0.0), wsf16(1.0));
+  let core = wsf16(1.0 - smoothstep(0.0, 0.42, f32(crossH)));
+  let halo = wsf16(1.0) - smoothstep(wsf16(0.0), wsf16(1.0), crossH);
+  let taper =
+    smoothstep(wsf16(0.0), wsf16(0.24), along) *
+    (wsf16(1.0) - smoothstep(wsf16(0.76), wsf16(1.0), along));
   let profile = (core * core * wsf16(1.30) + halo * wsf16(0.35)) * taper;
   return vec4<f32>(vec3<f32>(in.colorGain * profile), 0.0);
 }

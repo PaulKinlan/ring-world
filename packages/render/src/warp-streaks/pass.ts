@@ -356,6 +356,13 @@ export class WarpStreaksPass implements RenderPass {
       } else {
         this.#colorAttachment.view = ctx.colorView;
         rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          rp,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         rp.setPipeline(pipeline);
       }
 

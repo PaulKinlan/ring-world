@@ -229,6 +229,13 @@ describe('StarshipDocksPass (WebGPU, ?flags=starship-docks)', () => {
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(diffPixels(bareShot, shotT0, 4)).toBeGreaterThan(80);
 
+    // Tightening draw distance so all visible docks have distFade >= 0.995 engages Early-Z SD_ALLOW_DITHER=false.
+    pass.setDrawDistanceM(550);
+    const noDitherShot = (await captureFrame(r)).rgba;
+    expect(pass.lastEarlyZNoDither).toBe(true);
+    expect(diffPixels(bareShot, noDitherShot, 4)).toBeGreaterThan(80);
+    pass.setDrawDistanceM(2_600);
+
     // 3. Advancing time pulses holographic funnel & strobes; reducedMotion freezes exact 0 pixels.
     view.set({ timeS: 0.55 }, true);
     const shotT1 = (await captureFrame(r)).rgba;

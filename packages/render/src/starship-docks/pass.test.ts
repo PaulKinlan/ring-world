@@ -52,31 +52,62 @@ function cylinderRing(): RingSpec {
 }
 
 function makeFakeDevice(opts?: { hasF16?: boolean; throwOnBufferIndex?: number }) {
-  const draws: Array<{ indexCount: number; instanceCount: number }> = [];
+  const draws: Array<{
+    indexCount: number;
+    instanceCount: number;
+    pipelineLabel?: string;
+    viewportWidth?: number;
+  }> = [];
   let beginPassCount = 0;
   let createdBuffers = 0;
   let destroyedBuffers = 0;
+  const pipelineDescs: Array<{ label?: string; allowDither?: unknown }> = [];
 
-  const makePassEncoder = () => ({
-    setPipeline() {},
-    setBindGroup() {},
-    setVertexBuffer() {},
-    setIndexBuffer() {},
-    setViewport() {},
-    setScissorRect() {},
-    drawIndexed(indexCount: number, instanceCount: number) {
-      draws.push({ indexCount, instanceCount });
-    },
-    end() {},
-  });
+  const makePassEncoder = () => {
+    let activeLabel: string | undefined;
+    let vpWidth: number | undefined;
+    return {
+      setPipeline(p: { label?: string }) {
+        activeLabel = p?.label;
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      setViewport(_x: number, _y: number, w: number) {
+        vpWidth = w;
+      },
+      setScissorRect() {},
+      drawIndexed(indexCount: number, instanceCount: number) {
+        draws.push({
+          indexCount,
+          instanceCount,
+          pipelineLabel: activeLabel,
+          viewportWidth: vpWidth,
+        });
+      },
+      end() {},
+    };
+  };
 
   const device = {
     features: { has: (f: string) => Boolean(opts?.hasF16 && f === 'shader-f16') },
     createShaderModule: () => ({}),
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
-    createRenderPipeline: () => ({}),
-    createRenderPipelineAsync: async () => ({}),
+    createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push({
+        label: desc.label,
+        allowDither: desc.fragment?.constants?.SD_ALLOW_DITHER,
+      });
+      return { label: desc.label };
+    },
+    createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push({
+        label: desc.label,
+        allowDither: desc.fragment?.constants?.SD_ALLOW_DITHER,
+      });
+      return { label: desc.label };
+    },
     createBuffer: (desc: GPUBufferDescriptor) => {
       createdBuffers++;
       if (opts?.throwOnBufferIndex !== undefined && createdBuffers === opts.throwOnBufferIndex) {
@@ -104,6 +135,7 @@ function makeFakeDevice(opts?: { hasF16?: boolean; throwOnBufferIndex?: number }
     device,
     encoder,
     draws,
+    pipelineDescs,
     makePassEncoder,
     get beginPassCount() {
       return beginPassCount;
@@ -348,11 +380,14 @@ describe('StarshipDocksPass (Node)', () => {
     const f32Wgsl = STARSHIP_DOCKS_SHADER_WGSL;
     const f16Wgsl = buildStarshipDocksShaderWgsl(true);
 
+    expect(f32Wgsl).toContain('override SD_ALLOW_DITHER: bool = true;');
+    expect(f16Wgsl).toContain('override SD_ALLOW_DITHER: bool = true;');
     expect(f32Wgsl).toContain('alias sd_f16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('alias sd_f16 = f16;');
     expect(f32Wgsl).not.toMatch(/radiusM\s*\*\s*distFade/);
     expect(f32Wgsl).toContain('sdIgnDither(in.clipPos.xy) > distFade');
+    expect(f32Wgsl).toContain('if (SD_ALLOW_DITHER)');
     expect(f32Wgsl).toContain('motionScale');
 
     const bodyStart = f32Wgsl.indexOf('fn sdIgnDither');
@@ -381,7 +416,7 @@ describe('StarshipDocksPass (Node)', () => {
       expect(oomFake.destroyedBuffers).toBe(2);
 
       // 2. #initToken preemption aborts cleanly before creating buffers.
-      let resolvePipe!: (p: GPURenderPipeline) => void;
+      const resolvePipes: Array<(p: GPURenderPipeline) => void> = [];
       const slowFake = makeFakeDevice();
       (
         slowFake.device as unknown as {
@@ -389,12 +424,12 @@ describe('StarshipDocksPass (Node)', () => {
         }
       ).createRenderPipelineAsync = () =>
         new Promise((r) => {
-          resolvePipe = r;
+          resolvePipes.push(r);
         });
       const preemptPass = new StarshipDocksPass();
       const initPromise = preemptPass.init(slowFake.device, ring);
       preemptPass.destroy();
-      resolvePipe({} as GPURenderPipeline);
+      for (const r of resolvePipes) r({} as GPURenderPipeline);
       await initPromise;
       expect(slowFake.createdBuffers).toBe(0);
 
@@ -404,6 +439,10 @@ describe('StarshipDocksPass (Node)', () => {
       pass.setGroundSampler(() => 28.0);
       await pass.init(fake.device, ring);
       expect(pass.usesShaderF16).toBe(true);
+      expect(fake.pipelineDescs).toEqual([
+        { label: 'starship-docks:dither', allowDither: 1 },
+        { label: 'starship-docks:no-dither', allowDither: 0 },
+      ]);
 
       const view = emptyViewState();
       view.s = 140;
@@ -424,6 +463,10 @@ describe('StarshipDocksPass (Node)', () => {
         quality: 'high',
         width: 1920,
         height: 1080,
+        targets: {
+          internalWidth: 1280,
+          internalHeight: 720,
+        } as unknown as HifiFrameContext['targets'],
         sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: false },
         prepassRan: false,
       };
@@ -432,8 +475,18 @@ describe('StarshipDocksPass (Node)', () => {
       expect(pass.stats.lastVisibleCount).toBeGreaterThanOrEqual(2);
       expect(pass.stats.lastDrawCalls).toBe(1);
       expect(pass.stats.lastCoalesced).toBe(true);
+      expect(pass.lastEarlyZNoDither).toBe(false);
       expect(fake.beginPassCount).toBe(0);
 
+      // Tightening range around a nearby pad triggers Early-Z `SD_ALLOW_DITHER=false` specialization.
+      pass.setDrawDistanceM(600);
+      view.fovRad = Math.PI * 0.9;
+      pass.encode(hifiCtx);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(pass.lastEarlyZNoDither).toBe(true);
+      expect(fake.draws[fake.draws.length - 1]?.pipelineLabel).toBe('starship-docks:no-dither');
+
+      pass.setDrawDistanceM(STARSHIP_DOCKS_DEFAULT_DRAW_DIST_M);
       const roCtx: HifiFrameContext = {
         ...hifiCtx,
         sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
@@ -441,6 +494,7 @@ describe('StarshipDocksPass (Node)', () => {
       pass.encode(roCtx);
       expect(pass.stats.lastCoalesced).toBe(false);
       expect(fake.beginPassCount).toBe(1);
+      expect(fake.draws[fake.draws.length - 1]?.viewportWidth).toBe(1280);
 
       // Underground camera (h = 10 < ground 28 - 12 = 16) -> 0-draw fast-skip!
       view.h = 10;

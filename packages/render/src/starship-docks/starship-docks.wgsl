@@ -13,6 +13,10 @@
 // - Zero scale shrinking across 2.6 km range (smooth IGN screen-door dither fade in outer 20%);
 //   zero `pow()`, zero `dpdx`/`dpdy`/`fwidth`, zero barriers.
 
+// Pipeline specialization override: `false` disables fragment `discard` when all visible docks
+// have `distFade >= 0.995` so Apple Metal TBDR Early-Z & HSR run at full speed (`maxAbs = 0`).
+override SD_ALLOW_DITHER: bool = true;
+
 struct StarshipDocksParams {
   // x: animTimeS (wrapped [0, 1024)), y: motionScale (0 when reducedMotion, 1 otherwise),
   // z: drawDistanceM, w: reserved
@@ -187,9 +191,9 @@ fn vsStarshipDock(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
 @fragment
 fn fsStarshipDock(in: VOut) -> @location(0) vec4<f32> {
-  let distFade = f32(in.normFade.w);
-  if (distFade < 0.995) {
-    if (sdIgnDither(in.clipPos.xy) > distFade) {
+  if (SD_ALLOW_DITHER) {
+    let distFade = f32(in.normFade.w);
+    if (distFade < 0.995 && sdIgnDither(in.clipPos.xy) > distFade) {
       discard;
     }
   }
