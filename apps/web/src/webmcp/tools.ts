@@ -37,6 +37,11 @@ import {
 import { buildWebMcpWorldCatalog, describeWebMcpHabitat } from './habitat.ts';
 import { buildWebMcpDetailedWorldCatalog, planWebMcpHabitatNavigation } from './navigation-v4.ts';
 import { planWebMcpRoute, type WebMcpPlanRouteTarget } from './route-planner.ts';
+import {
+  planWebMcpScenicCircuit,
+  WEBMCP_MAX_CIRCUIT_STOPS,
+  WEBMCP_MIN_CIRCUIT_STOPS,
+} from './scenic-circuit.ts';
 import { planAutopilotTrajectory, type ShadowWorldCache } from './shadow-world.ts';
 import { buildWebMcpEnvironmentTelemetry, previewWebMcpWorldGenerator } from './telemetry.ts';
 import {
@@ -1014,6 +1019,108 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
               : undefined,
           );
           return okResult(brief);
+        }),
+    },
+    {
+      name: 'arcward_plan_scenic_circuit',
+      title: 'Plan Scenic Expedition Circuit & Optionally Launch Stop 1',
+      description:
+        "Deterministically builds a wrap-safe multi-waypoint scenic circuit (3..6 stops) on the live loaded Ringworld or O'Neill cylinder (all 18+ built-in generators), guaranteeing Option B land-strip targeting (normalizing even 6 & odd 3 bands -> 3L+3W), ocean-surface floor & <= 0.85 R cylinder ceiling clamping, leg distances, total km, and share URL. Pass startNow: true to smoothly orient and jump to Stop 1.",
+      annotations: { readOnlyHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          stops: {
+            type: 'integer',
+            minimum: WEBMCP_MIN_CIRCUIT_STOPS,
+            maximum: WEBMCP_MAX_CIRCUIT_STOPS,
+          },
+          mode: { type: 'string', enum: ['fly', 'soar', 'walk'] },
+          loop: { type: 'boolean' },
+          startNow: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      execute: (args) =>
+        runTool('arcward_plan_scenic_circuit', () => {
+          const spec = rt.app?.spec;
+          if (!spec) return errResult('Ringworld is not initialized yet.');
+          const safeArgs = args && typeof args === 'object' ? args : {};
+
+          const stops = readFiniteNumber(safeArgs, 'stops');
+          if (
+            stops !== undefined &&
+            (!Number.isSafeInteger(stops) ||
+              stops < WEBMCP_MIN_CIRCUIT_STOPS ||
+              stops > WEBMCP_MAX_CIRCUIT_STOPS)
+          ) {
+            return errResult(
+              `stops must be an integer between ${WEBMCP_MIN_CIRCUIT_STOPS} and ${WEBMCP_MAX_CIRCUIT_STOPS}.`,
+            );
+          }
+
+          const rawMode = safeArgs.mode;
+          if (
+            rawMode !== undefined &&
+            rawMode !== 'fly' &&
+            rawMode !== 'soar' &&
+            rawMode !== 'walk'
+          ) {
+            return errResult(
+              `Unsupported mode "${String(rawMode)}". Expected "fly", "soar", or "walk".`,
+            );
+          }
+
+          const rawLoop = safeArgs.loop;
+          if (rawLoop !== undefined && typeof rawLoop !== 'boolean') {
+            return errResult('loop must be a boolean.');
+          }
+          const rawStartNow = safeArgs.startNow;
+          if (rawStartNow !== undefined && typeof rawStartNow !== 'boolean') {
+            return errResult('startNow must be a boolean.');
+          }
+          const startNow = rawStartNow === true;
+
+          if (!startNow) {
+            const limited = guardObserveRate('arcward_plan_scenic_circuit');
+            if (limited) return limited;
+          }
+
+          const synced = rt.shadow.sync(rt.app);
+          const ringKey = rt.app?.address?.ring ?? spec.name;
+          const outcome = planWebMcpScenicCircuit(
+            spec,
+            ringKey,
+            {
+              ...(stops !== undefined ? { stops } : {}),
+              ...(rawMode !== undefined ? { mode: rawMode } : {}),
+              ...(rawLoop !== undefined ? { loop: rawLoop } : {}),
+              startNow,
+            },
+            synced
+              ? (ts0, localS, targetU) => heightAt(synced.ctx, ts0, localS, targetU)
+              : undefined,
+          );
+          if (!outcome.ok) return errResult(outcome.error);
+
+          if (startNow) {
+            const sim = rt.app?.sim;
+            if (!sim) return errResult('Sim channel is not initialized yet.');
+            const stop1 = outcome.planned.response.waypoints[0];
+            if (stop1) {
+              abortActiveMove();
+              const simMode = outcome.planned.response.mode === 'walk' ? 'walk' : 'fly';
+              sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: simMode });
+              sim.send({
+                v: PROTOCOL_VERSION,
+                type: 'teleport',
+                pos: stop1.pos,
+                look: [outcome.planned.startLook[0], outcome.planned.startLook[1]],
+              });
+            }
+          }
+
+          return okResult(outcome.planned.response);
         }),
     },
   ];

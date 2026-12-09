@@ -11,7 +11,9 @@ import {
   type SubmitEditClientResult,
 } from './client.ts';
 import {
+  buildSharedEditsSummaryText,
   classifySharedEditAuthor,
+  classifySharedEditCategory,
   filterSharedEditEntries,
   isSharedEditsCleanViewActive,
   isSharedWorldPathname,
@@ -20,6 +22,7 @@ import {
   SHARED_EDITS_STATUS_EVENT,
   SHARED_EDITS_TOGGLE_KEY,
   type SharedEditActivityFilter,
+  type SharedEditCategoryFilter,
   type SharedEditDeltaEventDetail,
   type SharedEditOpInput,
   type SharedEditsStatus,
@@ -45,9 +48,11 @@ export const SHARED_EDITS_HUD_CSS = `
   color: #f1f5f9;
   pointer-events: auto;
 }
-body:has(.aw-oneill-pill:not([hidden])) .aw-se-root,
-body:has(.aw-first-light:not([hidden])) .aw-se-root {
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) .aw-se-root {
   top: 108px;
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-se-root {
+  top: 152px;
 }
 .aw-clean .aw-se-root,
 body:has(.aw-ui.aw-clean) .aw-se-root {
@@ -79,8 +84,10 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   outline-offset: 2px;
 }
 .aw-se-drawer {
-  width: 304px;
+  width: 316px;
   max-width: calc(100vw - 28px);
+  max-height: calc(100vh - 200px);
+  overflow-y: auto;
   border-radius: 12px;
   border: 1px solid rgba(148, 163, 184, 0.4);
   background: rgba(12, 18, 26, 0.94);
@@ -145,6 +152,55 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
 .aw-se-btn[aria-pressed="true"] {
   background: rgba(14, 116, 144, 0.92);
   border-color: #7dd3fc;
+}
+.aw-se-copy-btn {
+  background: #075985;
+  border-color: #7dd3fc;
+  color: #f8fafc;
+}
+.aw-se-copy-btn:hover {
+  background: #0369a1;
+  border-color: #bae6fd;
+}
+.aw-se-copy-status {
+  font-size: 11px;
+  color: #bae6fd;
+  min-height: 15px;
+  line-height: 1.35;
+}
+.aw-se-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.aw-se-search {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: #0b1424;
+  color: #f8fafc;
+  font: inherit;
+  font-size: 12px;
+}
+.aw-se-search::placeholder {
+  color: #94a3b8;
+}
+.aw-se-search:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+.aw-se-search-clear[hidden],
+.aw-se-empty[hidden] {
+  display: none;
+}
+.aw-se-empty {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #cbd5e1;
 }
 .aw-se-filters {
   display: flex;
@@ -227,6 +283,7 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
 @media (prefers-reduced-motion: reduce) {
   .aw-se-pill,
   .aw-se-btn,
+  .aw-se-copy-btn,
   .aw-se-filter-btn {
     transition: none;
   }
@@ -235,10 +292,22 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   .aw-se-pill,
   .aw-se-drawer,
   .aw-se-btn,
+  .aw-se-copy-btn,
   .aw-se-filter-btn,
   .aw-se-author-badge {
     forced-color-adjust: auto;
     border: 1px solid CanvasText;
+  }
+  .aw-se-search {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
+  }
+  .aw-se-filter-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 `;
@@ -299,6 +368,12 @@ export interface SharedEditsController {
   toggleOpen(): boolean;
   getFilter(): SharedEditActivityFilter;
   setFilter(filter: SharedEditActivityFilter): void;
+  getCategoryFilter(): SharedEditCategoryFilter;
+  setCategoryFilter(category: SharedEditCategoryFilter): void;
+  getSearchQuery(): string;
+  setSearchQuery(query: string): void;
+  getSummaryText(): string;
+  copySummary(): Promise<boolean>;
   submitEdit(input: SharedEditOpInput): SubmitEditClientResult;
   status(): SharedEditsStatus;
   stop(): void;
@@ -313,6 +388,7 @@ export interface AttachSharedEditsOptions {
   readonly fetchFn?: typeof fetch;
   readonly now?: () => number;
   readonly pollIntervalMs?: number;
+  readonly copyText?: (text: string) => Promise<void> | void;
   readonly mountHud?: boolean;
 }
 
@@ -337,15 +413,22 @@ export function attachSharedEdits(
   let stopped = false;
   let drawerOpen = false;
   let activeFilter: SharedEditActivityFilter = 'all';
+  let activeCategory: SharedEditCategoryFilter = 'all';
+  let searchQuery = '';
 
   let pillBtn: HTMLButtonElement | null = null;
   let drawerEl: HTMLDivElement | null = null;
   let modeMetaEl: HTMLDivElement | null = null;
   let countsEl: HTMLDivElement | null = null;
   let noticeEl: HTMLDivElement | null = null;
+  let copyStatusEl: HTMLDivElement | null = null;
+  let searchInputEl: HTMLInputElement | null = null;
+  let searchClearBtn: HTMLButtonElement | null = null;
+  let emptyEl: HTMLParagraphElement | null = null;
   let filterCountEl: HTMLDivElement | null = null;
   let feedEl: HTMLDivElement | null = null;
   let filterButtons: Map<SharedEditActivityFilter, HTMLButtonElement> = new Map();
+  let categoryButtons: Map<SharedEditCategoryFilter, HTMLButtonElement> = new Map();
   let hideAgentsBtn: HTMLButtonElement | null = null;
   let rootEl: HTMLDivElement | null = null;
   let releaseStyle: (() => void) | null = null;
@@ -372,6 +455,19 @@ export function attachSharedEdits(
     for (const [key, btn] of filterButtons) {
       btn.setAttribute('aria-pressed', String(activeFilter === key));
     }
+    for (const [cat, btn] of categoryButtons) {
+      btn.setAttribute('aria-pressed', String(activeCategory === cat));
+    }
+    if (
+      searchInputEl &&
+      doc.activeElement !== searchInputEl &&
+      searchInputEl.value !== searchQuery
+    ) {
+      searchInputEl.value = searchQuery;
+    }
+    if (searchClearBtn) {
+      searchClearBtn.hidden = searchQuery.trim().length === 0;
+    }
     const allOps = client.activeOps();
     let agentTotal = 0;
     let humanTotal = 0;
@@ -379,21 +475,34 @@ export function attachSharedEdits(
       if (classifySharedEditAuthor(op.authorId, op.authorKind).kind === 'agent') agentTotal += 1;
       else humanTotal += 1;
     }
-    const visible = filterSharedEditEntries(allOps, activeFilter);
+    const visible = filterSharedEditEntries(allOps, activeFilter, activeCategory, searchQuery);
     const filterTag =
       activeFilter === 'agent' ? 'AI Agents' : activeFilter === 'human' ? 'Humans' : 'All';
+    const catTag =
+      activeCategory === 'pins'
+        ? ' · Pins'
+        : activeCategory === 'notes'
+          ? ' · Notes'
+          : activeCategory === 'routes'
+            ? ' · Routes'
+            : '';
     filterCountEl.textContent =
       visible.length > 0
-        ? `Showing ${visible.length} (${filterTag}) · ${agentTotal} AI · ${humanTotal} Explorer`
-        : `No matching ${filterTag.toLowerCase()} edits (${agentTotal} AI · ${humanTotal} Explorer)`;
+        ? `Showing ${visible.length} (${filterTag}${catTag}) · ${agentTotal} AI · ${humanTotal} Explorer`
+        : `No matching ${filterTag.toLowerCase()}${catTag.toLowerCase()} edits (${agentTotal} AI · ${humanTotal} Explorer)`;
+    if (emptyEl) {
+      emptyEl.hidden = visible.length > 0;
+    }
 
     clearElementChildren(feedEl);
     const slice = visible.slice(0, MAX_FEED_ITEMS);
     for (const op of slice) {
       const attr = classifySharedEditAuthor(op.authorId, op.authorKind);
+      const cat = classifySharedEditCategory(op);
       const row = doc.createElement('div');
       row.className = 'aw-se-feed-item';
       row.setAttribute('data-author-kind', attr.kind);
+      row.setAttribute('data-edit-category', cat);
 
       const badge = doc.createElement('span');
       badge.className =
@@ -477,6 +586,74 @@ export function attachSharedEdits(
     if (stopped) return;
     activeFilter = next === 'agent' || next === 'human' ? next : 'all';
     renderActivityFeed();
+  };
+
+  const setCategoryFilter = (next: SharedEditCategoryFilter): void => {
+    if (stopped) return;
+    activeCategory = next === 'pins' || next === 'notes' || next === 'routes' ? next : 'all';
+    renderActivityFeed();
+  };
+
+  const setSearchQuery = (next: string): void => {
+    if (stopped) return;
+    searchQuery = typeof next === 'string' ? next : '';
+    renderActivityFeed();
+  };
+
+  const getSummaryText = (): string =>
+    buildSharedEditsSummaryText(client.status(), client.activeOps(), {
+      authorFilter: activeFilter,
+      categoryFilter: activeCategory,
+      query: searchQuery,
+    });
+
+  const copySummary = async (): Promise<boolean> => {
+    if (stopped) return false;
+    const text = getSummaryText();
+    const setStatus = (msg: string) => {
+      if (!stopped && copyStatusEl) copyStatusEl.textContent = msg;
+    };
+    if (typeof opts.copyText === 'function') {
+      try {
+        await opts.copyText(text);
+        setStatus('Copied shared edits summary.');
+        return true;
+      } catch {
+        setStatus('Could not copy shared edits summary.');
+        return false;
+      }
+    }
+    const nav = win?.navigator ?? (typeof navigator !== 'undefined' ? navigator : undefined);
+    if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+      try {
+        await nav.clipboard.writeText(text);
+        setStatus('Copied shared edits summary.');
+        return true;
+      } catch {
+        // Fall through to execCommand fallback.
+      }
+    }
+    if (doc && typeof doc.createElement === 'function' && typeof doc.execCommand === 'function') {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      (doc.body ?? doc.documentElement)?.appendChild(ta);
+      try {
+        ta.select();
+        const ok = doc.execCommand('copy');
+        setStatus(ok ? 'Copied shared edits summary.' : 'Could not copy shared edits summary.');
+        return ok;
+      } catch {
+        setStatus('Could not copy shared edits summary.');
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+    setStatus('Clipboard unavailable.');
+    return false;
   };
 
   const focusPillButton = (): void => {
@@ -577,9 +754,74 @@ export function attachSharedEdits(
       void client.rollbackAuthorEdits();
     });
 
+    const copySummaryBtn = doc.createElement('button');
+    copySummaryBtn.type = 'button';
+    copySummaryBtn.className = 'aw-se-btn aw-se-copy-btn';
+    copySummaryBtn.setAttribute('data-action', 'copy-summary');
+    copySummaryBtn.textContent = 'Copy Summary';
+    copySummaryBtn.addEventListener('click', () => {
+      void copySummary();
+    });
+
     actions.appendChild(hideAgentsBtn);
     actions.appendChild(undoBtn);
     actions.appendChild(rollbackBtn);
+    actions.appendChild(copySummaryBtn);
+
+    copyStatusEl = doc.createElement('div');
+    copyStatusEl.className = 'aw-se-copy-status';
+    copyStatusEl.setAttribute('role', 'status');
+    copyStatusEl.setAttribute('aria-live', 'polite');
+    copyStatusEl.setAttribute('data-se-copy-status', '1');
+
+    const searchRow = doc.createElement('div');
+    searchRow.className = 'aw-se-search-row';
+    searchInputEl = doc.createElement('input');
+    searchInputEl.type = 'search';
+    searchInputEl.className = 'aw-se-search';
+    searchInputEl.setAttribute('role', 'searchbox');
+    searchInputEl.setAttribute('aria-label', 'Search shared edits');
+    searchInputEl.placeholder = 'Search edits, authors, parts…';
+    searchInputEl.addEventListener('input', () => {
+      setSearchQuery(searchInputEl?.value ?? '');
+    });
+    searchClearBtn = doc.createElement('button');
+    searchClearBtn.type = 'button';
+    searchClearBtn.className = 'aw-se-btn aw-se-search-clear';
+    searchClearBtn.setAttribute('data-action', 'clear-search');
+    searchClearBtn.textContent = 'Clear';
+    searchClearBtn.hidden = true;
+    searchClearBtn.addEventListener('click', () => {
+      setSearchQuery('');
+      safeCall(() => searchInputEl?.focus?.());
+    });
+    searchRow.appendChild(searchInputEl);
+    searchRow.appendChild(searchClearBtn);
+
+    const catFilters = doc.createElement('div');
+    catFilters.className = 'aw-se-filters';
+    catFilters.setAttribute('role', 'group');
+    catFilters.setAttribute('aria-label', 'Filter edits by category');
+    categoryButtons = new Map();
+    const catDefs: readonly { readonly id: SharedEditCategoryFilter; readonly label: string }[] = [
+      { id: 'all', label: 'All' },
+      { id: 'pins', label: 'Pins' },
+      { id: 'notes', label: 'Notes' },
+      { id: 'routes', label: 'Routes' },
+    ];
+    for (const def of catDefs) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-se-filter-btn';
+      btn.setAttribute('data-category', def.id);
+      btn.setAttribute('aria-pressed', String(activeCategory === def.id));
+      btn.textContent = def.label;
+      btn.addEventListener('click', () => {
+        setCategoryFilter(def.id);
+      });
+      categoryButtons.set(def.id, btn);
+      catFilters.appendChild(btn);
+    }
 
     const filters = doc.createElement('div');
     filters.className = 'aw-se-filters';
@@ -612,6 +854,12 @@ export function attachSharedEdits(
     filterCountEl.setAttribute('aria-live', 'polite');
     filterCountEl.setAttribute('data-se-filter-count', '1');
 
+    emptyEl = doc.createElement('p');
+    emptyEl.className = 'aw-se-empty';
+    emptyEl.setAttribute('data-se-empty', 'true');
+    emptyEl.textContent = 'No shared edits match your current search or filters.';
+    emptyEl.hidden = true;
+
     feedEl = doc.createElement('div');
     feedEl.className = 'aw-se-feed';
     feedEl.setAttribute('data-se-feed', '1');
@@ -621,8 +869,12 @@ export function attachSharedEdits(
     drawerEl.appendChild(countsEl);
     drawerEl.appendChild(noticeEl);
     drawerEl.appendChild(actions);
+    drawerEl.appendChild(copyStatusEl);
+    drawerEl.appendChild(searchRow);
+    drawerEl.appendChild(catFilters);
     drawerEl.appendChild(filters);
     drawerEl.appendChild(filterCountEl);
+    drawerEl.appendChild(emptyEl);
     drawerEl.appendChild(feedEl);
 
     pillBtn = doc.createElement('button');
@@ -697,12 +949,20 @@ export function attachSharedEdits(
     toggleOpen,
     getFilter: () => activeFilter,
     setFilter,
+    getCategoryFilter: () => activeCategory,
+    setCategoryFilter,
+    getSearchQuery: () => searchQuery,
+    setSearchQuery,
+    getSummaryText,
+    copySummary,
     submitEdit: (input) => client.submitEdit(input),
     status: () => client.status(),
     stop(): void {
       if (stopped) return;
       stopped = true;
       drawerOpen = false;
+      activeCategory = 'all';
+      searchQuery = '';
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.(SHARED_EDITS_OP_EVENT, onOpEvent));
@@ -714,9 +974,14 @@ export function attachSharedEdits(
       modeMetaEl = null;
       countsEl = null;
       noticeEl = null;
+      copyStatusEl = null;
+      searchInputEl = null;
+      searchClearBtn = null;
+      emptyEl = null;
       filterCountEl = null;
       feedEl = null;
       filterButtons.clear();
+      categoryButtons.clear();
       hideAgentsBtn = null;
       safeCall(releaseStyle);
       releaseStyle = null;
