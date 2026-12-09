@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { decodeSector, featureName } from './index.ts';
 import { splitSyllables } from './syllables.ts';
@@ -188,20 +189,22 @@ describe('featureName', () => {
     expect(actual).toEqual(GOLDEN_50);
   });
 
-  it('generates 1,000 names within ten times the 5 ms budget', () => {
-    // Warm JIT outside the timed batch.
-    for (let i = 0; i < 200; i++) featureName('peak', i);
+  it('generates 1,000 names within ten times the 5 ms budget', async () => {
     const budgetMs = 5;
-    const t0 = performance.now();
     let totalLen = 0;
-    for (let i = 0; i < 1000; i++) {
-      const kind = CONTRACT_KINDS[i % CONTRACT_KINDS.length] as (typeof CONTRACT_KINDS)[number];
-      totalLen += featureName(kind, i).length;
-    }
-    const elapsedMs = performance.now() - t0;
-    console.log(`featureName 1,000 names: ${elapsedMs.toFixed(2)} ms (budget ${budgetMs} ms)`);
+    const m = await measureBudget(() => {
+      let len = 0;
+      for (let i = 0; i < 1000; i++) {
+        const kind = CONTRACT_KINDS[i % CONTRACT_KINDS.length] as (typeof CONTRACT_KINDS)[number];
+        len += featureName(kind, i).length;
+      }
+      totalLen = len;
+    });
+    console.log(
+      `featureName 1,000 names: ${m.ms.toFixed(2)} ms raw, ${m.normalisedMs.toFixed(2)} ms norm (factor ${m.runnerFactor.toFixed(2)}x, budget ${budgetMs} ms)`,
+    );
     expect(totalLen).toBeGreaterThan(0);
     // Real budget is 5 ms; CI wall-clock test fails only at 10x per AGENTS.md rule 9.
-    expect(elapsedMs).toBeLessThan(budgetMs * 10);
+    expect(m.normalisedMs).toBeLessThan(budgetMs * 10);
   });
 });
