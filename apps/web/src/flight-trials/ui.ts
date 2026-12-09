@@ -10,13 +10,14 @@ import type { CoursePbRecord, TrialRunState } from './timer.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const STYLE_CSS = `
+export const FLIGHT_TRIALS_CSS = `
 .aw-trials-root {
   position: fixed;
   left: 50%;
   top: 60px;
   transform: translateX(-50%);
-  z-index: 12;
+  z-index: 22;
+  max-width: calc(100vw - 24px);
   font: 13px/1.35 system-ui, -apple-system, sans-serif;
   color: #f4f6f8;
   pointer-events: none;
@@ -24,10 +25,20 @@ const STYLE_CSS = `
   justify-items: center;
   gap: 0.45rem;
 }
+body:has(.aw-oneill-pill:not([hidden])) .aw-trials-root,
+body:has(.aw-first-light:not([hidden])) .aw-trials-root {
+  top: 108px;
+}
 html.aw-clean .aw-trials-root,
 .aw-clean .aw-trials-root,
 body:has(.aw-ui.aw-clean) .aw-trials-root {
   display: none;
+}
+@media (max-width: 640px) {
+  .aw-trials-chip {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
 }
 .aw-trials-chip,
 .aw-trials-drawer {
@@ -235,7 +246,7 @@ function makeEl<K extends keyof HTMLElementTagNameMap>(
 /** Mounts the safe-DOM Time-Trial HUD chip & drawer (createElement/createElementNS/textContent only). */
 export function createFlightTrialsUi(doc: Document, cb: FlightTrialsUiCallbacks): FlightTrialsUi {
   const styleEl = doc.createElement('style');
-  styleEl.textContent = STYLE_CSS;
+  styleEl.textContent = FLIGHT_TRIALS_CSS;
   doc.head?.appendChild(styleEl);
 
   const root = makeEl(doc, 'div', {

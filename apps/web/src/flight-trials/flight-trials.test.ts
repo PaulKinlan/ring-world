@@ -434,6 +434,10 @@ describe('flight-trials controller, SVG profile, split timing & flag lifecycle',
     expect(css).toContain('left: 50%');
     expect(css).toContain('top: 60px');
     expect(css).toContain('transform: translateX(-50%)');
+    expect(css).toContain('body:has(.aw-oneill-pill:not([hidden])) .aw-trials-root');
+    expect(css).toContain('body:has(.aw-first-light:not([hidden])) .aw-trials-root');
+    expect(css).toContain('top: 108px');
+    expect(css).not.toMatch(/\.aw-ui\s*\[hidden\]/);
     const root = doc.querySelector('.aw-trials-root');
     const drawer = doc.querySelector('.aw-trials-drawer');
     const status = doc.querySelector('.aw-trials-status');
