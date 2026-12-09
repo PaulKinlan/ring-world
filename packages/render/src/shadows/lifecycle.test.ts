@@ -7,11 +7,14 @@ import { SceneTargets } from '../frame/targets.ts';
 import { CascadeShadowPart } from './cascade-part.ts';
 import { registerShadowCaster, unregisterShadowCaster } from './casters.ts';
 import { ContactShadowPass } from './contact.ts';
+import contactBodyWgsl from './contact.wgsl?raw';
 import { CONTACT_SHADOWS_PASS_ORDER, ContactShadowsRenderPass } from './contact-pass.ts';
 import { HeightfieldPart } from './heightfield.ts';
+import heightfieldMarchWgsl from './heightfield-march.wgsl?raw';
 import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
+import shadowSampleWgsl from './shadow-sample.wgsl?raw';
 
 // Minimal WebGPU constants so lifecycle tests run in Node without a browser.
 const g = globalThis as unknown as {
@@ -687,5 +690,140 @@ describe('render core GPU lifecycle and target dimension guards', () => {
 
     contact.destroy();
     resources.release();
+  });
+
+  it('fences ShadowsPass async init against destroy() and overlapping init() (#1618)', async () => {
+    // 1. destroy() while an async part.init() is pending tears down initialized parts and releases ShadowResources.
+    {
+      const { device, textures, buffers } = createFakeDevice();
+      let resolvePart!: () => void;
+      let partDestroyed = 0;
+      const slowPart = {
+        name: 'slow-hf',
+        init() {
+          return new Promise<void>((resolve) => {
+            resolvePart = resolve;
+          });
+        },
+        setRing() {},
+        encode() {},
+        destroy() {
+          partDestroyed++;
+        },
+      } as unknown as HeightfieldPart;
+      const cascades = new CascadeShadowPart();
+      const pass = new ShadowsPass(slowPart, cascades);
+
+      const pending = pass.init(device, smallRing);
+      pass.destroy();
+      resolvePart();
+      await pending;
+
+      expect(pass.resources).toBeNull();
+      expect(partDestroyed).toBeGreaterThanOrEqual(2);
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    }
+
+    // 2. Overlapping init() cancels the earlier in-flight init without clobbering the newer session or leaking refcount.
+    {
+      const { device, textures, buffers } = createFakeDevice();
+      const resolvers: Array<() => void> = [];
+      let activeToken = 0;
+      let destroyedAfterSecond = 0;
+      const asyncPart = {
+        name: 'async-hf',
+        init() {
+          activeToken++;
+          return new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          });
+        },
+        setRing() {},
+        encode() {},
+        destroy() {
+          if (activeToken >= 2) destroyedAfterSecond++;
+        },
+      } as unknown as HeightfieldPart;
+      const cascades = new CascadeShadowPart();
+      const pass = new ShadowsPass(asyncPart, cascades);
+
+      const first = pass.init(device, smallRing);
+      const second = pass.init(device, smallRing);
+      // Resolve the stale first init before the second finishes: must release its own refcount and not destroy part #2.
+      resolvers[0]?.();
+      await first;
+      expect(pass.resources).toBeNull();
+      expect(destroyedAfterSecond).toBe(0);
+
+      resolvers[1]?.();
+      await second;
+      expect(pass.resources).not.toBeNull();
+      expect(pass.resources?.destroyed).toBe(false);
+
+      pass.destroy();
+      expect(pass.resources).toBeNull();
+      expect(textures.every((t) => t.destroyed)).toBe(true);
+      expect(buffers.every((b) => b.destroyed)).toBe(true);
+    }
+  });
+
+  it('falls back to ctx.width/height when ContactShadowsRenderPass receives partial targets (#1618)', async () => {
+    const { device, textures } = createFakeDevice();
+    const encoder = createFakeEncoder();
+    const pass = new ContactShadowsRenderPass();
+    await pass.init(device, smallRing);
+
+    const ctx = {
+      device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 1.7 },
+      ring: smallRing,
+      timeS: 0,
+      quality: 'high' as const,
+      width: 1280,
+      height: 720,
+      prepassRan: true,
+      targets: {
+        views: { normalRoughness: {} as GPUTextureView },
+      },
+    } as unknown as Parameters<ContactShadowsRenderPass['encode']>[0];
+
+    pass.encode(ctx);
+    const tex = pass.contact?.texture as unknown as TrackedTex | null;
+    expect(tex).not.toBeNull();
+    expect(tex?.width).toBe(1280);
+    expect(tex?.height).toBe(720);
+
+    pass.destroy();
+    expect(textures.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('guards WGSL shadow-sample, contact, and heightfield-march edge cases (#1618)', () => {
+    // shadow-sample.wgsl: atan2(0,0) & tan(pi/2), array count clamps, smoothstep fadeSpan UB, fadeEnd <= 0.
+    expect(shadowSampleWgsl).toContain('atan2(worldPos.x, select(1.0, dAxis, hasAngle))');
+    expect(shadowSampleWgsl).toContain('clamp(0.5 * theta, -1.5707, 1.5707)');
+    expect(shadowSampleWgsl).toContain('let texels = max(1.0, shadowU.hfInfo.y);');
+    expect(shadowSampleWgsl).toContain('let count = min(i32(shadowU.hfInfo.x), 8);');
+    expect(shadowSampleWgsl).toContain('let count = min(i32(shadowU.cascadeInfo.x), 4);');
+    expect(shadowSampleWgsl).toContain('smoothstep(end - max(fadeSpan, 1e-4), end, dist)');
+    expect(shadowSampleWgsl).toContain(
+      'if (fadeEnd <= 0.0 || dot(worldPos, worldPos) >= fadeEnd * fadeEnd)',
+    );
+
+    // contact.wgsl: zero-length octDecodeContact normalize & depthDims <= 0 guards.
+    expect(contactBodyWgsl).toContain('v * inverseSqrt(max(len2, 1e-8))');
+    expect(contactBodyWgsl).not.toContain('return normalize(v);');
+    expect(contactBodyWgsl).toContain('if (depthDims.x <= 0 || depthDims.y <= 0)');
+
+    // heightfield-march.wgsl: level/count bounds & positive texel/penumbra divisors.
+    expect(heightfieldMarchWgsl).toContain('level < 0 || level >= MAX_LEVELS');
+    expect(heightfieldMarchWgsl).toContain('let count = min(i32(P.job.w), MAX_LEVELS);');
+    expect(heightfieldMarchWgsl).toContain('max(texelM, 1e-4)');
+    expect(heightfieldMarchWgsl).toContain('let w = max(t * soft + minSoft, 1e-5);');
   });
 });
