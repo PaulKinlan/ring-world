@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { discoverPanels } from '../../mount.ts';
 import { mountFake } from '../../test-mount.ts';
@@ -85,7 +86,7 @@ describe('ring-thermals lift-variometer panel (#173)', () => {
     }
   });
 
-  it('updates bipolar bar, directional glyphs, throttled aria-live, clean view, WCAG AA contrast, and < 0.15 ms budget', () => {
+  it('updates bipolar bar, directional glyphs, throttled aria-live, clean view, WCAG AA contrast, and < 0.15 ms budget', async () => {
     const { panel, ui } = mountFake();
     const el = panel('thermals');
 
@@ -152,24 +153,26 @@ describe('ring-thermals lift-variometer panel (#173)', () => {
     sendThermal({ active: true, visible: true, liftMps: 4.0, source: 'cascade' });
     expect(el.hidden).toBe(false);
 
-    // 10 Hz update cost benchmark: real budget < 0.15 ms; CI 10x guard < 1.5 ms (Rule 9).
+    // 10 Hz update cost benchmark: real budget < 0.15 ms; CI 10x guard < 1.5 ms (Rule 9 / #1039).
     const N = 200;
-    const t0 = performance.now();
-    for (let i = 0; i < N; i++) {
-      sendThermal({
-        active: true,
-        liftMps: ((i % 33) - 16) * 0.5,
-        source: i % 2 === 0 ? 'spire' : 'cascade',
-        gliding: true,
-        airspeedMps: 18,
-        effectiveG: 0.99,
-      });
-    }
-    const perUpdateMs = (performance.now() - t0) / N;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        sendThermal({
+          active: true,
+          liftMps: ((i % 33) - 16) * 0.5,
+          source: i % 2 === 0 ? 'spire' : 'cascade',
+          gliding: true,
+          airspeedMps: 18,
+          effectiveG: 0.99,
+        });
+      }
+    });
+    const perUpdateRawMs = m.ms / N;
+    const perUpdateNormMs = m.normalisedMs / N;
     console.info(
-      `[ring-thermals ui] variometer update: ${perUpdateMs.toFixed(4)} ms/update (budget 0.15 ms)`,
+      `[ring-thermals ui] variometer update: raw=${perUpdateRawMs.toFixed(4)} ms norm=${perUpdateNormMs.toFixed(4)} ms/update (runner ${m.runnerFactor.toFixed(2)}x, budget 0.15 ms)`,
     );
-    expect(perUpdateMs).toBeLessThan(1.5);
+    expect(perUpdateNormMs).toBeLessThan(1.5);
 
     // Teardown ignores subsequent events safely.
     ui.destroy();

@@ -25,6 +25,7 @@ const CSS = `
   border: 1px solid var(--aw-control-line, rgb(255 255 255 / 0.24));
 }
 .aw-panel.aw-p-thermals[hidden],
+html.aw-clean .aw-panel.aw-p-thermals,
 .aw-ui.aw-clean .aw-panel.aw-p-thermals {
   display: none;
 }
