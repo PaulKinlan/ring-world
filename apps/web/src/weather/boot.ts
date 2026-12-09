@@ -177,6 +177,7 @@ export function attachWeatherHud(
   let audioStarted = false;
 
   let rootEl: HTMLElement | null = null;
+  let mountObserver: MutationObserver | null = null;
   let precipValEl: HTMLElement | null = null;
   let windValEl: HTMLElement | null = null;
   let tempValEl: HTMLElement | null = null;
@@ -418,9 +419,12 @@ export function attachWeatherHud(
     pill.append(actions);
 
     // Mount inside `.aw-area.aw-bottom-right` (before telemetry-notice) when present so the pill
-    // stacks cleanly with zero overlap and inherits Clean View (`H`), falling back to `doc.body`.
-    const area = doc.querySelector?.('.aw-area.aw-bottom-right');
-    if (area) {
+    // stacks cleanly with zero overlap and inherits Clean View (`H`). Because `.aw-ui` mounts
+    // asynchronously after `app.started`, observe `doc.body` with a one-shot MutationObserver
+    // (disconnected immediately on match or `stop()`) to re-parent as soon as `.aw-bottom-right` appears.
+    const attachToArea = (): boolean => {
+      const area = doc.querySelector?.('.aw-area.aw-bottom-right');
+      if (!area) return false;
       pill.classList.add('aw-weather-hosted');
       const notice = area.querySelector?.('[data-panel="telemetry-notice"]') ?? null;
       if (notice && typeof area.insertBefore === 'function') {
@@ -428,8 +432,26 @@ export function attachWeatherHud(
       } else {
         area.append(pill);
       }
-    } else {
+      return true;
+    };
+
+    if (!attachToArea()) {
       doc.body.append(pill);
+      if (typeof MutationObserver !== 'undefined') {
+        const obs = new MutationObserver(() => {
+          if (stopped || !rootEl) {
+            obs.disconnect();
+            mountObserver = null;
+            return;
+          }
+          if (attachToArea()) {
+            obs.disconnect();
+            mountObserver = null;
+          }
+        });
+        obs.observe(doc.body, { childList: true, subtree: true });
+        mountObserver = obs;
+      }
     }
     rootEl = pill;
   }
@@ -489,6 +511,8 @@ export function attachWeatherHud(
       win?.removeEventListener('keydown', onKeyDown);
       unsubRing?.();
       stopAudio();
+      mountObserver?.disconnect();
+      mountObserver = null;
       rootEl?.remove();
       rootEl = null;
       ctx = null;
