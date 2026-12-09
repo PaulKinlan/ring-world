@@ -44,6 +44,10 @@ export const flag = 'taa';
 
 export const RESOLVE_WGSL = `${FRAME_UNIFORMS_WGSL}\n${resolveBodyWgsl}`;
 export const RESOLVE_COMPUTE_WGSL = `${RESOLVE_WGSL}\n${resolveComputeBodyWgsl}`;
+const RESOLVE_COMPUTE_MOTION_WGSL = `${RESOLVE_WGSL}\n${resolveComputeBodyWgsl.replace(
+  'if (params.mode.y <= 0.5)',
+  'if (true)',
+)}`;
 
 /** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
 const PARAM_FLOATS = 12;
@@ -162,8 +166,22 @@ export class ResolvePass implements RenderPass {
   #resolve: GPURenderPipeline | null = null;
   #upscale: GPURenderPipeline | null = null;
   #csLayout: GPUBindGroupLayout | null = null;
+  #csPipelineLayout: GPUPipelineLayout | null = null;
+  #csModule: GPUShaderModule | null = null;
+  #csMotionModule: GPUShaderModule | null = null;
   #csResolve: GPUComputePipeline | null = null;
   #csUpscale: GPUComputePipeline | null = null;
+  readonly #csSpecs: Array<GPUComputePipeline | null> = [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+  ];
+  readonly #csPending: boolean[] = [false, false, false, false, false, false, false, false];
   #sampler: GPUSampler | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   /** 1x1, stands in for a missing motion or history target. */
@@ -329,6 +347,8 @@ export class ResolvePass implements RenderPass {
     const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
     if (gen !== this.#initGen) return;
     let csLayout: GPUBindGroupLayout | null = null;
+    let csPipelineLayout: GPUPipelineLayout | null = null;
+    let csModule: GPUShaderModule | null = null;
     let csResolve: GPUComputePipeline | null = null;
     let csUpscale: GPUComputePipeline | null = null;
     const hasComputeAsync = typeof device.createComputePipelineAsync === 'function';
@@ -351,19 +371,19 @@ export class ResolvePass implements RenderPass {
           },
         ],
       });
-      const csModule = device.createShaderModule({
+      csModule = device.createShaderModule({
         label: 'resolve compute',
         code: RESOLVE_COMPUTE_WGSL,
       });
-      const csPipelineLayout = device.createPipelineLayout({
+      csPipelineLayout = device.createPipelineLayout({
         label: 'resolve compute',
         bindGroupLayouts: [csLayout],
       });
       const makeCs = (entryPoint: string): Promise<GPUComputePipeline> => {
         const desc: GPUComputePipelineDescriptor = {
           label: `resolve ${entryPoint}`,
-          layout: csPipelineLayout,
-          compute: { module: csModule, entryPoint },
+          layout: csPipelineLayout as GPUPipelineLayout,
+          compute: { module: csModule as GPUShaderModule, entryPoint },
         };
         return hasComputeAsync
           ? device.createComputePipelineAsync(desc)
@@ -378,6 +398,8 @@ export class ResolvePass implements RenderPass {
       this.#resolve = resolve;
       this.#upscale = upscale;
       this.#csLayout = csLayout;
+      this.#csPipelineLayout = csPipelineLayout;
+      this.#csModule = csModule;
       this.#csResolve = csResolve;
       this.#csUpscale = csUpscale;
       this.#sampler = device.createSampler({
@@ -490,10 +512,19 @@ export class ResolvePass implements RenderPass {
 
     if (useCompute) {
       const group = this.#computeGroupFor(device, ctx, t.views.motion, history, writeTex);
+      const computePipeline = taa
+        ? this.#csResolveFor(
+            device,
+            t.views.motion !== undefined,
+            needReset,
+            inW === outW && inH === outH,
+            csResolve,
+          )
+        : csUpscale;
       let pass: GPUComputePassEncoder | null = null;
       try {
         pass = ctx.encoder.beginComputePass(this.#csDesc);
-        pass.setPipeline(taa ? csResolve : csUpscale);
+        pass.setPipeline(computePipeline);
         pass.setBindGroup(0, group);
         pass.dispatchWorkgroups(Math.ceil(outW / WG_SIZE_X), Math.ceil(outH / WG_SIZE_Y));
       } finally {
@@ -544,6 +575,11 @@ export class ResolvePass implements RenderPass {
     this.#csResolve = null;
     this.#csUpscale = null;
     this.#csLayout = null;
+    this.#csPipelineLayout = null;
+    this.#csModule = null;
+    this.#csMotionModule = null;
+    this.#csSpecs.fill(null);
+    this.#csPending.fill(false);
     this.#sampler = null;
     this.#device = null;
     this.#reset = true;
@@ -672,6 +708,55 @@ export class ResolvePass implements RenderPass {
     slot.writeTex = writeTex;
     this.stats.bindGroups++;
     return nextGroup;
+  }
+
+  #csResolveFor(
+    device: GPUDevice,
+    hasMotion: boolean,
+    needReset: boolean,
+    scaleOne: boolean,
+    fallback: GPUComputePipeline,
+  ): GPUComputePipeline {
+    const k = (hasMotion ? 4 : 0) | (needReset ? 2 : 0) | (scaleOne ? 1 : 0);
+    const cached = this.#csSpecs[k];
+    if (cached) return cached;
+    if (
+      !needReset &&
+      !this.#csPending[k] &&
+      typeof device.createComputePipelineAsync === 'function'
+    ) {
+      const layout = this.#csPipelineLayout;
+      if (hasMotion && !this.#csMotionModule) {
+        this.#csMotionModule = device.createShaderModule({
+          label: 'resolve compute motion',
+          code: RESOLVE_COMPUTE_MOTION_WGSL,
+        });
+      }
+      const baseModule = hasMotion ? this.#csMotionModule : this.#csModule;
+      if (layout && baseModule) {
+        this.#csPending[k] = true;
+        const gen = this.#initGen;
+        device
+          .createComputePipelineAsync({
+            label: 'resolve csResolve',
+            layout,
+            compute: {
+              module: baseModule,
+              entryPoint: 'csResolve',
+              constants: { R_USE_SPEC: 1, R_NEED_RESET: 0, R_SCALE_ONE: scaleOne ? 1 : 0 },
+            },
+          })
+          .then(
+            (pipe) => {
+              if (gen === this.#initGen) this.#csSpecs[k] = pipe;
+            },
+            () => {
+              // Keep the unspecialized fallback pipeline active if async specialization fails.
+            },
+          );
+      }
+    }
+    return fallback;
   }
 }
 

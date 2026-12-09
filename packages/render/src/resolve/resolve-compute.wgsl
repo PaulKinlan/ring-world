@@ -27,7 +27,11 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let uv = (vec2<f32>(outCoord) + 0.5) * invOutSize;
   let jitterPx = vec2<f32>(frame.jitter.x, -frame.jitter.y) * 0.5 * inSize;
-  let inPos = uv * inSize + jitterPx;
+  let inPos = select(
+    uv * inSize + jitterPx,
+    vec2<f32>(outCoord) + 0.5 + jitterPx,
+    R_USE_SPEC && R_SCALE_ONE,
+  );
   let texel = clamp(vec2<i32>(floor(inPos)), vec2<i32>(0), inDim - vec2<i32>(1));
 
   let xm = max(texel.x - 1, 0);
@@ -39,29 +43,28 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pU = vec2<i32>(texel.x, ym);
   let pD = vec2<i32>(texel.x, yp);
 
-  // Issue all 7 sceneColor loads together so Metal overlaps texture fetch latency across lanes.
-  let centre = toWorkFast(textureLoad(sceneColor, texel, 0).rgb, expNow, expInvKnee);
-  let cL = toWorkFast(textureLoad(sceneColor, pL, 0).rgb, expNow, expInvKnee);
-  let cR = toWorkFast(textureLoad(sceneColor, pR, 0).rgb, expNow, expInvKnee);
-  let cU = toWorkFast(textureLoad(sceneColor, pU, 0).rgb, expNow, expInvKnee);
-  let cD = toWorkFast(textureLoad(sceneColor, pD, 0).rgb, expNow, expInvKnee);
+  // Issue raw sceneColor + sceneDepth + motionTex loads before running toWorkFast ALU
+  // so Metal 3 overlaps texture fetch latency with neighborhood conversion and stats.
   let flip = ((outCoord.x ^ outCoord.y) & 1) == 0;
-  let d0 = toWorkFast(textureLoad(sceneColor, select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip), 0).rgb, expNow, expInvKnee);
-  let d1 = toWorkFast(textureLoad(sceneColor, select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip), 0).rgb, expNow, expInvKnee);
-  let m1 = (centre + cL + cR + cU + cD + d0 + d1) * (9.0 / 7.0);
-  let m2 = (centre * centre + cL * cL + cR * cR + cU * cU + cD * cD + d0 * d0 + d1 * d1) * (9.0 / 7.0);
-  let lo = min(min(centre, min(d0, d1)), min(min(cL, cR), min(cU, cD)));
-  let hi = max(max(centre, max(d0, d1)), max(max(cL, cR), max(cU, cD)));
+  let pD0 = select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip);
+  let pD1 = select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip);
+  let rawC = textureLoad(sceneColor, texel, 0).rgb;
+  let rawL = textureLoad(sceneColor, pL, 0).rgb;
+  let rawR = textureLoad(sceneColor, pR, 0).rgb;
+  let rawU = textureLoad(sceneColor, pU, 0).rgb;
+  let rawD = textureLoad(sceneColor, pD, 0).rgb;
+  let rawD0 = textureLoad(sceneColor, pD0, 0).rgb;
+  let rawD1 = textureLoad(sceneColor, pD1, 0).rgb;
 
   var nearDepth = textureLoad(sceneDepth, texel, 0);
   var nearTexel = texel;
   let dL = textureLoad(sceneDepth, pL, 0);
-  if (dL > nearDepth) { nearDepth = dL; nearTexel = pL; }
   let dR = textureLoad(sceneDepth, pR, 0);
-  if (dR > nearDepth) { nearDepth = dR; nearTexel = pR; }
   let dU = textureLoad(sceneDepth, pU, 0);
-  if (dU > nearDepth) { nearDepth = dU; nearTexel = pU; }
   let dD = textureLoad(sceneDepth, pD, 0);
+  if (dL > nearDepth) { nearDepth = dL; nearTexel = pL; }
+  if (dR > nearDepth) { nearDepth = dR; nearTexel = pR; }
+  if (dU > nearDepth) { nearDepth = dU; nearTexel = pU; }
   if (dD > nearDepth) { nearDepth = dD; nearTexel = pD; }
 
   var motion = vec2<f32>(0.0);
@@ -72,6 +75,18 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     motion = textureLoad(motionTex, mCoord, 0).xy;
     hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
   }
+
+  let centre = toWorkFast(rawC, expNow, expInvKnee);
+  let cL = toWorkFast(rawL, expNow, expInvKnee);
+  let cR = toWorkFast(rawR, expNow, expInvKnee);
+  let cU = toWorkFast(rawU, expNow, expInvKnee);
+  let cD = toWorkFast(rawD, expNow, expInvKnee);
+  let d0 = toWorkFast(rawD0, expNow, expInvKnee);
+  let d1 = toWorkFast(rawD1, expNow, expInvKnee);
+  let m1 = (centre + cL + cR + cU + cD + d0 + d1) * (9.0 / 7.0);
+  let m2 = (centre * centre + cL * cL + cR * cR + cU * cU + cD * cD + d0 * d0 + d1 * d1) * (9.0 / 7.0);
+  let lo = min(min(centre, min(d0, d1)), min(min(cL, cR), min(cU, cD)));
+  let hi = max(max(centre, max(d0, d1)), max(max(cL, cR), max(cU, cD)));
   var inFront = true;
   if (!hasMotion) {
     let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;
