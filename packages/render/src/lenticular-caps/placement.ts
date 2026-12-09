@@ -14,6 +14,11 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  getLenticularCapsWasmRuntime,
+  invalidateLenticularCapsWasmOwner,
+  type LenticularCapsWasmRuntime,
+} from './wasm/index.ts';
 
 export const LENTICULAR_CAPS_FLAG = 'lenticular-caps';
 export const LENTICULAR_CAPS_PASS_ORDER = PASS_ORDER.clouds + 7; // 317: cleanly after cloud-virga (316), before micro-life (320)
@@ -148,12 +153,61 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function detFloorMod(a: number, n: number): number {
+  const m = a - Math.trunc(a / n) * n;
+  if (m === 0) return 0;
+  if (m < 0) {
+    const w = m + n;
+    return w >= n ? 0 : w;
+  }
+  return m;
+}
+
+function detTrig(x: number, needCos: 0 | 1): number {
+  const qf = Math.floor(x * 0.6366197723675814 + 0.5);
+  let r = x - qf * 1.5707963267341256;
+  r = r - qf * 6.077100506301006e-11;
+  r = r - qf * 2.0222662487959506e-21;
+  const r2 = r * r;
+  const idx = ((qf | 0) + needCos) & 3;
+  const sign = idx >= 2 ? -1.0 : 1.0;
+  if ((idx & 1) !== 0) {
+    let poly = 2.08767569878681e-9;
+    poly = -2.755731922398589e-7 + r2 * poly;
+    poly = 2.48015873015873e-5 + r2 * poly;
+    poly = -0.001388888888888889 + r2 * poly;
+    poly = 0.041666666666666664 + r2 * poly;
+    poly = -0.5 + r2 * poly;
+    return sign * (1.0 + r2 * poly);
+  }
+  let poly = 1.6059043836821613e-10;
+  poly = -2.505210838544172e-8 + r2 * poly;
+  poly = 2.7557319223985893e-6 + r2 * poly;
+  poly = -1.984126984126984e-4 + r2 * poly;
+  poly = 0.008333333333333333 + r2 * poly;
+  poly = -0.16666666666666666 + r2 * poly;
+  return sign * (r + r * (r2 * poly));
+}
+
 function wrapDeltaS(fromS: number, toS: number, circM: number): number {
   let d = toS - fromS;
   if (circM > 0) {
-    d = floorMod(d + circM * 0.5, circM) - circM * 0.5;
+    d = detFloorMod(d + circM * 0.5, circM) - circM * 0.5;
   }
   return d;
+}
+
+function isStripWinDet(sNorm: number, pairs: number): boolean {
+  return detFloorMod(detFloorMod(sNorm, 1) * pairs, 1) >= 0.5;
+}
+
+function isWindowDet(worldS: number, circ: number, pairs: number, marginNorm: number): boolean {
+  const sNorm = detFloorMod(worldS / circ, 1);
+  return (
+    isStripWinDet(sNorm, pairs) ||
+    isStripWinDet(sNorm - marginNorm, pairs) ||
+    isStripWinDet(sNorm + marginNorm, pairs)
+  );
 }
 
 function cellHash(ix: number, iz: number, seedLo: number): number {
@@ -226,6 +280,8 @@ function rebuildPeakCache(
   const maxU = Math.max(0, halfW - marginU);
   const seedLo = Number(BigInt.asUintN(32, ring.seed ?? 0n));
   const totalCellsS = circ > 0 ? Math.max(1, Math.round(circ / LENTICULAR_CAPS_CELL_M)) : 0;
+  const pairs = windowBandPairCount(ring);
+  const marginNorm = pairs > 0 && circ > 0 ? 320 / circ + 0.015 / (2 * pairs) : 0;
   const probeStepM = 220;
 
   let count = 0;
@@ -240,17 +296,17 @@ function rebuildPeakCache(
 
     for (let ds = -LENTICULAR_CAPS_GRID_RADIUS; ds <= LENTICULAR_CAPS_GRID_RADIUS; ds++) {
       const rawCs = cellS + ds;
-      const cs = totalCellsS > 0 ? floorMod(rawCs, totalCellsS) : rawCs;
+      const cs = totalCellsS > 0 ? detFloorMod(rawCs, totalCellsS) : rawCs;
 
       const jS = (cellHash(cs, cu, seedLo ^ 0x51a7c3d1) - 0.5) * (LENTICULAR_CAPS_CELL_M * 0.45);
       const jU = (cellHash(cs, cu, seedLo ^ 0x72b9e4f3) - 0.5) * (LENTICULAR_CAPS_CELL_M * 0.45);
       const baseS =
         circ > 0
-          ? floorMod((cs + 0.5) * LENTICULAR_CAPS_CELL_M + jS, circ)
+          ? detFloorMod((cs + 0.5) * LENTICULAR_CAPS_CELL_M + jS, circ)
           : (cs + 0.5) * LENTICULAR_CAPS_CELL_M + jS;
       const baseUClamped = clamp(baseU + jU, -maxU, maxU);
 
-      if (isLenticularInOneillWindow(ring, baseS, 320)) {
+      if (pairs > 0 && circ > 0 && isWindowDet(baseS, circ, pairs, marginNorm)) {
         continue;
       }
 
@@ -293,12 +349,12 @@ function rebuildPeakCache(
         moved = true;
       }
 
-      const worldS = circ > 0 ? floorMod(bestS, circ) : bestS;
+      const worldS = circ > 0 ? detFloorMod(bestS, circ) : bestS;
       const worldU = bestU;
       if (!Number.isFinite(hC) || hC < peakFloorM || hC + 80 > maxCeilingH) {
         continue;
       }
-      if (moved && isLenticularInOneillWindow(ring, worldS, 320)) {
+      if (moved && pairs > 0 && circ > 0 && isWindowDet(worldS, circ, pairs, marginNorm)) {
         continue;
       }
 
@@ -375,6 +431,7 @@ function rebuildPeakCache(
     }
   }
 
+  invalidateLenticularCapsWasmOwner(scratch);
   scratch.peakCount = count;
   scratch.cachedRing = ring;
   scratch.cachedRingSeed = ring.seed ?? 0n;
@@ -387,12 +444,195 @@ function rebuildPeakCache(
   return probes;
 }
 
-/**
- * Evaluates fast-skips, updates the warm-frame mountain peak cache (`0` probes on hit),
- * and packs `LenticularCapsUniforms` (`64 B`) + stacked 2-3 tier saucer instances (`48 B` each)
- * into `scratch` with zero per-frame heap allocations.
- */
-export function packLenticularCapsInto(
+function copyWasmPeaksToScratch(
+  rt: LenticularCapsWasmRuntime,
+  scratch: LenticularCapsScratch,
+  count: number,
+): void {
+  const dist2 = scratch.peakDist2;
+  const peaks = scratch.peaks;
+  for (let i = 0; i < count; i++) {
+    dist2[i] = rt.peakDist2[i] as number;
+    const slot = peaks[i];
+    if (slot) {
+      slot.worldS = rt.peakWorldS[i] as number;
+      slot.worldU = rt.peakWorldU[i] as number;
+      slot.summitH = rt.peakSummitH[i] as number;
+      slot.prominenceM = rt.peakProminence[i] as number;
+      slot.baseRadiusM = rt.peakBaseRadius[i] as number;
+      slot.tierCount = rt.peakTierCount[i] as number;
+      slot.elongation = rt.peakElongation[i] as number;
+      slot.yawAngle = rt.peakYawAngle[i] as number;
+      slot.phaseSeed = rt.peakPhaseSeed[i] as number;
+    }
+  }
+}
+
+function copyScratchPeaksToWasm(
+  scratch: LenticularCapsScratch,
+  rt: LenticularCapsWasmRuntime,
+  count: number,
+): void {
+  const dist2 = scratch.peakDist2;
+  const peaks = scratch.peaks;
+  for (let i = 0; i < count; i++) {
+    rt.peakDist2[i] = dist2[i] ?? 0;
+    const slot = peaks[i];
+    if (slot) {
+      rt.peakWorldS[i] = slot.worldS;
+      rt.peakWorldU[i] = slot.worldU;
+      rt.peakSummitH[i] = slot.summitH;
+      rt.peakProminence[i] = slot.prominenceM;
+      rt.peakBaseRadius[i] = slot.baseRadiusM;
+      rt.peakTierCount[i] = slot.tierCount;
+      rt.peakElongation[i] = slot.elongation;
+      rt.peakYawAngle[i] = slot.yawAngle;
+      rt.peakPhaseSeed[i] = slot.phaseSeed;
+    }
+  }
+}
+
+function rebuildPeakCacheWasm(
+  rt: LenticularCapsWasmRuntime,
+  scratch: LenticularCapsScratch,
+  ring: RingSpec,
+  camS: number,
+  camU: number,
+  cellS: number,
+  cellU: number,
+  sampler: LenticularHeightSampler,
+): number {
+  const circ = ring.circumferenceM;
+  const halfW = ring.widthM * 0.5;
+  const capped = isCappedCylinder(ring);
+  const maxCeilingH = capped
+    ? Math.max(120, ring.radiusM * LENTICULAR_CAPS_CYLINDER_CEILING_FRAC)
+    : Number.POSITIVE_INFINITY;
+  const peakFloorM = computeLenticularPeakFloorM(ring);
+  const marginU = 320;
+  const maxU = Math.max(0, halfW - marginU);
+  const seedLo = Number(BigInt.asUintN(32, ring.seed ?? 0n));
+  const totalCellsS = Math.max(1, Math.round(circ / LENTICULAR_CAPS_CELL_M));
+  const pairs = windowBandPairCount(ring);
+  const marginNorm = pairs > 0 ? 320 / circ + 0.015 / (2 * pairs) : 0;
+  const probeStepM = 220;
+  const maxRangeSq = LENTICULAR_CAPS_MAX_RANGE_M * LENTICULAR_CAPS_MAX_RANGE_M;
+
+  const pF = rt.paramsF64;
+  pF[0] = circ;
+  pF[5] = maxU;
+  pF[6] = totalCellsS;
+  pF[7] = marginNorm;
+  const pI = rt.paramsI32;
+  pI[0] = seedLo | 0;
+  pI[1] = pairs;
+
+  let count = 0;
+  let probes = 0;
+
+  for (let du = -LENTICULAR_CAPS_GRID_RADIUS; du <= LENTICULAR_CAPS_GRID_RADIUS; du++) {
+    const cu = cellU + du;
+    const baseU = (cu + 0.5) * LENTICULAR_CAPS_CELL_M;
+    if (Math.abs(baseU) > maxU) continue;
+
+    for (let ds = -LENTICULAR_CAPS_GRID_RADIUS; ds <= LENTICULAR_CAPS_GRID_RADIUS; ds++) {
+      if (rt.exports.prepareCell(cellS + ds, cu | 0) === 0) continue;
+
+      const baseS = pF[10] as number;
+      const baseUClamped = pF[11] as number;
+      const cs = pF[12] as number;
+
+      const step0 = 160;
+      const h0 = sampleTerrainH(sampler, ring, baseS, baseUClamped);
+      const h0E = sampleTerrainH(sampler, ring, baseS + step0, baseUClamped);
+      const h0W = sampleTerrainH(sampler, ring, baseS - step0, baseUClamped);
+      const h0N = sampleTerrainH(sampler, ring, baseS, clamp(baseUClamped + step0, -maxU, maxU));
+      const h0S = sampleTerrainH(sampler, ring, baseS, clamp(baseUClamped - step0, -maxU, maxU));
+      probes += 5;
+
+      let bestS = baseS;
+      let bestU = baseUClamped;
+      let hC = h0;
+      let moved = false;
+      if (h0E > hC) {
+        hC = h0E;
+        bestS = baseS + step0;
+        bestU = baseUClamped;
+        moved = true;
+      }
+      if (h0W > hC) {
+        hC = h0W;
+        bestS = baseS - step0;
+        bestU = baseUClamped;
+        moved = true;
+      }
+      if (h0N > hC) {
+        hC = h0N;
+        bestS = baseS;
+        bestU = clamp(baseUClamped + step0, -maxU, maxU);
+        moved = true;
+      }
+      if (h0S > hC) {
+        hC = h0S;
+        bestS = baseS;
+        bestU = clamp(baseUClamped - step0, -maxU, maxU);
+        moved = true;
+      }
+
+      const worldS = detFloorMod(bestS, circ);
+      const worldU = bestU;
+      if (!Number.isFinite(hC) || hC < peakFloorM || hC + 80 > maxCeilingH) {
+        continue;
+      }
+      if (moved && pairs > 0 && rt.exports.isWindowStrip(worldS) !== 0) {
+        continue;
+      }
+
+      let hE = h0E;
+      let hW = h0W;
+      let hN = h0N;
+      let hS = h0S;
+      if (moved) {
+        hE = sampleTerrainH(sampler, ring, worldS + probeStepM, worldU);
+        hW = sampleTerrainH(sampler, ring, worldS - probeStepM, worldU);
+        hN = sampleTerrainH(sampler, ring, worldS, clamp(worldU + probeStepM, -maxU, maxU));
+        hS = sampleTerrainH(sampler, ring, worldS, clamp(worldU - probeStepM, -maxU, maxU));
+        probes += 4;
+      }
+
+      const avgNbr = (hE + hW + hN + hS) * 0.25;
+      const maxNbr = Math.max(hE, hW, hN, hS);
+      const prominence = hC - avgNbr;
+      if (!Number.isFinite(prominence) || prominence <= 12.0 || hC < maxNbr - 24.0) {
+        continue;
+      }
+
+      const relS = wrapDeltaS(camS, worldS, circ);
+      const relU = worldU - camU;
+      const d2 = relS * relS + relU * relU;
+      if (d2 > maxRangeSq) continue;
+
+      count = rt.exports.insertPeak(count, cs | 0, cu | 0, worldS, worldU, hC, prominence, d2);
+    }
+  }
+
+  if (count > 0) {
+    copyWasmPeaksToScratch(rt, scratch, count);
+  }
+  scratch.peakCount = count;
+  scratch.cachedRing = ring;
+  scratch.cachedRingSeed = ring.seed ?? 0n;
+  scratch.cachedRingCirc = circ;
+  scratch.cachedRingBands = pairs;
+  scratch.cachedSampler = sampler;
+  scratch.cachedCellS = cellS;
+  scratch.cachedCellU = cellU;
+  scratch.hasCache = true;
+  rt.owner = scratch;
+  return probes;
+}
+
+function packLenticularCapsCore(
   scratch: LenticularCapsScratch,
   ring: Readonly<RingSpec> | null | undefined,
   view: Readonly<LenticularCapsViewInput> | null | undefined,
@@ -401,6 +641,7 @@ export function packLenticularCapsInto(
   sampler: LenticularHeightSampler | undefined,
   override: LenticularCapsDebugOverride | null,
   resultOut: LenticularCapsPackResult,
+  allowWasm: boolean,
 ): LenticularCapsPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -442,17 +683,41 @@ export function packLenticularCapsInto(
     scratch.cachedCellS === cellS &&
     scratch.cachedCellU === cellU;
 
+  const totalCellsS = circ > 0 ? Math.max(1, Math.round(circ / LENTICULAR_CAPS_CELL_M)) : 0;
+  const rt = allowWasm ? getLenticularCapsWasmRuntime() : null;
+  const canUseWasm =
+    rt !== null &&
+    Number.isFinite(circ) &&
+    circ > 0 &&
+    Number.isFinite(ring.widthM) &&
+    ring.widthM > 0 &&
+    Number.isFinite(ring.radiusM) &&
+    ring.radiusM > 0 &&
+    Number.isSafeInteger(totalCellsS) &&
+    totalCellsS <= 0x7fffffff &&
+    Number.isFinite(wrappedCamS) &&
+    Number.isFinite(camU) &&
+    Math.abs(cellU) + LENTICULAR_CAPS_GRID_RADIUS < 0x1000000;
+
   let probes = 0;
   if (!cacheHit) {
-    probes = rebuildPeakCache(
-      scratch,
-      ring as RingSpec,
-      wrappedCamS,
-      camU,
-      cellS,
-      cellU,
-      activeSampler,
-    );
+    probes = canUseWasm
+      ? rebuildPeakCacheWasm(
+          rt,
+          scratch,
+          ring as RingSpec,
+          wrappedCamS,
+          camU,
+          cellS,
+          cellU,
+          activeSampler,
+        )
+      : rebuildPeakCache(scratch, ring as RingSpec, wrappedCamS, camU, cellS, cellU, activeSampler);
+  } else if (canUseWasm && rt.owner !== scratch) {
+    if (scratch.peakCount > 0) {
+      copyScratchPeaksToWasm(scratch, rt, Math.min(scratch.peakCount, LENTICULAR_CAPS_MAX_PEAKS));
+    }
+    rt.owner = scratch;
   }
 
   resultOut.cacheHit = cacheHit;
@@ -512,60 +777,80 @@ export function packLenticularCapsInto(
   const densityGain = smoothstep(LENTICULAR_CAPS_MIN_AIR_DENSITY, 0.45, density);
 
   const inst = scratch.instances;
-  const peaks = scratch.peaks;
   let tiers = 0;
 
-  for (let i = 0; i < peakCount; i++) {
-    const p = peaks[i];
-    if (!p) continue;
-    const baseDs = wrapDeltaS(wrappedCamS, p.worldS, circ);
-    const baseDu = p.worldU - camU;
-    const dist = Math.hypot(baseDs, baseDu);
-    const distFade =
-      1 - smoothstep(LENTICULAR_CAPS_MAX_RANGE_M * 0.7, LENTICULAR_CAPS_MAX_RANGE_M, dist);
-    if (distFade <= 0.01) continue;
+  if (canUseWasm && peakCount <= LENTICULAR_CAPS_MAX_PEAKS) {
+    tiers = rt.exports.packTiers(peakCount, wrappedCamS, camU, circ, maxCeilingH, densityGain);
+    const src = rt.outInstances;
+    for (let i = 0; i < tiers; i++) {
+      const b = i * LENTICULAR_CAPS_INSTANCE_FLOATS;
+      inst[b] = src[b] as number;
+      inst[b + 1] = src[b + 1] as number;
+      inst[b + 2] = src[b + 2] as number;
+      inst[b + 3] = src[b + 3] as number;
+      inst[b + 4] = src[b + 4] as number;
+      inst[b + 5] = src[b + 5] as number;
+      inst[b + 6] = src[b + 6] as number;
+      inst[b + 7] = src[b + 7] as number;
+      inst[b + 8] = src[b + 8] as number;
+      inst[b + 9] = src[b + 9] as number;
+      inst[b + 10] = src[b + 10] as number;
+      inst[b + 11] = src[b + 11] as number;
+    }
+  } else {
+    const peaks = scratch.peaks;
+    for (let i = 0; i < peakCount; i++) {
+      const p = peaks[i];
+      if (!p) continue;
+      const baseDs = wrapDeltaS(wrappedCamS, p.worldS, circ);
+      const baseDu = p.worldU - camU;
+      const dist = Math.sqrt(baseDs * baseDs + baseDu * baseDu);
+      const distFade =
+        1 - smoothstep(LENTICULAR_CAPS_MAX_RANGE_M * 0.7, LENTICULAR_CAPS_MAX_RANGE_M, dist);
+      if (distFade <= 0.01) continue;
 
-    const cosA = Math.cos(p.yawAngle);
-    const sinA = Math.sin(p.yawAngle);
+      const cosA = detTrig(p.yawAngle, 1);
+      const sinA = detTrig(p.yawAngle, 0);
 
-    for (let t = 0; t < p.tierCount && tiers < LENTICULAR_CAPS_MAX_TIERS; t++) {
-      // Hover 65..220 m above summit crest, stepping upward & slightly leeward per tier.
-      const hoverM = 72 + t * 64 + (p.phaseSeed / 6.2831853) * 16;
-      const tierH = p.summitH + hoverM;
-      if (tierH > maxCeilingH) continue;
+      for (let t = 0; t < p.tierCount && tiers < LENTICULAR_CAPS_MAX_TIERS; t++) {
+        // Hover 65..220 m above summit crest, stepping upward & slightly leeward per tier.
+        const hoverM = 72 + t * 64 + (p.phaseSeed / 6.2831853) * 16;
+        const tierH = p.summitH + hoverM;
+        if (tierH > maxCeilingH) continue;
 
-      const scale = t === 0 ? 1.0 : t === 1 ? 0.77 : 0.56;
-      const radiusS = p.baseRadiusM * scale * p.elongation;
-      const radiusU = p.baseRadiusM * scale;
-      const thicknessM = (26 + 14 * smoothstep(12, 110, p.prominenceM)) * (1 - t * 0.16);
-      const leeShift = t * 24;
-      const ds = baseDs + cosA * leeShift;
-      const du = baseDu + sinA * leeShift;
+        const scale = t === 0 ? 1.0 : t === 1 ? 0.77 : 0.56;
+        const radiusS = p.baseRadiusM * scale * p.elongation;
+        const radiusU = p.baseRadiusM * scale;
+        const thicknessM = (26 + 14 * smoothstep(12, 110, p.prominenceM)) * (1 - t * 0.16);
+        const leeShift = t * 24;
+        const ds = baseDs + cosA * leeShift;
+        const du = baseDu + sinA * leeShift;
 
-      // Tier alpha stays within WCAG-calm <= 0.42 cap, slightly lighter on crown tier.
-      const tierAlpha =
-        LENTICULAR_CAPS_MAX_ALPHA *
-        densityGain *
-        distFade *
-        (t === 0 ? 0.92 : t === 1 ? 0.82 : 0.68);
+        // Tier alpha stays within WCAG-calm <= 0.42 cap, slightly lighter on crown tier.
+        const tierAlpha =
+          LENTICULAR_CAPS_MAX_ALPHA *
+          densityGain *
+          distFade *
+          (t === 0 ? 0.92 : t === 1 ? 0.82 : 0.68);
 
-      const base = tiers * LENTICULAR_CAPS_INSTANCE_FLOATS;
-      // vec4[0]: cam-rel ds, du, worldTierH, thicknessM
-      inst[base + 0] = ds;
-      inst[base + 1] = du;
-      inst[base + 2] = tierH;
-      inst[base + 3] = thicknessM;
-      // vec4[1]: radiusS, radiusU, cosYaw, sinYaw
-      inst[base + 4] = radiusS;
-      inst[base + 5] = radiusU;
-      inst[base + 6] = cosA;
-      inst[base + 7] = sinA;
-      // vec4[2]: tierAlpha, phaseSeed, tierNorm (0..1), reserved
-      inst[base + 8] = tierAlpha;
-      inst[base + 9] = p.phaseSeed + t * 1.7;
-      inst[base + 10] = t / Math.max(1, p.tierCount - 1);
-      inst[base + 11] = 0;
-      tiers++;
+        const base = tiers * LENTICULAR_CAPS_INSTANCE_FLOATS;
+        // vec4[0]: cam-rel ds, du, worldTierH, thicknessM
+        inst[base + 0] = ds;
+        inst[base + 1] = du;
+        inst[base + 2] = tierH;
+        inst[base + 3] = thicknessM;
+        // vec4[1]: radiusS, radiusU, cosYaw, sinYaw
+        inst[base + 4] = radiusS;
+        inst[base + 5] = radiusU;
+        inst[base + 6] = cosA;
+        inst[base + 7] = sinA;
+        // vec4[2]: tierAlpha, phaseSeed, tierNorm (0..1), reserved
+        inst[base + 8] = tierAlpha;
+        inst[base + 9] = p.phaseSeed + t * 1.7;
+        inst[base + 10] = t / Math.max(1, p.tierCount - 1);
+        inst[base + 11] = 0;
+        tiers++;
+      }
     }
   }
 
@@ -613,4 +898,59 @@ export function packLenticularCapsInto(
   resultOut.peakCount = peakCount;
   resultOut.tierCount = tiers;
   return resultOut;
+}
+
+/**
+ * Pure TypeScript reference implementation of `packLenticularCapsInto`, used as automatic
+ * fallback when WebAssembly is unavailable or parameters exceed WASM bounds.
+ */
+export function packLenticularCapsIntoTs(
+  scratch: LenticularCapsScratch,
+  ring: Readonly<RingSpec> | null | undefined,
+  view: Readonly<LenticularCapsViewInput> | null | undefined,
+  timeS: number,
+  reducedMotion: boolean,
+  sampler: LenticularHeightSampler | undefined,
+  override: LenticularCapsDebugOverride | null,
+  resultOut: LenticularCapsPackResult,
+): LenticularCapsPackResult {
+  return packLenticularCapsCore(
+    scratch,
+    ring,
+    view,
+    timeS,
+    reducedMotion,
+    sampler,
+    override,
+    resultOut,
+    false,
+  );
+}
+
+/**
+ * Evaluates fast-skips, updates the warm-frame mountain peak cache (`0` probes on hit),
+ * and packs `LenticularCapsUniforms` (`64 B`) + stacked 2-3 tier saucer instances (`48 B` each)
+ * into `scratch` with zero per-frame heap allocations.
+ */
+export function packLenticularCapsInto(
+  scratch: LenticularCapsScratch,
+  ring: Readonly<RingSpec> | null | undefined,
+  view: Readonly<LenticularCapsViewInput> | null | undefined,
+  timeS: number,
+  reducedMotion: boolean,
+  sampler: LenticularHeightSampler | undefined,
+  override: LenticularCapsDebugOverride | null,
+  resultOut: LenticularCapsPackResult,
+): LenticularCapsPackResult {
+  return packLenticularCapsCore(
+    scratch,
+    ring,
+    view,
+    timeS,
+    reducedMotion,
+    sampler,
+    override,
+    resultOut,
+    true,
+  );
 }
