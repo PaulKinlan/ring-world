@@ -437,4 +437,140 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
       device.destroy();
     }
   });
+
+  it('draws cleanly with zero WebGPU validation errors when M1.5 prepassRan is true alongside a depthReadOnly sharedColorPass (#1459)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) return t.skip();
+    const device = await adapter.requestDevice();
+
+    const ring = debugRing(2 * Math.PI * 1e6);
+    const pass = createFaunaPass() as FaunaPass;
+    const frameUniforms = device.createBuffer({
+      label: 'fauna-hifi-frame',
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const colorTex = device.createTexture({
+      label: 'fauna-hifi-color',
+      size: { width: 128, height: 72 },
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const depthTex = device.createTexture({
+      label: 'fauna-hifi-depth',
+      size: { width: 128, height: 72 },
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+
+    try {
+      device.pushErrorScope('validation');
+      await pass.init(device, ring);
+
+      const viewState = {
+        ...emptyViewState(),
+        ts0: 2,
+        s: 10,
+        u: 0,
+        h: 10,
+        yaw: 0,
+        pitch: -0.05,
+        fovRad: 1.1,
+      };
+      const writer = new FrameUniformWriter();
+      writer.write({
+        ring,
+        view: viewState,
+        toCamera: new Float64Array([0, 0, 0]),
+        width: 128,
+        height: 72,
+        frameIndex: 1,
+        exposure: 1,
+      });
+      device.queue.writeBuffer(frameUniforms, 0, writer.data);
+      pass.setFaunaBatch(generateProceduralFaunaBatch(ring, 'hifi-prepass', viewState, 40, 120));
+
+      const encoder = device.createCommandEncoder();
+      const colorView = colorTex.createView();
+      const depthView = depthTex.createView();
+      // Clear depth to 0 (reversed-Z far) as PrepassPass does.
+      encoder
+        .beginRenderPass({
+          colorAttachments: [],
+          depthStencilAttachment: {
+            view: depthView,
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        })
+        .end();
+      // Open a read-only-depth sharedColorPass as TerrainPass does under M1.5 prepass, then close
+      // when FaunaPass opens its writable depth pass (ColorPassCoalescer flushes before beginRenderPass).
+      const roPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: colorView,
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+        depthStencilAttachment: { view: depthView, depthReadOnly: true },
+      });
+      let roEnded = false;
+      const flushingEncoder = new Proxy(encoder, {
+        get(target, prop, receiver) {
+          if (prop === 'beginRenderPass') {
+            return (desc: GPURenderPassDescriptor) => {
+              if (!roEnded) {
+                roPass.end();
+                roEnded = true;
+              }
+              return target.beginRenderPass(desc);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+
+      const ctx: HifiFrameContext = {
+        device,
+        encoder: flushingEncoder,
+        colorView,
+        depthView,
+        frameUniforms,
+        view: viewState,
+        origin: { absS: 138, u: 0, h: 10 },
+        ring,
+        timeS: 1,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 128,
+        height: 72,
+        prepassRan: true,
+        sharedColorPass: { encoder: roPass, hasDepth: true },
+      };
+      pass.encode(ctx);
+      if (!roEnded) {
+        roPass.end();
+        roEnded = true;
+      }
+      device.queue.submit([encoder.finish()]);
+      await device.queue.onSubmittedWorkDone();
+
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(pass.stats.lastDrawCalls).toBeGreaterThan(0);
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+    } finally {
+      pass.destroy();
+      colorTex.destroy();
+      depthTex.destroy();
+      frameUniforms.destroy();
+      device.destroy();
+    }
+  });
 });
