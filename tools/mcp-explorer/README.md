@@ -79,7 +79,26 @@ node tools/mcp-explorer/src/cli.ts join --url https://arcward.app/mcp --ring isl
 node tools/mcp-explorer/src/cli.ts join --url https://arcward.app/mcp --ring amber-hollow --json
 ```
 
-### 8. Run an autonomous multi-step expedition journal
+### 8. Fetch 1-page LLM-ready expedition field briefing (`brief`)
+
+Read the Remote MCP v6 `arcward://world/{ringKey}/expedition-brief` resource template directly (Markdown or `--json`):
+
+```bash
+node tools/mcp-explorer/src/cli.ts brief --url https://arcward.app/mcp --ring island-three-banded
+node tools/mcp-explorer/src/cli.ts brief --url https://arcward.app/mcp --ring amber-hollow --json
+```
+
+### 9. Compare up to 6 biomes in ONE round-trip (`compare-live`)
+
+Invoke Remote MCP v6's 16th tool `compare_world_generators` to inspect relief, land/water fractions, Option B `safePos`, and launch URLs in a single call:
+
+```bash
+node tools/mcp-explorer/src/cli.ts compare-live --url https://arcward.app/mcp --ends rim
+node tools/mcp-explorer/src/cli.ts compare-live --url https://arcward.app/mcp --generators oneill-banded-v1,alpine-fjord-v1,mesa-buttes-v1 --ring island-three-banded --ends caps --bands 6
+node tools/mcp-explorer/src/cli.ts compare-live --url https://arcward.app/mcp --generators ring-v1,basalt-columns-v1 --json
+```
+
+### 10. Run an autonomous multi-step expedition journal
 
 Explore an O'Neill Island Three banded cylinder (`3+3` land/window strips) with Option B ground-safe window-strip detouring (`--avoid-windows`) and print a Markdown Expedition Journal with elevation profile, biomes visited, landmarks reached, and an ASCII topographic mini-map:
 
@@ -126,5 +145,5 @@ node tools/mcp-explorer/src/cli.ts explore \
 ## Running Tests
 
 ```bash
-node --test tools/mcp-explorer/src/client.test.ts tools/mcp-explorer/src/expedition.test.ts tools/mcp-explorer/src/v4.test.ts tools/mcp-explorer/src/resources-prompts.test.ts tools/mcp-explorer/src/activity.test.ts
+node --test tools/mcp-explorer/src/client.test.ts tools/mcp-explorer/src/expedition.test.ts tools/mcp-explorer/src/v4.test.ts tools/mcp-explorer/src/resources-prompts.test.ts tools/mcp-explorer/src/activity.test.ts tools/mcp-explorer/src/v6.test.ts
 ```
