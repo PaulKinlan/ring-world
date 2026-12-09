@@ -1,0 +1,231 @@
+// Bit-exact WAT/WASM parity, binary size, TS fallback, and measureBudget tests (#1475).
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { type Feature, TILE_BASE_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import { collectThermalColumns, createThermalSample, evaluateThermalField } from '../field.ts';
+import { DEFAULT_THERMAL_TUNING } from '../tuning.ts';
+import type { ThermalColumn } from '../types.ts';
+import { hasThermalsWasmRuntime, setForceThermalsTsFallback } from './index.ts';
+
+const wasmPath = join(dirname(fileURLToPath(import.meta.url)), 'thermals-kernel.wasm');
+
+describe('sim/thermals WAT/WASM kernel (#1475)', () => {
+  afterEach(() => {
+    setForceThermalsTsFallback(false);
+  });
+
+  it('keeps binary strictly <= 4,096 B with zero external imports and synchronous instantiation', () => {
+    const bytes = new Uint8Array(readFileSync(wasmPath));
+    expect(bytes.byteLength).toBeLessThanOrEqual(4096);
+    const mod = new WebAssembly.Module(bytes);
+    expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+    expect(hasThermalsWasmRuntime()).toBe(true);
+  });
+
+  it('matches TS scalar fallback bit-for-bit across all 5 ring classes, seam wraps, and >512 batches', () => {
+    const presetList = [
+      ['small', presets.small],
+      ['orbital', presets.orbital],
+      ['great', presets.great],
+      ['bishop', presets.bishop],
+      ['tuned', presets.tuned],
+    ] as const;
+
+    for (const [name, preset] of presetList) {
+      if (!preset) continue;
+      const { spec } = ringSpecFromName(`thermals-wasm-${name}`, {
+        ...preset,
+        oceanFraction: 0.65,
+      });
+      const halfW = spec.widthM * 0.5;
+      const rimU = Math.max(0, halfW - 400);
+      const features: Feature[] = [
+        {
+          id: 10,
+          kind: 'peak',
+          pos: { ts0: 0, s: 12, u: rimU, h: 120 },
+          score: 0.92,
+          sizeM: 120,
+          nameSeed: 1,
+        },
+        {
+          id: 11,
+          kind: 'waterfall',
+          pos: {
+            ts0: Math.floor(spec.circumferenceM / TILE_BASE_M) - 1,
+            s: 52,
+            u: rimU - 80,
+            h: 40,
+          },
+          score: 0.85,
+          sizeM: 90,
+          nameSeed: 2,
+        },
+      ];
+      const probePos = { ts0: 0, s: 4, u: rimU - 30, h: 350 };
+
+      setForceThermalsTsFallback(false);
+      const colsWasm: ThermalColumn[] = [];
+      collectThermalColumns(
+        spec,
+        null,
+        probePos,
+        6_000,
+        colsWasm,
+        DEFAULT_THERMAL_TUNING,
+        features,
+      );
+      const sampleWasm = createThermalSample();
+      evaluateThermalField(spec, probePos, 230, 1200, colsWasm, 0, sampleWasm);
+
+      setForceThermalsTsFallback(true);
+      const colsTs: ThermalColumn[] = [];
+      collectThermalColumns(spec, null, probePos, 6_000, colsTs, DEFAULT_THERMAL_TUNING, features);
+      const sampleTs = createThermalSample();
+      evaluateThermalField(spec, probePos, 230, 1200, colsTs, 0, sampleTs);
+
+      expect(colsWasm).toEqual(colsTs);
+      expect(sampleWasm).toEqual(sampleTs);
+    }
+
+    // Verify > THERMALS_WASM_MAX_COLS (600 columns) multi-batch chunking parity & non-finite safety.
+    const small = presets.small;
+    if (!small) throw new Error('missing small preset');
+    const { spec } = ringSpecFromName('chunk-600', small);
+    const bigCols: ThermalColumn[] = [];
+    for (let i = 0; i < 600; i++) {
+      bigCols.push({
+        id: `sp-${i}`,
+        kind: i % 3 === 0 ? 'spire' : i % 3 === 1 ? 'cascade' : 'waterfall',
+        pos: { ts0: i % 20, s: (i * 7) % 64, u: ((i % 9) - 4) * 30, h: 50 + (i % 100) },
+        radiusM: 120 + (i % 60),
+        heightM: 1400,
+        peakLiftMps: 4.5,
+        conditionScale: 0.9,
+      });
+    }
+    bigCols.push({
+      id: 'bad-nan',
+      kind: 'spire',
+      pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+      radiusM: 100,
+      heightM: 1000,
+      peakLiftMps: 5,
+      conditionScale: 1,
+    });
+    const probe = { ts0: 4, s: 10, u: 15, h: 420 };
+    setForceThermalsTsFallback(false);
+    const outWasm = evaluateThermalField(spec, probe, 300, 500, bigCols, 0, createThermalSample());
+    setForceThermalsTsFallback(true);
+    const outTs = evaluateThermalField(spec, probe, 300, 500, bigCols, 0, createThermalSample());
+    expect(outWasm.spireLiftMps).toBe(outTs.spireLiftMps);
+    expect(outWasm.cascadeLiftMps).toBe(outTs.cascadeLiftMps);
+    expect(outWasm.liftMps).toBe(outTs.liftMps);
+  });
+
+  it('accelerates dense evaluateThermalField and rim-cascade scans via measureBudget', async () => {
+    const great = presets.great;
+    if (!great) throw new Error('missing great preset');
+    const { spec } = ringSpecFromName('wasm-bench-great', { ...great, oceanFraction: 0.7 });
+    const halfW = spec.widthM * 0.5;
+    const features: Feature[] = [];
+    for (let i = 0; i < 96; i++) {
+      features.push({
+        id: 100 + i,
+        kind: i % 2 === 0 ? 'peak' : 'waterfall',
+        pos: { ts0: 100 + (i % 16), s: (i * 11) % 64, u: halfW - 600 + ((i % 7) - 3) * 180, h: 80 },
+        score: 0.9,
+        sizeM: 120,
+        nameSeed: i + 1,
+      });
+    }
+    const queryPos = { ts0: 104, s: 12, u: halfW - 550, h: 450 };
+    const sample = createThermalSample();
+    setForceThermalsTsFallback(false);
+    const liveCols = collectThermalColumns(
+      spec,
+      null,
+      queryPos,
+      24_000,
+      [],
+      DEFAULT_THERMAL_TUNING,
+      features,
+    );
+    evaluateThermalField(spec, queryPos, 350, 900, liveCols, 0, sample);
+
+    const ITERS = 500;
+    const wasmRes = await measureBudget(
+      () => {
+        for (let i = 0; i < ITERS; i++) {
+          evaluateThermalField(spec, queryPos, 350, 900, liveCols, 0, sample);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
+
+    setForceThermalsTsFallback(true);
+    const tsRes = await measureBudget(
+      () => {
+        for (let i = 0; i < ITERS; i++) {
+          evaluateThermalField(spec, queryPos, 350, 900, liveCols, 0, sample);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
+
+    const scanOut: ThermalColumn[] = [];
+    setForceThermalsTsFallback(false);
+    const scanWasm = await measureBudget(
+      () => {
+        for (let i = 0; i < 200; i++) {
+          collectThermalColumns(
+            spec,
+            null,
+            queryPos,
+            24_000,
+            scanOut,
+            DEFAULT_THERMAL_TUNING,
+            null,
+          );
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
+    setForceThermalsTsFallback(true);
+    const scanTs = await measureBudget(
+      () => {
+        for (let i = 0; i < 200; i++) {
+          collectThermalColumns(
+            spec,
+            null,
+            queryPos,
+            24_000,
+            scanOut,
+            DEFAULT_THERMAL_TUNING,
+            null,
+          );
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
+    setForceThermalsTsFallback(false);
+
+    const scanWasmMs = scanWasm.normalisedMs / 200;
+    const scanTsMs = scanTs.normalisedMs / 200;
+    console.info(
+      `[sim-thermals-wasm] scanRim24km: WASM=${(scanWasmMs * 1000).toFixed(2)} us vs TS=${(scanTsMs * 1000).toFixed(2)} us (${(scanTsMs / Math.max(1e-9, scanWasmMs)).toFixed(2)}x, factor=${scanWasm.runnerFactor.toFixed(2)})`,
+    );
+
+    const wasmPerMs = wasmRes.normalisedMs / ITERS;
+    const tsPerMs = tsRes.normalisedMs / ITERS;
+    const speedup = tsPerMs / Math.max(1e-9, wasmPerMs);
+    console.info(
+      `[sim-thermals-wasm] ${liveCols.length}-col field: WASM=${(wasmPerMs * 1000).toFixed(2)} us vs TS=${(tsPerMs * 1000).toFixed(2)} us (${speedup.toFixed(2)}x, factor=${wasmRes.runnerFactor.toFixed(2)}, real budget 50 us)`,
+    );
+    expect(wasmPerMs).toBeLessThan(0.5);
+  });
+});

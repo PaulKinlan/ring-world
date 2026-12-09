@@ -34,12 +34,18 @@ import type {
   ThermalSourceKind,
   ThermalTuning,
 } from './types.ts';
+import {
+  appendRimCascadesWasm,
+  evalThermalColumnsWasm,
+  markThermalColumnsUpdated,
+} from './wasm/index.ts';
 
 const lightNow = createLightSample();
 const lightPrev = createLightSample();
 const lightNext = createLightSample();
 const rotScratch = { aS: 0, aU: 0, aH: 0 };
 const cascadeSeenCells = new Set<number>();
+const wasmColsScratch = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
 
 const SOURCE_ACTIVE_THRESHOLD_MPS = 0.15;
 const TERMINATOR_PENUMBRA_EPS = 1e-4;
@@ -374,59 +380,80 @@ export function collectThermalColumns(
     const spanCells = Math.min(Math.floor(cellCount / 2), Math.ceil(searchReachM / cellM) + 1);
     const baseSeed = seedToU32(spec.seed);
 
-    for (const side of [-1, 1] as const) {
-      const beltInnerU = halfW - rimBandM;
-      const distToBelt = side > 0 ? beltInnerU - pos.u : pos.u + beltInnerU;
-      if (distToBelt > searchReachM) continue;
+    if (
+      !appendRimCascadesWasm(
+        out,
+        baseSeed,
+        centerCell,
+        spanCells,
+        cellCount,
+        cellM,
+        C,
+        halfW,
+        rimBandM,
+        pos,
+        queryRadiusM,
+        topM,
+        oceanScale,
+        condScale,
+        tuning,
+      )
+    ) {
+      for (const side of [-1, 1] as const) {
+        const beltInnerU = halfW - rimBandM;
+        const distToBelt = side > 0 ? beltInnerU - pos.u : pos.u + beltInnerU;
+        if (distToBelt > searchReachM) continue;
 
-      cascadeSeenCells.clear();
-      const sideTag = side > 0 ? 0x504c5553 : 0x4d494e53;
-      for (let dc = -spanCells; dc <= spanCells; dc++) {
-        const cellIdx = floorMod(centerCell + dc, cellCount);
-        if (cascadeSeenCells.has(cellIdx)) continue;
-        cascadeSeenCells.add(cellIdx);
+        cascadeSeenCells.clear();
+        const sideTag = side > 0 ? 0x504c5553 : 0x4d494e53;
+        for (let dc = -spanCells; dc <= spanCells; dc++) {
+          const cellIdx = floorMod(centerCell + dc, cellCount);
+          if (cascadeSeenCells.has(cellIdx)) continue;
+          cascadeSeenCells.add(cellIdx);
 
-        let rng = fnv1a32(fnv1a32(baseSeed, sideTag), cellIdx);
-        rng = splitMix32Step(rng);
-        const r0 = splitMix32Unit(rng);
-        rng = splitMix32Step(rng);
-        const r1 = splitMix32Unit(rng);
-        rng = splitMix32Step(rng);
-        const r2 = splitMix32Unit(rng);
-        rng = splitMix32Step(rng);
-        const r3 = splitMix32Unit(rng);
+          let rng = fnv1a32(fnv1a32(baseSeed, sideTag), cellIdx);
+          rng = splitMix32Step(rng);
+          const r0 = splitMix32Unit(rng);
+          rng = splitMix32Step(rng);
+          const r1 = splitMix32Unit(rng);
+          rng = splitMix32Step(rng);
+          const r2 = splitMix32Unit(rng);
+          rng = splitMix32Step(rng);
+          const r3 = splitMix32Unit(rng);
 
-        const sAbs = floorMod((cellIdx + 0.15 + 0.7 * r0) * cellM, C);
-        const ts0 = Math.floor(sAbs / TILE_BASE_M);
-        const s = sAbs - ts0 * TILE_BASE_M;
-        const inset = Math.min(halfW * 0.9, (0.2 + 0.55 * r1) * rimBandM);
-        const colPos: RingPos = {
-          ts0,
-          s,
-          u: side * (halfW - inset),
-          h: 0,
-        };
-        const radiusM = tuning.rimCascadeRadiusM * (0.8 + 0.4 * r2);
-        const ds = deltaPosS(pos, colPos, C);
-        const du = colPos.u - pos.u;
-        const limit = queryRadiusM + radiusM * 2;
-        if (ds * ds + du * du > limit * limit) continue;
+          const sAbs = floorMod((cellIdx + 0.15 + 0.7 * r0) * cellM, C);
+          const ts0 = Math.floor(sAbs / TILE_BASE_M);
+          const s = sAbs - ts0 * TILE_BASE_M;
+          const inset = Math.min(halfW * 0.9, (0.2 + 0.55 * r1) * rimBandM);
+          const colPos: RingPos = {
+            ts0,
+            s,
+            u: side * (halfW - inset),
+            h: 0,
+          };
+          const radiusM = tuning.rimCascadeRadiusM * (0.8 + 0.4 * r2);
+          const ds = deltaPosS(pos, colPos, C);
+          const du = colPos.u - pos.u;
+          const limit = queryRadiusM + radiusM * 2;
+          if (ds * ds + du * du > limit * limit) continue;
 
-        const rawH = tuning.rimCascadeMaxHeightM * (0.7 + 0.3 * r3);
-        const heightM = topM > 0 ? Math.min(topM, rawH) : rawH;
-        out.push({
-          id: `cascade:${side > 0 ? 'p' : 'n'}:${cellIdx}`,
-          kind: 'cascade',
-          pos: colPos,
-          radiusM,
-          heightM,
-          peakLiftMps: tuning.rimCascadePeakLiftMps * oceanScale,
-          conditionScale: condScale,
-        });
+          const rawH = tuning.rimCascadeMaxHeightM * (0.7 + 0.3 * r3);
+          const heightM = topM > 0 ? Math.min(topM, rawH) : rawH;
+          out.push({
+            id: `cascade:${side > 0 ? 'p' : 'n'}:${cellIdx}`,
+            kind: 'cascade',
+            pos: colPos,
+            radiusM,
+            heightM,
+            peakLiftMps: tuning.rimCascadePeakLiftMps * oceanScale,
+            conditionScale: condScale,
+          });
+        }
       }
     }
   }
 
+  markThermalColumnsUpdated(out);
   return out;
 }
 
@@ -482,46 +509,54 @@ export function evaluateThermalField(
   let cascadeOnlyLift = 0;
   let waterfallLift = 0;
 
-  for (let i = 0; i < columns.length; i++) {
-    const col = columns[i] as ThermalColumn;
-    if (
-      !isFiniteRingPos(col.pos) ||
-      !(col.radiusM > 0) ||
-      !(col.heightM > 0) ||
-      !(col.peakLiftMps > 0) ||
-      !(col.conditionScale > 0)
-    ) {
-      continue;
-    }
+  if (
+    evalThermalColumnsWasm(columns, pos, C, rhoFactor, tuning.spireEmAssistFloor, wasmColsScratch)
+  ) {
+    spireLift = wasmColsScratch.spireLift;
+    cascadeOnlyLift = wasmColsScratch.cascadeOnlyLift;
+    waterfallLift = wasmColsScratch.waterfallLift;
+  } else {
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i] as ThermalColumn;
+      if (
+        !isFiniteRingPos(col.pos) ||
+        !(col.radiusM > 0) ||
+        !(col.heightM > 0) ||
+        !(col.peakLiftMps > 0) ||
+        !(col.conditionScale > 0)
+      ) {
+        continue;
+      }
 
-    const zAbove = pos.h - col.pos.h;
-    if (zAbove < -40 || zAbove >= col.heightM) continue;
+      const zAbove = pos.h - col.pos.h;
+      if (zAbove < -40 || zAbove >= col.heightM) continue;
 
-    const ds = deltaPosS(col.pos, pos, C);
-    const du = pos.u - col.pos.u;
-    const distSq = ds * ds + du * du;
-    const maxR2 = 4 * col.radiusM * col.radiusM;
-    if (distSq >= maxR2) continue;
+      const ds = deltaPosS(col.pos, pos, C);
+      const du = pos.u - col.pos.u;
+      const distSq = ds * ds + du * du;
+      const maxR2 = 4 * col.radiusM * col.radiusM;
+      if (distSq >= maxR2) continue;
 
-    const uR = 1 - distSq / maxR2;
-    const radial = uR * uR * uR;
-    const bottomRamp = smoothstep(-40, 20, zAbove);
-    const topTaper = 1 - smoothstep(col.heightM * 0.75, col.heightM, zAbove);
-    const vert = bottomRamp * topTaper;
-    if (!(vert > 0)) continue;
+      const uR = 1 - distSq / maxR2;
+      const radial = uR * uR * uR;
+      const bottomRamp = smoothstep(-40, 20, zAbove);
+      const topTaper = 1 - smoothstep(col.heightM * 0.75, col.heightM, zAbove);
+      const vert = bottomRamp * topTaper;
+      if (!(vert > 0)) continue;
 
-    const densityScale =
-      col.kind === 'spire'
-        ? Math.max(tuning.spireEmAssistFloor * col.conditionScale, rhoFactor)
-        : rhoFactor;
-    const contrib = col.peakLiftMps * col.conditionScale * radial * vert * densityScale;
+      const densityScale =
+        col.kind === 'spire'
+          ? Math.max(tuning.spireEmAssistFloor * col.conditionScale, rhoFactor)
+          : rhoFactor;
+      const contrib = col.peakLiftMps * col.conditionScale * radial * vert * densityScale;
 
-    if (col.kind === 'spire') {
-      spireLift += contrib;
-    } else if (col.kind === 'cascade') {
-      cascadeOnlyLift += contrib;
-    } else {
-      waterfallLift += contrib;
+      if (col.kind === 'spire') {
+        spireLift += contrib;
+      } else if (col.kind === 'cascade') {
+        cascadeOnlyLift += contrib;
+      } else {
+        waterfallLift += contrib;
+      }
     }
   }
 
