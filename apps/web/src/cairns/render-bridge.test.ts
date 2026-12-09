@@ -1,4 +1,4 @@
-import type { RenderPass, WorkerScope } from '@arcward/core';
+import type { RenderPass, RingSpec, WorkerScope } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -203,5 +203,53 @@ describe('apps/web/cairns/render-bridge', () => {
 
     sender.close();
     ch.port2.close();
+  });
+
+  it('deduplicates re-bound MessagePort and guards nullish baseHooks/passes/ringKey/permalink', async () => {
+    const scope = new EventTarget();
+    const hooks = attachSignalCairnsRenderBridge(scope as unknown as WorkerScope, null);
+    const ch = new MessageChannel();
+    const origAdd = ch.port2.addEventListener.bind(ch.port2);
+    let addCalls = 0;
+    ch.port2.addEventListener = ((...args: Parameters<MessagePort['addEventListener']>) => {
+      addCalls++;
+      return origAdd(...args);
+    }) as MessagePort['addEventListener'];
+
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardSignalCairnsPort: true, port: ch.port2 },
+      }),
+    );
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardSignalCairnsPort: true, port: ch.port2 },
+      }),
+    );
+    expect(addCalls).toBe(1);
+
+    expect(() => hooks.onRing?.(null as unknown as RingSpec)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.(null as unknown as RenderPass[], null as unknown as RingSpec),
+    ).not.toThrow();
+
+    const sender = createSignalCairnsSender(ch.port1);
+    expect(() => sender.send('r-1', [], null as unknown as undefined)).not.toThrow();
+    sender.close();
+    ch.port2.close();
+
+    const { buildCairnPermalink, parseCairnPermalinkParam } = await import('./permalink.ts');
+    const spec = ringSpecFromName('cairn-perm-guard', { ringClass: 'small' }).spec;
+    const url = buildCairnPermalink(
+      spec,
+      {
+        kind: 'trail',
+        pos: { ts0: 0, s: 10, u: 0, h: 0 },
+        phrase: { direction: 'spinward', subject: 'cascade', distance: '1km', glyph: 'arch' },
+      },
+      null,
+    );
+    expect(url).toContain('cairn=trail.');
+    expect(parseCairnPermalinkParam(123 as unknown as string)).toBeNull();
   });
 });

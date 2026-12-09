@@ -1,3 +1,4 @@
+import type { RingSpec, WorkerScope } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import type { TransitStation } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
@@ -224,5 +225,78 @@ describe('transit audio bridge & WCAG directional captions (#1664)', () => {
     bridge.stop();
     expect(closed).toBe(true);
     expect(bridge.hasHandle()).toBe(false);
+  });
+
+  it('guards missing spec.atmosphere, nullish inputs, throwing factories/teardown, and duplicate transit render-bridge port', async () => {
+    const spec = ringSpecFromName('transit-guard-null', { ringClass: 'small' }).spec;
+    const bareSpec = { ...spec, atmosphere: null as unknown as RingSpec['atmosphere'] };
+    expect(computeTransitAirDensity(bareSpec, 0)).toBe(0);
+
+    const bridge = createTransitAudioBridge(null);
+    expect(() =>
+      bridge.onDeparture(null as unknown as TransitStation, 'spinward', false, bareSpec),
+    ).not.toThrow();
+    expect(() =>
+      bridge.syncRide(null as unknown as Parameters<typeof bridge.syncRide>[0]),
+    ).not.toThrow();
+    expect(() =>
+      bridge.syncIdle(null as unknown as Parameters<typeof bridge.syncIdle>[0]),
+    ).not.toThrow();
+    expect(() =>
+      bridge.onArrival(null as unknown as TransitStation, 'spinward', bareSpec),
+    ).not.toThrow();
+    expect(() =>
+      bridge.onAbort(null as unknown as Parameters<typeof bridge.onAbort>[0]),
+    ).not.toThrow();
+    expect(() => bridge.onStationDiscovered(null as unknown as TransitStation)).not.toThrow();
+    bridge.stop();
+
+    // Throwing createAudioContext / handle.stop() stay isolated.
+    const docEv = fakeEventTarget();
+    const winEv = fakeEventTarget();
+    const throwingBridge = createTransitAudioBridge({
+      spec,
+      doc: docEv.target,
+      win: winEv.target,
+      storage: null,
+      enableAudio: true,
+      createAudioContext: () => {
+        throw new Error('audio blocked');
+      },
+      nowMs: () => {
+        throw new Error('clock broken');
+      },
+    });
+    expect(() => throwingBridge.unlock()).not.toThrow();
+    expect(throwingBridge.hasHandle()).toBe(false);
+    expect(() => throwingBridge.stop()).not.toThrow();
+
+    // Transit render-bridge deduplicates re-bound MessagePort and guards nullish baseHooks/passes.
+    const { attachTransitRideRenderBridge } = await import('./render-bridge.ts');
+    const listeners: ((ev: MessageEvent) => void)[] = [];
+    const scope = {
+      addEventListener(_type: 'message', fn: (ev: MessageEvent) => void) {
+        listeners.push(fn);
+      },
+    };
+    const hooks = attachTransitRideRenderBridge(scope as unknown as WorkerScope, null);
+    const ch = new MessageChannel();
+    const origAdd = ch.port2.addEventListener.bind(ch.port2);
+    let addCalls = 0;
+    ch.port2.addEventListener = ((...args: Parameters<MessagePort['addEventListener']>) => {
+      addCalls++;
+      return origAdd(...args);
+    }) as MessagePort['addEventListener'];
+    for (const fn of listeners) {
+      fn({ data: { __arcwardTransitRidePort: true, port: ch.port2 } } as MessageEvent);
+      fn({ data: { __arcwardTransitRidePort: true, port: ch.port2 } } as MessageEvent);
+    }
+    expect(addCalls).toBe(1);
+    expect(() => hooks.onRing?.(null as unknown as RingSpec)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.(null as unknown as never[], null as unknown as RingSpec),
+    ).not.toThrow();
+    ch.port1.close();
+    ch.port2.close();
   });
 });

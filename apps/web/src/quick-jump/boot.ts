@@ -92,32 +92,47 @@ function isInteractiveKeyTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown errors so remaining cleanup steps always run.
+  }
+}
+
 function hasOpenModalDialog(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    typeof document.querySelector === 'function' &&
-    document.querySelector('dialog[open]') !== null
-  );
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false;
+  try {
+    return document.querySelector('dialog[open]') != null;
+  } catch {
+    return false;
+  }
 }
 
 function isCleanViewActive(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    (Boolean(document.documentElement?.classList?.contains('aw-clean')) ||
-      (typeof document.querySelector === 'function' &&
-        document.querySelector('.aw-ui.aw-clean') !== null))
-  );
+  if (typeof document === 'undefined') return false;
+  if (document.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof document.querySelector === 'function') {
+    try {
+      return document.querySelector('.aw-ui.aw-clean, .aw-ui[hidden]') != null;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function prefersReducedMotion(): boolean {
   const win =
     (typeof document !== 'undefined' ? document.defaultView : null) ??
     (typeof window !== 'undefined' ? window : undefined);
-  return (
-    typeof win !== 'undefined' &&
-    typeof win.matchMedia === 'function' &&
-    win.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
+  if (typeof win === 'undefined' || typeof win.matchMedia !== 'function') return false;
+  try {
+    return Boolean(win.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+  } catch {
+    return false;
+  }
 }
 
 /** Clamps a floating readout badge inside `[margin, viewSize - margin]`. */
@@ -150,22 +165,24 @@ export function clampBadgePosition(
 }
 
 /** Attaches the `?flags=quick-jump` targeting mode, shortcut (`T`), and floating toggle button. */
-export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): () => void {
+export function attachQuickJump(app: App, opts?: AttachQuickJumpOptions | null): () => void {
+  if (!app || typeof app !== 'object') return () => {};
+  const safeOpts: AttachQuickJumpOptions = opts && typeof opts === 'object' ? opts : {};
   const fovRad =
-    typeof opts.fovRad === 'number' && Number.isFinite(opts.fovRad) && opts.fovRad > 0
-      ? opts.fovRad
+    typeof safeOpts.fovRad === 'number' && Number.isFinite(safeOpts.fovRad) && safeOpts.fovRad > 0
+      ? safeOpts.fovRad
       : DEFAULT_FOV_RAD;
   const hoverThrottleMs =
-    typeof opts.hoverThrottleMs === 'number' &&
-    Number.isFinite(opts.hoverThrottleMs) &&
-    opts.hoverThrottleMs >= 0
-      ? opts.hoverThrottleMs
+    typeof safeOpts.hoverThrottleMs === 'number' &&
+    Number.isFinite(safeOpts.hoverThrottleMs) &&
+    safeOpts.hoverThrottleMs >= 0
+      ? safeOpts.hoverThrottleMs
       : HOVER_THROTTLE_MS;
-  const resolveTargetFn = opts.resolveTarget ?? resolveQuickJumpTarget;
-  const planLandingFn = opts.planLanding ?? planQuickJumpLanding;
+  const resolveTargetFn = safeOpts.resolveTarget ?? resolveQuickJumpTarget;
+  const planLandingFn = safeOpts.planLanding ?? planQuickJumpLanding;
   const fadeMs =
-    typeof opts.fadeMs === 'number' && Number.isFinite(opts.fadeMs) && opts.fadeMs >= 0
-      ? opts.fadeMs
+    typeof safeOpts.fadeMs === 'number' && Number.isFinite(safeOpts.fadeMs) && safeOpts.fadeMs >= 0
+      ? safeOpts.fadeMs
       : ARRIVAL_FADE_MS;
 
   let disposed = false;
@@ -228,8 +245,11 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
 
   const evaluateAt = (clientX: number, clientY: number, force = false): QuickJumpTarget => {
     const now = performance.now();
-    if (!force && now - lastEvalAt < hoverThrottleMs) return lastTarget;
-    lastEvalAt = now;
+    const elapsed = now - lastEvalAt;
+    if (!force && Number.isFinite(elapsed) && elapsed >= 0 && elapsed < hoverThrottleMs) {
+      return lastTarget;
+    }
+    lastEvalAt = Number.isFinite(now) ? now : -Infinity;
 
     const spec = app.spec;
     const view = spec ? readPose(spec) : null;
@@ -543,25 +563,32 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     disposed = true;
     active = false;
     if (fadeTimer !== null) {
-      clearTimeout(fadeTimer);
+      const t = fadeTimer;
       fadeTimer = null;
+      safeCall(() => clearTimeout(t));
     }
-    offRingChange?.();
+    const offR = offRingChange;
     offRingChange = undefined;
-    offView?.();
+    safeCall(offR);
+    const offV = offView;
     offView = undefined;
+    safeCall(offV);
     if (typeof window !== 'undefined') {
-      window.removeEventListener('keydown', onKeyDown, true);
+      safeCall(() => window.removeEventListener('keydown', onKeyDown, true));
     }
-    shellObserver?.disconnect();
+    const obsRef = shellObserver;
     shellObserver = null;
-    overlay?.remove();
-    veil?.remove();
-    toggleBtn?.remove();
+    safeCall(() => obsRef?.disconnect());
+    const ovRef = overlay;
+    const vRef = veil;
+    const btnRef = toggleBtn;
     overlay = null;
     reticle = null;
     badge = null;
     veil = null;
     toggleBtn = null;
+    safeCall(() => ovRef?.remove());
+    safeCall(() => vRef?.remove());
+    safeCall(() => btnRef?.remove());
   };
 }

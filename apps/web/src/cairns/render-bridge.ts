@@ -155,14 +155,17 @@ export function createSignalCairnsSender(port: MessagePort): SignalCairnsSender 
     send(
       rk: RingKey,
       items: readonly SignalCairnRenderInput[],
-      opts: SignalCairnsSenderOptions = {},
+      opts?: SignalCairnsSenderOptions | null,
     ): void {
+      const safeOpts = opts && typeof opts === 'object' ? opts : {};
       post({
         type: 'setCairns',
         ringKey: rk,
         items: sanitizeSignalCairnItems(items),
-        ...(opts.active !== undefined ? { active: Boolean(opts.active) } : {}),
-        ...(opts.reducedMotion !== undefined ? { reducedMotion: Boolean(opts.reducedMotion) } : {}),
+        ...(safeOpts.active !== undefined ? { active: Boolean(safeOpts.active) } : {}),
+        ...(safeOpts.reducedMotion !== undefined
+          ? { reducedMotion: Boolean(safeOpts.reducedMotion) }
+          : {}),
       });
     },
     setReducedMotion(reducedMotion: boolean): void {
@@ -190,8 +193,9 @@ export function createSignalCairnsSender(port: MessagePort): SignalCairnsSender 
  */
 export function attachSignalCairnsRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
-  baseHooks: RenderWorkerHooks = {},
+  baseHooks?: RenderWorkerHooks | null,
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks = baseHooks && typeof baseHooks === 'object' ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestReducedMotion = false;
@@ -241,8 +245,16 @@ export function attachSignalCairnsRenderBridge(
     }
   };
 
+  const safeRingKey = (spec: RingSpec): RingKey | null => {
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
+
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<SignalCairnsPortPayload> | null | undefined;
+    const data = ev?.data as Partial<SignalCairnsPortPayload> | null | undefined;
     if (!data || typeof data !== 'object') return;
     if (data.type === 'clear') {
       if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
@@ -287,10 +299,17 @@ export function attachSignalCairnsRenderBridge(
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      const prev = activePort;
+      activePort = null;
       try {
-        activePort.close();
+        prev.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore port teardown errors.
+      }
+      try {
+        prev.close();
       } catch {
         // Ignore already-closed ports.
       }
@@ -300,29 +319,29 @@ export function attachSignalCairnsRenderBridge(
     port.start?.();
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isSignalCairnsPortMessage(ev.data)) return;
+  scope?.addEventListener('message', (ev: MessageEvent) => {
+    if (!isSignalCairnsPortMessage(ev?.data)) return;
     bindPort(ev.data.port);
   });
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      safeBase.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
         replayActive();
       }
-      baseHooks.onRing?.(spec);
+      safeBase.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesSignalCairns);
+      activeRingKey = safeRingKey(ring);
+      takers = Array.isArray(passes) ? passes.filter(takesSignalCairns) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      safeBase.onPasses?.(passes, ring);
     },
   };
 }

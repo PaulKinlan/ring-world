@@ -105,9 +105,19 @@ function directionToSnapshotString(
   return 'cross-ring';
 }
 
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate audio/DOM listener errors from transit runtime.
+  }
+}
+
 function computeSlabThicknessM(spec: RingSpec | undefined): number {
-  if (!spec) return DEFAULT_AIR_THICKNESS_M;
-  if (!Number.isFinite(spec.atmosphere.density) || !(spec.atmosphere.density > 0)) return 0;
+  if (!spec || typeof spec !== 'object') return DEFAULT_AIR_THICKNESS_M;
+  const density = spec.atmosphere?.density;
+  if (typeof density !== 'number' || !Number.isFinite(density) || !(density > 0)) return 0;
   const g = Number.isFinite(spec.gravityG) ? Math.max(0.1, spec.gravityG) : 1;
   const ideal = DEFAULT_AIR_THICKNESS_M / g;
   const rimCap = Number.isFinite(spec.rimWallHeightM)
@@ -117,13 +127,14 @@ function computeSlabThicknessM(spec: RingSpec | undefined): number {
 }
 
 export function computeTransitAirDensity(spec: RingSpec | undefined, altitudeM: number): number {
-  if (!spec || !Number.isFinite(spec.atmosphere.density) || !(spec.atmosphere.density > 0)) {
+  const density = spec?.atmosphere?.density;
+  if (!spec || typeof density !== 'number' || !Number.isFinite(density) || !(density > 0)) {
     return 0;
   }
   const h = Number.isFinite(altitudeM) ? Math.max(0, altitudeM) : 0;
   const slabM = computeSlabThicknessM(spec);
   if (slabM <= 0) return 0;
-  return airDensityScale(spec.atmosphere.density, h, slabM);
+  return airDensityScale(density, h, slabM);
 }
 
 function masterVolume(prefs: AudioA11yPreferences): number {
@@ -141,42 +152,65 @@ function defaultCreateContext(): BaseAudioContext | null {
 }
 
 function resumeContextQuietly(ctx: BaseAudioContext): void {
-  const maybeResume = (ctx as { resume?: () => Promise<void> }).resume;
-  if (typeof maybeResume === 'function' && ctx.state === 'suspended') {
-    void Promise.resolve(maybeResume.call(ctx)).catch(() => {});
+  try {
+    const maybeResume = (ctx as { resume?: () => Promise<void> }).resume;
+    if (typeof maybeResume === 'function' && ctx.state === 'suspended') {
+      void Promise.resolve(maybeResume.call(ctx)).catch(() => {});
+    }
+  } catch {
+    // Ignore synchronous resume throws on closed/mock contexts.
   }
 }
 
 function closeContextQuietly(ctx: BaseAudioContext): void {
-  const maybeClose = (ctx as { close?: () => Promise<void> }).close;
-  if (typeof maybeClose === 'function' && ctx.state !== 'closed') {
-    void Promise.resolve(maybeClose.call(ctx)).catch(() => {});
+  try {
+    const maybeClose = (ctx as { close?: () => Promise<void> }).close;
+    if (typeof maybeClose === 'function' && ctx.state !== 'closed') {
+      void Promise.resolve(maybeClose.call(ctx)).catch(() => {});
+    }
+  } catch {
+    // Ignore synchronous close throws on closed/mock contexts.
   }
 }
 
 function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): void {
   if (!doc || typeof CustomEvent !== 'function') return;
-  doc.dispatchEvent(new CustomEvent(type, { detail }));
+  try {
+    doc.dispatchEvent(new CustomEvent(type, { detail }));
+  } catch {
+    // Isolate DOM listener throws from transit audio cues.
+  }
 }
 
 export function createTransitAudioBridge(
-  opts: CreateTransitAudioBridgeOptions = {},
+  opts?: CreateTransitAudioBridgeOptions | null,
 ): TransitAudioBridge {
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
-  const nowFn = opts.nowMs ?? (() => Date.now());
+  const safeOpts: CreateTransitAudioBridgeOptions = opts && typeof opts === 'object' ? opts : {};
+  const doc =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const win =
+    safeOpts.win !== undefined ? safeOpts.win : typeof window !== 'undefined' ? window : null;
+  const rawNowFn = safeOpts.nowMs ?? (() => Date.now());
+  const nowFn = (): number => {
+    try {
+      const t = rawNowFn();
+      return Number.isFinite(t) ? t : 0;
+    } catch {
+      return 0;
+    }
+  };
   const enabled =
-    opts.enableAudio ?? (typeof window !== 'undefined' && typeof AudioContext === 'function');
-  const createCtxFn = opts.createAudioContext ?? defaultCreateContext;
+    safeOpts.enableAudio ?? (typeof window !== 'undefined' && typeof AudioContext === 'function');
+  const createCtxFn = safeOpts.createAudioContext ?? defaultCreateContext;
 
-  let activeSpec: RingSpec | undefined = opts.spec;
+  let activeSpec: RingSpec | undefined = safeOpts.spec;
   let stopped = false;
   let unlocked = false;
   let firedTunnelForRide = false;
   let lastRiding = false;
   let ownedCtx: BaseAudioContext | null = null;
   let handle: TransitAudioHandle | null = null;
-  let a11y: AudioA11yPreferences = readStoredAudioA11yPreferences(opts.storage);
+  let a11y: AudioA11yPreferences = readStoredAudioA11yPreferences(safeOpts.storage);
 
   const emitCue = (cue: TransitAudioCueEvent): void => {
     if (stopped) return;
@@ -218,34 +252,60 @@ export function createTransitAudioBridge(
   const ensureHandle = (): TransitAudioHandle | null => {
     if (stopped || !enabled || !unlocked) return null;
     if (handle) return handle;
-    const creator = opts.createAudioHandle ?? startTransitAudio;
+    const creator = safeOpts.createAudioHandle ?? startTransitAudio;
     if (!ownedCtx) {
-      ownedCtx = createCtxFn();
+      try {
+        ownedCtx = createCtxFn();
+      } catch {
+        ownedCtx = null;
+      }
       if (!ownedCtx) return null;
     }
     resumeContextQuietly(ownedCtx);
-    handle = creator(ownedCtx, {
-      volume: masterVolume(a11y),
-      seed: activeSpec?.seed,
-      active: false,
-      onCue: emitCue,
-    });
+    try {
+      handle = creator(ownedCtx, {
+        volume: masterVolume(a11y),
+        seed: activeSpec?.seed,
+        active: false,
+        onCue: emitCue,
+      });
+    } catch {
+      handle = null;
+    }
     return handle;
   };
 
   const pushSnapshot = (h: TransitAudioHandle): void => {
     scratchSnapshot.mono = a11y.monoAudio;
-    h.applySnapshot(scratchSnapshot);
+    try {
+      h.applySnapshot(scratchSnapshot);
+    } catch {
+      // Isolate handle transport throws from sim tick loop.
+    }
+  };
+
+  const triggerCueSafe = (
+    h: TransitAudioHandle,
+    kind: TransitAudioCueKind,
+    pan: number,
+    gain: number,
+    stationKind?: TransitStationAudioKind,
+  ): void => {
+    try {
+      h.triggerCue(kind, pan, gain, stationKind);
+    } catch {
+      // Isolate handle trigger throws from sim tick loop.
+    }
   };
 
   const a11ySub = subscribeAudioA11yPreferences(
     (prefs) => {
       a11y = prefs;
       if (!handle) return;
-      handle.setVolume(masterVolume(prefs));
+      safeCall(() => handle?.setVolume(masterVolume(prefs)));
       if (lastRiding) pushSnapshot(handle);
     },
-    { doc, storage: opts.storage },
+    { doc, storage: safeOpts.storage },
   );
 
   const onGesture = (): void => {
@@ -274,31 +334,35 @@ export function createTransitAudioBridge(
       isRimExpress: boolean,
       spec?: RingSpec,
     ): void {
+      if (stopped) return;
       if (spec) activeSpec = spec;
       firedTunnelForRide = false;
       lastRiding = true;
       const h = ensureHandle();
       if (!h) return;
       const pan = directionToPan(direction);
-      const stKind = toAudioStationKind(from.kind);
-      h.triggerCue('departure-chime', pan, 0.9, stKind);
+      const stKind = toAudioStationKind(from?.kind);
+      triggerCueSafe(h, 'departure-chime', pan, 0.9, stKind);
       if (isRimExpress) {
-        h.triggerCue('rim-express', pan, 0.75, stKind);
+        triggerCueSafe(h, 'rim-express', pan, 0.75, stKind);
       }
     },
     syncRide(input: TransitRideAudioSyncInput): void {
-      activeSpec = input.spec;
+      if (stopped || !input || typeof input !== 'object') return;
+      if (input.spec) activeSpec = input.spec;
       lastRiding = true;
       const h = ensureHandle();
       if (!h) return;
       const airDensity = computeTransitAirDensity(input.spec, input.altitudeM);
       if (
         !firedTunnelForRide &&
+        Number.isFinite(input.altitudeM) &&
         input.altitudeM <= TUNNEL_ALTITUDE_THRESHOLD_M &&
         airDensity > 0.005
       ) {
         firedTunnelForRide = true;
-        h.triggerCue(
+        triggerCueSafe(
+          h,
           'tunnel-entry',
           directionToPan(input.direction),
           0.85,
@@ -309,7 +373,7 @@ export function createTransitAudioBridge(
       scratchStation.kind = stKind;
       scratchRide.phase = 'riding';
       scratchRide.direction = directionToSnapshotString(input.direction);
-      scratchRide.isRimExpress = input.isRimExpress;
+      scratchRide.isRimExpress = Boolean(input.isRimExpress);
       scratchRide.physicalSpeedMps = input.physicalSpeedMps;
       scratchRide.visualSpeedMps = input.visualSpeedMps;
       scratchRide.altitudeM = input.altitudeM;
@@ -321,6 +385,7 @@ export function createTransitAudioBridge(
       pushSnapshot(h);
     },
     syncIdle(pos: RingPos, nearestStation?: TransitStation, spec?: RingSpec): void {
+      if (stopped) return;
       if (spec) activeSpec = spec;
       lastRiding = false;
       const h = handle;
@@ -330,39 +395,49 @@ export function createTransitAudioBridge(
       scratchRide.phase = 'idle';
       scratchSnapshot.enabled = false;
       scratchSnapshot.nearestStation = stKind ? scratchStation : null;
-      scratchSnapshot.airDensity = computeTransitAirDensity(activeSpec, pos.h);
+      scratchSnapshot.airDensity = computeTransitAirDensity(activeSpec, pos?.h ?? 0);
       scratchSnapshot.ride = null;
       pushSnapshot(h);
     },
     onArrival(to: TransitStation, direction: UiTransitDirection, spec?: RingSpec): void {
+      if (stopped) return;
       if (spec) activeSpec = spec;
       firedTunnelForRide = false;
       lastRiding = false;
       const h = handle;
       if (!h) return;
       scratchSnapshot.enabled = false;
-      scratchSnapshot.airDensity = computeTransitAirDensity(activeSpec, to.surfacePos.h);
+      scratchSnapshot.airDensity = computeTransitAirDensity(activeSpec, to?.surfacePos?.h ?? 0);
       scratchSnapshot.ride = null;
       pushSnapshot(h);
-      h.triggerCue('arrival-chime', directionToPan(direction), 0.95, toAudioStationKind(to.kind));
+      triggerCueSafe(
+        h,
+        'arrival-chime',
+        directionToPan(direction),
+        0.95,
+        toAudioStationKind(to?.kind),
+      );
     },
     onAbort(pos: RingPos, spec?: RingSpec): void {
+      if (stopped) return;
       if (spec) activeSpec = spec;
       firedTunnelForRide = false;
       lastRiding = false;
       const h = handle;
       if (!h) return;
       scratchSnapshot.enabled = false;
-      scratchSnapshot.airDensity = computeTransitAirDensity(activeSpec, pos.h);
+      scratchSnapshot.airDensity = computeTransitAirDensity(activeSpec, pos?.h ?? 0);
       scratchSnapshot.ride = null;
       pushSnapshot(h);
     },
     onStationDiscovered(station: TransitStation): void {
+      if (stopped || !station) return;
       const h = ensureHandle();
       if (!h) return;
-      h.triggerCue('station-beacon', 0, 0.6, toAudioStationKind(station.kind));
+      triggerCueSafe(h, 'station-beacon', 0, 0.6, toAudioStationKind(station.kind));
     },
     onRingSwap(nextSpec: RingSpec): void {
+      if (stopped) return;
       activeSpec = nextSpec;
       firedTunnelForRide = false;
       lastRiding = false;
@@ -378,12 +453,12 @@ export function createTransitAudioBridge(
       if (stopped) return;
       stopped = true;
       lastRiding = false;
-      win?.removeEventListener('pointerdown', onGesture);
-      win?.removeEventListener('keydown', onGesture);
-      a11ySub.stop();
+      safeCall(() => win?.removeEventListener('pointerdown', onGesture));
+      safeCall(() => win?.removeEventListener('keydown', onGesture));
+      safeCall(() => a11ySub.stop());
       const activeHandle = handle;
       handle = null;
-      activeHandle?.stop();
+      safeCall(() => activeHandle?.stop());
       const ctxToClose = ownedCtx;
       ownedCtx = null;
       if (ctxToClose) closeContextQuietly(ctxToClose);

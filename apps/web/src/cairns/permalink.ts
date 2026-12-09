@@ -39,17 +39,19 @@ function roundKm(v: number): number {
 export function buildCairnPermalink(
   spec: RingSpec,
   cairn: { readonly kind: CairnKind; readonly pos: RingPos; readonly phrase: CairnPhrase },
-  opts: BuildCairnPermalinkOptions = {},
+  opts?: BuildCairnPermalinkOptions | null,
 ): string {
+  const safeOpts: BuildCairnPermalinkOptions = opts && typeof opts === 'object' ? opts : {};
   const sec = sectorOf(spec, cairn.pos);
-  const flags = opts.flags ? [...opts.flags] : [SIGNAL_CAIRNS_FLAG];
+  const flags = Array.isArray(safeOpts.flags) ? [...safeOpts.flags] : [SIGNAL_CAIRNS_FLAG];
   if (!flags.includes(SIGNAL_CAIRNS_FLAG)) flags.push(SIGNAL_CAIRNS_FLAG);
 
-  const overrides: RingOverrides = opts.overrides
-    ? { ...opts.overrides }
-    : spec.ringClass && spec.ringClass !== 'great'
-      ? { ringClass: spec.ringClass }
-      : {};
+  const overrides: RingOverrides =
+    safeOpts.overrides && typeof safeOpts.overrides === 'object'
+      ? { ...safeOpts.overrides }
+      : spec.ringClass && spec.ringClass !== 'great'
+        ? { ringClass: spec.ringClass }
+        : {};
 
   const path = formatAddress({
     ring: spec.name,
@@ -63,8 +65,10 @@ export function buildCairnPermalink(
   const code = encodeCairnPhraseCode(cairn.phrase);
   const sep = path.includes('?') ? '&' : '?';
   const relative = `${path}${sep}${CAIRN_QUERY_PARAM}=${cairn.kind}.${code}`;
-  if (!opts.origin) return relative;
-  const trimmedOrigin = opts.origin.endsWith('/') ? opts.origin.slice(0, -1) : opts.origin;
+  if (typeof safeOpts.origin !== 'string' || !safeOpts.origin) return relative;
+  const trimmedOrigin = safeOpts.origin.endsWith('/')
+    ? safeOpts.origin.slice(0, -1)
+    : safeOpts.origin;
   return `${trimmedOrigin}${relative}`;
 }
 
@@ -75,7 +79,7 @@ const CAIRN_TOKEN_RE = /^(trail|beacon)\.([0-9a-z]{4})$/;
  * any malformed, tampered, or out-of-range token so raw URL strings are never displayed.
  */
 export function parseCairnPermalinkParam(search: string): ParsedCairnPreview | null {
-  if (!search) return null;
+  if (typeof search !== 'string' || !search) return null;
   let raw: string | null = null;
   try {
     raw = new URLSearchParams(search).get(CAIRN_QUERY_PARAM);

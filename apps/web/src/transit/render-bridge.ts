@@ -105,8 +105,9 @@ export function createTransitRideSender(port: MessagePort): TransitRideSender {
  */
 export function attachTransitRideRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
-  baseHooks: RenderWorkerHooks = {},
+  baseHooks?: RenderWorkerHooks | null,
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks = baseHooks && typeof baseHooks === 'object' ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestRide: {
@@ -141,8 +142,16 @@ export function attachTransitRideRenderBridge(
     }
   };
 
+  const safeRingKey = (spec: RingSpec): RingKey | null => {
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
+
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<TransitRidePortPayload> | null | undefined;
+    const data = ev?.data as Partial<TransitRidePortPayload> | null | undefined;
     if (!data || typeof data !== 'object') return;
     if (data.type === 'clear') {
       if (data.ringKey === undefined || latestRide?.ringKey === data.ringKey) {
@@ -167,10 +176,17 @@ export function attachTransitRideRenderBridge(
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      const prev = activePort;
+      activePort = null;
       try {
-        activePort.close();
+        prev.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore port teardown errors.
+      }
+      try {
+        prev.close();
       } catch {
         // Ignore already-closed ports.
       }
@@ -180,30 +196,30 @@ export function attachTransitRideRenderBridge(
     port.start?.();
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isTransitRidePortMessage(ev.data)) return;
+  scope?.addEventListener('message', (ev: MessageEvent) => {
+    if (!isTransitRidePortMessage(ev?.data)) return;
     bindPort(ev.data.port);
   });
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      safeBase.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
         latestRide = null;
         pushToTakers(null);
       }
-      baseHooks.onRing?.(spec);
+      safeBase.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesTransitRide);
+      activeRingKey = safeRingKey(ring);
+      takers = Array.isArray(passes) ? passes.filter(takesTransitRide) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      safeBase.onPasses?.(passes, ring);
     },
   };
 }

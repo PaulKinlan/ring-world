@@ -109,6 +109,7 @@ export function intersectArchCylinder(
   dir: readonly [number, number, number],
   minDistM = 1e-3,
 ): ArchCylinderHit | null {
+  if (!spec || typeof spec !== 'object' || !dir) return null;
   const R = spec.radiusM;
   const W = spec.widthM;
   const C = spec.circumferenceM;
@@ -122,6 +123,8 @@ export function intersectArchCylinder(
   ) {
     return null;
   }
+  const tiles = C / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || !(tiles > 0)) return null;
   if (
     !pos ||
     !Number.isFinite(pos.ts0) ||
@@ -162,7 +165,6 @@ export function intersectArchCylinder(
   }
 
   const halfW = W * 0.5;
-  const tiles = C / TILE_BASE_M;
   const rawTiles = pos.ts0 + pos.s / TILE_BASE_M;
   const sNorm0 = Number.isFinite(rawTiles)
     ? floorMod(rawTiles / tiles, 1)
@@ -197,8 +199,9 @@ export function intersectArchCylinder(
 }
 
 /** Ground raycast reach matching the tangent frame where terrain height-march is accurate. */
-export function maxGroundJumpRangeM(spec: RingSpec): number {
-  const raw = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM * 0.01 : 2_000;
+export function maxGroundJumpRangeM(spec: RingSpec | null | undefined): number {
+  const radiusM = spec && typeof spec === 'object' ? spec.radiusM : Number.NaN;
+  const raw = Number.isFinite(radiusM) && radiusM > 0 ? radiusM * 0.01 : 2_000;
   return Math.max(2_000, Math.min(50_000, raw));
 }
 
@@ -212,6 +215,7 @@ export function resolveQuickJumpTarget(
   dir: readonly [number, number, number],
   maxGroundM = maxGroundJumpRangeM(spec),
 ): QuickJumpTarget {
+  if (!spec || !ctx || !pos || !dir) return { kind: 'sky' };
   const groundHit = raycastGround(ctx, pos, dir, maxGroundM);
   if (groundHit.hit) {
     const { sector } = sectorOf(spec, groundHit.pos);
@@ -300,11 +304,13 @@ export function formatJumpDistance(distanceM: number): string {
 }
 
 /** Human-readable HUD badge for the quick-jump reticle. */
-export function formatQuickJumpBadge(target: QuickJumpTarget): string {
-  if (target.kind === 'sky') {
+export function formatQuickJumpBadge(target: QuickJumpTarget | null | undefined): string {
+  if (!target || target.kind === 'sky') {
     return 'Open sky — aim at terrain or the overhead arch';
   }
-  const mat = MATERIAL_NAMES[target.materialId] ?? `Material #${target.materialId}`;
+  const mat = Object.hasOwn(MATERIAL_NAMES, target.materialId)
+    ? MATERIAL_NAMES[target.materialId]
+    : `Material #${target.materialId}`;
   const dist = formatJumpDistance(target.distanceM);
   if (target.kind === 'arch') {
     return `Jump across arch · ${target.sector} · ${mat} · ${dist}`;

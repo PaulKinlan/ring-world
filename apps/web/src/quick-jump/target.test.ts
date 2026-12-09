@@ -198,4 +198,50 @@ describe('quick-jump target math (#169)', () => {
     expect(Number.isFinite(badge.left)).toBe(true);
     expect(Number.isFinite(badge.top)).toBe(true);
   });
+
+  it('guards nullish spec/dir/target, subnormal circumferenceM, and prototype material keys', () => {
+    const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'small' });
+    expect(
+      intersectArchCylinder(
+        null as unknown as typeof spec,
+        { ts0: 0, s: 0, u: 0, h: 10 },
+        [0, 0, 1],
+      ),
+    ).toBeNull();
+    expect(
+      intersectArchCylinder(
+        spec,
+        { ts0: 0, s: 0, u: 0, h: 10 },
+        null as unknown as [number, number, number],
+      ),
+    ).toBeNull();
+    // Subnormal circumferenceM where C / TILE_BASE_M underflows to 0 must return null cleanly.
+    expect(
+      intersectArchCylinder(
+        { ...spec, circumferenceM: Number.MIN_VALUE },
+        { ts0: 0, s: 0, u: 0, h: 10 },
+        [0, 0, 1],
+      ),
+    ).toBeNull();
+
+    expect(maxGroundJumpRangeM(null)).toBe(2_000);
+    expect(
+      resolveQuickJumpTarget(
+        null as unknown as typeof spec,
+        null as unknown as Parameters<typeof resolveQuickJumpTarget>[1],
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        [0, 0, 1],
+      ),
+    ).toEqual({ kind: 'sky' });
+
+    expect(formatQuickJumpBadge(null)).toContain('Open sky');
+    const protoBadge = formatQuickJumpBadge({
+      kind: 'ground',
+      distanceM: 500,
+      pos: { ts0: 0, s: 0, u: 0, h: 0 },
+      sector: 'test-sec',
+      materialId: 'toString' as unknown as 0,
+    });
+    expect(protoBadge).toContain('Material #toString');
+  });
 });
