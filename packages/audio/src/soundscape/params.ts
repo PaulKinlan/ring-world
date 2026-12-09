@@ -57,6 +57,8 @@ export interface SoundscapeParams extends AmbienceParams {
   craftAirspeed: number;
   /** Independent living-world foliage & chorus linear gain trim in `[0, 2]`. */
   biomeGain: number;
+  /** Builders' Hall / vaulted metallic mega-structure resonance in `[0, 1]` (`25-audio.md`). */
+  hallResonance: number;
 }
 
 export const DEFAULT_SOUNDSCAPE_PARAMS: Readonly<SoundscapeParams> = {
@@ -77,6 +79,7 @@ export const DEFAULT_SOUNDSCAPE_PARAMS: Readonly<SoundscapeParams> = {
   cliffEcho: 0,
   craftAirspeed: 0,
   biomeGain: 1,
+  hallResonance: 0,
 };
 
 /** Allocates a fresh mutable `SoundscapeParams` initialized to `DEFAULT_SOUNDSCAPE_PARAMS`. */
@@ -141,6 +144,12 @@ export function sanitizeSoundscapeParams(
     DEFAULT_SOUNDSCAPE_PARAMS.craftAirspeed,
   );
   out.biomeGain = clampFinite(input.biomeGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.biomeGain);
+  out.hallResonance = clampFinite(
+    input.hallResonance,
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.hallResonance,
+  );
   return out;
 }
 
@@ -175,6 +184,7 @@ export function mergeSoundscapeParams(
   if (patch.cliffEcho !== undefined) target.cliffEcho = patch.cliffEcho;
   if (patch.craftAirspeed !== undefined) target.craftAirspeed = patch.craftAirspeed;
   if (patch.biomeGain !== undefined) target.biomeGain = patch.biomeGain;
+  if (patch.hallResonance !== undefined) target.hallResonance = patch.hallResonance;
   return sanitizeSoundscapeParams(target, target);
 }
 
@@ -255,6 +265,7 @@ export interface SoundscapeTargets {
   caveWetGain: number;
   caveDepth: number;
   cliffSlapback: number;
+  hallMetallic: number;
   dripRateFactor: number;
   dripTrim: number;
   foliageGain: number;
@@ -285,6 +296,7 @@ export function emptySoundscapeTargets(): SoundscapeTargets {
     caveWetGain: 0,
     caveDepth: 0,
     cliffSlapback: 0,
+    hallMetallic: 0,
     dripRateFactor: 0,
     dripTrim: 0,
     foliageGain: 0,
@@ -324,8 +336,9 @@ export function computeSoundscapeTargets(
     : 0;
   const dryAirFactor = upperAirScale * (1 - p.submerged);
 
-  // When submerged or in a deep enclosed cave, shelter dampens open surface wind naturally.
-  p.shelter = Math.max(p.shelter, p.enclosure * 0.72);
+  // When submerged, inside a deep cave, or in a Builders' Hall, shelter dampens open surface wind.
+  const indoor = Math.max(p.enclosure, p.hallResonance);
+  p.shelter = Math.max(p.shelter, p.enclosure * 0.72, p.hallResonance * 0.65);
   computeAmbienceTargets(
     effectiveHeight,
     effectiveSpeed,
@@ -357,7 +370,7 @@ export function computeSoundscapeTargets(
     : 0;
   out.highAltitudeCutoffHz = 2150 + 1850 * highEff;
 
-  // Cave acoustics, canyon/cliff slapback, and subterranean drip triggers.
+  // Cave acoustics, canyon/cliff slapback, Builders' Hall long metallic reverb, and subterranean drips.
   out.enclosure = p.enclosure;
   out.caveDepth = p.caveDepth;
   const canCaveResonate = hasAir && p.submerged < 0.5 ? 1 - p.submerged * 2 : 0;
@@ -367,8 +380,16 @@ export function computeSoundscapeTargets(
       : 0;
   const cliffWet =
     p.cliffEcho > 0.02 ? Math.min(0.45, 0.38 * p.cliffEcho * p.caveGain * canCaveResonate) : 0;
-  out.caveWetGain = Math.max(caveWet, cliffWet);
-  out.cliffSlapback = p.cliffEcho > 0.02 ? clamp01(p.cliffEcho * (1 - p.enclosure * 0.85)) : 0;
+  const hallWet =
+    p.hallResonance > 0.02
+      ? Math.min(
+          0.85,
+          0.72 * p.hallResonance * (0.65 + 0.35 * p.caveDepth) * p.caveGain * canCaveResonate,
+        )
+      : 0;
+  out.caveWetGain = Math.max(caveWet, cliffWet, hallWet);
+  out.cliffSlapback = p.cliffEcho > 0.02 ? clamp01(p.cliffEcho * (1 - indoor * 0.85)) : 0;
+  out.hallMetallic = p.hallResonance > 0.02 ? clamp01(p.hallResonance) : 0;
   out.dripRateFactor =
     p.enclosure > 0.25 && p.dripActivity > 0.05 && canCaveResonate > 0 && p.caveGain > 0
       ? clamp01(((p.enclosure - 0.25) / 0.75) * p.dripActivity) * canCaveResonate
@@ -377,7 +398,7 @@ export function computeSoundscapeTargets(
 
   // Living-world canopy/grass foliage rustle bed (1.45–3.55 kHz).
   const windNorm = clamp01(out.ambience.windBodyGain / 0.22);
-  const openAir = out.airEnvelope * (1 - p.submerged) * (1 - p.enclosure * 0.72);
+  const openAir = out.airEnvelope * (1 - p.submerged) * (1 - indoor * 0.72);
   out.foliageGain =
     p.foliageRustle > 0.01 && hasAir
       ? 0.16 *
@@ -391,10 +412,10 @@ export function computeSoundscapeTargets(
 
   // Living-world procedural insect/bird micro-grain chorus (hushes gently across shadow edges).
   const chorusEligible =
-    hasAir && out.airEnvelope > 0.08 && p.submerged < 0.2 && p.enclosure < 0.7 && p.biomeGain > 0;
+    hasAir && out.airEnvelope > 0.08 && p.submerged < 0.2 && indoor < 0.7 && p.biomeGain > 0;
   out.chorusRateFactor =
     chorusEligible && p.biomeChorus > 0.05
-      ? clamp01(p.biomeChorus * (0.25 + 0.75 * dl) * (1 - p.enclosure) * (1 - p.submerged * 5))
+      ? clamp01(p.biomeChorus * (0.25 + 0.75 * dl) * (1 - indoor) * (1 - p.submerged * 5))
       : 0;
   out.chorusGain = chorusEligible
     ? 0.13 * p.biomeGain * out.airEnvelope * (1 - p.submerged) * (0.35 + 0.65 * dl)

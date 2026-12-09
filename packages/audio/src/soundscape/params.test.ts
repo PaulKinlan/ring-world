@@ -257,6 +257,7 @@ describe('soundscape params and shared seqlock', () => {
         f32[FLOAT_BASE + 23] = v;
         f32[FLOAT_BASE + 24] = v;
         f32[FLOAT_BASE + 25] = 1 + v;
+        f32[FLOAT_BASE + 26] = v;
         Atomics.add(i32, 0, prevEven === -2 ? 3 : 1);
       };
       let k = 0;
@@ -307,7 +308,8 @@ describe('soundscape params and shared seqlock', () => {
             out.waterfallProximity !== v ||
             out.cliffEcho !== v ||
             out.craftAirspeed !== v ||
-            out.biomeGain !== 1 + v
+            out.biomeGain !== 1 + v ||
+            out.hallResonance !== v
           ) {
             torn++;
           }

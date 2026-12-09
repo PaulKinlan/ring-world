@@ -46,10 +46,18 @@ fn loadDepthChecked(coord: vec2<i32>, dims: vec2<i32>) -> f32 {
   return textureLoad(depthTex, coord, 0);
 }
 
+fn safeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
+}
+
 fn unprojectPixel(coord: vec2<i32>, depth: f32, invDims: vec2<f32>) -> vec3<f32> {
   let ndcX = ((f32(coord.x) + 0.5) * invDims.x) * 2.0 - 1.0;
   let ndcY = 1.0 - ((f32(coord.y) + 0.5) * invDims.y) * 2.0;
   let clip = frame.invViewProj * vec4<f32>(ndcX, ndcY, depth, 1.0);
+  if (abs(clip.w) <= 1e-6) {
+    return vec3<f32>(0.0);
+  }
   return clip.xyz / clip.w;
 }
 
@@ -70,7 +78,7 @@ fn reconstructSurfaceNormal(
   let dX = select(dL, dR, useR);
   let dY = select(dD, dU, useU);
   if (dX <= 0.0 || dY <= 0.0) {
-    return normalize(-pC);
+    return safeNormalize(-pC, vec3<f32>(0.0, 0.0, 1.0));
   }
 
   let pX = unprojectPixel(px + vec2<i32>(select(-1, 1, useR), 0), dX, invDims);
@@ -80,7 +88,7 @@ fn reconstructSurfaceNormal(
   let nRaw = cross(vX, vY);
   let nLen2 = dot(nRaw, nRaw);
   if (nLen2 < 1e-8) {
-    return normalize(-pC);
+    return safeNormalize(-pC, vec3<f32>(0.0, 0.0, 1.0));
   }
   var n = nRaw * inverseSqrt(nLen2);
   if (dot(n, -pC) < 0.0) {
@@ -101,8 +109,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let hasSurface = sceneDepth > 1e-6;
 
   let rayWorld = unprojectPixel(px, 0.5, invDims);
-  let rayLen2 = dot(rayWorld, rayWorld);
-  let rayDir = select(vec3<f32>(1.0, 0.0, 0.0), rayWorld * inverseSqrt(rayLen2), rayLen2 > 1e-10);
+  let rayDir = safeNormalize(rayWorld, vec3<f32>(1.0, 0.0, 0.0));
 
   let shaftCount = min(u32(cl.counts.x + 0.5), 8u);
   let pointCount = min(u32(cl.counts.y + 0.5), 4u);
@@ -164,7 +171,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let topH = shOrig.z;
       let bottomH = shMeta.x;
       let radiusM = shOrig.w;
-      let decayM = shMeta.y;
+      let decayM = max(shMeta.y, 1e-3);
       let isStarwell = shMeta.z > 0.5;
       let gain = shMeta.w;
 
@@ -192,7 +199,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         if (horizDist < expandR * 1.8 && pC.z >= bottomH - 4.0 && pC.z <= topH + 4.0) {
           let spot = 1.0 - smoothstep(expandR * 0.45, expandR * 1.8, horizDist);
           let shaftAtten = exp(-depthBelowTop / decayM);
-          let bounceDir = normalize(vec3<f32>(shOrig.x - pC.x, shOrig.y - pC.y, topH - pC.z));
+          let bounceDir = safeNormalize(
+            vec3<f32>(shOrig.x - pC.x, shOrig.y - pC.y, topH - pC.z),
+            vec3<f32>(0.0, 0.0, 1.0),
+          );
           let ndotl = max(0.18, dot(nC, bounceDir));
           totalRgb += shaftSky * (spot * shaftAtten * ndotl * 0.85 * gain * distFade);
           if (isStarwell) {

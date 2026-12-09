@@ -140,5 +140,19 @@ describe('soundscape semantic cues', () => {
     const caveKinds = new Set(caveEvents.map((e) => e.kind));
     expect(caveKinds.has('cave-reverb')).toBe(true);
     expect(caveKinds.has('cliff-echo')).toBe(false);
+
+    // Inside a Builders' Hall, builders-hall emits and suppresses open-air cliff-echo (#1555).
+    const hallTracker = createSoundscapeCueTracker();
+    const hallEvents = evaluateSoundscapeCues(
+      hallTracker,
+      { ...emptySoundscapeParams(), hallResonance: 0.85, cliffEcho: 0.9, caveGain: 0 },
+      2_000,
+    );
+    const hallByKind = new Map(hallEvents.map((e) => [e.kind, e]));
+    expect(hallByKind.get('builders-hall')).toMatchObject({
+      label: "Builders' hall resonance",
+      direction: 'center',
+    });
+    expect(hallByKind.has('cliff-echo')).toBe(false);
   });
 });
