@@ -24,6 +24,7 @@ import { placeFromAddress, sectorOf } from '../world.ts';
 import { attachModels, DEFAULT_MODELS_BASE_URL } from './boot.ts';
 import {
   appendCraftModelInstance,
+  CRAFT_MODEL_PLACEMENT,
   computeModelFade,
   indexModelManifest,
   packModelInstancesInto,
@@ -171,7 +172,7 @@ describe('models/packer', () => {
     expect(out[MODEL_INSTANCE_FIELD.x]).toBeCloseTo(1, 5);
     expect(out[MODEL_INSTANCE_FIELD.y]).toBeCloseTo(-0.5, 5);
     expect(out[MODEL_INSTANCE_FIELD.z]).toBeCloseTo(-1.4, 5);
-    expect(out[MODEL_INSTANCE_FIELD.yaw]).toBeCloseTo(0.75, 5);
+    expect(out[MODEL_INSTANCE_FIELD.yaw]).toBeCloseTo(0.75 - Math.PI / 2, 5);
     expect(out[MODEL_INSTANCE_FIELD.modelIndex]).toBe(2); // craft/flycycle
 
     const n2 = appendCraftModelInstance(
@@ -181,7 +182,83 @@ describe('models/packer', () => {
       manifest,
     );
     expect(n2).toBe(2);
+    const shipPlacement = CRAFT_MODEL_PLACEMENT.ship;
+    expect(shipPlacement).toBeDefined();
+    if (!shipPlacement) throw new Error('missing ship placement');
+    expect(out[MODEL_INSTANCE_STRIDE + MODEL_INSTANCE_FIELD.x]).toBeCloseTo(
+      shipPlacement.forwardM * Math.cos(-0.4),
+      5,
+    );
+    expect(out[MODEL_INSTANCE_STRIDE + MODEL_INSTANCE_FIELD.y]).toBeCloseTo(
+      shipPlacement.forwardM * Math.sin(-0.4),
+      5,
+    );
+    expect(out[MODEL_INSTANCE_STRIDE + MODEL_INSTANCE_FIELD.z]).toBeCloseTo(shipPlacement.upM, 5);
+    expect(out[MODEL_INSTANCE_STRIDE + MODEL_INSTANCE_FIELD.yaw]).toBeCloseTo(
+      -0.4 + shipPlacement.yawOffsetRad,
+      5,
+    );
     expect(out[MODEL_INSTANCE_STRIDE + MODEL_INSTANCE_FIELD.modelIndex]).toBe(3); // craft/personal-ship
+  });
+
+  it('aligns +x-forward craft nose with camera forward and keeps the ship hull strictly ahead/below the eye (#1926)', () => {
+    const manifest = makeManifest();
+    const out = new Float32Array(2 * MODEL_INSTANCE_STRIDE);
+
+    // Mirror ModelPass WGSL `modelToLocal(v, yaw)`: s = v.z, u = v.x, local = (s*c - u*sn, s*sn + u*c, v.y).
+    const modelToLocal = (vx: number, vy: number, vz: number, yaw: number) => {
+      const c = Math.cos(yaw);
+      const sn = Math.sin(yaw);
+      return [vz * c - vx * sn, vz * sn + vx * c, vy] as const;
+    };
+
+    for (const camYaw of [0, 0.7, Math.PI / 2, -1.25]) {
+      const n = appendCraftModelInstance(
+        out,
+        0,
+        { tier: 'ship', mounted: true, yawRad: camYaw },
+        manifest,
+      );
+      expect(n).toBe(1);
+      const ix = out[MODEL_INSTANCE_FIELD.x] ?? 0;
+      const iy = out[MODEL_INSTANCE_FIELD.y] ?? 0;
+      const iz = out[MODEL_INSTANCE_FIELD.z] ?? 0;
+      const instYaw = out[MODEL_INSTANCE_FIELD.yaw] ?? 0;
+
+      // Personal Ship nose (+4.5, 0, 0) must point along camera forward (cos(camYaw), sin(camYaw)).
+      const nose = modelToLocal(4.5, 0, 0, instYaw);
+      expect(nose[0]).toBeCloseTo(4.5 * Math.cos(camYaw), 5);
+      expect(nose[1]).toBeCloseTo(4.5 * Math.sin(camYaw), 5);
+
+      // Starboard wingtip (0, 0, -3.1) must point along camera right (-sin(camYaw), cos(camYaw)).
+      const starboard = modelToLocal(0, 0, -3.1, instYaw);
+      expect(starboard[0]).toBeCloseTo(-3.1 * Math.sin(camYaw), 5);
+      expect(starboard[1]).toBeCloseTo(3.1 * Math.cos(camYaw), 5);
+
+      // Tail (-4.5, 2.7, 0) must stay strictly in front of the camera (dot(pos, fwd) > 0) and below eye level (z < 0).
+      const tailTop = modelToLocal(-4.5, 2.7, 0, instYaw);
+      const fwdDot = (ix + tailTop[0]) * Math.cos(camYaw) + (iy + tailTop[1]) * Math.sin(camYaw);
+      expect(fwdDot).toBeGreaterThan(2);
+      expect(iz + tailTop[2]).toBeLessThan(0);
+    }
+
+    // Non-finite yaw/offset still falls back to finite defaults cleanly.
+    const nSafe = appendCraftModelInstance(
+      out,
+      0,
+      {
+        tier: 'ship',
+        mounted: true,
+        yawRad: Number.NaN,
+        localOffsetM: [Number.NaN, Number.POSITIVE_INFINITY, Number.NaN],
+      },
+      manifest,
+    );
+    expect(nSafe).toBe(1);
+    expect(Number.isFinite(out[MODEL_INSTANCE_FIELD.x])).toBe(true);
+    expect(Number.isFinite(out[MODEL_INSTANCE_FIELD.y])).toBe(true);
+    expect(Number.isFinite(out[MODEL_INSTANCE_FIELD.z])).toBe(true);
+    expect(Number.isFinite(out[MODEL_INSTANCE_FIELD.yaw])).toBe(true);
   });
 });
 
