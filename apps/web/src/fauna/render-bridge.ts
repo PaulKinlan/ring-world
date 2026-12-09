@@ -133,19 +133,37 @@ export interface FaunaBatchPacker {
 }
 
 export function createFaunaBatchPacker(maxCapacity: number): FaunaBatchPacker {
-  const ts0 = new Float64Array(maxCapacity);
-  const s = new Float32Array(maxCapacity);
-  const u = new Float64Array(maxCapacity);
-  const h = new Float32Array(maxCapacity);
-  const yawRad = new Float32Array(maxCapacity);
-  const velS = new Float32Array(maxCapacity);
-  const velU = new Float32Array(maxCapacity);
-  const gaitPhase = new Float32Array(maxCapacity);
-  const speciesId = new Uint16Array(maxCapacity);
+  const cap =
+    typeof maxCapacity === 'number' && Number.isFinite(maxCapacity) && maxCapacity > 0
+      ? Math.floor(maxCapacity)
+      : 0;
+  const ts0 = new Float64Array(cap);
+  const s = new Float32Array(cap);
+  const u = new Float64Array(cap);
+  const h = new Float32Array(cap);
+  const yawRad = new Float32Array(cap);
+  const velS = new Float32Array(cap);
+  const velU = new Float32Array(cap);
+  const gaitPhase = new Float32Array(cap);
+  const speciesId = new Uint16Array(cap);
 
   return {
     pack(rk, count, src, species): FaunaRenderBatch {
-      const n = Math.min(Math.max(0, count | 0), maxCapacity);
+      const requested =
+        typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+      const n = Math.min(
+        requested,
+        cap,
+        src.ts0.length,
+        src.s.length,
+        src.u.length,
+        src.h.length,
+        src.yawRad.length,
+        src.velS.length,
+        src.velU.length,
+        src.gaitPhase.length,
+        src.speciesId.length,
+      );
       if (n > 0) {
         ts0.set(src.ts0.subarray(0, n));
         s.set(src.s.subarray(0, n));
@@ -229,9 +247,22 @@ export function attachFaunaRenderBridge(
     }
   };
 
+  const safeRingKey = (spec: RingSpec): RingKey | null => {
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
+
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore teardown errors on prior port.
+      }
       try {
         activePort.close();
       } catch {
@@ -253,7 +284,7 @@ export function attachFaunaRenderBridge(
       baseHooks.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -262,7 +293,7 @@ export function attachFaunaRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
+      activeRingKey = safeRingKey(ring);
       takers = passes.filter(takesFaunaBatch);
       replayActive();
       baseHooks.onPasses?.(passes, ring);
