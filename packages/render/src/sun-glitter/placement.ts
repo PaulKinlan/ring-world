@@ -15,6 +15,12 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  getSunGlitterWasmKernel,
+  SUN_GLITTER_WASM_CAND_F64_STRIDE,
+  SUN_GLITTER_WASM_SLOT_F64_STRIDE,
+  type SunGlitterWasmKernel,
+} from './wasm/index.ts';
 
 export const SUN_GLITTER_FLAG = 'sun-glitter';
 export const SUN_GLITTER_PASS_ORDER = PASS_ORDER.water + 9; // 289: cleanly after ocean-spouts (288), before shore-glow (290)
@@ -151,10 +157,48 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function detRem(a: number, n: number): number {
+  return a - Math.trunc(a / n) * n;
+}
+
+function detFloorMod(a: number, n: number): number {
+  if (a >= 0 && a < n) return a;
+  let r = detRem(a, n);
+  if (r === 0) return 0;
+  if (r < 0) {
+    r += n;
+    return r >= n ? 0 : r;
+  }
+  return r >= n ? 0 : r;
+}
+
+function detIsOneillWindowStrip(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = detFloorMod(sNorm, 1);
+  const p = detFloorMod(f * pairs, 1);
+  return p >= 0.5;
+}
+
+function detIsSunGlitterInWindow(
+  pairs: number,
+  circ: number,
+  worldS: number,
+  halfExtentM: number,
+): boolean {
+  if (pairs <= 0 || !Number.isFinite(circ) || circ <= 0) return false;
+  const sNorm = detFloorMod(worldS / circ, 1);
+  const marginNorm = halfExtentM / circ + 0.015 / (2 * pairs);
+  return (
+    detIsOneillWindowStrip(pairs, sNorm) ||
+    detIsOneillWindowStrip(pairs, sNorm - marginNorm) ||
+    detIsOneillWindowStrip(pairs, sNorm + marginNorm)
+  );
+}
+
 function wrapDeltaS(fromS: number, toS: number, circM: number): number {
   let d = toS - fromS;
   if (circM > 0) {
-    d = floorMod(d + circM * 0.5, circM) - circM * 0.5;
+    d = detFloorMod(d + circM * 0.5, circM) - circM * 0.5;
   }
   return d;
 }
@@ -188,7 +232,7 @@ function sampleSignedHeight(
   worldU: number,
 ): number {
   const circ = ring.circumferenceM;
-  const wrappedS = circ > 0 ? floorMod(worldS, circ) : worldS;
+  const wrappedS = circ > 0 ? detFloorMod(worldS, circ) : worldS;
   const ts0 = Math.floor(wrappedS / TILE_BASE_M);
   const sOffset = wrappedS - ts0 * TILE_BASE_M;
   return sampler(ring, ts0, sOffset, worldU);
@@ -221,7 +265,106 @@ export function computeSunGlitterStrength(
   return clamp(sunVisGain * elevGain, 0, 1);
 }
 
-function rebuildGlitterRoadCache(
+const scratchWasmRev = new WeakMap<SunGlitterScratch, number>();
+let activeWasmScratch: SunGlitterScratch | null = null;
+let activeWasmRev = 0;
+
+function syncScratchFromWasm(
+  kernel: SunGlitterWasmKernel,
+  scratch: SunGlitterScratch,
+  tileCount: number,
+): void {
+  const { slotF64 } = kernel;
+  const { tiles } = scratch;
+  for (let i = 0; i < tileCount; i++) {
+    const slot = tiles[i];
+    if (!slot) break;
+    const b = i * SUN_GLITTER_WASM_SLOT_F64_STRIDE;
+    slot.worldS = slotF64[b] ?? 0;
+    slot.worldU = slotF64[b + 1] ?? 0;
+    slot.halfLenM = slotF64[b + 2] ?? 0;
+    slot.halfWidM = slotF64[b + 3] ?? 0;
+    slot.phaseS = slotF64[b + 4] ?? 0;
+    slot.phaseU = slotF64[b + 5] ?? 0;
+    slot.weight = slotF64[b + 6] ?? 0;
+  }
+}
+
+function uploadScratchToWasm(kernel: SunGlitterWasmKernel, scratch: SunGlitterScratch): void {
+  const { slotF64 } = kernel;
+  const { tiles } = scratch;
+  const count = Math.min(scratch.tileCount, tiles.length);
+  for (let i = 0; i < count; i++) {
+    const slot = tiles[i];
+    if (!slot) break;
+    const b = i * SUN_GLITTER_WASM_SLOT_F64_STRIDE;
+    slotF64[b] = slot.worldS;
+    slotF64[b + 1] = slot.worldU;
+    slotF64[b + 2] = slot.halfLenM;
+    slotF64[b + 3] = slot.halfWidM;
+    slotF64[b + 4] = slot.phaseS;
+    slotF64[b + 5] = slot.phaseU;
+    slotF64[b + 6] = slot.weight;
+  }
+}
+
+function rebuildGlitterRoadCacheWasm(
+  kernel: SunGlitterWasmKernel,
+  scratch: SunGlitterScratch,
+  ring: RingSpec,
+  cellS: number,
+  cellU: number,
+  azBucket: number,
+  dirS: number,
+  dirU: number,
+  sampler: SunGlitterHeightSampler,
+): number {
+  const circ = ring.circumferenceM;
+  const halfW = ring.widthM * 0.5;
+  const bandPairs = windowBandPairCount(ring);
+  const candCount = kernel.collectGlitterCandidates(
+    circ,
+    halfW,
+    cellS,
+    cellU,
+    dirS,
+    dirU,
+    TILE_BASE_M,
+    bandPairs,
+  );
+  const { candF64, bedHF64 } = kernel;
+  for (let i = 0; i < candCount; i++) {
+    const b = i * SUN_GLITTER_WASM_CAND_F64_STRIDE;
+    const worldU = candF64[b + 1] ?? 0;
+    const ts0 = candF64[b + 2] ?? 0;
+    const sOffset = candF64[b + 3] ?? 0;
+    const bedH = sampler(ring, ts0, sOffset, worldU);
+    bedHF64[i] = Number.isFinite(bedH) ? bedH : Number.NaN;
+  }
+  const tileCount = kernel.buildGlitterCache(
+    candCount,
+    SUN_GLITTER_MAX_PATCHES,
+    SUN_GLITTER_MAX_BED_M,
+  );
+  syncScratchFromWasm(kernel, scratch, tileCount);
+  scratch.tileCount = tileCount;
+  scratch.cachedRing = ring;
+  scratch.cachedRingSeed = ring.seed ?? 0n;
+  scratch.cachedRingCirc = circ;
+  scratch.cachedRingBands = bandPairs;
+  scratch.cachedSampler = sampler;
+  scratch.cachedCellS = cellS;
+  scratch.cachedCellU = cellU;
+  scratch.cachedAzBucket = azBucket;
+  scratch.hasCache = true;
+  const rev = kernel.nextRevision();
+  scratchWasmRev.set(scratch, rev);
+  activeWasmScratch = scratch;
+  activeWasmRev = rev;
+  return candCount;
+}
+
+function rebuildGlitterRoadCacheTs(
   scratch: SunGlitterScratch,
   ring: RingSpec,
   cellS: number,
@@ -244,6 +387,7 @@ function rebuildGlitterRoadCache(
   let probes = 0;
   const tiles = scratch.tiles;
   const halfLane = Math.floor(SUN_GLITTER_CROSS_LANES / 2); // 3 -> lanes -3..+3
+  const bands = windowBandPairCount(ring);
 
   // Logarithmic distance progression from ~75 m out to ~9,600 m along the solar road.
   let prevDist = 40;
@@ -265,9 +409,9 @@ function rebuildGlitterRoadCache(
       const rawU = anchorU + dirU * centerDist + perpU * crossOff;
       if (Math.abs(rawU) > halfW - halfWidM) continue;
 
-      const worldS = circ > 0 ? floorMod(rawS, circ) : rawS;
+      const worldS = circ > 0 ? detFloorMod(rawS, circ) : rawS;
       const footprintM = Math.max(halfLenM, halfWidM);
-      if (isSunGlitterInOneillWindow(ring, worldS, footprintM)) continue;
+      if (detIsSunGlitterInWindow(bands, circ, worldS, footprintM)) continue;
 
       const bedH = sampleSignedHeight(sampler, ring, worldS, rawU);
       probes++;
@@ -283,8 +427,8 @@ function rebuildGlitterRoadCache(
         slot.worldU = rawU;
         slot.halfLenM = halfLenM;
         slot.halfWidM = halfWidM;
-        slot.phaseS = floorMod(worldS, 512);
-        slot.phaseU = floorMod(rawU, 512);
+        slot.phaseS = detFloorMod(worldS, 512);
+        slot.phaseU = detFloorMod(rawU, 512);
         slot.weight = clamp(distFade * laneFade * (0.65 + 0.35 * depthGain), 0, 1);
       }
       count++;
@@ -296,22 +440,20 @@ function rebuildGlitterRoadCache(
   scratch.cachedRing = ring;
   scratch.cachedRingSeed = ring.seed ?? 0n;
   scratch.cachedRingCirc = circ;
-  scratch.cachedRingBands = windowBandPairCount(ring);
+  scratch.cachedRingBands = bands;
   scratch.cachedSampler = sampler;
   scratch.cachedCellS = cellS;
   scratch.cachedCellU = cellU;
   scratch.cachedAzBucket = azBucket;
   scratch.hasCache = true;
+  scratchWasmRev.delete(scratch);
+  if (activeWasmScratch === scratch) {
+    activeWasmScratch = null;
+  }
   return probes;
 }
 
-/**
- * Evaluates fast-skips (`vacuum`, `wrecked`, `dry-world`, `night`, `away-from-sun`, `no-ocean`),
- * updates the warm-frame solar-azimuth ocean grid cache (`0` probes on hit), and packs
- * `SunGlitterUniforms` (`64 B`) + instanced ocean glitter tiles (`32 B` each) into `scratch`
- * with zero per-frame heap allocations.
- */
-export function packSunGlitterInto(
+function packSunGlitterImpl(
   scratch: SunGlitterScratch,
   ring: Readonly<RingSpec> | null | undefined,
   view: Readonly<SunGlitterViewInput> | null | undefined,
@@ -322,6 +464,7 @@ export function packSunGlitterInto(
   sampler: SunGlitterHeightSampler | undefined,
   override: SunGlitterDebugOverride | null,
   resultOut: SunGlitterPackResult,
+  useWasm: boolean,
 ): SunGlitterPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -435,12 +578,12 @@ export function packSunGlitterInto(
   }
 
   const circ = ring.circumferenceM;
-  const wrappedCamS = circ > 0 ? floorMod(camS, circ) : camS;
+  const wrappedCamS = circ > 0 ? detFloorMod(camS, circ) : camS;
   const cellS = Math.floor(wrappedCamS / SUN_GLITTER_CACHE_CELL_M);
   const cellU = Math.floor(camU / SUN_GLITTER_CACHE_CELL_M);
   // Quantize solar azimuth into 5-degree buckets (72 buckets) so cache stays warm for minutes.
   const azRad = Math.atan2(dirU, dirS);
-  const azBucket = Math.round(floorMod(azRad, Math.PI * 2) / ((5 * Math.PI) / 180));
+  const azBucket = Math.round(detFloorMod(azRad, Math.PI * 2) / ((5 * Math.PI) / 180));
   const bands = windowBandPairCount(ring);
   const activeSampler = sampler ?? syntheticHeightRaw;
 
@@ -455,50 +598,91 @@ export function packSunGlitterInto(
     scratch.cachedCellU === cellU &&
     scratch.cachedAzBucket === azBucket;
 
+  const kernel = useWasm ? getSunGlitterWasmKernel() : null;
   let probes = 0;
-  if (!cacheHit) {
-    probes = rebuildGlitterRoadCache(
-      scratch,
-      ring as RingSpec,
-      cellS,
-      cellU,
-      azBucket,
-      dirS,
-      dirU,
-      activeSampler,
-    );
-  }
-
-  resultOut.cacheHit = cacheHit;
-  resultOut.probes = probes;
-
-  const tileCount = scratch.tileCount;
-  if (tileCount <= 0) {
-    resultOut.reason = 'no-ocean';
-    return resultOut;
-  }
-
-  const inst = scratch.instances;
-  const tiles = scratch.tiles;
   let visible = 0;
-  for (let i = 0; i < tileCount; i++) {
-    const t = tiles[i];
-    if (!t || t.weight <= 0.01) continue;
-    const ds = wrapDeltaS(wrappedCamS, t.worldS, circ);
-    const du = t.worldU - camU;
 
-    const base = visible * SUN_GLITTER_INSTANCE_FLOATS;
-    // vec4[0]: cam-rel ds, du, halfLenM, halfWidM
-    inst[base + 0] = ds;
-    inst[base + 1] = du;
-    inst[base + 2] = t.halfLenM;
-    inst[base + 3] = t.halfWidM;
-    // vec4[1]: wrapped world phaseS, phaseU, weight, reserved
-    inst[base + 4] = t.phaseS;
-    inst[base + 5] = t.phaseU;
-    inst[base + 6] = t.weight;
-    inst[base + 7] = 0;
-    visible++;
+  if (kernel) {
+    if (!cacheHit) {
+      probes = rebuildGlitterRoadCacheWasm(
+        kernel,
+        scratch,
+        ring as RingSpec,
+        cellS,
+        cellU,
+        azBucket,
+        dirS,
+        dirU,
+        activeSampler,
+      );
+    } else if (activeWasmScratch !== scratch || scratchWasmRev.get(scratch) !== activeWasmRev) {
+      uploadScratchToWasm(kernel, scratch);
+      const rev = kernel.nextRevision();
+      scratchWasmRev.set(scratch, rev);
+      activeWasmScratch = scratch;
+      activeWasmRev = rev;
+    }
+
+    resultOut.cacheHit = cacheHit;
+    resultOut.probes = probes;
+
+    const tileCount = scratch.tileCount;
+    if (tileCount <= 0) {
+      resultOut.reason = 'no-ocean';
+      return resultOut;
+    }
+
+    visible = kernel.packGlitterFrame(tileCount, wrappedCamS, camU, circ);
+    const inst = scratch.instances;
+    const { outF32 } = kernel;
+    const nFloats = visible * SUN_GLITTER_INSTANCE_FLOATS;
+    for (let i = 0; i < nFloats; i++) {
+      inst[i] = outF32[i] ?? 0;
+    }
+  } else {
+    if (!cacheHit) {
+      probes = rebuildGlitterRoadCacheTs(
+        scratch,
+        ring as RingSpec,
+        cellS,
+        cellU,
+        azBucket,
+        dirS,
+        dirU,
+        activeSampler,
+      );
+    }
+
+    resultOut.cacheHit = cacheHit;
+    resultOut.probes = probes;
+
+    const tileCount = scratch.tileCount;
+    if (tileCount <= 0) {
+      resultOut.reason = 'no-ocean';
+      return resultOut;
+    }
+
+    const inst = scratch.instances;
+    const tiles = scratch.tiles;
+    for (let i = 0; i < tileCount; i++) {
+      const t = tiles[i];
+      if (!t || t.weight <= 0.01) continue;
+      const ds = wrapDeltaS(wrappedCamS, t.worldS, circ);
+      const du = t.worldU - camU;
+
+      const base = visible * SUN_GLITTER_INSTANCE_FLOATS;
+      // vec4[0]: cam-rel ds, du, halfLenM, halfWidM
+      inst[base + 0] = ds;
+      inst[base + 1] = du;
+      inst[base + 2] = t.halfLenM;
+      inst[base + 3] = t.halfWidM;
+      // vec4[1]: wrapped world phaseS, phaseU, weight, reserved
+      inst[base + 4] = t.phaseS;
+      inst[base + 5] = t.phaseU;
+      inst[base + 6] = t.weight;
+      inst[base + 7] = 0;
+      visible++;
+    }
   }
 
   if (visible <= 0) {
@@ -545,4 +729,69 @@ export function packSunGlitterInto(
   resultOut.patchCount = visible;
   resultOut.strength = strength;
   return resultOut;
+}
+
+/**
+ * Pure TypeScript reference and fallback implementation of `packSunGlitterInto` used when
+ * WebAssembly is unavailable and for direct 0-ULP parity testing against the WAT kernel.
+ */
+export function packSunGlitterIntoTs(
+  scratch: SunGlitterScratch,
+  ring: Readonly<RingSpec> | null | undefined,
+  view: Readonly<SunGlitterViewInput> | null | undefined,
+  width: number,
+  height: number,
+  timeS: number,
+  reducedMotion: boolean,
+  sampler: SunGlitterHeightSampler | undefined,
+  override: SunGlitterDebugOverride | null,
+  resultOut: SunGlitterPackResult,
+): SunGlitterPackResult {
+  return packSunGlitterImpl(
+    scratch,
+    ring,
+    view,
+    width,
+    height,
+    timeS,
+    reducedMotion,
+    sampler,
+    override,
+    resultOut,
+    false,
+  );
+}
+
+/**
+ * Evaluates fast-skips (`vacuum`, `wrecked`, `dry-world`, `night`, `away-from-sun`, `no-ocean`),
+ * updates the warm-frame solar-azimuth ocean grid cache (`0` probes on hit), and packs
+ * `SunGlitterUniforms` (`64 B`) + instanced ocean glitter tiles (`32 B` each) into `scratch`
+ * with zero per-frame heap allocations. Uses the zero-import static-memory WASM kernel when
+ * available and falls back to the exact TS reference implementation otherwise.
+ */
+export function packSunGlitterInto(
+  scratch: SunGlitterScratch,
+  ring: Readonly<RingSpec> | null | undefined,
+  view: Readonly<SunGlitterViewInput> | null | undefined,
+  width: number,
+  height: number,
+  timeS: number,
+  reducedMotion: boolean,
+  sampler: SunGlitterHeightSampler | undefined,
+  override: SunGlitterDebugOverride | null,
+  resultOut: SunGlitterPackResult,
+): SunGlitterPackResult {
+  return packSunGlitterImpl(
+    scratch,
+    ring,
+    view,
+    width,
+    height,
+    timeS,
+    reducedMotion,
+    sampler,
+    override,
+    resultOut,
+    true,
+  );
 }
