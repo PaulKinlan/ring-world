@@ -720,6 +720,11 @@ export class TreePass implements RenderPass {
   #meshes: TreeMeshCache | null = null;
   #impostors: ImpostorAtlas | null = null;
   #packedPoolBuffer: GPUBuffer | null = null;
+  // Two-slot deferred retirement queue so an earlier pass in the same GPUCommandEncoder
+  // (e.g. CascadeShadowPart -> TreeShadowCaster at order 100) never submits with a destroyed
+  // pool buffer when quality toggles mid-frame (#1221).
+  #retirePoolPrev: GPUBuffer | null = null;
+  #retirePoolNow: GPUBuffer | null = null;
   #cullConfigBuffer: GPUBuffer | null = null;
   #variantTableBuffer: GPUBuffer | null = null;
   #cullTilesBuffer: GPUBuffer | null = null;
@@ -1405,18 +1410,42 @@ export class TreePass implements RenderPass {
     if (!opaqueP || !fadeP || !impostorP) return;
 
     // 2. Scene render pass: front-to-back by band (full mesh -> simplified mesh -> impostors).
-    this.#color.view = ctx.colorView;
-    let desc: GPURenderPassDescriptor;
-    if (useEqual) {
-      this.#depthReadOnly.view = ctx.depthView;
-      desc = this.#passDescReadOnly;
+    // When prepass already ran `#prepareCull` (`reused === true`, so no compute pass flushed
+    // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1170).
+    const shared = ctx.sharedColorPass;
+    if (reused && useEqual && shared?.hasDepth) {
+      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
+      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      if (fbW > 0 && fbH > 0) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+      }
+      this.#recordDraws(shared.encoder, opaqueP, fadeP, impostorP);
     } else {
-      this.#depth.view = ctx.depthView;
-      desc = this.#passDesc;
+      this.#color.view = ctx.colorView;
+      let desc: GPURenderPassDescriptor;
+      if (useEqual) {
+        this.#depthReadOnly.view = ctx.depthView;
+        desc = this.#passDescReadOnly;
+      } else {
+        this.#depth.view = ctx.depthView;
+        desc = this.#passDesc;
+      }
+      const rpass = ctx.encoder.beginRenderPass(desc);
+      try {
+        this.#recordDraws(rpass, opaqueP, fadeP, impostorP);
+      } finally {
+        rpass.end();
+        const none = undefined as unknown as GPUTextureView;
+        this.#color.view = none;
+        this.#depth.view = none;
+        this.#depthReadOnly.view = none;
+      }
     }
-    const rpass = ctx.encoder.beginRenderPass(desc);
-    this.#recordDraws(rpass, opaqueP, fadeP, impostorP);
-    rpass.end();
     this.#lastEncodeCpuMs = reused
       ? this.#lastEncodeCpuMs + (performance.now() - t0)
       : performance.now() - t0;
@@ -1452,6 +1481,7 @@ export class TreePass implements RenderPass {
 
     const t0 = performance.now();
     this.#frame++;
+    this.#flushRetiredPool();
 
     if (ctx.quality !== this.#quality) {
       this.#quality = ctx.quality;
@@ -1801,6 +1831,10 @@ export class TreePass implements RenderPass {
     this.#meshes = null;
     this.#impostors?.destroy();
     this.#impostors = null;
+    this.#retirePoolPrev?.destroy();
+    this.#retirePoolPrev = null;
+    this.#retirePoolNow?.destroy();
+    this.#retirePoolNow = null;
     this.#packedPoolBuffer?.destroy();
     this.#packedPoolBuffer = null;
     this.#cullConfigBuffer?.destroy();
@@ -1879,13 +1913,26 @@ export class TreePass implements RenderPass {
     };
   }
 
+  #flushRetiredPool(): void {
+    this.#retirePoolPrev?.destroy();
+    this.#retirePoolPrev = this.#retirePoolNow;
+    this.#retirePoolNow = null;
+  }
+
   #createPackedPoolBuffer(device: GPUDevice, capacity: number): void {
     const next = device.createBuffer({
       label: `trees plant pool (${capacity})`,
       size: capacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    this.#packedPoolBuffer?.destroy();
+    const prev = this.#packedPoolBuffer;
+    if (prev) {
+      if (this.#retirePoolNow) {
+        this.#retirePoolPrev?.destroy();
+        this.#retirePoolPrev = this.#retirePoolNow;
+      }
+      this.#retirePoolNow = prev;
+    }
     this.#packedPoolBuffer = next;
     this.#poolGen++;
   }

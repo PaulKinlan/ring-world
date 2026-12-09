@@ -38,6 +38,11 @@ describe('TerrainPass live surface material hook wiring (WebGPU)', () => {
     const wgsl = buildTerrainShaderWgsl();
     expect(wgsl).toContain('@group(1) @binding(0) var<uniform> shadowU:');
     expect(wgsl).toContain('@group(3) @binding(0) var<uniform> surfaceMat:');
+    // Verify sand (1u) and grass (2u) classification are not swapped (#1088).
+    expect(wgsl).toMatch(
+      /roughness\s*>=\s*0\.85\s*&&\s*albedo\.r\s*-\s*albedo\.g\s*>\s*0\.03[\s\S]*?return\s+1u;/,
+    );
+    expect(wgsl).toMatch(/return\s+2u;\s*\n\}/);
     const all = discoverPasses();
     const entry = all.find((e) => e.id === 'surfaces');
     expect(entry?.module.flag).toBe(SURFACES_FLAG);

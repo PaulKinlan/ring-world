@@ -2,11 +2,15 @@
 // fbm2 with 8 octaves under 150 ns per call. Numbers go in the log.
 import {
   fbm2,
+  fbm2Batch,
+  fbm2Tile,
   gradient2,
   gradient2d,
   type Octaves,
   type Periodic2,
   ridged2,
+  ridged2Batch,
+  ridged2Tile,
   value2,
   warp2,
 } from './index.ts';
@@ -74,6 +78,47 @@ time('warp2 8 octaves', 500_000, (n) => {
   for (let i = 0; i < n; i++) {
     warp2(SEED, X(i), Y(i), O, 1, out);
     acc += out[0] as number;
+  }
+  return acc;
+});
+
+const tileOut = new Float64Array(65 * 65);
+const tileCount = 100;
+time('fbm2Tile 65x65 (8o)', tileCount * 65 * 65, () => {
+  let acc = 0;
+  for (let t = 0; t < tileCount; t++) {
+    fbm2Tile(SEED, 4095.5, -32.25, 1 / 64, 1 / 64, 65, 65, O, tileOut);
+    acc += tileOut[0] as number;
+  }
+  return acc;
+});
+time('ridged2Tile 65x65', tileCount * 65 * 65, () => {
+  let acc = 0;
+  for (let t = 0; t < tileCount; t++) {
+    ridged2Tile(SEED, 4095.5, -32.25, 1 / 64, 1 / 64, 65, 65, O, tileOut);
+    acc += tileOut[0] as number;
+  }
+  return acc;
+});
+
+const batchN = 4096;
+const batchReps = 100;
+const bxs = Float64Array.from({ length: batchN }, (_, i) => X(i));
+const bys = Float64Array.from({ length: batchN }, (_, i) => Y(i));
+const bout = new Float64Array(batchN);
+time('fbm2Batch 4096 (8o)', batchN * batchReps, () => {
+  let acc = 0;
+  for (let r = 0; r < batchReps; r++) {
+    fbm2Batch(SEED, bxs, bys, O, bout);
+    acc += bout[0] as number;
+  }
+  return acc;
+});
+time('ridged2Batch 4096', batchN * batchReps, () => {
+  let acc = 0;
+  for (let r = 0; r < batchReps; r++) {
+    ridged2Batch(SEED, bxs, bys, O, bout);
+    acc += bout[0] as number;
   }
   return acc;
 });
