@@ -42,6 +42,14 @@ export const BUDGETS = {
   sectorFeaturesMs: 30,
   /** Nearest notable feature lookup to a point (20). */
   featureLookupUs: 20,
+  /** Model pass GPU time at 1080p on an integrated GPU (decision 2026-12-09-own-renderer-for-models). */
+  modelsGpuMs: 0.8,
+  /** Decoding one runtime model file in a worker. */
+  modelLoadMs: 8,
+  /** GPU memory for every loaded model's buffers. */
+  modelsVramMb: 64,
+  /** Model placement for one tile in a worker. */
+  modelSitesMs: 1,
 } as const;
 
 /** The GPU time each group of passes may spend per frame, in milliseconds, for one tier. */

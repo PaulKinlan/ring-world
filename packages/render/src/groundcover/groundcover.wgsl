@@ -15,7 +15,7 @@ struct GroundCoverParams {
   gridDims: vec4<u32>,
   worldParams: vec4<f32>, // waterLevelM, windStrength, maxBaseDensityProb, unused
   camFwd: vec4<f32>,
-  tiles: array<vec4<f32>, 9>,
+  tiles: array<vec4<f32>, 25>,
   materials: array<vec4<f32>, 8>,
   matMeta: vec4<u32>,
   species: array<SpeciesGpu, 8>,
@@ -78,8 +78,8 @@ fn sincSafe(x: f32) -> f32 {
 @vertex
 fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let inst = clumps[instIdx];
-  let rootDs = inst.rootAndHeight.x;
-  let rootDu = inst.rootAndHeight.y;
+  let rootCamS = inst.rootAndHeight.x;
+  let rootCamU = inst.rootAndHeight.y;
   let groundH = inst.rootAndHeight.z;
   let cellHeightM = inst.rootAndHeight.w;
 
@@ -115,8 +115,10 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     facing.x * COS_09 - facing.y * SIN_09,
     facing.y * COS_09 + facing.x * SIN_09,
   ) * spreadR;
-  let bladeS = rootDs + rootOffset.x;
-  let bladeU = rootDu + rootOffset.y;
+  let bladeCamS = rootCamS + rootOffset.x;
+  let bladeCamU = rootCamU + rootOffset.y;
+  let bladeS = bladeCamS + frame.originToCamera.x;
+  let bladeU = bladeCamU + frame.originToCamera.y;
 
   let bladeHeight = cellHeightM * mix(0.68, 1.16, br1);
   let w = baseWidthM * (1.0 - lv * 0.88);
@@ -139,12 +141,10 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let localH = -0.02 + lv * bladeHeight * (1.0 - 0.24 * lv2 * (0.55 + 0.55 * br0));
 
   let slopeLift = dot(slope, rootOffset);
-  let wpS = bladeS + localS;
-  let wpU = bladeU + localU;
+  let dsCam = bladeCamS + localS;
+  let duCam = bladeCamU + localU;
   let wpH = groundH + slopeLift + localH;
 
-  let dsCam = wpS - frame.originToCamera.x;
-  let duCam = wpU - frame.originToCamera.y;
   let camH = frame.cameraRing.z;
   let R = max(1000.0, frame.ring.x);
   let theta = dsCam / R;
