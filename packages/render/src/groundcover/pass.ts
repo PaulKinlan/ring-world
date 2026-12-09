@@ -209,6 +209,66 @@ const GC_LIT_BLOCK_HOOKED = [
 ].join('\n');
 
 const GC_PREPASS_WGSL = /* wgsl */ `
+// Evaluates windAt once and folds invariant wind terms (dir, perp, wsu, spatialWave, leanAmp,
+// oscAmp, scaleH) across current and previous frames for vsPrepass motion vectors (#736).
+fn gcWindDispDual(
+  worldPos: vec2<f32>,
+  bladeHeight: f32,
+  lv: f32,
+  phase: f32,
+  wind: vec4<f32>,
+  dtS: f32,
+  evalPrev: bool,
+) -> mat2x3<f32> {
+  let samp = windAt(worldPos, wind);
+  let flex = lv * lv;
+  let vel = samp.xy;
+  let gust = samp.z;
+  let velMag2 = dot(vel, vel);
+  if (velMag2 < 1e-8 && gust <= 0.0) {
+    return mat2x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0));
+  }
+  let invSpeed = inverseSqrt(max(velMag2, 1e-8));
+  let speed = velMag2 * invSpeed;
+  let dir = select(vec2<f32>(0.8574929, 0.51449576), vel * invSpeed, speed >= 1e-4);
+  let perp = vec2<f32>(-dir.y, dir.x);
+  let wsu = windWrapPeriod2(worldPos, WIND_PERIOD_M, INV_WIND_PERIOD_M);
+  let spatialWave = wsu.x * 0.24543693 + wsu.y * 0.14726216;
+  let meanSpeed = min(length(wind.xy), 18.0);
+  let freqs = vec2<f32>(1.35 + 0.14 * meanSpeed, 2.15 + 0.11 * meanSpeed);
+  let zM = lv * bladeHeight;
+  let leanAmp = min(speed * 0.055, 1.15);
+  let oscAmp = (0.045 + 0.028 * min(speed, 14.0)) * (0.35 + 0.65 * gust);
+  let scaleH = min(bladeHeight * 0.85, 1.4);
+  let zClamp = lv * bladeHeight * 0.38;
+
+  let wtCur = windWrapPeriod2(wind.w * freqs, WIND_TAU, 1.0 / WIND_TAU);
+  let swayC = wtCur.x + spatialWave + phase + gust * 1.6 + zM * 0.18;
+  let crossC = wtCur.y - spatialWave * 0.75 + phase * 1.37 + gust * 2.2;
+  let hC = dir * ((leanAmp + sin(swayC) * oscAmp) * flex) + perp * (cos(crossC) * (oscAmp * 0.45) * flex);
+  let r2C = dot(hC, hC);
+  let dCur = select(
+    vec3<f32>(0.0),
+    vec3<f32>(hC.x * scaleH, hC.y * scaleH, -min(r2C * scaleH * 0.32, zClamp)),
+    r2C > 0.0,
+  );
+
+  var dPrev = vec3<f32>(0.0);
+  if (evalPrev) {
+    let wtPrev = windWrapPeriod2((wind.w - dtS) * freqs, WIND_TAU, 1.0 / WIND_TAU);
+    let swayP = wtPrev.x + spatialWave + phase + gust * 1.6 + zM * 0.18;
+    let crossP = wtPrev.y - spatialWave * 0.75 + phase * 1.37 + gust * 2.2;
+    let hP = dir * ((leanAmp + sin(swayP) * oscAmp) * flex) + perp * (cos(crossP) * (oscAmp * 0.45) * flex);
+    let r2P = dot(hP, hP);
+    dPrev = select(
+      vec3<f32>(0.0),
+      vec3<f32>(hP.x * scaleH, hP.y * scaleH, -min(r2P * scaleH * 0.32, zClamp)),
+      r2P > 0.0,
+    );
+  }
+  return mat2x3<f32>(dCur, dPrev);
+}
+
 struct PrepassVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
@@ -329,13 +389,18 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
 
     if (motionScale > 0.0 && bladeHeight > 0.0 && windDist2 <= 2304.0) {
       let windWorldSU = (params.windOrigin.xy + frame.originToCamera.xy) + vec2<f32>(bladeCamS, bladeCamU);
-      let gcWindSample = windAt(windWorldSU, frame.wind);
       let swMul = motionScale * select(1.0, 0.08, isLitter);
-      sharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, frame.wind, gcWindSample) * swMul;
-      if (evalPrevWind) {
-        let pFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - params.worldParams.w);
-        pSharedWind = windBladeDisplacementFromSample(windWorldSU, bladeHeight, lv, 1.0, angleU, pFrameWind, gcWindSample) * swMul;
-      }
+      let dual = gcWindDispDual(
+        windWorldSU,
+        bladeHeight,
+        lv,
+        angleU,
+        frame.wind,
+        params.worldParams.w,
+        evalPrevWind,
+      );
+      sharedWind = dual[0] * swMul;
+      pSharedWind = dual[1] * swMul;
     }
   }
 

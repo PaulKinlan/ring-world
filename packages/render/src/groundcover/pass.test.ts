@@ -472,6 +472,8 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
 
     const prepassWgsl = buildGroundCoverPrepassShaderWgsl();
     expect(prepassWgsl).toContain('prevUvW: vec3<f32>');
+    expect(prepassWgsl).toContain('fn gcWindDispDual(');
+    expect(prepassWgsl).not.toContain('= windBladeDisplacementFromSample(');
     expect(prepassWgsl).toContain('let invR = 1.0 / max(1000.0, frame.ring.x);');
     expect(prepassWgsl).toContain(
       'let octP = N.xy * (0.5 / max(abs(N.x) + abs(N.y) + N.z, 1e-12)) + 0.5;',
