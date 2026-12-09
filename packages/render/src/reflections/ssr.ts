@@ -214,7 +214,7 @@ fn csClassifyTiles(
         foundW = any(hit4);
         hasDry = !all(hit4);
       } else {
-        if (bx + 1u >= outW || by + 1u >= outH || outW != sceneW || outH != sceneH) {
+        if (bx + 1u >= outW || by + 1u >= outH) {
           hasDry = true;
         }
         for (var dy = 0u; dy < 2u; dy++) {
@@ -294,8 +294,7 @@ fn csClassifyTiles(
     let wStep = select(4u, 1u, quarter);
     if (!wetOnly) {
       if (curW) {
-        let _tOld = atomicAdd(&indirect[4], wStep);
-        let rOld = atomicAdd(&indirect[8], wStep);
+        let rOld = atomicAdd(&indirect[4], wStep);
         waterTiles[select(rOld >> 2u, rOld, quarter)] = packedWater;
       } else if (prevW != 0u) {
         let cOld = atomicAdd(&indirect[12], wStep);
@@ -2081,17 +2080,36 @@ export class SsrEngine {
   }
 
   #getWaterPipe(mode: 0 | 1 | 2, sameRes: boolean): GPUComputePipeline {
-    const baseline = this.#baselineWaterPipe(mode, sameRes);
-    // Only specialize full-res water SSR (`csWaterSsr`): quarter/checker temporal shaders run fast
-    // (~0.10-0.48 ms) and specializing dead Hi-Z paths increases unrolling/register pressure on Metal 3.
-    if (mode !== 0) return baseline;
     const sameBit = sameRes ? 1 : 0;
     const hizBit = this.#ssrHizEnabled ? 1 : 0;
-    const tempBit = this.#ssrTemporal ? 1 : 0;
     const wdBit = this.#ssrUseWaterDepth ? 1 : 0;
+    if (mode !== 0) {
+      // Quarter/checker temporal shaders specialize only Hi-Z (pruning the unused Hi-Z loop) and
+      // waterDepth (pruning Citardauq fallback), keeping SSR_TEMPORAL dynamic to avoid Metal 3
+      // binary-search loop unrolling register pressure (#736).
+      const specKey = (mode << 6) | (wdBit << 4) | (hizBit << 2) | (1 << 1) | sameBit;
+      const cached = this.#ssrSpecPipes.get(specKey);
+      if (cached) return cached;
+      const baseline = this.#baselineWaterPipe(mode, sameRes);
+      if (this.#ssrSpecPending.has(specKey)) return baseline;
+      const entryPoint = mode === 2 ? 'csWaterSsrChecker' : 'csWaterSsrQuarter';
+      const label = mode === 2 ? 'reflections.waterChecker' : 'reflections.waterQuarter';
+      return this.#requestSpecPipe(specKey, baseline, label, entryPoint, {
+        SSR_SAME_RES: sameBit,
+        SSR_SPEC_HIZ: 1,
+        SSR_HIZ_ENABLED: hizBit,
+        SSR_SPEC_WATER_DEPTH: 1,
+        SSR_USE_WATER_DEPTH: wdBit,
+      });
+    }
+    const tempBit = this.#ssrTemporal ? 1 : 0;
     const probeBit = this.#ssrProbeOnly ? 1 : 0;
     const specKey =
       (probeBit << 5) | (wdBit << 4) | (tempBit << 3) | (hizBit << 2) | (1 << 1) | sameBit;
+    const cached = this.#ssrSpecPipes.get(specKey);
+    if (cached) return cached;
+    const baseline = this.#baselineWaterPipe(mode, sameRes);
+    if (this.#ssrSpecPending.has(specKey)) return baseline;
     return this.#requestSpecPipe(specKey, baseline, 'reflections.water', 'csWaterSsr', {
       SSR_SAME_RES: sameBit,
       SSR_USE_SPEC: 1,
@@ -2106,6 +2124,9 @@ export class SsrEngine {
     const hizBit = this.#ssrHizEnabled ? 1 : 0;
     const probeBit = this.#ssrProbeOnly ? 1 : 0;
     const specKey = (3 << 6) | (probeBit << 5) | (hizBit << 2) | (1 << 1);
+    const cached = this.#ssrSpecPipes.get(specKey);
+    if (cached) return cached;
+    if (this.#ssrSpecPending.has(specKey)) return this.#opaquePipe;
     return this.#requestSpecPipe(
       specKey,
       this.#opaquePipe,
@@ -2155,7 +2176,7 @@ export class SsrEngine {
         pass.setPipeline(this.#runQuarterTrace ? this.#resolveQuarterPipe : this.#resolvePipe);
         pass.setBindGroup(0, resolveBg);
         pass.setBindGroup(1, this.#tileReadBg);
-        pass.dispatchWorkgroupsIndirect(ind, 32);
+        pass.dispatchWorkgroupsIndirect(ind, 16);
       }
       if (!this.#waterActive) {
         this.#waterDirty = false;

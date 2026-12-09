@@ -5,6 +5,12 @@
 // and emits decoded remote human + AI-agent poses for `ExplorerAvatarsPass` (`arcward:explorer-avatars`).
 import { deltaPosS, type RingPos } from '@arcward/core';
 import {
+  type LinkQualitySnapshot,
+  LinkQualityTracker,
+  ReconnectBackoff,
+  type ReconnectBackoffConfig,
+} from '@arcward/transport';
+import {
   neighborRegionCoords,
   regionCoordForPos,
   regionKey,
@@ -81,6 +87,14 @@ export interface LivePresenceStatus {
   readonly ringHumans: number;
   readonly ringAgents: number;
   readonly idling: boolean;
+  /** Rolling EWMA RTT, jitter, packet loss & link-health classification (`@arcward/transport`). */
+  readonly linkQuality: LinkQualitySnapshot;
+  /** True when at least one presence/shard socket is waiting on deterministic reconnect backoff. */
+  readonly reconnecting: boolean;
+  /** Milliseconds remaining until the next scheduled reconnect attempt, or `null` when not backing off. */
+  readonly reconnectInMs: number | null;
+  /** Highest consecutive retry attempt across active sockets (`0` when healthy). */
+  readonly reconnectAttempt: number;
 }
 
 export interface LivePresenceClientOptions {
@@ -104,6 +118,14 @@ export interface LivePresenceClientOptions {
   readonly heartbeatIntervalMs?: number;
   /** Idle duration threshold (ms) before dropping pose send rate to `0 Hz` (default `1,500 ms`). */
   readonly idleThresholdMs?: number;
+  /** Heartbeat/ping RTT probe interval in ms (default `5,000 ms`). */
+  readonly pingIntervalMs?: number;
+  /** Timeout in ms before an unanswered probe counts as lost (default `4,000 ms`). */
+  readonly pingTimeoutMs?: number;
+  /** Optional deterministic reconnect backoff config (`@arcward/transport`). */
+  readonly reconnectBackoff?: ReconnectBackoffConfig;
+  /** Optional `LinkQualityTracker` ring-buffer capacity (`4..256`, default `32`). */
+  readonly linkWindowSize?: number;
   /** Optional WebSocket factory override for deterministic unit tests. */
   readonly createSocket?: WebSocketFactory;
   /** Optional clock override in ms (defaults to `Date.now`). */
@@ -122,6 +144,10 @@ export interface LivePresenceClient {
   setVisibility(visibility: LivePresenceVisibility): void;
   setHideAgents(hide: boolean): void;
   setRing(ringKey: string, circumferenceM: number): void;
+  /** Resets backoff timers and triggers immediate reconnection/probe after tab wakeup or network restore. */
+  handleWakeup(): void;
+  /** Marks transport link offline immediately on browser `offline` events. */
+  handleOffline(): void;
   tick(sample?: LocalExplorerSample | null): void;
   stop(): void;
 }
@@ -136,9 +162,21 @@ interface ShardConnection {
 const DEFAULT_STALE_PEER_MS = 12_000;
 const DEFAULT_HEARTBEAT_MS = 30_000;
 const DEFAULT_IDLE_THRESHOLD_MS = 1_500;
+const DEFAULT_PING_INTERVAL_MS = 5_000;
+const DEFAULT_PING_TIMEOUT_MS = 4_000;
 const IDLE_POS_EPS_M = 0.05;
 const IDLE_ANGLE_EPS_RAD = 0.01;
 const MAX_REMOTE_ACTORS = 64;
+const DEFAULT_SEED = 0x9e3779b9;
+
+function hashString32(str: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
 
 function defaultSocketFactory(): WebSocketFactory | null {
   const WS = (globalThis as { WebSocket?: new (url: string) => unknown }).WebSocket;
@@ -197,6 +235,19 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     typeof opts.idleThresholdMs === 'number' && Number.isFinite(opts.idleThresholdMs)
       ? Math.max(250, opts.idleThresholdMs)
       : DEFAULT_IDLE_THRESHOLD_MS;
+  const pingIntervalMs =
+    typeof opts.pingIntervalMs === 'number' && Number.isFinite(opts.pingIntervalMs)
+      ? Math.max(500, opts.pingIntervalMs)
+      : DEFAULT_PING_INTERVAL_MS;
+  const pingTimeoutMs =
+    typeof opts.pingTimeoutMs === 'number' && Number.isFinite(opts.pingTimeoutMs)
+      ? Math.max(250, opts.pingTimeoutMs)
+      : DEFAULT_PING_TIMEOUT_MS;
+  const backoffConfig: ReconnectBackoffConfig = opts.reconnectBackoff ?? {};
+  const baseSeed =
+    typeof backoffConfig.seed === 'number' && Number.isFinite(backoffConfig.seed)
+      ? backoffConfig.seed
+      : DEFAULT_SEED;
   const localEntityId =
     Number.isInteger(opts.localEntityId) &&
     (opts.localEntityId as number) >= 1 &&
@@ -227,10 +278,100 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   let ringAgents = 0;
   let lastPoseSentMs = -1;
   let lastHeartbeatSentMs = -1;
+  let lastPingSentMs = -1;
+  let pendingHeartbeatSentMs: number | null = null;
+  let pendingPing: { sentAtMs: number; source: 'shard' | 'presence'; shardKey?: string } | null =
+    null;
   let lastMovementMs = nowMs();
   let idling = false;
   let lastLocalSample: { pos: RingPos; yaw: number; pitch: number } | null = null;
+  let lastKnownPos: RingPos | null = null;
+  let lastCountdownBucket: number | null = null;
   const poseScratch = new Uint8Array(POSE_PACKET_BYTES);
+
+  const linkTracker = new LinkQualityTracker({
+    windowSize: opts.linkWindowSize,
+    connected: false,
+  });
+  const presenceBackoff = new ReconnectBackoff(backoffConfig);
+  const shardBackoffs = new Map<string, ReconnectBackoff>();
+  let presenceReconnectAtMs: number | null = null;
+  let presenceReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  const shardReconnectAtMs = new Map<string, number>();
+  const shardReconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const getShardBackoff = (key: string): ReconnectBackoff => {
+    let backoff = shardBackoffs.get(key);
+    if (!backoff) {
+      backoff = new ReconnectBackoff({
+        ...backoffConfig,
+        seed: (Math.trunc(baseSeed) ^ hashString32(key)) >>> 0,
+      });
+      shardBackoffs.set(key, backoff);
+    }
+    return backoff;
+  };
+
+  const clearPresenceReconnect = (): void => {
+    presenceReconnectAtMs = null;
+    if (presenceReconnectTimer !== null) {
+      clearTimeout(presenceReconnectTimer);
+      presenceReconnectTimer = null;
+    }
+  };
+
+  const clearShardReconnect = (key: string): void => {
+    shardReconnectAtMs.delete(key);
+    const timer = shardReconnectTimers.get(key);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      shardReconnectTimers.delete(key);
+    }
+  };
+
+  const clearAllReconnectState = (resetBackoffs: boolean): void => {
+    clearPresenceReconnect();
+    for (const timer of shardReconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    shardReconnectTimers.clear();
+    shardReconnectAtMs.clear();
+    lastCountdownBucket = null;
+    if (resetBackoffs) {
+      presenceBackoff.reset();
+      shardBackoffs.clear();
+    }
+  };
+
+  const hasAnyOpenSocket = (): boolean => {
+    if (presenceSocket?.isOpen()) return true;
+    for (const conn of shards.values()) {
+      if (conn.socket.isOpen()) return true;
+    }
+    return false;
+  };
+
+  const syncLinkConnected = (): void => {
+    linkTracker.setConnected(hasAnyOpenSocket());
+  };
+
+  const earliestReconnectDeadline = (): number | null => {
+    let earliest: number | null = presenceReconnectAtMs;
+    for (const deadline of shardReconnectAtMs.values()) {
+      if (earliest === null || deadline < earliest) {
+        earliest = deadline;
+      }
+    }
+    return earliest;
+  };
+
+  const maxReconnectAttempt = (): number => {
+    let maxAttempt = presenceBackoff.attempts;
+    for (const backoff of shardBackoffs.values()) {
+      if (backoff.attempts > maxAttempt) maxAttempt = backoff.attempts;
+    }
+    return maxAttempt;
+  };
 
   const emitStatus = (): void => {
     if (!opts.onStatusChange) return;
@@ -278,6 +419,10 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         nearbyHumans++;
       }
     }
+    const now = nowMs();
+    const minDeadline = sharedMode && !stopped ? earliestReconnectDeadline() : null;
+    const reconnecting = minDeadline !== null;
+    const reconnectInMs = minDeadline !== null ? Math.max(0, Math.round(minDeadline - now)) : null;
     return {
       active: !stopped,
       sharedMode,
@@ -293,6 +438,10 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       ringHumans,
       ringAgents: hideAgents ? 0 : ringAgents,
       idling,
+      linkQuality: linkTracker.getSnapshot(),
+      reconnecting,
+      reconnectInMs,
+      reconnectAttempt: maxReconnectAttempt(),
     };
   };
 
@@ -324,6 +473,21 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   const handleShardJson = (msg: unknown): void => {
     if (!msg || typeof msg !== 'object' || stopped) return;
     const m = msg as Record<string, unknown>;
+    if (m.type === 'pong') {
+      const sentAt =
+        typeof m.ts === 'number' && Number.isFinite(m.ts)
+          ? m.ts
+          : pendingPing?.source === 'shard'
+            ? pendingPing.sentAtMs
+            : undefined;
+      if (sentAt !== undefined) {
+        const rttMs = Math.max(0, nowMs() - sentAt);
+        if (pendingPing?.source === 'shard') pendingPing = null;
+        linkTracker.recordSample(rttMs);
+        emitStatus();
+      }
+      return;
+    }
     if (m.type === 'pose') {
       ingestRemotePacket(posePacketFromJson(m.pose ?? m));
       return;
@@ -339,6 +503,24 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   const handlePresenceJson = (msg: unknown): void => {
     if (!msg || typeof msg !== 'object' || stopped) return;
     const m = msg as Record<string, unknown>;
+    if (m.type === 'pong' || m.type === 'heartbeat_ack') {
+      const sentAt =
+        typeof m.ts === 'number' && Number.isFinite(m.ts)
+          ? m.ts
+          : m.type === 'heartbeat_ack'
+            ? (pendingHeartbeatSentMs ?? undefined)
+            : pendingPing?.source === 'presence'
+              ? pendingPing.sentAtMs
+              : undefined;
+      if (sentAt !== undefined) {
+        const rttMs = Math.max(0, nowMs() - sentAt);
+        if (m.type === 'heartbeat_ack') pendingHeartbeatSentMs = null;
+        if (pendingPing?.source === 'presence') pendingPing = null;
+        linkTracker.recordSample(rttMs);
+        emitStatus();
+      }
+      return;
+    }
     if (m.type === 'summary' || m.type === 'constellation') {
       if (typeof m.humanCount === 'number' && Number.isFinite(m.humanCount) && m.humanCount >= 0) {
         ringHumans = Math.floor(m.humanCount);
@@ -346,16 +528,33 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       if (typeof m.agentCount === 'number' && Number.isFinite(m.agentCount) && m.agentCount >= 0) {
         ringAgents = Math.floor(m.agentCount);
       }
+      if (
+        typeof m.ts === 'number' &&
+        Number.isFinite(m.ts) &&
+        pendingHeartbeatSentMs !== null &&
+        m.ts === pendingHeartbeatSentMs
+      ) {
+        const rttMs = Math.max(0, nowMs() - m.ts);
+        pendingHeartbeatSentMs = null;
+        linkTracker.recordSample(rttMs);
+      }
       emitStatus();
     }
   };
 
-  const ensurePresenceSocket = (): void => {
+  const ensurePresenceSocket = (now: number): void => {
     if (stopped || !sharedMode || !ringKey || !createSocket) return;
     if (presenceSocket) return;
+    if (presenceReconnectAtMs !== null) {
+      if (now < presenceReconnectAtMs) return;
+      clearPresenceReconnect();
+    }
     const url = buildRingPresenceWsUrl(origin, ringKey);
     presenceSocket = openManagedSocket(url, createSocket, {
       onOpen: () => {
+        clearPresenceReconnect();
+        presenceBackoff.reset();
+        syncLinkConnected();
         presenceSocket?.sendJson({
           type: 'hello',
           entityId: localEntityId,
@@ -368,6 +567,23 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       onJson: handlePresenceJson,
       onClose: () => {
         presenceSocket = null;
+        if (pendingPing?.source === 'presence') pendingPing = null;
+        pendingHeartbeatSentMs = null;
+        syncLinkConnected();
+        if (!stopped && sharedMode && ringKey) {
+          const delayMs = presenceBackoff.nextDelayMs();
+          presenceReconnectAtMs = nowMs() + delayMs;
+          if (presenceReconnectTimer !== null) clearTimeout(presenceReconnectTimer);
+          presenceReconnectTimer = setTimeout(() => {
+            presenceReconnectTimer = null;
+            if (stopped || !sharedMode || !ringKey) return;
+            const currentNow = nowMs();
+            if (presenceReconnectAtMs === null || currentNow < presenceReconnectAtMs) return;
+            clearPresenceReconnect();
+            ensurePresenceSocket(currentNow);
+            emitStatus();
+          }, delayMs);
+        }
         emitStatus();
       },
     });
@@ -379,6 +595,9 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     const url = buildRegionShardWsUrl(origin, ringKey, coord, { readOnly, hideAgents });
     const socket = openManagedSocket(url, createSocket, {
       onOpen: () => {
+        clearShardReconnect(key);
+        shardBackoffs.get(key)?.reset();
+        syncLinkConnected();
         socket.sendJson({
           type: 'subscribe',
           entityId: localEntityId,
@@ -397,6 +616,28 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         const current = shards.get(key);
         if (current?.socket === socket) {
           shards.delete(key);
+          if (pendingPing?.source === 'shard' && pendingPing.shardKey === key) {
+            pendingPing = null;
+          }
+          syncLinkConnected();
+          if (!stopped && sharedMode && ringKey) {
+            const backoff = getShardBackoff(key);
+            const delayMs = backoff.nextDelayMs();
+            shardReconnectAtMs.set(key, nowMs() + delayMs);
+            const prevTimer = shardReconnectTimers.get(key);
+            if (prevTimer !== undefined) clearTimeout(prevTimer);
+            const timer = setTimeout(() => {
+              shardReconnectTimers.delete(key);
+              if (stopped || !sharedMode || !ringKey || !lastKnownPos) return;
+              const currentNow = nowMs();
+              const deadline = shardReconnectAtMs.get(key);
+              if (deadline === undefined || currentNow < deadline) return;
+              shardReconnectAtMs.delete(key);
+              syncRegionSockets(lastKnownPos, currentNow);
+              emitStatus();
+            }, delayMs);
+            shardReconnectTimers.set(key, timer);
+          }
           emitStatus();
         }
       },
@@ -406,7 +647,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     return conn;
   };
 
-  const syncRegionSockets = (pos: RingPos): void => {
+  const syncRegionSockets = (pos: RingPos, now: number): void => {
     if (stopped || !sharedMode || !ringKey || circumferenceM <= 0 || !createSocket) return;
     const active = regionCoordForPos(pos, circumferenceM);
     const all = neighborRegionCoords(pos, circumferenceM, borderMarginM);
@@ -420,11 +661,22 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       if (k !== activeKey) nextNeighbors.push(c);
     }
 
-    // Close exited shards cleanly.
+    // Close exited shards cleanly and discard any pending backoff for left regions.
     for (const [key, conn] of shards) {
       if (!desiredKeys.has(key)) {
         shards.delete(key);
+        clearShardReconnect(key);
+        shardBackoffs.delete(key);
+        if (pendingPing?.source === 'shard' && pendingPing.shardKey === key) {
+          pendingPing = null;
+        }
         conn.socket.close();
+      }
+    }
+    for (const key of [...shardReconnectAtMs.keys()]) {
+      if (!desiredKeys.has(key)) {
+        clearShardReconnect(key);
+        shardBackoffs.delete(key);
       }
     }
 
@@ -434,6 +686,11 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       const wantReadOnly = k !== activeKey;
       const existing = shards.get(k);
       if (!existing) {
+        const retryAt = shardReconnectAtMs.get(k);
+        if (retryAt !== undefined) {
+          if (now < retryAt) continue;
+          clearShardReconnect(k);
+        }
         openShard(c, wantReadOnly);
       } else if (existing.readOnly !== wantReadOnly) {
         // Re-notify role transition (border neighbor promoted to active shard or vice versa).
@@ -516,6 +773,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     if (!presenceSocket?.isOpen()) return;
     if (lastHeartbeatSentMs >= 0 && now - lastHeartbeatSentMs < heartbeatIntervalMs) return;
     lastHeartbeatSentMs = now;
+    pendingHeartbeatSentMs = now;
     const coord = regionCoordForPos(sample.pos, circumferenceM);
     // In `'stealth'` mode send only privacy-safe stealth state (no exact position broadcast).
     presenceSocket.sendJson({
@@ -524,8 +782,35 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       actorKind: 'human',
       visibility,
       activity: sample.mode ?? 'walk',
+      ts: now,
       ...(visibility === 'public' ? { rs: coord.rs, ru: coord.ru } : {}),
     });
+  };
+
+  const maybeSendPingProbe = (now: number): void => {
+    if (pendingPing !== null) {
+      if (now - pendingPing.sentAtMs >= pingTimeoutMs) {
+        pendingPing = null;
+        linkTracker.recordTimeout();
+        emitStatus();
+      } else {
+        return;
+      }
+    }
+    if (lastPingSentMs >= 0 && now - lastPingSentMs < pingIntervalMs) return;
+
+    const activeConn = activeRegion ? shards.get(regionKey(activeRegion)) : undefined;
+    if (activeConn?.socket.isOpen()) {
+      activeConn.socket.sendJson({ type: 'ping', ts: now });
+      pendingPing = { sentAtMs: now, source: 'shard', shardKey: activeConn.key };
+      lastPingSentMs = now;
+      return;
+    }
+    if (presenceSocket?.isOpen()) {
+      presenceSocket.sendJson({ type: 'ping', ts: now });
+      pendingPing = { sentAtMs: now, source: 'presence' };
+      lastPingSentMs = now;
+    }
   };
 
   const maybeSendPose = (sample: LocalExplorerSample, now: number): void => {
@@ -615,15 +900,44 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         Number.isFinite(nextCircumferenceM) && nextCircumferenceM > 0 ? nextCircumferenceM : 0;
       if (cleanKey === ringKey && cleanC === circumferenceM) return;
       closeAllSockets();
+      clearAllReconnectState(true);
+      linkTracker.reset(false);
       remotePeers.clear();
       ringHumans = 0;
       ringAgents = 0;
       lastPoseSentMs = -1;
       lastHeartbeatSentMs = -1;
+      lastPingSentMs = -1;
+      pendingHeartbeatSentMs = null;
+      pendingPing = null;
       lastLocalSample = null;
+      lastKnownPos = null;
       ringKey = cleanKey;
       circumferenceM = cleanC;
       emitAvatars();
+      emitStatus();
+    },
+
+    handleWakeup(): void {
+      if (stopped || !sharedMode || !ringKey || circumferenceM <= 0) return;
+      const now = nowMs();
+      clearAllReconnectState(true);
+      pendingPing = null;
+      pendingHeartbeatSentMs = null;
+      lastPingSentMs = -1;
+      ensurePresenceSocket(now);
+      if (lastKnownPos) {
+        syncRegionSockets(lastKnownPos, now);
+      }
+      maybeSendPingProbe(now);
+      emitStatus();
+    },
+
+    handleOffline(): void {
+      if (stopped || !sharedMode) return;
+      pendingPing = null;
+      pendingHeartbeatSentMs = null;
+      linkTracker.setConnected(false);
       emitStatus();
     },
 
@@ -634,15 +948,28 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       if (!sharedMode || !ringKey || circumferenceM <= 0) return;
       const sample = explicitSample !== undefined ? explicitSample : (opts.readSample?.() ?? null);
       if (!sample || !isValidPos(sample.pos)) return;
-      ensurePresenceSocket();
-      syncRegionSockets(sample.pos);
+      lastKnownPos = { ...sample.pos };
+      ensurePresenceSocket(now);
+      syncRegionSockets(sample.pos, now);
       maybeSendHeartbeat(sample, now);
+      maybeSendPingProbe(now);
       maybeSendPose(sample, now);
+      const minDeadline = earliestReconnectDeadline();
+      const countdownBucket =
+        minDeadline !== null ? Math.ceil(Math.max(0, minDeadline - now) / 100) : null;
+      if (countdownBucket !== lastCountdownBucket) {
+        lastCountdownBucket = countdownBucket;
+        emitStatus();
+      }
     },
 
     stop(): void {
       if (stopped) return;
       stopped = true;
+      clearAllReconnectState(true);
+      pendingPing = null;
+      pendingHeartbeatSentMs = null;
+      linkTracker.reset(false);
       closeAllSockets();
       remotePeers.clear();
       ringHumans = 0;

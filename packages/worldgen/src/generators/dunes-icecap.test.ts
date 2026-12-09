@@ -201,6 +201,38 @@ describe('pluggable world generators: desert-dunes-v1 & glacial-icecap-v1 (#2219
     const sampleH = glacialIcecapV1Generator.heightAt(ctx, 0, 12, 2 * TILE_BASE_M + 8);
     expect(tileB.heights[(8 + 1) * TILE_HEIGHT_SAMPLES + (12 + 1)]).toBeCloseTo(sampleH, 2);
 
+    // Broad-shouldered nunataks: pin max peak-to-neighbor slope gradient across coarse CDLOD (L3, 8 m)
+    // and fine (L0, 1 m) tiles so foreground granite massifs never collapse into razor-thin needles.
+    const coarseTile = glacialIcecapV1Generator.generateTile(ctx, { level: 3, ts: 2, tu: 0 });
+    const coarseStepM = 1 << 3;
+    let maxCoarseSlope = 0;
+    for (let row = 1; row < TILE_HEIGHT_SAMPLES - 1; row++) {
+      for (let col = 1; col < TILE_HEIGHT_SAMPLES - 1; col++) {
+        const h = coarseTile.heights[row * TILE_HEIGHT_SAMPLES + col] as number;
+        const hx = coarseTile.heights[row * TILE_HEIGHT_SAMPLES + (col + 1)] as number;
+        const hy = coarseTile.heights[(row + 1) * TILE_HEIGHT_SAMPLES + col] as number;
+        const slopeX = Math.abs(hx - h) / coarseStepM;
+        const slopeY = Math.abs(hy - h) / coarseStepM;
+        if (slopeX > maxCoarseSlope) maxCoarseSlope = slopeX;
+        if (slopeY > maxCoarseSlope) maxCoarseSlope = slopeY;
+      }
+    }
+    expect(maxCoarseSlope).toBeLessThan(1.75);
+
+    let maxFineSlope = 0;
+    for (let row = 1; row < TILE_HEIGHT_SAMPLES - 1; row++) {
+      for (let col = 1; col < TILE_HEIGHT_SAMPLES - 1; col++) {
+        const h = tileB.heights[row * TILE_HEIGHT_SAMPLES + col] as number;
+        const hx = tileB.heights[row * TILE_HEIGHT_SAMPLES + (col + 1)] as number;
+        const hy = tileB.heights[(row + 1) * TILE_HEIGHT_SAMPLES + col] as number;
+        const slopeX = Math.abs(hx - h);
+        const slopeY = Math.abs(hy - h);
+        if (slopeX > maxFineSlope) maxFineSlope = slopeX;
+        if (slopeY > maxFineSlope) maxFineSlope = slopeY;
+      }
+    }
+    expect(maxFineSlope).toBeLessThan(2.0);
+
     // Closed O'Neill cylinder scaling stays bounded well inside radius
     const cylSpec = { ...cylinderBase, generator: 'glacial-icecap-v1' as const };
     const cylCtx = ringContext(cylSpec);

@@ -13,21 +13,50 @@ import {
   type TwilightArchSkipReason,
 } from './types.ts';
 
+export interface TwilightArchPackResult {
+  active: boolean;
+  reason: TwilightArchSkipReason;
+  regime: TwilightArchRegime | null;
+  sunElevRad: number;
+  twilightWeight: number;
+  zodiacalWeight: number;
+}
+
 export interface TwilightArchScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: TwilightArchPackResult;
 }
 
 export function createTwilightArchScratch(): TwilightArchScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      regime: null,
+      sunElevRad: 0,
+      twilightWeight: 0,
+      zodiacalWeight: 0,
+    },
+  };
 }
 
-export interface TwilightArchPackResult {
-  readonly active: boolean;
-  readonly reason: TwilightArchSkipReason;
-  readonly regime: TwilightArchRegime | null;
-  readonly sunElevRad: number;
-  readonly twilightWeight: number;
-  readonly zodiacalWeight: number;
+function writePackResult(
+  target: TwilightArchPackResult,
+  active: boolean,
+  reason: TwilightArchSkipReason,
+  regime: TwilightArchRegime | null,
+  sunElevRad: number,
+  twilightWeight: number,
+  zodiacalWeight: number,
+): TwilightArchPackResult {
+  target.active = active;
+  target.reason = reason;
+  target.regime = regime;
+  target.sunElevRad = sunElevRad;
+  target.twilightWeight = twilightWeight;
+  target.zodiacalWeight = zodiacalWeight;
+  return target;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -71,46 +100,19 @@ export function packTwilightArchInto(
   scratch: TwilightArchScratch,
   out: Float32Array,
 ): TwilightArchPackResult {
+  const res = scratch.result;
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      regime: null,
-      sunElevRad: 0,
-      twilightWeight: 0,
-      zodiacalWeight: 0,
-    };
+    return writePackResult(res, false, 'uninitialized', null, 0, 0, 0);
   }
   if (isCappedCylinder(ring)) {
-    return {
-      active: false,
-      reason: 'cylinder',
-      regime: null,
-      sunElevRad: 0,
-      twilightWeight: 0,
-      zodiacalWeight: 0,
-    };
+    return writePackResult(res, false, 'cylinder', null, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      regime: null,
-      sunElevRad: 0,
-      twilightWeight: 0,
-      zodiacalWeight: 0,
-    };
+    return writePackResult(res, false, 'wrecked', null, 0, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= TWILIGHT_ARCH_VACUUM_DENSITY) {
-    return {
-      active: false,
-      reason: 'vacuum',
-      regime: null,
-      sunElevRad: 0,
-      twilightWeight: 0,
-      zodiacalWeight: 0,
-    };
+    return writePackResult(res, false, 'vacuum', null, 0, 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -127,24 +129,10 @@ export function packTwilightArchInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      regime: null,
-      sunElevRad: 0,
-      twilightWeight: 0,
-      zodiacalWeight: 0,
-    };
+    return writePackResult(res, false, 'invalid-view', null, 0, 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      regime: null,
-      sunElevRad: 0,
-      twilightWeight: 0,
-      zodiacalWeight: 0,
-    };
+    return writePackResult(res, false, 'zero-viewport', null, 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -165,14 +153,7 @@ export function packTwilightArchInto(
       : computedSunElev;
 
   if (sunElevRad > TWILIGHT_ARCH_MAX_SUN_ELEV_RAD) {
-    return {
-      active: false,
-      reason: 'daylight',
-      regime: null,
-      sunElevRad,
-      twilightWeight: 0,
-      zodiacalWeight: 0,
-    };
+    return writePackResult(res, false, 'daylight', null, sunElevRad, 0, 0);
   }
 
   const airFactor = clamp01((density - TWILIGHT_ARCH_VACUUM_DENSITY) / 0.85);
@@ -190,14 +171,7 @@ export function packTwilightArchInto(
   const zodiacalWeight = clamp01(rawZodiacal * strengthScale);
 
   if (twilightWeight <= 1e-4 && zodiacalWeight <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
-      regime: null,
-      sunElevRad,
-      twilightWeight: 0,
-      zodiacalWeight: 0,
-    };
+    return writePackResult(res, false, 'disabled', null, sunElevRad, 0, 0);
   }
 
   const regime: TwilightArchRegime =
@@ -314,12 +288,5 @@ export function packTwilightArchInto(
     out[27] = reducedMotion ? 1 : 0;
   }
 
-  return {
-    active: true,
-    reason: 'active',
-    regime,
-    sunElevRad,
-    twilightWeight,
-    zodiacalWeight,
-  };
+  return writePackResult(res, true, 'active', regime, sunElevRad, twilightWeight, zodiacalWeight);
 }

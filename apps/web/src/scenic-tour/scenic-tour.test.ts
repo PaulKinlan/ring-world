@@ -17,11 +17,17 @@ import {
   isSharedWorldPath,
   shouldToggleScenicTourKey,
 } from './boot.ts';
-import { createScenicTourDirector, interpolateTourPose } from './director.ts';
+import {
+  createScenicTourDirector,
+  interpolateTourPose,
+  SCENIC_TOUR_PACE_MULTIPLIERS,
+  SCENIC_TOUR_PACES,
+} from './director.ts';
 import {
   buildScenicTourRoute,
   classifyScenicWorldKind,
   getScenicGeneratorProfile,
+  SCENIC_TOUR_CURATED_GENERATORS,
   SCENIC_TOUR_HOTKEY_CODE,
 } from './routes.ts';
 
@@ -322,5 +328,104 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     expect(scenicTourFlag.name).toBe(SCENIC_TOUR_FLAG);
     expect(scenicTourFlag.task).toBe('scenic-tour-flyover');
     expect(typeof scenicTourFlag.apply).toBe('function');
+  });
+
+  it('provides curated Scenic Tour v3 itineraries for all 13 built-in generators, Island Three 3+3 banded flythrough, and Calm/Scenic/Brisk pace selector (#3954)', () => {
+    // 1. All 11 live + 2 upcoming built-in world generators have dedicated curated itineraries.
+    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(13);
+    for (const id of [
+      'ring-v1',
+      'archipelago-v1',
+      'canyon-rift-v1',
+      'alpine-fjord-v1',
+      'terraced-garden-v1',
+      'volcanic-caldera-v1',
+      'coral-atoll-v1',
+      'desert-dunes-v1',
+      'glacial-icecap-v1',
+      'karst-towers-v1',
+      'braided-delta-v1',
+      'oneill-habitat-v1',
+      'oneill-banded-v1',
+    ]) {
+      const profile = getScenicGeneratorProfile(id);
+      expect(profile.generatorId).toBe(id);
+      expect(profile.stops).toHaveLength(5);
+      expect(profile.title.length).toBeGreaterThan(6);
+    }
+
+    // 2. Newly added Desert, Glacial, Karst, and Delta open-ring routes use distinct bespoke titles & copy.
+    const baseOpen = makeOpenRing();
+    const desertRoute = buildScenicTourRoute(
+      { ...baseOpen, generator: 'desert-dunes-v1' },
+      ORIGIN,
+      { ground: FLAT_GROUND },
+    );
+    expect(desertRoute.title).toContain('Desert Dunes');
+    expect(desertRoute.stops[0]?.label).toContain('Dune');
+
+    const karstRoute = buildScenicTourRoute({ ...baseOpen, generator: 'karst-towers-v1' }, ORIGIN, {
+      ground: FLAT_GROUND,
+    });
+    expect(karstRoute.title).toContain('Karst Towers');
+
+    const deltaRoute = buildScenicTourRoute(
+      { ...baseOpen, generator: 'braided-delta-v1' },
+      ORIGIN,
+      { ground: FLAT_GROUND },
+    );
+    expect(deltaRoute.title).toContain('Braided River Delta');
+
+    // 3. Dedicated O'Neill Island Three 3+3 Banded Flythrough handles both even (6) and odd (3) bands,
+    // landing Stop 1 & Stop 5 squarely on habitable land strips (phase ~ 0.25) and Stop 2 on window mirror vista.
+    const cylBase = ringSpecFromSeed(202n, 'small', cylinderPresets.islandThreeBanded).spec;
+    for (const bands of [3, 6]) {
+      const route = buildScenicTourRoute({ ...cylBase, bands }, ORIGIN, { ground: FLAT_GROUND });
+      expect(route.kind).toBe('oneill-banded');
+      expect(route.title).toContain('3+3 Banded Flythrough');
+      expect(route.stops[0]?.label).toBe('Land Strip Overlook');
+      expect(route.stops[1]?.label).toContain('45° Mirror');
+      expect(route.stops[2]?.label).toBe('High Zero-G Axis Panorama');
+      expect(route.stops[3]?.label).toBe('End-Cap Basin Approach');
+      expect(route.stops[4]?.label).toBe('Opposite Land Strip Ridge');
+      // Verify Stop 5 lands cleanly inside a habitable land strip (phase in [0.1, 0.4]).
+      const stop5 = route.stops[4];
+      const sAbs5 = (stop5?.pos.ts0 ?? 0) * 64 + (stop5?.pos.s ?? 0);
+      const bandPhase5 = ((sAbs5 / cylBase.circumferenceM) * 3) % 1;
+      expect(bandPhase5).toBeGreaterThan(0.1);
+      expect(bandPhase5).toBeLessThan(0.4);
+    }
+
+    // 4. Tour Pace Selector (Calm | Scenic | Brisk) scales progression speed cleanly.
+    expect(SCENIC_TOUR_PACES).toEqual(['calm', 'scenic', 'brisk']);
+    expect(SCENIC_TOUR_PACE_MULTIPLIERS.calm).toBeLessThan(SCENIC_TOUR_PACE_MULTIPLIERS.scenic);
+    expect(SCENIC_TOUR_PACE_MULTIPLIERS.brisk).toBeGreaterThan(SCENIC_TOUR_PACE_MULTIPLIERS.scenic);
+
+    const route = buildScenicTourRoute(baseOpen, ORIGIN, { ground: FLAT_GROUND });
+    const calmDir = createScenicTourDirector(route, baseOpen, { pace: 'calm' });
+    const briskDir = createScenicTourDirector(route, baseOpen, { pace: 'brisk' });
+    calmDir.play();
+    briskDir.play();
+    for (let i = 0; i < 10; i++) {
+      calmDir.step(0.5);
+      briskDir.step(0.5);
+    }
+    expect(calmDir.snapshot().pace).toBe('calm');
+    expect(calmDir.snapshot().phase).toBe('dwell'); // 5s * 0.6 = 3.0s < 4.5s dwell
+    expect(briskDir.snapshot().pace).toBe('brisk');
+    expect(briskDir.snapshot().phase).toBe('transit'); // 5s * 1.75 = 8.75s > 4.5s dwell
+
+    // Controller setPace updates live snapshot cleanly.
+    const solo = makeFakeApp(baseOpen);
+    const ctrl = attachScenicTour(solo.app, {
+      pathname: '/r/pace-test',
+      autoStartLoop: false,
+      route,
+    });
+    expect(ctrl.pace).toBe('scenic');
+    ctrl.setPace('brisk');
+    expect(ctrl.pace).toBe('brisk');
+    expect(ctrl.snapshot()?.pace).toBe('brisk');
+    ctrl.stop();
   });
 });

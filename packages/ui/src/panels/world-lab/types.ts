@@ -245,12 +245,49 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     recommendedEnds: 'rim',
     recommendedBands: 1,
   },
+  {
+    id: 'karst-towers-v1',
+    label: 'Karst Limestone Spires (karst-towers-v1)',
+    description:
+      'Towering Guilin-style limestone karst spires, mist-draped valleys & winding emerald rivers.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'braided-delta-v1',
+    label: 'Braided River Delta (braided-delta-v1)',
+    description:
+      'Weaving alluvial sandbars, braided river channels, fertile floodplains & oxbow lagoons.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+];
+
+export type WorldLabShowcaseCategory =
+  | 'all'
+  | 'habitats'
+  | 'water-coast'
+  | 'peaks-canyons'
+  | 'extreme';
+
+export const WORLD_LAB_SHOWCASE_CATEGORIES: readonly {
+  readonly id: WorldLabShowcaseCategory;
+  readonly label: string;
+}[] = [
+  { id: 'all', label: 'All' },
+  { id: 'habitats', label: 'Habitats' },
+  { id: 'water-coast', label: 'Water & Coast' },
+  { id: 'peaks-canyons', label: 'Peaks & Canyons' },
+  { id: 'extreme', label: 'Extreme' },
 ];
 
 export interface WorldLabShowcaseCard {
   readonly id: string;
   readonly label: string;
   readonly tag: string;
+  readonly category: Exclude<WorldLabShowcaseCategory, 'all'>;
   readonly preset: WorldLabPresetId;
   readonly ends: WorldLabEnds;
   readonly bands: WorldLabBands;
@@ -262,6 +299,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     id: 'island-three-banded',
     label: 'Island Three 3+3 Banded',
     tag: "O'Neill",
+    category: 'habitats',
     preset: 'island-three-banded',
     ends: 'caps',
     bands: 6,
@@ -271,6 +309,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     id: 'rama-interior',
     label: 'Rama Interior',
     tag: "O'Neill",
+    category: 'habitats',
     preset: 'rama',
     ends: 'caps',
     bands: 1,
@@ -280,6 +319,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     id: 'emerald-coral-atolls',
     label: 'Emerald Coral Atolls',
     tag: 'Biomes',
+    category: 'water-coast',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
@@ -289,6 +329,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     id: 'glaciated-fjords',
     label: 'Glaciated Fjords',
     tag: 'Biomes',
+    category: 'peaks-canyons',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
@@ -298,6 +339,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     id: 'red-rock-canyons',
     label: 'Red-Rock Canyons',
     tag: 'Biomes',
+    category: 'peaks-canyons',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
@@ -307,6 +349,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     id: 'volcanic-calderas',
     label: 'Volcanic Calderas',
     tag: 'Biomes',
+    category: 'extreme',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
@@ -316,6 +359,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     id: 'terraced-canals',
     label: 'Terraced Canals',
     tag: 'Biomes',
+    category: 'habitats',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
@@ -325,6 +369,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     id: 'golden-dune-ergs',
     label: 'Golden Dune Ergs',
     tag: 'Biomes',
+    category: 'extreme',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
@@ -334,12 +379,41 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     id: 'polar-icecap',
     label: 'Polar Icecap',
     tag: 'Biomes',
+    category: 'extreme',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
     generator: 'glacial-icecap-v1',
   },
+  {
+    id: 'karst-spires',
+    label: 'Karst Spires',
+    tag: 'Peaks',
+    category: 'peaks-canyons',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'karst-towers-v1',
+  },
+  {
+    id: 'braided-delta',
+    label: 'Braided Delta',
+    tag: 'Water',
+    category: 'water-coast',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'braided-delta-v1',
+  },
 ];
+
+/** Filters World Lab 1-click showcase cards by category (`'all'` returns all cards). */
+export function filterWorldLabShowcaseCards(
+  category: WorldLabShowcaseCategory,
+): readonly WorldLabShowcaseCard[] {
+  if (category === 'all') return WORLD_LAB_SHOWCASE_CARDS;
+  return WORLD_LAB_SHOWCASE_CARDS.filter((card) => card.category === category);
+}
 
 export const WORLD_LAB_SEED_PREFIXES = [
   'solaris',

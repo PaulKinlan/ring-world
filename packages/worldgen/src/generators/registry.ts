@@ -3,11 +3,16 @@
 import { DEFAULT_WORLD_GENERATOR, type RingSpec, type WorldGeneratorId } from '@arcward/core';
 import { alpineFjordV1Generator } from './alpine-fjord-v1.ts';
 import { archipelagoV1Generator } from './archipelago-v1.ts';
+import { basaltColumnsV1Generator } from './basalt-columns-v1.ts';
+import { braidedDeltaV1Generator } from './braided-delta-v1.ts';
 import { canyonRiftV1Generator } from './canyon-rift-v1.ts';
 import { coralAtollV1Generator } from './coral-atoll-v1.ts';
 import { desertDunesV1Generator } from './desert-dunes-v1.ts';
 import { worldGeneratorStore } from './dispatch.ts';
+import { fistOfGodV1Generator } from './fist-of-god-v1.ts';
 import { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
+import { karstTowersV1Generator } from './karst-towers-v1.ts';
+import { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
 import { oneillBandedV1Generator } from './oneill-banded-v1.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
 import { ringV1Generator } from './ring-v1.ts';
@@ -26,6 +31,11 @@ worldGeneratorStore.set(volcanicCalderaV1Generator.id, volcanicCalderaV1Generato
 worldGeneratorStore.set(coralAtollV1Generator.id, coralAtollV1Generator);
 worldGeneratorStore.set(desertDunesV1Generator.id, desertDunesV1Generator);
 worldGeneratorStore.set(glacialIcecapV1Generator.id, glacialIcecapV1Generator);
+worldGeneratorStore.set(fistOfGodV1Generator.id, fistOfGodV1Generator);
+worldGeneratorStore.set(karstTowersV1Generator.id, karstTowersV1Generator);
+worldGeneratorStore.set(braidedDeltaV1Generator.id, braidedDeltaV1Generator);
+worldGeneratorStore.set(mesaButtesV1Generator.id, mesaButtesV1Generator);
+worldGeneratorStore.set(basaltColumnsV1Generator.id, basaltColumnsV1Generator);
 
 const registry = worldGeneratorStore;
 

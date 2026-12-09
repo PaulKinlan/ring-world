@@ -329,6 +329,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
     expect(high.active).toBe(true);
     expect(outHigh[13]).toBe(0);
     expect(outHigh[15]).toBe(1);
+    const highStrength = high.strength;
 
     const lowScaled = packAirglowLimbInto(
       ring,
@@ -341,7 +342,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       scratch,
       outLow,
     );
-    expect(high.strength).toBeGreaterThan(lowScaled.strength);
+    expect(highStrength).toBeGreaterThan(lowScaled.strength);
   });
 
   it('produces valid WGSL for both f32 and shader-f16 with open-sky depth gate and zero forbidden builtins', () => {

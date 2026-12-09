@@ -5,14 +5,21 @@ import flag, { RING_ATLAS_FLAG } from '../flags/ring-atlas.ts';
 import { attachRingAtlas } from './boot.ts';
 import {
   buildBookmarkShareUrl,
+  buildCurrentCoordShareUrl,
   buildFeaturedWorlds,
+  describeAtlasStrips,
   detectAtlasPathKind,
   exportBookmarksJson,
   importBookmarksJson,
+  isAtlasCoordinateOnWindowStrip,
   isSafeRelativeAtlasUrl,
   RING_ATLAS_MAX_BOOKMARKS,
   RING_ATLAS_STORAGE_KEY,
   readStoredBookmarks,
+  resolveAtlasGeneratorId,
+  resolveAtlasHabitatBadge,
+  resolveOptionBStripCount,
+  resolveSafeAtlasTeleport,
   sanitizeBookmark,
   sanitizeRingSlug,
   shouldToggleRingAtlas,
@@ -341,5 +348,124 @@ describe('apps/web/src/ring-atlas', () => {
 
     ctrl.stop();
     expect(dialogEl.listeners.get('close')?.size ?? 0).toBe(0);
+  });
+
+  it('computes O’Neill Option B strips (even & odd bands), generator/habitat badges, safe teleport & shareable coord URLs (v2 #3812)', () => {
+    const openRing = {
+      name: 'amber-hollow',
+      ends: 'rim',
+      circumferenceM: 262_144,
+      widthM: 64_000,
+      radiusM: 41_721,
+      generator: 'alpine-fjord-v1',
+    } as unknown as RingSpec;
+    expect(resolveAtlasGeneratorId(openRing)).toBe('alpine-fjord-v1');
+    expect(resolveAtlasHabitatBadge(openRing)).toBe('Open Ring');
+    expect(resolveOptionBStripCount(openRing)).toBe(0);
+    expect(describeAtlasStrips(openRing)).toEqual([]);
+
+    const solidCyl = {
+      ...openRing,
+      ends: 'caps',
+      bands: 1,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+      radiusM: 3_260,
+    } as unknown as RingSpec;
+    expect(resolveAtlasHabitatBadge(solidCyl)).toBe("O'Neill Solid");
+    expect(describeAtlasStrips(solidCyl)).toEqual([]);
+
+    // Both odd (`bands: 3`) and even (`bands: 6`) Option B band specs resolve to 6 alternating 3L+3W strips.
+    for (const bands of [3, 6]) {
+      const banded = {
+        ...solidCyl,
+        bands,
+        generator: 'oneill-banded-v1',
+      } as unknown as RingSpec;
+      expect(resolveOptionBStripCount(banded)).toBe(6);
+      expect(resolveAtlasHabitatBadge(banded)).toBe("O'Neill 3+3 Banded");
+      const strips = describeAtlasStrips(banded);
+      expect(strips.length).toBe(6);
+      expect(strips.map((s) => `${s.label}:${s.kind}`)).toEqual([
+        'L1:land',
+        'W1:window',
+        'L2:land',
+        'W2:window',
+        'L3:land',
+        'W3:window',
+      ]);
+
+      // Midpoint of Land Strip 0 (`1/12` C) is land; midpoint of Window Strip 1 (`3/12` C) is window.
+      const landMidS = (20_480 * 1) / 12;
+      const winMidS = (20_480 * 3) / 12;
+      expect(isAtlasCoordinateOnWindowStrip(banded, landMidS)).toBe(false);
+      expect(isAtlasCoordinateOnWindowStrip(banded, winMidS)).toBe(true);
+
+      // Walk mode click on a window strip snaps cleanly onto the nearest Land Strip edge.
+      const walkRes = resolveSafeAtlasTeleport(banded, winMidS, 99_999, 'walk');
+      expect(walkRes.adjusted).toBe('snapped-to-land');
+      expect(walkRes.mode).toBe('walk');
+      expect(isAtlasCoordinateOnWindowStrip(banded, walkRes.s)).toBe(false);
+      expect(Math.abs(walkRes.u)).toBeLessThanOrEqual(32_000 * 0.42 + 0.01);
+
+      // Fly mode click on a window strip keeps coordinate at safe interior flight altitude.
+      const flyRes = resolveSafeAtlasTeleport(banded, winMidS, 0, 'fly');
+      expect(flyRes.adjusted).toBe('window-fly');
+      expect(flyRes.mode).toBe('fly');
+      expect(flyRes.h).toBeGreaterThanOrEqual(40);
+      expect(flyRes.h).toBeLessThanOrEqual(3_260 * 0.82);
+
+      // Shareable coord URL includes gen, ends=caps, bands=6, and pose.
+      const shareUrl = buildCurrentCoordShareUrl(
+        {
+          ringKey: 'island-three',
+          pathKind: '/r',
+          s: landMidS,
+          u: 120,
+          h: 25,
+          yaw: 0.5,
+          pitch: -0.1,
+          spec: banded,
+        },
+        'https://arcward.app',
+      );
+      expect(shareUrl).toContain('https://arcward.app/r/island-three?');
+      expect(shareUrl).toContain('gen=oneill-banded-v1');
+      expect(shareUrl).toContain('ends=caps');
+      expect(shareUrl).toContain('bands=6');
+    }
+
+    // Controller teleportToCoord forwards safe teleport message to app.sim.send().
+    const sent: unknown[] = [];
+    const bandedSpec = {
+      name: 'island-three',
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+      radiusM: 3_260,
+      generator: 'oneill-banded-v1',
+    } as unknown as RingSpec;
+    const ctrl2 = attachRingAtlas(
+      {
+        spec: bandedSpec,
+        sim: { send: (m: unknown) => sent.push(m) },
+        readLiveView: () => ({ pos: { ts0: 0, s: 1700, u: 0, h: 12 }, look: [0.2, 0] as const }),
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 1700, u: 0, h: 12 },
+          look: [0.2, 0] as const,
+          timeS: 0,
+          mode: 'walk' as const,
+        }),
+      } as unknown as App,
+      { mountHud: false, storage: null, origin: 'https://arcward.app' },
+    );
+    const tp = ctrl2.teleportToCoord((20_480 * 3) / 12, 0);
+    expect(tp.adjusted).toBe('snapped-to-land');
+    expect(sent.length).toBe(1);
+    expect((sent[0] as { type: string }).type).toBe('teleport');
+    expect(ctrl2.getCurrentCoordShareUrl()).toContain('gen=oneill-banded-v1');
+    ctrl2.recenterOnExplorer();
+    ctrl2.stop();
   });
 });

@@ -84,6 +84,45 @@ describe('WingtipTrailsPass (Node unit, ?flags=wingtip-trails)', () => {
       expect(altM).toBeLessThanOrEqual(WINGTIP_TRAILS_OPEN_MAX_ALT_M);
     }
 
+    // Verify full PRNG attribute spread (no bit-shift collapse) & both positive/negative climbDropM (#2839).
+    const fullOut = new Float32Array(WINGTIP_TRAILS_MAX_CONTRAILS * WINGTIP_TRAILS_INSTANCE_FLOATS);
+    const fullN = packWingtipTrailsInto(
+      ring,
+      { ...emptyViewState(), ts0: 0, s: 1000, u: 0, h: 1200 },
+      12.5,
+      fullOut,
+      { spawnChance: 0.95 },
+    );
+    expect(fullN).toBeGreaterThanOrEqual(12);
+    let minSpan = Number.POSITIVE_INFINITY;
+    let maxSpan = Number.NEGATIVE_INFINITY;
+    let minPhase = Number.POSITIVE_INFINITY;
+    let maxPhase = Number.NEGATIVE_INFINITY;
+    let minDensity = Number.POSITIVE_INFINITY;
+    let maxDensity = Number.NEGATIVE_INFINITY;
+    let posClimb = 0;
+    let negClimb = 0;
+    for (let i = 0; i < fullN; i++) {
+      const o = i * WINGTIP_TRAILS_INSTANCE_FLOATS;
+      const span = fullOut[o + 6] ?? 0;
+      const phase = fullOut[o + 10] ?? 0;
+      const dens = fullOut[o + 11] ?? 0;
+      const climb = fullOut[o + 12] ?? 0;
+      if (span < minSpan) minSpan = span;
+      if (span > maxSpan) maxSpan = span;
+      if (phase < minPhase) minPhase = phase;
+      if (phase > maxPhase) maxPhase = phase;
+      if (dens < minDensity) minDensity = dens;
+      if (dens > maxDensity) maxDensity = dens;
+      if (climb > 5) posClimb++;
+      if (climb < -5) negClimb++;
+    }
+    expect(maxSpan - minSpan).toBeGreaterThan(8);
+    expect(maxPhase - minPhase).toBeGreaterThan(0.4);
+    expect(maxDensity - minDensity).toBeGreaterThan(0.15);
+    expect(posClimb).toBeGreaterThan(0);
+    expect(negClimb).toBeGreaterThan(0);
+
     // Real CPU budget < 0.15 ms per frame (10x CI tolerance = 1.5 ms; generous 10 ms shared-CI cap).
     const m = await measureBudget(() => packWingtipTrailsInto(ring, viewSeam, 12.5, outA), {
       rounds: 20,

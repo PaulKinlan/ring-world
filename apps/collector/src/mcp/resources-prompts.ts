@@ -4,6 +4,7 @@ import type { Env } from '../env.ts';
 import { parseRingKey } from '../routes/world-validate.ts';
 import { buildWorldGeneratorCatalog } from './catalog.ts';
 import { buildHabitatProfile } from './profile.ts';
+import { queryWorldActivity } from './world-activity.ts';
 import { createHeadlessMcpSession } from './world-session.ts';
 
 export interface McpResourceDescriptor {
@@ -80,6 +81,13 @@ export const MCP_RESOURCE_TEMPLATES: readonly McpResourceTemplateDescriptor[] = 
       'Live physical astrophysics profile for any canonical ring key or preset (radius, circumference, spin period, g(h) gravity curve, Coriolis, and Option B strip geometry).',
     mimeType: 'application/json',
   },
+  {
+    uriTemplate: 'arcward://world/{ringKey}/activity',
+    name: 'Shared World Live Activity & Collaborator Breakdown',
+    description:
+      'JSON snapshot of recent shared edits, community cairns/annotations, agent-vs-human collaborator breakdown, and Option B safe coordinates for any canonical ring key.',
+    mimeType: 'application/json',
+  },
 ];
 
 export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
@@ -133,6 +141,25 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
       },
     ],
   },
+  {
+    name: 'join-live-expedition',
+    description:
+      'Collaborative multiplayer expedition prompt guiding an AI agent to inspect live shared-world activity, verify habitat geometry & Option B window safety, and plan a route near recent explorer landmarks.',
+    arguments: [
+      {
+        name: 'ringKey',
+        description:
+          'Optional canonical ring key or preset to join (if omitted, starts by discovering active shared worlds via list_world_activity).',
+        required: false,
+      },
+      {
+        name: 'goal',
+        description:
+          'Optional collaborative focus (e.g. "scout-beacon", "extend-trail", "survey-overlook").',
+        required: false,
+      },
+    ],
+  },
 ];
 
 const NAVIGATION_GUIDE_MD = `# Arcward Agent Navigation & Safety Guide
@@ -154,6 +181,7 @@ const NAVIGATION_GUIDE_MD = `# Arcward Agent Navigation & Safety Guide
 `;
 
 const WORLD_PROFILE_URI_RE = /^arcward:\/\/world\/([^/]+)\/profile$/;
+const WORLD_ACTIVITY_URI_RE = /^arcward:\/\/world\/([^/]+)\/activity$/;
 
 /** Reads a static or templated `arcward://` MCP resource URI. */
 export async function readMcpResource(
@@ -229,6 +257,37 @@ export async function readMcpResource(
               null,
               2,
             ),
+          },
+        ],
+      },
+    };
+  }
+
+  const am = WORLD_ACTIVITY_URI_RE.exec(trimmed);
+  if (am) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(am[1] ?? '');
+    } catch {
+      return { ok: false, message: `invalid URI encoding in "${trimmed}"` };
+    }
+    const ringKey = parseRingKey(decoded);
+    if (!ringKey) {
+      return { ok: false, message: `invalid ringKey "${decoded}" in resource URI` };
+    }
+    const snapshot = await queryWorldActivity(env, {
+      ringKey,
+      limit: 25,
+      authorType: 'all',
+    });
+    return {
+      ok: true,
+      result: {
+        contents: [
+          {
+            uri: `arcward://world/${encodeURIComponent(ringKey)}/activity`,
+            mimeType: 'application/json',
+            text: JSON.stringify(snapshot, null, 2),
           },
         ],
       },
@@ -364,6 +423,49 @@ export function getMcpPrompt(
                 `2. ${filterNote}`,
                 '3. For each candidate generator, call `preview_world_generator` to gather `minElevationM`, `meanElevationM`, `maxElevationM`, `oceanFraction`, Option B compatibility, and the shareable `launchUrl`.',
                 '4. Present a crisp comparison table highlighting relief range, ocean coverage, recommended exploration mode, and clickable `launchUrl` links.',
+              ].join('\n'),
+            },
+          },
+        ],
+      },
+    };
+  }
+
+  if (name === 'join-live-expedition') {
+    let ringKey: string | null = null;
+    if (rawArgs.ringKey !== undefined && rawArgs.ringKey !== null && rawArgs.ringKey !== '') {
+      const parsed = parseRingKey(typeof rawArgs.ringKey === 'string' ? rawArgs.ringKey : '');
+      if (!parsed) {
+        return {
+          ok: false,
+          message: 'join-live-expedition ringKey argument must be a valid canonical ring key',
+        };
+      }
+      ringKey = parsed;
+    }
+    const goal = sanitizeShortArg(rawArgs.goal) ?? 'collaborative-survey';
+    const worldStep = ringKey
+      ? `1. Call \`list_world_activity\` with \`{ ringKey: "${ringKey}" }\` (or read \`arcward://world/${ringKey}/activity\`) to inspect recent human and AI-agent shared edits, cairns, and Option B \`safePos\` coordinates.`
+      : '1. Call `list_world_activity` with no `ringKey` to discover the most active shared `/w/<ring>` worlds, collaborator breakdown (`humans` vs `agents`), and recent Option B `safePos` coordinates, then select a target `ringKey`.';
+    const targetRef = ringKey ? `"${ringKey}"` : 'the chosen `ringKey`';
+    const worldPathRef = ringKey ? `\`/w/${ringKey}\`` : '`/w/<ringKey>`';
+    return {
+      ok: true,
+      result: {
+        description: `Collaborative live shared-world expedition${ringKey ? ` on "${ringKey}"` : ''} (goal: ${goal}).`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Join a live collaborative expedition on Arcward ${targetRef} with focus "${goal}":`,
+                worldStep,
+                `2. Call \`get_habitat_profile\` for ${targetRef} to verify scale, gravity curve \`g(h)\`, and whether the habitat uses O'Neill Option B glass window strips (\`ends: "caps"\`, \`bands >= 2\`).`,
+                `3. Call \`observe_surroundings\` and \`plan_route\` (with \`avoidWindowStrips: true\` whenever on an Option B cylinder) targeting recent explorer landmarks using each activity entry's \`safePos\` coordinate.`,
+                `4. Execute 2–4 chained \`move_to\` steps with \`worldMode: "shared"\` and \`worldPath: ${worldPathRef}\`, sampling \`sample_local_grid\` and capturing a \`render_topo_card\` (\`view: "horizon"\`).`,
+                '5. If contributing a complementary closed-vocabulary `place_cairn` or alloy `beacon-mount` via `submit_shared_edit`, stay outside the 35 m `spawn-origin` protected zone and strictly on solid land strips (`stripStatus !== "window"`).',
+                '6. Summarize active collaborators seen, landmarks visited, route safety checks, and any shared contributions placed.',
               ].join('\n'),
             },
           },

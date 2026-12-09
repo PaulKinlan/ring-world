@@ -1,6 +1,7 @@
 // Pure wrap-safe odometer math, deterministic journey milestones, per-ring localStorage sync,
-// Markdown travelogue formatting, and collision-free `Alt+Shift+1` hotkey guards (#3540).
-import { deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+// habitat/generator auto-stamped journal entries, Markdown export, and collision-free `Alt+Shift+1`
+// hotkey guards (#3540, v2 #3927).
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 
@@ -11,7 +12,12 @@ export const EXPEDITION_JOURNAL_STORAGE_KEY = 'arcward.journal.v1';
 
 /** Any single-tick displacement exceeding 500 m is treated as a teleport and ignored. */
 export const MAX_TELEPORT_STEP_M = 500;
+export const MAX_JOURNAL_ENTRIES = 100;
 const MAX_TICK_DT_S = 5;
+const MAX_NOTE_LENGTH = 240;
+
+export type HabitatGeometryClass = 'Ringworld' | 'Island Three' | 'Rama';
+export type JournalFilterMode = 'all' | 'this-world' | 'pinned';
 
 export type ExpeditionMilestoneId =
   | 'first-steps'
@@ -84,9 +90,28 @@ export interface ExpeditionRecord {
   readonly milestones: Partial<Record<ExpeditionMilestoneId, number>>;
 }
 
+export interface ExpeditionJournalEntry {
+  readonly id: string;
+  readonly ringKey: string;
+  readonly worldName: string;
+  readonly createdAtMs: number;
+  readonly note: string;
+  readonly pinned: boolean;
+  readonly generator: string;
+  readonly habitatClass: HabitatGeometryClass;
+  readonly stripLabel: string | null;
+  readonly posS: number;
+  readonly posU: number;
+  readonly altitudeM: number;
+  readonly gravityG: number | null;
+  readonly mode: string;
+  readonly deepLinkUrl?: string;
+}
+
 export interface ExpeditionStorePayload {
   readonly v: 1;
   readonly rings: Record<string, ExpeditionRecord>;
+  readonly entries?: readonly ExpeditionJournalEntry[];
 }
 
 export interface ExpeditionSampleInput {
@@ -140,6 +165,149 @@ export function computeCylinderGravityG(spec: RingSpec, altitudeM: number): numb
       : Math.max(1, spec.circumferenceM / (2 * Math.PI));
   const h = Number.isFinite(altitudeM) ? altitudeM : 0;
   return g0 * clamp(1 - h / radiusM, 0, 1);
+}
+
+/** Resolves the active world generator ID (`spec.generator ?? 'ring-v1'`). */
+export function resolveJournalGeneratorId(
+  spec: Pick<RingSpec, 'generator'> | null | undefined,
+): string {
+  const raw = spec?.generator;
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : 'ring-v1';
+}
+
+/**
+ * Resolves O'Neill Option B band-pair count normalizing both even (`bands: 6`) and odd (`bands: 3`)
+ * specs to `3` pairs (`6` alternating `3L+3W` strips); returns `0` for Open Rings & Option A.
+ */
+export function resolveJournalBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
+    const rounded = Math.round(raw);
+    return Math.min(12, rounded % 2 === 0 ? rounded / 2 : rounded);
+  }
+  if (spec.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/** Classifies habitat geometry cleanly as `'Ringworld'`, `'Island Three'`, or `'Rama'`. */
+export function resolveJournalHabitatClass(
+  spec:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'radiusM' | 'circumferenceM'>
+    | null
+    | undefined,
+): HabitatGeometryClass {
+  if (spec?.ends !== 'caps') return 'Ringworld';
+  const gen = resolveJournalGeneratorId(spec);
+  const radiusM = Number.isFinite(spec.radiusM) ? spec.radiusM : 0;
+  const circM = Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0;
+  const bandPairs = resolveJournalBandPairs(spec);
+  if (bandPairs === 0 && (gen === 'rama-sea-v1' || radiusM >= 6_000 || circM >= 38_000)) {
+    return 'Rama';
+  }
+  return 'Island Three';
+}
+
+/** Resolves live O'Neill strip label (`Land Strip k/N`, `Window Strip k/N`, `Continuous Land`, or `null` on Open Ring). */
+export function resolveJournalStripLabel(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: RingPos | null | undefined,
+): string | null {
+  if (spec?.ends !== 'caps') return null;
+  const pairs = resolveJournalBandPairs(spec);
+  if (pairs === 0) return 'Continuous Land';
+  const totalBands = pairs * 2;
+  const circ =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
+  const safePos: RingPos = {
+    ts0: Number.isFinite(pos?.ts0) ? (pos?.ts0 ?? 0) : 0,
+    s: Number.isFinite(pos?.s) ? (pos?.s ?? 0) : 0,
+    u: Number.isFinite(pos?.u) ? (pos?.u ?? 0) : 0,
+    h: Number.isFinite(pos?.h) ? (pos?.h ?? 0) : 0,
+  };
+  const rawS = absS(safePos);
+  const sAbs = Number.isFinite(rawS) ? rawS : 0;
+  const rawMod = floorMod(sAbs, circ);
+  const frac = Number.isFinite(rawMod) && rawMod >= 0 && rawMod < circ ? rawMod / circ : 0;
+  const idx = Math.floor(frac * totalBands) % totalBands;
+  const num = Math.floor(idx / 2) + 1;
+  return idx % 2 === 0 ? `Land Strip ${num}/${pairs}` : `Window Strip ${num}/${pairs}`;
+}
+
+export interface CreateJournalEntryInput {
+  readonly spec: RingSpec;
+  readonly pos: RingPos;
+  readonly mode: string;
+  readonly note?: string;
+  readonly worldName?: string;
+  readonly deepLinkUrl?: string;
+  readonly nowMs: number;
+  readonly id?: string;
+}
+
+/** Creates an auto-stamped expedition journal entry capturing generator, habitat class, strip, altitude & gravity. */
+export function createJournalEntry(input: CreateJournalEntryInput): ExpeditionJournalEntry {
+  const { spec, pos, mode, nowMs } = input;
+  const safePos: RingPos = {
+    ts0: Number.isFinite(pos?.ts0) ? pos.ts0 : 0,
+    s: Number.isFinite(pos?.s) ? pos.s : 0,
+    u: Number.isFinite(pos?.u) ? pos.u : 0,
+    h: Number.isFinite(pos?.h) ? pos.h : 0,
+  };
+  const rawAbs = absS(safePos);
+  const posS = Number.isFinite(rawAbs) ? rawAbs : 0;
+  const altitudeM = safePos.h;
+  const gravityG = computeCylinderGravityG(spec, altitudeM);
+  const ringKey = ringJournalKey(spec);
+  const worldName =
+    typeof input.worldName === 'string' && input.worldName.trim().length > 0
+      ? input.worldName.trim()
+      : typeof spec.name === 'string' && spec.name.trim().length > 0
+        ? spec.name.trim()
+        : 'Arcward Ring';
+  const rawNote = typeof input.note === 'string' ? input.note.trim().slice(0, MAX_NOTE_LENGTH) : '';
+  const note = rawNote.length > 0 ? rawNote : 'Waypoint logged';
+  const createdAtMs = Number.isFinite(nowMs) && nowMs > 0 ? Math.trunc(nowMs) : 0;
+  const id =
+    typeof input.id === 'string' && input.id.trim().length > 0
+      ? input.id.trim()
+      : `ej-${createdAtMs.toString(36)}-${Math.abs(Math.round(posS)).toString(36)}`;
+  return {
+    id,
+    ringKey,
+    worldName,
+    createdAtMs,
+    note,
+    pinned: false,
+    generator: resolveJournalGeneratorId(spec),
+    habitatClass: resolveJournalHabitatClass(spec),
+    stripLabel: resolveJournalStripLabel(spec, safePos),
+    posS,
+    posU: safePos.u,
+    altitudeM,
+    gravityG,
+    mode: typeof mode === 'string' && mode.trim() ? mode.trim() : 'walk',
+    ...(typeof input.deepLinkUrl === 'string' && input.deepLinkUrl.trim().length > 0
+      ? { deepLinkUrl: input.deepLinkUrl.trim() }
+      : {}),
+  };
+}
+
+/** Filters journal entries cleanly by `'all'`, `'this-world'`, or `'pinned'` (newest first). */
+export function filterJournalEntries(
+  entries: readonly ExpeditionJournalEntry[],
+  filter: JournalFilterMode,
+  currentRingKey: string,
+): readonly ExpeditionJournalEntry[] {
+  if (filter === 'this-world') {
+    return entries.filter((e) => e.ringKey === currentRingKey);
+  }
+  if (filter === 'pinned') {
+    return entries.filter((e) => e.pinned);
+  }
+  return entries;
 }
 
 /** True when local day fraction lies in dawn (`[0.21, 0.28]`) or dusk (`[0.72, 0.79]`) twilight. */
@@ -290,25 +458,110 @@ export function mergeExpeditionRecords(a: ExpeditionRecord, b: ExpeditionRecord)
   };
 }
 
+function sanitizeEntry(raw: unknown): ExpeditionJournalEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const id = typeof o.id === 'string' && o.id.trim().length > 0 ? o.id.trim() : '';
+  const ringKey =
+    typeof o.ringKey === 'string' && o.ringKey.trim().length > 0 ? o.ringKey.trim() : '';
+  if (!id || !ringKey) return null;
+  const habitatClass: HabitatGeometryClass =
+    o.habitatClass === 'Island Three' || o.habitatClass === 'Rama' ? o.habitatClass : 'Ringworld';
+  const gravityG =
+    typeof o.gravityG === 'number' && Number.isFinite(o.gravityG) && o.gravityG >= 0
+      ? o.gravityG
+      : null;
+  const deepLinkUrl =
+    typeof o.deepLinkUrl === 'string' && o.deepLinkUrl.trim().length > 0
+      ? o.deepLinkUrl.trim()
+      : undefined;
+  return {
+    id,
+    ringKey,
+    worldName:
+      typeof o.worldName === 'string' && o.worldName.trim().length > 0
+        ? o.worldName.trim()
+        : 'Arcward Ring',
+    createdAtMs:
+      typeof o.createdAtMs === 'number' && Number.isFinite(o.createdAtMs) && o.createdAtMs >= 0
+        ? Math.trunc(o.createdAtMs)
+        : 0,
+    note:
+      typeof o.note === 'string' && o.note.trim().length > 0
+        ? o.note.trim().slice(0, MAX_NOTE_LENGTH)
+        : 'Waypoint logged',
+    pinned: Boolean(o.pinned),
+    generator:
+      typeof o.generator === 'string' && o.generator.trim().length > 0
+        ? o.generator.trim()
+        : 'ring-v1',
+    habitatClass,
+    stripLabel:
+      typeof o.stripLabel === 'string' && o.stripLabel.trim().length > 0
+        ? o.stripLabel.trim()
+        : null,
+    posS: typeof o.posS === 'number' && Number.isFinite(o.posS) ? o.posS : 0,
+    posU: typeof o.posU === 'number' && Number.isFinite(o.posU) ? o.posU : 0,
+    altitudeM: typeof o.altitudeM === 'number' && Number.isFinite(o.altitudeM) ? o.altitudeM : 0,
+    gravityG,
+    mode: typeof o.mode === 'string' && o.mode.trim().length > 0 ? o.mode.trim() : 'walk',
+    ...(deepLinkUrl ? { deepLinkUrl } : {}),
+  };
+}
+
+/** Merges two journal entry lists losslessly by ID (newest first, capped at `MAX_JOURNAL_ENTRIES`). */
+export function mergeJournalEntries(
+  a: readonly ExpeditionJournalEntry[],
+  b: readonly ExpeditionJournalEntry[],
+): readonly ExpeditionJournalEntry[] {
+  const byId = new Map<string, ExpeditionJournalEntry>();
+  for (const item of a) byId.set(item.id, item);
+  for (const item of b) {
+    const prev = byId.get(item.id);
+    if (!prev) {
+      byId.set(item.id, item);
+    } else {
+      byId.set(item.id, {
+        ...prev,
+        ...item,
+        pinned: prev.pinned || item.pinned,
+      });
+    }
+  }
+  return Array.from(byId.values())
+    .sort((x, y) => y.createdAtMs - x.createdAtMs)
+    .slice(0, MAX_JOURNAL_ENTRIES);
+}
+
 export function loadJournalStore(
   storage: Pick<Storage, 'getItem'> | null | undefined,
 ): ExpeditionStorePayload {
-  if (!storage || typeof storage.getItem !== 'function') return { v: 1, rings: {} };
+  if (!storage || typeof storage.getItem !== 'function') return { v: 1, rings: {}, entries: [] };
   try {
     const raw = storage.getItem(EXPEDITION_JOURNAL_STORAGE_KEY);
-    if (!raw) return { v: 1, rings: {} };
+    if (!raw) return { v: 1, rings: {}, entries: [] };
     const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object') return { v: 1, rings: {} };
-    const ringsRaw = (parsed as Record<string, unknown>).rings;
+    if (!parsed || typeof parsed !== 'object') return { v: 1, rings: {}, entries: [] };
+    const rec = parsed as Record<string, unknown>;
+    const ringsRaw = rec.rings;
     const rings: Record<string, ExpeditionRecord> = {};
     if (ringsRaw && typeof ringsRaw === 'object') {
       for (const [k, val] of Object.entries(ringsRaw as Record<string, unknown>)) {
         if (k.trim()) rings[k] = sanitizeRecord(val);
       }
     }
-    return { v: 1, rings };
+    const entries: ExpeditionJournalEntry[] = [];
+    if (Array.isArray(rec.entries)) {
+      for (const rawEntry of rec.entries) {
+        const clean = sanitizeEntry(rawEntry);
+        if (clean) entries.push(clean);
+        if (entries.length >= MAX_JOURNAL_ENTRIES) break;
+      }
+    }
+    entries.sort((x, y) => y.createdAtMs - x.createdAtMs);
+    return { v: 1, rings, entries };
   } catch {
-    return { v: 1, rings: {} };
+    return { v: 1, rings: {}, entries: [] };
   }
 }
 
@@ -341,25 +594,45 @@ export function formatDurationMetric(seconds: number): string {
   return `${secs}s`;
 }
 
+/** Formats signed altitude cleanly as metres or kilometres. */
+export function formatAltitudeMetric(altitudeM: number): string {
+  const safe = Number.isFinite(altitudeM) ? altitudeM : 0;
+  const abs = Math.abs(safe);
+  const sign = safe < -0.5 ? '-' : '';
+  if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(2)} km`;
+  return `${sign}${Math.round(abs)} m`;
+}
+
 /** Formats a clean, shareable Markdown travelogue postcard with deep-link URL. */
 export function formatExpeditionTravelogue(input: {
   readonly worldName: string;
   readonly isCylinder: boolean;
   readonly record: ExpeditionRecord;
   readonly deepLinkUrl: string;
+  readonly generator?: string;
+  readonly habitatClass?: HabitatGeometryClass;
+  readonly stripLabel?: string | null;
 }): string {
-  const { worldName, isCylinder, record, deepLinkUrl } = input;
+  const { worldName, isCylinder, record, deepLinkUrl, generator, habitatClass, stripLabel } = input;
   const unlocked = EXPEDITION_MILESTONES.filter((m) => record.milestones[m.id] !== undefined);
   const lines = [
     `# Arcward Expedition Travelogue — ${worldName}`,
     '',
-    `- **Habitat:** ${isCylinder ? "O'Neill Cylinder" : 'Open Ringworld'}`,
+    `- **Habitat:** ${habitatClass ?? (isCylinder ? "O'Neill Cylinder" : 'Open Ringworld')}`,
+  ];
+  if (generator) {
+    lines.push(`- **Generator:** \`${generator}\``);
+  }
+  if (stripLabel) {
+    lines.push(`- **Cylinder Strip:** ${stripLabel}`);
+  }
+  lines.push(
     `- **Walk Distance:** ${formatDistanceMetric(record.walkDistanceM)}`,
     `- **Flight Distance:** ${formatDistanceMetric(record.flightDistanceM)}`,
     `- **Peak Altitude:** ${Math.round(record.peakAltitudeM)} m`,
     `- **Peak Speed:** ${record.peakSpeedMps.toFixed(1)} m/s`,
     `- **Time Exploring:** ${formatDurationMetric(record.timeExploringS)}`,
-  ];
+  );
   if (isCylinder && record.minGravityG !== null) {
     lines.push(`- **Min Gravity Experienced:** ${record.minGravityG.toFixed(2)} g`);
   }
@@ -369,6 +642,41 @@ export function formatExpeditionTravelogue(input: {
     }`,
     `- **Deep Link:** ${deepLinkUrl}`,
   );
+  return lines.join('\n');
+}
+
+/** Formats filtered expedition journal entries as a clean, shareable Markdown field log. */
+export function formatJournalEntriesMarkdown(input: {
+  readonly entries: readonly ExpeditionJournalEntry[];
+  readonly filter: JournalFilterMode;
+  readonly worldName: string;
+}): string {
+  const { entries, filter, worldName } = input;
+  const filterLabel =
+    filter === 'pinned'
+      ? 'Pinned'
+      : filter === 'this-world'
+        ? `This World (${worldName})`
+        : 'All Worlds';
+  const lines = [`# Arcward Expedition Log — ${filterLabel} (${entries.length})`, ''];
+  if (entries.length === 0) {
+    lines.push('_No journal entries matched this filter._');
+    return lines.join('\n');
+  }
+  for (const e of entries) {
+    const pinPrefix = e.pinned ? '★ ' : '';
+    const stripPart = e.stripLabel ? ` · ${e.stripLabel}` : '';
+    const gravPart = e.gravityG !== null ? ` · ${e.gravityG.toFixed(2)} g` : '';
+    lines.push(
+      `- **${pinPrefix}${e.worldName}** (\`${e.generator}\` · ${e.habitatClass}${stripPart}) — ${e.note}`,
+    );
+    lines.push(
+      `  - Coord: \`s=${Math.round(e.posS)} m, u=${Math.round(e.posU)} m\`, Alt: \`${formatAltitudeMetric(e.altitudeM)}\`${gravPart} (${e.mode})`,
+    );
+    if (e.deepLinkUrl) {
+      lines.push(`  - Link: ${e.deepLinkUrl}`);
+    }
+  }
   return lines.join('\n');
 }
 

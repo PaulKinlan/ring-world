@@ -1,4 +1,4 @@
-// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v4 (?flags=living-explore, #3656).
+// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v5 (?flags=living-explore, #3976).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -67,7 +67,7 @@ function makeFakeApp(): App {
   } as unknown as App;
 }
 
-describe('living-explore v4 browser UI', () => {
+describe('living-explore v5 browser UI', () => {
   let activeCtrl: LivingExploreController | null = null;
 
   afterEach(() => {
@@ -136,7 +136,7 @@ describe('living-explore v4 browser UI', () => {
       'debug',
     ]);
 
-    // Verify real wired bundle flags & all 14 auto-discovered zero-HUD spectacles are ON while opt-in HUD tools remain OFF.
+    // Verify real wired bundle flags & all 30 auto-discovered zero-HUD spectacles are ON while opt-in HUD tools remain OFF.
     const weatherSwitch = document.querySelector<HTMLButtonElement>(
       'button[data-flag="weather-coupled"]',
     );
@@ -154,10 +154,66 @@ describe('living-explore v4 browser UI', () => {
       'galactic-band',
       'noctilucent',
       'cloud-glory',
+      'sky-rainbow',
+      'cloud-virga',
+      'reef-shoals',
+      'airglow-limb',
+      'wingtip-trails',
+      'water-caustics',
+      'sand-devils',
+      'nacreous-clouds',
+      'iceberg-drift',
+      'lenticular-caps',
+      'cylinder-cityglow',
+      'ocean-spouts',
+      'kelp-forest',
+      'sun-glitter',
+      'fog-bow',
+      'canopy-mist',
     ]) {
       const sw = document.querySelector<HTMLButtonElement>(`button[data-flag="${spectacleFlag}"]`);
       expect(sw?.getAttribute('aria-checked')).toBe('true');
     }
+
+    // Verify v5 Quick-Group Filter Pills (`All | Sky & Optics | Ocean & Coast | Terrain & Flora | Habitat`).
+    const groupPills = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('button[data-spectacle-group]'),
+    );
+    expect(groupPills.map((p) => p.dataset.spectacleGroup)).toEqual([
+      'all',
+      'sky-optics',
+      'ocean-coast',
+      'terrain-flora',
+      'habitat',
+    ]);
+    const oceanPill = document.querySelector<HTMLButtonElement>(
+      'button[data-spectacle-group="ocean-coast"]',
+    );
+    const statusEl = document.querySelector<HTMLElement>('[data-spectacle-status="true"]');
+    const groupToggleBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-action="toggle-group"]',
+    );
+    oceanPill?.click();
+    expect(activeCtrl.activeGroup).toBe('ocean-coast');
+    expect(oceanPill?.getAttribute('aria-pressed')).toBe('true');
+    expect(statusEl?.textContent).toContain('Ocean & Coast: 9/9 ON');
+    expect(groupToggleBtn?.hidden).toBe(false);
+    expect(groupToggleBtn?.textContent).toBe('Mute Group');
+    expect(
+      document.querySelector<HTMLButtonElement>('button[data-flag="kelp-forest"]')?.hidden,
+    ).toBe(false);
+    expect(
+      document.querySelector<HTMLButtonElement>('button[data-flag="sky-rainbow"]')?.hidden,
+    ).toBe(true);
+
+    groupToggleBtn?.click();
+    expect(navigated.at(-1)).toContain('no-kelp-forest');
+    expect(navigated.at(-1)).toContain('no-sun-glitter');
+
+    // Return to All categories and verify Debug switch still works.
+    document.querySelector<HTMLButtonElement>('button[data-spectacle-group="all"]')?.click();
+    expect(activeCtrl.activeGroup).toBe('all');
+    expect(groupToggleBtn?.hidden).toBe(true);
 
     for (const optInFlag of ['field-guide', 'soaring-hud', 'sound-mixer', 'audio-compass']) {
       const sw = document.querySelector<HTMLButtonElement>(`button[data-flag="${optInFlag}"]`);
@@ -198,6 +254,18 @@ describe('living-explore v4 browser UI', () => {
         expect(
           contrastRatio(getComputedStyle(desc).color, drawerCs.backgroundColor),
         ).toBeGreaterThanOrEqual(4.5);
+      }
+
+      for (const sel of [
+        'button[data-spectacle-group="all"]',
+        'button[data-spectacle-group="sky-optics"]',
+        'button[data-action="toggle-group"]',
+      ]) {
+        const el = drawer.querySelector<HTMLElement>(sel);
+        if (el) {
+          const cs = getComputedStyle(el);
+          expect(contrastRatio(cs.color, cs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+        }
       }
     }
 

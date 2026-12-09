@@ -3,8 +3,7 @@
 // `observeSurroundings`, `sampleLocalGrid`, `scoutCandidates`) over `@arcward/worldgen`
 // terrain with cached `RingContext`/`Ground`, wrap-safe ring motion, and `ExplorerAvatarsPass` output.
 import {
-  DEFAULT_RING_BANDS,
-  DEFAULT_RING_ENDS,
+  DEFAULT_WORLD_GENERATOR,
   deltaPosS,
   floorMod,
   type Ground,
@@ -32,9 +31,18 @@ import {
 } from '@arcward/sim';
 import { featuresNear, groundFor, type RingContext, ringContext } from '@arcward/worldgen';
 import {
+  DEFAULT_AGENT_PERSONA_ID,
+  describeSurfaceBiome,
+  formatPersonaReasoning,
+  getAgentPersona,
+  normalizeOptionBStripCount,
+  resolveGeneratorCommentary,
+} from './personas.ts';
+import {
   AGENT_EXPLORER_PRESETS,
   AGENT_GOAL_LABELS,
   type AgentExplorerGoal,
+  type AgentExplorerPersonaId,
   type AgentExplorerPreset,
   type AgentExplorerPresetId,
   type AgentExplorerSnapshot,
@@ -71,15 +79,10 @@ export function classifyAgentStripStatus(
   readonly stripIndex: number;
   readonly stripCount: number;
 } {
-  const ends = spec.ends ?? DEFAULT_RING_ENDS;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands)
-      ? Math.floor(spec.bands)
-      : DEFAULT_RING_BANDS;
-  if (ends !== 'caps' || rawBands <= 1) {
+  const { isBanded, stripCount } = normalizeOptionBStripCount(spec);
+  if (!isBanded || stripCount < 2) {
     return { stripStatus: 'continuous', stripIndex: 0, stripCount: 1 };
   }
-  const stripCount = rawBands % 2 === 0 ? rawBands : rawBands * 2;
   const absS = safeAbsS(pos, spec.circumferenceM);
   const f = spec.circumferenceM > 0 ? absS / spec.circumferenceM : 0;
   const stripIndex = Math.floor(f * stripCount) % stripCount;
@@ -196,6 +199,7 @@ interface CompanionRecord {
   readonly id: string;
   readonly preset: AgentExplorerPreset;
   readonly world: World;
+  personaId: AgentExplorerPersonaId;
   goal: AgentExplorerGoal;
   paused: boolean;
   autopilot: AgentAutopilotState;
@@ -212,6 +216,7 @@ interface CompanionRecord {
   wanderIndex: number;
   senseCooldownS: number;
   skirtedWindowS: number;
+  avoidedWindowStrips: number;
   lastRecoveryPhase: string;
   reasoning: AgentReasoningEntry[];
   grid: AgentLocalGrid | null;
@@ -229,11 +234,16 @@ export interface AgentExplorerEngine {
   readonly selectedId: string | null;
   readonly count: number;
   setRing(spec: RingSpec, originPos: RingPos): void;
-  spawn(presetId: AgentExplorerPresetId, originPos?: RingPos): AgentExplorerSnapshot | null;
+  spawn(
+    presetId: AgentExplorerPresetId,
+    originPos?: RingPos,
+    personaId?: AgentExplorerPersonaId,
+  ): AgentExplorerSnapshot | null;
   dismiss(id: string): boolean;
   dismissAll(): void;
   select(id: string | null): void;
   setGoal(id: string, goal: AgentExplorerGoal, playerPos?: RingPos): boolean;
+  setPersona(id: string, personaId: AgentExplorerPersonaId, playerPos?: RingPos): boolean;
   setPaused(id: string, paused: boolean): boolean;
   step(dtS: number, playerPos?: RingPos): void;
   snapshots(): AgentExplorerSnapshot[];
@@ -279,9 +289,16 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
   function safeGroundTarget(rec: CompanionRecord, pos: RingPos): RingPos {
     const wrapped = wrapRingPos(pos, spec);
     if (rec.preset.navMode === 'walk' && isOptionBWindowStrip(spec, wrapped)) {
+      rec.avoidedWindowStrips += 1;
       return clampToOptionBLandStrip(wrapped, spec);
     }
     return wrapped;
+  }
+
+  function resolveTargetAglM(rec: CompanionRecord): number {
+    if (rec.preset.cruiseAglM <= 0) return 0;
+    const persona = getAgentPersona(rec.personaId);
+    return Math.max(8, rec.preset.cruiseAglM + persona.altitudeOffsetM);
   }
 
   function resolveGoalTarget(
@@ -292,6 +309,8 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     const cur = footPos(rec);
     const C = spec.circumferenceM;
     const isGround = rec.preset.navMode === 'walk';
+    const persona = getAgentPersona(rec.personaId);
+    const hopScale = persona.waypointHopScale;
 
     if (goal === 'follow') {
       const idx = Math.max(0, companions.indexOf(rec));
@@ -308,8 +327,9 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
 
     if (goal === 'orbit_horizon') {
       rec.orbitAngleRad = wrapAngle(rec.orbitAngleRad + Math.PI / 3);
-      const orbitR =
+      const baseOrbitR =
         rec.preset.navMode === 'ship' ? 380 : rec.preset.navMode === 'flycycle' ? 210 : 85;
+      const orbitR = Math.round(baseOrbitR * hopScale);
       const targetPos = safeGroundTarget(rec, {
         ts0: playerPos.ts0,
         s: playerPos.s + Math.cos(rec.orbitAngleRad) * orbitR,
@@ -323,7 +343,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     if (goal === 'high_peak') {
       const peaks = scoutCandidates(rec.world, 'overlook', {
         ground: terrain.ground,
-        radiusM: isGround ? 2_500 : 8_000,
+        radiusM: Math.round((isGround ? 2_500 : 8_000) * hopScale),
         maxItems: 4,
       }).filter((cand) => !isGround || !isOptionBWindowStrip(spec, cand.pos));
       const pick = peaks[rec.wanderIndex % Math.max(1, peaks.length)];
@@ -334,7 +354,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
         };
       }
       // Deterministic radial hill-climb probe when no named overlook landmark sits nearby.
-      const probeDist = isGround ? 140 : 420;
+      const probeDist = Math.round((isGround ? 140 : 420) * hopScale);
       let bestPos = safeGroundTarget(rec, cur);
       let bestH = Number.NEGATIVE_INFINITY;
       for (let i = 0; i < 12; i++) {
@@ -361,12 +381,84 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       };
     }
 
+    // Persona-specialized landmark/patrol routing:
+    if (persona.id === 'oneill_strip_patrol') {
+      const stripInfo = classifyAgentStripStatus(spec, cur);
+      const uHop = Math.round((isGround ? 180 : 420) * hopScale);
+      const uDir = rec.wanderIndex % 2 === 0 ? 1 : -1;
+      if (stripInfo.stripCount >= 2 && C > 0) {
+        const pairs = Math.max(1, Math.floor(stripInfo.stripCount / 2));
+        const landIdx =
+          stripInfo.stripStatus === 'land'
+            ? stripInfo.stripIndex
+            : (stripInfo.stripIndex + 1) % stripInfo.stripCount;
+        const stripLenM = C / stripInfo.stripCount;
+        const centerAbsS = floorMod((landIdx + 0.5) * stripLenM, C);
+        const ts0 = Math.floor(centerAbsS / TILE_BASE_M);
+        const s = centerAbsS - ts0 * TILE_BASE_M;
+        const targetPos = safeGroundTarget(rec, {
+          ts0,
+          s,
+          u: clampU(cur.u + uDir * uHop, spec),
+          h: cur.h,
+        });
+        const landNum = Math.min(pairs, Math.floor(landIdx / 2) + 1);
+        return {
+          targetPos,
+          label: `Land Strip ${landNum}/${pairs} patrol`,
+        };
+      }
+      const corridorHop = Math.round((isGround ? 180 : 420) * hopScale);
+      const targetPos = safeGroundTarget(rec, {
+        ts0: cur.ts0,
+        s: cur.s + corridorHop,
+        u: clampU(cur.u + uDir * Math.round(corridorHop * 0.3), spec),
+        h: cur.h,
+      });
+      return { targetPos, label: 'Rim corridor patrol' };
+    }
+
+    if (persona.id === 'coastal_scout') {
+      const probeDist = Math.round((isGround ? 140 : 320) * hopScale);
+      let bestCoastal: RingPos | null = null;
+      let bestScore = Number.POSITIVE_INFINITY;
+      let bestCoastalH = 0;
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2 + rec.wanderIndex * 0.53;
+        const cand = wrapRingPos(
+          {
+            ts0: cur.ts0,
+            s: cur.s + Math.cos(a) * probeDist,
+            u: cur.u + Math.sin(a) * probeDist,
+            h: cur.h,
+          },
+          spec,
+        );
+        if (isGround && isOptionBWindowStrip(spec, cand)) continue;
+        const h = safeGroundH(terrain.ground, cand);
+        if (h >= -2 && h <= 24) {
+          const score = Math.abs(h - 4);
+          if (score < bestScore) {
+            bestScore = score;
+            bestCoastal = { ...cand, h };
+            bestCoastalH = h;
+          }
+        }
+      }
+      if (bestCoastal && dist2D(cur, bestCoastal, C) > 20) {
+        return {
+          targetPos: safeGroundTarget(rec, bestCoastal),
+          label: `Coastal shelf (${Math.round(bestCoastalH)} m)`,
+        };
+      }
+    }
+
     // Default: 'landmark' — query real scoutCandidates, then featuresNear, then scenic bearing.
     const scoutGoals = ['ruin', 'waterfall', 'overlook', 'transit'] as const;
     for (const sg of scoutGoals) {
       const cands = scoutCandidates(rec.world, sg, {
         ground: terrain.ground,
-        radiusM: isGround ? 2_500 : 8_000,
+        radiusM: Math.round((isGround ? 2_500 : 8_000) * hopScale),
         maxItems: 4,
       }).filter((cand) => !isGround || !isOptionBWindowStrip(spec, cand.pos));
       const pick = cands[rec.wanderIndex % Math.max(1, cands.length)];
@@ -379,7 +471,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     }
 
     try {
-      const nearby = featuresNear(terrain.ctx, cur, 4_000).filter(
+      const nearby = featuresNear(terrain.ctx, cur, Math.round(4_000 * hopScale)).filter(
         (f) => !isGround || !isOptionBWindowStrip(spec, f.pos),
       );
       const feat = nearby[rec.wanderIndex % Math.max(1, nearby.length)];
@@ -402,7 +494,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     }
 
     const bearingRad = ((rec.wanderIndex * 73 + 25) % 360) * (Math.PI / 180);
-    const hopDist = isGround ? 140 : 340;
+    const hopDist = Math.round((isGround ? 140 : 340) * hopScale);
     const fallbackPos = safeGroundTarget(rec, {
       ts0: cur.ts0,
       s: cur.s + Math.cos(bearingRad) * hopDist,
@@ -417,12 +509,13 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
 
   function assignAutopilot(rec: CompanionRecord, playerPos: RingPos, reason?: string): void {
     const resolved = resolveGoalTarget(rec, rec.goal, playerPos);
+    const persona = getAgentPersona(rec.personaId);
     rec.targetLabel = resolved.label;
     rec.autopilot = createAutopilotState(rec.world, {
       target: { kind: 'pos', pos: resolved.targetPos },
       mode: rec.preset.navMode,
       run: true,
-      maxDurationS: 120,
+      maxDurationS: persona.waypointCadenceS,
     });
     const cur = footPos(rec);
     const ds = deltaPosS(cur, resolved.targetPos, spec.circumferenceM);
@@ -469,6 +562,13 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
     if (rec.goal === 'orbit_horizon') {
       return spec.ends === 'caps' ? 'Gliding Across Cavity' : 'Orbiting Horizon';
     }
+    if (rec.personaId === 'coastal_scout') return 'Coastal Scout · Shoreline Sweep';
+    if (rec.personaId === 'oneill_strip_patrol') {
+      return spec.ends === 'caps'
+        ? "O'Neill Strip Patrol · Land Corridor"
+        : 'Strip Patrol · Rim Corridor';
+    }
+    if (rec.personaId === 'high_soarer') return 'High Soarer · Thermal Vista';
     if (rec.goal === 'high_peak' || pos.h > 250) return 'Climbing Alpine Ridge';
     if (pos.h <= 25) return 'Surveying Coastline';
     return 'Surveying Terrain';
@@ -476,13 +576,18 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
 
   function toSnapshot(rec: CompanionRecord): AgentExplorerSnapshot {
     const pos = footPos(rec);
-    const { stripStatus } = classifyAgentStripStatus(spec, pos);
+    const strip = classifyAgentStripStatus(spec, pos);
     const effectiveGravityG = computeCompanionGravityG(spec, pos.h);
     const isCylinder = spec.ends === 'caps';
-    const intent = deriveIntent(rec, pos, stripStatus);
+    const intent = deriveIntent(rec, pos, strip.stripStatus);
+    const persona = getAgentPersona(rec.personaId);
+    const gen = resolveGeneratorCommentary(spec.generator ?? DEFAULT_WORLD_GENERATOR);
+    const biomeLabel = describeSurfaceBiome(rec.grid, pos.h);
     return {
       id: rec.id,
       presetId: rec.preset.id,
+      personaId: persona.id,
+      personaLabel: persona.label,
       name: rec.preset.name,
       form: rec.preset.form,
       goal: rec.goal,
@@ -499,8 +604,14 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       recoveryPhase: rec.autopilot.recoveryPhase,
       targetLabel: rec.targetLabel,
       intent,
+      generatorId: gen.id,
+      generatorLabel: gen.label,
+      biomeLabel,
       effectiveGravityG,
-      stripStatus,
+      stripStatus: strip.stripStatus,
+      stripIndex: strip.stripIndex,
+      stripCount: strip.stripCount,
+      avoidedWindowStrips: rec.avoidedWindowStrips,
       isCylinder,
       reasoning: rec.reasoning.map((r) => ({ ...r })),
       grid: rec.grid,
@@ -527,9 +638,14 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       selectedId = null;
     },
 
-    spawn(presetId: AgentExplorerPresetId, originPos?: RingPos): AgentExplorerSnapshot | null {
+    spawn(
+      presetId: AgentExplorerPresetId,
+      originPos?: RingPos,
+      personaId: AgentExplorerPersonaId = DEFAULT_AGENT_PERSONA_ID,
+    ): AgentExplorerSnapshot | null {
       if (companions.length >= MAX_AGENT_COMPANIONS) return null;
       const preset = findPreset(presetId);
+      const persona = getAgentPersona(personaId);
       const anchor = wrapRingPos(originPos ?? lastPlayerPos, spec);
       lastPlayerPos = anchor;
 
@@ -545,15 +661,15 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
         },
         spec,
       );
-      const basePos =
-        preset.navMode === 'walk' && isOptionBWindowStrip(spec, rawBasePos)
-          ? clampToOptionBLandStrip(rawBasePos, spec)
-          : rawBasePos;
+      const avoidedAtSpawn = preset.navMode === 'walk' && isOptionBWindowStrip(spec, rawBasePos);
+      const basePos = avoidedAtSpawn ? clampToOptionBLandStrip(rawBasePos, spec) : rawBasePos;
       const groundH = safeGroundH(terrain.ground, basePos);
       const maxAirH = spec.ends === 'caps' ? spec.radiusM * 0.85 : Number.POSITIVE_INFINITY;
+      const effectiveAglM =
+        preset.cruiseAglM > 0 ? Math.max(8, preset.cruiseAglM + persona.altitudeOffsetM) : 0;
       const spawnH =
-        preset.cruiseAglM > 0
-          ? Math.min(maxAirH, Math.max(0, groundH) + preset.cruiseAglM + EYE_HEIGHT_M)
+        effectiveAglM > 0
+          ? Math.min(maxAirH, Math.max(0, groundH) + effectiveAglM + EYE_HEIGHT_M)
           : groundH + EYE_HEIGHT_M;
 
       const world = createWorld(preset.navMode === 'walk' ? [] : ['fly']);
@@ -561,18 +677,21 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       setRing(world, spec, startPos, [spawnAngle, 0]);
 
       const id = `agent:${preset.id}-${nextSeq++}`;
+      const initialGoal =
+        persona.id === DEFAULT_AGENT_PERSONA_ID ? preset.defaultGoal : persona.defaultGoal;
       const rec: CompanionRecord = {
         id,
         preset,
         world,
-        goal: preset.defaultGoal,
+        personaId: persona.id,
+        goal: initialGoal,
         paused: false,
         autopilot: createAutopilotState(world, {
           target: { kind: 'pos', pos: startPos },
           mode: preset.navMode,
         }),
         status: 'moving',
-        targetLabel: AGENT_GOAL_LABELS[preset.defaultGoal],
+        targetLabel: AGENT_GOAL_LABELS[initialGoal],
         bearingDeg: 0,
         distanceToGoalM: 0,
         pitchRad: 0,
@@ -584,6 +703,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
         wanderIndex: slot,
         senseCooldownS: 0,
         skirtedWindowS: 0,
+        avoidedWindowStrips: avoidedAtSpawn ? 1 : 0,
         lastRecoveryPhase: 'none',
         reasoning: [],
         grid: null,
@@ -594,7 +714,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       assignAutopilot(
         rec,
         anchor,
-        `Deployed ${preset.name} (${preset.role}) → ${AGENT_GOAL_LABELS[rec.goal]}`,
+        `Deployed ${preset.name} (${persona.label}) → ${AGENT_GOAL_LABELS[rec.goal]}`,
       );
       refreshPerception(rec);
       if (selectedId === null) selectedId = id;
@@ -636,6 +756,26 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
       rec.goal = goal;
       rec.wanderIndex++;
       assignAutopilot(rec, anchor, `Goal switched → ${AGENT_GOAL_LABELS[goal]}`);
+      refreshPerception(rec);
+      return true;
+    },
+
+    setPersona(id: string, personaId: AgentExplorerPersonaId, playerPos?: RingPos): boolean {
+      const rec = companions.find((c) => c.id === id);
+      if (!rec) return false;
+      const persona = getAgentPersona(personaId);
+      const anchor = playerPos ? wrapRingPos(playerPos, spec) : lastPlayerPos;
+      lastPlayerPos = anchor;
+      rec.personaId = persona.id;
+      if (rec.goal !== 'follow') {
+        rec.goal = persona.defaultGoal;
+      }
+      rec.wanderIndex++;
+      assignAutopilot(
+        rec,
+        anchor,
+        formatPersonaReasoning(persona.id, spec.generator, 'switched', rec.targetLabel),
+      );
       refreshPerception(rec);
       return true;
     },
@@ -701,7 +841,8 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
           const dirU = Math.sin(yaw) * moveForward + Math.cos(yaw) * moveRight;
           const mag = Math.hypot(dirS, dirU);
           const sprintBoost = (res.input.buttons & INPUT_BUTTONS.run) !== 0 ? 1.12 : 0.85;
-          const speed = rec.preset.cruiseSpeedMps * sprintBoost;
+          const persona = getAgentPersona(rec.personaId);
+          const speed = rec.preset.cruiseSpeedMps * persona.speedScale * sprintBoost;
 
           const velS = mag > 1e-4 ? (dirS / mag) * speed * Math.min(1, mag) : 0;
           const velU = mag > 1e-4 ? (dirU / mag) * speed * Math.min(1, mag) : 0;
@@ -718,18 +859,23 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
           );
           if (rec.preset.navMode === 'walk' && isOptionBWindowStrip(spec, moved)) {
             moved = clampToOptionBLandStrip(moved, spec);
+            rec.avoidedWindowStrips += 1;
             rec.skirtedWindowS = 2.0;
             rec.wanderIndex++;
-            pushReasoning(rec, "Skirting O'Neill window strip — steering back onto land");
+            pushReasoning(
+              rec,
+              formatPersonaReasoning(rec.personaId, spec.generator, 'skirted', rec.targetLabel),
+            );
             assignAutopilot(rec, lastPlayerPos);
           }
           const groundH = safeGroundH(terrain.ground, moved);
           const maxAirH = spec.ends === 'caps' ? spec.radiusM * 0.85 : Number.POSITIVE_INFINITY;
+          const targetAglM = resolveTargetAglM(rec);
           const desiredH =
-            rec.preset.cruiseAglM > 0
-              ? Math.min(maxAirH, Math.max(0, groundH) + rec.preset.cruiseAglM + EYE_HEIGHT_M)
+            targetAglM > 0
+              ? Math.min(maxAirH, Math.max(0, groundH) + targetAglM + EYE_HEIGHT_M)
               : groundH + EYE_HEIGHT_M;
-          const hLerp = Math.min(1, dt * (rec.preset.cruiseAglM > 0 ? 2.5 : 8));
+          const hLerp = Math.min(1, dt * (targetAglM > 0 ? 2.5 : 8));
           const nextH = prev.h + (desiredH - prev.h) * hLerp;
           const velH = (nextH - prev.h) / dt;
 
@@ -748,7 +894,7 @@ export function createAgentExplorerEngine(opts: AgentExplorerEngineOptions): Age
           const prevLabel = rec.targetLabel;
           const note =
             res.status === 'arrived'
-              ? `Reached ${prevLabel} → plotting next waypoint`
+              ? formatPersonaReasoning(rec.personaId, spec.generator, 'arrived', prevLabel)
               : res.status === 'stuck'
                 ? `Steep terrain at ${prevLabel} → re-routing`
                 : `Leg timed out near ${prevLabel} → selecting fresh target`;

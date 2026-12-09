@@ -72,6 +72,16 @@ function hashU32(a: number, b: number, c: number): number {
   return h >>> 0;
 }
 
+function mixHashU32(h: number, salt: number): number {
+  let x = (h ^ Math.imul(salt | 0, 0x9e3779b1)) >>> 0;
+  x ^= x >>> 16;
+  x = Math.imul(x, 0x7feb352d) >>> 0;
+  x ^= x >>> 15;
+  x = Math.imul(x, 0x846ca68b) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+
 function hashUnit(h: number): number {
   return (h & 0x00ffffff) * (1 / 16_777_216);
 }
@@ -232,17 +242,17 @@ export function packWingtipTrailsInto(
           ring.bands >= 2;
         const heading = isBandedOneill
           ? (hashUnit(h1) > 0.5 ? Math.PI * 0.5 : -Math.PI * 0.5) +
-            (hashUnit(h1 >>> 8) - 0.5) * 0.24
+            (hashUnit(mixHashU32(h1, 101)) - 0.5) * 0.24
           : hashUnit(h1) * Math.PI * 2;
         const dirS = Math.cos(heading);
         const dirU = Math.sin(heading);
 
         // Smooth glider advance along its corridor (wrapped safely within its cell stride; 0 under reducedMotion).
-        const speedMps = 34 + hashUnit(h1 >>> 16) * 44; // 34..78 m/s soaring gliders & dirigibles
+        const speedMps = 34 + hashUnit(mixHashU32(h1, 211)) * 44; // 34..78 m/s soaring gliders & dirigibles
         const travelPhase = floorMod(safeTime * speedMps, cellS) - cellS * 0.5;
 
-        const jitterS = (0.15 + 0.7 * hashUnit(h0 >>> 8)) * cellS;
-        const jitterU = (0.15 + 0.7 * hashUnit(h0 >>> 16)) * cellU;
+        const jitterS = (0.15 + 0.7 * hashUnit(mixHashU32(h0, 307))) * cellS;
+        const jitterU = (0.15 + 0.7 * hashUnit(mixHashU32(h0, 409))) * cellU;
         const noseAbsS = floorMod(cS * cellS + jitterS + dirS * travelPhase, circM);
         const noseU = cU * cellU + jitterU + dirU * travelPhase;
 
@@ -267,25 +277,26 @@ export function packWingtipTrailsInto(
         const altM = capped
           ? radiusM *
             (WINGTIP_TRAILS_ONEILL_MIN_ALT_FRAC +
-              hashUnit(h2 >>> 8) *
+              hashUnit(mixHashU32(h2, 503)) *
                 (WINGTIP_TRAILS_ONEILL_MAX_ALT_FRAC - WINGTIP_TRAILS_ONEILL_MIN_ALT_FRAC))
           : WINGTIP_TRAILS_OPEN_MIN_ALT_M +
-            hashUnit(h2 >>> 8) * (WINGTIP_TRAILS_OPEN_MAX_ALT_M - WINGTIP_TRAILS_OPEN_MIN_ALT_M);
+            hashUnit(mixHashU32(h2, 503)) *
+              (WINGTIP_TRAILS_OPEN_MAX_ALT_M - WINGTIP_TRAILS_OPEN_MIN_ALT_M);
 
         const wingHalfSpanM = capped
-          ? 10 + hashUnit(h2 >>> 16) * 14
-          : 18 + hashUnit(h2 >>> 16) * 26;
+          ? 10 + hashUnit(mixHashU32(h2, 607)) * 14
+          : 18 + hashUnit(mixHashU32(h2, 607)) * 26;
         const baseRibbonW = capped
-          ? 4.5 + hashUnit(h0 >>> 4) * 4.5
-          : 8.5 + hashUnit(h0 >>> 4) * 9.0;
+          ? 4.5 + hashUnit(mixHashU32(h0, 709)) * 4.5
+          : 8.5 + hashUnit(mixHashU32(h0, 709)) * 9.0;
         // Subtle sweeping banking arc curvature along the trailing ribbon.
-        const curveAmpM = (capped ? 35 : 110) * (hashUnit(h1 >>> 4) - 0.5) * 2;
-        const curlFreq = 2.6 + hashUnit(h2 >>> 4) * 3.2;
-        const phase01 = hashUnit(h0 >>> 12);
+        const curveAmpM = (capped ? 35 : 110) * (hashUnit(mixHashU32(h1, 809)) - 0.5) * 2;
+        const curlFreq = 2.6 + hashUnit(mixHashU32(h2, 907)) * 3.2;
+        const phase01 = hashUnit(mixHashU32(h0, 1009));
         const density =
-          (0.58 + 0.42 * hashUnit(h1 >>> 12)) * Math.min(1.15, 0.55 + airDensity * 0.5);
-        // Gentle thermal climb/glide slope along trail.
-        const climbDropM = (hashUnit(h2 >>> 12) - 0.5) * (capped ? 40 : 120);
+          (0.58 + 0.42 * hashUnit(mixHashU32(h1, 1103))) * Math.min(1.15, 0.55 + airDensity * 0.5);
+        // Gentle thermal climb/glide slope along trail (full [-60, +60] m spread on open rings).
+        const climbDropM = (hashUnit(mixHashU32(h2, 1201)) - 0.5) * (capped ? 40 : 120);
 
         const o = count * WINGTIP_TRAILS_INSTANCE_FLOATS;
         // noseAndAlt: (ds, du, altM, trailLenM)

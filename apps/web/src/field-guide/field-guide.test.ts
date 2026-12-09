@@ -8,14 +8,18 @@ import flag, { FIELD_GUIDE_FLAG } from '../flags/field-guide.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
-import { attachFieldGuide } from './boot.ts';
+import { attachFieldGuide, FIELD_GUIDE_CSS } from './boot.ts';
 import {
   evaluateFieldGuideContext,
+  FIELD_GUIDE_BIOME_PROFILES,
   FIELD_GUIDE_ENTRIES,
   FIELD_GUIDE_MILESTONES,
   FIELD_GUIDE_STORAGE_KEY,
   FIELD_GUIDE_WEATHER_EVENT,
   loadDiscoveredMilestones,
+  resolveFieldGuideStrip,
+  resolveGeneratorEcologyProfile,
+  resolveHabitatGeometryClass,
   type StorageLike,
   shouldToggleFieldGuide,
 } from './entries.ts';
@@ -229,5 +233,86 @@ describe('field-guide (?flags=field-guide)', () => {
     // stop() detaches the window weather listener cleanly.
     ctrl.stop();
     expect(winListeners.get(FIELD_GUIDE_WEATHER_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('resolves all 11+ pluggable generator ecology profiles, habitat geometry classes, even/odd Option B strips, and #5106/forced-colors CSS', () => {
+    const requiredIds = [
+      'ring-v1',
+      'oneill-habitat-v1',
+      'oneill-banded-v1',
+      'archipelago-v1',
+      'canyon-rift-v1',
+      'alpine-fjord-v1',
+      'terraced-garden-v1',
+      'volcanic-caldera-v1',
+      'coral-atoll-v1',
+      'desert-dunes-v1',
+      'glacial-icecap-v1',
+      'karst-towers-v1',
+      'braided-delta-v1',
+    ];
+    expect(FIELD_GUIDE_BIOME_PROFILES.length).toBeGreaterThanOrEqual(13);
+    for (const id of requiredIds) {
+      const profile = resolveGeneratorEcologyProfile(id);
+      expect(profile.id).toBe(id);
+      expect(profile.geology.length).toBeGreaterThan(10);
+      expect(profile.floraAndPhenomena.length).toBeGreaterThan(10);
+      expect(profile.elevationZones.length).toBeGreaterThan(10);
+    }
+
+    // Graceful fallback for unknown future generators
+    const custom = resolveGeneratorEcologyProfile('basalt-arch-v2');
+    expect(custom.id).toBe('basalt-arch-v2');
+    expect(custom.name).toBe('Basalt Arch');
+    expect(custom.geology).toContain('basalt-arch-v2');
+
+    // Habitat geometry classes: Ringworld / Island Three / Rama
+    const open = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const island3 = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
+    const rama = ringSpecFromName('rama', cylinderPresets.rama).spec;
+    expect(resolveHabitatGeometryClass(open)).toBe('Ringworld');
+    expect(resolveHabitatGeometryClass(island3)).toBe('Island Three');
+    expect(resolveHabitatGeometryClass(rama)).toBe('Rama');
+
+    // Option B strip sensor normalizes both even bands=6 and odd bands=3 -> 6 alternating 3L+3W strips
+    const oddSpec = { ...island3, bands: 3 };
+    expect(resolveFieldGuideStrip(island3, { ts0: 0, s: 1_000, u: 0, h: 10 })).toEqual({
+      kind: 'land',
+      index: 1,
+      total: 3,
+      label: 'Land Strip 1/3',
+      isOptionB: true,
+    });
+    expect(resolveFieldGuideStrip(island3, { ts0: 0, s: 4_500, u: 0, h: 10 })).toEqual({
+      kind: 'window',
+      index: 1,
+      total: 3,
+      label: 'Window Strip 1/3',
+      isOptionB: true,
+    });
+    expect(resolveFieldGuideStrip(oddSpec, { ts0: 0, s: 4_500, u: 0, h: 10 })).toEqual({
+      kind: 'window',
+      index: 1,
+      total: 3,
+      label: 'Window Strip 1/3',
+      isOptionB: true,
+    });
+    expect(resolveFieldGuideStrip(open, { ts0: 0, s: 4_500, u: 0, h: 10 }).isOptionB).toBe(false);
+
+    // Context exposes generatorId, biomeProfile, habitatClass, and stripInfo cleanly
+    const ctx = evaluateFieldGuideContext({
+      spec: { ...open, generator: 'desert-dunes-v1' } as RingSpec,
+      pos: { ts0: 0, s: 50, u: 0, h: 45 },
+    });
+    expect(ctx.generatorId).toBe('desert-dunes-v1');
+    expect(ctx.biomeProfile.name).toBe('Desert Dunes & Oasis');
+    expect(ctx.habitatClass).toBe('Ringworld');
+
+    // Exact anchor placement preserved byte-for-byte + #5106 + forced-colors compliance
+    expect(FIELD_GUIDE_CSS).toContain('top: 12px;');
+    expect(FIELD_GUIDE_CSS).toContain('left: 388px;');
+    expect(FIELD_GUIDE_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
+    expect(FIELD_GUIDE_CSS).toContain('body:has(.aw-ui.aw-clean)');
+    expect(FIELD_GUIDE_CSS).toContain('@media (forced-colors: active)');
   });
 });

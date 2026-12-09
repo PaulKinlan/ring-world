@@ -1,0 +1,251 @@
+import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { isOneillWindowStrip } from '../sky/oneill.ts';
+import {
+  buildKelpForestShaderWgsl,
+  createKelpForestPass,
+  flag,
+  KELP_FOREST_PASS_ORDER,
+  KELP_FOREST_SHADER_WGSL,
+} from './pass.ts';
+import {
+  isKelpInOneillWindow,
+  KELP_FOREST_CANOPY_Z_M,
+  KELP_FOREST_INSTANCE_FLOATS,
+  KELP_FOREST_MAX_BED_H_M,
+  KELP_FOREST_MAX_CLUSTERS,
+  KELP_FOREST_MIN_BED_H_M,
+  KELP_FOREST_VERTS_PER_INSTANCE,
+  KelpForestCellCache,
+  kelpForestSkipReason,
+  type PackKelpForestResult,
+  packKelpForestInto,
+} from './placement.ts';
+
+describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
+  it('auto-discovers behind ?flags=kelp-forest at unused order 282 (PASS_ORDER.water + 2)', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'kelp-forest');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(flag);
+    expect(KELP_FOREST_PASS_ORDER).toBe(PASS_ORDER.water + 2);
+    expect(KELP_FOREST_PASS_ORDER).toBeGreaterThan(PASS_ORDER.water);
+    expect(KELP_FOREST_PASS_ORDER).toBeLessThan(PASS_ORDER.atmosphere);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'kelp-forest')).toBe(false);
+    expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'kelp-forest')).toBe(true);
+  });
+
+  it('fast-skips vacuum, wrecked, dry-world, high-altitude, inactive, and out-of-band depths', () => {
+    const ring = debugRing();
+    expect(kelpForestSkipReason(ring, 20, false)).toBe('inactive');
+    expect(kelpForestSkipReason(null, 20, true)).toBe('inactive');
+    expect(
+      kelpForestSkipReason({ ...ring, atmosphere: { ...ring.atmosphere, density: 0 } }, 20),
+    ).toBe('vacuum');
+    expect(
+      kelpForestSkipReason({ ...ring, atmosphere: { ...ring.atmosphere, density: 0.02 } }, 20),
+    ).toBe('vacuum');
+    expect(kelpForestSkipReason({ ...ring, condition: 'wrecked' }, 20)).toBe('wrecked');
+    expect(kelpForestSkipReason({ ...ring, oceanFraction: 0 }, 20)).toBe('dry-world');
+    expect(kelpForestSkipReason({ ...ring, oceanFraction: 0.01 }, 20)).toBe('dry-world');
+    expect(kelpForestSkipReason(ring, 281, true)).toBe('high-altitude');
+    expect(kelpForestSkipReason(ring, 280, true)).toBe('ok');
+
+    const out = new Float32Array(KELP_FOREST_MAX_CLUSTERS * KELP_FOREST_INSTANCE_FLOATS);
+    const cache = new KelpForestCellCache();
+    const res: PackKelpForestResult = { count: 0, cacheHit: false, probes: 0 };
+    const view = { ...emptyViewState(), h: 25 };
+
+    // Dry land (+4 m), shallow beach (-1 m), and deep ocean (-22 m) all produce 0 kelp clusters.
+    expect(packKelpForestInto(ring, view, () => 4.0, cache, out, res)).toBe(0);
+    expect(packKelpForestInto(ring, view, () => -1.0, cache, out, res)).toBe(0);
+    expect(packKelpForestInto(ring, view, () => -22.0, cache, out, res)).toBe(0);
+  });
+
+  it('packs deterministic wrap-safe coastal kelp across s = 0 / C with 0-probe warm cache hits within CPU budget', async () => {
+    const ring = { ...debugRing(), seed: 282901n };
+    const outA = new Float32Array(KELP_FOREST_MAX_CLUSTERS * KELP_FOREST_INSTANCE_FLOATS);
+    const outB = new Float32Array(KELP_FOREST_MAX_CLUSTERS * KELP_FOREST_INSTANCE_FLOATS);
+    const cache = new KelpForestCellCache();
+    const res: PackKelpForestResult = { count: 0, cacheHit: false, probes: 0 };
+    const coastalShelf = () => -6.5;
+
+    const viewSeam = { ...emptyViewState(), ts0: 0, s: ring.circumferenceM - 12, u: 0, h: 18 };
+    const nCold = packKelpForestInto(ring, viewSeam, coastalShelf, cache, outA, res);
+    expect(nCold).toBeGreaterThan(16);
+    expect(nCold).toBeLessThanOrEqual(KELP_FOREST_MAX_CLUSTERS);
+    expect(res.cacheHit).toBe(false);
+    expect(res.probes).toBeGreaterThan(0);
+
+    // Warm frame in same 32 m cell hits cache with exact 0 height probes!
+    const viewWarm = { ...viewSeam, s: ring.circumferenceM - 8 };
+    const nWarm = packKelpForestInto(ring, viewWarm, coastalShelf, cache, outB, res);
+    expect(nWarm).toBe(nCold);
+    expect(res.cacheHit).toBe(true);
+    expect(res.probes).toBe(0);
+
+    for (let i = 0; i < nCold; i++) {
+      const o = i * KELP_FOREST_INSTANCE_FLOATS;
+      const bedH = outA[o + 2] ?? 0;
+      const topZ = outA[o + 3] ?? 0;
+      expect(bedH).toBeGreaterThanOrEqual(KELP_FOREST_MIN_BED_H_M);
+      expect(bedH).toBeLessThanOrEqual(KELP_FOREST_MAX_BED_H_M);
+      expect(topZ).toBeLessThanOrEqual(KELP_FOREST_CANOPY_Z_M);
+    }
+
+    // Warm-frame pack CPU budget < 0.05 ms real (10 ms generous shared-CI cap).
+    const m = await measureBudget(
+      () => packKelpForestInto(ring, viewWarm, coastalShelf, cache, outB, res),
+      { rounds: 20, warmups: 5, pauseMs: 2 },
+    );
+    expect(m.normalisedMs).toBeLessThan(10);
+  });
+
+  it('strictly excludes O’Neill Option B glass window strips across all 12 circumference sectors', () => {
+    const base = debugRing();
+    const oneillOptionB: RingSpec = {
+      ...base,
+      seed: 282337n,
+      ends: 'caps',
+      bands: 3,
+      radiusM: 3260,
+      circumferenceM: 20_480,
+      widthM: 8000,
+    };
+
+    const out = new Float32Array(KELP_FOREST_MAX_CLUSTERS * KELP_FOREST_INSTANCE_FLOATS);
+    const cache = new KelpForestCellCache();
+    const res: PackKelpForestResult = { count: 0, cacheHit: false, probes: 0 };
+    const coastalShelf = () => -6.5;
+    let totalChecked = 0;
+
+    for (let k = 0; k < 12; k++) {
+      const camS = (k / 12) * oneillOptionB.circumferenceM;
+      const view = { ...emptyViewState(), ts0: 0, s: camS, u: 0, h: 18 };
+      const count = packKelpForestInto(oneillOptionB, view, coastalShelf, cache, out, res, {
+        spawnChance: 0.9,
+      });
+      for (let i = 0; i < count; i++) {
+        const o = i * KELP_FOREST_INSTANCE_FLOATS;
+        const ds = out[o] ?? 0;
+        const canopyR = out[o + 4] ?? 0;
+        const worldAbsS = floorMod(camS + ds, oneillOptionB.circumferenceM);
+        expect(isOneillWindowStrip(oneillOptionB, worldAbsS / oneillOptionB.circumferenceM)).toBe(
+          false,
+        );
+        expect(
+          isOneillWindowStrip(
+            oneillOptionB,
+            floorMod(worldAbsS - canopyR, oneillOptionB.circumferenceM) /
+              oneillOptionB.circumferenceM,
+          ),
+        ).toBe(false);
+        expect(
+          isOneillWindowStrip(
+            oneillOptionB,
+            floorMod(worldAbsS + canopyR, oneillOptionB.circumferenceM) /
+              oneillOptionB.circumferenceM,
+          ),
+        ).toBe(false);
+        expect(isKelpInOneillWindow(oneillOptionB, worldAbsS, canopyR)).toBe(false);
+        totalChecked++;
+      }
+    }
+    expect(totalChecked).toBeGreaterThan(40);
+    expect(isKelpInOneillWindow(oneillOptionB, oneillOptionB.circumferenceM * (1.5 / 6))).toBe(
+      true,
+    );
+  });
+
+  it('builds f16 & f32 WGSL without pow(), coalesces with HiFi-TAA internalWidth/internalHeight viewport, and guards mid-init destroy', async () => {
+    expect(KELP_FOREST_SHADER_WGSL).toContain('cylinderCamRelPos(');
+    expect(KELP_FOREST_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(KELP_FOREST_SHADER_WGSL).not.toContain('enable f16;');
+
+    const f16Wgsl = buildKelpForestShaderWgsl(true);
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('vec4<f16>');
+    expect(f16Wgsl).not.toMatch(/\bpow\s*\(/);
+
+    const pass = createKelpForestPass({ heightSampler: () => -6.5 });
+    const ring = { ...debugRing(), seed: 282901n };
+    const viewports: number[][] = [];
+    const scissors: number[][] = [];
+    const draws: number[][] = [];
+
+    const fakeDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    await pass.init(fakeDevice, ring);
+    expect(pass.stats.usedF16).toBe(true);
+
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 18, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {} as GPUCommandEncoder,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        hasDepth: true,
+        encoder: {
+          setViewport: (...args: number[]) => viewports.push(args),
+          setScissorRect: (...args: number[]) => scissors.push(args),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: (...args: number[]) => draws.push(args),
+        },
+      },
+    } as never);
+
+    expect(pass.stats.lastSkipReason).toBe('ok');
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.visibleCount).toBeGreaterThan(0);
+    expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 640, 360]]);
+    expect(draws).toEqual([[KELP_FOREST_VERTS_PER_INSTANCE, pass.stats.visibleCount, 0, 0]]);
+
+    // Mid-init destroy cancels cleanly without leaking buffers.
+    let resolvePipe: () => void = () => {};
+    let destroyedBufs = 0;
+    const slowDevice = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: () =>
+        new Promise<Record<string, unknown>>((resolve) => {
+          resolvePipe = () => resolve({});
+        }),
+      createBuffer: () => ({
+        destroy: () => {
+          destroyedBufs++;
+        },
+      }),
+    } as unknown as GPUDevice;
+
+    const pInit = pass.init(slowDevice, ring);
+    pass.destroy();
+    resolvePipe();
+    await pInit;
+    expect(destroyedBufs).toBe(2);
+    pass.encode({} as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(pass.stats.drawCalls).toBe(0);
+  });
+});

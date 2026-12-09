@@ -27,6 +27,8 @@ export const WEBMCP_TOOL_NAMES = [
   'arcward_plan_route',
   'arcward_get_environment_telemetry',
   'arcward_preview_world_generator',
+  'arcward_get_world_catalog',
+  'arcward_navigate_habitat',
 ] as const;
 
 export const REMOTE_MCP_TOOL_NAMES = [
@@ -44,9 +46,78 @@ export const REMOTE_MCP_TOOL_NAMES = [
   'submit_shared_edit',
   'preview_world_generator',
   'get_habitat_profile',
+  'list_world_activity',
 ] as const;
 
-export type McpCliSnippetId = 'explore' | 'habitat-profile' | 'compare-generators';
+export interface McpResourceDirectoryEntry {
+  readonly uri: string;
+  readonly kind: 'static' | 'template';
+  readonly mimeType: string;
+  readonly summary: string;
+}
+
+export interface McpPromptDirectoryEntry {
+  readonly name: string;
+  readonly args: string;
+  readonly summary: string;
+}
+
+export const MCP_RESOURCE_DIRECTORY: readonly McpResourceDirectoryEntry[] = [
+  {
+    uri: 'arcward://generators',
+    kind: 'static',
+    mimeType: 'application/json',
+    summary: 'Live catalog of all registered pluggable world generators & habitat presets.',
+  },
+  {
+    uri: 'arcward://guide/navigation',
+    kind: 'static',
+    mimeType: 'text/markdown',
+    summary: 'Wrap-safe coordinates, Option B glass window-strip safety & /w/ beacon rules.',
+  },
+  {
+    uri: 'arcward://world/{ringKey}/profile',
+    kind: 'template',
+    mimeType: 'application/json',
+    summary: 'Live habitat astrophysics (R, C, spin period, g(h), Coriolis & Option B strips).',
+  },
+  {
+    uri: 'arcward://world/{ringKey}/activity',
+    kind: 'template',
+    mimeType: 'application/json',
+    summary: 'Live shared edits, cairns, agent vs human breakdown & Option B safePos coords.',
+  },
+];
+
+export const MCP_PROMPT_DIRECTORY: readonly McpPromptDirectoryEntry[] = [
+  {
+    name: 'explore-ringworld',
+    args: '<ringKey> [goal]',
+    summary: 'Autonomous Ringworld expedition with terrain scan, route plan & horizon card.',
+  },
+  {
+    name: 'survey-oneill-cylinder',
+    args: '<ringKey> [bands]',
+    summary: "O'Neill cylinder interior survey using get_habitat_profile & avoidWindowStrips.",
+  },
+  {
+    name: 'compare-world-biomes',
+    args: '[ends]',
+    summary: 'Pluggable world-generator comparison with terrain stats & launch URLs.',
+  },
+  {
+    name: 'join-live-expedition',
+    args: '[ringKey] [goal]',
+    summary: 'Collaborative shared-world expedition inspecting live activity & safePos coords.',
+  },
+];
+
+export type McpCliSnippetId =
+  | 'explore'
+  | 'habitat-profile'
+  | 'compare-generators'
+  | 'resources-read'
+  | 'prompts-get';
 
 export interface McpCliSnippet {
   readonly id: McpCliSnippetId;
@@ -96,6 +167,10 @@ export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonl
   const exploreSuffix = exploreExtra.length > 0 ? ` ${exploreExtra.join(' ')}` : '';
   const profileSuffix = cylinderArgs.length > 0 ? ` ${cylinderArgs.join(' ')}` : '';
 
+  const promptCmd = isCaps
+    ? `node tools/mcp-explorer/src/cli.ts prompts --url ${endpoint} --get survey-oneill-cylinder --ring ${slug} --bands ${rawBands}`
+    : `node tools/mcp-explorer/src/cli.ts prompts --url ${endpoint} --get explore-ringworld --ring ${slug} --goal overlook`;
+
   return [
     {
       id: 'explore',
@@ -111,6 +186,16 @@ export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonl
       id: 'compare-generators',
       label: 'Pluggable World-Generator Comparison',
       command: `node tools/mcp-explorer/src/cli.ts compare-generators --url ${endpoint}`,
+    },
+    {
+      id: 'resources-read',
+      label: 'Read Native MCP World Resource',
+      command: `node tools/mcp-explorer/src/cli.ts resources --url ${endpoint} --read arcward://world/${slug}/profile`,
+    },
+    {
+      id: 'prompts-get',
+      label: 'Render Native MCP Mission Prompt',
+      command: promptCmd,
     },
   ];
 }
@@ -186,6 +271,7 @@ export function buildMcpServerConfigJson(
   const payload = {
     mcpServers: {
       arcward: {
+        type: 'streamable-http',
         url: `${origin}/mcp`,
         headers: {
           'X-Arcward-Agent-Id': safeAgent,

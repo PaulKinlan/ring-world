@@ -16,7 +16,14 @@ import {
   type LivePresenceVisibility,
   type LocalExplorerSample,
 } from './client.ts';
+import {
+  formatLivePresenceHealth,
+  type LivePresenceHealthDisplay,
+  type LivePresenceHealthTone,
+} from './health.ts';
 import type { PresenceMoveMode } from './wire.ts';
+
+export { formatLivePresenceHealth, type LivePresenceHealthDisplay, type LivePresenceHealthTone };
 
 /** CustomEvent dispatched on `document` whenever live presence status updates. */
 export const LIVE_PRESENCE_EVENT = 'arcward:live-presence';
@@ -64,6 +71,30 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   white-space: nowrap;
   color: #dce7fa;
 }
+.aw-live-presence__health {
+  white-space: nowrap;
+  padding-left: 6px;
+  border-left: 1px solid rgba(186, 210, 244, 0.26);
+  color: #a7d8ff;
+  font-variant-numeric: tabular-nums;
+}
+.aw-live-presence__health[hidden] {
+  display: none;
+}
+.aw-live-presence__health[data-health="excellent"] {
+  color: #7cf0b4;
+}
+.aw-live-presence__health[data-health="good"],
+.aw-live-presence__health[data-health="connecting"] {
+  color: #a7d8ff;
+}
+.aw-live-presence__health[data-health="degraded"] {
+  color: #ffd479;
+}
+.aw-live-presence__health[data-health="reconnecting"],
+.aw-live-presence__health[data-health="offline"] {
+  color: #ffb3b8;
+}
 .aw-live-presence__btn {
   appearance: none;
   border: 1px solid rgba(186, 210, 244, 0.34);
@@ -95,6 +126,10 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
     background: Canvas;
     color: CanvasText;
   }
+  .aw-live-presence__health {
+    border-left-color: ButtonText;
+    color: CanvasText;
+  }
   .aw-live-presence__btn:focus-visible {
     outline: 2px solid Highlight;
   }
@@ -118,6 +153,7 @@ export interface LivePresenceController {
   status(): LivePresenceStatus;
   setVisibility(visibility: LivePresenceVisibility): void;
   setHideAgents(hide: boolean): void;
+  handleWakeup(): void;
   tickNow(): void;
   stop(): void;
 }
@@ -212,6 +248,7 @@ export function attachLivePresence(
   let pillEl: HTMLElement | null = null;
   let dotEl: HTMLElement | null = null;
   let labelEl: HTMLElement | null = null;
+  let healthEl: HTMLElement | null = null;
   let visBtn: HTMLButtonElement | null = null;
   let agentsBtn: HTMLButtonElement | null = null;
   let styleEl: HTMLStyleElement | null = null;
@@ -228,7 +265,7 @@ export function attachLivePresence(
   };
 
   const renderPill = (st: LivePresenceStatus): void => {
-    if (!pillEl || !dotEl || !labelEl || !visBtn || !agentsBtn) return;
+    if (!pillEl || !dotEl || !labelEl || !healthEl || !visBtn || !agentsBtn) return;
     pillEl.hidden = !pillVisible;
     dotEl.setAttribute('data-state', st.visibility);
     if (!st.sharedMode) {
@@ -238,6 +275,20 @@ export function attachLivePresence(
       labelEl.textContent = total > 0 ? `Stealth · ${total} nearby` : 'Stealth';
     } else {
       labelEl.textContent = `Public · ${st.nearbyHumans}H ${st.nearbyAgents}AI`;
+    }
+    const health = formatLivePresenceHealth(st);
+    if (!health.text) {
+      healthEl.hidden = true;
+      if (healthEl.textContent !== '') healthEl.textContent = '';
+      healthEl.removeAttribute('data-health');
+      healthEl.title = health.title;
+    } else {
+      healthEl.hidden = false;
+      healthEl.setAttribute('data-health', health.tone);
+      healthEl.title = health.title;
+      if (healthEl.textContent !== health.text) {
+        healthEl.textContent = health.text;
+      }
     }
     visBtn.textContent = st.visibility === 'public' ? 'Go Stealth' : 'Go Public';
     visBtn.setAttribute('aria-pressed', st.visibility === 'public' ? 'true' : 'false');
@@ -315,6 +366,13 @@ export function attachLivePresence(
     labelEl.className = 'aw-live-presence__label';
     labelEl.setAttribute('aria-live', 'polite');
 
+    healthEl = doc.createElement('span');
+    healthEl.className = 'aw-live-presence__health';
+    healthEl.setAttribute('role', 'status');
+    healthEl.setAttribute('aria-live', 'polite');
+    healthEl.setAttribute('aria-atomic', 'true');
+    healthEl.setAttribute('data-role', 'link-health');
+
     visBtn = doc.createElement('button');
     visBtn.type = 'button';
     visBtn.className = 'aw-live-presence__btn';
@@ -327,6 +385,7 @@ export function attachLivePresence(
 
     pillEl.appendChild(dotEl);
     pillEl.appendChild(labelEl);
+    pillEl.appendChild(healthEl);
     pillEl.appendChild(visBtn);
     pillEl.appendChild(agentsBtn);
     doc.body.appendChild(pillEl);
@@ -341,7 +400,27 @@ export function attachLivePresence(
     renderPill(client.status());
   };
 
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (doc?.visibilityState === 'visible') {
+      client.handleWakeup();
+    }
+  };
+
+  const onOnline = (): void => {
+    if (stopped) return;
+    client.handleWakeup();
+  };
+
+  const onOffline = (): void => {
+    if (stopped) return;
+    client.handleOffline();
+  };
+
   win?.addEventListener?.('keydown', onKeyDown);
+  win?.addEventListener?.('online', onOnline);
+  win?.addEventListener?.('offline', onOffline);
+  doc?.addEventListener?.('visibilitychange', onVisibilityChange);
 
   let unsubRing: (() => void) | null = null;
   if (typeof app?.onRingChange === 'function') {
@@ -364,6 +443,7 @@ export function attachLivePresence(
     status: () => client.status(),
     setVisibility: (v) => client.setVisibility(v),
     setHideAgents: (h) => client.setHideAgents(h),
+    handleWakeup: () => client.handleWakeup(),
     tickNow: () => client.tick(),
     stop(): void {
       if (stopped) return;
@@ -381,6 +461,9 @@ export function attachLivePresence(
         unsubRing = null;
       }
       win?.removeEventListener?.('keydown', onKeyDown);
+      win?.removeEventListener?.('online', onOnline);
+      win?.removeEventListener?.('offline', onOffline);
+      doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
       visBtn?.removeEventListener('click', onVisClick);
       agentsBtn?.removeEventListener('click', onAgentsClick);
       pillEl?.remove?.();
@@ -388,6 +471,7 @@ export function attachLivePresence(
       pillEl = null;
       dotEl = null;
       labelEl = null;
+      healthEl = null;
       visBtn = null;
       agentsBtn = null;
       styleEl = null;

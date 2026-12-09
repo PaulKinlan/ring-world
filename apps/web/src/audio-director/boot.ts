@@ -6,6 +6,8 @@
 import {
   type AmbientMusicController,
   type AudioDirector,
+  type BeaconChimeParams,
+  type BeaconChimesHandle,
   type BiomeAmbienceHandle,
   type BiomeAmbienceSample,
   type BiomeAmbienceTargets,
@@ -18,11 +20,13 @@ import {
   type MusicBloomKind,
   type MusicCaptionEvent,
   type PrecipitationKind,
+  type StartBeaconChimesOptions,
   type StartBiomeAmbienceOptions,
   type StartHabitatAcousticsOptions,
   type StartStormFrontAudioOptions,
   type StartTraversalAudioOptions,
   type StormFrontAudioHandle,
+  startBeaconChimes,
   startBiomeAmbience,
   startHabitatAcoustics,
   startStormFrontAudio,
@@ -51,6 +55,7 @@ import {
   evaluateEarnedMoment,
 } from '../audio/moments.ts';
 import {
+  AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
@@ -63,6 +68,8 @@ import {
   type AudioDirectorController,
   type AudioDirectorStatus,
   acousticCueToCaptionDetail,
+  type BeaconLandmarkCandidate,
+  buildBeaconChimeParams,
   buildBiomeAmbienceSample,
   clamp01,
   classifyTraversalMode,
@@ -71,6 +78,7 @@ import {
   detectEclipseTransition,
   extractStormWeatherSample,
   isPoseInOptionBWindow,
+  resolveAudioDirectorBeaconStatus,
   resolveAudioDirectorBiomeStatus,
   resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
@@ -165,6 +173,19 @@ export interface AttachAudioDirectorOptions {
         options: StartBiomeAmbienceOptions,
       ) => BiomeAmbienceHandle)
     | null;
+  /** Optional injected `startBeaconChimes` factory (defaults to `@arcward/audio` `startBeaconChimes`). */
+  readonly startBeacons?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartBeaconChimesOptions,
+      ) => BeaconChimesHandle)
+    | null;
+  /** Optional custom landmark/cairn/portal candidate resolver for `beacon-chimes`. */
+  readonly resolveBeaconCandidates?: (
+    spec: RingSpec | null | undefined,
+    pos: RingPos | null | undefined,
+  ) => readonly BeaconLandmarkCandidate[];
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -290,6 +311,12 @@ export function attachAudioDirector(
   let lastBiomeTargets: BiomeAmbienceTargets | null = null;
   let lastBiomeOptionB = false;
   let lastBiomeSubmerged = false;
+  let beaconsHandle: BeaconChimesHandle | null = null;
+  let beaconsActive = false;
+  let lastBeaconParams: BeaconChimeParams | null = null;
+  let listenerVelS = 0;
+  let listenerVelU = 0;
+  let listenerVelH = 0;
   let lastPos: RingPos | null = (() => {
     const live = app.readLiveView?.();
     return live?.pos ?? app.readCurrentView?.()?.pos ?? null;
@@ -745,6 +772,94 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentBeaconParams = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): BeaconChimeParams => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_BEACON_BASE_GAIN * prefs.uiGain * mix.duckFactors.ui;
+    const candidates =
+      typeof opts.resolveBeaconCandidates === 'function'
+        ? opts.resolveBeaconCandidates(app.spec, lastPos)
+        : undefined;
+    return buildBeaconChimeParams({
+      spec: app.spec,
+      pos: lastPos,
+      listenerYawRad,
+      velS: listenerVelS,
+      velU: listenerVelU,
+      velH: listenerVelH,
+      gain: effectiveGain,
+      baseRootHz: music.profile.rootHz,
+      reducedMotion,
+      monoAudio: mix.mono,
+      candidates,
+    });
+  };
+
+  const syncBeaconParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed) return;
+    const params = computeCurrentBeaconParams(prefs);
+    lastBeaconParams = params;
+    if (!beaconsHandle) return;
+    try {
+      beaconsHandle.setParams(params);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureBeaconsStarted = (): void => {
+    if (disposed || beaconsHandle || opts.startBeacons === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startBeacons === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startBeacons ?? startBeaconChimes;
+    const dest = director.categoryInput('ui') ?? director.masterOutput ?? null;
+    const initialParams = computeCurrentBeaconParams();
+    lastBeaconParams = initialParams;
+    try {
+      const created = factory(ctx, dest, { initialParams });
+      beaconsHandle = created;
+      beaconsActive = true;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (beaconsHandle === created) {
+            beaconsActive = true;
+            syncBeaconParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (beaconsHandle === created) {
+            beaconsHandle = null;
+            beaconsActive = false;
+            lastBeaconParams = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      beaconsHandle = null;
+      beaconsActive = false;
+      lastBeaconParams = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -764,6 +879,7 @@ export function attachAudioDirector(
     syncTraversalParams(prefs);
     syncStormParams(prefs);
     syncBiomeParams(prefs);
+    syncBeaconParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -809,6 +925,10 @@ export function attachAudioDirector(
         computeCurrentBiomeSample(),
         lastBiomeTargets,
       ),
+      beacons: resolveAudioDirectorBeaconStatus(
+        beaconsActive && !disposed,
+        lastBeaconParams ?? computeCurrentBeaconParams(),
+      ),
     };
   };
 
@@ -848,6 +968,7 @@ export function attachAudioDirector(
     ensureTraversalStarted();
     ensureStormStarted();
     ensureBiomeStarted();
+    ensureBeaconsStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -1021,6 +1142,7 @@ export function attachAudioDirector(
       syncTraversalParams();
       syncStormParams();
       syncBiomeParams();
+      syncBeaconParams();
       emitStatus();
     }
   };
@@ -1041,6 +1163,7 @@ export function attachAudioDirector(
       syncTraversalParams();
       syncStormParams();
       syncBiomeParams();
+      syncBeaconParams();
       emitStatus();
     }
   };
@@ -1159,6 +1282,9 @@ export function attachAudioDirector(
           if (horizDist <= 500 && Math.abs(dh) <= 500) {
             traversalSpeedMps = horizDist / dtS;
             traversalVerticalMps = dh / dtS;
+            listenerVelS = ds / dtS;
+            listenerVelU = du / dtS;
+            listenerVelH = dh / dtS;
             const curYaw =
               Array.isArray(m.look) && Number.isFinite(m.look[0]) ? m.look[0] : listenerYawRad;
             if (prevViewYawRad !== null) {
@@ -1177,6 +1303,7 @@ export function attachAudioDirector(
               traversalVerticalMps,
             );
             syncTraversalParams();
+            syncBeaconParams();
             if (traversalHandle) {
               try {
                 traversalHandle.advanceCadence({
@@ -1194,6 +1321,10 @@ export function attachAudioDirector(
             traversalSpeedMps = 0;
             traversalVerticalMps = 0;
             traversalBankRad = 0;
+            listenerVelS = 0;
+            listenerVelU = 0;
+            listenerVelH = 0;
+            syncBeaconParams();
           }
           prevViewPos = m.pos;
           prevViewYawRad = listenerYawRad;
@@ -1202,9 +1333,13 @@ export function attachAudioDirector(
           traversalSpeedMps = 0;
           traversalVerticalMps = 0;
           traversalBankRad = 0;
+          listenerVelS = 0;
+          listenerVelU = 0;
+          listenerVelH = 0;
           prevViewPos = m.pos;
           prevViewYawRad = listenerYawRad;
           prevViewTimeMs = now;
+          syncBeaconParams();
         }
       } else {
         refreshGroundH();
@@ -1218,6 +1353,7 @@ export function attachAudioDirector(
         prevViewYawRad = listenerYawRad;
         prevViewTimeMs = now;
         syncTraversalParams();
+        syncBeaconParams();
       }
     }
   });
@@ -1282,6 +1418,10 @@ export function attachAudioDirector(
     lastPos = null;
     lastBiomeOptionB = false;
     lastBiomeSubmerged = false;
+    listenerVelS = 0;
+    listenerVelU = 0;
+    listenerVelH = 0;
+    lastBeaconParams = null;
     if (biomeHandle) {
       try {
         biomeHandle.reset();
@@ -1312,6 +1452,14 @@ export function attachAudioDirector(
       } catch {
         // Isolate telemetry errors.
       }
+    }
+    if (beaconsHandle) {
+      try {
+        beaconsHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncBeaconParams();
     }
     emitStatus();
   });
@@ -1371,6 +1519,7 @@ export function attachAudioDirector(
     lastAglM = aglM;
     syncHabitatParams();
     syncBiomeParams();
+    syncBeaconParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -1437,6 +1586,9 @@ export function attachAudioDirector(
     get biome(): BiomeAmbienceHandle | null {
       return disposed ? null : biomeHandle;
     },
+    get beacons(): BeaconChimesHandle | null {
+      return disposed ? null : beaconsHandle;
+    },
     get muted(): boolean {
       return director.getMixState().muted;
     },
@@ -1496,6 +1648,13 @@ export function attachAudioDirector(
         biomeHandle = null;
         biomeActive = false;
         lastBiomeTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (beaconsHandle) {
+        const toStop = beaconsHandle;
+        beaconsHandle = null;
+        beaconsActive = false;
+        lastBeaconParams = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;

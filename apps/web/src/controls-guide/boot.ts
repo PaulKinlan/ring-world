@@ -5,6 +5,13 @@
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
+  isCleanViewActive,
+  isEditableKeyTarget,
+  type KeyboardEventLike,
+  type KeyboardGuardDocumentLike,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
+import {
   buildControlGroups,
   CONTROLS_A11Y_CHANGE_EVENT,
   CONTROLS_A11Y_STORAGE_KEY,
@@ -15,6 +22,7 @@ import {
   detectInitialInputMode,
   filterControlGroups,
   formatOneHandedPresetLabel,
+  hasOtherModalOpen,
   mergeControlsA11yDetail,
   readControlsA11ySnapshot,
   shouldToggleControlsGuideKey,
@@ -293,19 +301,51 @@ dialog.aw-cg-dialog button.aw-cg-search-clear[hidden],
 }
 @media (forced-colors: active) {
   button.aw-cg-trigger,
-  dialog.aw-cg-dialog,
   .aw-cg-mode-btn,
   .aw-cg-close,
+  dialog.aw-cg-dialog button.aw-cg-search-clear {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    background-color: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  dialog.aw-cg-dialog,
+  .aw-cg-search,
+  .aw-cg-empty,
   dialog.aw-cg-dialog input.aw-cg-search-input,
-  dialog.aw-cg-dialog button.aw-cg-search-clear,
   .aw-cg-kbd {
     forced-color-adjust: auto;
     background: Canvas;
+    background-color: Canvas;
     color: CanvasText;
     border-color: ButtonText;
   }
+  .aw-cg-title,
+  .aw-cg-a11y-status,
+  .aw-cg-search-count,
+  .aw-cg-group-title,
+  .aw-cg-action,
+  .aw-cg-note {
+    forced-color-adjust: auto;
+    color: CanvasText;
+  }
+  dialog.aw-cg-dialog input.aw-cg-search-input::placeholder {
+    color: GrayText;
+  }
+  .aw-cg-meta,
+  .aw-cg-row {
+    border-color: ButtonText;
+  }
+  button.aw-cg-trigger:focus-visible,
+  dialog.aw-cg-dialog button:focus-visible,
+  dialog.aw-cg-dialog input.aw-cg-search-input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
   .aw-cg-mode-btn[aria-pressed="true"] {
     background: Highlight;
+    background-color: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
@@ -582,8 +622,29 @@ export function attachControlsGuide(
       }
       close();
     });
+    dlg.addEventListener('close', () => {
+      if (stopped || !openState) return;
+      syncClosedUiState();
+      obs.event('controls_guide.toggle', { open: false, mode: inputMode });
+    });
     dlg.addEventListener('click', (ev) => {
       if (stopped || ev.target !== dlg) return;
+      if (typeof dlg.getBoundingClientRect === 'function') {
+        try {
+          const rect = dlg.getBoundingClientRect();
+          if (rect && rect.width > 0 && rect.height > 0) {
+            const me = ev as MouseEvent;
+            const inside =
+              me.clientX >= rect.left &&
+              me.clientX <= rect.right &&
+              me.clientY >= rect.top &&
+              me.clientY <= rect.bottom;
+            if (inside) return;
+          }
+        } catch {
+          // Fall through on minimal DOM stubs.
+        }
+      }
       close();
     });
 
@@ -595,6 +656,29 @@ export function attachControlsGuide(
     searchClearBtn = searchClear;
     gridEl = grid;
     renderDialogContent();
+  }
+
+  function restoreFocusIfVisible(): void {
+    const target = returnFocusEl;
+    returnFocusEl = null;
+    if (isCleanViewActive(doc)) return;
+    if (target?.isConnected && typeof target.focus === 'function') {
+      try {
+        target.focus();
+      } catch {
+        // Ignore focus errors on detached or minimal DOM stubs.
+      }
+    }
+  }
+
+  function syncClosedUiState(): void {
+    openState = false;
+    if (filterQuery.length > 0) {
+      filterQuery = '';
+      if (searchInputEl) searchInputEl.value = '';
+    }
+    triggerBtn?.setAttribute('aria-expanded', 'false');
+    restoreFocusIfVisible();
   }
 
   function open(): void {
@@ -626,12 +710,9 @@ export function attachControlsGuide(
   }
 
   function close(): void {
-    if (!openState && !dialog?.open) return;
-    openState = false;
-    if (filterQuery.length > 0) {
-      filterQuery = '';
-      if (searchInputEl) searchInputEl.value = '';
-    }
+    const isDomOpen = Boolean(dialog?.open || dialog?.hasAttribute?.('open'));
+    if (!openState && !isDomOpen) return;
+    syncClosedUiState();
     if (dialog) {
       if (typeof dialog.close === 'function' && dialog.open) {
         try {
@@ -642,12 +723,6 @@ export function attachControlsGuide(
       } else {
         dialog.removeAttribute('open');
       }
-    }
-    triggerBtn?.setAttribute('aria-expanded', 'false');
-    const target = returnFocusEl;
-    returnFocusEl = null;
-    if (target?.isConnected && typeof target.focus === 'function') {
-      target.focus();
     }
     if (!stopped) {
       obs.event('controls_guide.toggle', { open: false, mode: inputMode });
@@ -678,24 +753,53 @@ export function attachControlsGuide(
     renderDialogContent();
   }
 
+  // Guarded document view excluding our own `<dialog>` while still letting shared
+  // `shouldHandlePanelEscape` block Escape when stacked modals, Clean View, or external editables are active.
+  const escapeGuardDoc: KeyboardGuardDocumentLike | undefined = doc
+    ? {
+        get activeElement() {
+          const active = doc.activeElement;
+          return active === searchInputEl ? null : active;
+        },
+        get documentElement() {
+          return doc.documentElement;
+        },
+        querySelector(selector: string) {
+          if (selector === 'dialog[open]' || selector === '[aria-modal="true"]:not([hidden])') {
+            return hasOtherModalOpen(doc, dialog) ? ({} as Element) : null;
+          }
+          return typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
+        },
+      }
+    : undefined;
+
+  const isEscapeTargetedInsideOwnSearch = (ev: KeyboardEventLike): boolean =>
+    Boolean(searchInputEl && ev.target === searchInputEl);
+
   const onKeyDown = (ev: Event): void => {
     if (stopped) return;
     const ke = ev as unknown as ControlsGuideKeyEvent & {
       preventDefault?: () => void;
       stopPropagation?: () => void;
     };
-    if (
-      openState &&
-      ke.code === 'Escape' &&
-      !ke.defaultPrevented &&
-      !ke.repeat &&
-      !ke.isComposing &&
-      ke.keyCode !== 229 &&
-      !ke.altKey &&
-      !ke.ctrlKey &&
-      !ke.metaKey &&
-      !ke.shiftKey
-    ) {
+    const isCurrentlyOpen = openState || Boolean(dialog?.open || dialog?.hasAttribute?.('open'));
+    if (isCurrentlyOpen && (ke.key === 'Escape' || ke.code === 'Escape')) {
+      const guardedEv: KeyboardEventLike = isEscapeTargetedInsideOwnSearch(ke)
+        ? {
+            key: ke.key,
+            code: ke.code,
+            defaultPrevented: ke.defaultPrevented,
+            repeat: ke.repeat,
+            isComposing: ke.isComposing,
+            keyCode: ke.keyCode,
+            altKey: ke.altKey,
+            ctrlKey: ke.ctrlKey,
+            metaKey: ke.metaKey,
+            shiftKey: ke.shiftKey,
+            target: null,
+          }
+        : ke;
+      if (!shouldHandlePanelEscape(guardedEv, escapeGuardDoc)) return;
       if (filterQuery.trim().length > 0) {
         ke.preventDefault?.();
         ke.stopPropagation?.();
@@ -708,7 +812,7 @@ export function attachControlsGuide(
       close();
       return;
     }
-    if (!manualModeLock && inputMode !== 'keyboard') {
+    if (!manualModeLock && inputMode !== 'keyboard' && !isEditableKeyTarget(ke, doc)) {
       setInputMode('keyboard');
     }
     if (!shouldToggleControlsGuideKey(ke, doc, dialog)) return;

@@ -12,6 +12,8 @@ import {
   detectWebMcpStatus,
   isSafeRelativeNavigationUrl,
   MCP_CONNECT_HOTKEY_LABEL,
+  MCP_PROMPT_DIRECTORY,
+  MCP_RESOURCE_DIRECTORY,
   type McpCliSnippet,
   type McpConnectKeyEvent,
   type NavigatorModelContextLike,
@@ -255,6 +257,44 @@ dialog.aw-mcpc-dialog::backdrop {
   font-size: 11.5px;
   color: #cbd7ea;
 }
+.aw-mcpc-rp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  list-style: none;
+  margin: 0 0 0.55rem;
+  padding: 0;
+}
+@media (max-width: 620px) {
+  .aw-mcpc-rp-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.aw-mcpc-rp-card {
+  padding: 0.48rem 0.62rem;
+  border-radius: 8px;
+  border: 1px solid #29364e;
+  background: #121a2a;
+  background-color: #121a2a;
+}
+.aw-mcpc-rp-uri {
+  display: block;
+  font: 700 11px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #93e5ff;
+  margin-bottom: 0.15rem;
+  word-break: break-all;
+}
+.aw-mcpc-rp-meta {
+  display: block;
+  font-size: 11px;
+  color: #ffe3ab;
+  margin-bottom: 0.15rem;
+}
+.aw-mcpc-rp-desc {
+  display: block;
+  font-size: 11.5px;
+  color: #cbd7ea;
+}
 .aw-mcpc-status {
   margin: 0.4rem 0 0;
   min-height: 1.2em;
@@ -277,6 +317,7 @@ dialog.aw-mcpc-dialog::backdrop {
   .aw-mcpc-tool,
   .aw-mcpc-badge,
   .aw-mcpc-cli-card,
+  .aw-mcpc-rp-card,
   .aw-mcpc-guard {
     forced-color-adjust: auto;
     background: Canvas;
@@ -400,7 +441,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     );
     if (webMcpBadgeEl) {
       if (status.apiAvailable && status.flagEnabled) {
-        webMcpBadgeEl.textContent = `WebMCP v3 Active (${status.tools.length} tools)`;
+        webMcpBadgeEl.textContent = `WebMCP v4 Active (${status.tools.length} tools)`;
       } else if (status.apiAvailable) {
         webMcpBadgeEl.textContent = 'navigator.modelContext Ready';
       } else {
@@ -526,7 +567,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     s1Head.className = 'aw-mcpc-section-head';
     const s1Title = doc.createElement('h3');
     s1Title.className = 'aw-mcpc-section-title';
-    s1Title.textContent = `External MCP v4 Client Setup (POST /mcp · ${REMOTE_MCP_TOOL_NAMES.length} tools)`;
+    s1Title.textContent = `External MCP v5 Client Setup (POST /mcp · ${REMOTE_MCP_TOOL_NAMES.length} tools)`;
     s1Head.appendChild(s1Title);
 
     const pre = doc.createElement('pre');
@@ -548,7 +589,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     copyConfigBtn.type = 'button';
     copyConfigBtn.className = 'aw-mcpc-btn';
     copyConfigBtn.setAttribute('data-action', 'copy-config');
-    copyConfigBtn.textContent = 'Copy MCP Config';
+    copyConfigBtn.textContent = 'Copy MCP Client JSON';
     copyConfigBtn.addEventListener('click', () => {
       void handleCopy('config');
     });
@@ -622,7 +663,64 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     sCli.appendChild(sCliHead);
     sCli.appendChild(cliList);
 
-    // Section 2: Live WebMCP v3 Status Card
+    // Section 1c: Native MCP 2025-03-26 Resources & Prompts Directory
+    const sRp = doc.createElement('section');
+    sRp.className = 'aw-mcpc-section';
+    sRp.setAttribute('data-section', 'mcp-resources-prompts');
+    const sRpHead = doc.createElement('div');
+    sRpHead.className = 'aw-mcpc-section-head';
+    const sRpTitle = doc.createElement('h3');
+    sRpTitle.className = 'aw-mcpc-section-title';
+    sRpTitle.textContent = `Native MCP 2025-03-26 Resources (${MCP_RESOURCE_DIRECTORY.length}) & Prompts (${MCP_PROMPT_DIRECTORY.length})`;
+    sRpHead.appendChild(sRpTitle);
+
+    const resGrid = doc.createElement('ul');
+    resGrid.className = 'aw-mcpc-rp-grid';
+    resGrid.setAttribute('data-mcp-dir', 'resources');
+    for (const r of MCP_RESOURCE_DIRECTORY) {
+      const li = doc.createElement('li');
+      li.className = 'aw-mcpc-rp-card';
+      const u = doc.createElement('span');
+      u.className = 'aw-mcpc-rp-uri';
+      u.textContent = r.uri;
+      const m = doc.createElement('span');
+      m.className = 'aw-mcpc-rp-meta';
+      m.textContent = `${r.kind} · ${r.mimeType}`;
+      const d = doc.createElement('span');
+      d.className = 'aw-mcpc-rp-desc';
+      d.textContent = r.summary;
+      li.appendChild(u);
+      li.appendChild(m);
+      li.appendChild(d);
+      resGrid.appendChild(li);
+    }
+
+    const promptGrid = doc.createElement('ul');
+    promptGrid.className = 'aw-mcpc-rp-grid';
+    promptGrid.setAttribute('data-mcp-dir', 'prompts');
+    for (const p of MCP_PROMPT_DIRECTORY) {
+      const li = doc.createElement('li');
+      li.className = 'aw-mcpc-rp-card';
+      const n = doc.createElement('span');
+      n.className = 'aw-mcpc-rp-uri';
+      n.textContent = p.name;
+      const a = doc.createElement('span');
+      a.className = 'aw-mcpc-rp-meta';
+      a.textContent = `prompt · ${p.args}`;
+      const d = doc.createElement('span');
+      d.className = 'aw-mcpc-rp-desc';
+      d.textContent = p.summary;
+      li.appendChild(n);
+      li.appendChild(a);
+      li.appendChild(d);
+      promptGrid.appendChild(li);
+    }
+
+    sRp.appendChild(sRpHead);
+    sRp.appendChild(resGrid);
+    sRp.appendChild(promptGrid);
+
+    // Section 2: Live WebMCP v4 Status Card
     const s2 = doc.createElement('section');
     s2.className = 'aw-mcpc-section';
     const s2Head = doc.createElement('div');
@@ -634,7 +732,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       app.flags ?? [],
       win?.location?.pathname,
     );
-    s2Title.textContent = `Live WebMCP v3 Browser Tools (${initialStatus.tools.length} tools)`;
+    s2Title.textContent = `Live WebMCP v4 Browser Tools (${initialStatus.tools.length} tools)`;
     const badge = doc.createElement('span');
     badge.className = 'aw-mcpc-badge';
     s2Head.appendChild(s2Title);
@@ -695,6 +793,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     dlg.appendChild(sub);
     dlg.appendChild(s1);
     dlg.appendChild(sCli);
+    dlg.appendChild(sRp);
     dlg.appendChild(s2);
     dlg.appendChild(s3);
 

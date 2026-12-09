@@ -80,6 +80,7 @@ describe('Remote MCP Server native resources/* and prompts/* protocol support', 
     };
     expect(tplBody.result.resourceTemplates.map((t) => t.uriTemplate)).toEqual([
       'arcward://world/{ringKey}/profile',
+      'arcward://world/{ringKey}/activity',
     ]);
 
     // 1. Read arcward://generators
@@ -159,6 +160,7 @@ describe('Remote MCP Server native resources/* and prompts/* protocol support', 
       'explore-ringworld',
       'survey-oneill-cylinder',
       'compare-world-biomes',
+      'join-live-expedition',
     ]);
 
     // 1. explore-ringworld
