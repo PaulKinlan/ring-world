@@ -14,15 +14,25 @@ import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
 import { evalBaseHeightNormalised } from '../terrain/layers.ts';
+import { type ProvinceCarve, provinceCarve } from '../water/carve/prepare.ts';
+import { fineCarveBlockAt } from '../water/fine/carve.ts';
+import { needsFineLattice } from '../water/fine/sublattice.ts';
+import { provinceIdAt, provinceNode, unitS } from '../water/network/province.ts';
 import {
   analyseStencil,
   baseHeightAtAbs,
+  collectBlockWaterfalls,
   computeNameSeed,
+  evalVistaEye17,
   makeNormPos,
+  probeAdjacentWaterM,
   probeStandableAbs,
   type StandableProbe,
+  scoreShoreFeature,
+  scoreWaterfallFeature,
   shortestDeltaS,
   snapToStandableNear,
+  type WaterfallCandidate,
 } from './probe.ts';
 
 export interface SectorBounds {
@@ -40,6 +50,9 @@ interface CoarseCandidate {
   readonly absS: number;
   readonly u: number;
   readonly metric: number;
+  /** For `'shore'` candidates: coordinates of the lowest adjacent submerged coarse cell for waterline bisection. */
+  readonly wetS?: number;
+  readonly wetU?: number;
 }
 
 interface RefinedCandidate {
@@ -183,7 +196,10 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
     ['canyon', []],
     ['basin', []],
     ['vista', []],
+    ['shore', []],
   ]);
+  const steepCells: CoarseCandidate[] = [];
+  const steepBucket = new Map<FeatureKind, CoarseCandidate[]>([['waterfall', steepCells]]);
 
   const capPerKind = 4;
   for (let iy = 1; iy < ny - 1; iy++) {
@@ -278,12 +294,76 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
           C,
         );
       }
+
+      // Shore: coastal headland, cliff, or beach bordering submerged seabed on the coarse grid.
+      if (h0 > ctx.waterLevelM - 8 && minNeigh <= ctx.waterLevelM) {
+        let wetCount = 0;
+        let wetH = Number.POSITIVE_INFINITY;
+        let wetS = absS;
+        let wetU = u;
+        const neighH = [hE, hW, hN, hS, hNE, hNW, hSE, hSW];
+        const neighS = [
+          xs[ix + 1] as number,
+          xs[ix - 1] as number,
+          absS,
+          absS,
+          xs[ix + 1] as number,
+          xs[ix - 1] as number,
+          xs[ix + 1] as number,
+          xs[ix - 1] as number,
+        ];
+        const neighU = [
+          u,
+          u,
+          ys[iy + 1] as number,
+          ys[iy - 1] as number,
+          ys[iy + 1] as number,
+          ys[iy + 1] as number,
+          ys[iy - 1] as number,
+          ys[iy - 1] as number,
+        ];
+        for (let ni = 0; ni < 8; ni++) {
+          const nh = neighH[ni] as number;
+          if (nh <= ctx.waterLevelM) {
+            wetCount++;
+            if (nh < wetH) {
+              wetH = nh;
+              wetS = neighS[ni] as number;
+              wetU = neighU[ni] as number;
+            }
+          }
+        }
+        const headlandRelief = Math.min(220, Math.max(0, h0 - ctx.waterLevelM));
+        const shoreMetric =
+          wetCount * 18 + headlandRelief * 0.65 + Math.max(0, h0 - minNeigh) * 0.25;
+        insertDiverse(
+          buckets,
+          { targetKind: 'shore', absS, u, metric: shoreMetric, wetS, wetU },
+          capPerKind,
+          minSepSq,
+          C,
+        );
+      }
+
+      // Track top 3 steep elevated dry slopes for fine-lattice waterfall discovery on large rings.
+      if (h0 > ctx.waterLevelM + 20) {
+        const slopeDrop = Math.max(Math.abs(hE - hW), Math.abs(hN - hS));
+        if (slopeDrop > 45) {
+          insertDiverse(
+            steepBucket,
+            { targetKind: 'waterfall', absS, u, metric: slopeDrop + h0 * 0.15 },
+            3,
+            minSepSq,
+            C,
+          );
+        }
+      }
     }
   }
 
   // Gather candidate pool cleanly in canonical kind order.
   const pool: CoarseCandidate[] = [];
-  for (const kind of ['peak', 'ridge', 'canyon', 'basin', 'vista'] as const) {
+  for (const kind of ['peak', 'ridge', 'canyon', 'basin', 'vista', 'shore'] as const) {
     const arr = buckets.get(kind) ?? [];
     for (const c of arr) pool.push(c);
   }
@@ -303,15 +383,42 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
   const dedupSq = 120 * 120;
 
   const addCandidate = (cand: CoarseCandidate, radiusOverrideM?: number): void => {
+    let targetS = cand.absS;
+    let targetU = cand.u;
+
+    // For coastal shore candidates on coarse lattices (up to ~100 km/cell on great rings),
+    // bisect between the dry cell and its lowest submerged neighbour onto the real shoreline
+    // before snapping to dry standable ground so the landmark sits right on the coast/headland.
+    if (cand.targetKind === 'shore' && cand.wetS !== undefined && cand.wetU !== undefined) {
+      let dryS = targetS;
+      let dryU = targetU;
+      let wetS = cand.wetS;
+      let wetU = cand.wetU;
+      for (let step = 0; step < 10; step++) {
+        const midS = (dryS + wetS) * 0.5;
+        const midU = (dryU + wetU) * 0.5;
+        const midH = baseHeightAtAbs(ctx, midS, midU, refineOctaves);
+        if (midH > ctx.waterLevelM + 1.5) {
+          dryS = midS;
+          dryU = midU;
+        } else {
+          wetS = midS;
+          wetU = midU;
+        }
+      }
+      targetS = clamp(dryS, sSafeMin, sSafeMax);
+      targetU = clamp(dryU, uSafeMin, uSafeMax);
+    }
+
     let probe = snapToStandableNear(
       ctx,
-      cand.absS,
-      cand.u,
+      targetS,
+      targetU,
       sSafeMin,
       sSafeMax,
       uSafeMin,
       uSafeMax,
-      radiusOverrideM ?? snapRadius,
+      radiusOverrideM ?? (cand.targetKind === 'shore' ? Math.min(snapRadius, 120) : snapRadius),
     );
     if (!probe) return;
 
@@ -370,9 +477,32 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
       true,
     );
 
-    // Keep strong canyon/basin/ridge candidate classification when geometry supports it cleanly.
+    // Keep strong canyon/basin/ridge/shore candidate classification when geometry supports it cleanly.
     let finalKind = analysis.kind;
-    if (cand.targetKind === 'vista' && analysis.vistaScore >= 0.45) {
+    let baseScore = analysis.baseScore;
+    if (cand.targetKind === 'shore') {
+      const stencilNeigh = [hE, hW, hN, hS, hNE, hNW, hSE, hSW];
+      let wetCount = 0;
+      for (let ni = 0; ni < 8; ni++) {
+        if ((stencilNeigh[ni] as number) <= ctx.waterLevelM + 2) wetCount++;
+      }
+      const nearWaterM =
+        wetCount > 0
+          ? ctx.waterLevelM
+          : probeAdjacentWaterM(ctx, ps, pu, clamp(refineSpan * 0.4, 32, 160));
+      if ((wetCount > 0 && probe.pos.h <= ctx.waterLevelM + 240) || Number.isFinite(nearWaterM)) {
+        finalKind = 'shore';
+        const waterSurf = Number.isFinite(nearWaterM) ? nearWaterM : ctx.waterLevelM;
+        baseScore = scoreShoreFeature(
+          ctx,
+          probe,
+          analysis.reliefM,
+          analysis.vistaScore,
+          Math.max(1, wetCount),
+          waterSurf,
+        );
+      }
+    } else if (cand.targetKind === 'vista' && analysis.vistaScore >= 0.45) {
       finalKind = 'vista';
     } else if (
       cand.targetKind === 'canyon' &&
@@ -392,7 +522,7 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
       targetKind: cand.targetKind,
       kind: finalKind,
       probe,
-      baseScore: analysis.baseScore,
+      baseScore,
       vistaScore: analysis.vistaScore,
       prominenceM: analysis.prominenceM,
       reliefM: analysis.reliefM,
@@ -401,6 +531,156 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
 
   for (let cIdx = 0; cIdx < pool.length; cIdx++) {
     addCandidate(pool[cIdx] as CoarseCandidate);
+  }
+
+  // Deterministic waterfall discovery: steep wet river drops from water carving + flowing rim cascades.
+  const wfCandidates: WaterfallCandidate[] = [];
+  if (!needsFineLattice(ctx)) {
+    const provIds: number[] = [];
+    const sampleFracs = [
+      [0.5, 0.5],
+      [0.25, 0.25],
+      [0.75, 0.25],
+      [0.25, 0.75],
+      [0.75, 0.75],
+    ] as const;
+    for (let pIdx = 0; pIdx < sampleFracs.length; pIdx++) {
+      const pair = sampleFracs[pIdx] as readonly [number, number];
+      const sp = makeNormPos(ctx, sStart + lenS * pair[0], uStart + lenU * pair[1], 0);
+      const pid = provinceIdAt(ctx, sp.ts0, sp.s, sp.u);
+      if (!provIds.includes(pid)) provIds.push(pid);
+    }
+    provIds.sort((a, b) => a - b);
+    for (let pIdx = 0; pIdx < provIds.length; pIdx++) {
+      const pc = provinceCarve(ctx, provIds[pIdx] as number);
+      collectBlockWaterfalls(pc, C, sStart, sEnd, uStart, uEnd, wfCandidates);
+    }
+  } else if (steepCells.length > 0) {
+    const seenBlocks: ProvinceCarve[] = [];
+    for (let sIdx = 0; sIdx < steepCells.length; sIdx++) {
+      const pt = steepCells[sIdx] as CoarseCandidate;
+      const block = fineCarveBlockAt(ctx, pt.absS, pt.u);
+      if (block && !seenBlocks.includes(block)) {
+        seenBlocks.push(block);
+        collectBlockWaterfalls(block, C, sStart, sEnd, uStart, uEnd, wfCandidates);
+      }
+    }
+  }
+
+  // Flowing rim cascades (`node.cascade === 1`) when the sector borders either rim wall.
+  const rimTouchM = 4096;
+  const rimSides: (-1 | 1)[] = [];
+  if (uStart <= -ctx.halfWidthM + rimTouchM) rimSides.push(-1);
+  if (uEnd >= ctx.halfWidthM - rimTouchM) rimSides.push(1);
+  if (rimSides.length > 0) {
+    const uS = unitS(ctx);
+    const rimProvIds: number[] = [];
+    for (let rIdx = 0; rIdx < rimSides.length; rIdx++) {
+      const side = rimSides[rIdx] as -1 | 1;
+      const rimU = side * Math.max(0, ctx.halfWidthM - 50);
+      for (const frac of [0.2, 0.5, 0.8]) {
+        const sp = makeNormPos(ctx, sStart + lenS * frac, rimU, 0);
+        const pid = provinceIdAt(ctx, sp.ts0, sp.s, sp.u);
+        if (!rimProvIds.includes(pid)) rimProvIds.push(pid);
+      }
+    }
+    rimProvIds.sort((a, b) => a - b);
+    for (let pIdx = 0; pIdx < rimProvIds.length; pIdx++) {
+      const node = provinceNode(ctx, rimProvIds[pIdx] as number);
+      if (node.cascade !== 1 || !rimSides.includes(node.cascadeSide as -1 | 1)) continue;
+      const absS = floorMod(node.x * uS, C);
+      if (absS < sStart || absS >= sEnd) continue;
+      const insetU = node.cascadeSide * (ctx.halfWidthM - Math.min(240, lenU * 0.15));
+      if (insetU < uStart || insetU > uEnd) continue;
+      wfCandidates.push({
+        absS,
+        u: insetU,
+        dropM: node.cascadeDropM,
+        dischargeM3s: node.cascadeQ,
+        halfWidthM: 60,
+        rimCascade: true,
+      });
+    }
+  }
+
+  if (wfCandidates.length > 0) {
+    wfCandidates.sort((a, b) => {
+      const ma = a.dropM * (1 + a.dischargeM3s * 0.05) + (a.rimCascade ? 5000 : 0);
+      const mb = b.dropM * (1 + b.dischargeM3s * 0.05) + (b.rimCascade ? 5000 : 0);
+      if (mb !== ma) return mb - ma;
+      if (a.absS !== b.absS) return a.absS - b.absS;
+      return a.u - b.u;
+    });
+    const keptWaterfalls: WaterfallCandidate[] = [];
+    for (let wIdx = 0; wIdx < wfCandidates.length && keptWaterfalls.length < 3; wIdx++) {
+      const wf = wfCandidates[wIdx] as WaterfallCandidate;
+      let tooClose = false;
+      for (let kIdx = 0; kIdx < keptWaterfalls.length; kIdx++) {
+        const ex = keptWaterfalls[kIdx] as WaterfallCandidate;
+        const ds = shortestDeltaS(ex.absS, wf.absS, C);
+        const du = ex.u - wf.u;
+        if (ds * ds + du * du < minSepSq) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) keptWaterfalls.push(wf);
+    }
+
+    for (let wIdx = 0; wIdx < keptWaterfalls.length; wIdx++) {
+      const wf = keptWaterfalls[wIdx] as WaterfallCandidate;
+      const snapR = clamp(Math.max(48, wf.halfWidthM * 3), 48, 320);
+      let probe = snapToStandableNear(
+        ctx,
+        wf.absS,
+        wf.u,
+        sSafeMin,
+        sSafeMax,
+        uSafeMin,
+        uSafeMax,
+        snapR,
+      );
+      if (!probe && wf.rimCascade) {
+        // Rim spill slopes near the wall can exceed walkable pitch; step inward toward a safe overlook ledge.
+        const inwardDir = wf.u >= 0 ? -1 : 1;
+        for (const extraIn of [240, 600, 1200]) {
+          const nu = clamp(wf.u + inwardDir * extraIn, uSafeMin, uSafeMax);
+          probe = snapToStandableNear(
+            ctx,
+            wf.absS,
+            nu,
+            sSafeMin,
+            sSafeMax,
+            uSafeMin,
+            uSafeMax,
+            240,
+          );
+          if (probe) break;
+        }
+      }
+      if (!probe) continue;
+      let duplicate = false;
+      for (let rIdx = 0; rIdx < refined.length; rIdx++) {
+        const ex = refined[rIdx] as RefinedCandidate;
+        const ds = shortestDeltaS(ex.probe.absS, probe.absS, C);
+        const du = ex.probe.pos.u - probe.pos.u;
+        if (ds * ds + du * du < dedupSq) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) continue;
+      const vistaScore = evalVistaEye17(ctx, probe.absS, probe.pos.u, probe.pos.h, true);
+      refined.push({
+        targetKind: 'waterfall',
+        kind: 'waterfall',
+        probe,
+        baseScore: scoreWaterfallFeature(wf.dropM, wf.dischargeM3s, vistaScore, wf.rimCascade),
+        vistaScore,
+        prominenceM: wf.dropM,
+        reliefM: wf.dropM,
+      });
+    }
   }
 
   // Fallback for ocean-dominated or cliff-heavy sectors where initial picks missed dry ledges.
