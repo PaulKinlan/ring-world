@@ -1204,6 +1204,7 @@ export function attachAudioDirector(
       music.setParams({ windIntensity, duck: stormDuck });
       syncHabitatParams();
       syncBiomeParams();
+      syncWaterParams();
     }
   };
 

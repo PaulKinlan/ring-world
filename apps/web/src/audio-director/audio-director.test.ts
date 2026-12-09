@@ -1973,6 +1973,19 @@ describe('apps/web/src/audio-director', () => {
     expect(ctrl.getStatus().water.active).toBe(true);
     expect(startedDest).toBe(director.categoryInput('ambience'));
 
+    // Live weather events immediately push elevated waveEnergy to waterHandle.setSample.
+    const baselineWaveEnergy = sampleUpdates[sampleUpdates.length - 1]?.waveEnergy ?? 0;
+    const updatesBeforeWeather = sampleUpdates.length;
+    winTarget.emit('arcward:weather', {
+      windSpeedMps: 24,
+      intensity: 0.9,
+      precipitation: 'storm',
+    });
+    expect(sampleUpdates.length).toBeGreaterThan(updatesBeforeWeather);
+    expect(sampleUpdates[sampleUpdates.length - 1]?.waveEnergy ?? 0).toBeGreaterThan(
+      baselineWaveEnergy + 0.35,
+    );
+
     // Diving underwater activates submerged hydrophone rumble and silences above-water waveLap/cascadeHiss.
     harness.emitSim('view', {
       type: 'view',
