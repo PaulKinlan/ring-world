@@ -22,6 +22,17 @@ export {
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
 export {
+  MAX_PRESENCE_MARKERS,
+  SKY_ARCH_BEACONS_ACTION_EVENT,
+  SKY_ARCH_BEACONS_EVENT,
+  type SkyArchBeaconsActionDetail,
+  type SkyArchBeaconsPanelDetail,
+  type UiPresenceActivity,
+  type UiPresenceBeacon,
+  type UiPresenceDistanceFilter,
+  type UiPresenceVisibility,
+} from './panels/presence/types.ts';
+export {
   formatScrimAlpha,
   parseDatasetLuminance,
   SCENE_LUMINANCE_DATASET_KEY,

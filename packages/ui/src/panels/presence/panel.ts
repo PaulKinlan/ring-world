@@ -1,0 +1,717 @@
+// Ring-wide player presence & sky-arch constellation overlay (`?flags=sky-arch-beacons`, #170):
+// Completely dormant (hidden, zero DOM nodes, zero rAF) until activated via
+// `SKY_ARCH_BEACONS_EVENT`. Renders up to 24 subtle screen-space light threads (horizon) and
+// warm star-glints (overhead arch) via zero-allocation `projectRingPosInto`, a hover/focus/click
+// beacon card with Explore-mode Jump to Sector, and a WCAG 2.2 AA privacy/filter popover.
+import { emptyViewState } from '@arcward/core';
+import { h, setAttr, setText } from '../../dom.ts';
+import type { Panel } from '../../types.ts';
+import { type ProjectedMarker, projectRingPosInto } from '../waypoints/project.ts';
+import {
+  formatActivityLabel,
+  formatAngularOffsetDeg,
+  formatChordDistance,
+  formatExplorerCount,
+  formatVisibilityLabel,
+  MAX_PRESENCE_MARKERS,
+  SKY_ARCH_BEACONS_ACTION_EVENT,
+  SKY_ARCH_BEACONS_EVENT,
+  type SkyArchBeaconsActionDetail,
+  type SkyArchBeaconsPanelDetail,
+  type UiPresenceBeacon,
+  type UiPresenceDistanceFilter,
+  type UiPresenceVisibility,
+} from './types.ts';
+
+const CSS = `
+.aw-panel.aw-p-presence {
+  width: auto;
+  max-width: min(23em, calc(100dvw - 24px));
+  padding: 0.44em 0.62em;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.45em;
+  background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
+}
+.aw-ui.aw-clean .aw-p-presence,
+.aw-ui.aw-clean .aw-presence-layer {
+  display: none !important;
+}
+.aw-presence-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  min-height: max(28px, 2.1em);
+  font-weight: 600;
+}
+.aw-presence-count {
+  font-size: 0.88em;
+  color: var(--aw-accent);
+  font-variant-numeric: tabular-nums;
+}
+.aw-presence-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 0.58em;
+  width: min(21.5em, calc(100dvw - 32px));
+  padding: 0.68em 0.78em;
+  border-radius: var(--aw-radius);
+  background: var(--aw-bg-strong, rgb(10 13 20 / 0.94));
+  border: 1px solid var(--aw-control-line);
+  color: var(--aw-text);
+}
+.aw-presence-popover[hidden] { display: none; }
+.aw-presence-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3em;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.aw-presence-group legend {
+  font-size: 0.74em;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--aw-dim);
+  margin-bottom: 0.16em;
+}
+.aw-presence-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.32em;
+}
+.aw-presence-chip {
+  min-height: 28px;
+  padding: 0.22em 0.56em;
+  font-size: 0.82em;
+  border-radius: var(--aw-control-radius);
+  border: 1px solid var(--aw-control-line);
+  background: var(--aw-control-bg);
+  color: var(--aw-text);
+  cursor: pointer;
+}
+.aw-presence-chip[aria-pressed="true"] {
+  background: var(--aw-accent-bg);
+  border-color: var(--aw-accent);
+  font-weight: 650;
+}
+.aw-presence-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  z-index: 1;
+}
+.aw-presence-layer[hidden] { display: none; }
+@keyframes aw-arch-glint {
+  0%, 100% { transform: scale(1); opacity: 0.86; }
+  50% { transform: scale(1.22); opacity: 1; }
+}
+.aw-ui button.aw-presence-beacon {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+  will-change: transform;
+}
+.aw-ui button.aw-presence-beacon:hover {
+  background: rgb(255 200 114 / 0.14);
+}
+.aw-ui button.aw-presence-beacon[hidden] { display: none; }
+.aw-ui button.aw-presence-beacon:focus-visible {
+  outline: 2px solid var(--aw-accent);
+  outline-offset: 2px;
+  border-radius: 999px;
+}
+.aw-presence-glint {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  background: #ffc872;
+  box-shadow: 0 0 10px rgb(255 200 114 / 0.82);
+  animation: aw-arch-glint 3.4s ease-in-out infinite;
+}
+.aw-presence-beacon[data-arch="false"] .aw-presence-glint {
+  width: 3px;
+  height: 18px;
+  border-radius: 999px;
+  transform: none;
+  background: linear-gradient(180deg, rgb(143 211 255 / 0.95), rgb(143 211 255 / 0.15));
+  box-shadow: 0 0 8px rgb(143 211 255 / 0.65);
+  animation: none;
+}
+.aw-presence-beacon[data-rally="true"] .aw-presence-glint {
+  outline: 2px solid #f3f6fb;
+  outline-offset: 2px;
+}
+.aw-presence-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.36em;
+  width: min(21.5em, calc(100dvw - 32px));
+  padding: 0.6em 0.72em;
+  border-radius: var(--aw-radius);
+  background: var(--aw-bg-strong, rgb(10 13 20 / 0.94));
+  border: 1px solid var(--aw-control-line);
+  color: var(--aw-text);
+}
+.aw-presence-card[hidden] { display: none; }
+.aw-presence-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+}
+.aw-presence-card-title {
+  margin: 0;
+  font-size: 0.94em;
+  font-weight: 650;
+  color: var(--aw-text);
+}
+.aw-presence-card-meta {
+  margin: 0;
+  font-size: 0.84em;
+  color: var(--aw-dim);
+}
+.aw-presence-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+}
+.aw-presence-jump {
+  min-height: 28px;
+  padding: 0.22em 0.62em;
+  font-size: 0.82em;
+  font-weight: 650;
+  border-color: var(--aw-accent);
+  background: var(--aw-accent-bg);
+  color: var(--aw-text);
+}
+.aw-presence-jump[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .aw-presence-glint,
+  .aw-presence-beacon {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+@media (forced-colors: active) {
+  .aw-presence-popover,
+  .aw-presence-card {
+    background: Canvas;
+    color: CanvasText;
+    border-color: Highlight;
+  }
+  .aw-presence-glint {
+    background: Highlight;
+    box-shadow: none;
+  }
+}
+`;
+
+interface BeaconSlot {
+  button: HTMLButtonElement;
+  glint: HTMLSpanElement;
+  beaconId: string;
+  lastX: number;
+  lastY: number;
+  lastArch: string;
+  lastRally: string;
+  lastAria: string;
+}
+
+const panel: Panel = {
+  id: 'presence',
+  area: 'top-right',
+  order: 56,
+  mount({ api, state, el, toast }) {
+    const doc = el.ownerDocument;
+    const win = doc.defaultView;
+    const viewScratch = emptyViewState();
+    const poseScratch = {
+      pos: { ts0: 0, s: 0, u: 0, h: 0 },
+      yaw: 0,
+      pitch: 0,
+      fovRad: 1.2,
+    };
+    const projScratch: ProjectedMarker = {
+      x: 0,
+      y: 0,
+      distanceM: 0,
+      offScreen: false,
+      behind: false,
+      arrowDeg: 0,
+    };
+
+    // Completely dormant until `?flags=sky-arch-beacons` activates via `SKY_ARCH_BEACONS_EVENT`.
+    el.hidden = true;
+
+    let active = false;
+    let overlayVisible = true;
+    let popoverOpen = false;
+    let visibility: UiPresenceVisibility = 'stealth';
+    let filter: UiPresenceDistanceFilter = 'all';
+    let beacons: readonly UiPresenceBeacon[] = [];
+    let totalExplorers = 0;
+    let selectedId: string | null = null;
+    let mountedDom = false;
+    let destroyed = false;
+    let rafId = 0;
+    let bridgeReadView: ((out: ReturnType<typeof emptyViewState>) => boolean) | undefined;
+
+    const readActiveView = (): boolean => {
+      if (api.readViewSnapshot?.(viewScratch)) return true;
+      if (bridgeReadView?.(viewScratch)) return true;
+      return false;
+    };
+
+    const hasViewReader = (): boolean => Boolean(api.readViewSnapshot || bridgeReadView);
+
+    const slots: BeaconSlot[] = [];
+    let layerEl: HTMLDivElement | null = null;
+    let toggleBtn: HTMLButtonElement | null = null;
+    let countEl: HTMLSpanElement | null = null;
+    let popoverEl: HTMLDivElement | null = null;
+    let showBeaconsBtn: HTMLButtonElement | null = null;
+    const visButtons = new Map<UiPresenceVisibility, HTMLButtonElement>();
+    const filterButtons = new Map<UiPresenceDistanceFilter, HTMLButtonElement>();
+    let cardEl: HTMLElement | null = null;
+    let cardTitleEl: HTMLParagraphElement | null = null;
+    let cardMetaEl: HTMLParagraphElement | null = null;
+    let jumpBtn: HTMLButtonElement | null = null;
+
+    const dispatchAction = (detail: SkyArchBeaconsActionDetail): void => {
+      doc.dispatchEvent(
+        new CustomEvent<SkyArchBeaconsActionDetail>(SKY_ARCH_BEACONS_ACTION_EVENT, { detail }),
+      );
+    };
+
+    const findSelected = (): UiPresenceBeacon | null => {
+      if (!selectedId) return null;
+      for (let i = 0; i < beacons.length; i++) {
+        const b = beacons[i];
+        if (b && b.id === selectedId) return b;
+      }
+      return null;
+    };
+
+    const syncControls = (): void => {
+      if (countEl) setText(countEl, String(totalExplorers));
+      if (toggleBtn) setAttr(toggleBtn, 'aria-expanded', String(popoverOpen));
+      if (popoverEl) popoverEl.hidden = !popoverOpen;
+      if (showBeaconsBtn) {
+        setAttr(showBeaconsBtn, 'aria-pressed', String(overlayVisible));
+        setText(showBeaconsBtn, overlayVisible ? 'Beacons: On (U)' : 'Beacons: Hidden (U)');
+      }
+      for (const [mode, btn] of visButtons) {
+        setAttr(btn, 'aria-pressed', String(mode === visibility));
+      }
+      for (const [f, btn] of filterButtons) {
+        setAttr(btn, 'aria-pressed', String(f === filter));
+      }
+      if (layerEl) {
+        layerEl.hidden = !active || !overlayVisible;
+      }
+    };
+
+    const renderCard = (): void => {
+      if (!cardEl || !cardTitleEl || !cardMetaEl || !jumpBtn) return;
+      if (!active || !overlayVisible) {
+        cardEl.hidden = true;
+        return;
+      }
+      const item = findSelected();
+      if (!item) {
+        selectedId = null;
+        cardEl.hidden = true;
+        return;
+      }
+      cardEl.hidden = false;
+      setText(cardTitleEl, `${formatExplorerCount(item.count)} · ${item.sector}`);
+      setText(
+        cardMetaEl,
+        `${formatAngularOffsetDeg(item.phiRad)} · ${formatChordDistance(item.chordDistanceM)} · ${formatActivityLabel(item.primaryActivity)}`,
+      );
+      jumpBtn.hidden = !item.canJump;
+    };
+
+    const stopLoop = (): void => {
+      if (rafId !== 0 && win) {
+        win.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const hideAllSlots = (): void => {
+      for (const slot of slots) {
+        slot.button.hidden = true;
+        slot.beaconId = '';
+      }
+    };
+
+    const projectAll = (): void => {
+      const count = Math.min(beacons.length, MAX_PRESENCE_MARKERS);
+      if (!active || !overlayVisible || count === 0 || !readActiveView()) {
+        hideAllSlots();
+        return;
+      }
+      const width = layerEl?.clientWidth || win?.innerWidth || 1280;
+      const height = layerEl?.clientHeight || win?.innerHeight || 720;
+      poseScratch.pos.ts0 = viewScratch.ts0;
+      poseScratch.pos.s = viewScratch.s;
+      poseScratch.pos.u = viewScratch.u;
+      poseScratch.pos.h = viewScratch.h;
+      poseScratch.yaw = viewScratch.yaw;
+      poseScratch.pitch = viewScratch.pitch;
+      poseScratch.fovRad = viewScratch.fovRad;
+
+      const radiusM = state.ring.radiusM;
+      const circumferenceM = state.ring.circumferenceM;
+
+      for (let i = 0; i < count; i++) {
+        const b = beacons[i];
+        const slot = slots[i];
+        if (!b || !slot) continue;
+        projectRingPosInto(
+          poseScratch,
+          b.repPos,
+          radiusM,
+          circumferenceM,
+          width,
+          height,
+          projScratch,
+          18,
+        );
+        if (
+          projScratch.behind ||
+          projScratch.offScreen ||
+          !Number.isFinite(projScratch.x) ||
+          !Number.isFinite(projScratch.y)
+        ) {
+          slot.button.hidden = true;
+          slot.beaconId = '';
+          continue;
+        }
+        slot.button.hidden = false;
+        slot.beaconId = b.id;
+        setAttr(slot.button, 'data-beacon-id', b.id);
+        const archStr = String(b.isOverheadArch);
+        if (archStr !== slot.lastArch) {
+          slot.lastArch = archStr;
+          setAttr(slot.button, 'data-arch', archStr);
+        }
+        const rallyStr = String(b.hasRally);
+        if (rallyStr !== slot.lastRally) {
+          slot.lastRally = rallyStr;
+          setAttr(slot.button, 'data-rally', rallyStr);
+        }
+        const aria = `${formatExplorerCount(b.count)} at ${b.sector}, ${formatChordDistance(b.chordDistanceM)}`;
+        if (aria !== slot.lastAria) {
+          slot.lastAria = aria;
+          setAttr(slot.button, 'aria-label', aria);
+        }
+        if (
+          !(Math.abs(projScratch.x - slot.lastX) < 0.25) ||
+          !(Math.abs(projScratch.y - slot.lastY) < 0.25)
+        ) {
+          slot.lastX = projScratch.x;
+          slot.lastY = projScratch.y;
+          slot.button.dataset.x = projScratch.x.toFixed(1);
+          slot.button.dataset.y = projScratch.y.toFixed(1);
+          slot.button.style.transform = `translate3d(${projScratch.x.toFixed(1)}px, ${projScratch.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        }
+      }
+
+      for (let i = count; i < slots.length; i++) {
+        const slot = slots[i];
+        if (slot) {
+          slot.button.hidden = true;
+          slot.beaconId = '';
+        }
+      }
+    };
+
+    const frame = (): void => {
+      rafId = 0;
+      if (destroyed || !active || !overlayVisible || beacons.length === 0) return;
+      projectAll();
+      if (!destroyed && active && overlayVisible && win && beacons.length > 0 && hasViewReader()) {
+        rafId = win.requestAnimationFrame(frame);
+      }
+    };
+
+    const syncLoop = (): void => {
+      if (destroyed || !active || !overlayVisible || beacons.length === 0 || !hasViewReader()) {
+        stopLoop();
+        return;
+      }
+      if (rafId === 0 && win) {
+        rafId = win.requestAnimationFrame(frame);
+      }
+    };
+
+    const ensureDom = (): void => {
+      if (mountedDom) return;
+      mountedDom = true;
+
+      const frag = doc.createDocumentFragment();
+      frag.append(h('style', {}, CSS));
+
+      // 1. Subtle constellation projection layer: mount directly on `.aw-ui` (outside `.aw-panel`'s
+      // `backdrop-filter` containing block) so `position: fixed; inset: 0` spans the full viewport.
+      layerEl = h('div', {
+        class: 'aw-presence-layer',
+        role: 'region',
+        'aria-label': 'Sky-arch presence constellations',
+      });
+      for (let i = 0; i < MAX_PRESENCE_MARKERS; i++) {
+        const glint = h('span', { class: 'aw-presence-glint', 'aria-hidden': 'true' });
+        const button = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-presence-beacon',
+            hidden: true,
+            'data-arch': 'false',
+            'data-rally': 'false',
+          },
+          glint,
+        );
+        const slot: BeaconSlot = {
+          button,
+          glint,
+          beaconId: '',
+          lastX: Number.NaN,
+          lastY: Number.NaN,
+          lastArch: 'false',
+          lastRally: 'false',
+          lastAria: '',
+        };
+        const selectSlot = () => {
+          if (!slot.beaconId) return;
+          selectedId = slot.beaconId;
+          renderCard();
+        };
+        button.addEventListener('click', selectSlot);
+        button.addEventListener('focus', selectSlot);
+        button.addEventListener('mouseenter', selectSlot);
+        slots.push(slot);
+        layerEl.append(button);
+      }
+      const uiRoot = el.closest('.aw-ui') ?? doc.body;
+      uiRoot.append(layerEl);
+
+      // 2. Corner presence pill + WCAG 2.2 AA privacy/filter popover
+      countEl = h('span', { class: 'aw-presence-count' }, '0');
+      toggleBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-presence-toggle',
+          'aria-expanded': 'false',
+          'aria-keyshortcuts': 'U',
+        },
+        'Presence',
+        countEl,
+      );
+      toggleBtn.addEventListener('click', () => {
+        popoverOpen = !popoverOpen;
+        syncControls();
+      });
+
+      showBeaconsBtn = h(
+        'button',
+        { type: 'button', class: 'aw-presence-chip', 'aria-pressed': 'true' },
+        'Beacons: On (U)',
+      );
+      showBeaconsBtn.addEventListener('click', () => {
+        dispatchAction({ type: 'toggleOverlay', visible: !overlayVisible });
+      });
+
+      const visRow = h('div', { class: 'aw-presence-btn-row' });
+      const visModes: readonly UiPresenceVisibility[] = ['public', 'friends', 'stealth'];
+      for (const mode of visModes) {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-presence-chip',
+            'data-visibility': mode,
+            'aria-pressed': String(mode === visibility),
+          },
+          formatVisibilityLabel(mode),
+        );
+        btn.addEventListener('click', () => {
+          dispatchAction({ type: 'setVisibility', visibility: mode });
+        });
+        visButtons.set(mode, btn);
+        visRow.append(btn);
+      }
+
+      const filterRow = h('div', { class: 'aw-presence-btn-row' });
+      const filters: readonly [UiPresenceDistanceFilter, string][] = [
+        ['all', 'All ring'],
+        ['arch', 'Overhead arch'],
+        ['regional', 'Regional'],
+      ];
+      for (const [f, label] of filters) {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-presence-chip',
+            'data-filter': f,
+            'aria-pressed': String(f === filter),
+          },
+          label,
+        );
+        btn.addEventListener('click', () => {
+          dispatchAction({ type: 'setFilter', filter: f });
+        });
+        filterButtons.set(f, btn);
+        filterRow.append(btn);
+      }
+
+      popoverEl = h(
+        'div',
+        {
+          class: 'aw-presence-popover',
+          hidden: true,
+          role: 'region',
+          'aria-label': 'Presence and privacy controls',
+        },
+        h(
+          'fieldset',
+          { class: 'aw-presence-group' },
+          h('legend', {}, 'Overlay'),
+          h('div', { class: 'aw-presence-btn-row' }, showBeaconsBtn),
+        ),
+        h('fieldset', { class: 'aw-presence-group' }, h('legend', {}, 'Your Privacy'), visRow),
+        h(
+          'fieldset',
+          { class: 'aw-presence-group' },
+          h('legend', {}, 'Distance Filter'),
+          filterRow,
+        ),
+      );
+
+      // 3. Compact hover/focus/click beacon card
+      cardTitleEl = h('p', { class: 'aw-presence-card-title' });
+      cardMetaEl = h('p', { class: 'aw-presence-card-meta' });
+      const closeCardBtn = h(
+        'button',
+        { type: 'button', 'aria-label': 'Close beacon card' },
+        'Close',
+      );
+      closeCardBtn.addEventListener('click', () => {
+        selectedId = null;
+        renderCard();
+      });
+      jumpBtn = h(
+        'button',
+        { type: 'button', class: 'aw-presence-jump', 'data-action': 'jump', hidden: true },
+        'Jump to Sector',
+      );
+      jumpBtn.addEventListener('click', () => {
+        const item = findSelected();
+        if (!item?.canJump) return;
+        dispatchAction({
+          type: 'jump',
+          sector: item.sector,
+          repPos: item.repPos,
+          isOverheadArch: item.isOverheadArch,
+        });
+        toast(`Jumping to ${item.sector}`);
+      });
+
+      cardEl = h(
+        'section',
+        { class: 'aw-presence-card', hidden: true, 'aria-label': 'Selected presence beacon' },
+        h('div', { class: 'aw-presence-card-head' }, cardTitleEl, closeCardBtn),
+        cardMetaEl,
+        h('div', { class: 'aw-presence-card-actions' }, jumpBtn),
+      );
+
+      frag.append(toggleBtn, popoverEl, cardEl);
+      el.append(frag);
+      syncControls();
+    };
+
+    const onPresenceEvent = (evt: Event): void => {
+      if (destroyed) return;
+      const detail = (evt as CustomEvent<SkyArchBeaconsPanelDetail | undefined>).detail;
+      if (!detail?.active) {
+        active = false;
+        beacons = [];
+        selectedId = null;
+        popoverOpen = false;
+        stopLoop();
+        if (mountedDom) {
+          hideAllSlots();
+          syncControls();
+          renderCard();
+        }
+        el.hidden = true;
+        return;
+      }
+
+      active = true;
+      el.hidden = false;
+      ensureDom();
+
+      if (detail.overlayVisible !== undefined) overlayVisible = detail.overlayVisible;
+      if (detail.visibility !== undefined) visibility = detail.visibility;
+      if (detail.filter !== undefined) filter = detail.filter;
+      if (detail.beacons !== undefined) beacons = detail.beacons;
+      if (detail.totalExplorers !== undefined) totalExplorers = detail.totalExplorers;
+      if (detail.readView !== undefined) bridgeReadView = detail.readView;
+
+      syncControls();
+      renderCard();
+      projectAll();
+      syncLoop();
+    };
+
+    doc.addEventListener(SKY_ARCH_BEACONS_EVENT, onPresenceEvent);
+    // Notify any already-booted `?flags=sky-arch-beacons` controller to replay its latest snapshot
+    // if `mountUi` finished after the flag's dynamic import (prevents async startup race).
+    dispatchAction({ type: 'ready' });
+
+    return {
+      render(changed) {
+        if (destroyed || !active || !overlayVisible) return;
+        if (changed.size > 0 && !changed.has('ring') && !changed.has('address')) return;
+        projectAll();
+      },
+      destroy() {
+        destroyed = true;
+        active = false;
+        stopLoop();
+        doc.removeEventListener(SKY_ARCH_BEACONS_EVENT, onPresenceEvent);
+        layerEl?.remove();
+        layerEl = null;
+      },
+    };
+  },
+};
+
+export default panel;
