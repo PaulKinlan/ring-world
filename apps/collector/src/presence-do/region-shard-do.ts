@@ -10,12 +10,23 @@
 //   - Read-only neighbor-region subscriptions (rejects pose writes on read-only sockets).
 //   - Velocity-envelope anti-cheat clamp (`clampPoseVelocityEnvelope`).
 //   - Per-actor sliding 1-second rate buckets (`<= 20/s` ok, `21..40/s` warn+drop, `> 40/s` kick `1008`).
-import { json, methodNotAllowed } from '../lib/body.ts';
+import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
+import {
+  HEADLESS_AGENT_MAX_BODY_BYTES,
+  HEADLESS_AGENT_MIN_INTERVAL_MS,
+  HEADLESS_AGENT_TTL_MS,
+  type HeadlessAgentForm,
+  INTERNAL_AGENT_LEAVE_PATH,
+  INTERNAL_AGENT_POSE_PATH,
+  type PushAgentPoseResult,
+  validateHeadlessAgentPoseInput,
+} from './agent-bridge.ts';
 import {
   clampPoseVelocityEnvelope,
   decodePosePacket,
   encodePosePacket,
   type InterestPeerCandidate,
+  POSE_PACKET_VERSION,
   type PosePacket,
   selectInterestTiers,
 } from './codec.ts';
@@ -49,6 +60,16 @@ interface ActorRuntimeState {
   msgTimestampsMs: number[];
   /** Per-target-entity last broadcast timestamp for MP3 interest cadence gating. */
   lastSentBySender: Map<number, number>;
+}
+
+interface VirtualAgentSession {
+  readonly entityId: number;
+  readonly authorId: string;
+  form: HeadlessAgentForm;
+  pose: PosePacket;
+  lastPoseAtMs: number;
+  expiresAtMs: number;
+  simTick: number;
 }
 
 export interface RegionShardDoOptions {
@@ -97,6 +118,7 @@ export class RegionShardDO {
 
   #nextEntityId = 1;
   readonly #actors = new Map<number, ActorRuntimeState>();
+  readonly #virtualAgents = new Map<string, VirtualAgentSession>();
 
   constructor(state: DoStateLike, opts: RegionShardDoOptions = {}) {
     this.#state = state;
@@ -104,12 +126,15 @@ export class RegionShardDO {
     if (opts.createSocketPair) this.#createSocketPair = opts.createSocketPair;
   }
 
-  /** Allocates the next unused `u16` entityId across currently attached sockets. */
+  /** Allocates the next unused `u16` entityId across attached WebSockets and active virtual agents. */
   #allocateEntityId(): number | null {
     const used = new Set<number>();
     for (const ws of this.#state.getWebSockets()) {
       const att = this.#readAttachment(ws);
       if (att) used.add(att.entityId);
+    }
+    for (const agent of this.#virtualAgents.values()) {
+      used.add(agent.entityId);
     }
     if (used.size >= MAX_SHARD_ACTORS) return null;
     for (let tries = 0; tries < 0xffff; tries++) {
@@ -139,7 +164,8 @@ export class RegionShardDO {
   }
 
   /**
-   * Handles HTTP upgrade (`Upgrade: websocket`) or `GET /status` diagnostic snapshot.
+   * Handles HTTP upgrade (`Upgrade: websocket`), `GET /status`, `POST /internal/agent-pose`,
+   * and `POST /internal/agent-leave`.
    * For Node unit tests without `WebSocketPair`, inject `opts.createSocketPair` or use `attachSocket()`.
    */
   async fetch(request: Request): Promise<Response> {
@@ -147,6 +173,14 @@ export class RegionShardDO {
     if (url.pathname === '/status') {
       if (request.method !== 'GET') return methodNotAllowed('GET');
       return noStoreJson(this.getStatus());
+    }
+    if (url.pathname === INTERNAL_AGENT_POSE_PATH) {
+      if (request.method !== 'POST') return methodNotAllowed('POST');
+      return this.#handleInternalAgentPose(request);
+    }
+    if (url.pathname === INTERNAL_AGENT_LEAVE_PATH) {
+      if (request.method !== 'POST') return methodNotAllowed('POST');
+      return this.#handleInternalAgentLeave(request);
     }
 
     const upgrade = (request.headers.get('upgrade') ?? '').toLowerCase();
@@ -235,13 +269,14 @@ export class RegionShardDO {
     return attachment;
   }
 
-  /** Returns live shard occupancy snapshot (hibernation-safe via `getWebSockets()`). */
+  /** Returns live shard occupancy snapshot (hibernation-safe via `getWebSockets()` + active virtual agents). */
   getStatus(): {
     connected: number;
     humans: number;
     agents: number;
     readOnlySubscribers: number;
   } {
+    this.sweepExpiredAgents(this.#now());
     let connected = 0;
     let humans = 0;
     let agents = 0;
@@ -254,7 +289,239 @@ export class RegionShardDO {
       if (att.actorKind === 'agent') agents += 1;
       else humans += 1;
     }
+    agents += this.#virtualAgents.size;
     return { connected, humans, agents, readOnlySubscribers };
+  }
+
+  /** Returns the count of currently active non-expired headless virtual agents in this shard. */
+  getVirtualAgentCount(): number {
+    this.sweepExpiredAgents(this.#now());
+    return this.#virtualAgents.size;
+  }
+
+  /**
+   * Accepts a validated headless MCP agent pose, enforces `10 Hz` rate limiting + anti-spoofing,
+   * encodes the exact 44-byte binary pose packet, broadcasts to all non-`hideAgents` viewers,
+   * and arms the 15-second idle TTL expiry alarm.
+   */
+  pushAgentPose(rawInput: unknown): PushAgentPoseResult {
+    const nowMs = this.#now();
+    this.sweepExpiredAgents(nowMs);
+
+    const checked = validateHeadlessAgentPoseInput(rawInput);
+    if (!checked.ok) {
+      return { ok: false, status: 400, code: 'invalid_input', error: checked.error };
+    }
+    const input = checked.value;
+
+    const existing = this.#virtualAgents.get(input.authorId);
+    if (existing) {
+      const elapsedMs = nowMs - existing.lastPoseAtMs;
+      if (elapsedMs < HEADLESS_AGENT_MIN_INTERVAL_MS) {
+        return {
+          ok: false,
+          status: 429,
+          code: 'rate_limited',
+          error: 'headless agent pose rate limited (max 10 Hz)',
+          retryAfterMs: Math.max(1, Math.ceil(HEADLESS_AGENT_MIN_INTERVAL_MS - elapsedMs)),
+        };
+      }
+    }
+
+    const entityId = existing ? existing.entityId : this.#allocateEntityId();
+    if (entityId === null) {
+      return { ok: false, status: 503, code: 'shard_full', error: 'shard capacity reached' };
+    }
+
+    const nextTick =
+      input.simTick !== null ? input.simTick : existing ? (existing.simTick + 1) >>> 0 : 1;
+    const candidate: PosePacket = {
+      version: POSE_PACKET_VERSION,
+      actorKind: 'agent',
+      mode: input.mode,
+      emote: input.emote,
+      entityId,
+      simTick: nextTick,
+      sRegionM: input.sRegionM,
+      uRegionM: input.uRegionM,
+      h: input.h,
+      yawRad: input.yawRad,
+      pitchRad: input.pitchRad,
+      vx: input.velS,
+      vy: input.velU,
+      vz: input.velH,
+      rs: input.rs,
+      ru: input.ru,
+    };
+
+    const dtS = existing ? Math.max(0.05, (nowMs - existing.lastPoseAtMs) / 1000) : 0.1;
+    const { packet: clampedPose, clamped } = clampPoseVelocityEnvelope(
+      existing?.pose ?? null,
+      candidate,
+      dtS,
+    );
+
+    const expiresAtMs = nowMs + HEADLESS_AGENT_TTL_MS;
+    if (existing) {
+      existing.form = input.form;
+      existing.pose = clampedPose;
+      existing.lastPoseAtMs = nowMs;
+      existing.expiresAtMs = expiresAtMs;
+      existing.simTick = nextTick;
+    } else {
+      this.#virtualAgents.set(input.authorId, {
+        entityId,
+        authorId: input.authorId,
+        form: input.form,
+        pose: clampedPose,
+        lastPoseAtMs: nowMs,
+        expiresAtMs,
+        simTick: nextTick,
+      });
+    }
+
+    this.#scheduleAgentExpiryAlarm();
+    const encoded = encodePosePacket(clampedPose);
+    const broadcastedTo = this.#broadcastPose({ entityId, actorKind: 'agent' }, encoded, nowMs);
+
+    return {
+      ok: true,
+      entityId,
+      authorId: input.authorId,
+      form: input.form,
+      mode: clampedPose.mode,
+      rs: clampedPose.rs,
+      ru: clampedPose.ru,
+      broadcastedTo,
+      clamped,
+      expiresAtMs,
+    };
+  }
+
+  /** Explicitly disconnects an active headless virtual agent and emits `peer_left`. */
+  removeVirtualAgent(rawAuthorId: unknown): boolean {
+    const valid = validatePresenceAuthor(rawAuthorId, 'agent');
+    if (!valid) return false;
+    const existing = this.#virtualAgents.get(valid.authorId);
+    if (!existing) return false;
+    this.#virtualAgents.delete(valid.authorId);
+    this.#broadcastVirtualAgentLeft(existing.entityId);
+    this.#scheduleAgentExpiryAlarm();
+    return true;
+  }
+
+  /**
+   * Sweeps all headless virtual agents whose 15-second idle TTL has elapsed, broadcasting
+   * `peer_left` cleanly to connected viewers so ghost avatars never linger.
+   */
+  sweepExpiredAgents(nowMs = this.#now()): number[] {
+    const expiredEntityIds: number[] = [];
+    for (const [authorId, session] of this.#virtualAgents.entries()) {
+      if (nowMs >= session.expiresAtMs) {
+        this.#virtualAgents.delete(authorId);
+        expiredEntityIds.push(session.entityId);
+      }
+    }
+    for (const entityId of expiredEntityIds) {
+      this.#broadcastVirtualAgentLeft(entityId);
+    }
+    if (expiredEntityIds.length > 0) {
+      this.#scheduleAgentExpiryAlarm();
+    }
+    return expiredEntityIds;
+  }
+
+  /** Cloudflare Durable Object alarm handler for automatic 15-second headless agent TTL expiry. */
+  async alarm(): Promise<void> {
+    this.sweepExpiredAgents(this.#now());
+  }
+
+  async #handleInternalAgentPose(request: Request): Promise<Response> {
+    const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
+    if (ct !== 'application/json') {
+      return noStoreJson(
+        { ok: false, code: 'invalid_input', error: 'unsupported content type' },
+        415,
+      );
+    }
+    let text: string;
+    try {
+      text = await readLimited(request, HEADLESS_AGENT_MAX_BODY_BYTES);
+    } catch (e) {
+      if (e instanceof TooLarge) {
+        return noStoreJson({ ok: false, code: 'invalid_input', error: 'body too large' }, 413);
+      }
+      throw e;
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
+    }
+    const res = this.pushAgentPose(raw);
+    if (!res.ok) return noStoreJson(res, res.status);
+    return noStoreJson(res, 200);
+  }
+
+  async #handleInternalAgentLeave(request: Request): Promise<Response> {
+    let text: string;
+    try {
+      text = await readLimited(request, HEADLESS_AGENT_MAX_BODY_BYTES);
+    } catch (e) {
+      if (e instanceof TooLarge) {
+        return noStoreJson({ ok: false, code: 'invalid_input', error: 'body too large' }, 413);
+      }
+      throw e;
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
+    }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return noStoreJson(
+        { ok: false, code: 'invalid_input', error: 'body must be an object' },
+        400,
+      );
+    }
+    const authorId = (raw as Record<string, unknown>).authorId;
+    const valid = validatePresenceAuthor(authorId, 'agent');
+    if (!valid) {
+      return noStoreJson(
+        { ok: false, code: 'invalid_input', error: 'authorId must match agent:<provider>:<slug>' },
+        400,
+      );
+    }
+    const removed = this.removeVirtualAgent(valid.authorId);
+    return noStoreJson({ ok: true, authorId: valid.authorId, removed }, 200);
+  }
+
+  #scheduleAgentExpiryAlarm(): void {
+    const setAlarm = this.#state.storage?.setAlarm;
+    if (typeof setAlarm !== 'function') return;
+    let earliest: number | null = null;
+    for (const session of this.#virtualAgents.values()) {
+      if (earliest === null || session.expiresAtMs < earliest) {
+        earliest = session.expiresAtMs;
+      }
+    }
+    if (earliest !== null) {
+      void setAlarm.call(this.#state.storage, earliest);
+    }
+  }
+
+  #broadcastVirtualAgentLeft(entityId: number): void {
+    for (const st of this.#actors.values()) {
+      st.lastSentBySender.delete(entityId);
+    }
+    const leftMsg = JSON.stringify({ type: 'peer_left', entityId });
+    for (const ws of this.#state.getWebSockets()) {
+      const peerAtt = this.#readAttachment(ws);
+      if (peerAtt?.hideAgents) continue;
+      safeSend(ws, leftMsg);
+    }
   }
 
   /** Cloudflare Hibernation API message handler for binary 44-byte poses and JSON controls. */
@@ -266,6 +533,7 @@ export class RegionShardDO {
     }
 
     const nowMs = this.#now();
+    this.sweepExpiredAgents(nowMs);
     const senderState = this.#actorState(att.entityId);
     const rateDecision = this.#recordAndCheckRate(senderState, nowMs);
     if (rateDecision === 'kick') {
@@ -398,13 +666,48 @@ export class RegionShardDO {
     }
 
     if (msg.type === 'set_hide_agents' && typeof msg.hideAgents === 'boolean') {
+      const wasHidden = att.hideAgents;
       att.hideAgents = msg.hideAgents;
       ws.serializeAttachment(att);
       safeSend(ws, JSON.stringify({ type: 'hide_agents_ack', hideAgents: att.hideAgents }));
+      if (!wasHidden && att.hideAgents) {
+        // Human sovereignty: immediately remove every visible AI agent avatar on this viewer.
+        const agentIds = new Set<number>();
+        for (const peerWs of this.#state.getWebSockets()) {
+          const peerAtt = this.#readAttachment(peerWs);
+          if (peerAtt && peerAtt.entityId !== att.entityId && peerAtt.actorKind === 'agent') {
+            agentIds.add(peerAtt.entityId);
+          }
+        }
+        for (const virtualAgent of this.#virtualAgents.values()) {
+          agentIds.add(virtualAgent.entityId);
+        }
+        const viewerState = this.#actorState(att.entityId);
+        for (const agentEntityId of agentIds) {
+          viewerState.lastSentBySender.delete(agentEntityId);
+          safeSend(ws, JSON.stringify({ type: 'peer_left', entityId: agentEntityId }));
+        }
+      } else if (wasHidden && !att.hideAgents) {
+        // Clear stale throttle timestamps so agents reappear promptly when un-hidden.
+        const viewerState = this.#actorState(att.entityId);
+        for (const peerWs of this.#state.getWebSockets()) {
+          const peerAtt = this.#readAttachment(peerWs);
+          if (peerAtt && peerAtt.actorKind === 'agent') {
+            viewerState.lastSentBySender.delete(peerAtt.entityId);
+          }
+        }
+        for (const virtualAgent of this.#virtualAgents.values()) {
+          viewerState.lastSentBySender.delete(virtualAgent.entityId);
+        }
+      }
     }
   }
 
-  #broadcastPose(senderAtt: ShardSocketAttachment, encoded: Uint8Array, nowMs: number): void {
+  #broadcastPose(
+    senderAtt: Pick<ShardSocketAttachment, 'entityId' | 'actorKind'>,
+    encoded: Uint8Array,
+    nowMs: number,
+  ): number {
     const sockets = this.#state.getWebSockets();
     const activePeers: {
       ws: DoWebSocketLike;
@@ -421,12 +724,13 @@ export class RegionShardDO {
       });
     }
 
+    let delivered = 0;
     for (const recipient of activePeers) {
       if (recipient.att.entityId === senderAtt.entityId) continue;
       // Human sovereignty: hideAgents clients receive zero 'agent' pose packets.
       if (recipient.att.hideAgents && senderAtt.actorKind === 'agent') continue;
 
-      // Compute MP3 interest tier for sender relative to this recipient.
+      // Compute MP3 interest tier for sender relative to this recipient (sockets + virtual agents).
       const candidates: InterestPeerCandidate[] = [];
       for (const other of activePeers) {
         if (other.att.entityId === recipient.att.entityId) continue;
@@ -444,6 +748,20 @@ export class RegionShardDO {
           distM,
         });
       }
+      for (const virtualAgent of this.#virtualAgents.values()) {
+        const distM = recipient.pose
+          ? Math.hypot(
+              virtualAgent.pose.sRegionM - recipient.pose.sRegionM,
+              virtualAgent.pose.uRegionM - recipient.pose.uRegionM,
+              virtualAgent.pose.h - recipient.pose.h,
+            )
+          : 0;
+        candidates.push({
+          entityId: virtualAgent.entityId,
+          actorKind: 'agent',
+          distM,
+        });
+      }
       const tiers = selectInterestTiers(candidates, recipient.att.hideAgents);
       const selection = tiers.get(senderAtt.entityId);
       if (!selection) continue;
@@ -455,7 +773,9 @@ export class RegionShardDO {
       }
       recipState.lastSentBySender.set(senderAtt.entityId, nowMs);
       safeSend(recipient.ws, encoded);
+      delivered += 1;
     }
+    return delivered;
   }
 
   #cleanupActor(entityId: number, closingWs: DoWebSocketLike): void {
