@@ -575,4 +575,106 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       vi.unstubAllGlobals();
     }
   });
+
+  it('TreePass defers packedPoolBuffer destruction by 2 frames on live quality toggle and flushes on destroy (#1221)', async () => {
+    stubGpuGlobals();
+    try {
+      const poolBuffers: Array<{ id: number; label: string; destroyed: boolean }> = [];
+      const mock = makeMockDevice();
+      const origCreateBuffer = mock.device.createBuffer.bind(mock.device);
+      (
+        mock.device as unknown as { createBuffer: (desc: GPUBufferDescriptor) => GPUBuffer }
+      ).createBuffer = (desc: GPUBufferDescriptor) => {
+        const buf = origCreateBuffer(desc);
+        if (desc.label?.startsWith('trees plant pool')) {
+          const rec = { id: poolBuffers.length + 1, label: desc.label, destroyed: false };
+          poolBuffers.push(rec);
+          const origDestroy = buf.destroy.bind(buf);
+          buf.destroy = () => {
+            rec.destroyed = true;
+            origDestroy();
+          };
+        }
+        return buf;
+      };
+
+      const ring = debugRing();
+      const pass = new TreePass({ initialQuality: 'high' });
+      await pass.init(mock.device, ring);
+      expect(poolBuffers).toHaveLength(1);
+      expect(poolBuffers[0]?.destroyed).toBe(false);
+
+      const makeCtx = (quality: 'low' | 'high', frameSeq: number): HifiFrameContext =>
+        ({
+          device: mock.device,
+          encoder: {
+            beginComputePass: () => ({
+              setPipeline() {},
+              setBindGroup() {},
+              dispatchWorkgroups() {},
+              end() {},
+            }),
+            beginRenderPass: () => ({
+              setViewport() {},
+              setScissorRect() {},
+              setBindGroup() {},
+              setPipeline() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexed() {},
+              drawIndexedIndirect() {},
+              drawIndirect() {},
+              end() {},
+            }),
+            copyBufferToBuffer() {},
+            clearBuffer() {},
+          } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          ring,
+          quality,
+          width: 1280,
+          height: 720,
+          timeS: frameSeq,
+          frameSeq,
+          view: { ...emptyViewState(), h: 12 },
+          origin: { absS: 0, u: 0, h: 12 },
+        }) as unknown as HifiFrameContext;
+
+      // Frame 1: live toggle high -> low creates pool #2 and MUST NOT destroy pool #1 yet.
+      pass.preparePrepass(makeCtx('low', 1));
+      expect(poolBuffers).toHaveLength(2);
+      expect(poolBuffers[0]?.destroyed).toBe(false);
+      expect(poolBuffers[1]?.destroyed).toBe(false);
+
+      // Frame 2: toggle back low -> high creates pool #3; pool #1 shifts to prev, pool #2 to now (still alive).
+      pass.preparePrepass(makeCtx('high', 2));
+      expect(poolBuffers).toHaveLength(3);
+      expect(poolBuffers[0]?.destroyed).toBe(false);
+      expect(poolBuffers[1]?.destroyed).toBe(false);
+      expect(poolBuffers[2]?.destroyed).toBe(false);
+
+      // Frame 3: steady high reclaims pool #1; pool #2 stays alive one more frame.
+      pass.preparePrepass(makeCtx('high', 3));
+      expect(poolBuffers[0]?.destroyed).toBe(true);
+      expect(poolBuffers[1]?.destroyed).toBe(false);
+      expect(poolBuffers[2]?.destroyed).toBe(false);
+
+      // Frame 4: steady high reclaims pool #2; only active pool #3 remains live.
+      pass.preparePrepass(makeCtx('high', 4));
+      expect(poolBuffers[1]?.destroyed).toBe(true);
+      expect(poolBuffers[2]?.destroyed).toBe(false);
+
+      // Frame 5: toggle high -> low, then immediate destroy() must reclaim BOTH retired #3 and active #4.
+      pass.preparePrepass(makeCtx('low', 5));
+      expect(poolBuffers).toHaveLength(4);
+      expect(poolBuffers[2]?.destroyed).toBe(false);
+      expect(poolBuffers[3]?.destroyed).toBe(false);
+      pass.destroy();
+      expect(poolBuffers.every((b) => b.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
