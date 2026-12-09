@@ -1,10 +1,18 @@
 import { formatAddress } from '@arcward/address';
-import { absS, floorMod, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  type RingPos,
+  type RingSpec,
+  type ViewState,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import {
   clusterPresenceBeacons,
   createDemoPresenceFeed,
+  DEFAULT_FOV_RAD,
   MAX_PRESENCE_CLUSTERS,
   PRESENCE_HEARTBEAT_MIN_S,
   type PresenceDistanceFilter,
@@ -49,6 +57,19 @@ export interface AttachSkyArchBeaconsOptions extends PresencePrefStoreOptions {
   readonly onJump?: (path: string, pos: RingPos) => void;
   /** Whether Explore-mode jump-to-sector is permitted (default `true`). */
   readonly allowJump?: boolean;
+}
+
+const RECLUSTER_MOVE_M = 250;
+const RECLUSTER_LIVE_INTERVAL_S = 5;
+
+function isFinitePos(pos: RingPos | undefined | null): pos is RingPos {
+  return (
+    !!pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -111,6 +132,8 @@ export function attachSkyArchBeacons(
   let unsubFeed: (() => void) | null = null;
   let heartbeats: readonly PresenceHeartbeat[] = [];
   let lastViewPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  let lastClusterPos: RingPos | null = null;
+  let lastClusterSimS = Number.NEGATIVE_INFINITY;
   let lastSimTimeS = 0;
   let hasRealSimTime = false;
   let lastPublishSimS = -1_000;
@@ -118,37 +141,48 @@ export function attachSkyArchBeacons(
 
   const currentPose = (): RingPos => {
     const live = app.readLiveView();
-    if (live) return live.pos;
+    if (live && isFinitePos(live.pos)) return live.pos;
     const snap = app.readCurrentView?.();
-    if (snap) return snap.pos;
+    if (snap && isFinitePos(snap.pos)) return snap.pos;
     return lastViewPos;
   };
 
   const readViewInto = (out: ViewState): boolean => {
+    if (stopped) return false;
     const live = app.readLiveView();
-    if (live) {
+    if (
+      live &&
+      isFinitePos(live.pos) &&
+      Number.isFinite(live.look[0]) &&
+      Number.isFinite(live.look[1])
+    ) {
       out.ts0 = live.pos.ts0;
       out.s = live.pos.s;
       out.u = live.pos.u;
       out.h = live.pos.h;
       out.yaw = live.look[0];
       out.pitch = live.look[1];
-      out.fovRad = 1.2;
+      out.fovRad = DEFAULT_FOV_RAD;
       out.tick = live.tick;
       out.timeS = lastSimTimeS;
       return true;
     }
     const snap = app.readCurrentView?.();
-    if (snap) {
+    if (
+      snap &&
+      isFinitePos(snap.pos) &&
+      Number.isFinite(snap.look[0]) &&
+      Number.isFinite(snap.look[1])
+    ) {
       out.ts0 = snap.pos.ts0;
       out.s = snap.pos.s;
       out.u = snap.pos.u;
       out.h = snap.pos.h;
       out.yaw = snap.look[0];
       out.pitch = snap.look[1];
-      out.fovRad = 1.2;
+      out.fovRad = DEFAULT_FOV_RAD;
       out.tick = 0;
-      out.timeS = snap.timeS;
+      out.timeS = Number.isFinite(snap.timeS) ? snap.timeS : lastSimTimeS;
       return true;
     }
     return false;
@@ -166,8 +200,12 @@ export function attachSkyArchBeacons(
       return;
     }
 
+    const pose = currentPose();
+    lastClusterPos = { ts0: pose.ts0, s: pose.s, u: pose.u, h: pose.h };
+    lastClusterSimS = lastSimTimeS;
+
     const clusters = overlayVisible
-      ? clusterPresenceBeacons(spec, currentPose(), heartbeats, {
+      ? clusterPresenceBeacons(spec, pose, heartbeats, {
           simTimeS: lastSimTimeS,
           filter,
           maxClusters: MAX_PRESENCE_CLUSTERS,
@@ -236,6 +274,8 @@ export function attachSkyArchBeacons(
 
     activeSpec = spec;
     heartbeats = [];
+    lastClusterPos = null;
+    lastClusterSimS = Number.NEGATIVE_INFINITY;
     lastPublishSimS = -1_000;
     feed = makeFeed(spec, ringKey(spec), visibility);
     unsubFeed = feed.subscribe((next) => {
@@ -277,22 +317,31 @@ export function attachSkyArchBeacons(
   };
 
   const offView = app.sim?.on('view', (m) => {
-    if (stopped) return;
-    if (
-      !Number.isFinite(m.pos.ts0) ||
-      !Number.isFinite(m.pos.s) ||
-      !Number.isFinite(m.pos.u) ||
-      !Number.isFinite(m.pos.h)
-    ) {
-      return;
-    }
+    if (stopped || !isFinitePos(m.pos)) return;
     lastViewPos = m.pos;
+    let needsRecluster = false;
     if (Number.isFinite(m.timeS)) {
       lastSimTimeS = m.timeS;
       if (!hasRealSimTime) {
         hasRealSimTime = true;
-        publishPanel();
+        needsRecluster = true;
+      } else if (!usingDemoFeed && lastSimTimeS - lastClusterSimS >= RECLUSTER_LIVE_INTERVAL_S) {
+        needsRecluster = true;
       }
+    }
+    if (!needsRecluster && activeSpec) {
+      if (lastClusterPos === null) {
+        needsRecluster = true;
+      } else {
+        const ds = deltaPosS(lastClusterPos, m.pos, activeSpec.circumferenceM);
+        const du = m.pos.u - lastClusterPos.u;
+        if (ds * ds + du * du >= RECLUSTER_MOVE_M * RECLUSTER_MOVE_M) {
+          needsRecluster = true;
+        }
+      }
+    }
+    if (needsRecluster) {
+      publishPanel();
     }
     maybePublishLocalHeartbeat(m.pos, lastSimTimeS);
   });
@@ -322,7 +371,7 @@ export function attachSkyArchBeacons(
         setFilter(detail.filter);
         return;
       case 'jump': {
-        if (!allowJump || !activeSpec) return;
+        if (!allowJump || !activeSpec || !isFinitePos(detail.repPos)) return;
         const path = formatAddress({
           ring: activeSpec.name,
           overrides: app.address.overrides,
@@ -332,6 +381,7 @@ export function attachSkyArchBeacons(
         // Privacy-safe aggregate telemetry only: never log coordinates or tags.
         obs.count('presence.jump', 1);
         obs.event('presence.jump', { isArch: detail.isOverheadArch });
+        lastClusterPos = null;
         if (opts.onJump) {
           opts.onJump(path, detail.repPos);
         } else {
@@ -340,6 +390,13 @@ export function attachSkyArchBeacons(
             type: 'teleport',
             pos: detail.repPos,
             look: [0, 0],
+          });
+          // Sector centroids have unresolved elevation (`h = 0`); follow with a ground hop so the
+          // player lands safely on dry walkable ground (or fly mode above water) and emits `view`.
+          app.sim?.send({
+            v: 1,
+            type: 'debugHop',
+            kind: 'ground',
           });
         }
         return;
@@ -380,6 +437,7 @@ export function attachSkyArchBeacons(
     stop() {
       if (stopped) return;
       stopped = true;
+      lastClusterPos = null;
       offView?.();
       offRingChange?.();
       unsubFeed?.();

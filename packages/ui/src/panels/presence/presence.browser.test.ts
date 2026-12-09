@@ -235,4 +235,66 @@ describe('ui/panels/presence (Chromium)', () => {
     // Real budget: < 0.20 ms; CI guard at 10x = 2.0 ms per AGENTS.md rule 9.
     expect(avgMs).toBeLessThan(2.0);
   });
+
+  it('prepends .aw-presence-layer behind .aw-area with z-index 0, supports Escape dismiss + focus restore, and guards dialog[open]', () => {
+    const root = mountPresenceUi({ ts0: 0, s: 0, u: 0, h: 2, yaw: 0, pitch: 0.3 });
+    const archTile = Math.floor((CIRC_M / 64) * 0.1);
+    dispatchPresence({
+      active: true,
+      overlayVisible: true,
+      visibility: 'stealth',
+      filter: 'all',
+      totalExplorers: 5,
+      beacons: [
+        makeBeacon('arch:tavu-mirel', {
+          repPos: { ts0: archTile, s: 0, u: 0, h: 0 },
+        }),
+      ],
+    });
+
+    const uiRoot = root.querySelector<HTMLElement>('.aw-ui');
+    const layer = root.querySelector<HTMLElement>('.aw-presence-layer');
+    expect(uiRoot?.firstElementChild).toBe(layer);
+    expect(layer ? getComputedStyle(layer).zIndex : '').toBe('0');
+
+    // Open popover, focus inside it, verify Escape closes it and restores focus to toggleBtn.
+    const toggle = root.querySelector<HTMLButtonElement>('.aw-presence-toggle');
+    const popover = root.querySelector<HTMLElement>('.aw-presence-popover');
+    toggle?.click();
+    expect(popover?.hidden).toBe(false);
+    const visBtn = popover?.querySelector<HTMLButtonElement>('button[data-visibility="public"]');
+    visBtn?.focus();
+    expect(document.activeElement).toBe(visBtn);
+
+    // An open modal <dialog> must prevent presence from swallowing Escape.
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.append(dlg);
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      expect(popover?.hidden).toBe(false);
+    } finally {
+      dlg.remove();
+    }
+
+    // Dispatch on the focused button inside `.aw-ui` (verifying Escape works before `.aw-ui`
+    // stops propagation!).
+    visBtn?.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(popover?.hidden).toBe(true);
+    expect(document.activeElement).toBe(toggle);
+
+    // Open beacon card and verify Escape dismisses it too.
+    const beaconBtn = root.querySelector<HTMLButtonElement>(
+      '.aw-presence-beacon[data-beacon-id="arch:tavu-mirel"]',
+    );
+    beaconBtn?.click();
+    const card = root.querySelector<HTMLElement>('.aw-presence-card');
+    expect(card?.hidden).toBe(false);
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(card?.hidden).toBe(true);
+  });
 });

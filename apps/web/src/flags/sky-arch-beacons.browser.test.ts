@@ -1,7 +1,18 @@
-import type { MainToSim, RingPos, SimToMain } from '@arcward/core';
+import { emptyViewState, type MainToSim, type RingPos, type SimToMain } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import type { PresenceFeed, PresenceHeartbeat, PresenceVisibility } from '@arcward/sim';
-import { discoverPanels, mountUi, type UiApi } from '@arcward/ui';
+import {
+  DEFAULT_FOV_RAD,
+  type PresenceFeed,
+  type PresenceHeartbeat,
+  type PresenceVisibility,
+} from '@arcward/sim';
+import {
+  discoverPanels,
+  mountUi,
+  SKY_ARCH_BEACONS_EVENT,
+  type SkyArchBeaconsPanelDetail,
+  type UiApi,
+} from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachSkyArchBeacons, type SkyArchBeaconsController } from '../presence/boot.ts';
@@ -28,7 +39,7 @@ describe('flags/sky-arch-beacons end-to-end (Chromium)', () => {
     const sent: MainToSim[] = [];
     const publishedOutbound: PresenceHeartbeat[] = [];
 
-    const initialPos: RingPos = { ts0: 0, s: 0, u: 0, h: 2 };
+    let currentPos: RingPos = { ts0: 0, s: 0, u: 0, h: 2 };
     const sim = {
       on(type: string, cb: (m: never) => void) {
         if (type === 'view') {
@@ -50,8 +61,8 @@ describe('flags/sky-arch-beacons end-to-end (Chromium)', () => {
       spec,
       sim,
       address: { ring: spec.name, overrides: { ringClass: 'small' }, flags: ['sky-arch-beacons'] },
-      readLiveView: () => ({ tick: 1, pos: initialPos, look: [0, 0.3] }),
-      readCurrentView: () => ({ pos: initialPos, look: [0, 0.3], timeS: 100, mode: 'walk' }),
+      readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0.3] }),
+      readCurrentView: () => ({ pos: currentPos, look: [0, 0.3], timeS: 100, mode: 'walk' }),
       onRingChange: () => () => {},
     };
 
@@ -147,23 +158,53 @@ describe('flags/sky-arch-beacons end-to-end (Chromium)', () => {
 
     // 1. Stealth by default -> view updates must NOT publish outbound heartbeats
     for (const cb of viewListeners) {
-      cb({ v: 1, type: 'view', pos: initialPos, look: [0, 0.3], timeS: 200, mode: 'walk' });
+      cb({ v: 1, type: 'view', pos: currentPos, look: [0, 0.3], timeS: 200, mode: 'walk' });
     }
     expect(publishedOutbound).toHaveLength(0);
 
-    // 2. Overhead arch beacon renders and opens card with Jump to Sector -> sends teleport
-    const beacon = root.querySelector<HTMLButtonElement>(
-      '.aw-presence-beacon[data-beacon-id="arch:tavu-mirel"]',
-    );
-    expect(beacon).not.toBeNull();
-    expect(beacon?.hidden).toBe(false);
-    beacon?.click();
-    const card = root.querySelector<HTMLElement>('.aw-presence-card');
-    expect(card?.hidden).toBe(false);
-    expect(card?.textContent).toContain('5 explorers · tavu-mirel');
-    card?.querySelector<HTMLButtonElement>('button[data-action="jump"]')?.click();
-    expect(sent).toHaveLength(1);
-    expect(sent[0]?.type).toBe('teleport');
+    // 2. Overhead arch beacon renders and opens card with Jump to Sector -> sends teleport + ground hop
+    let latestDetail: SkyArchBeaconsPanelDetail | undefined;
+    const onPresence = (e: Event) => {
+      latestDetail = (e as CustomEvent<SkyArchBeaconsPanelDetail>).detail;
+    };
+    document.addEventListener(SKY_ARCH_BEACONS_EVENT, onPresence);
+    try {
+      const beacon = root.querySelector<HTMLButtonElement>(
+        '.aw-presence-beacon[data-beacon-id="arch:tavu-mirel"]',
+      );
+      expect(beacon).not.toBeNull();
+      expect(beacon?.hidden).toBe(false);
+      beacon?.click();
+      const card = root.querySelector<HTMLElement>('.aw-presence-card');
+      expect(card?.hidden).toBe(false);
+      expect(card?.textContent).toContain('5 explorers · tavu-mirel');
+      card?.querySelector<HTMLButtonElement>('button[data-action="jump"]')?.click();
+      expect(sent).toHaveLength(2);
+      expect(sent[0]?.type).toBe('teleport');
+      expect(sent[1]).toEqual({ v: 1, type: 'debugHop', kind: 'ground' });
+
+      // Simulate sim landing at the jumped sector -> boot re-clusters live from overhead arch to local!
+      const landedPos = (sent[0] as Extract<MainToSim, { type: 'teleport' }>).pos;
+      currentPos = { ...landedPos, h: 42 };
+      for (const cb of viewListeners) {
+        cb({ v: 1, type: 'view', pos: currentPos, look: [0, 0.3], timeS: 201, mode: 'walk' });
+      }
+      expect(latestDetail?.beacons?.[0]?.isOverheadArch).toBe(false);
+      expect(latestDetail?.beacons?.[0]?.chordDistanceM).toBeLessThan(100);
+
+      // Verify readView bridge uses DEFAULT_FOV_RAD (not 1.2) and returns false once stopped.
+      const probe = emptyViewState();
+      expect(latestDetail?.readView?.(probe)).toBe(true);
+      expect(probe.fovRad).toBeCloseTo(DEFAULT_FOV_RAD, 6);
+
+      // Restore viewer to spawn for remaining assertions.
+      currentPos = { ts0: 0, s: 0, u: 0, h: 2 };
+      for (const cb of viewListeners) {
+        cb({ v: 1, type: 'view', pos: currentPos, look: [0, 0.3], timeS: 202, mode: 'walk' });
+      }
+    } finally {
+      document.removeEventListener(SKY_ARCH_BEACONS_EVENT, onPresence);
+    }
 
     // 3. Opt-in via popover privacy toggle -> Visible on ring triggers outbound heartbeat
     root.querySelector<HTMLButtonElement>('.aw-presence-toggle')?.click();
