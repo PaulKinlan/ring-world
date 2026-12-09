@@ -2,9 +2,13 @@
 // (`?flags=hero-landmarks`, order 234). Places sparse monumental Builder monoliths, transit portal
 // arches, and trailhead beacon spires on dry land ridges & coastal overlooks within 4.5 km around
 // the camera, wrap-safe across s = 0 / C on both open Ringworlds and O'Neill Cylinders.
-import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { deltaAlong } from '../frame/view.ts';
+import { PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  getHeroLandmarksWasmRuntime,
+  HERO_LANDMARKS_WASM_MAX_CANDIDATES,
+  HERO_LANDMARKS_WASM_MAX_VISIBLE,
+} from './wasm/index.ts';
 
 export const HERO_LANDMARKS_FLAG = 'hero-landmarks';
 export const HERO_LANDMARKS_PASS_ORDER = PASS_ORDER.trees + 14; // 234: after models (230), before groundcover (240)
@@ -124,6 +128,39 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function roundPos(x: number): number {
+  const f = Math.floor(x);
+  return x - f >= 0.5 ? f + 1 : f;
+}
+
+function detRem(a: number, n: number): number {
+  return a - Math.trunc(a / n) * n;
+}
+
+function detFloorMod(a: number, n: number): number {
+  if (a >= 0 && a < n) return a;
+  let r = detRem(a, n);
+  if (r === 0) return 0;
+  if (r < 0) {
+    r += n;
+    return r >= n ? 0 : r;
+  }
+  return r >= n ? 0 : r;
+}
+
+function detDeltaAlong(ats0: number, as: number, bts0: number, bs: number, C: number): number {
+  const tiles = C / TILE_BASE_M;
+  const halfTiles = tiles * 0.5;
+  let dt = detRem(bts0 - ats0, tiles);
+  if (dt > halfTiles) dt -= tiles;
+  else if (dt < -halfTiles) dt += tiles;
+  let d = detRem(dt * TILE_BASE_M + (bs - as), C);
+  const halfC = C * 0.5;
+  if (d > halfC) d -= C;
+  else if (d <= -halfC) d += C;
+  return d;
+}
+
 // Culture-derived weathered stone palettes (linear RGB, low-to-mid albedo for PBR realism).
 const STONE_PALETTES: readonly (readonly [number, number, number])[] = [
   [0.24, 0.22, 0.2], // warm builder limestone
@@ -139,12 +176,22 @@ const BEACON_PALETTES: readonly (readonly [number, number, number])[] = [
   [0.96, 0.56, 0.22], // trailhead ember amber
 ];
 
+function resetScratchBuckets(scratch: HeroLandmarkPackScratch): void {
+  scratch.bucketCounts.fill(0);
+  scratch.buckets[0].firstInstance = 0;
+  scratch.buckets[0].instanceCount = 0;
+  scratch.buckets[1].firstInstance = 0;
+  scratch.buckets[1].instanceCount = 0;
+  scratch.buckets[2].firstInstance = 0;
+  scratch.buckets[2].instanceCount = 0;
+}
+
 /**
- * Deterministically evaluates and packs up to `HERO_LANDMARK_MAX_VISIBLE` monumental landmarks
- * within `drawDistanceM` (default 4.5 km) around `cam`, bucketed by archetype (`0..2`) for
- * at most 3 instanced draw calls. Allocates zero heap objects per frame.
+ * Pure TypeScript reference implementation of `packHeroLandmarksInto`.
+ * Uses identical range reduction (`detRem`/`detFloorMod`/`detDeltaAlong`) to match the
+ * `hero-landmarks-kernel.wasm` binary bit-for-bit across fallback environments.
  */
-export function packHeroLandmarksInto(
+export function packHeroLandmarksIntoTs(
   ring: RingSpec,
   cam: RingPos,
   camYaw: number,
@@ -165,9 +212,7 @@ export function packHeroLandmarksInto(
     !Number.isFinite(cam.u) ||
     !Number.isFinite(cam.h)
   ) {
-    scratch.buckets[0].instanceCount = 0;
-    scratch.buckets[1].instanceCount = 0;
-    scratch.buckets[2].instanceCount = 0;
+    resetScratchBuckets(scratch);
     return 0;
   }
 
@@ -178,14 +223,14 @@ export function packHeroLandmarksInto(
   const maxDistSq = maxDist * maxDist;
 
   // Wrap-safe integer cell grid around the full circumference C.
-  const cellsAround = Math.max(1, Math.round(C / HERO_LANDMARK_CELL_M));
+  const cellsAround = Math.max(1, roundPos(C / HERO_LANDMARK_CELL_M));
   const actualCellS = C / cellsAround;
   const seedU32 = ringSeedToU32(ring.seed);
   const isCylinder = ring.ends === 'caps';
   const maxAllowedH = isCylinder ? Math.max(40, ring.radiusM * 0.42) : Number.POSITIVE_INFINITY;
   const halfSafeW = W * 0.44;
 
-  const camAbsS = floorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
+  const camAbsS = detFloorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
   const camCellS = Math.floor(camAbsS / actualCellS);
   const camCellU = Math.floor(cam.u / HERO_LANDMARK_CELL_M);
   const radiusS = Math.min(Math.floor(cellsAround / 2), Math.ceil(maxDist / actualCellS) + 1);
@@ -209,8 +254,9 @@ export function packHeroLandmarksInto(
 
     for (let dsCell = -radiusS; dsCell <= radiusS && totalCount < maxVisible; dsCell++) {
       // Prevent double-visiting wrapped cells on small cylinders where 2*radiusS >= cellsAround.
-      if (cellsAround <= radiusS * 2 && dsCell === radiusS && cellsAround % 2 === 0) continue;
-      const cs = floorMod(camCellS + dsCell, cellsAround);
+      if (cellsAround <= radiusS * 2 && dsCell === radiusS && detRem(cellsAround, 2) === 0)
+        continue;
+      const cs = detFloorMod(camCellS + dsCell, cellsAround) | 0;
 
       // Sparse deterministic spawn probability (~24% candidate cells before ridge/water filter).
       const spawnU = hashToUnit(hashLandmarkCell(seedU32, cs, cu, 11));
@@ -218,13 +264,13 @@ export function packHeroLandmarksInto(
 
       const jx = hashToUnit(hashLandmarkCell(seedU32, cs, cu, 23));
       const jy = hashToUnit(hashLandmarkCell(seedU32, cs, cu, 37));
-      const worldS = floorMod((cs + 0.12 + jx * 0.76) * actualCellS, C);
+      const worldS = detFloorMod((cs + 0.12 + jx * 0.76) * actualCellS, C);
       const worldU = (cu + 0.12 + jy * 0.76) * HERO_LANDMARK_CELL_M;
       if (Math.abs(worldU) > halfSafeW) continue;
 
       const lTs0 = Math.floor(worldS / TILE_BASE_M);
       const lS = worldS - lTs0 * TILE_BASE_M;
-      const ds = deltaAlong(cam.ts0, cam.s, lTs0, lS, C);
+      const ds = detDeltaAlong(cam.ts0, cam.s, lTs0, lS, C);
       const du = worldU - cam.u;
       const horizSq = ds * ds + du * du;
       if (horizSq > maxDistSq) continue;
@@ -332,6 +378,165 @@ export function packHeroLandmarksInto(
     for (let k = 0; k < HERO_LANDMARK_INSTANCE_FLOATS; k++) {
       dst[dstOff + k] = tmp[srcOff + k] ?? 0;
     }
+  }
+
+  return totalCount;
+}
+
+/**
+ * Deterministically evaluates and packs up to `HERO_LANDMARK_MAX_VISIBLE` monumental landmarks
+ * within `drawDistanceM` (default 4.5 km) around `cam`, bucketed by archetype (`0..2`) for
+ * at most 3 instanced draw calls. Runs the `<= 4 KiB` zero-import WAT/WASM placement kernel when
+ * available and falls back cleanly to `packHeroLandmarksIntoTs` otherwise.
+ */
+export function packHeroLandmarksInto(
+  ring: RingSpec,
+  cam: RingPos,
+  camYaw: number,
+  fovRad: number,
+  drawDistanceM: number,
+  scratch: HeroLandmarkPackScratch,
+  groundSampler: GroundHeightSampler = syntheticHeightAt,
+): number {
+  const C = ring.circumferenceM;
+  const W = ring.widthM;
+  if (
+    !Number.isFinite(C) ||
+    C <= 0 ||
+    !Number.isFinite(W) ||
+    W <= 0 ||
+    !Number.isFinite(cam.ts0) ||
+    !Number.isFinite(cam.s) ||
+    !Number.isFinite(cam.u) ||
+    !Number.isFinite(cam.h)
+  ) {
+    resetScratchBuckets(scratch);
+    return 0;
+  }
+
+  const maxVisible = Math.min(
+    Math.floor(scratch.instances.length / HERO_LANDMARK_INSTANCE_FLOATS),
+    Math.floor(scratch.tempInstances.length / HERO_LANDMARK_INSTANCE_FLOATS),
+  );
+  if (maxVisible <= 0) {
+    resetScratchBuckets(scratch);
+    return 0;
+  }
+
+  const rt = getHeroLandmarksWasmRuntime();
+  if (rt === null || maxVisible > HERO_LANDMARKS_WASM_MAX_VISIBLE) {
+    return packHeroLandmarksIntoTs(
+      ring,
+      cam,
+      camYaw,
+      fovRad,
+      drawDistanceM,
+      scratch,
+      groundSampler,
+    );
+  }
+
+  const maxDist = Number.isFinite(drawDistanceM)
+    ? Math.max(200, Math.min(8_000, drawDistanceM))
+    : HERO_LANDMARK_DEFAULT_DRAW_DIST_M;
+  const fadeStart = maxDist * HERO_LANDMARK_FADE_FRAC;
+  const maxDistSq = maxDist * maxDist;
+  const seedU32 = ringSeedToU32(ring.seed);
+  const isCylinder = ring.ends === 'caps';
+  const maxAllowedH = isCylinder ? Math.max(40, ring.radiusM * 0.42) : Number.POSITIVE_INFINITY;
+  const cylScale = isCylinder ? 0.72 : 1.0;
+
+  const camAbsS = detFloorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
+  const safeYaw = Number.isFinite(camYaw) ? camYaw : 0;
+  const fwdS = Math.cos(safeYaw);
+  const fwdU = Math.sin(safeYaw);
+  const safeFov = Number.isFinite(fovRad) && fovRad > 0.1 && fovRad < Math.PI ? fovRad : 1.2;
+  const coneCos = Math.cos(Math.min(Math.PI * 0.85, safeFov * 0.85 + 0.35));
+
+  const candCount = rt.exports.collectHeroCandidates(
+    C,
+    W,
+    cam.ts0,
+    cam.s,
+    cam.u,
+    camAbsS,
+    maxDist,
+    fwdS,
+    fwdU,
+    coneCos,
+    seedU32,
+    HERO_LANDMARKS_WASM_MAX_CANDIDATES,
+  );
+  if (candCount < 0) {
+    return packHeroLandmarksIntoTs(
+      ring,
+      cam,
+      camYaw,
+      fovRad,
+      drawDistanceM,
+      scratch,
+      groundSampler,
+    );
+  }
+  if (candCount === 0) {
+    resetScratchBuckets(scratch);
+    return 0;
+  }
+
+  const candF64 = rt.candF64;
+  const heightsF64 = rt.heightsF64;
+  for (let i = 0; i < candCount; i++) {
+    const cOff = i * 7;
+    const hOff = i * 5;
+    const lTs0 = candF64[cOff + 2] ?? 0;
+    const lS = candF64[cOff + 3] ?? 0;
+    const worldU = candF64[cOff + 4] ?? 0;
+    const horizSq = candF64[cOff + 5] ?? 0;
+
+    const groundH = groundSampler(ring, lTs0, lS, worldU);
+    if (!Number.isFinite(groundH) || groundH <= 1.8 || groundH > maxAllowedH) {
+      heightsF64[hOff] = Number.NaN;
+      continue;
+    }
+    const dh = groundH - cam.h;
+    if (horizSq + dh * dh > maxDistSq) {
+      heightsF64[hOff] = Number.NaN;
+      continue;
+    }
+
+    heightsF64[hOff] = groundH;
+    heightsF64[hOff + 1] = groundSampler(ring, lTs0, lS + 32, worldU);
+    heightsF64[hOff + 2] = groundSampler(ring, lTs0, lS - 32, worldU);
+    heightsF64[hOff + 3] = groundSampler(ring, lTs0, lS, worldU + 32);
+    heightsF64[hOff + 4] = groundSampler(ring, lTs0, lS, worldU - 32);
+  }
+
+  const totalCount = rt.exports.packHeroCandidates(
+    candCount,
+    maxVisible,
+    cam.h,
+    maxDist,
+    fadeStart,
+    cylScale,
+    seedU32,
+  );
+
+  const hdr = rt.bucketsI32;
+  scratch.bucketCounts[0] = hdr[0] ?? 0;
+  scratch.bucketCounts[1] = hdr[1] ?? 0;
+  scratch.bucketCounts[2] = hdr[2] ?? 0;
+  scratch.buckets[0].firstInstance = hdr[3] ?? 0;
+  scratch.buckets[0].instanceCount = hdr[0] ?? 0;
+  scratch.buckets[1].firstInstance = hdr[4] ?? 0;
+  scratch.buckets[1].instanceCount = hdr[1] ?? 0;
+  scratch.buckets[2].firstInstance = hdr[5] ?? 0;
+  scratch.buckets[2].instanceCount = hdr[2] ?? 0;
+
+  const dst = scratch.instances;
+  const src = rt.outF32;
+  const floatCount = totalCount * HERO_LANDMARK_INSTANCE_FLOATS;
+  for (let i = 0; i < floatCount; i++) {
+    dst[i] = src[i] ?? 0;
   }
 
   return totalCount;
