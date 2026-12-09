@@ -6,6 +6,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   computeGalacticBandVisibility,
+  evaluateGalacticOpenSpaceMask,
   galacticBandOrientationFromSeed,
   packGalacticBandUniforms,
   shouldSkipGalacticBand,
@@ -350,7 +351,7 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
     expect(perFrameMs).toBeLessThan(0.5);
   });
 
-  it('enforces WGSL safety invariants (no pow, no fragment derivatives, reversed-Z sky plane)', () => {
+  it('enforces WGSL safety invariants (no pow, no fragment derivatives, reversed-Z sky plane, Option B end-cap occlusion)', () => {
     expect(GALACTIC_BAND_SHADER_WGSL).not.toContain('pow(');
     expect(GALACTIC_BAND_SHADER_WGSL).not.toContain('dpdx(');
     expect(GALACTIC_BAND_SHADER_WGSL).not.toContain('dpdy(');
@@ -358,6 +359,41 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
     expect(GALACTIC_BAND_SHADER_WGSL).toContain('vec4<f32>(ndc, 0.0, 1.0)');
     expect(GALACTIC_BAND_SHADER_WGSL).toContain('fn gbOpenSpaceMask(');
     expect(GALACTIC_BAND_SHADER_WGSL).toContain('fn gbCubeStarLayer(');
+    // Regression #2681: axial rays (a <= 1e-12) inside capped O'Neill cylinders must occlude before returning 1.0.
+    expect(GALACTIC_BAND_SHADER_WGSL).toContain(
+      'if (isCapped && abs(u0Norm) <= 1.0 && cCyl >= 0.0)',
+    );
+
+    const cappedInterior = {
+      rc: 0.99,
+      u0Norm: 0.1,
+      halfWOverR: 4.0,
+      rOverHalfW: 0.25,
+      cCyl: 1 - 0.99 * 0.99,
+      isCapped: true,
+      bandPairs: 3,
+      camSNorm: 0.0,
+    };
+    // Exact axial rays (+y / -y, a = 0) and near-axial rays (a <= 1e-12) must hit the solid end-cap (0.0).
+    expect(evaluateGalacticOpenSpaceMask([0, 1, 0], cappedInterior)).toBe(0);
+    expect(evaluateGalacticOpenSpaceMask([0, -1, 0], cappedInterior)).toBe(0);
+    expect(evaluateGalacticOpenSpaceMask([1e-7, 1, 0], cappedInterior)).toBe(0);
+    expect(evaluateGalacticOpenSpaceMask([0, 1, 1e-7], cappedInterior)).toBe(0);
+    // Boundary camera right on u0Norm = +/-1 looking into cap must also return 0.0.
+    expect(evaluateGalacticOpenSpaceMask([0.001, 1, 0], { ...cappedInterior, u0Norm: 1.0 })).toBe(
+      0,
+    );
+    // Open Ringworld (isCapped = false) and exterior deep-space camera (cCyl < 0) stay open (1.0).
+    expect(evaluateGalacticOpenSpaceMask([0, 1, 0], { ...cappedInterior, isCapped: false })).toBe(
+      1,
+    );
+    expect(evaluateGalacticOpenSpaceMask([0, 1, 0], { ...cappedInterior, cCyl: -0.25 })).toBe(1);
+    // Off-axis upward ray through a window strip (camSNorm = 0.08, opposite side sNorm = 0.58 => phase = 0.74) opens to deep space.
+    expect(
+      evaluateGalacticOpenSpaceMask([0, 0, 1], { ...cappedInterior, camSNorm: 0.08 }),
+    ).toBeGreaterThan(0.95);
+    // Same geometry looking straight into a land strip (camSNorm = 0.25, opposite sNorm = 0.75 => phase = 0.25) is opaque.
+    expect(evaluateGalacticOpenSpaceMask([0, 0, 1], { ...cappedInterior, camSNorm: 0.25 })).toBe(0);
   });
 
   it('coalesces into sharedColorPass, falls back to depthReadOnly standalone pass, and cancels stale async init', async () => {

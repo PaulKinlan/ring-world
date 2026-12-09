@@ -78,6 +78,8 @@ export interface AgentReasoningEntry {
   readonly text: string;
 }
 
+export type AgentHabitatStripStatus = 'continuous' | 'land' | 'window';
+
 export interface AgentExplorerSnapshot {
   readonly id: string;
   readonly presetId: AgentExplorerPresetId;
@@ -96,6 +98,10 @@ export interface AgentExplorerSnapshot {
   readonly status: AgentAutopilotStatus;
   readonly recoveryPhase: AgentRecoveryPhase;
   readonly targetLabel: string;
+  readonly intent: string;
+  readonly effectiveGravityG: number;
+  readonly stripStatus: AgentHabitatStripStatus;
+  readonly isCylinder: boolean;
   readonly reasoning: readonly AgentReasoningEntry[];
   readonly grid: AgentLocalGrid | null;
   readonly surroundings: AgentSurroundings | null;

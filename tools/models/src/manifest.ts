@@ -29,6 +29,7 @@ import {
 import { decodeModelGlb, encodeModelGlb } from './glb/glb.ts';
 import { bakeMasks } from './glb/masks.ts';
 import { buildLods } from './lod/index.ts';
+import { materialNameErrors } from './material-names.ts';
 
 /** Default per-kind LOD switch distances (metres), finest first. */
 export const DEFAULT_LOD_DISTANCES_M: Readonly<
@@ -278,6 +279,8 @@ function validateMaterialCount(
       `${id}: material id ${maxMatId} exceeds limit ${limit - 1} (maxMaterials=${limit}) for kind '${kind}'`,
     );
   }
+  const nameErrors = materialNameErrors(id, materials, maxMatId);
+  if (nameErrors.length > 0) throw new Error(nameErrors.join('\n'));
 }
 
 function validateDecodedAgainstLimits(
@@ -323,6 +326,7 @@ function validateDecodedAgainstLimits(
       `${label}: vertex material id ${maxMatId} exceeds limit ${limits.maxMaterials - 1} (maxMaterials=${limits.maxMaterials})`,
     );
   }
+  errors.push(...materialNameErrors(label, materials, maxMatId));
   return errors;
 }
 

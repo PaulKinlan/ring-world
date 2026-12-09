@@ -9,8 +9,10 @@ import type {
   HabitatBiomeKind,
   HabitatRingInput,
   MusicBloomKind,
+  PrecipitationKind,
   RingMusicProfile,
   RingMusicSeedInput,
+  StormFrontAudioHandle,
   TraversalAudioHandle,
   TraversalMode,
   TraversalSurface,
@@ -40,6 +42,12 @@ export const AUDIO_DIRECTOR_HABITAT_BASE_GAIN = 0.65;
 
 /** Default base gain for `traversal-audio` (6-surface footsteps, jump/land, glider/fly aero). */
 export const AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN = 0.72;
+
+/** Default base gain for `storm-audio` (precipitation beds & distance-delayed rolling thunder). */
+export const AUDIO_DIRECTOR_STORM_BASE_GAIN = 0.78;
+
+/** Minimum cooldown (ms) between automatic coupled-storm thunder claps. */
+export const AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS = 12_000;
 
 /** Reference wind speed (m/s) mapping to normalized `windIntensity = 1`. */
 export const WIND_INTENSITY_FULL_MPS = 24;
@@ -80,6 +88,16 @@ export interface AudioDirectorTraversalStatus {
   readonly verticalSpeedMps: number;
 }
 
+/** Live status snapshot for the `storm-audio` AudioWorklet bridge. */
+export interface AudioDirectorStormStatus {
+  readonly active: boolean;
+  readonly precipitation: PrecipitationKind;
+  readonly intensity: number;
+  readonly windSpeedMps: number;
+  readonly stormCellDistM: number;
+  readonly airDensity: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -95,6 +113,7 @@ export interface AudioDirectorStatus {
   readonly eclipse: number;
   readonly habitat: AudioDirectorHabitatStatus;
   readonly traversal: AudioDirectorTraversalStatus;
+  readonly storm: AudioDirectorStormStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -103,6 +122,7 @@ export interface AudioDirectorController {
   readonly music: AmbientMusicController;
   readonly habitat: HabitatAcousticsHandle | null;
   readonly traversal: TraversalAudioHandle | null;
+  readonly storm: StormFrontAudioHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -192,7 +212,108 @@ export function weatherDetailToStormIntensity(detail: Record<string, unknown>): 
   if (typeof detail.precipitation === 'number' && Number.isFinite(detail.precipitation)) {
     return clamp01(detail.precipitation);
   }
+  if (typeof detail.precipRate === 'number' && Number.isFinite(detail.precipRate)) {
+    return clamp01(detail.precipRate);
+  }
   return null;
+}
+
+/** Normalized storm-front sample extracted from `arcward:weather` or `arcward:weather-coupled`. */
+export interface StormWeatherSnapshot {
+  readonly precipitation: PrecipitationKind;
+  readonly intensity: number;
+  readonly windSpeedMps: number;
+  readonly stormCellDistM: number;
+  readonly stormAzRad: number | null;
+  readonly airDensity: number;
+}
+
+/**
+ * Extracts a sanitized `StormWeatherSnapshot` from either `WeatherHudSnapshot` (`arcward:weather`),
+ * `WeatherCoupledDetail` (`arcward:weather-coupled`), or minimal synthetic `{ windSpeedMps, severity }`
+ * payloads, enforcing strict vacuum airDensity caps from the active `RingSpec`.
+ */
+export function extractStormWeatherSample(
+  detail: Record<string, unknown>,
+  specAirDensity = 1,
+): StormWeatherSnapshot {
+  const sampleObj =
+    detail.sample && typeof detail.sample === 'object' && !Array.isArray(detail.sample)
+      ? (detail.sample as Record<string, unknown>)
+      : detail;
+
+  const rawKind =
+    typeof sampleObj.precipKind === 'string'
+      ? sampleObj.precipKind.toLowerCase()
+      : typeof sampleObj.precipitation === 'string'
+        ? sampleObj.precipitation.toLowerCase()
+        : '';
+
+  const isExplicitNone = rawKind === 'none' || rawKind === 'clear';
+  const precipitation: PrecipitationKind =
+    rawKind === 'snow' || rawKind === 'sleet'
+      ? 'snow'
+      : rawKind === 'dust' || rawKind === 'sand'
+        ? 'dust'
+        : 'rain';
+
+  let windSpeedMps = 0;
+  if (typeof sampleObj.windSpeedMps === 'number' && Number.isFinite(sampleObj.windSpeedMps)) {
+    windSpeedMps = Math.max(0, Math.min(60, sampleObj.windSpeedMps));
+  } else if (
+    typeof sampleObj.windS_mps === 'number' &&
+    Number.isFinite(sampleObj.windS_mps) &&
+    typeof sampleObj.windU_mps === 'number' &&
+    Number.isFinite(sampleObj.windU_mps)
+  ) {
+    windSpeedMps = Math.max(0, Math.min(60, Math.hypot(sampleObj.windS_mps, sampleObj.windU_mps)));
+  } else if (typeof detail.windSpeedMps === 'number' && Number.isFinite(detail.windSpeedMps)) {
+    windSpeedMps = Math.max(0, Math.min(60, detail.windSpeedMps));
+  }
+
+  let stormCellDistM = 50_000;
+  if (typeof sampleObj.stormCellDistM === 'number' && Number.isFinite(sampleObj.stormCellDistM)) {
+    stormCellDistM = Math.max(0, Math.min(50_000, sampleObj.stormCellDistM));
+  } else if (typeof detail.stormCellDistM === 'number' && Number.isFinite(detail.stormCellDistM)) {
+    stormCellDistM = Math.max(0, Math.min(50_000, detail.stormCellDistM));
+  }
+
+  const stormAzRad =
+    typeof sampleObj.stormAzRad === 'number' && Number.isFinite(sampleObj.stormAzRad)
+      ? sampleObj.stormAzRad
+      : typeof detail.stormAzRad === 'number' && Number.isFinite(detail.stormAzRad)
+        ? detail.stormAzRad
+        : null;
+
+  let intensity = 0;
+  if (isExplicitNone) {
+    intensity = 0;
+  } else if (typeof sampleObj.precipRate === 'number' && Number.isFinite(sampleObj.precipRate)) {
+    intensity = clamp01(sampleObj.precipRate);
+  } else if (typeof detail.precipRate === 'number' && Number.isFinite(detail.precipRate)) {
+    intensity = clamp01(detail.precipRate);
+  } else {
+    intensity = weatherDetailToStormIntensity(detail) ?? 0;
+  }
+
+  const safeSpecDensity = Number.isFinite(specAirDensity)
+    ? Math.max(0, Math.min(4, specAirDensity))
+    : 1;
+  const rawSampleDensity =
+    typeof sampleObj.airDensity === 'number' && Number.isFinite(sampleObj.airDensity)
+      ? Math.max(0, Math.min(4, sampleObj.airDensity))
+      : safeSpecDensity;
+  // Airless rings (spec density <= 0.01) always enforce strict 0.0000 vacuum silence.
+  const airDensity = safeSpecDensity <= 0.01 ? 0 : rawSampleDensity;
+
+  return {
+    precipitation,
+    intensity: airDensity <= 0.01 ? 0 : intensity,
+    windSpeedMps,
+    stormCellDistM,
+    stormAzRad,
+    airDensity,
+  };
 }
 
 /** Derives habitat micro-ambience biome weights from local terrain height & AGL altitude. */

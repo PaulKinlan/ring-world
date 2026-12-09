@@ -1,7 +1,7 @@
 // Unit and DOM lifecycle tests for `?flags=agent-explorer` — Live In-World AI Agent Explorer
 // Companion & Perception HUD (`engine.ts`, `lens.ts`, `boot.ts`, `flags/agent-explorer.ts`).
 import { deltaPosS, type RingPos, type RingSpec, type WorldAddress } from '@arcward/core';
-import { ringSpecFromSeed } from '@arcward/ringspec';
+import { cylinderPresets, ringSpecFromName, ringSpecFromSeed } from '@arcward/ringspec';
 import { AGENT_API_VERSION, type AgentLocalGrid } from '@arcward/sim';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -12,7 +12,12 @@ import {
   isSharedWorldPath,
   shouldToggleAgentExplorerKey,
 } from './boot.ts';
-import { createAgentExplorerEngine } from './engine.ts';
+import {
+  clampToOptionBLandStrip,
+  computeCompanionGravityG,
+  createAgentExplorerEngine,
+  isOptionBWindowStrip,
+} from './engine.ts';
 import { type PerceptionCanvas2DLike, renderPerceptionGridCanvas } from './lens.ts';
 import {
   AGENT_EXPLORER_HOTKEY_CODE,
@@ -667,5 +672,98 @@ describe('agent-explorer HUD boot, hotkeys, AG3 /w/ guard & lazy flag', () => {
     } finally {
       ctrl.stop();
     }
+  });
+
+  it("enforces O'Neill Option B window-strip safe ground pathing, airborne cavity glide, live intent/g(h) readout, and manual-input ride-along yield", () => {
+    const banded = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
+    const windowPos: RingPos = { ts0: 0, s: 4_500, u: 0, h: 10 };
+    expect(isOptionBWindowStrip(banded, windowPos)).toBe(true);
+    expect(isOptionBWindowStrip(banded, clampToOptionBLandStrip(windowPos, banded))).toBe(false);
+    expect(computeCompanionGravityG(banded, banded.radiusM * 0.5)).toBeCloseTo(0.5, 2);
+
+    const engine = createAgentExplorerEngine({ spec: banded, originPos: windowPos });
+
+    // Ground scout spawned over Window Strip #1 clamps safely onto Land Strip & never walks on glass.
+    const scout = engine.spawn('scout', windowPos);
+    if (!scout) throw new Error('expected scout snapshot');
+    expect(scout.isCylinder).toBe(true);
+    expect(scout.stripStatus).toBe('land');
+    expect(isOptionBWindowStrip(banded, scout.pos)).toBe(false);
+
+    // Push scout target toward player over window strip; ground steps must stay on land.
+    engine.setGoal(scout.id, 'follow', windowPos);
+    for (let i = 0; i < 20; i++) {
+      engine.step(0.15, windowPos);
+      const cur = engine.snapshots().find((s) => s.id === scout.id);
+      expect(cur?.stripStatus).toBe('land');
+      expect(cur ? isOptionBWindowStrip(banded, cur.pos) : true).toBe(false);
+    }
+
+    // Airborne glider over Window Strip #1 glides freely across the transparent cavity.
+    const glider = engine.spawn('glider', windowPos);
+    if (!glider) throw new Error('expected glider snapshot');
+    expect(glider.stripStatus).toBe('window');
+    expect(glider.intent).toBe('Gliding Across Cavity');
+    expect(glider.effectiveGravityG).toBeLessThan(1.0);
+
+    // Controller HUD: live aria-live intent readout, Follow Agent manual yields (WASD / pointer drag / Esc), and zero listener leaks.
+    const dom = makeFakeDom();
+    const fake = makeFakeApp(banded);
+    const ctrl = attachAgentExplorer(fake.app, {
+      doc: dom.doc,
+      win: dom.win,
+      pathname: '/r/island-three-banded',
+      autoStartLoop: false,
+      initialOpen: true,
+      engine,
+    });
+
+    try {
+      const findByClass = (node: FakeEl, cls: string): FakeEl | null => {
+        if (node.className === cls) return node;
+        for (const ch of node.children) {
+          const hit = findByClass(ch, cls);
+          if (hit) return hit;
+        }
+        return null;
+      };
+
+      // Select glider and check aria-live intent & g(h) telemetry inside the existing drawer.
+      ctrl.select(glider.id);
+      const intentEl = findByClass(dom.body, 'aw-ae-intent');
+      expect(intentEl).not.toBeNull();
+      expect(intentEl?.getAttribute('aria-live')).toBe('polite');
+      expect(intentEl?.textContent).toContain('Gliding Across Cavity');
+      expect(intentEl?.textContent).toContain('Cavity Window');
+
+      // Enable Follow Agent -> manual KeyW immediately yields control.
+      expect(ctrl.setRideAlong(glider.id)).toBe(true);
+      expect(ctrl.rideAlongId).toBe(glider.id);
+      dom.fireKey({ code: 'KeyW', key: 'w' });
+      expect(ctrl.rideAlongId).toBeNull();
+
+      // Re-enable Follow Agent -> pointer drag outside HUD immediately yields control.
+      expect(ctrl.setRideAlong(glider.id)).toBe(true);
+      for (const l of dom.winListeners.get('pointerdown') ?? []) {
+        l.fn({ target: dom.body, clientX: 100, clientY: 100 });
+      }
+      for (const l of dom.winListeners.get('pointermove') ?? []) {
+        l.fn({ target: dom.body, clientX: 112, clientY: 100 });
+      }
+      expect(ctrl.rideAlongId).toBeNull();
+
+      // Re-enable Follow Agent with drawer closed -> Escape releases ride-along cleanly.
+      ctrl.setOpen(false);
+      expect(ctrl.setRideAlong(glider.id)).toBe(true);
+      dom.fireKey({ key: 'Escape', code: 'Escape' });
+      expect(ctrl.rideAlongId).toBeNull();
+    } finally {
+      ctrl.stop();
+    }
+
+    expect(dom.winListeners.get('keydown') ?? []).toHaveLength(0);
+    expect(dom.winListeners.get('pointerdown') ?? []).toHaveLength(0);
+    expect(dom.winListeners.get('pointermove') ?? []).toHaveLength(0);
+    expect(dom.winListeners.get('pointerup') ?? []).toHaveLength(0);
   });
 });

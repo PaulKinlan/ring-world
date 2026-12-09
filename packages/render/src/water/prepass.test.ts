@@ -311,6 +311,26 @@ describe('WaterPass prepass scheduling and stride-2 mid-range mesh (#794)', () =
       pass.preparePrepass(mkHighCtx(4));
       expect(pass.hasPrepassWork).toBe(false);
 
+      // High-altitude flight > PREPASS_WATER_MAX_DIST_M directly above wet tiles skips prepass
+      // via 3D clearance while still rendering the water lit pass cleanly.
+      pass.clearTiles();
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'stormy-sea'),
+      );
+      litDraws.length = 0;
+      const mkOrbitCtx = (frameSeq: number): WaterFrameContext =>
+        ({
+          ...mkCtx(frameSeq),
+          origin: { absS: 32, u: 32, h: 1950 },
+          view: { ts0: 0, s: 32, u: 32, h: 1950, yaw: 0, pitch: -1.45, fovRad: 1.0 },
+          passes: [reflPass],
+        }) as unknown as WaterFrameContext;
+      pass.preparePrepass(mkOrbitCtx(5));
+      expect(pass.hasPrepassWork).toBe(false);
+      pass.encode(mkOrbitCtx(5));
+      expect(litDraws).toHaveLength(1);
+      expect(litDraws[0]?.instanceCount).toBe(1);
+
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();

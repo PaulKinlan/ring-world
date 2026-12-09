@@ -27,7 +27,7 @@ function relativeLuminance(r: number, g: number, b: number): number {
     const s = v / 255;
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   });
-  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.722 * (ch[2] ?? 0);
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
 }
 
 function contrastRatio(
@@ -136,10 +136,14 @@ describe('living-explore v3 browser UI', () => {
       'debug',
     ]);
 
-    const sunShaftsSwitch = document.querySelector<HTMLButtonElement>(
-      'button[data-flag="sun-shafts"]',
+    // Verify real wired bundle flag is ON while unwired placebo flags are NOT rendered and Debug switch is OFF.
+    const weatherSwitch = document.querySelector<HTMLButtonElement>(
+      'button[data-flag="weather-coupled"]',
     );
-    expect(sunShaftsSwitch?.getAttribute('aria-checked')).toBe('true');
+    expect(weatherSwitch?.getAttribute('aria-checked')).toBe('true');
+    for (const unwired of ['arch-optics', 'sun-shafts', 'shore-glow', 'hero-landmarks']) {
+      expect(document.querySelector(`button[data-flag="${unwired}"]`)).toBeNull();
+    }
 
     const notableSwitch = document.querySelector<HTMLButtonElement>(
       `button[data-flag="${DEBUG_NOTABLE_FEATURES_FLAG}"]`,
@@ -178,13 +182,27 @@ describe('living-explore v3 browser UI', () => {
       }
     }
 
-    // #3293 polish: capture-phase Escape yields to an open <dialog open> above the drawer.
+    // #3293 / #2707 polish: capture-phase Escape yields to open <dialog open>, [aria-modal="true"], and Clean View.
     const dlg = document.createElement('dialog');
     dlg.setAttribute('open', '');
     document.body.appendChild(dlg);
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
     expect(activeCtrl.open).toBe(true);
     dlg.remove();
+
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('role', 'alertdialog');
+    ariaModal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(ariaModal);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.open).toBe(true);
+    ariaModal.remove();
+
+    document.documentElement.classList.add('aw-clean');
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.open).toBe(true);
+    expect(document.activeElement).not.toBe(trigger);
+    document.documentElement.classList.remove('aw-clean');
 
     // Once no modal dialog is open, capture-phase Escape closes drawer even with bubble blocker.
     const bubbleBlocker = (ev: KeyboardEvent) => ev.preventDefault();

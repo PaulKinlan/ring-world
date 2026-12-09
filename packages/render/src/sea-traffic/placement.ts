@@ -6,7 +6,7 @@
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
-import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 export const SEA_TRAFFIC_FLAG = 'sea-traffic';
 /** Runs after water (280), strictly before shore-glow (290), habitat-lights (292) & atmosphere (300). */
@@ -152,7 +152,7 @@ export function packSeaTrafficInto(
   drawDistanceM: number,
   cruiseTimeS: number,
   scratch: SeaTrafficPackScratch,
-  groundSampler: SeaTrafficGroundSampler = syntheticHeightAt,
+  groundSampler: SeaTrafficGroundSampler = syntheticHeightRaw,
 ): number {
   const C = ring.circumferenceM;
   const W = ring.widthM;
@@ -234,10 +234,10 @@ export function packSeaTrafficInto(
       const centerH = groundSampler(ring, cTs0, cS, centerU);
       if (!Number.isFinite(centerH) || centerH >= -1.2) continue;
       if (
-        groundSampler(ring, cTs0, cS + 48, centerU) >= -0.5 ||
-        groundSampler(ring, cTs0, cS - 48, centerU) >= -0.5 ||
-        groundSampler(ring, cTs0, cS, centerU + 48) >= -0.5 ||
-        groundSampler(ring, cTs0, cS, centerU - 48) >= -0.5
+        !(groundSampler(ring, cTs0, cS + 48, centerU) < -0.5) ||
+        !(groundSampler(ring, cTs0, cS - 48, centerU) < -0.5) ||
+        !(groundSampler(ring, cTs0, cS, centerU + 48) < -0.5) ||
+        !(groundSampler(ring, cTs0, cS, centerU - 48) < -0.5)
       ) {
         continue;
       }

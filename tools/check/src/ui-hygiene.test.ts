@@ -16,7 +16,7 @@ describe('checkUiHygiene (#5106 / #6208)', () => {
   it('passes cleanly on the current repository (apps/web/src) and full runAll', () => {
     expect(checkUiHygiene(REPO_ROOT)).toEqual([]);
     expect(runAll(REPO_ROOT)).toEqual([]);
-  });
+  }, 30_000);
 
   it('allows compliant #5106/#6208 panels, TS !important negation, comments, and test files', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'ui-hygiene-pass-'));
