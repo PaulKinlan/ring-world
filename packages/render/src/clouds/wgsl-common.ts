@@ -60,8 +60,13 @@ export interface ArchCloudSample {
 
 /** Float64 Euclidean remainder in `[0, period)` for safe wrapping of great-ring coordinates. */
 export function wrapPeriod(valueM: number, periodM: number): number {
+  if (!Number.isFinite(valueM) || !Number.isFinite(periodM) || periodM <= 0) return 0;
   const r = valueM % periodM;
-  return r < 0 ? r + periodM : r;
+  if (r < 0) {
+    const wrapped = r + periodM;
+    return wrapped >= periodM ? 0 : wrapped;
+  }
+  return r === 0 ? 0 : r;
 }
 
 /** Derives a compact 32-bit unsigned weather seed from a RingSpec bigint seed. */
@@ -176,19 +181,24 @@ export function archCloudAt(
   skyTint: readonly [number, number, number],
 ): ArchCloudSample {
   const w = weatherAtStandIn(worldSM, worldUM, windOffsetSM, windOffsetUM, baseCoverage, seed);
-  const cover = clamp01(
-    smoothstep(0.18, 0.88, w.coverage) * Math.min(Math.max(densityDial, 0), 1.5) * 0.88,
-  );
+  const safeDensity = Number.isFinite(densityDial) ? Math.min(Math.max(densityDial, 0), 1.5) : 0;
+  const cover = clamp01(smoothstep(0.18, 0.88, w.coverage) * safeDensity * 0.88);
   const lit = clamp01(sunDotUp) * clamp01(sunVisible);
   const bright = 0.68 + 0.32 * w.cloudType;
   const amb = 0.08 + 0.14 * clamp01(sunDotUp * 0.5 + 0.5) * (0.25 + 0.75 * clamp01(sunVisible));
   const night = 0.008;
+  const s0 = Number.isFinite(starColor[0]) ? Math.max(0, starColor[0]) : 0;
+  const s1 = Number.isFinite(starColor[1]) ? Math.max(0, starColor[1]) : 0;
+  const s2 = Number.isFinite(starColor[2]) ? Math.max(0, starColor[2]) : 0;
+  const k0 = Number.isFinite(skyTint[0]) ? Math.max(0, skyTint[0]) : 0;
+  const k1 = Number.isFinite(skyTint[1]) ? Math.max(0, skyTint[1]) : 0;
+  const k2 = Number.isFinite(skyTint[2]) ? Math.max(0, skyTint[2]) : 0;
   return {
     cover,
     color: [
-      starColor[0] * lit * bright * 0.95 + skyTint[0] * (amb + night),
-      starColor[1] * lit * bright * 0.95 + skyTint[1] * (amb + night),
-      starColor[2] * lit * bright * 0.95 + skyTint[2] * (amb + night),
+      s0 * lit * bright * 0.95 + k0 * (amb + night),
+      s1 * lit * bright * 0.95 + k1 * (amb + night),
+      s2 * lit * bright * 0.95 + k2 * (amb + night),
     ],
   };
 }
