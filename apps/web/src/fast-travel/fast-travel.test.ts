@@ -8,12 +8,19 @@ import { placeFromAddress } from '../world.ts';
 import { attachFastTravel } from './boot.ts';
 import {
   addFastTravelBookmark,
+  applyArrivalProfile,
   buildBookmarkShareUrl,
+  buildOneillLandStripShortcuts,
   computeSwoopPose,
+  FAST_TRAVEL_ARRIVAL_PROFILES,
+  FAST_TRAVEL_MAX_HISTORY,
   FAST_TRAVEL_STORAGE_KEY,
+  guardOneillWarpTarget,
   isWindowStripAt,
   loadFastTravelBookmarks,
+  pushWarpHistory,
   removeFastTravelBookmark,
+  resolveOptionBStripCount,
   saveFastTravelBookmarks,
   scanScenicDestinations,
   shouldToggleFastTravelKey,
@@ -707,5 +714,167 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     ctrl.stop();
     expect(dialogNode?.listeners.get('close')?.size ?? 0).toBe(0);
     expect(winKeyListeners.size).toBe(0);
+  });
+
+  it('supports Fast Travel v2 Arrival Profiles, Option B Window-Strip Guard & Land Strip 1/2/3 shortcuts, and Session Warp History (#3905)', async () => {
+    const openSpec = makeSpec();
+    const oneillEven = makeSpec({
+      name: 'island-three-banded',
+      generator: 'oneill-banded-v1',
+      radiusM: 3_259,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps',
+      bands: 6,
+      rimWallHeightM: 0,
+    });
+    const oneillOdd = makeSpec({ ...oneillEven, bands: 3 });
+
+    // 1. Both even (bands: 6) and odd (bands: 3) normalize to 6 alternating 3L+3W strips.
+    expect(resolveOptionBStripCount(openSpec)).toBe(0);
+    expect(resolveOptionBStripCount(oneillEven)).toBe(6);
+    expect(resolveOptionBStripCount(oneillOdd)).toBe(6);
+
+    // 2. Arrival Altitude Profiles: Ground Walk, Low Cruise 180 m, High Soar 750 m, Vista 1,800 m.
+    expect(FAST_TRAVEL_ARRIVAL_PROFILES.map((p) => p.id)).toEqual([
+      'walk',
+      'low-cruise',
+      'high-soar',
+      'vista',
+    ]);
+    const basePose = {
+      pos: { ts0: 10, s: 0, u: 0, h: 42 },
+      look: [0, 0] as const,
+      mode: 'walk' as const,
+    };
+    const lowCruise = applyArrivalProfile(basePose, 'low-cruise', openSpec, 40);
+    expect(lowCruise.mode).toBe('fly');
+    expect(lowCruise.pos.h).toBe(220);
+
+    const highSoar = applyArrivalProfile(basePose, 'high-soar', openSpec, 40);
+    expect(highSoar.mode).toBe('fly');
+    expect(highSoar.pos.h).toBe(790);
+
+    // Vista 1,800 m clamps safely below 0.85 * R inside closed O'Neill cylinders.
+    const compactCylinder = { ...oneillEven, radiusM: 1_000 };
+    const cylVista = applyArrivalProfile(basePose, 'vista', compactCylinder, 40);
+    expect(cylVista.mode).toBe('fly');
+    expect(cylVista.pos.h).toBeLessThanOrEqual(850);
+
+    // Ground Walk over open water automatically promotes to safe fly clearance.
+    const overWater = applyArrivalProfile(basePose, 'walk', openSpec, -8);
+    expect(overWater.mode).toBe('fly');
+    expect(overWater.pos.h).toBeGreaterThanOrEqual(48);
+
+    // 3. O'Neill Option B Window-Strip Guard nudges glass-strip targets safely onto nearest Land Strip.
+    const windowAbsS = oneillEven.circumferenceM * (0.72 / 3);
+    const windowTarget = {
+      pos: { ts0: Math.floor(windowAbsS / 64), s: windowAbsS % 64, u: 200, h: 40 },
+      look: [0, 0] as const,
+      mode: 'walk' as const,
+    };
+    const guardedEven = guardOneillWarpTarget(windowTarget, oneillEven, () => 28);
+    expect(guardedEven.nudgedFromWindow).toBe(true);
+    expect(guardedEven.totalLandStrips).toBe(3);
+    expect(isWindowStripAt(oneillEven, absS(guardedEven.pose.pos))).toBe(false);
+
+    const guardedOdd = guardOneillWarpTarget(windowTarget, oneillOdd, () => 28);
+    expect(guardedOdd.nudgedFromWindow).toBe(true);
+    expect(guardedOdd.totalLandStrips).toBe(3);
+    expect(isWindowStripAt(oneillOdd, absS(guardedOdd.pose.pos))).toBe(false);
+
+    // 4. Quick Land Strip 1/3, 2/3, 3/3 shortcuts on Option B cylinders (none on open rings).
+    expect(buildOneillLandStripShortcuts(openSpec, basePose.pos, () => 20)).toEqual([]);
+    const strips = buildOneillLandStripShortcuts(oneillEven, basePose.pos, () => 30);
+    expect(strips.map((s) => s.label)).toEqual([
+      'Land Strip 1/3',
+      'Land Strip 2/3',
+      'Land Strip 3/3',
+    ]);
+    for (const s of strips) {
+      expect(isWindowStripAt(oneillEven, absS(s.pos))).toBe(false);
+    }
+
+    // 5. Session Warp History caps at 6 newest-first and dedupes near-identical stops.
+    let hist = pushWarpHistory([], 'Start', basePose, openSpec.circumferenceM, 1);
+    hist = pushWarpHistory(hist, 'Duplicate', basePose, openSpec.circumferenceM, 2);
+    expect(hist).toHaveLength(1);
+    for (let i = 1; i <= 8; i++) {
+      hist = pushWarpHistory(
+        hist,
+        `Stop ${i}`,
+        { pos: { ts0: i * 10, s: 0, u: 0, h: 50 }, look: [0, 0], mode: 'fly' },
+        openSpec.circumferenceM,
+        100 + i,
+      );
+    }
+    expect(hist).toHaveLength(FAST_TRAVEL_MAX_HISTORY);
+    expect(hist[0]?.label).toBe('Stop 8');
+
+    // 6. Controller integration: arrivalProfile, window-strip nudge, warpBack, and copyCurrentCoords.
+    const simSent: Array<Record<string, unknown>> = [];
+    const copied: string[] = [];
+    let currentPose = {
+      pos: { ts0: 26, s: 44, u: 0, h: 32 },
+      look: [0, 0] as const,
+      timeS: 0,
+      mode: 'walk' as 'walk' | 'fly',
+    };
+    const app = {
+      spec: oneillEven,
+      address: { ring: oneillEven.name, overrides: {}, flags: [FAST_TRAVEL_FLAG] },
+      flags: [FAST_TRAVEL_FLAG],
+      sim: {
+        send: (msg: Record<string, unknown>) => {
+          simSent.push(msg);
+          if (msg.type === 'teleport' && msg.pos) {
+            currentPose = {
+              ...currentPose,
+              pos: msg.pos as typeof currentPose.pos,
+            };
+          }
+          if (msg.type === 'setMode' && (msg.mode === 'fly' || msg.mode === 'walk')) {
+            currentPose = { ...currentPose, mode: msg.mode };
+          }
+        },
+        on: () => () => {},
+      },
+      readCurrentView: () => currentPose,
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachFastTravel(app, {
+      doc: undefined,
+      win: { location: { pathname: '/r/island-three-banded' } } as unknown as Window,
+      storage: makeMemoryStorage(),
+      reducedMotion: true,
+      sampleHeightM: () => 25,
+      copyText: (txt) => {
+        copied.push(txt);
+      },
+    });
+
+    await ctrl.refreshDestinations();
+    expect(ctrl.stripShortcuts).toHaveLength(3);
+
+    ctrl.setArrivalProfile('high-soar');
+    expect(ctrl.arrivalProfile).toBe('high-soar');
+    ctrl.warpTo(windowTarget, 'Window Probe');
+    expect(ctrl.history).toHaveLength(1);
+    const lastTeleport = [...simSent].reverse().find((m) => m.type === 'teleport');
+    const landedPos = lastTeleport?.pos as { ts0: number; s: number; u: number; h: number };
+    expect(isWindowStripAt(oneillEven, absS(landedPos))).toBe(false);
+    expect(landedPos.h).toBe(775); // 25 m ground + 750 m High Soar
+
+    // Back returns to departure pose and pops history
+    expect(ctrl.warpBack()).toBe(true);
+    expect(ctrl.history).toHaveLength(0);
+    expect(ctrl.warpBack()).toBe(false);
+
+    ctrl.copyCurrentCoords();
+    expect(copied.length).toBe(1);
+    expect(copied[0]).toContain('/r/island-three-banded/');
+
+    ctrl.stop();
   });
 });

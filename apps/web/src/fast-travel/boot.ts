@@ -12,16 +12,24 @@ import {
   shouldHandlePanelEscape,
 } from '../keyboard-guards.ts';
 import {
+  type ArrivalProfileId,
   addFastTravelBookmark,
+  applyArrivalProfile,
   buildBookmarkShareUrl,
+  buildOneillLandStripShortcuts,
   computeSwoopPose,
+  FAST_TRAVEL_ARRIVAL_PROFILES,
   FAST_TRAVEL_SWOOP_DURATION_MS,
   type FastTravelBookmark,
+  type FastTravelHistoryEntry,
   type FastTravelMode,
   type FastTravelPose,
   formatDistanceM,
+  getArrivalProfile,
+  guardOneillWarpTarget,
   type HeightSampler,
   loadFastTravelBookmarks,
+  pushWarpHistory,
   removeFastTravelBookmark,
   type ScenicDestination,
   saveFastTravelBookmarks,
@@ -32,15 +40,26 @@ import {
 const STYLE_ID = 'aw-fast-travel-styles';
 const styleRefCounts = new WeakMap<Document, number>();
 
+export interface FastTravelWarpOptions {
+  readonly applyProfile?: boolean;
+  readonly recordHistory?: boolean;
+}
+
 export interface FastTravelController {
   readonly open: boolean;
   readonly swooping: boolean;
+  readonly arrivalProfile: ArrivalProfileId;
   readonly destinations: readonly ScenicDestination[];
+  readonly stripShortcuts: readonly ScenicDestination[];
+  readonly history: readonly FastTravelHistoryEntry[];
   readonly bookmarks: readonly FastTravelBookmark[];
   setOpen(next: boolean): void;
+  setArrivalProfile(profile: ArrivalProfileId): void;
   refreshDestinations(): Promise<readonly ScenicDestination[]>;
-  warpTo(target: FastTravelPose, label?: string): void;
+  warpTo(target: FastTravelPose, label?: string, opts?: FastTravelWarpOptions): void;
+  warpBack(): boolean;
   cancelWarp(): void;
+  copyCurrentCoords(): void;
   saveCurrentBookmark(name?: string): FastTravelBookmark | null;
   deleteBookmark(id: string): void;
   stop(): void;
@@ -202,6 +221,23 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   border-color: rgba(248, 113, 113, 0.55);
   color: #fecaca;
 }
+.aw-ft-btn[aria-pressed="true"] {
+  background: rgba(14, 116, 144, 0.84);
+  border-color: #7ee7ff;
+  color: #ffffff;
+}
+.aw-ft-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.aw-ft-section[hidden] {
+  display: none;
+}
+.aw-ft-profiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .aw-ft-form {
   display: flex;
   gap: 8px;
@@ -287,7 +323,8 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   .aw-ft-status {
     color: CanvasText;
   }
-  .aw-ft-btn-primary {
+  .aw-ft-btn-primary,
+  .aw-ft-btn[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -383,7 +420,11 @@ export function attachFastTravel(
   let open = false;
   let swooping = false;
   let swoopRafId: number | null = null;
+  let arrivalProfile: ArrivalProfileId = 'walk';
   let destinations: readonly ScenicDestination[] = [];
+  let stripShortcuts: readonly ScenicDestination[] = [];
+  let history: readonly FastTravelHistoryEntry[] = [];
+  let lastArrivalLabel = 'Starting Spot';
   let bookmarks: readonly FastTravelBookmark[] = loadFastTravelBookmarks(
     storage,
     ringBookmarkKey(app?.spec),
@@ -441,12 +482,18 @@ export function attachFastTravel(
   let hostEl: HTMLDivElement | null = null;
   let pillBtn: HTMLButtonElement | null = null;
   let dialogEl: HTMLDialogElement | null = null;
+  let backBtn: HTMLButtonElement | null = null;
+  let stripSectionEl: HTMLDivElement | null = null;
+  let stripGrid: HTMLDivElement | null = null;
   let scenicGrid: HTMLDivElement | null = null;
+  let historySectionEl: HTMLDivElement | null = null;
+  let historyList: HTMLDivElement | null = null;
   let bookmarkList: HTMLDivElement | null = null;
   let nameInput: HTMLInputElement | null = null;
   let statusEl: HTMLParagraphElement | null = null;
   let progressEl: HTMLDivElement | null = null;
   let progressTextEl: HTMLSpanElement | null = null;
+  const arrivalButtons = new Map<ArrivalProfileId, HTMLButtonElement>();
 
   const setStatus = (msg: string): void => {
     if (statusEl) statusEl.textContent = msg;
@@ -478,16 +525,176 @@ export function attachFastTravel(
     lastViewPose = pose;
   };
 
-  const warpTo = (target: FastTravelPose, label = 'destination'): void => {
+  const copyPoseLink = (
+    pose: Pick<FastTravelPose, 'pos' | 'mode' | 'look'>,
+    label: string,
+  ): void => {
+    const spec = app?.spec;
+    const C = spec?.circumferenceM ?? 262_144;
+    const pathname = win?.location?.pathname ?? '/r/amber-hollow';
+    const ringName = spec?.name ?? app?.address?.ring ?? 'amber-hollow';
+    const url = buildBookmarkShareUrl(pathname, ringName, pose, spec ?? C, {
+      overrides: app?.address?.overrides,
+      flags: app?.address?.flags,
+      gen: app?.address?.gen,
+    });
+    const copyFn =
+      opts.copyText ??
+      (async (txt: string) => {
+        await globalThis.navigator?.clipboard?.writeText(txt);
+      });
+    void Promise.resolve(copyFn(url)).then(
+      () => setStatus(`Copied link for "${label}": ${url}`),
+      () => setStatus(`Share path for "${label}": ${url}`),
+    );
+  };
+
+  const copyCurrentCoords = (): void => {
+    if (stopped) return;
+    copyPoseLink(readOriginPose(), 'current coordinates');
+  };
+
+  const syncArrivalButtons = (): void => {
+    for (const [id, btn] of arrivalButtons) {
+      btn.setAttribute('aria-pressed', id === arrivalProfile ? 'true' : 'false');
+    }
+  };
+
+  const setArrivalProfile = (profile: ArrivalProfileId): void => {
+    if (stopped) return;
+    arrivalProfile = profile;
+    syncArrivalButtons();
+    const meta = getArrivalProfile(profile);
+    setStatus(`Arrival altitude set to ${meta.label}.`);
+  };
+
+  const renderStripShortcuts = (): void => {
+    if (!stripSectionEl || !stripGrid || !doc) return;
+    while (stripGrid.firstChild) stripGrid.removeChild(stripGrid.firstChild);
+    if (stripShortcuts.length === 0) {
+      stripSectionEl.hidden = true;
+      return;
+    }
+    stripSectionEl.hidden = false;
+    for (const dest of stripShortcuts) {
+      const card = doc.createElement('div');
+      card.className = 'aw-ft-card';
+      card.dataset.kind = dest.kind;
+
+      const info = doc.createElement('div');
+      const lbl = doc.createElement('div');
+      lbl.className = 'aw-ft-card-label';
+      lbl.textContent = dest.label;
+      const meta = doc.createElement('div');
+      meta.className = 'aw-ft-card-meta';
+      meta.textContent = dest.subtitle;
+      info.append(lbl, meta);
+
+      const actions = doc.createElement('div');
+      actions.className = 'aw-ft-row';
+      const goBtn = doc.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'aw-ft-btn aw-ft-btn-primary';
+      goBtn.textContent = 'Warp';
+      goBtn.addEventListener('click', () => {
+        warpTo({ pos: dest.pos, look: dest.look, mode: dest.mode }, dest.label, {
+          applyProfile: true,
+        });
+      });
+      actions.appendChild(goBtn);
+
+      card.append(info, actions);
+      stripGrid.appendChild(card);
+    }
+  };
+
+  const renderHistory = (): void => {
+    if (backBtn) {
+      backBtn.disabled = history.length === 0;
+    }
+    if (!historySectionEl || !historyList || !doc) return;
+    while (historyList.firstChild) historyList.removeChild(historyList.firstChild);
+    if (history.length === 0) {
+      historySectionEl.hidden = true;
+      return;
+    }
+    historySectionEl.hidden = false;
+    for (const entry of history) {
+      const row = doc.createElement('div');
+      row.className = 'aw-ft-bm';
+      row.dataset.historyId = entry.id;
+
+      const info = doc.createElement('div');
+      const title = doc.createElement('div');
+      title.className = 'aw-ft-card-label';
+      title.textContent = entry.label;
+      const meta = doc.createElement('div');
+      meta.className = 'aw-ft-card-meta';
+      meta.textContent = `${Math.round(entry.pos.h)} m alt · ${entry.mode}`;
+      info.append(title, meta);
+
+      const btns = doc.createElement('div');
+      btns.className = 'aw-ft-row';
+
+      const returnBtn = doc.createElement('button');
+      returnBtn.type = 'button';
+      returnBtn.className = 'aw-ft-btn aw-ft-btn-primary';
+      returnBtn.textContent = 'Return';
+      returnBtn.addEventListener('click', () => {
+        warpTo({ pos: entry.pos, look: entry.look, mode: entry.mode }, entry.label, {
+          applyProfile: false,
+          recordHistory: true,
+        });
+      });
+
+      const copyBtn = doc.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'aw-ft-btn';
+      copyBtn.textContent = 'Copy Link';
+      copyBtn.addEventListener('click', () => {
+        copyPoseLink(entry, entry.label);
+      });
+
+      btns.append(returnBtn, copyBtn);
+      row.append(info, btns);
+      historyList.appendChild(row);
+    }
+  };
+
+  const warpTo = (
+    target: FastTravelPose,
+    label = 'destination',
+    warpOpts: FastTravelWarpOptions = {},
+  ): void => {
     if (stopped || !app?.spec) return;
     cancelWarp();
     const spec = app.spec;
     const from = readOriginPose();
+    const sampler = cachedSampler ?? (() => 0);
+
+    if (warpOpts.recordHistory !== false) {
+      history = pushWarpHistory(history, lastArrivalLabel, from, spec.circumferenceM, nowMs());
+      renderHistory();
+    }
+
+    const guarded = guardOneillWarpTarget(target, spec, sampler);
+    const shouldApplyProfile = warpOpts.applyProfile === true || arrivalProfile !== 'walk';
+    const finalTarget = shouldApplyProfile
+      ? applyArrivalProfile(guarded.pose, arrivalProfile, spec, guarded.groundH, true)
+      : guarded.pose;
+
+    const nudgeNote = guarded.nudgedFromWindow
+      ? ` (nudged from glass Window Strip onto Land Strip ${guarded.stripNumber}/${guarded.totalLandStrips})`
+      : '';
+    lastArrivalLabel = label;
+
     const instant = isReducedMotion() || swoopDurationMs <= 0 || !win?.requestAnimationFrame;
 
     if (instant) {
-      applySimPose(target, true);
-      setStatus(`Arrived at ${label} (${target.mode}).`);
+      applySimPose(finalTarget, true);
+      setStatus(
+        `Arrived at ${label} (${finalTarget.mode}, ${Math.round(finalTarget.pos.h)} m)${nudgeNote}.`,
+      );
       setOpen(false);
       return;
     }
@@ -499,29 +706,43 @@ export function attachFastTravel(
       progressTextEl.textContent = `Warping to ${label}...`;
       progressEl.hidden = false;
     }
-    setStatus(`Swooping to ${label}...`);
+    setStatus(`Swooping to ${label}${nudgeNote}...`);
     setOpen(false);
 
-    const sampler = cachedSampler ?? (() => 0);
     const step = () => {
       if (stopped || !swooping) return;
       const elapsed = Math.max(0, nowMs() - startMs);
       const t01 = Math.min(1, elapsed / swoopDurationMs);
-      const approxPos = computeSwoopPose(from, target, t01, spec, 0, false).pos;
+      const approxPos = computeSwoopPose(from, finalTarget, t01, spec, 0, false).pos;
       const groundH = sampler(approxPos.ts0, approxPos.s, approxPos.u);
-      const pose = computeSwoopPose(from, target, t01, spec, groundH, false);
+      const pose = computeSwoopPose(from, finalTarget, t01, spec, groundH, false);
       if (t01 >= 1) {
         swooping = false;
         swoopRafId = null;
         if (progressEl) progressEl.hidden = true;
-        applySimPose(target, true);
-        setStatus(`Arrived at ${label} (${target.mode}).`);
+        applySimPose(finalTarget, true);
+        setStatus(
+          `Arrived at ${label} (${finalTarget.mode}, ${Math.round(finalTarget.pos.h)} m)${nudgeNote}.`,
+        );
         return;
       }
       applySimPose(pose, false);
       swoopRafId = win.requestAnimationFrame(step);
     };
     swoopRafId = win.requestAnimationFrame(step);
+  };
+
+  const warpBack = (): boolean => {
+    if (stopped || history.length === 0) return false;
+    const [prev, ...rest] = history;
+    if (!prev) return false;
+    history = rest;
+    renderHistory();
+    warpTo({ pos: prev.pos, look: prev.look, mode: prev.mode }, prev.label, {
+      applyProfile: false,
+      recordHistory: false,
+    });
+    return true;
   };
 
   const renderDestinations = (): void => {
@@ -555,7 +776,9 @@ export function attachFastTravel(
       goBtn.className = 'aw-ft-btn aw-ft-btn-primary';
       goBtn.textContent = dest.mode === 'fly' ? 'Warp (Fly)' : 'Warp';
       goBtn.addEventListener('click', () => {
-        warpTo({ pos: dest.pos, look: dest.look, mode: dest.mode }, dest.label);
+        warpTo({ pos: dest.pos, look: dest.look, mode: dest.mode }, dest.label, {
+          applyProfile: dest.kind !== 'axial-core',
+        });
       });
       actions.appendChild(goBtn);
 
@@ -646,6 +869,8 @@ export function attachFastTravel(
     const sampler = await resolveHeightSampler(spec);
     if (stopped) return [];
     destinations = scanScenicDestinations(spec, origin, sampler);
+    stripShortcuts = buildOneillLandStripShortcuts(spec, origin, sampler);
+    renderStripShortcuts();
     renderDestinations();
     setStatus(
       `Found ${destinations.length} scenic waypoints (${formatDistanceM(destinations[0]?.distanceM ?? 0)} nearest).`,
@@ -852,6 +1077,23 @@ export function attachFastTravel(
 
     const headRight = doc.createElement('div');
     headRight.className = 'aw-ft-row';
+    const backActionBtn = doc.createElement('button');
+    backActionBtn.type = 'button';
+    backActionBtn.className = 'aw-ft-btn';
+    backActionBtn.dataset.action = 'warp-back';
+    backActionBtn.textContent = 'Back';
+    backActionBtn.disabled = true;
+    backActionBtn.addEventListener('click', () => {
+      warpBack();
+    });
+    const copyCoordsBtn = doc.createElement('button');
+    copyCoordsBtn.type = 'button';
+    copyCoordsBtn.className = 'aw-ft-btn';
+    copyCoordsBtn.dataset.action = 'copy-coords';
+    copyCoordsBtn.textContent = 'Copy Coords';
+    copyCoordsBtn.addEventListener('click', () => {
+      copyCurrentCoords();
+    });
     const rescanBtn = doc.createElement('button');
     rescanBtn.type = 'button';
     rescanBtn.className = 'aw-ft-btn';
@@ -864,14 +1106,55 @@ export function attachFastTravel(
     closeBtn.className = 'aw-ft-btn';
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => setOpen(false));
-    headRight.append(rescanBtn, closeBtn);
+    headRight.append(backActionBtn, copyCoordsBtn, rescanBtn, closeBtn);
     head.append(headLeft, headRight);
+
+    const arrivalHeading = doc.createElement('h3');
+    arrivalHeading.className = 'aw-ft-section-title';
+    arrivalHeading.textContent = 'Arrival Altitude';
+    const arrivalRow = doc.createElement('div');
+    arrivalRow.className = 'aw-ft-profiles';
+    arrivalRow.setAttribute('role', 'group');
+    arrivalRow.setAttribute('aria-label', 'Arrival altitude profile');
+    for (const profile of FAST_TRAVEL_ARRIVAL_PROFILES) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-ft-btn';
+      btn.dataset.arrivalProfile = profile.id;
+      btn.setAttribute('aria-pressed', profile.id === arrivalProfile ? 'true' : 'false');
+      btn.textContent = profile.label;
+      btn.addEventListener('click', () => setArrivalProfile(profile.id));
+      arrivalButtons.set(profile.id, btn);
+      arrivalRow.appendChild(btn);
+    }
+
+    const stripSection = doc.createElement('div');
+    stripSection.className = 'aw-ft-section';
+    stripSection.dataset.ftSection = 'oneill-strips';
+    stripSection.hidden = true;
+    const stripHeading = doc.createElement('h3');
+    stripHeading.className = 'aw-ft-section-title';
+    stripHeading.textContent = 'O’Neill Land Strip Shortcuts';
+    const stripGridEl = doc.createElement('div');
+    stripGridEl.className = 'aw-ft-grid';
+    stripSection.append(stripHeading, stripGridEl);
 
     const scenicHeading = doc.createElement('h3');
     scenicHeading.className = 'aw-ft-section-title';
     scenicHeading.textContent = 'Nearby Scenic Destinations';
     const grid = doc.createElement('div');
     grid.className = 'aw-ft-grid';
+
+    const historySection = doc.createElement('div');
+    historySection.className = 'aw-ft-section';
+    historySection.dataset.ftSection = 'history';
+    historySection.hidden = true;
+    const historyHeading = doc.createElement('h3');
+    historyHeading.className = 'aw-ft-section-title';
+    historyHeading.textContent = 'Recent Warp History';
+    const historyListEl = doc.createElement('div');
+    historyListEl.className = 'aw-ft-list';
+    historySection.append(historyHeading, historyListEl);
 
     const bmHeading = doc.createElement('h3');
     bmHeading.className = 'aw-ft-section-title';
@@ -904,7 +1187,19 @@ export function attachFastTravel(
 
     const surface = doc.createElement('div');
     surface.className = 'aw-ft-surface';
-    surface.append(head, scenicHeading, grid, bmHeading, form, list, status);
+    surface.append(
+      head,
+      arrivalHeading,
+      arrivalRow,
+      stripSection,
+      scenicHeading,
+      grid,
+      historySection,
+      bmHeading,
+      form,
+      list,
+      status,
+    );
     dialog.appendChild(surface);
     dialog.addEventListener('click', onDialogClick);
     dialog.addEventListener('cancel', onDialogCancel);
@@ -914,13 +1209,20 @@ export function attachFastTravel(
     hostEl = host;
     pillBtn = pill;
     dialogEl = dialog;
+    backBtn = backActionBtn;
+    stripSectionEl = stripSection;
+    stripGrid = stripGridEl;
     scenicGrid = grid;
+    historySectionEl = historySection;
+    historyList = historyListEl;
     bookmarkList = list;
     nameInput = input;
     statusEl = status;
     progressEl = progress;
     progressTextEl = pText;
+    renderStripShortcuts();
     renderDestinations();
+    renderHistory();
     renderBookmarks();
   }
 
@@ -944,7 +1246,12 @@ export function attachFastTravel(
     if (!opts.sampleHeightM) cachedSampler = null;
     bookmarks = loadFastTravelBookmarks(storage, ringBookmarkKey(app?.spec));
     destinations = [];
+    stripShortcuts = [];
+    history = [];
+    lastArrivalLabel = 'Starting Spot';
+    renderStripShortcuts();
     renderDestinations();
+    renderHistory();
     renderBookmarks();
     if (open) void refreshDestinations();
   });
@@ -956,16 +1263,28 @@ export function attachFastTravel(
     get swooping() {
       return swooping;
     },
+    get arrivalProfile() {
+      return arrivalProfile;
+    },
     get destinations() {
       return destinations;
+    },
+    get stripShortcuts() {
+      return stripShortcuts;
+    },
+    get history() {
+      return history;
     },
     get bookmarks() {
       return bookmarks;
     },
     setOpen,
+    setArrivalProfile,
     refreshDestinations,
     warpTo,
+    warpBack,
     cancelWarp,
+    copyCurrentCoords,
     saveCurrentBookmark,
     deleteBookmark,
     stop() {
@@ -996,12 +1315,20 @@ export function attachFastTravel(
       hostEl?.remove();
       hostEl = null;
       pillBtn = null;
+      backBtn = null;
+      stripSectionEl = null;
+      stripGrid = null;
       scenicGrid = null;
+      historySectionEl = null;
+      historyList = null;
       bookmarkList = null;
       nameInput = null;
       statusEl = null;
       progressEl = null;
       progressTextEl = null;
+      arrivalButtons.clear();
+      stripShortcuts = [];
+      history = [];
       if (doc) releaseStyles(doc);
     },
   };

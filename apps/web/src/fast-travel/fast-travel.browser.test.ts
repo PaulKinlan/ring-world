@@ -99,6 +99,36 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
     expect(saved?.name).toBe('Ridge Look');
     expect(dialog?.textContent).toContain('Ridge Look');
 
+    // Arrival Altitude selector updates aria-pressed & applies chosen fly altitude on warp
+    const cruiseBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-arrival-profile="low-cruise"]',
+    );
+    expect(cruiseBtn).not.toBeNull();
+    cruiseBtn?.click();
+    expect(activeCtrl.arrivalProfile).toBe('low-cruise');
+    expect(cruiseBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Warping populates Session Warp History and enables Back button
+    const backBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="warp-back"]');
+    expect(backBtn?.disabled).toBe(true);
+    activeCtrl.warpTo(
+      { pos: { ts0: 20, s: 0, u: 400, h: 40 }, look: [0, 0], mode: 'walk' },
+      'Overlook',
+    );
+    expect(activeCtrl.history).toHaveLength(1);
+    expect(backBtn?.disabled).toBe(false);
+
+    // Re-open dialog and verify Escape closes cleanly
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Digit2',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+      }),
+    );
+    expect(activeCtrl.open).toBe(true);
+
     // Capture-phase Escape closes dialog cleanly
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
     expect(activeCtrl.open).toBe(false);
