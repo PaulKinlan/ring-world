@@ -27,12 +27,12 @@ const STYLE_ATTR = 'data-aw-shared-edits-style';
 const HUD_CSS = `
 .aw-se-root {
   position: fixed;
-  right: 14px;
-  bottom: 14px;
+  left: 14px;
+  bottom: 60px;
   z-index: 14;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 8px;
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
   color: #f1f5f9;

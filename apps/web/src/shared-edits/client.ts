@@ -463,18 +463,25 @@ export class SharedEditsClient {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           });
+          if (this.#stopped || this.#ringKey !== item.ringKey) break;
+          const idx = this.#pendingQueue.indexOf(item);
+          if (idx === -1) continue;
+
           if (res.ok) {
             let seq: number | null = null;
             try {
               const json = (await res.json()) as { seq?: unknown };
               if (typeof json?.seq === 'number' && Number.isSafeInteger(json.seq)) {
                 seq = json.seq;
-                this.#seenSeqs.add(seq);
               }
             } catch {
               // Tolerate minimal 200 responses.
             }
-            this.#pendingQueue.splice(i, 1);
+            if (this.#stopped || this.#ringKey !== item.ringKey) break;
+            const liveIdx = this.#pendingQueue.indexOf(item);
+            if (liveIdx === -1) continue;
+            if (seq !== null) this.#seenSeqs.add(seq);
+            this.#pendingQueue.splice(liveIdx, 1);
             this.#optimistic.delete(item.entry.clientOpId);
             const confirmed: SharedEditOverlayEntry = {
               ...item.entry,
@@ -498,9 +505,12 @@ export class SharedEditsClient {
           } catch {
             // Keep HTTP status fallback.
           }
+          if (this.#stopped || this.#ringKey !== item.ringKey) break;
+          const errIdx = this.#pendingQueue.indexOf(item);
+          if (errIdx === -1) continue;
 
           if (isPermanentRejectStatus(res.status)) {
-            this.#pendingQueue.splice(i, 1);
+            this.#pendingQueue.splice(errIdx, 1);
             this.#optimistic.delete(item.entry.clientOpId);
             this.#rolledBackCount += 1;
             rolledBack += 1;
@@ -520,7 +530,7 @@ export class SharedEditsClient {
           item.attempts += 1;
           retried += 1;
           if (item.attempts >= this.#maxAttempts) {
-            this.#pendingQueue.splice(i, 1);
+            this.#pendingQueue.splice(errIdx, 1);
             this.#optimistic.delete(item.entry.clientOpId);
             this.#rolledBackCount += 1;
             rolledBack += 1;
@@ -537,14 +547,17 @@ export class SharedEditsClient {
             const delay = Math.min(MAX_BACKOFF_MS, this.#baseBackoffMs * 2 ** (item.attempts - 1));
             item.nextAttemptMs = this.#now() + delay;
             this.#lastNotice = `Retrying edit (${errMsg})...`;
-            i++;
+            i = errIdx + 1;
           }
         } catch (err) {
+          if (this.#stopped || this.#ringKey !== item.ringKey) break;
+          const catchIdx = this.#pendingQueue.indexOf(item);
+          if (catchIdx === -1) continue;
           item.attempts += 1;
           retried += 1;
           const msg = err instanceof Error ? err.message : 'network error';
           if (item.attempts >= this.#maxAttempts) {
-            this.#pendingQueue.splice(i, 1);
+            this.#pendingQueue.splice(catchIdx, 1);
             this.#optimistic.delete(item.entry.clientOpId);
             this.#rolledBackCount += 1;
             rolledBack += 1;
@@ -560,7 +573,7 @@ export class SharedEditsClient {
             const delay = Math.min(MAX_BACKOFF_MS, this.#baseBackoffMs * 2 ** (item.attempts - 1));
             item.nextAttemptMs = this.#now() + delay;
             this.#lastNotice = `Offline — edit queued (${msg}).`;
-            i++;
+            i = catchIdx + 1;
           }
         }
       }
@@ -733,9 +746,10 @@ export class SharedEditsClient {
       }
     }
 
+    const rollbackRingKey = this.#ringKey;
     let serverSynced = false;
     if (this.isNetworkEnabled() && this.isOnline() && this.#fetchFn) {
-      const url = `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(this.#ringKey)}/edits/rollback`;
+      const url = `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(rollbackRingKey)}/edits/rollback`;
       try {
         const res = await this.#fetchFn(url, {
           method: 'POST',
@@ -746,6 +760,9 @@ export class SharedEditsClient {
       } catch {
         serverSynced = false;
       }
+    }
+    if (this.#stopped || this.#ringKey !== rollbackRingKey) {
+      return { removedLocal, serverSynced };
     }
 
     this.#chunkCursors.clear();

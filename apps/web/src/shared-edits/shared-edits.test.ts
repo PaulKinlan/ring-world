@@ -393,4 +393,78 @@ describe('apps/web/src/shared-edits', () => {
       ),
     ).toBe(false);
   });
+
+  it('guards in-flight flushQueue() against concurrent undoLastLocalOp() and setRing() races', async () => {
+    const pos: RingPos = { ts0: 0, s: 115, u: 10, h: 4 };
+    const resolvers: Array<() => void> = [];
+
+    const fetchFn = ((_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Promise<Response>((resolve) => {
+        resolvers.push(() =>
+          resolve(new Response(JSON.stringify({ ok: true, seq: 99 }), { status: 201 })),
+        );
+      })) as unknown as typeof fetch;
+
+    const client = createSharedEditsClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-arch',
+      circumferenceM: 262_144,
+      authorId: 'explorer-1',
+      sharedMode: true,
+      fetchFn,
+      pollIntervalMs: 0,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+    });
+
+    // Case 1: undoLastLocalOp() removes op-2 while op-1 is in flight; neither op-2 is re-added nor op-1 corrupted
+    client.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'd1',
+      clientOpId: 'op-1',
+      payload: { pos, radiusM: 1.0 },
+    });
+    const flush1 = client.flushQueue();
+    // Undo op-1 while its POST is still pending!
+    const undone = client.undoLastLocalOp();
+    expect(undone?.clientOpId).toBe('op-1');
+    // Queue a fresh op-2 before op-1's stale POST resolves
+    client.submitEdit({
+      kind: 'dig',
+      action: 'fill',
+      entityId: 'd2',
+      clientOpId: 'op-2',
+      payload: { pos, radiusM: 1.2 },
+    });
+    // Resolve op-1's stale POST -> must NOT confirm op-1 and must NOT splice op-2!
+    resolvers.shift()?.();
+    // Wait microtask for op-2's POST to start, then resolve op-2
+    await Promise.resolve();
+    await Promise.resolve();
+    resolvers.shift()?.();
+    await flush1;
+
+    expect(client.activeOps().map((o) => o.clientOpId)).toEqual(['op-2']);
+    expect(client.status().syncedCount).toBe(1);
+
+    // Case 2: setRing() mid-flight must NOT leak the old ring's op into the new ring
+    client.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'old-ring-op',
+      clientOpId: 'op-old-ring',
+      payload: { pos, radiusM: 1.0 },
+    });
+    const flush2 = client.flushQueue();
+    client.setRing('velvet-ridge', 262_144, true);
+    resolvers.shift()?.();
+    await flush2;
+
+    expect(client.activeOps()).toEqual([]);
+    expect(client.status().ringKey).toBe('velvet-ridge');
+    expect(client.status().syncedCount).toBe(0);
+    client.stop();
+  });
 });
