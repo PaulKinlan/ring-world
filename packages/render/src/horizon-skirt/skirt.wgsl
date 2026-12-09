@@ -38,6 +38,14 @@ struct VOut {
   @location(3) cylCosSin: vec2<f32>,
 };
 
+struct PrepassVOut {
+  @invariant @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) distNorm: f32,
+  @location(2) cylCosSin: vec2<f32>,
+  @location(3) prevClip: vec4<f32>,
+};
+
 struct SkirtPrepassOut {
   @location(0) normalRoughness: vec4<f32>,
   @location(1) motion: vec2<f32>,
@@ -84,8 +92,7 @@ fn skirtWorldNormal(uv: vec2<f32>, waterWeight: f32, cylCosSin: vec2<f32>) -> ve
   ));
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vid: u32) -> VOut {
+fn computeSkirtVert(vid: u32) -> VOut {
   let quad = vid / 6u;
   let corner = vid - quad * 6u;
   let ai0 = quad % ANGULAR_SEGS;
@@ -142,21 +149,40 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   return out;
 }
 
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> VOut {
+  return computeSkirtVert(vid);
+}
+
+@vertex
+fn vsPrepass(@builtin(vertex_index) vid: u32) -> PrepassVOut {
+  let base = computeSkirtVert(vid);
+  var out: PrepassVOut;
+  out.pos = base.pos;
+  out.uv = base.uv;
+  out.distNorm = base.distNorm;
+  out.cylCosSin = base.cylCosSin;
+  out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
+  return out;
+}
+
 @fragment
-fn fsPrepass(in: VOut) -> SkirtPrepassOut {
+fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
   let lod = clamp(in.distNorm * skirt.tex.z * 0.75, 0.0, skirt.tex.z);
   let waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod).a;
   let waterWeight = skirtWaterWeight(waterMask);
-  let n = skirtWorldNormal(in.uv, waterWeight, in.cylCosSin);
+  // Horizon skirt sits >= 256 m (well beyond GTAO 220 m and contact-shadow 45 m fades),
+  // so cylinder-up normal avoids 4 overviewHeights fetches per fragment (#794); lit `fs`
+  // still evaluates the full finite-difference relief normal.
+  let n = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
   let roughness = mix(0.88, 0.20, waterWeight);
 
   // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
+  if (in.prevClip.w > 1e-6) {
+    let prevNdc = in.prevClip.xy / in.prevClip.w;
     let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
     motionUv = curUv - prevUv;
   }

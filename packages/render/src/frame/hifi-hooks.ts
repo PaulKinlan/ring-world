@@ -71,6 +71,12 @@ export interface FrameHookPass extends RenderPass {
   /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
   preparePrepass?(ctx: FrameContext): void;
   /**
+   * Optional non-discard foreground opaque subset of a `prepassHasDiscard` pass (e.g. close-up
+   * Band 0/1 opaque tree meshes) scheduled in Phase (a) before base terrain so hardware HSR /
+   * Early-Z rejects covered terrain prepass fragments (#794).
+   */
+  prepassOpaque?(ctx: FrameContext, pass: GPURenderPassEncoder): void;
+  /**
    * Optional flag populated by `preparePrepass` indicating whether this pass has prepass draws
    * queued for the current frame. When explicitly `false`, `PrepassPass` skips invoking
    * `prepass()` (and avoids opening an empty `prepass.waterSurface` render pass on dry frames).
@@ -82,6 +88,12 @@ export interface FrameHookPass extends RenderPass {
    * rejects occluded discard fragments before they fetch textures.
    */
   readonly prepassHasDiscard?: boolean;
+  /**
+   * Optional hint that this pass draws distant background/horizon geometry behind base terrain
+   * (e.g. `OverviewSkirtPass`). `PrepassPass` schedules it last in the opaque prepass so Early-Z
+   * / Hi-Z rejects pixels already covered by foreground, terrain, and vegetation (#794).
+   */
+  readonly prepassBackground?: boolean;
   /** Resets temporal history buffers after a teleport or ring change. */
   resetHistory?(): void;
 }

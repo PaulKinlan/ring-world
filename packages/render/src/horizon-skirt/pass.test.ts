@@ -125,6 +125,7 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     const gpu = makeMockGpu({ failTextureOnCall: 4 });
     try {
       const pass = new OverviewSkirtPass();
+      expect(pass.prepassBackground).toBe(true);
       await pass.init(gpu.device, spec);
 
       // Initial 64x16 overview succeeds (textures #1 and #2).
@@ -154,6 +155,7 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     const gpu = makeMockGpu();
     try {
       const pass = new OverviewSkirtPass();
+      expect(pass.prepassBackground).toBe(true);
       await pass.init(gpu.device, spec);
       pass.uploadOverview(makeFullOverview(key1, 64, 16));
 

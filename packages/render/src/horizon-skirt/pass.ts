@@ -45,6 +45,7 @@ export class OverviewSkirtPass implements FrameHookPass {
   readonly name = 'horizon-skirt';
   readonly order = SKIRT_PASS_ORDER;
   readonly prepassKind: PrepassKind = 'opaque';
+  readonly prepassBackground = true;
 
   readonly #options: OverviewSkirtOptions | undefined;
   readonly #uniformData = new Float32Array(SKIRT_UNIFORM_FLOATS);
@@ -201,7 +202,11 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#prepassPipeline = device.createRenderPipeline({
         label: 'horizon-skirt pipeline.prepass',
         layout: pipelineLayout,
-        vertex: vertexState,
+        vertex: {
+          module,
+          entryPoint: 'vsPrepass',
+          constants: { ANGULAR_SEGS: SKIRT_ANGULAR_SEGS, RADIAL_RINGS: SKIRT_RADIAL_RINGS },
+        },
         fragment: {
           module,
           entryPoint: 'fsPrepass',

@@ -37,6 +37,8 @@ function makePass(opts: {
   order: number;
   prepassKind?: PrepassKind;
   prepassHasDiscard?: boolean;
+  prepassOpaque?: boolean;
+  prepassBackground?: boolean;
   hasPrepassWork?: () => boolean;
   events: string[];
 }): FrameHookPass {
@@ -45,11 +47,19 @@ function makePass(opts: {
     order: opts.order,
     ...(opts.prepassKind ? { prepassKind: opts.prepassKind } : {}),
     ...(opts.prepassHasDiscard ? { prepassHasDiscard: true } : {}),
+    ...(opts.prepassBackground ? { prepassBackground: true } : {}),
     init: async () => {},
     setRing: () => {},
     preparePrepass: () => {
       opts.events.push(`prepare:${opts.name}`);
     },
+    ...(opts.prepassOpaque
+      ? {
+          prepassOpaque: () => {
+            opts.events.push(`prepassOpaque:${opts.name}`);
+          },
+        }
+      : {}),
     prepass: () => {
       opts.events.push(`prepass:${opts.name}`);
     },
@@ -65,34 +75,51 @@ function makePass(opts: {
 }
 
 describe('PrepassPass scheduling and dry-water guard (#794)', () => {
-  it('draws non-discard foreground before terrain and discard passes last for TBDR HSR/Hi-Z', () => {
+  it('draws non-discard foreground before terrain, discard passes next, and background passes last for TBDR HSR/Hi-Z', () => {
     const events: string[] = [];
     const prepass = new PrepassPass();
     const terrain = makePass({ name: 'terrain', order: PASS_ORDER.terrain, events });
     const digging = makePass({ name: 'digging', order: PASS_ORDER.terrain + 5, events });
+    const skirt = makePass({
+      name: 'horizon-skirt',
+      order: PASS_ORDER.terrain + 10,
+      prepassBackground: true,
+      events,
+    });
     const trees = makePass({
       name: 'trees',
       order: PASS_ORDER.trees,
       prepassHasDiscard: true,
+      prepassOpaque: true,
       events,
     });
     const groundcover = makePass({ name: 'groundcover', order: PASS_ORDER.groundcover, events });
 
-    const { ctx, begunPasses } = makeContext([prepass, terrain, digging, trees, groundcover]);
+    const { ctx, begunPasses } = makeContext([
+      prepass,
+      terrain,
+      digging,
+      skirt,
+      trees,
+      groundcover,
+    ]);
     prepass.encode(ctx);
 
     expect(begunPasses).toEqual(['prepass.opaque']);
     expect(events).toEqual([
       'prepare:terrain',
       'prepare:digging',
+      'prepare:horizon-skirt',
       'prepare:trees',
       'prepare:groundcover',
       'prepass:groundcover',
+      'prepassOpaque:trees',
       'prepass:digging',
       'prepass:terrain',
       'prepass:trees',
+      'prepass:horizon-skirt',
     ]);
-    expect(prepass.stats).toEqual({ opaqueDrawers: 4, waterDrawers: 0 });
+    expect(prepass.stats).toEqual({ opaqueDrawers: 5, waterDrawers: 0 });
   });
 
   it('skips prepass.waterSurface when water has no wet draws, and clears once when water disappears', () => {
