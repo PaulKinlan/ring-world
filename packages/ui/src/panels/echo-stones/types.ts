@@ -95,7 +95,167 @@ export function formatEchoMotif(timbre: UiEchoTimbre, cadence: UiEchoCadence): s
 }
 
 export function formatEchoPatinaState(patina: number): 'Fresh' | 'Settled' | 'Weathered' {
-  return formatPatinaState(patina);
+  return formatPatinaState(typeof patina === 'number' ? patina : 0);
+}
+
+const UI_ECHO_DIRECTIONS: ReadonlySet<string> = new Set(['left', 'center', 'right']);
+
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw);
+}
+
+/** Reads only own keys so inherited prototype keys (`__proto__`, `toString`) never leak in. */
+function own(src: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(src, key) ? src[key] : undefined;
+}
+
+function noNegZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function clampUnit(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  return noNegZero(Math.min(1, Math.max(0, raw)));
+}
+
+/** Finite non-negative distance; non-finite input becomes `NaN`, which the HUD renders as "Nearby". */
+function distanceOrNaN(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return Number.NaN;
+  return noNegZero(Math.max(0, raw));
+}
+
+function finiteOrUndefined(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) ? noNegZero(raw) : undefined;
+}
+
+function normalizeDirection(raw: unknown): AudioCaptionDirection {
+  return typeof raw === 'string' && UI_ECHO_DIRECTIONS.has(raw)
+    ? (raw as AudioCaptionDirection)
+    : 'center';
+}
+
+function normalizeRingPos(raw: unknown): RingPos | null {
+  if (!isPlainRecord(raw)) return null;
+  const out = { ts0: 0, s: 0, u: 0, h: 0 };
+  for (const key of ['ts0', 's', 'u', 'h'] as const) {
+    const v = own(raw, key);
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+    out[key] = noNegZero(v);
+  }
+  return out;
+}
+
+function normalizePhrase(raw: unknown): UiCairnPhrase {
+  if (!isPlainRecord(raw)) return { ...DEFAULT_UI_CAIRN_PHRASE };
+  const candidate = {
+    direction: own(raw, 'direction'),
+    subject: own(raw, 'subject'),
+    distance: own(raw, 'distance'),
+    glyph: own(raw, 'glyph'),
+  };
+  return isValidUiCairnPhrase(candidate) ? candidate : { ...DEFAULT_UI_CAIRN_PHRASE };
+}
+
+/** Sanitizes one projected Echo-Stone; returns `null` for arrays, missing ids or non-finite positions. */
+export function normalizeUiEchoStoneItem(raw: unknown): UiEchoStoneItem | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = own(raw, 'id');
+  if (typeof id !== 'string' || !id) return null;
+  const pos = normalizeRingPos(own(raw, 'pos'));
+  if (!pos) return null;
+  const timbre = own(raw, 'timbre');
+  const cadence = own(raw, 'cadence');
+  const phrase = normalizePhrase(own(raw, 'phrase'));
+  const label = own(raw, 'label');
+  const author = own(raw, 'author');
+  return {
+    id,
+    pos,
+    timbre: isValidUiEchoTimbre(timbre) ? timbre : DEFAULT_UI_ECHO_TIMBRE,
+    cadence: isValidUiEchoCadence(cadence) ? cadence : DEFAULT_UI_ECHO_CADENCE,
+    phrase,
+    label: typeof label === 'string' ? label : formatUiCairnPhrase(phrase),
+    patina: clampUnit(own(raw, 'patina')),
+    distanceM: distanceOrNaN(own(raw, 'distanceM')),
+    direction: normalizeDirection(own(raw, 'direction')),
+    author: typeof author === 'string' ? author : '',
+  };
+}
+
+function normalizePlayback(raw: unknown): EchoStonesPlaybackState | null {
+  if (!isPlainRecord(raw)) return null;
+  const stoneId = own(raw, 'stoneId');
+  const timbre = own(raw, 'timbre');
+  const cadence = own(raw, 'cadence');
+  const label = own(raw, 'label');
+  return {
+    stoneId: typeof stoneId === 'string' && stoneId ? stoneId : null,
+    active: own(raw, 'active') === true,
+    progress: clampUnit(own(raw, 'progress')),
+    timbre: isValidUiEchoTimbre(timbre) ? timbre : null,
+    cadence: isValidUiEchoCadence(cadence) ? cadence : null,
+    label: typeof label === 'string' ? label : '',
+    direction: normalizeDirection(own(raw, 'direction')),
+    patina: clampUnit(own(raw, 'patina')),
+  };
+}
+
+function normalizeStatusMessage(raw: unknown): EchoStonesStatusMessage | null | undefined {
+  if (raw === null) return null;
+  if (!isPlainRecord(raw)) return undefined;
+  const kind = own(raw, 'kind');
+  const text = own(raw, 'text');
+  if ((kind !== 'info' && kind !== 'error') || typeof text !== 'string') return undefined;
+  const nonce = finiteOrUndefined(own(raw, 'nonce'));
+  return nonce === undefined ? { kind, text } : { kind, text, nonce };
+}
+
+/**
+ * Sanitizes an untrusted `ECHO_STONES_EVENT` detail. Returns `null` for non-objects and arrays.
+ * Optional fields stay absent (`undefined`) when missing or malformed, so the panel keeps its
+ * previous value exactly as it does for a partial snapshot. Valid finite input passes unchanged.
+ */
+export function normalizeEchoStonesPanelDetail(raw: unknown): EchoStonesPanelDetail | null {
+  if (!isPlainRecord(raw)) return null;
+  const out: {
+    -readonly [K in keyof EchoStonesPanelDetail]: EchoStonesPanelDetail[K];
+  } = { active: own(raw, 'active') === true };
+
+  const openNonce = finiteOrUndefined(own(raw, 'openComposerNonce'));
+  if (openNonce !== undefined) out.openComposerNonce = openNonce;
+
+  const stonesRaw = own(raw, 'stones');
+  if (Array.isArray(stonesRaw)) {
+    const stones: UiEchoStoneItem[] = [];
+    for (const item of stonesRaw) {
+      const clean = normalizeUiEchoStoneItem(item);
+      if (clean) stones.push(clean);
+    }
+    out.stones = stones;
+  }
+
+  const nearestRaw = own(raw, 'nearest');
+  if (nearestRaw === null) out.nearest = null;
+  else if (nearestRaw !== undefined) out.nearest = normalizeUiEchoStoneItem(nearestRaw);
+
+  const totalCount = finiteOrUndefined(own(raw, 'totalCount'));
+  if (totalCount !== undefined) out.totalCount = totalCount;
+  const maxCount = finiteOrUndefined(own(raw, 'maxCount'));
+  if (maxCount !== undefined) out.maxCount = maxCount;
+
+  const policy = own(raw, 'playbackPolicy');
+  if (policy === 'manual' || policy === 'auto') out.playbackPolicy = policy;
+
+  const playbackRaw = own(raw, 'playback');
+  if (playbackRaw !== undefined) out.playback = normalizePlayback(playbackRaw);
+
+  const status = normalizeStatusMessage(own(raw, 'statusMessage'));
+  if (status !== undefined) out.statusMessage = status;
+
+  const readView = own(raw, 'readView');
+  if (typeof readView === 'function') out.readView = readView as (out: ViewState) => boolean;
+
+  return out;
 }
 
 export interface UiEchoStoneItem {

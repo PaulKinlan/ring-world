@@ -170,7 +170,6 @@ export function shouldIgnoreLoreHotkey(e: KeyboardEvent, doc: Document): boolean
     try {
       if (
         doc.querySelector('.aw-ui.aw-clean') != null ||
-        doc.querySelector('.aw-ui[hidden]') != null ||
         doc.querySelector('[aria-modal="true"]:not([hidden])') != null
       ) {
         return true;

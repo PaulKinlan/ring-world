@@ -124,7 +124,7 @@ function assertValidInlandWater(caller: string, w: OverviewInlandWater): void {
 }
 
 function startColumnForSM(sM: number, circumferenceM: number, periodS: number): number {
-  const frac = floorMod(sM, circumferenceM) / circumferenceM;
+  const frac = floorMod(sM / circumferenceM, 1);
   const col = Math.floor(frac * periodS);
   if (!Number.isFinite(col) || col < 0) return 0;
   return col >= periodS ? periodS - 1 : col;
@@ -694,7 +694,7 @@ export function applyInlandWater(
     for (let x = 0; x < w.width; x++) {
       const t = y * w.width + x;
       const cover = w.coverM2[t] as number;
-      if (!Number.isFinite(cover) || cover < need) continue;
+      if (!(cover >= need)) continue;
       const o = ((y - r0) * w.width + x) * 4;
       // Sea from the coarse map stays as it is; texels stamped before may still be lowered.
       if (band.albedo[o + 3] === 255 && w.stamped[t] === 0) continue;
@@ -708,7 +708,7 @@ export function applyInlandWater(
       }
       const h = (y - r0) * w.width + x;
       const level = Math.fround(w.levelM[t] as number);
-      if (Number.isFinite(level) && level < (band.heights[h] as number)) {
+      if (level < (band.heights[h] as number)) {
         band.heights[h] = level;
         changed = true;
       }

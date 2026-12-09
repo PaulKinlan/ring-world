@@ -40,7 +40,7 @@ fn vs(@builtin(vertex_index) idx: u32) -> VsOut {
   let roDotRo = dot(ro, ro);
   let roXyDot = dot(ro.xy, ro.xy);
   let starR = sys.starColorRadius.w;
-  let rSh = sys.shadowRing.x;
+  let rSh = max(sys.shadowRing.x, 1e-4);
   let effectiveHalfW = max(sys.ringGeom.x, 0.0045);
 
   var out: VsOut;
@@ -82,6 +82,11 @@ fn safeNormalize2(v: vec2<f32>, fallback: vec2<f32>) -> vec2<f32> {
 fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let l2 = dot(v, v);
   return select(fallback, v * inverseSqrt(max(l2, 1e-12)), l2 > 1e-10);
+}
+
+fn safeAtan2(y: f32, x: f32) -> f32 {
+  let ok = x * x + y * y > 1e-12;
+  return select(0.0, atan2(y, select(1.0, x, ok)), ok);
 }
 
 fn hash21(p: vec2<f32>, hashSeed: f32) -> f32 {
@@ -150,8 +155,9 @@ fn shadowOcclusion(theta: f32, countOverTau: f32, duty: f32, phase: f32) -> f32 
     return 1.0;
   }
   let f = fract((theta - phase) * countOverTau);
+  let clampedDuty = clamp(duty, 0.04, 0.96);
   let edge = 0.035;
-  let inShadow = smoothstep(0.0, edge, f) * (1.0 - smoothstep(duty - edge, duty, f));
+  let inShadow = smoothstep(0.0, edge, f) * (1.0 - smoothstep(clampedDuty - edge, clampedDuty, f));
   return mix(1.0, 0.075, inShadow);
 }
 
@@ -174,7 +180,7 @@ fn shadeRingHit(
     return vec4<f32>(0.0);
   }
 
-  let theta = atan2(p.y, p.x);
+  let theta = safeAtan2(p.y, p.x);
   let zNorm = p.z * invHalfW;
   if (isBreached(theta, zNorm, breachThresh, hashSeed)) {
     return vec4<f32>(0.0);
@@ -217,9 +223,10 @@ fn shadeShadowPlateHit(
   if (hMask <= 0.01) {
     return vec4<f32>(0.0);
   }
-  let theta = atan2(p.y, p.x);
+  let theta = safeAtan2(p.y, p.x);
   let f = fract((theta - phase) * countOverTau);
-  let plateMask = smoothstep(0.0, 0.015, f) * (1.0 - smoothstep(duty - 0.015, duty, f));
+  let clampedDuty = clamp(duty, 0.04, 0.96);
+  let plateMask = smoothstep(0.0, 0.015, f) * (1.0 - smoothstep(clampedDuty - 0.015, clampedDuty, f));
   if (plateMask <= 0.01) {
     return vec4<f32>(0.0);
   }
@@ -260,7 +267,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let starCol = in.starColHash.xyz;
   let hashSeed = in.starColHash.w;
   let shadowCountOverTau = select(0.0, in.shadeMeta.z, sys.shadowRing.y >= 0.5);
-  let shadowDuty = sys.shadowRing.z;
+  let shadowDuty = clamp(sys.shadowRing.z, 0.04, 0.96);
   let shadowPhase = sys.shadowRing.w;
 
   // 1. Star intersection + fast analytic corona.

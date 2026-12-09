@@ -3,6 +3,7 @@ import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { WEB_FLAG_HUB_CONTROLS, WEB_FLAG_HUB_ENTRIES, WEB_FLAG_HUB_PRESETS } from './presets.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
   FLAG_HUB_EVENT,
@@ -32,6 +33,8 @@ export interface AttachFlagHubOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly availableFlags?: readonly FlagCatalogEntry[];
+  readonly entries?: FlagHubDetail['entries'];
+  readonly presets?: FlagHubDetail['presets'];
   readonly controls?: FlagHubDetail['controls'];
   readonly navigate?: (url: string) => void;
 }
@@ -45,18 +48,26 @@ function safeCall(fn: (() => void) | undefined): void {
   }
 }
 
-/** Guards `Shift+F` against unshifted `KeyF` (Fly mode), modifiers, inputs, dialogs, and `.aw-clean`. */
+/** Guards `Shift+F` against unshifted `KeyF` (Fly mode), IME, modifiers, inputs, Shadow DOM, dialogs, and `.aw-clean`. */
 export function shouldIgnoreFlagHubHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyF') return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  const rawTarget =
+    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
+  if (
+    isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
+    isEditableKeyTarget(doc.activeElement)
+  ) {
+    return true;
+  }
   if (hasOpenModalDialog(doc)) return true;
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector === 'function') {
     try {
       if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
         doc.querySelector('.aw-ui.aw-clean') != null ||
         doc.querySelector('.aw-ui[hidden]') != null
       ) {
@@ -170,7 +181,9 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
       visible: open,
       activeFlags,
       availableFlags,
-      ...(opts.controls ? { controls: opts.controls } : {}),
+      entries: safeOpts.entries ?? WEB_FLAG_HUB_ENTRIES,
+      presets: safeOpts.presets ?? WEB_FLAG_HUB_PRESETS,
+      controls: safeOpts.controls ?? WEB_FLAG_HUB_CONTROLS,
       urlPreview,
     };
   }

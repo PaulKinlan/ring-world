@@ -8,7 +8,7 @@ import {
   type AccessIdentity,
   verifyAccessJwt,
 } from '../lib/access.ts';
-import { json } from '../lib/body.ts';
+import { json, methodNotAllowed } from '../lib/body.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
 
@@ -56,9 +56,13 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
       res = json({ error: String(e) }, 500);
     }
   } else if (pathname === ADMIN_PREFIX || pathname === `${ADMIN_PREFIX}/`) {
-    res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
-    });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      res = methodNotAllowed();
+    } else {
+      res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      });
+    }
   } else {
     res = json({ error: 'not found', see: API_PREFIX }, 404);
   }
