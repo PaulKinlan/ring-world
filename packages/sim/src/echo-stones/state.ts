@@ -1,0 +1,192 @@
+// Per-world Resonance Echo-Stone runtime, ring-change isolation, and imperative placement APIs
+// (docs/tasks/audio-echo-stones.md, #193). Strictly O(1) zero-allocation on idle ticks.
+import type { RingPos, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { featuresNear } from '@arcward/worldgen';
+import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
+import type { World } from '../core/types.ts';
+import { isFullRingSpec } from '../player/system.ts';
+import { activeWater, sharedRingContext } from '../water/state.ts';
+import { RingEchoStoneLog, validateEchoStonePlacement } from './log.ts';
+import {
+  ECHO_STONE_AUDIBLE_RANGE_M,
+  ECHO_STONES_FLAG,
+  type EchoStoneOp,
+  type EchoStoneRecord,
+  type EchoStoneSnapshot,
+  type NearbyEchoStone,
+  type PlaceEchoStoneOutcome,
+  type PlaceEchoStoneRequest,
+} from './types.ts';
+
+interface EchoStonesRuntime {
+  log: RingEchoStoneLog | null;
+  lastRing: RingSpec | null;
+  featureSource: FeatureSource | null;
+  spawnAnchor: RingPos | null;
+  lastPlaceTick: number;
+}
+
+const EMPTY_FEATURES = [] as const;
+const WORLDGEN_SOURCE: FeatureSource = {
+  featuresNear(spec, pos, radiusM) {
+    return isFullRingSpec(spec)
+      ? featuresNear(sharedRingContext(spec), pos, radiusM)
+      : EMPTY_FEATURES;
+  },
+};
+
+const runtimes = new WeakMap<World, EchoStonesRuntime>();
+
+/** True when `?flags=echo-stones` is enabled for `world`. */
+export function echoStonesEnabled(world: { flags: ReadonlySet<string> }): boolean {
+  return world.flags.has(ECHO_STONES_FLAG);
+}
+
+function getOrCreateRuntime(world: World): EchoStonesRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    rt = {
+      log: null,
+      lastRing: null,
+      featureSource: null,
+      spawnAnchor: null,
+      lastPlaceTick: Number.NEGATIVE_INFINITY,
+    };
+    runtimes.set(world, rt);
+  }
+  return rt;
+}
+
+function activeLog(rt: EchoStonesRuntime, ring: RingSpec): RingEchoStoneLog {
+  const key = ringKeyForSpec(ring);
+  if (!rt.log || rt.lastRing !== ring || rt.log.ringKey !== key) {
+    rt.log = new RingEchoStoneLog(key);
+    rt.lastRing = ring;
+    rt.spawnAnchor = null;
+    rt.lastPlaceTick = Number.NEGATIVE_INFINITY;
+  }
+  return rt.log;
+}
+
+/** Attaches a deterministic `FeatureSource` for protected-zone checks (`null` restores worldgen). */
+export function setWorldEchoStonesFeatureSource(world: World, source: FeatureSource | null): void {
+  getOrCreateRuntime(world).featureSource = source;
+}
+
+/** Records the spawn / arrival protected-zone anchor for the active ring (`null` clears). */
+export function setWorldEchoStoneSpawnAnchor(world: World, pos: RingPos | null): void {
+  const rt = getOrCreateRuntime(world);
+  if (world.ring) activeLog(rt, world.ring);
+  rt.spawnAnchor =
+    pos &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+      ? { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }
+      : null;
+}
+
+/** Returns the active ring's `RingEchoStoneLog`, or `null` when disabled or no ring is loaded. */
+export function getWorldEchoStoneLog(world: World): RingEchoStoneLog | null {
+  if (!echoStonesEnabled(world) || !world.ring) return null;
+  return activeLog(getOrCreateRuntime(world), world.ring);
+}
+
+/** Validates and places a Resonance Echo-Stone on `world`. */
+export function placeWorldEchoStone(
+  world: World,
+  req: PlaceEchoStoneRequest,
+): PlaceEchoStoneOutcome {
+  if (!echoStonesEnabled(world)) {
+    return { ok: false, reason: 'disabled', stone: null, op: null };
+  }
+  if (!world.ring) {
+    return { ok: false, reason: 'no-ring', stone: null, op: null };
+  }
+  const rt = getOrCreateRuntime(world);
+  const log = activeLog(rt, world.ring);
+  const reject = validateEchoStonePlacement(log, req, {
+    spec: world.ring,
+    playerPos: world.view.pos,
+    tick: world.tick,
+    lastPlaceTick: rt.lastPlaceTick,
+    water: activeWater(world),
+    featureSource: rt.featureSource ?? WORLDGEN_SOURCE,
+    spawnAnchor: rt.spawnAnchor,
+  });
+  if (reject) {
+    obs.count('echo_stones.rejected', 1);
+    obs.event('echo_stones.rejected', { reason: reject });
+    return { ok: false, reason: reject, stone: null, op: null };
+  }
+
+  const { stone, op } = log.applyPlace(
+    req.pos,
+    req.timbre,
+    req.cadence,
+    req.phrase,
+    world.clock.timeS,
+    world.ring.circumferenceM,
+    req.author,
+  );
+  rt.lastPlaceTick = world.tick;
+  return { ok: true, reason: null, stone, op };
+}
+
+/** Removes an Echo-Stone by `id` on `world`. */
+export function removeWorldEchoStone(
+  world: World,
+  id: string,
+  author?: string,
+): EchoStoneOp | null {
+  const log = getWorldEchoStoneLog(world);
+  if (!log) return null;
+  return log.applyRemove(id, world.clock.timeS, author);
+}
+
+/** Lists all Echo-Stones placed on the active ring (empty when disabled or no ring). */
+export function listWorldEchoStones(world: World): EchoStoneRecord[] {
+  const log = getWorldEchoStoneLog(world);
+  return log ? log.list() : [];
+}
+
+/** Queries nearby Echo-Stones from `world.view.pos` sorted by ascending distance then `id`. */
+export function queryNearbyWorldEchoStones(
+  world: World,
+  maxDistM = ECHO_STONE_AUDIBLE_RANGE_M,
+  maxCount = 8,
+): NearbyEchoStone[] {
+  if (!world.ring) return [];
+  const log = getWorldEchoStoneLog(world);
+  if (!log) return [];
+  return log.queryNearby(world.ring, world.view.pos, maxDistM, maxCount, world.clock.timeS);
+}
+
+/** Exports the active ring's Echo-Stone snapshot (or `null` when disabled / no ring). */
+export function exportWorldEchoStoneSnapshot(world: World): EchoStoneSnapshot | null {
+  const log = getWorldEchoStoneLog(world);
+  return log ? log.exportSnapshot() : null;
+}
+
+/** Validates and atomically imports an Echo-Stone snapshot into `world`'s active ring. */
+export function importWorldEchoStoneSnapshot(world: World, snapshot: unknown): boolean {
+  if (!world.ring) return false;
+  const log = getWorldEchoStoneLog(world);
+  if (!log) return false;
+  return log.importSnapshot(snapshot, world.ring.circumferenceM);
+}
+
+/**
+ * Per-tick Echo-Stones maintenance step (order 222, strictly after `cairns`, `artifacts`, and
+ * `markings`). Strictly O(1) zero-allocation no-op when disabled, empty, or on the same ring.
+ */
+export function stepEchoStones(world: World): void {
+  if (!echoStonesEnabled(world) || !world.ring) return;
+  const rt = runtimes.get(world);
+  if (!rt?.log) return;
+  if (rt.lastRing !== world.ring) {
+    activeLog(rt, world.ring);
+  }
+}
