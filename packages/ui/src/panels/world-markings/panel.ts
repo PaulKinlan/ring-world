@@ -72,6 +72,7 @@ const CSS = `
   font-variant-numeric: tabular-nums;
 }
 .aw-markings-dialog {
+  pointer-events: auto;
   width: min(36em, calc(100dvw - 24px));
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
@@ -767,6 +768,14 @@ const panel: Panel = {
       dialogEl.addEventListener('cancel', (ev) => {
         ev.preventDefault();
         closeDialog();
+      });
+      // Handle Escape directly on `<dialog>` before `.aw-ui`'s `onOverlayKey` can swallow it.
+      dialogEl.addEventListener('keydown', (ev) => {
+        if (ev.code === 'Escape' && dialogEl?.open) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeDialog();
+        }
       });
 
       // Mount `<dialog>` directly under `.aw-ui` (outside `.aw-panel`'s `backdrop-filter`

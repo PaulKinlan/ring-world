@@ -171,6 +171,7 @@ describe('ui/panels/world-markings (Chromium)', () => {
       expect(dialog).not.toBeNull();
       if (!dialog) return;
       expect(dialog.parentElement?.classList.contains('aw-ui')).toBe(true);
+      expect(getComputedStyle(dialog).pointerEvents).toBe('auto');
       expect(dialog.open).toBe(true);
       expect(exitLockCount.count).toBe(1);
       expect(releaseInputCount.count).toBe(1);
@@ -292,7 +293,17 @@ describe('ui/panels/world-markings (Chromium)', () => {
       dispatchMarkings({ active: true, toggleDialogNonce: 2 });
       expect(dialog.open).toBe(true);
 
-      // Escape (cancel) closes modal and restores focus.
+      // Escape keydown from a focused button inside the dialog closes it before `.aw-ui` swallows Escape.
+      submitBtn.focus();
+      submitBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(dialog.open).toBe(false);
+      expect(document.activeElement).toBe(openBtn);
+
+      // Re-open via toggle nonce and also verify native `cancel` event restores focus.
+      dispatchMarkings({ active: true, toggleDialogNonce: 3 });
+      expect(dialog.open).toBe(true);
       dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
       expect(dialog.open).toBe(false);
       expect(document.activeElement).toBe(openBtn);
