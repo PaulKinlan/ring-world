@@ -5,6 +5,7 @@
 // instant 0-draw fast-skip on O'Neill capped cylinders, underground cameras, or disabled state.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { packRimSpiresWasm } from './wasm/runtime.ts';
 
 function deltaAlong(tsA: number, sA: number, tsB: number, sB: number, C: number): number {
   const d = floorMod((tsB - tsA) * TILE_BASE_M + (sB - sA), C);
@@ -275,6 +276,34 @@ export function packRimSpiresInto(
 
   const out = scratch.instances;
   const maxInstances = Math.floor(out.length / RIM_SPIRE_INSTANCE_FLOATS);
+  const wasmCount = packRimSpiresWasm(
+    ring,
+    scratch,
+    C,
+    halfW,
+    rimH,
+    cellsAround,
+    actualCellS,
+    spanCells,
+    airThickM,
+    hasClouds,
+    baseCloudAlpha,
+    baseInwardDepthM,
+    hazeDistRefM,
+    seedU32,
+    cam.ts0,
+    cam.s,
+    cam.u,
+    camCellS,
+    fwdS,
+    fwdU,
+    coneCos,
+    closeKeepSq,
+    maxInstances,
+    outResult,
+  );
+  if (wasmCount !== null) return wasmCount;
+
   let count = 0;
   let spinwardCount = 0;
   let antispinwardCount = 0;
