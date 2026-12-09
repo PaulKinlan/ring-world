@@ -1,0 +1,451 @@
+// Auto-discovered volcanic fumarole steam plumes & geothermal hot-spring vents pass
+// (`?flags=geothermal-plumes`, order 304). Coalesces directly into `ctx.sharedColorPass` with
+// soft alpha blending and reversed-Z `depthCompare: 'greater-equal'` (`depthWriteEnabled: false`,
+// compatible with both writable and read-only depth attachments), fast-skips with 0 draws on
+// airless or wrecked worlds, runs in 1 single instanced draw call (`shader-f16` + `f32`), and
+// allocates zero heap objects per frame in `encode()`.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
+import geothermalBodyWgsl from './geothermal-plumes.wgsl?raw';
+import {
+  createGeothermalPackScratch,
+  GEOTHERMAL_DEFAULT_DRAW_DIST_M,
+  GEOTHERMAL_MAX_PUFFS,
+  GEOTHERMAL_PLUMES_FLAG,
+  GEOTHERMAL_PLUMES_PASS_ORDER,
+  GEOTHERMAL_PUFF_BYTES,
+  GEOTHERMAL_PUFF_FLOATS,
+  type GeothermalGroundSampler,
+  type GeothermalPlumesPassStats,
+  geothermalPlumesSkipReason,
+  packGeothermalPlumesInto,
+} from './placement.ts';
+
+/** Feature flag gating volcanic fumarole & geothermal steam plumes (`?flags=geothermal-plumes`). */
+export const flag = GEOTHERMAL_PLUMES_FLAG;
+
+const GP_F32_ALIASES = [
+  'alias gpf16 = f32;',
+  'alias gpvec2 = vec2<f32>;',
+  'alias gpvec3 = vec3<f32>;',
+  'alias gpvec4 = vec4<f32>;',
+].join('\n');
+
+const GP_F16_ALIASES = [
+  'enable f16;',
+  'alias gpf16 = f16;',
+  'alias gpvec2 = vec2<f16>;',
+  'alias gpvec3 = vec3<f16>;',
+  'alias gpvec4 = vec4<f16>;',
+].join('\n');
+
+/**
+ * Composes WGSL for `GeothermalPlumesPass`, enabling `shader-f16` packed varyings when
+ * supported by the adapter (`f32` fallback for SwiftShader / non-f16).
+ */
+export function buildGeothermalPlumesShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? GP_F16_ALIASES : GP_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    geothermalBodyWgsl,
+  );
+}
+
+/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
+export const GEOTHERMAL_PLUMES_SHADER_WGSL = buildGeothermalPlumesShaderWgsl(false);
+
+const GP_PARAMS_BYTES = 16;
+
+export class GeothermalPlumesPass implements RenderPass {
+  readonly name = 'geothermal-plumes';
+  readonly order = GEOTHERMAL_PLUMES_PASS_ORDER;
+
+  readonly stats: GeothermalPlumesPassStats = {
+    lastVisibleCount: 0,
+    lastDrawCalls: 0,
+    lastCoalesced: false,
+    lastSkippedReason: 'empty',
+    lastBindGroupRebuilds: 0,
+  };
+
+  #initToken = 0;
+  #destroyed = false;
+  #device: GPUDevice | null = null;
+  #ring: RingSpec | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #instanceBuffer: GPUBuffer | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+
+  #enabled = true;
+  #reducedMotion = false;
+  #drawDistanceM = GEOTHERMAL_DEFAULT_DRAW_DIST_M;
+  #groundSampler: GeothermalGroundSampler = syntheticHeightAt;
+
+  // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
+  readonly #scratch = createGeothermalPackScratch(GEOTHERMAL_MAX_PUFFS);
+  readonly #paramsData = new Float32Array(4);
+  readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor;
+
+  constructor() {
+    this.#passDesc = {
+      label: 'geothermal-plumes',
+      colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#depthAttachment,
+    };
+  }
+
+  /** Enables or disables geothermal plumes (0-draw fast-skip when disabled). */
+  setEnabled(enabled: boolean): void {
+    this.#enabled = Boolean(enabled);
+  }
+
+  /** Freezes rising billows & swirling vapor cleanly (`prefers-reduced-motion`). */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Configures visibility range in metres (clamped to `[300, 8000]`). */
+  setDrawDistanceM(distM: number): void {
+    if (Number.isFinite(distM)) {
+      this.#drawDistanceM = Math.max(300, Math.min(8_000, distM));
+    }
+  }
+
+  /** Supplies an optional ground-elevation sampler (defaults to `syntheticHeightAt`). */
+  setGroundSampler(sampler: GeothermalGroundSampler | null): void {
+    this.#groundSampler = sampler ?? syntheticHeightAt;
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
+    this.#destroyed = false;
+    this.#ring = ring;
+
+    let instanceBuffer: GPUBuffer | null = null;
+    let paramsBuffer: GPUBuffer | null = null;
+
+    try {
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const module = device.createShaderModule({
+        label: 'geothermal-plumes',
+        code: hasF16 ? buildGeothermalPlumesShaderWgsl(true) : GEOTHERMAL_PLUMES_SHADER_WGSL,
+      });
+
+      const layout = device.createBindGroupLayout({
+        label: 'geothermal-plumes',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'geothermal-plumes',
+        bindGroupLayouts: [layout],
+      });
+
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'geothermal-plumes',
+        layout: pipelineLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsGeothermalPuff',
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsGeothermalPuff',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'src-alpha',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'zero',
+                  dstFactor: 'one',
+                  operation: 'add',
+                },
+              },
+            },
+          ],
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'none',
+        },
+      };
+
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(pipelineDesc)
+          : device.createRenderPipeline(pipelineDesc);
+
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
+
+      instanceBuffer = device.createBuffer({
+        label: 'geothermal-plumes-instances',
+        size: GEOTHERMAL_MAX_PUFFS * GEOTHERMAL_PUFF_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+
+      paramsBuffer = device.createBuffer({
+        label: 'geothermal-plumes-params',
+        size: GP_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+
+      if (this.#destroyed || token !== this.#initToken) {
+        instanceBuffer.destroy();
+        paramsBuffer.destroy();
+        return;
+      }
+
+      this.#device = device;
+      this.#pipeline = pipeline;
+      this.#layout = layout;
+      this.#instanceBuffer = instanceBuffer;
+      this.#paramsBuffer = paramsBuffer;
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+      this.#paramsData.fill(Number.NaN);
+    } catch (err) {
+      try {
+        instanceBuffer?.destroy();
+      } catch {}
+      try {
+        paramsBuffer?.destroy();
+      } catch {}
+      throw err;
+    }
+  }
+
+  encode(ctx: FrameContext): void {
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+
+    if (!this.#enabled) {
+      this.stats.lastSkippedReason = 'disabled';
+      return;
+    }
+
+    if (
+      this.#destroyed ||
+      !this.#device ||
+      !this.#pipeline ||
+      !this.#layout ||
+      !this.#instanceBuffer ||
+      !this.#paramsBuffer ||
+      !this.#ring
+    ) {
+      this.stats.lastSkippedReason = 'empty';
+      return;
+    }
+
+    if (
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width < 1 ||
+      ctx.height < 1
+    ) {
+      this.stats.lastSkippedReason = 'empty';
+      return;
+    }
+
+    const skip = geothermalPlumesSkipReason(this.#ring);
+    if (skip !== 'none') {
+      this.stats.lastSkippedReason = skip;
+      return;
+    }
+
+    this.#camPos.ts0 = ctx.view.ts0;
+    this.#camPos.s = ctx.view.s;
+    this.#camPos.u = ctx.view.u;
+    this.#camPos.h = ctx.view.h;
+
+    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const plumeTimeS = this.#reducedMotion ? 0 : safeTimeS;
+    const visible = packGeothermalPlumesInto(
+      this.#ring,
+      this.#camPos,
+      ctx.view.yaw,
+      ctx.view.fovRad,
+      this.#drawDistanceM,
+      plumeTimeS,
+      this.#scratch,
+      this.#groundSampler,
+    );
+    if (visible <= 0) {
+      this.stats.lastSkippedReason = 'empty';
+      return;
+    }
+
+    const animTime = Math.fround(this.#reducedMotion ? 0 : safeTimeS % 1024);
+    const motionScale = this.#reducedMotion ? 0 : 1;
+    const drawDist = Math.fround(this.#drawDistanceM);
+    if (
+      this.#paramsData[0] !== animTime ||
+      this.#paramsData[1] !== motionScale ||
+      this.#paramsData[2] !== drawDist ||
+      this.#paramsData[3] !== 0
+    ) {
+      this.#paramsData[0] = animTime;
+      this.#paramsData[1] = motionScale;
+      this.#paramsData[2] = drawDist;
+      this.#paramsData[3] = 0;
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    }
+
+    this.#device.queue.writeBuffer(
+      this.#instanceBuffer,
+      0,
+      this.#scratch.instances,
+      0,
+      visible * GEOTHERMAL_PUFF_FLOATS,
+    );
+
+    if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
+      this.#bindGroup = this.#device.createBindGroup({
+        label: 'geothermal-plumes',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: this.#paramsBuffer } },
+          { binding: 2, resource: { buffer: this.#instanceBuffer } },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.stats.lastBindGroupRebuilds++;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    // depthWriteEnabled: false -> coalesces safely into ANY depth-attached sharedColorPass!
+    const coalesced = Boolean(shared?.hasDepth);
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      if (coalesced && shared) {
+        pass = shared.encoder;
+        const targets = hifiCtx.targets;
+        const rawW =
+          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
+            ? targets.internalWidth
+            : ctx.width;
+        const rawH =
+          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
+            ? targets.internalHeight
+            : ctx.height;
+        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+        if (fbW > 0 && fbH > 0) {
+          if (typeof pass.setViewport === 'function') {
+            pass.setViewport(0, 0, fbW, fbH, 0, 1);
+          }
+          if (typeof pass.setScissorRect === 'function') {
+            pass.setScissorRect(0, 0, fbW, fbH);
+          }
+        }
+      } else {
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      }
+
+      pass.setPipeline(this.#pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(6, visible, 0, 0);
+    } finally {
+      if (!coalesced) {
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
+      }
+    }
+
+    this.stats.lastVisibleCount = visible;
+    this.stats.lastDrawCalls = 1;
+    this.stats.lastCoalesced = coalesced;
+    this.stats.lastSkippedReason = 'none';
+  }
+
+  destroy(): void {
+    this.#initToken++;
+    this.#destroyed = true;
+    this.#device = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+
+    try {
+      this.#instanceBuffer?.destroy();
+    } catch {}
+    this.#instanceBuffer = null;
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {}
+    this.#paramsBuffer = null;
+
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+  }
+}
+
+const factory: RenderPassFactory = () => new GeothermalPlumesPass();
+export default factory;
