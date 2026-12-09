@@ -11,6 +11,7 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const POLL_MS = 100;
 const SHORE_RANGE_M = 18;
 const SUBMERGE_DEPTH_M = 2;
+const TELEPORT_POLL_M = 50_000;
 
 function clamp01(x: number): number {
   if (!(x > 0)) return 0;
@@ -109,7 +110,7 @@ const flag: FeatureFlag = {
         const dU = live.pos.u - prevPos.u;
         const dH = live.pos.h - prevPos.h;
         const dist = Math.hypot(dS, dU, dH);
-        if (Number.isFinite(dist) && dist < 1000 && dtS > 0.005) speedMps = dist / dtS;
+        if (Number.isFinite(dist) && dist < TELEPORT_POLL_M && dtS > 0.005) speedMps = dist / dtS;
       }
       prevPos.ts0 = live.pos.ts0;
       prevPos.s = live.pos.s;
@@ -210,11 +211,16 @@ const flag: FeatureFlag = {
         });
     };
 
+    const offRingChange = app.onRingChange?.(() => {
+      hasPrev = false;
+    });
+
     window.addEventListener('pointerdown', onGesture, { passive: true });
     window.addEventListener('keydown', onGesture, { passive: true });
 
     return () => {
       disposed = true;
+      offRingChange?.();
       removeListeners();
       releaseAudio();
     };
