@@ -15,6 +15,14 @@ export {
 export {
   defaultGroundForRing,
   getPlayerState,
+  getTraversalFeelState,
   placePlayer,
   setPlayerGround,
+  setTraversalFeelWalkPace,
 } from './system.ts';
+export {
+  setTraversalFeelReducedMotion,
+  TRAVERSAL_FEEL,
+  TRAVERSAL_FEEL_FLAG,
+  type TraversalFeelState,
+} from './traversal-feel.ts';

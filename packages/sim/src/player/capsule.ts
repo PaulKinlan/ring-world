@@ -302,6 +302,7 @@ export function stepCapsule(
   moveU: number,
   jumpPressed: boolean,
   dtS: number,
+  jumpVelocityMps: number = JUMP_VELOCITY_MPS,
 ): void {
   if (
     !state ||
@@ -332,7 +333,11 @@ export function stepCapsule(
   const safeGravityG = Number.isFinite(gravityG) && gravityG > 0 ? gravityG : 1;
   const g = safeGravityG * STANDARD_GRAVITY_MPS2;
 
-  const rt = getCapsuleWasmRuntime();
+  const launchVelH =
+    Number.isFinite(jumpVelocityMps) && jumpVelocityMps > 0 ? jumpVelocityMps : JUMP_VELOCITY_MPS;
+  const customJumpLaunch = jumpPressed && state.grounded && launchVelH !== JUMP_VELOCITY_MPS;
+
+  const rt = customJumpLaunch ? null : getCapsuleWasmRuntime();
   const flatMeta = flatGroundMeta.get(ground);
   if (rt && flatMeta && flatMeta.sweepFn === ground.sweepCapsule) {
     try {
@@ -497,7 +502,7 @@ export function stepCapsule(
     hitSteepSlope = (sl[11] ?? 0) !== 0;
   } else {
     if (jumpPressed && state.grounded) {
-      state.velH = JUMP_VELOCITY_MPS;
+      state.velH = launchVelH;
       state.grounded = false;
       jumped = true;
     }
