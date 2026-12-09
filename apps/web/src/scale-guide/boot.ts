@@ -21,8 +21,33 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown throws so remaining listeners and DOM clean up.
+  }
+}
+
+export function shouldIgnoreScaleGuideHotkey(
+  e: KeyboardEvent,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || e.defaultPrevented || e.repeat) return true;
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return true;
+  if (isEditableTarget(e.target) || isEditableTarget(doc?.activeElement ?? null)) return true;
+  if (typeof doc?.querySelector === 'function') {
+    if (doc.querySelector('dialog[open]') !== null) return true;
+    if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+    if (doc.querySelector('.aw-ui[hidden]') !== null) return true;
+  }
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  return false;
+}
+
 export function isBenchShotSearch(search: string | undefined): boolean {
-  if (!search) return false;
+  if (typeof search !== 'string' || !search) return false;
   return new URLSearchParams(search).get('benchShot') === '1';
 }
 
@@ -35,41 +60,42 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
   let disposed = false;
   let overlay: ScaleGuideOverlayHandle | null = null;
   let rafId = 0;
-  let fallbackYawRad = (app.address.look?.[0] ?? 0) * DEG_TO_RAD;
-  let fallbackPitchRad = (app.address.look?.[1] ?? 0) * DEG_TO_RAD;
+  const initYaw = app.address?.look?.[0];
+  const initPitch = app.address?.look?.[1];
+  let fallbackYawRad = Number.isFinite(initYaw) ? (initYaw as number) * DEG_TO_RAD : 0;
+  let fallbackPitchRad = Number.isFinite(initPitch) ? (initPitch as number) * DEG_TO_RAD : 0;
   let fallbackUM = 0;
   let unsubscribeView: (() => void) | undefined;
   let unsubscribeRing: (() => void) | undefined;
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (!overlay || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
-    if (
-      isEditableTarget(e.target) ||
-      (typeof doc.querySelector === 'function' && doc.querySelector('dialog[open]'))
-    ) {
-      return;
-    }
-    if (e.code === 'KeyV') {
-      e.preventDefault();
-      overlay.toggle();
-    }
+    if (disposed || !overlay || e?.code !== 'KeyV') return;
+    if (shouldIgnoreScaleGuideHotkey(e, doc)) return;
+    e.preventDefault();
+    overlay.toggle();
   };
 
   const paint = () => {
     if (disposed || !overlay) return;
     const live = app.readLiveView();
-    const yawRad = live ? live.look[0] : fallbackYawRad;
-    const pitchRad = live ? live.look[1] : fallbackPitchRad;
-    const uM = live ? live.pos.u : fallbackUM;
+    const yawRad =
+      live && Array.isArray(live.look) && Number.isFinite(live.look[0])
+        ? live.look[0]
+        : fallbackYawRad;
+    const pitchRad =
+      live && Array.isArray(live.look) && Number.isFinite(live.look[1])
+        ? live.look[1]
+        : fallbackPitchRad;
+    const uM = live?.pos && Number.isFinite(live.pos.u) ? live.pos.u : fallbackUM;
     overlay.update(
       { yawRad, pitchRad, uM },
-      win.innerWidth || doc.documentElement.clientWidth,
-      win.innerHeight || doc.documentElement.clientHeight,
+      win.innerWidth || doc.documentElement?.clientWidth || 0,
+      win.innerHeight || doc.documentElement?.clientHeight || 0,
     );
   };
 
   const mountForSpec = (spec: RingSpec, visible: boolean) => {
-    overlay?.destroy();
+    safeCall(() => overlay?.destroy());
     overlay = createScaleGuideOverlay(doc, spec, (on) => {
       obs.event('scale_guide.toggle', { on, ringClass: spec.ringClass });
       if (on) paint();
@@ -84,35 +110,47 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
     rafId = win.requestAnimationFrame(loop);
   };
 
-  void app.started.then((ok) => {
-    if (disposed || !ok || !app.spec) return;
-    mountForSpec(app.spec, true);
-    if (app.sim) {
-      unsubscribeView = app.sim.on('view', (msg) => {
-        fallbackYawRad = msg.look[0];
-        fallbackPitchRad = msg.look[1];
-        fallbackUM = msg.pos.u;
+  void app.started
+    .then((ok) => {
+      if (disposed || !ok || !app.spec) return;
+      mountForSpec(app.spec, true);
+      if (app.sim) {
+        unsubscribeView = app.sim.on('view', (msg) => {
+          if (disposed || !msg) return;
+          if (Array.isArray(msg.look)) {
+            if (Number.isFinite(msg.look[0])) fallbackYawRad = msg.look[0];
+            if (Number.isFinite(msg.look[1])) fallbackPitchRad = msg.look[1];
+          }
+          if (msg.pos && Number.isFinite(msg.pos.u)) fallbackUM = msg.pos.u;
+        });
+      }
+      unsubscribeRing = app.onRingChange?.((next) => {
+        if (disposed || !next?.spec) return;
+        const wasVisible = overlay ? overlay.isVisible() : true;
+        mountForSpec(next.spec, wasVisible);
       });
-    }
-    unsubscribeRing = app.onRingChange?.((next) => {
-      if (disposed) return;
-      const wasVisible = overlay ? overlay.isVisible() : true;
-      mountForSpec(next.spec, wasVisible);
+      win.addEventListener('keydown', onKeyDown);
+      rafId = win.requestAnimationFrame(loop);
+    })
+    .catch(() => {
+      // Startup failure: stay detached cleanly without unhandled rejection.
     });
-    win.addEventListener('keydown', onKeyDown);
-    rafId = win.requestAnimationFrame(loop);
-  });
 
   return () => {
     if (disposed) return;
     disposed = true;
-    if (rafId) win.cancelAnimationFrame(rafId);
-    win.removeEventListener('keydown', onKeyDown);
-    unsubscribeRing?.();
+    const activeRaf = rafId;
+    rafId = 0;
+    if (activeRaf) safeCall(() => win.cancelAnimationFrame(activeRaf));
+    safeCall(() => win.removeEventListener('keydown', onKeyDown));
+    const offRing = unsubscribeRing;
     unsubscribeRing = undefined;
-    unsubscribeView?.();
+    safeCall(offRing);
+    const offView = unsubscribeView;
     unsubscribeView = undefined;
-    overlay?.destroy();
+    safeCall(offView);
+    const activeOverlay = overlay;
     overlay = null;
+    safeCall(() => activeOverlay?.destroy());
   };
 }

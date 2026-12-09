@@ -68,18 +68,26 @@ export interface ProjectedPoint {
 
 /** Straight-line distance to the arch at central angle `phiRad` (01-physics-and-scale.md). */
 export function archDistanceM(radiusM: number, phiRad: number): number {
-  return 2 * Math.max(0, radiusM) * Math.sin(0.5 * Math.abs(phiRad));
+  if (!Number.isFinite(radiusM) || !Number.isFinite(phiRad) || radiusM <= 0) return 0;
+  return 2 * radiusM * Math.sin(0.5 * Math.abs(phiRad));
 }
 
 /** Exact apparent angular width (rad) of a band of width `widthM` at chord distance `distanceM`. */
 export function apparentBandWidthRad(widthM: number, distanceM: number): number {
-  if (!(distanceM > 0) || !(widthM > 0)) return 0;
+  if (
+    !Number.isFinite(distanceM) ||
+    !Number.isFinite(widthM) ||
+    !(distanceM > 0) ||
+    !(widthM > 0)
+  ) {
+    return 0;
+  }
   return 2 * Math.atan((0.5 * widthM) / distanceM);
 }
 
 /** Exact apparent angular diameter (rad) of Earth placed at `distanceM`. */
 export function earthAngularDiameterRad(distanceM: number): number {
-  if (!(distanceM > 0)) return 0;
+  if (!Number.isFinite(distanceM) || !(distanceM > 0)) return 0;
   return 2 * Math.atan(EARTH_RADIUS_M / distanceM);
 }
 
@@ -124,11 +132,19 @@ export function formatScaleCount(n: number): string {
 
 /** Computes D1 whole-ring scale metrics grounded in `docs/design/01-physics-and-scale.md`. */
 export function ringScaleSummary(spec: RingSpec): RingScaleSummary {
-  const habitableEarths = (spec.circumferenceM * spec.widthM) / EARTH_SURFACE_AREA_M2;
-  const circumferenceEarths = spec.circumferenceM / EARTH_DIAMETER_M;
-  const widthEarths = spec.widthM / EARTH_DIAMETER_M;
-  const zenithDistanceM = 2 * spec.radiusM;
-  const zenithApparentWidthRad = apparentBandWidthRad(spec.widthM, zenithDistanceM);
+  const safeCircumferenceM =
+    spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  const safeWidthM = spec && Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM : 0;
+  const safeRadiusM = spec && Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 0;
+  const rawHabitable = (safeCircumferenceM * safeWidthM) / EARTH_SURFACE_AREA_M2;
+  const habitableEarths = Number.isFinite(rawHabitable) ? rawHabitable : 0;
+  const circumferenceEarths = safeCircumferenceM / EARTH_DIAMETER_M;
+  const widthEarths = safeWidthM / EARTH_DIAMETER_M;
+  const rawZenithDistanceM = 2 * safeRadiusM;
+  const zenithDistanceM = Number.isFinite(rawZenithDistanceM) ? rawZenithDistanceM : 0;
+  const zenithApparentWidthRad = apparentBandWidthRad(safeWidthM, zenithDistanceM);
   const zenithMoonRatio = zenithApparentWidthRad / MOON_ANGULAR_DIAMETER_RAD;
   const zenithEarthAngularRad = earthAngularDiameterRad(zenithDistanceM);
 
@@ -213,7 +229,19 @@ export function projectLocalDir(
   heightPx: number,
   out: ProjectedPoint,
 ): ProjectedPoint {
-  if (!(widthPx > 0) || !(heightPx > 0)) {
+  if (
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy) ||
+    !Number.isFinite(dz) ||
+    !Number.isFinite(yawRad) ||
+    !Number.isFinite(pitchRad) ||
+    !Number.isFinite(fovYRad) ||
+    !(fovYRad > 0 && fovYRad < Math.PI) ||
+    !Number.isFinite(widthPx) ||
+    !Number.isFinite(heightPx) ||
+    !(widthPx > 0) ||
+    !(heightPx > 0)
+  ) {
     out.x = 0;
     out.y = 0;
     out.visible = false;
@@ -225,14 +253,21 @@ export function projectLocalDir(
   const sp = Math.sin(pitchRad);
 
   const wClip = dx * (cp * cy) + dy * (cp * sy) + dz * sp;
-  if (wClip <= 0.05) {
+  if (!Number.isFinite(wClip) || wClip <= 0.05) {
     out.x = 0;
     out.y = 0;
     out.visible = false;
     return out;
   }
 
-  const f = 1 / Math.tan(0.5 * fovYRad);
+  const tanHalf = Math.tan(0.5 * fovYRad);
+  if (!Number.isFinite(tanHalf) || tanHalf <= 0) {
+    out.x = 0;
+    out.y = 0;
+    out.visible = false;
+    return out;
+  }
+  const f = 1 / tanHalf;
   const aspect = widthPx / heightPx;
   const rx = -sy;
   const ry = cy;
@@ -244,6 +279,12 @@ export function projectLocalDir(
   const ndcY = (f * (dx * ux + dy * uy + dz * uz)) / wClip;
   const x = (ndcX * 0.5 + 0.5) * widthPx;
   const y = (0.5 - ndcY * 0.5) * heightPx;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    out.x = 0;
+    out.y = 0;
+    out.visible = false;
+    return out;
+  }
 
   out.x = x;
   out.y = y;
@@ -257,9 +298,21 @@ export function angularRadiusToPx(
   fovYRad: number,
   heightPx: number,
 ): number {
-  if (!(angularRadiusRad > 0) || !(heightPx > 0) || !(fovYRad > 0)) return 0;
+  if (
+    !Number.isFinite(angularRadiusRad) ||
+    !Number.isFinite(fovYRad) ||
+    !Number.isFinite(heightPx) ||
+    !(angularRadiusRad > 0) ||
+    !(heightPx > 0) ||
+    !(fovYRad > 0 && fovYRad < Math.PI)
+  ) {
+    return 0;
+  }
+  const tanHalf = Math.tan(0.5 * fovYRad);
+  if (!Number.isFinite(tanHalf) || tanHalf <= 0) return 0;
   const clamped = Math.min(angularRadiusRad, Math.PI * 0.48);
-  return (Math.tan(clamped) / Math.tan(0.5 * fovYRad)) * (0.5 * heightPx);
+  const px = (Math.tan(clamped) / tanHalf) * (0.5 * heightPx);
+  return Number.isFinite(px) && px > 0 ? px : 0;
 }
 
 /**
@@ -273,7 +326,10 @@ export function archPointVector(
   side: -1 | 0 | 1,
   uOffsetM: number,
 ): readonly [number, number, number] {
-  const s = side === 0 ? 0 : side * radiusM * Math.sin(phiRad);
-  const h = radiusM * (1 - Math.cos(phiRad));
-  return [s, uOffsetM, h];
+  const safeR = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
+  const safePhi = Number.isFinite(phiRad) ? phiRad : 0;
+  const safeU = Number.isFinite(uOffsetM) ? uOffsetM : 0;
+  const s = side === 0 ? 0 : side * safeR * Math.sin(safePhi);
+  const h = safeR * (1 - Math.cos(safePhi));
+  return [Number.isFinite(s) ? s : 0, safeU, Number.isFinite(h) ? h : 0];
 }
