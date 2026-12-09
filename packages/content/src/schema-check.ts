@@ -43,20 +43,26 @@ const KNOWN = new Set([
 ]);
 
 /** Throws if a schema uses a keyword this checker does not implement, so it can never silently pass. */
-export function assertSupported(schema: unknown, path = '#'): void {
+export function assertSupported(schema: unknown, path = '#', seen = new Set<unknown>()): void {
   if (typeof schema !== 'object' || schema === null) return;
-  for (const [k, v] of Object.entries(schema)) {
-    if (!KNOWN.has(k)) throw new Error(`schema keyword "${k}" at ${path} is not supported`);
-    if (k === 'properties' || k === '$defs') {
-      if (typeof v !== 'object' || v === null || Array.isArray(v)) {
-        throw new Error(`schema keyword "${k}" at ${path} must be an object`);
+  if (seen.has(schema)) return;
+  seen.add(schema);
+  try {
+    for (const [k, v] of Object.entries(schema)) {
+      if (!KNOWN.has(k)) throw new Error(`schema keyword "${k}" at ${path} is not supported`);
+      if (k === 'properties' || k === '$defs') {
+        if (typeof v !== 'object' || v === null || Array.isArray(v)) {
+          throw new Error(`schema keyword "${k}" at ${path} must be an object`);
+        }
+        for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+          assertSupported(pv, `${path}/${k}/${pk}`, seen);
+        }
+      } else if (k === 'items' || k === 'additionalProperties') {
+        assertSupported(v, `${path}/${k}`, seen);
       }
-      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
-        assertSupported(pv, `${path}/${k}/${pk}`);
-      }
-    } else if (k === 'items' || k === 'additionalProperties') {
-      assertSupported(v, `${path}/${k}`);
     }
+  } finally {
+    seen.delete(schema);
   }
 }
 
@@ -77,6 +83,9 @@ export function checkSchema(
   path = '',
   seenRefs?: ReadonlySet<string>,
 ): string[] {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return [];
+  }
   if (schema.$ref) {
     const ref = schema.$ref;
     if (!ref.startsWith('#/$defs/')) {

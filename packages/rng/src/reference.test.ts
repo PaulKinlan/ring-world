@@ -187,5 +187,17 @@ describe('Pcg32', () => {
     expect(() => fingerprint64({ length: 3 } as unknown as Uint8Array)).toThrow(RangeError);
     expect(() => fnv1a64(null as unknown as Uint8Array)).toThrow(RangeError);
     expect(() => utf8Bytes(null as unknown as string)).toThrow(RangeError);
+
+    // Infinite / identical non-finite range endpoints avoid 0 * Infinity -> NaN when u === 0.
+    const rInf = Pcg32.withStream(42n, 54n);
+    for (let i = 0; i < 64; i++) {
+      expect(rInf.range(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY)).toBe(
+        Number.POSITIVE_INFINITY,
+      );
+      expect(Number.isNaN(rInf.range(Number.NaN, 1))).toBe(true);
+    }
+    const zeroSpanStream = Pcg32.withStream(0n, 0n);
+    const infCheck = zeroSpanStream.range(0, Number.POSITIVE_INFINITY);
+    expect(Number.isNaN(infCheck)).toBe(false);
   });
 });

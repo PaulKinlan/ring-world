@@ -121,5 +121,8 @@ describe('water look validation catches', () => {
     expect(formatIssues(validateWaterLooks(emptyKeyDup, { provinceStyles: [] }))).toMatch(
       /already used/,
     );
+    expect(loadWaterLooks(null as never).looks).toEqual([]);
+    expect(validateWaterLooks(null as never, { provinceStyles: [] }).length).toBeGreaterThan(0);
+    expect(resolveWaterLook(loadedWaterLooks, null as never, 'x').key).toBe(DEFAULT_WATER_LOOK);
   });
 });

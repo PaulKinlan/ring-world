@@ -27,16 +27,25 @@ function rel(a: number, b: number): number {
   return Math.abs(a - b) / Math.abs(b);
 }
 
-function allFinite(v: unknown, path: string, out: string[]): void {
+function allFinite(v: unknown, path: string, out: string[], seen = new WeakSet<object>()): void {
   if (typeof v === 'number' && !Number.isFinite(v)) out.push(`${path} is not finite`);
   else if (typeof v === 'object' && v !== null) {
-    for (const [k, x] of Object.entries(v)) allFinite(x, `${path}.${k}`, out);
+    if (seen.has(v)) {
+      out.push(`${path} has cyclic reference`);
+      return;
+    }
+    seen.add(v);
+    try {
+      for (const [k, x] of Object.entries(v)) allFinite(x, `${path}.${k}`, out, seen);
+    } finally {
+      seen.delete(v);
+    }
   }
 }
 
 /** Every rule a spec must keep. Empty when valid. */
 export function specProblems(s: RingSpec): string[] {
-  if (!s || typeof s !== 'object') return ['spec must be an object'];
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return ['spec must be an object'];
   const p: string[] = [];
   allFinite(s, 'spec', p);
   if (!s.star || typeof s.star !== 'object') p.push('missing star');
@@ -73,39 +82,56 @@ export function specProblems(s: RingSpec): string[] {
   if (s.light.kind === 'squares') {
     if (!rc.starInside) p.push('squares without the star inside');
     const pl = s.light.plates;
-    if (!Number.isInteger(pl.count)) p.push('plate count not whole');
-    if (opt?.plateCount && !within(pl.count, opt.plateCount, 0)) p.push('plate count outside');
-    if (opt?.dayLengthS && !within(pl.periodS / pl.count, opt.dayLengthS, 1e-12)) {
-      p.push('squares day outside');
-    }
-    if (pl.angularLength * pl.count >= TWO_PI) p.push('plates cover the whole sky');
-    if (pl.plateRadiusM <= 0 || pl.plateRadiusM >= s.radiusM) p.push('plate ring radius');
-    const starR = sc.radiusSun * SUN_RADIUS_M;
-    if (pl.plateRadiusM <= starR) p.push('plates inside the star');
-    // Exact geometry: seen from the ring under a plate's centre, the plate's edge must lie
-    // outside the star's limb, or that night is never a full eclipse.
-    const half = pl.angularLength / 2;
-    const edge = datan2(pl.plateRadiusM * dsin(half), s.radiusM - pl.plateRadiusM * dcos(half));
-    const sinA = starR / s.radiusM;
-    if (!(sinA >= 0 && sinA < 1)) {
-      p.push('star wider than the ring');
-    } else if (edge < datan2(sinA, Math.sqrt(1 - sinA * sinA))) {
-      p.push('plates too narrow to hide the star');
+    if (!pl || typeof pl !== 'object' || Array.isArray(pl)) {
+      p.push('missing plates');
+    } else {
+      if (!Number.isInteger(pl.count)) p.push('plate count not whole');
+      if (opt?.plateCount && !within(pl.count, opt.plateCount, 0)) p.push('plate count outside');
+      if (opt?.dayLengthS && !within(pl.periodS / pl.count, opt.dayLengthS, 1e-12)) {
+        p.push('squares day outside');
+      }
+      if (pl.angularLength * pl.count >= TWO_PI) p.push('plates cover the whole sky');
+      if (pl.plateRadiusM <= 0 || pl.plateRadiusM >= s.radiusM) p.push('plate ring radius');
+      const starR = sc.radiusSun * SUN_RADIUS_M;
+      if (pl.plateRadiusM <= starR) p.push('plates inside the star');
+      // Exact geometry: seen from the ring under a plate's centre, the plate's edge must lie
+      // outside the star's limb, or that night is never a full eclipse.
+      const half = pl.angularLength / 2;
+      const edge = datan2(pl.plateRadiusM * dsin(half), s.radiusM - pl.plateRadiusM * dcos(half));
+      const sinA = starR / s.radiusM;
+      if (!(sinA >= 0 && sinA < 1)) {
+        p.push('star wider than the ring');
+      } else if (edge < datan2(sinA, Math.sqrt(1 - sinA * sinA))) {
+        p.push('plates too narrow to hide the star');
+      }
     }
   } else if (s.light.kind === 'orbital') {
     if (rc.starInside) p.push('orbital with the star inside');
-    if (s.light.orbit.dayLengthS !== s.rotationS) p.push('orbital day != rotation');
-    if (opt?.tiltRad && !within(s.light.orbit.tiltRad, opt.tiltRad, 0)) p.push('tilt outside');
-  } else {
+    if (!s.light.orbit || typeof s.light.orbit !== 'object' || Array.isArray(s.light.orbit)) {
+      p.push('missing orbit');
+    } else {
+      if (s.light.orbit.dayLengthS !== s.rotationS) p.push('orbital day != rotation');
+      if (opt?.tiltRad && !within(s.light.orbit.tiltRad, opt.tiltRad, 0)) p.push('tilt outside');
+    }
+  } else if (s.light.kind === 'artificial') {
     const a = s.light.artificial;
-    if (opt?.dayLengthS && !within(a.dayLengthS, opt.dayLengthS)) p.push('artificial day');
-    if (!opt?.artificialKinds?.includes(a.kind)) p.push('artificial kind not offered');
-    if (a.condition < 0 || a.condition > 1) p.push('artificial condition');
+    if (!a || typeof a !== 'object' || Array.isArray(a)) {
+      p.push('missing artificial light');
+    } else {
+      if (opt?.dayLengthS && !within(a.dayLengthS, opt.dayLengthS)) p.push('artificial day');
+      if (!opt?.artificialKinds?.includes(a.kind)) p.push('artificial kind not offered');
+      if (a.condition < 0 || a.condition > 1) p.push('artificial condition');
+    }
   }
 
   if (s.oceanFraction < 0 || s.oceanFraction > 1) p.push('ocean fraction');
   if (!CONDITIONS.has(s.condition)) p.push('condition');
   if (s.atmosphere.density <= 0) p.push('atmosphere density');
-  if (Math.max(...s.atmosphere.tintRGB) !== 1) p.push('tint not normalised');
+  const tint: unknown = s.atmosphere.tintRGB;
+  if (!Array.isArray(tint) || tint.length === 0) {
+    p.push('missing atmosphere tintRGB');
+  } else if (Math.max(...tint) !== 1) {
+    p.push('tint not normalised');
+  }
   return p;
 }

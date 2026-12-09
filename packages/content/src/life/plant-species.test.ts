@@ -264,5 +264,8 @@ describe('plant species folder-scan loader and validation rules', () => {
       './plant-species/test-tree.json': sampleTree(),
     });
     expect(formatIssues(validatePlantSpecies(dup, refs))).toMatch(/id "test-tree" is already used/);
+    expect(loadPlantSpecies(null as never).species).toEqual([]);
+    expect(validatePlantSpecies(null as never, refs).length).toBeGreaterThan(0);
+    expect(() => validatePlantSpecies(loadedPlantSpecies, null as never)).not.toThrow();
   });
 });

@@ -6,15 +6,23 @@ import { fingerprint64 } from '@arcward/rng';
 
 const hex16 = (s: bigint) => BigInt.asUintN(64, s).toString(16).padStart(16, '0');
 
-function canonicalValue(v: unknown): unknown {
+function canonicalValue(v: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof v === 'bigint') return hex16(v);
-  if (Array.isArray(v)) return v.map(canonicalValue);
   if (typeof v === 'object' && v !== null) {
-    const out: Record<string, unknown> = {};
-    for (const k of Object.keys(v).sort()) {
-      out[k] = canonicalValue((v as Record<string, unknown>)[k]);
+    if (seen.has(v)) {
+      throw new RangeError('canonicalSpec: cyclic reference in spec');
     }
-    return out;
+    seen.add(v);
+    try {
+      if (Array.isArray(v)) return v.map((item) => canonicalValue(item, seen));
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(v).sort()) {
+        out[k] = canonicalValue((v as Record<string, unknown>)[k], seen);
+      }
+      return out;
+    } finally {
+      seen.delete(v);
+    }
   }
   return v;
 }
@@ -24,7 +32,7 @@ function canonicalValue(v: unknown): unknown {
  * numbers in ECMAScript's shortest round-trip form (the same in every engine).
  */
 export function canonicalSpec(spec: RingSpec): string {
-  if (!spec || typeof spec !== 'object') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('canonicalSpec: spec must be an object');
   }
   return JSON.stringify(canonicalValue(spec));
@@ -42,7 +50,7 @@ export function specFingerprint(spec: RingSpec): string {
  * they describe the same ring.
  */
 export function ringKey(spec: RingSpec): RingKey {
-  if (!spec || typeof spec !== 'object') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('ringKey: spec must be an object');
   }
   if (typeof spec.seed !== 'bigint') {
@@ -55,5 +63,8 @@ export function ringKey(spec: RingSpec): RingKey {
 
 /** Edge of a named sector (07), from the spec's ring class. Throws for a class with no content file. */
 export function sectorSizeM(spec: RingSpec): number {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    throw new RangeError('sectorSizeM: spec must be an object');
+  }
   return ringClass(spec.ringClass).sectorSizeM;
 }

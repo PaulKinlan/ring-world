@@ -41,7 +41,9 @@ export function clampTo(v: number, r: Range): number {
  * drawn. If every weight is 0, the first item is returned.
  */
 export function weighted<T>(items: readonly T[], weight: (t: T) => number, u: number): T {
-  if (items.length === 0) throw new RangeError('weighted: empty list');
+  if (!items || typeof items.length !== 'number' || items.length <= 0) {
+    throw new RangeError('weighted: empty list');
+  }
   let total = 0;
   for (const it of items) {
     const w = weight(it);

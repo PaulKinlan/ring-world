@@ -87,7 +87,10 @@ function byId<T extends { id: string | number }>(a: Loaded<T>, b: Loaded<T>): nu
   return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
 }
 
-function loadFolder<T extends { id: string | number }>(modules: JsonModules): Loaded<T>[] {
+function loadFolder<T extends { id: string | number }>(
+  modules: JsonModules | undefined,
+): Loaded<T>[] {
+  if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return [];
   return Object.entries(modules)
     .map(([file, mod]) => {
       const raw = unwrap(mod);
@@ -103,10 +106,12 @@ function loadFolder<T extends { id: string | number }>(modules: JsonModules): Lo
 
 /** Loads globbed folders into a ContentSet, every list sorted by id (determinism rule 4). Does not validate. */
 export function loadContent(modules: ContentModules): LoadedContent {
-  const ringClasses = loadFolder<RingClassData>(modules.ringClasses);
-  const starClasses = loadFolder<StarClassData>(modules.starClasses);
-  const materials = loadFolder<MaterialData>(modules.materials);
-  const provinceStyles = loadFolder<ProvinceStyleData>(modules.provinceStyles);
+  const safeMods =
+    modules && typeof modules === 'object' ? modules : ({} as Partial<ContentModules>);
+  const ringClasses = loadFolder<RingClassData>(safeMods.ringClasses);
+  const starClasses = loadFolder<StarClassData>(safeMods.starClasses);
+  const materials = loadFolder<MaterialData>(safeMods.materials);
+  const provinceStyles = loadFolder<ProvinceStyleData>(safeMods.provinceStyles);
   const data = <T>(l: Loaded<T>[]) => l.map((x) => x.data);
   return {
     ringClasses: data(ringClasses),
@@ -144,11 +149,20 @@ function inRange(v: number, r: Range): boolean {
 export function validateContent(content: LoadedContent): ContentIssue[] {
   const issues: ContentIssue[] = [];
   const add = (file: string, message: string) => issues.push({ file, message });
+  if (!content || typeof content !== 'object' || !content.files) {
+    add('content/', 'loaded content is missing');
+    return issues;
+  }
 
   // 1. Schemas. Raw records still carry every property, so check those.
   const folders = ['ringClasses', 'starClasses', 'materials', 'provinceStyles'] as const;
   for (const folder of folders) {
-    for (const { file, data } of content.files[folder]) {
+    const entries = content.files[folder];
+    if (!Array.isArray(entries)) {
+      add(folder, `missing loaded entries for ${folder}`);
+      continue;
+    }
+    for (const { file, data } of entries) {
       for (const m of checkSchema(data, SCHEMAS[folder])) add(file, m);
     }
   }

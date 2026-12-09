@@ -386,5 +386,13 @@ describe('schema-check and loader hardening (#1977)', () => {
     });
     const issues = validateContent(loaded);
     expect(issues.length).toBeGreaterThan(0);
+
+    // Cyclic schema object, null/array modules, and missing loaded content do not throw.
+    const cyclicSchema: Record<string, unknown> = { type: 'object' };
+    cyclicSchema.additionalProperties = cyclicSchema;
+    expect(() => assertSupported(cyclicSchema)).not.toThrow();
+    expect(checkSchema({ a: 1 }, null as unknown as Schema)).toEqual([]);
+    expect(loadContent(null as never).ringClasses).toEqual([]);
+    expect(validateContent(null as never).length).toBeGreaterThan(0);
   });
 });

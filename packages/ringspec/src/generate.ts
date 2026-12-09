@@ -90,11 +90,13 @@ const MAX_QUANTUM_N = Math.floor(Number.MAX_VALUE / CIRC_QUANTUM_M);
 
 /** The circumference for a radius, a whole number of CIRC_QUANTUM_M, kept inside `range` where it can be. */
 export function quantiseCircumference(radiusM: number, range: Range): number {
-  const lo = Number.isFinite(range[0])
-    ? Math.max(1, Math.min(MAX_QUANTUM_N, Math.ceil(CIRC_PER_RAD_N * Math.max(0, range[0]))))
+  const loR = Array.isArray(range) ? range[0] : Number.NaN;
+  const hiR = Array.isArray(range) ? range[1] : Number.NaN;
+  const lo = Number.isFinite(loR)
+    ? Math.max(1, Math.min(MAX_QUANTUM_N, Math.ceil(CIRC_PER_RAD_N * Math.max(0, loR))))
     : 1;
-  const hi = Number.isFinite(range[1])
-    ? Math.min(MAX_QUANTUM_N, Math.floor(CIRC_PER_RAD_N * Math.max(0, range[1])))
+  const hi = Number.isFinite(hiR)
+    ? Math.min(MAX_QUANTUM_N, Math.floor(CIRC_PER_RAD_N * Math.max(0, hiR)))
     : MAX_QUANTUM_N;
   let n = Number.isFinite(radiusM) ? Math.round(CIRC_PER_RAD_N * Math.max(0, radiusM)) : lo;
   if (lo <= hi) n = Math.min(Math.max(n, lo), hi);
@@ -179,7 +181,8 @@ export function ringSpecFromSeed(
   if (typeof name !== 'string') {
     throw new RangeError(`ringSpecFromSeed: name must be a string, got ${typeof name}`);
   }
-  const o = overrides && typeof overrides === 'object' ? overrides : {};
+  const o =
+    overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {};
   const corrected: RingOverrides = {};
   if (ringClasses.length === 0) throw new Error('no ring classes in content');
   if (starClasses.length === 0) throw new Error('no star classes in content');
@@ -356,9 +359,10 @@ export function ringSpecFromSeed(
 
   // Seas and air.
   const oceanStream = stream(seed, 'ocean');
-  const oceanFraction = usable(o.oceanFraction, false)
+  const rawOcean = usable(o.oceanFraction, false)
     ? clampTo(o.oceanFraction, [0, 1])
     : lerp(OCEAN_FRACTION, (oceanStream.nextFloat() + oceanStream.nextFloat()) / 2);
+  const oceanFraction = rawOcean === 0 ? 0 : rawOcean;
   if (o.oceanFraction !== undefined) corrected.oceanFraction = oceanFraction;
 
   const tintStream = stream(seed, 'tint');

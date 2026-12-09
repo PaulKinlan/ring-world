@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { scalbn } from './bits.ts';
 import {
   clamp,
   datan,
@@ -189,5 +190,14 @@ describe('floorMod', () => {
     const C = 9.5e8;
     expect(floorMod(C + 12.5, C)).toBe(12.5);
     expect(floorMod(-12.5, C)).toBe(C - 12.5);
+  });
+});
+
+describe('scalbn guards', () => {
+  it('returns NaN for NaN exponents and preserves normal powers of two', () => {
+    expect(scalbn(1.5, 2)).toBe(6);
+    expect(scalbn(1.5, -1)).toBe(0.75);
+    expect(Number.isNaN(scalbn(1, Number.NaN))).toBe(true);
+    expect(Number.isNaN(scalbn(0, Number.NaN))).toBe(true);
   });
 });
