@@ -22,13 +22,18 @@ fn contactIgn(px: vec2<f32>, frameIdx: f32) -> f32 {
   return fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
 }
 
-fn octDecodeContact(e: vec2<f32>) -> vec3<f32> {
+fn octUnnormContact(e: vec2<f32>) -> vec3<f32> {
   var v = vec3<f32>(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
   if (v.z < 0.0) {
     let sx = select(-1.0, 1.0, v.x >= 0.0);
     let sy = select(-1.0, 1.0, v.y >= 0.0);
     v = vec3<f32>((1.0 - abs(v.y)) * sx, (1.0 - abs(v.x)) * sy, v.z);
   }
+  return v;
+}
+
+fn octDecodeContact(e: vec2<f32>) -> vec3<f32> {
+  let v = octUnnormContact(e);
   let len2 = dot(v, v);
   return select(vec3<f32>(0.0, 0.0, 1.0), v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
 }
@@ -85,49 +90,98 @@ fn traceContactShadow(
     clipDelta.w,
   );
   let invSteps = 1.0 / f32(CONTACT_STEPS);
+  let hasNr = nrDims.x > 1 && nrDims.y > 1;
+  let fNrDims = vec2<f32>(nrDims);
+  let maxNrCoord = nrDims - vec2<i32>(1);
+  // Convexity in homogeneous clip space: when both endpoints have positive w inside (0, w)^2,
+  // every interpolated sample t in [0.02, 1] stays inside (0, 1)^2, so the fast loop omits
+  // per-step clip.w and screen-bounds branches.
+  let s1 = s0 + sd;
+  let bothInBounds =
+    s0.w > 1e-5 && s1.w > 1e-5 &&
+    all(s0.xy > vec2<f32>(0.0)) && all(s0.xy < vec2<f32>(s0.w)) &&
+    all(s1.xy > vec2<f32>(0.0)) && all(s1.xy < vec2<f32>(s1.w));
   var occ = 0.0;
-  for (var i = 0; i < CONTACT_STEPS; i++) {
-    let tFrac = clamp((f32(i) + jitter) * invSteps, 0.02, 1.0);
-    let clip = s0 + sd * tFrac;
-    if (clip.w <= 1e-5) {
-      break;
-    }
-    let invW = 1.0 / clip.w;
-    let suv = clip.xy * invW;
-    if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) {
-      break;
-    }
-    let coord = clamp(vec2<i32>(floor(suv * fDims)), vec2<i32>(0), maxCoord);
-    let sceneDepth = textureLoad(depthTex, coord, 0);
-    if (sceneDepth <= 0.0) {
-      continue;
-    }
-    // Reversed-Z: skip when ray is in front of scene, then compare linear depth difference
-    // algebraically (`near/rayRevZ - near/sceneDepth`) without per-step divisions.
-    let rayRevZ = clip.z * invW;
-    if (rayRevZ <= 0.0 || rayRevZ >= sceneDepth) {
-      continue;
-    }
-    let diffMul = REVERSED_Z_NEAR_M * (sceneDepth - rayRevZ);
-    let denom = rayRevZ * sceneDepth;
-    if (diffMul > minDepthBias * denom && diffMul < thickness * denom) {
-      let rayFade = select(1.0, 1.0 - smoothstep(0.85, 1.0, tFrac), tFrac > 0.85);
-      let edge = max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0;
-      let edgeFade = select(1.0, 1.0 - smoothstep(0.85, 1.0, edge), edge > 0.85);
-      let candidate = rayFade * edgeFade * distFade;
-      if (candidate > occ) {
-        var casterWeight = 1.0;
-        if (nrDims.x > 1 && nrDims.y > 1) {
-          let hitNrCoord = clamp(vec2<i32>(floor(suv * vec2<f32>(nrDims))), vec2<i32>(0), nrDims - vec2<i32>(1));
-          let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
-          if ((hitFlags & 2u) != 0u) {
-            // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
-            casterWeight = select(CONTACT_FOLIAGE_CASTER_WEIGHT, CONTACT_FOLIAGE_SELF_WEIGHT, receiverIsFoliage);
+  if (bothInBounds) {
+    for (var i = 0; i < CONTACT_STEPS; i++) {
+      let tRaw = (f32(i) + jitter) * invSteps;
+      let tFrac = select(tRaw, max(tRaw, 0.02), i == 0);
+      let clip = s0 + sd * tFrac;
+      let invW = 1.0 / clip.w;
+      let suv = clip.xy * invW;
+      let coord = min(vec2<i32>(floor(suv * fDims)), maxCoord);
+      let sceneDepth = textureLoad(depthTex, coord, 0);
+      // Reversed-Z: skip when ray is in front of scene, then compare linear depth difference
+      // algebraically (`near/rayRevZ - near/sceneDepth`) without per-step divisions.
+      let rayRevZ = clip.z * invW;
+      if (sceneDepth > 0.0 && rayRevZ > 0.0 && rayRevZ < sceneDepth) {
+        let diffMul = REVERSED_Z_NEAR_M * (sceneDepth - rayRevZ);
+        let denom = rayRevZ * sceneDepth;
+        if (diffMul > minDepthBias * denom && diffMul < thickness * denom) {
+          let rayFade = select(1.0, 1.0 - smoothstep(0.85, 1.0, tFrac), tFrac > 0.85);
+          let edge = max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0;
+          let edgeFade = select(1.0, 1.0 - smoothstep(0.85, 1.0, edge), edge > 0.85);
+          let candidate = rayFade * edgeFade * distFade;
+          if (candidate > occ) {
+            var casterWeight = 1.0;
+            if (hasNr) {
+              let hitNrCoord = min(vec2<i32>(floor(suv * fNrDims)), maxNrCoord);
+              let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
+              if ((hitFlags & 2u) != 0u) {
+                // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
+                casterWeight = select(CONTACT_FOLIAGE_CASTER_WEIGHT, CONTACT_FOLIAGE_SELF_WEIGHT, receiverIsFoliage);
+              }
+            }
+            occ = max(occ, candidate * casterWeight);
+            if (occ >= distFade - 0.0019) {
+              break;
+            }
           }
         }
-        occ = max(occ, candidate * casterWeight);
-        if (occ >= distFade - 0.0019) {
-          break;
+      }
+    }
+  } else {
+    for (var i = 0; i < CONTACT_STEPS; i++) {
+      let tFrac = clamp((f32(i) + jitter) * invSteps, 0.02, 1.0);
+      let clip = s0 + sd * tFrac;
+      if (clip.w <= 1e-5) {
+        break;
+      }
+      let invW = 1.0 / clip.w;
+      let suv = clip.xy * invW;
+      if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) {
+        break;
+      }
+      let coord = clamp(vec2<i32>(floor(suv * fDims)), vec2<i32>(0), maxCoord);
+      let sceneDepth = textureLoad(depthTex, coord, 0);
+      if (sceneDepth <= 0.0) {
+        continue;
+      }
+      let rayRevZ = clip.z * invW;
+      if (rayRevZ <= 0.0 || rayRevZ >= sceneDepth) {
+        continue;
+      }
+      let diffMul = REVERSED_Z_NEAR_M * (sceneDepth - rayRevZ);
+      let denom = rayRevZ * sceneDepth;
+      if (diffMul > minDepthBias * denom && diffMul < thickness * denom) {
+        let rayFade = select(1.0, 1.0 - smoothstep(0.85, 1.0, tFrac), tFrac > 0.85);
+        let edge = max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0;
+        let edgeFade = select(1.0, 1.0 - smoothstep(0.85, 1.0, edge), edge > 0.85);
+        let candidate = rayFade * edgeFade * distFade;
+        if (candidate > occ) {
+          var casterWeight = 1.0;
+          if (hasNr) {
+            let hitNrCoord = clamp(vec2<i32>(floor(suv * fNrDims)), vec2<i32>(0), maxNrCoord);
+            let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
+            if ((hitFlags & 2u) != 0u) {
+              // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
+              casterWeight = select(CONTACT_FOLIAGE_CASTER_WEIGHT, CONTACT_FOLIAGE_SELF_WEIGHT, receiverIsFoliage);
+            }
+          }
+          occ = max(occ, candidate * casterWeight);
+          if (occ >= distFade - 0.0019) {
+            break;
+          }
         }
       }
     }
@@ -164,10 +218,15 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   if (nrDims.x > 1 && nrDims.y > 1) {
     let nrCoord = clamp(vec2<i32>(floor(uv * vec2<f32>(nrDims))), vec2<i32>(0), nrDims - vec2<i32>(1));
     let nr = textureLoad(normalRoughnessTex, nrCoord, 0);
-    normal = octDecodeContact(nr.rg * 2.0 - 1.0);
+    let rawN = octUnnormContact(nr.rg * 2.0 - 1.0);
+    let len2 = dot(rawN, rawN);
+    if (len2 > 1e-8 && dot(rawN, frame.sunDir.xyz) <= 0.0) {
+      textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
+      return;
+    }
+    normal = select(vec3<f32>(0.0, 0.0, 1.0), rawN * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
     receiverIsFoliage = (u32(round(nr.a * 255.0)) & 2u) != 0u;
-  }
-  if (dot(normal, frame.sunDir.xyz) <= 0.0) {
+  } else if (dot(normal, frame.sunDir.xyz) <= 0.0) {
     textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
     return;
   }

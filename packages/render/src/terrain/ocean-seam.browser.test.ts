@@ -287,8 +287,9 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
     const ring = debugRing(2 * Math.PI * 1e10);
     const rk = computeRingKey(ring);
 
-    // 1. Shallow bay (-0.05 m) viewed from flying altitude at ~1,000 m with WaterPass suppression:
-    //    `bayClearanceM` sinks submerged corners cleanly below h = 0 to prevent grazing striping.
+    // 1. Shallow bay (-0.05 m) viewed at mid-far range (~2,800 m) with WaterPass suppression:
+    //    `bayClearanceM` sinks submerged corners cleanly below h = 0 (~ -1.4 m) to prevent grazing
+    //    striping, with >4x margin above SwiftShader's f32 depth-interpolation rounding (~0.25 m).
     {
       const pass = new TerrainPass({
         initialQuality: 'high',
@@ -315,20 +316,20 @@ describe('TerrainPass distant ocean seam & grazing reflection (#1319)', () => {
       await waitFor(
         () => r.stats.passes.includes('terrain') && r.stats.passes.includes('depth-probe'),
       );
-      for (let ts = 0; ts < 3; ts++) {
+      for (let ts = 0; ts < 5; ts++) {
         for (let tu = -1; tu <= 1; tu++) {
           pass.preloadTile(makeSeaTile(rk, 4, ts, tu, -0.05));
         }
       }
-      view.set({ ts0: 0, s: 10, u: 0, h: 160, yaw: 0, pitch: -0.15, fovRad: 1.0 }, true);
+      view.set({ ts0: 0, s: 10, u: 0, h: 40, yaw: 0, pitch: -0.01, fovRad: 0.5 }, true);
       const cx = Math.floor(W / 2);
-      const cy = Math.floor(H * 0.56);
+      const cy = Math.floor(H / 2);
       const pPromise = probe.samplePixels([[cx, cy]]);
       await captureFrame(r);
       const [sample] = await pPromise;
       expect(sample?.hit).toBe(true);
-      expect(sample?.ds ?? 0).toBeGreaterThan(500);
-      expect(sample?.drawnH ?? 0).toBeLessThanOrEqual(-0.3);
+      expect(sample?.ds ?? 0).toBeGreaterThan(1500);
+      expect(sample?.drawnH ?? 0).toBeLessThanOrEqual(-0.8);
     }
 
     // 2. Distant bloom-downs forested terrain (~1,200 m, materialId=2, h=60 m) blends

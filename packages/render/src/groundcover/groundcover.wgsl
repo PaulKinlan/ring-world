@@ -66,13 +66,11 @@ fn hashToUnit(h: u32) -> f32 {
   return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
+// All groundcover clumps lie within maxRangeM <= 95 m and R >= 1000 m (|theta| < 0.1 < 0.2),
+// so the 4th-order Taylor polynomial matches sin(x)/x to < 1e-8 without branching or trig.
 fn sincSafe(x: f32) -> f32 {
-  let ax = abs(x);
-  if (ax < 0.2) {
-    let x2 = x * x;
-    return 1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0));
-  }
-  return sin(x) / x;
+  let x2 = x * x;
+  return 1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0));
 }
 
 @vertex
@@ -150,8 +148,8 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let wpH = groundH + slopeLift + localH;
 
   let camH = frame.cameraRing.z;
-  let R = max(1000.0, frame.ring.x);
-  let theta = dsCam / R;
+  let invR = 1.0 / max(1000.0, frame.ring.x);
+  let theta = dsCam * invR;
   let halfTheta = 0.5 * theta;
   let s1 = sincSafe(theta);
   let s2 = sincSafe(halfTheta);
@@ -181,7 +179,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   );
 
   let bladeCol = mix(rootCol, foliageCol * mix(0.86, 1.18, br1), smoothstep(0.0, 0.45, lv));
-  let ao = mix(0.55, 1.12, sqrt(lv)) * mix(1.0, 0.92, 1.0 - fade);
+  let ao = mix(0.55, 1.12, sqrt(lv)) * (0.92 + 0.08 * fade);
 
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);

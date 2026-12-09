@@ -172,7 +172,9 @@ describe('models/packer', () => {
     expect(out[MODEL_INSTANCE_FIELD.x]).toBeCloseTo(1, 5);
     expect(out[MODEL_INSTANCE_FIELD.y]).toBeCloseTo(-0.5, 5);
     expect(out[MODEL_INSTANCE_FIELD.z]).toBeCloseTo(-1.4, 5);
-    expect(out[MODEL_INSTANCE_FIELD.yaw]).toBeCloseTo(0.75 - Math.PI / 2, 5);
+    // Flycycle mesh nose points +z (matching ModelPass +z -> +s forward), so yawOffsetRad === 0.
+    expect(CRAFT_MODEL_PLACEMENT.flycycle?.yawOffsetRad).toBe(0);
+    expect(out[MODEL_INSTANCE_FIELD.yaw]).toBeCloseTo(0.75, 5);
     expect(out[MODEL_INSTANCE_FIELD.modelIndex]).toBe(2); // craft/flycycle
 
     const n2 = appendCraftModelInstance(

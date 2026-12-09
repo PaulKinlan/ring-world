@@ -221,27 +221,33 @@ describe('worldgen-lore — site inscriptions, progressive decoding & measureBud
     expect(fullDecoded.text).not.toContain('?');
 
     // CPU budgets via `@arcward/perfkit` `measureBudget` (`10x` Rule 9 CI cap).
-    const histBudget = await measureBudget(() => {
-      for (let i = 0; i < 20; i++) {
-        generateRingHistory(spec);
-      }
-    });
+    const histBudget = await measureBudget(
+      () => {
+        for (let i = 0; i < 20; i++) {
+          generateRingHistory(spec);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     const histMs = histBudget.normalisedMs / 20;
     console.log(
       `[worldgen-lore] generateRingHistory: ${(histMs * 1000).toFixed(2)} us/call (factor ${histBudget.runnerFactor.toFixed(2)}, budget 250 us)`,
     );
     expect(histMs).toBeLessThan(2.5); // real budget 0.25 ms (10x Rule 9 CI cap)
 
-    const siteBudget = await measureBudget(() => {
-      for (let i = 0; i < 200; i++) {
-        generateSiteInscription(ctx, history, 'site-bench', {
-          ts0: i & 15,
-          s: 12,
-          u: (i % 5) * 100,
-          h: 10,
-        });
-      }
-    });
+    const siteBudget = await measureBudget(
+      () => {
+        for (let i = 0; i < 200; i++) {
+          generateSiteInscription(ctx, history, 'site-bench', {
+            ts0: i & 15,
+            s: 12,
+            u: (i % 5) * 100,
+            h: 10,
+          });
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     const siteMs = siteBudget.normalisedMs / 200;
     console.log(
       `[worldgen-lore] generateSiteInscription: ${(siteMs * 1000).toFixed(2)} us/call (factor ${siteBudget.runnerFactor.toFixed(2)}, budget 50 us)`,

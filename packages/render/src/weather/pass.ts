@@ -12,6 +12,7 @@ import {
   applySharedColorViewport,
   createSharedColorPipelines,
   type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
@@ -52,6 +53,9 @@ export class WeatherPass implements RenderPass {
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #baseDesc: GPURenderPipelineDescriptor | null = null;
+  readonly #specPipes: Array<GPURenderPipeline | null> = new Array(32).fill(null);
+  readonly #specPending: boolean[] = new Array(32).fill(false);
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -149,6 +153,7 @@ export class WeatherPass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
+    this.#baseDesc = desc;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
   }
@@ -226,9 +231,24 @@ export class WeatherPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
+    const rate = this.#uniforms[1] ?? 0;
+    const rawKind = this.#uniforms[0] ?? 0;
+    const specKind = rate > 1e-4 ? Math.min(3, Math.max(0, Math.round(rawKind))) : 0;
+    const hasWet = (this.#uniforms[2] ?? 0) > 1e-4;
+    const hasFlash = (this.#uniforms[3] ?? 0) > 1e-4;
+
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
+      const isRoDepth = shared.hasDepth && shared.hasReadOnlyDepth === true;
+      const activePipe = this.#pipelineFor(
+        device,
+        specKind,
+        hasWet,
+        hasFlash,
+        isRoDepth,
+        sharedPipe,
+      );
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -236,7 +256,7 @@ export class WeatherPass implements RenderPass {
         ctx.width,
         ctx.height,
       );
-      shared.encoder.setPipeline(sharedPipe);
+      shared.encoder.setPipeline(activePipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3, 1);
       this.lastDrawn = true;
@@ -244,11 +264,12 @@ export class WeatherPass implements RenderPass {
       return;
     }
 
+    const activePipe = this.#pipelineFor(device, specKind, hasWet, hasFlash, false, pipeline);
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(activePipe);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawn = true;
@@ -258,12 +279,61 @@ export class WeatherPass implements RenderPass {
     }
   }
 
+  #pipelineFor(
+    device: GPUDevice,
+    kind: number,
+    hasWet: boolean,
+    hasFlash: boolean,
+    isReadOnlyDepth: boolean,
+    fallback: GPURenderPipeline,
+  ): GPURenderPipeline {
+    const key =
+      (isReadOnlyDepth ? 16 : 0) | ((kind & 3) << 2) | (hasWet ? 2 : 0) | (hasFlash ? 1 : 0);
+    const cached = this.#specPipes[key];
+    if (cached) return cached;
+    const baseDesc = this.#baseDesc;
+    if (
+      !this.#specPending[key] &&
+      baseDesc?.fragment &&
+      typeof device.createRenderPipelineAsync === 'function'
+    ) {
+      this.#specPending[key] = true;
+      const token = this.#initToken;
+      const desc: GPURenderPipelineDescriptor = {
+        ...baseDesc,
+        label: isReadOnlyDepth ? 'weather (ro-depth)' : 'weather',
+        ...(isReadOnlyDepth ? { depthStencil: READ_ONLY_DEPTH_STENCIL } : {}),
+        fragment: {
+          ...baseDesc.fragment,
+          constants: {
+            W_USE_SPEC: 1,
+            W_KIND: kind,
+            W_HAS_WET: hasWet ? 1 : 0,
+            W_HAS_FLASH: hasFlash ? 1 : 0,
+          },
+        },
+      };
+      device.createRenderPipelineAsync(desc).then(
+        (pipe) => {
+          if (token === this.#initToken) this.#specPipes[key] = pipe;
+        },
+        () => {
+          // Keep the unspecialized baseline pipeline active if async specialization fails.
+        },
+      );
+    }
+    return fallback;
+  }
+
   destroy(): void {
     ++this.#initToken;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#baseDesc = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(false);
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

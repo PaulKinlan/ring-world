@@ -1,0 +1,298 @@
+import { PASS_ORDER, type RingSpec } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import {
+  MAX_STARWELL_BEAMS,
+  packStarwellBeamsInto,
+  STARWELL_BEAMS_STORAGE_FLOATS,
+  STARWELL_BEAMS_UNIFORM_FLOATS,
+  STARWELL_BEAMS_WCAG_MAX_PULSE_HZ,
+  type StarwellBeamRenderInput,
+  starwellKindToId,
+} from './beams.ts';
+import createStarwellBeamsPass, {
+  flag,
+  STARWELL_BEAMS_PASS_ORDER,
+  STARWELL_BEAMS_SHADER_WGSL,
+  type StarwellBeamsPass,
+} from './pass.ts';
+
+function sampleBeams(): StarwellBeamRenderInput[] {
+  return [
+    {
+      pos: { ts0: 0, s: 1200, u: -40, h: -60 },
+      radiusM: 28,
+      heightM: 760,
+      intensity: 1.0,
+      kind: 'skylight',
+      phaseOffset: 0.15,
+    },
+    {
+      pos: { ts0: 0, s: 1950, u: 90, h: -110 },
+      radiusM: 34,
+      heightM: 920,
+      intensity: 0.9,
+      kind: 'biovent',
+      phaseOffset: 0.42,
+    },
+  ];
+}
+
+function makeFakeDevice() {
+  const createdBuffers: Array<{ destroy: ReturnType<typeof vi.fn>; label?: string }> = [];
+  const queueWrites: number[] = [];
+  const device = {
+    queue: {
+      writeBuffer: vi.fn(
+        (_buf: unknown, _off: number, _data: unknown, _doff: number, len: number) => {
+          queueWrites.push(len);
+        },
+      ),
+    },
+    createShaderModule: vi.fn(() => ({ label: 'shader' })),
+    createBindGroupLayout: vi.fn(() => ({ label: 'bgl' })),
+    createPipelineLayout: vi.fn(() => ({ label: 'layout' })),
+    createBuffer: vi.fn((desc: { label?: string }) => {
+      const b = { destroy: vi.fn(), label: desc.label };
+      createdBuffers.push(b);
+      return b;
+    }),
+    createRenderPipelineAsync: vi.fn(async (desc: { label?: string }) => ({ label: desc.label })),
+    createBindGroup: vi.fn(() => ({ label: 'bg' })),
+  } as unknown as GPUDevice;
+  return { device, createdBuffers, queueWrites };
+}
+
+describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
+  it('auto-discovers via passes.ts, respects flag gating, and exposes clean WGSL', () => {
+    const discovered = discoverPasses();
+    const entry = discovered.find((p) => p.id === 'starwell-beams');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe('starwell-beams');
+    expect(flag).toBe('starwell-beams');
+    expect(STARWELL_BEAMS_PASS_ORDER).toBe(PASS_ORDER.clouds + 46);
+
+    const bareEntries = enabledPasses(discovered, new Set());
+    expect(bareEntries.some((p) => p.id === 'starwell-beams')).toBe(false);
+
+    const flaggedEntries = enabledPasses(discovered, new Set(['starwell-beams']));
+    const flaggedEntry = flaggedEntries.find((p) => p.id === 'starwell-beams');
+    expect(flaggedEntry).toBeDefined();
+    const pass = flaggedEntry?.module.default();
+    expect(pass?.order).toBe(STARWELL_BEAMS_PASS_ORDER);
+
+    expect(STARWELL_BEAMS_SHADER_WGSL).toContain('cylinderCamRelPos(');
+    expect(STARWELL_BEAMS_SHADER_WGSL).toContain('1e-8');
+    expect(STARWELL_BEAMS_SHADER_WGSL).toContain('textureLoad(depthTex');
+    expect(STARWELL_BEAMS_SHADER_WGSL).not.toMatch(/\bnormalize\s*\(/);
+    expect(STARWELL_BEAMS_SHADER_WGSL).not.toMatch(/\bwhile\s*\(\s*true\s*\)/);
+    expect(STARWELL_BEAMS_WCAG_MAX_PULSE_HZ).toBeLessThanOrEqual(0.25);
+  });
+
+  it('packs coordinates with deltaPosS wrap, vacuum gate, and reducedMotion pulse clamp', () => {
+    const ring = debugRing();
+    const uOut = new Float32Array(STARWELL_BEAMS_UNIFORM_FLOATS);
+    const sOut = new Float32Array(STARWELL_BEAMS_STORAGE_FLOATS);
+    const beams = sampleBeams();
+
+    // Vacuum skips completely.
+    expect(
+      packStarwellBeamsInto(
+        uOut,
+        sOut,
+        beams,
+        { ts0: 0, s: 0, u: 0, h: 45 },
+        ring.circumferenceM,
+        12,
+        false,
+        [1, 0, 0],
+        [0, 0, 1],
+        0.9,
+        0,
+      ),
+    ).toBe(0);
+
+    // Sunlit atmosphere packs deterministically and wraps across ts0 seam.
+    const count = packStarwellBeamsInto(
+      uOut,
+      sOut,
+      [
+        ...beams,
+        ...Array.from({ length: MAX_STARWELL_BEAMS }, (_, idx) => ({
+          pos: { ts0: 0, s: 2500 + idx * 100, u: 0, h: 0 },
+          radiusM: 20,
+          heightM: 500,
+          intensity: 0.7,
+          kind: 'uplink' as const,
+        })),
+      ],
+      { ts0: 0, s: 0, u: 0, h: 45 },
+      ring.circumferenceM,
+      12,
+      false,
+      [0, 0, 0], // triggers fallback norm guard
+      [0, 0, 1],
+      0.85,
+      1.0,
+    );
+    expect(count).toBe(MAX_STARWELL_BEAMS);
+    expect(sOut[0]).toBe(1200);
+    expect(uOut[0]).toBe(MAX_STARWELL_BEAMS);
+    expect(uOut[3]).toBeLessThanOrEqual(STARWELL_BEAMS_WCAG_MAX_PULSE_HZ);
+    expect(uOut[4]).toBe(1);
+    expect(starwellKindToId('skylight')).toBe(0);
+    expect(starwellKindToId('biovent')).toBe(1);
+    expect(starwellKindToId('uplink')).toBe(2);
+
+    // reducedMotion zeros pulseHz cleanly.
+    packStarwellBeamsInto(
+      uOut,
+      sOut,
+      beams,
+      { ts0: 0, s: 0, u: 0, h: 45 },
+      ring.circumferenceM,
+      12,
+      true,
+      [1, 0, 0],
+      [0, 0, 1],
+      0.85,
+      1.0,
+    );
+    expect(uOut[2]).toBe(1);
+    expect(uOut[3]).toBe(0);
+  });
+
+  it('guards inactive/empty/vacuum/zero-viewport, #initToken overlap, sharedColorPass try/finally, and idempotent destroy', async () => {
+    const ring = debugRing();
+    const pass = createStarwellBeamsPass() as StarwellBeamsPass;
+
+    // Overlap init calls: older init should destroy stale buffers cleanly on completion.
+    const { device, createdBuffers } = makeFakeDevice();
+    let resolveFirstPipeline!: (v: unknown) => void;
+    const firstPending = new Promise((res) => {
+      resolveFirstPipeline = res;
+    });
+    let callIdx = 0;
+    (device.createRenderPipelineAsync as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      callIdx++;
+      if (callIdx === 1) return firstPending;
+      return Promise.resolve({ label: 'new-pipe' });
+    });
+
+    const p1 = pass.init(device, ring);
+    const p2 = pass.init(device, ring);
+    await p2;
+    resolveFirstPipeline({ label: 'stale-pipe' });
+    await p1;
+
+    // Aborted p1 never allocates buffers; only active p2 owns the 2 live buffers.
+    expect(createdBuffers.length).toBe(2);
+    expect(pass.isInitialized).toBe(true);
+
+    const depthTex = { width: 128, height: 72 } as unknown as GPUTexture;
+    const sharedCmds: string[] = [];
+    const sharedRp = {
+      setViewport: vi.fn((_x: number, _y: number, w: number) => sharedCmds.push(`vp:${w}`)),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(() => sharedCmds.push('pipe')),
+      setBindGroup: vi.fn(() => sharedCmds.push('bg')),
+      draw: vi.fn(() => sharedCmds.push('draw')),
+    } as unknown as GPURenderPassEncoder;
+
+    const baseCtx = {
+      encoder: {
+        beginRenderPass: vi.fn(() => {
+          throw new Error('must not beginRenderPass when coalesced or skipped');
+        }),
+      } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ts0: 0, s: 0, u: 0, h: 45, yaw: 0, pitch: 0 },
+      width: 128,
+      height: 72,
+      timeS: 4,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      targets: { depth: depthTex, internalWidth: 96, internalHeight: 54 },
+      sharedColorPass: { encoder: sharedRp, hasDepth: false },
+    };
+
+    // Empty beams -> skip
+    pass.encode(baseCtx as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('empty');
+
+    // Inactive -> skip
+    pass.setBeams(sampleBeams());
+    pass.setActive(false);
+    pass.encode(baseCtx as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('inactive');
+
+    // Vacuum -> skip
+    pass.setActive(true);
+    const vacRing: RingSpec = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
+    pass.setRing(vacRing);
+    pass.encode(baseCtx as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('vacuum');
+
+    // Zero & NaN viewport -> skip
+    pass.setRing(ring);
+    pass.encode({ ...baseCtx, width: 0 } as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('zero-viewport');
+    pass.encode({
+      ...baseCtx,
+      width: Number.NaN,
+    } as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('zero-viewport');
+
+    // Coalesced draw sets internal viewport and does NOT restore ctx.width/ctx.height over internalWidth.
+    pass.encode(baseCtx as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastInstanceCount).toBe(2);
+    expect(sharedCmds).toEqual(['vp:96', 'pipe', 'bg', 'draw']);
+
+    // Read-only depth sharedColorPass also coalesces using the read-only depth pipeline.
+    sharedCmds.length = 0;
+    pass.encode({
+      ...baseCtx,
+      targets: { depth: depthTex, internalWidth: Number.NaN, internalHeight: 0 },
+      sharedColorPass: { encoder: sharedRp, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(sharedCmds).toEqual(['vp:128', 'pipe', 'bg', 'draw']);
+
+    // Writable depth sharedColorPass cannot coalesce and falls back to standalone beginRenderPass.
+    let standaloneBegins = 0;
+    let standaloneEnds = 0;
+    pass.encode({
+      ...baseCtx,
+      encoder: {
+        beginRenderPass: vi.fn(() => {
+          standaloneBegins++;
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: vi.fn(),
+            end: vi.fn(() => {
+              standaloneEnds++;
+            }),
+          };
+        }),
+      } as unknown as GPUCommandEncoder,
+      sharedColorPass: { encoder: sharedRp, hasDepth: true, hasReadOnlyDepth: false },
+    } as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(standaloneBegins).toBe(1);
+    expect(standaloneEnds).toBe(1);
+
+    // Idempotent destroy cleans up live buffers without throwing.
+    pass.destroy();
+    pass.destroy();
+    expect(pass.isInitialized).toBe(false);
+    expect(createdBuffers[0]?.destroy).toHaveBeenCalledTimes(1);
+    expect(createdBuffers[1]?.destroy).toHaveBeenCalledTimes(1);
+  });
+});
