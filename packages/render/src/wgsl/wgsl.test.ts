@@ -65,6 +65,12 @@ describe('wgsl/octahedral', () => {
     expect(sumUnorm8Deg / samples.length).toBeLessThan(0.35);
     expect(maxUnorm8Deg).toBeLessThan(1.0);
   });
+
+  it('guards degenerate inputs in octDecode TS mirror and WGSL snippet (#1648)', () => {
+    expect(octDecode(Number.NaN, Number.NaN)).toEqual([0, 0, 1]);
+    expect(OCTAHEDRAL_WGSL).toContain('n * inverseSqrt(max(len2, 1e-8))');
+    expect(OCTAHEDRAL_WGSL).not.toContain('return normalize(n);');
+  });
 });
 
 describe('wgsl/cylinder', () => {
@@ -120,6 +126,23 @@ describe('wgsl/depth', () => {
     const targetDist = 2500;
     const p = unprojectReversedZ(0, 0, NEAR_M / targetDist, inv);
     expect(Math.hypot(p[0], p[1], p[2])).toBeCloseTo(targetDist, 3);
+  });
+
+  it('guards singular clip.w, subnormal depths, and zero-length viewRayFromFragPos (#1648)', () => {
+    // Subnormal / NaN / negative depths clamp cleanly to 1e30 instead of +Infinity or NaN.
+    expect(linearDepthFromReversedZ(1e-40)).toBe(1e30);
+    expect(linearDepthFromReversedZ(Number.NaN)).toBe(1e30);
+    expect(linearDepthFromReversedZ(-1)).toBe(1e30);
+
+    // Singular inverse projection (clip.w == 0) returns [0, 0, 0] instead of NaN/Inf.
+    const zeroMat = new Float32Array(16);
+    expect(unprojectReversedZ(0, 0, 0.5, zeroMat)).toEqual([0, 0, 0]);
+
+    // WGSL snippet guards clip.w, normalize, and subnormal depth without eager div-by-zero / inverseSqrt(0).
+    expect(DEPTH_RECONSTRUCT_WGSL).toContain('if (depth <= 1e-30)');
+    expect(DEPTH_RECONSTRUCT_WGSL).toContain('let safeW = select(1.0, clip.w, validW);');
+    expect(DEPTH_RECONSTRUCT_WGSL).toContain('raw * inverseSqrt(max(len2, 1e-12))');
+    expect(DEPTH_RECONSTRUCT_WGSL).not.toContain('return normalize(unprojectReversedZ(');
   });
 });
 

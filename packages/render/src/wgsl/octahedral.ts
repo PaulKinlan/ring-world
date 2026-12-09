@@ -24,7 +24,8 @@ fn octDecode(e: vec2<f32>) -> vec3<f32> {
   let t = max(-n.z, 0.0);
   n.x += select(t, -t, n.x >= 0.0);
   n.y += select(t, -t, n.y >= 0.0);
-  return normalize(n);
+  let len2 = dot(n, n);
+  return select(vec3<f32>(0.0, 0.0, 1.0), n * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
 }
 `;
 
@@ -56,6 +57,8 @@ export function octDecode(ex: number, ey: number): [number, number, number] {
   const t = Math.max(-nz, 0);
   nx += nx >= 0 ? -t : t;
   ny += ny >= 0 ? -t : t;
-  const invLen = 1 / Math.hypot(nx, ny, nz);
+  const len = Math.hypot(nx, ny, nz);
+  if (!(len > 1e-4)) return [0, 0, 1];
+  const invLen = 1 / len;
   return [nx * invLen, ny * invLen, nz * invLen];
 }

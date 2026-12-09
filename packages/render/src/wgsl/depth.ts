@@ -15,9 +15,9 @@ fn pixelToNdc(fragXY: vec2<f32>, invViewport: vec2<f32>) -> vec2<f32> {
 }
 
 // Forward view-space distance along camera forward axis (metres) from infinite reversed-Z depth.
-// Returns 1e30 when depth <= 0 (sky / infinity).
+// Returns 1e30 when depth <= 0 (sky / infinity) or subnormal positive depth would exceed 1e30.
 fn linearDepthFromReversedZ(depth: f32) -> f32 {
-  if (depth <= 0.0) {
+  if (depth <= 1e-30) {
     return 1e30;
   }
   return REVERSED_Z_NEAR_M / depth;
@@ -26,7 +26,9 @@ fn linearDepthFromReversedZ(depth: f32) -> f32 {
 // Unprojects clip-space NDC + reversed-Z depth (0 < d <= 1) into camera-relative metres.
 fn unprojectReversedZ(ndc: vec2<f32>, depth: f32, invViewProj: mat4x4<f32>) -> vec3<f32> {
   let clip = invViewProj * vec4<f32>(ndc, depth, 1.0);
-  return clip.xyz / clip.w;
+  let validW = abs(clip.w) > 1e-12;
+  let safeW = select(1.0, clip.w, validW);
+  return select(vec3<f32>(0.0), clip.xyz / safeW, validW);
 }
 
 // Unit camera-relative view ray for framebuffer pixel coordinate fragXY (reversed Z: near = 1.0).
@@ -36,7 +38,9 @@ fn viewRayFromFragPos(
   invViewProj: mat4x4<f32>,
 ) -> vec3<f32> {
   let ndc = pixelToNdc(fragXY, invViewport);
-  return normalize(unprojectReversedZ(ndc, 1.0, invViewProj));
+  let raw = unprojectReversedZ(ndc, 1.0, invViewProj);
+  let len2 = dot(raw, raw);
+  return select(vec3<f32>(0.0, 0.0, 1.0), raw * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12);
 }
 `;
 
@@ -52,7 +56,7 @@ export function pixelToNdc(
 
 /** Pure TypeScript mirror of `linearDepthFromReversedZ` in `DEPTH_RECONSTRUCT_WGSL`. */
 export function linearDepthFromReversedZ(depth: number): number {
-  if (depth <= 0) return 1e30;
+  if (!(depth > 1e-30)) return 1e30;
   return NEAR_M / depth;
 }
 
@@ -68,5 +72,6 @@ export function unprojectReversedZ(
   const y = (m[1] ?? 0) * ndcX + (m[5] ?? 0) * ndcY + (m[9] ?? 0) * depth + (m[13] ?? 0);
   const z = (m[2] ?? 0) * ndcX + (m[6] ?? 0) * ndcY + (m[10] ?? 0) * depth + (m[14] ?? 0);
   const w = (m[3] ?? 0) * ndcX + (m[7] ?? 0) * ndcY + (m[11] ?? 0) * depth + (m[15] ?? 0);
+  if (!(Math.abs(w) > 1e-12)) return [0, 0, 0];
   return [x / w, y / w, z / w];
 }
