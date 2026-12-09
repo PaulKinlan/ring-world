@@ -122,7 +122,9 @@ describe('survey-readout', () => {
     // Clicking Mark on a snapped feature passes the generated name and feature ref.
     const markBtn = el.querySelector<HTMLButtonElement>('.aw-mark-btn');
     expect(markBtn).not.toBeNull();
+    markBtn?.focus();
     markBtn?.click();
+    expect(document.activeElement).toBe(markBtn);
     expect(setWaypoint).toHaveBeenCalledTimes(1);
     expect(setWaypoint.mock.calls[0]?.[0]).toMatchObject({ label: expectedName, feature: ref });
 
@@ -435,6 +437,8 @@ describe('survey-readout', () => {
 
     el.querySelector<HTMLButtonElement>('.aw-copy-point-btn')?.click();
     ui.destroy();
+    ui.update({ survey: { kind: 'sky' } });
+    ui.flush();
     rejectCopy(new Error('denied'));
     await new Promise((r) => setTimeout(r, 0));
 

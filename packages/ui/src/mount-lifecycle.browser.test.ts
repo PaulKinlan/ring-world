@@ -165,4 +165,44 @@ describe('mountUi lifecycle & clean-view focus (#580)', () => {
     expect(Number(speed.value)).toBeCloseTo(2, 2);
     day.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, bubbles: true }));
   });
+
+  it('ignores Shift+Backquote, Shift+H, defaultPrevented events, and Backquote inside open dialogs (#927)', () => {
+    const { ui, root } = mountHost(fakeApi({ dev: true }), [perfHudPanel]);
+    const hudSection = root.querySelector<HTMLElement>('[data-panel="perf-hud"]');
+    expect(hudSection?.hidden).toBe(true);
+
+    // Shift+Backquote (~) and Shift+H must not toggle Perf HUD or clean view.
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Backquote', shiftKey: true, bubbles: true }),
+    );
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'KeyH', shiftKey: true, bubbles: true }),
+    );
+    expect(hudSection?.hidden).toBe(true);
+    expect(root.querySelector('.aw-ui.aw-clean')).toBeNull();
+
+    // defaultPrevented Backquote/KeyH must be ignored.
+    const prevented = new KeyboardEvent('keydown', {
+      code: 'Backquote',
+      bubbles: true,
+      cancelable: true,
+    });
+    prevented.preventDefault();
+    document.dispatchEvent(prevented);
+    expect(hudSection?.hidden).toBe(true);
+
+    // Backquote while an open <dialog open> modal is active must not toggle Perf HUD.
+    const dialog = document.createElement('dialog');
+    root.append(dialog);
+    dialog.showModal();
+    try {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { code: 'Backquote', bubbles: true }));
+      expect(hudSection?.hidden).toBe(true);
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
+
+    ui.destroy();
+  });
 });
