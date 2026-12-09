@@ -16,7 +16,8 @@ const STYLE_CSS = `
   font: 13px/1.35 system-ui, -apple-system, sans-serif;
   color: #f4f6f8;
 }
-.aw-clean .aw-waypoints-root {
+.aw-clean .aw-waypoints-root,
+body:has(.aw-ui.aw-clean) .aw-waypoints-root {
   display: none;
 }
 .aw-wp-compass {
