@@ -7,11 +7,25 @@ import type { SourceMesh } from '@arcward/core';
 
 export type Vec3 = readonly [number, number, number];
 
-/** Material ids written into SourceMesh.materialIds. Never renumber; add new ones at the end. */
-export const RUIN_MATERIAL = { structure: 0, panel: 1, inlay: 2, brokenCore: 3 } as const;
+/**
+ * Material ids written into SourceMesh.materialIds. They are the shared model material slots
+ * (proposed decision 2026-12-09-model-material-slots, PR #1128), so a ruin is coloured by the
+ * same culture palette as every other model: structure is stone, panels the secondary colour,
+ * inlay and glyphs are markings, and fresh fracture faces take the accent, used sparingly.
+ */
+export const RUIN_MATERIAL = { structure: 5, panel: 1, inlay: 6, brokenCore: 2 } as const;
 export type RuinMaterialId = (typeof RUIN_MATERIAL)[keyof typeof RUIN_MATERIAL];
-/** Material names by id, as the model manifest lists them. */
-export const RUIN_MATERIALS: readonly string[] = ['structure', 'panel', 'inlay', 'broken-core'];
+/** Slot names by id, as the model manifest lists them (`materials[id]`). */
+export const RUIN_MATERIALS: readonly string[] = [
+  'primary',
+  'secondary',
+  'accent',
+  'metal',
+  'trim',
+  'stone',
+  'marking',
+  'glass',
+];
 
 /** Normals of faces closer than this are smoothed together. */
 const CREASE_COS = Math.cos((32 * Math.PI) / 180);

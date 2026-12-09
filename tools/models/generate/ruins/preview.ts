@@ -28,12 +28,13 @@ export interface ViewOptions {
 }
 
 // Preview palette: a pale weathered stone culture with dark panels and a teal-bronze inlay.
-const ALBEDO: readonly V3[] = [
-  [0.42, 0.37, 0.31], // structure
-  [0.2, 0.2, 0.21], // panel
-  [0.08, 0.36, 0.34], // inlay
-  [0.6, 0.53, 0.44], // broken core
-];
+// Indexed by material slot id (RUIN_MATERIAL).
+const ALBEDO: Readonly<Record<number, V3>> = {
+  5: [0.42, 0.37, 0.31], // structure (stone)
+  1: [0.2, 0.2, 0.21], // panel (secondary)
+  6: [0.08, 0.36, 0.34], // inlay (marking)
+  2: [0.6, 0.53, 0.44], // broken core (accent)
+};
 const GROUND: V3 = [0.2, 0.22, 0.14];
 const SUN_DIR = norm([-0.55, 0.62, 0.56]);
 const SUN: V3 = [1.5, 1.36, 1.12];
@@ -299,7 +300,7 @@ export function render(scene: readonly Placed[], opt: ViewOptions): Uint8Array {
       // Cheap occlusion near the ground, where pieces meet the earth.
       const ao = tri.mat < 0 ? 1 : 0.6 + 0.4 * Math.min(1, Math.max(0, p[1]) / 1.2);
       const spec =
-        tri.mat === 2
+        tri.mat === 6
           ? Math.max(
               0,
               dotV(

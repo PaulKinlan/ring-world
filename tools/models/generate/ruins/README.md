@@ -17,9 +17,12 @@ Task `assets-model-ruin-kit` (#1108). Four modular ruin pieces built by script f
   A footing is sunk `RUIN_SINK_M` (0.5 m) below ground so pieces sit on uneven terrain.
 - **Rubble.** Fallen blocks lie round a piece, outside its footprint. Pass `{ rubble: false }`
   to keep a piece inside its cells.
-- **Materials** (`RUIN_MATERIAL`, names in `RUIN_MATERIALS` for the manifest):
-  0 `structure`, 1 `panel` (raised panels, plaques, lintels, keystones), 2 `inlay` (bands,
-  glyph strokes, rings), 3 `broken-core` (fracture faces and broken tops).
+- **Materials** (`RUIN_MATERIAL`) use the shared model material slots (proposed decision
+  `2026-12-09-model-material-slots`, PR #1128; slot names in `RUIN_MATERIALS` for the manifest):
+  structure = 5 `stone`; panel = 1 `secondary` (raised panels, plaques, lintels, keystones);
+  inlay = 6 `marking` (bands, glyph strokes, rings); broken core = 2 `accent` (fracture faces
+  and broken tops, used sparingly). Change the mapping in one place, `mesh.ts`, if the slots
+  change.
 - **UVs** are a box projection with one uniform scale for the whole piece:
   `uv = metres / largest extent of the piece`, so a detail texture keeps the same density on
   every face. Multiply by the extent in the shader to tile in metres.

@@ -12,7 +12,10 @@ Task: `docs/tasks/assets-model-ruin-kit.md`, issue #1108. PR #1127.
   inlay bands or a glyph script (design 28: the builders' script, a mystery with no text),
   tower plan (4 to 12 sides, 1 or 2 modules), arch shape (round, pointed, parabolic, flat),
   plinth crown (broken column, empty socket, glyph ring), damage.
-- Material ids: 0 structure, 1 panel, 2 inlay, 3 broken-core.
+- Material ids follow the shared slots proposed by the weathering task (#1103, PR #1128,
+  decision `2026-12-09-model-material-slots`): structure -> 5 stone, panel -> 1 secondary,
+  inlay -> 6 marking, broken core -> 2 accent. The slots have no "broken" role, so fresh
+  fracture faces take the accent; my choice, noted on #1128, one constant to change.
 - Previews drawn by a small CPU rasteriser in the same folder (shadow map, sky light, ACES),
   so no GPU and no engine are involved: `previews/*.png`.
 

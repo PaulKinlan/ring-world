@@ -3,6 +3,7 @@ import { MODEL_LIMITS, type SourceMesh } from '@arcward/core';
 import { describe, it } from 'vitest';
 import {
   buildRuinPiece,
+  RUIN_MATERIAL,
   RUIN_MATERIALS,
   RUIN_MODULE_M,
   RUIN_PIECE_KINDS,
@@ -108,7 +109,9 @@ describe('ruin kit', { timeout: 120_000 }, () => {
           assert.equal(m.materialIds.length, verts);
           for (const i of m.indices) assert.ok(i < verts);
           for (const id of m.materialIds) {
-            assert.ok(id < RUIN_MATERIALS.length && id < LIMITS.maxMaterials);
+            assert.ok(
+              Object.values(RUIN_MATERIAL).includes(id as never) && id < LIMITS.maxMaterials,
+            );
           }
           for (const u of m.uvs) assert.ok(u >= 0 && u <= 1);
           for (let i = 0; i < verts; i++) {
@@ -187,9 +190,10 @@ describe('ruin kit', { timeout: 120_000 }, () => {
         const seen = new Set<number>();
         for (const seed of SEEDS)
           for (const id of buildRuinPiece(kind, seed).materialIds) seen.add(id);
-        for (let id = 0; id < RUIN_MATERIALS.length; id++) {
+        for (const id of Object.values(RUIN_MATERIAL)) {
           assert.ok(seen.has(id), `${kind} never uses ${RUIN_MATERIALS[id]}`);
         }
+        assert.equal(RUIN_MATERIALS.length, LIMITS.maxMaterials);
       });
     });
   }
