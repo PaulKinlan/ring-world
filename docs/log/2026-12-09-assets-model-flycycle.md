@@ -12,8 +12,14 @@ Task: `docs/tasks/assets-model-flycycle.md`, issue #1105, PR #1126.
   fins and aerofoil pylons. All helpers stay in the file, as the task asks.
 - Frame: metres, +y up, origin at the base centre (bottom of the skids), **nose points +z**
   (so +x is the rider's left). The contract does not name a forward axis; +z follows glTF.
-- Materials (ids): 0 hull, 1 trim, 2 glass, 3 seat, 4 thruster (nozzle cone only),
-  5 underside (below the hull chine). Exported as `FLYCYCLE_MATERIALS`.
+- Materials use the shared slot ids of the proposed decision
+  `2026-12-09-model-material-slots` (PR 1128, render-model-weathering), so the model takes
+  the culture palette like every other model: hull = 0 primary, underside = 1 secondary,
+  spine stripe and fins = 2 accent, skids/struts/bar/collars/nozzle cones = 3 metal,
+  intakes/pylons/footboards/seat/grips = 4 trim, windscreen and lamps = 7 glass.
+  `FLYCYCLE_MATERIALS` is the slot name list; `FLYCYCLE_MATERIAL` maps each part to its slot.
+  The task named a "thruster" material, but the slots have no emissive role: the nozzle cones
+  are metal and any glow is the renderer's job (noted on the PR).
 - Every solid is closed and wound outward; hard edges come from separate smooth patches
   (normals are welded by position within a patch only), so material seams and panel grooves
   read crisp while curved surfaces stay smooth. Each triangle has a single material.
@@ -25,7 +31,7 @@ Task: `docs/tasks/assets-model-flycycle.md`, issue #1105, PR #1126.
 ## Measured
 - 13,892 triangles (craft LOD 0 ceiling 15,000), 8,483 vertices, 6 materials.
 - Bounds 3.000 x 1.594 x 1.101 m (length x width x height).
-- Deterministic: SHA-256 of all arrays `1e6305eb…6fb1` in two separate processes; the test
+- Deterministic: SHA-256 of all arrays `fbe2bed4…1f22` in two separate processes; the test
   compares two builds in one run.
 - `node --test tools/models/generate/flycycle.test.ts`: 8 pass (array shapes, LOD 0 ceiling,
   materials, unit normals and 0..1 uvs, no degenerate triangles, closed and outward wound,

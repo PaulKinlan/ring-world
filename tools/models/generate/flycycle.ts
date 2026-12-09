@@ -12,23 +12,45 @@
 // model generator keeps its own (task assets-model-flycycle).
 import type { SourceMesh } from '@arcward/core';
 
-/** Material ids of the flycycle, indexed as in `FLYCYCLE_MATERIALS`. */
-export const FLYCYCLE_MATERIAL = {
-  hull: 0,
-  trim: 1,
-  glass: 2,
-  seat: 3,
-  thruster: 4,
-  underside: 5,
-} as const;
+/**
+ * The shared model material slots (proposed decision 2026-12-09-model-material-slots, PR 1128):
+ * every model writes these ids and the model material colours them from the builder culture's
+ * palette. Index = material id.
+ */
 export const FLYCYCLE_MATERIALS: readonly string[] = [
-  'hull',
+  'primary',
+  'secondary',
+  'accent',
+  'metal',
   'trim',
+  'stone',
+  'marking',
   'glass',
-  'seat',
-  'thruster',
-  'underside',
 ];
+
+/**
+ * The flycycle's parts and the slot each is drawn with. The task's hull, trim, glass, seat,
+ * thruster and underside all map to a slot; the slots have no emissive role, so the thruster
+ * cones are bare metal and any glow is the renderer's effect.
+ */
+export const FLYCYCLE_MATERIAL = {
+  /** Painted upper body. */
+  hull: 0,
+  /** Below the chine line. */
+  underside: 1,
+  /** Spine stripe and pod fins. */
+  accent: 2,
+  /** Skids, struts, handlebar, nozzle collars, panel grooves. */
+  metal: 3,
+  /** Nozzle cones inside the pods. */
+  thruster: 3,
+  /** Intakes, pylons, footboards, screen frame, tail plate. */
+  trim: 4,
+  /** Seat cushion and grips. */
+  seat: 4,
+  /** Windscreen and lamp lenses. */
+  glass: 7,
+} as const;
 
 /**
  * The size the sim flies and the model is built to. The sim (packages/sim/src/craft/tuning.ts)
@@ -384,9 +406,9 @@ function hull(b: MeshBuilder): void {
   }
   b.solid(
     loft(spine, {
-      along: [{ from: 0, to: 16, material: FLYCYCLE_MATERIAL.trim }],
-      capStart: { kind: 'fan', material: FLYCYCLE_MATERIAL.trim },
-      capEnd: { kind: 'fan', material: FLYCYCLE_MATERIAL.trim },
+      along: [{ from: 0, to: 16, material: FLYCYCLE_MATERIAL.accent }],
+      capStart: { kind: 'fan', material: FLYCYCLE_MATERIAL.accent },
+      capEnd: { kind: 'fan', material: FLYCYCLE_MATERIAL.accent },
     }),
   );
 }
@@ -463,6 +485,8 @@ function pods(b: MeshBuilder): void {
   const t = FLYCYCLE_MATERIAL.trim;
   const h = FLYCYCLE_MATERIAL.hull;
   const th = FLYCYCLE_MATERIAL.thruster;
+  const metal = FLYCYCLE_MATERIAL.metal;
+  const accent = FLYCYCLE_MATERIAL.accent;
   const profile: [number, number][] = [];
   const blocks: Block[] = [];
   const run = (pts: [number, number][], material: Mat) => {
@@ -505,7 +529,7 @@ function pods(b: MeshBuilder): void {
       [-0.03, 0.194],
       [-0.04, 0.202],
     ],
-    t,
+    metal,
   );
   const mid: [number, number][] = [];
   for (let i = 0; i <= 10; i++) {
@@ -520,7 +544,7 @@ function pods(b: MeshBuilder): void {
       [-0.93, 0.194],
       [-0.94, 0.202],
     ],
-    t,
+    metal,
   );
   const aft: [number, number][] = [];
   for (let i = 0; i <= 8; i++) {
@@ -537,7 +561,7 @@ function pods(b: MeshBuilder): void {
       [-1.5, 0.16],
       [-1.49, 0.142],
     ],
-    t,
+    metal,
   );
   run(
     [
@@ -570,9 +594,9 @@ function pods(b: MeshBuilder): void {
   }
   b.mirrored(
     loft(fin, {
-      along: [{ from: 0, to: 8, material: t }],
-      capStart: { kind: 'fan', material: t },
-      capEnd: { kind: 'fan', material: t },
+      along: [{ from: 0, to: 8, material: accent }],
+      capStart: { kind: 'fan', material: accent },
+      capEnd: { kind: 'fan', material: accent },
     }),
   );
 
@@ -605,7 +629,7 @@ const SKID_X = 0.36;
 const SKID_R = 0.028;
 
 function skids(b: MeshBuilder): void {
-  const t = FLYCYCLE_MATERIAL.trim;
+  const t = FLYCYCLE_MATERIAL.metal;
   const path: V3[] = [];
   for (let k = 0; k <= 12; k++) path.push([SKID_X, SKID_R, lerp(-1.22, 0.82, k / 12)]);
   for (let k = 1; k <= 10; k++) {
@@ -634,7 +658,7 @@ function controls(b: MeshBuilder): void {
     const s = k / 10;
     bar.push([lerp(0.0, 0.3, s), 0.79 + 0.04 * Math.sin(s * Math.PI * 0.5), 0.28 - 0.1 * s * s]);
   }
-  b.mirrored(tube(bar, 0.016, 10, t));
+  b.mirrored(tube(bar, 0.016, 10, FLYCYCLE_MATERIAL.metal));
   // Grips, in the seat's material.
   const grip: V3[] = [];
   for (let k = 0; k <= 4; k++) grip.push([lerp(0.24, 0.35, k / 4), 0.83, lerp(0.19, 0.175, k / 4)]);
@@ -670,7 +694,7 @@ function controls(b: MeshBuilder): void {
   const lampProfile: [number, number][] = [[-0.04, 0], [-0.04, 0.045], ...lamp];
   b.mirrored(
     revolve(lampProfile, [0.17, 0.5, 1.04], [0.55, 0, 1], 12, [
-      { from: 0, to: 2, material: t },
+      { from: 0, to: 2, material: FLYCYCLE_MATERIAL.metal },
       { from: 2, to: lampProfile.length - 1, material: FLYCYCLE_MATERIAL.glass },
     ]),
   );

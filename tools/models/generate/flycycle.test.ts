@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { MODEL_LIMITS, type SourceMesh } from '@arcward/core';
-import { buildFlycycle, FLYCYCLE_MATERIALS, FLYCYCLE_SIZE } from './flycycle.ts';
+import { buildFlycycle, FLYCYCLE_MATERIAL, FLYCYCLE_MATERIALS, FLYCYCLE_SIZE } from './flycycle.ts';
 
 const mesh = buildFlycycle();
 const vertexCount = mesh.positions.length / 3;
@@ -52,7 +52,7 @@ describe('buildFlycycle', () => {
     assert.ok(triCount > lod0 * 0.5, 'uses the detail budget it has');
   });
 
-  it('uses every named material, within the material limit, one material per triangle', () => {
+  it('writes only shared slot ids, one material per triangle', () => {
     assert.ok(FLYCYCLE_MATERIALS.length <= MODEL_LIMITS.craft.maxMaterials);
     const used = new Set<number>();
     for (let t = 0; t < triCount; t++) {
@@ -62,10 +62,13 @@ describe('buildFlycycle', () => {
       assert.equal(mesh.materialIds[c], m);
       used.add(m ?? -1);
     }
+    const parts = new Set<number>(Object.values(FLYCYCLE_MATERIAL));
     assert.deepEqual(
       [...used].sort(),
-      FLYCYCLE_MATERIALS.map((_, i) => i),
+      [...parts].sort(),
+      'every part material is used and nothing else',
     );
+    for (const id of used) assert.ok(id >= 0 && id < FLYCYCLE_MATERIALS.length);
   });
 
   it('has unit normals and uvs in 0..1', () => {
