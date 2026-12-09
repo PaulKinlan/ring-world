@@ -8,6 +8,18 @@ export const CONTROLS_A11Y_CHANGE_EVENT = 'arcward:a11y-settings-change';
 
 export type ControlsInputMode = 'keyboard' | 'touch' | 'gamepad';
 export type ControlsOneHandedPreset = 'standard' | 'left-hand' | 'right-hand';
+export type ControlDeviceTag = 'keyboard' | 'mouse' | 'gamepad';
+export type ControlsDeviceFilter = 'all' | ControlDeviceTag;
+
+export const CONTROLS_DEVICE_FILTERS: readonly {
+  readonly id: ControlsDeviceFilter;
+  readonly label: string;
+}[] = [
+  { id: 'all', label: 'All' },
+  { id: 'keyboard', label: 'Keyboard' },
+  { id: 'mouse', label: 'Mouse & Trackpad' },
+  { id: 'gamepad', label: 'Gamepad' },
+];
 
 export const CONTROLS_INPUT_MODES: readonly {
   readonly id: ControlsInputMode;
@@ -32,6 +44,7 @@ export interface ControlBindingRow {
   readonly action: string;
   readonly keys: string;
   readonly note?: string;
+  readonly devices?: readonly ControlDeviceTag[];
 }
 
 export type ControlBindingGroupId =
@@ -156,26 +169,37 @@ export function buildControlGroups(
         action: 'Walk & Auto-Sprint',
         keys: 'Left Thumb Stick',
         note: 'Push past 85% outer ring to auto-sprint',
+        devices: ['mouse'],
       },
       {
         action: 'Look Around',
         keys: 'Drag Right Screen',
         note: 'Smooth direct drag look',
+        devices: ['mouse'],
       },
       {
         action: 'Jump / Coyote-Jump',
         keys: 'Jump Button',
         note: 'Includes ledge coyote-time & jump buffer',
+        devices: ['mouse'],
       },
       {
         action: 'Walk ↔ Fly & Speed',
         keys: 'Fly Button + Speed Pill',
         note: 'Scrub Fly Speed slider while airborne',
+        devices: ['mouse'],
+      },
+      {
+        action: "O'Neill Zero-G Axis Flight",
+        keys: 'Fly Up / Down (Aloft)',
+        note: 'Ascend toward 0.72 R zero-G axis (capped at 0.85 R)',
+        devices: ['mouse'],
       },
       {
         action: 'Craft & Glider',
         keys: 'Craft Dock · Jump Aloft',
         note: 'Deploy ring glider in midair',
+        devices: ['mouse'],
       },
     ];
   } else if (mode === 'gamepad') {
@@ -185,26 +209,37 @@ export function buildControlGroups(
         action: 'Move & Look',
         keys: 'Left Stick · Right Stick',
         note: 'Smooth analog movement and camera look',
+        devices: ['gamepad'],
       },
       {
         action: 'Sprint / Strider',
         keys: 'L3 Click (Toggle)',
         note: 'Auto-releases cleanly when stick returns to neutral',
+        devices: ['gamepad'],
       },
       {
         action: 'Jump / Coyote-Jump',
         keys: 'A / Cross',
         note: 'Tap aloft to deploy glider',
+        devices: ['gamepad'],
       },
       {
         action: 'Walk ↔ Fly & Altitude',
         keys: 'Y / Triangle · R2 / L2',
         note: 'Analog R2 ascend, L2 descend while flying',
+        devices: ['gamepad'],
+      },
+      {
+        action: "O'Neill Zero-G Axis Flight",
+        keys: 'Hold R2 / L2 (Aloft)',
+        note: 'Climb to 0.72 R zero-G spin axis (capped at 0.85 R)',
+        devices: ['gamepad'],
       },
       {
         action: 'Craft Tiers',
         keys: 'D-Pad Left / Right',
         note: 'Switch Foot, Suit, Flycycle, and Ship',
+        devices: ['gamepad'],
       },
     ];
   } else {
@@ -228,6 +263,7 @@ export function buildControlGroups(
           : isRight
             ? 'Right-Hand one-handed preset active'
             : 'Standard movement',
+        devices: ['keyboard', 'gamepad'],
       },
       {
         action: 'Look / Turn',
@@ -236,6 +272,7 @@ export function buildControlGroups(
           isLeft || isRight
             ? 'Mouse / trackpad drag still supported'
             : 'Drag-first; double-click or L to pointer-lock',
+        devices: ['keyboard', 'mouse', 'gamepad'],
       },
       {
         action: 'Sprint / Strider',
@@ -243,64 +280,105 @@ export function buildControlGroups(
         note: toggleMode
           ? 'Toggle mode enabled in A11y Settings'
           : 'Hold to sprint (toggleable in A11y)',
+        devices: ['keyboard', 'gamepad'],
       },
       {
         action: 'Jump / Coyote-Jump',
         keys: 'Space',
         note: 'Tap again in midair to deploy glider',
+        devices: ['keyboard', 'gamepad'],
       },
       {
         action: 'Walk ↔ Fly',
         keys: 'Double-Tap Space · F',
         note: 'Switch smoothly between ground and flight',
+        devices: ['keyboard', 'gamepad'],
+      },
+      {
+        action: "O'Neill Zero-G Axis Flight",
+        keys: 'Space / Ctrl (Aloft)',
+        note: 'Ascend toward 0.72 R zero-G axis (capped at 0.85 R)',
+        devices: ['keyboard', 'gamepad'],
       },
       {
         action: 'Auto-Walk / Cruise',
         keys: 'V',
         note: 'Press S or ↓ to brake; Shift to sprint',
+        devices: ['keyboard'],
+      },
+      {
+        action: 'Flight Autopilot & Heading',
+        keys: 'Alt+Shift+=',
+        note: 'Altitude presets, cardinal snaps & Option B strip cruise',
+        devices: ['keyboard', 'mouse'],
       },
       {
         action: 'Craft & Glider',
         keys: '1–4 Craft · Alt+Shift+F',
         note: 'Cycle Suit/Flycycle/Ship; toggle Flight Deck',
+        devices: ['keyboard', 'gamepad'],
       },
       {
         action: 'Soaring Flight HUD',
         keys: 'Alt+Shift+6',
         note: 'Total-energy variometer, thermal centering & L/D',
+        devices: ['keyboard'],
       },
     ];
   }
 
   if (mode === 'touch' || mode === 'gamepad') {
-    traversalRows.push({
-      action: 'Soaring Flight HUD',
-      keys: 'Alt+Shift+6',
-      note: 'Total-energy variometer, thermal centering & O’Neill L/D',
-    });
+    traversalRows.push(
+      {
+        action: 'Flight Autopilot & Heading',
+        keys: 'Alt+Shift+=',
+        note: 'Altitude presets, cardinal snaps & Option B strip cruise',
+        devices: ['keyboard', 'mouse', 'gamepad'],
+      },
+      {
+        action: 'Soaring Flight HUD',
+        keys: 'Alt+Shift+6',
+        note: 'Total-energy variometer, thermal centering & O’Neill L/D',
+        devices: ['keyboard', 'gamepad'],
+      },
+    );
   }
 
   const worldOneillRows: ControlBindingRow[] = [
-    { action: 'Survey Surface / Landmark', keys: surveyKey },
+    {
+      action: 'Survey Surface / Landmark',
+      keys: surveyKey,
+      devices: ['keyboard', 'mouse', 'gamepad'],
+    },
     {
       action: 'World Lab Switcher',
       keys: 'Alt+Shift+0',
-      note: 'Open Ring · O’Neill 3+3 Banded · Rama · 9 Generators',
+      note: 'Open Ring · O’Neill 3+3 Banded · Rama · 13+ Generators',
+      devices: ['keyboard', 'mouse'],
     },
     {
       action: 'Ring & O’Neill Mini-Map',
       keys: 'Alt+Shift+5',
       note: 'Orbital terminator & radial 3+3 cylinder cross-section',
+      devices: ['keyboard', 'mouse'],
     },
     {
       action: 'Naturalist Field Guide',
       keys: 'Alt+Shift+3',
       note: 'Biome, atmosphere, Coriolis & O’Neill g(h) field cards',
+      devices: ['keyboard', 'mouse'],
     },
     {
       action: 'Explore Modes & Flag Hub',
       keys: 'Alt+Shift+L · Shift+F',
-      note: 'Curated Experience Bundles & live flag search',
+      note: 'Curated Experience Bundles, 30 spectacles & live flag search',
+      devices: ['keyboard', 'mouse'],
+    },
+    {
+      action: 'Shared World Edits',
+      keys: 'Alt+Shift+X',
+      note: 'Place pins/cairns, AI-agent filter & Option B window guard',
+      devices: ['keyboard', 'mouse'],
     },
   ];
 
@@ -308,51 +386,83 @@ export function buildControlGroups(
     {
       action: 'Fast Travel Waypoint Warp',
       keys: 'Alt+Shift+2',
-      note: 'Nearby landmarks, O’Neill 0g hops & personal bookmarks',
+      note: 'Arrival altitudes, Land Strip 1–3 shortcuts & warp history',
+      devices: ['keyboard', 'mouse'],
     },
     {
       action: 'Expedition Journal',
       keys: 'Alt+Shift+1',
-      note: 'Live odometer, 8 milestones & Markdown travelogue',
+      note: 'Habitat stamps, pin/filter bar & Markdown travelogue',
+      devices: ['keyboard', 'mouse'],
     },
-    { action: 'Ring Atlas & Waypoints', keys: 'J', note: 'Tab unlocks cursor cleanly' },
-    { action: 'Hide HUD (Clean View)', keys: 'H' },
-    { action: 'Audio Mute / HUD Peek', keys: 'Alt+Shift+D · Alt+Shift+K' },
-    { action: 'Accessibility Settings', keys: 'A11y Pill', note: 'Scale, contrast, motor presets' },
-    { action: 'Controls Quick Guide', keys: '? (Shift+/)', note: 'Esc clears filter, then closes' },
+    {
+      action: 'Ring Atlas & Waypoints',
+      keys: 'J',
+      note: 'Tab unlocks cursor cleanly',
+      devices: ['keyboard', 'mouse'],
+    },
+    { action: 'Hide HUD (Clean View)', keys: 'H', devices: ['keyboard'] },
+    {
+      action: 'Audio Mute / HUD Peek',
+      keys: 'Alt+Shift+D · Alt+Shift+K',
+      devices: ['keyboard'],
+    },
+    {
+      action: 'Accessibility Settings',
+      keys: 'A11y Pill',
+      note: 'Scale, contrast, motor presets',
+      devices: ['mouse'],
+    },
+    {
+      action: 'Controls Quick Guide',
+      keys: '? (Shift+/)',
+      note: 'Esc clears filter, then closes',
+      devices: ['keyboard', 'mouse'],
+    },
   ];
 
   const photoAudioAiRows: ControlBindingRow[] = [
     {
       action: 'Photo Studio & Postcard',
       keys: 'Alt+Shift+9',
-      note: 'Composition guides, solar presets & PNG export',
+      note: 'Composition guides, Option B stamp & PNG export',
+      devices: ['keyboard', 'mouse'],
     },
-    { action: 'Photo Mode', keys: 'P', note: 'Free camera & time-of-day scrub' },
+    {
+      action: 'Photo Mode',
+      keys: 'P',
+      note: 'Free camera & time-of-day scrub',
+      devices: ['keyboard', 'mouse', 'gamepad'],
+    },
     {
       action: 'Soundscape Mixer',
       keys: 'Alt+Shift+4',
       note: 'Per-channel audio faders, 5 acoustic presets & mono',
+      devices: ['keyboard', 'mouse'],
     },
     {
       action: '3D Audio Compass',
       keys: 'Alt+Shift+8',
       note: 'Cardinal ear-cons, landmark ping & glide variometer',
+      devices: ['keyboard'],
     },
     {
       action: 'Invite AI Agent (MCP Connect)',
       keys: 'Alt+Shift+N',
-      note: 'Copy MCP config, Explorer prompt & WebMCP status',
+      note: 'Remote MCP v5 (15 tools), WebMCP v4 (13 tools) & Client JSON',
+      devices: ['keyboard', 'mouse'],
     },
     {
       action: 'Shared Worlds Directory',
       keys: 'Alt+Shift+7',
-      note: 'Discover active /w/ worlds & live explorer/agent counts',
+      note: 'Filter Open Rings / O’Neill / Activity & Copy MCP Join CLI',
+      devices: ['keyboard', 'mouse'],
     },
     {
-      action: 'AI Agents & Live Presence',
-      keys: 'Alt+Shift+V · Alt+Shift+P',
-      note: 'Toggle AI companions · Shared multiplayer presence',
+      action: 'AI Companions & Live Presence',
+      keys: 'Alt+Shift+G · Alt+Shift+V · Alt+Shift+P',
+      note: 'Agent Explorer personas · Toggle avatars · Live presence',
+      devices: ['keyboard', 'mouse'],
     },
   ];
 
@@ -364,37 +474,82 @@ export function buildControlGroups(
   ];
 }
 
-/** Filters categorized control groups by case-insensitive substring across title, action, keys & note. */
+/** Filters categorized control groups by input-device tag and case-insensitive search substring. */
 export function filterControlGroups(
   groups: readonly ControlBindingGroup[],
   rawQuery: string,
+  deviceFilter: ControlsDeviceFilter = 'all',
 ): FilteredControlGroups {
   let totalRows = 0;
   for (const g of groups) totalRows += g.rows.length;
 
   const q = rawQuery.trim().toLowerCase();
-  if (!q) {
+  const hasDeviceFilter = deviceFilter !== 'all';
+  if (!q && !hasDeviceFilter) {
     return { groups, matchedRows: totalRows, totalRows };
   }
 
   const filtered: ControlBindingGroup[] = [];
   let matchedRows = 0;
   for (const group of groups) {
-    const titleMatches = group.title.toLowerCase().includes(q);
-    const rows = titleMatches
-      ? group.rows
-      : group.rows.filter(
-          (row) =>
-            row.action.toLowerCase().includes(q) ||
-            row.keys.toLowerCase().includes(q) ||
-            (row.note?.toLowerCase().includes(q) ?? false),
-        );
+    const deviceRows = hasDeviceFilter
+      ? group.rows.filter((row) => row.devices?.includes(deviceFilter) ?? false)
+      : group.rows;
+    if (deviceRows.length === 0) continue;
+
+    const titleMatches = q.length > 0 && group.title.toLowerCase().includes(q);
+    const rows =
+      !q || titleMatches
+        ? deviceRows
+        : deviceRows.filter(
+            (row) =>
+              row.action.toLowerCase().includes(q) ||
+              row.keys.toLowerCase().includes(q) ||
+              (row.note?.toLowerCase().includes(q) ?? false),
+          );
     if (rows.length > 0) {
       filtered.push({ id: group.id, title: group.title, rows });
       matchedRows += rows.length;
     }
   }
   return { groups: filtered, matchedRows, totalRows };
+}
+
+/** Exports the currently visible control groups as a clean Markdown cheat sheet. */
+export function formatControlsMarkdownCheatSheet(
+  groups: readonly ControlBindingGroup[],
+  opts: {
+    readonly mode: ControlsInputMode;
+    readonly a11y: ControlsA11ySnapshot;
+    readonly deviceFilter?: ControlsDeviceFilter;
+    readonly query?: string;
+  },
+): string {
+  const modeLabel =
+    CONTROLS_INPUT_MODES.find((m) => m.id === opts.mode)?.label ?? 'Trackpad / Keyboard';
+  const presetLabel = formatOneHandedPresetLabel(opts.a11y.oneHandedPreset);
+  const holdLabel = opts.a11y.holdToToggleInput ? 'Toggle' : 'Hold';
+  const filterMeta = CONTROLS_DEVICE_FILTERS.find((f) => f.id === (opts.deviceFilter ?? 'all'));
+  const cleanQuery = (opts.query ?? '').trim();
+
+  const lines: string[] = [
+    '# Arcward Controls Cheat Sheet',
+    '',
+    `- **Mode:** ${modeLabel} · **Preset:** ${presetLabel} · **Sprint/Survey:** ${holdLabel}`,
+    `- **Device Filter:** ${filterMeta?.label ?? 'All'}${cleanQuery ? ` · **Search:** "${cleanQuery}"` : ''}`,
+  ];
+
+  const escapeCell = (v: string): string => v.replace(/\|/g, '\\|');
+
+  for (const group of groups) {
+    lines.push('', `## ${group.title}`, '', '| Action | Keys | Notes |', '| --- | --- | --- |');
+    for (const row of group.rows) {
+      lines.push(
+        `| ${escapeCell(row.action)} | \`${escapeCell(row.keys)}\` | ${escapeCell(row.note ?? '')} |`,
+      );
+    }
+  }
+  return lines.join('\n');
 }
 
 /** Returns true when any `<dialog open>` or visible `[aria-modal="true"]` other than `ownDialog` is open. */

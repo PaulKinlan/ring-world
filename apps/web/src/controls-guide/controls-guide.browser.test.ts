@@ -45,10 +45,16 @@ describe('controls-guide Chromium', () => {
     }
   });
 
-  it('opens on ? (Shift+/), ignores typing inside inputs, adapts live to one-handed presets & modes, passes WCAG AA, closes on Escape/backdrop, and cleans up on stop', () => {
+  it('opens on ? (Shift+/), ignores typing inside inputs, adapts live to one-handed presets & modes, passes WCAG AA, closes on Escape/backdrop, and cleans up on stop', async () => {
     const exitPointerLock = vi.fn();
+    const copied: string[] = [];
     const app = { exitPointerLock } as unknown as App;
-    activeHandle = attachControlsGuide(app, { initialMode: 'keyboard' });
+    activeHandle = attachControlsGuide(app, {
+      initialMode: 'keyboard',
+      copyText: async (text) => {
+        copied.push(text);
+      },
+    });
 
     const trigger = document.querySelector<HTMLButtonElement>(
       `button.${CONTROLS_GUIDE_TRIGGER_CLASS}`,
@@ -154,9 +160,56 @@ describe('controls-guide Chromium', () => {
       'navigation-tools',
       'photo-audio-ai',
     ]);
-    for (const hk of ['Alt+Shift+0', 'Alt+Shift+5', 'Alt+Shift+9', 'Alt+Shift+N']) {
+    for (const hk of [
+      'Alt+Shift+=',
+      'Alt+Shift+0',
+      'Alt+Shift+5',
+      'Alt+Shift+9',
+      'Alt+Shift+L',
+      'Alt+Shift+X',
+      'Alt+Shift+G',
+      'Alt+Shift+N',
+    ]) {
       expect(dialog?.textContent).toContain(hk);
     }
+
+    // Input-Device Filter Pills (`All | Keyboard | Mouse & Trackpad | Gamepad`) & 1-click Copy Cheat Sheet with WCAG AA contrast.
+    const mouseFilterBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button.aw-cg-device-filter[data-device-filter="mouse"]',
+    );
+    const allFilterBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button.aw-cg-device-filter[data-device-filter="all"]',
+    );
+    const copyCheatBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-cheat-sheet"]',
+    );
+    const copyStatus = dialog?.querySelector<HTMLElement>('[data-cg-copy-status]');
+    expect(mouseFilterBtn).toBeTruthy();
+    expect(copyCheatBtn).toBeTruthy();
+    expect(copyStatus?.getAttribute('aria-live')).toBe('polite');
+
+    mouseFilterBtn?.click();
+    expect(mouseFilterBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(allFilterBtn?.getAttribute('aria-pressed')).toBe('false');
+    if (mouseFilterBtn) {
+      const mCs = getComputedStyle(mouseFilterBtn);
+      expect(contrastRatio(mCs.color, mCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+    if (copyCheatBtn) {
+      const cCs = getComputedStyle(copyCheatBtn);
+      expect(contrastRatio(cCs.color, cCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    copyCheatBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain('# Arcward Controls Cheat Sheet');
+    expect(copied[0]).toContain('Mouse & Trackpad');
+    expect(copyStatus?.textContent).toBe('Copied Markdown cheat sheet');
+
+    allFilterBtn?.click();
+    expect(allFilterBtn?.getAttribute('aria-pressed')).toBe('true');
 
     // Live filter searchbox + WCAG AA contrast + Clear button + Escape clearing filter before closing.
     const searchInput = dialog?.querySelector<HTMLInputElement>('input[role="searchbox"]');
