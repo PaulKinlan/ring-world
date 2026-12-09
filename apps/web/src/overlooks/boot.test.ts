@@ -126,7 +126,8 @@ describe('shouldIgnoreOverlookHotkey (#1974)', () => {
     const modalDoc = {
       activeElement: null,
       documentElement: { classList: { contains: () => false } },
-      querySelector: (sel: string) => (sel === '[aria-modal="true"]' ? ({} as Element) : null),
+      querySelector: (sel: string) =>
+        sel === '[aria-modal="true"]:not([hidden])' ? ({} as Element) : null,
     };
     expect(shouldIgnoreOverlookHotkey(baseEv(), modalDoc)).toBe(true);
   });

@@ -127,7 +127,10 @@ function getDocSnapshot(doc?: DocShellSnapshot): DocShellSnapshot | undefined {
 function hasOpenModalDialog(doc?: DocShellSnapshot): boolean {
   const d = getDocSnapshot(doc);
   if (!d || typeof d.querySelector !== 'function') return false;
-  return d.querySelector('dialog[open], [aria-modal="true"]') !== null;
+  return (
+    d.querySelector('dialog[open]') !== null ||
+    d.querySelector('[aria-modal="true"]:not([hidden])') !== null
+  );
 }
 
 function isCleanViewActive(doc?: DocShellSnapshot): boolean {
