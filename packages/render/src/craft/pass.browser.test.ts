@@ -32,6 +32,14 @@ function makeTelemetry(overrides: Partial<CraftTelemetry> = {}): CraftTelemetry 
   };
 }
 
+async function waitForPassInit(cond: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting for CraftPass init');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function diffPixels(a: Uint8Array, b: Uint8Array): number {
   let changed = 0;
   for (let i = 0; i < a.length; i += 4) {
@@ -126,6 +134,7 @@ describe('CraftPass (WebGPU, #331)', () => {
     renderers.push(r);
     r.setRing(ring);
     await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('craft'));
 
     // 1. Unmounted (tier none): 0 GPU draws, pixel-identical to backdrop.
     const unmounted = await captureFrame(r);
@@ -318,11 +327,7 @@ describe('CraftPass (WebGPU, #331)', () => {
     const gpu = await r.start();
     expect(gpu).toBeTruthy();
     r.setRing(debugRing());
-    // Wait for async CraftPass.init (createRenderPipelineAsync) to install before stepping frames (#1257).
-    const initDeadline = Date.now() + 10_000;
-    while (!r.stats.passes.includes('craft') && Date.now() < initDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await waitForPassInit(() => r.stats.passes.includes('craft'), 10_000);
     expect(r.stats.passes).toContain('craft');
     for (let i = 1; i <= 15; i++) {
       view.set(
@@ -382,6 +387,7 @@ describe('CraftPass (WebGPU, #331)', () => {
     renderers.push(r);
     r.setRing(ring);
     await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('craft'));
 
     const baseline = await captureFrame(r);
 
