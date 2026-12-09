@@ -25,48 +25,58 @@ export interface A11ySettingsController {
   getPreferences(): A11yPreferences;
 }
 
-function prefersReducedMotion(win: Window | undefined): boolean {
-  if (typeof win?.matchMedia !== 'function') return false;
+const FORBIDDEN_PATCH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function getReducedMotionQuery(win: Window | undefined): MediaQueryList | null {
+  if (typeof win?.matchMedia !== 'function') return null;
   try {
-    return Boolean(win.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+    return win.matchMedia('(prefers-reduced-motion: reduce)') ?? null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function prefersReducedMotion(win: Window | undefined): boolean {
+  return Boolean(getReducedMotionQuery(win)?.matches);
 }
 
 function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
   return Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw);
 }
 
-function parsePreferencesRaw(
+function parsePreferencesRawWithOverride(
   raw: string | null | undefined,
   win: Window | undefined,
-): A11yPreferences {
+): { prefs: A11yPreferences; explicitReducedMotion: boolean } {
   const osReduced = prefersReducedMotion(win);
   if (typeof raw === 'string' && raw.length > 0) {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (isPlainRecord(parsed)) {
         const normalized = normalizeA11yPreferences(parsed);
-        if (typeof parsed.reducedMotion !== 'boolean' && osReduced) {
-          return { ...normalized, reducedMotion: true };
+        const explicitReducedMotion = typeof parsed.reducedMotion === 'boolean';
+        if (!explicitReducedMotion && osReduced) {
+          return { prefs: { ...normalized, reducedMotion: true }, explicitReducedMotion };
         }
-        return normalized;
+        return { prefs: normalized, explicitReducedMotion };
       }
     } catch {
       // Malformed JSON falls back to defaults + OS reduced-motion preference.
     }
   }
   return {
-    ...DEFAULT_A11Y_PREFERENCES,
-    reducedMotion: osReduced,
+    prefs: {
+      ...DEFAULT_A11Y_PREFERENCES,
+      reducedMotion: osReduced,
+    },
+    explicitReducedMotion: false,
   };
 }
 
 function resolveInitialPreferences(
   win: Window | undefined,
   storage: Pick<Storage, 'getItem'> | null | undefined,
-): A11yPreferences {
+): { prefs: A11yPreferences; explicitReducedMotion: boolean } {
   let raw: string | null = null;
   if (storage && typeof storage.getItem === 'function') {
     try {
@@ -75,7 +85,7 @@ function resolveInitialPreferences(
       raw = null;
     }
   }
-  return parsePreferencesRaw(raw, win);
+  return parsePreferencesRawWithOverride(raw, win);
 }
 
 function mergePreferencesPatch(
@@ -84,6 +94,7 @@ function mergePreferencesPatch(
 ): A11yPreferences {
   const merged: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(patch)) {
+    if (FORBIDDEN_PATCH_KEYS.has(key)) continue;
     if (value !== undefined) {
       merged[key] = value;
     }
@@ -115,16 +126,32 @@ function createA11yEvent(type: string, detail: unknown): Event {
 function applyDocumentAccessibilityTokens(doc: Document | undefined, prefs: A11yPreferences): void {
   const rootEl = doc?.documentElement;
   if (!rootEl) return;
-  rootEl.style?.setProperty?.('--aw-caption-scale', String(prefs.captionScale));
-  if (prefs.softenFlashes) {
-    rootEl.setAttribute?.('data-aw-soften-flashes', 'true');
-  } else {
-    rootEl.removeAttribute?.('data-aw-soften-flashes');
+  try {
+    rootEl.style?.setProperty?.('--aw-caption-scale', String(prefs.captionScale));
+    if (prefs.softenFlashes) {
+      rootEl.setAttribute?.('data-aw-soften-flashes', 'true');
+    } else {
+      rootEl.removeAttribute?.('data-aw-soften-flashes');
+    }
+    if (prefs.reducedMotion) {
+      rootEl.setAttribute?.('data-aw-reduced-motion', 'true');
+    } else {
+      rootEl.removeAttribute?.('data-aw-reduced-motion');
+    }
+  } catch {
+    // Ignore detached or read-only root style/attribute environments.
   }
-  if (prefs.reducedMotion) {
-    rootEl.setAttribute?.('data-aw-reduced-motion', 'true');
-  } else {
+}
+
+function clearDocumentAccessibilityTokens(doc: Document | undefined): void {
+  const rootEl = doc?.documentElement;
+  if (!rootEl) return;
+  try {
+    rootEl.removeAttribute?.('data-aw-soften-flashes');
     rootEl.removeAttribute?.('data-aw-reduced-motion');
+    rootEl.style?.removeProperty?.('--aw-caption-scale');
+  } catch {
+    // Ignore detached or read-only root cleanup errors.
   }
 }
 
@@ -144,7 +171,9 @@ export function attachA11ySettings(
   }
 
   let stopped = false;
-  let prefs = resolveInitialPreferences(win, storage);
+  const initial = resolveInitialPreferences(win, storage);
+  let explicitReducedMotion = initial.explicitReducedMotion;
+  let prefs = initial.prefs;
   let lastRing = app.spec?.name ?? '';
 
   function broadcastActivate(): void {
@@ -172,6 +201,9 @@ export function attachA11ySettings(
     if (stopped) return;
     const detail = (ev as CustomEvent<unknown> | undefined)?.detail;
     if (!isPlainRecord(detail)) return;
+    if (typeof detail.reducedMotion === 'boolean') {
+      explicitReducedMotion = true;
+    }
     applyPrefs(mergePreferencesPatch(prefs, detail));
   }
 
@@ -185,16 +217,27 @@ export function attachA11ySettings(
     ) {
       return;
     }
-    const next =
+    const resolved =
       typeof storageEvent?.newValue === 'string'
-        ? parsePreferencesRaw(storageEvent.newValue, win)
+        ? parsePreferencesRawWithOverride(storageEvent.newValue, win)
         : storageEvent?.key === null || storageEvent?.newValue === null
-          ? parsePreferencesRaw(null, win)
+          ? parsePreferencesRawWithOverride(null, win)
           : resolveInitialPreferences(win, storage);
+    explicitReducedMotion = resolved.explicitReducedMotion;
+    if (preferencesEqual(prefs, resolved.prefs)) return;
+    applyPrefs(resolved.prefs);
+    broadcastActivate();
+  }
+
+  const reducedMotionQuery = getReducedMotionQuery(win);
+  function onMediaChange(ev: MediaQueryListEvent): void {
+    if (stopped || explicitReducedMotion) return;
+    const next = { ...prefs, reducedMotion: Boolean(ev.matches) };
     if (preferencesEqual(prefs, next)) return;
     applyPrefs(next);
     broadcastActivate();
   }
+  reducedMotionQuery?.addEventListener?.('change', onMediaChange);
 
   const unsubRing = app.onRingChange?.((next) => {
     if (stopped) return;
@@ -217,14 +260,21 @@ export function attachA11ySettings(
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubRing?.();
-      doc?.removeEventListener?.(A11Y_SETTINGS_READY_EVENT, onReady);
-      doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT, onChange);
-      win?.removeEventListener?.('storage', onStorage);
-      doc?.dispatchEvent?.(createA11yEvent(A11Y_SETTINGS_EVENT, { active: false }));
-      doc?.documentElement?.removeAttribute?.('data-aw-soften-flashes');
-      doc?.documentElement?.removeAttribute?.('data-aw-reduced-motion');
-      doc?.documentElement?.style?.removeProperty?.('--aw-caption-scale');
+      for (const cleanup of [
+        () => unsubRing?.(),
+        () => doc?.removeEventListener?.(A11Y_SETTINGS_READY_EVENT, onReady),
+        () => doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT, onChange),
+        () => win?.removeEventListener?.('storage', onStorage),
+        () => reducedMotionQuery?.removeEventListener?.('change', onMediaChange),
+        () => doc?.dispatchEvent?.(createA11yEvent(A11Y_SETTINGS_EVENT, { active: false })),
+        () => clearDocumentAccessibilityTokens(doc),
+      ]) {
+        try {
+          cleanup();
+        } catch {
+          // Continue full teardown even if one listener or DOM hook throws.
+        }
+      }
     },
   };
 }
