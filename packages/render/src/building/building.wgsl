@@ -47,7 +47,7 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
   let approxDist = length(vec3<f32>(ds0, du0, absH - frame.cameraRing.z));
   let drawDist = max(60.0, bParams.config.x);
-  let fadeStart = max(40.0, bParams.config.y);
+  let fadeStart = min(max(40.0, bParams.config.y), drawDist - 1.0);
   let distFade = 1.0 - smoothstep(fadeStart, drawDist, approxDist);
 
   let sPos = in.posAccent.xyz * inst.scalePitch.xyz * distFade;
@@ -166,7 +166,12 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
   let ndoth = max(dot(N, H), 0.0);
   let specPow = mix(6.0, 48.0, 1.0 - in.matMeta.x);
-  let specAmt = pow(ndoth, specPow) * (1.0 - in.matMeta.x) * 0.28 * sunVis * sh;
+  let specAmt =
+    select(0.0, pow(max(ndoth, 1e-6), specPow), ndoth > 1e-6) *
+    (1.0 - in.matMeta.x) *
+    0.28 *
+    sunVis *
+    sh;
 
   // Steady non-flashing warm hearth/beacon light when enclosed or active.
   let hearth = vec3<f32>(1.15, 0.72, 0.28) * in.matMeta.z;

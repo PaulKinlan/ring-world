@@ -221,6 +221,7 @@ function makeMockDevice(opts?: { deferPipelines?: boolean }) {
       const rec = { label: desc.label ?? '', destroyed: false };
       buffers.push(rec);
       return {
+        label: rec.label,
         destroy: vi.fn(() => {
           rec.destroyed = true;
         }),
@@ -402,5 +403,82 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
     expect(BUILDING_SHADER_WGSL).toContain(
       'frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5',
     );
+    expect(BUILDING_SHADER_WGSL).toContain(
+      'let fadeStart = min(max(40.0, bParams.config.y), drawDist - 1.0);',
+    );
+    expect(BUILDING_SHADER_WGSL).toContain(
+      'select(0.0, pow(max(ndoth, 1e-6), specPow), ndoth > 1e-6)',
+    );
+    expect(BUILDING_SHADER_WGSL).not.toContain('pow(ndoth, specPow)');
+  });
+
+  it('re-uploads building-params after destroy()->re-init(), ignores non-finite setDrawDistance, and falls back to sync createRenderPipeline', async () => {
+    stubWebGpuGlobals();
+    const ring = debugRing();
+    const pass = new BuildingPass();
+
+    // 1. Sync createRenderPipeline fallback works when createRenderPipelineAsync is absent.
+    const dev1 = makeMockDevice();
+    (dev1.device as unknown as Record<string, unknown>).createRenderPipelineAsync = undefined;
+    (dev1.device as unknown as Record<string, unknown>).createRenderPipeline = vi.fn(
+      () => ({ label: 'building-sync' }) as unknown as GPURenderPipeline,
+    );
+    await pass.init(dev1.device, ring);
+
+    // Non-finite setDrawDistance must be ignored instead of poisoning #drawDistanceM with NaN.
+    pass.setDrawDistance(240);
+    pass.setDrawDistance(Number.NaN);
+    pass.setDrawDistance(Number.POSITIVE_INFINITY);
+
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        { kind: 'stone-wall', ts0: 0, s: 112, u: 0, h: 2.0, yawRad: 0 },
+      ]),
+    );
+    const enc1 = {
+      beginRenderPass: vi.fn(() => makePassEncoder()),
+    } as unknown as GPUCommandEncoder;
+    const makeCtx = (encoder: GPUCommandEncoder) =>
+      ({
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 640,
+        height: 360,
+        quality: 'high',
+        timeS: 0,
+        ring,
+        origin: { absS: 0, u: 0, h: 0 },
+        view: { ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(makeCtx(enc1));
+    const writes1 = (dev1.device.queue.writeBuffer as ReturnType<typeof vi.fn>).mock.calls;
+    const paramsUpload1 = writes1.find(
+      (c) => (c[0] as { label?: string })?.label === 'building-params',
+    );
+    expect(paramsUpload1).toBeDefined();
+    const data1 = paramsUpload1?.[2] as Float32Array | undefined;
+    expect(data1?.[0]).toBe(240);
+
+    // 2. Device-loss destroy() -> re-init() on a fresh device MUST upload building-params again.
+    pass.destroy();
+    const dev2 = makeMockDevice();
+    await pass.init(dev2.device, ring);
+    const enc2 = {
+      beginRenderPass: vi.fn(() => makePassEncoder()),
+    } as unknown as GPUCommandEncoder;
+    pass.encode(makeCtx(enc2));
+    const writes2 = (dev2.device.queue.writeBuffer as ReturnType<typeof vi.fn>).mock.calls;
+    const paramsUpload2 = writes2.find(
+      (c) => (c[0] as { label?: string })?.label === 'building-params',
+    );
+    expect(paramsUpload2).toBeDefined();
+    const data2 = paramsUpload2?.[2] as Float32Array | undefined;
+    expect(data2?.[0]).toBe(240);
+    expect(data2?.[1]).toBeCloseTo(240 * 0.88, 3);
+
+    pass.destroy();
   });
 });
