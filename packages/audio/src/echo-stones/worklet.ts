@@ -31,10 +31,10 @@ class EchoStoneProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<EchoStoneWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<EchoStoneWorkletOptions>;
     if (opts.initialParams) sanitizeEchoStoneParams(opts.initialParams, this.#params);
     this.#voice = new EchoStoneVoice(sampleRate, this.#params);
-    if (opts.initialTrigger) {
+    if (opts.initialTrigger && typeof opts.initialTrigger === 'object') {
       this.#voice.trigger(
         opts.initialTrigger.timbre,
         opts.initialTrigger.cadence,
@@ -42,10 +42,10 @@ class EchoStoneProcessor extends AudioWorkletProcessor {
         opts.initialTrigger.patina,
       );
     }
-    this.port.onmessage = (ev: MessageEvent<EchoStoneWorkletIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<EchoStoneWorkletIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: EchoStoneWorkletIn): void {
+  #onMessage(m: EchoStoneWorkletIn | null | undefined): void {
     if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
