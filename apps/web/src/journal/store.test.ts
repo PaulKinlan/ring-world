@@ -93,4 +93,115 @@ describe('apps/web/src/journal/store (#1109)', () => {
     expect((await memStore.load(RING_A))?.ringKey).toBe(RING_A);
     memStore.dispose();
   });
+
+  it('serializes concurrent flush() calls before dispose(), isolates throwing getters, aborts failed OPFS writables & sanitizes debounceMs (#1939)', async () => {
+    const backing = new Map<string, string>();
+    let releaseFirstWrite!: () => void;
+    let firstWriteStarted!: () => void;
+    const firstWriteStartedP = new Promise<void>((r) => {
+      firstWriteStarted = r;
+    });
+    const firstWriteGate = new Promise<void>((r) => {
+      releaseFirstWrite = r;
+    });
+    let writeCount = 0;
+    let aborted = 0;
+    let failNextWrite = false;
+
+    const slowOpfsRoot = {
+      async getDirectoryHandle() {
+        return slowOpfsRoot;
+      },
+      async getFileHandle(name: string, opts?: { create?: boolean }) {
+        if (!backing.has(name) && !opts?.create) {
+          const err = new Error('not found');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        return {
+          async getFile() {
+            return {
+              async text() {
+                return backing.get(name) ?? '';
+              },
+            };
+          },
+          async createWritable() {
+            let buf = '';
+            return {
+              async write(chunk: string) {
+                writeCount++;
+                if (failNextWrite) {
+                  failNextWrite = false;
+                  throw new Error('quota exceeded');
+                }
+                if (writeCount === 1) {
+                  firstWriteStarted();
+                  await firstWriteGate;
+                }
+                buf += chunk;
+              },
+              async close() {
+                backing.set(name, buf);
+              },
+              async abort() {
+                aborted++;
+              },
+            };
+          },
+        };
+      },
+    } as unknown as FileSystemDirectoryHandle;
+
+    const store = await createFieldJournalStore({
+      opfsRoot: slowOpfsRoot,
+      debounceMs: Number.NaN,
+    });
+    const logA = new FieldJournalLog(RING_A, 262_144);
+    const logB = new FieldJournalLog(RING_B, 262_144);
+    logA.recordEntry({
+      kind: 'postcard',
+      pos: { ts0: 1, s: 2, u: 3, h: 4 },
+      tags: ['vista'],
+      glyph: null,
+      pinned: false,
+      simTimeS: 10,
+    });
+    logB.recordEntry({
+      kind: 'postcard',
+      pos: { ts0: 2, s: 3, u: 4, h: 5 },
+      tags: ['vista'],
+      glyph: null,
+      pinned: false,
+      simTimeS: 20,
+    });
+
+    // Throwing getter for RING_B must not prevent RING_A from flushing, and concurrent flush() must wait.
+    store.scheduleSave(RING_A, () => logA.exportSnapshot());
+    const flush1 = store.flush();
+    await firstWriteStartedP;
+
+    let secondFlushResolved = false;
+    store.scheduleSave(RING_B, () => {
+      throw new Error('getter exploded');
+    });
+    const flush2 = store.flush().then(() => {
+      secondFlushResolved = true;
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(secondFlushResolved).toBe(false);
+
+    releaseFirstWrite();
+    await Promise.all([flush1, flush2]);
+    expect(secondFlushResolved).toBe(true);
+    expect((await store.load(RING_A))?.entries.length).toBe(1);
+
+    // Failed OPFS write must abort writable cleanly and still keep memory fallback without throwing.
+    failNextWrite = true;
+    expect(await store.save(RING_B, logB.exportSnapshot())).toBe(true);
+    expect(aborted).toBe(1);
+
+    store.dispose();
+  });
 });
