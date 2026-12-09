@@ -27,10 +27,12 @@ struct CloudVirgaShaft {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   // x: horizontal u (0..1), y: vertical v (0 = cloud base, 1 = evaporating virga tail),
-  // z: density * distanceFade, w: mieForward (0..1)
-  @location(0) uvDensMie: cvvec4,
-  // x: phase01, y: streakFreq, z: rainIntensity, w: reserved
-  @location(1) @interpolate(flat) streakInfo: cvvec4,
+  // zw: pre-wrapped linear rain-streak phases in f32 accuracy
+  @location(0) uvPhases: vec4<f32>,
+  // x: tailCutoff, y: alphaScale, z: maxAlpha, w: reserved
+  @location(1) @interpolate(flat) shapeData: vec4<f32>,
+  // Forward Mie scattering weight (smoothly interpolated per-vertex to match smoothstep in fs).
+  @location(2) mie: cvf16,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -40,6 +42,14 @@ struct VOut {
 const CV_TAU: f32 = 6.28318530718;
 
 // Algebraic Henyey-Greenstein forward scatter phase normalized to [0, 1] (zero power calls).
+// Fast zero-SFU vectorized degree-5 minimax sine (max error <= 1.5e-4 across R).
+fn cvFastSinV2(x: vec2<f32>, invTau: f32) -> vec2<f32> {
+  let p = fract(x * invTau + 0.25) - 0.5;
+  let w = 1.0 - 4.0 * abs(p);
+  let w2 = w * w;
+  return w * (1.5706268 - w2 * (0.6432292 - 0.0727102 * w2));
+}
+
 fn hgForwardScatter(cosTheta: f32, g: f32) -> f32 {
   let g2 = g * g;
   let denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.08);
@@ -113,64 +123,64 @@ fn vs(
   let cosTheta = clamp(dot(viewDir, cv.sunDir.xyz), -1.0, 1.0);
   let mie = hgForwardScatter(cosTheta, cv.sunDir.w);
 
+  // Hoist per-shaft streak constants & wrap base phase in f32 so fs avoids divides & f16 phase loss.
+  let phase01 = s.phaseAndSeed.x;
+  let streakFreq = s.phaseAndSeed.y;
+  let rainIntensity = s.phaseAndSeed.z;
+  let fallScroll = cv.params.x * 0.22;
+  let invTau = 1.0 / CV_TAU;
+  let baseA = fract(phase01 - fallScroll * (1.4 * invTau)) * CV_TAU;
+  let baseB = fract(-phase01 * 1.3 - fallScroll * (2.1 * invTau)) * CV_TAU;
+  let shearU = u + v * 0.09;
+  let phA = shearU * (streakFreq * CV_TAU) - v * 2.2 + baseA;
+  let phB = shearU * (streakFreq * (1.87 * CV_TAU)) - v * 3.6 + baseB;
+
+  let tailCutoff = mix(0.68, 0.99, rainIntensity);
+  let alphaScale = density * distFade * (0.38 + 0.42 * rainIntensity);
+
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.uvDensMie = cvvec4(cvf16(u), cvf16(v), cvf16(density * distFade), cvf16(mie));
-  out.streakInfo = cvvec4(
-    cvf16(s.phaseAndSeed.x),
-    cvf16(s.phaseAndSeed.y),
-    cvf16(s.phaseAndSeed.z),
-    cvf16(0.0),
-  );
+  out.uvPhases = vec4<f32>(u, v, phA, phB);
+  out.shapeData = vec4<f32>(tailCutoff, alphaScale, cv.params.y, 0.0);
+  out.mie = cvf16(mie);
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let u = f32(in.uvDensMie.x);
-  let v = f32(in.uvDensMie.y);
-  let density = f32(in.uvDensMie.z);
-  let mie = f32(in.uvDensMie.w);
-  let phase01 = f32(in.streakInfo.x);
-  let streakFreq = f32(in.streakInfo.y);
-  let rainIntensity = f32(in.streakInfo.z);
+  let u = in.uvPhases.x;
+  let v = in.uvPhases.y;
 
-  // Soft bell-shaped horizontal curtain profile.
-  let hEnv = smoothstep(0.0, 0.32, u) * (1.0 - smoothstep(0.68, 1.0, u));
-  if (hEnv <= 0.004) {
-    discard;
-  }
-
-  // Vertical virga taper: soft entry beneath cloud base (v near 0), graceful evaporation toward tail (v near 1).
+  // Soft symmetric bell-shaped horizontal curtain profile & vertical virga taper (f32 prevents 16-bit smoothstep banding).
+  let hEnv = smoothstep(0.0, 0.32, min(u, 1.0 - u));
   let topBlend = smoothstep(0.0, 0.16, v);
-  let tailCutoff = mix(0.68, 0.99, rainIntensity);
+  let tailCutoff = in.shapeData.x;
   let tailFade = 1.0 - smoothstep(0.24, tailCutoff, v);
   let vEnv = topBlend * tailFade * (0.35 + 0.65 * tailFade);
-  if (vEnv <= 0.004) {
-    discard;
-  }
 
-  // Multi-harmonic descending rain-streak wisps (0 motion when animTimeS == 0 under reducedMotion).
-  let fallScroll = cv.params.x * 0.22;
-  let shearU = u + v * 0.09;
-  let stA = sin((shearU * streakFreq + phase01) * CV_TAU - v * 2.2 - fallScroll * 1.4);
-  let stB = sin((shearU * streakFreq * 1.87 - phase01 * 1.3) * CV_TAU - v * 3.6 - fallScroll * 2.1);
-  let streakMod = 0.54 + 0.46 * clamp(0.52 + 0.30 * stA + 0.22 * stB, 0.0, 1.0);
+  // Multi-harmonic descending rain-streak wisps via zero-SFU vectorized minimax sine (0 motion when animTimeS == 0).
+  let sc = cvFastSinV2(in.uvPhases.zw, 1.0 / CV_TAU);
+  let stA = cvf16(sc.x);
+  let stB = cvf16(sc.y);
+  let streakMod =
+    cvf16(0.54) +
+    cvf16(0.46) * clamp(cvf16(0.52) + cvf16(0.30) * stA + cvf16(0.22) * stB, cvf16(0.0), cvf16(1.0));
 
-  let rawAlpha = density * hEnv * vEnv * streakMod * (0.38 + 0.42 * rainIntensity);
-  let alpha = min(rawAlpha, cv.params.y);
-  if (alpha <= 0.003) {
-    discard;
-  }
+  let rawAlpha = cvf16(hEnv * vEnv) * streakMod * cvf16(in.shapeData.y);
+  let alpha = min(rawAlpha, cvf16(in.shapeData.z));
+  let keep = hEnv > 0.004 && vEnv > 0.004 && alpha > cvf16(0.003);
+  let aOut = select(cvf16(0.0), alpha, keep);
 
-  // Silver-gold forward Mie backlight vs cool slate-blue atmospheric shade.
-  let sunGain = cv.params.z;
-  let ambGain = cv.params.w;
-  let forwardWeight = clamp(smoothstep(0.18, 0.72, mie) * sunGain, 0.0, 1.0);
-  let baseTint = mix(cv.shadeColor.rgb, cv.litColor.rgb, forwardWeight);
-  let brightness = mix(0.32, 0.96, ambGain) + 0.55 * forwardWeight;
-  let rgb = baseTint * brightness;
+  // Silver-gold forward Mie backlight vs cool slate-blue atmospheric shade in f16 (f32 fallback preserves precision).
+  let forwardWeight = clamp(
+    smoothstep(cvf16(0.18), cvf16(0.72), in.mie) * cvf16(cv.params.z),
+    cvf16(0.0),
+    cvf16(1.0),
+  );
+  let baseTint = mix(vec3<cvf16>(cv.shadeColor.rgb), vec3<cvf16>(cv.litColor.rgb), forwardWeight);
+  let brightness = mix(cvf16(0.32), cvf16(0.96), cvf16(cv.params.w)) + cvf16(0.55) * forwardWeight;
+  let rgb = baseTint * brightness * aOut;
 
-  // Premultiplied alpha output for clean compositing over terrain, sky, and water.
-  return vec4<f32>(rgb * alpha, alpha);
+  // Premultiplied alpha output for clean compositing over terrain, sky, and water (branchless 0-alpha no-op avoids discard).
+  return vec4<f32>(vec3<f32>(rgb), f32(aOut));
 }

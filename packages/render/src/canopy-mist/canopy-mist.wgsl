@@ -29,10 +29,12 @@ struct CanopyMistWisp {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   // x: horizontal u (0..1), y: vertical v (0 = canopy base -> 1 = rising wisp crest),
-  // z: density * distFade, w: mieForward (0..1)
-  @location(0) uvDensMie: cmvec4,
-  // x: phase01, y: curlFreq, zw: reserved
-  @location(1) @interpolate(flat) curlInfo: cmvec4,
+  // zw: pre-wrapped linear wisp curl phases in f32 accuracy
+  @location(0) uvPhases: vec4<f32>,
+  // x: alphaScale, y: density * distFade, z: maxAlpha, w: reserved
+  @location(1) @interpolate(flat) shapeData: vec4<f32>,
+  // Forward Mie scattering weight (smoothly interpolated per-vertex).
+  @location(2) mie: cmf16,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -42,6 +44,14 @@ struct VOut {
 const CM_TAU: f32 = 6.28318530718;
 
 // Algebraic Henyey-Greenstein forward scatter phase normalized to [0, 1] (zero power calls).
+// Fast zero-SFU vectorized degree-5 minimax sine (max error <= 1.5e-4 across R).
+fn cmFastSinV2(x: vec2<f32>, invTau: f32) -> vec2<f32> {
+  let p = fract(x * invTau + 0.25) - 0.5;
+  let w = 1.0 - 4.0 * abs(p);
+  let w2 = w * w;
+  return w * (1.5706268 - w2 * (0.6432292 - 0.0727102 * w2));
+}
+
 fn hgCanopyScatter(cosTheta: f32, g: f32) -> f32 {
   let g2 = g * g;
   let denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.08);
@@ -112,53 +122,57 @@ fn vs(
   let cosTheta = clamp(dot(viewDir, cm.sunDir.xyz), -1.0, 1.0);
   let mie = hgCanopyScatter(cosTheta, cm.sunDir.w);
 
+  // Hoist wisp curl phase offsets (convert cos -> sin via +0.25 turn) in f32.
+  let curlFreq = w.curlParams.y;
+  let riseScroll = cm.params.x * 0.16;
+  let invTau = 1.0 / CM_TAU;
+  let baseA = fract(phase01 - riseScroll * (1.3 * invTau)) * CM_TAU;
+  let baseB = fract(-phase01 * 1.4 - riseScroll * (1.9 * invTau) + 0.25) * CM_TAU;
+  let phA = u * (curlFreq * CM_TAU) - v * 2.8 + baseA;
+  let phB = u * (curlFreq * (1.78 * CM_TAU)) + v * 3.4 + baseB;
+  let dens = density * distFade;
+  let alphaScale = dens * 0.56;
+
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.uvDensMie = cmvec4(cmf16(u), cmf16(v), cmf16(density * distFade), cmf16(mie));
-  out.curlInfo = cmvec4(cmf16(phase01), cmf16(w.curlParams.y), cmf16(0.0), cmf16(0.0));
+  out.uvPhases = vec4<f32>(u, v, phA, phB);
+  out.shapeData = vec4<f32>(alphaScale, dens, cm.params.y, 0.0);
+  out.mie = cmf16(mie);
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let u = f32(in.uvDensMie.x);
-  let v = f32(in.uvDensMie.y);
-  let density = f32(in.uvDensMie.z);
-  let mie = f32(in.uvDensMie.w);
-  let phase01 = f32(in.curlInfo.x);
-  let curlFreq = f32(in.curlInfo.y);
+  let u = in.uvPhases.x;
+  let v = in.uvPhases.y;
 
-  if (density <= 0.005) {
-    discard;
-  }
-
-  // Soft billowing radial + vertical wisp envelope.
-  let hEnv = smoothstep(0.0, 0.34, u) * (1.0 - smoothstep(0.66, 1.0, u));
+  // Soft billowing radial + vertical wisp envelope (f32 avoids f16 contour stepping).
+  let hEnv = smoothstep(0.0, 0.34, min(u, 1.0 - u));
   let vEnv = smoothstep(0.0, 0.22, v) * (1.0 - smoothstep(0.32, 1.0, v));
   let env = hEnv * vEnv * (0.42 + 0.58 * (1.0 - v));
-  if (env <= 0.004) {
-    discard;
-  }
 
-  // Slowly rising dual-harmonic transpiration vapor tendrils (strictly 0 motion under reducedMotion).
-  let riseScroll = cm.params.x * 0.16;
-  let wA = sin((u * curlFreq + phase01) * CM_TAU - v * 2.8 - riseScroll * 1.3);
-  let wB = cos((u * curlFreq * 1.78 - phase01 * 1.4) * CM_TAU + v * 3.4 - riseScroll * 1.9);
-  let wispMod = 0.52 + 0.48 * clamp(0.54 + 0.28 * wA + 0.22 * wB, 0.0, 1.0);
+  // Slowly rising dual-harmonic transpiration vapor tendrils via vectorized minimax sine (0 motion under reducedMotion).
+  let sc = cmFastSinV2(in.uvPhases.zw, 1.0 / CM_TAU);
+  let wA = cmf16(sc.x);
+  let wB = cmf16(sc.y);
+  let wispMod =
+    cmf16(0.52) +
+    cmf16(0.48) * clamp(cmf16(0.54) + cmf16(0.28) * wA + cmf16(0.22) * wB, cmf16(0.0), cmf16(1.0));
 
-  let rawAlpha = density * env * wispMod * 0.56;
-  let alpha = min(rawAlpha, cm.params.y);
-  if (alpha <= 0.004) {
-    discard;
-  }
+  let rawAlpha = cmf16(in.shapeData.x * env) * wispMod;
+  let alpha = min(rawAlpha, cmf16(in.shapeData.z));
+  let keep = in.shapeData.y > 0.005 && env > 0.004 && alpha > cmf16(0.004);
+  let aOut = select(cmf16(0.0), alpha, keep);
 
-  // Warm backlit golden-hour rim-glow vs cool misty pearl-blue shaded woodland vapor.
-  let sunGain = cm.params.z;
-  let ambGain = cm.params.w;
-  let forwardW = clamp(smoothstep(0.18, 0.72, mie) * sunGain, 0.0, 1.0);
-  let baseTint = mix(cm.shadeColor.rgb, cm.litColor.rgb, forwardW);
-  let brightness = mix(0.32, 0.94, ambGain) + 0.52 * forwardW;
-  let rgb = baseTint * brightness;
+  // Warm backlit golden-hour rim-glow vs cool misty pearl-blue shaded woodland vapor in f16.
+  let forwardW = clamp(
+    smoothstep(cmf16(0.18), cmf16(0.72), in.mie) * cmf16(cm.params.z),
+    cmf16(0.0),
+    cmf16(1.0),
+  );
+  let baseTint = mix(vec3<cmf16>(cm.shadeColor.rgb), vec3<cmf16>(cm.litColor.rgb), forwardW);
+  let brightness = mix(cmf16(0.32), cmf16(0.94), cmf16(cm.params.w)) + cmf16(0.52) * forwardW;
+  let rgb = baseTint * brightness * aOut;
 
-  return vec4<f32>(rgb * alpha, alpha);
+  return vec4<f32>(vec3<f32>(rgb), f32(aOut));
 }

@@ -297,7 +297,25 @@ export class CloudVirgaPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const storageBuf = this.#storageBuffer;
-    if (!device || !pipeline || !uniformBuf || !storageBuf || !this.#layout) {
+    if (
+      !device ||
+      !pipeline ||
+      !uniformBuf ||
+      !storageBuf ||
+      !this.#layout ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
+    ) {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+
+    const shared = ctx.sharedColorPass;
+    if (
+      !shared?.hasDepth &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
       this.#recordSkip('uninitialized');
       return;
     }
@@ -430,7 +448,6 @@ export class CloudVirgaPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
     let coalesced = false;
     if (shared?.hasDepth) {
       applySharedColorViewport(
@@ -450,6 +467,13 @@ export class CloudVirgaPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(6, visible, 0, 0);
@@ -499,6 +523,8 @@ export class CloudVirgaPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 

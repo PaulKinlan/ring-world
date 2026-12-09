@@ -274,8 +274,98 @@ describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
     resolvePipe();
     await pInit;
     expect(destroyedBufs).toBe(2);
+    // WGSL optimization invariants: zero discard, hoisted fast minimax sine, pure-f32 fallback preserved.
+    expect(CANOPY_MIST_SHADER_WGSL).toContain('cmFastSinV2(');
+    expect(CANOPY_MIST_SHADER_WGSL).not.toContain('discard;');
+    expect(f16Wgsl).toContain('cmFastSinV2(');
+    expect(f16Wgsl).not.toContain('discard;');
+
     pass.encode({} as never);
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
     expect(pass.stats.drawCalls).toBe(0);
+  });
+
+  it('applies 5-arg standalone viewport (640x360 internal + fallback on invalid dims) and guards missing targets', async () => {
+    const pass = createCanopyMistPass({ heightSampler: () => 85.0 });
+    const ring = { ...debugRing(), seed: 318707n };
+    const viewports: number[][] = [];
+    const scissors: number[][] = [];
+    const draws: number[][] = [];
+    let beginPassCalls = 0;
+    let ends = 0;
+
+    const fakeDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    await pass.init(fakeDevice, ring);
+
+    const makeStandaloneCtx = (internalWidth?: number, internalHeight?: number) => ({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 180, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      targets:
+        internalWidth !== undefined || internalHeight !== undefined
+          ? { internalWidth, internalHeight }
+          : undefined,
+      encoder: {
+        beginRenderPass: () => {
+          beginPassCalls++;
+          return {
+            setViewport: (...args: number[]) => viewports.push(args),
+            setScissorRect: (...args: number[]) => scissors.push(args),
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: (...args: number[]) => draws.push(args),
+            end: () => {
+              ends++;
+            },
+          };
+        },
+      },
+    });
+
+    // Standalone 640x360 HiFi-TAA internal size overrides 1280x720 output dimensions.
+    pass.encode(makeStandaloneCtx(640, 360) as never);
+    expect(pass.stats.lastSkipReason).toBe('ok');
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(beginPassCalls).toBe(1);
+    expect(ends).toBe(1);
+    expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 640, 360]]);
+    expect(draws.length).toBe(1);
+
+    // Invalid internal dims fall back safely to ctx.width/ctx.height (1280x720).
+    viewports.length = 0;
+    scissors.length = 0;
+    pass.encode(makeStandaloneCtx(-4, Number.NaN) as never);
+    expect(viewports).toEqual([[0, 0, 1280, 720, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 1280, 720]]);
+
+    // Missing frameUniforms / colorView / depthView / beginRenderPass fast-skips cleanly.
+    const valid = makeStandaloneCtx(640, 360);
+    pass.encode({ ...valid, frameUniforms: undefined } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(pass.stats.drawCalls).toBe(0);
+    pass.encode({ ...valid, colorView: undefined } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...valid, depthView: undefined } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...valid, encoder: {} } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+
+    pass.destroy();
   });
 });

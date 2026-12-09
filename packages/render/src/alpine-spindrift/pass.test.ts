@@ -363,4 +363,92 @@ describe('AlpineSpindriftPass (Node unit)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
   });
+
+  it('applies 5-arg standalone viewport (640x360 internal + fallback on invalid dims) and guards missing encoder/targets', async () => {
+    const pass = createAlpineSpindriftPass() as AlpineSpindriftPass;
+    pass.setHeightSampler((_r, ts0, s, u) => {
+      const ws = ts0 * TILE_BASE_M + s;
+      return 340 + 180 * Math.cos(ws * 0.018) * Math.cos(u * 0.018);
+    });
+    const ring = debugRing();
+    const viewports: number[][] = [];
+    const scissors: number[][] = [];
+    let beginPassCalls = 0;
+    let drawCalls = 0;
+    let ends = 0;
+
+    const fakeDevice = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    await pass.init(fakeDevice, ring);
+
+    const makeStandalone = (internalW?: number, internalH?: number) =>
+      ({
+        view: { ts0: 0, s: 0, u: 0, h: 420, yaw: 0, pitch: 0.05, fovRad: 1.15 },
+        timeS: 12,
+        width: 1920,
+        height: 1080,
+        targets:
+          internalW !== undefined || internalH !== undefined
+            ? { internalWidth: internalW, internalHeight: internalH }
+            : undefined,
+        frameUniforms: {} as GPUBuffer,
+        depthView: {} as GPUTextureView,
+        colorView: {} as GPUTextureView,
+        encoder: {
+          beginRenderPass: () => {
+            beginPassCalls++;
+            return {
+              setViewport: (...args: number[]) => viewports.push(args),
+              setScissorRect: (...args: number[]) => scissors.push(args),
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {
+                drawCalls++;
+              },
+              end: () => {
+                ends++;
+              },
+            };
+          },
+        },
+      }) as unknown as Parameters<AlpineSpindriftPass['encode']>[0];
+
+    pass.encode(makeStandalone(640, 360));
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(beginPassCalls).toBe(1);
+    expect(ends).toBe(1);
+    expect(drawCalls).toBe(1);
+    expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 640, 360]]);
+
+    viewports.length = 0;
+    scissors.length = 0;
+    pass.encode(makeStandalone(Number.NaN, -5));
+    expect(viewports).toEqual([[0, 0, 1920, 1080, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 1920, 1080]]);
+
+    const valid = makeStandalone(640, 360);
+    pass.encode({ ...valid, frameUniforms: undefined } as never);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...valid, colorView: undefined } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...valid, depthView: undefined } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...valid, encoder: {} } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.destroy();
+  });
 });

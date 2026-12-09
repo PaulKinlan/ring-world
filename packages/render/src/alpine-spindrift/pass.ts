@@ -343,6 +343,13 @@ export class AlpineSpindriftPass implements RenderPass {
     }
 
     const shared = (ctx as HifiFrameContext).sharedColorPass;
+    if (
+      !shared?.hasDepth &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
     if (shared?.hasDepth) {
       applySharedColorViewport(
         shared.encoder,
@@ -366,6 +373,13 @@ export class AlpineSpindriftPass implements RenderPass {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(ALPINE_SPINDRIFT_VERTS_PER_BANNER, packed.bannerCount);

@@ -255,4 +255,78 @@ describe('BlossomDriftPass (Node)', () => {
 
     pass.destroy();
   });
+
+  it('applies 5-arg standalone viewport (640x360 internal + fallback on invalid dims) and guards missing targets', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice();
+    const pass = new BlossomDriftPass();
+    pass.setHeightSampler(() => 45);
+    pass.setDebugOverride({ sunVisible: 1, sunDirZ: 0.65 });
+    await pass.init(mock.device, ring);
+
+    const view = emptyViewState();
+    view.s = 1200;
+    view.u = 0;
+    view.h = 52;
+
+    const makeStandalone = (internalWidth?: number, internalHeight?: number): HifiFrameContext => ({
+      device: mock.device,
+      encoder: mock.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 1200, u: 0, h: 0 },
+      ring,
+      timeS: 12,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      targets:
+        internalWidth !== undefined || internalHeight !== undefined
+          ? ({
+              internalWidth,
+              internalHeight,
+              outputWidth: 1920,
+              outputHeight: 1080,
+              views: {},
+              textures: {},
+              requestDepthCopy() {},
+            } as unknown as HifiFrameContext['targets'])
+          : undefined,
+    });
+
+    // Standalone 640x360 HiFi-TAA internal size sets 5-arg viewport/scissor inside beginRenderPass.
+    pass.encode(makeStandalone(640, 360));
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(mock.calls).toContain('beginRenderPass');
+    expect(mock.calls).toContain('end');
+    expect(mock.getViewports()).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(mock.getScissors()).toEqual([[0, 0, 640, 360]]);
+
+    // Invalid internal dims fall back cleanly to 1920x1080 output dims.
+    mock.reset();
+    pass.encode(makeStandalone(0, -10));
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(mock.getViewports()).toEqual([[0, 0, 1920, 1080, 0, 1]]);
+    expect(mock.getScissors()).toEqual([[0, 0, 1920, 1080]]);
+
+    // Missing frameUniforms / colorView / depthView / beginRenderPass fast-skips cleanly.
+    mock.reset();
+    const valid = makeStandalone(640, 360);
+    pass.encode({ ...valid, frameUniforms: undefined } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.encode({ ...valid, colorView: undefined } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.encode({ ...valid, depthView: undefined } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.encode({
+      ...valid,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+
+    pass.destroy();
+  });
 });

@@ -308,18 +308,39 @@ export class BlossomDriftPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
     ) {
       this.stats.lastSkippedReason = 'no-woodland';
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(shared?.hasDepth);
     if (
-      !Number.isFinite(ctx.width) ||
-      !Number.isFinite(ctx.height) ||
-      ctx.width < 1 ||
-      ctx.height < 1
+      !coalesced &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
+      this.stats.lastSkippedReason = 'no-woodland';
+      return;
+    }
+
+    const rawW =
+      hifiCtx.targets?.internalWidth !== undefined &&
+      Number.isFinite(hifiCtx.targets.internalWidth) &&
+      hifiCtx.targets.internalWidth >= 1
+        ? hifiCtx.targets.internalWidth
+        : ctx.width;
+    const rawH =
+      hifiCtx.targets?.internalHeight !== undefined &&
+      Number.isFinite(hifiCtx.targets.internalHeight) &&
+      hifiCtx.targets.internalHeight >= 1
+        ? hifiCtx.targets.internalHeight
+        : ctx.height;
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 1 || rawH < 1) {
       this.stats.lastSkippedReason = 'no-woodland';
       return;
     }
@@ -425,9 +446,6 @@ export class BlossomDriftPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
@@ -443,6 +461,13 @@ export class BlossomDriftPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
       pass.setPipeline(this.#pipeline);
