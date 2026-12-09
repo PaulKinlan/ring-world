@@ -10,6 +10,7 @@ import {
   shouldSkipValleyMist,
 } from './model.ts';
 import createValleyMistPass, {
+  buildValleyMistShaderWgsl,
   flag,
   VALLEY_MIST_PASS_ORDER,
   VALLEY_MIST_SHADER_WGSL,
@@ -277,6 +278,144 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
       expect(passEnded).toBe(2);
 
       pass.destroy();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+
+  it('gates shader-f16 on device.features, preserves pure-f32 fallback, and specializes early-Z read-only depth', async () => {
+    const f32Wgsl = buildValleyMistShaderWgsl(false);
+    const f16Wgsl = buildValleyMistShaderWgsl(true);
+
+    expect(f32Wgsl).toBe(VALLEY_MIST_SHADER_WGSL);
+    expect(f32Wgsl.startsWith('enable f16;')).toBe(false);
+    expect(f32Wgsl).not.toContain('discard;');
+    expect(f32Wgsl).toContain('alias vm_f = f32;');
+    expect(f32Wgsl).toContain('override VM_EARLY_Z: bool = false;');
+
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias vm_f = f16;');
+    expect(f16Wgsl).toContain('bitcast<vec2<f16>>');
+    expect(f16Wgsl).toContain('if (depth <= 1e-6)');
+    expect(f16Wgsl).toContain('if (camH > ceilingM * 1.8 && hitH > ceilingM * 1.25)');
+    expect(f16Wgsl).toContain('if (dims.x <= 0 || dims.y <= 0)');
+    expect(f16Wgsl).not.toContain('dpdx(');
+    expect(f16Wgsl).not.toContain('dpdy(');
+    expect(f16Wgsl).not.toContain('fwidth(');
+    expect(f16Wgsl).not.toContain('pow(');
+    expect(f16Wgsl).not.toContain('discard;');
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8 };
+
+    try {
+      const makeMockDevice = (hasF16: boolean) => {
+        const shaderCodes: string[] = [];
+        const pipeDescs: GPURenderPipelineDescriptor[] = [];
+        let bglEntries: readonly GPUBindGroupLayoutEntry[] = [];
+        const device = {
+          features: new Set(hasF16 ? ['shader-f16'] : []),
+          createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+            shaderCodes.push(desc.code);
+            return {} as GPUShaderModule;
+          },
+          createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+            bglEntries = [...desc.entries];
+            return {} as GPUBindGroupLayout;
+          },
+          createPipelineLayout: () => ({}) as GPUPipelineLayout,
+          createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+          createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+            pipeDescs.push(desc);
+            return { label: desc.label } as unknown as GPURenderPipeline;
+          },
+          createBindGroup: () => ({}) as GPUBindGroup,
+          queue: { writeBuffer: () => {} },
+        } as unknown as GPUDevice;
+        return { device, shaderCodes, pipeDescs, getBglEntries: () => bglEntries };
+      };
+
+      const ring = makeSpec();
+
+      // 1. Device with shader-f16 -> compiles enable f16 WGSL and early-Z read-only-depth pipeline.
+      const m16 = makeMockDevice(true);
+      const pass16 = createValleyMistPass() as ValleyMistPass;
+      await pass16.init(m16.device, ring);
+      expect(pass16.lastShaderF16).toBe(true);
+      expect(m16.shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+      expect(m16.getBglEntries()[0]?.visibility).toBe(1 | 2);
+      expect(m16.pipeDescs.length).toBe(2);
+      expect(m16.pipeDescs[0]?.fragment?.constants?.VM_EARLY_Z).toBe(0);
+      expect(m16.pipeDescs[0]?.depthStencil).toBeUndefined();
+      expect(m16.pipeDescs[1]?.fragment?.constants?.VM_EARLY_Z).toBe(1);
+      expect(m16.pipeDescs[1]?.depthStencil).toEqual({
+        format: 'depth32float',
+        depthWriteEnabled: false,
+        depthCompare: 'less',
+      });
+
+      // Standalone draw attaches read-only depth stencil and uses the early-Z pipeline.
+      let seenDesc: GPURenderPassDescriptor | undefined;
+      let seenPipeLabel: string | undefined;
+      const standaloneEnc = {
+        beginRenderPass: (d: GPURenderPassDescriptor) => {
+          seenDesc = d;
+          return {
+            setPipeline: (p: GPURenderPipeline) => {
+              seenPipeLabel = (p as unknown as { label?: string }).label;
+            },
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          };
+        },
+      } as unknown as GPUCommandEncoder;
+      const depthView = {} as GPUTextureView;
+      pass16.setDebugOverride({ sunDirZ: 0.12 });
+      pass16.encode({
+        device: m16.device,
+        encoder: standaloneEnc,
+        colorView: {} as GPUTextureView,
+        depthView,
+        frameUniforms: {} as GPUBuffer,
+        view: {
+          ts0: 0,
+          s: 0,
+          u: 0,
+          h: 90,
+          yaw: 0,
+          pitch: -0.1,
+          fovRad: 1,
+          timeS: 0,
+        } as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 90 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      });
+      expect(seenDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
+      expect(seenPipeLabel).toBe('valley-mist (ro-depth)');
+      // View references are cleared in finally.
+      expect(seenDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+      pass16.destroy();
+      expect(pass16.lastShaderF16).toBe(false);
+
+      // 2. Device without shader-f16 -> pure-f32 fallback.
+      const m32 = makeMockDevice(false);
+      const pass32 = createValleyMistPass() as ValleyMistPass;
+      await pass32.init(m32.device, ring);
+      expect(pass32.lastShaderF16).toBe(false);
+      expect(m32.shaderCodes[0]).toBe(VALLEY_MIST_SHADER_WGSL);
+      pass32.destroy();
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;
       else g.GPUShaderStage = prevStage;
