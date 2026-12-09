@@ -23,13 +23,13 @@ const styleRefCounts = new WeakMap<Document, number>();
 const SOARING_HUD_CSS = `
 .aw-sh-root {
   position: fixed;
-  right: 14px;
-  top: 50%;
-  transform: translateY(-50%);
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
   z-index: 36;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  flex-direction: column-reverse;
+  align-items: center;
   gap: 6px;
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

@@ -64,6 +64,9 @@ describe('soaring-hud (Chromium)', () => {
 
       const pillStyle = getComputedStyle(pill as HTMLElement);
       expect(contrastRatio(pillStyle.color, pillStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      const rootStyle = getComputedStyle(root as HTMLElement);
+      expect(rootStyle.bottom).toBe('14px');
+      expect(rootStyle.flexDirection).toBe('column-reverse');
 
       // Toggle open via Alt+Shift+6
       window.dispatchEvent(
