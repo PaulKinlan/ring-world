@@ -201,12 +201,12 @@ async function hydrateRegionOpsFromD1(
            FROM world_ops
            WHERE ring_key = ?1 AND rs = ?2 AND ru = ?3 AND hidden = 0
              AND kind IN ('cairn', 'echo-stone')
-           ORDER BY seq ASC
+           ORDER BY seq DESC
            LIMIT 200`,
         )
         .bind(rt.ringKey, coord.rs, coord.ru)
         .all<HydrateRow>();
-      if (res.results) rows.push(...res.results);
+      if (res.results) rows.push(...[...res.results].reverse());
     }
   } catch {
     // Gracefully skip if world_ops migration has not been applied yet on a minimal fixture.

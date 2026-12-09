@@ -272,16 +272,20 @@ function finiteOpt(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
 }
 
+let generatedIdCounter = 0;
+
 function makeDeterministicId(
   prefix: string,
   authorId: string,
   ringKey: string,
   nowMs: number,
 ): string {
-  const slug = authorId.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 16);
+  generatedIdCounter = (generatedIdCounter + 1) % 1_000_000;
+  const slug = authorId.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 14);
   const ring = ringKey.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 12);
-  const rand = Math.floor((nowMs % 1_000_000) * 97).toString(36);
-  return `${prefix}-${slug}-${ring}-${rand}`.slice(0, 64);
+  const ts = Math.floor(nowMs % 1_000_000).toString(36);
+  const seq = generatedIdCounter.toString(36);
+  return `${prefix}-${slug}-${ring}-${ts}-${seq}`.slice(0, 64);
 }
 
 async function persistAgentWorldOp(
