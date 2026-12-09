@@ -125,6 +125,7 @@ export function compileBindings(b: Bindings): Map<string, number[]> {
     const virtual = (VIRTUAL_CODES as Partial<Record<Action, string>>)[action];
     const codes = virtual ? [...(b[action] ?? []), virtual] : (b[action] ?? []);
     for (const code of codes) {
+      if (typeof code !== 'string' || code.length === 0) continue;
       const list = out.get(code);
       if (list) {
         if (!list.includes(i)) list.push(i);

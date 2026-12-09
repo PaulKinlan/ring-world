@@ -55,6 +55,7 @@ function periodicFbm(
 }
 
 function clamp01(x: number): number {
+  if (!Number.isFinite(x)) return 0;
   return Math.min(1, Math.max(0, x));
 }
 
@@ -63,6 +64,7 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 function smoothstep(e0: number, e1: number, x: number): number {
+  if (e0 === e1) return x < e0 ? 0 : 1;
   const t = clamp01((x - e0) / (e1 - e0));
   return t * t * (3 - 2 * t);
 }
@@ -76,33 +78,42 @@ export function generateStandInOverview(
   width = STANDIN_WIDTH,
   height = STANDIN_HEIGHT,
 ): OverviewData {
-  const albedo = new Uint8Array(width * height * 4);
-  const heights = new Float32Array(width * height);
+  const safeW = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 1;
+  const safeH = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 1;
+  const albedo = new Uint8Array(safeW * safeH * 4);
+  const heights = new Float32Array(safeW * safeH);
   const seedLo = Number(ring.seed & 0xffffffffn) ^ 0x51a7c3d1;
   const seedHi = Number((ring.seed >> 32n) & 0xffffffffn) ^ 0x2f9b1e73;
 
   // Aspect ratio across u vs along s, capped so wide bands and hairlines both have readable
   // continents, archipelagos, and rim-side spill mountain ranges.
-  const physRatio = ring.widthM / Math.max(1, ring.circumferenceM);
-  const aspectU = Math.min(0.35, Math.max(0.04, physRatio * 14));
-  const seaLevel = lerp(0.28, 0.68, clamp01(ring.oceanFraction));
+  const rawW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 1;
+  const rawCirc =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
+  const physRatio = rawW / Math.max(1, rawCirc);
+  const aspectU = Math.min(
+    0.35,
+    Math.max(0.04, Number.isFinite(physRatio) ? physRatio * 14 : 0.04),
+  );
+  const oceanFrac = Number.isFinite(ring.oceanFraction) ? clamp01(ring.oceanFraction) : 0.5;
+  const seaLevel = lerp(0.28, 0.68, oceanFrac);
 
-  for (let row = 0; row < height; row++) {
-    // Row 0 -> u = -W/2 (uNorm = -1), row height-1 -> u = +W/2 (uNorm = +1).
-    const uNorm = ((row + 0.5) / height) * 2 - 1;
+  for (let row = 0; row < safeH; row++) {
+    // Row 0 -> u = -W/2 (uNorm = -1), row safeH-1 -> u = +W/2 (uNorm = +1).
+    const uNorm = ((row + 0.5) / safeH) * 2 - 1;
     const rimDist = Math.abs(uNorm);
     // Spill mountains rise near both rim walls (docs/design/03, plan section 7 layer 3).
     const rimBoost = smoothstep(0.74, 0.99, rimDist) * 0.28;
 
-    for (let col = 0; col < width; col++) {
-      const sNorm = (col + 0.5) / width;
+    for (let col = 0; col < safeW; col++) {
+      const sNorm = (col + 0.5) / safeW;
       const macro = periodicFbm(sNorm, uNorm, 16, aspectU, 5, seedLo);
       const moisture = periodicFbm(sNorm, uNorm, 12, aspectU, 4, seedHi);
       const ridgeRaw = periodicFbm(sNorm, uNorm, 32, aspectU, 3, seedLo ^ 0x7f4a7c15);
       const ridge = 1 - Math.abs(2 * ridgeRaw - 1);
 
       const hVal = macro * 0.82 + ridge * 0.18 + rimBoost;
-      const idx = row * width + col;
+      const idx = row * safeW + col;
       const o = idx * 4;
 
       let r: number;
@@ -169,9 +180,9 @@ export function generateStandInOverview(
 
   return {
     ringKey: `${ring.gen}:standin:${ring.seed.toString(16)}`,
-    width,
-    height,
-    rows: [0, height],
+    width: safeW,
+    height: safeH,
+    rows: [0, safeH],
     albedo,
     heights,
   };
@@ -280,6 +291,7 @@ export function prepareOverviewBand(
       let sb = 0;
       let sa = 0;
       let sh = 0;
+      let hCount = 0;
       const base = srcRow + c * factor;
       for (let k = 0; k < factor; k++) {
         const si = base + k;
@@ -288,7 +300,11 @@ export function prepareOverviewBand(
         sg += data.albedo[so + 1] ?? 0;
         sb += data.albedo[so + 2] ?? 0;
         sa += data.albedo[so + 3] ?? 0;
-        sh += data.heights[si] ?? 0;
+        const hVal = data.heights[si];
+        if (hVal !== undefined && Number.isFinite(hVal)) {
+          sh += hVal;
+          hCount++;
+        }
       }
       const di = dstRow + c;
       const dOff = di * 4;
@@ -296,7 +312,7 @@ export function prepareOverviewBand(
       albedo[dOff + 1] = Math.round(sg / factor);
       albedo[dOff + 2] = Math.round(sb / factor);
       albedo[dOff + 3] = Math.round(sa / factor);
-      heightsF16[di] = float32ToFloat16(sh / factor);
+      heightsF16[di] = float32ToFloat16(hCount > 0 ? sh / hCount : 0);
     }
   }
   return { width: outW, height: inH, rowStart, rowCount, albedo, heightsF16 };
@@ -305,11 +321,11 @@ export function prepareOverviewBand(
 /** Number of mip levels for a 2D texture of size `width x height`. */
 export function overviewMipCount(width: number, height: number): number {
   let m = 1;
-  let w = width;
-  let h = height;
+  let w = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 1;
+  let h = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 1;
   while (w > 1 || h > 1) {
-    w = Math.max(1, w >> 1);
-    h = Math.max(1, h >> 1);
+    w = Math.max(1, Math.floor(w / 2));
+    h = Math.max(1, Math.floor(h / 2));
     m++;
   }
   return m;
@@ -326,11 +342,12 @@ export function buildAlbedoMipLevels(
 ): readonly { width: number; height: number; data: Uint8Array }[] {
   const levels: { width: number; height: number; data: Uint8Array }[] = [];
   let prev = base;
-  let pw = width;
-  let ph = height;
+  let pw = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 0;
+  let ph = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 0;
+  if (pw <= 0 || ph <= 0) return levels;
   while (pw > 1 || ph > 1) {
-    const nw = Math.max(1, pw >> 1);
-    const nh = Math.max(1, ph >> 1);
+    const nw = Math.max(1, Math.floor(pw / 2));
+    const nh = Math.max(1, Math.floor(ph / 2));
     const next = new Uint8Array(nw * nh * 4);
     for (let y = 0; y < nh; y++) {
       const sy0 = Math.min(ph - 1, y * 2);

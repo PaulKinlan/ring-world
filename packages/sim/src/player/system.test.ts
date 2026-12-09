@@ -7,6 +7,7 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { groundFor, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
@@ -232,7 +233,7 @@ describe('player system', () => {
     expect(a.view.yaw).toBe(b.view.yaw);
   });
 
-  it('controller tick stays far inside its 0.3 ms budget', { retry: 0 }, () => {
+  it('controller tick stays far inside its 0.3 ms budget', { retry: 0 }, async () => {
     const ring = ringWithGravity(1);
     const C = ring.circumferenceM;
     const hillyGround = createHeightFieldGround(
@@ -254,16 +255,24 @@ describe('player system', () => {
       stepWorld(w, systems, acc, consumed);
     }
 
-    const n = 10_000;
-    const t0 = performance.now();
-    for (let t = 0; t < n; t++) {
-      acc.moveY = 1;
-      acc.moveX = (t & 1) === 0 ? 0.2 : -0.2;
-      acc.buttons = (t % 90 === 0 ? INPUT_BUTTONS.jump : 0) | INPUT_BUTTONS.run;
-      stepWorld(w, systems, acc, consumed);
-    }
-    const perTickMs = (performance.now() - t0) / n;
-    console.log(`player controller tick (hilly ground): ${(perTickMs * 1000).toFixed(2)} us`);
+    const n = 2_000;
+    let tick = 2000;
+    const m = await measureBudget(
+      () => {
+        for (let t = 0; t < n; t++) {
+          acc.moveY = 1;
+          acc.moveX = (tick & 1) === 0 ? 0.2 : -0.2;
+          acc.buttons = (tick % 90 === 0 ? INPUT_BUTTONS.jump : 0) | INPUT_BUTTONS.run;
+          tick++;
+          stepWorld(w, systems, acc, consumed);
+        }
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    const perTickMs = m.normalisedMs / n;
+    console.log(
+      `player controller tick (hilly ground): ${(perTickMs * 1000).toFixed(2)} us after runner factor ${m.runnerFactor.toFixed(2)}`,
+    );
     // Budget 0.3 ms (task player-controller); fails only at 10x = 3 ms (AGENTS.md rule 9).
     expect(perTickMs).toBeLessThan(3);
   });

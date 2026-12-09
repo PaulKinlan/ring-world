@@ -81,4 +81,14 @@ describe('wheel limiter', () => {
       expect(w.apply(-100, 0, 200)).toBe(100);
     }
   });
+
+  it('guards zero-rate Infinity*0 NaN decay on extreme timestamps and non-standard deltaMode (#1040)', () => {
+    const w = createWheelLimiter(100, 0);
+    expect(w.apply(-50, 0, -1e308)).toBe(50);
+    // timeMs - lastMs overflows to Infinity; with rate=0 this must stay finite (not Infinity*0=NaN).
+    const next = w.apply(-25, 0, 1e308);
+    expect(Number.isFinite(next)).toBe(true);
+    expect(next).toBe(25);
+    expect(w.apply(-10, 'toString' as unknown as number, 1e308)).toBe(10);
+  });
 });

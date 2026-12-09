@@ -31,16 +31,15 @@ export const CRAFT_TIER_OPTIONS: readonly CraftTierOption[] = [
   },
 ];
 
-const TIER_BY_ID: Readonly<Record<CraftTier, CraftTierOption>> = {
-  none: CRAFT_TIER_OPTIONS[0] as CraftTierOption,
-  suit: CRAFT_TIER_OPTIONS[1] as CraftTierOption,
-  flycycle: CRAFT_TIER_OPTIONS[2] as CraftTierOption,
-  ship: CRAFT_TIER_OPTIONS[3] as CraftTierOption,
-};
+const FOOT_OPTION = CRAFT_TIER_OPTIONS[0] as CraftTierOption;
+const TIER_MAP: ReadonlyMap<string, CraftTierOption> = new Map(
+  CRAFT_TIER_OPTIONS.map((opt) => [opt.id, opt]),
+);
 
 /** Returns a safe default `CraftTelemetry` baseline for optimistic transitions. */
 export function defaultCraftTelemetry(tier: CraftTier, reducedMotion = false): CraftTelemetry {
-  const safeTier: CraftTier = tier in TIER_BY_ID ? tier : 'none';
+  const safeTier: CraftTier =
+    typeof tier === 'string' && TIER_MAP.has(tier) ? (tier as CraftTier) : 'none';
   return {
     tier: safeTier,
     mounted: safeTier === 'flycycle' || safeTier === 'ship',
@@ -62,12 +61,12 @@ export function defaultCraftTelemetry(tier: CraftTier, reducedMotion = false): C
 
 /** Human label for a craft tier (`Foot`, `Suit`, `Flycycle`, `Ship`). */
 export function craftTierLabel(tier: CraftTier): string {
-  return (TIER_BY_ID[tier] ?? TIER_BY_ID.none).label;
+  return (typeof tier === 'string' ? TIER_MAP.get(tier) : undefined)?.label ?? FOOT_OPTION.label;
 }
 
 /** Concise control hint for the active craft tier. */
 export function craftTierHint(tier: CraftTier): string {
-  return (TIER_BY_ID[tier] ?? TIER_BY_ID.none).hint;
+  return (typeof tier === 'string' ? TIER_MAP.get(tier) : undefined)?.hint ?? FOOT_OPTION.hint;
 }
 
 /** Cycles cleanly through `CRAFT_TIERS`: `none -> suit -> flycycle -> ship -> none`. */
@@ -131,7 +130,7 @@ export function formatCraftEnergy(energy: number, boostActive: boolean): CraftEn
 export function formatCraftRoll(rollRad: number, reducedMotion: boolean): string {
   if (!Number.isFinite(rollRad)) return '0° level';
   const deg = Math.round((rollRad * 180) / Math.PI);
-  if (Object.is(deg, -0) || deg === 0) return '0° level';
+  if (!Number.isFinite(deg) || Object.is(deg, -0) || deg === 0) return '0° level';
   const signed = `${deg > 0 ? '+' : ''}${deg}°`;
   return reducedMotion ? `${signed} calm` : signed;
 }

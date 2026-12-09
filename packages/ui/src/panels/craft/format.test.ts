@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CRAFT_TIER_OPTIONS,
+  craftTierHint,
   craftTierLabel,
   defaultCraftTelemetry,
   formatCraftAltitude,
@@ -87,5 +88,15 @@ describe('craft panel formatting (#331)', () => {
     expect(fallback.tier).toBe('suit');
     expect(fallback.mounted).toBe(false);
     expect(fallback.reducedMotion).toBe(true);
+  });
+
+  it('rejects prototype-pollution tier keys and guards formatCraftRoll degree overflow (#1040)', () => {
+    for (const key of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(defaultCraftTelemetry(key as 'none').tier).toBe('none');
+      expect(craftTierLabel(key as 'none')).toBe('Foot');
+      expect(craftTierHint(key as 'none')).toContain('On foot');
+    }
+    expect(formatCraftRoll(1e308, false)).toBe('0° level');
+    expect(formatCraftRoll(-1e308, true)).toBe('0° level');
   });
 });

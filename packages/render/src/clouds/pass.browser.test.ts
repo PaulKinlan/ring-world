@@ -18,6 +18,7 @@ import {
   writeFrameUniforms,
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAtmosphereHifiPass } from '../atmosphere-hifi/index.ts';
@@ -797,17 +798,16 @@ fn main() {
     // Hero tier steady-state CPU encode time (real budget: 3 ms whole-frame renderCpu; CI limit 10x).
     ctx.quality = 'high';
     renderOne(18, [0, W, 0, 0], [0, 0]);
-    const encodeSamples: number[] = [];
-    for (let f = 19; f < 27; f++) {
-      renderOne(f, [0, W, 0, 0], [0, 0]);
-      encodeSamples.push(pass.stats.lastEncodeCpuMs);
-    }
-    encodeSamples.sort((a, b) => a - b);
-    const medianEncodeMs = encodeSamples[Math.floor(encodeSamples.length / 2)] ?? 0;
+    await ctx.device.queue.onSubmittedWorkDone();
+    let f = 19;
+    const m = await measureBudget(() => {
+      renderOne(f++, [0, W, 0, 0], [0, 0]);
+    });
+    await ctx.device.queue.onSubmittedWorkDone();
     console.log(
-      `render-clouds browser test: shadowRelErr=${(relErr * 100).toFixed(2)}%, encodeMedianMs=${medianEncodeMs.toFixed(3)}`,
+      `render-clouds browser test: shadowRelErr=${(relErr * 100).toFixed(2)}%, encodeMs=${m.normalisedMs.toFixed(3)} (raw=${m.ms.toFixed(3)}, factor=${m.runnerFactor.toFixed(2)}x)`,
     );
-    expect(medianEncodeMs).toBeLessThan(30);
+    expect(m.normalisedMs).toBeLessThan(30);
 
     // 9. Live render-atmosphere-hifi (#154) zero-alloc discovery via HifiFrameContext.passes (#152)
     //    across hero (32-slice) -> laptop (16-slice) froxel reallocation, then explicit detachment
@@ -857,6 +857,38 @@ fn main() {
     );
     expect(Number.isFinite(hifiLaptopMean[0])).toBe(true);
     expect(hifiLaptopMean[0] - bg[0]).toBeGreaterThan(0.15);
+
+    // 9b. High-altitude above-cloud top lighting (#1057): viewing sunlit midday cloud tops from
+    //     above (h = 4,500 m, pitch = -0.45 rad) must stay bright neutral-white instead of dark
+    //     bruised purple-grey.
+    const prevCamH = ctx.view.h;
+    const prevCamPitch = ctx.view.pitch;
+    ctx.view.h = 4500;
+    ctx.view.pitch = -0.45;
+    ctx.quality = 'high';
+    pass.resetHistory();
+    writeTestFrameUniforms(device, harness.frameBuf, ring, W, H, -0.45, [0.2, 0.0, 0.98], 280);
+    {
+      const enc = device.createCommandEncoder();
+      harness.fill(enc, bg, [0, W, 0, 0], [0, 0]);
+      ctx.encoder = enc;
+      hifiAtmos.encode(ctx);
+      pass.encode(ctx);
+      device.queue.submit([enc.finish()]);
+    }
+    const aboveTopMean = sampleMeanRgb(
+      await readRgba16fTex(device, harness.color, W, H),
+      W,
+      32,
+      16,
+      96,
+      56,
+    );
+    expect(aboveTopMean[0]).toBeGreaterThan(0.6);
+    expect(aboveTopMean[0] / Math.max(aboveTopMean[2], 1e-4)).toBeGreaterThan(0.75);
+    ctx.view.h = prevCamH;
+    ctx.view.pitch = prevCamPitch;
+    pass.resetHistory();
 
     // Explicit null pins standalone fallback even while atmosphere-hifi remains in ctx.passes.
     pass.setAtmosphereResources(null);

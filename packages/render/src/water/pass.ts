@@ -76,11 +76,13 @@ export const flag = 'render-water';
 
 /** Maximum instanced wet tiles rendered per frame. */
 export const MAX_WATER_DRAW_TILES = 256;
-/** Distant / coarse-level wet tiles switch to a stride-4 16x16 grid (16x fewer triangles). */
+/** Distant / coarse-level wet tiles switch to a stride-4 16x16 grid (16x fewer triangles).
+ *  Keep mixed shoreline tiles on the exact 64x64 mesh out to level 4 / 3500 m so coastal
+ *  inlets and fjords never drop to 32-128 m blocky cutouts (#1049). */
 const COARSE_WATER_MIN_LEVEL = 2;
 const COARSE_WATER_DIST_M = 96;
-const COARSE_WATER_SHORELINE_MIN_LEVEL = 3;
-const COARSE_WATER_SHORELINE_DIST_M = 512;
+const COARSE_WATER_SHORELINE_MIN_LEVEL = 5;
+const COARSE_WATER_SHORELINE_DIST_M = 3500;
 const COARSE_WATER_GRID_STEP = 4;
 const INSTANCE_FLOATS = 8; // 2 * vec4<f32> = 32 bytes
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
@@ -1037,8 +1039,8 @@ export class WaterPass implements RenderPass {
       cache.touchSlot(slot);
 
       const dsCenter = hasView ? deltaAlong(origTs0, origS, centerTs0, centerS, C) : camDsCenter;
-      // Keep mixed shoreline tiles <= 512 m at level <= 2 on the exact 64x64 mesh; open water and
-      // distant/coarse flat or substantial shoreline tiles use the stride-4 16x16 coarse grid (#736).
+      // Keep mixed shoreline tiles <= 3500 m at level <= 4 on the exact 64x64 mesh so coastlines
+      // stay smooth; fully-wet open water and very distant coarse shoreline tiles use stride-4 (#736, #1049).
       const useCoarse =
         hasCoarseMesh &&
         ((slot.wetCount >= WATER_SAMPLE_COUNT &&

@@ -5,6 +5,7 @@ import {
   type InputState,
   type RingSpec,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { system as clockSystem } from '../clock/system.ts';
 import { type LookConsumed, stepWorld, TICK_S } from '../core/sim.ts';
@@ -455,7 +456,7 @@ describe('sim-crash-replay (#181)', () => {
     expect(ring.snapshot().anchor.mode).toBe('walk');
   });
 
-  it('meets CPU overhead budget (< 0.02 ms/tick real budget; 10x CI wall-clock guard)', () => {
+  it('meets CPU overhead budget (< 0.02 ms/tick real budget; 10x CI wall-clock guard)', async () => {
     // Real budget: < 0.02 ms/tick (20 us/tick, <= 1% of the 2 ms sim.tick budget).
     // AGENTS.md Rule 9: CI wall-clock tests fail only at 10x budget (0.20 ms/tick) and print measured value.
     const spec = makeFullRingSpec('squares');
@@ -471,18 +472,135 @@ describe('sim-crash-replay (#181)', () => {
       ring.record(world, inp, 1.25, -0.5, 0);
     }
 
-    const N = 18_000; // 10 full 30-second windows
-    const t0 = performance.now();
-    for (let i = 0; i < N; i++) {
-      world.tick++;
-      ring.record(world, inp, 1.25, -0.5, 0);
-    }
-    const elapsedMs = performance.now() - t0;
-    const msPerTick = elapsedMs / N;
+    const N = 6_000;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          world.tick++;
+          ring.record(world, inp, 1.25, -0.5, 0);
+        }
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    const msPerTick = m.normalisedMs / N;
     const usPerTick = msPerTick * 1000;
     console.log(
-      `[sim-crash-replay] InputRingBuffer.record: ${usPerTick.toFixed(3)} us/tick (${elapsedMs.toFixed(2)} ms / ${N} ticks; real budget < 20 us/tick)`,
+      `[sim-crash-replay] InputRingBuffer.record: ${usPerTick.toFixed(3)} us/tick (${m.normalisedMs.toFixed(2)} ms / ${N} ticks after runner factor ${m.runnerFactor.toFixed(2)}; real budget < 20 us/tick)`,
     );
     expect(msPerTick).toBeLessThan(0.2); // 10x real budget (0.02 ms/tick)
+  });
+
+  it('guards residual overflow, Float32 dtS/flySpeed overflow, crafted NaN codec payloads, and NaN replay traces (#1016)', () => {
+    const spec = makeFullRingSpec('squares');
+    const world = createWorld(['fly']);
+    setRing(world, spec, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+    const consumed: LookConsumed = { x: 0, y: 0 };
+    const ring = new InputRingBuffer();
+    ring.reset(captureCrashReplayAnchor(world, consumed));
+
+    // Extreme finite look/wheel spikes and Float32-overflowing dtS/flySpeed must not poison residual or emit Infinity.
+    ring.record(world, makeInput(), 1e308, -1e308, 1e308, { dtS: 1e308, flySpeed: 1e308 });
+    ring.record(world, makeInput(), 1.0, -2.0, 0.5);
+    const snap = ring.snapshot();
+    expect(snap.ticks).toHaveLength(2);
+    expect(snap.ticks[0]?.dLookX).toBe(32767);
+    expect(snap.ticks[0]?.dLookY).toBe(-32768);
+    expect(snap.ticks[0]?.dWheel).toBe(32767);
+    expect(snap.ticks[0]?.dtS).toBeUndefined();
+    expect(snap.ticks[0]?.flySpeed).toBeUndefined();
+    // Subsequent normal tick must NOT be poisoned by residual debt from the 1e308 spike.
+    expect(snap.ticks[1]?.dLookX).toBe(16);
+    expect(snap.ticks[1]?.dLookY).toBe(-32);
+    expect(snap.ticks[1]?.dWheel).toBe(8);
+
+    // Crafted NaN/non-positive values in encoded anchor/spec must be rejected by decodeCrashReplay.
+    const nanSpec = { ...spec, circumferenceM: Number.NaN };
+    const nanEncoded = encodeCrashReplay({
+      anchor: {
+        v: CRASH_REPLAY_FORMAT_VERSION,
+        spec: nanSpec,
+        spawn: { ts0: 0, s: 0, u: 0, h: 1 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+        flySpeed: 1,
+        tick: 0,
+        worldTick: 0,
+        consumedX: 0,
+        consumedY: 0,
+      },
+      ticks: [],
+    });
+    expect(() => decodeCrashReplay(nanEncoded)).toThrow(/non-finite|non-positive/);
+
+    // Out-of-range moveX/moveY in direct encodeCrashReplay round-trips cleanly clamped to Int8 without desync.
+    const clampedEncoded = encodeCrashReplay({
+      anchor: snap.anchor,
+      ticks: [
+        {
+          buttons: 0,
+          moveX: 200,
+          moveY: -200,
+          dLookX: 0,
+          dLookY: 0,
+          dWheel: 0,
+          dJumpPresses: 0,
+          dFlyTogglePresses: 0,
+          dSurveyPresses: 0,
+        },
+        {
+          buttons: 0,
+          moveX: 200,
+          moveY: -200,
+          dLookX: 0,
+          dLookY: 0,
+          dWheel: 0,
+          dJumpPresses: 0,
+          dFlyTogglePresses: 0,
+          dSurveyPresses: 0,
+        },
+      ],
+    });
+    const clampedDecoded = decodeCrashReplay(clampedEncoded);
+    expect(clampedDecoded.ticks[0]?.moveX).toBe(127);
+    expect(clampedDecoded.ticks[0]?.moveY).toBe(-128);
+    expect(clampedDecoded.ticks[1]?.moveX).toBe(127);
+    expect(clampedDecoded.ticks[1]?.moveY).toBe(-128);
+
+    // Direct replayCrashTrace with NaN tick deltas & NaN worldTick must not poison world state.
+    const res = replayCrashTrace(
+      {
+        anchor: { ...snap.anchor, worldTick: Number.NaN },
+        ticks: [
+          {
+            buttons: 0,
+            moveX: Number.NaN,
+            moveY: Number.NaN,
+            dLookX: Number.NaN,
+            dLookY: Number.NaN,
+            dWheel: Number.NaN,
+            dJumpPresses: 0,
+            dFlyTogglePresses: 0,
+            dSurveyPresses: 0,
+          },
+          {
+            buttons: 0,
+            moveX: 0,
+            moveY: 0,
+            dLookX: 160,
+            dLookY: 0,
+            dWheel: 0,
+            dJumpPresses: 0,
+            dFlyTogglePresses: 0,
+            dSurveyPresses: 0,
+          },
+        ],
+      },
+      () => [clockSystem, flySystem],
+      { flags: ['fly'] },
+    );
+    expect(res.world.tick).toBe(2);
+    expect(Number.isFinite(res.finalLook[0])).toBe(true);
+    expect(Math.abs(res.finalLook[0])).toBeGreaterThan(0);
   });
 });

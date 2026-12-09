@@ -86,8 +86,15 @@ export function startChimeAudio(
   };
   const pending: ChimeIn[] = [];
   const send = (m: ChimeIn) => {
-    if (node) node.port.postMessage(m);
-    else pending.push(m);
+    if (node) {
+      try {
+        node.port.postMessage(m);
+      } catch {
+        // Port already closed or worklet terminated.
+      }
+    } else {
+      pending.push(m);
+    }
   };
 
   const pStats = playbackStats(ctx);
@@ -168,7 +175,7 @@ export function startChimeAudio(
   ready.catch((err: unknown) => {
     if (!failed && !stopped) {
       failed = true;
-      teardown(false);
+      teardown(node !== null);
       obs.error(err, { where: 'audio.chimes.start' });
       rejectWaiting('chimes audio failed to start');
     }
@@ -183,7 +190,12 @@ export function startChimeAudio(
     setVolume(v: number) {
       if (stopped || failed) return;
       const safe = clampFinite(v, 0, 2, 0);
-      output.gain.setTargetAtTime(safe, ctx.currentTime, 0.05);
+      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      try {
+        output.gain.setTargetAtTime(safe, t, 0.05);
+      } catch {
+        // Context closed or parameter unavailable.
+      }
     },
     setParams(patch: Readonly<Partial<ChimeParams>>) {
       if (stopped || failed) return;

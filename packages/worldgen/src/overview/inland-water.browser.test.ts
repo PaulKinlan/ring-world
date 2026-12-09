@@ -23,11 +23,11 @@ describe('inland water on the overview (Chromium)', () => {
       const w = createOverviewInlandWater(ctx, width, height);
       const order = overviewProvinceOrder(ctx, 0);
       expect(new Set(order).size).toBe(order.length);
-      const t0 = performance.now();
+      const t0 = Date.now();
       let touched = 0;
       for (const id of order)
         if (addNetworkToOverview(ctx, w, generateWaterNetwork(ctx, id))) touched++;
-      const ms = performance.now() - t0;
+      const ms = Date.now() - t0;
       expect(applyInlandWater(w, data)).toBe(true);
       let seaAfter = 0;
       for (let i = 3; i < data.albedo.length; i += 4) if (data.albedo[i] === 255) seaAfter++;

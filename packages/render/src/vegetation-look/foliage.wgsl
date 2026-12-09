@@ -197,23 +197,29 @@ fn shadeFoliage(
   // Normal-distorted forward subsurface peak (into-the-star glow) + broad reverse-side transmission.
   let backVec = foliageSafeNormalize(L + N * 0.35, L);
   let vDotBack = clamp(dot(V, -backVec), 0.0, 1.0);
-  let backPeak = vDotBack * vDotBack * vDotBack;
-  let backHalo = vDotBack * sqrt(vDotBack) * 0.22;
-  let revWrap = max(dot(-N, L) + 0.40, 0.0) / 1.40;
+  var backTerm = 0.0;
+  if (vDotBack > 0.0) {
+    backTerm = vDotBack * vDotBack * vDotBack * 1.45 + vDotBack * sqrt(vDotBack) * 0.22;
+  }
+  let revWrap = max(dot(-N, L) + 0.40, 0.0) * (1.0 / 1.40);
   let transColor = foliageTransmissionTint(safeAlb);
   // Thin backlit fringes pick up the brightest glow; dense canopies keep grounded shadow masses.
   let transAmount = trans * (0.45 + 0.55 * trans);
-  let scatter = transColor * ((backPeak * 1.45 + backHalo + revWrap * 0.34) * transAmount);
+  let scatter = transColor * ((backTerm + revWrap * 0.34) * transAmount);
 
-  // Subtle grazing waxy cuticle highlight on lit foliage faces.
-  let halfVec = foliageSafeNormalize(L + V, N);
-  let ndoth = clamp(dot(N, halfVec), 0.0, 1.0);
-  let h2 = ndoth * ndoth;
-  let h4 = h2 * h2;
-  let h16 = h4 * h4 * h4 * h4;
-  let fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
-  let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);
-  let sheen = vec3<f32>(h16 * 0.08 * trans * sheenMask);
+  // Subtle grazing waxy cuticle highlight on lit foliage faces (smoothstep(-0.08, 0.28, ndotl) == 0 below -0.08).
+  var sheen = vec3<f32>(0.0);
+  if (ndotl > -0.08) {
+    let halfVec = foliageSafeNormalize(L + V, N);
+    let ndoth = clamp(dot(N, halfVec), 0.0, 1.0);
+    let h2 = ndoth * ndoth;
+    let h4 = h2 * h2;
+    let h16 = h4 * h4 * h4 * h4;
+    let omv = 1.0 - clamp(dot(N, V), 0.0, 1.0);
+    let fresnel = omv * omv * omv;
+    let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);
+    sheen = vec3<f32>(h16 * 0.08 * trans * sheenMask);
+  }
 
   let added = (safeAlb * wrapLift + scatter + sheen) * (safeSun * vis * (2.2 * FOLIAGE_INV_PI));
   return safeBase + added;

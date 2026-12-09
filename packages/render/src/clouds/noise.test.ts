@@ -143,4 +143,34 @@ describe('clouds stand-in weather and arch helper', () => {
     expect(day.color[0]).toBeGreaterThan(night.color[0] * 5);
     expect(day.color[1]).toBeGreaterThan(night.color[1] * 5);
   });
+
+  it('guards non-finite and non-positive inputs in wrapPeriod, weatherAtStandIn, and archCloudAt (#984)', () => {
+    expect(wrapPeriod(Number.NaN, WEATHER_PERIOD_M)).toBe(0);
+    expect(wrapPeriod(Number.POSITIVE_INFINITY, WEATHER_PERIOD_M)).toBe(0);
+    expect(wrapPeriod(100, 0)).toBe(0);
+    expect(wrapPeriod(100, -10)).toBe(0);
+    expect(wrapPeriod(100, Number.NaN)).toBe(0);
+    expect(Object.is(wrapPeriod(-WEATHER_PERIOD_M, WEATHER_PERIOD_M), 0)).toBe(true);
+
+    const w = weatherAtStandIn(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, 0, 0.5, 42);
+    expect(Number.isFinite(w.coverage)).toBe(true);
+    expect(Number.isFinite(w.cloudType)).toBe(true);
+    expect(Number.isFinite(w.densityScale)).toBe(true);
+
+    const arch = archCloudAt(
+      Number.NaN,
+      0,
+      0,
+      0,
+      0.5,
+      Number.NaN,
+      42,
+      Number.NaN,
+      Number.NaN,
+      [Number.NaN, 1, 1],
+      [1, Number.NaN, 1],
+    );
+    expect(Number.isFinite(arch.cover)).toBe(true);
+    expect(arch.color.every((c) => Number.isFinite(c))).toBe(true);
+  });
 });

@@ -292,6 +292,7 @@ const panel: Panel = {
           bm.label,
         );
         jumpBtn.addEventListener('click', () => {
+          if (destroyed) return;
           if (api.navigate) api.navigate(bm.path);
           else getLocation().assign(bm.path);
         });
@@ -306,6 +307,7 @@ const panel: Panel = {
           '×',
         );
         delBtn.addEventListener('click', () => {
+          if (destroyed) return;
           bookmarks = removeBookmark(bookmarks, bm.id);
           saveBookmarks(storage, bookmarks);
           syncBookmarksUi();
@@ -336,12 +338,15 @@ const panel: Panel = {
     };
 
     bmToggle.addEventListener('click', () => {
+      if (destroyed) return;
       setDrawerOpen(Boolean(drawer.hidden));
     });
     saveBtn.addEventListener('click', () => {
+      if (destroyed) return;
       saveCurrentVista(noteInput.value);
     });
     noteInput.addEventListener('keydown', (e) => {
+      if (destroyed) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         saveCurrentVista(noteInput.value);
@@ -352,7 +357,7 @@ const panel: Panel = {
       }
     });
     drawer.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
+      if (destroyed || e.key !== 'Escape') return;
       e.preventDefault();
       setDrawerOpen(false);
       bmToggle.focus();
@@ -382,10 +387,16 @@ const panel: Panel = {
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (destroyed) return;
+      if (destroyed || e.defaultPrevented) return;
       if (e.code !== 'KeyB' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-      if (isEditableTarget(e.target)) return;
-      if (doc.querySelector('dialog[open]') || el.closest('.aw-ui.aw-clean')) return;
+      if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return;
+      if (
+        doc.querySelector('dialog[open]') ||
+        el.closest('.aw-ui.aw-clean') ||
+        doc.documentElement.classList.contains('aw-clean')
+      ) {
+        return;
+      }
       // Yield KeyB to ?flags=signal-cairns when the signal cairns panel or flag is active (#974).
       if (
         state.address.flags.includes('signal-cairns') ||

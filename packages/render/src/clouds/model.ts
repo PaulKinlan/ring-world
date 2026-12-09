@@ -134,12 +134,31 @@ export function cloudDensity(
  * it never subtracts two numbers the size of `R`.
  */
 export function heightAboveFloor(px: number, pz: number, h0: number, R: number): number {
+  if (
+    !Number.isFinite(px) ||
+    !Number.isFinite(pz) ||
+    !Number.isFinite(h0) ||
+    !Number.isFinite(R) ||
+    R <= 0
+  ) {
+    return 0;
+  }
   const a = R - h0 - pz;
-  return h0 + pz - (px * px) / (Math.sqrt(px * px + a * a) + a);
+  if (!Number.isFinite(a)) return 0;
+  const hypot = Math.hypot(px, a);
+  if (!Number.isFinite(hypot)) return Number.NEGATIVE_INFINITY;
+  if (a <= 0) return R - hypot;
+  const denom = hypot + a;
+  if (!(denom > 0) || !Number.isFinite(denom)) return R - hypot;
+  const drop = (px / denom) * px;
+  return Number.isFinite(drop) ? h0 + pz - drop : R - hypot;
 }
 
 /** The constant the shader needs for one shell height, computed here in 64 bits: metres. */
 export function shellConstantM(levelM: number, h0: number, R: number): number {
+  if (!Number.isFinite(levelM) || !Number.isFinite(h0) || !Number.isFinite(R) || R <= 0) {
+    return 0;
+  }
   return (levelM - h0) * (2 - levelM / R - h0 / R);
 }
 
@@ -154,18 +173,34 @@ export function aboveLevel(
   h0: number,
   R: number,
 ): [number, number] | null {
-  const a = dx * dx + dz * dz;
-  if (a < 1e-12) return h0 > levelM ? [0, Number.POSITIVE_INFINITY] : null;
-  const b = (1 - h0 / R) * dz;
+  if (
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dz) ||
+    !Number.isFinite(levelM) ||
+    !Number.isFinite(h0) ||
+    !Number.isFinite(R) ||
+    R <= 0
+  ) {
+    return null;
+  }
+  const norm = Math.hypot(dx, dz);
+  if (!Number.isFinite(norm) || norm < 1e-6) {
+    return h0 > levelM ? [0, Number.POSITIVE_INFINITY] : null;
+  }
+  const uz = dz / norm;
+  const b = (1 - h0 / R) * uz;
   // c in units of R: positive when the camera is below the level.
   const c = shellConstantM(levelM, h0, R) / R;
-  const disc = b * b - a * c;
-  if (disc <= 0) return null;
+  if (!Number.isFinite(b) || !Number.isFinite(c)) return null;
+  const disc = b * b - c;
+  if (!Number.isFinite(disc) || disc <= 0) return null;
   const sd = Math.sqrt(disc);
-  // The two roots of a t^2 - 2 b t + c = 0, each from the form that does not cancel.
+  // The two roots of u^2 - 2 b u + c = 0 (u = norm * t / R), each from the form that does not cancel.
   const q = b >= 0 ? b + sd : b - sd;
-  const r0 = (q / a) * R;
-  const r1 = q !== 0 ? (c / q) * R : 0;
+  const scale = R / norm;
+  const r0 = q * scale;
+  const r1 = q !== 0 ? (c / q) * scale : 0;
+  if (!Number.isFinite(r0) || !Number.isFinite(r1)) return null;
   const lo = Math.min(r0, r1);
   const hi = Math.max(r0, r1);
   if (hi <= 0) return null;
@@ -185,6 +220,7 @@ export function shellSegment(
   R: number,
   limitM: number,
 ): [number, number] | null {
+  if (!Number.isFinite(limitM) || limitM <= 0) return null;
   const overBase = aboveLevel(dx, dz, layer.baseM, h0, R);
   if (!overBase) return null;
   const overTop = aboveLevel(dx, dz, layer.topM, h0, R);
@@ -329,9 +365,13 @@ export function reprojectUv(
   y: number,
   z: number,
 ): [number, number] | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
   const c = transformPoint(prevViewProj, x, y, z);
-  if (c[3] <= 0) return null;
-  return [(c[0] / c[3]) * 0.5 + 0.5, 0.5 - (c[1] / c[3]) * 0.5];
+  if (!Number.isFinite(c[3]) || c[3] <= 0) return null;
+  const u = (c[0] / c[3]) * 0.5 + 0.5;
+  const v = 0.5 - (c[1] / c[3]) * 0.5;
+  if (!Number.isFinite(u) || !Number.isFinite(v)) return null;
+  return [u, v];
 }
 
 /**
@@ -347,7 +387,12 @@ export function historyValid(
   marchEndHistoryM: number,
 ): boolean {
   if (!prevUv) return false;
-  if (prevUv[0] < 0 || prevUv[0] > 1 || prevUv[1] < 0 || prevUv[1] > 1) return false;
+  const u = prevUv[0];
+  const v = prevUv[1];
+  if (!Number.isFinite(u) || !Number.isFinite(v) || u < 0 || u > 1 || v < 0 || v > 1) {
+    return false;
+  }
+  if (!Number.isFinite(marchEndNowM) || !Number.isFinite(marchEndHistoryM)) return false;
   const tolerance = Math.max(
     CLOUD_HISTORY_DEPTH_TOLERANCE * marchEndNowM,
     CLOUD_HISTORY_DEPTH_SLACK_M,
@@ -357,8 +402,11 @@ export function historyValid(
 
 /** Henyey-Greenstein phase function. */
 export function henyeyGreenstein(mu: number, g: number): number {
-  const g2 = g * g;
-  return (1 - g2) / (4 * Math.PI * Math.max(1 + g2 - 2 * g * mu, 1e-4) ** 1.5);
+  if (!Number.isFinite(mu) || !Number.isFinite(g)) return 0;
+  const cg = Math.min(Math.max(g, -0.9999), 0.9999);
+  const cmu = Math.min(Math.max(mu, -1), 1);
+  const g2 = cg * cg;
+  return (1 - g2) / (4 * Math.PI * Math.max(1 + g2 - 2 * cg * cmu, 1e-4) ** 1.5);
 }
 
 /**
@@ -368,6 +416,8 @@ export function henyeyGreenstein(mu: number, g: number): number {
  * the view ray and the star.
  */
 export function starLightEnergy(opticalDepthToStar: number, mu: number): number {
+  if (!Number.isFinite(opticalDepthToStar) || !Number.isFinite(mu)) return 0;
+  const od = Math.max(0, opticalDepthToStar);
   let energy = 0;
   let a = 1;
   let b = 1;
@@ -376,7 +426,7 @@ export function starLightEnergy(opticalDepthToStar: number, mu: number): number 
     const forward = henyeyGreenstein(mu * c, CLOUD_PHASE_FORWARD_G);
     const back = henyeyGreenstein(mu * c, CLOUD_PHASE_BACK_G);
     const phase = forward + (back - forward) * CLOUD_PHASE_BACK_SHARE;
-    energy += a * phase * Math.exp(-CLOUD_SIGMA_PER_M * opticalDepthToStar * b);
+    energy += a * phase * Math.exp(-CLOUD_SIGMA_PER_M * od * b);
     a *= CLOUD_MS_ENERGY;
     b *= CLOUD_MS_EXTINCTION;
     c *= CLOUD_MS_ECCENTRICITY;

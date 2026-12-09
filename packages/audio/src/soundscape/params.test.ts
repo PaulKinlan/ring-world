@@ -188,17 +188,20 @@ describe('soundscape params and shared seqlock', () => {
     const stopSab = new SharedArrayBuffer(4);
     const stopFlag = new Int32Array(stopSab);
     const views = soundscapeViews(sab);
+    const TARGET_READS = 1_000;
 
+    // Writer runs tight bursts of concurrent writes (exercising real cross-thread seqlock
+    // contention) and briefly yields with `seq` even between bursts so saturated 2-core CI
+    // runners never starve either thread (#1038).
     const workerSrc = `
-      const { workerData } = require('node:worker_threads');
+      const { parentPort, workerData } = require('node:worker_threads');
       const i32 = new Int32Array(workerData.sab);
       const f32 = new Float32Array(workerData.sab);
       const stop = new Int32Array(workerData.stopSab);
       const FLOAT_BASE = 2;
-      let k = 0;
-      while (Atomics.load(stop, 0) === 0) {
+      const writeTuple = (k) => {
         const v = (k & 15) / 16;
-        Atomics.add(i32, 0, 1);
+        const prevEven = Atomics.add(i32, 0, 1);
         f32[FLOAT_BASE + 0] = v;
         f32[FLOAT_BASE + 1] = v;
         f32[FLOAT_BASE + 2] = v;
@@ -218,9 +221,16 @@ describe('soundscape params and shared seqlock', () => {
         f32[FLOAT_BASE + 16] = 1 - v;
         f32[FLOAT_BASE + 17] = 1 + v;
         f32[FLOAT_BASE + 18] = 2 - v;
-        const prevOdd = Atomics.add(i32, 0, 1);
-        if (prevOdd === -1) Atomics.add(i32, 0, 2);
-        k++;
+        Atomics.add(i32, 0, prevEven === -2 ? 3 : 1);
+      };
+      let k = 0;
+      writeTuple(k++);
+      parentPort.postMessage('ready');
+      while (Atomics.load(stop, 0) === 0) {
+        for (let b = 0; b < 128 && Atomics.load(stop, 0) === 0; b++) {
+          writeTuple(k++);
+        }
+        Atomics.wait(stop, 0, 0, 1);
       }
     `;
 
@@ -229,20 +239,25 @@ describe('soundscape params and shared seqlock', () => {
       workerData: { sab, stopSab },
     });
     const out = emptySoundscapeParams();
+    const seenValues = new Set<number>();
     let reads = 0;
     let torn = 0;
+    let consecutiveMisses = 0;
     try {
       await new Promise<void>((resolve, reject) => {
-        worker.once('online', () => resolve());
+        worker.once('message', () => resolve());
         worker.once('error', reject);
+        worker.once('exit', (code) => {
+          if (code !== 0) reject(new Error(`seqlock writer exited early with code ${code}`));
+        });
       });
-      const deadline = performance.now() + 200;
-      const hardDeadline = deadline + 5_000;
-      // Wait for at least 1,000 consistent reads (up to hardDeadline) so slow CI worker startup never flakes.
-      while ((performance.now() < deadline || reads < 1_000) && performance.now() < hardDeadline) {
+
+      while (reads < TARGET_READS || seenValues.size < 2) {
         if (readSoundscapeParams(views, out)) {
+          consecutiveMisses = 0;
           reads++;
           const v = out.rimProximity;
+          seenValues.add(v);
           if (
             out.shelter !== v ||
             out.enclosure !== v ||
@@ -254,12 +269,24 @@ describe('soundscape params and shared seqlock', () => {
           ) {
             torn++;
           }
+          // Once target reads are reached, yield briefly if waiting for a second distinct write.
+          if (reads >= TARGET_READS && seenValues.size < 2) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+        } else {
+          consecutiveMisses++;
+          if (consecutiveMisses >= 16) {
+            consecutiveMisses = 0;
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
         }
       }
-      expect(reads).toBeGreaterThan(200);
+      expect(reads).toBeGreaterThanOrEqual(TARGET_READS);
+      expect(seenValues.size).toBeGreaterThanOrEqual(2);
       expect(torn).toBe(0);
     } finally {
       Atomics.store(stopFlag, 0, 1);
+      Atomics.notify(stopFlag, 0);
       await worker.terminate();
     }
   });

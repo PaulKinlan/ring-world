@@ -1,0 +1,636 @@
+// Depth-projected OBB surface decal pass (`?flags=world-markings`, #172).
+// Auto-discovered by `packages/render/src/frame/passes.ts` (`src/*/pass.ts`).
+// Runs at order 245 (`PASS_ORDER.groundcover + 5`): strictly after opaque terrain/digging/trees/
+// groundcover and strictly before sky/scene-copy/reflections/water/atmosphere/clouds/resolve/post
+// so markings appear in water reflections, refraction, aerial perspective, TAA, and HDR bloom.
+import {
+  deltaPosS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import { buildStampAtlasTexture } from './atlas.ts';
+import decalBodyWgsl from './decal.wgsl?raw';
+import {
+  DECAL_INSTANCE_BYTES,
+  DECAL_INSTANCE_FLOATS,
+  MARKING_ATLAS_SIZE,
+  MARKING_DRAW_DISTANCE_M,
+  MARKING_FADE_START_M,
+  MARKING_PIGMENT_RENDER_SPECS,
+  MARKING_STAMP_INDEX,
+  MAX_VISIBLE_DECALS,
+  WORLD_MARKINGS_FLAG,
+  WORLD_MARKINGS_PASS_ORDER,
+  type WorldMarkingRenderItem,
+} from './types.ts';
+
+/** Feature flag gating this pass (`?flags=world-markings`). */
+export const flag = WORLD_MARKINGS_FLAG;
+
+/** Full composed WGSL source for static lint and pipeline compilation. */
+export const WORLD_MARKINGS_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  DEPTH_RECONSTRUCT_WGSL,
+  OCTAHEDRAL_WGSL,
+  SKY_LIGHT_WGSL,
+  decalBodyWgsl,
+);
+
+const DECAL_STORAGE_BYTES = MAX_VISIBLE_DECALS * DECAL_INSTANCE_BYTES;
+const PASS_PARAMS_BYTES = 16;
+const CUBE_VERTEX_COUNT = 36;
+const MIN_RADIUS_M = 0.05;
+const MAX_RADIUS_M = 4.0;
+
+function isFiniteVec3(v: readonly [number, number, number]): boolean {
+  return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+}
+
+function clamp01(x: number): number {
+  if (!Number.isFinite(x) || x <= 0) return 0;
+  return Math.min(x, 1);
+}
+
+/**
+ * Selects up to `MAX_VISIBLE_DECALS` markings nearest the camera within `maxDistM`, wrapping
+ * along the ring circumference in float64 via `deltaPosS`, and packs camera-relative OBB data
+ * into `outFloats` with zero heap allocations.
+ */
+export function packVisibleMarkingsInto(
+  items: readonly WorldMarkingRenderItem[],
+  camPos: Readonly<RingPos>,
+  circumferenceM: number,
+  outFloats: Float32Array,
+  selIdx: Int32Array,
+  selDistSq: Float64Array,
+  maxDistM = MARKING_DRAW_DISTANCE_M,
+  maxVisible = MAX_VISIBLE_DECALS,
+): number {
+  if (items.length === 0 || maxVisible <= 0 || !(maxDistM > 0)) return 0;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (
+    !Number.isFinite(camPos.ts0) ||
+    !Number.isFinite(camPos.s) ||
+    !Number.isFinite(camPos.u) ||
+    !Number.isFinite(camPos.h)
+  ) {
+    return 0;
+  }
+
+  const cap = Math.min(maxVisible, selIdx.length, selDistSq.length);
+  const maxDistSq = maxDistM * maxDistM;
+  let count = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item) continue;
+    const pos = item.pos;
+    if (
+      !Number.isFinite(pos.ts0) ||
+      !Number.isFinite(pos.s) ||
+      !Number.isFinite(pos.u) ||
+      !Number.isFinite(pos.h) ||
+      !Number.isFinite(item.radiusM) ||
+      item.radiusM <= 0 ||
+      !isFiniteVec3(item.normal) ||
+      !isFiniteVec3(item.tangent)
+    ) {
+      continue;
+    }
+
+    const ds = deltaPosS(camPos, pos, circumferenceM);
+    const du = pos.u - camPos.u;
+    const dh = pos.h - camPos.h;
+    const distSq = ds * ds + du * du + dh * dh;
+    if (!Number.isFinite(distSq) || distSq > maxDistSq) continue;
+
+    // Insertion-sort into fixed top-K nearest buffer (K <= 64, zero allocation).
+    if (count < cap) {
+      let k = count++;
+      while (k > 0 && (selDistSq[k - 1] ?? 0) > distSq) {
+        selDistSq[k] = selDistSq[k - 1] ?? 0;
+        selIdx[k] = selIdx[k - 1] ?? 0;
+        k--;
+      }
+      selDistSq[k] = distSq;
+      selIdx[k] = i;
+    } else if (distSq < (selDistSq[cap - 1] ?? 0)) {
+      let k = cap - 1;
+      while (k > 0 && (selDistSq[k - 1] ?? 0) > distSq) {
+        selDistSq[k] = selDistSq[k - 1] ?? 0;
+        selIdx[k] = selIdx[k - 1] ?? 0;
+        k--;
+      }
+      selDistSq[k] = distSq;
+      selIdx[k] = i;
+    }
+  }
+
+  let packed = 0;
+  for (let k = 0; k < count; k++) {
+    const item = items[selIdx[k] ?? 0];
+    if (!item) continue;
+
+    const nLen = Math.hypot(item.normal[0], item.normal[1], item.normal[2]);
+    if (!(nLen > 1e-6)) continue;
+    const nx = item.normal[0] / nLen;
+    const ny = item.normal[1] / nLen;
+    const nz = item.normal[2] / nLen;
+
+    // Gram-Schmidt orthonormalize tangent against normal; fall back if parallel.
+    const tDotN = item.tangent[0] * nx + item.tangent[1] * ny + item.tangent[2] * nz;
+    let tx = item.tangent[0] - nx * tDotN;
+    let ty = item.tangent[1] - ny * tDotN;
+    let tz = item.tangent[2] - nz * tDotN;
+    let tLen = Math.hypot(tx, ty, tz);
+    if (!(tLen > 1e-6)) {
+      // Deterministic orthogonal fallback axis.
+      if (Math.abs(nz) < 0.9) {
+        tx = -ny;
+        ty = nx;
+        tz = 0;
+      } else {
+        tx = 1;
+        ty = 0;
+        tz = -nx / (nz || 1);
+      }
+      tLen = Math.hypot(tx, ty, tz);
+      if (!(tLen > 1e-6)) continue;
+    }
+    tx /= tLen;
+    ty /= tLen;
+    tz /= tLen;
+
+    // Orientation-preserving bitangent = cross(tangent, normal) so box->view has det = +1.
+    const bx = ty * nz - tz * ny;
+    const by = tz * nx - tx * nz;
+    const bz = tx * ny - ty * nx;
+
+    const ds = deltaPosS(camPos, item.pos, circumferenceM);
+    const du = item.pos.u - camPos.u;
+    const dh = item.pos.h - camPos.h;
+    const radiusM = Math.max(MIN_RADIUS_M, Math.min(MAX_RADIUS_M, item.radiusM));
+    const depthHalfM = Math.max(0.25, radiusM * 0.75);
+    const tileIndex = Object.hasOwn(MARKING_STAMP_INDEX, item.stampId)
+      ? MARKING_STAMP_INDEX[item.stampId]
+      : 0;
+    const pigmentSpec = Object.hasOwn(MARKING_PIGMENT_RENDER_SPECS, item.pigment)
+      ? MARKING_PIGMENT_RENDER_SPECS[item.pigment]
+      : MARKING_PIGMENT_RENDER_SPECS.ochre;
+
+    const base = packed * DECAL_INSTANCE_FLOATS;
+    // centerRadius
+    outFloats[base + 0] = ds;
+    outFloats[base + 1] = du;
+    outFloats[base + 2] = dh;
+    outFloats[base + 3] = radiusM;
+    // tangentDepth
+    outFloats[base + 4] = tx;
+    outFloats[base + 5] = ty;
+    outFloats[base + 6] = tz;
+    outFloats[base + 7] = depthHalfM;
+    // bitangentTile
+    outFloats[base + 8] = bx;
+    outFloats[base + 9] = by;
+    outFloats[base + 10] = bz;
+    outFloats[base + 11] = tileIndex;
+    // normalWeather
+    outFloats[base + 12] = nx;
+    outFloats[base + 13] = ny;
+    outFloats[base + 14] = nz;
+    outFloats[base + 15] = clamp01(item.weathering);
+    // albedoRough
+    outFloats[base + 16] = pigmentSpec.albedo[0];
+    outFloats[base + 17] = pigmentSpec.albedo[1];
+    outFloats[base + 18] = pigmentSpec.albedo[2];
+    outFloats[base + 19] = pigmentSpec.roughness;
+    // emissiveShelter
+    outFloats[base + 20] = pigmentSpec.emissive[0];
+    outFloats[base + 21] = pigmentSpec.emissive[1];
+    outFloats[base + 22] = pigmentSpec.emissive[2];
+    outFloats[base + 23] = item.sheltered ? 1 : 0;
+
+    packed++;
+  }
+
+  return packed;
+}
+
+export class WorldMarkingsPass implements RenderPass {
+  readonly name = 'world-markings';
+  readonly order = WORLD_MARKINGS_PASS_ORDER;
+
+  #initToken = 0;
+  #destroyed = false;
+  #device: GPUDevice | null = null;
+  #ring: RingSpec | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #decalBuffer: GPUBuffer | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #atlasTex: GPUTexture | null = null;
+  #atlasView: GPUTextureView | null = null;
+  #atlasSampler: GPUSampler | null = null;
+  #fallbackNrTex: GPUTexture | null = null;
+  #fallbackNrView: GPUTextureView | null = null;
+
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #boundNrView: GPUTextureView | null = null;
+  #lastHasNr = -1;
+
+  #items: readonly WorldMarkingRenderItem[] = [];
+
+  // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
+  readonly #instanceData = new Float32Array(MAX_VISIBLE_DECALS * DECAL_INSTANCE_FLOATS);
+  readonly #selIdx = new Int32Array(MAX_VISIBLE_DECALS);
+  readonly #selDistSq = new Float64Array(MAX_VISIBLE_DECALS);
+  readonly #paramsData = new Float32Array(4);
+  readonly #camPos: { ts0: number; s: number; u: number; h: number } = {
+    ts0: 0,
+    s: 0,
+    u: 0,
+    h: 0,
+  };
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'world-markings',
+    colorAttachments: [this.#colorAttachment],
+  };
+
+  /** Diagnostics exposed for tests and benchmarks. */
+  lastVisibleCount = 0;
+  lastDrawCalls = 0;
+  lastBindGroupRebuilds = 0;
+
+  /** Replaces the active marking set for the current ring (replayed across device recovery). */
+  setMarkings(items: readonly WorldMarkingRenderItem[]): void {
+    this.#items = items;
+  }
+
+  /** Returns the currently stored marking list. */
+  getMarkings(): readonly WorldMarkingRenderItem[] {
+    return this.#items;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
+    this.#destroyed = false;
+    this.#ring = ring;
+
+    let decalBuffer: GPUBuffer | null = null;
+    let paramsBuffer: GPUBuffer | null = null;
+    let atlasTex: GPUTexture | null = null;
+    let fallbackNrTex: GPUTexture | null = null;
+
+    try {
+      const module = device.createShaderModule({
+        label: 'world-markings',
+        code: WORLD_MARKINGS_SHADER_WGSL,
+      });
+
+      const layout = device.createBindGroupLayout({
+        label: 'world-markings',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'read-only-storage' },
+          },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+          {
+            binding: 3,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'float' },
+          },
+          {
+            binding: 4,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'float' },
+          },
+          {
+            binding: 5,
+            visibility: GPUShaderStage.FRAGMENT,
+            sampler: { type: 'filtering' },
+          },
+          {
+            binding: 6,
+            visibility: GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+        ],
+      });
+
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const desc: GPURenderPipelineDescriptor = {
+        label: 'world-markings',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'src-alpha',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'zero',
+                  dstFactor: 'one',
+                  operation: 'add',
+                },
+              },
+            },
+          ],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          frontFace: 'ccw',
+          cullMode: 'front',
+        },
+      };
+
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(desc)
+          : device.createRenderPipeline(desc);
+
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      decalBuffer = device.createBuffer({
+        label: 'world-markings-decals',
+        size: DECAL_STORAGE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+
+      paramsBuffer = device.createBuffer({
+        label: 'world-markings-params',
+        size: PASS_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+
+      const atlas = buildStampAtlasTexture(MARKING_ATLAS_SIZE);
+      atlasTex = device.createTexture({
+        label: 'world-markings-atlas',
+        size: { width: atlas.width, height: atlas.height },
+        format: 'r8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      device.queue.writeTexture(
+        { texture: atlasTex },
+        atlas.data as Uint8Array<ArrayBuffer>,
+        { bytesPerRow: atlas.width },
+        { width: atlas.width, height: atlas.height },
+      );
+
+      fallbackNrTex = device.createTexture({
+        label: 'world-markings-fallback-nr',
+        size: { width: 1, height: 1 },
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      device.queue.writeTexture(
+        { texture: fallbackNrTex },
+        new Uint8Array([128, 128, 0, 0]),
+        { bytesPerRow: 4 },
+        { width: 1, height: 1 },
+      );
+
+      const atlasView = atlasTex.createView();
+      const fallbackNrView = fallbackNrTex.createView();
+      const atlasSampler = device.createSampler({
+        label: 'world-markings-sampler',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+
+      if (this.#initToken !== token || this.#destroyed) {
+        decalBuffer.destroy();
+        paramsBuffer.destroy();
+        atlasTex.destroy();
+        fallbackNrTex.destroy();
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#decalBuffer = decalBuffer;
+      this.#paramsBuffer = paramsBuffer;
+      this.#atlasTex = atlasTex;
+      this.#atlasView = atlasView;
+      this.#atlasSampler = atlasSampler;
+      this.#fallbackNrTex = fallbackNrTex;
+      this.#fallbackNrView = fallbackNrView;
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+      this.#boundDepthView = null;
+      this.#boundNrView = null;
+      this.#lastHasNr = -1;
+    } catch (err) {
+      try {
+        decalBuffer?.destroy();
+      } catch {}
+      try {
+        paramsBuffer?.destroy();
+      } catch {}
+      try {
+        atlasTex?.destroy();
+      } catch {}
+      try {
+        fallbackNrTex?.destroy();
+      } catch {}
+      throw err;
+    }
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.lastVisibleCount = 0;
+    this.lastDrawCalls = 0;
+
+    if (
+      this.#destroyed ||
+      !this.#device ||
+      !this.#pipeline ||
+      !this.#layout ||
+      !this.#decalBuffer ||
+      !this.#paramsBuffer ||
+      !this.#atlasView ||
+      !this.#atlasSampler ||
+      !this.#fallbackNrView ||
+      !this.#ring ||
+      this.#items.length === 0
+    ) {
+      return;
+    }
+
+    if (
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width < 1 ||
+      ctx.height < 1
+    ) {
+      return;
+    }
+
+    this.#camPos.ts0 = ctx.view.ts0;
+    this.#camPos.s = ctx.view.s;
+    this.#camPos.u = ctx.view.u;
+    this.#camPos.h = ctx.view.h;
+
+    const visible = packVisibleMarkingsInto(
+      this.#items,
+      this.#camPos,
+      this.#ring.circumferenceM,
+      this.#instanceData,
+      this.#selIdx,
+      this.#selDistSq,
+      MARKING_DRAW_DISTANCE_M,
+      MAX_VISIBLE_DECALS,
+    );
+
+    if (visible === 0) return;
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const nrView = hifiCtx.targets?.views.normalRoughness ?? null;
+    const activeNrView = nrView ?? this.#fallbackNrView;
+    const hasNr = nrView !== null ? 1 : 0;
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView ||
+      this.#boundNrView !== activeNrView
+    ) {
+      this.#bindGroup = this.#device.createBindGroup({
+        label: 'world-markings',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: this.#decalBuffer } },
+          { binding: 2, resource: ctx.depthView },
+          { binding: 3, resource: activeNrView },
+          { binding: 4, resource: this.#atlasView },
+          { binding: 5, resource: this.#atlasSampler },
+          { binding: 6, resource: { buffer: this.#paramsBuffer } },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+      this.#boundNrView = activeNrView;
+      this.lastBindGroupRebuilds++;
+    }
+
+    // Upload only the active packed decals (96 bytes * visible).
+    this.#device.queue.writeBuffer(
+      this.#decalBuffer,
+      0,
+      this.#instanceData.buffer,
+      this.#instanceData.byteOffset,
+      visible * DECAL_INSTANCE_BYTES,
+    );
+
+    if (
+      this.#lastHasNr !== hasNr ||
+      this.#paramsData[1] !== visible ||
+      this.#paramsData[2] !== MARKING_FADE_START_M ||
+      this.#paramsData[3] !== MARKING_DRAW_DISTANCE_M
+    ) {
+      this.#paramsData[0] = hasNr;
+      this.#paramsData[1] = visible;
+      this.#paramsData[2] = MARKING_FADE_START_M;
+      this.#paramsData[3] = MARKING_DRAW_DISTANCE_M;
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      this.#lastHasNr = hasNr;
+    }
+
+    this.#colorAttachment.view = ctx.colorView;
+    const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+    try {
+      pass.setPipeline(this.#pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(CUBE_VERTEX_COUNT, visible, 0, 0);
+    } finally {
+      pass.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    }
+
+    this.lastVisibleCount = visible;
+    this.lastDrawCalls = 1;
+  }
+
+  destroy(): void {
+    this.#initToken++;
+    this.#destroyed = true;
+    try {
+      this.#decalBuffer?.destroy();
+    } catch {}
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {}
+    try {
+      this.#atlasTex?.destroy();
+    } catch {}
+    try {
+      this.#fallbackNrTex?.destroy();
+    } catch {}
+    this.#decalBuffer = null;
+    this.#paramsBuffer = null;
+    this.#atlasTex = null;
+    this.#atlasView = null;
+    this.#atlasSampler = null;
+    this.#fallbackNrTex = null;
+    this.#fallbackNrView = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#boundNrView = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#device = null;
+    this.#lastHasNr = -1;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+  }
+}
+
+export function createWorldMarkingsPass(): WorldMarkingsPass {
+  return new WorldMarkingsPass();
+}
+
+const factory: RenderPassFactory = () => new WorldMarkingsPass();
+export default factory;

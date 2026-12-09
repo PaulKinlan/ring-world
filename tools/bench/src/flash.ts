@@ -272,6 +272,7 @@ function evaluateRegionalFlashes(
   }
 
   const counts = new Uint32Array(cellCount);
+  const overLimitThreshold = Math.floor(maxFlashesPerSecond) + 1;
   let left = 0;
   let overLimitCells = 0;
   let maxRegionalFlashes = 0;
@@ -283,7 +284,7 @@ function evaluateRegionalFlashes(
     while (left < right && ev.atMs - (allEvents[left]?.atMs ?? 0) >= windowMs) {
       const old = allEvents[left] as { atMs: number; cell: number };
       const c = counts[old.cell] ?? 0;
-      if (c === maxFlashesPerSecond + 1) overLimitCells--;
+      if (c === overLimitThreshold) overLimitCells--;
       counts[old.cell] = Math.max(0, c - 1);
       left++;
     }
@@ -291,11 +292,11 @@ function evaluateRegionalFlashes(
     const nextCount = (counts[ev.cell] ?? 0) + 1;
     counts[ev.cell] = nextCount;
     if (nextCount > maxRegionalFlashes) maxRegionalFlashes = nextCount;
-    if (nextCount === maxFlashesPerSecond + 1) overLimitCells++;
+    if (nextCount === overLimitThreshold) overLimitCells++;
 
     const frac = overLimitCells / cellCount;
     if (frac > peakFraction) peakFraction = frac;
-    if (frac >= areaFraction) regionalFailed = true;
+    if (overLimitCells > 0 && frac >= areaFraction) regionalFailed = true;
   }
 
   return { maxRegionalFlashes, peakFraction, regionalFailed };
@@ -374,7 +375,10 @@ export function analyzeFlashSequence(
   const frameGeneral = extractFlashTimestamps(times, frameLumSeries, minDeltaL, darkMaxL, false);
   const maxFrameGeneralFlashesPerS = maxCountInWindow(frameGeneral.flashTimes, windowMs);
 
-  const cellCount = sorted[0]?.cellLuminance.length ?? 0;
+  let cellCount = 0;
+  for (const f of sorted) {
+    if (f.cellLuminance.length > cellCount) cellCount = f.cellLuminance.length;
+  }
   const cellGenTimes: number[][] = [];
   let maxDeltaL = frameGeneral.maxDelta;
   for (let c = 0; c < cellCount; c++) {

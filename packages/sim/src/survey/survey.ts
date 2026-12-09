@@ -19,6 +19,7 @@ import {
 } from '@arcward/worldgen';
 import { wrapPos } from '../core/pos.ts';
 import type { View } from '../core/types.ts';
+import { isFiniteRingPos } from '../player/capsule.ts';
 import { intersectRingArch, sectorNameAt, viewDirection } from './arch.ts';
 
 /** The water a survey ray lands on (`SurveyResult.water`, 35). */
@@ -35,6 +36,7 @@ export const GROUND_SURVEY_MIN_M = 2_000;
  * off to the curved cylinder intersection once ring curvature becomes significant.
  */
 export function groundSurveyRangeM(spec: RingSpec): number {
+  if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) return GROUND_SURVEY_MIN_M;
   return Math.max(GROUND_SURVEY_MIN_M, Math.min(GROUND_SURVEY_MAX_M, spec.radiusM * 0.01));
 }
 
@@ -48,6 +50,16 @@ function bandRaySpan(
   halfW: number,
   maxDistM: number,
 ): readonly [number, number] | null {
+  if (
+    !Number.isFinite(u0) ||
+    !Number.isFinite(du) ||
+    !Number.isFinite(halfW) ||
+    halfW <= 0 ||
+    !Number.isFinite(maxDistM) ||
+    maxDistM <= 0
+  ) {
+    return null;
+  }
   if (Math.abs(du) <= 1e-12) {
     return Math.abs(u0) <= halfW ? [0, maxDistM] : null;
   }
@@ -81,9 +93,23 @@ export function surveyViewWithHit(
   volumeStore?: VolumeStore | null,
   artificial?: SurveyArtificialOptions | null,
 ): SurveyQueryOutput {
+  const { spec } = ctx;
+  if (
+    !isFiniteRingPos(view.pos) ||
+    !Number.isFinite(view.yaw) ||
+    !Number.isFinite(view.pitch) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    !Number.isFinite(spec.widthM) ||
+    spec.widthM <= 0 ||
+    !Number.isFinite(spec.radiusM) ||
+    spec.radiusM <= 0
+  ) {
+    return { result: { kind: 'sky' } };
+  }
   const dir = viewDirection(view.yaw, view.pitch);
-  const halfW = ctx.spec.widthM * 0.5;
-  const span = bandRaySpan(view.pos.u, dir[1], halfW, groundSurveyRangeM(ctx.spec));
+  const halfW = spec.widthM * 0.5;
+  const span = bandRaySpan(view.pos.u, dir[1], halfW, groundSurveyRangeM(spec));
   if (span) {
     const [tStart, tEnd] = span;
     const startPos: RingPos =
@@ -102,12 +128,16 @@ export function surveyViewWithHit(
       volumeStore && volumeStore.editedChunkCount > 0
         ? raycastVolume(ctx, volumeStore, startPos, dir, tEnd - tStart)
         : raycastGround(ctx, startPos, dir, tEnd - tStart);
-    const hitGround = groundHit.hit && Math.abs(groundHit.pos.u) <= halfW + 1e-6;
+    const hitGround =
+      groundHit.hit &&
+      Number.isFinite(groundHit.distM) &&
+      isFiniteRingPos(groundHit.pos) &&
+      Math.abs(groundHit.pos.u) <= halfW + 1e-6;
     const groundDistM = hitGround ? tStart + groundHit.distM : tEnd;
     // Water is found on its own along the ray, so water in front of a dry far bank, or
     // over a bed beyond the survey range, is still seen.
     const wet = water ? firstWaterOnRay(ctx.spec, view.pos, dir, tStart, groundDistM, water) : null;
-    if (wet) {
+    if (wet && isFiniteRingPos(wet.pos) && Number.isFinite(wet.t)) {
       return {
         result: {
           kind: 'ground',
@@ -255,7 +285,9 @@ function firstWaterOnRay(
     const w = surfaceWater(water, p);
     return w && p.h <= w.surfaceM ? w : null;
   };
-  if (!(t1 > t0)) return null;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(t0) || !Number.isFinite(t1) || !(t1 > t0)) {
+    return null;
+  }
   let prev = t0;
   if (below(prev)) return found(prev);
   while (prev < t1) {

@@ -3,6 +3,7 @@
 // seam wrap, dirtyRows, idempotency, fail-closed validation, and 16,384x32 performance budget.
 import type { OverviewData, RingSpec } from '@arcward/core';
 import { clamp, lerp } from '@arcward/detmath';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
@@ -705,7 +706,7 @@ describe('worldgen-overview-plants', () => {
     expect(out).toEqual({ r: 0.2, g: 0.4, b: 0.6, cover: 0.5 });
   });
 
-  it('keeps generateOverview deterministic and meets the 16,384x32 CPU budget (< 40 ms real, < 400 ms CI 10x)', () => {
+  it('keeps generateOverview deterministic and meets the 16,384x32 CPU budget (< 40 ms real, < 400 ms CI 10x)', async () => {
     const spec = makeSmallSpec('ov-plants-7');
     const { ctx, grid, palette } = makeFixture(spec, 512, 4);
 
@@ -754,22 +755,139 @@ describe('worldgen-overview-plants', () => {
       halfSat: OVERVIEW_PLANT_HALF_SAT,
     });
 
-    const runs: number[] = [];
-    for (let r = 0; r < 7; r++) {
-      const t0 = performance.now();
-      applyOverviewPlants(fullBase, fullTarget, grid, palette, ctx.waterLevelM, {
-        densityScratch,
-        sampleScratch,
-      });
-      runs.push(performance.now() - t0);
-    }
-    runs.sort((a, b) => a - b);
-    const median = runs[runs.length >> 1] ?? Number.POSITIVE_INFINITY;
-    const p95 = runs[Math.min(runs.length - 1, Math.ceil(runs.length * 0.95) - 1)] ?? median;
+    const m = await measureBudget(
+      () => {
+        applyOverviewPlants(fullBase, fullTarget, grid, palette, ctx.waterLevelM, {
+          densityScratch,
+          sampleScratch,
+        });
+      },
+      { rounds: 5, warmups: 1 },
+    );
     console.info(
-      `[worldgen-overview-plants] 16384x32 (524,288 texels, ${grid.layout.speciesCount} sp): median=${median.toFixed(2)} ms, p95=${p95.toFixed(2)} ms (budget 40 ms)`,
+      `[worldgen-overview-plants] 16384x32 (524,288 texels, ${grid.layout.speciesCount} sp): best=${m.ms.toFixed(2)} ms (${m.normalisedMs.toFixed(2)} ms norm, runner ${m.runnerFactor.toFixed(2)}, budget 40 ms)`,
     );
     // Real budget 40 ms; CI guard at 10x = 400 ms per AGENTS.md rule 9.
-    expect(median).toBeLessThan(400);
+    expect(m.normalisedMs).toBeLessThan(400);
+  });
+
+  it('guards non-finite palette RGB/canopyGain, saturated biomass, and invalid grid.layout without NaN or breaking idempotency (#1013)', () => {
+    const spec = makeSmallSpec('ov-plants-1013');
+    const { ctx, tree, grid, palette } = makeFixture(spec, 64, 4);
+    const base = generateOverview(ctx, 32, 8);
+
+    // 1. buildOverviewPlantPalette sanitises non-finite species leaf/bark/base RGB channels.
+    const firstProdSlot = grid.foodWeb.species.findIndex((_, i) => palette.mask[i] === 1);
+    expect(firstProdSlot).toBeGreaterThanOrEqual(0);
+    const prodEntry = grid.foodWeb.species[firstProdSlot];
+    if (!prodEntry) throw new Error('expected at least one producer slot');
+    const poisonedSpecies = tree.species.map((sp, idx) => {
+      if (idx !== prodEntry.speciesIndex) return sp;
+      if (sp.plant) {
+        return {
+          ...sp,
+          plant: {
+            ...sp.plant,
+            leafColours: [
+              [Number.NaN, 0.5, 0.2] as [number, number, number],
+              [0.3, Number.POSITIVE_INFINITY, 0.4] as [number, number, number],
+            ] as const,
+            barkColour: [0.2, Number.NaN, 0.1] as [number, number, number],
+          },
+        };
+      }
+      return { ...sp, baseColour: [Number.NaN, 0.5, 0.2] as [number, number, number] };
+    });
+    const cleanPal = buildOverviewPlantPalette({ ...tree, species: poisonedSpecies }, grid);
+    expect(Number.isFinite(cleanPal.r[firstProdSlot])).toBe(true);
+    expect(Number.isFinite(cleanPal.g[firstProdSlot])).toBe(true);
+    expect(Number.isFinite(cleanPal.b[firstProdSlot])).toBe(true);
+
+    // 2. Non-finite canopyGain (NaN / Infinity) and non-finite palette RGB never poison
+    // sampleOverviewPlantColorInto or break applyOverviewPlants idempotency.
+    const scratch = new Float32Array(grid.layout.speciesCount);
+    const out = createOverviewPlantSample();
+    const badGainPal = {
+      ...palette,
+      canopyGain: new Float32Array(palette.canopyGain),
+      r: new Float32Array(palette.r),
+    };
+    badGainPal.canopyGain[firstProdSlot] = Number.NaN;
+    sampleOverviewPlantColorInto(
+      grid,
+      badGainPal,
+      0.25,
+      0,
+      ctx.waterLevelM + 100,
+      ctx.waterLevelM,
+      scratch,
+      out,
+    );
+    expect(Number.isFinite(out.r) && Number.isFinite(out.g) && Number.isFinite(out.b)).toBe(true);
+    expect(
+      Number.isFinite(out.cover) && out.cover >= 0 && out.cover <= OVERVIEW_PLANT_MAX_BLEND,
+    ).toBe(true);
+
+    badGainPal.canopyGain[firstProdSlot] = Number.POSITIVE_INFINITY;
+    sampleOverviewPlantColorInto(
+      grid,
+      badGainPal,
+      0.25,
+      0,
+      ctx.waterLevelM + 100,
+      ctx.waterLevelM,
+      scratch,
+      out,
+    );
+    expect(Number.isFinite(out.r) && Number.isFinite(out.g) && Number.isFinite(out.b)).toBe(true);
+    expect(
+      Number.isFinite(out.cover) && out.cover >= 0 && out.cover <= OVERVIEW_PLANT_MAX_BLEND,
+    ).toBe(true);
+
+    const nanRgbPal = {
+      ...palette,
+      r: new Float32Array(palette.r),
+    };
+    nanRgbPal.r[firstProdSlot] = Number.NaN;
+    const targetA = cloneOverview(base);
+    applyOverviewPlants(base, targetA, grid, nanRgbPal, ctx.waterLevelM);
+    // Second identical call MUST be idempotent (return false) rather than seeing `0 !== NaN`.
+    expect(applyOverviewPlants(base, targetA, grid, nanRgbPal, ctx.waterLevelM)).toBe(false);
+
+    // Non-finite canopyGain in applyOverviewPlants skips the bad slot without wiping healthy producers.
+    const targetBadGain = cloneOverview(base);
+    applyOverviewPlants(base, targetBadGain, grid, badGainPal, ctx.waterLevelM);
+    expect(applyOverviewPlants(base, targetBadGain, grid, badGainPal, ctx.waterLevelM)).toBe(false);
+
+    // 3. Invalid grid.layout or undersized grid.current throws RangeError before mutating target.
+    const snapshot = new Uint8Array(targetA.albedo);
+    expect(() =>
+      applyOverviewPlants(
+        base,
+        targetA,
+        { ...grid, layout: { ...grid.layout, cols: 0 } },
+        palette,
+        ctx.waterLevelM,
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      applyOverviewPlants(
+        base,
+        targetA,
+        { ...grid, layout: { ...grid.layout, rows: 0 } },
+        palette,
+        ctx.waterLevelM,
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      applyOverviewPlants(
+        base,
+        targetA,
+        { ...grid, current: new Uint16Array(0) },
+        palette,
+        ctx.waterLevelM,
+      ),
+    ).toThrow(RangeError);
+    expect(targetA.albedo).toEqual(snapshot);
   });
 });

@@ -61,11 +61,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let seedSalt = u32(ml.box.z * 65535.0) * 977u;
   let baseId = iid * 7u + seedSalt + 13u;
 
-  // Partition instances deterministically: 0..49% pollen, 50..79% fireflies, 80..99% wind debris.
+  // Partition instances deterministically: 0..45% pollen, 46..73% fireflies, 74..99% wind debris.
   // Early-exit inactive populations before computing hashes or trig.
   let kindSel = mlHash(baseId + 6u);
-  let isPollen = kindSel < 0.50;
-  let isFirefly = kindSel >= 0.50 && kindSel < 0.80;
+  let isPollen = kindSel < 0.46;
+  let isFirefly = kindSel >= 0.46 && kindSel < 0.74;
 
   var gain: f32 = 0.0;
   if (isPollen) {
@@ -125,9 +125,9 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
   let dist = length(rel);
-  let nearFade = smoothstep(0.55, 2.4, dist);
-  let farFade = 1.0 - smoothstep(boxXY * 0.30, boxXY * 0.48, dist);
-  let zFade = 1.0 - smoothstep(boxZ * 0.32, boxZ * 0.49, abs(rel.z));
+  let nearFade = smoothstep(0.45, 1.6, dist);
+  let farFade = 1.0 - smoothstep(boxXY * 0.32, boxXY * 0.48, dist);
+  let zFade = 1.0 - smoothstep(boxZ * 0.34, boxZ * 0.49, abs(rel.z));
   let envFade = nearFade * farFade * zFade;
   if (envFade <= 0.002) {
     return out;
@@ -176,20 +176,22 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     col = warmFirefly * (gain * envFade * pulse * 2.2);
     shape = 0.0;
   } else if (isPollen) {
-    sizeM = 0.032 + 0.030 * h5;
+    sizeM = 0.036 + 0.036 * h5;
     let viewDir = rel / max(dist, 1e-4);
     let mieBase = max(dot(viewDir, ml.sunDir.xyz), 0.0);
     let mie2 = mieBase * mieBase;
-    let sparkle = 0.55 + 0.95 * (mie2 * mie2);
-    let pollenCol = mix(ml.starTint.xyz, vec3<f32>(1.0, 0.95, 0.78), 0.45);
-    col = pollenCol * (gain * envFade * sparkle * 0.65);
+    let shimmer = 0.78 + 0.22 * sin(t * 0.85 + h4 * ML_TWO_PI);
+    let sparkle = (0.72 + 1.35 * (mie2 * mie2)) * shimmer;
+    let pollenCol = mix(ml.starTint.xyz, vec3<f32>(1.0, 0.96, 0.76), 0.50);
+    col = pollenCol * (gain * envFade * sparkle * 0.98);
     shape = 0.0;
   } else {
-    sizeM = 0.055 + 0.055 * h5;
+    sizeM = 0.068 + 0.062 * h5;
     let coolTint = ml.gains.w;
-    let leafCol = mix(vec3<f32>(0.92, 0.82, 0.58), vec3<f32>(0.76, 0.90, 1.0), coolTint);
-    let glint = 0.55 + 0.45 * sin(t * 1.1 + h3 * ML_TWO_PI);
-    col = leafCol * ml.starTint.xyz * (gain * envFade * glint * 0.75);
+    let warmLeaf = mix(vec3<f32>(0.96, 0.84, 0.46), vec3<f32>(0.76, 0.94, 0.52), h3);
+    let leafCol = mix(warmLeaf, vec3<f32>(0.76, 0.92, 1.0), coolTint);
+    let glint = 0.65 + 0.35 * sin(t * 1.1 + h3 * ML_TWO_PI);
+    col = leafCol * ml.starTint.xyz * (gain * envFade * glint * 1.15);
     shape = 1.0;
   }
 
@@ -233,6 +235,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let w8 = w4 * w4;
   let isWisp = in.shape > 0.5;
   let falloff = select(w4 * w, w4, isWisp);
-  let core = (w8 * w4 * w2) * select(0.65, 0.25, isWisp);
+  let core = (w8 * w4 * w2) * select(0.75, 0.38, isWisp);
   return vec4<f32>(in.color * (falloff + core), 0.0);
 }

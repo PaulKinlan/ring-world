@@ -161,6 +161,7 @@ const panel: Panel = {
       };
       b.addEventListener('pointerdown', (e) => {
         if (destroyed) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.preventDefault(); // no focus ring, no compatibility mouse events, no double-tap zoom
         if (pointer !== -1) return;
         // Cancel any pending keyboard tap release so it cannot end this finger hold early.
@@ -193,14 +194,17 @@ const panel: Panel = {
           }
         }, TAP_MS);
       });
-      releasers.push(() => {
+      const releaseButton = () => {
         up();
         clearTap(true);
-      });
+      };
+      releasers.push(releaseButton);
+      if (action === 'crouch') releaseDown = releaseButton;
       return b;
     };
 
     const releasers: Array<() => void> = [];
+    let releaseDown: (() => void) | undefined;
     const survey = holdButton('Survey', 'survey', 'Survey what you are aiming at', true);
     const jump = holdButton('Jump', 'jump', 'Jump');
     const down = holdButton('Down', 'crouch', 'Fly down');
@@ -239,6 +243,7 @@ const panel: Panel = {
       fly.setAttribute('aria-label', flying ? 'Stop flying and walk' : 'Fly');
       jump.textContent = flying ? 'Up' : 'Jump';
       jump.setAttribute('aria-label', flying ? 'Fly up' : 'Jump');
+      if (!flying) releaseDown?.();
       down.hidden = !flying;
     };
     syncMode();
@@ -284,7 +289,10 @@ const panel: Panel = {
       let kx = s.x - s.originX;
       let ky = s.y - s.originY;
       const m = Math.hypot(kx, ky);
-      if (m > s.radiusPx) {
+      if (!Number.isFinite(kx) || !Number.isFinite(ky) || !Number.isFinite(m)) {
+        kx = 0;
+        ky = 0;
+      } else if (m > s.radiusPx) {
         kx *= s.radiusPx / m;
         ky *= s.radiusPx / m;
       }

@@ -1,6 +1,7 @@
 // Regression tests for #656: bounded aabbTouchesEdits on long sweeps, encodeVolumeChunk header
 // bounds, and non-finite guards in volume ground/raycast/store adapters.
 import type { RingPos } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
@@ -14,7 +15,7 @@ import {
 } from './index.ts';
 
 describe('volume guards & long-sweep bounds (#656)', () => {
-  it('completes a long multi-kilometre sweepCapsule across great ring without scanning unbounded chunks', () => {
+  it('completes a long multi-kilometre sweepCapsule across great ring without scanning unbounded chunks', async () => {
     const ctx = ringContext(ringSpecFromName('amber-hollow', presets.great).spec);
     const store = createVolumeStore(ctx);
     const h0 = heightAt(ctx, 0, 8, 0);
@@ -35,17 +36,27 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     // Sweep 500,000 km along s far away from the edited chunk (would scan 31M+ chunk cells without short-circuit).
     const from: RingPos = { ts0: 100_000, s: 0, u: 50_000, h: 4_000 };
     const to: RingPos = { ts0: 7_900_000, s: 0, u: 50_000, h: 4_000 };
-    const t0 = performance.now();
     const res = g.sweepCapsule(from, to, 0.35, 1.8);
-    const elapsedMs = performance.now() - t0;
-    console.log(`sweepCapsule 500,000 km short-circuit: ${elapsedMs.toFixed(2)} ms`);
     expect(Number.isFinite(res.pos.ts0)).toBe(true);
     expect(Number.isFinite(res.pos.s)).toBe(true);
     expect(listSpy).toHaveBeenCalledTimes(1);
     expect(colSpy).not.toHaveBeenCalled();
     expect(recSpy).not.toHaveBeenCalled();
+    listSpy.mockRestore();
+    colSpy.mockRestore();
+    recSpy.mockRestore();
+
+    const m = await measureBudget(
+      () => {
+        g.sweepCapsule(from, to, 0.35, 1.8);
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    console.log(
+      `sweepCapsule 500,000 km short-circuit: ${m.ms.toFixed(2)} ms (${m.normalisedMs.toFixed(2)} ms norm, runner ${m.runnerFactor.toFixed(2)})`,
+    );
     // Real budget: 1000 ms for a 500,000 km sweep; shared CI allows 10x per AGENTS.md rule 9.
-    expect(elapsedMs).toBeLessThan(10_000);
+    expect(m.normalisedMs).toBeLessThan(10_000);
   });
 
   it('detects an edited chunk across the ts0 = 0 seam during a long wrapped sweep', () => {
@@ -137,7 +148,7 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     expect(() => encodeVolumeChunk(0, 0, 1.25, sdf, null)).toThrow(RangeError);
   });
 
-  it('bounds sweepCapsule steps and probeCount when extreme displacements intersect edited chunks (#861)', () => {
+  it('bounds sweepCapsule steps and probeCount when extreme displacements intersect edited chunks (#861)', async () => {
     const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
     const store = createVolumeStore(ctx);
     const h0 = heightAt(ctx, 0, 8, 0);
@@ -151,16 +162,25 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     const start: RingPos = { ts0: 0, s: 8, u: 0, h: h0 + 25 };
 
     // Overflowing dh^2 (1e308) touching an edited chunk must not produce steps = Infinity.
-    const t0 = performance.now();
     const overflowRes = g.sweepCapsule(start, { ts0: 0, s: 8, u: 0, h: 1e308 }, 0.35, 1.8);
     expect(Number.isFinite(overflowRes.pos.h)).toBe(true);
 
     // Multi-kilometre sweep + huge capsule height intersecting an edited chunk stays bounded.
     const hugeSweep = g.sweepCapsule(start, { ts0: 0, s: 8, u: 0, h: h0 + 1e7 }, 0.35, 1e9);
-    const elapsedMs = performance.now() - t0;
     expect(Number.isFinite(hugeSweep.pos.h)).toBe(true);
-    // Real budget: < 100 ms; 10x CI margin per AGENTS.md rule 9.
-    console.log(`sweepCapsule extreme displacement + probe cap: ${elapsedMs.toFixed(2)} ms`);
-    expect(elapsedMs).toBeLessThan(1000);
+    // Both sweeps together. Real budget: < 100 ms; fail at 10x (AGENTS.md rule 9), corrected
+    // for a slow or busy runner: one timed run took 1.0 to 1.7 s on CI and 145 ms on a desk
+    // machine (#1035).
+    const m = await measureBudget(
+      () => {
+        g.sweepCapsule(start, { ts0: 0, s: 8, u: 0, h: 1e308 }, 0.35, 1.8);
+        g.sweepCapsule(start, { ts0: 0, s: 8, u: 0, h: h0 + 1e7 }, 0.35, 1e9);
+      },
+      { rounds: 3, warmups: 0 },
+    );
+    console.log(
+      `sweepCapsule extreme displacement + probe cap: best ${m.ms.toFixed(2)} ms, ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)}`,
+    );
+    expect(m.normalisedMs).toBeLessThan(1000);
   });
 });

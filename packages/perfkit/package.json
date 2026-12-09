@@ -1,0 +1,18 @@
+{
+  "name": "@arcward/perfkit",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Wall-clock budget checks for tests that survive a busy CI runner. Node and browser.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 0
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run"
+  }
+}

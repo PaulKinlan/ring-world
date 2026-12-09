@@ -321,7 +321,7 @@ const panel: Panel = {
         opt.label,
       );
       btn.addEventListener('click', () => {
-        if (activeFilter === opt.id) return;
+        if (destroyed || activeFilter === opt.id) return;
         activeFilter = opt.id;
         for (const fb of filterButtons) {
           setAttr(fb, 'aria-pressed', String(fb === btn));
@@ -393,12 +393,13 @@ const panel: Panel = {
       const item = h('div', { class: 'aw-atlas-item', role: 'listitem' }, btn);
       const slot: RowSlot = { item, btn, name, meta, entry: null, entryIndex: -1 };
       btn.addEventListener('click', () => {
-        if (!slot.entry || !api.setWaypoint) return;
+        if (destroyed || !slot.entry || !api.setWaypoint) return;
         const label = getEntryName(slot.entry);
         api.setWaypoint({ pos: slot.entry.pos, label, feature: slot.entry.ref });
         toast(`Marked ${label}`);
       });
       btn.addEventListener('keydown', (e) => {
+        if (destroyed) return;
         if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
           return;
         }
@@ -497,7 +498,10 @@ const panel: Panel = {
             'Remove',
           );
           const id = wp.id;
-          rm.addEventListener('click', () => api.clearWaypoint?.(id));
+          rm.addEventListener('click', () => {
+            if (destroyed) return;
+            api.clearWaypoint?.(id);
+          });
           rowChildren.push(rm);
         }
         frag.append(h('li', { class: 'aw-atlas-wp-row' }, ...rowChildren));
@@ -617,7 +621,14 @@ const panel: Panel = {
       match?.btn.focus();
     };
 
-    viewport.addEventListener('scroll', () => renderWindow(false), { passive: true });
+    viewport.addEventListener(
+      'scroll',
+      () => {
+        if (destroyed) return;
+        renderWindow(false);
+      },
+      { passive: true },
+    );
 
     const setOpen = (next: boolean, moveFocus = false) => {
       if (destroyed || open === next) return;
@@ -638,10 +649,20 @@ const panel: Panel = {
       }
     };
 
-    toggleBtn.addEventListener('click', () => setOpen(!open));
-    closeBtn.addEventListener('click', () => setOpen(false, true));
+    toggleBtn.addEventListener('click', () => {
+      if (destroyed) return;
+      setOpen(!open);
+    });
+    closeBtn.addEventListener('click', () => {
+      if (destroyed) return;
+      setOpen(false, true);
+    });
+
+    const isCleanView = (): boolean =>
+      Boolean(el.closest('.aw-ui.aw-clean') || doc.documentElement.classList.contains('aw-clean'));
 
     const onElKeyDown = (e: KeyboardEvent) => {
+      if (destroyed || e.defaultPrevented) return;
       if (e.code === 'Escape' && open && !doc.querySelector('dialog[open]')) {
         e.preventDefault();
         setOpen(false, true);
@@ -660,6 +681,7 @@ const panel: Panel = {
       if (
         destroyed ||
         !mountedDom ||
+        e.defaultPrevented ||
         e.repeat ||
         e.ctrlKey ||
         e.metaKey ||
@@ -670,8 +692,8 @@ const panel: Panel = {
       }
       if (!isExploreEnabled(api.explore, state.address.flags)) return;
       if (e.code === 'Tab') {
-        if (isEditableTarget(e.target)) return;
-        if (doc.querySelector('dialog[open]')) return;
+        if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return;
+        if (doc.querySelector('dialog[open]') || isCleanView()) return;
         // Preserve normal WCAG keyboard Tab traversal while focus is inside the overlay.
         const host = el.closest('.aw-ui');
         if (host && e.target instanceof Node && host.contains(e.target)) return;
@@ -688,7 +710,11 @@ const panel: Panel = {
       ? watchGamepadButton(
           win,
           PAD_VIEW_BUTTON,
-          () => !destroyed && isExploreEnabled(api.explore, state.address.flags),
+          () =>
+            !destroyed &&
+            isExploreEnabled(api.explore, state.address.flags) &&
+            !doc.querySelector('dialog[open]') &&
+            !isCleanView(),
           () => setOpen(!open, true),
         )
       : null;

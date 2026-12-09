@@ -237,6 +237,55 @@ export {
   undoWorldDig,
 } from './digging/system.ts';
 export {
+  computeEchoPatina,
+  type EchoStoneValidationContext,
+  RingEchoStoneLog,
+  replayEchoStoneOps,
+  validateEchoStonePlacement,
+} from './echo-stones/log.ts';
+export {
+  echoStonesEnabled,
+  exportWorldEchoStoneSnapshot,
+  getWorldEchoStoneLog,
+  importWorldEchoStoneSnapshot,
+  listWorldEchoStones,
+  placeWorldEchoStone,
+  queryNearbyWorldEchoStones,
+  removeWorldEchoStone,
+  setWorldEchoStoneSpawnAnchor,
+  setWorldEchoStonesFeatureSource,
+  stepEchoStones,
+} from './echo-stones/state.ts';
+export {
+  DEFAULT_ECHO_CADENCE,
+  DEFAULT_ECHO_TIMBRE,
+  ECHO_CADENCES,
+  ECHO_STONE_AUDIBLE_RANGE_M,
+  ECHO_STONE_AUTHOR_LOCAL,
+  ECHO_STONE_COOLDOWN_TICKS,
+  ECHO_STONE_MAX_OP_HISTORY,
+  ECHO_STONE_MAX_WATER_DEPTH_M,
+  ECHO_STONE_PROTECTED_RADIUS_M,
+  ECHO_STONE_PROXIMITY_HUM_RANGE_M,
+  ECHO_STONE_SNAPSHOT_VERSION,
+  ECHO_STONE_WEATHERING_WINDOW_S,
+  ECHO_STONES_FLAG,
+  ECHO_TIMBRES,
+  type EchoCadence,
+  type EchoStoneOp,
+  type EchoStoneRecord,
+  type EchoStoneRejectReason,
+  type EchoStoneSnapshot,
+  type EchoTimbre,
+  isValidEchoCadence,
+  isValidEchoTimbre,
+  MAX_ECHO_STONE_PLACE_REACH_M,
+  MAX_ECHO_STONES_PER_RING,
+  type NearbyEchoStone,
+  type PlaceEchoStoneOutcome,
+  type PlaceEchoStoneRequest,
+} from './echo-stones/types.ts';
+export {
   flySpeed,
   MAX_SPEED_LOG10,
   MIN_SPEED_LOG10,
@@ -384,6 +433,34 @@ export {
   repairArtificialSegment,
 } from './survey/artificial-state.ts';
 export type { SurveyArtificialOptions, SurveyWater } from './survey/survey.ts';
+export {
+  collectThermalColumns,
+  conditionStrengthFactor,
+  createThermalSample,
+  evaluateTerminatorThermal,
+  evaluateThermalField,
+} from './thermals/field.ts';
+export { createGliderState, stepThermalGlide } from './thermals/glide.ts';
+export {
+  getGliderState,
+  getThermalState,
+  setThermalsFeatureSource,
+  setThermalsGround,
+  setThermalsReducedMotion,
+} from './thermals/state.ts';
+export { DEFAULT_THERMAL_TUNING } from './thermals/tuning.ts';
+export {
+  type GliderControls,
+  type GliderState,
+  RING_THERMALS_FLAG,
+  type TerminatorPhase,
+  type ThermalColumn,
+  type ThermalColumnKind,
+  type ThermalFeatureSource,
+  type ThermalSample,
+  type ThermalSourceKind,
+  type ThermalTuning,
+} from './thermals/types.ts';
 export {
   FLOAT_FEET_DEPTH_M,
   SIM_WATER_METRIC,

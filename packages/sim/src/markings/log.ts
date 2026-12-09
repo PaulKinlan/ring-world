@@ -187,7 +187,11 @@ export function validateMarkingPlacement(
     return 'out-of-reach';
   }
 
-  if (ctx.tick - ctx.lastPlaceTick < MARKING_PLACE_COOLDOWN_TICKS) {
+  if (
+    !Number.isFinite(ctx.tick) ||
+    Number.isNaN(ctx.lastPlaceTick) ||
+    ctx.tick - ctx.lastPlaceTick < MARKING_PLACE_COOLDOWN_TICKS
+  ) {
     return 'cooldown';
   }
 
@@ -285,8 +289,23 @@ export class RingMarkingLog {
     author: string = MARKING_AUTHOR_LOCAL,
     explicitId?: string,
   ): { marking: WorldMarkingRecord; op: WorldMarkingOp } {
+    if (!isValidStampId(stampId)) {
+      throw new RangeError('world-markings: invalid stampId');
+    }
+    if (!isValidPigmentId(pigment)) {
+      throw new RangeError('world-markings: invalid pigment');
+    }
+    if (!isFinitePos(pos)) {
+      throw new RangeError('world-markings: non-finite surface position');
+    }
+    if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
+      throw new RangeError('world-markings: non-positive or non-finite circumferenceM');
+    }
     const frame = validateOrthonormalFrame(normal, tangent);
     if (!frame) throw new RangeError('world-markings: non-orthonormal surface frame');
+    const safeRadiusM = Number.isFinite(radiusM)
+      ? Math.min(MARKING_MAX_RADIUS_M, Math.max(MARKING_MIN_RADIUS_M, radiusM))
+      : MARKING_DEFAULT_RADIUS_M;
     const safeSimS = Number.isFinite(simTimeS) ? simTimeS : 0;
     const safeAuthor = sanitizeAuthor(author);
     const seq = this.#nextSeq++;
@@ -302,7 +321,7 @@ export class RingMarkingLog {
       pos: normPos,
       normal: frame.normal,
       tangent: frame.tangent,
-      radiusM: Math.min(MARKING_MAX_RADIUS_M, Math.max(MARKING_MIN_RADIUS_M, radiusM)),
+      radiusM: safeRadiusM,
       stampId,
       pigment,
       sheltered: Boolean(sheltered),
@@ -375,10 +394,12 @@ export class RingMarkingLog {
       !Number.isFinite(spec.circumferenceM) ||
       !(maxDistM > 0) ||
       !Number.isFinite(maxDistM) ||
-      maxCount <= 0
+      !(maxCount > 0)
     ) {
       return [];
     }
+    const limit = Number.isFinite(maxCount) ? Math.floor(maxCount) : this.#records.size;
+    if (limit <= 0) return [];
     const C = spec.circumferenceM;
     const found: VisibleWorldMarking[] = [];
     for (const record of this.#records.values()) {
@@ -395,7 +416,7 @@ export class RingMarkingLog {
       (a, b) =>
         a.distM - b.distM || (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0),
     );
-    return found.length > maxCount ? found.slice(0, maxCount) : found;
+    return found.length > limit ? found.slice(0, limit) : found;
   }
 
   /** Exports a versioned, JSON-serialisable snapshot for private OPFS/IndexedDB persistence. */
@@ -577,7 +598,7 @@ export function replayMarkingOps(
   circumferenceM: number,
 ): RingMarkingLog {
   const log = new RingMarkingLog(ringKey);
-  const sorted = ops.slice().sort((a, b) => a.seq - b.seq);
+  const sorted = ops.slice().sort((a, b) => (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0));
   for (let i = 0; i < sorted.length; i++) {
     const op = sorted[i];
     if (!op) continue;

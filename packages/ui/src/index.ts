@@ -2,6 +2,22 @@
 // Public entry point. Other packages may import only from here.
 export { discoverPanels, type MountOptions, mountUi, UI_UPDATE_MS } from './mount.ts';
 export {
+  MAX_VISIBLE_ARTIFACT_MARKERS,
+  PHYSICAL_ARTIFACTS_ACTION_EVENT,
+  PHYSICAL_ARTIFACTS_EVENT,
+  PHYSICAL_ARTIFACTS_READY_EVENT,
+  type PhysicalArtifactsActionDetail,
+  type PhysicalArtifactsArrivalPreview,
+  type PhysicalArtifactsCounts,
+  type PhysicalArtifactsPanelDetail,
+  type PhysicalArtifactsStatus,
+  type UiArtifactItem,
+  type UiArtifactKind,
+  type UiBottleState,
+  type UiChimeMaterial,
+  type UiChimeScale,
+} from './panels/artifacts/types.ts';
+export {
   AUDIO_CAPTIONS_STORAGE_KEY,
   AUDIO_SOUNDSCAPE_CUE_EVENT,
   type AudioCaptionCue,
@@ -22,6 +38,31 @@ export {
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
 export {
+  MAX_PRESENCE_MARKERS,
+  SKY_ARCH_BEACONS_ACTION_EVENT,
+  SKY_ARCH_BEACONS_EVENT,
+  type SkyArchBeaconsActionDetail,
+  type SkyArchBeaconsPanelDetail,
+  type UiPresenceActivity,
+  type UiPresenceBeacon,
+  type UiPresenceDistanceFilter,
+  type UiPresenceVisibility,
+} from './panels/presence/types.ts';
+export {
+  buildSurveyCalloutPin,
+  resolveSurveyCalloutPos,
+} from './panels/survey-callouts/callout.ts';
+export {
+  type CalloutRenderMode,
+  MAX_SURVEY_CALLOUTS,
+  SURVEY_CALLOUTS_DATASET_KEY,
+  SURVEY_CALLOUTS_EVENT,
+  SURVEY_CALLOUTS_FLAG,
+  SURVEY_CALLOUTS_READY_EVENT,
+  type SurveyCalloutPin,
+  type SurveyCalloutsDetail,
+} from './panels/survey-callouts/types.ts';
+export {
   type FormattedLiftReadout,
   formatAloftSubline,
   formatLiftReadout,
@@ -35,6 +76,35 @@ export {
   type ThermalLiftPolarity,
   VARIOMETER_FULL_SCALE_MPS,
 } from './panels/thermals/types.ts';
+export {
+  clampUiMarkingRadiusM,
+  formatUiMarkingSummary,
+  isValidUiMarkingPigmentId,
+  isValidUiMarkingStampId,
+  normalizeUiMarkingRollDeg,
+  UI_MARKING_DEFAULT_RADIUS_M,
+  UI_MARKING_MAX_RADIUS_M,
+  UI_MARKING_MIN_RADIUS_M,
+  UI_MARKING_PIGMENT_IDS,
+  UI_MARKING_PIGMENTS,
+  UI_MARKING_ROLL_PRESETS,
+  UI_MARKING_STAMP_IDS,
+  UI_MARKING_STAMPS,
+  type UiMarkingPigmentId,
+  type UiMarkingPigmentMeta,
+  type UiMarkingRollDeg,
+  type UiMarkingStampGroup,
+  type UiMarkingStampId,
+  type UiMarkingStampMeta,
+  uiMarkingPigmentMeta,
+  uiMarkingStampMeta,
+  WORLD_MARKINGS_ACTION_EVENT,
+  WORLD_MARKINGS_EVENT,
+  type WorldMarkingsActionDetail,
+  type WorldMarkingsCounts,
+  type WorldMarkingsPanelDetail,
+  type WorldMarkingsStatusMessage,
+} from './panels/world-markings/types.ts';
 export {
   formatScrimAlpha,
   parseDatasetLuminance,
