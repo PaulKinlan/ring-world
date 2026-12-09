@@ -1,6 +1,11 @@
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
+  SYSTEM_SPACE_FLAG,
+  SYSTEM_SPACE_LAUNCH_DURATION_S,
+  SYSTEM_SPACE_RETURN_DURATION_S,
+} from '@arcward/sim';
+import {
   UNIVERSE_CHART_ACTION_EVENT,
   UNIVERSE_CHART_EVENT,
   UNIVERSE_CHART_READY_EVENT,
@@ -9,11 +14,10 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { attachSystemSpace, shouldIgnoreSystemSpaceHotkey } from './boot.ts';
 import {
-  SYSTEM_SPACE_FLAG,
-  SYSTEM_SPACE_LAUNCH_DURATION_S,
-  SYSTEM_SPACE_RETURN_DURATION_S,
+  attachSystemSpaceRenderBridge,
+  createSystemSpaceSender,
   type SystemSpaceRenderSnapshot,
-} from './mirror.ts';
+} from './render-bridge.ts';
 
 function fakeDoc(): {
   doc: Document;
@@ -24,7 +28,7 @@ function fakeDoc(): {
   const dispatched: Array<{ type: string; detail: unknown }> = [];
   const doc = {
     activeElement: null,
-    documentElement: { classList: { contains: () => false } },
+    documentElement: { classList: { contains: () => false }, dataset: {} },
     querySelector: () => null,
     addEventListener(type: string, fn: EventListener) {
       let set = listeners.get(type);
@@ -153,13 +157,11 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     expect(latestUi()?.mode).toBe('on-ring');
     expect(latestUi()?.rimSpinKms).toBeGreaterThan(6.5);
 
-    // Toggle open via Shift+U, verify ready replay.
     for (const fn of winListeners.get('keydown') ?? []) fn(keyEv());
     expect(ctrl.dialogOpen).toBe(true);
     doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_READY_EVENT));
     expect(latestUi()?.openDialog).toBe(true);
 
-    // Launch via UI action event -> rim-launch -> whole-ring-reveal.
     doc.dispatchEvent(
       new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail: { action: 'launch-rim-port' } }),
     );
@@ -172,8 +174,8 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     expect(ctrl.mode).toBe('whole-ring-reveal');
     expect(latestUi()?.speedKms).toBeGreaterThan(6.5);
     expect(renderSnaps[renderSnaps.length - 1]?.active).toBe(true);
+    expect(renderSnaps[renderSnaps.length - 1]?.gateAnglesRad?.length).toBeGreaterThan(0);
 
-    // Return dock sequence.
     doc.dispatchEvent(
       new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail: { action: 'return-rim-port' } }),
     );
@@ -183,7 +185,6 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     }
     expect(ctrl.mode).toBe('on-ring');
 
-    // Builders' Gate jump triggers updateRing cleanly.
     doc.dispatchEvent(
       new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, {
         detail: { action: 'jump-system', systemId: 'pale-span', method: 'gate' },
@@ -207,5 +208,46 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
 
     ctrl.stop();
     expect(latestUi()?.active).toBe(false);
+  });
+
+  it('forwards SystemSpaceRenderSnapshot and ring clears over dedicated MessagePort bridge', async () => {
+    const { spec } = ringSpecFromName('salt-reef', { ringClass: 'small' });
+    const { ringKey } = await import('@arcward/ringspec');
+    const rk = ringKey(spec);
+    const channel = new MessageChannel();
+    const scopeListeners = new Set<(ev: MessageEvent) => void>();
+    const hooks = attachSystemSpaceRenderBridge({
+      addEventListener(_t: string, fn: (ev: MessageEvent) => void) {
+        scopeListeners.add(fn);
+      },
+    } as unknown as Parameters<typeof attachSystemSpaceRenderBridge>[0]);
+    for (const fn of scopeListeners) {
+      fn({ data: { __arcwardSystemSpacePort: true, port: channel.port2 } } as MessageEvent);
+    }
+
+    const applied: Array<SystemSpaceRenderSnapshot | null> = [];
+    const reducedFlags: boolean[] = [];
+    const fakePass = {
+      name: 'system-space',
+      order: 335,
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      destroy: () => {},
+      setSystemState: (s: SystemSpaceRenderSnapshot | null) => applied.push(s),
+      setReducedMotion: (r: boolean) => reducedFlags.push(r),
+    };
+    hooks.onPasses?.([fakePass], spec);
+
+    const sender = createSystemSpaceSender(channel.port1);
+    sender.send(rk, { active: true, blendAlpha: 0.75, camStarPosM: [1, 2, 3] }, true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(applied.some((s) => s?.active === true && s.blendAlpha === 0.75)).toBe(true);
+    expect(reducedFlags).toContain(true);
+
+    sender.clear(rk);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(applied[applied.length - 1]).toBeNull();
+    sender.close();
   });
 });

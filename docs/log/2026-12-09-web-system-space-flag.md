@@ -3,7 +3,7 @@
 - **Tool / Model:** `[antigravity gemini-flash-next]`
 - **Issue:** `#1411`
 - **Branch:** `antigravity/feat-web-system-space-flag`
-- **Status:** Draft with isolated `mirror.ts` while upstream dependencies `#1406` (`sim-system-space`), `#1405` (`render-system-space`), and `#1400` (`ui-universe-chart`) clear 15m cutoffs (`~06:40Z–06:45Z`).
+- **Status:** Draft awaiting `#1405` v3 (`render-system-space`) to clear cutoff (`~07:02:10Z`) so the 2-line `workers/render.ts` bridge hook can be verified cleanly against live `SystemSpacePass` before flipping Ready. (`mirror.ts` deleted cleanly; `@arcward/sim` `#1397` and `@arcward/ui` `#1400` both wired directly.)
 
 ## What I Did
 
@@ -18,7 +18,7 @@
 
 - `pnpm biome check --write ...`: PASS (`0/0`)
 - `pnpm --filter @arcward/web typecheck`: PASS
-- `pnpm --filter @arcward/web exec vitest run --project node src/flags/system-space.test.ts src/system-space/boot.test.ts`: `2/2` files (`4/4` tests PASS, `measureBudget` `sampleNow = 0.93 us/call` `factor=1.00` vs `100 us` budget)
-- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/flags/system-space.browser.test.ts`: `1/1` PASS (`22 ms`, `1.27 s` total) against live `@arcward/ui` `mountUniverseChartPanel` (`ui-universe-chart` `#1400` merged on `main`)
+- `pnpm --filter @arcward/web exec vitest run --project node src/flags/system-space.test.ts src/system-space/boot.test.ts`: `2/2` files (`4/4` tests PASS, `measureBudget` `sampleNow = 0.99 us/call` `factor=1.00` vs `100 us` budget)
+- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/flags/system-space.browser.test.ts`: `1/1` PASS (`28 ms`, `1.69 s` total) against live `@arcward/sim` (`#1397`) + `@arcward/ui` (`#1400`)
 - `node tools/check/src/cli.ts`: PASS
-- `pnpm --filter @arcward/web build`: `621 modules` (`built in 497ms`)
+- `pnpm --filter @arcward/web build`: `635 modules` (`built in 578ms`)

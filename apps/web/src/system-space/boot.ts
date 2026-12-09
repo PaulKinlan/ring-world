@@ -1,16 +1,26 @@
 // Lazy `?flags=system-space` web controller (docs/tasks/web-system-space-flag.md, #1411).
-// Bridges rim-port spin launch, star-centered whole-ring reveal coordinates,
-// render-system-space (`camStarPosM`, `launchArcProgress`, `shadowPhaseRad`),
-// and ui-universe-chart (`UNIVERSE_CHART_*` events + Shift+U toggle).
+// Bridges live `@arcward/sim` (`sim-system-space`), `@arcward/render` (`SystemSpacePass` via
+// MessagePort `render-bridge.ts`), and `@arcward/ui` (`UNIVERSE_CHART_*` + `Shift+U` modal toggle).
 import {
-  deltaPosS,
+  floorMod,
   PROTOCOL_VERSION,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
   type WorldAddress,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import {
+  type NearestRimPortOut,
+  nearestRimPortInto,
+  type RimLaunchPort,
+  rimPortsForRing,
+  SYSTEM_SPACE_AU_M,
+  SYSTEM_SPACE_FLAG,
+  SYSTEM_SPACE_LAUNCH_DURATION_S,
+  SYSTEM_SPACE_RETURN_DURATION_S,
+} from '@arcward/sim';
 import {
   UNIVERSE_CHART_ACTION_EVENT,
   UNIVERSE_CHART_EVENT,
@@ -22,31 +32,27 @@ import {
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
-  type MirroredRimPort,
-  primaryRimPortsForRing,
-  SYSTEM_SPACE_AU_M,
-  SYSTEM_SPACE_FLAG,
-  SYSTEM_SPACE_LAUNCH_DURATION_S,
-  SYSTEM_SPACE_RENDER_EVENT,
-  SYSTEM_SPACE_RETURN_DURATION_S,
+  createSystemSpaceSender,
   type SystemSpaceRenderSnapshot,
-  smootherstep01,
-  starOrbitDistanceForRing,
-  starPosForRingCoordInto,
-} from './mirror.ts';
+  type SystemSpaceSender,
+} from './render-bridge.ts';
 import { DiscoveredUniverseStore, type UniverseStorage } from './store.ts';
 
 export { SYSTEM_SPACE_FLAG };
 
 /** Collision-free hotkey toggling the Universe Star Chart modal (`KeyU` belongs to sky-arch beacons). */
 export const SYSTEM_SPACE_TOGGLE_KEY = 'KeyU';
+export const SYSTEM_SPACE_RENDER_EVENT = 'arcward:system-space-render';
 export const SYSTEM_SPACE_POLL_MS = 100;
 export const SYSTEM_SPACE_STEP_S = 1 / 60;
+
+const TWO_PI = 2 * Math.PI;
 
 export interface AttachSystemSpaceOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly storage?: UniverseStorage | null;
+  readonly renderPort?: MessagePort | null;
   readonly pollMs?: number;
   readonly nowMs?: () => number;
   readonly onRenderSnapshot?: (snapshot: SystemSpaceRenderSnapshot) => void;
@@ -62,6 +68,59 @@ export interface SystemSpaceController {
   sampleNow(): UniverseChartPanelDetail | null;
   stepFlight(dtS: number): UniverseChartPanelDetail | null;
   stop(): void;
+}
+
+function starOrbitDistanceForRing(ring: RingSpec): number {
+  if (ring.light.kind === 'squares') return ring.radiusM;
+  const lum =
+    Number.isFinite(ring.star.luminositySun) && ring.star.luminositySun > 0
+      ? ring.star.luminositySun
+      : 1;
+  return Math.sqrt(lum) * SYSTEM_SPACE_AU_M;
+}
+
+function computeStarPosInto(
+  ring: RingSpec,
+  pos: Readonly<RingPos>,
+  clockTimeS: number,
+  outPos: [number, number, number],
+): number {
+  const rotS = Number.isFinite(ring.rotationS) && ring.rotationS > 0 ? ring.rotationS : 1;
+  const ringPhaseRad = floorMod((clockTimeS / rotS) * TWO_PI, TWO_PI);
+  const circ = ring.circumferenceM > 0 ? ring.circumferenceM : 1;
+  const absS = pos.ts0 * TILE_BASE_M + pos.s;
+  const theta = ringPhaseRad + (absS / circ) * TWO_PI;
+  const rLocal = Math.max(1, ring.radiusM - pos.h);
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+
+  if (ring.light.kind === 'squares') {
+    outPos[0] = rLocal * c;
+    outPos[1] = pos.u;
+    outPos[2] = rLocal * s;
+  } else {
+    const orbitDist = starOrbitDistanceForRing(ring);
+    const orbitPhase =
+      ring.light.kind === 'orbital' ? ring.light.orbit.phase : ring.light.artificial.phase;
+    const tilt = ring.light.kind === 'orbital' ? ring.light.orbit.tiltRad : 0.25;
+    const ct = Math.cos(tilt);
+    const st = Math.sin(tilt);
+    outPos[0] = orbitDist * Math.cos(orbitPhase) + rLocal * c;
+    outPos[1] = pos.u * ct - rLocal * s * st;
+    outPos[2] = orbitDist * Math.sin(orbitPhase) + pos.u * st + rLocal * s * ct;
+  }
+
+  return ring.light.kind === 'squares'
+    ? floorMod(
+        ring.light.plates.phase + (clockTimeS / Math.max(1, ring.light.plates.periodS)) * TWO_PI,
+        TWO_PI,
+      )
+    : 0;
+}
+
+function smootherstep01(t: number): number {
+  const x = t <= 0 ? 0 : Math.min(t, 1);
+  return x * x * x * (x * (x * 6 - 15) + 10);
 }
 
 /**
@@ -107,17 +166,21 @@ export function attachSystemSpace(
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const nowMs = opts.nowMs ?? (() => Date.now());
+  const renderSender: SystemSpaceSender | null = opts.renderPort
+    ? createSystemSpaceSender(opts.renderPort)
+    : null;
   const store = new DiscoveredUniverseStore(
     opts.storage !== undefined ? opts.storage : defaultStorage(),
   );
 
   let activeSpec: RingSpec | undefined = app.spec;
+  let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
   let stopped = false;
   let dialogOpen = false;
   let mode: UniverseFlightMode = 'on-ring';
   let phaseElapsedS = 0;
-  let activePort: MirroredRimPort | null = null;
-  let ports: readonly MirroredRimPort[] = activeSpec ? primaryRimPortsForRing(activeSpec) : [];
+  let activePort: RimLaunchPort | null = null;
+  let ports: readonly RimLaunchPort[] = activeSpec ? rimPortsForRing(activeSpec) : [];
   let statusMessage = 'Ready at rim gate';
   let currentSimTimeS = 0;
   let rafId = 0;
@@ -128,6 +191,7 @@ export function attachSystemSpace(
   }
 
   const camStarPosM: [number, number, number] = [0, 0, 0];
+  const nearestOut: NearestRimPortOut = { port: null, distM: Number.POSITIVE_INFINITY };
   let shadowPhaseRad = 0;
   let launchArcProgress = 0;
   let blendAlpha = 0;
@@ -143,24 +207,23 @@ export function attachSystemSpace(
     return { pos: { ts0: 0, s: 0, u: 0, h: 10 }, timeS: currentSimTimeS };
   }
 
+  function isReducedMotion(): boolean {
+    try {
+      if (doc?.documentElement?.dataset?.awReducedMotion === 'true') return true;
+      return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    } catch {
+      return false;
+    }
+  }
+
   function emitUi(openDialogOverride?: boolean): UniverseChartPanelDetail | null {
     if (stopped || !activeSpec) return null;
     const { pos, timeS } = readPose();
-    shadowPhaseRad = starPosForRingCoordInto(activeSpec, pos, timeS, camStarPosM);
+    shadowPhaseRad = computeStarPosInto(activeSpec, pos, timeS, camStarPosM);
 
-    // Nearest rim port & gate check.
-    let nearest: MirroredRimPort | null = null;
-    let nearestDistM = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < ports.length; i++) {
-      const p = ports[i];
-      if (!p) continue;
-      const ds = deltaPosS(pos, p.pos, activeSpec.circumferenceM);
-      const d = Math.hypot(ds, pos.u - p.pos.u, pos.h - p.pos.h);
-      if (d < nearestDistM) {
-        nearestDistM = d;
-        nearest = p;
-      }
-    }
+    nearestRimPortInto(activeSpec, pos, nearestOut);
+    const nearest = nearestOut.port;
+    const nearestDistM = nearestOut.distM;
 
     const starOrbitM = starOrbitDistanceForRing(activeSpec);
     const rimSpinKms = Math.round((activeSpec.spinMps / 1_000) * 10) / 10;
@@ -170,15 +233,23 @@ export function attachSystemSpace(
       Boolean(nearest?.hasBuildersGate) &&
       (mode !== 'on-ring' || nearestDistM <= 50_000 || activeSpec.condition === 'pristine');
 
+    const gateAngles: number[] = [];
+    for (let i = 0; i < ports.length && gateAngles.length < 4; i++) {
+      const p = ports[i];
+      if (p?.hasBuildersGate) gateAngles.push(p.sNorm * TWO_PI);
+    }
+
     const renderSnap: SystemSpaceRenderSnapshot = {
       active: mode !== 'on-ring',
       blendAlpha,
       camStarPosM: [camStarPosM[0], camStarPosM[1], camStarPosM[2]],
       ringPos: pos,
       launchArcProgress,
+      gateAnglesRad: gateAngles,
       shadowPhaseRad,
     };
     opts.onRenderSnapshot?.(renderSnap);
+    renderSender?.send(activeRingKey, renderSnap, isReducedMotion());
     doc?.dispatchEvent(new CustomEvent(SYSTEM_SPACE_RENDER_EVENT, { detail: renderSnap }));
 
     const detail: UniverseChartPanelDetail = {
@@ -359,7 +430,8 @@ export function attachSystemSpace(
       app.updateRing(nextUpdate);
     } else {
       activeSpec = generated.spec;
-      ports = primaryRimPortsForRing(activeSpec);
+      activeRingKey = ringKey(activeSpec);
+      ports = rimPortsForRing(activeSpec);
       mode = 'on-ring';
       blendAlpha = 0;
       launchArcProgress = 0;
@@ -405,12 +477,14 @@ export function attachSystemSpace(
     if (stopped) return;
     stopLoop();
     activeSpec = next.spec;
-    ports = primaryRimPortsForRing(activeSpec);
+    activeRingKey = ringKey(activeSpec);
+    ports = rimPortsForRing(activeSpec);
     store.registerRing(activeSpec);
     mode = 'on-ring';
     phaseElapsedS = 0;
     blendAlpha = 0;
     launchArcProgress = 0;
+    renderSender?.clear(activeRingKey);
     statusMessage = `Arrived at ${activeSpec.name}`;
     emitUi();
   });
@@ -456,6 +530,8 @@ export function attachSystemSpace(
       win?.removeEventListener('keydown', onKeyDown);
       doc?.removeEventListener(UNIVERSE_CHART_READY_EVENT, onReady);
       doc?.removeEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction);
+      renderSender?.clear(activeRingKey);
+      renderSender?.close();
       doc?.dispatchEvent(
         new CustomEvent(UNIVERSE_CHART_EVENT, {
           detail: { active: false },

@@ -8,7 +8,7 @@ owns:
   - docs/tasks/web-system-space-flag.md
   - apps/web/src/flags/system-space*
   - apps/web/src/system-space/**
-depends_on: [sim-core]
+depends_on: [sim-system-space, ui-universe-chart]
 critical_path: false
 size: M
 design:

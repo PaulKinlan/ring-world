@@ -2,6 +2,11 @@ import type { MainToSim, RingPos } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
+  SYSTEM_SPACE_FLAG,
+  SYSTEM_SPACE_LAUNCH_DURATION_S,
+  SYSTEM_SPACE_RETURN_DURATION_S,
+} from '@arcward/sim';
+import {
   mountUniverseChartPanel,
   UNIVERSE_CHART_ACTION_EVENT,
   UNIVERSE_CHART_READY_EVENT,
@@ -10,11 +15,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import { attachSystemSpace, type SystemSpaceController } from '../system-space/boot.ts';
-import {
-  SYSTEM_SPACE_FLAG,
-  SYSTEM_SPACE_LAUNCH_DURATION_S,
-  SYSTEM_SPACE_RETURN_DURATION_S,
-} from '../system-space/mirror.ts';
 
 let ctrl: SystemSpaceController | null = null;
 let panelHandle: UniverseChartPanelHandle | null = null;
