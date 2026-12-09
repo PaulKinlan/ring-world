@@ -499,8 +499,12 @@ export function evaluateThermalField(
     return out;
   }
 
-  // 1. Terminator thermal contribution.
-  const absSM = floorMod(pos.ts0 * TILE_BASE_M + pos.s, C);
+  // 1. Terminator thermal contribution (wrap tile index modulo ring tiles ahead of float64 product).
+  const tilesPerRing = C / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
+  const rawAbsS = wrappedTs0 * TILE_BASE_M + pos.s;
+  const absSM = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, C) : 0;
   evaluateTerminatorThermal(spec, absSM, pos.u, pos.h, aglM, timeS, repairedMask, out, tuning);
 
   // 2. Columnar thermal contributions (exact float64 deltaPosS across s = 0).
@@ -520,9 +524,13 @@ export function evaluateThermalField(
       const col = columns[i] as ThermalColumn;
       if (
         !isFiniteRingPos(col.pos) ||
+        !Number.isFinite(col.radiusM) ||
         !(col.radiusM > 0) ||
+        !Number.isFinite(col.heightM) ||
         !(col.heightM > 0) ||
+        !Number.isFinite(col.peakLiftMps) ||
         !(col.peakLiftMps > 0) ||
+        !Number.isFinite(col.conditionScale) ||
         !(col.conditionScale > 0)
       ) {
         continue;
@@ -535,7 +543,7 @@ export function evaluateThermalField(
       const du = pos.u - col.pos.u;
       const distSq = ds * ds + du * du;
       const maxR2 = 4 * col.radiusM * col.radiusM;
-      if (distSq >= maxR2) continue;
+      if (!(distSq < maxR2)) continue;
 
       const uR = 1 - distSq / maxR2;
       const radial = uR * uR * uR;

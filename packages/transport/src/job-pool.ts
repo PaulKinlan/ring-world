@@ -198,6 +198,7 @@ export class JobPool<Job, Result> {
   }
 
   #pump(): void {
+    if (this.#closed) return;
     const inFlight = this.#inFlight;
     while (this.#queue.size > 0) {
       let w = -1;
@@ -231,6 +232,7 @@ export class JobPool<Job, Result> {
   }
 
   #onMessage(worker: number, data: unknown): void {
+    if (this.#closed) return;
     const m = data as FromWorker | null;
     if (import.meta.env.DEV) {
       if (typeof m !== 'object' || m === null || m.v !== PROTOCOL_VERSION) {
@@ -334,28 +336,34 @@ export function serveJobs<Job, Result>(
       } catch (e) {
         if (!stopped)
           safePost({ v: PROTOCOL_VERSION, type: 'jobFailed', job, error: errorText(e) });
+      } finally {
+        running = false;
       }
-      running = false;
     }
     if (!stopped && head < queue.length) schedule();
   };
   tick.port1.onmessage = () => void next();
   const unlisten = listen(port, (ev) => {
+    if (stopped) return;
     const m = ev.data as { v?: unknown; type?: unknown; job?: unknown; payload?: unknown };
     if (import.meta.env.DEV && (typeof m !== 'object' || m === null || m.v !== PROTOCOL_VERSION)) {
       console.error('[transport] serveJobs: message without v: 1', m);
       return;
     }
-    if (m?.type === 'job' && typeof m.job === 'number') {
-      queue.push({ job: m.job, payload: m.payload as Job });
-      schedule();
-    } else if (m?.type === 'cancel' && typeof m.job === 'number') {
-      // Only remember cancels for jobs still waiting here; the rest already ran.
-      for (let i = head; i < queue.length; i++)
-        if (queue[i]?.job === m.job) {
-          cancelled.add(m.job);
-          break;
-        }
+    if (m?.type === 'job') {
+      if (typeof m.job === 'number' && Number.isSafeInteger(m.job)) {
+        queue.push({ job: m.job, payload: m.payload as Job });
+        schedule();
+      }
+    } else if (m?.type === 'cancel') {
+      if (typeof m.job === 'number' && Number.isSafeInteger(m.job)) {
+        // Only remember cancels for jobs still waiting here; the rest already ran.
+        for (let i = head; i < queue.length; i++)
+          if (queue[i]?.job === m.job) {
+            cancelled.add(m.job);
+            break;
+          }
+      }
     } else opts.onMessage?.(m);
   });
   return () => {

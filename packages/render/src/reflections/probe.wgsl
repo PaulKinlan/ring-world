@@ -85,7 +85,8 @@ fn evalBeyondSky(dir: vec3<f32>, sunDir: vec3<f32>, starCol: vec3<f32>, tint: ve
   let mu16 = mu8 * mu8;
   let sunVis = clamp(pp.reserved.y, 0.0, 1.0);
   let skyScale = max(skyLight, 0.05) * sunVis;
-  beyond += starCol * (pow(mu, 180.0) * 4.5 + mu16 * 0.25) * skyScale;
+  let sunCorona = select(0.0, pow(max(mu, 1e-6), 180.0), mu > 1e-6);
+  beyond += starCol * (sunCorona * 4.5 + mu16 * 0.25) * skyScale;
   if (sunCos > pp.sunDir.w) {
     beyond += starCol * max(skyLight, 0.1) * 14.0 * sunVis;
   }
@@ -100,7 +101,9 @@ fn evalBeyondSky(dir: vec3<f32>, sunDir: vec3<f32>, starCol: vec3<f32>, tint: ve
     if (s > 0.002 && abs(uHit) <= halfW) {
       let hitX = s * dir.x;
       let hitZRelAxis = s * dir.z - (1.0 - eps);
-      let theta = atan2(hitX, -hitZRelAxis);
+      let hitLen2 = hitX * hitX + hitZRelAxis * hitZRelAxis;
+      let hitValid = hitLen2 > 1e-12;
+      let theta = select(0.0, atan2(hitX, select(1.0, -hitZRelAxis, hitValid)), hitValid);
       let uFrac = uHit / max(halfW, 1e-7);
       let pat = probeNoise(vec2<f32>(theta * 14.0 + pp.groundSeed.w, uFrac * 3.5)) * 0.65
         + probeNoise(vec2<f32>(theta * 34.0, uFrac * 9.0 + 2.3)) * 0.35;
@@ -111,7 +114,12 @@ fn evalBeyondSky(dir: vec3<f32>, sunDir: vec3<f32>, starCol: vec3<f32>, tint: ve
       let cloudW = smoothstep(0.54, 0.8, cloudP) * 0.65;
       let surfAlbedo = mix(mix(oceanCol, landCol, isLand), vec3<f32>(0.86, 0.88, 0.92), cloudW);
 
-      let inwardN = normalize(vec3<f32>(-hitX, 0.0, -hitZRelAxis));
+      let inwardRaw = vec3<f32>(-hitX, 0.0, -hitZRelAxis);
+      let inwardN = select(
+        vec3<f32>(0.0, 0.0, 1.0),
+        inwardRaw * inverseSqrt(max(hitLen2, 1e-12)),
+        hitValid,
+      );
       let farCos = max(dot(-dir, inwardN), 0.03);
       let farLit = max(max(dot(inwardN, sunDir), 0.0) * 0.85 + 0.25, 0.15) * max(skyLight, 0.32);
       let tau2 = min(verticalTau / farCos, 16.0);
@@ -137,8 +145,9 @@ fn evalBeyondSky(dir: vec3<f32>, sunDir: vec3<f32>, starCol: vec3<f32>, tint: ve
 
 @compute @workgroup_size(8, 8, 1)
 fn csBakeProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let size = u32(pp.tintSize.w);
-  if (gid.x >= size || gid.y >= size) {
+  let texDims = textureDimensions(dstMip);
+  let size = min(u32(max(pp.tintSize.w, 0.0)), min(texDims.x, texDims.y));
+  if (size == 0u || gid.x >= size || gid.y >= size) {
     return;
   }
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / f32(size);
@@ -183,8 +192,9 @@ fn csBakeProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(8, 8, 1)
 fn csPrefilterProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dstSize = u32(pp.mipInfo.x);
-  if (gid.x >= dstSize || gid.y >= dstSize) {
+  let texDims = textureDimensions(dstMip);
+  let dstSize = min(u32(max(pp.mipInfo.x, 0.0)), min(texDims.x, texDims.y));
+  if (dstSize == 0u || gid.x >= dstSize || gid.y >= dstSize) {
     return;
   }
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / f32(dstSize);

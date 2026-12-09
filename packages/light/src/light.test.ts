@@ -486,6 +486,56 @@ describe('CPU vs WGSL mirror agreement (1,000+ sample points)', () => {
     }
     expect(braces).toBe(0);
     expect(parens).toBe(0);
+
+    // WGSL UB guards (#1745): smoothstep low < high, idx < 32u shift bound, non-negative u32, and safe track-sun normalize.
+    expect(lightWgsl).toContain('let alpha = max(header.y, 1e-6);');
+    expect(lightWgsl).toContain('let twilightHalf = max(p2.z, 1e-6);');
+    expect(lightWgsl).toContain('let twilightHi = max(p2.y, twilightLo + 1e-6);');
+    expect(lightWgsl).toContain('if (idx < 32u)');
+    expect(lightWgsl).toContain('let segCount = max(u32(max(round(segCountF), 1.0)), 1u);');
+    expect(lightWgsl).toContain('v * inverseSqrt(max(vLen2, 1e-12))');
+    expect(lightWgsl).not.toContain('normalize(vec3<f32>(vx, vy, vz))');
+  });
+
+  it('keeps zeroed light uniforms, track-sun q=1 singularity, and segCount > 32 finite in sampleLightMirror (#1745)', () => {
+    const out = createLightSample();
+
+    // 1. Zeroed FrameUniforms.light for squares (kind=0) and orbital (kind=1) must never produce NaN.
+    for (const kind of [LIGHT_KIND_SQUARES, LIGHT_KIND_ORBITAL, LIGHT_KIND_ARTIFICIAL]) {
+      const zeroBuf = new Float32Array(LIGHT_BLOCK_FLOATS);
+      zeroBuf[0] = kind;
+      sampleLightMirror(zeroBuf, 0.25, 0, out);
+      expect(out.sunDirLocal.every(Number.isFinite)).toBe(true);
+      expect(Number.isFinite(out.sunVisible)).toBe(true);
+      expect(Number.isFinite(out.skyLight)).toBe(true);
+    }
+
+    // 2. Track-sun singularity (q=1, delta=0, uNorm=0 -> vx=vy=vz=0) falls back cleanly to [0, 0, 1].
+    const singBuf = new Float32Array(LIGHT_BLOCK_FLOATS);
+    singBuf[0] = LIGHT_KIND_ARTIFICIAL;
+    singBuf[4] = 1; // track-sun
+    singBuf[5] = 0.5; // dayPhase -> delta = 0 at sNorm = 0
+    singBuf[7] = 1; // q = 1
+    singBuf[8] = 1; // globalFlicker
+    singBuf[9] = 40; // segCount > 32
+    singBuf[10] = 1; // deadMask bit 0 only (segment 32 must NOT wrap onto bit 0!)
+    singBuf[12] = 0.5; // dimGain
+    sampleLightMirror(singBuf, 0, 0, out);
+    expect(out.sunDirLocal).toEqual([0, 0, 1]);
+    expect(Number.isFinite(out.sunVisible)).toBe(true);
+    expect(Number.isFinite(out.skyLight)).toBe(true);
+
+    // 3. Axis-line segment 32 (with segCount=40 and deadMask=1) must stay healthy (idx >= 32 does not shift-wrap).
+    const segBuf = new Float32Array(LIGHT_BLOCK_FLOATS);
+    segBuf[0] = LIGHT_KIND_ARTIFICIAL;
+    segBuf[4] = 0; // axis-line
+    segBuf[5] = 0.5; // noon
+    segBuf[8] = 1; // globalFlicker
+    segBuf[9] = 40; // segCount
+    segBuf[10] = 1; // bit 0 dead only
+    segBuf[12] = 0.5;
+    sampleLightMirror(segBuf, 32.5 / 40, 0, out);
+    expect(out.sunVisible).toBeCloseTo(1, 5);
   });
 });
 

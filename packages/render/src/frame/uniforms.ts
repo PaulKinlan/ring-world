@@ -170,7 +170,7 @@ export class FrameUniformWriter {
     const jy = finiteOr(i.jitterY, 0);
     const ring = i.ring;
     const rawExposure = finiteOr(i.exposure, 1);
-    const exposure = rawExposure > 0 ? rawExposure : 1;
+    const exposure = rawExposure > 0 ? Math.min(rawExposure, 65504) : 1;
     const camTs0 = finiteOr(i.view.ts0, 0);
     const camS = finiteOr(i.view.s, 0);
     const camU = finiteOr(i.view.u, 0);
@@ -193,7 +193,9 @@ export class FrameUniformWriter {
     let dz = 0;
     let jumped = false;
     if (this.#hasPrev && !ringChanged && !i.resetHistory) {
-      dx = ring
+      const validCirc =
+        ring !== null && Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0;
+      dx = validCirc
         ? deltaAlong(this.#prevTs0, this.#prevS, camTs0, camS, ring.circumferenceM)
         : (camTs0 - this.#prevTs0) * TILE_BASE_M + (camS - this.#prevS);
       dy = camU - this.#prevU;
@@ -215,7 +217,9 @@ export class FrameUniformWriter {
         dy,
         dz,
         this.prevViewProj,
-        ring ? Math.max(1000, ring.radiusM) : Number.POSITIVE_INFINITY,
+        ring && Number.isFinite(ring.radiusM) && ring.radiusM > 0
+          ? Math.max(1000, ring.radiusM)
+          : Number.POSITIVE_INFINITY,
         camH,
       );
       v.jitter[2] = this.#prevJitterX;
@@ -245,11 +249,12 @@ export class FrameUniformWriter {
     v.outputSize[3] = 1 / oh;
 
     if (ring) {
-      v.ring[0] = ring.radiusM;
-      v.ring[1] = ring.widthM;
-      v.ring[2] = ring.rimWallHeightM;
-      v.ring[3] = ring.gravityG;
-      const f = ringFraction(camTs0, camS, ring.circumferenceM);
+      v.ring[0] = finiteOr(ring.radiusM, 0);
+      v.ring[1] = finiteOr(ring.widthM, 0);
+      v.ring[2] = finiteOr(ring.rimWallHeightM, 0);
+      v.ring[3] = finiteOr(ring.gravityG, 0);
+      const validCirc = Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0;
+      const f = validCirc ? ringFraction(camTs0, camS, ring.circumferenceM) : 0;
       v.cameraRing[0] = f * 2 * Math.PI;
       v.cameraRing[1] = camU;
       v.cameraRing[2] = camH;
@@ -264,9 +269,20 @@ export class FrameUniformWriter {
         this.artificialRepairs,
       );
     } else {
+      v.ring[0] = 0;
+      v.ring[1] = 0;
+      v.ring[2] = 0;
+      v.ring[3] = 0;
+      v.cameraRing[0] = 0;
+      v.cameraRing[1] = camU;
+      v.cameraRing[2] = camH;
+      v.cameraRing[3] = 0;
+      this.#light.fill(0);
       v.time[0] = finiteOr(i.view.timeS, 0);
+      v.time[1] = 0.5;
     }
-    v.time[2] = Math.trunc(finiteOr(i.frameIndex, 0)) % 16777216; // stays exact in float32
+    const frameIdx = Math.trunc(finiteOr(i.frameIndex, 0));
+    v.time[2] = ((frameIdx % 16777216) + 16777216) % 16777216; // stays exact and non-negative in float32
     v.time[3] = exposure;
 
     v.exposure[0] = exposure;

@@ -574,4 +574,75 @@ describe('M1.5 pass order and frame hooks', () => {
     expect(records.slice(beforeReensure).some((r) => r.label === 'hifi.depthCopy')).toBe(false);
     targets.destroy();
   });
+
+  it('recreates HifiTargets and SceneTargets when GPUDevice changes at identical dimensions and isolates destroy() throws (#1693)', () => {
+    const dev1 = makeFakeDevice();
+    const dev2 = makeFakeDevice();
+    const targets = new HifiTargets();
+    targets.frame.requestDepthCopy();
+    expect(targets.ensure(dev1.device, 'hero', 1280, 720, 1920, 1080)).toBe(10);
+    const oldNormal = targets.frame.textures.normalRoughness;
+    const oldHistory = targets.frame.textures.history;
+    const oldDepthCopy = targets.frame.depthCopyTexture;
+
+    // Make the first texture on dev1 throw during destroy() to verify isolation.
+    const firstTex = targets.frame.textures.normalRoughness;
+    if (firstTex) {
+      firstTex.destroy = () => {
+        throw new Error('simulated lost-device destroy error');
+      };
+    }
+
+    // Switching to dev2 at the exact same dimensions must recreate all 10 textures (including depthCopy).
+    expect(targets.ensure(dev2.device, 'hero', 1280, 720, 1920, 1080)).toBe(10);
+    expect(targets.frame.textures.normalRoughness).not.toBe(oldNormal);
+    expect(targets.frame.textures.history).not.toBe(oldHistory);
+    expect(targets.frame.depthCopyTexture).not.toBe(oldDepthCopy);
+    // All remaining dev1 textures (except the throwing stub) were still destroyed cleanly.
+    expect(
+      dev1.records.filter((r) => r.label !== 'hifi.normalRoughness').every((r) => r.destroyed),
+    ).toBe(true);
+    expect(dev2.records).toHaveLength(10);
+    expect(dev2.records.every((r) => !r.destroyed)).toBe(true);
+    targets.destroy();
+    expect(dev2.records.every((r) => r.destroyed)).toBe(true);
+
+    // computeRenderTargetsBytes sanitizes non-finite/sub-1 dimensions cleanly.
+    const bytes = computeRenderTargetsBytes('hero', Number.NaN, 0, -5, Number.POSITIVE_INFINITY);
+    for (const v of Object.values(bytes)) {
+      expect(Number.isFinite(v)).toBe(true);
+      expect(v).toBeGreaterThan(0);
+    }
+
+    // SceneTargets also recreates when GPUDevice changes at identical dimensions and isolates destroy() throws.
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_SRC: 0x01,
+      COPY_DST: 0x02,
+      TEXTURE_BINDING: 0x04,
+      STORAGE_BINDING: 0x08,
+      RENDER_ATTACHMENT: 0x10,
+    });
+    try {
+      const sDev1 = makeFakeDevice();
+      const sDev2 = makeFakeDevice();
+      const scene = new SceneTargets();
+      expect(scene.ensure(sDev1.device as unknown as GPUDevice, 800, 600)).toBe(true);
+      const oldColor = scene.color;
+      const oldDepth = scene.depth;
+      if (oldColor) {
+        oldColor.destroy = () => {
+          throw new Error('simulated lost-device color destroy error');
+        };
+      }
+      expect(scene.ensure(sDev2.device as unknown as GPUDevice, 800, 600)).toBe(true);
+      expect(scene.color).not.toBe(oldColor);
+      expect(scene.depth).not.toBe(oldDepth);
+      expect(sDev1.records.find((r) => r.label === 'scene depth')?.destroyed).toBe(true);
+      expect(sDev2.records).toHaveLength(2);
+      scene.destroy();
+      expect(sDev2.records.every((r) => r.destroyed)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

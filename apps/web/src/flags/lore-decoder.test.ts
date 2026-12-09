@@ -1,7 +1,7 @@
-// Tests for lazy `?flags=lore-decoder` registration (docs/tasks/web-lore-decoder-flag.md, #1353).
+// Tests for lazy `?flags=lore-decoder` registration & render port handoff (#1353, #1801).
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import type { App } from '../app.ts';
+import type { App, AppOptions } from '../app.ts';
 import loreDecoderFlag, { LORE_DECODER_FLAG } from './lore-decoder.ts';
 
 function fakeApp(spec = ringSpecFromName('amber-reach').spec): App {
@@ -46,5 +46,32 @@ describe('flags/lore-decoder (#1353)', () => {
     await new Promise((r) => setTimeout(r, 40));
     cleanup?.();
     cleanup?.();
+  });
+
+  it('transfers a private render MessagePort in configure() and cleans up cleanly', async () => {
+    const posted: Array<{ msg: unknown; transfers: unknown }> = [];
+    const boot = {
+      workers: (kind: string) =>
+        ({
+          postMessage: (msg: unknown, transfers: unknown) => {
+            if (kind === 'render') posted.push({ msg, transfers });
+          },
+        }) as unknown as Worker,
+    } as unknown as AppOptions;
+
+    const offConfigure = loreDecoderFlag.configure?.(boot);
+    const renderWorker = boot.workers?.('render', 0);
+    expect(renderWorker).toBeDefined();
+    boot.workers?.('sim', 0);
+    expect(posted).toHaveLength(1);
+    expect(
+      (posted[0]?.msg as Record<string, unknown> | undefined)?.__arcwardLoreInscriptionsPort,
+    ).toBe(true);
+
+    const stop = loreDecoderFlag.apply?.(fakeApp());
+    expect(typeof stop).toBe('function');
+    await new Promise((r) => setTimeout(r, 40));
+    stop?.();
+    offConfigure?.();
   });
 });

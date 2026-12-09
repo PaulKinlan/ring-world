@@ -359,7 +359,8 @@ fn cloudErode(density: f32, detail: f32, hf: f32) -> f32 {
 
 fn cloudHeightAboveFloor(px: f32, pz: f32, h0: f32, R: f32) -> f32 {
   let a = R - h0 - pz;
-  return h0 + pz - (px * px) / (sqrt(px * px + a * a) + a);
+  let denom = max(sqrt(px * px + a * a) + a, 1e-6);
+  return h0 + pz - (px * px) / denom;
 }
 
 // Returns vec3(hitFlag, t0, t1) where ray is strictly above the shell constant cOverR.
@@ -379,7 +380,9 @@ fn cloudAboveLevel(dx: f32, dz: f32, cOverR: f32, rc: f32, h0Above: bool, R: f32
   let sd = sqrt(disc);
   let q = select(b - sd, b + sd, b >= 0.0);
   let r0 = (q / a) * R;
-  let r1 = select(0.0, (cOverR / q) * R, q != 0.0);
+  let hasQ = abs(q) > 1e-12;
+  let safeQ = select(1.0, q, hasQ);
+  let r1 = select(0.0, (cOverR / safeQ) * R, hasQ);
   let lo = min(r0, r1);
   let hi = max(r0, r1);
   if (hi <= 0.0) {

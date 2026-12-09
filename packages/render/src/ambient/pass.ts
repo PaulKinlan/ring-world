@@ -88,12 +88,11 @@ struct PackR8Params {
 @group(0) @binding(1) var packedAoTex: texture_2d<u32>;
 @group(0) @binding(2) var<storage, read_write> r8Out: array<u32>;
 
-fn packAoByte(x: u32, y: u32) -> u32 {
+fn loadAoScalar(x: u32, y: i32) -> f32 {
   if (x >= p.halfW) {
-    return 0u;
+    return 0.0;
   }
-  let ao = unpack2x16float(textureLoad(packedAoTex, vec2<i32>(i32(x), i32(y)), 0).r).x;
-  return u32(round(clamp(ao, 0.0, 1.0) * 255.0));
+  return unpack2x16float(textureLoad(packedAoTex, vec2<i32>(i32(x), y), 0).r).x;
 }
 
 @compute @workgroup_size(8, 8)
@@ -102,11 +101,14 @@ fn csPackR8(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (x0 >= p.halfW || gid.y >= p.halfH) {
     return;
   }
-  let b0 = packAoByte(x0, gid.y);
-  let b1 = packAoByte(x0 + 1u, gid.y);
-  let b2 = packAoByte(x0 + 2u, gid.y);
-  let b3 = packAoByte(x0 + 3u, gid.y);
-  r8Out[gid.y * p.u32PerRow + gid.x] = b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
+  let y = i32(gid.y);
+  let aoVec = vec4<f32>(
+    loadAoScalar(x0, y),
+    loadAoScalar(x0 + 1u, y),
+    loadAoScalar(x0 + 2u, y),
+    loadAoScalar(x0 + 3u, y),
+  );
+  r8Out[gid.y * p.u32PerRow + gid.x] = pack4x8unorm(aoVec);
 }
 `;
 
@@ -655,6 +657,13 @@ export class AmbientPass implements RenderPass {
       1,
       Math.min(16, Math.floor(safeCfg(cfg.stepsPerSide, DEFAULT_GTAO_CONFIG.stepsPerSide))),
     );
+    const radiusM = Math.max(0.05, safeCfg(cfg.radiusM, DEFAULT_GTAO_CONFIG.radiusM));
+    const falloffRatio = Math.max(
+      0,
+      Math.min(0.95, safeCfg(cfg.falloffStartRatio, DEFAULT_GTAO_CONFIG.falloffStartRatio)),
+    );
+    const biasRad = Math.max(0, safeCfg(cfg.horizonBiasRad, DEFAULT_GTAO_CONFIG.horizonBiasRad));
+    const startM = radiusM * falloffRatio;
 
     // Matches camera.ts basis (right = (-sin yaw, cos yaw, 0), forward = (cp*cy, cp*sy, sp)).
     f32[0] = -sy;
@@ -672,13 +681,10 @@ export class AmbientPass implements RenderPass {
     f32[10] = sp;
     f32[11] = f;
 
-    f32[12] = Math.max(0.05, safeCfg(cfg.radiusM, DEFAULT_GTAO_CONFIG.radiusM));
-    f32[13] = Math.max(
-      0,
-      Math.min(0.95, safeCfg(cfg.falloffStartRatio, DEFAULT_GTAO_CONFIG.falloffStartRatio)),
-    );
+    f32[12] = radiusM;
+    f32[13] = falloffRatio;
     f32[14] = Math.max(1, safeCfg(cfg.maxScreenRadiusPx, DEFAULT_GTAO_CONFIG.maxScreenRadiusPx));
-    f32[15] = Math.max(0, safeCfg(cfg.horizonBiasRad, DEFAULT_GTAO_CONFIG.horizonBiasRad));
+    f32[15] = biasRad;
 
     f32[16] = fadeStartM;
     f32[17] = fadeEndM;
@@ -699,9 +705,9 @@ export class AmbientPass implements RenderPass {
     u32[27] = this.#historyValid ? 1 : 0;
 
     f32[28] = Math.max(0.1, safeCfg(cfg.power, DEFAULT_GTAO_CONFIG.power));
-    f32[29] = 0;
-    f32[30] = 0;
-    f32[31] = 0;
+    f32[29] = Math.sin(biasRad);
+    f32[30] = startM;
+    f32[31] = 1 / Math.max(1e-4, radiusM - startM);
 
     this.#device?.queue.writeBuffer(this.#uniformBuffer as GPUBuffer, 0, f32);
   }

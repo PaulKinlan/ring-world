@@ -247,6 +247,31 @@
       <button id="trn-beacon" type="button">Station beacon</button>
     </fieldset>
     <fieldset>
+      <legend>M5-A Survival (?flags=survival, #1679)</legend>
+      <label><input id="srv-active" type="checkbox" /> Active survival acoustics</label>
+      <label><input id="srv-pressurized" type="checkbox" /> Pressurized visor sealed</label>
+      <label>Shelter enclosure: <output id="srv-shelter-out">0.00</output>
+        <input id="srv-shelter" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Thermal warmth: <output id="srv-warmth-out">0.75</output>
+        <input id="srv-warmth" type="range" min="0" max="1" step="0.05" value="0.75" />
+      </label>
+      <label>Exertion (breath / BPM): <output id="srv-exertion-out">0.00</output>
+        <input id="srv-exertion" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Oxygen reserve: <output id="srv-oxygen-out">1.00</output>
+        <input id="srv-oxygen" type="range" min="0" max="1" step="0.05" value="1" />
+      </label>
+      <button id="srv-visor" type="button">Visor seal</button>
+      <button id="srv-pressurize" type="button">Pressurize</button>
+      <button id="srv-depressurize" type="button">Depressurize</button>
+      <button id="srv-warmth-cue" type="button">Shelter warmth</button>
+      <button id="srv-recover" type="button">Breath steady</button>
+      <button id="srv-hypo" type="button">Hypothermia chime</button>
+      <button id="srv-cold-vac" type="button">Preset: Freezing vacuum</button>
+      <button id="srv-warm-shelter" type="button">Preset: Warm sanctuary</button>
+    </fieldset>
+    <fieldset>
       <legend>M6 System-Space (?flags=system-space, #1441)</legend>
       <label><input id="sys-active" type="checkbox" /> Active system-space controller</label>
       <label>Phase:

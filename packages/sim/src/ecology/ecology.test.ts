@@ -23,6 +23,7 @@ import {
   queueEcologyDamage,
   queueEcologyDelta,
   sampleLocalEcologyAt,
+  sampleLocalEcologyBatch,
   setEcologySimOptions,
   stepEcologySim,
 } from './state.ts';
@@ -303,5 +304,57 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
     );
     // Budget 0.25 ms/tick; fails only at 10x (2.5 ms) per AGENTS.md rule 9.
     expect(perTickMs).toBeLessThan(2.5);
+  });
+
+  it('resets runtime on flag-disable, guards degenerate RingSpec, and zeroes sparse coordsScratch in sampleLocalEcologyBatch (#1765)', () => {
+    const { world, ring } = makeEnabledWorld('amber-arc');
+    setEcologySimOptions(world, {
+      maxCells: 96,
+      warmupSteps: 1,
+      colsPerTick: 2,
+      stepGameS: 60,
+    });
+    stepEcologySim(world);
+    expect(getEcologyGrid(world)).not.toBeNull();
+
+    // Enter a mid-slice state with queued impulses.
+    world.clock.timeS = 60;
+    stepEcologySim(world);
+    expect(getEcologyDriverStatus(world)?.inStep).toBe(true);
+    expect(queueEcologyDelta(world, 0, 0, 0, 5000)).toBe(true);
+    expect(queueEcologyDamage(world, 0, 0, 5000)).toBe(true);
+
+    // 1. Disabling ?flags=ecology and ticking resets grid, slice state, clock & queued impulses.
+    world.flags = new Set();
+    stepEcologySim(world);
+    world.flags = new Set([ECOLOGY_SIM_FLAG]);
+    // Before next tick, grid must already be cleared (not exposing stale pre-disable state).
+    expect(getEcologyGrid(world)).toBeNull();
+    expect(getEcologyDriverStatus(world)).toBeNull();
+
+    // Re-enabling at a later clock time must start cleanly without stale queued impulses or catch-up bursts.
+    world.clock.timeS = 600;
+    stepEcologySim(world);
+    const freshStatus = getEcologyDriverStatus(world);
+    expect(freshStatus).not.toBeNull();
+    expect(freshStatus?.inStep).toBe(false);
+    expect(freshStatus?.queuedDeltas).toBe(0);
+    expect(freshStatus?.queuedDamages).toBe(0);
+
+    // 2. sampleLocalEcologyBatch zeroes reused coordsScratch slots when positions contains sparse/undefined holes.
+    const scratch = new Float32Array([0.75, -0.5, 0.9, 0.8]);
+    const sparse = [ORIGIN_POS, undefined as unknown as typeof ORIGIN_POS];
+    const batch = sampleLocalEcologyBatch(world, sparse, scratch);
+    expect(batch).not.toBeNull();
+    expect(scratch[2]).toBe(0);
+    expect(scratch[3]).toBe(0);
+
+    // 3. Degenerate RingSpec (circumferenceM <= 0 or widthM <= 0) returns null cleanly without throwing.
+    world.ring = { ...ring, circumferenceM: 0 };
+    expect(() => stepEcologySim(world)).not.toThrow();
+    expect(getEcologyGrid(world)).toBeNull();
+    world.ring = { ...ring, widthM: Number.NaN };
+    expect(() => stepEcologySim(world)).not.toThrow();
+    expect(getEcologyGrid(world)).toBeNull();
   });
 });
