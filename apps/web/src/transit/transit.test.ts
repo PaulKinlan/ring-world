@@ -12,7 +12,9 @@ import {
 } from './boot.ts';
 import {
   clampShadowFlickerHz,
-  computeEffectiveGravityG,
+  computePhysicalCarriageSpeedMps,
+  effectiveGravityG,
+  isWeightlessRegime,
   sampleCompressedRidePose,
   TRANSIT_RIDE_ACTION_EVENT,
   TRANSIT_RIDE_EVENT,
@@ -158,9 +160,14 @@ describe('transit/contract + keyboard guards (#1355)', () => {
   });
 
   it('models tube ~1g gravity vs anti-spinward rim-express weightlessness', () => {
-    const tubeG = computeEffectiveGravityG(1.0, false, 'spinward', 0.5);
+    const spec = ringSpecFromName('amber-arc').spec;
+    const tubeSpeed = computePhysicalCarriageSpeedMps(spec, 'spinward', false, 0, 0.5);
+    const tubeG = effectiveGravityG(spec, tubeSpeed, 0);
     expect(tubeG).toBeGreaterThanOrEqual(0.75);
-    const rimAntiSpinG = computeEffectiveGravityG(1.0, true, 'antispin', 0.5);
+
+    const rimSpeed = computePhysicalCarriageSpeedMps(spec, 'anti-spinward', true, 120_000, 0.5);
+    const rimAntiSpinG = effectiveGravityG(spec, rimSpeed, 120_000);
+    expect(isWeightlessRegime(rimAntiSpinG)).toBe(true);
     expect(rimAntiSpinG).toBe(0);
   });
 
@@ -344,11 +351,37 @@ describe('transit/boot end-to-end controller (#1355)', () => {
     expect(renderPayloads.at(-1)).toBeNull();
     expect(harness.sentSim.some((m) => m.type === 'teleport')).toBe(true);
 
-    // Verify smooth endpoint sampling accuracy.
-    const startSample = sampleCompressedRidePose(wreckedSpec, origin, dest, 0, false);
-    const endSample = sampleCompressedRidePose(wreckedSpec, origin, dest, 1, false);
-    expect(startSample.pos.h).toBeCloseTo(origin.surfacePos.h + 1.7, 3);
-    expect(endSample.pos.h).toBeCloseTo(dest.surfacePos.h + 1.7, 3);
+    // Verify smooth endpoint sampling accuracy against @arcward/sim kinematics.
+    const posOut: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    const lookOut = { yaw: 0, pitch: 0 };
+    sampleCompressedRidePose(
+      wreckedSpec,
+      origin.surfacePos,
+      dest.surfacePos,
+      0,
+      origin.surfacePos.h,
+      dest.surfacePos.h,
+      origin.vaultPos.h,
+      dest.vaultPos.h,
+      false,
+      posOut,
+      lookOut,
+    );
+    expect(posOut.h).toBeCloseTo(origin.surfacePos.h + 1.7, 3);
+    sampleCompressedRidePose(
+      wreckedSpec,
+      origin.surfacePos,
+      dest.surfacePos,
+      1,
+      origin.surfacePos.h,
+      dest.surfacePos.h,
+      origin.vaultPos.h,
+      dest.vaultPos.h,
+      false,
+      posOut,
+      lookOut,
+    );
+    expect(posOut.h).toBeCloseTo(dest.surfacePos.h + 1.7, 3);
 
     // Trigger ring change -> aborts ride cleanly & switches ring context.
     doc.dispatchEvent(

@@ -2,7 +2,7 @@
 // Bridges `@arcward/worldgen` ring transit topology (#1262), `@arcward/sim` trajectory/unlock
 // rules (#1303), dormant `@arcward/ui` Transit Network HUD (`arcward:transit-ride*`, #1322),
 // and optional GPU ride telemetry callback (#1334). Zero cost when `?flags=transit` is inactive.
-import { deltaPosS, PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
   findTransitRoute,
@@ -18,23 +18,27 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   clampShadowFlickerHz,
-  computeEffectiveGravityG,
+  computePhysicalCarriageSpeedMps,
   computeTransitDirection,
   computeTransitRidePhase,
+  effectiveGravityG,
   formatStationName,
+  isWeightlessRegime,
   normalizeCompressedRideS,
   RIM_DISCOVER_RADIUS_M,
   resolveEffectiveSegmentStates,
   SURFACE_DISCOVER_RADIUS_M,
   sampleCompressedRidePose,
-  sampleShadowFlicker,
+  sampleShadowFlickerInto,
   shadowBandCountForSpec,
   TRANSIT_DEFAULT_EYE_HEIGHT_M,
   TRANSIT_RIDE_ACTION_EVENT,
   TRANSIT_RIDE_EVENT,
   TRANSIT_RIDE_READY_EVENT,
+  type TransitFlickerSample,
   type TransitRideActionDetail,
   type TransitRidePanelDetail,
+  toSimDirection,
   transitSegmentKey,
   type UiTransitActiveRide,
   type UiTransitDirection,
@@ -187,6 +191,19 @@ export function attachTransitBoot(
   let statusMessage: string | undefined;
   let ride: ActiveRideState | null = null;
   let lastSnapshot: TransitRidePanelDetail = { active: true, openDialog: false };
+
+  const ridePosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const rideLookScratch = { yaw: 0, pitch: 0 };
+  const flickerScratch: TransitFlickerSample = {
+    sunVisible: 1,
+    dayNightTransitionsPerS: 0,
+    flickerHz: 0,
+    bandPhase: 0,
+    safePulseGain: 1,
+    epilepsySafeClamped: false,
+  };
+  let lastEffectiveG = 1;
+  let lastWeightless = false;
 
   const getCtx = (spec: RingSpec): RingContext => {
     if (!ctx || ctx.spec !== spec) {
@@ -373,13 +390,6 @@ export function attachTransitBoot(
       const progress = Math.min(1, Math.max(0, ride.elapsedS / ride.totalDurationS));
       const remainingS = Math.max(0, ride.totalDurationS - ride.elapsedS);
       const phase = computeTransitRidePhase(progress, ride.isRimExpress);
-      const effectiveG = computeEffectiveGravityG(
-        spec.gravityG,
-        ride.isRimExpress,
-        ride.direction,
-        progress,
-      );
-      const flicker = sampleShadowFlicker(spec, ride.visualSpeedMps, ride.elapsedS, reducedMotion);
       rideHud = {
         phase,
         fromName: formatStationName(spec, ride.from),
@@ -389,11 +399,11 @@ export function attachTransitBoot(
         remainingS,
         totalDurationS: ride.totalDurationS,
         speedKms: ride.visualSpeedMps / 1000,
-        effectiveG,
-        rimWeightless: effectiveG < 0.1,
+        effectiveG: lastEffectiveG,
+        rimWeightless: lastWeightless,
         shadowBandCount: shadowBandCountForSpec(spec),
-        shadowFlickerPhase: flicker.bandPhase,
-        shadowFlickerHz: clampShadowFlickerHz(flicker.flickerHz, reducedMotion),
+        shadowFlickerPhase: flickerScratch.bandPhase,
+        shadowFlickerHz: clampShadowFlickerHz(flickerScratch.flickerHz, reducedMotion),
       };
     }
 
@@ -466,49 +476,73 @@ export function attachTransitBoot(
       return;
     }
 
-    const pose = sampleCompressedRidePose(
+    const { dsDerivScale, duDerivScale } = sampleCompressedRidePose(
       activeSpec,
-      ride.from,
-      ride.to,
+      ride.from.surfacePos,
+      ride.to.surfacePos,
       progress,
+      ride.from.surfacePos.h,
+      ride.to.surfacePos.h,
+      ride.from.vaultPos.h,
+      ride.to.vaultPos.h,
       ride.isRimExpress,
+      ridePosScratch,
+      rideLookScratch,
+      TRANSIT_DEFAULT_EYE_HEIGHT_M,
     );
     app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
     app.sim?.send({
       v: PROTOCOL_VERSION,
       type: 'teleport',
-      pos: pose.pos,
-      look: [pose.look[0], pose.look[1]],
+      pos: ridePosScratch,
+      look: [rideLookScratch.yaw, rideLookScratch.pitch],
     });
 
     const reducedMotion = isReducedMotionPreferred(win);
-    const effectiveG = computeEffectiveGravityG(
-      activeSpec.gravityG,
+    const simDir = toSimDirection(ride.direction);
+    const physicalSpeedMps = computePhysicalCarriageSpeedMps(
+      activeSpec,
+      simDir,
       ride.isRimExpress,
-      ride.direction,
+      ridePosScratch.h,
       progress,
     );
-    const flicker = sampleShadowFlicker(
+    lastEffectiveG = effectiveGravityG(activeSpec, physicalSpeedMps, ridePosScratch.h);
+    lastWeightless = isWeightlessRegime(lastEffectiveG);
+
+    const ds = deltaPosS(ride.from.surfacePos, ride.to.surfacePos, activeSpec.circumferenceM);
+    const du = ride.to.surfacePos.u - ride.from.surfacePos.u;
+    const speedS_Mps = (ds * dsDerivScale) / ride.totalDurationS;
+    const speedU_Mps = (du * duDerivScale) / ride.totalDurationS;
+    const timeS = app.readCurrentView?.()?.timeS ?? 0;
+
+    sampleShadowFlickerInto(
       activeSpec,
-      ride.visualSpeedMps,
-      ride.elapsedS,
+      absS(ridePosScratch),
+      ridePosScratch.u,
+      timeS,
+      speedS_Mps,
+      speedU_Mps,
       reducedMotion,
+      flickerScratch,
     );
+
+    const uiFlickerHz = clampShadowFlickerHz(flickerScratch.flickerHz, reducedMotion);
     emitRenderTelemetry({
       phase: 'riding',
-      direction: ride.direction === 'spinward' ? 'spinward' : 'anti-spinward',
+      direction: simDir,
       isRimExpress: ride.isRimExpress,
       progress,
       visualSpeedMps: ride.visualSpeedMps,
-      effectiveG,
-      weightless: effectiveG < 0.1,
-      altitudeM: pose.pos.h,
-      flickerHz: flicker.flickerHz,
-      bandPhase: flicker.bandPhase,
+      effectiveG: lastEffectiveG,
+      weightless: lastWeightless,
+      altitudeM: ridePosScratch.h,
+      flickerHz: uiFlickerHz,
+      bandPhase: flickerScratch.bandPhase,
       reducedMotion,
     });
 
-    dispatchPanel(buildSnapshot(activeSpec, pose.pos));
+    dispatchPanel(buildSnapshot(activeSpec, ridePosScratch));
   };
 
   const handleAction = (detail: TransitRideActionDetail | null | undefined): void => {
