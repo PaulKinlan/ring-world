@@ -250,4 +250,17 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     expect(destroyed).toContain('hifi-sky overview heights');
     expect(destroyed).toContain('atmo-hifi froxel 3d');
   });
+
+  it('specializes HifiSky surface lighting, hoists LUT U-coords, and keeps starfield integer thresholds', () => {
+    expect(hifiSkyWgsl).toContain('if (HSKY_LIGHT_KIND == 1u)');
+    expect(hifiSkyWgsl).toContain('if (HSKY_LIGHT_KIND == 0u)');
+    expect(hifiSkyWgsl).toContain('if (HSKY_LIGHT_KIND == 2u)');
+    expect(hifiSkyWgsl).toContain('0xfdf3b580u');
+    expect(hifiSkyWgsl).toContain('0xfed91681u');
+    expect(hifiSkyWgsl).toContain('if (glareBase <= 0.0 && cosStar <= cos(');
+    expect(HIFI_MS_SHADER_WGSL).toContain('hifiSampleTransPreU(');
+    expect(HIFI_SKYVIEW_SHADER_WGSL).toContain('hifiSampleMsPreU(');
+    expect(commonWgsl).toContain('fn hifiSampleTransPreU(');
+    expect(commonWgsl).toContain('fn hifiSampleMsPreU(');
+  });
 });

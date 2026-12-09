@@ -126,17 +126,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let rayLen = length(in.ray);
-  let distM = rayLen / max(depth, 1e-30);
+  let safeDepth = max(depth, 1e-30);
+  let distM = rayLen / safeDepth;
   let wallDist = select(in.fastCaps.z, in.fastCaps.y, in.ray.y > 0.0);
 
   // Exact unified near-field fast path when inside the air shell: covers ALL downward,
   // horizontal, and upward rays within `min(maxDist, HIFI_HORIZON_CAP_M)` that neither cross
   // the facing rim wall (`abs(dir.y) * distM <= wallDist`) nor exit the air top
   // (`distM * max(dir.z, 0) <= minExit`), guaranteeing `dNearM == distM <= maxDist` and `m2 == 0`.
+  // Canceling positive `rayLen` out of both inequalities preserves exact algebra cleanly.
   if (
     distM <= in.fastCaps.x &&
-    distM * max(in.ray.z, 0.0) <= rayLen * in.nearParams.x &&
-    abs(in.ray.y) * distM <= rayLen * wallDist
+    max(in.ray.z, 0.0) <= safeDepth * in.nearParams.x &&
+    abs(in.ray.y) <= safeDepth * wallDist
   ) {
     let wNorm = sqrt(min(distM * in.nearParams.y, 1.0));
     let zUv = in.nearParams.w + wNorm * in.nearParams.z;

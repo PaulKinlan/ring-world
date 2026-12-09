@@ -95,6 +95,10 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
   let sunHorizonVis = u.star.w;
   let useShafts = u.tier.w > 0.5 && sunHorizonVis > 0.01;
   let camH = u.cam0.w;
+  let transDim = vec2<f32>(textureDimensions(transTex, 0));
+  let msDim = vec2<f32>(textureDimensions(msTex, 0));
+  let sunTransU = hifiTexelUv(hifiTransCosToU(sunDir.z), transDim.x);
+  let sunMsU = hifiTexelUv(clamp(sunDir.z * 0.5 + 0.5, 0.0, 1.0), msDim.x);
 
   var accT = vec3<f32>(1.0);
   var accL = vec3<f32>(0.0);
@@ -114,7 +118,7 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
     if (dt > 0.0) {
       let y = clamp(camH + dir.z * tSliceMid, 0.0, u.slab0.x);
       let med = hifiSampleMedium(u, y);
-      let ms = hifiSampleMs(msTex, lutSampler, u, y, sunDir.z);
+      let ms = hifiSampleMsPreU(msTex, lutSampler, u, y, sunMsU, msDim.y);
 
       let stepT = exp(-med.totalExt * dt);
       let safeExt = max(med.totalExt, vec3<f32>(1e-12));
@@ -122,7 +126,7 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
 
       var sunLit = vec3<f32>(0.0);
       if (sunHorizonVis > 0.0) {
-        let sunT = hifiSampleTrans(transTex, lutSampler, u, y, sunDir.z);
+        let sunT = hifiSampleTransPreU(transTex, lutSampler, u, y, sunDir.z, sunTransU, transDim.y);
         var shaftVis: f32 = 1.0;
         if (useShafts) {
           shaftVis = hifiHeroShaftShadow(dir * tSliceMid, sunDir, frame.time.y);

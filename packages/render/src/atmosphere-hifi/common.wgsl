@@ -215,6 +215,26 @@ fn hifiSampleTrans(
   return textureSampleLevel(transTex, lutSampler, uv, 0.0).rgb;
 }
 
+// Loop-invariant precomputed-U variant used inside buildMultiScatter / buildSkyView / buildFroxel.
+fn hifiSampleTransPreU(
+  transTex: texture_2d<f32>,
+  lutSampler: sampler,
+  u: HifiAtmosUniforms,
+  hMetres: f32,
+  sunCosZ: f32,
+  uTexel: f32,
+  dimY: f32,
+) -> vec3<f32> {
+  if (u.flags.y > 0.5 || u.slab0.x <= 0.0) {
+    return vec3<f32>(1.0);
+  }
+  if (hMetres >= u.slab0.x && sunCosZ >= 0.0) {
+    return vec3<f32>(1.0);
+  }
+  let vTexel = hifiTexelUv(clamp(hMetres / u.slab0.x, 0.0, 1.0), dimY);
+  return textureSampleLevel(transTex, lutSampler, vec2<f32>(uTexel, vTexel), 0.0).rgb;
+}
+
 fn hifiSampleMs(
   msTex: texture_2d<f32>,
   lutSampler: sampler,
@@ -231,6 +251,21 @@ fn hifiSampleMs(
     hifiTexelUv(clamp(hMetres / u.slab0.x, 0.0, 1.0), dim.y),
   );
   return textureSampleLevel(msTex, lutSampler, uv, 0.0).rgb;
+}
+
+fn hifiSampleMsPreU(
+  msTex: texture_2d<f32>,
+  lutSampler: sampler,
+  u: HifiAtmosUniforms,
+  hMetres: f32,
+  uTexel: f32,
+  dimY: f32,
+) -> vec3<f32> {
+  if (u.flags.y > 0.5 || u.slab0.x <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  let vTexel = hifiTexelUv(clamp(hMetres / u.slab0.x, 0.0, 1.0), dimY);
+  return textureSampleLevel(msTex, lutSampler, vec2<f32>(uTexel, vTexel), 0.0).rgb;
 }
 
 fn hifiSampleSkyView(
