@@ -159,7 +159,7 @@ fn waterfallAtmosAt(camRelPos: vec3<f32>) -> SkyAtmosResult {
   let wallDist = select(wf.slab1.y, wf.slab1.x, dir.y > 0.0);
   var dClip = distM;
   if (wallDist >= 0.0 && absDy * distM > wallDist) {
-    dClip = wallDist / absDy;
+    dClip = wallDist / max(absDy, 1e-9);
   }
 
   let a = dir.x * dir.x + dir.z * dir.z;
@@ -236,6 +236,9 @@ fn readSceneDistM(pixelPos: vec2<f32>, rd: vec3<f32>) -> f32 {
     return 1e20;
   }
   let dims = vec2<i32>(textureDimensions(depthTex));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return 1e20;
+  }
   let px = clamp(vec2<i32>(pixelPos), vec2<i32>(0), max(vec2<i32>(0), dims - vec2<i32>(1)));
   let rawD = textureLoad(depthTex, px, 0);
   if (rawD <= 0.0) {
@@ -252,6 +255,9 @@ fn occludedBySceneDepth(pixelPos: vec2<f32>, fragDepth: f32) -> bool {
     return false;
   }
   let dims = vec2<i32>(textureDimensions(depthTex));
+  if (dims.x <= 0 || dims.y <= 0) {
+    return false;
+  }
   let px = clamp(vec2<i32>(pixelPos), vec2<i32>(0), max(vec2<i32>(0), dims - vec2<i32>(1)));
   let rawD = textureLoad(depthTex, px, 0);
   return fragDepth <= rawD;
@@ -304,7 +310,8 @@ fn ribbonProfilePoint(
     let v = clamp(vNorm, 0.0, 1.0);
     let arc = sin(WF_HALF_PI * v);
     forwardM = chuteRunM * (0.58 * v + 0.42 * arc);
-    let fallFrac = 0.18 * v + 0.82 * pow(v, 1.85);
+    let fallPow = select(0.0, pow(max(v, 1e-6), 1.85), v > 1e-6);
+    let fallFrac = 0.18 * v + 0.82 * fallPow;
     let plunge = sinkM * smoothstep(0.9, 1.0, v);
     h = lipH - dropM * fallFrac - plunge;
   }
@@ -444,7 +451,8 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   }
 
   let bodyRgb = wf.waterLook.xyz * 1.45 * (starCol * (sunVis * (0.48 + 0.78 * ndotl)) + skyAmbient * 2.2);
-  let backLit = pow(max(0.0, dot(V, -L)), 2.5) * 0.65 * sunVis;
+  let backDot = max(0.0, dot(V, -L));
+  let backLit = select(0.0, pow(max(backDot, 1e-6), 2.5), backDot > 1e-6) * 0.65 * sunVis;
   let foamRgb = wf.foamLook.xyz * wf.foamLook.w *
     (starCol * (sunVis * (0.58 + 0.92 * ndotl + backLit)) + skyAmbient * 2.1);
   let surfaceLit = mix(bodyRgb, foamRgb, clamp(0.18 + foamMask * 0.82, 0.0, 1.0)) + spec;

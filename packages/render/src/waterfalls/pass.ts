@@ -611,8 +611,10 @@ export class WaterfallsPass implements RenderPass {
     // Coalesce into the open depthless post-opaque TBDR pass (Water -> Atmo -> Waterfalls -> Clouds, #1147).
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
-      const rawW = ctx.targets?.internalWidth ?? widthPx;
-      const rawH = ctx.targets?.internalHeight ?? heightPx;
+      const tW = ctx.targets?.internalWidth;
+      const tH = ctx.targets?.internalHeight;
+      const rawW = tW !== undefined && Number.isFinite(tW) && tW >= 1 ? tW : widthPx;
+      const rawH = tH !== undefined && Number.isFinite(tH) && tH >= 1 ? tH : heightPx;
       const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
@@ -633,9 +635,10 @@ export class WaterfallsPass implements RenderPass {
         billboardCount,
       );
     } else {
-      this.#colorAttachment.view = ctx.colorView;
-      const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      let pass: GPURenderPassEncoder | null = null;
       try {
+        this.#colorAttachment.view = ctx.colorView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
         this.#drawIntoPass(
           pass,
           ribbonPipe,
@@ -646,7 +649,7 @@ export class WaterfallsPass implements RenderPass {
           billboardCount,
         );
       } finally {
-        pass.end();
+        pass?.end();
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
