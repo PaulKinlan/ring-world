@@ -73,6 +73,20 @@ export {
   totalSpeciesMass,
 } from './ecology/index.ts';
 export {
+  type ActivityCycle,
+  FAUNA_CELL_CAP,
+  FAUNA_CELL_SIZE_M,
+  FAUNA_FLAG,
+  type FaunaBodyPlan,
+  type FaunaCatalog,
+  type FaunaCatalogOptions,
+  type FaunaSpecies,
+  type FaunaSurface,
+  generateFaunaCatalog,
+  type HerdTile,
+  placeFaunaCell,
+} from './fauna/index.ts';
+export {
   featuresNear,
   type SectorBounds,
   sectorBoundsFor,
@@ -118,6 +132,30 @@ export {
   type TreeOfLife,
   type TreeOfLifeOptions,
 } from './life/tree-of-life/index.ts';
+export {
+  type AffectedRingSystem,
+  BUILDER_STYLE_FAMILIES,
+  type BuilderGlyph,
+  type BuilderStyleFamily,
+  type DecodedInscription,
+  type DecodedToken,
+  decodeInscription,
+  type GenerateSiteInscriptionOptions,
+  type GlyphStroke,
+  type GlyphSymmetry,
+  generateCultureGlyphs,
+  generateRingHistory,
+  generateSiteInscription,
+  type HistoryEvent,
+  type HistoryEventKind,
+  LORE_CONCEPT_IDS,
+  type LoreBearing,
+  type LoreConceptId,
+  type LoreLandmarkKind,
+  RING_LORE_FLAG,
+  type RingHistory,
+  type SiteInscription,
+} from './lore/index.ts';
 export {
   addNetworkToOverview,
   addPackedNetworkToOverview,

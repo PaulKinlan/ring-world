@@ -1,0 +1,310 @@
+// O(1) deterministic per-site builder inscription generator and monotonic progressive decoder
+// (docs/tasks/worldgen-lore.md, #1266). Evaluates in < 5 us using pure arithmetic and
+// `@arcward/detmath` / `@arcward/rng` only (zero terrain-lattice allocations).
+import { type Feature, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { clamp, dsqrt } from '@arcward/detmath';
+import { sectorSizeM } from '@arcward/ringspec';
+import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
+import type { RingContext } from '../context/ring-context.ts';
+import type {
+  BuilderGlyph,
+  DecodedInscription,
+  DecodedToken,
+  GenerateSiteInscriptionOptions,
+  LoreBearing,
+  LoreConceptId,
+  LoreLandmarkKind,
+  RingHistory,
+  SiteInscription,
+} from './types.ts';
+
+const DISTANCE_TIERS_KM = [1, 2, 5, 10, 20, 40, 80, 120] as const;
+
+const CONCEPT_LABELS: Readonly<Record<LoreConceptId, string>> = {
+  water: 'Water',
+  station: 'Station',
+  rim: 'Rim Wall',
+  plates: 'Shadow Plates',
+  sun: 'Star',
+  breach: 'Breach',
+  spinward: 'Spinward',
+  antispin: 'Antispin',
+  north: 'Portward',
+  south: 'Starboard',
+  depth: 'Depth',
+  foundation: 'Foundation',
+  danger: 'Hazard',
+  repair: 'Repair',
+  machine: 'Mechanism',
+  garden: 'Biosphere',
+  sea: 'Sea',
+  river: 'Channel',
+  vault: 'Vault',
+  gate: 'Gate',
+  signal: 'Beacon',
+  origin: 'Origin',
+  fall: 'Collapse',
+  quiet: 'Quiescent',
+};
+
+function hashString32(str: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function shortestDeltaS(fromS: number, toS: number, circumferenceM: number): number {
+  let ds = floorMod(toS - fromS, circumferenceM);
+  if (ds > circumferenceM * 0.5) ds -= circumferenceM;
+  return ds;
+}
+
+function quantizeKm(meters: number): number {
+  if (!Number.isFinite(meters) || meters <= 450) return 0;
+  const km = meters * 0.001;
+  let best: number = DISTANCE_TIERS_KM[0];
+  let bestErr = Math.abs(km - best);
+  for (let i = 1; i < DISTANCE_TIERS_KM.length; i++) {
+    const tier = DISTANCE_TIERS_KM[i] ?? best;
+    const err = Math.abs(km - tier);
+    if (err < bestErr) {
+      bestErr = err;
+      best = tier;
+    }
+  }
+  return best;
+}
+
+function bearingConcept(bearing: LoreBearing): LoreConceptId {
+  switch (bearing) {
+    case 'spinward':
+      return 'spinward';
+    case 'antispin':
+      return 'antispin';
+    case 'north':
+      return 'north';
+    case 'south':
+      return 'south';
+    case 'depth':
+      return 'depth';
+    case 'local':
+      return 'origin';
+  }
+}
+
+function targetConcept(kind: LoreLandmarkKind): LoreConceptId {
+  switch (kind) {
+    case 'station':
+      return 'station';
+    case 'vault':
+      return 'vault';
+    case 'gate':
+      return 'gate';
+    case 'breach':
+      return 'breach';
+    case 'beacon':
+      return 'signal';
+    case 'peak':
+    case 'ridge':
+      return 'rim';
+    case 'canyon':
+    case 'basin':
+      return 'depth';
+    case 'vista':
+      return 'sun';
+    case 'shore':
+      return 'sea';
+    case 'waterfall':
+      return 'river';
+  }
+}
+
+const ANCHOR_KINDS: readonly LoreLandmarkKind[] = ['station', 'vault', 'gate', 'beacon'];
+
+function findNearestLandmark(
+  ctx: RingContext,
+  history: RingHistory,
+  absS: number,
+  u: number,
+  landmarks?: readonly Feature[],
+): { kind: LoreLandmarkKind; ds: number; du: number; distM: number } {
+  const C = ctx.spec.circumferenceM;
+  const W = ctx.spec.widthM;
+  const halfW = W * 0.5;
+
+  let bestDist = Number.POSITIVE_INFINITY;
+  let bestDs = 0;
+  let bestDu = 0;
+  let bestKind: LoreLandmarkKind = 'vault';
+
+  if (landmarks && landmarks.length > 0) {
+    for (const f of landmarks) {
+      const fAbsS = floorMod(f.pos.ts0 * TILE_BASE_M + f.pos.s, C);
+      const ds = shortestDeltaS(absS, fAbsS, C);
+      const du = f.pos.u - u;
+      const dist = dsqrt(ds * ds + du * du);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestDs = ds;
+        bestDu = du;
+        bestKind = f.kind;
+      }
+    }
+    return { kind: bestKind, ds: bestDs, du: bestDu, distM: bestDist };
+  }
+
+  // O(1) deterministic builder-vault / station lattice around `(absS, u)` using `sectorSizeM`.
+  const cellM = Math.max(2_000, sectorSizeM(ctx.spec));
+  const countS = Math.max(1, Math.round(C / cellM));
+  const stepS = C / countS;
+  const baseSi = Math.floor(absS / stepS);
+  const baseUj = Math.floor((u + halfW) / stepS);
+  const hasBreach = history.events.some((e) => e.kind === 'breach');
+
+  for (let di = -1; di <= 1; di++) {
+    const si = floorMod(baseSi + di, countS);
+    for (let dj = -1; dj <= 1; dj++) {
+      const uj = baseUj + dj;
+      const cellS = (si + 0.15 + 0.7 * toUnit(hash2(history.cultureSeed, si, uj))) * stepS;
+      const rawU =
+        (uj + 0.15 + 0.7 * toUnit(hash2(history.cultureSeed ^ 0x9e3779b9, si, uj))) * stepS - halfW;
+      const cellU = clamp(rawU, -halfW * 0.9, halfW * 0.9);
+      const ds = shortestDeltaS(absS, cellS, C);
+      const du = cellU - u;
+      const dist = dsqrt(ds * ds + du * du);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestDs = ds;
+        bestDu = du;
+        const kindRoll = hash2(history.cultureSeed, si, uj) >>> 0;
+        if (hasBreach && kindRoll % 7 === 0) {
+          bestKind = 'breach';
+        } else {
+          bestKind = ANCHOR_KINDS[kindRoll % ANCHOR_KINDS.length] ?? 'vault';
+        }
+      }
+    }
+  }
+
+  return { kind: bestKind, ds: bestDs, du: bestDu, distM: bestDist };
+}
+
+/**
+ * Generates a deterministic 2–5 glyph site inscription for `siteId` at `pos` pointing to the
+ * nearest builder landmark/vault with coherent distance, bearing, and hazard context.
+ */
+export function generateSiteInscription(
+  ctx: RingContext,
+  history: RingHistory,
+  siteId: string,
+  pos: RingPos,
+  opts?: GenerateSiteInscriptionOptions,
+): SiteInscription {
+  const C =
+    Number.isFinite(ctx.spec.circumferenceM) && ctx.spec.circumferenceM > 0
+      ? ctx.spec.circumferenceM
+      : 1;
+  const W = Number.isFinite(ctx.spec.widthM) && ctx.spec.widthM > 0 ? ctx.spec.widthM : 1;
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  const safeU = Number.isFinite(pos.u) ? clamp(pos.u, -W * 0.5, W * 0.5) : 0;
+  const safeH = Number.isFinite(pos.h) ? pos.h : 0;
+
+  const absS = floorMod(safeTs0 * TILE_BASE_M + safeS, C);
+  const nearest = findNearestLandmark(ctx, history, absS, safeU, opts?.landmarks);
+
+  let bearing: LoreBearing = 'local';
+  if (nearest.distM > 450) {
+    if (Math.abs(nearest.ds) >= Math.abs(nearest.du)) {
+      bearing = nearest.ds >= 0 ? 'spinward' : 'antispin';
+    } else {
+      bearing = nearest.du >= 0 ? 'north' : 'south';
+    }
+  }
+  const distanceKm = quantizeKm(nearest.distM);
+
+  const siteHash = seed32(deriveSeed(ctx.spec.seed, 'lore-site', hashString32(siteId)));
+  const roll = hash2(siteHash, Math.floor(absS), Math.round(safeU)) >>> 0;
+
+  const concepts: LoreConceptId[] = [];
+  const addConcept = (c: LoreConceptId): void => {
+    if (!concepts.includes(c)) concepts.push(c);
+  };
+
+  addConcept(targetConcept(nearest.kind));
+  addConcept(bearingConcept(bearing));
+
+  // Add either a depth/foundation marker or a history-consistent system concept.
+  if (safeH < 0 || nearest.kind === 'vault' || nearest.kind === 'canyon') {
+    addConcept('depth');
+  } else if (Math.abs(safeU) > W * 0.4) {
+    addConcept('rim');
+  } else {
+    const recentEvent = history.events[history.events.length - 2] ?? history.events[0];
+    if (recentEvent) addConcept(recentEvent.concept);
+  }
+
+  // Optionally add one danger/repair/foundation qualifier (keeping length inside 2..5).
+  const cond = ctx.spec.condition;
+  if ((cond === 'failing' || cond === 'wrecked') && concepts.length < 5) {
+    addConcept((roll & 1) === 0 ? 'danger' : 'repair');
+  } else if (concepts.length < 4 && (roll & 3) === 0) {
+    addConcept('foundation');
+  }
+
+  const boundedConcepts = concepts.slice(0, 5);
+  const glyphs: BuilderGlyph[] = boundedConcepts.map((c) => history.glyphs[c]);
+
+  return {
+    siteId,
+    pos: { ts0: safeTs0, s: safeS, u: safeU, h: safeH },
+    concepts: boundedConcepts,
+    glyphs,
+    bearing,
+    distanceKm,
+    targetKind: nearest.kind,
+    summaryKey: `${boundedConcepts.join('-')}:${distanceKm}km:${bearing}`,
+  };
+}
+
+/**
+ * Decodes `inscription` against `decodedSet` (`ReadonlySet<LoreConceptId>`), masking unknown
+ * concepts cleanly as `'?'` and revealing known concepts monotonically.
+ */
+export function decodeInscription(
+  inscription: SiteInscription,
+  decodedSet: ReadonlySet<LoreConceptId>,
+): DecodedInscription {
+  const tokens: DecodedToken[] = [];
+  let decodedCount = 0;
+
+  for (const concept of inscription.concepts) {
+    const decoded = decodedSet.has(concept);
+    if (decoded) decodedCount++;
+    tokens.push({
+      concept,
+      decoded,
+      label: decoded ? CONCEPT_LABELS[concept] : '?',
+    });
+  }
+
+  const totalCount = tokens.length;
+  const ratio = totalCount > 0 ? decodedCount / totalCount : 1;
+  const phrase = tokens.map((t) => t.label).join(' · ');
+  const text =
+    inscription.distanceKm > 0
+      ? `${phrase} (${inscription.distanceKm} km ${inscription.bearing})`
+      : phrase;
+
+  return {
+    inscription,
+    decodedCount,
+    totalCount,
+    ratio,
+    tokens,
+    text,
+  };
+}
