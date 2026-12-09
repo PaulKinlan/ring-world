@@ -342,4 +342,69 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
       ui.destroy();
     }
   });
+
+  it('projects markers via standalone detail.readView, preserves opaque WCAG pill styling over .aw-ui button, and clears stale composer status (#1023)', () => {
+    const artifactsPanel = discoverPanels().find((p) => p.id === 'artifacts');
+    expect(artifactsPanel).toBeDefined();
+    if (!artifactsPanel) return;
+
+    const root = document.createElement('div');
+    document.body.append(root);
+    roots.push(root);
+
+    const view = makeView(1000);
+    // Mount WITHOUT api.readViewSnapshot (standalone ?flags=physical-artifacts page).
+    const ui = mountUi(root, makeApi(undefined), { panels: [artifactsPanel] });
+    try {
+      dispatchArtifacts({
+        active: true,
+        counts: { bottle: 1, maxBottle: 32, chime: 0, maxChime: 32 },
+        artifacts: [
+          {
+            id: 'b-standalone',
+            kind: 'bottle',
+            pos: { ts0: 0, s: 1050, u: 0, h: 2 },
+            label: 'Here · Fresh water',
+            distanceM: 50,
+            patina: 0.1,
+            author: 'local',
+          },
+        ],
+        status: { nonce: 1, kind: 'error', text: 'Old error' },
+        readView(out) {
+          out.ts0 = view.ts0;
+          out.s = view.s;
+          out.u = view.u;
+          out.h = view.h;
+          out.yaw = view.yaw;
+          out.pitch = view.pitch;
+          out.fovRad = view.fovRad;
+          return true;
+        },
+      });
+
+      const marker = root.querySelector<HTMLButtonElement>('.aw-artifact-marker');
+      expect(marker).not.toBeNull();
+      expect(marker?.hidden).toBe(false);
+      expect(marker?.style.transform).toContain('translate3d(');
+
+      // .aw-ui button must NOT override opaque marker background or 999px pill radius.
+      const markerStyle = getComputedStyle(marker as HTMLElement);
+      const bgAlpha = parseRgba(markerStyle.backgroundColor)[3];
+      expect(bgAlpha).toBeGreaterThanOrEqual(0.9);
+      expect(contrastRatio(markerStyle.color, markerStyle.backgroundColor)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+      expect(markerStyle.borderRadius).toBe('999px');
+
+      // Re-opening composer clears stale status text/kind.
+      const host = root.querySelector('[data-panel="artifacts"]') as HTMLElement;
+      expect(host.querySelector('.aw-artifact-status')?.textContent).toBe('Old error');
+      host.querySelector<HTMLButtonElement>('.aw-artifact-open-btn')?.click();
+      expect(host.querySelector('.aw-artifact-status')?.textContent).toBe('');
+      expect(host.querySelector('.aw-artifact-status')?.getAttribute('data-kind')).toBeNull();
+    } finally {
+      ui.destroy();
+    }
+  });
 });

@@ -12,6 +12,7 @@ import {
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
+  type ViewState,
   type Water,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -99,7 +100,12 @@ export function shouldIgnoreArtifactHotkey(
   }
   if (isEditableTarget(e.target)) return true;
   if (doc?.querySelector('dialog[open]')) return true;
-  if (doc?.querySelector('.aw-ui.aw-clean')) return true;
+  if (
+    doc?.querySelector('.aw-ui.aw-clean') ||
+    (doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -179,6 +185,7 @@ export function attachPhysicalArtifacts(
     : null;
   let spawnAnchor: RingPos | null = opts.initialSpawnAnchor ?? null;
   let lastViewPos: RingPos | null = null;
+  let lastViewLook: readonly [number, number] = [0, 0];
   let lastViewTimeMs = 0;
   let lastSpeedMps = 0;
   let lastSimTimeS = 0;
@@ -205,10 +212,39 @@ export function attachPhysicalArtifacts(
     return water;
   };
 
+  const DEFAULT_FOV_RAD = 1.2;
+
+  const readView = (out: ViewState): boolean => {
+    if (stopped) return false;
+    const live = app.readLiveView();
+    const cur = live ?? app.readCurrentView?.() ?? null;
+    const pos = cur?.pos ?? lastViewPos;
+    if (
+      !pos ||
+      !Number.isFinite(pos.ts0) ||
+      !Number.isFinite(pos.s) ||
+      !Number.isFinite(pos.u) ||
+      !Number.isFinite(pos.h)
+    ) {
+      return false;
+    }
+    const look = cur?.look ?? lastViewLook;
+    out.ts0 = pos.ts0;
+    out.s = pos.s;
+    out.u = pos.u;
+    out.h = pos.h;
+    out.yaw = Number.isFinite(look[0]) ? look[0] : 0;
+    out.pitch = Number.isFinite(look[1]) ? look[1] : 0;
+    out.fovRad = DEFAULT_FOV_RAD;
+    return true;
+  };
+
   const currentPose = (): { pos: RingPos; yaw: number } | null => {
     const live = app.readLiveView();
     if (live) return { pos: live.pos, yaw: live.look[0] };
-    if (lastViewPos) return { pos: lastViewPos, yaw: 0 };
+    const cur = app.readCurrentView?.();
+    if (cur) return { pos: cur.pos, yaw: cur.look[0] };
+    if (lastViewPos) return { pos: lastViewPos, yaw: lastViewLook[0] };
     return null;
   };
 
@@ -313,6 +349,7 @@ export function attachPhysicalArtifacts(
       status: lastStatus,
       audibleChimeId: audibleId,
       muted,
+      readView,
     };
     doc.dispatchEvent(new CustomEvent(PHYSICAL_ARTIFACTS_EVENT, { detail }));
   };
@@ -346,13 +383,42 @@ export function attachPhysicalArtifacts(
       snap = null;
     }
     if (stopped || gen !== loadGen) return;
-    if (snap && log.importSnapshot(snap, spec.circumferenceM)) {
-      log.clearDirty();
-      if (log.driftingCount > 0) {
-        const w = ensureWater();
-        if (w) {
-          log.stepDrifting(spec, w, 1 / TICK_HZ);
+    if (snap) {
+      // Preserve any placements made by the user while async OPFS/IDB load was in flight.
+      const earlyOps = log.count > 0 ? log.exportSnapshot().ops : null;
+      if (log.importSnapshot(snap, spec.circumferenceM)) {
+        log.clearDirty();
+        if (earlyOps && earlyOps.length > 0) {
+          for (const op of earlyOps) {
+            const alreadyInSnap = snap.ops.some(
+              (s) =>
+                s.kind === op.kind &&
+                s.id === op.id &&
+                s.seq === op.seq &&
+                s.simTimeS === op.simTimeS,
+            );
+            if (alreadyInSnap) continue;
+            if (op.kind === 'place-bottle' && log.bottleCount < MAX_BOTTLES_PER_RING) {
+              log.applyPlaceBottle(op.pos, op.phrase, op.simTimeS, spec.circumferenceM, op.author);
+            } else if (op.kind === 'place-chime' && log.chimeCount < MAX_CHIMES_PER_RING) {
+              log.applyPlaceChime(
+                op.pos,
+                op.scale,
+                op.material,
+                op.simTimeS,
+                spec.circumferenceM,
+                op.author,
+              );
+            }
+          }
           persistIfDirty();
+        }
+        if (log.driftingCount > 0) {
+          const w = ensureWater();
+          if (w) {
+            log.stepDrifting(spec, w, 1 / TICK_HZ);
+            persistIfDirty();
+          }
         }
       }
     }
@@ -363,13 +429,23 @@ export function attachPhysicalArtifacts(
     if (stopped || audioStarted || typeof AudioContext === 'undefined') return;
     audioStarted = true;
     removeGestureListeners();
+    let ctx: AudioContext | null = null;
     try {
-      const ctx = new AudioContext();
+      ctx = new AudioContext();
       ownedAudioCtx = ctx;
-      void ctx.resume().catch(() => {});
+      void ctx
+        .resume()
+        .then(() => {
+          if (!stopped && ownedAudioCtx === ctx) publish();
+        })
+        .catch(() => {});
       chimeAudio = opts.startChimeAudioFn ? opts.startChimeAudioFn(ctx) : startChimeAudio(ctx);
       publish();
     } catch (err) {
+      if (ctx) {
+        void ctx.close().catch(() => {});
+        if (ownedAudioCtx === ctx) ownedAudioCtx = null;
+      }
       obs.error(err, { where: 'artifacts.audio.start' });
     }
   };
@@ -403,6 +479,9 @@ export function attachPhysicalArtifacts(
     lastViewTimeMs = nowMs;
     const prevPos = lastViewPos;
     lastViewPos = { ...m.pos };
+    if (Array.isArray(m.look) && m.look.length >= 2) {
+      lastViewLook = [m.look[0], m.look[1]];
+    }
 
     const prevSimTimeS = lastSimTimeS;
     if (Number.isFinite(m.timeS)) {
@@ -438,7 +517,15 @@ export function attachPhysicalArtifacts(
     arrivalPreview = null;
     spawnAnchor = { ...next.spawn };
     lastViewPos = { ...next.spawn };
+    lastViewLook = [0, 0];
+    lastViewTimeMs = 0;
+    lastSpeedMps = 0;
+    lastSimTimeS = 0;
+    lastSimTick = 0;
     lastPlaceTick = -10_000;
+    lastAudibleId = null;
+    lastStatus = null;
+    chimeAudio?.setParams({ gain: 0 });
     void loadRing(next.spec, next.spawn);
   });
 
@@ -553,10 +640,7 @@ export function attachPhysicalArtifacts(
       return;
     }
 
-    const found = log.exportSnapshot();
-    const targetBottle = found.bottles.find((b) => b.id === detail.id);
-    const targetChime = found.chimes.find((c) => c.id === detail.id);
-    const target = targetBottle ?? targetChime;
+    const target = log.get(detail.id);
     if (!target) return;
 
     if (detail.type === 'track-waypoint') {
@@ -651,7 +735,7 @@ export function attachPhysicalArtifacts(
       if (doc) {
         doc.dispatchEvent(
           new CustomEvent<PhysicalArtifactsPanelDetail>(PHYSICAL_ARTIFACTS_EVENT, {
-            detail: { active: false },
+            detail: { active: false, readView: null },
           }),
         );
       }

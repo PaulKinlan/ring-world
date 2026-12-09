@@ -1,6 +1,6 @@
 // Physical World Artifacts UI panel (`?flags=physical-artifacts`, `#194`):
 // completely dormant (`el.hidden = true`, zero DOM, zero rAF) until `boot.ts` activates it.
-import { emptyViewState } from '@arcward/core';
+import { emptyViewState, type ViewState } from '@arcward/core';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import { formatLength } from '../../format.ts';
 import type { Panel } from '../../types.ts';
@@ -98,9 +98,11 @@ const CSS = `
   z-index: 2;
 }
 .aw-artifact-markers-layer[hidden],
-.aw-ui.aw-clean .aw-artifact-markers-layer {
+.aw-ui.aw-clean .aw-artifact-markers-layer,
+html.aw-clean .aw-artifact-markers-layer {
   display: none !important;
 }
+.aw-ui button.aw-artifact-marker,
 .aw-artifact-marker {
   position: absolute;
   left: 0;
@@ -123,10 +125,17 @@ const CSS = `
   box-shadow: 0 2px 10px rgb(0 0 0 / 0.52);
   will-change: transform;
 }
+.aw-ui button.aw-artifact-marker:hover:not(:disabled),
+.aw-artifact-marker:hover:not(:disabled) {
+  background: rgb(16 22 34 / 0.96);
+  border-color: var(--aw-accent);
+}
 .aw-artifact-marker[hidden] { display: none; }
+.aw-ui button.aw-artifact-marker[data-kind="chime"],
 .aw-artifact-marker[data-kind="chime"] {
   border-color: var(--aw-accent);
 }
+.aw-ui button.aw-artifact-marker[data-audible="true"],
 .aw-artifact-marker[data-audible="true"] {
   box-shadow: 0 0 0 2px rgb(255 200 114 / 0.52), 0 0 14px rgb(255 200 114 / 0.44), 0 2px 10px rgb(0 0 0 / 0.52);
   animation: aw-chime-pulse 1.8s ease-in-out infinite;
@@ -318,6 +327,7 @@ const CSS = `
   gap: 0.5em;
   margin-top: 0.2em;
 }
+.aw-ui button.aw-artifact-submit,
 .aw-artifact-submit {
   background: var(--aw-accent-bg);
   border-color: var(--aw-accent);
@@ -438,6 +448,7 @@ const panel: Panel = {
     let rafId = 0;
     let lastOpenNonce = 0;
     let lastStatusNonce = -1;
+    let eventReadView: ((out: ViewState) => boolean) | null = null;
 
     let artifacts: readonly UiArtifactItem[] = [];
     let counts: PhysicalArtifactsCounts = DEFAULT_COUNTS;
@@ -482,8 +493,12 @@ const panel: Panel = {
       doc.dispatchEvent(new CustomEvent(PHYSICAL_ARTIFACTS_ACTION_EVENT, { detail }));
     };
 
+    const activeReadView = (): ((out: ViewState) => boolean) | null =>
+      api.readViewSnapshot ?? eventReadView;
+
     const readPose = (): ViewPose | null => {
-      if (!api.readViewSnapshot?.(viewScratch)) return null;
+      const reader = activeReadView();
+      if (!reader?.(viewScratch)) return null;
       poseScratch.pos.ts0 = viewScratch.ts0;
       poseScratch.pos.s = viewScratch.s;
       poseScratch.pos.u = viewScratch.u;
@@ -564,6 +579,10 @@ const panel: Panel = {
       returnFocusTo = doc.activeElement instanceof HTMLElement ? doc.activeElement : openBtn;
       api.releaseGameInput?.();
       api.exitPointerLock?.();
+      if (statusEl) {
+        delete statusEl.dataset.kind;
+        setText(statusEl, '');
+      }
       syncComposer();
       if (typeof dialogEl.showModal === 'function') {
         if (!dialogEl.open) dialogEl.showModal();
@@ -679,13 +698,13 @@ const panel: Panel = {
       rafId = 0;
       if (destroyed || !active || artifacts.length === 0) return;
       projectMarkers();
-      if (!destroyed && active && win && artifacts.length > 0 && api.readViewSnapshot) {
+      if (!destroyed && active && win && artifacts.length > 0 && activeReadView()) {
         rafId = win.requestAnimationFrame(frame);
       }
     };
 
     const syncLoop = (): void => {
-      if (destroyed || !active || artifacts.length === 0 || !api.readViewSnapshot) {
+      if (destroyed || !active || artifacts.length === 0 || !activeReadView()) {
         stopLoop();
         return;
       }
@@ -1038,6 +1057,7 @@ const panel: Panel = {
       if (destroyed) return;
       if (!detail.active) {
         active = false;
+        eventReadView = null;
         el.hidden = true;
         if (markersLayer) markersLayer.hidden = true;
         artifacts = [];
@@ -1047,6 +1067,9 @@ const panel: Panel = {
         return;
       }
       active = true;
+      if (detail.readView !== undefined) {
+        eventReadView = detail.readView;
+      }
       el.hidden = false;
       ensureDom();
       if (markersLayer) markersLayer.hidden = false;
@@ -1116,6 +1139,7 @@ const panel: Panel = {
       destroy() {
         destroyed = true;
         active = false;
+        eventReadView = null;
         stopLoop();
         doc.removeEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
         closeComposer();

@@ -285,4 +285,125 @@ describe('physical-artifacts Chromium integration (#194)', () => {
     expect(arrival?.hidden).toBe(false);
     expect(arrival?.textContent).toContain('Lydian · Glass Chime');
   });
+
+  it('projects markers without api.readViewSnapshot, silences chimes onRingChange, and preserves early placements during async load (#1023)', async () => {
+    const specA = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const specB = ringSpecFromName('solace-band', { ringClass: 'ringlet' }).spec;
+    const keyA = ringKey(specA);
+    const address: WorldAddress = {
+      ring: specA.name,
+      sector: 'basne-gen',
+      x: 0,
+      y: 0,
+      t: 0.35,
+      look: [0, 0],
+      overrides: {},
+      flags: ['physical-artifacts'],
+    };
+
+    const viewPos: RingPos = { ts0: 10, s: 10, u: 0, h: 2 };
+    const ringHandlers = new Set<(next: { spec: typeof specA; spawn: RingPos }) => void>();
+    const fakeApp = {
+      spec: specA,
+      address,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ...viewPos },
+        look: [0, 0] as [number, number],
+      }),
+      onRingChange(fn: (next: { spec: typeof specA; spawn: RingPos }) => void) {
+        ringHandlers.add(fn);
+        return () => ringHandlers.delete(fn);
+      },
+      sim: {
+        on: () => () => {},
+        send() {},
+      },
+    } as unknown as App;
+
+    const root = document.createElement('div');
+    document.body.append(root);
+    roots.push(root);
+    const artifactsPanel = discoverPanels().find((p) => p.id === 'artifacts');
+    expect(artifactsPanel).toBeDefined();
+    if (!artifactsPanel) return;
+
+    // Mount UI WITHOUT readViewSnapshot (standalone ?flags=physical-artifacts).
+    const baseApi = makeFakeUiApi(specA, address, viewPos, { value: 0 });
+    const standaloneApi = { ...baseApi, readViewSnapshot: undefined };
+    const ui = mountUi(root, standaloneApi, { panels: [artifactsPanel] });
+    cleanups.push(() => ui.destroy());
+
+    let resolveLoad: ((snap: null) => void) | null = null;
+    const setParamsCalls: Array<Record<string, unknown>> = [];
+    const deferredStore = {
+      load: vi.fn(
+        (rk: string) =>
+          new Promise<null>((resolve) => {
+            if (rk === keyA) resolveLoad = resolve;
+            else resolve(null);
+          }),
+      ),
+      save: vi.fn(),
+      flush: vi.fn(async () => {}),
+      backend: () => 'memory' as const,
+      dispose: vi.fn(),
+    };
+
+    const ctrl = attachPhysicalArtifacts(fakeApp, {
+      store: deferredStore,
+      initialSpawnAnchor: { ts0: 2, s: 0, u: 0, h: 2 },
+      featureSourceFactory: () => ({ featuresNear: () => [] }),
+      startChimeAudioFn: () =>
+        ({
+          ready: Promise.resolve(),
+          output: {} as GainNode,
+          underruns: null,
+          setVolume() {},
+          setParams(patch: Record<string, unknown>) {
+            setParamsCalls.push(patch);
+          },
+          stats: async () => ({
+            blocks: 0,
+            paramReads: 0,
+            failedParamReads: 0,
+            chimeLevel: 0,
+            sharedParams: false,
+            underruns: null,
+          }),
+          stop() {},
+        }) as never,
+    });
+    cleanups.push(() => ctrl.stop());
+
+    const host = root.querySelector('[data-panel="artifacts"]') as HTMLElement;
+    await vi.waitFor(() => expect(host.hidden).toBe(false));
+
+    // Place a chime BEFORE store.load resolves -> must survive load resolution and project a visible marker!
+    document.dispatchEvent(
+      new CustomEvent(PHYSICAL_ARTIFACTS_ACTION_EVENT, {
+        detail: { type: 'place-chime', scale: 'dorian', material: 'brass' },
+      }),
+    );
+    expect(host.querySelector('.aw-artifact-badge')?.textContent).toBe('1');
+    const marker = root.querySelector<HTMLButtonElement>('.aw-artifact-marker');
+    expect(marker?.hidden).toBe(false);
+
+    // Resolve the deferred store load (returning a valid empty snapshot) -> early chime must be preserved!
+    (resolveLoad as ((s: unknown) => void) | null)?.({
+      version: 1,
+      ringKey: keyA,
+      nextSeq: 1,
+      bottles: [],
+      chimes: [],
+      ops: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(host.querySelector('.aw-artifact-badge')?.textContent).toBe('1');
+
+    // Trigger gesture to start chimeAudio, then switch rings -> audio immediately silences (gain: 0).
+    window.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    for (const fn of ringHandlers) fn({ spec: specB, spawn: { ts0: 0, s: 0, u: 0, h: 2 } });
+    expect(setParamsCalls.some((p) => p.gain === 0)).toBe(true);
+  });
 });
