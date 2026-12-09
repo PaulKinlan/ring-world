@@ -103,6 +103,12 @@ describe('ring-atlas HUD (browser)', () => {
     expect(ctrl.open).toBe(false);
     expect(dialog?.open).toBe(false);
 
+    // Docked centered below COMPASS clear of top-left RING picker
+    const styleEl = document.querySelector('style[data-aw-ring-atlas-style]');
+    expect(styleEl?.textContent).toContain('top: 60px;');
+    expect(styleEl?.textContent).toContain('left: 50%;');
+    expect(styleEl?.textContent).toContain('transform: translateX(-50%);');
+
     // Clean teardown removes trigger, dialog, and ref-counted <style>
     ctrl.stop();
     expect(document.querySelector('[data-panel="ring-atlas"]')).toBeNull();

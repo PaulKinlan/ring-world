@@ -33,8 +33,9 @@ const STYLE_ATTR = 'data-aw-ring-atlas-style';
 const ATLAS_CSS = `
 .aw-atlas-trigger {
   position: fixed;
-  left: 14px;
-  top: 64px;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 14;
   appearance: none;
   border: 1px solid rgba(148, 163, 184, 0.45);
