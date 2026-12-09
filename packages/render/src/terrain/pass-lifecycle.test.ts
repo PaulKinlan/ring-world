@@ -87,12 +87,13 @@ function makeMockDevice(
     createShaderModule() {
       return {};
     },
-    createRenderPipelineAsync() {
+    createRenderPipelineAsync(desc?: { label?: string }) {
       if (opts.rejectPipeline) {
         return Promise.reject(new Error('OOM on terrain pipeline'));
       }
+      const pipeline = { label: desc?.label ?? 'unknown' } as unknown as GPURenderPipeline;
       if (!opts.deferPipelines) {
-        return Promise.resolve({} as GPURenderPipeline);
+        return Promise.resolve(pipeline);
       }
       return new Promise<GPURenderPipeline>((resolve) => {
         resolvers.push(resolve);
@@ -308,6 +309,103 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(capturedDescs).toHaveLength(3);
     expect(ends).toBe(2);
     assertViewsCleared(capturedDescs[2]);
+
+    pass.destroy();
+  });
+
+  it('routes near (<226m) vs far (>=226m) prepass tiles cleanly across terrain.prepass and terrain.prepass.far while preserving unified terrain.equal draws (#1632)', async () => {
+    const mock = makeMockDevice();
+    const ring = debugRing();
+    const pass = new TerrainPass({
+      ringKey: 'debug',
+      initialQuality: 'high',
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(mock.device, ring);
+
+    // Seed near level-0 tiles (ts=0,1 at 0..256m) + far level-0 tiles (ts=4,5 at 512..768m)
+    // and coarse level-6 tiles (>= 6 switches to coarse index buffer on high quality).
+    for (const ts of [0, 1, 4, 5]) {
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu: 0 }))).toBe(
+        true,
+      );
+    }
+    expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 6, ts: 1, tu: 0 }))).toBe(
+      true,
+    );
+
+    const drawLog: Array<{
+      pipeline: string;
+      indexCount: number;
+      instanceCount: number;
+      firstInstance: number;
+    }> = [];
+    let currentPipeline = '';
+    const prepassEncoder = {
+      setPipeline(p: GPURenderPipeline) {
+        currentPipeline = (p as unknown as { label: string }).label;
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed(
+        indexCount: number,
+        instanceCount = 1,
+        _firstIndex = 0,
+        _baseVertex = 0,
+        firstInstance = 0,
+      ) {
+        drawLog.push({ pipeline: currentPipeline, indexCount, instanceCount, firstInstance });
+      },
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+
+    const frameCtx = {
+      device: mock.device,
+      encoder: {
+        beginRenderPass() {
+          return prepassEncoder;
+        },
+        copyTextureToTexture() {},
+      },
+      colorView: { tag: 'color' },
+      depthView: { tag: 'depth' },
+      frameUniforms: {},
+      view: { ...emptyViewState(), ts0: 0, s: 16, u: 16, h: 12, yaw: 0, pitch: -0.2, fovRad: 1.2 },
+      origin: { absS: 16, u: 16, h: 12 },
+      ring,
+      timeS: 1,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      frameSeq: 42,
+      prepassRan: true,
+    } as unknown as FrameContext;
+
+    pass.prepass(frameCtx, prepassEncoder);
+    const prepassDraws = [...drawLog];
+    expect(prepassDraws.some((d) => d.pipeline === 'terrain.prepass')).toBe(true);
+    expect(prepassDraws.some((d) => d.pipeline === 'terrain.prepass.far')).toBe(true);
+    // Every fine near tile runs before far fine tiles (`firstInstance` strictly contiguous).
+    const nearFine = prepassDraws.find(
+      (d) => d.pipeline === 'terrain.prepass' && d.indexCount > 10_000,
+    );
+    const farFine = prepassDraws.find(
+      (d) => d.pipeline === 'terrain.prepass.far' && d.indexCount > 10_000,
+    );
+    expect(nearFine).toBeDefined();
+    expect(farFine).toBeDefined();
+    expect(farFine?.firstInstance).toBe(nearFine?.instanceCount);
+
+    drawLog.length = 0;
+    pass.encode(frameCtx);
+    expect(drawLog.every((d) => d.pipeline === 'terrain.equal')).toBe(true);
+
+    const wgsl = buildTerrainShaderWgsl();
+    expect(wgsl).toContain('fn vsPrepassFar(');
+    expect(wgsl).toContain('fn fsPrepassFar(');
+    expect(wgsl).toContain('if (dist2 >= 225.0 * 225.0)');
 
     pass.destroy();
   });
