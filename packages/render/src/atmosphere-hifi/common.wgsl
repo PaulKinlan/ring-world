@@ -205,14 +205,13 @@ fn hifiSampleSkyView(
   dir: vec3<f32>,
 ) -> vec4<f32> {
   let dim = vec2<f32>(textureDimensions(skyViewTex, 0));
+  let invDim = 1.0 / dim;
   var az = atan2(dir.y, dir.x);
   if (az < 0.0) {
     az += HIFI_TWO_PI;
   }
   let el = asin(clamp(dir.z, -1.0, 1.0));
-  let uv = vec2<f32>(
-    hifiTexelUv(az * HIFI_INV_TWO_PI, dim.x),
-    hifiTexelUv(hifiSkyViewElToV(el), dim.y),
-  );
+  let p = clamp(vec2<f32>(az * HIFI_INV_TWO_PI, hifiSkyViewElToV(el)), vec2<f32>(0.0), vec2<f32>(1.0));
+  let uv = (0.5 + p * (dim - 1.0)) * invDim;
   return textureSampleLevel(skyViewTex, lutSampler, uv, 0.0);
 }
