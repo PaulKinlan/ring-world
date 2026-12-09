@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Arcward · UI Workbench (All 39 Panels)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --wb-bg: rgba(8, 12, 18, 0.94);
+        --wb-surface: rgba(20, 29, 44, 0.94);
+        --wb-border: rgba(148, 179, 214, 0.36);
+        --wb-text: #eef4fb;
+        --wb-muted: #b6c8dc;
+        --wb-accent: #7cc4ff;
+        --wb-focus: #ffd166;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0a1019;
+        color: var(--wb-text);
+        font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+        overflow: hidden;
+      }
+
+      #game {
+        position: fixed;
+        inset: 0;
+        background:
+          radial-gradient(ellipse at 72% 24%, rgba(255, 224, 160, 0.28), transparent 44%),
+          linear-gradient(180deg, #1b365d 0%, #3d6b99 42%, #244032 43%, #111c17 100%);
+      }
+
+      #game[data-sky='dawn'] {
+        background:
+          radial-gradient(ellipse at 25% 32%, rgba(255, 178, 108, 0.36), transparent 50%),
+          linear-gradient(180deg, #271b3f 0%, #9b4b5c 40%, #24302a 42%, #0e1413 100%);
+      }
+
+      #game[data-sky='night'] {
+        background:
+          radial-gradient(ellipse at 64% 18%, rgba(164, 206, 255, 0.2), transparent 45%),
+          linear-gradient(180deg, #060911 0%, #0d1626 42%, #0c1412 43%, #060a09 100%);
+      }
+
+      #all-panels-bar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 900;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 12px;
+        background: var(--wb-bg);
+        border-bottom: 1px solid var(--wb-border);
+      }
+
+      .aw-wb-top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .aw-wb-title {
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: var(--wb-accent);
+        margin-right: 4px;
+      }
+
+      #all-panels-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        align-items: center;
+      }
+
+      .aw-wb-btn {
+        font: inherit;
+        font-size: 12px;
+        line-height: 1.2;
+        min-height: 28px;
+        padding: 4px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--wb-border);
+        background: var(--wb-surface);
+        color: var(--wb-text);
+        cursor: pointer;
+      }
+
+      .aw-wb-btn[aria-selected='true'],
+      .aw-wb-btn[aria-pressed='true'] {
+        border-color: var(--wb-accent);
+        background: rgba(58, 123, 198, 0.42);
+      }
+
+      .aw-wb-btn:focus-visible {
+        outline: 2px solid var(--wb-focus);
+        outline-offset: 2px;
+      }
+
+      .aw-wb-actions {
+        margin-left: auto;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+
+      #wb-status {
+        font-size: 12px;
+        color: var(--wb-muted);
+      }
+
+      #ui {
+        position: fixed;
+        inset: 84px 0 0 0;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none;
+          transition: none;
+        }
+      }
+
+      @media (forced-colors: active) {
+        #all-panels-bar,
+        .aw-wb-btn {
+          border-color: ButtonText;
+          background: Canvas;
+          color: CanvasText;
+        }
+
+        .aw-wb-btn[aria-selected='true'],
+        .aw-wb-btn[aria-pressed='true'] {
+          border: 2px solid Highlight;
+          color: HighlightText;
+          background: Highlight;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="game" data-sky="day" aria-hidden="true"></canvas>
+    <header id="all-panels-bar">
+      <div class="aw-wb-top">
+        <span class="aw-wb-title">Arcward · All 39 UI Panels</span>
+        <div class="aw-wb-actions">
+          <button id="wb-open-modal" type="button" class="aw-wb-btn">Open / Focus Selected</button>
+          <button id="wb-sky-toggle" type="button" class="aw-wb-btn">Sky: Day</button>
+          <button id="wb-phone-toggle" type="button" class="aw-wb-btn" aria-pressed="false">
+            Phone: Off
+          </button>
+          <button id="wb-craft-cycle" type="button" class="aw-wb-btn">Craft: Foot</button>
+          <span id="wb-status" role="status" aria-live="polite">Ready (39 panels wired)</span>
+        </div>
+      </div>
+      <nav id="all-panels-tabs" aria-label="Panel catalog"></nav>
+    </header>
+    <div id="ui"></div>
+    <script type="module" src="./all-panels.ts"></script>
+  </body>
+</html>
