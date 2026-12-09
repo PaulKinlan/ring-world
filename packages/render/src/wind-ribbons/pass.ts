@@ -413,7 +413,13 @@ export class WindRibbonsPass implements RenderPass {
 
     const shared = ctx.sharedColorPass;
     if (shared?.hasDepth) {
-      applySharedColorViewport(shared.encoder, ctx.width, ctx.height);
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(WIND_RIBBON_VERTS_PER_INSTANCE, visible, 0, 0);

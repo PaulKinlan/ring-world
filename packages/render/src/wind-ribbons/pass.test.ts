@@ -231,6 +231,7 @@ describe('WindRibbonsPass placement, skip gates, Option B exclusion & lifecycle 
         depthView: {} as GPUTextureView,
         width: 1280,
         height: 720,
+        targets: { internalWidth: 640, internalHeight: 360 },
         timeS,
         quality: 'high',
         ring: r,
@@ -244,6 +245,8 @@ describe('WindRibbonsPass placement, skip gates, Option B exclusion & lifecycle 
     expect(pass.stats.visibleCount).toBeGreaterThan(0);
     expect(drawCalls).toHaveLength(1);
     expect(drawCalls[0]?.[0]).toBe(WIND_RIBBON_VERTS_PER_INSTANCE);
+    expect(sharedEncoder.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(sharedEncoder.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(writtenUniforms.at(-1)?.[0]).toBeCloseTo(12.5, 4);
 
     // reducedMotion freezes animTimeS to exact 0.
