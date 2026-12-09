@@ -1114,4 +1114,99 @@ describe('linkWorldgen', () => {
     link.onPasses?.([groundCover], spec);
     expect(receivedSources).toEqual([sharedSource, null]);
   });
+
+  it('keeps overview-plants inert by default, tints non-destructively when enabled, and falls back on tinter errors (#1181)', async () => {
+    const smallSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const f = fakePool();
+    const tintCalls: Array<{
+      reused: boolean;
+      dirtyRows: readonly [number, number] | undefined;
+    }> = [];
+    const clearSpy = vi.fn();
+    let shouldThrow = false;
+    const factory = vi.fn(() => ({
+      tintBand(
+        _s: typeof smallSpec,
+        base: Readonly<OverviewData>,
+        target?: OverviewData,
+        dirtyRows?: readonly [number, number],
+      ) {
+        if (shouldThrow) throw new Error('tinter-boom');
+        const reused = target !== undefined;
+        tintCalls.push({ reused, dirtyRows });
+        const out: OverviewData = reused
+          ? target
+          : {
+              ringKey: base.ringKey,
+              width: base.width,
+              height: base.height,
+              rows: [base.rows[0], base.rows[1]],
+              albedo: base.albedo.slice(),
+              heights: base.heights,
+            };
+        // Mark byte 0 to distinguish tinted mirror from pristine base without mutating base.
+        out.albedo[0] = 77;
+        return { band: out, changed: true };
+      },
+      clear: clearSpy,
+    }));
+
+    const link = linkWorldgen({
+      makePool: () => f.pool,
+      createOverviewPlantsTinter: factory,
+    });
+    expect(link.overviewPlantsEnabled).toBe(false);
+
+    const uploads: OverviewData[] = [];
+    link.onInit?.(init(1));
+    link.onRing?.(smallSpec);
+    link.onPasses?.([sky(uploads)], smallSpec);
+
+    const overviewJob = f.sent.find((s) => s.job.kind === 'genOverview');
+    expect(overviewJob).toBeDefined();
+    if (overviewJob?.job.kind !== 'genOverview') throw new Error('unreachable');
+    const baseResult = band(overviewJob.job);
+    if (baseResult.kind !== 'overview') throw new Error('unreachable');
+    const baseBand = baseResult.data;
+    overviewJob.resolve(baseResult);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Flag off: zero tinter instantiations and base band uploaded verbatim.
+    expect(factory).not.toHaveBeenCalled();
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).toBe(baseBand);
+    expect(baseBand.albedo[0]).toBe(0);
+
+    // Enabling overview-plants immediately tints & re-uploads without mutating baseBand.
+    link.setOverviewPlantsEnabled(true);
+    expect(link.overviewPlantsEnabled).toBe(true);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1]).not.toBe(baseBand);
+    expect(uploads[1]?.albedo[0]).toBe(77);
+    expect(baseBand.albedo[0]).toBe(0);
+    expect(tintCalls[0]).toEqual({ reused: false, dirtyRows: undefined });
+
+    // Device recovery (onPasses) replays the reused tinted mirror.
+    link.onPasses?.([sky(uploads)], smallSpec);
+    expect(uploads).toHaveLength(3);
+    expect(uploads[2]).toBe(uploads[1]);
+    expect(tintCalls[1]).toEqual({ reused: true, dirtyRows: undefined });
+
+    // Disabling overview-plants clears tinter cache and restores pristine baseBand.
+    link.setOverviewPlantsEnabled(false);
+    expect(link.overviewPlantsEnabled).toBe(false);
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(uploads).toHaveLength(4);
+    expect(uploads[3]).toBe(baseBand);
+
+    // If tinter throws while enabled, link logs via obs.error and falls back to baseBand cleanly.
+    const errSpy = vi.spyOn(obs, 'error').mockImplementation(() => {});
+    shouldThrow = true;
+    expect(() => link.setOverviewPlantsEnabled(true)).not.toThrow();
+    expect(errSpy).toHaveBeenCalled();
+    expect(uploads).toHaveLength(5);
+    expect(uploads[4]).toBe(baseBand);
+  });
 });
