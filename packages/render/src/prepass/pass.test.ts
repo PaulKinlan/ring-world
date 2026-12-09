@@ -283,4 +283,102 @@ describe('PrepassPass scheduling and dry-water guard (#794)', () => {
     }
     expect(opaqueDesc?.depthStencilAttachment?.view).toBeUndefined();
   });
+
+  it('clears all 6 views on beginRenderPass throw, retries dry water clear after throw, and guards missing depthView (#1627)', async () => {
+    const prepass = new PrepassPass();
+    await prepass.init({} as GPUDevice, {} as never);
+
+    const events: string[] = [];
+    const terrain = makePass({ name: 'terrain', order: PASS_ORDER.terrain, events });
+    let wet = true;
+    const water = makePass({
+      name: 'water',
+      order: PASS_ORDER.water,
+      prepassKind: 'waterSurface',
+      hasPrepassWork: () => wet,
+      events,
+    });
+
+    // 1. Throwing inside beginRenderPass for prepass.opaque still clears all 3 opaque attachment views.
+    let opaqueDesc: GPURenderPassDescriptor | undefined;
+    const view = { tag: 'throw-view' } as unknown as GPUTextureView;
+    expect(() =>
+      prepass.encode({
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            opaqueDesc = desc;
+            throw new Error('simulated opaque beginRenderPass throw');
+          },
+        } as unknown as GPUCommandEncoder,
+        depthView: view,
+        passes: [prepass, terrain],
+        targets: {
+          views: {
+            normalRoughness: view,
+            motion: view,
+            waterDepth: view,
+            waterSurface: view,
+          },
+        },
+      } as unknown as HifiFrameContext),
+    ).toThrow(/simulated opaque beginRenderPass throw/);
+    for (const att of Array.from(opaqueDesc?.colorAttachments ?? [])) {
+      expect(att?.view).toBeUndefined();
+    }
+    expect(opaqueDesc?.depthStencilAttachment?.view).toBeUndefined();
+    expect(prepass.stats).toEqual({ opaqueDrawers: 0, waterDrawers: 0 });
+
+    // 2. Make waterSurface dirty on a wet frame, then throw on dry-clear beginRenderPass:
+    //    all 3 water views must clear AND #waterSurfaceDirty must remain true so the next dry frame retries!
+    const wetFrame = makeContext([prepass, terrain, water]);
+    prepass.encode(wetFrame.ctx);
+    expect(wetFrame.begunPasses).toEqual(['prepass.opaque', 'prepass.waterSurface']);
+
+    wet = false;
+    let waterDesc: GPURenderPassDescriptor | undefined;
+    expect(() =>
+      prepass.encode({
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            if (desc.label === 'prepass.waterSurface') {
+              waterDesc = desc;
+              throw new Error('simulated water beginRenderPass throw');
+            }
+            return { end() {} } as unknown as GPURenderPassEncoder;
+          },
+        } as unknown as GPUCommandEncoder,
+        depthView: view,
+        passes: [prepass, terrain, water],
+        targets: {
+          views: {
+            normalRoughness: view,
+            motion: view,
+            waterDepth: view,
+            waterSurface: view,
+          },
+        },
+      } as unknown as HifiFrameContext),
+    ).toThrow(/simulated water beginRenderPass throw/);
+    for (const att of Array.from(waterDesc?.colorAttachments ?? [])) {
+      expect(att?.view).toBeUndefined();
+    }
+    expect(waterDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Next dry frame MUST still open prepass.waterSurface to finish clearing stale flags!
+    const retryFrame = makeContext([prepass, terrain, water]);
+    prepass.encode(retryFrame.ctx);
+    expect(retryFrame.begunPasses).toEqual(['prepass.opaque', 'prepass.waterSurface']);
+
+    // Following dry frame skips prepass.waterSurface now that clear succeeded.
+    const cleanFrame = makeContext([prepass, terrain, water]);
+    prepass.encode(cleanFrame.ctx);
+    expect(cleanFrame.begunPasses).toEqual(['prepass.opaque']);
+
+    // 3. Missing ctx.depthView skips cleanly and resets stats to 0.
+    const noDepth = makeContext([prepass, terrain]);
+    (noDepth.ctx as unknown as { depthView: GPUTextureView | undefined }).depthView = undefined;
+    prepass.encode(noDepth.ctx);
+    expect(noDepth.begunPasses).toEqual([]);
+    expect(prepass.stats).toEqual({ opaqueDrawers: 0, waterDrawers: 0 });
+  });
 });
