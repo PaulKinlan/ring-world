@@ -1,0 +1,244 @@
+import { PASS_ORDER } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import {
+  AVATAR_INSTANCE_FLOATS,
+  AVATAR_MAX_COUNT,
+  AVATAR_MAX_INSTANCES,
+  AVATAR_PULSE_HZ,
+  AVATAR_STORAGE_FLOATS,
+  AVATAR_UNIFORM_FLOATS,
+  AvatarInterpolator,
+  type AvatarRenderInput,
+  EXPLORER_AVATARS_FLAG,
+  EXPLORER_AVATARS_PASS_ORDER,
+  packExplorerAvatarsInto,
+} from './avatars.ts';
+import createExplorerAvatarsPass, {
+  EXPLORER_AVATARS_SHADER_WGSL,
+  type ExplorerAvatarsPass,
+  flag,
+} from './pass.ts';
+
+describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
+  it('registers behind ?flags=explorer-avatars at order 349 between clouds and resolve', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'avatars');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(EXPLORER_AVATARS_FLAG);
+    expect(flag).toBe('explorer-avatars');
+    expect(EXPLORER_AVATARS_PASS_ORDER).toBe(PASS_ORDER.clouds + 39);
+    expect(EXPLORER_AVATARS_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'avatars')).toBe(false);
+    expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'avatars')).toBe(true);
+  });
+
+  it('emits distinct AI-Agent diamond/halo emblems, honors hideAgents, and wraps cleanly across s=0', () => {
+    const ring = debugRing();
+    const C = ring.circumferenceM;
+    const u = new Float32Array(AVATAR_UNIFORM_FLOATS);
+    const s = new Float32Array(AVATAR_STORAGE_FLOATS);
+    const view = { ts0: 0, s: C - 25, u: 0, h: 40 };
+
+    // Empty list -> 0 instances.
+    expect(packExplorerAvatarsInto(u, s, [], ring, view, 1)).toEqual({
+      instances: 0,
+      humanCount: 0,
+      agentCount: 0,
+      agentEmblems: 0,
+      reason: 'empty',
+    });
+
+    const avatars: AvatarRenderInput[] = [
+      {
+        id: 'human-1',
+        actorKind: 'human',
+        form: 'explorer',
+        pos: { ts0: 0, s: 15, u: 4, h: 40 },
+        yawRad: 0.4,
+      },
+      {
+        id: 'agent:scout-7',
+        actorKind: 'agent',
+        form: 'flycycle',
+        pos: { ts0: 0, s: 45, u: -8, h: 46 },
+        yawRad: -0.2,
+        velS: 32,
+      },
+    ];
+
+    const res = packExplorerAvatarsInto(u, s, avatars, ring, view, 3.0);
+    expect(res).toEqual({
+      instances: 3, // 1 human body + 1 agent body + 1 agent geometric diamond/halo emblem
+      humanCount: 1,
+      agentCount: 1,
+      agentEmblems: 1,
+      reason: 'ok',
+    });
+    // Wrap seam: view at C - 25, human at +15 -> ds = +40 m (not -(C - 40)).
+    expect(s[0]).toBeCloseTo(40, 1);
+    expect(s[8]).toBe(0); // explorer body
+    expect(s[9]).toBe(0); // human
+
+    // Agent body (instance 1) + elevated AI-Agent emblem (instance 2, mode = 3).
+    const bodyOff = AVATAR_INSTANCE_FLOATS;
+    const emblemOff = 2 * AVATAR_INSTANCE_FLOATS;
+    expect(s[bodyOff + 8]).toBe(1); // flycycle
+    expect(s[bodyOff + 9]).toBe(1); // agent
+    expect(s[emblemOff + 8]).toBe(3); // AI-Agent diamond/halo emblem
+    expect(s[emblemOff + 9]).toBe(1);
+    expect(s[emblemOff + 2]).toBeGreaterThan(s[bodyOff + 2] ?? 0);
+
+    // WCAG calm pulse <= 0.35 Hz; 0 when reducedMotion is true.
+    expect(u[3]).toBeCloseTo(AVATAR_PULSE_HZ, 5);
+    expect(u[3]).toBeLessThanOrEqual(0.35);
+    packExplorerAvatarsInto(u, s, avatars, ring, view, 3.0, { reducedMotion: true });
+    expect(u[2]).toBe(1);
+    expect(u[3]).toBe(0);
+
+    // Human sovereignty: hideAgents removes agent body & emblem cleanly, leaving only human.
+    const hidden = packExplorerAvatarsInto(u, s, avatars, ring, view, 3.0, { hideAgents: true });
+    expect(hidden).toEqual({
+      instances: 1,
+      humanCount: 1,
+      agentCount: 0,
+      agentEmblems: 0,
+      reason: 'ok',
+    });
+
+    // Agent-only list with hideAgents returns filtered + 0 instances.
+    const onlyAgent = packExplorerAvatarsInto(
+      u,
+      s,
+      [avatars[1] as AvatarRenderInput],
+      ring,
+      view,
+      3.0,
+      {
+        hideAgents: true,
+      },
+    );
+    expect(onlyAgent.instances).toBe(0);
+    expect(onlyAgent.reason).toBe('filtered');
+  });
+
+  it('interpolates poses smoothly across s=0, snaps teleports, prunes stale tracks, and enforces hideAgents', () => {
+    const ring = debugRing();
+    const C = ring.circumferenceM;
+    const interp = new AvatarInterpolator({
+      interpWindowS: 0.2,
+      teleportSnapM: 300,
+      staleTimeoutS: 5,
+    });
+
+    interp.ingest(
+      [
+        {
+          id: 'human-a',
+          actorKind: 'human',
+          form: 'explorer',
+          pos: { ts0: 0, s: C - 5, u: 0, h: 10 },
+          yawRad: Math.PI - 0.1,
+        },
+        {
+          id: 'agent:b',
+          actorKind: 'agent',
+          form: 'ship',
+          pos: { ts0: 0, s: 100, u: 20, h: 80 },
+          yawRad: 0,
+        },
+      ],
+      1.0,
+      ring,
+    );
+    expect(interp.size).toBe(2);
+
+    // Second packet crosses s = 0 seam (+10 m to s = 5) and crosses PI/-PI yaw seam.
+    interp.ingest(
+      [
+        {
+          id: 'human-a',
+          actorKind: 'human',
+          form: 'explorer',
+          pos: { ts0: 0, s: 5, u: 0, h: 10 },
+          yawRad: -Math.PI + 0.1,
+        },
+      ],
+      1.0,
+      ring,
+    );
+
+    const mid = interp.sample(1.1, ring, { hideAgents: true });
+    expect(mid.length).toBe(1);
+    expect(mid[0]?.id).toBe('human-a');
+    // Halfway across +10 m seam from C - 5 -> C (i.e. +5 m delta).
+    expect(mid[0]?.pos.s).toBeCloseTo(C, 2);
+    expect(Math.abs(mid[0]?.yawRad ?? 0)).toBeCloseTo(Math.PI, 2);
+
+    // Teleport > 300 m snaps immediately without streaking.
+    interp.ingest(
+      [
+        {
+          id: 'human-a',
+          actorKind: 'human',
+          form: 'explorer',
+          pos: { ts0: 0, s: 2500, u: 0, h: 10 },
+          yawRad: 0,
+        },
+      ],
+      1.2,
+      ring,
+    );
+    const snapped = interp.sample(1.21, ring);
+    const humanSnap = snapped.find((a) => a.id === 'human-a');
+    expect(humanSnap?.pos.s).toBeCloseTo(2500, 1);
+
+    // Stale tracks prune cleanly after staleTimeoutS.
+    expect(interp.sample(10.0, ring).length).toBe(0);
+    expect(interp.size).toBe(0);
+  });
+
+  it('caps > AVATAR_MAX_COUNT cleanly within AVATAR_MAX_INSTANCES and guards uninitialized/inactive pass', () => {
+    const ring = debugRing();
+    const u = new Float32Array(AVATAR_UNIFORM_FLOATS);
+    const s = new Float32Array(AVATAR_STORAGE_FLOATS);
+    const view = { ts0: 0, s: 0, u: 0, h: 20 };
+
+    const swarm: AvatarRenderInput[] = [];
+    for (let i = 0; i < AVATAR_MAX_COUNT + 20; i++) {
+      swarm.push({
+        id: `agent:${i}`,
+        actorKind: 'agent',
+        form: 'explorer',
+        pos: { ts0: 0, s: 30 + i * 5, u: 0, h: 20 },
+        yawRad: 0,
+      });
+    }
+    const res = packExplorerAvatarsInto(u, s, swarm, ring, view, 1);
+    expect(res.agentCount).toBe(AVATAR_MAX_COUNT);
+    expect(res.agentEmblems).toBe(AVATAR_MAX_COUNT);
+    expect(res.instances).toBe(AVATAR_MAX_INSTANCES);
+
+    const pass = createExplorerAvatarsPass() as ExplorerAvatarsPass;
+    expect(pass.name).toBe('explorer-avatars');
+    expect(pass.order).toBe(EXPLORER_AVATARS_PASS_ORDER);
+    pass.encode({} as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.setHideAgents(true);
+    expect(pass.hideAgents).toBe(true);
+    pass.setActive(false);
+    expect(pass.active).toBe(false);
+    pass.setReducedMotion(true);
+    expect(pass.reducedMotion).toBe(true);
+    pass.clearAvatars();
+    pass.destroy();
+  });
+
+  it('keeps WGSL cylinder curvature, depth occlusion, and agent emblem invariants intact', () => {
+    expect(EXPLORER_AVATARS_SHADER_WGSL).toContain('cylinderCamRelPos(');
+    expect(EXPLORER_AVATARS_SHADER_WGSL).toContain('cylinderRotateNormal(');
+    expect(EXPLORER_AVATARS_SHADER_WGSL).toContain('textureLoad(depthTex, px, 0)');
+    expect(EXPLORER_AVATARS_SHADER_WGSL).toContain('outerDiamond');
+  });
+});
