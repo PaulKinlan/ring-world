@@ -1,6 +1,7 @@
 // Remote Headless MCP tool catalog and execution engine (`apps/collector/src/mcp/tools.ts`).
 // Backs all 7 tools with real `@arcward/ringspec`, `@arcward/worldgen`, `@arcward/sim` `agent-api`,
 // pure-CPU SVG topographic/horizon cards, and D1 `world_ops` persistence (100% MP2 closed enums).
+import type { RingEnds, WorldGeneratorId } from '@arcward/core';
 import {
   type AgentAutopilotConfig,
   type AgentNavMode,
@@ -18,7 +19,20 @@ import {
 } from '@arcward/sim';
 import type { Env } from '../env.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
-import { checkWorldOpInput, parseRingKey, WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
+import {
+  checkWorldOpInput,
+  isWorldOpKind,
+  parseRingKey,
+  WORLD_OP_KINDS,
+  WORLD_REGION_EDGE_M,
+} from '../routes/world-validate.ts';
+import { describeHabitatGeometry } from './habitat.ts';
+import {
+  listNearbyLandmarks,
+  type NearbyLandmarkCategory,
+  type PlanRouteTarget,
+  planRoute,
+} from './navigation.ts';
 import { renderTopoCard, type TopoCardView } from './topo-card.ts';
 import {
   MCP_MAX_MOVE_DURATION_S,
@@ -31,6 +45,8 @@ import {
 import {
   createHeadlessMcpSession,
   createHeadlessWalkSystem,
+  neighborRegionCoords,
+  type RingHabitatOverrides,
   regionCoordForPos,
 } from './world-session.ts';
 
@@ -84,8 +100,12 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       properties: {
         ringKey: {
           type: 'string',
-          description: 'Canonical ring key or preset (e.g. "amber-hollow").',
+          description:
+            'Canonical ring key or preset (e.g. "amber-hollow", "island-three", "island-three-banded", "rama").',
         },
+        ends: { type: 'string', enum: ['rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
+        generator: { type: 'string' },
         pos: RING_POS_SCHEMA,
         yawDeg: { type: 'number', description: 'Facing yaw in degrees (0 = spinward +s).' },
         pitchDeg: { type: 'number', description: 'Look pitch in degrees (-80..80).' },
@@ -214,6 +234,9 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
       required: ['ringKey'],
       properties: {
         ringKey: { type: 'string' },
+        ends: { type: 'string', enum: ['rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
+        generator: { type: 'string' },
         pos: RING_POS_SCHEMA,
         yawDeg: { type: 'number' },
         simTimeS: { type: 'number', minimum: 0 },
@@ -221,6 +244,72 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         radiusM: { type: 'number', minimum: 32, maximum: 8_000 },
         widthPx: { type: 'integer', minimum: 160, maximum: 512 },
         heightPx: { type: 'integer', minimum: 160, maximum: 512 },
+      },
+    },
+  },
+  {
+    name: 'list_nearby_landmarks',
+    description:
+      "Discovers notable worldgen landmarks, highland overlooks, rivers, and coastal shorelines within up to 5 km of (s, u) with wrap-safe distances, bearings, elevation deltas, and O'Neill strip status.",
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['ringKey'],
+      properties: {
+        ringKey: { type: 'string' },
+        ends: { type: 'string', enum: ['rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
+        generator: { type: 'string' },
+        pos: RING_POS_SCHEMA,
+        yawDeg: { type: 'number' },
+        radiusM: { type: 'number', minimum: 100, maximum: 5_000 },
+        maxItems: { type: 'integer', minimum: 1, maximum: 32 },
+        category: {
+          type: 'string',
+          enum: ['all', 'landmark', 'overlook', 'shoreline', 'river'],
+        },
+      },
+    },
+  },
+  {
+    name: 'plan_route',
+    description:
+      'Pure-CPU deterministic waypoint-by-waypoint route planner returning elevation profile, slope/rim/window-strip warnings, and recommended locomotion mode (walk, flycycle, or fly).',
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['ringKey', 'target'],
+      properties: {
+        ringKey: { type: 'string' },
+        ends: { type: 'string', enum: ['rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
+        generator: { type: 'string' },
+        pos: RING_POS_SCHEMA,
+        target: {
+          type: 'object',
+          description: 'Either { kind: "pos", pos } or { kind: "bearing", bearingDeg, distM }.',
+        },
+        steps: { type: 'integer', minimum: 4, maximum: 24 },
+      },
+    },
+  },
+  {
+    name: 'get_shared_world_activity',
+    description:
+      'Read-only summary of recent shared-world beacons, cairns, echo-stones, and markings stored in D1 world_ops for a /w/<ring> shared world (gracefully empty on unvisited or /r/ worlds).',
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['ringKey'],
+      properties: {
+        ringKey: { type: 'string' },
+        pos: RING_POS_SCHEMA,
+        kind: { type: 'string', enum: [...WORLD_OP_KINDS] },
+        hideAgents: { type: 'boolean' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
       },
     },
   },
@@ -414,6 +503,178 @@ async function persistAgentWorldOp(
   });
 }
 
+function parseHabitatOverrides(args: Record<string, unknown>): RingHabitatOverrides | undefined {
+  const ends: RingEnds | undefined =
+    args.ends === 'caps' || args.ends === 'rim' ? args.ends : undefined;
+  const bands =
+    typeof args.bands === 'number' &&
+    Number.isSafeInteger(args.bands) &&
+    args.bands >= 1 &&
+    args.bands <= 12
+      ? args.bands
+      : undefined;
+  const generator =
+    typeof args.generator === 'string' && /^[a-z0-9][a-z0-9._-]{0,47}$/.test(args.generator.trim())
+      ? (args.generator.trim() as WorldGeneratorId)
+      : undefined;
+  if (ends === undefined && bands === undefined && generator === undefined) return undefined;
+  return {
+    ...(ends !== undefined ? { ends } : {}),
+    ...(bands !== undefined ? { bands } : {}),
+    ...(generator !== undefined ? { generator } : {}),
+  };
+}
+
+interface ActivityDbRow {
+  seq: number;
+  rs: number;
+  ru: number;
+  kind: string;
+  action: string;
+  entity_id: string;
+  author_id: string;
+  author_kind: string;
+  sim_time_s: number;
+  created_at: number;
+  payload_json: string;
+}
+
+async function querySharedWorldActivity(
+  env: Env,
+  ringKey: string,
+  args: Record<string, unknown>,
+  parsedPos: ReturnType<typeof parseOptionalRingPos>,
+): Promise<McpToolExecutionOutcome> {
+  const db = env.WORLD_DB ?? env.OBS_DB;
+  const hideAgents = args.hideAgents === true;
+  const rawKind = typeof args.kind === 'string' ? args.kind : undefined;
+  if (rawKind !== undefined && !isWorldOpKind(rawKind)) {
+    return {
+      ok: false,
+      error: {
+        kind: 'invalid_params',
+        message: 'kind must be cairn, echo-stone, marking, or craft-ghost',
+      },
+    };
+  }
+  const limitRaw = finiteOpt(args.limit);
+  const limit = limitRaw !== undefined ? Math.max(1, Math.min(50, Math.floor(limitRaw))) : 20;
+  const scope: 'region' | 'ring' = parsedPos ? 'region' : 'ring';
+
+  if (!db) {
+    return okResult({
+      ringKey,
+      scope,
+      hideAgents,
+      counts: { total: 0, humans: 0, agents: 0, byKind: {} },
+      recentOps: [],
+    });
+  }
+
+  let rows: ActivityDbRow[] = [];
+  try {
+    if (parsedPos) {
+      const session = await createHeadlessMcpSession(
+        { ringKey, pos: parsedPos, hydrateD1: false },
+        env,
+      );
+      const circ = session?.runtime.spec.circumferenceM ?? 262_144;
+      const coords = neighborRegionCoords(parsedPos, circ, 256);
+      const collected: ActivityDbRow[] = [];
+      for (const coord of coords) {
+        const clauses = ['ring_key = ?1', 'rs = ?2', 'ru = ?3', 'hidden = 0'];
+        const binds: unknown[] = [ringKey, coord.rs, coord.ru];
+        if (hideAgents) clauses.push(`author_kind != 'agent'`);
+        if (rawKind) {
+          binds.push(rawKind);
+          clauses.push(`kind = ?${binds.length}`);
+        }
+        binds.push(limit);
+        const res = await db
+          .prepare(
+            `SELECT seq, rs, ru, kind, action, entity_id, author_id, author_kind,
+                    sim_time_s, created_at, payload_json
+             FROM world_ops
+             WHERE ${clauses.join(' AND ')}
+             ORDER BY seq DESC
+             LIMIT ?${binds.length}`,
+          )
+          .bind(...binds)
+          .all<ActivityDbRow>();
+        if (res.results) collected.push(...res.results);
+      }
+      collected.sort((a, b) => b.seq - a.seq);
+      rows = collected.slice(0, limit);
+    } else {
+      const clauses = ['ring_key = ?1', 'hidden = 0'];
+      const binds: unknown[] = [ringKey];
+      if (hideAgents) clauses.push(`author_kind != 'agent'`);
+      if (rawKind) {
+        binds.push(rawKind);
+        clauses.push(`kind = ?${binds.length}`);
+      }
+      binds.push(limit);
+      const res = await db
+        .prepare(
+          `SELECT seq, rs, ru, kind, action, entity_id, author_id, author_kind,
+                  sim_time_s, created_at, payload_json
+           FROM world_ops
+           WHERE ${clauses.join(' AND ')}
+           ORDER BY seq DESC
+           LIMIT ?${binds.length}`,
+        )
+        .bind(...binds)
+        .all<ActivityDbRow>();
+      rows = res.results ?? [];
+    }
+  } catch {
+    rows = [];
+  }
+
+  let humans = 0;
+  let agents = 0;
+  const byKind: Record<string, number> = {};
+  const recentOps = rows.map((r) => {
+    if (r.author_kind === 'agent') agents += 1;
+    else humans += 1;
+    byKind[r.kind] = (byKind[r.kind] ?? 0) + 1;
+    let payload: Record<string, unknown> = {};
+    try {
+      const p: unknown = JSON.parse(r.payload_json);
+      if (typeof p === 'object' && p !== null && !Array.isArray(p)) {
+        payload = p as Record<string, unknown>;
+      }
+    } catch {
+      payload = {};
+    }
+    return {
+      seq: r.seq,
+      region: { rs: r.rs, ru: r.ru },
+      kind: r.kind,
+      action: r.action,
+      entityId: r.entity_id,
+      authorId: r.author_id,
+      authorKind: r.author_kind,
+      simTimeS: r.sim_time_s,
+      createdAt: r.created_at,
+      payload,
+    };
+  });
+
+  return okResult({
+    ringKey,
+    scope,
+    hideAgents,
+    counts: {
+      total: recentOps.length,
+      humans,
+      agents,
+      byKind,
+    },
+    recentOps,
+  });
+}
+
 /** Executes one validated MCP tool call under `identity`'s scoped rate limits. */
 export async function executeMcpTool(
   toolName: McpToolName,
@@ -543,9 +804,15 @@ export async function executeMcpTool(
     );
   }
 
+  if (toolName === 'get_shared_world_activity') {
+    return querySharedWorldActivity(env, ringKey, args, parsedPos);
+  }
+
+  const habitatOverrides = parseHabitatOverrides(args);
   const session = await createHeadlessMcpSession(
     {
       ringKey,
+      habitat: habitatOverrides,
       pos: parsedPos,
       yawDeg: finiteOpt(args.yawDeg),
       pitchDeg: finiteOpt(args.pitchDeg),
@@ -569,11 +836,77 @@ export async function executeMcpTool(
       radiusM: finiteOpt(args.radiusM),
       maxItems: finiteOpt(args.maxItems),
     });
+    const habitat = describeHabitatGeometry(session.runtime.spec, surroundings.pose.pos);
     return okResult({
       ringKey,
       canonicalRingKey: session.canonicalRingKey,
       authorId: identity.authorId,
+      habitat,
       surroundings,
+    });
+  }
+
+  if (toolName === 'list_nearby_landmarks') {
+    const rawCat = typeof args.category === 'string' ? args.category : 'all';
+    const validCat: NearbyLandmarkCategory =
+      rawCat === 'landmark' || rawCat === 'overlook' || rawCat === 'shoreline' || rawCat === 'river'
+        ? rawCat
+        : 'all';
+    const landmarks = listNearbyLandmarks(session, {
+      radiusM: finiteOpt(args.radiusM),
+      maxItems: finiteOpt(args.maxItems),
+      category: validCat,
+    });
+    const habitat = describeHabitatGeometry(session.runtime.spec, session.footPos);
+    return okResult({
+      ringKey,
+      canonicalRingKey: session.canonicalRingKey,
+      habitat,
+      landmarks,
+    });
+  }
+
+  if (toolName === 'plan_route') {
+    const rawTarget = asObj(args.target);
+    if (!rawTarget) {
+      return { ok: false, error: { kind: 'invalid_params', message: 'target must be an object' } };
+    }
+    let target: PlanRouteTarget;
+    if (rawTarget.kind === 'pos') {
+      const targetPos = parseOptionalRingPos(rawTarget.pos);
+      if (!targetPos) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'target.pos must be a valid RingPos' },
+        };
+      }
+      target = { kind: 'pos', pos: targetPos };
+    } else if (rawTarget.kind === 'bearing') {
+      const bearingDeg = finiteOpt(rawTarget.bearingDeg);
+      const distM = finiteOpt(rawTarget.distM);
+      if (bearingDeg === undefined || distM === undefined || !(distM > 0) || distM > 10_000) {
+        return {
+          ok: false,
+          error: {
+            kind: 'invalid_params',
+            message: 'bearing target requires finite bearingDeg and distM in (0, 10000]',
+          },
+        };
+      }
+      target = { kind: 'bearing', bearingDeg, distM };
+    } else {
+      return {
+        ok: false,
+        error: { kind: 'invalid_params', message: 'target.kind must be "pos" or "bearing"' },
+      };
+    }
+    const route = planRoute(session, target, finiteOpt(args.steps) ?? 12);
+    const habitat = describeHabitatGeometry(session.runtime.spec, session.footPos);
+    return okResult({
+      ringKey,
+      canonicalRingKey: session.canonicalRingKey,
+      habitat,
+      route,
     });
   }
 
@@ -712,6 +1045,7 @@ export async function executeMcpTool(
       heightPx: card.heightPx,
       radiusM: card.radiusM,
       mimeType: card.mimeType,
+      habitat: card.habitat,
       svg: card.svg,
     },
     card.svg,
