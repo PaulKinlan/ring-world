@@ -430,10 +430,15 @@ describe('flight-trials controller, SVG profile, split timing & flag lifecycle',
     });
 
     expect(doc.head.children).toHaveLength(1);
+    const css = doc.head.children[0]?.textContent ?? '';
+    expect(css).toContain('left: 50%');
+    expect(css).toContain('top: 60px');
+    expect(css).toContain('transform: translateX(-50%)');
     const root = doc.querySelector('.aw-trials-root');
     const drawer = doc.querySelector('.aw-trials-drawer');
     const status = doc.querySelector('.aw-trials-status');
     expect(root).not.toBeNull();
+    expect(root?.getAttribute('data-panel')).toBe('flight-trials');
     expect(drawer?.hidden).toBe(true);
     expect(status?.getAttribute('aria-live')).toBe('polite');
     expect(status?.children).toHaveLength(0);
