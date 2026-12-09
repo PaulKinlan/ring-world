@@ -13,6 +13,7 @@ import {
 import { obs } from '@arcward/obs';
 import { CancelledError } from '@arcward/transport';
 import type { TileJobClient } from '../terrain/stream.ts';
+import { interleaveTreeVerticesWasm } from './wasm.ts';
 
 /** Maximum distinct `(species, variant)` entries resident concurrently for a ring. */
 export const MAX_TREE_VARIANTS = 64;
@@ -198,6 +199,15 @@ export class SharedMeshAtlas {
 
 /** Interleaves parallel position/normal/attr arrays from `TreeMesh` into `[px,py,pz,nx,ny,nz,ax,ay]`. */
 export function interleaveTreeVertices(mesh: TreeMesh, out: Float32Array): number {
+  const vertexCount = Math.floor(mesh.positions.length / 3);
+  if (vertexCount <= 0) return 0;
+  const wasmWritten = interleaveTreeVerticesWasm(mesh, vertexCount, out);
+  if (wasmWritten >= 0) return wasmWritten;
+  return interleaveTreeVerticesTs(mesh, out);
+}
+
+/** Pure TypeScript reference implementation / fallback (`workerd` / CSP-safe). */
+export function interleaveTreeVerticesTs(mesh: TreeMesh, out: Float32Array): number {
   const vertexCount = Math.floor(mesh.positions.length / 3);
   const pos = mesh.positions;
   const norm = mesh.normals;

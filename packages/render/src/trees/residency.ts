@@ -27,6 +27,7 @@ import { NEAR_M } from '../frame/camera.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { UploadBudget } from '../terrain/cache.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
+import { packPlantTileWasm } from './wasm.ts';
 
 /** Edge length of a level-2 plant tile, metres (256 m). */
 export const PLANT_TILE_EDGE_M = tileEdgeM(PLANT_TILE_LEVEL);
@@ -89,10 +90,48 @@ export function packPlantTile(
   out: Uint32Array,
   variantSlotOf: (species: number, variant: number) => number,
 ): PackedTileMeta {
+  return packPlantTileCore(tile, out, variantSlotOf, true);
+}
+
+/** Pure TypeScript reference implementation / fallback (`workerd` / CSP-safe). */
+export function packPlantTileTs(
+  tile: PlantTile,
+  out: Uint32Array,
+  variantSlotOf: (species: number, variant: number) => number,
+): PackedTileMeta {
+  return packPlantTileCore(tile, out, variantSlotOf, false);
+}
+
+function packPlantTileCore(
+  tile: PlantTile,
+  out: Uint32Array,
+  variantSlotOf: (species: number, variant: number) => number,
+  useWasm: boolean,
+): PackedTileMeta {
   const src = tile.instances;
   const maxBySrc = Math.floor(src.length / PLANT_INSTANCE_FLOATS);
   const maxByOut = Math.floor(out.length / PACKED_TREE_INSTANCE_U32S);
   const rawCount = Math.min(tile.count, maxBySrc, MAX_INSTANCES_PER_TILE);
+  if (rawCount <= 0 || maxByOut <= 0) {
+    return { count: 0, minH: 0, maxH: 0, variantMaskLo: 0, variantMaskHi: 0 };
+  }
+
+  if (useWasm) {
+    const wasmMeta = packPlantTileWasm(tile, rawCount, maxByOut, out, variantSlotOf);
+    if (wasmMeta !== null) return wasmMeta;
+  }
+
+  return packPlantTileValidatedTs(tile, rawCount, maxByOut, out, variantSlotOf);
+}
+
+function packPlantTileValidatedTs(
+  tile: PlantTile,
+  rawCount: number,
+  maxByOut: number,
+  out: Uint32Array,
+  variantSlotOf: (species: number, variant: number) => number,
+): PackedTileMeta {
+  const src = tile.instances;
   const invEdge = 1 / PLANT_TILE_EDGE_M;
   const invScale = 1 / MAX_PACKED_TREE_SCALE;
 
