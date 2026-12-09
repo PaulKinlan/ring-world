@@ -455,8 +455,8 @@ export function startInput(
         canTabRelock = false;
         releasedByAlt = false;
         if (locked) exitLock();
-      } else if (a === IDX.speedUp) state.wheelAccum += SPEED_STEP;
-      else if (a === IDX.speedDown) state.wheelAccum -= SPEED_STEP;
+      } else if (a === IDX.speedUp) state.wheelAccum = addFinite(state.wheelAccum, SPEED_STEP);
+      else if (a === IDX.speedDown) state.wheelAccum = addFinite(state.wheelAccum, -SPEED_STEP);
     }
     if (!handled) return false;
     held.add(code);
@@ -544,6 +544,26 @@ export function startInput(
 
   function pollGamepads(timeMs = performance.now()): void {
     if (!pad || stopped) return;
+    if (hasOpenDialog() || doc.visibilityState === 'hidden') {
+      let changed = false;
+      if (padMoveX !== 0 || padMoveY !== 0) {
+        padMoveX = 0;
+        padMoveY = 0;
+        changed = true;
+      }
+      if (padMask !== 0) {
+        const t = Number.isFinite(timeMs) ? timeMs : performance.now();
+        for (let j = 0; j < 32; j++) {
+          if (!(padMask & (1 << j))) continue;
+          release(PAD_CODES[j] ?? '', t, false);
+        }
+        padMask = 0;
+        changed = true;
+      }
+      lastPollMs = -1;
+      if (changed) publish(Number.isFinite(timeMs) ? timeMs : performance.now());
+      return;
+    }
     const pads = readGamepads();
     let mask = 0;
     let lx = 0;
@@ -666,7 +686,7 @@ export function startInput(
         }
       }
       if (speedDelta !== 0) {
-        state.wheelAccum += speedDelta;
+        state.wheelAccum = addFinite(state.wheelAccum, speedDelta);
         publish(e.timeStamp);
       }
       if (shouldPrevent) e.preventDefault();
@@ -683,7 +703,7 @@ export function startInput(
     if (release(e.code, e.timeStamp) && !isEditable(e.target)) e.preventDefault();
   };
   const onDragDown = (e: PointerEvent): void => {
-    if (!dragLookEnabled || locked || dragPointerId !== -1) return;
+    if (!dragLookEnabled || locked || dragPointerId !== -1 || hasOpenDialog()) return;
     if (!e.isPrimary || e.button !== 0) return;
     if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
     if (isEditable(e.target)) return;
@@ -751,7 +771,7 @@ export function startInput(
     if (e.pointerId === dragPointerId) clearDrag();
   };
   const onTouchDown = (e: PointerEvent): void => {
-    if (e.pointerType !== 'touch' || isEditable(e.target)) return;
+    if (e.pointerType !== 'touch' || isEditable(e.target) || hasOpenDialog()) return;
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     // No compatibility mouse events: a tap must not ask for pointer lock or press Mouse0.
     e.preventDefault();
@@ -803,7 +823,7 @@ export function startInput(
     } else if (id === rightId) endRight();
   };
   const onMouseDown = (e: MouseEvent): void => {
-    if (isEditable(e.target)) return;
+    if (isEditable(e.target) || hasOpenDialog()) return;
     // The click that takes the lock is only for that: it must not also fire, say, survey.
     // When unlocked drag-to-look is on, pointerup takes the lock only if the press did not drag.
     if (lockOnClick && !locked) {
@@ -816,7 +836,14 @@ export function startInput(
     release(mouseCode(e.button), e.timeStamp);
   };
   const onMove = (e: PointerEvent): void => {
-    if (e.pointerType === 'touch' || dragPointerId !== -1 || (lookRequiresLock && !locked)) return;
+    if (
+      e.pointerType === 'touch' ||
+      dragPointerId !== -1 ||
+      (lookRequiresLock && !locked) ||
+      hasOpenDialog()
+    ) {
+      return;
+    }
     const dx = e.movementX;
     const dy = e.movementY;
     if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
@@ -825,11 +852,12 @@ export function startInput(
     publish(e.timeStamp);
   };
   const onWheel = (e: WheelEvent): void => {
+    if (isEditable(e.target) || hasOpenDialog()) return;
     // Allow fly-speed wheel steps over the canvas even when unlocked (e.g. after clicking Fly).
     e.preventDefault();
     const delta = wheel.apply(e.deltaY, e.deltaMode, e.timeStamp);
     if (delta === 0) return;
-    state.wheelAccum += delta;
+    state.wheelAccum = addFinite(state.wheelAccum, delta);
     publish(e.timeStamp);
   };
   const onContextMenu = (e: Event): void => {
@@ -850,25 +878,25 @@ export function startInput(
     if (doc.visibilityState === 'hidden') releaseAll(performance.now());
   };
 
-  /** A lock request can still be pending at stop(); if it lands afterwards, give it back. */
-  const dropIfStopped = (): void => {
-    if (stopped && doc.pointerLockElement === target) exitLock();
+  /** A lock request can still be pending when stopped or a dialog opens; if it lands afterwards, give it back. */
+  const dropIfBlocked = (): void => {
+    if ((stopped || hasOpenDialog()) && doc.pointerLockElement === target) exitLock();
   };
 
   function requestLock(): void {
     if (stopped || hasOpenDialog() || typeof target.requestPointerLock !== 'function') return;
     // unadjustedMovement gives raw mouse input (no OS acceleration) where supported (26).
-    // Some platforms reject it; fall back to a plain lock, unless stopped meanwhile.
+    // Some platforms reject it; fall back to a plain lock, unless stopped or blocked meanwhile.
     let p: Promise<void> | undefined;
     try {
       p = target.requestPointerLock({ unadjustedMovement: true }) as Promise<void> | undefined;
     } catch {
       p = Promise.reject();
     }
-    p?.then(dropIfStopped, () => {
-      if (stopped) return;
+    p?.then(dropIfBlocked, () => {
+      if (stopped || hasOpenDialog()) return;
       try {
-        (target.requestPointerLock() as Promise<void> | undefined)?.then(dropIfStopped, () => {});
+        (target.requestPointerLock() as Promise<void> | undefined)?.then(dropIfBlocked, () => {});
       } catch {
         // Refused: drag-to-look keeps working.
       }
