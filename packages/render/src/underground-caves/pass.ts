@@ -178,8 +178,9 @@ export class UndergroundCavesPass implements RenderPass {
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object' || Array.isArray(ring)) return;
     this.#ring = ring;
-    this.#seedU32 = caveSeedToU32(ring?.seed ?? 1);
+    this.#seedU32 = caveSeedToU32(ring.seed ?? 1);
   }
 
   encode(ctx: FrameContext): void {
@@ -189,17 +190,40 @@ export class UndergroundCavesPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) return;
+    if (!device || !pipeline || !paramsBuffer || !ring || !ctx?.view) return;
+    if (!ctx.frameUniforms || !ctx.depthView) return;
+
+    const targets = (ctx as HifiFrameContext).targets;
+    const targetW = targets?.internalWidth;
+    const targetH = targets?.internalHeight;
+    const rawW =
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+    const rawH =
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+    if (w <= 0 || h <= 0) return;
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const useShared = Boolean(shared && !shared.hasDepth);
+    if (useShared) {
+      if (!shared?.encoder) return;
+    } else if (!ctx.encoder || !ctx.colorView) {
+      return;
+    }
 
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const ov = this.#override;
     const depthBelowM =
-      ov?.depthBelowM !== undefined
+      typeof ov?.depthBelowM === 'number' && Number.isFinite(ov.depthBelowM)
         ? ov.depthBelowM
         : this.#surfaceHeightM !== null
           ? Math.max(0, this.#surfaceHeightM - camH)
           : Math.max(0, -camH);
-    const enclosure = ov?.enclosure !== undefined ? ov.enclosure : this.#enclosure;
+    const enclosure =
+      typeof ov?.enclosure === 'number' && Number.isFinite(ov.enclosure)
+        ? ov.enclosure
+        : this.#enclosure;
 
     computeCaveGlowStateInto(ring, depthBelowM, enclosure, this.#state);
     if (
@@ -256,24 +280,12 @@ export class UndergroundCavesPass implements RenderPass {
     }
 
     const instances = caveGlowCountForQuality(ctx.quality);
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && !shared.hasDepth) {
-      const targets = (ctx as HifiFrameContext).targets;
-      const targetW = targets?.internalWidth;
-      const targetH = targets?.internalHeight;
-      const rawW =
-        targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
-      const rawH =
-        targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
-      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (w > 0 && h > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, w, h);
-        }
+    if (useShared && shared) {
+      if (typeof shared.encoder.setViewport === 'function') {
+        shared.encoder.setViewport(0, 0, w, h, 0, 1);
+      }
+      if (typeof shared.encoder.setScissorRect === 'function') {
+        shared.encoder.setScissorRect(0, 0, w, h);
       }
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
@@ -311,6 +323,8 @@ export class UndergroundCavesPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.lastInstanceCount = 0;
+    this.lastCoalesced = false;
     safeDestroy(paramsBuffer);
   }
 }

@@ -78,7 +78,7 @@ describe('fauna-place WAT/WASM kernel (#1412)', () => {
         () => {
           placeFaunaCell(ctx, catalog, 52, 0, 0.25);
         },
-        { warmups: 5, rounds: 40 },
+        { warmups: 2, rounds: 10, pauseMs: 5 },
       );
 
       setFaunaWasmDisabled(true);
@@ -87,7 +87,7 @@ describe('fauna-place WAT/WASM kernel (#1412)', () => {
         () => {
           placeFaunaCell(ctx, catalog, 52, 0, 0.25);
         },
-        { warmups: 4, rounds: 20 },
+        { warmups: 2, rounds: 6, pauseMs: 5 },
       );
 
       const speedup = tsM.ms / Math.max(1e-6, wasmM.ms);

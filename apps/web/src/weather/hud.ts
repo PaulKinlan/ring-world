@@ -104,9 +104,7 @@ function isCleanView(doc: Document | undefined): boolean {
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector === 'function') {
     try {
-      return (
-        doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-ui[hidden]') != null
-      );
+      return doc.querySelector('.aw-ui.aw-clean') != null;
     } catch {
       return false;
     }

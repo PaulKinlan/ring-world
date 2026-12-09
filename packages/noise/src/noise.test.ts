@@ -318,7 +318,16 @@ describe('input guards (#734)', () => {
 
     // Large integer periods like 1e20 remain accepted (matching #1919 wasm parity contract).
     expect(wrap(1.5, 1e20)).toBe(1.5);
+    expect(Object.is(wrap(-0, 0), 0)).toBe(true);
     expect(Number.isFinite(fbm2(SEED, 1.5, 2.5, { ...O, firstPeriodX: 1e20 }))).toBe(true);
     expect(Number.isFinite(ridged2(SEED, 1.5, 2.5, { ...O, firstPeriodY: 1e20 }))).toBe(true);
+
+    // Arrays rejected identically to null for Octaves and Periodic2.
+    expect(() => fbm2(SEED, 1, 2, [] as unknown as Octaves)).toThrow(RangeError);
+    expect(() => ridged2(SEED, 1, 2, [] as unknown as Octaves)).toThrow(RangeError);
+    expect(() => warp2(SEED, 1, 2, [] as unknown as Octaves, 1, out)).toThrow(RangeError);
+    expect(() => value2(SEED, 1, 2, [] as unknown as Periodic2)).toThrow(RangeError);
+    expect(() => gradient2(SEED, 1, 2, [] as unknown as Periodic2)).toThrow(RangeError);
+    expect(() => gradient2d(SEED, 1, 2, [] as unknown as Periodic2, out)).toThrow(RangeError);
   });
 });

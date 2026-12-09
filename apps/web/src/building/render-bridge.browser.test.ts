@@ -131,17 +131,23 @@ describe('building render-bridge end-to-end with UI panel & BuildingPass (Chromi
       }),
     );
 
-    await vi.waitFor(() => {
-      const lastArg = setBatchSpy.mock.calls.at(-1)?.[0] as { count?: number } | null | undefined;
-      expect(lastArg?.count).toBe(2);
-    });
+    await vi.waitFor(
+      () => {
+        const lastArg = setBatchSpy.mock.calls.at(-1)?.[0] as { count?: number } | null | undefined;
+        expect(lastArg?.count).toBe(2);
+      },
+      { interval: 5 },
+    );
     expect(setReducedSpy).toHaveBeenCalled();
 
     // Stopping bridge sends clear -> BuildingPass.setBuildingBatch(null) and hides UI panel.
     bridgeCtrl.stop();
-    await vi.waitFor(() => {
-      expect(setBatchSpy.mock.calls.at(-1)?.[0]).toBeNull();
-    });
+    await vi.waitFor(
+      () => {
+        expect(setBatchSpy.mock.calls.at(-1)?.[0]).toBeNull();
+      },
+      { interval: 5 },
+    );
     expect(host.hidden).toBe(true);
     channel.port2.close();
   });
