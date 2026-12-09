@@ -137,4 +137,24 @@ describe('PrepassPass scheduling and dry-water guard (#794)', () => {
     prepass.encode(f4.ctx);
     expect(f4.begunPasses).toEqual(['prepass.opaque']);
   });
+
+  it('turns encode() into a no-op after destroy() and revives cleanly on init() (#977)', async () => {
+    const events: string[] = [];
+    const prepass = new PrepassPass();
+    const terrain = makePass({ name: 'terrain', order: PASS_ORDER.terrain, events });
+
+    prepass.destroy();
+    const f1 = makeContext([prepass, terrain]);
+    prepass.encode(f1.ctx);
+    expect(f1.begunPasses).toEqual([]);
+    expect(events).toEqual([]);
+    expect(f1.ctx.prepassRan).toBeUndefined();
+
+    // Re-init revives the pass cleanly.
+    await prepass.init({} as GPUDevice, {} as never);
+    const f2 = makeContext([prepass, terrain]);
+    prepass.encode(f2.ctx);
+    expect(f2.begunPasses).toEqual(['prepass.opaque']);
+    expect(f2.ctx.prepassRan).toBe(true);
+  });
 });

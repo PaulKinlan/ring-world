@@ -169,6 +169,7 @@ const panel: Panel = {
     const nextBtn = h('button', { type: 'button', 'aria-label': 'Next preset' }, 'Next >');
     const exitBtn = h('button', { type: 'button', 'aria-label': 'Exit guided tour' }, 'Exit');
 
+    let destroyed = false;
     const viewButtons = new Map<string, HTMLButtonElement>();
     const viewRow = h('div', { class: 'aw-row', style: 'flex-wrap:wrap;gap:0.4em' });
     for (const v of TOUR_VIEWS) {
@@ -178,6 +179,7 @@ const panel: Panel = {
         v.label,
       );
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         goTour(
           api,
           {
@@ -203,6 +205,7 @@ const panel: Panel = {
         tb.label,
       );
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         api.setTimeOfDay(tb.fraction);
         set({ dayFraction: tb.fraction });
       });
@@ -401,6 +404,7 @@ const panel: Panel = {
     };
 
     const stepPreset = (delta: -1 | 1) => {
+      if (destroyed) return;
       const next = adjacentTourPreset(api.presets, state.ring.ringClass, delta);
       if (!next) return;
       goTour(
@@ -419,6 +423,7 @@ const panel: Panel = {
     nextBtn.addEventListener('click', () => stepPreset(1));
 
     const setTourOpen = (next: boolean) => {
+      if (destroyed) return;
       tourOpen = next;
       setTourStored(next);
       syncTourUi();
@@ -451,6 +456,7 @@ const panel: Panel = {
       setText(orrerySummary, g.summary);
     };
     orreryBtn.addEventListener('click', () => {
+      if (destroyed) return;
       orreryOpen = !orreryOpen;
       if (orreryOpen && !header.isExpanded()) header.setExpanded(true);
       syncOrrery();
@@ -466,7 +472,6 @@ const panel: Panel = {
     };
 
     fillOptions();
-    let destroyed = false;
     select.addEventListener('change', () => {
       if (destroyed || select.value === state.ring.ringClass) return;
       if (api.switchPreset && keepViewInput.checked) {

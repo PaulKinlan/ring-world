@@ -522,8 +522,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     surfaceCol = mix(underCol, reflCol, fresnel) + spec;
   }
-  let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8) * water.rapids.w;
-  var color = mix(surfaceCol, foamLit, foam);
+  var color = surfaceCol;
+  if (foam > 0.0) {
+    let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8) * water.rapids.w;
+    color = mix(surfaceCol, foamLit, foam);
+  }
   if (dot(emissive, emissive) > 1e-8) {
     let glowDepth = 0.45 + 0.55 * (1.0 - exp(-depthM * 1.2)) + foam * 0.4;
     color += emissive * glowDepth;

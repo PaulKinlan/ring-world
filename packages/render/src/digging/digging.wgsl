@@ -42,7 +42,7 @@ fn vs(in: VIn, @builtin(instance_index) instanceIndex: u32) -> VOut {
   let localLen2 = dot(in.localNormal.xyz, in.localNormal.xyz);
   let localN = select(
     vec3<f32>(0.0, 0.0, 1.0),
-    in.localNormal.xyz * inverseSqrt(localLen2),
+    in.localNormal.xyz * inverseSqrt(max(localLen2, 1e-12)),
     localLen2 > 1e-10,
   );
   let camRelPos = cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x);
