@@ -107,7 +107,10 @@ export function spinFor(radiusM: number, gravityG: number): number {
   if (!Number.isFinite(radiusM) || !Number.isFinite(gravityG) || radiusM <= 0 || gravityG <= 0) {
     return 0;
   }
-  return dsqrt(gravityG * G0 * radiusM);
+  const prod = gravityG * G0 * radiusM;
+  if (Number.isFinite(prod)) return dsqrt(prod);
+  const factored = dsqrt(gravityG) * dsqrt(G0) * dsqrt(radiusM);
+  return Number.isFinite(factored) ? factored : Number.MAX_VALUE;
 }
 
 function nearestByLog<T>(items: readonly T[], v: number, range: (t: T) => Range): T {
@@ -170,7 +173,13 @@ export function ringSpecFromSeed(
   overrides: RingOverrides = {},
   options?: RingSpecOptions,
 ): RingSpecResult {
-  const o = overrides;
+  if (typeof seed !== 'bigint') {
+    throw new RangeError(`ringSpecFromSeed: seed must be a bigint, got ${typeof seed}`);
+  }
+  if (typeof name !== 'string') {
+    throw new RangeError(`ringSpecFromSeed: name must be a string, got ${typeof name}`);
+  }
+  const o = overrides && typeof overrides === 'object' ? overrides : {};
   const corrected: RingOverrides = {};
   if (ringClasses.length === 0) throw new Error('no ring classes in content');
   if (starClasses.length === 0) throw new Error('no star classes in content');
@@ -425,5 +434,8 @@ export function ringSpecFromName(
   overrides: RingOverrides = {},
   options?: RingSpecOptions,
 ): RingSpecResult {
+  if (typeof name !== 'string') {
+    throw new RangeError(`ringSpecFromName: name must be a string, got ${typeof name}`);
+  }
   return ringSpecFromSeed(seedFromName(name), name, overrides, options);
 }
