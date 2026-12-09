@@ -345,9 +345,10 @@ describe('app-sector-link-landing (#472)', () => {
   const SEED_NAMES = ['amber-hollow', 'glass-reach', 'cinder-arch', 'velvet-tide'] as const;
   const TEN_DEG_RAD = (10 * Math.PI) / 180;
 
-  it('lands within 50-300 m of and facing the sector top feature across 20 seeded rings over all 5 presets', async () => {
-    let checked = 0;
-    for (const cls of PRESETS) {
+  it.each(PRESETS)(
+    'lands within 50-300 m of and facing the sector top feature across 4 seeded %s rings',
+    async (cls) => {
+      let checked = 0;
       for (const name of SEED_NAMES) {
         const { spec } = buildRing(name, { ringClass: cls });
         const ctx = ringContext(spec);
@@ -427,9 +428,10 @@ describe('app-sector-link-landing (#472)', () => {
         expect(second).toEqual(first);
         checked++;
       }
-    }
-    expect(checked).toBe(20);
-  });
+      expect(checked).toBe(SEED_NAMES.length);
+    },
+    60_000,
+  );
 
   it('tries up to five ranked features and falls back to today behaviour when none is usable', async () => {
     const { spec, ctx } = ring('small');
