@@ -198,16 +198,16 @@ fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
 fn rockFacetNormal(camRelPos: vec3<f32>, smoothN: vec3<f32>) -> vec3<f32> {
   let _unused = camRelPos;
   let nLen2 = dot(smoothN, smoothN);
-  return select(vec3<f32>(0.0, 0.0, 1.0), smoothN * inverseSqrt(nLen2), nLen2 > 1e-8);
+  return select(vec3<f32>(0.0, 0.0, 1.0), smoothN * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
 }
 
 @fragment
 fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   let vLen2 = dot(in.camRelPos, in.camRelPos);
-  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * inverseSqrt(vLen2), vLen2 > 1e-8);
+  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * inverseSqrt(max(vLen2, 1e-8)), vLen2 > 1e-8);
   let N = rockFacetNormal(in.camRelPos, in.nrm);
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(sunLen2), sunLen2 > 1e-8);
+  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 

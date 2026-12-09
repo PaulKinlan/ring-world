@@ -189,15 +189,15 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let vLen2 = dot(in.camRelPos, in.camRelPos);
-  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * inverseSqrt(vLen2), vLen2 > 1e-8);
+  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * inverseSqrt(max(vLen2, 1e-8)), vLen2 > 1e-8);
   let nLen2 = dot(in.nrm, in.nrm);
-  var N = select(vec3<f32>(0.0, 0.0, 1.0), in.nrm * inverseSqrt(nLen2), nLen2 > 1e-8);
+  var N = select(vec3<f32>(0.0, 0.0, 1.0), in.nrm * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
   // Two-sided foliage normal orientation without ever flipping N.z underground.
   let nDotV = dot(N, V);
   if (nDotV < 0.0) {
     let flipped = N - 1.4 * nDotV * V;
     let fLen2 = dot(flipped, flipped);
-    N = select(vec3<f32>(0.0, 0.0, 1.0), flipped * inverseSqrt(fLen2), fLen2 > 1e-8);
+    N = select(vec3<f32>(0.0, 0.0, 1.0), flipped * inverseSqrt(max(fLen2, 1e-8)), fLen2 > 1e-8);
   }
   if (N.z < 0.28) {
     N.z = 0.28;
@@ -205,7 +205,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(sunLen2), sunLen2 > 1e-8);
+  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
   let lv = in.shading.x;
