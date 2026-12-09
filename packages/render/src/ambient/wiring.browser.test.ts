@@ -36,6 +36,7 @@ import {
 import { PrepassPass } from '../prepass/pass.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
 import { buildTerrainShaderWgsl, TerrainPass } from '../terrain/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import {
   buildTreeImpostorShaderWgsl,
   buildTreeMeshShaderWgsl,
@@ -48,6 +49,17 @@ import { AMBIENT_BIND_GROUP, AmbientResources } from './resources.ts';
 
 const W = 128;
 const H = 72;
+const SW_W = 96;
+const SW_H = 54;
+
+let cachedSoftware: boolean | undefined;
+async function isSoftware(): Promise<boolean> {
+  if (cachedSoftware === undefined) {
+    const adapter = await navigator.gpu?.requestAdapter();
+    cachedSoftware = isSoftwareWebGpuAdapter(adapter);
+  }
+  return cachedSoftware;
+}
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -211,6 +223,10 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
 
   it('modulates ambient fill and restores cleanly across TerrainPass, GroundCoverPass, and TreePass', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const sw = await isSoftware();
+    const width = sw ? SW_W : W;
+    const height = sw ? SW_H : H;
+    const areaScale = (width * height) / (W * H);
     const ring = debugRing();
     const rk = computeRingKey(ring);
     const dayS = timeForDayFraction(ring, 128, 0.5);
@@ -229,7 +245,11 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
           : null;
       const trees =
         kind === 'trees'
-          ? new TreePass({ initialQuality: quality, bakeViewsPerFrame: 16, frustumCull: false })
+          ? new TreePass({
+              initialQuality: quality,
+              bakeViewsPerFrame: sw ? 8 : 16,
+              frustumCull: false,
+            })
           : null;
       const entries: PassEntry[] = [
         ...(terrain ? [{ id: 'terrain', module: { default: () => terrain } }] : []),
@@ -239,7 +259,7 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
         ...(trees ? [{ id: 'trees', module: { default: () => trees, flag: treesFlag } }] : []),
       ];
       const r = new Renderer({
-        size: { width: W, height: H },
+        size: { width, height },
         flags: new Set([groundCoverFlag, treesFlag]),
         quality,
         passes: entries,
@@ -311,24 +331,27 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
     };
 
     const tRes = await measurePassWithAmbient('terrain');
-    expect(tRes.bright.count).toBeGreaterThan(2_000);
+    expect(tRes.bright.count).toBeGreaterThan(Math.round(2_000 * areaScale));
     expect(tRes.dark.mean).toBeLessThan(tRes.bright.mean * 0.4);
     expect(tRes.restored.mean).toBeGreaterThan(tRes.dark.mean * 2.0);
     expect(tRes.restored.mean).toBeCloseTo(tRes.bright.mean, 0);
 
     const gRes = await measurePassWithAmbient('groundcover');
-    expect(gRes.bright.count).toBeGreaterThan(150);
+    expect(gRes.bright.count).toBeGreaterThan(Math.round(150 * areaScale));
     expect(gRes.dark.mean).toBeLessThan(gRes.bright.mean * 0.55);
     expect(gRes.restored.mean).toBeGreaterThan(gRes.dark.mean * 1.6);
 
     const treeRes = await measurePassWithAmbient('trees');
-    expect(treeRes.bright.count).toBeGreaterThan(50);
+    expect(treeRes.bright.count).toBeGreaterThan(Math.round(50 * areaScale));
     expect(treeRes.dark.mean).toBeLessThan(treeRes.bright.mean * 0.5);
     expect(treeRes.restored.mean).toBeGreaterThan(treeRes.dark.mean * 1.8);
   }, 120_000);
 
   it('runs PrepassPass + AmbientPass + TerrainPass + TreePass + GroundCoverPass and survives AmbientPass.destroy() with zero validation errors', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
+    const sw = await isSoftware();
+    const width = sw ? SW_W : W;
+    const height = sw ? SW_H : H;
     const ring = debugRing();
     const rk = computeRingKey(ring);
     const dayS = timeForDayFraction(ring, 128, 0.5);
@@ -341,7 +364,7 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
     const terrain = new TerrainPass({ initialQuality: 'high', detail: false });
     const trees = new TreePass({
       initialQuality: 'high',
-      bakeViewsPerFrame: 16,
+      bakeViewsPerFrame: sw ? 8 : 16,
       frustumCull: false,
     });
     const groundCover = new GroundCoverPass({
@@ -350,7 +373,7 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
     });
 
     const r = new Renderer({
-      size: { width: W, height: H },
+      size: { width, height },
       flags: new Set([HIFI_FLAG, ambientFlag, groundCoverFlag, treesFlag]),
       quality: 'high',
       passes: [
@@ -391,16 +414,16 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
     r.frame();
     r.frame();
     const imgHigh = await captureFrame(r);
-    expect(imgHigh.rgba.length).toBe(W * H * 4);
+    expect(imgHigh.rgba.length).toBe(width * height * 4);
     expect(ambientPass.stats.enabled).toBe(true);
     const ambientRes = AmbientResources.for(device);
     expect(ambientRes.gtaoStrength).toBe(1);
     expect(prepass.order).toBe(PASS_ORDER.prepass);
 
     // Resize internal targets (grow + shrink + quality flip) while PrepassPass + AmbientPass + lit passes run together (#771).
-    r.resize(W + 32, H + 16, 1);
+    r.resize(width + 32, height + 16, 1);
     r.frame();
-    r.resize(W, H, 1);
+    r.resize(width, height, 1);
     r.frame();
     r.setQuality('low');
     r.frame();
@@ -413,7 +436,7 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
     expect(ambientRes.gtaoStrength).toBe(0);
     r.frame();
     const imgAfterDestroy = await captureFrame(r);
-    expect(imgAfterDestroy.rgba.length).toBe(W * H * 4);
+    expect(imgAfterDestroy.rgba.length).toBe(width * height * 4);
 
     await device.queue.onSubmittedWorkDone();
     const validationErr = await device.popErrorScope();
@@ -504,8 +527,13 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
       };
     };
 
-    const g128 = makeInputs(128, 72);
-    const g96 = makeInputs(96, 54);
+    const sw = await isSoftware();
+    const hiW = sw ? 64 : 128;
+    const hiH = sw ? 36 : 72;
+    const loW = sw ? 48 : 96;
+    const loH = sw ? 27 : 54;
+    const g128 = makeInputs(hiW, hiH);
+    const g96 = makeInputs(loW, loH);
     const runFrame = (
       inputs: ReturnType<typeof makeInputs>,
       width: number,
@@ -548,16 +576,16 @@ describe('AmbientResources lit-pass wiring (#158 follow-up)', () => {
     };
 
     device.pushErrorScope('validation');
-    // Frame 1: populate AmbientResources with 128x72 packed GTAO history texture.
-    runFrame(g128, 128, 72, 'high', false);
+    // Frame 1: populate AmbientResources with packed GTAO history texture.
+    runFrame(g128, hiW, hiH, 'high', false);
     expect(ambientRes.gtaoStrength).toBe(1);
-    // Frame 2: pre-order pass binds prior AmbientResources.bindGroup, then AmbientPass resizes 128x72 -> 96x54 in same encoder.
-    runFrame(g96, 96, 54, 'high', true);
-    // Frame 3: pre-order pass binds 96x54 AmbientResources.bindGroup, then AmbientPass downgrades high -> low in same encoder.
-    runFrame(g96, 96, 54, 'low', true);
+    // Frame 2: pre-order pass binds prior AmbientResources.bindGroup, then AmbientPass resizes in same encoder.
+    runFrame(g96, loW, loH, 'high', true);
+    // Frame 3: pre-order pass binds smaller AmbientResources.bindGroup, then AmbientPass downgrades high -> low in same encoder.
+    runFrame(g96, loW, loH, 'low', true);
     // Frame 4-5: settle deferred retirement queue.
-    runFrame(g96, 96, 54, 'low', true);
-    runFrame(g96, 96, 54, 'low', true);
+    runFrame(g96, loW, loH, 'low', true);
+    runFrame(g96, loW, loH, 'low', true);
 
     await device.queue.onSubmittedWorkDone();
     const err = await device.popErrorScope();

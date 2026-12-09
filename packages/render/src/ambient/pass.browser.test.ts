@@ -9,7 +9,18 @@ import { createGpu } from '../device/device.ts';
 import { mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/index.ts';
+
+let cachedSoftware: boolean | undefined;
+async function isSoftware(): Promise<boolean> {
+  if (cachedSoftware === undefined) {
+    const adapter = await navigator.gpu?.requestAdapter();
+    cachedSoftware = isSoftwareWebGpuAdapter(adapter);
+  }
+  return cachedSoftware;
+}
+
 import {
   AMBIENT_AT_WGSL,
   AMBIENT_BLIT_WGSL,
@@ -538,9 +549,10 @@ describe('AmbientPass (WebGPU)', () => {
   });
 
   it('darkens a ground-trunk crease without haloing the distant ground behind the trunk', async () => {
+    const sw = await isSoftware();
     const gpu = await createGpu(navigator.gpu);
-    const width = 256;
-    const height = 160;
+    const width = sw ? 160 : 256;
+    const height = sw ? 100 : 160;
     const camH = 2.0;
     const trunkCx = 7.0;
     const trunkCy = 0.0;
@@ -647,11 +659,12 @@ describe('AmbientPass (WebGPU)', () => {
   });
 
   it('packs r8unorm via csPackR8 + copyBufferToTexture with zero render passes and matches fallback blit', async () => {
+    const sw = await isSoftware();
     const gpu = await createGpu(navigator.gpu);
     const { device } = gpu;
-    // Non-multiple-of-4 halfW (81) exercises trailing-lane packing and 256-byte row alignment.
-    const width = 162;
-    const height = 100;
+    // Non-multiple-of-4 halfW (81 / 49) exercises trailing-lane packing and 256-byte row alignment.
+    const width = sw ? 98 : 162;
+    const height = sw ? 60 : 100;
     const halfW = Math.ceil(width * 0.5);
     const halfH = Math.ceil(height * 0.5);
     const gb = renderSyntheticGbuffer(device, width, height, 0, -0.22, 0.95, (rx, ry, rz) => {
