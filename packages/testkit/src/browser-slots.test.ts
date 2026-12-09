@@ -258,4 +258,41 @@ describe('browser-slots', () => {
     );
     expect(remainingLocks).toEqual([]);
   });
+
+  it('guards nullish env/options and non-finite slots, waitTimeoutMs, maxLeaseMs, and pollIntervalMs', async () => {
+    expect(isCiEnv(null as unknown as Record<string, string | undefined>)).toBe(false);
+    expect(defaultBrowserSlots(null as unknown as Record<string, string | undefined>)).toBe(
+      DEFAULT_BROWSER_SLOTS,
+    );
+    expect(typeof defaultSlotDir(null as unknown as Record<string, string | undefined>)).toBe(
+      'string',
+    );
+
+    // slots: NaN must fall back to default positive slot count instead of probing 0 slots.
+    const dir = makeTempDir();
+    const lease = await acquireBrowserSlot({
+      dir,
+      slots: Number.NaN,
+      waitTimeoutMs: 500,
+      maxLeaseMs: Number.NaN,
+      pollIntervalMs: Number.NaN,
+    });
+    expect(lease.slot).toBeGreaterThanOrEqual(0);
+    lease.release();
+
+    // Corrupted lock payload with non-positive/fractional pid must be treated as invalid/reclaimable.
+    writeFileSync(
+      join(dir, 'slot-0.lock'),
+      JSON.stringify({ pid: -5, acquiredAt: 0, token: 'bad-pid' }),
+    );
+    const reclaimed = await acquireBrowserSlot({
+      dir,
+      slots: 1,
+      waitTimeoutMs: 500,
+      pollIntervalMs: 10,
+      now: () => Date.now() + 60_000,
+    });
+    expect(reclaimed.slot).toBe(0);
+    reclaimed.release();
+  });
 });

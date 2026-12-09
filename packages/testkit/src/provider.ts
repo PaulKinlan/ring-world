@@ -70,6 +70,15 @@ const LAUNCH_GATE_MAX_LEASE_MS = 60_000;
 /** Base delay between retry attempts after a failed/timed-out launch. */
 const LAUNCH_RETRY_BACKOFF_MS = 250;
 
+/** Maximum safe 32-bit signed delay for `setTimeout`. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function sanitizeTimeoutMs(ms: number | undefined, fallback: number): number {
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0
+    ? Math.min(Math.floor(ms), MAX_TIMEOUT_MS)
+    : fallback;
+}
+
 export interface ResilientPlaywrightOptions extends PlaywrightProviderOptions {
   /** Override per-attempt launch timeout in ms (default: `BROWSER_LAUNCH_TIMEOUT_MS`). */
   launchTimeoutMs?: number;
@@ -106,7 +115,20 @@ const NON_RETRYABLE_ERROR_PATTERNS = [
 
 /** Returns false for deterministic configuration errors that retrying cannot fix. */
 export function isRetryableLaunchError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+  let message = '';
+  if (error instanceof Error) {
+    try {
+      message = error.message;
+    } catch {
+      message = '';
+    }
+  } else {
+    try {
+      message = String(error);
+    } catch {
+      message = '';
+    }
+  }
   return !NON_RETRYABLE_ERROR_PATTERNS.some((pattern) => pattern.test(message));
 }
 
@@ -117,10 +139,11 @@ function sleep(ms: number): Promise<void> {
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  const safeMs = sanitizeTimeoutMs(timeoutMs, BROWSER_PROBE_TIMEOUT_MS);
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error(message));
-    }, timeoutMs);
+    }, safeMs);
     promise.then(
       (value) => {
         clearTimeout(timer);
@@ -175,8 +198,16 @@ export async function probeBrowserReady(
  * page readiness, and retries transient startup timeouts or deadlocks up to `maxAttempts`.
  */
 export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): Promise<Browser> {
-  const maxAttempts = Math.max(1, options.maxAttempts ?? BROWSER_LAUNCH_MAX_ATTEMPTS);
-  const retryBackoffMs = options.retryBackoffMs ?? LAUNCH_RETRY_BACKOFF_MS;
+  const maxAttempts =
+    typeof options.maxAttempts === 'number' && Number.isFinite(options.maxAttempts)
+      ? Math.max(1, Math.floor(options.maxAttempts))
+      : BROWSER_LAUNCH_MAX_ATTEMPTS;
+  const retryBackoffMs =
+    typeof options.retryBackoffMs === 'number' &&
+    Number.isFinite(options.retryBackoffMs) &&
+    options.retryBackoffMs >= 0
+      ? Math.min(options.retryBackoffMs, MAX_TIMEOUT_MS)
+      : LAUNCH_RETRY_BACKOFF_MS;
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -200,12 +231,20 @@ export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): 
       if (attempt >= maxAttempts || !isRetryableLaunchError(error)) {
         throw error;
       }
-      options.onRetry?.(attempt, error);
+      try {
+        options.onRetry?.(attempt, error);
+      } catch {
+        // Retry callbacks must not abort retries or mask launch errors.
+      }
     } finally {
-      gate?.release();
+      try {
+        gate?.release();
+      } catch {
+        // Best-effort gate release must not leak a launched browser or mask launch errors.
+      }
     }
     if (retryBackoffMs > 0) {
-      await sleep(retryBackoffMs * attempt);
+      await sleep(Math.min(MAX_TIMEOUT_MS, retryBackoffMs * attempt));
     }
   }
 
@@ -347,8 +386,8 @@ export class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
 
   override async close(options?: BrowserProviderCloseOptions): Promise<void> {
     this.isClosing = true;
-    this.onCloseStart?.();
     try {
+      this.onCloseStart?.();
       if (this.replacingBrowser) {
         const pending = this.replacingBrowser;
         await safeDispose(() => pending, BROWSER_CLOSE_TIMEOUT_MS);
@@ -360,8 +399,16 @@ export class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
         BROWSER_CLOSE_TIMEOUT_MS,
       );
     } finally {
-      this.offCancel?.();
-      this.slot.release();
+      try {
+        this.offCancel?.();
+      } catch {
+        // Best-effort cancellation unsubscribe.
+      }
+      try {
+        this.slot.release();
+      } catch {
+        // Best-effort slot release.
+      }
     }
   }
 }
@@ -386,10 +433,15 @@ const sharedProcessSlots = new Map<string, SharedProcessSlot>();
 export async function acquireProcessBrowserSlot(
   options: AcquireSlotOptions = {},
 ): Promise<SlotLease> {
-  const dir = options.dir ?? defaultSlotDir();
-  const prefix = options.prefix ?? 'browser';
+  const opts = options && typeof options === 'object' ? options : {};
+  const dir =
+    typeof opts.dir === 'string' && opts.dir.trim().length > 0 ? opts.dir : defaultSlotDir();
+  const prefix =
+    typeof opts.prefix === 'string' && opts.prefix.trim().length > 0
+      ? opts.prefix.trim()
+      : 'browser';
   const key = `${dir}\0${prefix}`;
-  const check = options.shouldAbort ?? (() => false);
+  const check = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : () => false;
 
   let entry = sharedProcessSlots.get(key);
   if (!entry) {
@@ -402,7 +454,7 @@ export async function acquireProcessBrowserSlot(
 
   if (!activeEntry.lease && !activeEntry.pending) {
     activeEntry.pending = acquireBrowserSlot({
-      ...options,
+      ...opts,
       dir,
       prefix,
       shouldAbort: () =>
@@ -410,16 +462,22 @@ export async function acquireProcessBrowserSlot(
         Array.from(activeEntry.abortChecks).every((predicate) => predicate()),
     });
   }
+  const pendingPromise = activeEntry.pending;
 
   let lease: SlotLease;
   try {
-    lease = activeEntry.lease ?? (await (activeEntry.pending as Promise<SlotLease>));
+    lease = activeEntry.lease ?? (await (pendingPromise as Promise<SlotLease>));
     if (sharedProcessSlots.get(key) === activeEntry) {
       activeEntry.lease = lease;
-      activeEntry.pending = null;
+      if (activeEntry.pending === pendingPromise) {
+        activeEntry.pending = null;
+      }
     }
   } catch (error) {
     activeEntry.abortChecks.delete(check);
+    if (activeEntry.pending === pendingPromise) {
+      activeEntry.pending = null;
+    }
     activeEntry.refs--;
     if (activeEntry.refs === 0 && sharedProcessSlots.get(key) === activeEntry) {
       sharedProcessSlots.delete(key);
@@ -455,15 +513,29 @@ export async function acquireProcessBrowserSlot(
 export function resilientPlaywright(
   options: ResilientPlaywrightOptions = {},
 ): BrowserProviderOption<PlaywrightProviderOptions> {
+  const safeOpts = options && typeof options === 'object' ? options : {};
   const {
-    launchTimeoutMs = BROWSER_LAUNCH_TIMEOUT_MS,
-    probeTimeoutMs = BROWSER_PROBE_TIMEOUT_MS,
-    openPageTimeoutMs = BROWSER_OPEN_PAGE_TIMEOUT_MS,
-    maxLaunchAttempts = BROWSER_LAUNCH_MAX_ATTEMPTS,
+    launchTimeoutMs: rawLaunchTimeoutMs,
+    probeTimeoutMs: rawProbeTimeoutMs,
+    openPageTimeoutMs: rawOpenPageTimeoutMs,
+    maxLaunchAttempts: rawMaxLaunchAttempts,
     slotOptions,
-    retryBackoffMs = LAUNCH_RETRY_BACKOFF_MS,
+    retryBackoffMs: rawRetryBackoffMs,
     ...providerOptions
-  } = options;
+  } = safeOpts;
+  const launchTimeoutMs = sanitizeTimeoutMs(rawLaunchTimeoutMs, BROWSER_LAUNCH_TIMEOUT_MS);
+  const probeTimeoutMs = sanitizeTimeoutMs(rawProbeTimeoutMs, BROWSER_PROBE_TIMEOUT_MS);
+  const openPageTimeoutMs = sanitizeTimeoutMs(rawOpenPageTimeoutMs, BROWSER_OPEN_PAGE_TIMEOUT_MS);
+  const maxLaunchAttempts =
+    typeof rawMaxLaunchAttempts === 'number' && Number.isFinite(rawMaxLaunchAttempts)
+      ? Math.max(1, Math.floor(rawMaxLaunchAttempts))
+      : BROWSER_LAUNCH_MAX_ATTEMPTS;
+  const retryBackoffMs =
+    typeof rawRetryBackoffMs === 'number' &&
+    Number.isFinite(rawRetryBackoffMs) &&
+    rawRetryBackoffMs >= 0
+      ? Math.min(rawRetryBackoffMs, MAX_TIMEOUT_MS)
+      : LAUNCH_RETRY_BACKOFF_MS;
 
   const effectiveProviderOptions: PlaywrightProviderOptions = {
     ...providerOptions,
