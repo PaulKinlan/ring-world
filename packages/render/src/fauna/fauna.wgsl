@@ -175,7 +175,13 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let npX = nIn.x * cp - nIn.z * sp;
   let npZ = nIn.x * sp + nIn.z * cp;
   let nRot = vec3<f32>(npX * cy - nIn.y * syaw, npX * syaw + nIn.y * cy, npZ);
-  let worldNormal = normalize(cylinderRotateNormal(nRot, worldDs, frame.ring.x));
+  let rotNorm = cylinderRotateNormal(nRot, worldDs, frame.ring.x);
+  let rotNormLen = length(rotNorm);
+  let worldNormal = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    rotNorm / max(rotNormLen, 1e-6),
+    rotNormLen > 1e-6,
+  );
 
   var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
@@ -193,19 +199,30 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   if (in.matMeta.y <= 0.01) {
     discard;
   }
-  let N = normalize(in.worldNormal);
+  let nLen = length(in.worldNormal);
+  let N = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    in.worldNormal / max(nLen, 1e-6),
+    nLen > 1e-6,
+  );
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDist;
   let V = -in.camRelPos * invDist;
 
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen = length(frame.sunDir.xyz);
+  let L = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    frame.sunDir.xyz / max(sunLen, 1e-6),
+    sunLen > 1e-6,
+  );
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 
   var ao = 1.0;
   if (distM < 240.0) {
-    let screenUv = in.clipPos.xy * frame.internalSize.zw;
+    let invSize = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5);
+    let screenUv = in.clipPos.xy * invSize;
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
