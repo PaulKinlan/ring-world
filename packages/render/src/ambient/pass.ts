@@ -635,7 +635,7 @@ export class AmbientPass implements RenderPass {
       cpass.dispatchWorkgroups(groupsX, groupsY);
       cpass.setPipeline(this.#denoisePipeline);
       cpass.setBindGroup(0, denoiseBgs[curr]);
-      cpass.dispatchWorkgroups(groupsX, groupsY);
+      cpass.dispatchWorkgroups((halfW + 15) >> 4, groupsY);
       if (useComputePack && this.#packPipeline) {
         cpass.setPipeline(this.#packPipeline);
         cpass.setBindGroup(0, packBgs[curr]);
