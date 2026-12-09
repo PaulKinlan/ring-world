@@ -643,6 +643,14 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     setOpen(false);
   };
 
+  const onDialogClose = (): void => {
+    if (stopped || !dialogOpen) return;
+    dialogOpen = false;
+    if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'false');
+    safeCall(() => triggerBtn?.focus?.());
+    emitStatus();
+  };
+
   const shouldMountHud =
     opts.mountHud !== false && doc !== null && typeof doc.createElement === 'function';
   if (shouldMountHud && doc) {
@@ -765,6 +773,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     dialogEl.addEventListener('keydown', onDialogKeyDown);
     dialogEl.addEventListener('click', onDialogClick);
     dialogEl.addEventListener('cancel', onDialogCancel);
+    dialogEl.addEventListener('close', onDialogClose);
 
     const mountTarget = doc.body ?? doc.documentElement;
     mountTarget?.appendChild(triggerBtn);
@@ -838,6 +847,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       safeCall(() => dialogEl?.removeEventListener?.('keydown', onDialogKeyDown));
       safeCall(() => dialogEl?.removeEventListener?.('click', onDialogClick));
       safeCall(() => dialogEl?.removeEventListener?.('cancel', onDialogCancel));
+      safeCall(() => dialogEl?.removeEventListener?.('close', onDialogClose));
       safeCall(() => triggerBtn?.remove?.());
       safeCall(() => dialogEl?.remove?.());
       triggerBtn = null;
