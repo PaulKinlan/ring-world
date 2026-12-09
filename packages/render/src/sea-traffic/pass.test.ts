@@ -1,0 +1,359 @@
+// Node unit & determinism tests for `SeaTrafficPass` (`?flags=sea-traffic`, order 286).
+import {
+  emptyViewState,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { buildSeaVesselMesh } from './mesh.ts';
+import createSeaTrafficPass, {
+  buildSeaTrafficShaderWgsl,
+  flag,
+  SEA_TRAFFIC_SHADER_WGSL,
+  SeaTrafficPass,
+} from './pass.ts';
+import {
+  createSeaTrafficPackScratch,
+  packSeaTrafficInto,
+  SEA_TRAFFIC_DEFAULT_DRAW_DIST_M,
+  SEA_TRAFFIC_FLAG,
+  SEA_TRAFFIC_MAX_VESSELS,
+  SEA_TRAFFIC_PASS_ORDER,
+  SEA_VESSEL_INSTANCE_BYTES,
+  SEA_VESSEL_INSTANCE_FLOATS,
+  SEA_VESSEL_VERTEX_FLOATS,
+  seaTrafficSkipReason,
+} from './placement.ts';
+
+function bandedCylinderRing(): RingSpec {
+  const base = debugRing();
+  const circumferenceM = 20_480;
+  return {
+    ...base,
+    name: 'island-three-sea',
+    seed: 0x4f4e45494c4cn,
+    circumferenceM,
+    radiusM: circumferenceM / (Math.PI * 2),
+    widthM: 32_000,
+    ends: 'caps',
+    bands: 6,
+  };
+}
+
+function makeFakeDevice() {
+  const draws: Array<{ indexCount: number; instanceCount: number }> = [];
+  let beginPassCount = 0;
+  const makePassEncoder = () => ({
+    setPipeline() {},
+    setBindGroup() {},
+    setVertexBuffer() {},
+    setIndexBuffer() {},
+    setViewport() {},
+    setScissorRect() {},
+    drawIndexed(indexCount: number, instanceCount: number) {
+      draws.push({ indexCount, instanceCount });
+    },
+    end() {},
+  });
+
+  const device = {
+    features: { has: () => false },
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({}),
+    createRenderPipelineAsync: async () => ({}),
+    createBuffer: (desc: GPUBufferDescriptor) => ({
+      size: desc.size,
+      destroy() {},
+    }),
+    createBindGroup: () => ({}),
+    queue: { writeBuffer() {} },
+  } as unknown as GPUDevice;
+
+  const encoder = {
+    beginRenderPass: () => {
+      beginPassCount++;
+      return makePassEncoder();
+    },
+  } as unknown as GPUCommandEncoder;
+
+  return {
+    device,
+    encoder,
+    draws,
+    makePassEncoder,
+    get beginPassCount() {
+      return beginPassCount;
+    },
+  };
+}
+
+describe('SeaTrafficPass (Node)', () => {
+  it('auto-discovers strictly behind ?flags=sea-traffic at order 286 (after water, before atmosphere)', () => {
+    expect(flag).toBe(SEA_TRAFFIC_FLAG);
+    expect(SEA_TRAFFIC_PASS_ORDER).toBe(PASS_ORDER.water + 6);
+    expect(SEA_TRAFFIC_PASS_ORDER).toBeGreaterThan(PASS_ORDER.water);
+    expect(SEA_TRAFFIC_PASS_ORDER).toBeLessThan(PASS_ORDER.atmosphere);
+
+    const all = discoverPasses();
+    const entry = all.find((e) => e.id === 'sea-traffic');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe('sea-traffic');
+
+    expect(enabledPasses(all, new Set()).some((e) => e.id === 'sea-traffic')).toBe(false);
+    expect(
+      enabledPasses(all, new Set([SEA_TRAFFIC_FLAG])).some((e) => e.id === 'sea-traffic'),
+    ).toBe(true);
+
+    const pass = createSeaTrafficPass();
+    expect(pass).toBeInstanceOf(SeaTrafficPass);
+    expect(pass.order).toBe(SEA_TRAFFIC_PASS_ORDER);
+  });
+
+  it('builds a compact outward-CW sailboat + triangular sail + Kelvin wake + mast lantern within tight VRAM', () => {
+    const mesh = buildSeaVesselMesh();
+    expect(mesh.indices.length).toBeGreaterThan(100);
+    expect(mesh.indices.length % 3).toBe(0);
+
+    const totalVram =
+      mesh.vertices.byteLength +
+      mesh.indices.byteLength +
+      SEA_TRAFFIC_MAX_VESSELS * SEA_VESSEL_INSTANCE_BYTES;
+    expect(totalVram).toBeLessThan(32 * 1024);
+
+    let hasHull = false;
+    let hasSail = false;
+    let hasWake = false;
+    let hasLantern = false;
+
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const i0 = mesh.indices[i] ?? 0;
+      const i1 = mesh.indices[i + 1] ?? 0;
+      const i2 = mesh.indices[i + 2] ?? 0;
+      const o0 = i0 * SEA_VESSEL_VERTEX_FLOATS;
+      const o1 = i1 * SEA_VESSEL_VERTEX_FLOATS;
+      const o2 = i2 * SEA_VESSEL_VERTEX_FLOATS;
+
+      const ax = mesh.vertices[o0] ?? 0;
+      const ay = mesh.vertices[o0 + 1] ?? 0;
+      const az = mesh.vertices[o0 + 2] ?? 0;
+      const bx = mesh.vertices[o1] ?? 0;
+      const by = mesh.vertices[o1 + 1] ?? 0;
+      const bz = mesh.vertices[o1 + 2] ?? 0;
+      const cx = mesh.vertices[o2] ?? 0;
+      const cy = mesh.vertices[o2 + 1] ?? 0;
+      const cz = mesh.vertices[o2 + 2] ?? 0;
+
+      const mat = mesh.vertices[o0 + 3] ?? 0;
+      if (mat < 0.2) hasHull = true;
+      else if (mat > 0.3 && mat < 0.6) hasSail = true;
+      else if (mat > 0.65 && mat < 0.85) hasWake = true;
+      else if (mat > 0.85) hasLantern = true;
+
+      const nx = mesh.vertices[o0 + 4] ?? 0;
+      const ny = mesh.vertices[o0 + 5] ?? 0;
+      const nz = mesh.vertices[o0 + 6] ?? 0;
+      expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
+
+      const abx = bx - ax;
+      const aby = by - ay;
+      const abz = bz - az;
+      const acx = cx - ax;
+      const acy = cy - ay;
+      const acz = cz - az;
+      const fnx = aby * acz - abz * acy;
+      const fny = abz * acx - abx * acz;
+      const fnz = abx * acy - aby * acx;
+      const fLen = Math.hypot(fnx, fny, fnz);
+      expect(fLen).toBeGreaterThan(1e-6);
+      expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.99);
+    }
+
+    expect(hasHull).toBe(true);
+    expect(hasSail).toBe(true);
+    expect(hasWake).toBe(true);
+    expect(hasLantern).toBe(true);
+  });
+
+  it('fast-skips dry/airless/wrecked worlds, packs only open water (< -1.2 m) wrap-safely, and excludes O’Neill Option B window strips', () => {
+    const ring = debugRing();
+    expect(seaTrafficSkipReason(ring)).toBe('none');
+    expect(seaTrafficSkipReason({ ...ring, oceanFraction: 0.01 })).toBe('uninhabitable');
+    expect(
+      seaTrafficSkipReason({ ...ring, atmosphere: { ...ring.atmosphere, density: 0.01 } }),
+    ).toBe('uninhabitable');
+    expect(seaTrafficSkipReason({ ...ring, condition: 'wrecked' })).toBe('uninhabitable');
+
+    const sA = createSeaTrafficPackScratch();
+    const sB = createSeaTrafficPackScratch();
+    const openSea = () => -18.0;
+
+    // Never spawns on dry land (> -1.2 m).
+    const landCount = packSeaTrafficInto(
+      ring,
+      { ts0: 0, s: 120, u: 0, h: 40 },
+      0,
+      1.2,
+      4_000,
+      5.0,
+      sA,
+      () => 12.0,
+    );
+    expect(landCount).toBe(0);
+
+    // Deterministic wrap-safe across s = 0 / C.
+    const camPreWrap: RingPos = { ts0: 0, s: 140, u: 0, h: 45 };
+    const tilesAround = Math.round(ring.circumferenceM / TILE_BASE_M);
+    const camWrapped: RingPos = { ts0: tilesAround, s: 140, u: 0, h: 45 };
+
+    const countA = packSeaTrafficInto(
+      ring,
+      camPreWrap,
+      0.2,
+      1.2,
+      SEA_TRAFFIC_DEFAULT_DRAW_DIST_M,
+      18.0,
+      sA,
+      openSea,
+    );
+    const countB = packSeaTrafficInto(
+      ring,
+      camWrapped,
+      0.2,
+      1.2,
+      SEA_TRAFFIC_DEFAULT_DRAW_DIST_M,
+      18.0,
+      sB,
+      openSea,
+    );
+
+    expect(countA).toBeGreaterThan(5);
+    expect(countB).toBe(countA);
+    for (let i = 0; i < countA * SEA_VESSEL_INSTANCE_FLOATS; i++) {
+      expect(sB.instances[i]).toBeCloseTo(sA.instances[i] ?? 0, 5);
+    }
+
+    // O'Neill Option B (`bands: 6`) strictly excludes window strips across full circumference.
+    const cyl = bandedCylinderRing();
+    const sCyl = createSeaTrafficPackScratch();
+    let totalChecked = 0;
+    for (let sPos = 0; sPos < cyl.circumferenceM; sPos += 2_048) {
+      const c = packSeaTrafficInto(
+        cyl,
+        { ts0: 0, s: sPos, u: 0, h: 60 },
+        0,
+        Math.PI * 0.99,
+        4_000,
+        6.0,
+        sCyl,
+        openSea,
+      );
+      for (let i = 0; i < c; i++) {
+        const ds = sCyl.instances[i * SEA_VESSEL_INSTANCE_FLOATS] ?? 0;
+        const vesselS = floorMod(sPos + ds, cyl.circumferenceM);
+        expect(isOneillWindowStrip(cyl, vesselS / cyl.circumferenceM)).toBe(false);
+        totalChecked++;
+      }
+    }
+    expect(totalChecked).toBeGreaterThan(10);
+  });
+
+  it('enforces WGSL invariants: f16/f32 parity, zero scale shrinking, zero pow(), and reducedMotion freeze', () => {
+    const f32Wgsl = SEA_TRAFFIC_SHADER_WGSL;
+    const f16Wgsl = buildSeaTrafficShaderWgsl(true);
+
+    expect(f32Wgsl).toContain('alias stf16 = f32;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias stf16 = f16;');
+    expect(f32Wgsl).not.toMatch(/scaleM\s*\*\s*distFade/);
+    expect(f32Wgsl).toContain('ignDither(in.clipPos.xy) > coverage');
+    expect(f32Wgsl).toContain('motionScale');
+
+    const bodyStart = f32Wgsl.indexOf('fn ignDither');
+    expect(bodyStart).toBeGreaterThan(0);
+    const bodyNoComments = f32Wgsl.slice(bodyStart).replace(/\/\/.*$/gm, '');
+    expect(bodyNoComments).not.toMatch(/\bpow\s*\(/);
+  });
+
+  it('coalesces 1 single draw into sharedColorPass, skips 0 draws on dry rings, and meets CPU packing budget', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    try {
+      const ring = debugRing();
+      const fake = makeFakeDevice();
+      const pass = new SeaTrafficPass();
+      pass.setGroundSampler(() => -16.0);
+      await pass.init(fake.device, ring);
+
+      const view = emptyViewState();
+      view.h = 45;
+      view.fovRad = 1.2;
+
+      const sharedPassEncoder = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+      const hifiCtx: HifiFrameContext = {
+        device: fake.device,
+        encoder: fake.encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 10.0,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        sharedColorPass: { encoder: sharedPassEncoder, hasDepth: true },
+        prepassRan: false,
+      };
+
+      // Dry world -> 0 draw calls.
+      pass.setRing({ ...ring, oceanFraction: 0.0 });
+      pass.encode(hifiCtx);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(pass.stats.lastSkippedReason).toBe('uninhabitable');
+      expect(fake.draws).toHaveLength(0);
+
+      // Ocean world -> 1 single coalesced instanced draw call.
+      pass.setRing(ring);
+      pass.encode(hifiCtx);
+      expect(pass.stats.lastVisibleCount).toBeGreaterThan(5);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(fake.draws).toHaveLength(1);
+      expect(fake.beginPassCount).toBe(0);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // CPU packing budget: real target < 0.25 ms; 10x CI threshold = 2.5 ms.
+    const ring = debugRing();
+    const scratch = createSeaTrafficPackScratch();
+    const cam: RingPos = { ts0: 2, s: 120, u: 180, h: 65 };
+    const bench = await measureBudget(() => {
+      packSeaTrafficInto(ring, cam, 0.3, 1.2, SEA_TRAFFIC_DEFAULT_DRAW_DIST_M, 15.0, scratch);
+    });
+    console.log(
+      `[sea-traffic] CPU pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
+    );
+    expect(bench.normalisedMs).toBeLessThan(2.5);
+  });
+});
