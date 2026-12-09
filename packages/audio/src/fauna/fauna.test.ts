@@ -1,0 +1,330 @@
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  AUDIO_FAUNA_CUE_EVENT,
+  computeFaunaActivityWeights,
+  createFaunaAudioController,
+  createFaunaCueTracker,
+  DEFAULT_FAUNA_AUDIO_PARAMS,
+  emptyFaunaAudioParams,
+  evaluateFaunaCues,
+  FAUNA_AUDIO_FLAG,
+  FAUNA_CUE_COOLDOWN_MS,
+  type FaunaCueEvent,
+  FaunaVoice,
+  faunaParamsFromWorldState,
+  isFaunaAudioActive,
+  mergeFaunaAudioParams,
+  sanitizeFaunaAudioParams,
+} from './index.ts';
+
+function stereoRms(
+  l: Float32Array,
+  r: Float32Array,
+): { rmsL: number; rmsR: number; maxAbs: number } {
+  let sumL = 0;
+  let sumR = 0;
+  let maxAbs = 0;
+  for (let i = 0; i < l.length; i++) {
+    const lv = l[i] ?? 0;
+    const rv = r[i] ?? 0;
+    if (!Number.isFinite(lv) || !Number.isFinite(rv)) {
+      throw new Error(`Non-finite audio sample at ${i}: l=${lv}, r=${rv}`);
+    }
+    const al = Math.abs(lv);
+    const ar = Math.abs(rv);
+    if (al > maxAbs) maxAbs = al;
+    if (ar > maxAbs) maxAbs = ar;
+    sumL += lv * lv;
+    sumR += rv * rv;
+  }
+  return {
+    rmsL: Math.sqrt(sumL / Math.max(1, l.length)),
+    rmsR: Math.sqrt(sumR / Math.max(1, r.length)),
+    maxAbs,
+  };
+}
+
+describe('audio-fauna types, weights, DSP voice, cues, and lazy lifecycle (#1309)', () => {
+  it('exports the expected opt-in flag and sanitizes parameters with dawn/dusk weighting', () => {
+    expect(FAUNA_AUDIO_FLAG).toBe('fauna');
+
+    const sanitized = sanitizeFaunaAudioParams(
+      {
+        faunaDensity: 4,
+        ecologyHealth: -2,
+        birdActivity: Number.NaN,
+        gliderPan: -9,
+        herdPan: 9,
+        airDensity: 2,
+        faunaGain: Number.POSITIVE_INFINITY,
+        mono: true,
+      },
+      emptyFaunaAudioParams(),
+    );
+    expect(sanitized.faunaDensity).toBe(1);
+    expect(sanitized.ecologyHealth).toBe(0);
+    expect(sanitized.birdActivity).toBe(DEFAULT_FAUNA_AUDIO_PARAMS.birdActivity);
+    expect(sanitized.gliderPan).toBe(-1);
+    expect(sanitized.herdPan).toBe(1);
+    expect(sanitized.airDensity).toBe(2);
+    expect(sanitized.faunaGain).toBe(DEFAULT_FAUNA_AUDIO_PARAMS.faunaGain);
+    expect(sanitized.mono).toBe(true);
+
+    const p = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      faunaDensity: 0,
+      birdActivity: 0,
+      insectActivity: 0,
+      gliderActivity: 0,
+      herdProximity: 0,
+    });
+    expect(isFaunaAudioActive(p)).toBe(false);
+
+    const dawn = faunaParamsFromWorldState({
+      ecologyHealth: 0.9,
+      birdScore: 0.75,
+      insectScore: 0.5,
+      gliderCount: 2,
+      grazerCount: 4,
+      gliderPan: -0.6,
+      herdPan: 0.7,
+      daylight: 0.42, // twilight chorus swell
+      shelter: 0,
+      submerged: 0,
+      airDensity: 1,
+    });
+    expect(isFaunaAudioActive(dawn)).toBe(true);
+    expect(dawn.dawnDuskFactor).toBeGreaterThan(0.8);
+    expect(dawn.birdActivity).toBeGreaterThan(0.5);
+
+    const wDawn = computeFaunaActivityWeights(dawn);
+    expect(wDawn.dawnBoost).toBeGreaterThan(0.5);
+    expect(wDawn.envScale).toBeGreaterThan(0.5);
+
+    // Vacuum silence check
+    expect(isFaunaAudioActive({ ...dawn, airDensity: 0 })).toBe(false);
+    expect(isFaunaAudioActive({ ...dawn, submerged: 1 })).toBe(false);
+  });
+
+  it('produces exact silence in vacuum/submersion and clean panned/mono wildlife guilds in FaunaVoice', () => {
+    const frames = 128;
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    const voice = new FaunaVoice(48_000, 12345, DEFAULT_FAUNA_AUDIO_PARAMS);
+
+    // 1. Exact silence in vacuum
+    const vac = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      birdActivity: 0.9,
+      insectActivity: 0.8,
+      airDensity: 0,
+      airThicknessM: 30_000,
+    });
+    for (let b = 0; b < 8; b++) {
+      voice.render(left, right, frames, vac);
+      expect(stereoRms(left, right).maxAbs).toBe(0);
+    }
+
+    // 2. Active nocturnal/dawn wildlife chorus renders bounded stereo output
+    const active = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      faunaDensity: 0.85,
+      ecologyHealth: 0.9,
+      birdActivity: 0.85,
+      insectActivity: 0.85,
+      gliderActivity: 0.8,
+      gliderPan: 0.85,
+      herdProximity: 0.75,
+      herdPan: -0.8,
+      daylight: 0.4,
+      dawnDuskFactor: 0.9,
+      airDensity: 1,
+    });
+    voice.triggerCall('bird', -0.4, 0.9);
+    voice.triggerCall('glider', 0.9, 0.95);
+    let peak = 0;
+    let totalRms = 0;
+    for (let b = 0; b < 60; b++) {
+      voice.render(left, right, frames, active);
+      const s = stereoRms(left, right);
+      peak = Math.max(peak, s.maxAbs);
+      totalRms += s.rmsL + s.rmsR;
+    }
+    expect(totalRms).toBeGreaterThan(0.05);
+    expect(peak).toBeLessThanOrEqual(0.95);
+
+    // 3. Directional panning vs mono collapse on glider calls
+    const panVoice = new FaunaVoice(48_000, 99, DEFAULT_FAUNA_AUDIO_PARAMS);
+    const gliderRight = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      gliderActivity: 0.8,
+      gliderPan: 0.92,
+      birdActivity: 0,
+      insectActivity: 0,
+      herdProximity: 0,
+      airDensity: 1,
+      mono: false,
+    });
+    panVoice.triggerCall('glider', 0.92, 1);
+    let rSum = 0;
+    let lSum = 0;
+    for (let b = 0; b < 24; b++) {
+      panVoice.render(left, right, frames, gliderRight);
+      const s = stereoRms(left, right);
+      lSum += s.rmsL;
+      rSum += s.rmsR;
+    }
+    expect(rSum).toBeGreaterThan(lSum * 1.4);
+
+    // Mono collapse ensures identical left/right waveforms
+    const monoVoice = new FaunaVoice(48_000, 99, DEFAULT_FAUNA_AUDIO_PARAMS);
+    monoVoice.triggerCall('glider', 0.92, 1);
+    monoVoice.render(left, right, frames, { ...gliderRight, mono: true });
+    for (let i = 0; i < frames; i++) {
+      expect(Math.abs((left[i] ?? 0) - (right[i] ?? 0))).toBeLessThan(1e-6);
+    }
+
+    // 4. Shelter attenuates and muffles wildlife calls without NaNs
+    const sheltered = new FaunaVoice(48_000, 99, DEFAULT_FAUNA_AUDIO_PARAMS);
+    sheltered.triggerCall('bird', 0, 0.9);
+    let openSum = 0;
+    let caveSum = 0;
+    const openVoice = new FaunaVoice(48_000, 99, DEFAULT_FAUNA_AUDIO_PARAMS);
+    openVoice.triggerCall('bird', 0, 0.9);
+    for (let b = 0; b < 32; b++) {
+      openVoice.render(left, right, frames, { ...active, shelter: 0 });
+      openSum += stereoRms(left, right).rmsL;
+      sheltered.render(left, right, frames, { ...active, shelter: 0.95 });
+      caveSum += stereoRms(left, right).rmsL;
+    }
+    expect(caveSum).toBeLessThan(openSum * 0.45);
+  });
+
+  it('tracks hysteresis-debounced directional accessibility cues independent of faunaGain', () => {
+    expect(AUDIO_FAUNA_CUE_EVENT).toBe('arcward:audio-fauna-cue');
+    const tracker = createFaunaCueTracker();
+    const out: FaunaCueEvent[] = [];
+
+    const mutedScene = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      faunaDensity: 0.85,
+      ecologyHealth: 0.8,
+      birdActivity: 0.7,
+      gliderActivity: 0.8,
+      gliderPan: 0.82,
+      herdProximity: 0.72,
+      herdPan: -0.75,
+      daylight: 0.45,
+      dawnDuskFactor: 0.88,
+      faunaGain: 0, // Muted audio must STILL emit WCAG directional captions
+      airDensity: 1,
+    });
+
+    evaluateFaunaCues(tracker, mutedScene, 1_000, out);
+    expect(out.some((e) => e.kind === 'glider-cry' && e.direction === 'right')).toBe(true);
+    expect(out.some((e) => e.kind === 'herd-nearby' && e.direction === 'left')).toBe(true);
+    expect(out.some((e) => e.kind === 'dawn-chorus' && e.direction === 'center')).toBe(true);
+
+    // Chattering near exit threshold does not re-trigger within hysteresis / cooldown
+    evaluateFaunaCues(tracker, { ...mutedScene, gliderActivity: 0.28 }, 1_200, out);
+    expect(out.length).toBe(0);
+
+    // Drop below exit threshold and stay inside cooldown window -> still debounced
+    evaluateFaunaCues(tracker, { ...mutedScene, gliderActivity: 0.05 }, 2_000, out);
+    evaluateFaunaCues(tracker, mutedScene, 2_500, out);
+    expect(out.some((e) => e.kind === 'glider-cry')).toBe(false);
+
+    // After cooldown expires -> re-triggers cleanly
+    evaluateFaunaCues(tracker, mutedScene, 1_000 + FAUNA_CUE_COOLDOWN_MS + 10, out);
+    expect(out.some((e) => e.kind === 'glider-cry')).toBe(true);
+  });
+
+  it('gates Web Audio nodes lazily behind unlock + active fauna and never closes caller AudioContext', () => {
+    const createContext = vi.fn(() => null);
+    const ctrl = createFaunaAudioController(null, { createContext });
+
+    // Idle update before unlock creates zero AudioContext
+    ctrl.update({
+      faunaDensity: 0,
+      birdActivity: 0,
+      insectActivity: 0,
+      gliderActivity: 0,
+      herdProximity: 0,
+    });
+    expect(createContext).not.toHaveBeenCalled();
+    expect(ctrl.unlocked).toBe(false);
+
+    // Active fauna before gesture unlock still keeps zero Web Audio nodes
+    const framePre = ctrl.update({ birdActivity: 0.8, ecologyHealth: 0.8 });
+    expect(createContext).not.toHaveBeenCalled();
+    expect(framePre.activeVoices).toBe(0);
+
+    // Unlock on gesture invokes lazy context factory
+    ctrl.unlock();
+    expect(ctrl.unlocked).toBe(true);
+    expect(createContext).toHaveBeenCalledTimes(1);
+    ctrl.dispose();
+    expect(ctrl.disposed).toBe(true);
+
+    // Caller-owned AudioContext is NEVER closed on dispose()
+    const closeSpy = vi.fn(async () => {});
+    const disconnectSpy = vi.fn();
+    const callerCtx = {
+      state: 'suspended',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 0.7, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: disconnectSpy,
+      }),
+      close: closeSpy,
+      resume: vi.fn(async () => {}),
+    } as unknown as AudioContext;
+
+    const callerCtrl = createFaunaAudioController(callerCtx);
+    callerCtrl.update({ birdActivity: 0.7 });
+    // Still suspended and not unlocked -> createGain not even called yet!
+    expect(callerCtrl.unlocked).toBe(false);
+    callerCtrl.unlock();
+    expect(callerCtrl.unlocked).toBe(true);
+    callerCtrl.dispose();
+    expect(closeSpy).not.toHaveBeenCalled();
+  });
+
+  it('meets AudioWorklet DSP block budget (< 0.35 ms real / 128-sample block via measureBudget)', async () => {
+    const frames = 128;
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    const voice = new FaunaVoice(48_000, 777, DEFAULT_FAUNA_AUDIO_PARAMS);
+    const fullScene = mergeFaunaAudioParams(emptyFaunaAudioParams(), {
+      faunaDensity: 0.9,
+      ecologyHealth: 0.95,
+      birdActivity: 0.9,
+      insectActivity: 0.85,
+      gliderActivity: 0.8,
+      gliderPan: 0.4,
+      herdProximity: 0.7,
+      herdPan: -0.35,
+      daylight: 0.45,
+      dawnDuskFactor: 0.85,
+      airDensity: 1,
+    });
+    voice.triggerCall('bird', 0.2, 0.9);
+    voice.triggerCall('glider', -0.4, 0.9);
+    voice.triggerCall('herd', 0.3, 0.8);
+
+    const blocksPerMeasure = 100;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < blocksPerMeasure; i++) {
+          voice.render(left, right, frames, fullScene);
+        }
+      },
+      { rounds: 6, warmups: 2, pauseMs: 30 },
+    );
+    const msPerBlock = m.normalisedMs / blocksPerMeasure;
+    console.log(
+      `[audio-fauna] FaunaVoice 128-sample block: ${(msPerBlock * 1000).toFixed(2)} us/block (raw ${((m.ms / blocksPerMeasure) * 1000).toFixed(2)} us, runner ${m.runnerFactor.toFixed(2)}, budget 350 us)`,
+    );
+    // Real budget: < 0.35 ms (350 us) per 128-sample block; fail only at 10x = 3.5 ms (AGENTS.md rule 9).
+    expect(msPerBlock).toBeLessThan(3.5);
+  });
+});
