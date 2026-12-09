@@ -1,4 +1,4 @@
-// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v2 (?flags=living-explore, #3255).
+// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v3 (?flags=living-explore, #3455).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -27,7 +27,7 @@ function relativeLuminance(r: number, g: number, b: number): number {
     const s = v / 255;
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   });
-  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.722 * (ch[2] ?? 0);
 }
 
 function contrastRatio(
@@ -67,17 +67,17 @@ function makeFakeApp(): App {
   } as unknown as App;
 }
 
-describe('living-explore v2 browser UI', () => {
+describe('living-explore v3 browser UI', () => {
   let activeCtrl: LivingExploreController | null = null;
 
   afterEach(() => {
     activeCtrl?.stop();
     activeCtrl = null;
     document.documentElement.classList.remove('aw-clean');
-    for (const el of document.querySelectorAll('.aw-ui')) el.remove();
+    for (const el of document.querySelectorAll('.aw-ui, dialog')) el.remove();
   });
 
-  it('renders categorized drawer with 3 Preset Packs, opt-in Debug toggle, WCAG 2.2 AA contrast, #2495 placement & capture-phase Escape', () => {
+  it('renders 4 Preset Packs, 5 categorized sections, opt-in Debug toggle, WCAG 2.2 AA contrast, #2495 placement & Escape dialog guard', () => {
     const app = makeFakeApp();
     const navigated: string[] = [];
     const plan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
@@ -111,7 +111,7 @@ describe('living-explore v2 browser UI', () => {
     expect(drawer?.hidden).toBe(false);
     expect(trigger?.getAttribute('aria-expanded')).toBe('true');
 
-    // Verify 3 Preset Packs at top of drawer.
+    // Verify all 4 Preset Packs at top of drawer.
     const packBtns = Array.from(
       document.querySelectorAll<HTMLButtonElement>(
         '[data-section="preset-packs"] button[data-preset]',
@@ -120,14 +120,26 @@ describe('living-explore v2 browser UI', () => {
     expect(packBtns.map((b) => b.dataset.preset)).toEqual([
       'cinematic-explore',
       'oneill-habitat-lab',
-      'ai-explorers',
+      'ai-explorers-shared',
+      'photography-tour',
     ]);
 
-    // Verify categorized sections & opt-in Debug switch OFF by default.
+    // Verify all 5 categorized sections & default optical spectacles ON while Debug switch is OFF.
     const categoryIds = Array.from(
       document.querySelectorAll<HTMLElement>('.aw-explore-modes__drawer section[data-category]'),
     ).map((s) => s.dataset.category);
-    expect(categoryIds).toEqual(['traversal-controls', 'atmosphere-world', 'ai-habitats', 'debug']);
+    expect(categoryIds).toEqual([
+      'traversal-controls',
+      'atmosphere-world',
+      'photography-tour',
+      'ai-habitats',
+      'debug',
+    ]);
+
+    const sunShaftsSwitch = document.querySelector<HTMLButtonElement>(
+      'button[data-flag="sun-shafts"]',
+    );
+    expect(sunShaftsSwitch?.getAttribute('aria-checked')).toBe('true');
 
     const notableSwitch = document.querySelector<HTMLButtonElement>(
       `button[data-flag="${DEBUG_NOTABLE_FEATURES_FLAG}"]`,
@@ -136,7 +148,6 @@ describe('living-explore v2 browser UI', () => {
     expect(notableSwitch?.getAttribute('aria-checked')).toBe('false');
     expect(notableSwitch?.textContent).toContain('OFF');
 
-    // Clicking the Debug toggle emits URL with worldgen-notable-features added.
     notableSwitch?.click();
     expect(navigated.at(-1)).toContain(DEBUG_NOTABLE_FEATURES_FLAG);
 
@@ -167,7 +178,15 @@ describe('living-explore v2 browser UI', () => {
       }
     }
 
-    // Capture-phase Escape closes drawer even if a bubble listener would preventDefault().
+    // #3293 polish: capture-phase Escape yields to an open <dialog open> above the drawer.
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.appendChild(dlg);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    expect(activeCtrl.open).toBe(true);
+    dlg.remove();
+
+    // Once no modal dialog is open, capture-phase Escape closes drawer even with bubble blocker.
     const bubbleBlocker = (ev: KeyboardEvent) => ev.preventDefault();
     window.addEventListener('keydown', bubbleBlocker);
     try {

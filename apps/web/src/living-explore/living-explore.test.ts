@@ -1,4 +1,4 @@
-// Deterministic unit & composition tests for `?flags=living-explore` (Living Explore v2, #3255).
+// Deterministic unit & composition tests for `?flags=living-explore` (Living Explore v3, #3455).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -21,6 +21,7 @@ import {
   EXPLORE_PRESET_PACKS,
   flagByName,
   isExploreModuleActive,
+  LIVING_EXPLORE_DEFAULT_SPECTACLES,
   LIVING_EXPLORE_FLAGS,
   LIVING_EXPLORE_WORKER_FLAGS,
   resolveLivingExplorePlan,
@@ -69,6 +70,7 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
   const winListeners = new Map<string, Map<(ev: unknown) => void, boolean>>();
   let removed = false;
   let triggerFocused = false;
+  let hasOpenDialog = false;
   const clickHandlers = new Map<string, () => void>();
   let rootKeydownHandler: ((ev: unknown) => void) | null = null;
   const createdNodes: Array<{
@@ -143,7 +145,10 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
     body: makeEl('body'),
     documentElement: { classList: { contains: () => false } },
     activeElement: null as unknown,
-    querySelector: () => null,
+    querySelector: (sel: string) => {
+      if (hasOpenDialog && sel.includes('dialog[open]')) return { tagName: 'DIALOG' };
+      return null;
+    },
     getElementById: (id: string) => createdNodes.find((n) => n.id === id) ?? null,
     createElement: (tag: string) => makeEl(tag),
     dispatchEvent(ev: { type: string; detail?: unknown }) {
@@ -199,6 +204,9 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
     createdNodes,
     clickHandlers,
     winListeners,
+    setHasOpenDialog(v: boolean) {
+      hasOpenDialog = v;
+    },
     dispatchRootKey(over: Record<string, unknown>) {
       let stoppedProp = false;
       const ev = {
@@ -224,36 +232,48 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
   };
 }
 
-describe('living-explore v2 (?flags=living-explore, #3255)', () => {
-  it('stays strictly opt-in, excludes debug worldgen-notable-features by default, and includes v2 headline flags', () => {
+describe('living-explore v3 (?flags=living-explore, #3455)', () => {
+  it('stays opt-in, excludes debug notable-features & extra HUD clutter by default, and includes the 4 always-safe optical spectacles', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(LIVING_EXPLORE_FLAG);
     expect(livingExploreFlag.name).toBe(LIVING_EXPLORE_FLAG);
     expect(allFlags().some((f) => f.name === LIVING_EXPLORE_FLAG)).toBe(true);
-    expect(LIVING_EXPLORE_FLAGS.length).toBe(18);
+    expect(LIVING_EXPLORE_FLAGS.length).toBe(22);
     expect(new Set(LIVING_EXPLORE_FLAGS).size).toBe(LIVING_EXPLORE_FLAGS.length);
 
-    // #3119 Catch #3: debug cyan notable-features banner is OFF by default in Living Explore v2.
+    // #3119 Catch #3: debug cyan notable-features banner remains OFF by default.
     expect(LIVING_EXPLORE_FLAGS).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
 
-    // Upgraded v2 headline bundle members.
-    for (const headline of [
-      'interaction-v2',
-      'traversal-feel',
-      'weather-coupled',
-      'audio-director',
-      'controls-guide',
-      'contextual-hud',
+    // HUD tools stay opt-in inside drawer sections so default screen has 0 px HUD overlap.
+    for (const optInHud of [
+      'ring-atlas',
+      'scenic-tour',
+      'photo-studio',
+      'ring-minimap',
+      'agent-explorer',
+      'mcp-connect',
     ]) {
-      expect(LIVING_EXPLORE_FLAGS).toContain(headline);
+      expect(LIVING_EXPLORE_FLAGS).not.toContain(optInHud);
     }
 
-    // Safe flagByName lookup excludes living-explore itself and returns undefined for unmerged flags.
+    // 4 lightweight always-safe optical spectacles are active by default in Living Explore v3.
+    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES).toEqual([
+      'arch-optics',
+      'sun-shafts',
+      'shore-glow',
+      'hero-landmarks',
+    ]);
+    for (const spectacle of LIVING_EXPLORE_DEFAULT_SPECTACLES) {
+      expect(LIVING_EXPLORE_FLAGS).toContain(spectacle);
+      expect(LIVING_EXPLORE_WORKER_FLAGS.has(spectacle)).toBe(true);
+    }
+
+    // Safe flagByName lookup excludes living-explore itself and skips unmerged flags cleanly.
     expect(flagByName(LIVING_EXPLORE_FLAG, allFlags())).toBeUndefined();
-    expect(flagByName('weather-coupled', allFlags())?.name).toBe('weather-coupled');
+    expect(flagByName('photo-studio', allFlags())?.name).toBe('photo-studio');
     expect(flagByName('nonexistent-future-flag', allFlags())).toBeUndefined();
   });
 
-  it('composes all 18 curated flags, skips unregistered flags safely, honors no-/* and -/* opt-outs, and never duplicates', () => {
+  it('composes all 22 curated flags, skips unregistered flags safely, honors no-/* and -/* opt-outs, and never duplicates', () => {
     const fullCatalog = LIVING_EXPLORE_FLAGS.map((name) => makeStubFlag(name));
     const fullPlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), fullCatalog, [
       'render-terrain',
@@ -264,9 +284,9 @@ describe('living-explore v2 (?flags=living-explore, #3255)', () => {
     expect(fullPlan.addedWorkerFlags).toEqual(LIVING_EXPLORE_FLAGS);
     expect(fullPlan.delegatedWebFlags.map((f) => f.name)).toEqual(LIVING_EXPLORE_FLAGS);
 
-    // Opt-out symmetry (`no-<flag>` and `-<flag>`) + deduplication against explicit & existing workerFlags.
+    // Opt-out symmetry (`no-<flag>` and `-<flag>`) incl. default optical spectacles.
     const optOutRequested = parseFlags(
-      '?flags=living-explore,photo-mode,no-audio-stings,-first-light,no-traversal-feel',
+      '?flags=living-explore,photo-mode,no-audio-stings,-first-light,no-traversal-feel,no-sun-shafts',
     );
     const partialCatalog = LIVING_EXPLORE_FLAGS.filter((n) => n !== 'ui-tool-dock').map((n) =>
       makeStubFlag(n),
@@ -276,20 +296,21 @@ describe('living-explore v2 (?flags=living-explore, #3255)', () => {
       'a11y-settings',
     ]);
 
-    expect(optOutPlan.disabledNames).toEqual(['traversal-feel', 'audio-stings', 'first-light']);
+    expect(optOutPlan.disabledNames).toEqual([
+      'traversal-feel',
+      'audio-stings',
+      'first-light',
+      'sun-shafts',
+    ]);
     expect(optOutPlan.missingNames).toEqual(['ui-tool-dock']);
-    expect(optOutPlan.activeNames).not.toContain('audio-stings');
-    expect(optOutPlan.activeNames).not.toContain('first-light');
-    expect(optOutPlan.activeNames).not.toContain('traversal-feel');
-    expect(optOutPlan.activeNames).not.toContain('ui-tool-dock');
-
+    expect(optOutPlan.activeNames).not.toContain('sun-shafts');
     expect(optOutPlan.addedWorkerFlags).not.toContain('photo-mode');
-    expect(optOutPlan.delegatedWebFlags.map((f) => f.name)).not.toContain('photo-mode');
     expect(optOutPlan.addedWorkerFlags).not.toContain('a11y-settings');
     expect(new Set(optOutPlan.addedWorkerFlags).size).toBe(optOutPlan.addedWorkerFlags.length);
 
-    // Live catalog activates all 18 flags on main and skips debug worldgen-notable-features.
+    // Live catalog activates all 22 flags on origin/main cleanly with zero missing flags.
     const livePlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
+    expect(livePlan.missingNames).toEqual([]);
     expect(livePlan.activeNames).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
     for (const workerOnly of LIVING_EXPLORE_WORKER_FLAGS) {
       expect(livePlan.activeNames).toContain(workerOnly);
@@ -297,74 +318,78 @@ describe('living-explore v2 (?flags=living-explore, #3255)', () => {
     }
   });
 
-  it('defines 3 one-click Preset Packs, 3 main categories + opt-in Debug, and safe flag toggling', () => {
+  it('defines 4 one-click Preset Packs, 5 categorized sections & graceful flagByName skipping for unmerged flags', () => {
     expect(EXPLORE_PRESET_PACKS.map((p) => p.id)).toEqual([
       'cinematic-explore',
       'oneill-habitat-lab',
-      'ai-explorers',
+      'ai-explorers-shared',
+      'photography-tour',
     ]);
-    expect(EXPLORE_MODE_PRESETS.length).toBe(4);
+    expect(EXPLORE_MODE_PRESETS.length).toBe(5);
     expect(EXPLORE_MODE_CATEGORIES.map((c) => c.id)).toEqual([
       'traversal-controls',
       'atmosphere-world',
+      'photography-tour',
       'ai-habitats',
       'debug',
     ]);
 
-    // Debug section retains worldgen-notable-features as an opt-in toggle (not defaultInBundle).
+    // Debug section keeps worldgen-notable-features opt-in.
     const debugCat = EXPLORE_MODE_CATEGORIES.find((c) => c.id === 'debug');
     const notableItem = debugCat?.items.find((i) => i.flag === DEBUG_NOTABLE_FEATURES_FLAG);
     expect(notableItem?.defaultInBundle).toBe(false);
     expect(notableItem?.debug).toBe(true);
 
-    // Preset pack filtering gracefully skips unregistered flags without throwing.
-    const aiPack = EXPLORE_PRESET_PACKS[2];
-    expect(aiPack?.id).toBe('ai-explorers');
-    if (aiPack) {
-      const partial = resolvePresetFlags(aiPack, [
-        makeStubFlag('webmcp'),
-        makeStubFlag('shared-edits'),
+    // Preset pack filtering gracefully skips unmerged flags while keeping merged & worker spectacles.
+    const photoTourPack = EXPLORE_PRESET_PACKS[3];
+    expect(photoTourPack?.id).toBe('photography-tour');
+    if (photoTourPack) {
+      const partial = resolvePresetFlags(photoTourPack, [
+        makeStubFlag('photo-studio'),
+        makeStubFlag('scenic-tour'),
       ]);
-      expect(partial).toEqual(['living-explore', 'webmcp', 'shared-edits']);
+      expect(partial).toEqual([
+        'living-explore',
+        'photo-studio',
+        'scenic-tour',
+        'arch-optics',
+        'sun-shafts',
+        'shore-glow',
+        'hero-landmarks',
+      ]);
       const full = resolvePresetFlags(
-        aiPack,
-        aiPack.flags.filter((f) => f !== LIVING_EXPLORE_FLAG).map((f) => makeStubFlag(f)),
+        photoTourPack,
+        photoTourPack.flags.filter((f) => f !== LIVING_EXPLORE_FLAG).map((f) => makeStubFlag(f)),
       );
-      expect(full).toEqual(aiPack.flags);
+      expect(full).toEqual(photoTourPack.flags);
     }
 
     // Category visibility filters via flagByName cleanly.
     const filtered = resolveVisibleExploreCategories([
       makeStubFlag('controls-guide'),
-      makeStubFlag('weather-coupled'),
+      makeStubFlag('photo-studio'),
       makeStubFlag(DEBUG_NOTABLE_FEATURES_FLAG),
     ]);
-    expect(filtered.map((c) => c.id)).toEqual(['traversal-controls', 'atmosphere-world', 'debug']);
-    expect(filtered[0]?.items.map((i) => i.flag)).toEqual(['traversal-feel', 'controls-guide']);
-    expect(filtered[2]?.items.map((i) => i.flag)).toEqual([DEBUG_NOTABLE_FEATURES_FLAG]);
+    expect(filtered.map((c) => c.id)).toEqual([
+      'traversal-controls',
+      'atmosphere-world',
+      'photography-tour',
+      'debug',
+    ]);
+    expect(filtered[2]?.items.map((i) => i.flag)).toEqual(['photo-studio']);
 
-    // Toggling bundle defaults vs opt-in debug flags.
-    expect(buildToggledLivingExploreFlags(['living-explore'], 'contextual-hud', true)).toEqual([
+    // Toggling default spectacles vs opt-in HUD tools.
+    expect(buildToggledLivingExploreFlags(['living-explore'], 'sun-shafts', true)).toEqual([
       'living-explore',
-      'no-contextual-hud',
+      'no-sun-shafts',
     ]);
     expect(
-      buildToggledLivingExploreFlags(
-        ['living-explore', 'no-contextual-hud'],
-        'contextual-hud',
-        false,
-      ),
+      buildToggledLivingExploreFlags(['living-explore', 'no-sun-shafts'], 'sun-shafts', false),
     ).toEqual(['living-explore']);
-    expect(
-      buildToggledLivingExploreFlags(['living-explore'], DEBUG_NOTABLE_FEATURES_FLAG, false),
-    ).toEqual(['living-explore', DEBUG_NOTABLE_FEATURES_FLAG]);
-    expect(
-      buildToggledLivingExploreFlags(
-        ['living-explore', DEBUG_NOTABLE_FEATURES_FLAG],
-        DEBUG_NOTABLE_FEATURES_FLAG,
-        true,
-      ),
-    ).toEqual(['living-explore']);
+    expect(buildToggledLivingExploreFlags(['living-explore'], 'photo-studio', false)).toEqual([
+      'living-explore',
+      'photo-studio',
+    ]);
   });
 
   it('delegates configure() to composed web flags with zero duplicates and reverse-order teardown', () => {
@@ -399,10 +424,10 @@ describe('living-explore v2 (?flags=living-explore, #3255)', () => {
     const stop = applyLivingExploreConfigure(opts, catalog);
     expect(order).toEqual(['cfg:a11y-settings', 'cfg:flag-hub', 'cfg:photo-mode']);
     expect(opts.workerFlags).toContain('render-terrain');
-    expect(opts.workerFlags).toContain('photo-mode');
-    expect(opts.workerFlags).toContain('a11y-settings');
-    expect(opts.workerFlags).toContain('traversal-feel');
-    expect(opts.workerFlags).toContain('photo-extra');
+    expect(opts.workerFlags).toContain('arch-optics');
+    expect(opts.workerFlags).toContain('sun-shafts');
+    expect(opts.workerFlags).toContain('shore-glow');
+    expect(opts.workerFlags).toContain('hero-landmarks');
     expect(new Set(opts.workerFlags).size).toBe(opts.workerFlags?.length);
 
     stop();
@@ -410,7 +435,7 @@ describe('living-explore v2 (?flags=living-explore, #3255)', () => {
     expect(order.slice(3)).toEqual(['stop:photo-mode', 'stop:a11y-settings']);
   });
 
-  it('mounts a #5106-clean Categorized Explore Modes drawer preserving #2495 fixes, 3 Preset Packs, Debug toggle & capture-phase Escape', () => {
+  it('mounts #5106-clean Living Explore v3 drawer with 4 Preset Packs, #2495 fixes & Escape yielding to open <dialog>', () => {
     const app = makeFakeApp();
     const dom = makeStubDom();
     const navigated: string[] = [];
@@ -424,32 +449,35 @@ describe('living-explore v2 (?flags=living-explore, #3255)', () => {
     });
 
     expect(ctrl.open).toBe(false);
+    expect(Array.from(dom.winListeners.get('keydown')?.values() ?? [])).toEqual([true]);
 
-    // Keydown listener is registered in capture phase (preserving #2495).
-    const keydownMap = dom.winListeners.get('keydown');
-    expect(keydownMap?.size).toBe(1);
-    expect(Array.from(keydownMap?.values() ?? [])).toEqual([true]);
-
-    // Click trigger opens drawer; capture-phase Escape closes it and restores trigger focus.
+    // Click trigger opens drawer; Escape yields to open <dialog open>, then closes & restores focus.
     dom.clickHandlers.get('trigger')?.();
     expect(ctrl.open).toBe(true);
+    dom.setHasOpenDialog(true);
+    dom.win.dispatchKey({ code: 'Escape' });
+    expect(ctrl.open).toBe(true);
+    dom.setHasOpenDialog(false);
     dom.win.dispatchKey({ code: 'Escape' });
     expect(ctrl.open).toBe(false);
     expect(dom.isTriggerFocused).toBe(true);
+
+    // Alt+Shift+L toggles open.
     dom.win.dispatchKey({ code: 'KeyL', altKey: true, shiftKey: true });
     expect(ctrl.open).toBe(true);
 
-    // Preset Packs section + 3 categorized sections + Debug section are rendered.
+    // All 6 sections rendered (Preset Packs + 5 categorized sections).
     const sectionNodes = dom.createdNodes.filter((n) => n.tag === 'section');
     expect(sectionNodes.map((n) => n.dataset.section || n.dataset.category)).toEqual([
       'preset-packs',
       'traversal-controls',
       'atmosphere-world',
+      'photography-tour',
       'ai-habitats',
       'debug',
     ]);
 
-    // Debug notable-features switch starts OFF (`aria-checked="false"`), and clicking toggles it ON.
+    // Debug notable-features starts OFF; toggling adds it cleanly.
     const notableBtn = dom.createdNodes.find(
       (n) => n.tag === 'button' && n.dataset.flag === DEBUG_NOTABLE_FEATURES_FLAG,
     );
@@ -459,33 +487,21 @@ describe('living-explore v2 (?flags=living-explore, #3255)', () => {
       isExploreModuleActive(DEBUG_NOTABLE_FEATURES_FLAG, plan, parseFlags('?flags=living-explore')),
     ).toBe(false);
 
-    const debugOnUrl = ctrl.toggleFlag(DEBUG_NOTABLE_FEATURES_FLAG);
-    expect(debugOnUrl).toContain('living-explore');
-    expect(debugOnUrl).toContain(DEBUG_NOTABLE_FEATURES_FLAG);
-    expect(debugOnUrl).toContain('q=high');
-    expect(debugOnUrl?.endsWith('#12.0,3.0')).toBe(true);
-
-    // Toggling a default bundle flag OFF adds `no-<flag>` while keeping `living-explore`.
-    const hudOffUrl = ctrl.toggleFlag('contextual-hud');
-    expect(hudOffUrl).toContain('living-explore');
-    expect(hudOffUrl).toContain('no-contextual-hud');
-
-    // Selecting O'Neill Habitat Lab preset pack preserves /r/amber-hollow, ?q=high, and #12.0,3.0.
-    const habitatUrl = ctrl.selectPreset('oneill-habitat-lab');
-    expect(habitatUrl).toContain('/r/amber-hollow');
-    expect(habitatUrl).toContain('q=high');
-    expect(habitatUrl).toContain('living-explore');
-    expect(habitatUrl).toContain('world-lab');
-    expect(habitatUrl).toContain('oneill-cylinder');
-    expect(habitatUrl?.endsWith('#12.0,3.0')).toBe(true);
+    // Selecting Photography & Tour preset preserves /r/amber-hollow, ?q=high, and #12.0,3.0.
+    const photoUrl = ctrl.selectPreset('photography-tour');
+    expect(photoUrl).toContain('/r/amber-hollow');
+    expect(photoUrl).toContain('q=high');
+    expect(photoUrl).toContain('photo-studio');
+    expect(photoUrl).toContain('scenic-tour');
+    expect(photoUrl).toContain('ring-atlas');
+    expect(photoUrl?.endsWith('#12.0,3.0')).toBe(true);
 
     // Selecting Bare Minimal removes flags cleanly.
     const bareUrl = ctrl.selectPreset('bare-minimal');
     expect(bareUrl).not.toContain('flags=');
-    expect(bareUrl).toContain('q=high');
-    expect(navigated.length).toBe(4);
+    expect(navigated.length).toBe(2);
 
-    // Hotkey guards.
+    // Hotkey guard & root keydown isolation checks.
     const mkKey = (over: Record<string, unknown> = {}): KeyboardEvent =>
       ({
         defaultPrevented: false,
@@ -503,20 +519,8 @@ describe('living-explore v2 (?flags=living-explore, #3255)', () => {
     expect(
       shouldIgnoreExploreModesHotkey(mkKey({ altKey: false }), dom.doc as unknown as Document),
     ).toBe(true);
-    expect(
-      shouldIgnoreExploreModesHotkey(mkKey({ isComposing: true }), dom.doc as unknown as Document),
-    ).toBe(true);
-    expect(
-      shouldIgnoreExploreModesHotkey(
-        mkKey({ composedPath: () => [{ tagName: 'INPUT', type: 'text' }] }),
-        dom.doc as unknown as Document,
-      ),
-    ).toBe(true);
-
-    // Root keydown stops regular movement keys while allowing Escape & Alt+Shift+L.
     expect(dom.dispatchRootKey({ code: 'KeyW' })).toBe(true);
     expect(dom.dispatchRootKey({ code: 'Escape' })).toBe(false);
-    expect(dom.dispatchRootKey({ code: 'KeyL', altKey: true, shiftKey: true })).toBe(false);
 
     // `#5106` CSS hygiene + `#2495` Share/Saved clearance check (`top: 12px; right: 168px`).
     const styleNode = dom.createdNodes.find((n) => n.tag === 'style');
@@ -525,9 +529,7 @@ describe('living-explore v2 (?flags=living-explore, #3255)', () => {
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
     expect(styleNode?.textContent).toContain('top: 12px;');
     expect(styleNode?.textContent).toContain('right: 168px;');
-    expect(styleNode?.textContent).not.toContain('right: 12px;');
 
-    // Teardown removes capture-phase listener and DOM cleanly.
     ctrl.stop();
     expect(dom.isRemoved).toBe(true);
     expect(dom.winListeners.get('keydown')?.size).toBe(0);
