@@ -110,6 +110,13 @@ fn waveKindScaleW(kindId: u32) -> f32 {
 
 // Two-octave capillary ripple gradient sampled from precomputed seamless periodic texture
 // (`rippleTex`, 64-cell period) with rotated 3-4-5 second octave for >2 km non-repeating detail.
+// Single-octave ripple fetch used on laptop tier and >48 m distance where the 64 m octave is sub-texel.
+fn rippleFieldGrad1Mip(p: vec2<f32>, mip: f32) -> vec3<f32> {
+  let t0 = textureSampleLevel(rippleTex, rippleSampler, p * (1.0 / 128.0), mip);
+  let g0 = (t0.gb * 255.0 - 128.0) * (1.0 / 63.0);
+  return vec3<f32>(t0.r, g0 * 0.52);
+}
+
 fn rippleFieldGradMip(p: vec2<f32>, mip: f32) -> vec3<f32> {
   let t0 = textureSampleLevel(rippleTex, rippleSampler, p * (1.0 / 128.0), mip);
   let rot = vec2<f32>(p.x - 0.75 * p.y, 0.75 * p.x + p.y) + vec2<f32>(17.3, -9.1);
@@ -274,10 +281,10 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
 fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   // Returns (normal.x, normal.y, normal.z, foamNoise01) in camera-relative local frame.
-  let distFade = 1.0 - smoothstep(28.0, 110.0, distM);
-  if (distFade <= 0.001) {
-    return vec4<f32>(normalize(in.worldNormal), 0.5);
+  if (distM >= 110.0) {
+    return vec4<f32>(in.worldNormal, 0.5);
   }
+  let distFade = 1.0 - smoothstep(28.0, 110.0, distM);
   let flow = in.flowDepthCov.xy;
   let speed = in.worldCoordInfo.z;
   let worldCoord = in.worldCoordInfo.xy;
@@ -304,9 +311,12 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
     let s0 = rippleFieldGradMip(worldCoord - effFlow * d0, mip);
     let s1 = rippleFieldGradMip(worldCoord - effFlow * d1, mip);
     rSample = s0 * w0 + s1 * w1;
-  } else {
+  } else if (isHero && distM < 48.0) {
     let offset = effFlow * (timeS * 0.28);
     rSample = rippleFieldGradMip(worldCoord - offset, mip);
+  } else {
+    let offset = effFlow * (timeS * 0.28);
+    rSample = rippleFieldGrad1Mip(worldCoord - offset, mip);
   }
 
   let bumpAmp = in.camRelAndAct.w * 0.24 * distFade;
@@ -424,9 +434,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let foamRgb = water.foamAndWind.xyz;
   let emissive = water.emissiveAndTime.xyz;
 
-  // Optical path lengthens at grazing viewing angles (clamped against flat-angle blowout).
-  let optDepth = depthM / max(0.32, ndotv);
-  let transmittance = exp(-absorption * optDepth);
+  // Optical path lengthens at grazing viewing angles; skip exp() on optically deep water (< 0.4%).
+  let minAbs = min(absorption.r, min(absorption.g, absorption.b));
+  var transmittance = vec3<f32>(0.0);
+  if (depthM * minAbs < 5.6) {
+    let optDepth = depthM / max(0.32, ndotv);
+    transmittance = exp(-absorption * optDepth);
+  }
   let skyAmbient = mix(vec3<f32>(0.03, 0.04, 0.05), vec3<f32>(0.18, 0.26, 0.38), 0.15 + 0.85 * sunVis);
   let bodyCol = scatter * (sunCol * (sunVis * 1.45) + skyAmbient * 2.2);
 
@@ -517,7 +531,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let baseEdgeWidth = select(0.28, 0.08, isHero && hasSceneCopy);
   let edgeWidth = max(baseEdgeWidth, distM * 0.0018);
-  let shoreAlpha = smoothstep(0.0, edgeWidth, depthM) * smoothstep(0.01, 0.22, cov);
+  var shoreAlpha = 1.0;
+  if (depthM < edgeWidth || cov < 0.22) {
+    shoreAlpha = smoothstep(0.0, edgeWidth, depthM) * smoothstep(0.01, 0.22, cov);
+  }
   let opaqueBlend = select(max(shoreAlpha * (1.0 - transmittance.g * 0.48), max(fresnel, foam)), shoreAlpha, isHero && hasSceneCopy);
   return vec4<f32>(color, clamp(opaqueBlend * farFade, 0.0, 1.0));
 }
