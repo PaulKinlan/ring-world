@@ -56,6 +56,10 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../../packages/core
+    devDependencies:
+      '@arcward/perfkit':
+        specifier: workspace:*
+        version: link:../../packages/perfkit
 
   apps/web:
     dependencies:
@@ -192,6 +196,8 @@ importers:
         specifier: workspace:*
         version: link:../testkit
 
+  packages/perfkit: {}
+
   packages/render:
     dependencies:
       '@arcward/content':
@@ -215,6 +221,10 @@ importers:
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
+    devDependencies:
+      '@arcward/perfkit':
+        specifier: workspace:*
+        version: link:../perfkit
 
   packages/ringspec:
     dependencies:
@@ -324,6 +334,10 @@ importers:
       '@arcward/transport':
         specifier: workspace:*
         version: link:../transport
+    devDependencies:
+      '@arcward/perfkit':
+        specifier: workspace:*
+        version: link:../perfkit
 
   tools/bench: {}
 
