@@ -1,5 +1,5 @@
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountUi } from '../../mount.ts';
 import { mountGearPanel } from './panel.ts';
 import {
@@ -235,5 +235,127 @@ describe('ui/panels/gear Chromium', () => {
     );
     // Real budget <= 0.20 ms; Rule-9 10x CI limit = 2.0 ms.
     expect(activePerCallMs).toBeLessThanOrEqual(2.0);
+  });
+
+  it('wires exitPointerLock & releaseGameInput once per open, restores focus on close/Escape, preserves beacon focus across live ticks, ref-counts styles & emits forced-colors/reduced-motion CSS', () => {
+    const exitPointerLock = vi.fn();
+    const releaseGameInput = vi.fn();
+    const overlay = document.createElement('div');
+    document.body.appendChild(overlay);
+    const ui = mountUi(overlay, {
+      presets: [{ id: 'standard', name: 'Standard' }],
+      initial: {
+        ring: {
+          id: 'standard',
+          name: 'Standard',
+          seed: '1',
+          ringRadiusM: 1_500_000,
+          ringWidthM: 2_000,
+          floorDepthM: 50,
+          gravityMps2: 9.81,
+          periodS: 86_400,
+          rimWallHeightM: 4_000,
+          bandCount: 1,
+          bandThicknessM: 20,
+          starClass: 'G2',
+          starLuminositySun: 1,
+          condition: 1,
+        } as unknown as Parameters<typeof mountUi>[1]['initial']['ring'],
+        address: {
+          ring: 'standard',
+          overrides: {},
+          flags: [],
+        } as unknown as Parameters<typeof mountUi>[1]['initial']['address'],
+        dayFraction: 0.25,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+      },
+      setTimeScale: () => {},
+      setTimeOfDay: () => {},
+      setMode: () => {},
+      exitPointerLock,
+      releaseGameInput,
+      dev: false,
+    });
+    cleanups.push(() => {
+      ui.destroy();
+      overlay.remove();
+    });
+
+    document.dispatchEvent(new CustomEvent(GEAR_HUD_EVENT, { detail: SAMPLE_ACTIVE_HUD }));
+    const openBtn = overlay.querySelector<HTMLButtonElement>('button.aw-gear-open');
+    const dialog = overlay.querySelector<HTMLDialogElement>('dialog.aw-gear-dialog');
+    const closeBtn = overlay.querySelector<HTMLButtonElement>('button.aw-gear-close');
+    expect(openBtn).toBeTruthy();
+    expect(dialog).toBeTruthy();
+    expect(closeBtn).toBeTruthy();
+
+    // Opening via trigger releases pointer lock and held game input once.
+    openBtn?.focus();
+    openBtn?.click();
+    expect(dialog?.open).toBe(true);
+    expect(exitPointerLock).toHaveBeenCalledTimes(1);
+    expect(releaseGameInput).toHaveBeenCalledTimes(1);
+
+    // Focus a beacon button inside the dialog; a live HUD tick with unchanged beacons
+    // must NOT re-trigger lock/input release or rebuild the beacon node & drop focus.
+    const beaconBtnBefore = overlay.querySelector<HTMLButtonElement>(
+      'button[data-gear-activate-beacon="b-1"]',
+    );
+    expect(beaconBtnBefore).toBeTruthy();
+    beaconBtnBefore?.focus();
+    expect(document.activeElement).toBe(beaconBtnBefore);
+
+    document.dispatchEvent(
+      new CustomEvent(GEAR_HUD_EVENT, {
+        detail: {
+          ...SAMPLE_ACTIVE_HUD,
+          visible: true,
+          repairedLightMask: 0b0011,
+          repairedLightCount: 2,
+        },
+      }),
+    );
+    expect(exitPointerLock).toHaveBeenCalledTimes(1);
+    expect(releaseGameInput).toHaveBeenCalledTimes(1);
+    const beaconBtnAfter = overlay.querySelector<HTMLButtonElement>(
+      'button[data-gear-activate-beacon="b-1"]',
+    );
+    expect(beaconBtnAfter).toBe(beaconBtnBefore);
+    expect(document.activeElement).toBe(beaconBtnBefore);
+
+    // Closing via button restores focus to the trigger.
+    closeBtn?.click();
+    expect(dialog?.open).toBe(false);
+    expect(document.activeElement).toBe(openBtn);
+
+    // Re-open, then close natively (Escape path) -> focus still returns to trigger.
+    openBtn?.click();
+    expect(exitPointerLock).toHaveBeenCalledTimes(2);
+    expect(releaseGameInput).toHaveBeenCalledTimes(2);
+    dialog?.close();
+    dialog?.dispatchEvent(new Event('close'));
+    expect(document.activeElement).toBe(openBtn);
+
+    // Style tag includes proper forced-colors ButtonFace/Canvas separation & reduced-motion.
+    const styleEl = document.getElementById('aw-gear-style');
+    const cssText = styleEl?.textContent ?? '';
+    expect(cssText).toContain('@media (forced-colors: active)');
+    expect(cssText).toContain('background: ButtonFace;');
+    expect(cssText).toContain('color: ButtonText;');
+    expect(cssText).toContain('background: Canvas;');
+    expect(cssText).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(cssText).toContain(':focus-visible');
+
+    // Ref-counted style lifecycle: destroying a second mounted instance must not strip
+    // #aw-gear-style while the first instance is still active.
+    const secondHost = document.createElement('section');
+    document.body.appendChild(secondHost);
+    const second = mountGearPanel(secondHost, { initial: SAMPLE_ACTIVE_HUD });
+    expect(document.getElementById('aw-gear-style')).toBe(styleEl);
+    second.destroy();
+    secondHost.remove();
+    expect(document.getElementById('aw-gear-style')).toBe(styleEl);
   });
 });
