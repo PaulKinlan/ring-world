@@ -255,4 +255,44 @@ describe('touch-controls', () => {
     stick({ active: true, originX: 100, originY: 100, x: 110, y: 100, radiusPx: 0 });
     expect(s.hidden).toBe(true);
   });
+
+  it('releases held Down (crouch) on Fly->Walk, ignores non-primary mouse buttons, and guards drawStick overflow (#1040)', () => {
+    const { el, btn, sent, stick, ui } = wired();
+    touchSeen();
+    btn('fly').click();
+    ui.flush();
+
+    const downBtn = btn('crouch');
+    expect(downBtn.hidden).toBe(false);
+
+    // Non-primary mouse click (right-click) must not activate virtual action.
+    downBtn.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 30,
+        pointerType: 'mouse',
+        button: 2,
+        bubbles: true,
+      }),
+    );
+    expect(sent).toEqual([]);
+
+    // Hold Down with touch, then switch back to Walk -> must release crouch cleanly!
+    downBtn.dispatchEvent(
+      new PointerEvent('pointerdown', { pointerId: 31, pointerType: 'touch', bubbles: true }),
+    );
+    expect(sent).toEqual([['crouch', true]]);
+    btn('fly').click();
+    ui.flush();
+    expect(downBtn.hidden).toBe(true);
+    expect(sent).toEqual([
+      ['crouch', true],
+      ['crouch', false],
+    ]);
+
+    // Overflowing x - originX must never write translate(NaNpx, NaNpx).
+    const s = el.querySelector<HTMLElement>('.aw-touch-stick') as HTMLElement;
+    const knob = s.querySelector<HTMLElement>('.aw-touch-knob') as HTMLElement;
+    stick({ active: true, originX: -1e308, originY: 0, x: 1e308, y: 0, radiusPx: 56 });
+    expect(knob.style.transform).not.toContain('NaN');
+  });
 });
