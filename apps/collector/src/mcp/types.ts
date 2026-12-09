@@ -82,6 +82,7 @@ export const MCP_TOOL_NAMES = [
   'preview_world_generator',
   'get_habitat_profile',
   'list_world_activity',
+  'compare_world_generators',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];

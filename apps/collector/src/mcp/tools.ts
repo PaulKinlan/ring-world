@@ -43,6 +43,7 @@ import {
   SHARED_EDIT_PROTECTED_ZONE_M,
 } from '../shared-edits/validate.ts';
 import { buildWorldGeneratorCatalog } from './catalog.ts';
+import { compareWorldGenerators, MAX_COMPARE_GENERATORS } from './compare-brief.ts';
 import { describeHabitatGeometry } from './habitat.ts';
 import {
   listNearbyLandmarks,
@@ -444,6 +445,29 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         ringKey: { type: 'string' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         authorType: { type: 'string', enum: ['all', 'agent', 'human'] },
+      },
+    },
+  },
+  {
+    name: 'compare_world_generators',
+    description:
+      'Compares up to 6 registered @arcward/worldgen pluggable generators side by side in a single pure-CPU call: returns deterministic elevation range (minH, maxH, reliefM), landFraction/waterFraction, and an Option B ground-safe starting coordinate (safePos) for each generator.',
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        generators: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_COMPARE_GENERATORS,
+          items: { type: 'string' },
+          description:
+            'Optional list of up to 6 registered generator IDs (defaults to a diverse 4-biome showcase).',
+        },
+        ringKey: { type: 'string' },
+        ends: { type: 'string', enum: ['rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
       },
     },
   },
@@ -951,6 +975,77 @@ export async function executeMcpTool(
       authorType,
     });
     return okResult({ ...snapshot });
+  }
+
+  if (toolName === 'compare_world_generators') {
+    let generators: string[] | undefined;
+    if (args.generators !== undefined) {
+      if (
+        !Array.isArray(args.generators) ||
+        args.generators.length === 0 ||
+        args.generators.length > MAX_COMPARE_GENERATORS ||
+        args.generators.some((g) => typeof g !== 'string' || g.trim().length === 0)
+      ) {
+        return {
+          ok: false,
+          error: {
+            kind: 'invalid_params',
+            message: `generators must be an array of 1..${MAX_COMPARE_GENERATORS} non-empty generator IDs`,
+          },
+        };
+      }
+      generators = args.generators as string[];
+    }
+
+    let optionalRingKey: string | undefined;
+    if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
+      const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+      if (!parsed) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'ringKey must be a valid canonical ring key' },
+        };
+      }
+      optionalRingKey = parsed;
+    }
+
+    let ends: RingEnds | undefined;
+    if (args.ends !== undefined) {
+      if (args.ends !== 'rim' && args.ends !== 'caps') {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'ends must be "rim" or "caps"' },
+        };
+      }
+      ends = args.ends;
+    }
+
+    let bands: number | undefined;
+    if (args.bands !== undefined) {
+      if (
+        typeof args.bands !== 'number' ||
+        !Number.isSafeInteger(args.bands) ||
+        args.bands < 1 ||
+        args.bands > 12
+      ) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'bands must be an integer between 1 and 12' },
+        };
+      }
+      bands = args.bands;
+    }
+
+    const outcome = compareWorldGenerators({
+      ...(generators ? { generators } : {}),
+      ...(optionalRingKey ? { ringKey: optionalRingKey } : {}),
+      ...(ends ? { ends } : {}),
+      ...(bands !== undefined ? { bands } : {}),
+    });
+    if (!outcome.ok) {
+      return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
+    }
+    return okResult({ ...outcome.result });
   }
 
   const worldAccess = classifyWorldAccess(args);

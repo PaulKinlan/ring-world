@@ -3,6 +3,7 @@
 import type { Env } from '../env.ts';
 import { parseRingKey } from '../routes/world-validate.ts';
 import { buildWorldGeneratorCatalog } from './catalog.ts';
+import { buildWorldExpeditionBrief } from './compare-brief.ts';
 import { buildHabitatProfile } from './profile.ts';
 import { queryWorldActivity } from './world-activity.ts';
 import { createHeadlessMcpSession } from './world-session.ts';
@@ -87,6 +88,13 @@ export const MCP_RESOURCE_TEMPLATES: readonly McpResourceTemplateDescriptor[] = 
     description:
       'JSON snapshot of recent shared edits, community cairns/annotations, agent-vs-human collaborator breakdown, and Option B safe coordinates for any canonical ring key.',
     mimeType: 'application/json',
+  },
+  {
+    uriTemplate: 'arcward://world/{ringKey}/expedition-brief',
+    name: 'LLM-Ready World Expedition Field Briefing',
+    description:
+      'Concise 1-page Markdown field briefing combining habitat class (Ringworld / Island Three / Rama), active generator, Option B safe Land Strip coordinates, recent D1 activity totals, and copy-ready observe_surroundings / plan_route parameters.',
+    mimeType: 'text/markdown',
   },
 ];
 
@@ -182,6 +190,7 @@ const NAVIGATION_GUIDE_MD = `# Arcward Agent Navigation & Safety Guide
 
 const WORLD_PROFILE_URI_RE = /^arcward:\/\/world\/([^/]+)\/profile$/;
 const WORLD_ACTIVITY_URI_RE = /^arcward:\/\/world\/([^/]+)\/activity$/;
+const WORLD_BRIEF_URI_RE = /^arcward:\/\/world\/([^/]+)\/expedition-brief$/;
 
 /** Reads a static or templated `arcward://` MCP resource URI. */
 export async function readMcpResource(
@@ -288,6 +297,36 @@ export async function readMcpResource(
             uri: `arcward://world/${encodeURIComponent(ringKey)}/activity`,
             mimeType: 'application/json',
             text: JSON.stringify(snapshot, null, 2),
+          },
+        ],
+      },
+    };
+  }
+
+  const bm = WORLD_BRIEF_URI_RE.exec(trimmed);
+  if (bm) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(bm[1] ?? '');
+    } catch {
+      return { ok: false, message: `invalid URI encoding in "${trimmed}"` };
+    }
+    const ringKey = parseRingKey(decoded);
+    if (!ringKey) {
+      return { ok: false, message: `invalid ringKey "${decoded}" in resource URI` };
+    }
+    const briefMd = await buildWorldExpeditionBrief(ringKey, env);
+    if (!briefMd) {
+      return { ok: false, message: `unable to resolve ringKey "${ringKey}"` };
+    }
+    return {
+      ok: true,
+      result: {
+        contents: [
+          {
+            uri: `arcward://world/${encodeURIComponent(ringKey)}/expedition-brief`,
+            mimeType: 'text/markdown',
+            text: briefMd,
           },
         ],
       },
