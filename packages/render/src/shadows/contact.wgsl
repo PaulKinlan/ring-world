@@ -55,10 +55,11 @@ fn traceContactShadow(
 
   let ndc0 = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   let pos = unprojectReversedZ(ndc0, depth, frame.invViewProj);
-  let dist = length(pos);
-  if (dist >= CONTACT_FADE_END_M) {
+  let dist2 = dot(pos, pos);
+  if (dist2 >= CONTACT_FADE_END_M * CONTACT_FADE_END_M) {
     return 1.0;
   }
+  let dist = sqrt(dist2);
 
   let marchLen = clamp(dist * CONTACT_MARCH_DIST_SCALE, CONTACT_MIN_MARCH_M, CONTACT_MAX_MARCH_M);
   let normalBias = max(0.015, dist * (1.0 / max(1.0, f32(depthDims.y))) * 1.5);
@@ -69,20 +70,30 @@ fn traceContactShadow(
 
   let maxCoord = depthDims - vec2<i32>(1);
   let fDims = vec2<f32>(depthDims);
-  // Project ray endpoints once; clip-space interpolation is mathematically identical to
-  // multiplying `frame.viewProj * vec4(start + sun * (tFrac * marchLen), 1.0)` each step.
+  // Project ray endpoints once and fold viewport UV scale/bias into homogeneous coords
+  // so each step avoids repeating `* vec2(0.5, -0.5) + 0.5`.
   let clipStart = frame.viewProj * vec4<f32>(start, 1.0);
   let clipDelta = frame.viewProj * vec4<f32>(sun * marchLen, 0.0);
+  let s0 = vec4<f32>(
+    clipStart.xy * vec2<f32>(0.5, -0.5) + 0.5 * clipStart.w,
+    clipStart.z,
+    clipStart.w,
+  );
+  let sd = vec4<f32>(
+    clipDelta.xy * vec2<f32>(0.5, -0.5) + 0.5 * clipDelta.w,
+    clipDelta.z,
+    clipDelta.w,
+  );
   let invSteps = 1.0 / f32(CONTACT_STEPS);
   var occ = 0.0;
   for (var i = 0; i < CONTACT_STEPS; i++) {
     let tFrac = clamp((f32(i) + jitter) * invSteps, 0.02, 1.0);
-    let clip = clipStart + clipDelta * tFrac;
+    let clip = s0 + sd * tFrac;
     if (clip.w <= 1e-5) {
       break;
     }
     let invW = 1.0 / clip.w;
-    let suv = clip.xy * invW * vec2<f32>(0.5, -0.5) + 0.5;
+    let suv = clip.xy * invW;
     if (suv.x <= 0.0 || suv.x >= 1.0 || suv.y <= 0.0 || suv.y >= 1.0) {
       break;
     }
@@ -124,7 +135,7 @@ fn traceContactShadow(
   return 1.0 - occ;
 }
 
-@compute @workgroup_size(16, 4)
+@compute @workgroup_size(16, 16)
 fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   let outDims = textureDimensions(outContact);
   if (id.x >= outDims.x || id.y >= outDims.y) {
