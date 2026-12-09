@@ -61,16 +61,33 @@ function isReducedMotionPreferred(win: Window | undefined): boolean {
 
 /** Guards `Shift+B` against unshifted `KeyB` (cairns/share), modifiers, inputs, dialogs, and `.aw-clean`. */
 export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyB') return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null)
-  ) {
+  let pathTarget: EventTarget | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = e.composedPath()[0] ?? undefined;
+    } catch {
+      pathTarget = undefined;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc?.activeElement)) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
+        doc.querySelector('.aw-ui.aw-clean') !== null
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
   }
   return false;
 }
