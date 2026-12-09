@@ -1,4 +1,4 @@
-import { deltaPosS, TILE_BASE_M, type Water } from '@arcward/core';
+import { deltaPosS, type Ground, TILE_BASE_M, type Water } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { createFlatGround, createHeightFieldGround } from '../player/capsule.ts';
@@ -355,5 +355,40 @@ describe('stepCraft — ballistic conservation, seam wrap, hover, ship, and perf
       expect(fc.grounded).toBe(true);
       expect(fc.altAglM).toBeCloseTo(DEFAULT_CRAFT_TUNING.flycycle.hoverTargetM, 1);
     }
+  });
+
+  it('guards non-finite sweepCapsule hit.pos, overflowed hitNormal, and extreme/non-finite enforceEnvelopes velocities (#946)', () => {
+    const { spec } = ringSpecFromName('craft-step-guards', presets.small);
+
+    // 1. Suit sweepCapsule returning NaN pos and overflowed hitNormal ([1e200, 0, 0]).
+    const badGround: Ground = {
+      heightAt: () => 0,
+      sweepCapsule: () => ({
+        pos: { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: 0, h: 10 },
+        hitNormal: [1e200, 0, 0],
+      }),
+    };
+    const suit = createCraftState({ ts0: 1, s: 10, u: 0, h: 12 }, spec.circumferenceM, 'suit');
+    suit.grounded = false;
+    suit.velS = 20;
+    suit.velH = 4;
+    stepCraft(suit, spec, badGround, null, controls({ forward: 1 }), DT);
+    expect(Number.isFinite(suit.pos.ts0)).toBe(true);
+    expect(Number.isFinite(suit.pos.s)).toBe(true);
+    expect(Number.isFinite(suit.pos.u)).toBe(true);
+    expect(Number.isFinite(suit.pos.h)).toBe(true);
+    expect(Number.isFinite(suit.velS)).toBe(true);
+    expect(Number.isFinite(suit.velU)).toBe(true);
+    expect(Number.isFinite(suit.velH)).toBe(true);
+
+    // 2. Ship velocity magnitude exceeding sqrt(Number.MAX_VALUE) (~1e200) clamps without Infinity/NaN.
+    const ship = createCraftState({ ts0: 0, s: 0, u: 0, h: 500 }, spec.circumferenceM, 'ship');
+    ship.velS = 1e200;
+    ship.velU = 1e200;
+    stepCraft(ship, spec, createFlatGround(spec.circumferenceM, 0), null, controls(), DT);
+    expect(Number.isFinite(ship.velS)).toBe(true);
+    expect(Number.isFinite(ship.velU)).toBe(true);
+    expect(Number.isFinite(ship.velH)).toBe(true);
+    expect(Number.isFinite(ship.pos.h)).toBe(true);
   });
 });

@@ -176,4 +176,51 @@ describe('audio loader lifecycle teardown & sanitization (#820)', () => {
     });
     handle.stop();
   });
+
+  it('completes output disconnect and guards non-finite or shrinking playbackStats during teardown (#930)', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+
+    for (const kind of ['wind', 'ambience'] as const) {
+      const playbackStats = { underrunEvents: 5 };
+      const { ctx, output } = makeMockCtx();
+      (ctx as { playbackStats?: { underrunEvents: number } }).playbackStats = playbackStats;
+
+      const handle =
+        kind === 'wind'
+          ? startAudio(ctx, null)
+          : startAmbienceAudio(ctx, null, { forceCopyParams: true });
+      await handle.ready;
+
+      const node = mock.created.at(-1);
+      if (!node) throw new Error('expected worklet node');
+      node.port.postMessage = vi.fn(() => {
+        throw new Error('port closed');
+      });
+      node.port.close = vi.fn(() => {
+        throw new Error('close failed');
+      });
+      node.disconnect = vi.fn(() => {
+        throw new Error('disconnect failed');
+      });
+
+      // Decreasing / non-finite underrunEvents before stop must keep underruns finite and >= 0.
+      playbackStats.underrunEvents = 2;
+      expect(() => handle.stop()).not.toThrow();
+      expect(output.disconnect).toHaveBeenCalledTimes(1);
+      expect(handle.underruns).toBe(0);
+
+      playbackStats.underrunEvents = Number.NaN;
+      const { ctx: ctx2, output: out2 } = makeMockCtx();
+      (ctx2 as { playbackStats?: { underrunEvents: number } }).playbackStats = playbackStats;
+      const h2 =
+        kind === 'wind'
+          ? startAudio(ctx2, null)
+          : startAmbienceAudio(ctx2, null, { forceCopyParams: true });
+      await h2.ready;
+      expect(() => h2.stop()).not.toThrow();
+      expect(out2.disconnect).toHaveBeenCalledTimes(1);
+      expect(h2.underruns).toBe(0);
+    }
+  });
 });

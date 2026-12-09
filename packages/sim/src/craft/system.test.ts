@@ -1,4 +1,4 @@
-import { deltaPosS, FRAME_BUDGET_MS, INPUT_BUTTONS, type Water } from '@arcward/core';
+import { deltaPosS, FRAME_BUDGET_MS, type Ground, INPUT_BUTTONS, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
@@ -525,5 +525,58 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('guards non-finite view.prev/view.pos and non-positive dtS across craft system & mount lifecycle (#946)', () => {
+    const { spec } = ringSpecFromName('craft-sys-guards', presets.small);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+
+    const seenFiniteArgs: boolean[] = [];
+    const checkedGround: Ground = {
+      heightAt(ts0, s, u) {
+        seenFiniteArgs.push(Number.isFinite(ts0) && Number.isFinite(s) && Number.isFinite(u));
+        return 0;
+      },
+      sweepCapsule: (_from, to) => ({ pos: to }),
+    };
+
+    const w = createWorld([CRAFT_FLAG]);
+    setRing(w, spec, { ts0: 1, s: 5, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, checkedGround);
+    setCraftGround(w, checkedGround);
+
+    // 1. Suit telemetry mirror + mount/dismount with non-finite view.pos.
+    setCraftTier(w, 'suit');
+    w.view.pos.ts0 = Number.NaN;
+    w.view.pos.h = Number.NaN;
+    craftSystem.tick(w, 0);
+    expect(seenFiniteArgs.every(Boolean)).toBe(true);
+    expect(Number.isFinite(getCraftState(w)?.altAglM)).toBe(true);
+
+    w.view.pos.ts0 = 0;
+    w.view.pos.s = 0;
+    w.view.pos.u = Number.NaN;
+    w.view.pos.h = Number.POSITIVE_INFINITY;
+    mountCraft(w, 'flycycle');
+    expect(Number.isFinite(w.view.pos.u)).toBe(true);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
+
+    // 2. Corrupted view.prev on a zero/NaN dtS tick must never copy NaN into view.pos.
+    stepWorld(w, systems, input(), consumed, 1 / 60);
+    w.view.prev.ts0 = Number.NaN;
+    w.view.prev.u = Number.NaN;
+    w.view.prev.h = Number.NaN;
+    craftSystem.tick(w, 0);
+    expect(seenFiniteArgs.every(Boolean)).toBe(true);
+    expect(Number.isFinite(w.view.pos.ts0)).toBe(true);
+    expect(Number.isFinite(w.view.pos.u)).toBe(true);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
+
+    // 3. Corrupted craft state before dismount recovers cleanly.
+    const st = getCraftState(w) as { pos: { h: number } };
+    st.pos.h = Number.NaN;
+    dismountCraft(w);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
   });
 });

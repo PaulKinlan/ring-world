@@ -8,6 +8,19 @@ export {
   type AudioCaptionDirection,
 } from './panels/audio-captions/captions.ts';
 export {
+  MAX_VISIBLE_CAIRN_MARKERS,
+  SIGNAL_CAIRNS_ACTION_EVENT,
+  SIGNAL_CAIRNS_EVENT,
+  type SignalCairnsActionDetail,
+  type SignalCairnsArrivalPreview,
+  type SignalCairnsCounts,
+  type SignalCairnsPanelDetail,
+  type SignalCairnsStatusMessage,
+  type UiCairnItem,
+  type UiCairnKind,
+  type UiCairnPhrase,
+} from './panels/cairns/types.ts';
+export {
   formatScrimAlpha,
   parseDatasetLuminance,
   SCENE_LUMINANCE_DATASET_KEY,

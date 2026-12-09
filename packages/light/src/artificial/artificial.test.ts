@@ -484,5 +484,11 @@ describe('CPU vs WGSL mirror agreement (dead segments + 1,000+ sample points)', 
       expect(Array.from(buf).every(Number.isFinite)).toBe(true);
       expect(buf[6]).toBe(0);
     }
+
+    // Large finite |u| / tiny positive radiusM keeps sunDirLocal unit-length without square overflow (#945).
+    artificialLightInto({ ...base.spec, radiusM: 1 }, base.art, 0, 1e200, 0, out);
+    expect(out.sunDirLocal.every(Number.isFinite)).toBe(true);
+    expect(Math.hypot(...out.sunDirLocal)).toBeCloseTo(1, 9);
+    expect(out.sunDirLocal[1]).toBeCloseTo(-1, 9);
   });
 });

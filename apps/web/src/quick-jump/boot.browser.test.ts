@@ -241,4 +241,73 @@ describe('quick-jump interactive overlay (#169)', () => {
       dialog.remove();
     }
   });
+
+  it('keeps button focus, allows Enter/Space on focused buttons, and leaves Escape to open dialogs (#917)', async () => {
+    const { app, sent } = mockApp(true);
+    const detach = attachQuickJump(app, {
+      hoverThrottleMs: 0,
+      fadeMs: 0,
+      resolveTarget: () => ({
+        kind: 'ground',
+        distanceM: 120,
+        pos: { ts0: 12, s: 4, u: 0, h: 20 },
+        sector: 'tavu-mirel',
+        materialId: 3,
+      }),
+      planLanding: () => ({
+        pos: { ts0: 12, s: 4, u: 0, h: 20 },
+        look: [0.5, -0.08],
+        mode: 'walk',
+        exact: true,
+      }),
+    });
+    cleanups.push(detach);
+    await app.started;
+    await Promise.resolve();
+
+    const btn = document.querySelector<HTMLButtonElement>('button[data-flag="quick-jump"]');
+    const overlay = document.querySelector<HTMLDivElement>('div[data-flag="quick-jump-overlay"]');
+    expect(btn).not.toBeNull();
+
+    // Clicking focused toggle button must retain focus (not blur back to document.body).
+    btn?.focus();
+    btn?.click();
+    expect(overlay?.hidden).toBe(false);
+    expect(document.activeElement).toBe(btn);
+
+    // Pressing Enter or Space while toggleBtn is focused must not hijack focus with a jump.
+    btn?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(sent).toHaveLength(0);
+
+    // Pressing Escape while a <dialog open> is shown must not swallow Escape before the dialog sees it.
+    const dialog = document.createElement('dialog');
+    document.body.append(dialog);
+    let sawEscInDialog = false;
+    dialog.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') sawEscInDialog = true;
+    });
+    dialog.showModal();
+    try {
+      dialog.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(sawEscInDialog).toBe(true);
+      expect(overlay?.hidden).toBe(false);
+    } finally {
+      dialog.close();
+      dialog.remove();
+    }
+  });
 });

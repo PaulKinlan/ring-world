@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { skyPresetById } from '../sky/presets.ts';
+import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
 import {
   cameraStateFromAbsS,
   cullWaterfallsInto,
   evaluateWaterfallVisibility,
   MAX_HERO_MIST_VOLUMES,
   type VisibleWaterfall,
+  writeCylinderCamRelPos,
 } from './cull.ts';
 import { buildWaterfallPreset, type WaterfallFeature, wrapFeaturePosition } from './features.ts';
 
@@ -143,6 +145,43 @@ describe('waterfall culling, screen-size threshold, and mist tier selection', ()
       const cur = out[i];
       if (!prev || !cur) throw new Error('missing out item');
       expect(prev.distanceM).toBeGreaterThanOrEqual(cur.distanceM);
+    }
+  });
+
+  it('rejects non-finite/negative dischargeM3s and zero flow vectors, and matches cylinderCamRelPos', () => {
+    const base = buildWaterfallPreset('cascade-10m', tuned).features[0];
+    if (!base) throw new Error('missing cascade-10m');
+    const absS = base.ts0 * 64 + base.s;
+    const cam = cameraStateFromAbsS(
+      absS - 120,
+      base.u,
+      base.lipH - 4,
+      0,
+      0,
+      Math.PI / 3,
+      16 / 9,
+      1080,
+      tuned.circumferenceM,
+    );
+
+    for (const bad of [
+      { ...base, dischargeM3s: Number.NaN },
+      { ...base, dischargeM3s: Number.POSITIVE_INFINITY },
+      { ...base, dischargeM3s: -5 },
+      { ...base, flowDirS: 0, flowDirU: 0 },
+    ]) {
+      expect(
+        evaluateWaterfallVisibility(bad, cam, tuned.circumferenceM, tuned.radiusM, false),
+      ).toBeNull();
+    }
+
+    const out = new Float64Array(6);
+    for (const ds of [-120_000, -12, 0, 500, 250_000]) {
+      const ref = cylinderCamRelPos(ds, 142, 85, 12, tuned.radiusM);
+      writeCylinderCamRelPos(ds, 142, 85, 12, tuned.radiusM, out, 3);
+      expect(out[3]).toBeCloseTo(ref[0], 10);
+      expect(out[4]).toBeCloseTo(ref[1], 10);
+      expect(out[5]).toBeCloseTo(ref[2], 10);
     }
   });
 });

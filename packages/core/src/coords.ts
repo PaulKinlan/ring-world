@@ -34,8 +34,16 @@ export interface Orientation {
   pitch: number;
 }
 
-/** Floor modulo: result in [0, n). Exact for the magnitudes used here. */
+function assertPositiveFinite(name: string, value: number): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${name} ${value} must be finite and positive`);
+  }
+}
+
+/** Floor modulo: result in [0, n). Exact for the magnitudes used here; non-finite `a` collapses to 0. */
 export function floorMod(a: number, n: number): number {
+  assertPositiveFinite('modulus', n);
+  if (!Number.isFinite(a)) return 0;
   const r = a % n;
   if (r === 0) return 0;
   if (r < 0) {
@@ -55,9 +63,7 @@ export function tileEdgeM(level: number): number {
 
 /** How many tiles of a level fit round the ring. Throws if the circumference is not quantised. */
 export function tilesAround(level: number, circumferenceM: number): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
-    throw new RangeError(`circumference ${circumferenceM} m must be finite and positive`);
-  }
+  assertPositiveFinite('circumference', circumferenceM);
   const n = circumferenceM / tileEdgeM(level);
   if (!Number.isInteger(n)) {
     throw new Error(
@@ -83,27 +89,42 @@ export function absS(pos: RingPos): number {
 
 /** Wraps an absolute distance along the ring into [0, C). */
 export function wrapAbsS(absSM: number, circumferenceM: number): number {
+  assertPositiveFinite('circumference', circumferenceM);
   return floorMod(absSM, circumferenceM);
 }
 
 /** Builds a normalised RingPos from an absolute s (wrapped into [0, C)). */
 export function fromAbsS(absSM: number, circumferenceM: number, u = 0, h = 0): RingPos {
+  assertPositiveFinite('circumference', circumferenceM);
   const x = floorMod(absSM, circumferenceM);
   const ts0 = Math.floor(x / TILE_BASE_M);
-  return { ts0, s: x - ts0 * TILE_BASE_M, u, h };
+  return {
+    ts0,
+    s: x - ts0 * TILE_BASE_M,
+    u: Number.isFinite(u) ? u + 0 : 0,
+    h: Number.isFinite(h) ? h + 0 : 0,
+  };
 }
 
 /** Re-normalises a position whose `s` has run outside [0, 64), wrapping round the ring. */
 export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
+  assertPositiveFinite('circumference', circumferenceM);
   const tiles = circumferenceM / TILE_BASE_M;
   if (
     pos.s >= 0 &&
     pos.s < TILE_BASE_M &&
     Number.isInteger(pos.ts0) &&
     pos.ts0 >= 0 &&
-    pos.ts0 < tiles
+    pos.ts0 < tiles &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
   ) {
     return pos;
+  }
+  const safeU = Number.isFinite(pos.u) ? pos.u + 0 : 0;
+  const safeH = Number.isFinite(pos.h) ? pos.h + 0 : 0;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
+    return { ts0: 0, s: 0, u: safeU, h: safeH };
   }
   const ts0Floor = Math.floor(pos.ts0);
   const sTotal = pos.s + (pos.ts0 - ts0Floor) * TILE_BASE_M;
@@ -120,8 +141,8 @@ export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
   return {
     ts0: floorMod(ts0Floor + carry, tiles),
     s: s === 0 ? 0 : s,
-    u: pos.u,
-    h: pos.h,
+    u: safeU,
+    h: safeH,
   };
 }
 
@@ -130,6 +151,8 @@ export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
  * The only way to subtract positions along s (21, precision rule 3).
  */
 export function deltaS(a: number, b: number, circumferenceM: number): number {
+  assertPositiveFinite('circumference', circumferenceM);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
   let d = (b - a) % circumferenceM;
   if (d > circumferenceM / 2) d -= circumferenceM;
   else if (d <= -circumferenceM / 2) d += circumferenceM;
@@ -138,6 +161,15 @@ export function deltaS(a: number, b: number, circumferenceM: number): number {
 
 /** deltaS between two RingPos, computed from tile indices first so it stays exact far from 0. */
 export function deltaPosS(a: RingPos, b: RingPos, circumferenceM: number): number {
+  assertPositiveFinite('circumference', circumferenceM);
+  if (
+    !Number.isFinite(a.ts0) ||
+    !Number.isFinite(a.s) ||
+    !Number.isFinite(b.ts0) ||
+    !Number.isFinite(b.s)
+  ) {
+    return 0;
+  }
   const tiles = circumferenceM / TILE_BASE_M;
   let dt = (b.ts0 - a.ts0) % tiles;
   if (dt > tiles / 2) dt -= tiles;
@@ -148,23 +180,40 @@ export function deltaPosS(a: RingPos, b: RingPos, circumferenceM: number): numbe
 /** The tile of a level containing a position. */
 export function tileKeyAt(pos: RingPos, level: number, circumferenceM: number): TileKey {
   const edge = tileEdgeM(level);
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
   // From the tile index, not from absS: on a great ring ts0 * 64 + s needs more bits than a
   // float64 has, and a position just short of a tile edge would round into the next tile.
-  const carry = Math.floor(pos.s / TILE_BASE_M);
-  const ts = Math.floor((pos.ts0 + carry) / (edge / TILE_BASE_M));
-  return { level, ts: wrapTs(ts, level, circumferenceM), tu: Math.floor(pos.u / edge) };
+  const carry = Math.floor(safeS / TILE_BASE_M);
+  const ts = Math.floor((safeTs0 + carry) / (edge / TILE_BASE_M));
+  return { level, ts: wrapTs(ts, level, circumferenceM), tu: Math.floor(safeU / edge) + 0 };
 }
 
 /** The parent tile one level up. */
 export function parentKey(k: TileKey): TileKey {
-  return { level: k.level + 1, ts: Math.floor(k.ts / 2), tu: Math.floor(k.tu / 2) };
+  if (!Number.isInteger(k.level) || k.level < 0 || k.level >= TILE_LEVELS - 1) {
+    throw new RangeError(
+      `parentKey level must be an integer in [0, ${TILE_LEVELS - 2}], got ${k.level}`,
+    );
+  }
+  return {
+    level: k.level + 1,
+    ts: Math.floor(k.ts / 2) + 0,
+    tu: Math.floor(k.tu / 2) + 0,
+  };
 }
 
 /** The four children one level down, ordered (ts, tu), (ts+1, tu), (ts, tu+1), (ts+1, tu+1). */
 export function childKeys(k: TileKey): [TileKey, TileKey, TileKey, TileKey] {
+  if (!Number.isInteger(k.level) || k.level < 1 || k.level >= TILE_LEVELS) {
+    throw new RangeError(
+      `childKeys level must be an integer in [1, ${TILE_LEVELS - 1}], got ${k.level}`,
+    );
+  }
   const level = k.level - 1;
-  const ts = k.ts * 2;
-  const tu = k.tu * 2;
+  const ts = k.ts * 2 + 0;
+  const tu = k.tu * 2 + 0;
   return [
     { level, ts, tu },
     { level, ts: ts + 1, tu },

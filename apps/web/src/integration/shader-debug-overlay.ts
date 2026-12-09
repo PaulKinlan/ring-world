@@ -12,6 +12,7 @@ import {
 } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 
 export interface ShaderDebugOverlayOptions {
   readonly app: App;
@@ -64,8 +65,10 @@ export function formatDistanceM(distanceM: number): string {
 
 /** Formats a `ShaderDebugProbe` into aligned monospace display lines. */
 export function formatProbeReadout(probe: ShaderDebugProbe): FormattedProbeReadout {
-  const pixel = `${probe.normX.toFixed(3)}, ${probe.normY.toFixed(3)}`;
-  if (!(probe.depth > 0) || !probe.worldPos) {
+  const pixelX = Number.isFinite(probe.normX) ? probe.normX.toFixed(3) : '—';
+  const pixelY = Number.isFinite(probe.normY) ? probe.normY.toFixed(3) : '—';
+  const pixel = `${pixelX}, ${pixelY}`;
+  if (!Number.isFinite(probe.depth) || !(probe.depth > 0) || !probe.worldPos) {
     return {
       pixel,
       depth: '0.000000 (sky)',
@@ -75,14 +78,22 @@ export function formatProbeReadout(probe: ShaderDebugProbe): FormattedProbeReado
     };
   }
   const [wx, wy, wz] = probe.worldPos;
-  const normalStr = probe.normal
-    ? `(${probe.normal[0].toFixed(3)}, ${probe.normal[1].toFixed(3)}, ${probe.normal[2].toFixed(3)})`
-    : 'degenerate';
+  const worldPos =
+    Number.isFinite(wx) && Number.isFinite(wy) && Number.isFinite(wz)
+      ? `(${wx.toFixed(2)}, ${wy.toFixed(2)}, ${wz.toFixed(2)}) m`
+      : '—';
+  const normalStr =
+    probe.normal &&
+    Number.isFinite(probe.normal[0]) &&
+    Number.isFinite(probe.normal[1]) &&
+    Number.isFinite(probe.normal[2])
+      ? `(${probe.normal[0].toFixed(3)}, ${probe.normal[1].toFixed(3)}, ${probe.normal[2].toFixed(3)})`
+      : 'degenerate';
   return {
     pixel,
     depth: probe.depth.toFixed(6),
     distance: formatDistanceM(probe.distanceM),
-    worldPos: `(${wx.toFixed(2)}, ${wy.toFixed(2)}, ${wz.toFixed(2)}) m`,
+    worldPos,
     normal: normalStr,
   };
 }
@@ -253,7 +264,7 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   splitPct.textContent = '50%';
   splitInput.addEventListener('input', () => {
     const pct = Number(splitInput.value);
-    splitX = Math.max(0, Math.min(1, pct / 100));
+    splitX = clamp01(pct / 100);
     splitPct.textContent = `${Math.round(splitX * 100)}%`;
     app.render?.send({ v: PROTOCOL_VERSION, type: 'setShaderDebug', mode, splitX });
   });
@@ -391,21 +402,12 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   });
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-    const target = e.target as HTMLElement | null;
-    const tag = target?.tagName;
-    if (target?.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (hasOpenModalDialog() || isEditableKeyTarget(e.target)) {
       return;
     }
     if (e.key === 'Escape' && probing) {
       setProbing(false);
-      return;
-    }
-    if (
-      typeof document !== 'undefined' &&
-      typeof document.querySelector === 'function' &&
-      document.querySelector('dialog[open]')
-    ) {
       return;
     }
     if (e.key === '1') applyMode('split');
