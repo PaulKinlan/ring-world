@@ -1,5 +1,6 @@
 // Synchronous zero-import WAT/WASM parity, edge-case, workerd-fallback, and budget tests
 // for `packages/render/src/trees/` (0 raw performance.now() calls).
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,13 +9,23 @@ import {
   PLANT_INSTANCE_FLOATS,
   PLANT_TILE_LEVEL,
   type PlantTile,
+  type RingSpec,
+  TILE_BASE_M,
   TREE_VARIANTS,
   type TreeMesh,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
 import { interleaveTreeVertices, interleaveTreeVerticesTs, TREE_VERTEX_FLOATS } from './meshes.ts';
-import { PACKED_TREE_INSTANCE_U32S, packPlantTile, packPlantTileTs } from './residency.ts';
+import {
+  createPlantSelectScratch,
+  PACKED_TREE_INSTANCE_U32S,
+  packPlantTile,
+  packPlantTileTs,
+  selectPlantTilesInto,
+  selectPlantTilesTs,
+} from './residency.ts';
 import { resolveWat2Wasm } from './wasm/build.ts';
 import { TREES_KERNEL_WASM_B64, TREES_KERNEL_WASM_BYTES } from './wasm/bytes.ts';
 import { getTreesWasmModule, isTreesWasmSupported, setTreesWasmEnabledForTests } from './wasm.ts';
@@ -87,6 +98,11 @@ describe('packages/render/trees WASM kernel', () => {
     }
     expect(isTreesWasmSupported()).toBe(true);
     expect(typeof resolveWat2Wasm).toBe('function');
+    if (resolveWat2Wasm()) {
+      execFileSync(process.execPath, [join(dir, 'wasm', 'build.ts'), '--check'], {
+        stdio: 'pipe',
+      });
+    }
   });
 
   it('matches TS packPlantTile bit-for-bit across full tiles, skip slots, masks, NaNs, and high species', () => {
@@ -173,12 +189,187 @@ describe('packages/render/trees WASM kernel', () => {
       expect(vertsF).toBe(vertsW);
       expect(Array.from(pF)).toEqual(Array.from(pW));
       expect(Array.from(vF)).toEqual(Array.from(vW));
+
+      const small: RingSpec = { ...debugRing(2 * Math.PI * 5e6), ringClass: 'small', widthM: 1024 };
+      const scW = createPlantSelectScratch();
+      const scF = createPlantSelectScratch();
+      setTreesWasmEnabledForTests(true);
+      const nW = selectPlantTilesInto(
+        {
+          ring: small,
+          cam: { ts0: 0, s: 12, u: 10, h: 5 },
+          maxDistM: 1200,
+          yaw: 0.4,
+          pitch: -0.1,
+          fovRad: 1.05,
+          aspect: 16 / 9,
+          frustumCull: true,
+        },
+        scW,
+      );
+      setTreesWasmEnabledForTests(false);
+      const nF = selectPlantTilesInto(
+        {
+          ring: small,
+          cam: { ts0: 0, s: 12, u: 10, h: 5 },
+          maxDistM: 1200,
+          yaw: 0.4,
+          pitch: -0.1,
+          fovRad: 1.05,
+          aspect: 16 / 9,
+          frustumCull: true,
+        },
+        scF,
+      );
+      expect(nF).toBe(nW);
+      for (let i = 0; i < nW; i++) {
+        expect(scF.tiles[i]?.keyStr).toBe(scW.tiles[i]?.keyStr);
+        expect(scF.tiles[i]?.inView).toBe(scW.tiles[i]?.inView);
+      }
     } finally {
       setTreesWasmEnabledForTests(true);
     }
   });
 
-  it('meets normalized CPU budgets for 4,096-tree tile pack and 4,096-vert interleave via measureBudget', async () => {
+  it('matches TS selectPlantTilesInto across seam wrap, great ring (> 2^31 tiles), tiny wrap, and bad inputs', () => {
+    const small: RingSpec = { ...debugRing(2 * Math.PI * 5e6), ringClass: 'small', widthM: 16384 };
+    const great: RingSpec = { ...debugRing(9.6e11), ringClass: 'great', widthM: 1_000_000 };
+    const tiny: RingSpec = { ...debugRing(2048), ringClass: 'small', widthM: 1024 };
+    const halfGreatTs0 = Math.floor(great.circumferenceM / TILE_BASE_M / 2);
+
+    const cases = [
+      {
+        ring: small,
+        cam: { ts0: 0, s: 12.3, u: 120, h: 45 },
+        maxDistM: 3000,
+        yaw: 0.4,
+        pitch: -0.1,
+        fovRad: 1.05,
+        aspect: 16 / 9,
+        frustumCull: true,
+      },
+      {
+        ring: great,
+        cam: { ts0: halfGreatTs0, s: 8, u: -400_000, h: 20 },
+        maxDistM: 1500,
+        yaw: -1.1,
+        pitch: 0.15,
+        fovRad: 1.1,
+        aspect: 16 / 9,
+        frustumCull: true,
+      },
+      {
+        ring: tiny,
+        cam: { ts0: 2, s: 5, u: 0, h: 10 },
+        maxDistM: 2000,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 1,
+        frustumCull: false,
+      },
+      {
+        ring: small,
+        cam: { ts0: 0, s: 0, u: 50_000, h: 10 },
+        maxDistM: 500,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 1,
+        frustumCull: true,
+      },
+      {
+        ring: tiny,
+        cam: { ts0: 0, s: 5000, u: 0, h: 10 },
+        maxDistM: 1200,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 1,
+        frustumCull: true,
+      },
+      {
+        ring: tiny,
+        cam: { ts0: 18, s: 0, u: 0, h: 10 },
+        maxDistM: 1200,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 1,
+        frustumCull: true,
+      },
+      {
+        ring: small,
+        cam: { ts0: Number.NaN, s: 0, u: 0, h: 10 },
+        maxDistM: 500,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 1,
+        frustumCull: true,
+      },
+    ];
+
+    const scW = createPlantSelectScratch();
+    const scT = createPlantSelectScratch();
+    for (const c of cases) {
+      const nW = selectPlantTilesInto(c, scW);
+      const nT = selectPlantTilesTs(c, scT);
+      expect(nW).toBe(nT);
+      expect(scW.count).toBe(scT.count);
+      for (let i = 0; i < nT; i++) {
+        const tw = scW.tiles[i];
+        const tt = scT.tiles[i];
+        expect(tw).toBeDefined();
+        expect(tt).toBeDefined();
+        if (tw && tt) {
+          expect(tw.key.ts).toBe(tt.key.ts);
+          expect(tw.key.tu).toBe(tt.key.tu);
+          expect(tw.keyStr).toBe(tt.keyStr);
+          expect(tw.inView).toBe(tt.inView);
+          expect(tw.originCamRelS).toBeCloseTo(tt.originCamRelS, 9);
+          expect(tw.originCamRelU).toBeCloseTo(tt.originCamRelU, 9);
+          expect(tw.minDistM).toBeCloseTo(tt.minDistM, 9);
+          expect(tw.maxDistM).toBeCloseTo(tt.maxDistM, 9);
+        }
+      }
+    }
+  });
+
+  it('handles cold WebAssembly === undefined and throwing WebAssembly.Module cleanly', async () => {
+    const origWasm = globalThis.WebAssembly;
+    try {
+      vi.resetModules();
+      Object.defineProperty(globalThis, 'WebAssembly', {
+        value: undefined,
+        configurable: true,
+      });
+      const modNoWasm = await import('./wasm.ts');
+      expect(modNoWasm.getTreesWasmModule()).toBeNull();
+      expect(modNoWasm.isTreesWasmSupported()).toBe(false);
+
+      vi.resetModules();
+      Object.defineProperty(globalThis, 'WebAssembly', {
+        value: {
+          Module: () => {
+            throw new Error('CSP disallowed');
+          },
+        },
+        configurable: true,
+      });
+      const modThrow = await import('./wasm.ts');
+      expect(modThrow.getTreesWasmModule()).toBeNull();
+      expect(modThrow.isTreesWasmSupported()).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'WebAssembly', {
+        value: origWasm,
+        configurable: true,
+      });
+      vi.resetModules();
+    }
+  });
+
+  it('meets normalized CPU budgets for 4,096-tree pack, 4,096-vert interleave, and 3,000 m tile select via measureBudget', async () => {
     const tile = makeMixedTile(4096);
     const outPacked = new Uint32Array(4096 * PACKED_TREE_INSTANCE_U32S);
     const lookup = (sp: number, v: number): number => (sp * 4 + v) % 64;
@@ -192,11 +383,32 @@ describe('packages/render/trees WASM kernel', () => {
       interleaveTreeVertices(mesh, outVerts);
     });
 
+    const great: RingSpec = {
+      ...debugRing(2 * Math.PI * 21_361_414),
+      ringClass: 'great',
+      widthM: 16384,
+    };
+    const scratch = createPlantSelectScratch();
+    const selParams = {
+      ring: great,
+      cam: { ts0: 1000, s: 12.3, u: 120, h: 45 },
+      maxDistM: 3000,
+      yaw: 0.4,
+      pitch: -0.1,
+      fovRad: 1.05,
+      aspect: 16 / 9,
+      frustumCull: true,
+    };
+    const mSelect = await measureBudget(() => {
+      selectPlantTilesInto(selParams, scratch);
+    });
+
     console.log(
-      `[render-trees-wasm] packPlantTile(4096): norm=${mPack.normalisedMs.toFixed(4)} ms; interleaveTreeVertices(4096): norm=${mMesh.normalisedMs.toFixed(4)} ms (factor=${mPack.runnerFactor.toFixed(2)})`,
+      `[render-trees-wasm] packPlantTile(4096): norm=${mPack.normalisedMs.toFixed(4)} ms; interleaveTreeVertices(4096): norm=${mMesh.normalisedMs.toFixed(4)} ms; selectPlantTilesInto(3000m): norm=${mSelect.normalisedMs.toFixed(4)} ms (factor=${mSelect.runnerFactor.toFixed(2)})`,
     );
-    // AGENTS.md Rule 9: 10x real 0.5 ms / 0.3 ms CI ceilings.
+    // AGENTS.md Rule 9: 10x real 0.5 ms / 0.3 ms / 0.1 ms CI ceilings.
     expect(mPack.normalisedMs).toBeLessThan(5.0);
     expect(mMesh.normalisedMs).toBeLessThan(3.0);
+    expect(mSelect.normalisedMs).toBeLessThan(1.0);
   });
 });

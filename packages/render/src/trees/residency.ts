@@ -27,7 +27,7 @@ import { NEAR_M } from '../frame/camera.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { UploadBudget } from '../terrain/cache.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
-import { packPlantTileWasm } from './wasm.ts';
+import { packPlantTileWasm, selectPlantTilesWasm } from './wasm.ts';
 
 /** Edge length of a level-2 plant tile, metres (256 m). */
 export const PLANT_TILE_EDGE_M = tileEdgeM(PLANT_TILE_LEVEL);
@@ -310,7 +310,6 @@ export function selectPlantTilesInto(
   const C = ring.circumferenceM;
   const halfW = ring.widthM * 0.5;
   const edge = PLANT_TILE_EDGE_M;
-  const halfEdge = edge * 0.5;
   const nAround = tilesAround(PLANT_TILE_LEVEL, C);
 
   const carry0 = Math.floor(cam.s / TILE_BASE_M);
@@ -342,6 +341,100 @@ export function selectPlantTilesInto(
   const behindCut = denom * NEAR_M;
 
   // Pad horizontal test slightly for wide tree crowns and enlarged distant impostors.
+  const maxDistSq = maxDistM * maxDistM;
+
+  if (tuEnd < tuStart) {
+    scratch.count = 0;
+    return 0;
+  }
+
+  if (maxDistM <= 1e6 && Number.isFinite(maxDistSq)) {
+    const wasmCount = selectPlantTilesWasm(
+      {
+        camTs0: cam.ts0,
+        camS: cam.s,
+        camU: cam.u,
+        circ: C,
+        halfW,
+        maxDistSq,
+        cy,
+        sy,
+        lNx,
+        lNy,
+        rNx,
+        rNy,
+        behindCut,
+        camTs2,
+        nAround,
+        span,
+        tuStart,
+        tuEnd,
+        useWedge,
+      },
+      scratch,
+    );
+    if (wasmCount >= 0) return wasmCount;
+  }
+
+  return selectPlantTilesTs(params, scratch);
+}
+
+/** Pure TypeScript reference implementation / fallback (`workerd` / CSP-safe). */
+export function selectPlantTilesTs(params: PlantSelectParams, scratch: PlantSelectScratch): number {
+  const { ring, cam, maxDistM, yaw, pitch, fovRad, aspect } = params;
+  const frustumCull = params.frustumCull ?? true;
+  if (
+    !Number.isFinite(maxDistM) ||
+    maxDistM <= 0 ||
+    !Number.isFinite(cam.ts0) ||
+    !Number.isFinite(cam.s) ||
+    !Number.isFinite(cam.u) ||
+    !Number.isFinite(ring.circumferenceM) ||
+    ring.circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0 ||
+    !Number.isFinite(yaw) ||
+    !Number.isFinite(pitch) ||
+    !Number.isFinite(fovRad) ||
+    !Number.isFinite(aspect)
+  ) {
+    scratch.count = 0;
+    return 0;
+  }
+
+  const C = ring.circumferenceM;
+  const halfW = ring.widthM * 0.5;
+  const edge = PLANT_TILE_EDGE_M;
+  const halfEdge = edge * 0.5;
+  const nAround = tilesAround(PLANT_TILE_LEVEL, C);
+
+  const carry0 = Math.floor(cam.s / TILE_BASE_M);
+  const camTs0 = cam.ts0 + carry0;
+  const camTs2 = floorMod(Math.floor(camTs0 / LEVEL0_PER_PLANT_TILE), nAround);
+  const camTu2 = Math.floor(cam.u / edge);
+  const span = Math.ceil(maxDistM / edge) + 1;
+
+  const minRimTu = Math.floor(-halfW / edge);
+  const maxRimTu = Math.ceil(halfW / edge) - 1;
+  const tuStart = Math.max(minRimTu, camTu2 - span);
+  const tuEnd = Math.min(maxRimTu, camTu2 + span);
+
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const rx = -sy;
+  const ry = cy;
+  const f = 1 / Math.tan(Math.max(0.1, fovRad) * 0.5);
+  const fa = f / Math.max(0.1, aspect);
+  const denom = cp - Math.abs(sp) / f;
+  const useWedge = frustumCull && denom > 1e-4;
+  const lNx = cy + denom * fa * rx;
+  const lNy = sy + denom * fa * ry;
+  const rNx = cy - denom * fa * rx;
+  const rNy = sy - denom * fa * ry;
+  const behindCut = denom * NEAR_M;
+
   const padM = 36;
   const maxDistSq = maxDistM * maxDistM;
 

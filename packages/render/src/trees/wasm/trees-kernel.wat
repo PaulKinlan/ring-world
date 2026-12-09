@@ -508,4 +508,253 @@
     )
     (local.get $vertexCount)
   )
+
+  ;; Nearest-first level-2 plant tile culling & insertion sort (`selectPlantTilesInto`).
+  ;; Config at $cfg (160 B):
+  ;;   f64[0..17]  = camTs0, camS, camU, circ, halfW, maxDistSq, cy, sy, lNx, lNy, rNx, rNy,
+  ;;                 behindCut, camTs2, nAround, span, tuStart, tuEnd
+  ;;   i32[36..39] = useWedge, outCap, idxBasePtr, recBasePtr
+  ;; Record stride = 56 B:
+  ;;   f64 ds0 (0), du0 (8), minDistM (16), maxDistCorner (24), ts (32), tu (40); i32 inView (48)
+  (func (export "select_plant_tiles") (param $cfg i32) (result i32)
+    (local $camTs0 f64) (local $camS f64) (local $camU f64) (local $circ f64) (local $halfW f64)
+    (local $maxDistSq f64) (local $cy f64) (local $sy f64) (local $lNx f64) (local $lNy f64)
+    (local $rNx f64) (local $rNy f64) (local $behindCut f64)
+    (local $camTs2 f64) (local $nAround f64) (local $span f64) (local $tuStart f64) (local $tuEnd f64)
+    (local $useWedge i32) (local $outCap i32) (local $idxPtr i32) (local $recPtr i32)
+    (local $halfCirc f64) (local $tiles0 f64) (local $halfTiles0 f64)
+    (local $dts f64) (local $dtsEnd f64) (local $ts f64) (local $tu f64) (local $wrapArg f64)
+    (local $count i32) (local $u0 f64) (local $u1 f64)
+    (local $rawDt f64) (local $dt f64) (local $dsCenter f64)
+    (local $ds0 f64) (local $ds1 f64) (local $du0 f64) (local $du1 f64)
+    (local $clampS f64) (local $clampU f64) (local $minDistSq f64) (local $minDistM f64)
+    (local $inView i32) (local $pDs0 f64) (local $pDs1 f64) (local $pDu0 f64) (local $pDu1 f64)
+    (local $fwdMax f64) (local $leftMax f64) (local $rightMax f64)
+    (local $farS f64) (local $farU f64) (local $maxDistCorner f64)
+    (local $rec i32) (local $i i32) (local $j i32) (local $curIdx i32) (local $prevIdx i32) (local $curDist f64)
+
+    (local.set $camTs0 (f64.load offset=0 (local.get $cfg)))
+    (local.set $camS (f64.load offset=8 (local.get $cfg)))
+    (local.set $camU (f64.load offset=16 (local.get $cfg)))
+    (local.set $circ (f64.load offset=24 (local.get $cfg)))
+    (local.set $halfW (f64.load offset=32 (local.get $cfg)))
+    (local.set $maxDistSq (f64.load offset=40 (local.get $cfg)))
+    (local.set $cy (f64.load offset=48 (local.get $cfg)))
+    (local.set $sy (f64.load offset=56 (local.get $cfg)))
+    (local.set $lNx (f64.load offset=64 (local.get $cfg)))
+    (local.set $lNy (f64.load offset=72 (local.get $cfg)))
+    (local.set $rNx (f64.load offset=80 (local.get $cfg)))
+    (local.set $rNy (f64.load offset=88 (local.get $cfg)))
+    (local.set $behindCut (f64.load offset=96 (local.get $cfg)))
+    (local.set $camTs2 (f64.load offset=104 (local.get $cfg)))
+    (local.set $nAround (f64.load offset=112 (local.get $cfg)))
+    (local.set $span (f64.load offset=120 (local.get $cfg)))
+    (local.set $tuStart (f64.load offset=128 (local.get $cfg)))
+    (local.set $tuEnd (f64.load offset=136 (local.get $cfg)))
+    (local.set $useWedge (i32.load offset=144 (local.get $cfg)))
+    (local.set $outCap (i32.load offset=148 (local.get $cfg)))
+    (local.set $idxPtr (i32.load offset=152 (local.get $cfg)))
+    (local.set $recPtr (i32.load offset=156 (local.get $cfg)))
+
+    (local.set $halfCirc (f64.mul (local.get $circ) (f64.const 0.5)))
+    (local.set $tiles0 (f64.div (local.get $circ) (f64.const 64.0)))
+    (local.set $halfTiles0 (f64.mul (local.get $tiles0) (f64.const 0.5)))
+
+    (if (f64.ge (f64.add (f64.mul (local.get $span) (f64.const 2.0)) (f64.const 1.0)) (local.get $nAround))
+      (then
+        (local.set $dts (f64.const 0.0))
+        (local.set $dtsEnd (f64.sub (local.get $nAround) (f64.const 1.0)))
+      )
+      (else
+        (local.set $dts (f64.neg (local.get $span)))
+        (local.set $dtsEnd (local.get $span))
+      )
+    )
+
+    (block $s_done
+      (loop $s_loop
+        (br_if $s_done (f64.gt (local.get $dts) (local.get $dtsEnd)))
+        (local.set $wrapArg (f64.add (local.get $camTs2) (local.get $dts)))
+        (local.set $ts
+          (f64.sub
+            (local.get $wrapArg)
+            (f64.mul (f64.floor (f64.div (local.get $wrapArg) (local.get $nAround))) (local.get $nAround))
+          )
+        )
+        (if (f64.lt (local.get $ts) (f64.const 0.0))
+          (then (local.set $ts (f64.add (local.get $ts) (local.get $nAround))))
+        )
+        (if (f64.ge (local.get $ts) (local.get $nAround))
+          (then (local.set $ts (f64.const 0.0)))
+        )
+
+        (local.set $tu (local.get $tuStart))
+        (block $u_done
+          (loop $u_loop
+            (br_if $u_done (f64.gt (local.get $tu) (local.get $tuEnd)))
+            (local.set $u0 (f64.mul (local.get $tu) (f64.const 256.0)))
+            (local.set $u1 (f64.add (local.get $u0) (f64.const 256.0)))
+            (if (i32.and (f64.gt (local.get $u1) (f64.neg (local.get $halfW))) (f64.lt (local.get $u0) (local.get $halfW)))
+              (then
+                (local.set $rawDt
+                  (f64.sub
+                    (f64.add (f64.mul (local.get $ts) (f64.const 4.0)) (f64.const 2.0))
+                    (local.get $camTs0)
+                  )
+                )
+                (local.set $dt
+                  (f64.sub
+                    (local.get $rawDt)
+                    (f64.mul (f64.trunc (f64.div (local.get $rawDt) (local.get $tiles0))) (local.get $tiles0))
+                  )
+                )
+                (if (f64.gt (local.get $dt) (local.get $halfTiles0))
+                  (then (local.set $dt (f64.sub (local.get $dt) (local.get $tiles0))))
+                  (else
+                    (if (f64.lt (local.get $dt) (f64.neg (local.get $halfTiles0)))
+                      (then (local.set $dt (f64.add (local.get $dt) (local.get $tiles0))))
+                    )
+                  )
+                )
+                (local.set $dsCenter (f64.sub (f64.mul (local.get $dt) (f64.const 64.0)) (local.get $camS)))
+                (local.set $dsCenter
+                  (f64.sub
+                    (local.get $dsCenter)
+                    (f64.mul
+                      (f64.trunc (f64.div (local.get $dsCenter) (local.get $circ)))
+                      (local.get $circ)
+                    )
+                  )
+                )
+                (if (f64.gt (local.get $dsCenter) (local.get $halfCirc))
+                  (then (local.set $dsCenter (f64.sub (local.get $dsCenter) (local.get $circ))))
+                  (else
+                    (if (f64.le (local.get $dsCenter) (f64.neg (local.get $halfCirc)))
+                      (then (local.set $dsCenter (f64.add (local.get $dsCenter) (local.get $circ))))
+                    )
+                  )
+                )
+
+                (local.set $ds0 (f64.sub (local.get $dsCenter) (f64.const 128.0)))
+                (local.set $ds1 (f64.add (local.get $dsCenter) (f64.const 128.0)))
+                (local.set $du0 (f64.sub (local.get $u0) (local.get $camU)))
+                (local.set $du1 (f64.sub (local.get $u1) (local.get $camU)))
+
+                (local.set $clampS
+                  (if (result f64) (f64.gt (local.get $ds0) (f64.const 0.0))
+                    (then (local.get $ds0))
+                    (else (f64.min (f64.const 0.0) (local.get $ds1)))
+                  )
+                )
+                (local.set $clampU
+                  (if (result f64) (f64.gt (local.get $du0) (f64.const 0.0))
+                    (then (local.get $du0))
+                    (else (f64.min (f64.const 0.0) (local.get $du1)))
+                  )
+                )
+                (local.set $minDistSq
+                  (f64.add
+                    (f64.mul (local.get $clampS) (local.get $clampS))
+                    (f64.mul (local.get $clampU) (local.get $clampU))
+                  )
+                )
+                (if (i32.and (f64.le (local.get $minDistSq) (local.get $maxDistSq)) (i32.lt_s (local.get $count) (local.get $outCap)))
+                  (then
+                    (local.set $minDistM (f64.sqrt (local.get $minDistSq)))
+                    (local.set $inView (i32.const 1))
+                    (if (i32.and (local.get $useWedge) (f64.gt (local.get $minDistM) (f64.const 512.0)))
+                      (then
+                        (local.set $pDs0 (f64.sub (local.get $ds0) (f64.const 36.0)))
+                        (local.set $pDs1 (f64.add (local.get $ds1) (f64.const 36.0)))
+                        (local.set $pDu0 (f64.sub (local.get $du0) (f64.const 36.0)))
+                        (local.set $pDu1 (f64.add (local.get $du1) (f64.const 36.0)))
+                        (local.set $fwdMax
+                          (f64.add
+                            (f64.mul (select (local.get $pDs1) (local.get $pDs0) (f64.ge (local.get $cy) (f64.const 0.0))) (local.get $cy))
+                            (f64.mul (select (local.get $pDu1) (local.get $pDu0) (f64.ge (local.get $sy) (f64.const 0.0))) (local.get $sy))
+                          )
+                        )
+                        (local.set $leftMax
+                          (f64.add
+                            (f64.mul (select (local.get $pDs1) (local.get $pDs0) (f64.ge (local.get $lNx) (f64.const 0.0))) (local.get $lNx))
+                            (f64.mul (select (local.get $pDu1) (local.get $pDu0) (f64.ge (local.get $lNy) (f64.const 0.0))) (local.get $lNy))
+                          )
+                        )
+                        (local.set $rightMax
+                          (f64.add
+                            (f64.mul (select (local.get $pDs1) (local.get $pDs0) (f64.ge (local.get $rNx) (f64.const 0.0))) (local.get $rNx))
+                            (f64.mul (select (local.get $pDu1) (local.get $pDu0) (f64.ge (local.get $rNy) (f64.const 0.0))) (local.get $rNy))
+                          )
+                        )
+                        (if
+                          (i32.or
+                            (f64.lt (local.get $fwdMax) (local.get $behindCut))
+                            (i32.or (f64.lt (local.get $leftMax) (f64.const 0.0)) (f64.lt (local.get $rightMax) (f64.const 0.0)))
+                          )
+                          (then (local.set $inView (i32.const 0)))
+                        )
+                      )
+                    )
+                    (local.set $farS (f64.max (f64.abs (local.get $ds0)) (f64.abs (local.get $ds1))))
+                    (local.set $farU (f64.max (f64.abs (local.get $du0)) (f64.abs (local.get $du1))))
+                    (local.set $maxDistCorner
+                      (f64.sqrt (f64.add (f64.mul (local.get $farS) (local.get $farS)) (f64.mul (local.get $farU) (local.get $farU))))
+                    )
+                    (local.set $rec (i32.add (local.get $recPtr) (i32.mul (local.get $count) (i32.const 56))))
+                    (f64.store offset=0 (local.get $rec) (local.get $ds0))
+                    (f64.store offset=8 (local.get $rec) (local.get $du0))
+                    (f64.store offset=16 (local.get $rec) (local.get $minDistM))
+                    (f64.store offset=24 (local.get $rec) (local.get $maxDistCorner))
+                    (f64.store offset=32 (local.get $rec) (local.get $ts))
+                    (f64.store offset=40 (local.get $rec) (local.get $tu))
+                    (i32.store offset=48 (local.get $rec) (local.get $inView))
+                    (i32.store (i32.add (local.get $idxPtr) (i32.shl (local.get $count) (i32.const 2))) (local.get $count))
+                    (local.set $count (i32.add (local.get $count) (i32.const 1)))
+                  )
+                )
+              )
+            )
+            (local.set $tu (f64.add (local.get $tu) (f64.const 1.0)))
+            (br $u_loop)
+          )
+        )
+        (local.set $dts (f64.add (local.get $dts) (f64.const 1.0)))
+        (br $s_loop)
+      )
+    )
+
+    ;; Stable insertion sort on idx[0..count) by record.minDistM (offset=16).
+    (local.set $i (i32.const 1))
+    (block $sort_done
+      (loop $sort_outer
+        (br_if $sort_done (i32.ge_s (local.get $i) (local.get $count)))
+        (local.set $curIdx (i32.load (i32.add (local.get $idxPtr) (i32.shl (local.get $i) (i32.const 2)))))
+        (local.set $curDist (f64.load offset=16 (i32.add (local.get $recPtr) (i32.mul (local.get $curIdx) (i32.const 56)))))
+        (local.set $j (i32.sub (local.get $i) (i32.const 1)))
+        (block $sort_in_done
+          (loop $sort_inner
+            (br_if $sort_in_done (i32.lt_s (local.get $j) (i32.const 0)))
+            (local.set $prevIdx (i32.load (i32.add (local.get $idxPtr) (i32.shl (local.get $j) (i32.const 2)))))
+            (br_if $sort_in_done
+              (f64.le
+                (f64.load offset=16 (i32.add (local.get $recPtr) (i32.mul (local.get $prevIdx) (i32.const 56))))
+                (local.get $curDist)
+              )
+            )
+            (i32.store
+              (i32.add (local.get $idxPtr) (i32.shl (i32.add (local.get $j) (i32.const 1)) (i32.const 2)))
+              (local.get $prevIdx)
+            )
+            (local.set $j (i32.sub (local.get $j) (i32.const 1)))
+            (br $sort_inner)
+          )
+        )
+        (i32.store (i32.add (local.get $idxPtr) (i32.shl (i32.add (local.get $j) (i32.const 1)) (i32.const 2))) (local.get $curIdx))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $sort_outer)
+      )
+    )
+
+    (local.get $count)
+  )
 )
