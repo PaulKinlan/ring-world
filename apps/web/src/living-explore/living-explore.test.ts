@@ -271,7 +271,7 @@ describe('living-explore (?flags=living-explore, Concept Sweep Lens 1 #1)', () =
     expect(order.slice(3)).toEqual(['stop:a11y-settings', 'stop:photo-mode']);
   });
 
-  it('mounts a #5106-clean Explore Modes drawer with Alt+Shift+E / Escape toggles and URL-preserving preset switching', () => {
+  it('mounts a #5106-clean Explore Modes drawer with Alt+Shift+L / Escape toggles and URL-preserving preset switching', () => {
     const app = makeFakeApp();
     const dom = makeStubDom();
     const navigated: string[] = [];
@@ -286,12 +286,12 @@ describe('living-explore (?flags=living-explore, Concept Sweep Lens 1 #1)', () =
     expect(ctrl.open).toBe(false);
     expect(EXPLORE_MODE_PRESETS.length).toBe(4);
 
-    // Click trigger opens drawer; Escape closes it; Alt+Shift+E toggles it.
+    // Click trigger opens drawer; Escape closes it; Alt+Shift+L toggles it.
     dom.clickHandlers.get('trigger')?.();
     expect(ctrl.open).toBe(true);
     dom.win.dispatchKey({ code: 'Escape' });
     expect(ctrl.open).toBe(false);
-    dom.win.dispatchKey({ code: 'KeyE', altKey: true, shiftKey: true });
+    dom.win.dispatchKey({ code: 'KeyL', altKey: true, shiftKey: true });
     expect(ctrl.open).toBe(true);
 
     // Selecting Flight & Craft preserves /r/amber-hollow, ?q=high, and #12.0,3.0.
@@ -318,7 +318,7 @@ describe('living-explore (?flags=living-explore, Concept Sweep Lens 1 #1)', () =
         metaKey: false,
         altKey: true,
         shiftKey: true,
-        code: 'KeyE',
+        code: 'KeyL',
         target: null,
         ...over,
       }) as unknown as KeyboardEvent;

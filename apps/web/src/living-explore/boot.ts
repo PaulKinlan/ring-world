@@ -157,12 +157,12 @@ function emitEvent(doc: Pick<Document, 'dispatchEvent'>, detail: LivingExploreSt
   }
 }
 
-/** Guards `Alt+Shift+E` (Explore Modes drawer toggle) against IME, repeat, inputs, modals & `.aw-clean`. */
+/** Guards `Alt+Shift+L` (Explore Modes drawer toggle) against IME, repeat, inputs, modals & `.aw-clean`. */
 export function shouldIgnoreExploreModesHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat || e.isComposing) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
-  if (e.code !== 'KeyE') return true;
+  if (e.code !== 'KeyL') return true;
   const rawTarget =
     typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
   if (
@@ -227,7 +227,7 @@ function mountDrawer(
     trigger.type = 'button';
     trigger.className = `${WRAP_CLASS}__trigger`;
     trigger.setAttribute('aria-expanded', 'false');
-    trigger.setAttribute('aria-keyshortcuts', 'Alt+Shift+E');
+    trigger.setAttribute('aria-keyshortcuts', 'Alt+Shift+L');
     trigger.textContent = `Explore Modes · ${activeCount}/${totalCount}`;
 
     const drawer = doc.createElement('div');
