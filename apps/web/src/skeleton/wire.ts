@@ -4,7 +4,7 @@
 // copied, @arcward/input. This adds the feature flags around it: each flag in
 // `?flags=` that has a file in src/flags/ changes the boot options first, then switches
 // its work on once the workers have started.
-import { absS, deltaPosS, parseFlags, type RingPos } from '@arcward/core';
+import { deltaPosS, floorMod, parseFlags, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, startApp } from '../app.ts';
 import { addressFromView } from '../world.ts';
@@ -154,30 +154,49 @@ export function startSkeleton(
       obs.error(e, { kind: 'flag.configure', flag: f.name });
     }
   }
-  const app = startApp(boot);
+  let app: App;
+  try {
+    app = startApp(boot);
+  } catch (err) {
+    stopped = true;
+    for (const s of stops.splice(0).reverse()) {
+      try {
+        s();
+      } catch (e) {
+        obs.error(e, { kind: 'skeleton.stop' });
+      }
+    }
+    throw err;
+  }
   if (on.length > 0) obs.event('skeleton.flags', { on: on.map((f) => f.name).join(',') });
 
   const hideSkeletonHud = opts.hud === false || on.some((f) => f.replacesSkeletonHud);
-  const applied = app.started.then((ok) => {
-    if (!ok || stopped) return false;
-    stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
-    if (!hideSkeletonHud) {
-      stops.push(statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body));
-    }
-    return applyFlagsStaggered(on, app, {
-      immediateNames: new Set(defaults),
-      isStopped: () => stopped,
-      onStop: (off) => stops.push(off),
-      // One broken flag must not take the page down with it.
-      onError: (e, f) => obs.error(e, { kind: 'flag.apply', flag: f.name }),
-    });
-  });
+  const applied = app.started.then(
+    (ok) => {
+      if (!ok || stopped) return false;
+      stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
+      if (!hideSkeletonHud) {
+        stops.push(
+          statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
+        );
+      }
+      return applyFlagsStaggered(on, app, {
+        immediateNames: new Set(defaults),
+        isStopped: () => stopped,
+        onStop: (off) => stops.push(off),
+        // One broken flag must not take the page down with it.
+        onError: (e, f) => obs.error(e, { kind: 'flag.apply', flag: f.name }),
+      });
+    },
+    () => false,
+  );
 
   const skeleton: Skeleton = {
     app,
     flags: on,
     applied,
     stop() {
+      if (stopped) return;
       stopped = true;
       for (const s of stops.splice(0).reverse()) {
         try {
@@ -186,7 +205,11 @@ export function startSkeleton(
           obs.error(e, { kind: 'skeleton.stop' });
         }
       }
-      app.stop();
+      try {
+        app.stop();
+      } catch (e) {
+        obs.error(e, { kind: 'skeleton.stop' });
+      }
     },
   };
   // Development builds only: tools (tools/bench/gpu-checks/walking-skeleton.ts) reach the
@@ -202,6 +225,7 @@ export function startSkeleton(
  * drawn in NO_FRAME_MS. Boot errors that startApp already shows are left alone.
  */
 function statusMessages(app: App, el: HTMLElement, showHint = true): () => void {
+  if (!el) return () => {};
   const showing = () => !el.hidden && el.dataset.kind !== undefined && el.dataset.kind !== 'info';
   const show = (text: string, kind: 'info' | 'warning') => {
     if (showing()) return;
@@ -219,18 +243,26 @@ function statusMessages(app: App, el: HTMLElement, showHint = true): () => void 
     show(NO_FRAME_MESSAGE, 'warning');
     obs.event('skeleton.no-frame', { ms: NO_FRAME_MS });
   }, NO_FRAME_MS);
-  void app.firstFrame.then(() => {
-    if (stopped) return;
-    drawn = true;
-    clearTimeout(timer);
-    if (el.dataset.kind === 'warning' && el.textContent === NO_FRAME_MESSAGE) el.hidden = true;
-    if (showHint) show(SKELETON_HINT, 'info');
-  });
-  if (showHint) addEventListener('keydown', hideHint, { once: true });
+  void app.firstFrame
+    .then(() => {
+      if (stopped) return;
+      drawn = true;
+      clearTimeout(timer);
+      if (el.dataset.kind === 'warning' && el.textContent === NO_FRAME_MESSAGE) el.hidden = true;
+      if (showHint) show(SKELETON_HINT, 'info');
+    })
+    .catch(() => {
+      // Never leak an unhandled rejection if boot aborts before the first frame.
+    });
+  if (showHint && typeof addEventListener === 'function') {
+    addEventListener('keydown', hideHint, { once: true });
+  }
   return () => {
     stopped = true;
     clearTimeout(timer);
-    if (showHint) removeEventListener('keydown', hideHint);
+    if (showHint && typeof removeEventListener === 'function') {
+      removeEventListener('keydown', hideHint);
+    }
   };
 }
 
@@ -241,12 +273,35 @@ export function statusText(
   heightM: number,
   place: string,
 ): string {
-  if (mode === 'walk') return `Walking · ${place} · F flies`;
+  const safePlace = typeof place === 'string' ? place : '';
+  if (mode === 'walk') return `Walking · ${safePlace} · F flies`;
+  const safeSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
+  const safeHeight = Number.isFinite(heightM) ? heightM : 0;
   const speed =
-    speedMps >= 1000
-      ? `${(speedMps / 1000).toFixed(speedMps >= 1e4 ? 0 : 1)} km/s`
-      : `${speedMps.toFixed(0)} m/s`;
-  return `Flying ${speed} · height ${heightM.toFixed(1)} m · ${place} · scroll changes speed, F walks`;
+    safeSpeed >= 1000
+      ? `${(safeSpeed / 1000).toFixed(safeSpeed >= 1e4 ? 0 : 1)} km/s`
+      : `${safeSpeed.toFixed(0)} m/s`;
+  return `Flying ${speed} · height ${safeHeight.toFixed(1)} m · ${safePlace} · scroll changes speed, F walks`;
+}
+
+function safeWrappedDeltaS(prev: RingPos, next: RingPos, circumferenceM: number): number {
+  const direct = deltaPosS(prev, next, circumferenceM);
+  if (Number.isFinite(direct)) return direct;
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const prevS = floorMod(
+    floorMod(prev.ts0, tiles) * TILE_BASE_M + floorMod(prev.s, circumferenceM),
+    circumferenceM,
+  );
+  const nextS = floorMod(
+    floorMod(next.ts0, tiles) * TILE_BASE_M + floorMod(next.s, circumferenceM),
+    circumferenceM,
+  );
+  const half = circumferenceM * 0.5;
+  let d = nextS - prevS;
+  if (d > half) d -= circumferenceM;
+  else if (d < -half) d += circumferenceM;
+  return Number.isFinite(d) ? d : 0;
 }
 
 /** Speed (m/s) between two `view` samples, wrapping shortest distance across the `s = 0` seam. */
@@ -255,14 +310,29 @@ export function viewSpeedMps(
   next: { readonly pos: RingPos; readonly t: number },
   circumferenceM?: number,
 ): number {
+  if (!prev?.pos || !next?.pos || !Number.isFinite(prev.t) || !Number.isFinite(next.t)) return 0;
   const dtMs = next.t - prev.t;
   if (!(dtMs > 0) || !Number.isFinite(dtMs)) return 0;
+  if (
+    !Number.isFinite(prev.pos.ts0) ||
+    !Number.isFinite(prev.pos.s) ||
+    !Number.isFinite(prev.pos.u) ||
+    !Number.isFinite(prev.pos.h) ||
+    !Number.isFinite(next.pos.ts0) ||
+    !Number.isFinite(next.pos.s) ||
+    !Number.isFinite(next.pos.u) ||
+    !Number.isFinite(next.pos.h)
+  ) {
+    return 0;
+  }
   const ds =
     circumferenceM !== undefined && circumferenceM > 0 && Number.isFinite(circumferenceM)
-      ? deltaPosS(prev.pos, next.pos, circumferenceM)
-      : absS(next.pos) - absS(prev.pos);
+      ? safeWrappedDeltaS(prev.pos, next.pos, circumferenceM)
+      : (next.pos.ts0 - prev.pos.ts0) * TILE_BASE_M + (next.pos.s - prev.pos.s);
   const d = Math.hypot(ds, next.pos.u - prev.pos.u, next.pos.h - prev.pos.h);
-  return Number.isFinite(d) ? (d / dtMs) * 1000 : 0;
+  if (!Number.isFinite(d)) return 0;
+  const speed = (d / dtMs) * 1000;
+  return Number.isFinite(speed) ? speed : 0;
 }
 
 /**
@@ -281,13 +351,28 @@ function statusLine(app: App, parent: HTMLElement): () => void {
   let last: { pos: RingPos; t: number } | undefined;
   let speed = 0;
   const off = app.sim?.on('view', (m) => {
+    if (!m?.pos) return;
     const t = performance.now();
-    const cur = { pos: m.pos, t };
-    if (last && t > last.t) {
-      speed = viewSpeedMps(last, cur, app.spec?.circumferenceM);
+    const finitePos =
+      Number.isFinite(m.pos.ts0) &&
+      Number.isFinite(m.pos.s) &&
+      Number.isFinite(m.pos.u) &&
+      Number.isFinite(m.pos.h);
+    if (finitePos) {
+      const cur = { pos: m.pos, t };
+      if (last && t > last.t) {
+        speed = viewSpeedMps(last, cur, app.spec?.circumferenceM);
+      }
+      last = cur;
     }
-    last = cur;
-    const a = app.spec ? addressFromView(app.spec, app.address, m) : app.address;
+    let a = app.address;
+    if (app.spec && finitePos) {
+      try {
+        a = addressFromView(app.spec, app.address, m);
+      } catch {
+        a = app.address;
+      }
+    }
     const place = a.sector
       ? `${a.sector} ${(a.x ?? 0).toFixed(3)}, ${(a.y ?? 0).toFixed(3)} km`
       : '';
@@ -295,7 +380,15 @@ function statusLine(app: App, parent: HTMLElement): () => void {
     el.dataset.mode = m.mode;
   });
   return () => {
-    off?.();
-    el.remove();
+    try {
+      off?.();
+    } catch {
+      // Ignore sim listener teardown errors so status DOM still cleans up.
+    }
+    try {
+      el.remove();
+    } catch {
+      // Ignore DOM removal errors.
+    }
   };
 }

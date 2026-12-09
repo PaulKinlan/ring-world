@@ -44,6 +44,7 @@ const found = import.meta.glob<FeatureFlag>(['../flags/*.ts', '!../flags/*.test.
  * tests rather than silently doing nothing on the preview.
  */
 export function allFlags(modules: Record<string, FeatureFlag | undefined> = found): FeatureFlag[] {
+  if (!modules || typeof modules !== 'object') return [];
   const byName = new Map<string, string>();
   const out: FeatureFlag[] = [];
   for (const [path, flag] of Object.entries(modules)) {
@@ -64,6 +65,7 @@ export function allFlags(modules: Record<string, FeatureFlag | undefined> = foun
  * check flags themselves (render passes, `fly` in sim), and those need no file.
  */
 export function flagsOn(names: Iterable<string>, all: readonly FeatureFlag[]): FeatureFlag[] {
+  if (!names || !Array.isArray(all)) return [];
   const want = new Set(names);
   return all.filter((f) => want.has(f.name));
 }
@@ -96,7 +98,12 @@ function runFlagApply(flag: FeatureFlag, app: App, opts: ApplyFlagsOptions): voi
           opts.onError?.(e, flag);
         }
       } else {
-        opts.onStop?.(off);
+        try {
+          opts.onStop?.(off);
+        } catch (e) {
+          if (opts.onError) opts.onError(e, flag);
+          else throw e;
+        }
       }
     }
   } catch (e) {
@@ -115,15 +122,27 @@ export function applyFlagsStaggered(
   app: App,
   opts: ApplyFlagsOptions = {},
 ): boolean | Promise<boolean> {
-  const immediateNames = opts.immediateNames;
-  const maxSyncOptIn = opts.maxSyncOptIn ?? 2;
-  const sliceSize = Math.max(1, opts.sliceSize ?? 1);
+  const safeOpts: ApplyFlagsOptions = opts && typeof opts === 'object' ? opts : {};
+  const safeFlags = Array.isArray(flags) ? flags : [];
+  const immediateNames = safeOpts.immediateNames;
+  const maxSyncOptIn =
+    typeof safeOpts.maxSyncOptIn === 'number' &&
+    Number.isFinite(safeOpts.maxSyncOptIn) &&
+    safeOpts.maxSyncOptIn >= 0
+      ? Math.floor(safeOpts.maxSyncOptIn)
+      : 2;
+  const sliceSize =
+    typeof safeOpts.sliceSize === 'number' &&
+    Number.isFinite(safeOpts.sliceSize) &&
+    safeOpts.sliceSize >= 1
+      ? Math.floor(safeOpts.sliceSize)
+      : 1;
   const immediate: FeatureFlag[] = [];
   const deferred: FeatureFlag[] = [];
   let syncOptInCount = 0;
 
-  for (const f of flags) {
-    if (typeof f.apply !== 'function') continue;
+  for (const f of safeFlags) {
+    if (!f || typeof f.apply !== 'function') continue;
     if (immediateNames?.has(f.name) || syncOptInCount < maxSyncOptIn) {
       immediate.push(f);
       if (!immediateNames?.has(f.name)) syncOptInCount++;
@@ -133,25 +152,30 @@ export function applyFlagsStaggered(
   }
 
   for (const f of immediate) {
-    if (opts.isStopped?.()) return false;
-    runFlagApply(f, app, opts);
+    if (safeOpts.isStopped?.()) return false;
+    runFlagApply(f, app, safeOpts);
   }
 
   if (deferred.length === 0) {
-    return !opts.isStopped?.();
+    return !safeOpts.isStopped?.();
   }
 
-  const yieldFn = opts.yieldFrame ?? yieldAnimationFrame;
+  const yieldFn =
+    typeof safeOpts.yieldFrame === 'function' ? safeOpts.yieldFrame : yieldAnimationFrame;
   return (async () => {
     for (let i = 0; i < deferred.length; i += sliceSize) {
-      await yieldFn();
-      if (opts.isStopped?.()) return false;
+      try {
+        await yieldFn();
+      } catch {
+        // Degrade cleanly if a custom yield hook rejects rather than dropping remaining flags.
+      }
+      if (safeOpts.isStopped?.()) return false;
       const end = Math.min(deferred.length, i + sliceSize);
       for (let j = i; j < end; j++) {
-        if (opts.isStopped?.()) return false;
-        runFlagApply(deferred[j] as FeatureFlag, app, opts);
+        if (safeOpts.isStopped?.()) return false;
+        runFlagApply(deferred[j] as FeatureFlag, app, safeOpts);
       }
     }
-    return !opts.isStopped?.();
+    return !safeOpts.isStopped?.();
   })();
 }

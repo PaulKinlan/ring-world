@@ -10,6 +10,8 @@ import {
   M15_HIFI_VISUAL_FLAGS,
   resolveSkeletonDefaultFlags,
   SKELETON_DEFAULT_FLAGS,
+  statusText,
+  viewSpeedMps,
 } from './wire.ts';
 
 describe('default M1.5 visual stack & render-hifi umbrella', () => {
@@ -81,5 +83,50 @@ describe('default M1.5 visual stack & render-hifi umbrella', () => {
     expect(renderHifiFlag.name).toBe('render-hifi');
     expect(renderHifiFlag.task).toBe('render-hifi-integration');
     expect(renderHifiFlag.turnsOn.length).toBeGreaterThan(0);
+  });
+
+  it('guards non-finite inputs, subnormal dtMs overflow, and extreme ts0 in statusText() and viewSpeedMps()', () => {
+    expect(statusText('fly', Number.NaN, Number.POSITIVE_INFINITY, 'kalo')).toBe(
+      'Flying 0 m/s · height 0.0 m · kalo · scroll changes speed, F walks',
+    );
+    expect(statusText('fly', -50, 12.34, 'kalo')).toBe(
+      'Flying 0 m/s · height 12.3 m · kalo · scroll changes speed, F walks',
+    );
+    expect(statusText('walk', 0, 0, null as unknown as string)).toBe('Walking ·  · F flies');
+
+    // Normal motion and wrap around circumference.
+    const p0 = { ts0: 0, s: 10, u: 0, h: 0 };
+    const p1 = { ts0: 0, s: 60, u: 0, h: 0 };
+    expect(viewSpeedMps({ pos: p0, t: 1000 }, { pos: p1, t: 1500 }, 65536)).toBeCloseTo(100, 6);
+
+    // Subnormal dtMs must not overflow (d / dtMs) * 1000 to Infinity.
+    expect(viewSpeedMps({ pos: p0, t: 0 }, { pos: p1, t: 1e-308 }, 65536)).toBe(0);
+
+    // Extreme finite ts0 = 1e308 with same ts0 (unwrapped) or wrapped circumference stays finite.
+    expect(
+      viewSpeedMps(
+        { pos: { ts0: 1e308, s: 10, u: 0, h: 0 }, t: 0 },
+        { pos: { ts0: 1e308, s: 35, u: 0, h: 0 }, t: 500 },
+      ),
+    ).toBeCloseTo(50, 6);
+    const wrappedExtreme = viewSpeedMps(
+      { pos: { ts0: 1e308, s: 10, u: 0, h: 0 }, t: 0 },
+      { pos: { ts0: 1e308, s: 35, u: 0, h: 0 }, t: 500 },
+      65536,
+    );
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeCloseTo(50, 6);
+
+    // Nullish / non-finite pos or t returns 0 cleanly.
+    expect(
+      viewSpeedMps(null as unknown as { pos: typeof p0; t: number }, { pos: p1, t: 1000 }, 65536),
+    ).toBe(0);
+    expect(
+      viewSpeedMps(
+        { pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 }, t: 0 },
+        { pos: p1, t: 1000 },
+        65536,
+      ),
+    ).toBe(0);
   });
 });

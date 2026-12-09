@@ -8,19 +8,35 @@ export function yieldAnimationFrame(): Promise<void> {
     let settled = false;
     let rafId: number | undefined;
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    let postRafTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
       if (settled) return;
       settled = true;
-      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+      if (fallbackTimer !== undefined) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = undefined;
+      }
+      if (postRafTimer !== undefined) {
+        clearTimeout(postRafTimer);
+        postRafTimer = undefined;
+      }
       if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
+        const id = rafId;
+        rafId = undefined;
+        try {
+          cancelAnimationFrame(id);
+        } catch {
+          // Ignore host cancelAnimationFrame errors.
+        }
       }
       resolve();
     };
     if (typeof requestAnimationFrame === 'function') {
       fallbackTimer = setTimeout(finish, 32);
       rafId = requestAnimationFrame(() => {
-        setTimeout(finish, 0);
+        rafId = undefined;
+        if (settled) return;
+        postRafTimer = setTimeout(finish, 0);
       });
     } else {
       fallbackTimer = setTimeout(finish, 0);
