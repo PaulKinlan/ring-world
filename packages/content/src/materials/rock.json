@@ -3,6 +3,6 @@
   "id": 3,
   "key": "rock",
   "name": "Rock",
-  "baseColorRGB": [0.22, 0.2, 0.19],
+  "baseColorRGB": [0.145, 0.132, 0.12],
   "roughness": 0.85
 }

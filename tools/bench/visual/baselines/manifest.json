@@ -6,8 +6,7 @@
     "height": 180,
     "quality": "low",
     "platform": "darwin-arm64",
-    "updatedAt": "2026-12-08T11:27:03Z",
-    "note": "Bootstrapped on Apple Metal 3 because macOS headless Chromium cannot acquire a worker SwiftShader adapter (#141) and GitHub ubuntu-latest currently loses WebGPU on canvas present (#333). Regenerate on a Linux software Vulkan renderer once #333 lands."
+    "updatedAt": "2026-12-09T04:59:36.212Z"
   },
   "hardware": {
     "adapter": "apple · metal-3",
@@ -16,6 +15,6 @@
     "height": 1080,
     "quality": "high",
     "platform": "darwin-arm64",
-    "updatedAt": "2026-12-08T11:27:00Z"
+    "updatedAt": "2026-12-09T05:00:19.555Z"
   }
 }

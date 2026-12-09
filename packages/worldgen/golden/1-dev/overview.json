@@ -4,31 +4,31 @@
     "bishop": {
       "width": 1024,
       "height": 32,
-      "albedo": "cb220a0d930075cf",
+      "albedo": "1a8f160c36ec7d1c",
       "heights": "917f58c5e9c92280"
     },
     "great": {
       "width": 1024,
       "height": 32,
-      "albedo": "024991bc2ad23b19",
+      "albedo": "026995f0164bb9d2",
       "heights": "0b3d925aee2d211d"
     },
     "orbital": {
       "width": 1024,
       "height": 32,
-      "albedo": "2557410d6fc98a2f",
+      "albedo": "4b352f2533acaf19",
       "heights": "74d1b6b8452de337"
     },
     "small": {
       "width": 1024,
       "height": 32,
-      "albedo": "85b5d9c51502b595",
+      "albedo": "24022c7c1e60190a",
       "heights": "11851e650dd3293d"
     },
     "tuned": {
       "width": 1024,
       "height": 32,
-      "albedo": "b90f70f172749508",
+      "albedo": "4db98a9f85917593",
       "heights": "ac29ff562cbae701"
     }
   }

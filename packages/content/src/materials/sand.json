@@ -3,6 +3,6 @@
   "id": 1,
   "key": "sand",
   "name": "Sand",
-  "baseColorRGB": [0.55, 0.45, 0.3],
+  "baseColorRGB": [0.38, 0.305, 0.2],
   "roughness": 0.9
 }

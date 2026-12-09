@@ -3,6 +3,6 @@
   "id": 2,
   "key": "grass",
   "name": "Grass",
-  "baseColorRGB": [0.1, 0.28, 0.06],
+  "baseColorRGB": [0.068, 0.145, 0.042],
   "roughness": 0.8
 }
