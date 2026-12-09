@@ -36,10 +36,11 @@ describe('pluggable world generator water & fauna grounding', () => {
           [24, 48, -480],
         ] as const) {
           const expectedH = heightAt(ctx, ts0, s, u);
+          const expectedMat = materialAt(ctx, ts0, s, u);
           const gwH = groundAndWaterAt(ctx, ts0, s, u, waterInfo);
           expect(gwH, `${meta.id} groundAndWaterAt`).toBe(expectedH);
           const sample = water.waterAt(ts0, s, u);
-          if (expectedH < ctx.waterLevelM) {
+          if (expectedH < ctx.waterLevelM && expectedMat !== ctx.materialIds.foundation) {
             expect(waterInfo.kind).toBe(WATER_KIND_IDS.sea);
             expect(sample.kind).toBe('sea');
             expect(sample.depthM).toBeCloseTo(ctx.waterLevelM - expectedH, 6);
@@ -89,13 +90,21 @@ describe('pluggable world generator water & fauna grounding', () => {
     }
   });
 
-  it('never places land or sea fauna on O’Neill Option B glass window strips', () => {
+  it('never places land or sea fauna or phantom sea water on O’Neill Option B glass window strips', () => {
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
     const ctx = ringContext(spec);
     const catalog = generateFaunaCatalog(spec);
+    const water = createWater(ctx);
 
-    // Strip 1 (window) spans sNorm in [1/6, 2/6]; 40 level-3 (512 m) cells around C = 20,480 m.
-    const windowCellS = Math.floor((ctx.tilesAround0 * 0.25) / 8);
+    // Strip 1 (window) spans sNorm in [1/6, 2/6]; recessed glass sits at -8 m with foundation mat.
+    const winTs0 = Math.floor(ctx.tilesAround0 * 0.25);
+    expect(materialAt(ctx, winTs0, 32, 0)).toBe(ctx.materialIds.foundation);
+    const winWater = water.waterAt(winTs0, 32, 0);
+    expect(winWater.kind).toBe('none');
+    expect(winWater.depthM).toBe(0);
+
+    // 40 level-3 (512 m) cells around C = 20,480 m.
+    const windowCellS = Math.floor(winTs0 / 8);
     const tile = placeFaunaCell(ctx, catalog, windowCellS, 0, 0.25);
     const ts0Base = tile.cellS * 8;
     for (let i = 0; i < tile.herdCount; i++) {
