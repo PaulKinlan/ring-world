@@ -142,7 +142,37 @@ const VALID_PHASES = new Set<string>([
 ]);
 
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+  const c = Math.max(lo, Math.min(hi, v));
+  return c === 0 ? 0 : c;
+}
+
+/** True only for plain non-array objects (rejects `null`, primitives, and arrays). */
+function isRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+/**
+ * Shallow own-key view of an untrusted record: inherited prototype keys read as
+ * `undefined`, so `{}` never exposes `toString`/`constructor`/`__proto__` values.
+ */
+function ownView(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = Object.create(null);
+  for (const key of Object.keys(raw)) out[key] = raw[key];
+  return out;
+}
+
+/** Finite non-negative number (`-0` normalized to `0`), else `fallback`. */
+function finiteNonNeg(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  const c = Math.max(0, raw);
+  return c === 0 ? 0 : c;
+}
+
+/** Finite non-negative integer (rounded, `-0` normalized to `0`), else `0`. */
+function finiteCount(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  const c = Math.max(0, Math.round(raw));
+  return c === 0 ? 0 : c;
 }
 
 /**
@@ -150,13 +180,15 @@ function clamp(v: number, lo: number, hi: number): number {
  * flash threshold (`<= 2.5 Hz`), returning `0` when `prefers-reduced-motion` is active.
  */
 export function clampShadowFlickerHz(hz: number, reducedMotion: boolean): number {
-  if (reducedMotion || !Number.isFinite(hz)) return 0;
+  if (reducedMotion || typeof hz !== 'number' || !Number.isFinite(hz)) return 0;
   return clamp(hz, 0, WCAG_MAX_SHADOW_FLICKER_HZ);
 }
 
 /** Format transit arc distance in `m` below 1 km or grouped `km` cleanly. */
 export function formatTransitDistanceKm(distanceKm: number): string {
-  if (!Number.isFinite(distanceKm) || distanceKm < 0) return '0 km';
+  if (typeof distanceKm !== 'number' || !Number.isFinite(distanceKm) || distanceKm <= 0) {
+    return '0 km';
+  }
   if (distanceKm < 1 && distanceKm > 0) {
     return `${Math.round(distanceKm * 1000).toLocaleString('en-US')} m`;
   }
@@ -165,13 +197,13 @@ export function formatTransitDistanceKm(distanceKm: number): string {
 
 /** Format compressed ride duration in whole seconds cleanly. */
 export function formatTransitDurationS(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0 s';
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '0 s';
   return `${Math.max(1, Math.round(seconds))} s`;
 }
 
 function sanitizeStation(raw: unknown): UiTransitStation | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const s = raw as Record<string, unknown>;
+  if (!isRecord(raw)) return null;
+  const s = ownView(raw);
   if (typeof s.id !== 'string' || !s.id) return null;
   if (typeof s.kind !== 'string' || !VALID_KINDS.has(s.kind)) return null;
   const seg =
@@ -180,7 +212,9 @@ function sanitizeStation(raw: unknown): UiTransitStation | null {
       : 'intact';
   const dir: UiTransitDirection = s.direction === 'antispin' ? 'antispin' : 'spinward';
   const lineIds = Array.isArray(s.lineIds)
-    ? s.lineIds.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+    ? s.lineIds
+        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+        .map((n) => (n === 0 ? 0 : n))
     : [];
   return {
     id: s.id,
@@ -189,26 +223,17 @@ function sanitizeStation(raw: unknown): UiTransitStation | null {
     lineIds,
     unlocked: Boolean(s.unlocked),
     accessibleFromSurface: s.accessibleFromSurface !== false,
-    distanceKm:
-      typeof s.distanceKm === 'number' && Number.isFinite(s.distanceKm)
-        ? Math.max(0, s.distanceKm)
-        : 0,
+    distanceKm: finiteNonNeg(s.distanceKm, 0),
     direction: dir,
     segmentState: seg,
-    estimatedRideS:
-      typeof s.estimatedRideS === 'number' && Number.isFinite(s.estimatedRideS)
-        ? Math.max(0, s.estimatedRideS)
-        : 0,
-    brokenHops:
-      typeof s.brokenHops === 'number' && Number.isFinite(s.brokenHops)
-        ? Math.max(0, Math.round(s.brokenHops))
-        : 0,
+    estimatedRideS: finiteNonNeg(s.estimatedRideS, 0),
+    brokenHops: finiteCount(s.brokenHops),
   };
 }
 
 function sanitizeRoutePreview(raw: unknown): UiTransitRoutePreview | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
+  if (!isRecord(raw)) return null;
+  const r = ownView(raw);
   if (typeof r.fromId !== 'string' || !r.fromId || typeof r.toId !== 'string' || !r.toId) {
     return null;
   }
@@ -220,35 +245,23 @@ function sanitizeRoutePreview(raw: unknown): UiTransitRoutePreview | null {
     fromId: r.fromId,
     toId: r.toId,
     direction: r.direction === 'antispin' ? 'antispin' : 'spinward',
-    distanceKm:
-      typeof r.distanceKm === 'number' && Number.isFinite(r.distanceKm)
-        ? Math.max(0, r.distanceKm)
-        : 0,
-    compressedRideS:
-      typeof r.compressedRideS === 'number' && Number.isFinite(r.compressedRideS)
-        ? Math.max(0, r.compressedRideS)
-        : 0,
-    brokenHops:
-      typeof r.brokenHops === 'number' && Number.isFinite(r.brokenHops)
-        ? Math.max(0, Math.round(r.brokenHops))
-        : 0,
+    distanceKm: finiteNonNeg(r.distanceKm, 0),
+    compressedRideS: finiteNonNeg(r.compressedRideS, 0),
+    brokenHops: finiteCount(r.brokenHops),
     rimTerminal: Boolean(r.rimTerminal),
     segmentStates: segmentStates.length > 0 ? segmentStates : ['intact'],
   };
 }
 
 function sanitizeActiveRide(raw: unknown, reducedMotion: boolean): UiTransitActiveRide | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
+  if (!isRecord(raw)) return null;
+  const r = ownView(raw);
   const phase =
     typeof r.phase === 'string' && VALID_PHASES.has(r.phase)
       ? (r.phase as UiTransitRidePhase)
       : 'idle';
   if (phase === 'idle') return null;
-  const effectiveG =
-    typeof r.effectiveG === 'number' && Number.isFinite(r.effectiveG)
-      ? Math.max(0, r.effectiveG)
-      : 1;
+  const effectiveG = finiteNonNeg(r.effectiveG, 1);
   return {
     phase,
     fromName: typeof r.fromName === 'string' && r.fromName ? r.fromName : 'Origin',
@@ -256,22 +269,15 @@ function sanitizeActiveRide(raw: unknown, reducedMotion: boolean): UiTransitActi
     direction: r.direction === 'antispin' ? 'antispin' : 'spinward',
     progress:
       typeof r.progress === 'number' && Number.isFinite(r.progress) ? clamp(r.progress, 0, 1) : 0,
-    remainingS:
-      typeof r.remainingS === 'number' && Number.isFinite(r.remainingS)
-        ? Math.max(0, r.remainingS)
-        : 0,
+    remainingS: finiteNonNeg(r.remainingS, 0),
     totalDurationS:
       typeof r.totalDurationS === 'number' && Number.isFinite(r.totalDurationS)
         ? Math.max(1, r.totalDurationS)
         : 8,
-    speedKms:
-      typeof r.speedKms === 'number' && Number.isFinite(r.speedKms) ? Math.max(0, r.speedKms) : 0,
+    speedKms: finiteNonNeg(r.speedKms, 0),
     effectiveG,
     rimWeightless: Boolean(r.rimWeightless) || effectiveG <= 0.05,
-    shadowBandCount:
-      typeof r.shadowBandCount === 'number' && Number.isFinite(r.shadowBandCount)
-        ? Math.max(0, Math.round(r.shadowBandCount))
-        : 0,
+    shadowBandCount: finiteCount(r.shadowBandCount),
     shadowFlickerPhase:
       typeof r.shadowFlickerPhase === 'number' && Number.isFinite(r.shadowFlickerPhase)
         ? clamp(r.shadowFlickerPhase, 0, 1)
@@ -285,8 +291,8 @@ function sanitizeActiveRide(raw: unknown, reducedMotion: boolean): UiTransitActi
 
 /** Validate and normalize an incoming `TRANSIT_RIDE_EVENT` payload cleanly. */
 export function normalizeTransitRideDetail(raw: unknown): TransitRidePanelDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const d = raw as Record<string, unknown>;
+  if (!isRecord(raw)) return null;
+  const d = ownView(raw);
   const reducedMotion = Boolean(d.reducedMotion);
   const rawStations = Array.isArray(d.stations) ? d.stations : [];
   const stations: UiTransitStation[] = [];

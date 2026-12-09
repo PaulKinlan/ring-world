@@ -125,10 +125,30 @@ export function glyphLabel(value: UiCairnGlyph): string {
   return GLYPH_LABELS.get(value) ?? 'Compass';
 }
 
+/** True only for plain non-array objects (rejects `null`, primitives, and arrays). */
+function isRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+/** Reads `key` only when it is an own property (never inherited prototype keys). */
+function own(r: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(r, key) ? r[key] : undefined;
+}
+
+/** Finite number clamped to `[min, max]` with `-0` normalized to `0`; `fallback` otherwise. */
+function finiteClamp(raw: unknown, fallback: number, min: number, max: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  const clamped = Math.max(min, Math.min(max, raw));
+  return clamped === 0 ? 0 : clamped;
+}
+
 /** Validates that `raw` is strictly a closed-enum Tier 1 phrase (immune to prototype keys). */
 export function isValidUiCairnPhrase(raw: unknown): raw is UiCairnPhrase {
-  if (typeof raw !== 'object' || raw === null) return false;
-  const r = raw as Record<string, unknown>;
+  if (!isRecord(raw)) return false;
+  for (const key of ['direction', 'subject', 'distance', 'glyph']) {
+    if (!Object.hasOwn(raw, key)) return false;
+  }
+  const r = raw;
   return (
     typeof r.direction === 'string' &&
     DIRECTION_LABELS.has(r.direction as UiCairnDirection) &&
@@ -143,7 +163,8 @@ export function isValidUiCairnPhrase(raw: unknown): raw is UiCairnPhrase {
 
 /** Deterministic readable Tier 1 phrase label matching `@arcward/sim`'s `formatCairnPhrase`. */
 export function formatUiCairnPhrase(phrase: Readonly<UiCairnPhrase>): string {
-  return `${directionLabel(phrase.direction)} · ${subjectLabel(phrase.subject)} · ${distanceLabel(phrase.distance)} · [${glyphLabel(phrase.glyph)}]`;
+  const p = isValidUiCairnPhrase(phrase) ? phrase : DEFAULT_UI_CAIRN_PHRASE;
+  return `${directionLabel(p.direction)} · ${subjectLabel(p.subject)} · ${distanceLabel(p.distance)} · [${glyphLabel(p.glyph)}]`;
 }
 
 export interface UiCairnItem {
@@ -217,7 +238,7 @@ export type SignalCairnsActionDetail =
 
 /** Human-readable weathering state derived from deterministic `[0, 1]` patina. */
 export function formatPatinaState(patina: number): 'Fresh' | 'Settled' | 'Weathered' {
-  const clamped = Number.isFinite(patina) ? Math.min(1, Math.max(0, patina)) : 0;
+  const clamped = finiteClamp(patina, 0, 0, 1);
   if (clamped < 0.34) return 'Fresh';
   if (clamped < 0.75) return 'Settled';
   return 'Weathered';
@@ -228,7 +249,170 @@ export function formatPatinaState(patina: number): 'Fresh' | 'Settled' | 'Weathe
  * WCAG legibility (`[0.72, 1.0]` for beacons, `[0.68, 1.0]` for trail cairns).
  */
 export function markerOpacityForPatina(patina: number, kind: UiCairnKind): number {
-  const clamped = Number.isFinite(patina) ? Math.min(1, Math.max(0, patina)) : 0;
+  const clamped = finiteClamp(patina, 0, 0, 1);
   const floor = kind === 'beacon' ? 0.72 : 0.68;
   return Math.round((1 - (1 - floor) * clamped) * 100) / 100;
+}
+
+/** Default trail/beacon counters shown before the first `SIGNAL_CAIRNS_EVENT` with counts. */
+export const DEFAULT_SIGNAL_CAIRNS_COUNTS: Readonly<SignalCairnsCounts> = Object.freeze({
+  trail: 0,
+  maxTrail: 64,
+  beacon: 0,
+  maxBeacon: 16,
+});
+
+/** Integer-valued patina percentage in `[0, 100]` (never `NaN` or `-0`). */
+export function formatPatinaPercent(patina: number): number {
+  const pct = Math.round(finiteClamp(patina, 0, 0, 1) * 100);
+  return pct === 0 ? 0 : pct;
+}
+
+function normalizeRingPos(raw: unknown): RingPos | null {
+  if (!isRecord(raw)) return null;
+  const ts0 = own(raw, 'ts0');
+  const s = own(raw, 's');
+  const u = own(raw, 'u');
+  const h = own(raw, 'h');
+  if (
+    typeof ts0 !== 'number' ||
+    !Number.isFinite(ts0) ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h)
+  ) {
+    return null;
+  }
+  return {
+    ts0: ts0 === 0 ? 0 : ts0,
+    s: s === 0 ? 0 : s,
+    u: u === 0 ? 0 : u,
+    h: h === 0 ? 0 : h,
+  };
+}
+
+/**
+ * Validates one untrusted cairn item: rejects arrays/non-objects, items without an own
+ * non-empty `id`, or without a finite own `pos`; reads only own keys; falls back to the
+ * default phrase, clamps `patina` into `[0, 1]`, and normalizes `-0` everywhere.
+ * Non-finite `distanceM` stays `NaN` so the inspector renders `—`.
+ */
+export function normalizeUiCairnItem(raw: unknown): UiCairnItem | null {
+  if (!isRecord(raw)) return null;
+  const id = own(raw, 'id');
+  if (typeof id !== 'string' || !id) return null;
+  const pos = normalizeRingPos(own(raw, 'pos'));
+  if (!pos) return null;
+  const rawPhrase = own(raw, 'phrase');
+  const src = isValidUiCairnPhrase(rawPhrase) ? rawPhrase : DEFAULT_UI_CAIRN_PHRASE;
+  const phrase: UiCairnPhrase = {
+    direction: src.direction,
+    subject: src.subject,
+    distance: src.distance,
+    glyph: src.glyph,
+  };
+  const label = own(raw, 'label');
+  const distanceM = own(raw, 'distanceM');
+  const permalink = own(raw, 'permalink');
+  const author = own(raw, 'author');
+  return {
+    id,
+    kind: own(raw, 'kind') === 'beacon' ? 'beacon' : 'trail',
+    pos,
+    phrase,
+    label: typeof label === 'string' && label ? label : formatUiCairnPhrase(phrase),
+    patina: finiteClamp(own(raw, 'patina'), 0, 0, 1),
+    distanceM: finiteClamp(distanceM, Number.NaN, 0, Number.MAX_VALUE),
+    permalink: typeof permalink === 'string' ? permalink : '',
+    author: typeof author === 'string' ? author : '',
+  };
+}
+
+function normalizeCounts(raw: unknown): SignalCairnsCounts | undefined {
+  if (!isRecord(raw)) return undefined;
+  const d = DEFAULT_SIGNAL_CAIRNS_COUNTS;
+  const max = Number.MAX_SAFE_INTEGER;
+  return {
+    trail: finiteClamp(own(raw, 'trail'), d.trail, 0, max),
+    maxTrail: finiteClamp(own(raw, 'maxTrail'), d.maxTrail, 0, max),
+    beacon: finiteClamp(own(raw, 'beacon'), d.beacon, 0, max),
+    maxBeacon: finiteClamp(own(raw, 'maxBeacon'), d.maxBeacon, 0, max),
+  };
+}
+
+function normalizeStatusMessage(raw: unknown): SignalCairnsStatusMessage | null | undefined {
+  if (raw === null) return null;
+  if (!isRecord(raw)) return undefined;
+  const text = own(raw, 'text');
+  const nonce = own(raw, 'nonce');
+  const out: { kind: 'info' | 'error'; text: string; nonce?: number } = {
+    kind: own(raw, 'kind') === 'error' ? 'error' : 'info',
+    text: typeof text === 'string' ? text : '',
+  };
+  if (typeof nonce === 'number' && Number.isFinite(nonce)) out.nonce = nonce === 0 ? 0 : nonce;
+  return out;
+}
+
+function normalizeArrivalPreview(raw: unknown): SignalCairnsArrivalPreview | null | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) return null;
+  const label = own(raw, 'label');
+  return {
+    kind: own(raw, 'kind') === 'beacon' ? 'beacon' : 'trail',
+    label: typeof label === 'string' ? label : '',
+  };
+}
+
+/**
+ * Validates an untrusted `SIGNAL_CAIRNS_EVENT` detail. Returns `null` for arrays and
+ * non-objects. Optional keys that are absent or malformed stay `undefined` (meaning
+ * "keep the previous value"), matching the panel's incremental-update contract; only
+ * own keys are read, NaN/Infinity fall back to safe values and `-0` becomes `0`.
+ */
+export function normalizeSignalCairnsPanelDetail(raw: unknown): SignalCairnsPanelDetail | null {
+  if (!isRecord(raw)) return null;
+  const out: {
+    active: boolean;
+    openComposerNonce?: number;
+    cairns?: readonly UiCairnItem[];
+    counts?: SignalCairnsCounts;
+    statusMessage?: SignalCairnsStatusMessage | null;
+    arrivalPreview?: SignalCairnsArrivalPreview | null;
+    readView?: ((out: ViewState) => boolean) | null;
+  } = { active: own(raw, 'active') === true };
+
+  const nonce = own(raw, 'openComposerNonce');
+  if (typeof nonce === 'number' && Number.isFinite(nonce)) {
+    out.openComposerNonce = nonce === 0 ? 0 : nonce;
+  }
+
+  const rawCairns = own(raw, 'cairns');
+  if (Array.isArray(rawCairns)) {
+    const cairns: UiCairnItem[] = [];
+    for (const item of rawCairns) {
+      const clean = normalizeUiCairnItem(item);
+      if (clean) cairns.push(clean);
+    }
+    out.cairns = cairns;
+  }
+
+  const counts = normalizeCounts(own(raw, 'counts'));
+  if (counts) out.counts = counts;
+
+  const status = normalizeStatusMessage(own(raw, 'statusMessage'));
+  if (status !== undefined) out.statusMessage = status;
+
+  const arrival = normalizeArrivalPreview(own(raw, 'arrivalPreview'));
+  if (arrival !== undefined) out.arrivalPreview = arrival;
+
+  const readView = own(raw, 'readView');
+  if (readView === null) out.readView = null;
+  else if (typeof readView === 'function') {
+    out.readView = readView as (out: ViewState) => boolean;
+  }
+
+  return out;
 }

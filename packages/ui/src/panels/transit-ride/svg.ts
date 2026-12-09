@@ -28,8 +28,13 @@ export function renderTransitRouteSvg(
   rimTerminal: boolean,
 ): void {
   svg.replaceChildren();
-  const states: readonly UiTransitSegmentState[] =
-    segmentStates.length > 0 ? segmentStates : ['intact'];
+  const valid = Array.isArray(segmentStates)
+    ? segmentStates.filter(
+        (st): st is UiTransitSegmentState =>
+          st === 'intact' || st === 'degraded' || st === 'broken',
+      )
+    : [];
+  const states: readonly UiTransitSegmentState[] = valid.length > 0 ? valid : ['intact'];
   const n = states.length;
   const padX = 14;
   const spanW = 240 - padX * 2;

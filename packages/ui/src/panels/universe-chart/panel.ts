@@ -230,7 +230,26 @@ button.aw-uchart-jump:disabled {
     animation: none;
   }
 }
+.aw-ui button.aw-uchart-open:focus-visible,
+.aw-ui button.aw-uchart-close:focus-visible,
+.aw-ui button.aw-uchart-launch:focus-visible,
+.aw-ui button.aw-uchart-sys-btn:focus-visible,
+.aw-ui button.aw-uchart-jump:focus-visible {
+  outline: 2px solid #93e5ff;
+  outline-offset: 2px;
+}
 @media (forced-colors: active) {
+  .aw-ui button.aw-uchart-open:focus-visible,
+  .aw-ui button.aw-uchart-close:focus-visible,
+  .aw-ui button.aw-uchart-launch:focus-visible,
+  .aw-ui button.aw-uchart-sys-btn:focus-visible,
+  .aw-ui button.aw-uchart-jump:focus-visible {
+    outline: 2px solid Highlight;
+  }
+  .aw-ui button.aw-uchart-jump:disabled {
+    color: GrayText;
+    border-color: GrayText;
+  }
   dialog.aw-uchart-dialog {
     forced-color-adjust: auto;
     background: Canvas;
@@ -303,24 +322,40 @@ export function mountUniverseChartPanel(
   let liveEl: HTMLElement | null = null;
 
   function emitAction(detail: UniverseChartActionDetail): void {
-    doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail }));
+    if (destroyed) return;
+    try {
+      doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail }));
+    } catch {
+      // A throwing host listener must not break the chart.
+    }
   }
 
   function closeDialog(): void {
     if (!dialog) return;
-    if (dialog.open) {
-      if (typeof dialog.close === 'function') dialog.close();
-      else dialog.removeAttribute('open');
+    if (!dialog.open && !dialog.hasAttribute('open')) {
+      dialog.removeAttribute('aria-modal');
+      returnFocusEl = null;
+      return;
     }
+    if (typeof dialog.close === 'function' && dialog.open) {
+      try {
+        dialog.close();
+      } catch {
+        dialog.removeAttribute('open');
+      }
+    } else {
+      dialog.removeAttribute('open');
+    }
+    dialog.removeAttribute('aria-modal');
     const target = returnFocusEl;
     returnFocusEl = null;
-    if (target?.isConnected && typeof target.focus === 'function') {
+    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
       target.focus();
     }
   }
 
   function openDialog(): void {
-    if (!dialog) return;
+    if (destroyed || !dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
       if (opts?.exitPointerLock) opts.exitPointerLock();
@@ -328,20 +363,25 @@ export function mountUniverseChartPanel(
         doc.exitPointerLock();
       }
       opts?.releaseGameInput?.();
+      let modal = false;
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
+          modal = true;
         } catch {
           dialog.setAttribute('open', '');
         }
       } else {
         dialog.setAttribute('open', '');
       }
+      // Only claim modality when the browser really made the dialog modal.
+      if (modal) dialog.setAttribute('aria-modal', 'true');
+      else dialog.removeAttribute('aria-modal');
     }
   }
 
   function pickSelectedSystem(detail: UniverseChartPanelDetail): UniverseSystemEntry | null {
-    if (detail.systems.length === 0) return null;
+    if (!Array.isArray(detail.systems) || detail.systems.length === 0) return null;
     if (selectedSystemId) {
       const hit = detail.systems.find((s) => s.id === selectedSystemId);
       if (hit) return hit;
@@ -355,7 +395,7 @@ export function mountUniverseChartPanel(
   }
 
   function buildDom(): void {
-    if (built) return;
+    if (built || destroyed) return;
     built = true;
     injectStyle(doc);
 
@@ -369,14 +409,18 @@ export function mountUniverseChartPanel(
       },
       openSpan,
     ) as HTMLButtonElement;
-    openBtn.addEventListener('click', () => openDialog());
+    openBtn.addEventListener('click', () => {
+      if (!destroyed) openDialog();
+    });
 
     const closeBtn = h(
       'button',
       { type: 'button', class: 'aw-uchart-close', 'aria-label': 'Close universe chart' },
       'Close',
     ) as HTMLButtonElement;
-    closeBtn.addEventListener('click', () => closeDialog());
+    closeBtn.addEventListener('click', () => {
+      if (!destroyed) closeDialog();
+    });
 
     subEl = h('p', { class: 'aw-uchart-sub' }, 'Whole-ring spin reveal & Builders’ Gates');
 
@@ -393,7 +437,7 @@ export function mountUniverseChartPanel(
       'Launch Rim Port',
     ) as HTMLButtonElement;
     launchBtn.addEventListener('click', () => {
-      if (!lastDetail) return;
+      if (destroyed || !lastDetail) return;
       emitAction({
         action: lastDetail.mode === 'on-ring' ? 'launch-rim-port' : 'return-rim-port',
       });
@@ -405,7 +449,7 @@ export function mountUniverseChartPanel(
       'Board Gate Jump',
     ) as HTMLButtonElement;
     jumpBtn.addEventListener('click', () => {
-      if (!lastDetail) return;
+      if (destroyed || !lastDetail) return;
       const sel = pickSelectedSystem(lastDetail);
       if (!sel || sel.id === lastDetail.currentSystemId || !sel.discovered) return;
       const method =
@@ -493,6 +537,7 @@ export function mountUniverseChartPanel(
         ),
       ) as HTMLButtonElement;
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedSystemId = s.id;
         emitAction({ action: 'select-system', systemId: s.id });
         if (lastDetail) renderContents(lastDetail);
@@ -522,8 +567,12 @@ export function mountUniverseChartPanel(
     );
   }
 
-  function applySnapshot(detail: UniverseChartPanelDetail): void {
+  function applySnapshot(raw: UniverseChartPanelDetail): void {
     if (destroyed) return;
+    // Direct callers get the same validation as the document event (null, arrays,
+    // NaN/Infinity, prototype keys); normalizing a normalized detail is a no-op.
+    const detail = normalizeUniverseChartDetail(raw);
+    if (!detail) return;
     lastDetail = detail;
     if (!detail.active) {
       closeDialog();
@@ -564,13 +613,16 @@ export function mountUniverseChartPanel(
   }
 
   function onChartEvent(ev: Event): void {
-    const clean = normalizeUniverseChartDetail((ev as CustomEvent).detail);
-    if (!clean) return;
-    applySnapshot(clean);
+    if (destroyed || !ev || typeof ev !== 'object') return;
+    applySnapshot((ev as CustomEvent<UniverseChartPanelDetail>).detail);
   }
 
   doc.addEventListener(UNIVERSE_CHART_EVENT, onChartEvent);
-  doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_READY_EVENT));
+  try {
+    doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_READY_EVENT));
+  } catch {
+    // Best-effort replay request; a throwing host listener must not abort mount.
+  }
 
   return {
     applySnapshot,
@@ -584,6 +636,10 @@ export function mountUniverseChartPanel(
       closeDialog();
       host.replaceChildren();
       host.hidden = true;
+      built = false;
+      selectedSystemId = null;
+      lastDetail = null;
+      lastMsg = '';
       openBtn = null;
       openSpan = null;
       dialog = null;

@@ -207,4 +207,62 @@ describe('ui/panels/chord-arc Chromium (#331)', () => {
     expect(dormantPerCallMs).toBeLessThan(0.1);
     expect(activePerCallMs).toBeLessThan(1.5);
   });
+
+  it('validates direct applySnapshot input and tears down idempotently (batch 3 guards)', () => {
+    const actions: ChordDriveActionDetail[] = [];
+    const onAction = (ev: Event) => {
+      actions.push((ev as CustomEvent<ChordDriveActionDetail>).detail);
+    };
+    document.addEventListener(CHORD_DRIVE_ACTION_EVENT, onAction);
+    cleanups.push(() => document.removeEventListener(CHORD_DRIVE_ACTION_EVENT, onAction));
+
+    const host = document.createElement('section');
+    document.body.appendChild(host);
+    cleanups.push(() => host.remove());
+    const handle = mountChordArcPanel(host);
+
+    expect(() => handle.applySnapshot(null as never)).not.toThrow();
+    expect(() => handle.applySnapshot([{ active: true }] as never)).not.toThrow();
+    expect(() =>
+      document.dispatchEvent(new CustomEvent(CHORD_DRIVE_EVENT, { detail: [{ active: true }] })),
+    ).not.toThrow();
+    expect(host.hidden).toBe(true);
+    expect(host.childElementCount).toBe(0);
+
+    // Unnormalized direct input is sanitized: NaN never reaches the DOM or the SVG path.
+    handle.applySnapshot({
+      active: true,
+      phase: 'coast',
+      aboveAirSlab: true,
+      altitudeM: Number.NaN,
+      airSlabTopM: 30_000,
+      effectiveG: Number.NaN,
+      etaS: Number.POSITIVE_INFINITY,
+      progress: Number.NaN,
+      previewPoints: [
+        { x: 0, y: 0 },
+        { x: Number.NaN, y: 1 },
+        { x: 1, y: 0 },
+      ],
+    } as ChordDriveHudDetail);
+    expect(host.hidden).toBe(false);
+    expect(host.textContent).not.toContain('NaN');
+    expect(host.querySelector('path')?.getAttribute('d') ?? '').not.toContain('NaN');
+
+    const btn = host.querySelector('button.aw-ca-btn') as HTMLButtonElement;
+    handle.destroy();
+    expect(() => handle.destroy()).not.toThrow();
+    expect(host.hidden).toBe(true);
+    expect(host.childElementCount).toBe(0);
+    btn.click();
+    expect(actions).toHaveLength(0);
+    handle.applySnapshot({
+      active: true,
+      phase: 'standby',
+      aboveAirSlab: true,
+      altitudeM: 40_000,
+      airSlabTopM: 30_000,
+    });
+    expect(host.childElementCount).toBe(0);
+  });
 });

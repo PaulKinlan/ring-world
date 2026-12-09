@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatDistanceLy,
   formatStarRangeAu,
+  MAX_UNIVERSE_SYSTEMS,
   normalizeUniverseChartDetail,
   SYSTEM_SPACE_FLAG,
   UNIVERSE_CHART_ACTION_EVENT,
@@ -68,5 +69,98 @@ describe('ui/panels/universe-chart pure helpers (#1393)', () => {
     expect(clean?.systems).toHaveLength(2);
     expect(clean?.systems[1]?.xNorm).toBe(1);
     expect(clean?.systems[1]?.yNorm).toBe(0);
+  });
+
+  it('rejects arrays and inherited keys, dedupes and caps systems, folds -0, and avoids exponent text (batch 3 guards)', () => {
+    expect(normalizeUniverseChartDetail([])).toBeNull();
+    expect(normalizeUniverseChartDetail([{ active: true }])).toBeNull();
+
+    const polluted = Object.create({
+      active: true,
+      mode: 'system-space',
+      hasJumpDrive: true,
+      systems: [{ id: 'evil', discovered: true }],
+    }) as Record<string, unknown>;
+    expect(normalizeUniverseChartDetail(polluted)).toMatchObject({
+      active: false,
+      mode: 'on-ring',
+      hasJumpDrive: false,
+      systems: [],
+    });
+
+    const sysProto = Object.create({ id: 'proto-id', name: 'Proto' }) as Record<string, unknown>;
+    const mixed = normalizeUniverseChartDetail({
+      active: true,
+      speedKms: -0,
+      starRangeAu: 1e300,
+      systems: [
+        sysProto,
+        ['sys-array'],
+        { id: 'sys-a', xNorm: -0, yNorm: -0, distanceLy: -0 },
+        { id: 'sys-a', name: 'Duplicate' },
+        { id: 'sys-b', distanceLy: 1e300 },
+      ],
+      statusMessage: 'x'.repeat(2_000),
+    });
+    expect(mixed?.systems.map((s) => s.id)).toEqual(['sys-a', 'sys-b']);
+    expect(mixed?.systems[0]?.name).toBe('sys-a');
+    expect(Object.is(mixed?.systems[0]?.xNorm, -0)).toBe(false);
+    expect(Object.is(mixed?.systems[0]?.yNorm, -0)).toBe(false);
+    expect(Object.is(mixed?.systems[0]?.distanceLy, -0)).toBe(false);
+    expect(Object.is(mixed?.speedKms, -0)).toBe(false);
+    expect(formatStarRangeAu(mixed?.starRangeAu ?? 0)).not.toMatch(/e\+/);
+    expect(formatDistanceLy(mixed?.systems[1]?.distanceLy ?? 0)).not.toMatch(/e\+/);
+    expect(mixed?.statusMessage).toHaveLength(500);
+
+    const many = normalizeUniverseChartDetail({
+      active: true,
+      systems: Array.from({ length: 700 }, (_, i) => ({ id: `sys-${i}` })),
+    });
+    expect(many?.systems).toHaveLength(MAX_UNIVERSE_SYSTEMS);
+
+    // Valid finite input is unchanged, and normalizing twice is a no-op.
+    const valid = normalizeUniverseChartDetail({
+      active: true,
+      openDialog: true,
+      mode: 'system-space',
+      speedKms: 42.5,
+      starRangeAu: 1.04,
+      rimSpinKms: 7.2,
+      currentSystemId: 'sys-0',
+      currentSystemName: 'Amber Hollow',
+      hasJumpDrive: true,
+      gateNearby: false,
+      systems: [
+        {
+          id: 'sys-0',
+          name: 'Amber Hollow',
+          starClass: 'K1V',
+          ringClass: 'ringworld',
+          xNorm: 0.25,
+          yNorm: 0.75,
+          distanceLy: 0,
+          gateLinked: true,
+          discovered: true,
+          address: '/r/amber-hollow',
+        },
+      ],
+      statusMessage: 'Gate charged',
+    });
+    expect(valid).toMatchObject({
+      speedKms: 42.5,
+      starRangeAu: 1.04,
+      rimSpinKms: 7.2,
+      statusMessage: 'Gate charged',
+      systems: [{ id: 'sys-0', xNorm: 0.25, yNorm: 0.75, address: '/r/amber-hollow' }],
+    });
+    expect(normalizeUniverseChartDetail(valid)).toEqual(valid);
+  });
+
+  it('guards direct formatters against null and non-number input', () => {
+    expect(formatStarRangeAu(null as unknown as number)).toBe('0.00 AU');
+    expect(formatStarRangeAu('2' as unknown as number)).toBe('0.00 AU');
+    expect(formatDistanceLy(undefined as unknown as number)).toBe('Local System');
+    expect(formatDistanceLy(Number.NaN)).toBe('Local System');
+    expect(formatDistanceLy(4.24)).toBe('4.2 ly');
   });
 });

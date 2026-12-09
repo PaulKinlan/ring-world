@@ -1,6 +1,6 @@
 import { emptyViewState, type ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
 import { fakeApi, fakeState } from '../../testing.ts';
 import type { UiApi } from '../../types.ts';
@@ -355,7 +355,7 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
     }
   });
 
-  it('projects markers via standalone detail.readView, preserves opaque WCAG pill styling over .aw-ui button, and clears stale composer status (#1023)', () => {
+  it('projects markers via standalone detail.readView, preserves opaque WCAG pill styling over .aw-ui button, and clears stale composer status (#1023)', async () => {
     const artifactsPanel = discoverPanels().find((p) => p.id === 'artifacts');
     expect(artifactsPanel).toBeDefined();
     if (!artifactsPanel) return;
@@ -427,6 +427,29 @@ describe('ui/panels/artifacts (Chromium #194)', () => {
       const styleText = host.querySelector('style')?.textContent ?? '';
       expect(styleText).toContain('.aw-ui button.aw-artifact-marker[data-audible="true"]');
       expect(styleText).toContain('.aw-ui button.aw-artifact-kind-btn[aria-pressed="true"]');
+
+      // Closing natively removes aria-modal and clears returnFocusTo so later inactive updates do not steal focus.
+      const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-artifact-dialog');
+      expect(dialog?.open).toBe(true);
+      expect(dialog?.getAttribute('aria-modal')).toBe('true');
+      dialog?.close();
+      await vi.waitFor(
+        () => {
+          expect(dialog?.hasAttribute('aria-modal')).toBe(false);
+        },
+        { interval: 5 },
+      );
+      const extBtn = document.createElement('button');
+      extBtn.textContent = 'External';
+      root.append(extBtn);
+      extBtn.focus();
+      expect(document.activeElement).toBe(extBtn);
+      dispatchArtifacts({
+        active: false,
+        counts: { bottle: 0, maxBottle: 32, chime: 0, maxChime: 32 },
+        artifacts: [],
+      });
+      expect(document.activeElement).toBe(extBtn);
     } finally {
       ui.destroy();
     }

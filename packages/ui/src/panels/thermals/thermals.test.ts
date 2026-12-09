@@ -113,4 +113,96 @@ describe('ring-thermals variometer formatting & sanitization (#173)', () => {
       }),
     ).toBe('');
   });
+
+  it('rejects arrays and inherited keys, folds -0, and caps exponent-sized magnitudes (batch 3 guards)', () => {
+    expect(normalizeThermalDetail([])).toBeNull();
+    expect(normalizeThermalDetail([{ active: true, liftMps: 4 }])).toBeNull();
+
+    const polluted = Object.create({
+      active: true,
+      liftMps: 9,
+      source: 'spire',
+      gliding: true,
+    }) as Record<string, unknown>;
+    expect(normalizeThermalDetail(polluted)).toMatchObject({
+      active: false,
+      liftMps: 0,
+      source: 'none',
+      gliding: false,
+    });
+
+    const negZero = normalizeThermalDetail({
+      active: true,
+      liftMps: -0,
+      climbMps: -0,
+      intensity: -0,
+      airspeedMps: -0,
+      effectiveG: -0,
+      airDensity: -0,
+    });
+    for (const key of [
+      'liftMps',
+      'climbMps',
+      'intensity',
+      'airspeedMps',
+      'effectiveG',
+      'airDensity',
+    ] as const) {
+      expect(Object.is(negZero?.[key], -0), key).toBe(false);
+    }
+
+    const huge = normalizeThermalDetail({
+      active: true,
+      liftMps: 1,
+      gliding: true,
+      airspeedMps: 1e300,
+      effectiveG: 1e300,
+    });
+    expect(huge?.airspeedMps).toBe(1e9);
+    expect(formatAloftSubline(huge as NonNullable<typeof huge>)).not.toMatch(/e\+/);
+
+    // Valid finite input passes through unchanged.
+    expect(
+      normalizeThermalDetail({
+        active: true,
+        visible: false,
+        liftMps: -3.4,
+        climbMps: 2.5,
+        source: 'terminator',
+        terminatorPhase: 'dusk',
+        intensity: 0.6,
+        gliding: true,
+        airspeedMps: 22,
+        effectiveG: 0.98,
+        airDensity: 0.7,
+      }),
+    ).toEqual({
+      active: true,
+      visible: false,
+      liftMps: -3.4,
+      climbMps: 2.5,
+      source: 'terminator',
+      terminatorPhase: 'dusk',
+      intensity: 0.6,
+      gliding: true,
+      airspeedMps: 22,
+      effectiveG: 0.98,
+      airDensity: 0.7,
+    });
+  });
+
+  it('guards direct formatters against null and non-number input', () => {
+    expect(formatLiftReadout(null as unknown as number)).toEqual({
+      text: '0.0 m/s ·',
+      polarity: 'calm',
+      arrow: '·',
+      ratio: 0,
+    });
+    expect(formatLiftReadout('5' as unknown as number).polarity).toBe('calm');
+    expect(formatLiftReadout(-0.04).text).toBe('0.0 m/s ·');
+    expect(formatLiftReadout(-0.05).text).toBe('-0.1 m/s ↓');
+    expect(formatAloftSubline(null as never)).toBe('');
+    expect(formatAloftSubline(undefined as never)).toBe('');
+    expect(formatThermalSourceLabel(undefined as never)).toBe('Calm Air');
+  });
 });

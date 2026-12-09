@@ -352,10 +352,30 @@ button.aw-transit-repair:hover:not(:disabled) {
   background: #52202b;
   background-color: #52202b;
 }
+.aw-ui button.aw-transit-open:focus-visible,
+.aw-ui button.aw-transit-abort:focus-visible,
+.aw-ui button.aw-transit-close:focus-visible,
+.aw-ui button.aw-transit-tab:focus-visible,
+.aw-ui button.aw-transit-station-btn:focus-visible,
+.aw-ui button.aw-transit-board:focus-visible,
+.aw-ui button.aw-transit-repair:focus-visible,
+button.aw-transit-open:focus-visible,
+button.aw-transit-abort:focus-visible,
+button.aw-transit-close:focus-visible,
+button.aw-transit-tab:focus-visible,
+button.aw-transit-station-btn:focus-visible,
+button.aw-transit-board:focus-visible,
+button.aw-transit-repair:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-transit-progress-fill,
-  .aw-transit-flicker-pill {
+  .aw-transit-flicker-pill,
+  dialog.aw-transit-dialog,
+  dialog.aw-transit-dialog::backdrop {
     transition: none;
+    animation: none;
   }
 }
 @media (forced-colors: active) {
@@ -384,15 +404,48 @@ button.aw-transit-repair:hover:not(:disabled) {
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-transit-progress-track {
+    forced-color-adjust: auto;
+    background: Canvas;
+    border: 1px solid ButtonText;
+  }
+  .aw-transit-progress-fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .aw-transit-gbadge,
+  .aw-transit-flicker-pill {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-ui button.aw-transit-board:disabled,
+  .aw-ui button.aw-transit-repair:disabled {
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .aw-ui button.aw-transit-open:focus-visible,
+  .aw-ui button.aw-transit-abort:focus-visible,
+  .aw-ui button.aw-transit-close:focus-visible,
+  .aw-ui button.aw-transit-tab:focus-visible,
+  .aw-ui button.aw-transit-station-btn:focus-visible,
+  .aw-ui button.aw-transit-board:focus-visible,
+  .aw-ui button.aw-transit-repair:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
 
 function injectStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+  const parent = doc.head ?? doc.documentElement;
+  if (!parent) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  (doc.head ?? doc.documentElement).appendChild(style);
+  parent.appendChild(style);
 }
 
 export interface TransitRidePanelHandle extends PanelInstance {
@@ -412,7 +465,7 @@ export function mountTransitRidePanel(
   host: HTMLElement,
   opts?: TransitRideMountOptions,
 ): TransitRidePanelHandle {
-  const doc = host.ownerDocument;
+  const doc = host.ownerDocument ?? document;
   host.hidden = true;
   host.replaceChildren();
 
@@ -445,27 +498,41 @@ export function mountTransitRidePanel(
   const tabBtns = new Map<StationFilter, HTMLButtonElement>();
 
   function emitAction(detail: TransitRideActionDetail): void {
+    if (destroyed) return;
     doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_ACTION_EVENT, { detail }));
   }
 
   function closeDialog(): void {
     if (!dialog) return;
-    if (dialog.open) {
-      if (typeof dialog.close === 'function') dialog.close();
-      else dialog.removeAttribute('open');
-      emitAction({ action: 'close-selector' });
+    if (!dialog.open && !dialog.hasAttribute('open')) {
+      dialog.removeAttribute('aria-modal');
+      returnFocusEl = null;
+      return;
     }
+    if (dialog.open && typeof dialog.close === 'function') {
+      try {
+        dialog.close();
+      } catch {
+        dialog.removeAttribute('open');
+      }
+    } else {
+      dialog.removeAttribute('open');
+    }
+    emitAction({ action: 'close-selector' });
+    dialog.removeAttribute('aria-modal');
     const target = returnFocusEl;
     returnFocusEl = null;
-    if (target?.isConnected && typeof target.focus === 'function') {
+    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
       target.focus();
     }
   }
 
   function openDialog(): void {
-    if (!dialog) return;
+    if (destroyed || !dialog) return;
     if (!dialog.open) {
-      returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
+      const ae = doc.activeElement;
+      returnFocusEl =
+        ae && typeof (ae as HTMLElement).focus === 'function' ? (ae as HTMLElement) : openBtn;
       if (opts?.exitPointerLock) opts.exitPointerLock();
       else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
         doc.exitPointerLock();
@@ -474,10 +541,14 @@ export function mountTransitRidePanel(
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
+          // Only a real top-layer modal is announced as modal (#5137).
+          dialog.setAttribute('aria-modal', 'true');
         } catch {
+          dialog.removeAttribute('aria-modal');
           dialog.setAttribute('open', '');
         }
       } else {
+        dialog.removeAttribute('aria-modal');
         dialog.setAttribute('open', '');
       }
       emitAction({ action: 'open-selector' });
@@ -524,7 +595,9 @@ export function mountTransitRidePanel(
       },
       openSpan,
     ) as HTMLButtonElement;
-    openBtn.addEventListener('click', () => openDialog());
+    openBtn.addEventListener('click', () => {
+      if (!destroyed) openDialog();
+    });
 
     ridePhaseEl = h('span', { class: 'aw-transit-ride-phase' }, 'Tube Cruise');
     rideGEl = h('span', { class: 'aw-transit-gbadge', 'data-weightless': 'false' }, '1.00 g');
@@ -555,7 +628,9 @@ export function mountTransitRidePanel(
       },
       'Abort Ride',
     ) as HTMLButtonElement;
-    abortBtn.addEventListener('click', () => emitAction({ action: 'abort-ride' }));
+    abortBtn.addEventListener('click', () => {
+      if (!destroyed) emitAction({ action: 'abort-ride' });
+    });
     const rideStationsBtn = h(
       'button',
       {
@@ -565,7 +640,9 @@ export function mountTransitRidePanel(
       },
       'Stations',
     ) as HTMLButtonElement;
-    rideStationsBtn.addEventListener('click', () => openDialog());
+    rideStationsBtn.addEventListener('click', () => {
+      if (!destroyed) openDialog();
+    });
     rideCard = h(
       'div',
       { class: 'aw-transit-ride-card', hidden: true },
@@ -581,7 +658,9 @@ export function mountTransitRidePanel(
       { type: 'button', class: 'aw-transit-close', 'aria-label': 'Close transit selector' },
       'Close',
     ) as HTMLButtonElement;
-    closeBtn.addEventListener('click', () => closeDialog());
+    closeBtn.addEventListener('click', () => {
+      if (!destroyed) closeDialog();
+    });
 
     const titleEl = h('h2', { class: 'aw-transit-dialog-title' }, 'Transit Network');
     subtitleEl = h('p', { class: 'aw-transit-subtitle' }, 'Under-floor tubes & rim terminals');
@@ -608,6 +687,7 @@ export function mountTransitRidePanel(
         label,
       ) as HTMLButtonElement;
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         filter = id;
         for (const [key, b] of tabBtns) {
           setAttr(b, 'aria-pressed', key === filter ? 'true' : 'false');
@@ -636,7 +716,7 @@ export function mountTransitRidePanel(
       'Board Transit',
     ) as HTMLButtonElement;
     boardBtn.addEventListener('click', () => {
-      if (!lastDetail) return;
+      if (destroyed || !lastDetail) return;
       const target = findSelectedStation(lastDetail);
       if (!target?.unlocked || target.brokenHops > 0) return;
       emitAction({
@@ -653,7 +733,7 @@ export function mountTransitRidePanel(
       'Repair Broken Segment',
     ) as HTMLButtonElement;
     repairBtn.addEventListener('click', () => {
-      if (!lastDetail) return;
+      if (destroyed || !lastDetail) return;
       const target = findSelectedStation(lastDetail);
       if (!target) return;
       emitAction({
@@ -682,7 +762,7 @@ export function mountTransitRidePanel(
     dialog.appendChild(h('div', { class: 'aw-transit-layout' }, stationListEl, previewPane));
     dialog.addEventListener('cancel', (ev) => {
       ev.preventDefault();
-      closeDialog();
+      if (!destroyed) closeDialog();
     });
 
     host.appendChild(openBtn);
@@ -703,7 +783,8 @@ export function mountTransitRidePanel(
     }
     openBtn.hidden = true;
     rideCard.hidden = false;
-    const pct = Math.round(ride.progress * 100);
+    const rawPct = Math.round(ride.progress * 100);
+    const pct = Number.isFinite(rawPct) && rawPct > 0 ? Math.min(100, rawPct) : 0;
     const dirArrow = ride.direction === 'spinward' ? 'Spinward →' : '← Anti-Spinward';
     setText(ridePhaseEl, UI_TRANSIT_PHASE_LABELS[ride.phase]);
     if (rideGEl) {
@@ -774,6 +855,7 @@ export function mountTransitRidePanel(
         ),
       ) as HTMLButtonElement;
       btn.addEventListener('click', () => {
+        if (destroyed) return;
         selectedStationId = s.id;
         emitAction({ action: 'select-station', stationId: s.id });
         if (lastDetail) renderStationsAndPreview(lastDetail);
@@ -839,8 +921,10 @@ export function mountTransitRidePanel(
     repairBtn.hidden = !(selected.unlocked && brokenCount > 0);
   }
 
-  function applySnapshot(detail: TransitRidePanelDetail): void {
+  function applySnapshot(rawDetail: TransitRidePanelDetail): void {
     if (destroyed) return;
+    const detail = normalizeTransitRideDetail(rawDetail);
+    if (!detail) return;
     lastDetail = detail;
     if (!detail.active) {
       closeDialog();
@@ -874,6 +958,7 @@ export function mountTransitRidePanel(
   }
 
   function onTransitEvent(ev: Event): void {
+    if (destroyed || !ev || typeof ev !== 'object') return;
     const clean = normalizeTransitRideDetail((ev as CustomEvent).detail);
     if (!clean) return;
     applySnapshot(clean);
@@ -889,9 +974,22 @@ export function mountTransitRidePanel(
     },
     destroy() {
       if (destroyed) return;
+      const wasOpen = Boolean(dialog?.open || dialog?.hasAttribute('open'));
       destroyed = true;
+      built = false;
+      lastDetail = null;
+      lastAnnouncedKey = '';
+      selectedStationId = null;
       doc.removeEventListener(TRANSIT_RIDE_EVENT, onTransitEvent);
       closeDialog();
+      // Still tell the runtime the selector closed (emitAction is muted once destroyed).
+      if (wasOpen) {
+        doc.dispatchEvent(
+          new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
+            detail: { action: 'close-selector' },
+          }),
+        );
+      }
       host.replaceChildren();
       host.hidden = true;
       openBtn = null;

@@ -9,8 +9,11 @@ import {
   ECHO_STONES_READY_EVENT,
   formatEchoMotif,
   formatEchoPatinaState,
+  formatUiCairnPhrase,
   isValidUiEchoCadence,
   isValidUiEchoTimbre,
+  normalizeEchoStonesPanelDetail,
+  normalizeUiEchoStoneItem,
   timbreLabel,
   UI_ECHO_CADENCES,
   UI_ECHO_TIMBRES,
@@ -70,5 +73,154 @@ describe('ui/panels/echo-stones types', () => {
     expect(formatEchoPatinaState(0.5)).toBe('Settled');
     expect(formatEchoPatinaState(0.9)).toBe('Weathered');
     expect(formatEchoPatinaState(Number.NaN)).toBe('Fresh');
+  });
+
+  it('passes valid finite echo-stones payloads through unchanged', () => {
+    const stone = {
+      id: 'echo-1',
+      pos: { ts0: 3, s: 12.5, u: -4, h: 2 },
+      timbre: 'brass',
+      cadence: 'wonder',
+      phrase: { direction: 'spinward', subject: 'water', distance: '40m', glyph: 'wave' },
+      label: 'Spinward · Fresh water · 40 m · [Wave]',
+      patina: 0.4,
+      distanceM: 18,
+      direction: 'left',
+      author: 'local',
+    } as const;
+    expect(normalizeUiEchoStoneItem(stone)).toEqual(stone);
+    const playback = {
+      stoneId: 'echo-1',
+      active: true,
+      progress: 0.5,
+      timbre: 'brass',
+      cadence: 'wonder',
+      label: 'Spinward',
+      direction: 'right',
+      patina: 0.2,
+    } as const;
+    const readView = () => true;
+    const detail = normalizeEchoStonesPanelDetail({
+      active: true,
+      openComposerNonce: 3,
+      stones: [stone],
+      nearest: stone,
+      totalCount: 4,
+      maxCount: 24,
+      playbackPolicy: 'auto',
+      playback,
+      statusMessage: { kind: 'info', text: 'Placed', nonce: 7 },
+      readView,
+    });
+    expect(detail).toEqual({
+      active: true,
+      openComposerNonce: 3,
+      stones: [stone],
+      nearest: stone,
+      totalCount: 4,
+      maxCount: 24,
+      playbackPolicy: 'auto',
+      playback,
+      statusMessage: { kind: 'info', text: 'Placed', nonce: 7 },
+      readView,
+    });
+    // Partial snapshots keep optional keys absent so the panel retains prior state.
+    expect(normalizeEchoStonesPanelDetail({ active: true })).toEqual({ active: true });
+    expect(
+      normalizeEchoStonesPanelDetail({ active: false, nearest: null, playback: null }),
+    ).toEqual({ active: false, nearest: null, playback: null });
+  });
+
+  it('rejects arrays, prototype keys, NaN/Infinity, and -0 in echo-stones payloads and formatters', () => {
+    expect(normalizeEchoStonesPanelDetail(null)).toBeNull();
+    expect(normalizeEchoStonesPanelDetail(undefined)).toBeNull();
+    expect(normalizeEchoStonesPanelDetail([])).toBeNull();
+    expect(normalizeEchoStonesPanelDetail('active')).toBeNull();
+    expect(normalizeEchoStonesPanelDetail(Object.create({ active: true }))).toEqual({
+      active: false,
+    });
+    expect(normalizeUiEchoStoneItem([])).toBeNull();
+    expect(normalizeUiEchoStoneItem({ id: 'x', pos: [] })).toBeNull();
+    expect(
+      normalizeUiEchoStoneItem({ id: 'x', pos: { ts0: 0, s: Number.NaN, u: 0, h: 0 } }),
+    ).toBeNull();
+    expect(
+      normalizeUiEchoStoneItem(Object.create({ id: 'x', pos: { ts0: 0, s: 0, u: 0, h: 0 } })),
+    ).toBeNull();
+
+    const weird = normalizeEchoStonesPanelDetail({
+      active: true,
+      openComposerNonce: Number.NaN,
+      totalCount: Number.POSITIVE_INFINITY,
+      maxCount: -0,
+      playbackPolicy: '__proto__',
+      stones: [
+        [],
+        null,
+        { id: '', pos: { ts0: 0, s: 0, u: 0, h: 0 } },
+        {
+          id: 'w',
+          pos: { ts0: -0, s: 1, u: 2, h: 3 },
+          timbre: 'toString',
+          cadence: '__proto__',
+          phrase: { direction: 'constructor', subject: 'water', distance: '40m', glyph: 'wave' },
+          label: 42,
+          patina: Number.NaN,
+          distanceM: -0,
+          direction: 'hasOwnProperty',
+          author: {},
+        },
+      ],
+      nearest: { id: 'n', pos: { ts0: 0, s: 0, u: 0, h: 0 }, distanceM: Number.POSITIVE_INFINITY },
+      playback: {
+        stoneId: 7,
+        active: 'yes',
+        progress: Number.NaN,
+        timbre: 'constructor',
+        cadence: 'valueOf',
+        label: null,
+        direction: 'up',
+        patina: Number.NEGATIVE_INFINITY,
+      },
+      statusMessage: { kind: '__proto__', text: 'x' },
+      readView: 'not-a-function',
+    });
+    expect(weird).not.toBeNull();
+    expect(weird?.openComposerNonce).toBeUndefined();
+    expect(weird?.totalCount).toBeUndefined();
+    expect(Object.is(weird?.maxCount, 0)).toBe(true);
+    expect(weird?.playbackPolicy).toBeUndefined();
+    expect(weird?.statusMessage).toBeUndefined();
+    expect(weird?.readView).toBeUndefined();
+    expect(weird?.stones).toHaveLength(1);
+    const w = weird?.stones?.[0];
+    expect(w?.timbre).toBe(DEFAULT_UI_ECHO_TIMBRE);
+    expect(w?.cadence).toBe(DEFAULT_UI_ECHO_CADENCE);
+    expect(w?.phrase.direction).toBe('here');
+    expect(w?.label).toBe(w ? formatUiCairnPhrase(w.phrase) : '');
+    expect(w?.patina).toBe(0);
+    expect(Object.is(w?.distanceM, 0)).toBe(true);
+    expect(Object.is(w?.pos.ts0, 0)).toBe(true);
+    expect(w?.direction).toBe('center');
+    expect(w?.author).toBe('');
+    expect(Number.isNaN(weird?.nearest?.distanceM)).toBe(true);
+    expect(weird?.playback).toEqual({
+      stoneId: null,
+      active: false,
+      progress: 0,
+      timbre: null,
+      cadence: null,
+      label: '',
+      direction: 'center',
+      patina: 0,
+    });
+
+    // Direct formatters survive null / NaN / prototype keys without rendering "NaN" or "-0".
+    expect(formatEchoPatinaState(null as unknown as number)).toBe('Fresh');
+    expect(formatEchoPatinaState(-0)).toBe('Fresh');
+    expect(formatEchoMotif(null as never, undefined as never)).toBe('Crystal · Beacon');
+    expect(formatEchoMotif('toString' as never, '__proto__' as never)).toBe('Crystal · Beacon');
+    expect(timbreLabel('constructor' as never)).toBe('Crystal');
+    expect(cadenceLabel(null as never)).toBe('Beacon');
   });
 });

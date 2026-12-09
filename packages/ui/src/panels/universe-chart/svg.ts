@@ -5,6 +5,11 @@ import type { UniverseSystemEntry } from './types.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+function unitOrHalf(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 0.5;
+  return Math.max(0, Math.min(1, v));
+}
+
 export function renderUniverseChartSvg(
   doc: Document,
   svg: SVGSVGElement,
@@ -12,18 +17,21 @@ export function renderUniverseChartSvg(
   currentSystemId: string,
   selectedSystemId: string | null,
 ): void {
+  if (!svg || typeof svg.replaceChildren !== 'function') return;
   svg.replaceChildren();
+  if (!doc || !Array.isArray(systems)) return;
   const w = 260;
   const h = 150;
   const pad = 18;
   const spanW = w - pad * 2;
   const spanH = h - pad * 2;
 
-  const coords = systems.map((s) => ({
-    s,
-    x: pad + s.xNorm * spanW,
-    y: pad + s.yNorm * spanH,
-  }));
+  const coords: { s: UniverseSystemEntry; x: number; y: number }[] = [];
+  for (const s of systems) {
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string') continue;
+    // Direct callers may pass unnormalized entries: never write "NaN" into SVG attributes.
+    coords.push({ s, x: pad + unitOrHalf(s.xNorm) * spanW, y: pad + unitOrHalf(s.yNorm) * spanH });
+  }
 
   const current = coords.find((c) => c.s.id === currentSystemId) ?? coords[0];
 

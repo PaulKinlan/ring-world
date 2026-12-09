@@ -85,18 +85,24 @@ export function isValidUiChimeMaterial(raw: unknown): raw is UiChimeMaterial {
 }
 
 export function formatUiChimeLabel(scale: UiChimeScale, material: UiChimeMaterial): string {
-  return `${CHIME_SCALE_LABELS[scale]} · ${CHIME_MATERIAL_LABELS[material]} Chime`;
+  // Validate against the closed sets first so prototype keys (`toString`) never index the tables.
+  const safeScale: UiChimeScale = isValidUiChimeScale(scale) ? scale : 'pentatonic';
+  const safeMaterial: UiChimeMaterial = isValidUiChimeMaterial(material) ? material : 'brass';
+  return `${CHIME_SCALE_LABELS[safeScale]} · ${CHIME_MATERIAL_LABELS[safeMaterial]} Chime`;
 }
 
 export function formatBottleTravel(traveledM: number): string {
-  if (!Number.isFinite(traveledM) || traveledM <= 0) return '0 m drifted';
+  if (typeof traveledM !== 'number' || !Number.isFinite(traveledM) || traveledM <= 0) {
+    return '0 m drifted';
+  }
   if (traveledM >= 1_000) return `${(traveledM / 1_000).toFixed(2)} km drifted`;
   return `${Math.round(traveledM)} m drifted`;
 }
 
 /** Weathered marker opacity clamped safely above WCAG legibility floors. */
 export function artifactMarkerOpacityForPatina(patina: number, kind: UiArtifactKind): number {
-  const safe = Number.isFinite(patina) ? Math.min(1, Math.max(0, patina)) : 0;
+  const safe =
+    typeof patina === 'number' && Number.isFinite(patina) ? Math.min(1, Math.max(0, patina)) : 0;
   const floor = kind === 'chime' ? 0.72 : 0.68;
   return Number((1 - safe * (1 - floor)).toFixed(3));
 }
@@ -159,3 +165,163 @@ export type PhysicalArtifactsActionDetail =
   | { readonly type: 'copy-permalink'; readonly id: string }
   | { readonly type: 'track-waypoint'; readonly id: string }
   | { readonly type: 'dismiss-arrival' };
+
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw);
+}
+
+/** Reads only own keys so inherited prototype keys (`__proto__`, `toString`) never leak in. */
+function own(src: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(src, key) ? src[key] : undefined;
+}
+
+function noNegZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function finiteNonNeg(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  return noNegZero(Math.max(0, raw));
+}
+
+function isArtifactKind(raw: unknown): raw is UiArtifactKind {
+  return raw === 'bottle' || raw === 'chime';
+}
+
+function normalizeRingPos(raw: unknown): RingPos | null {
+  if (!isPlainRecord(raw)) return null;
+  const out = { ts0: 0, s: 0, u: 0, h: 0 };
+  for (const key of ['ts0', 's', 'u', 'h'] as const) {
+    const v = own(raw, key);
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+    out[key] = noNegZero(v);
+  }
+  return out;
+}
+
+/**
+ * Sanitizes one projected artifact. Returns `null` for arrays, missing ids, unknown kinds or
+ * non-finite positions. A non-finite `distanceM` becomes `NaN`, which the inspector renders as "—".
+ */
+export function normalizeUiArtifactItem(raw: unknown): UiArtifactItem | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = own(raw, 'id');
+  if (typeof id !== 'string' || !id) return null;
+  const kind = own(raw, 'kind');
+  if (!isArtifactKind(kind)) return null;
+  const pos = normalizeRingPos(own(raw, 'pos'));
+  if (!pos) return null;
+  const label = own(raw, 'label');
+  const author = own(raw, 'author');
+  const patina = finiteNonNeg(own(raw, 'patina'));
+  const item: { -readonly [K in keyof UiArtifactItem]: UiArtifactItem[K] } = {
+    id,
+    kind,
+    pos,
+    label: typeof label === 'string' ? label : kind === 'bottle' ? 'River Bottle' : 'Wind Chime',
+    distanceM: finiteNonNeg(own(raw, 'distanceM')) ?? Number.NaN,
+    patina: patina === undefined ? 0 : Math.min(1, patina),
+    author: typeof author === 'string' ? author : '',
+  };
+  const stateLabel = own(raw, 'stateLabel');
+  if (typeof stateLabel === 'string') item.stateLabel = stateLabel;
+  const originLabel = own(raw, 'originLabel');
+  if (typeof originLabel === 'string') item.originLabel = originLabel;
+  const traveledM = finiteNonNeg(own(raw, 'traveledM'));
+  if (traveledM !== undefined) item.traveledM = traveledM;
+  const bottleState = own(raw, 'bottleState');
+  if (bottleState === 'drifting' || bottleState === 'beached') item.bottleState = bottleState;
+  const audible = own(raw, 'audible');
+  if (typeof audible === 'boolean') item.audible = audible;
+  const waypointActive = own(raw, 'waypointActive');
+  if (typeof waypointActive === 'boolean') item.waypointActive = waypointActive;
+  return item;
+}
+
+const COUNT_FALLBACKS: PhysicalArtifactsCounts = {
+  bottle: 0,
+  maxBottle: 32,
+  chime: 0,
+  maxChime: 32,
+};
+
+function normalizeCounts(raw: unknown): PhysicalArtifactsCounts | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  return {
+    bottle: finiteNonNeg(own(raw, 'bottle')) ?? COUNT_FALLBACKS.bottle,
+    maxBottle: finiteNonNeg(own(raw, 'maxBottle')) ?? COUNT_FALLBACKS.maxBottle,
+    chime: finiteNonNeg(own(raw, 'chime')) ?? COUNT_FALLBACKS.chime,
+    maxChime: finiteNonNeg(own(raw, 'maxChime')) ?? COUNT_FALLBACKS.maxChime,
+  };
+}
+
+function normalizeArrival(raw: unknown): PhysicalArtifactsArrivalPreview | null {
+  if (!isPlainRecord(raw)) return null;
+  const kind = own(raw, 'kind');
+  const label = own(raw, 'label');
+  if (!isArtifactKind(kind) || typeof label !== 'string') return null;
+  return { kind, label };
+}
+
+function normalizeStatus(raw: unknown): PhysicalArtifactsStatus | null | undefined {
+  if (raw === null) return null;
+  if (!isPlainRecord(raw)) return undefined;
+  const nonce = own(raw, 'nonce');
+  const kind = own(raw, 'kind');
+  const text = own(raw, 'text');
+  if (typeof nonce !== 'number' || !Number.isFinite(nonce)) return undefined;
+  if ((kind !== 'info' && kind !== 'error') || typeof text !== 'string') return undefined;
+  return { nonce: noNegZero(nonce), kind, text };
+}
+
+/**
+ * Sanitizes an untrusted `PHYSICAL_ARTIFACTS_EVENT` detail. Returns `null` for non-objects and
+ * arrays. Optional fields stay absent when missing or malformed, so the panel keeps its previous
+ * value exactly as for a partial snapshot. Valid finite input passes through unchanged.
+ */
+export function normalizePhysicalArtifactsPanelDetail(
+  raw: unknown,
+): PhysicalArtifactsPanelDetail | null {
+  if (!isPlainRecord(raw)) return null;
+  const out: {
+    -readonly [K in keyof PhysicalArtifactsPanelDetail]: PhysicalArtifactsPanelDetail[K];
+  } = { active: own(raw, 'active') === true };
+
+  const artifactsRaw = own(raw, 'artifacts');
+  if (Array.isArray(artifactsRaw)) {
+    const items: UiArtifactItem[] = [];
+    for (const entry of artifactsRaw) {
+      const clean = normalizeUiArtifactItem(entry);
+      if (clean) items.push(clean);
+    }
+    out.artifacts = items;
+  }
+
+  const counts = normalizeCounts(own(raw, 'counts'));
+  if (counts) out.counts = counts;
+
+  const arrivalRaw = own(raw, 'arrivalPreview');
+  if (arrivalRaw !== undefined) out.arrivalPreview = normalizeArrival(arrivalRaw);
+
+  const openNonce = own(raw, 'openComposerNonce');
+  if (typeof openNonce === 'number' && Number.isFinite(openNonce)) {
+    out.openComposerNonce = noNegZero(openNonce);
+  }
+
+  const status = normalizeStatus(own(raw, 'status'));
+  if (status !== undefined) out.status = status;
+
+  const audibleChimeId = own(raw, 'audibleChimeId');
+  if (audibleChimeId === null || typeof audibleChimeId === 'string') {
+    out.audibleChimeId = audibleChimeId;
+  }
+
+  const muted = own(raw, 'muted');
+  if (typeof muted === 'boolean') out.muted = muted;
+
+  const readView = own(raw, 'readView');
+  if (readView === null) out.readView = null;
+  else if (typeof readView === 'function') out.readView = readView as (out: ViewState) => boolean;
+
+  return out;
+}

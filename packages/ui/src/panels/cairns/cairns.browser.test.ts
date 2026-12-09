@@ -272,6 +272,7 @@ describe('ui/panels/cairns (Chromium)', () => {
       expect(dialog).not.toBeNull();
       if (!dialog) return;
       expect(dialog.open).toBe(true);
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
       expect(exitLockCount.count).toBe(1);
       expect(releaseInputCount.count).toBe(1);
 
@@ -331,6 +332,7 @@ describe('ui/panels/cairns (Chromium)', () => {
       // Cancel event (Escape) closes modal and restores focus to opener
       dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
       expect(dialog.open).toBe(false);
+      expect(dialog.hasAttribute('aria-modal')).toBe(false);
       expect(document.activeElement).toBe(openBtn);
     } finally {
       document.removeEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction);
