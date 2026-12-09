@@ -46,8 +46,14 @@ export function encodeVolumeChunk(
   if (!Number.isInteger(ch) || ch < INT32_MIN || ch > INT32_MAX) {
     throw new RangeError(`volume chunk: invalid chunk h index ${ch}`);
   }
+  if (!(sdf instanceof Int8Array)) {
+    throw new RangeError('volume chunk: sdf must be an Int8Array');
+  }
   if (sdf.length !== VOLUME_CHUNK_CELL_COUNT) {
     throw new RangeError(`volume chunk sdf length ${sdf.length} !== ${VOLUME_CHUNK_CELL_COUNT}`);
+  }
+  if (material !== null && !(material instanceof Uint8Array)) {
+    throw new RangeError('volume chunk: material must be null or Uint8Array');
   }
   if (material !== null && material.length !== VOLUME_CHUNK_CELL_COUNT) {
     throw new RangeError(
@@ -61,8 +67,8 @@ export function encodeVolumeChunk(
   view.setUint8(1, hasMat ? VOLUME_CHUNK_FLAG_MATERIAL : 0);
   view.setUint16(2, 0, true);
   view.setUint32(4, 0, true);
-  view.setFloat64(8, cs, true);
-  view.setInt32(16, cu, true);
+  view.setFloat64(8, cs === 0 ? 0 : cs, true);
+  view.setInt32(16, cu === 0 ? 0 : cu, true);
   view.setInt32(20, ch, true);
   new Int8Array(buf, VOLUME_CHUNK_HEADER_BYTES, VOLUME_CHUNK_CELL_COUNT).set(sdf);
   if (material) {

@@ -46,6 +46,9 @@ const nScratch: [number, number, number] = [0, 0, 1];
 
 function isFinitePos(pos: RingPos): boolean {
   return (
+    !!pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -509,20 +512,24 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
               }
             }
             if (!hasMalformedSentinels) {
-              return volRt.exports.scanColumnSurface(
-                baseH,
-                foundH,
-                topH,
-                botH,
-                g00,
-                g10,
-                g01,
-                g11,
-                fs,
-                fu,
-                minVh,
-                lenH,
-              );
+              try {
+                return volRt.exports.scanColumnSurface(
+                  baseH,
+                  foundH,
+                  topH,
+                  botH,
+                  g00,
+                  g10,
+                  g01,
+                  g11,
+                  fs,
+                  fu,
+                  minVh,
+                  lenH,
+                );
+              } catch {
+                // Fall through cleanly to TS surface scan if WASM traps.
+              }
             }
           }
         }

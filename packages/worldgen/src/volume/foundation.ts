@@ -73,6 +73,20 @@ export function baseFoundationHeightAt(
   groundH: number,
   rawSurfaceMat?: MaterialId,
 ): number {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.materialIds ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(groundH)
+  ) {
+    return Number.isFinite(groundH) ? groundH : 0;
+  }
   const wasmF = evalBaseFoundationWasm(ctx, ts0, s, u, groundH, rawSurfaceMat);
   if (wasmF !== null) return wasmF;
 
@@ -118,6 +132,19 @@ export function baseFoundationHeightAt(
  * `(ts0, s, u)`. Guaranteed `<= heightAt(ctx, ts0, s, u)` and periodic across `ts0 = 0`.
  */
 export function foundationHeightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.materialIds ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u)
+  ) {
+    return 0;
+  }
   const groundH = evalHeightFast(ctx, ts0, s, u);
   return baseFoundationHeightAt(ctx, ts0, s, u, groundH);
 }
@@ -147,7 +174,14 @@ export function subsurfaceMaterialAt(
   foundationH?: number,
   surfaceMat?: MaterialId,
 ): MaterialId {
-  const g = groundH ?? evalHeightFast(ctx, ts0, s, u);
+  if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx) || !ctx.materialIds) {
+    return 0 as MaterialId;
+  }
+  if (!Number.isFinite(ts0) || !Number.isFinite(s) || !Number.isFinite(u) || !Number.isFinite(h)) {
+    return ctx.materialIds.rock;
+  }
+  const g =
+    groundH !== undefined && Number.isFinite(groundH) ? groundH : evalHeightFast(ctx, ts0, s, u);
   // Since `baseFoundationHeightAt` is always <= `g`, and <= `g - FOUNDATION_SEA_COVER_MIN_M` (3 m)
   // whenever `ctx.foundationBandM <= 0 || g > ctx.foundationBandM`, heights strictly above the
   // foundation shell margin cannot classify as `foundation` and skip foundation noise completely.

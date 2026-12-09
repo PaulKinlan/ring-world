@@ -137,6 +137,21 @@ export function baseDensityAt(
   u: number,
   h: number,
 ): number {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
+  ) {
+    return 0;
+  }
   return evalHeightFast(ctx, ts0, s, u) - h;
 }
 
@@ -161,6 +176,30 @@ export function sampleDensityAt(
   knownGroundH?: number,
   knownFoundationH?: number,
 ): number {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !store ||
+    typeof store !== 'object' ||
+    Array.isArray(store) ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
+  ) {
+    return 0;
+  }
+  const safeKnownGroundH =
+    knownGroundH !== undefined && Number.isFinite(knownGroundH) ? knownGroundH : undefined;
+  const safeKnownFoundationH =
+    knownFoundationH !== undefined && Number.isFinite(knownFoundationH)
+      ? knownFoundationH
+      : undefined;
   const tilesAround = ctx.tilesAround0;
   let nTs0 = ts0;
   let nS = s;
@@ -180,7 +219,7 @@ export function sampleDensityAt(
   }
 
   if (store.editedChunkCount === 0) {
-    return (knownGroundH ?? evalHeightNormalisedFast(ctx, nTs0, nS, u)) - h;
+    return (safeKnownGroundH ?? evalHeightNormalisedFast(ctx, nTs0, nS, u)) - h;
   }
 
   const totalVoxels = voxelsAround0(ctx);
@@ -222,7 +261,7 @@ export function sampleDensityAt(
     r111 = cu1 === cu0 ? r101 : cs1 === cs0 ? r011 : store.getRecord(cs1, cu1, ch1);
   }
 
-  const g = knownGroundH ?? evalHeightNormalisedFast(ctx, nTs0, nS, u);
+  const g = safeKnownGroundH ?? evalHeightNormalisedFast(ctx, nTs0, nS, u);
   const baseD = g - h;
   if (
     r000 === undefined &&
@@ -335,7 +374,7 @@ export function sampleDensityAt(
   if (blended >= VOLUME_BAND_M || blended >= baseD) {
     return blended;
   }
-  const f = knownFoundationH ?? baseFoundationHeightAt(ctx, nTs0, nS, u, g);
+  const f = safeKnownFoundationH ?? baseFoundationHeightAt(ctx, nTs0, nS, u, g);
   return Math.max(blended, Math.min(VOLUME_BAND_M, f - h));
 }
 
@@ -359,6 +398,29 @@ export function sampleVolumeInto(
   h: number,
   out: VolumeSample,
 ): VolumeSample {
+  if (!out || typeof out !== 'object' || Array.isArray(out)) {
+    throw new RangeError('sampleVolumeInto: out must be a VolumeSample object');
+  }
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !store ||
+    typeof store !== 'object' ||
+    Array.isArray(store) ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
+  ) {
+    out.densityM = 0;
+    out.material = ctx?.materialIds?.rock ?? 0;
+    return out;
+  }
   const tilesAround = ctx.tilesAround0;
   let nTs0 = ts0;
   let nS = s;
@@ -626,9 +688,26 @@ export function fillPaddedChunk(
   out?: PaddedChunkField,
   opts?: PaddedChunkOptions,
 ): PaddedChunkField {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0
+  ) {
+    throw new RangeError('fillPaddedChunk: ctx must have valid RingContext bounds');
+  }
+  if (!store || typeof store !== 'object' || Array.isArray(store)) {
+    throw new RangeError('fillPaddedChunk: store must be a VolumeStore object');
+  }
+  if (!key || typeof key !== 'object' || Array.isArray(key)) {
+    throw new RangeError('fillPaddedChunk: chunk key must be an object');
+  }
   const spanVoxels = opts?.spanVoxels ?? VOLUME_CHUNK_VOXELS;
   const lod = opts?.lod ?? 0;
-  if (!Number.isSafeInteger(spanVoxels) || spanVoxels <= 0) {
+  if (!Number.isSafeInteger(spanVoxels) || spanVoxels <= 0 || spanVoxels > 64) {
     throw new RangeError(`fillPaddedChunk: invalid spanVoxels ${spanVoxels}`);
   }
   if (lod !== 0 && lod !== 1) {
@@ -645,10 +724,17 @@ export function fillPaddedChunk(
   const cellCount = size * size * size;
   const totalChunks = chunksAround0(ctx);
   const totalVoxels = voxelsAround0(ctx);
-  const baseCs = floorMod(Math.trunc(key.cs), totalChunks);
-  const baseCu = Math.trunc(key.cu);
-  const baseCh = Math.trunc(key.ch);
-  const canonical: VolumeChunkKey = { cs: baseCs, cu: baseCu, ch: baseCh };
+  const rawBaseCs = floorMod(Math.trunc(key.cs), totalChunks);
+  const rawBaseCu = Math.trunc(key.cu);
+  const rawBaseCh = Math.trunc(key.ch);
+  const canonical: VolumeChunkKey = {
+    cs: rawBaseCs === 0 ? 0 : rawBaseCs,
+    cu: rawBaseCu === 0 ? 0 : rawBaseCu,
+    ch: rawBaseCh === 0 ? 0 : rawBaseCh,
+  };
+  const baseCs = canonical.cs;
+  const baseCu = canonical.cu;
+  const baseCh = canonical.ch;
 
   const field: PaddedChunkField =
     out !== undefined &&
@@ -953,22 +1039,26 @@ export function fillPaddedChunk(
         volRt.localS.set(scratchLs.subarray(0, size));
         volRt.localU.set(scratchLu.subarray(0, size));
 
-        const edited = volRt.exports.fillPaddedVoxels(
-          size,
-          originVh,
-          stride,
-          sRunCount,
-          uRunCount,
-          chMin,
-          storeHasEdits ? 1 : 0,
-          hasFoundationBand ? 1 : 0,
-          foundationId,
-          rockId,
-        );
-        sdf.set(volRt.outSdf.subarray(0, cellCount));
-        material.set(volRt.outMat.subarray(0, cellCount));
-        field.hasEdits = edited !== 0;
-        return field;
+        try {
+          const edited = volRt.exports.fillPaddedVoxels(
+            size,
+            originVh,
+            stride,
+            sRunCount,
+            uRunCount,
+            chMin,
+            storeHasEdits ? 1 : 0,
+            hasFoundationBand ? 1 : 0,
+            foundationId,
+            rockId,
+          );
+          sdf.set(volRt.outSdf.subarray(0, cellCount));
+          material.set(volRt.outMat.subarray(0, cellCount));
+          field.hasEdits = edited !== 0;
+          return field;
+        } catch {
+          // Fall through cleanly to deterministic TS path if WASM kernel traps.
+        }
       }
     }
   }

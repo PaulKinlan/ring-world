@@ -293,6 +293,21 @@ export function raycastVolume(
   maxDistM: number,
 ): RaycastHit {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !store ||
+    typeof store !== 'object' ||
+    Array.isArray(store) ||
+    !start ||
+    typeof start !== 'object' ||
+    Array.isArray(start) ||
     !Number.isFinite(start.ts0) ||
     !Number.isFinite(start.s) ||
     !Number.isFinite(start.u) ||
@@ -301,7 +316,17 @@ export function raycastVolume(
     return makeMiss({ ts0: 0, s: 0, u: 0, h: 0 });
   }
   const nStart = normalisePos(start, ctx.spec.circumferenceM);
-  if (!Number.isFinite(maxDistM) || maxDistM <= 0) return makeMiss(nStart);
+  if (
+    !Number.isFinite(maxDistM) ||
+    maxDistM <= 0 ||
+    !Array.isArray(dir) ||
+    dir.length < 3 ||
+    !Number.isFinite(dir[0]) ||
+    !Number.isFinite(dir[1]) ||
+    !Number.isFinite(dir[2])
+  ) {
+    return makeMiss(nStart);
+  }
   const len = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
   if (!Number.isFinite(len) || len <= 1e-12) return makeMiss(nStart);
   const ds = dir[0] / len;

@@ -39,9 +39,9 @@ const INT32_MAX = 0x7fff_ffff;
 const EMPTY_EDIT: VolumeEditResult = { touched: [], hitFoundation: false, clampedVoxels: 0 };
 
 function isBrushValid(op: VolumeBrushOp): boolean {
-  if (!op || typeof op !== 'object') return false;
+  if (!op || typeof op !== 'object' || Array.isArray(op)) return false;
   const c = op.centre;
-  if (!c || typeof c !== 'object') return false;
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
   if (
     !Number.isFinite(c.ts0) ||
     !Number.isFinite(c.s) ||
@@ -200,7 +200,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
   }
 
   function normaliseKey(key: VolumeChunkKey): VolumeChunkKey | null {
-    if (!key || typeof key !== 'object') return null;
+    if (!key || typeof key !== 'object' || Array.isArray(key)) return null;
     if (!Number.isFinite(key.cs) || !Number.isFinite(key.cu) || !Number.isFinite(key.ch)) {
       return null;
     }
@@ -212,10 +212,11 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
       return null;
     }
     if (totalChunks <= 0 || !Number.isSafeInteger(totalChunks)) return null;
+    const cs = floorMod(csTrunc, totalChunks);
     return {
-      cs: floorMod(csTrunc, totalChunks),
-      cu,
-      ch,
+      cs: cs === 0 ? 0 : cs,
+      cu: cu === 0 ? 0 : cu,
+      ch: ch === 0 ? 0 : ch,
     };
   }
 

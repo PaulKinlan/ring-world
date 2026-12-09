@@ -367,18 +367,32 @@ export function evalBaseHeightWasm(
   u: number,
   octaveEnd = TERRAIN_OCTAVES,
 ): number | null {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object'
+  ) {
+    return null;
+  }
   const rt = getBaseRuntime();
   if (rt === null || !syncBaseContext(rt, ctx)) return null;
   if (
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
     !Number.isFinite(u) ||
+    !Number.isInteger(octaveEnd) ||
     octaveEnd < 0 ||
     octaveEnd > TERRAIN_OCTAVES
   ) {
     return null;
   }
-  return rt.exports.evalBaseAt(ts0, s, u, octaveEnd);
+  try {
+    return rt.exports.evalBaseAt(ts0, s, u, octaveEnd);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -395,11 +409,33 @@ export function fillBaseGridRectWasm(
   stride: number,
   out: Float64Array,
 ): boolean {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !(out instanceof Float64Array) ||
+    !Number.isInteger(ns) ||
+    !Number.isInteger(nu) ||
+    ns <= 0 ||
+    nu <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s0) ||
+    !Number.isFinite(u0) ||
+    !Number.isFinite(stride)
+  ) {
+    return false;
+  }
   const total = ns * nu;
   if (total <= 0 || total > MAX_GRID_CELLS || out.length < total) return false;
   const rt = getBaseRuntime();
   if (rt === null || !syncBaseContext(rt, ctx)) return false;
-  rt.exports.fillBaseGridRect(ts0, s0, u0, ns, nu, stride);
+  try {
+    rt.exports.fillBaseGridRect(ts0, s0, u0, ns, nu, stride);
+  } catch {
+    return false;
+  }
   out.set(rt.outGrid.subarray(0, total));
   return true;
 }
@@ -470,6 +506,15 @@ export function evalBaseFoundationWasm(
   groundH: number,
   rawSurfaceMat?: MaterialId,
 ): number | null {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object'
+  ) {
+    return null;
+  }
   const rt = getBaseRuntime();
   if (rt === null || !syncBaseContext(rt, ctx)) return null;
   if (
@@ -487,5 +532,9 @@ export function evalBaseFoundationWasm(
   ) {
     return groundH;
   }
-  return rt.exports.evalBaseFoundationAt(ts0, s, u, groundH);
+  try {
+    return rt.exports.evalBaseFoundationAt(ts0, s, u, groundH);
+  } catch {
+    return null;
+  }
 }

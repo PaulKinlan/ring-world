@@ -160,6 +160,14 @@ export function normaliseSU(
   ts0: number,
   s: number,
 ): { ts0: number; s: number } {
+  if (
+    !Number.isFinite(tilesAround0) ||
+    tilesAround0 <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s)
+  ) {
+    return { ts0: 0, s: 0 };
+  }
   let nTs0 = ts0;
   let nS = s;
   if (nS < 0 || nS >= TILE_BASE_M) {
@@ -176,7 +184,7 @@ export function normaliseSU(
   if (nTs0 < 0 || nTs0 >= tilesAround0) {
     nTs0 = floorMod(nTs0, tilesAround0);
   }
-  return { ts0: nTs0, s: nS };
+  return { ts0: nTs0 === 0 ? 0 : nTs0, s: nS === 0 ? 0 : nS };
 }
 
 /** Splits a wrapped circumferential chunk index `cs` into `(ts0, s)` without 32-bit truncation. */
@@ -201,13 +209,28 @@ export function chunkKeyAt(
   u: number,
   h: number,
 ): VolumeChunkKey {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0
+  ) {
+    return { cs: 0, cu: 0, ch: 0 };
+  }
+  const totalChunks = chunksAround0(ctx);
+  if (!Number.isFinite(totalChunks) || totalChunks <= 0) {
+    return { cs: 0, cu: 0, ch: 0 };
+  }
   const norm = normaliseSU(ctx.tilesAround0, ts0, s);
   const sub = Math.floor(norm.s * INV_CHUNK_SPAN);
-  const cs = floorMod(norm.ts0 * VOLUME_CHUNKS_PER_TILE + sub, chunksAround0(ctx));
+  const cs = floorMod(norm.ts0 * VOLUME_CHUNKS_PER_TILE + sub, totalChunks);
+  const cu = Number.isFinite(u) ? Math.floor(u * INV_CHUNK_SPAN) : 0;
+  const ch = Number.isFinite(h) ? Math.floor(h * INV_CHUNK_SPAN) : 0;
   return {
-    cs,
-    cu: Math.floor(u * INV_CHUNK_SPAN),
-    ch: Math.floor(h * INV_CHUNK_SPAN),
+    cs: cs === 0 ? 0 : cs,
+    cu: cu === 0 ? 0 : cu,
+    ch: ch === 0 ? 0 : ch,
   };
 }
 
@@ -243,5 +266,10 @@ export function quantiseSdf(densityM: number): number {
 
 /** Converts a quantised Int8 SDF value in `[-127, 127]` back to metres in `[-VOLUME_BAND_M, VOLUME_BAND_M]`. */
 export function dequantiseSdf(q: number): number {
-  return clamp(q, -VOLUME_SDF_MAX, VOLUME_SDF_MAX) * DEQUANT_SCALE;
+  if (!Number.isFinite(q)) {
+    if (Number.isNaN(q)) return 0;
+    return q > 0 ? VOLUME_BAND_M : -VOLUME_BAND_M;
+  }
+  const d = clamp(q, -VOLUME_SDF_MAX, VOLUME_SDF_MAX) * DEQUANT_SCALE;
+  return d === 0 ? 0 : d;
 }

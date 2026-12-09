@@ -31,6 +31,7 @@ import {
   findCellWaterfall,
   makeNormPos,
   normaliseRingPos,
+  posToAbsS,
   probeAdjacentWaterM,
   probeStandableAbs,
   scoreShoreFeature,
@@ -38,6 +39,13 @@ import {
   shortestDeltaS,
   snapToStandableNear,
 } from './probe.ts';
+import {
+  evalBaseHeightAbsWasm,
+  evalStencil8Wasm,
+  evalVistaEye17Wasm,
+  fillSectorBaseHeightsWasm,
+  snapFindBaseCandidateWasm,
+} from './wasm/runtime.ts';
 
 const PRESET_NAMES = ['small', 'tuned', 'orbital', 'bishop', 'great'] as const;
 const MAX_WALKABLE_SLOPE = Math.tan(Math.PI / 4); // 1.0 (45 deg)
@@ -1001,5 +1009,89 @@ describe('notable features (worldgen)', () => {
     expect(
       Array.isArray(featuresNear(exactWidthCtx, { ts0: 0, s: 10, u: S * 1.5, h: 10 }, 200)),
     ).toBe(true);
+  });
+
+  it('guards array inputs, -0 RingPos coordinates, malformed water carves, and WASM arguments', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const ctx = ringContext(spec);
+
+    expect(() => featuresNear(ctx, [] as unknown as RingPos, 100)).toThrow(RangeError);
+    expect(() =>
+      featuresNear(
+        [] as unknown as ReturnType<typeof ringContext>,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        100,
+      ),
+    ).toThrow(RangeError);
+    expect(() => sectorBoundsFor([] as unknown as RingSpec, 0, 0)).toThrow(RangeError);
+    expect(() => sectorFeatures([] as unknown as ReturnType<typeof ringContext>, 0, 0)).toThrow(
+      RangeError,
+    );
+
+    const norm = normaliseRingPos(ctx, { ts0: -0, s: -0, u: -0, h: -0 });
+    expect(Object.is(norm.ts0, 0)).toBe(true);
+    expect(Object.is(norm.s, 0)).toBe(true);
+    expect(Object.is(norm.u, 0)).toBe(true);
+    expect(Object.is(norm.h, 0)).toBe(true);
+
+    const made = makeNormPos(ctx, -0, -0, -0);
+    expect(Object.is(made.ts0, 0)).toBe(true);
+    expect(Object.is(made.s, 0)).toBe(true);
+    expect(Object.is(made.u, 0)).toBe(true);
+    expect(Object.is(made.h, 0)).toBe(true);
+
+    expect(posToAbsS(null as unknown as RingPos)).toBe(0);
+    expect(posToAbsS([] as unknown as RingPos)).toBe(0);
+    expect(posToAbsS({ ts0: Number.NaN, s: 0, u: 0, h: 0 })).toBe(0);
+    expect(Object.is(posToAbsS({ ts0: -0, s: -0, u: 0, h: 0 }), 0)).toBe(true);
+    expect(
+      snapToStandableNear(null as unknown as ReturnType<typeof ringContext>, 0, 0, 0, 10, 0, 10, 5),
+    ).toBeNull();
+
+    const badWfOut: Parameters<typeof collectBlockWaterfalls>[6] = [];
+    collectBlockWaterfalls(
+      { count: 1, originS: 0, originU: 0 } as unknown as ReturnType<typeof provinceCarve>,
+      spec.circumferenceM,
+      0,
+      100,
+      -10,
+      10,
+      badWfOut,
+    );
+    expect(badWfOut).toEqual([]);
+    expect(
+      findCellWaterfall(
+        { count: 1, originS: 0, originU: 0, spanS: 100, cellM: 10 } as unknown as ReturnType<
+          typeof provinceCarve
+        >,
+        spec.circumferenceM,
+        0,
+        100,
+        -10,
+        10,
+      ),
+    ).toBeNull();
+
+    expect(
+      fillSectorBaseHeightsWasm(
+        null as unknown as ReturnType<typeof ringContext>,
+        new Float64Array(10),
+        new Float64Array(10),
+        10,
+        10,
+        3,
+        new Float64Array(100),
+      ),
+    ).toBe(false);
+    expect(
+      evalBaseHeightAbsWasm(null as unknown as ReturnType<typeof ringContext>, 0, 0, 3),
+    ).toBeNull();
+    expect(
+      evalVistaEye17Wasm(null as unknown as ReturnType<typeof ringContext>, 0, 0, 0, true),
+    ).toBeNull();
+    expect(evalStencil8Wasm(ctx, 0, 0, 5, 3, null as unknown as Float64Array)).toBe(false);
+    expect(
+      snapFindBaseCandidateWasm(ctx, 0, 0, 0, 0, 10, -10, 10, 5, null as unknown as Float64Array),
+    ).toBeNull();
   });
 });

@@ -340,4 +340,26 @@ describe('modelSitesFor', () => {
     expect(res.sites).toEqual([]);
     expect(Number.isFinite(res.key.ts)).toBe(true);
   });
+
+  it('guards nullish/array ctx and TileKey and eliminates -0 in modelSitesFor keys', () => {
+    const ctx = ctxFor('small', 'weathered');
+    expect(() => modelSitesFor(ctx, [] as unknown as TileKey)).toThrow(RangeError);
+    expect(settlementBeltAt(null as unknown as RingContext, 100)).toBe(0);
+    expect(settlementBeltAt([] as unknown as RingContext, 100)).toBe(0);
+    expect(clusterChanceAt(null as unknown as RingContext, 0, 0)).toBe(0);
+    expect(clusterChanceAt([] as unknown as RingContext, 0, 0)).toBe(0);
+
+    const negZeroRes = modelSitesFor(ctx, { level: CELL_LEVEL, ts: 0, tu: -0 });
+    expect(Object.is(negZeroRes.key.ts, 0)).toBe(true);
+    expect(Object.is(negZeroRes.key.tu, 0)).toBe(true);
+
+    const emptyCtxRes = modelSitesFor(null as unknown as RingContext, {
+      level: CELL_LEVEL,
+      ts: 1,
+      tu: -0,
+    });
+    expect(emptyCtxRes.sites).toEqual([]);
+    expect(Object.is(emptyCtxRes.key.ts, 0)).toBe(true);
+    expect(Object.is(emptyCtxRes.key.tu, 0)).toBe(true);
+  });
 });

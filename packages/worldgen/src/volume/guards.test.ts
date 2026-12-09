@@ -6,15 +6,26 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
-import { sampleDensityAt, sampleVolumeInto } from './field.ts';
+import { baseDensityAt, sampleDensityAt, sampleVolumeInto } from './field.ts';
+import { baseFoundationHeightAt, foundationHeightAt, subsurfaceMaterialAt } from './foundation.ts';
 import {
+  chunkKeyAt,
   createVolumeStore,
+  dequantiseSdf,
   encodeVolumeChunk,
+  fillPaddedChunk,
   groundWithVolume,
+  normaliseSU,
   raycastVolume,
+  VOLUME_BAND_M,
   VOLUME_CHUNK_CELL_COUNT,
   type VolumeSample,
 } from './index.ts';
+import {
+  evalBaseFoundationWasm,
+  evalBaseHeightWasm,
+  fillBaseGridRectWasm,
+} from './wasm/runtime.ts';
 
 describe('volume guards & long-sweep bounds (#656)', () => {
   it('completes a long multi-kilometre sweepCapsule across great ring without scanning unbounded chunks', async () => {
@@ -426,5 +437,82 @@ describe('volume guards & long-sweep bounds (#656)', () => {
       expect(store.deleteChunk(key)).toBe(false);
       expect(() => store.packChunk(key)).toThrow(RangeError);
     }
+  });
+
+  it('guards non-finite field/foundation/codec/WASM inputs, array payloads, and -0 coordinates', () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+
+    expect(baseDensityAt(ctx, Number.NaN, 0, 0, 0)).toBe(0);
+    expect(baseDensityAt(null as unknown as typeof ctx, 0, 0, 0, 0)).toBe(0);
+    expect(sampleDensityAt(ctx, store, 0, Number.POSITIVE_INFINITY, 0, 0)).toBe(0);
+    expect(sampleDensityAt(ctx, store, 0, 0, 0, 0, Number.NaN, Number.NaN)).toBe(
+      sampleDensityAt(ctx, store, 0, 0, 0, 0),
+    );
+
+    const out: VolumeSample = { densityM: 99, material: 99 };
+    expect(sampleVolumeInto(ctx, store, 0, 0, Number.NaN, 0, out)).toEqual({
+      densityM: 0,
+      material: ctx.materialIds.rock,
+    });
+    expect(() => sampleVolumeInto(ctx, store, 0, 0, 0, 0, null as unknown as VolumeSample)).toThrow(
+      RangeError,
+    );
+
+    expect(() =>
+      fillPaddedChunk(ctx, store, [] as unknown as { cs: number; cu: number; ch: number }),
+    ).toThrow(RangeError);
+    expect(() =>
+      fillPaddedChunk(ctx, store, { cs: 0, cu: 0, ch: 0 }, undefined, { spanVoxels: 1024, lod: 0 }),
+    ).toThrow(RangeError);
+    const negZeroPadded = fillPaddedChunk(ctx, store, { cs: -0, cu: -0, ch: -0 });
+    expect(Object.is(negZeroPadded.key.cs, 0)).toBe(true);
+    expect(Object.is(negZeroPadded.key.cu, 0)).toBe(true);
+    expect(Object.is(negZeroPadded.key.ch, 0)).toBe(true);
+
+    expect(normaliseSU(0, 1, 2)).toEqual({ ts0: 0, s: 0 });
+    const normNegZero = normaliseSU(ctx.tilesAround0, -0, -0);
+    expect(Object.is(normNegZero.ts0, 0)).toBe(true);
+    expect(Object.is(normNegZero.s, 0)).toBe(true);
+
+    const keyNegZero = chunkKeyAt(ctx, -0, -0, -0, -0);
+    expect(Object.is(keyNegZero.cs, 0)).toBe(true);
+    expect(Object.is(keyNegZero.cu, 0)).toBe(true);
+    expect(Object.is(keyNegZero.ch, 0)).toBe(true);
+
+    expect(Object.is(dequantiseSdf(-0), 0)).toBe(true);
+    expect(dequantiseSdf(Number.NaN)).toBe(0);
+    expect(dequantiseSdf(Number.POSITIVE_INFINITY)).toBe(VOLUME_BAND_M);
+    expect(dequantiseSdf(Number.NEGATIVE_INFINITY)).toBe(-VOLUME_BAND_M);
+
+    expect(baseFoundationHeightAt(null as unknown as typeof ctx, 0, 0, 0, 10)).toBe(10);
+    expect(foundationHeightAt(ctx, Number.NaN, 0, 0)).toBe(0);
+    expect(subsurfaceMaterialAt(ctx, 0, 0, 0, Number.NaN)).toBe(ctx.materialIds.rock);
+
+    const g = groundWithVolume(ctx, store);
+    expect(
+      g.sweepCapsule([] as unknown as RingPos, { ts0: 0, s: 0, u: 0, h: 0 }, 0.35, 1.8).pos,
+    ).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+    expect(raycastVolume(ctx, store, [] as unknown as RingPos, [0, 0, -1], 50).hit).toBe(false);
+    expect(
+      raycastVolume(ctx, store, { ts0: 0, s: 0, u: 0, h: 0 }, [Number.NaN, 0, -1], 50).hit,
+    ).toBe(false);
+
+    expect(() => encodeVolumeChunk(0, 0, 0, [] as unknown as Int8Array, null)).toThrow(RangeError);
+    expect(() =>
+      encodeVolumeChunk(
+        0,
+        0,
+        0,
+        new Int8Array(VOLUME_CHUNK_CELL_COUNT),
+        [] as unknown as Uint8Array,
+      ),
+    ).toThrow(RangeError);
+
+    expect(evalBaseHeightWasm(null as unknown as typeof ctx, 0, 0, 0)).toBeNull();
+    expect(fillBaseGridRectWasm(ctx, 0, 0, 0, 4, 4, 1, null as unknown as Float64Array)).toBe(
+      false,
+    );
+    expect(evalBaseFoundationWasm(null as unknown as typeof ctx, 0, 0, 0, 10)).toBeNull();
   });
 });
