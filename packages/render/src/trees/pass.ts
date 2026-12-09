@@ -35,6 +35,7 @@ import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import { NEAR_M } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { registerShadowCaster } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
@@ -87,6 +88,7 @@ import {
   selectPlantTilesInto,
   type TreeResidencyConfig,
 } from './residency.ts';
+import { TreeShadowCaster, type TreeShadowSources } from './shadow-caster.ts';
 import treesWgsl from './trees.wgsl?raw';
 
 export const flag = 'render-trees';
@@ -737,6 +739,33 @@ export class TreePass implements RenderPass {
   #cullBindGroup: GPUBindGroup | null = null;
   #meshBindGroup: GPUBindGroup | null = null;
   #shadows: ShadowResources | null = null;
+  #shadowCaster: TreeShadowCaster | null = null;
+  #unregisterShadowCaster: (() => void) | null = null;
+  readonly #variantHeightsM = new Float32Array(MAX_TREE_VARIANTS);
+  readonly #shadowSourcesScratch: {
+    ringKey: RingKey;
+    slots: readonly import('./residency.ts').PlantTileSlot[];
+    meshes: TreeMeshCache;
+    packedPoolBuffer: GPUBuffer;
+    poolGen: number;
+    variantTableBuffer: GPUBuffer;
+    windTimeS: number;
+    windStrength: number;
+    variantCount: number;
+    bucketHeightsM: Float32Array;
+  } = {
+    ringKey: '',
+    slots: [],
+    meshes: undefined as unknown as TreeMeshCache,
+    packedPoolBuffer: undefined as unknown as GPUBuffer,
+    poolGen: 0,
+    variantTableBuffer: undefined as unknown as GPUBuffer,
+    windTimeS: 0,
+    windStrength: 0,
+    variantCount: 0,
+    bucketHeightsM: this.#variantHeightsM,
+  };
+  #treeParamsFrameSeq = -1;
   #ambient: AmbientResources | null = null;
   #impostorBindGroup: GPUBindGroup | null = null;
   #bucketBindGroup: GPUBindGroup | null = null;
@@ -937,6 +966,14 @@ export class TreePass implements RenderPass {
         return;
       }
       this.#impostors = impostors;
+      const shadowCaster = await TreeShadowCaster.create(device, {
+        syncForShadow: (ctx) => this.#syncForShadow(ctx),
+      });
+      if (gen !== this.#initGen) {
+        shadowCaster.destroy();
+        return;
+      }
+      this.#shadowCaster = shadowCaster;
       this.#createPackedPoolBuffer(device, cfg.capacity);
 
       this.#cullConfigBuffer = device.createBuffer({
@@ -1283,6 +1320,9 @@ export class TreePass implements RenderPass {
       this.#meshFadePrepassPipeline = meshFadePreP;
       this.#impostorPrepassPipeline = impostorPreP;
       this.#variantsDirty = true;
+      if (this.#shadowCaster) {
+        this.#unregisterShadowCaster = registerShadowCaster(device, this.#shadowCaster);
+      }
       this.#reportMemory();
     } catch (err) {
       if (gen === this.#initGen) this.destroy();
@@ -1312,6 +1352,7 @@ export class TreePass implements RenderPass {
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
     this.#hasPrevWind = false;
+    this.#treeParamsFrameSeq = -1;
   }
 
   get hasPrepassWork(): boolean {
@@ -1611,22 +1652,7 @@ export class TreePass implements RenderPass {
       chunkData.byteOffset,
       chunkCount * 4,
     );
-    const curWindTime = floorMod(ctx.timeS, WIND_PERIOD_S);
-    const curWindStrength = this.#windStrength;
-    const camWindS = floorMod(ctx.view.ts0, TILES_PER_WIND_PERIOD) * TILE_BASE_M + ctx.view.s;
-    const windOrigin = wrapWindOriginSU(camWindS, ctx.view.u, this.#windOrigin);
-    this.#treeParamsData[0] = curWindTime;
-    this.#treeParamsData[1] = curWindStrength;
-    this.#treeParamsData[2] = this.#hasPrevWind ? this.#prevWindTime : curWindTime;
-    this.#treeParamsData[3] = this.#hasPrevWind ? this.#prevWindStrength : curWindStrength;
-    this.#treeParamsData[4] = windOrigin[0];
-    this.#treeParamsData[5] = windOrigin[1];
-    this.#treeParamsData[6] = 0;
-    this.#treeParamsData[7] = 0;
-    this.#prevWindTime = curWindTime;
-    this.#prevWindStrength = curWindStrength;
-    this.#hasPrevWind = true;
-    device.queue.writeBuffer(this.#treeParamsBuffer, 0, this.#treeParamsData);
+    this.#writeTreeParams(device, ctx);
 
     // 1. GPU frustum + band + rank-prefix compaction.
     const cpass = ctx.encoder.beginComputePass(this.#computeDesc);
@@ -1765,6 +1791,11 @@ export class TreePass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
+    this.#unregisterShadowCaster?.();
+    this.#unregisterShadowCaster = null;
+    this.#shadowCaster?.destroy();
+    this.#shadowCaster = null;
+    this.#treeParamsFrameSeq = -1;
     this.#residency.reset();
     this.#meshes?.destroy();
     this.#meshes = null;
@@ -1901,6 +1932,7 @@ export class TreePass implements RenderPass {
       vf[vo + 9] = s.radiusM;
       vf[vo + 10] = halfExtent;
       vf[vo + 11] = 0;
+      this.#variantHeightsM[v] = s.heightM;
 
       for (let group = 0; group < BUCKET_GROUPS; group++) {
         const bucket = group * MAX_TREE_VARIANTS + v;
@@ -1918,6 +1950,76 @@ export class TreePass implements RenderPass {
 
     device.queue.writeBuffer(this.#variantTableBuffer, 0, this.#variantTableBuf);
     device.queue.writeBuffer(this.#bucketUniformBuffer, 0, this.#bucketUniformData);
+    this.#shadowCaster?.markVariantsDirty();
+  }
+
+  #writeTreeParams(device: GPUDevice, ctx: HifiFrameContext): void {
+    if (!this.#treeParamsBuffer) return;
+    const seq = ctx.frameSeq;
+    if (seq !== undefined && seq === this.#treeParamsFrameSeq) return;
+    const curWindTime = floorMod(ctx.timeS, WIND_PERIOD_S);
+    const curWindStrength = this.#windStrength;
+    const camWindS = floorMod(ctx.view.ts0, TILES_PER_WIND_PERIOD) * TILE_BASE_M + ctx.view.s;
+    const windOrigin = wrapWindOriginSU(camWindS, ctx.view.u, this.#windOrigin);
+    this.#treeParamsData[0] = curWindTime;
+    this.#treeParamsData[1] = curWindStrength;
+    this.#treeParamsData[2] = this.#hasPrevWind ? this.#prevWindTime : curWindTime;
+    this.#treeParamsData[3] = this.#hasPrevWind ? this.#prevWindStrength : curWindStrength;
+    this.#treeParamsData[4] = windOrigin[0];
+    this.#treeParamsData[5] = windOrigin[1];
+    this.#treeParamsData[6] = 0;
+    this.#treeParamsData[7] = 0;
+    this.#prevWindTime = curWindTime;
+    this.#prevWindStrength = curWindStrength;
+    this.#hasPrevWind = true;
+    this.#treeParamsFrameSeq = seq ?? -1;
+    device.queue.writeBuffer(this.#treeParamsBuffer, 0, this.#treeParamsData);
+  }
+
+  #syncForShadow(baseCtx: FrameContext): TreeShadowSources | null {
+    const device = this.#device;
+    const meshes = this.#meshes;
+    const impostors = this.#impostors;
+    const packedPoolBuffer = this.#packedPoolBuffer;
+    const variantTableBuffer = this.#variantTableBuffer;
+    const treeParamsBuffer = this.#treeParamsBuffer;
+    if (
+      !device ||
+      !meshes ||
+      !impostors ||
+      !packedPoolBuffer ||
+      !variantTableBuffer ||
+      !treeParamsBuffer
+    ) {
+      return null;
+    }
+    if (this.#ring !== baseCtx.ring) {
+      this.setRing(baseCtx.ring);
+    }
+    const prevMeshBytes = meshes.byteLength;
+    meshes.flushUploads(baseCtx.encoder, this.#handleMeshReady);
+    if (meshes.byteLength !== prevMeshBytes) this.#reportMemory();
+    if (this.#variantsDirty) {
+      this.#syncVariantBuffers(device, meshes, impostors);
+      this.#variantsDirty = false;
+      this.#reportMemory();
+    }
+    const variantCount = meshes.atlas.slotCount;
+    if (variantCount <= 0 || meshes.loadedCount <= 0 || this.#residency.pool.size <= 0) {
+      return null;
+    }
+    const s = this.#shadowSourcesScratch;
+    s.ringKey = this.#ringKey;
+    s.slots = this.#residency.pool.slots;
+    s.meshes = meshes;
+    s.packedPoolBuffer = packedPoolBuffer;
+    s.poolGen = this.#poolGen;
+    s.variantTableBuffer = variantTableBuffer;
+    s.windTimeS = floorMod(baseCtx.timeS, WIND_PERIOD_S);
+    s.windStrength = this.#windStrength;
+    s.variantCount = variantCount;
+    s.bucketHeightsM = this.#variantHeightsM;
+    return s;
   }
 
   #writeCullConfig(

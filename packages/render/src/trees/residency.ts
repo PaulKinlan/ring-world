@@ -485,6 +485,11 @@ export class PlantTilePool {
     return this.#evictions;
   }
 
+  /** Fixed-capacity slot array for zero-allocation iteration over occupied tiles. */
+  get slots(): readonly PlantTileSlot[] {
+    return this.#slots;
+  }
+
   get(key: TileKey, ringKey: RingKey): PlantTileSlot | null {
     return this.getByString(tileKeyString(key), ringKey);
   }

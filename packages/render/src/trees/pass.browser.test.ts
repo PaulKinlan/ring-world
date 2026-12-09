@@ -7,6 +7,9 @@
 // - Device loss / re-init recovers cleanly without uncaught errors.
 // - Render CPU encode time printed (CI threshold is 10x the 3 ms renderCpu budget per AGENTS.md rule 9).
 import {
+  emptyViewState,
+  FRAME_UNIFORM_FLOATS,
+  FRAME_UNIFORMS_WGSL,
   type GenJob,
   type GenResult,
   PASS_ORDER,
@@ -16,15 +19,21 @@ import {
   type PlantTile,
   type RingSpec,
   type TreeMesh,
+  writeFrameUniforms,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { JobPool, serveJobs } from '@arcward/transport';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
+import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { CascadeShadowPart } from '../shadows/cascade-part.ts';
+import { shadowCasters } from '../shadows/casters.ts';
+import { ShadowsPass } from '../shadows/pass.ts';
+import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
 import {
   TREE_CULL_SHADER_WGSL,
@@ -34,6 +43,7 @@ import {
   type TreePassOptions,
   flag as treesFlag,
 } from './pass.ts';
+import { TREE_SHADOW_CULL_SHADER_WGSL, TREE_SHADOW_DRAW_SHADER_WGSL } from './shadow-caster.ts';
 import { generateSyntheticTreeMesh } from './synthetic.ts';
 
 const W = 128;
@@ -601,5 +611,202 @@ describe('TreePass (WebGPU)', () => {
       expect(indirectOut[ao + 2]).toBe(0);
       expect(indirectOut[ao + 3]).toBe(0);
     }
+  }, 60_000);
+
+  it('registers with CascadeShadowPart and casts tree shadows onto sunlit ground (#1067)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    const { device } = gpu;
+    const gpuErrors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => {
+      gpuErrors.push((e as GPUUncapturedErrorEvent).error.message);
+    });
+
+    await assertCompiles(device, 'trees shadow cull', TREE_SHADOW_CULL_SHADER_WGSL);
+    await assertCompiles(device, 'trees shadow draw', TREE_SHADOW_DRAW_SHADER_WGSL);
+
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const treePass = new TreePass({ initialQuality: 'high', windStrength: 0 });
+    // Fixed overhead-angled sun shining from +s/+z (45 deg elevation) so a tree at s=12 casts
+    // a clear shadow onto the ground at s=4..10, while s=25 (sunward side) stays fully lit.
+    const sunX = Math.SQRT1_2;
+    const sunZ = Math.SQRT1_2;
+    const cascades = new CascadeShadowPart({
+      star: (_ctx, out) => {
+        out.x = sunX;
+        out.y = 0;
+        out.z = sunZ;
+        out.visible = 1;
+        return out;
+      },
+    });
+    const shadowsPass = new ShadowsPass(undefined, cascades);
+
+    await treePass.init(device, ring);
+    await shadowsPass.init(device, ring);
+    expect(shadowCasters(device).some((c) => c.name === 'trees')).toBe(true);
+
+    // Preload a dense line of tall trees at s = 12 m, u in [-4..4] m (tile ts=0, tu=0).
+    const mesh = generateSyntheticTreeMesh(ring.seed, 0, 0);
+    expect(treePass.preloadMesh(mesh)).toBe(true);
+    const offsets = [-3, 0, 3];
+    const instances = new Float32Array(offsets.length * PLANT_INSTANCE_FLOATS);
+    for (let i = 0; i < offsets.length; i++) {
+      const o = i * PLANT_INSTANCE_FLOATS;
+      instances[o + PLANT_FIELD.ds] = 12;
+      instances[o + PLANT_FIELD.du] = offsets[i] as number;
+      instances[o + PLANT_FIELD.h] = 0;
+      instances[o + PLANT_FIELD.yaw] = 0;
+      instances[o + PLANT_FIELD.scale] = 1.4;
+      instances[o + PLANT_FIELD.species] = 0;
+      instances[o + PLANT_FIELD.variant] = 0;
+      instances[o + PLANT_FIELD.tint] = 0.5;
+    }
+    const tile: PlantTile = {
+      key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+      ringKey: rk,
+      count: offsets.length,
+      instances,
+    };
+    expect(treePass.preloadTile(tile)).toBe(true);
+
+    const vp = mat4();
+    const invVp = mat4();
+    viewProjection(0, -0.2, 1.1, W / H, vp);
+    invert(vp, invVp);
+    const fData = new Float32Array(FRAME_UNIFORM_FLOATS);
+    writeFrameUniforms(
+      {
+        viewProj: vp,
+        invViewProj: invVp,
+        originToCamera: [0, 0, 0, 1.7],
+        ring: [ring.radiusM, ring.widthM, ring.rimWallHeightM, ring.gravityG],
+        cameraRing: [0, 0, 1.7, 0],
+        sunDir: [sunX, 0, sunZ, 1],
+        sunColor: [1, 1, 1, 0.005],
+        light: new Float32Array(16),
+        viewport: [W, H, 1 / W, 1 / H],
+        time: [0, 0.5, 0, 1],
+      },
+      fData,
+    );
+    const fBuf = device.createBuffer({
+      size: fData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(fBuf, 0, fData);
+
+    const resources = shadowsPass.resources;
+    expect(resources).not.toBeNull();
+    if (!resources) throw new Error('ShadowsPass.resources missing');
+
+    const evalMod = device.createShaderModule({
+      code: /* wgsl */ `
+${FRAME_UNIFORMS_WGSL}
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+${shadowAtWgsl(1)}
+@group(0) @binding(1) var<storage, read_write> outVis: array<f32>;
+@compute @workgroup_size(1)
+fn main() {
+  // Sample 8 points along the shadow trail behind s=12 (s = 3..10, z = -1.7 ground) + sunlit control at s=26.
+  var minShadow = 1.0;
+  for (var i = 0; i < 8; i++) {
+    let sPos = 3.0 + f32(i);
+    minShadow = min(minShadow, shadowAt(vec3<f32>(sPos, 0.0, -1.7), vec3<f32>(0.0, 0.0, 1.0)));
+  }
+  outVis[0] = minShadow;
+  outVis[1] = shadowAt(vec3<f32>(26.0, 0.0, -1.7), vec3<f32>(0.0, 0.0, 1.0));
+}`,
+    });
+    const evalIoLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const evalPipe = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [evalIoLayout, resources.layout] }),
+      compute: { module: evalMod, entryPoint: 'main' },
+    });
+    const outBuf = device.createBuffer({
+      size: 8,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const readBuf = device.createBuffer({
+      size: 8,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const colorTex = device.createTexture({
+      size: { width: W, height: H },
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const depthTex = device.createTexture({
+      size: { width: W, height: H },
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+
+    const view = emptyViewState();
+    view.h = 1.7;
+    view.pitch = -0.2;
+    view.fovRad = 1.1;
+
+    const enc = device.createCommandEncoder();
+    shadowsPass.encode({
+      device,
+      encoder: enc,
+      colorView: colorTex.createView(),
+      depthView: depthTex.createView(),
+      frameUniforms: fBuf,
+      view,
+      origin: { absS: 0, u: 0, h: 1.7 },
+      ring,
+      timeS: 0,
+      quality: 'high',
+      width: W,
+      height: H,
+    });
+
+    const cp = enc.beginComputePass();
+    cp.setPipeline(evalPipe);
+    cp.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: evalIoLayout,
+        entries: [
+          { binding: 0, resource: { buffer: fBuf } },
+          { binding: 1, resource: { buffer: outBuf } },
+        ],
+      }),
+    );
+    cp.setBindGroup(1, resources.bindGroup);
+    cp.dispatchWorkgroups(1);
+    cp.end();
+    enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 8);
+    device.queue.submit([enc.finish()]);
+
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const vis = Array.from(new Float32Array(readBuf.getMappedRange()));
+    readBuf.unmap();
+
+    expect(cascades.stats.casters).toBeGreaterThanOrEqual(1);
+    expect(cascades.stats.cascades).toBe(4);
+    expect(vis[0] as number).toBeLessThan(0.25);
+    expect(vis[1] as number).toBeGreaterThan(0.95);
+
+    cleanups.push(() => {
+      treePass.destroy();
+      shadowsPass.destroy();
+      expect(shadowCasters(device).some((c) => c.name === 'trees')).toBe(false);
+      colorTex.destroy();
+      depthTex.destroy();
+      readBuf.destroy();
+      outBuf.destroy();
+      fBuf.destroy();
+      expect(gpuErrors).toEqual([]);
+      device.destroy();
+    });
   }, 60_000);
 });

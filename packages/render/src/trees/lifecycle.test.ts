@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CloudsPass } from '../clouds/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { GroundCoverPass } from '../groundcover/pass.ts';
+import { shadowCasters } from '../shadows/casters.ts';
 import { ImpostorAtlas } from './impostors.ts';
 import { TREE_IMPOSTOR_SHADER_WGSL, TREE_MESH_SHADER_WGSL, TreePass } from './pass.ts';
 
@@ -358,19 +359,26 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
 
       const pass = new TreePass();
       await pass.init(mock.device, debugRing());
+      expect(shadowCasters(mock.device).some((c) => c.name === 'trees')).toBe(true);
       pass.destroy();
+      expect(shadowCasters(mock.device).some((c) => c.name === 'trees')).toBe(false);
 
       const prepassPipes = created.filter((p) => p.label?.includes('prepass'));
+      const shadowPipes = created.filter((p) => p.label?.includes('shadow'));
       const litPipes = created.filter(
         (p) =>
           p.label?.startsWith('trees ') &&
           !p.label.includes('prepass') &&
-          !p.label.includes('bake'),
+          !p.label.includes('bake') &&
+          !p.label.includes('shadow'),
       );
       expect(prepassPipes).toHaveLength(3);
       for (const p of prepassPipes) {
         expect(p.vs).toBe('vsPrepass');
       }
+      expect(shadowPipes).toHaveLength(1);
+      expect(shadowPipes[0]?.vs).toBe('vsShadow');
+      expect(shadowPipes[0]?.fs).toBeUndefined();
       expect(litPipes).toHaveLength(5);
       for (const p of litPipes) {
         expect(p.vs).toBe('vs');
