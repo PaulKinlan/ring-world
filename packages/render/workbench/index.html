@@ -206,12 +206,13 @@
       </header>
 
       <nav class="filters" aria-label="Milestone filter">
-        <button type="button" data-filter="all" aria-pressed="true">All (25)</button>
+        <button type="button" data-filter="all" aria-pressed="true">All (34)</button>
         <button type="button" data-filter="m1" aria-pressed="false">M1 Core (4)</button>
         <button type="button" data-filter="m15" aria-pressed="false">M1.5 Hi-Fi (12)</button>
         <button type="button" data-filter="m2" aria-pressed="false">M2 Craft &amp; Models (4)</button>
-        <button type="button" data-filter="m34" aria-pressed="false">M3–M4 Living Ring (4)</button>
-        <button type="button" data-filter="m6" aria-pressed="false">M6 Beyond the Ring (1)</button>
+        <button type="button" data-filter="m34" aria-pressed="false">M3–M4 Living Ring (10)</button>
+        <button type="button" data-filter="m5" aria-pressed="false">M5 Gear &amp; Transit (2)</button>
+        <button type="button" data-filter="m6" aria-pressed="false">M6 Beyond the Ring (2)</button>
       </nav>
 
       <section data-group="m1">
@@ -403,8 +404,8 @@
 
       <section data-group="m34">
         <div class="section-head">
-          <h2>M3–M4 · Living Ring &amp; Caves</h2>
-          <span class="count">4 workbenches</span>
+          <h2>M3–M4 · Living Ring, Caves &amp; Lore</h2>
+          <span class="count">10 workbenches</span>
         </div>
         <div class="grid">
           <a class="card" href="./fauna.html" data-tags="fauna creatures herd glider shoaler burrower construct">
@@ -415,13 +416,29 @@
             <p class="card-desc">Instanced grazers, soaring gliders, shoalers, burrowers, and constructs across undulating hills.</p>
             <span class="card-path">workbench/fauna.html</span>
           </a>
+          <a class="card" href="./ecology.html" data-tags="ecology flora pollen spores bloom stress alpine biome">
+            <div class="card-top">
+              <span class="card-title">Ecology &amp; Pollen Motes</span>
+              <span class="card-flag">ecology</span>
+            </div>
+            <p class="card-desc">Biomass warmth, pollen surge motes, twilight spore drift, stress blight, and alpine fade-out.</p>
+            <span class="card-path">workbench/ecology.html</span>
+          </a>
           <a class="card" href="./weather.html" data-tags="weather terminator dawn dusk mist dew">
             <div class="card-top">
-              <span class="card-title">Terminator Microclimate</span>
+              <span class="card-title">Terminator Microclimate (Fast)</span>
               <span class="card-flag">terminator-weather</span>
             </div>
-            <p class="card-desc">Great-ring shadow-square dusk/dawn condensation mist, dew glint, and repaired-light mask.</p>
+            <p class="card-desc">Lightweight shadow-square dusk/dawn condensation mist, dew glint, and repaired-light mask.</p>
             <span class="card-path">workbench/weather.html</span>
+          </a>
+          <a class="card" href="./weather-terminator.html" data-tags="weather terminator microclimate mist gale dew shadow square">
+            <div class="card-top">
+              <span class="card-title">Terminator Microclimate Suite</span>
+              <span class="card-flag">terminator-weather</span>
+            </div>
+            <p class="card-desc">Full WeatherTerminator controller with sky/terrain presets, gale/dew mist modes, and telemetry.</p>
+            <span class="card-path">workbench/weather-terminator.html</span>
           </a>
           <a class="card" href="./building.html" data-tags="building modular shelter beacon stone timber">
             <div class="card-top">
@@ -439,15 +456,80 @@
             <p class="card-desc">Sinkhole skylight shafts, flickering cave torches, bounce, and camera-attached suit headlamp.</p>
             <span class="card-path">workbench/caves-lighting.html</span>
           </a>
+          <a class="card" href="./underground-caves.html" data-tags="underground caves grotto geode foundry glow enclosure depth">
+            <div class="card-top">
+              <span class="card-title">Underground Caves &amp; Geodes</span>
+              <span class="card-flag">underground-caves</span>
+            </div>
+            <p class="card-desc">Fungal grotto glow, mineral geodes, ember foundries, depth enclosure, and vacuum cave mode.</p>
+            <span class="card-path">workbench/underground-caves.html</span>
+          </a>
+          <a class="card" href="./inscriptions.html" data-tags="inscriptions builders script monolith lattice glyphs lore">
+            <div class="card-top">
+              <span class="card-title">Builders' Script Inscriptions</span>
+              <span class="card-flag">inscriptions</span>
+            </div>
+            <p class="card-desc">24-concept Builders' Script carvings across monolith, lattice, terraced, and radial style families.</p>
+            <span class="card-path">workbench/inscriptions.html</span>
+          </a>
+          <a class="card" href="./echo-stones.html" data-tags="echo-stones resonator timbre cadence crystal brass basalt reed">
+            <div class="card-top">
+              <span class="card-title">Resonance Echo-Stones</span>
+              <span class="card-flag">echo-stones</span>
+            </div>
+            <p class="card-desc">Harmonic monoliths across 4 resonator timbres, 6 cadences, patina weathering, and standing-wave rings.</p>
+            <span class="card-path">workbench/echo-stones.html</span>
+          </a>
+          <a class="card" href="./signal-cairns.html" data-tags="signal-cairns cairns beacons trail horizon charge seam">
+            <div class="card-top">
+              <span class="card-title">Signal Cairns &amp; Beacons</span>
+              <span class="card-flag">signal-cairns</span>
+            </div>
+            <p class="card-desc">Wayfinder cairn clusters, horizon relay beacons, beacon charge scaling, and s = 0 seam crossings.</p>
+            <span class="card-path">workbench/signal-cairns.html</span>
+          </a>
+        </div>
+      </section>
+
+      <section data-group="m5">
+        <div class="section-head">
+          <h2>M5 · Field Gear &amp; Ring Transit</h2>
+          <span class="count">2 workbenches</span>
+        </div>
+        <div class="grid">
+          <a class="card" href="./survey-lens.html" data-tags="survey-lens gear visor contours hydro thermal ruins">
+            <div class="card-top">
+              <span class="card-title">Survey Lens Visor</span>
+              <span class="card-flag">gear</span>
+            </div>
+            <p class="card-desc">Screen-space visor contours, hydro veins, script decoder resonance pings, and thermal scanner mode.</p>
+            <span class="card-path">workbench/survey-lens.html</span>
+          </a>
+          <a class="card" href="./transit-ride.html" data-tags="transit-ride transit spinward cross-ring express flicker wcag">
+            <div class="card-top">
+              <span class="card-title">Transit Ride Ribbons</span>
+              <span class="card-flag">transit</span>
+            </div>
+            <p class="card-desc">Spinward, cross-ring chord, and Rim Express travel visuals with WCAG-clamped flicker envelopes.</p>
+            <span class="card-path">workbench/transit-ride.html</span>
+          </a>
         </div>
       </section>
 
       <section data-group="m6">
         <div class="section-head">
           <h2>M6 · Beyond the Ring</h2>
-          <span class="count">1 workbench</span>
+          <span class="count">2 workbenches</span>
         </div>
         <div class="grid">
+          <a class="card" href="./sky-living-artefact.html" data-tags="sky-living-artefact arch megastructure thruster vent beacon fault">
+            <div class="card-top">
+              <span class="card-title">Sky Living Artefact</span>
+              <span class="card-flag">sky-artefact</span>
+            </div>
+            <p class="card-desc">Overhead ring arch mega-structure thrusters, atmospheric vents, beacons, and structural fault arcs.</p>
+            <span class="card-path">workbench/sky-living-artefact.html</span>
+          </a>
           <a class="card" href="./system-space.html" data-tags="m6 system space corona macro orbit escape">
             <div class="card-top">
               <span class="card-title">System Space</span>

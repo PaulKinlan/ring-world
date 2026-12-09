@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · weather-terminator workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 700px;
+        justify-content: flex-end;
+        align-items: center;
+      }
+      #hud button,
+      #hud select,
+      #hud label {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.82);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+      #hud input[type='range'] {
+        width: 82px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Terminator weather preset">
+        <option value="dawn-mist" selected>Dawn Mist</option>
+        <option value="dusk-gale">Dusk Gale</option>
+        <option value="noon-clear">Noon Clear (Skip)</option>
+        <option value="artificial-repaired">Artificial Repaired</option>
+        <option value="vacuum-skip">Vacuum Skip</option>
+      </select>
+      <select id="sel-override" title="Terminator visual override">
+        <option value="live" selected>Live Terminator</option>
+        <option value="dawn">Override: Dawn</option>
+        <option value="dusk">Override: Dusk</option>
+        <option value="none">Override: Noon (Skip)</option>
+      </select>
+      <select id="sel-strength" title="Mist & gust intensity">
+        <option value="balanced" selected>Mist: Balanced</option>
+        <option value="heavy">Mist: Heavy Dew</option>
+        <option value="gale">Mist: Crisp Gale</option>
+      </select>
+      <select id="sel-mask" title="Repaired artificial light mask">
+        <option value="0" selected>Repaired: None</option>
+        <option value="1">Repaired: Seg 0</option>
+        <option value="65535">Repaired: All</option>
+      </select>
+      <label title="Day fraction">
+        Time <input id="rng-day" type="range" min="0" max="1" step="0.01" value="0.26" />
+      </label>
+      <button id="btn-quality" type="button">Quality: low</button>
+      <button id="btn-play" type="button">Animating</button>
+    </div>
+    <script type="module">
+      import {
+        mountWeatherTerminatorWorkbench,
+        parseWeatherTerminatorWorkbenchQuery,
+      } from '../src/weather-terminator/workbench.ts';
+
+      const canvas = document.querySelector('canvas');
+      const statsEl = document.getElementById('stats');
+      const hudEl = document.getElementById('hud');
+      const params = new URLSearchParams(location.search);
+      const showHud = params.get('hud') !== '0';
+      statsEl.hidden = !showHud;
+      hudEl.hidden = !showHud;
+
+      const syncCanvas = (renderer) => {
+        const w = Math.max(1, Math.round(window.innerWidth || 1280));
+        const h = Math.max(1, Math.round(window.innerHeight || 720));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          renderer?.resize(w, h, 1);
+        }
+      };
+      syncCanvas(null);
+
+      let pageClosed = false;
+      let handle = null;
+      let onResize = null;
+      const cleanup = () => {
+        pageClosed = true;
+        if (onResize) {
+          window.removeEventListener('resize', onResize);
+          onResize = null;
+        }
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+      const showFatal = (err) => {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      };
+
+      try {
+        const qOpts = parseWeatherTerminatorWorkbenchQuery(location.search);
+        handle = mountWeatherTerminatorWorkbench({
+          ...qOpts,
+          canvas,
+          bindings: {
+            pointerTarget: canvas,
+            keyboardTarget: window,
+            presetSelect: document.getElementById('sel-preset'),
+            overrideSelect: document.getElementById('sel-override'),
+            strengthSelect: document.getElementById('sel-strength'),
+            maskSelect: document.getElementById('sel-mask'),
+            dayFracInput: document.getElementById('rng-day'),
+            qualityButton: document.getElementById('btn-quality'),
+            playButton: document.getElementById('btn-play'),
+            statsEl,
+          },
+        });
+        handle.ready?.catch(showFatal);
+      } catch (err) {
+        showFatal(err);
+      }
+
+      if (pageClosed) {
+        cleanup();
+      } else if (handle) {
+        syncCanvas(handle.renderer);
+        onResize = () => syncCanvas(handle.renderer);
+        window.addEventListener('resize', onResize);
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · ecology workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 660px;
+        justify-content: flex-end;
+        align-items: center;
+      }
+      #hud button,
+      #hud select,
+      #hud label {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.82);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+      #hud input[type='range'] {
+        width: 82px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Ecology preset">
+        <option value="lush-bloom" selected>Lush Bloom</option>
+        <option value="pollen-surge">Pollen Surge</option>
+        <option value="twilight-spores">Twilight Spores</option>
+        <option value="blight-stress">Blight Stress</option>
+        <option value="alpine-dormant">Alpine Fade (165 m)</option>
+        <option value="live-baseline">Live Baseline</option>
+      </select>
+      <select id="sel-time" title="Time of day">
+        <option value="0.26">Dawn (0.26)</option>
+        <option value="0.36" selected>Morning (0.36)</option>
+        <option value="0.50">Noon (0.50)</option>
+        <option value="0.71">Golden Hour (0.71)</option>
+        <option value="0.82">Twilight (0.82)</option>
+      </select>
+      <label title="Ecological stress override">
+        Stress <input id="rng-stress" type="range" min="0" max="1" step="0.05" value="0.04" />
+      </label>
+      <label title="Pollen bloom intensity">
+        Bloom <input id="rng-bloom" type="range" min="0" max="1" step="0.05" value="0.95" />
+      </label>
+      <label title="Altitude override (m)">
+        Alt <input id="rng-altitude" type="range" min="0" max="180" step="5" value="10" />
+      </label>
+      <button id="btn-active" type="button">Ecology: on</button>
+      <button id="btn-reduced" type="button">Reduced motion: off</button>
+      <button id="btn-quality" type="button">Quality: low</button>
+    </div>
+    <script type="module">
+      import { mountEcologyWorkbench } from '../src/ecology/workbench.ts';
+
+      const canvas = document.querySelector('canvas');
+      const statsEl = document.getElementById('stats');
+      const hudEl = document.getElementById('hud');
+      const params = new URLSearchParams(location.search);
+      const showHud = params.get('hud') !== '0';
+      statsEl.hidden = !showHud;
+      hudEl.hidden = !showHud;
+
+      const syncCanvas = (renderer) => {
+        const w = Math.max(1, Math.round(window.innerWidth || 1280));
+        const h = Math.max(1, Math.round(window.innerHeight || 720));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          renderer?.resize(w, h, 1);
+        }
+      };
+      syncCanvas(null);
+
+      let pageClosed = false;
+      let handle = null;
+      let onResize = null;
+      const cleanup = () => {
+        pageClosed = true;
+        if (onResize) {
+          window.removeEventListener('resize', onResize);
+          onResize = null;
+        }
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+      const showFatal = (err) => {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      };
+
+      try {
+        handle = await mountEcologyWorkbench({
+          canvas,
+          statsEl,
+          quality: params.get('quality') === 'high' ? 'high' : 'low',
+          controls: {
+            presetSel: document.getElementById('sel-preset'),
+            timeSel: document.getElementById('sel-time'),
+            stressInput: document.getElementById('rng-stress'),
+            bloomInput: document.getElementById('rng-bloom'),
+            altitudeInput: document.getElementById('rng-altitude'),
+            activeBtn: document.getElementById('btn-active'),
+            reducedBtn: document.getElementById('btn-reduced'),
+            qualityBtn: document.getElementById('btn-quality'),
+          },
+        });
+      } catch (err) {
+        showFatal(err);
+      }
+
+      if (pageClosed) {
+        cleanup();
+      } else if (handle) {
+        if (handle.fatal) showFatal(handle.fatal);
+        syncCanvas(handle.renderer);
+        onResize = () => syncCanvas(handle.renderer);
+        window.addEventListener('resize', onResize);
+      }
+    </script>
+  </body>
+</html>
