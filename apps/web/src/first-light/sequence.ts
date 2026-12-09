@@ -134,7 +134,7 @@ function wrapAngleDelta(a: number, b: number): number {
 
 function formatDistanceCompact(meters: number): string {
   if (!Number.isFinite(meters) || meters < 0) return '';
-  if (meters >= 1_000_000) return `${(meters / 1_000_000).toFixed(1)}M km`;
+  if (meters >= 1_000_000_000) return `${(meters / 1_000_000_000).toFixed(1)}M km`;
   if (meters >= 10_000) return `${Math.round(meters / 1_000).toLocaleString('en-US')} km`;
   if (meters >= 1_000) return `${(meters / 1_000).toFixed(1)} km`;
   return `${Math.max(1, Math.round(meters))} m`;

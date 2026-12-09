@@ -263,13 +263,19 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     expect(st.step).toBe('survey');
     expect(formatFirstLightPrompt(st)).toMatch(/press E to survey/);
 
-    // Surveying the arch advances survey -> move_toward with scale note.
+    // Surveying the arch advances survey -> move_toward with accurate scale units (m -> km -> M km).
+    const greatArch = advanceFirstLightOnSurvey(st, { kind: 'arch', distanceM: 300_000_000_000 });
+    expect(greatArch.state.lastSurveyNote).toBe('Ring arch · 300.0M km across');
+    const smallArch = advanceFirstLightOnSurvey(st, { kind: 'arch', distanceM: 2_000_000 });
+    expect(smallArch.state.lastSurveyNote).toBe('Ring arch · 2,000 km across');
+
     tr = advanceFirstLightOnSurvey(st, { kind: 'arch', distanceM: 15_860_000 });
     expect(tr.changed).toBe(true);
     expect(tr.newlyCompleted).toEqual(['survey']);
     st = tr.state;
     expect(st.step).toBe('move_toward');
-    expect(formatFirstLightPrompt(st)).toMatch(/Ring arch.*scenic ridge/);
+    expect(st.lastSurveyNote).toBe('Ring arch · 15,860 km across');
+    expect(formatFirstLightPrompt(st)).toMatch(/Ring arch · 15,860 km across.*scenic ridge/);
 
     // Striding 40 m advances move_toward -> discover.
     tr = advanceFirstLightOnView(
