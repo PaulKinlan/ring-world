@@ -103,6 +103,9 @@ const RING_MINIMAP_CSS = `
   width: 148px;
   height: 148px;
 }
+.aw-rm-svg [hidden] {
+  display: none;
+}
 .aw-rm-readout {
   width: 100%;
   font-size: 11px;

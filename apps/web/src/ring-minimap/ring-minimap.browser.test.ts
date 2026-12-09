@@ -91,8 +91,12 @@ describe('ring-minimap browser UI', () => {
       expect(cs.right).toBe('14px');
     }
 
-    // Open Ringworld renders 24 orbital daylight/terminator/night arc segments.
+    // Open Ringworld renders 24 orbital daylight/terminator/night arc segments and hides O'Neill guides.
     expect(document.querySelectorAll('[data-layer="arcs"] path[data-zone]').length).toBe(24);
+    const halfGRing = document.querySelector('[data-guide="half-g-ring"]');
+    const radialTether = document.querySelector('[data-marker="radial-tether"]');
+    expect(halfGRing ? getComputedStyle(halfGRing).display : '').toBe('none');
+    expect(radialTether ? getComputedStyle(radialTether).display : '').toBe('none');
 
     // Switch live to O'Neill Option B (`bands: 6`) and climb to 0g axis (`h = R`).
     currentSpec = {
@@ -107,9 +111,11 @@ describe('ring-minimap browser UI', () => {
     currentPos = { ts0: 0, s: 5120, u: 8000, h: 3200 };
     for (const cb of ringCbs) cb({ spec: currentSpec });
 
-    // Verify 3 land strips + 3 window strips rendered cleanly in SVG.
+    // Verify 3 land strips + 3 window strips and visible O'Neill guides rendered cleanly in SVG.
     expect(document.querySelectorAll('[data-strip="land"]').length).toBe(3);
     expect(document.querySelectorAll('[data-strip="window"]').length).toBe(3);
+    expect(halfGRing ? getComputedStyle(halfGRing).display : '').not.toBe('none');
+    expect(radialTether ? getComputedStyle(radialTether).display : '').not.toBe('none');
 
     // Player dot sits at exact 0g center axis (80.00, 80.00).
     const dot = document.querySelector('[data-marker="player-dot"]');

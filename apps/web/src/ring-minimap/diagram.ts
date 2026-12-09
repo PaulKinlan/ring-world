@@ -399,6 +399,7 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
           }
         }
         halfGRing.removeAttribute('hidden');
+        halfGRing.removeAttribute('display');
         axisDot.setAttribute('fill', '#9fd0ff');
         axisDot.setAttribute('r', '3');
       } else {
@@ -415,6 +416,7 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
           );
         }
         halfGRing.setAttribute('hidden', '');
+        halfGRing.setAttribute('display', 'none');
         axisDot.setAttribute('fill', '#f5c96b');
         axisDot.setAttribute('r', '4.5');
       }
@@ -426,12 +428,14 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
 
     if (snap.isCylinder) {
       radialTether.removeAttribute('hidden');
+      radialTether.removeAttribute('display');
       radialTether.setAttribute('x1', rimX.toFixed(2));
       radialTether.setAttribute('y1', rimY.toFixed(2));
       radialTether.setAttribute('x2', snap.dotX.toFixed(2));
       radialTether.setAttribute('y2', snap.dotY.toFixed(2));
     } else {
       radialTether.setAttribute('hidden', '');
+      radialTether.setAttribute('display', 'none');
     }
 
     playerHalo.setAttribute('cx', snap.dotX.toFixed(2));
