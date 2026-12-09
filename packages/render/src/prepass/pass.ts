@@ -195,11 +195,14 @@ export class PrepassPass implements RenderPass {
         }
       }
     } finally {
-      opaquePass?.end();
-      const none = undefined as unknown as GPUTextureView;
-      this.#normalAttachment.view = none;
-      this.#motionAttachment.view = none;
-      this.#opaqueDepth.view = none;
+      try {
+        opaquePass?.end();
+      } finally {
+        const none = undefined as unknown as GPUTextureView;
+        this.#normalAttachment.view = none;
+        this.#motionAttachment.view = none;
+        this.#opaqueDepth.view = none;
+      }
     }
     ctx.prepassRan = true;
 
@@ -217,6 +220,10 @@ export class PrepassPass implements RenderPass {
         this.#waterDepthStencil.view = ctx.depthView;
         waterPass = ctx.encoder.beginRenderPass(this.#waterDesc);
         if (waterDrawers > 0) {
+          // Once the water pass begins with active drawers, waterSurface may receive partial
+          // writes even if a drawer throws mid-pass, so mark dirty immediately so a subsequent
+          // dry frame still runs a clear pass.
+          this.#waterSurfaceDirty = true;
           for (let i = 0; i < count; i++) {
             const p = passes?.[i] as FrameHookPass | undefined;
             if (
@@ -233,13 +240,16 @@ export class PrepassPass implements RenderPass {
         }
         waterCommitted = true;
       } finally {
-        waterPass?.end();
-        const none = undefined as unknown as GPUTextureView;
-        this.#waterDepthAttachment.view = none;
-        this.#waterSurfaceAttachment.view = none;
-        this.#waterDepthStencil.view = none;
-        if (waterCommitted) {
-          this.#waterSurfaceDirty = waterDrawers > 0;
+        try {
+          waterPass?.end();
+        } finally {
+          const none = undefined as unknown as GPUTextureView;
+          this.#waterDepthAttachment.view = none;
+          this.#waterSurfaceAttachment.view = none;
+          this.#waterDepthStencil.view = none;
+        }
+        if (waterCommitted && waterDrawers === 0) {
+          this.#waterSurfaceDirty = false;
         }
       }
     }
