@@ -37,6 +37,16 @@ export { CRAFT_PASS_ORDER };
 
 export const CRAFT_SHADER_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, craftBodyWgsl);
 
+const CRAFT_BLEND: GPUBlendState = {
+  color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+  alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+};
+
+const CRAFT_TARGETS: GPUColorTargetState[] = [{ format: SCENE_COLOR_FORMAT, blend: CRAFT_BLEND }];
+
+const FRAME_SPEC_SLOTS = 192;
+const TRAIL_SPEC_SLOTS = 32;
+
 export interface CraftPassStats {
   readonly active: boolean;
   readonly tier: CraftTier;
@@ -147,6 +157,8 @@ export class CraftPass implements RenderPass {
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #layout: GPUBindGroupLayout | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
+  #shaderModule: GPUShaderModule | null = null;
   #framePipeline: GPURenderPipeline | null = null;
   #trailPipeline: GPURenderPipeline | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -154,6 +166,14 @@ export class CraftPass implements RenderPass {
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #initGen = 0;
+  readonly #frameSpecPipes: Array<GPURenderPipeline | null> = new Array(FRAME_SPEC_SLOTS).fill(
+    null,
+  );
+  readonly #frameSpecPending: boolean[] = new Array(FRAME_SPEC_SLOTS).fill(false);
+  readonly #trailSpecPipes: Array<GPURenderPipeline | null> = new Array(TRAIL_SPEC_SLOTS).fill(
+    null,
+  );
+  readonly #trailSpecPending: boolean[] = new Array(TRAIL_SPEC_SLOTS).fill(false);
 
   readonly #telemetry: MutableCraftTelemetry = defaultCraftTelemetry();
   readonly #state = createCraftVisualState();
@@ -284,11 +304,6 @@ export class CraftPass implements RenderPass {
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const shader = device.createShaderModule({ label: 'craft', code: CRAFT_SHADER_WGSL });
 
-    const blend: GPUBlendState = {
-      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-    };
-
     const frameDesc: GPURenderPipelineDescriptor = {
       label: 'craft.frame',
       layout: pipelineLayout,
@@ -296,7 +311,7 @@ export class CraftPass implements RenderPass {
       fragment: {
         module: shader,
         entryPoint: 'fsFrame',
-        targets: [{ format: SCENE_COLOR_FORMAT, blend }],
+        targets: CRAFT_TARGETS,
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     };
@@ -307,7 +322,7 @@ export class CraftPass implements RenderPass {
       fragment: {
         module: shader,
         entryPoint: 'fsTrail',
-        targets: [{ format: SCENE_COLOR_FORMAT, blend }],
+        targets: CRAFT_TARGETS,
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     };
@@ -324,6 +339,8 @@ export class CraftPass implements RenderPass {
 
     this.#device = device;
     this.#layout = layout;
+    this.#pipelineLayout = pipelineLayout;
+    this.#shaderModule = shader;
     this.#framePipeline = framePipeline;
     this.#trailPipeline = trailPipeline;
 
@@ -429,6 +446,11 @@ export class CraftPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
+    const activeFramePipeline =
+      frameVertCount > 0 ? this.#framePipelineFor(device, framePipeline) : framePipeline;
+    const activeTrailPipeline =
+      trailCount > 0 ? this.#trailPipelineFor(device, trailCount, trailPipeline) : trailPipeline;
+
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
       const targets = (ctx as HifiFrameContext).targets;
@@ -450,7 +472,13 @@ export class CraftPass implements RenderPass {
           shared.encoder.setScissorRect(0, 0, w, h);
         }
       }
-      this.#recordDraws(shared.encoder, framePipeline, trailPipeline, frameVertCount, trailCount);
+      this.#recordDraws(
+        shared.encoder,
+        activeFramePipeline,
+        activeTrailPipeline,
+        frameVertCount,
+        trailCount,
+      );
       this.#lastDrawnFrameVerts = frameVertCount;
       this.#lastDrawnTrails = trailCount;
       this.#lastCoalesced = true;
@@ -462,7 +490,7 @@ export class CraftPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      this.#recordDraws(rp, framePipeline, trailPipeline, frameVertCount, trailCount);
+      this.#recordDraws(rp, activeFramePipeline, activeTrailPipeline, frameVertCount, trailCount);
     } finally {
       try {
         rp?.end();
@@ -474,6 +502,165 @@ export class CraftPass implements RenderPass {
     this.#lastDrawnTrails = trailCount;
     this.#lastCoalesced = false;
     this.#lastExternalModelReplaced = externalModelReplaced;
+  }
+
+  #framePipelineFor(device: GPUDevice, fallback: GPURenderPipeline): GPURenderPipeline {
+    const pipelineLayout = this.#pipelineLayout;
+    const shader = this.#shaderModule;
+    if (!pipelineLayout || !shader || typeof device.createRenderPipelineAsync !== 'function') {
+      return fallback;
+    }
+    const tierId = this.#state.tierId;
+    if (tierId !== 1 && tierId !== 2 && tierId !== 3) return fallback;
+
+    let hasRoll = false;
+    let hasMach = false;
+    let hasPulse = false;
+    let hasWake = false;
+    let hasWash = false;
+    let rm = false;
+    if (tierId === 2) {
+      hasRoll = Math.abs(Math.sin(this.#uniforms[3] ?? 0)) > 1e-4;
+      hasWash =
+        (this.#uniforms[24] ?? 0) > 0.002 ||
+        (this.#uniforms[7] ?? 0) > 0.002 ||
+        (this.#uniforms[25] ?? 0) > 0.002;
+    } else if (tierId === 3) {
+      hasRoll = Math.abs(Math.sin(this.#uniforms[3] ?? 0)) > 1e-4;
+      hasMach = (this.#uniforms[6] ?? 0) > 0.002;
+      const air = Math.min(1, Math.max(0, this.#uniforms[5] ?? 1));
+      hasPulse = (this.#uniforms[2] ?? 0) * (1 - air) > 0.002;
+      hasWake = (this.#uniforms[26] ?? 0) > 0.002;
+      hasWash = (this.#uniforms[24] ?? 0) > 0.002;
+      rm = (this.#uniforms[10] ?? 0) > 0.5;
+    }
+
+    const key =
+      (((tierId - 1) & 3) << 6) |
+      ((hasRoll ? 1 : 0) << 5) |
+      ((hasMach ? 1 : 0) << 4) |
+      ((hasPulse ? 1 : 0) << 3) |
+      ((hasWake ? 1 : 0) << 2) |
+      ((hasWash ? 1 : 0) << 1) |
+      (rm ? 1 : 0);
+    const cached = this.#frameSpecPipes[key];
+    if (cached) return cached;
+    if (!this.#frameSpecPending[key]) {
+      this.#frameSpecPending[key] = true;
+      const token = this.#initGen;
+      const r = hasRoll ? 1 : 0;
+      const m = hasMach ? 1 : 0;
+      const p = hasPulse ? 1 : 0;
+      const k = hasWake ? 1 : 0;
+      const w = hasWash ? 1 : 0;
+      const red = rm ? 1 : 0;
+      device
+        .createRenderPipelineAsync({
+          label: 'craft.frame',
+          layout: pipelineLayout,
+          vertex: {
+            module: shader,
+            entryPoint: 'vsFrame',
+            constants: {
+              C_USE_SPEC: 1,
+              C_TIER: tierId,
+              C_HAS_ROLL: r,
+              C_HAS_WASH: w,
+            },
+          },
+          fragment: {
+            module: shader,
+            entryPoint: 'fsFrame',
+            constants: {
+              C_USE_SPEC: 1,
+              C_TIER: tierId,
+              C_HAS_ROLL: r,
+              C_HAS_MACH: m,
+              C_HAS_PULSE: p,
+              C_HAS_WAKE: k,
+              C_HAS_WASH: w,
+              C_REDUCED_MOTION: red,
+            },
+            targets: CRAFT_TARGETS,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        })
+        .then(
+          (pipe) => {
+            if (token === this.#initGen && this.#device === device) {
+              this.#frameSpecPipes[key] = pipe;
+            }
+          },
+          () => {},
+        );
+    }
+    return fallback;
+  }
+
+  #trailPipelineFor(
+    device: GPUDevice,
+    trailCount: number,
+    fallback: GPURenderPipeline,
+  ): GPURenderPipeline {
+    const pipelineLayout = this.#pipelineLayout;
+    const shader = this.#shaderModule;
+    if (!pipelineLayout || !shader || typeof device.createRenderPipelineAsync !== 'function') {
+      return fallback;
+    }
+    const tierId = this.#state.tierId;
+    if (tierId !== 1 && tierId !== 2 && tierId !== 3) return fallback;
+
+    let hasNeg = false;
+    let hasPos = false;
+    for (let i = 0; i < trailCount; i++) {
+      if ((this.#instances[i * TRAIL_INSTANCE_FLOATS + 7] ?? 0) < 0) hasNeg = true;
+      else hasPos = true;
+      if (hasNeg && hasPos) break;
+    }
+    const trailKind = hasNeg && !hasPos ? 1 : hasPos && !hasNeg ? 2 : 0;
+    const rm = trailKind === 1 ? 0 : (this.#uniforms[10] ?? 0) > 0.5 ? 1 : 0;
+    const key = (((tierId - 1) & 3) << 3) | (rm << 2) | (trailKind & 3);
+
+    const cached = this.#trailSpecPipes[key];
+    if (cached) return cached;
+    if (!this.#trailSpecPending[key]) {
+      this.#trailSpecPending[key] = true;
+      const token = this.#initGen;
+      device
+        .createRenderPipelineAsync({
+          label: 'craft.trails',
+          layout: pipelineLayout,
+          vertex: {
+            module: shader,
+            entryPoint: 'vsTrail',
+            constants: {
+              C_USE_SPEC: 1,
+              C_TIER: tierId,
+              C_TRAIL_KIND: trailKind,
+            },
+          },
+          fragment: {
+            module: shader,
+            entryPoint: 'fsTrail',
+            constants: {
+              C_USE_SPEC: 1,
+              C_REDUCED_MOTION: rm,
+              C_TRAIL_KIND: trailKind,
+            },
+            targets: CRAFT_TARGETS,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        })
+        .then(
+          (pipe) => {
+            if (token === this.#initGen && this.#device === device) {
+              this.#trailSpecPipes[key] = pipe;
+            }
+          },
+          () => {},
+        );
+    }
+    return fallback;
   }
 
   #recordDraws(
@@ -504,9 +691,15 @@ export class CraftPass implements RenderPass {
     this.#trailBuffer = null;
     this.#framePipeline = null;
     this.#trailPipeline = null;
+    this.#pipelineLayout = null;
+    this.#shaderModule = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#frameSpecPipes.fill(null);
+    this.#frameSpecPending.fill(false);
+    this.#trailSpecPipes.fill(null);
+    this.#trailSpecPending.fill(false);
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#lastDrawnFrameVerts = 0;
