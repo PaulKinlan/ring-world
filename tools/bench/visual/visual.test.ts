@@ -163,10 +163,17 @@ describe('bench visual unit helpers', () => {
     ).toBeUndefined();
   });
 
-  it('discovers all core M1 reference views from tools/bench/scenes', async () => {
+  it('discovers all seven 33-visual-target reference views from tools/bench/scenes', async () => {
     const scenes = await discoverReferenceScenes();
     const ids = scenes.map((s) => s.id);
-    expect(ids).toEqual(expect.arrayContaining([...CORE_REFERENCE_VIEW_IDS]));
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        ...CORE_REFERENCE_VIEW_IDS,
+        'ref-high-day',
+        'ref-under-the-plate',
+        'ref-into-the-ground',
+      ]),
+    );
     const coreSet = new Set<string>(CORE_REFERENCE_VIEW_IDS);
     for (const scene of scenes) {
       expect(scene.id.startsWith('ref-')).toBe(true);
@@ -177,16 +184,21 @@ describe('bench visual unit helpers', () => {
     }
   });
 
-  it('commits decodable 320x180 software and 1920x1080 hardware baseline PNGs for baselined reference views', async () => {
+  it('commits decodable 320x180 software and 1920x1080 hardware baseline PNGs for all 7 reference views', async () => {
     const scenes = await discoverReferenceScenes();
     const baseDir = defaultBaselinesDir();
-    const coreSet = new Set<string>(CORE_REFERENCE_VIEW_IDS);
+    const requiredIds = new Set<string>([
+      ...CORE_REFERENCE_VIEW_IDS,
+      'ref-high-day',
+      'ref-under-the-plate',
+      'ref-into-the-ground',
+    ]);
     for (const scene of scenes) {
       const swPath = join(baseDir, 'software', `${scene.id}.png`);
       const hwPath = join(baseDir, 'hardware', `${scene.id}.png`);
-      // Core views always require baselines; additional feature-flagged ref-* scenes only require
-      // matching pair validation once at least one baseline file is committed.
-      if (!coreSet.has(scene.id) && !existsSync(swPath) && !existsSync(hwPath)) {
+      // Required 7 visual-target views always carry baselines; extra feature-flagged ref-* scenes
+      // only require matching pair validation once at least one baseline file is committed.
+      if (!requiredIds.has(scene.id) && !existsSync(swPath) && !existsSync(hwPath)) {
         continue;
       }
       const sw = decodePng(new Uint8Array(readFileSync(swPath)));
@@ -248,6 +260,23 @@ describe('bench visual unit helpers', () => {
           (s) => s.id,
         ),
       ).toContain('ref-high-day');
+
+      // On SwiftShader CI running against hardware-captured M1.5 software PNGs, non-core M1.5 views
+      // are skipped to avoid cross-driver clouds/foliage/water drift while core views still run.
+      const ciLogs: string[] = [];
+      const ciFiltered = filterRunnableReferenceScenes(discovered, {
+        updateBaselines: false,
+        baselinesDir,
+        mode: 'software',
+        probeIsSoftware: true,
+        baselineIsSoftware: false,
+        log: (m) => ciLogs.push(m),
+      });
+      expect(ciFiltered.map((s) => s.id)).toEqual(
+        expect.arrayContaining([...CORE_REFERENCE_VIEW_IDS]),
+      );
+      expect(ciFiltered.some((s) => s.id === 'ref-high-day')).toBe(false);
+      expect(ciLogs.some((m) => m.includes('cross-driver'))).toBe(true);
 
       // buildShotUrl forwards scene feature flags cleanly.
       const flagged = discovered.find((s) => s.id === 'ref-high-day');

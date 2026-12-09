@@ -212,11 +212,27 @@ button.aw-survival-respawn:hover:not(:disabled) {
   background: #ffc872;
   background-color: #ffc872;
 }
-@media (forced-colors: active) {
+@media (prefers-reduced-motion: reduce) {
   .aw-panel.aw-p-survival,
+  .aw-survival-fill,
+  .aw-ui button.aw-survival-btn,
+  .aw-ui button.aw-survival-respawn {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-panel.aw-p-survival {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 2px solid ButtonText;
+  }
   .aw-ui button.aw-survival-btn,
   .aw-ui button.aw-survival-respawn {
     forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
     border: 2px solid ButtonText;
   }
 }

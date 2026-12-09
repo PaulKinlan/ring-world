@@ -1,6 +1,6 @@
 // Auto-discovered M5 opt-in Survival system (`order: 230`, strictly dormant unless
 // `?flags=survival` or `setSurvivalEnabled(world, true)`).
-import { deltaPosS, floorMod, INPUT_BUTTONS, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { absS, deltaPosS, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import type { System, World } from '../core/types.ts';
@@ -22,6 +22,7 @@ import {
 
 interface SurvivalRuntime {
   readonly state: SurvivalState;
+  lastRing: RingSpec | null;
   enabledOverride: boolean | undefined;
   envOverride: SurvivalEnvironmentInput | null;
   shelterPos: RingPos | null;
@@ -29,6 +30,7 @@ interface SurvivalRuntime {
   wasGrounded: boolean;
   prevVelH: number;
   prevFootH: number;
+  prevViewH: number;
   hasPrevPose: boolean;
 }
 
@@ -58,6 +60,7 @@ function getOrCreateRuntime(world: World): SurvivalRuntime {
   if (!rt) {
     rt = {
       state: createSurvivalState(world.flags.has(SIM_SURVIVAL_FLAG)),
+      lastRing: world.ring,
       enabledOverride: undefined,
       envOverride: null,
       shelterPos: null,
@@ -65,11 +68,25 @@ function getOrCreateRuntime(world: World): SurvivalRuntime {
       wasGrounded: true,
       prevVelH: 0,
       prevFootH: 0,
+      prevViewH: 0,
       hasPrevPose: false,
     };
     runtimes.set(world, rt);
   }
   return rt;
+}
+
+function syncRingState(rt: SurvivalRuntime, world: World): boolean {
+  if (rt.lastRing === world.ring) return false;
+  rt.lastRing = world.ring;
+  rt.shelterPos = null;
+  rt.state.shelterPos = null;
+  rt.wasGrounded = true;
+  rt.prevVelH = 0;
+  rt.prevFootH = 0;
+  rt.prevViewH = 0;
+  rt.hasPrevPose = false;
+  return true;
 }
 
 /** True when opt-in survival is active for `world`. */
@@ -89,6 +106,7 @@ export function setSurvivalEnabled(world: World, enabled: boolean | undefined): 
 /** Returns the zero-allocation per-world survival snapshot. */
 export function getSurvivalState(world: World): SurvivalState {
   const rt = getOrCreateRuntime(world);
+  syncRingState(rt, world);
   rt.state.active = survivalEnabled(world);
   return rt.state;
 }
@@ -109,7 +127,14 @@ export function setSurvivalShelterPos(
   radiusM = DEFAULT_SURVIVAL_TUNING.defaultShelterRadiusM,
 ): void {
   const rt = getOrCreateRuntime(world);
-  if (!pos) {
+  syncRingState(rt, world);
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h)
+  ) {
     rt.shelterPos = null;
     rt.state.shelterPos = null;
     return;
@@ -133,6 +158,7 @@ function isNearShelter(world: World, rt: SurvivalRuntime): boolean {
   const ds = deltaPosS(world.view.pos, rt.shelterPos, world.ring.circumferenceM);
   const du = world.view.pos.u - rt.shelterPos.u;
   const dh = world.view.pos.h - EYE_HEIGHT_M - rt.shelterPos.h;
+  if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) return false;
   const distSq = ds * ds + du * du + dh * dh;
   return distSq <= rt.shelterRadiusM * rt.shelterRadiusM;
 }
@@ -176,6 +202,7 @@ export function consumeNativeFood(world: World, nutritionGain = 40, hydrationGai
 /** Warms up when inside the registered shelter sanctuary. */
 export function restAtShelter(world: World): boolean {
   const rt = getOrCreateRuntime(world);
+  syncRingState(rt, world);
   if (!survivalEnabled(world) || rt.state.needsRespawn || !isNearShelter(world, rt)) return false;
   rt.state.sheltered = true;
   rt.state.hazards.sheltered = true;
@@ -191,6 +218,7 @@ export function restAtShelter(world: World): boolean {
  */
 export function respawnAtShelter(world: World): boolean {
   const rt = getOrCreateRuntime(world);
+  syncRingState(rt, world);
   if (!survivalEnabled(world)) return false;
   const target: RingPos = rt.shelterPos
     ? {
@@ -241,28 +269,41 @@ export const system: System = {
     }
 
     const activeRt = rt ?? getOrCreateRuntime(world);
+    const ringChanged = syncRingState(activeRt, world);
     activeRt.state.active = true;
     const ring = world.ring;
     if (!ring) return;
 
-    const footH = Math.max(0, world.view.pos.h - EYE_HEIGHT_M);
+    const rawViewH = Number.isFinite(world.view.pos.h) ? world.view.pos.h : EYE_HEIGHT_M;
+    const rawPrevViewH = Number.isFinite(world.view.prev.h) ? world.view.prev.h : rawViewH;
+    const rawFootH = rawViewH - EYE_HEIGHT_M;
+    const altitudeM = Math.max(0, rawFootH);
     const player = getPlayerState(world);
     const craft = getCraftState(world);
     const glider = getGliderState(world);
     const water = getWaterState(world);
 
+    // Suppress fall-impact velocity spikes across teleports (where `world.view.prev` jumped),
+    // ring switches, fly mode, and scripted camera paths.
+    const jumped =
+      ringChanged ||
+      world.view.mode === 'fly' ||
+      world.path !== null ||
+      (activeRt.hasPrevPose && Math.abs(rawPrevViewH - activeRt.prevViewH) > 0.5);
+
     const groundedNow = player ? player.grounded : true;
-    const velH = player ? player.velH : 0;
+    const velH = player && Number.isFinite(player.velH) ? player.velH : 0;
     let landingSpeedMps = 0;
-    if (!activeRt.wasGrounded && groundedNow) {
+    if (!jumped && !activeRt.wasGrounded && groundedNow) {
       const dropVel = activeRt.prevVelH < 0 ? -activeRt.prevVelH : 0;
       const posVel =
-        activeRt.hasPrevPose && dtS > 0 ? Math.max(0, (activeRt.prevFootH - footH) / dtS) : 0;
+        activeRt.hasPrevPose && dtS > 0 ? Math.max(0, (activeRt.prevFootH - rawFootH) / dtS) : 0;
       landingSpeedMps = Math.max(dropVel, posVel);
     }
-    activeRt.wasGrounded = groundedNow;
-    activeRt.prevVelH = velH;
-    activeRt.prevFootH = footH;
+    activeRt.wasGrounded = jumped ? true : groundedNow;
+    activeRt.prevVelH = jumped ? 0 : velH;
+    activeRt.prevFootH = rawFootH;
+    activeRt.prevViewH = rawViewH;
     activeRt.hasPrevPose = true;
 
     let fallDamping = 1;
@@ -279,17 +320,20 @@ export const system: System = {
       water.kind === 'sea';
     const inFreshwater =
       isFreshwaterKind(water.kind) &&
-      (water.feetDepthM > 0.02 || (Number.isFinite(water.surfaceM) && water.surfaceM >= footH));
+      (water.feetDepthM > 0.02 || (Number.isFinite(water.surfaceM) && water.surfaceM >= rawFootH));
 
     const env = activeRt.envOverride;
     let sunVisible = 1;
     if (env?.sunVisible !== undefined) {
       sunVisible = env.sunVisible;
     } else {
-      const tiles = ring.circumferenceM / TILE_BASE_M;
-      const sNorm =
-        tiles > 0 ? floorMod((world.view.pos.ts0 + world.view.pos.s / TILE_BASE_M) / tiles, 1) : 0;
-      lightAtInto(ring, sNorm, world.view.pos.u, world.clock.timeS, scratchLight);
+      const rawAbsS = absS(world.view.pos);
+      const safeAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+      const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
+      const rawU = Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0;
+      const safeU = halfW > 0 ? Math.max(-halfW, Math.min(halfW, rawU)) : 0;
+      const safeTimeS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+      lightAtInto(ring, safeAbsS, safeU, safeTimeS, scratchLight);
       sunVisible = scratchLight.sunVisible;
     }
 
@@ -297,13 +341,13 @@ export const system: System = {
     const sheltered = isNearShelter(world, activeRt);
 
     const si = scratchInputs;
-    si.altitudeM = footH;
+    si.altitudeM = altitudeM;
     si.exerting = (world.input.cur.buttons & INPUT_BUTTONS.run) !== 0 || water.mode === 'swim';
     si.inWater = inSurfaceWater && water.feetDepthM > 0.05;
     si.inFreshwater = inFreshwater;
     si.sheltered = sheltered;
     si.pressurized = pressurized;
-    si.airDensity = airDensityAt(ring, footH);
+    si.airDensity = airDensityAt(ring, altitudeM);
     si.sunVisible = sunVisible;
     si.biomeHeatC = env?.biomeHeatC ?? 0;
     si.precipCooling = env?.precipCooling ?? 0;

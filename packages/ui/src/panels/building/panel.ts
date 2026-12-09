@@ -174,13 +174,39 @@ button.aw-bld-place:disabled {
   border-color: #414e66;
   cursor: not-allowed;
 }
-@media (forced-colors: active) {
+@media (prefers-reduced-motion: reduce) {
   .aw-panel.aw-p-building,
-  .aw-ui button.aw-bld-part[aria-pressed="true"],
-  .aw-ui button.aw-bld-snap[aria-pressed="true"],
-  .aw-ui button.aw-bld-place {
+  .aw-ui button.aw-bld-part,
+  .aw-ui button.aw-bld-rotate,
+  .aw-ui button.aw-bld-snap,
+  .aw-ui button.aw-bld-place,
+  .aw-ui button.aw-bld-remove {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-panel.aw-p-building {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-bld-part,
+  .aw-ui button.aw-bld-rotate,
+  .aw-ui button.aw-bld-snap,
+  .aw-ui button.aw-bld-place,
+  .aw-ui button.aw-bld-remove {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-bld-part[aria-pressed="true"],
+  .aw-ui button.aw-bld-snap[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 `;
