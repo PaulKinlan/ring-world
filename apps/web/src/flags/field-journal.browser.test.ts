@@ -160,12 +160,15 @@ describe('field-journal Chromium integration (#1109)', () => {
     expect(dialog?.open).toBe(true);
     expect(dialog?.querySelectorAll('input[type="text"], textarea')).toHaveLength(0);
 
-    // Travel 120 m inside province 2, then teleport 1500 m (excluded from odometer) into province 8.
+    // Initial view in province 2, walk 120 m inside province 2, then teleport 1792 m (excluded from odometer) into province 30.
+    for (const fn of viewHandlers) {
+      fn({ pos: { ...viewPos }, look: [0.25, -0.05], timeS: 5, mode: 'walk' });
+    }
     viewPos.s = 130;
     for (const fn of viewHandlers) {
       fn({ pos: { ...viewPos }, look: [0.25, -0.05], timeS: 10, mode: 'walk' });
     }
-    viewPos.ts0 = 8;
+    viewPos.ts0 = 30;
     viewPos.s = 130;
     for (const fn of viewHandlers) {
       fn({ pos: { ...viewPos }, look: [0.25, -0.05], timeS: 20, mode: 'fly' });
@@ -212,7 +215,7 @@ describe('field-journal Chromium integration (#1109)', () => {
     await vi.waitFor(() => expect(copied).toHaveLength(1));
     expect(copied[0]).toContain('https://arcward.app/');
 
-    // Ring switch isolates ring B from ring A's entries.
+    // Ring switch isolates ring B from ring A's entries (re-open dialog since Jump closed it).
     for (const fn of ringChangeHandlers) {
       fn({
         spec: specB,
@@ -226,10 +229,12 @@ describe('field-journal Chromium integration (#1109)', () => {
         keepView: false,
       });
     }
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyJ', bubbles: true }));
     await vi.waitFor(() => {
       const sub = host.querySelector('.aw-journal-sub')?.textContent ?? '';
       expect(sub).toContain(specB.name);
     });
+    expect(Number(host.querySelector('.aw-journal-count')?.textContent ?? '99')).toBeLessThan(4);
 
     // Reload back on ring A using a fresh store reading the persisted IDB record.
     ctrl1.stop();
