@@ -1,6 +1,8 @@
-import type { OverviewData } from '@arcward/core';
+import { emptyViewState, type FrameContext, type OverviewData } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SKIRT_VERTEX_COUNT } from './geometry.ts';
 import { OverviewSkirtPass } from './pass.ts';
 
 function makeFullOverview(key: string, width: number, height: number): OverviewData {
@@ -29,18 +31,29 @@ function makeMockGpu(opts?: { failTextureOnCall?: number; failSamplerOnCall?: nu
 
   let texCall = 0;
   let samplerCall = 0;
+  let writeBufferCalls = 0;
   const liveTextures = new Set<number>();
   const liveBuffers = new Set<number>();
   const destroyedTextures: number[] = [];
   const destroyedBuffers: number[] = [];
+  const createdPipelines: string[] = [];
 
   const device = {
     limits: { maxTextureDimension2D: 8192 },
-    queue: { writeTexture() {}, writeBuffer() {} },
+    queue: {
+      writeTexture() {},
+      writeBuffer() {
+        writeBufferCalls++;
+      },
+    },
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
     createShaderModule: () => ({}),
-    createRenderPipeline: () => ({}),
+    createRenderPipeline: (desc?: { label?: string }) => {
+      const label = desc?.label ?? 'pipeline';
+      createdPipelines.push(label);
+      return { label };
+    },
     createBuffer: () => {
       const id = liveBuffers.size + destroyedBuffers.length + 1;
       liveBuffers.add(id);
@@ -80,6 +93,10 @@ function makeMockGpu(opts?: { failTextureOnCall?: number; failSamplerOnCall?: nu
     liveBuffers,
     destroyedTextures,
     destroyedBuffers,
+    createdPipelines,
+    get writeBufferCalls() {
+      return writeBufferCalls;
+    },
     restore() {
       g.GPUShaderStage = origStage;
       g.GPUBufferUsage = origBuf;
@@ -126,6 +143,131 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       pass.destroy();
       expect(gpu.liveTextures.size).toBe(0);
       expect(gpu.liveBuffers.size).toBe(0);
+    } finally {
+      gpu.restore();
+    }
+  });
+
+  it('coalesces into sharedColorPass on M1.5 prepass frames with zero beginRenderPass calls (#1090)', async () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const key1 = ringKey(spec);
+    const gpu = makeMockGpu();
+    try {
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, spec);
+      pass.uploadOverview(makeFullOverview(key1, 64, 16));
+
+      const prepassDraws: Array<{ pipeline: string; count: number }> = [];
+      const sharedCalls: string[] = [];
+      let beginRenderPassCount = 0;
+      const openedDescriptors: GPURenderPassDescriptor[] = [];
+
+      const prepassEncoder = {
+        setPipeline(p: { label: string }) {
+          prepassDraws.push({ pipeline: p.label, count: 0 });
+        },
+        setBindGroup() {},
+        draw(count: number) {
+          const last = prepassDraws[prepassDraws.length - 1];
+          if (last) last.count = count;
+        },
+      } as unknown as GPURenderPassEncoder;
+
+      const sharedEncoder = {
+        setViewport(x: number, y: number, w: number, h: number) {
+          sharedCalls.push(`vp:${x},${y},${w},${h}`);
+        },
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          sharedCalls.push(`sc:${x},${y},${w},${h}`);
+        },
+        setPipeline(p: { label: string }) {
+          sharedCalls.push(`pipe:${p.label}`);
+        },
+        setBindGroup() {
+          sharedCalls.push('bg');
+        },
+        draw(count: number) {
+          sharedCalls.push(`draw:${count}`);
+        },
+        end() {
+          sharedCalls.push('end');
+        },
+      } as unknown as GPURenderPassEncoder;
+
+      const makeCtx = (extra?: Partial<HifiFrameContext>): HifiFrameContext =>
+        ({
+          device: gpu.device,
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              beginRenderPassCount++;
+              openedDescriptors.push(desc);
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {},
+                end() {},
+              };
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: { ...emptyViewState(), h: 200 },
+          origin: { absS: 0, u: 0, h: 200 },
+          ring: spec,
+          timeS: 0,
+          quality: 'high',
+          width: 1440,
+          height: 900,
+          frameSeq: 7,
+          ...extra,
+        }) as unknown as HifiFrameContext;
+
+      // 1. M1.5 prepass + coalesced equal-depth encode shares one writeBuffer and opens 0 passes.
+      const hifiCtx = makeCtx({
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      });
+      pass.preparePrepass(hifiCtx);
+      expect(pass.hasPrepassWork).toBe(true);
+      pass.prepass(hifiCtx, prepassEncoder);
+      expect(prepassDraws).toEqual([
+        { pipeline: 'horizon-skirt pipeline.prepass', count: SKIRT_VERTEX_COUNT },
+      ]);
+      pass.encode(hifiCtx);
+      expect(beginRenderPassCount).toBe(0);
+      expect(gpu.writeBufferCalls).toBe(1);
+      expect(sharedCalls).toEqual([
+        'vp:0,0,1440,900',
+        'sc:0,0,1440,900',
+        'pipe:horizon-skirt pipeline.equal',
+        'bg',
+        `draw:${SKIRT_VERTEX_COUNT}`,
+      ]);
+
+      // 2. prepassRan without sharedColorPass (or depthless shared pass) opens depthReadOnly pass.
+      const readOnlyCtx = makeCtx({
+        frameSeq: 8,
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+      });
+      pass.encode(readOnlyCtx);
+      expect(beginRenderPassCount).toBe(1);
+      expect(openedDescriptors[0]?.label).toBe('horizon-skirt.equal');
+      expect(openedDescriptors[0]?.depthStencilAttachment?.depthReadOnly).toBe(true);
+
+      // 3. M1 fallback (prepassRan false) opens writable-depth pass even if sharedColorPass exists.
+      const m1Ctx: FrameContext = makeCtx({
+        frameSeq: 9,
+        prepassRan: false,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      });
+      pass.encode(m1Ctx);
+      expect(beginRenderPassCount).toBe(2);
+      expect(openedDescriptors[1]?.label).toBe('horizon-skirt');
+      expect(openedDescriptors[1]?.depthStencilAttachment?.depthStoreOp).toBe('store');
+
+      pass.destroy();
     } finally {
       gpu.restore();
     }

@@ -8,9 +8,9 @@ import {
 } from './params.ts';
 
 const FLOAT_BASE = 2;
-const FLOAT_COUNT = 19;
+const FLOAT_COUNT = 26;
 
-/** Cache-line aligned byte size (>= 96) holding seqlock + 19 `SoundscapeParams` float32 slots. */
+/** Cache-line aligned byte size (>= 96) holding seqlock + 26 `SoundscapeParams` float32 slots. */
 export const SOUNDSCAPE_SNAPSHOT_BYTES = 128;
 
 /** Typed views over a `SoundscapeParams` shared snapshot buffer. */
@@ -95,6 +95,13 @@ export function writeSoundscapeParams(
   f32[FLOAT_BASE + 16] = writeScratch.daylight;
   f32[FLOAT_BASE + 17] = writeScratch.rimGain;
   f32[FLOAT_BASE + 18] = writeScratch.caveGain;
+  f32[FLOAT_BASE + 19] = writeScratch.foliageRustle;
+  f32[FLOAT_BASE + 20] = writeScratch.biomeChorus;
+  f32[FLOAT_BASE + 21] = writeScratch.waterfallProximity;
+  f32[FLOAT_BASE + 22] = writeScratch.waterfallPan;
+  f32[FLOAT_BASE + 23] = writeScratch.cliffEcho;
+  f32[FLOAT_BASE + 24] = writeScratch.craftAirspeed;
+  f32[FLOAT_BASE + 25] = writeScratch.biomeGain;
 
   if (shared) {
     const prevOdd = Atomics.add(i32, SEQ_INDEX, 1);
@@ -141,6 +148,13 @@ export function readSoundscapeParams(
     const daylight = f32[FLOAT_BASE + 16] ?? 1;
     const rimGain = f32[FLOAT_BASE + 17] ?? 1;
     const caveGain = f32[FLOAT_BASE + 18] ?? 1;
+    const foliageRustle = f32[FLOAT_BASE + 19] ?? 0;
+    const biomeChorus = f32[FLOAT_BASE + 20] ?? 0;
+    const waterfallProximity = f32[FLOAT_BASE + 21] ?? 0;
+    const waterfallPan = f32[FLOAT_BASE + 22] ?? 0;
+    const cliffEcho = f32[FLOAT_BASE + 23] ?? 0;
+    const craftAirspeed = f32[FLOAT_BASE + 24] ?? 0;
+    const biomeGain = f32[FLOAT_BASE + 25] ?? 1;
 
     // Release-acquire RMW prevents preceding f32 loads from reordering past the closing check.
     const after = shared ? Atomics.or(i32, SEQ_INDEX, 0) : (i32[SEQ_INDEX] ?? 0);
@@ -165,6 +179,13 @@ export function readSoundscapeParams(
     out.daylight = daylight;
     out.rimGain = rimGain;
     out.caveGain = caveGain;
+    out.foliageRustle = foliageRustle;
+    out.biomeChorus = biomeChorus;
+    out.waterfallProximity = waterfallProximity;
+    out.waterfallPan = waterfallPan;
+    out.cliffEcho = cliffEcho;
+    out.craftAirspeed = craftAirspeed;
+    out.biomeGain = biomeGain;
     sanitizeSoundscapeParams(out, out);
     return true;
   }

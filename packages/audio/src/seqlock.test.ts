@@ -83,8 +83,8 @@ describe('audio seqlock wraparound & ARM64 torn-read safety (#616)', () => {
       const out = emptyAmbienceParams();
       let reads = 0;
       let torn = 0;
-      const deadline = performance.now() + 250;
-      while (performance.now() < deadline || reads < 5_000) {
+      const deadline = Date.now() + 250;
+      while (Date.now() < deadline || reads < 5_000) {
         if (readAmbienceParams(views, out)) {
           reads++;
           const v = out.shelter;
@@ -98,7 +98,7 @@ describe('audio seqlock wraparound & ARM64 torn-read safety (#616)', () => {
             torn++;
           }
         }
-        if (performance.now() > deadline + 5_000) break;
+        if (Date.now() > deadline + 5_000) break;
       }
       expect(reads).toBeGreaterThan(1_000);
       expect(torn).toBe(0);
@@ -147,13 +147,13 @@ describe('audio seqlock wraparound & ARM64 torn-read safety (#616)', () => {
       const out = emptyMotion();
       let reads = 0;
       let torn = 0;
-      const deadline = performance.now() + 250;
-      while (performance.now() < deadline || reads < 5_000) {
+      const deadline = Date.now() + 250;
+      while (Date.now() < deadline || reads < 5_000) {
         if (readMotion(views, out) && out.seq > 0) {
           reads++;
           if (out.speedMps !== 0) torn++;
         }
-        if (performance.now() > deadline + 5_000) break;
+        if (Date.now() > deadline + 5_000) break;
       }
       expect(reads).toBeGreaterThan(1_000);
       expect(torn).toBe(0);

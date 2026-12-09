@@ -46,6 +46,9 @@ export interface CraftPassStats {
   readonly boostRamp: number;
   readonly machGlow: number;
   readonly skimIntensity: number;
+  readonly groundWashIntensity: number;
+  readonly slipstreamIntensity: number;
+  readonly orbitalWakeIntensity: number;
 }
 
 export interface MutableCraftTelemetry {
@@ -153,6 +156,9 @@ export class CraftPass implements RenderPass {
       boostRamp: this.#state.boostRamp,
       machGlow: this.#state.machGlow,
       skimIntensity: this.#state.skimIntensity,
+      groundWashIntensity: this.#state.groundWashIntensity,
+      slipstreamIntensity: this.#state.slipstreamIntensity,
+      orbitalWakeIntensity: this.#state.orbitalWakeIntensity,
     };
   }
 

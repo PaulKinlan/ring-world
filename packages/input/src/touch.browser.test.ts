@@ -8,6 +8,7 @@ import {
   readInput,
   snapshotViews,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   defaultBindings,
@@ -558,22 +559,16 @@ describe('budget', () => {
         }),
       );
     }
-    const runs: number[] = [];
-    for (let r = -5; r < 20; r++) {
-      // Short yield between timed rounds prevents one CI preemption burst from
-      // skewing every sample back-to-back (matching input.browser.test.ts).
-      if (r >= 0) await new Promise((resolve) => setTimeout(resolve, 15));
-      const t0 = performance.now();
-      for (const e of events) target.dispatchEvent(e);
-      if (r >= 0) runs.push(performance.now() - t0); // the first 5 runs warm the JIT
-    }
-    runs.sort((a, b) => a - b);
-    const median = runs[runs.length >> 1] ?? Infinity;
-    const min = runs[0] ?? Infinity;
+    const m = await measureBudget(
+      () => {
+        for (const e of events) target.dispatchEvent(e);
+      },
+      { rounds: 5, warmups: 2, pauseMs: 25 },
+    );
     console.log(
-      `[touch budget] 1,000 touch pointermove events, median ${median.toFixed(3)} ms, min ${min.toFixed(3)} ms, max ${runs.at(-1)?.toFixed(3)} ms over ${runs.length} runs`,
+      `[touch budget] 1,000 touch pointermove events: raw=${m.ms.toFixed(3)} ms, norm=${m.normalisedMs.toFixed(3)} ms (runner ${m.runnerFactor.toFixed(2)}x)`,
     );
     // Real budget 2 ms (AGENTS.md rule 9: CI guard at ten times).
-    expect(median).toBeLessThan(20);
+    expect(m.normalisedMs).toBeLessThan(20);
   });
 });

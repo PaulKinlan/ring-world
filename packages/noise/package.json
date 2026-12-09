@@ -22,6 +22,7 @@
     "@arcward/detmath": "workspace:*"
   },
   "devDependencies": {
+    "@arcward/perfkit": "workspace:*",
     "@arcward/testkit": "workspace:*"
   }
 }

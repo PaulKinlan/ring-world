@@ -6,6 +6,7 @@ import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
 import { MAX_SPEED_LOG10, MIN_SPEED_LOG10, NOTCHES_PER_DECADE } from '@arcward/sim';
 import type { DebugHopKind } from '@arcward/ui';
+import { DEFAULT_START_DAY_FRACTION } from '../app.ts';
 import { craftUiApi, subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { instantClassSwitchUiApi } from '../instant-class-switch/bridge.ts';
 import { createExploreBinding, totalRingSectors } from '../integration/explore-api.ts';
@@ -176,7 +177,7 @@ const flag: FeatureFlag = {
                   : {}),
               },
               address: app.address,
-              dayFraction: app.address.t ?? dayFractionAt(liveSpec, absS(lastPos), 0),
+              dayFraction: app.address.t ?? DEFAULT_START_DAY_FRACTION,
               timeScale: 1,
               mode: 'walk',
               survey: null,

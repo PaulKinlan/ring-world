@@ -9,18 +9,18 @@
 
 | Scenario | Tier | Mode | `gpu.craft` (p50 / p95) | `render.frame` CPU (p50 / p95) | Draw | Budget | Status |
 | --- | --- | --- | --- | --- | --- | ---: | --- |
-| `suit-boost` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.097 / 0.197 ms` | `6v / 11t` | `<= 0.15 ms` | PASS |
-| `flycycle-water` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.100 / 0.200 ms` | `6v / 22t` | `<= 0.15 ms` | PASS |
-| `flycycle-land` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.098 / 0.198 ms` | `6v / 22t` | `<= 0.15 ms` | PASS |
-| `ship-mach` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.098 / 0.199 ms` | `24v / 24t` | `<= 0.15 ms` | PASS |
-| `ship-vacuum` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.097 / 0.197 ms` | `24v / 0t` | `<= 0.15 ms` | PASS |
-| `ship-mach-standalone` | laptop (`1920x1080`) | standalone | `0.179 / 0.187 ms` | `0.097 / 0.198 ms` | `24v / 24t` | `<= 0.45 ms` | PASS |
-| `suit-boost` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.098 / 0.199 ms` | `6v / 19t` | `<= 0.20 ms` | PASS |
-| `flycycle-water` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.187 / 0.200 ms` | `6v / 44t` | `<= 0.20 ms` | PASS |
-| `flycycle-land` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.099 / 0.199 ms` | `6v / 44t` | `<= 0.20 ms` | PASS |
-| `ship-mach` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.098 / 0.199 ms` | `24v / 48t` | `<= 0.20 ms` | PASS |
-| `ship-vacuum` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.096 / 0.190 ms` | `24v / 0t` | `<= 0.20 ms` | PASS |
-| `ship-mach-standalone` | hero (`2560x1440`) | standalone | `0.346 / 0.401 ms` | `0.099 / 0.199 ms` | `24v / 48t` | `<= 0.45 ms` | PASS |
+| `suit-boost` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.097 / 0.190 ms` | `6v / 10t` | `<= 0.15 ms` | PASS |
+| `flycycle-water` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.100 / 0.200 ms` | `6v / 30t` | `<= 0.15 ms` | PASS |
+| `flycycle-land` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.100 / 0.200 ms` | `6v / 18t` | `<= 0.15 ms` | PASS |
+| `ship-mach` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.100 / 0.300 ms` | `24v / 18t` | `<= 0.15 ms` | PASS |
+| `ship-vacuum` | laptop (`1920x1080`) | coalesced | `0.000 / 0.000 ms` | `0.100 / 0.200 ms` | `24v / 0t` | `<= 0.15 ms` | PASS |
+| `ship-mach-standalone` | laptop (`1920x1080`) | standalone | `0.104 / 0.107 ms` | `0.096 / 0.196 ms` | `24v / 18t` | `<= 0.45 ms` | PASS |
+| `suit-boost` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.097 / 0.197 ms` | `6v / 18t` | `<= 0.20 ms` | PASS |
+| `flycycle-water` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.100 / 0.200 ms` | `6v / 60t` | `<= 0.20 ms` | PASS |
+| `flycycle-land` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.099 / 0.199 ms` | `6v / 36t` | `<= 0.20 ms` | PASS |
+| `ship-mach` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.098 / 0.300 ms` | `24v / 36t` | `<= 0.20 ms` | PASS |
+| `ship-vacuum` | hero (`2560x1440`) | coalesced | `0.000 / 0.000 ms` | `0.098 / 0.198 ms` | `24v / 0t` | `<= 0.20 ms` | PASS |
+| `ship-mach-standalone` | hero (`2560x1440`) | standalone | `0.217 / 0.450 ms` | `0.099 / 0.300 ms` | `24v / 36t` | `<= 0.45 ms` | PASS |
 
 ## Accessibility & Visual Checks
 

@@ -7,19 +7,21 @@ import {
   type Ground,
   normalisePos,
   type RingPos,
+  TILE_QUADS,
 } from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
 import { groundFor } from '../terrain/ground.ts';
 import { heightAt } from '../terrain/layers.ts';
-import { sampleVolumeInto } from './field.ts';
+import { sampleDensityAt } from './field.ts';
 import { baseFoundationHeightAt } from './foundation.ts';
 import {
   chunksAround0,
   normaliseSU,
   VOLUME_BAND_M,
   VOLUME_CHUNK_SPAN_M,
-  type VolumeSample,
+  VOLUME_CHUNK_VOXELS,
   type VolumeStore,
+  voxelsAround0,
 } from './types.ts';
 
 const GRAD_EPS_M = 0.2;
@@ -31,9 +33,8 @@ const MAX_SWEEP_STEPS = 512;
 const MAX_CAPSULE_PROBES = 16;
 const MAX_OPEN_AIR_GRAD = 16;
 const CONTACT_EPS_M = 1e-4;
+const INV_CHUNK_VOXELS = 1 / VOLUME_CHUNK_VOXELS; // 2^-4, exact
 
-const sScratch: VolumeSample = { densityM: 0, material: 0 };
-const sTmp: VolumeSample = { densityM: 0, material: 0 };
 const nScratch: [number, number, number] = [0, 0, 1];
 
 function isFinitePos(pos: RingPos): boolean {
@@ -162,17 +163,6 @@ function aabbTouchesEdits(
   return false;
 }
 
-function densityAt(
-  ctx: RingContext,
-  store: VolumeStore,
-  ts0: number,
-  s: number,
-  u: number,
-  h: number,
-): number {
-  return sampleVolumeInto(ctx, store, ts0, s, u, h, sTmp).densityM;
-}
-
 const PROBE_BISECT_ITERS = 10;
 
 function gradAndNormalInto(
@@ -183,19 +173,20 @@ function gradAndNormalInto(
   u: number,
   h: number,
   out: [number, number, number],
+  knownGroundH?: number,
 ): number {
   // Density is positive inside solid, so the negative gradient points from solid into open air.
   const gx = -(
-    densityAt(ctx, store, ts0, s + GRAD_EPS_M, u, h) -
-    densityAt(ctx, store, ts0, s - GRAD_EPS_M, u, h)
+    sampleDensityAt(ctx, store, ts0, s + GRAD_EPS_M, u, h) -
+    sampleDensityAt(ctx, store, ts0, s - GRAD_EPS_M, u, h)
   );
   const gy = -(
-    densityAt(ctx, store, ts0, s, u + GRAD_EPS_M, h) -
-    densityAt(ctx, store, ts0, s, u - GRAD_EPS_M, h)
+    sampleDensityAt(ctx, store, ts0, s, u + GRAD_EPS_M, h) -
+    sampleDensityAt(ctx, store, ts0, s, u - GRAD_EPS_M, h)
   );
   const gz = -(
-    densityAt(ctx, store, ts0, s, u, h + GRAD_EPS_M) -
-    densityAt(ctx, store, ts0, s, u, h - GRAD_EPS_M)
+    sampleDensityAt(ctx, store, ts0, s, u, h + GRAD_EPS_M, knownGroundH) -
+    sampleDensityAt(ctx, store, ts0, s, u, h - GRAD_EPS_M, knownGroundH)
   );
   const len = Math.sqrt(gx * gx + gy * gy + gz * gz);
   if (len <= 1e-9) {
@@ -220,12 +211,16 @@ function spherePenetrationInto(
   h: number,
   radiusM: number,
   outNormal: [number, number, number],
+  knownGroundH?: number,
+  noEditsAtH = false,
 ): number {
-  const d = sampleVolumeInto(ctx, store, ts0, s, u, h, sScratch).densityM;
+  const d = noEditsAtH
+    ? (knownGroundH ?? heightAt(ctx, ts0, s, u)) - h
+    : sampleDensityAt(ctx, store, ts0, s, u, h, knownGroundH);
   if (d < -(radiusM * MAX_OPEN_AIR_GRAD + CONTACT_EPS_M)) {
     return 0;
   }
-  const gradLen = gradAndNormalInto(ctx, store, ts0, s, u, h, outNormal);
+  const gradLen = gradAndNormalInto(ctx, store, ts0, s, u, h, outNormal, knownGroundH);
   const scale = Math.max(1, gradLen);
   if (d >= 0) {
     return d / scale + radiusM;
@@ -236,9 +231,18 @@ function spherePenetrationInto(
   const nx = outNormal[0];
   const ny = outNormal[1];
   const nz = outNormal[2];
+  const verticalNormal = nx === 0 && ny === 0;
   // Confirm the sphere boundary facing straight down the gradient intersects solid so steep
   // non-Euclidean heightfield slopes resolve geometrically without triggering on steep air ramps.
-  const dSurf = densityAt(ctx, store, ts0, s - nx * radiusM, u - ny * radiusM, h - nz * radiusM);
+  const dSurf = sampleDensityAt(
+    ctx,
+    store,
+    ts0,
+    s - nx * radiusM,
+    u - ny * radiusM,
+    h - nz * radiusM,
+    verticalNormal ? knownGroundH : undefined,
+  );
   if (dSurf <= 0) {
     return 0;
   }
@@ -246,7 +250,17 @@ function spherePenetrationInto(
   let hi = radiusM;
   for (let i = 0; i < PROBE_BISECT_ITERS; i++) {
     const mid = (lo + hi) * 0.5;
-    if (densityAt(ctx, store, ts0, s - nx * mid, u - ny * mid, h - nz * mid) > 0) {
+    if (
+      sampleDensityAt(
+        ctx,
+        store,
+        ts0,
+        s - nx * mid,
+        u - ny * mid,
+        h - nz * mid,
+        verticalNormal ? knownGroundH : undefined,
+      ) > 0
+    ) {
       hi = mid;
     } else {
       lo = mid;
@@ -271,23 +285,26 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
       const range = columnHasEdit(ctx, store, ts0, s, u, 1);
       if (!range) return fallback.heightAt(ts0, s, u);
 
-      const baseH = heightAt(ctx, ts0, s, u);
-      const foundH = baseFoundationHeightAt(ctx, ts0, s, u, baseH);
+      const norm = normaliseSU(tilesAround, ts0, s);
+      const nTs0 = norm.ts0;
+      const nS = norm.s;
+      const baseH = heightAt(ctx, nTs0, nS, u);
+      const foundH = baseFoundationHeightAt(ctx, nTs0, nS, u, baseH);
       const topH = Math.max(baseH + 1, range.maxH + 1);
       const botH = Math.max(foundH, range.minH - 1);
 
       let prevH = topH;
-      let prevD = sampleVolumeInto(ctx, store, ts0, s, u, prevH, sScratch).densityM;
+      let prevD = sampleDensityAt(ctx, store, nTs0, nS, u, prevH, baseH, foundH);
       if (prevD >= 0) return baseH;
 
       for (let h = topH - SURFACE_SCAN_STEP_M; h >= botH; h -= SURFACE_SCAN_STEP_M) {
-        const d = sampleVolumeInto(ctx, store, ts0, s, u, h, sScratch).densityM;
+        const d = sampleDensityAt(ctx, store, nTs0, nS, u, h, baseH, foundH);
         if (d >= 0) {
           let airH = prevH;
           let solidH = h;
           for (let i = 0; i < SURFACE_BISECT_ITERS; i++) {
             const mid = (airH + solidH) * 0.5;
-            if (sampleVolumeInto(ctx, store, ts0, s, u, mid, sScratch).densityM >= 0) {
+            if (sampleDensityAt(ctx, store, nTs0, nS, u, mid, baseH, foundH) >= 0) {
               solidH = mid;
             } else {
               airH = mid;
@@ -404,6 +421,15 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
       let hitNy = 0;
       let hitNz = 1;
 
+      const totalVoxels = voxelsAround0(ctx);
+      let cachedTs0 = -1;
+      let cachedS = Number.NaN;
+      let cachedU = Number.NaN;
+      let cachedGroundH = 0;
+      let cachedMinCh = Number.POSITIVE_INFINITY;
+      let cachedMaxCh = Number.NEGATIVE_INFINITY;
+      const openAirSkipD = -(r * MAX_OPEN_AIR_GRAD + CONTACT_EPS_M);
+
       const stepDs = dsMove * invSteps;
       const stepDu = duMove * invSteps;
       const stepDh = dhMove * invSteps;
@@ -416,14 +442,89 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
         curH += stepDh;
 
         for (let iter = 0; iter < PUSH_ITERS; iter++) {
+          if (curTs0 !== cachedTs0 || curS !== cachedS || curU !== cachedU) {
+            cachedTs0 = curTs0;
+            cachedS = curS;
+            cachedU = curU;
+            cachedGroundH = heightAt(ctx, curTs0, curS, curU);
+            const sFloor = Math.floor(curS);
+            const vs0 = curTs0 * TILE_QUADS + sFloor;
+            const vs1 = vs0 + 1 >= totalVoxels ? 0 : vs0 + 1;
+            const vu0 = Math.floor(curU);
+            const vu1 = vu0 + 1;
+            const cs0 = Math.floor(vs0 * INV_CHUNK_VOXELS);
+            const cs1 = Math.floor(vs1 * INV_CHUNK_VOXELS);
+            const cu0 = Math.floor(vu0 * INV_CHUNK_VOXELS);
+            const cu1 = Math.floor(vu1 * INV_CHUNK_VOXELS);
+            let minCh = Number.POSITIVE_INFINITY;
+            let maxCh = Number.NEGATIVE_INFINITY;
+            const s00 = store.getColumnSpan(cs0, cu0);
+            if (s00 !== undefined) {
+              if (s00.minCh < minCh) minCh = s00.minCh;
+              if (s00.maxCh > maxCh) maxCh = s00.maxCh;
+            }
+            if (cs1 !== cs0) {
+              const s10 = store.getColumnSpan(cs1, cu0);
+              if (s10 !== undefined) {
+                if (s10.minCh < minCh) minCh = s10.minCh;
+                if (s10.maxCh > maxCh) maxCh = s10.maxCh;
+              }
+            }
+            if (cu1 !== cu0) {
+              const s01 = store.getColumnSpan(cs0, cu1);
+              if (s01 !== undefined) {
+                if (s01.minCh < minCh) minCh = s01.minCh;
+                if (s01.maxCh > maxCh) maxCh = s01.maxCh;
+              }
+              if (cs1 !== cs0) {
+                const s11 = store.getColumnSpan(cs1, cu1);
+                if (s11 !== undefined) {
+                  if (s11.minCh < minCh) minCh = s11.minCh;
+                  if (s11.maxCh > maxCh) maxCh = s11.maxCh;
+                }
+              }
+            }
+            cachedMinCh = minCh;
+            cachedMaxCh = maxCh;
+          }
+
+          const colHasEdits = cachedMinCh <= cachedMaxCh;
+          const lowestPh = curH + r;
+          if (cachedGroundH - lowestPh < openAirSkipD) {
+            if (!colHasEdits || Math.floor(Math.floor(lowestPh) * INV_CHUNK_VOXELS) > cachedMaxCh) {
+              break;
+            }
+          }
+
           let worstPen = 0;
           let worstNx = 0;
           let worstNy = 0;
           let worstNz = 1;
           for (let p = 0; p < probeCount; p++) {
             const frac = probeCount === 1 ? 0 : p / (probeCount - 1);
-            const ph = curH + r + frac * axisSpan;
-            const pen = spherePenetrationInto(ctx, store, curTs0, curS, curU, ph, r, nScratch);
+            const ph = lowestPh + frac * axisSpan;
+            let noEditsAtPh = !colHasEdits;
+            if (!noEditsAtPh) {
+              const vh0 = Math.floor(ph);
+              const ch0 = Math.floor(vh0 * INV_CHUNK_VOXELS);
+              const ch1 = Math.floor((vh0 + 1) * INV_CHUNK_VOXELS);
+              noEditsAtPh = ch1 < cachedMinCh || ch0 > cachedMaxCh;
+            }
+            if (noEditsAtPh && cachedGroundH - ph < openAirSkipD) {
+              continue;
+            }
+            const pen = spherePenetrationInto(
+              ctx,
+              store,
+              curTs0,
+              curS,
+              curU,
+              ph,
+              r,
+              nScratch,
+              cachedGroundH,
+              noEditsAtPh,
+            );
             if (pen > worstPen) {
               worstPen = pen;
               worstNx = nScratch[0];

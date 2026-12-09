@@ -17,9 +17,10 @@ struct CraftParams {
   skimTint: vec4<f32>,
   // xyz: tierAccentRGB, w: boostGlowGain
   accent: vec4<f32>,
-  // x: pulseDriveGlow (vacuum boost), y: trailRadialMode (0=suit,1=ship,2=flycycle), z: altNorm, w: speedFeel
-  pulseAndMotion: vec4<f32>,
-  reserved1: vec4<f32>,
+  // x: groundWashIntensity, y: slipstreamIntensity, z: orbitalWakeIntensity, w: altNorm
+  washAndSlip: vec4<f32>,
+  // xyz: groundWashTintRGB, w: washAlphaScale (attenuated under reducedMotion)
+  washTint: vec4<f32>,
 };
 
 struct CraftTrailInstance {
@@ -177,8 +178,13 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
   let energy = craft.state.y;
   let reducedMotion = craft.state.z > 0.5;
   let aspect = max(0.35, craft.viewMeta.x);
-  let pulseGlow = craft.pulseAndMotion.x;
-  let altNorm = craft.pulseAndMotion.z;
+  let groundWash = craft.washAndSlip.x;
+  let slipstream = craft.washAndSlip.y;
+  let orbitalWake = craft.washAndSlip.z;
+  let washScale = craft.washTint.w;
+  let airDensity = clamp(craft.aero.y, 0.0, 1.0);
+  let pulseGlow = select(0.0, boost * (1.0 - airDensity), tierId == 3);
+  let altNorm = 1.0 - airDensity;
 
   // Pixel-sharp anti-aliasing step derived from FrameUniforms.viewport.w (zero fwidth/control-flow hazard).
   let aa = clamp(max(frame.viewport.w * 1.45, 0.0014), 0.0014, 0.012);
@@ -305,21 +311,27 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
         (1.0 - smoothstep(0.0045, 0.0075, abs(ry - (cowlHeight - 0.0095))));
       metalLit = mix(metalLit, craft.accent.rgb * 0.95 + vec3<f32>(0.2), centerPip * 0.72);
 
-      // Subtle skim-mist bounce tint on lower cowl flanks.
-      let skimBounce = clamp(skim * (1.0 - smoothstep(0.0, 0.055, ry)) * smoothstep(0.14, 0.40, ax), 0.0, 1.0);
-      metalLit += craft.skimTint.rgb * (skimBounce * 0.08);
+      // Subtle skim-mist / ground-wash bounce tint on lower cowl flanks.
+      let skimBounce = clamp(
+        max(skim, groundWash) * (1.0 - smoothstep(0.0, 0.055, ry)) * smoothstep(0.14, 0.40, ax),
+        0.0,
+        1.0,
+      );
+      metalLit += craft.washTint.rgb * (skimBounce * 0.08);
 
       let hullAlpha = clamp(bodyMask * 0.985, 0.0, 0.985);
       col = mix(col, metalLit, hullAlpha);
       alpha = clamp(hullAlpha + alpha * (1.0 - hullAlpha), 0.0, 0.985);
     }
 
-    // Soft peripheral skim mist & boost underglow smoothly feathered inside bottom 12.5% band.
-    let underY = 1.0 - smoothstep(0.0, 0.118, cy);
-    let underX = smoothstep(0.18, 0.48, abs(cx));
-    let mistAlpha = underY * underY * underX * clamp(skim * 0.22 + boost * 0.18, 0.0, 0.30);
+    // Soft peripheral skim mist, ground-wash dust veil, & slipstream underglow smoothly feathered inside bottom band.
+    let underY = 1.0 - smoothstep(0.0, 0.122, cy);
+    let underX = smoothstep(0.16, 0.48, abs(cx));
+    let washMix = max(skim, groundWash) * washScale;
+    let mistAlpha = underY * underY * underX * clamp(washMix * 0.26 + slipstream * 0.22, 0.0, 0.36);
     if (mistAlpha > 0.002) {
-      let mistCol = mix(craft.accent.rgb, craft.skimTint.rgb, clamp(skim, 0.0, 1.0));
+      let sunlitWash = craft.washTint.rgb * (0.45 + 0.55 * sunKey);
+      let mistCol = mix(craft.accent.rgb, sunlitWash, clamp(washMix, 0.0, 1.0));
       let underComposite = mistAlpha * (1.0 - alpha);
       col = mix(col, mistCol, underComposite / max(0.001, alpha + underComposite));
       alpha = clamp(alpha + underComposite, 0.0, 0.985);
@@ -367,6 +379,37 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
       let pulseA = clamp(smoothEdge * pulseGlow * harmonic * 0.24, 0.0, 0.28);
       col = mix(col, pulseCol, pulseA / max(0.001, alpha + pulseA));
       alpha = clamp(alpha + pulseA * (1.0 - alpha), 0.0, 0.44);
+    }
+
+    // Exterior orbital wake shimmer (#1104) & low-altitude ground-wash veil, feathered smoothly
+    // inside perimeter bounds and composited strictly BEHIND the opaque metallic canopy frame.
+    if (orbitalWake > 0.002 && smoothEdge > 0.001) {
+      let wakeWave = select(
+        0.86 + 0.14 * sin((in.uv.y * 10.0 + in.uv.x * aspect * 6.0) - craft.state.w * 1.8),
+        1.0,
+        reducedMotion,
+      );
+      let wakeCol = mix(
+        vec3<f32>(0.42, 0.86, 1.32),
+        vec3<f32>(0.78, 0.58, 1.38),
+        0.5 + 0.5 * sin(in.uv.y * 6.28318),
+      );
+      let wakeAlpha = clamp(smoothEdge * orbitalWake * wakeWave * 0.24, 0.0, 0.30);
+      if (wakeAlpha > 0.002) {
+        col = mix(col, wakeCol, wakeAlpha / max(0.001, alpha + wakeAlpha));
+        alpha = clamp(alpha + wakeAlpha * (1.0 - alpha), 0.0, 0.48);
+      }
+    }
+
+    if (groundWash > 0.002) {
+      let lowY = 1.0 - smoothstep(0.0, 0.118, cy);
+      let lowX = smoothstep(0.14, 0.48, abs(cx));
+      let washAlpha = clamp(lowY * lowY * lowX * groundWash * washScale * 0.28, 0.0, 0.34);
+      if (washAlpha > 0.002) {
+        let washCol = craft.washTint.rgb * (0.45 + 0.55 * sunKey);
+        col = mix(col, washCol, washAlpha / max(0.001, alpha + washAlpha));
+        alpha = clamp(alpha + washAlpha * (1.0 - alpha), 0.0, 0.52);
+      }
     }
 
     // 2. Cohesive chamfered cockpit canopy framing: nose bow + mitered A-pillar struts + slim header.
@@ -465,7 +508,7 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
         (1.0 - smoothstep(0.0042, 0.0070, abs(ry - (noseH - 0.009))));
       hullLit = mix(hullLit, barAccent * 0.9 + vec3<f32>(0.22), attPip * 0.75);
 
-      // Composite crisp opaque cockpit frame IN FRONT OF exterior Mach/pulse plasma.
+      // Composite crisp opaque cockpit frame IN FRONT OF exterior Mach/orbital/pulse/wash layers.
       let hullAlpha = clamp(frameMask * 0.99, 0.0, 0.99);
       col = mix(col, hullLit, hullAlpha);
       alpha = clamp(hullAlpha + alpha * (1.0 - hullAlpha), 0.0, 0.99);
@@ -493,11 +536,12 @@ fn vsTrail(
   let corner = QUAD_CORNERS[vid % 6u];
   let local = corner * 2.0 - vec2<f32>(1.0);
   let aspect = max(0.35, craft.viewMeta.x);
-  let radialMode = i32(round(craft.pulseAndMotion.y));
+  let tierId = i32(round(craft.tierAndMotion.x));
+  let isSlipstream = inst.colorAlpha.a < 0.0;
 
   var offset = local * inst.posScale.zw;
-  if (radialMode == 1) {
-    // Ship: rotate streak along true perspective radial vector from screen center (aspect-corrected).
+  if (isSlipstream && (tierId == 3 || tierId == 2)) {
+    // Ship & flycycle boost slipstream ribbons: rotate along true perspective radial vector from center.
     let radialPx = vec2<f32>(inst.posScale.x * aspect, inst.posScale.y);
     let rLen = max(length(radialPx), 1e-4);
     let dirPx = radialPx / rLen;
@@ -506,8 +550,8 @@ fn vsTrail(
     let thickPx = inst.posScale.w;
     let pPx = dirPx * (local.x * lenPx) + perpPx * (local.y * thickPx);
     offset = vec2<f32>(pPx.x / aspect, pPx.y);
-  } else if (radialMode == 2) {
-    // Flycycle: sweep spray/dust wake ribbons gently upward & outward from beneath the cowl flanks.
+  } else if (!isSlipstream && tierId == 2) {
+    // Flycycle skim spray / dust wake: sweep outward from beneath the cowl flanks.
     let side = select(-1.0, 1.0, inst.posScale.x >= 0.0);
     let dirPx = normalize(vec2<f32>(side * 0.94, 0.34));
     let perpPx = vec2<f32>(-dirPx.y, dirPx.x);
@@ -527,17 +571,45 @@ fn vsTrail(
 
 @fragment
 fn fsTrail(in: TrailVOut) -> @location(0) vec4<f32> {
-  // Smooth tapered ribbon/streak profile: bright sharp core with feathered tail, zero harsh edges.
+  let rawAlpha = in.colorAlpha.a;
+  let reducedMotion = craft.state.z > 0.5;
+
+  // Negative alpha selects volumetric boost slipstream ribbon (crisp core filament + tapered wake);
+  // positive alpha selects billowy ground-wash dust / skim spray puff.
+  if (rawAlpha < 0.0) {
+    let peak = -rawAlpha;
+    let u = in.localUv.x;
+    let v = in.localUv.y;
+    let longTaper = smoothstep(-1.0, -0.32, u) * (1.0 - smoothstep(0.12, 1.0, u));
+    let v2 = v * v;
+    if (v2 >= 1.0 || longTaper <= 0.002) {
+      discard;
+    }
+    let sheath = (1.0 - v2) * (1.0 - v2);
+    let core = exp(-v2 * 11.0);
+    let density = (sheath * 0.52 + core * 0.48) * longTaper;
+    let a = clamp(peak * density, 0.0, 0.85);
+    if (a <= 0.002) {
+      discard;
+    }
+    let ribbonCol = mix(in.colorAlpha.rgb, in.colorAlpha.rgb * 1.4 + vec3<f32>(0.12), core * 0.55);
+    return vec4<f32>(ribbonCol, a);
+  }
+
+  // Smooth volumetric dust/spray puff falloff with gentle non-strobing curl (frozen in reducedMotion).
   let d2 = dot(in.localUv, in.localUv);
   if (d2 >= 1.0) {
     discard;
   }
-  let radial = (1.0 - d2) * (1.0 - d2);
-  let core = exp(-in.localUv.y * in.localUv.y * 3.2) * (1.0 - in.localUv.x * in.localUv.x);
-  let profile = mix(radial, max(radial, core * 0.85), 0.5);
-  let a = clamp(in.colorAlpha.a * profile, 0.0, 0.85);
+  let curl = select(
+    0.86 + 0.14 * sin(in.localUv.x * 3.14159 + in.localUv.y * 2.0 + craft.state.w * 1.4),
+    1.0,
+    reducedMotion,
+  );
+  let falloff = (1.0 - d2) * (1.0 - d2) * curl;
+  let a = clamp(rawAlpha * falloff, 0.0, 0.85);
   if (a <= 0.002) {
     discard;
   }
-  return vec4<f32>(in.colorAlpha.rgb * (0.9 + 0.35 * core), a);
+  return vec4<f32>(in.colorAlpha.rgb, a);
 }

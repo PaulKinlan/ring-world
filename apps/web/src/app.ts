@@ -51,6 +51,12 @@ import {
 
 export type WorkerKind = 'render' | 'sim' | 'worldgen';
 
+/**
+ * Default local day fraction (~09:07 morning sunlight, 0 = midnight, 0.5 = noon) when a link
+ * omits `?t=`, so first-time bare `/` visitors land in sunlit daylight instead of midnight (#1158).
+ */
+export const DEFAULT_START_DAY_FRACTION = 0.38;
+
 /** Makes one worker. The default starts the entry files in src/workers/. */
 export type WorkerFactory = (kind: WorkerKind, index: number) => Worker;
 
@@ -561,7 +567,7 @@ export function startApp(opts: AppOptions): App {
     lastView = {
       pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
       look: [p.look[0], p.look[1]],
-      timeS: a.t !== undefined ? timeForT(spec, p.pos, a.t) : 0,
+      timeS: timeForT(spec, p.pos, a.t ?? DEFAULT_START_DAY_FRACTION),
       mode: resolvedFlags.includes('fly') ? 'fly' : 'walk',
     };
     hist.replaceState(hist.state, '', link(a));
@@ -682,7 +688,7 @@ export function startApp(opts: AppOptions): App {
       const sendRing = (p: Place, expectedRingGen = ringGen) => {
         if (stopped || ringGen !== expectedRingGen) return;
         const activeSpec = app.spec ?? spec;
-        const timeS = app.address.t !== undefined ? timeForT(activeSpec, p.pos, app.address.t) : 0;
+        const timeS = timeForT(activeSpec, p.pos, app.address.t ?? DEFAULT_START_DAY_FRACTION);
         lastView = {
           pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
           look: [p.look[0], p.look[1]],
@@ -699,9 +705,7 @@ export function startApp(opts: AppOptions): App {
         // sim's player controller places the eye on the ground when the link has no altitude.
         if (p.altM !== undefined) setRing.altM = p.altM;
         sim.send(setRing);
-        if (app.address.t !== undefined) {
-          sim.send({ v: 1, type: 'setTime', timeS });
-        }
+        sim.send({ v: 1, type: 'setTime', timeS });
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;

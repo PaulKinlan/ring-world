@@ -20,11 +20,22 @@ import {
 import {
   DEFAULT_CRAFT_TUNING,
   DISCONTINUITY_DELTA_SPEED_MPS,
+  FLYCYCLE_CUSHION_FADE_END_M,
+  FLYCYCLE_CUSHION_FULL_M,
+  FLYCYCLE_LOOKAHEAD_MAX_M,
+  FLYCYCLE_LOOKAHEAD_MAX_RISE_M,
+  FLYCYCLE_LOOKAHEAD_S,
   MAX_COMFORT_ROLL_RAD,
   MIN_AXIS_CLEARANCE_M,
   REDUCED_MOTION_ROLL_SCALE,
   RIM_MARGIN_M,
+  SHIP_ATMO_HOVER_DAMP_PER_S,
   SHIP_MIN_SPEED_CAP_MPS,
+  SHIP_PULSE_AIR_THRESHOLD,
+  SHIP_PULSE_DRAIN_SCALE,
+  SHIP_PULSE_MAX_ACCEL_MPS2,
+  SHIP_PULSE_MIN_ACCEL_MPS2,
+  SHIP_PULSE_SPIN_ACCEL_FACTOR,
   SHIP_SPIN_SPEED_CAP_FACTOR,
 } from './tuning.ts';
 import type { CraftAccel, CraftControls, CraftState, CraftTier, CraftTierParams } from './types.ts';
@@ -134,10 +145,12 @@ interface SupportSample {
 }
 
 const scratchSupport: SupportSample = { groundH: 0, supportH: 0, overWater: false };
+const scratchAheadSupport: SupportSample = { groundH: 0, supportH: 0, overWater: false };
 const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
 const scratchA1: CraftAccel = { aS: 0, aU: 0, aH: 0 };
 const scratchA2: CraftAccel = { aS: 0, aU: 0, aH: 0 };
 const scratchMidPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchAheadPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchSweepFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchSweepTo: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
@@ -182,11 +195,13 @@ function advanceCapacitor(
   params: CraftTierParams,
   wantBoost: boolean,
   dtS: number,
+  drainScale = 1,
 ): void {
   const canBurn = state.boostActive ? state.energy > 0 : state.energy >= params.boostMinEnergy;
   if (wantBoost && canBurn) {
     state.boostActive = true;
-    state.energy = Math.max(0, state.energy - params.boostDrainPerS * dtS);
+    const safeDrainScale = Number.isFinite(drainScale) && drainScale > 0 ? drainScale : 1;
+    state.energy = Math.max(0, state.energy - params.boostDrainPerS * safeDrainScale * dtS);
     state.rechargeDelayS = params.rechargeDelayS;
     if (state.energy <= 0) state.boostActive = false;
     return;
@@ -472,8 +487,13 @@ export function stepCraft(
     ? 0
     : Math.max(SHIP_MIN_SPEED_CAP_MPS, SHIP_SPIN_SPEED_CAP_FACTOR * vSpin);
 
-  // Capacitor update (boost held or rising edge).
-  advanceCapacitor(state, params, boostHeld || boostPressed, dtS);
+  // Capacitor update (boost held or rising edge). In exospheric vacuum, personal ship pulse drive
+  // faces zero atmospheric drag so capacitor drain scales down smoothly for long ballistic burns.
+  const initRho = isFlycycle ? 1 : airDensityAt(ring, state.pos.h);
+  const initExo =
+    !isFlycycle && initRho < SHIP_PULSE_AIR_THRESHOLD ? 1 - initRho / SHIP_PULSE_AIR_THRESHOLD : 0;
+  const boostDrainScale = 1 - initExo * (1 - SHIP_PULSE_DRAIN_SCALE);
+  advanceCapacitor(state, params, boostHeld || boostPressed, dtS, boostDrainScale);
 
   // Flycycle hover trim & ridge-hop impulse.
   if (isFlycycle) {
@@ -514,7 +534,9 @@ export function stepCraft(
   let shipDirU = 0;
   let shipDirH = 0;
   let shipHasThrust = false;
-  let shipThrustMag = 0;
+  let shipBaseThrustMag = 0;
+  let shipBoostThrustMag = 0;
+  let shipPulseThrustMag = 0;
   if (!isFlycycle) {
     const vertCmd = (ascend ? 1 : 0) - (descend ? 1 : 0);
     if (fwd !== 0 || str !== 0 || vertCmd !== 0) {
@@ -529,10 +551,14 @@ export function stepCraft(
         shipDirH *= inv;
         shipHasThrust = true;
         const climbFloor = Math.max(1.8, 1.5 * safeGravityG(ring)) * STANDARD_GRAVITY_MPS2;
-        const baseThrust = Math.max(params.thrustAccelMps2, climbFloor);
-        shipThrustMag = state.boostActive
-          ? Math.max(params.boostThrustAccelMps2, baseThrust * 3.6)
-          : baseThrust;
+        shipBaseThrustMag = Math.max(params.thrustAccelMps2, climbFloor);
+        shipBoostThrustMag = Math.max(params.boostThrustAccelMps2, shipBaseThrustMag * 3.6);
+        // Ring-scaled Exospheric Pulse Drive acceleration active strictly near/above atmosphere top.
+        const rawPulse = Math.max(SHIP_PULSE_MIN_ACCEL_MPS2, vSpin * SHIP_PULSE_SPIN_ACCEL_FACTOR);
+        shipPulseThrustMag = Math.max(
+          shipBoostThrustMag,
+          Math.min(SHIP_PULSE_MAX_ACCEL_MPS2, rawPulse),
+        );
       }
     }
   }
@@ -563,16 +589,59 @@ export function stepCraft(
       aS += aFwd * cy - aLat * sy;
       aU += aFwd * sy + aLat * cy;
 
-      // Critically damped hover cushion over terrain & surface water (active even on vacuum rings).
-      const targetH = supH + aux.hoverTrimM;
+      // Predictive terrain-following look-ahead & slope feedforward for upslopes at speed
+      // (zero-alloc, never dips below current underfoot support so ridge crests and flat water stay steady).
+      let effectiveSupH = supH;
+      let slopeVelH = 0;
+      if (ground || water) {
+        const hSpd = Math.sqrt(vS * vS + vU * vU);
+        if (Number.isFinite(hSpd) && hSpd > 5) {
+          const leadM = Math.min(FLYCYCLE_LOOKAHEAD_MAX_M, hSpd * FLYCYCLE_LOOKAHEAD_S);
+          const invSpd = leadM / hSpd;
+          const rEffLocal = Math.max(MIN_AXIS_CLEARANCE_M, R - p.h);
+          scratchAheadPos.ts0 = p.ts0;
+          scratchAheadPos.s = p.s + (R / rEffLocal) * (vS * invSpd);
+          scratchAheadPos.u = p.u + vU * invSpd;
+          scratchAheadPos.h = p.h;
+          wrapPos(scratchAheadPos, C);
+          const aheadSup = sampleCraftSupport(scratchAheadPos, ground, water, scratchAheadSupport);
+          if (aheadSup.supportH > supH) {
+            const rawRise = aheadSup.supportH - supH;
+            const rise = Math.min(rawRise, FLYCYCLE_LOOKAHEAD_MAX_RISE_M);
+            effectiveSupH = supH + rise * 0.35;
+            // Track rideable hills smoothly without launching off sheer vertical steps,
+            // and fade feedforward out once above hover trim.
+            const rawSlope = rawRise / leadM;
+            const effSlope = rawSlope <= 0.65 ? Math.min(rawSlope, 0.35) : 0.15;
+            const trimHeadroom = Math.max(
+              0,
+              1 - Math.max(0, p.h - (effectiveSupH + aux.hoverTrimM)) / 1.0,
+            );
+            slopeVelH = Math.min(16, effSlope * hSpd) * trimHeadroom;
+          }
+        }
+      }
+
+      // Critically damped ground-effect cushion over terrain & surface water (active even on vacuum
+      // rings), smoothly feathered across [FLYCYCLE_CUSHION_FULL_M, FLYCYCLE_CUSHION_FADE_END_M]
+      // so cresting hills or hopping never hits a vertical acceleration discontinuity.
+      const targetH = effectiveSupH + aux.hoverTrimM;
       const altAboveTarget = p.h - targetH;
-      if (altAboveTarget <= 4.0) {
+      if (altAboveTarget < FLYCYCLE_CUSHION_FADE_END_M) {
+        let cushionWeight = 1;
+        if (altAboveTarget > FLYCYCLE_CUSHION_FULL_M) {
+          const t =
+            (altAboveTarget - FLYCYCLE_CUSHION_FULL_M) /
+            (FLYCYCLE_CUSHION_FADE_END_M - FLYCYCLE_CUSHION_FULL_M);
+          cushionWeight = 1 - t * t * (3 - 2 * t);
+        }
         const k = params.hoverOmegaRadS * params.hoverOmegaRadS;
         const c = 2 * params.hoverDampingRatio * params.hoverOmegaRadS;
-        const rawHover = -scratchRot.aH + k * (targetH - p.h) - c * vH;
+        const gravCancel = Number.isFinite(scratchRot.aH) ? -scratchRot.aH : 0;
+        const rawHover = gravCancel + k * (targetH - p.h) + c * (slopeVelH - vH);
         const hopping = aux.hopCooldownS > 0.15 && vH > 0;
         const minHover = hopping ? 0 : -0.5 * gMps2;
-        aH += Math.max(minHover, rawHover);
+        aH += Math.max(minHover, rawHover) * cushionWeight;
       }
     } else {
       const rho = airDensityAt(ring, p.h);
@@ -581,15 +650,30 @@ export function stepCraft(
         aS -= drag * vS;
         aU -= drag * vU;
         aH -= drag * vH;
+        // Atmospheric VTOL lift & station-keeping smoothly balances apparent ring gravity whenever
+        // inside air and not actively descending; in vacuum (rho === 0) zero stabilizers apply.
+        if (!descend && Number.isFinite(scratchRot.aH)) {
+          const liftAuth = Math.min(1, rho / 0.1);
+          aH += -scratchRot.aH * liftAuth;
+          if (!shipHasThrust) {
+            aH -= vH * SHIP_ATMO_HOVER_DAMP_PER_S * liftAuth;
+          }
+        }
       }
       if (shipHasThrust) {
-        aS += shipDirS * shipThrustMag;
-        aU += shipDirU * shipThrustMag;
-        aH += shipDirH * shipThrustMag;
-        // Aerodynamic lift balances apparent weight smoothly during level atmospheric flight.
-        if (rho > 0 && !descend) {
-          aH += -scratchRot.aH * Math.min(1, rho / 0.1);
+        let thrustMag = shipBaseThrustMag;
+        if (state.boostActive) {
+          if (rho < SHIP_PULSE_AIR_THRESHOLD) {
+            const t = 1 - rho / SHIP_PULSE_AIR_THRESHOLD;
+            const pulseBlend = t * t * (3 - 2 * t);
+            thrustMag = shipBoostThrustMag + (shipPulseThrustMag - shipBoostThrustMag) * pulseBlend;
+          } else {
+            thrustMag = shipBoostThrustMag;
+          }
         }
+        aS += shipDirS * thrustMag;
+        aU += shipDirU * thrustMag;
+        aH += shipDirH * thrustMag;
       }
     }
 
