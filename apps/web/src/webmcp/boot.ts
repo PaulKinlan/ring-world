@@ -41,6 +41,10 @@ const WEBMCP_CSS = `
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
   pointer-events: auto;
 }
+body:has(.aw-oneill-pill:not([hidden])) .${PILL_CLASS},
+body:has(.aw-first-light:not([hidden])) .${PILL_CLASS} {
+  top: 108px;
+}
 .${PILL_CLASS}[data-state="busy"] {
   border-color: rgba(116, 226, 178, 0.65);
 }

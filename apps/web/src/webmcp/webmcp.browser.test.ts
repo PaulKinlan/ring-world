@@ -8,7 +8,9 @@ import { attachWebMcp } from './boot.ts';
 import { WEBMCP_WEATHER_EVENT } from './telemetry.ts';
 import type {
   ModelContextLike,
+  WebMcpCompareGeneratorsResponse,
   WebMcpEnvironmentTelemetryResponse,
+  WebMcpExpeditionBriefResponse,
   WebMcpObserveSurroundingsResponse,
   WebMcpPlanRouteResponse,
   WebMcpPreviewWorldGeneratorResponse,
@@ -85,13 +87,30 @@ describe('webmcp v2 (Chromium)', () => {
     const ctrl = attachWebMcp(app, { modelContext, now: () => clockMs });
 
     try {
-      expect(ctrl.tools.length).toBe(13);
-      expect(registered.length).toBe(13);
+      expect(ctrl.tools.length).toBe(15);
+      expect(registered.length).toBe(15);
 
       const pill = document.querySelector('.aw-webmcp-pill') as HTMLElement | null;
       expect(pill).not.toBeNull();
       const cs = getComputedStyle(pill as HTMLElement);
       expect(contrastRatio(cs.color, cs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      expect(cs.top).toBe('60px');
+
+      // Yields below `.aw-oneill-pill` and `.aw-first-light` (`60px -> 108px -> 60px`)
+      const oneillStub = document.createElement('div');
+      oneillStub.className = 'aw-oneill-pill';
+      document.body.appendChild(oneillStub);
+      expect(getComputedStyle(pill as HTMLElement).top).toBe('108px');
+      oneillStub.hidden = true;
+      expect(getComputedStyle(pill as HTMLElement).top).toBe('60px');
+      oneillStub.remove();
+
+      const firstLightStub = document.createElement('div');
+      firstLightStub.className = 'aw-first-light';
+      document.body.appendChild(firstLightStub);
+      expect(getComputedStyle(pill as HTMLElement).top).toBe('108px');
+      firstLightStub.remove();
+      expect(getComputedStyle(pill as HTMLElement).top).toBe('60px');
 
       const obsRes = await ctrl.invoke('arcward_observe_surroundings');
       expect(obsRes.isError).toBeUndefined();
@@ -143,11 +162,30 @@ describe('webmcp v2 (Chromium)', () => {
       expect(prevRes.isError).toBeUndefined();
       const prev = prevRes.structuredContent as WebMcpPreviewWorldGeneratorResponse;
       expect(prev.launchUrl).toContain('oneill-cylinder');
+
+      clockMs += 600;
+      const cmpRes = await ctrl.invoke('arcward_compare_generators', {
+        generators: ['oneill-banded-v1', 'alpine-fjord-v1'],
+        ends: 'caps',
+        bands: 6,
+      });
+      expect(cmpRes.isError).toBeUndefined();
+      const cmp = cmpRes.structuredContent as WebMcpCompareGeneratorsResponse;
+      expect(cmp.count).toBe(2);
+      expect(cmp.comparisons.every((c) => c.optionBSafe)).toBe(true);
+
+      clockMs += 600;
+      const briefRes = await ctrl.invoke('arcward_get_expedition_brief');
+      expect(briefRes.isError).toBeUndefined();
+      const brief = briefRes.structuredContent as WebMcpExpeditionBriefResponse;
+      expect(brief.habitatClass).toBe('Island Three');
+      expect(brief.landStripCount).toBe(3);
+      expect(brief.briefMarkdown).toContain('Land Strip 1/3');
     } finally {
       ctrl.stop();
     }
 
-    expect(unregistered.length).toBe(13);
+    expect(unregistered.length).toBe(15);
     expect(document.querySelector('.aw-webmcp-pill')).toBeNull();
   });
 });

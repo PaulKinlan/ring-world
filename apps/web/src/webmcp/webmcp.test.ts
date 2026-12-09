@@ -311,8 +311,8 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     });
 
     expect(ctrl.registeredWithBrowser).toBe(true);
-    expect(ctrl.tools.length).toBe(13);
-    expect(registered.size).toBe(13);
+    expect(ctrl.tools.length).toBe(15);
+    expect(registered.size).toBe(15);
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
@@ -448,10 +448,10 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
 
-    // stop() aborts signals, calls unregisterTool for all 13 tools, removes pill, and rejects calls.
+    // stop() aborts signals, calls unregisterTool for all 15 tools, removes pill, and rejects calls.
     ctrl.stop();
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(unregistered.length).toBe(13);
+    expect(unregistered.length).toBe(15);
     expect(dom.isRemoved).toBe(true);
     expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
     const afterStop = await ctrl.invoke('arcward_observe_surroundings');
@@ -843,6 +843,104 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     ctrl.setPaused(true);
     const pausedNavRes = await ctrl.invoke('arcward_navigate_habitat', { landStripIndex: 0 });
     expect(pausedNavRes.isError).toBe(true);
+
+    ctrl.stop();
+  });
+
+  it('supports WebMCP v5 arcward_compare_generators (14th) & arcward_get_expedition_brief (15th) with Option B parity', async () => {
+    const baseBanded = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    // Use odd `bands: 3` to verify Option B normalization (`3` -> `3L+3W`) across both v5 tools
+    const { app } = makeFakeApp('island-three-banded', {
+      specOverride: { ...baseBanded, bands: 3 },
+    });
+    const dom = makeStubDom();
+    let clockMs = 1_000;
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      now: () => clockMs,
+    });
+
+    // 1. 14th tool: arcward_compare_generators compares up to 6 biomes with Option B safePos
+    const cmpRes = await ctrl.invoke('arcward_compare_generators', {
+      generators: ['oneill-banded-v1', 'alpine-fjord-v1', 'mesa-buttes-v1', 'basalt-columns-v1'],
+      ends: 'caps',
+      bands: 6,
+    });
+    expect(cmpRes.isError).toBeUndefined();
+    const cmp = cmpRes.structuredContent as {
+      count: number;
+      comparisons: {
+        id: string;
+        minH: number;
+        maxH: number;
+        reliefM: number;
+        landFraction: number;
+        waterFraction: number;
+        optionBSafe: boolean;
+        stripStatus: string;
+        launchUrl: string;
+      }[];
+    };
+    expect(cmp.count).toBe(4);
+    for (const item of cmp.comparisons) {
+      expect(item.maxH).toBeGreaterThanOrEqual(item.minH);
+      expect(item.reliefM).toBeCloseTo(item.maxH - item.minH, 1);
+      expect(item.landFraction + item.waterFraction).toBeCloseTo(1, 2);
+      expect(item.optionBSafe).toBe(true);
+      expect(item.stripStatus).not.toBe('window');
+      expect(item.launchUrl).toContain('bands=6');
+    }
+
+    // Rejects unknown generator IDs & >6 generators
+    clockMs += 600;
+    const badGenRes = await ctrl.invoke('arcward_compare_generators', {
+      generators: ['nonexistent-biome-v9'],
+    });
+    expect(badGenRes.isError).toBe(true);
+
+    clockMs += 600;
+    const tooManyRes = await ctrl.invoke('arcward_compare_generators', {
+      generators: [
+        'ring-v1',
+        'alpine-fjord-v1',
+        'desert-dunes-v1',
+        'coral-atoll-v1',
+        'mesa-buttes-v1',
+        'basalt-columns-v1',
+        'karst-towers-v1',
+      ],
+    });
+    expect(tooManyRes.isError).toBe(true);
+
+    // 2. 15th tool: arcward_get_expedition_brief synthesizes Markdown + JSON field briefing
+    clockMs += 600;
+    const briefRes = await ctrl.invoke('arcward_get_expedition_brief');
+    expect(briefRes.isError).toBeUndefined();
+    const brief = briefRes.structuredContent as {
+      ring: string;
+      habitatClass: string;
+      normalizedStripCount: number;
+      landStripCount: number;
+      windowStripCount: number;
+      avoidWindowStripsRecommended: boolean;
+      landStrips: { stripNumber: number }[];
+      suggestedCalls: { tool: string }[];
+      briefMarkdown: string;
+    };
+    expect(brief.ring).toBe('island-three-banded');
+    expect(brief.habitatClass).toBe('Island Three');
+    expect(brief.normalizedStripCount).toBe(6);
+    expect(brief.landStripCount).toBe(3);
+    expect(brief.windowStripCount).toBe(3);
+    expect(brief.avoidWindowStripsRecommended).toBe(true);
+    expect(brief.landStrips).toHaveLength(3);
+    expect(brief.suggestedCalls.map((c) => c.tool)).toContain('arcward_plan_route');
+    expect(brief.briefMarkdown).toContain('Land Strip 1/3');
+    expect(brief.briefMarkdown).toContain('Land Strip 3/3');
 
     ctrl.stop();
   });
