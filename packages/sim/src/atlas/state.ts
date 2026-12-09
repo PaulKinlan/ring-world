@@ -426,7 +426,8 @@ export function stepAtlas(world: World): void {
     const along = safeAlongM(pos, C);
     const u = Math.min(Math.max(pos.u, -halfW), halfW);
     const i = Math.min(Math.floor(along / rt.sectorSize), rt.alongCount - 1);
-    const j = Math.min(Math.max(Math.floor(u / rt.sectorSize + 0.5), -rt.maxAbsJ), rt.maxAbsJ);
+    const rawJ = Math.min(Math.max(Math.floor(u / rt.sectorSize + 0.5), -rt.maxAbsJ), rt.maxAbsJ);
+    const j = rawJ === 0 ? 0 : rawJ;
     if (!rt.hasWalkSector || rt.walkSectorI !== i || rt.walkSectorJ !== j) {
       atlas.visitSector(i, j);
       rt.walkSectorI = i;
