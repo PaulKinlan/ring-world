@@ -1,0 +1,924 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Arcward · Whole-Ring Ecology Workbench</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0d1015;
+        --panel: #151a22;
+        --border: #273040;
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --good: #34d399;
+        --warn: #fbbf24;
+        --bad: #f87171;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.45 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 330px 1fr;
+        gap: 16px;
+        min-height: 100vh;
+        padding: 16px;
+      }
+      form {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        align-self: start;
+      }
+      fieldset {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      legend {
+        padding: 0 6px;
+        color: var(--accent);
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      label.row {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+      input[type='text'],
+      input[type='number'],
+      select {
+        background: #0b0e13;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 5px 7px;
+        font: inherit;
+      }
+      input[type='range'] {
+        width: 100%;
+      }
+      output {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--accent);
+      }
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      button {
+        background: #1d2635;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 5px 10px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      button.primary {
+        background: #0c4a6e;
+        border-color: var(--accent);
+      }
+      button.active {
+        background: #14532d;
+        border-color: var(--good);
+      }
+      .stage {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px 14px;
+      }
+      .card h2 {
+        margin: 0 0 8px 0;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--accent);
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+        gap: 8px;
+      }
+      .metric {
+        background: #0b0e13;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .metric .k {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .metric .v {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 14px;
+        margin-top: 2px;
+      }
+      canvas.heatmap {
+        width: 100%;
+        height: 220px;
+        display: block;
+        background: #070a0f;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        image-rendering: pixelated;
+        cursor: crosshair;
+      }
+      canvas.spark {
+        width: 100%;
+        height: 150px;
+        display: block;
+        background: #070a0f;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      .legend-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 8px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .swatch {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        border-radius: 2px;
+        margin-right: 4px;
+        vertical-align: -1px;
+      }
+      .inspect {
+        margin-top: 8px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        color: var(--muted);
+        min-height: 20px;
+      }
+      .table-wrap {
+        max-height: 280px;
+        overflow: auto;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        padding: 5px 8px;
+        border-bottom: 1px solid #1e2634;
+        text-align: left;
+      }
+      th {
+        position: sticky;
+        top: 0;
+        background: #10151d;
+        color: var(--muted);
+        font-weight: 600;
+      }
+      tr.selected {
+        background: rgba(56, 189, 248, 0.14);
+      }
+      tr.clickable {
+        cursor: pointer;
+      }
+      td.num {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        text-align: right;
+      }
+      .status-line {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: var(--good);
+        min-height: 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <form id="controls">
+        <fieldset>
+          <legend>Ring &amp; Grid</legend>
+          <label>
+            Ring name
+            <input id="ringName" type="text" value="amber-arc" />
+          </label>
+          <div class="btn-row">
+            <button type="button" data-preset="amber-arc">amber-arc</button>
+            <button type="button" data-preset="verdant-halo">verdant-halo</button>
+            <button type="button" data-preset="lapis-reef">lapis-reef</button>
+            <button type="button" data-preset="cinder-rim">cinder-rim</button>
+          </div>
+          <label class="row">
+            <span>Max cells</span>
+            <output id="maxCellsOut">2048</output>
+          </label>
+          <input id="maxCells" type="range" min="128" max="8192" step="128" value="2048" />
+          <label class="row">
+            <span>Warmup steps</span>
+            <output id="warmupOut">8</output>
+          </label>
+          <input id="warmup" type="range" min="0" max="48" step="2" value="8" />
+          <button type="button" id="rebuildBtn" class="primary">Rebuild Grid</button>
+        </fieldset>
+
+        <fieldset>
+          <legend>Simulation Transport</legend>
+          <div class="btn-row">
+            <button type="button" id="playBtn" class="primary">Play</button>
+            <button type="button" id="step1Btn">+1</button>
+            <button type="button" id="step10Btn">+10</button>
+            <button type="button" id="step50Btn">+50</button>
+            <button type="button" id="resetBtn">Reset</button>
+          </div>
+          <label class="row">
+            <span>Steps / frame (playing)</span>
+            <output id="speedOut">1</output>
+          </label>
+          <input id="speed" type="range" min="1" max="8" step="1" value="1" />
+        </fieldset>
+
+        <fieldset>
+          <legend>Heatmap Layer</legend>
+          <label>
+            View mode
+            <select id="viewMode">
+              <option value="producers">Total Producers</option>
+              <option value="consumers">Total Consumers</option>
+              <option value="dominant">Dominant Role</option>
+              <option value="species">Selected Species</option>
+              <option value="damage">Environmental Damage</option>
+              <option value="suitability">Selected Suitability</option>
+            </select>
+          </label>
+          <label>
+            Selected species
+            <select id="speciesSelect"></select>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Disturbance Brush (Drag Map)</legend>
+          <label>
+            Brush action
+            <select id="brushMode">
+              <option value="damage">Inflict Damage (Wildfire / Stall)</option>
+              <option value="heal">Clear Damage</option>
+              <option value="boost">Boost Selected Species (+0.35)</option>
+              <option value="harvest">Harvest Selected Species (-0.35)</option>
+            </select>
+          </label>
+          <label class="row">
+            <span>Brush radius (cells)</span>
+            <output id="brushRadiusOut">2</output>
+          </label>
+          <input id="brushRadius" type="range" min="0" max="6" step="1" value="2" />
+        </fieldset>
+
+        <fieldset>
+          <legend>Binary Snapshot Codec</legend>
+          <div class="btn-row">
+            <button type="button" id="saveSnapBtn">Save Snapshot</button>
+            <button type="button" id="loadSnapBtn">Restore Snapshot</button>
+          </div>
+          <div id="snapStatus" class="status-line">No snapshot captured yet.</div>
+        </fieldset>
+      </form>
+
+      <section class="stage">
+        <div class="card">
+          <h2>Ring Ecology &amp; Seasonal Forcing</h2>
+          <div class="metrics" id="metrics"></div>
+        </div>
+
+        <div class="card">
+          <h2>Whole-Ring Toroidal Map (s around ring × u rim-to-rim)</h2>
+          <canvas id="heatmap" class="heatmap" width="512" height="128"></canvas>
+          <div class="legend-bar" id="legendBar"></div>
+          <div class="inspect" id="inspect">Hover or drag on the map to inspect or apply impulses.</div>
+        </div>
+
+        <div class="card">
+          <h2>Trophic Biomass History</h2>
+          <canvas id="spark" class="spark" width="800" height="150"></canvas>
+          <div class="legend-bar">
+            <span><i class="swatch" style="background:#34d399"></i>Producers</span>
+            <span><i class="swatch" style="background:#38bdf8"></i>Herbivores &amp; Pollinators</span>
+            <span><i class="swatch" style="background:#f87171"></i>Predators</span>
+            <span><i class="swatch" style="background:#fbbf24"></i>Recyclers &amp; Filter-Feeders</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Food Web Species Catalog (Click row to select)</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Species</th>
+                  <th>Role</th>
+                  <th>Habitat</th>
+                  <th>Opt °C</th>
+                  <th>Mob</th>
+                  <th style="text-align:right">Total Mass</th>
+                </tr>
+              </thead>
+              <tbody id="speciesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module">
+      import { ringSpecFromName } from '@arcward/ringspec';
+      import {
+        applyCellDelta,
+        createEcologyGrid,
+        createSeasonForcing,
+        decodeEcologyStateInto,
+        ECOLOGY_Q_MAX,
+        encodeEcologyState,
+        evalSeasonForcing,
+        generateTreeOfLife,
+        ringContext,
+        setCellDamage,
+        stepEcologyGrid,
+        totalSpeciesMass,
+      } from '../src/index.ts';
+
+      const ROLE_RGB = {
+        producer: [52, 211, 153],
+        grazer: [56, 189, 248],
+        browser: [96, 165, 250],
+        pollinator: [192, 132, 252],
+        predator: [248, 113, 113],
+        scavenger: [251, 191, 36],
+        decomposer: [245, 158, 11],
+        'filter-feeder': [45, 212, 191],
+      };
+
+      const el = (id) => document.getElementById(id);
+      const ringNameInput = el('ringName');
+      const maxCellsInput = el('maxCells');
+      const maxCellsOut = el('maxCellsOut');
+      const warmupInput = el('warmup');
+      const warmupOut = el('warmupOut');
+      const speedInput = el('speed');
+      const speedOut = el('speedOut');
+      const viewModeSelect = el('viewMode');
+      const speciesSelect = el('speciesSelect');
+      const brushModeSelect = el('brushMode');
+      const brushRadiusInput = el('brushRadius');
+      const brushRadiusOut = el('brushRadiusOut');
+      const playBtn = el('playBtn');
+      const metricsEl = el('metrics');
+      const heatmapCanvas = el('heatmap');
+      const sparkCanvas = el('spark');
+      const legendBar = el('legendBar');
+      const inspectEl = el('inspect');
+      const speciesBody = el('speciesBody');
+      const snapStatus = el('snapStatus');
+
+      const heatCtx = heatmapCanvas.getContext('2d');
+      const sparkCtx = sparkCanvas.getContext('2d');
+
+      const HISTORY_LIMIT = 240;
+      const seasonScratch = createSeasonForcing();
+
+      let grid = null;
+      let playing = false;
+      let rafId = 0;
+      let selectedSlot = 0;
+      let lastStepMs = 0;
+      let savedSnapshot = null;
+      let history = [];
+      let painting = false;
+
+      function clampByte(v) {
+        return v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v);
+      }
+
+      function computeGuildTotals(g) {
+        let producers = 0;
+        let herbivores = 0;
+        let predators = 0;
+        let recyclers = 0;
+        const species = g.foodWeb.species;
+        for (let i = 0; i < species.length; i++) {
+          const mass = Number(totalSpeciesMass(g, i)) / ECOLOGY_Q_MAX;
+          const role = species[i].role;
+          if (role === 'producer') producers += mass;
+          else if (role === 'predator') predators += mass;
+          else if (role === 'grazer' || role === 'browser' || role === 'pollinator') {
+            herbivores += mass;
+          } else {
+            recyclers += mass;
+          }
+        }
+        return { producers, herbivores, predators, recyclers };
+      }
+
+      function pushHistory() {
+        if (!grid) return;
+        history.push(computeGuildTotals(grid));
+        if (history.length > HISTORY_LIMIT) history.shift();
+      }
+
+      function populateSpeciesControls() {
+        if (!grid) return;
+        const options = [];
+        for (let i = 0; i < grid.foodWeb.species.length; i++) {
+          const sp = grid.foodWeb.species[i];
+          const opt = document.createElement('option');
+          opt.value = String(i);
+          opt.textContent = `[${i}] ${sp.id} (${sp.role} / ${sp.habitat})`;
+          options.push(opt);
+        }
+        speciesSelect.replaceChildren(...options);
+        selectedSlot = Math.min(selectedSlot, Math.max(0, grid.foodWeb.species.length - 1));
+        speciesSelect.value = String(selectedSlot);
+      }
+
+      function renderMetrics() {
+        if (!grid) return;
+        evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, seasonScratch);
+        const phaseDeg = ((seasonScratch.phaseQ16 / 65_536) * 360).toFixed(0);
+        const tempDelta = (seasonScratch.tempDeltaC * 0.1).toFixed(1);
+        const wetScale = (seasonScratch.wetnessScaleQ16 / 65_536).toFixed(2);
+        const growScale = (seasonScratch.growthScaleQ16 / 65_536).toFixed(2);
+        const items = [
+          ['Grid', `${grid.layout.cols} × ${grid.layout.rows} (${grid.layout.cellCount})`],
+          ['Species / Links', `${grid.layout.speciesCount} / ${grid.foodWeb.links.length}`],
+          ['Step', `${grid.stepIndex} (${((grid.stepIndex * grid.stepGameS) / 3600).toFixed(1)} h)`],
+          ['Season', `${grid.season.kind} · ${phaseDeg}°`],
+          ['Season ΔT / Wet', `${tempDelta} °C · ${wetScale}×`],
+          ['Growth / Step CPU', `${growScale}× · ${lastStepMs.toFixed(2)} ms`],
+        ];
+        const nodes = [];
+        for (const [k, v] of items) {
+          const card = document.createElement('div');
+          card.className = 'metric';
+          const kEl = document.createElement('div');
+          kEl.className = 'k';
+          kEl.textContent = k;
+          const vEl = document.createElement('div');
+          vEl.className = 'v';
+          vEl.textContent = v;
+          card.append(kEl, vEl);
+          nodes.push(card);
+        }
+        metricsEl.replaceChildren(...nodes);
+      }
+
+      function renderLegend() {
+        const mode = viewModeSelect.value;
+        const nodes = [];
+        const addItem = (color, label) => {
+          const span = document.createElement('span');
+          const sw = document.createElement('i');
+          sw.className = 'swatch';
+          sw.style.background = color;
+          span.append(sw, document.createTextNode(label));
+          nodes.push(span);
+        };
+        if (mode === 'dominant') {
+          for (const [role, rgb] of Object.entries(ROLE_RGB)) {
+            addItem(`rgb(${rgb[0]},${rgb[1]},${rgb[2]})`, role);
+          }
+        } else if (mode === 'damage') {
+          addItem('#111827', '0% healthy');
+          addItem('#f97316', '50% stressed');
+          addItem('#ef4444', '100% devastated');
+        } else {
+          addItem('#0f172a', '0.0 empty / sea');
+          addItem('#0e7490', 'mid density');
+          addItem('#34d399', 'high density');
+          addItem('#fde047', 'peak');
+        }
+        legendBar.replaceChildren(...nodes);
+      }
+
+      function heatRamp(t) {
+        const c = Math.max(0, Math.min(1, t));
+        if (c < 0.33) {
+          const u = c / 0.33;
+          return [clampByte(15 + 10 * u), clampByte(23 + 95 * u), clampByte(42 + 102 * u)];
+        }
+        if (c < 0.72) {
+          const u = (c - 0.33) / 0.39;
+          return [clampByte(25 + 27 * u), clampByte(118 + 93 * u), clampByte(144 + 9 * u)];
+        }
+        const u = (c - 0.72) / 0.28;
+        return [clampByte(52 + 201 * u), clampByte(211 + 13 * u), clampByte(153 - 82 * u)];
+      }
+
+      function renderHeatmap() {
+        if (!grid || !heatCtx) return;
+        const { cols, rows, speciesCount } = grid.layout;
+        if (heatmapCanvas.width !== cols || heatmapCanvas.height !== rows) {
+          heatmapCanvas.width = cols;
+          heatmapCanvas.height = rows;
+        }
+        const img = heatCtx.createImageData(cols, rows);
+        const px = img.data;
+        const mode = viewModeSelect.value;
+        const cur = grid.current;
+        const dmg = grid.damageQ16;
+        const suit = grid.suitabilityQ16;
+        const land = grid.landMaskQ16;
+        const species = grid.foodWeb.species;
+
+        for (let col = 0; col < cols; col++) {
+          for (let row = 0; row < rows; row++) {
+            const cell = col * rows + row;
+            const base = cell * speciesCount;
+            const pOff = (row * cols + col) * 4;
+            let r = 10;
+            let g = 16;
+            let b = 26;
+
+            if (mode === 'damage') {
+              const d = dmg[cell] / ECOLOGY_Q_MAX;
+              const isLand = land[cell] > 16_384;
+              r = clampByte((isLand ? 24 : 12) + d * 231);
+              g = clampByte((isLand ? 34 : 24) + d * 80 * (1 - d));
+              b = clampByte((isLand ? 44 : 46) * (1 - d));
+            } else if (mode === 'suitability') {
+              const sVal = speciesCount > 0 ? suit[base + selectedSlot] / ECOLOGY_Q_MAX : 0;
+              [r, g, b] = heatRamp(sVal);
+            } else if (mode === 'species') {
+              const v = speciesCount > 0 ? cur[base + selectedSlot] / ECOLOGY_Q_MAX : 0;
+              [r, g, b] = heatRamp(v);
+            } else if (mode === 'dominant') {
+              let best = 0;
+              let bestRole = null;
+              for (let sp = 0; sp < speciesCount; sp++) {
+                const v = cur[base + sp];
+                if (v > best) {
+                  best = v;
+                  bestRole = species[sp].role;
+                }
+              }
+              if (bestRole && best > 0) {
+                const rgb = ROLE_RGB[bestRole] || [148, 163, 184];
+                const scale = 0.25 + 0.75 * Math.min(1, best / ECOLOGY_Q_MAX);
+                r = clampByte(rgb[0] * scale);
+                g = clampByte(rgb[1] * scale);
+                b = clampByte(rgb[2] * scale);
+              } else {
+                const isLand = land[cell] > 16_384;
+                r = isLand ? 22 : 10;
+                g = isLand ? 28 : 18;
+                b = isLand ? 36 : 34;
+              }
+            } else {
+              const wantProducer = mode === 'producers';
+              let sum = 0;
+              let count = 0;
+              for (let sp = 0; sp < speciesCount; sp++) {
+                const isProd = species[sp].role === 'producer';
+                if (isProd === wantProducer) {
+                  sum += cur[base + sp] / ECOLOGY_Q_MAX;
+                  count++;
+                }
+              }
+              const norm = count > 0 ? Math.min(1, sum / Math.max(1, count * 0.45)) : 0;
+              [r, g, b] = heatRamp(norm);
+            }
+
+            // Faint red rim tint where environmental damage is active in non-damage views.
+            if (mode !== 'damage' && dmg[cell] > 2048) {
+              const da = (dmg[cell] / ECOLOGY_Q_MAX) * 0.55;
+              r = clampByte(r * (1 - da) + 239 * da);
+              g = clampByte(g * (1 - da) + 68 * da);
+              b = clampByte(b * (1 - da) + 68 * da);
+            }
+
+            px[pOff] = r;
+            px[pOff + 1] = g;
+            px[pOff + 2] = b;
+            px[pOff + 3] = 255;
+          }
+        }
+        heatCtx.putImageData(img, 0, 0);
+      }
+
+      function renderSparkline() {
+        if (!sparkCtx) return;
+        const w = sparkCanvas.width;
+        const h = sparkCanvas.height;
+        sparkCtx.fillStyle = '#070a0f';
+        sparkCtx.fillRect(0, 0, w, h);
+
+        sparkCtx.strokeStyle = '#1e293b';
+        sparkCtx.lineWidth = 1;
+        for (let i = 1; i <= 3; i++) {
+          const y = Math.round((h * i) / 4) + 0.5;
+          sparkCtx.beginPath();
+          sparkCtx.moveTo(0, y);
+          sparkCtx.lineTo(w, y);
+          sparkCtx.stroke();
+        }
+        if (history.length < 2) return;
+
+        let maxVal = 1;
+        for (const pt of history) {
+          maxVal = Math.max(maxVal, pt.producers, pt.herbivores, pt.predators, pt.recyclers);
+        }
+        const series = [
+          ['producers', '#34d399'],
+          ['herbivores', '#38bdf8'],
+          ['predators', '#f87171'],
+          ['recyclers', '#fbbf24'],
+        ];
+        for (const [key, color] of series) {
+          sparkCtx.strokeStyle = color;
+          sparkCtx.lineWidth = 2;
+          sparkCtx.beginPath();
+          for (let i = 0; i < history.length; i++) {
+            const x = (i / (history.length - 1)) * (w - 16) + 8;
+            const y = h - 10 - (history[i][key] / maxVal) * (h - 20);
+            if (i === 0) sparkCtx.moveTo(x, y);
+            else sparkCtx.lineTo(x, y);
+          }
+          sparkCtx.stroke();
+        }
+      }
+
+      function renderSpeciesTable() {
+        if (!grid) return;
+        const rows = [];
+        for (let i = 0; i < grid.foodWeb.species.length; i++) {
+          const sp = grid.foodWeb.species[i];
+          const tr = document.createElement('tr');
+          tr.className = i === selectedSlot ? 'clickable selected' : 'clickable';
+          tr.addEventListener('click', () => {
+            selectedSlot = i;
+            speciesSelect.value = String(i);
+            renderSpeciesTable();
+            renderHeatmap();
+          });
+          const mass = (Number(totalSpeciesMass(grid, i)) / ECOLOGY_Q_MAX).toFixed(1);
+          const cells = [
+            String(i),
+            sp.id,
+            sp.role,
+            sp.habitat,
+            sp.optimalTempC.toFixed(0),
+            (sp.migrationRateQ16 / 65_536).toFixed(2),
+            mass,
+          ];
+          for (let c = 0; c < cells.length; c++) {
+            const td = document.createElement('td');
+            if (c === 6 || c === 4 || c === 5) td.className = 'num';
+            td.textContent = cells[c];
+            tr.append(td);
+          }
+          rows.push(tr);
+        }
+        speciesBody.replaceChildren(...rows);
+      }
+
+      function renderAll() {
+        renderMetrics();
+        renderLegend();
+        renderHeatmap();
+        renderSparkline();
+        renderSpeciesTable();
+      }
+
+      function rebuildGrid() {
+        const name = ringNameInput.value.trim() || 'amber-arc';
+        const maxCells = Number(maxCellsInput.value) || 2048;
+        const warmupSteps = Number(warmupInput.value) || 0;
+        const spec = ringSpecFromName(name).spec;
+        const ctx = ringContext(spec);
+        const tree = generateTreeOfLife(spec);
+        const t0 = performance.now();
+        grid = createEcologyGrid(ctx, tree, { maxCells, warmupSteps });
+        lastStepMs = performance.now() - t0;
+        savedSnapshot = null;
+        snapStatus.textContent = 'Grid rebuilt; no snapshot captured yet.';
+        history = [];
+        populateSpeciesControls();
+        pushHistory();
+        renderAll();
+      }
+
+      function advanceSteps(count) {
+        if (!grid) return;
+        const t0 = performance.now();
+        for (let i = 0; i < count; i++) {
+          stepEcologyGrid(grid);
+          pushHistory();
+        }
+        lastStepMs = (performance.now() - t0) / Math.max(1, count);
+        renderAll();
+      }
+
+      function setPlaying(next) {
+        playing = next;
+        playBtn.textContent = playing ? 'Pause' : 'Play';
+        playBtn.classList.toggle('active', playing);
+        if (playing) {
+          const loop = () => {
+            if (!playing) return;
+            advanceSteps(Number(speedInput.value) || 1);
+            rafId = requestAnimationFrame(loop);
+          };
+          rafId = requestAnimationFrame(loop);
+        } else if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      }
+
+      function canvasToCell(ev) {
+        if (!grid) return null;
+        const rect = heatmapCanvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        const fx = (ev.clientX - rect.left) / rect.width;
+        const fy = (ev.clientY - rect.top) / rect.height;
+        const col = Math.max(0, Math.min(grid.layout.cols - 1, Math.floor(fx * grid.layout.cols)));
+        const row = Math.max(0, Math.min(grid.layout.rows - 1, Math.floor(fy * grid.layout.rows)));
+        return { col, row };
+      }
+
+      function updateInspector(col, row) {
+        if (!grid) return;
+        const { rows, speciesCount } = grid.layout;
+        const cell = col * rows + row;
+        const tempC = (grid.baseTempC[cell] * 0.1).toFixed(1);
+        const wet = ((grid.baseWetnessQ16[cell] / ECOLOGY_Q_MAX) * 100).toFixed(0);
+        const landPct = ((grid.landMaskQ16[cell] / ECOLOGY_Q_MAX) * 100).toFixed(0);
+        const dmgPct = ((grid.damageQ16[cell] / ECOLOGY_Q_MAX) * 100).toFixed(0);
+        let bestId = 'none';
+        let bestPct = '0';
+        let bestVal = 0;
+        const base = cell * speciesCount;
+        for (let sp = 0; sp < speciesCount; sp++) {
+          const v = grid.current[base + sp];
+          if (v > bestVal) {
+            bestVal = v;
+            bestId = grid.foodWeb.species[sp].id;
+            bestPct = ((v / ECOLOGY_Q_MAX) * 100).toFixed(0);
+          }
+        }
+        inspectEl.textContent =
+          `cell (${col}, ${row}) · T=${tempC}°C · wet=${wet}% · land=${landPct}% · ` +
+          `dmg=${dmgPct}% · dominant=${bestId} (${bestPct}%)`;
+      }
+
+      function applyBrush(col, row) {
+        if (!grid) return;
+        const rad = Number(brushRadiusInput.value) || 0;
+        const mode = brushModeSelect.value;
+        for (let dc = -rad; dc <= rad; dc++) {
+          for (let dr = -rad; dr <= rad; dr++) {
+            if (dc * dc + dr * dr > rad * rad + 1) continue;
+            const c = col + dc;
+            const r = row + dr;
+            if (mode === 'damage') {
+              setCellDamage(grid, c, r, ECOLOGY_Q_MAX);
+            } else if (mode === 'heal') {
+              setCellDamage(grid, c, r, 0);
+            } else if (mode === 'boost' && grid.layout.speciesCount > 0) {
+              applyCellDelta(grid, c, r, selectedSlot, Math.round(ECOLOGY_Q_MAX * 0.35));
+            } else if (mode === 'harvest' && grid.layout.speciesCount > 0) {
+              applyCellDelta(grid, c, r, selectedSlot, -Math.round(ECOLOGY_Q_MAX * 0.35));
+            }
+          }
+        }
+        renderHeatmap();
+        renderSpeciesTable();
+        updateInspector(col, row);
+      }
+
+      // Wire UI controls.
+      for (const btn of document.querySelectorAll('button[data-preset]')) {
+        btn.addEventListener('click', () => {
+          ringNameInput.value = btn.getAttribute('data-preset') || 'amber-arc';
+          rebuildGrid();
+        });
+      }
+      maxCellsInput.addEventListener('input', () => {
+        maxCellsOut.textContent = maxCellsInput.value;
+      });
+      warmupInput.addEventListener('input', () => {
+        warmupOut.textContent = warmupInput.value;
+      });
+      speedInput.addEventListener('input', () => {
+        speedOut.textContent = speedInput.value;
+      });
+      brushRadiusInput.addEventListener('input', () => {
+        brushRadiusOut.textContent = brushRadiusInput.value;
+      });
+      el('rebuildBtn').addEventListener('click', () => {
+        setPlaying(false);
+        rebuildGrid();
+      });
+      el('resetBtn').addEventListener('click', () => {
+        setPlaying(false);
+        rebuildGrid();
+      });
+      playBtn.addEventListener('click', () => setPlaying(!playing));
+      el('step1Btn').addEventListener('click', () => advanceSteps(1));
+      el('step10Btn').addEventListener('click', () => advanceSteps(10));
+      el('step50Btn').addEventListener('click', () => advanceSteps(50));
+      viewModeSelect.addEventListener('change', () => {
+        renderLegend();
+        renderHeatmap();
+      });
+      speciesSelect.addEventListener('change', () => {
+        selectedSlot = Number(speciesSelect.value) || 0;
+        renderSpeciesTable();
+        renderHeatmap();
+      });
+
+      el('saveSnapBtn').addEventListener('click', () => {
+        if (!grid) return;
+        savedSnapshot = encodeEcologyState(grid);
+        snapStatus.textContent = `Saved step ${grid.stepIndex} (${(savedSnapshot.byteLength / 1024).toFixed(1)} KiB).`;
+      });
+      el('loadSnapBtn').addEventListener('click', () => {
+        if (!grid || !savedSnapshot) {
+          snapStatus.textContent = 'Save a snapshot first before restoring.';
+          return;
+        }
+        setPlaying(false);
+        try {
+          decodeEcologyStateInto(savedSnapshot, grid);
+          pushHistory();
+          renderAll();
+          snapStatus.textContent = `Restored step ${grid.stepIndex} (${savedSnapshot.byteLength} B exact round-trip).`;
+        } catch (err) {
+          snapStatus.textContent = `Restore rejected: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      });
+
+      heatmapCanvas.addEventListener('pointerdown', (ev) => {
+        const hit = canvasToCell(ev);
+        if (!hit) return;
+        painting = true;
+        heatmapCanvas.setPointerCapture(ev.pointerId);
+        applyBrush(hit.col, hit.row);
+      });
+      heatmapCanvas.addEventListener('pointermove', (ev) => {
+        const hit = canvasToCell(ev);
+        if (!hit) return;
+        if (painting) applyBrush(hit.col, hit.row);
+        else updateInspector(hit.col, hit.row);
+      });
+      const stopPaint = () => {
+        painting = false;
+      };
+      heatmapCanvas.addEventListener('pointerup', stopPaint);
+      heatmapCanvas.addEventListener('pointercancel', stopPaint);
+
+      rebuildGrid();
+    </script>
+  </body>
+</html>
