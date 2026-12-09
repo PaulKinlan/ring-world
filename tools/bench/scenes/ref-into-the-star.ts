@@ -9,6 +9,8 @@ const scene: BenchScene = {
   id: 'ref-into-the-star',
   description: 'Reference view: same place turned round, backlit ground/hills, star low ahead.',
   address: '/r/amber-hollow/basne-gen/158.72,457.728?class=tuned&t=0.268&look=180,6',
+  // Core M1 reference baseline (#1080): keeps SwiftShader CI and M1 fallback checks fast & deterministic.
+  flags: ['no-render-hifi'],
   quality: 'high',
   durationS: 2,
   keyframes: [

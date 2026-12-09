@@ -792,7 +792,11 @@ export function bakeTerrainLayer(
         const mRow = iy * TILE_MATERIAL_SAMPLES;
         for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
           if ((matIds[mRow + ix] as number) === waterId) {
-            heightScratch[hRow + ix] = sentinelM;
+            // Preserve true submerged seabed depths (< waterLevelM) on mixed coastal tiles so
+            // distant coastlines interpolate smooth sub-quad contours (#1055), while keeping
+            // elevated water-tagged texels (e.g. waterfall plunge pools in M1) at sentinelM.
+            const rawH = heights[hRow + ix] as number;
+            heightScratch[hRow + ix] = rawH <= waterLevelM ? Math.min(rawH, sentinelM) : sentinelM;
           }
         }
       }
