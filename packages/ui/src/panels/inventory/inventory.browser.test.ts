@@ -229,7 +229,7 @@ describe('ui/panels/inventory Chromium (#1350)', () => {
       exitPointerLock: () => {
         exits++;
       },
-      releaseInput: () => {
+      releaseGameInput: () => {
         releases++;
       },
     });

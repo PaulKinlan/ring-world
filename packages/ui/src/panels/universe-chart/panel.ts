@@ -266,7 +266,7 @@ export interface UniverseChartPanelHandle extends PanelInstance {
 
 export interface UniverseChartMountOptions {
   readonly exitPointerLock?: () => void;
-  readonly releaseInput?: () => void;
+  readonly releaseGameInput?: () => void;
 }
 
 /**
@@ -320,8 +320,11 @@ export function mountUniverseChartPanel(
     if (!dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
-      opts?.exitPointerLock?.();
-      opts?.releaseInput?.();
+      if (opts?.exitPointerLock) opts.exitPointerLock();
+      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+        doc.exitPointerLock();
+      }
+      opts?.releaseGameInput?.();
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();

@@ -306,7 +306,7 @@ describe('ui/panels/transit-ride Chromium (#1322)', () => {
       exitPointerLock: () => {
         exits++;
       },
-      releaseInput: () => {
+      releaseGameInput: () => {
         releases++;
       },
     });

@@ -183,7 +183,7 @@ describe('ui/panels/a11y-settings Chromium', () => {
       exitPointerLock: () => {
         exits++;
       },
-      releaseInput: () => {
+      releaseGameInput: () => {
         releases++;
       },
     });

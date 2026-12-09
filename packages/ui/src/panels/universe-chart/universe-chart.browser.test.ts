@@ -202,7 +202,7 @@ describe('ui/panels/universe-chart Chromium (#1393)', () => {
       exitPointerLock: () => {
         exits++;
       },
-      releaseInput: () => {
+      releaseGameInput: () => {
         releases++;
       },
     });
