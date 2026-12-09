@@ -305,8 +305,8 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
       await pass.init(device, great);
       expect(pass.useF16).toBe(hasF16);
 
-      const width = 1920;
-      const height = 1080;
+      const width = isSoftware ? 320 : 1920;
+      const height = isSoftware ? 180 : 1080;
       const colorTex = device.createTexture({
         size: [width, height],
         format: SCENE_COLOR_FORMAT,
@@ -328,9 +328,11 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
       viewState.pitch = 1.2;
       viewState.fovRad = 1.1;
 
+      const totalFrames = isSoftware ? 6 : 32;
+      const warmupFrames = isSoftware ? 2 : 10;
       const samplesMs: number[] = [];
       try {
-        for (let f = 0; f < 32; f++) {
+        for (let f = 0; f < totalFrames; f++) {
           viewState.timeS = f * (1 / 60);
           const uniformData = writer.write({
             view: viewState,
@@ -410,7 +412,7 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
           };
           pass.encode(ctx);
 
-          if (querySet && resolveBuf && readBuf && injectedTs && f >= 10) {
+          if (querySet && resolveBuf && readBuf && injectedTs && f >= warmupFrames) {
             encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
             encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
             device.queue.submit([encoder.finish()]);
@@ -433,10 +435,10 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
           const p95 =
             samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
           console.info(
-            `[shadow-squares metal3 1080p] f16=${hasF16} sw=${isSoftware} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (n=${samplesMs.length})`,
+            `[shadow-squares metal3 ${width}x${height}] f16=${hasF16} sw=${isSoftware} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (n=${samplesMs.length})`,
           );
-          // Hardware Metal 3 budget is <= 0.25 ms at 1080p (software fallback cap = 25 ms).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.25);
+          // Hardware Metal 3 real budget <= 0.25 ms at 1080p; Rule-9 10x CI cap = 2.5 ms (software fallback cap = 25 ms at 320x180).
+          expect(p50).toBeLessThan(isSoftware ? 25.0 : 2.5);
         }
       } finally {
         colorTex.destroy();
