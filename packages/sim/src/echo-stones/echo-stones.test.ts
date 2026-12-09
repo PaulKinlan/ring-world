@@ -1,5 +1,6 @@
 // Deterministic unit and budget tests for `audio-echo-stones` PR 2/3 (`docs/tasks/audio-echo-stones.md`, #193).
 import { CIRC_QUANTUM_M, type Feature, type RingPos, TILE_BASE_M, type Water } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import type { FeatureSource } from '../atlas/state.ts';
 import {
@@ -533,7 +534,7 @@ describe('audio-echo-stones PR 2/3 — weathering patina, spatial query, replay 
 });
 
 describe('audio-echo-stones PR 2/3 — auto-discovered system & CPU budgets (#193)', () => {
-  it('registers system at order 222 after atlas/cairns/artifacts/markings and meets idle/active budgets', () => {
+  it('registers system at order 222 after atlas/cairns/artifacts/markings and meets idle/active budgets', async () => {
     const systems = discoverSystems();
     const echoSys = systems.find((s) => s.name === 'echo-stones');
     const markingsSys = systems.find((s) => s.name === 'markings');
@@ -550,12 +551,18 @@ describe('audio-echo-stones PR 2/3 — auto-discovered system & CPU budgets (#19
     for (let i = 0; i < 200; i++)
       stepWorld(idleWorld, [echoSys as NonNullable<typeof echoSys>], input(), consumed);
     const idleIters = 10_000;
-    const t0 = performance.now();
-    for (let i = 0; i < idleIters; i++) {
-      stepEchoStones(idleWorld);
-    }
-    const idleMs = (performance.now() - t0) / idleIters;
-    console.info(`echo-stones idle stepEchoStones: ${(idleMs * 1000).toFixed(3)} us/tick`);
+    const idleM = await measureBudget(
+      () => {
+        for (let i = 0; i < idleIters; i++) {
+          stepEchoStones(idleWorld);
+        }
+      },
+      { rounds: 3 },
+    );
+    const idleMs = idleM.normalisedMs / idleIters;
+    console.info(
+      `echo-stones idle stepEchoStones: ${(idleMs * 1000).toFixed(3)} us/tick (factor ${idleM.runnerFactor.toFixed(2)}, budget 5 us)`,
+    );
     expect(idleMs).toBeLessThan(0.05); // real budget 0.005 ms (10x Rule 9 CI guard)
 
     // 2. Active tick budget (`24` stones placed, flag enabled): < 0.05 ms real budget (10x = 0.50 ms CI guard).
@@ -570,14 +577,19 @@ describe('audio-echo-stones PR 2/3 — auto-discovered system & CPU budgets (#19
       });
       expect(ok.ok).toBe(true);
     }
-    for (let i = 0; i < 200; i++) stepEchoStones(activeWorld);
     const activeIters = 10_000;
-    const t1 = performance.now();
-    for (let i = 0; i < activeIters; i++) {
-      stepEchoStones(activeWorld);
-    }
-    const activeMs = (performance.now() - t1) / activeIters;
-    console.info(`echo-stones active(24) stepEchoStones: ${(activeMs * 1000).toFixed(3)} us/tick`);
+    const activeM = await measureBudget(
+      () => {
+        for (let i = 0; i < activeIters; i++) {
+          stepEchoStones(activeWorld);
+        }
+      },
+      { rounds: 3 },
+    );
+    const activeMs = activeM.normalisedMs / activeIters;
+    console.info(
+      `echo-stones active(24) stepEchoStones: ${(activeMs * 1000).toFixed(3)} us/tick (factor ${activeM.runnerFactor.toFixed(2)}, budget 50 us)`,
+    );
     expect(activeMs).toBeLessThan(0.5); // real budget 0.05 ms (10x Rule 9 CI guard)
   });
 });
