@@ -188,16 +188,45 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
         dtS,
         tickSeq,
       ) {
+        if (!buf || !herds || !catalog || !Array.isArray(catalog.species)) {
+          return false;
+        }
         const n = buf.count;
         const hCount = herds.count;
         const spLen = catalog.species.length;
         if (
+          !Number.isInteger(n) ||
           n <= 0 ||
           n > MAX_CREATURES ||
+          !Number.isInteger(hCount) ||
           hCount < 0 ||
           hCount > MAX_HERDS ||
           spLen <= 0 ||
-          spLen > MAX_SPECIES
+          spLen > MAX_SPECIES ||
+          !Number.isFinite(playerTs0) ||
+          !Number.isFinite(playerS) ||
+          !Number.isFinite(playerU) ||
+          !Number.isFinite(playerSpeedMps) ||
+          !Number.isFinite(sunDotUp) ||
+          !Number.isFinite(circumferenceM) ||
+          circumferenceM <= 0 ||
+          !Number.isFinite(tilesAround0) ||
+          tilesAround0 <= 0 ||
+          !Number.isFinite(maxU) ||
+          !Number.isFinite(dtS) ||
+          dtS <= 0 ||
+          buf.ts0.length < n ||
+          buf.s.length < n ||
+          buf.u.length < n ||
+          buf.velS.length < n ||
+          buf.velU.length < n ||
+          buf.speciesId.length < n ||
+          buf.herdIndex.length < n ||
+          buf.seed.length < n ||
+          herds.anchorTs0.length < hCount ||
+          herds.anchorS.length < hCount ||
+          herds.anchorU.length < hCount ||
+          herds.fleeTimerS.length < hCount
         ) {
           return false;
         }
@@ -207,24 +236,44 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
           lastSpeciesCount = spLen;
           for (let s = 0; s < spLen; s++) {
             const sp = catalog.species[s];
-            if (!sp) continue;
-            spCruise[s] = sp.cruiseSpeedMps;
-            spBodyLen[s] = sp.bodyLengthM;
+            if (!sp) {
+              spCruise[s] = 0;
+              spBodyLen[s] = 1;
+              spBodyPlan[s] = 0;
+              spActivity[s] = 2;
+              continue;
+            }
+            spCruise[s] =
+              Number.isFinite(sp.cruiseSpeedMps) && sp.cruiseSpeedMps >= 0 ? sp.cruiseSpeedMps : 0;
+            spBodyLen[s] =
+              Number.isFinite(sp.bodyLengthM) && sp.bodyLengthM > 0 ? sp.bodyLengthM : 1;
             spBodyPlan[s] = encodeBodyPlan(sp.bodyPlan);
             spActivity[s] = encodeActivityCycle(sp.activityCycle);
           }
         }
 
-        // Copy creature and herd arrays into fixed WASM linear memory (fast native memcpy when standard-sized).
-        if (buf.ts0.length === MAX_CREATURES) {
+        // Copy creature and herd arrays into fixed WASM linear memory (fast native memcpy when all standard-sized).
+        const fullCreatureArrays =
+          buf.ts0.length === MAX_CREATURES &&
+          buf.s.length === MAX_CREATURES &&
+          buf.u.length === MAX_CREATURES &&
+          buf.velS.length === MAX_CREATURES &&
+          buf.velU.length === MAX_CREATURES &&
+          buf.speciesId.length === MAX_CREATURES &&
+          buf.herdIndex.length === MAX_CREATURES &&
+          buf.seed.length === MAX_CREATURES;
+        if (fullCreatureArrays) {
           bufTs0.set(buf.ts0);
           bufS.set(buf.s);
           bufU.set(buf.u);
           bufVelS.set(buf.velS);
           bufVelU.set(buf.velU);
           bufSpeciesId.set(buf.speciesId);
-          bufHerdIdx.set(buf.herdIndex);
           bufSeed.set(buf.seed);
+          for (let i = 0; i < n; i++) {
+            const hi = buf.herdIndex[i] ?? 0;
+            bufHerdIdx[i] = hi < MAX_HERDS ? hi : 0;
+          }
         } else {
           for (let i = 0; i < n; i++) {
             const hi = buf.herdIndex[i] ?? 0;
@@ -239,7 +288,12 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
           }
         }
 
-        if (herds.anchorTs0.length === MAX_HERDS) {
+        const fullHerdArrays =
+          herds.anchorTs0.length === MAX_HERDS &&
+          herds.anchorS.length === MAX_HERDS &&
+          herds.anchorU.length === MAX_HERDS &&
+          herds.fleeTimerS.length === MAX_HERDS;
+        if (fullHerdArrays) {
           herdAnchorTs0.set(herds.anchorTs0);
           herdAnchorS.set(herds.anchorS);
           herdAnchorU.set(herds.anchorU);
@@ -253,21 +307,25 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
           }
         }
 
-        exports.stepFaunaSteering(
-          n,
-          spLen,
-          playerTs0,
-          playerS,
-          playerU,
-          playerSpeedMps,
-          sunDotUp,
-          circumferenceM,
-          tilesAround0,
-          maxU,
-          dtS,
-          tickSeq | 0,
-        );
-        return true;
+        try {
+          exports.stepFaunaSteering(
+            n,
+            spLen,
+            playerTs0,
+            playerS,
+            playerU,
+            playerSpeedMps,
+            sunDotUp,
+            circumferenceM,
+            tilesAround0,
+            maxU,
+            dtS,
+            tickSeq | 0,
+          );
+          return true;
+        } catch {
+          return false;
+        }
       },
     };
   } catch {

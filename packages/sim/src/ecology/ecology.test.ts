@@ -28,6 +28,14 @@ import {
   stepEcologySim,
 } from './state.ts';
 import { createEcologyLocalSample, ECOLOGY_SIM_FLAG } from './types.ts';
+import {
+  createBatchSampleSummaryOutput,
+  markSimEcologyGridDirty,
+  sampleAndSummarizeBatch,
+  sampleAndSummarizeBatchTs,
+  stepDispersalAndMetrics,
+  stepDispersalAndMetricsTs,
+} from './wasm/index.ts';
 
 const ORIGIN_POS = { ts0: 0, s: 12, u: 0, h: 10 };
 
@@ -356,5 +364,98 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
     world.ring = { ...ring, widthM: Number.NaN };
     expect(() => stepEcologySim(world)).not.toThrow();
     expect(getEcologyGrid(world)).toBeNull();
+  });
+
+  it('guards nullish world/options/buffers, wraps extreme ts0 without overflow, and prevents WASM NaN traps & negative startCol drift', () => {
+    const nullWorld = null as unknown as ReturnType<typeof createWorld>;
+    expect(ecologySimEnabled(nullWorld)).toBe(false);
+    expect(() => setEcologySimOptions(nullWorld, null as never)).not.toThrow();
+    expect(queueEcologyDelta(nullWorld, 0, 0, 0, 10)).toBe(false);
+    expect(queueEcologyDamage(nullWorld, 0, 0, 10)).toBe(false);
+    expect(() => stepEcologySim(nullWorld)).not.toThrow();
+    expect(getEcologyGrid(nullWorld)).toBeNull();
+    expect(getEcologyTreeOfLife(nullWorld)).toBeNull();
+    expect(getLocalEcologySample(nullWorld)).toBeNull();
+    expect(sampleLocalEcologyAt(nullWorld, ORIGIN_POS)).toBeNull();
+    expect(sampleLocalEcologyBatch(nullWorld, [ORIGIN_POS])).toBeNull();
+    expect(getEcologyDriverStatus(nullWorld)).toBeNull();
+    expect(exportEcologySnapshot(nullWorld)).toBeNull();
+    expect(importEcologySnapshot(nullWorld, new Uint8Array(4))).toBe(false);
+    expect(() => markSimEcologyGridDirty(null as never)).not.toThrow();
+
+    // Non-finite dimensions in createBatchSampleSummaryOutput fall back safely to length 1.
+    const safeAlloc = createBatchSampleSummaryOutput(Number.NaN, Number.POSITIVE_INFINITY);
+    expect(safeAlloc.densities.length).toBe(1);
+    expect(safeAlloc.totalProducer.length).toBe(1);
+
+    const { world, ring } = makeEnabledWorld('amber-arc');
+    setEcologySimOptions(world, null as never);
+    setEcologySimOptions(world, { maxCells: 96, warmupSteps: 1, colsPerTick: 4, stepGameS: 60 });
+    stepEcologySim(world);
+    const grid = getEcologyGrid(world);
+    if (!grid) throw new Error('expected active ecology grid');
+
+    // Extreme finite pos.ts0 (1e307) overflows ts0 * TILE_BASE_M to Infinity if unguarded;
+    // component-wise modulo wrapping preserves non-zero sNorm cleanly.
+    const tiles = ring.circumferenceM / 64;
+    const hugeTs0 = Math.floor(1e307 / tiles) * tiles + tiles * 0.5;
+    const coords = new Float32Array(2);
+    const batch = sampleLocalEcologyBatch(
+      world,
+      [{ ts0: hugeTs0, s: 12, u: 0, h: 0 }],
+      coords,
+      // Intentionally undersized batchOut triggers safe reallocation instead of RangeError.
+      createBatchSampleSummaryOutput(0, 0),
+    );
+    expect(batch).not.toBeNull();
+    expect(coords[0]).toBeGreaterThan(0);
+    expect(coords[0]).toBeLessThan(1);
+    expect(sampleLocalEcologyBatch(world, null as never)).toBeNull();
+    expect(sampleLocalEcologyAt(world, null as never)).not.toBeNull();
+
+    // NaN / Infinity batch coordinates must not trap WASM or poison output summaries.
+    const badCoords = new Float32Array([
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      0.25,
+      Number.NEGATIVE_INFINITY,
+    ]);
+    const outWasm = createBatchSampleSummaryOutput(2, grid.layout.speciesCount);
+    const outTs = createBatchSampleSummaryOutput(2, grid.layout.speciesCount);
+    sampleAndSummarizeBatch(grid, badCoords, 2, outWasm);
+    sampleAndSummarizeBatchTs(grid, badCoords, 2, outTs);
+    expect(outWasm.densities).toEqual(outTs.densities);
+    for (let i = 0; i < outWasm.densities.length; i++) {
+      expect(Number.isFinite(outWasm.densities[i])).toBe(true);
+    }
+    expect(Number.isFinite(outWasm.totalProducer[0])).toBe(true);
+    expect(Number.isFinite(outWasm.totalConsumer[0])).toBe(true);
+    expect(Number.isFinite(outWasm.damage[0])).toBe(true);
+
+    // Negative startCol wraps identically in both TS and WASM dispersal kernels.
+    const gWasm = createEcologyGrid(ringContext(ring), generateTreeOfLife(ring), {
+      maxCells: 96,
+      warmupSteps: 1,
+    });
+    const gTs = createEcologyGrid(ringContext(ring), generateTreeOfLife(ring), {
+      maxCells: 96,
+      warmupSteps: 1,
+    });
+    const negParams = {
+      startCol: -2,
+      sliceCols: 4,
+      prodBoostQ16: 65536,
+      mortDecayQ16: 2621,
+      dispersalQ16: 8192,
+      recoveryQ16: 320,
+    };
+    const mWasm = stepDispersalAndMetrics(gWasm, negParams);
+    const mTs = stepDispersalAndMetricsTs(gTs, negParams);
+    expect(mWasm.sumProducerQ16).toBe(mTs.sumProducerQ16);
+    expect(mWasm.sumConsumerQ16).toBe(mTs.sumConsumerQ16);
+    expect(mWasm.sumDamageQ16).toBe(mTs.sumDamageQ16);
+    expect(gWasm.next).toEqual(gTs.next);
+    expect(stepDispersalAndMetrics(null as never, negParams).usedWasm).toBe(false);
+    expect(stepDispersalAndMetrics(gWasm, null as never).usedWasm).toBe(false);
   });
 });

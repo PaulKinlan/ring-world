@@ -136,6 +136,34 @@ function flushQueuedImpulses(rt: EcologyRuntime): void {
   }
 }
 
+function hasEcologyFlag(world: { flags?: ReadonlySet<string> } | null | undefined): boolean {
+  return Boolean(
+    world && typeof world.flags?.has === 'function' && world.flags.has(ECOLOGY_SIM_FLAG),
+  );
+}
+
+function isValidBatchOutput(
+  out: BatchSampleSummaryOutput | null | undefined,
+  n: number,
+  speciesCount: number,
+): out is BatchSampleSummaryOutput {
+  return Boolean(
+    out &&
+      out.densities instanceof Float32Array &&
+      out.densities.length >= n * speciesCount &&
+      out.totalProducer instanceof Float32Array &&
+      out.totalProducer.length >= n &&
+      out.totalConsumer instanceof Float32Array &&
+      out.totalConsumer.length >= n &&
+      out.dominantSlot instanceof Int32Array &&
+      out.dominantSlot.length >= n &&
+      out.dominantDensity instanceof Float32Array &&
+      out.dominantDensity.length >= n &&
+      out.damage instanceof Float32Array &&
+      out.damage.length >= n,
+  );
+}
+
 function ensureGrid(world: World, rt: EcologyRuntime): EcologyGrid | null {
   const ring = world.ring;
   if (
@@ -153,24 +181,30 @@ function ensureGrid(world: World, rt: EcologyRuntime): EcologyGrid | null {
     return rt.grid;
   }
   resetGridState(rt);
-  const ctx = sharedRingContext(ring);
-  const tree = generateTreeOfLife(ring);
-  const grid = createEcologyGrid(ctx, tree, {
-    maxCells: rt.options.maxCells ?? ECOLOGY_SIM_DEFAULT_MAX_CELLS,
-    maxSpecies: rt.options.maxSpecies,
-    warmupSteps: rt.options.warmupSteps ?? ECOLOGY_SIM_DEFAULT_WARMUP_STEPS,
-    stepGameS: rt.options.stepGameS,
-  });
-  rt.ring = ring;
-  rt.tree = tree;
-  rt.grid = grid;
-  rt.lastClockS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
-  rt.hasClock = true;
-  if (rt.localSample.densities.length < grid.layout.speciesCount) {
-    rt.localSample = createEcologyLocalSample(grid.layout.speciesCount);
+  try {
+    const ctx = sharedRingContext(ring);
+    const tree = generateTreeOfLife(ring);
+    const grid = createEcologyGrid(ctx, tree, {
+      maxCells: rt.options.maxCells ?? ECOLOGY_SIM_DEFAULT_MAX_CELLS,
+      maxSpecies: rt.options.maxSpecies,
+      warmupSteps: rt.options.warmupSteps ?? ECOLOGY_SIM_DEFAULT_WARMUP_STEPS,
+      stepGameS: rt.options.stepGameS,
+    });
+    rt.ring = ring;
+    rt.tree = tree;
+    rt.grid = grid;
+    const clockS = world.clock?.timeS;
+    rt.lastClockS = Number.isFinite(clockS) ? clockS : 0;
+    rt.hasClock = true;
+    if (rt.localSample.densities.length < grid.layout.speciesCount) {
+      rt.localSample = createEcologyLocalSample(grid.layout.speciesCount);
+    }
+    evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, rt.season);
+    return grid;
+  } catch {
+    resetGridState(rt);
+    return null;
   }
-  evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, rt.season);
-  return grid;
 }
 
 function resolveColsPerTick(opts: EcologySimOptions, totalCols: number): number {
@@ -180,16 +214,22 @@ function resolveColsPerTick(opts: EcologySimOptions, totalCols: number): number 
   return Math.min(totalCols, Math.floor(raw));
 }
 
-function resolveNormS(ring: RingSpec, pos: RingPos): number {
+function resolveNormS(ring: RingSpec | null | undefined, pos: RingPos | null | undefined): number {
+  if (!ring || !pos) return 0;
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return 0;
-  const rawS = pos.ts0 * TILE_BASE_M + pos.s;
-  if (!Number.isFinite(rawS)) return 0;
-  const sAbs = floorMod(rawS, C);
-  return Number.isFinite(sAbs) ? sAbs / C : 0;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
+  const tiles = C / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const modTs0 = floorMod(pos.ts0, tiles);
+  const modS = floorMod(pos.s / TILE_BASE_M, tiles);
+  const combined = modTs0 + modS;
+  const sNorm = Number.isFinite(combined) ? floorMod(combined / tiles, 1) : 0;
+  return Number.isFinite(sNorm) ? sNorm : 0;
 }
 
-function resolveNormU(ring: RingSpec, pos: RingPos): number {
+function resolveNormU(ring: RingSpec | null | undefined, pos: RingPos | null | undefined): number {
+  if (!ring || !pos) return 0;
   const halfW = ring.widthM * 0.5;
   return Number.isFinite(halfW) && halfW > 0 && Number.isFinite(pos.u)
     ? Math.max(-1, Math.min(1, pos.u / halfW))
@@ -252,7 +292,7 @@ function populateLocalSample(
 
 /** True when `?flags=ecology` is enabled on `world`. */
 export function ecologySimEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return world.flags.has(ECOLOGY_SIM_FLAG);
+  return hasEcologyFlag(world);
 }
 
 /**
@@ -260,8 +300,9 @@ export function ecologySimEnabled(world: { flags: ReadonlySet<string> }): boolea
  * new dimensions/warmup settings take effect cleanly on the next tick).
  */
 export function setEcologySimOptions(world: World, options: EcologySimOptions): void {
+  if (!world || typeof world !== 'object') return;
   const rt = getOrCreateRuntime(world);
-  rt.options = { ...options };
+  rt.options = options && typeof options === 'object' ? { ...options } : {};
   resetGridState(rt);
 }
 
@@ -277,7 +318,7 @@ export function queueEcologyDelta(
   speciesSlot: number,
   deltaQ16: number,
 ): boolean {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG)) return false;
+  if (!hasEcologyFlag(world)) return false;
   if (
     !Number.isInteger(col) ||
     !Number.isInteger(row) ||
@@ -315,7 +356,7 @@ export function queueEcologyDamage(
   row: number,
   damageQ16: number,
 ): boolean {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG)) return false;
+  if (!hasEcologyFlag(world)) return false;
   if (!Number.isInteger(col) || !Number.isInteger(row) || !Number.isFinite(damageQ16)) {
     throw new RangeError('queueEcologyDamage: invalid coordinates or damage');
   }
@@ -337,7 +378,8 @@ export function queueEcologyDamage(
  * `?flags=ecology` is absent from `world.flags`.
  */
 export function stepEcologySim(world: World): void {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG)) {
+  if (!world || typeof world !== 'object') return;
+  if (!hasEcologyFlag(world)) {
     const existing = runtimes.get(world);
     if (existing && (existing.grid !== null || existing.ring !== null)) {
       resetGridState(existing);
@@ -349,7 +391,8 @@ export function stepEcologySim(world: World): void {
   if (!grid || !rt.ring) return;
 
   // Track game-time progression and schedule full ecology steps whenever time advances by stepGameS.
-  const nowS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : rt.lastClockS;
+  const rawClockS = world.clock?.timeS;
+  const nowS = Number.isFinite(rawClockS) ? rawClockS : rt.lastClockS;
   if (!rt.hasClock) {
     rt.lastClockS = nowS;
     rt.hasClock = true;
@@ -389,13 +432,19 @@ export function stepEcologySim(world: World): void {
     }
   }
 
-  populateLocalSample(grid, rt.ring, world.view.pos, rt.season, rt.localSample);
+  populateLocalSample(
+    grid,
+    rt.ring,
+    world.view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 },
+    rt.season,
+    rt.localSample,
+  );
   rt.hasLocalSample = true;
 }
 
 /** Returns the active runtime when `?flags=ecology` is enabled and `rt.ring === world.ring`. */
 function activeRuntime(world: World): EcologyRuntime | null {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG) || !world.ring) return null;
+  if (!hasEcologyFlag(world) || !world.ring) return null;
   const rt = runtimes.get(world);
   if (!rt?.grid || rt.ring !== world.ring) return null;
   return rt;
@@ -425,7 +474,11 @@ export function sampleLocalEcologyAt(
 ): EcologyLocalSample | null {
   const rt = activeRuntime(world);
   if (!rt?.grid || !rt.ring) return null;
-  const target = out ?? createEcologyLocalSample(rt.grid.layout.speciesCount);
+  const speciesCount = rt.grid.layout.speciesCount;
+  const target =
+    out && out.densities instanceof Float32Array && out.densities.length >= speciesCount
+      ? out
+      : createEcologyLocalSample(speciesCount);
   return populateLocalSample(rt.grid, rt.ring, pos, rt.season, target);
 }
 
@@ -443,12 +496,18 @@ export function sampleLocalEcologyBatch(
   const grid = rt?.grid;
   const ring = rt?.ring;
   if (!grid || !ring) return null;
-  const n = positions.length;
+  if (!positions || typeof positions.length !== 'number') return null;
+  const n =
+    Number.isFinite(positions.length) && positions.length > 0 ? Math.floor(positions.length) : 0;
   const { speciesCount } = grid.layout;
-  const out = batchOut ?? createBatchSampleSummaryOutput(n, speciesCount);
+  const out = isValidBatchOutput(batchOut, n, speciesCount)
+    ? batchOut
+    : createBatchSampleSummaryOutput(n, speciesCount);
   if (n <= 0) return out;
   const coords =
-    coordsScratch && coordsScratch.length >= n * 2 ? coordsScratch : new Float32Array(n * 2);
+    coordsScratch instanceof Float32Array && coordsScratch.length >= n * 2
+      ? coordsScratch
+      : new Float32Array(n * 2);
   for (let i = 0; i < n; i++) {
     const pos = positions[i];
     if (!pos) {
@@ -510,7 +569,7 @@ export function exportEcologySnapshot(world: World): Uint8Array | null {
  * aborting any partial in-progress slice cleanly before atomic validation & commit.
  */
 export function importEcologySnapshot(world: World, bytes: Uint8Array): boolean {
-  if (!world.flags.has(ECOLOGY_SIM_FLAG)) return false;
+  if (!hasEcologyFlag(world)) return false;
   const rt = getOrCreateRuntime(world);
   const grid = ensureGrid(world, rt);
   if (!grid || !rt.ring) return false;
@@ -527,12 +586,19 @@ export function importEcologySnapshot(world: World, bytes: Uint8Array): boolean 
   }
   rt.cursorCol = 0;
   rt.pendingSteps = 0;
-  rt.lastClockS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+  const clockS = world.clock?.timeS;
+  rt.lastClockS = Number.isFinite(clockS) ? clockS : 0;
   rt.hasClock = true;
   rt.queuedDeltas.length = 0;
   rt.queuedDamages.length = 0;
   evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, rt.season);
-  populateLocalSample(grid, rt.ring, world.view.pos, rt.season, rt.localSample);
+  populateLocalSample(
+    grid,
+    rt.ring,
+    world.view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 },
+    rt.season,
+    rt.localSample,
+  );
   rt.hasLocalSample = true;
   return true;
 }

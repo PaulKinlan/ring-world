@@ -162,14 +162,40 @@ function resetFaunaRuntime(rt: FaunaRuntime): void {
   resetSteeringGroundCache(rt.groundCache);
 }
 
+function hasFaunaFlag(world: { flags?: ReadonlySet<string> } | null | undefined): boolean {
+  return Boolean(
+    world && typeof world.flags?.has === 'function' && world.flags.has(SIM_FAUNA_FLAG),
+  );
+}
+
+function safeGroundHeightAt(ground: Ground, ts0: number, s: number, u: number): number {
+  try {
+    return ground.heightAt(ts0, s, u);
+  } catch {
+    return Number.NaN;
+  }
+}
+
+function wrappedAbsSM(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const modTs0 = floorMod(pos.ts0, tiles);
+  const modS = floorMod(pos.s / TILE_BASE_M, tiles);
+  const combined = modTs0 + modS;
+  const wrapped = Number.isFinite(combined) ? floorMod(combined, tiles) * TILE_BASE_M : 0;
+  return Number.isFinite(wrapped) ? wrapped : 0;
+}
+
 function seasonPhaseAt(ring: RingSpec, timeS: number): number {
   const safeT = Number.isFinite(timeS) ? timeS : 0;
   let periodS = 604_800;
-  if (ring.light.kind === 'orbital') {
-    const raw = ring.light.orbit.dayLengthS * 12;
+  const light = ring?.light;
+  if (light?.kind === 'orbital') {
+    const raw = (light.orbit?.dayLengthS ?? 0) * 12;
     periodS = Number.isFinite(raw) && raw > 86_400 ? raw : 86_400;
-  } else if (ring.light.kind === 'squares') {
-    const raw = ring.light.plates.periodS * 8;
+  } else if (light?.kind === 'squares') {
+    const raw = (light.plates?.periodS ?? 0) * 8;
     periodS = Number.isFinite(raw) && raw > 86_400 ? raw : 86_400;
   }
   const phase = floorMod(safeT / periodS, 1);
@@ -206,14 +232,13 @@ function reloadLocalHerds(
     for (let ds = -1; ds <= 1; ds++) {
       if (herds.count >= FAUNA_MAX_ACTIVE_HERDS) break;
       const cs = floorMod(centerCellS + ds, cellsAround);
-      const tile: HerdTile = placeFaunaCell(
-        ctx,
-        catalog,
-        cs,
-        cu,
-        seasonPhase,
-        rt.ecology ?? undefined,
-      );
+      let tile: HerdTile;
+      try {
+        tile = placeFaunaCell(ctx, catalog, cs, cu, seasonPhase, rt.ecology ?? undefined);
+      } catch {
+        continue;
+      }
+      if (!tile || !Number.isFinite(tile.herdCount)) continue;
       const ts0Cell = tile.cellS * TILES_PER_FAUNA_CELL;
       for (let i = 0; i < tile.herdCount && herds.count < FAUNA_MAX_ACTIVE_HERDS; i++) {
         const idx = herds.count++;
@@ -257,7 +282,11 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
     tmpAnchorPos.u = buf.u[i] as number;
     const ds = deltaPosS(playerPos, tmpAnchorPos, C);
     const du = tmpAnchorPos.u - playerPos.u;
-    if (ds * ds + du * du <= FAUNA_DESPAWN_RADIUS_M * FAUNA_DESPAWN_RADIUS_M) {
+    if (
+      Number.isFinite(ds) &&
+      Number.isFinite(du) &&
+      Math.hypot(ds, du) <= FAUNA_DESPAWN_RADIUS_M
+    ) {
       i++;
       continue;
     }
@@ -292,7 +321,11 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
       tmpAnchorPos.u = herds.anchorU[hIdx] as number;
       const ds = deltaPosS(playerPos, tmpAnchorPos, C);
       const du = tmpAnchorPos.u - playerPos.u;
-      if (ds * ds + du * du > FAUNA_DESPAWN_RADIUS_M * FAUNA_DESPAWN_RADIUS_M) {
+      if (
+        !Number.isFinite(ds) ||
+        !Number.isFinite(du) ||
+        Math.hypot(ds, du) > FAUNA_DESPAWN_RADIUS_M
+      ) {
         herds.materialized[hIdx] = 0;
       }
     }
@@ -306,7 +339,13 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
     tmpAnchorPos.u = herds.anchorU[hIdx] as number;
     const ds = deltaPosS(playerPos, tmpAnchorPos, C);
     const du = tmpAnchorPos.u - playerPos.u;
-    if (ds * ds + du * du > FAUNA_ACTIVE_RADIUS_M * FAUNA_ACTIVE_RADIUS_M) continue;
+    if (
+      !Number.isFinite(ds) ||
+      !Number.isFinite(du) ||
+      Math.hypot(ds, du) > FAUNA_ACTIVE_RADIUS_M
+    ) {
+      continue;
+    }
 
     herds.materialized[hIdx] = 1;
     const spId = herds.speciesId[hIdx] as number;
@@ -315,9 +354,14 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
 
     const targetN = herds.targetCount[hIdx] as number;
     const baseSeed = herds.seed[hIdx] as number;
-    const heading = herds.headingRad[hIdx] as number;
-    const baseH = herds.baseH[hIdx] as number;
-    const spreadM = Math.max(4, sp.bodyLengthM * 2.5);
+    const rawHeading = herds.headingRad[hIdx] as number;
+    const heading = Number.isFinite(rawHeading) ? rawHeading : 0;
+    const rawBaseH = herds.baseH[hIdx] as number;
+    const baseH = Number.isFinite(rawBaseH) ? rawBaseH : waterLevelM;
+    const safeBodyLen = Number.isFinite(sp.bodyLengthM) && sp.bodyLengthM > 0 ? sp.bodyLengthM : 1;
+    const safeCruise =
+      Number.isFinite(sp.cruiseSpeedMps) && sp.cruiseSpeedMps >= 0 ? sp.cruiseSpeedMps : 0;
+    const spreadM = Math.max(4, safeBodyLen * 2.5);
 
     for (let m = 0; m < targetN && buf.count < buf.capacity; m++) {
       const slot = buf.count++;
@@ -331,7 +375,7 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
       const cU = (herds.anchorU[hIdx] as number) + Math.sin(ang) * rad;
       let spawnH = baseH;
       if (activeGround) {
-        const gh = activeGround.heightAt(ts0, normS, cU);
+        const gh = safeGroundHeightAt(activeGround, ts0, normS, cU);
         if (Number.isFinite(gh)) {
           if (sp.bodyPlan === 'glider') spawnH = Math.max(gh, waterLevelM) + 22;
           else if (sp.bodyPlan === 'shoaler') spawnH = Math.min(gh + 1, waterLevelM - 0.1);
@@ -339,11 +383,11 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
         }
       }
 
-      buf.u[slot] = cU;
-      buf.h[slot] = spawnH;
+      buf.u[slot] = Number.isFinite(cU) ? cU : 0;
+      buf.h[slot] = Number.isFinite(spawnH) ? spawnH : 0;
       rt.groundCache.hasGround[slot] = 0;
-      buf.velS[slot] = Math.cos(heading) * sp.cruiseSpeedMps;
-      buf.velU[slot] = Math.sin(heading) * sp.cruiseSpeedMps;
+      buf.velS[slot] = Math.cos(heading) * safeCruise;
+      buf.velU[slot] = Math.sin(heading) * safeCruise;
       buf.velH[slot] = 0;
       buf.yawRad[slot] = heading;
       buf.gaitPhase[slot] = ((cSeed & 0xff) / 256) * TWO_PI;
@@ -364,12 +408,12 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
 
 /** True when `?flags=fauna` is active on `world`. */
 export function faunaEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return world.flags.has(SIM_FAUNA_FLAG);
+  return hasFaunaFlag(world);
 }
 
 /** Returns the active local fauna snapshot for `world`, or `null` when dormant or ringless. */
 export function getFaunaState(world: World): FaunaStateSnapshot | null {
-  if (!world.flags.has(SIM_FAUNA_FLAG) || !world.ring) return null;
+  if (!hasFaunaFlag(world) || !world.ring) return null;
   const rt = runtimes.get(world);
   if (!rt?.catalog || rt.lastRing !== world.ring) return null;
   return {
@@ -388,16 +432,18 @@ export function getFaunaState(world: World): FaunaStateSnapshot | null {
 
 /** Attaches a custom terrain `Ground` source (or `null` to restore `@arcward/worldgen` ground). */
 export function setFaunaGroundProvider(world: World, ground: Ground | null): void {
+  if (!world || typeof world !== 'object') return;
   const rt = getOrCreateRuntime(world);
-  rt.customGround = ground;
+  rt.customGround = ground ?? null;
   rt.hasLoadedCells = false;
   resetSteeringGroundCache(rt.groundCache);
 }
 
 /** Attaches a live `EcologyGrid` so regional fauna placement reflects current ecological abundance. */
 export function setFaunaEcologyProvider(world: World, ecology: EcologyGrid | null): void {
+  if (!world || typeof world !== 'object') return;
   const rt = getOrCreateRuntime(world);
-  rt.ecology = ecology;
+  rt.ecology = ecology ?? null;
   rt.hasLoadedCells = false;
 }
 
@@ -410,14 +456,15 @@ export function triggerFaunaScatter(
   originPos: Readonly<RingPos>,
   radiusM = 80,
 ): number {
-  if (!world.flags.has(SIM_FAUNA_FLAG) || !world.ring) return 0;
-  if (!isFiniteRingPos(originPos) || !Number.isFinite(radiusM) || radiusM <= 0) return 0;
+  if (!hasFaunaFlag(world) || !world.ring) return 0;
+  if (!originPos || !isFiniteRingPos(originPos) || !Number.isFinite(radiusM) || radiusM <= 0) {
+    return 0;
+  }
   const rt = runtimes.get(world);
   if (!rt?.catalog || rt.lastRing !== world.ring) return 0;
 
   const C = world.ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return 0;
-  const rSq = radiusM * radiusM;
   let startled = 0;
   for (let hIdx = 0; hIdx < rt.herds.count; hIdx++) {
     tmpAnchorPos.ts0 = rt.herds.anchorTs0[hIdx] as number;
@@ -425,7 +472,7 @@ export function triggerFaunaScatter(
     tmpAnchorPos.u = rt.herds.anchorU[hIdx] as number;
     const ds = deltaPosS(originPos, tmpAnchorPos, C);
     const du = tmpAnchorPos.u - originPos.u;
-    if (Number.isFinite(ds) && Number.isFinite(du) && ds * ds + du * du <= rSq) {
+    if (Number.isFinite(ds) && Number.isFinite(du) && Math.hypot(ds, du) <= radiusM) {
       rt.herds.fleeTimerS[hIdx] = 6.0;
       startled++;
     }
@@ -440,7 +487,7 @@ export function triggerFaunaScatter(
 export { exportCatalogSummary };
 
 function exportCatalogSummary(catalog: FaunaCatalog): { speciesCount: number } {
-  return { speciesCount: catalog.species.length };
+  return { speciesCount: Array.isArray(catalog?.species) ? catalog.species.length : 0 };
 }
 
 /**
@@ -448,7 +495,8 @@ function exportCatalogSummary(catalog: FaunaCatalog): { speciesCount: number } {
  * Completely inert (`O(1)`, zero allocations) when `?flags=fauna` is absent or `world.ring` is null.
  */
 export function stepFauna(world: World, dtS: number): void {
-  if (!world.flags.has(SIM_FAUNA_FLAG)) {
+  if (!world || typeof world !== 'object') return;
+  if (!hasFaunaFlag(world)) {
     const existing = runtimes.get(world);
     if (existing && (existing.lastRing !== null || existing.catalog !== null)) {
       resetFaunaRuntime(existing);
@@ -474,34 +522,39 @@ export function stepFauna(world: World, dtS: number): void {
     }
     return;
   }
-  if (!isFiniteRingPos(world.view.pos)) return;
+  const pos = world.view?.pos;
+  if (!pos || !isFiniteRingPos(pos)) return;
 
   const rt = getOrCreateRuntime(world);
   if (rt.lastRing !== ring || !rt.catalog) {
-    rt.lastRing = ring;
-    rt.ctx = isFullRingSpec(ring) ? sharedRingContext(ring) : null;
-    rt.catalog = generateFaunaCatalog(ring);
-    rt.defaultGround = defaultGroundForRing(ring);
-    rt.creatures.count = 0;
-    rt.herds.count = 0;
-    rt.scatterCount = 0;
-    rt.loadedSeasonBucket = -1;
-    rt.hasLoadedCells = false;
-    rt.hasLastPlayerPos = false;
-    rt.hasLightSample = false;
-    resetSteeringGroundCache(rt.groundCache);
-    obs.event('sim.fauna.init', exportCatalogSummary(rt.catalog));
+    try {
+      rt.lastRing = ring;
+      rt.ctx = isFullRingSpec(ring) ? sharedRingContext(ring) : null;
+      rt.catalog = generateFaunaCatalog(ring);
+      rt.defaultGround = defaultGroundForRing(ring);
+      rt.creatures.count = 0;
+      rt.herds.count = 0;
+      rt.scatterCount = 0;
+      rt.loadedSeasonBucket = -1;
+      rt.hasLoadedCells = false;
+      rt.hasLastPlayerPos = false;
+      rt.hasLightSample = false;
+      resetSteeringGroundCache(rt.groundCache);
+      obs.event('sim.fauna.init', exportCatalogSummary(rt.catalog));
+    } catch {
+      resetFaunaRuntime(rt);
+      return;
+    }
   }
   if (!rt.ctx) return;
 
-  const pos = world.view.pos;
-  const cellS = floorMod(
-    Math.floor(pos.ts0 / TILES_PER_FAUNA_CELL),
-    Math.max(1, Math.round(rt.ctx.tilesAround0 / TILES_PER_FAUNA_CELL)),
-  );
-  const cellU = Math.floor(pos.u / FAUNA_CELL_SIZE_M);
-  const seasonBucket = Math.floor(seasonPhaseAt(ring, world.clock.timeS) * 16);
   const cellsAround = Math.max(1, Math.round(rt.ctx.tilesAround0 / TILES_PER_FAUNA_CELL));
+  const rawCellS = Math.floor(pos.ts0 / TILES_PER_FAUNA_CELL);
+  const cellS = Number.isFinite(rawCellS) ? floorMod(rawCellS, cellsAround) : 0;
+  const rawCellU = Math.floor(pos.u / FAUNA_CELL_SIZE_M);
+  const cellU = Number.isFinite(rawCellU) ? rawCellU : 0;
+  const clockS = world.clock?.timeS;
+  const seasonBucket = Math.floor(seasonPhaseAt(ring, Number.isFinite(clockS) ? clockS : 0) * 16);
 
   const movedCells =
     !rt.hasLoadedCells ||
@@ -523,17 +576,21 @@ export function stepFauna(world: World, dtS: number): void {
   copyPos(pos, rt.lastPlayerPos);
   rt.hasLastPlayerPos = true;
 
-  if (!rt.hasLightSample || (world.tick & 7) === 0) {
-    const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
-    const absS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, C) : 0;
-    const tS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
-    lightAtInto(ring, absS, pos.u, tS, rt.lightSample, getArtificialRepairedMask(world));
-    const rawDot = rt.lightSample.sunDirLocal[2];
-    const vis = rt.lightSample.sunVisible;
-    if (Number.isFinite(rawDot) && Number.isFinite(vis)) {
-      rt.lastSunDotUp =
-        rawDot < 0 ? rawDot : vis >= 0.05 ? rawDot * vis : rawDot * vis - (1 - vis / 0.05);
-    } else {
+  const tick = Number.isFinite(world.tick) ? Math.trunc(world.tick) : 0;
+  if (!rt.hasLightSample || (tick & 7) === 0) {
+    const absS = wrappedAbsSM(pos, C);
+    const tS = Number.isFinite(clockS) ? clockS : 0;
+    try {
+      lightAtInto(ring, absS, pos.u, tS, rt.lightSample, getArtificialRepairedMask(world));
+      const rawDot = rt.lightSample.sunDirLocal[2];
+      const vis = rt.lightSample.sunVisible;
+      if (Number.isFinite(rawDot) && Number.isFinite(vis)) {
+        rt.lastSunDotUp =
+          rawDot < 0 ? rawDot : vis >= 0.05 ? rawDot * vis : rawDot * vis - (1 - vis / 0.05);
+      } else {
+        rt.lastSunDotUp = 1;
+      }
+    } catch {
       rt.lastSunDotUp = 1;
     }
     rt.hasLightSample = true;
@@ -552,7 +609,7 @@ export function stepFauna(world: World, dtS: number): void {
     rt.ctx.halfWidthM,
     C,
     rt.ctx.tilesAround0,
-    world.tick,
+    tick,
     dtS,
     rt.customGround ?? rt.defaultGround,
     rt.groundCache,

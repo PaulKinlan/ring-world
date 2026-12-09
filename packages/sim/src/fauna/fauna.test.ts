@@ -20,6 +20,7 @@ import type { World } from '../core/types.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import { defaultGroundForRing } from '../player/system.ts';
 import {
+  exportCatalogSummary,
   FAUNA_ACTIVE_RADIUS_M,
   FAUNA_BEHAVIOR_ID,
   FAUNA_MAX_CREATURES,
@@ -31,8 +32,14 @@ import {
   stepFauna,
   triggerFaunaScatter,
 } from './state.ts';
-import { writeNormalizedTileS } from './steering.ts';
+import {
+  createFaunaGroundCache,
+  resetSteeringGroundCache,
+  stepCreaturesInPlace,
+  writeNormalizedTileS,
+} from './steering.ts';
 import { system as faunaSystem } from './system.ts';
+import { getFaunaSteeringWasmKernel } from './wasm/index.ts';
 
 function stepOnce(world: World, dtS = 1 / 60): void {
   stepWorld(world, [faunaSystem], emptyInputState(), { x: 0, y: 0 }, dtS);
@@ -493,5 +500,112 @@ describe('sim-fauna (?flags=fauna)', () => {
     writeNormalizedTileS(ts0Arr, sArr, 0, 5, 10, 0);
     expect(Number.isFinite(ts0Arr[0])).toBe(true);
     expect(Number.isFinite(sArr[0])).toBe(true);
+  });
+
+  it('guards nullish world/providers, isolates throwing Ground, wraps extreme ts0, and clamps out-of-bounds herdIndex in WASM steering', () => {
+    const nullWorld = null as unknown as World;
+    expect(faunaEnabled(nullWorld)).toBe(false);
+    expect(getFaunaState(nullWorld)).toBeNull();
+    expect(() => setFaunaGroundProvider(nullWorld, null)).not.toThrow();
+    expect(() => setFaunaEcologyProvider(nullWorld, null)).not.toThrow();
+    expect(triggerFaunaScatter(nullWorld, { ts0: 0, s: 0, u: 0, h: 0 }, 80)).toBe(0);
+    expect(exportCatalogSummary(null as never)).toEqual({ speciesCount: 0 });
+    expect(() => stepFauna(nullWorld, 1 / 60)).not.toThrow();
+    expect(() => resetSteeringGroundCache(null as never)).not.toThrow();
+    expect(() => writeNormalizedTileS(null as never, null as never, -1, 0, 0, 10)).not.toThrow();
+
+    // Throwing Ground provider must never crash materializeAndCull or stepCreaturesInPlace.
+    const spec = makeSpec('small', 'fauna-throwing-ground');
+    const throwingGround: Ground = {
+      heightAt: () => {
+        throw new Error('ground boom');
+      },
+      sweepCapsule: () => {
+        throw new Error('sweep boom');
+      },
+    } as unknown as Ground;
+    const world = createWorld([SIM_FAUNA_FLAG]);
+    setFaunaGroundProvider(world, throwingGround);
+    setRing(world, spec, { ts0: 20, s: 16, u: 0, h: 22 }, [0, 0]);
+    world.clock.timeS = 43_200;
+    expect(() => stepFauna(world, 1 / 60)).not.toThrow();
+    expect(() => stepFauna(world, 1 / 60)).not.toThrow();
+
+    const snap = getFaunaState(world);
+    expect(snap).not.toBeNull();
+    if (!snap?.catalog) throw new Error('expected fauna snapshot with throwing ground');
+    const catalog = snap.catalog;
+    expect(snap.creatureCount).toBeGreaterThan(0);
+    for (let i = 0; i < snap.creatureCount; i++) {
+      expect(Number.isFinite(snap.creatures.h[i])).toBe(true);
+      expect(Number.isFinite(snap.creatures.u[i])).toBe(true);
+    }
+
+    // Overflow-safe scatter radiusM (1e200) does not overflow radiusM * radiusM.
+    expect(triggerFaunaScatter(world, world.view.pos, 1e200)).toBeGreaterThan(0);
+    expect(triggerFaunaScatter(world, null as never, 80)).toBe(0);
+
+    // Extreme finite pos.ts0 (1e307) stays finite across lighting & steering.
+    world.view.pos = { ts0: 1e307, s: 12, u: 0, h: 22 };
+    expect(() => stepFauna(world, 1 / 60)).not.toThrow();
+    expect(Number.isFinite(getFaunaState(world)?.sunDotUp ?? Number.NaN)).toBe(true);
+
+    // Out-of-bounds herdIndex (>= FAUNA_MAX_ACTIVE_HERDS) in a full-sized buffer must be clamped
+    // safely by the WASM kernel fast path and TS steering without corrupting outputs.
+    snap.creatures.herdIndex[0] = 65_000;
+    const cache = createFaunaGroundCache();
+    const kernel = getFaunaSteeringWasmKernel();
+    if (kernel) {
+      expect(
+        kernel.run(
+          null as never,
+          null as never,
+          null as never,
+          0,
+          0,
+          0,
+          0,
+          1,
+          spec.circumferenceM,
+          tilesAround(0, spec.circumferenceM),
+          100,
+          1 / 60,
+          0,
+        ),
+      ).toBe(false);
+    }
+    expect(() =>
+      stepCreaturesInPlace(
+        snap.creatures,
+        {
+          count: 1,
+          anchorTs0: new Float64Array(72),
+          anchorS: new Float32Array(72),
+          anchorU: new Float64Array(72),
+          baseH: new Float32Array(72),
+          headingRad: new Float32Array(72),
+          targetCount: new Uint8Array(72),
+          speciesId: new Uint16Array(72),
+          seed: new Uint32Array(72),
+          materialized: new Uint8Array(72),
+          fleeTimerS: new Float32Array(72),
+        },
+        catalog,
+        { ts0: 20, s: 16, u: 0, h: 22 },
+        0,
+        1,
+        0,
+        spec.widthM * 0.5,
+        spec.circumferenceM,
+        tilesAround(0, spec.circumferenceM),
+        1,
+        1 / 60,
+        throwingGround,
+        cache,
+      ),
+    ).not.toThrow();
+    expect(Number.isFinite(snap.creatures.h[0])).toBe(true);
+    expect(Number.isFinite(snap.creatures.u[0])).toBe(true);
+    expect(Number.isFinite(snap.creatures.velS[0])).toBe(true);
   });
 });
