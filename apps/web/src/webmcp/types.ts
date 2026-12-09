@@ -1,6 +1,6 @@
 // Contracts, rate limits, and W3C WebMCP (`navigator.modelContext`) types for `?flags=webmcp`
 // (Lens 4 Phase 1B). Pure types & constants — zero DOM/WebGPU runtime dependencies.
-import type { RingPos, ShaderDebugProbe } from '@arcward/core';
+import type { RingEnds, RingPos, ShaderDebugProbe } from '@arcward/core';
 import type {
   AgentAutopilotRunResult,
   AgentLocalGrid,
@@ -9,6 +9,7 @@ import type {
   AgentScoutGoal,
   AgentSurroundings,
   CraftTier,
+  MicrogravityZone,
 } from '@arcward/sim';
 
 /** CustomEvent name emitted on `document` whenever WebMCP status changes. */
@@ -115,18 +116,121 @@ export interface WebMcpScoutResponse {
   readonly candidates: readonly AgentScoutCandidate[];
 }
 
+export type WebMcpHabitatStripStatus = 'continuous' | 'land' | 'window';
+
+export interface WebMcpHabitatInfo {
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly generator: string;
+  readonly isCylinder: boolean;
+  readonly interiorDiameterM: number;
+  readonly widthM: number;
+  readonly circumferenceM: number;
+  readonly nearestEndCapDistM: number | null;
+  readonly endCapSide: 'port' | 'starboard' | null;
+  readonly stripStatus: WebMcpHabitatStripStatus;
+  readonly stripIndex: number;
+  readonly windowPairCount: number;
+  readonly effectiveGravityG: number;
+  readonly microgravityZone: MicrogravityZone;
+  readonly zeroGFactor: number;
+}
+
+export interface WebMcpObserveSurroundingsResponse extends AgentSurroundings {
+  readonly habitat: WebMcpHabitatInfo;
+}
+
+export interface WebMcpWorldGeneratorInfo {
+  readonly id: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly supportsCaps: boolean;
+  readonly defaultBands: number;
+}
+
+export interface WebMcpWorldPresetInfo {
+  readonly id: string;
+  readonly label: string;
+  readonly ringClass: string;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly generator: string;
+  readonly radiusM: number;
+  readonly interiorDiameterM: number;
+  readonly widthM: number;
+  readonly circumferenceM: number;
+  readonly gravityG: number;
+  readonly rimSpeedMps: number;
+  readonly rotationPeriodS: number;
+  readonly urlPath: string;
+}
+
+export interface WebMcpActiveWorldSummary {
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly generator: string;
+  readonly interiorDiameterM: number;
+  readonly widthM: number;
+  readonly circumferenceM: number;
+  readonly gravityG: number;
+}
+
+export interface WebMcpWorldGeneratorsResponse {
+  readonly generators: readonly WebMcpWorldGeneratorInfo[];
+  readonly presets: readonly WebMcpWorldPresetInfo[];
+  readonly activeWorld?: WebMcpActiveWorldSummary;
+}
+
+export interface WebMcpRouteWaypoint {
+  readonly index: number;
+  readonly pos: RingPos;
+  readonly cumulativeDistM: number;
+  readonly segmentDistM: number;
+  readonly segmentSlopeDeg: number;
+  readonly elevDeltaM: number;
+  readonly stripStatus: WebMcpHabitatStripStatus;
+}
+
+export type WebMcpRouteWarningCode =
+  | 'steep_slope'
+  | 'very_steep'
+  | 'rim_boundary'
+  | 'end_cap_boundary'
+  | 'window_strip';
+
+export interface WebMcpRouteWarning {
+  readonly waypointIndex: number;
+  readonly code: WebMcpRouteWarningCode;
+  readonly detail: string;
+}
+
+export interface WebMcpPlanRouteResponse {
+  readonly totalDistanceM: number;
+  readonly directBearingDeg: number;
+  readonly totalElevationGainM: number;
+  readonly totalElevationLossM: number;
+  readonly maxSlopeDeg: number;
+  readonly recommendedMode: 'walk' | 'flycycle' | 'fly';
+  readonly clampedToBounds: boolean;
+  readonly habitat: WebMcpHabitatInfo;
+  readonly waypoints: readonly WebMcpRouteWaypoint[];
+  readonly warnings: readonly WebMcpRouteWarning[];
+}
+
 export interface WebMcpProbeResponse {
   readonly probe: ShaderDebugProbe;
 }
 
 export interface WebMcpToolOutcomeMap {
-  arcward_observe_surroundings: AgentSurroundings;
+  arcward_observe_surroundings: WebMcpObserveSurroundingsResponse;
   arcward_sample_local_grid: AgentLocalGrid;
   arcward_scout_for: WebMcpScoutResponse;
   arcward_move_to: WebMcpMoveResponse;
   arcward_set_locomotion: WebMcpLocomotionResponse;
   arcward_capture_view: WebMcpCapturePayload;
   arcward_probe_reticle: WebMcpProbeResponse;
+  arcward_list_world_generators: WebMcpWorldGeneratorsResponse;
+  arcward_plan_route: WebMcpPlanRouteResponse;
 }
 
 export type WebMcpToolName = keyof WebMcpToolOutcomeMap;

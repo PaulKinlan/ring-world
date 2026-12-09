@@ -58,7 +58,7 @@ function clampDurationS(raw: number | undefined): number {
 }
 
 function specCacheKey(spec: RingSpec): string {
-  return `${spec.seed}:${spec.ringClass}:${spec.circumferenceM}:${spec.widthM}`;
+  return `${spec.seed}:${spec.ringClass}:${spec.circumferenceM}:${spec.widthM}:${spec.ends ?? 'rim'}:${spec.bands ?? 1}:${spec.generator ?? 'ring-v1'}`;
 }
 
 function clonePos(pos: RingPos): RingPos {

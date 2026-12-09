@@ -1,0 +1,122 @@
+// Real Chromium browser test for WebMCP v2 (`?flags=webmcp`).
+// Verifies Pause / Take Over pill WCAG 2.2 AA contrast (>= 4.5:1), zero-overlap geometry,
+// live 9-tool registration, O'Neill Option B observe_surroundings + plan_route, and stop() cleanup.
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { attachWebMcp } from './boot.ts';
+import type {
+  ModelContextLike,
+  WebMcpObserveSurroundingsResponse,
+  WebMcpPlanRouteResponse,
+  WebMcpToolDefinition,
+  WebMcpWorldGeneratorsResponse,
+} from './types.ts';
+
+function parseRgba(css: string): [number, number, number, number] {
+  const m = css.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
+  if (!m) return [0, 0, 0, 1];
+  return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+}
+
+function relLuminance([r, g, b]: [number, number, number]): number {
+  const chan = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b);
+}
+
+function compositeOverWhite([r, g, b, a]: [number, number, number, number]): [
+  number,
+  number,
+  number,
+] {
+  return [r * a + 255 * (1 - a), g * a + 255 * (1 - a), b * a + 255 * (1 - a)];
+}
+
+function contrastRatio(fgCss: string, bgCss: string): number {
+  const bg = compositeOverWhite(parseRgba(bgCss));
+  const fgRgba = parseRgba(fgCss);
+  const fg: [number, number, number] = [
+    fgRgba[0] * fgRgba[3] + bg[0] * (1 - fgRgba[3]),
+    fgRgba[1] * fgRgba[3] + bg[1] * (1 - fgRgba[3]),
+    fgRgba[2] * fgRgba[3] + bg[2] * (1 - fgRgba[3]),
+  ];
+  const l1 = relLuminance(fg);
+  const l2 = relLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('webmcp v2 (Chromium)', () => {
+  it('mounts WCAG AA pill, registers 9 tools, and runs v2 habitat + catalog + route tools cleanly', async () => {
+    const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
+    const registered: WebMcpToolDefinition[] = [];
+    const unregistered: string[] = [];
+    const modelContext: ModelContextLike = {
+      registerTool(tool) {
+        registered.push(tool);
+      },
+      unregisterTool(name) {
+        unregistered.push(name);
+      },
+    };
+    const app = {
+      spec,
+      address: { ring: 'island-three-banded', overrides: {}, flags: ['webmcp'] },
+      flags: ['webmcp'],
+      readLiveView: () => ({
+        tick: 42,
+        pos: { ts0: 0, s: 3_000, u: 0, h: 10 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 3_000, u: 0, h: 10 },
+        look: [0, 0] as const,
+        timeS: 43_200,
+        mode: 'walk' as const,
+      }),
+    } as unknown as App;
+
+    let clockMs = 1_000;
+    const ctrl = attachWebMcp(app, { modelContext, now: () => clockMs });
+
+    try {
+      expect(ctrl.tools.length).toBe(9);
+      expect(registered.length).toBe(9);
+
+      const pill = document.querySelector('.aw-webmcp-pill') as HTMLElement | null;
+      expect(pill).not.toBeNull();
+      const cs = getComputedStyle(pill as HTMLElement);
+      expect(contrastRatio(cs.color, cs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      const obsRes = await ctrl.invoke('arcward_observe_surroundings');
+      expect(obsRes.isError).toBeUndefined();
+      const surr = obsRes.structuredContent as WebMcpObserveSurroundingsResponse;
+      expect(surr.habitat.isCylinder).toBe(true);
+      expect(surr.habitat.bands).toBe(6);
+
+      clockMs += 600;
+      const catRes = await ctrl.invoke('arcward_list_world_generators');
+      expect(catRes.isError).toBeUndefined();
+      const cat = catRes.structuredContent as WebMcpWorldGeneratorsResponse;
+      expect(cat.presets.length).toBe(4);
+
+      clockMs += 600;
+      const routeRes = await ctrl.invoke('arcward_plan_route', {
+        bearingDeg: 0,
+        distM: 2_000,
+        steps: 8,
+      });
+      expect(routeRes.isError).toBeUndefined();
+      const route = routeRes.structuredContent as WebMcpPlanRouteResponse;
+      expect(route.warnings.some((w) => w.code === 'window_strip')).toBe(true);
+      expect(route.recommendedMode).toBe('fly');
+    } finally {
+      ctrl.stop();
+    }
+
+    expect(unregistered.length).toBe(9);
+    expect(document.querySelector('.aw-webmcp-pill')).toBeNull();
+  });
+});

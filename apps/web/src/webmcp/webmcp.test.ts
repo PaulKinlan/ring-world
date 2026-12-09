@@ -1,14 +1,16 @@
-// Deterministic unit & integration tests for `?flags=webmcp` (Lens 4 Phase 1B).
-// Verifies W3C `navigator.modelContext` registration, all 7 perception/navigation/render tools,
-// rate limits, Human Sovereignty Pause / Take Over, `#5106` DOM hygiene, and zero `/` overhead.
+// Deterministic unit & integration tests for `?flags=webmcp` (WebMCP v2).
+// Verifies W3C `navigator.modelContext` registration, all 9 perception/catalog/route/navigation/render tools,
+// O'Neill cylinder habitat geometry & g(h), rate limits, Human Sovereignty Pause / Take Over, `#5106` DOM hygiene, and zero `/` overhead.
 import {
   type MainToRender,
   type MainToSim,
   PROTOCOL_VERSION,
   type RenderToMain,
+  type RingPos,
+  type RingSpec,
 } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
-import type { AgentLocalGrid, AgentSurroundings } from '@arcward/sim';
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import type { AgentLocalGrid } from '@arcward/sim';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import webMcpFlag, { WEBMCP_FLAG } from '../flags/webmcp.ts';
@@ -23,15 +25,22 @@ import {
   type WebMcpCapturePayload,
   type WebMcpLocomotionResponse,
   type WebMcpMoveResponse,
+  type WebMcpObserveSurroundingsResponse,
+  type WebMcpPlanRouteResponse,
   type WebMcpProbeResponse,
   type WebMcpScoutResponse,
   type WebMcpStatusDetail,
   type WebMcpToolDefinition,
+  type WebMcpWorldGeneratorsResponse,
 } from './types.ts';
 
-function makeFakeApp(ringName = 'amber-hollow') {
-  let spec = ringSpecFromName(ringName, { ringClass: 'tuned' }).spec;
+function makeFakeApp(
+  ringName = 'amber-hollow',
+  opts: { specOverride?: RingSpec; initialPos?: RingPos } = {},
+) {
+  let spec = opts.specOverride ?? ringSpecFromName(ringName, { ringClass: 'tuned' }).spec;
   let activeName = ringName;
+  let currentPos: RingPos = opts.initialPos ?? { ts0: 0, s: 12, u: 4, h: 16 };
   let ringListener: ((next: AppRingUpdate) => void) | null = null;
   const simSent: MainToSim[] = [];
   const renderSent: MainToRender[] = [];
@@ -96,11 +105,11 @@ function makeFakeApp(ringName = 'amber-hollow') {
     },
     readLiveView: () => ({
       tick: 120,
-      pos: { ts0: 0, s: 12, u: 4, h: 16 },
+      pos: currentPos,
       look: [0.2, 0] as const,
     }),
     readCurrentView: () => ({
-      pos: { ts0: 0, s: 12, u: 4, h: 16 },
+      pos: currentPos,
       look: [0.2, 0] as const,
       timeS: 43_200,
       mode: 'walk' as const,
@@ -117,9 +126,12 @@ function makeFakeApp(ringName = 'amber-hollow') {
     app,
     simSent,
     renderSent,
-    swapRing(nextName: string) {
+    setPos(next: RingPos) {
+      currentPos = next;
+    },
+    swapRing(nextName: string, nextSpec?: RingSpec) {
       activeName = nextName;
-      spec = ringSpecFromName(nextName, { ringClass: 'tuned' }).spec;
+      spec = nextSpec ?? ringSpecFromName(nextName, { ringClass: 'tuned' }).spec;
       ringListener?.({
         spec,
         address: {
@@ -251,7 +263,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(allFlags().some((f) => f.name === WEBMCP_FLAG)).toBe(true);
   });
 
-  it('registers all 7 tools with navigator.modelContext, executes perception/grid/scout/move/locomotion/capture/probe, and tears down cleanly', async () => {
+  it('registers all 9 tools with navigator.modelContext, executes perception/grid/scout/move/locomotion/capture/probe/catalog/route, and tears down cleanly', async () => {
     const { app, simSent, renderSent, swapRing } = makeFakeApp('amber-hollow');
     const dom = makeStubDom();
     const registered = new Map<string, WebMcpToolDefinition>();
@@ -282,23 +294,29 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     });
 
     expect(ctrl.registeredWithBrowser).toBe(true);
-    expect(ctrl.tools.length).toBe(7);
-    expect(registered.size).toBe(7);
+    expect(ctrl.tools.length).toBe(9);
+    expect(registered.size).toBe(9);
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
     expect(webmcpStyle?.textContent).not.toContain('right: 12px;');
 
-    // 1. observe_surroundings
+    // 1. observe_surroundings (now enriched with habitat geometry & local g(h))
     const obsRes = await ctrl.invoke('arcward_observe_surroundings', {
       radiusM: 1500,
       maxItems: 8,
     });
     expect(obsRes.isError).toBeUndefined();
-    const surr = obsRes.structuredContent as AgentSurroundings;
+    const surr = obsRes.structuredContent as WebMcpObserveSurroundingsResponse;
     expect(surr.version).toBe(1);
     expect(surr.pose.pos.s).toBeCloseTo(12, 3);
     expect(surr.radar.length).toBeLessThanOrEqual(8);
+    expect(surr.habitat.ends).toBe('rim');
+    expect(surr.habitat.isCylinder).toBe(false);
+    expect(surr.habitat.stripStatus).toBe('continuous');
+    expect(surr.habitat.nearestEndCapDistM).toBeNull();
+    expect(surr.habitat.microgravityZone).toBe('surface');
+    expect(surr.habitat.effectiveGravityG).toBeGreaterThan(0);
 
     // Rate limit rejects immediate back-to-back observe call (< 500 ms).
     const obsTooFast = await ctrl.invoke('arcward_observe_surroundings');
@@ -375,6 +393,32 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     const probePayload = probeRes.structuredContent as WebMcpProbeResponse;
     expect(probePayload.probe.distanceM).toBe(42.5);
 
+    // 8. list_world_generators returns registered generators + curated Ringworld & O'Neill presets.
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const catRes = await ctrl.invoke('arcward_list_world_generators');
+    expect(catRes.isError).toBeUndefined();
+    const catalog = catRes.structuredContent as WebMcpWorldGeneratorsResponse;
+    const genIds = catalog.generators.map((g) => g.id);
+    expect(genIds).toContain('ring-v1');
+    expect(genIds).toContain('oneill-habitat-v1');
+    expect(genIds).toContain('oneill-banded-v1');
+    const presetIds = catalog.presets.map((p) => p.id);
+    expect(presetIds).toEqual(['amber-hollow', 'island-three', 'island-three-banded', 'rama']);
+    expect(catalog.activeWorld?.ends).toBe('rim');
+
+    // 9. plan_route computes wrap-safe waypoints over @arcward/worldgen.
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const routeRes = await ctrl.invoke('arcward_plan_route', {
+      bearingDeg: 0,
+      distM: 400,
+      steps: 8,
+    });
+    expect(routeRes.isError).toBeUndefined();
+    const route = routeRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(route.waypoints.length).toBe(9);
+    expect(route.totalDistanceM).toBeCloseTo(400, 0);
+    expect(['walk', 'flycycle', 'fly']).toContain(route.recommendedMode);
+
     // Ring swap invalidates shadow world cache & broadcasts updated ring name.
     swapRing('verdant-halo');
     const latest = [...dom.events].reverse().find((e) => e.type === WEBMCP_EVENT)
@@ -387,13 +431,119 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
 
-    // stop() aborts signals, calls unregisterTool for all 7 tools, removes pill, and rejects calls.
+    // stop() aborts signals, calls unregisterTool for all 9 tools, removes pill, and rejects calls.
     ctrl.stop();
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(unregistered.length).toBe(7);
+    expect(unregistered.length).toBe(9);
     expect(dom.isRemoved).toBe(true);
     const afterStop = await ctrl.invoke('arcward_observe_surroundings');
     expect(afterStop.isError).toBe(true);
+  });
+
+  it("enriches observe_surroundings with O'Neill Option B geometry & g(h), and warns on window strips & end-caps in plan_route", async () => {
+    const bandedSpec = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const { app, setPos } = makeFakeApp('island-three-banded', {
+      specOverride: bandedSpec,
+      initialPos: { ts0: 0, s: 500, u: 10_000, h: 0 },
+    });
+    const dom = makeStubDom();
+    let clockMs = 20_000;
+
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      modelContext: null,
+      now: () => clockMs,
+    });
+
+    // Land strip #0 at surface (h = 0) -> 1.00 g, starboard end-cap 6,000 m away.
+    const landRes = await ctrl.invoke('arcward_observe_surroundings');
+    expect(landRes.isError).toBeUndefined();
+    const land = landRes.structuredContent as WebMcpObserveSurroundingsResponse;
+    expect(land.habitat.isCylinder).toBe(true);
+    expect(land.habitat.ends).toBe('caps');
+    expect(land.habitat.bands).toBe(6);
+    expect(land.habitat.generator).toBe('oneill-banded-v1');
+    expect(land.habitat.interiorDiameterM).toBeCloseTo(bandedSpec.radiusM * 2, 0);
+    expect(land.habitat.nearestEndCapDistM).toBeCloseTo(6_000, 0);
+    expect(land.habitat.endCapSide).toBe('starboard');
+    expect(land.habitat.stripStatus).toBe('land');
+    expect(land.habitat.stripIndex).toBe(0);
+    expect(land.habitat.windowPairCount).toBe(3);
+    expect(land.habitat.effectiveGravityG).toBeCloseTo(1, 2);
+    expect(land.habitat.microgravityZone).toBe('surface');
+
+    // Window strip #1 at 85% axial height -> micro-g (~0.15 g) & port end-cap 4,000 m away.
+    setPos({ ts0: 0, s: 4_500, u: -12_000, h: bandedSpec.radiusM * 0.85 });
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const winRes = await ctrl.invoke('arcward_observe_surroundings');
+    expect(winRes.isError).toBeUndefined();
+    const winObs = winRes.structuredContent as WebMcpObserveSurroundingsResponse;
+    expect(winObs.habitat.stripStatus).toBe('window');
+    expect(winObs.habitat.stripIndex).toBe(1);
+    expect(winObs.habitat.endCapSide).toBe('port');
+    expect(winObs.habitat.nearestEndCapDistM).toBeCloseTo(4_000, 0);
+    expect(winObs.habitat.effectiveGravityG).toBeCloseTo(0.15, 2);
+    expect(winObs.habitat.microgravityZone).toBe('micro-g');
+    expect(winObs.habitat.zeroGFactor).toBeCloseTo(0.85, 2);
+
+    // Route crossing from land strip #0 into window strip #1 emits window_strip & recommends fly.
+    setPos({ ts0: 0, s: 3_000, u: 0, h: 10 });
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const crossRes = await ctrl.invoke('arcward_plan_route', {
+      bearingDeg: 0,
+      distM: 2_000,
+      steps: 8,
+    });
+    expect(crossRes.isError).toBeUndefined();
+    const crossRoute = crossRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(crossRoute.warnings.some((w) => w.code === 'window_strip')).toBe(true);
+    expect(crossRoute.recommendedMode).toBe('fly');
+    expect(crossRoute.habitat.stripStatus).toBe('window');
+
+    // Route pushing past starboard end-cap clamps safely & emits end_cap_boundary.
+    setPos({ ts0: 0, s: 500, u: 15_500, h: 10 });
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const capRes = await ctrl.invoke('arcward_plan_route', {
+      bearingDeg: 90,
+      distM: 2_000,
+      steps: 6,
+    });
+    expect(capRes.isError).toBeUndefined();
+    const capRoute = capRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(capRoute.clampedToBounds).toBe(true);
+    expect(capRoute.warnings.some((w) => w.code === 'end_cap_boundary')).toBe(true);
+
+    // Wrap-safe stepping backward across s = 0 seam wraps ts0 cleanly into [0, tilesPerRing).
+    setPos({ ts0: 0, s: 10, u: 0, h: 10 });
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const wrapRes = await ctrl.invoke('arcward_plan_route', {
+      bearingDeg: 180,
+      distM: 200,
+      steps: 4,
+    });
+    expect(wrapRes.isError).toBeUndefined();
+    const wrapRoute = wrapRes.structuredContent as WebMcpPlanRouteResponse;
+    const lastWp = wrapRoute.waypoints[wrapRoute.waypoints.length - 1];
+    expect(lastWp?.pos.ts0).toBeGreaterThan(0);
+
+    // Invalid plan_route arguments return a clear error.
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const badRes = await ctrl.invoke('arcward_plan_route', {});
+    expect(badRes.isError).toBe(true);
+
+    // Pause blocks both new v2 tools too.
+    ctrl.setPaused(true);
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const pausedCat = await ctrl.invoke('arcward_list_world_generators');
+    expect(pausedCat.isError).toBe(true);
+    const pausedRoute = await ctrl.invoke('arcward_plan_route', { bearingDeg: 0, distM: 100 });
+    expect(pausedRoute.isError).toBe(true);
+
+    ctrl.stop();
   });
 
   it('enforces Human Sovereignty Pause / Take Over via pill button and Alt+Shift+M with full hotkey guards', async () => {
