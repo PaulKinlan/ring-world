@@ -3,7 +3,12 @@ import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core'
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ringAirThicknessM } from '../sky/geometry.ts';
-import { ATMOS_SHADER_WGSL, AtmospherePass, PRECOMPILED_ATMOS_KEYS } from './pass.ts';
+import {
+  ATMOS_SHADER_WGSL,
+  AtmospherePass,
+  buildAtmosShaderWgsl,
+  PRECOMPILED_ATMOS_KEYS,
+} from './pass.ts';
 
 describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () => {
   afterEach(() => {
@@ -340,6 +345,44 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
     expect(ATMOS_SHADER_WGSL).toContain('atan2(phiY, select(1.0, phiX, phiValid))');
     expect(ATMOS_SHADER_WGSL).toContain('atmosFastLutUv(');
     expect(ATMOS_SHADER_WGSL).toContain('@location(0) raySun: vec4<f32>');
+
+    // Conditional shader-f16 gating preserves pure-f32 fallback and keeps ray/airmass geometry in f32.
+    expect(ATMOS_SHADER_WGSL).not.toContain('enable f16;');
+    expect(ATMOS_SHADER_WGSL).toContain('alias hf = f32;');
+    const f16Wgsl = buildAtmosShaderWgsl(true);
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias hf = f16;');
+    expect(f16Wgsl).toContain('alias hvec3 = vec3<f16>;');
+    expect(f16Wgsl).toContain('alias hvec4 = vec4<f16>;');
+    expect(f16Wgsl).not.toContain('alias hf = f32;');
+    expect(f16Wgsl).toContain(
+      'fn evalNearSlabLut(m1: f32, sunDot: f32, invRayLen: f32, verticalTau: f32) -> hvec4',
+    );
+
+    const capturedCodes: string[] = [];
+    const probeDevice = (hasF16: boolean) =>
+      ({
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: (desc: { code: string }) => {
+          capturedCodes.push(desc.code);
+          return {};
+        },
+        createRenderPipelineAsync: async () => ({}),
+        createBindGroup: () => ({}),
+        createSampler: () => ({}),
+        createCommandEncoder: () => ({ beginRenderPass: () => ({}), finish: () => ({}) }),
+        createBuffer: () => ({ destroy() {} }),
+        createTexture: () => ({ destroy() {}, createView: () => ({}) }),
+        queue: { writeBuffer() {}, submit() {} },
+      }) as unknown as GPUDevice;
+
+    await pass.init(probeDevice(false), vacuumRing);
+    expect(capturedCodes.some((c) => c.startsWith('enable f16;\n'))).toBe(false);
+    capturedCodes.length = 0;
+    await pass.init(probeDevice(true), vacuumRing);
+    expect(capturedCodes.some((c) => c.startsWith('enable f16;\n'))).toBe(true);
 
     pass.destroy();
   });
