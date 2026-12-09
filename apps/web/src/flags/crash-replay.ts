@@ -8,6 +8,7 @@
 //   to the clipboard) and `globalThis.__arcwardExportCrashReplay()` for local bug reproducers.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** How often (ms) dev/preview sessions refresh the cached replay snapshot for instant error capture. */
@@ -107,7 +108,17 @@ export function attachCrashReplay(
   const onKeyDown = (ev: Event) => {
     if (stopped) return;
     const ke = ev as KeyboardEvent;
-    if (!ke.shiftKey || !ke.altKey || ke.ctrlKey || ke.metaKey) return;
+    if (
+      ke.defaultPrevented ||
+      ke.repeat ||
+      !ke.shiftKey ||
+      !ke.altKey ||
+      ke.ctrlKey ||
+      ke.metaKey
+    ) {
+      return;
+    }
+    if (hasOpenModalDialog() || isEditableKeyTarget(ke.target)) return;
     if (ke.code !== 'KeyR' && ke.key.toLowerCase() !== 'r') return;
     ke.preventDefault?.();
     void requestSnapshot().then(async (encoded) => {

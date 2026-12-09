@@ -137,4 +137,63 @@ describe('crash-replay feature flag (#181)', () => {
     expect(optedOut.getProviderSetCalls()).toBe(0);
     outCtrl.stop();
   });
+
+  it('ignores Shift+Alt+R when defaultPrevented or dispatched from editable controls / open dialogs (#954)', () => {
+    const fake = makeFakeApp({ dev: true, telemetry: false });
+    const target = new EventTarget();
+    const ctrl = attachCrashReplay(fake.app, {
+      hostname: 'localhost',
+      target,
+      refreshMs: 60_000,
+    });
+
+    const prevented = Object.assign(new Event('keydown', { cancelable: true }), {
+      shiftKey: true,
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      code: 'KeyR',
+      key: 'R',
+    });
+    prevented.preventDefault();
+    target.dispatchEvent(prevented);
+    expect(fake.sent).toEqual([]);
+
+    // Text input target ignores Shift+Alt+R (e.g., macOS Option+Shift+R diacritic/symbol typing).
+    const fakeInputTarget = {
+      isContentEditable: false,
+      tagName: 'INPUT',
+      type: 'text',
+    };
+    const inputEv = Object.assign(new Event('keydown'), {
+      shiftKey: true,
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      code: 'KeyR',
+      key: 'R',
+    });
+    Object.defineProperty(inputEv, 'target', { value: fakeInputTarget });
+    target.dispatchEvent(inputEv);
+    expect(fake.sent).toEqual([]);
+
+    // Non-text button target still allows Shift+Alt+R cleanly.
+    const fakeButtonTarget = {
+      isContentEditable: false,
+      tagName: 'BUTTON',
+      type: 'button',
+    };
+    const btnEv = Object.assign(new Event('keydown'), {
+      shiftKey: true,
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      code: 'KeyR',
+      key: 'R',
+    });
+    Object.defineProperty(btnEv, 'target', { value: fakeButtonTarget });
+    target.dispatchEvent(btnEv);
+    expect(fake.sent).toEqual([{ v: 1, type: 'exportCrashReplay', id: 1 }]);
+    ctrl.stop();
+  });
 });

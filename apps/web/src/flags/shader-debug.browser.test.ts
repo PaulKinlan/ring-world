@@ -167,4 +167,53 @@ describe('shader-debug UI overlay', () => {
     expect(harness.sinks.size).toBe(0);
     expect(parent.querySelector('[data-shader-debug]')).toBeNull();
   });
+
+  it('honors dialog[open] on Escape/hotkeys, defaultPrevented, and non-text range vs text inputs (#954)', () => {
+    const parent = document.createElement('div');
+    document.body.append(parent);
+    cleanups.push(() => parent.remove());
+
+    const harness = fakeAppHarness();
+    const unmount = mountShaderDebugOverlay({ app: harness.app, parent });
+    cleanups.push(unmount);
+
+    const probeBtn = parent.querySelector<HTMLButtonElement>('[data-shader-debug-probe-toggle]');
+    const layer = parent.querySelector<HTMLElement>('[data-shader-debug-probe-layer]');
+    const slider = parent.querySelector<HTMLInputElement>('input[type="range"]');
+    expect(probeBtn && layer && slider).toBeTruthy();
+
+    // Arm Probe mode.
+    probeBtn?.click();
+    expect(layer?.hidden).toBe(false);
+
+    // Open modal dialog prevents Escape from canceling probing and blocks 1-4 hotkeys.
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('open', '');
+    document.body.append(dlg);
+    cleanups.push(() => dlg.remove());
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(layer?.hidden).toBe(false);
+    const sentBeforeDlg = harness.sent.length;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', cancelable: true }));
+    expect(harness.sent.length).toBe(sentBeforeDlg);
+    dlg.remove();
+
+    // defaultPrevented hotkeys are ignored cleanly.
+    const prevented = new KeyboardEvent('keydown', { key: '2', cancelable: true });
+    prevented.preventDefault();
+    window.dispatchEvent(prevented);
+    expect(harness.sent.length).toBe(sentBeforeDlg);
+
+    // Non-text range slider still permits mode hotkeys, whereas text inputs suppress them.
+    slider?.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
+    expect(harness.sent.at(-1)).toEqual({ v: 1, type: 'setShaderDebug', mode: 'depth' });
+
+    const textInput = document.createElement('input');
+    textInput.type = 'text';
+    parent.append(textInput);
+    const sentBeforeText = harness.sent.length;
+    textInput.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true }));
+    expect(harness.sent.length).toBe(sentBeforeText);
+  });
 });

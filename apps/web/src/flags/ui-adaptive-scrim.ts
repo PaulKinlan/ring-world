@@ -65,6 +65,15 @@ const flag: FeatureFlag = {
       sync();
     });
 
+    const offRing = app.onRingChange?.((next) => {
+      if (stopped) return;
+      repairedMask = 0;
+      lastPos = next.spawn;
+      lastTimeS = next.timeS;
+      lastQuantized = -1;
+      sync();
+    });
+
     void Promise.all([import('@arcward/light'), import('@arcward/ui')])
       .then(([lightPkg, uiPkg]) => {
         if (stopped) return;
@@ -81,6 +90,7 @@ const flag: FeatureFlag = {
       stopped = true;
       offView?.();
       offRepairs?.();
+      offRing?.();
       if (uiMod && typeof document !== 'undefined') {
         delete document.documentElement.dataset[uiMod.SCENE_LUMINANCE_DATASET_KEY];
         document.dispatchEvent(new CustomEvent(uiMod.SCENE_LUMINANCE_EVENT, { detail: undefined }));
