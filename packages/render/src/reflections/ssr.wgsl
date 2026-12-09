@@ -296,8 +296,10 @@ fn evalWaterSsrPixel(reflPx: vec2<u32>, outPx: vec2<i32>) {
   }
 
   let temporalActive = sp.flags.z > 0.01;
-  let waterMaxSteps = select(32, select(6, 5, roughness > 0.15), temporalActive);
-  let waterBinSteps = select(6, 2, temporalActive);
+  // Keep enough march resolution under temporal resolve to catch coastal mountains, islands,
+  // and shoreline forests cleanly while Hi-Z mip1 still skips empty sky rays (#1082).
+  let waterMaxSteps = select(32, select(16, 10, roughness > 0.15), temporalActive);
+  let waterBinSteps = select(6, 3, temporalActive);
   let hit = traceSsr(
     originPos,
     originDist,
@@ -531,7 +533,7 @@ fn csWetOpaqueSsr(
           // Bias ray origin slightly off wet opaque surface to clear its own 4x4 Hi-Z cell and avoid self-hits.
           // Wet opaque output is not temporally resolved, so keep step jitter disabled (deterministic 0.5).
           let biasedOrigin = originPos + nrm * max(0.15, originDist * 0.015);
-          let wetSteps = select(5, 4, roughness > 0.14);
+          let wetSteps = select(10, 6, roughness > 0.14);
           let hit = traceSsr(
             biasedOrigin,
             originDist,
@@ -540,7 +542,7 @@ fn csWetOpaqueSsr(
             roughness,
             pxF,
             wetSteps,
-            1,
+            2,
             0.45,
             false,
           );

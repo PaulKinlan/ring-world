@@ -8,6 +8,7 @@ import {
   projectCamRel,
   reflectDirection,
   roughnessFade,
+  SSR_WGSL,
   screenEdgeFade,
   ssrConfigForQuality,
   traceFlatMirrorScreenPoint,
@@ -135,5 +136,11 @@ describe('smooth fallback fades, Hi-Z dimensions and quality tiers', () => {
     expect(hero.scale).toBe(1.0);
     expect(hero.ssrOpaque).toBe(true);
     expect(hero.maxSteps).toBeGreaterThan(laptop.maxSteps);
+    // Temporal water SSR keeps >= 16 march steps + 3 binary steps to resolve coastal peaks/islands (#1082).
+    expect(SSR_WGSL).toContain(
+      'let waterMaxSteps = select(32, select(16, 10, roughness > 0.15), temporalActive);',
+    );
+    expect(SSR_WGSL).toContain('let waterBinSteps = select(6, 3, temporalActive);');
+    expect(SSR_WGSL).toContain('let wetSteps = select(10, 6, roughness > 0.14);');
   });
 });
