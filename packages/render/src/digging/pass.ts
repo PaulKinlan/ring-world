@@ -210,12 +210,14 @@ export class DiggingPass implements FrameHookPass {
   readonly #resident = new Map<string, ResidentMeta>();
   readonly #draws: DrawEntry[] = [];
   #drawCount = 0;
-  #preparedFrameSeq = -1;
+  #preparedEncoder: GPUCommandEncoder | null = null;
+  #preparedFrameSeq: number | undefined = undefined;
   #lastFrameUploads = 0;
   #totalUploads = 0;
   #droppedCapacity = 0;
   #debugSeamOverlay = false;
   #destroyed = false;
+  #initToken = 0;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -322,14 +324,16 @@ export class DiggingPass implements FrameHookPass {
     this.#pool?.clear();
     this.#draws.length = 0;
     this.#drawCount = 0;
-    this.#preparedFrameSeq = -1;
+    this.#preparedEncoder = null;
+    this.#preparedFrameSeq = undefined;
   }
 
   #releaseGpuResources(): void {
     this.#resident.clear();
     this.#draws.length = 0;
     this.#drawCount = 0;
-    this.#preparedFrameSeq = -1;
+    this.#preparedEncoder = null;
+    this.#preparedFrameSeq = undefined;
     this.#pool?.destroy();
     this.#pool = null;
     this.#paletteBuffer?.destroy();
@@ -353,28 +357,12 @@ export class DiggingPass implements FrameHookPass {
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
     this.#releaseGpuResources();
     this.#destroyed = false;
-    this.#device = device;
+    const token = ++this.#initToken;
+    let pool: DigAtlasPool | null = null;
+    let paletteBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
     try {
-      this.#pool = new DigAtlasPool(device, {
-        maxVertexBytes: this.#maxVertexBytes,
-        maxIndexBytes: this.#maxIndexBytes,
-      });
-
-      const palette = buildMaterialPalette();
-      this.#paletteBuffer = device.createBuffer({
-        label: 'digging-material-palette',
-        size: palette.byteLength,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      device.queue.writeBuffer(this.#paletteBuffer, 0, palette);
-
-      this.#instanceBuffer = device.createBuffer({
-        label: 'digging-chunk-instances',
-        size: this.#instanceData.byteLength,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-
-      this.#bgl = device.createBindGroupLayout({
+      const bgl = device.createBindGroupLayout({
         label: 'digging-bgl',
         entries: [
           {
@@ -388,7 +376,7 @@ export class DiggingPass implements FrameHookPass {
       });
       const layout = device.createPipelineLayout({
         label: 'digging-layout',
-        bindGroupLayouts: [this.#bgl],
+        bindGroupLayouts: [bgl],
       });
       const module = device.createShaderModule({
         label: 'digging-shader',
@@ -410,79 +398,130 @@ export class DiggingPass implements FrameHookPass {
         frontFace: 'cw',
         cullMode: 'back',
       };
+      const compile = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
 
-      this.#litGreaterPipeline = device.createRenderPipeline({
-        label: 'digging-lit-greater',
-        layout,
-        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-        fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
+      const [
+        litGreaterPipeline,
+        litEqualPipeline,
+        debugGreaterPipeline,
+        debugEqualPipeline,
+        prepassPipeline,
+      ] = await Promise.all([
+        compile({
+          label: 'digging-lit-greater',
+          layout,
+          vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+          fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        compile({
+          label: 'digging-lit-equal',
+          layout,
+          vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+          fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        }),
+        compile({
+          label: 'digging-debug-greater',
+          layout,
+          vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+          fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        compile({
+          label: 'digging-debug-equal',
+          layout,
+          vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+          fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        }),
+        compile({
+          label: 'digging-prepass',
+          layout,
+          vertex: { module, entryPoint: 'vsPrepass', buffers: vertexBuffers },
+          fragment: {
+            module,
+            entryPoint: 'fsPrepass',
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+          },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+      ]);
+
+      // Abort before allocating the 12 MiB atlas pool if destroy() or a newer init() raced (#1487).
+      if (this.#initToken !== token || this.#destroyed) return;
+
+      pool = new DigAtlasPool(device, {
+        maxVertexBytes: this.#maxVertexBytes,
+        maxIndexBytes: this.#maxIndexBytes,
       });
-      this.#litEqualPipeline = device.createRenderPipeline({
-        label: 'digging-lit-equal',
-        layout,
-        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-        fragment: { module, entryPoint: 'fs', targets: [{ format: SCENE_COLOR_FORMAT }] },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
+
+      const palette = buildMaterialPalette();
+      paletteBuffer = device.createBuffer({
+        label: 'digging-material-palette',
+        size: palette.byteLength,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-      this.#debugGreaterPipeline = device.createRenderPipeline({
-        label: 'digging-debug-greater',
-        layout,
-        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-        fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
+      device.queue.writeBuffer(paletteBuffer, 0, palette);
+
+      instanceBuffer = device.createBuffer({
+        label: 'digging-chunk-instances',
+        size: this.#instanceData.byteLength,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
-      this.#debugEqualPipeline = device.createRenderPipeline({
-        label: 'digging-debug-equal',
-        layout,
-        vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-        fragment: { module, entryPoint: 'fsDebug', targets: [{ format: SCENE_COLOR_FORMAT }] },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
-      });
-      this.#prepassPipeline = device.createRenderPipeline({
-        label: 'digging-prepass',
-        layout,
-        vertex: { module, entryPoint: 'vsPrepass', buffers: vertexBuffers },
-        fragment: {
-          module,
-          entryPoint: 'fsPrepass',
-          targets: [
-            { format: RENDER_TARGETS.normalRoughness.format },
-            { format: RENDER_TARGETS.motion.format },
-          ],
-        },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-      });
+
+      this.#device = device;
+      this.#pool = pool;
+      this.#paletteBuffer = paletteBuffer;
+      this.#instanceBuffer = instanceBuffer;
+      this.#bgl = bgl;
+      this.#litGreaterPipeline = litGreaterPipeline;
+      this.#litEqualPipeline = litEqualPipeline;
+      this.#debugGreaterPipeline = debugGreaterPipeline;
+      this.#debugEqualPipeline = debugEqualPipeline;
+      this.#prepassPipeline = prepassPipeline;
       this.#cachedFrameUniforms = null;
       this.#bindGroup = null;
-      this.#preparedFrameSeq = -1;
+      this.#preparedEncoder = null;
+      this.#preparedFrameSeq = undefined;
     } catch (err) {
-      this.#releaseGpuResources();
+      pool?.destroy();
+      paletteBuffer?.destroy();
+      instanceBuffer?.destroy();
+      if (this.#initToken === token) {
+        this.#releaseGpuResources();
+      }
       throw err;
     }
   }
@@ -587,8 +626,9 @@ export class DiggingPass implements FrameHookPass {
 
   #prepareFrame(ctx: HifiFrameContext): void {
     const seq = ctx.frameSeq;
-    if (seq !== undefined && seq === this.#preparedFrameSeq) return;
-    this.#preparedFrameSeq = seq ?? -1;
+    if (this.#preparedEncoder === ctx.encoder && this.#preparedFrameSeq === seq) return;
+    this.#preparedEncoder = ctx.encoder;
+    this.#preparedFrameSeq = seq;
 
     this.#drainUploads(ctx);
     this.#drawCount = 0;
@@ -789,8 +829,16 @@ export class DiggingPass implements FrameHookPass {
 
     const shared = ctx.sharedColorPass;
     if (useEqual && shared?.hasDepth) {
-      const rawW = ctx.targets?.internalWidth ?? ctx.width;
-      const rawH = ctx.targets?.internalHeight ?? ctx.height;
+      const rawW =
+        ctx.targets && Number.isFinite(ctx.targets.internalWidth) && ctx.targets.internalWidth >= 1
+          ? ctx.targets.internalWidth
+          : ctx.width;
+      const rawH =
+        ctx.targets &&
+        Number.isFinite(ctx.targets.internalHeight) &&
+        ctx.targets.internalHeight >= 1
+          ? ctx.targets.internalHeight
+          : ctx.height;
       const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
       const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
@@ -805,17 +853,18 @@ export class DiggingPass implements FrameHookPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    if (useEqual) {
-      this.#depthEqualAttachment.view = ctx.depthView;
-    } else {
-      this.#depthWriteAttachment.view = ctx.depthView;
-    }
-    const pass = ctx.encoder.beginRenderPass(useEqual ? this.#litEqualDesc : this.#litWriteDesc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      if (useEqual) {
+        this.#depthEqualAttachment.view = ctx.depthView;
+      } else {
+        this.#depthWriteAttachment.view = ctx.depthView;
+      }
+      pass = ctx.encoder.beginRenderPass(useEqual ? this.#litEqualDesc : this.#litWriteDesc);
       this.#recordDraws(pass, pipeline, bg);
     } finally {
-      pass.end();
+      pass?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
       this.#depthEqualAttachment.view = undefined as unknown as GPUTextureView;
       this.#depthWriteAttachment.view = undefined as unknown as GPUTextureView;
@@ -823,6 +872,7 @@ export class DiggingPass implements FrameHookPass {
   }
 
   destroy(): void {
+    this.#initToken++;
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.clearChunks();

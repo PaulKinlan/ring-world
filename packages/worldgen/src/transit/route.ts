@@ -18,6 +18,7 @@ import type {
   TransitRouteOptions,
   TransitSegmentState,
 } from './types.ts';
+import { fillAnchorArraysWasm, solveTransitRouteWasm, transitStateFromCode } from './wasm/index.ts';
 
 const MIN_RIDE_S = 8;
 const RIDE_SPAN_S = 14; // 8..22 s across all ring scales
@@ -38,12 +39,14 @@ function getAnchorArrays(ctx: RingContext, layout: TransitLatticeLayout): Anchor
   const total = cols * rows;
   const anchorS = new Float64Array(total);
   const anchorU = new Float64Array(total);
-  for (let c = 0; c < cols; c++) {
-    for (let r = 0; r < rows; r++) {
-      const a = stationAnchorSU(ctx, layout, c, r);
-      const idx = c * rows + r;
-      anchorS[idx] = a.absS;
-      anchorU[idx] = a.u;
+  if (!fillAnchorArraysWasm(ctx, layout, anchorS, anchorU)) {
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows; r++) {
+        const a = stationAnchorSU(ctx, layout, c, r);
+        const idx = c * rows + r;
+        anchorS[idx] = a.absS;
+        anchorU[idx] = a.u;
+      }
     }
   }
   const arrays: AnchorArrays = { anchorS, anchorU };
@@ -155,6 +158,84 @@ function compressedDurationS(totalDistM: number, circumferenceM: number, widthM:
   return MIN_RIDE_S + RIDE_SPAN_S * dsqrt(frac);
 }
 
+function buildTransitRoute(
+  ctx: RingContext,
+  layout: TransitLatticeLayout,
+  nodes: ArrayLike<number>,
+  lines: ArrayLike<number>,
+  stateCodes: Uint8Array | null,
+  stationCount: number,
+): TransitRoute {
+  const rows = layout.rowCount;
+  const circ = ctx.spec.circumferenceM;
+  const stations = new Array(stationCount);
+  const stationIds = new Array<string>(stationCount);
+  for (let i = 0; i < stationCount; i++) {
+    const nIdx = nodes[i] as number;
+    const col = Math.floor(nIdx / rows);
+    const rowIdx = nIdx - col * rows;
+    const st = materializeStation(ctx, layout, col, rowIdx);
+    stations[i] = st;
+    stationIds[i] = st.id;
+  }
+
+  const hopCount = stationCount - 1;
+  const rawDists = new Float64Array(hopCount);
+  const hopStates: TransitSegmentState[] = new Array(hopCount);
+  const hopLines = new Int32Array(hopCount);
+  let totalDistM = 0;
+  let brokenHops = 0;
+
+  for (let i = 0; i < hopCount; i++) {
+    const stA = stations[i];
+    const stB = stations[i + 1];
+    const ds = deltaPosS(stA.vaultPos, stB.vaultPos, circ);
+    const du = stB.vaultPos.u - stA.vaultPos.u;
+    const dist = dsqrt(ds * ds + du * du);
+    rawDists[i] = dist;
+    totalDistM += dist;
+
+    let state: TransitSegmentState;
+    if (stateCodes !== null) {
+      state = transitStateFromCode(stateCodes[i] as number);
+    } else {
+      const idxA = nodes[i] as number;
+      const idxB = nodes[i + 1] as number;
+      const colA = Math.floor(idxA / rows);
+      const colB = Math.floor(idxB / rows);
+      state = transitSegmentState(layout, colA, idxA - colA * rows, colB, idxB - colB * rows);
+    }
+    hopStates[i] = state;
+    if (state === 'broken') brokenHops++;
+    hopLines[i] = lines[i] as number;
+  }
+
+  const compressedRideS = compressedDurationS(totalDistM, circ, ctx.spec.widthM);
+  const hops: TransitHop[] = new Array(hopCount);
+  const safeTotal = totalDistM > 0 ? totalDistM : 1;
+  for (let i = 0; i < hopCount; i++) {
+    const dist = rawDists[i] as number;
+    hops[i] = {
+      fromId: stationIds[i] as string,
+      toId: stationIds[i + 1] as string,
+      lineId: hopLines[i] as number,
+      state: hopStates[i] as TransitSegmentState,
+      distanceM: dist,
+      durationS: totalDistM > 0 ? (dist / safeTotal) * compressedRideS : compressedRideS / hopCount,
+    };
+  }
+
+  return {
+    fromId: stationIds[0] as string,
+    toId: stationIds[stationCount - 1] as string,
+    hops,
+    stationIds,
+    distanceM: totalDistM,
+    compressedRideS,
+    brokenHops,
+  };
+}
+
 /**
  * Finds the shortest seam-safe route across the ring transit lattice from `fromId` to `toId`.
  * Prefers intact segments over degraded/broken ones; when `opts.allowBroken === false`,
@@ -187,6 +268,22 @@ export function findTransitRoute(
   const allowBroken = opts?.allowBroken ?? true;
   const cols = layout.cellsS;
   const rows = layout.rowCount;
+  const startIdx = start.col * rows + start.rowIdx;
+  const goalIdx = goal.col * rows + goal.rowIdx;
+
+  const wasmRes = solveTransitRouteWasm(ctx, layout, startIdx, goalIdx, allowBroken);
+  if (wasmRes.status === 'unreachable') return null;
+  if (wasmRes.status === 'found') {
+    return buildTransitRoute(
+      ctx,
+      layout,
+      wasmRes.nodes,
+      wasmRes.lines,
+      wasmRes.states,
+      wasmRes.nodeCount,
+    );
+  }
+
   const totalNodes = cols * rows;
   const circ = ctx.spec.circumferenceM;
   const brokenPenalty = circ * 64 + 1e9;
@@ -195,8 +292,6 @@ export function findTransitRoute(
   const stamp = scratchStamp;
   const { anchorS, anchorU } = getAnchorArrays(ctx, layout);
 
-  const startIdx = start.col * rows + start.rowIdx;
-  const goalIdx = goal.col * rows + goal.rowIdx;
   const goalS = anchorS[goalIdx] as number;
   const goalU = anchorU[goalIdx] as number;
 
@@ -290,7 +385,6 @@ export function findTransitRoute(
 
   if (!found) return null;
 
-  // Reconstruct ordered path node indices.
   const revNodes: number[] = [];
   const revLines: number[] = [];
   let trace = goalIdx;
@@ -302,68 +396,13 @@ export function findTransitRoute(
   revNodes.push(startIdx);
 
   const stationCount = revNodes.length;
-  const stations = new Array(stationCount);
-  const stationIds = new Array<string>(stationCount);
+  const forwardNodes = new Array<number>(stationCount);
+  const forwardLines = new Array<number>(stationCount - 1);
   for (let i = 0; i < stationCount; i++) {
-    const nIdx = revNodes[stationCount - 1 - i] as number;
-    const col = Math.floor(nIdx / rows);
-    const rowIdx = nIdx - col * rows;
-    const st = materializeStation(ctx, layout, col, rowIdx);
-    stations[i] = st;
-    stationIds[i] = st.id;
+    forwardNodes[i] = revNodes[stationCount - 1 - i] as number;
   }
-
-  const hopCount = stationCount - 1;
-  const rawDists = new Float64Array(hopCount);
-  const hopStates: TransitSegmentState[] = new Array(hopCount);
-  const hopLines = new Int32Array(hopCount);
-  let totalDistM = 0;
-  let brokenHops = 0;
-
-  for (let i = 0; i < hopCount; i++) {
-    const idxA = revNodes[stationCount - 1 - i] as number;
-    const idxB = revNodes[stationCount - 2 - i] as number;
-    const colA = Math.floor(idxA / rows);
-    const rowA = idxA - colA * rows;
-    const colB = Math.floor(idxB / rows);
-    const rowB = idxB - colB * rows;
-
-    const stA = stations[i];
-    const stB = stations[i + 1];
-    const ds = deltaPosS(stA.vaultPos, stB.vaultPos, circ);
-    const du = stB.vaultPos.u - stA.vaultPos.u;
-    const dist = dsqrt(ds * ds + du * du);
-    rawDists[i] = dist;
-    totalDistM += dist;
-
-    const state = transitSegmentState(layout, colA, rowA, colB, rowB);
-    hopStates[i] = state;
-    if (state === 'broken') brokenHops++;
-    hopLines[i] = revLines[hopCount - 1 - i] as number;
+  for (let i = 0; i < stationCount - 1; i++) {
+    forwardLines[i] = revLines[stationCount - 2 - i] as number;
   }
-
-  const compressedRideS = compressedDurationS(totalDistM, circ, ctx.spec.widthM);
-  const hops: TransitHop[] = new Array(hopCount);
-  const safeTotal = totalDistM > 0 ? totalDistM : 1;
-  for (let i = 0; i < hopCount; i++) {
-    const dist = rawDists[i] as number;
-    hops[i] = {
-      fromId: stationIds[i] as string,
-      toId: stationIds[i + 1] as string,
-      lineId: hopLines[i] as number,
-      state: hopStates[i] as TransitSegmentState,
-      distanceM: dist,
-      durationS: totalDistM > 0 ? (dist / safeTotal) * compressedRideS : compressedRideS / hopCount,
-    };
-  }
-
-  return {
-    fromId: stationIds[0] as string,
-    toId: stationIds[stationCount - 1] as string,
-    hops,
-    stationIds,
-    distanceM: totalDistM,
-    compressedRideS,
-    brokenHops,
-  };
+  return buildTransitRoute(ctx, layout, forwardNodes, forwardLines, null, stationCount);
 }

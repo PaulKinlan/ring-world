@@ -25,10 +25,16 @@ import {
   repairTransitRelayWithGear,
   selectSurveyLens,
   setEquippedSuitGear,
+  setGearEnabled,
   unlockAndEquipSuitGear,
   unlockSurveyLens,
 } from './system.ts';
-import { BUDGET_GEAR_TICK_MS, GEAR_FLAG, GEAR_SYSTEM_ORDER } from './types.ts';
+import {
+  BUDGET_GEAR_TICK_MS,
+  GEAR_FLAG,
+  GEAR_SNAPSHOT_VERSION,
+  GEAR_SYSTEM_ORDER,
+} from './types.ts';
 
 function makeSmallWorld(flags: string[] = []) {
   const small = presets.small;
@@ -117,10 +123,103 @@ describe('sim/gear (#1422)', () => {
     expect(survival.air).toBeGreaterThanOrEqual(airAfterEquip - 0.01);
     expect(survival.hazards.hypoxia).toBe(false);
 
-    // Switching back to unpressurized jacket drops pressurization cleanly.
+    // Switching back to unpressurized jacket drops pressurization cleanly in both gear & survival (#1539).
     expect(setEquippedSuitGear(world, 'none')).toEqual({ ok: true, reason: 'ok' });
+    expect(getSurvivalState(world).pressurized).toBe(false);
     stepAll(world, systems);
     expect(getGearState(world).pressurized).toBe(false);
+    expect(getSurvivalState(world).pressurized).toBe(false);
+    const airAfterUnequip = getSurvivalState(world).air;
+    for (let i = 0; i < 120; i++) stepAll(world, systems);
+    expect(getSurvivalState(world).air).toBeLessThan(airAfterUnequip);
+  });
+
+  it('clears survival.pressurized on disable, validates finite beacon pos before item consumption, and hardens importGearSnapshot (#1539)', () => {
+    const systems = discoverSystems();
+    const { world } = makeSmallWorld([GEAR_FLAG, TRANSIT_FLAG]);
+    unlockAndEquipSuitGear(world, 'pressurized-rim-suit', false);
+    stepAll(world, systems);
+    expect(getSurvivalState(world).pressurized).toBe(true);
+
+    // Disabling sim-gear clears applied survival.pressurized cleanly.
+    setGearEnabled(world, false);
+    expect(getSurvivalState(world).pressurized).toBe(false);
+    setGearEnabled(world, true);
+
+    // Non-finite beacon pos rejects before consuming 'shelter-beacon'.
+    const pack = getInventoryPack(world);
+    grantPackItem(pack, 'shelter-beacon', 1);
+    expect(
+      deployShelterBeacon(world, {
+        pos: { ts0: 0, s: Number.NaN, u: 0, h: 10 },
+        consumeBeaconItem: true,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid-target' });
+    expect(
+      pack.slots.reduce((sum, s) => sum + (s.itemId === 'shelter-beacon' ? s.count : 0), 0),
+    ).toBe(1);
+    expect(getGearState(world).deployedBeaconCount).toBe(0);
+
+    // Deploy a valid beacon, then import a malformed snapshot with non-arrays, NaN/duplicate beacons, and dangling activeBeaconId.
+    expect(deployShelterBeacon(world, { pos: { ts0: 5, s: 12, u: 3, h: 4 } })).toEqual({
+      ok: true,
+      reason: 'ok',
+    });
+    expect(respawnAtShelter(world)).toBe(true);
+
+    const ringKey = exportGearSnapshot(world).ringKey;
+    expect(
+      importGearSnapshot(world, {
+        version: GEAR_SNAPSHOT_VERSION,
+        ringKey,
+        activeLens: 'standard',
+        equippedSuit: 'none',
+        unlockedLensIds: null as unknown as [],
+        unlockedSuitTiers: undefined as unknown as [],
+        activeBeaconId: 'missing-beacon',
+        beacons: [
+          {
+            id: 'b-bad-pos',
+            label: 'Bad',
+            ringKey,
+            pos: { ts0: 0, s: Number.POSITIVE_INFINITY, u: 0, h: 0 },
+            radiusM: 25,
+            deployedAtTimeS: 1,
+          },
+          {
+            id: 'b-good',
+            label: 'Valid',
+            ringKey,
+            pos: { ts0: 1, s: 5, u: 0, h: 2 },
+            radiusM: Number.NaN,
+            deployedAtTimeS: Number.NaN,
+          },
+          {
+            id: 'b-good',
+            label: 'Duplicate',
+            ringKey,
+            pos: { ts0: 2, s: 5, u: 0, h: 2 },
+            radiusM: 30,
+            deployedAtTimeS: 2,
+          },
+        ],
+        repairedTransitSegments: ['bad-no-pipe', '|trailing', 'same|same', 's1|s2'],
+        repairedLightMask: Number.NaN,
+        nextBeaconSeq: Number.NaN,
+      }),
+    ).toBe(true);
+
+    const hud = getGearHudDetail(world);
+    expect(hud.beacons).toHaveLength(1);
+    expect(hud.beacons[0]?.id).toBe('b-good');
+    expect(hud.beacons[0]?.radiusM).toBeGreaterThan(0);
+    expect(hud.activeBeaconId).toBeNull();
+    expect(hud.repairedTransitCount).toBe(1);
+    expect(hud.repairedLightMask).toBe(0);
+    // Dangling activeBeaconId cleared stale shelter position (ts0=5) in sim-survival so respawn stays at ts0=50.
+    teleport(world, { ts0: 50, s: 20, u: 0, h: 10 }, [0, 0]);
+    expect(respawnAtShelter(world)).toBe(true);
+    expect(world.view.pos.ts0).toBe(50);
   });
 
   it('deploys shelter respawn beacons, repairs transit + light relays, and roundtrips snapshots', () => {
@@ -180,5 +279,129 @@ describe('sim/gear (#1422)', () => {
       `[sim-gear] tick(active suit) normalised=${perTickMs.toFixed(5)} ms/call (raw=${(res.ms / ITERS).toFixed(5)} ms, factor=${res.runnerFactor.toFixed(2)}, budget=${BUDGET_GEAR_TICK_MS} ms)`,
     );
     expect(perTickMs).toBeLessThanOrEqual(BUDGET_GEAR_TICK_MS * 10);
+  });
+
+  it('guards post-normalisePos beacon coords before consume, prevents beacon ID collisions/overflow, syncs tick ring-reset/disable, and guards NaN vitals (#1714)', () => {
+    const { world, spec } = makeSmallWorld([GEAR_FLAG, TRANSIT_FLAG]);
+    const pack = getInventoryPack(world);
+    grantPackItem(pack, 'shelter-beacon', 3);
+
+    // 1. Overflowing finite ts0 (normalisePos -> NaN) and degenerate circumferenceM must reject BEFORE consuming 'shelter-beacon'.
+    expect(
+      deployShelterBeacon(world, {
+        pos: { ts0: 1e308, s: 0, u: 0, h: 10 },
+        consumeBeaconItem: true,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid-target' });
+    expect(
+      pack.slots.reduce((sum, s) => sum + (s.itemId === 'shelter-beacon' ? s.count : 0), 0),
+    ).toBe(3);
+
+    const badRing = { ...spec, circumferenceM: 0 };
+    const badWorld = createWorld([GEAR_FLAG]);
+    setRing(badWorld, badRing, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    grantPackItem(getInventoryPack(badWorld), 'shelter-beacon', 1);
+    expect(
+      deployShelterBeacon(badWorld, { pos: { ts0: 0, s: 1, u: 0, h: 2 }, consumeBeaconItem: true }),
+    ).toEqual({ ok: false, reason: 'invalid-target' });
+    expect(
+      getInventoryPack(badWorld).slots.reduce(
+        (sum, s) => sum + (s.itemId === 'shelter-beacon' ? s.count : 0),
+        0,
+      ),
+    ).toBe(1);
+
+    // 2. Whitespace-only station IDs rejected cleanly.
+    expect(repairTransitRelayWithGear(world, '   ', 'sta-b', false)).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(repairTransitRelayWithGear(world, ' sta-a ', 'sta-a', false)).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+
+    // 3. importGearSnapshot drops overflowing normalized positions and advances nextBeaconSeq past imported IDs & MAX_SAFE_INTEGER.
+    const ringKey = exportGearSnapshot(world).ringKey;
+    expect(
+      importGearSnapshot(world, {
+        version: GEAR_SNAPSHOT_VERSION,
+        ringKey,
+        activeLens: 'standard',
+        equippedSuit: 'none',
+        unlockedLensIds: ['standard'],
+        unlockedSuitTiers: ['none'],
+        activeBeaconId: 'beacon-2',
+        beacons: [
+          {
+            id: 'beacon-overflow',
+            label: 'Overflow',
+            ringKey,
+            pos: { ts0: 1e308, s: 0, u: 0, h: 0 },
+            radiusM: 25,
+            deployedAtTimeS: 1,
+          },
+          {
+            id: 'beacon-2',
+            label: 'Base',
+            ringKey,
+            pos: { ts0: 1, s: 10, u: 0, h: 5 },
+            radiusM: 25,
+            deployedAtTimeS: 1,
+          },
+        ],
+        repairedTransitSegments: [],
+        repairedLightMask: 1,
+        nextBeaconSeq: Number.MAX_SAFE_INTEGER,
+      }),
+    ).toBe(true);
+    expect(getGearHudDetail(world).beacons.map((b) => b.id)).toEqual(['beacon-2']);
+    expect(deployShelterBeacon(world, { pos: { ts0: 2, s: 10, u: 0, h: 5 } })).toEqual({
+      ok: true,
+      reason: 'ok',
+    });
+    expect(deployShelterBeacon(world, { pos: { ts0: 3, s: 10, u: 0, h: 5 } })).toEqual({
+      ok: true,
+      reason: 'ok',
+    });
+    const ids = getGearHudDetail(world).beacons.map((b) => b.id);
+    expect(new Set(ids).size).toBe(3);
+
+    // 4. Cross-ring switch during gearSystem.tick immediately clears cached state & hudDetail.
+    const stateRef = getGearState(world);
+    const hudRef = getGearHudDetail(world);
+    expect(stateRef.deployedBeaconCount).toBe(3);
+    expect(stateRef.repairedLightMask).toBe(1);
+    const small = presets.small;
+    if (!small) throw new Error('Missing small preset');
+    const ringB = ringSpecFromName('gear-test-seed-ring-b', { ...small, gravityG: 1 }).spec;
+    setRing(world, ringB, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    gearSystem.tick(world, 1 / 60);
+    expect(stateRef.deployedBeaconCount).toBe(0);
+    expect(stateRef.activeBeaconId).toBeNull();
+    expect(stateRef.repairedLightMask).toBe(0);
+    expect(hudRef.beacons).toHaveLength(0);
+
+    // 5. Non-finite survival air/warmth does not poison prevAir/prevWarmth caching.
+    unlockAndEquipSuitGear(world, 'pressurized-rim-suit', false);
+    const survival = getSurvivalState(world);
+    survival.air = Number.NaN;
+    survival.warmth = Number.NaN;
+    gearSystem.tick(world, 1 / 60);
+    survival.air = 80;
+    survival.warmth = 80;
+    gearSystem.tick(world, 1 / 60);
+    survival.air = 70;
+    survival.warmth = 70;
+    gearSystem.tick(world, 1 / 60);
+    expect(survival.air).toBe(80);
+    expect(survival.warmth).toBeGreaterThan(70);
+
+    // 6. Disabling via world.flags updates both state.active and hudDetail.active/visible on tick.
+    (world.flags as Set<string>).delete(GEAR_FLAG);
+    gearSystem.tick(world, 1 / 60);
+    expect(stateRef.active).toBe(false);
+    expect(hudRef.active).toBe(false);
+    expect(hudRef.visible).toBe(false);
   });
 });

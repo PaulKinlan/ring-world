@@ -66,13 +66,22 @@ export class ContactShadowsRenderPass implements RenderPass {
       return;
     }
 
+    const w =
+      Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
+        ? targets.internalWidth
+        : ctx.width;
+    const h =
+      Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
+        ? targets.internalHeight
+        : ctx.height;
+
     contact.encode(
       ctx.encoder,
       resources,
       ctx.frameUniforms,
       ctx.depthView,
-      targets.internalWidth,
-      targets.internalHeight,
+      w,
+      h,
       ctx.quality,
       targets.views.normalRoughness,
     );

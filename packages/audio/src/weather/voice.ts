@@ -106,6 +106,8 @@ export class WeatherVoice {
   #rainGain: number;
   #rainCutoffHz = 2200;
   #shelterCutoffHz = 12_000;
+  #lastRainCutoffHz = -1;
+  #lastShelterCutoffHz = -1;
   #rainWasActive = false;
 
   constructor(
@@ -369,18 +371,28 @@ export class WeatherVoice {
 
     // Fast exact-silence path when completely idle or in vacuum.
     if ((!rainActive && !thunderActive) || airScale <= 0) {
+      if (this.#rainWasActive) {
+        this.#rainBandL.reset();
+        this.#rainBandR.reset();
+        this.#rainShelterLpL.reset();
+        this.#rainShelterLpR.reset();
+        this.#lastRainCutoffHz = -1;
+        this.#lastShelterCutoffHz = -1;
+        this.#rainWasActive = false;
+      }
+      if (!rainActive) {
+        this.#nextDropSamples = -1;
+      }
       if (airScale <= 0) {
         this.#rainGain = 0;
         this.#dropActive.fill(0);
         this.#activeDrops = 0;
+        this.#nextDropSamples = -1;
         this.#thActive.fill(0);
         this.#activeThunder = 0;
-        if (this.#rainWasActive) {
-          this.#rainBandL.reset();
-          this.#rainBandR.reset();
-          this.#rainShelterLpL.reset();
-          this.#rainShelterLpR.reset();
-          this.#rainWasActive = false;
+        for (let v = 0; v < THUNDER_VOICES; v++) {
+          this.#thSubSvf[v]?.reset();
+          this.#thAirLp[v]?.reset();
         }
       }
       for (let i = 0; i < count; i++) {
@@ -402,16 +414,27 @@ export class WeatherVoice {
     this.#shelterCutoffHz += (targetShelterHz - this.#shelterCutoffHz) * blockAlpha;
 
     if (rainActive) {
-      this.#rainBandL.set(this.#rainCutoffHz, 0.72, sr);
-      this.#rainBandR.set(this.#rainCutoffHz * 1.07, 0.72, sr);
-      this.#rainShelterLpL.set(this.#shelterCutoffHz, Math.SQRT1_2, sr);
-      this.#rainShelterLpR.set(this.#shelterCutoffHz, Math.SQRT1_2, sr);
+      if (this.#lastRainCutoffHz < 0 || Math.abs(this.#rainCutoffHz - this.#lastRainCutoffHz) > 1) {
+        this.#lastRainCutoffHz = this.#rainCutoffHz;
+        this.#rainBandL.set(this.#rainCutoffHz, 0.72, sr);
+        this.#rainBandR.set(this.#rainCutoffHz * 1.07, 0.72, sr);
+      }
+      if (
+        this.#lastShelterCutoffHz < 0 ||
+        Math.abs(this.#shelterCutoffHz - this.#lastShelterCutoffHz) > 1
+      ) {
+        this.#lastShelterCutoffHz = this.#shelterCutoffHz;
+        this.#rainShelterLpL.set(this.#shelterCutoffHz, Math.SQRT1_2, sr);
+        this.#rainShelterLpR.set(this.#shelterCutoffHz, Math.SQRT1_2, sr);
+      }
       this.#rainWasActive = true;
     } else if (this.#rainWasActive) {
       this.#rainBandL.reset();
       this.#rainBandR.reset();
       this.#rainShelterLpL.reset();
       this.#rainShelterLpR.reset();
+      this.#lastRainCutoffHz = -1;
+      this.#lastShelterCutoffHz = -1;
       this.#rainWasActive = false;
     }
 
@@ -422,8 +445,8 @@ export class WeatherVoice {
       this.#nextDropSamples = -1;
     }
 
-    const mono = p.mono;
     const hasRight = right !== null;
+    const mono = p.mono || !hasRight;
     const twoPiOverSr = TWO_PI / sr;
     let rainG = this.#rainGain;
 

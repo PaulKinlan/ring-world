@@ -171,6 +171,11 @@ fn gerstnerStep(
   (*crest) += max(0.0, sp) * invN * clamp(effAmpScale * nyquist * 1.6, 0.0, 1.0);
 }
 
+fn safeNormalizeWater(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
+}
+
 @vertex
 fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let tile = waterTiles[instIdx];
@@ -233,7 +238,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
         }
         // Prevent steep nearshore Gerstner wave troughs from clipping the bed.
         disp.z = max(disp.z, -max(0.0, depthM - 0.18));
-        waveN = normalize(cross(tS, bU));
+        waveN = safeNormalizeWater(cross(tS, bU), vec3<f32>(0.0, 0.0, 1.0));
       }
     }
   }
@@ -262,11 +267,14 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let speed = length(flow);
   let detailKindScale = waveKindScaleW(kindId);
   let activity = max(water.scatterAndWave.w * (0.35 + 0.65 * detailKindScale), clamp(speed * 0.38, 0.0, 1.0));
-  let worldN = normalize(vec3<f32>(
-    waveN.x * cosTheta - waveN.z * sinTheta,
-    waveN.y,
-    waveN.x * sinTheta + waveN.z * cosTheta,
-  ));
+  let worldN = safeNormalizeWater(
+    vec3<f32>(
+      waveN.x * cosTheta - waveN.z * sinTheta,
+      waveN.y,
+      waveN.x * sinTheta + waveN.z * cosTheta,
+    ),
+    vec3<f32>(0.0, 0.0, 1.0),
+  );
   let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
   let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, metaSample.b * 0.35);
   let crestMask = smoothstep(0.55, 1.0, crest);
@@ -370,7 +378,7 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
     foamNoise = select(macroSwell.x, mix(foamNoise, macroSwell.x, macroFade), hasMicro);
   }
 
-  let worldN = normalize(vec3<f32>(nXY.x, nXY.y, in.worldNormal.z));
+  let worldN = safeNormalizeWater(vec3<f32>(nXY.x, nXY.y, in.worldNormal.z), vec3<f32>(0.0, 0.0, 1.0));
   return vec4<f32>(worldN, foamNoise);
 }
 
@@ -409,7 +417,7 @@ fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
     nXY -= grB * macroAmp;
   }
 
-  return normalize(vec3<f32>(nXY.x, nXY.y, in.worldNormal.z));
+  return safeNormalizeWater(vec3<f32>(nXY.x, nXY.y, in.worldNormal.z), vec3<f32>(0.0, 0.0, 1.0));
 }
 
 struct WaterPrepassOut {
@@ -490,8 +498,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let ndotv = clamp(dot(N, V), 0.001, 1.0);
   let R = reflect(-V, N);
 
-  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(sunLen2), sunLen2 > 1e-8);
+  let L = safeNormalizeWater(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
   let ndotl = max(dot(N, L), 0.0);
@@ -512,7 +519,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let skyAmbient = mix(vec3<f32>(0.03, 0.04, 0.05), vec3<f32>(0.18, 0.26, 0.38), 0.15 + 0.85 * sunVis);
   let bodyCol = scatter * (sunCol * (sunVis * 1.45) + skyAmbient * 2.2);
 
-  let invInternal = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5);
+  let invInternal = select(
+    frame.viewport.zw,
+    frame.internalSize.zw,
+    frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
+  );
   let screenUv = in.pos.xy * invInternal;
   var underCol: vec3<f32>;
   let maxT = max(transmittance.r, max(transmittance.g, transmittance.b));

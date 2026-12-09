@@ -14,6 +14,7 @@ import {
 } from './mist.ts';
 import { createWaterfallsPass } from './pass.ts';
 import { buildRibbonMesh, ribbonLipOverlapM, ribbonPlungeSinkM } from './ribbon.ts';
+import waterfallsBodyWgsl from './waterfalls.wgsl?raw';
 
 interface FakeBuffer {
   label: string;
@@ -434,6 +435,48 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     shouldThrow = true;
     expect(() => pass.encode(baseCtx)).toThrow(/simulated draw throw/);
     expect(standaloneEnds).toBe(2);
+
+    // 4. Partial targets with invalid internalWidth/Height fall back to ctx.width/height (#1571).
+    sharedCalls.length = 0;
+    const partialTargetsCtx: HifiFrameContext = {
+      ...baseCtx,
+      targets: {
+        internalWidth: 0,
+        internalHeight: Number.NaN,
+        outputWidth: 1440,
+        outputHeight: 900,
+        views: {},
+      } as unknown as HifiFrameContext['targets'],
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+    };
+    pass.encode(partialTargetsCtx);
+    expect(sharedCalls[0]).toBe('vp:0,0,1440,900');
+    expect(sharedCalls[1]).toBe('sc:0,0,1440,900');
+
+    // 5. Throwing in standalone beginRenderPass still clears #colorAttachment.view (#1571).
+    let thrownDesc: GPURenderPassDescriptor | null = null;
+    const throwBeginEncoder = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        thrownDesc = desc;
+        throw new Error('simulated beginRenderPass throw');
+      }),
+    } as unknown as GPUCommandEncoder;
+    const throwBeginCtx: HifiFrameContext = {
+      ...baseCtx,
+      encoder: throwBeginEncoder,
+      sharedColorPass: undefined,
+    };
+    expect(() => pass.encode(throwBeginCtx)).toThrow(/simulated beginRenderPass throw/);
+    const thrownAtt = [
+      ...((thrownDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+    ][0];
+    expect(thrownAtt?.view).toBeUndefined();
+
+    // 6. WGSL guards pow(0, non-int) UB, depthTex dims > 0, and wallDist / max(absDy, 1e-9) (#1571).
+    expect(waterfallsBodyWgsl).toContain('pow(max(v, 1e-6), 1.85)');
+    expect(waterfallsBodyWgsl).toContain('pow(max(backDot, 1e-6), 2.5)');
+    expect(waterfallsBodyWgsl).toContain('if (dims.x <= 0 || dims.y <= 0)');
+    expect(waterfallsBodyWgsl).toContain('wallDist / max(absDy, 1e-9)');
 
     pass.destroy();
   });

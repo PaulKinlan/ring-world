@@ -169,6 +169,22 @@ export {
   type SiteInscription,
 } from './lore/index.ts';
 export {
+  type ConditionRule,
+  clusterChanceAt,
+  MODEL_SITE_BELT_CELL_M,
+  MODEL_SITE_CELL_M,
+  MODEL_SITE_FOOTPRINT_HALF_M,
+  MODEL_SITE_MAX_LEVEL,
+  MODEL_SITE_MAX_PER_CLUSTER,
+  MODEL_SITE_MAX_SLOPE_DEG,
+  MODEL_SITE_MAX_SLOPE_TAN,
+  MODEL_SITE_MIN_SPACING_M,
+  MODEL_SITE_RULES,
+  MODEL_SITE_TILE_LEVEL,
+  modelSitesFor,
+  settlementBeltAt,
+} from './models/sites.ts';
+export {
   addNetworkToOverview,
   addPackedNetworkToOverview,
   applyInlandWater,

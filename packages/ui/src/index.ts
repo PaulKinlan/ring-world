@@ -88,6 +88,23 @@ export {
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
 export {
+  CAVES_HUD_ACTION_EVENT,
+  CAVES_HUD_EVENT,
+  CAVES_HUD_READY_EVENT,
+  type CaveHazardLevel,
+  type CaveShaftKind,
+  type CavesHudActionDetail,
+  type CavesHudActionKind,
+  type CavesHudDetail,
+  deriveCaveHazard,
+  FLOODED_CHAMBER_THRESHOLD_M,
+  formatCaveDepthReadout,
+  formatChamberSummary,
+  formatShaftDistance,
+  type NormalizedCavesHudDetail,
+  normalizeCavesHudDetail,
+} from './panels/caves-hud/types.ts';
+export {
   type ChordArcPanelHandle,
   mountChordArcPanel,
 } from './panels/chord-arc/panel.ts';
@@ -132,6 +149,33 @@ export {
   type UiEchoTimbre,
 } from './panels/echo-stones/types.ts';
 export {
+  type FaunaGuidePanelHandle,
+  type FaunaGuidePanelOptions,
+  mountFaunaGuidePanel,
+} from './panels/fauna-guide/panel.ts';
+export {
+  FAUNA_ACTIVITY_CYCLES,
+  FAUNA_BEHAVIORS,
+  FAUNA_BODY_PLANS,
+  FAUNA_DIETS,
+  FAUNA_GUIDE_ACTION_EVENT,
+  FAUNA_GUIDE_EVENT,
+  FAUNA_GUIDE_FLAG,
+  FAUNA_GUIDE_READY_EVENT,
+  type FaunaGuideActionDetail,
+  type FaunaGuideActivityCycle,
+  type FaunaGuideBehavior,
+  type FaunaGuideBodyPlan,
+  type FaunaGuideDetail,
+  type FaunaGuideDiet,
+  type FaunaGuideSpeciesEntry,
+  formatFaunaGuidePillLabel,
+  type NormalizedFaunaGuideDetail,
+  type NormalizedFaunaGuideSpecies,
+  normalizeFaunaGuideDetail,
+  summarizeScatterStatus,
+} from './panels/fauna-guide/types.ts';
+export {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   FIELD_JOURNAL_READY_EVENT,
@@ -165,6 +209,7 @@ export {
   FLAG_HUB_MILESTONES,
   FLAG_HUB_PRESETS,
   FLAG_HUB_READY_EVENT,
+  FLAG_HUB_WORKBENCHES,
   type FlagHubApplyDetail,
   type FlagHubApplySource,
   type FlagHubDetail,
@@ -174,6 +219,7 @@ export {
   type FlagHubMilestoneMeta,
   type FlagHubPanelDetail,
   type FlagHubPreset,
+  type FlagHubWorkbench,
   formatFlagsQuery,
   matchingPresetId,
   mergeEntriesWithAvailable,
@@ -182,6 +228,7 @@ export {
   normalizeFlagList,
   normalizeFlagToken,
   parseFlagsQuery,
+  sanitizeWorkbenchHref,
   toggleFlagInList,
 } from './panels/flag-hub/types.ts';
 export {
@@ -371,6 +418,30 @@ export {
   type UniverseFlightMode,
   type UniverseSystemEntry,
 } from './panels/universe-chart/types.ts';
+export {
+  BAROMETER_MAX_HPA,
+  BAROMETER_MIN_HPA,
+  deriveStormSeverity,
+  type FrontPhase,
+  formatForecastBanner,
+  formatPressureReadout,
+  formatStormProximity,
+  formatWindReadout,
+  type NormalizedWeatherHudDetail,
+  normalizeWeatherHudDetail,
+  type PressureTrend,
+  pressureFraction,
+  STORM_WARNING_DIST_M,
+  STORM_WATCH_DIST_M,
+  type StormSeverity,
+  WEATHER_PRECIP_HUD_ACTION_EVENT,
+  WEATHER_PRECIP_HUD_EVENT,
+  WEATHER_PRECIP_HUD_READY_EVENT,
+  type WeatherHudActionDetail,
+  type WeatherHudActionKind,
+  type WeatherHudDetail,
+  type WeatherPrecipKind,
+} from './panels/weather-hud/types.ts';
 export {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · render-building workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.74);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 560px;
+        justify-content: flex-end;
+      }
+      #hud button,
+      #hud select {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.8);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Settlement layout & part count">
+        <option value="160" selected>Hamlet (160 parts)</option>
+        <option value="48">Outpost (48 parts)</option>
+        <option value="512">Town (512 parts)</option>
+        <option value="1024">Density Stress (1024)</option>
+      </select>
+      <select id="sel-time" title="Time of day">
+        <option value="0.28">First Light (0.28)</option>
+        <option value="0.50">Noon (0.50)</option>
+        <option value="0.73" selected>Long Dusk (0.73)</option>
+        <option value="0.05">Night Beacons (0.05)</option>
+      </select>
+      <select id="sel-dist" title="Draw distance">
+        <option value="160">160 m</option>
+        <option value="320">320 m</option>
+        <option value="480" selected>480 m</option>
+        <option value="720">720 m</option>
+      </select>
+      <button id="btn-quality" type="button">Quality: low</button>
+      <button id="btn-motion" type="button">Motion: animated</button>
+      <button id="btn-orbit" type="button">Orbit: on</button>
+    </div>
+    <script type="module" src="./building.ts"></script>
+  </body>
+</html>

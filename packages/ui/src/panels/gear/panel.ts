@@ -2,7 +2,7 @@
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `GEAR_HUD_EVENT`. Zero `style.ts` edits.
 import { h, setAttr, setText } from '../../dom.ts';
-import type { Panel, PanelInstance } from '../../types.ts';
+import type { Panel, PanelInstance, UiApi } from '../../types.ts';
 import {
   formatGearPillLabel,
   GEAR_ACTION_EVENT,
@@ -210,26 +210,70 @@ button.aw-gear-relay:disabled {
   flex-wrap: wrap;
   gap: 0.4rem;
 }
+.aw-ui button.aw-gear-open:focus-visible,
+.aw-ui button.aw-gear-close:focus-visible,
+.aw-ui button.aw-gear-btn:focus-visible,
+.aw-ui button.aw-gear-relay:focus-visible,
+button.aw-gear-open:focus-visible,
+button.aw-gear-close:focus-visible,
+button.aw-gear-btn:focus-visible,
+button.aw-gear-relay:focus-visible {
+  outline: 2px solid #93e5ff;
+  outline-offset: 2px;
+}
 @media (forced-colors: active) {
+  dialog.aw-gear-dialog {
+    border: 2px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
   .aw-ui button.aw-gear-open,
   .aw-ui button.aw-gear-close,
   .aw-ui button.aw-gear-btn,
   .aw-ui button.aw-gear-relay,
-  dialog.aw-gear-dialog {
+  button.aw-gear-open,
+  button.aw-gear-close,
+  button.aw-gear-btn,
+  button.aw-gear-relay {
+    forced-color-adjust: auto;
     border: 2px solid ButtonText;
-    background: Canvas;
-    color: CanvasText;
+    background: ButtonFace;
+    color: ButtonText;
   }
   .aw-ui button.aw-gear-btn[aria-pressed="true"],
-  .aw-ui button.aw-gear-relay[aria-pressed="true"] {
+  .aw-ui button.aw-gear-relay[aria-pressed="true"],
+  button.aw-gear-btn[aria-pressed="true"],
+  button.aw-gear-relay[aria-pressed="true"] {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
+  .aw-ui button.aw-gear-open:focus-visible,
+  .aw-ui button.aw-gear-close:focus-visible,
+  .aw-ui button.aw-gear-btn:focus-visible,
+  .aw-ui button.aw-gear-relay:focus-visible,
+  button.aw-gear-open:focus-visible,
+  button.aw-gear-close:focus-visible,
+  button.aw-gear-btn:focus-visible,
+  button.aw-gear-relay:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-panel.aw-p-gear,
+  .aw-panel.aw-p-gear *,
+  dialog.aw-gear-dialog,
+  dialog.aw-gear-dialog * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 `;
 
-export interface GearPanelOptions {
+export interface GearPanelOptions
+  extends Partial<Pick<UiApi, 'exitPointerLock' | 'releaseGameInput'>> {
   readonly initial?: GearHudDetail;
   readonly onAction?: (detail: GearActionDetail) => void;
 }
@@ -241,18 +285,27 @@ export interface GearPanelHandle {
   destroy(): void;
 }
 
-function injectStyleOnce(): void {
-  if (typeof document === 'undefined' || !document.head) return;
-  if (document.getElementById(STYLE_ID)) return;
-  const style = document.createElement('style');
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  document.head.appendChild(style);
+  host.appendChild(style);
 }
 
-function removeStyle(): void {
-  if (typeof document === 'undefined') return;
-  document.getElementById(STYLE_ID)?.remove();
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  if (prev <= 1) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(STYLE_ID)?.remove();
+  } else {
+    styleUsersByDoc.set(doc, prev - 1);
+  }
 }
 
 export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}): GearPanelHandle {
@@ -260,7 +313,10 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
   let state: NormalizedGearHudDetail = normalizeGearHudDetail(options.initial);
   let isOpen = state.visible ?? false;
   let built = false;
+  let styleAcquired = false;
   let destroyed = false;
+  let lastBeaconKey = '';
+  let returnFocusEl: HTMLElement | null = null;
 
   let openBtn: HTMLButtonElement | null = null;
   let dialog: HTMLDialogElement | null = null;
@@ -282,15 +338,64 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     doc.dispatchEvent(new CustomEvent<GearActionDetail>(GEAR_ACTION_EVENT, { detail }));
   }
 
-  function openDialog(): void {
-    if (!dialog) return;
-    isOpen = true;
+  function canFocus(el: HTMLElement | null): el is HTMLElement {
+    return Boolean(
+      el?.isConnected && typeof el.focus === 'function' && (!root.hidden || !root.contains(el)),
+    );
+  }
+
+  function restoreFocus(): void {
+    const target = returnFocusEl;
+    returnFocusEl = null;
+    if (destroyed) return;
+    if (canFocus(target)) {
+      try {
+        target.focus();
+        return;
+      } catch {
+        // Fall back to openBtn below.
+      }
+    }
+    if (canFocus(openBtn)) {
+      try {
+        openBtn.focus();
+      } catch {
+        // Ignore focus failures in synthetic DOM environments.
+      }
+    }
+  }
+
+  function releaseControlsForDialog(): void {
     try {
-      if (doc.pointerLockElement) doc.exitPointerLock?.();
+      if (options.exitPointerLock) {
+        options.exitPointerLock();
+      } else if (doc.pointerLockElement) {
+        doc.exitPointerLock?.();
+      }
     } catch {
       // Ignore pointer lock errors.
     }
-    if (!dialog.open) {
+    try {
+      options.releaseGameInput?.();
+    } catch {
+      // Ignore input release errors.
+    }
+  }
+
+  function openDialog(): void {
+    if (!dialog) return;
+    isOpen = true;
+    const alreadyOpen = dialog.open || dialog.hasAttribute('open');
+    if (!alreadyOpen) {
+      const active = doc.activeElement;
+      returnFocusEl =
+        active &&
+        typeof (active as HTMLElement).focus === 'function' &&
+        active !== doc.body &&
+        active !== doc.documentElement
+          ? (active as HTMLElement)
+          : openBtn;
+      releaseControlsForDialog();
       if (typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -304,9 +409,10 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     if (openBtn) setAttr(openBtn, 'aria-expanded', 'true');
   }
 
-  function closeDialog(): void {
+  function closeDialog(shouldRestoreFocus = true): void {
     isOpen = false;
-    if (dialog) {
+    const wasOpen = Boolean(dialog && (dialog.open || dialog.hasAttribute('open')));
+    if (dialog && wasOpen) {
       if (typeof dialog.close === 'function' && dialog.open) {
         dialog.close();
       } else {
@@ -314,12 +420,20 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
       }
     }
     if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+    if (wasOpen && shouldRestoreFocus) {
+      restoreFocus();
+    } else if (!shouldRestoreFocus) {
+      returnFocusEl = null;
+    }
   }
 
   function ensureBuilt(): void {
     if (built) return;
     built = true;
-    injectStyleOnce();
+    if (!styleAcquired) {
+      styleAcquired = true;
+      acquireStyle(doc);
+    }
 
     const titleId = 'aw-gear-title';
     openBtn = h('button', {
@@ -496,6 +610,9 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     dialog.addEventListener('close', () => {
       isOpen = false;
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+      if (!destroyed && returnFocusEl !== null) {
+        restoreFocus();
+      }
     });
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) closeDialog();
@@ -508,7 +625,7 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
     if (destroyed) return;
     if (!state.active) {
       root.hidden = true;
-      if (isOpen) closeDialog();
+      if (isOpen || dialog?.open || dialog?.hasAttribute('open')) closeDialog();
       return;
     }
 
@@ -571,7 +688,14 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
       deployBtn.disabled = state.beacons.length >= MAX_DEPLOYED_BEACONS;
     }
 
-    if (beaconsWrap) {
+    const beaconKey =
+      state.beacons.length === 0
+        ? 'empty'
+        : `${state.activeBeaconId ?? ''}|${state.beacons
+            .map((b) => `${b.id}\0${b.label}\0${Math.round(b.radiusM)}`)
+            .join('\u0001')}`;
+    if (beaconsWrap && beaconKey !== lastBeaconKey) {
+      lastBeaconKey = beaconKey;
       beaconsWrap.textContent = '';
       if (state.beacons.length === 0) {
         beaconsWrap.appendChild(
@@ -649,10 +773,13 @@ export function mountGearPanel(root: HTMLElement, options: GearPanelOptions = {}
       if (destroyed) return;
       destroyed = true;
       doc.removeEventListener(GEAR_HUD_EVENT, onGearEvent);
-      closeDialog();
+      closeDialog(false);
       root.hidden = true;
       root.textContent = '';
-      removeStyle();
+      if (styleAcquired) {
+        styleAcquired = false;
+        releaseStyle(doc);
+      }
     },
   };
 }
@@ -663,7 +790,10 @@ const gearPanel: Panel = {
   order: 75,
   mount(ctx): PanelInstance {
     ctx.el.hidden = true;
-    const handle = mountGearPanel(ctx.el);
+    const handle = mountGearPanel(ctx.el, {
+      exitPointerLock: ctx.api.exitPointerLock,
+      releaseGameInput: ctx.api.releaseGameInput,
+    });
     return {
       render() {
         // Driven on demand by GEAR_HUD_EVENT; 0 per-frame work when dormant or idle.

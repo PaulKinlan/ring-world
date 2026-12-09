@@ -241,8 +241,8 @@ export class UndergroundCavesPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
       const targets = (ctx as HifiFrameContext).targets;
-      const rawW = targets ? targets.internalWidth : ctx.width;
-      const rawH = targets ? targets.internalHeight : ctx.height;
+      const rawW = targets?.internalWidth ?? ctx.width;
+      const rawH = targets?.internalHeight ?? ctx.height;
       const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
@@ -261,14 +261,15 @@ export class UndergroundCavesPass implements RenderPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    const rp = ctx.encoder.beginRenderPass(this.#passDesc);
+    let rp: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);
     } finally {
-      rp.end();
+      rp?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
     this.lastInstanceCount = instances;

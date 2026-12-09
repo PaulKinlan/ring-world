@@ -20,11 +20,13 @@ import { ambientSampleWgsl } from '../ambient/resources.ts';
 import { SHADOW_CASTER_WGSL } from '../shadows/casters.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import { modelMaterialWgsl } from './material/index.ts';
 
 /** Bind groups of the lit and prepass pipelines. */
 export const MODEL_GROUP = 0;
 export const MODEL_SHADOW_GROUP = 1;
 export const MODEL_AMBIENT_GROUP = 2;
+export const MODEL_MATERIAL_GROUP = 3;
 /** Group of the model bindings in the shadow caster pipelines (group 0 is the cascade). */
 export const MODEL_CASTER_GROUP = 1;
 
@@ -83,7 +85,13 @@ fn modelPlace(inst: ModelInstance, position: vec3<f32>, normalOct: vec2<f32>) ->
   let localN = modelToLocal(modelDecodeNormal(normalOct), inst.yaw);
   var out: ModelPlaced;
   out.camRelPos = cylinderRotateNormal(local, inst.pos.x, frame.ring.x) + inst.pos;
-  out.normal = normalize(cylinderRotateNormal(localN, inst.pos.x, frame.ring.x));
+  let rotN = cylinderRotateNormal(localN, inst.pos.x, frame.ring.x);
+  let rotLen2 = dot(rotN, rotN);
+  out.normal = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    rotN * inverseSqrt(max(rotLen2, 1e-8)),
+    rotLen2 > 1e-8,
+  );
   return out;
 }
 
@@ -178,7 +186,12 @@ struct ModelShading {
 };
 
 fn modelShadingOf(in: ModelVOut, frontFacing: bool) -> ModelShading {
-  var n = normalize(in.normal);
+  let nLen2 = dot(in.normal, in.normal);
+  var n = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    in.normal * inverseSqrt(max(nLen2, 1e-8)),
+    nLen2 > 1e-8,
+  );
   if (!frontFacing) {
     n = -n;
   }
@@ -205,8 +218,13 @@ fn modelPrepassOut(in: ModelVOut, frontFacing: bool) -> ModelPrepassOut {
   let sh = modelShadingOf(in, frontFacing);
   // Unjittered screen uv now and last frame (as terrain): models do not move yet, so the
   // motion is the camera's.
+  let invSize = select(
+    frame.viewport.zw,
+    frame.internalSize.zw,
+    frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
+  );
   let curUv =
-    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+    in.pos.xy * invSize - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
   if (prevClip.w > 1e-6) {
@@ -248,7 +266,12 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
   let invDist = inverseSqrt(max(dist2, 1e-8));
   let distM = dist2 * invDist;
 
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+  let L = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
+    sunLen2 > 1e-8,
+  );
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
   let ndotl = max(dot(N, L), 0.0);
@@ -256,20 +279,29 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
   var spec = vec3<f32>(0.0);
   if (ndotl > 1e-4 && sunVis > 1e-4) {
     let V = -in.camRelPos * invDist;
-    let H = normalize(L + V);
-    let ndoth = max(dot(N, H), 0.0);
-    let shininess = mix(96.0, 4.0, surf.roughness * surf.roughness);
-    // Metals reflect in their own colour and have no diffuse.
-    let specWeight = mix(mix(0.32, 0.02, surf.roughness), 1.0, surf.metallic * (1.0 - surf.roughness));
-    let specTint = mix(vec3<f32>(1.0), surf.albedo, surf.metallic);
-    spec = sunCol * specTint * (pow(ndoth, shininess) * specWeight * sunVis);
+    let hv = L + V;
+    let hvLen2 = dot(hv, hv);
+    if (hvLen2 > 1e-8) {
+      let H = hv * inverseSqrt(hvLen2);
+      let ndoth = max(dot(N, H), 0.0);
+      let shininess = mix(96.0, 4.0, surf.roughness * surf.roughness);
+      // Metals reflect in their own colour and have no diffuse.
+      let specWeight = mix(mix(0.32, 0.02, surf.roughness), 1.0, surf.metallic * (1.0 - surf.roughness));
+      let specTint = mix(vec3<f32>(1.0), surf.albedo, surf.metallic);
+      spec = sunCol * specTint * (pow(ndoth, shininess) * specWeight * sunVis);
+    }
   }
 
   var shadow = 1.0;
   if (sunVis > 1e-5 && ndotl > 0.0) {
     shadow = shadowAt(in.camRelPos, N);
   }
-  let screenUv = in.pos.xy * frame.internalSize.zw;
+  let invSize = select(
+    frame.viewport.zw,
+    frame.internalSize.zw,
+    frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
+  );
+  let screenUv = in.pos.xy * invSize;
   let ao = ambientAt(screenUv, surf.occlusion, distM);
 
   let skyOcc = 0.50 + 0.50 * ndotl;
@@ -323,7 +355,9 @@ fn fsShadowFade(in: ModelCasterOut) {
 `;
 
 /** The lit and prepass module: entry points vs, fs, fsFade, fsPrepass, fsPrepassFade. */
-export function buildModelShaderWgsl(surface: string = MODEL_SURFACE_WGSL): string {
+export function buildModelShaderWgsl(
+  surface: string = modelMaterialWgsl(MODEL_MATERIAL_GROUP),
+): string {
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     bindingsWgsl(MODEL_GROUP),

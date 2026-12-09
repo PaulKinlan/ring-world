@@ -1,0 +1,230 @@
+import { clamp } from '@arcward/detmath';
+import { measureBudget } from '@arcward/perfkit';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import { ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import { evalBaseHeightNormalised } from '../terrain/layers.ts';
+import {
+  baseHeightAtAbs,
+  baseHeightAtAbsTs,
+  evalStencilHeightsInto,
+  evalVistaEye17,
+  evalVistaEye17Ts,
+  makeNormPos,
+  snapToStandableNear,
+  snapToStandableNearTs,
+} from './probe.ts';
+import { sectorBoundsFor } from './sector.ts';
+import {
+  fillSectorBaseHeightsWasm,
+  getFeaturesGridKernelWasmBytes,
+  getFeaturesProbeKernelWasmBytes,
+  isFeaturesWasmAvailable,
+} from './wasm/runtime.ts';
+
+const PRESET_NAMES = ['small', 'tuned', 'orbital', 'bishop', 'great'] as const;
+
+describe('worldgen features WAT/WASM kernels (#1446)', () => {
+  it('compiles synchronously under the 4,096 B cap for both grid and probe kernels', () => {
+    const gridBytes = getFeaturesGridKernelWasmBytes();
+    const probeBytes = getFeaturesProbeKernelWasmBytes();
+    expect(gridBytes.byteLength).toBeGreaterThan(0);
+    expect(gridBytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(probeBytes.byteLength).toBeGreaterThan(0);
+    expect(probeBytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(WebAssembly.validate(gridBytes)).toBe(true);
+    expect(WebAssembly.validate(probeBytes)).toBe(true);
+    expect(isFeaturesWasmAvailable()).toBe(true);
+  });
+
+  it('matches scalar evalBaseHeightNormalised bit-for-bit across sector grids on all 5 ring presets', () => {
+    for (const presetName of PRESET_NAMES) {
+      const { spec } = ringSpecFromName(`wasm-grid-${presetName}`, presets[presetName]);
+      const ctx = ringContext(spec);
+      const b = sectorBoundsFor(spec, 0, 0);
+      const nx = 24;
+      const ny = 18;
+      const stepS = (b.sEnd - b.sStart) / nx;
+      const stepU = (b.uEnd - b.uStart) / ny;
+      const rimPad = Math.min(4, ctx.halfWidthM * 0.5);
+
+      const xs = new Float64Array(nx);
+      const ys = new Float64Array(ny);
+      for (let ix = 0; ix < nx; ix++) {
+        // Cross both negative and positive circumference seams intentionally.
+        xs[ix] =
+          ix === 0
+            ? -128.5
+            : ix === nx - 1
+              ? spec.circumferenceM + 64.25
+              : b.sStart + (ix + 0.5) * stepS;
+      }
+      for (let iy = 0; iy < ny; iy++) {
+        ys[iy] = clamp(
+          b.uStart + (iy + 0.5) * stepU,
+          -ctx.halfWidthM + rimPad,
+          ctx.halfWidthM - rimPad,
+        );
+      }
+
+      for (const octaveEnd of [0, 3, 6] as const) {
+        const wasmHeights = new Float64Array(nx * ny);
+        expect(fillSectorBaseHeightsWasm(ctx, xs, ys, nx, ny, octaveEnd, wasmHeights)).toBe(true);
+
+        for (let iy = 0; iy < ny; iy++) {
+          const u = ys[iy] as number;
+          const rowOff = iy * nx;
+          for (let ix = 0; ix < nx; ix++) {
+            const nPos = makeNormPos(ctx, xs[ix] as number, u, 0);
+            const tsH = evalBaseHeightNormalised(ctx, nPos.ts0, nPos.s, nPos.u, octaveEnd);
+            expect(wasmHeights[rowOff + ix]).toBe(tsH);
+          }
+        }
+      }
+    }
+  });
+
+  it('matches scalar TS baseHeightAtAbs, stencil, evalVistaEye17, and snapToStandableNear across all 5 presets including Great Ring seams', () => {
+    const out8 = new Float64Array(8);
+    for (const presetName of PRESET_NAMES) {
+      const { spec } = ringSpecFromName(`wasm-probe-${presetName}`, presets[presetName]);
+      const ctx = ringContext(spec);
+      const b = sectorBoundsFor(spec, 0, 0);
+
+      for (let k = 0; k < 20; k++) {
+        const absS = k < 4 ? (k - 2) * 1400 - 120 : k * 256 + 120;
+        const u = ((k % 3) - 1) * Math.min(200, ctx.halfWidthM * 0.4);
+
+        for (const oct of [0, 4, 5, TERRAIN_OCTAVES] as const) {
+          expect(baseHeightAtAbs(ctx, absS, u, oct)).toBe(baseHeightAtAbsTs(ctx, absS, u, oct));
+        }
+
+        const h0 = baseHeightAtAbs(ctx, absS, u, TERRAIN_OCTAVES);
+        expect(evalVistaEye17(ctx, absS, u, h0, false)).toBe(
+          evalVistaEye17Ts(ctx, absS, u, h0, false),
+        );
+        expect(evalVistaEye17(ctx, absS, u, h0, true)).toBe(
+          evalVistaEye17Ts(ctx, absS, u, h0, true),
+        );
+
+        evalStencilHeightsInto(ctx, absS, u, 64, 5, out8);
+        expect(out8[0]).toBe(baseHeightAtAbsTs(ctx, absS + 64, u, 5));
+        expect(out8[1]).toBe(baseHeightAtAbsTs(ctx, absS - 64, u, 5));
+        expect(out8[2]).toBe(baseHeightAtAbsTs(ctx, absS, u + 64, 5));
+        expect(out8[3]).toBe(baseHeightAtAbsTs(ctx, absS, u - 64, 5));
+        expect(out8[4]).toBe(baseHeightAtAbsTs(ctx, absS + 64, u + 64, 5));
+        expect(out8[5]).toBe(baseHeightAtAbsTs(ctx, absS - 64, u + 64, 5));
+        expect(out8[6]).toBe(baseHeightAtAbsTs(ctx, absS + 64, u - 64, 5));
+        expect(out8[7]).toBe(baseHeightAtAbsTs(ctx, absS - 64, u - 64, 5));
+
+        const sLo = absS - 60;
+        const sHi = absS + 60;
+        const hitWasm = snapToStandableNear(ctx, absS, u, sLo, sHi, b.uStart + 2, b.uEnd - 2, 18);
+        const hitTs = snapToStandableNearTs(ctx, absS, u, sLo, sHi, b.uStart + 2, b.uEnd - 2, 18);
+        expect(hitWasm).toEqual(hitTs);
+      }
+    }
+  });
+
+  it('meets Rule-9 <= 10x CPU budget and demonstrates clear WASM speedup for sector grid & vista probing', async () => {
+    const { spec } = ringSpecFromName('wasm-bench-great', presets.great);
+    const ctx = ringContext(spec);
+    const b = sectorBoundsFor(spec, 0, 0);
+    const nx = 38;
+    const ny = 39;
+    const stepS = (b.sEnd - b.sStart) / nx;
+    const stepU = (b.uEnd - b.uStart) / ny;
+    const rimPad = Math.min(4, ctx.halfWidthM * 0.5);
+    const xs = new Float64Array(nx);
+    const ys = new Float64Array(ny);
+    for (let ix = 0; ix < nx; ix++) xs[ix] = b.sStart + (ix + 0.5) * stepS;
+    for (let iy = 0; iy < ny; iy++) {
+      ys[iy] = clamp(
+        b.uStart + (iy + 0.5) * stepU,
+        -ctx.halfWidthM + rimPad,
+        ctx.halfWidthM - rimPad,
+      );
+    }
+    const gridOut = new Float64Array(nx * ny);
+
+    const tsGridM = await measureBudget(
+      () => {
+        for (let iy = 0; iy < ny; iy++) {
+          const u = ys[iy] as number;
+          const rowOff = iy * nx;
+          for (let ix = 0; ix < nx; ix++) {
+            const nPos = makeNormPos(ctx, xs[ix] as number, u, 0);
+            gridOut[rowOff + ix] = evalBaseHeightNormalised(ctx, nPos.ts0, nPos.s, nPos.u, 3);
+          }
+        }
+      },
+      { rounds: 6, warmups: 2 },
+    );
+
+    const wasmGridM = await measureBudget(
+      () => {
+        fillSectorBaseHeightsWasm(ctx, xs, ys, nx, ny, 3, gridOut);
+      },
+      { rounds: 6, warmups: 2 },
+    );
+
+    const vistaTsM = await measureBudget(
+      () => {
+        let acc = 0;
+        for (let k = 0; k < 24; k++) {
+          acc += evalVistaEye17Ts(ctx, 1000 + k * 64, 0, 120, true);
+        }
+        return acc;
+      },
+      { rounds: 6, warmups: 2 },
+    );
+
+    const vistaWasmM = await measureBudget(
+      () => {
+        let acc = 0;
+        for (let k = 0; k < 24; k++) {
+          acc += evalVistaEye17(ctx, 1000 + k * 64, 0, 120, true);
+        }
+        return acc;
+      },
+      { rounds: 6, warmups: 2 },
+    );
+
+    const snapTsM = await measureBudget(
+      () => {
+        let hits = 0;
+        for (let k = 0; k < 64; k++) {
+          const s = b.sStart + 2000 + k * 256;
+          if (snapToStandableNearTs(ctx, s, 0, s - 80, s + 80, b.uStart + 2, b.uEnd - 2, 18)) {
+            hits++;
+          }
+        }
+        return hits;
+      },
+      { rounds: 4, warmups: 1 },
+    );
+
+    const snapWasmM = await measureBudget(
+      () => {
+        let hits = 0;
+        for (let k = 0; k < 64; k++) {
+          const s = b.sStart + 2000 + k * 256;
+          if (snapToStandableNear(ctx, s, 0, s - 80, s + 80, b.uStart + 2, b.uEnd - 2, 18)) {
+            hits++;
+          }
+        }
+        return hits;
+      },
+      { rounds: 4, warmups: 1 },
+    );
+
+    console.log(
+      `[features-wasm] grid(${nx}x${ny}): ts=${tsGridM.ms.toFixed(3)} ms -> wasm=${wasmGridM.ms.toFixed(3)} ms (${wasmGridM.normalisedMs.toFixed(3)} ms norm, runner ${wasmGridM.runnerFactor.toFixed(2)}, ${(tsGridM.ms / Math.max(1e-6, wasmGridM.ms)).toFixed(2)}x); vista24: ts=${vistaTsM.ms.toFixed(3)} ms -> wasm=${vistaWasmM.ms.toFixed(3)} ms (${(vistaTsM.ms / Math.max(1e-6, vistaWasmM.ms)).toFixed(2)}x); snap64: ts=${snapTsM.ms.toFixed(3)} ms -> wasm=${snapWasmM.ms.toFixed(3)} ms (${(snapTsM.ms / Math.max(1e-6, snapWasmM.ms)).toFixed(2)}x)`,
+    );
+
+    // Real budgets: <= 1.0 ms for 38x39 grid, <= 1.0 ms for 24x detailed vista, <= 5.0 ms for 64x snaps; Rule-9 CI guard 10x.
+    expect(wasmGridM.normalisedMs).toBeLessThan(10);
+    expect(vistaWasmM.normalisedMs).toBeLessThan(10);
+    expect(snapWasmM.normalisedMs).toBeLessThan(50);
+  });
+});

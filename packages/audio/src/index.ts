@@ -288,6 +288,27 @@ export {
 } from './stings/types.ts';
 export { renderStingToBuffers, StingVoice } from './stings/voice.ts';
 export {
+  type StartSurvivalAudioOptions,
+  type SurvivalAudioHandle,
+  type SurvivalAudioStats,
+  startSurvivalAudio,
+} from './survival/start.ts';
+export {
+  AUDIO_SURVIVAL_FLAG,
+  BUDGET_SURVIVAL_AUDIO_BLOCK_MS,
+  emptySurvivalAudioParams,
+  formatSurvivalCue,
+  isSurvivalCueKind,
+  mergeSurvivalAudioParams,
+  SURVIVAL_CUE_KINDS,
+  SURVIVAL_VACUUM_DENSITY,
+  type SurvivalAudioCueEvent,
+  type SurvivalAudioParams,
+  type SurvivalCueKind,
+  sanitizeSurvivalAudioParams,
+} from './survival/types.ts';
+export { SurvivalVoice } from './survival/voice.ts';
+export {
   AUDIO_SYSTEM_SPACE_CUE_EVENT,
   type CreateSystemSpaceAudioOptions,
   computeSystemSpaceMixTargets,
@@ -321,6 +342,33 @@ export {
   sanitizeSystemSpaceAudioParams,
   systemSpaceParamsFromSnapshot,
 } from './system-space/index.ts';
+export {
+  AUDIO_TRANSIT_FLAG,
+  BUDGET_TRANSIT_AUDIO_BLOCK_MS,
+  DEFAULT_TRANSIT_AUDIO_PARAMS,
+  emptyTransitAudioParams,
+  formatTransitCue,
+  isTransitCueKind,
+  isTransitStationAudioKind,
+  mergeTransitAudioParams,
+  type StartTransitAudioOptions,
+  sanitizeTransitAudioParams,
+  startTransitAudio,
+  TRANSIT_AUDIO_CUE_EVENT,
+  TRANSIT_CUE_KINDS,
+  TRANSIT_STATION_AUDIO_KINDS,
+  TRANSIT_VACUUM_AIR_DENSITY,
+  type TransitAudioCueEvent,
+  type TransitAudioCueKind,
+  type TransitAudioHandle,
+  type TransitAudioParams,
+  type TransitAudioStats,
+  type TransitDirectionPan,
+  type TransitSnapshotAudioInput,
+  type TransitStationAudioKind,
+  TransitVoice,
+  transitParamsFromSnapshot,
+} from './transit/index.ts';
 export {
   type StartWeatherOptions,
   startWeatherAudio,
