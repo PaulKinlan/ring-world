@@ -18,6 +18,7 @@ import {
   type CaveKind,
   type CaveSample,
   type CaveTheme,
+  createCaveSample,
   FOUNDATION_TAPER_M,
   getCaveContext,
   MIN_ROCK_COVER_CAVERN_M,
@@ -31,6 +32,11 @@ import {
   UNDERCROFT_WIDTH_M,
   wrapCellCoord,
 } from './types.ts';
+import {
+  caveSampleIntoWasm,
+  evalCaveColumnDensitiesWasm,
+  type MutableCaveColumnHeader,
+} from './wasm/runtime.ts';
 
 const P2 = 0x85eb_ca77;
 const P3 = 0xc2b2_ae3d;
@@ -73,6 +79,41 @@ let lastColTunnelGain = 1;
 let lastColCavernGain = 1;
 let lastColVertStretch = 1;
 let lastColTheme: CaveTheme = 'root-hall';
+let lastColEpoch = 0;
+
+const wasmColHeader: MutableCaveColumnHeader = {
+  colEpoch: 0,
+  waterLevelM: 0,
+  halfWidthM: 0,
+  u: 0,
+  distS: 0,
+  distU: 0,
+  cctx: null,
+  tunIx: 0,
+  tunFx: 0,
+  tunIy: 0,
+  tunFy: 0,
+  cavIx: 0,
+  cavFx: 0,
+  cavIy: 0,
+  cavFy: 0,
+  modIx: 0,
+  modFx: 0,
+  modIy: 0,
+  modFy: 0,
+  ent: null,
+  hasProvince: false,
+  tunnelGain: 1,
+  cavernGain: 1,
+  vertStretch: 1,
+  theme: 'root-hall',
+};
+const wasmColDensityScratch = createCaveSample();
+
+function ensureWasmColumnProvince(): void {
+  if (lastColCtx === null || lastColCctx === null) return;
+  ensureColumnProvince(lastColCtx, lastColCctx, lastColTs0, lastColS, lastColU);
+}
 
 function resetCaveSample(out: CaveSample): void {
   out.carveM = 0;
@@ -203,6 +244,11 @@ function ensureColumnProvince(
   lastColVertStretch = vStretch > 0.25 ? vStretch : 1;
   lastColTheme = domTheme;
   lastColHasProvince = true;
+  wasmColHeader.hasProvince = true;
+  wasmColHeader.tunnelGain = lastColTunnelGain;
+  wasmColHeader.cavernGain = lastColCavernGain;
+  wasmColHeader.vertStretch = lastColVertStretch;
+  wasmColHeader.theme = lastColTheme;
 }
 
 /** Orthogonal builders' undercroft corridor + junction distance directly above `floorH`. */
@@ -252,12 +298,138 @@ function evalUndercroftCarve(
   return best;
 }
 
+function resolveColumnState(ctx: RingContext, ts0: number, s: number, u: number): void {
+  if (
+    lastColCtx === ctx &&
+    lastColRawTs0 === ts0 &&
+    lastColRawS === s &&
+    lastColU === u &&
+    lastColCctx !== null
+  ) {
+    return;
+  }
+  const cctx = getCaveContext(ctx);
+  normaliseCaveTS(ctx.tilesAround0, ts0, s, scratchTS);
+  const nTs0 = scratchTS[0];
+  const nS = scratchTS[1];
+
+  if (lastColCtx !== ctx || lastColTs0 !== nTs0 || lastColS !== nS || lastColU !== u) {
+    lastColCtx = ctx;
+    lastColCctx = cctx;
+    lastColTs0 = nTs0;
+    lastColS = nS;
+    lastColU = u;
+    lastColEnt = sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
+    lastColHasProvince = false;
+
+    const sOff = (nTs0 & 7) * TILE_BASE_M + nS;
+    lastColDistS = sOff <= 256 ? sOff : UNDERCROFT_GRID_M - sOff;
+    const uMod = floorMod(u, UNDERCROFT_GRID_M);
+    lastColDistU = uMod <= 256 ? uMod : UNDERCROFT_GRID_M - uMod;
+
+    wrapCellCoord(nTs0, nS, ctx.tilesAround0, TUNNEL_CELL_M, cctx.tunnelPeriodS, scratchCell);
+    lastColTunIx = scratchCell[0];
+    lastColTunFx = scratchCell[1];
+    const tuy = u * INV_TUNNEL_CELL;
+    lastColTunIy = Math.floor(tuy);
+    lastColTunFy = tuy - lastColTunIy;
+
+    wrapCellCoord(nTs0, nS, ctx.tilesAround0, CAVERN_CELL_M, cctx.cavernPeriodS, scratchCell);
+    lastColCavIx = scratchCell[0];
+    lastColCavFx = scratchCell[1];
+    const cuy = u * INV_CAVERN_CELL;
+    lastColCavIy = Math.floor(cuy);
+    lastColCavFy = cuy - lastColCavIy;
+
+    wrapCellCoord(nTs0, nS, ctx.tilesAround0, CAVE_MOD_CELL_M, cctx.modPeriodS, scratchCell);
+    const modIx = scratchCell[0];
+    const modFx = scratchCell[1];
+    const muy = u * INV_MOD_CELL;
+    const modIy = Math.floor(muy);
+    const modFy = muy - modIy;
+
+    lastColEpoch += 1;
+    wasmColHeader.colEpoch = lastColEpoch;
+    wasmColHeader.waterLevelM = ctx.waterLevelM;
+    wasmColHeader.halfWidthM = ctx.halfWidthM;
+    wasmColHeader.u = u;
+    wasmColHeader.distS = lastColDistS;
+    wasmColHeader.distU = lastColDistU;
+    wasmColHeader.cctx = cctx;
+    wasmColHeader.tunIx = lastColTunIx;
+    wasmColHeader.tunFx = lastColTunFx;
+    wasmColHeader.tunIy = lastColTunIy;
+    wasmColHeader.tunFy = lastColTunFy;
+    wasmColHeader.cavIx = lastColCavIx;
+    wasmColHeader.cavFx = lastColCavFx;
+    wasmColHeader.cavIy = lastColCavIy;
+    wasmColHeader.cavFy = lastColCavFy;
+    wasmColHeader.modIx = modIx;
+    wasmColHeader.modFx = modFx;
+    wasmColHeader.modIy = modIy;
+    wasmColHeader.modFy = modFy;
+    wasmColHeader.ent = lastColEnt;
+    wasmColHeader.hasProvince = false;
+  }
+  lastColRawTs0 = ts0;
+  lastColRawS = s;
+}
+
 /**
  * Evaluates deterministic cave carving at `(ts0, s, u, h)` into preallocated `out` (`0` heap allocations).
  * Guarantees `carveM === 0` for `h <= foundationH + FOUNDATION_SHELL_MARGIN_M`, and for
  * `h >= surfaceH - 4 m` outside `caveEntrancesNear` radii.
  */
 export function caveSampleInto(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  h: number,
+  surfaceH: number,
+  foundationH: number,
+  out: CaveSample,
+): void {
+  caveSampleIntoTs(ctx, ts0, s, u, h, surfaceH, foundationH, out);
+}
+
+/** Internal single-point Wasm evaluation path exposed for bit-exact parity testing against `caveSampleIntoTs`. */
+export function caveSampleIntoWithWasm(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  h: number,
+  surfaceH: number,
+  foundationH: number,
+  out: CaveSample,
+): void {
+  if (
+    !ctx ||
+    !out ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h) ||
+    !Number.isFinite(surfaceH) ||
+    !Number.isFinite(foundationH)
+  ) {
+    if (out) resetCaveSample(out);
+    return;
+  }
+  const floorDist = h - (foundationH + FOUNDATION_SHELL_MARGIN_M);
+  if (floorDist <= 0) {
+    resetCaveSample(out);
+    return;
+  }
+  resolveColumnState(ctx, ts0, s, u);
+  if (!caveSampleIntoWasm(wasmColHeader, h, surfaceH, foundationH, ensureWasmColumnProvince, out)) {
+    caveSampleIntoTs(ctx, ts0, s, u, h, surfaceH, foundationH, out);
+  }
+}
+
+/** Pure TypeScript reference path for `caveSampleInto` (also used as fallback when Wasm is unavailable). */
+export function caveSampleIntoTs(
   ctx: RingContext,
   ts0: number,
   s: number,
@@ -288,56 +460,10 @@ export function caveSampleInto(
     return;
   }
 
-  let cctx: CaveContext;
-  let nTs0: number;
-  let nS: number;
-  if (
-    lastColCtx === ctx &&
-    lastColRawTs0 === ts0 &&
-    lastColRawS === s &&
-    lastColU === u &&
-    lastColCctx !== null
-  ) {
-    cctx = lastColCctx;
-    nTs0 = lastColTs0;
-    nS = lastColS;
-  } else {
-    cctx = getCaveContext(ctx);
-    normaliseCaveTS(ctx.tilesAround0, ts0, s, scratchTS);
-    nTs0 = scratchTS[0];
-    nS = scratchTS[1];
-
-    if (lastColCtx !== ctx || lastColTs0 !== nTs0 || lastColS !== nS || lastColU !== u) {
-      lastColCtx = ctx;
-      lastColCctx = cctx;
-      lastColTs0 = nTs0;
-      lastColS = nS;
-      lastColU = u;
-      lastColEnt = sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
-      lastColHasProvince = false;
-
-      const sOff = (nTs0 & 7) * TILE_BASE_M + nS;
-      lastColDistS = sOff <= 256 ? sOff : UNDERCROFT_GRID_M - sOff;
-      const uMod = floorMod(u, UNDERCROFT_GRID_M);
-      lastColDistU = uMod <= 256 ? uMod : UNDERCROFT_GRID_M - uMod;
-
-      wrapCellCoord(nTs0, nS, ctx.tilesAround0, TUNNEL_CELL_M, cctx.tunnelPeriodS, scratchCell);
-      lastColTunIx = scratchCell[0];
-      lastColTunFx = scratchCell[1];
-      const tuy = u * INV_TUNNEL_CELL;
-      lastColTunIy = Math.floor(tuy);
-      lastColTunFy = tuy - lastColTunIy;
-
-      wrapCellCoord(nTs0, nS, ctx.tilesAround0, CAVERN_CELL_M, cctx.cavernPeriodS, scratchCell);
-      lastColCavIx = scratchCell[0];
-      lastColCavFx = scratchCell[1];
-      const cuy = u * INV_CAVERN_CELL;
-      lastColCavIy = Math.floor(cuy);
-      lastColCavFy = cuy - lastColCavIy;
-    }
-    lastColRawTs0 = ts0;
-    lastColRawS = s;
-  }
+  resolveColumnState(ctx, ts0, s, u);
+  const cctx = lastColCctx as CaveContext;
+  const nTs0 = lastColTs0;
+  const nS = lastColS;
 
   let bestCarve = 0;
   let bestKind: CaveKind = 'none';
@@ -514,4 +640,56 @@ export function applyCavesToDensity(baseDensityM: number, cave: CaveSample): num
   const carveM = cave && Number.isFinite(cave.carveM) && cave.carveM > 0 ? cave.carveM : 0;
   const combined = carveM > 0 ? Math.min(safeBase, -carveM) : safeBase;
   return clamp(combined, -VOLUME_BAND_M, VOLUME_BAND_M);
+}
+
+/**
+ * Evaluates a vertical column of `count` heights `[hStart, hStart + count)` at `(ts0, s, u)`
+ * in a single synchronous WebAssembly call, matching `caveSampleInto` + `applyCavesToDensity`
+ * bit-for-bit (`Float64Array` out). Falls back cleanly to pure TS when Wasm is unavailable.
+ */
+export function evalCaveColumnDensitiesInto(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  hStart: number,
+  count: number,
+  surfaceH: number,
+  foundationH: number,
+  outDensity: Float64Array,
+  outOffset = 0,
+): void {
+  if (count <= 0) return;
+  if (
+    !ctx ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(hStart) ||
+    !Number.isFinite(surfaceH) ||
+    !Number.isFinite(foundationH)
+  ) {
+    outDensity.fill(0, outOffset, outOffset + count);
+    return;
+  }
+  resolveColumnState(ctx, ts0, s, u);
+  if (
+    evalCaveColumnDensitiesWasm(
+      wasmColHeader,
+      hStart,
+      count,
+      surfaceH,
+      foundationH,
+      ensureWasmColumnProvince,
+      outDensity,
+      outOffset,
+    )
+  ) {
+    return;
+  }
+  for (let lh = 0; lh < count; lh++) {
+    const h = hStart + lh;
+    caveSampleIntoTs(ctx, ts0, s, u, h, surfaceH, foundationH, wasmColDensityScratch);
+    outDensity[outOffset + lh] = applyCavesToDensity(surfaceH - h, wasmColDensityScratch);
+  }
 }
