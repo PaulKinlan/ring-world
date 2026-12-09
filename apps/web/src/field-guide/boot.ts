@@ -2,9 +2,10 @@
 // Zero `innerHTML`, WCAG 2.2 AA (>= 4.5:1), `#5106`-clean CSS, top-left zero-overlap pill
 // (`top: 12px; left: 388px;`), centered `<dialog>`, collision-free `Alt+Shift+3` (`Digit3`),
 // capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
-import type { RingPos } from '@arcward/core';
+import { floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog } from '../keyboard-guards.ts';
+import { tAt } from '../world.ts';
 import {
   evaluateFieldGuideContext,
   FIELD_GUIDE_ENTRIES,
@@ -287,6 +288,31 @@ function dispatchDocEvent(doc: Document | null | undefined, name: string, detail
   }
 }
 
+function resolveWeatherSeverity(detail: unknown): string | null {
+  if (!detail || typeof detail !== 'object') return null;
+  const rec = detail as {
+    severity?: unknown;
+    stormCellDistM?: unknown;
+    precipRate?: unknown;
+    windSpeedMps?: unknown;
+  };
+  if (typeof rec.severity === 'string' && rec.severity.length > 0) {
+    return rec.severity;
+  }
+  const hasDist = typeof rec.stormCellDistM === 'number' && Number.isFinite(rec.stormCellDistM);
+  const hasPrecip = typeof rec.precipRate === 'number' && Number.isFinite(rec.precipRate);
+  const hasWind = typeof rec.windSpeedMps === 'number' && Number.isFinite(rec.windSpeedMps);
+  if (!hasDist && !hasPrecip && !hasWind) return null;
+  if (hasDist && (rec.stormCellDistM as number) < 8_000) return 'warning';
+  if (
+    (hasPrecip && (rec.precipRate as number) >= 0.35) ||
+    (hasWind && (rec.windSpeedMps as number) >= 14)
+  ) {
+    return 'watch';
+  }
+  return 'calm';
+}
+
 function defaultStorage(win: Window | null): StorageLike | null {
   try {
     return win?.localStorage ?? (typeof localStorage !== 'undefined' ? localStorage : null);
@@ -346,6 +372,16 @@ export function attachFieldGuide(
     if (typeof opts.readDaylight === 'function') {
       try {
         daylight = opts.readDaylight();
+      } catch {
+        daylight = undefined;
+      }
+    } else if (app.spec) {
+      try {
+        const timeS = app.readCurrentView?.()?.timeS;
+        if (typeof timeS === 'number' && Number.isFinite(timeS)) {
+          const dayFrac = floorMod(tAt(app.spec, pos, timeS), 1);
+          daylight = 0.5 - 0.5 * Math.cos(2 * Math.PI * dayFrac);
+        }
       } catch {
         daylight = undefined;
       }
@@ -636,12 +672,13 @@ export function attachFieldGuide(
 
   const onWeather = (ev: Event): void => {
     if (stopped) return;
-    const detail = (ev as CustomEvent<{ severity?: unknown }>).detail;
-    if (typeof detail?.severity === 'string') {
-      stormSeverity = detail.severity;
+    const nextSeverity = resolveWeatherSeverity((ev as CustomEvent<unknown>).detail);
+    if (nextSeverity !== null) {
+      stormSeverity = nextSeverity;
       sampleNow();
     }
   };
+  win?.addEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather);
   doc?.addEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather);
 
   const onStorage = (ev: Event): void => {
@@ -690,6 +727,7 @@ export function attachFieldGuide(
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => win?.removeEventListener?.('storage', onStorage));
+      safeCall(() => win?.removeEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));
       safeCall(() => doc?.removeEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));
       safeCall(() => dialogEl?.removeEventListener?.('click', onDialogClick));
       safeCall(() => dialogEl?.removeEventListener?.('cancel', onDialogCancel));

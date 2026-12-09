@@ -7,12 +7,14 @@ import type { App, AppRingUpdate } from '../app.ts';
 import flag, { FIELD_GUIDE_FLAG } from '../flags/field-guide.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+import { timeForT } from '../world.ts';
 import { attachFieldGuide } from './boot.ts';
 import {
   evaluateFieldGuideContext,
   FIELD_GUIDE_ENTRIES,
   FIELD_GUIDE_MILESTONES,
   FIELD_GUIDE_STORAGE_KEY,
+  FIELD_GUIDE_WEATHER_EVENT,
   loadDiscoveredMilestones,
   type StorageLike,
   shouldToggleFieldGuide,
@@ -153,5 +155,79 @@ describe('field-guide (?flags=field-guide)', () => {
         { querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? ({} as Element) : null) },
       ),
     ).toBe(false);
+  });
+
+  it('triggers living-storm from window WeatherHudSnapshot payloads and dusk-archlight from default tAt daylight', () => {
+    const storage = makeMemoryStorage();
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const pos: RingPos = { ts0: 0, s: 120, u: 0, h: 12 };
+    let currentTimeS = timeForT(spec, pos, 0.5); // local noon -> daylight ~ 1
+
+    const winListeners = new Map<string, Set<EventListener>>();
+    const mockWin = {
+      addEventListener: (type: string, fn: EventListener) => {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        winListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: (ev: Event) => {
+        for (const fn of winListeners.get(ev.type) ?? []) fn(ev);
+        return true;
+      },
+    } as unknown as Window;
+
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as [number, number] }),
+      readCurrentView: () => ({
+        pos,
+        look: [0, 0] as [number, number],
+        timeS: currentTimeS,
+      }),
+    } as unknown as App;
+
+    // Deliberately omit `readDaylight` to verify production default `tAt()` wiring.
+    const ctrl = attachFieldGuide(app, {
+      doc: null,
+      win: mockWin,
+      storage,
+      sampleMs: 0,
+      readGroundH: () => 2,
+      mountHud: false,
+    });
+
+    expect(ctrl.getDiscovered()).not.toContain('dusk-archlight');
+    expect(ctrl.getDiscovered()).not.toContain('living-storm');
+
+    // Advance local time to midnight -> default daylight drops to ~0 and triggers dusk-archlight.
+    currentTimeS = timeForT(spec, pos, 0);
+    const midnightCtx = ctrl.sampleNow();
+    expect(midnightCtx.activeEntryIds).toContain('archlight-eclipse');
+    expect(ctrl.getDiscovered()).toContain('dusk-archlight');
+
+    // Dispatch a real WeatherHudSnapshot (no `.severity` string) on `window`.
+    mockWin.dispatchEvent(
+      new CustomEvent(FIELD_GUIDE_WEATHER_EVENT, {
+        detail: {
+          ringKey: 'amber-hollow',
+          precipKind: 'rain',
+          precipRate: 0.72,
+          windSpeedMps: 18.5,
+          stormCellDistM: 3_200,
+        },
+      }),
+    );
+    expect(ctrl.getContext().activeEntryIds).toContain('living-storm');
+    expect(ctrl.getDiscovered()).toContain('living-storm');
+
+    // stop() detaches the window weather listener cleanly.
+    ctrl.stop();
+    expect(winListeners.get(FIELD_GUIDE_WEATHER_EVENT)?.size ?? 0).toBe(0);
   });
 });

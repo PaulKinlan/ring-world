@@ -22,6 +22,6 @@
 - `node tools/check/src/cli.ts`: PASS (15/15 incl. `ui-hygiene`, `no-innerhtml`, `no-aw-ui-hidden`, `layers`, `exports`, `content-manifest`).
 - `biome check apps/web/src/field-guide/ apps/web/src/flags/field-guide.ts`: PASS (5 files, 0 issues).
 - `tsc --noEmit` (`apps/web/tsconfig.json` & `tsconfig.node.json`): PASS (0 errors).
-- `@arcward/web` Node Vitest (`field-guide.test.ts`, `flag-hub/catalog.test.ts`, `skeleton/flags.test.ts`, `skeleton/bundle-diet.test.ts`): PASS (4/4 files, 15/15 tests, 1.28 s).
-- `pnpm --filter @arcward/web exec vite build`: PASS (1,475 modules, 1.11 s).
+- `@arcward/web` Node Vitest (`field-guide.test.ts`, `flag-hub/catalog.test.ts`, `skeleton/flags.test.ts`, `skeleton/bundle-diet.test.ts`): PASS (4/4 files, 16/16 tests, 1.18 s).
+- `pnpm --filter @arcward/web exec vite build`: PASS (1,475 modules).
 
