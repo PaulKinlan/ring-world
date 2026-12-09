@@ -1,0 +1,197 @@
+// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v2 (?flags=living-explore, #3255).
+import { parseFlags } from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { allFlags } from '../skeleton/flags.ts';
+import { attachLivingExploreDrawer, type LivingExploreController } from './boot.ts';
+import {
+  DEBUG_NOTABLE_FEATURES_FLAG,
+  LIVING_EXPLORE_FLAG,
+  resolveLivingExplorePlan,
+} from './compose.ts';
+
+function parseRgb(raw: string): [number, number, number, number] {
+  const m = raw.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)/i);
+  if (!m) return [0, 0, 0, 1];
+  return [
+    Number(m[1] ?? 0),
+    Number(m[2] ?? 0),
+    Number(m[3] ?? 0),
+    m[4] !== undefined ? Number(m[4]) : 1,
+  ];
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+  const ch = [r, g, b].map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
+}
+
+function contrastRatio(
+  fgRaw: string,
+  bgRaw: string,
+  canvasBackdrop: [number, number, number] = [255, 255, 255],
+): number {
+  const [fr, fg, fb] = parseRgb(fgRaw);
+  const [br, bg, bb, ba] = parseRgb(bgRaw);
+  const cr = br * ba + canvasBackdrop[0] * (1 - ba);
+  const cg = bg * ba + canvasBackdrop[1] * (1 - ba);
+  const cb = bb * ba + canvasBackdrop[2] * (1 - ba);
+  const l1 = relativeLuminance(fr, fg, fb);
+  const l2 = relativeLuminance(cr, cg, cb);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function makeFakeApp(): App {
+  const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
+  return {
+    spec,
+    address: { ring: 'amber-hollow', overrides: {}, flags: [LIVING_EXPLORE_FLAG] },
+    flags: [LIVING_EXPLORE_FLAG],
+    readLiveView: () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 10, u: 0, h: 12 },
+      look: [0, 0] as const,
+    }),
+    readCurrentView: () => ({
+      pos: { ts0: 0, s: 10, u: 0, h: 12 },
+      look: [0, 0] as const,
+      timeS: 0,
+      mode: 'walk' as const,
+    }),
+  } as unknown as App;
+}
+
+describe('living-explore v2 browser UI', () => {
+  let activeCtrl: LivingExploreController | null = null;
+
+  afterEach(() => {
+    activeCtrl?.stop();
+    activeCtrl = null;
+    document.documentElement.classList.remove('aw-clean');
+    for (const el of document.querySelectorAll('.aw-ui')) el.remove();
+  });
+
+  it('renders categorized drawer with 3 Preset Packs, opt-in Debug toggle, WCAG 2.2 AA contrast, #2495 placement & capture-phase Escape', () => {
+    const app = makeFakeApp();
+    const navigated: string[] = [];
+    const plan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
+
+    activeCtrl = attachLivingExploreDrawer(app, plan, {
+      doc: document,
+      win: window,
+      registeredFlags: allFlags(),
+      navigate: (url) => navigated.push(url),
+    });
+
+    const root = document.querySelector<HTMLElement>('.aw-explore-modes');
+    const trigger = document.querySelector<HTMLButtonElement>('.aw-explore-modes__trigger');
+    const drawer = document.querySelector<HTMLElement>('.aw-explore-modes__drawer');
+    expect(root).not.toBeNull();
+    expect(trigger).not.toBeNull();
+    expect(drawer).not.toBeNull();
+    expect(drawer?.hidden).toBe(true);
+
+    // #2495 placement preserved: top 12px, right 168px (clears Share/Saved).
+    if (root) {
+      const rootStyle = getComputedStyle(root);
+      expect(rootStyle.position).toBe('fixed');
+      expect(rootStyle.top).toBe('12px');
+      expect(rootStyle.right).toBe('168px');
+    }
+
+    // Open drawer via click.
+    trigger?.click();
+    expect(activeCtrl.open).toBe(true);
+    expect(drawer?.hidden).toBe(false);
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+
+    // Verify 3 Preset Packs at top of drawer.
+    const packBtns = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-section="preset-packs"] button[data-preset]',
+      ),
+    );
+    expect(packBtns.map((b) => b.dataset.preset)).toEqual([
+      'cinematic-explore',
+      'oneill-habitat-lab',
+      'ai-explorers',
+    ]);
+
+    // Verify categorized sections & opt-in Debug switch OFF by default.
+    const categoryIds = Array.from(
+      document.querySelectorAll<HTMLElement>('.aw-explore-modes__drawer section[data-category]'),
+    ).map((s) => s.dataset.category);
+    expect(categoryIds).toEqual(['traversal-controls', 'atmosphere-world', 'ai-habitats', 'debug']);
+
+    const notableSwitch = document.querySelector<HTMLButtonElement>(
+      `button[data-flag="${DEBUG_NOTABLE_FEATURES_FLAG}"]`,
+    );
+    expect(notableSwitch?.getAttribute('role')).toBe('switch');
+    expect(notableSwitch?.getAttribute('aria-checked')).toBe('false');
+    expect(notableSwitch?.textContent).toContain('OFF');
+
+    // Clicking the Debug toggle emits URL with worldgen-notable-features added.
+    notableSwitch?.click();
+    expect(navigated.at(-1)).toContain(DEBUG_NOTABLE_FEATURES_FLAG);
+
+    // WCAG 2.2 AA contrast >= 4.5:1 even composited over pure white sky backdrop.
+    if (trigger && drawer) {
+      const trigCs = getComputedStyle(trigger);
+      expect(contrastRatio(trigCs.color, trigCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      const drawerCs = getComputedStyle(drawer);
+      const heading = drawer.querySelector<HTMLElement>('.aw-explore-modes__section-title');
+      if (heading) {
+        expect(
+          contrastRatio(getComputedStyle(heading).color, drawerCs.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+
+      const onBadge = drawer.querySelector<HTMLElement>('.aw-explore-modes__badge--on');
+      if (onBadge) {
+        const badgeCs = getComputedStyle(onBadge);
+        expect(contrastRatio(badgeCs.color, badgeCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+
+      const desc = drawer.querySelector<HTMLElement>('.aw-explore-modes__item-desc');
+      if (desc) {
+        expect(
+          contrastRatio(getComputedStyle(desc).color, drawerCs.backgroundColor),
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    // Capture-phase Escape closes drawer even if a bubble listener would preventDefault().
+    const bubbleBlocker = (ev: KeyboardEvent) => ev.preventDefault();
+    window.addEventListener('keydown', bubbleBlocker);
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+    } finally {
+      window.removeEventListener('keydown', bubbleBlocker);
+    }
+    expect(activeCtrl.open).toBe(false);
+    expect(drawer?.hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+
+    // Clean View (`body:has(.aw-ui.aw-clean)`) hides widget cleanly without !important.
+    const hud = document.createElement('div');
+    hud.className = 'aw-ui aw-clean';
+    document.body.appendChild(hud);
+    if (root) {
+      expect(getComputedStyle(root).display).toBe('none');
+    }
+    hud.remove();
+
+    // Idempotent stop() removes DOM & style tag cleanly.
+    activeCtrl.stop();
+    activeCtrl.stop();
+    expect(document.querySelector('.aw-explore-modes')).toBeNull();
+    expect(document.getElementById('aw-living-explore-style')).toBeNull();
+  });
+});

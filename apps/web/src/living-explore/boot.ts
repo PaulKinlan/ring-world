@@ -1,20 +1,33 @@
-// Lazy-loaded Explore Modes drawer for `?flags=living-explore` (Concept Sweep Lens 1 #1, #2822).
+// Lazy-loaded Categorized Explore Modes drawer for `?flags=living-explore` (Living Explore v2, #3255).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `body:has(.aw-ui.aw-clean)`.
+import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { buildFlagHubUrl } from '../flag-hub/url.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import type { FeatureFlag } from '../skeleton/flags.ts';
 import {
+  BARE_MINIMAL_PRESET,
+  buildToggledLivingExploreFlags,
+  discoverSiblingFlags,
   EXPLORE_MODE_PRESETS,
+  EXPLORE_PRESET_PACKS,
+  type ExploreModeCategory,
   type ExploreModePreset,
+  isExploreModuleActive,
   LIVING_EXPLORE_FLAGS,
   type LivingExplorePlan,
+  resolvePresetFlags,
+  resolveVisibleExploreCategories,
 } from './compose.ts';
 
 export const LIVING_EXPLORE_EVENT = 'arcward:living-explore';
 
 const STYLE_ID = 'aw-living-explore-style';
+const DRAWER_ID = 'aw-explore-modes-drawer';
 const WRAP_CLASS = 'aw-explore-modes';
+
+const styleRefCounts = new WeakMap<Document, number>();
 
 const EXPLORE_MODES_CSS = `
 .${WRAP_CLASS} {
@@ -26,7 +39,7 @@ const EXPLORE_MODES_CSS = `
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
-  font: 500 12px/1.3 system-ui, -apple-system, sans-serif;
+  font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
 }
@@ -37,9 +50,9 @@ const EXPLORE_MODES_CSS = `
   gap: 6px;
   padding: 5px 11px;
   border-radius: 999px;
-  border: 1px solid rgba(180, 224, 255, 0.34);
-  background: rgba(12, 18, 26, 0.82);
-  color: inherit;
+  border: 1px solid rgba(180, 224, 255, 0.38);
+  background: rgba(12, 18, 26, 0.88);
+  color: #edf6ff;
   font: inherit;
   cursor: pointer;
   backdrop-filter: blur(8px);
@@ -47,29 +60,45 @@ const EXPLORE_MODES_CSS = `
 }
 .${WRAP_CLASS}__trigger:hover,
 .${WRAP_CLASS}__trigger:focus-visible {
-  background: rgba(24, 38, 54, 0.92);
-  outline: 2px solid rgba(140, 210, 255, 0.8);
+  background: rgba(24, 38, 54, 0.96);
+  outline: 2px solid #8cd2ff;
   outline-offset: 2px;
 }
 .${WRAP_CLASS}__drawer {
-  width: min(268px, calc(100vw - 24px));
+  width: min(312px, calc(100vw - 24px));
+  max-height: min(76vh, calc(100vh - 72px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px;
   border-radius: 12px;
-  border: 1px solid rgba(180, 224, 255, 0.28);
-  background: rgba(10, 16, 24, 0.92);
+  border: 1px solid rgba(180, 224, 255, 0.32);
+  background: rgba(10, 16, 24, 0.94);
   backdrop-filter: blur(12px);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.46);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .${WRAP_CLASS}__drawer[hidden] {
   display: none;
 }
 .${WRAP_CLASS}__meta {
   font-size: 11px;
-  color: rgba(212, 232, 252, 0.78);
-  padding: 0 2px 2px;
+  color: #c4dcf2;
+  padding: 0 2px;
+}
+.${WRAP_CLASS}__section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.${WRAP_CLASS}__section-title {
+  margin: 2px 2px 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #9fd0ff;
 }
 .${WRAP_CLASS}__item {
   appearance: none;
@@ -77,9 +106,9 @@ const EXPLORE_MODES_CSS = `
   width: 100%;
   padding: 7px 9px;
   border-radius: 8px;
-  border: 1px solid rgba(180, 224, 255, 0.18);
-  background: rgba(255, 255, 255, 0.05);
-  color: inherit;
+  border: 1px solid rgba(180, 224, 255, 0.22);
+  background: rgba(24, 36, 52, 0.72);
+  color: #edf6ff;
   font: inherit;
   cursor: pointer;
   display: flex;
@@ -88,16 +117,50 @@ const EXPLORE_MODES_CSS = `
 }
 .${WRAP_CLASS}__item:hover,
 .${WRAP_CLASS}__item:focus-visible {
-  background: rgba(128, 200, 255, 0.16);
-  border-color: rgba(140, 210, 255, 0.5);
-  outline: none;
+  background: rgba(38, 60, 86, 0.92);
+  border-color: #8cd2ff;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+.${WRAP_CLASS}__item--preset {
+  border-color: rgba(123, 224, 195, 0.34);
+  background: rgba(18, 36, 46, 0.84);
+}
+.${WRAP_CLASS}__item--footer {
+  margin-top: 2px;
+  border-style: dashed;
+  background: rgba(18, 26, 36, 0.82);
+}
+.${WRAP_CLASS}__item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
 }
 .${WRAP_CLASS}__item-title {
   font-weight: 600;
+  color: #edf6ff;
 }
 .${WRAP_CLASS}__item-desc {
   font-size: 11px;
-  color: rgba(216, 234, 252, 0.78);
+  color: #c4dcf2;
+}
+.${WRAP_CLASS}__badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  border: 1px solid rgba(180, 224, 255, 0.34);
+  background: #1c2a3a;
+  color: #d8e6f5;
+}
+.${WRAP_CLASS}__badge--on {
+  border-color: #7be0c3;
+  background: #7be0c3;
+  color: #071620;
 }
 body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
 .aw-clean .${WRAP_CLASS} {
@@ -126,6 +189,7 @@ export interface LivingExploreController {
   readonly plan: LivingExplorePlan;
   setOpen(open: boolean): void;
   selectPreset(presetId: string): string | null;
+  toggleFlag(flagName: string): string | null;
   stop(): void;
 }
 
@@ -133,6 +197,7 @@ export interface AttachLivingExploreOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly presets?: readonly ExploreModePreset[];
+  readonly registeredFlags?: readonly FeatureFlag[];
   readonly navigate?: (url: string) => void;
 }
 
@@ -188,17 +253,50 @@ export function shouldIgnoreExploreModesHotkey(e: KeyboardEvent, doc: Document):
   return false;
 }
 
-function ensureStyle(doc: Document): void {
-  if (!doc?.head || typeof doc.createElement !== 'function') return;
+function acquireStyle(doc: Document): () => void {
+  if (!doc?.head || typeof doc.createElement !== 'function') return () => {};
+  let owned = false;
   try {
-    if (typeof doc.getElementById === 'function' && doc.getElementById(STYLE_ID)) return;
-    const style = doc.createElement('style');
-    style.id = STYLE_ID;
-    style.textContent = EXPLORE_MODES_CSS;
-    doc.head.appendChild(style);
+    const prev = styleRefCounts.get(doc) ?? 0;
+    styleRefCounts.set(doc, prev + 1);
+    owned = true;
+    const existing = typeof doc.getElementById === 'function' ? doc.getElementById(STYLE_ID) : null;
+    if (!existing) {
+      const style = doc.createElement('style');
+      style.id = STYLE_ID;
+      style.textContent = EXPLORE_MODES_CSS;
+      doc.head.appendChild(style);
+    }
   } catch {
     // Ignore style injection failures on minimal stubs.
   }
+  return () => {
+    if (!owned) return;
+    owned = false;
+    try {
+      const next = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+      if (next === 0) {
+        styleRefCounts.delete(doc);
+        const el = typeof doc.getElementById === 'function' ? doc.getElementById(STYLE_ID) : null;
+        el?.remove?.();
+      } else {
+        styleRefCounts.set(doc, next);
+      }
+    } catch {
+      // Ignore style cleanup failures on minimal stubs.
+    }
+  };
+}
+
+function readRequestedFlags(app: App, win?: Window): Set<string> {
+  const search = typeof win?.location?.search === 'string' ? win.location.search : '';
+  const requested = new Set<string>(parseFlags(search));
+  if (Array.isArray(app?.address?.flags)) {
+    for (const f of app.address.flags) {
+      if (typeof f === 'string' && f.trim()) requested.add(f.trim().toLowerCase());
+    }
+  }
+  return requested;
 }
 
 interface DrawerDom {
@@ -210,27 +308,34 @@ interface DrawerDom {
 
 function mountDrawer(
   doc: Document,
-  presets: readonly ExploreModePreset[],
-  activeCount: number,
+  presetPacks: readonly ExploreModePreset[],
+  footerPreset: ExploreModePreset | null,
+  categories: readonly ExploreModeCategory[],
+  plan: LivingExplorePlan,
+  requested: ReadonlySet<string>,
   totalCount: number,
   onToggle: () => void,
-  onSelect: (presetId: string) => void,
+  onSelectPreset: (presetId: string) => void,
+  onToggleFlag: (flagName: string) => void,
 ): DrawerDom | null {
   if (!doc?.body || typeof doc.createElement !== 'function') return null;
   try {
-    ensureStyle(doc);
+    const releaseStyle = acquireStyle(doc);
     const root = doc.createElement('div');
     root.className = WRAP_CLASS;
     root.dataset.panel = 'living-explore';
 
+    const activeCount = plan.activeNames.length;
     const trigger = doc.createElement('button');
     trigger.type = 'button';
     trigger.className = `${WRAP_CLASS}__trigger`;
     trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-controls', DRAWER_ID);
     trigger.setAttribute('aria-keyshortcuts', 'Alt+Shift+L');
     trigger.textContent = `Explore Modes · ${activeCount}/${totalCount}`;
 
     const drawer = doc.createElement('div');
+    drawer.id = DRAWER_ID;
     drawer.className = `${WRAP_CLASS}__drawer`;
     drawer.setAttribute('role', 'region');
     drawer.setAttribute('aria-label', 'Explore Modes');
@@ -238,28 +343,116 @@ function mountDrawer(
 
     const meta = doc.createElement('div');
     meta.className = `${WRAP_CLASS}__meta`;
-    meta.textContent = `Living Explore (${activeCount}/${totalCount} modules active · Shift+F for all flags)`;
+    meta.textContent = `Living Explore (${activeCount}/${totalCount} active · Shift+F for all flags)`;
     drawer.appendChild(meta);
 
     const removers: Array<() => void> = [];
-    for (const preset of presets) {
+
+    if (presetPacks.length > 0) {
+      const packSection = doc.createElement('section');
+      packSection.className = `${WRAP_CLASS}__section`;
+      packSection.dataset.section = 'preset-packs';
+
+      const packHeading = doc.createElement('h3');
+      packHeading.className = `${WRAP_CLASS}__section-title`;
+      packHeading.textContent = 'Preset Packs';
+      packSection.appendChild(packHeading);
+
+      for (const preset of presetPacks) {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = `${WRAP_CLASS}__item ${WRAP_CLASS}__item--preset`;
+        btn.dataset.preset = preset.id;
+
+        const title = doc.createElement('span');
+        title.className = `${WRAP_CLASS}__item-title`;
+        title.textContent = preset.label;
+
+        const desc = doc.createElement('span');
+        desc.className = `${WRAP_CLASS}__item-desc`;
+        desc.textContent = preset.summary;
+
+        btn.appendChild(title);
+        btn.appendChild(desc);
+
+        const onClick = () => onSelectPreset(preset.id);
+        btn.addEventListener('click', onClick);
+        removers.push(() => btn.removeEventListener('click', onClick));
+        packSection.appendChild(btn);
+      }
+
+      drawer.appendChild(packSection);
+    }
+
+    for (const category of categories) {
+      const section = doc.createElement('section');
+      section.className = `${WRAP_CLASS}__section`;
+      section.dataset.category = category.id;
+
+      const heading = doc.createElement('h3');
+      heading.className = `${WRAP_CLASS}__section-title`;
+      heading.textContent = category.label;
+      section.appendChild(heading);
+
+      for (const item of category.items) {
+        const isActive = isExploreModuleActive(item.flag, plan, requested);
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = `${WRAP_CLASS}__item`;
+        btn.setAttribute('role', 'switch');
+        btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+        btn.dataset.flag = item.flag;
+
+        const row = doc.createElement('span');
+        row.className = `${WRAP_CLASS}__item-row`;
+
+        const title = doc.createElement('span');
+        title.className = `${WRAP_CLASS}__item-title`;
+        title.textContent = item.label;
+
+        const badge = doc.createElement('span');
+        badge.className = isActive
+          ? `${WRAP_CLASS}__badge ${WRAP_CLASS}__badge--on`
+          : `${WRAP_CLASS}__badge`;
+        badge.textContent = isActive ? 'ON' : 'OFF';
+
+        row.appendChild(title);
+        row.appendChild(badge);
+
+        const desc = doc.createElement('span');
+        desc.className = `${WRAP_CLASS}__item-desc`;
+        desc.textContent = item.summary;
+
+        btn.appendChild(row);
+        btn.appendChild(desc);
+
+        const onClick = () => onToggleFlag(item.flag);
+        btn.addEventListener('click', onClick);
+        removers.push(() => btn.removeEventListener('click', onClick));
+        section.appendChild(btn);
+      }
+
+      drawer.appendChild(section);
+    }
+
+    if (footerPreset) {
       const btn = doc.createElement('button');
       btn.type = 'button';
-      btn.className = `${WRAP_CLASS}__item`;
-      btn.dataset.preset = preset.id;
+      btn.className = `${WRAP_CLASS}__item ${WRAP_CLASS}__item--footer`;
+      btn.dataset.preset = footerPreset.id;
 
       const title = doc.createElement('span');
       title.className = `${WRAP_CLASS}__item-title`;
-      title.textContent = preset.label;
+      title.textContent = footerPreset.label;
 
       const desc = doc.createElement('span');
       desc.className = `${WRAP_CLASS}__item-desc`;
-      desc.textContent = preset.summary;
+      desc.textContent = footerPreset.summary;
 
       btn.appendChild(title);
       btn.appendChild(desc);
 
-      const onClick = () => onSelect(preset.id);
+      const onClick = () => onSelectPreset(footerPreset.id);
       btn.addEventListener('click', onClick);
       removers.push(() => btn.removeEventListener('click', onClick));
       drawer.appendChild(btn);
@@ -292,6 +485,7 @@ function mountDrawer(
         safeCall(() => root.removeEventListener('keydown', onKeyStop));
         for (const fn of removers) safeCall(fn);
         safeCall(() => root.remove());
+        safeCall(releaseStyle);
       },
     };
   } catch {
@@ -299,7 +493,7 @@ function mountDrawer(
   }
 }
 
-/** Attaches the Living Explore Modes drawer cleanly to `app`. */
+/** Attaches the Living Explore v2 Categorized Explore Modes drawer cleanly to `app`. */
 export function attachLivingExploreDrawer(
   app: App,
   plan: LivingExplorePlan,
@@ -308,7 +502,14 @@ export function attachLivingExploreDrawer(
   const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const registeredFlags = safeOpts.registeredFlags ?? discoverSiblingFlags();
   const presets = safeOpts.presets ?? EXPLORE_MODE_PRESETS;
+  const presetPacks = safeOpts.presets
+    ? safeOpts.presets.filter((p) => p.id !== BARE_MINIMAL_PRESET.id)
+    : EXPLORE_PRESET_PACKS;
+  const footerPreset = presets.find((p) => p.id === BARE_MINIMAL_PRESET.id) ?? null;
+  const categories = resolveVisibleExploreCategories(registeredFlags);
+  const requested = readRequestedFlags(app, win);
   const totalCount = LIVING_EXPLORE_FLAGS.length;
 
   let stopped = false;
@@ -339,13 +540,10 @@ export function attachLivingExploreDrawer(
     broadcast();
   }
 
-  function selectPreset(presetId: string): string | null {
-    if (stopped) return null;
-    const preset = presets.find((p) => p.id === presetId);
-    if (!preset) return null;
+  function navigateToFlags(nextFlags: readonly string[]): string {
     const url = buildFlagHubUrl(
       app,
-      preset.flags,
+      nextFlags,
       win?.location
         ? {
             pathname: win.location.pathname ?? '/',
@@ -354,7 +552,6 @@ export function attachLivingExploreDrawer(
           }
         : undefined,
     );
-    safeCall(() => obs.event('living-explore.mode', { preset: preset.id }));
     if (typeof safeOpts.navigate === 'function') {
       safeCall(() => safeOpts.navigate?.(url));
     } else if (
@@ -367,15 +564,40 @@ export function attachLivingExploreDrawer(
     return url;
   }
 
+  function selectPreset(presetId: string): string | null {
+    if (stopped) return null;
+    const preset = presets.find((p) => p.id === presetId);
+    if (!preset) return null;
+    const targetFlags = resolvePresetFlags(preset, registeredFlags);
+    safeCall(() => obs.event('living-explore.mode', { preset: preset.id }));
+    return navigateToFlags(targetFlags);
+  }
+
+  function toggleFlag(flagName: string): string | null {
+    if (stopped || !flagName) return null;
+    const currentlyActive = isExploreModuleActive(flagName, plan, requested);
+    const nextFlags = buildToggledLivingExploreFlags(requested, flagName, currentlyActive);
+    safeCall(() =>
+      obs.event('living-explore.toggle', { flag: flagName, enabled: !currentlyActive }),
+    );
+    return navigateToFlags(nextFlags);
+  }
+
   if (doc) {
     dom = mountDrawer(
       doc,
-      presets,
-      plan.activeNames.length,
+      presetPacks,
+      footerPreset,
+      categories,
+      plan,
+      requested,
       totalCount,
       () => setOpen(!open),
       (id) => {
         selectPreset(id);
+      },
+      (flagName) => {
+        toggleFlag(flagName);
       },
     );
   }
@@ -385,6 +607,7 @@ export function attachLivingExploreDrawer(
     if (open && ev.code === 'Escape' && !ev.defaultPrevented) {
       ev.preventDefault();
       setOpen(false);
+      safeCall(() => dom?.trigger.focus?.());
       return;
     }
     if (shouldIgnoreExploreModesHotkey(ev, doc)) return;
@@ -409,6 +632,7 @@ export function attachLivingExploreDrawer(
     plan,
     setOpen,
     selectPreset,
+    toggleFlag,
     stop() {
       if (stopped) return;
       stopped = true;
