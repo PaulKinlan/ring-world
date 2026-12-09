@@ -197,14 +197,17 @@ fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
 
 fn rockFacetNormal(camRelPos: vec3<f32>, smoothN: vec3<f32>) -> vec3<f32> {
   let _unused = camRelPos;
-  return normalize(smoothN);
+  let nLen2 = dot(smoothN, smoothN);
+  return select(vec3<f32>(0.0, 0.0, 1.0), smoothN * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
 }
 
 @fragment
 fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
-  let V = normalize(-in.camRelPos);
+  let vLen2 = dot(in.camRelPos, in.camRelPos);
+  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * inverseSqrt(max(vLen2, 1e-8)), vLen2 > 1e-8);
   let N = rockFacetNormal(in.camRelPos, in.nrm);
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
 
@@ -223,20 +226,29 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   let ndotl = max(dot(N, L), 0.0);
   var spec = vec3<f32>(0.0);
   if (sunVis > 1e-4 && ndotl > 0.0) {
-    let H = normalize(L + V);
-    let ndoth = max(dot(N, H), 0.0);
-    let h2 = ndoth * ndoth;
-    let h4 = h2 * h2;
-    let h8 = h4 * h4;
-    let h24 = h8 * h8 * h8;
-    spec = sunCol * (h24 * 0.14 * sunVis * (1.0 - 0.65 * topMask));
+    let hv = L + V;
+    let hvLen2 = dot(hv, hv);
+    if (hvLen2 > 1e-8) {
+      let H = hv * inverseSqrt(hvLen2);
+      let ndoth = max(dot(N, H), 0.0);
+      let h2 = ndoth * ndoth;
+      let h4 = h2 * h2;
+      let h8 = h4 * h4;
+      let h24 = h8 * h8 * h8;
+      spec = sunCol * (h24 * 0.14 * sunVis * (1.0 - 0.65 * topMask));
+    }
   }
 
   let skyFill = vec3<f32>(0.15, 0.21, 0.32) * (0.12 + 0.88 * sunVis);
   let groundFill = vec3<f32>(0.05, 0.052, 0.044) * (0.15 + 0.85 * sunVis);
   let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
 
-  let screenUv = in.pos.xy * frame.internalSize.zw;
+  let invScreen = select(
+    frame.viewport.zw,
+    frame.internalSize.zw,
+    frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
+  );
+  let screenUv = in.pos.xy * invScreen;
   let occ = ambientAt(screenUv, 1.0, length(in.camRelPos));
   let sh = shadowAt(in.camRelPos, N);
 

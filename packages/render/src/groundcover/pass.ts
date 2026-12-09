@@ -109,7 +109,8 @@ const GC_WIND_HOOKED = [
 ].join('\n');
 const GC_LIT_ANCHOR = '  let color = (alb * hemi + diffuse + translucent + spec) * ao;';
 const GC_LIT_HOOKED = [
-  '  let screenUv = in.pos.xy * frame.internalSize.zw;',
+  '  let invScreen = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5);',
+  '  let screenUv = in.pos.xy * invScreen;',
   '  let occ = ambientAt(screenUv, 1.0, length(in.camRelPos));',
   '  let sh = shadowAt(in.camRelPos, N);',
   '  let baseLit = (alb * hemi * occ + (diffuse + translucent + spec) * sh) * ao;',
@@ -1098,15 +1099,16 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         indirectBuffer,
       );
     } else {
-      this.#color.view = ctx.colorView;
       const desc = useEqual ? this.#passDescEqual : this.#passDesc;
-      if (useEqual) {
-        this.#depthReadOnly.view = ctx.depthView;
-      } else {
-        this.#depth.view = ctx.depthView;
-      }
-      const rpass = ctx.encoder.beginRenderPass(desc);
+      let rpass: GPURenderPassEncoder | null = null;
       try {
+        this.#color.view = ctx.colorView;
+        if (useEqual) {
+          this.#depthReadOnly.view = ctx.depthView;
+        } else {
+          this.#depth.view = ctx.depthView;
+        }
+        rpass = ctx.encoder.beginRenderPass(desc);
         this.#recordDraws(
           rpass,
           grassPipe,
@@ -1118,7 +1120,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
           indirectBuffer,
         );
       } finally {
-        rpass.end();
+        rpass?.end();
         const none = undefined as unknown as GPUTextureView;
         this.#color.view = none;
         this.#depth.view = none;
@@ -1204,13 +1206,16 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     const safeW = Number.isFinite(ctx.width) && ctx.width >= 1 ? ctx.width : 1;
     const safeH = Number.isFinite(ctx.height) && ctx.height >= 1 ? ctx.height : 1;
     const aspect = Math.max(0.25, safeW / safeH);
+    const safeYaw = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
+    const safePitch = Number.isFinite(ctx.view.pitch) ? ctx.view.pitch : 0;
+    const safeFov = Number.isFinite(ctx.view.fovRad) && ctx.view.fovRad > 0 ? ctx.view.fovRad : 1.0;
     const grid = computeGridFrameInto(
       cam,
       ctx.origin,
       ctx.ring.circumferenceM,
-      ctx.view.yaw,
-      ctx.view.pitch,
-      ctx.view.fovRad,
+      safeYaw,
+      safePitch,
+      safeFov,
       aspect,
       ctx.quality,
       speedMps,
@@ -1307,8 +1312,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#prevWindStrength = this.#windStrength;
     this.#hasPrevWind = true;
 
-    f32[PARAMS_OFF_CAM_FWD] = Math.cos(ctx.view.yaw);
-    f32[PARAMS_OFF_CAM_FWD + 1] = Math.sin(ctx.view.yaw);
+    f32[PARAMS_OFF_CAM_FWD] = Math.cos(safeYaw);
+    f32[PARAMS_OFF_CAM_FWD + 1] = Math.sin(safeYaw);
     f32[PARAMS_OFF_CAM_FWD + 2] = MAX_CLUMP_INSTANCES;
     f32[PARAMS_OFF_CAM_FWD + 3] = grid.coneCos;
 

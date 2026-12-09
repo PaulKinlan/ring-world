@@ -2,7 +2,9 @@ import { emptyViewState, type FrameContext } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import groundcoverWgsl from './groundcover.wgsl?raw';
 import { GroundCoverPass } from './pass.ts';
+import rockWgsl from './rock.wgsl?raw';
 import type { GroundCoverTerrainSource } from './terrain-source.ts';
 
 describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', () => {
@@ -120,18 +122,25 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(computeDispatches).toBe(0);
     expect(renderDraws).toBe(0);
 
-    // 2. Valid frame followed by non-finite timeS + non-finite width/height uploads strictly finite wind uniforms.
+    // 2. Valid frame followed by non-finite timeS + non-finite yaw/width/height uploads strictly finite uniforms.
     pass.encode(makeCtx({ timeS: 12.5 }));
     pass.encode(
-      makeCtx({ timeS: Number.NaN, width: Number.NaN, height: Number.POSITIVE_INFINITY }),
+      makeCtx({
+        timeS: Number.NaN,
+        width: Number.NaN,
+        height: Number.POSITIVE_INFINITY,
+        view: { ...emptyViewState(), h: 2, yaw: Number.NaN },
+      }),
     );
     pass.encode(makeCtx({ timeS: 13.0 }));
     expect(computeDispatches).toBe(3);
     expect(renderDraws).toBe(6); // 3 frames x (grass clumps + procedural rocks)
     expect(writtenParams).toHaveLength(3);
     for (const buf of writtenParams) {
-      // Check worldParams (12..15), wind (316..319), prevWind (320..323), windOrigin (324..327).
-      for (const idx of [12, 13, 14, 15, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325]) {
+      // Check worldParams (12..15), camFwd (16..19), wind (316..319), prevWind (320..323), windOrigin (324..327).
+      for (const idx of [
+        12, 13, 14, 15, 16, 17, 18, 19, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325,
+      ]) {
         expect(Number.isFinite(buf[idx]), `params[${idx}] must be finite`).toBe(true);
       }
     }
@@ -315,7 +324,46 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(() => pass.encode(depthlessCtx)).toThrow(/simulated groundcover draw throw/);
     expect(openedDescs).toHaveLength(2);
     expect(standaloneEnds).toBe(2);
+    const desc2 = openedDescs[1] as GPURenderPassDescriptor;
+    expect(Array.from(desc2.colorAttachments)[0]?.view).toBeUndefined();
+    expect(desc2.depthStencilAttachment?.view).toBeUndefined();
+
+    // 4. beginRenderPass throwing must still clear transient attachment views in finally (#1488).
+    throwOnDraw = false;
+    let capturedThrowDesc: GPURenderPassDescriptor | undefined;
+    const throwBeginCtx = makeCtx({
+      frameSeq: 10,
+      prepassRan: false,
+      encoder: {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          capturedThrowDesc = desc;
+          throw new Error('simulated beginRenderPass throw');
+        },
+      } as unknown as GPUCommandEncoder,
+    });
+    expect(() => pass.encode(throwBeginCtx)).toThrow(/simulated beginRenderPass throw/);
+    expect(Array.from(capturedThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(capturedThrowDesc?.depthStencilAttachment?.view).toBeUndefined();
 
     pass.destroy();
+  });
+
+  it('guards solar-opposition normalize NaNs and internalSize fallback in grass & rock WGSL (#1488)', () => {
+    expect(groundcoverWgsl).toContain('vLen2 > 1e-8');
+    expect(groundcoverWgsl).toContain('nLen2 > 1e-8');
+    expect(groundcoverWgsl).toContain('sunLen2 > 1e-8');
+    expect(groundcoverWgsl).toContain('hvLen2 > 1e-8');
+    expect(rockWgsl).toContain('vLen2 > 1e-8');
+    expect(rockWgsl).toContain('nLen2 > 1e-8');
+    expect(rockWgsl).toContain('sunLen2 > 1e-8');
+    expect(rockWgsl).toContain('hvLen2 > 1e-8');
+    expect(rockWgsl).toContain('frame.viewport.zw');
+    expect(rockWgsl).toContain('frame.internalSize.zw');
   });
 });
