@@ -1,0 +1,73 @@
+<!doctype html><body style="margin:0;background:#000"><canvas id="c"></canvas><script type="module">
+// Quick raw-WebGPU preview of the flycycle SourceMesh. Preview colours only; the model stores none.
+const W = 1280, H = 760;
+const mesh = await (await fetch('mesh.json')).json();
+const adapter = await navigator.gpu.requestAdapter();
+const dev = await adapter.requestDevice();
+const vcount = mesh.m.length;
+const vb = new Float32Array(vcount * 7);
+for (let i = 0; i < vcount; i++) {
+  vb.set(mesh.p.slice(i * 3, i * 3 + 3), i * 7); vb.set(mesh.n.slice(i * 3, i * 3 + 3), i * 7 + 3); vb[i * 7 + 6] = mesh.m[i];
+}
+const vbuf = dev.createBuffer({ size: vb.byteLength, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true });
+new Float32Array(vbuf.getMappedRange()).set(vb); vbuf.unmap();
+const ib = new Uint32Array(mesh.i);
+const ibuf = dev.createBuffer({ size: ib.byteLength, usage: GPUBufferUsage.INDEX, mappedAtCreation: true });
+new Uint32Array(ibuf.getMappedRange()).set(ib); ibuf.unmap();
+const ubuf = dev.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const code = `
+struct U { vp: mat4x4f, eye: vec4f, sun: vec4f };
+@group(0) @binding(0) var<uniform> u: U;
+struct O { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) w: vec3f, @location(2) @interpolate(flat) m: u32 };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) m: f32) -> O {
+  var o: O; o.p = u.vp * vec4f(p, 1); o.n = n; o.w = p; o.m = u32(m + 0.5); return o; }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  var base = array<vec3f, 8>(vec3f(0.62,0.64,0.66), vec3f(0.22,0.25,0.28), vec3f(0.85,0.35,0.08), vec3f(0.55,0.56,0.58), vec3f(0.07,0.07,0.08), vec3f(0.5,0.48,0.44), vec3f(0.9,0.9,0.85), vec3f(0.10,0.18,0.24));
+  var rough = array<f32, 8>(0.55, 0.6, 0.45, 0.35, 0.72, 0.86, 0.5, 0.08);
+  let c = base[i.m]; let n = normalize(i.n); let l = normalize(u.sun.xyz); let v = normalize(u.eye.xyz - i.w);
+  let h = normalize(l + v); let r = rough[i.m];
+  let spec = pow(max(dot(n, h), 0.0), mix(200.0, 8.0, r)) * mix(0.9, 0.05, r);
+  let sky = mix(vec3f(0.12,0.11,0.10), vec3f(0.35,0.45,0.6), n.y * 0.5 + 0.5);
+  let ground_ao = clamp(i.w.y * 1.6 + 0.35, 0.35, 1.0);
+  var col = c * (max(dot(n, l), 0.0) * vec3f(1.0, 0.95, 0.85) * 2.2 + sky * ground_ao) + spec * vec3f(1.0, 0.95, 0.85);
+  let rim = pow(1.0 - max(dot(n, v), 0.0), 4.0) * 0.25; col += rim * vec3f(0.5,0.6,0.7);
+  col = col / (col + vec3f(0.8)) * 1.25;
+  return vec4f(pow(col, vec3f(1.0/2.2)), 1); }`;
+const mod = dev.createShaderModule({ code });
+const fmt = 'rgba8unorm';
+const pipe = dev.createRenderPipeline({ layout: 'auto',
+  vertex: { module: mod, entryPoint: 'vs', buffers: [{ arrayStride: 28, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32' }] }] },
+  fragment: { module: mod, entryPoint: 'fs', targets: [{ format: fmt }] },
+  primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
+  depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }, multisample: { count: 4 } });
+const bg = dev.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: ubuf } }] });
+const msaa = dev.createTexture({ size: [W, H], format: fmt, sampleCount: 4, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+const depth = dev.createTexture({ size: [W, H], format: 'depth24plus', sampleCount: 4, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+const target = dev.createTexture({ size: [W, H], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+const read = dev.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+const sub = (a, b) => a.map((x, i) => x - b[i]); const crs = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const nrm = (a) => { const l = Math.hypot(...a); return a.map((x) => x / l); }; const dt = (a, b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+function vp(eye, at, ortho) {
+  const f = nrm(sub(at, eye)); const s = nrm(crs(f, Math.abs(f[1]) > 0.99 ? [0,0,-1] : [0,1,0])); const up = crs(s, f);
+  const view = [s[0], up[0], -f[0], 0, s[1], up[1], -f[1], 0, s[2], up[2], -f[2], 0, -dt(s, eye), -dt(up, eye), dt(f, eye), 1];
+  const a = W / H, near = 0.1, far = 50; let P;
+  if (ortho) { const h = ortho, w = h * a; P = [1/w,0,0,0, 0,1/h,0,0, 0,0,-1/(far-near),0, 0,0,-near/(far-near),1]; }
+  else { const t = 1 / Math.tan(0.35); P = [t/a,0,0,0, 0,t,0,0, 0,0,far/(near-far),-1, 0,0,near*far/(near-far),0]; }
+  const M = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let x = 0; for (let k = 0; k < 4; k++) x += P[k*4+r] * view[c*4+k]; M[c*4+r] = x; }
+  return M;
+}
+window.render = async (eye, at, ortho, sun) => {
+  const u = new Float32Array(32); u.set(vp(eye, at, ortho), 0); u.set([...eye, 0], 16); u.set([...nrm(sun), 0], 20);
+  dev.queue.writeBuffer(ubuf, 0, u);
+  const e = dev.createCommandEncoder();
+  const p = e.beginRenderPass({ colorAttachments: [{ view: msaa.createView(), resolveTarget: target.createView(), loadOp: 'clear', storeOp: 'discard', clearValue: { r: 0.09, g: 0.11, b: 0.13, a: 1 } }],
+    depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'discard', depthClearValue: 1 } });
+  p.setPipeline(pipe); p.setBindGroup(0, bg); p.setVertexBuffer(0, vbuf); p.setIndexBuffer(ibuf, 'uint32'); p.drawIndexed(ib.length); p.end();
+  e.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: W * 4 }, [W, H]);
+  dev.queue.submit([e.finish()]); await read.mapAsync(GPUMapMode.READ);
+  const px = new Uint8ClampedArray(read.getMappedRange().slice(0)); read.unmap();
+  const c = document.getElementById('c'); c.width = W; c.height = H; c.getContext('2d').putImageData(new ImageData(px, W, H), 0, 0);
+};
+window.ready = true;
+</script></body>

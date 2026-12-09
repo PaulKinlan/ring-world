@@ -1,0 +1,15 @@
+const { chromium } = require('playwright');
+const http = require('http'); const fs = require('fs'); const path = require('path');
+const srv = http.createServer((q, r) => { const f = path.join('/tmp/rv', q.url === '/' ? 'index.html' : q.url); r.writeHead(200, { 'content-type': f.endsWith('.html') ? 'text/html' : 'application/json' }); r.end(fs.readFileSync(f)); }).listen(8765);
+(async () => {
+  const b = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] });
+  const pg = await b.newPage({ viewport: { width: 1280, height: 760 } });
+  pg.on('console', (m) => console.log('page:', m.text())); pg.on('pageerror', (e) => console.log('err:', e.message));
+  await pg.goto('http://localhost:8765/'); await pg.waitForFunction(() => window.ready, null, { timeout: 60000 });
+  const views = JSON.parse(process.argv[2]);
+  for (const [name, eye, at, ortho] of views) {
+    await pg.evaluate(([e, a, o]) => window.render(e, a, o, [0.6, 0.9, 0.5]), [eye, at, ortho]);
+    await pg.locator('#c').screenshot({ path: `/tmp/rv/${name}.png` });
+  }
+  await b.close(); srv.close();
+})();

@@ -1,0 +1,4 @@
+import { writeFileSync } from 'node:fs';
+import { buildFlycycle } from '/home/user/ring-world/tools/models/generate/flycycle.ts';
+const m = buildFlycycle();
+writeFileSync('/tmp/rv/mesh.json', JSON.stringify({ p: [...m.positions], n: [...m.normals], m: [...m.materialIds], i: [...m.indices] }));
