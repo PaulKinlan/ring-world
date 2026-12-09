@@ -47,12 +47,13 @@ describe('analytics-sql validation and escaping', () => {
     expect(() => resolveDataset('123bad')).toThrow();
   });
 
-  it('escapes quotes, backslashes, newlines, and rejects NUL bytes', () => {
+  it('escapes quotes, backslashes, newlines, and rejects NUL bytes and oversized filters', () => {
     expect(escapeSqlString("it's \\ ok\r\nnext")).toBe("'it\\'s \\\\ ok\\r\\nnext'");
     expect(escapeSqlString("a'; DROP TABLE arcward_obs; --")).toBe(
       "'a\\'; DROP TABLE arcward_obs; --'",
     );
     expect(() => escapeSqlString('bad\0value')).toThrow();
+    expect(() => escapeSqlString('x'.repeat(1025))).toThrow(AnalyticsSqlError);
   });
 
   it('builds exact and escaped LIKE prefix name clauses', () => {
@@ -317,6 +318,18 @@ describe('analytics-sql HTTP execution and response mapping', () => {
         slowFetch,
       ),
     ).rejects.toThrow(/timed out/i);
+  });
+
+  it('clamps oversized timeoutMs instead of overflowing 32-bit timers', async () => {
+    const immediateFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ data: [] }), { status: 200 });
+    await expect(
+      queryAnalyticsFrames(
+        { accountId: 'acct', apiToken: 'tok', timeoutMs: 1e15 },
+        { budget: 16.6, limit: 10 },
+        immediateFetch,
+      ),
+    ).resolves.toEqual([]);
   });
 
   it('guards nullish env/config/filter, rejects invalid SQL column identifiers, clamps >32-bit timeoutMs, and skips non-object rows', async () => {

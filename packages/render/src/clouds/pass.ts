@@ -231,7 +231,7 @@ fn sampleDensityWithWeather(
   return d * cu.layer.w * densityScale;
 }
 
-@compute @workgroup_size(8, 8, 1)
+@compute @workgroup_size(16, 4, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let qW = u32(cu.sizes.z);
   let qH = u32(cu.sizes.w);
@@ -407,7 +407,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if (heightM > baseM && heightM < topM) {
       // Weather map texels span 1.25 km; reuse the bilinear sample across consecutive steps within 300 m.
-      if (abs(t - lastWeatherT) >= 300.0) {
+      if (t - lastWeatherT >= 300.0) {
         let wUv = clamp(
           vec2<f32>(0.5) + (p.xy - cu.weather.xy) * cu.weather.z,
           vec2<f32>(0.0),
@@ -415,9 +415,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         );
         let weather = textureSampleLevel(weatherTex, clampSampler, wUv, 0.0);
         cachedCov = weather.x;
-        let typeScale = mix(1.0, mix(0.74, 1.0, weather.y), cu.weather.w);
-        cachedInvEffThick = 1.0 / max(thickness * typeScale, 1.0);
-        cachedDensityScale = weather.z;
+        if (cachedCov >= 0.01) {
+          let typeScale = mix(1.0, mix(0.74, 1.0, weather.y), cu.weather.w);
+          cachedInvEffThick = 1.0 / max(thickness * typeScale, 1.0);
+          cachedDensityScale = weather.z;
+        }
         lastWeatherT = t;
       }
       cov = cachedCov;
@@ -607,12 +609,17 @@ ${CLOUD_PASS_UNIFORMS_WGSL}
 
 var<workgroup> wgTiles: array<atomic<u32>, 16>;
 
-fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> vec4<f32> {
+struct ReprojOut {
+  col: vec4<f32>,
+  pureSky: bool,
+};
+
+fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOut {
   if (coord.y >= activeQRows) {
     let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     textureStore(outColor, coord, c);
     textureStore(outDepth, coord, vec4<f32>(0.0, 0.0, 0.0, 0.0));
-    return c;
+    return ReprojOut(c, false);
   }
   let rawC = textureLoad(rawColorTex, coord, 0);
   let rawD = textureLoad(rawDepthTex, coord, 0);
@@ -620,14 +627,15 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> vec4<f32
     let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     textureStore(outColor, coord, c);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 0.0, 0.0));
-    return c;
+    return ReprojOut(c, false);
   }
+  let pureSky = rawD.w >= CLOUD_MAX_DISTANCE_M * 0.001 - 0.05;
 
   let maxFrames = max(cu.temporal.x, 1.0);
   if (cu.temporal.y > 0.5 || maxFrames <= 1.0) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return rawC;
+    return ReprojOut(rawC, pureSky);
   }
 
   let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) * cu.invSizes.zw;
@@ -636,14 +644,14 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> vec4<f32
   if (abs(clip1.w) <= 1e-6) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return rawC;
+    return ReprojOut(rawC, pureSky);
   }
   let rawDir = clip1.xyz / clip1.w;
   let dirLen2 = dot(rawDir, rawDir);
   if (dirLen2 <= 1e-12) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return rawC;
+    return ReprojOut(rawC, pureSky);
   }
   let dir = rawDir * inverseSqrt(max(dirLen2, 1e-12));
   let reprojM = rawD.y * 1000.0;
@@ -657,7 +665,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> vec4<f32
   if (prevClip.w <= 0.0) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return rawC;
+    return ReprojOut(rawC, pureSky);
   }
   let prevUv = vec2<f32>(
     (prevClip.x / prevClip.w) * 0.5 + 0.5,
@@ -666,7 +674,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> vec4<f32
   if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return rawC;
+    return ReprojOut(rawC, pureSky);
   }
 
   // Depth-validated 2x2 fetch from history prevents occluded pixels bleeding across edges.
@@ -723,7 +731,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> vec4<f32
   if (!hasHist) {
     textureStore(outColor, coord, rawC);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
-    return rawC;
+    return ReprojOut(rawC, pureSky);
   }
 
   let accum = min(prevAccum + 1.0, maxFrames);
@@ -732,7 +740,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> vec4<f32
     let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     textureStore(outColor, coord, c);
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
-    return c;
+    return ReprojOut(c, pureSky);
   }
 
   // Depth-aware 5-tap cross variance clamp (reusing rawC at center) removes drifting-weather trails
@@ -764,7 +772,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> vec4<f32
   let outC = vec4<f32>(max(blended.rgb, vec3<f32>(0.0)), clamp(blended.a, 0.0, 1.0));
   textureStore(outColor, coord, outC);
   textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
-  return outC;
+  return ReprojOut(outC, pureSky);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -803,8 +811,11 @@ fn main(
   let maxTileY = min(tilesY, scissorTilesY) - 1;
 
   if (coord.x < qW && coord.y < qH) {
-    let outC = reprojPixel(coord, qW, qH, activeQRows);
-    if (sparseEnabled && (outC.a < 0.9995 || (outC.r + outC.g + outC.b) > 0.0005)) {
+    let res = reprojPixel(coord, qW, qH, activeQRows);
+    let outC = res.col;
+    let isCloudy = outC.a < 0.9995 || (outC.r + outC.g + outC.b) > 0.0005;
+    let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);
+    if (sparseEnabled && tileMask != 0u) {
       let px0 = max(0, i32(floor((f32(coord.x) - 0.55) * scaleX)));
       let px1 = min(fullW - 1, i32(floor((f32(coord.x) + 1.55) * scaleX)));
       let py0 = max(0, i32(floor((f32(coord.y) - 0.55) * scaleY)));
@@ -819,7 +830,7 @@ fn main(
           for (var tx = tx0; tx <= tx1; tx = tx + 1) {
             let dx = tx - wgTx0;
             if (tx >= 0 && tx < tilesX && dx >= 0 && dx < 4) {
-              atomicStore(&wgTiles[dy * 4 + dx], 1u);
+              atomicOr(&wgTiles[dy * 4 + dx], tileMask);
             }
           }
         }
@@ -828,16 +839,20 @@ fn main(
   }
 
   workgroupBarrier();
-  if (sparseEnabled && lidx < 16u && atomicLoad(&wgTiles[lidx]) != 0u) {
-    let dx = i32(lidx & 3u);
-    let dy = i32(lidx >> 2u);
-    let tx = wgTx0 + dx;
-    let ty = wgTy0 + dy;
-    if (tx >= 0 && tx < tilesX && ty >= 0 && ty <= maxTileY) {
-      let tIdx = u32(ty * tilesX + tx);
-      if (atomicExchange(&tileFlags[tIdx], 1u) == 0u) {
-        let slot = atomicAdd(&drawArgs[1], 1u);
-        tileCoords[slot] = (u32(tx) & 0xFFFFu) | ((u32(ty) & 0xFFFFu) << 16u);
+  if (sparseEnabled && lidx < 16u) {
+    let mask = atomicLoad(&wgTiles[lidx]);
+    if (mask != 0u) {
+      let dx = i32(lidx & 3u);
+      let dy = i32(lidx >> 2u);
+      let tx = wgTx0 + dx;
+      let ty = wgTy0 + dy;
+      if (tx >= 0 && tx < tilesX && ty >= 0 && ty <= maxTileY) {
+        let tIdx = u32(ty * tilesX + tx);
+        let prev = atomicOr(&tileFlags[tIdx], mask);
+        if ((mask & 1u) != 0u && (prev & 1u) == 0u) {
+          let slot = atomicAdd(&drawArgs[1], 1u);
+          tileCoords[slot] = (u32(tx) & 0xFFFFu) | ((u32(ty) & 0xFFFFu) << 16u);
+        }
       }
     }
   }
@@ -856,10 +871,12 @@ ${CLOUD_PASS_UNIFORMS_WGSL}
 @group(0) @binding(4) var cloudDepthTex: texture_2d<f32>;
 @group(0) @binding(5) var shadowMapTex: texture_2d<f32>;
 @group(0) @binding(6) var clampSampler: sampler;
+@group(0) @binding(7) var<storage, read> tileFlags: array<u32>;
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) clip1: vec4<f32>,
+  @location(1) @interpolate(flat) isMixed: u32,
 };
 
 @vertex
@@ -868,12 +885,18 @@ fn vs(@builtin(vertex_index) vid: u32, @location(0) tilePacked: u32) -> VOut {
   // horizon-clipped strip fallback when shadowOverlay or custom cloudScale disables tile culling.
   var x: f32;
   var y: f32;
+  var isMixed: u32 = 1u;
   if (tilePacked == 0xFFFFFFFFu) {
     x = select(-1.0, 1.0, (vid & 1u) != 0u);
     y = select(1.0, cu.hifi.y, (vid & 2u) != 0u);
   } else {
-    let tx = f32(tilePacked & 0xFFFFu);
-    let ty = f32(tilePacked >> 16u);
+    let txU = tilePacked & 0xFFFFu;
+    let tyU = tilePacked >> 16u;
+    let tilesX = (u32(cu.sizes.x) + 31u) >> 5u;
+    let tIdx = tyU * tilesX + txU;
+    isMixed = select(1u, (tileFlags[tIdx] >> 1u) & 1u, tIdx < arrayLength(&tileFlags));
+    let tx = f32(txU);
+    let ty = f32(tyU);
     let px0 = tx * 32.0;
     let px1 = min((tx + 1.0) * 32.0, cu.sizes.x);
     let py0 = ty * 32.0;
@@ -886,6 +909,7 @@ fn vs(@builtin(vertex_index) vid: u32, @location(0) tilePacked: u32) -> VOut {
   var out: VOut;
   out.pos = vec4<f32>(x, y, 0.0, 1.0);
   out.clip1 = frame.invViewProj * vec4<f32>(x + frame.jitter.x, y + frame.jitter.y, 1.0, 1.0);
+  out.isMixed = isMixed;
   return out;
 }
 
@@ -926,7 +950,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthMax);
   let depth = textureLoad(depthTex, depthPx, 0);
   if (depth <= 0.0) {
-    // Single hardware bilinear depth check reuses lin already in register on interior sky (~98%).
+    if (in.isMixed == 0u) {
+      return vec4<f32>(max(lin.rgb, vec3<f32>(0.0)), clamp(lin.a, 0.0, 1.0));
+    }
+    // Single hardware bilinear depth check reuses lin already in register on boundary/mixed tiles.
     let bd = textureSampleLevel(cloudDepthTex, clampSampler, uv, 0.0);
     if (bd.z <= 0.001) {
       return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -1335,6 +1362,7 @@ export class CloudsPass implements FrameHookPass {
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d' } },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d' } },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 7, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
 
@@ -1809,6 +1837,7 @@ export class CloudsPass implements FrameHookPass {
           { binding: 4, resource: hd[readIdx] },
           { binding: 5, resource: shadowView },
           { binding: 6, resource: noise.clampSampler },
+          { binding: 7, resource: { buffer: tileFlagsBuf } },
         ],
       });
     this.#compBgs = [makeCompBg(0), makeCompBg(1)];
@@ -2352,6 +2381,7 @@ export class CloudsPass implements FrameHookPass {
 
     const wgX = Math.ceil(this.#qW / 8);
     const wgY = Math.ceil(this.#qH / 8);
+    const marchWgX = Math.ceil(this.#qW / 16);
     const activeQRows =
       scissorH <= 0
         ? 0
@@ -2360,7 +2390,7 @@ export class CloudsPass implements FrameHookPass {
           : Math.min(this.#qH, Math.ceil((scissorH * this.#qH) / this.#fullH) + 2);
     // Keep march one extra row deeper than WGSL activeQRows so f32 vs f64 ceil() rounding never exposes an unmarched row.
     const marchRows = activeQRows === 0 ? 0 : Math.min(this.#qH, activeQRows + 1);
-    const marchWgY = marchRows === 0 ? 0 : Math.min(wgY, Math.ceil(marchRows / 8));
+    const marchWgY = marchRows === 0 ? 0 : Math.ceil(marchRows / 4);
 
     // 4. Quarter-resolution volumetric march.
     if (marchWgY > 0) {
@@ -2369,7 +2399,7 @@ export class CloudsPass implements FrameHookPass {
         marchPass.setPipeline(marchPipes[level]);
         marchPass.setBindGroup(0, this.#marchBg as GPUBindGroup);
         marchPass.setBindGroup(1, atmoBg);
-        marchPass.dispatchWorkgroups(wgX, marchWgY, 1);
+        marchPass.dispatchWorkgroups(marchWgX, marchWgY, 1);
       } finally {
         marchPass.end();
       }

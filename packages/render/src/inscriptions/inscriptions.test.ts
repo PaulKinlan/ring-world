@@ -469,6 +469,11 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
         ...((capturedDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
       ][0];
       expect(att?.view).toBeUndefined();
+      const dsAtt = (capturedDesc as GPURenderPassDescriptor | null)?.depthStencilAttachment;
+      expect(dsAtt?.depthReadOnly).toBe(true);
+      expect(dsAtt?.view).toBeUndefined();
+      expect(INSCRIPTIONS_SHADER_WGSL).toContain('CUBE_CORNERS');
+      expect(INSCRIPTIONS_SHADER_WGSL).toContain('slot * 43u');
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();

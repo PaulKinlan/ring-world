@@ -72,7 +72,40 @@ describe('ui-gear types & helpers', () => {
     expect(isLightRelayRepaired(0b1010, 0)).toBe(false);
     expect(isLightRelayRepaired(0b1010, 1)).toBe(true);
     expect(isLightRelayRepaired(0b1010, 3)).toBe(true);
+    expect(isLightRelayRepaired(Number.NaN, 0)).toBe(false);
+    expect(isLightRelayRepaired(0b1111, Number.NaN)).toBe(false);
     expect(nextUnrepairedRelayIndex(0b0011, 4)).toBe(2);
     expect(nextUnrepairedRelayIndex(0b1111, 4)).toBe(-1);
+    expect(nextUnrepairedRelayIndex(0, Number.NaN)).toBe(0);
+  });
+
+  it('rejects arrays, prototype keys, NaN/Infinity, and -0 in gear payloads', () => {
+    const arrNorm = normalizeGearHudDetail([]);
+    expect(arrNorm.active).toBe(false);
+    expect(arrNorm.activeLens).toBe('standard');
+    expect(arrNorm.beacons).toEqual([]);
+
+    const weird = normalizeGearHudDetail({
+      active: true,
+      activeLens: '__proto__',
+      unlockedLensIds: ['constructor', 'toString'],
+      equippedSuit: 'toString',
+      unlockedSuitTiers: ['__proto__'],
+      warmthProtection: -0,
+      climbGripFactor: Number.NaN,
+      surveyRangeFactor: Number.POSITIVE_INFINITY,
+      repairedLightMask: Number.NaN,
+      beacons: [[], { id: 'b1', label: 'Camp', radiusM: -0, deployedAtTimeS: Number.NaN }],
+    });
+    expect(weird.activeLens).toBe('standard');
+    expect(weird.equippedSuit).toBe('none');
+    expect(Object.is(weird.warmthProtection, 0)).toBe(true);
+    expect(weird.climbGripFactor).toBe(1.0);
+    expect(weird.surveyRangeFactor).toBe(1.0);
+    expect(weird.repairedLightMask).toBe(0);
+    expect(weird.beacons).toHaveLength(1);
+    expect(weird.beacons[0]?.radiusM).toBe(1);
+    expect(weird.beacons[0]?.deployedAtTimeS).toBe(0);
+    expect(formatGearPillLabel(weird)).toBe('Gear · Jacket · 1/16');
   });
 });

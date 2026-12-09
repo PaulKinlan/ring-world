@@ -1,3 +1,4 @@
+import { waterLookFor } from '@arcward/content';
 import type { RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { createWaterPass, WATER_SHADER_WGSL, type WaterFrameContext } from './pass.ts';
@@ -1333,6 +1334,119 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       expect(() => pass.destroy()).not.toThrow();
       expect(destroyAttempts).toBeGreaterThanOrEqual(10);
       expect(pass.stats.residentTiles).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('specializes water.lit and water.prepass pipelines cleanly and caches variants across frames', async () => {
+    expect(WATER_SHADER_WGSL).toContain('override W_IS_HERO: bool = true;');
+    expect(WATER_SHADER_WGSL).toContain('override W_HAS_EMISSIVE: bool = true;');
+    expect(WATER_SHADER_WGSL).toContain('override W_HAS_SCENE_COPY: bool = true;');
+    expect(WATER_SHADER_WGSL).toContain('override W_HAS_REFL: bool = true;');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 8 });
+    try {
+      const syncDescs: GPURenderPipelineDescriptor[] = [];
+      const syncPipelines: Array<{ tag: string }> = [];
+      const syncDevice = {
+        limits: { maxTextureArrayLayers: 16 },
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => {
+          syncDescs.push(desc);
+          const pipe = { tag: `${desc.label}:${syncDescs.length}` };
+          syncPipelines.push(pipe);
+          return pipe as unknown as GPURenderPipeline;
+        }),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ initialQuality: 'low', cacheCapacity: 4 });
+      await pass.init(syncDevice, ring);
+      expect(syncDescs.length).toBe(3);
+      expect(syncDescs[0]?.vertex.constants).toEqual({ W_IS_HERO: 0 });
+      expect(syncDescs[0]?.fragment?.constants).toEqual({
+        W_IS_HERO: 0,
+        W_HAS_EMISSIVE: 0,
+        W_HAS_SCENE_COPY: 0,
+        W_HAS_REFL: 0,
+      });
+      expect(syncDescs[1]?.vertex.constants).toEqual({ W_IS_HERO: 1 });
+
+      pass.setUnderwaterDepth(0);
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'river-bend'),
+      );
+      const usedPipelines: unknown[] = [];
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: (p: unknown) => usedPipelines.push(p),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+      const baseCtx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'low' as const,
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: 12 },
+        view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0, fovRad: 1.0 },
+      } as unknown as WaterFrameContext;
+
+      // Initial low-quality frame hits cached init pipeline with zero extra compilations.
+      pass.encode(baseCtx);
+      expect(syncDescs.length).toBe(3);
+
+      // Switching to high + sceneCopy + reflection + emissive compiles once and caches on repeat.
+      const baseLook = waterLookFor('default');
+      pass.setLook({ ...baseLook, emissiveRGB: [0.04, 0.16, 0.06] });
+      const heroCtx = {
+        ...baseCtx,
+        quality: 'high' as const,
+        sceneCopyView: { id: 'sc' } as unknown as GPUTextureView,
+        reflectionView: { id: 'rf' } as unknown as GPUTextureView,
+      } as unknown as WaterFrameContext;
+      pass.encode(heroCtx);
+      expect(syncDescs.length).toBe(4);
+      expect(syncDescs[3]?.fragment?.constants).toEqual({
+        W_IS_HERO: 1,
+        W_HAS_EMISSIVE: 1,
+        W_HAS_SCENE_COPY: 1,
+        W_HAS_REFL: 1,
+      });
+      pass.encode(heroCtx);
+      expect(syncDescs.length).toBe(4);
+      expect(usedPipelines.at(-1)).toBe(syncPipelines[3]);
+      expect(usedPipelines.at(-1)).toBe(usedPipelines.at(-2));
+
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

@@ -46,18 +46,35 @@ export class TerrainSurfacesPass implements RenderPass {
   setRing(_ring: RingSpec): void {}
 
   encode(ctx: FrameContext): void {
-    if (this.#destroyed) return;
+    if (this.#destroyed || !ctx) return;
     const target = findTerrainSurfaceTarget((ctx as HifiFrameContext).passes);
     if (target === this.#bound) return;
-    this.#bound?.setSurfacesEnabled(false);
-    this.#bound = target;
-    target?.setSurfacesEnabled(true);
+    const prev = this.#bound;
+    this.#bound = null;
+    if (prev) {
+      try {
+        prev.setSurfacesEnabled(false);
+      } catch {
+        // Ignore teardown errors from a superseded terrain pass.
+      }
+    }
+    if (target) {
+      target.setSurfacesEnabled(true);
+      this.#bound = target;
+    }
   }
 
   destroy(): void {
     this.#destroyed = true;
-    this.#bound?.setSurfacesEnabled(false);
+    const prev = this.#bound;
     this.#bound = null;
+    if (prev) {
+      try {
+        prev.setSurfacesEnabled(false);
+      } catch {
+        // Ignore teardown errors during pass destruction.
+      }
+    }
   }
 }
 

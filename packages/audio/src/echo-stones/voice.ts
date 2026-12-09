@@ -36,6 +36,7 @@ import {
   sanitizeEchoSeed,
   sanitizeEchoStoneParams,
 } from './types.ts';
+import { ECHO_STONES_WASM_MAX_FRAMES, getEchoStonesWasmKernel } from './wasm/index.ts';
 
 interface TimbreProfile {
   readonly baseHz: number;
@@ -238,6 +239,8 @@ export class EchoStoneVoice {
   readonly #noteStartSamples = new Int32Array(4);
   readonly #noteEndSamples = new Int32Array(4);
   readonly #noteVowel = new Float64Array(4);
+  readonly #noteF1Coeff = new Float64Array(12);
+  readonly #noteF2Coeff = new Float64Array(12);
 
   readonly #humSmoothAlpha: number;
   readonly #totalPlaySamples: number;
@@ -347,6 +350,22 @@ export class EchoStoneVoice {
       cursor =
         i === 3 ? this.#totalPlaySamples : Math.min(this.#totalPlaySamples, cursor + durSamples);
       this.#noteEndSamples[i] = cursor;
+    }
+
+    // Precompute all 4 note formant coefficients once on trigger (patina is fixed per trigger).
+    for (let i = 0; i < 4; i++) {
+      const vScale = this.#noteVowel[i] ?? 1;
+      const f1 = tProfile.f1Hz * vScale * formantJitter;
+      const f2 = tProfile.f2Hz * vScale * formantJitter * (1 - 0.16 * safePatina);
+      this.#formant1.set(f1, tProfile.q1, sr);
+      this.#formant2.set(f2, tProfile.q2, sr);
+      const off = i * 3;
+      this.#noteF1Coeff[off] = this.#formant1.a1;
+      this.#noteF1Coeff[off + 1] = this.#formant1.a2;
+      this.#noteF1Coeff[off + 2] = this.#formant1.a3;
+      this.#noteF2Coeff[off] = this.#formant2.a1;
+      this.#noteF2Coeff[off + 1] = this.#formant2.a2;
+      this.#noteF2Coeff[off + 2] = this.#formant2.a3;
     }
 
     // Reset cadence oscillators and resonators so repeated identical triggers are bit-identical.
@@ -570,6 +589,163 @@ export class EchoStoneVoice {
     const f2 = this.#formant2;
     const lp = this.#patinaLp;
     const rng = this.#rng;
+
+    const kernel = getEchoStonesWasmKernel();
+    if (kernel) {
+      const S = kernel.stateF64;
+      const I = kernel.stateI32;
+
+      // Sync precomputed cadence schedule and filter coefficients when playing (or on boundary).
+      if (this.#playing) {
+        if (patina !== this.#configuredPatina) {
+          this.#configureFilters(
+            this.#activeTimbreId,
+            noteVowel[Math.max(0, this.#configuredNoteIndex)] ?? 1,
+            patina,
+          );
+          this.#configuredPatina = patina;
+        }
+        S[0] = noteFreq[0] ?? 0;
+        S[1] = noteFreq[1] ?? 0;
+        S[2] = noteFreq[2] ?? 0;
+        S[3] = noteFreq[3] ?? 0;
+        for (let k = 0; k < 4; k++) {
+          const srcOff = k * 3;
+          const dstOff = 4 + k * 6;
+          S[dstOff] = this.#noteF1Coeff[srcOff] ?? 0;
+          S[dstOff + 1] = this.#noteF1Coeff[srcOff + 1] ?? 0;
+          S[dstOff + 2] = this.#noteF1Coeff[srcOff + 2] ?? 0;
+          S[dstOff + 3] = this.#noteF2Coeff[srcOff] ?? 0;
+          S[dstOff + 4] = this.#noteF2Coeff[srcOff + 1] ?? 0;
+          S[dstOff + 5] = this.#noteF2Coeff[srcOff + 2] ?? 0;
+        }
+        S[28] = lp.a1;
+        S[29] = lp.a2;
+        S[30] = lp.a3;
+        I[0] = noteStart[0] ?? 0;
+        I[1] = noteStart[1] ?? 0;
+        I[2] = noteStart[2] ?? 0;
+        I[3] = noteStart[3] ?? 0;
+        I[4] = noteEnd[0] ?? 0;
+        I[5] = noteEnd[1] ?? 0;
+        I[6] = noteEnd[2] ?? 0;
+        I[7] = noteEnd[3] ?? 0;
+      }
+
+      S[31] = f1.ic1;
+      S[32] = f1.ic2;
+      S[33] = f2.ic1;
+      S[34] = f2.ic2;
+      S[35] = lp.ic1;
+      S[36] = lp.ic2;
+      S[37] = this.#p0;
+      S[38] = this.#p1;
+      S[39] = this.#p2;
+      S[40] = this.#p3;
+      S[41] = this.#pShimmer;
+      S[42] = this.#warmthLfoPhase;
+      S[43] = humP1;
+      S[44] = humP2;
+      S[45] = humLfo;
+      S[46] = humG;
+      S[47] = 0;
+
+      S[48] = humTarget;
+      S[49] = humAlpha;
+      S[50] = humInc1;
+      S[51] = humInc2;
+      S[52] = humLfoInc;
+      S[53] = panL;
+      S[54] = panR;
+      S[55] = nyquistSafe;
+      S[56] = twoPiOverSr;
+      S[57] = cadSpatialGain;
+      S[58] = upperSoften;
+      S[59] = breathGain;
+      S[60] = shimmerGain;
+      S[61] = attackSamples;
+      S[62] = releaseSamples;
+      S[63] = warmthLfoInc;
+      S[64] = warmthDepth;
+
+      S[65] = tProfile.r1;
+      S[66] = tProfile.r2;
+      S[67] = tProfile.r3;
+      S[68] = tProfile.w0;
+      S[69] = tProfile.w1;
+      S[70] = tProfile.w2;
+      S[71] = tProfile.w3;
+      S[72] = tProfile.bodyMix;
+      S[73] = tProfile.formantMix;
+
+      I[8] = rng.rng | 0;
+      I[9] = this.#playing ? 1 : 0;
+      I[10] = this.#stopping ? 1 : 0;
+      I[11] = this.#playSample | 0;
+      I[12] = this.#totalPlaySamples | 0;
+      I[13] = this.#stopFadeTotal | 0;
+      I[14] = this.#stopFadeRemaining | 0;
+      I[15] = this.#configuredNoteIndex | 0;
+
+      const flags = (hasRight ? 1 : 0) | (mono ? 2 : 0);
+      let offset = 0;
+      let peakHum = 0;
+      while (offset < count) {
+        const chunk = Math.min(count - offset, ECHO_STONES_WASM_MAX_FRAMES);
+        kernel.renderBlock(chunk, flags);
+        kernel.copyOutputs(left, right, offset, chunk, mono);
+        const cHum = S[47] ?? 0;
+        if (cHum > peakHum) peakHum = cHum;
+        offset += chunk;
+      }
+
+      f1.ic1 = S[31] ?? 0;
+      f1.ic2 = S[32] ?? 0;
+      f2.ic1 = S[33] ?? 0;
+      f2.ic2 = S[34] ?? 0;
+      lp.ic1 = S[35] ?? 0;
+      lp.ic2 = S[36] ?? 0;
+      this.#p0 = S[37] ?? 0;
+      this.#p1 = S[38] ?? 0;
+      this.#p2 = S[39] ?? 0;
+      this.#p3 = S[40] ?? 0;
+      this.#pShimmer = S[41] ?? 0;
+      this.#warmthLfoPhase = S[42] ?? 0;
+      this.#humPhase1 = S[43] ?? 0;
+      this.#humPhase2 = S[44] ?? 0;
+      this.#humLfoPhase = S[45] ?? 0;
+      this.#humGain = S[46] ?? 0;
+
+      rng.rng = (I[8] ?? 1) >>> 0 || 1;
+      const stillPlaying = (I[9] ?? 0) !== 0;
+      const nextNote = I[15] ?? -1;
+      if (stillPlaying) {
+        this.#playing = true;
+        this.#stopping = (I[10] ?? 0) !== 0;
+        this.#playSample = I[11] ?? 0;
+        this.#stopFadeRemaining = I[14] ?? 0;
+        if (nextNote !== this.#configuredNoteIndex && nextNote >= 0 && nextNote < 4) {
+          const cOff = nextNote * 3;
+          f1.a1 = this.#noteF1Coeff[cOff] ?? f1.a1;
+          f1.a2 = this.#noteF1Coeff[cOff + 1] ?? f1.a2;
+          f1.a3 = this.#noteF1Coeff[cOff + 2] ?? f1.a3;
+          f2.a1 = this.#noteF2Coeff[cOff] ?? f2.a1;
+          f2.a2 = this.#noteF2Coeff[cOff + 1] ?? f2.a2;
+          f2.a3 = this.#noteF2Coeff[cOff + 2] ?? f2.a3;
+          this.#configuredNoteIndex = nextNote;
+        }
+        this.#activeProgress = clamp01(this.#playSample / this.#totalPlaySamples);
+      } else {
+        this.#playing = false;
+        this.#stopping = false;
+        this.#playSample = 0;
+        this.#stopFadeRemaining = 0;
+        this.#activeProgress = 0;
+      }
+      this.#humLevel = peakHum;
+      this.frames += count;
+      return this.#writeFrame(direction, outFrame);
+    }
 
     let p0 = this.#p0;
     let p1 = this.#p1;

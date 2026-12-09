@@ -61,8 +61,18 @@ export function evaluateEarnedMoment(
   tracker: EarnedMomentTracker,
   sample: EarnedMomentSample,
 ): 'dawn' | 'arch-reveal' | null {
-  if (!tracker || !sample) return null;
-  const now = Number.isFinite(sample.nowMs) ? sample.nowMs : tracker.lastSampleMs;
+  if (
+    !tracker ||
+    typeof tracker !== 'object' ||
+    Array.isArray(tracker) ||
+    !sample ||
+    typeof sample !== 'object' ||
+    Array.isArray(sample)
+  ) {
+    return null;
+  }
+  const rawNow = Number.isFinite(sample.nowMs) ? sample.nowMs : tracker.lastSampleMs;
+  const now = rawNow === 0 ? 0 : rawNow;
   const dtMs =
     tracker.hasLastSample && now > tracker.lastSampleMs
       ? Math.min(now - tracker.lastSampleMs, 5_000)
@@ -114,8 +124,8 @@ export function evaluateEarnedMoment(
  * do not stack overlapping harmonic blooms.
  */
 export function claimDiscoveryMoment(tracker: EarnedMomentTracker, nowMs: number): boolean {
-  if (!tracker) return false;
-  const now = Number.isFinite(nowMs) ? nowMs : 0;
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker)) return false;
+  const now = Number.isFinite(nowMs) ? (nowMs === 0 ? 0 : nowMs) : 0;
   if (Number.isFinite(tracker.lastDiscoveryMs) && now < tracker.lastDiscoveryMs) {
     tracker.lastDiscoveryMs = now - DISCOVERY_COOLDOWN_MS;
   }

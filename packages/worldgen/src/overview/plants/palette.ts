@@ -80,6 +80,12 @@ export function buildOverviewPlantPalette(
   grid: Pick<EcologyGrid, 'ringKey' | 'foodWeb'>,
   opts?: Readonly<OverviewPlantPaletteOptions>,
 ): OverviewPlantPalette {
+  if (!tree?.biosphere || !Array.isArray(tree.species)) {
+    throw new RangeError('buildOverviewPlantPalette: tree must be a valid TreeOfLife');
+  }
+  if (!grid?.foodWeb || !Array.isArray(grid.foodWeb.species)) {
+    throw new RangeError('buildOverviewPlantPalette: grid must have a valid foodWeb');
+  }
   if (tree.biosphere.ringKey !== grid.ringKey) {
     throw new Error(
       `buildOverviewPlantPalette: ringKey mismatch (tree=${tree.biosphere.ringKey}, grid=${grid.ringKey})`,
@@ -132,16 +138,17 @@ export function buildOverviewPlantPalette(
     mask[i] = 1;
     const plant = sp.plant;
     if (plant !== undefined) {
-      const leaf0 = plant.leafColours[0];
-      const leaf1 = plant.leafColours[1];
-      let cr = (finiteOrZero(leaf0[0]) + finiteOrZero(leaf1[0])) * INV_2;
-      let cg = (finiteOrZero(leaf0[1]) + finiteOrZero(leaf1[1])) * INV_2;
-      let cb = (finiteOrZero(leaf0[2]) + finiteOrZero(leaf1[2])) * INV_2;
+      const leaf0 = plant.leafColours?.[0];
+      const leaf1 = plant.leafColours?.[1];
+      let cr = (finiteOrZero(leaf0?.[0] ?? 0) + finiteOrZero(leaf1?.[0] ?? 0)) * INV_2;
+      let cg = (finiteOrZero(leaf0?.[1] ?? 0) + finiteOrZero(leaf1?.[1] ?? 0)) * INV_2;
+      let cb = (finiteOrZero(leaf0?.[2] ?? 0) + finiteOrZero(leaf1?.[2] ?? 0)) * INV_2;
       if (plant.kind === 'tree') {
         isTree[i] = 1;
-        cr = lerp(cr, finiteOrZero(plant.barkColour[0]), barkWeight);
-        cg = lerp(cg, finiteOrZero(plant.barkColour[1]), barkWeight);
-        cb = lerp(cb, finiteOrZero(plant.barkColour[2]), barkWeight);
+        const bark = plant.barkColour;
+        cr = lerp(cr, finiteOrZero(bark?.[0] ?? 0), barkWeight);
+        cg = lerp(cg, finiteOrZero(bark?.[1] ?? 0), barkWeight);
+        cb = lerp(cb, finiteOrZero(bark?.[2] ?? 0), barkWeight);
         canopyGain[i] = treeCanopyGain;
       } else {
         canopyGain[i] = groundcoverCanopyGain;
@@ -150,9 +157,10 @@ export function buildOverviewPlantPalette(
       g[i] = clampUnitChannel(cg);
       b[i] = clampUnitChannel(cb);
     } else {
-      r[i] = clampUnitChannel(sp.baseColour[0]);
-      g[i] = clampUnitChannel(sp.baseColour[1]);
-      b[i] = clampUnitChannel(sp.baseColour[2]);
+      const baseCol = sp.baseColour;
+      r[i] = clampUnitChannel(baseCol?.[0] ?? 0);
+      g[i] = clampUnitChannel(baseCol?.[1] ?? 0);
+      b[i] = clampUnitChannel(baseCol?.[2] ?? 0);
       canopyGain[i] = groundcoverCanopyGain;
     }
   }

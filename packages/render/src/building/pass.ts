@@ -376,14 +376,17 @@ export class BuildingPass implements RenderPass {
       visible * BUILDING_INSTANCE_FLOATS * 4,
     );
 
-    const fadeStart = this.#drawDistanceM * 0.88;
+    // `#paramsData` is a Float32Array: compare against f32-rounded values, or a draw distance
+    // like 240 m (fadeStart 211.2 m, not exact in f32) would miss the cache every frame.
+    const drawDist = Math.fround(this.#drawDistanceM);
+    const fadeStart = Math.fround(this.#drawDistanceM * 0.88);
     const motionScale = this.#reducedMotion ? 0 : 1;
     if (
-      this.#paramsData[0] !== this.#drawDistanceM ||
+      this.#paramsData[0] !== drawDist ||
       this.#paramsData[1] !== fadeStart ||
       this.#paramsData[2] !== motionScale
     ) {
-      this.#paramsData[0] = this.#drawDistanceM;
+      this.#paramsData[0] = drawDist;
       this.#paramsData[1] = fadeStart;
       this.#paramsData[2] = motionScale;
       this.#paramsData[3] = 0;

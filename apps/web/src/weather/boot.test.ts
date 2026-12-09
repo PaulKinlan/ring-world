@@ -4,12 +4,18 @@ import type {
   WeatherAudioHandle,
   WeatherParams,
 } from '@arcward/audio';
+import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import { attachWeatherHud, shouldIgnoreWeatherHotkey, WEATHER_HUD_EVENT } from './boot.ts';
+import {
+  attachWeatherRenderBridge,
+  WEATHER_PORT_FLAG,
+  type WeatherRenderSample,
+} from './render-bridge.ts';
 
 function makeFakeApp(initialName = 'amber-arc') {
   let spec = ringSpecFromName(initialName).spec;
@@ -305,5 +311,69 @@ describe('weather/boot (#1369)', () => {
 
     ctrl.stop();
     expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('streams live WeatherSample snapshots over renderPort into WeatherPass.setWeatherSample, clears on ring swap & stop()', async () => {
+    const { app, setTimeS, swapRing } = makeFakeApp('verdant-halo');
+    const scope = new EventTarget();
+    const hooks = attachWeatherRenderBridge(scope as unknown as WorkerScope, {});
+
+    const received: Array<WeatherRenderSample | null> = [];
+    const pass: RenderPass & { setWeatherSample(sample: WeatherRenderSample | null): void } = {
+      name: 'weather',
+      order: 330,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setWeatherSample(sample) {
+        received.push(sample);
+      },
+    };
+    if (!app.spec) throw new Error('expected spec');
+    hooks.onPasses?.([pass], app.spec);
+    expect(received).toEqual([null]);
+
+    const channel = new MessageChannel();
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { [WEATHER_PORT_FLAG]: true, port: channel.port2 },
+      }),
+    );
+
+    const ctrl = attachWeatherHud(app, {
+      intervalMs: 0,
+      enableAudio: false,
+      renderPort: channel.port1,
+    });
+    const flush = () => new Promise((r) => setTimeout(r, 15));
+    await flush();
+    const s1 = ctrl.sampleNow();
+    await flush();
+    expect(received.at(-1)).toMatchObject({
+      precipKind: s1?.precipKind,
+      airDensity: s1?.airDensity,
+    });
+
+    setTimeS(2400);
+    const snap2 = ctrl.sampleNow();
+    await flush();
+    expect(received.at(-1)?.precipRate).toBeCloseTo(snap2?.precipRate ?? 0, 5);
+    expect(received.at(-1)?.tempC).toBeCloseTo(snap2?.tempC ?? 0, 5);
+
+    swapRing('lapis-reef');
+    if (app.spec) hooks.onRing?.(app.spec);
+    await flush();
+    const s3 = ctrl.sampleNow();
+    await flush();
+    expect(received.at(-1)).toMatchObject({
+      precipKind: s3?.precipKind,
+      airDensity: s3?.airDensity,
+    });
+
+    ctrl.stop();
+    await flush();
+    expect(received.at(-1)).toBeNull();
+    channel.port2.close();
   });
 });

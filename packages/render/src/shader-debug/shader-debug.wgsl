@@ -83,7 +83,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let depthC = loadDepthChecked(px, dims);
   let mode = i32(dbg.config.x + 0.5);
   let splitX = dbg.config.y;
-  let nearM = dbg.config.z;
+  let nearM = max(dbg.config.z, 1e-4);
   let maxLogRange = dbg.config.w;
 
   var col = vec3<f32>(0.0);

@@ -295,15 +295,33 @@ button.aw-decoder-card[aria-pressed="true"] {
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-decoder-open:focus-visible,
+  .aw-ui button.aw-decoder-tab:focus-visible,
+  .aw-ui button.aw-decoder-close:focus-visible,
+  .aw-ui button.aw-decoder-study:focus-visible,
+  .aw-ui button.aw-decoder-card:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
 
 function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+  const parent = doc.head ?? doc.documentElement;
+  if (!parent) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  doc.head.append(style);
+  parent.append(style);
+}
+
+function isFocusableElement(value: unknown): value is HTMLElement {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as HTMLElement).focus === 'function'
+  );
 }
 
 export interface ScriptDecoderPanelHandle extends PanelInstance {
@@ -361,16 +379,20 @@ export function mountScriptDecoderPanel(
   };
 
   const openDialog = (): void => {
-    if (!dialog || dialog.open) return;
+    if (destroyed || !dialog || dialog.open) return;
     const ae = doc.activeElement;
-    returnFocusEl = ae instanceof HTMLElement ? ae : openBtn;
+    returnFocusEl = isFocusableElement(ae) ? ae : openBtn;
     if (opts?.exitPointerLock) opts.exitPointerLock();
     else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
       doc.exitPointerLock();
     }
     opts?.releaseGameInput?.();
     if (typeof dialog.showModal === 'function') {
-      dialog.showModal();
+      try {
+        dialog.showModal();
+      } catch {
+        dialog.setAttribute('open', '');
+      }
     } else {
       dialog.setAttribute('open', '');
     }
@@ -378,16 +400,25 @@ export function mountScriptDecoderPanel(
   };
 
   const closeDialog = (): void => {
-    if (!dialog?.open) return;
-    if (typeof dialog.close === 'function') {
-      dialog.close();
+    if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
+      returnFocusEl = null;
+      return;
+    }
+    if (dialog.open && typeof dialog.close === 'function') {
+      try {
+        dialog.close();
+      } catch {
+        dialog.removeAttribute('open');
+      }
     } else {
       dialog.removeAttribute('open');
     }
-    if (returnFocusEl && doc.contains(returnFocusEl)) {
-      returnFocusEl.focus();
-    } else {
-      openBtn?.focus();
+    if (!destroyed) {
+      if (isFocusableElement(returnFocusEl) && doc.contains(returnFocusEl)) {
+        returnFocusEl.focus();
+      } else if (typeof openBtn?.focus === 'function') {
+        openBtn.focus();
+      }
     }
     returnFocusEl = null;
   };
@@ -472,6 +503,7 @@ export function mountScriptDecoderPanel(
 
         btn.append(svg, lbl, sub);
         btn.addEventListener('click', () => {
+          if (destroyed) return;
           selectedConcept = concept;
           renderDialogBody();
           dispatchAction({ action: 'select-concept', concept });
@@ -499,6 +531,7 @@ export function mountScriptDecoderPanel(
         studyBtn.className = 'aw-decoder-study';
         studyBtn.textContent = 'Study Inscription';
         studyBtn.addEventListener('click', () => {
+          if (destroyed) return;
           dispatchAction({ action: 'study-inscription', siteId: ins.siteId });
         });
         row.append(title, studyBtn);
@@ -558,14 +591,16 @@ export function mountScriptDecoderPanel(
       doc.createTextNode('Script '),
       countSpan,
     ) as HTMLButtonElement;
-    openBtn.addEventListener('click', () => openDialog());
+    openBtn.addEventListener('click', () => {
+      if (!destroyed) openDialog();
+    });
 
     dialog = doc.createElement('dialog');
     dialog.className = 'aw-decoder-dialog';
     dialog.setAttribute('aria-labelledby', 'aw-decoder-title');
     dialog.addEventListener('cancel', (ev) => {
       ev.preventDefault();
-      closeDialog();
+      if (!destroyed) closeDialog();
     });
 
     const head = doc.createElement('div');
@@ -583,7 +618,9 @@ export function mountScriptDecoderPanel(
     closeBtn.type = 'button';
     closeBtn.className = 'aw-decoder-close';
     closeBtn.textContent = 'Close';
-    closeBtn.addEventListener('click', () => closeDialog());
+    closeBtn.addEventListener('click', () => {
+      if (!destroyed) closeDialog();
+    });
     head.append(titleWrap, closeBtn);
 
     const tabs = doc.createElement('div');
@@ -602,6 +639,7 @@ export function mountScriptDecoderPanel(
       b.textContent = label;
       setAttr(b, 'aria-pressed', String(k === filter));
       b.addEventListener('click', () => {
+        if (destroyed) return;
         filter = k;
         renderDialogBody();
       });
@@ -653,8 +691,10 @@ export function mountScriptDecoderPanel(
     host.append(openBtn, dialog);
   };
 
-  const applySnapshot = (detail: ScriptDecoderPanelDetail): void => {
+  const applySnapshot = (rawDetail: ScriptDecoderPanelDetail): void => {
     if (destroyed) return;
+    const detail = normalizeScriptDecoderDetail(rawDetail);
+    if (!detail) return;
     if (!detail.active) {
       closeDialog();
       host.hidden = true;
@@ -692,7 +732,7 @@ export function mountScriptDecoderPanel(
   };
 
   const onDecoderEvent = (ev: Event): void => {
-    if (destroyed) return;
+    if (destroyed || !ev || typeof ev !== 'object') return;
     const norm = normalizeScriptDecoderDetail((ev as CustomEvent<unknown>).detail);
     if (!norm) return;
     applySnapshot(norm);
@@ -709,6 +749,11 @@ export function mountScriptDecoderPanel(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      built = false;
+      prevDecodedCount = 0;
+      glyphs = [];
+      inscriptions = [];
+      events = [];
       doc.removeEventListener(SCRIPT_DECODER_EVENT, onDecoderEvent);
       closeDialog();
       host.replaceChildren();

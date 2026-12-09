@@ -331,5 +331,45 @@ describe('arch-sightlines pure geometry and eclipse math (#297)', () => {
         40,
       ),
     ).toBe(40);
+
+    // Nullish out structs do not throw, and missing spec.light leaves gaze/light helpers healthy.
+    expect(() => archLocalVector(0, 0, 0, 0, 100, null as unknown as typeof vec)).not.toThrow();
+    expect(() =>
+      projectDirection(1, 0, 0, 0, 0, 1, 100, 100, null as unknown as typeof pt),
+    ).not.toThrow();
+    expect(
+      intersectArchCenterRay(
+        { ...great, light: undefined as unknown as typeof great.light },
+        { ts0: 0, s: 0, u: 0, h: 10 },
+        0,
+        0.5,
+        0,
+        null as unknown as typeof hit,
+      ).hit,
+    ).toBe(false);
+
+    // Toggle guard honors isComposing, composedPath shadow target, visible aria-modal, and throwing querySelector.
+    expect(
+      shouldIgnoreToggleEvent({ ...baseEv, isComposing: true } as unknown as typeof baseEv),
+    ).toBe(true);
+    expect(
+      shouldIgnoreToggleEvent({
+        ...baseEv,
+        composedPath: () => [{ tagName: 'INPUT', type: 'text', isContentEditable: false }],
+      }),
+    ).toBe(true);
+    expect(
+      shouldIgnoreToggleEvent(baseEv, {
+        querySelector: (sel) =>
+          sel.includes('[aria-modal="true"]:not([hidden])') ? ({} as Element) : null,
+      }),
+    ).toBe(true);
+    expect(
+      shouldIgnoreToggleEvent(baseEv, {
+        querySelector: () => {
+          throw new Error('stub querySelector error');
+        },
+      }),
+    ).toBe(false);
   });
 });
