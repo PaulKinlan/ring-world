@@ -37,6 +37,9 @@ const SPEED_SMOOTH_S = 0.06;
 
 function softLimit(raw: number): number {
   if (raw === 0) return 0;
+  if (!Number.isFinite(raw)) {
+    return raw > 0 ? CRAFT_PEAK_CEILING : raw < 0 ? -CRAFT_PEAK_CEILING : 0;
+  }
   const abs = raw < 0 ? -raw : raw;
   const limited = (CRAFT_PEAK_CEILING * raw) / (CRAFT_PEAK_CEILING + abs);
   const flushed = flushDenormal(limited);
@@ -166,7 +169,7 @@ export class CraftAudioVoice {
     params: Readonly<Partial<CraftAudioParams>>,
     outFrame?: CraftAudioFrame,
   ): Readonly<CraftAudioFrame> {
-    if (!Number.isFinite(n) || n <= 0) {
+    if (!left || !Number.isFinite(n) || n <= 0) {
       return this.#writeFrame(
         this.#frame.engineLevel,
         this.#frame.slipstreamLevel,
@@ -401,7 +404,8 @@ export class CraftAudioVoice {
       }
 
       // 4. Hull low-pass conduction (muffles smoothly in vacuum) + stereo pan / mono collapse.
-      const monoCoreL = hullF.stepLow(engRawL + chordSample);
+      const engCore = mono ? 0.5 * (engRawL + engRawR) : engRawL;
+      const monoCoreL = hullF.stepLow(engCore + chordSample);
       const rawL = (monoCoreL + slipSample) * panL * mEnv;
       const outL = softLimit(rawL);
       left[i] = outL;
