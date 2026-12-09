@@ -417,4 +417,44 @@ describe('player system', () => {
     stepWorld(w, systems, input({ moveY: 1 }), consumed);
     expect(sweepSpy).toHaveBeenCalled();
   });
+
+  it('guards non-positive/non-finite ring circumference, dtS, and corrupted view.pos (#900)', () => {
+    const spec = testRing(0);
+    const w = createWorld();
+    w.ring = spec;
+    w.view.pos.s = 10;
+    w.view.pos.h = EYE_HEIGHT_M;
+    w.view.prev.s = 10;
+    w.view.prev.h = EYE_HEIGHT_M;
+    const consumed = { x: 0, y: 0 };
+    stepWorld(w, [playerSystem], input({ moveY: 1 }), consumed);
+    expect(Number.isFinite(w.view.pos.ts0)).toBe(true);
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
+
+    const goodSpec = ringSpecFromName('player-bad-teleport', presets.small).spec;
+    setRing(w, goodSpec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, createFlatGround(goodSpec.circumferenceM, 0));
+    playerSystem.tick(w, 1 / 60);
+
+    // Corrupted non-finite view.pos on direct mutation/external set must recover instead of poisoning capsule.
+    w.view.pos.h = Number.NaN;
+    w.view.prev.h = Number.NaN;
+    playerSystem.tick(w, 1 / 60);
+    expect(Number.isFinite(w.view.pos.ts0)).toBe(true);
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    expect(Number.isFinite(w.view.pos.u)).toBe(true);
+    expect(Number.isFinite(w.view.pos.h)).toBe(true);
+    w.view.pos.s = Number.NaN;
+    w.view.prev.s = Number.NaN;
+    playerSystem.tick(w, 1 / 60);
+    expect(Number.isFinite(w.view.pos.s)).toBe(true);
+    const st = getPlayerState(w);
+    expect(st && Number.isFinite(st.localS) && Number.isFinite(st.localH)).toBe(true);
+
+    // Bad dtS must no-op safely.
+    const snapBefore = { ...w.view.pos };
+    playerSystem.tick(w, Number.NaN);
+    expect(w.view.pos).toEqual(snapBefore);
+  });
 });

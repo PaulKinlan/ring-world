@@ -1,6 +1,7 @@
 import {
   CIRC_QUANTUM_M,
   deltaPosS,
+  type Ground,
   INPUT_BUTTONS,
   type InputState,
   type RingPos,
@@ -505,5 +506,29 @@ describe('survey reads water', () => {
     expect(waterStep(w, capsule, ground, C, move, 1 / 60)).toBe(false);
     expect(Number.isFinite(move.moveS)).toBe(true);
     expect(Number.isFinite(move.moveU)).toBe(true);
+
+    // Guard invalid circumferenceM <= 0 and corrupted sweepCapsule returns during swim.
+    expect(waterStep(w, capsule, ground, 0, move, 1 / 60)).toBe(false);
+    stepSwim(capsule, ground, 0, 0, 1, 0, move, 1 / 60);
+    const badGround: Ground = {
+      heightAt: () => Number.NaN,
+      sweepCapsule: () => ({
+        pos: { ts0: 0, s: Number.NaN, u: 0, h: Number.NaN },
+        hitNormal: [Number.NaN, 0, 1],
+      }),
+    };
+    stepSwim(
+      capsule,
+      badGround,
+      C,
+      0,
+      1,
+      0,
+      { moveS: 1, moveU: 0, run: false, rise: false, dive: false },
+      1 / 60,
+    );
+    expect(Number.isFinite(capsule.localS)).toBe(true);
+    expect(Number.isFinite(capsule.localU)).toBe(true);
+    expect(Number.isFinite(capsule.localH)).toBe(true);
   });
 });

@@ -16,6 +16,8 @@ import {
   createFlatGround,
   EYE_HEIGHT_M,
   getFootPos,
+  isFiniteRingPos,
+  isValidCircumference,
   RUN_SPEED_MPS,
   resetCapsule,
   stepCapsule,
@@ -90,6 +92,7 @@ function activeGround(rt: PlayerRuntime, ring: RingSpec): Ground {
 }
 
 function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): boolean {
+  if (!isFiniteRingPos(a) || !isFiniteRingPos(b)) return true;
   return (
     Math.abs(deltaPosS(a, b, circumferenceM)) > 1e-6 ||
     Math.abs(a.u - b.u) > 1e-6 ||
@@ -207,7 +210,9 @@ export const system: System = {
   order: 110,
   tick(world, dtS) {
     const { ring, view, input } = world;
-    if (!ring) return;
+    if (!ring || !isValidCircumference(ring.circumferenceM) || !Number.isFinite(dtS) || dtS <= 0) {
+      return;
+    }
 
     const rt = getOrCreateRuntime(world, ring);
 
@@ -239,21 +244,23 @@ export const system: System = {
       // fresh water sample (written by water/system at order 50).
       const ws = getWaterState(world);
       if (ws.mode === 'swim') ws.mode = 'dry';
-      const groundH = ground.heightAt(view.pos.ts0, view.pos.s, view.pos.u);
-      const rawFootH = view.pos.h - EYE_HEIGHT_M;
+      const posWasCorrupt = !isFiniteRingPos(view.pos);
+      const safeTs0 = Number.isFinite(view.pos.ts0) ? view.pos.ts0 : 0;
+      const safeS = Number.isFinite(view.pos.s) ? view.pos.s : 0;
+      const safeU = Number.isFinite(view.pos.u) ? view.pos.u : 0;
+      const groundH = ground.heightAt(safeTs0, safeS, safeU);
+      const rawFootH = Number.isFinite(view.pos.h) ? view.pos.h - EYE_HEIGHT_M : Number.NaN;
       const finiteGround = Number.isFinite(groundH);
-      const liftedOutOfGround = finiteGround && rawFootH < groundH;
-      const footH = liftedOutOfGround ? groundH : rawFootH;
+      const liftedOutOfGround = finiteGround && (!Number.isFinite(rawFootH) || rawFootH < groundH);
+      const footH = liftedOutOfGround ? groundH : Number.isFinite(rawFootH) ? rawFootH : 0;
       const onSurface = finiteGround && Math.abs(footH - groundH) <= 0.05;
-      resetCapsule(
-        rt.capsule,
-        { ts0: view.pos.ts0, s: view.pos.s, u: view.pos.u, h: footH },
-        C,
-        onSurface,
-      );
-      if (liftedOutOfGround) {
+      resetCapsule(rt.capsule, { ts0: safeTs0, s: safeS, u: safeU, h: footH }, C, onSurface);
+      if (liftedOutOfGround || posWasCorrupt) {
+        view.pos.ts0 = rt.capsule.origin.ts0;
+        view.pos.s = rt.capsule.origin.s;
+        view.pos.u = rt.capsule.origin.u;
         view.pos.h = footH + EYE_HEIGHT_M;
-        view.prev.h = view.pos.h;
+        copyPos(view.pos, view.prev);
       }
     }
 

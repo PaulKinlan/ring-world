@@ -274,7 +274,11 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     if (!r || r.stopped) return;
     r.loop.advance(performance.now(), step);
     if (step.droppedMs > 0) obs.count('sim.droppedMs', step.droppedMs);
-    for (let i = 0; i < step.ticks; i++) tickOnce(r);
+    for (let i = 0; i < step.ticks; i++) {
+      if (run !== r || r.stopped) return;
+      tickOnce(r);
+    }
+    if (run !== r || r.stopped) return;
     r.timer = setTimeout(pump, r.loop.msUntilNext());
   }
 
