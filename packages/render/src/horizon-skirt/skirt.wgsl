@@ -31,7 +31,7 @@ const SKIRT_PI: f32 = 3.141592653589793;
 const SKIRT_BIAS_MAX_R_M: f32 = 24000.0;
 
 struct VOut {
-  @builtin(position) pos: vec4<f32>,
+  @invariant @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
   @location(1) distNorm: f32,
   @location(2) camRelPos: vec3<f32>,
@@ -219,14 +219,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let ndotlW = max(dot(nw, sunDir), 0.0);
     var waterGlint = vec3<f32>(0.0);
     if (ndotlW > 1e-4 && sunVis > 1e-4) {
-      let H = normalize(sunDir + V);
-      let ndoth = max(dot(nw, H), 0.0);
-      let roughW = mix(0.14, 0.28, in.distNorm);
-      let a = roughW * roughW;
-      let a2 = a * a;
-      let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-      let ggxD = a2 / (SKIRT_PI * denom * denom);
-      waterGlint = frame.sunColor.rgb * (min(ggxD * fresnel * ndotlW * 0.40, 4.0) * sunVis);
+      let hv = sunDir + V;
+      if (dot(hv, hv) > 1e-8) {
+        let H = normalize(hv);
+        let ndoth = max(dot(nw, H), 0.0);
+        let roughW = mix(0.14, 0.28, in.distNorm);
+        let a = roughW * roughW;
+        let a2 = a * a;
+        let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+        let ggxD = a2 / (SKIRT_PI * denom * denom);
+        waterGlint = frame.sunColor.rgb * (min(ggxD * fresnel * ndotlW * 0.40, 4.0) * sunVis);
+      }
     }
 
     let waterDiffuse = landColor * 0.72;
