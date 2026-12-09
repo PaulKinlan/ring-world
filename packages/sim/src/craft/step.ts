@@ -67,6 +67,24 @@ export function resetCraftAux(state: CraftState, hoverTargetM?: number): void {
   aux.hopCooldownS = 0;
 }
 
+/** Returns true when every coordinate of `pos` is finite. */
+export function isFinitePos(pos: Readonly<RingPos>): boolean {
+  return (
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+/** Replaces any non-finite coordinate fields in `pos` in-place with `0` (`fallbackH` for `h`). */
+export function sanitisePos(pos: RingPos, fallbackH = 0): void {
+  if (!Number.isFinite(pos.ts0)) pos.ts0 = 0;
+  if (!Number.isFinite(pos.s)) pos.s = 0;
+  if (!Number.isFinite(pos.u)) pos.u = 0;
+  if (!Number.isFinite(pos.h)) pos.h = fallbackH;
+}
+
 /** Creates a fresh normalised `CraftState` anchored at `pos`. */
 export function createCraftState(
   pos: RingPos,
@@ -75,11 +93,12 @@ export function createCraftState(
 ): CraftState {
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 64;
   const p: RingPos = {
-    ts0: Number.isFinite(pos.ts0) ? pos.ts0 : 0,
-    s: Number.isFinite(pos.s) ? pos.s : 0,
-    u: Number.isFinite(pos.u) ? pos.u : 0,
-    h: Number.isFinite(pos.h) ? pos.h : 0,
+    ts0: pos.ts0,
+    s: pos.s,
+    u: pos.u,
+    h: pos.h,
   };
+  sanitisePos(p);
   wrapPos(p, safeC);
   const state: CraftState = {
     tier,
@@ -129,15 +148,18 @@ export function sampleCraftSupport(
   water: Water | null,
   out: SupportSample = scratchSupport,
 ): SupportSample {
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
   let groundH = 0;
   if (ground) {
-    const gh = ground.heightAt(pos.ts0, pos.s, pos.u);
+    const gh = ground.heightAt(safeTs0, safeS, safeU);
     if (Number.isFinite(gh)) groundH = gh;
   }
   let supportH = groundH;
   let overWater = false;
   if (water) {
-    const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+    const sample = water.waterAt(safeTs0, safeS, safeU);
     if (
       isSurfaceWater(sample.kind) &&
       Number.isFinite(sample.depthM) &&
@@ -205,14 +227,16 @@ function enforceEnvelopes(
     pos.u = -maxU;
     if (state.velU < 0) state.velU = 0;
   }
-  if (maxSpeedMps > 0) {
-    const speedSq = state.velS * state.velS + state.velU * state.velU + state.velH * state.velH;
-    if (speedSq > maxSpeedMps * maxSpeedMps) {
-      const scale = maxSpeedMps / Math.sqrt(speedSq);
-      state.velS *= scale;
-      state.velU *= scale;
-      state.velH *= scale;
-    }
+  const speed = Math.hypot(state.velS, state.velU, state.velH);
+  if (!Number.isFinite(speed)) {
+    state.velS = 0;
+    state.velU = 0;
+    state.velH = 0;
+  } else if (maxSpeedMps > 0 && speed > maxSpeedMps) {
+    const scale = maxSpeedMps / speed;
+    state.velS *= scale;
+    state.velU *= scale;
+    state.velH *= scale;
   }
 }
 
@@ -246,10 +270,7 @@ function updateTelemetry(
 }
 
 function sanitiseState(state: CraftState, circumferenceM: number): void {
-  if (!Number.isFinite(state.pos.ts0)) state.pos.ts0 = 0;
-  if (!Number.isFinite(state.pos.s)) state.pos.s = 0;
-  if (!Number.isFinite(state.pos.u)) state.pos.u = 0;
-  if (!Number.isFinite(state.pos.h)) state.pos.h = 0;
+  sanitisePos(state.pos);
   if (!Number.isFinite(state.velS)) state.velS = 0;
   if (!Number.isFinite(state.velU)) state.velU = 0;
   if (!Number.isFinite(state.velH)) state.velH = 0;
@@ -376,14 +397,21 @@ export function stepCraft(
           CAPSULE_RADIUS_M,
           CAPSULE_HEIGHT_M,
         );
-        state.pos.ts0 = hit.pos.ts0;
-        state.pos.s = hit.pos.s;
-        state.pos.u = hit.pos.u;
-        state.pos.h = hit.pos.h;
+        if (isFinitePos(hit.pos)) {
+          state.pos.ts0 = hit.pos.ts0;
+          state.pos.s = hit.pos.s;
+          state.pos.u = hit.pos.u;
+          state.pos.h = hit.pos.h;
+        } else {
+          state.pos.ts0 = scratchSweepTo.ts0;
+          state.pos.s = scratchSweepTo.s;
+          state.pos.u = scratchSweepTo.u;
+          state.pos.h = scratchSweepTo.h;
+        }
         wrapPos(state.pos, C);
         if (hit.hitNormal) {
           const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
-          if (nLen > 1e-9) {
+          if (Number.isFinite(nLen) && nLen > 1e-9) {
             const ns = hit.hitNormal[0] / nLen;
             const nu = hit.hitNormal[1] / nLen;
             const nh = hit.hitNormal[2] / nLen;
