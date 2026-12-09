@@ -30,6 +30,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalTerracedGardenTileWasm } from './terraced-garden-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -236,6 +237,27 @@ function gardenGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const amp = gardenAmplitudeM(ctx);
   const canals = gardenCanalCount(ctx);
   const canalBedH = -Math.max(12, amp * 0.09);
+
+  const wasmTile = evalTerracedGardenTileWasm(
+    ctx,
+    baseSM,
+    baseUM,
+    step,
+    safeOct,
+    amp,
+    canals,
+    canalBedH,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
 
   const localOct =
     safeOct === TERRAIN_OCTAVES
