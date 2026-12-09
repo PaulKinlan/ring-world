@@ -731,4 +731,183 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('rolls back OOM in CloudNoise/CloudShadowMap, guards non-finite inputs, and restores shared scissor on throw (#977)', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      COPY_DST: 8,
+      STORAGE: 128,
+      INDIRECT: 256,
+      VERTEX: 32,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+    try {
+      // 1. CloudNoise constructor OOM on weather uniform destroys weatherTexture and releases 3D baked volumes.
+      const noiseTextures: Array<{ destroyed: boolean }> = [];
+      const noiseDevice = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createCommandEncoder: () => ({
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          finish: () => ({}),
+        }),
+        createBuffer() {
+          throw new Error('OOM on weather uniform');
+        },
+        createTexture() {
+          const rec = { destroyed: false };
+          noiseTextures.push(rec);
+          return {
+            createView: () => ({}),
+            destroy() {
+              rec.destroyed = true;
+            },
+          };
+        },
+        queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+      } as unknown as GPUDevice;
+
+      expect(
+        () => new CloudNoise(noiseDevice, { shapeSize: 4, detailSize: 4, weatherSize: 8 }),
+      ).toThrow('OOM on weather uniform');
+      expect(noiseTextures).toHaveLength(3); // shape + detail + weather
+      expect(noiseTextures.every((t) => t.destroyed)).toBe(true);
+
+      // 2. CloudShadowMap constructor OOM destroys #uniform, and #ensure() OOM on resize preserves live texture.
+      const shadowBuffers: Array<{ destroyed: boolean }> = [];
+      const failShadowDev = {
+        createBuffer() {
+          const rec = { destroyed: false };
+          shadowBuffers.push(rec);
+          return {
+            destroy() {
+              rec.destroyed = true;
+            },
+          };
+        },
+        createShaderModule() {
+          throw new Error('OOM on shadow shader');
+        },
+      } as unknown as GPUDevice;
+      expect(() => new CloudShadowMap(failShadowDev)).toThrow('OOM on shadow shader');
+      expect(shadowBuffers).toHaveLength(1);
+      expect(shadowBuffers[0]?.destroyed).toBe(true);
+
+      // 3. CloudsPass guards non-finite view/radiusM and restores shared scissor in finally when draw throws.
+      const scissorRects: Array<[number, number, number, number]> = [];
+      const enc = {
+        clearBuffer() {},
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        beginRenderPass: () => ({
+          setScissorRect() {},
+          setVertexBuffer() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          drawIndirect() {},
+          end() {},
+        }),
+        finish: () => ({}),
+      } as unknown as GPUCommandEncoder;
+      const dev = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createComputePipelineAsync: async () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBindGroup: () => ({}),
+        createCommandEncoder: () => enc,
+        createBuffer: () => ({ destroy() {} }),
+        createTexture: () => ({ destroy() {}, createView: () => ({}) }),
+        queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+      } as unknown as GPUDevice;
+
+      const ring = ringSpecFromSeed(2n, 'clouds-guard', presets.orbital).spec;
+      const pass = new CloudsPass({ noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 } });
+      await pass.init(dev, ring);
+
+      // Non-finite view in prepareFrameUniforms must still write a finite matrix (zero NaN).
+      const ui = { cloudShadow: undefined as Float32Array | undefined };
+      pass.sunDirOverride = [0, 0, 1];
+      pass.prepareFrameUniforms(
+        ring,
+        { ...emptyViewState(), s: Number.NaN, u: Number.POSITIVE_INFINITY, h: Number.NaN },
+        Number.NaN,
+        'high',
+        ui as never,
+      );
+      expect(ui.cloudShadow).toBeDefined();
+      for (const v of ui.cloudShadow ?? []) expect(Number.isFinite(v)).toBe(true);
+
+      // Throwing drawIndirect inside sharedColorPass still restores full-FB scissor in finally.
+      const fakeView = {} as GPUTextureView;
+      const preCtx: HifiFrameContext = {
+        device: dev,
+        encoder: enc,
+        colorView: fakeView,
+        depthView: fakeView,
+        frameUniforms: {} as GPUBuffer,
+        width: 64,
+        height: 64,
+        quality: 'high',
+        ring,
+        view: { ...emptyViewState(), h: 10 },
+        origin: { absS: 0, u: 0, h: 10 },
+        timeS: 0,
+        frameSeq: 1,
+      };
+      pass.preparePreComposite(preCtx);
+      const throwingShared = {
+        setViewport() {},
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          scissorRects.push([x, y, w, h]);
+        },
+        setVertexBuffer() {},
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {
+          throw new Error('draw boom');
+        },
+        drawIndirect() {
+          throw new Error('drawIndirect boom');
+        },
+      } as unknown as GPURenderPassEncoder;
+      expect(() =>
+        pass.encode({
+          ...preCtx,
+          sharedColorPass: { encoder: throwingShared, hasDepth: false },
+        } as HifiFrameContext),
+      ).toThrow('drawIndirect boom');
+      expect(scissorRects.at(-1)).toEqual([0, 0, 64, 64]);
+
+      // Invalid radiusM (0 / NaN) skips cleanly without marking active.
+      pass.encode({ ...preCtx, frameSeq: 2, ring: { ...ring, radiusM: 0 } } as HifiFrameContext);
+      expect(pass.stats.active).toBe(false);
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

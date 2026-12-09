@@ -50,8 +50,8 @@ import {
   STAND_IN_LAYER,
   shellConstantM,
 } from './model.ts';
-import { CloudNoise, type CloudNoiseOptions } from './noise.ts';
-import { CloudShadowMap, CloudShadowResources } from './shadowmap.ts';
+import { CloudNoise, type CloudNoiseOptions, type WeatherUpdateInput } from './noise.ts';
+import { type CloudShadowEncodeInput, CloudShadowMap, CloudShadowResources } from './shadowmap.ts';
 import {
   CLOUD_MATH_WGSL,
   DEFAULT_WIND_MPS,
@@ -1019,6 +1019,37 @@ export class CloudsPass implements FrameHookPass {
   readonly #uniformData = new Float32Array(PASS_UNIFORM_FLOATS);
   readonly #cloudShadowMatrix = new Float32Array(16);
   readonly #prevVpF64 = mat4();
+  readonly #layerScratch: CloudLayer = {
+    baseM: STAND_IN_LAYER.baseM,
+    topM: STAND_IN_LAYER.topM,
+    coverage: STAND_IN_LAYER.coverage,
+    density: STAND_IN_LAYER.density,
+  };
+  readonly #fallbackVpOut = { useFallback: false, jumped: false };
+  readonly #weatherInputScratch: WeatherUpdateInput = {
+    camAbsSM: 0,
+    camUM: 0,
+    windOffsetSM: 0,
+    windOffsetUM: 0,
+    coverage: 0,
+    seed: 0,
+  };
+  readonly #shadowInputScratch: CloudShadowEncodeInput = {
+    noise: undefined as unknown as CloudNoise,
+    layer: this.#layerScratch,
+    level: 'laptop',
+    sunDir: this.#sunDirScratch,
+    enabled: false,
+    camAbsSM: 0,
+    camUM: 0,
+    camHM: 0,
+    shapeOffsetU: 0,
+    shapeOffsetV: 0,
+    typeModStrength: 1,
+  };
+  readonly #marchPassDesc: GPUComputePassDescriptor = { label: 'clouds march' };
+  readonly #reprojPassDesc: GPUComputePassDescriptor = { label: 'clouds reproject' };
+  #lastPriorShadowCpuMs = 0;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #noise: CloudNoise | null = null;
@@ -1713,8 +1744,26 @@ export class CloudsPass implements FrameHookPass {
     ctx: FrameContext,
     ring: RingSpec,
   ): { useFallback: boolean; jumped: boolean } {
+    const out = this.#fallbackVpOut;
     const v = ctx.view;
-    const aspect = ctx.width / Math.max(1, ctx.height);
+    const safeW = Number.isFinite(ctx.width) && ctx.width >= 1 ? ctx.width : 1;
+    const safeH = Number.isFinite(ctx.height) && ctx.height >= 1 ? ctx.height : 1;
+    const aspect = safeW / safeH;
+    const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const viewFinite =
+      Number.isFinite(v.ts0) &&
+      Number.isFinite(v.s) &&
+      Number.isFinite(v.u) &&
+      Number.isFinite(v.h) &&
+      Number.isFinite(v.yaw) &&
+      Number.isFinite(v.pitch) &&
+      Number.isFinite(v.fovRad);
+    if (!viewFinite) {
+      this.#hasPrevCam = false;
+      out.useFallback = false;
+      out.jumped = true;
+      return out;
+    }
     if (!this.#hasPrevCam) {
       this.#prevTs0 = v.ts0;
       this.#prevS = v.s;
@@ -1724,22 +1773,27 @@ export class CloudsPass implements FrameHookPass {
       this.#prevPitch = v.pitch;
       this.#prevFov = v.fovRad;
       this.#prevAspect = aspect;
-      this.#prevTimeS = ctx.timeS;
+      this.#prevTimeS = timeS;
       this.#hasPrevCam = true;
-      return { useFallback: false, jumped: true };
+      out.useFallback = false;
+      out.jumped = true;
+      return out;
     }
 
     let dS = (v.ts0 - this.#prevTs0) * 64 + (v.s - this.#prevS);
-    const halfC = ring.circumferenceM * 0.5;
+    const halfC = Number.isFinite(ring.circumferenceM) ? ring.circumferenceM * 0.5 : 0;
     if (halfC > 0) {
       if (dS > halfC) dS -= ring.circumferenceM;
       else if (dS < -halfC) dS += ring.circumferenceM;
     }
     const dU = v.u - this.#prevU;
     const dH = v.h - this.#prevH;
-    const dT = Math.abs(ctx.timeS - this.#prevTimeS);
+    const dT = Math.abs(timeS - this.#prevTimeS);
     const movedSq = dS * dS + dU * dU + dH * dH;
-    const jumped = movedSq > TELEPORT_RESET_M * TELEPORT_RESET_M || dT > TIME_JUMP_RESET_S;
+    const jumped =
+      !Number.isFinite(movedSq) ||
+      movedSq > TELEPORT_RESET_M * TELEPORT_RESET_M ||
+      dT > TIME_JUMP_RESET_S;
     const camChanged =
       movedSq > 0 ||
       v.yaw !== this.#prevYaw ||
@@ -1774,24 +1828,34 @@ export class CloudsPass implements FrameHookPass {
     this.#prevPitch = v.pitch;
     this.#prevFov = v.fovRad;
     this.#prevAspect = aspect;
-    this.#prevTimeS = ctx.timeS;
-    return { useFallback, jumped };
+    this.#prevTimeS = timeS;
+    out.useFallback = useFallback;
+    out.jumped = jumped;
+    return out;
   }
 
   #sanitizedLayer(): CloudLayer {
-    const baseM = Number.isFinite(this.layer.baseM) ? this.layer.baseM : STAND_IN_LAYER.baseM;
-    const topM = Number.isFinite(this.layer.topM) ? this.layer.topM : STAND_IN_LAYER.topM;
-    const coverage = Number.isFinite(this.layer.coverage)
+    const out = this.#layerScratch;
+    out.baseM = Number.isFinite(this.layer.baseM) ? this.layer.baseM : STAND_IN_LAYER.baseM;
+    out.topM = Number.isFinite(this.layer.topM) ? this.layer.topM : STAND_IN_LAYER.topM;
+    out.coverage = Number.isFinite(this.layer.coverage)
       ? Math.min(Math.max(this.layer.coverage, 0), 1)
       : 0;
-    const density = Number.isFinite(this.layer.density) ? Math.max(0, this.layer.density) : 0;
-    return { baseM, topM, coverage, density };
+    out.density = Number.isFinite(this.layer.density) ? Math.max(0, this.layer.density) : 0;
+    return out;
   }
 
   #isCloudActive(ring: RingSpec): boolean {
-    const { baseM, topM, coverage, density } = this.#sanitizedLayer();
+    const layer = this.#sanitizedLayer();
     return (
-      this.enabled && ring.atmosphere.density > 0 && coverage > 0 && density > 0 && topM > baseM
+      this.enabled &&
+      Number.isFinite(ring.radiusM) &&
+      ring.radiusM > 0 &&
+      Number.isFinite(ring.atmosphere.density) &&
+      ring.atmosphere.density > 0 &&
+      layer.coverage > 0 &&
+      layer.density > 0 &&
+      layer.topM > layer.baseM
     );
   }
 
@@ -1845,10 +1909,12 @@ export class CloudsPass implements FrameHookPass {
       inputs.cloudShadow = undefined;
       return;
     }
-    const camAbsSM = absS(view);
-    const camUM = view.u;
+    const rawAbsS = absS(view);
+    const camAbsSM = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const camUM = Number.isFinite(view.u) ? view.u : 0;
+    const camHM = Number.isFinite(view.h) ? view.h : 0;
     const sunDir = this.#resolveSunDir(ring, camAbsSM, camUM, timeS);
-    if (sunDir[2] < CLOUD_SHADOW_MIN_SUN_Z) {
+    if (!Number.isFinite(sunDir[2]) || sunDir[2] < CLOUD_SHADOW_MIN_SUN_Z) {
       inputs.cloudShadow = undefined;
       return;
     }
@@ -1857,7 +1923,7 @@ export class CloudsPass implements FrameHookPass {
     const texelM = shadow.extentM / size;
     const centreX = Math.round(camAbsSM / texelM) * texelM - camAbsSM;
     const centreY = Math.round(camUM / texelM) * texelM - camUM;
-    cloudShadowMatrix(sunDir, -view.h, centreX, centreY, shadow.extentM, this.#cloudShadowMatrix);
+    cloudShadowMatrix(sunDir, -camHM, centreX, centreY, shadow.extentM, this.#cloudShadowMatrix);
     inputs.cloudShadow = this.#cloudShadowMatrix;
   }
 
@@ -1886,34 +1952,6 @@ export class CloudsPass implements FrameHookPass {
    * (order 310) to share one render pass on Apple TBDR GPUs when depthless.
    */
   preparePreComposite(ctx: FrameContext): void {
-    const res = this.#readyResources();
-    if (!res) return;
-    const ring = ctx.ring ?? this.#ring;
-    if (!ring) return;
-    const tStart = performance.now();
-    const compRes = this.#prepareComputeStep(
-      ctx,
-      res.device,
-      res.noise,
-      res.shadow,
-      res.marchPipes,
-      res.reprojPipe,
-      res.uBuf,
-      ring,
-    );
-    this.#preparedCompCpuMs = compRes.priorShadowCpuMs + (performance.now() - tStart);
-    this.#preparedCompSeq = (ctx as HifiFrameContext).frameSeq ?? -1;
-  }
-
-  #readyResources(): {
-    device: GPUDevice;
-    noise: CloudNoise;
-    shadow: CloudShadowMap;
-    marchPipes: Record<QualityLevel, GPUComputePipeline>;
-    reprojPipe: GPUComputePipeline;
-    compPipe: GPURenderPipeline;
-    uBuf: GPUBuffer;
-  } | null {
     const device = this.#device;
     const noise = this.#noise;
     const shadow = this.#shadow;
@@ -1921,10 +1959,13 @@ export class CloudsPass implements FrameHookPass {
     const reprojPipe = this.#reprojPipe;
     const compPipe = this.#compPipe;
     const uBuf = this.#uniformBuffer;
-    if (!device || !noise || !shadow || !marchPipes || !reprojPipe || !compPipe || !uBuf) {
-      return null;
-    }
-    return { device, noise, shadow, marchPipes, reprojPipe, compPipe, uBuf };
+    if (!device || !noise || !shadow || !marchPipes || !reprojPipe || !compPipe || !uBuf) return;
+    const ring = ctx.ring ?? this.#ring;
+    if (!ring) return;
+    const tStart = performance.now();
+    this.#prepareComputeStep(ctx, device, noise, shadow, marchPipes, reprojPipe, uBuf, ring);
+    this.#preparedCompCpuMs = this.#lastPriorShadowCpuMs + (performance.now() - tStart);
+    this.#preparedCompSeq = (ctx as HifiFrameContext).frameSeq ?? -1;
   }
 
   #prepareShadowStep(
@@ -1938,6 +1979,9 @@ export class CloudsPass implements FrameHookPass {
     const layer = this.#sanitizedLayer();
     const active =
       this.enabled &&
+      Number.isFinite(ring.radiusM) &&
+      ring.radiusM > 0 &&
+      Number.isFinite(ring.atmosphere.density) &&
       ring.atmosphere.density > 0 &&
       layer.coverage > 0 &&
       layer.density > 0 &&
@@ -1947,19 +1991,19 @@ export class CloudsPass implements FrameHookPass {
       this.#shadows?.setCloudShadow(null);
       if (!this.#lastShadowCleared) {
         if (shadow.view) CloudShadowResources.for(device).reset(shadow.view);
-        shadow.encode(ctx.encoder, {
-          noise,
-          layer,
-          level,
-          sunDir: this.#sunDirScratch,
-          enabled: false,
-          camAbsSM: 0,
-          camUM: 0,
-          camHM: Number.isFinite(ctx.view.h) ? ctx.view.h : 0,
-          shapeOffsetU: 0,
-          shapeOffsetV: 0,
-          typeModStrength: Number.isFinite(this.typeModStrength) ? this.typeModStrength : 1,
-        });
+        const si = this.#shadowInputScratch;
+        si.noise = noise;
+        si.layer = layer;
+        si.level = level;
+        si.sunDir = this.#sunDirScratch;
+        si.enabled = false;
+        si.camAbsSM = 0;
+        si.camUM = 0;
+        si.camHM = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+        si.shapeOffsetU = 0;
+        si.shapeOffsetV = 0;
+        si.typeModStrength = Number.isFinite(this.typeModStrength) ? this.typeModStrength : 1;
+        shadow.encode(ctx.encoder, si);
         this.#lastShadowCleared = true;
       }
       return false;
@@ -1983,14 +2027,14 @@ export class CloudsPass implements FrameHookPass {
       : 1;
     const seed = weatherSeedFromRing(ring.seed);
 
-    noise.updateWeather(ctx.encoder, {
-      camAbsSM,
-      camUM,
-      windOffsetSM: windWeatherS,
-      windOffsetUM: windWeatherU,
-      coverage: layer.coverage,
-      seed,
-    });
+    const wi = this.#weatherInputScratch;
+    wi.camAbsSM = camAbsSM;
+    wi.camUM = camUM;
+    wi.windOffsetSM = windWeatherS;
+    wi.windOffsetUM = windWeatherU;
+    wi.coverage = layer.coverage;
+    wi.seed = seed;
+    noise.updateWeather(ctx.encoder, wi);
 
     const shapeOffsetU =
       wrapPeriod(wrapPeriod(camAbsSM, SHAPE_PERIOD_M) + windShapeS, SHAPE_PERIOD_M) /
@@ -2005,19 +2049,19 @@ export class CloudsPass implements FrameHookPass {
       DETAIL_PERIOD_M;
 
     const sunDir = this.#resolveSunDir(ring, camAbsSM, camUM, ctx.timeS);
-    shadow.encode(ctx.encoder, {
-      noise,
-      layer,
-      level,
-      sunDir,
-      enabled: true,
-      camAbsSM,
-      camUM,
-      camHM,
-      shapeOffsetU,
-      shapeOffsetV,
-      typeModStrength,
-    });
+    const si = this.#shadowInputScratch;
+    si.noise = noise;
+    si.layer = layer;
+    si.level = level;
+    si.sunDir = sunDir;
+    si.enabled = true;
+    si.camAbsSM = camAbsSM;
+    si.camUM = camUM;
+    si.camHM = camHM;
+    si.shapeOffsetU = shapeOffsetU;
+    si.shapeOffsetV = shapeOffsetV;
+    si.typeModStrength = typeModStrength;
+    shadow.encode(ctx.encoder, si);
 
     const shadowActive = sunDir[2] >= CLOUD_SHADOW_MIN_SUN_Z;
     this.#shadows?.setCloudShadow(shadowActive ? (shadow.view ?? null) : null);
@@ -2038,10 +2082,11 @@ export class CloudsPass implements FrameHookPass {
     reprojPipe: GPUComputePipeline,
     uBuf: GPUBuffer,
     ring: RingSpec,
-  ): { active: boolean; priorShadowCpuMs: number } {
+  ): boolean {
     const frameSeq = (ctx as HifiFrameContext).frameSeq;
     const preRun = frameSeq !== undefined && this.#preparedShadowSeq === frameSeq;
     const priorCpuMs = preRun ? this.#preparedShadowCpuMs : 0;
+    this.#lastPriorShadowCpuMs = priorCpuMs;
     this.#preparedShadowSeq = -1;
     this.#preparedShadowCpuMs = 0;
 
@@ -2060,13 +2105,17 @@ export class CloudsPass implements FrameHookPass {
       this.#preparedCompActive = false;
       this.#preparedCompScissorH = 0;
       this.#preparedCompUseSparse = 0;
-      return { active: false, priorShadowCpuMs: priorCpuMs };
+      return false;
     }
     this.stats.active = true;
 
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const tier = QUALITY_TIERS[level];
-    const { baseM, topM, coverage, density } = this.#sanitizedLayer();
+    const layer = this.#sanitizedLayer();
+    const baseM = layer.baseM;
+    const topM = layer.topM;
+    const coverage = layer.coverage;
+    const density = layer.density;
     const camHM = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const typeModStrength = Number.isFinite(this.typeModStrength)
       ? Math.min(Math.max(this.typeModStrength, 0), 1)
@@ -2089,7 +2138,9 @@ export class CloudsPass implements FrameHookPass {
     this.#prevUsingHifi = usingHifi;
     this.stats.usingHifiAtmosphere = usingHifi;
 
-    const { useFallback, jumped } = this.#buildFallbackPrevVp(ctx, ring);
+    const vpRes = this.#buildFallbackPrevVp(ctx, ring);
+    const useFallback = vpRes.useFallback;
+    const jumped = vpRes.jumped;
     const reset = this.#resetNext || jumped || hifiToggled || !this.reprojectEnabled;
     if (reset) this.stats.historyResets++;
     this.#resetNext = false;
@@ -2178,12 +2229,15 @@ export class CloudsPass implements FrameHookPass {
     const wgY = Math.ceil(this.#qH / 8);
 
     // 4. Quarter-resolution volumetric march.
-    const marchPass = ctx.encoder.beginComputePass({ label: 'clouds march' });
-    marchPass.setPipeline(marchPipes[level]);
-    marchPass.setBindGroup(0, this.#marchBg as GPUBindGroup);
-    marchPass.setBindGroup(1, atmoBg);
-    marchPass.dispatchWorkgroups(wgX, wgY, 1);
-    marchPass.end();
+    const marchPass = ctx.encoder.beginComputePass(this.#marchPassDesc);
+    try {
+      marchPass.setPipeline(marchPipes[level]);
+      marchPass.setBindGroup(0, this.#marchBg as GPUBindGroup);
+      marchPass.setBindGroup(1, atmoBg);
+      marchPass.dispatchWorkgroups(wgX, wgY, 1);
+    } finally {
+      marchPass.end();
+    }
 
     // 5. Quarter-resolution temporal reprojection and sparse 32x32 cloudy-tile classification.
     const readIdx = this.#histRead as 0 | 1;
@@ -2192,11 +2246,14 @@ export class CloudsPass implements FrameHookPass {
       ctx.encoder.clearBuffer(this.#tileFlagsBuf as GPUBuffer, 0, this.#tileFlagsBytes);
       ctx.encoder.clearBuffer(this.#indirectArgsBuf as GPUBuffer, 4, 4);
     }
-    const reprojPass = ctx.encoder.beginComputePass({ label: 'clouds reproject' });
-    reprojPass.setPipeline(reprojPipe);
-    reprojPass.setBindGroup(0, (this.#reprojBgs as [GPUBindGroup, GPUBindGroup])[readIdx]);
-    reprojPass.dispatchWorkgroups(wgX, wgY, 1);
-    reprojPass.end();
+    const reprojPass = ctx.encoder.beginComputePass(this.#reprojPassDesc);
+    try {
+      reprojPass.setPipeline(reprojPipe);
+      reprojPass.setBindGroup(0, (this.#reprojBgs as [GPUBindGroup, GPUBindGroup])[readIdx]);
+      reprojPass.dispatchWorkgroups(wgX, wgY, 1);
+    } finally {
+      reprojPass.end();
+    }
     this.#histRead = writeIdx;
     this.stats.quarterWidth = this.#qW;
     this.stats.quarterHeight = this.#qH;
@@ -2206,13 +2263,18 @@ export class CloudsPass implements FrameHookPass {
     this.#preparedCompScissorH = scissorH;
     this.#preparedCompUseSparse = useSparse;
     this.#preparedCompWriteIdx = writeIdx;
-    return { active: true, priorShadowCpuMs: priorCpuMs };
+    return true;
   }
 
   encode(ctx: FrameContext): void {
-    const res = this.#readyResources();
-    if (!res) return;
-    const { device, noise, shadow, marchPipes, reprojPipe, compPipe, uBuf } = res;
+    const device = this.#device;
+    const noise = this.#noise;
+    const shadow = this.#shadow;
+    const marchPipes = this.#marchPipes;
+    const reprojPipe = this.#reprojPipe;
+    const compPipe = this.#compPipe;
+    const uBuf = this.#uniformBuffer;
+    if (!device || !noise || !shadow || !marchPipes || !reprojPipe || !compPipe || !uBuf) return;
     const tStart = performance.now();
     const ring = ctx.ring ?? this.#ring;
     if (!ring) return;
@@ -2227,7 +2289,7 @@ export class CloudsPass implements FrameHookPass {
       this.#preparedCompCpuMs = 0;
       active = this.#preparedCompActive;
     } else {
-      const compRes = this.#prepareComputeStep(
+      active = this.#prepareComputeStep(
         ctx,
         device,
         noise,
@@ -2237,8 +2299,7 @@ export class CloudsPass implements FrameHookPass {
         uBuf,
         ring,
       );
-      priorCpuMs = compRes.priorShadowCpuMs;
-      active = compRes.active;
+      priorCpuMs = this.#lastPriorShadowCpuMs;
     }
     if (!active) {
       this.stats.lastEncodeCpuMs = priorCpuMs + (performance.now() - tStart);
@@ -2257,23 +2318,26 @@ export class CloudsPass implements FrameHookPass {
         this.#colorAttachment.view = ctx.colorView;
       }
       const compPass = useShared ? shared.encoder : ctx.encoder.beginRenderPass(this.#compPassDesc);
-      if (useShared) {
-        compPass.setViewport(0, 0, this.#fullW, this.#fullH, 0, 1);
-      }
-      compPass.setScissorRect(0, 0, this.#fullW, scissorH);
-      compPass.setPipeline(compPipe);
-      compPass.setBindGroup(0, (this.#compBgs as [GPUBindGroup, GPUBindGroup])[writeIdx]);
-      if (useSparse === 1) {
-        compPass.setVertexBuffer(0, this.#tileCoordsBuf as GPUBuffer);
-        compPass.drawIndirect(this.#indirectArgsBuf as GPUBuffer, 0);
-      } else {
-        compPass.setVertexBuffer(0, this.#fullQuadInstanceBuf as GPUBuffer);
-        compPass.draw(4, 1);
-      }
-      if (useShared) {
-        compPass.setScissorRect(0, 0, this.#fullW, this.#fullH);
-      } else {
-        compPass.end();
+      try {
+        if (useShared) {
+          compPass.setViewport(0, 0, this.#fullW, this.#fullH, 0, 1);
+        }
+        compPass.setScissorRect(0, 0, this.#fullW, scissorH);
+        compPass.setPipeline(compPipe);
+        compPass.setBindGroup(0, (this.#compBgs as [GPUBindGroup, GPUBindGroup])[writeIdx]);
+        if (useSparse === 1) {
+          compPass.setVertexBuffer(0, this.#tileCoordsBuf as GPUBuffer);
+          compPass.drawIndirect(this.#indirectArgsBuf as GPUBuffer, 0);
+        } else {
+          compPass.setVertexBuffer(0, this.#fullQuadInstanceBuf as GPUBuffer);
+          compPass.draw(4, 1);
+        }
+      } finally {
+        if (useShared) {
+          compPass.setScissorRect(0, 0, this.#fullW, this.#fullH);
+        } else {
+          compPass.end();
+        }
       }
     }
 
@@ -2299,6 +2363,7 @@ export class CloudsPass implements FrameHookPass {
     this.#fallbackTex3d?.destroy();
     this.#shadow = null;
     this.#noise = null;
+    this.#shadowInputScratch.noise = undefined as unknown as CloudNoise;
     this.#uniformBuffer = null;
     this.#indirectArgsBuf = null;
     this.#fullQuadInstanceBuf = null;

@@ -343,8 +343,11 @@ export class CraftPass implements RenderPass {
 
     this.#colorAttachment.view = ctx.colorView;
     const rp = ctx.encoder.beginRenderPass(this.#passDesc);
-    this.#recordDraws(rp, framePipeline, trailPipeline, res);
-    rp.end();
+    try {
+      this.#recordDraws(rp, framePipeline, trailPipeline, res);
+    } finally {
+      rp.end();
+    }
     this.#lastDrawnFrameVerts = res.frameVertCount;
     this.#lastDrawnTrails = res.trailCount;
     this.#lastCoalesced = false;

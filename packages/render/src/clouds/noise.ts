@@ -217,82 +217,94 @@ function acquireBakedVolumes(
     return existing;
   }
 
-  const shape = device.createTexture({
-    label: 'clouds shape 3d',
-    size: { width: shapeSize, height: shapeSize, depthOrArrayLayers: shapeSize },
-    dimension: '3d',
-    format: 'rgba8unorm',
-    usage:
-      GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-  });
-  const detail = device.createTexture({
-    label: 'clouds detail 3d',
-    size: { width: detailSize, height: detailSize, depthOrArrayLayers: detailSize },
-    dimension: '3d',
-    format: 'rgba8unorm',
-    usage:
-      GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-  });
-  const shapeView = shape.createView({ dimension: '3d' });
-  const detailView = detail.createView({ dimension: '3d' });
+  let shape: GPUTexture | null = null;
+  let detail: GPUTexture | null = null;
+  try {
+    shape = device.createTexture({
+      label: 'clouds shape 3d',
+      size: { width: shapeSize, height: shapeSize, depthOrArrayLayers: shapeSize },
+      dimension: '3d',
+      format: 'rgba8unorm',
+      usage:
+        GPUTextureUsage.STORAGE_BINDING |
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_SRC,
+    });
+    detail = device.createTexture({
+      label: 'clouds detail 3d',
+      size: { width: detailSize, height: detailSize, depthOrArrayLayers: detailSize },
+      dimension: '3d',
+      format: 'rgba8unorm',
+      usage:
+        GPUTextureUsage.STORAGE_BINDING |
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_SRC,
+    });
+    const shapeView = shape.createView({ dimension: '3d' });
+    const detailView = detail.createView({ dimension: '3d' });
 
-  const module = device.createShaderModule({
-    label: 'clouds noise bake',
-    code: CLOUD_NOISE_BAKE_WGSL,
-  });
-  const layout = device.createBindGroupLayout({
-    label: 'clouds noise bake layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '3d' },
-      },
-    ],
-  });
-  const pipeLayout = device.createPipelineLayout({
-    label: 'clouds noise bake pipe layout',
-    bindGroupLayouts: [layout],
-  });
-  const shapePipe = device.createComputePipeline({
-    label: 'clouds bake shape',
-    layout: pipeLayout,
-    compute: { module, entryPoint: 'bakeShape' },
-  });
-  const detailPipe = device.createComputePipeline({
-    label: 'clouds bake detail',
-    layout: pipeLayout,
-    compute: { module, entryPoint: 'bakeDetail' },
-  });
-  const shapeBg = device.createBindGroup({
-    layout,
-    entries: [{ binding: 0, resource: shapeView }],
-  });
-  const detailBg = device.createBindGroup({
-    layout,
-    entries: [{ binding: 0, resource: detailView }],
-  });
+    const module = device.createShaderModule({
+      label: 'clouds noise bake',
+      code: CLOUD_NOISE_BAKE_WGSL,
+    });
+    const layout = device.createBindGroupLayout({
+      label: 'clouds noise bake layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.COMPUTE,
+          storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '3d' },
+        },
+      ],
+    });
+    const pipeLayout = device.createPipelineLayout({
+      label: 'clouds noise bake pipe layout',
+      bindGroupLayouts: [layout],
+    });
+    const shapePipe = device.createComputePipeline({
+      label: 'clouds bake shape',
+      layout: pipeLayout,
+      compute: { module, entryPoint: 'bakeShape' },
+    });
+    const detailPipe = device.createComputePipeline({
+      label: 'clouds bake detail',
+      layout: pipeLayout,
+      compute: { module, entryPoint: 'bakeDetail' },
+    });
+    const shapeBg = device.createBindGroup({
+      layout,
+      entries: [{ binding: 0, resource: shapeView }],
+    });
+    const detailBg = device.createBindGroup({
+      layout,
+      entries: [{ binding: 0, resource: detailView }],
+    });
 
-  const enc = device.createCommandEncoder({ label: 'clouds noise bake encoder' });
-  const wgShape = Math.ceil(shapeSize / 4);
-  const sp = enc.beginComputePass({ label: 'clouds bake shape pass' });
-  sp.setPipeline(shapePipe);
-  sp.setBindGroup(0, shapeBg);
-  sp.dispatchWorkgroups(wgShape, wgShape, wgShape);
-  sp.end();
+    const enc = device.createCommandEncoder({ label: 'clouds noise bake encoder' });
+    const wgShape = Math.ceil(shapeSize / 4);
+    const sp = enc.beginComputePass({ label: 'clouds bake shape pass' });
+    sp.setPipeline(shapePipe);
+    sp.setBindGroup(0, shapeBg);
+    sp.dispatchWorkgroups(wgShape, wgShape, wgShape);
+    sp.end();
 
-  const wgDetail = Math.ceil(detailSize / 4);
-  const dp = enc.beginComputePass({ label: 'clouds bake detail pass' });
-  dp.setPipeline(detailPipe);
-  dp.setBindGroup(0, detailBg);
-  dp.dispatchWorkgroups(wgDetail, wgDetail, wgDetail);
-  dp.end();
+    const wgDetail = Math.ceil(detailSize / 4);
+    const dp = enc.beginComputePass({ label: 'clouds bake detail pass' });
+    dp.setPipeline(detailPipe);
+    dp.setBindGroup(0, detailBg);
+    dp.dispatchWorkgroups(wgDetail, wgDetail, wgDetail);
+    dp.end();
 
-  device.queue.submit([enc.finish()]);
+    device.queue.submit([enc.finish()]);
 
-  const entry: SharedVolumeCache = { shape, detail, shapeView, detailView, refs: 1 };
-  byKey.set(key, entry);
-  return entry;
+    const entry: SharedVolumeCache = { shape, detail, shapeView, detailView, refs: 1 };
+    byKey.set(key, entry);
+    return entry;
+  } catch (err) {
+    detail?.destroy();
+    shape?.destroy();
+    throw err;
+  }
 }
 
 function releaseBakedVolumes(device: GPUDevice, shapeSize: number, detailSize: number): void {
@@ -338,6 +350,7 @@ export class CloudNoise {
   readonly #weatherU32: Uint32Array;
   readonly #weatherPipe: GPUComputePipeline;
   readonly #weatherBg: GPUBindGroup;
+  readonly #weatherPassDesc: GPUComputePassDescriptor = { label: 'clouds weather update' };
   #lastSnapS = Number.NaN;
   #lastSnapU = Number.NaN;
   #lastWindS = Number.NaN;
@@ -361,74 +374,85 @@ export class CloudNoise {
         : WEATHER_EXTENT_M;
 
     const volumes = acquireBakedVolumes(device, this.shapeSize, this.detailSize);
-    this.shapeTexture = volumes.shape;
-    this.detailTexture = volumes.detail;
-    this.shapeView = volumes.shapeView;
-    this.detailView = volumes.detailView;
+    let weatherTexture: GPUTexture | null = null;
+    let weatherUniform: GPUBuffer | null = null;
+    try {
+      this.shapeTexture = volumes.shape;
+      this.detailTexture = volumes.detail;
+      this.shapeView = volumes.shapeView;
+      this.detailView = volumes.detailView;
 
-    this.weatherTexture = device.createTexture({
-      label: 'clouds weather 2d',
-      size: { width: this.weatherSize, height: this.weatherSize },
-      format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.STORAGE_BINDING |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC,
-    });
-    this.weatherView = this.weatherTexture.createView();
+      weatherTexture = device.createTexture({
+        label: 'clouds weather 2d',
+        size: { width: this.weatherSize, height: this.weatherSize },
+        format: 'rgba8unorm',
+        usage:
+          GPUTextureUsage.STORAGE_BINDING |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC,
+      });
+      this.weatherTexture = weatherTexture;
+      this.weatherView = weatherTexture.createView();
 
-    this.repeatSampler = device.createSampler({
-      label: 'clouds linear repeat',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      mipmapFilter: 'nearest',
-      addressModeU: 'repeat',
-      addressModeV: 'repeat',
-      addressModeW: 'repeat',
-    });
-    this.clampSampler = device.createSampler({
-      label: 'clouds linear clamp',
-      magFilter: 'linear',
-      minFilter: 'linear',
-      mipmapFilter: 'nearest',
-      addressModeU: 'clamp-to-edge',
-      addressModeV: 'clamp-to-edge',
-    });
+      this.repeatSampler = device.createSampler({
+        label: 'clouds linear repeat',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'nearest',
+        addressModeU: 'repeat',
+        addressModeV: 'repeat',
+        addressModeW: 'repeat',
+      });
+      this.clampSampler = device.createSampler({
+        label: 'clouds linear clamp',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'nearest',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
 
-    this.#weatherU32 = new Uint32Array(this.#weatherF32.buffer);
-    this.#weatherUniform = device.createBuffer({
-      label: 'clouds weather uniforms',
-      size: WEATHER_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    const module = device.createShaderModule({
-      label: 'clouds weather compute',
-      code: CLOUD_WEATHER_WGSL,
-    });
-    const layout = device.createBindGroupLayout({
-      label: 'clouds weather layout',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d' },
-        },
-      ],
-    });
-    this.#weatherPipe = device.createComputePipeline({
-      label: 'clouds weather pipe',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      compute: { module, entryPoint: 'main' },
-    });
-    this.#weatherBg = device.createBindGroup({
-      label: 'clouds weather bind group',
-      layout,
-      entries: [
-        { binding: 0, resource: { buffer: this.#weatherUniform } },
-        { binding: 1, resource: this.weatherView },
-      ],
-    });
+      this.#weatherU32 = new Uint32Array(this.#weatherF32.buffer);
+      weatherUniform = device.createBuffer({
+        label: 'clouds weather uniforms',
+        size: WEATHER_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.#weatherUniform = weatherUniform;
+      const module = device.createShaderModule({
+        label: 'clouds weather compute',
+        code: CLOUD_WEATHER_WGSL,
+      });
+      const layout = device.createBindGroupLayout({
+        label: 'clouds weather layout',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.COMPUTE,
+            storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d' },
+          },
+        ],
+      });
+      this.#weatherPipe = device.createComputePipeline({
+        label: 'clouds weather pipe',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        compute: { module, entryPoint: 'main' },
+      });
+      this.#weatherBg = device.createBindGroup({
+        label: 'clouds weather bind group',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: weatherUniform } },
+          { binding: 1, resource: this.weatherView },
+        ],
+      });
+    } catch (err) {
+      weatherUniform?.destroy();
+      weatherTexture?.destroy();
+      releaseBakedVolumes(device, this.shapeSize, this.detailSize);
+      throw err;
+    }
   }
 
   /** Forces the weather map to recompute on the next `updateWeather()` call. */
@@ -504,11 +528,14 @@ export class CloudNoise {
     );
 
     const wg = Math.ceil(this.weatherSize / 8);
-    const passEnc = encoder.beginComputePass({ label: 'clouds weather update' });
-    passEnc.setPipeline(this.#weatherPipe);
-    passEnc.setBindGroup(0, this.#weatherBg);
-    passEnc.dispatchWorkgroups(wg, wg, 1);
-    passEnc.end();
+    const passEnc = encoder.beginComputePass(this.#weatherPassDesc);
+    try {
+      passEnc.setPipeline(this.#weatherPipe);
+      passEnc.setBindGroup(0, this.#weatherBg);
+      passEnc.dispatchWorkgroups(wg, wg, 1);
+    } finally {
+      passEnc.end();
+    }
     this.weatherUpdates++;
     return true;
   }

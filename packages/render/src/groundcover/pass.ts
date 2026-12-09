@@ -768,14 +768,19 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     if (!shadows || !ambient) return;
     shadows.flush();
     const rpass = ctx.encoder.beginRenderPass(desc);
-    rpass.setPipeline(useEqual ? (this.#renderPipelineEqual as GPURenderPipeline) : renderPipeline);
-    rpass.setBindGroup(0, this.#renderBindGroup);
-    rpass.setBindGroup(1, shadows.bindGroup);
-    rpass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
-    rpass.setVertexBuffer(0, vertexBuffer);
-    rpass.setIndexBuffer(indexBuffer, 'uint16');
-    rpass.drawIndexedIndirect(indirectBuffer, 0);
-    rpass.end();
+    try {
+      rpass.setPipeline(
+        useEqual ? (this.#renderPipelineEqual as GPURenderPipeline) : renderPipeline,
+      );
+      rpass.setBindGroup(0, this.#renderBindGroup);
+      rpass.setBindGroup(1, shadows.bindGroup);
+      rpass.setBindGroup(AMBIENT_BIND_GROUP, ambient.bindGroup);
+      rpass.setVertexBuffer(0, vertexBuffer);
+      rpass.setIndexBuffer(indexBuffer, 'uint16');
+      rpass.drawIndexedIndirect(indirectBuffer, 0);
+    } finally {
+      rpass.end();
+    }
 
     this.#lastDrawnCells = this.#preparedCells;
     const elapsed = performance.now() - t0;
@@ -803,14 +808,22 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       return false;
     }
 
-    const speedMps = this.#measureSpeedMps(ctx, t0);
     const cam = this.#camPos;
     cam.ts0 = ctx.view.ts0;
     cam.s = ctx.view.s;
     cam.u = ctx.view.u;
     cam.h = ctx.view.h;
+    if (!Number.isFinite(cam.h)) {
+      this.#lastDrawnCells = 0;
+      this.#lastResidentTiles = 0;
+      this.#preparedCells = 0;
+      return false;
+    }
 
-    const aspect = Math.max(0.25, ctx.width / Math.max(1, ctx.height));
+    const speedMps = this.#measureSpeedMps(ctx, t0);
+    const safeW = Number.isFinite(ctx.width) && ctx.width >= 1 ? ctx.width : 1;
+    const safeH = Number.isFinite(ctx.height) && ctx.height >= 1 ? ctx.height : 1;
+    const aspect = Math.max(0.25, safeW / safeH);
     const grid = computeGridFrameInto(
       cam,
       ctx.origin,
@@ -889,15 +902,20 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     u32[PARAMS_OFF_GRID_DIMS] = grid.cols >>> 0;
     u32[PARAMS_OFF_GRID_DIMS + 1] = grid.rows >>> 0;
 
-    const prevTimeS = this.#hasPrevWind ? this.#prevWindTimeS : ctx.timeS;
+    const timeS = Number.isFinite(ctx.timeS)
+      ? ctx.timeS
+      : this.#hasPrevWind
+        ? this.#prevWindTimeS
+        : 0;
+    const prevTimeS = this.#hasPrevWind ? this.#prevWindTimeS : timeS;
     const prevWindStr = this.#hasPrevWind ? this.#prevWindStrength : this.#windStrength;
     f32[PARAMS_OFF_WORLD] = WATER_LEVEL_M;
     f32[PARAMS_OFF_WORLD + 1] = this.#windStrength;
     f32[PARAMS_OFF_WORLD + 2] = this.#maxDensityProb;
-    f32[PARAMS_OFF_WORLD + 3] = ctx.timeS - prevTimeS;
+    f32[PARAMS_OFF_WORLD + 3] = timeS - prevTimeS;
     // Wind phases carry time and the floating origin's world position, so a rebase does not
     // shift either current or previous blade sway.
-    computeWindPhasesInto(ctx.timeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_WIND);
+    computeWindPhasesInto(timeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_WIND);
     computeWindPhasesInto(prevTimeS, ctx.origin.absS, ctx.origin.u, f32, PARAMS_OFF_PREV_WIND);
     f32[PARAMS_OFF_PREV_WIND + 3] = prevWindStr;
     const windOrigin = wrapWindOriginSU(ctx.origin.absS, ctx.origin.u, this.#windOrigin);
@@ -905,7 +923,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     f32[PARAMS_OFF_WIND_ORIGIN + 1] = windOrigin[1];
     f32[PARAMS_OFF_WIND_ORIGIN + 2] = 0;
     f32[PARAMS_OFF_WIND_ORIGIN + 3] = 0;
-    this.#prevWindTimeS = ctx.timeS;
+    this.#prevWindTimeS = timeS;
     this.#prevWindStrength = this.#windStrength;
     this.#hasPrevWind = true;
 
@@ -930,10 +948,13 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     }
 
     const cpass = ctx.encoder.beginComputePass(this.#computePassDesc);
-    cpass.setPipeline(computePipeline);
-    cpass.setBindGroup(0, this.#computeBindGroup);
-    cpass.dispatchWorkgroups(Math.ceil(grid.cols / 8), Math.ceil(grid.rows / 8), 1);
-    cpass.end();
+    try {
+      cpass.setPipeline(computePipeline);
+      cpass.setBindGroup(0, this.#computeBindGroup);
+      cpass.dispatchWorkgroups(Math.ceil(grid.cols / 8), Math.ceil(grid.rows / 8), 1);
+    } finally {
+      cpass.end();
+    }
     this.#preparedCells = grid.instanceCount;
     return true;
   }
@@ -1082,10 +1103,27 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #measureSpeedMps(ctx: FrameContext, nowMs: number): number {
     const v = ctx.view;
     const C = ctx.ring.circumferenceM;
+    if (
+      !Number.isFinite(C) ||
+      !(C > 0) ||
+      !Number.isFinite(v.ts0) ||
+      !Number.isFinite(v.s) ||
+      !Number.isFinite(v.u) ||
+      !Number.isFinite(v.h) ||
+      !Number.isFinite(nowMs)
+    ) {
+      this.#resetVelocity();
+      return 0;
+    }
     const tickDtS = SIM_TICK_MS / 1000;
 
-    const interpDs = deltaAlong(v.prevTs0, v.prevS, v.ts0, v.s, C);
-    const interpDist = Math.hypot(interpDs, v.u - v.prevU, v.h - v.prevH);
+    const prevFinite =
+      Number.isFinite(v.prevTs0) &&
+      Number.isFinite(v.prevS) &&
+      Number.isFinite(v.prevU) &&
+      Number.isFinite(v.prevH);
+    const interpDs = prevFinite ? deltaAlong(v.prevTs0, v.prevS, v.ts0, v.s, C) : Number.NaN;
+    const interpDist = prevFinite ? Math.hypot(interpDs, v.u - v.prevU, v.h - v.prevH) : Number.NaN;
     if (interpDist === 0) {
       this.#prevViewTick = v.tick;
       this.#prevTickPrevTs0 = v.prevTs0;
@@ -1104,7 +1142,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
 
     let measuredSpeed = 0;
 
-    if (this.#hasPrevSample && v.tick > this.#prevViewTick) {
+    if (prevFinite && this.#hasPrevSample && v.tick > this.#prevViewTick) {
       const dTicks = v.tick - this.#prevViewTick;
       const tickDs = deltaAlong(this.#prevTickPrevTs0, this.#prevTickPrevS, v.prevTs0, v.prevS, C);
       const tickDist = Math.hypot(
@@ -1112,7 +1150,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         v.prevU - this.#prevTickPrevU,
         v.prevH - this.#prevTickPrevH,
       );
-      if (tickDist > 0 && tickDist < 500 * dTicks) {
+      if (Number.isFinite(tickDist) && tickDist > 0 && tickDist < 500 * dTicks) {
         measuredSpeed = tickDist / (dTicks * tickDtS);
       }
       this.#prevViewTick = v.tick;
@@ -1120,7 +1158,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       this.#prevTickPrevS = v.prevS;
       this.#prevTickPrevU = v.prevU;
       this.#prevTickPrevH = v.prevH;
-    } else if (!this.#hasPrevSample) {
+    } else if (prevFinite && !this.#hasPrevSample) {
       this.#prevViewTick = v.tick;
       this.#prevTickPrevTs0 = v.prevTs0;
       this.#prevTickPrevS = v.prevS;
@@ -1133,7 +1171,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       if (dtS > 0.002 && dtS < 0.5) {
         const frameDs = deltaAlong(this.#prevFrameTs0, this.#prevFrameS, v.ts0, v.s, C);
         const frameDist = Math.hypot(frameDs, v.u - this.#prevFrameU, v.h - this.#prevFrameH);
-        if (frameDist < 500) {
+        if (Number.isFinite(frameDist) && frameDist < 500) {
           measuredSpeed = frameDist / dtS;
         }
       }
@@ -1146,7 +1184,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#prevFrameH = v.h;
     this.#prevFrameNowMs = nowMs;
 
-    if (measuredSpeed > 0) {
+    if (Number.isFinite(measuredSpeed) && measuredSpeed > 0) {
       this.#smoothedSpeedMps =
         this.#smoothedSpeedMps === 0
           ? measuredSpeed

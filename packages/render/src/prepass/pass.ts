@@ -77,6 +77,7 @@ export class PrepassPass implements RenderPass {
   #waterSurfaceDirty = false;
   #lastOpaqueDrawers = 0;
   #lastWaterDrawers = 0;
+  #destroyed = false;
 
   get stats(): { opaqueDrawers: number; waterDrawers: number } {
     return {
@@ -86,12 +87,14 @@ export class PrepassPass implements RenderPass {
   }
 
   async init(_device: GPUDevice, _ring: RingSpec): Promise<void> {
+    this.#destroyed = false;
     this.#waterSurfaceDirty = false;
   }
 
   setRing(_ring: RingSpec): void {}
 
   encode(baseCtx: FrameContext): void {
+    if (this.#destroyed) return;
     const ctx = baseCtx as HifiFrameContext;
     const views = ctx.targets?.views;
     const normalView = views?.normalRoughness;
@@ -204,6 +207,7 @@ export class PrepassPass implements RenderPass {
   }
 
   destroy(): void {
+    this.#destroyed = true;
     this.#waterSurfaceDirty = false;
     this.#lastOpaqueDrawers = 0;
     this.#lastWaterDrawers = 0;
