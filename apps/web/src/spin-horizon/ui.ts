@@ -11,6 +11,8 @@ const STYLE_ID = 'aw-spin-horizon-style';
 const HORIZON_CSS = `
 .aw-spin-horizon {
   position: fixed;
+  top: auto;
+  left: auto;
   right: 16px;
   bottom: 186px;
   z-index: 19;
@@ -27,11 +29,13 @@ const HORIZON_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+.aw-spin-horizon[hidden],
 .aw-spin-horizon[data-open='false'] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-spin-horizon,
+.aw-clean .aw-spin-horizon,
+body:has(.aw-ui.aw-clean) .aw-spin-horizon {
   display: none;
 }
 .aw-sh-head {
@@ -208,8 +212,9 @@ export function createSpinHorizonUi(opts: SpinHorizonUiOptions = {}): SpinHorizo
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-spin-horizon');
+  const root = el(doc, 'aside', 'aw-spin-horizon');
   root.setAttribute('aria-label', 'Flycycle & Ship Artificial Horizon + Coriolis HUD');
+  root.dataset.panel = 'spin-horizon';
   root.dataset.open = 'false';
   root.hidden = true;
 
