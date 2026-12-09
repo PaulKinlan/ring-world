@@ -168,7 +168,7 @@ fn hifiCloudNearAerial(screenUv: vec2<f32>, dir: vec3<f32>, dNearM: f32) -> SkyA
     var svTr = sv.a;
     if (fullDist > 1.0 && dNearM < fullDist * 0.995) {
       let frac = clamp(dNearM / fullDist, 0.0, 1.0);
-      svTr = pow(max(sv.a, 1e-4), frac);
+      svTr = exp2(log2(max(sv.a, 1e-4)) * frac);
       svScat = sv.rgb * select(frac, (1.0 - svTr) / (1.0 - sv.a), sv.a < 0.99);
     }
     scat = mix(scat, svScat, tail);
@@ -241,7 +241,35 @@ fn sampleDensityWithWeather(
   return d * cu.layer.w * densityScale;
 }
 
-@compute @workgroup_size(16, 4, 1)
+// Coarse-only light-march density sampler (pre-scaled weather UV, zero detailTex branching).
+fn sampleCoarseLightDensityUv(
+  sUvX: f32,
+  sUvY: f32,
+  lh: f32,
+  baseM: f32,
+  threshold: f32,
+  invCovRange: f32,
+  covScale: f32,
+  invEffThick: f32,
+  densityScale: f32,
+) -> f32 {
+  let hf = (lh - baseM) * invEffThick;
+  if (hf <= 0.0 || hf >= 1.0) {
+    return 0.0;
+  }
+  let rise = smoothstep(0.0, 0.12, hf);
+  let fall = 1.0 - smoothstep(0.35, 1.0, hf * covScale);
+  let hp = rise * fall;
+  if (hp <= threshold) {
+    return 0.0;
+  }
+  let sUv = vec3<f32>(sUvX, sUvY, lh * CLOUD_SHAPE_INV_PERIOD);
+  let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
+  let d = clamp((shapeVal * hp - threshold) * invCovRange, 0.0, 1.0);
+  return d * cu.layer.w * densityScale;
+}
+
+@compute @workgroup_size(16, 2, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let qW = u32(cu.sizes.z);
   let qH = u32(cu.sizes.w);
@@ -322,6 +350,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let effectiveSteps = clamp(i32(ceil(segLen / baseStepM)), minSteps, CLOUD_STEPS);
   let dt = segLen / f32(effectiveSteps);
   let jit = select(0.5, cloudStepJitter(gid.xy, cu.temporal.w), cu.controls.z > 0.5);
+  let tJit0 = t0 + jit * dt;
   let detailAllowed = CLOUD_USE_DETAIL && cu.controls.y > 0.5;
   // Cap empty-space jump stride physically in metres so distant grazing rays never leap across
   // an isolated cumulus tower (~1.2-2.2 km) in an un-jittered blind gap (#1207).
@@ -372,8 +401,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let sunExt = vec3<f32>(0.16, 0.40, 0.82) * tauV;
       let airBase = clamp(1.0 - baseM * cu.shell1.z, 0.05, 1.0);
       let airTop = clamp(1.0 - topM * cu.shell1.z, 0.05, 1.0);
-      sunRadBase = frame.sunColor.rgb * exp(-min(airBase * invSunElev, 14.0) * sunExt) * (activeSunDay * 16.0);
-      sunRadTop = frame.sunColor.rgb * exp(-min(airTop * invSunElev, 14.0) * sunExt) * (activeSunDay * 16.0);
+      sunRadBase = frame.sunColor.rgb * exp2(-min(airBase * invSunElev, 14.0) * sunExt * 1.44269504) * (activeSunDay * 16.0);
+      sunRadTop = frame.sunColor.rgb * exp2(-min(airTop * invSunElev, 14.0) * sunExt * 1.44269504) * (activeSunDay * 16.0);
     }
     ph0 = mix(
       cloudHenyeyGreenstein(mu, CLOUD_PHASE_FORWARD_G),
@@ -396,6 +425,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nightFill = tintRGB * vec3<f32>(0.012, 0.016, 0.024);
   let msExt1 = CLOUD_MS_EXTINCTION;
   let msExt2 = CLOUD_MS_EXTINCTION * CLOUD_MS_EXTINCTION;
+  let dSunRad = sunRadTop - sunRadBase;
+  let dAmb = skyTop - groundBounce;
+  let sunSUv = sunDir.xy * CLOUD_SHAPE_INV_PERIOD;
 
   var T: f32 = 1.0;
   var L = vec3<f32>(0.0);
@@ -418,7 +450,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= effectiveSteps) {
       break;
     }
-    let t = t0 + (f32(i) + jit) * dt;
+    let t = tJit0 + f32(i) * dt;
     let p = dir * t;
     let heightM = fastHeightAboveFloor(p.x, p.z, h0, invTwoR);
     var hitCoarse = false;
@@ -523,40 +555,65 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             lightSteps = 4;
             growth = 2.15;
           }
+          // Peel k = 0 (optional detail erosion) out of k = 1..lightSteps-1 so the remaining steps stay detailTex-free.
           var ls: f32 = CLOUD_LIGHT_STEP_M;
-          var lt: f32 = 0.0;
+          var lt: f32 = ls;
           let effTopM = baseM + cachedEffThick;
           let detailInLight = detailAllowed && t < 10000.0 && T > 0.2;
           let lThreshold = cachedThreshold;
           let lInvCovRange = cachedInvCovRange;
           let lCovScale = cachedCovScale;
-          for (var k: i32 = 0; k < lightSteps; k = k + 1) {
-            lt = lt + ls;
-            let lp = p + sunDir * lt;
-            let lh = fastHeightAboveFloor(lp.x, lp.z, h0, invTwoR);
-            if (lh >= effTopM && sunElev >= 0.0) {
-              break;
-            }
-            if (lh > baseM) {
-              od = od + sampleDensityWithWeather(
-                lp,
-                lh,
+          let lp0 = p + sunDir * lt;
+          let lh0 = fastHeightAboveFloor(lp0.x, lp0.z, h0, invTwoR);
+          var exitLight = lh0 >= effTopM && sunElev >= 0.0;
+          if (!exitLight) {
+            if (lh0 > baseM) {
+              od = sampleDensityWithWeather(
+                lp0,
+                lh0,
                 lThreshold,
                 lInvCovRange,
                 lCovScale,
                 invEffThick,
                 densityScale,
-                detailInLight && k == 0 && CLOUD_DETAIL_LIGHT_STEPS > 0,
+                detailInLight && CLOUD_DETAIL_LIGHT_STEPS > 0,
               ) * ls;
-              if (od > 360.0) {
-                break;
+              exitLight = od > 360.0;
+            }
+            if (!exitLight) {
+              let baseSUv = vec2<f32>(
+                p.x * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.x,
+                p.y * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.y,
+              );
+              for (var k: i32 = 1; k < lightSteps; k = k + 1) {
+                ls = ls * growth;
+                lt = lt + ls;
+                let lpX = p.x + sunDir.x * lt;
+                let lpZ = p.z + sunDir.z * lt;
+                let lh = fastHeightAboveFloor(lpX, lpZ, h0, invTwoR);
+                if (lh >= effTopM && sunElev >= 0.0) {
+                  break;
+                }
+                od = od + sampleCoarseLightDensityUv(
+                  baseSUv.x + sunSUv.x * lt,
+                  baseSUv.y + sunSUv.y * lt,
+                  lh,
+                  baseM,
+                  lThreshold,
+                  lInvCovRange,
+                  lCovScale,
+                  invEffThick,
+                  densityScale,
+                ) * ls;
+                if (od > 360.0) {
+                  break;
+                }
               }
             }
-            ls = ls * growth;
           }
         }
         let heightAo = 0.48 + 0.52 * hf;
-        let amb = mix(groundBounce, skyTop, 0.25 + 0.75 * hf) * heightAo + nightFill;
+        let amb = (groundBounce + dAmb * (0.25 + 0.75 * hf)) * heightAo + nightFill;
         var Ls = amb;
         if (activeSunDay > 1e-4) {
           let sOdL2 = -(CLOUD_SIGMA_PER_M * 1.44269504) * od;
@@ -568,7 +625,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
           let directMs = ph0 * exp2(sOdL2) * powderTerm;
           let isoMs = (0.145 * (0.35 + 0.65 * hf)) * exp2(sOdL2 * 0.065);
           let ms = directMs + ph1 * exp2(sOdL2 * msExt1) + ph2 * exp2(sOdL2 * msExt2) + isoMs;
-          let sunRad = mix(sunRadBase, sunRadTop, hf);
+          let sunRad = sunRadBase + dSunRad * hf;
           Ls = Ls + sunRad * ms;
         }
 
@@ -2645,7 +2702,7 @@ export class CloudsPass implements FrameHookPass {
           : Math.min(this.#qH, Math.ceil((scissorH * this.#qH) / this.#fullH) + 2);
     // Keep march one extra row deeper than WGSL activeQRows so f32 vs f64 ceil() rounding never exposes an unmarched row.
     const marchRows = activeQRows === 0 ? 0 : Math.min(this.#qH, activeQRows + 1);
-    const marchWgY = marchRows === 0 ? 0 : Math.ceil(marchRows / 4);
+    const marchWgY = marchRows === 0 ? 0 : Math.ceil(marchRows / 2);
 
     // 4. Quarter-resolution volumetric march.
     if (marchWgY > 0) {
