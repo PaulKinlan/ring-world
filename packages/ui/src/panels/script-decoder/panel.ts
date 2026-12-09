@@ -311,11 +311,19 @@ export interface ScriptDecoderPanelHandle extends PanelInstance {
   destroy(): void;
 }
 
+export interface ScriptDecoderMountOptions {
+  readonly exitPointerLock?: () => void;
+  readonly releaseGameInput?: () => void;
+}
+
 /**
  * Mounts the dormant Builders' Script Decoder panel onto `host`.
  * Stays `hidden` with zero child nodes and zero `<style>` injection until activated.
  */
-export function mountScriptDecoderPanel(host: HTMLElement): ScriptDecoderPanelHandle {
+export function mountScriptDecoderPanel(
+  host: HTMLElement,
+  opts?: ScriptDecoderMountOptions,
+): ScriptDecoderPanelHandle {
   const doc = host.ownerDocument ?? document;
   host.classList.add('aw-panel', 'aw-p-script-decoder');
   host.hidden = true;
@@ -356,6 +364,11 @@ export function mountScriptDecoderPanel(host: HTMLElement): ScriptDecoderPanelHa
     if (!dialog || dialog.open) return;
     const ae = doc.activeElement;
     returnFocusEl = ae instanceof HTMLElement ? ae : openBtn;
+    if (opts?.exitPointerLock) opts.exitPointerLock();
+    else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+      doc.exitPointerLock();
+    }
+    opts?.releaseGameInput?.();
     if (typeof dialog.showModal === 'function') {
       dialog.showModal();
     } else {
@@ -721,8 +734,8 @@ const panel: Panel = {
   id: 'script-decoder',
   area: 'bottom-left',
   order: 70,
-  mount({ el }) {
-    return mountScriptDecoderPanel(el);
+  mount({ el, api }) {
+    return mountScriptDecoderPanel(el, api);
   },
 };
 

@@ -167,6 +167,12 @@ describe('ui/panels/survival Chromium (#1330)', () => {
     uiRoot.classList.add('aw-clean');
     expect(getComputedStyle(host).display).toBe('none');
     uiRoot.classList.remove('aw-clean');
+
+    // Regression (#1510): complete forced-colors system colors & prefers-reduced-motion rules.
+    const styleText = document.getElementById('aw-survival-style')?.textContent ?? '';
+    expect(styleText).toContain('prefers-reduced-motion: reduce');
+    expect(styleText).toContain('background: Canvas');
+    expect(styleText).toContain('background: ButtonFace');
   });
 
   it('meets < 0.01 ms dormant and < 0.15 ms active update budgets via measureBudget', async () => {
