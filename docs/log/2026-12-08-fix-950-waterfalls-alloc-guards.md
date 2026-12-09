@@ -23,4 +23,5 @@
 
 - `pnpm --filter @arcward/render test --project node src/waterfalls/` — `5/5` files, `22/22` tests passed (`245 ms`).
 - `pnpm --filter @arcward/render test --project node` — `89/89` files, `546/546` tests passed (`3.25 s`).
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/waterfalls/pass.browser.test.ts` (`apple · metal-3`) — `1/1` file, `5/5` tests passed (`1.56 s`, golden `0.14%` pixel diff).
 - `node tools/check/src/cli.ts && pnpm turbo run typecheck lint --affected` — `4/4` tasks passed (`970 ms`).
