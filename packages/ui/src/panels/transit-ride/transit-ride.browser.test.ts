@@ -1,0 +1,296 @@
+import { measureBudget } from '@arcward/perfkit';
+import { afterEach, describe, expect, it } from 'vitest';
+import { mountTransitRidePanel } from './panel.ts';
+import {
+  TRANSIT_RIDE_ACTION_EVENT,
+  TRANSIT_RIDE_EVENT,
+  TRANSIT_RIDE_READY_EVENT,
+  type TransitRideActionDetail,
+  type TransitRidePanelDetail,
+} from './types.ts';
+
+function parseRgb(color: string): [number, number, number] {
+  const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (lin[0] ?? 0) + 0.7152 * (lin[1] ?? 0) + 0.0722 * (lin[2] ?? 0);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(parseRgb(fg));
+  const l2 = relativeLuminance(parseRgb(bg));
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function sampleDetail(overrides: Partial<TransitRidePanelDetail> = {}): TransitRidePanelDetail {
+  return {
+    active: true,
+    openDialog: false,
+    reducedMotion: false,
+    currentStationId: 'hub-0',
+    currentStationName: 'Datum Hub',
+    stations: [
+      {
+        id: 'hub-0',
+        name: 'Datum Hub',
+        kind: 'surface-hub',
+        lineIds: [0],
+        unlocked: true,
+        accessibleFromSurface: true,
+        distanceKm: 0,
+        direction: 'spinward',
+        segmentState: 'intact',
+        estimatedRideS: 0,
+        brokenHops: 0,
+      },
+      {
+        id: 'rim-north-1',
+        name: 'North Rim Overlook',
+        kind: 'rim-terminal',
+        lineIds: [0, 2],
+        unlocked: true,
+        accessibleFromSurface: true,
+        distanceKm: 24500,
+        direction: 'antispin',
+        segmentState: 'intact',
+        estimatedRideS: 16,
+        brokenHops: 0,
+      },
+      {
+        id: 'undercroft-2',
+        name: 'Foundry Shaft B4',
+        kind: 'buried-undercroft',
+        lineIds: [1],
+        unlocked: false,
+        accessibleFromSurface: false,
+        distanceKm: 9200,
+        direction: 'spinward',
+        segmentState: 'broken',
+        estimatedRideS: 12,
+        brokenHops: 1,
+      },
+    ],
+    routePreview: {
+      fromId: 'hub-0',
+      toId: 'rim-north-1',
+      direction: 'antispin',
+      distanceKm: 24500,
+      compressedRideS: 16,
+      brokenHops: 0,
+      rimTerminal: true,
+      segmentStates: ['intact', 'degraded', 'intact'],
+    },
+    ride: null,
+    ...overrides,
+  };
+}
+
+describe('ui/panels/transit-ride Chromium (#1322)', () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()?.();
+  });
+
+  function setup() {
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const host = document.createElement('section');
+    host.className = 'aw-panel aw-p-transit-ride';
+    uiRoot.appendChild(host);
+    document.body.appendChild(uiRoot);
+    const handle = mountTransitRidePanel(host);
+    cleanups.push(() => {
+      handle.destroy?.();
+      uiRoot.remove();
+    });
+    return { uiRoot, host, handle };
+  }
+
+  it('stays dormant with zero DOM until activated, dispatches READY/actions, enforces WCAG AA & 0.00 g rim indicator', async () => {
+    let readyCount = 0;
+    const actions: TransitRideActionDetail[] = [];
+    const onReady = () => {
+      readyCount++;
+    };
+    const onAction = (e: Event) => {
+      actions.push((e as CustomEvent<TransitRideActionDetail>).detail);
+    };
+    document.addEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
+    document.addEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
+    cleanups.push(() => {
+      document.removeEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
+      document.removeEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
+    });
+
+    const { uiRoot, host } = setup();
+    expect(readyCount).toBe(1);
+    expect(host.hidden).toBe(true);
+    expect(host.childElementCount).toBe(0);
+    expect(document.getElementById('aw-transit-ride-style')).toBeNull();
+
+    document.dispatchEvent(new CustomEvent(TRANSIT_RIDE_EVENT, { detail: sampleDetail() }));
+    expect(host.hidden).toBe(false);
+
+    const openBtn = host.querySelector<HTMLButtonElement>('button.aw-transit-open');
+    expect(openBtn).toBeTruthy();
+    expect(openBtn?.textContent).toContain('2/3');
+
+    // Specificity check: `.aw-ui button.aw-transit-open` beats generic `.aw-ui button` fallback.
+    const openStyle = openBtn ? getComputedStyle(openBtn) : null;
+    expect(openStyle).toBeTruthy();
+    if (openStyle) {
+      expect(contrastRatio(openStyle.color, openStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Open station selector dialog, filter Unlocked, board route.
+    openBtn?.click();
+    const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-transit-dialog');
+    expect(dialog?.open).toBe(true);
+    expect(host.querySelectorAll('input[type="text"], textarea')).toHaveLength(0);
+
+    const unlockedTab = host.querySelector<HTMLButtonElement>(
+      'button.aw-transit-tab[data-filter="unlocked"]',
+    );
+    unlockedTab?.click();
+    expect(host.querySelectorAll('.aw-transit-station-row')).toHaveLength(2);
+
+    const boardBtn = host.querySelector<HTMLButtonElement>('button.aw-transit-board');
+    expect(boardBtn?.disabled).toBe(false);
+    boardBtn?.click();
+    expect(actions.some((a) => a.action === 'board-route' && a.toId === 'rim-north-1')).toBe(true);
+
+    // SVG schematic uses zero innerHTML and explicit SVG primitives.
+    const svg = host.querySelector<SVGSVGElement>('svg.aw-transit-svg');
+    expect(svg).toBeTruthy();
+    expect((svg?.querySelectorAll('path, circle, line').length ?? 0) >= 3).toBe(true);
+
+    // Trigger active compressed rim ride with anti-spinward weightlessness & high flicker Hz input.
+    document.dispatchEvent(
+      new CustomEvent(TRANSIT_RIDE_EVENT, {
+        detail: sampleDetail({
+          openDialog: false,
+          ride: {
+            phase: 'rim-cruise',
+            fromName: 'Datum Hub',
+            toName: 'North Rim Overlook',
+            direction: 'antispin',
+            progress: 0.55,
+            remainingS: 7.2,
+            totalDurationS: 16,
+            speedKms: 1531,
+            effectiveG: 0.0,
+            rimWeightless: true,
+            shadowBandCount: 6,
+            shadowFlickerPhase: 0.4,
+            shadowFlickerHz: 8.5,
+          },
+        }),
+      }),
+    );
+
+    const rideCard = host.querySelector<HTMLElement>('.aw-transit-ride-card');
+    expect(rideCard?.hidden).toBe(false);
+    expect(rideCard?.textContent).toContain('Weightless');
+    expect(rideCard?.textContent).toContain('2.5 Hz');
+
+    // Reduced-motion switches flicker indicator cleanly to Smooth Fade.
+    document.dispatchEvent(
+      new CustomEvent(TRANSIT_RIDE_EVENT, {
+        detail: sampleDetail({
+          reducedMotion: true,
+          ride: {
+            phase: 'tube-cruise',
+            fromName: 'Datum Hub',
+            toName: 'North Rim Overlook',
+            direction: 'spinward',
+            progress: 0.4,
+            remainingS: 9.6,
+            totalDurationS: 16,
+            speedKms: 980,
+            effectiveG: 0.99,
+            rimWeightless: false,
+            shadowBandCount: 4,
+            shadowFlickerPhase: 0.2,
+            shadowFlickerHz: 2.2,
+          },
+        }),
+      }),
+    );
+    expect(rideCard?.textContent).toContain('Reduced Fade');
+
+    // Clean view suppresses visibility cleanly.
+    uiRoot.classList.add('aw-clean');
+    expect(getComputedStyle(host).display).toBe('none');
+    uiRoot.classList.remove('aw-clean');
+  });
+
+  it('meets < 0.01 ms dormant and < 0.15 ms active update budgets via measureBudget', async () => {
+    const { host, handle } = setup();
+    const N = 300;
+    const dormant = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        handle.render?.(new Set());
+        if (!host.hidden) throw new Error('expected dormant hidden');
+      }
+    });
+    const dormantPerCallMs = dormant.normalisedMs / N;
+
+    const detailA = sampleDetail({
+      ride: {
+        phase: 'rim-cruise',
+        fromName: 'Datum Hub',
+        toName: 'North Rim Overlook',
+        direction: 'antispin',
+        progress: 0.25,
+        remainingS: 12,
+        totalDurationS: 16,
+        speedKms: 1500,
+        effectiveG: 0.0,
+        rimWeightless: true,
+        shadowBandCount: 6,
+        shadowFlickerPhase: 0.3,
+        shadowFlickerHz: 2.0,
+      },
+    });
+    const detailB = sampleDetail({
+      ride: {
+        phase: 'rim-cruise',
+        fromName: 'Datum Hub',
+        toName: 'North Rim Overlook',
+        direction: 'antispin',
+        progress: 0.65,
+        remainingS: 5.6,
+        totalDurationS: 16,
+        speedKms: 1500,
+        effectiveG: 0.01,
+        rimWeightless: true,
+        shadowBandCount: 6,
+        shadowFlickerPhase: 0.7,
+        shadowFlickerHz: 2.0,
+      },
+    });
+    const active = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        handle.applySnapshot((i & 1) === 0 ? detailA : detailB);
+      }
+    });
+    const activePerCallMs = active.normalisedMs / N;
+    console.info(
+      `[transit-ride/ui] dormant=${dormantPerCallMs.toFixed(5)} ms (budget 0.010 ms), ` +
+        `active=${activePerCallMs.toFixed(5)} ms (budget 0.150 ms, factor=${active.runnerFactor.toFixed(2)})`,
+    );
+    // Real budgets: dormant < 0.01 ms, active < 0.15 ms (10x CI guard per AGENTS.md rule 9).
+    expect(dormantPerCallMs).toBeLessThan(0.1);
+    expect(activePerCallMs).toBeLessThan(1.5);
+  });
+});
