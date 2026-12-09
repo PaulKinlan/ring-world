@@ -1,0 +1,539 @@
+import type {
+  EchoCadence,
+  EchoStonePlayer,
+  EchoStoneTriggerRequest,
+  EchoTimbre,
+} from '@arcward/audio';
+import type { RingPos, RingSpec, SimToMain, ViewState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { type EchoStoneSnapshot, RingEchoStoneLog } from '@arcward/sim';
+import {
+  AUDIO_SOUNDSCAPE_CUE_EVENT,
+  type AudioCaptionCue,
+  ECHO_STONES_ACTION_EVENT,
+  ECHO_STONES_DATASET_KEY,
+  ECHO_STONES_EVENT,
+  ECHO_STONES_READY_EVENT,
+  type EchoStonesActionDetail,
+  type EchoStonesPanelDetail,
+} from '@arcward/ui';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import echoStonesFlag from '../flags/echo-stones.ts';
+import { attachEchoStones, shouldIgnoreEchoStoneHotkey } from './boot.ts';
+import type { EchoStoneStore } from './store.ts';
+
+class FakeDoc extends EventTarget {
+  documentElement = {
+    dataset: {} as Record<string, string>,
+    classList: { contains: (cls: string) => cls === 'aw-clean' && this.cleanRoot },
+  };
+  activeElement: Element | null = null;
+  cleanRoot = false;
+  cleanUi = false;
+  openDialog = false;
+
+  querySelector(sel: string): Element | null {
+    if (sel === 'dialog[open]') return this.openDialog ? ({} as Element) : null;
+    if (sel === '.aw-ui.aw-clean') return this.cleanUi ? ({} as Element) : null;
+    return null;
+  }
+}
+
+class FakeWin extends EventTarget {
+  keydownCalls = 0;
+
+  dispatchKey(init: Record<string, unknown>) {
+    let prevented = false;
+    const { target: targetOverride, ...rest } = init;
+    const ev = Object.assign(new Event('keydown', { cancelable: true }), {
+      code: 'KeyN',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      ...rest,
+    });
+    if (targetOverride !== undefined) {
+      Object.defineProperty(ev, 'target', { value: targetOverride, configurable: true });
+    }
+    const origPrevent = ev.preventDefault.bind(ev);
+    ev.preventDefault = () => {
+      prevented = true;
+      origPrevent();
+    };
+    this.dispatchEvent(ev);
+    return prevented;
+  }
+}
+
+function makeFakePlayer() {
+  const calls: string[] = [];
+  const spatialUpdates: Array<Record<string, unknown>> = [];
+  let playing = false;
+  let disposed = false;
+
+  const player: EchoStonePlayer = {
+    ready: Promise.resolve(),
+    get isPlaying() {
+      return playing;
+    },
+    get disposed() {
+      return disposed;
+    },
+    preview(first: EchoStoneTriggerRequest | EchoTimbre, cadence?: EchoCadence) {
+      const t = typeof first === 'string' ? first : first.timbre;
+      const c = typeof first === 'string' ? (cadence ?? 'beacon') : first.cadence;
+      calls.push(`preview:${t}:${c}`);
+    },
+    play(first: EchoStoneTriggerRequest | EchoTimbre, cadence?: EchoCadence) {
+      playing = true;
+      const t = typeof first === 'string' ? first : first.timbre;
+      const c = typeof first === 'string' ? (cadence ?? 'beacon') : first.cadence;
+      calls.push(`play:${t}:${c}`);
+    },
+    stop() {
+      playing = false;
+      calls.push('stop');
+    },
+    updateSpatial(params) {
+      spatialUpdates.push({ ...params });
+      return {
+        duckGain: playing ? 0.42 : 1,
+        humLevel: 0.02,
+        activeProgress: 0.1,
+        direction: 'center' as const,
+      };
+    },
+    setVolume() {},
+    getDuckGain: () => (playing ? 0.42 : 1),
+    getFrame: () => ({
+      duckGain: playing ? 0.42 : 1,
+      humLevel: 0.02,
+      activeProgress: 0.1,
+      direction: 'center' as const,
+    }),
+    dispose() {
+      disposed = true;
+      playing = false;
+      calls.push('dispose');
+    },
+  };
+
+  return { player, calls, spatialUpdates, isDisposed: () => disposed };
+}
+
+function makeMockStore(overrides: Partial<EchoStoneStore> = {}) {
+  const saved: EchoStoneSnapshot[] = [];
+  let flushed = 0;
+  let disposed = 0;
+
+  const store: EchoStoneStore = {
+    backend: () => 'memory',
+    load: async () => null,
+    save(snap) {
+      saved.push(snap);
+    },
+    async flush() {
+      flushed++;
+    },
+    dispose() {
+      disposed++;
+    },
+    ...overrides,
+  };
+
+  return {
+    store,
+    saved,
+    getFlushed: () => flushed,
+    getDisposed: () => disposed,
+  };
+}
+
+function makeMockApp(
+  spec: RingSpec | undefined,
+  initialPos: RingPos,
+  opts: { withCurrentView?: boolean; initialLook?: [number, number] } = {},
+) {
+  let pos = initialPos;
+  let look: [number, number] = opts.initialLook ?? [0, 0];
+  let timeS = 20;
+  let tick = 1200;
+  let exitCalls = 0;
+
+  const viewListeners = new Set<(m: Extract<SimToMain, { type: 'view' }>) => void>();
+  const ringListeners = new Set<(next: AppRingUpdate) => void>();
+
+  const app = {
+    spec,
+    sim: {
+      on(type: string, cb: (m: never) => void) {
+        if (type === 'view') {
+          viewListeners.add(cb as (m: Extract<SimToMain, { type: 'view' }>) => void);
+          return () =>
+            viewListeners.delete(cb as (m: Extract<SimToMain, { type: 'view' }>) => void);
+        }
+        return () => {};
+      },
+      send() {},
+    } as unknown as NonNullable<App['sim']>,
+    address: { ring: spec?.name ?? 'amber-reach', overrides: {}, flags: ['echo-stones'] },
+    readLiveView: () => ({ tick, pos, look }),
+    ...(opts.withCurrentView !== false
+      ? { readCurrentView: () => ({ pos, look, timeS, mode: 'walk' as const }) }
+      : {}),
+    onRingChange: (cb: (next: AppRingUpdate) => void) => {
+      ringListeners.add(cb);
+      return () => ringListeners.delete(cb);
+    },
+    exitPointerLock: () => {
+      exitCalls++;
+    },
+  } as unknown as App;
+
+  return {
+    app,
+    getExitCalls: () => exitCalls,
+    viewListenerCount: () => viewListeners.size,
+    ringListenerCount: () => ringListeners.size,
+    emitView(nextPos: RingPos, nextTimeS = timeS, nextLook: [number, number] = [0, 0]) {
+      pos = nextPos;
+      timeS = nextTimeS;
+      look = nextLook;
+      tick = Math.floor(timeS * 60);
+      for (const cb of viewListeners) {
+        cb({ v: 1, type: 'view', pos, look: nextLook, timeS: nextTimeS, mode: 'walk' });
+      }
+    },
+    emitRingChange(nextSpec: RingSpec, spawn: RingPos, lookVec: [number, number] = [0, 0]) {
+      pos = spawn;
+      look = lookVec;
+      const update: AppRingUpdate = {
+        spec: nextSpec,
+        address: { ring: nextSpec.name, overrides: {}, flags: ['echo-stones'] },
+        spawn,
+        look: lookVec,
+        timeS: 0,
+        mode: 'walk',
+        fromClass: spec?.ringClass ?? 'ringlet',
+        toClass: nextSpec.ringClass,
+        keepView: false,
+      };
+      for (const cb of ringListeners) cb(update);
+    },
+  };
+}
+
+describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('stays dormant on bare / (spec missing) and safely cancels early lazy-flag cleanup', async () => {
+    expect(echoStonesFlag.apply?.({ spec: undefined } as unknown as App)).toBeUndefined();
+
+    const doc = new FakeDoc();
+    const { player } = makeFakePlayer();
+    const { store, getFlushed, getDisposed } = makeMockStore();
+    const events: EchoStonesPanelDetail[] = [];
+    doc.addEventListener(ECHO_STONES_EVENT, (ev) => {
+      events.push((ev as CustomEvent<EchoStonesPanelDetail>).detail);
+    });
+
+    const harness = makeMockApp(undefined, { ts0: 0, s: 0, u: 0, h: 0 });
+    const ctrl = attachEchoStones(harness.app, {
+      doc: doc as unknown as Document,
+      win: new FakeWin() as unknown as Window,
+      store,
+      player,
+      policyStorage: null,
+    });
+    await ctrl.ready;
+    expect(ctrl.playStone('missing')).toBe(false);
+    ctrl.openComposer();
+    expect(events.at(-1)?.active).toBe(false);
+
+    ctrl.stop();
+    expect(getFlushed()).toBeGreaterThanOrEqual(1);
+    expect(getDisposed()).toBe(0);
+  });
+
+  it('guards KeyN with keyboard-guards semantics, minimal docs, and .aw-clean', () => {
+    // Minimal doc without classList/querySelector/activeElement must never throw.
+    const bareDoc = {} as Document;
+    const cleanKey = {
+      code: 'KeyN',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      target: null,
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreEchoStoneHotkey(cleanKey, bareDoc)).toBe(false);
+
+    const doc = new FakeDoc();
+    expect(
+      shouldIgnoreEchoStoneHotkey(
+        { ...cleanKey, target: { tagName: 'INPUT', type: 'range' } as unknown as EventTarget },
+        doc as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldIgnoreEchoStoneHotkey(
+        { ...cleanKey, target: { tagName: 'SELECT' } as unknown as EventTarget },
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreEchoStoneHotkey(
+        { ...cleanKey, target: { isContentEditable: true } as unknown as EventTarget },
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    doc.cleanUi = true;
+    expect(shouldIgnoreEchoStoneHotkey(cleanKey, doc as unknown as Document)).toBe(true);
+    doc.cleanUi = false;
+    doc.openDialog = true;
+    expect(shouldIgnoreEchoStoneHotkey(cleanKey, doc as unknown as Document)).toBe(true);
+  });
+
+  it('ignores non-finite views/spawns, recovers from rejecting store.load, and wraps spatial pan safely', async () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const doc = new FakeDoc();
+    const win = new FakeWin();
+    const { player, spatialUpdates } = makeFakePlayer();
+    const { store } = makeMockStore({
+      load: async () => {
+        throw new Error('corrupt-idb');
+      },
+    });
+
+    const events: EchoStonesPanelDetail[] = [];
+    doc.addEventListener(ECHO_STONES_EVENT, (ev) => {
+      events.push((ev as CustomEvent<EchoStonesPanelDetail>).detail);
+    });
+
+    const harness = makeMockApp(
+      spec,
+      { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+      { initialLook: [Number.NaN, Number.NaN] },
+    );
+
+    const ctrl = attachEchoStones(harness.app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      player,
+      policyStorage: null,
+    });
+
+    // Rejecting store.load must not surface an unhandled rejection.
+    await expect(ctrl.ready).resolves.toBeUndefined();
+
+    // Non-finite view coordinates are rejected; valid move near seam updates safely.
+    harness.emitView({ ts0: 0, s: 12, u: Number.POSITIVE_INFINITY, h: 0 }, 25);
+    const seamPos: RingPos = { ts0: 0, s: 10, u: 0, h: 2 };
+    harness.emitView(seamPos, 26, [Number.NaN, Number.NaN]);
+
+    const readOut = {
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+      yaw: 9,
+      pitch: 9,
+      fovRad: 1,
+      tick: 0,
+      timeS: 0,
+    } as ViewState;
+    expect(events.at(-1)?.readView?.(readOut)).toBe(true);
+    expect(readOut.yaw).toBe(0);
+    expect(readOut.pitch).toBe(0);
+
+    // Trigger KeyN composer & READY replay.
+    expect(win.dispatchKey({ code: 'KeyN' })).toBe(true);
+    expect(harness.getExitCalls()).toBe(1);
+    const nonce = events.at(-1)?.openComposerNonce;
+    expect(nonce).toBe(1);
+
+    doc.dispatchEvent(new CustomEvent(ECHO_STONES_READY_EVENT));
+    expect(events.at(-1)?.active).toBe(true);
+
+    // Non-finite ring-change spawn does not poison subsequent pan/readView.
+    const nextSpec = ringSpecFromName('birch-hollow', { ringClass: 'ringlet' }).spec;
+    harness.emitRingChange(nextSpec, { ts0: 0, s: Number.NaN, u: 0, h: 0 }, [Number.NaN, 0]);
+    expect(spatialUpdates.every((u) => Number.isFinite(u.pan as number))).toBe(true);
+
+    ctrl.stop();
+  });
+
+  it('cancels stale async loads on rapid ring switch, isolates per-ring stores, and expires playback cleanly', async () => {
+    vi.useFakeTimers();
+    const specA = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const specB = ringSpecFromName('birch-hollow', { ringClass: 'ringlet' }).spec;
+
+    const ringALog = new RingEchoStoneLog('v1:ringlet:amber-reach');
+    ringALog.applyPlace(
+      { ts0: 2, s: 10, u: 8, h: 1 },
+      'basalt',
+      'welcome',
+      { direction: 'spinward', subject: 'overlook', distance: '40m', glyph: 'arch' },
+      10,
+      specA.circumferenceM,
+    );
+    const staleSnapA = ringALog.exportSnapshot();
+
+    let resolveLoadA!: (s: EchoStoneSnapshot | null) => void;
+    let loadCalls = 0;
+    const { store, saved } = makeMockStore({
+      load: () => {
+        loadCalls++;
+        if (loadCalls === 1) {
+          return new Promise<EchoStoneSnapshot | null>((res) => {
+            resolveLoadA = res;
+          });
+        }
+        return Promise.resolve(null);
+      },
+    });
+
+    const doc = new FakeDoc();
+    const win = new FakeWin();
+    const { player, calls } = makeFakePlayer();
+    const harness = makeMockApp(specA, { ts0: 2, s: 10, u: 0, h: 1 });
+    const panels: EchoStonesPanelDetail[] = [];
+    const cues: AudioCaptionCue[] = [];
+    doc.addEventListener(ECHO_STONES_EVENT, (ev) => {
+      panels.push((ev as CustomEvent<EchoStonesPanelDetail>).detail);
+    });
+    doc.addEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, (ev) => {
+      cues.push((ev as CustomEvent<AudioCaptionCue>).detail);
+    });
+
+    const ctrl = attachEchoStones(harness.app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      player,
+      mono: true,
+      policyStorage: null,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 0 },
+    });
+
+    // Switch to Ring B before Ring A finishes loading -> stale Ring A snapshot must be ignored!
+    harness.emitRingChange(specB, { ts0: 0, s: 0, u: 0, h: 0 });
+    resolveLoadA(staleSnapA);
+    await ctrl.ready;
+    await Promise.resolve();
+    expect(panels.at(-1)?.totalCount).toBe(0);
+
+    // Move beyond the 35 m spawn protection zone on Ring B, then place a stone cleanly.
+    harness.emitView({ ts0: 2, s: 10, u: 0, h: 1 }, 25);
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          timbre: 'brass',
+          cadence: 'beacon',
+          phrase: { direction: 'spinward', subject: 'overlook', distance: '200m', glyph: 'wave' },
+        },
+      }),
+    );
+    expect(saved.length).toBe(1);
+    const id = panels.at(-1)?.stones?.[0]?.id;
+    expect(id).toBeTruthy();
+
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: { type: 'preview', timbre: 'reed', cadence: 'mystery' },
+      }),
+    );
+    expect(calls).toContain('preview:reed:mystery');
+
+    expect(ctrl.playStone(id as string)).toBe(true);
+    expect(cues.at(-1)?.pan).toBe(0);
+    expect(panels.at(-1)?.playback?.active).toBe(true);
+
+    // Advancing past 6 s playback duration automatically clears timer and stops player.
+    await vi.advanceTimersByTimeAsync(6_500);
+    expect(calls.at(-1)).toBe('stop');
+    expect(panels.at(-1)?.playback).toBeNull();
+
+    // Remove stone updates store cleanly; invalid/empty remove id is ignored safely.
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: { type: 'remove', id: '' },
+      }),
+    );
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: { type: 'remove', id: id as string },
+      }),
+    );
+    expect(panels.at(-1)?.totalCount).toBe(0);
+    expect(saved.length).toBe(2);
+
+    // Full teardown removes dataset & all listeners cleanly.
+    ctrl.stop();
+    expect(doc.documentElement.dataset[ECHO_STONES_DATASET_KEY]).toBeUndefined();
+    expect(harness.viewListenerCount()).toBe(0);
+    expect(harness.ringListenerCount()).toBe(0);
+    expect(panels.at(-1)?.active).toBe(false);
+
+    const eventsAfterStop = panels.length;
+    doc.dispatchEvent(new CustomEvent(ECHO_STONES_READY_EVENT));
+    expect(win.dispatchKey({ code: 'KeyN' })).toBe(false);
+    expect(panels.length).toBe(eventsAfterStop);
+  });
+
+  it('meets Rule-9 main-thread budget on spatial proximity updates', async () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const doc = new FakeDoc();
+    const win = new FakeWin();
+    const { player } = makeFakePlayer();
+    const { store } = makeMockStore();
+    const harness = makeMockApp(spec, { ts0: 2, s: 10, u: 0, h: 1 });
+
+    const ctrl = attachEchoStones(harness.app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      player,
+      policyStorage: null,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 0 },
+    });
+    await ctrl.ready;
+
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          timbre: 'crystal',
+          cadence: 'wonder',
+          phrase: { direction: 'spinward', subject: 'water', distance: '40m', glyph: 'wave' },
+        },
+      }),
+    );
+
+    // Real CPU budget <= 0.25 ms per view tick; 10x CI ceiling = 2.5 ms per Rule 9.
+    let step = 0;
+    const measured = await measureBudget(
+      () => {
+        step++;
+        harness.emitView({ ts0: 2, s: 10 + (step % 12), u: 4, h: 1 }, 20 + step * 0.05);
+      },
+      { rounds: 8, warmups: 2 },
+    );
+    console.info(
+      `[echo-stones-boot] viewTick: raw=${measured.ms.toFixed(4)} ms norm=${measured.normalisedMs.toFixed(4)} ms factor=${measured.runnerFactor.toFixed(2)}`,
+    );
+    expect(measured.normalisedMs).toBeLessThan(0.25 * 10);
+    ctrl.stop();
+  });
+});
