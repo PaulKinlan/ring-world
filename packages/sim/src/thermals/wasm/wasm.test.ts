@@ -2,14 +2,20 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type Feature, TILE_BASE_M } from '@arcward/core';
+import { type Feature, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { collectThermalColumns, createThermalSample, evaluateThermalField } from '../field.ts';
 import { DEFAULT_THERMAL_TUNING } from '../tuning.ts';
 import type { ThermalColumn } from '../types.ts';
-import { hasThermalsWasmRuntime, setForceThermalsTsFallback } from './index.ts';
+import {
+  appendRimCascadesWasm,
+  evalThermalColumnsWasm,
+  hasThermalsWasmRuntime,
+  markThermalColumnsUpdated,
+  setForceThermalsTsFallback,
+} from './index.ts';
 
 const wasmPath = join(dirname(fileURLToPath(import.meta.url)), 'thermals-kernel.wasm');
 
@@ -227,5 +233,83 @@ describe('sim/thermals WAT/WASM kernel (#1475)', () => {
       `[sim-thermals-wasm] ${liveCols.length}-col field: WASM=${(wasmPerMs * 1000).toFixed(2)} us vs TS=${(tsPerMs * 1000).toFixed(2)} us (${speedup.toFixed(2)}x, factor=${wasmRes.runnerFactor.toFixed(2)}, real budget 50 us)`,
     );
     expect(wasmPerMs).toBeLessThan(0.5);
+  });
+
+  it('rejects nullish/non-finite inputs and out-of-i32 cascade spans cleanly without throwing', () => {
+    setForceThermalsTsFallback(false);
+    const out = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
+    expect(
+      evalThermalColumnsWasm(
+        null as unknown as ThermalColumn[],
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        10_000,
+        1,
+        0.2,
+        out,
+      ),
+    ).toBe(false);
+    expect(
+      evalThermalColumnsWasm(
+        [{ id: 'bad', kind: 'spire', pos: null as unknown as RingPos } as ThermalColumn],
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        10_000,
+        1,
+        0.2,
+        out,
+      ),
+    ).toBe(true);
+    expect(out.spireLift).toBe(0);
+    expect(
+      appendRimCascadesWasm(
+        [],
+        1,
+        0,
+        100_000,
+        3_000_000_000,
+        1000,
+        3e12,
+        100_000,
+        5_000,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        10_000,
+        50_000,
+        1,
+        1,
+        DEFAULT_THERMAL_TUNING,
+      ),
+    ).toBe(false);
+    expect(() => markThermalColumnsUpdated(null as unknown as ThermalColumn[])).not.toThrow();
+
+    // Direct WASM calls wrap huge ts0=1e307 modulo ring tiles so $delta_pos_s keeps exact f64 precision.
+    const ringSpec = presets.small ? ringSpecFromName('wrap-1e307', presets.small).spec : null;
+    if (!ringSpec) throw new Error('missing small preset');
+    const C = ringSpec.circumferenceM;
+    const baseCol: ThermalColumn = {
+      id: 'huge-ts0',
+      kind: 'spire',
+      pos: { ts0: 1e307, s: 12, u: 0, h: 10 },
+      radiusM: 250,
+      heightM: 1200,
+      peakLiftMps: 4.5,
+      conditionScale: 1,
+    };
+    const remTs0 = ((1e307 % (C / 64)) + C / 64) % (C / 64);
+    const outDirect = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
+    const outRef = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
+    expect(
+      evalThermalColumnsWasm([baseCol], { ts0: remTs0, s: 12, u: 0, h: 200 }, C, 1, 0.2, outDirect),
+    ).toBe(true);
+    expect(
+      evalThermalColumnsWasm(
+        [{ ...baseCol, pos: { ts0: remTs0, s: 12, u: 0, h: 10 } }],
+        { ts0: remTs0, s: 12, u: 0, h: 200 },
+        C,
+        1,
+        0.2,
+        outRef,
+      ),
+    ).toBe(true);
+    expect(outDirect.spireLift).toBe(outRef.spireLift);
+    expect(outDirect.spireLift).toBeGreaterThan(2);
   });
 });

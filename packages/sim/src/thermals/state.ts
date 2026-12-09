@@ -34,7 +34,14 @@ export interface ThermalRuntime {
 
 const runtimes = new WeakMap<World, ThermalRuntime>();
 
+const DEFAULT_POS: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function isWorldObject(world: World | null | undefined): world is World {
+  return world != null && typeof world === 'object';
+}
+
 export function peekThermalRuntime(world: World): ThermalRuntime | null {
+  if (!isWorldObject(world)) return null;
   return runtimes.get(world) ?? null;
 }
 
@@ -45,7 +52,7 @@ export function getOrCreateThermalRuntime(world: World): ThermalRuntime {
     rt = {
       sample: createThermalSample(),
       hasSample: false,
-      glider: createGliderState(world.view.pos, C),
+      glider: createGliderState(world.view?.pos ?? DEFAULT_POS, C),
       columns: [],
       hasColumns: false,
       columnOrigin: { ts0: 0, s: 0, u: 0, h: 0 },
@@ -72,7 +79,7 @@ export function resolveThermalsGround(rt: ThermalRuntime, world: World, ring: Ri
  * `world.ring` is unset, the ring changed since the last tick, or no tick has run yet.
  */
 export function getThermalState(world: World): Readonly<ThermalSample> | null {
-  if (!world.flags.has(RING_THERMALS_FLAG) || !world.ring) return null;
+  if (!isWorldObject(world) || !world.flags?.has(RING_THERMALS_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
   return rt?.hasSample && rt.lastRing === world.ring ? rt.sample : null;
 }
@@ -82,26 +89,29 @@ export function getThermalState(world: World): Readonly<ThermalSample> | null {
  * `world.ring` is unset, the ring changed since the last tick, or no tick has run yet.
  */
 export function getGliderState(world: World): Readonly<GliderState> | null {
-  if (!world.flags.has(RING_THERMALS_FLAG) || !world.ring) return null;
+  if (!isWorldObject(world) || !world.flags?.has(RING_THERMALS_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
   return rt?.hasSample && rt.lastRing === world.ring ? rt.glider : null;
 }
 
 /** Attaches a custom `Ground` stand-in for thermal gliding tests/tooling (null restores default). */
 export function setThermalsGround(world: World, ground: Ground | null): void {
+  if (!isWorldObject(world)) return;
   const rt = getOrCreateThermalRuntime(world);
-  rt.customGround = ground;
+  rt.customGround = ground ?? null;
 }
 
 /** Toggles comfort-attenuated glider roll (`0.25x` max bank) for `world`. */
 export function setThermalsReducedMotion(world: World, reducedMotion: boolean): void {
+  if (!isWorldObject(world)) return;
   const rt = getOrCreateThermalRuntime(world);
-  rt.reducedMotion = reducedMotion;
+  rt.reducedMotion = Boolean(reducedMotion);
 }
 
 /** Attaches a custom notable-feature provider for deterministic thermal column tests. */
 export function setThermalsFeatureSource(world: World, source: ThermalFeatureSource | null): void {
+  if (!isWorldObject(world)) return;
   const rt = getOrCreateThermalRuntime(world);
-  rt.customFeatureSource = source;
+  rt.customFeatureSource = typeof source === 'function' ? source : null;
   rt.hasColumns = false;
 }
