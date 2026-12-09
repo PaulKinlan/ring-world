@@ -94,13 +94,18 @@ function getOrCreateRuntime(world: World): InventoryRuntime {
 function syncHudDetail(world: World, rt: InventoryRuntime): InventoryHudDetail {
   const active = inventoryEnabled(world);
   const d = rt.hudDetail;
+  const maxWeightKg =
+    Number.isFinite(rt.pack.maxWeightKg) && rt.pack.maxWeightKg > 0 ? rt.pack.maxWeightKg : 0;
+  const weightKg =
+    Number.isFinite(rt.pack.weightKg) && rt.pack.weightKg >= 0 ? rt.pack.weightKg : 0;
   d.active = active;
   d.visible = active;
-  d.maxSlots = rt.pack.maxSlots;
+  d.maxSlots =
+    Number.isFinite(rt.pack.maxSlots) && rt.pack.maxSlots > 0 ? Math.trunc(rt.pack.maxSlots) : 0;
   d.usedSlots = rt.pack.slots.length;
-  d.weightKg = rt.pack.weightKg;
-  d.maxWeightKg = rt.pack.maxWeightKg;
-  d.overloaded = rt.pack.weightKg >= rt.pack.maxWeightKg - 0.01;
+  d.weightKg = weightKg;
+  d.maxWeightKg = maxWeightKg;
+  d.overloaded = maxWeightKg <= 0 || weightKg >= maxWeightKg - 0.01;
   d.sheltered = rt.sheltered;
   d.harvestedCount = rt.pack.harvestedCount;
   d.craftedCount = rt.pack.craftedCount;
@@ -191,13 +196,16 @@ export function harvestNativeFlora(world: World, itemId: string, count = 1): Inv
     return { granted: 0, remainder: 0, reason: 'invalid-count' };
   }
   const safeCount = Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count));
-  const def = getInventoryItemDef(itemId);
+  const def = typeof itemId === 'string' ? getInventoryItemDef(itemId) : undefined;
   if (def && def.kind !== 'flora') {
     return { granted: 0, remainder: safeCount, reason: 'unknown-item' };
   }
   const res = grantPackItem(rt.pack, itemId, safeCount, true);
   if (res.granted > 0) {
-    rt.pack.harvestedCount += res.granted;
+    rt.pack.harvestedCount = Math.min(
+      Number.MAX_SAFE_INTEGER,
+      rt.pack.harvestedCount + res.granted,
+    );
     obs.event('inventory.harvest', { itemId, granted: res.granted });
   }
   syncHudDetail(world, rt);
@@ -222,13 +230,13 @@ export function salvageBuildersRuins(
     return { granted: 0, remainder: 0, reason: 'invalid-count' };
   }
   const safeCount = Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count));
-  const def = getInventoryItemDef(itemId);
+  const def = typeof itemId === 'string' ? getInventoryItemDef(itemId) : undefined;
   if (def && def.kind !== 'salvage') {
     return { granted: 0, remainder: safeCount, reason: 'unknown-item' };
   }
   const res = grantPackItem(rt.pack, itemId, safeCount, true);
   if (res.granted > 0) {
-    rt.pack.salvagedCount += res.granted;
+    rt.pack.salvagedCount = Math.min(Number.MAX_SAFE_INTEGER, rt.pack.salvagedCount + res.granted);
     obs.event('inventory.salvage', { itemId, granted: res.granted });
   }
   syncHudDetail(world, rt);

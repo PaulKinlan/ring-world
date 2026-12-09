@@ -3,6 +3,7 @@
 import { absS, deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { clampPitch, wrapAngle } from '../core/look.ts';
+import { wrapPos } from '../core/pos.ts';
 import type { World } from '../core/types.ts';
 import { copyPos, teleport } from '../core/world.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
@@ -64,8 +65,25 @@ interface TransitRuntime {
 }
 
 const POS_TELEPORT_TOLERANCE_M = 0.25;
+const MAX_SNAPSHOT_IMPORT_ITEMS = 65_536;
 const runtimes = new WeakMap<World, TransitRuntime>();
 const scratchPose: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchPosA: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchPosB: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function wrapAndDeltaS(a: RingPos, b: RingPos, circM: number): number {
+  scratchPosA.ts0 = a.ts0;
+  scratchPosA.s = a.s;
+  scratchPosA.u = a.u;
+  scratchPosA.h = a.h;
+  scratchPosB.ts0 = b.ts0;
+  scratchPosB.s = b.s;
+  scratchPosB.u = b.u;
+  scratchPosB.h = b.h;
+  wrapPos(scratchPosA, circM);
+  wrapPos(scratchPosB, circM);
+  return deltaPosS(scratchPosA, scratchPosB, circM);
+}
 
 function createIdleFlicker(): TransitFlickerSample {
   return {
@@ -240,6 +258,8 @@ export function setTransitNetworkSource(world: World, source: TransitNetworkSour
   rt.source = source ?? WORLDGEN_TRANSIT_SOURCE;
   rt.stationCache.clear();
   rt.hasScanAnchor = false;
+  rt.nearestStation = null;
+  rt.nearestDistanceM = Number.POSITIVE_INFINITY;
 }
 
 function lookupStation(rt: TransitRuntime, ring: RingSpec, id: string): TransitStation | null {
@@ -251,7 +271,7 @@ function lookupStation(rt: TransitRuntime, ring: RingSpec, id: string): TransitS
 }
 
 function horizontalAnd3dDistM(a: RingPos, b: RingPos, circM: number): number {
-  const ds = deltaPosS(a, b, circM);
+  const ds = wrapAndDeltaS(a, b, circM);
   const du = b.u - a.u;
   const dh = b.h - a.h;
   if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) {
@@ -316,13 +336,21 @@ export function discoverNearbyStations(world: World): number {
   const viewPos = world.view.pos;
   if (!isFiniteRingPos(viewPos)) return 0;
   const nearby = rt.source.stationsNear(ring, viewPos, DISCOVERY_QUERY_RADIUS_M);
+  if (!Array.isArray(nearby)) return 0;
   let newlyUnlocked = 0;
   let bestStation: TransitStation | null = null;
   let bestDist = Number.POSITIVE_INFINITY;
 
   for (let i = 0; i < nearby.length; i++) {
     const st = nearby[i];
-    if (!st) continue;
+    if (
+      !st ||
+      !isValidStationId(st.id) ||
+      !isFiniteRingPos(st.surfacePos) ||
+      !isFiniteRingPos(st.vaultPos)
+    ) {
+      continue;
+    }
     rt.stationCache.set(st.id, st);
     const dSurf = horizontalAnd3dDistM(viewPos, st.surfacePos, C);
     const dVault = horizontalAnd3dDistM(viewPos, st.vaultPos, C);
@@ -356,6 +384,7 @@ export function discoverNearbyStations(world: World): number {
   rt.nearestStation = bestStation;
   rt.nearestDistanceM = bestDist;
   copyPos(viewPos, rt.scanAnchorPos);
+  wrapPos(rt.scanAnchorPos, C);
   rt.hasScanAnchor = true;
   return newlyUnlocked;
 }
@@ -467,7 +496,13 @@ export function startTransitRide(
   if (!allowBroken && hasUnrepairedBrokenHop(rt, route)) {
     return { ok: false, reason: 'broken-route', route: null };
   }
-  if (route.hops.length === 0 || route.compressedRideS <= 0) {
+  if (
+    !Array.isArray(route.hops) ||
+    !Array.isArray(route.stationIds) ||
+    route.hops.length === 0 ||
+    !Number.isFinite(route.compressedRideS) ||
+    route.compressedRideS <= 0
+  ) {
     return { ok: false, reason: 'no-route', route: null };
   }
 
@@ -512,7 +547,7 @@ export function startTransitRide(
   rt.route = route;
   rt.lockCamera = opts.lockCamera ?? true;
   rt.eyeHeightM =
-    opts.eyeHeightM !== undefined && Number.isFinite(opts.eyeHeightM)
+    opts.eyeHeightM !== undefined && Number.isFinite(opts.eyeHeightM) && opts.eyeHeightM >= 0
       ? opts.eyeHeightM
       : TRANSIT_DEFAULT_EYE_HEIGHT_M;
   rt.reducedMotion = opts.reducedMotion ?? false;
@@ -549,11 +584,18 @@ export function startTransitRide(
     ts0: fromSt.surfacePos.ts0,
     s: fromSt.surfacePos.s,
     u: fromSt.surfacePos.u,
-    h: fromSt.surfacePos.h + rt.eyeHeightM,
+    h: Number.isFinite(fromSt.surfacePos.h + rt.eyeHeightM)
+      ? fromSt.surfacePos.h + rt.eyeHeightM
+      : fromSt.surfacePos.h,
   };
-  const initDs = deltaPosS(fromSt.surfacePos, firstTarget.surfacePos, ring.circumferenceM);
+  wrapPos(startEye, ring.circumferenceM);
+  const initDs = wrapAndDeltaS(fromSt.surfacePos, firstTarget.surfacePos, ring.circumferenceM);
   const initDu = firstTarget.surfacePos.u - fromSt.surfacePos.u;
-  const initYaw = initDs === 0 && initDu === 0 ? 0 : wrapAngle(Math.atan2(initDu, initDs));
+  const rawYaw =
+    !Number.isFinite(initDs) || !Number.isFinite(initDu) || (initDs === 0 && initDu === 0)
+      ? 0
+      : Math.atan2(initDu, initDs);
+  const initYaw = wrapAngle(rawYaw);
   const initLook: [number, number] = [initYaw, clampPitch(0)];
   rt.savedViewMode = world.view.mode;
   rt.hasSavedViewMode = true;
@@ -585,7 +627,7 @@ export function abortTransitRide(world: World): boolean {
 
 function posMovedExternally(a: RingPos, b: RingPos, circM: number): boolean {
   if (!isFiniteRingPos(a) || !isFiniteRingPos(b)) return true;
-  const ds = deltaPosS(a, b, circM);
+  const ds = wrapAndDeltaS(a, b, circM);
   const du = a.u - b.u;
   const dh = a.h - b.h;
   if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) return true;
@@ -631,7 +673,7 @@ export function stepTransit(world: World, dtS: number): void {
     if (!isFiniteRingPos(world.view.pos)) return;
     const distFromAnchor = rt.hasScanAnchor
       ? Math.hypot(
-          deltaPosS(world.view.pos, rt.scanAnchorPos, C),
+          wrapAndDeltaS(world.view.pos, rt.scanAnchorPos, C),
           world.view.pos.u - rt.scanAnchorPos.u,
           world.view.pos.h - rt.scanAnchorPos.h,
         )
@@ -728,7 +770,7 @@ export function stepTransit(world: World, dtS: number): void {
     world.view.pitch = rt.lastLook.pitch;
   }
 
-  const dsHop = deltaPosS(fromSt.surfacePos, toSt.surfacePos, C);
+  const dsHop = wrapAndDeltaS(fromSt.surfacePos, toSt.surfacePos, C);
   const duHop = toSt.surfacePos.u - fromSt.surfacePos.u;
   const speedS = (dsHop * deriv.dsDerivScale) / hopDur;
   const speedU = (duHop * deriv.duDerivScale) / hopDur;
@@ -760,20 +802,24 @@ export function stepTransit(world: World, dtS: number): void {
     r.flicker,
   );
 
-  // Arrival completion when ride duration finishes.
-  if (r.elapsedS >= r.totalDurationS - 1e-9) {
+  // Arrival completion when ride duration finishes (guard micro-durations < 1e-9 s).
+  const arrivalSlackS = Math.min(1e-9, r.totalDurationS * 1e-6);
+  if (r.elapsedS >= r.totalDurationS - arrivalSlackS) {
     const dest = rt.hopStations[rt.hopStations.length - 1] ?? toSt;
     scratchPose.ts0 = dest.surfacePos.ts0;
     scratchPose.s = dest.surfacePos.s;
     scratchPose.u = dest.surfacePos.u;
-    scratchPose.h = dest.surfacePos.h + rt.eyeHeightM;
+    scratchPose.h = Number.isFinite(dest.surfacePos.h + rt.eyeHeightM)
+      ? dest.surfacePos.h + rt.eyeHeightM
+      : dest.surfacePos.h;
+    wrapPos(scratchPose, C);
     restoreViewModeIfSaved(rt, world);
     rt.finishLook[0] = world.view.yaw;
     rt.finishLook[1] = 0;
     teleport(world, scratchPose, rt.finishLook);
-    rt.discovered.add(dest.id);
+    if (isValidStationId(dest.id)) rt.discovered.add(dest.id);
     rt.nearestStation = dest;
-    rt.nearestDistanceM = rt.eyeHeightM;
+    rt.nearestDistanceM = Math.max(0, rt.eyeHeightM);
     copyPos(scratchPose, rt.scanAnchorPos);
     rt.hasScanAnchor = true;
 
@@ -859,14 +905,16 @@ export function importTransitSnapshot(
   syncRingState(rt, world);
   rt.discovered.clear();
   if (Array.isArray(snapshot.discoveredIds)) {
-    for (let i = 0; i < snapshot.discoveredIds.length; i++) {
+    const limit = Math.min(snapshot.discoveredIds.length, MAX_SNAPSHOT_IMPORT_ITEMS);
+    for (let i = 0; i < limit; i++) {
       const id = snapshot.discoveredIds[i];
       if (isValidStationId(id)) rt.discovered.add(id);
     }
   }
   rt.repaired.clear();
   if (Array.isArray(snapshot.repairedSegments)) {
-    for (let i = 0; i < snapshot.repairedSegments.length; i++) {
+    const limit = Math.min(snapshot.repairedSegments.length, MAX_SNAPSHOT_IMPORT_ITEMS);
+    for (let i = 0; i < limit; i++) {
       const canonical = parseCanonicalSegmentKey(snapshot.repairedSegments[i]);
       if (canonical) rt.repaired.add(canonical);
     }

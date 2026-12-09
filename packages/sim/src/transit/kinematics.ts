@@ -1,6 +1,6 @@
 // Pure float64 compressed-ride kinematics, anti-spinward rim-wall weightless lift timing,
 // and `@arcward/light` shadow-square flicker band sampling (docs/design/01, 13, 30).
-import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import { createLightSample, dayFractionAt, dayLengthS, lightAtInto } from '@arcward/light';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import { wrapPos } from '../core/pos.ts';
@@ -26,6 +26,15 @@ const lightCenter = createLightSample();
 const lightMinus = createLightSample();
 const lightPlus = createLightSample();
 const scratchFromPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchToPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function wrapPosSafe(pos: RingPos, circumferenceM: number, out: RingPos): void {
+  out.ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  out.s = Number.isFinite(pos.s) ? pos.s : 0;
+  out.u = Number.isFinite(pos.u) ? pos.u : 0;
+  out.h = Number.isFinite(pos.h) ? pos.h : 0;
+  wrapPos(out, circumferenceM);
+}
 
 function clampUnit(x: number): number {
   if (!Number.isFinite(x) || x <= 0) return 0;
@@ -45,7 +54,9 @@ function smootherstepDeriv(t: number): number {
 }
 
 function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
+  const diff = b - a;
+  if (Number.isFinite(diff)) return a + diff * t;
+  return a * (1 - t) + b * t;
 }
 
 /** Safe ring gravity in `g` units, defaulting cleanly to `1` on invalid specs. */
@@ -62,10 +73,12 @@ export function transitSpinOmegaRadS(
 ): number {
   if (!Number.isFinite(ring.radiusM) || ring.radiusM <= 0) return 0;
   if (Number.isFinite(ring.spinMps) && ring.spinMps > 0) {
-    return ring.spinMps / ring.radiusM;
+    const omega = ring.spinMps / ring.radiusM;
+    return Number.isFinite(omega) ? omega : 0;
   }
   const surfaceG = safeGravityG(ring) * STANDARD_GRAVITY_MPS2;
-  return Math.sqrt(surfaceG / ring.radiusM);
+  const omega = Math.sqrt(surfaceG / ring.radiusM);
+  return Number.isFinite(omega) ? omega : 0;
 }
 
 /**
@@ -82,9 +95,12 @@ export function effectiveGravityG(
   const omega = transitSpinOmegaRadS(ring);
   const safeH = Number.isFinite(heightM) ? heightM : 0;
   const rEff = Math.max(MIN_AXIS_CLEARANCE_M, ring.radiusM - safeH);
+  if (!Number.isFinite(rEff)) return safeGravityG(ring);
   const safeVs = Number.isFinite(velSpinwardMps) ? velSpinwardMps : 0;
   const vTotal = omega * rEff + safeVs;
-  return (vTotal * vTotal) / (rEff * STANDARD_GRAVITY_MPS2);
+  if (!Number.isFinite(vTotal)) return safeGravityG(ring);
+  const g = (vTotal * vTotal) / (rEff * STANDARD_GRAVITY_MPS2);
+  return Number.isFinite(g) ? g : safeGravityG(ring);
 }
 
 /** Classifies a transit leg as spinward, anti-spinward, or cross-ring from shortest arc. */
@@ -95,8 +111,18 @@ export function computeTransitDirection(
 ): TransitRideDirection {
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return 'cross-ring';
-  const ds = deltaPosS(fromPos, toPos, C);
-  const du = toPos.u - fromPos.u;
+  if (
+    !Number.isFinite(fromPos.ts0) ||
+    !Number.isFinite(fromPos.s) ||
+    !Number.isFinite(toPos.ts0) ||
+    !Number.isFinite(toPos.s)
+  ) {
+    return 'cross-ring';
+  }
+  wrapPosSafe(fromPos, C, scratchFromPos);
+  wrapPosSafe(toPos, C, scratchToPos);
+  const ds = deltaPosS(scratchFromPos, scratchToPos, C);
+  const du = scratchToPos.u - scratchFromPos.u;
   if (!Number.isFinite(ds) || !Number.isFinite(du)) return 'cross-ring';
   if (Math.abs(ds) < Math.abs(du) * 0.25) return 'cross-ring';
   return ds >= 0 ? 'spinward' : 'anti-spinward';
@@ -119,6 +145,7 @@ export function computePhysicalCarriageSpeedMps(
   const safeH = Number.isFinite(heightM) ? heightM : 0;
   const rEff = Math.max(MIN_AXIS_CLEARANCE_M, ring.radiusM - safeH);
   const spinSpeed = omega * rEff;
+  if (!Number.isFinite(spinSpeed)) return 0;
   const f = clampUnit(frac);
 
   if (isRimExpress) {
@@ -172,52 +199,61 @@ export function sampleCompressedRidePose(
   const ease = smootherstep(f);
   const dEase = smootherstepDeriv(f);
 
-  const safeFromTs0 = Number.isFinite(fromPos.ts0) ? fromPos.ts0 : 0;
-  const safeFromLocalS = Number.isFinite(fromPos.s) ? fromPos.s : 0;
   const safeFromU = Number.isFinite(fromPos.u) ? Math.max(-halfW, Math.min(halfW, fromPos.u)) : 0;
   const safeToU = Number.isFinite(toPos.u) ? Math.max(-halfW, Math.min(halfW, toPos.u)) : safeFromU;
 
-  scratchFromPos.ts0 = safeFromTs0;
-  scratchFromPos.s = safeFromLocalS;
+  wrapPosSafe(fromPos, C, scratchFromPos);
   scratchFromPos.u = safeFromU;
   scratchFromPos.h = 0;
 
-  const safeFromS =
-    Number.isFinite(fromPos.ts0) && Number.isFinite(fromPos.s) ? absS(scratchFromPos) : 0;
-  const ds =
-    Number.isFinite(toPos.ts0) && Number.isFinite(toPos.s)
-      ? deltaPosS(scratchFromPos, toPos, C)
-      : 0;
-  const safeDs = Number.isFinite(ds) ? ds : 0;
-  const du = Number.isFinite(safeToU - safeFromU) ? safeToU - safeFromU : 0;
+  let safeDs = 0;
+  if (
+    Number.isFinite(fromPos.ts0) &&
+    Number.isFinite(fromPos.s) &&
+    Number.isFinite(toPos.ts0) &&
+    Number.isFinite(toPos.s)
+  ) {
+    wrapPosSafe(toPos, C, scratchToPos);
+    const ds = deltaPosS(scratchFromPos, scratchToPos, C);
+    safeDs = Number.isFinite(ds) ? ds : 0;
+  }
+  const rawDu = safeToU - safeFromU;
+  const du = Number.isFinite(rawDu) ? rawDu : 0;
 
-  const curAbsS = floorMod(safeFromS + safeDs * ease, C);
-  const safeEye = Number.isFinite(eyeHeightM) ? eyeHeightM : TRANSIT_DEFAULT_EYE_HEIGHT_M;
-  const startH = (Number.isFinite(fromSurfaceH) ? fromSurfaceH : 0) + safeEye;
-  const endH = (Number.isFinite(toSurfaceH) ? toSurfaceH : 0) + safeEye;
+  const safeEye =
+    Number.isFinite(eyeHeightM) && eyeHeightM >= 0 ? eyeHeightM : TRANSIT_DEFAULT_EYE_HEIGHT_M;
+  const baseStartH = Number.isFinite(fromSurfaceH) ? fromSurfaceH : 0;
+  const baseEndH = Number.isFinite(toSurfaceH) ? toSurfaceH : 0;
+  const startH = Number.isFinite(baseStartH + safeEye) ? baseStartH + safeEye : baseStartH;
+  const endH = Number.isFinite(baseEndH + safeEye) ? baseEndH + safeEye : baseEndH;
   const clearance = isRimHop ? RIM_CAR_EYE_M : TUBE_CLEARANCE_M;
-  const cruiseFromH = (Number.isFinite(fromVaultH) ? fromVaultH : startH - 20) + clearance;
-  const cruiseToH = (Number.isFinite(toVaultH) ? toVaultH : endH - 20) + clearance;
+  const rawCruiseFrom = (Number.isFinite(fromVaultH) ? fromVaultH : startH - 20) + clearance;
+  const rawCruiseTo = (Number.isFinite(toVaultH) ? toVaultH : endH - 20) + clearance;
+  const cruiseFromH = Number.isFinite(rawCruiseFrom) ? rawCruiseFrom : startH;
+  const cruiseToH = Number.isFinite(rawCruiseTo) ? rawCruiseTo : endH;
 
   let curH: number;
-  let dhDeriv = 0;
+  let rawDhDeriv = 0;
   if (f < DESCENT_FRAC) {
     const k = f / DESCENT_FRAC;
     curH = lerp(startH, cruiseFromH, smootherstep(k));
-    dhDeriv = ((cruiseFromH - startH) * smootherstepDeriv(k)) / DESCENT_FRAC;
+    rawDhDeriv = ((cruiseFromH - startH) * smootherstepDeriv(k)) / DESCENT_FRAC;
   } else if (f > ASCENT_START_FRAC) {
     const k = (f - ASCENT_START_FRAC) / (1 - ASCENT_START_FRAC);
     curH = lerp(cruiseToH, endH, smootherstep(k));
-    dhDeriv = ((endH - cruiseToH) * smootherstepDeriv(k)) / (1 - ASCENT_START_FRAC);
+    rawDhDeriv = ((endH - cruiseToH) * smootherstepDeriv(k)) / (1 - ASCENT_START_FRAC);
   } else {
     const k = (f - DESCENT_FRAC) / (ASCENT_START_FRAC - DESCENT_FRAC);
     curH = lerp(cruiseFromH, cruiseToH, k);
-    dhDeriv = (cruiseToH - cruiseFromH) / (ASCENT_START_FRAC - DESCENT_FRAC);
+    rawDhDeriv = (cruiseToH - cruiseFromH) / (ASCENT_START_FRAC - DESCENT_FRAC);
   }
+  const dhDeriv = Number.isFinite(rawDhDeriv) ? rawDhDeriv : 0;
 
-  outPos.ts0 = 0;
-  outPos.s = curAbsS;
-  outPos.u = Math.max(-halfW, Math.min(halfW, safeFromU + du * ease));
+  const dsOffset = Number.isFinite(safeDs * ease) ? safeDs * ease : 0;
+  outPos.ts0 = scratchFromPos.ts0;
+  outPos.s = scratchFromPos.s + dsOffset;
+  const rawU = safeFromU + du * ease;
+  outPos.u = Number.isFinite(rawU) ? Math.max(-halfW, Math.min(halfW, rawU)) : safeFromU;
   outPos.h = Number.isFinite(curH) ? curH : 0;
   wrapPos(outPos, C);
 
@@ -272,9 +308,14 @@ export function sampleShadowFlickerInto(
   // Spatial derivative probe scaled to ring shadow geometry (`squares` count or continuous sweep).
   let probeSpanM = Math.max(1000, Math.min(250_000, C / 512));
   const bandPhase = clampUnit(dayFractionAt(ring, safeS, safeT)) % 1;
-  if (ring.light.kind === 'squares') {
-    const count = Math.max(1, ring.light.plates.count);
-    const cellM = C / count;
+  const squareCount =
+    ring.light.kind === 'squares' &&
+    Number.isFinite(ring.light.plates.count) &&
+    ring.light.plates.count > 0
+      ? Math.max(1, ring.light.plates.count)
+      : 0;
+  if (squareCount > 0) {
+    const cellM = C / squareCount;
     probeSpanM = Math.max(500, cellM * 0.08);
   } else {
     // Keep dayLengthS warm so probe periodicity aligns cleanly across orbital/artificial schemes.
@@ -292,23 +333,34 @@ export function sampleShadowFlickerInto(
 
   // Include shadow-square spatial cadence estimate when traveling across ringed square belts.
   let nominalSquareHz = 0;
-  if (ring.light.kind === 'squares' && ring.light.plates.count > 0) {
-    const platePitchM = C / ring.light.plates.count;
+  if (squareCount > 0) {
+    const platePitchM = C / squareCount;
     // Full dark-light-dark cycle every `platePitchM`; two transitions per cycle.
     nominalSquareHz = safeVs / platePitchM;
   }
 
-  const gradTransitionsPerS = dSunDs * totalVisualSpeed * 2;
-  const dayNightTransitionsPerS = Math.max(gradTransitionsPerS, nominalSquareHz * 2);
-  const flickerHz = dayNightTransitionsPerS * 0.5;
+  const gradTransitionsPerS =
+    dSunDs > 0 && Number.isFinite(totalVisualSpeed)
+      ? dSunDs * totalVisualSpeed * 2
+      : dSunDs > 0
+        ? Number.POSITIVE_INFINITY
+        : 0;
+  const squareTransitionsPerS = Number.isFinite(nominalSquareHz)
+    ? nominalSquareHz * 2
+    : Number.POSITIVE_INFINITY;
+  const rawTransitionsPerS = Math.max(gradTransitionsPerS, squareTransitionsPerS);
+  const finiteTransitionsPerS = Number.isFinite(rawTransitionsPerS)
+    ? rawTransitionsPerS
+    : Number.MAX_VALUE;
+  const flickerHz = Number.isFinite(rawTransitionsPerS * 0.5)
+    ? rawTransitionsPerS * 0.5
+    : Number.MAX_VALUE;
   const maxSafeHz = reducedMotion ? TRANSIT_WCAG_MAX_FLICKER_HZ * 0.5 : TRANSIT_WCAG_MAX_FLICKER_HZ;
   const clamped = flickerHz > maxSafeHz && flickerHz > 0;
 
   out.sunVisible = sunVisible;
-  out.dayNightTransitionsPerS = Number.isFinite(dayNightTransitionsPerS)
-    ? dayNightTransitionsPerS
-    : 0;
-  out.flickerHz = Number.isFinite(flickerHz) ? flickerHz : 0;
+  out.dayNightTransitionsPerS = finiteTransitionsPerS;
+  out.flickerHz = flickerHz;
   out.bandPhase = Number.isFinite(bandPhase) ? bandPhase : 0;
   out.safePulseGain = clamped ? maxSafeHz / flickerHz : 1;
   out.epilepsySafeClamped = clamped;

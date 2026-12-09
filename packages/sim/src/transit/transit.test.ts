@@ -11,6 +11,7 @@ import { input } from '../core/test-fixtures.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
 import {
   abortTransitRide,
+  computePhysicalCarriageSpeedMps,
   computeTransitDirection,
   discoverNearbyStations,
   discoverTransitStation,
@@ -38,6 +39,7 @@ import {
   type TransitStation,
   transitEnabled,
   transitSpinOmegaRadS,
+  WORLDGEN_TRANSIT_SOURCE,
 } from './index.ts';
 
 function cloneSpec(spec: RingSpec): RingSpec {
@@ -857,5 +859,208 @@ describe('sim-transit (?flags=transit)', () => {
     stepTransit(w, 1 / 60);
     expect(w.view.mode).toBe('walk');
     expect(getTransitState(w)?.ride.phase).toBe('idle');
+  });
+
+  it('hardens extreme finite ts0/speed/height overflow, square-plate NaN counts, micro-duration rides, negative eyeHeightM, stale sources, and seeded coordinate fuzzing (#4726)', () => {
+    const great = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
+    const small = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const outPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    const outLook = { yaw: 0, pitch: 0 };
+    const outDeriv = { dsDerivScale: 0, duDerivScale: 0 };
+
+    // 1. Extreme finite ts0 (±1e308) and extreme heights/widths must never yield NaN/Infinity.
+    sampleCompressedRidePose(
+      great,
+      { ts0: 1e308, s: 12, u: -1e308, h: 1e308 },
+      { ts0: -1e308, s: 24, u: 1e308, h: -1e308 },
+      0.5,
+      1e308,
+      -1e308,
+      1e308,
+      -1e308,
+      true,
+      outPos,
+      outLook,
+      1e308,
+      outDeriv,
+    );
+    expect(Number.isFinite(outPos.ts0)).toBe(true);
+    expect(Number.isFinite(outPos.s)).toBe(true);
+    expect(outPos.s).toBeGreaterThanOrEqual(0);
+    expect(outPos.s).toBeLessThan(64);
+    expect(Number.isFinite(outPos.u)).toBe(true);
+    expect(Math.abs(outPos.u)).toBeLessThanOrEqual(great.widthM * 0.5);
+    expect(Number.isFinite(outPos.h)).toBe(true);
+    expect(Number.isFinite(outLook.yaw)).toBe(true);
+    expect(Number.isFinite(outLook.pitch)).toBe(true);
+
+    // Great-Ring sub-tile precision near tile 14,999,999,999 stays exact without absS cancellation.
+    sampleCompressedRidePose(
+      great,
+      { ts0: 14_999_999_999, s: 12.125, u: 0, h: 0 },
+      { ts0: 14_999_999_999, s: 16.125, u: 0, h: 0 },
+      0.5,
+      0,
+      0,
+      -20,
+      -20,
+      false,
+      outPos,
+      outLook,
+    );
+    expect(outPos.ts0).toBe(14_999_999_999);
+    expect(outPos.s).toBeCloseTo(14.125, 9);
+
+    // computeTransitDirection wraps huge finite ts0 cleanly before computing ds.
+    const hugeSpin = computeTransitDirection(
+      small,
+      { ts0: 1e308, s: 0, u: 0, h: 0 },
+      { ts0: 1e308, s: 500, u: 0, h: 0 },
+    );
+    expect(hugeSpin).toBe('spinward');
+
+    // 2. Subnormal radius / huge negative height never returns NaN (-Infinity * 0) or Infinity.
+    expect(
+      Number.isFinite(transitSpinOmegaRadS({ radiusM: 1e-308, gravityG: 1, spinMps: 1e308 })),
+    ).toBe(true);
+    for (const frac of [0, 0.5, 1]) {
+      const spd = computePhysicalCarriageSpeedMps(great, 'anti-spinward', true, -1e308, frac);
+      expect(Number.isFinite(spd)).toBe(true);
+      const eff = effectiveGravityG(great, 1e308, -1e308);
+      expect(Number.isFinite(eff)).toBe(true);
+    }
+
+    // 3. sampleShadowFlickerInto guards corrupt squares.count (NaN/0/Infinity) and 0 * Infinity overflow.
+    const flicker = createFlickerScratch();
+    for (const badCount of [Number.NaN, 0, -4, Number.POSITIVE_INFINITY]) {
+      const badSq = cloneSpec(great);
+      if (badSq.light.kind === 'squares') {
+        (badSq.light.plates as { count: number }).count = badCount;
+      }
+      sampleShadowFlickerInto(badSq, 1234, 0, 100, 1e308, 1e308, false, flicker);
+      expect(Number.isFinite(flicker.sunVisible)).toBe(true);
+      expect(Number.isFinite(flicker.dayNightTransitionsPerS)).toBe(true);
+      expect(Number.isFinite(flicker.flickerHz)).toBe(true);
+      expect(Number.isFinite(flicker.bandPhase)).toBe(true);
+      expect(Number.isFinite(flicker.safePulseGain)).toBe(true);
+      expect(flicker.safePulseGain).toBeGreaterThanOrEqual(0);
+      expect(flicker.safePulseGain).toBeLessThanOrEqual(1);
+    }
+
+    // 4. Stale nearestStation cleared on source swap; invalid stations & non-array returns ignored;
+    //    negative eyeHeightM clamped; micro-duration ride waits for dt > 0 before arrival.
+    const fx = createFixtureNetwork(small);
+    const w = createWorld([TRANSIT_FLAG]);
+    setTransitNetworkSource(w, fx.source);
+    setRing(w, small, posAt(small, small.circumferenceM - 100, 0, 10), [0, 0]);
+    discoverNearbyStations(w);
+    expect(getTransitState(w)?.nearestStation).not.toBeNull();
+
+    const noisySource: TransitNetworkSource = {
+      stationsNear: () =>
+        [
+          null,
+          { ...fx.stations[0], id: '   ' },
+          { ...fx.stations[0], id: 'bad:coord', surfacePos: { ts0: 0, s: Number.NaN, u: 0, h: 0 } },
+        ] as unknown as TransitStation[],
+      stationById: fx.source.stationById,
+      findTransitRoute: () => ({
+        fromId: 'st:0:0',
+        toId: 'st:1:0',
+        hops: [
+          {
+            fromId: 'st:0:0',
+            toId: 'st:1:0',
+            lineId: 1,
+            state: 'intact',
+            distanceM: 720,
+            durationS: 1e-12,
+          },
+        ],
+        stationIds: ['st:0:0', 'st:1:0'],
+        distanceM: 720,
+        compressedRideS: 1e-12,
+        brokenHops: 0,
+      }),
+    };
+    setTransitNetworkSource(w, noisySource);
+    expect(getTransitState(w)?.nearestStation).toBeNull();
+    expect(getTransitState(w)?.nearestDistanceM).toBe(Number.POSITIVE_INFINITY);
+    expect(discoverNearbyStations(w)).toBe(0);
+
+    discoverTransitStation(w, 'st:0:0', 'manual');
+    discoverTransitStation(w, 'st:1:0', 'manual');
+    expect(startTransitRide(w, 'st:0:0', 'st:1:0', { eyeHeightM: -25 }).ok).toBe(true);
+    // 0-dt tick on 1e-12 s route must not immediately arrive!
+    stepTransit(w, 0);
+    expect(getTransitState(w)?.ride.phase).toBe('riding');
+    // Stepping past duration lands with clamped >= 0 eye height (`nearestDistanceM >= 0`).
+    stepTransit(w, 1e-10);
+    expect(getTransitState(w)?.ride.phase).toBe('idle');
+    expect(getTransitState(w)?.nearestDistanceM).toBeGreaterThanOrEqual(0);
+
+    // WORLDGEN_TRANSIT_SOURCE guards non-finite centre / <= 0 radius / invalid IDs safely.
+    expect(
+      WORLDGEN_TRANSIT_SOURCE.stationsNear(small, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, 100),
+    ).toEqual([]);
+    expect(WORLDGEN_TRANSIT_SOURCE.stationsNear(small, posAt(small, 0, 0, 0), 0)).toEqual([]);
+    expect(WORLDGEN_TRANSIT_SOURCE.stationById(small, '  ')).toBeNull();
+    expect(WORLDGEN_TRANSIT_SOURCE.findTransitRoute(small, 'a', 'a')).toBeNull();
+
+    // 5. Seeded coordinate/kinematic fuzz across 64 deterministic trials: invariants always finite.
+    let rng = 0x51a7_3c9d;
+    const nextFuzz = (): number => {
+      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+      const bucket = rng & 7;
+      if (bucket === 0) return Number.NaN;
+      if (bucket === 1) return Number.POSITIVE_INFINITY;
+      if (bucket === 2) return Number.NEGATIVE_INFINITY;
+      if (bucket === 3) return 1e308;
+      if (bucket === 4) return -1e308;
+      return (rng / 0xffff_ffff - 0.5) * 1e6;
+    };
+    for (let i = 0; i < 64; i++) {
+      const fPos: RingPos = { ts0: nextFuzz(), s: nextFuzz(), u: nextFuzz(), h: nextFuzz() };
+      const tPos: RingPos = { ts0: nextFuzz(), s: nextFuzz(), u: nextFuzz(), h: nextFuzz() };
+      sampleCompressedRidePose(
+        great,
+        fPos,
+        tPos,
+        nextFuzz(),
+        nextFuzz(),
+        nextFuzz(),
+        nextFuzz(),
+        nextFuzz(),
+        (i & 1) === 0,
+        outPos,
+        outLook,
+        nextFuzz(),
+        outDeriv,
+      );
+      expect(Number.isFinite(outPos.ts0) && Number.isFinite(outPos.s)).toBe(true);
+      expect(Number.isFinite(outPos.u) && Math.abs(outPos.u) <= great.widthM * 0.5).toBe(true);
+      expect(Number.isFinite(outPos.h)).toBe(true);
+      expect(Number.isFinite(outLook.yaw) && Number.isFinite(outLook.pitch)).toBe(true);
+      expect(Number.isFinite(outDeriv.dsDerivScale) && Number.isFinite(outDeriv.duDerivScale)).toBe(
+        true,
+      );
+      sampleShadowFlickerInto(
+        great,
+        nextFuzz(),
+        nextFuzz(),
+        nextFuzz(),
+        nextFuzz(),
+        nextFuzz(),
+        (i & 2) !== 0,
+        flicker,
+      );
+      expect(
+        Number.isFinite(flicker.sunVisible) && flicker.sunVisible >= 0 && flicker.sunVisible <= 1,
+      ).toBe(true);
+      expect(Number.isFinite(flicker.flickerHz) && Number.isFinite(flicker.safePulseGain)).toBe(
+        true,
+      );
+      expect(flicker.safePulseGain >= 0 && flicker.safePulseGain <= 1).toBe(true);
+    }
   });
 });

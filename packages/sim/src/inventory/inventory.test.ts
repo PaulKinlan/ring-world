@@ -5,6 +5,8 @@ import { createWorld, setRing } from '../core/world.ts';
 import {
   BUDGET_INVENTORY_TICK_MS,
   consumeInventoryItem,
+  consumePackItem,
+  countPackItem,
   craftInventoryRecipe,
   craftPackRecipe,
   createInventoryPack,
@@ -12,20 +14,29 @@ import {
   DEFAULT_MAX_INVENTORY_WEIGHT_KG,
   dropAllInventoryAt,
   dropInventorySlot,
+  dropPackSlot,
+  exportInventorySnapshot,
   exportWorldInventorySnapshot,
   getInventoryHudDetail,
   grantDugMaterial,
   grantPackItem,
   harvestNativeFlora,
+  INVENTORY_ITEMS,
+  INVENTORY_RECIPES,
+  importInventorySnapshot,
   importWorldInventorySnapshot,
   inventoryEnabled,
   system as inventorySystem,
+  recomputePackWeight,
+  removePackItem,
   resolveDugMaterialItemId,
   SIM_SURVIVAL_FLAG,
   salvageBuildersRuins,
   setInventoryEnabled,
   setInventorySheltered,
+  syncRecipeStatusList,
 } from './index.ts';
+import type { InventoryRecipeStatus } from './types.ts';
 
 function makeRing() {
   const small = presets.small;
@@ -293,5 +304,145 @@ describe('sim/inventory (#1349)', () => {
     });
     expect(tightPack.slots[0]?.itemId).toBe('reed-fibre');
     expect(tightPack.slots[0]?.count).toBe(3);
+  });
+
+  it('hardens corrupt maxSlots/maxWeightKg/slot NaN bounds, stale pack weight bypasses, safe-int saturation, oversized snapshots, and seeded fuzzing (#4726)', () => {
+    // 1. Corrupt pack.maxWeightKg = NaN or maxSlots = NaN must fail closed (never write NaN slot counts).
+    const brokenWeightPack = createInventoryPack(4, 10);
+    (brokenWeightPack as { maxWeightKg: number }).maxWeightKg = Number.NaN;
+    const nanRes = grantPackItem(brokenWeightPack, 'stone', 3, true);
+    expect(nanRes).toEqual({ granted: 0, remainder: 3, reason: 'weight-limit' });
+    expect(brokenWeightPack.slots).toHaveLength(0);
+    expect(Number.isFinite(brokenWeightPack.weightKg)).toBe(true);
+
+    const brokenSlotPack = createInventoryPack(4, 10);
+    (brokenSlotPack as { maxSlots: number }).maxSlots = Number.NaN;
+    expect(grantPackItem(brokenSlotPack, 'soil', 3, true)).toEqual({
+      granted: 0,
+      remainder: 3,
+      reason: 'pack-full',
+    });
+    expect(brokenSlotPack.slots).toHaveLength(0);
+
+    // 2. Stale pack.weightKg = 0 or mutated corrupt slot NaN must not bypass grantPackItem / craftPackRecipe.
+    const stalePack = createInventoryPack(4, 2.0);
+    expect(grantPackItem(stalePack, 'stone', 1, true).granted).toBe(1); // 1.6 kg
+    stalePack.weightKg = 0; // simulate external stale weight
+    expect(grantPackItem(stalePack, 'stone', 1, true)).toEqual({
+      granted: 0,
+      remainder: 1,
+      reason: 'weight-limit',
+    });
+    expect(stalePack.weightKg).toBeCloseTo(1.6, 6);
+
+    const corruptSlotPack = createInventoryPack(4, 10);
+    corruptSlotPack.slots.push({
+      itemId: 'reed-fibre',
+      label: 'Reed Fibre',
+      kind: 'flora',
+      count: Number.NaN,
+      maxStack: 24,
+      unitWeightKg: Number.NaN,
+      totalWeightKg: Number.NaN,
+    });
+    expect(countPackItem(corruptSlotPack, 'reed-fibre')).toBe(0);
+    expect(dropPackSlot(corruptSlotPack, 0)).toBeNull();
+    expect(consumePackItem(corruptSlotPack, 0).consumed).toBe(false);
+    expect(craftPackRecipe(corruptSlotPack, 'hand-rope-coil', false, true).reason).toBe(
+      'missing-inputs',
+    );
+    expect(Number.isFinite(recomputePackWeight(corruptSlotPack))).toBe(true);
+    expect(removePackItem(corruptSlotPack, 'reed-fibre', 5)).toBe(0);
+    expect(corruptSlotPack.slots).toHaveLength(0);
+
+    // 3. syncRecipeStatusList rebuilds if caller passes stale truncated array.
+    const statusOut: InventoryRecipeStatus[] = [];
+    syncRecipeStatusList(corruptSlotPack, false, statusOut);
+    statusOut.length = 2;
+    syncRecipeStatusList(corruptSlotPack, true, statusOut);
+    expect(statusOut).toHaveLength(INVENTORY_RECIPES.length);
+
+    // 4. Safe-integer saturation + oversized malformed snapshot bounding + prototype keys.
+    const w = createWorld([SIM_SURVIVAL_FLAG]);
+    const bigSnap = {
+      v: 1,
+      maxSlots: 16,
+      maxWeightKg: 36,
+      harvestedCount: Number.MAX_SAFE_INTEGER,
+      craftedCount: Number.MAX_SAFE_INTEGER,
+      salvagedCount: Number.MAX_SAFE_INTEGER,
+      slots: [
+        { itemId: '__proto__', count: 5 },
+        { itemId: 'soil', count: 2 },
+        ...Array.from({ length: 20_000 }, () => ({ itemId: 'unknown-spam', count: 1 })),
+      ],
+    };
+    expect(importWorldInventorySnapshot(w, bigSnap)).toBe(true);
+    expect(harvestNativeFlora(w, 'reed-fibre', 2).granted).toBe(2);
+    expect(salvageBuildersRuins(w, 'resonator-shard', 1).granted).toBe(1);
+    const det = getInventoryHudDetail(w);
+    expect(det.harvestedCount).toBe(Number.MAX_SAFE_INTEGER);
+    expect(det.salvagedCount).toBe(Number.MAX_SAFE_INTEGER);
+    expect(det.usedSlots).toBeLessThanOrEqual(DEFAULT_MAX_INVENTORY_SLOTS);
+    expect(det.weightKg).toBeLessThanOrEqual(DEFAULT_MAX_INVENTORY_WEIGHT_KG + 1e-6);
+
+    const cappedPack = createInventoryPack(
+      DEFAULT_MAX_INVENTORY_SLOTS,
+      DEFAULT_MAX_INVENTORY_WEIGHT_KG,
+    );
+    expect(
+      importInventorySnapshot(cappedPack, {
+        v: 1,
+        maxSlots: 16,
+        maxWeightKg: 36,
+        harvestedCount: 0,
+        craftedCount: 0,
+        salvagedCount: 0,
+        slots: Array.from({ length: 20_000 }, () => ({ itemId: 'soil', count: 1 })),
+      }),
+    ).toBe(true);
+    expect(cappedPack.slots.length).toBeLessThanOrEqual(DEFAULT_MAX_INVENTORY_SLOTS);
+    expect(cappedPack.weightKg).toBeLessThanOrEqual(DEFAULT_MAX_INVENTORY_WEIGHT_KG + 1e-6);
+
+    // 5. Seeded 250-op deterministic fuzz across grant/craft/consume/drop/remove/snapshot invariants.
+    const fuzzPack = createInventoryPack(
+      DEFAULT_MAX_INVENTORY_SLOTS,
+      DEFAULT_MAX_INVENTORY_WEIGHT_KG,
+    );
+    let seed = 0x1357_2468;
+    const nextInt = (mod: number): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % mod;
+    };
+    for (let step = 0; step < 250; step++) {
+      const op = nextInt(6);
+      const item = INVENTORY_ITEMS[nextInt(INVENTORY_ITEMS.length)];
+      const recipe = INVENTORY_RECIPES[nextInt(INVENTORY_RECIPES.length)];
+      if (op === 0 || op === 1) {
+        grantPackItem(fuzzPack, item?.id ?? 'soil', nextInt(6) - 1, true);
+      } else if (op === 2 && recipe) {
+        craftPackRecipe(fuzzPack, recipe.id, nextInt(2) === 1, true);
+      } else if (op === 3) {
+        consumePackItem(fuzzPack, nextInt(Math.max(1, fuzzPack.slots.length + 1)), true);
+      } else if (op === 4) {
+        dropPackSlot(fuzzPack, nextInt(Math.max(1, fuzzPack.slots.length + 1)), nextInt(4));
+      } else if (op === 5) {
+        const snap = exportInventorySnapshot(fuzzPack);
+        const clone = createInventoryPack(
+          DEFAULT_MAX_INVENTORY_SLOTS,
+          DEFAULT_MAX_INVENTORY_WEIGHT_KG,
+        );
+        expect(importInventorySnapshot(clone, snap)).toBe(true);
+        expect(clone.slots).toEqual(fuzzPack.slots);
+        expect(clone.weightKg).toBe(fuzzPack.weightKg);
+      }
+      expect(fuzzPack.slots.length).toBeLessThanOrEqual(fuzzPack.maxSlots);
+      expect(fuzzPack.weightKg).toBeGreaterThanOrEqual(0);
+      expect(fuzzPack.weightKg).toBeLessThanOrEqual(fuzzPack.maxWeightKg + 1e-6);
+      expect(fuzzPack.weightKg).toBe(recomputePackWeight(fuzzPack));
+      for (const s of fuzzPack.slots) {
+        expect(Number.isSafeInteger(s.count) && s.count >= 1 && s.count <= s.maxStack).toBe(true);
+      }
+    }
   });
 });
