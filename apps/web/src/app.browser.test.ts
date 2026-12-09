@@ -74,11 +74,11 @@ function env(): Env {
 }
 
 async function until<T>(f: () => T | undefined, ms = 15_000): Promise<T> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   for (;;) {
     const v = f();
     if (v !== undefined && v !== false) return v;
-    if (performance.now() > end) throw new Error('timed out');
+    if (Date.now() > end) throw new Error('timed out');
     await new Promise((r) => setTimeout(r, 25));
   }
 }

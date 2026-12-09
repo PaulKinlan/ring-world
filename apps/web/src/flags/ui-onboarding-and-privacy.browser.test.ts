@@ -318,7 +318,7 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
       // for the panel. Alone this takes well under 100 ms; under a loaded CI run (many packages'
       // browser tests at once) it took over the old 600 ms poll (#343). This is a readiness
       // wait, not a budget: the 15 s limit only stops a real hang.
-      const t0 = performance.now();
+      const t0 = Date.now();
       const hud = await vi.waitFor(
         () => {
           const el = document.querySelector<HTMLElement>('[data-panel="perf-hud"]');
@@ -327,9 +327,7 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
         },
         { timeout: 15_000, interval: 20 },
       );
-      console.info(
-        `perf-hud mounted ${(performance.now() - t0).toFixed(0)} ms after first frame (dev: ${dev})`,
-      );
+      console.info(`perf-hud mounted ${Date.now() - t0} ms after first frame (dev: ${dev})`);
       expect(hud).not.toBeNull();
       expect(hud?.hidden).toBe(expectedHidden);
       sk.stop();

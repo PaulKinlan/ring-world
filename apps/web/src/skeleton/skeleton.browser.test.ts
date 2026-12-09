@@ -37,11 +37,11 @@ async function until<T>(
   ms = 20_000,
   what = 'condition',
 ): Promise<T> {
-  const end = performance.now() + ms;
+  const end = Date.now() + ms;
   for (;;) {
     const v = f();
     if (v !== undefined && v !== false) return v;
-    if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 20));
   }
 }

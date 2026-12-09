@@ -24,7 +24,7 @@ function env(over: Partial<TierEnv> = {}): TierEnv {
     userAgent: ANDROID_CHROME,
     doc: document,
     dpr: () => 3,
-    now: () => performance.now(),
+    now: () => 0,
     later: (fn) => fn(),
     ...over,
   };

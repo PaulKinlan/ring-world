@@ -8,6 +8,7 @@ import {
   type Water,
   type WorldAddress,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey } from '@arcward/ringspec';
 import { resolvePlacement } from '@arcward/sim';
 import { JobPool, serveJobs } from '@arcward/transport';
@@ -70,12 +71,17 @@ function countingGround(ground: Ground): { ground: Ground; calls: () => number }
 
 describe('openStartForRing', () => {
   for (const cls of PRESETS) {
-    it(`finds a dry start with an open view along the ring on a ${cls} ring`, () => {
+    it(`finds a dry start with an open view along the ring on a ${cls} ring`, async () => {
       const { spec, ctx, ground, from } = ring(cls);
-      const t0 = performance.now();
       const v = openStartForRing(spec, from);
-      const ms = performance.now() - t0;
-      console.log(`openStartForRing(${cls}): ${ms.toFixed(1)} ms`);
+      const m = await measureBudget(() => openStartForRing(spec, from), {
+        rounds: 3,
+        warmups: 0,
+        pauseMs: 10,
+      });
+      console.log(
+        `openStartForRing(${cls}): best=${m.ms.toFixed(1)} ms, normalised=${m.normalisedMs.toFixed(1)} ms (factor ${m.runnerFactor.toFixed(2)})`,
+      );
       expect(v.pos.h).toBeGreaterThan(ctx.waterLevelM);
       expect([0, Math.PI]).toContain(v.look[0]);
       expect(v.look[1]).toBeGreaterThanOrEqual(START_PITCH_RAD);
