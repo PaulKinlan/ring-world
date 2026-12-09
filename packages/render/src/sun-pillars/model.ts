@@ -1,0 +1,312 @@
+// Pure CPU regime weights, left-handed Arcward camera basis, fast-skip gates, and uniform packing
+// for Ice-Crystal Vertical Sun Pillars, Circumzenithal Arc & Aviation Subsun (`?flags=sun-pillars`).
+import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
+import {
+  SUN_PILLARS_MAX_HDR,
+  SUN_PILLARS_MAX_SUN_ELEV_RAD,
+  SUN_PILLARS_MIN_SUN_ELEV_RAD,
+  SUN_PILLARS_SUBSUN_MIN_AGL_M,
+  SUN_PILLARS_UNIFORM_FLOATS,
+  SUN_PILLARS_VACUUM_DENSITY,
+  type SunPillarsDebugOverride,
+  type SunPillarsSkipReason,
+} from './types.ts';
+
+export interface SunPillarsScratch {
+  readonly light: ReturnType<typeof createLightSample>;
+}
+
+export function createSunPillarsScratch(): SunPillarsScratch {
+  return { light: createLightSample() };
+}
+
+export interface SunPillarsPackResult {
+  readonly active: boolean;
+  readonly reason: SunPillarsSkipReason;
+  readonly sunElevRad: number;
+  readonly pillarWeight: number;
+  readonly czaWeight: number;
+  readonly subsunWeight: number;
+}
+
+function finiteOr(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function smoothstepSP(lo: number, hi: number, x: number): number {
+  if (lo === hi) return x >= hi ? 1 : 0;
+  const t = clamp01((x - lo) / (hi - lo));
+  return t * t * (3 - 2 * t);
+}
+
+function isWreckedRing(ring: RingSpec): boolean {
+  const cond = (ring as RingSpec & { condition?: unknown }).condition;
+  return cond === 'wrecked';
+}
+
+/**
+ * Pure fast-skip classifier + left-handed Arcward camera basis & uniform packer (`out.length >= 28`).
+ * - Airless (`density <= 0.02`), `wrecked`, enclosed Option A cylinders, deep night (`sunElev < -0.06`),
+ *   and high noon (`sunElev > 0.56`) return `active: false` (`0` GPU draws).
+ * - Matches `packages/render/src/frame/camera.ts` left-handed basis (`camRight = (-sin(yaw), cos(yaw), 0)`).
+ */
+export function packSunPillarsInto(
+  ring: RingSpec | null | undefined,
+  view: Readonly<ViewState>,
+  timeS: number,
+  widthPx: number,
+  heightPx: number,
+  reducedMotion: boolean,
+  override: SunPillarsDebugOverride | null,
+  scratch: SunPillarsScratch,
+  out: Float32Array,
+): SunPillarsPackResult {
+  if (!ring || typeof ring !== 'object') {
+    return {
+      active: false,
+      reason: 'uninitialized',
+      sunElevRad: 0,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    };
+  }
+  if (isWreckedRing(ring)) {
+    return {
+      active: false,
+      reason: 'wrecked',
+      sunElevRad: 0,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    };
+  }
+  const density = finiteOr(ring.atmosphere?.density, 0);
+  if (density <= SUN_PILLARS_VACUUM_DENSITY) {
+    return {
+      active: false,
+      reason: 'vacuum',
+      sunElevRad: 0,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    };
+  }
+  if (isCappedCylinder(ring) && windowBandPairCount(ring) <= 0) {
+    return {
+      active: false,
+      reason: 'cylinder-enclosed',
+      sunElevRad: 0,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    };
+  }
+  if (
+    !Number.isFinite(ring.radiusM) ||
+    !(ring.radiusM > 0) ||
+    !Number.isFinite(ring.circumferenceM) ||
+    !(ring.circumferenceM > 0) ||
+    !Number.isFinite(view.ts0) ||
+    !Number.isFinite(view.s) ||
+    !Number.isFinite(view.u) ||
+    !Number.isFinite(view.h) ||
+    !Number.isFinite(view.yaw) ||
+    !Number.isFinite(view.pitch) ||
+    !Number.isFinite(view.fovRad) ||
+    !(view.fovRad > 0) ||
+    !Number.isFinite(timeS)
+  ) {
+    return {
+      active: false,
+      reason: 'invalid-view',
+      sunElevRad: 0,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    };
+  }
+  if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
+    return {
+      active: false,
+      reason: 'zero-viewport',
+      sunElevRad: 0,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    };
+  }
+
+  const rawAbsS = absS(view);
+  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
+  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  const sdx = finiteOr(scratch.light.sunDirLocal[0], 1);
+  const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
+  const sdz = finiteOr(scratch.light.sunDirLocal[2], 0);
+  const sLen = Math.hypot(sdx, sdy, sdz);
+  const nsdx = sLen > 1e-6 ? sdx / sLen : 1;
+  const nsdy = sLen > 1e-6 ? sdy / sLen : 0;
+  const nsdz = sLen > 1e-6 ? Math.max(-1, Math.min(1, sdz / sLen)) : 0;
+
+  const computedSunElev = Math.asin(nsdz);
+  const sunElevRad =
+    override?.sunElevRad !== undefined && Number.isFinite(override.sunElevRad)
+      ? Math.max(-Math.PI * 0.5, Math.min(Math.PI * 0.5, override.sunElevRad))
+      : computedSunElev;
+
+  if (sunElevRad < SUN_PILLARS_MIN_SUN_ELEV_RAD) {
+    return {
+      active: false,
+      reason: 'night',
+      sunElevRad,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    };
+  }
+  if (sunElevRad > SUN_PILLARS_MAX_SUN_ELEV_RAD) {
+    return {
+      active: false,
+      reason: 'high-noon',
+      sunElevRad,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    };
+  }
+
+  const airFactor = clamp01((density - SUN_PILLARS_VACUUM_DENSITY) / 0.85);
+  const aglM =
+    override?.aglM !== undefined && Number.isFinite(override.aglM)
+      ? Math.max(0, override.aglM)
+      : Math.max(0, view.h);
+  const strengthScale =
+    override?.strength !== undefined && Number.isFinite(override.strength)
+      ? clamp01(override.strength)
+      : 1;
+
+  // 1. Vertical Sun Pillar: active at low sun [-0.06 .. 0.35 rad], strongest near dawn/dusk.
+  const rawPillar =
+    smoothstepSP(SUN_PILLARS_MIN_SUN_ELEV_RAD, 0.005, sunElevRad) *
+    (1 - smoothstepSP(0.2, 0.35, sunElevRad));
+  // 2. Circumzenithal Arc ("Sky Smile"): active for sunElev in [0.05 .. 0.54 rad], peaking around 0.36 rad (~21°).
+  const rawCza = smoothstepSP(0.05, 0.14, sunElevRad) * (1 - smoothstepSP(0.45, 0.54, sunElevRad));
+  // 3. Aviation Subsun Glint: active when elevated (AGL > 180 m) and sun in [0.04 .. 0.54 rad].
+  const rawSubsun =
+    smoothstepSP(SUN_PILLARS_SUBSUN_MIN_AGL_M, 340, aglM) *
+    smoothstepSP(0.04, 0.12, sunElevRad) *
+    (1 - smoothstepSP(0.45, 0.54, sunElevRad));
+
+  const envGain = (0.45 + 0.55 * airFactor) * strengthScale;
+  const pillarWeight = clamp01(rawPillar * envGain);
+  const czaWeight = clamp01(rawCza * envGain);
+  const subsunWeight = clamp01(rawSubsun * envGain);
+
+  if (pillarWeight <= 1e-4 && czaWeight <= 1e-4 && subsunWeight <= 1e-4) {
+    return {
+      active: false,
+      reason: 'disabled',
+      sunElevRad,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    };
+  }
+
+  // Solar horizontal unit vector.
+  let shx = nsdx;
+  let shy = nsdy;
+  if (override?.sunAzimuthRad !== undefined && Number.isFinite(override.sunAzimuthRad)) {
+    shx = Math.cos(override.sunAzimuthRad);
+    shy = Math.sin(override.sunAzimuthRad);
+  } else {
+    const hLen = Math.hypot(shx, shy);
+    if (hLen > 1e-5) {
+      shx /= hLen;
+      shy /= hLen;
+    } else {
+      shx = 1;
+      shy = 0;
+    }
+  }
+
+  // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
+  const cy = Math.cos(view.yaw);
+  const sy = Math.sin(view.yaw);
+  const cp = Math.cos(view.pitch);
+  const sp = Math.sin(view.pitch);
+  const fx = cp * cy;
+  const fy = cp * sy;
+  const fz = sp;
+  const rx = -sy;
+  const ry = cy;
+  const rz = 0;
+  const ux = -sp * cy;
+  const uy = -sp * sy;
+  const uz = cp;
+
+  const safeFov = Math.max(0.2, Math.min(2.6, view.fovRad));
+  const tanHalfY = Math.tan(safeFov * 0.5);
+  const tanHalfX = tanHalfY * (widthPx / heightPx);
+
+  // Physical CZA elevation above horizon: ~1.02..1.28 rad (~58°..73°), descending slightly as sun rises.
+  const czaElevRad = Math.max(1.0, Math.min(1.32, 1.28 - Math.max(0, sunElevRad - 0.05) * 0.56));
+  // Golden dawn/dusk warmth blend for vertical pillar (warm amber near horizon -> pale gold higher up).
+  const warmth = 1 - smoothstepSP(-0.02, 0.24, sunElevRad);
+  const rawAnimTimeS =
+    override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : timeS;
+  const animTimeS = reducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600);
+
+  if (out.length >= SUN_PILLARS_UNIFORM_FLOATS) {
+    // camFwd: xyz, tanHalfY
+    out[0] = fx;
+    out[1] = fy;
+    out[2] = fz;
+    out[3] = tanHalfY;
+    // camRight: xyz, tanHalfX
+    out[4] = rx;
+    out[5] = ry;
+    out[6] = rz;
+    out[7] = tanHalfX;
+    // camUp: xyz, maxHdr (0.28)
+    out[8] = ux;
+    out[9] = uy;
+    out[10] = uz;
+    out[11] = SUN_PILLARS_MAX_HDR;
+    // sun0: sunHoriz.x, sunHoriz.y, sunElevRad, czaElevRad
+    out[12] = shx;
+    out[13] = shy;
+    out[14] = sunElevRad;
+    out[15] = czaElevRad;
+    // weights0: pillarWeight, czaWeight, subsunWeight, warmth
+    out[16] = pillarWeight;
+    out[17] = czaWeight;
+    out[18] = subsunWeight;
+    out[19] = warmth;
+    // pillarCol: warm amber-gold -> champagne RGB, animTimeS (0 when reducedMotion)
+    out[20] = 0.28 + 0.08 * warmth;
+    out[21] = 0.23 - 0.06 * warmth;
+    out[22] = 0.16 - 0.1 * warmth;
+    out[23] = animTimeS;
+    // subsunCol: silvery-gold RGB, reducedMotionFlag
+    out[24] = 0.3;
+    out[25] = 0.27;
+    out[26] = 0.21;
+    out[27] = reducedMotion ? 1 : 0;
+  }
+
+  return {
+    active: true,
+    reason: 'active',
+    sunElevRad,
+    pillarWeight,
+    czaWeight,
+    subsunWeight,
+  };
+}
