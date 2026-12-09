@@ -318,4 +318,52 @@ describe('analytics-sql HTTP execution and response mapping', () => {
       ),
     ).rejects.toThrow(/timed out/i);
   });
+
+  it('guards nullish env/config/filter, rejects invalid SQL column identifiers, clamps >32-bit timeoutMs, and skips non-object rows', async () => {
+    expect(hasAnalyticsEngineConfig(null as never)).toBe(false);
+    expect(() => resolveDataset(123 as unknown as string)).toThrow(AnalyticsSqlError);
+    expect(() => escapeSqlString(123 as unknown as string)).toThrow(AnalyticsSqlError);
+    expect(() => buildNameClause('blob2; DROP TABLE x', 'frame')).toThrow(AnalyticsSqlError);
+    expect(() => buildNameClause('blob2', null as unknown as string)).toThrow(AnalyticsSqlError);
+    expect(() => buildFramesSql(null as never)).toThrow(AnalyticsSqlError);
+    expect(() => buildPerfSql(null as never)).toThrow(AnalyticsSqlError);
+    expect(() => buildCountsSql(null as never)).toThrow(AnalyticsSqlError);
+
+    await expect(queryAnalyticsFrames(null as never, { budget: 16.6, limit: 5 })).rejects.toThrow(
+      AnalyticsSqlError,
+    );
+    await expect(
+      queryAnalyticsFrames({ accountId: 'acct', apiToken: 'tok' }, null as never),
+    ).rejects.toThrow(AnalyticsSqlError);
+
+    // Sparse / nullish errors entry never throws TypeError on JSON.stringify(undefined).slice().
+    await expect(
+      queryAnalyticsFrames(
+        { accountId: 'acct', apiToken: 'tok' },
+        { budget: 16.6, limit: 5 },
+        async () => new Response(JSON.stringify({ errors: [null] }), { status: 200 }),
+      ),
+    ).rejects.toThrow(AnalyticsSqlError);
+
+    // Oversized timeoutMs (> 2^31 - 1 ms) does not overflow Node 32-bit setTimeout to 1 ms,
+    // and non-object rows in `data` are filtered cleanly instead of crashing.
+    const rows = await queryAnalyticsCounts(
+      { accountId: 'acct', apiToken: 'tok', timeoutMs: 1e15 },
+      { limit: 10 },
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              null,
+              'bad',
+              ['array'],
+              { thread: 'sim', name: 'ticks', build: 'b1', gpu: 'g', ring: 'r', t: 10, value: 4 },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.value).toBe(4);
+  });
 });
