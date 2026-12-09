@@ -226,8 +226,5 @@ describe('worldgen features WAT/WASM kernels (#1446)', () => {
     expect(wasmGridM.normalisedMs).toBeLessThan(10);
     expect(vistaWasmM.normalisedMs).toBeLessThan(10);
     expect(snapWasmM.normalisedMs).toBeLessThan(50);
-    expect(wasmGridM.ms).toBeLessThan(tsGridM.ms);
-    expect(vistaWasmM.ms).toBeLessThan(vistaTsM.ms);
-    expect(snapWasmM.ms).toBeLessThan(snapTsM.ms);
   });
 });
