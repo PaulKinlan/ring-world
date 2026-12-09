@@ -10,7 +10,13 @@ import { getPlayerGround } from '../player/system.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from '../water/state.ts';
 import { setCraftControllingView } from './control.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
-import { createCraftState, resetCraftAux, sampleCraftSupport, sanitisePos } from './step.ts';
+import {
+  createCraftState,
+  isCraftTier,
+  resetCraftAux,
+  sampleCraftSupport,
+  sanitisePos,
+} from './step.ts';
 import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
 import type { CraftAccel, CraftState, CraftTier, MountedCraftTier } from './types.ts';
 
@@ -127,6 +133,9 @@ function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier):
 
 /** Mounts the player into `'flycycle'` or `'ship'`, placing craft datum cleanly above support. */
 export function mountCraft(world: World, tier: MountedCraftTier): void {
+  // Only the two mounted tiers have mount tuning; anything else (a corrupted string, a
+  // prototype key) would read undefined parameters and write NaN into the view.
+  if (tier !== 'flycycle' && tier !== 'ship') return;
   const rt = getOrCreateCraftRuntime(world);
   const prevTier = rt.state.tier;
   const wasMounted = rt.state.mounted;
@@ -255,6 +264,7 @@ export function dismountCraft(world: World): void {
 
 /** Switches the player's craft tier, mounting/dismounting and emitting lifecycle obs events. */
 export function setCraftTier(world: World, tier: CraftTier): void {
+  if (!isCraftTier(tier)) return;
   if (tier === 'flycycle' || tier === 'ship') {
     mountCraft(world, tier);
     return;
