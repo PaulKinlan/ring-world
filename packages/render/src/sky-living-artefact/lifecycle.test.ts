@@ -7,7 +7,7 @@ import { SkyLivingArtefactPass } from './pass.ts';
 const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
 
-function makeMockGpu(options: { failPipeline?: boolean } = {}) {
+function makeMockGpu(options: { failPipeline?: boolean; failDraw?: boolean } = {}) {
   const destroyed: string[] = [];
   const draws: Array<{ vertexCount: number; instanceCount?: number }> = [];
   const scissors: Array<[number, number, number, number]> = [];
@@ -23,6 +23,7 @@ function makeMockGpu(options: { failPipeline?: boolean } = {}) {
       setPipeline: vi.fn(),
       setBindGroup: vi.fn(),
       draw: vi.fn((vertexCount: number, instanceCount?: number) => {
+        if (options.failDraw) throw new Error('mock draw failure');
         draws.push({ vertexCount, instanceCount });
       }),
       end: vi.fn(() => {
@@ -56,6 +57,8 @@ function makeMockGpu(options: { failPipeline?: boolean } = {}) {
     overrides: {
       yaw?: number;
       pitch?: number;
+      fovRad?: number;
+      h?: number;
       width?: number;
       height?: number;
       sharedHasDepth?: boolean;
@@ -87,10 +90,10 @@ function makeMockGpu(options: { failPipeline?: boolean } = {}) {
         ts0: 0,
         s: 0,
         u: 0,
-        h: 10,
+        h: overrides.h ?? 10,
         yaw: overrides.yaw ?? 0,
         pitch: overrides.pitch ?? Math.PI * 0.45,
-        fovRad: 1.2,
+        fovRad: overrides.fovRad ?? 1.2,
         timeS: 10,
       },
       ring: overrides.ring ?? debugRing(),
@@ -222,5 +225,61 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
       'pipeline compile failed',
     );
     expect(gpuFail.destroyed).toEqual([]);
+  });
+
+  it('skips non-finite/sub-pixel viewports, non-finite camera angles, and float32-overflow altitudes (#937)', async () => {
+    const gpu = makeMockGpu();
+    const pass = new SkyLivingArtefactPass();
+    const wrecked = makeSquaresRing('wrecked');
+    const initP = pass.init(gpu.device, wrecked);
+    gpu.finishAsyncPipeline();
+    await initP;
+
+    const badCases = [
+      { ring: wrecked, width: 0, height: 1080, pitch: 0.45 },
+      { ring: wrecked, width: 0.5, height: 1080, pitch: 0.45 },
+      { ring: wrecked, width: Number.NaN, height: 1080, pitch: 0.45 },
+      { ring: wrecked, yaw: Number.NaN, pitch: 0.45 },
+      { ring: wrecked, pitch: Number.POSITIVE_INFINITY },
+      { ring: wrecked, fovRad: Number.NaN, pitch: 0.45 },
+      { ring: wrecked, h: 1e25, pitch: 0.45 },
+    ];
+    for (const c of badCases) {
+      pass.encode(gpu.makeCtx(c).ctx);
+      expect(pass.lastDrawCalls).toBe(0);
+    }
+    expect(gpu.draws.length).toBe(0);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 0, passEnds: 0, sharedEnds: 0 });
+    expect(gpu.device.queue.writeBuffer).not.toHaveBeenCalled();
+    pass.destroy();
+  });
+
+  it('restores shared scissor rect and ends owned render pass if draw throws (#937)', async () => {
+    const gpu = makeMockGpu({ failDraw: true });
+    const pass = new SkyLivingArtefactPass();
+    const wrecked = makeSquaresRing('wrecked');
+    const initP = pass.init(gpu.device, wrecked);
+    gpu.finishAsyncPipeline();
+    await initP;
+
+    // 1. Throwing inside a shared coalesced pass must still restore full-framebuffer scissor.
+    const cShared = gpu.makeCtx({
+      ring: wrecked,
+      width: 1920,
+      height: 1080,
+      pitch: 0.45,
+      useShared: true,
+      sharedHasDepth: true,
+    });
+    expect(() => pass.encode(cShared.ctx)).toThrow('mock draw failure');
+    expect(gpu.scissors.length).toBeGreaterThanOrEqual(2);
+    expect(gpu.scissors[gpu.scissors.length - 1]).toEqual([0, 0, 1920, 1080]);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 0, passEnds: 0, sharedEnds: 0 });
+
+    // 2. Throwing inside an owned render pass must still call pass.end().
+    const cOwn = gpu.makeCtx({ ring: wrecked, width: 1920, height: 1080, pitch: 0.45 });
+    expect(() => pass.encode(cOwn.ctx)).toThrow('mock draw failure');
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 1, passEnds: 1, sharedEnds: 0 });
+    pass.destroy();
   });
 });

@@ -171,18 +171,41 @@ interface ConditionCounts {
   readonly gain: number;
 }
 
+const COUNTS_PRISTINE: ConditionCounts = { thrusters: 0, vents: 0, beacons: 0, faults: 0, gain: 0 };
+const COUNTS_WEATHERED: ConditionCounts = {
+  thrusters: 2,
+  vents: 0,
+  beacons: 2,
+  faults: 1,
+  gain: 0.45,
+};
+const COUNTS_FAILING: ConditionCounts = {
+  thrusters: 3,
+  vents: 2,
+  beacons: 3,
+  faults: 3,
+  gain: 0.78,
+};
+const COUNTS_WRECKED: ConditionCounts = {
+  thrusters: 4,
+  vents: 4,
+  beacons: 4,
+  faults: 4,
+  gain: 1.0,
+};
+
 function countsForCondition(condition: Condition): ConditionCounts {
   switch (condition) {
     case 'pristine':
-      return { thrusters: 0, vents: 0, beacons: 0, faults: 0, gain: 0 };
+      return COUNTS_PRISTINE;
     case 'weathered':
-      return { thrusters: 2, vents: 0, beacons: 2, faults: 1, gain: 0.45 };
+      return COUNTS_WEATHERED;
     case 'failing':
-      return { thrusters: 3, vents: 2, beacons: 3, faults: 3, gain: 0.78 };
+      return COUNTS_FAILING;
     case 'wrecked':
-      return { thrusters: 4, vents: 4, beacons: 4, faults: 4, gain: 1.0 };
+      return COUNTS_WRECKED;
     default:
-      return { thrusters: 0, vents: 0, beacons: 0, faults: 0, gain: 0 };
+      return COUNTS_PRISTINE;
   }
 }
 
@@ -300,6 +323,7 @@ function resetPools(pools: SignalPools): void {
 
 function evaluateThrustersInto(
   ring: RingSpec,
+  effectiveCondition: Condition,
   camSNorm: number,
   u0OverR: number,
   rc: number,
@@ -331,12 +355,16 @@ function evaluateThrustersInto(
     : 0.005;
   const zpOverR = halfWOverR * pOverR + 1.6 * starAlpha * Math.max(0, 1 - pOverR);
   const dayS = plates.periodS / plates.count;
-  const slotPhase0 = floorMod(plates.count * plates.phase * INV_TWO_PI + timeS / dayS, 1);
+  if (!(dayS > 0) || !Number.isFinite(dayS)) return 0;
+  const rawSlotPhase = plates.count * plates.phase * INV_TWO_PI + timeS / dayS;
+  if (!Number.isFinite(rawSlotPhase)) return 0;
+  const slotPhase0 = floorMod(rawSlotPhase, 1);
   const halfLenNorm = 0.5 * Math.max(0, plates.angularLength) * INV_TWO_PI;
   const plateCount = Math.max(1, Math.round(plates.count));
 
   // Visible in twilight & night; attenuated softly at full midday glare.
-  const twilightVis = 0.25 + 0.75 * (1 - smoothstep(0.15, 0.85, camSunVisible));
+  const safeCamSun = Number.isFinite(camSunVisible) ? camSunVisible : 0;
+  const twilightVis = 0.25 + 0.75 * (1 - smoothstep(0.15, 0.85, safeCamSun));
 
   let activeCount = 0;
   for (let i = 0; i < maxCount && i < MAX_THRUSTER_SLOTS; i++) {
@@ -358,9 +386,10 @@ function evaluateThrustersInto(
 
     const periodS = 5.5 + 3.2 * hashFloat(ring.seed, 131, i);
     const phaseFrac = hashFloat(ring.seed, 141, i);
-    const duty = ring.condition === 'wrecked' ? 0.78 : 0.56;
+    const duty = effectiveCondition === 'wrecked' ? 0.78 : 0.56;
     const pulse = smoothPulse(timeS, periodS, phaseFrac, duty);
-    const idle = ring.condition === 'wrecked' ? 0.22 : ring.condition === 'failing' ? 0.12 : 0.04;
+    const idle =
+      effectiveCondition === 'wrecked' ? 0.22 : effectiveCondition === 'failing' ? 0.12 : 0.04;
     const env = idle + (1 - idle) * pulse;
     if (env <= 0.002) continue;
 
@@ -373,6 +402,7 @@ function evaluateThrustersInto(
 
     const invD = 1 / distOverR;
     const intensity = env * condGain * twilightVis * (0.95 + 0.45 * hashFloat(ring.seed, 151, i));
+    if (!Number.isFinite(intensity) || intensity <= 0) continue;
     // Hot reaction-control thruster tint: ion blue-cyan core or warm amber monopropellant.
     const isIon = hashFloat(ring.seed, 161, i) > 0.42;
     const tr = isIon ? 0.42 : 1.0;
@@ -458,7 +488,8 @@ function evaluateRimVentsInto(
       timeS,
       pools._siteLight,
     );
-    const sunlit = 0.12 + 0.88 * clamp(siteLight.skyLight, 0, 1);
+    const safeSkyLight = Number.isFinite(siteLight.skyLight) ? siteLight.skyLight : 0;
+    const sunlit = 0.12 + 0.88 * clamp(safeSkyLight, 0, 1);
 
     const periodS = 10 + 6 * hashFloat(ring.seed, 221, i);
     const phaseFrac = hashFloat(ring.seed, 231, i);
@@ -472,7 +503,7 @@ function evaluateRimVentsInto(
     const cInv = 1 / Math.max(Math.hypot(cxRaw, cyRaw, czRaw), 1e-6);
 
     const intensity = 0.34 * condGain * breath * sunlit * clamp(0.6 + 0.4 * atmosDensity, 0.3, 1.3);
-    if (intensity <= 0.003) continue;
+    if (!Number.isFinite(intensity) || intensity <= 0.003) continue;
 
     const slot = pools.vents[activeCount];
     if (!slot) break;
@@ -498,6 +529,7 @@ function evaluateRimVentsInto(
 
 function evaluateArchBeaconsInto(
   ring: RingSpec,
+  effectiveCondition: Condition,
   camSNorm: number,
   u0OverR: number,
   rc: number,
@@ -537,11 +569,12 @@ function evaluateArchBeaconsInto(
       pools._siteLight,
     );
     // Noticeable even across twilight/shadowed arch sections without washing out daylight.
-    const archContrast = 0.45 + 0.65 * (1 - clamp(siteLight.sunVisible, 0, 1));
+    const safeSunVis = Number.isFinite(siteLight.sunVisible) ? siteLight.sunVisible : 0;
+    const archContrast = 0.45 + 0.65 * (1 - clamp(safeSunVis, 0, 1));
     const intensity = pulse * archContrast * condGain * (0.75 + 0.5 * hashFloat(ring.seed, 341, i));
-    if (intensity <= 0.005) continue;
+    if (!Number.isFinite(intensity) || intensity <= 0.005) continue;
 
-    const isAmber = ring.condition === 'wrecked' && hashFloat(ring.seed, 351, i) > 0.55;
+    const isAmber = effectiveCondition === 'wrecked' && hashFloat(ring.seed, 351, i) > 0.55;
     const br = isAmber ? 1.0 : 0.38;
     const bg = isAmber ? 0.64 : 0.86;
     const bb = isAmber ? 0.24 : 1.0;
@@ -571,6 +604,7 @@ function evaluateArchBeaconsInto(
 
 function evaluateFaultArcsInto(
   ring: RingSpec,
+  effectiveCondition: Condition,
   camSNorm: number,
   u0OverR: number,
   rc: number,
@@ -620,12 +654,13 @@ function evaluateFaultArcsInto(
     const periodS = 4.6 + 3.4 * hashFloat(ring.seed, 411, segIdx);
     const phaseFrac = hashFloat(ring.seed, 421, segIdx);
     const rawSurge = smoothPulse(timeS, periodS, phaseFrac, 0.72);
-    const idleEmber = ring.condition === 'wrecked' ? 0.24 : 0.12;
+    const idleEmber = effectiveCondition === 'wrecked' ? 0.24 : 0.12;
     const surge = idleEmber + (1 - idleEmber) * rawSurge;
     if (surge <= 0.002) continue;
 
     const damageBoost = clamp(1.1 - artCond * 0.7, 0.35, 1.15);
     const intensity = surge * condGain * damageBoost * 1.1;
+    if (!Number.isFinite(intensity) || intensity <= 0) continue;
     const invD = 1 / distOverR;
 
     const slot = pools.faults[activeCount];
@@ -691,6 +726,9 @@ export function evaluateSignalsInto(
   const rc = 1 - h / R;
   const halfWOverR = halfW / R;
   const u0OverR = u / R;
+  if (!Number.isFinite(rc) || !Number.isFinite(halfWOverR) || !Number.isFinite(u0OverR)) {
+    return 0;
+  }
   const wallOverR =
     Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM / R : 0;
 
@@ -705,6 +743,7 @@ export function evaluateSignalsInto(
 
   const tCount = evaluateThrustersInto(
     ring,
+    effectiveCondition,
     camSNorm,
     u0OverR,
     rc,
@@ -729,6 +768,7 @@ export function evaluateSignalsInto(
   );
   const bCount = evaluateArchBeaconsInto(
     ring,
+    effectiveCondition,
     camSNorm,
     u0OverR,
     rc,
@@ -740,6 +780,7 @@ export function evaluateSignalsInto(
   );
   const fCount = evaluateFaultArcsInto(
     ring,
+    effectiveCondition,
     camSNorm,
     u0OverR,
     rc,
