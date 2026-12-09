@@ -13,6 +13,36 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  createOceanAlbatrossWasmViews,
+  isOceanAlbatrossTsFallbackForced,
+  OA_F64_ACTUAL_CELL_S,
+  OA_F64_CELL_M,
+  OA_F64_CIRC_M,
+  OA_F64_SPAWN_THRESH,
+  OA_F64_U_LIMIT,
+  OA_I32_CAM_CELL_S,
+  OA_I32_CAM_CELL_U,
+  OA_I32_CELLS_AROUND,
+  OA_I32_MAX_PER_CELL,
+  OA_I32_PAIRS,
+  OA_I32_SEED_HI,
+  OA_I32_SEED_LO,
+  OA_PROP_AXIS_S,
+  OA_PROP_AXIS_U,
+  OA_PROP_DIVE_AMP,
+  OA_PROP_GLIDE_SPAN,
+  OA_PROP_MEAN_ALT,
+  OA_PROP_PHASE,
+  OA_PROP_SOAR_SPEED,
+  OA_PROP_VARIANT,
+  OA_PROP_WINGSPAN,
+  OCEAN_ALBATROSS_WASM_MAX_CANDIDATES,
+  OCEAN_ALBATROSS_WASM_MAX_INSTANCES,
+  OCEAN_ALBATROSS_WASM_MAX_RECORDS,
+  OCEAN_ALBATROSS_WASM_PROP_F64S,
+  type OceanAlbatrossWasmViews,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating dynamic-soaring pelagic albatross. */
 export const OCEAN_ALBATROSS_FLAG = 'ocean-albatross';
@@ -240,11 +270,302 @@ export interface OceanAlbatrossScratch {
   /** Preallocated index arrays for zero-alloc distance selection. */
   readonly sortIdx: Int32Array;
   readonly sortDistSq: Float32Array;
+  /** WASM linear-memory / TS-fallback buffer views. */
+  readonly wasmViews: OceanAlbatrossWasmViews;
   /** Preallocated return object reused across frames (zero per-frame heap allocs). */
   readonly result: PackOceanAlbatrossResult;
 }
 
+function isWindowStripByPairs(circM: number, pairs: number, absSM: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(circM) || circM <= 0) return false;
+  const sNorm = floorMod(absSM, circM) / circM;
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
+  const checkStrip = (sn: number): boolean => {
+    const f = floorMod(sn, 1);
+    const p = floorMod(f * pairs, 1);
+    return p >= 0.5;
+  };
+  return (
+    checkStrip(sNorm) ||
+    checkStrip(floorMod(sNorm - margin, 1)) ||
+    checkStrip(floorMod(sNorm + margin, 1))
+  );
+}
+
+function prepAlbatrossCellsTs(v: OceanAlbatrossWasmViews): number {
+  const iv = v.cfgI32;
+  const fv = v.cfgF64;
+  const cellsAround = iv[OA_I32_CELLS_AROUND] ?? 0;
+  const camCellS = iv[OA_I32_CAM_CELL_S] ?? 0;
+  const camCellU = iv[OA_I32_CAM_CELL_U] ?? 0;
+  const seedLo = BigInt((iv[OA_I32_SEED_LO] ?? 0) >>> 0);
+  const seedHi = BigInt((iv[OA_I32_SEED_HI] ?? 0) >>> 0);
+  const pairs = iv[OA_I32_PAIRS] ?? 0;
+  const maxPerCell = iv[OA_I32_MAX_PER_CELL] ?? 0;
+
+  const actualCellS = fv[OA_F64_ACTUAL_CELL_S] ?? 0;
+  const cellM = fv[OA_F64_CELL_M] ?? 0;
+  const circM = fv[OA_F64_CIRC_M] ?? 0;
+  const uLimit = fv[OA_F64_U_LIMIT] ?? 0;
+  const spawnThreshold = fv[OA_F64_SPAWN_THRESH] ?? 0;
+
+  if (
+    cellsAround <= 0 ||
+    maxPerCell <= 0 ||
+    !Number.isFinite(actualCellS) ||
+    actualCellS <= 0 ||
+    !Number.isFinite(cellM) ||
+    cellM <= 0 ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return 0;
+  }
+
+  const seed64 = seedLo | (seedHi << 32n);
+  const seedBig = (seed64 * 0x9e3779b97f4a7c15n) & MASK64;
+  const r = OCEAN_ALBATROSS_CELL_RADIUS;
+  let candCount = 0;
+
+  for (let ringDist = 0; ringDist <= r; ringDist++) {
+    for (let dcu = -ringDist; dcu <= ringDist; dcu++) {
+      for (let dcs = -ringDist; dcs <= ringDist; dcs++) {
+        if (Math.max(Math.abs(dcs), Math.abs(dcu)) !== ringDist) continue;
+        if (dcs * dcs + dcu * dcu > (r + 0.5) * (r + 0.5)) continue;
+        if (candCount >= OCEAN_ALBATROSS_WASM_MAX_CANDIDATES) continue;
+
+        const cu = camCellU + dcu;
+        const cellCenterU = (cu + 0.5) * cellM;
+        if (Math.abs(cellCenterU) > uLimit) continue;
+
+        const cs = floorMod(camCellS + dcs, cellsAround);
+        const cellCenterS = (cs + 0.5) * actualCellS;
+        if (isWindowStripByPairs(circM, pairs, cellCenterS)) continue;
+
+        const hCell = mix64(
+          seedBig ^
+            (BigInt(cs) * 0x9e3779b185ebca87n) ^
+            (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
+        );
+        if (u01(hCell) > spawnThreshold) continue;
+
+        const jS = (u01(mix64(hCell ^ 0x11n)) - 0.5) * actualCellS * 0.62;
+        const jU = (u01(mix64(hCell ^ 0x22n)) - 0.5) * cellM * 0.62;
+        const orbitS = floorMod(cellCenterS + jS, circM);
+        const orbitU = cellCenterU + jU;
+        if (Math.abs(orbitU) > uLimit) continue;
+        if (isWindowStripByPairs(circM, pairs, orbitS)) continue;
+
+        v.candOrbitS[candCount] = orbitS;
+        v.candOrbitU[candCount] = orbitU;
+        v.candHCell[candCount] = hCell;
+        v.candBaseGlide[candCount] = 36 + u01(mix64(hCell ^ 0x33n)) * 42;
+        v.candBaseAngle[candCount] = u01(mix64(hCell ^ 0x44n)) * Math.PI * 2;
+        v.candCountIn[candCount] = 1 + Math.floor(u01(mix64(hCell ^ 0x55n)) * maxPerCell);
+        v.candBasePhase[candCount] = u01(mix64(hCell ^ 0x66n));
+        v.candBaseDir[candCount] = u01(mix64(hCell ^ 0x77n)) > 0.5 ? 1 : -1;
+        candCount++;
+      }
+    }
+  }
+  return candCount;
+}
+
+function evalAlbatrossCellTs(
+  v: OceanAlbatrossWasmViews,
+  candIdx: number,
+  axisS: number,
+  axisU: number,
+  recordCount: number,
+): number {
+  let count = Math.max(0, Math.min(recordCount, OCEAN_ALBATROSS_WASM_MAX_RECORDS));
+  if (count >= OCEAN_ALBATROSS_WASM_MAX_RECORDS) return OCEAN_ALBATROSS_WASM_MAX_RECORDS;
+  if (candIdx < 0 || candIdx >= OCEAN_ALBATROSS_WASM_MAX_CANDIDATES) return count;
+
+  const pairs = v.cfgI32[OA_I32_PAIRS] ?? 0;
+  const circM = v.cfgF64[OA_F64_CIRC_M] ?? 0;
+  const uLimit = v.cfgF64[OA_F64_U_LIMIT] ?? 0;
+  if (!Number.isFinite(circM) || circM <= 0) return count;
+
+  const orbitS = v.candOrbitS[candIdx] ?? 0;
+  const orbitU = v.candOrbitU[candIdx] ?? 0;
+  const hCell = v.candHCell[candIdx] ?? 0n;
+  const baseGlide = v.candBaseGlide[candIdx] ?? 36;
+  const basePhase = v.candBasePhase[candIdx] ?? 0;
+  const countIn = v.candCountIn[candIdx] ?? 0;
+  const baseDir = v.candBaseDir[candIdx] ?? 1;
+  if (countIn <= 0) return count;
+
+  if (
+    isWindowStripByPairs(circM, pairs, floorMod(orbitS + baseGlide, circM)) ||
+    isWindowStripByPairs(circM, pairs, floorMod(orbitS - baseGlide, circM))
+  ) {
+    return count;
+  }
+
+  for (let b = 0; b < countIn && count < OCEAN_ALBATROSS_WASM_MAX_RECORDS; b++) {
+    const hB = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
+    const birdGlideSpan = Math.min(
+      78,
+      Math.max(36, baseGlide * (0.88 + u01(mix64(hB ^ 0x01n)) * 0.24)),
+    );
+    const birdS = floorMod(orbitS + (u01(mix64(hB ^ 0x02n)) - 0.5) * 28, circM);
+    const birdU = orbitU + (u01(mix64(hB ^ 0x03n)) - 0.5) * 28;
+    if (Math.abs(birdU) > uLimit) continue;
+    if (
+      isWindowStripByPairs(circM, pairs, birdS) ||
+      isWindowStripByPairs(circM, pairs, floorMod(birdS + birdGlideSpan, circM)) ||
+      isWindowStripByPairs(circM, pairs, floorMod(birdS - birdGlideSpan, circM))
+    ) {
+      continue;
+    }
+
+    const diveAmp = 4.0 + u01(mix64(hB ^ 0x04n)) * 6.0;
+    const minMean = 4.0 + diveAmp;
+    const maxMean = 42.0 - diveAmp;
+    const meanAlt = minMean + u01(mix64(hB ^ 0x05n)) * (maxMean - minMean);
+
+    v.recAbsS[count] = birdS;
+    v.recU[count] = birdU;
+    const pOff = count * OCEAN_ALBATROSS_WASM_PROP_F64S;
+    v.recProps[pOff + OA_PROP_MEAN_ALT] = meanAlt;
+    v.recProps[pOff + OA_PROP_GLIDE_SPAN] = birdGlideSpan;
+    v.recProps[pOff + OA_PROP_DIVE_AMP] = diveAmp;
+    v.recProps[pOff + OA_PROP_WINGSPAN] = 2.6 + u01(mix64(hB ^ 0x06n)) * 1.0;
+    v.recProps[pOff + OA_PROP_PHASE] =
+      (basePhase + b / countIn + u01(mix64(hB ^ 0x07n)) * 0.14) % 1;
+    v.recProps[pOff + OA_PROP_SOAR_SPEED] = (0.2 + u01(mix64(hB ^ 0x08n)) * 0.14) * baseDir;
+    v.recProps[pOff + OA_PROP_AXIS_S] = axisS;
+    v.recProps[pOff + OA_PROP_AXIS_U] = axisU;
+    v.recProps[pOff + OA_PROP_VARIANT] = u01(mix64(hB ^ 0x09n));
+    count++;
+  }
+  return count;
+}
+
+function packAlbatrossInstancesTs(
+  v: OceanAlbatrossWasmViews,
+  recordCount: number,
+  camAbsS: number,
+  camU: number,
+  circM: number,
+  cap: number,
+  maxR: number,
+): number {
+  const safeCount = Math.max(0, Math.min(recordCount, OCEAN_ALBATROSS_WASM_MAX_RECORDS));
+  const safeCap = Math.max(0, Math.min(cap, OCEAN_ALBATROSS_WASM_MAX_INSTANCES));
+  if (
+    safeCount <= 0 ||
+    safeCap <= 0 ||
+    !Number.isFinite(circM) ||
+    circM <= 0 ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camU)
+  ) {
+    return 0;
+  }
+
+  const maxRSq = maxR * maxR;
+  let candidateCount = 0;
+  const sortIdx = v.sortIdx;
+  const sortDistSq = v.sortDistSq;
+
+  for (let i = 0; i < safeCount; i++) {
+    const absS = v.recAbsS[i] ?? 0;
+    const u = v.recU[i] ?? 0;
+    const ds = wrapDeltaS(camAbsS, absS, circM);
+    const du = u - camU;
+    const dSq = ds * ds + du * du;
+    if (dSq > maxRSq) continue;
+    sortIdx[candidateCount] = i;
+    sortDistSq[candidateCount] = dSq;
+    candidateCount++;
+  }
+
+  if (candidateCount === 0) return 0;
+
+  const visibleCount = Math.min(candidateCount, safeCap);
+  if (candidateCount > safeCap) {
+    for (let i = 0; i < visibleCount; i++) {
+      let best = i;
+      let bestD = sortDistSq[i] ?? Number.POSITIVE_INFINITY;
+      for (let j = i + 1; j < candidateCount; j++) {
+        const d = sortDistSq[j] ?? Number.POSITIVE_INFINITY;
+        if (d < bestD) {
+          bestD = d;
+          best = j;
+        }
+      }
+      if (best !== i) {
+        const ti = sortIdx[i] ?? 0;
+        sortIdx[i] = sortIdx[best] ?? 0;
+        sortIdx[best] = ti;
+        const td = sortDistSq[i] ?? 0;
+        sortDistSq[i] = bestD;
+        sortDistSq[best] = td;
+      }
+    }
+  }
+
+  const packed = v.packed;
+  const recProps = v.recProps;
+  for (let i = 0; i < visibleCount; i++) {
+    const idx = sortIdx[i] ?? 0;
+    const absS = v.recAbsS[idx] ?? 0;
+    const u = v.recU[idx] ?? 0;
+    const ds = wrapDeltaS(camAbsS, absS, circM);
+    const du = u - camU;
+    const dist = Math.sqrt(sortDistSq[i] ?? ds * ds + du * du);
+    const nearFade = smoothstep(8.0, 22.0, dist);
+    const farFade = 1.0 - smoothstep(maxR * 0.68, maxR, dist);
+    const distFade = nearFade * farFade;
+
+    const pOff = idx * OCEAN_ALBATROSS_WASM_PROP_F64S;
+    const base = i * OCEAN_ALBATROSS_INSTANCE_FLOATS;
+    packed[base] = ds;
+    packed[base + 1] = du;
+    packed[base + 2] = recProps[pOff + OA_PROP_MEAN_ALT] ?? 0;
+    packed[base + 3] = recProps[pOff + OA_PROP_GLIDE_SPAN] ?? 0;
+    packed[base + 4] = recProps[pOff + OA_PROP_DIVE_AMP] ?? 0;
+    packed[base + 5] = recProps[pOff + OA_PROP_WINGSPAN] ?? 0;
+    packed[base + 6] = recProps[pOff + OA_PROP_PHASE] ?? 0;
+    packed[base + 7] = recProps[pOff + OA_PROP_SOAR_SPEED] ?? 0;
+    packed[base + 8] = recProps[pOff + OA_PROP_AXIS_S] ?? 0;
+    packed[base + 9] = recProps[pOff + OA_PROP_AXIS_U] ?? 0;
+    packed[base + 10] = recProps[pOff + OA_PROP_VARIANT] ?? 0;
+    packed[base + 11] = distFade;
+  }
+  return visibleCount;
+}
+
+function syncRecordsPool(
+  records: OceanAlbatrossRecord[],
+  v: OceanAlbatrossWasmViews,
+  recordCount: number,
+): void {
+  const recAbsS = v.recAbsS;
+  const recU = v.recU;
+  const recProps = v.recProps;
+  for (let i = 0; i < recordCount; i++) {
+    const rec = records[i];
+    if (!rec) break;
+    const pOff = i * OCEAN_ALBATROSS_WASM_PROP_F64S;
+    rec.absS = recAbsS[i] ?? 0;
+    rec.u = recU[i] ?? 0;
+    rec.meanAltHM = recProps[pOff + OA_PROP_MEAN_ALT] ?? 0;
+    rec.glideSpanM = recProps[pOff + OA_PROP_GLIDE_SPAN] ?? 0;
+    rec.diveAmpM = recProps[pOff + OA_PROP_DIVE_AMP] ?? 0;
+    rec.wingspanM = recProps[pOff + OA_PROP_WINGSPAN] ?? 0;
+    rec.phase = recProps[pOff + OA_PROP_PHASE] ?? 0;
+    rec.soarSpeed = recProps[pOff + OA_PROP_SOAR_SPEED] ?? 0;
+    rec.axisS = recProps[pOff + OA_PROP_AXIS_S] ?? 0;
+    rec.axisU = recProps[pOff + OA_PROP_AXIS_U] ?? 0;
+    rec.variant = recProps[pOff + OA_PROP_VARIANT] ?? 0;
+  }
+}
+
 export function createOceanAlbatrossScratch(): OceanAlbatrossScratch {
+  const wasmViews = createOceanAlbatrossWasmViews();
   const records: OceanAlbatrossRecord[] = new Array(MAX_CACHED_ALBATROSS);
   for (let i = 0; i < MAX_CACHED_ALBATROSS; i++) {
     records[i] = {
@@ -262,7 +583,7 @@ export function createOceanAlbatrossScratch(): OceanAlbatrossScratch {
     };
   }
   return {
-    packed: new Float32Array(OCEAN_ALBATROSS_MAX_INSTANCES * OCEAN_ALBATROSS_INSTANCE_FLOATS),
+    packed: wasmViews.packed,
     records,
     recordCount: 0,
     cacheSeed: 0n,
@@ -286,8 +607,9 @@ export function createOceanAlbatrossScratch(): OceanAlbatrossScratch {
     cacheCamGroundH: 0,
     cacheCamGroundValid: false,
     cacheValid: false,
-    sortIdx: new Int32Array(MAX_CACHED_ALBATROSS),
-    sortDistSq: new Float32Array(MAX_CACHED_ALBATROSS),
+    sortIdx: wasmViews.sortIdx,
+    sortDistSq: wasmViews.sortDistSq,
+    wasmViews,
     result: { visibleCount: 0, cacheHit: false, skipReason: 'no-ocean' },
   };
 }
@@ -414,6 +736,9 @@ export function packOceanAlbatrossInto(
     scratch.cacheCellS === camCellS &&
     scratch.cacheCellU === camCellU;
 
+  const v = scratch.wasmViews;
+  const useWasm = !isOceanAlbatrossTsFallbackForced();
+
   if (!cacheHit) {
     scratch.cacheSeed = ring.seed;
     scratch.cacheCircM = ring.circumferenceM;
@@ -429,132 +754,71 @@ export function packOceanAlbatrossInto(
 
     const halfWidthM = ring.widthM * 0.5;
     const uLimit = Math.max(0, halfWidthM - 90);
-    const seedBig = (BigInt.asUintN(64, ring.seed) * 0x9e3779b97f4a7c15n) & MASK64;
+    const seed64 = BigInt.asUintN(64, ring.seed);
+    const seedLo = Number(seed64 & 0xffffffffn) >>> 0;
+    const seedHi = Number((seed64 >> 32n) & 0xffffffffn) >>> 0;
     const probeStep = 18.0;
     const genId = ring.generator ?? 'ring-v1';
     const isPelagicRich = PELAGIC_RICH_GENERATORS.has(genId) || genId === '';
     const spawnThreshold = isPelagicRich ? 0.68 : 0.5;
     const maxPerCell = isPelagicRich ? 3 : 2;
+    const pairs = windowBandPairCount(ring);
 
-    const r = OCEAN_ALBATROSS_CELL_RADIUS;
-    for (
-      let ringDist = 0;
-      ringDist <= r && scratch.recordCount < MAX_CACHED_ALBATROSS;
-      ringDist++
-    ) {
-      for (
-        let dcu = -ringDist;
-        dcu <= ringDist && scratch.recordCount < MAX_CACHED_ALBATROSS;
-        dcu++
-      ) {
-        for (
-          let dcs = -ringDist;
-          dcs <= ringDist && scratch.recordCount < MAX_CACHED_ALBATROSS;
-          dcs++
-        ) {
-          if (Math.max(Math.abs(dcs), Math.abs(dcu)) !== ringDist) continue;
-          if (dcs * dcs + dcu * dcu > (r + 0.5) * (r + 0.5)) continue;
+    const iv = v.cfgI32;
+    const fv = v.cfgF64;
+    iv[OA_I32_CELLS_AROUND] = cellsAround;
+    iv[OA_I32_CAM_CELL_S] = camCellS;
+    iv[OA_I32_CAM_CELL_U] = camCellU;
+    iv[OA_I32_SEED_LO] = seedLo | 0;
+    iv[OA_I32_SEED_HI] = seedHi | 0;
+    iv[OA_I32_PAIRS] = pairs;
+    iv[OA_I32_MAX_PER_CELL] = maxPerCell;
 
-          const cu = camCellU + dcu;
-          const cellCenterU = (cu + 0.5) * OCEAN_ALBATROSS_CELL_M;
-          if (Math.abs(cellCenterU) > uLimit) continue;
+    fv[OA_F64_ACTUAL_CELL_S] = actualCellS;
+    fv[OA_F64_CELL_M] = OCEAN_ALBATROSS_CELL_M;
+    fv[OA_F64_CIRC_M] = circumferenceM;
+    fv[OA_F64_U_LIMIT] = uLimit;
+    fv[OA_F64_SPAWN_THRESH] = spawnThreshold;
 
-          const cs = floorMod(camCellS + dcs, cellsAround);
-          const cellCenterS = (cs + 0.5) * actualCellS;
-          // Exclude O'Neill Option B glass window strips BEFORE probing recessed -8 m glass!
-          if (isOceanAlbatrossInOneillWindow(ring, cellCenterS)) continue;
+    const prepWasm = useWasm ? v.prepAlbatrossCells : null;
+    const evalWasm = useWasm ? v.evalAlbatrossCell : null;
+    const candCount = prepWasm !== null ? prepWasm() : prepAlbatrossCellsTs(v);
 
-          const hCell = mix64(
-            seedBig ^
-              (BigInt(cs) * 0x9e3779b185ebca87n) ^
-              (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
-          );
-          if (u01(hCell) > spawnThreshold) continue;
+    const candOrbitS = v.candOrbitS;
+    const candOrbitU = v.candOrbitU;
+    const candBaseAngle = v.candBaseAngle;
+    let recordCount = 0;
 
-          const jS = (u01(mix64(hCell ^ 0x11n)) - 0.5) * actualCellS * 0.62;
-          const jU = (u01(mix64(hCell ^ 0x22n)) - 0.5) * OCEAN_ALBATROSS_CELL_M * 0.62;
-          const orbitS = floorMod(cellCenterS + jS, circumferenceM);
-          const orbitU = cellCenterU + jU;
-          if (Math.abs(orbitU) > uLimit) continue;
-          if (isOceanAlbatrossInOneillWindow(ring, orbitS)) continue;
+    for (let k = 0; k < candCount && recordCount < MAX_CACHED_ALBATROSS; k++) {
+      const orbitS = candOrbitS[k] ?? 0;
+      const orbitU = candOrbitU[k] ?? 0;
 
-          const hC = heightSampler(ring, orbitS, orbitU);
-          if (!Number.isFinite(hC) || hC > OCEAN_ALBATROSS_MAX_SEAFLOOR_H_M) continue;
+      const hC = heightSampler(ring, orbitS, orbitU);
+      if (!Number.isFinite(hC) || hC > OCEAN_ALBATROSS_MAX_SEAFLOOR_H_M) continue;
 
-          // Verify surrounding open water so seabirds soar over true swells/lagoons/fjords.
-          const hSP = heightSampler(ring, floorMod(orbitS + probeStep, circumferenceM), orbitU);
-          const hSM = heightSampler(ring, floorMod(orbitS - probeStep, circumferenceM), orbitU);
-          const hUP = heightSampler(ring, orbitS, orbitU + probeStep);
-          const hUM = heightSampler(ring, orbitS, orbitU - probeStep);
-          let waterNeighbors = 0;
-          if (Number.isFinite(hSP) && hSP <= -1.5) waterNeighbors++;
-          if (Number.isFinite(hSM) && hSM <= -1.5) waterNeighbors++;
-          if (Number.isFinite(hUP) && hUP <= -1.5) waterNeighbors++;
-          if (Number.isFinite(hUM) && hUM <= -1.5) waterNeighbors++;
-          if (waterNeighbors < 3) continue;
+      // Verify surrounding open water so seabirds soar over true swells/lagoons/fjords.
+      const hSP = heightSampler(ring, floorMod(orbitS + probeStep, circumferenceM), orbitU);
+      const hSM = heightSampler(ring, floorMod(orbitS - probeStep, circumferenceM), orbitU);
+      const hUP = heightSampler(ring, orbitS, orbitU + probeStep);
+      const hUM = heightSampler(ring, orbitS, orbitU - probeStep);
+      let waterNeighbors = 0;
+      if (Number.isFinite(hSP) && hSP <= -1.5) waterNeighbors++;
+      if (Number.isFinite(hSM) && hSM <= -1.5) waterNeighbors++;
+      if (Number.isFinite(hUP) && hUP <= -1.5) waterNeighbors++;
+      if (Number.isFinite(hUM) && hUM <= -1.5) waterNeighbors++;
+      if (waterNeighbors < 3) continue;
 
-          const baseGlideSpan = 36 + u01(mix64(hCell ^ 0x33n)) * 42; // 36..78 m S-curve span
-          // Keep full ±glideSpanM strictly clear of O'Neill Option B glass window strips.
-          if (
-            isOceanAlbatrossInOneillWindow(
-              ring,
-              floorMod(orbitS + baseGlideSpan, circumferenceM),
-            ) ||
-            isOceanAlbatrossInOneillWindow(ring, floorMod(orbitS - baseGlideSpan, circumferenceM))
-          ) {
-            continue;
-          }
-
-          const cellAngle = u01(mix64(hCell ^ 0x44n)) * Math.PI * 2;
-          const baseAxisS = Math.cos(cellAngle);
-          const baseAxisU = Math.sin(cellAngle);
-          const countInCell = 1 + Math.floor(u01(mix64(hCell ^ 0x55n)) * maxPerCell);
-          const basePhase = u01(mix64(hCell ^ 0x66n));
-          const baseDir = u01(mix64(hCell ^ 0x77n)) > 0.5 ? 1 : -1;
-
-          for (let b = 0; b < countInCell && scratch.recordCount < MAX_CACHED_ALBATROSS; b++) {
-            const hB = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
-            const birdGlideSpan = Math.min(
-              78,
-              Math.max(36, baseGlideSpan * (0.88 + u01(mix64(hB ^ 0x01n)) * 0.24)),
-            );
-            const birdS = floorMod(orbitS + (u01(mix64(hB ^ 0x02n)) - 0.5) * 28, circumferenceM);
-            const birdU = orbitU + (u01(mix64(hB ^ 0x03n)) - 0.5) * 28;
-            if (Math.abs(birdU) > uLimit) continue;
-            if (
-              isOceanAlbatrossInOneillWindow(ring, birdS) ||
-              isOceanAlbatrossInOneillWindow(
-                ring,
-                floorMod(birdS + birdGlideSpan, circumferenceM),
-              ) ||
-              isOceanAlbatrossInOneillWindow(ring, floorMod(birdS - birdGlideSpan, circumferenceM))
-            ) {
-              continue;
-            }
-
-            // Strictly 4..42 m above sea surface (meanAltHM in 10..32 m, diveAmpM in 4..10 m)
-            const diveAmp = 4.0 + u01(mix64(hB ^ 0x04n)) * 6.0;
-            const minMean = 4.0 + diveAmp;
-            const maxMean = 42.0 - diveAmp;
-            const meanAlt = minMean + u01(mix64(hB ^ 0x05n)) * (maxMean - minMean);
-
-            const rec = scratch.records[scratch.recordCount++];
-            if (!rec) break;
-            rec.absS = birdS;
-            rec.u = birdU;
-            rec.meanAltHM = meanAlt;
-            rec.glideSpanM = birdGlideSpan;
-            rec.diveAmpM = diveAmp;
-            rec.wingspanM = 2.6 + u01(mix64(hB ^ 0x06n)) * 1.0; // 2.6..3.6 m pelagic wingspan
-            rec.phase = (basePhase + b / countInCell + u01(mix64(hB ^ 0x07n)) * 0.14) % 1;
-            rec.soarSpeed = (0.2 + u01(mix64(hB ^ 0x08n)) * 0.14) * baseDir;
-            rec.axisS = baseAxisS;
-            rec.axisU = baseAxisU;
-            rec.variant = u01(mix64(hB ^ 0x09n));
-          }
-        }
-      }
+      const cellAngle = candBaseAngle[k] ?? 0;
+      const baseAxisS = Math.cos(cellAngle);
+      const baseAxisU = Math.sin(cellAngle);
+      recordCount =
+        evalWasm !== null
+          ? evalWasm(k, baseAxisS, baseAxisU, recordCount)
+          : evalAlbatrossCellTs(v, k, baseAxisS, baseAxisU, recordCount);
     }
+
+    syncRecordsPool(scratch.records, v, recordCount);
+    scratch.recordCount = recordCount;
   }
 
   if (scratch.recordCount === 0) {
@@ -562,78 +826,15 @@ export function packOceanAlbatrossInto(
   }
 
   const maxR = OCEAN_ALBATROSS_MAX_RADIUS_M;
-  const maxRSq = maxR * maxR;
-  let candidateCount = 0;
-
-  for (let i = 0; i < scratch.recordCount; i++) {
-    const rec = scratch.records[i];
-    if (!rec) continue;
-    const ds = wrapDeltaS(camAbsS, rec.absS, circumferenceM);
-    const du = rec.u - camU;
-    const dSq = ds * ds + du * du;
-    if (dSq > maxRSq) continue;
-    scratch.sortIdx[candidateCount] = i;
-    scratch.sortDistSq[candidateCount] = dSq;
-    candidateCount++;
-  }
-
-  if (candidateCount === 0) {
-    return writeOceanAlbatrossResult(scratch.result, 0, cacheHit, 'no-ocean');
-  }
-
   const cap = OCEAN_ALBATROSS_CAPS[quality];
-  const visibleCount = Math.min(candidateCount, cap);
+  const packWasm = useWasm ? v.packAlbatrossInstances : null;
+  const visibleCount =
+    packWasm !== null
+      ? packWasm(scratch.recordCount, camAbsS, camU, circumferenceM, cap, maxR)
+      : packAlbatrossInstancesTs(v, scratch.recordCount, camAbsS, camU, circumferenceM, cap, maxR);
 
-  if (candidateCount > cap) {
-    for (let i = 0; i < visibleCount; i++) {
-      let best = i;
-      let bestD = scratch.sortDistSq[i] ?? Number.POSITIVE_INFINITY;
-      for (let j = i + 1; j < candidateCount; j++) {
-        const d = scratch.sortDistSq[j] ?? Number.POSITIVE_INFINITY;
-        if (d < bestD) {
-          bestD = d;
-          best = j;
-        }
-      }
-      if (best !== i) {
-        const ti = scratch.sortIdx[i] ?? 0;
-        scratch.sortIdx[i] = scratch.sortIdx[best] ?? 0;
-        scratch.sortIdx[best] = ti;
-        const td = scratch.sortDistSq[i] ?? 0;
-        scratch.sortDistSq[i] = bestD;
-        scratch.sortDistSq[best] = td;
-      }
-    }
-  }
-
-  const packed = scratch.packed;
-  for (let i = 0; i < visibleCount; i++) {
-    const idx = scratch.sortIdx[i] ?? 0;
-    const rec = scratch.records[idx];
-    if (!rec) continue;
-    const ds = wrapDeltaS(camAbsS, rec.absS, circumferenceM);
-    const du = rec.u - camU;
-    const dist = Math.sqrt(scratch.sortDistSq[i] ?? ds * ds + du * du);
-    const nearFade = smoothstep(8.0, 22.0, dist);
-    const farFade = 1.0 - smoothstep(maxR * 0.68, maxR, dist);
-    const distFade = nearFade * farFade;
-
-    const base = i * OCEAN_ALBATROSS_INSTANCE_FLOATS;
-    // vec4 posGlide: ds, du, meanAltHM, glideSpanM
-    packed[base] = ds;
-    packed[base + 1] = du;
-    packed[base + 2] = rec.meanAltHM;
-    packed[base + 3] = rec.glideSpanM;
-    // vec4 wingSoar: diveAmpM, wingspanM, phase, soarSpeed
-    packed[base + 4] = rec.diveAmpM;
-    packed[base + 5] = rec.wingspanM;
-    packed[base + 6] = rec.phase;
-    packed[base + 7] = rec.soarSpeed;
-    // vec4 axisStyle: axisS, axisU, variant, distFade
-    packed[base + 8] = rec.axisS;
-    packed[base + 9] = rec.axisU;
-    packed[base + 10] = rec.variant;
-    packed[base + 11] = distFade;
+  if (visibleCount <= 0) {
+    return writeOceanAlbatrossResult(scratch.result, 0, cacheHit, 'no-ocean');
   }
 
   return writeOceanAlbatrossResult(scratch.result, visibleCount, cacheHit, 'none');
