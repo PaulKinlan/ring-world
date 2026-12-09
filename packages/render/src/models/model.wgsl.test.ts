@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildModelCasterWgsl,
+  buildModelShaderWgsl,
+  MODEL_CASTER_WGSL,
+  MODEL_SHADER_WGSL,
+  MODEL_SURFACE_WGSL,
+} from './model.wgsl.ts';
+
+describe('model.wgsl optimization invariants (#736, #1116)', () => {
+  it('deduplicates vertex yaw and ring curvature basis across position, normal, and up', () => {
+    expect(MODEL_SHADER_WGSL).toContain('fn modelRingBasis(');
+    expect(MODEL_SHADER_WGSL).toContain('fn modelToLocalBasis(');
+    expect(MODEL_SHADER_WGSL).toContain('out.up = vec3<f32>(-ringCs.y, 0.0, ringCs.x);');
+    // vs() must compute modelRingBasis once in modelPlace rather than 3x cylinderRotateNormal.
+    const vsIdx = MODEL_SHADER_WGSL.indexOf('fn vs(');
+    const fsIdx = MODEL_SHADER_WGSL.indexOf('fn fsPrepass(');
+    expect(vsIdx).toBeGreaterThan(-1);
+    const vsSection = MODEL_SHADER_WGSL.slice(vsIdx, fsIdx);
+    expect(vsSection).not.toContain('cylinderRotateNormal(');
+  });
+
+  it('skips normal decoding in shadow caster vertices via modelPlacePos', () => {
+    expect(MODEL_CASTER_WGSL).toContain('fn modelPlacePos(');
+    const casterIdx = MODEL_CASTER_WGSL.indexOf('fn vsShadow(');
+    expect(casterIdx).toBeGreaterThan(-1);
+    const vsShadow = MODEL_CASTER_WGSL.slice(casterIdx);
+    expect(vsShadow).toContain('modelPlacePos(inst, v.position)');
+    expect(vsShadow).not.toContain('modelPlace(inst');
+    expect(buildModelCasterWgsl()).toBe(MODEL_CASTER_WGSL);
+  });
+
+  it('branches around full 3D material noise at far distances and keeps custom surface support', () => {
+    expect(MODEL_SHADER_WGSL).toContain('fn modelSurfaceMacro(');
+    expect(MODEL_SHADER_WGSL).toContain('fn modelRoughnessMacro(');
+    expect(MODEL_SHADER_WGSL).toContain('if (dist2 >= MODEL_DISTANT_MAT_DIST2)');
+    expect(MODEL_SHADER_WGSL).toContain('if (dist2 >= MODEL_PREPASS_MAT_DIST2)');
+    // Ensure we never regress into select(modelSurface(s), ...) which would evaluate both arms.
+    expect(MODEL_SHADER_WGSL).not.toContain('select(modelSurface(');
+
+    const custom = buildModelShaderWgsl(MODEL_SURFACE_WGSL);
+    expect(custom).not.toContain('modelMaterial.');
+    expect(custom).not.toContain('fn modelSurfaceMacro(');
+    expect(custom).toContain('return modelSurface(s).roughness;');
+  });
+
+  it('guards specular pow(0) and skips micro-specular past MODEL_SPEC_MAX_DIST2', () => {
+    expect(MODEL_SHADER_WGSL).toContain('dist2 < MODEL_SPEC_MAX_DIST2');
+    expect(MODEL_SHADER_WGSL).toContain('if (ndoth > 1e-3 && (ndoth > 0.30 || shininess < 20.0))');
+  });
+});
