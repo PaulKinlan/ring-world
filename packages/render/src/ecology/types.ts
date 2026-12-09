@@ -1,6 +1,6 @@
 // Constants, uniform packing, seasonal blend math, and reduced-motion guards for `EcologyPass`
 // (`?flags=ecology`, docs/tasks/render-ecology.md). Allocates zero objects in the per-frame path.
-import { floorMod, PASS_ORDER, QUALITY_LEVEL_OF, type Quality, type RingSpec } from '@arcward/core';
+import { PASS_ORDER, QUALITY_LEVEL_OF, type Quality, type RingSpec } from '@arcward/core';
 
 /** Feature flag gating the M3 ecological vitality & pollen/spore pass (`?flags=ecology`). */
 export const ECOLOGY_FLAG = 'ecology';
@@ -89,7 +89,9 @@ export function seedToEcologyU32(seed: bigint | number): number {
 
 /** Returns particle count budgeted for `quality` tier (`72` laptop / `128` hero). */
 export function ecologyInstanceCountForQuality(quality: Quality): number {
-  return QUALITY_LEVEL_OF[quality] === 'hero' ? ECOLOGY_HERO_COUNT : ECOLOGY_LAPTOP_COUNT;
+  return Object.hasOwn(QUALITY_LEVEL_OF, quality) && QUALITY_LEVEL_OF[quality] === 'hero'
+    ? ECOLOGY_HERO_COUNT
+    : ECOLOGY_LAPTOP_COUNT;
 }
 
 /**
@@ -108,7 +110,8 @@ export function computeEcologyBlendInto(
   out: EcologyVisualBlend,
 ): EcologyVisualBlend {
   const safeAlt = Number.isFinite(altitudeM) ? Math.max(0, altitudeM) : 0;
-  const airDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
+  const rawAirDensity = ring?.atmosphere?.density;
+  const airDensity = Number.isFinite(rawAirDensity) ? (rawAirDensity as number) : 0;
 
   if (airDensity <= 0.005 || safeAlt >= ECOLOGY_ALTITUDE_FADE_END_M) {
     out.sporeGain = 0;
@@ -136,7 +139,7 @@ export function computeEcologyBlendInto(
   const safeSun = clamp01(sunVisible);
 
   // Derive deterministic ring-wide baseline when no external sim snapshot has arrived yet.
-  const seedHash = (seedToEcologyU32(ring.seed) & 0xff) / 255;
+  const seedHash = (seedToEcologyU32(ring?.seed ?? 1) & 0xff) / 255;
   const fallbackPhaseDeg = seedHash * 360;
   const rawPhaseDeg = override?.seasonPhaseDeg ?? field?.seasonPhaseDeg ?? fallbackPhaseDeg;
   const phaseRad = (Number.isFinite(rawPhaseDeg) ? rawPhaseDeg : 0) * DEG_TO_RAD;
@@ -180,6 +183,17 @@ export function computeEcologyBlendInto(
   return out;
 }
 
+function wrapUnit(value: number, period: number): number {
+  if (!Number.isFinite(value)) return 0;
+  let frac = (value / period) % 1;
+  if (frac < 0) frac += 1;
+  return frac >= 1 || frac === 0 ? 0 : frac;
+}
+
+function safeNonNegChannel(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback;
+}
+
 /** Computes torus-wrapped fractional camera coordinates inside the particle cell box. */
 export function computeEcologyCameraWrapInto(
   absS: number,
@@ -187,12 +201,9 @@ export function computeEcologyCameraWrapInto(
   h: number,
   out: EcologyCameraWrap,
 ): EcologyCameraWrap {
-  const safeS = Number.isFinite(absS) ? absS : 0;
-  const safeU = Number.isFinite(u) ? u : 0;
-  const safeH = Number.isFinite(h) ? h : 0;
-  out.sFrac = floorMod(safeS, ECOLOGY_BOX_XY_M) / ECOLOGY_BOX_XY_M;
-  out.uFrac = floorMod(safeU, ECOLOGY_BOX_XY_M) / ECOLOGY_BOX_XY_M;
-  out.hFrac = floorMod(safeH, ECOLOGY_BOX_Z_M) / ECOLOGY_BOX_Z_M;
+  out.sFrac = wrapUnit(absS, ECOLOGY_BOX_XY_M);
+  out.uFrac = wrapUnit(u, ECOLOGY_BOX_XY_M);
+  out.hFrac = wrapUnit(h, ECOLOGY_BOX_Z_M);
   return out;
 }
 
@@ -250,40 +261,74 @@ export function packEcologyUniformsInto(
   const uz = fx * ry - fy * rx;
 
   // vec4[0]: camWrap (sFrac, uFrac, hFrac, timeS)
-  out[0] = wrap.sFrac;
-  out[1] = wrap.uFrac;
-  out[2] = wrap.hFrac;
+  out[0] = Number.isFinite(wrap?.sFrac) ? wrap.sFrac : 0;
+  out[1] = Number.isFinite(wrap?.uFrac) ? wrap.uFrac : 0;
+  out[2] = Number.isFinite(wrap?.hFrac) ? wrap.hFrac : 0;
   out[3] = safeTime;
 
   // vec4[1]: box (boxXY, boxZ, normalized seed, maxPulseHz)
   out[4] = ECOLOGY_BOX_XY_M;
   out[5] = ECOLOGY_BOX_Z_M;
-  out[6] = (seedU32 & 0xffff) / 65535;
-  out[7] = blend.pulseHz;
+  const safeSeedU32 = Number.isFinite(seedU32) ? seedU32 >>> 0 : 1;
+  out[6] = (safeSeedU32 & 0xffff) / 65535;
+  out[7] =
+    Number.isFinite(blend?.pulseHz) && blend.pulseHz >= 0
+      ? Math.min(blend.pulseHz, ECOLOGY_WCAG_MAX_PULSE_HZ)
+      : 0;
 
   // vec4[2]: camRight + driftScale
-  writeNormalizedBasisVec(rx, ry, rz, 0, -1, 0, out, 8, blend.driftScale);
+  writeNormalizedBasisVec(
+    rx,
+    ry,
+    rz,
+    0,
+    -1,
+    0,
+    out,
+    8,
+    Number.isFinite(blend?.driftScale) ? Math.max(0, blend.driftScale) : 1,
+  );
 
   // vec4[3]: camUp + reducedMotion (0 or 1)
   writeNormalizedBasisVec(ux, uy, uz, 0, 0, 1, out, 12, reducedMotion ? 1 : 0);
 
   // vec4[4]: camFwd + seasonCos
-  writeNormalizedBasisVec(fx, fy, fz, 1, 0, 0, out, 16, blend.seasonCos);
+  writeNormalizedBasisVec(
+    fx,
+    fy,
+    fz,
+    1,
+    0,
+    0,
+    out,
+    16,
+    Number.isFinite(blend?.seasonCos) ? blend.seasonCos : 1,
+  );
 
   // vec4[5]: gains (sporeGain, bloomGain, mistGain, stressMix)
-  out[20] = blend.sporeGain;
-  out[21] = blend.bloomGain;
-  out[22] = blend.mistGain;
-  out[23] = blend.stressMix;
+  out[20] = clamp01(blend?.sporeGain);
+  out[21] = clamp01(blend?.bloomGain);
+  out[22] = clamp01(blend?.mistGain);
+  out[23] = clamp01(blend?.stressMix);
 
   // vec4[6]: starTint RGB + seasonSin
-  out[24] = Number.isFinite(starRgb[0]) ? starRgb[0] : 1;
-  out[25] = Number.isFinite(starRgb[1]) ? starRgb[1] : 1;
-  out[26] = Number.isFinite(starRgb[2]) ? starRgb[2] : 1;
-  out[27] = blend.seasonSin;
+  out[24] = safeNonNegChannel(starRgb?.[0], 1);
+  out[25] = safeNonNegChannel(starRgb?.[1], 1);
+  out[26] = safeNonNegChannel(starRgb?.[2], 1);
+  out[27] = Number.isFinite(blend?.seasonSin) ? blend.seasonSin : 0;
 
   // vec4[7]: local unit sunDir
-  writeNormalizedBasisVec(sunDirLocal[0], sunDirLocal[1], sunDirLocal[2], 0, 0, 1, out, 28, 0);
+  writeNormalizedBasisVec(
+    sunDirLocal?.[0] ?? 0,
+    sunDirLocal?.[1] ?? 0,
+    sunDirLocal?.[2] ?? 1,
+    0,
+    0,
+    1,
+    out,
+    28,
+    0,
+  );
 
   return out;
 }
