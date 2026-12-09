@@ -265,7 +265,7 @@ function snapBoundaryToHeightField(
         const t = (clampedU - u0) / cellWorldM;
         outPos[0] = snapX;
         outPos[1] = clampedU;
-        outPos[2] = h0 + (h1 - h0) * t;
+        outPos[2] = h0 * (1 - t) + h1 * t;
         return true;
       }
     }
@@ -285,7 +285,7 @@ function snapBoundaryToHeightField(
         const t = (clampedS - s0) / cellWorldM;
         outPos[0] = clampedS;
         outPos[1] = snapY;
-        outPos[2] = h0 + (h1 - h0) * t;
+        outPos[2] = h0 * (1 - t) + h1 * t;
         return true;
       }
     }

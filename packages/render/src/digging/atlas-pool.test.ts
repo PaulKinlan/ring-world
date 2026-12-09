@@ -194,4 +194,54 @@ describe('DigAtlasPool', () => {
     ).toThrow('OOM creating index buffer');
     expect(destroyedOnFail).toEqual(['digging-atlas-vertices']);
   });
+
+  it('rolls back free-lists and preserves existing slot when writeBuffer throws during upsert (#981)', () => {
+    let failWrites = false;
+    const base = fakeDevice();
+    const origWrite = base.device.queue.writeBuffer;
+    const flakyDevice: DigAtlasDevice = {
+      createBuffer: (d) => base.device.createBuffer(d),
+      queue: {
+        writeBuffer(buffer, bufferOffset, data, dataOffset, size) {
+          if (failWrites) throw new Error('GPU device lost during writeBuffer');
+          origWrite(buffer, bufferOffset, data, dataOffset, size);
+        },
+      },
+    };
+    const pool = new DigAtlasPool(flakyDevice, {
+      maxVertexBytes: 10 * DIG_VERTEX_STRIDE_BYTES,
+      maxIndexBytes: 24 * 4,
+    });
+
+    // Seed an existing slot 'a' (4 verts, 6 indices).
+    const initial = pool.upsert('a', fakeMesh(4, 6));
+    expect(initial.ok).toBe(true);
+    const statsBefore = pool.stats();
+
+    // Growing 'a' fails mid-upload: existing slot 'a' and allocator stats must remain intact,
+    // and neither remove('a') nor subsequent upserts may double-free or leak spans.
+    failWrites = true;
+    expect(() => pool.upsert('a', fakeMesh(6, 9))).toThrow('GPU device lost during writeBuffer');
+    expect(pool.stats()).toEqual(statsBefore);
+    expect(pool.get('a')?.vertexCount).toBe(4);
+
+    // Failed fresh insert 'b' must also leave zero leaked spans.
+    expect(() => pool.upsert('b', fakeMesh(4, 6))).toThrow('GPU device lost during writeBuffer');
+    expect(pool.stats()).toEqual(statsBefore);
+    expect(pool.get('b')).toBeUndefined();
+
+    // Recovery: removing 'a' must NOT throw double-free and must restore 100% free capacity.
+    failWrites = false;
+    expect(pool.remove('a')).toBe(true);
+    expect(pool.stats()).toEqual({
+      residentChunks: 0,
+      vertexBytesUsed: 0,
+      vertexBytesCapacity: 10 * DIG_VERTEX_STRIDE_BYTES,
+      indexBytesUsed: 0,
+      indexBytesCapacity: 24 * 4,
+      freeVertexSpans: 1,
+      freeIndexSpans: 1,
+    });
+    pool.destroy();
+  });
 });

@@ -133,17 +133,26 @@ function buildMaterialPalette(): Float32Array<ArrayBuffer> {
   return data;
 }
 
+function wrapTriplanar(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  const wrapped = floorMod(v, TRIPLANAR_WRAP_M);
+  return Number.isFinite(wrapped) ? wrapped : 0;
+}
+
 function cloneOrigin(origin: RingPos): ResidentMeta {
-  const tileMod = floorMod(origin.ts0 * TILE_BASE_M, TRIPLANAR_WRAP_M);
+  const tileMod =
+    Number.isInteger(origin.ts0) && TILE_BASE_M % TRIPLANAR_WRAP_M === 0
+      ? 0
+      : wrapTriplanar(origin.ts0 * TILE_BASE_M);
   return {
     key: '',
     ts0: origin.ts0,
     s: origin.s,
     u: origin.u,
     h: origin.h,
-    modS: floorMod(tileMod + origin.s, TRIPLANAR_WRAP_M),
-    modU: floorMod(origin.u, TRIPLANAR_WRAP_M),
-    modH: floorMod(origin.h, TRIPLANAR_WRAP_M),
+    modS: wrapTriplanar(tileMod + origin.s),
+    modU: wrapTriplanar(origin.u),
+    modH: wrapTriplanar(origin.h),
   };
 }
 
@@ -335,6 +344,9 @@ export class DiggingPass implements FrameHookPass {
     this.#debugGreaterPipeline = null;
     this.#debugEqualPipeline = null;
     this.#prepassPipeline = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthWriteAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthEqualAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
   }
 
@@ -540,15 +552,20 @@ export class DiggingPass implements FrameHookPass {
       }
 
       let mesh: DigChunkMesh;
-      if (entry.kind === 'density') {
-        const t0 = performance.now();
-        mesh = meshDensityChunk(entry.chunk, this.#scratch);
-        this.#remeshHist.add(performance.now() - t0);
-      } else {
-        mesh = entry.mesh;
+      let res: ReturnType<DigAtlasPool['upsert']>;
+      try {
+        if (entry.kind === 'density') {
+          const t0 = performance.now();
+          mesh = meshDensityChunk(entry.chunk, this.#scratch);
+          this.#remeshHist.add(performance.now() - t0);
+        } else {
+          mesh = entry.mesh;
+        }
+        res = pool.upsert(key, mesh);
+      } catch {
+        this.#droppedCapacity += 1;
+        continue;
       }
-
-      const res = pool.upsert(key, mesh);
       if (!res.ok) {
         this.#droppedCapacity += 1;
         continue;
@@ -633,7 +650,8 @@ export class DiggingPass implements FrameHookPass {
       invNormY = Math.hypot(f, 1) * 1.02;
     }
 
-    const safeR = Math.max(1000, ctx.ring.radiusM);
+    const safeR =
+      Number.isFinite(ctx.ring.radiusM) && ctx.ring.radiusM > 1000 ? ctx.ring.radiusM : 1000;
     let instanceIndex = 0;
 
     for (const meta of this.#resident.values()) {
@@ -652,21 +670,30 @@ export class DiggingPass implements FrameHookPass {
 
       if (cullActive) {
         const b = slot.bounds;
-        const hs = 0.5 * (b.maxS - b.minS);
-        const hu = 0.5 * (b.maxU - b.minU);
-        const hh = 0.5 * (b.maxH - b.minH);
-        if (hs >= 0 && hu >= 0 && hh >= 0) {
-          const cs = ds + 0.5 * (b.minS + b.maxS);
-          const cu = du + 0.5 * (b.minU + b.maxU);
-          const ch = dh + 0.5 * (b.minH + b.maxH);
-          const curvPad = Math.min(16, (cs * cs) / (2 * safeR));
-          const r = Math.hypot(hs, hu, hh) + curvPad + 1.0;
-          const z = cs * fx + cu * fy + ch * fz;
-          if (z + r < NEAR_M) continue;
-          const x = cs * rx + cu * ry;
-          if (Math.abs(x) * fa - z > r * invNormX) continue;
-          const y = cs * ux + cu * uy + ch * uz;
-          if (Math.abs(y) * f - z > r * invNormY) continue;
+        if (
+          Number.isFinite(b.minS) &&
+          Number.isFinite(b.maxS) &&
+          Number.isFinite(b.minU) &&
+          Number.isFinite(b.maxU) &&
+          Number.isFinite(b.minH) &&
+          Number.isFinite(b.maxH)
+        ) {
+          const hs = 0.5 * (b.maxS - b.minS);
+          const hu = 0.5 * (b.maxU - b.minU);
+          const hh = 0.5 * (b.maxH - b.minH);
+          if (hs >= 0 && hu >= 0 && hh >= 0) {
+            const cs = ds + 0.5 * (b.minS + b.maxS);
+            const cu = du + 0.5 * (b.minU + b.maxU);
+            const ch = dh + 0.5 * (b.minH + b.maxH);
+            const curvPad = Math.min(16, (cs * cs) / (2 * safeR));
+            const r = Math.hypot(hs, hu, hh) + curvPad + 1.0;
+            const z = cs * fx + cu * fy + ch * fz;
+            if (z + r < NEAR_M) continue;
+            const x = cs * rx + cu * ry;
+            if (Math.abs(x) * fa - z > r * invNormX) continue;
+            const y = cs * ux + cu * uy + ch * uz;
+            if (Math.abs(y) * f - z > r * invNormY) continue;
+          }
         }
       }
       const o = instanceIndex * INSTANCE_FLOATS;
@@ -766,8 +793,11 @@ export class DiggingPass implements FrameHookPass {
       this.#depthWriteAttachment.view = ctx.depthView;
     }
     const pass = ctx.encoder.beginRenderPass(useEqual ? this.#litEqualDesc : this.#litWriteDesc);
-    this.#recordDraws(pass, pipeline, bg);
-    pass.end();
+    try {
+      this.#recordDraws(pass, pipeline, bg);
+    } finally {
+      pass.end();
+    }
   }
 
   destroy(): void {
