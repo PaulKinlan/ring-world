@@ -43,6 +43,9 @@ struct VertexOut {
   @location(2) @interpolate(flat) shadowGradeGrain: vec4<f32>,
   @location(3) @interpolate(flat) highlightGradeSat: vec4<f32>,
   @location(4) @interpolate(flat) invGammaFlags: vec4<f32>,
+  // xy: sceneMax coords (sceneDims - 1), z: hasLiftGain (1 when non-identity), w: valid sceneDims
+  @location(5) @interpolate(flat) sceneMaxLift: vec4<i32>,
+  @location(6) @interpolate(flat) gainMinusLift: vec4<f32>,
 };
 
 @vertex
@@ -58,7 +61,8 @@ fn vsFull(@builtin(vertex_index) vi: u32) -> VertexOut {
   let frameExp = select(1.0, rawFrameExp, rawFrameExp > 0.0);
   let frameComp = select(0.0, frame.exposure.z, params.reserved.x > 0.5);
   let baseExp = select(1.0, exposureState[0].x, params.exposureBloom.w > 0.5 && exposureState[0].x > 0.0);
-  let exposure = baseExp * params.exposureBloom.y * frameExp * exp2(params.exposureBloom.z + frameComp);
+  let expComp = clamp(params.exposureBloom.z + frameComp, -20.0, 20.0);
+  let exposure = clamp(baseExp * max(params.exposureBloom.y, 0.0) * frameExp * exp2(expComp), 0.0, 65504.0);
 
   // Gentle warm-highlight / cool-shadow split ported from demos/proof-of-look POST,
   // deepened subtly across shadow-square penumbra edges (0 < sunVis < 1, #252).
@@ -73,14 +77,39 @@ fn vsFull(@builtin(vertex_index) vi: u32) -> VertexOut {
 
   let gamma = max(params.gammaSeed.xyz, vec3<f32>(0.05));
   let hasGamma = any(abs(gamma - vec3<f32>(1.0)) > vec3<f32>(1e-4));
+  let lift = params.liftGrain.xyz;
+  let gain = max(params.gainPad.xyz, vec3<f32>(0.0));
+  let hasLiftGain = any(abs(gain - vec3<f32>(1.0)) > vec3<f32>(1e-5)) || any(abs(lift) > vec3<f32>(1e-5));
+  let sceneDims = vec2<i32>(textureDimensions(sceneTex, 0));
+  var sMax = vec2<i32>(0);
+  var validScene = 0;
+  var zOut = 0.0;
+  if (sceneDims.x > 0 && sceneDims.y > 0) {
+    sMax = sceneDims - vec2<i32>(1);
+    validScene = 1;
+    if (params.exposureBloom.w <= 0.5 && vi == 0u) {
+      // Manual exposure skips exposure's compute pass, which otherwise lets Metal 3 TBDR start
+      // vsFull (and its beginRenderPass timestamp) inside earlier passes (#5060). One vertex
+      // texel read keeps vsFull ordered cleanly after sceneTex (and bloomTex) with zero autoExposure cost.
+      zOut += textureLoad(sceneTex, vec2<i32>(0), 0).a * 0.0;
+      if (bloomMix > 0.0) {
+        let bDims = vec2<i32>(textureDimensions(bloomTex, 0));
+        if (bDims.x > 0 && bDims.y > 0) {
+          zOut += textureLoad(bloomTex, vec2<i32>(0), 0).a * 0.0;
+        }
+      }
+    }
+  }
 
   var out: VertexOut;
-  out.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+  out.pos = vec4<f32>(p * 2.0 - 1.0, zOut, 1.0);
   out.uv = vec2<f32>(p.x, 1.0 - p.y);
   out.expWbBloom = vec4<f32>(exposure * params.whiteBalanceVignette.xyz, bloomMix);
   out.shadowGradeGrain = vec4<f32>(shadowGrade, grainAmp);
   out.highlightGradeSat = vec4<f32>(highlightGrade, params.highlightTintSat.w);
   out.invGammaFlags = vec4<f32>(vec3<f32>(1.0) / gamma, select(0.0, 1.0, hasGamma));
+  out.sceneMaxLift = vec4<i32>(sMax, select(0, 1, hasLiftGain), validScene);
+  out.gainMinusLift = vec4<f32>(gain - lift, 0.0);
   return out;
 }
 
@@ -118,11 +147,12 @@ fn linearToSrgb(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
-  var hdrRaw: vec3<f32>;
+  var hdrRaw = vec3<f32>(0.0);
   if (params.reserved.z > 0.5) {
-    let sceneMax = max(vec2<i32>(textureDimensions(sceneTex, 0)) - vec2<i32>(1), vec2<i32>(0));
-    let loadCoord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), sceneMax);
-    hdrRaw = textureLoad(sceneTex, loadCoord, 0).rgb;
+    if (in.sceneMaxLift.w > 0) {
+      let loadCoord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), in.sceneMaxLift.xy);
+      hdrRaw = textureLoad(sceneTex, loadCoord, 0).rgb;
+    }
   } else {
     hdrRaw = textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb;
   }
@@ -134,7 +164,7 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
     c = mix(hdr, bloom, bloomMix);
   }
 
-  c = max(c * in.expWbBloom.xyz, vec3<f32>(0.0));
+  c = c * in.expWbBloom.xyz;
 
   let lumaIn = dot(c, LUMA_WEIGHTS);
   let splitT = smoothstep(0.05, 0.6, lumaIn);
@@ -143,10 +173,10 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   // Filmic tone map (shadow/highlight grades already include params.shadowTintPreScale.w from vsFull).
   c = acesFitted(c);
 
-  // Display-linear lift / gamma / gain grade (exact identity at lift=0, gamma=1, gain=1).
-  let lift = params.liftGrain.xyz;
-  let gain = max(params.gainPad.xyz, vec3<f32>(0.0));
-  c = clamp(c * gain + lift * (vec3<f32>(1.0) - c), vec3<f32>(0.0), vec3<f32>(1.0));
+  // Display-linear lift / gamma / gain grade (identity bypass when lift=0 and gain=1).
+  if (in.sceneMaxLift.z > 0) {
+    c = clamp(fma(c, in.gainMinusLift.xyz, params.liftGrain.xyz), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
   if (in.invGammaFlags.w > 0.5) {
     c = select(
       vec3<f32>(0.0),

@@ -38,7 +38,10 @@ export interface CraftAuxState {
   hopCooldownS: number;
 }
 
+const MAX_I32 = 0x7fffffff;
+
 let cachedExports: CraftWasmExports | null = null;
+let cachedBuffer: ArrayBufferLike | null = null;
 let cachedF64: Float64Array | null = null;
 let wasmUnavailable = false;
 let forceFallback = false;
@@ -52,8 +55,17 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 
 function getKernel(): { exp: CraftWasmExports; f64: Float64Array } | null {
   if (forceFallback || wasmUnavailable) return null;
-  if (cachedExports !== null && cachedF64 !== null) {
-    return { exp: cachedExports, f64: cachedF64 };
+  if (cachedExports !== null) {
+    try {
+      const buf = cachedExports.mem.buffer;
+      if (cachedF64 === null || cachedBuffer !== buf) {
+        cachedBuffer = buf;
+        cachedF64 = new Float64Array(buf);
+      }
+      return { exp: cachedExports, f64: cachedF64 };
+    } catch {
+      return null;
+    }
   }
   try {
     const bytes = decodeBase64(CRAFT_KERNEL_WASM_B64);
@@ -65,7 +77,8 @@ function getKernel(): { exp: CraftWasmExports; f64: Float64Array } | null {
       return null;
     }
     cachedExports = exp;
-    cachedF64 = new Float64Array(exp.mem.buffer);
+    cachedBuffer = exp.mem.buffer;
+    cachedF64 = new Float64Array(cachedBuffer);
     return { exp, f64: cachedF64 };
   } catch {
     wasmUnavailable = true;
@@ -91,6 +104,7 @@ export function setCraftWasmFallbackForTests(disabled: boolean): void {
 /** Test-only helper to reset compiled module caches. */
 export function resetCraftWasmForTests(): void {
   cachedExports = null;
+  cachedBuffer = null;
   cachedF64 = null;
   wasmUnavailable = false;
   forceFallback = false;
@@ -115,17 +129,40 @@ export function runCraftStepWasm(
   ticks: number,
   tuning: Readonly<Record<Exclude<CraftTier, 'none'>, CraftTierParams>> = DEFAULT_CRAFT_TUNING,
 ): boolean {
+  if (
+    !state ||
+    typeof state !== 'object' ||
+    !state.pos ||
+    typeof state.pos !== 'object' ||
+    !aux ||
+    typeof aux !== 'object' ||
+    !ring ||
+    typeof ring !== 'object' ||
+    !controls ||
+    typeof controls !== 'object' ||
+    !Number.isFinite(dtS) ||
+    !(dtS > 0) ||
+    !Number.isInteger(ticks) ||
+    ticks < 1 ||
+    ticks > MAX_I32
+  ) {
+    return false;
+  }
   if (state.tier !== 'flycycle' && state.tier !== 'ship') return false;
+  const cfg = tuning && typeof tuning === 'object' ? tuning : DEFAULT_CRAFT_TUNING;
+  const params = cfg[state.tier];
+  if (!params) return false;
   const k = getKernel();
   if (k === null) return false;
 
   const { exp, f64 } = k;
   const isFlycycle = state.tier === 'flycycle';
-  const params = tuning[state.tier];
 
   const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : MIN_AXIS_CLEARANCE_M;
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 64;
+  const tilesPerRing = C / TILE_BASE_M;
+  if (!Number.isFinite(tilesPerRing) || !(tilesPerRing > 0)) return false;
   const W = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
   const maxU = W > 2 * RIM_MARGIN_M ? W * 0.5 - RIM_MARGIN_M : 0;
   const maxH = Math.max(0, R - MIN_AXIS_CLEARANCE_M);
@@ -204,7 +241,7 @@ export function runCraftStepWasm(
   // Pack ring & tier constants (0..35)
   f64[0] = R;
   f64[1] = C;
-  f64[2] = C / TILE_BASE_M;
+  f64[2] = tilesPerRing;
   f64[3] = omega;
   f64[4] = gMps2;
   f64[5] = maxU;
@@ -275,7 +312,11 @@ export function runCraftStepWasm(
   f64[69] = aux.prevAscend ? 1 : 0;
   f64[70] = aux.hopCooldownS;
 
-  exp.stepCraftTicks(ticks | 0);
+  try {
+    exp.stepCraftTicks(ticks | 0);
+  } catch {
+    return false;
+  }
 
   state.mounted = true;
   state.overWater = false;

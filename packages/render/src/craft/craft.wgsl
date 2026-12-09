@@ -191,6 +191,9 @@ fn evalEnergyBar(
   accentRgb: vec3<f32>,
   aa: f32,
 ) -> vec4<f32> {
+  if (ax >= halfSpan + aa || abs(dy) >= halfThick + aa * 0.7) {
+    return vec4<f32>(0.0);
+  }
   let outerX = 1.0 - smoothstep(halfSpan - aa, halfSpan + aa, ax);
   let outerY = 1.0 - smoothstep(halfThick - aa * 0.7, halfThick + aa * 0.7, abs(dy));
   let housing = outerX * outerY;
@@ -350,10 +353,12 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
       let bar = evalEnergyBar(ax, gaugeDy, 0.088, 0.0046, energy, boost, craft.accent.rgb, aa);
       metalLit = mix(metalLit, bar.rgb, bar.a);
 
-      let centerPip =
-        (1.0 - smoothstep(0.0016, 0.0032, ax)) *
-        (1.0 - smoothstep(0.0045, 0.0075, abs(ry - (cowlHeight - 0.0095))));
-      metalLit = mix(metalLit, craft.accent.rgb * 0.95 + vec3<f32>(0.2), centerPip * 0.72);
+      if (ax < 0.0032) {
+        let centerPip =
+          (1.0 - smoothstep(0.0016, 0.0032, ax)) *
+          (1.0 - smoothstep(0.0045, 0.0075, abs(ry - (cowlHeight - 0.0095))));
+        metalLit = mix(metalLit, craft.accent.rgb * 0.95 + vec3<f32>(0.2), centerPip * 0.72);
+      }
 
       // Subtle skim-mist / ground-wash bounce tint on lower cowl flanks.
       let skimBounce = clamp(
@@ -561,11 +566,13 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
         let bar = evalEnergyBar(ax, ry - (noseH - 0.020), 0.112, 0.0044, energy, boost, barAccent, aa);
         hullLit = mix(hullLit, bar.rgb, bar.a * noseMask);
 
-        let attPip =
-          noseMask *
-          (1.0 - smoothstep(0.0018, 0.0034, ax)) *
-          (1.0 - smoothstep(0.0042, 0.0070, abs(ry - (noseH - 0.009))));
-        hullLit = mix(hullLit, barAccent * 0.9 + vec3<f32>(0.22), attPip * 0.75);
+        if (ax < 0.0034) {
+          let attPip =
+            noseMask *
+            (1.0 - smoothstep(0.0018, 0.0034, ax)) *
+            (1.0 - smoothstep(0.0042, 0.0070, abs(ry - (noseH - 0.009))));
+          hullLit = mix(hullLit, barAccent * 0.9 + vec3<f32>(0.22), attPip * 0.75);
+        }
       }
 
       // Composite crisp opaque cockpit frame IN FRONT OF exterior Mach/orbital/pulse/wash layers.

@@ -3,7 +3,12 @@ import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
-import { WEB_FLAG_HUB_CONTROLS, WEB_FLAG_HUB_ENTRIES, WEB_FLAG_HUB_PRESETS } from './presets.ts';
+import {
+  buildWebEntries,
+  WEB_FLAG_HUB_CONTROLS,
+  WEB_FLAG_HUB_ENTRIES,
+  WEB_FLAG_HUB_PRESETS,
+} from './presets.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
   FLAG_HUB_EVENT,
@@ -181,7 +186,8 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
       visible: open,
       activeFlags,
       availableFlags,
-      entries: safeOpts.entries ?? WEB_FLAG_HUB_ENTRIES,
+      entries:
+        safeOpts.entries ?? (catalog.length > 0 ? buildWebEntries(catalog) : WEB_FLAG_HUB_ENTRIES),
       presets: safeOpts.presets ?? WEB_FLAG_HUB_PRESETS,
       controls: safeOpts.controls ?? WEB_FLAG_HUB_CONTROLS,
       urlPreview,

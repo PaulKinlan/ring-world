@@ -142,8 +142,10 @@ function syncLayout(
     layout.crossStride <= 0 ||
     !Number.isFinite(circ) ||
     circ <= 0 ||
+    circ > 1e150 ||
     !Number.isFinite(halfW) ||
     halfW < 0 ||
+    halfW > 1e150 ||
     !Number.isFinite(layout.cellSpanS) ||
     layout.cellSpanS <= 0 ||
     !Number.isFinite(layout.brokenRate) ||

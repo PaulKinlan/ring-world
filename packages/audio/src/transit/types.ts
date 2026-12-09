@@ -97,25 +97,27 @@ export function emptyTransitAudioParams(): TransitAudioParams {
 }
 
 export function sanitizeTransitAudioParams(
-  src: Readonly<Partial<TransitAudioParams>>,
+  src: Readonly<Partial<TransitAudioParams>> | null | undefined,
   out: TransitAudioParams = emptyTransitAudioParams(),
 ): TransitAudioParams {
-  out.active = Boolean(src.active);
-  out.riding = Boolean(src.riding);
-  out.speedNormalized = clamp01(src.speedNormalized ?? 0);
-  out.viaductExposure = clamp01(src.viaductExposure ?? 0);
-  out.tunnelMix = clamp01(src.tunnelMix ?? 0);
-  out.rimExpress = clamp01(src.rimExpress ?? 0);
-  out.directionPan = clampFinite(src.directionPan, -1, 1, 0);
-  out.airDensity = clampFinite(src.airDensity, 0, 1.5, 1);
-  out.mono = Boolean(src.mono);
+  const s = src && typeof src === 'object' ? src : DEFAULT_TRANSIT_AUDIO_PARAMS;
+  out.active = Boolean(s.active);
+  out.riding = Boolean(s.riding);
+  out.speedNormalized = clamp01(s.speedNormalized ?? 0);
+  out.viaductExposure = clamp01(s.viaductExposure ?? 0);
+  out.tunnelMix = clamp01(s.tunnelMix ?? 0);
+  out.rimExpress = clamp01(s.rimExpress ?? 0);
+  out.directionPan = clampFinite(s.directionPan, -1, 1, 0);
+  out.airDensity = clampFinite(s.airDensity, 0, 1.5, 1);
+  out.mono = Boolean(s.mono);
   return out;
 }
 
 export function mergeTransitAudioParams(
   target: TransitAudioParams,
-  patch: Readonly<Partial<TransitAudioParams>>,
+  patch: Readonly<Partial<TransitAudioParams>> | null | undefined,
 ): void {
+  if (!patch || typeof patch !== 'object') return;
   if (patch.active !== undefined) target.active = Boolean(patch.active);
   if (patch.riding !== undefined) target.riding = Boolean(patch.riding);
   if (patch.speedNormalized !== undefined) target.speedNormalized = clamp01(patch.speedNormalized);

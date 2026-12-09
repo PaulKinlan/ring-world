@@ -53,6 +53,7 @@ import {
   type ModelMaterialParams,
   writeModelMaterialUniforms,
 } from './material/index.ts';
+import { modelMaterialRolesWord } from './material/names.ts';
 import {
   MODEL_AMBIENT_GROUP,
   MODEL_CASTER_WGSL,
@@ -76,6 +77,8 @@ export const MODELS_PASS_ORDER = PASS_ORDER.trees + 10;
 
 /** Most model indices the pass draws (indices at or above it are skipped). */
 export const MAX_MODELS = 256;
+/** Largest tint seed fraction kept when a model index rides in the seed's integer part. */
+const ROLE_SEED_MAX = 1 - 2 ** -14;
 /** Most instances `setInstances` takes; more are ignored. Each may be drawn twice. */
 export const MAX_MODEL_INSTANCES = 16384;
 
@@ -193,6 +196,15 @@ export class ModelPass implements FrameHookPass {
   readonly #materialData = new Float32Array(MODEL_MATERIAL_UNIFORM_FLOATS);
   #instanceBuffer: GPUBuffer | null = null;
   #entryCapacity = 0;
+  /**
+   * Material role words (material/names.ts), one u32 per slot: slot 0 is the identity (0),
+   * slot m + 1 is model m's. Instances of a model with a non-identity word carry m + 1 in the
+   * integer part of their tint seed on the GPU (see #tagRoles); everything else reads slot 0.
+   */
+  readonly #roles = new Uint32Array(MAX_MODELS + 1);
+  #rolesAny = false;
+  #rolesDirty = true;
+  #rolesBuffer: GPUBuffer | null = null;
 
   #pPrepass: GPURenderPipeline | null = null;
   #pPrepassFade: GPURenderPipeline | null = null;
@@ -301,7 +313,27 @@ export class ModelPass implements FrameHookPass {
   setManifest(manifest: ModelManifest | null, opts?: ModelManifestOptions): void {
     this.#manifest = manifest;
     this.#manifestOpts = opts ?? null;
+    this.setModelMaterials(manifest ? manifest.models : null);
     this.#rebuildStore();
+  }
+
+  /**
+   * Each model's material names by model index (`ModelEntry.materials`; local id i is
+   * `materials[i]`), mapped to looks by material/names.ts. `setManifest` calls this; callers
+   * of `setModelSource` call it themselves. Null, or a model left out, keeps the base order.
+   */
+  setModelMaterials(models: readonly { readonly materials: readonly string[] }[] | null): void {
+    this.#roles.fill(0);
+    let any = false;
+    const n = models ? Math.min(models.length, MAX_MODELS) : 0;
+    for (let m = 0; m < n; m++) {
+      const word = modelMaterialRolesWord(models?.[m]?.materials ?? []);
+      this.#roles[m + 1] = word;
+      if (word !== 0) any = true;
+    }
+    this.#rolesAny = any;
+    this.#rolesDirty = true;
+    this.#preparedFor = null;
   }
 
   /** Where models come from. Clears the cached model sizes; uploaded meshes stay. */
@@ -351,6 +383,7 @@ export class ModelPass implements FrameHookPass {
     let shadows: ShadowResources | null = null;
     let ambient: AmbientResources | null = null;
     let materialBuffer: GPUBuffer | null = null;
+    let rolesBuffer: GPUBuffer | null = null;
     try {
       shadows = ShadowResources.acquire(device);
       ambient = AmbientResources.acquire(device);
@@ -365,6 +398,11 @@ export class ModelPass implements FrameHookPass {
           },
           {
             binding: 1,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+          {
+            binding: 2,
             visibility: GPUShaderStage.VERTEX,
             buffer: { type: 'read-only-storage' },
           },
@@ -478,6 +516,11 @@ export class ModelPass implements FrameHookPass {
         ambient.release();
         return;
       }
+      rolesBuffer = device.createBuffer({
+        label: 'models.roles',
+        size: this.#roles.byteLength,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
       materialBuffer = device.createBuffer({
         label: 'models.material',
         size: MODEL_MATERIAL_UNIFORM_BYTES,
@@ -491,6 +534,8 @@ export class ModelPass implements FrameHookPass {
       this.#shadows = shadows;
       this.#ambient = ambient;
       this.#groupLayout = groupLayout;
+      this.#rolesBuffer = rolesBuffer;
+      this.#rolesDirty = true;
       this.#materialBuffer = materialBuffer;
       this.#materialBindGroup = materialBindGroup;
       this.#pPrepass = pPrepass;
@@ -505,6 +550,7 @@ export class ModelPass implements FrameHookPass {
       this.#unregisterCaster = registerShadowCaster(device, this.#caster);
     } catch (err) {
       if (this.#materialBuffer !== materialBuffer) materialBuffer?.destroy();
+      if (this.#rolesBuffer !== rolesBuffer) rolesBuffer?.destroy();
       if (this.#shadows !== shadows) shadows?.release();
       if (this.#ambient !== ambient) ambient?.release();
       if (this.#initGen === gen) this.destroy();
@@ -689,6 +735,8 @@ export class ModelPass implements FrameHookPass {
     this.#bindGroup = null;
     this.#bindGroupUniforms = null;
     this.#groupLayout = null;
+    this.#rolesBuffer?.destroy();
+    this.#rolesBuffer = null;
     this.#materialBuffer?.destroy();
     this.#materialBuffer = null;
     this.#materialBindGroup = null;
@@ -934,6 +982,7 @@ export class ModelPass implements FrameHookPass {
 
     this.#ensureEntryCapacity(device, total, frameUniforms);
     const visibleEntries = wasm.pass2Pack(n);
+    this.#tagRoles(device, wasm.staging, maxModel);
     this.#entries = total;
     this.#visibleEntries = visibleEntries;
     device.queue.writeBuffer(
@@ -1077,6 +1126,7 @@ export class ModelPass implements FrameHookPass {
         visibleEntries++;
       }
     }
+    this.#tagRoles(device, out, maxModel);
     this.#entries = total;
     this.#visibleEntries = visibleEntries;
     device.queue.writeBuffer(
@@ -1120,6 +1170,33 @@ export class ModelPass implements FrameHookPass {
     out[at + 7] = range[1] as number;
   }
 
+  /**
+   * Uploads the role words when they changed, and puts m + 1 into the integer part of the
+   * tint seed (slot 6) of every packed copy of a model m whose word is not the identity. The
+   * shader splits it back (model.wgsl.ts). Models in the base order cost nothing here.
+   */
+  #tagRoles(device: GPUDevice, out: Float32Array, maxModel: number): void {
+    if (this.#rolesDirty && this.#rolesBuffer) {
+      device.queue.writeBuffer(this.#rolesBuffer, 0, this.#roles);
+      this.#rolesDirty = false;
+    }
+    if (!this.#rolesAny) return;
+    const start = this.#bucketStart;
+    const last = Math.min(maxModel, MAX_MODELS - 1);
+    for (let m = 0; m <= last; m++) {
+      if (this.#roles[m + 1] === 0) continue;
+      const from = start[m * BUCKETS_PER_MODEL] as number;
+      const to = start[(m + 1) * BUCKETS_PER_MODEL] as number;
+      for (let e = from; e < to; e++) {
+        const at = e * MODEL_INSTANCE_STRIDE + 6;
+        const seed = out[at] as number;
+        const f = seed - Math.floor(seed);
+        // Below 1 even after rounding to f32 at m + 1 = 256 (spacing 2^-15).
+        out[at] = m + 1 + Math.min(f, ROLE_SEED_MAX);
+      }
+    }
+  }
+
   #ensureEntryCapacity(device: GPUDevice, entries: number, frameUniforms: GPUBuffer): void {
     if (entries > this.#entryCapacity || !this.#instanceBuffer) {
       let cap = Math.max(MIN_ENTRY_CAPACITY, this.#entryCapacity);
@@ -1141,6 +1218,7 @@ export class ModelPass implements FrameHookPass {
         entries: [
           { binding: 0, resource: { buffer: frameUniforms } },
           { binding: 1, resource: { buffer: this.#instanceBuffer as GPUBuffer } },
+          { binding: 2, resource: { buffer: this.#rolesBuffer as GPUBuffer } },
         ],
       });
       this.#bindGroupUniforms = frameUniforms;

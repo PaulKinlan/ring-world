@@ -765,4 +765,43 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
       expect(Number.isFinite(st.velH)).toBe(true);
     }
   });
+
+  it('guards nullish world/tier and throwing ground/water providers across craft state & system helpers', () => {
+    expect(getCraftState(null as unknown as Parameters<typeof getCraftState>[0])).toBeNull();
+    expect(isCraftMounted(null as unknown as Parameters<typeof isCraftMounted>[0])).toBe(false);
+    expect(
+      isCraftControllingView(null as unknown as Parameters<typeof isCraftControllingView>[0]),
+    ).toBe(false);
+    expect(() =>
+      mountCraft(null as unknown as Parameters<typeof mountCraft>[0], 'flycycle'),
+    ).not.toThrow();
+    expect(() =>
+      dismountCraft(null as unknown as Parameters<typeof dismountCraft>[0]),
+    ).not.toThrow();
+    expect(() =>
+      setCraftTier(null as unknown as Parameters<typeof setCraftTier>[0], 'ship'),
+    ).not.toThrow();
+    expect(() =>
+      craftSystem.tick(null as unknown as Parameters<typeof craftSystem.tick>[0], 1 / 60),
+    ).not.toThrow();
+
+    const w = createWorld([CRAFT_FLAG]);
+    const spec = ringSpecFromName('craft-sys-guards', presets.small).spec;
+    setRing(w, spec, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+    setCraftGround(w, {
+      heightAt: () => {
+        throw new Error('height boom');
+      },
+      sweepCapsule: () => {
+        throw new Error('sweep boom');
+      },
+    });
+    expect(() =>
+      mountCraft(w, 'invalid' as unknown as Parameters<typeof mountCraft>[1]),
+    ).not.toThrow();
+    expect(isCraftMounted(w)).toBe(false);
+    mountCraft(w, 'flycycle');
+    expect(() => craftSystem.tick(w, 1 / 60)).not.toThrow();
+    expect(isCraftMounted(w)).toBe(true);
+  });
 });

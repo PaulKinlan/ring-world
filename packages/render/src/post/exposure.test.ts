@@ -9,6 +9,7 @@ import {
   DEFAULT_EXPOSURE_CONFIG,
   DEFAULT_MIN_EXPOSURE_LOG2,
   EXPOSURE_HISTOGRAM_WGSL,
+  EXPOSURE_REDUCE_WGSL,
   exposureRangeForRing,
   HISTOGRAM_BINS,
   histogramStrideForQuality,
@@ -334,5 +335,27 @@ describe('exposure adaptation speed (1 s up / 3 s down)', () => {
     expect(EXPOSURE_HISTOGRAM_WGSL).toContain(
       'let height = min(u32(max(params.sampling.y, 0.0)), texDims.y);',
     );
+  });
+
+  it('orders exposure clamp bounds in EXPOSURE_REDUCE_WGSL and guards nullish/prototype inputs', () => {
+    expect(EXPOSURE_REDUCE_WGSL).toContain('let loExp = min(params.limits.y, params.limits.z);');
+    expect(EXPOSURE_REDUCE_WGSL).toContain('let hiExp = max(params.limits.y, params.limits.z);');
+    expect(EXPOSURE_REDUCE_WGSL).not.toContain(', params.limits.y, params.limits.z)');
+
+    const nullRange = exposureRangeForRing(null as unknown as RingSpec);
+    expect(Number.isFinite(nullRange.minLog2Lum)).toBe(true);
+    expect(nullRange.maxExposure).toBeGreaterThanOrEqual(nullRange.minExposure);
+
+    expect(histogramStrideForQuality('toString' as never, 1920, 1080)).toBe(32);
+    expect(isInsideStarDisc(null as never, [0, 0, 1], 1, 0.05)).toBe(false);
+    expect(isInsideStarDisc([0, 0, 1], null as never, 1, 0.05)).toBe(false);
+
+    const emptyHist = buildLuminanceHistogram([null as never, { luminance: 1.0 }], nullRange);
+    expect(emptyHist.reduce((a, b) => a + b, 0)).toBe(1);
+    expect(buildLuminanceHistogram(null as never, nullRange).every((v) => v === 0)).toBe(true);
+
+    const fallbackTarget = computeHistogramTarget(null as never, null as never);
+    expect(Number.isFinite(fallbackTarget.targetExposure)).toBe(true);
+    expect(fallbackTarget.totalCount).toBe(0);
   });
 });

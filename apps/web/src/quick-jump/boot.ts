@@ -8,6 +8,8 @@ import { type RingContext, ringContext } from '@arcward/worldgen';
 import type { App, LiveViewPose } from '../app.ts';
 import {
   formatQuickJumpBadge,
+  isFiniteRingPos,
+  isValidRingDimensions,
   planQuickJumpLanding,
   pointerRayDir,
   type QuickJumpLanding,
@@ -45,20 +47,39 @@ export interface AttachQuickJumpOptions {
   fadeMs?: number;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
+function isEditableTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    type?: string;
+    getAttribute?: (name: string) => string | null;
+  };
   if (el.isContentEditable) return true;
+  const ce = el.getAttribute?.('contenteditable')?.toLowerCase();
+  if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+  const role = el.getAttribute?.('role')?.toLowerCase();
+  if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
   const tag = el.tagName?.toUpperCase();
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
     const type = el.type?.toLowerCase();
-    return type !== 'button' && type !== 'checkbox' && type !== 'radio' && type !== 'range';
+    return (
+      type !== 'button' &&
+      type !== 'submit' &&
+      type !== 'reset' &&
+      type !== 'checkbox' &&
+      type !== 'radio' &&
+      type !== 'range' &&
+      type !== 'file' &&
+      type !== 'color' &&
+      type !== 'image'
+    );
   }
   return false;
 }
 
-function isInteractiveKeyTarget(target: EventTarget | null): boolean {
+function isInteractiveKeyTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== 'object') return false;
   const el = target as {
     tagName?: string;
@@ -76,7 +97,7 @@ function isInteractiveKeyTarget(target: EventTarget | null): boolean {
   ) {
     return true;
   }
-  const role = el.getAttribute?.('role');
+  const role = el.getAttribute?.('role')?.toLowerCase();
   if (
     role === 'button' ||
     role === 'link' ||
@@ -92,32 +113,99 @@ function isInteractiveKeyTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function hasOpenModalDialog(): boolean {
+type DocShellSnapshot = {
+  readonly activeElement?: Element | null;
+  readonly defaultView?: Window | null;
+  readonly documentElement?: { readonly classList?: { contains(token: string): boolean } } | null;
+  readonly querySelector?: (selector: string) => Element | null;
+};
+
+function getDocSnapshot(doc?: DocShellSnapshot): DocShellSnapshot | undefined {
+  return doc ?? (typeof document !== 'undefined' ? document : undefined);
+}
+
+function hasOpenModalDialog(doc?: DocShellSnapshot): boolean {
+  const d = getDocSnapshot(doc);
+  if (!d || typeof d.querySelector !== 'function') return false;
   return (
-    typeof document !== 'undefined' &&
-    typeof document.querySelector === 'function' &&
-    document.querySelector('dialog[open]') !== null
+    d.querySelector('dialog[open]') !== null ||
+    d.querySelector('[aria-modal="true"]:not([hidden])') !== null
   );
 }
 
-function isCleanViewActive(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    (Boolean(document.documentElement?.classList?.contains('aw-clean')) ||
-      (typeof document.querySelector === 'function' &&
-        document.querySelector('.aw-ui.aw-clean') !== null))
-  );
+function isCleanViewActive(doc?: DocShellSnapshot): boolean {
+  const d = getDocSnapshot(doc);
+  if (!d) return false;
+  if (d.documentElement?.classList?.contains('aw-clean')) return true;
+  return typeof d.querySelector === 'function' && d.querySelector('.aw-ui.aw-clean') !== null;
 }
 
 function prefersReducedMotion(): boolean {
   const win =
     (typeof document !== 'undefined' ? document.defaultView : null) ??
     (typeof window !== 'undefined' ? window : undefined);
-  return (
-    typeof win !== 'undefined' &&
-    typeof win.matchMedia === 'function' &&
-    win.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
+  if (typeof win?.matchMedia !== 'function') return false;
+  try {
+    return Boolean(win.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+  } catch {
+    return false;
+  }
+}
+
+export type QuickJumpKeyAction = 'ignore' | 'toggle' | 'cancel' | 'confirm';
+
+/**
+ * Classifies a `keydown` event for `?flags=quick-jump`, enforcing IME composition,
+ * Shadow DOM `composedPath()` editable targets, open modal, and Clean View safety.
+ */
+export function resolveQuickJumpKeyAction(
+  ev: Pick<
+    KeyboardEvent,
+    | 'key'
+    | 'code'
+    | 'defaultPrevented'
+    | 'repeat'
+    | 'ctrlKey'
+    | 'metaKey'
+    | 'altKey'
+    | 'shiftKey'
+    | 'target'
+  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  active: boolean,
+  doc?: DocShellSnapshot,
+): QuickJumpKeyAction {
+  if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) {
+    return 'ignore';
+  }
+  const d = getDocSnapshot(doc);
+  const composedTarget = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : undefined;
+  if (
+    isEditableTarget(ev.target) ||
+    isEditableTarget(composedTarget) ||
+    isEditableTarget(d?.activeElement ?? null)
+  ) {
+    return 'ignore';
+  }
+  if (!ev.shiftKey && (ev.code === 'KeyT' || ev.key === 't' || ev.key === 'T')) {
+    if (!active && (hasOpenModalDialog(d) || isCleanViewActive(d))) return 'ignore';
+    return 'toggle';
+  }
+  if (!active) return 'ignore';
+  if (ev.code === 'Escape' || ev.key === 'Escape') {
+    return hasOpenModalDialog(d) ? 'ignore' : 'cancel';
+  }
+  if (ev.code === 'Enter' || ev.code === 'Space') {
+    if (
+      hasOpenModalDialog(d) ||
+      isCleanViewActive(d) ||
+      isInteractiveKeyTarget(ev.target) ||
+      isInteractiveKeyTarget(composedTarget)
+    ) {
+      return 'ignore';
+    }
+    return 'confirm';
+  }
+  return 'ignore';
 }
 
 /** Clamps a floating readout badge inside `[margin, viewSize - margin]`. */
@@ -231,15 +319,26 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     if (!force && now - lastEvalAt < hoverThrottleMs) return lastTarget;
     lastEvalAt = now;
 
+    const { width, height } = viewportSize();
+    const safeX = Number.isFinite(clientX) ? Math.min(width, Math.max(0, clientX)) : width * 0.5;
+    const safeY = Number.isFinite(clientY) ? Math.min(height, Math.max(0, clientY)) : height * 0.5;
+
     const spec = app.spec;
     const view = spec ? readPose(spec) : null;
-    const ctx = spec && view ? getContext(spec) : null;
-    if (!spec || !view || !ctx) {
+    const ctx = spec && view && isValidRingDimensions(spec) ? getContext(spec) : null;
+    if (
+      !spec ||
+      !view ||
+      !ctx ||
+      !isFiniteRingPos(view.pos) ||
+      !Array.isArray(view.look) ||
+      !Number.isFinite(view.look[0]) ||
+      !Number.isFinite(view.look[1])
+    ) {
       lastTarget = { kind: 'sky' };
     } else {
-      const { width, height } = viewportSize();
-      const ndcX = (clientX / width) * 2 - 1;
-      const ndcY = 1 - (clientY / height) * 2;
+      const ndcX = (safeX / width) * 2 - 1;
+      const ndcY = 1 - (safeY / height) * 2;
       const dir = pointerRayDir(view.look[0], view.look[1], fovRad, ndcX, ndcY, width / height);
       lastTarget = resolveTargetFn(spec, ctx, view.pos, dir);
     }
@@ -251,7 +350,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     if (reticle) {
       reticle.dataset.kind = lastTarget.kind;
     }
-    positionReticle(clientX, clientY);
+    positionReticle(safeX, safeY);
     return lastTarget;
   };
 
@@ -271,7 +370,9 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   };
 
   const setActive = (next: boolean) => {
-    if (disposed || active === next) return;
+    if (disposed) return;
+    if (next && (hasOpenModalDialog() || isCleanViewActive())) return;
+    if (active === next) return;
     active = next;
     if (toggleBtn) {
       toggleBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -282,11 +383,22 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       overlay.style.display = active ? 'block' : 'none';
     }
     if (active) {
-      app.exitPointerLock();
+      try {
+        app.exitPointerLock?.();
+      } catch {
+        // Ignore unavailable pointer-lock exit in test/non-locked hosts.
+      }
       const { width, height } = viewportSize();
-      if (pointerX <= 0 && pointerY <= 0) {
+      if (
+        !Number.isFinite(pointerX) ||
+        !Number.isFinite(pointerY) ||
+        (pointerX <= 0 && pointerY <= 0)
+      ) {
         pointerX = width * 0.5;
         pointerY = height * 0.5;
+      } else {
+        pointerX = Math.min(width, Math.max(0, pointerX));
+        pointerY = Math.min(height, Math.max(0, pointerY));
       }
       lastEvalAt = -Infinity;
       evaluateAt(pointerX, pointerY, true);
@@ -294,16 +406,38 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   };
 
   const executeJumpAt = (clientX: number, clientY: number): boolean => {
+    if (disposed || hasOpenModalDialog() || isCleanViewActive()) {
+      setActive(false);
+      return false;
+    }
     const spec = app.spec;
     const sim = app.sim;
     const view = spec ? readPose(spec) : null;
-    if (!spec || !sim || !view) return false;
+    if (
+      !spec ||
+      !sim ||
+      !view ||
+      !isValidRingDimensions(spec) ||
+      !isFiniteRingPos(view.pos) ||
+      !Array.isArray(view.look) ||
+      !Number.isFinite(view.look[0])
+    ) {
+      return false;
+    }
     const target = evaluateAt(clientX, clientY, true);
     if (target.kind === 'sky') return false;
     const ctx = getContext(spec);
     if (!ctx) return false;
 
     const landing = planLandingFn(spec, ctx, target, view.look[0]);
+    if (
+      !isFiniteRingPos(landing.pos) ||
+      !Array.isArray(landing.look) ||
+      !Number.isFinite(landing.look[0]) ||
+      !Number.isFinite(landing.look[1])
+    ) {
+      return false;
+    }
     if (target.kind === 'arch') triggerArrivalVeil();
     sim.send({ v: 1, type: 'setMode', mode: landing.mode });
     sim.send({
@@ -324,36 +458,26 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (disposed || ev.defaultPrevented || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) {
-      return;
-    }
-    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    if (isEditableTarget(ev.target) || isEditableTarget(activeEl)) return;
-    if (!ev.shiftKey && (ev.code === 'KeyT' || ev.key === 't' || ev.key === 'T')) {
-      if (!active && (hasOpenModalDialog() || isCleanViewActive())) return;
-      ev.preventDefault();
-      ev.stopImmediatePropagation();
+    if (disposed) return;
+    const action = resolveQuickJumpKeyAction(ev, active);
+    if (action === 'ignore') return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    if (action === 'toggle') {
       setActive(!active);
-      return;
-    }
-    if (!active) return;
-    if (ev.code === 'Escape' || ev.key === 'Escape') {
-      if (hasOpenModalDialog()) return;
-      ev.preventDefault();
-      ev.stopImmediatePropagation();
+    } else if (action === 'cancel') {
       setActive(false);
-      return;
-    }
-    if (ev.code === 'Enter' || ev.code === 'Space') {
-      if (hasOpenModalDialog() || isInteractiveKeyTarget(ev.target)) return;
-      ev.preventDefault();
-      ev.stopImmediatePropagation();
+    } else {
       executeJumpAt(pointerX, pointerY);
     }
   };
 
   const onPointerMove = (ev: PointerEvent) => {
-    if (!active) return;
+    if (disposed || !active) return;
+    if (hasOpenModalDialog() || isCleanViewActive()) {
+      setActive(false);
+      return;
+    }
     pointerX = ev.clientX;
     pointerY = ev.clientY;
     positionReticle(pointerX, pointerY);
@@ -361,7 +485,11 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   };
 
   const onPointerDown = (ev: PointerEvent) => {
-    if (!active) return;
+    if (disposed || !active) return;
+    if (hasOpenModalDialog() || isCleanViewActive()) {
+      setActive(false);
+      return;
+    }
     ev.preventDefault();
     ev.stopPropagation();
     if (ev.button === 2) {
@@ -375,7 +503,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   };
 
   const onContextMenu = (ev: MouseEvent) => {
-    if (!active) return;
+    if (disposed || !active) return;
     ev.preventDefault();
     setActive(false);
   };
@@ -411,6 +539,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       btn.setAttribute('aria-label', 'Toggle point-and-click quick-jump targeting (shortcut T)');
       applyBtnPlacement(false);
       btn.addEventListener('click', () => {
+        if (disposed) return;
         setActive(!active);
       });
 
@@ -519,6 +648,16 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       veil = vEl;
 
       offView = app.sim?.on('view', (m) => {
+        if (
+          disposed ||
+          !m ||
+          !isFiniteRingPos(m.pos) ||
+          !Array.isArray(m.look) ||
+          !Number.isFinite(m.look[0]) ||
+          !Number.isFinite(m.look[1])
+        ) {
+          return;
+        }
         lastSimSpec = app.spec;
         lastSimView = { tick: 1, pos: m.pos, look: m.look };
       });
@@ -540,28 +679,45 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   );
 
   return () => {
+    if (disposed) return;
     disposed = true;
     active = false;
     if (fadeTimer !== null) {
       clearTimeout(fadeTimer);
       fadeTimer = null;
     }
-    offRingChange?.();
+    const stopRing = offRingChange;
+    const stopView = offView;
+    const obsRef = shellObserver;
+    const ovRef = overlay;
+    const veilRef = veil;
+    const btnRef = toggleBtn;
     offRingChange = undefined;
-    offView?.();
     offView = undefined;
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('keydown', onKeyDown, true);
-    }
-    shellObserver?.disconnect();
     shellObserver = null;
-    overlay?.remove();
-    veil?.remove();
-    toggleBtn?.remove();
     overlay = null;
     reticle = null;
     badge = null;
     veil = null;
     toggleBtn = null;
+    for (const cleanup of [
+      () => stopRing?.(),
+      () => stopView?.(),
+      () => {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('keydown', onKeyDown, true);
+        }
+      },
+      () => obsRef?.disconnect(),
+      () => ovRef?.remove(),
+      () => veilRef?.remove(),
+      () => btnRef?.remove(),
+    ]) {
+      try {
+        cleanup();
+      } catch {
+        // Ensure full teardown even if a listener/DOM element throws during cleanup.
+      }
+    }
   };
 }

@@ -72,6 +72,14 @@ describe(`snapshots (crossOriginIsolated: ${globalThis.crossOriginIsolated})`, (
       !!sab,
     );
     expect(r.received).toBe(before);
+    // Mismatched protocol versions are always rejected, even in shared mode (#2110).
+    expect(r.receive({ v: 99 as 1, type: 'snapshot', name: 'view', buffer: copy })).toBe(false);
+    expect(r.received).toBe(before);
+    // Non-buffer source throws RangeError; plain ArrayBuffer is accepted with shared === false (#2110).
+    expect(
+      () => new SnapshotReader({} as unknown as SharedArrayBuffer, { name: 'view', bytes: 64 }),
+    ).toThrow(RangeError);
+    expect(new SnapshotReader(copy, { name: 'view', bytes: 64 }).shared).toBe(false);
   });
 
   it('never shows a torn write under a writer running flat out in a worker', async () => {

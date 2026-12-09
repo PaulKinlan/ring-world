@@ -91,7 +91,7 @@ function octaveStarts(seed32: number): number {
 }
 
 export function validateOctaves(o: Octaves, start: number, end: number): void {
-  if (!o || typeof o !== 'object') {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) {
     throw new RangeError('invalid Octaves object');
   }
   const n = o.octaves;

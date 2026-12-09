@@ -61,6 +61,12 @@ fn mmLuma(c: vec3<f32>) -> f32 {
   return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// The palette role of local material id localId under a model's role word (names.ts).
+fn modelMaterialRole(localId: u32, roles: u32) -> u32 {
+  let id = min(localId, 7u);
+  return min(((roles >> (id * 4u)) & 0xfu) ^ id, 7u);
+}
+
 struct ModelSurfaceInput {
   // Model-space position in metres (+y up): stains and blotches stay put on the model.
   objPos: vec3<f32>,
@@ -71,6 +77,8 @@ struct ModelSurfaceInput {
   masks: vec4<f32>,
   // 0..1 per instance (MODEL_INSTANCE_FIELD.tintSeed).
   tintSeed: f32,
+  // This model's material map (names.ts): nibble i = role XOR i. 0 = local id is the role.
+  roles: u32,
 }
 
 struct ModelSurface {
@@ -201,7 +209,7 @@ fn modelWearState(
 }
 
 fn modelRoughness(i: ModelSurfaceInput) -> f32 {
-  let id = min(u32(round(i.masks.x * 255.0)), 7u);
+  let id = modelMaterialRole(u32(round(i.masks.x * 255.0)), i.roles);
   let ao = clamp(i.masks.y, 0.0, 1.0);
   let edge = clamp(i.masks.z, 0.0, 1.0);
   let seed = fract(i.tintSeed);
@@ -213,7 +221,7 @@ fn modelRoughness(i: ModelSurfaceInput) -> f32 {
 }
 
 fn modelSurface(i: ModelSurfaceInput) -> ModelSurface {
-  let id = min(u32(round(i.masks.x * 255.0)), 7u);
+  let id = modelMaterialRole(u32(round(i.masks.x * 255.0)), i.roles);
   let ao = clamp(i.masks.y, 0.0, 1.0);
   let edge = clamp(i.masks.z, 0.0, 1.0);
   let seed = fract(i.tintSeed);

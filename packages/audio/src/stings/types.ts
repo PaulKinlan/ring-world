@@ -90,9 +90,10 @@ export function emptyStingParams(): StingParams {
 }
 
 export function sanitizeStingParams(
-  patch: Readonly<Partial<StingParams>>,
+  patch: Readonly<Partial<StingParams>> | null | undefined,
   out: StingParams = emptyStingParams(),
 ): StingParams {
+  if (!patch || typeof patch !== 'object') return out;
   out.uiGain = clampFinite(patch.uiGain, 0, 2, out.uiGain);
   out.musicGain = clampFinite(patch.musicGain, 0, 2, out.musicGain);
   if (typeof patch.mono === 'boolean') out.mono = patch.mono;
