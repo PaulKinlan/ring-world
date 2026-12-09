@@ -75,4 +75,27 @@ describe('ui-gear types & helpers', () => {
     expect(nextUnrepairedRelayIndex(0b0011, 4)).toBe(2);
     expect(nextUnrepairedRelayIndex(0b1111, 4)).toBe(-1);
   });
+
+  it('guards array payloads, non-finite relay mask/maxSlots, and nullish formatGearPillLabel inputs', () => {
+    const fromArr = normalizeGearHudDetail([{ active: true }]);
+    expect(fromArr.active).toBe(false);
+    expect(fromArr.beacons).toEqual([]);
+
+    const withArrayBeacon = normalizeGearHudDetail({
+      active: true,
+      beacons: [[], { id: 'b-1', pos: [1, 2, 3] }],
+    });
+    expect(withArrayBeacon.beacons).toHaveLength(1);
+    expect(withArrayBeacon.beacons[0]?.pos).toBeUndefined();
+
+    expect(isLightRelayRepaired(Number.NaN, 0)).toBe(false);
+    expect(nextUnrepairedRelayIndex(0, Number.NaN)).toBe(0);
+    expect(nextUnrepairedRelayIndex(Number.NaN, 4)).toBe(0);
+
+    const nullDetail = null as unknown as ReturnType<typeof normalizeGearHudDetail>;
+    expect(formatGearPillLabel(nullDetail)).toBe('Gear');
+    expect(formatGearPillLabel({ ...fromArr, beacons: null as unknown as [] })).toBe(
+      'Gear · Jacket',
+    );
+  });
 });

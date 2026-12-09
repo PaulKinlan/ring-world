@@ -67,4 +67,40 @@ describe('ui/panels/inventory pure helpers', () => {
     expect(clean?.sheltered).toBe(true);
     expect(clean?.weightKg).toBe(7.2);
   });
+
+  it('rejects array payloads/sub-objects, trims blank IDs, and guards non-number weight/load inputs', () => {
+    expect(normalizeInventoryHudDetail([])).toBeNull();
+    expect(formatWeightKg('3.5' as unknown as number)).toBe('0.0 kg');
+    expect(formatLoadBadge(Number.NaN, 36)).toBe('OK');
+    expect(formatLoadBadge(10, '36' as unknown as number)).toBe('FULL');
+
+    const clean = normalizeInventoryHudDetail({
+      active: true,
+      slots: [
+        [],
+        { itemId: '   ', kind: 'terrain' },
+        { itemId: ' basalt ', label: '   ', kind: 'terrain', count: 2 },
+      ],
+      recipes: [
+        [],
+        { id: '   ', inputs: [] },
+        {
+          id: ' rope ',
+          label: '   ',
+          outputItemId: ' ',
+          outputLabel: ' ',
+          inputs: [[], { itemId: '   ', count: 1 }, { itemId: ' fiber ', count: 3 }],
+        },
+      ],
+    });
+    expect(clean).not.toBeNull();
+    expect(clean?.slots).toHaveLength(1);
+    expect(clean?.slots[0]?.itemId).toBe('basalt');
+    expect(clean?.slots[0]?.label).toBe('basalt');
+    expect(clean?.recipes).toHaveLength(1);
+    expect(clean?.recipes[0]?.id).toBe('rope');
+    expect(clean?.recipes[0]?.label).toBe('rope');
+    expect(clean?.recipes[0]?.outputItemId).toBe('rope');
+    expect(clean?.recipes[0]?.inputs).toEqual([{ itemId: 'fiber', count: 3 }]);
+  });
 });

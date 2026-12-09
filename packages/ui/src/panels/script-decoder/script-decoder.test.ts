@@ -59,4 +59,35 @@ describe('ui/panels/script-decoder types & svg math (#1297)', () => {
     expect(formatScriptBearing('spinward', 1200)).toBe('Spinward · 1,200 km');
     expect(formatScriptBearing('local', 0)).toBe('Local site');
   });
+
+  it('rejects array payloads/entries, blank IDs, and non-finite/nullish bearing & age inputs', () => {
+    expect(normalizeScriptDecoderDetail([])).toBeNull();
+    expect(formatScriptHistoryAge('1.5' as unknown as number)).toBe('Present');
+    expect(formatScriptBearing('spinward', Number.NaN)).toBe('Local site');
+    expect(formatScriptBearing(null as unknown as 'spinward', 500)).toBe('Local site');
+    expect(formatScriptBearing('bogus' as unknown as 'spinward', 500)).toBe('Local site');
+
+    const norm = normalizeScriptDecoderDetail({
+      active: true,
+      glyphs: [[]],
+      inscriptions: [
+        [],
+        { siteId: '   ', tokens: [] },
+        { siteId: ' stele-1 ', tokens: [[], { concept: 'water', decoded: true }] },
+      ],
+      events: [
+        [],
+        { id: '   ', headline: 'Valid', concept: 'water' },
+        { id: 'ev-1', headline: '   ', concept: 'water' },
+        { id: ' ev-2 ', headline: ' Rim Sealed ', concept: 'rim', yearsAgoB: 1.2 },
+      ],
+    });
+    expect(norm?.glyphs).toEqual([]);
+    expect(norm?.inscriptions).toHaveLength(1);
+    expect(norm?.inscriptions?.[0]?.siteId).toBe('stele-1');
+    expect(norm?.inscriptions?.[0]?.tokens).toHaveLength(1);
+    expect(norm?.events).toHaveLength(1);
+    expect(norm?.events?.[0]?.id).toBe('ev-2');
+    expect(norm?.events?.[0]?.headline).toBe('Rim Sealed');
+  });
 });

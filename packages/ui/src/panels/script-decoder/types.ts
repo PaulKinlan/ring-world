@@ -164,7 +164,7 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function sanitizeStroke(raw: unknown): UiGlyphStroke | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const s = raw as Record<string, unknown>;
   if (s.kind === 'line') {
     if (
@@ -222,7 +222,7 @@ function sanitizeStroke(raw: unknown): UiGlyphStroke | null {
 }
 
 export function sanitizeBuilderGlyph(raw: unknown): UiBuilderGlyph | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const g = raw as Record<string, unknown>;
   if (typeof g.concept !== 'string' || !VALID_CONCEPTS.has(g.concept)) return null;
   const strokes: UiGlyphStroke[] = [];
@@ -248,7 +248,7 @@ export function sanitizeBuilderGlyph(raw: unknown): UiBuilderGlyph | null {
 
 /** Validates and sanitizes an untrusted `SCRIPT_DECODER_EVENT` detail payload. */
 export function normalizeScriptDecoderDetail(raw: unknown): ScriptDecoderPanelDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const active = Boolean(r.active);
   const openDialog = typeof r.openDialog === 'boolean' ? r.openDialog : undefined;
@@ -285,13 +285,13 @@ export function normalizeScriptDecoderDetail(raw: unknown): ScriptDecoderPanelDe
     const cap = Math.min(r.inscriptions.length, 24);
     for (let i = 0; i < cap; i++) {
       const item = r.inscriptions[i] as Record<string, unknown> | null | undefined;
-      if (!item || typeof item !== 'object') continue;
-      if (typeof item.siteId !== 'string' || item.siteId.length === 0) continue;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      if (typeof item.siteId !== 'string' || item.siteId.trim().length === 0) continue;
       const tokens: UiDecodedToken[] = [];
       if (Array.isArray(item.tokens)) {
         for (const t of item.tokens.slice(0, 8)) {
           const tok = t as Record<string, unknown> | null | undefined;
-          if (!tok || typeof tok !== 'object') continue;
+          if (!tok || typeof tok !== 'object' || Array.isArray(tok)) continue;
           if (typeof tok.concept !== 'string' || !VALID_CONCEPTS.has(tok.concept)) continue;
           const c = tok.concept as UiLoreConceptId;
           const decoded = Boolean(tok.decoded);
@@ -316,7 +316,7 @@ export function normalizeScriptDecoderDetail(raw: unknown): ScriptDecoderPanelDe
         typeof item.targetKind === 'string' ? item.targetKind.slice(0, 24) : 'site';
       const text = tokens.map((t) => t.label).join(' · ');
       inscriptions.push({
-        siteId: item.siteId.slice(0, 64),
+        siteId: item.siteId.trim().slice(0, 64),
         bearing,
         distanceKm,
         targetKind,
@@ -331,17 +331,24 @@ export function normalizeScriptDecoderDetail(raw: unknown): ScriptDecoderPanelDe
     events = [];
     for (const ev of r.events.slice(0, 12)) {
       const e = ev as Record<string, unknown> | null | undefined;
-      if (!e || typeof e !== 'object') continue;
-      if (typeof e.id !== 'string' || typeof e.headline !== 'string') continue;
+      if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+      if (
+        typeof e.id !== 'string' ||
+        !e.id.trim() ||
+        typeof e.headline !== 'string' ||
+        !e.headline.trim()
+      ) {
+        continue;
+      }
       if (typeof e.concept !== 'string' || !VALID_CONCEPTS.has(e.concept)) continue;
       const yearsAgoB =
         typeof e.yearsAgoB === 'number' && Number.isFinite(e.yearsAgoB) && e.yearsAgoB >= 0
           ? e.yearsAgoB
           : 0;
       events.push({
-        id: e.id.slice(0, 48),
+        id: e.id.trim().slice(0, 48),
         yearsAgoB,
-        headline: e.headline.slice(0, 120),
+        headline: e.headline.trim().slice(0, 120),
         concept: e.concept as UiLoreConceptId,
       });
     }
@@ -360,7 +367,9 @@ export function normalizeScriptDecoderDetail(raw: unknown): ScriptDecoderPanelDe
 }
 
 export function formatScriptHistoryAge(yearsAgoB: number): string {
-  if (!Number.isFinite(yearsAgoB) || yearsAgoB <= 0) return 'Present';
+  if (typeof yearsAgoB !== 'number' || !Number.isFinite(yearsAgoB) || yearsAgoB <= 0) {
+    return 'Present';
+  }
   if (yearsAgoB >= 1) return `${yearsAgoB.toFixed(2)} Ga ago`;
   return `${Math.round(yearsAgoB * 1000)} Ma ago`;
 }
@@ -369,7 +378,16 @@ export function formatScriptBearing(
   bearing: UiDecodedInscription['bearing'],
   distanceKm: number,
 ): string {
-  if (bearing === 'local' || distanceKm <= 0) return 'Local site';
+  if (
+    typeof bearing !== 'string' ||
+    !VALID_BEARINGS.has(bearing) ||
+    bearing === 'local' ||
+    typeof distanceKm !== 'number' ||
+    !Number.isFinite(distanceKm) ||
+    distanceKm <= 0
+  ) {
+    return 'Local site';
+  }
   const dirLabel =
     bearing === 'antispin' ? 'Anti-spinward' : bearing.charAt(0).toUpperCase() + bearing.slice(1);
   return `${dirLabel} · ${distanceKm.toLocaleString('en-US')} km`;

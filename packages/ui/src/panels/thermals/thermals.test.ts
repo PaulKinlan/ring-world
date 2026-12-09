@@ -112,5 +112,39 @@ describe('ring-thermals variometer formatting & sanitization (#173)', () => {
         source: 'none',
       }),
     ).toBe('');
+
+    expect(normalizeThermalDetail([])).toBeNull();
+    expect(formatLiftReadout('5' as unknown as number).text).toBe('0.0 m/s ·');
+    expect(formatAloftSubline(null as unknown as Parameters<typeof formatAloftSubline>[0])).toBe(
+      '',
+    );
+    expect(
+      formatAloftSubline({
+        active: true,
+        liftMps: 0,
+        source: 'none',
+        airDensity: 0,
+        effectiveG: Number.NaN,
+      }),
+    ).toBe('Vacuum · no lift');
+    expect(
+      formatAloftSubline({
+        active: true,
+        liftMps: 0,
+        source: 'spire',
+        gliding: true,
+        airspeedMps: Number.NaN,
+        effectiveG: Number.POSITIVE_INFINITY,
+      }),
+    ).toBe('Gliding');
+    expect(
+      formatAloftSubline({
+        active: true,
+        liftMps: 0,
+        source: 'none',
+        climbMps: Number.NaN,
+        effectiveG: Number.NaN,
+      }),
+    ).toBe('');
   });
 });

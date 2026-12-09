@@ -205,7 +205,7 @@ function normalizeBeacons(raw: unknown): GearBeaconRecord[] {
   const seen = new Set<string>();
   for (const item of raw) {
     if (out.length >= MAX_DEPLOYED_BEACONS) break;
-    if (!item || typeof item !== 'object') continue;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const src = item as Record<string, unknown>;
     const id = typeof src.id === 'string' ? src.id.trim() : '';
     if (!id || seen.has(id)) continue;
@@ -218,7 +218,10 @@ function normalizeBeacons(raw: unknown): GearBeaconRecord[] {
       id,
       label,
       ringKey,
-      pos: src.pos && typeof src.pos === 'object' ? (src.pos as RingPos) : undefined,
+      pos:
+        src.pos && typeof src.pos === 'object' && !Array.isArray(src.pos)
+          ? (src.pos as RingPos)
+          : undefined,
       radiusM,
       deployedAtTimeS,
     });
@@ -227,7 +230,8 @@ function normalizeBeacons(raw: unknown): GearBeaconRecord[] {
 }
 
 export function normalizeGearHudDetail(raw: unknown): NormalizedGearHudDetail {
-  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const active = src.active === true;
   const visible = typeof src.visible === 'boolean' ? src.visible : undefined;
   const unlockedLensIds = normalizeLensIds(src.unlockedLensIds);
@@ -275,22 +279,29 @@ export function normalizeGearHudDetail(raw: unknown): NormalizedGearHudDetail {
 }
 
 export function isLightRelayRepaired(mask: number, index: number): boolean {
+  if (typeof mask !== 'number' || !Number.isFinite(mask)) return false;
   if (!Number.isInteger(index) || index < 0 || index >= MAX_LIGHT_RELAYS) return false;
   return (((mask >>> 0) >>> index) & 1) === 1;
 }
 
 export function nextUnrepairedRelayIndex(mask: number, maxSlots = UI_VISIBLE_LIGHT_RELAYS): number {
-  const limit = Math.max(1, Math.min(MAX_LIGHT_RELAYS, Math.trunc(maxSlots)));
+  const safeSlots =
+    typeof maxSlots === 'number' && Number.isFinite(maxSlots)
+      ? Math.trunc(maxSlots)
+      : UI_VISIBLE_LIGHT_RELAYS;
+  const limit = Math.max(1, Math.min(MAX_LIGHT_RELAYS, safeSlots));
+  const safeMask = typeof mask === 'number' && Number.isFinite(mask) ? mask : 0;
   for (let i = 0; i < limit; i++) {
-    if (!isLightRelayRepaired(mask, i)) return i;
+    if (!isLightRelayRepaired(safeMask, i)) return i;
   }
   return -1;
 }
 
 export function formatGearPillLabel(detail: NormalizedGearHudDetail): string {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return 'Gear';
   const suitMeta = UI_GEAR_SUITS.find((s) => s.tier === detail.equippedSuit);
   const shortSuit = suitMeta?.shortName ?? 'Gear';
-  const count = detail.beacons.length;
+  const count = Array.isArray(detail.beacons) ? detail.beacons.length : 0;
   return count > 0
     ? `Gear · ${shortSuit} · ${count}/${MAX_DEPLOYED_BEACONS}`
     : `Gear · ${shortSuit}`;

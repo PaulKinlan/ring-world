@@ -81,7 +81,7 @@ function finiteNonNeg(raw: unknown, fallback = 0): number {
 
 /** Format mass cleanly to 1 decimal place in kilograms. */
 export function formatWeightKg(kg: number): string {
-  if (!Number.isFinite(kg) || kg <= 0) return '0.0 kg';
+  if (typeof kg !== 'number' || !Number.isFinite(kg) || kg <= 0) return '0.0 kg';
   return `${kg.toFixed(1)} kg`;
 }
 
@@ -91,7 +91,15 @@ export function formatLoadBadge(
   maxWeightKg: number,
   overloaded = false,
 ): 'OK' | 'HEAVY' | 'FULL' {
-  if (overloaded || !Number.isFinite(maxWeightKg) || maxWeightKg <= 0) return 'FULL';
+  if (
+    overloaded ||
+    typeof maxWeightKg !== 'number' ||
+    !Number.isFinite(maxWeightKg) ||
+    maxWeightKg <= 0
+  ) {
+    return 'FULL';
+  }
+  if (typeof weightKg !== 'number' || !Number.isFinite(weightKg) || weightKg < 0) return 'OK';
   const ratio = weightKg / maxWeightKg;
   if (ratio >= 1) return 'FULL';
   if (ratio >= 0.78) return 'HEAVY';
@@ -99,10 +107,11 @@ export function formatLoadBadge(
 }
 
 function sanitizeSlot(raw: unknown): InventorySlot | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const s = raw as Record<string, unknown>;
-  if (typeof s.itemId !== 'string' || !s.itemId) return null;
+  if (typeof s.itemId !== 'string' || !s.itemId.trim()) return null;
   if (typeof s.kind !== 'string' || !VALID_KINDS.has(s.kind)) return null;
+  const itemId = s.itemId.trim();
   const count = Math.max(1, Math.round(finiteNonNeg(s.count, 1)));
   const unitWeightKg = finiteNonNeg(s.unitWeightKg, 0);
   const totalWeightKg =
@@ -110,8 +119,8 @@ function sanitizeSlot(raw: unknown): InventorySlot | null {
       ? Math.max(0, s.totalWeightKg)
       : unitWeightKg * count;
   return {
-    itemId: s.itemId,
-    label: typeof s.label === 'string' && s.label ? s.label : s.itemId,
+    itemId,
+    label: typeof s.label === 'string' && s.label.trim() ? s.label.trim() : itemId,
     kind: s.kind as InventoryItemKind,
     count,
     maxStack: Math.max(1, Math.round(finiteNonNeg(s.maxStack, 1))),
@@ -121,19 +130,20 @@ function sanitizeSlot(raw: unknown): InventorySlot | null {
 }
 
 function sanitizeRecipeInput(raw: unknown): InventoryRecipeInput | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const g = raw as Record<string, unknown>;
-  if (typeof g.itemId !== 'string' || !g.itemId) return null;
+  if (typeof g.itemId !== 'string' || !g.itemId.trim()) return null;
   return {
-    itemId: g.itemId,
+    itemId: g.itemId.trim(),
     count: Math.max(1, Math.round(finiteNonNeg(g.count, 1))),
   };
 }
 
 function sanitizeRecipe(raw: unknown): InventoryRecipeStatus | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  if (typeof r.id !== 'string' || !r.id) return null;
+  if (typeof r.id !== 'string' || !r.id.trim()) return null;
+  const id = r.id.trim();
   const inputsRaw = Array.isArray(r.inputs) ? r.inputs : [];
   const inputs: InventoryRecipeInput[] = [];
   for (const inp of inputsRaw) {
@@ -141,19 +151,21 @@ function sanitizeRecipe(raw: unknown): InventoryRecipeStatus | null {
     if (clean) inputs.push(clean);
   }
   return {
-    id: r.id,
-    label: typeof r.label === 'string' && r.label ? r.label : r.id,
+    id,
+    label: typeof r.label === 'string' && r.label.trim() ? r.label.trim() : id,
     station: r.station === 'shelter' ? 'shelter' : 'hand',
     inputs,
-    outputItemId: typeof r.outputItemId === 'string' && r.outputItemId ? r.outputItemId : r.id,
-    outputLabel: typeof r.outputLabel === 'string' && r.outputLabel ? r.outputLabel : r.id,
+    outputItemId:
+      typeof r.outputItemId === 'string' && r.outputItemId.trim() ? r.outputItemId.trim() : id,
+    outputLabel:
+      typeof r.outputLabel === 'string' && r.outputLabel.trim() ? r.outputLabel.trim() : id,
     outputCount: Math.max(1, Math.round(finiteNonNeg(r.outputCount, 1))),
     craftable: Boolean(r.craftable),
   };
 }
 
 export function normalizeInventoryHudDetail(raw: unknown): InventoryHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
   const slotsRaw = Array.isArray(d.slots) ? d.slots : [];
   const recipesRaw = Array.isArray(d.recipes) ? d.recipes : [];

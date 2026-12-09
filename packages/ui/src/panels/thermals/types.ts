@@ -68,7 +68,7 @@ function clamp(v: number, lo: number, hi: number): number {
  * Returns `null` for non-object payloads; clamps non-finite numeric fields cleanly.
  */
 export function normalizeThermalDetail(raw: unknown): RingThermalsHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const active = Boolean(r.active);
   const visible = r.visible === undefined ? true : Boolean(r.visible);
@@ -123,7 +123,8 @@ export function normalizeThermalDetail(raw: unknown): RingThermalsHudDetail | nu
  * so polarity is communicated without relying on colour alone (`30-accessibility.md`).
  */
 export function formatLiftReadout(liftMps: number): FormattedLiftReadout {
-  const safe = Number.isFinite(liftMps) ? clamp(liftMps, -50, 50) : 0;
+  const safe =
+    typeof liftMps === 'number' && Number.isFinite(liftMps) ? clamp(liftMps, -50, 50) : 0;
   // Deadband of 0.05 m/s avoids +/-0.0 flicker in calm air.
   if (Math.abs(safe) < 0.05) {
     return { text: '0.0 m/s ·', polarity: 'calm', arrow: '·', ratio: 0 };
@@ -166,25 +167,41 @@ export function formatThermalSourceLabel(
 
 /** Compact secondary readout for glider soaring, vertical climb, or vacuum state. */
 export function formatAloftSubline(detail: RingThermalsHudDetail): string {
-  if (detail.airDensity !== undefined && detail.airDensity <= 0) {
-    return detail.effectiveG !== undefined
-      ? `Vacuum · ${detail.effectiveG.toFixed(2)} g`
-      : 'Vacuum · no lift';
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return '';
+  const airDensity =
+    typeof detail.airDensity === 'number' && Number.isFinite(detail.airDensity)
+      ? detail.airDensity
+      : undefined;
+  const effectiveG =
+    typeof detail.effectiveG === 'number' && Number.isFinite(detail.effectiveG)
+      ? Math.max(0, detail.effectiveG)
+      : undefined;
+  const airspeedMps =
+    typeof detail.airspeedMps === 'number' && Number.isFinite(detail.airspeedMps)
+      ? Math.max(0, detail.airspeedMps)
+      : undefined;
+  const climbMps =
+    typeof detail.climbMps === 'number' && Number.isFinite(detail.climbMps)
+      ? clamp(detail.climbMps, -100, 100)
+      : undefined;
+
+  if (airDensity !== undefined && airDensity <= 0) {
+    return effectiveG !== undefined ? `Vacuum · ${effectiveG.toFixed(2)} g` : 'Vacuum · no lift';
   }
   if (detail.gliding) {
     const parts: string[] = ['Gliding'];
-    if (detail.airspeedMps !== undefined) {
-      parts.push(`${Math.round(detail.airspeedMps)} m/s`);
+    if (airspeedMps !== undefined) {
+      parts.push(`${Math.round(airspeedMps)} m/s`);
     }
-    if (detail.effectiveG !== undefined) {
-      parts.push(`${detail.effectiveG.toFixed(2)} g`);
+    if (effectiveG !== undefined) {
+      parts.push(`${effectiveG.toFixed(2)} g`);
     }
     return parts.join(' · ');
   }
-  if (detail.climbMps !== undefined && Math.abs(detail.climbMps) >= 0.2) {
-    const sign = detail.climbMps > 0 ? '+' : '';
-    const gPart = detail.effectiveG !== undefined ? ` · ${detail.effectiveG.toFixed(2)} g` : '';
-    return `Climb ${sign}${detail.climbMps.toFixed(1)} m/s${gPart}`;
+  if (climbMps !== undefined && Math.abs(climbMps) >= 0.2) {
+    const sign = climbMps > 0 ? '+' : '';
+    const gPart = effectiveG !== undefined ? ` · ${effectiveG.toFixed(2)} g` : '';
+    return `Climb ${sign}${climbMps.toFixed(1)} m/s${gPart}`;
   }
   return '';
 }
