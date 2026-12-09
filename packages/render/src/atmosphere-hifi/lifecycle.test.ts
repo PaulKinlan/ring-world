@@ -9,7 +9,7 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SKY_BASIN_MIN_H_M } from '../sky/geometry.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
-import { computeHifiSkyStarCover, HifiSkyPass } from './hifi-sky-pass.ts';
+import { computeHifiSkyStarCover, HIFI_SKY_SHADER_WGSL, HifiSkyPass } from './hifi-sky-pass.ts';
 import { createAtmosphereHifiPass } from './pass.ts';
 import { DEFAULT_HIFI_ART_DIALS, HIFI_ATMOS_QUALITY_SETTINGS } from './tiers.ts';
 import { HIFI_ATMOS_UNIFORM_FLOATS, packHifiAtmosUniforms } from './uniforms.ts';
@@ -985,6 +985,76 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     }
 
     apply.destroy();
+    sky.destroy();
+    prep.destroy();
+  });
+
+  it('coalesces HifiSkyPass into sharedColorPass when hasDepth is true and falls back when hasDepth is false (#794)', async () => {
+    const mock = makeMockDevice();
+    const ring = debugRing();
+    const prep = createAtmosphereHifiPass();
+    await prep.init(mock.device, ring);
+    const baseCtx = makeFakeFrameCtx(mock.device, ring);
+    prep.encode(baseCtx);
+
+    const sky = new HifiSkyPass(prep);
+    await sky.init(mock.device, ring);
+
+    let ownPassBegun = 0;
+    let sharedViewports = 0;
+    let sharedScissors = 0;
+    let sharedDraws = 0;
+    const sharedEnc = {
+      setViewport() {
+        sharedViewports++;
+      },
+      setScissorRect() {
+        sharedScissors++;
+      },
+      setPipeline() {},
+      setBindGroup() {},
+      draw() {
+        sharedDraws++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const trackedEnc = {
+      beginRenderPass() {
+        ownPassBegun++;
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        } as unknown as GPURenderPassEncoder;
+      },
+    } as unknown as GPUCommandEncoder;
+
+    // 1. With sharedColorPass.hasDepth === true -> draws into shared pass without opening a new pass.
+    sky.encode({
+      ...baseCtx,
+      encoder: trackedEnc,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true },
+    } as HifiFrameContext);
+    expect(ownPassBegun).toBe(0);
+    expect(sharedViewports).toBe(1);
+    expect(sharedScissors).toBe(1);
+    expect(sharedDraws).toBe(1);
+
+    // 2. With sharedColorPass.hasDepth === false -> falls back to its own depth-tested render pass.
+    sky.encode({
+      ...baseCtx,
+      encoder: trackedEnc,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+    } as HifiFrameContext);
+    expect(ownPassBegun).toBe(1);
+    expect(sharedDraws).toBe(1);
+
+    // 3. WGSL invariants: vertex-hoisted rayDxLen/rayDyLen and algebraic rim-wall pre-reject.
+    expect(HIFI_SKY_SHADER_WGSL).toContain('rayDxLen: vec4<f32>');
+    expect(HIFI_SKY_SHADER_WGSL).toContain('rayDyLen: vec4<f32>');
+    expect(HIFI_SKY_SHADER_WGSL).toContain('let wallNum = cCyl + tp * (2.0 * b - a * tp);');
+
     sky.destroy();
     prep.destroy();
   });

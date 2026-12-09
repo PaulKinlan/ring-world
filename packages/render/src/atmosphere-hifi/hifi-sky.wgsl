@@ -61,8 +61,10 @@ struct VOut {
   @location(0) ray: vec3<f32>,
   // x: ringR, y: 1/max(ringR, 1.0)
   @location(1) @interpolate(flat) ringScale: vec2<f32>,
-  @location(2) @interpolate(flat) rayDx: vec3<f32>,
-  @location(3) @interpolate(flat) rayDy: vec3<f32>,
+  // xyz: rayDx, w: dot(rayDx, rayDx)
+  @location(2) @interpolate(flat) rayDxLen: vec4<f32>,
+  // xyz: rayDy, w: dot(rayDy, rayDy)
+  @location(3) @interpolate(flat) rayDyLen: vec4<f32>,
 };
 
 struct HskyStarEval {
@@ -79,13 +81,15 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let r0 = p0.xyz / p0.w;
   let px = frame.invViewProj * vec4<f32>(2.0 * frame.viewport.z, 0.0, 1.0, 1.0);
   let py = frame.invViewProj * vec4<f32>(0.0, -2.0 * frame.viewport.w, 1.0, 1.0);
+  let rdx = (px.xyz / px.w) - r0;
+  let rdy = (py.xyz / py.w) - r0;
   let R = frame.ring.x;
   var out: VOut;
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
   out.ray = nearP.xyz / nearP.w;
   out.ringScale = vec2<f32>(R, 1.0 / max(R, 1.0));
-  out.rayDx = (px.xyz / px.w) - r0;
-  out.rayDy = (py.xyz / py.w) - r0;
+  out.rayDxLen = vec4<f32>(rdx, dot(rdx, rdx));
+  out.rayDyLen = vec4<f32>(rdy, dot(rdy, rdy));
   return out;
 }
 
@@ -556,20 +560,26 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
     if (tp > 0.0) {
       tWallPlane = tp;
       if (wallOverR > 0.0 && abs(u0Norm) <= 1.0 && tp < tRing) {
-        let wqx = tp * dir.x;
-        let wqz = tp * dir.z - rc;
-        let rq = sqrt(wqx * wqx + wqz * wqz);
-        let wallH = (cCyl + tp * (2.0 * b - a * tp)) / (1.0 + rq);
+        // Exact algebraic pre-reject before sqrt: since wallH = wallNum / (1 + rq) and
+        // wallH >= 0 implies rq <= 1 (so 1 <= 1 + rq <= 2), any ray with wallNum < 0 or
+        // wallNum > 2 * (wallOverR + wallAA) cannot intersect the rim wall.
         let wallAA = max(tp * pixAng * 0.75, wallOverR * 1e-4);
-        if (wallH >= 0.0 && wallH <= wallOverR + wallAA) {
-          let cov = 1.0 - smoothstep(wallOverR - wallAA, wallOverR + wallAA, wallH);
-          if (cov > 0.0) {
-            tWall = tp;
-            hitWall = true;
-            wallCov = cov;
-            wallHOverR = wallH;
-            wallSideSign = outSign;
-            wallPhi = hifiFastAtan2(wqx, -wqz);
+        let wallNum = cCyl + tp * (2.0 * b - a * tp);
+        if (wallNum >= 0.0 && wallNum <= 2.0 * (wallOverR + wallAA)) {
+          let wqx = tp * dir.x;
+          let wqz = tp * dir.z - rc;
+          let rq = sqrt(wqx * wqx + wqz * wqz);
+          let wallH = wallNum / (1.0 + rq);
+          if (wallH <= wallOverR + wallAA) {
+            let cov = 1.0 - smoothstep(wallOverR - wallAA, wallOverR + wallAA, wallH);
+            if (cov > 0.0) {
+              tWall = tp;
+              hitWall = true;
+              wallCov = cov;
+              wallHOverR = wallH;
+              wallSideSign = outSign;
+              wallPhi = hifiFastAtan2(wqx, -wqz);
+            }
           }
         }
       }
@@ -678,10 +688,13 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let invLen = inverseSqrt(dot(in.ray, in.ray));
+  let invLenSq = 1.0 / dot(in.ray, in.ray);
+  let invLen = sqrt(invLenSq);
   let dir = in.ray * invLen;
-  let dxPerp = in.rayDx - dir * dot(dir, in.rayDx);
-  let dyPerp = in.rayDy - dir * dot(dir, in.rayDy);
-  let pixAng = sqrt(max(max(dot(dxPerp, dxPerp), dot(dyPerp, dyPerp)) * (invLen * invLen), 1e-10));
+  let projX = dot(dir, in.rayDxLen.xyz);
+  let projY = dot(dir, in.rayDyLen.xyz);
+  let perpXSq = max(in.rayDxLen.w - projX * projX, 0.0);
+  let perpYSq = max(in.rayDyLen.w - projY * projY, 0.0);
+  let pixAng = sqrt(max(max(perpXSq, perpYSq) * invLenSq, 1e-10));
   return hskyFsGeneral(dir, pixAng, in.ringScale);
 }
