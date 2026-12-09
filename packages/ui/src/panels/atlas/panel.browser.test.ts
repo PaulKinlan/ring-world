@@ -549,4 +549,118 @@ describe('atlas panel', () => {
     expect(sheet.hidden).toBe(beforeHidden);
     expect(exitPointerLock).toHaveBeenCalledTimes(callsBeforeDestroy);
   });
+
+  it('guards Tab/Escape against Clean View, defaultPrevented, activeElement editable focus, and post-destroy clicks (#1054)', () => {
+    const exitPointerLock = vi.fn();
+    const setWaypoint = vi.fn();
+    const clearWaypoint = vi.fn();
+    const entry: AtlasEntry = {
+      ref: { i: 1, j: 0, id: 1 },
+      kind: 'peak',
+      nameSeed: 11,
+      pos: { ts0: 1, s: 0, u: 0, h: 10 },
+      atMs: 100,
+      how: 'surveyed',
+    };
+    const { ui, panel, root } = mountFake({
+      explore: true,
+      exitPointerLock,
+      setWaypoint,
+      clearWaypoint,
+      initial: {
+        ring: {
+          name: 'great',
+          ringClass: 'c',
+          radiusM: R,
+          circumferenceM: C,
+          widthM: 50_000,
+          totalSectors: 1_000,
+          dayLengthS: 86_400,
+          gravityG: 1,
+        },
+        address: { ring: 'great', overrides: {}, flags: [] },
+        dayFraction: 0.25,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+        atlas: {
+          ringKey: '1-dev:c:1',
+          entries: [entry],
+          waypoints: [{ id: 5, pos: entry.pos, label: 'Camp' }],
+          sectorsVisited: 1,
+        },
+      },
+    });
+    const el = panel('atlas');
+    const sheet = must(el.querySelector<HTMLElement>('.aw-atlas-sheet'), 'atlas sheet');
+    const host = must(root.querySelector<HTMLElement>('.aw-ui'), 'aw-ui');
+
+    // Tab in Clean View (.aw-ui.aw-clean and html.aw-clean) must not open Atlas or release pointer lock.
+    host.classList.add('aw-clean');
+    const cleanTab = new KeyboardEvent('keydown', { code: 'Tab', bubbles: true, cancelable: true });
+    document.dispatchEvent(cleanTab);
+    expect(cleanTab.defaultPrevented).toBe(false);
+    expect(sheet.hidden).toBe(true);
+    expect(exitPointerLock).not.toHaveBeenCalled();
+    host.classList.remove('aw-clean');
+
+    document.documentElement.classList.add('aw-clean');
+    try {
+      const htmlCleanTab = new KeyboardEvent('keydown', {
+        code: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(htmlCleanTab);
+      expect(htmlCleanTab.defaultPrevented).toBe(false);
+      expect(sheet.hidden).toBe(true);
+    } finally {
+      document.documentElement.classList.remove('aw-clean');
+    }
+
+    // Tab when an editable input has activeElement focus (even if dispatched on document) is ignored.
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    try {
+      const inputTab = new KeyboardEvent('keydown', {
+        code: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(inputTab);
+      expect(inputTab.defaultPrevented).toBe(false);
+      expect(sheet.hidden).toBe(true);
+    } finally {
+      input.remove();
+    }
+
+    // Already-defaultPrevented Tab/Escape events are ignored.
+    const prevTab = new KeyboardEvent('keydown', { code: 'Tab', bubbles: true, cancelable: true });
+    prevTab.preventDefault();
+    document.dispatchEvent(prevTab);
+    expect(sheet.hidden).toBe(true);
+
+    // Open sheet, capture row & remove buttons, destroy, then click -> must not invoke callbacks.
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Tab', bubbles: true, cancelable: true }),
+    );
+    expect(sheet.hidden).toBe(false);
+    const prevEsc = new KeyboardEvent('keydown', {
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    prevEsc.preventDefault();
+    el.dispatchEvent(prevEsc);
+    expect(sheet.hidden).toBe(false);
+
+    const rowBtn = must(el.querySelector<HTMLButtonElement>('.aw-atlas-row'), 'atlas row');
+    const rmBtn = must(el.querySelector<HTMLButtonElement>('.aw-atlas-wp-rm'), 'wp remove');
+    ui.destroy();
+    rowBtn.click();
+    rmBtn.click();
+    expect(setWaypoint).not.toHaveBeenCalled();
+    expect(clearWaypoint).not.toHaveBeenCalled();
+  });
 });
