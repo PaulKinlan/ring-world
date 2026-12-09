@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { buildOgMeta } from './moderate.ts';
 import { CARD_HEIGHT, CARD_WIDTH, parseCardParams, renderOgCardPng } from './render-png.ts';
@@ -18,18 +19,14 @@ describe('OG deterministic 1200x630 PNG card renderer (#175)', () => {
     const meta = buildOgMeta(new URL('https://arcward.app/r/amber-hollow?class=great&t=0.5'));
     const params = parseCardParams(new URL(meta.imageUrl).searchParams);
 
-    const t0 = performance.now();
     const png = await renderOgCardPng(params);
-    const coldMs = performance.now() - t0;
-    const t1 = performance.now();
-    await renderOgCardPng(params);
-    const warmMs = performance.now() - t1;
+    const m = await measureBudget(() => renderOgCardPng(params));
     console.info(
-      `og card png render: cold ${coldMs.toFixed(2)} ms, warm ${warmMs.toFixed(2)} ms (${png.byteLength} B)`,
+      `og card png render: best ${m.ms.toFixed(2)} ms, ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)} (${png.byteLength} B)`,
     );
 
-    // Budget: < 15 ms Worker CPU (10x CI threshold = 150 ms per AGENTS.md Rule 9), < 40 KiB.
-    expect(warmMs).toBeLessThan(150);
+    // Budget: < 15 ms Worker CPU; fail at 10x (AGENTS.md rule 9), corrected for a busy runner.
+    expect(m.normalisedMs).toBeLessThan(150);
     expect(png.byteLength).toBeLessThan(40 * 1024);
 
     expect([...png.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);

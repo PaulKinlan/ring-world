@@ -23,5 +23,8 @@
     "@arcward/ringspec": "workspace:*",
     "@arcward/light": "workspace:*",
     "@arcward/testkit": "workspace:*"
+  },
+  "devDependencies": {
+    "@arcward/perfkit": "workspace:*"
   }
 }
