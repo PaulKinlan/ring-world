@@ -21,6 +21,7 @@ const ENGINE_WORKBENCH_SYMBOLS: Readonly<Record<string, string>> = {
   'echo-stones': 'createEchoStonePlayer',
   fauna: 'createFaunaAudioController',
   footsteps: 'startFootstepAudio',
+  music: 'createAmbientMusicController',
   soundscape: 'startSoundscapeAudio',
   stings: 'createStingPlayer',
   survival: 'startSurvivalAudio',
