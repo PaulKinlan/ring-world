@@ -1267,7 +1267,32 @@ describe('apps/web/src/audio-director', () => {
     expect(ctrl.getStatus().biome.active).toBe(true);
     expect(startedDest).toBe(director.categoryInput('soundscape'));
 
-    // 2. Pure sample builder distinguishes coastal surf, high alpine wind, and O'Neill axial hum.
+    // 2. Pure sample builder distinguishes coastal surf, high alpine wind, O'Neill axial hum, and bigint RingSpec seeds.
+    const seedSampleA = buildBiomeAmbienceSample({
+      spec: makeSpec({ seed: 0x1234_5678_9abc_def1n }),
+      pos: { ts0: 0, s: 0, u: 0, h: 4 },
+      altitudeM: 4,
+      groundH: 2,
+      windSpeedMps: 10,
+      daylight: 0.35,
+      gain: 0.7,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const seedSampleB = buildBiomeAmbienceSample({
+      spec: makeSpec({ seed: 0xfeed_face_cafe_0007n }),
+      pos: { ts0: 0, s: 0, u: 0, h: 4 },
+      altitudeM: 4,
+      groundH: 2,
+      windSpeedMps: 10,
+      daylight: 0.35,
+      gain: 0.7,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(seedSampleA.seed).toBe(0x9abc_def1);
+    expect(seedSampleB.seed).toBe(0xcafe_0007);
+    expect(seedSampleA.seed).not.toBe(seedSampleB.seed);
     const shoreTargets = computeBiomeAmbienceTargets(
       buildBiomeAmbienceSample({
         spec: coastalSpec,
@@ -1312,6 +1337,20 @@ describe('apps/web/src/audio-director', () => {
       false,
     );
     expect(isPoseInOptionBWindow(oneillBanded, { ts0: 0, s: stripLen * 1.5, u: 0, h: 4 })).toBe(
+      true,
+    );
+    // Odd bands: 3 represents 3 land + 3 window strips (6 total strips) matching oneill.ts.
+    const oneillOddBands = { ...oneillBanded, bands: 3 };
+    expect(isPoseInOptionBWindow(oneillOddBands, { ts0: 0, s: stripLen * 0.5, u: 0, h: 4 })).toBe(
+      false,
+    );
+    expect(isPoseInOptionBWindow(oneillOddBands, { ts0: 0, s: stripLen * 1.5, u: 0, h: 4 })).toBe(
+      true,
+    );
+    expect(isPoseInOptionBWindow(oneillOddBands, { ts0: 0, s: stripLen * 2.5, u: 0, h: 4 })).toBe(
+      false,
+    );
+    expect(isPoseInOptionBWindow(oneillOddBands, { ts0: 0, s: stripLen * 5.5, u: 0, h: 4 })).toBe(
       true,
     );
 

@@ -1280,6 +1280,8 @@ export function attachAudioDirector(
       syncStormParams();
     }
     lastPos = null;
+    lastBiomeOptionB = false;
+    lastBiomeSubmerged = false;
     if (biomeHandle) {
       try {
         biomeHandle.reset();

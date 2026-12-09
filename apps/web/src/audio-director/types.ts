@@ -358,7 +358,9 @@ export function isPoseInOptionBWindow(
   const circ = spec.circumferenceM;
   const rawS = absS(pos);
   const wrappedS = ((rawS % circ) + circ) % circ;
-  const stripIndex = Math.floor((wrappedS / circ) * spec.bands);
+  const n = Math.floor(spec.bands);
+  const stripCount = n % 2 === 0 ? n : n * 2;
+  const stripIndex = Math.floor((wrappedS / circ) * stripCount) % stripCount;
   return stripIndex % 2 === 1;
 }
 
@@ -394,7 +396,9 @@ export function buildBiomeAmbienceSample(input: BuildBiomeAmbienceInput): BiomeA
   const submerged = oceanFraction > 0.02 && altitudeM < -0.25;
   const rawSeed: unknown = spec?.seed;
   let seed = 0x243f_6a88;
-  if (typeof rawSeed === 'number' && Number.isFinite(rawSeed)) {
+  if (typeof rawSeed === 'bigint') {
+    seed = Number(BigInt.asUintN(32, rawSeed)) >>> 0 || seed;
+  } else if (typeof rawSeed === 'number' && Number.isFinite(rawSeed)) {
     seed = rawSeed >>> 0 || seed;
   } else if (typeof rawSeed === 'string' && rawSeed.length > 0) {
     let h = 2166136261;
