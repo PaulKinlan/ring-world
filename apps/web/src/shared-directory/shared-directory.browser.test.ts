@@ -61,6 +61,8 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
     const host = document.querySelector<HTMLElement>('.aw-sd-host[data-panel="shared-directory"]');
     if (!host) throw new Error('expected shared-directory host');
     expect(document.getElementById('aw-shared-directory-styles')).not.toBeNull();
+    expect(getComputedStyle(host).left).toBe('264px');
+    expect(getComputedStyle(host).top).toBe('12px');
     expect(fetchFn).not.toHaveBeenCalled();
 
     // Open via Alt+Shift+7 -> still 0 network fetches on /r/ until user clicks Browse Live Worlds!

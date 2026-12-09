@@ -54,8 +54,8 @@ function ensureStyles(doc: Document): void {
   style.textContent = `
 .aw-sd-host {
   position: fixed;
-  left: 14px;
-  top: 108px;
+  left: 264px;
+  top: 12px;
   z-index: 22;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
