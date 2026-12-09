@@ -1,0 +1,273 @@
+import type { RingSpec } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
+import flag, { HABITAT_TELEMETRY_FLAG } from '../flags/habitat-telemetry.ts';
+import { attachHabitatTelemetry } from './boot.ts';
+import {
+  classifyMicrogravityZone,
+  computeEffectiveGravityG,
+  computeHabitatTelemetry,
+  computeLevel5Region,
+  cylinderBandPairs,
+  formatDistanceM,
+  resolveStripBadge,
+  shouldToggleHabitatTelemetry,
+} from './model.ts';
+
+function makeOpenRingSpec(): RingSpec {
+  return {
+    gen: '1',
+    name: 'amber-hollow',
+    seed: 0x11n,
+    ringClass: 'orbital',
+    radiusM: 3e9,
+    widthM: 1_600_000,
+    circumferenceM: 262_144,
+    rimWallHeightM: 1_600_000,
+    gravityG: 1.0,
+    spinMps: 171_500,
+    rotationS: 109_900,
+    star: { starClass: 'yellow', luminositySun: 1, colorRGB: [1, 1, 1], angularRadiusRad: 0.0046 },
+    light: {
+      kind: 'squares',
+      plates: { count: 12, plateRadiusM: 1.5e9, angularLength: 0.25, periodS: 86_400, phase: 0 },
+    },
+    oceanFraction: 0.4,
+    atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    condition: 'pristine',
+  };
+}
+
+function makeCylinderSpec(bands = 6): RingSpec {
+  return {
+    ...makeOpenRingSpec(),
+    name: 'island-three',
+    ringClass: 'bishop',
+    ends: 'caps',
+    bands,
+    radiusM: 3_200,
+    widthM: 32_000,
+    circumferenceM: 20_480,
+    rimWallHeightM: 3_200,
+    gravityG: 1.0,
+    spinMps: 177.1,
+  };
+}
+
+describe('apps/web/src/habitat-telemetry', () => {
+  it("computes authentic O'Neill Cylinder gravity taper, microgravity zones, end-cap distance & Option B strip badges", () => {
+    const cyl = makeCylinderSpec(6);
+    expect(cylinderBandPairs(cyl)).toBe(3);
+    expect(cylinderBandPairs(makeCylinderSpec(1))).toBe(0);
+    expect(cylinderBandPairs(makeOpenRingSpec())).toBe(0);
+
+    // At floor (h = 0, v_s = 0) -> 1.0g, surface
+    const floor = computeEffectiveGravityG(cyl, 0, 0);
+    expect(floor.effectiveGravityG).toBeCloseTo(1.0, 3);
+    expect(floor.zeroGFactor).toBe(0);
+    expect(classifyMicrogravityZone(floor.zeroGFactor)).toBe('surface');
+
+    // Halfway to axis (h = 1,600 m, v_s = 0) -> 0.5g, low-g
+    const mid = computeEffectiveGravityG(cyl, 1_600, 0);
+    expect(mid.effectiveGravityG).toBeCloseTo(0.5, 3);
+    expect(mid.zeroGFactor).toBeCloseTo(0.5, 3);
+    expect(classifyMicrogravityZone(mid.zeroGFactor)).toBe('low-g');
+
+    // Spinward velocity increases effective gravity; anti-spinward reduces it
+    const spinward = computeEffectiveGravityG(cyl, 0, 50);
+    const antiSpin = computeEffectiveGravityG(cyl, 0, -50);
+    expect(spinward.effectiveGravityG).toBeGreaterThan(1.0);
+    expect(antiSpin.effectiveGravityG).toBeLessThan(1.0);
+
+    // At central axis (h >= R) -> exact 0g, zero-g
+    const axis = computeEffectiveGravityG(cyl, 3_200, 0);
+    expect(axis.effectiveGravityG).toBe(0);
+    expect(axis.zeroGFactor).toBe(1);
+    expect(classifyMicrogravityZone(axis.zeroGFactor)).toBe('zero-g');
+
+    // Exact Option B bands=6 strip classification (C = 20,480 -> 3 pairs of 6,826.67 m; 0..3413.33 Land 1/3, 3413.33..6826.67 Window 1/3)
+    expect(resolveStripBadge(cyl, 1_000)).toEqual({
+      kind: 'land',
+      index: 1,
+      total: 3,
+      label: 'Land Strip 1/3',
+    });
+    expect(resolveStripBadge(cyl, 4_500)).toEqual({
+      kind: 'window',
+      index: 1,
+      total: 3,
+      label: 'Window Strip 1/3',
+    });
+    expect(resolveStripBadge(cyl, 15_000)).toEqual({
+      kind: 'land',
+      index: 3,
+      total: 3,
+      label: 'Land Strip 3/3',
+    });
+    expect(resolveStripBadge(makeCylinderSpec(1), 4_500).kind).toBe('continuous');
+
+    // Full cylinder telemetry snapshot: u = 12,000 m out of halfW = 16,000 m -> End-Cap distance = 4,000 m
+    const snap = computeHabitatTelemetry(
+      cyl,
+      { ts0: 0, s: 4_500, u: 12_000, h: 2_600 },
+      { vs: 0, vu: 0, vh: 0 },
+    );
+    expect(snap.isCylinder).toBe(true);
+    expect(snap.boundaryDistM).toBe(4_000);
+    expect(snap.microgravityZone).toBe('micro-g');
+    expect(snap.stripBadge.label).toBe('Window Strip 1/3');
+  });
+
+  it('computes open-ring AGL, speed, wrap-safe Level-5 region (rs, ru), rim-wall distance & live velocity updates', () => {
+    const open = makeOpenRingSpec();
+    // Wrap across s = 0 / C = 262,144 (128 Level-5 regions of 2,048 m)
+    expect(computeLevel5Region({ ts0: 0, s: -10, u: -2_050, h: 10 }, 262_144)).toEqual({
+      rs: 127,
+      ru: -2,
+    });
+    expect(computeLevel5Region({ ts0: 4_096, s: 100, u: 4_100, h: 10 }, 262_144)).toEqual({
+      rs: 0,
+      ru: 2,
+    });
+
+    let now = 1_000;
+    let currentSpec: RingSpec = open;
+    let pose: LiveViewPose = {
+      tick: 1,
+      pos: { ts0: 0, s: 6_200, u: 100_000, h: 150 },
+      look: [0, 0],
+    };
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+
+    const app = {
+      get spec() {
+        return currentSpec;
+      },
+      readLiveView: () => pose,
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    const ctrl = attachHabitatTelemetry(app, {
+      doc: null,
+      win: null,
+      nowMs: () => now,
+      sampleMs: 0,
+      readGroundH: () => 50,
+      mountHud: false,
+    });
+
+    const s1 = ctrl.getSnapshot();
+    expect(s1.isCylinder).toBe(false);
+    expect(s1.aglM).toBe(100);
+    expect(s1.region).toEqual({ rs: 3, ru: 48 });
+    expect(s1.boundaryDistM).toBe(700_000);
+    expect(formatDistanceM(s1.boundaryDistM)).toBe('700.0 km');
+
+    // Advance 1 s by +30 m along s -> speedMps === 30 m/s
+    now += 1_000;
+    pose = { tick: 2, pos: { ts0: 0, s: 6_230, u: 100_000, h: 150 }, look: [0, 0] };
+    const s2 = ctrl.sampleNow();
+    expect(s2.speedMps).toBeCloseTo(30, 1);
+
+    // Hot-swap into banded O'Neill cylinder resets velocity and switches telemetry mode cleanly
+    currentSpec = makeCylinderSpec(6);
+    pose = { tick: 3, pos: { ts0: 0, s: 1_000, u: 0, h: 1_600 }, look: [0, 0] };
+    for (const fn of ringListeners) {
+      fn({ spec: currentSpec } as unknown as AppRingUpdate);
+    }
+    const s3 = ctrl.getSnapshot();
+    expect(s3.isCylinder).toBe(true);
+    expect(s3.speedMps).toBe(0);
+    expect(s3.effectiveGravityG).toBeCloseTo(0.5, 2);
+    expect(s3.stripBadge.label).toBe('Land Strip 1/3');
+
+    ctrl.stop();
+  });
+
+  it('preserves steady velocity across 120 Hz (8 ms) frames and sub-10 ms timer ticks without flickering to 0', () => {
+    let now = 10_000;
+    let s = 1_000;
+    let tick = 1;
+    const spec = makeCylinderSpec(6);
+    const app = {
+      spec,
+      readLiveView: () => ({
+        tick,
+        pos: { ts0: 0, s, u: 0, h: 0 },
+        look: [0, 0] as [number, number],
+      }),
+    } as unknown as App;
+
+    const ctrl = attachHabitatTelemetry(app, {
+      doc: null,
+      win: null,
+      sampleMs: 0,
+      nowMs: () => now,
+      mountHud: false,
+    });
+
+    // Advance at 30 m/s across 6 consecutive 120 Hz (8 ms) frames + a 2 ms timer tick
+    const speedSamples: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      now += 8;
+      s += 30 * 0.008;
+      tick += 1;
+      speedSamples.push(ctrl.sampleNow().speedMps);
+    }
+    // After the first >= 10 ms window closes (tick index 1 at +16 ms), speed stays ~30 m/s on every frame
+    for (let i = 1; i < speedSamples.length; i++) {
+      expect(speedSamples[i]).toBeCloseTo(30, 1);
+    }
+    // Spinward Coriolis weight shift is also live (v_s = +30 m/s > 0 -> g > 1.00 g at h = 0)
+    expect(ctrl.getSnapshot().effectiveGravityG).toBeGreaterThan(1.0);
+
+    // Sub-10 ms interval firing 2 ms later must reuse last velocity instead of flickering to 0
+    now += 2;
+    s += 30 * 0.002;
+    tick += 1;
+    expect(ctrl.sampleNow().speedMps).toBeCloseTo(30, 1);
+
+    ctrl.stop();
+  });
+
+  it('guards collision-free Alt+Shift+Y against bare KeyY, Shift+Y, modifiers, IME, inputs, modals & Clean View', () => {
+    expect(HABITAT_TELEMETRY_FLAG).toBe('habitat-telemetry');
+    expect(flag.name).toBe('habitat-telemetry');
+
+    // Bare KeyY (artifacts) & Shift+Y (sky-patrol) must NOT trigger habitat-telemetry
+    expect(shouldToggleHabitatTelemetry({ code: 'KeyY' })).toBe(false);
+    expect(shouldToggleHabitatTelemetry({ code: 'KeyY', shiftKey: true })).toBe(false);
+    expect(shouldToggleHabitatTelemetry({ code: 'KeyY', altKey: true, shiftKey: true })).toBe(true);
+    expect(
+      shouldToggleHabitatTelemetry({ code: 'KeyY', altKey: true, shiftKey: true, ctrlKey: true }),
+    ).toBe(false);
+    expect(
+      shouldToggleHabitatTelemetry({
+        code: 'KeyY',
+        altKey: true,
+        shiftKey: true,
+        isComposing: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldToggleHabitatTelemetry({ code: 'KeyY', altKey: true, shiftKey: true, repeat: true }),
+    ).toBe(false);
+    expect(
+      shouldToggleHabitatTelemetry({
+        code: 'KeyY',
+        altKey: true,
+        shiftKey: true,
+        composedPath: () => [{ tagName: 'INPUT' }],
+      }),
+    ).toBe(false);
+    expect(
+      shouldToggleHabitatTelemetry(
+        { code: 'KeyY', altKey: true, shiftKey: true },
+        { querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? ({} as Element) : null) },
+      ),
+    ).toBe(false);
+  });
+});

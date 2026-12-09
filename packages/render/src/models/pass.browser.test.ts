@@ -820,3 +820,299 @@ describe('ModelPass shadows (WebGPU)', () => {
     expect(await r.settled()).toEqual([]);
   });
 });
+
+describe('ModelPass PBR material realism polish (WebGPU)', () => {
+  function writeSun(
+    r: Awaited<ReturnType<typeof rig>>,
+    sunDir: readonly [number, number, number, number],
+    sunColor: readonly [number, number, number, number],
+  ): void {
+    const vp = mat4();
+    const ivp = mat4();
+    viewProjection(r.view.yaw, r.view.pitch, FOV, W / H, vp);
+    invert(vp, ivp);
+    const px = [W, H, 1 / W, 1 / H] as const;
+    const data = new Float32Array(FRAME_UNIFORM_FLOATS);
+    writeFrameUniforms(
+      {
+        viewProj: vp,
+        invViewProj: ivp,
+        originToCamera: [0, 0, 0, CAM_H],
+        ring: [r.ring.radiusM, r.ring.widthM, 0, 1],
+        cameraRing: [0, 0, CAM_H, 0],
+        sunDir: [...sunDir],
+        sunColor: [...sunColor],
+        light: new Float32Array(16),
+        viewport: px,
+        time: [0, 0.5, 0, 1],
+      },
+      data,
+    );
+    r.device.queue.writeBuffer(r.ctx.frameUniforms, 0, data);
+  }
+
+  function cubeWithMasks(faceIds: readonly number[], aoByte: number, edgeByte = 0): DecodedModel {
+    const m = cubeModel(faceIds);
+    for (let i = 0; i < m.masks.length; i += 4) {
+      m.masks[i + 1] = aoByte;
+      m.masks[i + 2] = edgeByte;
+    }
+    return m;
+  }
+
+  function pixelLuma(rgba: Float32Array, pxIdx: number): number {
+    const r = rgba[pxIdx * 4] ?? 0;
+    const g = rgba[pxIdx * 4 + 1] ?? 0;
+    const b = rgba[pxIdx * 4 + 2] ?? 0;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  it('renders horizon sky-bounce on shaded metal, Fresnel + night beacon dimming on glass, micro-cavity AO on stone, and Prepass parity', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const r = await rig();
+    const metalCube = cubeWithMasks([3, 3, 3, 3, 3, 3], 255, 64);
+    const glassCube = cubeWithMasks([7, 7, 7, 7, 7, 7], 255, 0);
+    const stoneExposed = cubeWithMasks([5, 5, 5, 5, 5, 5], 255, 48);
+    const stoneCavity = cubeWithMasks([5, 5, 5, 5, 5, 5], 60, 0);
+    const mixedCube = cubeWithMasks([3, 4, 5, 7, 3, 5], 200, 96);
+    const models = [metalCube, glassCube, stoneExposed, stoneCavity, mixedCube];
+    r.pass.setModelSource((id) => models[id] ?? null);
+    r.pass.setRing({ ...r.ring, condition: 'weathered', seed: 19n });
+    r.pass.setMaterial({ province: 'redwold' });
+
+    const drawModel = async (modelId: number, usePrepass = false): Promise<Float32Array> => {
+      const inst = instances([CUBE_X, 0, GROUND_Z, 0.35, 2, 1]);
+      inst[5] = modelId;
+      r.pass.setInstances(inst, 1);
+      if (usePrepass) r.prepassFrame();
+      else r.litFrame();
+      return r.readColor();
+    };
+
+    const centre = pixelOf(r.view, CUBE_CENTRE);
+    expect(centre).toBeGreaterThanOrEqual(0);
+
+    // 1. Shaded metal (sun behind the cube: +x sunDir means front -x face has ndotl = 0)
+    //    must still reflect bright analytic horizon sky-bounce instead of turning pitch black.
+    writeSun(r, [0.92, 0.0, 0.39, 1], [3, 2.9, 2.7, 0.0047]);
+    const shadedMetal = await drawModel(0);
+    const shadedMetalLuma = pixelLuma(shadedMetal, centre);
+    expect(shadedMetalLuma).toBeGreaterThan(0.035);
+
+    // 2. Luminous glass & canopy Fresnel: midday glass is bright, dims gracefully at night
+    //    while keeping subtle readable beacon glow above dark matte stone.
+    writeSun(r, [SUN[0], SUN[1], SUN[2], 1], [3, 2.9, 2.7, 0.0047]);
+    const dayGlass = await drawModel(1);
+    const dayGlassLuma = pixelLuma(dayGlass, centre);
+
+    writeSun(r, [SUN[0], SUN[1], -0.35, 0], [0.05, 0.06, 0.1, 0.0047]);
+    const nightGlass = await drawModel(1);
+    const nightStone = await drawModel(2);
+    const nightGlassLuma = pixelLuma(nightGlass, centre);
+    const nightStoneLuma = pixelLuma(nightStone, centre);
+    expect(dayGlassLuma).toBeGreaterThan(nightGlassLuma * 1.4);
+    expect(nightGlassLuma).toBeGreaterThan(nightStoneLuma * 1.5);
+
+    // 3. Micro-cavity AO contrast on carved stone + Prepass depthCompare: 'equal' parity on mixed roles.
+    writeSun(r, [SUN[0], SUN[1], SUN[2], 1], [3, 2.9, 2.7, 0.0047]);
+    const expStoneLuma = pixelLuma(await drawModel(2), centre);
+    const cavStoneLuma = pixelLuma(await drawModel(3), centre);
+    expect(expStoneLuma).toBeGreaterThan(cavStoneLuma * 1.35);
+
+    const mixedLit = await drawModel(4, false);
+    const mixedEq = await drawModel(4, true);
+    let maxDiff = 0;
+    for (let i = 0; i < mixedLit.length; i++) {
+      maxDiff = Math.max(maxDiff, Math.abs((mixedLit[i] ?? 0) - (mixedEq[i] ?? 0)));
+    }
+    expect(maxDiff).toBeLessThan(1e-3);
+
+    console.log(
+      `[models-pbr] shadedMetal=${shadedMetalLuma.toFixed(3)} dayGlass=${dayGlassLuma.toFixed(3)} nightGlass=${nightGlassLuma.toFixed(3)} nightStone=${nightStoneLuma.toFixed(3)} stoneExp=${expStoneLuma.toFixed(3)} stoneCav=${cavStoneLuma.toFixed(3)} eqMaxDiff=${maxDiff.toExponential(2)}`,
+    );
+    expect(await r.settled()).toEqual([]);
+  });
+
+  it('measures real Metal 3 gpu.models timing across mixed PBR material roles at 1080p and 1440p', async (t) => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter || isSoftwareWebGpuAdapter(adapter)) return t.skip();
+    const hasTs = adapter.features.has('timestamp-query');
+    const device = await adapter.requestDevice(
+      hasTs ? { requiredFeatures: ['timestamp-query'] } : {},
+    );
+    const errors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+    cleanups.push(() => device.destroy());
+
+    const ring = debugRing();
+    const mixed = cubeWithMasks([3, 4, 5, 7, 0, 2], 190, 80);
+    const pass = new ModelPass({ getModel: () => mixed });
+    await pass.init(device, ring);
+    cleanups.push(() => pass.destroy());
+    pass.setRing({ ...ring, condition: 'weathered', seed: 19n });
+    pass.setMaterial({ province: 'redwold' });
+
+    const count = 64;
+    const insts = new Float32Array(count * MODEL_INSTANCE_STRIDE);
+    for (let i = 0; i < count; i++) {
+      const row = Math.floor(i / 8);
+      const col = i % 8;
+      insts.set(
+        [8 + row * 7, (col - 3.5) * 4.5, -CAM_H, (i * 0.41) % 6.28, 1.6, 0, (i % 17) / 17, 1],
+        i * MODEL_INSTANCE_STRIDE,
+      );
+    }
+    pass.setInstances(insts, count);
+
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    cleanups.push(() => frameUniforms.destroy());
+    const qs = hasTs ? device.createQuerySet({ type: 'timestamp', count: 2 }) : null;
+    const resolveBuf = hasTs
+      ? device.createBuffer({
+          size: 16,
+          usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+        })
+      : null;
+    const readBuf = hasTs
+      ? device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      : null;
+    cleanups.push(() => {
+      qs?.destroy();
+      resolveBuf?.destroy();
+      readBuf?.destroy();
+    });
+
+    for (const tier of [
+      { label: 'laptop 1080p', width: 1920, height: 1080 },
+      { label: 'hero 1440p', width: 2560, height: 1440 },
+    ] as const) {
+      const color = device.createTexture({
+        size: [tier.width, tier.height],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const depth = device.createTexture({
+        size: [tier.width, tier.height],
+        format: 'depth32float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const view: ViewState = {
+        ...emptyViewState(),
+        ts0: 0,
+        s: 100,
+        u: 0,
+        h: CAM_H,
+        fovRad: FOV,
+        pitch: -0.15,
+      };
+      const vp = mat4();
+      const ivp = mat4();
+      viewProjection(view.yaw, view.pitch, FOV, tier.width / tier.height, vp);
+      invert(vp, ivp);
+      const uData = new Float32Array(FRAME_UNIFORM_FLOATS);
+      writeFrameUniforms(
+        {
+          viewProj: vp,
+          invViewProj: ivp,
+          originToCamera: [0, 0, 0, CAM_H],
+          ring: [ring.radiusM, ring.widthM, 0, 1],
+          cameraRing: [0, 0, CAM_H, 0],
+          sunDir: [SUN[0], SUN[1], SUN[2], 1],
+          sunColor: [3, 2.9, 2.7, 0.0047],
+          light: new Float32Array(16),
+          viewport: [tier.width, tier.height, 1 / tier.width, 1 / tier.height],
+          time: [0, 0.5, 0, 1],
+        },
+        uData,
+      );
+      device.queue.writeBuffer(frameUniforms, 0, uData);
+      const ctx: HifiFrameContext = {
+        device,
+        encoder: null as unknown as GPUCommandEncoder,
+        colorView: color.createView(),
+        depthView: depth.createView(),
+        frameUniforms,
+        view,
+        origin: { absS: 100, u: 0, h: 0 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: tier.width,
+        height: tier.height,
+      };
+
+      const timesMs: number[] = [];
+      for (let f = 0; f < 14; f++) {
+        const enc = device.createCommandEncoder();
+        enc
+          .beginRenderPass({
+            colorAttachments: [
+              {
+                view: ctx.colorView,
+                loadOp: 'clear',
+                storeOp: 'store',
+                clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              },
+            ],
+            depthStencilAttachment: {
+              view: ctx.depthView,
+              depthClearValue: 0,
+              depthLoadOp: 'clear',
+              depthStoreOp: 'store',
+            },
+          })
+          .end();
+        const origBegin = enc.beginRenderPass.bind(enc);
+        let tagged = false;
+        if (qs) {
+          enc.beginRenderPass = (desc: GPURenderPassDescriptor) => {
+            if (!tagged) {
+              tagged = true;
+              return origBegin({
+                ...desc,
+                timestampWrites: {
+                  querySet: qs,
+                  beginningOfPassWriteIndex: 0,
+                  endOfPassWriteIndex: 1,
+                },
+              });
+            }
+            return origBegin(desc);
+          };
+        }
+        ctx.encoder = enc;
+        pass.encode(ctx);
+        if (qs && resolveBuf && readBuf && tagged) {
+          enc.resolveQuerySet(qs, 0, 2, resolveBuf, 0);
+          enc.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
+        }
+        device.queue.submit([enc.finish()]);
+        if (qs && readBuf && tagged) {
+          await readBuf.mapAsync(GPUMapMode.READ);
+          const pair = new BigUint64Array(readBuf.getMappedRange());
+          const dtMs = Number((pair[1] ?? 0n) - (pair[0] ?? 0n)) / 1e6;
+          readBuf.unmap();
+          if (f >= 2 && Number.isFinite(dtMs) && dtMs >= 0) timesMs.push(dtMs);
+        }
+      }
+      color.destroy();
+      depth.destroy();
+      if (timesMs.length > 0) {
+        timesMs.sort((a, b) => a - b);
+        const p50 = timesMs[Math.floor(timesMs.length * 0.5)] as number;
+        const p95 = timesMs[
+          Math.min(timesMs.length - 1, Math.floor(timesMs.length * 0.95))
+        ] as number;
+        console.log(
+          `[models-pbr] Metal 3 gpu.models ${tier.label} (64 mixed PBR instances, n=${timesMs.length}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms`,
+        );
+        expect(p50).toBeLessThan(10);
+      }
+    }
+    await device.queue.onSubmittedWorkDone();
+    expect(errors).toEqual([]);
+  });
+});

@@ -517,6 +517,14 @@ export interface TonemapEncodeOptions {
   readonly params: Float32Array;
 }
 
+const SPEC_SLOT_COUNT = 256;
+
+interface TonemapFormatCache {
+  readonly base: GPURenderPipeline;
+  readonly spec: Array<GPURenderPipeline | null>;
+  readonly pending: Uint8Array;
+}
+
 /** GPU render stage applying bloom mix, exposure, ACES tone map, grade, vignette and grain. */
 export class PostToneMapStage {
   readonly #device: GPUDevice;
@@ -525,13 +533,14 @@ export class PostToneMapStage {
   readonly #pipelineLayout: GPUPipelineLayout;
   readonly #sampler: GPUSampler;
   readonly #paramsBuffer: GPUBuffer;
-  readonly #pipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
+  readonly #pipelines = new Map<GPUTextureFormat, TonemapFormatCache>();
   readonly #attachment: GPURenderPassColorAttachment;
   readonly #passDesc: GPURenderPassDescriptor;
   #bindGroups = new WeakMap<
     GPUTextureView,
     { frame: GPUBuffer; bloom: GPUTextureView; exposure: GPUBuffer; group: GPUBindGroup }
   >();
+  #generation = 0;
   #destroyed = false;
 
   constructor(device: GPUDevice) {
@@ -600,10 +609,11 @@ export class PostToneMapStage {
     }
   }
 
-  #pipelineFor(format: GPUTextureFormat): GPURenderPipeline {
-    let pipe = this.#pipelines.get(format);
-    if (!pipe) {
-      pipe = this.#device.createRenderPipeline({
+  #pipelineFor(format: GPUTextureFormat, params: Float32Array): GPURenderPipeline {
+    const gammaEncode = !format.endsWith('-srgb');
+    let cache = this.#pipelines.get(format);
+    if (!cache) {
+      const base = this.#device.createRenderPipeline({
         label: `post.tonemap.${format}`,
         layout: this.#pipelineLayout,
         vertex: { module: this.#module, entryPoint: 'vsFull' },
@@ -611,13 +621,91 @@ export class PostToneMapStage {
           module: this.#module,
           entryPoint: 'fsTonemap',
           targets: [{ format }],
-          constants: { GAMMA_ENCODE: format.endsWith('-srgb') ? 0 : 1 },
+          constants: { GAMMA_ENCODE: gammaEncode ? 1 : 0 },
         },
         primitive: { topology: 'triangle-list' },
       });
-      this.#pipelines.set(format, pipe);
+      cache = {
+        base,
+        spec: new Array<GPURenderPipeline | null>(SPEC_SLOT_COUNT).fill(null),
+        pending: new Uint8Array(SPEC_SLOT_COUNT),
+      };
+      this.#pipelines.set(format, cache);
     }
-    return pipe;
+
+    const directLoad = (params[30] ?? 0) > 0.5;
+    const hasBloom = (params[0] ?? 0) > 0;
+    const hasGrain = (params[19] ?? 0) > 0;
+    const g0 = Math.max(params[20] ?? 1, 0.05);
+    const g1 = Math.max(params[21] ?? 1, 0.05);
+    const g2 = Math.max(params[22] ?? 1, 0.05);
+    const hasGamma = Math.abs(g0 - 1) > 1e-4 || Math.abs(g1 - 1) > 1e-4 || Math.abs(g2 - 1) > 1e-4;
+    const gain0 = Math.max(params[24] ?? 1, 0);
+    const gain1 = Math.max(params[25] ?? 1, 0);
+    const gain2 = Math.max(params[26] ?? 1, 0);
+    const hasLiftGain =
+      Math.abs(gain0 - 1) > 1e-5 ||
+      Math.abs(gain1 - 1) > 1e-5 ||
+      Math.abs(gain2 - 1) > 1e-5 ||
+      Math.abs(params[16] ?? 0) > 1e-5 ||
+      Math.abs(params[17] ?? 0) > 1e-5 ||
+      Math.abs(params[18] ?? 0) > 1e-5;
+    const hasVignette = (params[7] ?? 0) > 0;
+    const checkArtDial = (params[27] ?? 0) > 0.5;
+    const slot =
+      (gammaEncode ? 1 : 0) |
+      (directLoad ? 2 : 0) |
+      (hasBloom ? 4 : 0) |
+      (hasGrain ? 8 : 0) |
+      (hasGamma ? 16 : 0) |
+      (hasLiftGain ? 32 : 0) |
+      (hasVignette ? 64 : 0) |
+      (checkArtDial ? 128 : 0);
+
+    const specialized = cache.spec[slot];
+    if (specialized) return specialized;
+
+    const createAsync = this.#device.createRenderPipelineAsync;
+    if (typeof createAsync === 'function' && cache.pending[slot] === 0) {
+      cache.pending[slot] = 1;
+      const gen = this.#generation;
+      const formatCache = cache;
+      void createAsync
+        .call(this.#device, {
+          label: `post.tonemap.${format}.spec-${slot}`,
+          layout: this.#pipelineLayout,
+          vertex: { module: this.#module, entryPoint: 'vsFull' },
+          fragment: {
+            module: this.#module,
+            entryPoint: 'fsTonemap',
+            targets: [{ format }],
+            constants: {
+              GAMMA_ENCODE: gammaEncode ? 1 : 0,
+              TM_USE_SPEC: 1,
+              TM_DIRECT_LOAD: directLoad ? 1 : 0,
+              TM_HAS_BLOOM: hasBloom ? 1 : 0,
+              TM_HAS_GRAIN: hasGrain ? 1 : 0,
+              TM_HAS_GAMMA: hasGamma ? 1 : 0,
+              TM_HAS_LIFT_GAIN: hasLiftGain ? 1 : 0,
+              TM_HAS_VIGNETTE: hasVignette ? 1 : 0,
+              TM_CHECK_ART_DIAL: checkArtDial ? 1 : 0,
+            },
+          },
+          primitive: { topology: 'triangle-list' },
+        })
+        .then(
+          (pipe) => {
+            formatCache.pending[slot] = 0;
+            if (!this.#destroyed && gen === this.#generation) {
+              formatCache.spec[slot] = pipe;
+            }
+          },
+          () => {
+            formatCache.pending[slot] = 0;
+          },
+        );
+    }
+    return cache.base;
   }
 
   encode(encoder: GPUCommandEncoder, opts: TonemapEncodeOptions): void {
@@ -656,7 +744,7 @@ export class PostToneMapStage {
       this.#bindGroups.set(opts.sceneView, cached);
     }
 
-    const pipe = this.#pipelineFor(opts.outputFormat);
+    const pipe = this.#pipelineFor(opts.outputFormat, opts.params);
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#attachment.view = opts.outputView;
@@ -676,6 +764,7 @@ export class PostToneMapStage {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#generation++;
     safeDestroy(this.#paramsBuffer);
     this.#pipelines.clear();
     this.#bindGroups = new WeakMap();

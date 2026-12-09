@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { WORLD_LAB_CSS } from './panel.ts';
 import {
   buildWorldLabUrl,
+  computeCylinderPhysicsReadout,
+  formatCylinderPhysicsReadout,
   normalizeWorldLabDetail,
   parseWorldLabSelectionFromHref,
+  WORLD_LAB_DEFAULT_GENERATORS,
+  WORLD_LAB_PRESETS,
 } from './types.ts';
 
 describe('world-lab URL builder, parser, and a11y CSS', () => {
@@ -65,6 +69,46 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       generator: 'ring-v1',
     });
 
+    // Island Three Banded (3+3 windows) round-trip + all 4 presets & 5 generators
+    expect(WORLD_LAB_PRESETS.map((p) => p.id)).toEqual([
+      'open-ring',
+      'island-three',
+      'island-three-banded',
+      'rama',
+    ]);
+    expect(WORLD_LAB_DEFAULT_GENERATORS.map((g) => g.id)).toEqual([
+      'ring-v1',
+      'oneill-habitat-v1',
+      'oneill-banded-v1',
+      'archipelago-v1',
+      'canyon-rift-v1',
+    ]);
+    const bandedUrl = buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab', {
+      preset: 'island-three-banded',
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    });
+    expect(bandedUrl).toBe(
+      '/r/amber?ends=caps&bands=6&gen=oneill-banded-v1&radius=3200&width=32000&flags=world-lab%2Coneill-cylinder',
+    );
+    expect(parseWorldLabSelectionFromHref(`https://arcward.app${bandedUrl}`)).toEqual({
+      preset: 'island-three-banded',
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    });
+
+    // Open Ring with pluggable generator (archipelago-v1 / canyon-rift-v1)
+    expect(
+      buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab', {
+        preset: 'open-ring',
+        ends: 'rim',
+        bands: 1,
+        generator: 'archipelago-v1',
+      }),
+    ).toBe('/r/amber?gen=archipelago-v1&flags=world-lab');
+
     const norm = normalizeWorldLabDetail({
       active: true,
       currentHref: '/r/amber',
@@ -82,6 +126,62 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       generator: 'custom-gen-2',
     });
     expect(norm.generators).toHaveLength(1);
+  });
+
+  it('computes authentic cylinder rotational physics readout and returns null for open rings', () => {
+    expect(
+      computeCylinderPhysicsReadout({
+        preset: 'open-ring',
+        ends: 'rim',
+        bands: 1,
+        generator: 'ring-v1',
+      }),
+    ).toBeNull();
+
+    const island = computeCylinderPhysicsReadout({
+      preset: 'island-three-banded',
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    });
+    expect(island).not.toBeNull();
+    expect(island?.gravityG).toBeCloseTo(1.0, 5);
+    expect(island?.diameterM).toBe(6_400);
+    expect(island?.zeroGAltitudeM).toBe(3_200);
+    expect(island?.rimSpinMps).toBeCloseTo(Math.sqrt(9.80665 * 3_200), 3);
+    expect(island?.rotationS).toBeCloseTo((2 * Math.PI * 3_200) / (island?.rimSpinMps ?? 1), 3);
+
+    if (!island) throw new Error('expected cylinder physics readout');
+    const fmt = formatCylinderPhysicsReadout(island);
+    expect(fmt.gravity).toBe('1.00 g');
+    expect(fmt.diameter).toBe('6.4 km');
+    expect(fmt.zeroGAltitude).toBe('3.20 km');
+
+    const rama = computeCylinderPhysicsReadout({
+      preset: 'rama',
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    });
+    expect(rama?.gravityG).toBeCloseTo(0.7, 5);
+    expect(rama?.diameterM).toBe(16_000);
+    expect(rama?.zeroGAltitudeM).toBe(8_000);
+
+    // Matching live RingSpec physics overrides preset approximations.
+    const live = computeCylinderPhysicsReadout(
+      { preset: 'island-three', ends: 'caps', bands: 1, generator: 'oneill-habitat-v1' },
+      {
+        ends: 'caps',
+        radiusM: 3_259.5,
+        widthM: 32_000,
+        gravityG: 1.0,
+        spinMps: 178.8,
+        rotationS: 114.5,
+      },
+    );
+    expect(live?.radiusM).toBeCloseTo(3_259.5, 2);
+    expect(live?.rimSpinMps).toBeCloseTo(178.8, 2);
+    expect(live?.rotationS).toBeCloseTo(114.5, 2);
   });
 
   it('includes focus-visible, prefers-reduced-motion, Clean View, and forced-colors CSS rules', () => {

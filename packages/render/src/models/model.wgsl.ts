@@ -267,6 +267,22 @@ fn modelSurfaceMacro(i: ModelSurfaceInput) -> ModelSurface {
   let st = modelWeatherStages(amount);
   let upFacing = dot(i.normal, i.up);
 
+  if (id == 4u) {
+    rough = clamp(mix(rough, 0.36, edge * 0.65), 0.20, 0.92);
+    albedo = albedo * (1.0 + 0.08 * edge);
+  } else if (id == 5u) {
+    let stonePatina = smoothstep(0.35, 0.88, upFacing) * (0.14 + 0.28 * amount) * (0.65 + 0.35 * (1.0 - ao));
+    if (stonePatina > 0.0) {
+      let patinaCol = select(
+        mix(modelMaterial.dust.rgb * 0.85, vec3<f32>(0.14, 0.21, 0.09), 0.45),
+        modelMaterial.cover.rgb,
+        modelMaterial.coverRamp.z > 0.0,
+      );
+      albedo = mix(albedo, patinaCol, stonePatina);
+      rough = mix(rough, 0.94, stonePatina);
+    }
+  }
+
   let edgeStrength = modelMaterial.weather.y + (1.0 - modelMaterial.weather.y) * amount;
   let wear = select(smoothstep(0.35, 0.85, edge) * edgeStrength, 0.0, isGlass);
   albedo = mix(albedo, undercoat * 1.15, wear);
@@ -329,11 +345,14 @@ fn modelSurfaceMacro(i: ModelSurfaceInput) -> ModelSurface {
     }
   }
 
+  let cavity = 1.0 - ao;
+  albedo = albedo * mix(1.0, 0.80, cavity * cavity);
+
   var s: ModelSurface;
   s.albedo = clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0));
   s.roughness = clamp(rough, 0.04, 1.0);
   s.metallic = clamp(metal, 0.0, 1.0);
-  s.occlusion = ao * (1.0 - 0.3 * heavyMask);
+  s.occlusion = mmCavityAo(ao, edge) * (1.0 - 0.3 * heavyMask);
   return s;
 }
 
@@ -348,6 +367,13 @@ fn modelRoughnessMacro(i: ModelSurfaceInput) -> f32 {
   let amount = clamp(modelMaterial.weather.x + (seed - 0.5) * 0.16 * step(0.001, modelMaterial.weather.x), 0.0, 1.0);
   let st = modelWeatherStages(amount);
   let upFacing = dot(i.normal, i.up);
+
+  if (id == 4u) {
+    rough = clamp(mix(rough, 0.36, edge * 0.65), 0.20, 0.92);
+  } else if (id == 5u) {
+    let stonePatina = smoothstep(0.35, 0.88, upFacing) * (0.14 + 0.28 * amount) * (0.65 + 0.35 * (1.0 - ao));
+    rough = mix(rough, 0.94, stonePatina);
+  }
 
   let edgeStrength = modelMaterial.weather.y + (1.0 - modelMaterial.weather.y) * amount;
   let wear = select(smoothstep(0.35, 0.85, edge) * edgeStrength, 0.0, isGlass);
@@ -402,8 +428,12 @@ function buildShadingLookupWgsl(hasModelMaterial: boolean): string {
   }
   return modelRoughness(s);`
     : '  return modelSurface(s).roughness;';
+  const roleLookup = hasModelMaterial
+    ? 'fn modelRoleId(masks: vec4<f32>, roles: u32) -> u32 { return modelMaterialRole(u32(round(masks.x * 255.0)), roles); }'
+    : 'fn modelRoleId(masks: vec4<f32>, _roles: u32) -> u32 { return min(u32(round(masks.x * 255.0)), 7u); }';
   return /* wgsl */ `
 ${macroHelpers}
+${roleLookup}
 fn modelShadingOfDist(in: ModelVOut, frontFacing: bool, dist2: f32) -> ModelShading {
   let n = modelNormalizedN(in, frontFacing);
   var s: ModelSurfaceInput;
@@ -525,21 +555,66 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
   let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
   let diffuseAlbedo = surf.albedo * (1.0 - surf.metallic);
   var color = diffuseAlbedo * hemi * ao;
+
+  let roleId = modelRoleId(in.masks, in.roles);
+  let isGlass = roleId == 7u;
+  let isTrim = roleId == 4u;
+  let V = -in.camRelPos * invDist;
+  let ndotv = clamp(dot(N, V), 0.0, 1.0);
+  let omv = 1.0 - ndotv;
+  let omv2 = omv * omv;
+  let fresnel5 = omv2 * omv2 * omv;
+
+  // Analytic horizon sky-bounce IBL for metals, anodized trim, and luminous Fresnel glass.
+  if (surf.metallic > 0.04 || isGlass || isTrim || surf.roughness < 0.65) {
+    let R = reflect(-V, N);
+    let horizonGlow = exp(-abs(R.z) * 5.5) * (0.28 + 0.72 * sunVis);
+    let zenithSky = vec3<f32>(0.14, 0.24, 0.42) * (0.12 + 0.88 * sunVis);
+    let horizonBand = mix(
+      vec3<f32>(0.34, 0.42, 0.52),
+      sunCol * 0.42 + vec3<f32>(0.20, 0.22, 0.26),
+      0.45,
+    ) * (0.14 + 0.86 * sunVis);
+    let envGround = vec3<f32>(0.06, 0.055, 0.048) * (0.15 + 0.85 * sunVis);
+    let envSky = mix(horizonBand, zenithSky, smoothstep(0.0, 0.55, R.z));
+    let envCol = mix(envGround, envSky, smoothstep(-0.12, 0.08, R.z)) + horizonBand * (horizonGlow * 0.35);
+
+    if (isGlass) {
+      color *= mix(0.62, 1.0, omv2);
+      let glassRefl = envCol * ((0.10 + 1.35 * fresnel5) * (1.0 - surf.roughness * 0.70) * ao);
+      let twilight = clamp(1.0 - sunVis * smoothstep(-0.02, 0.24, L.z), 0.0, 1.0);
+      let glassTint = max(surf.albedo * 2.4 + vec3<f32>(0.05, 0.15, 0.21), vec3<f32>(0.06, 0.16, 0.22));
+      let dayScatter = glassTint * ((0.14 + 0.34 * omv2) * sunVis * (0.35 + 0.65 * shadow));
+      let nightBeacon = glassTint * ((0.06 + 0.14 * omv2) * (0.25 + 0.75 * twilight));
+      color += glassRefl + (dayScatter + nightBeacon) * mix(0.55, 1.0, ao);
+    } else {
+      let baseF0 = mix(vec3<f32>(0.04), surf.albedo, surf.metallic);
+      let envF = baseF0 + (vec3<f32>(1.0) - baseF0) * (fresnel5 * (1.0 - 0.65 * surf.roughness));
+      let envWeight = (1.0 - surf.roughness * 0.78) * ao * mix(select(0.32, 0.58, isTrim), 1.25, surf.metallic);
+      color += envCol * envF * envWeight;
+    }
+  }
+
   if (shadow > 0.0 && ndotl > 0.0 && sunVis > 0.0) {
     var direct = diffuseAlbedo * sunCol * (ndotl * sunVis * 2.2);
     if (ndotl > 1e-4 && sunVis > 1e-4 && dist2 < MODEL_SPEC_MAX_DIST2) {
-      let V = -in.camRelPos * invDist;
       let hv = L + V;
       let hvLen2 = dot(hv, hv);
       if (hvLen2 > 1e-8) {
         let H = hv * inverseSqrt(hvLen2);
         let ndoth = max(dot(N, H), 0.0);
-        let shininess = mix(96.0, 4.0, surf.roughness * surf.roughness);
+        let shininess = select(mix(96.0, 4.0, surf.roughness * surf.roughness), 192.0, isGlass);
         if (ndoth > 1e-3 && (ndoth > 0.30 || shininess < 20.0)) {
-          // Metals reflect in their own colour and have no diffuse.
+          // Dual-lobe specular: crisp primary highlight + broad metallic/anodized sheen tail,
+          // attenuated in recessed micro-cavities so bolt holes stay deep and bevels stay sharp.
           let specWeight = mix(mix(0.32, 0.02, surf.roughness), 1.0, surf.metallic * (1.0 - surf.roughness));
           let specTint = mix(vec3<f32>(1.0), surf.albedo, surf.metallic);
-          direct += sunCol * specTint * (pow(ndoth, shininess) * specWeight * sunVis);
+          let primaryLobe = pow(ndoth, shininess);
+          let broadWeight = (0.16 + 0.28 * surf.metallic + select(0.0, 0.14, isTrim)) * (1.0 - surf.roughness * 0.6);
+          let broadLobe = pow(ndoth, max(4.0, shininess * 0.22)) * broadWeight;
+          let glassBoost = select(1.0, 1.55, isGlass);
+          let specCavity = mix(0.28, 1.0, surf.occlusion);
+          direct += sunCol * specTint * ((primaryLobe + broadLobe) * specWeight * glassBoost * specCavity * sunVis);
         }
       }
     }

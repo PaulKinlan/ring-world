@@ -543,4 +543,128 @@ describe('star-class white balance and art dials', () => {
       if (!hadBuf || !hadStage) vi.unstubAllGlobals();
     }
   });
+
+  it('pins tonemap.wgsl specialization overrides and lazily caches steady-state specialized pipelines', async () => {
+    expect(POST_TONEMAP_WGSL).toContain('override TM_USE_SPEC: bool = false;');
+    expect(POST_TONEMAP_WGSL).toContain('override TM_DIRECT_LOAD: bool = true;');
+    expect(POST_TONEMAP_WGSL).toContain('override TM_HAS_BLOOM: bool = true;');
+    expect(POST_TONEMAP_WGSL).toContain('override TM_HAS_GRAIN: bool = true;');
+    expect(POST_TONEMAP_WGSL).toContain('override TM_HAS_GAMMA: bool = false;');
+    expect(POST_TONEMAP_WGSL).toContain('override TM_HAS_LIFT_GAIN: bool = false;');
+    expect(POST_TONEMAP_WGSL).toContain('override TM_HAS_VIGNETTE: bool = true;');
+    expect(POST_TONEMAP_WGSL).toContain('override TM_CHECK_ART_DIAL: bool = false;');
+
+    const hadBuf = 'GPUBufferUsage' in globalThis;
+    const hadStage = 'GPUShaderStage' in globalThis;
+    if (!hadBuf) vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    if (!hadStage) vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    try {
+      const basePipe = { id: 'base-pipe' } as unknown as GPURenderPipeline;
+      const usedPipes: GPURenderPipeline[] = [];
+      const pending: Array<{
+        desc: GPURenderPipelineDescriptor;
+        resolve: (p: GPURenderPipeline) => void;
+      }> = [];
+      const device = {
+        createSampler: () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => basePipe,
+        createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+          return new Promise<GPURenderPipeline>((resolve) => {
+            pending.push({ desc, resolve });
+          });
+        }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+      const encoder = {
+        beginRenderPass: () => ({
+          setPipeline: (p: GPURenderPipeline) => usedPipes.push(p),
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder;
+
+      const stage = new PostToneMapStage(device);
+      const params = new Float32Array(TONEMAP_PARAMS_FLOATS);
+      packTonemapParams(params, {
+        dials: DEFAULT_POST_DIALS,
+        whiteBalance: [1, 1, 1],
+        grainSeed: 3,
+      });
+      params[30] = 1; // 1:1 direct load
+
+      const baseOpts = {
+        frameUniforms: {} as GPUBuffer,
+        sceneView: {} as GPUTextureView,
+        bloomView: {} as GPUTextureView,
+        exposureStateBuffer: {} as GPUBuffer,
+        outputView: {} as GPUTextureView,
+        outputFormat: 'bgra8unorm' as GPUTextureFormat,
+        params,
+      };
+
+      // Frame 1 uses baseline while queuing 1 async specialized compile.
+      stage.encode(encoder, baseOpts);
+      expect(usedPipes[0]).toBe(basePipe);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.desc.fragment?.constants).toEqual({
+        GAMMA_ENCODE: 1,
+        TM_USE_SPEC: 1,
+        TM_DIRECT_LOAD: 1,
+        TM_HAS_BLOOM: 1,
+        TM_HAS_GRAIN: 1,
+        TM_HAS_GAMMA: 0,
+        TM_HAS_LIFT_GAIN: 0,
+        TM_HAS_VIGNETTE: 1,
+        TM_CHECK_ART_DIAL: 0,
+      });
+
+      // Deduplicates while pending.
+      stage.encode(encoder, baseOpts);
+      expect(pending).toHaveLength(1);
+
+      const specDefaultPipe = { id: 'spec-default' } as unknown as GPURenderPipeline;
+      pending[0]?.resolve(specDefaultPipe);
+      await Promise.resolve();
+
+      stage.encode(encoder, baseOpts);
+      expect(usedPipes[2]).toBe(specDefaultPipe);
+      expect(pending).toHaveLength(1);
+
+      // Distinct variant (-srgb, no bloom, neutral lift/gamma, no vignette, frame art dials enabled).
+      packTonemapParams(params, {
+        dials: { ...DEFAULT_POST_DIALS, ...GRADE_PRESETS.neutral, bloom: 0, grain: 0 },
+        whiteBalance: [1, 1, 1],
+        grainSeed: 0,
+        useFrameArtDials: true,
+      });
+      params[30] = 0;
+      stage.encode(encoder, { ...baseOpts, outputFormat: 'rgba8unorm-srgb' });
+      expect(pending).toHaveLength(2);
+      expect(pending[1]?.desc.fragment?.constants).toEqual({
+        GAMMA_ENCODE: 0,
+        TM_USE_SPEC: 1,
+        TM_DIRECT_LOAD: 0,
+        TM_HAS_BLOOM: 0,
+        TM_HAS_GRAIN: 0,
+        TM_HAS_GAMMA: 0,
+        TM_HAS_LIFT_GAIN: 0,
+        TM_HAS_VIGNETTE: 0,
+        TM_CHECK_ART_DIAL: 1,
+      });
+
+      // Resolving after destroy() must not commit or throw.
+      stage.destroy();
+      pending[1]?.resolve({ id: 'stale' } as unknown as GPURenderPipeline);
+      await Promise.resolve();
+      expect(pending).toHaveLength(2);
+    } finally {
+      if (!hadBuf || !hadStage) vi.unstubAllGlobals();
+    }
+  });
 });

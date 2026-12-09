@@ -44,6 +44,25 @@ const QUAD_KIND_THRUSTER = 0;
 const QUAD_KIND_VENT = 1;
 const QUAD_KIND_BEACON = 2;
 const QUAD_KIND_FAULT = 3;
+const SIGNAL_FULL_KIND_MASK = 15;
+
+const SIGNAL_COLOR_TARGETS: GPUColorTargetState[] = [
+  {
+    format: SCENE_COLOR_FORMAT,
+    blend: {
+      color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    },
+  },
+];
+
+const SIGNAL_DEPTH_STENCIL: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'equal',
+};
+
+const SIGNAL_PRIMITIVE: GPUPrimitiveState = { topology: 'triangle-list' };
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
@@ -65,14 +84,21 @@ export class SkyLivingArtefactPass implements RenderPass {
 
   #initToken = 0;
   #device: GPUDevice | null = null;
+  #shaderModule: GPUShaderModule | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #ring: RingSpec | null = null;
   #override: SkyLivingArtefactDebugOverride | null = null;
   #destroyed = false;
+
+  // 16-slot pipeline specialization cache keyed by 4-bit active signal kind mask (bit 0..3).
+  // Slot 15 holds the full unspecialized fallback pipeline compiled in `init()`.
+  readonly #specPipes = new Array<GPURenderPipeline | null>(16).fill(null);
+  readonly #specPending = new Array<boolean>(16).fill(false);
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #skyCamScratch = new Float32Array(16);
@@ -130,30 +156,7 @@ export class SkyLivingArtefactPass implements RenderPass {
         ],
       });
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'sky-living-artefact',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
-      };
+      const desc = this.#buildPipelineDesc(module, pipelineLayout, SIGNAL_FULL_KIND_MASK);
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(desc)
@@ -170,8 +173,12 @@ export class SkyLivingArtefactPass implements RenderPass {
       });
 
       this.#device = device;
+      this.#shaderModule = module;
       this.#layout = layout;
+      this.#pipelineLayout = pipelineLayout;
       this.#pipeline = pipeline;
+      this.#specPipes[SIGNAL_FULL_KIND_MASK] = pipeline;
+      this.#specPending[SIGNAL_FULL_KIND_MASK] = false;
       this.#paramsBuffer = buffer;
     } catch (err) {
       safeDestroy(buffer);
@@ -179,6 +186,87 @@ export class SkyLivingArtefactPass implements RenderPass {
         this.destroy();
       }
       throw err;
+    }
+  }
+
+  #buildPipelineDesc(
+    module: GPUShaderModule,
+    pipelineLayout: GPUPipelineLayout,
+    kindMask: number,
+  ): GPURenderPipelineDescriptor {
+    return {
+      label:
+        kindMask === SIGNAL_FULL_KIND_MASK
+          ? 'sky-living-artefact'
+          : `sky-living-artefact-spec-${kindMask}`,
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment:
+        kindMask === SIGNAL_FULL_KIND_MASK
+          ? {
+              module,
+              entryPoint: 'fs',
+              targets: SIGNAL_COLOR_TARGETS,
+            }
+          : {
+              module,
+              entryPoint: 'fs',
+              constants: { SIG_KIND_MASK: kindMask },
+              targets: SIGNAL_COLOR_TARGETS,
+            },
+      primitive: SIGNAL_PRIMITIVE,
+      depthStencil: SIGNAL_DEPTH_STENCIL,
+    };
+  }
+
+  #requestSpecPipeline(kindMask: number): void {
+    if (kindMask <= 0 || kindMask >= SIGNAL_FULL_KIND_MASK) return;
+    if (this.#destroyed || this.#specPipes[kindMask] || this.#specPending[kindMask]) return;
+    const device = this.#device;
+    const module = this.#shaderModule;
+    const pipelineLayout = this.#pipelineLayout;
+    if (!device || !module || !pipelineLayout) return;
+
+    const token = this.#initToken;
+    this.#specPending[kindMask] = true;
+    const desc = this.#buildPipelineDesc(module, pipelineLayout, kindMask);
+
+    if (typeof device.createRenderPipelineAsync === 'function') {
+      let pending: Promise<GPURenderPipeline> | undefined;
+      try {
+        pending = device.createRenderPipelineAsync(desc);
+      } catch {
+        this.#specPending[kindMask] = false;
+        return;
+      }
+      if (pending && typeof pending.then === 'function') {
+        void pending.then(
+          (specialized) => {
+            if (this.#destroyed || this.#initToken !== token) return;
+            this.#specPipes[kindMask] = specialized;
+            this.#specPending[kindMask] = false;
+          },
+          () => {
+            if (this.#destroyed || this.#initToken !== token) return;
+            // Allow future retry if async specialization rejects transiently; keep using fallback.
+            this.#specPending[kindMask] = false;
+          },
+        );
+        return;
+      }
+    }
+
+    try {
+      const specialized = device.createRenderPipeline(desc);
+      if (!this.#destroyed && this.#initToken === token) {
+        this.#specPipes[kindMask] = specialized;
+      }
+    } catch {
+      // Keep using the unspecialized fallback pipeline if specialized compile fails.
+    } finally {
+      if (!this.#destroyed && this.#initToken === token) {
+        this.#specPending[kindMask] = false;
+      }
     }
   }
 
@@ -322,6 +410,7 @@ export class SkyLivingArtefactPass implements RenderPass {
 
     const pools = this.#pools;
     let quadCount = 0;
+    let kindMask = 0;
 
     for (let i = 0; i < pools.thrusterCount && quadCount < MAX_SIGNAL_QUADS; i++) {
       const s = pools.thrusters[i];
@@ -355,6 +444,7 @@ export class SkyLivingArtefactPass implements RenderPass {
         )
       ) {
         quadCount++;
+        kindMask |= 1 << QUAD_KIND_THRUSTER;
       }
     }
 
@@ -390,6 +480,7 @@ export class SkyLivingArtefactPass implements RenderPass {
         )
       ) {
         quadCount++;
+        kindMask |= 1 << QUAD_KIND_VENT;
       }
     }
 
@@ -425,6 +516,7 @@ export class SkyLivingArtefactPass implements RenderPass {
         )
       ) {
         quadCount++;
+        kindMask |= 1 << QUAD_KIND_BEACON;
       }
     }
 
@@ -460,6 +552,7 @@ export class SkyLivingArtefactPass implements RenderPass {
         )
       ) {
         quadCount++;
+        kindMask |= 1 << QUAD_KIND_FAULT;
       }
     }
 
@@ -541,7 +634,12 @@ export class SkyLivingArtefactPass implements RenderPass {
       } else if (useShared && typeof pass.setScissorRect === 'function') {
         pass.setScissorRect(0, 0, fbW, fbH);
       }
-      pass.setPipeline(pipeline);
+      let activePipeline = this.#specPipes[kindMask] ?? null;
+      if (!activePipeline) {
+        this.#requestSpecPipeline(kindMask);
+        activePipeline = this.#specPipes[kindMask] ?? pipeline;
+      }
+      pass.setPipeline(activePipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(6, quadCount);
       this.lastDrawCalls = 1;
@@ -565,7 +663,11 @@ export class SkyLivingArtefactPass implements RenderPass {
     const paramsBuffer = this.#paramsBuffer;
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#shaderModule = null;
     this.#layout = null;
+    this.#pipelineLayout = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(false);
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#color.view = undefined as unknown as GPUTextureView;

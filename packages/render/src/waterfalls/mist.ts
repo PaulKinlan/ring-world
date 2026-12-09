@@ -357,3 +357,64 @@ export function fillMistBillboardsInto(
   if (wasmCount !== null) return wasmCount;
   return fillMistBillboardsIntoTs(visible, camH, radiusM, timeS, windS, windU, maxBillboards, out);
 }
+
+/** Outer red-edge cosine of the primary antisolar mist rainbow (~43.9°). */
+export const MIST_RAINBOW_COS_OUTER = 0.72;
+/** Center cosine of the primary antisolar mist rainbow (`cos(42°)`). */
+export const MIST_RAINBOW_COS_CENTER = Math.cos((42 * Math.PI) / 180);
+/** Inner violet-edge cosine of the primary antisolar mist rainbow (~39.5°). */
+export const MIST_RAINBOW_COS_INNER = 0.772;
+/** Minimum `sunVisible` required for physical daylight mist rainbow dispersion. */
+export const MIST_RAINBOW_MIN_SUN_VIS = 0.15;
+
+function smoothstepMist(lo: number, hi: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo)));
+  return t * t * (3 - 2 * t);
+}
+
+function rainbowBell(x: number, center: number, halfWidth: number): number {
+  const u = Math.max(0, Math.min(1, Math.abs(x - center) / Math.max(halfWidth, 1e-4)));
+  const m = 1 - u * u;
+  return m * m;
+}
+
+/**
+ * Pure CPU mirror of `evalMistRainbow` in `waterfalls.wgsl`: computes the physical 42° antisolar
+ * mist rainbow RGB spectral dispersion (`R -> O -> Y -> G -> B -> V`) from `cosAnti = dot(rd, -sunDir)`,
+ * strictly gated to daylight (`sunVis > 0.15`, `sunDirZ > 0.02`).
+ */
+export function evaluateMistRainbowRgb(
+  cosAnti: number,
+  sunVis: number,
+  sunDirZ: number,
+  out: [number, number, number] = [0, 0, 0],
+): [number, number, number] {
+  if (
+    !Number.isFinite(cosAnti) ||
+    !Number.isFinite(sunVis) ||
+    !Number.isFinite(sunDirZ) ||
+    sunVis <= MIST_RAINBOW_MIN_SUN_VIS ||
+    sunDirZ <= 0.02 ||
+    cosAnti <= MIST_RAINBOW_COS_OUTER ||
+    cosAnti >= MIST_RAINBOW_COS_INNER
+  ) {
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = 0;
+    return out;
+  }
+  const t = Math.max(
+    0,
+    Math.min(
+      1,
+      (cosAnti - MIST_RAINBOW_COS_OUTER) / (MIST_RAINBOW_COS_INNER - MIST_RAINBOW_COS_OUTER),
+    ),
+  );
+  const env = smoothstepMist(0, 0.18, t) * (1 - smoothstepMist(0.82, 1, t));
+  const dayGate = smoothstepMist(0.15, 0.45, sunVis) * smoothstepMist(0.02, 0.22, sunDirZ);
+  const gain = env * dayGate;
+  out[0] = (rainbowBell(t, 0.27, 0.24) + 0.34 * rainbowBell(t, 0.87, 0.16)) * gain;
+  out[1] = rainbowBell(t, 0.5, 0.26) * gain;
+  out[2] = rainbowBell(t, 0.77, 0.24) * gain;
+  return out;
+}

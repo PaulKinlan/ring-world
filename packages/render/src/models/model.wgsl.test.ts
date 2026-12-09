@@ -74,4 +74,24 @@ describe('model.wgsl optimization invariants (#736, #1116)', () => {
     expect(MODEL_SHADER_WGSL).toContain('if (shadow > 0.0 && ndotl > 0.0 && sunVis > 0.0)');
     expect(MODEL_SHADER_WGSL).toContain('let upFacing = dot(i.normal, i.up);');
   });
+
+  it('includes tactile PBR material realism (brushed metal/trim, carved stone patina, Fresnel glass, micro-cavity AO)', () => {
+    // 1. Metallic & trim sheen: brushed micro-roughness + analytic horizon sky-bounce + dual-lobe specular.
+    expect(MODEL_SHADER_WGSL).toContain('vec3<f32>(p.x * 22.0, p.y * 4.5, p.z * 22.0)');
+    expect(MODEL_SHADER_WGSL).toContain('let horizonGlow =');
+    expect(MODEL_SHADER_WGSL).toContain('let broadLobe =');
+    // 2. Weathered carved stone & patina (zero texture fetches, mirrored analytically in macro).
+    expect(MODEL_SHADER_WGSL).toContain('p * 18.0 + vec3<f32>(3.7, 1.9, 7.1)');
+    expect(MODEL_SHADER_WGSL).toContain('let stonePatina =');
+    // 3. Luminous glass & canopy Schlick Fresnel with graceful night beacon dimming.
+    expect(MODEL_SHADER_WGSL).toContain('let glassRefl =');
+    expect(MODEL_SHADER_WGSL).toContain('let nightBeacon =');
+    // 4. Micro-cavity AO contrast curve and crevice specular attenuation.
+    expect(MODEL_SHADER_WGSL).toContain('fn mmCavityAo(ao: f32, edge: f32) -> f32');
+    expect(MODEL_SHADER_WGSL).toContain('let specCavity = mix(0.28, 1.0, surf.occlusion);');
+    // Custom placeholder surface remains decoupled from modelMaterial.
+    const custom = buildModelShaderWgsl(MODEL_SURFACE_WGSL);
+    expect(custom).toContain('fn modelRoleId(masks: vec4<f32>, _roles: u32) -> u32');
+    expect(custom).not.toContain('modelMaterial.');
+  });
 });

@@ -83,27 +83,75 @@ describe('world-lab panel', () => {
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
     expect(releaseGameInput).toHaveBeenCalledTimes(1);
 
-    // Open Ring disables cylinder band buttons initially.
+    // Open Ring disables cylinder band buttons and hides rotational physics readout initially.
     const band6Btn = dialog.querySelector<HTMLButtonElement>(
       'button[data-bands="6"]',
     ) as HTMLButtonElement;
+    const physicsSection = dialog.querySelector<HTMLElement>(
+      '[data-section="cylinder-physics"]',
+    ) as HTMLElement;
     expect(band6Btn.disabled).toBe(true);
+    expect(physicsSection.hidden).toBe(true);
 
-    // Selecting Island Three enables bands and sets ends=caps & oneill-habitat-v1.
-    const islandBtn = dialog.querySelector<HTMLButtonElement>(
-      'button[data-preset="island-three"]',
+    // All 5 pluggable world generators are selectable in the <select>.
+    const genOptions = [
+      ...dialog.querySelectorAll<HTMLOptionElement>('.aw-worldlab-select option'),
+    ].map((o) => o.value);
+    expect(genOptions).toEqual([
+      'ring-v1',
+      'oneill-habitat-v1',
+      'oneill-banded-v1',
+      'archipelago-v1',
+      'canyon-rift-v1',
+    ]);
+
+    // 1-click Island Three · Banded preset selects ends=caps, bands=6, oneill-banded-v1 & shows physics!
+    const bandedBtn = dialog.querySelector<HTMLButtonElement>(
+      'button[data-preset="island-three-banded"]',
     ) as HTMLButtonElement;
-    islandBtn.click();
+    bandedBtn.click();
     expect(band6Btn.disabled).toBe(false);
+    expect(band6Btn.getAttribute('aria-pressed')).toBe('true');
+    expect(physicsSection.hidden).toBe(false);
+    expect(physicsSection.querySelector('[data-metric="gravity"]')?.textContent).toBe('1.00 g');
+    expect(physicsSection.querySelector('[data-metric="diameter"]')?.textContent).toBe('6.4 km');
+    expect(physicsSection.querySelector('[data-metric="zero-g"]')?.textContent).toBe('3.20 km');
+
+    // WCAG 2.2 AA contrast on cylinder physics readout.
+    const physicsBox = physicsSection.querySelector<HTMLElement>(
+      '.aw-worldlab-physics',
+    ) as HTMLElement;
+    const metricVal = physicsSection.querySelector<HTMLElement>(
+      '[data-metric="gravity"]',
+    ) as HTMLElement;
+    expect(
+      contrastRatio(
+        getComputedStyle(metricVal).color,
+        getComputedStyle(physicsBox).backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(4.5);
+
     const urlPreview = dialog.querySelector<HTMLElement>('.aw-worldlab-url') as HTMLElement;
     expect(urlPreview.textContent).toContain('ends=caps');
-    expect(urlPreview.textContent).toContain('gen=oneill-habitat-v1');
-    expect(urlPreview.textContent).toContain('oneill-cylinder');
-
-    // Toggling Option B (bands=6) switches generator to oneill-banded-v1.
-    band6Btn.click();
     expect(urlPreview.textContent).toContain('bands=6');
     expect(urlPreview.textContent).toContain('gen=oneill-banded-v1');
+    expect(urlPreview.textContent).toContain('oneill-cylinder');
+
+    // Capture-phase Escape closes dialog cleanly and restores focus.
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(openBtn);
+
+    // Re-open via trigger button and launch.
+    openBtn.click();
+    expect(dialog.open).toBe(true);
 
     // Launch dispatches WORLD_LAB_APPLY_EVENT, closes dialog, and restores focus.
     const applied: WorldLabApplyDetail[] = [];
@@ -115,7 +163,7 @@ describe('world-lab panel', () => {
       expect(document.activeElement).toBe(openBtn);
       expect(applied).toHaveLength(1);
       expect(applied[0]?.selection).toEqual({
-        preset: 'island-three',
+        preset: 'island-three-banded',
         ends: 'caps',
         bands: 6,
         generator: 'oneill-banded-v1',

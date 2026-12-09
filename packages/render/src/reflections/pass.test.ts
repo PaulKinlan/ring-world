@@ -1366,4 +1366,173 @@ describe('ReflectionsPass contract', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('compiles shader-f16 SSR when supported and specializes csWaterSsr/csWetOpaqueSsr via async pipelines without stalling frame 1 (#736)', async () => {
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_SRC: 0x04,
+      COPY_DST: 0x08,
+      INDIRECT: 0x100,
+      MAP_READ: 0x01,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      TEXTURE_BINDING: 0x04,
+      STORAGE_BINDING: 0x08,
+      RENDER_ATTACHMENT: 0x10,
+      COPY_DST: 0x02,
+    });
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 0x04, VERTEX: 0x01, FRAGMENT: 0x02 });
+    try {
+      const ssrShaderCodes: string[] = [];
+      const asyncSpecCalls: Array<{
+        entryPoint: string;
+        constants?: Record<string, number>;
+      }> = [];
+      const syncPipeToken = (label: string) => ({ label });
+      const asyncPipeToken = (entryPoint: string, constants?: Record<string, number>) => ({
+        label: `async:${entryPoint}:${constants?.SSR_USE_SPEC ?? 0}`,
+      });
+      const usedPipes: string[] = [];
+
+      const device = {
+        features: new Set(['shader-f16']),
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createBindGroup: () => ({}),
+        createShaderModule: (desc: { label?: string; code: string }) => {
+          if (desc.label === 'reflections.ssr') ssrShaderCodes.push(desc.code);
+          return {};
+        },
+        createComputePipeline: (desc: { label?: string }) => syncPipeToken(desc.label ?? ''),
+        createComputePipelineAsync: async (desc: {
+          label?: string;
+          compute: { entryPoint: string; constants?: Record<string, number> };
+        }) => {
+          asyncSpecCalls.push({
+            entryPoint: desc.compute.entryPoint,
+            constants: desc.compute.constants,
+          });
+          return asyncPipeToken(desc.compute.entryPoint, desc.compute.constants);
+        },
+        createRenderPipeline: () => ({}),
+        createTexture: (desc?: { size?: { width?: number; height?: number } }) => ({
+          width: desc?.size?.width ?? 64,
+          height: desc?.size?.height ?? 64,
+          destroy() {},
+          createView: () => ({}),
+        }),
+        createBuffer: () => ({ destroy() {} }),
+        queue: {
+          writeTexture() {},
+          writeBuffer() {},
+          onSubmittedWorkDone: () => Promise.resolve(),
+        },
+      } as unknown as GPUDevice;
+
+      const engine = new SsrEngine(device);
+      expect(ssrShaderCodes).toHaveLength(1);
+      expect(ssrShaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+
+      const fakeView = {} as GPUTextureView;
+      const fakeBuf = {} as GPUBuffer;
+      const makeEnc = (): GPUCommandEncoder =>
+        ({
+          clearBuffer() {},
+          copyBufferToBuffer() {},
+          beginComputePass: () => ({
+            setPipeline(p: { label?: string }) {
+              usedPipes.push(p.label ?? '');
+            },
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            dispatchWorkgroupsIndirect() {},
+            end() {},
+          }),
+          beginRenderPass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            setVertexBuffer() {},
+            drawIndirect() {},
+            end() {},
+          }),
+        }) as unknown as GPUCommandEncoder;
+
+      const prepOpts = {
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        waterDepthView: null,
+        normalRoughnessView: fakeView,
+        motionView: null,
+        probeView: fakeView,
+        probeSampler: {} as GPUSampler,
+        sceneWidth: 1280,
+        sceneHeight: 720,
+        quality: 'high' as const,
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        maxTraceDistM: 5000,
+        ringRadiusM: 1e8,
+        waterRoughness: 0.02,
+        temporalAlpha: 0,
+        probeOnly: false,
+        enableWetOpaque: true,
+        frameIndex: 1,
+        resetHistory: false,
+        hasWaterSurface: true,
+      };
+
+      // Frame 1 runs immediately on prebuilt baseline pipelines and starts async spec compilation.
+      engine.prepare(prepOpts);
+      const pass1 = makeEnc().beginComputePass();
+      engine.encodeIntoPass(pass1);
+      expect(usedPipes).toContain('reflections.water');
+      expect(usedPipes).toContain('reflections.wetOpaque');
+
+      // Flush microtasks so async specialized pipelines resolve.
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(asyncSpecCalls).toEqual([
+        {
+          entryPoint: 'csWaterSsr',
+          constants: {
+            SSR_SAME_RES: 1,
+            SSR_USE_SPEC: 1,
+            SSR_HIZ_ENABLED: 1,
+            SSR_TEMPORAL: 0,
+            SSR_USE_WATER_DEPTH: 0,
+            SSR_PROBE_ONLY: 0,
+          },
+        },
+        {
+          entryPoint: 'csWetOpaqueSsr',
+          constants: {
+            SSR_USE_SPEC: 1,
+            SSR_HIZ_ENABLED: 1,
+            SSR_TEMPORAL: 0,
+            SSR_USE_WATER_DEPTH: 0,
+            SSR_PROBE_ONLY: 0,
+          },
+        },
+      ]);
+
+      // Frame 2 picks up both cached async specialized pipelines with zero further compiles.
+      usedPipes.length = 0;
+      engine.prepare({ ...prepOpts, frameIndex: 2 });
+      const pass2 = makeEnc().beginComputePass();
+      engine.encodeIntoPass(pass2);
+      expect(usedPipes).toContain('async:csWaterSsr:1');
+      expect(usedPipes).toContain('async:csWetOpaqueSsr:1');
+      expect(asyncSpecCalls).toHaveLength(2);
+
+      engine.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

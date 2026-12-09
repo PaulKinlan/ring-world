@@ -224,10 +224,22 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   let dustStrength = in.shading.y;
   let grainSeed = in.shading.z;
 
-  // Subtle upward-facing moss/soil/snow dusting + smooth geological mineral strata (TAA & rebase-stable).
-  let topMask = smoothstep(0.56, 0.86, N.z) * dustStrength;
+  // Subtle upward-facing moss/soil/snow dusting + smooth geological mineral strata (TAA & rebase-stable),
+  // enriched inside < 25 m with velvety mossy-stone mottling and wet shoreline pebble sheen.
+  let nearDetail = 1.0 - smoothstep(14.0, 25.0, distM);
+  var topMask = smoothstep(0.56, 0.86, N.z) * dustStrength;
+  var dustColStyled = in.dustCol;
+  if (nearDetail > 0.0 && dustStrength > 0.62) {
+    let mossMottle = 0.5 + 0.5 * sin(localZ * 17.0 + in.nrm.x * 9.5 + grainSeed * ROCK_TAU) *
+      cos(in.nrm.y * 11.3 - localZ * 13.0 + grainSeed * 5.7);
+    let mossBoost = smoothstep(0.62, 0.85, dustStrength) * nearDetail;
+    let mossyTopMask = smoothstep(0.32, 0.78, N.z + 0.16 * (mossMottle - 0.5)) * dustStrength;
+    topMask = mix(topMask, mossyTopMask, mossBoost * 0.75);
+    dustColStyled = mix(in.dustCol, in.dustCol * mix(0.84, 1.18, mossMottle), mossBoost);
+  }
   let strata = 0.90 + 0.14 * sin(localZ * 8.5 + grainSeed * ROCK_TAU) * cos(dot(in.nrm.xy, vec2<f32>(3.1, 2.6)) + grainSeed * 4.3);
-  let alb = mix(in.rockCol * strata, in.dustCol, topMask);
+  let alb = mix(in.rockCol * strata, dustColStyled, topMask);
+  let wetPebbleMask = (1.0 - smoothstep(0.08, 0.14, dustStrength)) * nearDetail;
 
   // Grounded contact darkening near base of stone.
   let baseAo = mix(0.46, 1.0, smoothstep(-0.45, 0.55, localZ));
@@ -259,7 +271,8 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
               let h2 = ndoth * ndoth;
               let h4 = h2 * h2;
               let h8 = h4 * h4;
-              spec = sunCol * (h8 * h8 * h8 * 0.14 * sunVis * (1.0 - 0.65 * topMask));
+              let pebbleSheen = mix(1.0, 1.65, wetPebbleMask);
+              spec = sunCol * (h8 * h8 * h8 * 0.14 * pebbleSheen * sunVis * (1.0 - 0.65 * topMask));
             }
           }
         }

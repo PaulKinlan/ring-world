@@ -21,6 +21,8 @@ struct GroundCoverParams {
   species: array<SpeciesGpu, 8>,
   // Phase of the gust, wave and flutter terms at the floating origin, time included.
   wind: vec4<f32>,
+  prevWind: vec4<f32>,
+  windOrigin: vec4<f32>,
 };
 
 struct ClumpInstance {
@@ -90,6 +92,12 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let cellSeed = inst.packed.z;
   let angleU = f32(inst.packed.w & 0xffffu) * (1.0 / 65535.0);
   let bloomAccent = f32((inst.packed.w >> 16u) & 0xffu) * (1.0 / 255.0);
+  let microKind = (inst.packed.w >> 24u) & 0xffu;
+  let isReed = microKind == 1u;
+  let isLitter = microKind == 2u;
+  let isPollen = microKind == 3u;
+  let motionScale = params.windOrigin.z;
+  let driftT = params.windOrigin.w * motionScale;
 
   let bladeIdx = in.bladeVert.x;
   let lv = in.bladeVert.y;
@@ -105,7 +113,8 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let facing = vec2<f32>(cos(bAngle), sin(bAngle));
   let across = vec2<f32>(-facing.y, facing.x);
 
-  let spreadR = radialScale * (0.04 + 0.09 * br1);
+  let spreadMul = select(select(1.0, 0.62, isReed), 2.05, isLitter);
+  let spreadR = radialScale * (0.04 + 0.09 * br1) * spreadMul;
   // cos/sin(bAngle + 0.9) via trig addition identity (saves 2 trig calls per blade vertex).
   const COS_09: f32 = 0.62160997;
   const SIN_09: f32 = 0.78332691;
@@ -119,14 +128,19 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let bladeU = bladeCamU + frame.originToCamera.y;
 
   let bladeHeight = cellHeightM * mix(0.68, 1.16, br1);
-  let w = baseWidthM * (1.0 - lv * 0.88);
+  var w = baseWidthM * (1.0 - lv * 0.88);
+  if (isReed) {
+    w = baseWidthM * (1.0 - lv * 0.78 + 0.25 * smoothstep(0.74, 0.96, lv));
+  } else if (isLitter) {
+    w = baseWidthM * (0.45 + 0.85 * sin(lv * 3.14159265));
+  }
 
   // bladeS / bladeU are relative to the floating origin; params.wind holds the phase of each
   // term at that origin, so a blade sways the same before and after a rebase.
   var windDisp: f32 = 0.0;
   let lv2 = lv * lv;
-  if (lv > 0.0) {
-    let windStr = params.worldParams.y;
+  if (lv > 0.0 && !isPollen) {
+    let windStr = params.worldParams.y * motionScale;
     var swayOsc = 0.0;
     if (windStr > 1e-5) {
       let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
@@ -135,17 +149,52 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
       let flutter = cos(windArg.z) * 0.2;
       swayOsc = (wave * 0.22 + flutter * 0.08) * windStr;
     }
-    windDisp = (0.24 + 0.22 * br0 + swayOsc) * lv2 * bladeHeight;
+    if (isLitter) {
+      windDisp = (1.65 + 0.95 * br0 + swayOsc * 0.08) * lv * bladeHeight;
+    } else if (isReed) {
+      windDisp = (0.08 + 0.14 * br0) * lv2 * bladeHeight + (0.20 + swayOsc * 0.92) * lv2 * lv * bladeHeight;
+    } else {
+      windDisp = (0.24 + 0.22 * br0 + swayOsc) * lv2 * bladeHeight;
+    }
   }
 
   let localS = across.x * side * w + facing.x * windDisp;
   let localU = across.y * side * w + facing.y * windDisp;
-  let localH = -0.02 + lv * bladeHeight * (1.0 - 0.24 * lv2 * (0.55 + 0.55 * br0));
+  var localH = -0.02 + lv * bladeHeight * (1.0 - 0.24 * lv2 * (0.55 + 0.55 * br0));
+  if (isReed) {
+    localH = -0.02 + lv * bladeHeight * (1.0 - 0.16 * lv2 * (0.45 + 0.45 * br0));
+  } else if (isLitter) {
+    localH = -0.006 + lv * bladeHeight * (0.48 - 0.34 * lv2) + (1.0 - abs(side)) * 0.008;
+  }
+
+  // Floating sunlit pollen/spore fleck geometry (evaluated strictly for microKind == 3u so
+  // grass/reed/litter vertices pay zero extra trig or hash cost).
+  var pollenDsCam: f32 = 0.0;
+  var pollenDuCam: f32 = 0.0;
+  var pollenWpH: f32 = 0.0;
+  var pollenFy: f32 = 0.0;
+  var pollenPhase: f32 = 0.0;
+  if (isPollen) {
+    let mHash = hashU32(bHash ^ 0x27d4eb2fu);
+    pollenPhase = hashToUnit(mHash) * TAU;
+    let mOffS = (br0 - 0.5) * 0.90;
+    let mOffU = (br1 - 0.5) * 0.90;
+    let mBaseH = cellHeightM * mix(0.45, 1.15, hashToUnit(hashU32(mHash ^ 0x517cc1b7u)));
+    let driftS = sin(driftT * 0.55 + pollenPhase) * 0.22 * motionScale;
+    let driftU = cos(driftT * 0.43 + pollenPhase * 1.31) * 0.22 * motionScale;
+    let driftH = sin(driftT * 0.38 + pollenPhase * 0.73) * 0.14 * motionScale;
+    let fleckR = baseWidthM * mix(0.75, 1.25, br1);
+    pollenFy = lv * 2.0 - 1.0;
+    let fx = side * (1.0 - abs(pollenFy) * 0.75);
+    pollenDsCam = rootCamS + mOffS + driftS + across.x * fx * fleckR;
+    pollenDuCam = rootCamU + mOffU + driftU + across.y * fx * fleckR;
+    pollenWpH = groundH + mBaseH + driftH + pollenFy * fleckR;
+  }
 
   let slopeLift = dot(slope, rootOffset);
-  let dsCam = bladeCamS + localS;
-  let duCam = bladeCamU + localU;
-  let wpH = groundH + slopeLift + localH;
+  let dsCam = select(bladeCamS + localS, pollenDsCam, isPollen);
+  let duCam = select(bladeCamU + localU, pollenDuCam, isPollen);
+  let wpH = select(groundH + slopeLift + localH, pollenWpH, isPollen);
 
   let camH = frame.cameraRing.z;
   let invR = 1.0 / max(1000.0, frame.ring.x);
@@ -170,7 +219,8 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   ) * select(1.0558643, 1.0209383, abs(side) > 0.5);
   let tLen2 = 1.0 + dot(slope, slope);
   let terrainLocalN = vec3<f32>(-slope.x, -slope.y, 1.0) * inverseSqrt(tLen2);
-  let rawBlendedN = mix(bladeLocalN, terrainLocalN, 0.55);
+  let nBlend = select(0.55, 0.80, isLitter);
+  let rawBlendedN = mix(bladeLocalN, terrainLocalN, nBlend);
   let blendedLocalN = rawBlendedN * inverseSqrt(max(dot(rawBlendedN, rawBlendedN), 1e-8));
   let worldN = vec3<f32>(
     blendedLocalN.x * cosTheta - blendedLocalN.z * sinTheta,
@@ -178,8 +228,15 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     blendedLocalN.x * sinTheta + blendedLocalN.z * cosTheta,
   );
 
-  let bladeCol = mix(rootCol, foliageCol * mix(0.86, 1.18, br1), smoothstep(0.0, 0.45, lv));
-  let ao = mix(0.55, 1.12, sqrt(lv)) * (0.92 + 0.08 * fade);
+  var bladeCol = mix(rootCol, foliageCol * mix(0.86, 1.18, br1), smoothstep(0.0, 0.45, lv));
+  var ao = mix(0.55, 1.12, sqrt(lv)) * (0.92 + 0.08 * fade);
+  if (isReed) {
+    bladeCol = mix(bladeCol, vec3<f32>(0.45, 0.34, 0.16), smoothstep(0.72, 0.98, lv) * 0.65);
+  } else if (isPollen) {
+    bladeCol = mix(rootCol, foliageCol, clamp(0.5 + 0.5 * pollenFy, 0.0, 1.0));
+    let pollenShimmer = select(0.84 + 0.16 * sin(driftT * 1.15 + pollenPhase), 0.90, motionScale < 0.5) * clamp(fade, 0.0, 1.0);
+    ao = -max(0.05, pollenShimmer);
+  }
 
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
@@ -234,6 +291,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
 
   // @gc-lit-begin
+  if (ao < 0.0) {
+    let shimmer = -ao;
+    let backDot = max(-dot(V, L), 0.0);
+    let forwardMie = backDot * backDot;
+    let pollenLit = in.col * sunCol * (sunVis * (0.95 + 1.45 * forwardMie) * shimmer);
+    return vec4<f32>(pollenLit, 1.0);
+  }
   var spec = vec3<f32>(0.0);
   var translucent = vec3<f32>(0.0);
   var diffuse = vec3<f32>(0.0);

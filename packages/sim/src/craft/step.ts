@@ -4,6 +4,12 @@ import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import { wrapPos } from '../core/pos.ts';
 import {
+  CYLINDER_G0_MPS2,
+  coriolisAcceleration,
+  effectiveGravityAt,
+  isClosedCylinderPhysics,
+} from '../cylinder-physics/physics.ts';
+import {
   CAPSULE_HEIGHT_M,
   CAPSULE_RADIUS_M,
   MIN_WALKABLE_NORMAL_H,
@@ -39,6 +45,7 @@ import {
   SHIP_SPIN_SPEED_CAP_FACTOR,
 } from './tuning.ts';
 import type { CraftAccel, CraftControls, CraftState, CraftTier, CraftTierParams } from './types.ts';
+import { runCraftLiveStepWasm } from './wasm/live.ts';
 import { runCraftStepWasm } from './wasm.ts';
 
 interface StepAux {
@@ -173,6 +180,7 @@ function tuningFor(
   tuning: CraftTuning | null | undefined,
   tier: Exclude<CraftTier, 'none'>,
 ): CraftTuning {
+  if (tuning === DEFAULT_CRAFT_TUNING) return DEFAULT_CRAFT_TUNING;
   if (
     tuning !== null &&
     typeof tuning === 'object' &&
@@ -366,15 +374,25 @@ function updateTelemetry(
     state.grounded = state.altAglM <= minClearanceM + 0.05 && Math.abs(state.velH) < 0.5;
   }
   state.airDensity = airDensityAt(ring, state.pos.h);
-  const rot = rotatingFrameAccel(
-    ring.radiusM,
-    omega,
-    state.pos.h,
-    state.velS,
-    state.velH,
-    scratchRot,
-  );
-  state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
+  if (state.tier === 'suit' && isClosedCylinderPhysics(ring)) {
+    const baseDownMps2 = effectiveGravityAt(ring, state.pos.h, 0);
+    const cor = coriolisAcceleration(ring, {
+      vs: state.velS,
+      vu: state.velU,
+      vh: state.velH,
+    });
+    state.effectiveG = Math.max(0, (baseDownMps2 - cor.ah) / CYLINDER_G0_MPS2);
+  } else {
+    const rot = rotatingFrameAccel(
+      ring.radiusM,
+      omega,
+      state.pos.h,
+      state.velS,
+      state.velH,
+      scratchRot,
+    );
+    state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
+  }
 }
 
 function sanitiseState(state: CraftState, circumferenceM: number): void {
@@ -409,7 +427,10 @@ export function stepCraftTs(
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 64;
   const W = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
   const maxU = W > 2 * RIM_MARGIN_M ? W * 0.5 - RIM_MARGIN_M : 0;
-  const maxH = Math.max(0, R - MIN_AXIS_CLEARANCE_M);
+  const axisClearanceM = isClosedCylinderPhysics(ring)
+    ? Math.min(MIN_AXIS_CLEARANCE_M, Math.max(50, R * 0.03))
+    : MIN_AXIS_CLEARANCE_M;
+  const maxH = Math.max(0, R - axisClearanceM);
   const omega = ringOmegaRadS(ring);
   const gMps2 = ringGravityMps2(ring);
   const vSpin = omega * R;
@@ -476,9 +497,26 @@ export function stepCraftTs(
     }
 
     if (!state.grounded) {
-      const rot = rotatingFrameAccel(R, omega, state.pos.h, state.velS, state.velH, scratchRot);
-      const nextVelS = clampVel(state.velS + rot.aS * dtS);
-      const nextVelH = clampVel(state.velH + rot.aH * dtS);
+      let aS: number;
+      let aH: number;
+      if (isClosedCylinderPhysics(ring)) {
+        // Closed O'Neill cylinder suit arc (#2219): smooth altitude-tapered gravity toward 0g
+        // at the central axis (singularity-free) + comfort-scaled Coriolis deflection.
+        const baseDownMps2 = effectiveGravityAt(ring, state.pos.h, 0);
+        const cor = coriolisAcceleration(ring, {
+          vs: state.velS,
+          vu: state.velU,
+          vh: state.velH,
+        });
+        aS = cor.as;
+        aH = -baseDownMps2 + cor.ah;
+      } else {
+        const rot = rotatingFrameAccel(R, omega, state.pos.h, state.velS, state.velH, scratchRot);
+        aS = rot.aS;
+        aH = rot.aH;
+      }
+      const nextVelS = clampVel(state.velS + aS * dtS);
+      const nextVelH = clampVel(state.velH + aH * dtS);
       const avgVelS = 0.5 * (state.velS + nextVelS);
       const avgVelH = 0.5 * (state.velH + nextVelH);
       const rEff = Math.max(MIN_AXIS_CLEARANCE_M, R - state.pos.h);
@@ -890,13 +928,28 @@ export function stepCraft(
   // Clamp before dispatch so the WASM kernel and the TS reference integrate the same tick.
   const dtS = Math.min(rawDtS, MAX_CRAFT_STEP_DT_S);
   const controls = safeControls(rawControls);
-  if (
-    ground === null &&
-    water === null &&
-    (state.tier === 'flycycle' || state.tier === 'ship') &&
-    runCraftStepWasm(state, getAux(state), ring, controls, dtS, 1, tuningFor(tuning, state.tier))
-  ) {
-    return state;
+  if (state.tier === 'flycycle' || state.tier === 'ship') {
+    const aux = getAux(state);
+    const tierTuning = tuningFor(tuning, state.tier);
+    if (ground === null && water === null) {
+      if (runCraftStepWasm(state, aux, ring, controls, dtS, 1, tierTuning)) {
+        return state;
+      }
+    } else if (
+      runCraftLiveStepWasm(
+        state,
+        aux,
+        ring,
+        ground,
+        water,
+        controls,
+        dtS,
+        sampleCraftSupport,
+        tierTuning,
+      )
+    ) {
+      return state;
+    }
   }
   return stepCraftTs(state, ring, ground, water, controls, dtS, tuning);
 }

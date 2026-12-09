@@ -5,6 +5,12 @@
 // and zero pass begin/end when no delighter overlaps the frustum).
 // Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
 
+// Pipeline specialization overrides: `4u` selects dynamic kind lookup (baseline fallback),
+// while `0u..3u` dead-code-eliminates all inactive quad evaluators cleanly on Metal 3.
+override SD_KIND: u32 = 4u;
+// When `cCyl >= 0.0` (camera inside the ring radius), `tNear` outside-ring branch is dead.
+override SD_ARCH_INSIDE: bool = false;
+
 const QUAD_KIND_SISTER: u32 = 0u;
 const QUAD_KIND_METEOR: u32 = 1u;
 const QUAD_KIND_STORM: u32 = 2u;
@@ -36,6 +42,8 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ray: vec3<f32>,
   @location(1) @interpolate(flat) quadIdx: u32,
+  @location(2) @interpolate(flat) flatA: vec4<f32>,
+  @location(3) @interpolate(flat) flatB: vec4<f32>,
 };
 
 @vertex
@@ -57,6 +65,35 @@ fn vs(
   let safeW = select(1.0, nearP.w, validW);
   out.ray = select(vec3<f32>(0.0, 0.0, 1.0), nearP.xyz / safeW, validW);
   out.quadIdx = quadIdx;
+  var flatA = vec4<f32>(0.0);
+  var flatB = vec4<f32>(0.0);
+  let kind = select(SD_KIND, u32(max(quad.d.x + 0.5, 0.0)), SD_KIND >= 4u);
+  if (kind == QUAD_KIND_SISTER) {
+    flatA = vec4<f32>(cross(quad.a.xyz, quad.b.xyz), cos(quad.c.w));
+    flatB = vec4<f32>(sin(quad.c.w), 0.0, 0.0, 0.0);
+  } else if (kind == QUAD_KIND_METEOR) {
+    let tailStart = max(0.0, quad.b.w - max(quad.c.w, 0.05));
+    flatA = vec4<f32>(cross(quad.a.xyz, quad.b.xyz), 0.0);
+    flatB = vec4<f32>(
+      1.0 / max(quad.a.w, 1e-4),
+      tailStart,
+      1.0 / max(quad.b.w - tailStart, 1e-4),
+      0.0,
+    );
+  } else if (kind == QUAD_KIND_CORONA) {
+    let alpha = max(quad.a.w, 0.003);
+    let starDir = quad.a.xyz;
+    let jewelRaw = starDir + quad.c.xyz * (alpha * 1.04);
+    let jewelLen2 = dot(jewelRaw, jewelRaw);
+    let jewelDir = select(
+      starDir,
+      jewelRaw * inverseSqrt(max(jewelLen2, 1e-8)),
+      jewelLen2 > 1e-8,
+    );
+    flatA = vec4<f32>(jewelDir, 1.0 / alpha);
+  }
+  out.flatA = flatA;
+  out.flatB = flatB;
   return out;
 }
 
@@ -79,7 +116,7 @@ fn archCoverage(dir: vec3<f32>, pixAng: f32) -> f32 {
   }
   let sDisc = sqrt(disc);
   var tHit = (b + sDisc) / a;
-  if (cCyl < 0.0) {
+  if (!SD_ARCH_INSIDE && cCyl < 0.0) {
     let tNear = (b - sDisc) / a;
     if (tNear > 1e-6) {
       tHit = tNear;
@@ -95,7 +132,13 @@ fn archCoverage(dir: vec3<f32>, pixAng: f32) -> f32 {
 }
 
 // Renders one hairline tilted distant sister ring pre-transformed into the local ring frame.
-fn evalSisterQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
+fn evalSisterQuad(
+  dir: vec3<f32>,
+  q: DelighterQuad,
+  flatA: vec4<f32>,
+  flatB: vec4<f32>,
+  pixAng: f32,
+) -> vec3<f32> {
   let center = q.a.xyz;
   let angRad = max(q.a.w, 1e-5);
   let cosDiff = dot(dir, center);
@@ -104,7 +147,7 @@ fn evalSisterQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   }
 
   let e1 = q.b.xyz;
-  let e2 = cross(center, e1);
+  let e2 = flatA.xyz;
   let rel = dir - center * cosDiff;
   let lx = dot(rel, e2);
   let ly = dot(rel, e1);
@@ -138,57 +181,47 @@ fn evalSisterQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
 
   var lit = 0.0;
   if (hairline > 0.0) {
-    let theta = atan2(ey, select(lx, 1e-7, abs(lx) < 1e-7 && abs(ey) < 1e-7));
-    lit = 0.28 + 0.72 * smoothstep(-0.35, 0.55, cos(theta - q.c.w));
+    let cosThetaDiff = (lx * flatA.w + ey * flatB.x) / max(rEll, 1e-7);
+    lit = 0.28 + 0.72 * smoothstep(-0.35, 0.55, cosThetaDiff);
   }
 
   return q.c.xyz * ((hairline * lit + starCore) * openSky);
 }
 
 // Renders one oblique grazing meteoroid / shooting star streak along its great-circle arc.
-fn evalMeteorQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
+fn evalMeteorQuad(
+  dir: vec3<f32>,
+  q: DelighterQuad,
+  flatA: vec4<f32>,
+  flatB: vec4<f32>,
+  pixAng: f32,
+) -> vec3<f32> {
   let col = q.c.xyz;
   if (max(col.x, max(col.y, col.z)) <= 0.001) {
     return vec3<f32>(0.0);
   }
   let startDir = q.a.xyz;
-  let arcLen = q.a.w;
   let tanDir = q.b.xyz;
   let uHead = q.b.w;
-  let tailFrac = max(q.c.w, 0.05);
 
   let along = dot(dir, tanDir);
   let forward = dot(dir, startDir);
   if (forward < 0.35) {
     return vec3<f32>(0.0);
   }
-  // Reject pixels well off the meteor's great-circle plane before trig (`atan2`/`cos`/`sin`).
-  let offPlane2 = max(1.0 - forward * forward - along * along, 0.0);
+  // Reject pixels well off the meteor's great-circle plane using exact normal-axis dot before atan2.
+  let offPlane = dot(dir, flatA.xyz);
+  let offPlane2 = offPlane * offPlane;
   let offBound = max(pixAng * 6.0, 0.015);
   if (offPlane2 > offBound * offBound) {
     return vec3<f32>(0.0);
   }
   let angAlong = atan2(along, forward);
-  let sNorm = angAlong / max(arcLen, 1e-4);
-  let tailStart = max(0.0, uHead - tailFrac);
+  let sNorm = angAlong * flatB.x;
+  let tailStart = flatB.y;
   if (sNorm < tailStart - 0.08 || sNorm > uHead + 0.08) {
     return vec3<f32>(0.0);
   }
-
-  let sClamped = clamp(sNorm, tailStart, uHead);
-  let angClamped = sClamped * arcLen;
-  let closest = startDir * cos(angClamped) + tanDir * sin(angClamped);
-  let perp = length(dir - closest);
-
-  let tailPos = clamp((sClamped - tailStart) / max(uHead - tailStart, 1e-4), 0.0, 1.0);
-  let width = max(pixAng * (0.95 + 1.15 * tailPos), 0.00055);
-  let perp2 = perp * perp;
-  let w2 = width * width;
-  var core = 0.0;
-  if (perp2 < w2 * 16.0) {
-    core = exp(-perp2 / w2);
-  }
-  let tailFade = tailPos * tailPos;
 
   let headVec = dir - q.d.yzw;
   let headD2 = dot(headVec, headVec);
@@ -196,11 +229,24 @@ fn evalMeteorQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let headW2 = headW * headW;
   var headGlow = 0.0;
   if (headD2 < headW2 * 16.0) {
-    let headDist = length(headVec);
-    headGlow = exp(-(headDist * headDist) / headW2) * 1.45;
+    headGlow = exp(-headD2 / headW2) * 1.45;
   }
 
-  return col * (core * tailFade + headGlow);
+  var streak = 0.0;
+  if (sNorm > tailStart) {
+    let tailPos = min((sNorm - tailStart) * flatB.z, 1.0);
+    let width = max(pixAng * (0.95 + 1.15 * tailPos), 0.00055);
+    let w2 = width * width;
+    let r = sqrt(forward * forward + along * along);
+    let perp2 = select(2.0 * offPlane2 / (1.0 + r), headD2, sNorm >= uHead);
+    var core = 0.0;
+    if (perp2 < w2 * 16.0) {
+      core = exp(-perp2 / w2);
+    }
+    streak = core * (tailPos * tailPos);
+  }
+
+  return col * (streak + headGlow);
 }
 
 // Gentle distant storm-band cloud glow strictly on the night arch.
@@ -215,7 +261,12 @@ fn evalStormQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   }
   let oneMinusCos = max(1.0 - cosA, 0.0);
   let ang2 = 2.0 * oneMinusCos * (1.0 + oneMinusCos * (0.1666667 + oneMinusCos * 0.0444444));
-  let glow = exp(-ang2 * q.c.x);
+  let xGlow = ang2 * q.c.x;
+  // exp(-6.9077553) = 0.001: skip exp() across outer storm annulus before archCoverage.
+  if (xGlow >= 6.9077553) {
+    return vec3<f32>(0.0);
+  }
+  let glow = exp(-xGlow);
   if (glow <= 0.001) {
     return vec3<f32>(0.0);
   }
@@ -228,24 +279,33 @@ fn evalStormQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
 
 // Renders smoothed shadow-plate eclipse penumbra rim & burnt-orange diamond-ring diffraction flare
 // during partial occultation. `q.c.w` carries the live `diamondFlare` phase in [0, 1].
-fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
+fn evalCoronaQuad(
+  dir: vec3<f32>,
+  q: DelighterQuad,
+  flatA: vec4<f32>,
+  pixAng: f32,
+) -> vec3<f32> {
   let starDir = q.a.xyz;
   let alpha = max(q.a.w, 0.003);
+  let invAlpha = flatA.w;
   let cosA = clamp(dot(dir, starDir), -1.0, 1.0);
   if (cosA < q.b.w) {
     return vec3<f32>(0.0);
   }
   let ang = acos(cosA);
-  let rNorm = ang / alpha;
+  let rNorm = ang * invAlpha;
   let flare = clamp(q.c.w, 0.0, 1.0);
 
-  let limbT = (rNorm - 1.08) / max(0.32, pixAng / alpha);
+  let limbT = (rNorm - 1.08) / max(0.32, pixAng * invAlpha);
   let limbT2 = limbT * limbT;
   var limbBand = 0.0;
   if (limbT2 < 16.0) {
     limbBand = exp(-limbT2);
   }
-  let outerHalo = exp(-max(rNorm - 1.0, 0.0) * 0.42) * smoothstep(0.82, 1.12, rNorm);
+  var outerHalo = 0.0;
+  if (rNorm > 0.82) {
+    outerHalo = exp(-max(rNorm - 1.0, 0.0) * 0.42) * smoothstep(0.82, 1.12, rNorm);
+  }
 
   let diamondDir = q.c.xyz;
   let ortho = q.d.yzw;
@@ -255,9 +315,9 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let rP2 = px * px + py * py;
   let invRP = inverseSqrt(max(rP2, 1e-14));
   let cp = select(1.0, px * invRP, rP2 > 1e-14);
-  let sp = select(0.0, py * invRP, rP2 > 1e-14);
   var streamers = 0.72;
   if (outerHalo > 0.001) {
+    let sp = select(0.0, py * invRP, rP2 > 1e-14);
     let cp2 = cp * cp;
     let sp2 = sp * sp;
     let cos2 = cp2 - sp2;
@@ -271,21 +331,14 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   // Sweeping coronal penumbra rim hugging the shadow-square grazing side (`+diamondDir`) with a
   // warm copper-orange chromospheric glow that wraps cleanly around the occluded star.
   let penumbraArc = smoothstep(-0.25, 0.75, cp);
-  let penumbraT = (rNorm - 1.18) / max(0.62, pixAng / alpha);
+  let penumbraT = (rNorm - 1.18) / max(0.62, pixAng * invAlpha);
   let penumbraT2 = penumbraT * penumbraT;
   var penumbraRim = 0.0;
   if (penumbraT2 < 16.0) {
     penumbraRim = exp(-penumbraT2) * (0.14 + 0.86 * penumbraArc) * (0.50 + 0.50 * flare);
   }
 
-  // Diamond-ring jewel bead & burnt-orange knife-edge diffraction flare at the ingress/egress edge.
-  let jewelRaw = starDir + diamondDir * (alpha * 1.04);
-  let jewelLen2 = dot(jewelRaw, jewelRaw);
-  let jewelDir = select(
-    starDir,
-    jewelRaw * inverseSqrt(max(jewelLen2, 1e-8)),
-    jewelLen2 > 1e-8,
-  );
+  let jewelDir = flatA.xyz;
   let jewelW = max(alpha * 0.65, pixAng * 2.2);
   let cosJewel = clamp(dot(dir, jewelDir), -1.0, 1.0);
   let jMax = min(jewelW * 4.0, 3.0);
@@ -368,15 +421,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let pixAng = max(sqrt(max(dot(ddx, ddx), dot(ddy, ddy))), 1e-5);
 
   let q = u.quads[min(in.quadIdx, 8u)];
-  let kind = u32(max(q.d.x + 0.5, 0.0));
+  let kind = select(SD_KIND, u32(max(q.d.x + 0.5, 0.0)), SD_KIND >= 4u);
   if (kind == QUAD_KIND_SISTER) {
-    return vec4<f32>(evalSisterQuad(dir, q, pixAng), 0.0);
+    return vec4<f32>(evalSisterQuad(dir, q, in.flatA, in.flatB, pixAng), 0.0);
   }
   if (kind == QUAD_KIND_METEOR) {
-    return vec4<f32>(evalMeteorQuad(dir, q, pixAng), 0.0);
+    return vec4<f32>(evalMeteorQuad(dir, q, in.flatA, in.flatB, pixAng), 0.0);
   }
   if (kind == QUAD_KIND_STORM) {
     return vec4<f32>(evalStormQuad(dir, q, pixAng), 0.0);
   }
-  return vec4<f32>(evalCoronaQuad(dir, q, pixAng), 0.0);
+  return vec4<f32>(evalCoronaQuad(dir, q, in.flatA, pixAng), 0.0);
 }

@@ -47,6 +47,51 @@
       ]
     },
     {
+      "id": "craft/glider-wing",
+      "kind": "craft",
+      "file": "craft/glider-wing/glider-wing.1ddbfc10.glb",
+      "bytes": 203484,
+      "vertexCount": 5631,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 19062,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 19062,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 31062,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.255862712860107,
+          2.0861626315316073e-10,
+          -1.2999999523162842
+        ],
+        "max": [
+          4.255862712860107,
+          1.4194014072418213,
+          1.2999999523162842
+        ],
+        "radius": 4.5435471534729
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "glass"
+      ]
+    },
+    {
       "id": "craft/personal-ship",
       "kind": "craft",
       "file": "craft/personal-ship/personal-ship.2e637171.glb",
@@ -553,6 +598,52 @@
         "accent",
         "metal",
         "trim",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/waystation-pavilion",
+      "kind": "station",
+      "file": "station/waystation-pavilion/waystation-pavilion.ae9f740a.glb",
+      "bytes": 247340,
+      "vertexCount": 7254,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17940,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17940,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32940,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7,
+          0,
+          -5.199999809265137
+        ],
+        "max": [
+          7,
+          8.600000381469727,
+          7.199999809265137
+        ],
+        "radius": 8.624074935913086
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
         "glass"
       ]
     }

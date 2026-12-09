@@ -347,5 +347,115 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     expect(hashCall).toBeGreaterThan(sectorGate);
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (periphMask > 0.01 && r > 0.55)');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (sceneDepth < 0.015)');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_USE_SPEC: bool = false;');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_IS_RIM: bool = false;');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_HAS_STREAKS: bool = true;');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_HAS_RIM_HALO: bool = true;');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_HAS_FLICKER: bool = true;');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('fn trFastAtan2(');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('screenScale: vec4<f32>');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('bandCol: vec4<f32>');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('rimTubeRgb: vec4<f32>');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('streakTubeRgb: vec4<f32>');
+  });
+
+  it('lazily specializes pipelines, writes 144B derived uniforms, and isolates destroy()', async () => {
+    const { device, raw } = makeMockDevice();
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    let pipeId = 0;
+    const baseDepthless = { id: 'base-depthless' };
+    const baseReadOnly = { id: 'base-ro' };
+    const specDepthless = { id: 'spec-depthless' };
+    const specReadOnly = { id: 'spec-ro' };
+    const createdPipelines = [baseDepthless, baseReadOnly, specDepthless, specReadOnly];
+    const asyncPipeMock = vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+      pipeDescs.push(desc);
+      return createdPipelines[pipeId++] ?? { id: `extra-${pipeId}` };
+    });
+    (raw as unknown as Record<string, unknown>).createRenderPipelineAsync = asyncPipeMock;
+
+    const pass = new TransitRidePass();
+    await pass.init(device, debugRing());
+    expect(asyncPipeMock).toHaveBeenCalledTimes(2);
+    expect(raw.createBuffer).toHaveBeenCalledWith(expect.objectContaining({ size: 144 }));
+    expect(pipeDescs[0]?.fragment?.constants).toBeUndefined();
+
+    const setPipeline = vi.fn();
+    const rp = {
+      setPipeline,
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const encoder = { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder;
+    const ctx = {
+      frame: 1,
+      timeS: 20,
+      width: 2560,
+      height: 1440,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder,
+      colorView: { label: 'swap' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext;
+
+    pass.setRideTelemetry({
+      ...sampleRide(),
+      isRimExpress: true,
+      weightless: true,
+      effectiveG: 0,
+      flicker: { sunVisible: 0, flickerHz: 0, bandPhase: 0, safePulseGain: 0 },
+    });
+
+    // Zero or invalid extent skips without drawing or compiling specialized pipelines.
+    pass.encode({ ...ctx, width: 0, height: 0 } as unknown as HifiFrameContext);
+    expect(pass.lastActive).toBe(false);
+    expect(asyncPipeMock).toHaveBeenCalledTimes(2);
+
+    // First valid frame uses baseline fallback and kicks off lazy async specialization.
+    pass.encode(ctx);
+    expect(setPipeline).toHaveBeenLastCalledWith(baseDepthless);
+    expect(asyncPipeMock).toHaveBeenCalledTimes(3);
+    expect(pipeDescs[2]?.fragment?.constants).toEqual({
+      TR_USE_SPEC: 1,
+      TR_IS_RIM: 1,
+      TR_HAS_STREAKS: 1,
+      TR_HAS_RIM_HALO: 1,
+      TR_HAS_FLICKER: 0,
+    });
+
+    const writeData = raw.queue.writeBuffer.mock.calls[0]?.[2] as Float32Array;
+    expect(writeData).toBeInstanceOf(Float32Array);
+    expect(writeData.length).toBe(36);
+    expect(writeData[24]).toBeCloseTo(1 / 2560, 7);
+    expect(writeData[25]).toBeCloseTo(1 / 1440, 7);
+    expect(writeData[26]).toBeCloseTo(2560 / 1440, 6);
+
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(asyncPipeMock).toHaveBeenCalledTimes(4);
+
+    // Steady-state frame swaps to cached specialized pipeline with 0 extra compilations.
+    pass.encode(ctx);
+    expect(setPipeline).toHaveBeenLastCalledWith(specDepthless);
+    expect(asyncPipeMock).toHaveBeenCalledTimes(4);
+
+    // Preempted specialization after destroy() must not resurrect or reject.
+    let resolveDelayed!: () => void;
+    const delayPipeline = new Promise<void>((r) => {
+      resolveDelayed = r;
+    });
+    const delayed = makeMockDevice({ delayPipeline });
+    const pass2 = new TransitRidePass();
+    const pInit = pass2.init(delayed.device, debugRing());
+    pass2.destroy();
+    resolveDelayed();
+    await expect(pInit).resolves.toBeUndefined();
+    expect(delayed.raw.createBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
   });
 });
