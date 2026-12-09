@@ -82,8 +82,9 @@ const scratchFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchTo: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchLocal: [number, number, number] = [0, 0, 0];
 
-function isFiniteCapsulePos(capsule: CapsuleState): boolean {
+function isFiniteCapsulePos(capsule: CapsuleState | null | undefined): capsule is CapsuleState {
   return (
+    capsule != null &&
     isFiniteRingPos(capsule.origin) &&
     Number.isFinite(capsule.localS) &&
     Number.isFinite(capsule.localU) &&
@@ -105,6 +106,9 @@ export function waterStep(
   dtS: number,
 ): boolean {
   if (
+    !world ||
+    !move ||
+    !ground ||
     !waterEnabled(world) ||
     !isValidCircumference(circumferenceM) ||
     !Number.isFinite(dtS) ||
@@ -128,8 +132,13 @@ export function waterStep(
   const flowS = Number.isFinite(state.flowS) ? state.flowS : 0;
   const flowU = Number.isFinite(state.flowU) ? state.flowU : 0;
   const footH = capsule.origin.h + capsule.localH;
+  if (!Number.isFinite(footH)) {
+    state.feetDepthM = 0;
+    state.mode = 'dry';
+    return false;
+  }
   const feetDepth = state.surfaceM - footH;
-  state.feetDepthM = Math.max(0, feetDepth);
+  state.feetDepthM = Number.isFinite(feetDepth) ? Math.max(0, feetDepth) : 0;
   const depth = state.depthM;
 
   // Feet must be in the water either way: a swimmer teleported (or thrown) above deep water
@@ -140,8 +149,14 @@ export function waterStep(
   if (swim) {
     state.mode = 'swim';
     stepSwim(capsule, ground, circumferenceM, state.surfaceM, flowS, flowU, move, dtS);
-    state.feetDepthM = Math.max(0, state.surfaceM - (capsule.origin.h + capsule.localH));
-    obs.count(SIM_WATER_METRIC, 1);
+    const nextFootH = capsule.origin.h + capsule.localH;
+    const nextFeetDepth = Number.isFinite(nextFootH) ? state.surfaceM - nextFootH : 0;
+    state.feetDepthM = Number.isFinite(nextFeetDepth) ? Math.max(0, nextFeetDepth) : 0;
+    try {
+      obs.count(SIM_WATER_METRIC, 1);
+    } catch {
+      // Never let telemetry counters break sim physics.
+    }
     return true;
   }
 
@@ -165,8 +180,10 @@ export function waterStep(
   const f = wadeFraction(depth);
   const safeMoveS = Number.isFinite(move.moveS) ? move.moveS : 0;
   const safeMoveU = Number.isFinite(move.moveU) ? move.moveU : 0;
-  move.moveS = safeMoveS * k + flowS * f;
-  move.moveU = safeMoveU * k + flowU * f;
+  const nextMoveS = safeMoveS * k + flowS * f;
+  const nextMoveU = safeMoveU * k + flowU * f;
+  move.moveS = Number.isFinite(nextMoveS) ? nextMoveS : 0;
+  move.moveU = Number.isFinite(nextMoveU) ? nextMoveU : 0;
   return false;
 }
 
@@ -180,10 +197,16 @@ function liftAboveGround(capsule: CapsuleState, ground: Ground, circumferenceM: 
     circumferenceM,
     scratchFrom,
   );
-  const bedH = ground.heightAt(scratchFrom.ts0, scratchFrom.s, scratchFrom.u);
+  let bedH = Number.NaN;
+  try {
+    bedH = ground.heightAt(scratchFrom.ts0, scratchFrom.s, scratchFrom.u);
+  } catch {
+    return;
+  }
   const footH = capsule.origin.h + capsule.localH;
-  if (Number.isFinite(bedH) && footH < bedH + SKIN_M) {
-    capsule.localH = bedH + SKIN_M - capsule.origin.h;
+  if (Number.isFinite(bedH) && Number.isFinite(footH) && footH < bedH + SKIN_M) {
+    const nextLocalH = bedH + SKIN_M - capsule.origin.h;
+    if (Number.isFinite(nextLocalH)) capsule.localH = nextLocalH;
   }
 }
 
@@ -199,6 +222,8 @@ export function stepSwim(
   dtS: number,
 ): void {
   if (
+    !ground ||
+    !move ||
     !isValidCircumference(circumferenceM) ||
     !Number.isFinite(dtS) ||
     dtS <= 0 ||
@@ -217,28 +242,35 @@ export function stepSwim(
   const safeMoveU = Number.isFinite(move.moveU) ? move.moveU : 0;
   const safeFlowS = Number.isFinite(flowS) ? flowS : 0;
   const safeFlowU = Number.isFinite(flowU) ? flowU : 0;
-  capsule.velS = safeMoveS * k + safeFlowS;
-  capsule.velU = safeMoveU * k + safeFlowU;
+  const rawVelS = safeMoveS * k + safeFlowS;
+  const rawVelU = safeMoveU * k + safeFlowU;
+  capsule.velS = Number.isFinite(rawVelS) ? rawVelS : 0;
+  capsule.velU = Number.isFinite(rawVelU) ? rawVelU : 0;
   if (!Number.isFinite(capsule.velH)) capsule.velH = 0;
 
   const footH = capsule.origin.h + capsule.localH;
+  if (!Number.isFinite(footH)) return;
   const floatH = surfaceM - FLOAT_FEET_DEPTH_M;
-  const buoyant = Math.max(
-    -SWIM_VERTICAL_MPS,
-    Math.min(SWIM_VERTICAL_MPS, BUOYANCY_GAIN_PER_S * (floatH - footH)),
-  );
+  const rawBuoy = BUOYANCY_GAIN_PER_S * (floatH - footH);
+  const buoyant = Number.isFinite(rawBuoy)
+    ? Math.max(-SWIM_VERTICAL_MPS, Math.min(SWIM_VERTICAL_MPS, rawBuoy))
+    : 0;
   let target = buoyant;
   if (move.dive && !move.rise) target = -SWIM_VERTICAL_MPS;
   else if (move.rise && !move.dive && footH < surfaceM - RISE_MIN_FEET_DEPTH_M) {
     target = SWIM_VERTICAL_MPS;
   }
-  capsule.velH += (target - capsule.velH) * (1 - Math.exp(-WATER_DRAG_PER_S * dtS));
+  const nextVelH = capsule.velH + (target - capsule.velH) * (1 - Math.exp(-WATER_DRAG_PER_S * dtS));
+  capsule.velH = Number.isFinite(nextVelH) ? nextVelH : 0;
 
   // Sweep and slide (as in `player/capsule.ts`): contact with the bed or a bank removes only
   // the part of the move into it, and the rest of the tick's move carries on along it.
   let remS = capsule.velS * dtS;
   let remU = capsule.velU * dtS;
   let remH = capsule.velH * dtS;
+  if (!Number.isFinite(remS)) remS = 0;
+  if (!Number.isFinite(remU)) remU = 0;
+  if (!Number.isFinite(remH)) remH = 0;
   const o = capsule.origin;
   for (let iter = 0; iter < SWIM_SLIDE_ITERS; iter++) {
     if (remS * remS + remU * remU + remH * remH < 1e-12) break;
@@ -251,8 +283,13 @@ export function stepSwim(
       circumferenceM,
       scratchTo,
     );
-    const hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
-    if (!isFiniteRingPos(hit.pos)) {
+    let hit: ReturnType<Ground['sweepCapsule']> | null = null;
+    try {
+      hit = ground.sweepCapsule(scratchFrom, scratchTo, CAPSULE_RADIUS_M, CAPSULE_HEIGHT_M);
+    } catch {
+      break;
+    }
+    if (!hit || !isFiniteRingPos(hit.pos)) {
       break;
     }
     ringPosToLocal(o, hit.pos, circumferenceM, scratchLocal);

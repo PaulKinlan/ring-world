@@ -439,4 +439,60 @@ describe('sim/player WAT/WASM capsule & heightfield kernel (#1797)', () => {
     // Real budget <= 0.08 ms for 20 x 512 normals; Rule-9 CI ceiling 10x = 0.8 ms.
     expect(normRes.normalisedMs).toBeLessThan(0.8);
   });
+
+  it('guards nullish/non-finite/overflowing WASM wrapper inputs without poisoning state', () => {
+    // evalHemisphereBatch & evalWalkableNormalsBatch reject nullish arrays and NaN/negative counts cleanly.
+    const emptyHemi = evalHemisphereBatch(
+      null as unknown as Float64Array,
+      new Float64Array(4),
+      new Float64Array(4),
+      Number.NaN,
+      0.5,
+      0.35,
+      Number.NaN,
+    );
+    expect(Number.isFinite(emptyHemi.clearance)).toBe(true);
+    expect(emptyHemi.nh).toBe(1);
+
+    const out = new Uint8Array(4).fill(7);
+    evalWalkableNormalsBatch(
+      null as unknown as Float64Array,
+      new Float64Array(4),
+      new Float64Array(4),
+      Number.NaN,
+      out,
+    );
+    expect(Array.from(out)).toEqual([7, 7, 7, 7]);
+
+    // stepFlatCapsuleBatch rejects NaN / out-of-i32 ticks (2**32 + 1) and sanitizes NaN velocity/gravity.
+    const st = createCapsuleState({ ts0: 0, s: 10, u: 0, h: 0 }, SMALL_C, true);
+    expect(stepFlatCapsuleBatch(st, Number.NaN, 0, SMALL_C, 1, 1, 0, 0, DT)).toBe(false);
+    expect(stepFlatCapsuleBatch(st, 2 ** 32 + 1, 0, SMALL_C, 1, 1, 0, 0, DT)).toBe(false);
+    expect(stepFlatCapsuleBatch(st, 1, Number.NaN, SMALL_C, 1, 1, 0, 0, DT)).toBe(false);
+    expect(
+      stepFlatCapsuleBatch(null as unknown as CapsuleState, 1, 0, SMALL_C, 1, 1, 0, 0, DT),
+    ).toBe(false);
+
+    st.velS = Number.NaN;
+    st.velH = Number.POSITIVE_INFINITY;
+    expect(
+      stepFlatCapsuleBatch(st, 2, 0, SMALL_C, Number.NaN, Number.POSITIVE_INFINITY, 0, 0, DT),
+    ).toBe(true);
+    expect(Number.isFinite(st.localS)).toBe(true);
+    expect(Number.isFinite(st.velS)).toBe(true);
+    expect(Number.isFinite(st.velH)).toBe(true);
+
+    // evalRimClearanceSample handles nullish innerHeights and non-finite inputs cleanly.
+    const badRim = evalRimClearanceSample(
+      null as unknown as Float64Array,
+      null,
+      Number.NaN,
+      0.5,
+      0.35,
+      Number.NaN,
+      Number.NaN,
+    );
+    expect(Number.isFinite(badRim.clearance)).toBe(true);
+    expect(badRim.hasUphillRim).toBe(false);
+  });
 });

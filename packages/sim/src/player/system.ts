@@ -42,8 +42,10 @@ const runtimes = new WeakMap<World, PlayerRuntime>();
 const worldgenGroundCache = new WeakMap<RingSpec, Ground>();
 
 /** True when `ring` carries full RingSpec metadata and valid positive dimensions for `@arcward/worldgen`. */
-export function isFullRingSpec(ring: RingSpec): boolean {
+export function isFullRingSpec(ring: RingSpec | null | undefined): boolean {
   return (
+    ring != null &&
+    typeof ring === 'object' &&
     typeof ring.seed === 'bigint' &&
     typeof ring.ringClass === 'string' &&
     isValidCircumference(ring.circumferenceM) &&
@@ -59,14 +61,18 @@ export function isFullRingSpec(ring: RingSpec): boolean {
 export function defaultGroundForRing(ring: RingSpec): Ground {
   if (!isFullRingSpec(ring)) {
     return createFlatGround(
-      isValidCircumference(ring.circumferenceM) ? ring.circumferenceM : 64,
+      ring && isValidCircumference(ring.circumferenceM) ? ring.circumferenceM : 64,
       0,
     );
   }
   let g = worldgenGroundCache.get(ring);
   if (!g) {
-    g = groundFor(sharedRingContext(ring));
-    worldgenGroundCache.set(ring, g);
+    try {
+      g = groundFor(sharedRingContext(ring));
+      worldgenGroundCache.set(ring, g);
+    } catch {
+      return createFlatGround(ring.circumferenceM, 0);
+    }
   }
   return g;
 }
@@ -276,7 +282,12 @@ export const system: System = {
       const safeTs0 = Number.isFinite(view.pos.ts0) ? view.pos.ts0 : 0;
       const safeS = Number.isFinite(view.pos.s) ? view.pos.s : 0;
       const safeU = Number.isFinite(view.pos.u) ? view.pos.u : 0;
-      const groundH = ground.heightAt(safeTs0, safeS, safeU);
+      let groundH = Number.NaN;
+      try {
+        groundH = ground.heightAt(safeTs0, safeS, safeU);
+      } catch {
+        groundH = Number.NaN;
+      }
       const rawFootH = Number.isFinite(view.pos.h) ? view.pos.h - EYE_HEIGHT_M : Number.NaN;
       const finiteGround = Number.isFinite(groundH);
       const liftedOutOfGround = finiteGround && (!Number.isFinite(rawFootH) || rawFootH < groundH);

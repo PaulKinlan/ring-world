@@ -258,4 +258,35 @@ describe('safePlacement', () => {
     // Bounded doubling search never spins thousands of rings on 1e308 maxSearchRadiusM.
     expect(heightCalls).toBeLessThan(6000);
   });
+
+  it('guards nullish opts/target/ground and throwing ground/water queries cleanly', () => {
+    const nullRes = resolvePlacement(
+      null as unknown as Ground,
+      null as unknown as RingPos,
+      null as unknown as Parameters<typeof resolvePlacement>[2],
+    );
+    expect(nullRes.mode).toBe('fly');
+    expect(Number.isFinite(nullRes.pos.h)).toBe(true);
+
+    const throwingGround: Ground = {
+      heightAt() {
+        throw new Error('heightAt failed');
+      },
+      sweepCapsule() {
+        throw new Error('sweepCapsule failed');
+      },
+    };
+    const throwingWater = {
+      waterAt() {
+        throw new Error('waterAt failed');
+      },
+    };
+    const res = resolvePlacement(
+      throwingGround,
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      { circumferenceM: C, maxSearchRadiusM: 4, water: throwingWater },
+    );
+    expect(res.mode).toBe('fly');
+    expect(Number.isFinite(res.pos.h)).toBe(true);
+  });
 });

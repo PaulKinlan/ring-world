@@ -55,10 +55,11 @@ export interface CapsuleWasmRuntime {
 }
 
 let cachedRuntime: CapsuleWasmRuntime | null | undefined;
+let cachedBuffer: ArrayBufferLike | null = null;
 let forceTsFallback = false;
 
 export function setForceCapsuleTsFallback(fallback: boolean): void {
-  forceTsFallback = fallback;
+  forceTsFallback = Boolean(fallback);
 }
 
 export function isCapsuleWasmActive(): boolean {
@@ -72,9 +73,32 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+function bindRuntimeViews(exports: CapsuleKernelExports, byteLength: number): CapsuleWasmRuntime {
+  const buf = exports.mem.buffer;
+  cachedBuffer = buf;
+  return {
+    byteLength,
+    exports,
+    stF64: new Float64Array(buf, 0, 13),
+    stI32: new Int32Array(buf, 104, 6),
+    clrOut: new Float64Array(buf, 128, 16),
+    slideF64: new Float64Array(buf, 256, 16),
+    rimZ: new Float64Array(buf, 512, 16),
+    ptDx: new Float64Array(buf, 1024, CAPSULE_WASM_MAX_BATCH),
+    ptDy: new Float64Array(buf, 5120, CAPSULE_WASM_MAX_BATCH),
+    ptZ: new Float64Array(buf, 9216, CAPSULE_WASM_MAX_BATCH),
+    normOut: new Uint8Array(buf, 13312, CAPSULE_WASM_MAX_BATCH),
+  };
+}
+
 export function getCapsuleWasmRuntime(): CapsuleWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null && cachedRuntime.exports.mem.buffer !== cachedBuffer) {
+      cachedRuntime = bindRuntimeViews(cachedRuntime.exports, cachedRuntime.byteLength);
+    }
+    return cachedRuntime;
+  }
   if (typeof WebAssembly !== 'object' || typeof atob !== 'function') {
     cachedRuntime = null;
     return null;
@@ -84,26 +108,15 @@ export function getCapsuleWasmRuntime(): CapsuleWasmRuntime | null {
     const mod = new WebAssembly.Module(bytes);
     const inst = new WebAssembly.Instance(mod);
     const exports = inst.exports as unknown as CapsuleKernelExports;
-    const buf = exports.mem.buffer;
-    cachedRuntime = {
-      byteLength: bytes.byteLength,
-      exports,
-      stF64: new Float64Array(buf, 0, 13),
-      stI32: new Int32Array(buf, 104, 6),
-      clrOut: new Float64Array(buf, 128, 16),
-      slideF64: new Float64Array(buf, 256, 16),
-      rimZ: new Float64Array(buf, 512, 16),
-      ptDx: new Float64Array(buf, 1024, CAPSULE_WASM_MAX_BATCH),
-      ptDy: new Float64Array(buf, 5120, CAPSULE_WASM_MAX_BATCH),
-      ptZ: new Float64Array(buf, 9216, CAPSULE_WASM_MAX_BATCH),
-      normOut: new Uint8Array(buf, 13312, CAPSULE_WASM_MAX_BATCH),
-    };
+    cachedRuntime = bindRuntimeViews(exports, bytes.byteLength);
     return cachedRuntime;
   } catch {
     cachedRuntime = null;
     return null;
   }
 }
+
+const MAX_I32 = 0x7fff_ffff;
 
 /**
  * Evaluates a batch of `(dx, dy, z)` hemisphere contact samples against a capsule foot-cap
@@ -121,42 +134,58 @@ export function evalHemisphereBatch(
   initialNu = 0,
   initialNh = 1,
 ): { clearance: number; ns: number; nu: number; nh: number } {
-  const n = Math.max(0, Math.min(count, dx.length, dy.length, z.length));
-  let clearance = initialClearance;
-  let ns = initialNs;
-  let nu = initialNu;
-  let nh = initialNh;
-  if (n === 0 || radiusM <= 0 || !Number.isFinite(cH) || !Number.isFinite(radiusM)) {
+  let clearance = Number.isFinite(initialClearance) ? initialClearance : 0;
+  let ns = Number.isFinite(initialNs) ? initialNs : 0;
+  let nu = Number.isFinite(initialNu) ? initialNu : 0;
+  let nh = Number.isFinite(initialNh) ? initialNh : 1;
+  if (
+    !dx ||
+    !dy ||
+    !z ||
+    !Number.isFinite(count) ||
+    count <= 0 ||
+    !Number.isFinite(cH) ||
+    !Number.isFinite(radiusM) ||
+    radiusM <= 0
+  ) {
+    return { clearance, ns, nu, nh };
+  }
+  const n = Math.max(0, Math.min(Math.floor(count), dx.length, dy.length, z.length));
+  if (n === 0) {
     return { clearance, ns, nu, nh };
   }
   const rt = getCapsuleWasmRuntime();
   if (rt) {
-    const clr = rt.clrOut;
-    clr[0] = clearance;
-    clr[1] = ns;
-    clr[2] = nu;
-    clr[3] = nh;
-    for (let offset = 0; offset < n; offset += CAPSULE_WASM_MAX_BATCH) {
-      const chunk = Math.min(CAPSULE_WASM_MAX_BATCH, n - offset);
-      if (dx instanceof Float64Array && dy instanceof Float64Array && z instanceof Float64Array) {
-        rt.ptDx.set(dx.subarray(offset, offset + chunk));
-        rt.ptDy.set(dy.subarray(offset, offset + chunk));
-        rt.ptZ.set(z.subarray(offset, offset + chunk));
-      } else {
-        for (let i = 0; i < chunk; i++) {
-          rt.ptDx[i] = dx[offset + i] ?? 0;
-          rt.ptDy[i] = dy[offset + i] ?? 0;
-          rt.ptZ[i] = z[offset + i] ?? 0;
+    try {
+      const clr = rt.clrOut;
+      clr[0] = clearance;
+      clr[1] = ns;
+      clr[2] = nu;
+      clr[3] = nh;
+      for (let offset = 0; offset < n; offset += CAPSULE_WASM_MAX_BATCH) {
+        const chunk = Math.min(CAPSULE_WASM_MAX_BATCH, n - offset);
+        if (dx instanceof Float64Array && dy instanceof Float64Array && z instanceof Float64Array) {
+          rt.ptDx.set(dx.subarray(offset, offset + chunk));
+          rt.ptDy.set(dy.subarray(offset, offset + chunk));
+          rt.ptZ.set(z.subarray(offset, offset + chunk));
+        } else {
+          for (let i = 0; i < chunk; i++) {
+            rt.ptDx[i] = dx[offset + i] ?? 0;
+            rt.ptDy[i] = dy[offset + i] ?? 0;
+            rt.ptZ[i] = z[offset + i] ?? 0;
+          }
         }
+        rt.exports.considerHemisphereBatch(chunk, cH, radiusM);
       }
-      rt.exports.considerHemisphereBatch(chunk, cH, radiusM);
+      return {
+        clearance: clr[0] ?? clearance,
+        ns: clr[1] ?? ns,
+        nu: clr[2] ?? nu,
+        nh: clr[3] ?? nh,
+      };
+    } catch {
+      // Fall back cleanly to pure TS on WASM trap.
     }
-    return {
-      clearance: clr[0] ?? clearance,
-      ns: clr[1] ?? ns,
-      nu: clr[2] ?? nu,
-      nh: clr[3] ?? nh,
-    };
   }
   const rSq = radiusM * radiusM;
   for (let i = 0; i < n; i++) {
@@ -202,27 +231,38 @@ export function evalWalkableNormalsBatch(
   count: number,
   out: Uint8Array,
 ): void {
-  const n = Math.max(0, Math.min(count, nx.length, ny.length, nz.length, out.length));
+  if (!nx || !ny || !nz || !(out instanceof Uint8Array) || !Number.isFinite(count) || count <= 0) {
+    return;
+  }
+  const n = Math.max(0, Math.min(Math.floor(count), nx.length, ny.length, nz.length, out.length));
   if (n === 0) return;
   const rt = getCapsuleWasmRuntime();
   if (rt) {
-    for (let offset = 0; offset < n; offset += CAPSULE_WASM_MAX_BATCH) {
-      const chunk = Math.min(CAPSULE_WASM_MAX_BATCH, n - offset);
-      if (nx instanceof Float64Array && ny instanceof Float64Array && nz instanceof Float64Array) {
-        rt.ptDx.set(nx.subarray(offset, offset + chunk));
-        rt.ptDy.set(ny.subarray(offset, offset + chunk));
-        rt.ptZ.set(nz.subarray(offset, offset + chunk));
-      } else {
-        for (let i = 0; i < chunk; i++) {
-          rt.ptDx[i] = nx[offset + i] ?? 0;
-          rt.ptDy[i] = ny[offset + i] ?? 0;
-          rt.ptZ[i] = nz[offset + i] ?? 0;
+    try {
+      for (let offset = 0; offset < n; offset += CAPSULE_WASM_MAX_BATCH) {
+        const chunk = Math.min(CAPSULE_WASM_MAX_BATCH, n - offset);
+        if (
+          nx instanceof Float64Array &&
+          ny instanceof Float64Array &&
+          nz instanceof Float64Array
+        ) {
+          rt.ptDx.set(nx.subarray(offset, offset + chunk));
+          rt.ptDy.set(ny.subarray(offset, offset + chunk));
+          rt.ptZ.set(nz.subarray(offset, offset + chunk));
+        } else {
+          for (let i = 0; i < chunk; i++) {
+            rt.ptDx[i] = nx[offset + i] ?? 0;
+            rt.ptDy[i] = ny[offset + i] ?? 0;
+            rt.ptZ[i] = nz[offset + i] ?? 0;
+          }
         }
+        rt.exports.evalWalkableNormalsBatch(chunk);
+        out.set(rt.normOut.subarray(0, chunk), offset);
       }
-      rt.exports.evalWalkableNormalsBatch(chunk);
-      out.set(rt.normOut.subarray(0, chunk), offset);
+      return;
+    } catch {
+      // Fall back cleanly to pure TS on WASM trap.
     }
-    return;
   }
   const minNh = Math.cos(Math.PI / 4) - 1e-6;
   for (let i = 0; i < n; i++) {
@@ -270,69 +310,94 @@ export function stepFlatCapsuleBatch(
   tsFallbackStep?: (jumpPressed: boolean) => void,
 ): boolean {
   if (
+    !state?.origin ||
+    !Array.isArray(state.groundNormal) ||
+    !Number.isSafeInteger(ticks) ||
     ticks <= 0 ||
+    ticks > MAX_I32 ||
+    !Number.isFinite(heightM) ||
     !Number.isFinite(circumferenceM) ||
     circumferenceM <= 0 ||
     !Number.isFinite(dtS) ||
-    dtS <= 0
+    dtS <= 0 ||
+    !Number.isFinite(state.origin.ts0) ||
+    !Number.isFinite(state.origin.s) ||
+    !Number.isFinite(state.origin.u) ||
+    !Number.isFinite(state.origin.h) ||
+    !Number.isFinite(state.localS) ||
+    !Number.isFinite(state.localU) ||
+    !Number.isFinite(state.localH)
   ) {
     return false;
   }
+  const safeGravityG = Number.isFinite(gravityG) && gravityG > 0 ? gravityG : 1;
+  const safeMoveS = Number.isFinite(moveS) ? moveS : 0;
+  const safeMoveU = Number.isFinite(moveU) ? moveU : 0;
+  const safeJumpPeriod =
+    Number.isSafeInteger(jumpPeriod) && jumpPeriod > 0 && jumpPeriod <= MAX_I32 ? jumpPeriod : 0;
+  if (!Number.isFinite(state.velS)) state.velS = 0;
+  if (!Number.isFinite(state.velU)) state.velU = 0;
+  if (!Number.isFinite(state.velH)) state.velH = 0;
+
   const rt = getCapsuleWasmRuntime();
   if (rt) {
-    const f = rt.stF64;
-    const i32 = rt.stI32;
-    f[0] = state.origin.ts0;
-    f[1] = state.origin.s;
-    f[2] = state.origin.u;
-    f[3] = state.origin.h;
-    f[4] = state.localS;
-    f[5] = state.localU;
-    f[6] = state.localH;
-    f[7] = state.velS;
-    f[8] = state.velU;
-    f[9] = state.velH;
-    f[10] = state.groundNormal[0];
-    f[11] = state.groundNormal[1];
-    f[12] = state.groundNormal[2];
-    i32[0] = state.grounded ? 1 : 0;
-    i32[1] = state.onSteepSlope ? 1 : 0;
-    i32[2] = state.rebaseCount;
-    if (
-      rt.exports.stepCapsuleFlatBatch(
-        ticks,
-        heightM,
-        circumferenceM,
-        gravityG,
-        moveS,
-        moveU,
-        jumpPeriod,
-        dtS,
-      ) === 0
-    ) {
+    try {
+      const f = rt.stF64;
+      const i32 = rt.stI32;
+      f[0] = state.origin.ts0;
+      f[1] = state.origin.s;
+      f[2] = state.origin.u;
+      f[3] = state.origin.h;
+      f[4] = state.localS;
+      f[5] = state.localU;
+      f[6] = state.localH;
+      f[7] = state.velS;
+      f[8] = state.velU;
+      f[9] = state.velH;
+      f[10] = Number.isFinite(state.groundNormal[0]) ? state.groundNormal[0] : 0;
+      f[11] = Number.isFinite(state.groundNormal[1]) ? state.groundNormal[1] : 0;
+      f[12] = Number.isFinite(state.groundNormal[2]) ? state.groundNormal[2] : 1;
+      i32[0] = state.grounded ? 1 : 0;
+      i32[1] = state.onSteepSlope ? 1 : 0;
+      i32[2] = Number.isFinite(state.rebaseCount) ? state.rebaseCount | 0 : 0;
+      if (
+        rt.exports.stepCapsuleFlatBatch(
+          ticks,
+          heightM,
+          circumferenceM,
+          safeGravityG,
+          safeMoveS,
+          safeMoveU,
+          safeJumpPeriod,
+          dtS,
+        ) !== 0
+      ) {
+        state.origin.ts0 = f[0] ?? state.origin.ts0;
+        state.origin.s = f[1] ?? state.origin.s;
+        state.origin.u = f[2] ?? state.origin.u;
+        state.origin.h = f[3] ?? state.origin.h;
+        state.localS = f[4] ?? state.localS;
+        state.localU = f[5] ?? state.localU;
+        state.localH = f[6] ?? state.localH;
+        state.velS = f[7] ?? 0;
+        state.velU = f[8] ?? 0;
+        state.velH = f[9] ?? 0;
+        state.groundNormal[0] = f[10] ?? 0;
+        state.groundNormal[1] = f[11] ?? 0;
+        state.groundNormal[2] = f[12] ?? 1;
+        state.grounded = i32[0] !== 0;
+        state.onSteepSlope = i32[1] !== 0;
+        state.rebaseCount = i32[2] ?? state.rebaseCount;
+        return true;
+      }
       return false;
+    } catch {
+      // Fall back cleanly to tsFallbackStep on WASM trap.
     }
-    state.origin.ts0 = f[0] ?? state.origin.ts0;
-    state.origin.s = f[1] ?? state.origin.s;
-    state.origin.u = f[2] ?? state.origin.u;
-    state.origin.h = f[3] ?? state.origin.h;
-    state.localS = f[4] ?? state.localS;
-    state.localU = f[5] ?? state.localU;
-    state.localH = f[6] ?? state.localH;
-    state.velS = f[7] ?? 0;
-    state.velU = f[8] ?? 0;
-    state.velH = f[9] ?? 0;
-    state.groundNormal[0] = f[10] ?? 0;
-    state.groundNormal[1] = f[11] ?? 0;
-    state.groundNormal[2] = f[12] ?? 1;
-    state.grounded = i32[0] !== 0;
-    state.onSteepSlope = i32[1] !== 0;
-    state.rebaseCount = i32[2] ?? state.rebaseCount;
-    return true;
   }
   if (!tsFallbackStep) return false;
   for (let i = 0; i < ticks; i++) {
-    tsFallbackStep(jumpPeriod > 0 && i % jumpPeriod === 0);
+    tsFallbackStep(safeJumpPeriod > 0 && i % safeJumpPeriod === 0);
   }
   return true;
 }
@@ -377,42 +442,75 @@ export function evalRimClearanceSample(
   initialNu = 0,
   initialNh = 1,
 ): RimClearanceResult {
-  const r = radiusM * 0.7;
-  const rOuter = Math.max(0, radiusM - 1e-4);
-  const hasOuter = outerHeights !== null && rOuter > r;
-  const rt = getCapsuleWasmRuntime();
-  if (rt) {
-    const rimZ = rt.rimZ;
-    for (let i = 0; i < 8; i++) {
-      rimZ[i] = innerHeights[i] ?? h0;
-      if (hasOuter) rimZ[8 + i] = outerHeights[i] ?? h0;
-    }
-    const clrOut = rt.clrOut;
-    clrOut[0] = initialClearance;
-    clrOut[1] = initialNs;
-    clrOut[2] = initialNu;
-    clrOut[3] = initialNh;
-    rt.exports.evalRimClearance(h0, cH, radiusM, gradSq, hasOuter ? 1 : 0);
-    const hasUphillRim = (clrOut[6] ?? 0) !== 0;
-    const outerTriggered = (clrOut[9] ?? 0) !== 0;
+  const safeClr = Number.isFinite(initialClearance) ? initialClearance : 0;
+  const safeNs = Number.isFinite(initialNs) ? initialNs : 0;
+  const safeNu = Number.isFinite(initialNu) ? initialNu : 0;
+  const safeNh = Number.isFinite(initialNh) ? initialNh : 1;
+  if (
+    !innerHeights ||
+    !Number.isFinite(h0) ||
+    !Number.isFinite(cH) ||
+    !Number.isFinite(radiusM) ||
+    radiusM <= 0
+  ) {
     return {
-      clearance: clrOut[0] ?? initialClearance,
-      ns: clrOut[1] ?? initialNs,
-      nu: clrOut[2] ?? initialNu,
-      nh: clrOut[3] ?? initialNh,
-      hasUphillRim,
-      bestUphillOx: hasUphillRim ? (clrOut[4] ?? 0) : 0,
-      bestUphillOy: hasUphillRim ? (clrOut[5] ?? 0) : 0,
-      outerTriggered,
-      outerDirS: outerTriggered ? (clrOut[7] ?? 0) : 0,
-      outerDirU: outerTriggered ? (clrOut[8] ?? 0) : 0,
+      clearance: safeClr,
+      ns: safeNs,
+      nu: safeNu,
+      nh: safeNh,
+      hasUphillRim: false,
+      bestUphillOx: 0,
+      bestUphillOy: 0,
+      outerTriggered: false,
+      outerDirS: 0,
+      outerDirU: 0,
     };
   }
+  const safeGradSq = Number.isFinite(gradSq) && gradSq >= 0 ? gradSq : 0;
+  const r = radiusM * 0.7;
+  const rOuter = Math.max(0, radiusM - 1e-4);
+  const hasOuter = outerHeights != null && rOuter > r;
+  const rt = getCapsuleWasmRuntime();
+  if (rt) {
+    try {
+      const rimZ = rt.rimZ;
+      for (let i = 0; i < 8; i++) {
+        const hi = innerHeights[i];
+        rimZ[i] = typeof hi === 'number' && Number.isFinite(hi) ? hi : h0;
+        if (hasOuter) {
+          const ho = outerHeights[i];
+          rimZ[8 + i] = typeof ho === 'number' && Number.isFinite(ho) ? ho : h0;
+        }
+      }
+      const clrOut = rt.clrOut;
+      clrOut[0] = safeClr;
+      clrOut[1] = safeNs;
+      clrOut[2] = safeNu;
+      clrOut[3] = safeNh;
+      rt.exports.evalRimClearance(h0, cH, radiusM, safeGradSq, hasOuter ? 1 : 0);
+      const hasUphillRim = (clrOut[6] ?? 0) !== 0;
+      const outerTriggered = (clrOut[9] ?? 0) !== 0;
+      return {
+        clearance: clrOut[0] ?? safeClr,
+        ns: clrOut[1] ?? safeNs,
+        nu: clrOut[2] ?? safeNu,
+        nh: clrOut[3] ?? safeNh,
+        hasUphillRim,
+        bestUphillOx: hasUphillRim ? (clrOut[4] ?? 0) : 0,
+        bestUphillOy: hasUphillRim ? (clrOut[5] ?? 0) : 0,
+        outerTriggered,
+        outerDirS: outerTriggered ? (clrOut[7] ?? 0) : 0,
+        outerDirU: outerTriggered ? (clrOut[8] ?? 0) : 0,
+      };
+    } catch {
+      // Fall back cleanly to pure TS on WASM trap.
+    }
+  }
 
-  let clearance = initialClearance;
-  let ns = initialNs;
-  let nu = initialNu;
-  let nh = initialNh;
+  let clearance = safeClr;
+  let ns = safeNs;
+  let nu = safeNu;
+  let nh = safeNh;
   const rSq = radiusM * radiusM;
   const consider = (dx: number, dy: number, z: number): void => {
     const d2 = dx * dx + dy * dy;
