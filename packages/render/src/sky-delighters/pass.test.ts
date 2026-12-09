@@ -535,5 +535,72 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
       expect(Number.isFinite(st.dirX)).toBe(true);
     }
     expect(evaluateArchStormsInto(squaresRing(), 0, 0, 1e308, 1, storms)).toBe(0);
+
+    // 5. WGSL exp()/atan2()/acos() early-outs + SkyDelightersPass defensive null/NaN guards + capsule meteor bounds.
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('ringD2 < lineW2 * 16.0');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('starR2 < starDenom * 16.0');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('if (hairline > 0.0)');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('perp2 < w2 * 16.0');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('headD2 < headW2 * 16.0');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('limbT2 < 16.0');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('cosJewel > 1.0 - 0.5 * jMax * jMax');
+
+    const badGpu = makeMockGpu();
+    const guardPass = new SkyDelightersPass();
+    await expect(
+      guardPass.init(badGpu.device, null as unknown as RingSpec),
+    ).resolves.toBeUndefined();
+    expect(badGpu.writes.length).toBe(0);
+    await guardPass.init(badGpu.device, squaresRing());
+    expect(() => guardPass.setRing(null as unknown as RingSpec)).not.toThrow();
+    expect(() => guardPass.encode(null as unknown as HifiFrameContext)).not.toThrow();
+    guardPass.setDebugOverride({ nightGain: 0, sunVisible: Number.NaN });
+    const guardCtx = badGpu.makeCtx().ctx;
+    guardPass.encode(guardCtx);
+    const guardWrite = badGpu.writes.at(-1);
+    if (guardWrite) {
+      for (const v of guardWrite) expect(Number.isFinite(v)).toBe(true);
+    }
+
+    // Meteor capsule projection produces a tighter NDC rect than an isotropic circular cone along the streak axis.
+    const meteorGpu = makeMockGpu();
+    const meteorPass = new SkyDelightersPass();
+    const mRing = squaresRing();
+    await meteorPass.init(meteorGpu.device, mRing);
+    meteorPass.setDebugOverride({ nightGain: 1, sunVisible: 0 });
+    let capturedMeteorWidth = 1;
+    let capturedMeteorHeight = 1;
+    let sawMeteorQuad = false;
+    for (let t = 0; t < 180; t += 0.25) {
+      const pool = createMeteorPool();
+      const activeCount = evaluateMeteorsInto(mRing.seed, t, 1, pool);
+      const m = pool.find((item) => item.active);
+      if (activeCount > 0 && m) {
+        const yaw = Math.atan2(m.startY, m.startX);
+        const pitch = Math.atan2(m.startZ, Math.hypot(m.startX, m.startY));
+        const mCtx = meteorGpu.makeCtx({ yaw, pitch, fovRad: 1.2 }).ctx;
+        mCtx.timeS = t;
+        mCtx.view.timeS = t;
+        meteorPass.encode(mCtx);
+        const buf = meteorGpu.writes.at(-1);
+        if (buf) {
+          const quadCount = Math.min(Math.round(buf[7] ?? 0), 9);
+          for (let q = 0; q < quadCount; q++) {
+            const base = 8 + q * 20;
+            if (Math.round(buf[base + 16] ?? -1) === 1) {
+              capturedMeteorWidth = (buf[base + 2] ?? 1) - (buf[base] ?? -1);
+              capturedMeteorHeight = (buf[base + 3] ?? 1) - (buf[base + 1] ?? -1);
+              sawMeteorQuad = true;
+              break;
+            }
+          }
+          if (sawMeteorQuad) break;
+        }
+      }
+    }
+    expect(sawMeteorQuad).toBe(true);
+    expect(Math.min(capturedMeteorWidth, capturedMeteorHeight)).toBeLessThan(0.25);
+    meteorPass.destroy();
+    guardPass.destroy();
   });
 });
