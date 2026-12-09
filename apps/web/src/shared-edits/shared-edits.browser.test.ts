@@ -69,6 +69,12 @@ describe('shared-edits HUD (browser)', () => {
     expect(pill).toBeTruthy();
     expect(drawer?.hidden).toBe(true);
 
+    // Docked centered below COMPASS clear of .aw-bottom-left TIME/Walk panels and bottom-right PRIVACY.
+    const styleEl = document.head.querySelector('style[data-aw-shared-edits-style="1"]');
+    expect(styleEl?.textContent).toContain('top: 60px;');
+    expect(styleEl?.textContent).toContain('left: 50%;');
+    expect(styleEl?.textContent).toContain('transform: translateX(-50%);');
+
     // Alt+Shift+X opens drawer; bare KeyX is ignored
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyX', bubbles: true }));
     expect(drawer?.hidden).toBe(true);
