@@ -99,6 +99,14 @@ function validateSnapshotForRing(
   return probe.exportSnapshot();
 }
 
+function safeCloseDb(db: IDBDatabase): void {
+  try {
+    db.close();
+  } catch {
+    // Ignore close errors from already-closed or mocked handles.
+  }
+}
+
 function reportRejected(
   ringKey: RingKey,
   info: ArtifactStoreRejectInfo,
@@ -137,6 +145,7 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
   let openDb: IDBDatabase | null = null;
   let openDbPromise: Promise<IDBDatabase | null> | null = null;
   let idbFailed = idb === null;
+  let inFlightFlush: Promise<void> | null = null;
 
   const ensureOpfsDir = (): Promise<OpfsDirectoryHandleLike | null> => {
     if (opfsFailed || disposed || getOpfsRoot === null) return Promise.resolve(null);
@@ -189,12 +198,12 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
       req.onsuccess = () => {
         const db = req.result;
         if (disposed) {
-          db.close();
+          safeCloseDb(db);
           resolve(null);
           return;
         }
         db.onversionchange = () => {
-          db.close();
+          safeCloseDb(db);
           if (openDb === db) openDb = null;
           openDbPromise = null;
         };
@@ -275,34 +284,51 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
     return batch;
   };
 
-  const flush = async (): Promise<void> => {
+  const runFlush = async (): Promise<void> => {
+    while (pending.size > 0) {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      const batch = drainPending();
+      for (const snap of batch) {
+        memoryFallback.set(snap.ringKey, snap);
+      }
+
+      if (!opfsFailed) {
+        const ok = await writeOpfsBatch(batch);
+        if (ok) continue;
+      }
+      if (!idbFailed) {
+        if (openDb !== null) {
+          const ok = await writeIdbBatchSync(openDb, batch);
+          if (ok) continue;
+        } else {
+          const db = await ensureIdb();
+          if (db !== null) {
+            const ok = await writeIdbBatchSync(db, batch);
+            if (ok) continue;
+          }
+        }
+      }
+      activeBackend = 'memory';
+    }
+  };
+
+  const flush = (): Promise<void> => {
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
-    if (pending.size === 0) return;
-    const batch = drainPending();
-    for (const snap of batch) {
-      memoryFallback.set(snap.ringKey, snap);
+    if (inFlightFlush !== null) {
+      return inFlightFlush.then(() => (pending.size > 0 ? flush() : undefined));
     }
-
-    if (!opfsFailed) {
-      const ok = await writeOpfsBatch(batch);
-      if (ok) return;
-    }
-    if (!idbFailed) {
-      if (openDb !== null) {
-        const ok = await writeIdbBatchSync(openDb, batch);
-        if (ok) return;
-      } else {
-        const db = await ensureIdb();
-        if (db !== null) {
-          const ok = await writeIdbBatchSync(db, batch);
-          if (ok) return;
-        }
-      }
-    }
-    activeBackend = 'memory';
+    if (pending.size === 0) return Promise.resolve();
+    const p = runFlush().finally(() => {
+      if (inFlightFlush === p) inFlightFlush = null;
+    });
+    inFlightFlush = p;
+    return p;
   };
 
   const onPageHide = (): void => {
@@ -312,7 +338,14 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
 
   return {
     async load(ringKey: RingKey, circumferenceM: number): Promise<ArtifactSnapshot | null> {
-      if (disposed || ringKey.length === 0) return null;
+      if (
+        disposed ||
+        ringKey.length === 0 ||
+        !Number.isFinite(circumferenceM) ||
+        circumferenceM <= 0
+      ) {
+        return null;
+      }
       const queued = pending.get(ringKey);
       if (queued !== undefined) return queued;
 
@@ -428,7 +461,7 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
       }
       pending.clear();
       if (openDb !== null) {
-        openDb.close();
+        safeCloseDb(openDb);
         openDb = null;
       }
       openDbPromise = null;

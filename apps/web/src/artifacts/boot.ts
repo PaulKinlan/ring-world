@@ -47,6 +47,7 @@ import {
 } from '@arcward/ui';
 import { createWater, featuresNear, type RingContext, ringContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { sectorOf } from '../world.ts';
 import {
   buildArtifactPermalink,
@@ -69,6 +70,7 @@ export interface AttachPhysicalArtifactsOptions {
   readonly waterFactory?: (spec: RingSpec) => Water | null;
   readonly featureSourceFactory?: (spec: RingSpec) => ArtifactFeatureSource | null;
   readonly startChimeAudioFn?: (ctx: AudioContext) => ChimeAudioHandle;
+  readonly storage?: Pick<Storage, 'getItem'> | null;
 }
 
 export interface PhysicalArtifactsController {
@@ -98,7 +100,12 @@ export function shouldIgnoreArtifactHotkey(
   if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
     return true;
   }
-  if (isEditableTarget(e.target)) return true;
+  if (
+    isEditableTarget(e.target) ||
+    isEditableTarget((doc as Document | undefined)?.activeElement ?? null)
+  ) {
+    return true;
+  }
   if (doc?.querySelector('dialog[open]')) return true;
   if (
     doc?.querySelector('.aw-ui.aw-clean') ||
@@ -127,10 +134,29 @@ const REJECT_MESSAGES: Readonly<Record<ArtifactRejectReason, string>> = {
   'protected-zone': 'Move at least 35 m clear of landmarks and spawn overlooks.',
 };
 
+const CHIME_BASE_VOLUME = 0.7;
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos != null &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function samePos(a: RingPos, b: RingPos): boolean {
+  return a.ts0 === b.ts0 && a.s === b.s && a.u === b.u && a.h === b.h;
+}
+
 function horizontalDistSq(a: RingPos, b: RingPos, circumferenceM: number): number {
-  const ds = deltaPosS(a, b, circumferenceM);
+  if (!isFinitePos(a) || !isFinitePos(b)) return 0;
+  const ds =
+    Number.isFinite(circumferenceM) && circumferenceM > 0 ? deltaPosS(a, b, circumferenceM) : 0;
   const du = b.u - a.u;
-  return ds * ds + du * du;
+  const d2 = ds * ds + du * du;
+  return Number.isFinite(d2) ? d2 : 0;
 }
 
 function defaultFeatureSourceForSpec(spec: RingSpec): ArtifactFeatureSource {
@@ -180,10 +206,19 @@ export function attachPhysicalArtifacts(
   let log = new RingArtifactLog(activeRingKey);
   let water: Water | null = null;
   let waterAttempted = false;
+  const createFeatureSource = (spec: RingSpec): ArtifactFeatureSource | null => {
+    try {
+      return (opts.featureSourceFactory ?? defaultFeatureSourceForSpec)(spec);
+    } catch {
+      return null;
+    }
+  };
   let featureSource: ArtifactFeatureSource | null = activeSpec
-    ? (opts.featureSourceFactory ?? defaultFeatureSourceForSpec)(activeSpec)
+    ? createFeatureSource(activeSpec)
     : null;
-  let spawnAnchor: RingPos | null = opts.initialSpawnAnchor ?? null;
+  let spawnAnchor: RingPos | null = isFinitePos(opts.initialSpawnAnchor)
+    ? { ...opts.initialSpawnAnchor }
+    : null;
   let lastViewPos: RingPos | null = null;
   let lastViewLook: readonly [number, number] = [0, 0];
   let lastViewTimeMs = 0;
@@ -196,6 +231,21 @@ export function attachPhysicalArtifacts(
   let chimeAudio: ChimeAudioHandle | null = null;
   let ownedAudioCtx: AudioContext | null = null;
   let audioStarted = false;
+
+  const applyAudioA11y = (prefs: {
+    readonly monoAudio: boolean;
+    readonly ambienceGain: number;
+  }): void => {
+    if (stopped || !chimeAudio) return;
+    chimeAudio.setVolume(CHIME_BASE_VOLUME * prefs.ambienceGain);
+    chimeAudio.setParams({ mono: prefs.monoAudio });
+  };
+  const a11y = subscribeAudioA11yPreferences(
+    (prefs) => {
+      applyAudioA11y(prefs);
+    },
+    { doc: doc ?? null, storage: opts.storage },
+  );
 
   const ensureWater = (): Water | null => {
     if (!activeSpec) return null;
@@ -214,55 +264,61 @@ export function attachPhysicalArtifacts(
 
   const DEFAULT_FOV_RAD = 1.2;
 
+  const pickValidView = (): { pos: RingPos; look: readonly [number, number] } | null => {
+    const live = app.readLiveView();
+    if (live && isFinitePos(live.pos)) {
+      const yaw = Array.isArray(live.look) && Number.isFinite(live.look[0]) ? live.look[0] : 0;
+      const pitch = Array.isArray(live.look) && Number.isFinite(live.look[1]) ? live.look[1] : 0;
+      return { pos: live.pos, look: [yaw, pitch] };
+    }
+    const cur = app.readCurrentView?.();
+    if (cur && isFinitePos(cur.pos)) {
+      const yaw = Array.isArray(cur.look) && Number.isFinite(cur.look[0]) ? cur.look[0] : 0;
+      const pitch = Array.isArray(cur.look) && Number.isFinite(cur.look[1]) ? cur.look[1] : 0;
+      return { pos: cur.pos, look: [yaw, pitch] };
+    }
+    if (lastViewPos && isFinitePos(lastViewPos)) {
+      return { pos: lastViewPos, look: lastViewLook };
+    }
+    return null;
+  };
+
   const readView = (out: ViewState): boolean => {
     if (stopped) return false;
-    const live = app.readLiveView();
-    const cur = live ?? app.readCurrentView?.() ?? null;
-    const pos = cur?.pos ?? lastViewPos;
-    if (
-      !pos ||
-      !Number.isFinite(pos.ts0) ||
-      !Number.isFinite(pos.s) ||
-      !Number.isFinite(pos.u) ||
-      !Number.isFinite(pos.h)
-    ) {
-      return false;
-    }
-    const look = cur?.look ?? lastViewLook;
-    out.ts0 = pos.ts0;
-    out.s = pos.s;
-    out.u = pos.u;
-    out.h = pos.h;
-    out.yaw = Number.isFinite(look[0]) ? look[0] : 0;
-    out.pitch = Number.isFinite(look[1]) ? look[1] : 0;
+    const picked = pickValidView();
+    if (!picked) return false;
+    out.ts0 = picked.pos.ts0;
+    out.s = picked.pos.s;
+    out.u = picked.pos.u;
+    out.h = picked.pos.h;
+    out.yaw = picked.look[0];
+    out.pitch = picked.look[1];
     out.fovRad = DEFAULT_FOV_RAD;
     return true;
   };
 
   const currentPose = (): { pos: RingPos; yaw: number } | null => {
-    const live = app.readLiveView();
-    if (live) return { pos: live.pos, yaw: live.look[0] };
-    const cur = app.readCurrentView?.();
-    if (cur) return { pos: cur.pos, yaw: cur.look[0] };
-    if (lastViewPos) return { pos: lastViewPos, yaw: lastViewLook[0] };
-    return null;
+    const picked = pickValidView();
+    return picked ? { pos: picked.pos, yaw: picked.look[0] } : null;
   };
 
   const syncChimeAudio = (audible: readonly AudibleChime[]): string | null => {
     const top = audible[0] ?? null;
     const id = top?.chime.id ?? null;
+    const safePan = top && Number.isFinite(top.pan) ? Math.max(-1, Math.min(1, top.pan)) : 0;
+    const safeGain = top && Number.isFinite(top.gain) ? Math.max(0, Math.min(1, top.gain)) : 0;
 
     if (top && id !== lastAudibleId && doc) {
       lastAudibleId = id;
-      const direction = top.pan < -0.2 ? 'left' : top.pan > 0.2 ? 'right' : 'center';
+      const direction = safePan < -0.2 ? 'left' : safePan > 0.2 ? 'right' : 'center';
       doc.dispatchEvent(
         new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
           detail: {
             kind: 'chime',
             label: formatChimeLabel(top.chime.scale, top.chime.material),
             direction,
-            pan: top.pan,
-            intensity: top.gain,
+            pan: safePan,
+            intensity: safeGain,
           },
         }),
       );
@@ -282,12 +338,12 @@ export function attachPhysicalArtifacts(
     chimeAudio.setParams({
       scaleId: resolveChimeScaleId(top.chime.scale),
       materialId: resolveChimeMaterialId(top.chime.material),
-      gain: top.gain,
-      pan: top.pan,
+      gain: safeGain,
+      pan: safePan,
       windStrength: safeWind,
       gustStrength: Math.min(1, safeWind * 0.45),
       seed: top.seed,
-      mono: false,
+      mono: a11y.get().monoAudio,
     });
     return id;
   };
@@ -372,8 +428,8 @@ export function attachPhysicalArtifacts(
     log = new RingArtifactLog(activeRingKey);
     water = null;
     waterAttempted = false;
-    featureSource = (opts.featureSourceFactory ?? defaultFeatureSourceForSpec)(spec);
-    if (initialPos && spawnAnchor === null) spawnAnchor = { ...initialPos };
+    featureSource = createFeatureSource(spec);
+    if (isFinitePos(initialPos) && spawnAnchor === null) spawnAnchor = { ...initialPos };
     publish();
 
     let snap: ArtifactSnapshot | null = null;
@@ -390,13 +446,24 @@ export function attachPhysicalArtifacts(
         log.clearDirty();
         if (earlyOps && earlyOps.length > 0) {
           for (const op of earlyOps) {
-            const alreadyInSnap = snap.ops.some(
-              (s) =>
-                s.kind === op.kind &&
-                s.id === op.id &&
-                s.seq === op.seq &&
-                s.simTimeS === op.simTimeS,
-            );
+            const alreadyInSnap = snap.ops.some((s) => {
+              if (s.kind !== op.kind || s.seq !== op.seq || s.simTimeS !== op.simTimeS) {
+                return false;
+              }
+              if (op.kind === 'place-bottle' && s.kind === 'place-bottle') {
+                return (
+                  samePos(s.pos, op.pos) &&
+                  s.phrase.direction === op.phrase.direction &&
+                  s.phrase.subject === op.phrase.subject &&
+                  s.phrase.distance === op.phrase.distance &&
+                  s.phrase.glyph === op.phrase.glyph
+                );
+              }
+              if (op.kind === 'place-chime' && s.kind === 'place-chime') {
+                return samePos(s.pos, op.pos) && s.scale === op.scale && s.material === op.material;
+              }
+              return s.id === op.id;
+            });
             if (alreadyInSnap) continue;
             if (op.kind === 'place-bottle' && log.bottleCount < MAX_BOTTLES_PER_RING) {
               log.applyPlaceBottle(op.pos, op.phrase, op.simTimeS, spec.circumferenceM, op.author);
@@ -440,6 +507,7 @@ export function attachPhysicalArtifacts(
         })
         .catch(() => {});
       chimeAudio = opts.startChimeAudioFn ? opts.startChimeAudioFn(ctx) : startChimeAudio(ctx);
+      applyAudioA11y(a11y.get());
       publish();
     } catch (err) {
       if (ctx) {
@@ -458,12 +526,18 @@ export function attachPhysicalArtifacts(
   win?.addEventListener('keydown', startAudioOnce, { passive: true });
 
   const offView = app.sim?.on('view', (m) => {
-    if (stopped) return;
+    if (stopped || !m || !isFinitePos(m.pos)) return;
     const spec = activeSpec;
     if (spawnAnchor === null) spawnAnchor = { ...m.pos };
 
     const nowMs = typeof performance !== 'undefined' ? performance.now() : 0;
-    if (lastViewPos && nowMs > lastViewTimeMs && spec) {
+    if (
+      lastViewPos &&
+      nowMs > lastViewTimeMs &&
+      spec &&
+      Number.isFinite(spec.circumferenceM) &&
+      spec.circumferenceM > 0
+    ) {
       const dtWallS = (nowMs - lastViewTimeMs) / 1000;
       const dist = Math.hypot(
         deltaPosS(lastViewPos, m.pos, spec.circumferenceM),
@@ -480,7 +554,10 @@ export function attachPhysicalArtifacts(
     const prevPos = lastViewPos;
     lastViewPos = { ...m.pos };
     if (Array.isArray(m.look) && m.look.length >= 2) {
-      lastViewLook = [m.look[0], m.look[1]];
+      lastViewLook = [
+        Number.isFinite(m.look[0]) ? m.look[0] : lastViewLook[0],
+        Number.isFinite(m.look[1]) ? m.look[1] : lastViewLook[1],
+      ];
     }
 
     const prevSimTimeS = lastSimTimeS;
@@ -513,20 +590,28 @@ export function attachPhysicalArtifacts(
   });
 
   const offRingChange = app.onRingChange?.((next) => {
-    if (stopped) return;
+    if (stopped || !next?.spec) return;
+    void store.flush();
     arrivalPreview = null;
-    spawnAnchor = { ...next.spawn };
-    lastViewPos = { ...next.spawn };
-    lastViewLook = [0, 0];
+    const validSpawn = isFinitePos(next.spawn) ? { ...next.spawn } : null;
+    spawnAnchor = validSpawn;
+    lastViewPos = validSpawn ? { ...validSpawn } : null;
+    lastViewLook =
+      Array.isArray(next.look) &&
+      next.look.length >= 2 &&
+      Number.isFinite(next.look[0]) &&
+      Number.isFinite(next.look[1])
+        ? [next.look[0], next.look[1]]
+        : [0, 0];
     lastViewTimeMs = 0;
     lastSpeedMps = 0;
-    lastSimTimeS = 0;
-    lastSimTick = 0;
+    lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
+    lastSimTick = Math.round(lastSimTimeS * TICK_HZ);
     lastPlaceTick = -10_000;
     lastAudibleId = null;
     lastStatus = null;
     chimeAudio?.setParams({ gain: 0 });
-    void loadRing(next.spec, next.spawn);
+    void loadRing(next.spec, validSpawn);
   });
 
   const onAction = (ev: Event): void => {
@@ -587,8 +672,13 @@ export function attachPhysicalArtifacts(
     }
 
     if (detail.type === 'place-chime') {
-      if (!isValidChimeScale(detail.scale) || !isValidChimeMaterial(detail.material)) {
+      if (!isValidChimeScale(detail.scale)) {
         setStatus('error', REJECT_MESSAGES['invalid-scale']);
+        publish();
+        return;
+      }
+      if (!isValidChimeMaterial(detail.material)) {
+        setStatus('error', REJECT_MESSAGES['invalid-material']);
         publish();
         return;
       }
@@ -699,6 +789,7 @@ export function attachPhysicalArtifacts(
     if (stopped || e.code !== 'KeyY') return;
     if (shouldIgnoreArtifactHotkey(e, doc)) return;
     e.preventDefault();
+    app.exitPointerLock?.();
     publish({ open: true });
   };
 
@@ -708,8 +799,9 @@ export function attachPhysicalArtifacts(
 
   if (activeSpec) {
     const initialView = app.readLiveView();
-    if (initialView && spawnAnchor === null) spawnAnchor = { ...initialView.pos };
-    void loadRing(activeSpec, initialView?.pos ?? null);
+    const initialPos = initialView && isFinitePos(initialView.pos) ? initialView.pos : null;
+    if (initialPos && spawnAnchor === null) spawnAnchor = { ...initialPos };
+    void loadRing(activeSpec, initialPos);
   }
 
   return {
@@ -717,13 +809,18 @@ export function attachPhysicalArtifacts(
       if (stopped) return;
       stopped = true;
       loadGen++;
+      a11y.stop();
       removeGestureListeners();
       doc?.removeEventListener(PHYSICAL_ARTIFACTS_ACTION_EVENT, onAction);
       doc?.removeEventListener(PHYSICAL_ARTIFACTS_READY_EVENT, onReady);
       win?.removeEventListener('keydown', onKeyDown);
       offView?.();
       offRingChange?.();
-      chimeAudio?.stop();
+      try {
+        chimeAudio?.stop();
+      } catch {
+        // Ignore teardown errors from already-closed audio handles.
+      }
       chimeAudio = null;
       if (ownedAudioCtx) {
         void ownedAudioCtx.close().catch(() => {});
@@ -731,6 +828,8 @@ export function attachPhysicalArtifacts(
       }
       if (ownsStore) {
         void store.flush().finally(() => store.dispose());
+      } else {
+        void store.flush();
       }
       if (doc) {
         doc.dispatchEvent(
