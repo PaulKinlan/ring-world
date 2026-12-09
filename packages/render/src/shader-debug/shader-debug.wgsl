@@ -56,11 +56,11 @@ fn evalNormalColor(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec3<f32> {
   return nInfo.xyz * 0.5 + 0.5;
 }
 
-fn evalDistanceContours(px: vec2<i32>, depthC: f32, nearM: f32, maxLogRange: f32) -> vec3<f32> {
+fn evalDistanceContours(px: vec2<i32>, dims: vec2<i32>, depthC: f32, nearM: f32, maxLogRange: f32) -> vec3<f32> {
   if (depthC <= 0.0) {
     return vec3<f32>(0.02, 0.025, 0.06);
   }
-  let pC = unprojectPixel(px, depthC);
+  let pC = unprojectPixel(px, dims, depthC);
   let distM = length(pC);
   let log10D = log2(max(distM, 0.1)) * 0.30103;
   let decade = abs(fract(log10D - 0.5) - 0.5);
@@ -73,7 +73,9 @@ fn evalDistanceContours(px: vec2<i32>, depthC: f32, nearM: f32, maxLogRange: f32
 
 @fragment
 fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
-  let dims = vec2<i32>(max(1, i32(frame.viewport.x)), max(1, i32(frame.viewport.y)));
+  // Query actual `depthTex` internal dimensions so TAA dynamic resolution (`internalSize < viewport`)
+  // keeps depth bounds, normal unprojection, distance contours, and split divider exact (#1256).
+  let dims = max(vec2<i32>(textureDimensions(depthTex, 0)), vec2<i32>(1, 1));
   let px = vec2<i32>(fragPos.xy);
   let depthC = loadDepthChecked(px, dims);
   let mode = i32(dbg.config.x + 0.5);
@@ -87,11 +89,12 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   } else if (mode == 2) {
     col = evalNormalColor(px, dims, depthC);
   } else if (mode == 3) {
-    col = evalDistanceContours(px, depthC, nearM, maxLogRange);
+    col = evalDistanceContours(px, dims, depthC, nearM, maxLogRange);
   } else {
     // Mode 0: split-screen depth (left) vs world normals (right) with 2 px white divider.
-    let u = fragPos.x * frame.viewport.z;
-    let dividerPx = abs(fragPos.x - splitX * frame.viewport.x);
+    let fDimsX = f32(dims.x);
+    let u = fragPos.x / fDimsX;
+    let dividerPx = abs(fragPos.x - splitX * fDimsX);
     if (dividerPx < 1.0) {
       col = vec3<f32>(1.2, 1.2, 1.2);
     } else if (u < splitX) {

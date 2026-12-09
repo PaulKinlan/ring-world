@@ -258,10 +258,14 @@ export class ShaderDebugPass implements RenderPass {
 
     this.#color.view = ctx.colorView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(3);
-    pass.end();
+    try {
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(3);
+    } finally {
+      pass.end();
+      this.#color.view = undefined as unknown as GPUTextureView;
+    }
     if (this.#probe.hasPending) {
       this.#probe.encode(device, ctx.encoder, ctx.frameUniforms, ctx.depthView);
     }

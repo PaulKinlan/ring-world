@@ -11,9 +11,12 @@ fn loadDepthChecked(coord: vec2<i32>, dims: vec2<i32>) -> f32 {
   return textureLoad(depthTex, coord, 0);
 }
 
-fn unprojectPixel(coord: vec2<i32>, depth: f32) -> vec3<f32> {
-  let ndcX = ((f32(coord.x) + 0.5) * frame.viewport.z) * 2.0 - 1.0;
-  let ndcY = 1.0 - ((f32(coord.y) + 0.5) * frame.viewport.w) * 2.0;
+fn unprojectPixel(coord: vec2<i32>, dims: vec2<i32>, depth: f32) -> vec3<f32> {
+  // Always derive inverse dimensions from `depthTex` (`internalSize`) rather than `frame.viewport`
+  // so M1.5 TAA dynamic resolution (`internalSize < viewport`) stays locked to exact NDC (#1256).
+  let invDims = 1.0 / vec2<f32>(max(dims, vec2<i32>(1, 1)));
+  let ndcX = ((f32(coord.x) + 0.5) * invDims.x) * 2.0 - 1.0;
+  let ndcY = 1.0 - ((f32(coord.y) + 0.5) * invDims.y) * 2.0;
   let u = frame.invViewProj * vec4<f32>(ndcX, ndcY, depth, 1.0);
   return u.xyz / u.w;
 }
@@ -22,7 +25,7 @@ fn reconstructSurfaceNormal(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec4
   if (depthC <= 0.0) {
     return vec4<f32>(0.0, 0.0, 0.0, 0.0);
   }
-  let pC = unprojectPixel(px, depthC);
+  let pC = unprojectPixel(px, dims, depthC);
   // Pick the in-bounds neighbouring pixel on each axis with smaller depth discontinuity
   // (out-of-bounds pixels return 0.0 so viewport borders always use the inward sample).
   let dR = loadDepthChecked(px + vec2<i32>(1, 0), dims);
@@ -39,8 +42,8 @@ fn reconstructSurfaceNormal(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec4
     return vec4<f32>(0.0, 0.0, 1.0, 0.0);
   }
 
-  let pX = unprojectPixel(px + vec2<i32>(select(-1, 1, useR), 0), dX);
-  let pY = unprojectPixel(px + vec2<i32>(0, select(1, -1, useU)), dY);
+  let pX = unprojectPixel(px + vec2<i32>(select(-1, 1, useR), 0), dims, dX);
+  let pY = unprojectPixel(px + vec2<i32>(0, select(1, -1, useU)), dims, dY);
   let vX = select(pC - pX, pX - pC, useR);
   let vY = select(pC - pY, pY - pC, useU);
 
