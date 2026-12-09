@@ -10,12 +10,22 @@ import contactBodyWgsl from './contact.wgsl?raw';
 import { CONTACT_FADE_END_M, CONTACT_FADE_START_M, CONTACT_SHADOW_FORMAT } from './contact-math.ts';
 import type { ShadowResources } from './resources.ts';
 
-const CONTACT_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${DEPTH_RECONSTRUCT_WGSL}\n${contactBodyWgsl}`;
+/** Builds the ContactShadowPass compute WGSL, enabling `shader-f16` attenuation when supported. */
+export function buildContactShaderWgsl(useShaderF16 = false): string {
+  const body = useShaderF16
+    ? contactBodyWgsl.replace('alias hf = f32;', 'alias hf = f16;')
+    : contactBodyWgsl;
+  return `${useShaderF16 ? 'enable f16;\n' : ''}${FRAME_UNIFORMS_WGSL}\n${DEPTH_RECONSTRUCT_WGSL}\n${body}`;
+}
 
 export class ContactShadowPass {
   readonly #device: GPUDevice;
   readonly #layout: GPUBindGroupLayout;
+  readonly #pipeLayout: GPUPipelineLayout;
+  readonly #module: GPUShaderModule;
   readonly #pipeline: GPUComputePipeline;
+  readonly #specPipes: Array<GPUComputePipeline | null> = [null, null, null, null];
+  readonly #specPending: Array<boolean> = [false, false, false, false];
   readonly #fallbackNr: GPUTexture;
   readonly #fallbackNrView: GPUTextureView;
   readonly #passDesc: GPUComputePassDescriptor = { label: 'contact shadows' };
@@ -61,15 +71,22 @@ export class ContactShadowPass {
         },
       ],
     });
+    const useShaderF16 = Boolean(device.features?.has('shader-f16'));
     const module = device.createShaderModule({
       label: 'contact shadows',
-      code: CONTACT_SHADER_WGSL,
+      code: buildContactShaderWgsl(useShaderF16),
     });
+    const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
+    this.#module = module;
+    this.#pipeLayout = pipeLayout;
+    // Slot 2 (CS_HAS_NR=true, CS_SAME_DIMS=false) matches WGSL defaults and runs frame 1
+    // synchronously without blocking on optional specialized variants.
     this.#pipeline = device.createComputePipeline({
       label: 'contact shadows',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.#layout] }),
+      layout: pipeLayout,
       compute: { module, entryPoint: 'csContact' },
     });
+    this.#specPipes[2] = this.#pipeline;
     // 1x1 fallback when no normalRoughness target is available (shader detects dim <= 1 and uses +Z).
     const fallbackNr = device.createTexture({
       label: 'contact fallback normalRoughness',
@@ -113,7 +130,8 @@ export class ContactShadowPass {
     width: number,
     height: number,
     quality: Quality,
-    normalRoughnessView?: GPUTextureView,
+    normalRoughnessView?: GPUTextureView | null,
+    sameDims = false,
   ): void {
     if (this.#destroyed) return;
     this.#flushRetired();
@@ -178,9 +196,11 @@ export class ContactShadowPass {
       });
     }
 
+    const slot = (normalRoughnessView ? 2 : 0) | (sameDims ? 1 : 0);
+    const pipeline = this.#selectPipeline(slot);
     const pass = encoder.beginComputePass(this.#passDesc);
     try {
-      pass.setPipeline(this.#pipeline);
+      pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.dispatchWorkgroups(Math.ceil(w / 16), Math.ceil(h / 16));
     } finally {
@@ -200,6 +220,8 @@ export class ContactShadowPass {
 
   destroy(): void {
     this.#destroyed = true;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(false);
     this.#tex?.destroy();
     this.#clearTargetState();
     for (let i = 0; i < this.#retireNow.length; i++) {
@@ -228,6 +250,44 @@ export class ContactShadowPass {
   #retireCurrentTarget(): void {
     if (this.#tex) this.#retireNow.push(this.#tex);
     this.#clearTargetState();
+  }
+
+  #selectPipeline(slot: number): GPUComputePipeline {
+    const cached = this.#specPipes[slot];
+    if (cached) return cached;
+    if (!this.#specPending[slot]) {
+      this.#requestSpecPipeline(slot);
+    }
+    return this.#pipeline;
+  }
+
+  #requestSpecPipeline(slot: number): void {
+    if (this.#destroyed || this.#specPipes[slot] || this.#specPending[slot]) return;
+    const createAsync = this.#device.createComputePipelineAsync;
+    if (typeof createAsync !== 'function') return;
+    this.#specPending[slot] = true;
+    const hasNr = (slot & 2) !== 0 ? 1 : 0;
+    const sameDims = (slot & 1) !== 0 ? 1 : 0;
+    Promise.resolve(
+      createAsync.call(this.#device, {
+        label: `contact shadows (${hasNr ? 'nr' : 'nonr'},${sameDims ? 'same' : 'gen'})`,
+        layout: this.#pipeLayout,
+        compute: {
+          module: this.#module,
+          entryPoint: 'csContact',
+          constants: { CS_HAS_NR: hasNr, CS_SAME_DIMS: sameDims },
+        },
+      }),
+    )
+      .then((pipe) => {
+        this.#specPending[slot] = false;
+        if (!this.#destroyed) {
+          this.#specPipes[slot] = pipe;
+        }
+      })
+      .catch(() => {
+        this.#specPending[slot] = false;
+      });
   }
 
   #clearTargetState(): void {
