@@ -27,6 +27,7 @@ import {
   OVERVIEW_CACHE_MAX_RINGS,
   OVERVIEW_PRIORITY,
   WATER_CACHE_MIN_SLOTS,
+  WATER_FAR_FADE_END_M,
   WATER_MAX_TILE_LEVEL,
   WATER_SUPPRESS_FLAT_BEFORE_M,
   WATERFALLS_IN_FLIGHT,
@@ -1027,5 +1028,90 @@ describe('linkWorldgen', () => {
     receivedBySecond.length = 0;
     expect(() => link.onPasses?.([badSky, goodSky], smallSpec)).not.toThrow();
     expect(receivedBySecond.length).toBe(overviewJobs.length);
+  });
+
+  it('syncs 14-16.1 km water far-fade (up to L6) and wires TerrainPass tileSource into GroundCoverPass (#1068)', async () => {
+    expect(WATER_SUPPRESS_FLAT_BEFORE_M).toBe(14_000);
+    expect(WATER_FAR_FADE_END_M).toBe(16_100);
+    expect(WATER_MAX_TILE_LEVEL).toBe(6);
+
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const rKey = ringKey(spec);
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    link.onRing?.(spec);
+
+    const sharedSource = {
+      heightView: {},
+      slopeView: {},
+      materialView: {},
+      lookupSlot: () => null,
+    };
+    let terrainPool: GenPool | null = null;
+    let suppressBefore = 0;
+    let farFadeArgs: [number, number] | null = null;
+    const upsertedLevels: number[] = [];
+    const receivedSources: unknown[] = [];
+
+    const terrain = {
+      name: 'terrain',
+      getTerrainTileSource: () => sharedSource,
+      setSuppressFlatWaterBeforeM(m: number) {
+        suppressBefore = m;
+      },
+      setJobPool(p: GenPool | null) {
+        terrainPool = p;
+      },
+    } as unknown as RenderPass;
+    const water = {
+      name: 'water',
+      upsertTile(tile: { key: { level: number } }) {
+        upsertedLevels.push(tile.key.level);
+        return true;
+      },
+      setFarFade(startM: number, endM: number) {
+        farFadeArgs = [startM, endM];
+      },
+    } as unknown as RenderPass;
+    const badGroundCover = {
+      name: 'bad-groundcover',
+      setTerrainSource() {
+        throw new Error('gc-boom');
+      },
+    } as unknown as RenderPass;
+    const groundCover = {
+      name: 'groundcover',
+      setTerrainSource(src: unknown) {
+        receivedSources.push(src);
+      },
+    } as unknown as RenderPass;
+
+    expect(() =>
+      link.onPasses?.([terrain, water, badGroundCover, groundCover], spec),
+    ).not.toThrow();
+    expect(suppressBefore).toBe(14_000);
+    expect(farFadeArgs).toEqual([14_000, 16_100]);
+    expect(receivedSources).toEqual([sharedSource]);
+
+    // Level 5 and level 6 wet tiles are forwarded to WaterPass while level 7 is still skipped.
+    const submitWet = (level: number) => {
+      const handle = (terrainPool as unknown as GenPool).submit(
+        { kind: 'genTile', ringKey: rKey, key: { level, ts: 0, tu: 0 } },
+        1,
+      );
+      f.sent[f.sent.length - 1]?.resolve({
+        kind: 'tile',
+        data: { key: { level, ts: 0, tu: 0 }, ringKey: rKey, waterSurface: new Float32Array(4) },
+      } as unknown as GenResult);
+      return handle.result;
+    };
+    await Promise.all([submitWet(5), submitWet(6), submitWet(7)]);
+    await Promise.resolve();
+    expect(upsertedLevels).toEqual([5, 6]);
+
+    // If TerrainPass is absent, GroundCoverPass receives null (clean fallback) without throwing.
+    link.onPasses?.([groundCover], spec);
+    expect(receivedSources).toEqual([sharedSource, null]);
   });
 });
