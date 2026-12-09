@@ -831,4 +831,57 @@ describe('render core GPU lifecycle and target dimension guards', () => {
       'let staysInNew = newValid && inside(ownAt) && inside(ownEnd);',
     );
   });
+
+  it('keeps shadowAt loop-free over heightfield levels and cascades (#736 Metal 3)', () => {
+    const body = (name: string): string => {
+      const start = shadowSampleWgsl.indexOf(`fn ${name}(`);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const next = shadowSampleWgsl.indexOf('\nfn ', start + 1);
+      return shadowSampleWgsl.slice(start, next < 0 ? undefined : next);
+    };
+    // Heightfield: every level 0..7 visited in order with a constant index, none twice.
+    const hf = body('shadowHeightfieldAt');
+    expect(hf).not.toMatch(/\bfor\s*\(/);
+    const steps = [...hf.matchAll(/shadowHfStep\((\d), ringPos, &acc\)/g)].map((m) => Number(m[1]));
+    expect(steps).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    for (let k = 1; k < 8; k++) {
+      expect(hf).toContain(
+        `if (!done && count > ${k}) { done = shadowHfStep(${k}, ringPos, &acc); }`,
+      );
+    }
+    expect(body('shadowCascadesAt')).not.toMatch(/\bfor\s*\(/);
+  });
+
+  it('picks the same cascade as the old first-far-beyond scan, monotonic or not (#736)', () => {
+    // The scan `shadowCascadesAt` used to run, and the loop-free pick it runs now.
+    const scan = (far: number[], count: number, dist: number): number => {
+      for (let i = 0; i < count; i++) if (!(dist >= (far[i] ?? 0))) return i;
+      return count;
+    };
+    const pick = (far: number[], count: number, dist: number): number => {
+      let i = count;
+      if (dist < (far[count - 1] ?? 0)) i = count - 1;
+      if (count > 3 && dist < (far[2] ?? 0)) i = 2;
+      if (count > 2 && dist < (far[1] ?? 0)) i = 1;
+      if (count > 1 && dist < (far[0] ?? 0)) i = 0;
+      return i;
+    };
+    let seed = 7;
+    const rnd = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let checked = 0;
+    for (let trial = 0; trial < 4000; trial++) {
+      const count = 1 + (trial % 4);
+      const monotonic = trial % 3 !== 0;
+      const far = [0, 0, 0, 0].map(() => rnd() * 900);
+      if (monotonic) far.sort((a, b) => a - b);
+      for (const dist of [0, rnd() * 1000, far[0] ?? 0, far[1] ?? 0, (far[2] ?? 0) - 1e-3]) {
+        expect(pick(far, count, dist)).toBe(scan(far, count, dist));
+        checked++;
+      }
+    }
+    expect(checked).toBe(20000);
+  });
 });
