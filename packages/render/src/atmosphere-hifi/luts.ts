@@ -18,6 +18,11 @@ import {
   transmittanceSlabDistanceM,
 } from './model.ts';
 import type { HifiAtmosTierSettings } from './tiers.ts';
+import {
+  buildMultiScatterLutWasm,
+  buildSkyViewLutWasm,
+  buildTransmittanceLutWasm,
+} from './wasm/index.ts';
 
 export const TRANS_COS_MIN = -0.15;
 
@@ -132,7 +137,8 @@ export function integrateSlabTransmittanceCpu(
   return [Math.exp(-tauR), Math.exp(-tauG), Math.exp(-tauB)];
 }
 
-export function buildTransmittanceLutCpu(
+/** Pure TypeScript reference implementation for `buildTransmittanceLutCpu`. */
+export function buildTransmittanceLutCpuTs(
   params: HifiAtmosParams,
   width = 128,
   height = 32,
@@ -154,6 +160,17 @@ export function buildTransmittanceLutCpu(
     }
   }
   return { width, height, data };
+}
+
+export function buildTransmittanceLutCpu(
+  params: HifiAtmosParams,
+  width = 128,
+  height = 32,
+  steps = 40,
+): AtmosLut2D {
+  const data = buildTransmittanceLutWasm(params, width, height, steps);
+  if (data !== null) return { width, height, data };
+  return buildTransmittanceLutCpuTs(params, width, height, steps);
 }
 
 export function sampleTransmittanceLutCpu(
@@ -322,7 +339,8 @@ export function evalMultiScatterPointCpu(
   return { psiMs, fMs: avgF, l2: avgL2 };
 }
 
-export function buildMultiScatterLutCpu(
+/** Pure TypeScript reference implementation for `buildMultiScatterLutCpu`. */
+export function buildMultiScatterLutCpuTs(
   params: HifiAtmosParams,
   transLut: AtmosLut2D,
   size = 32,
@@ -344,6 +362,17 @@ export function buildMultiScatterLutCpu(
     }
   }
   return { width: size, height: size, data };
+}
+
+export function buildMultiScatterLutCpu(
+  params: HifiAtmosParams,
+  transLut: AtmosLut2D,
+  size = 32,
+  raySteps = 20,
+): AtmosLut2D {
+  const data = buildMultiScatterLutWasm(params, transLut, size, raySteps);
+  if (data !== null) return { width: size, height: size, data };
+  return buildMultiScatterLutCpuTs(params, transLut, size, raySteps);
 }
 
 export function sampleMultiScatterCpu(
@@ -441,7 +470,8 @@ export function integrateSkyRayCpu(
   };
 }
 
-export function buildSkyViewLutCpu(
+/** Pure TypeScript reference implementation for `buildSkyViewLutCpu`. */
+export function buildSkyViewLutCpuTs(
   params: HifiAtmosParams,
   transLut: AtmosLut2D,
   msLut: AtmosLut2D,
@@ -483,6 +513,42 @@ export function buildSkyViewLutCpu(
     }
   }
   return { width, height, data };
+}
+
+export function buildSkyViewLutCpu(
+  params: HifiAtmosParams,
+  transLut: AtmosLut2D,
+  msLut: AtmosLut2D,
+  camHMetres: number,
+  sunDir: readonly [number, number, number],
+  sunVis: number,
+  width = 192,
+  height = 96,
+  steps = 24,
+): AtmosLut2D {
+  const data = buildSkyViewLutWasm(
+    params,
+    transLut,
+    msLut,
+    camHMetres,
+    sunDir,
+    sunVis,
+    width,
+    height,
+    steps,
+  );
+  if (data !== null) return { width, height, data };
+  return buildSkyViewLutCpuTs(
+    params,
+    transLut,
+    msLut,
+    camHMetres,
+    sunDir,
+    sunVis,
+    width,
+    height,
+    steps,
+  );
 }
 
 export function sampleSkyViewLutCpu(

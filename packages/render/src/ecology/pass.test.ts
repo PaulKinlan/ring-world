@@ -329,7 +329,7 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
       () => {
         pass.encode(ctx);
       },
-      { rounds: 20, warmups: 5 },
+      { rounds: 8, warmups: 2, pauseMs: 5 },
     );
     console.info(
       `[render-ecology] encode CPU: best=${stats.ms.toFixed(4)} ms (${stats.normalisedMs.toFixed(4)} ms norm, factor ${stats.runnerFactor.toFixed(2)}, real budget 0.25 ms)`,
