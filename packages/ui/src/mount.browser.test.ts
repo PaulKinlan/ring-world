@@ -40,6 +40,7 @@ describe('mountUi', () => {
         'survey-callouts',
         'survey-readout',
         'telemetry-notice',
+        'thermals',
         'time',
         'touch-controls',
         'waypoints',
