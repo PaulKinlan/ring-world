@@ -6,6 +6,21 @@
 //
 // Zero DOM dependencies, zero Math.random(), zero steady-state allocations.
 import { absS, floorMod, type RingSpec, type Seed } from '@arcward/core';
+import {
+  BATCH_COUNTS_OUT_U8_OFFSET,
+  BATCH_SCHEDULE_OUT_F64_OFFSET,
+  BATCH_TIMES_IN_F64_OFFSET,
+  CORONA_OUT_F64_OFFSET,
+  getDelightersWasmKernel,
+  MAX_BATCH_METEOR_STEPS,
+  MAX_BATCH_STORM_STEPS,
+  METEOR_SLOT_STRIDE_F64,
+  METEORS_F64_OFFSET,
+  SISTER_RING_STRIDE_F64,
+  SISTER_RINGS_F64_OFFSET,
+  STORM_SLOT_STRIDE_F64,
+  STORMS_F64_OFFSET,
+} from './wasm/runtime.ts';
 
 /** Number of pooled meteor streak slots packed into the pass uniform buffer. */
 export const MAX_METEOR_SLOTS = 4;
@@ -93,17 +108,24 @@ export function seedToU32(seed: Seed | number): number {
   return seed >>> 0;
 }
 
-/** Pure 32-bit integer avalanche mix (deterministic across all JS runtimes). */
-export function mix32(x: number): number {
+/** Pure-TS reference implementation of `mix32`. */
+export function mix32Ts(x: number): number {
   let h = x | 0;
   h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+/** Pure 32-bit integer avalanche mix (deterministic across all JS runtimes). */
+export function mix32(x: number): number {
+  const kernel = getDelightersWasmKernel();
+  if (kernel !== null) return kernel.exports.mix(x | 0) >>> 0;
+  return mix32Ts(x);
+}
+
 function hashFloat(seed: Seed | number, a: number, b: number): number {
   const s32 = seedToU32(seed);
-  const h = mix32(s32 ^ Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263));
+  const h = mix32Ts(s32 ^ Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263));
   return h / 4294967296;
 }
 
@@ -167,17 +189,21 @@ export function createCoronaParams(): CoronaParams {
   };
 }
 
-/** Converts local sky light into night-delighter visibility `[0, 1]` (0 at bright noon, 1 at night). */
-export function computeNightGain(skyLight: number): number {
+/** Pure-TS reference implementation of `computeNightGain`. */
+export function computeNightGainTs(skyLight: number): number {
   if (!Number.isFinite(skyLight)) return skyLight === Number.NEGATIVE_INFINITY ? 1 : 0;
   return 1 - smoothstep(0.05, 0.34, clamp(skyLight, 0, 1));
 }
 
-/**
- * Deterministically selects `0–2` distant hairline sister rings in the inertial celestial sphere
- * for a given ring seed (~65% of rings get 1, ~25% get 2, ~10% get 0).
- */
-export function computeSisterRings(seed: Seed | number): SisterRingSpec[] {
+/** Converts local sky light into night-delighter visibility `[0, 1]` (0 at bright noon, 1 at night). */
+export function computeNightGain(skyLight: number): number {
+  const kernel = getDelightersWasmKernel();
+  if (kernel !== null) return kernel.exports.ng(skyLight);
+  return computeNightGainTs(skyLight);
+}
+
+/** Pure-TS reference implementation of `computeSisterRings`. */
+export function computeSisterRingsTs(seed: Seed | number): SisterRingSpec[] {
   const roll = hashFloat(seed, 19, 101);
   const count = roll < 0.1 ? 0 : roll < 0.75 ? 1 : 2;
   const out: SisterRingSpec[] = [];
@@ -228,11 +254,33 @@ export function computeSisterRings(seed: Seed | number): SisterRingSpec[] {
 }
 
 /**
- * Evaluates sparse, seeded grazing meteor streaks into `out` and returns the number of active slots.
- * Each slot wakes briefly (`0.75–1.25 s`) every `20–34 s` with a smooth `sin^2` fade envelope so
- * brightness changes stay slow and strictly WCAG `<= 3 Hz` flash-safe.
+ * Deterministically selects `0–2` distant hairline sister rings in the inertial celestial sphere
+ * for a given ring seed (~65% of rings get 1, ~25% get 2, ~10% get 0).
  */
-export function evaluateMeteorsInto(
+export function computeSisterRings(seed: Seed | number): SisterRingSpec[] {
+  const kernel = getDelightersWasmKernel();
+  if (kernel !== null) {
+    const count = kernel.exports.sr(seedToU32(seed) | 0);
+    const f64 = kernel.f64;
+    const out: SisterRingSpec[] = [];
+    for (let i = 0; i < count; i++) {
+      const base = SISTER_RINGS_F64_OFFSET + i * SISTER_RING_STRIDE_F64;
+      out.push({
+        centerDir: [f64[base] ?? 0, f64[base + 1] ?? 0, f64[base + 2] ?? 0],
+        axis: [f64[base + 3] ?? 0, f64[base + 4] ?? 0, f64[base + 5] ?? 0],
+        angularRadiusRad: f64[base + 6] ?? 0,
+        brightness: f64[base + 7] ?? 0,
+        tintRGB: [f64[base + 8] ?? 0, f64[base + 9] ?? 0, f64[base + 10] ?? 0],
+        sunPhase: f64[base + 11] ?? 0,
+      });
+    }
+    return out;
+  }
+  return computeSisterRingsTs(seed);
+}
+
+/** Pure-TS reference implementation of `evaluateMeteorsInto`. */
+export function evaluateMeteorsIntoTs(
   seed: Seed | number,
   timeS: number,
   nightGain: number,
@@ -326,6 +374,71 @@ export function evaluateMeteorsInto(
 }
 
 /**
+ * Evaluates sparse, seeded grazing meteor streaks into `out` and returns the number of active slots.
+ * Each slot wakes briefly (`0.75–1.25 s`) every `20–34 s` with a smooth `sin^2` fade envelope so
+ * brightness changes stay slow and strictly WCAG `<= 3 Hz` flash-safe.
+ */
+export function evaluateMeteorsInto(
+  seed: Seed | number,
+  timeS: number,
+  nightGain: number,
+  out: MeteorSlot[],
+): number {
+  const kernel = getDelightersWasmKernel();
+  if (kernel !== null) {
+    const res = kernel.exports.em(seedToU32(seed) | 0, timeS, nightGain, out.length, 0);
+    if (res >= 0) {
+      const n = Math.min(out.length, MAX_METEOR_SLOTS);
+      if (res === 0) {
+        const clearLen =
+          out.length > MAX_METEOR_SLOTS &&
+          (!Number.isFinite(nightGain) || nightGain <= 0.001 || !Number.isFinite(timeS))
+            ? out.length
+            : n;
+        for (let i = 0; i < clearLen; i++) {
+          const slot = out[i];
+          if (slot) slot.active = false;
+        }
+        return 0;
+      }
+      const f64 = kernel.f64;
+      let activeCount = 0;
+      for (let i = 0; i < n; i++) {
+        const slot = out[i];
+        if (!slot) continue;
+        const base = METEORS_F64_OFFSET + i * METEOR_SLOT_STRIDE_F64;
+        if ((f64[base] ?? 0) === 0) {
+          slot.active = false;
+          continue;
+        }
+        slot.active = true;
+        slot.startX = f64[base + 1] ?? 0;
+        slot.startY = f64[base + 2] ?? 0;
+        slot.startZ = f64[base + 3] ?? 1;
+        slot.arcLenRad = f64[base + 4] ?? 0.2;
+        slot.tanX = f64[base + 5] ?? 1;
+        slot.tanY = f64[base + 6] ?? 0;
+        slot.tanZ = f64[base + 7] ?? 0;
+        slot.uHead = f64[base + 8] ?? 0;
+        slot.r = f64[base + 9] ?? 0;
+        slot.g = f64[base + 10] ?? 0;
+        slot.b = f64[base + 11] ?? 0;
+        slot.tailFrac = f64[base + 12] ?? 0.25;
+        activeCount++;
+      }
+      return activeCount;
+    }
+  }
+  return evaluateMeteorsIntoTs(seed, timeS, nightGain, out);
+}
+
+/** Pure-TS reference implementation of `eclipseEdgeSignFromDayFraction`. */
+export function eclipseEdgeSignFromDayFractionTs(dayFrac: number): 1 | -1 {
+  if (!Number.isFinite(dayFrac)) return 1;
+  return dayFrac < 0.5 ? -1 : 1;
+}
+
+/**
  * Resolves the shadow-square occultation edge sign from local day fraction in `[0, 1)`:
  * - `dayFrac >= 0.5` (dusk / ingress): plate enters from `-s` toward `+s`, leaving the final
  *   exposed crescent & diamond-ring diffraction flare on the `+s` (spinward, `+1`) limb.
@@ -333,16 +446,13 @@ export function evaluateMeteorsInto(
  *   diamond-ring diffraction flare on the `-s` (antispinward, `-1`) limb.
  */
 export function eclipseEdgeSignFromDayFraction(dayFrac: number): 1 | -1 {
-  if (!Number.isFinite(dayFrac)) return 1;
-  return dayFrac < 0.5 ? -1 : 1;
+  const kernel = getDelightersWasmKernel();
+  if (kernel !== null) return kernel.exports.es(dayFrac) < 0 ? -1 : 1;
+  return eclipseEdgeSignFromDayFractionTs(dayFrac);
 }
 
-/**
- * Computes smoothed shadow-plate diamond-ring solar corona & penumbra parameters during partial
- * occultation. Strictly zero outside `shadow-squares` rings or when the star is fully lit or
- * deeply occluded, and varies smoothly with `sunVisible` (far below the WCAG 3 Hz flash threshold).
- */
-export function evaluateCoronaInto(
+/** Pure-TS reference implementation of `evaluateCoronaInto`. */
+export function evaluateCoronaIntoTs(
   ring: RingSpec,
   localLight: LightQuerySample,
   out: CoronaParams,
@@ -427,10 +537,60 @@ export function evaluateCoronaInto(
 }
 
 /**
- * Evaluates up to `MAX_ARCH_STORMS` slow, WCAG-safe (`<= 0.4 Hz`) distant lightning glows
- * strictly along the night-side overhead arch band.
+ * Computes smoothed shadow-plate diamond-ring solar corona & penumbra parameters during partial
+ * occultation. Strictly zero outside `shadow-squares` rings or when the star is fully lit or
+ * deeply occluded, and varies smoothly with `sunVisible` (far below the WCAG 3 Hz flash threshold).
  */
-export function evaluateArchStormsInto(
+export function evaluateCoronaInto(
+  ring: RingSpec,
+  localLight: LightQuerySample,
+  out: CoronaParams,
+  eclipseEdgeSign = 1,
+): number {
+  const kernel = getDelightersWasmKernel();
+  if (kernel !== null) {
+    const str = kernel.exports.ec(
+      ring.light.kind === 'squares' ? 1 : 0,
+      localLight.sunVisible,
+      localLight.sunDirLocal[0],
+      localLight.sunDirLocal[1],
+      localLight.sunDirLocal[2],
+      ring.star.angularRadiusRad,
+      ring.star.colorRGB[0],
+      ring.star.colorRGB[1],
+      ring.star.colorRGB[2],
+      eclipseEdgeSign,
+    );
+    const f64 = kernel.f64;
+    const b = CORONA_OUT_F64_OFFSET;
+    out.edgeSign = f64[b + 5] ?? 1;
+    if (str === 0) {
+      out.strength = 0;
+      out.diamondFlare = 0;
+      out.r = 0;
+      out.g = 0;
+      out.b = 0;
+      return 0;
+    }
+    out.strength = f64[b] ?? str;
+    out.diamondFlare = f64[b + 1] ?? 0;
+    out.r = f64[b + 2] ?? 0;
+    out.g = f64[b + 3] ?? 0;
+    out.b = f64[b + 4] ?? 0;
+    out.starX = f64[b + 6] ?? 0;
+    out.starY = f64[b + 7] ?? 0;
+    out.starZ = f64[b + 8] ?? 1;
+    out.starAlpha = f64[b + 9] ?? 0.003;
+    out.diamondX = f64[b + 10] ?? 1;
+    out.diamondY = f64[b + 11] ?? 0;
+    out.diamondZ = f64[b + 12] ?? 0;
+    return str;
+  }
+  return evaluateCoronaIntoTs(ring, localLight, out, eclipseEdgeSign);
+}
+
+/** Pure-TS reference implementation of `evaluateArchStormsInto`. */
+export function evaluateArchStormsIntoTs(
   ring: RingSpec,
   ts0: number,
   s: number,
@@ -516,4 +676,353 @@ export function evaluateArchStormsInto(
     activeCount++;
   }
   return activeCount;
+}
+
+/**
+ * Evaluates up to `MAX_ARCH_STORMS` slow, WCAG-safe (`<= 0.4 Hz`) distant lightning glows
+ * strictly along the night-side overhead arch band.
+ */
+export function evaluateArchStormsInto(
+  ring: RingSpec,
+  ts0: number,
+  s: number,
+  timeS: number,
+  nightGain: number,
+  out: ArchStormSlot[],
+): number {
+  const kernel = getDelightersWasmKernel();
+  if (kernel !== null) {
+    const res = kernel.exports.as(
+      seedToU32(ring.seed) | 0,
+      ring.atmosphere.density,
+      ring.circumferenceM,
+      ring.radiusM,
+      ring.widthM,
+      ts0,
+      s,
+      timeS,
+      nightGain,
+      out.length,
+      0,
+    );
+    if (res >= 0) {
+      const n = Math.min(out.length, MAX_ARCH_STORMS);
+      if (res === 0) {
+        const clearLen =
+          out.length > MAX_ARCH_STORMS &&
+          (!Number.isFinite(nightGain) ||
+            nightGain <= 0.15 ||
+            !Number.isFinite(ring.atmosphere.density) ||
+            ring.atmosphere.density <= 0.05 ||
+            !Number.isFinite(timeS) ||
+            !Number.isFinite(ts0) ||
+            !Number.isFinite(s) ||
+            !(ring.circumferenceM > 0) ||
+            !Number.isFinite(ring.circumferenceM) ||
+            !(ring.radiusM > 0) ||
+            !Number.isFinite(ring.radiusM) ||
+            !(ring.widthM > 0) ||
+            !Number.isFinite(ring.widthM))
+            ? out.length
+            : n;
+        for (let i = 0; i < clearLen; i++) {
+          const slot = out[i];
+          if (slot) slot.active = false;
+        }
+        return 0;
+      }
+      const f64 = kernel.f64;
+      let activeCount = 0;
+      for (let i = 0; i < n; i++) {
+        const slot = out[i];
+        if (!slot) continue;
+        const base = STORMS_F64_OFFSET + i * STORM_SLOT_STRIDE_F64;
+        if ((f64[base] ?? 0) === 0) {
+          slot.active = false;
+          continue;
+        }
+        slot.active = true;
+        slot.dirX = f64[base + 1] ?? 0;
+        slot.dirY = f64[base + 2] ?? 0;
+        slot.dirZ = f64[base + 3] ?? 1;
+        slot.angularRadiusRad = f64[base + 4] ?? 0.014;
+        slot.r = f64[base + 5] ?? 0;
+        slot.g = f64[base + 6] ?? 0;
+        slot.b = f64[base + 7] ?? 0;
+        activeCount++;
+      }
+      return activeCount;
+    }
+  }
+  return evaluateArchStormsIntoTs(ring, ts0, s, timeS, nightGain, out);
+}
+
+const METEOR_STEP_F64 = MAX_METEOR_SLOTS * METEOR_SLOT_STRIDE_F64;
+const STORM_STEP_F64 = MAX_ARCH_STORMS * STORM_SLOT_STRIDE_F64;
+const batchMeteorScratch = createMeteorPool();
+const batchStormScratch = createArchStormPool();
+
+function evaluateMeteorsBatchSliceTs(
+  seed: Seed | number,
+  timesS: Float64Array,
+  start: number,
+  count: number,
+  nightGain: number,
+  outSlotsFlat: Float64Array,
+  outActiveCounts: Uint8Array,
+): number {
+  let total = 0;
+  for (let i = 0; i < count; i++) {
+    const idx = start + i;
+    const active = evaluateMeteorsIntoTs(seed, timesS[idx] ?? 0, nightGain, batchMeteorScratch);
+    outActiveCounts[idx] = active;
+    total += active;
+    const stepBase = idx * METEOR_STEP_F64;
+    for (let s = 0; s < MAX_METEOR_SLOTS; s++) {
+      const slot = batchMeteorScratch[s];
+      const base = stepBase + s * METEOR_SLOT_STRIDE_F64;
+      if (!slot?.active) {
+        outSlotsFlat[base] = 0;
+        continue;
+      }
+      outSlotsFlat[base] = 1;
+      outSlotsFlat[base + 1] = slot.startX;
+      outSlotsFlat[base + 2] = slot.startY;
+      outSlotsFlat[base + 3] = slot.startZ;
+      outSlotsFlat[base + 4] = slot.arcLenRad;
+      outSlotsFlat[base + 5] = slot.tanX;
+      outSlotsFlat[base + 6] = slot.tanY;
+      outSlotsFlat[base + 7] = slot.tanZ;
+      outSlotsFlat[base + 8] = slot.uHead;
+      outSlotsFlat[base + 9] = slot.r;
+      outSlotsFlat[base + 10] = slot.g;
+      outSlotsFlat[base + 11] = slot.b;
+      outSlotsFlat[base + 12] = slot.tailFrac;
+    }
+  }
+  return total;
+}
+
+/** Pure-TS reference implementation of `evaluateMeteorsBatch`. */
+export function evaluateMeteorsBatchTs(
+  seed: Seed | number,
+  timesS: Float64Array,
+  count: number,
+  nightGain: number,
+  outSlotsFlat: Float64Array,
+  outActiveCounts: Uint8Array,
+): number {
+  if (count <= 0) return 0;
+  return evaluateMeteorsBatchSliceTs(
+    seed,
+    timesS,
+    0,
+    count,
+    nightGain,
+    outSlotsFlat,
+    outActiveCounts,
+  );
+}
+
+/**
+ * Batch-evaluates `count` meteor timestamps into flat packed SoA/AoS buffers
+ * (`outSlotsFlat`: `count * 4 * 13` f64s, `outActiveCounts`: `count` u8s).
+ * Returns total active meteor slots summed across all timesteps.
+ */
+export function evaluateMeteorsBatch(
+  seed: Seed | number,
+  timesS: Float64Array,
+  count: number,
+  nightGain: number,
+  outSlotsFlat: Float64Array,
+  outActiveCounts: Uint8Array,
+): number {
+  if (count <= 0) return 0;
+  const kernel = getDelightersWasmKernel();
+  if (kernel === null) {
+    return evaluateMeteorsBatchTs(seed, timesS, count, nightGain, outSlotsFlat, outActiveCounts);
+  }
+  const s32 = seedToU32(seed) | 0;
+  const f64 = kernel.f64;
+  const u8 = kernel.u8;
+  let total = 0;
+  for (let offset = 0; offset < count; offset += MAX_BATCH_METEOR_STEPS) {
+    const chunk = Math.min(MAX_BATCH_METEOR_STEPS, count - offset);
+    f64.set(timesS.subarray(offset, offset + chunk), BATCH_TIMES_IN_F64_OFFSET);
+    const res = kernel.exports.em(s32, 0, nightGain, MAX_METEOR_SLOTS, chunk);
+    if (res < 0) {
+      total += evaluateMeteorsBatchSliceTs(
+        seed,
+        timesS,
+        offset,
+        chunk,
+        nightGain,
+        outSlotsFlat,
+        outActiveCounts,
+      );
+      continue;
+    }
+    total += res;
+    outSlotsFlat.set(
+      f64.subarray(
+        BATCH_SCHEDULE_OUT_F64_OFFSET,
+        BATCH_SCHEDULE_OUT_F64_OFFSET + chunk * METEOR_STEP_F64,
+      ),
+      offset * METEOR_STEP_F64,
+    );
+    outActiveCounts.set(
+      u8.subarray(BATCH_COUNTS_OUT_U8_OFFSET, BATCH_COUNTS_OUT_U8_OFFSET + chunk),
+      offset,
+    );
+  }
+  return total;
+}
+
+function evaluateArchStormsBatchSliceTs(
+  ring: RingSpec,
+  ts0: number,
+  s: number,
+  timesS: Float64Array,
+  start: number,
+  count: number,
+  nightGain: number,
+  outSlotsFlat: Float64Array,
+  outActiveCounts: Uint8Array,
+): number {
+  let total = 0;
+  for (let i = 0; i < count; i++) {
+    const idx = start + i;
+    const active = evaluateArchStormsIntoTs(
+      ring,
+      ts0,
+      s,
+      timesS[idx] ?? 0,
+      nightGain,
+      batchStormScratch,
+    );
+    outActiveCounts[idx] = active;
+    total += active;
+    const stepBase = idx * STORM_STEP_F64;
+    for (let k = 0; k < MAX_ARCH_STORMS; k++) {
+      const slot = batchStormScratch[k];
+      const base = stepBase + k * STORM_SLOT_STRIDE_F64;
+      if (!slot?.active) {
+        outSlotsFlat[base] = 0;
+        continue;
+      }
+      outSlotsFlat[base] = 1;
+      outSlotsFlat[base + 1] = slot.dirX;
+      outSlotsFlat[base + 2] = slot.dirY;
+      outSlotsFlat[base + 3] = slot.dirZ;
+      outSlotsFlat[base + 4] = slot.angularRadiusRad;
+      outSlotsFlat[base + 5] = slot.r;
+      outSlotsFlat[base + 6] = slot.g;
+      outSlotsFlat[base + 7] = slot.b;
+    }
+  }
+  return total;
+}
+
+/** Pure-TS reference implementation of `evaluateArchStormsBatch`. */
+export function evaluateArchStormsBatchTs(
+  ring: RingSpec,
+  ts0: number,
+  s: number,
+  timesS: Float64Array,
+  count: number,
+  nightGain: number,
+  outSlotsFlat: Float64Array,
+  outActiveCounts: Uint8Array,
+): number {
+  if (count <= 0) return 0;
+  return evaluateArchStormsBatchSliceTs(
+    ring,
+    ts0,
+    s,
+    timesS,
+    0,
+    count,
+    nightGain,
+    outSlotsFlat,
+    outActiveCounts,
+  );
+}
+
+/**
+ * Batch-evaluates `count` arch-storm timestamps into flat packed buffers
+ * (`outSlotsFlat`: `count * 2 * 8` f64s, `outActiveCounts`: `count` u8s).
+ * Returns total active storm slots summed across all timesteps.
+ */
+export function evaluateArchStormsBatch(
+  ring: RingSpec,
+  ts0: number,
+  s: number,
+  timesS: Float64Array,
+  count: number,
+  nightGain: number,
+  outSlotsFlat: Float64Array,
+  outActiveCounts: Uint8Array,
+): number {
+  if (count <= 0) return 0;
+  const kernel = getDelightersWasmKernel();
+  if (kernel === null) {
+    return evaluateArchStormsBatchTs(
+      ring,
+      ts0,
+      s,
+      timesS,
+      count,
+      nightGain,
+      outSlotsFlat,
+      outActiveCounts,
+    );
+  }
+  const s32 = seedToU32(ring.seed) | 0;
+  const f64 = kernel.f64;
+  const u8 = kernel.u8;
+  let total = 0;
+  for (let offset = 0; offset < count; offset += MAX_BATCH_STORM_STEPS) {
+    const chunk = Math.min(MAX_BATCH_STORM_STEPS, count - offset);
+    f64.set(timesS.subarray(offset, offset + chunk), BATCH_TIMES_IN_F64_OFFSET);
+    const res = kernel.exports.as(
+      s32,
+      ring.atmosphere.density,
+      ring.circumferenceM,
+      ring.radiusM,
+      ring.widthM,
+      ts0,
+      s,
+      0,
+      nightGain,
+      MAX_ARCH_STORMS,
+      chunk,
+    );
+    if (res < 0) {
+      total += evaluateArchStormsBatchSliceTs(
+        ring,
+        ts0,
+        s,
+        timesS,
+        offset,
+        chunk,
+        nightGain,
+        outSlotsFlat,
+        outActiveCounts,
+      );
+      continue;
+    }
+    total += res;
+    outSlotsFlat.set(
+      f64.subarray(
+        BATCH_SCHEDULE_OUT_F64_OFFSET,
+        BATCH_SCHEDULE_OUT_F64_OFFSET + chunk * STORM_STEP_F64,
+      ),
+      offset * STORM_STEP_F64,
+    );
+    outActiveCounts.set(
+      u8.subarray(BATCH_COUNTS_OUT_U8_OFFSET, BATCH_COUNTS_OUT_U8_OFFSET + chunk),
+      offset,
+    );
+  }
+  return total;
 }
