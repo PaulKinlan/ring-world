@@ -14,7 +14,12 @@ import {
   type VolumeSample,
   type VolumeStore,
 } from './types.ts';
-import { evalHeightNormalisedFast, evalMaterialFast } from './wasm/index.ts';
+import {
+  evalHeightNormalisedFast,
+  evalMaterialFast,
+  getVolumeKernelRuntime,
+} from './wasm/index.ts';
+import { MAX_RAY_SLAB_CHUNKS } from './wasm/runtime.ts';
 
 const MIN_MARCH_STEP_M = 0.12;
 const MAX_EDIT_MARCH_STEP_M = 0.45;
@@ -339,8 +344,37 @@ export function raycastVolume(
   if (store.editedChunkCount === 0) {
     return raycastGroundSegmentFast(ctx, nStart, ds, du, dh, maxDistM);
   }
-  const intervals = editedRayIntervals(ctx, nStart, ds, du, dh, maxDistM, store.listEditedChunks());
-  if (intervals.length === 0) {
+  const edited = store.listEditedChunks();
+  const half = VOLUME_CHUNK_SPAN_M * 0.5 + AABB_PAD_M;
+  const volRt = edited.length <= MAX_RAY_SLAB_CHUNKS ? getVolumeKernelRuntime() : null;
+
+  let ivCount = 0;
+  let tsIntervals: [number, number][] | null = null;
+  if (volRt !== null) {
+    for (let i = 0; i < edited.length; i++) {
+      const key = edited[i] as VolumeChunkKey;
+      volRt.rayCs[i] = key.cs;
+      volRt.rayCu[i] = key.cu;
+      volRt.rayCh[i] = key.ch;
+    }
+    ivCount = volRt.exports.filterAndMergeRaySlabs(
+      edited.length,
+      nStart.ts0,
+      nStart.s,
+      nStart.u,
+      nStart.h,
+      ds,
+      du,
+      dh,
+      maxDistM,
+      half,
+      ctx.spec.circumferenceM,
+    );
+  } else {
+    tsIntervals = editedRayIntervals(ctx, nStart, ds, du, dh, maxDistM, edited);
+    ivCount = tsIntervals.length;
+  }
+  if (ivCount === 0) {
     return raycastGroundSegmentFast(ctx, nStart, ds, du, dh, maxDistM);
   }
 
@@ -348,8 +382,10 @@ export function raycastVolume(
   let cursor = 0;
   let stepsUsed = 0;
 
-  for (let idx = 0; idx < intervals.length; idx++) {
-    const [ivStart, ivEnd] = intervals[idx] as [number, number];
+  for (let idx = 0; idx < ivCount; idx++) {
+    const ivTuple = tsIntervals?.[idx];
+    const ivStart = volRt !== null ? (volRt.rayIvStart[idx] as number) : (ivTuple?.[0] ?? 0);
+    const ivEnd = volRt !== null ? (volRt.rayIvEnd[idx] as number) : (ivTuple?.[1] ?? 0);
     if (ivStart > cursor) {
       const segStart = cursor === 0 ? nStart : posAt(nStart, ds, du, dh, cursor, tilesAround);
       const segLen = ivStart - cursor;

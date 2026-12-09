@@ -129,6 +129,156 @@ function evalApronHeight(ctx: RingContext, vsWrapped: number, vu: number): numbe
   return carveInSet(apronCarveSet, ts0c * TILE_BASE_M + sc, vu, base, true, null);
 }
 
+let lastBlendedFoundH = Number.NaN;
+
+/**
+ * Shared 8-corner quantised mask/trilinear blend backed by `volume-kernel.wasm`
+ * (`evalEditedCornerDensity`) with transparent pure-TS fallback. Updates `lastBlendedFoundH`
+ * when `baseFoundationHeightAt` had to be evaluated for the lower band clamp.
+ */
+function evalEditedCornerBlend(
+  ctx: RingContext,
+  nTs0: number,
+  nS: number,
+  u: number,
+  h: number,
+  g: number,
+  baseD: number,
+  g00: number,
+  g10: number,
+  g01: number,
+  g11: number,
+  vh0: number,
+  vh1: number,
+  fs: number,
+  fu: number,
+  fh: number,
+  r000: VolumeChunkRecord | undefined,
+  r100: VolumeChunkRecord | undefined,
+  r010: VolumeChunkRecord | undefined,
+  r110: VolumeChunkRecord | undefined,
+  r001: VolumeChunkRecord | undefined,
+  r101: VolumeChunkRecord | undefined,
+  r011: VolumeChunkRecord | undefined,
+  r111: VolumeChunkRecord | undefined,
+  ls0: number,
+  ls1: number,
+  lu0: number,
+  lu1: number,
+  lh0: number,
+  lh1: number,
+  knownFoundationH?: number,
+): number {
+  lastBlendedFoundH = Number.NaN;
+  const i000 = voxelIndex(ls0, lu0, lh0);
+  const i100 = voxelIndex(ls1, lu0, lh0);
+  const i010 = voxelIndex(ls0, lu1, lh0);
+  const i110 = voxelIndex(ls1, lu1, lh0);
+  const i001 = voxelIndex(ls0, lu0, lh1);
+  const i101 = voxelIndex(ls1, lu0, lh1);
+  const i011 = voxelIndex(ls0, lu1, lh1);
+  const i111 = voxelIndex(ls1, lu1, lh1);
+
+  const volRt = getVolumeKernelRuntime();
+  if (volRt !== null) {
+    const q0 = r000 !== undefined ? (r000.sdf[i000] as number) : -128;
+    const q1 = r100 !== undefined ? (r100.sdf[i100] as number) : -128;
+    const q2 = r010 !== undefined ? (r010.sdf[i010] as number) : -128;
+    const q3 = r110 !== undefined ? (r110.sdf[i110] as number) : -128;
+    const q4 = r001 !== undefined ? (r001.sdf[i001] as number) : -128;
+    const q5 = r101 !== undefined ? (r101.sdf[i101] as number) : -128;
+    const q6 = r011 !== undefined ? (r011.sdf[i011] as number) : -128;
+    const q7 = r111 !== undefined ? (r111.sdf[i111] as number) : -128;
+    const hasSentinel =
+      (r000 !== undefined && q0 === -128) ||
+      (r100 !== undefined && q1 === -128) ||
+      (r010 !== undefined && q2 === -128) ||
+      (r110 !== undefined && q3 === -128) ||
+      (r001 !== undefined && q4 === -128) ||
+      (r101 !== undefined && q5 === -128) ||
+      (r011 !== undefined && q6 === -128) ||
+      (r111 !== undefined && q7 === -128);
+    if (!hasSentinel) {
+      const qLo = (q0 & 0xff) | ((q1 & 0xff) << 8) | ((q2 & 0xff) << 16) | ((q3 & 0xff) << 24);
+      const qHi = (q4 & 0xff) | ((q5 & 0xff) << 8) | ((q6 & 0xff) << 16) | ((q7 & 0xff) << 24);
+      const blended = volRt.exports.evalEditedCornerDensity(
+        baseD,
+        g00,
+        g10,
+        g01,
+        g11,
+        vh0,
+        fs,
+        fu,
+        fh,
+        qLo,
+        qHi,
+      );
+      if (volRt.scanQU8[4095] !== 2) return blended;
+      const f = knownFoundationH ?? baseFoundationHeightAt(ctx, nTs0, nS, u, g);
+      lastBlendedFoundH = f;
+      return Math.max(blended, Math.min(VOLUME_BAND_M, f - h));
+    }
+  }
+
+  const b000 = quantiseSdf(g00 - vh0);
+  const b100 = quantiseSdf(g10 - vh0);
+  const b010 = quantiseSdf(g01 - vh0);
+  const b110 = quantiseSdf(g11 - vh0);
+  const b001 = quantiseSdf(g00 - vh1);
+  const b101 = quantiseSdf(g10 - vh1);
+  const b011 = quantiseSdf(g01 - vh1);
+  const b111 = quantiseSdf(g11 - vh1);
+
+  const q000 = r000 !== undefined ? (r000.sdf[i000] as number) : b000;
+  const q100 = r100 !== undefined ? (r100.sdf[i100] as number) : b100;
+  const q010 = r010 !== undefined ? (r010.sdf[i010] as number) : b010;
+  const q110 = r110 !== undefined ? (r110.sdf[i110] as number) : b110;
+  const q001 = r001 !== undefined ? (r001.sdf[i001] as number) : b001;
+  const q101 = r101 !== undefined ? (r101.sdf[i101] as number) : b101;
+  const q011 = r011 !== undefined ? (r011.sdf[i011] as number) : b011;
+  const q111 = r111 !== undefined ? (r111.sdf[i111] as number) : b111;
+
+  const m000 = q000 !== b000 ? 1 : 0;
+  const m100 = q100 !== b100 ? 1 : 0;
+  const m010 = q010 !== b010 ? 1 : 0;
+  const m110 = q110 !== b110 ? 1 : 0;
+  const m001 = q001 !== b001 ? 1 : 0;
+  const m101 = q101 !== b101 ? 1 : 0;
+  const m011 = q011 !== b011 ? 1 : 0;
+  const m111 = q111 !== b111 ? 1 : 0;
+
+  const m00 = m000 + (m100 - m000) * fs;
+  const m10 = m010 + (m110 - m010) * fs;
+  const m01 = m001 + (m101 - m001) * fs;
+  const m11 = m011 + (m111 - m011) * fs;
+  const m0 = m00 + (m10 - m00) * fu;
+  const m1 = m01 + (m11 - m01) * fu;
+  const w = m0 + (m1 - m0) * fh;
+  if (w === 0) return baseD;
+
+  const d000 = dequantiseSdf(q000);
+  const d100 = dequantiseSdf(q100);
+  const d010 = dequantiseSdf(q010);
+  const d110 = dequantiseSdf(q110);
+  const d001 = dequantiseSdf(q001);
+  const d101 = dequantiseSdf(q101);
+  const d011 = dequantiseSdf(q011);
+  const d111 = dequantiseSdf(q111);
+  const d00 = d000 + (d100 - d000) * fs;
+  const d10 = d010 + (d110 - d010) * fs;
+  const d01 = d001 + (d101 - d001) * fs;
+  const d11 = d011 + (d111 - d011) * fs;
+  const d0 = d00 + (d10 - d00) * fu;
+  const d1 = d01 + (d11 - d01) * fu;
+  const dTrilin = d0 + (d1 - d0) * fh;
+  const blended = w === 1 ? dTrilin : baseD + w * (dTrilin - baseD);
+  if (blended >= VOLUME_BAND_M || blended >= baseD) return blended;
+  const f = knownFoundationH ?? baseFoundationHeightAt(ctx, nTs0, nS, u, g);
+  lastBlendedFoundH = f;
+  return Math.max(blended, Math.min(VOLUME_BAND_M, f - h));
+}
+
 /** Exact base heightfield signed distance in metres (positive solid, negative air). */
 export function baseDensityAt(
   ctx: RingContext,
@@ -277,66 +427,39 @@ export function sampleDensityAt(
     g11 = columnHeight(ctx, vs1, vu1);
   }
 
-  const b000 = quantiseSdf(g00 - vh0);
-  const b100 = quantiseSdf(g10 - vh0);
-  const b010 = quantiseSdf(g01 - vh0);
-  const b110 = quantiseSdf(g11 - vh0);
-  const b001 = quantiseSdf(g00 - vh1);
-  const b101 = quantiseSdf(g10 - vh1);
-  const b011 = quantiseSdf(g01 - vh1);
-  const b111 = quantiseSdf(g11 - vh1);
-
-  const q000 = r000 !== undefined ? (r000.sdf[voxelIndex(ls0, lu0, lh0)] as number) : b000;
-  const q100 = r100 !== undefined ? (r100.sdf[voxelIndex(ls1, lu0, lh0)] as number) : b100;
-  const q010 = r010 !== undefined ? (r010.sdf[voxelIndex(ls0, lu1, lh0)] as number) : b010;
-  const q110 = r110 !== undefined ? (r110.sdf[voxelIndex(ls1, lu1, lh0)] as number) : b110;
-  const q001 = r001 !== undefined ? (r001.sdf[voxelIndex(ls0, lu0, lh1)] as number) : b001;
-  const q101 = r101 !== undefined ? (r101.sdf[voxelIndex(ls1, lu0, lh1)] as number) : b101;
-  const q011 = r011 !== undefined ? (r011.sdf[voxelIndex(ls0, lu1, lh1)] as number) : b011;
-  const q111 = r111 !== undefined ? (r111.sdf[voxelIndex(ls1, lu1, lh1)] as number) : b111;
-
-  const m000 = q000 !== b000 ? 1 : 0;
-  const m100 = q100 !== b100 ? 1 : 0;
-  const m010 = q010 !== b010 ? 1 : 0;
-  const m110 = q110 !== b110 ? 1 : 0;
-  const m001 = q001 !== b001 ? 1 : 0;
-  const m101 = q101 !== b101 ? 1 : 0;
-  const m011 = q011 !== b011 ? 1 : 0;
-  const m111 = q111 !== b111 ? 1 : 0;
-
-  const m00 = m000 + (m100 - m000) * fs;
-  const m10 = m010 + (m110 - m010) * fs;
-  const m01 = m001 + (m101 - m001) * fs;
-  const m11 = m011 + (m111 - m011) * fs;
-  const m0 = m00 + (m10 - m00) * fu;
-  const m1 = m01 + (m11 - m01) * fu;
-  const w = m0 + (m1 - m0) * fh;
-  if (w === 0) {
-    return baseD;
-  }
-
-  const d000 = dequantiseSdf(q000);
-  const d100 = dequantiseSdf(q100);
-  const d010 = dequantiseSdf(q010);
-  const d110 = dequantiseSdf(q110);
-  const d001 = dequantiseSdf(q001);
-  const d101 = dequantiseSdf(q101);
-  const d011 = dequantiseSdf(q011);
-  const d111 = dequantiseSdf(q111);
-  const d00 = d000 + (d100 - d000) * fs;
-  const d10 = d010 + (d110 - d010) * fs;
-  const d01 = d001 + (d101 - d001) * fs;
-  const d11 = d011 + (d111 - d011) * fs;
-  const d0 = d00 + (d10 - d00) * fu;
-  const d1 = d01 + (d11 - d01) * fu;
-  const dTrilin = d0 + (d1 - d0) * fh;
-  const blended = w === 1 ? dTrilin : baseD + w * (dTrilin - baseD);
-  // Foundation elevation `f <= g` always, so `min(VOLUME_BAND_M, f - h) <= min(VOLUME_BAND_M, baseD)`.
-  if (blended >= VOLUME_BAND_M || blended >= baseD) {
-    return blended;
-  }
-  const f = knownFoundationH ?? baseFoundationHeightAt(ctx, nTs0, nS, u, g);
-  return Math.max(blended, Math.min(VOLUME_BAND_M, f - h));
+  return evalEditedCornerBlend(
+    ctx,
+    nTs0,
+    nS,
+    u,
+    h,
+    g,
+    baseD,
+    g00,
+    g10,
+    g01,
+    g11,
+    vh0,
+    vh1,
+    fs,
+    fu,
+    fh,
+    r000,
+    r100,
+    r010,
+    r110,
+    r001,
+    r101,
+    r011,
+    r111,
+    ls0,
+    ls1,
+    lu0,
+    lu1,
+    lh0,
+    lh1,
+    knownFoundationH,
+  );
 }
 
 /**
@@ -505,68 +628,39 @@ export function sampleVolumeInto(
     g11 = columnHeight(ctx, vs1, vu1);
   }
 
-  const b000 = quantiseSdf(g00 - vh0);
-  const b100 = quantiseSdf(g10 - vh0);
-  const b010 = quantiseSdf(g01 - vh0);
-  const b110 = quantiseSdf(g11 - vh0);
-  const b001 = quantiseSdf(g00 - vh1);
-  const b101 = quantiseSdf(g10 - vh1);
-  const b011 = quantiseSdf(g01 - vh1);
-  const b111 = quantiseSdf(g11 - vh1);
-
-  const q000 = r000 !== undefined ? (r000.sdf[voxelIndex(ls0, lu0, lh0)] as number) : b000;
-  const q100 = r100 !== undefined ? (r100.sdf[voxelIndex(ls1, lu0, lh0)] as number) : b100;
-  const q010 = r010 !== undefined ? (r010.sdf[voxelIndex(ls0, lu1, lh0)] as number) : b010;
-  const q110 = r110 !== undefined ? (r110.sdf[voxelIndex(ls1, lu1, lh0)] as number) : b110;
-  const q001 = r001 !== undefined ? (r001.sdf[voxelIndex(ls0, lu0, lh1)] as number) : b001;
-  const q101 = r101 !== undefined ? (r101.sdf[voxelIndex(ls1, lu0, lh1)] as number) : b101;
-  const q011 = r011 !== undefined ? (r011.sdf[voxelIndex(ls0, lu1, lh1)] as number) : b011;
-  const q111 = r111 !== undefined ? (r111.sdf[voxelIndex(ls1, lu1, lh1)] as number) : b111;
-
-  const m000 = q000 !== b000 ? 1 : 0;
-  const m100 = q100 !== b100 ? 1 : 0;
-  const m010 = q010 !== b010 ? 1 : 0;
-  const m110 = q110 !== b110 ? 1 : 0;
-  const m001 = q001 !== b001 ? 1 : 0;
-  const m101 = q101 !== b101 ? 1 : 0;
-  const m011 = q011 !== b011 ? 1 : 0;
-  const m111 = q111 !== b111 ? 1 : 0;
-
-  const m00 = m000 + (m100 - m000) * fs;
-  const m10 = m010 + (m110 - m010) * fs;
-  const m01 = m001 + (m101 - m001) * fs;
-  const m11 = m011 + (m111 - m011) * fs;
-  const m0 = m00 + (m10 - m00) * fu;
-  const m1 = m01 + (m11 - m01) * fu;
-  const w = m0 + (m1 - m0) * fh;
-
-  let f = Number.NaN;
-  if (w === 0) {
-    out.densityM = baseD;
-  } else {
-    const d000 = dequantiseSdf(q000);
-    const d100 = dequantiseSdf(q100);
-    const d010 = dequantiseSdf(q010);
-    const d110 = dequantiseSdf(q110);
-    const d001 = dequantiseSdf(q001);
-    const d101 = dequantiseSdf(q101);
-    const d011 = dequantiseSdf(q011);
-    const d111 = dequantiseSdf(q111);
-    const d00 = d000 + (d100 - d000) * fs;
-    const d10 = d010 + (d110 - d010) * fs;
-    const d01 = d001 + (d101 - d001) * fs;
-    const d11 = d011 + (d111 - d011) * fs;
-    const d0 = d00 + (d10 - d00) * fu;
-    const d1 = d01 + (d11 - d01) * fu;
-    const dTrilin = d0 + (d1 - d0) * fh;
-    const blended = w === 1 ? dTrilin : baseD + w * (dTrilin - baseD);
-    if (blended >= VOLUME_BAND_M || blended >= baseD) {
-      out.densityM = blended;
-    } else {
-      f = baseFoundationHeightAt(ctx, nTs0, nS, u, g);
-      out.densityM = Math.max(blended, Math.min(VOLUME_BAND_M, f - h));
-    }
-  }
+  out.densityM = evalEditedCornerBlend(
+    ctx,
+    nTs0,
+    nS,
+    u,
+    h,
+    g,
+    baseD,
+    g00,
+    g10,
+    g01,
+    g11,
+    vh0,
+    vh1,
+    fs,
+    fu,
+    fh,
+    r000,
+    r100,
+    r010,
+    r110,
+    r001,
+    r101,
+    r011,
+    r111,
+    ls0,
+    ls1,
+    lu0,
+    lu1,
+    lh0,
+    lh1,
+  );
+  let f = lastBlendedFoundH;
 
   const foundationId = ctx.materialIds.foundation;
   const aboveFoundation =

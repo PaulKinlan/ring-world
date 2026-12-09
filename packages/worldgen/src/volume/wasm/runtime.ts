@@ -68,11 +68,35 @@ const LOCAL_OCTAVE_NORM = (() => {
   return norm;
 })();
 
-function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+export const MAX_RAY_SLAB_CHUNKS = 512;
+
+// Pure-JS base64 decoder using a static lookup table (zero `atob` dependency).
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_LUT = new Int16Array(128).fill(-1);
+for (let i = 0; i < B64_ALPHABET.length; i++) {
+  B64_LUT[B64_ALPHABET.charCodeAt(i)] = i;
+}
+
+export function decodeVolumeWasmB64(b64: string): Uint8Array<ArrayBuffer> {
+  let validLen = b64.length;
+  while (validLen > 0 && b64.charCodeAt(validLen - 1) === 61) validLen--;
+  const out = new Uint8Array(new ArrayBuffer((validLen * 3) >> 2));
+  let outIdx = 0;
+  let acc = 0;
+  let bits = 0;
+  for (let i = 0; i < validLen; i++) {
+    const code = b64.charCodeAt(i);
+    if (code >= 128) continue;
+    const val = B64_LUT[code] ?? -1;
+    if (val < 0) continue;
+    acc = (acc << 6) | val;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[outIdx++] = (acc >> bits) & 0xff;
+    }
+  }
+  return outIdx === out.length ? out : out.subarray(0, outIdx);
 }
 
 interface BaseKernelExports {
@@ -110,6 +134,32 @@ interface BaseKernelRuntime {
 export interface VolumeKernelExports {
   mem: WebAssembly.Memory;
   quantiseSdf(d: number): number;
+  evalEditedCornerDensity(
+    baseD: number,
+    g00: number,
+    g10: number,
+    g01: number,
+    g11: number,
+    vh0: number,
+    fs: number,
+    fu: number,
+    fh: number,
+    qLo: number,
+    qHi: number,
+  ): number;
+  filterAndMergeRaySlabs(
+    count: number,
+    startTs0: number,
+    startS: number,
+    startU: number,
+    startH: number,
+    ds: number,
+    du: number,
+    dh: number,
+    maxDistM: number,
+    halfPad: number,
+    circ: number,
+  ): number;
   scanColumnSurface(
     baseH: number,
     foundH: number,
@@ -141,6 +191,7 @@ export interface VolumeKernelExports {
 export interface VolumeKernelRuntime {
   readonly exports: VolumeKernelExports;
   readonly scanQ: Int8Array;
+  readonly scanQU8: Uint8Array;
   readonly colGround: Float64Array;
   readonly colFound: Float64Array;
   readonly colSurfMat: Uint8Array;
@@ -154,6 +205,11 @@ export interface VolumeKernelRuntime {
   readonly outMat: Uint8Array;
   readonly slabSdf: Int8Array;
   readonly slabMat: Uint8Array;
+  readonly rayCs: Int32Array;
+  readonly rayCu: Int32Array;
+  readonly rayCh: Int32Array;
+  readonly rayIvStart: Float64Array;
+  readonly rayIvEnd: Float64Array;
 }
 
 let cachedBaseBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -167,13 +223,13 @@ let forceTsFallback = false;
 
 /** Returns raw compiled `base-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getBaseKernelWasmBytes(): Uint8Array<ArrayBuffer> {
-  if (cachedBaseBytes === null) cachedBaseBytes = decodeBase64(BASE_KERNEL_WASM_B64);
+  if (cachedBaseBytes === null) cachedBaseBytes = decodeVolumeWasmB64(BASE_KERNEL_WASM_B64);
   return cachedBaseBytes;
 }
 
 /** Returns raw compiled `volume-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getVolumeKernelWasmBytes(): Uint8Array<ArrayBuffer> {
-  if (cachedVolBytes === null) cachedVolBytes = decodeBase64(VOLUME_KERNEL_WASM_B64);
+  if (cachedVolBytes === null) cachedVolBytes = decodeVolumeWasmB64(VOLUME_KERNEL_WASM_B64);
   return cachedVolBytes;
 }
 
@@ -245,6 +301,7 @@ function bindVolumeViews(exports: VolumeKernelExports): VolumeKernelRuntime {
   return {
     exports,
     scanQ: new Int8Array(buffer, 0, MAX_SCAN_HEIGHT_SPAN * 4),
+    scanQU8: new Uint8Array(buffer, 0, MAX_SCAN_HEIGHT_SPAN * 4),
     colGround: new Float64Array(buffer, 4096, 2048),
     colFound: new Float64Array(buffer, 20480, 2048),
     colSurfMat: new Uint8Array(buffer, 36864, 2048),
@@ -258,6 +315,11 @@ function bindVolumeViews(exports: VolumeKernelExports): VolumeKernelRuntime {
     outMat: new Uint8Array(buffer, 90112, 49152),
     slabSdf: new Int8Array(buffer, 139264, MAX_ACTIVE_SLAB_CHUNKS * SLAB_CHUNK_CELLS),
     slabMat: new Uint8Array(buffer, 303104, MAX_ACTIVE_SLAB_CHUNKS * SLAB_CHUNK_CELLS),
+    rayCs: new Int32Array(buffer, 40960, MAX_RAY_SLAB_CHUNKS),
+    rayCu: new Int32Array(buffer, 43008, MAX_RAY_SLAB_CHUNKS),
+    rayCh: new Int32Array(buffer, 45056, MAX_RAY_SLAB_CHUNKS),
+    rayIvStart: new Float64Array(buffer, 4096, MAX_RAY_SLAB_CHUNKS),
+    rayIvEnd: new Float64Array(buffer, 8192, MAX_RAY_SLAB_CHUNKS),
   };
 }
 
@@ -412,11 +474,7 @@ export function evalBaseHeightWasm(
   ) {
     return null;
   }
-  try {
-    return rt.exports.evalBaseAt(ts0, s, u, octaveEnd);
-  } catch {
-    return null;
-  }
+  return rt.exports.evalBaseAt(ts0, s, u, octaveEnd);
 }
 
 /**

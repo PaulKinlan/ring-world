@@ -45,6 +45,12 @@ function compileWat(wat2wasm: string, moduleName: string, outPath: string): Uint
       `${moduleName}.wasm is ${bytes.byteLength} bytes, exceeding the ${MAX_SYNC_WASM_BYTES}-byte synchronous main-thread limit`,
     );
   }
+  if (moduleName === 'volume-kernel') {
+    const mod = new WebAssembly.Module(bytes);
+    if (WebAssembly.Module.imports(mod).length !== 0) {
+      throw new Error(`${moduleName}.wasm must declare zero external WASM imports`);
+    }
+  }
   return bytes;
 }
 
