@@ -3,7 +3,7 @@
 // `'craft'` telemetry to `@arcward/ui` via `bridge.ts`.
 import { type CraftTier, PROTOCOL_VERSION } from '@arcward/core';
 import type { App } from '../app.ts';
-import { publishCraftTelemetry, resetCraftRenderState } from './bridge.ts';
+import { clearCraftTelemetry, publishCraftTelemetry, resetCraftRenderState } from './bridge.ts';
 
 export interface CraftController {
   setCraftTier(tier: CraftTier): void;
@@ -24,7 +24,10 @@ export function createCraftController(app: App): CraftController {
   if (offView) stops.push(offView);
 
   const offRing = app.onRingChange?.((next) => {
-    if (!stopped) lastSimMode = next.mode;
+    if (stopped) return;
+    lastSimMode = next.mode;
+    lastActiveCraft = false;
+    clearCraftTelemetry(app);
   });
   if (offRing) stops.push(offRing);
 
@@ -85,6 +88,8 @@ export function createCraftController(app: App): CraftController {
       if (lastActiveCraft) {
         lastActiveCraft = false;
         resetCraftRenderState(app);
+      } else {
+        clearCraftTelemetry(app);
       }
     },
   };

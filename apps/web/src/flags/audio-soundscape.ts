@@ -13,6 +13,7 @@ import type {
 } from '@arcward/audio';
 import {
   absS,
+  type CraftTelemetry,
   deltaPosS,
   type LightSample,
   type RingPos,
@@ -28,6 +29,8 @@ import {
   type WorldAcousticProbe,
   type WorldgenAcousticModule,
 } from '../audio/world-probe.ts';
+import { readLatestCraftTelemetry } from '../craft/bridge.ts';
+import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { computeSlabThicknessM } from './audio-ambience.ts';
 
@@ -66,6 +69,7 @@ export interface SoundscapePoseInput {
   readonly light: Pick<LightSample, 'sunVisible' | 'skyLight'>;
   readonly groundH?: number;
   readonly probe?: WorldAcousticProbe;
+  readonly craft?: CraftTelemetry;
 }
 
 /**
@@ -76,7 +80,7 @@ export function computeSoundscapeSnapshotParams(
   input: SoundscapePoseInput,
   math: SoundscapeAudioMath,
 ): Partial<SoundscapeParams> {
-  const { spec, pos, yawRad, speedMps, airThicknessM, light, groundH, probe } = input;
+  const { spec, pos, yawRad, speedMps, airThicknessM, light, groundH, probe, craft } = input;
   const density = Number.isFinite(spec.atmosphere.density)
     ? Math.max(0, spec.atmosphere.density)
     : 0;
@@ -118,9 +122,21 @@ export function computeSoundscapeSnapshotParams(
   const rimProximity = math.computeRimWallProximity(pos.u, spec.widthM);
   const rimPan = math.computeRimWallPan(pos.u, yawRad);
   const highAltitude = math.computeHighAltitudeFactor(h, airThicknessM, density);
-  const craftAirspeed = math.computeCraftAirspeedFactor
-    ? math.computeCraftAirspeedFactor(speedMps)
-    : 0;
+  const craftResolved = resolveCraftSoundscape({
+    craft,
+    poseSpeedMps: speedMps,
+    surfaceAirDensity: density,
+    airThicknessM,
+    heightM: h,
+    computeCraftAirspeedFactor: math.computeCraftAirspeedFactor,
+  });
+  const craftAirspeed = craftResolved.craftAirspeed;
+  if (craftResolved.waterSkimProximity > waterProximity) {
+    waterProximity = craftResolved.waterSkimProximity;
+  }
+  if (craftResolved.waterSkimFlow > waterFlow) {
+    waterFlow = craftResolved.waterSkimFlow;
+  }
 
   const sunVis = Number.isFinite(light.sunVisible) ? clamp01(light.sunVisible) : 1;
   const skyLit = Number.isFinite(light.skyLight) ? clamp01(light.skyLight) : 1;
@@ -321,15 +337,30 @@ const flag: FeatureFlag = {
         }
       }
 
+      const density = Number.isFinite(spec.atmosphere.density)
+        ? Math.max(0, spec.atmosphere.density)
+        : 0;
+      const craft = readLatestCraftTelemetry(app);
+      const craftResolved = resolveCraftSoundscape({
+        craft,
+        poseSpeedMps: speedMps,
+        poseHorizontalSpeedMps: horizontalSpeedMps,
+        surfaceAirDensity: density,
+        airThicknessM,
+        heightM: live.pos.h,
+        computeCraftAirspeedFactor: audioMod.computeCraftAirspeedFactor,
+      });
+
       const patch = computeSoundscapeSnapshotParams(
         {
           spec,
           pos: live.pos,
           yawRad,
-          speedMps,
+          speedMps: craftResolved.speedMps,
           airThicknessM,
           light: lightScratch,
           probe,
+          craft,
         },
         audioMod,
       );
@@ -344,40 +375,43 @@ const flag: FeatureFlag = {
       }
 
       if (handle) {
-        // Stream true altitude & speed directly into SoundscapeProcessor so upper-slab
-        // high-altitude hiss, rim-wall shear, and wind-vs-speed whistle keep exact physics (#1131).
-        handle.setMotion(live.pos.h, speedMps);
+        // Stream true altitude & authoritative speed directly into SoundscapeProcessor so
+        // upper-slab high-altitude hiss, rim-wall shear, and craft slipstream stay exact (#1131, #331).
+        handle.setMotion(live.pos.h, craftResolved.speedMps);
         handle.setParams(patch);
       }
 
       if (footstepHandle && footstepCadence) {
-        if (teleported) {
+        if (teleported || craftResolved.resetFootstepCadence) {
           footstepCadence = audioMod.createFootstepCadence();
         }
-        const density = Number.isFinite(spec.atmosphere.density)
-          ? Math.max(0, spec.atmosphere.density)
-          : 0;
-        footstepHandle.setParams({
-          airDensity: density,
-          airThicknessM,
-          heightM: live.pos.h,
-        });
-        const aglM = probe ? live.pos.h - probe.groundH : Number.POSITIVE_INFINITY;
-        const grounded =
-          probe !== undefined &&
-          aglM <= GROUNDED_MAX_AGL_M &&
-          aglM >= -1.0 &&
-          probe.submerged < 0.7 &&
-          horizontalSpeedMps < GROUNDED_MAX_SPEED_MPS;
-        const step = audioMod.advanceFootstepCadence(footstepCadence, {
-          dtS,
-          horizontalSpeedMps,
-          heightM: live.pos.h,
-          grounded,
-          material: probe?.surfaceMaterial ?? 'grass',
-        });
-        if (step) {
-          footstepHandle.trigger(step.material, step.kind, step.intensity, step.pan);
+        if (!craftResolved.resetFootstepCadence) {
+          footstepHandle.setParams({
+            airDensity: density,
+            airThicknessM,
+            heightM: live.pos.h,
+          });
+          const aglM = probe ? live.pos.h - probe.groundH : Number.POSITIVE_INFINITY;
+          const probeGrounded =
+            probe !== undefined &&
+            aglM <= GROUNDED_MAX_AGL_M &&
+            aglM >= -1.0 &&
+            probe.submerged < 0.7 &&
+            craftResolved.horizontalSpeedMps < GROUNDED_MAX_SPEED_MPS;
+          const grounded =
+            craftResolved.groundedOverride !== undefined
+              ? craftResolved.groundedOverride && (probe ? probe.submerged < 0.7 : true)
+              : probeGrounded;
+          const step = audioMod.advanceFootstepCadence(footstepCadence, {
+            dtS,
+            horizontalSpeedMps: craftResolved.horizontalSpeedMps,
+            heightM: live.pos.h,
+            grounded,
+            material: probe?.surfaceMaterial ?? 'grass',
+          });
+          if (step) {
+            footstepHandle.trigger(step.material, step.kind, step.intensity, step.pan);
+          }
         }
       }
     };
