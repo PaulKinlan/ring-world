@@ -281,6 +281,10 @@ importers:
       '@arcward/worldgen':
         specifier: workspace:*
         version: link:../worldgen
+    devDependencies:
+      '@arcward/perfkit':
+        specifier: workspace:*
+        version: link:../perfkit
 
   packages/testkit: {}
 
