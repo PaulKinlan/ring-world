@@ -241,6 +241,7 @@ html.aw-clean .aw-cairn-markers-layer { display: none !important; }
   margin: 0;
   padding: 0;
 }
+.aw-ui button.aw-cairn-kind-btn,
 .aw-cairn-kind-btn {
   display: flex;
   flex-direction: column;
@@ -324,11 +325,13 @@ html.aw-clean .aw-cairn-markers-layer { display: none !important; }
   min-height: 36px;
   padding: 0.36em 0.9em;
 }
+.aw-ui button.aw-cairn-cancel,
 .aw-cairn-cancel {
   min-height: 36px;
   padding: 0.36em 0.8em;
 }
 @media (prefers-reduced-motion: reduce) {
+  .aw-ui button.aw-cairn-marker,
   .aw-cairn-marker,
   .aw-cairn-dialog {
     transition: none;
@@ -336,11 +339,28 @@ html.aw-clean .aw-cairn-markers-layer { display: none !important; }
   }
 }
 @media (forced-colors: active) {
+  .aw-ui button.aw-cairn-marker,
   .aw-cairn-marker,
   .aw-cairn-inspector,
   .aw-cairn-dialog {
     background: Canvas;
     color: CanvasText;
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-cairn-kind-btn,
+  .aw-ui button.aw-cairn-submit,
+  .aw-ui button.aw-cairn-cancel,
+  .aw-cairn-kind-btn,
+  .aw-cairn-submit,
+  .aw-cairn-cancel {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-cairn-kind-btn[aria-pressed="true"],
+  .aw-cairn-kind-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
     border-color: Highlight;
   }
   .aw-cairn-icon,

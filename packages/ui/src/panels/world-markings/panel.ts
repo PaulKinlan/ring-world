@@ -346,6 +346,9 @@ const CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-markings-dialog,
+  .aw-ui button.aw-markings-stamp-btn,
+  .aw-ui button.aw-markings-pigment-btn,
+  .aw-ui button.aw-markings-roll-btn,
   .aw-markings-stamp-btn,
   .aw-markings-pigment-btn,
   .aw-markings-roll-btn {

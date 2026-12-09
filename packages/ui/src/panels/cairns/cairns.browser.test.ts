@@ -529,5 +529,14 @@ describe('ui/panels/cairns (Chromium)', () => {
     for (const hm of hiddenMarkers) {
       expect(getComputedStyle(hm).display).toBe('none');
     }
+
+    // Regression (#1407): composer kind/cancel buttons beat base `.aw-ui button` specificity.
+    root.querySelector<HTMLButtonElement>('.aw-cairn-open-btn')?.click();
+    const kindBtn = root.querySelector<HTMLButtonElement>('.aw-cairn-kind-btn');
+    const cancelBtn = root.querySelector<HTMLButtonElement>('.aw-cairn-cancel');
+    expect(kindBtn).not.toBeNull();
+    expect(cancelBtn).not.toBeNull();
+    expect(getComputedStyle(kindBtn as HTMLElement).minHeight).toBe('44px');
+    expect(getComputedStyle(cancelBtn as HTMLElement).minHeight).toBe('36px');
   });
 });

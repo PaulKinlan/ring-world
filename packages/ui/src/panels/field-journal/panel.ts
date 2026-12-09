@@ -303,10 +303,24 @@ dialog.aw-journal-dialog::backdrop {
   }
 }
 @media (forced-colors: active) {
-  .aw-ui button.aw-journal-open-btn,
   dialog.aw-journal-dialog,
   .aw-journal-card {
+    background: Canvas;
+    color: CanvasText;
     border: 1px solid ButtonText;
+  }
+  .aw-ui button.aw-journal-open-btn,
+  .aw-ui button.aw-journal-btn,
+  .aw-ui button.aw-journal-chip,
+  .aw-ui button.aw-journal-primary {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-ui button.aw-journal-chip[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 `;
