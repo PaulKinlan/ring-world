@@ -116,11 +116,6 @@ export class MicroLifePass implements RenderPass {
         },
       ],
     });
-    const paramsBuffer = device.createBuffer({
-      label: 'micro-life-uniforms',
-      size: MICRO_LIFE_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
     const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'micro-life',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
@@ -140,20 +135,18 @@ export class MicroLifePass implements RenderPass {
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
-    let pipeline: GPURenderPipeline;
-    try {
-      pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
-    } catch (err) {
-      paramsBuffer.destroy();
-      throw err;
-    }
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
     if (this.#initToken !== token) {
-      paramsBuffer.destroy();
       return;
     }
+    const paramsBuffer = device.createBuffer({
+      label: 'micro-life-uniforms',
+      size: MICRO_LIFE_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
     this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
@@ -183,11 +176,12 @@ export class MicroLifePass implements RenderPass {
     const sample = this.#lightSample;
     lightAtInto(ring, camAbsS, camUClamped, safeTimeS, sample);
 
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const ov = this.#override;
     const skyLight = ov?.skyLight !== undefined ? ov.skyLight : sample.skyLight;
     const sunVisible = ov?.sunVisible !== undefined ? ov.sunVisible : sample.sunVisible;
     const gustStrength = ov?.gustStrength !== undefined ? ov.gustStrength : 0.35;
-    const altitudeM = ov?.altitudeM !== undefined ? ov.altitudeM : ctx.view.h;
+    const altitudeM = ov?.altitudeM !== undefined ? ov.altitudeM : camH;
 
     computeMicroLifeBlendInto(ring, skyLight, sunVisible, gustStrength, this.#blend, altitudeM);
     if (
@@ -198,7 +192,7 @@ export class MicroLifePass implements RenderPass {
       return;
     }
 
-    computeCameraWrapInto(camAbsS, rawU, ctx.view.h, this.#wrap);
+    computeCameraWrapInto(camAbsS, rawU, camH, this.#wrap);
     packMicroLifeUniforms(
       this.#uniforms,
       this.#wrap,
@@ -238,8 +232,14 @@ export class MicroLifePass implements RenderPass {
     // ctx.depthView as texture_depth_2d, avoiding an extra full-res rgba16float TBDR load/store.
     if (shared && !shared.hasDepth) {
       const targets = (ctx as HifiFrameContext).targets;
-      const rawW = targets ? targets.internalWidth : ctx.width;
-      const rawH = targets ? targets.internalHeight : ctx.height;
+      const rawW =
+        targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
+          ? targets.internalWidth
+          : ctx.width;
+      const rawH =
+        targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
+          ? targets.internalHeight
+          : ctx.height;
       const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (w > 0 && h > 0) {
@@ -258,14 +258,15 @@ export class MicroLifePass implements RenderPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    const rp = ctx.encoder.beginRenderPass(this.#passDesc);
+    let rp: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);
     } finally {
-      rp.end();
+      rp?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
     this.lastInstanceCount = instances;
