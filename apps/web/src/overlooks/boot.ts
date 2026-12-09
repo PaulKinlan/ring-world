@@ -213,16 +213,19 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
   void app.started.then(
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
+      const bottomRight =
+        typeof document.querySelector === 'function'
+          ? document.querySelector<HTMLElement>('.aw-area.aw-bottom-right')
+          : null;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.dataset.flag = 'next-overlook';
       btn.textContent = 'Next overlook (G)';
       btn.setAttribute('aria-label', 'Jump to next scenic overlook (shortcut G)');
       btn.style.cssText = [
-        'position:fixed',
-        'right:16px',
-        'bottom:16px',
-        'z-index:20',
+        ...(bottomRight
+          ? ['pointer-events:auto', 'flex:0 0 auto', 'align-self:flex-end']
+          : ['position:fixed', 'right:16px', 'bottom:16px', 'z-index:20']),
         'padding:8px 12px',
         'border-radius:999px',
         'border:1px solid rgba(248,250,252,0.32)',
@@ -235,7 +238,16 @@ export function attachNextOverlook(app: App, opts: AttachNextOverlookOptions = {
       btn.addEventListener('click', () => {
         void hop();
       });
-      document.body.append(btn);
+      if (bottomRight) {
+        const privacy = bottomRight.querySelector('[data-panel="telemetry-notice"]');
+        if (privacy) {
+          bottomRight.insertBefore(btn, privacy);
+        } else {
+          bottomRight.append(btn);
+        }
+      } else {
+        document.body.append(btn);
+      }
       button = btn;
       offRing = app.onRingChange?.(() => {
         if (disposed) return;
