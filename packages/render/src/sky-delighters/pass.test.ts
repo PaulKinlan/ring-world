@@ -3,7 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SKY_DELIGHTERS_SHADER_WGSL, SkyDelightersPass } from './pass.ts';
-import { computeSisterRings } from './schedule.ts';
+import {
+  computeSisterRings,
+  createArchStormPool,
+  createCoronaParams,
+  createMeteorPool,
+  evaluateArchStormsInto,
+  evaluateCoronaInto,
+  evaluateMeteorsInto,
+} from './schedule.ts';
 
 const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
@@ -410,5 +418,92 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
     expect(colors[0]?.view).toBeUndefined();
     expect(desc.depthStencilAttachment?.view).toBeUndefined();
     pass.destroy();
+  });
+
+  it('guards WGSL quad index & u32 casts, skips redundant standalone scissor restore, isolates end()/destroy() throws, and sanitizes schedule overflow/NaN (#1789)', async () => {
+    // 1. WGSL guards on array<DelighterQuad, 9> indexing and float-to-u32 cast.
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('let quadIdx = min(inst, 8u);');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('let q = u.quads[min(in.quadIdx, 8u)];');
+    expect(SKY_DELIGHTERS_SHADER_WGSL).toContain('u32(max(q.d.x + 0.5, 0.0))');
+
+    // 2. Standalone pass does NOT call setScissorRect restore in finally and clears both views even when end() throws.
+    const gpu = makeMockGpu();
+    const pass = new SkyDelightersPass();
+    await pass.init(gpu.device, squaresRing());
+    pass.setDebugOverride({ nightGain: 0, sunVisible: 0.2 });
+
+    const { ctx } = gpu.makeCtx({ useShared: false });
+    const scissorCalls: Array<[number, number, number, number]> = [];
+    let capturedDesc: GPURenderPassDescriptor | null = null;
+    ctx.encoder = {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        capturedDesc = desc;
+        return {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn((x: number, y: number, w: number, h: number) => {
+            scissorCalls.push([x, y, w, h]);
+          }),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(() => {
+            throw new Error('end failed');
+          }),
+        } as unknown as GPURenderPassEncoder;
+      },
+    } as unknown as GPUCommandEncoder;
+
+    expect(() => pass.encode(ctx)).toThrow('end failed');
+    // Only the initial clipped scissor call runs; no redundant restore before end().
+    expect(scissorCalls.length).toBeLessThanOrEqual(1);
+    const desc = capturedDesc as unknown as GPURenderPassDescriptor;
+    expect(Array.from(desc.colorAttachments)[0]?.view).toBeUndefined();
+    expect(desc.depthStencilAttachment?.view).toBeUndefined();
+
+    // 3. Throwing paramsBuffer.destroy() does not abort destroy() or leak live state.
+    const throwDestroy = vi.fn(() => {
+      throw new Error('device lost');
+    });
+    const lostDevice = {
+      ...gpu.device,
+      createBuffer: vi.fn(() => ({ destroy: throwDestroy })),
+    } as unknown as GPUDevice;
+    await pass.init(lostDevice, squaresRing());
+    expect(() => pass.destroy()).not.toThrow();
+    expect(throwDestroy).toHaveBeenCalledTimes(1);
+
+    // 4. schedule.ts guards non-finite star angularRadiusRad/colorRGB, extreme ts0 overflow, and huge timeS=1e308.
+    const corona = createCoronaParams();
+    const badRing = {
+      ...squaresRing(),
+      star: {
+        ...squaresRing().star,
+        angularRadiusRad: Number.NaN,
+        colorRGB: [Number.NaN, Number.POSITIVE_INFINITY, -2] as const,
+      },
+    };
+    const strength = evaluateCoronaInto(
+      badRing,
+      { sunDirLocal: [0, 0, 1], sunVisible: 0.2, skyLight: 0.2 },
+      corona,
+    );
+    expect(strength).toBeGreaterThan(0);
+    expect(Number.isFinite(corona.starAlpha)).toBe(true);
+    expect(Number.isFinite(corona.r)).toBe(true);
+    expect(Number.isFinite(corona.g)).toBe(true);
+    expect(Number.isFinite(corona.b)).toBe(true);
+
+    const meteors = createMeteorPool();
+    expect(evaluateMeteorsInto(42n, 1e308, 1, meteors)).toBe(0);
+    for (const m of meteors) expect(m.active).toBe(false);
+
+    const storms = createArchStormPool();
+    const nStorms = evaluateArchStormsInto(squaresRing(), 1e308, 0, 12.5, 1, storms);
+    expect(nStorms).toBeGreaterThanOrEqual(0);
+    for (const st of storms) {
+      expect(Number.isFinite(st.angularRadiusRad)).toBe(true);
+      expect(Number.isFinite(st.dirX)).toBe(true);
+    }
+    expect(evaluateArchStormsInto(squaresRing(), 0, 0, 1e308, 1, storms)).toBe(0);
   });
 });
