@@ -50,3 +50,10 @@ scripts as `.txt`). Views: `hero.jpg`, `rear34.jpg`, `side.jpg`, `top.jpg`, `fro
   with an untracked `tools/models/node_modules/@arcward/core` link.
 - Stacked on the contract PR #1089; merge `main` back in once that lands.
 - No lower LODs here: `tools-model-lod` makes them.
+
+## Conventions accepted on #114 (05:27 UTC)
+- Material slots 0..7 (`2026-12-09-model-material-slots`, PR 1128): followed, see above.
+- Axes, yaw and LOD (`2026-12-09-model-placement-and-lod`, PR 1125): the model is right-handed,
+  +y up, nose +z, +x to the rider's left, counter-clockwise front faces, origin at the base
+  centre, so at yaw 0 its nose points along +s and nothing is flipped on import. LOD by
+  screen size is chosen by the renderer; the generator only supplies level 0.
