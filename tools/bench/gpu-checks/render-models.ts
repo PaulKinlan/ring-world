@@ -12,7 +12,7 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { resolveGpuScriptHeadless, standaloneBrowserLaunchOptions } from '../src/runner.ts';
 
-const BUDGET_MODELS_GPU_MS = 0.8;
+const FALLBACK_BUDGET_MODELS_GPU_MS = 0.8;
 
 const args = new Map(
   process.argv.slice(2).map((a) => {
@@ -44,6 +44,8 @@ interface ModelsWbStats {
   adapter: string;
   uncapturedErrors: number;
   drawnInstances: number;
+  visibleInstances: number;
+  drawsLit: number;
   drawnTriangles: number;
   lod: string;
   budgetMs: number;
@@ -167,7 +169,7 @@ async function main(): Promise<void> {
       for (const shot of SHOTS) {
         await page.evaluate((st) => {
           const wb = (globalThis as { __modelsWorkbench?: ModelsWbHandle }).__modelsWorkbench;
-          wb?.setState({ ...st, width: 1280, height: 720, quality: 'low' });
+          wb?.setState({ ...st, width: 1920, height: 1080, quality: 'low' });
           wb?.stepFrames(3);
         }, shot.state);
         await page.waitForTimeout(80);
@@ -207,24 +209,29 @@ async function main(): Promise<void> {
 
     const gpuP50 = stats.gpuModels.p50;
     const gpuP95 = stats.gpuModels.p95;
+    const budgetMs =
+      Number.isFinite(stats.budgetMs) && stats.budgetMs > 0
+        ? stats.budgetMs
+        : FALLBACK_BUDGET_MODELS_GPU_MS;
     const pass =
       stats.drawnInstances === 2000 &&
+      stats.drawsLit > 0 &&
       stats.uncapturedErrors === 0 &&
       consoleErrors.length === 0 &&
       pageErrors.length === 0 &&
-      (stats.gpuModels.count === 0 || gpuP95 <= BUDGET_MODELS_GPU_MS);
+      (stats.gpuModels.count === 0 || gpuP95 <= budgetMs);
 
     console.log(`# Real-GPU check — \`render-models\` (${dateStamp})\n`);
     console.log(
       `Measured with \`node tools/bench/gpu-checks/render-models.ts\` on \`${stats.adapter}\` (` +
-        `${stats.drawnInstances} instances of 3 models, ${stats.drawnTriangles.toLocaleString()} tris, 1920x1080 laptop tier).\n`,
+        `${stats.drawnInstances} instances of 3 models, ${stats.visibleInstances} visible across ${stats.drawsLit} draws, ~${stats.drawnTriangles.toLocaleString()} tris, 1920x1080 laptop tier).\n`,
     );
     console.log(
-      '| Tier | Instances | Triangles | `gpu.models` p50 (ms) | `gpu.models` p95 (ms) | Budget (ms) | `render.frame` p50 (ms) | Samples | Result |',
+      '| Tier | Instances | Visible | Draws | `gpu.models` p50 (ms) | `gpu.models` p95 (ms) | Budget (ms) | `render.frame` p50 (ms) | Samples | Result |',
     );
-    console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+    console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
     console.log(
-      `| laptop (1920x1080) | ${stats.drawnInstances} | ${stats.drawnTriangles} | ${gpuP50.toFixed(3)} | ${gpuP95.toFixed(3)} | ${BUDGET_MODELS_GPU_MS.toFixed(2)} | ${stats.renderFrame.p50.toFixed(3)} | ${stats.gpuModels.count} | ${pass ? 'PASS' : 'OVER'} |`,
+      `| laptop (1920x1080) | ${stats.drawnInstances} | ${stats.visibleInstances} | ${stats.drawsLit} | ${gpuP50.toFixed(3)} | ${gpuP95.toFixed(3)} | ${budgetMs.toFixed(2)} | ${stats.renderFrame.p50.toFixed(3)} | ${stats.gpuModels.count} | ${pass ? 'PASS' : 'OVER'} |`,
     );
     console.log(
       `\nWebGPU uncaptured errors: ${stats.uncapturedErrors}. Console errors: ${consoleErrors.length}. Page errors: ${pageErrors.length}.`,
