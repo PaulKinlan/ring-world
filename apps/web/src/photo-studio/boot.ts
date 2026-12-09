@@ -3,7 +3,7 @@
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog } from '../keyboard-guards.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type CapturedFrame, captureCanvasFrame } from '../postcard/capture.ts';
 import {
   createWorkerFrameCapture,
@@ -332,6 +332,90 @@ function safeCall(fn: (() => void) | undefined): void {
   } catch {
     // Isolate DOM, channel, or download exceptions.
   }
+}
+
+function isAriaEditableRole(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const el = node as { getAttribute?: (name: string) => string | null };
+  if (typeof el.getAttribute !== 'function') return false;
+  try {
+    const role = el.getAttribute('role');
+    return role === 'textbox' || role === 'searchbox' || role === 'combobox';
+  } catch {
+    return false;
+  }
+}
+
+function isPhotoStudioEditableNode(node: unknown): boolean {
+  try {
+    return isEditableKeyTarget(node as EventTarget | null | undefined) || isAriaEditableRole(node);
+  } catch {
+    return false;
+  }
+}
+
+function isPhotoStudioEditableEvent(ev: KeyboardEvent, doc: Document | null | undefined): boolean {
+  if (isPhotoStudioEditableNode(ev.target)) return true;
+  if (typeof ev.composedPath === 'function') {
+    try {
+      const path = ev.composedPath();
+      for (let i = 0; i < path.length; i++) {
+        if (isPhotoStudioEditableNode(path[i])) return true;
+      }
+    } catch {
+      // Ignore synthetic composedPath failures.
+    }
+  }
+  if (doc) {
+    try {
+      if (isPhotoStudioEditableNode(doc.activeElement)) return true;
+    } catch {
+      // Ignore inaccessible activeElement in synthetic documents.
+    }
+  }
+  return false;
+}
+
+function hasPhotoStudioOpenModal(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  if (hasOpenModalDialog(doc)) return true;
+  if (typeof doc.querySelector !== 'function') return false;
+  try {
+    return doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') != null;
+  } catch {
+    return false;
+  }
+}
+
+function isPhotoStudioCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors on minimal stubs.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    } catch {
+      // Ignore querySelector errors on minimal stubs.
+    }
+  }
+  return false;
+}
+
+function shouldHandlePhotoStudioEscape(
+  ev: KeyboardEvent,
+  doc: Document | null | undefined,
+): boolean {
+  if (!ev || !doc) return false;
+  if (ev.code !== 'Escape') return false;
+  if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
+  if (ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
+  if (isPhotoStudioEditableEvent(ev, doc)) return false;
+  if (hasPhotoStudioOpenModal(doc)) return false;
+  if (isPhotoStudioCleanViewActive(doc)) return false;
+  return true;
 }
 
 function acquireStyle(doc: Document): () => void {
@@ -961,12 +1045,17 @@ export function attachPhotoStudio(
     }
   };
 
+  const focusTriggerOutsideCleanView = (): void => {
+    if (isPhotoStudioCleanViewActive(doc)) return;
+    safeCall(() => dom?.trigger.focus?.());
+  };
+
   if (doc) {
     dom = mountStudioDom(doc, sharedWorld, {
       onToggleOpen: () => setOpen(!state.open),
       onClose: () => {
         setOpen(false);
-        safeCall(() => dom?.trigger.focus?.());
+        focusTriggerOutsideCleanView();
       },
       onGuide: (g) => setGuide(g),
       onAspect: (a) => setAspect(a),
@@ -987,10 +1076,10 @@ export function attachPhotoStudio(
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;
-    if (state.open && ev.code === 'Escape' && !ev.defaultPrevented && !hasOpenModalDialog(doc)) {
+    if (state.open && shouldHandlePhotoStudioEscape(ev, doc)) {
       ev.preventDefault();
       setOpen(false);
-      safeCall(() => dom?.trigger.focus?.());
+      focusTriggerOutsideCleanView();
       return;
     }
     if (shouldIgnorePhotoStudioHotkey(ev, doc)) return;
@@ -998,7 +1087,7 @@ export function attachPhotoStudio(
     setOpen(!state.open);
   };
   // Register in capture phase so Escape closes Photo Studio before capture.ts consumes it,
-  // while checking `!hasOpenModalDialog(doc)` so any modal dialog above closes first.
+  // while respecting open modals (native & ARIA), IME, editable targets, modifiers, and Clean View.
   win?.addEventListener('keydown', onKeyDown as EventListener, true);
 
   safeCall(() => obs.event('photo-studio.attach', { sharedWorld }));

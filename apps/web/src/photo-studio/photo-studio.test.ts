@@ -345,3 +345,103 @@ describe('photo-studio (?flags=photo-studio, #3305)', () => {
     sharedCtrl.stop();
   });
 });
+
+describe('photo-studio capture-phase Escape guards (#2654)', () => {
+  it('never hijacks Escape from ARIA modals, IME, repeat, modifiers, editable focus, or Clean View', () => {
+    const { app } = makeFakeApp();
+    const dom = makeStubDom('/r/amber-hollow');
+    let ariaModalOpen = false;
+    let htmlClean = false;
+    let uiClean = false;
+
+    dom.doc.documentElement.classList.contains = ((cls: string) =>
+      cls === 'aw-clean' && htmlClean) as unknown as () => boolean;
+    const origQuery = dom.doc.querySelector;
+    dom.doc.querySelector = (sel: string) => {
+      if (ariaModalOpen && sel.includes('[aria-modal="true"]:not([hidden])')) {
+        return { tagName: 'DIV' };
+      }
+      if (uiClean && sel.includes('.aw-ui.aw-clean')) return { tagName: 'DIV' };
+      return origQuery(sel);
+    };
+
+    const ctrl = attachPhotoStudio(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+    });
+
+    // Escape ignored while closed.
+    const closedEv = dom.win.dispatchKey({ code: 'Escape' });
+    expect(closedEv.defaultPrevented).toBe(false);
+    expect(ctrl.state.open).toBe(false);
+
+    // Open studio.
+    ctrl.setOpen(true);
+    expect(ctrl.state.open).toBe(true);
+
+    // Blocked by ARIA modal without <dialog>.
+    ariaModalOpen = true;
+    expect(dom.win.dispatchKey({ code: 'Escape' }).defaultPrevented).toBe(false);
+    expect(ctrl.state.open).toBe(true);
+    ariaModalOpen = false;
+
+    // Blocked by IME composition (isComposing and keyCode === 229), repeat, and modifiers.
+    for (const blocked of [
+      { code: 'Escape', isComposing: true },
+      { code: 'Escape', keyCode: 229 },
+      { code: 'Escape', repeat: true },
+      { code: 'Escape', ctrlKey: true },
+      { code: 'Escape', altKey: true },
+      { code: 'Escape', shiftKey: true },
+      { code: 'Escape', metaKey: true },
+      { code: 'Escape', defaultPrevented: true },
+    ]) {
+      dom.win.dispatchKey(blocked);
+      expect(ctrl.state.open).toBe(true);
+    }
+
+    // Blocked by editable target, composedPath()[0], doc.activeElement, and ARIA combobox.
+    expect(
+      dom.win.dispatchKey({
+        code: 'Escape',
+        target: { tagName: 'INPUT', type: 'text' } as unknown as EventTarget,
+      }).defaultPrevented,
+    ).toBe(false);
+    expect(
+      dom.win.dispatchKey({
+        code: 'Escape',
+        composedPath: () => [{ tagName: 'SELECT' } as unknown as EventTarget],
+      }).defaultPrevented,
+    ).toBe(false);
+    dom.doc.activeElement = { tagName: 'TEXTAREA' };
+    expect(dom.win.dispatchKey({ code: 'Escape' }).defaultPrevented).toBe(false);
+    dom.doc.activeElement = {
+      tagName: 'DIV',
+      getAttribute: (name: string) => (name === 'role' ? 'combobox' : null),
+    };
+    expect(dom.win.dispatchKey({ code: 'Escape' }).defaultPrevented).toBe(false);
+    dom.doc.activeElement = null;
+    expect(ctrl.state.open).toBe(true);
+
+    // Blocked by Clean View (html.aw-clean and .aw-ui.aw-clean) and never focuses hidden trigger.
+    htmlClean = true;
+    expect(dom.win.dispatchKey({ code: 'Escape' }).defaultPrevented).toBe(false);
+    expect(ctrl.state.open).toBe(true);
+    expect(dom.triggerFocused).toBe(false);
+    htmlClean = false;
+
+    uiClean = true;
+    expect(dom.win.dispatchKey({ code: 'Escape' }).defaultPrevented).toBe(false);
+    expect(ctrl.state.open).toBe(true);
+    expect(dom.triggerFocused).toBe(false);
+    uiClean = false;
+
+    // Unblocked Escape closes studio cleanly and restores focus.
+    const closeEv = dom.win.dispatchKey({ code: 'Escape' });
+    expect(closeEv.defaultPrevented).toBe(true);
+    expect(ctrl.state.open).toBe(false);
+    expect(dom.triggerFocused).toBe(true);
+
+    ctrl.stop();
+  });
+});
