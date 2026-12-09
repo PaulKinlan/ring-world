@@ -16,7 +16,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import signalCairnsFlag from '../flags/signal-cairns.ts';
-import { attachSignalCairns } from './boot.ts';
+import { attachSignalCairns, shouldIgnoreCairnHotkey } from './boot.ts';
 import { attachSignalCairnsRenderBridge, type SignalCairnRenderInput } from './render-bridge.ts';
 import { type CairnStore, createCairnStore } from './store.ts';
 
@@ -487,5 +487,125 @@ describe('cairns boot integration (#959)', () => {
       store.dispose();
       ch.port2.close();
     }
+  });
+
+  it('guards KeyB hotkey (isComposing, Shadow DOM composedPath, :not([hidden]) modal) and isolates stop() throws', async () => {
+    const cleanDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: (selector: string) => {
+        if (selector.includes(':not([hidden])')) return null;
+        return null;
+      },
+    } as unknown as Document;
+
+    // isComposing blocks KeyB; valid event passes.
+    expect(
+      shouldIgnoreCairnHotkey({ isComposing: true } as unknown as KeyboardEvent, cleanDoc),
+    ).toBe(true);
+    expect(
+      shouldIgnoreCairnHotkey(
+        {
+          isComposing: false,
+          composedPath: () => [{ tagName: 'INPUT', type: 'text' }],
+          target: { tagName: 'CANVAS' },
+        } as unknown as KeyboardEvent,
+        cleanDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreCairnHotkey(
+        {
+          isComposing: false,
+          composedPath: () => [{ tagName: 'CANVAS' }],
+          target: { tagName: 'CANVAS' },
+        } as unknown as KeyboardEvent,
+        cleanDoc,
+      ),
+    ).toBe(false);
+
+    // Hidden aria-modal element must NOT block KeyB; visible aria-modal DOES block KeyB.
+    const visibleModalDoc = {
+      ...cleanDoc,
+      querySelector: (sel: string) =>
+        sel.includes('[aria-modal="true"]:not([hidden])') ? {} : null,
+    } as unknown as Document;
+    expect(
+      shouldIgnoreCairnHotkey({ isComposing: false } as unknown as KeyboardEvent, visibleModalDoc),
+    ).toBe(true);
+
+    // Throwing offView / sender.clear / removeEventListener during stop() must still close owned renderPort, clear listeners, dispatch inactive panel event, and flush store once.
+    const specA = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const renderSender = {
+      send: vi.fn(),
+      setReducedMotion: vi.fn(),
+      clear: vi.fn(() => {
+        throw new Error('clear failed');
+      }),
+      close: vi.fn(),
+    };
+    const flushSpy = vi.fn(async () => {});
+    const store = {
+      load: async () => null,
+      save: () => {},
+      flush: flushSpy,
+      backend: () => 'memory' as const,
+      dispose: () => {},
+    };
+    const doc = new FakeDoc();
+    const dispatched: SignalCairnsPanelDetail[] = [];
+    doc.addEventListener(SIGNAL_CAIRNS_EVENT, (ev) => {
+      dispatched.push((ev as CustomEvent<SignalCairnsPanelDetail>).detail);
+    });
+    const win = new EventTarget();
+    const app = {
+      spec: specA,
+      address: { ring: specA.name, overrides: { ringClass: 'ringlet' }, flags: ['signal-cairns'] },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {
+        throw new Error('offRingChange failed');
+      },
+      exitPointerLock: () => {},
+      sim: {
+        on: () => () => {
+          throw new Error('offView failed');
+        },
+        send: () => {},
+      },
+    } as unknown as App;
+
+    const ctrl = attachSignalCairns(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      renderSender,
+    });
+    await ctrl.ready;
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(() => ctrl.stop()).not.toThrow();
+    await vi.waitFor(() => {
+      expect(renderSender.clear).toHaveBeenCalledTimes(1);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(dispatched.at(-1)?.active).toBe(false);
+
+    // Owned renderPort whose postMessage throws on clear() still reaches close() during stop().
+    const closePortSpy = vi.fn();
+    const throwingPort = {
+      postMessage: vi.fn(() => {
+        throw new Error('port closed');
+      }),
+      close: closePortSpy,
+    } as unknown as MessagePort;
+    const ctrlPort = attachSignalCairns(app, {
+      doc: new FakeDoc() as unknown as Document,
+      win: new EventTarget() as unknown as Window,
+      store,
+      renderPort: throwingPort,
+    });
+    await ctrlPort.ready;
+    expect(() => ctrlPort.stop()).not.toThrow();
+    expect(closePortSpy).toHaveBeenCalledTimes(1);
   });
 });
