@@ -88,25 +88,51 @@ export function terrainAirPathAirmasses(
   distM: number,
 ): TerrainAirPath {
   const airThicknessM = ringAirThicknessM(ring);
-  if (airThicknessM <= 0 || distM <= 0 || setup.airOverR <= 0) {
+  const R = ring.radiusM;
+  if (
+    !Number.isFinite(airThicknessM) ||
+    airThicknessM <= 0 ||
+    !Number.isFinite(distM) ||
+    distM <= 0 ||
+    !Number.isFinite(setup.airOverR) ||
+    setup.airOverR <= 0 ||
+    !Number.isFinite(R) ||
+    R <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0 ||
+    !Number.isFinite(setup.eh) ||
+    !Number.isFinite(setup.rc) ||
+    !Number.isFinite(setup.cAir) ||
+    !Number.isFinite(setup.u0Norm) ||
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy) ||
+    !Number.isFinite(dz)
+  ) {
     return { m1: 0, m2: 0 };
   }
 
-  const R = ring.radiusM;
+  const dNorm = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(dNorm) || dNorm <= 1e-12) {
+    return { m1: 0, m2: 0 };
+  }
+  const ndx = Math.abs(dNorm - 1) > 1e-9 ? dx / dNorm : dx;
+  const ndy = Math.abs(dNorm - 1) > 1e-9 ? dy / dNorm : dy;
+  const ndz = Math.abs(dNorm - 1) > 1e-9 ? dz / dNorm : dz;
+
   const h0 = setup.eh * R;
   const halfW = 0.5 * ring.widthM;
   const camU = setup.u0Norm * halfW;
 
   let dWallPlaneM = Number.POSITIVE_INFINITY;
-  if (Math.abs(dy) > 1e-9) {
-    const wallDist = dy > 0 ? halfW - camU : -(halfW + camU);
-    const d = wallDist / dy;
+  if (Math.abs(ndy) > 1e-9) {
+    const wallDist = ndy > 0 ? halfW - camU : -(halfW + camU);
+    const d = wallDist / ndy;
     if (d >= 0) dWallPlaneM = d;
   }
 
   const dClip = Math.min(distM, dWallPlaneM);
-  const a = dx * dx + dz * dz;
-  const b = setup.rc * dz;
+  const a = ndx * ndx + ndz * ndz;
+  const b = setup.rc * ndz;
   const discAir = b * b - a * setup.cAir;
   const twoMinusSum = 2 - setup.airOverR - setup.eh;
 
@@ -156,7 +182,29 @@ export function terrainAirPathAirmassesF32(
   distM: number,
 ): TerrainAirPath {
   const f = Math.fround;
-  const airThicknessM = f(ringAirThicknessM(ring));
+  const rawAir = ringAirThicknessM(ring);
+  if (
+    !Number.isFinite(rawAir) ||
+    rawAir <= 0 ||
+    !Number.isFinite(distM) ||
+    distM <= 0 ||
+    !Number.isFinite(setup.airOverR) ||
+    setup.airOverR <= 0 ||
+    !Number.isFinite(ring.radiusM) ||
+    ring.radiusM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0 ||
+    !Number.isFinite(setup.eh) ||
+    !Number.isFinite(setup.rc) ||
+    !Number.isFinite(setup.cAir) ||
+    !Number.isFinite(setup.u0Norm) ||
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy) ||
+    !Number.isFinite(dz)
+  ) {
+    return { m1: 0, m2: 0 };
+  }
+  const airThicknessM = f(rawAir);
   const dM = f(distM);
   const airOverR = f(setup.airOverR);
   if (airThicknessM <= 0 || dM <= 0 || airOverR <= 0) return { m1: 0, m2: 0 };
@@ -329,29 +377,35 @@ export function sampleAtmosLutsCpu(
   skyLight: number,
   warmth: number,
 ): AtmosSampleResult {
-  if (luts.verticalTau <= 0 || airmass <= 0) {
+  if (
+    !Number.isFinite(luts.verticalTau) ||
+    luts.verticalTau <= 0 ||
+    !Number.isFinite(airmass) ||
+    airmass <= 0
+  ) {
     return { transmittance: 1, inScatter: [0, 0, 0] };
   }
+  const sl = Number.isFinite(skyLight) ? Math.max(0, skyLight) : 0;
+  const w = Number.isFinite(warmth) ? Math.min(1, Math.max(0, warmth)) : 0;
+  const safeSunCos = Number.isFinite(sunCos) ? Math.min(1, Math.max(-1, sunCos)) : 0;
   if (airmass > ATMOS_LUT_MAX_M) {
     return evalNearAtmosphere(
       airmass * luts.verticalTau,
       luts.tintRGB,
       luts.starColor,
-      skyLight,
-      warmth,
-      sunCos,
+      sl,
+      w,
+      safeSunCos,
     );
   }
   const u = airmassToLutU(airmass);
-  const v = sunCosToLutV(sunCos);
+  const v = sunCosToLutV(safeSunCos);
 
   const tSample = sampleBilinearRgba(luts.transmittance, luts.width, luts.height, u, v);
   const dSample = sampleBilinearRgba(luts.dayScatter, luts.width, luts.height, u, v);
   const wSample = sampleBilinearRgba(luts.warmDelta, luts.width, luts.height, u, v);
 
   const T = tSample[0];
-  const sl = Math.max(0, skyLight);
-  const w = Math.min(1, Math.max(0, warmth));
   const nightScale = dSample[3];
 
   const nightR = luts.tintRGB[0] * 0.008 * nightScale;
@@ -372,7 +426,10 @@ const scratchLocalLight = createLightSample();
 const scratchHitLight = createLightSample();
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  if (!Number.isFinite(x) || !Number.isFinite(edge0) || !Number.isFinite(edge1)) return 0;
+  const span = edge1 - edge0;
+  if (!(span > 0)) return x >= edge1 ? 1 : 0;
+  const t = Math.min(1, Math.max(0, (x - edge0) / span));
   return t * t * (3 - 2 * t);
 }
 
@@ -388,10 +445,12 @@ export function computeAtmosWarmth(
   sunDirZ: number,
 ): number {
   if (lightKind === 'squares') {
+    if (!Number.isFinite(sunVisible)) return 0;
     const v = Math.min(1, Math.max(0, sunVisible));
     return 4 * v * (1 - v) * 0.75;
   }
   if (lightKind === 'orbital') {
+    if (!Number.isFinite(sunDirZ)) return 0;
     const lowWarm = 1 - smoothstep(0, 0.3, sunDirZ);
     return lowWarm * smoothstep(-0.18, 0.04, sunDirZ);
   }
@@ -407,21 +466,30 @@ export function computeAtmosSunCos(
   dy: number,
   dz: number,
 ): number {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return 0;
+  const dLen = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(dLen) || dLen <= 1e-12) return 0;
+  const ux = Math.abs(dLen - 1) > 1e-9 ? dx / dLen : dx;
+  const uy = Math.abs(dLen - 1) > 1e-9 ? dy / dLen : dy;
+  const uz = Math.abs(dLen - 1) > 1e-9 ? dz / dLen : dz;
   if (lightKind === 'squares') {
-    const sx = 0;
+    if (!Number.isFinite(setup.u0OverR) || !Number.isFinite(setup.rc)) return 0;
     const sy = -setup.u0OverR;
     const sz = setup.rc;
-    const invLen = 1 / Math.max(Math.hypot(sx, sy, sz), 1e-5);
-    return Math.min(1, Math.max(-1, (dx * sx + dy * sy + dz * sz) * invLen));
+    const sLen = Math.max(Math.hypot(sy, sz), 1e-5);
+    if (!Number.isFinite(sLen)) return 0;
+    return Math.min(1, Math.max(-1, uy * (sy / sLen) + uz * (sz / sLen)));
   }
   if (lightKind === 'orbital') {
-    const invLen = 1 / Math.max(Math.hypot(sunDirLocal[0], sunDirLocal[1], sunDirLocal[2]), 1e-5);
-    return Math.min(
-      1,
-      Math.max(-1, (dx * sunDirLocal[0] + dy * sunDirLocal[1] + dz * sunDirLocal[2]) * invLen),
-    );
+    const sx = sunDirLocal[0];
+    const sy = sunDirLocal[1];
+    const sz = sunDirLocal[2];
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sz)) return 0;
+    const sLen = Math.max(Math.hypot(sx, sy, sz), 1e-5);
+    if (!Number.isFinite(sLen)) return 0;
+    return Math.min(1, Math.max(-1, ux * (sx / sLen) + uy * (sy / sLen) + uz * (sz / sLen)));
   }
-  return Math.min(1, Math.max(0, dz));
+  return Math.min(1, Math.max(0, uz));
 }
 
 /**
@@ -440,9 +508,19 @@ export function evalTerrainAtmosphereCpu(
   dz: number,
   distM: number,
 ): AtmosSampleResult {
-  if (luts.verticalTau <= 0 || distM <= 0) {
+  if (
+    !Number.isFinite(luts.verticalTau) ||
+    luts.verticalTau <= 0 ||
+    !Number.isFinite(distM) ||
+    distM <= 0 ||
+    !Number.isFinite(ring.radiusM) ||
+    ring.radiusM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0
+  ) {
     return { transmittance: 1, inScatter: [0, 0, 0] };
   }
+  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   const { m1, m2 } = terrainAirPathAirmasses(ring, setup, dx, dy, dz, distM);
   if (m1 <= 0 && m2 <= 0) {
     return { transmittance: 1, inScatter: [0, 0, 0] };
@@ -462,7 +540,7 @@ export function evalTerrainAtmosphereCpu(
     const phiHit = Math.atan2(tHit * dx, -(tHit * dz - setup.rc));
     const hitSNorm = floorMod(setup.camSNorm + phiHit * INV_TWO_PI, 1);
     const hitUM = Math.min(halfW, Math.max(-halfW, camU + distM * dy));
-    lightAtInto(ring, hitSNorm * ring.circumferenceM, hitUM, timeS, scratchHitLight);
+    lightAtInto(ring, hitSNorm * ring.circumferenceM, hitUM, safeTimeS, scratchHitLight);
     const surfaceLit =
       scratchHitLight.sunVisible * (0.35 + 0.65 * Math.max(scratchHitLight.sunDirLocal[2], 0));
     const far = evalFarAtmosphere(m2 * luts.verticalTau, luts.tintRGB, luts.starColor, surfaceLit);
@@ -479,7 +557,7 @@ export function evalTerrainAtmosphereCpu(
   let nearG = 0;
   let nearB = 0;
   if (m1 > 0) {
-    lightAtInto(ring, setup.camSNorm * ring.circumferenceM, camU, timeS, scratchLocalLight);
+    lightAtInto(ring, setup.camSNorm * ring.circumferenceM, camU, safeTimeS, scratchLocalLight);
     const warmth = computeAtmosWarmth(
       ring.light.kind,
       scratchLocalLight.sunVisible,

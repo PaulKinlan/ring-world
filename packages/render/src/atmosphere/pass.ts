@@ -153,6 +153,14 @@ export interface AtmospherePassStats {
   enabled: boolean;
 }
 
+function finiteOr(v: number, fallback = 0): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function finiteNonNeg(v: number, fallback = 0): number {
+  return Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
 export class AtmospherePass implements RenderPass {
   readonly name = 'atmosphere';
   readonly order = PASS_ORDER.atmosphere;
@@ -501,46 +509,55 @@ export class AtmospherePass implements RenderPass {
     const lutParamsBuffer = this.#lutParamsBuffer;
     if (!lutPipeline || !lutBindGroup || !lutParamsBuffer) return;
 
-    const verticalTau = skyVerticalTau(ring);
+    const verticalTau = finiteNonNeg(skyVerticalTau(ring));
     const tint = ring.atmosphere.tintRGB;
     const star = ring.star.colorRGB;
+    const t0 = finiteNonNeg(tint[0]);
+    const t1 = finiteNonNeg(tint[1]);
+    const t2 = finiteNonNeg(tint[2]);
+    const s0 = finiteNonNeg(star[0], 1);
+    const s1 = finiteNonNeg(star[1], 1);
+    const s2 = finiteNonNeg(star[2], 1);
     const k = this.#lastLutKey;
     const changed =
       this.#lutDirty ||
       k[0] !== verticalTau ||
-      k[1] !== tint[0] ||
-      k[2] !== tint[1] ||
-      k[3] !== tint[2] ||
-      k[4] !== star[0] ||
-      k[5] !== star[1] ||
-      k[6] !== star[2];
+      k[1] !== t0 ||
+      k[2] !== t1 ||
+      k[3] !== t2 ||
+      k[4] !== s0 ||
+      k[5] !== s1 ||
+      k[6] !== s2;
     if (!changed) return;
 
     k[0] = verticalTau;
-    k[1] = tint[0];
-    k[2] = tint[1];
-    k[3] = tint[2];
-    k[4] = star[0];
-    k[5] = star[1];
-    k[6] = star[2];
+    k[1] = t0;
+    k[2] = t1;
+    k[3] = t2;
+    k[4] = s0;
+    k[5] = s1;
+    k[6] = s2;
     this.#lutDirty = false;
 
     const ld = this.#lutUniformData;
     ld[0] = verticalTau;
-    ld[1] = tint[0];
-    ld[2] = tint[1];
-    ld[3] = tint[2];
-    ld[4] = star[0];
-    ld[5] = star[1];
-    ld[6] = star[2];
+    ld[1] = t0;
+    ld[2] = t1;
+    ld[3] = t2;
+    ld[4] = s0;
+    ld[5] = s1;
+    ld[6] = s2;
     ld[7] = 0;
     device.queue.writeBuffer(lutParamsBuffer, 0, ld.buffer, ld.byteOffset, LUT_UNIFORM_BYTES);
 
     const pass = encoder.beginRenderPass(this.#lutPassDesc);
-    pass.setPipeline(lutPipeline);
-    pass.setBindGroup(0, lutBindGroup);
-    pass.draw(3);
-    pass.end();
+    try {
+      pass.setPipeline(lutPipeline);
+      pass.setBindGroup(0, lutBindGroup);
+      pass.draw(3);
+    } finally {
+      pass.end();
+    }
     this.#lutRebuilds++;
     this.#blendedDirty = true;
     this.#blendedWarmth = Number.NaN;
@@ -581,36 +598,54 @@ export class AtmospherePass implements RenderPass {
     this.#rebuildLutsIfNeeded(device, ctx.encoder, ctx.ring);
 
     const ring = ctx.ring;
-    const verticalTau = skyVerticalTau(ring);
-    const airThicknessM = ringAirThicknessM(ring);
-    if (Math.fround(verticalTau) <= 0 || Math.fround(airThicknessM) <= 0) {
+    const R = ring.radiusM;
+    const widthM = ring.widthM;
+    const circumferenceM = ring.circumferenceM;
+    const verticalTau = finiteNonNeg(skyVerticalTau(ring));
+    const airThicknessM = finiteNonNeg(ringAirThicknessM(ring));
+    if (
+      !Number.isFinite(R) ||
+      R <= 0 ||
+      !Number.isFinite(widthM) ||
+      widthM <= 0 ||
+      !Number.isFinite(circumferenceM) ||
+      circumferenceM <= 0 ||
+      Math.fround(verticalTau) <= 0 ||
+      Math.fround(airThicknessM) <= 0
+    ) {
       this.#lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
     // Float64 camera & slab ratios on CPU (precision rule 5, zero heap allocations).
-    const R = ring.radiusM;
-    const halfW = 0.5 * ring.widthM;
-    const camSNorm = ringFraction(ctx.view.ts0, ctx.view.s, ring.circumferenceM);
-    const eh = ctx.view.h / R;
+    const halfW = 0.5 * widthM;
+    const viewTs0 = finiteOr(ctx.view.ts0);
+    const viewS = finiteOr(ctx.view.s);
+    const viewU = finiteOr(ctx.view.u);
+    const viewH = finiteOr(ctx.view.h);
+    const timeS = finiteOr(ctx.timeS);
+    const rawCamSNorm = ringFraction(viewTs0, viewS, circumferenceM);
+    const camSNorm = Number.isFinite(rawCamSNorm) ? rawCamSNorm : 0;
+    const eh = viewH / R;
     const rc = 1 - eh;
     const airOverR = airThicknessM / R;
     const cAir = (airOverR - eh) * (2 - airOverR - eh);
-    const u0Norm = ctx.view.u / halfW;
-    const u0OverR = ctx.view.u / R;
+    const u0Norm = viewU / halfW;
+    const u0OverR = viewU / R;
     const insideNearSlab = eh > -0.1 && eh < airOverR && Math.abs(u0Norm) <= 1 ? 1 : 0;
 
     // Hoist camera-local illumination, warmth, and solar phase direction onto CPU once per frame.
-    const camUClamped = Math.min(halfW, Math.max(-halfW, ctx.view.u));
+    const camUClamped = Math.min(halfW, Math.max(-halfW, viewU));
+    const rawAbsS = absS(ctx.view);
+    const safeAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
     const localLight = this.#localLight;
-    lightAtInto(ring, absS(ctx.view), camUClamped, ctx.timeS, localLight);
-    const warmth = Math.min(
-      1,
-      Math.max(
-        0,
-        computeAtmosWarmth(ring.light.kind, localLight.sunVisible, localLight.sunDirLocal[2]),
-      ),
+    lightAtInto(ring, safeAbsS, camUClamped, timeS, localLight);
+    const rawWarmth = computeAtmosWarmth(
+      ring.light.kind,
+      localLight.sunVisible,
+      localLight.sunDirLocal[2],
     );
+    const warmth = Number.isFinite(rawWarmth) ? Math.min(1, Math.max(0, rawWarmth)) : 0;
 
     let scatterView = dView;
     if (warmth > 1e-4) {
@@ -624,10 +659,13 @@ export class AtmospherePass implements RenderPass {
           BLEND_UNIFORM_BYTES,
         );
         const blendPass = ctx.encoder.beginRenderPass(this.#blendPassDesc);
-        blendPass.setPipeline(blendPipeline);
-        blendPass.setBindGroup(0, blendBindGroup);
-        blendPass.draw(3);
-        blendPass.end();
+        try {
+          blendPass.setPipeline(blendPipeline);
+          blendPass.setBindGroup(0, blendBindGroup);
+          blendPass.draw(3);
+        } finally {
+          blendPass.end();
+        }
         this.#blendedWarmth = warmth;
         this.#blendedDirty = false;
       }
@@ -663,20 +701,31 @@ export class AtmospherePass implements RenderPass {
     if (ring.light.kind === 'squares') {
       const sy = -u0OverR;
       const sz = rc;
-      const invLen = 1 / Math.max(Math.hypot(sy, sz), 1e-5);
-      sunDy = sy * invLen;
-      sunDz = sz * invLen;
+      const len = Math.max(Math.hypot(sy, sz), 1e-5);
+      if (Number.isFinite(len)) {
+        sunDy = sy / len;
+        sunDz = sz / len;
+      }
     } else if (ring.light.kind === 'orbital') {
       const sd = localLight.sunDirLocal;
-      const invLen = 1 / Math.max(Math.hypot(sd[0], sd[1], sd[2]), 1e-5);
-      sunDx = sd[0] * invLen;
-      sunDy = sd[1] * invLen;
-      sunDz = sd[2] * invLen;
+      const sx = finiteOr(sd[0]);
+      const sy = finiteOr(sd[1]);
+      const sz = finiteOr(sd[2], 1);
+      const len = Math.max(Math.hypot(sx, sy, sz), 1e-5);
+      if (Number.isFinite(len)) {
+        sunDx = sx / len;
+        sunDy = sy / len;
+        sunDz = sz / len;
+      }
     } else {
       sunCosFloor = 0;
     }
 
     const tint = ring.atmosphere.tintRGB;
+    const tintR = finiteNonNeg(tint[0]);
+    const tintG = finiteNonNeg(tint[1]);
+    const tintB = finiteNonNeg(tint[2]);
+    const star = ring.star.colorRGB;
     const d = this.#uniformData;
     d[0] = camSNorm;
     d[1] = eh;
@@ -687,29 +736,29 @@ export class AtmospherePass implements RenderPass {
     d[6] = airOverR;
     d[7] = verticalTau;
     d[8] = airThicknessM;
-    d[9] = airThicknessM - ctx.view.h;
+    d[9] = airThicknessM - viewH;
     d[10] = 2 - airOverR - eh;
     d[11] = 1 / halfW;
-    d[12] = halfW - ctx.view.u;
-    d[13] = halfW + ctx.view.u;
+    d[12] = halfW - viewU;
+    d[13] = halfW + viewU;
     d[14] = R;
     d[15] = 1 / R;
-    d[16] = tint[0];
-    d[17] = tint[1];
-    d[18] = tint[2];
+    d[16] = tintR;
+    d[17] = tintG;
+    d[18] = tintB;
     d[19] = insideNearSlab;
-    d[20] = ring.star.colorRGB[0];
-    d[21] = ring.star.colorRGB[1];
-    d[22] = ring.star.colorRGB[2];
+    d[20] = finiteNonNeg(star[0], 1);
+    d[21] = finiteNonNeg(star[1], 1);
+    d[22] = finiteNonNeg(star[2], 1);
     d[23] = sunCosFloor;
-    d[24] = Math.max(0, localLight.skyLight);
+    d[24] = finiteNonNeg(localLight.skyLight);
     d[25] = warmth;
     d[26] = sunDx;
     d[27] = sunDy;
     d[28] = sunDz;
-    d[29] = tint[0] * 0.008;
-    d[30] = tint[1] * 0.011;
-    d[31] = tint[2] * 0.016;
+    d[29] = tintR * 0.008;
+    d[30] = tintG * 0.011;
+    d[31] = tintB * 0.016;
 
     if ((d[7] ?? 0) <= 0 || (d[8] ?? 0) <= 0) {
       this.#lastEncodeCpuMs = performance.now() - t0;
@@ -729,18 +778,24 @@ export class AtmospherePass implements RenderPass {
       return;
     }
 
-    lightUniforms(ring, ctx.timeS, this.#fallbackLight);
-    for (let i = 0; i < 16; i++) d[32 + i] = this.#fallbackLight[i] ?? 0;
+    lightUniforms(ring, timeS, this.#fallbackLight);
+    for (let i = 0; i < 16; i++) {
+      const v = this.#fallbackLight[i] ?? 0;
+      d[32 + i] = Number.isFinite(v) ? v : 0;
+    }
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, ATMOS_UNIFORM_BYTES);
 
     this.#color.view = ctx.colorView;
     this.#depth.view = ctx.depthView;
     const pass = ctx.encoder.beginRenderPass(this.#passDesc);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(3);
-    pass.end();
+    try {
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(3);
+    } finally {
+      pass.end();
+    }
 
     this.#lastEncodeCpuMs = performance.now() - t0;
   }
