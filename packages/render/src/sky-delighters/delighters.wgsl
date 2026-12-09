@@ -52,7 +52,9 @@ fn vs(
   let nearP = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   var out: VOut;
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
-  out.ray = nearP.xyz / nearP.w;
+  let validW = abs(nearP.w) > 1e-6;
+  let safeW = select(1.0, nearP.w, validW);
+  out.ray = select(vec3<f32>(0.0, 0.0, 1.0), nearP.xyz / safeW, validW);
   out.quadIdx = inst;
   return out;
 }
@@ -210,7 +212,13 @@ fn evalCoronaQuad(dir: vec3<f32>, q: DelighterQuad, pixAng: f32) -> vec3<f32> {
   let phi = atan2(py, select(px, 1e-7, abs(px) < 1e-7 && abs(py) < 1e-7));
   let streamers = 0.72 + 0.28 * (0.6 * cos(phi * 2.0) + 0.4 * cos(phi * 5.0 + 0.8));
 
-  let jewelDir = normalize(starDir + diamondDir * (alpha * 1.04));
+  let jewelRaw = starDir + diamondDir * (alpha * 1.04);
+  let jewelLen2 = dot(jewelRaw, jewelRaw);
+  let jewelDir = select(
+    starDir,
+    jewelRaw * inverseSqrt(max(jewelLen2, 1e-8)),
+    jewelLen2 > 1e-8,
+  );
   let jewelAng = acos(clamp(dot(dir, jewelDir), -1.0, 1.0));
   let jewelW = max(alpha * 0.65, pixAng * 2.2);
   let jewel = exp(-(jewelAng * jewelAng) / (jewelW * jewelW)) * 1.35;
