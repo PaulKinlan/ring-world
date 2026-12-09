@@ -61,6 +61,7 @@ function makeStubDom() {
   const winListeners = new Map<string, Set<(ev: unknown) => void>>();
   let removed = false;
   const clickHandlers = new Map<string, () => void>();
+  let rootKeydownHandler: ((ev: unknown) => void) | null = null;
   const createdNodes: Array<{
     tag: string;
     className: string;
@@ -88,16 +89,20 @@ function makeStubDom() {
         this.children.push(child);
         return child;
       },
-      addEventListener(type: string, fn: () => void) {
+      addEventListener(type: string, fn: (ev: unknown) => void) {
         if (tag === 'button' && type === 'click') {
           const key = this.dataset.preset ? `preset:${this.dataset.preset}` : 'trigger';
-          clickHandlers.set(key, fn);
+          clickHandlers.set(key, fn as () => void);
+        } else if (tag === 'div' && type === 'keydown') {
+          rootKeydownHandler = fn;
         }
       },
-      removeEventListener(type: string, fn: () => void) {
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
         if (tag === 'button' && type === 'click') {
           const key = this.dataset.preset ? `preset:${this.dataset.preset}` : 'trigger';
           if (clickHandlers.get(key) === fn) clickHandlers.delete(key);
+        } else if (tag === 'div' && type === 'keydown' && rootKeydownHandler === fn) {
+          rootKeydownHandler = null;
         }
       },
       remove() {
@@ -165,6 +170,22 @@ function makeStubDom() {
     events,
     createdNodes,
     clickHandlers,
+    dispatchRootKey(over: Record<string, unknown>) {
+      let stoppedProp = false;
+      const ev = {
+        code: '',
+        altKey: false,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        stopPropagation() {
+          stoppedProp = true;
+        },
+        ...over,
+      };
+      rootKeydownHandler?.(ev);
+      return stoppedProp;
+    },
     get isRemoved() {
       return removed;
     },
@@ -335,6 +356,12 @@ describe('living-explore (?flags=living-explore, Concept Sweep Lens 1 #1)', () =
         dom.doc as unknown as Document,
       ),
     ).toBe(true);
+
+    // Root keydown stops regular movement keys from leaking to the game canvas,
+    // while letting Escape and Alt+Shift+L bubble cleanly to window.
+    expect(dom.dispatchRootKey({ code: 'KeyW' })).toBe(true);
+    expect(dom.dispatchRootKey({ code: 'Escape' })).toBe(false);
+    expect(dom.dispatchRootKey({ code: 'KeyL', altKey: true, shiftKey: true })).toBe(false);
 
     // `#5106` CSS hygiene check
     const styleNode = dom.createdNodes.find((n) => n.tag === 'style');

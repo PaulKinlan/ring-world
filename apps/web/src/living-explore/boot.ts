@@ -267,6 +267,13 @@ function mountDrawer(
 
     const onTriggerClick = () => onToggle();
     const onKeyStop = (ev: Event) => {
+      const ke = ev as KeyboardEvent;
+      if (
+        ke.code === 'Escape' ||
+        (ke.altKey && ke.shiftKey && !ke.ctrlKey && !ke.metaKey && ke.code === 'KeyL')
+      ) {
+        return;
+      }
       ev.stopPropagation();
     };
     trigger.addEventListener('click', onTriggerClick);

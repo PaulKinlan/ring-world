@@ -36,21 +36,35 @@ const flag: FeatureFlag = {
       for (const f of app.address.flags) requested.add(f);
     }
 
-    const plan = resolveLivingExplorePlan(requested, discoverSiblingFlags());
-
-    void Promise.all([import('../skeleton/flags.ts'), import('../living-explore/boot.ts')])
-      .then(([{ applyFlagsStaggered }, { attachLivingExploreDrawer }]) => {
-        if (stopped) return;
-        void applyFlagsStaggered(plan.delegatedWebFlags, app, {
-          maxSyncOptIn: 2,
-          sliceSize: 2,
-          isStopped: () => stopped,
-          onStop: (off) => stops.push(off),
-          onError: (err, child) =>
-            obs.error(err, { kind: 'living-explore.apply', flag: child.name }),
-        });
-        drawer = attachLivingExploreDrawer(app, plan);
-      })
+    void Promise.all([
+      import('../skeleton/flags.ts'),
+      import('../skeleton/wire.ts'),
+      import('../living-explore/boot.ts'),
+    ])
+      .then(
+        ([
+          { applyFlagsStaggered },
+          { resolveSkeletonDefaultFlags },
+          { attachLivingExploreDrawer },
+        ]) => {
+          if (stopped) return;
+          const plan = resolveLivingExplorePlan(
+            requested,
+            discoverSiblingFlags(),
+            [],
+            new Set(resolveSkeletonDefaultFlags(requested)),
+          );
+          void applyFlagsStaggered(plan.delegatedWebFlags, app, {
+            maxSyncOptIn: 2,
+            sliceSize: 2,
+            isStopped: () => stopped,
+            onStop: (off) => stops.push(off),
+            onError: (err, child) =>
+              obs.error(err, { kind: 'living-explore.apply', flag: child.name }),
+          });
+          drawer = attachLivingExploreDrawer(app, plan);
+        },
+      )
       .catch((err: unknown) => {
         obs.error(err, { source: 'living-explore-flag' });
       });
