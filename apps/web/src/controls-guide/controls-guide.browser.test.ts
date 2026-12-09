@@ -60,10 +60,33 @@ describe('controls-guide Chromium', () => {
     expect(dialog).toBeTruthy();
     expect(dialog?.open).toBe(false);
 
-    // WCAG 2.2 AA contrast on trigger pill.
+    // WCAG 2.2 AA contrast on trigger pill and non-overlap against bottom-center audio captions
+    // (living-explore default bundle) and top-center 240px compass tape.
     if (trigger) {
       const st = getComputedStyle(trigger);
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      const mockCaptions = document.createElement('div');
+      mockCaptions.setAttribute('data-panel', 'audio-captions');
+      mockCaptions.style.cssText =
+        'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:220px;height:64px;';
+      document.body.appendChild(mockCaptions);
+      extras.push(mockCaptions);
+
+      const mockCompass = document.createElement('div');
+      mockCompass.setAttribute('data-panel', 'compass');
+      mockCompass.style.cssText =
+        'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:240px;height:40px;';
+      document.body.appendChild(mockCompass);
+      extras.push(mockCompass);
+
+      const tRect = trigger.getBoundingClientRect();
+      const capRect = mockCaptions.getBoundingClientRect();
+      const cmpRect = mockCompass.getBoundingClientRect();
+      expect(tRect.bottom).toBeLessThan(capRect.top);
+      if (window.innerWidth > 720) {
+        expect(tRect.left).toBeGreaterThanOrEqual(cmpRect.right);
+      }
     }
 
     // Typing ? while focused inside an <input> must NOT open the guide.

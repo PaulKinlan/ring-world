@@ -188,8 +188,8 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
 
   it('keeps CSS strictly #5106 compliant and registers valid lazy FeatureFlag metadata', () => {
     expect(CONTROLS_GUIDE_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
-    expect(CONTROLS_GUIDE_CSS).toContain('bottom: 14px;');
-    expect(CONTROLS_GUIDE_CSS).toContain('left: 50%;');
+    expect(CONTROLS_GUIDE_CSS).toContain('top: max(14px, env(safe-area-inset-top, 0px));');
+    expect(CONTROLS_GUIDE_CSS).toContain('left: calc(50% + 132px);');
     expect(CONTROLS_GUIDE_CSS).toContain('body:has(.aw-ui.aw-clean)');
     expect(CONTROLS_GUIDE_CSS).toContain('prefers-reduced-motion: reduce');
     expect(CONTROLS_GUIDE_CSS).toContain('forced-colors: active');
