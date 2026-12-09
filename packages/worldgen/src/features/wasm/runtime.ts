@@ -375,6 +375,14 @@ export function fillSectorBaseHeightsWasm(
   outHeights: Float64Array,
 ): boolean {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !(xs instanceof Float64Array) ||
+    !(ys instanceof Float64Array) ||
+    !(outHeights instanceof Float64Array) ||
     !Number.isInteger(nx) ||
     !Number.isInteger(ny) ||
     nx < 1 ||
@@ -490,6 +498,11 @@ export function evalBaseHeightAbsWasm(
   octaveEnd: number,
 ): number | null {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     !Number.isInteger(octaveEnd) ||
@@ -519,7 +532,18 @@ export function evalVistaEye17Wasm(
   h0: number,
   detailed: boolean,
 ): number | null {
-  if (!Number.isFinite(absS) || !Number.isFinite(u) || !Number.isFinite(h0)) return null;
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !Number.isFinite(absS) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h0)
+  ) {
+    return null;
+  }
   const rt = getProbeRuntime();
   if (rt === null || !ensureProbeScalars(rt, ctx)) return null;
   const C = ctx.spec.circumferenceM;
@@ -544,6 +568,12 @@ export function evalStencil8Wasm(
   outHeights: Float64Array,
 ): boolean {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !(outHeights instanceof Float64Array) ||
     !Number.isFinite(ps) ||
     !Number.isFinite(pu) ||
     !Number.isFinite(spanM) ||
@@ -585,6 +615,12 @@ export function snapFindBaseCandidateWasm(
   outCoords: Float64Array,
 ): number | null {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    !(outCoords instanceof Float64Array) ||
     !Number.isInteger(startK) ||
     startK < 0 ||
     startK > 24 ||

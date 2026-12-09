@@ -84,10 +84,23 @@ export function minRimTerminalHeightM(gravityG: number): number {
 
 /** Normalises continuous `[absS, u, h]` into a canonical wrapped `RingPos`. */
 export function ringPosFromAbs(ctx: RingContext, absS: number, u: number, h: number): RingPos {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
+    const safeU = Number.isFinite(u) ? (u === 0 ? 0 : u) : 0;
+    const safeH = Number.isFinite(h) ? (h === 0 ? 0 : h) : 0;
+    return { ts0: 0, s: 0, u: safeU, h: safeH };
+  }
   const circ = ctx.spec.circumferenceM;
   const halfW = Number.isFinite(ctx.halfWidthM) && ctx.halfWidthM >= 0 ? ctx.halfWidthM : 0;
-  const safeU = Number.isFinite(u) ? clamp(u, -halfW, halfW) : 0;
-  const safeH = Number.isFinite(h) ? h : 0;
+  const clampedU = Number.isFinite(u) ? clamp(u, -halfW, halfW) : 0;
+  const safeU = clampedU === 0 ? 0 : clampedU;
+  const safeH = Number.isFinite(h) ? (h === 0 ? 0 : h) : 0;
   if (
     !Number.isFinite(circ) ||
     circ <= 0 ||
@@ -109,22 +122,24 @@ export function ringPosFromAbs(ctx: RingContext, absS: number, u: number, h: num
   if (ts0 < 0 || ts0 >= ctx.tilesAround0) {
     ts0 = floorMod(ts0, ctx.tilesAround0);
   }
-  return { ts0, s, u: safeU, h: safeH };
+  return { ts0: ts0 === 0 ? 0 : ts0, s: s === 0 ? 0 : s, u: safeU, h: safeH };
 }
 
 /** Returns the continuous `[0, circumferenceM)` position along `s` for a `RingPos`. */
 export function ringPosAbsS(pos: RingPos, circumferenceM: number): number {
-  if (!pos || typeof pos !== 'object') return 0;
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
   const raw = pos.ts0 * TILE_BASE_M + pos.s;
   if (Number.isFinite(raw)) {
-    return raw >= 0 && raw < circumferenceM ? raw : floorMod(raw, circumferenceM);
+    const res = raw >= 0 && raw < circumferenceM ? raw : floorMod(raw, circumferenceM);
+    return res === 0 ? 0 : res;
   }
   const tilesAround = circumferenceM * INV_TILE_BASE;
   const wrappedTs0 = tilesAround > 0 ? floorMod(pos.ts0, tilesAround) : 0;
   const wrappedS = floorMod(pos.s, circumferenceM);
-  return floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  const res = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  return res === 0 ? 0 : res;
 }
 
 function safeHypot(a: number, b: number): number {
@@ -140,6 +155,16 @@ function safeHypot(a: number, b: number): number {
 
 /** Computes or retrieves the cached scale-invariant transit lattice layout for `ctx`. */
 export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
+    throw new RangeError('getTransitLayout: RingContext must be an object with spec');
+  }
   const cached = layoutCache.get(ctx);
   if (cached) return cached;
 
@@ -159,14 +184,15 @@ export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
   if (circ <= SMALL_RING_MAX_CIRC_M) {
     // Small / Bishop class rings: 8–24 trunk stations around and 1–2 cross-ring connector lines.
     cellsS = clamp(Math.round(circ / 1_500_000), 8, 24);
-    interiorU = circ <= 1.2e7 ? [0] : [-0.32 * halfW, 0.32 * halfW];
+    interiorU = circ <= 1.2e7 ? [0] : halfW === 0 ? [0, 0] : [-0.32 * halfW, 0.32 * halfW];
     crossStride = Math.max(4, Math.floor(cellsS / 2));
   } else {
     // Larger rings: 1 trunk hub per 1–4 builder cells along s + 3 interior trunks + rim express lines.
-    const builderCells = Math.max(8, ctx.builderPeriodS);
+    const rawBuilderPeriod = Number.isFinite(ctx.builderPeriodS) ? ctx.builderPeriodS : 8;
+    const builderCells = Math.max(8, rawBuilderPeriod);
     const builderStride = clamp(Math.ceil(builderCells / 256), 1, 4);
     cellsS = Math.max(8, Math.floor(builderCells / builderStride));
-    interiorU = [-0.5 * halfW, 0, 0.5 * halfW];
+    interiorU = halfW === 0 ? [0, 0, 0] : [-0.5 * halfW, 0, 0.5 * halfW];
     crossStride = Math.max(4, Math.round(cellsS / 16));
   }
 
@@ -182,8 +208,9 @@ export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
   const maxInteriorJitter = Math.min(cellSpanS * 0.14, halfW * 0.12);
 
   if (hasRimLines) {
+    const southRimU = -(halfW - rimInset);
     cellU.push(-2);
-    rowBaseU.push(-(halfW - rimInset));
+    rowBaseU.push(southRimU === 0 ? 0 : southRimU);
     rowJitterU.push(0);
     isRimRow.push(true);
     rowLineId.push(10);
@@ -245,18 +272,32 @@ export function stationAnchorSU(
   col: number,
   rowIdx: number,
 ): { absS: number; u: number } {
+  const circ = ctx?.spec?.circumferenceM;
+  const halfW = Number.isFinite(ctx?.halfWidthM) && ctx.halfWidthM >= 0 ? ctx.halfWidthM : 0;
+  if (
+    !layout ||
+    typeof layout !== 'object' ||
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(col) ||
+    !Number.isInteger(rowIdx) ||
+    rowIdx < 0 ||
+    rowIdx >= layout.rowCount
+  ) {
+    return { absS: 0, u: 0 };
+  }
   const rowCode = (layout.cellU[rowIdx] ?? 0) + 16;
   const hS = hash2(layout.seed, col, rowCode * 31 + 1);
   const hU = hash2(layout.seed, col, rowCode * 31 + 2);
   const jS = (toUnit(hS) - 0.5) * 0.28 * layout.cellSpanS;
   const baseS = (col + 0.5) * layout.cellSpanS + jS;
-  const absS = floorMod(baseS, ctx.spec.circumferenceM);
+  const absS = floorMod(baseS, circ);
   const baseU = layout.rowBaseU[rowIdx] ?? 0;
   const maxJu = layout.rowJitterU[rowIdx] ?? 0;
   const rawU = baseU + (toUnit(hU) - 0.5) * 2 * maxJu;
-  const uLimit = (layout.isRimRow[rowIdx] ?? false) ? ctx.halfWidthM : ctx.halfWidthM * 0.85;
+  const uLimit = (layout.isRimRow[rowIdx] ?? false) ? halfW : halfW * 0.85;
   const u = clamp(rawU, -uLimit, uLimit);
-  return { absS, u };
+  return { absS: absS === 0 ? 0 : absS, u: u === 0 ? 0 : u };
 }
 
 /** Canonical undirected key order helper for edge hashing. */
@@ -448,6 +489,20 @@ export function parseStationId(
 
 /** Looks up one transit station by its canonical `id`, or `null` if unknown. */
 export function stationById(ctx: RingContext, id: string): TransitStation | null {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec) ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM < 0
+  ) {
+    return null;
+  }
   const layout = getTransitLayout(ctx);
   const parsed = parseStationId(layout, id);
   if (!parsed) return null;
@@ -464,13 +519,22 @@ export function stationsNear(
   radiusM: number,
 ): readonly TransitStation[] {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec) ||
     !centre ||
     typeof centre !== 'object' ||
+    Array.isArray(centre) ||
     !Number.isFinite(radiusM) ||
     !(radiusM >= 0) ||
     !Number.isFinite(centre.ts0) ||
     !Number.isFinite(centre.s) ||
-    !Number.isFinite(centre.u)
+    !Number.isFinite(centre.u) ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM < 0
   ) {
     return [];
   }

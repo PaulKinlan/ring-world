@@ -182,7 +182,7 @@ function buildTransitRoute(
     stationIds[i] = st.id;
   }
 
-  const hopCount = stationCount - 1;
+  const hopCount = Math.max(0, stationCount - 1);
   const rawDists = new Float64Array(hopCount);
   const hopStates: TransitSegmentState[] = new Array(hopCount);
   const hopLines = new Int32Array(hopCount);
@@ -250,7 +250,22 @@ export function findTransitRoute(
   toId: string,
   opts?: TransitRouteOptions,
 ): TransitRoute | null {
-  if (!Number.isFinite(ctx.spec.circumferenceM) || ctx.spec.circumferenceM <= 0) return null;
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec) ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.spec.widthM) ||
+    ctx.spec.widthM <= 0 ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM < 0
+  ) {
+    return null;
+  }
   const layout = getTransitLayout(ctx);
   const start = parseStationId(layout, fromId);
   const goal = parseStationId(layout, toId);

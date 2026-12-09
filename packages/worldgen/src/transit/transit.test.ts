@@ -15,6 +15,7 @@ import {
 } from '../index.ts';
 import { FOUNDATION_SHELL_MARGIN_M, foundationHeightAt } from '../volume/foundation.ts';
 import { parseStationId, ringPosAbsS, ringPosFromAbs, transitSegmentState } from './lattice.ts';
+import { fillAnchorArraysWasm } from './wasm/runtime.ts';
 
 function ctxFor(
   seedName: string,
@@ -463,5 +464,50 @@ describe('@arcward/worldgen transit topology', () => {
     expect(Number.isFinite(degenPos.s)).toBe(true);
     expect(stationsNear(degenCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 1000)).toEqual([]);
     expect(findTransitRoute(degenCtx, 'st:0:0', 'st:1:0')).toBeNull();
+  });
+
+  it('guards array/null ctx and pos, non-finite builderPeriodS, -0 coords, and malformed WASM arrays', () => {
+    const ctx = ctxFor('guard-extra', 'orbital');
+    const layout = getTransitLayout(ctx);
+
+    expect(() => getTransitLayout(null as unknown as RingContext)).toThrow(RangeError);
+    expect(() => getTransitLayout([] as unknown as RingContext)).toThrow(RangeError);
+    expect(stationById(null as unknown as RingContext, 'st:0:0')).toBeNull();
+    expect(stationsNear(ctx, [] as unknown as RingPos, 500)).toEqual([]);
+    expect(stationsNear(null as unknown as RingContext, { ts0: 0, s: 0, u: 0, h: 0 }, 500)).toEqual(
+      [],
+    );
+    expect(ringPosAbsS([] as unknown as RingPos, ctx.spec.circumferenceM)).toBe(0);
+    expect(findTransitRoute(null as unknown as RingContext, 'st:0:0', 'st:1:0')).toBeNull();
+
+    const zeroFromNegZero = ringPosFromAbs(ctx, -0, -0, -0);
+    expect(Object.is(zeroFromNegZero.ts0, 0)).toBe(true);
+    expect(Object.is(zeroFromNegZero.s, 0)).toBe(true);
+    expect(Object.is(zeroFromNegZero.u, 0)).toBe(true);
+    expect(Object.is(zeroFromNegZero.h, 0)).toBe(true);
+    expect(Object.is(ringPosAbsS({ ts0: -0, s: -0, u: 0, h: 0 }, ctx.spec.circumferenceM), 0)).toBe(
+      true,
+    );
+
+    const nanBuilderCtx = {
+      ...ctx,
+      builderPeriodS: Number.NaN,
+      halfWidthM: 0,
+    };
+    const safeLayout = getTransitLayout(nanBuilderCtx);
+    expect(Number.isInteger(safeLayout.cellsS)).toBe(true);
+    expect(safeLayout.cellsS).toBeGreaterThanOrEqual(8);
+    for (const u of safeLayout.rowBaseU) {
+      expect(Object.is(u, -0)).toBe(false);
+    }
+
+    expect(
+      fillAnchorArraysWasm(
+        ctx,
+        layout,
+        null as unknown as Float64Array,
+        new Float64Array(layout.cellsS * layout.rowCount),
+      ),
+    ).toBe(false);
   });
 });
