@@ -20,11 +20,17 @@ export class Pcg32 {
 
   /** A stream for `seed`: PCG32 with initstate = seed and initseq = mix64(seed ^ tag). */
   constructor(seed: Seed) {
+    if (typeof seed !== 'bigint') {
+      throw new RangeError('Pcg32: seed must be a bigint');
+    }
     this.#seed(seed, mix64(seed ^ STREAM_TAG));
   }
 
   /** The reference seeding `pcg32_srandom(initState, initSeq)`, for tests against the C reference. */
   static withStream(initState: bigint, initSeq: bigint): Pcg32 {
+    if (typeof initState !== 'bigint' || typeof initSeq !== 'bigint') {
+      throw new RangeError('Pcg32.withStream: initState and initSeq must be bigints');
+    }
     const r = new Pcg32(0n);
     r.#seed(initState, initSeq);
     return r;
@@ -83,12 +89,21 @@ export class Pcg32 {
 
   /** A float in [lo, hi). */
   range(lo: number, hi: number): number {
-    return lo + (hi - lo) * this.nextFloat();
+    const u = this.nextFloat();
+    const span = hi - lo;
+    return Number.isFinite(span) ? lo + span * u : lo * (1 - u) + hi * u;
   }
 
   /** A uniformly chosen element of a non-empty array (floor(u32 * n / 2^32): bias under n / 2^32). */
   pick<T>(xs: readonly T[]): T {
-    if (xs.length === 0) throw new RangeError('Pcg32.pick: empty array');
+    if (
+      !xs ||
+      typeof xs.length !== 'number' ||
+      !Number.isSafeInteger(xs.length) ||
+      xs.length <= 0
+    ) {
+      throw new RangeError('Pcg32.pick: empty array');
+    }
     return xs[Math.floor(this.nextU32() * INV_2_32 * xs.length)] as T;
   }
 }

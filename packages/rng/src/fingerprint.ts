@@ -14,6 +14,9 @@ import { mix64 } from './seed.ts';
  * `fingerprint64(utf8(name))` equals `seedFromName(name)` written in hex.
  */
 export function fingerprint64(bytes: Uint8Array): string {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new RangeError('fingerprint64: bytes must be a Uint8Array');
+  }
   const [hi, lo] = fnv1a64(bytes);
   return mix64(join64(hi, lo)).toString(16).padStart(16, '0');
 }
