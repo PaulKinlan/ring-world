@@ -1,4 +1,425 @@
 {
   "version": 1,
-  "models": []
+  "models": [
+    {
+      "id": "craft/personal-ship",
+      "kind": "craft",
+      "file": "craft/personal-ship/personal-ship.2e637171.glb",
+      "bytes": 116804,
+      "vertexCount": 3184,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 8556,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 8556,
+          "indexCount": 8556,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 17112,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.5,
+          0,
+          -3.0999999046325684
+        ],
+        "max": [
+          4.5,
+          2.700000047683716,
+          3.0999999046325684
+        ],
+        "radius": 4.865444183349609
+      },
+      "materials": [
+        "hull",
+        "trim",
+        "glass",
+        "thruster",
+        "underside"
+      ]
+    },
+    {
+      "id": "ruin/arch-1",
+      "kind": "ruin",
+      "file": "ruin/arch-1/arch-1.ba1f3346.glb",
+      "bytes": 156592,
+      "vertexCount": 5194,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 6732,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 6732,
+          "indexCount": 6732,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 13464,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.000400066375732,
+          -0.4925999939441681,
+          -2.5924999713897705
+        ],
+        "max": [
+          5.918499946594238,
+          8.281399726867676,
+          3.336400032043457
+        ],
+        "radius": 9.192941665649414
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/arch-9",
+      "kind": "ruin",
+      "file": "ruin/arch-9/arch-9.23e350de.glb",
+      "bytes": 144832,
+      "vertexCount": 4770,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 6336,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 6336,
+          "indexCount": 6336,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 12672,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.634399890899658,
+          -0.6430000066757202,
+          -2.611299991607666
+        ],
+        "max": [
+          5.80709981918335,
+          7.535799980163574,
+          2.359999895095825
+        ],
+        "radius": 8.231066703796387
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/plinth-1",
+      "kind": "ruin",
+      "file": "ruin/plinth-1/plinth-1.dd1ddf4e.glb",
+      "bytes": 285044,
+      "vertexCount": 9882,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 12432,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 12432,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 21432,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.000199794769287,
+          -0.4925999939441681,
+          -5.364299774169922
+        ],
+        "max": [
+          4.000800132751465,
+          1.9983999729156494,
+          5.927000045776367
+        ],
+        "radius": 6.0060014724731445
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/plinth-9",
+      "kind": "ruin",
+      "file": "ruin/plinth-9/plinth-9.537c4100.glb",
+      "bytes": 149732,
+      "vertexCount": 4954,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 6456,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 6456,
+          "indexCount": 6456,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 12912,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -1.9895000457763672,
+          -0.4887999892234802,
+          -4.610099792480469
+        ],
+        "max": [
+          2.19569993019104,
+          1.6035000085830688,
+          3.7499001026153564
+        ],
+        "radius": 4.850576400756836
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/tower-1",
+      "kind": "ruin",
+      "file": "ruin/tower-1/tower-1.f13a38d0.glb",
+      "bytes": 235248,
+      "vertexCount": 7974,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 10428,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 10428,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 19428,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -1.6518000364303589,
+          -0.5006999969482422,
+          -4.340700149536133
+        ],
+        "max": [
+          1.9967000484466553,
+          10.877599716186523,
+          1.6468000411987305
+        ],
+        "radius": 10.968334197998047
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/tower-9",
+      "kind": "ruin",
+      "file": "ruin/tower-9/tower-9.187dfd07.glb",
+      "bytes": 241844,
+      "vertexCount": 8194,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11088,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11088,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20088,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.679800033569336,
+          -0.9143000245094299,
+          -5.71150016784668
+        ],
+        "max": [
+          5.851099967956543,
+          9.54170036315918,
+          6.575300216674805
+        ],
+        "radius": 10.144822120666504
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/wall-1",
+      "kind": "ruin",
+      "file": "ruin/wall-1/wall-1.a27d27e2.glb",
+      "bytes": 202264,
+      "vertexCount": 6699,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 9240,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 9240,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 18240,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.096399784088135,
+          -0.4925999939441681,
+          -3.256700038909912
+        ],
+        "max": [
+          2.000499963760376,
+          8.486499786376953,
+          3.208199977874756
+        ],
+        "radius": 8.555370330810547
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/wall-9",
+      "kind": "ruin",
+      "file": "ruin/wall-9/wall-9.bb49b19c.glb",
+      "bytes": 261788,
+      "vertexCount": 8877,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 12864,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 12864,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 21864,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.1805999279022217,
+          -0.4887999892234802,
+          -1.861799955368042
+        ],
+        "max": [
+          3.811800003051758,
+          4.0920000076293945,
+          2.726900100708008
+        ],
+        "radius": 4.40084171295166
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "marking",
+        "glass"
+      ]
+    }
+  ]
 }

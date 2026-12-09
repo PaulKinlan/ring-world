@@ -1,0 +1,296 @@
+// Main-thread loader & lazy AudioWorklet handle for `'arcward-building'` (#1453).
+// When `active !== true`, zero AudioWorkletNodes are created until activated or triggered.
+import { obs } from '@arcward/obs';
+import { ringSeedToAudioSeed } from '../ambience/params.ts';
+import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
+import { clampFinite } from '../soundscape/dsp.ts';
+import { UNDERRUN_POLL_MS } from '../start.ts';
+import {
+  BUILDING_PROCESSOR,
+  type BuildingAudioIn,
+  type BuildingAudioOut,
+  type BuildingWorkletOptions,
+  type BuildingWorkletStats,
+} from './protocol.ts';
+import {
+  type BuildingAudioCueEvent,
+  type BuildingAudioParams,
+  type BuildingAudioTriggerAction,
+  type BuildingPartAudioKind,
+  emptyBuildingAudioParams,
+  formatBuildingCue,
+  mergeBuildingAudioParams,
+  sanitizeBuildingAudioParams,
+} from './types.ts';
+import buildingWorkletUrl from './worklet.ts?worker&url';
+
+export interface StartBuildingAudioOptions {
+  /** Linear output gain (`[0, 2]`). Default `0.55`. */
+  volume?: number;
+  /** Deterministic audio seed (`ring.seed`). */
+  seed?: bigint | number;
+  /** Initial acoustics parameters. */
+  initialParams?: Readonly<Partial<BuildingAudioParams>>;
+  /** When false, stays dormant with 0 AudioWorklet nodes until activated or triggered. */
+  active?: boolean;
+  /** Optional accessibility caption callback for part placement/removal cues. */
+  onCue?: (cue: BuildingAudioCueEvent) => void;
+}
+
+export interface BuildingAudioStats extends BuildingWorkletStats {
+  underruns: number | null;
+}
+
+export interface BuildingAudioHandle {
+  readonly ready: Promise<void>;
+  readonly output: GainNode | null;
+  readonly underruns: number | null;
+  readonly active: boolean;
+  setActive(active: boolean): void;
+  setVolume(v: number): void;
+  setParams(patch: Readonly<Partial<BuildingAudioParams>>): void;
+  triggerPlacement(
+    kind: BuildingPartAudioKind,
+    pan?: number,
+    enclosed?: boolean,
+    gain?: number,
+  ): void;
+  triggerRemoval(kind: BuildingPartAudioKind, pan?: number, gain?: number): void;
+  stats(): Promise<BuildingAudioStats>;
+  stop(): void;
+}
+
+interface PlaybackStats {
+  underrunEvents: number;
+}
+
+function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
+  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
+  return s && typeof s.underrunEvents === 'number' ? s : null;
+}
+
+export function startBuildingAudio(
+  ctx: BaseAudioContext,
+  opts: StartBuildingAudioOptions = {},
+): BuildingAudioHandle {
+  const currentParams = sanitizeBuildingAudioParams(
+    opts.initialParams ?? {},
+    emptyBuildingAudioParams(),
+  );
+  const seed = ringSeedToAudioSeed(opts.seed ?? 0x517c_c1b7);
+  let targetVolume = opts.volume === undefined ? 0.55 : clampFinite(opts.volume, 0, 2, 0.55);
+
+  let output: GainNode | null = null;
+  let node: AudioWorkletNode | null = null;
+  let bootPromise: Promise<void> | null = null;
+  let outputConnected = false;
+  let isActive = opts.active ?? true;
+  let stopped = false;
+  let failed = false;
+  let nextId = 1;
+
+  const waiting = new Map<
+    number,
+    { resolve: (s: BuildingWorkletStats) => void; reject: (e: Error) => void }
+  >();
+  const rejectWaiting = (reason: string) => {
+    for (const w of waiting.values()) w.reject(new Error(reason));
+    waiting.clear();
+  };
+  const pending: BuildingAudioIn[] = [];
+  const send = (m: BuildingAudioIn) => {
+    if (node) node.port.postMessage(m);
+    else if (isActive) pending.push(m);
+  };
+
+  const pStats = playbackStats(ctx);
+  let underruns: number | null = pStats ? 0 : null;
+  let baseUnderruns = pStats && Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
+  let timer: ReturnType<typeof setInterval> | undefined;
+
+  const pollUnderruns = () => {
+    if (!pStats) return;
+    const { total, delta } = nextUnderrunDelta(
+      pStats.underrunEvents,
+      baseUnderruns,
+      underruns ?? 0,
+    );
+    if (delta > 0) {
+      obs.count('audio.underruns', delta);
+      obs.event('audio.underrun', { events: delta, total, source: 'building' });
+    }
+    underruns = total;
+  };
+
+  const teardown = (sendStop: boolean) => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    pending.length = 0;
+    const current = node;
+    node = null;
+    const currentOut = output;
+    const wasConnected = outputConnected;
+    outputConnected = false;
+    if (currentOut) {
+      safeTeardownWorklet(current, currentOut, wasConnected, sendStop);
+    }
+  };
+
+  const ensureBooted = (): Promise<void> => {
+    if (bootPromise) return bootPromise;
+    if (stopped || failed || !isActive) return Promise.resolve();
+
+    output = ctx.createGain();
+    output.gain.value = targetVolume;
+    output.connect(ctx.destination);
+    outputConnected = true;
+
+    const outNode = output;
+    bootPromise = (async () => {
+      await ctx.audioWorklet.addModule(buildingWorkletUrl);
+      if (stopped || failed) return;
+      const processorOptions: BuildingWorkletOptions = {
+        initialParams: { ...currentParams },
+        seed,
+      };
+      const workletNode = new AudioWorkletNode(ctx, BUILDING_PROCESSOR, {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        processorOptions,
+      });
+      if (stopped || failed) {
+        safeTeardownWorklet(workletNode, outNode, false, true);
+        return;
+      }
+      node = workletNode;
+      workletNode.port.onmessage = (ev: MessageEvent<BuildingAudioOut>) => {
+        const m = ev.data;
+        const w = waiting.get(m.id);
+        if (!w) return;
+        waiting.delete(m.id);
+        w.resolve(m);
+      };
+      workletNode.onprocessorerror = () => {
+        if (failed || stopped) return;
+        failed = true;
+        teardown(true);
+        obs.error(new Error('building audio processor error'));
+        rejectWaiting('audio processor error');
+      };
+      for (const m of pending) workletNode.port.postMessage(m);
+      pending.length = 0;
+      workletNode.connect(outNode);
+      if (pStats) {
+        baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
+        timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
+      }
+      obs.event('audio.building.start', { sampleRate: ctx.sampleRate });
+    })();
+
+    bootPromise.catch((err: unknown) => {
+      if (!failed && !stopped) {
+        failed = true;
+        teardown(node !== null);
+        obs.error(err, { where: 'audio.building.start' });
+        rejectWaiting('building audio failed to start');
+      }
+    });
+    return bootPromise;
+  };
+
+  if (isActive) void ensureBooted();
+
+  const emitCue = (
+    kind: BuildingPartAudioKind,
+    action: BuildingAudioTriggerAction,
+    pan: number,
+    enclosed: boolean,
+    gain: number,
+  ) => {
+    if (stopped || failed) return;
+    if (!isActive) {
+      isActive = true;
+      void ensureBooted();
+    }
+    const clampedPan = clampFinite(pan, -1, 1, 0);
+    const clampedGain = clampFinite(gain, 0.05, 1.25, 0.85);
+    send({ type: 'trigger', kind, action, pan: clampedPan, gain: clampedGain });
+    opts.onCue?.(formatBuildingCue(kind, action, clampedPan, enclosed));
+  };
+
+  return {
+    get ready() {
+      return bootPromise ?? Promise.resolve();
+    },
+    get output() {
+      return output;
+    },
+    get underruns() {
+      return underruns;
+    },
+    get active() {
+      return isActive && !stopped && !failed;
+    },
+    setActive(active: boolean) {
+      if (stopped || failed) return;
+      isActive = Boolean(active);
+      if (isActive) {
+        void ensureBooted();
+      } else {
+        targetVolume = 0;
+        if (output) output.gain.value = 0;
+      }
+    },
+    setVolume(v: number) {
+      if (stopped || failed) return;
+      targetVolume = clampFinite(v, 0, 2, 0);
+      if (!output) return;
+      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      try {
+        output.gain.setTargetAtTime(targetVolume, t, 0.05);
+      } catch {
+        output.gain.value = targetVolume;
+      }
+    },
+    setParams(patch: Readonly<Partial<BuildingAudioParams>>) {
+      if (stopped || failed) return;
+      mergeBuildingAudioParams(currentParams, patch);
+      if (isActive) send({ type: 'params', params: { ...currentParams } });
+    },
+    triggerPlacement(kind: BuildingPartAudioKind, pan = 0, enclosed = false, gain = 0.85) {
+      emitCue(kind, 'place', pan, enclosed, gain);
+    },
+    triggerRemoval(kind: BuildingPartAudioKind, pan = 0, gain = 0.7) {
+      emitCue(kind, 'remove', pan, false, gain);
+    },
+    stats() {
+      if (stopped || failed) return Promise.reject(new Error('audio is not running'));
+      if (!isActive) {
+        return Promise.resolve({ blocks: 0, activeTriggers: 0, totalTriggers: 0, underruns });
+      }
+      const id = nextId++;
+      return new Promise<BuildingAudioStats>((resolve, reject) => {
+        waiting.set(id, {
+          resolve: (s) => {
+            pollUnderruns();
+            resolve({ ...s, underruns });
+          },
+          reject,
+        });
+        send({ type: 'stats', id });
+      });
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      isActive = false;
+      pollUnderruns();
+      rejectWaiting('audio stopped');
+      teardown(true);
+      obs.event('audio.building.stop', { underruns });
+    },
+  };
+}
