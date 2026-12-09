@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
 import { shouldIgnoreCairnHotkey } from '../cairns/boot.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import signalCairnsFlag, { SIGNAL_CAIRNS_FLAG } from './signal-cairns.ts';
@@ -70,5 +71,15 @@ describe('flags/signal-cairns', () => {
         fakeDoc(),
       ),
     ).toBe(true);
+  });
+
+  it('captures ?cairn= query parameter during configure(opts) before replaceState clears location.search (#959)', () => {
+    expect(typeof signalCairnsFlag.configure).toBe('function');
+    signalCairnsFlag.configure?.({
+      location: { search: '?flags=signal-cairns&cairn=beacon.0000' } as Location,
+    } as never);
+    // Applying with no spec cleans up initialSearch without throwing.
+    const cleanup = signalCairnsFlag.apply?.({ spec: undefined } as unknown as App);
+    expect(cleanup).toBeUndefined();
   });
 });

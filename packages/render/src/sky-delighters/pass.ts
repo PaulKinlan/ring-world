@@ -236,10 +236,22 @@ export class SkyDelightersPass implements RenderPass {
       !Number.isFinite(ctx.view.ts0) ||
       !Number.isFinite(ctx.view.s) ||
       !Number.isFinite(ctx.view.u) ||
-      !Number.isFinite(ctx.view.h)
+      !Number.isFinite(ctx.view.h) ||
+      !Number.isFinite(ctx.view.yaw) ||
+      !Number.isFinite(ctx.view.pitch) ||
+      !Number.isFinite(ctx.view.fovRad) ||
+      !(ctx.view.fovRad > 0) ||
+      !(ctx.width >= 1) ||
+      !Number.isFinite(ctx.width) ||
+      !(ctx.height >= 1) ||
+      !Number.isFinite(ctx.height)
     ) {
       return;
     }
+
+    const fbW = Math.floor(ctx.width);
+    const fbH = Math.floor(ctx.height);
+    if (fbW <= 0 || fbH <= 0) return;
 
     const halfW = 0.5 * ring.widthM;
     const camUClamped = Math.min(halfW, Math.max(-halfW, ctx.view.u));
@@ -248,8 +260,9 @@ export class SkyDelightersPass implements RenderPass {
     const ov = this.#override;
     if (ov?.sunVisible !== undefined) sample.sunVisible = ov.sunVisible;
 
-    const nightGain =
+    const rawNightGain =
       ov?.nightGain !== undefined ? ov.nightGain : computeNightGain(sample.skyLight);
+    const nightGain = Number.isFinite(rawNightGain) ? Math.min(1, Math.max(0, rawNightGain)) : 0;
     const coronaStrength = evaluateCoronaInto(ring, sample, this.#corona);
     if (nightGain <= 0.001 && coronaStrength <= 0.001) return;
 
@@ -264,7 +277,11 @@ export class SkyDelightersPass implements RenderPass {
       this.#skyCamScratch,
       0,
     );
+    for (let i = 0; i < 7; i++) {
+      if (!Number.isFinite(this.#skyCamScratch[i])) return;
+    }
     const inertialAngle = this.#skyCamScratch[15] ?? 0;
+    if (!Number.isFinite(inertialAngle)) return;
     const activeMeteors = evaluateMeteorsInto(ring.seed, timeS, nightGain, this.#meteors);
     const activeStorms = evaluateArchStormsInto(
       ring,
@@ -284,14 +301,18 @@ export class SkyDelightersPass implements RenderPass {
       return;
     }
 
-    fillCameraFrustumBasis(
-      ctx.view.yaw,
-      ctx.view.pitch,
-      ctx.view.fovRad,
-      ctx.width,
-      ctx.height,
-      this.#frustum,
-    );
+    if (
+      !fillCameraFrustumBasis(
+        ctx.view.yaw,
+        ctx.view.pitch,
+        ctx.view.fovRad,
+        fbW,
+        fbH,
+        this.#frustum,
+      )
+    ) {
+      return;
+    }
 
     const d = this.#uniforms;
     let quadCount = 0;
@@ -485,23 +506,15 @@ export class SkyDelightersPass implements RenderPass {
       if (y1 > maxNdcY) maxNdcY = y1;
     }
 
-    const fbW = Number.isFinite(ctx.width) && ctx.width > 0 ? Math.floor(ctx.width) : 0;
-    const fbH = Number.isFinite(ctx.height) && ctx.height > 0 ? Math.floor(ctx.height) : 0;
-    let scX = 0;
-    let scY = 0;
-    let scW = 0;
-    let scH = 0;
-    if (fbW > 0 && fbH > 0) {
-      const x0 = Math.max(0, Math.floor((minNdcX * 0.5 + 0.5) * fbW));
-      const x1 = Math.min(fbW, Math.ceil((maxNdcX * 0.5 + 0.5) * fbW));
-      const y0 = Math.max(0, Math.floor((0.5 - maxNdcY * 0.5) * fbH));
-      const y1 = Math.min(fbH, Math.ceil((0.5 - minNdcY * 0.5) * fbH));
-      scX = x0;
-      scY = y0;
-      scW = x1 - x0;
-      scH = y1 - y0;
-      if (scW <= 0 || scH <= 0) return;
-    }
+    const x0 = Math.max(0, Math.floor((minNdcX * 0.5 + 0.5) * fbW));
+    const x1 = Math.min(fbW, Math.ceil((maxNdcX * 0.5 + 0.5) * fbW));
+    const y0 = Math.max(0, Math.floor((0.5 - maxNdcY * 0.5) * fbH));
+    const y1 = Math.min(fbH, Math.ceil((0.5 - minNdcY * 0.5) * fbH));
+    const scX = x0;
+    const scY = y0;
+    const scW = x1 - x0;
+    const scH = y1 - y0;
+    if (scW <= 0 || scH <= 0) return;
 
     // vec4 0: cam (camSNorm, eh, rc, cCyl)
     d[0] = this.#skyCamScratch[0] ?? 0;
@@ -541,15 +554,21 @@ export class SkyDelightersPass implements RenderPass {
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
       ownPass = true;
     }
-    const clipScissor =
-      fbW > 0 && fbH > 0 && (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
-    if (clipScissor) pass.setScissorRect(scX, scY, scW, scH);
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(6, quadCount);
-    if (clipScissor) pass.setScissorRect(0, 0, fbW, fbH);
-    if (ownPass) pass.end();
-    this.lastDrawCalls = 1;
+    const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
+    let scissorApplied = false;
+    try {
+      if (clipScissor) {
+        pass.setScissorRect(scX, scY, scW, scH);
+        scissorApplied = true;
+      }
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(6, quadCount);
+      this.lastDrawCalls = 1;
+    } finally {
+      if (scissorApplied) pass.setScissorRect(0, 0, fbW, fbH);
+      if (ownPass) pass.end();
+    }
   }
 
   destroy(): void {
