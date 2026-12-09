@@ -753,4 +753,160 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       vi.unstubAllGlobals();
     }
   });
+
+  it('suppresses procedural silhouette when external 3D model is active while keeping trails, and hardens end()/destroy() teardown (#1809)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 });
+    try {
+      const destroyedLabels: string[] = [];
+      const writeBuffer = vi.fn();
+      const device = {
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async (desc: { label?: string }) => ({
+          label: desc.label ?? '',
+        })),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createBuffer: vi.fn((desc: { label?: string }) => ({
+          destroy() {
+            destroyedLabels.push(desc.label ?? 'buf');
+            throw new Error(`lost device destroy ${desc.label ?? ''}`);
+          },
+        })),
+        queue: { writeBuffer },
+      } as unknown as GPUDevice;
+
+      const pass = new CraftPass();
+      expect(pass.hasExternalModelTier('ship')).toBe(false);
+      expect(pass.hasExternalModelTier('none')).toBe(false);
+      pass.setExternalModelTier('none', true);
+      expect(pass.hasExternalModelTier('none')).toBe(false);
+
+      await pass.init(device, ring);
+
+      const drawPipelines: string[] = [];
+      const sharedPass = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn((p: { label: string }) => {
+          drawPipelines.push(p.label);
+        }),
+        setBindGroup: vi.fn(),
+        draw: vi.fn(),
+      } as unknown as GPURenderPassEncoder;
+
+      const makeCtx = (timeS: number, extra?: Partial<HifiFrameContext>): HifiFrameContext =>
+        ({
+          encoder: {
+            beginRenderPass: vi.fn(),
+          } as unknown as GPUCommandEncoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth' } as unknown as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high',
+          timeS,
+          ring,
+          origin: { absS: 0, u: 0 },
+          view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+          sharedColorPass: { encoder: sharedPass, hasDepth: false },
+          ...extra,
+        }) as unknown as HifiFrameContext;
+
+      // 1. Default (external model off): hovering ship draws its procedural 24-vertex frame.
+      pass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 0,
+          altAglM: 120,
+          boostActive: false,
+          airDensity: 1,
+        }),
+      );
+      pass.encode(makeCtx(1.0));
+      expect(pass.stats.externalModelReplaced).toBe(false);
+      expect(pass.stats.drawnFrameVerts).toBe(24);
+      expect(drawPipelines).toContain('craft.frame');
+
+      // 2. External 3D model active on 'ship' while hovering (0 trails): skips ALL GPU work.
+      pass.setExternalModelTiers(['ship']);
+      expect(pass.hasExternalModelTier('ship')).toBe(true);
+      expect(pass.hasExternalModelTier('flycycle')).toBe(false);
+      writeBuffer.mockClear();
+      drawPipelines.length = 0;
+      pass.encode(makeCtx(1.016));
+      expect(pass.stats.externalModelReplaced).toBe(true);
+      expect(pass.stats.drawnFrameVerts).toBe(0);
+      expect(pass.stats.drawnTrails).toBe(0);
+      expect(pass.stats.active).toBe(false);
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(drawPipelines).toEqual([]);
+
+      // 3. External 3D model active on 'ship' while boosting at high speed: keeps trails, suppresses frame.
+      pass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 420,
+          velS: 420,
+          altAglM: 80,
+          boostActive: true,
+          airDensity: 1,
+        }),
+      );
+      drawPipelines.length = 0;
+      pass.encode(makeCtx(1.032));
+      expect(pass.stats.externalModelReplaced).toBe(true);
+      expect(pass.stats.drawnFrameVerts).toBe(0);
+      expect(pass.stats.drawnTrails).toBeGreaterThan(0);
+      expect(pass.stats.active).toBe(true);
+      expect(drawPipelines).toEqual(['craft.trails']);
+
+      // 4. Clearing external model tiers restores procedural frame immediately.
+      pass.setExternalModelTiers(null);
+      expect(pass.hasExternalModelTier('ship')).toBe(false);
+      drawPipelines.length = 0;
+      pass.encode(makeCtx(1.048));
+      expect(pass.stats.externalModelReplaced).toBe(false);
+      expect(pass.stats.drawnFrameVerts).toBe(24);
+      expect(drawPipelines).toContain('craft.frame');
+
+      // 5. Standalone rp.end() throwing still clears #colorAttachment.view.
+      let capturedDesc: GPURenderPassDescriptor | undefined;
+      const endThrowsEncoder = {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+          capturedDesc = desc;
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: vi.fn(),
+            end: vi.fn(() => {
+              throw new Error('craft rp.end boom');
+            }),
+          };
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(() =>
+        pass.encode(
+          makeCtx(1.064, {
+            encoder: endThrowsEncoder,
+            sharedColorPass: undefined,
+          }),
+        ),
+      ).toThrow('craft rp.end boom');
+      const att = capturedDesc?.colorAttachments
+        ? Array.from(capturedDesc.colorAttachments)[0]
+        : undefined;
+      expect(att?.view).toBeUndefined();
+
+      // 6. Throwing buffer.destroy() calls are isolated so both buffers are destroyed cleanly.
+      expect(() => pass.destroy()).not.toThrow();
+      expect(destroyedLabels).toEqual(['craft.params', 'craft.trails']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
