@@ -23,7 +23,97 @@ export const WEBMCP_TOOL_NAMES = [
   'arcward_set_locomotion',
   'arcward_capture_view',
   'arcward_probe_reticle',
+  'arcward_list_world_generators',
+  'arcward_plan_route',
+  'arcward_get_environment_telemetry',
+  'arcward_preview_world_generator',
 ] as const;
+
+export const REMOTE_MCP_TOOL_NAMES = [
+  'observe_surroundings',
+  'sample_local_grid',
+  'move_to',
+  'scout_for',
+  'place_cairn',
+  'place_echo_stone',
+  'render_topo_card',
+  'list_nearby_landmarks',
+  'plan_route',
+  'get_shared_world_activity',
+  'list_world_generators',
+  'submit_shared_edit',
+  'preview_world_generator',
+  'get_habitat_profile',
+] as const;
+
+export type McpCliSnippetId = 'explore' | 'habitat-profile' | 'compare-generators';
+
+export interface McpCliSnippet {
+  readonly id: McpCliSnippetId;
+  readonly label: string;
+  readonly command: string;
+}
+
+export interface McpCliSnippetsInput {
+  readonly origin: string | undefined | null;
+  readonly ringName: string;
+  readonly spec?: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null;
+}
+
+function sanitizeGeneratorFlag(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(clean) || clean === 'ring-v1') return null;
+  return clean;
+}
+
+/**
+ * Generates habitat-aware copy-pasteable `tools/mcp-explorer` CLI commands pre-filled from
+ * the active world (`ring`, `generator`, and `--ends caps --bands <n> --avoid-windows` when
+ * viewing an O'Neill cylinder).
+ */
+export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonly McpCliSnippet[] {
+  const endpoint = `${sanitizeOrigin(input.origin)}/mcp`;
+  const slug = sanitizeRingSlug(input.ringName);
+  const gen = sanitizeGeneratorFlag(input.spec?.generator);
+  const isCaps = input.spec?.ends === 'caps';
+  const rawBands =
+    typeof input.spec?.bands === 'number' && Number.isFinite(input.spec.bands)
+      ? Math.max(1, Math.min(12, Math.floor(input.spec.bands)))
+      : 1;
+
+  const cylinderArgs: string[] = [];
+  if (isCaps) {
+    cylinderArgs.push('--ends caps', `--bands ${rawBands}`);
+  }
+  const exploreExtra: string[] = [];
+  if (gen) exploreExtra.push(`--generator ${gen}`);
+  exploreExtra.push(...cylinderArgs);
+  if (isCaps && rawBands >= 2) {
+    exploreExtra.push('--avoid-windows');
+  }
+
+  const exploreSuffix = exploreExtra.length > 0 ? ` ${exploreExtra.join(' ')}` : '';
+  const profileSuffix = cylinderArgs.length > 0 ? ` ${cylinderArgs.join(' ')}` : '';
+
+  return [
+    {
+      id: 'explore',
+      label: 'Autonomous Expedition + Beacon',
+      command: `node tools/mcp-explorer/src/cli.ts explore --url ${endpoint} --ring ${slug} --agent explorer --steps 6 --leave-beacon${exploreSuffix}`,
+    },
+    {
+      id: 'habitat-profile',
+      label: 'Habitat Astrophysics Profile',
+      command: `node tools/mcp-explorer/src/cli.ts habitat-profile --url ${endpoint} --ring ${slug}${profileSuffix}`,
+    },
+    {
+      id: 'compare-generators',
+      label: 'Pluggable World-Generator Comparison',
+      command: `node tools/mcp-explorer/src/cli.ts compare-generators --url ${endpoint}`,
+    },
+  ];
+}
 
 export const SAFE_AGENT_GUARDRAILS: readonly {
   readonly label: string;
