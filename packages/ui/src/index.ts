@@ -130,6 +130,28 @@ export {
   type UiJournalSummary,
 } from './panels/field-journal/types.ts';
 export {
+  type InventoryPanelHandle,
+  mountInventoryPanel,
+} from './panels/inventory/panel.ts';
+export {
+  formatLoadBadge,
+  formatWeightKg,
+  INVENTORY_ACTION_EVENT,
+  INVENTORY_FLAG,
+  INVENTORY_HUD_EVENT,
+  INVENTORY_READY_EVENT,
+  type InventoryActionDetail,
+  type InventoryActionKind,
+  type InventoryHudDetail,
+  type InventoryItemKind,
+  type InventoryRecipeInput,
+  type InventoryRecipeStatus,
+  type InventorySlot,
+  normalizeInventoryHudDetail,
+  UI_INVENTORY_KIND_LABELS,
+  UI_INVENTORY_KINDS,
+} from './panels/inventory/types.ts';
+export {
   MAX_PRESENCE_MARKERS,
   SKY_ARCH_BEACONS_ACTION_EVENT,
   SKY_ARCH_BEACONS_EVENT,
