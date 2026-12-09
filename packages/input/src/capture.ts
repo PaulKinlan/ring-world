@@ -196,6 +196,13 @@ export function startInput(
   const nav = win.navigator;
   const getGamepads =
     pad?.getGamepads ?? (() => (nav.getGamepads ? nav.getGamepads() : ([] as Gamepad[])));
+  const readGamepads = (): ArrayLike<Gamepad | null> => {
+    try {
+      return getGamepads() ?? [];
+    } catch {
+      return [];
+    }
+  };
   /** Left stick after shaping, added to the keyboard axes. */
   let padMoveX = 0;
   let padMoveY = 0;
@@ -312,7 +319,12 @@ export function startInput(
   }
 
   function exitLock(): void {
-    if (typeof doc.exitPointerLock === 'function') doc.exitPointerLock();
+    if (typeof doc.exitPointerLock !== 'function') return;
+    try {
+      void Promise.resolve(doc.exitPointerLock()).catch(() => {});
+    } catch {
+      // Restricted frames or already-unlocked documents may throw synchronously.
+    }
   }
 
   function clearDrag(releaseCaptureId?: number): void {
@@ -509,7 +521,7 @@ export function startInput(
 
   function pollGamepads(timeMs = performance.now()): void {
     if (!pad || stopped) return;
-    const pads = getGamepads();
+    const pads = readGamepads();
     let mask = 0;
     let lx = 0;
     let ly = 0;
@@ -522,17 +534,21 @@ export function startInput(
       if (!p?.connected || p.mapping !== 'standard') continue;
       any = true;
       const b = p.buttons;
-      for (let j = 0; j < b.length && j < 32; j++) if (b[j]?.pressed) mask |= 1 << j;
+      if (b) {
+        for (let j = 0; j < b.length && j < 32; j++) if (b[j]?.pressed) mask |= 1 << j;
+      }
       // Several pads add up, so a second pad or a handheld's built-in one both work.
       const a = p.axes;
-      const a0 = a[0];
-      const a1 = a[1];
-      const a2 = a[2];
-      const a3 = a[3];
-      if (a0 !== undefined && Number.isFinite(a0)) lx += a0;
-      if (a1 !== undefined && Number.isFinite(a1)) ly += a1;
-      if (a2 !== undefined && Number.isFinite(a2)) rx += a2;
-      if (a3 !== undefined && Number.isFinite(a3)) ry += a3;
+      if (a) {
+        const a0 = a[0];
+        const a1 = a[1];
+        const a2 = a[2];
+        const a3 = a[3];
+        if (a0 !== undefined && Number.isFinite(a0)) lx += a0;
+        if (a1 !== undefined && Number.isFinite(a1)) ly += a1;
+        if (a2 !== undefined && Number.isFinite(a2)) rx += a2;
+        if (a3 !== undefined && Number.isFinite(a3)) ry += a3;
+      }
     }
     const validTime = Number.isFinite(timeMs);
     const dt =
@@ -576,7 +592,7 @@ export function startInput(
   let rafId = 0;
   const autoPoll = pad !== null && (pad.autoPoll ?? true);
   const anyPad = (): boolean => {
-    const pads = getGamepads();
+    const pads = readGamepads();
     for (let i = 0; i < pads.length; i++) if (pads[i]?.connected) return true;
     return false;
   };
