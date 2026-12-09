@@ -9,10 +9,14 @@ import {
   MODEL_MATERIAL_UNIFORM_FLOATS,
   MODEL_SLOT_FINISH,
   modelMaterialBindGroupLayoutDescriptor,
+  modelMaterialRolesWord,
   modelMaterialWgsl,
   modelProvinceLook,
+  resetModelMaterialNameReports,
+  resolveModelMaterialName,
   weatherAmount,
   weatherStages,
+  writeModelMaterialRoles,
   writeModelMaterialUniforms,
 } from './index.ts';
 
@@ -158,5 +162,59 @@ describe('modelSurface WGSL', () => {
     expect(src).toContain('@group(2) @binding(1) var<uniform> modelMaterial');
     expect(src).toContain('fn modelSurface(');
     expect(src).not.toMatch(/texture|sampler/);
+  });
+});
+
+describe('per-model material names', () => {
+  it('maps the eight base names in order to the zero (identity) word', () => {
+    expect(modelMaterialRolesWord([...MODEL_MATERIAL_SLOTS])).toBe(0);
+    expect(modelMaterialRolesWord([])).toBe(0);
+  });
+
+  it('resolves base names, aliases and words inside names', () => {
+    expect(resolveModelMaterialName('stone')).toEqual({ role: 'stone', roleIndex: 5, known: true });
+    expect(resolveModelMaterialName('Hull').role).toBe('primary');
+    expect(resolveModelMaterialName('thruster').role).toBe('metal');
+    expect(resolveModelMaterialName('underside').role).toBe('secondary');
+    expect(resolveModelMaterialName('canopy-glass').role).toBe('glass');
+    expect(resolveModelMaterialName('rusty_iron_frame').role).toBe('metal');
+  });
+
+  it('falls back to primary for an unknown name and reports it once', () => {
+    resetModelMaterialNameReports();
+    const r = resolveModelMaterialName('zorblax');
+    expect(r).toEqual({ role: 'primary', roleIndex: 0, known: false });
+  });
+
+  it('puts a model whose id 0 is "stone" on the stone role', () => {
+    const word = modelMaterialRolesWord(['stone', 'hull']);
+    const roleOf = (id: number) => ((word >>> (id * 4)) & 0xf) ^ id;
+    expect(roleOf(0)).toBe(5);
+    expect(roleOf(1)).toBe(0);
+    expect(roleOf(2)).toBe(2); // unlisted ids keep their own role
+  });
+
+  it('maps the personal ship names', () => {
+    const word = modelMaterialRolesWord(['hull', 'trim', 'glass', 'thruster', 'underside']);
+    const roles = [0, 1, 2, 3, 4].map((id) => ((word >>> (id * 4)) & 0xf) ^ id);
+    expect(roles).toEqual([0, 4, 7, 3, 1]);
+  });
+
+  it('writes one word per manifest model', () => {
+    const out = new Uint32Array(3).fill(99);
+    writeModelMaterialRoles(
+      out,
+      [{ materials: [...MODEL_MATERIAL_SLOTS] }, { materials: ['glass'] }],
+      1,
+    );
+    expect(out[0]).toBe(99);
+    expect(out[1]).toBe(0);
+    expect(out[2]).toBe(7);
+  });
+
+  it('declares the roles field and mapping helper in WGSL', () => {
+    const src = modelMaterialWgsl(0);
+    expect(src).toContain('roles: u32');
+    expect(src).toContain('fn modelMaterialRole(');
   });
 });
