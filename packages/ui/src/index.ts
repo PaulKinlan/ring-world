@@ -57,6 +57,26 @@ export {
   type UiEchoTimbre,
 } from './panels/echo-stones/types.ts';
 export {
+  FIELD_JOURNAL_ACTION_EVENT,
+  FIELD_JOURNAL_EVENT,
+  FIELD_JOURNAL_READY_EVENT,
+  type FieldJournalActionDetail,
+  type FieldJournalPanelDetail,
+  type FieldJournalStatus,
+  formatJournalDistance,
+  UI_JOURNAL_GLYPH_LABELS,
+  UI_JOURNAL_GLYPHS,
+  UI_JOURNAL_KIND_LABELS,
+  UI_JOURNAL_LOG_KINDS,
+  UI_JOURNAL_TAG_LABELS,
+  UI_JOURNAL_TAGS,
+  type UiJournalBuilderGlyph,
+  type UiJournalEntry,
+  type UiJournalEntryKind,
+  type UiJournalFieldTag,
+  type UiJournalSummary,
+} from './panels/field-journal/types.ts';
+export {
   MAX_PRESENCE_MARKERS,
   SKY_ARCH_BEACONS_ACTION_EVENT,
   SKY_ARCH_BEACONS_EVENT,
