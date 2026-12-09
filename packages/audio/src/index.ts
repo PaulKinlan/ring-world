@@ -70,6 +70,44 @@ export {
 } from './chimes/start.ts';
 export { ChimeVoice } from './chimes/voice.ts';
 export {
+  type CreateEchoStonePlayerOptions,
+  createEchoStonePlayer,
+  type EchoStonePlayer,
+  type EchoStoneTriggerRequest,
+} from './echo-stones/player.ts';
+export {
+  DEFAULT_ECHO_STONE_PARAMS,
+  ECHO_AUDIBLE_RANGE_M,
+  ECHO_CADENCES,
+  ECHO_DUCK_ATTACK_S,
+  ECHO_DUCK_GAIN,
+  ECHO_DUCK_RELEASE_S,
+  ECHO_HUM_MAX_LINEAR,
+  ECHO_PATINA_AGED_HZ,
+  ECHO_PATINA_BRIGHT_HZ,
+  ECHO_PLAYBACK_DURATION_S,
+  ECHO_PROXIMITY_HUM_RANGE_M,
+  ECHO_STONES_FLAG,
+  ECHO_STOP_FADE_S,
+  ECHO_TIMBRES,
+  type EchoCadence,
+  type EchoStonePlaybackParams,
+  type EchoStoneRenderFrame,
+  type EchoTimbre,
+  echoDistanceAttenuation,
+  emptyEchoStoneParams,
+  emptyEchoStoneRenderFrame,
+  isEchoCadence,
+  isEchoTimbre,
+  mergeEchoStoneParams,
+  patinaCutoffHz,
+  resolveEchoCadenceId,
+  resolveEchoTimbreId,
+  sanitizeEchoSeed,
+  sanitizeEchoStoneParams,
+} from './echo-stones/types.ts';
+export { EchoStoneVoice } from './echo-stones/voice.ts';
+export {
   createSoundscapeCueTracker,
   cueDirectionFromPan,
   evaluateSoundscapeCues,

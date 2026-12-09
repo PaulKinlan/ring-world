@@ -1,0 +1,827 @@
+// Deterministic TDD unit, DSP invariant, spectral patina, CPU budget, and player lifecycle tests
+// for Procedural Resonance Echo-Stones (`docs/tasks/audio-echo-stones.md`, Refs #193).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  createEchoStonePlayer,
+  ECHO_AUDIBLE_RANGE_M,
+  ECHO_CADENCES,
+  ECHO_DUCK_ATTACK_S,
+  ECHO_DUCK_GAIN,
+  ECHO_DUCK_RELEASE_S,
+  ECHO_PATINA_AGED_HZ,
+  ECHO_PATINA_BRIGHT_HZ,
+  ECHO_PLAYBACK_DURATION_S,
+  ECHO_PROXIMITY_HUM_RANGE_M,
+  ECHO_STONES_FLAG,
+  ECHO_STOP_FADE_S,
+  ECHO_TIMBRES,
+  type EchoCadence,
+  type EchoStonePlaybackParams,
+  EchoStoneVoice,
+  type EchoTimbre,
+  echoDistanceAttenuation,
+  emptyEchoStoneParams,
+  emptyEchoStoneRenderFrame,
+  isEchoCadence,
+  isEchoTimbre,
+  patinaCutoffHz,
+  resolveEchoCadenceId,
+  resolveEchoTimbreId,
+  sanitizeEchoStoneParams,
+} from '../index.ts';
+
+const SR = 48_000;
+const BLOCK = 128;
+const DENORMAL_FLOOR = 1e-20;
+
+function renderBlocks(
+  voice: EchoStoneVoice,
+  params: Readonly<Partial<EchoStonePlaybackParams>>,
+  blocks: number,
+): { left: Float32Array; right: Float32Array; lastFrame: ReturnType<EchoStoneVoice['render']> } {
+  const left = new Float32Array(blocks * BLOCK);
+  const right = new Float32Array(blocks * BLOCK);
+  const blockL = new Float32Array(BLOCK);
+  const blockR = new Float32Array(BLOCK);
+  const frame = emptyEchoStoneRenderFrame();
+  for (let b = 0; b < blocks; b++) {
+    voice.render(blockL, blockR, BLOCK, params, frame);
+    left.set(blockL, b * BLOCK);
+    right.set(blockR, b * BLOCK);
+  }
+  return { left, right, lastFrame: frame };
+}
+
+/** High-frequency spectral ratio via 2nd-order difference energy (emphasizes > 1.8 kHz brilliance). */
+function highFreqRatio(samples: Float32Array): number {
+  let total = 0;
+  let hf = 0;
+  for (let i = 2; i < samples.length; i++) {
+    const x0 = samples[i] ?? 0;
+    const x1 = samples[i - 1] ?? 0;
+    const x2 = samples[i - 2] ?? 0;
+    total += x0 * x0;
+    const d2 = x0 - 2 * x1 + x2;
+    hf += d2 * d2;
+  }
+  return total > 1e-12 ? hf / total : 0;
+}
+
+describe('audio/echo-stones — catalog, validators, patina cutoff, and distance attenuation (#193)', () => {
+  it('exposes the closed catalog constants and prototype-safe validators', () => {
+    expect(ECHO_STONES_FLAG).toBe('echo-stones');
+    expect(ECHO_TIMBRES).toEqual(['crystal', 'brass', 'basalt', 'reed']);
+    expect(ECHO_CADENCES).toEqual([
+      'beacon',
+      'welcome',
+      'warning',
+      'wonder',
+      'farewell',
+      'mystery',
+    ]);
+    expect(ECHO_AUDIBLE_RANGE_M).toBe(64);
+    expect(ECHO_PROXIMITY_HUM_RANGE_M).toBe(48);
+    expect(ECHO_PLAYBACK_DURATION_S).toBe(3.8);
+    expect(ECHO_DUCK_GAIN).toBe(0.42);
+    expect(ECHO_DUCK_ATTACK_S).toBe(0.25);
+    expect(ECHO_DUCK_RELEASE_S).toBe(0.6);
+
+    for (const timbre of ECHO_TIMBRES) {
+      expect(isEchoTimbre(timbre)).toBe(true);
+      expect(resolveEchoTimbreId(timbre)).toBeGreaterThanOrEqual(0);
+    }
+    for (const cadence of ECHO_CADENCES) {
+      expect(isEchoCadence(cadence)).toBe(true);
+      expect(resolveEchoCadenceId(cadence)).toBeGreaterThanOrEqual(0);
+    }
+
+    // Prototype-pollution & arbitrary string safety.
+    for (const bad of ['__proto__', 'constructor', 'toString', 'valueOf', '', 'flute', null, 42]) {
+      expect(isEchoTimbre(bad)).toBe(false);
+      expect(isEchoCadence(bad)).toBe(false);
+      expect(resolveEchoTimbreId(bad)).toBe(0);
+      expect(resolveEchoCadenceId(bad)).toBe(0);
+    }
+  });
+
+  it('darkens patina cutoff smoothly from 6000 Hz to 1800 Hz and attenuates distance cleanly to 0', () => {
+    expect(patinaCutoffHz(0)).toBeCloseTo(ECHO_PATINA_BRIGHT_HZ, 4);
+    expect(patinaCutoffHz(1)).toBeCloseTo(ECHO_PATINA_AGED_HZ, 4);
+    expect(patinaCutoffHz(0.5)).toBeLessThan(patinaCutoffHz(0));
+    expect(patinaCutoffHz(0.5)).toBeGreaterThan(patinaCutoffHz(1));
+    expect(patinaCutoffHz(Number.NaN)).toBeCloseTo(ECHO_PATINA_BRIGHT_HZ, 4);
+    expect(patinaCutoffHz(-5)).toBeCloseTo(ECHO_PATINA_BRIGHT_HZ, 4);
+    expect(patinaCutoffHz(5)).toBeCloseTo(ECHO_PATINA_AGED_HZ, 4);
+
+    expect(echoDistanceAttenuation(0, ECHO_AUDIBLE_RANGE_M)).toBe(1);
+    expect(echoDistanceAttenuation(16, ECHO_AUDIBLE_RANGE_M)).toBeGreaterThan(
+      echoDistanceAttenuation(40, ECHO_AUDIBLE_RANGE_M),
+    );
+    expect(echoDistanceAttenuation(ECHO_AUDIBLE_RANGE_M, ECHO_AUDIBLE_RANGE_M)).toBe(0);
+    expect(echoDistanceAttenuation(ECHO_AUDIBLE_RANGE_M + 10, ECHO_AUDIBLE_RANGE_M)).toBe(0);
+    expect(echoDistanceAttenuation(Number.NaN, ECHO_AUDIBLE_RANGE_M)).toBe(0);
+    expect(echoDistanceAttenuation(Number.POSITIVE_INFINITY, ECHO_AUDIBLE_RANGE_M)).toBe(0);
+  });
+
+  it('sanitizes non-finite playback parameters into safe bounded defaults', () => {
+    const out = sanitizeEchoStoneParams(
+      {
+        active: true,
+        timbre: 'constructor' as EchoTimbre,
+        cadence: '__proto__' as EchoCadence,
+        seed: Number.NaN,
+        patina: Number.POSITIVE_INFINITY,
+        distanceM: Number.NaN,
+        pan: -99,
+        airDensity: Number.NEGATIVE_INFINITY,
+        mono: true,
+        gain: 10,
+      },
+      emptyEchoStoneParams(),
+    );
+    expect(out.active).toBe(true);
+    expect(out.timbre).toBe('crystal');
+    expect(out.cadence).toBe('beacon');
+    expect(out.seed).toBeGreaterThanOrEqual(1);
+    expect(out.patina).toBe(0);
+    expect(out.distanceM).toBe(ECHO_AUDIBLE_RANGE_M);
+    expect(out.pan).toBe(-1);
+    expect(out.airDensity).toBe(1);
+    expect(out.mono).toBe(true);
+    expect(out.gain).toBe(1);
+  });
+});
+
+describe('audio/echo-stones — EchoStoneVoice DSP invariants (#193)', () => {
+  it('renders finite bounded [-1, 1] deterministic output across all 4 timbres x 6 cadences', () => {
+    const signatures = new Set<string>();
+    const params: EchoStonePlaybackParams = {
+      active: false,
+      timbre: 'crystal',
+      cadence: 'beacon',
+      seed: 1337,
+      patina: 0.2,
+      distanceM: 4,
+      pan: 0.15,
+      airDensity: 1,
+      mono: false,
+      gain: 1,
+    };
+
+    for (const timbre of ECHO_TIMBRES) {
+      for (const cadence of ECHO_CADENCES) {
+        const a = new EchoStoneVoice(SR);
+        const b = new EchoStoneVoice(SR);
+        a.trigger(timbre, cadence, 1337, 0.2);
+        b.trigger(timbre, cadence, 1337, 0.2);
+
+        const outA = renderBlocks(a, { ...params, timbre, cadence }, 120);
+        const outB = renderBlocks(b, { ...params, timbre, cadence }, 120);
+
+        let peak = 0;
+        let energy = 0;
+        let nonFinite = 0;
+        let outOfRange = 0;
+        let denormals = 0;
+        let mismatches = 0;
+        for (let i = 0; i < outA.left.length; i++) {
+          const lv = outA.left[i] ?? 0;
+          const rv = outA.right[i] ?? 0;
+          if (!Number.isFinite(lv) || !Number.isFinite(rv)) nonFinite++;
+          if (Math.abs(lv) > 1 || Math.abs(rv) > 1) outOfRange++;
+          if (
+            (lv !== 0 && Math.abs(lv) < DENORMAL_FLOOR) ||
+            (rv !== 0 && Math.abs(rv) < DENORMAL_FLOOR)
+          ) {
+            denormals++;
+          }
+          if (lv !== outB.left[i] || rv !== outB.right[i]) mismatches++;
+          peak = Math.max(peak, Math.abs(lv), Math.abs(rv));
+          energy += lv * lv + rv * rv;
+        }
+        expect(nonFinite).toBe(0);
+        expect(outOfRange).toBe(0);
+        expect(denormals).toBe(0);
+        expect(mismatches).toBe(0);
+        expect(peak).toBeGreaterThan(0.02);
+        expect(peak).toBeLessThanOrEqual(1);
+        signatures.add(`${Math.round(energy * 1000)}:${Math.round(peak * 10000)}`);
+      }
+    }
+    expect(signatures.size).toBeGreaterThanOrEqual(12);
+  });
+
+  it('produces zero NaN/Infinity/denormals under adversarial non-finite inputs and sample rates', () => {
+    const voice = new EchoStoneVoice(Number.NaN);
+    expect(voice.sampleRate).toBe(48_000);
+    voice.trigger(
+      '__proto__' as EchoTimbre,
+      'toString' as EchoCadence,
+      Number.POSITIVE_INFINITY,
+      Number.NaN,
+    );
+
+    const left = new Float32Array(BLOCK);
+    const right = new Float32Array(BLOCK);
+    const frame = emptyEchoStoneRenderFrame();
+    for (let i = 0; i < 12; i++) {
+      voice.render(
+        left,
+        right,
+        BLOCK,
+        {
+          active: true,
+          timbre: 'constructor' as EchoTimbre,
+          cadence: 'valueOf' as EchoCadence,
+          seed: Number.NaN,
+          patina: Number.NEGATIVE_INFINITY,
+          distanceM: i % 2 === 0 ? Number.NaN : 2,
+          pan: Number.POSITIVE_INFINITY,
+          airDensity: i % 3 === 0 ? Number.NaN : 1,
+          mono: false,
+          gain: Number.POSITIVE_INFINITY,
+        },
+        frame,
+      );
+      for (let s = 0; s < BLOCK; s++) {
+        const l = left[s] ?? 0;
+        const r = right[s] ?? 0;
+        expect(Number.isFinite(l) && Number.isFinite(r)).toBe(true);
+        expect(Math.abs(l)).toBeLessThanOrEqual(1);
+        expect(Math.abs(r)).toBeLessThanOrEqual(1);
+        if (l !== 0) expect(Math.abs(l)).toBeGreaterThanOrEqual(DENORMAL_FLOOR);
+        if (r !== 0) expect(Math.abs(r)).toBeGreaterThanOrEqual(DENORMAL_FLOOR);
+      }
+      expect(Number.isFinite(frame.duckGain)).toBe(true);
+      expect(Number.isFinite(frame.humLevel)).toBe(true);
+      expect(Number.isFinite(frame.activeProgress)).toBe(true);
+    }
+  });
+
+  it('generates <= -30 dBFS proximity hum over 0..48 m and exact 0 on vacuum or beyond audible range', () => {
+    const maxHumLinear = 10 ** (-30 / 20); // 0.0316227766...
+
+    // Close proximity hum (not triggered): audible but strictly <= -30 dBFS.
+    const humVoice = new EchoStoneVoice(SR);
+    const near = renderBlocks(
+      humVoice,
+      {
+        active: true,
+        timbre: 'crystal',
+        cadence: 'beacon',
+        seed: 7,
+        patina: 0,
+        distanceM: 0,
+        pan: 0,
+        airDensity: 1,
+        mono: false,
+        gain: 1,
+      },
+      200,
+    );
+    let nearPeak = 0;
+    for (let i = 0; i < near.left.length; i++) {
+      nearPeak = Math.max(nearPeak, Math.abs(near.left[i] ?? 0), Math.abs(near.right[i] ?? 0));
+    }
+    expect(nearPeak).toBeGreaterThan(0.002);
+    expect(nearPeak).toBeLessThanOrEqual(maxHumLinear);
+    expect(near.lastFrame.humLevel).toBeGreaterThan(0);
+    expect(near.lastFrame.humLevel).toBeLessThanOrEqual(maxHumLinear);
+    expect(near.lastFrame.duckGain).toBe(1);
+
+    // Mid-distance hum is quieter than 0 m; at >= 48 m hum is exact 0.
+    const midVoice = new EchoStoneVoice(SR);
+    const mid = renderBlocks(
+      midVoice,
+      { active: true, distanceM: 24, airDensity: 1, gain: 1 },
+      200,
+    );
+    let midPeak = 0;
+    for (let i = 0; i < mid.left.length; i++) {
+      midPeak = Math.max(midPeak, Math.abs(mid.left[i] ?? 0));
+    }
+    expect(midPeak).toBeGreaterThan(0);
+    expect(midPeak).toBeLessThan(nearPeak);
+
+    const farHumVoice = new EchoStoneVoice(SR);
+    const farHum = renderBlocks(
+      farHumVoice,
+      { active: true, distanceM: ECHO_PROXIMITY_HUM_RANGE_M, airDensity: 1, gain: 1 },
+      20,
+    );
+    for (let i = 0; i < farHum.left.length; i++) {
+      expect(Object.is(farHum.left[i], 0)).toBe(true);
+      expect(Object.is(farHum.right[i], 0)).toBe(true);
+    }
+
+    // Exact 0 amplitude on vacuum ring (airDensity = 0) even when triggered at distance 0.
+    const vacVoice = new EchoStoneVoice(SR);
+    vacVoice.trigger('brass', 'welcome', 99, 0.1);
+    const vac = renderBlocks(vacVoice, { active: true, distanceM: 0, airDensity: 0, gain: 1 }, 40);
+    for (let i = 0; i < vac.left.length; i++) {
+      expect(Object.is(vac.left[i], 0)).toBe(true);
+      expect(Object.is(vac.right[i], 0)).toBe(true);
+    }
+    expect(vac.lastFrame.duckGain).toBe(1);
+
+    // Exact 0 amplitude beyond ECHO_AUDIBLE_RANGE_M (64 m) even when triggered.
+    const outVoice = new EchoStoneVoice(SR);
+    outVoice.trigger('reed', 'wonder', 55, 0.1);
+    const out = renderBlocks(
+      outVoice,
+      { active: true, distanceM: ECHO_AUDIBLE_RANGE_M, airDensity: 1, gain: 1 },
+      40,
+    );
+    for (let i = 0; i < out.left.length; i++) {
+      expect(Object.is(out.left[i], 0)).toBe(true);
+      expect(Object.is(out.right[i], 0)).toBe(true);
+    }
+    expect(out.lastFrame.duckGain).toBe(1);
+  });
+
+  it('fades out click-free over 60 ms on stop() and returns to exact silence', () => {
+    const voice = new EchoStoneVoice(SR);
+    voice.trigger('crystal', 'beacon', 42, 0.1);
+    const params: Partial<EchoStonePlaybackParams> = {
+      active: false,
+      distanceM: 2,
+      pan: 0,
+      airDensity: 1,
+      mono: false,
+      gain: 1,
+    };
+
+    // Play 0.4 s into the first note so amplitude is strong.
+    const before = renderBlocks(voice, params, 150);
+    const prevSample = before.left[before.left.length - 1] ?? 0;
+    expect(voice.isPlaying).toBe(true);
+
+    voice.stop();
+    // 60 ms = 2880 samples = 22.5 blocks; render 30 blocks to include post-fade silence.
+    const fadeBlocks = Math.ceil((ECHO_STOP_FADE_S * SR) / BLOCK) + 8;
+    const after = renderBlocks(voice, params, fadeBlocks);
+
+    // No discontinuous click right at stop boundary.
+    const boundaryStep = Math.abs((after.left[0] ?? 0) - prevSample);
+    expect(boundaryStep).toBeLessThan(0.15);
+
+    // Tail after 60 ms fade must be exact 0 and idle.
+    expect(voice.isPlaying).toBe(false);
+    const tailStart = Math.ceil(ECHO_STOP_FADE_S * SR) + BLOCK;
+    for (let i = tailStart; i < after.left.length; i++) {
+      expect(Object.is(after.left[i], 0)).toBe(true);
+      expect(Object.is(after.right[i], 0)).toBe(true);
+    }
+
+    // Calling stop() again is idempotent.
+    voice.stop();
+    expect(voice.isPlaying).toBe(false);
+  });
+
+  it('pans constant-power stereo cleanly and collapses bit-identically in mono mode', () => {
+    const base: Partial<EchoStonePlaybackParams> = {
+      active: false,
+      distanceM: 3,
+      airDensity: 1,
+      gain: 1,
+    };
+
+    const vRight = new EchoStoneVoice(SR);
+    vRight.trigger('brass', 'welcome', 77, 0.1);
+    const rightOut = renderBlocks(vRight, { ...base, pan: 1, mono: false }, 80);
+    let engL = 0;
+    let engR = 0;
+    for (let i = 0; i < rightOut.left.length; i++) {
+      engL += (rightOut.left[i] ?? 0) ** 2;
+      engR += (rightOut.right[i] ?? 0) ** 2;
+    }
+    expect(engR).toBeGreaterThan(0.1);
+    expect(engL).toBe(0);
+    expect(rightOut.lastFrame.direction).toBe('right');
+
+    const vLeft = new EchoStoneVoice(SR);
+    vLeft.trigger('brass', 'welcome', 77, 0.1);
+    const leftOut = renderBlocks(vLeft, { ...base, pan: -1, mono: false }, 80);
+    let engLL = 0;
+    let engLR = 0;
+    for (let i = 0; i < leftOut.left.length; i++) {
+      engLL += (leftOut.left[i] ?? 0) ** 2;
+      engLR += (leftOut.right[i] ?? 0) ** 2;
+    }
+    expect(engLL).toBeGreaterThan(0.1);
+    expect(engLR).toBe(0);
+    expect(leftOut.lastFrame.direction).toBe('left');
+
+    // Mono collapse: bit-identical L === R while keeping directional caption metadata.
+    const vMono = new EchoStoneVoice(SR);
+    vMono.trigger('brass', 'welcome', 77, 0.1);
+    const monoOut = renderBlocks(vMono, { ...base, pan: 1, mono: true }, 80);
+    for (let i = 0; i < monoOut.left.length; i++) {
+      expect(monoOut.left[i]).toBe(monoOut.right[i]);
+    }
+    expect(monoOut.lastFrame.direction).toBe('right');
+  });
+
+  it('ramps duckGain smoothly 1.0 -> 0.42 during playback and releases smoothly back to 1.0', () => {
+    const voice = new EchoStoneVoice(SR);
+    const params: Partial<EchoStonePlaybackParams> = {
+      active: true,
+      distanceM: 5,
+      pan: 0,
+      airDensity: 1,
+      mono: false,
+      gain: 1,
+    };
+
+    const idle = renderBlocks(voice, params, 10);
+    expect(idle.lastFrame.duckGain).toBe(1);
+
+    voice.trigger('reed', 'mystery', 123, 0.25);
+
+    // Halfway through attack (~0.125 s = 47 blocks): smoothly between 1.0 and 0.42.
+    const midAttack = renderBlocks(voice, params, 47);
+    expect(midAttack.lastFrame.duckGain).toBeLessThan(0.95);
+    expect(midAttack.lastFrame.duckGain).toBeGreaterThan(ECHO_DUCK_GAIN + 0.05);
+
+    // Past 0.25 s attack (~0.35 s more): settled at ECHO_DUCK_GAIN (0.42).
+    const held = renderBlocks(voice, params, 130);
+    expect(held.lastFrame.duckGain).toBeCloseTo(ECHO_DUCK_GAIN, 4);
+    expect(held.lastFrame.activeProgress).toBeGreaterThan(0.05);
+    expect(held.lastFrame.activeProgress).toBeLessThan(0.95);
+
+    // Finish full 3.8 s cadence (~3.5 s remaining = ~1320 blocks).
+    const ended = renderBlocks(voice, params, 1320);
+    expect(voice.isPlaying).toBe(false);
+    expect(ended.lastFrame.activeProgress).toBe(0);
+
+    // Release over ECHO_DUCK_RELEASE_S (0.60 s = 225 blocks): smoothly returns to 1.0.
+    const released = renderBlocks(voice, params, 240);
+    expect(released.lastFrame.duckGain).toBeCloseTo(1, 4);
+
+    // Walking past ECHO_AUDIBLE_RANGE_M mid-playback also releases duckGain back to 1.0.
+    voice.trigger('crystal', 'wonder', 456, 0.1);
+    const ducked = renderBlocks(voice, params, 120);
+    expect(ducked.lastFrame.duckGain).toBeCloseTo(ECHO_DUCK_GAIN, 4);
+    const walkedAway = renderBlocks(voice, { ...params, distanceM: ECHO_AUDIBLE_RANGE_M + 5 }, 240);
+    expect(walkedAway.lastFrame.duckGain).toBeCloseTo(1, 4);
+  });
+
+  it('darkens high-frequency spectral content monotonically as patina increases 0 -> 1 across all timbres', () => {
+    const params: Partial<EchoStonePlaybackParams> = {
+      active: false,
+      distanceM: 2,
+      pan: 0,
+      airDensity: 1,
+      mono: true,
+      gain: 1,
+    };
+
+    for (const timbre of ECHO_TIMBRES) {
+      const fresh = new EchoStoneVoice(SR);
+      fresh.trigger(timbre, 'beacon', 5150, 0);
+      const freshOut = renderBlocks(fresh, params, 300);
+
+      const mid = new EchoStoneVoice(SR);
+      mid.trigger(timbre, 'beacon', 5150, 0.5);
+      const midOut = renderBlocks(mid, params, 300);
+
+      const aged = new EchoStoneVoice(SR);
+      aged.trigger(timbre, 'beacon', 5150, 1);
+      const agedOut = renderBlocks(aged, params, 300);
+
+      const hfFresh = highFreqRatio(freshOut.left);
+      const hfMid = highFreqRatio(midOut.left);
+      const hfAged = highFreqRatio(agedOut.left);
+
+      expect(hfFresh).toBeGreaterThan(hfMid);
+      expect(hfMid).toBeGreaterThan(hfAged);
+    }
+  });
+
+  it('logs 100-block (128 frames @ 48 kHz) render telemetry cleanly without fixed wall-clock asserts', () => {
+    const voice = new EchoStoneVoice(SR);
+    const left = new Float32Array(BLOCK);
+    const right = new Float32Array(BLOCK);
+    const frame = emptyEchoStoneRenderFrame();
+    const params: EchoStonePlaybackParams = {
+      active: true,
+      timbre: 'crystal',
+      cadence: 'wonder',
+      seed: 42_424,
+      patina: 0.35,
+      distanceM: 6,
+      pan: 0.3,
+      airDensity: 1,
+      mono: false,
+      gain: 1,
+    };
+
+    // Warm up JIT.
+    voice.trigger('crystal', 'wonder', 42_424, 0.35);
+    for (let i = 0; i < 64; i++) {
+      voice.render(left, right, BLOCK, params, frame);
+    }
+
+    voice.trigger('crystal', 'wonder', 42_424, 0.35);
+    const samplesMs: number[] = [];
+    for (let i = 0; i < 100; i++) {
+      const t0 = performance.now();
+      voice.render(left, right, BLOCK, params, frame);
+      samplesMs.push(performance.now() - t0);
+    }
+    samplesMs.sort((a, b) => a - b);
+    const medianMs = samplesMs[Math.floor(samplesMs.length / 2)] ?? 0;
+    console.info(
+      `[audio-echo-stones] EchoStoneVoice block(128) median=${(medianMs * 1000).toFixed(2)} us (budget 100 us)`,
+    );
+    // Telemetry-only timing check per #1036 / #114 rule (no single-run performance.now() cap).
+    expect(Number.isFinite(medianMs)).toBe(true);
+    expect(medianMs).toBeGreaterThanOrEqual(0);
+    expect(voice.frames).toBe(164 * BLOCK);
+  });
+});
+
+describe('audio/echo-stones — createEchoStonePlayer lazy lifecycle & ducking (#193)', () => {
+  let restoreWorklet: (() => void) | null = null;
+  afterEach(() => {
+    restoreWorklet?.();
+    restoreWorklet = null;
+  });
+
+  it('stays strictly lazy when idle and starts Web Audio only after play/preview user gesture', async () => {
+    const createContext = vi.fn(() => null);
+    let now = 0;
+    const player = createEchoStonePlayer(undefined, {
+      createContext,
+      nowMs: () => now,
+    });
+
+    // Zero AudioContext allocation while idle or updating spatial before gesture.
+    await player.ready;
+    expect(createContext).not.toHaveBeenCalled();
+    expect(player.isPlaying).toBe(false);
+    expect(player.getDuckGain()).toBe(1);
+
+    const fIdle = player.updateSpatial({ active: true, distanceM: 12, pan: -0.5, airDensity: 1 });
+    expect(createContext).not.toHaveBeenCalled();
+    expect(fIdle.direction).toBe('left');
+    expect(fIdle.humLevel).toBeGreaterThan(0);
+    expect(fIdle.duckGain).toBe(1);
+
+    // Triggering play() invokes lazy context creation and advances synchronized ducking.
+    player.play({
+      timbre: 'crystal',
+      cadence: 'beacon',
+      seed: 42,
+      patina: 0.2,
+      distanceM: 5,
+      pan: 0.6,
+      airDensity: 1,
+      gain: 1,
+    });
+    expect(createContext).toHaveBeenCalledTimes(1);
+    expect(player.isPlaying).toBe(true);
+
+    now += 300;
+    expect(player.getDuckGain()).toBeCloseTo(ECHO_DUCK_GAIN, 4);
+    expect(player.getFrame().direction).toBe('right');
+
+    // Stop releases duckGain back to 1.0 over ECHO_DUCK_RELEASE_S.
+    player.stop();
+    expect(player.isPlaying).toBe(false);
+    now += 700;
+    expect(player.getDuckGain()).toBeCloseTo(1, 4);
+
+    // Preview centers spatial params (distance 0, pan 0, airDensity 1).
+    player.preview('reed', 'welcome', 7, 0.4);
+    expect(player.isPlaying).toBe(true);
+    expect(player.getFrame().direction).toBe('center');
+
+    // Natural completion after ECHO_PLAYBACK_DURATION_S (3.8 s).
+    now += 4_000;
+    expect(player.isPlaying).toBe(false);
+
+    // Idempotent dispose.
+    player.dispose();
+    player.dispose();
+    expect(player.disposed).toBe(true);
+    expect(player.getDuckGain()).toBe(1);
+  });
+
+  it('wires AudioWorkletNode lazily, isolates connect/port errors, and tears down cleanly without closing caller ctx', async () => {
+    const created: {
+      options: AudioWorkletNodeOptions | undefined;
+      port: {
+        onmessage: ((ev: MessageEvent) => void) | null;
+        postMessage: ReturnType<typeof vi.fn>;
+        close: ReturnType<typeof vi.fn>;
+      };
+      onprocessorerror: ((ev: Event) => void) | null;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
+    const original = globalThis.AudioWorkletNode;
+    class FakeWorkletNode {
+      readonly options: AudioWorkletNodeOptions | undefined;
+      readonly port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror: ((ev: Event) => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor(_ctx: unknown, _name: string, options?: AudioWorkletNodeOptions) {
+        this.options = options;
+        created.push(this);
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FakeWorkletNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const addModule = vi.fn(() => Promise.resolve());
+    const close = vi.fn(() => Promise.resolve());
+    const resume = vi.fn(() => Promise.resolve());
+    const ctx = {
+      state: 'suspended',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: vi.fn(() => output),
+      audioWorklet: { addModule },
+      resume,
+      close,
+    } as unknown as BaseAudioContext;
+
+    const player = createEchoStonePlayer(ctx, { volume: 0.75 });
+    // Still lazy: nothing created before user gesture.
+    expect(addModule).not.toHaveBeenCalled();
+    expect(ctx.createGain).not.toHaveBeenCalled();
+
+    player.play('basalt', 'farewell', 99, 0.5);
+    await player.ready;
+
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(addModule).toHaveBeenCalledTimes(1);
+    expect(created).toHaveLength(1);
+    const node = created[0];
+    expect(node?.connect).toHaveBeenCalledWith(output);
+    expect(node?.options?.processorOptions).toMatchObject({
+      initialTrigger: {
+        timbre: 'basalt',
+        cadence: 'farewell',
+        seed: 99,
+        patina: 0.5,
+      },
+    });
+
+    // Subsequent play after worklet mount dispatches via port.postMessage.
+    player.play('crystal', 'beacon', 7, 0.1);
+    expect(node?.port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'trigger',
+        timbre: 'crystal',
+        cadence: 'beacon',
+        seed: 7,
+        patina: 0.1,
+      }),
+    );
+
+    player.setVolume(0.5);
+    expect(output.gain.setTargetAtTime).toHaveBeenCalledWith(0.5, 0, 0.05);
+
+    player.dispose();
+    player.dispose();
+    expect(node?.disconnect).toHaveBeenCalledTimes(1);
+    expect(node?.port.close).toHaveBeenCalledTimes(1);
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+    // Caller-owned AudioContext must NEVER be closed by player.dispose().
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('closes lazily self-created AudioContext on dispose() and falls back to AudioBufferSourceNode if worklet is disabled', () => {
+    const close = vi.fn(() => Promise.resolve());
+    const startedSources: {
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: vi.fn(() => output),
+      createBuffer: vi.fn((channels: number, length: number) => {
+        const chs = Array.from({ length: channels }, () => new Float32Array(length));
+        return {
+          getChannelData: (c: number) => chs[c] ?? new Float32Array(length),
+        };
+      }),
+      createBufferSource: vi.fn(() => {
+        const s = {
+          buffer: null as unknown,
+          onended: null as (() => void) | null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+        startedSources.push(s);
+        return s;
+      }),
+      close,
+    } as unknown as BaseAudioContext;
+
+    const player = createEchoStonePlayer(undefined, {
+      createContext: () => ctx,
+      disableWorklet: true,
+    });
+    player.preview('crystal', 'wonder', 17, 0.15);
+    expect(startedSources).toHaveLength(1);
+    expect(startedSources[0]?.start).toHaveBeenCalledTimes(1);
+
+    player.dispose();
+    expect(startedSources[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    player.dispose();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports right === null rendering, low/high sample rates, zero-allocation frame reuse, and worklet error teardown', async () => {
+    // Low (8 kHz) and high (96 kHz) sample rates + null right channel + internal frame reuse.
+    for (const sr of [8_000, 96_000]) {
+      const v = new EchoStoneVoice(sr);
+      v.trigger('crystal', 'wonder', 314, 0.3);
+      const left = new Float32Array(BLOCK);
+      const f1 = v.render(left, null, BLOCK, { distanceM: 3, airDensity: 1, gain: 1 });
+      const f2 = v.render(left, null, BLOCK, { distanceM: 3, airDensity: 1, gain: 1 });
+      expect(f1).toBe(f2);
+      for (let i = 0; i < BLOCK; i++) {
+        const s = left[i] ?? 0;
+        expect(Number.isFinite(s) && Math.abs(s) <= 1).toBe(true);
+      }
+      // Guard non-positive / non-finite n cleanly.
+      v.render(left, null, 0, { distanceM: 3 });
+      v.render(left, null, -10, { distanceM: 3 });
+      v.render(left, null, Number.NaN, { distanceM: 3 });
+    }
+
+    // Worklet connect() throw tears down processor with `{ type: 'stop' }` (zero worklet leak).
+    const created: {
+      port: { postMessage: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> };
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
+    const original = globalThis.AudioWorkletNode;
+    class ThrowingConnectNode {
+      readonly port = { onmessage: null, postMessage: vi.fn(), close: vi.fn() };
+      onprocessorerror = null;
+      connect = vi.fn(() => {
+        throw new Error('connect failed');
+      });
+      disconnect = vi.fn();
+      constructor() {
+        created.push(this);
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = ThrowingConnectNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const output = {
+      gain: { value: 1, setTargetAtTime: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const ctx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: vi.fn(() => output),
+      audioWorklet: { addModule: vi.fn(() => Promise.resolve()) },
+    } as unknown as BaseAudioContext;
+
+    const player = createEchoStonePlayer(ctx);
+    player.play('brass', 'beacon', 7, 0.2);
+    await player.ready;
+    expect(created).toHaveLength(1);
+    expect(created[0]?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });
+    expect(created[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+    player.dispose();
+  });
+});
