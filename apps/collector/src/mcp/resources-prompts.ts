@@ -1,0 +1,376 @@
+// Native MCP 2025-03-26 Resources (`resources/list`, `resources/templates/list`, `resources/read`)
+// and Prompts (`prompts/list`, `prompts/get`) for Arcward's Remote Headless MCP server.
+import type { Env } from '../env.ts';
+import { parseRingKey } from '../routes/world-validate.ts';
+import { buildWorldGeneratorCatalog } from './catalog.ts';
+import { buildHabitatProfile } from './profile.ts';
+import { createHeadlessMcpSession } from './world-session.ts';
+
+export interface McpResourceDescriptor {
+  readonly uri: string;
+  readonly name: string;
+  readonly description: string;
+  readonly mimeType: string;
+}
+
+export interface McpResourceTemplateDescriptor {
+  readonly uriTemplate: string;
+  readonly name: string;
+  readonly description: string;
+  readonly mimeType: string;
+}
+
+export interface McpResourceContent {
+  readonly uri: string;
+  readonly mimeType: string;
+  readonly text: string;
+}
+
+export interface McpPromptArgument {
+  readonly name: string;
+  readonly description: string;
+  readonly required?: boolean;
+}
+
+export interface McpPromptDescriptor {
+  readonly name: string;
+  readonly description: string;
+  readonly arguments?: readonly McpPromptArgument[];
+}
+
+export interface McpPromptMessage {
+  readonly role: 'user' | 'assistant';
+  readonly content: {
+    readonly type: 'text';
+    readonly text: string;
+  };
+}
+
+export interface McpPromptResult {
+  readonly description: string;
+  readonly messages: readonly McpPromptMessage[];
+}
+
+export type McpProtocolOutcome<T> =
+  | { readonly ok: true; readonly result: T }
+  | { readonly ok: false; readonly message: string };
+
+export const MCP_RESOURCES: readonly McpResourceDescriptor[] = [
+  {
+    uri: 'arcward://generators',
+    name: 'Arcward World Generators & Habitat Presets',
+    description:
+      "Live catalog of all registered @arcward/worldgen pluggable world generators and curated Ringworld / O'Neill cylinder presets.",
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'arcward://guide/navigation',
+    name: 'Arcward Navigation & Safety Guide',
+    description:
+      "Concise agent guide covering wrap-safe (ts0, s, u, h) ring coordinates, O'Neill Option B window-strip safety, avoidWindowStrips routing, and /w/ shared-world beacons.",
+    mimeType: 'text/markdown',
+  },
+];
+
+export const MCP_RESOURCE_TEMPLATES: readonly McpResourceTemplateDescriptor[] = [
+  {
+    uriTemplate: 'arcward://world/{ringKey}/profile',
+    name: "Ringworld / O'Neill Habitat Astrophysics Profile",
+    description:
+      'Live physical astrophysics profile for any canonical ring key or preset (radius, circumference, spin period, g(h) gravity curve, Coriolis, and Option B strip geometry).',
+    mimeType: 'application/json',
+  },
+];
+
+export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
+  {
+    name: 'explore-ringworld',
+    description:
+      'Structured expedition briefing guiding an AI agent to observe surroundings, scan terrain, route to a landmark, and optionally leave a shared-world cairn or beacon.',
+    arguments: [
+      {
+        name: 'ringKey',
+        description: 'Canonical ring key or preset (e.g. "amber-hollow").',
+        required: true,
+      },
+      {
+        name: 'goal',
+        description:
+          'Optional scouting focus (e.g. "overlook", "waterfall", "ruin", "shoreline", or a short expedition theme).',
+        required: false,
+      },
+    ],
+  },
+  {
+    name: 'survey-oneill-cylinder',
+    description:
+      "Mission prompt tailored to closed O'Neill cylinders (Option A continuous or Option B 3+3 banded windows) using get_habitat_profile and avoidWindowStrips: true.",
+    arguments: [
+      {
+        name: 'ringKey',
+        description:
+          'Cylinder preset or ring key (e.g. "island-three-banded", "island-three", "rama").',
+        required: true,
+      },
+      {
+        name: 'bands',
+        description:
+          'Optional strip count ("1" for Option A continuous, "6" for Option B 3 land + 3 glass window strips).',
+        required: false,
+      },
+    ],
+  },
+  {
+    name: 'compare-world-biomes',
+    description:
+      'Guided pluggable world-generator comparison prompt using list_world_generators and preview_world_generator.',
+    arguments: [
+      {
+        name: 'ends',
+        description:
+          'Optional geometry filter: "rim" (open Ringworld) or "caps" (O’Neill cylinder).',
+        required: false,
+      },
+    ],
+  },
+];
+
+const NAVIGATION_GUIDE_MD = `# Arcward Agent Navigation & Safety Guide
+
+## 1. Wrap-Safe Ring Coordinates \`(ts0, s, u, h)\`
+- **Circumferential coordinate:** \`ts0\` is the level-0 \`64 m\` tile index around the ring (\`0 .. C/64 - 1\`); \`s\` is the metre offset inside that tile (\`[0, 64)\`). Distance wraps seamlessly across \`s = 0 / C\`.
+- **Cross-ring / axial coordinate:** \`u\` is metres from the centerline (\`[-widthM/2, +widthM/2]\`). Respect the \`200 m\` rim-wall / end-cap safety margin.
+- **Elevation:** \`h\` is metres above sea datum (\`0 m\`). Use \`observe_surroundings\` and \`sample_local_grid\` (\`originHeightM + elevDeltaDm * 0.1\`, compact \`W/S/G/R/I/F/B\` surface codes) to inspect local terrain before moving.
+
+## 2. O'Neill Cylinder Option B Window-Strip Safety (\`ends: "caps"\`, \`bands >= 2\`)
+- Closed cylinders with even \`bands >= 2\` (e.g. \`island-three-banded\`, \`bands: 6\`) alternate **land valleys** (\`stripStatus: "land"\`) and **transparent glass solarium windows** (\`stripStatus: "window"\`) lit by 45° external solar mirrors.
+- Ground-mode agents (\`walk\`, \`flycycle\`) must stay on \`land\` strips — pass \`avoidWindowStrips: true\` to \`plan_route\` to detour waypoints safely off window strips onto adjacent land strips.
+- Use \`get_habitat_profile\` (or read \`arcward://world/{ringKey}/profile\`) to inspect exact centrifugal gravity \`g(h) = g_surface * max(0, 1 - h / R)\` and Coriolis acceleration before high-altitude flights toward the zero-G spin axis.
+
+## 3. Private \`/r/\` vs Shared \`/w/\` Worlds & Beacons
+- **Private \`/r/<ring>\`:** Read-only perception, routing, and SVG topo cards. Persistence (\`submit_shared_edit\`) is strictly forbidden (\`403\`).
+- **Shared \`/w/<ring>\`:** Pass \`worldMode: "shared"\` and \`worldPath: "/w/<ring>"\` to emit live 3D AI-agent presence and persist closed-vocabulary cairns (\`place_cairn\`), echo-stones (\`place_echo_stone\`), or Phase-3 builds (\`submit_shared_edit\`, e.g. \`partKind: "beacon-mount"\`, \`material: "alloy"\`).
+- Respect the \`35 m\` protected zone around \`spawn-origin\` and the \`128 ops/hr\` per-agent shared-edit quota.
+`;
+
+const WORLD_PROFILE_URI_RE = /^arcward:\/\/world\/([^/]+)\/profile$/;
+
+/** Reads a static or templated `arcward://` MCP resource URI. */
+export async function readMcpResource(
+  uri: string,
+  env: Env,
+): Promise<McpProtocolOutcome<{ readonly contents: readonly McpResourceContent[] }>> {
+  const trimmed = uri.trim();
+  if (!trimmed) {
+    return { ok: false, message: 'uri must be a non-empty string' };
+  }
+
+  if (trimmed === 'arcward://generators') {
+    const catalog = buildWorldGeneratorCatalog();
+    return {
+      ok: true,
+      result: {
+        contents: [
+          {
+            uri: 'arcward://generators',
+            mimeType: 'application/json',
+            text: JSON.stringify(catalog, null, 2),
+          },
+        ],
+      },
+    };
+  }
+
+  if (trimmed === 'arcward://guide/navigation') {
+    return {
+      ok: true,
+      result: {
+        contents: [
+          {
+            uri: 'arcward://guide/navigation',
+            mimeType: 'text/markdown',
+            text: NAVIGATION_GUIDE_MD,
+          },
+        ],
+      },
+    };
+  }
+
+  const m = WORLD_PROFILE_URI_RE.exec(trimmed);
+  if (m) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(m[1] ?? '');
+    } catch {
+      return { ok: false, message: `invalid URI encoding in "${trimmed}"` };
+    }
+    const ringKey = parseRingKey(decoded);
+    if (!ringKey) {
+      return { ok: false, message: `invalid ringKey "${decoded}" in resource URI` };
+    }
+    const session = await createHeadlessMcpSession({ ringKey, hydrateD1: false }, env);
+    if (!session) {
+      return { ok: false, message: `unable to resolve ringKey "${ringKey}"` };
+    }
+    const profile = buildHabitatProfile(session.runtime.spec, session.footPos);
+    return {
+      ok: true,
+      result: {
+        contents: [
+          {
+            uri: `arcward://world/${encodeURIComponent(ringKey)}/profile`,
+            mimeType: 'application/json',
+            text: JSON.stringify(
+              {
+                ringKey,
+                canonicalRingKey: session.canonicalRingKey,
+                profile,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      },
+    };
+  }
+
+  return { ok: false, message: `unknown resource URI: ${trimmed}` };
+}
+
+function sanitizeShortArg(raw: unknown, maxLen = 120): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[\r\n\t]/g, ' ').trim();
+  if (!cleaned) return null;
+  for (let i = 0; i < cleaned.length; i++) {
+    const code = cleaned.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  return cleaned.slice(0, maxLen);
+}
+
+/** Resolves one registered MCP prompt by `name` and validated `arguments`. */
+export function getMcpPrompt(
+  name: string,
+  rawArgs: Record<string, unknown> = {},
+): McpProtocolOutcome<McpPromptResult> {
+  if (name === 'explore-ringworld') {
+    const ringKey = parseRingKey(typeof rawArgs.ringKey === 'string' ? rawArgs.ringKey : '');
+    if (!ringKey) {
+      return {
+        ok: false,
+        message: 'explore-ringworld requires a valid ringKey argument',
+      };
+    }
+    const goal = sanitizeShortArg(rawArgs.goal) ?? 'overlook';
+    return {
+      ok: true,
+      result: {
+        description: `Autonomous Ringworld expedition mission for "${ringKey}" (goal: ${goal}).`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Run a structured autonomous exploration of Arcward Ringworld "${ringKey}" with scouting focus "${goal}":`,
+                `1. Call \`get_habitat_profile\` for \`ringKey: "${ringKey}"\` to review scale, gravity, and atmosphere.`,
+                `2. Call \`observe_surroundings\` and \`sample_local_grid\` to establish your starting position and terrain biomes.`,
+                `3. Call \`list_nearby_landmarks\` (or \`scout_for\`) to pick a compelling "${goal}" destination, then call \`plan_route\` to check slope and rim warnings.`,
+                `4. Execute chained \`move_to\` steps (passing each step's \`finalPos\` to the next) and capture a final \`render_topo_card\` (\`view: "horizon"\`).`,
+                `5. If operating on shared world \`/w/${ringKey}\` outside the 35 m spawn-origin protected zone, optionally place a closed-vocabulary \`place_cairn\` or alloy \`beacon-mount\` via \`submit_shared_edit\`.`,
+                '6. Summarize elevation gained, biomes traversed, landmarks reached, and notable vistas.',
+              ].join('\n'),
+            },
+          },
+        ],
+      },
+    };
+  }
+
+  if (name === 'survey-oneill-cylinder') {
+    const ringKey = parseRingKey(typeof rawArgs.ringKey === 'string' ? rawArgs.ringKey : '');
+    if (!ringKey) {
+      return {
+        ok: false,
+        message: 'survey-oneill-cylinder requires a valid ringKey argument',
+      };
+    }
+    let bands = 6;
+    if (rawArgs.bands !== undefined && rawArgs.bands !== null && rawArgs.bands !== '') {
+      const parsedBands = Number(rawArgs.bands);
+      if (!Number.isSafeInteger(parsedBands) || parsedBands < 1 || parsedBands > 12) {
+        return {
+          ok: false,
+          message: 'survey-oneill-cylinder bands argument must be an integer between 1 and 12',
+        };
+      }
+      bands = parsedBands;
+    }
+    const isBanded = bands >= 2;
+    return {
+      ok: true,
+      result: {
+        description: `O'Neill cylinder interior survey mission for "${ringKey}" (ends: caps, bands: ${bands}).`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Conduct an astrophysics & terrain survey inside closed O'Neill cylinder "${ringKey}" (\`ends: "caps"\`, \`bands: ${bands}\`):`,
+                `1. Call \`get_habitat_profile\` with \`{ ringKey: "${ringKey}", ends: "caps", bands: ${bands} }\` and record interior diameter, spin period, Coriolis acceleration, and the \`g(h)\` gravity curve from floor to axial core.`,
+                `2. Call \`observe_surroundings\` and \`list_nearby_landmarks\` to confirm your current \`stripStatus\` and end-cap distance.`,
+                isBanded
+                  ? '3. Call `plan_route` with `avoidWindowStrips: true` so ground traversal stays safely on solid land valleys and detours around the transparent 60° glass window strips.'
+                  : '3. Call `plan_route` across the continuous 360° interior valley while respecting the end-cap dome safety margin.',
+                '4. Traverse 2–4 chained `move_to` waypoints, sampling `sample_local_grid` along the way and capturing a `render_topo_card` (`view: "horizon"`).',
+                '5. Report habitat dimensions, `g(h)` drop-off, strip geometry, and terrain highlights.',
+              ].join('\n'),
+            },
+          },
+        ],
+      },
+    };
+  }
+
+  if (name === 'compare-world-biomes') {
+    let endsFilter: 'rim' | 'caps' | null = null;
+    if (rawArgs.ends !== undefined && rawArgs.ends !== null && rawArgs.ends !== '') {
+      if (rawArgs.ends !== 'rim' && rawArgs.ends !== 'caps') {
+        return {
+          ok: false,
+          message: 'compare-world-biomes ends argument must be "rim" or "caps"',
+        };
+      }
+      endsFilter = rawArgs.ends;
+    }
+    const filterNote = endsFilter
+      ? `Focus specifically on generators supporting \`ends: "${endsFilter}"\`.`
+      : 'Cover both open Ringworld (`ends: "rim"`) and closed O’Neill Cylinder (`ends: "caps"`) generators.';
+    return {
+      ok: true,
+      result: {
+        description: `Pluggable world-generator biome comparison workflow${endsFilter ? ` (ends=${endsFilter})` : ''}.`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                'Compare Arcward’s pluggable `@arcward/worldgen` world generators:',
+                '1. Call `list_world_generators` (or read `arcward://generators`) to discover every registered generator and curated preset.',
+                `2. ${filterNote}`,
+                '3. For each candidate generator, call `preview_world_generator` to gather `minElevationM`, `meanElevationM`, `maxElevationM`, `oceanFraction`, Option B compatibility, and the shareable `launchUrl`.',
+                '4. Present a crisp comparison table highlighting relief range, ocean coverage, recommended exploration mode, and clickable `launchUrl` links.',
+              ].join('\n'),
+            },
+          },
+        ],
+      },
+    };
+  }
+
+  return { ok: false, message: `unknown prompt: ${name || '(empty)'}` };
+}

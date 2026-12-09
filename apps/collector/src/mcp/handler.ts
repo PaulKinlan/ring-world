@@ -2,11 +2,20 @@
 // implementing `docs/design/37-mcp-webmcp-and-shared-worlds.md`:
 //   - `GET  /mcp` -> server capabilities & endpoint discovery metadata
 //   - `POST /mcp` -> JSON-RPC 2.0 `initialize`, `notifications/initialized`, `ping`,
-//                    `tools/list`, `tools/call`
+//                    `tools/list`, `tools/call`,
+//                    `resources/list`, `resources/templates/list`, `resources/read`,
+//                    `prompts/list`, `prompts/get`
 // Enforces scoped `agent:<provider>:<slug>` identity, optional Bearer API token allowlist
 // (`env.MCP_API_TOKENS`), per-agent read/write rate limits, and 100% MP2 closed vocabularies.
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
+import {
+  getMcpPrompt,
+  MCP_PROMPTS,
+  MCP_RESOURCE_TEMPLATES,
+  MCP_RESOURCES,
+  readMcpResource,
+} from './resources-prompts.ts';
 import { executeMcpTool, isMcpToolName, MCP_TOOLS, type McpExecutionOptions } from './tools.ts';
 import {
   JSONRPC_FORBIDDEN,
@@ -115,6 +124,9 @@ export async function handleMcp(
         bearerRequired: Boolean(env.MCP_API_TOKENS?.trim()),
       },
       tools: MCP_TOOLS.map((t) => t.name),
+      resources: MCP_RESOURCES.map((r) => r.uri),
+      resourceTemplates: MCP_RESOURCE_TEMPLATES.map((t) => t.uriTemplate),
+      prompts: MCP_PROMPTS.map((p) => p.name),
     });
   }
 
@@ -167,6 +179,8 @@ export async function handleMcp(
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {
         tools: { listChanged: false },
+        resources: { listChanged: false },
+        prompts: { listChanged: false },
       },
       serverInfo: {
         name: MCP_SERVER_NAME,
@@ -181,6 +195,56 @@ export async function handleMcp(
 
   if (req.method === 'tools/list') {
     return rpcOk(replyId, { tools: MCP_TOOLS });
+  }
+
+  if (req.method === 'resources/list') {
+    return rpcOk(replyId, { resources: MCP_RESOURCES });
+  }
+
+  if (req.method === 'resources/templates/list') {
+    return rpcOk(replyId, { resourceTemplates: MCP_RESOURCE_TEMPLATES });
+  }
+
+  if (req.method === 'resources/read') {
+    if (!authorizeBearer(request, env)) {
+      return rpcErr(replyId, JSONRPC_UNAUTHORIZED, 'missing or invalid MCP bearer token', 401);
+    }
+    const params =
+      typeof req.params === 'object' && req.params !== null && !Array.isArray(req.params)
+        ? (req.params as Record<string, unknown>)
+        : null;
+    const uri = typeof params?.uri === 'string' ? params.uri : '';
+    const outcome = await readMcpResource(uri, env);
+    if (!outcome.ok) {
+      return rpcErr(replyId, JSONRPC_INVALID_PARAMS, outcome.message, 400);
+    }
+    return rpcOk(replyId, outcome.result);
+  }
+
+  if (req.method === 'prompts/list') {
+    return rpcOk(replyId, { prompts: MCP_PROMPTS });
+  }
+
+  if (req.method === 'prompts/get') {
+    if (!authorizeBearer(request, env)) {
+      return rpcErr(replyId, JSONRPC_UNAUTHORIZED, 'missing or invalid MCP bearer token', 401);
+    }
+    const params =
+      typeof req.params === 'object' && req.params !== null && !Array.isArray(req.params)
+        ? (req.params as Record<string, unknown>)
+        : null;
+    const name = typeof params?.name === 'string' ? params.name : '';
+    const rawArgs =
+      typeof params?.arguments === 'object' &&
+      params.arguments !== null &&
+      !Array.isArray(params.arguments)
+        ? (params.arguments as Record<string, unknown>)
+        : {};
+    const outcome = getMcpPrompt(name, rawArgs);
+    if (!outcome.ok) {
+      return rpcErr(replyId, JSONRPC_INVALID_PARAMS, outcome.message, 400);
+    }
+    return rpcOk(replyId, outcome.result);
   }
 
   if (req.method === 'tools/call') {
