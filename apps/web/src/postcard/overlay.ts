@@ -545,6 +545,8 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     setOpen(false);
   };
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
+    if (doc.querySelector('dialog[open]')) return;
     if (e.code === 'Escape' && open) {
       e.preventDefault();
       setOpen(false, true);
@@ -553,7 +555,6 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.code !== 'KeyP') return;
     if (isEditableTarget(e.target)) return;
-    if (doc.querySelector('dialog[open]')) return;
     e.preventDefault();
     void capture();
   };
