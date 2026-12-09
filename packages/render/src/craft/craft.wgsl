@@ -112,13 +112,18 @@ fn shadeCraftMetal(
   // Subtle forward-sun wrap rim so cowls keep crisp sculptural edges even when flying toward the star.
   let backRim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 2.6) * (0.45 + 0.55 * max(-sunL.z, 0.0));
 
-  let h = normalize(sunL + v);
-  let ndoth = max(dot(n, h), 0.0);
+  let hv = sunL + v;
+  let hLen2 = dot(hv, hv);
   let shininess = mix(96.0, 14.0, clamp(roughness, 0.05, 1.0));
   let specNorm = (shininess + 2.0) * 0.045;
   let f0 = mix(vec3<f32>(0.04), baseAlbedo * 2.4 + vec3<f32>(0.16), metallic);
   let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndotv, 4.0);
-  let spec = fresnel * pow(ndoth, shininess) * specNorm * sunKey;
+  var spec = vec3<f32>(0.0);
+  if (ndotl > 0.0 && hLen2 > 1e-8) {
+    let h = hv * inverseSqrt(hLen2);
+    let ndoth = max(dot(n, h), 0.0);
+    spec = fresnel * pow(ndoth, shininess) * specNorm * sunKey;
+  }
 
   let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
   let envDiffuse = mix(groundBounce, skyFill, hemi);

@@ -290,7 +290,7 @@ export function computeCraftVisualUniformsInto(
       // bands (|xNdc| >= 0.76, halfLen <= 0.085 => never enters central 60% sightline).
       const xNdc = side * (0.76 + life * 0.22);
       const yNdc = -0.68 + lane * 1.46;
-      const halfLen = (0.042 + life * 0.048) / safeAspect;
+      const halfLen = Math.min(0.085, (0.042 + life * 0.048) / safeAspect);
       const halfThick = 0.003 + seed * 0.0028;
       // Atmospheric boost streaks glow warm plasma cyan->amber; vacuum pulse streaks gleam icy sapphire-white.
       const rCol = accentR * (1.38 - 0.18 * pulseMix) + 0.28 * pulseMix;
