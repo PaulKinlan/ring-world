@@ -23,8 +23,8 @@ const styleRefCounts = new WeakMap<Document, number>();
 const RING_MINIMAP_CSS = `
 .aw-rm-root {
   position: fixed;
-  top: 170px;
-  right: 14px;
+  top: 112px;
+  right: 372px;
   z-index: 40;
   display: flex;
   flex-direction: column;

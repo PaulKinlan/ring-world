@@ -83,12 +83,12 @@ describe('ring-minimap browser UI', () => {
     expect(root).not.toBeNull();
     expect(card?.hidden).toBe(false);
 
-    // Zero-overlap placement below PERFORMANCE (`top: 170px; right: 14px`).
+    // Zero-overlap placement left of PERFORMANCE & below first-light (`top: 112px; right: 372px`).
     if (root) {
       const cs = getComputedStyle(root);
       expect(cs.position).toBe('fixed');
-      expect(cs.top).toBe('170px');
-      expect(cs.right).toBe('14px');
+      expect(cs.top).toBe('112px');
+      expect(cs.right).toBe('372px');
     }
 
     // Open Ringworld renders 24 orbital daylight/terminator/night arc segments and hides O'Neill guides.

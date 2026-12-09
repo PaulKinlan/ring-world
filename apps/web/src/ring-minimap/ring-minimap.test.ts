@@ -368,8 +368,8 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     expect(styleNode?.textContent).not.toContain('!important');
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
-    expect(styleNode?.textContent).toContain('top: 170px;');
-    expect(styleNode?.textContent).toContain('right: 14px;');
+    expect(styleNode?.textContent).toContain('top: 112px;');
+    expect(styleNode?.textContent).toContain('right: 372px;');
 
     // Full idempotent stop().
     ctrl.stop();
