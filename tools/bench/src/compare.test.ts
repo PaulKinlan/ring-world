@@ -153,4 +153,56 @@ describe('compareReports and formatting', () => {
     expect(cmp.regressions).toEqual([]);
     expect(formatTable(cur, cmp)).not.toContain('NaN');
   });
+
+  it('guards NaN/negative thresholdPct, subnormal baseline overflow, and spoofed software adapter flags (#1034)', () => {
+    const base = makeReport(makeScene());
+    const regressed = makeReport(
+      makeScene({
+        threads: {
+          'render.frame': { count: 3600, p50: 1.9, p95: 2.6, p99: 3.0, max: 4.0 },
+        },
+        passes: {},
+      }),
+    );
+
+    // NaN or negative thresholdPct falls back to default 10% instead of suppressing regressions.
+    const nanThresh = compareReports(regressed, base, 'main', Number.NaN);
+    expect(nanThresh.thresholdPct).toBe(10);
+    expect(nanThresh.regressions.map((r) => r.metric)).toEqual(['render.frame']);
+
+    const negThresh = compareReports(regressed, base, 'main', -5);
+    expect(negThresh.thresholdPct).toBe(10);
+    expect(negThresh.regressions.map((r) => r.metric)).toEqual(['render.frame']);
+
+    // Tiny positive baseline must not produce Infinity percentage deltas.
+    const tinyBase = makeReport(
+      makeScene({
+        threads: {
+          'render.frame': { count: 100, p50: 1e-308, p95: 1e-308, p99: 1e-308, max: 1e-308 },
+        },
+        passes: {},
+      }),
+    );
+    const tinyCmp = compareReports(regressed, tinyBase, 'tiny', 10);
+    expect(Number.isFinite(tinyCmp.deltas[0]?.deltaP50Pct)).toBe(true);
+    expect(Number.isFinite(tinyCmp.deltas[0]?.deltaP95Pct)).toBe(true);
+
+    // Spoofed isSoftwareAdapter: false on a SwiftShader adapter must still skip gpu.* regressions.
+    const spoofedBase = makeReport(
+      makeScene({
+        adapter: { vendor: 'google', architecture: '', description: 'SwiftShader Device' },
+        isSoftwareAdapter: false,
+      }),
+    );
+    const spoofedCur = makeReport(
+      makeScene({
+        passes: {
+          'gpu.sky': { count: 3600, p50: 2.0, p95: 3.0, p99: 3.5, max: 4.0 },
+        },
+      }),
+    );
+    const spoofedCmp = compareReports(spoofedCur, spoofedBase, 'spoofed', 10);
+    expect(spoofedCmp.deltas.find((d) => d.metric === 'gpu.sky')?.skippedSoftwareGpu).toBe(true);
+    expect(spoofedCmp.regressions).toEqual([]);
+  });
 });

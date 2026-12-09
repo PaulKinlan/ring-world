@@ -81,15 +81,19 @@ export function bootstrapSeededWorker(
   let started = false;
   let disposed = false;
 
+  const closePorts = (ports: readonly MessagePort[]) => {
+    for (const port of ports) {
+      try {
+        port.close();
+      } catch {
+        // Port may already be closed or neutered.
+      }
+    }
+  };
+
   const closeBufferedPorts = () => {
     for (const entry of buffered) {
-      for (const port of entry.ports) {
-        try {
-          port.close();
-        } catch {
-          // Port may already be closed or neutered.
-        }
-      }
+      closePorts(entry.ports);
     }
     buffered.length = 0;
   };
@@ -113,7 +117,15 @@ export function bootstrapSeededWorker(
       return;
     }
     const queued = buffered.splice(0);
-    for (const entry of queued) {
+    for (let i = 0; i < queued.length; i++) {
+      const entry = queued[i] as { data: unknown; ports: MessagePort[] };
+      if (disposed) {
+        for (let j = i; j < queued.length; j++) {
+          const rest = queued[j];
+          if (rest) closePorts(rest.ports);
+        }
+        return;
+      }
       scope.dispatchEvent(new MessageEvent('message', { data: entry.data, ports: entry.ports }));
     }
   };
@@ -124,7 +136,11 @@ export function bootstrapSeededWorker(
     if (!started) {
       started = true;
       if (isDetmathSeedMessage(ev.data)) {
-        seedDetmathWasmModules(ev.data.modules);
+        try {
+          seedDetmathWasmModules(ev.data.modules);
+        } catch {
+          // Fall back to lazy self-compilation if installing pre-compiled modules fails.
+        }
         void runStart();
         return;
       }
@@ -132,6 +148,7 @@ export function bootstrapSeededWorker(
       void runStart();
       return;
     }
+    if (isDetmathSeedMessage(ev.data)) return;
     buffered.push({ data: ev.data, ports: ev.ports ? [...ev.ports] : [] });
   };
 

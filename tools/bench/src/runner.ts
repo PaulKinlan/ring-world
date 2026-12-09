@@ -117,7 +117,9 @@ export function standaloneScriptArgs(
   opts: { headless: boolean; durationS?: number },
 ): string[] {
   const args = [file, opts.headless ? '--headless' : '--headed'];
-  if (opts.durationS !== undefined) args.push(`--seconds=${Math.round(opts.durationS)}`);
+  if (opts.durationS !== undefined && Number.isFinite(opts.durationS) && opts.durationS > 0) {
+    args.push(`--seconds=${Math.max(1, Math.round(opts.durationS))}`);
+  }
   return args;
 }
 
@@ -229,24 +231,69 @@ export interface ShotReadyPageLike {
   evaluate<R>(fn: () => Promise<R> | R): Promise<R>;
 }
 
+const DEFAULT_SHOT_READY_TIMEOUT_MS = 30_000;
+const BENCH_PROMISE_SLACK_MS = 60_000;
+const MIN_BENCH_PROMISE_TIMEOUT_MS = 30_000;
+
+/** Races `promise` against a positive finite timeout, clearing the timer as soon as it settles. */
+export async function awaitWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  const safeTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_SHOT_READY_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${Math.round(safeTimeoutMs)}ms`));
+        }, safeTimeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function benchPromiseTimeoutMs(durationS: number): number {
+  const safeDurationS = Number.isFinite(durationS) && durationS > 0 ? durationS : 0;
+  return Math.max(
+    MIN_BENCH_PROMISE_TIMEOUT_MS,
+    Math.ceil(safeDurationS * 1_000) + BENCH_PROMISE_SLACK_MS,
+  );
+}
+
 /**
  * Waits for `entry.ts`'s async ES module to install `window.__arcwardShotReady` before awaiting it,
- * preventing races against `domcontentloaded` during cold Vite module transforms (#625).
+ * preventing races against `domcontentloaded` during cold Vite module transforms (#625) and
+ * bounding `page.evaluate` so an unsettled promise never hangs forever (#1034).
  */
 export async function awaitShotReady(
   page: ShotReadyPageLike,
-  timeoutMs = 30_000,
+  timeoutMs = DEFAULT_SHOT_READY_TIMEOUT_MS,
 ): Promise<ShotReadyResult | undefined> {
+  const safeTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_SHOT_READY_TIMEOUT_MS;
+  const deadline = Date.now() + safeTimeoutMs;
   await page.waitForFunction(
     () => Boolean((globalThis as { __arcwardShotReady?: unknown }).__arcwardShotReady),
     undefined,
-    { timeout: timeoutMs },
+    { timeout: safeTimeoutMs },
   );
-  return page.evaluate(async () => {
-    const p = (globalThis as { __arcwardShotReady?: Promise<ShotReadyResult> }).__arcwardShotReady;
-    if (!p) return undefined;
-    return p;
-  });
+  const remainingMs = Math.max(1, deadline - Date.now());
+  return awaitWithTimeout(
+    page.evaluate(async () => {
+      const p = (globalThis as { __arcwardShotReady?: Promise<ShotReadyResult> })
+        .__arcwardShotReady;
+      if (!p) return undefined;
+      return p;
+    }),
+    remainingMs,
+    'window.__arcwardShotReady',
+  );
 }
 
 /** Minimal Playwright Page/Context surface needed by `runCaptureWithVideoCleanup`. */
@@ -269,16 +316,18 @@ export async function runCaptureWithVideoCleanup<T>(
   run: (page: VideoCapturePageLike) => Promise<T>,
   removeFile: (path: string) => Promise<void> = (p) => unlink(p),
 ): Promise<{ result: T; videoPath: string | null }> {
-  const page = await ctx.newPage();
-  const video = page.video();
+  let page: VideoCapturePageLike | undefined;
+  let video: { path(): Promise<string> } | null = null;
   try {
+    page = await ctx.newPage();
+    video = page.video();
     const result = await run(page);
     await page.close();
     const videoPath = video ? await video.path().catch(() => null) : null;
     await ctx.close();
     return { result, videoPath };
   } catch (err) {
-    await page.close().catch(() => {});
+    await page?.close().catch(() => {});
     const videoPath = video ? await video.path().catch(() => null) : null;
     await ctx.close().catch(() => {});
     if (videoPath) await removeFile(videoPath).catch(() => {});
@@ -368,12 +417,16 @@ async function runSceneInContext(
       { timeout: 30_000 },
     );
 
-    const report = await page.evaluate(async () => {
-      const api = (globalThis as { __arcwardBench?: { promise: Promise<SceneReport> } })
-        .__arcwardBench;
-      if (!api) throw new Error('window.__arcwardBench was not initialised');
-      return api.promise;
-    });
+    const report = await awaitWithTimeout(
+      page.evaluate(async () => {
+        const api = (globalThis as { __arcwardBench?: { promise: Promise<SceneReport> } })
+          .__arcwardBench;
+        if (!api) throw new Error('window.__arcwardBench was not initialised');
+        return api.promise;
+      }),
+      benchPromiseTimeoutMs(effectiveDur),
+      `scene "${scene.id}"`,
+    );
 
     if (pageErrors.length > 0) {
       report.errors.push(...pageErrors.map((e) => `[pageerror] ${e}`));
@@ -383,7 +436,7 @@ async function runSceneInContext(
     });
     return report;
   } finally {
-    await page.close();
+    await page.close().catch(() => {});
   }
 }
 
@@ -425,7 +478,7 @@ export async function runBenchmarks(
         results.push(r);
       }
     } finally {
-      await context.close();
+      await context.close().catch(() => {});
     }
 
     const anyHardware = results.some((r) => !r.isSoftwareAdapter);
@@ -446,8 +499,8 @@ export async function runBenchmarks(
       scenes: results,
     };
   } finally {
-    await browser?.close();
-    await server?.close();
+    await browser?.close().catch(() => {});
+    await server?.close().catch(() => {});
   }
 }
 
@@ -458,8 +511,9 @@ interface ProbeResult {
 
 async function probeWebGpuAdapter(browser: Browser, baseUrl: string): Promise<ProbeResult | null> {
   const context = await browser.newContext({ viewport: { width: 320, height: 200 } });
-  const page = await context.newPage();
+  let page: Awaited<ReturnType<BrowserContext['newPage']>> | undefined;
   try {
+    page = await context.newPage();
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     return await page.evaluate(async () => {
       const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
@@ -478,8 +532,8 @@ async function probeWebGpuAdapter(browser: Browser, baseUrl: string): Promise<Pr
       };
     });
   } finally {
-    await page.close();
-    await context.close();
+    await page?.close().catch(() => {});
+    await context.close().catch(() => {});
   }
 }
 
@@ -643,7 +697,7 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
           sceneReports.push(report);
         }
       } finally {
-        await ctx.close();
+        await ctx.close().catch(() => {});
       }
     }
 
@@ -651,10 +705,11 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
     for (const shot of spec.screenshots ?? []) {
       const vp = shot.viewport ?? { width: 1920, height: 1080 };
       const ctx = await browser.newContext({ viewport: vp });
-      const page = await ctx.newPage();
-      const pageErrors: string[] = [];
-      page.on('pageerror', (err) => pageErrors.push(err.message));
+      let page: Awaited<ReturnType<BrowserContext['newPage']>> | undefined;
       try {
+        page = await ctx.newPage();
+        const pageErrors: string[] = [];
+        page.on('pageerror', (err) => pageErrors.push(err.message));
         log(`capturing screenshot "${shot.name}" (${vp.width}x${vp.height}) ...`);
         await page.goto(buildShotUrl(baseUrl, shot, spec.flags), {
           waitUntil: 'domcontentloaded',
@@ -680,8 +735,8 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
           ...(shot.caption ? { caption: shot.caption } : {}),
         });
       } finally {
-        await page.close();
-        await ctx.close();
+        await page?.close().catch(() => {});
+        await ctx.close().catch(() => {});
       }
     }
 
@@ -715,12 +770,16 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
             undefined,
             { timeout: 30_000 },
           );
-          return page.evaluate(async () => {
-            const api = (globalThis as { __arcwardBench?: { promise: Promise<SceneReport> } })
-              .__arcwardBench;
-            if (!api) throw new Error('window.__arcwardBench was not initialised');
-            return api.promise;
-          });
+          return awaitWithTimeout(
+            page.evaluate(async () => {
+              const api = (globalThis as { __arcwardBench?: { promise: Promise<SceneReport> } })
+                .__arcwardBench;
+              if (!api) throw new Error('window.__arcwardBench was not initialised');
+              return api.promise;
+            }),
+            benchPromiseTimeoutMs(capDuration),
+            `capture "${cap.name}"`,
+          );
         },
       );
 
@@ -815,8 +874,8 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
       ...(comparison ? { comparison } : {}),
     };
   } finally {
-    await browser?.close();
-    await server?.close();
+    await browser?.close().catch(() => {});
+    await server?.close().catch(() => {});
   }
 }
 
@@ -837,7 +896,12 @@ export async function runFlashCheck(
   const repoRoot = opts.repoRoot ?? REPO_ROOT;
   const log = opts.log ?? (() => {});
   const viewport = opts.viewport ?? { width: 320, height: 180 };
-  const sampleIntervalMs = opts.sampleIntervalMs ?? 100;
+  const sampleIntervalMs =
+    opts.sampleIntervalMs !== undefined &&
+    Number.isFinite(opts.sampleIntervalMs) &&
+    opts.sampleIntervalMs > 0
+      ? Math.min(opts.sampleIntervalMs, 60_000)
+      : 100;
 
   let server: BenchServer | undefined;
   let browser: Browser | undefined;
@@ -856,7 +920,8 @@ export async function runFlashCheck(
         const pageErrors: string[] = [];
         page.on('pageerror', (err) => pageErrors.push(err.message));
         try {
-          const durationS = opts.durationS ?? Math.min(scene.durationS, 4);
+          const rawDurationS = opts.durationS ?? Math.min(scene.durationS, 4);
+          const durationS = Number.isFinite(rawDurationS) && rawDurationS > 0 ? rawDurationS : 4;
           await page.addInitScript((cfg: BenchScene) => {
             (globalThis as { __arcwardBenchConfig?: BenchScene }).__arcwardBenchConfig = cfg;
           }, scene);
@@ -906,18 +971,22 @@ export async function runFlashCheck(
               await new Promise((r) => setTimeout(r, remainingWait));
             }
           }
-          const report = await benchPromise;
+          const report = await awaitWithTimeout(
+            benchPromise,
+            benchPromiseTimeoutMs(durationS),
+            `flash-check "${scene.id}"`,
+          );
           if (pageErrors.length > 0)
             report.errors.push(...pageErrors.map((e) => `[pageerror] ${e}`));
           assertHealthySceneReport(report, { label: `flash-check "${scene.id}"` });
           const analysis = analyzeRgbaFlashFrames(frames);
           results.push({ scene: scene.id, address: scene.address, ...analysis });
         } finally {
-          await page.close();
+          await page.close().catch(() => {});
         }
       }
     } finally {
-      await context.close();
+      await context.close().catch(() => {});
     }
     return {
       v: 1,
@@ -926,7 +995,7 @@ export async function runFlashCheck(
       scenes: results,
     };
   } finally {
-    await browser?.close();
-    await server?.close();
+    await browser?.close().catch(() => {});
+    await server?.close().catch(() => {});
   }
 }

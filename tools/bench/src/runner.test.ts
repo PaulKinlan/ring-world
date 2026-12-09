@@ -276,4 +276,58 @@ describe('runner validation helpers', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('closes context when ctx.newPage rejects in runCaptureWithVideoCleanup (#1034)', async () => {
+    const calls: string[] = [];
+    const failingCtx = {
+      async newPage() {
+        calls.push('newPage');
+        throw new Error('newPage crashed');
+      },
+      async close() {
+        calls.push('ctx.close');
+      },
+    };
+    await expect(runCaptureWithVideoCleanup(failingCtx, async () => 'never')).rejects.toThrow(
+      'newPage crashed',
+    );
+    expect(calls).toEqual(['newPage', 'ctx.close']);
+  });
+
+  it('times out awaitShotReady when page.evaluate never settles (#1034)', async () => {
+    const hangingPage = {
+      async waitForFunction() {},
+      evaluate<R>() {
+        return new Promise<R>(() => {});
+      },
+    };
+    await expect(awaitShotReady(hangingPage, 25)).rejects.toThrow(/timed out/i);
+  });
+
+  it('clamps sub-second durationS and ignores invalid durationS in standaloneScriptArgs (#1034)', () => {
+    expect(
+      standaloneScriptArgs('tools/bench/gpu-checks/render-sky.ts', {
+        headless: true,
+        durationS: 0.4,
+      }),
+    ).toEqual(['tools/bench/gpu-checks/render-sky.ts', '--headless', '--seconds=1']);
+    expect(
+      standaloneScriptArgs('tools/bench/gpu-checks/render-sky.ts', {
+        headless: true,
+        durationS: Number.NaN,
+      }),
+    ).toEqual(['tools/bench/gpu-checks/render-sky.ts', '--headless']);
+    expect(
+      standaloneScriptArgs('tools/bench/gpu-checks/render-sky.ts', {
+        headless: true,
+        durationS: -5,
+      }),
+    ).toEqual(['tools/bench/gpu-checks/render-sky.ts', '--headless']);
+    expect(
+      standaloneScriptArgs('tools/bench/gpu-checks/render-sky.ts', {
+        headless: true,
+        durationS: Number.POSITIVE_INFINITY,
+      }),
+    ).toEqual(['tools/bench/gpu-checks/render-sky.ts', '--headless']);
+  });
 });

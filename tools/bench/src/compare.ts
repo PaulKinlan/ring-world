@@ -30,9 +30,19 @@ export function formatAdapter(adapter: AdapterInfo): string {
   return unique.length > 0 ? unique.join(' · ') : 'unknown';
 }
 
+const MAX_FINITE_PCT_DELTA = 1e9;
+
 function pctDelta(current: number, baseline: number): number {
   if (baseline <= 0) return current > 0 ? 100 : 0;
-  return Math.round(((current - baseline) / baseline) * 1000) / 10;
+  const pct = ((current - baseline) / baseline) * 100;
+  if (!Number.isFinite(pct)) {
+    return current >= baseline ? MAX_FINITE_PCT_DELTA : -MAX_FINITE_PCT_DELTA;
+  }
+  const scaled = pct * 10;
+  if (!Number.isFinite(scaled)) {
+    return Math.sign(pct) * MAX_FINITE_PCT_DELTA;
+  }
+  return Math.round(scaled) / 10;
 }
 
 /**
@@ -46,6 +56,7 @@ export function compareReports(
   baselineLabel: string,
   thresholdPct = 10,
 ): CompareResult {
+  const safeThresholdPct = Number.isFinite(thresholdPct) && thresholdPct >= 0 ? thresholdPct : 10;
   const baseByScene = new Map<string, SceneReport>();
   for (const s of baseline.scenes) baseByScene.set(s.scene, s);
 
@@ -62,6 +73,9 @@ export function compareReports(
     ];
 
     const seenMetrics = new Set<string>();
+    const curIsSw = cur.isSoftwareAdapter || (cur.adapter ? isSoftwareAdapter(cur.adapter) : false);
+    const baseIsSw =
+      base.isSoftwareAdapter || (base.adapter ? isSoftwareAdapter(base.adapter) : false);
     for (const [group, curMap, baseMap] of groups) {
       const altBaseMap = group === 'thread' ? base.passes : base.threads;
       for (const metric of Object.keys(curMap).sort()) {
@@ -84,15 +98,15 @@ export function compareReports(
         }
         seenMetrics.add(metric);
         const isGpuMetric = metric.startsWith('gpu.');
-        const skippedSoftwareGpu = isGpuMetric && (cur.isSoftwareAdapter || base.isSoftwareAdapter);
+        const skippedSoftwareGpu = isGpuMetric && (curIsSw || baseIsSw);
         const deltaP50Pct = pctDelta(c.p50, b.p50);
         const deltaP95Pct = pctDelta(c.p95, b.p95);
         const absP50 = c.p50 - b.p50;
         const absP95 = c.p95 - b.p95;
         const regressed =
           !skippedSoftwareGpu &&
-          ((deltaP50Pct > thresholdPct && absP50 >= MIN_REGRESSION_ABS_MS) ||
-            (deltaP95Pct > thresholdPct && absP95 >= MIN_REGRESSION_ABS_MS));
+          ((deltaP50Pct > safeThresholdPct && absP50 >= MIN_REGRESSION_ABS_MS) ||
+            (deltaP95Pct > safeThresholdPct && absP95 >= MIN_REGRESSION_ABS_MS));
 
         deltas.push({
           scene: cur.scene,
@@ -113,7 +127,7 @@ export function compareReports(
 
   return {
     baselineLabel,
-    thresholdPct,
+    thresholdPct: safeThresholdPct,
     deltas,
     regressions: deltas.filter((d) => d.regressed),
   };
