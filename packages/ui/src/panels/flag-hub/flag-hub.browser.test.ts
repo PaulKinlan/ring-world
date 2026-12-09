@@ -1,0 +1,300 @@
+import { measureBudget } from '@arcward/perfkit';
+import { afterEach, describe, expect, it } from 'vitest';
+import { mountUi } from '../../mount.ts';
+import { mountFlagHubPanel } from './panel.ts';
+import {
+  FLAG_HUB_APPLY_EVENT,
+  FLAG_HUB_EVENT,
+  FLAG_HUB_FLAG,
+  FLAG_HUB_MILESTONES,
+  FLAG_HUB_PRESETS,
+  FLAG_HUB_READY_EVENT,
+  type FlagHubApplyDetail,
+} from './types.ts';
+
+function parseRgb(color: string): [number, number, number] {
+  const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (lin[0] ?? 0) + 0.7152 * (lin[1] ?? 0) + 0.0722 * (lin[2] ?? 0);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(parseRgb(fg));
+  const l2 = relativeLuminance(parseRgb(bg));
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('ui/panels/flag-hub Chromium', () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()?.();
+  });
+
+  function setup() {
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const host = document.createElement('section');
+    host.className = 'aw-panel aw-p-flag-hub';
+    uiRoot.appendChild(host);
+    document.body.appendChild(uiRoot);
+    const handle = mountFlagHubPanel(host);
+    cleanups.push(() => {
+      handle.destroy();
+      uiRoot.remove();
+    });
+    return { uiRoot, host, handle };
+  }
+
+  it('stays dormant with zero DOM/style until activated, groups 5 milestones, applies presets & emits FLAG_HUB_APPLY_EVENT', () => {
+    let readyCount = 0;
+    const applied: FlagHubApplyDetail[] = [];
+    const onReady = () => {
+      readyCount++;
+    };
+    const onApply = (ev: Event) => {
+      applied.push((ev as CustomEvent<FlagHubApplyDetail>).detail);
+    };
+    document.addEventListener(FLAG_HUB_READY_EVENT, onReady);
+    document.addEventListener(FLAG_HUB_APPLY_EVENT, onApply);
+    cleanups.push(() => {
+      document.removeEventListener(FLAG_HUB_READY_EVENT, onReady);
+      document.removeEventListener(FLAG_HUB_APPLY_EVENT, onApply);
+    });
+
+    const { uiRoot, host, handle } = setup();
+    expect(readyCount).toBe(1);
+    expect(host.hidden).toBe(true);
+    expect(host.childElementCount).toBe(0);
+    expect(document.getElementById('aw-flag-hub-style')).toBeNull();
+
+    document.dispatchEvent(
+      new CustomEvent(FLAG_HUB_EVENT, {
+        detail: {
+          visible: true,
+          open: false,
+          activeFlags: [FLAG_HUB_FLAG, 'walking-skeleton', 'fauna'],
+          keepHubFlag: true,
+        },
+      }),
+    );
+    expect(host.hidden).toBe(false);
+
+    const openBtn = host.querySelector<HTMLButtonElement>('button.aw-flaghub-open');
+    expect(openBtn).toBeTruthy();
+    expect(openBtn?.textContent).toBe('Flags (2)');
+    if (openBtn) {
+      const st = getComputedStyle(openBtn);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    openBtn?.click();
+    const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-flaghub-dialog');
+    expect(dialog?.open).toBe(true);
+    expect(host.querySelectorAll('input, textarea, select')).toHaveLength(0);
+
+    const milestoneHeaders = [...host.querySelectorAll('.aw-flaghub-group-title')].map(
+      (n) => n.textContent,
+    );
+    expect(milestoneHeaders).toEqual(
+      FLAG_HUB_MILESTONES.filter((m) => m.id !== 'other').map((m) => m.label),
+    );
+
+    const presetButtons = [...host.querySelectorAll<HTMLButtonElement>('button.aw-flaghub-preset')];
+    expect(presetButtons).toHaveLength(FLAG_HUB_PRESETS.length);
+    for (const btn of [
+      ...presetButtons,
+      ...host.querySelectorAll<HTMLButtonElement>('button.aw-flaghub-chip'),
+    ]) {
+      const st = getComputedStyle(btn);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    expect(host.querySelector('[data-flaghub-extra]')?.textContent).toContain('walking-skeleton');
+
+    // Apply System Space showcase bundle
+    const systemPresetBtn = host.querySelector<HTMLButtonElement>(
+      'button[data-flaghub-preset="system-space"]',
+    );
+    systemPresetBtn?.click();
+    expect(applied.at(-1)).toEqual({
+      flags: [
+        'flag-hub',
+        'walking-skeleton',
+        'system-space',
+        'render-hifi',
+        'atmo-hifi',
+        'audio-soundscape',
+      ],
+      keepHub: true,
+      presetId: 'system-space',
+      source: 'preset',
+      urlQuery:
+        'flags=flag-hub,walking-skeleton,system-space,render-hifi,atmo-hifi,audio-soundscape',
+    });
+    expect(systemPresetBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Toggle an individual flag (fauna)
+    const faunaChip = host.querySelector<HTMLButtonElement>('button[data-flaghub-flag="fauna"]');
+    faunaChip?.click();
+    expect(applied.at(-1)?.source).toBe('toggle');
+    expect(applied.at(-1)?.keepHub).toBe(true);
+    expect(applied.at(-1)?.flags).toContain('fauna');
+    expect(faunaChip?.getAttribute('aria-pressed')).toBe('true');
+
+    // Check 200% scale keeps dialog inside viewport
+    uiRoot.style.setProperty('--aw-scale', '2');
+    const rect = dialog?.getBoundingClientRect();
+    expect(rect).toBeTruthy();
+    if (rect) {
+      expect(rect.width).toBeGreaterThan(200);
+      expect(rect.right).toBeLessThanOrEqual(window.innerWidth + 1);
+      expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
+    }
+
+    // Clear resets cleanly back to just flag-hub
+    host.querySelector<HTMLButtonElement>('button[data-flaghub-clear]')?.click();
+    expect(applied.at(-1)).toEqual({
+      flags: ['flag-hub'],
+      keepHub: true,
+      presetId: null,
+      source: 'clear',
+      urlQuery: 'flags=flag-hub',
+    });
+    expect(handle.getFlags()).toEqual(['flag-hub']);
+
+    // Verify web-flag-hub-flag active + visible modal toggle semantics & availableFlags discovery
+    document.dispatchEvent(
+      new CustomEvent(FLAG_HUB_EVENT, {
+        detail: {
+          active: true,
+          visible: false,
+          activeFlags: ['flag-hub', 'fauna'],
+          availableFlags: [
+            {
+              name: 'world-markings',
+              task: 'ui-markings',
+              turnsOn: 'Surface markings',
+              active: false,
+            },
+          ],
+          urlPreview: '/r/amber-reach?flags=flag-hub,fauna',
+        },
+      }),
+    );
+    expect(host.hidden).toBe(false);
+    expect(dialog?.open).toBe(false);
+    expect(host.querySelector('[data-flaghub-query]')?.textContent).toBe(
+      '/r/amber-reach?flags=flag-hub,fauna',
+    );
+    expect(host.querySelector('button[data-flaghub-flag="world-markings"]')).toBeTruthy();
+
+    document.dispatchEvent(
+      new CustomEvent(FLAG_HUB_EVENT, {
+        detail: {
+          active: true,
+          visible: true,
+          activeFlags: ['flag-hub', 'fauna'],
+          availableFlags: [
+            {
+              name: 'world-markings',
+              task: 'ui-markings',
+              turnsOn: 'Surface markings',
+              active: false,
+            },
+          ],
+          urlPreview: '/r/amber-reach?flags=flag-hub,fauna',
+        },
+      }),
+    );
+    expect(dialog?.open).toBe(true);
+  });
+
+  it('meets dormant and active render budgets under mountUi', async () => {
+    const overlay = document.createElement('div');
+    document.body.appendChild(overlay);
+    const ui = mountUi(overlay, {
+      presets: [{ id: 'standard', name: 'Standard' }],
+      initial: {
+        ring: {
+          id: 'standard',
+          name: 'Standard',
+          seed: '1',
+          ringRadiusM: 1_500_000,
+          ringWidthM: 2_000,
+          floorDepthM: 50,
+          gravityMps2: 9.81,
+          periodS: 86_400,
+          rimWallHeightM: 4_000,
+          bandCount: 1,
+          bandThicknessM: 20,
+          starClass: 'G2',
+          starLuminositySun: 1,
+          condition: 1,
+        } as unknown as Parameters<typeof mountUi>[1]['initial']['ring'],
+        address: {
+          ring: 'standard',
+          overrides: {},
+          flags: [],
+        } as unknown as Parameters<typeof mountUi>[1]['initial']['address'],
+        dayFraction: 0.25,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+      },
+      setTimeScale: () => {},
+      setTimeOfDay: () => {},
+      setMode: () => {},
+      dev: false,
+    });
+    cleanups.push(() => {
+      ui.destroy();
+      overlay.remove();
+    });
+
+    const panelHost = overlay.querySelector<HTMLElement>('.aw-p-flag-hub');
+    expect(panelHost).toBeTruthy();
+    expect(panelHost?.hidden).toBe(true);
+    expect(panelHost?.childElementCount).toBe(0);
+
+    const N = 200;
+    const dormant = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        document.dispatchEvent(new CustomEvent(FLAG_HUB_EVENT, { detail: { visible: false } }));
+        if (!panelHost?.hidden) throw new Error('expected dormant hidden');
+      }
+    });
+    const dormantPerCallMs = dormant.normalisedMs / N;
+    // Real budget <= 0.02 ms; Rule-9 10x CI limit = 0.20 ms.
+    expect(dormantPerCallMs).toBeLessThanOrEqual(0.2);
+
+    const active = await measureBudget(() => {
+      for (let i = 0; i < N; i++) {
+        document.dispatchEvent(
+          new CustomEvent(FLAG_HUB_EVENT, {
+            detail: {
+              visible: true,
+              open: false,
+              activeFlags: (i & 1) === 0 ? [FLAG_HUB_FLAG, 'fauna'] : [FLAG_HUB_FLAG, 'weather'],
+            },
+          }),
+        );
+      }
+    });
+    const activePerCallMs = active.normalisedMs / N;
+    console.info(
+      `[flag-hub/ui] dormant=${dormantPerCallMs.toFixed(5)} ms (budget 0.020 ms), ` +
+        `active=${activePerCallMs.toFixed(5)} ms (budget 0.200 ms, factor=${active.runnerFactor.toFixed(2)})`,
+    );
+    // Real budget <= 0.20 ms; Rule-9 10x CI limit = 2.0 ms.
+    expect(activePerCallMs).toBeLessThanOrEqual(2.0);
+  });
+});

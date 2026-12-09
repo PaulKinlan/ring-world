@@ -152,6 +152,39 @@ export {
   type UiJournalSummary,
 } from './panels/field-journal/types.ts';
 export {
+  type FlagHubPanelHandle,
+  type FlagHubPanelOptions,
+  mountFlagHubPanel,
+} from './panels/flag-hub/panel.ts';
+export {
+  applyPresetToFlags,
+  FLAG_HUB_APPLY_EVENT,
+  FLAG_HUB_CATALOG,
+  FLAG_HUB_EVENT,
+  FLAG_HUB_FLAG,
+  FLAG_HUB_MILESTONES,
+  FLAG_HUB_PRESETS,
+  FLAG_HUB_READY_EVENT,
+  type FlagHubApplyDetail,
+  type FlagHubApplySource,
+  type FlagHubDetail,
+  type FlagHubEntry,
+  type FlagHubItem,
+  type FlagHubMilestoneId,
+  type FlagHubMilestoneMeta,
+  type FlagHubPanelDetail,
+  type FlagHubPreset,
+  formatFlagsQuery,
+  matchingPresetId,
+  mergeEntriesWithAvailable,
+  type NormalizedFlagHubDetail,
+  normalizeFlagHubDetail,
+  normalizeFlagList,
+  normalizeFlagToken,
+  parseFlagsQuery,
+  toggleFlagInList,
+} from './panels/flag-hub/types.ts';
+export {
   type InventoryPanelHandle,
   mountInventoryPanel,
 } from './panels/inventory/panel.ts';
