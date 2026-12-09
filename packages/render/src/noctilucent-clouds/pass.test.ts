@@ -309,7 +309,7 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(sharedEnc2.draw).toHaveBeenCalledWith(NOCTILUCENT_VERTEX_COUNT, 1, 0, 0);
 
-    // 3. Writable-depth sharedColorPass falls back to standalone color-only pass.
+    // 3. Writable-depth sharedColorPass falls back to standalone color-only pass with HiFi-TAA viewport.
     const fallbackEnc = makeMockPassEncoder();
     const cmdEnc3 = { beginRenderPass: vi.fn(() => fallbackEnc) };
     const ctx3 = {
@@ -325,8 +325,30 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(cmdEnc3.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.draw).toHaveBeenCalledWith(NOCTILUCENT_VERTEX_COUNT, 1, 0, 0);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
+
+    // Scratch result reuse keeps packNoctilucentCloudsInto allocation-free on caller-supplied tuple.
+    const scratchRes = { skipReason: 'uninitialized' as const, strength: 0 };
+    const packedRes = packNoctilucentCloudsInto(
+      {
+        ring,
+        view: baseView({ yaw: 0, pitch: 0.14 }),
+        width: 1280,
+        height: 720,
+        sunDir: [Math.cos(-0.175), 0, Math.sin(-0.175)],
+        timeS: 12,
+        active: true,
+        reducedMotion: false,
+      },
+      new Float32Array(NOCTILUCENT_UNIFORM_FLOATS),
+      scratchRes,
+    );
+    expect(packedRes).toBe(scratchRes);
+    expect(scratchRes.skipReason).toBe('ok');
+    expect(scratchRes.strength).toBeGreaterThan(0.8);
 
     pass.destroy();
     expect(destroyed).toContain('noctilucent-clouds.uniforms');

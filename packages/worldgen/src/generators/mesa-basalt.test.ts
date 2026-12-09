@@ -9,7 +9,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
-import { heightAt } from '../terrain/layers.ts';
+import { heightAt, octavesForLevel } from '../terrain/layers.ts';
 import { generateTile } from '../terrain/tile.ts';
 import { basaltColumnsV1Generator } from './basalt-columns-v1.ts';
 import { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
@@ -147,6 +147,18 @@ describe('pluggable world generators: mesa-buttes-v1 & basalt-columns-v1 (#2219)
     // Closed O'Neill cylinder scaling + 16-slice C0 wrap continuity + capsule sweep
     const cylSpec = { ...cylinderBase, generator: 'mesa-buttes-v1' as const };
     const cylCtx = ringContext(cylSpec);
+    // Non-PoT tilesAround0 (islandThree: 320 tiles) must not mis-wrap coarse LOD level 7 (step 128)
+    const l7Step = 1 << 7;
+    const cylCoarseTile = mesaButtesV1Generator.generateTile(cylCtx, { level: 7, ts: 2, tu: 0 });
+    const l7Col = 14;
+    const l7Row = 10;
+    const l7OffsetS = l7Col * l7Step;
+    const l7Ts0 = 2 * l7Step + Math.floor(l7OffsetS / TILE_BASE_M);
+    const l7S = l7OffsetS % TILE_BASE_M;
+    expect(cylCoarseTile.heights[(l7Row + 1) * TILE_HEIGHT_SAMPLES + (l7Col + 1)]).toBeCloseTo(
+      mesaButtesV1Generator.heightAt(cylCtx, l7Ts0, l7S, l7Row * l7Step, octavesForLevel(7)),
+      2,
+    );
     const cylTiles0 = tilesAround(0, cylSpec.circumferenceM);
     for (let iu = 0; iu < 16; iu++) {
       const uM = (-0.8 + (iu / 15) * 1.6) * cylCtx.halfWidthM;
@@ -248,6 +260,18 @@ describe('pluggable world generators: mesa-buttes-v1 & basalt-columns-v1 (#2219)
     // Closed O'Neill cylinder scaling + 16-slice C0 wrap continuity + capsule sweep
     const cylSpec = { ...cylinderBase, generator: 'basalt-columns-v1' as const };
     const cylCtx = ringContext(cylSpec);
+    // Non-PoT tilesAround0 (islandThree: 320 tiles) must not mis-wrap coarse LOD level 7 (step 128)
+    const l7Step = 1 << 7;
+    const cylCoarseTile = basaltColumnsV1Generator.generateTile(cylCtx, { level: 7, ts: 2, tu: 0 });
+    const l7Col = 14;
+    const l7Row = 10;
+    const l7OffsetS = l7Col * l7Step;
+    const l7Ts0 = 2 * l7Step + Math.floor(l7OffsetS / TILE_BASE_M);
+    const l7S = l7OffsetS % TILE_BASE_M;
+    expect(cylCoarseTile.heights[(l7Row + 1) * TILE_HEIGHT_SAMPLES + (l7Col + 1)]).toBeCloseTo(
+      basaltColumnsV1Generator.heightAt(cylCtx, l7Ts0, l7S, l7Row * l7Step, octavesForLevel(7)),
+      2,
+    );
     const cylTiles0 = tilesAround(0, cylSpec.circumferenceM);
     for (let iu = 0; iu < 16; iu++) {
       const uM = (-0.8 + (iu / 15) * 1.6) * cylCtx.halfWidthM;

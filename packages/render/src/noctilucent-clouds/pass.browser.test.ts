@@ -211,6 +211,80 @@ describe('NoctilucentCloudsPass (WebGPU, ?flags=noctilucent-clouds)', () => {
     const occFrame = await captureFrame(rOcc);
     expect(occPass.stats.drawCalls).toBe(1);
     expect(rgbTotals(occFrame.rgba).total).toBe(0);
+
+    // 6. Standalone beginRenderPass fallback (without sharedColorPass) renders cleanly under HiFi-TAA internal size.
+    const soloPass = createNoctilucentCloudsPass();
+    soloPass.setDebugOverride({ sunDir: twilightSun });
+    const soloTex = device?.createTexture({
+      size: [128, 72],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const soloDepth = device?.createTexture({
+      size: [128, 72],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    if (device && soloTex && soloDepth) {
+      try {
+        await soloPass.init(device, ring);
+        device.pushErrorScope('validation');
+        const enc = device.createCommandEncoder();
+        const depthClr = enc.beginRenderPass({
+          colorAttachments: [
+            {
+              view: soloTex.createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            },
+          ],
+          depthStencilAttachment: {
+            view: soloDepth.createView(),
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+        depthClr.end();
+        soloPass.encode({
+          encoder: enc,
+          colorView: soloTex.createView(),
+          depthView: soloDepth.createView(),
+          width: 128,
+          height: 72,
+          timeS: 10.0,
+          ring,
+          view: {
+            ts0: 0,
+            s: 0,
+            u: 0,
+            h: 350,
+            yaw: 0,
+            pitch: 0.14,
+            fovRad: 1.15,
+            timeS: 10.0,
+            pitchDeg: 8,
+            yawDeg: 0,
+            roll: 0,
+            maxSlope: 0,
+            vS: 0,
+            vU: 0,
+            vH: 0,
+          } as never,
+          targets: { internalWidth: 96, internalHeight: 54 },
+        } as never);
+        device.queue.submit([enc.finish()]);
+        await device.queue.onSubmittedWorkDone();
+        expect(await device.popErrorScope()).toBeNull();
+        expect(soloPass.stats.drawCalls).toBe(1);
+        expect(soloPass.stats.lastCoalesced).toBe(false);
+      } finally {
+        soloPass.destroy();
+        soloTex.destroy();
+        soloDepth.destroy();
+      }
+    }
   });
 
   it('meets GPU timestamp budget at 1080p high on hardware GPUs (with SwiftShader CI guard)', async () => {

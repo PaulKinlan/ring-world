@@ -58,19 +58,29 @@ export interface NoctilucentPassStats {
 }
 
 export interface NoctilucentPackInput {
-  readonly ring: RingSpec | null | undefined;
-  readonly view: Readonly<ViewState>;
-  readonly width: number;
-  readonly height: number;
-  readonly sunDir: readonly [number, number, number];
-  readonly timeS: number;
-  readonly active: boolean;
-  readonly reducedMotion: boolean;
+  ring: RingSpec | null | undefined;
+  view: Readonly<ViewState>;
+  width: number;
+  height: number;
+  sunDir: readonly [number, number, number];
+  timeS: number;
+  active: boolean;
+  reducedMotion: boolean;
 }
 
 export interface NoctilucentPackResult {
-  readonly skipReason: NoctilucentSkipReason;
-  readonly strength: number;
+  skipReason: NoctilucentSkipReason;
+  strength: number;
+}
+
+function setPackResult(
+  dst: NoctilucentPackResult,
+  skipReason: NoctilucentSkipReason,
+  strength: number,
+): NoctilucentPackResult {
+  dst.skipReason = skipReason;
+  dst.strength = strength;
+  return dst;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -118,17 +128,18 @@ export function noctilucentSkipReason(
 
 /**
  * Packs 112-byte uniform block for `NoctilucentCloudsPass` using the exact left-handed Arcward
- * camera basis matching `frame/camera.ts`. Allocates zero heap objects besides its tiny return tuple.
+ * camera basis matching `frame/camera.ts`. Reuses `outResult` when provided for zero per-frame heap allocations.
  */
 export function packNoctilucentCloudsInto(
-  input: NoctilucentPackInput,
+  input: Readonly<NoctilucentPackInput>,
   out: Float32Array,
+  outResult: NoctilucentPackResult = { skipReason: 'uninitialized', strength: 0 },
 ): NoctilucentPackResult {
   if (out.length < NOCTILUCENT_UNIFORM_FLOATS) {
-    return { skipReason: 'uninitialized', strength: 0 };
+    return setPackResult(outResult, 'uninitialized', 0);
   }
   if (!(input.width > 0) || !(input.height > 0)) {
-    return { skipReason: 'zero-viewport', strength: 0 };
+    return setPackResult(outResult, 'zero-viewport', 0);
   }
 
   const rawSx = input.sunDir[0] ?? 1;
@@ -136,7 +147,7 @@ export function packNoctilucentCloudsInto(
   const rawSz = input.sunDir[2] ?? -0.17;
   const sLen = Math.hypot(rawSx, rawSy, rawSz);
   if (!Number.isFinite(sLen) || sLen <= 1e-5) {
-    return { skipReason: 'deep-night', strength: 0 };
+    return setPackResult(outResult, 'deep-night', 0);
   }
   const sx = rawSx / sLen;
   const sy = rawSy / sLen;
@@ -145,12 +156,12 @@ export function packNoctilucentCloudsInto(
 
   const skip = noctilucentSkipReason(input.ring, sunElevRad, input.active);
   if (skip !== 'ok' || !input.ring) {
-    return { skipReason: skip, strength: 0 };
+    return setPackResult(outResult, skip, 0);
   }
 
   const horizSunLen = Math.hypot(sx, sy);
   if (horizSunLen <= 1e-4) {
-    return { skipReason: 'deep-night', strength: 0 };
+    return setPackResult(outResult, 'deep-night', 0);
   }
   const sunHorizX = sx / horizSunLen;
   const sunHorizY = sy / horizSunLen;
@@ -195,7 +206,7 @@ export function packNoctilucentCloudsInto(
     pitch < NOCTILUCENT_MIN_ELEV_RAD - halfDiagFov - 0.04 ||
     pitch > NOCTILUCENT_MAX_ELEV_RAD + halfDiagFov + 0.04
   ) {
-    return { skipReason: 'away-from-solar-horizon', strength: 0 };
+    return setPackResult(outResult, 'away-from-solar-horizon', 0);
   }
 
   // Deep-twilight prominence bell peaking around sunElev = -10 deg (-0.175 rad).
@@ -208,10 +219,7 @@ export function packNoctilucentCloudsInto(
   );
   const strength = clamp(fadeFromDay * fadeToNight * densityGain, 0, 1);
   if (strength <= 0.005) {
-    return {
-      skipReason: sunElevRad > -0.18 ? 'daylight' : 'deep-night',
-      strength: 0,
-    };
+    return setPackResult(outResult, sunElevRad > -0.18 ? 'daylight' : 'deep-night', 0);
   }
 
   // Lower sun -> slightly cooler deeper blue; higher twilight sun -> slightly warmer silver-cyan horizon lip.
@@ -268,5 +276,5 @@ export function packNoctilucentCloudsInto(
   out[26] = NOCTILUCENT_MAX_ELEV_RAD;
   out[27] = sunElevRad;
 
-  return { skipReason: 'ok', strength };
+  return setPackResult(outResult, 'ok', strength);
 }

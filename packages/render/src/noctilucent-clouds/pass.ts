@@ -26,6 +26,8 @@ import {
   NOCTILUCENT_UNIFORM_BYTES,
   NOCTILUCENT_UNIFORM_FLOATS,
   NOCTILUCENT_VERTEX_COUNT,
+  type NoctilucentPackInput,
+  type NoctilucentPackResult,
   type NoctilucentPassStats,
   type NoctilucentSkipReason,
   packNoctilucentCloudsInto,
@@ -91,6 +93,8 @@ export class NoctilucentCloudsPass implements RenderPass {
   readonly #lightSample = createLightSample();
   readonly #sunDirScratch: [number, number, number] = [0.985, 0, -0.175];
   readonly #uniforms = new Float32Array(NOCTILUCENT_UNIFORM_FLOATS);
+  readonly #packInput: NoctilucentPackInput;
+  readonly #packResult: NoctilucentPackResult = { skipReason: 'uninitialized', strength: 0 };
   readonly #stats: NoctilucentPassStats = {
     drawCalls: 0,
     lastCoalesced: false,
@@ -109,6 +113,16 @@ export class NoctilucentCloudsPass implements RenderPass {
   constructor(opts: NoctilucentCloudsPassOptions = {}) {
     this.#active = opts.active ?? true;
     this.#reducedMotion = opts.reducedMotion ?? false;
+    this.#packInput = {
+      ring: null,
+      view: undefined as unknown as HifiFrameContext['view'],
+      width: 0,
+      height: 0,
+      sunDir: this.#sunDirScratch,
+      timeS: 0,
+      active: this.#active,
+      reducedMotion: this.#reducedMotion,
+    };
     this.#passDesc = {
       label: 'noctilucent-clouds',
       colorAttachments: [this.#colorAttachment],
@@ -293,19 +307,16 @@ export class NoctilucentCloudsPass implements RenderPass {
       this.#sunDirScratch[2] = this.#lightSample.sunDirLocal[2] ?? -0.17;
     }
 
-    const packed = packNoctilucentCloudsInto(
-      {
-        ring,
-        view: ctx.view,
-        width: rawW,
-        height: rawH,
-        sunDir: this.#sunDirScratch,
-        timeS: ctx.timeS,
-        active: this.#active,
-        reducedMotion: this.#reducedMotion,
-      },
-      this.#uniforms,
-    );
+    this.#packInput.ring = ring;
+    this.#packInput.view = ctx.view;
+    this.#packInput.width = rawW;
+    this.#packInput.height = rawH;
+    this.#packInput.timeS = ctx.timeS;
+    this.#packInput.active = this.#active;
+    this.#packInput.reducedMotion = this.#reducedMotion;
+    const packed = packNoctilucentCloudsInto(this.#packInput, this.#uniforms, this.#packResult);
+    this.#packInput.ring = null;
+    this.#packInput.view = undefined as unknown as HifiFrameContext['view'];
     if (packed.skipReason !== 'ok') {
       this.#recordSkip(packed.skipReason);
       return;
@@ -350,6 +361,13 @@ export class NoctilucentCloudsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(depthless);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(NOCTILUCENT_VERTEX_COUNT, 1, 0, 0);
