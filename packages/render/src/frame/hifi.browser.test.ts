@@ -30,7 +30,6 @@ import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
 import { buildTerrainShaderWgsl, TerrainPass } from '../terrain/pass.ts';
 import { selectTiles } from '../terrain/select.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { buildTreeImpostorShaderWgsl, buildTreeMeshShaderWgsl } from '../trees/pass.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
@@ -39,15 +38,6 @@ import { type FrameHookPass, HIFI_FLAG, type HifiFrameContext } from './hifi-hoo
 import type { PassEntry } from './passes.ts';
 import { Renderer } from './renderer.ts';
 import { captureFrame, FakeView } from './testing.ts';
-
-let cachedSoftware: boolean | undefined;
-async function isSoftware(): Promise<boolean> {
-  if (cachedSoftware === undefined) {
-    const adapter = await navigator.gpu?.requestAdapter();
-    cachedSoftware = isSoftwareWebGpuAdapter(adapter);
-  }
-  return cachedSoftware;
-}
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -312,9 +302,6 @@ fn fs() -> @location(0) vec4<f32> {
 
   it('produces a pixel-identical terrain capture with prepass + neutral stubs vs M1 terrain alone', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const sw = await isSoftware();
-    const width = sw ? 96 : 128;
-    const height = sw ? 54 : 72;
     const ring = debugRing();
     const groundH = syntheticHeightAt(ring, 0, 12, 0);
     const cam = { ts0: 0, s: 12, u: 0, h: groundH + 25, yaw: 0.25, pitch: -0.35, fovRad: 1.2 };
@@ -329,7 +316,7 @@ fn fs() -> @location(0) vec4<f32> {
       const view = new FakeView();
       view.set(cam, true);
       const r = new Renderer({
-        size: { width, height },
+        size: { width: 128, height: 72 },
         flags: new Set(withHifi ? [HIFI_FLAG] : []),
         quality: 'low',
         passes,
@@ -370,13 +357,13 @@ fn fs() -> @location(0) vec4<f32> {
       if (maxDelta > 0) {
         if (!firstDiff) {
           const px = i / 4;
-          firstDiff = `px=(${px % width},${Math.floor(px / width)}) m1=[${m1[i]},${m1[i + 1]},${m1[i + 2]},${m1[i + 3]}] hifi=[${hifi[i]},${hifi[i + 1]},${hifi[i + 2]},${hifi[i + 3]}]`;
+          firstDiff = `px=(${px % 128},${Math.floor(px / 128)}) m1=[${m1[i]},${m1[i + 1]},${m1[i + 2]},${m1[i + 3]}] hifi=[${hifi[i]},${hifi[i + 1]},${hifi[i + 2]},${hifi[i + 3]}]`;
         }
         differ++;
         if (maxDelta > 2) differOver2++;
       }
     }
-    expect(nonBlack).toBeGreaterThan(Math.floor(width * height * 0.1));
+    expect(nonBlack).toBeGreaterThan(1000);
     // Zero depth-equal dropout pixels; allow rare +/-2 LSB tie-breaks at exact reversed-Z depth
     // ties between coplanar distant tiles ('greater' keeps the first draw, 'equal' keeps the last;
     // observed 0/9216 on Apple Metal 3 and 1/9216 at (28,16) [181,179,170] vs [182,179,172] on SwiftShader).
