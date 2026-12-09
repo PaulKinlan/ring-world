@@ -513,8 +513,16 @@ export class WaterPass implements RenderPass {
           visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
           texture: { sampleType: 'float', viewDimension: '2d-array' },
         },
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        {
+          binding: 5,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float' },
+        },
+        {
+          binding: 6,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float' },
+        },
         { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
@@ -524,7 +532,11 @@ export class WaterPass implements RenderPass {
     const depthLayout = device.createBindGroupLayout({
       label: 'water.depth',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'depth' },
+        },
       ],
     });
     const underwaterLayout = device.createBindGroupLayout({
@@ -535,7 +547,14 @@ export class WaterPass implements RenderPass {
       ],
     });
 
-    const waterMod = device.createShaderModule({ label: 'water', code: WATER_SHADER_WGSL });
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
+    const waterCode = hasF16
+      ? `enable f16;\n${WATER_SHADER_WGSL.replace(
+          'alias wf16 = f32;\nalias wvec2 = vec2<f32>;\nalias wvec3 = vec3<f32>;\nalias wvec4 = vec4<f32>;',
+          'alias wf16 = f16;\nalias wvec2 = vec2<f16>;\nalias wvec3 = vec3<f16>;\nalias wvec4 = vec4<f16>;',
+        )}`
+      : WATER_SHADER_WGSL;
+    const waterMod = device.createShaderModule({ label: 'water', code: waterCode });
     const uwMod = device.createShaderModule({
       label: 'water.underwater',
       code: UNDERWATER_FOG_WGSL,
