@@ -270,6 +270,7 @@ export function attachScenicTour(
   let route: ScenicTourRoute | null =
     opts.route ?? (activeSpec ? buildScenicTourRoute(activeSpec, readPlayerPos(app)) : null);
   let open = opts.initialOpen ?? true;
+  let flyModeSent = false;
   let stopped = false;
 
   const director: ScenicTourDirector | null =
@@ -279,8 +280,15 @@ export function attachScenicTour(
         })
       : null;
 
+  function ensureFlyMode(): void {
+    if (sharedWorld || !app.sim || flyModeSent) return;
+    flyModeSent = true;
+    app.sim.send({ v: 1, type: 'setMode', mode: 'fly' });
+  }
+
   function applyPose(pose: ScenicTourPose): boolean {
     if (sharedWorld || !app.sim) return false;
+    ensureFlyMode();
     app.sim.send({
       v: 1,
       type: 'teleport',
@@ -465,6 +473,7 @@ export function attachScenicTour(
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
     activeSpec = next.spec;
+    flyModeSent = false;
     sharedWorld = isSharedWorldPath(
       typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
     );
@@ -572,10 +581,8 @@ export function attachScenicTour(
       if (!after.reducedMotion || after.stopIndex !== prevIdx) {
         applyPose(pose);
       }
-      if (after.stopIndex !== prevIdx || open) {
-        renderHud();
-      }
       if (after.stopIndex !== prevIdx) {
+        renderHud();
         dispatchStatus();
       }
     },

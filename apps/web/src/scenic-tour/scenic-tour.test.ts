@@ -226,14 +226,22 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
       route: buildScenicTourRoute(open, ORIGIN, { ground: FLAT_GROUND }),
     });
     expect(ctrl.play()).toBe(true);
-    expect(solo.sentSim.length).toBeGreaterThanOrEqual(1);
-    expect((solo.sentSim[0] as { v: number; type: string }).v).toBe(1);
-    expect((solo.sentSim[0] as { type: string }).type).toBe('teleport');
+    expect(solo.sentSim.length).toBeGreaterThanOrEqual(2);
+    expect(solo.sentSim[0]).toEqual({ v: 1, type: 'setMode', mode: 'fly' });
+    expect((solo.sentSim[1] as { v: number; type: string }).v).toBe(1);
+    expect((solo.sentSim[1] as { type: string }).type).toBe('teleport');
+
+    // Subsequent step reuses fly mode (does not spam setMode every 60 ms).
+    ctrl.next();
+    expect(solo.sentSim.filter((m) => (m as { type: string }).type === 'setMode')).toHaveLength(1);
 
     const oneill = ringSpecFromSeed(99n, 'small', cylinderPresets.islandThree).spec;
     solo.emitRingChange(oneill, ORIGIN);
     expect(ctrl.playing).toBe(false);
     expect(ctrl.route?.kind).toBe('oneill-continuous');
+    // Ring swap resets flyModeSent so the new world re-asserts fly mode cleanly on next play.
+    expect(ctrl.play()).toBe(true);
+    expect(solo.sentSim.filter((m) => (m as { type: string }).type === 'setMode')).toHaveLength(2);
     ctrl.stop();
 
     // Shared /w/ world strictly blocks play() and never sends teleport messages (AG3).
