@@ -367,7 +367,13 @@ export class FaunaPass implements RenderPass {
 
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
+    // When M1.5 prepass ran, the coalesced opaque color pass (Terrain/Trees/GroundCover)
+    // is opened with `depthReadOnly: true`. FaunaPass does not write prepass depth and needs
+    // `depthWriteEnabled: true` for self-occlusion and downstream water/SSR depth, so it must
+    // open its own writable-depth pass (flushing the read-only shared pass) rather than binding
+    // a depth-writing pipeline into a read-only-depth sharedColorPass.
+    const coalesced = Boolean(shared?.hasDepth && hifiCtx.prepassRan !== true);
+    this.#shadows.flush();
     let pass: GPURenderPassEncoder | null = null;
     let draws = 0;
     try {

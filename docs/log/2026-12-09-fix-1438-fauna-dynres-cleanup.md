@@ -9,7 +9,8 @@
 Strictly inside `packages/render/src/fauna/`:
 
 1. **`packages/render/src/fauna/pass.ts`**:
-   - When coalesced into `ctx.sharedColorPass`, resets `setViewport(0, 0, fbW, fbH, 0, 1)` and `setScissorRect(0, 0, fbW, fbH)` using `ctx.targets?.internalWidth ?? ctx.width` and `ctx.targets?.internalHeight ?? ctx.height` (with `Number.isFinite` + `>= 1` + function checks) so `FaunaPass` never inherits stale viewport/scissor state or output-resolution bounds under TAA dynamic resolution.
+   - Guards `sharedColorPass` coalescing with `!hifiCtx.prepassRan` (`Boolean(shared?.hasDepth && !hifiCtx.prepassRan)`) so `FaunaPass` (whose pipeline has `depthWriteEnabled: true` and does not participate in `PrepassPass`) opens its own writable-depth pass under M1.5 rather than binding a depth-writing pipeline into a `depthReadOnly: true` `sharedColorPass` (preventing a WebGPU validation error under default-on M1.5 `render-hifi`).
+   - When coalesced into `ctx.sharedColorPass` (M1 / non-prepass), resets `setViewport(0, 0, fbW, fbH, 0, 1)` and `setScissorRect(0, 0, fbW, fbH)` using `ctx.targets?.internalWidth ?? ctx.width` and `ctx.targets?.internalHeight ?? ctx.height` (with `Number.isFinite` + `>= 1` + function checks) so `FaunaPass` never inherits stale viewport/scissor state or output-resolution bounds under TAA dynamic resolution.
    - Moves standalone `beginRenderPass` inside the `try` block and unconditionally clears `this.#colorAttachment.view` and `this.#depthAttachment.view` in `finally` and `destroy()` so destroyed `GPUTextureView` handles are never retained across resizes or throws.
 2. **`packages/render/src/fauna/fauna.wgsl`**:
    - Guards `normalize(cylinderRotateNormal(...))` in `vsFauna` and `normalize(in.worldNormal)` / `normalize(frame.sunDir.xyz)` in `fsFauna` against zero-length vectors so degenerate inputs cannot propagate `NaN` into HDR bloom.
