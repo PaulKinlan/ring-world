@@ -196,12 +196,15 @@ describe('world-probe spatial acoustics (#1131, #1132)', () => {
     expect(airborne.surfaceMaterial).toBe('grass');
     expect(matCalls).toBe(1);
 
-    // Wading in shallow stream (h within 0.45 m of water surface) -> overrides to 'water'.
+    // Wading in physically consistent ankle/calf-deep stream (groundH=50, surfaceM=50.35,
+    // depthM=0.35, eye height h=51.7) -> overrides to 'water', while high flyover (h=80) does not.
     const wadeQueries: AcousticWorldQueries = {
       ...rockQueries,
-      waterAt: () => ({ kind: 'stream', surfaceM: 51.5, depthM: 0.4, flowS: 0.8, flowU: 0 }),
+      waterAt: () => ({ kind: 'stream', surfaceM: 50.35, depthM: 0.35, flowS: 0.8, flowU: 0 }),
     };
     const wading = probeWorldAcoustics(spec, { ts0: 0, s: 10, u: 0, h: 51.7 }, 0, wadeQueries);
     expect(wading.surfaceMaterial).toBe('water');
+    const flyOverStream = probeWorldAcoustics(spec, { ts0: 0, s: 10, u: 0, h: 80 }, 0, wadeQueries);
+    expect(flyOverStream.surfaceMaterial).toBe('grass');
   });
 });

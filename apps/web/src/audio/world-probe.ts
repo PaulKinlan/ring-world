@@ -384,10 +384,13 @@ export function probeWorldAcoustics(
     biomeChorus = clamp01(cover * wetness * warmth * 1.45) * canopyFade;
   }
 
-  // Surface footstep material: shallow wading water overrides ground, otherwise query materialAt
-  // only while near ground (AGL <= 4 m) to keep high-altitude flight probes zero-overhead (#1172).
+  // Surface footstep material: shallow wading water overrides ground when feet are near a wet
+  // bed (pos.h is eye height ~1.65-1.75 m above groundH), otherwise query materialAt strictly
+  // while near ground (AGL <= 4 m) to keep high-altitude flight probes zero-overhead (#1172).
   let surfaceMaterial: FootstepMaterial = 'grass';
-  if (centerWet && h <= centerWater.surfaceM + 0.45 && agl <= 2.4) {
+  const hasStandingWater =
+    centerWet && (centerWater.surfaceM > groundH + 0.02 || centerWater.depthM > 0.02);
+  if (hasStandingWater && agl <= 2.6 && h <= centerWater.surfaceM + 2.6) {
     surfaceMaterial = 'water';
   } else if (agl <= 4 && queries.materialAt) {
     try {

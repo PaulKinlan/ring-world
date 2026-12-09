@@ -330,9 +330,16 @@ describe('audio-soundscape flag math and lifecycle', () => {
     const ts0 = 0;
 
     let stepS = 0;
+    let curTs0 = ts0;
+    let extraAltM = 0;
     const app = fakeApp(spec, () => ({
       tick: 1,
-      pos: { ts0, s: stepS, u: 0, h: worldgen.heightAt(rctx, ts0, stepS, 0) + 1.65 },
+      pos: {
+        ts0: curTs0,
+        s: stepS,
+        u: 0,
+        h: worldgen.heightAt(rctx, curTs0, stepS, 0) + 1.65 + extraAltM,
+      },
       look: [0, 0],
     }));
 
@@ -354,6 +361,21 @@ describe('audio-soundscape flag math and lifecycle', () => {
         (c) => (c[0] as { type?: string } | undefined)?.type === 'trigger',
       ) ?? [];
     expect(triggerCalls.length).toBeGreaterThanOrEqual(2);
+
+    // High-altitude Atlas teleport (>50 km) directly down onto ground must reset cadence and NOT
+    // fire a spurious max-intensity landing thud.
+    extraAltM = 5_000;
+    await vi.advanceTimersByTimeAsync(100);
+    const callsBeforeTeleport = footstepNode?.port.postMessage.mock.calls.length ?? 0;
+    curTs0 = 2_000; // 128 km spinward teleport
+    extraAltM = 0;
+    await vi.advanceTimersByTimeAsync(100);
+    const landCallsAfterTeleport =
+      footstepNode?.port.postMessage.mock.calls.slice(callsBeforeTeleport).filter((c) => {
+        const m = c[0] as { type?: string; kind?: string } | undefined;
+        return m?.type === 'trigger' && m.kind === 'land';
+      }) ?? [];
+    expect(landCallsAfterTeleport).toHaveLength(0);
 
     dispose?.();
     expect(footstepNode?.port.postMessage).toHaveBeenCalledWith({ type: 'stop' });

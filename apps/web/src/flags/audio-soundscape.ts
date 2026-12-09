@@ -265,6 +265,7 @@ const flag: FeatureFlag = {
       let speedMps = 0;
       let horizontalSpeedMps = 0;
       let dtS = 0;
+      let teleported = false;
       if (hasPrev && now > prevTimeMs) {
         dtS = (now - prevTimeMs) / 1000;
         const dS =
@@ -274,7 +275,9 @@ const flag: FeatureFlag = {
         const dU = live.pos.u - prevPos.u;
         const dH = live.pos.h - prevPos.h;
         const dist = Math.hypot(dS, dU, dH);
-        if (Number.isFinite(dist) && dist < TELEPORT_POLL_M && dtS > 0.005) {
+        if (!Number.isFinite(dist) || dist >= TELEPORT_POLL_M) {
+          teleported = true;
+        } else if (dtS > 0.005) {
           speedMps = dist / dtS;
           horizontalSpeedMps = Math.hypot(dS, dU) / dtS;
         }
@@ -348,6 +351,9 @@ const flag: FeatureFlag = {
       }
 
       if (footstepHandle && footstepCadence) {
+        if (teleported) {
+          footstepCadence = audioMod.createFootstepCadence();
+        }
         const density = Number.isFinite(spec.atmosphere.density)
           ? Math.max(0, spec.atmosphere.density)
           : 0;
