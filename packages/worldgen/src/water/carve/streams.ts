@@ -48,6 +48,20 @@ export function gullyDepth(
   rs: number,
   ru: number,
 ): number {
+  if (
+    !p ||
+    !Number.isInteger(dir) ||
+    dir < 0 ||
+    dir >= 8 ||
+    !Number.isFinite(rs) ||
+    !Number.isFinite(ru) ||
+    !Number.isFinite(p.cellM) ||
+    p.cellM <= 0 ||
+    !Number.isInteger(p.nx) ||
+    p.nx <= 0
+  ) {
+    return 0;
+  }
   const cM = p.cellM;
   const i = cell % p.nx;
   const j = (cell - i) / p.nx;
@@ -58,9 +72,9 @@ export function gullyDepth(
   if (ly < edge) edge = ly;
   if (cM - ly < edge) edge = cM - ly;
   const band = Math.min(EDGE_FADE_M, 0.15 * cM);
-  if (edge <= 0) return 0;
+  if (!(edge > 0) || !(band > 0)) return 0;
   const e = smoothstep(0, band, edge);
-  if (e <= 0) return 0;
+  if (!(e > 0)) return 0;
 
   const diag = (dir & 1) === 1;
   const ex = diag ? (DI[dir] as number) * INV_SQRT2 : (DI[dir] as number);
