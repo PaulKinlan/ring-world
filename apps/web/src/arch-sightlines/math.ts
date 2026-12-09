@@ -131,12 +131,29 @@ export function createArchShadowEdge(): ArchShadowEdge {
 
 /** Float64 normalised coordinate along the ring circumference in [0, 1), continuous across s = 0. */
 export function ringFractionOfPos(pos: RingPos, circumferenceM: number): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
-  return floorMod(pos.ts0 * TILE_BASE_M + pos.s, circumferenceM) / circumferenceM;
+  if (
+    !pos ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return 0;
+  }
+  const absProd = pos.ts0 * TILE_BASE_M;
+  if (Number.isFinite(absProd) && Math.abs(pos.ts0) <= 1e14 && Math.abs(pos.s) <= 1e14) {
+    return floorMod(absProd + pos.s, circumferenceM) / circumferenceM;
+  }
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesAround) && tilesAround > 0 ? floorMod(pos.ts0, tilesAround) : 0;
+  const wrappedS = floorMod(pos.s, circumferenceM);
+  return floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM) / circumferenceM;
 }
 
 /** Wraps an angle in radians into (-pi, pi]. */
 export function wrapSignedAngle(rad: number): number {
+  if (!Number.isFinite(rad)) return 0;
   const wrapped = floorMod(rad + Math.PI, TWO_PI) - Math.PI;
   return wrapped <= -Math.PI ? Math.PI : wrapped;
 }
@@ -154,6 +171,20 @@ export function archLocalVector(
   radiusM: number,
   out: ArchLocalVec,
 ): ArchLocalVec {
+  if (
+    !Number.isFinite(phiRad) ||
+    !Number.isFinite(uTargetM) ||
+    !Number.isFinite(u0M) ||
+    !Number.isFinite(h0M) ||
+    !Number.isFinite(radiusM) ||
+    radiusM <= 0
+  ) {
+    out.dx = 0;
+    out.dy = 0;
+    out.dz = 0;
+    out.distanceM = 0;
+    return out;
+  }
   const half = 0.5 * phiRad;
   const sinHalf = Math.sin(half);
   const dx = Math.sin(phiRad);
@@ -183,6 +214,20 @@ export function projectDirection(
   out: ProjectedPoint,
   ndcMargin = 0.08,
 ): ProjectedPoint {
+  if (
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy) ||
+    !Number.isFinite(dz) ||
+    !Number.isFinite(yaw) ||
+    !Number.isFinite(pitch) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    out.visible = false;
+    return out;
+  }
   const cy = Math.cos(yaw);
   const sy = Math.sin(yaw);
   const cp = Math.cos(pitch);
@@ -198,18 +243,18 @@ export function projectDirection(
   const uz = cp;
 
   const fwd = dx * fx + dy * fy + dz * fz;
-  if (fwd <= 1e-6 || width <= 0 || height <= 0) {
+  if (!Number.isFinite(fwd) || fwd <= 1e-6) {
     out.visible = false;
     return out;
   }
   const right = dx * rx + dy * ry;
   const up = dx * ux + dy * uy + dz * uz;
-  const safeFov = Math.max(0.1, Math.min(2.9, fovY));
+  const safeFov = Number.isFinite(fovY) ? Math.max(0.1, Math.min(2.9, fovY)) : 1.0;
   const f = 1 / Math.tan(0.5 * safeFov);
   const aspect = Math.max(0.25, width / height);
   const ndcX = (right * (f / aspect)) / fwd;
   const ndcY = (up * f) / fwd;
-  const limit = 1 + ndcMargin;
+  const limit = 1 + (Number.isFinite(ndcMargin) ? ndcMargin : 0.08);
 
   out.ndcX = ndcX;
   out.ndcY = ndcY;
@@ -230,9 +275,13 @@ export function projectDirection(
  * matching `squaresDuskDurationS` in `packages/light/src/squares.ts`.
  */
 function shadowStarContactOffsetRad(spec: RingSpec, plateRadiusM: number): number {
-  const alpha = Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD);
+  const rawAlpha = spec.star?.angularRadiusRad;
+  const alpha = Number.isFinite(rawAlpha) ? Math.max(rawAlpha, MIN_ALPHA_RAD) : MIN_ALPHA_RAD;
+  if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0 || !Number.isFinite(plateRadiusM)) {
+    return HALF_PI - alpha;
+  }
   const pOverR = plateRadiusM / spec.radiusM;
-  if (pOverR <= 0) return HALF_PI - alpha;
+  if (!(pOverR > 0)) return HALF_PI - alpha;
   const ratio = Math.sin(alpha) / pOverR;
   return ratio < 1 ? Math.atan2(ratio, Math.sqrt(1 - ratio * ratio)) - alpha : HALF_PI - alpha;
 }
@@ -242,9 +291,18 @@ function shadowStarContactOffsetRad(spec: RingSpec, plateRadiusM: number): numbe
  * at `timeS`. Remains stable on the same plate as the shadow ring orbits forward in `+s`.
  */
 export function nearestShadowPlateIndex(spec: RingSpec, sNorm: number, timeS: number): number {
-  if (spec.light.kind !== 'squares') return 0;
+  if (spec?.light?.kind !== 'squares') return 0;
+  if (!Number.isFinite(sNorm) || !Number.isFinite(timeS)) return 0;
   const { count, phase, periodS } = spec.light.plates;
-  if (count <= 0 || !Number.isFinite(periodS) || periodS <= 0) return 0;
+  if (
+    !Number.isFinite(count) ||
+    count <= 0 ||
+    !Number.isFinite(periodS) ||
+    periodS <= 0 ||
+    !Number.isFinite(phase)
+  ) {
+    return 0;
+  }
   const ringFrac0 = fract(phase / TWO_PI + fract(timeS / periodS));
   const raw = (sNorm - ringFrac0) * count;
   return floorMod(Math.round(raw), count) + 1;
@@ -267,9 +325,30 @@ export function intersectArchCenterRay(
 ): ArchGazeHit {
   out.hit = false;
   out.plateIndex = 0;
+  if (
+    !spec ||
+    !pos ||
+    !Number.isFinite(yaw) ||
+    !Number.isFinite(pitch) ||
+    !Number.isFinite(timeS) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h) ||
+    !Number.isFinite(minPhiRad)
+  ) {
+    return out;
+  }
   const R = spec.radiusM;
   const halfW = 0.5 * spec.widthM;
-  if (!Number.isFinite(R) || R <= 0 || !Number.isFinite(halfW) || halfW <= 0) return out;
+  if (
+    !Number.isFinite(R) ||
+    R <= 0 ||
+    !Number.isFinite(halfW) ||
+    halfW <= 0 ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return out;
+  }
 
   const cy = Math.cos(yaw);
   const sy = Math.sin(yaw);
@@ -315,15 +394,23 @@ export function intersectArchCenterRay(
   out.distanceM = t * R;
   if (spec.light.kind === 'squares') {
     const plates = spec.light.plates;
-    const f = dayFractionAt(spec, sNorm * spec.circumferenceM, timeS);
-    const slotAngle = TWO_PI / plates.count;
-    const phiEdge = shadowStarContactOffsetRad(spec, plates.plateRadiusM);
-    const contactFrac = Math.min(
-      0.5,
-      Math.max(0, (0.5 * plates.angularLength + phiEdge) / slotAngle),
-    );
-    if (f < contactFrac || f > 1 - contactFrac) {
-      out.plateIndex = nearestShadowPlateIndex(spec, sNorm, timeS);
+    if (
+      Number.isFinite(plates.count) &&
+      plates.count > 0 &&
+      Number.isFinite(plates.periodS) &&
+      plates.periodS > 0 &&
+      Number.isFinite(plates.angularLength)
+    ) {
+      const f = dayFractionAt(spec, sNorm * spec.circumferenceM, timeS);
+      const slotAngle = TWO_PI / plates.count;
+      const phiEdge = shadowStarContactOffsetRad(spec, plates.plateRadiusM);
+      const contactFrac = Math.min(
+        0.5,
+        Math.max(0, (0.5 * plates.angularLength + phiEdge) / slotAngle),
+      );
+      if (f < contactFrac || f > 1 - contactFrac) {
+        out.plateIndex = nearestShadowPlateIndex(spec, sNorm, timeS);
+      }
     }
   }
   return out;
@@ -340,9 +427,20 @@ export function computeShadowEclipseStatus(
   timeS: number,
   out: ShadowEclipseStatus,
 ): ShadowEclipseStatus | null {
-  if (spec.light.kind !== 'squares') return null;
+  if (spec?.light?.kind !== 'squares') return null;
+  if (!Number.isFinite(camSNorm) || !Number.isFinite(timeS)) return null;
   const plates = spec.light.plates;
-  if (plates.count <= 0 || !Number.isFinite(plates.periodS) || plates.periodS <= 0) return null;
+  if (
+    !Number.isFinite(plates.count) ||
+    plates.count <= 0 ||
+    !Number.isFinite(plates.periodS) ||
+    plates.periodS <= 0 ||
+    !Number.isFinite(plates.phase) ||
+    !Number.isFinite(plates.angularLength) ||
+    !Number.isFinite(plates.plateRadiusM)
+  ) {
+    return null;
+  }
 
   const dayS = plates.periodS / plates.count;
   const slotAngle = TWO_PI / plates.count;
@@ -404,9 +502,29 @@ export function collectShadowEdgesOnArch(
   maxCount: number,
   out: readonly ArchShadowEdge[],
 ): number {
-  if (spec.light.kind !== 'squares' || maxCount <= 0 || out.length === 0) return 0;
+  if (
+    spec?.light?.kind !== 'squares' ||
+    !Number.isFinite(camSNorm) ||
+    !Number.isFinite(timeS) ||
+    !Number.isFinite(maxCount) ||
+    maxCount <= 0 ||
+    !Array.isArray(out) ||
+    out.length === 0
+  ) {
+    return 0;
+  }
   const plates = spec.light.plates;
-  if (plates.count <= 0 || !Number.isFinite(plates.periodS) || plates.periodS <= 0) return 0;
+  if (
+    !Number.isFinite(plates.count) ||
+    plates.count <= 0 ||
+    !Number.isFinite(plates.periodS) ||
+    plates.periodS <= 0 ||
+    !Number.isFinite(plates.phase) ||
+    !Number.isFinite(plates.angularLength) ||
+    !Number.isFinite(plates.plateRadiusM)
+  ) {
+    return 0;
+  }
 
   const limit = Math.min(maxCount, out.length, plates.count);
   const slotAngle = TWO_PI / plates.count;
@@ -494,6 +612,15 @@ export function describeArchLight(
   timeS: number,
   scratchLight: LightSample,
 ): string {
+  if (
+    !spec ||
+    !Number.isFinite(sNorm) ||
+    !Number.isFinite(timeS) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return 'Night';
+  }
   const absSM = floorMod(sNorm, 1) * spec.circumferenceM;
   lightAtInto(spec, absSM, 0, timeS, scratchLight);
   const f = dayFractionAt(spec, absSM, timeS);
@@ -512,29 +639,60 @@ export function describeArchLight(
 
 /** True when the URL query string activates headless benchmark shot framing (`?benchShot=1`). */
 export function isBenchShotSearch(search: string): boolean {
-  return new URLSearchParams(search).get('benchShot') === '1';
+  return typeof search === 'string' && new URLSearchParams(search).get('benchShot') === '1';
 }
 
-/** Guards the `O` toggle shortcut against modifier chords, key repeat, and text-input focus. */
-export function shouldIgnoreToggleEvent(ev: {
-  readonly code: string;
-  readonly defaultPrevented: boolean;
-  readonly ctrlKey: boolean;
-  readonly metaKey: boolean;
-  readonly altKey: boolean;
-  readonly shiftKey?: boolean;
-  readonly repeat: boolean;
-  readonly target: EventTarget | null;
-}): boolean {
-  if (ev.code !== 'KeyO') return true;
-  if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || ev.repeat) {
-    return true;
-  }
-  const el = ev.target as { tagName?: string; isContentEditable?: boolean } | null;
+function isEditableLike(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const node = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    parentElement?: { tagName?: string; isContentEditable?: boolean } | null;
+  };
+  const el = typeof node.tagName === 'string' ? node : (node.parentElement ?? null);
   if (!el) return false;
   if (el.isContentEditable) return true;
   const tag = el.tagName?.toUpperCase();
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+export interface ToggleGuardDoc {
+  readonly activeElement?: EventTarget | null;
+  readonly documentElement?: {
+    readonly classList?: { contains?(token: string): boolean };
+  } | null;
+  readonly querySelector?: (selector: string) => Element | null;
+}
+
+/** Guards the `O` toggle shortcut against modifier chords, key repeat, Clean View, and text-input focus. */
+export function shouldIgnoreToggleEvent(
+  ev:
+    | {
+        readonly code: string;
+        readonly defaultPrevented: boolean;
+        readonly ctrlKey: boolean;
+        readonly metaKey: boolean;
+        readonly altKey: boolean;
+        readonly shiftKey?: boolean;
+        readonly repeat: boolean;
+        readonly target: EventTarget | null;
+      }
+    | null
+    | undefined,
+  doc?: ToggleGuardDoc | null,
+): boolean {
+  if (ev?.code !== 'KeyO') return true;
+  if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || ev.repeat) {
+    return true;
+  }
+  if (isEditableLike(ev.target) || isEditableLike(doc?.activeElement)) return true;
+  if (doc) {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (typeof doc.querySelector === 'function') {
+      if (doc.querySelector('.aw-ui.aw-clean, .aw-ui[hidden]') !== null) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -553,17 +711,34 @@ export function resolveLabelOffsetY(
   minY: number,
   maxY: number,
 ): number {
-  let candidate = Math.min(Math.max(y, minY), maxY);
+  const safeMinY = Number.isFinite(minY) ? minY : 0;
+  const safeMaxY = Number.isFinite(maxY) ? maxY : safeMinY;
+  const lo = Math.min(safeMinY, safeMaxY);
+  const hi = Math.max(safeMinY, safeMaxY);
+  const safeY = Number.isFinite(y) ? y : lo;
+  let candidate = Math.min(Math.max(safeY, lo), hi);
+  if (!Number.isFinite(x) || !Number.isFinite(halfW) || !Number.isFinite(minGapY) || minGapY <= 0) {
+    return candidate;
+  }
+  const count = Math.max(
+    0,
+    Math.min(
+      Number.isFinite(placedCount) ? Math.floor(placedCount) : 0,
+      placedX.length,
+      placedY.length,
+      placedHalfW.length,
+    ),
+  );
   for (let pass = 0; pass < 6; pass++) {
     let shifted = false;
-    for (let i = 0; i < placedCount; i++) {
+    for (let i = 0; i < count; i++) {
       const px = placedX[i] ?? 0;
       const py = placedY[i] ?? 0;
       const phw = placedHalfW[i] ?? 0;
       if (Math.abs(x - px) < halfW + phw + 6 && Math.abs(candidate - py) < minGapY) {
         const down = py + minGapY;
         const up = py - minGapY;
-        candidate = down <= maxY ? down : Math.max(minY, up);
+        candidate = down <= hi ? down : Math.max(lo, up);
         shifted = true;
       }
     }

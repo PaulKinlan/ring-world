@@ -260,4 +260,76 @@ describe('arch-sightlines pure geometry and eclipse math (#297)', () => {
     const shifted = resolveLabelOffsetY(152, 210, 55, px, py, phw, 1, 32, 40, 600);
     expect(Math.abs(shifted - 150)).toBeGreaterThanOrEqual(32);
   });
+
+  it('guards extreme ts0 overflow, non-finite/degenerate math inputs, activeElement focus, and Clean View (#2031)', () => {
+    const { spec: great } = ringSpecFromName('guard-great', presets.great);
+
+    // Extreme finite ts0 & s must wrap into [0, 1) without Infinity -> NaN.
+    const hugeFrac = ringFractionOfPos({ ts0: 1e308, s: 1e308, u: 0, h: 0 }, great.circumferenceM);
+    expect(Number.isFinite(hugeFrac)).toBe(true);
+    expect(hugeFrac).toBeGreaterThanOrEqual(0);
+    expect(hugeFrac).toBeLessThan(1);
+    expect(ringFractionOfPos({ ts0: Number.NaN, s: 0, u: 0, h: 0 }, great.circumferenceM)).toBe(0);
+
+    // Non-finite wrapSignedAngle / formatArchAngle / archLocalVector / projectDirection.
+    expect(wrapSignedAngle(Number.NaN)).toBe(0);
+    expect(formatArchAngle(Number.NaN)).toBe('0° spinward');
+
+    const vec = createArchLocalVec();
+    archLocalVector(Number.NaN, 0, 0, 0, 0, vec);
+    expect(vec).toEqual({ dx: 0, dy: 0, dz: 0, distanceM: 0 });
+
+    const pt = createProjectedPoint();
+    projectDirection(1, 0, 0, 0, 0, Number.NaN, 1280, 720, pt);
+    expect(pt.visible).toBe(true);
+    expect(Number.isFinite(pt.x) && Number.isFinite(pt.y)).toBe(true);
+    projectDirection(Number.NaN, 0, 0, 0, 0, 1, 1280, 720, pt);
+    expect(pt.visible).toBe(false);
+
+    // Non-finite ray / eclipse / shadow-edge / light inputs.
+    const hit = createArchGazeHit();
+    intersectArchCenterRay(great, { ts0: 0, s: 0, u: 0, h: Number.NaN }, 0, 0.5, 0, hit);
+    expect(hit.hit).toBe(false);
+    const status = createShadowEclipseStatus();
+    expect(computeShadowEclipseStatus(great, Number.NaN, 0, status)).toBeNull();
+    const edges = [createArchShadowEdge()];
+    expect(collectShadowEdgesOnArch(great, 0.2, Number.NaN, 1, edges)).toBe(0);
+    expect(describeArchLight(great, Number.NaN, 0, createLightSample())).toBe('Night');
+
+    // Toggle guard honors nullish event, doc.activeElement, and Clean View.
+    expect(shouldIgnoreToggleEvent(null)).toBe(true);
+    const baseEv = {
+      code: 'KeyO',
+      defaultPrevented: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      target: null,
+    };
+    expect(
+      shouldIgnoreToggleEvent(baseEv, {
+        activeElement: { tagName: 'TEXTAREA' } as unknown as EventTarget,
+      }),
+    ).toBe(true);
+    expect(
+      shouldIgnoreToggleEvent(baseEv, {
+        documentElement: { classList: { contains: (c) => c === 'aw-clean' } },
+      }),
+    ).toBe(true);
+    expect(
+      resolveLabelOffsetY(
+        Number.NaN,
+        100,
+        20,
+        new Float32Array(2),
+        new Float32Array(2),
+        new Float32Array(2),
+        5,
+        20,
+        600,
+        40,
+      ),
+    ).toBe(40);
+  });
 });
