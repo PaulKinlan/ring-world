@@ -1,0 +1,48 @@
+// Barrel exports for `packages/sim/src/starship-nav/` (No Man's Sky Starship Landing-Pad
+// Lock-On, Approach-Funnel Guidance & Auto-Flare Docking Computer).
+export {
+  createStarshipDockingState,
+  resetStarshipDockingState,
+  stepStarshipDockingInto,
+} from './docking.ts';
+export {
+  defaultStarshipPadGroundSampler,
+  discoverNearbyStarshipPads,
+  discoverNearestStarshipPadInto,
+  evaluateStarshipPadCellInto,
+  hashStarshipPadCell,
+  hashStarshipPadToUnit,
+  hashStarshipPadU32,
+  isPadOneillWindowStrip,
+  resolvePadBandPairs,
+  starshipPadSeedToU32,
+} from './pads.ts';
+export {
+  copyStarshipLandingPadInto,
+  createEmptyStarshipDockingStepResult,
+  createEmptyStarshipLandingPad,
+  STARSHIP_FLARE_MAX_BANK_RAD,
+  STARSHIP_FLARE_MAX_SPEED_MPS,
+  STARSHIP_FLARE_REDUCED_MAX_SPEED_MPS,
+  STARSHIP_FUNNEL_MAX_BANK_RAD,
+  STARSHIP_FUNNEL_MAX_SPEED_MPS,
+  STARSHIP_GLIDESLOPE_TAN,
+  STARSHIP_LAUNCH_BOOST_DURATION_S,
+  STARSHIP_LAUNCH_REACQUIRE_COOLDOWN_S,
+  STARSHIP_PAD_APPROACH_RANGE_M,
+  STARSHIP_PAD_CELL_M,
+  STARSHIP_PAD_MAX_RELIEF_RATIO,
+  STARSHIP_PAD_MIN_GROUND_H_M,
+  STARSHIP_PAD_MIN_PERIMETER_H_M,
+  STARSHIP_PAD_UNDERGROUND_MARGIN_M,
+  STARSHIP_PAD_UNLOCK_RANGE_M,
+  STARSHIP_TOUCHDOWN_AGL_M,
+  STARSHIP_TOUCHDOWN_MAX_SINK_MPS,
+  type StarshipDockingInput,
+  type StarshipDockingPhase,
+  type StarshipDockingState,
+  type StarshipDockingStepResult,
+  type StarshipLandingPad,
+  type StarshipPadGroundSampler,
+  type StarshipWaveOffReason,
+} from './types.ts';
