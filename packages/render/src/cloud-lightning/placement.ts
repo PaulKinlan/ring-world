@@ -1,6 +1,6 @@
 // Deterministic wrap-safe mesoscale thunderhead cell placement & zero-allocation packing for
 // Distant Thunderhead Intra-Cloud Sheet Glow & Soft Anvil Illumination (`?flags=cloud-lightning`,
-// order 384 = PASS_ORDER.clouds + 74).
+// order 426 = PASS_ORDER.clouds + 116).
 //
 // WCAG 2.3.1 safety guarantees:
 // - Strictly slow, soft breathing/swelling modulation (`<= 0.35 Hz`, NEVER rapid strobe flashes).
@@ -18,10 +18,10 @@ import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../s
 export const CLOUD_LIGHTNING_FLAG = 'cloud-lightning';
 
 /**
- * Unused pass order: `PASS_ORDER.clouds + 74` (`384`), after `clouds` / `sun-pillars` (`363`)
+ * Unused pass order: `PASS_ORDER.clouds + 116` (`426`), after `clouds` / `flycycle-slalom-gates` (`422`)
  * and well before `PASS_ORDER.resolve` (`800`).
  */
-export const CLOUD_LIGHTNING_PASS_ORDER = PASS_ORDER.clouds + 74; // 384
+export const CLOUD_LIGHTNING_PASS_ORDER = PASS_ORDER.clouds + 116; // 426
 
 /** WCAG 2.3.1 strict upper bound on intra-cloud breathing/swell frequency (Hz, << 3 Hz flash limit). */
 export const CLOUD_LIGHTNING_MAX_FREQ_HZ = 0.35;

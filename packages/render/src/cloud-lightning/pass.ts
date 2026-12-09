@@ -1,5 +1,5 @@
 // Distant Thunderhead Intra-Cloud Sheet Glow & Soft Anvil Illumination render pass
-// (`?flags=cloud-lightning`, order 384 = PASS_ORDER.clouds + 74).
+// (`?flags=cloud-lightning`, order 426 = PASS_ORDER.clouds + 116).
 // Auto-discovered by `packages/render/src/frame/passes.ts`.
 // Coalesces cleanly into depth-attached `ctx.sharedColorPass` with HiFi-TAA-safe
 // `applySharedColorViewport`, WCAG-calm additive blending (`one`, `one`), `depthWriteEnabled: false`,

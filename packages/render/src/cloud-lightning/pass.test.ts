@@ -232,11 +232,11 @@ function makeFakeContext(opts: {
 }
 
 describe('CloudLightningPass', () => {
-  it('auto-discovers behind ?flags=cloud-lightning at unused order 384 (PASS_ORDER.clouds + 74)', () => {
+  it('auto-discovers behind ?flags=cloud-lightning at unused order 426 (PASS_ORDER.clouds + 116)', () => {
     expect(flag).toBe(CLOUD_LIGHTNING_FLAG);
-    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(PASS_ORDER.clouds + 74);
-    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(384);
-    expect(CLOUD_LIGHTNING_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 73);
+    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(PASS_ORDER.clouds + 116);
+    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(426);
+    expect(CLOUD_LIGHTNING_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 115);
     expect(CLOUD_LIGHTNING_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
     const all = discoverPasses();

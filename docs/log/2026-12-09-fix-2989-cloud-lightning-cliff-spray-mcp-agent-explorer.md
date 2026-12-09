@@ -7,7 +7,7 @@
 ## Summary of Changes
 
 1. **`packages/render/src/cloud-lightning/*` (#2934):**
-   - Moved `CLOUD_LIGHTNING_PASS_ORDER` from colliding `PASS_ORDER.clouds + 53` (`363`, which collided with merged `#2913` `SUN_PILLARS_PASS_ORDER`) to unused `PASS_ORDER.clouds + 74` (`384`) across `placement.ts`, `pass.ts`, `cloud-lightning.wgsl`, `pass.test.ts`, and `pass.browser.test.ts`.
+   - Moved `CLOUD_LIGHTNING_PASS_ORDER` from colliding `PASS_ORDER.clouds + 53` (`363`) / `PASS_ORDER.clouds + 74` (`384`, subsequently taken by `#3058` `summit-alpenglow`) to unused `PASS_ORDER.clouds + 116` (`426`) across `placement.ts`, `pass.ts`, `cloud-lightning.wgsl`, `pass.test.ts`, and `pass.browser.test.ts`.
    - Eliminated 256x PRNG collapse & correlated bit-shift reuse in `placement.ts` by introducing `mixHashU32(h, salt)` and deriving every cell attribute with an independent prime salt. Added source-guard and `[0, 1)` attribute spread unit tests in `pass.test.ts`.
    - Passed all 5 arguments to `applySharedColorViewport(shared.encoder, targets?.internalWidth, targets?.internalHeight, ctx.width, ctx.height)` on the coalesced path and applied `applySharedColorViewport` (`setViewport` + `setScissorRect`) on the standalone render pass fallback in `pass.ts`.
 

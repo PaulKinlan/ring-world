@@ -110,7 +110,7 @@ describe('CloudLightningPass (WebGPU browser, ?flags=cloud-lightning)', () => {
     const all = discoverPasses();
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'cloud-lightning')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'cloud-lightning')).toBe(true);
-    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(PASS_ORDER.clouds + 74);
+    expect(CLOUD_LIGHTNING_PASS_ORDER).toBe(PASS_ORDER.clouds + 116);
 
     const pass = createCloudLightningPass() as CloudLightningPass;
     pass.setDebugOverride({ skyLight: 0.06, sunVisible: 0.0, stormActivity: 0.92, glowGain: 1.0 });
