@@ -409,4 +409,108 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     pass.destroy();
   });
+
+  it('specializes terrain.equal vs terrain.surfaces.equal across setSurfacesEnabled and preserves WGSL fast-path gates (#794)', async () => {
+    const drawLog: string[] = [];
+    const ring = debugRing();
+    const pipeDevice = {
+      ...makeMockDevice().device,
+      createShaderModule: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      limits: { maxTextureArrayLayers: 256 },
+      createRenderPipelineAsync: (desc: { label?: string }) =>
+        Promise.resolve({ label: desc.label ?? 'unknown' } as unknown as GPURenderPipeline),
+    } as unknown as GPUDevice;
+
+    const pass = new TerrainPass({
+      initialQuality: 'high',
+      detail: true,
+      surfaces: false,
+      ringKey: 'debug',
+    });
+    await pass.init(pipeDevice, ring);
+    for (const ts of [0, 1]) {
+      expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts, tu: 0 }))).toBe(
+        true,
+      );
+    }
+
+    const recorder = {
+      beginRenderPass() {
+        return {
+          setPipeline(p: unknown) {
+            drawLog.push((p as { label: string }).label);
+          },
+          setBindGroup() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          drawIndexed() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const makeCtx = (prepassRan: boolean, frameSeq: number): FrameContext =>
+      ({
+        device: pipeDevice,
+        encoder: recorder,
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u: 16,
+          h: 12,
+          yaw: 0,
+          pitch: -0.3,
+          fovRad: 1.2,
+        },
+        origin: { absS: 16, u: 16, h: 12 },
+        ring,
+        timeS: 1,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        frameSeq,
+        prepassRan,
+      }) as unknown as FrameContext;
+
+    pass.encode(makeCtx(false, 1));
+    expect(drawLog.at(-1)).toBe('terrain');
+    pass.encode(makeCtx(true, 2));
+    expect(drawLog.at(-1)).toBe('terrain.equal');
+
+    pass.setSurfacesEnabled(true);
+    pass.encode(makeCtx(false, 3));
+    expect(drawLog.at(-1)).toBe('terrain.surfaces');
+    pass.encode(makeCtx(true, 4));
+    expect(drawLog.at(-1)).toBe('terrain.surfaces.equal');
+
+    pass.setSurfacesEnabled(false);
+    pass.encode(makeCtx(true, 5));
+    expect(drawLog.at(-1)).toBe('terrain.equal');
+
+    const wgsl = buildTerrainShaderWgsl();
+    expect(wgsl).toContain('fn fsM1(');
+    const fsM1Body = wgsl.slice(wgsl.indexOf('fn fsM1('), wgsl.indexOf('struct PrepassVOut'));
+    expect(fsM1Body).not.toContain('evaluateTerrainSurfaceGrad(');
+    expect(wgsl).toContain('if (shoreWater >= 0.9999 && suppressFrac <= 0.0)');
+    expect(wgsl).toContain('if (shoreWater < 0.999 && ndoth > 1e-4)');
+    expect(wgsl).toContain('if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5)');
+    expect(wgsl).toContain('if (heightAboveWaterM >= 12.0 || localNz <= 0.65)');
+    expect(wgsl).toContain('fn surfaceSamplePlanarTap(');
+    expect(wgsl).toContain('if (materialId != 4u && heightM <= snowLineM - 90.0)');
+    expect(wgsl).toContain('if (rockExposure > 0.001)');
+    expect(wgsl).toContain('if (d > 70.0 && d < 8500.0)');
+
+    pass.destroy();
+  });
 });

@@ -143,7 +143,7 @@ const TERRAIN_NORMAL_HOOKED = [
   '  let surfDx = dpdx(surfDetailPos);',
   '  let surfDy = dpdy(surfDetailPos);',
   '  var N: vec3<f32>;',
-  '  if (surfaceMat.flags.x > 0.0) {',
+  '  if (surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {',
   '    let surfMatId = classifyTerrainSurfaceId(shoreWater, albedo, roughness, localN.z);',
   '    let surfMoisture = terrainSurfaceMoisture(in.waterState.x, localN.z);',
   '    let surfRes = evaluateTerrainSurfaceGrad(',
@@ -218,6 +218,9 @@ fn classifyTerrainSurfaceId(
 }
 
 fn terrainSurfaceMoisture(heightAboveWaterM: f32, localNz: f32) -> f32 {
+  if (heightAboveWaterM >= 12.0 || localNz <= 0.65) {
+    return 0.0;
+  }
   let nearShore = 1.0 - smoothstep(0.0, 12.0, heightAboveWaterM);
   let flatEnough = 1.0 - smoothstep(0.12, 0.35, 1.0 - localNz);
   return clamp(nearShore, 0.0, 1.0) * flatEnough;
@@ -403,7 +406,20 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
 }
 `;
 
-/** Composes terrain.wgsl with invariant clip position, ambientAt/shadowAt/surfaceMat hooks, and opaque prepass. */
+const TERRAIN_FS_ENTRY_ANCHOR = '@fragment\nfn fs(in: VOut) -> @location(0) vec4<f32> {';
+const TERRAIN_FS_M1_ANCHOR = '@fragment\nfn fsM1(in: VOut) -> @location(0) vec4<f32> {';
+const TERRAIN_NORMAL_M1_ROTATED = [
+  '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
+  '  let cosTheta = in.cylAndMorph.x;',
+  '  let sinTheta = in.cylAndMorph.y;',
+  '  let N = vec3<f32>(',
+  '    localN.x * cosTheta - localN.z * sinTheta,',
+  '    localN.y,',
+  '    localN.x * sinTheta + localN.z * cosTheta,',
+  '  );',
+].join('\n');
+
+/** Composes terrain.wgsl with invariant clip position, ambientAt/shadowAt/surfaceMat hooks, M1 fsM1 specialization, and opaque prepass. */
 export function buildTerrainShaderWgsl(): string {
   if (!terrainWgsl.includes(TERRAIN_POS_ANCHOR)) {
     throw new Error('terrain.wgsl position output anchor not found');
@@ -417,10 +433,20 @@ export function buildTerrainShaderWgsl(): string {
   if (!terrainWgsl.includes(TERRAIN_LIT_COLOR_ANCHOR)) {
     throw new Error('terrain.wgsl lighting hook anchor not found');
   }
+  const fsIdx = terrainWgsl.indexOf(TERRAIN_FS_ENTRY_ANCHOR);
+  if (fsIdx < 0) {
+    throw new Error('terrain.wgsl fs entry anchor not found');
+  }
   const hooked = terrainWgsl
     .replace(TERRAIN_POS_ANCHOR, TERRAIN_POS_INVARIANT)
     .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_HOOKED)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_HOOKED)
+    .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
+  // Dedicated M1 entry point avoids compiling evaluateTerrainSurfaceGrad when surfaces are off (#794).
+  const hookedM1Fs = terrainWgsl
+    .slice(fsIdx)
+    .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_M1_ANCHOR)
+    .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_M1_ROTATED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
@@ -430,6 +456,7 @@ export function buildTerrainShaderWgsl(): string {
     terrainMaterialWgsl(DEFAULT_SURFACE_BIND_GROUP),
     TERRAIN_SURFACE_HELPERS_WGSL,
     hooked,
+    hookedM1Fs,
     TERRAIN_PREPASS_WGSL,
   );
 }
@@ -582,6 +609,8 @@ export class TerrainPass implements RenderPass {
   #initToken = 0;
   #pipeline: GPURenderPipeline | null = null;
   #pipelineEqual: GPURenderPipeline | null = null;
+  #pipelineSurfaces: GPURenderPipeline | null = null;
+  #pipelineSurfacesEqual: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
   #prepassFarPipeline: GPURenderPipeline | null = null;
   #preparedFrameSeq = -1;
@@ -931,9 +960,48 @@ export class TerrainPass implements RenderPass {
         frontFace: 'cw',
       };
 
-      const [pipeline, pipelineEqual, prepassPipeline, prepassFarPipeline] = await Promise.all([
+      const [
+        pipeline,
+        pipelineEqual,
+        pipelineSurfaces,
+        pipelineSurfacesEqual,
+        prepassPipeline,
+        prepassFarPipeline,
+      ] = await Promise.all([
         device.createRenderPipelineAsync({
           label: 'terrain',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint: 'fsM1',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'terrain.equal',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint: 'fsM1',
+            targets: [{ format: 'rgba16float' }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: 'depth32float',
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        }),
+        device.createRenderPipelineAsync({
+          label: 'terrain.surfaces',
           layout: pipelineLayout,
           vertex: vertexState,
           fragment: {
@@ -949,7 +1017,7 @@ export class TerrainPass implements RenderPass {
           },
         }),
         device.createRenderPipelineAsync({
-          label: 'terrain.equal',
+          label: 'terrain.surfaces.equal',
           layout: pipelineLayout,
           vertex: vertexState,
           fragment: {
@@ -1006,6 +1074,8 @@ export class TerrainPass implements RenderPass {
       if (token !== this.#initToken) return;
       this.#pipeline = pipeline;
       this.#pipelineEqual = pipelineEqual;
+      this.#pipelineSurfaces = pipelineSurfaces;
+      this.#pipelineSurfacesEqual = pipelineSurfacesEqual;
       this.#prepassPipeline = prepassPipeline;
       this.#prepassFarPipeline = prepassFarPipeline;
     } catch (err) {
@@ -1073,6 +1143,13 @@ export class TerrainPass implements RenderPass {
     }
 
     const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
+    const activePipeline = this.#surfacesEnabled
+      ? useEqual
+        ? (this.#pipelineSurfacesEqual ?? (this.#pipelineEqual as GPURenderPipeline))
+        : (this.#pipelineSurfaces ?? pipeline)
+      : useEqual
+        ? (this.#pipelineEqual as GPURenderPipeline)
+        : pipeline;
     this.#color.view = ctx.colorView;
     const desc = useEqual ? this.#passDescEqual : this.#passDesc;
     if (useEqual) {
@@ -1083,12 +1160,7 @@ export class TerrainPass implements RenderPass {
     let pass: GPURenderPassEncoder | null = null;
     try {
       pass = ctx.encoder.beginRenderPass(desc);
-      this.#drawGeometry(
-        pass,
-        useEqual ? (this.#pipelineEqual as GPURenderPipeline) : pipeline,
-        vertexBuffer,
-        indexBuffer,
-      );
+      this.#drawGeometry(pass, activePipeline, vertexBuffer, indexBuffer);
     } finally {
       pass?.end();
       const none = undefined as unknown as GPUTextureView;
@@ -1499,6 +1571,8 @@ export class TerrainPass implements RenderPass {
     this.#depthReadOnly.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#pipelineEqual = null;
+    this.#pipelineSurfaces = null;
+    this.#pipelineSurfacesEqual = null;
     this.#prepassPipeline = null;
     this.#prepassFarPipeline = null;
     this.#preparedFrameSeq = -1;

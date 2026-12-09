@@ -585,25 +585,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let waterClearanceM = in.waterState.x;
   let excludeWater = rawSignedH > 0.05;
 
-  var mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
-  var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
-
-  if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
-    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-    let pMat = sampleMatFootprint(pMatUv, pUvDx, pUvDy, parentLayer, excludeWater);
-    let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
-    // Keep dry children from morphing into an all-water parent's colour/slope; waterState handles water.
-    let pIsWater =
-      (1.0 - smoothstep(0.01, 0.08, length(pMat.rgb - terrain.waterMaterial.rgb))) *
-      (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
-    mat = mix(mat, mix(pMat, mat, pIsWater), morph);
-    slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
-  }
-
   // Open water lies strictly flat at waterLevelM. Close-up (< 1.8 km) uses vertical clearance so
   // steep coastal cliffs stay dry rock right down to sea level; mid/high-altitude coastlines
   // (> 3.5 km, where quad footprints are wide) blend smoothly to the anti-aliased sub-quad
   // `rawSignedH = 0` contour so bays, coves, and islands never stair-step into 90-deg squares (#1055).
+  // Evaluate shoreWater ahead of texture fetches (after derivatives above) so pure open-ocean
+  // fragments bypass footprint/slope/morph lookups cleanly (#794).
   let dist2 = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(dist2, 1e-8));
   let distM = dist2 * invDist;
@@ -614,8 +601,35 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
   let farContourBlend = smoothstep(1800.0, 3500.0, distM);
   let shoreWater = mix(closeShoreWater, contourWater, farContourBlend);
-  mat = mix(mat, terrain.waterMaterial, shoreWater);
-  slope = slope * (1.0 - shoreWater);
+
+  var mat: vec4<f32>;
+  var slope: vec2<f32>;
+  if (shoreWater >= 0.9999 && suppressFrac <= 0.0) {
+    mat = terrain.waterMaterial;
+    slope = vec2<f32>(0.0);
+  } else {
+    mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
+    slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
+
+    if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+      let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+      let pMat = sampleMatFootprint(pMatUv, pUvDx, pUvDy, parentLayer, excludeWater);
+      let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
+      // Keep dry children from morphing into an all-water parent's colour/slope; waterState handles water.
+      let pDiffRgb = pMat.rgb - terrain.waterMaterial.rgb;
+      var pIsWater = 0.0;
+      if (dot(pDiffRgb, pDiffRgb) < 0.0064) {
+        pIsWater =
+          (1.0 - smoothstep(0.01, 0.08, length(pDiffRgb))) *
+          (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
+      }
+      mat = mix(mat, mix(pMat, mat, pIsWater), morph);
+      slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
+    }
+
+    mat = mix(mat, terrain.waterMaterial, shoreWater);
+    slope = slope * (1.0 - shoreWater);
+  }
   // Display coastal seabed fallback on suppressed water-tagged texels only after morph pIsWater
   // filtering so dry children morphing toward water parents retain their true land material.
   if (suppressFrac > 0.0 && waterClearanceM < 12.0) {
@@ -736,7 +750,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let H = normalize(L + V);
     let ndoth = max(dot(N, H), 0.0);
     var landSpec = vec3<f32>(0.0);
-    if (ndoth > 1e-4) {
+    if (shoreWater < 0.999 && ndoth > 1e-4) {
       let shininess = mix(96.0, 4.0, roughness * roughness);
       let specWeight = mix(0.32, 0.02, roughness);
       landSpec = sunCol * (pow(ndoth, shininess) * specWeight * sunVis);
@@ -797,7 +811,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Gated by `terrain.detail.y > 0` so M1 flat-water baselines stay bit-for-bit unchanged.
   if (shoreWater > 0.01 && terrain.detail.y > 0.0 && distM > 2000.0) {
     let Vw = -in.camRelPos * invDist;
-    let nw = normalize(vec3<f32>(-sinTheta, 0.0, cosTheta));
+    let nw = vec3<f32>(-sinTheta, 0.0, cosTheta);
     let ndotvW = clamp(dot(nw, Vw), 0.001, 1.0);
     let omv = 1.0 - ndotvW;
     let omv2 = omv * omv;
