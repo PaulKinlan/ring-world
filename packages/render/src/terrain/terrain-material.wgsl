@@ -40,6 +40,10 @@ struct SurfaceMaterialUniforms {
   layerTint3: vec4<f32>,
   // Per-surface colour-free stats (x: invTileSizeM, y: meanHeight, z: meanRoughness, w: resident)
   layerStats: array<vec4<f32>, 16>,
+  // rgb: primary province canopy linear RGB, a: far-forest canopy strength [0, 1]
+  canopyColorA: vec4<f32>,
+  // rgb: secondary province grove/crown accent linear RGB, a: treeline ceiling (m)
+  canopyColorB: vec4<f32>,
 };
 
 @group(3) @binding(0) var<uniform> surfaceMat: SurfaceMaterialUniforms;
@@ -381,6 +385,91 @@ fn surfaceNoiseGrad(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
     (k1 + k3 * u.y) * du.x,
     (k2 + k3 * u.x) * du.y,
   );
+}
+
+// Province-matched far-forest canopy blanket & soft crown-bump shading (> 260 m, zero texture taps).
+// Bridges seamlessly from 3D/impostor forests out to 24 km so flying over wooded provinces keeps
+// lush crimson/violet/emerald canopy continuity instead of dropping to flat dark ground.
+struct FarCanopyResult {
+  albedo: vec3<f32>,
+  localNormal: vec3<f32>,
+  roughness: f32,
+};
+
+fn applyFarForestCanopy(
+  detailPosM: vec3<f32>,
+  macroN: vec3<f32>,
+  albedo: vec3<f32>,
+  roughness: f32,
+  localN: vec3<f32>,
+  slope: f32,
+  materialId: u32,
+  snowMask: f32,
+  d: f32,
+) -> FarCanopyResult {
+  var res: FarCanopyResult;
+  res.albedo = albedo;
+  res.localNormal = localN;
+  res.roughness = roughness;
+
+  let strength = clamp(surfaceMat.canopyColorA.a, 0.0, 1.0);
+  if (
+    strength <= 0.001 ||
+    materialId != 2u ||
+    d <= 260.0 ||
+    d >= 26000.0 ||
+    slope >= 0.38 ||
+    snowMask >= 0.95
+  ) {
+    return res;
+  }
+
+  let treelineM = max(surfaceMat.canopyColorB.a, 180.0);
+  let heightM = detailPosM.z;
+  let altMask =
+    smoothstep(2.0, 14.0, heightM) *
+    (1.0 - smoothstep(treelineM * 0.72, treelineM, heightM));
+  if (altMask <= 0.001) {
+    return res;
+  }
+
+  let distIn = smoothstep(260.0, 1050.0, d);
+  let distOut = 1.0 - smoothstep(16000.0, 26000.0, d);
+  let slopeMask = 1.0 - smoothstep(0.14, 0.36, slope);
+  let baseMask = strength * distIn * distOut * altMask * slopeMask * (1.0 - snowMask);
+  if (baseMask <= 0.002) {
+    return res;
+  }
+
+  // Exact power-of-two divisors of 4096 m periodic detailCoord (zero wrap seam at ts0 = 0):
+  // 16 m crown clusters (256), 64 m grove stands (64), 256 m forest-vs-clearing macro belts (16).
+  let cCrown = surfaceNoiseGrad(detailPosM.xy * 0.0625, 255);
+  let cGrove = surfaceNoiseGrad(detailPosM.xy * 0.015625, 63);
+  let cStand = surfaceNoiseGrad(detailPosM.xy * 0.00390625, 15);
+
+  // Organic forest density: dense canopy mats with subtle natural glades/clearings.
+  let standCoverage = smoothstep(0.18, 0.68, cStand.x * 0.62 + cGrove.x * 0.38);
+  let canopyWeight = clamp(baseMask * (0.42 + 0.58 * standCoverage), 0.0, 0.90);
+
+  // Mottled multi-species crown colour (dominant crimson/plum + secondary sunlit green/violet).
+  let speciesMix = smoothstep(0.24, 0.78, cGrove.x * 0.55 + cCrown.x * 0.45);
+  var canopyAlb = mix(surfaceMat.canopyColorA.rgb, surfaceMat.canopyColorB.rgb, speciesMix);
+  let crownTone = 0.78 + 0.44 * (cCrown.x * 0.65 + cGrove.x * 0.35);
+  canopyAlb = clamp(canopyAlb * crownTone, vec3<f32>(0.0), vec3<f32>(1.5));
+
+  res.albedo = mix(albedo, canopyAlb, canopyWeight);
+  res.roughness = mix(roughness, 0.87, canopyWeight);
+
+  // Soft volumetric crown-top bump shading catching raking sunlight out to 18 km.
+  let bumpFade = 1.0 - smoothstep(3800.0, 18000.0, d);
+  if (bumpFade > 0.005) {
+    let crownSlope = (cCrown.yz * 0.14 + cGrove.yz * 0.11) * (canopyWeight * bumpFade);
+    res.localNormal = surfaceSafeNormalize(
+      vec3<f32>(localN.x - crownSlope.x, localN.y - crownSlope.y, localN.z),
+      macroN,
+    );
+  }
+  return res;
 }
 
 // Samples one colour-free surface layer using top-down planar on flats and Whiteout triplanar on cliffs.
@@ -837,10 +926,10 @@ fn evaluateTerrainSurfaceGrad(
     }
 
     // Zero-extra-tap analytical macro geological weathering & crag breakup across mid/far ranges
-    // (100 m - 6 km) so mountain massifs and headlands retain crisp rock grain past texture fade.
-    if (d > 70.0 && d < 8500.0) {
+    // (100 m - 24 km) so mountain massifs and headlands retain crisp relief when flying high.
+    if (d > 70.0 && d < 24000.0) {
       let geoIn = smoothstep(70.0, 260.0, d);
-      let geoOut = 1.0 - smoothstep(3200.0, 8500.0, d);
+      let geoOut = 1.0 - smoothstep(10000.0, 24000.0, d);
       let geoVis = geoIn * geoOut;
       if (geoVis > 0.005) {
         let gMid = surfaceNoiseGrad(detailPosM.xy * 0.03125, 127); // ~32 m rock buttresses (4096 m exact wrap)
@@ -848,20 +937,41 @@ fn evaluateTerrainSurfaceGrad(
           vec2<f32>(detailPosM.x * 0.0078125 + detailPosM.z * 0.015625, detailPosM.y * 0.0078125 - detailPosM.z * 0.011),
           31,
         ); // ~128 m massif weathering & elevation-coupled fracture bands (4096 m exact wrap)
+        let gMassif = surfaceNoiseGrad(detailPosM.xy * 0.00390625, 15); // ~256 m valley/ridge relief (4096 m exact wrap)
         let rockness = clamp(baseW.z + baseW.y * 0.55 + smoothstep(0.06, 0.24, slope) * 0.45, 0.0, 1.0);
-        let tonalDelta = (gMid.x - 0.5) * 0.32 + (gFar.x - 0.5) * 0.40;
-        let tonalAmp = mix(0.45, 1.0, rockness) * geoVis;
+        let tonalDelta = (gMid.x - 0.5) * 0.28 + (gFar.x - 0.5) * 0.36 + (gMassif.x - 0.5) * 0.26;
+        let tonalAmp = mix(0.48, 1.0, rockness) * geoVis;
         albedo = clamp(albedo * (1.0 + tonalDelta * tonalAmp), vec3<f32>(0.0), vec3<f32>(1.5));
-        if (d < 5000.0) {
+        if (d < 16000.0) {
           let cragSlope =
-            (gMid.yz * 0.15 + gFar.yz * 0.12) *
-            (mix(0.35, 1.0, rockness) * geoVis * (1.0 - smoothstep(1400.0, 5000.0, d)));
+            (gMid.yz * 0.14 * (1.0 - smoothstep(1600.0, 6000.0, d)) +
+              gFar.yz * 0.13 +
+              gMassif.yz * 0.09) *
+            (mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
           localN = surfaceSafeNormalize(
             vec3<f32>(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
             macroN,
           );
         }
       }
+    }
+
+    // Province-canopy-matched macro forest continuity (> 260 m) for flying & vista draw distance.
+    if (d > 260.0) {
+      let canopyRes = applyFarForestCanopy(
+        detailPosM,
+        macroN,
+        albedo,
+        roughness,
+        localN,
+        slope,
+        materialId,
+        snowMask,
+        d,
+      );
+      albedo = canopyRes.albedo;
+      roughness = canopyRes.roughness;
+      localN = canopyRes.localNormal;
     }
   }
 

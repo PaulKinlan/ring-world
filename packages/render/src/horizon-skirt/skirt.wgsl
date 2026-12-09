@@ -124,7 +124,12 @@ fn computeSkirtVert(vid: u32) -> VOut {
   let waterMask = textureSampleLevel(overviewAlbedo, overviewSampler, uv, 0.0).a;
   let surfH = select(rawH, max(rawH, skirt.ring.w), waterMask > 0.5);
   let biasM = skirt.radial.z + min(r, SKIRT_BIAS_MAX_R_M) * skirt.radial.w;
-  let finalH = surfH - biasM;
+  // Inside TerrainPass's nearshore carved-seabed / bay zone (< 4.2 km), keep water-tagged skirt
+  // vertices well below deep carved bay floors so the coarse polar skirt can never poke through
+  // shallow coastal waters or refract as horizontal rings inside WaterPass.
+  let nearWaterSinkM =
+    smoothstep(0.12, 0.55, waterMask) * (1.0 - smoothstep(1400.0, 4200.0, r)) * 120.0;
+  let finalH = surfH - biasM - nearWaterSinkM;
 
   let ringR = max(1000.0, frame.ring.x);
   let theta = ds / ringR;
@@ -216,8 +221,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let skyBounce = skirt.tint.xyz * (skyLight * 0.14 * skirt.tex.w);
   let nightFill = vec3<f32>(0.008, 0.011, 0.018);
 
+  // Subtle slope-driven relief boost on far land harmonizes the 24..280 km skirt with
+  // TerrainPass's extended macro relief when flying at altitude.
+  let slopeMag = clamp(length(in.slopeSU), 0.0, 0.85);
+  let reliefLift = 1.0 + (slopeMag - 0.12) * 0.24 * (1.0 - waterWeight);
+  let landAlbedo = albedo * clamp(reliefLift, 0.88, 1.18);
+
   // Output un-hazed linear scene radiance matching TerrainPass so AtmospherePass applies haze once.
-  let landColor = albedo * (sunTerm + skyBounce + nightFill);
+  let landColor = landAlbedo * (sunTerm + skyBounce + nightFill);
   var colour = landColor;
 
   // Seamless reflective ocean horizon beyond WaterPass (14-16 km) out to 280 km:
