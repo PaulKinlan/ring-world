@@ -1,4 +1,5 @@
 // TypeScript loader, origin-wrapping utility, and reference mirrors for `wind.wgsl` (#162).
+import { windAtWasm, windOffsetWasm, windTreeDisplacementWasm } from './wasm/runtime.ts';
 import windWgslRaw from './wind.wgsl?raw';
 
 /** Raw WGSL source providing `windAt`, `windOffset`, `windTreeDisplacement`, and `windBladeDisplacement`. */
@@ -83,8 +84,8 @@ function windNoisePeriodic(
   return a + uy * (b - a);
 }
 
-/** Pure TypeScript mirror of `windAt` in `wind.wgsl`. Writes `[velS, velU, gust01]`. */
-export function windAt(
+/** Pure TypeScript reference mirror of `windAt` in `wind.wgsl`. Writes `[velS, velU, gust01]`. */
+export function windAtTs(
   worldS: number,
   worldU: number,
   wind: WindUniform,
@@ -139,6 +140,17 @@ export function windAt(
   out[1] = Number.isFinite(vy) ? vy : by;
   out[2] = Number.isFinite(gust01) ? gust01 : 0;
   return out;
+}
+
+/** WASM-accelerated mirror of `windAt` in `wind.wgsl` with automatic TS fallback. */
+export function windAt(
+  worldS: number,
+  worldU: number,
+  wind: WindUniform,
+  out: Vec3Tuple = [0, 0, 0],
+): Vec3Tuple {
+  if (windAtWasm(worldS, worldU, wind, out)) return out;
+  return windAtTs(worldS, worldU, wind, out);
 }
 
 const windScratch: Vec3Tuple = [0, 0, 0];
@@ -203,8 +215,8 @@ function windOffsetFromSample(
   return out;
 }
 
-/** Pure TypeScript mirror of `windOffset` in `wind.wgsl`. */
-export function windOffset(
+/** Pure TypeScript reference mirror of `windOffset` in `wind.wgsl`. */
+export function windOffsetTs(
   worldS: number,
   worldU: number,
   worldH: number,
@@ -220,12 +232,26 @@ export function windOffset(
     out[2] = 0;
     return out;
   }
-  windAt(worldS, worldU, wind, windScratch);
+  windAtTs(worldS, worldU, wind, windScratch);
   return windOffsetFromSample(worldS, worldU, worldH, flex, phase, wind, windScratch, out);
 }
 
-/** Pure TypeScript mirror of `windTreeDisplacement` in `wind.wgsl`. */
-export function windTreeDisplacement(
+/** WASM-accelerated mirror of `windOffset` in `wind.wgsl` with automatic TS fallback. */
+export function windOffset(
+  worldS: number,
+  worldU: number,
+  worldH: number,
+  stiffness: number,
+  phase: number,
+  wind: WindUniform,
+  out: Vec3Tuple = [0, 0, 0],
+): Vec3Tuple {
+  if (windOffsetWasm(worldS, worldU, worldH, stiffness, phase, wind, out)) return out;
+  return windOffsetTs(worldS, worldU, worldH, stiffness, phase, wind, out);
+}
+
+/** Pure TypeScript reference mirror of `windTreeDisplacement` in `wind.wgsl`. */
+export function windTreeDisplacementTs(
   worldS: number,
   worldU: number,
   localX: number,
@@ -245,7 +271,7 @@ export function windTreeDisplacement(
     return out;
   }
   const bend = sway * Math.sqrt(sway);
-  windAt(worldS, worldU, wind, windScratch);
+  windAtTs(worldS, worldU, wind, windScratch);
   windOffsetFromSample(worldS, worldU, localZ, bend, phase, wind, windScratch, out);
   const leafMask = clamp(isLeaf, 0, 1);
   if (leafMask <= 0) return out;
@@ -267,6 +293,49 @@ export function windTreeDisplacement(
   if (Number.isFinite(fAngleY)) out[1] += Math.cos(fAngleY) * fAmp * 0.8;
   if (Number.isFinite(fAngleZ)) out[2] += Math.sin(fAngleZ) * fAmp * 0.35;
   return out;
+}
+
+/** WASM-accelerated mirror of `windTreeDisplacement` in `wind.wgsl` with automatic TS fallback. */
+export function windTreeDisplacement(
+  worldS: number,
+  worldU: number,
+  localX: number,
+  localY: number,
+  localZ: number,
+  swayWeight: number,
+  isLeaf: number,
+  phase: number,
+  wind: WindUniform,
+  out: Vec3Tuple = [0, 0, 0],
+): Vec3Tuple {
+  if (
+    windTreeDisplacementWasm(
+      worldS,
+      worldU,
+      localX,
+      localY,
+      localZ,
+      swayWeight,
+      isLeaf,
+      phase,
+      wind,
+      out,
+    )
+  ) {
+    return out;
+  }
+  return windTreeDisplacementTs(
+    worldS,
+    worldU,
+    localX,
+    localY,
+    localZ,
+    swayWeight,
+    isLeaf,
+    phase,
+    wind,
+    out,
+  );
 }
 
 /** Pure TypeScript mirror of `windBladeDisplacement` in `wind.wgsl`. */

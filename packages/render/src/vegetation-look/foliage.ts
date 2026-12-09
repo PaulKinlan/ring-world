@@ -1,6 +1,7 @@
 // TypeScript loader and pure CPU reference mirrors for `foliage.wgsl` (#162).
 import { composeWgsl } from '../wgsl/compose.ts';
 import foliageWgslRaw from './foliage.wgsl?raw';
+import { foliageClumpDetailWasm } from './wasm/runtime.ts';
 import { type Vec3Tuple, WIND_WGSL } from './wind.ts';
 
 /** Raw WGSL source providing `foliageClumpDetail`, `shadeFoliage`, and `farForestTerrainColor`. */
@@ -130,8 +131,8 @@ function foliageClumpField(qx: number, qy: number, qz: number): number {
   );
 }
 
-/** Pure TypeScript mirror of `foliageClumpDetail` in `foliage.wgsl`. */
-export function foliageClumpDetail(
+/** Pure TypeScript reference mirror of `foliageClumpDetail` in `foliage.wgsl`. */
+export function foliageClumpDetailTs(
   baseAlbedo: ReadonlyVec3,
   worldNormal: ReadonlyVec3,
   detailPos: ReadonlyVec3,
@@ -195,6 +196,21 @@ export function foliageClumpDetail(
     clump,
     thickness: clamp(clampedThick + (0.5 - clump) * 0.42 * detailFade, 0, 1),
   };
+}
+
+/** WASM-accelerated mirror of `foliageClumpDetail` in `foliage.wgsl` with automatic TS fallback. */
+export function foliageClumpDetail(
+  baseAlbedo: ReadonlyVec3,
+  worldNormal: ReadonlyVec3,
+  detailPos: ReadonlyVec3,
+  tint: number,
+  baseThickness: number,
+  distM: number,
+): FoliageClumpResult {
+  return (
+    foliageClumpDetailWasm(baseAlbedo, worldNormal, detailPos, tint, baseThickness, distM) ??
+    foliageClumpDetailTs(baseAlbedo, worldNormal, detailPos, tint, baseThickness, distM)
+  );
 }
 
 function transmissionTint(ar: number, ag: number, ab: number): Vec3Tuple {
