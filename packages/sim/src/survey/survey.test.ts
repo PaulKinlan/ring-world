@@ -380,4 +380,89 @@ describe('survey pointer — arch geometry & worldgen raycast', () => {
     ).toEqual({ kind: 'sky' });
     expect(badWaterCalled).toBe(false);
   });
+
+  it('guards non-finite artificial relay/survey inputs, rejects maxDistM=Infinity, and skips stub rings in surveySystem (#1653)', () => {
+    const { spec: baseSpec } = ringSpecFromName('survey-art-1653', presets.small);
+    const artSpec = {
+      ...baseSpec,
+      light: {
+        kind: 'artificial' as const,
+        artificial: { kind: 'axis-line' as const, dayLengthS: 86_400, phase: 0, condition: 0.4 },
+      },
+    };
+
+    // 1. relaySubstationPosForSegment handles NaN/Infinity segmentIndex and degenerate ring geometry cleanly.
+    const nanSeg = relaySubstationPosForSegment(artSpec, Number.NaN);
+    expect(Number.isFinite(nanSeg.ts0)).toBe(true);
+    expect(Number.isFinite(nanSeg.s)).toBe(true);
+    expect(Number.isFinite(nanSeg.u)).toBe(true);
+    const infRing = relaySubstationPosForSegment(
+      { ...artSpec, circumferenceM: Number.NaN, widthM: Number.POSITIVE_INFINITY },
+      Number.POSITIVE_INFINITY,
+    );
+    expect(Number.isFinite(infRing.ts0)).toBe(true);
+    expect(Number.isFinite(infRing.s)).toBe(true);
+    expect(Number.isFinite(infRing.u)).toBe(true);
+
+    // 2. findRepairableRelayNear rejects maxDistM=Infinity, non-finite pos, and degenerate spec; handles NaN condition/mask.
+    const farPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(findRepairableRelayNear(artSpec, farPos, 0, Number.POSITIVE_INFINITY)).toBeNull();
+    expect(
+      findRepairableRelayNear(artSpec, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, 0, 120),
+    ).toBeNull();
+    expect(findRepairableRelayNear({ ...artSpec, circumferenceM: 0 }, farPos, 0, 120)).toBeNull();
+    const sub0 = relaySubstationPosForSegment(artSpec, 0);
+    expect(
+      findRepairableRelayNear(
+        {
+          ...artSpec,
+          light: {
+            kind: 'artificial',
+            artificial: { ...artSpec.light.artificial, condition: Number.NaN },
+          },
+        },
+        sub0,
+        Number.NaN,
+        120,
+      ),
+    ).toBeNull();
+
+    // 3. surveyViewWithHit sanitizes non-finite artificial.{timeS,repairedMask,toleranceOverR} cleanly.
+    const artCtx = ringContext(artSpec);
+    const skyRes = surveyViewWithHit(
+      artCtx,
+      { pos: { ts0: 0, s: 0, u: 0, h: 500 }, yaw: 0, pitch: Math.PI / 2 - 0.01 },
+      null,
+      null,
+      { timeS: Number.NaN, repairedMask: Number.POSITIVE_INFINITY, toleranceOverR: Number.NaN },
+    );
+    expect(skyRes.result.kind).toBe('sky');
+    if (skyRes.result.distanceM !== undefined) {
+      expect(Number.isFinite(skyRes.result.distanceM)).toBe(true);
+    }
+
+    // 4. surveySystem skips partial/stub RingSpecs safely instead of throwing in sharedRingContext.
+    const stubWorld = createWorld();
+    setRing(
+      stubWorld,
+      {
+        radiusM: 1_000_000,
+        widthM: 100_000,
+        circumferenceM: 6_283_185,
+      } as unknown as typeof baseSpec,
+      { ts0: 0, s: 0, u: 0, h: 10 },
+      [0, 0],
+    );
+    const consumed = { x: 0, y: 0 };
+    expect(() =>
+      stepWorld(
+        stubWorld,
+        [surveySystem],
+        input({ buttons: INPUT_BUTTONS.survey }),
+        consumed,
+        1 / 60,
+      ),
+    ).not.toThrow();
+    expect(stubWorld.outbox).toEqual([]);
+  });
 });

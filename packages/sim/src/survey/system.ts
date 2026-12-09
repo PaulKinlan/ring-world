@@ -7,6 +7,7 @@ import { atlasEnabled, attachSurveyFeature } from '../atlas/state.ts';
 import { discretePressCount } from '../core/input.ts';
 import type { System } from '../core/types.ts';
 import { getActiveDigVolume } from '../digging/state.ts';
+import { isFullRingSpec } from '../player/system.ts';
 import { activeWater, sharedRingContext, waterEnabled } from '../water/state.ts';
 import {
   findRepairableRelayNear,
@@ -20,7 +21,7 @@ export const system: System = {
   name: 'survey',
   order: 200,
   tick(world) {
-    if (!world.ring || world.path) return;
+    if (!world.ring || world.path || !isFullRingSpec(world.ring)) return;
     // Cap at one raycast per tick since `world.view` is fixed for the entire tick.
     if (discretePressCount(world.input, INPUT_BUTTONS.survey, 'surveyPresses') === 0) return;
     const ctx = sharedRingContext(world.ring);

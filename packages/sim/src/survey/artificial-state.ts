@@ -2,6 +2,7 @@
 import { deltaPosS, normalisePos, type RingPos, type RingSpec } from '@arcward/core';
 import { ARTIFICIAL_SEGMENTS, artificialSegmentMasksInto } from '@arcward/light';
 import type { World } from '../core/types.ts';
+import { isFiniteRingPos } from '../player/capsule.ts';
 
 export const ARTIFICIAL_SEGMENTS_COUNT = ARTIFICIAL_SEGMENTS;
 export const ALL_ARTIFICIAL_SEGMENTS_MASK = (1 << ARTIFICIAL_SEGMENTS_COUNT) - 1;
@@ -59,12 +60,16 @@ export function repairArtificialSegment(
  * Alternates between `+0.44 * widthM` and `-0.44 * widthM` rimward corridors centred on the segment arc.
  */
 export function relaySubstationPosForSegment(spec: RingSpec, segmentIndex: number): RingPos {
-  const idx =
-    ((Math.trunc(segmentIndex) % ARTIFICIAL_SEGMENTS_COUNT) + ARTIFICIAL_SEGMENTS_COUNT) %
-    ARTIFICIAL_SEGMENTS_COUNT;
-  const s = ((idx + 0.5) / ARTIFICIAL_SEGMENTS_COUNT) * spec.circumferenceM;
-  const u = (idx % 2 === 0 ? 1 : -1) * (spec.widthM * 0.44);
-  return normalisePos({ ts0: 0, s, u, h: 0 }, spec.circumferenceM);
+  const idx = Number.isFinite(segmentIndex)
+    ? ((Math.trunc(segmentIndex) % ARTIFICIAL_SEGMENTS_COUNT) + ARTIFICIAL_SEGMENTS_COUNT) %
+      ARTIFICIAL_SEGMENTS_COUNT
+    : 0;
+  const circ =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 64;
+  const widthM = Number.isFinite(spec.widthM) && spec.widthM >= 0 ? spec.widthM : 0;
+  const s = ((idx + 0.5) / ARTIFICIAL_SEGMENTS_COUNT) * circ;
+  const u = (idx % 2 === 0 ? 1 : -1) * (widthM * 0.44);
+  return normalisePos({ ts0: 0, s, u, h: 0 }, circ);
 }
 
 /**
@@ -77,11 +82,23 @@ export function findRepairableRelayNear(
   repairedMask: number,
   maxDistM = RELAY_SUBSTATION_RADIUS_M,
 ): number | null {
-  if (spec.light.kind !== 'artificial' || !(maxDistM > 0)) return null;
+  if (
+    spec.light.kind !== 'artificial' ||
+    !Number.isFinite(maxDistM) ||
+    !(maxDistM > 0) ||
+    !isFiniteRingPos(pos) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    !Number.isFinite(spec.widthM) ||
+    spec.widthM < 0
+  ) {
+    return null;
+  }
   const art = spec.light.artificial;
-  const cond = Math.max(0, Math.min(1, art.condition));
+  const cond = Number.isFinite(art.condition) ? Math.max(0, Math.min(1, art.condition)) : 1;
   artificialSegmentMasksInto(spec.seed, cond, _masks);
-  const maskCleared = ~(repairedMask >>> 0) & ALL_ARTIFICIAL_SEGMENTS_MASK;
+  const safeMask = Number.isFinite(repairedMask) ? repairedMask >>> 0 : 0;
+  const maskCleared = ~safeMask & ALL_ARTIFICIAL_SEGMENTS_MASK;
   const faultMask =
     cond < 0.95 ? maskCleared : ((_masks.deadMask | _masks.dimMask) & maskCleared) >>> 0;
   if (faultMask === 0) return null;
@@ -95,7 +112,7 @@ export function findRepairableRelayNear(
     const ds = deltaPosS(sub, pos, spec.circumferenceM);
     const du = pos.u - sub.u;
     const dSq = ds * ds + du * du;
-    if (dSq <= bestDistSq) {
+    if (Number.isFinite(dSq) && dSq <= bestDistSq) {
       bestDistSq = dSq;
       bestIdx = i;
     }

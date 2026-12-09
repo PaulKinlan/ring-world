@@ -167,15 +167,27 @@ export function surveyViewWithHit(
   const archHit = intersectRingArch(ctx.spec, view.pos, dir);
   if (ctx.spec.light.kind === 'artificial' && ctx.spec.circumferenceM > 0) {
     const sNorm = floorMod(absS(view.pos) / ctx.spec.circumferenceM, 1);
+    const safeTimeS =
+      artificial?.timeS !== undefined && Number.isFinite(artificial.timeS) ? artificial.timeS : 0;
+    const safeRepairedMask =
+      artificial?.repairedMask !== undefined && Number.isFinite(artificial.repairedMask)
+        ? artificial.repairedMask >>> 0
+        : 0;
+    const safeTol =
+      artificial?.toleranceOverR !== undefined &&
+      Number.isFinite(artificial.toleranceOverR) &&
+      artificial.toleranceOverR > 0
+        ? artificial.toleranceOverR
+        : undefined;
     const axisHit = inspectArtificialAxisRay(
       ctx.spec,
       ctx.spec.light.artificial,
-      artificial?.timeS ?? 0,
+      safeTimeS,
       { sNorm, uM: view.pos.u, hM: view.pos.h },
       dir,
       archHit ? archHit.distanceM : ctx.spec.radiusM * 2,
-      artificial?.toleranceOverR,
-      artificial?.repairedMask ?? 0,
+      safeTol,
+      safeRepairedMask,
     );
     if (axisHit) {
       return {
