@@ -9,7 +9,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildFallbackGlyphScript, rasterizeGlyphAtlasInto } from './atlas.ts';
@@ -93,9 +93,14 @@ export class InscriptionPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'inscriptions',
     colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
   };
 
   /** Sets `worldgen-lore` `RingHistory` script glyphs (or null to use `ring.seed` fallback). */
@@ -194,7 +199,15 @@ export class InscriptionPass implements RenderPass {
         primitive: {
           topology: 'triangle-list',
           frontFace: 'ccw',
-          cullMode: 'front',
+          // `batch.ts` builds `bitangent = cross(normal, tangent)` (det +1, the opposite handedness
+          // to world-markings), which flips the cube winding: `cullMode: 'back'` drops the OBB's
+          // near faces and keeps its far faces, which pass reversed-Z `less-equal` behind the surface.
+          cullMode: 'back',
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'less-equal',
         },
       };
 
@@ -421,6 +434,7 @@ export class InscriptionPass implements RenderPass {
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
@@ -430,6 +444,7 @@ export class InscriptionPass implements RenderPass {
         pass?.end();
       } finally {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
 
@@ -464,6 +479,7 @@ export class InscriptionPass implements RenderPass {
     this.#boundDepthView = null;
     this.#boundNrView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
