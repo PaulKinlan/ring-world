@@ -11,13 +11,13 @@
 ### 1. `packages/render/src/digging/digging.wgsl`
 - **Vectorized periodic 64-tile noise (`digNoise1Grad`, `digHash24`, `digNoise2Grad`, `digNoise2Val`):**
   - Replaced `2` scalar `digHash11` calls in `digNoise1Grad` with one 2-lane `vec2<f32>` hash after a single `mod64` wrap.
-  - Extracted shared `digHash24(i: vec2<f32>)` evaluating all 4 integer cell corners in one `vec4<f32>` SIMD pass with identical IEEE-754 arithmetic to scalar `digHash21`.
+  - Extracted shared `digHash24(i: vec2<f32>)` evaluating all 4 integer cell corners in one `vec4<f32>` SIMD pass. It writes the `dot(p3, p3.yzx + 33.33)` of scalar `digHash21` as an explicit sum, so the compiler may fuse it differently: close, but not guaranteed bit-identical.
   - Added value-only `digNoise2Val(p: vec2<f32>)` built on `digHash24` for `digSurfaceRoughness` (`fsPrepass`) and `digFoundationDetail` alloy brush grain (`microFade`), skipping unused `du` gradient math.
 - **Vertex-to-fragment bandwidth & cylinder rotation hoisting:**
   - Packed `VOut` from `7` attribute locations to `5` (`camRelPos`, `worldNormalAndFound`, `localNormalAndCos`, `triCoordAndSin`, `albedoRough`).
   - Packed `PrepassVOut` from `6` attribute locations to `4` (`worldNormalAndRough`, `localNormalAndFound`, `triCoord`, `prevClip`).
-  - Hoisted `cos(theta)` / `sin(theta)` inside `computeDigVert` so `shadeDigFragment` rotates perturbed local normals via interpolated `(cos, sin)` only when `dot(tangGrad, tangGrad) > 1e-8`, eliminating per-fragment `cylinderRotateNormal()` (`sincSafe` division/trig) and `pertWorldLen2` `inverseSqrt()`.
-- **Distance micro-detail pruning (bit-exact):**
+  - Hoisted `cos(theta)` / `sin(theta)` inside `computeDigVert` so `shadeDigFragment` rotates perturbed local normals via interpolated `(cos, sin)` only when `dot(tangGrad, tangGrad) > 1e-8`, eliminating per-fragment `cylinderRotateNormal()` (`sincSafe` division/trig) and `pertWorldLen2` `inverseSqrt()`. This is an approximation: the rotation uses the renormalised interpolated `(cos, sin)` instead of `cylinderRotateNormal(pertLocalN, interpolated relS)`, and the final world normal is no longer renormalised (it stays unit length to within fp32 rounding).
+- **Distance micro-detail pruning (exact by construction):**
   - Gated `digFoundationDetail`'s `1 m` seam groove evaluation behind `if (microFade > 0.0)` and moved terrain `oct1Fade` / `reliefFade` evaluation inside the `foundationMask < 0.999` branch.
 
 ### 2. `packages/render/src/ambient/ambient-at.wgsl`
@@ -54,9 +54,10 @@ Paired back-to-back **ABBA** (`origin/main` vs branch, `n = 60` timed frames aft
 | `2560x1440` HiFi + ambient | `digging` | `1.087` | **`1.009`** | **`-7.1%`** | `1.958 -> 1.703` (`-13.0%`) |
 
 - **`ambientAt` upsampling delta (`hifi+amb` minus `hifi+noamb` on `digging`):** `0.168 -> 0.154 ms` (**`-8.3%`**) at `1080p`, and `0.296 -> 0.275 ms` (**`-7.1%`**) at `1440p`.
-- **HDR `rgba16float` (`1280x720`, `2,764,800` RGB channels) & LDR Parity:**
-  - Standalone `DiggingPass`: **`bitDiffs = 0`**, `gt1e3 = 0`, `maxUlp = 0`, `maxAbs = 0.00e+0`, `meanAbs = 0.00e+0` (`0` errors).
-  - HiFi + `AmbientPass`: **`meanAbs = 1.11e-5`**, `gt1e3 = 885 / 2,764,800` (`0.032%`), `maxAbs = 1.66e-2`, `LDR pctGt1 = 0.0256%`, `pctGt4 = 0.0038%` (`0` errors; `SELF A vs A` HDR `bitDiffs = 0`).
+- **Parity (`1280x720`, Metal 3 only; the changes are not bit-exact by construction):**
+  - Standalone `DiggingPass`, compared on the tone-mapped 8-bit output: `maxD = 8`, `meanD = 0.0079`, `0.0256%` of pixels differ by more than 1 LSB, `0.0038%` by more than 4 LSB (`0` errors). The `rgba16float` HDR comparison I first reported for this case (`bitDiffs = 0`) was empty: without `render-hifi` there is no `targets.sceneColorTexture`, so the capture hook copied nothing. I withdraw that claim.
+  - HiFi + `AmbientPass` (`DiggingPass` and ambient changes together), `rgba16float` HDR: `meanAbs = 1.11e-5`, `885 / 2,764,800` channels (`0.032%`) differ by more than `1e-3`, `maxAbs = 1.66e-2`. Tone-mapped 8-bit: `pctGt1 = 0.0256%`, `pctGt4 = 0.0038%` (`0` errors). Running `origin/main` against itself gives HDR `bitDiffs = 0`, so these differences come from the change, not from run-to-run noise.
+  - Parity was measured on Apple Metal 3 only. Other GPUs may round differently.
 
 ---
 
