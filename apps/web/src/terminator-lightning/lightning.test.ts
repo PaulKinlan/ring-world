@@ -26,6 +26,7 @@ class FakeEl {
   type = '';
   children: FakeEl[] = [];
   attrs = new Map<string, string>();
+  dataset: Record<string, string> = {};
   listeners = new Map<string, Set<(e: unknown) => void>>();
   removed = false;
   classList = {
@@ -82,6 +83,7 @@ class FakeDoc {
   activeElement: unknown = null;
   cleanSelector = false;
   modalSelector = false;
+  ariaModalSelector = false;
 
   createElement(tag: string): FakeEl {
     return new FakeEl(tag);
@@ -92,6 +94,9 @@ class FakeDoc {
   querySelector(selector: string): FakeEl | null {
     if (selector === '.aw-ui.aw-clean' && this.cleanSelector) return new FakeEl('div');
     if (selector === 'dialog[open]' && this.modalSelector) return new FakeEl('dialog');
+    if (selector === '[aria-modal="true"]:not([hidden])' && this.ariaModalSelector) {
+      return new FakeEl('div');
+    }
     if (selector === '.aw-tl-hud') {
       return (
         this.body.children.find((e) => e.className.includes('aw-tl-hud') && !e.removed) ?? null
@@ -278,7 +283,11 @@ describe('Terminator Lightning (?flags=rim-lightning)', () => {
       renderSender: sender,
     });
     expect(ctrl.visible).toBe(true);
-    expect(doc.getElementById('aw-rim-lightning-styles')).not.toBeNull();
+    const styleEl = doc.getElementById('aw-rim-lightning-styles');
+    expect(styleEl).not.toBeNull();
+    expect(styleEl?.textContent).toContain('.aw-tl-hud[hidden]');
+    expect(styleEl?.textContent).toContain('html.aw-clean .aw-tl-hud');
+    expect(styleEl?.textContent).not.toContain('html.aw-clean .aw-ui');
 
     expect(
       shouldIgnoreRimLightningKeyEvent(
@@ -314,6 +323,8 @@ describe('Terminator Lightning (?flags=rim-lightning)', () => {
     if (!host || !btn) {
       throw new Error('expected rim-lightning HUD host and button');
     }
+    expect(host.className.split(/\s+/)).not.toContain('aw-ui');
+    expect(host.dataset.panel).toBe('terminator-lightning');
 
     let spaceStopped = false;
     host.dispatch('keydown', {
@@ -369,6 +380,35 @@ describe('Terminator Lightning (?flags=rim-lightning)', () => {
       ),
     ).toBe(true);
     doc.modalSelector = false;
+    doc.ariaModalSelector = true;
+    expect(
+      shouldIgnoreRimLightningKeyEvent(
+        {
+          code: 'KeyE',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+        } as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    doc.ariaModalSelector = false;
+    expect(
+      shouldIgnoreRimLightningKeyEvent(
+        {
+          code: 'KeyE',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          composedPath() {
+            throw new Error('synthetic throwing composedPath');
+          },
+        } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(false);
 
     ctrl.stop();
     expect(host.removed).toBe(true);
