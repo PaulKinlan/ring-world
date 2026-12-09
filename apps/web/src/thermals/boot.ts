@@ -9,6 +9,7 @@ import {
   collectThermalColumns,
   createThermalSample,
   DEFAULT_THERMAL_TUNING,
+  EYE_HEIGHT_M,
   evaluateThermalField,
   type ThermalColumn,
   type ThermalSample,
@@ -29,12 +30,12 @@ export const THERMALS_SAMPLE_MS = 100;
 /** Collision-free hotkey toggling variometer HUD visibility without disabling physics. */
 export const THERMALS_HUD_TOGGLE_KEY = 'KeyL';
 
-const EYE_HEIGHT_M = 1.65;
 const ALOFT_AGL_THRESHOLD_M = 3.0;
 const GLIDE_MIN_SPEED_MPS = 6.0;
 const MIN_POSE_DT_S = 0.02;
 const MAX_POSE_DT_S = 2.0;
 const TELEPORT_RESET_DIST_M = 500;
+const GROUND_CACHE_DIST_M = 1.0;
 
 export interface RingThermalsController {
   readonly visible: boolean;
@@ -90,7 +91,8 @@ export function shouldIgnoreThermalsHotkey(e: KeyboardEvent, doc: Document): boo
  * HUD toggle to `app`.
  */
 export function attachRingThermals(
-  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> &
+    Partial<Pick<App, 'sim'>>,
   opts: AttachRingThermalsOptions = {},
 ): RingThermalsController {
   let activeSpec: RingSpec | undefined = app.spec;
@@ -117,29 +119,47 @@ export function attachRingThermals(
   let stopped = false;
   let visible = true;
   let cachedCtx: RingContext | null = null;
+  let ctxFailed = false;
   const columns: ThermalColumn[] = [];
-  let lastColPos: RingPos | null = null;
+  const lastColPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  let hasLastColPos = false;
+  const lastGroundPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  let hasLastGround = false;
+  let cachedSurfaceH = 0;
+  const samplePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   const sampleScratch: ThermalSample = createThermalSample();
 
-  let prevPos: RingPos | null = null;
+  const prevPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  let hasPrevPos = false;
   let prevSampleMs = 0;
+  let simTimeS: number | null = null;
+  let repairedMask = 0;
   let lastSource: ThermalSourceKind = 'none';
   let lastDetail: RingThermalsHudDetail | null = null;
 
-  const ensureCtx = (spec: RingSpec): RingContext => {
-    if (!cachedCtx) {
+  const tryEnsureCtx = (spec: RingSpec): RingContext | null => {
+    if (cachedCtx || ctxFailed) return cachedCtx;
+    try {
       cachedCtx = ringContext(spec);
+    } catch {
+      ctxFailed = true;
+      cachedCtx = null;
     }
     return cachedCtx;
   };
 
-  const resetForRing = (nextSpec: RingSpec): void => {
+  const resetForRing = (nextSpec: RingSpec, nextTimeS?: number): void => {
     activeSpec = nextSpec;
     cachedCtx = null;
+    ctxFailed = false;
     columns.length = 0;
-    lastColPos = null;
-    prevPos = null;
+    hasLastColPos = false;
+    hasLastGround = false;
+    cachedSurfaceH = 0;
+    hasPrevPos = false;
     prevSampleMs = 0;
+    simTimeS = nextTimeS !== undefined && Number.isFinite(nextTimeS) ? nextTimeS : null;
+    repairedMask = 0;
     lastSource = 'none';
   };
 
@@ -171,41 +191,77 @@ export function attachRingThermals(
       return idle;
     }
 
-    const timeS = cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
+    const timeS = simTimeS !== null ? simTimeS : cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
     const mode = cur?.mode ?? 'walk';
+
+    // Align sample altitude with `packages/sim/src/thermals/system.ts` (foot height in walk, camera in fly).
+    samplePos.ts0 = pos.ts0;
+    samplePos.s = pos.s;
+    samplePos.u = pos.u;
+    samplePos.h = mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h;
 
     // Refresh cached thermal columns on first sample or after moving > spireRefreshDistM.
     const needsCols =
-      !lastColPos ||
+      !hasLastColPos ||
       Math.hypot(deltaPosS(lastColPos, pos, spec.circumferenceM), pos.u - lastColPos.u) >
         tuning.spireRefreshDistM;
     if (needsCols) {
-      const ctxForCols = opts.featuresOverride !== undefined ? null : ensureCtx(spec);
+      const ctxForCols = opts.featuresOverride !== undefined ? null : tryEnsureCtx(spec);
       collectThermalColumns(
         spec,
         ctxForCols,
-        pos,
+        samplePos,
         tuning.spireQueryRadiusM,
         columns,
         tuning,
         opts.featuresOverride,
       );
-      lastColPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+      lastColPos.ts0 = pos.ts0;
+      lastColPos.s = pos.s;
+      lastColPos.u = pos.u;
+      lastColPos.h = pos.h;
+      hasLastColPos = true;
     }
 
-    const groundH = opts.getGroundHeightM
-      ? opts.getGroundHeightM(spec, pos)
-      : heightAt(ensureCtx(spec), pos.ts0, pos.s, pos.u);
-    const safeGroundH = Number.isFinite(groundH) ? groundH : 0;
-    const aglM = Math.max(0, pos.h - EYE_HEIGHT_M - safeGroundH);
+    // Cache ground surface height across tiny (< 1 m) movement to avoid 10 Hz main-thread terrain noise.
+    const needsGround =
+      !hasLastGround ||
+      Math.hypot(deltaPosS(lastGroundPos, pos, spec.circumferenceM), pos.u - lastGroundPos.u) >
+        GROUND_CACHE_DIST_M;
+    if (needsGround) {
+      let rawGroundH = 0;
+      if (opts.getGroundHeightM) {
+        rawGroundH = opts.getGroundHeightM(spec, pos);
+      } else {
+        const ctx = tryEnsureCtx(spec);
+        rawGroundH = ctx ? heightAt(ctx, pos.ts0, pos.s, pos.u) : 0;
+      }
+      // Clamp underwater seabed (< 0) to sea surface (0 m) so AGL over oceans stays physical.
+      cachedSurfaceH = Number.isFinite(rawGroundH) ? Math.max(0, rawGroundH) : 0;
+      lastGroundPos.ts0 = pos.ts0;
+      lastGroundPos.s = pos.s;
+      lastGroundPos.u = pos.u;
+      lastGroundPos.h = pos.h;
+      hasLastGround = true;
+    }
+    const aglM = Math.max(0, samplePos.h - cachedSurfaceH);
 
-    evaluateThermalField(spec, pos, aglM, timeS, columns, 0, sampleScratch, tuning);
+    evaluateThermalField(
+      spec,
+      samplePos,
+      aglM,
+      timeS,
+      columns,
+      repairedMask,
+      sampleScratch,
+      tuning,
+    );
 
     // Derive climb rate (dh/dt) and horizontal speed from consecutive poses without core changes.
     const tMs = nowMs();
     let climbMps = 0;
     let airspeedMps = 0;
-    if (prevPos && prevSampleMs > 0) {
+    if (hasPrevPos && prevSampleMs > 0) {
       const dtS = (tMs - prevSampleMs) * 0.001;
       if (dtS >= MIN_POSE_DT_S && dtS <= MAX_POSE_DT_S) {
         const ds = deltaPosS(prevPos, pos, spec.circumferenceM);
@@ -218,7 +274,11 @@ export function attachRingThermals(
         }
       }
     }
-    prevPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+    prevPos.ts0 = pos.ts0;
+    prevPos.s = pos.s;
+    prevPos.u = pos.u;
+    prevPos.h = pos.h;
+    hasPrevPos = true;
     prevSampleMs = tMs;
 
     // Emit low-frequency source-entry telemetry only on transitions (zero coordinates).
@@ -293,9 +353,19 @@ export function attachRingThermals(
     toggleVisible();
   };
 
+  const offView = app.sim?.on('view', (m) => {
+    if (stopped || !Number.isFinite(m.timeS)) return;
+    simTimeS = m.timeS;
+  });
+
+  const offRepairs = app.sim?.on('artificialRepairs', (m) => {
+    if (stopped) return;
+    repairedMask = m.repairedMask >>> 0;
+  });
+
   const offRingChange = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
-    resetForRing(next.spec);
+    resetForRing(next.spec, next.timeS);
     sampleNow();
   });
 
@@ -319,6 +389,8 @@ export function attachRingThermals(
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
+      offView?.();
+      offRepairs?.();
       offRingChange?.();
       doc?.removeEventListener(RING_THERMALS_READY_EVENT, onReady);
       win?.removeEventListener('keydown', onKeyDown);

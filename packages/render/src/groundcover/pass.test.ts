@@ -1,6 +1,7 @@
 import { emptyViewState, type FrameContext } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { GroundCoverPass } from './pass.ts';
 import type { GroundCoverTerrainSource } from './terrain-source.ts';
 
@@ -134,6 +135,166 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
         expect(Number.isFinite(buf[idx]), `params[${idx}] must be finite`).toBe(true);
       }
     }
+
+    pass.destroy();
+  });
+
+  it('coalesces into sharedColorPass when prepassRan reused and falls back cleanly otherwise (#1202)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      TEXTURE_BINDING: 4,
+      COPY_DST: 2,
+    });
+
+    const device = {
+      features: new Set<string>(),
+      limits: { maxTextureArrayLayers: 64 },
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      queue: { writeBuffer() {}, writeTexture() {} },
+    } as unknown as GPUDevice;
+
+    const fakeSource: GroundCoverTerrainSource = {
+      ringKey: 'test',
+      heightView: {} as GPUTextureView,
+      slopeView: {} as GPUTextureView,
+      materialView: {} as GPUTextureView,
+      generation: 1,
+      lookupSlot: () =>
+        ({
+          layer: 0,
+          minH: -2,
+          maxH: 20,
+          centerH: 0,
+          occupied: true,
+        }) as unknown as ReturnType<GroundCoverTerrainSource['lookupSlot']>,
+    };
+
+    const ring = debugRing();
+    const pass = new GroundCoverPass({ terrainSource: fakeSource });
+    await pass.init(device, ring);
+
+    const sharedCalls: string[] = [];
+    const sharedEncoder = {
+      setViewport(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`vp:${x},${y},${w},${h}`);
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`sc:${x},${y},${w},${h}`);
+      },
+      setPipeline() {
+        sharedCalls.push('pipe');
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexedIndirect() {
+        sharedCalls.push('draw');
+      },
+      end() {
+        sharedCalls.push('end');
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const openedDescs: GPURenderPassDescriptor[] = [];
+    let standaloneEnds = 0;
+    let throwOnDraw = false;
+
+    const makeCtx = (overrides: Partial<HifiFrameContext> = {}): HifiFrameContext =>
+      ({
+        device,
+        encoder: {
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            openedDescs.push(desc);
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              setVertexBuffer() {},
+              setIndexBuffer() {},
+              drawIndexedIndirect() {
+                if (throwOnDraw) throw new Error('simulated groundcover draw throw');
+              },
+              end() {
+                standaloneEnds++;
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), h: 2 },
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 10,
+        quality: 'high',
+        width: 1440,
+        height: 900,
+        ...overrides,
+      }) as HifiFrameContext;
+
+    // 1. Reused prepass + depth-attached sharedColorPass coalesces grass & rocks with 0 beginRenderPass calls.
+    const hifiCtx = makeCtx({
+      frameSeq: 7,
+      prepassRan: true,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+    });
+    pass.preparePrepass(hifiCtx);
+    expect(pass.hasPrepassWork).toBe(true);
+    pass.encode(hifiCtx);
+    expect(openedDescs).toHaveLength(0);
+    expect(sharedCalls[0]).toBe('vp:0,0,1440,900');
+    expect(sharedCalls[1]).toBe('sc:0,0,1440,900');
+    expect(sharedCalls.filter((c) => c === 'draw')).toHaveLength(2);
+    expect(sharedCalls).not.toContain('end');
+
+    // 2. Without preparePrepass (`reused === false`), compute scatter ran on `ctx.encoder`,
+    //    so encode must open a standalone depthReadOnly pass even if sharedColorPass was set.
+    pass.encode(
+      makeCtx({
+        frameSeq: 8,
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      }),
+    );
+    expect(openedDescs).toHaveLength(1);
+    expect(openedDescs[0]?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(standaloneEnds).toBe(1);
+
+    // 3. Reused prepass with depthless sharedColorPass falls back to standalone depthReadOnly pass
+    //    and closes it via try/finally even if drawing throws.
+    const depthlessCtx = makeCtx({
+      frameSeq: 9,
+      prepassRan: true,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+    });
+    pass.preparePrepass(depthlessCtx);
+    throwOnDraw = true;
+    expect(() => pass.encode(depthlessCtx)).toThrow(/simulated groundcover draw throw/);
+    expect(openedDescs).toHaveLength(2);
+    expect(standaloneEnds).toBe(2);
 
     pass.destroy();
   });
