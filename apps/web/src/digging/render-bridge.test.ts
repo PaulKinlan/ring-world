@@ -1,0 +1,247 @@
+// Deterministic unit and measureBudget tests for `apps/web/src/digging/render-bridge.ts`.
+import type { RenderPass, WorkerScope } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import {
+  attachDiggingRenderBridge,
+  createDiggingRenderSender,
+  DIGGING_BRIDGE_MAX_CACHED_CHUNKS,
+  type DiggingDensityChunkPayload,
+  type DiggingDensityViewLike,
+  isDiggingRenderPortMessage,
+} from './render-bridge.ts';
+
+class FakeScope extends EventTarget {}
+
+function makeChunkPayload(
+  key = '0:0:0',
+  cs = 0,
+  cu = 0,
+  ch = 0,
+  size = 4,
+): DiggingDensityChunkPayload {
+  const len = size * size * size;
+  const sdf = new Int8Array(len);
+  const material = new Uint8Array(len);
+  sdf[0] = -42;
+  sdf[len - 1] = 42;
+  material.fill(3);
+  return {
+    key,
+    origin: { ts0: 0, s: cs * 16, u: cu * 16, h: ch * 16 },
+    size,
+    pad: 1,
+    voxelSizeM: 1,
+    positiveIsSolid: true,
+    foundationMaterialId: 5,
+    sdf,
+    material,
+  };
+}
+
+describe('digging render-bridge (#516)', () => {
+  it('validates port handoff messages, syncs density chunks & removals, replays onPasses, and clears on ring swap', async () => {
+    const specA = ringSpecFromName('amber-reach').spec;
+    const specB = ringSpecFromName('pale-ash').spec;
+    const rkA = ringKey(specA);
+    const rkB = ringKey(specB);
+
+    const channel = new MessageChannel();
+    expect(
+      isDiggingRenderPortMessage({ __arcwardDiggingRenderPort: true, port: channel.port2 }),
+    ).toBe(true);
+    expect(isDiggingRenderPortMessage({ __arcwardDiggingRenderPort: false })).toBe(false);
+    expect(isDiggingRenderPortMessage(null)).toBe(false);
+
+    const scope = new FakeScope();
+    const hooks = attachDiggingRenderBridge(
+      scope as unknown as Pick<WorkerScope, 'addEventListener'>,
+    );
+    scope.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { __arcwardDiggingRenderPort: true, port: channel.port2 },
+      }),
+    );
+
+    const enqueued: Array<{ key: string; chunk: DiggingDensityViewLike }> = [];
+    const removed: string[] = [];
+    const seamStates: boolean[] = [];
+    let clears = 0;
+
+    const mockPass = {
+      name: 'digging',
+      order: 205,
+      init: async () => {},
+      encode: () => {},
+      destroy: () => {},
+      enqueueDensityChunk(key: string, _origin: unknown, chunk: DiggingDensityViewLike) {
+        enqueued.push({ key, chunk });
+      },
+      removeChunk(key: string) {
+        removed.push(key);
+        return true;
+      },
+      setDebugSeamOverlay(enabled: boolean) {
+        seamStates.push(enabled);
+      },
+      clearChunks() {
+        clears++;
+      },
+    } as unknown as RenderPass;
+
+    // Queue edits & seam overlay BEFORE onPasses arrives; replay must preserve them.
+    const sender = createDiggingRenderSender(channel.port1);
+    const localChunk = makeChunkPayload('0:0:0', 0, 0, 0, 4);
+    sender.setDebugSeamOverlay(true, rkA);
+    sender.syncChunks(rkA, [localChunk], []);
+    // Slicing ensures sender does not neuter the caller's input buffers on transfer.
+    expect(localChunk.sdf.length).toBe(64);
+    await new Promise((r) => setTimeout(r, 20));
+
+    hooks.onPasses?.([mockPass], specA);
+    expect(seamStates.at(-1)).toBe(true);
+    expect(enqueued.length).toBe(1);
+    expect(enqueued[0]?.key).toBe('0:0:0');
+    expect(enqueued[0]?.chunk.sdf[0]).toBe(-42);
+    expect(enqueued[0]?.chunk.foundationMaterialId).toBe(5);
+
+    // Removals remove cached chunks and forward to DiggingPass.removeChunk.
+    sender.syncChunks(rkA, [], ['0:0:0']);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(removed).toContain('0:0:0');
+
+    // Device recovery re-calling onPasses must not replay removed chunks.
+    const countBeforeRecovery = enqueued.length;
+    hooks.onPasses?.([mockPass], specA);
+    expect(enqueued.length).toBe(countBeforeRecovery);
+
+    // Mismatched ring batch is ignored safely while specA is active.
+    sender.syncChunks(rkB, [makeChunkPayload('9:0:0', 9, 0, 0, 4)], []);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(enqueued.some((e) => e.key === '9:0:0')).toBe(false);
+
+    // Switching ring clears cached & pass state cleanly.
+    const clearsBeforeSwap = clears;
+    sender.syncChunks(rkA, [makeChunkPayload('1:0:0', 1, 0, 0, 4)], []);
+    await new Promise((r) => setTimeout(r, 20));
+    hooks.onRing?.(specB);
+    expect(clears).toBeGreaterThan(clearsBeforeSwap);
+
+    // Subsequent onPasses on specB has nothing cached from specA.
+    const beforeSpecB = enqueued.length;
+    hooks.onPasses?.([mockPass], specB);
+    expect(enqueued.length).toBe(beforeSpecB);
+
+    sender.close();
+    channel.port2.close();
+  });
+
+  it('filters malformed payloads, enforces cache bound, and supports queueVolumeChunk passes', async () => {
+    const spec = ringSpecFromName('amber-reach').spec;
+    const rk = ringKey(spec);
+    const channel = new MessageChannel();
+    const scope = new FakeScope();
+    const hooks = attachDiggingRenderBridge(
+      scope as unknown as Pick<WorkerScope, 'addEventListener'>,
+    );
+    scope.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { __arcwardDiggingRenderPort: true, port: channel.port2 },
+      }),
+    );
+
+    const calls: string[] = [];
+    const altPass = {
+      name: 'digging',
+      order: 205,
+      init: async () => {},
+      encode: () => {},
+      destroy: () => {},
+      queueVolumeChunk(key: string) {
+        calls.push(key);
+      },
+      removeChunk() {
+        return false;
+      },
+      setDebugSeamOverlay() {},
+    } as unknown as RenderPass;
+
+    hooks.onPasses?.([altPass], spec);
+
+    // Post malformed chunk directly on channel.port1 — must be dropped without throwing.
+    channel.port1.postMessage({
+      type: 'syncChunks',
+      ringKey: rk,
+      upserts: [
+        { key: '', origin: { ts0: 0, s: 0, u: 0, h: 0 }, size: 4, pad: 1, voxelSizeM: 1 },
+        {
+          key: 'nan-origin',
+          origin: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+          size: 4,
+          pad: 1,
+          voxelSizeM: 1,
+          positiveIsSolid: true,
+          sdf: new Int8Array(64),
+          material: new Uint8Array(64),
+        },
+        {
+          key: 'short-buf',
+          origin: { ts0: 0, s: 0, u: 0, h: 0 },
+          size: 18,
+          pad: 1,
+          voxelSizeM: 1,
+          positiveIsSolid: true,
+          sdf: new Int8Array(4),
+          material: new Uint8Array(4),
+        },
+      ],
+      removals: [],
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(calls.length).toBe(0);
+
+    // Push slightly over cache capacity; replay keeps most recent bounded count.
+    const batch: DiggingDensityChunkPayload[] = [];
+    for (let i = 0; i < DIGGING_BRIDGE_MAX_CACHED_CHUNKS + 4; i++) {
+      batch.push(makeChunkPayload(`0:0:${i}`, 0, 0, i, 3));
+    }
+    const sender = createDiggingRenderSender(channel.port1);
+    sender.syncChunks(rk, batch, []);
+    await new Promise((r) => setTimeout(r, 30));
+
+    calls.length = 0;
+    hooks.onPasses?.([altPass], spec);
+    expect(calls.length).toBe(DIGGING_BRIDGE_MAX_CACHED_CHUNKS);
+    expect(calls[0]).toBe('0:0:4');
+
+    sender.close();
+    channel.port2.close();
+  });
+
+  it('keeps chunk slice + postMessage serialization within Rule-9 CPU budget', async () => {
+    const spec = ringSpecFromName('amber-reach').spec;
+    const rk = ringKey(spec);
+    const channel = new MessageChannel();
+    const sender = createDiggingRenderSender(channel.port1);
+    const payload = makeChunkPayload('0:0:0', 0, 0, 0, 18);
+
+    // Real budget <= 0.25 ms per 4-chunk batch; Rule-9 10x CI limit = 2.5 ms.
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < 10; i++) {
+          sender.syncChunks(rk, [payload, payload, payload, payload], []);
+        }
+      },
+      { rounds: 4, warmups: 1, pauseMs: 10 },
+    );
+    const perBatchMs = m.normalisedMs / 10;
+    console.info(
+      `[web-digging-render-bridge] syncChunks(4x 18^3): ${perBatchMs.toFixed(4)} ms (raw=${(m.ms / 10).toFixed(4)} ms, factor=${m.runnerFactor.toFixed(2)})`,
+    );
+    expect(perBatchMs).toBeLessThan(2.5);
+
+    sender.close();
+    channel.port2.close();
+  });
+});
