@@ -5,8 +5,9 @@ import { floorMod, type MaterialId, TILE_BASE_M } from '@arcward/core';
 import { clamp, smoothstep } from '@arcward/detmath';
 import { fbm2 } from '@arcward/noise';
 import { LOCAL_CELL0_M, LOCAL_TILES_PER_CELL0, type RingContext } from '../context/ring-context.ts';
-import { evalBaseHeightNormalised, heightAt, materialAt } from '../terrain/layers.ts';
+import { evalBaseHeightNormalised, materialAt } from '../terrain/layers.ts';
 import { normaliseSU } from './types.ts';
+import { evalBaseFoundationWasm, evalHeightFast, evalMaterialFast } from './wasm/index.ts';
 
 /** Proposed cover thickness bounds (metres, design 10 "How deep: down to the ring"). */
 export const FOUNDATION_SEA_COVER_MIN_M = 3;
@@ -72,6 +73,9 @@ export function baseFoundationHeightAt(
   groundH: number,
   rawSurfaceMat?: MaterialId,
 ): number {
+  const wasmF = evalBaseFoundationWasm(ctx, ts0, s, u, groundH, rawSurfaceMat);
+  if (wasmF !== null) return wasmF;
+
   const norm = normaliseSU(ctx.tilesAround0, ts0, s);
   const nTs0 = norm.ts0;
   const nS = norm.s;
@@ -114,7 +118,7 @@ export function baseFoundationHeightAt(
  * `(ts0, s, u)`. Guaranteed `<= heightAt(ctx, ts0, s, u)` and periodic across `ts0 = 0`.
  */
 export function foundationHeightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
-  const groundH = heightAt(ctx, ts0, s, u);
+  const groundH = evalHeightFast(ctx, ts0, s, u);
   return baseFoundationHeightAt(ctx, ts0, s, u, groundH);
 }
 
@@ -143,7 +147,7 @@ export function subsurfaceMaterialAt(
   foundationH?: number,
   surfaceMat?: MaterialId,
 ): MaterialId {
-  const g = groundH ?? heightAt(ctx, ts0, s, u);
+  const g = groundH ?? evalHeightFast(ctx, ts0, s, u);
   // Since `baseFoundationHeightAt` is always <= `g`, and <= `g - FOUNDATION_SEA_COVER_MIN_M` (3 m)
   // whenever `ctx.foundationBandM <= 0 || g > ctx.foundationBandM`, heights strictly above the
   // foundation shell margin cannot classify as `foundation` and skip foundation noise completely.
@@ -152,12 +156,12 @@ export function subsurfaceMaterialAt(
     (h > g + FOUNDATION_SHELL_MARGIN_M ||
       (h >= g - SURFACE_SKIN_DEPTH_M && (ctx.foundationBandM <= 0 || g > ctx.foundationBandM)))
   ) {
-    return solidSurfaceMaterial(ctx, surfaceMat ?? materialAt(ctx, ts0, s, u));
+    return solidSurfaceMaterial(ctx, surfaceMat ?? evalMaterialFast(ctx, ts0, s, u));
   }
   const f = foundationH ?? baseFoundationHeightAt(ctx, ts0, s, u, g, surfaceMat);
   if (h <= f + FOUNDATION_SHELL_MARGIN_M) return ctx.materialIds.foundation;
   if (h >= g - SURFACE_SKIN_DEPTH_M) {
-    return solidSurfaceMaterial(ctx, surfaceMat ?? materialAt(ctx, ts0, s, u));
+    return solidSurfaceMaterial(ctx, surfaceMat ?? evalMaterialFast(ctx, ts0, s, u));
   }
   return ctx.materialIds.rock;
 }

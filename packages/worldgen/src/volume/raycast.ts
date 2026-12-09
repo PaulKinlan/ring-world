@@ -3,7 +3,7 @@
 // 16^3 chunk intervals with bisection refinement.
 import { deltaPosS, floorMod, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
-import { type RaycastHit, raycastGround } from '../terrain/raycast.ts';
+import type { RaycastHit } from '../terrain/raycast.ts';
 import { sampleDensityAt, sampleVolumeInto } from './field.ts';
 import {
   chunkOriginS,
@@ -13,6 +13,7 @@ import {
   type VolumeSample,
   type VolumeStore,
 } from './types.ts';
+import { evalHeightNormalisedFast, evalMaterialFast } from './wasm/index.ts';
 
 const MIN_MARCH_STEP_M = 0.12;
 const MAX_EDIT_MARCH_STEP_M = 0.45;
@@ -21,11 +22,49 @@ const HIT_EPS_M = 1e-4;
 const AABB_PAD_M = VOLUME_BAND_M + 0.5;
 const MAX_STEPS = 200_000;
 
+const GROUND_LIPSCHITZ_SLOPE = 12.0;
+const GROUND_MAX_STEP_M = 500;
+const GROUND_BISECT_ITERS = 28;
+
 const originScratch: [number, number] = [0, 0];
 const sampleScratch: VolumeSample = { densityM: 0, material: 0 };
+const posScratch: { ts0: number; s: number; u: number; h: number } = {
+  ts0: 0,
+  s: 0,
+  u: 0,
+  h: 0,
+};
 
 function makeMiss(start: RingPos): RaycastHit {
   return { hit: false, pos: start, distM: 0, material: 0 };
+}
+
+function makeGroundMiss(ctx: RingContext, start: RingPos): RaycastHit {
+  return { hit: false, pos: start, distM: 0, material: ctx.materialIds.water };
+}
+
+function posAtInto(
+  start: RingPos,
+  ds: number,
+  du: number,
+  dh: number,
+  t: number,
+  tilesAround0: number,
+  out: { ts0: number; s: number; u: number; h: number },
+): void {
+  const sOff = start.s + ds * t;
+  let carry = Math.floor(sOff / TILE_BASE_M);
+  let s = sOff - carry * TILE_BASE_M;
+  if (s >= TILE_BASE_M) {
+    s = 0;
+    carry += 1;
+  } else if (s < 0) {
+    s = 0;
+  }
+  out.ts0 = floorMod(start.ts0 + carry, tilesAround0);
+  out.s = s;
+  out.u = start.u + du * t;
+  out.h = start.h + dh * t;
 }
 
 function posAt(
@@ -36,6 +75,18 @@ function posAt(
   t: number,
   tilesAround0: number,
 ): RingPos {
+  posAtInto(start, ds, du, dh, t, tilesAround0, posScratch);
+  return { ts0: posScratch.ts0, s: posScratch.s, u: posScratch.u, h: posScratch.h };
+}
+
+function groundClearanceAtT(
+  ctx: RingContext,
+  start: RingPos,
+  ds: number,
+  du: number,
+  dh: number,
+  t: number,
+): number {
   const sOff = start.s + ds * t;
   let carry = Math.floor(sOff / TILE_BASE_M);
   let s = sOff - carry * TILE_BASE_M;
@@ -45,11 +96,117 @@ function posAt(
   } else if (s < 0) {
     s = 0;
   }
+  const ts0 = floorMod(start.ts0 + carry, ctx.tilesAround0);
+  const u = start.u + du * t;
+  const rayH = start.h + dh * t;
+  return rayH - evalHeightNormalisedFast(ctx, ts0, s, u);
+}
+
+/**
+ * Mirrors `raycastGround` (Lipschitz sphere-trace + 28-step bisection) on untouched segments
+ * using Wasm-accelerated `evalBaseAt` inside `evalHeightNormalisedFast`.
+ */
+function raycastGroundSegmentFast(
+  ctx: RingContext,
+  start: RingPos,
+  ds: number,
+  du: number,
+  dh: number,
+  maxDistM: number,
+): RaycastHit {
+  if (maxDistM <= 0 || !Number.isFinite(maxDistM)) return makeGroundMiss(ctx, start);
+  const horiz = Math.sqrt(ds * ds + du * du);
+
+  const c0 = groundClearanceAtT(ctx, start, ds, du, dh, 0);
+  if (c0 <= 0) {
+    return {
+      hit: true,
+      pos: start,
+      distM: 0,
+      material: evalMaterialFast(ctx, start.ts0, start.s, start.u),
+    };
+  }
+
+  let t = 0;
+  if (start.h > ctx.maxPossibleHeightM) {
+    if (dh >= 0) return makeGroundMiss(ctx, start);
+    t = (ctx.maxPossibleHeightM - start.h) / dh;
+    if (t > maxDistM) return makeGroundMiss(ctx, start);
+  }
+
+  if (dh > GROUND_LIPSCHITZ_SLOPE * horiz) return makeGroundMiss(ctx, start);
+
+  const maxClosingRate = Math.max(0.25, GROUND_LIPSCHITZ_SLOPE * horiz - dh);
+  const invRate = 1 / maxClosingRate;
+
+  let tPrev = t;
+  let cPrev = t === 0 ? c0 : groundClearanceAtT(ctx, start, ds, du, dh, t);
+  let directHitT: number | null = null;
+  if (cPrev <= 0) {
+    tPrev = 0;
+  } else {
+    let hitBracket = false;
+    for (let iter = 0; iter < MAX_STEPS && t < maxDistM; iter++) {
+      const rayH = start.h + dh * t;
+      if (dh > 0 && rayH > ctx.maxPossibleHeightM) return makeGroundMiss(ctx, start);
+
+      let dt = cPrev * invRate;
+      if (dt > GROUND_MAX_STEP_M) dt = GROUND_MAX_STEP_M;
+
+      let tNext = t + dt;
+      if (tNext <= t) {
+        if (cPrev <= HIT_EPS_M) {
+          directHitT = t;
+          hitBracket = true;
+          break;
+        }
+        const minStep = Math.max(t * 1e-12, 1e-9);
+        tNext = t + minStep;
+        if (tNext <= t) break;
+      }
+      if (tNext > maxDistM) tNext = maxDistM;
+
+      const cNext = groundClearanceAtT(ctx, start, ds, du, dh, tNext);
+      if (!Number.isFinite(cNext)) return makeGroundMiss(ctx, start);
+      if (cNext <= 0) {
+        tPrev = t;
+        t = tNext;
+        hitBracket = true;
+        break;
+      }
+      if (cNext <= HIT_EPS_M && cNext <= cPrev) {
+        directHitT = tNext;
+        hitBracket = true;
+        break;
+      }
+      tPrev = t;
+      t = tNext;
+      cPrev = cNext;
+    }
+
+    if (!hitBracket) return makeGroundMiss(ctx, start);
+  }
+
+  let tHit: number;
+  if (directHitT !== null) {
+    tHit = directHitT;
+  } else {
+    let lo = tPrev;
+    let hi = t;
+    for (let i = 0; i < GROUND_BISECT_ITERS; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (groundClearanceAtT(ctx, start, ds, du, dh, mid) > 0) lo = mid;
+      else hi = mid;
+    }
+    tHit = hi;
+  }
+
+  const pos = posAt(start, ds, du, dh, tHit, ctx.tilesAround0);
   return {
-    ts0: floorMod(start.ts0 + carry, tilesAround0),
-    s,
-    u: start.u + du * t,
-    h: start.h + dh * t,
+    hit: true,
+    pos,
+    distM: tHit,
+    material: evalMaterialFast(ctx, pos.ts0, pos.s, pos.u),
   };
 }
 
@@ -152,11 +309,11 @@ export function raycastVolume(
   const dh = dir[2] / len;
 
   if (store.editedChunkCount === 0) {
-    return raycastGround(ctx, nStart, [ds, du, dh], maxDistM);
+    return raycastGroundSegmentFast(ctx, nStart, ds, du, dh, maxDistM);
   }
   const intervals = editedRayIntervals(ctx, nStart, ds, du, dh, maxDistM, store.listEditedChunks());
   if (intervals.length === 0) {
-    return raycastGround(ctx, nStart, [ds, du, dh], maxDistM);
+    return raycastGroundSegmentFast(ctx, nStart, ds, du, dh, maxDistM);
   }
 
   const tilesAround = ctx.tilesAround0;
@@ -168,7 +325,7 @@ export function raycastVolume(
     if (ivStart > cursor) {
       const segStart = cursor === 0 ? nStart : posAt(nStart, ds, du, dh, cursor, tilesAround);
       const segLen = ivStart - cursor;
-      const before = raycastGround(ctx, segStart, [ds, du, dh], segLen);
+      const before = raycastGroundSegmentFast(ctx, segStart, ds, du, dh, segLen);
       if (before.hit && before.distM < segLen) {
         return {
           hit: true,
@@ -180,11 +337,24 @@ export function raycastVolume(
     }
 
     let t = ivStart;
-    let curPos = posAt(nStart, ds, du, dh, t, tilesAround);
-    let dPrev = sampleDensityAt(ctx, store, curPos.ts0, curPos.s, curPos.u, curPos.h);
+    posAtInto(nStart, ds, du, dh, t, tilesAround, posScratch);
+    let dPrev = sampleDensityAt(
+      ctx,
+      store,
+      posScratch.ts0,
+      posScratch.s,
+      posScratch.u,
+      posScratch.h,
+    );
     if (dPrev >= 0) {
-      sampleVolumeInto(ctx, store, curPos.ts0, curPos.s, curPos.u, curPos.h, sampleScratch);
-      return { hit: true, pos: curPos, distM: t, material: sampleScratch.material };
+      const hitPos: RingPos = {
+        ts0: posScratch.ts0,
+        s: posScratch.s,
+        u: posScratch.u,
+        h: posScratch.h,
+      };
+      sampleVolumeInto(ctx, store, hitPos.ts0, hitPos.s, hitPos.u, hitPos.h, sampleScratch);
+      return { hit: true, pos: hitPos, distM: t, material: sampleScratch.material };
     }
 
     let tPrev = t;
@@ -194,8 +364,15 @@ export function raycastVolume(
       const airDist = -dPrev;
       const dt = Math.max(MIN_MARCH_STEP_M, Math.min(MAX_EDIT_MARCH_STEP_M, airDist * 0.45));
       const tNext = Math.min(ivEnd, t + dt);
-      const nextPos = posAt(nStart, ds, du, dh, tNext, tilesAround);
-      const dNext = sampleDensityAt(ctx, store, nextPos.ts0, nextPos.s, nextPos.u, nextPos.h);
+      posAtInto(nStart, ds, du, dh, tNext, tilesAround, posScratch);
+      const dNext = sampleDensityAt(
+        ctx,
+        store,
+        posScratch.ts0,
+        posScratch.s,
+        posScratch.u,
+        posScratch.h,
+      );
       if (dNext >= -HIT_EPS_M) {
         tPrev = t;
         t = tNext;
@@ -204,7 +381,6 @@ export function raycastVolume(
       }
       tPrev = t;
       t = tNext;
-      curPos = nextPos;
       dPrev = dNext;
     }
 
@@ -213,8 +389,10 @@ export function raycastVolume(
       let hi = t;
       for (let i = 0; i < BISECT_ITERS; i++) {
         const mid = (lo + hi) * 0.5;
-        const mp = posAt(nStart, ds, du, dh, mid, tilesAround);
-        if (sampleDensityAt(ctx, store, mp.ts0, mp.s, mp.u, mp.h) >= 0) {
+        posAtInto(nStart, ds, du, dh, mid, tilesAround, posScratch);
+        if (
+          sampleDensityAt(ctx, store, posScratch.ts0, posScratch.s, posScratch.u, posScratch.h) >= 0
+        ) {
           hi = mid;
         } else {
           lo = mid;
@@ -230,7 +408,7 @@ export function raycastVolume(
 
   if (cursor < maxDistM) {
     const afterStart = posAt(nStart, ds, du, dh, cursor, tilesAround);
-    const after = raycastGround(ctx, afterStart, [ds, du, dh], maxDistM - cursor);
+    const after = raycastGroundSegmentFast(ctx, afterStart, ds, du, dh, maxDistM - cursor);
     if (after.hit) {
       return {
         hit: true,

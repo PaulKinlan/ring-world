@@ -13,6 +13,7 @@ import {
   voxelOriginS,
   voxelsAround0,
 } from './types.ts';
+import { evalBaseHeightFast, fillBaseGridRectWasm } from './wasm/index.ts';
 
 const COL_CELLS = VOLUME_CHUNK_VOXELS * VOLUME_CHUNK_VOXELS; // 256
 const MAX_CACHED_COLUMNS = 64; // 128 × 128 m active dig footprint; <= ~280 KiB per active RingContext
@@ -46,7 +47,7 @@ function evalEdgeHeight(ctx: RingContext, vsWrapped: number, vu: number): number
   voxelOriginS(vsWrapped, originScratch);
   const ts0 = originScratch[0];
   const sc = originScratch[1];
-  const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
+  const base = evalBaseHeightFast(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
   return carveInSet(carveSet, ts0 * TILE_BASE_M + sc, vu, base, true, null);
 }
 
@@ -102,14 +103,44 @@ export function getColumnSlice(ctx: RingContext, cs: number, cu: number): Volume
 
   const ground = new Float64Array(COL_CELLS);
   const waterSurface = new Float64Array(COL_CELLS);
-  for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
-    const vu = baseU + lu;
-    const row = lu * VOLUME_CHUNK_VOXELS;
-    for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-      const sc = baseS + ls;
-      const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
-      ground[row + ls] = carveInSet(carveSet, ts0 * TILE_BASE_M + sc, vu, base, true, waterInfo);
-      waterSurface[row + ls] = waterInfo.surfaceM;
+  if (
+    fillBaseGridRectWasm(
+      ctx,
+      ts0,
+      baseS,
+      baseU,
+      VOLUME_CHUNK_VOXELS,
+      VOLUME_CHUNK_VOXELS,
+      1,
+      ground,
+    )
+  ) {
+    for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+      const vu = baseU + lu;
+      const row = lu * VOLUME_CHUNK_VOXELS;
+      for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+        const sc = baseS + ls;
+        ground[row + ls] = carveInSet(
+          carveSet,
+          ts0 * TILE_BASE_M + sc,
+          vu,
+          ground[row + ls] as number,
+          true,
+          waterInfo,
+        );
+        waterSurface[row + ls] = waterInfo.surfaceM;
+      }
+    }
+  } else {
+    for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+      const vu = baseU + lu;
+      const row = lu * VOLUME_CHUNK_VOXELS;
+      for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+        const sc = baseS + ls;
+        const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
+        ground[row + ls] = carveInSet(carveSet, ts0 * TILE_BASE_M + sc, vu, base, true, waterInfo);
+        waterSurface[row + ls] = waterInfo.surfaceM;
+      }
     }
   }
 

@@ -11,7 +11,7 @@ import {
 } from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
 import { groundFor } from '../terrain/ground.ts';
-import { heightAt } from '../terrain/layers.ts';
+import { getColumnSlice } from './column-cache.ts';
 import { sampleDensityAt } from './field.ts';
 import { baseFoundationHeightAt } from './foundation.ts';
 import {
@@ -21,7 +21,15 @@ import {
   VOLUME_CHUNK_SPAN_M,
   VOLUME_CHUNK_VOXELS,
   type VolumeStore,
+  voxelIndex,
+  voxelsAround0,
 } from './types.ts';
+import {
+  evalHeightFast,
+  evalHeightNormalisedFast,
+  getVolumeKernelRuntime,
+  MAX_SCAN_HEIGHT_SPAN,
+} from './wasm/index.ts';
 
 const GRAD_EPS_M = 0.2;
 const SURFACE_SCAN_STEP_M = 0.5;
@@ -259,7 +267,7 @@ function spherePenetrationInto(
   noEditsAtH = false,
 ): number {
   const d = noEditsAtH
-    ? (knownGroundH ?? heightAt(ctx, ts0, s, u)) - h
+    ? (knownGroundH ?? evalHeightFast(ctx, ts0, s, u)) - h
     : sampleDensityAt(ctx, store, ts0, s, u, h, knownGroundH);
   if (noEditsAtH && d < -(radiusM * MAX_OPEN_AIR_GRAD + CONTACT_EPS_M)) {
     return 0;
@@ -399,10 +407,126 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
       const norm = normaliseSU(tilesAround, ts0, s);
       const nTs0 = norm.ts0;
       const nS = norm.s;
-      const baseH = heightAt(ctx, nTs0, nS, u);
+      const baseH = evalHeightNormalisedFast(ctx, nTs0, nS, u);
       const foundH = baseFoundationHeightAt(ctx, nTs0, nS, u, baseH);
       const topH = Math.max(baseH + 1, range.maxH + 1);
       const botH = Math.max(foundH, range.minH - 1);
+
+      const volRt = getVolumeKernelRuntime();
+      if (volRt !== null) {
+        const minVh = Math.floor(botH);
+        const maxVh = Math.floor(topH) + 1;
+        const lenH = maxVh - minVh + 1;
+        if (lenH > 0 && lenH <= MAX_SCAN_HEIGHT_SPAN) {
+          const totalVoxels = voxelsAround0(ctx);
+          const sFloor = Math.floor(nS);
+          const fs = nS - sFloor;
+          const vs0 = nTs0 * TILE_QUADS + sFloor;
+          const vs1 = vs0 + 1 >= totalVoxels ? 0 : vs0 + 1;
+          const vu0 = Math.floor(u);
+          const fu = u - vu0;
+          const vu1 = vu0 + 1;
+          const cs0 = Math.floor(vs0 / VOLUME_CHUNK_VOXELS);
+          const cs1 = Math.floor(vs1 / VOLUME_CHUNK_VOXELS);
+          const cu0 = Math.floor(vu0 / VOLUME_CHUNK_VOXELS);
+          const cu1 = Math.floor(vu1 / VOLUME_CHUNK_VOXELS);
+          const ls0 = vs0 - cs0 * VOLUME_CHUNK_VOXELS;
+          const ls1 = vs1 - cs1 * VOLUME_CHUNK_VOXELS;
+          const lu0 = vu0 - cu0 * VOLUME_CHUNK_VOXELS;
+          const lu1 = vu1 - cu1 * VOLUME_CHUNK_VOXELS;
+          if (
+            ls0 >= 0 &&
+            ls0 < VOLUME_CHUNK_VOXELS &&
+            ls1 >= 0 &&
+            ls1 < VOLUME_CHUNK_VOXELS &&
+            lu0 >= 0 &&
+            lu0 < VOLUME_CHUNK_VOXELS &&
+            lu1 >= 0 &&
+            lu1 < VOLUME_CHUNK_VOXELS &&
+            Number.isSafeInteger(vu0) &&
+            Number.isSafeInteger(vu1)
+          ) {
+            const row0 = lu0 * VOLUME_CHUNK_VOXELS;
+            const row1 = lu1 * VOLUME_CHUNK_VOXELS;
+            const s00 = getColumnSlice(ctx, cs0, cu0).ground;
+            const s10 = cs1 === cs0 ? s00 : getColumnSlice(ctx, cs1, cu0).ground;
+            const s01 = cu1 === cu0 ? s00 : getColumnSlice(ctx, cs0, cu1).ground;
+            const s11 =
+              cu1 === cu0 ? s10 : cs1 === cs0 ? s01 : getColumnSlice(ctx, cs1, cu1).ground;
+            const g00 = s00[row0 + ls0] as number;
+            const g10 = s10[row0 + ls1] as number;
+            const g01 = s01[row1 + ls0] as number;
+            const g11 = s11[row1 + ls1] as number;
+
+            const scanQ = volRt.scanQ;
+            scanQ.fill(-128, 0, lenH * 4);
+            const chMin = Math.floor(minVh / VOLUME_CHUNK_VOXELS);
+            const chMax = Math.floor(maxVh / VOLUME_CHUNK_VOXELS);
+            const off00 = voxelIndex(ls0, lu0, 0);
+            const off10 = voxelIndex(ls1, lu0, 0);
+            const off01 = voxelIndex(ls0, lu1, 0);
+            const off11 = voxelIndex(ls1, lu1, 0);
+            const sliceStride = VOLUME_CHUNK_VOXELS * VOLUME_CHUNK_VOXELS;
+            let hasMalformedSentinels = false;
+            for (let ch = chMin; ch <= chMax; ch++) {
+              const r00 = store.getRecord(cs0, cu0, ch);
+              const r10 = cs1 === cs0 ? r00 : store.getRecord(cs1, cu0, ch);
+              const r01 = cu1 === cu0 ? r00 : store.getRecord(cs0, cu1, ch);
+              const r11 = cu1 === cu0 ? r10 : cs1 === cs0 ? r01 : store.getRecord(cs1, cu1, ch);
+              if (
+                r00 === undefined &&
+                r10 === undefined &&
+                r01 === undefined &&
+                r11 === undefined
+              ) {
+                continue;
+              }
+              const vhStart = Math.max(minVh, ch * VOLUME_CHUNK_VOXELS);
+              const vhEnd = Math.min(maxVh, ch * VOLUME_CHUNK_VOXELS + VOLUME_CHUNK_VOXELS - 1);
+              for (let vh = vhStart; vh <= vhEnd; vh++) {
+                const lhOff = (vh - ch * VOLUME_CHUNK_VOXELS) * sliceStride;
+                const qOff = (vh - minVh) * 4;
+                if (r00 !== undefined) {
+                  const v = r00.sdf[lhOff + off00] as number;
+                  if (v === -128) hasMalformedSentinels = true;
+                  scanQ[qOff] = v;
+                }
+                if (r10 !== undefined) {
+                  const v = r10.sdf[lhOff + off10] as number;
+                  if (v === -128) hasMalformedSentinels = true;
+                  scanQ[qOff + 1] = v;
+                }
+                if (r01 !== undefined) {
+                  const v = r01.sdf[lhOff + off01] as number;
+                  if (v === -128) hasMalformedSentinels = true;
+                  scanQ[qOff + 2] = v;
+                }
+                if (r11 !== undefined) {
+                  const v = r11.sdf[lhOff + off11] as number;
+                  if (v === -128) hasMalformedSentinels = true;
+                  scanQ[qOff + 3] = v;
+                }
+              }
+            }
+            if (!hasMalformedSentinels) {
+              return volRt.exports.scanColumnSurface(
+                baseH,
+                foundH,
+                topH,
+                botH,
+                g00,
+                g10,
+                g01,
+                g11,
+                fs,
+                fu,
+                minVh,
+                lenH,
+              );
+            }
+          }
+        }
+      }
 
       let prevH = topH;
       let prevD = sampleDensityAt(ctx, store, nTs0, nS, u, prevH, baseH, foundH);
@@ -555,7 +679,7 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
             cachedTs0 = curTs0;
             cachedS = curS;
             cachedU = curU;
-            cachedGroundH = heightAt(ctx, curTs0, curS, curU);
+            cachedGroundH = evalHeightNormalisedFast(ctx, curTs0, curS, curU);
             const sAbs = curTs0 * TILE_QUADS + curS;
             const csMin = Math.floor(Math.floor(sAbs - probeMargin) * INV_CHUNK_VOXELS);
             const csMax = Math.floor((Math.floor(sAbs + probeMargin) + 1) * INV_CHUNK_VOXELS);
