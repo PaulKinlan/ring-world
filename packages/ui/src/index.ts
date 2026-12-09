@@ -52,6 +52,28 @@ export {
   type AudioCaptionDirection,
 } from './panels/audio-captions/captions.ts';
 export {
+  type BuildingPanelHandle,
+  mountBuildingPanel,
+} from './panels/building/panel.ts';
+export {
+  BUILDING_ACTION_EVENT,
+  BUILDING_FLAG,
+  BUILDING_GRID_M,
+  BUILDING_HUD_EVENT,
+  BUILDING_MAX_PARTS,
+  BUILDING_PART_KINDS,
+  BUILDING_PART_META,
+  BUILDING_READY_EVENT,
+  BUILDING_STEP_H_M,
+  type BuildingActionDetail,
+  type BuildingEnclosedSummary,
+  type BuildingHudDetail,
+  type BuildingPartKind,
+  type BuildingPartMeta,
+  normalizeBuildingHudDetail,
+  normalizeBuildingYawDeg,
+} from './panels/building/types.ts';
+export {
   MAX_VISIBLE_CAIRN_MARKERS,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
