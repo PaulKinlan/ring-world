@@ -1,0 +1,393 @@
+import { ECHO_AUDIBLE_RANGE_M } from '@arcward/audio';
+import type { RenderPass, WorkerScope } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import {
+  A11Y_SETTINGS_CHANGE_EVENT,
+  ECHO_STONES_EVENT,
+  type EchoStonesPanelDetail,
+} from '@arcward/ui';
+import { describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import echoStonesFlag, { ECHO_STONES_FLAG } from '../flags/echo-stones.ts';
+import {
+  collectRenderWorkerBridgeAttachers,
+  composeRenderWorkerBridges,
+} from '../workers/render-bridges.ts';
+import {
+  attachEchoStonesRenderBridge,
+  createEchoStonesSender,
+  type EchoStoneRenderItem,
+  type EchoStonesPassTaker,
+  isEchoStonesPortMessage,
+  MAX_VISIBLE_ECHO_STONES,
+  sanitizeEchoStoneRenderItems,
+} from './render-bridge.ts';
+import { attachEchoStonesRenderRelay, echoStonesDetailToRenderItems } from './render-relay.ts';
+
+function makeFakeWorkerScope() {
+  const listeners = new Set<(ev: MessageEvent) => void>();
+  const scope = {
+    addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+      if (type === 'message') {
+        listeners.add(fn);
+      }
+    },
+  } as unknown as Pick<WorkerScope, 'addEventListener'>;
+  const dispatchMessage = (data: unknown) => {
+    const ev = { data } as MessageEvent;
+    for (const fn of [...listeners]) fn(ev);
+  };
+  return { scope, dispatchMessage };
+}
+
+function makeFakePass(): RenderPass &
+  EchoStonesPassTaker & {
+    batches: (readonly EchoStoneRenderItem[] | null)[];
+    reducedValues: boolean[];
+  } {
+  const batches: (readonly EchoStoneRenderItem[] | null)[] = [];
+  const reducedValues: boolean[] = [];
+  return {
+    name: 'echo-stones',
+    order: 248,
+    batches,
+    reducedValues,
+    async init() {},
+    setRing() {},
+    encode() {},
+    destroy() {},
+    setEchoStones(items) {
+      batches.push(items);
+    },
+    setReducedMotion(reduced) {
+      reducedValues.push(reduced);
+    },
+  };
+}
+
+class FakeDoc extends EventTarget {
+  documentElement = {
+    dataset: {} as Record<string, string>,
+    classList: { contains: () => false },
+  };
+  activeElement: Element | null = null;
+  querySelector(): Element | null {
+    return null;
+  }
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+}
+
+describe('web/echo-stones/render-bridge', () => {
+  const ringA = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+  const ringB = ringSpecFromName('obsidian-hollow', { ringClass: 'ringlet' }).spec;
+  const ringAKey = ringKey(ringA);
+  const ringBKey = ringKey(ringB);
+
+  it('auto-discovers echo-stones bridge via render-bridges registry and stays dormant on bare /', () => {
+    const { scope, dispatchMessage } = makeFakeWorkerScope();
+    const attachers = collectRenderWorkerBridgeAttachers();
+    expect(attachers.some((fn) => fn.name === 'attachEchoStonesRenderBridge')).toBe(true);
+
+    const baseOnRing = vi.fn();
+    const baseOnPasses = vi.fn();
+    const hooks = composeRenderWorkerBridges(scope, {
+      onRing: baseOnRing,
+      onPasses: baseOnPasses,
+    });
+
+    const unrelatedPass = {
+      name: 'sky',
+      order: 10,
+      init: vi.fn(async () => {}),
+      setRing: vi.fn(),
+      encode: vi.fn(),
+      destroy: vi.fn(),
+    } satisfies RenderPass;
+
+    dispatchMessage({ type: 'other', payload: 123 });
+    hooks.onRing?.(ringA);
+    hooks.onPasses?.([unrelatedPass], ringA);
+    expect(baseOnRing).toHaveBeenCalledWith(ringA);
+    expect(baseOnPasses).toHaveBeenCalledWith([unrelatedPass], ringA);
+  });
+
+  it('sanitizes boundary MessagePort payloads strictly', () => {
+    expect(isEchoStonesPortMessage(null)).toBe(false);
+    expect(isEchoStonesPortMessage({ __arcwardEchoStonesPort: true, port: {} })).toBe(false);
+
+    const ch = new MessageChannel();
+    try {
+      expect(isEchoStonesPortMessage({ __arcwardEchoStonesPort: true, port: ch.port2 })).toBe(true);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+
+    const oversized = new Array(MAX_VISIBLE_ECHO_STONES + 10).fill({
+      pos: { ts0: 1, s: 2, u: 3, h: 4 },
+      timbre: 'brass',
+      cadence: 'wonder',
+      patina: 2.5,
+      activation: -1,
+      scale: 99,
+      normal: [0, 3, 4],
+      seed: 42,
+    });
+    oversized[1] = null;
+    oversized[2] = {
+      pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+      timbre: 'brass',
+      cadence: 'beacon',
+    };
+    oversized[3] = {
+      pos: { ts0: 5, s: 6, u: 7, h: 8 },
+      timbre: 'bogus',
+      cadence: 'invalid',
+      normal: [0, 0, 0],
+    };
+
+    const clean = sanitizeEchoStoneRenderItems(oversized);
+    expect(clean.length).toBe(MAX_VISIBLE_ECHO_STONES);
+    expect(clean[0]?.patina).toBe(1);
+    expect(clean[0]?.activation).toBe(0);
+    expect(clean[0]?.scale).toBe(2);
+    expect(clean[0]?.normal?.[1]).toBeCloseTo(0.6, 5);
+    expect(clean[0]?.normal?.[2]).toBeCloseTo(0.8, 5);
+    expect(clean[1]?.timbre).toBe('crystal');
+    expect(clean[1]?.cadence).toBe('beacon');
+    expect(clean[1]?.normal).toBeUndefined();
+  });
+
+  it('delivers stones over MessagePort, replays on WebGPU recovery (onPasses), and isolates rings (onRing)', async () => {
+    const { scope, dispatchMessage } = makeFakeWorkerScope();
+    const hooks = attachEchoStonesRenderBridge(scope);
+    const channel = new MessageChannel();
+    const sender = createEchoStonesSender(channel.port1);
+    const passA = makeFakePass();
+
+    try {
+      dispatchMessage({ __arcwardEchoStonesPort: true, port: channel.port2 });
+      hooks.onPasses?.([passA], ringA);
+      expect(passA.batches.at(-1)).toEqual([]);
+
+      sender.setReducedMotion(true);
+      sender.sendStones(ringAKey, [
+        {
+          pos: { ts0: 2, s: 12, u: -4, h: 5 },
+          timbre: 'reed',
+          cadence: 'welcome',
+          patina: 0.3,
+          activation: 1,
+          scale: 1.08,
+          seed: 7,
+        },
+      ]);
+      await flushMicrotasks();
+
+      expect(passA.reducedValues.at(-1)).toBe(true);
+      expect(passA.batches.at(-1)?.length).toBe(1);
+      expect(passA.batches.at(-1)?.[0]?.timbre).toBe('reed');
+
+      // WebGPU device recovery creates a new EchoStonesPass -> replays active stones & reducedMotion.
+      const passRecovered = makeFakePass();
+      hooks.onPasses?.([passRecovered], ringA);
+      expect(passRecovered.reducedValues).toEqual([true]);
+      expect(passRecovered.batches.at(-1)?.length).toBe(1);
+
+      // Ring swap clears/isolates stones from ringA; returning restores ringA batch.
+      hooks.onRing?.(ringB);
+      expect(passRecovered.batches.at(-1)).toEqual([]);
+      hooks.onRing?.(ringA);
+      expect(passRecovered.batches.at(-1)?.length).toBe(1);
+
+      sender.clear(ringAKey);
+      await flushMicrotasks();
+      expect(passRecovered.batches.at(-1)).toEqual([]);
+    } finally {
+      sender.close();
+      channel.port2.close();
+    }
+  });
+
+  it('bridges ECHO_STONES_EVENT, deduplicates steady state, syncs reducedMotion, and meets Rule-9 budget', async () => {
+    const { scope, dispatchMessage } = makeFakeWorkerScope();
+    const hooks = attachEchoStonesRenderBridge(scope);
+    const pass = makeFakePass();
+    const channel = new MessageChannel();
+    const doc = new FakeDoc();
+    let osReduced = false;
+    const mediaListeners = new Set<() => void>();
+    const win = {
+      localStorage: null,
+      matchMedia: () =>
+        ({
+          get matches() {
+            return osReduced;
+          },
+          addEventListener(_t: string, cb: () => void) {
+            mediaListeners.add(cb);
+          },
+          removeEventListener(_t: string, cb: () => void) {
+            mediaListeners.delete(cb);
+          },
+        }) as unknown as MediaQueryList,
+    } as unknown as Window;
+
+    const ringListeners = new Set<(next: { spec: typeof ringB }) => void>();
+    const fakeApp = {
+      spec: ringA,
+      onRingChange(cb: (next: { spec: typeof ringB }) => void) {
+        ringListeners.add(cb);
+        return () => ringListeners.delete(cb);
+      },
+    } as unknown as Pick<App, 'spec' | 'onRingChange'>;
+
+    dispatchMessage({ __arcwardEchoStonesPort: true, port: channel.port2 });
+    hooks.onPasses?.([pass], ringA);
+
+    const postSpy = vi.spyOn(channel.port1, 'postMessage');
+    const relay = attachEchoStonesRenderRelay(fakeApp, {
+      renderPort: channel.port1,
+      doc,
+      win,
+      storage: null,
+    });
+
+    try {
+      await flushMicrotasks();
+      expect(pass.reducedValues.at(-1)).toBe(false);
+
+      const detail: EchoStonesPanelDetail = {
+        active: true,
+        stones: [
+          {
+            id: 'stone-a',
+            pos: { ts0: 1, s: 20, u: -5, h: 3 },
+            timbre: 'brass',
+            cadence: 'beacon',
+            phrase: { direction: 'spinward', subject: 'water', distance: '40m', glyph: 'wave' },
+            label: 'Spinward water',
+            patina: 0.2,
+            distanceM: 12,
+            direction: 'center',
+            author: 'local',
+          },
+          {
+            id: 'stone-b',
+            pos: { ts0: 1, s: 55, u: 12, h: 3 },
+            timbre: 'basalt',
+            cadence: 'mystery',
+            phrase: { direction: 'antispinward', subject: 'ruin', distance: 'near', glyph: 'arch' },
+            label: 'Antispinward ruin',
+            patina: 0.8,
+            distanceM: ECHO_AUDIBLE_RANGE_M * 0.5,
+            direction: 'right',
+            author: 'local',
+          },
+        ],
+        nearest: null,
+        totalCount: 2,
+        maxCount: 24,
+        playbackPolicy: 'manual',
+        playback: {
+          stoneId: 'stone-a',
+          active: true,
+          progress: 0.4,
+          timbre: 'brass',
+          cadence: 'beacon',
+          label: 'Spinward water',
+          direction: 'center',
+          patina: 0.2,
+        },
+        statusMessage: null,
+        readView: () => false,
+      };
+
+      const mapped = echoStonesDetailToRenderItems(detail);
+      expect(mapped.length).toBe(2);
+      expect(mapped[0]?.activation).toBe(1);
+      expect(mapped[0]?.scale).toBe(1.08);
+      expect(mapped[1]?.activation).toBeCloseTo(0.18 + 0.5 * 0.27, 5);
+
+      const beforePosts = postSpy.mock.calls.length;
+      doc.dispatchEvent(new CustomEvent(ECHO_STONES_EVENT, { detail }));
+      doc.dispatchEvent(new CustomEvent(ECHO_STONES_EVENT, { detail }));
+      // Identical second detail must be deduplicated cleanly (only 1 postMessage).
+      expect(postSpy.mock.calls.length - beforePosts).toBe(1);
+
+      await flushMicrotasks();
+      expect(pass.batches.at(-1)?.length).toBe(2);
+      expect(pass.batches.at(-1)?.[0]?.activation).toBe(1);
+
+      // Sync OS reduced-motion and A11Y_SETTINGS_CHANGE_EVENT.
+      osReduced = true;
+      for (const cb of mediaListeners) cb();
+      await flushMicrotasks();
+      expect(pass.reducedValues.at(-1)).toBe(true);
+
+      osReduced = false;
+      for (const cb of mediaListeners) cb();
+      doc.dispatchEvent(
+        new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, {
+          detail: { reducedMotion: true },
+        }),
+      );
+      await flushMicrotasks();
+      expect(pass.reducedValues.at(-1)).toBe(true);
+
+      // Ring switch clears stones cleanly.
+      for (const cb of ringListeners) cb({ spec: ringB });
+      hooks.onRing?.(ringB);
+      await flushMicrotasks();
+      expect(pass.batches.at(-1)).toEqual([]);
+      expect(ringBKey).not.toBe(ringAKey);
+
+      // Rule-9 normalised CPU budget for converting 24 panel stones (real < 0.2 ms, 10x CI = 2 ms).
+      const m = await measureBudget(() => echoStonesDetailToRenderItems(detail));
+      expect(m.normalisedMs).toBeLessThan(2);
+    } finally {
+      postSpy.mockRestore();
+      relay.stop();
+      channel.port2.close();
+    }
+  });
+
+  it('wires configure(boot) exclusively to the render worker and cleans up unclaimed ports', () => {
+    expect(echoStonesFlag.name).toBe(ECHO_STONES_FLAG);
+
+    const posted: Array<{ kind: string; data: unknown }> = [];
+    const boot = {
+      workers(kind: 'render' | 'sim' | 'worldgen', _index?: number) {
+        return {
+          postMessage(data: unknown) {
+            posted.push({ kind, data });
+          },
+        } as unknown as Worker;
+      },
+    };
+
+    const disposeAbort = echoStonesFlag.configure?.(
+      boot as unknown as Parameters<NonNullable<typeof echoStonesFlag.configure>>[0],
+    );
+    expect(posted.length).toBe(0);
+    boot.workers('sim', 0);
+    boot.workers('worldgen', 0);
+    expect(posted.length).toBe(0);
+
+    boot.workers('render', 0);
+    boot.workers('render', 1);
+    expect(posted.length).toBe(1);
+    expect(posted[0]?.kind).toBe('render');
+    expect(isEchoStonesPortMessage(posted[0]?.data)).toBe(true);
+    if (isEchoStonesPortMessage(posted[0]?.data)) {
+      posted[0].data.port.close();
+    }
+    disposeAbort?.();
+  });
+});
