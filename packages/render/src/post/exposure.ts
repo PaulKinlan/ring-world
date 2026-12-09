@@ -228,7 +228,7 @@ export function exposureRangeForRing(
 export function histogramStrideForQuality(quality: Quality, width: number, height: number): number {
   if (!Number.isFinite(width) || !Number.isFinite(height) || Math.min(width, height) < 256)
     return 1;
-  return QUALITY_LEVEL_OF[quality] === 'laptop' ? 8 : 6;
+  return QUALITY_LEVEL_OF[quality] === 'laptop' ? 16 : 8;
 }
 
 /** Maps linear HDR luminance to a histogram bucket in `[0, 63]`, or `-1` if excluded. */

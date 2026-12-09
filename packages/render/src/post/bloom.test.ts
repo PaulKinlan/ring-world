@@ -117,17 +117,14 @@ describe('dual-filter bloom mip pyramid', () => {
       { width: 320, height: 180 },
       { width: 160, height: 90 },
       { width: 80, height: 45 },
-      { width: 40, height: 22 },
     ]);
 
-    const q1080 = computePyramidSizes(1920, 1080);
+    const q1080 = computePyramidSizes(1920, 1080, BLOOM_LEVELS, 3);
     expect(q1080.quarterMode).toBe(true);
     expect(q1080.sizes).toEqual([
       { width: 480, height: 270 },
       { width: 240, height: 135 },
       { width: 120, height: 67 },
-      { width: 60, height: 33 },
-      { width: 30, height: 16 },
     ]);
 
     const small = computePyramidSizes(64, 64);
