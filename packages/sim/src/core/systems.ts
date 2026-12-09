@@ -8,11 +8,18 @@ interface SystemModule {
 
 /** Orders systems by `order`, then name, and rejects duplicates. Exported for tests. */
 export function orderSystems(modules: Record<string, SystemModule>): System[] {
+  if (!modules || typeof modules !== 'object') return [];
   const out: System[] = [];
   const names = new Set<string>();
   for (const [file, mod] of Object.entries(modules)) {
-    const s = mod.system;
-    if (!s) throw new Error(`${file} does not export \`system\``);
+    const s = mod?.system;
+    if (!s || typeof s !== 'object') throw new Error(`${file} does not export \`system\``);
+    if (typeof s.name !== 'string' || s.name.length === 0) {
+      throw new Error(`${file} exports \`system\` with invalid name`);
+    }
+    if (!Number.isFinite(s.order) || typeof s.tick !== 'function') {
+      throw new Error(`${file} exports invalid \`system\` ${s.name}`);
+    }
     if (names.has(s.name)) throw new Error(`two systems are named ${s.name}`);
     names.add(s.name);
     out.push(s);

@@ -11,6 +11,7 @@ export const TICK_HZ = SIM_TICK_HZ;
 export const TICK_S = 1 / TICK_HZ;
 
 export function copyInput(from: InputState, to: InputState): void {
+  if (!from || typeof from !== 'object' || !to || typeof to !== 'object') return;
   to.buttons = from.buttons;
   to.timeMs = from.timeMs;
   to.moveX = from.moveX;
@@ -43,30 +44,52 @@ export function stepWorld(
   consumed: LookConsumed,
   dtS: number = TICK_S,
 ): void {
+  if (
+    !world ||
+    typeof world !== 'object' ||
+    !world.view?.pos ||
+    !world.view?.prev ||
+    !world.input?.cur ||
+    !world.input?.prev ||
+    !input ||
+    typeof input !== 'object'
+  ) {
+    return;
+  }
   const { view } = world;
+  const hasConsumed = consumed !== null && typeof consumed === 'object';
   copyPos(view.pos, view.prev);
   if (!world.input.primed) {
     world.input.primed = true;
     copyInput(input, world.input.cur);
-    if (Number.isFinite(input.lookAccumX)) consumed.x = input.lookAccumX;
-    if (Number.isFinite(input.lookAccumY)) consumed.y = input.lookAccumY;
+    if (hasConsumed) {
+      if (Number.isFinite(input.lookAccumX)) consumed.x = input.lookAccumX;
+      if (Number.isFinite(input.lookAccumY)) consumed.y = input.lookAccumY;
+    }
   }
   copyInput(world.input.cur, world.input.prev);
   copyInput(input, world.input.cur);
 
-  const prevX = Number.isFinite(consumed.x) ? consumed.x : 0;
-  const prevY = Number.isFinite(consumed.y) ? consumed.y : 0;
+  const prevX = hasConsumed && Number.isFinite(consumed.x) ? consumed.x : 0;
+  const prevY = hasConsumed && Number.isFinite(consumed.y) ? consumed.y : 0;
   const rawDx = Number.isFinite(input.lookAccumX) ? input.lookAccumX - prevX : 0;
   const rawDy = Number.isFinite(input.lookAccumY) ? input.lookAccumY - prevY : 0;
   const dx = Number.isFinite(rawDx) ? rawDx : 0;
   const dy = Number.isFinite(rawDy) ? rawDy : 0;
-  if (Number.isFinite(input.lookAccumX)) consumed.x = input.lookAccumX;
-  if (Number.isFinite(input.lookAccumY)) consumed.y = input.lookAccumY;
+  if (hasConsumed) {
+    if (Number.isFinite(input.lookAccumX)) consumed.x = input.lookAccumX;
+    if (Number.isFinite(input.lookAccumY)) consumed.y = input.lookAccumY;
+  }
   const safeDtS = Number.isFinite(dtS) && dtS > 0 ? dtS : 0;
   if (world.path) stepPath(world, safeDtS);
   else if (dx !== 0 || dy !== 0) applyLook(view.yaw, view.pitch, dx, dy, view);
 
-  for (let i = 0; i < systems.length; i++) (systems[i] as System).tick(world, safeDtS);
+  if (Array.isArray(systems)) {
+    for (let i = 0; i < systems.length; i++) {
+      const sys = systems[i];
+      if (sys && typeof sys.tick === 'function') sys.tick(world, safeDtS);
+    }
+  }
   if (world.path?.done) world.path = null;
-  world.tick++;
+  world.tick = Number.isFinite(world.tick) ? world.tick + 1 : 1;
 }

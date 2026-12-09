@@ -26,7 +26,9 @@ export class TickLoop {
   }
 
   /** Feeds the current time (performance.now()); returns how many ticks to run. */
-  advance(nowMs: number, out: LoopStep = { ticks: 0, droppedMs: 0 }): LoopStep {
+  advance(nowMs: number, outStep: LoopStep = { ticks: 0, droppedMs: 0 }): LoopStep {
+    const out =
+      outStep !== null && typeof outStep === 'object' ? outStep : { ticks: 0, droppedMs: 0 };
     if (!Number.isFinite(nowMs)) {
       out.ticks = 0;
       out.droppedMs = 0;
@@ -79,6 +81,6 @@ export class TickLoop {
 
   /** Time left over after the last whole tick, 0 to 1 of a tick (for interpolation). */
   get alpha(): number {
-    return this.#accMs / this.tickMs;
+    return Math.max(0, this.#accMs / this.tickMs);
   }
 }

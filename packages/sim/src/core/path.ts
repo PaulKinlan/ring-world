@@ -8,25 +8,33 @@ import type { World } from './types.ts';
 
 function isValidKeyframe(kf: PathKeyframe | undefined): kf is PathKeyframe {
   return (
-    !!kf &&
+    kf !== null &&
+    typeof kf === 'object' &&
+    !Array.isArray(kf) &&
     Number.isFinite(kf.atS) &&
-    !!kf.pos &&
+    kf.pos !== null &&
+    typeof kf.pos === 'object' &&
+    !Array.isArray(kf.pos) &&
     Number.isFinite(kf.pos.ts0) &&
     Number.isFinite(kf.pos.s) &&
     Number.isFinite(kf.pos.u) &&
     Number.isFinite(kf.pos.h) &&
     Array.isArray(kf.look) &&
+    kf.look.length >= 2 &&
     Number.isFinite(kf.look[0]) &&
     Number.isFinite(kf.look[1])
   );
 }
 
 export function startPath(world: World, keyframes: PathKeyframe[]): void {
-  const sorted = keyframes
-    .filter(isValidKeyframe)
-    .sort((a, b) => (a.atS < b.atS ? -1 : a.atS > b.atS ? 1 : 0));
+  if (!world || typeof world !== 'object') return;
+  const sorted = Array.isArray(keyframes)
+    ? keyframes.filter(isValidKeyframe).sort((a, b) => (a.atS < b.atS ? -1 : a.atS > b.atS ? 1 : 0))
+    : [];
   world.path = sorted.length > 0 ? { keyframes: sorted, ticks: 0, done: false } : null;
-  if (sorted.length === 0) world.outbox.push({ v: 1, type: 'pathDone' });
+  if (sorted.length === 0 && Array.isArray(world.outbox)) {
+    world.outbox.push({ v: 1, type: 'pathDone' });
+  }
 }
 
 /** Shortest-way interpolation between two angles (wraps operands first to avoid ±1e308 overflow). */
@@ -48,22 +56,44 @@ function lerpFinite(a: number, b: number, f: number): number {
  * movement systems still skip this tick) and `pathDone` is queued.
  */
 export function stepPath(world: World, dtS: number): void {
+  if (!world || typeof world !== 'object') return;
   const path = world.path;
   const ring = world.ring;
   if (!path || path.done || !ring || !Number.isFinite(dtS) || !(dtS > 0)) return;
   const k = path.keyframes;
+  const C = ring.circumferenceM;
+  const view = world.view;
+  if (
+    !Array.isArray(k) ||
+    k.length === 0 ||
+    !Number.isFinite(path.ticks) ||
+    path.ticks < 0 ||
+    !Number.isFinite(C) ||
+    !(C > 0) ||
+    !view ||
+    !view.pos
+  ) {
+    path.done = true;
+    if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
+    return;
+  }
   const t = path.ticks * dtS;
   if (!Number.isFinite(t)) {
     path.done = true;
-    world.outbox.push({ v: 1, type: 'pathDone' });
+    if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
     return;
   }
-  const C = ring.circumferenceM;
-  const view = world.view;
   let i = 0;
-  while (i < k.length - 1 && (k[i + 1] as PathKeyframe).atS <= t) i++;
-  const a = k[i] as PathKeyframe;
-  const b = k[Math.min(i + 1, k.length - 1)] as PathKeyframe;
+  while (i < k.length - 1 && isValidKeyframe(k[i + 1]) && (k[i + 1] as PathKeyframe).atS <= t) {
+    i++;
+  }
+  const a = k[i];
+  const b = k[Math.min(i + 1, k.length - 1)];
+  if (!isValidKeyframe(a) || !isValidKeyframe(b)) {
+    path.done = true;
+    if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
+    return;
+  }
   let f = 1;
   if (b.atS > a.atS) {
     const span = b.atS - a.atS;
@@ -90,7 +120,7 @@ export function stepPath(world: World, dtS: number): void {
   const last = k[k.length - 1] as PathKeyframe;
   if (t >= last.atS - 1e-9) {
     path.done = true;
-    world.outbox.push({ v: 1, type: 'pathDone' });
+    if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
     return;
   }
   path.ticks++;

@@ -15,7 +15,8 @@ export function wrapAngle(a: number): number {
 
 export function clampPitch(p: number): number {
   if (!Number.isFinite(p)) return 0;
-  return Math.min(LOOK_PITCH_LIMIT_RAD, Math.max(-LOOK_PITCH_LIMIT_RAD, p));
+  const clamped = Math.min(LOOK_PITCH_LIMIT_RAD, Math.max(-LOOK_PITCH_LIMIT_RAD, p));
+  return clamped === 0 ? 0 : clamped;
 }
 
 /**
@@ -29,6 +30,7 @@ export function applyLook(
   dyPx: number,
   out: { yaw: number; pitch: number },
 ): void {
+  if (!out || typeof out !== 'object') return;
   if (Number.isFinite(dxPx)) {
     out.yaw = wrapAngle((Number.isFinite(yaw) ? yaw : 0) + dxPx * LOOK_RAD_PER_PX);
   }
