@@ -311,6 +311,8 @@ export function attachScenicTour(
           stopIndex: snap?.stopIndex ?? 0,
           stopCount: snap?.stopCount ?? 0,
           label: snap?.currentStop.label ?? '',
+          title: route?.title ?? '',
+          generatorId: route?.generatorId ?? '',
           sharedWorld,
         },
       }),

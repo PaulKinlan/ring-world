@@ -67,15 +67,22 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
   );
 }
 
+export interface TourInterpolationBounds {
+  readonly maxAbsU?: number;
+  readonly maxH?: number;
+}
+
 /**
  * Evaluates a wrap-safe smooth spline pose between `stops[i]` and `stops[(i + 1) % n]` at `rawT` in `[0, 1]`.
- * Uses `deltaPosS` around `p1` so ring circumference wraps across `s = 0` stay C1 continuous.
+ * Uses `deltaPosS` around `p1` so ring circumference wraps across `s = 0` stay C1 continuous,
+ * and clamps Catmull-Rom overshoot cleanly within optional cylinder interior bounds (`maxAbsU`, `maxH`).
  */
 export function interpolateTourPose(
   stops: readonly ScenicTourStop[],
   index: number,
   rawT: number,
   circumferenceM: number,
+  bounds?: TourInterpolationBounds,
 ): ScenicTourPose {
   const n = stops.length;
   const i1 = ((index % n) + n) % n;
@@ -97,11 +104,17 @@ export function interpolateTourPose(
   const ds3 = ds2 + deltaPosS(s2.pos, s3.pos, circumferenceM);
 
   const ds = catmullRom(ds0, ds1, ds2, ds3, t);
-  const u = catmullRom(s0.pos.u, s1.pos.u, s2.pos.u, s3.pos.u, t);
-  const h = Math.max(
+  let u = catmullRom(s0.pos.u, s1.pos.u, s2.pos.u, s3.pos.u, t);
+  if (bounds?.maxAbsU !== undefined && Number.isFinite(bounds.maxAbsU) && bounds.maxAbsU > 0) {
+    u = Math.max(-bounds.maxAbsU, Math.min(bounds.maxAbsU, u));
+  }
+  let h = Math.max(
     Math.min(s1.pos.h, s2.pos.h) - 10,
     catmullRom(s0.pos.h, s1.pos.h, s2.pos.h, s3.pos.h, t),
   );
+  if (bounds?.maxH !== undefined && Number.isFinite(bounds.maxH) && bounds.maxH > 0) {
+    h = Math.min(bounds.maxH, h);
+  }
 
   const pos = normalisePos(
     {
@@ -250,7 +263,11 @@ export function createScenicTourDirector(
           return currentPose;
         }
         const t = phaseElapsedS / dur;
-        currentPose = interpolateTourPose(route.stops, stopIndex, t, spec.circumferenceM);
+        const bounds: TourInterpolationBounds | undefined =
+          spec.ends === 'caps'
+            ? { maxAbsU: spec.widthM * 0.42, maxH: spec.radiusM * 0.86 }
+            : undefined;
+        currentPose = interpolateTourPose(route.stops, stopIndex, t, spec.circumferenceM, bounds);
       }
       return currentPose;
     },
