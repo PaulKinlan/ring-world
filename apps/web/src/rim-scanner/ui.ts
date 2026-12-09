@@ -11,6 +11,8 @@ const STYLE_ID = 'aw-rim-scanner-style';
 const SCANNER_CSS = `
 .aw-rim-scanner {
   position: fixed;
+  top: auto;
+  right: auto;
   left: 50%;
   transform: translateX(-50%);
   bottom: 16px;
@@ -28,11 +30,13 @@ const SCANNER_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+.aw-rim-scanner[hidden],
 .aw-rim-scanner[data-open='false'] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-rim-scanner,
+.aw-clean .aw-rim-scanner,
+body:has(.aw-ui.aw-clean) .aw-rim-scanner {
   display: none;
 }
 .aw-rs-head {
@@ -202,8 +206,9 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-rim-scanner');
+  const root = el(doc, 'aside', 'aw-rim-scanner');
   root.setAttribute('aria-label', 'Forward Topographic & Curvature Horizon Profiler');
+  root.dataset.panel = 'rim-scanner';
   root.dataset.open = 'false';
   root.hidden = true;
 
