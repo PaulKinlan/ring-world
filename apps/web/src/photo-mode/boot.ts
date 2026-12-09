@@ -98,6 +98,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
   let state: PhotoModeState = createInitialPhotoModeState(initialT);
   let stopped = false;
   let addedCleanClass = false;
+  const addedUiCleanEls = new Set<Element>();
   let timeScaleChanged = false;
   let exporting = false;
 
@@ -106,18 +107,50 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
       ? createWorkerFrameCapture(app.render)
       : null;
 
-  const syncCleanHudClass = (): void => {
+  const collectUiRoots = (): Element[] => {
+    if (!doc) return [];
+    try {
+      if (typeof doc.querySelectorAll === 'function') {
+        return Array.from(doc.querySelectorAll('.aw-ui'));
+      }
+      if (typeof doc.querySelector === 'function') {
+        const single = doc.querySelector('.aw-ui');
+        return single ? [single] : [];
+      }
+    } catch {
+      // Ignore selector errors in constrained test documents.
+    }
+    return [];
+  };
+
+  const restoreCleanHudClass = (): void => {
     const rootEl = doc?.documentElement;
-    if (!rootEl?.classList) return;
+    if (addedCleanClass && rootEl?.classList) {
+      rootEl.classList.remove('aw-clean');
+      addedCleanClass = false;
+    }
+    for (const uiEl of addedUiCleanEls) {
+      uiEl.classList?.remove('aw-clean');
+    }
+    addedUiCleanEls.clear();
+  };
+
+  const syncCleanHudClass = (): void => {
     const shouldHide = state.active && state.hideHud;
     if (shouldHide) {
-      if (!rootEl.classList.contains('aw-clean')) {
+      const rootEl = doc?.documentElement;
+      if (rootEl?.classList && !rootEl.classList.contains('aw-clean')) {
         rootEl.classList.add('aw-clean');
         addedCleanClass = true;
       }
-    } else if (addedCleanClass) {
-      rootEl.classList.remove('aw-clean');
-      addedCleanClass = false;
+      for (const uiEl of collectUiRoots()) {
+        if (uiEl.classList && !uiEl.classList.contains('aw-clean')) {
+          uiEl.classList.add('aw-clean');
+          addedUiCleanEls.add(uiEl);
+        }
+      }
+    } else {
+      restoreCleanHudClass();
     }
   };
 
@@ -254,7 +287,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
   const onKeyDown = (ev: Event): void => {
     if (stopped || !doc) return;
     const ke = ev as KeyboardEvent;
-    if (!shouldIgnorePhotoModeHotkey(ke, doc)) {
+    if (!shouldIgnorePhotoModeHotkey(ke, doc, state.active)) {
       ke.preventDefault?.();
       setActive(!state.active);
       return;
@@ -318,10 +351,7 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
         sendTimeScale(1);
         timeScaleChanged = false;
       }
-      if (addedCleanClass) {
-        doc?.documentElement?.classList?.remove('aw-clean');
-        addedCleanClass = false;
-      }
+      restoreCleanHudClass();
       try {
         win?.removeEventListener?.('keydown', onKeyDown);
       } catch {

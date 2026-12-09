@@ -37,7 +37,10 @@ export interface ExportPhotoPostcardDeps {
 
 /** Resolves a canonical Ring-Address caption (with zero external URLs and wrapped solar fraction). */
 export function buildPhotoPostcardCaption(input: PhotoPostcardMetaInput): PostcardCaption {
-  const safeOrigin = typeof input.origin === 'string' && input.origin ? input.origin : '';
+  const safeOrigin =
+    typeof input.origin === 'string' && input.origin && input.origin !== 'null'
+      ? input.origin
+      : 'https://arcward.app';
   const viewAddr = addressFromView(input.spec, input.baseAddress, {
     pos: input.pos,
     look: [input.look[0], input.look[1]],
@@ -79,7 +82,9 @@ function triggerBlobDownload(
     } catch {
       // Ignore detached DOM removal issues.
     }
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => {
+      if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+    }, 1000);
   }
 }
 

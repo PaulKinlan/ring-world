@@ -152,9 +152,19 @@ const STYLE_CSS = `
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-photo-btn:focus-visible,
+  .aw-photo-slider:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
   .aw-photo-line-v,
   .aw-photo-line-h {
     background: CanvasText;
+  }
+  .aw-photo-bar-top,
+  .aw-photo-bar-bottom {
+    background: Canvas;
+    border-color: CanvasText;
   }
 }
 `;
@@ -347,6 +357,15 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
   overlay.append(guides.root, drawer);
   doc.body?.appendChild(overlay);
 
+  const onDrawerKeyDown = (e: KeyboardEvent): void => {
+    const isEsc = e.code === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    const isToggle = e.code === 'KeyP' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (!isEsc && !isToggle) {
+      e.stopPropagation();
+    }
+  };
+  drawer.addEventListener('keydown', onDrawerKeyDown);
+
   let disposed = false;
 
   return {
@@ -372,6 +391,7 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      drawer.removeEventListener('keydown', onDrawerKeyDown);
       try {
         overlay.remove();
       } catch {

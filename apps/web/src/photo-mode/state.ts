@@ -102,19 +102,31 @@ function isEditableEventOrShadowTarget(e: KeyboardEvent, doc: Document): boolean
   return false;
 }
 
+function isUserCleanViewActive(doc: Document): boolean {
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector !== 'function') return false;
+  try {
+    return doc.querySelector('.aw-ui.aw-clean') != null;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Guards `Shift+P` against IME composition (`isComposing`), defaultPrevented, key repeat,
- * non-Shift modifiers, editable controls (including Shadow DOM targets), and open modal dialogs (#5106).
- * Note `.aw-clean` does NOT block `Shift+P` because Photo Mode itself uses `.aw-clean` to hide gameplay HUDs.
+ * non-Shift modifiers, editable controls (including Shadow DOM targets), open modal dialogs,
+ * and Clean View (`.aw-clean` / `.aw-ui.aw-clean`) when Photo Mode is not currently open (#5106).
  */
 export function shouldIgnorePhotoModeHotkey(
   e: KeyboardEvent | null | undefined,
   doc: Document | null | undefined,
+  photoModeActive = false,
 ): boolean {
   if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat || e.isComposing) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== PHOTO_MODE_TOGGLE_KEY) return true;
+  if (!photoModeActive && isUserCleanViewActive(doc)) return true;
   if (isEditableEventOrShadowTarget(e, doc)) return true;
   if (hasAnyOpenModal(doc)) return true;
   return false;

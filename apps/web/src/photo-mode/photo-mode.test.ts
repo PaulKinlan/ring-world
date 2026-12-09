@@ -20,12 +20,15 @@ import {
   stepTimelapseFraction,
   wrapDayFraction,
 } from './state.ts';
+import { createPhotoModeUi } from './ui.ts';
 
 class StubDoc extends EventTarget {
   activeElement: Element | null = null;
   openDialog = false;
   ariaModal = false;
+  uiClean = false;
   readonly classes = new Set<string>();
+  readonly uiClasses = new Set<string>();
 
   readonly documentElement = {
     classList: {
@@ -35,10 +38,31 @@ class StubDoc extends EventTarget {
     },
   };
 
+  readonly uiRoot = {
+    classList: {
+      add: (c: string) => {
+        this.uiClasses.add(c);
+        if (c === 'aw-clean') this.uiClean = true;
+      },
+      remove: (c: string) => {
+        this.uiClasses.delete(c);
+        if (c === 'aw-clean') this.uiClean = false;
+      },
+      contains: (c: string) => this.uiClasses.has(c),
+    },
+  };
+
   querySelector(sel: string): Element | null {
     if (sel === 'dialog[open]' && this.openDialog) return {} as Element;
     if (sel === '[aria-modal="true"]:not([hidden])' && this.ariaModal) return {} as Element;
+    if (sel === '.aw-ui.aw-clean' && this.uiClean) return this.uiRoot as unknown as Element;
+    if (sel === '.aw-ui') return this.uiRoot as unknown as Element;
     return null;
+  }
+
+  querySelectorAll(sel: string): Element[] {
+    if (sel === '.aw-ui') return [this.uiRoot as unknown as Element];
+    return [];
   }
 }
 
@@ -112,11 +136,18 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     );
     doc.ariaModal = false;
 
+    // User Clean View (.aw-clean / .aw-ui.aw-clean) blocks opening Shift+P, while active Photo Mode can still close via Shift+P or Escape.
     doc.classes.add('aw-clean');
-    expect(shouldIgnorePhotoModeHotkey(fakeKey(), asDoc)).toBe(false);
+    expect(shouldIgnorePhotoModeHotkey(fakeKey(), asDoc, false)).toBe(true);
+    expect(shouldIgnorePhotoModeHotkey(fakeKey(), asDoc, true)).toBe(false);
     expect(shouldIgnorePhotoModeEscape(fakeKey({ code: 'Escape', shiftKey: false }), asDoc)).toBe(
       false,
     );
+    doc.classes.delete('aw-clean');
+    doc.uiClean = true;
+    expect(shouldIgnorePhotoModeHotkey(fakeKey(), asDoc, false)).toBe(true);
+    expect(shouldIgnorePhotoModeHotkey(fakeKey(), asDoc, true)).toBe(false);
+    doc.uiClean = false;
 
     const throwingDoc = {
       activeElement: null,
@@ -128,7 +159,7 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     expect(shouldIgnorePhotoModeHotkey(fakeKey(), throwingDoc)).toBe(false);
   });
 
-  it('builds canonical Ring-Address postcard captions with wrapped day fraction', () => {
+  it('builds canonical Ring-Address postcard captions with wrapped day fraction and safe fallback origin', () => {
     const { spec } = ringSpecFromName('amber-reach', { ringClass: 'small' });
     const caption = buildPhotoPostcardCaption({
       spec,
@@ -142,6 +173,19 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     expect(caption.title).toBe('amber-reach');
     expect(caption.clock).toBe('12:00');
     expect(caption.fullUrl).toContain('https://arcward.app/r/amber-reach');
+
+    // Empty, omitted, and opaque `'null'` origins fall back safely to https://arcward.app without throwing.
+    for (const badOrigin of ['', undefined, 'null'] as const) {
+      const fallbackCaption = buildPhotoPostcardCaption({
+        spec,
+        baseAddress: { ring: 'amber-reach', overrides: {}, flags: [PHOTO_MODE_FLAG] },
+        pos: { ts0: 0, s: 20, u: 0, h: 12 },
+        look: [0.5, 0.1],
+        timeS: 0,
+        origin: badOrigin,
+      });
+      expect(fallbackCaption.fullUrl).toContain('https://arcward.app/r/amber-reach');
+    }
   });
 
   it('toggles via Shift+P/Escape, restores clean-HUD & timeScale, isolates malformed sim updates, and registers flag cleanly', () => {
@@ -213,6 +257,7 @@ describe('photo-mode state & #5106 keyboard guards', () => {
       );
       expect(ctrl.state.active).toBe(true);
       expect(doc.classes.has('aw-clean')).toBe(true);
+      expect(doc.uiClasses.has('aw-clean')).toBe(true);
 
       // Scrubbing solar fraction and setting timelapse sends expected IPC messages.
       ctrl.setDayFraction(0.75);
@@ -231,7 +276,7 @@ describe('photo-mode state & #5106 keyboard guards', () => {
         expect(() => cb({ kind: 'view', timeS: Number.NaN } as unknown as SimToMain)).not.toThrow();
       }
 
-      // Escape closes photo mode cleanly and restores timeScale=1 & removes .aw-clean.
+      // Escape closes photo mode cleanly and restores timeScale=1 & removes .aw-clean from both root and .aw-ui.
       win.dispatchEvent(
         Object.assign(new Event('keydown'), {
           code: 'Escape',
@@ -245,6 +290,7 @@ describe('photo-mode state & #5106 keyboard guards', () => {
       );
       expect(ctrl.state.active).toBe(false);
       expect(doc.classes.has('aw-clean')).toBe(false);
+      expect(doc.uiClasses.has('aw-clean')).toBe(false);
       expect(sentSim.at(-1)).toEqual({ v: 1, type: 'setTimeScale', x: 1 });
       expect(events.length).toBeGreaterThan(0);
 
@@ -260,5 +306,133 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(PHOTO_MODE_FLAG);
     expect(allFlags().some((f) => f.name === PHOTO_MODE_FLAG)).toBe(true);
     expect(photoModeFlag.configure).toBeUndefined();
+  });
+
+  it('isolates Space/action keydown events inside the Photo Mode drawer while letting Escape and Shift+P bubble', () => {
+    interface MiniEl {
+      tag: string;
+      attrs: Record<string, string>;
+      children: MiniEl[];
+      listeners: Map<string, Set<(ev: unknown) => void>>;
+      hidden: boolean;
+      textContent: string;
+      value: string;
+      style: Record<string, string>;
+      setAttribute(k: string, v: string): void;
+      append(...els: MiniEl[]): void;
+      appendChild(child: MiniEl): MiniEl;
+      replaceChildren(...els: MiniEl[]): void;
+      remove(): void;
+      addEventListener(type: string, fn: (ev: unknown) => void): void;
+      removeEventListener(type: string, fn: (ev: unknown) => void): void;
+    }
+    const makeEl = (tag: string): MiniEl => {
+      const el: MiniEl = {
+        tag,
+        attrs: {},
+        children: [],
+        listeners: new Map(),
+        hidden: false,
+        textContent: '',
+        value: '',
+        style: {},
+        setAttribute(k: string, v: string) {
+          el.attrs[k] = v;
+        },
+        append(...els: MiniEl[]) {
+          el.children.push(...els);
+        },
+        appendChild(child: MiniEl) {
+          el.children.push(child);
+          return child;
+        },
+        replaceChildren(...els: MiniEl[]) {
+          el.children.length = 0;
+          el.children.push(...els);
+        },
+        remove() {},
+        addEventListener(type: string, fn: (ev: unknown) => void) {
+          let s = el.listeners.get(type);
+          if (!s) {
+            s = new Set();
+            el.listeners.set(type, s);
+          }
+          s.add(fn);
+        },
+        removeEventListener(type: string, fn: (ev: unknown) => void) {
+          el.listeners.get(type)?.delete(fn);
+        },
+      };
+      return el;
+    };
+
+    const head = makeEl('head');
+    const body = makeEl('body');
+    const doc = {
+      head,
+      body,
+      createElement: (tag: string) => makeEl(tag),
+    } as unknown as Document;
+
+    const ui = createPhotoModeUi(doc, {
+      onSetDayFraction() {},
+      onSetSpeed() {},
+      onSetGuide() {},
+      onSetHideHud() {},
+      onExport() {},
+      onClose() {},
+    });
+
+    const css = head.children[0]?.textContent ?? '';
+    expect(css).toContain('outline: 2px solid Highlight');
+    expect(css).toContain('.aw-photo-bar-top');
+
+    const overlay = body.children[0];
+    const drawer = overlay?.children[1];
+    expect(drawer?.attrs['data-photo-mode'] ?? drawer?.attrs.role).toBe('region');
+    const handlers = [...(drawer?.listeners.get('keydown') ?? [])];
+    expect(handlers.length).toBe(1);
+
+    let stopped = 0;
+    for (const fn of handlers) {
+      fn({
+        code: 'Space',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation: () => {
+          stopped++;
+        },
+      });
+    }
+    expect(stopped).toBe(1);
+
+    for (const fn of handlers) {
+      fn({
+        code: 'Escape',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation: () => {
+          stopped++;
+        },
+      });
+      fn({
+        code: 'KeyP',
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        stopPropagation: () => {
+          stopped++;
+        },
+      });
+    }
+    expect(stopped).toBe(1);
+
+    ui.dispose();
+    expect(drawer?.listeners.get('keydown')?.size ?? 0).toBe(0);
   });
 });
