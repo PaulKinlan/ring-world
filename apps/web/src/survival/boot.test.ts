@@ -270,4 +270,94 @@ describe('survival/boot (#1379)', () => {
 
     ctrl.stop();
   });
+
+  it('guards stub-doc hotkeys, NaN atmosphere/gravity, extreme ts0, throwing ground/teardown seams & nullish ring swaps (#2113)', () => {
+    const keyEvent = {
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      code: 'KeyB',
+      target: { tagName: 'DIV' },
+    } as unknown as KeyboardEvent;
+
+    // Stub document lacking querySelector must NOT silence KeyB (previously undefined !== null -> true).
+    expect(shouldIgnoreSurvivalHotkey(keyEvent, {} as unknown as Document)).toBe(false);
+    // Nullish event must be ignored; .aw-ui[hidden] must be respected as Clean View.
+    expect(
+      shouldIgnoreSurvivalHotkey(null as unknown as KeyboardEvent, {} as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSurvivalHotkey(keyEvent, {
+        querySelector: (sel: string) => (sel.includes('[hidden]') ? {} : null),
+      } as unknown as Document),
+    ).toBe(true);
+
+    const doc = new MockDoc();
+    let ringListener: ((next: AppRingUpdate) => void) | null = null;
+    const baseSpec = ringSpecFromName('amber-arc').spec;
+    const degenerateSpec = {
+      ...baseSpec,
+      gravityG: Number.NaN,
+      atmosphere: { ...baseSpec.atmosphere, density: Number.NaN },
+    };
+    let curPos = { ts0: 1e308, s: 12, u: 1e200, h: 15 };
+    const app = {
+      spec: degenerateSpec,
+      readLiveView: () => ({ tick: 1, pos: curPos, look: [0, 0] as const }),
+      readCurrentView: () => ({ pos: curPos, look: [0, 0] as const, timeS: 120, mode: 'walk' }),
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListener = fn;
+        return () => {
+          throw new Error('unsubRing threw');
+        };
+      },
+      sim: {
+        on: () => () => {
+          throw new Error('offSim threw');
+        },
+      },
+    } as unknown as App;
+
+    let audioStopped = false;
+    const ctrl = attachSurvivalBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      intervalMs: 0,
+      waterLevelM: Number.NaN,
+      getGroundHeightM: () => {
+        throw new Error('ground sampler offline');
+      },
+      audio: {
+        isStarted: () => false,
+        lastParams: () => ({}) as never,
+        unlock() {},
+        sync() {
+          throw new Error('audio sync threw');
+        },
+        triggerActionCue() {},
+        onRingSwap() {},
+        stop() {
+          audioStopped = true;
+          throw new Error('audio stop threw');
+        },
+      },
+    });
+
+    // Move far across the ring from shelterPos so du = -2e200 (would overflow du*du without Math.hypot).
+    curPos = { ts0: 1e308, s: 12, u: -1e200, h: 15 };
+    const snap = ctrl.sampleNow();
+    expect(Number.isFinite(snap.survival.airDensity)).toBe(true);
+    expect(Number.isFinite(snap.survival.hydration)).toBe(true);
+    expect(snap.survival.sheltered).toBe(false);
+
+    // Nullish onRingChange payload must not crash.
+    expect(() => ringListener?.(null as unknown as AppRingUpdate)).not.toThrow();
+
+    // Throwing disposers during stop() must not abort remaining teardown.
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(audioStopped).toBe(true);
+  });
 });
