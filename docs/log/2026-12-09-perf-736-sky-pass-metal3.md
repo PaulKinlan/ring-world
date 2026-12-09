@@ -59,21 +59,21 @@ Parity is measured on Metal 3 unless marked SwiftShader. Speed is the range of m
 
 Also dropped: `inverseSqrt` for the per-pixel view direction. It moves star cells across hash boundaries, giving maxAbs `0.156` on eclipse.
 
-## Final verification (`origin/main` vs branch, Metal 3, `n = 32` passes per arm, 4 draws per pass)
+## Final verification (uncontended idle GPU, `origin/main` vs branch, Metal 3, `n = 32` passes per arm, 4 draws per pass)
 
 | scene | 1080p med | Δ | 1080p min Δ | 1440p med | Δ | 1440p min Δ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| great-noon | 0.065 → 0.065 | -0.7% | -0.3% | 0.113 → 0.113 | -0.2% | -0.1% |
-| **great-eclipse** | **0.075 → 0.072** | **-2.9%** | **-3.3%** | **0.129 → 0.125** | **-2.9%** | **-3.1%** |
-| great-night | 0.064 → 0.064 | -0.4% | -0.4% | 0.111 → 0.111 | -0.2% | -0.2% |
-| orbital-dusk | 0.058 → 0.058 | -0.3% | -0.6% | 0.100 → 0.100 | -0.5% | -0.6% |
-| art-axis-day | 0.072 → 0.072 | +0.1% | -0.2% | 0.122 → 0.122 | -0.2% | -0.4% |
-| art-track-sun | 0.071 → 0.071 | +0.3% | +0.2% | 0.122 → 0.122 | +0.4% | +0.2% |
-| small-rim | 0.061 → 0.061 | -0.2% | -0.6% | 0.106 → 0.105 | -0.5% | -0.4% |
-| great-noon-50z | 0.037 → 0.037 | -0.4% | -1.3% | 0.063 → 0.063 | -0.2% | -0.1% |
-| **small-outside** | **0.065 → 0.064** | **-1.6%** | **-1.6%** | **0.114 → 0.113** | **-0.9%** | **-1.3%** |
+| great-noon | 0.087 → 0.086 | -0.4% | -9.6% | 0.113 → 0.112 | -0.8% | -0.6% |
+| **great-eclipse** | **0.074 → 0.072** | **-3.1%** | **-3.1%** | **0.129 → 0.125** | **-3.2%** | **-2.9%** |
+| great-night | 0.064 → 0.064 | -0.1% | -0.3% | 0.111 → 0.111 | -0.3% | -0.5% |
+| orbital-dusk | 0.058 → 0.058 | -0.5% | -0.3% | 0.100 → 0.100 | -0.4% | -0.4% |
+| art-axis-day | 0.072 → 0.072 | -0.1% | -0.2% | 0.123 → 0.122 | -0.1% | -0.0% |
+| art-track-sun | 0.071 → 0.071 | -0.1% | -0.1% | 0.123 → 0.122 | -0.1% | +0.1% |
+| small-rim | 0.061 → 0.061 | -0.2% | -0.3% | 0.107 → 0.106 | -0.4% | +0.0% |
+| great-noon-50z | 0.037 → 0.037 | -0.7% | -1.4% | 0.064 → 0.064 | -0.5% | -0.7% |
+| **small-outside** | **0.065 → 0.064** | **-1.6%** | **-1.4%** | **0.114 → 0.113** | **-0.9%** | **-1.3%** |
 
-- `rgba16float` parity at 640x360: **`0` bitDiffs, maxAbs `0`** in all 9 scenes on both Apple Metal 3 and SwiftShader, with mean values `0.0066–0.3507`. (Note: `@light` ran a brief final overlap `#5232-#5234` during early parity/warmup; the paired ABBA deltas match the uncontended `#5204` `p-wallphi` run within `0.1–0.4%`.)
+- `rgba16float` parity at 640x360: **`0` bitDiffs, maxAbs `0`** in all 9 scenes on both Apple Metal 3 and SwiftShader, with mean values `0.0066–0.3507`.
 - `chromium-isolated` on Metal 3: `src/sky/pass.browser.test.ts` **`10/10`** and `src/sky/artificial/artificial.browser.test.ts` **`1/1`** (`2/2` files, `11/11` tests) PASS. The goldens report `great-night 0.74%` and `tuned-night 1.32%` of pixels differing; main's shader gives the same numbers on this machine.
 
 ## Tests added (`packages/render/src/sky/guards.test.ts`)
