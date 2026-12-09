@@ -96,42 +96,46 @@ fn csClassifyTiles(
   var foundW = false;
   var foundWet = false;
   var hasDry = false;
+  let wantWet = sp.tile.w > 0.5;
+  let wetOnly = sp.tile.w > 1.5;
 
   if (tx < tilesX && ty < tilesY) {
-    let bx = tx * 16u + lid.x * 2u;
-    let by = ty * 16u + lid.y * 2u;
-    if (outW == sceneW && outH == sceneH && bx + 1u < outW && by + 1u < outH) {
-      let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) * sp.sceneSize.zw;
-      let wsA = textureGather(3, waterSurface, nearestSampler, gUv);
-      let hit4 = wsA > vec4<f32>(0.001);
-      foundW = any(hit4);
-      hasDry = !all(hit4);
-    } else {
-      if (bx + 1u >= outW || by + 1u >= outH || outW != sceneW || outH != sceneH) {
-        hasDry = true;
-      }
-      for (var dy = 0u; dy < 2u; dy++) {
-        let py = by + dy;
-        if (py >= outH) {
-          continue;
+    if (!wetOnly) {
+      let bx = tx * 16u + lid.x * 2u;
+      let by = ty * 16u + lid.y * 2u;
+      if (outW == sceneW && outH == sceneH && bx + 1u < outW && by + 1u < outH) {
+        let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) * sp.sceneSize.zw;
+        let wsA = textureGather(3, waterSurface, nearestSampler, gUv);
+        let hit4 = wsA > vec4<f32>(0.001);
+        foundW = any(hit4);
+        hasDry = !all(hit4);
+      } else {
+        if (bx + 1u >= outW || by + 1u >= outH || outW != sceneW || outH != sceneH) {
+          hasDry = true;
         }
-        for (var dx = 0u; dx < 2u; dx++) {
-          let px = bx + dx;
-          if (px >= outW) {
+        for (var dy = 0u; dy < 2u; dy++) {
+          let py = by + dy;
+          if (py >= outH) {
             continue;
           }
-          let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * sp.reflSize.zw;
-          let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-          if (textureLoad(waterSurface, scenePx, 0).a > 0.001) {
-            foundW = true;
-          } else {
-            hasDry = true;
+          for (var dx = 0u; dx < 2u; dx++) {
+            let px = bx + dx;
+            if (px >= outW) {
+              continue;
+            }
+            let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * sp.reflSize.zw;
+            let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+            if (textureLoad(waterSurface, scenePx, 0).a > 0.001) {
+              foundW = true;
+            } else {
+              hasDry = true;
+            }
           }
         }
       }
     }
 
-    if (sp.tile.w > 0.5) {
+    if (wantWet) {
       if (!scaleWetHalf) {
         let wetPx = vec2<u32>(tx * 8u + lid.x, ty * 8u + lid.y);
         if (wetPx.x < wetW && wetPx.y < wetH) {
@@ -184,13 +188,15 @@ fn csClassifyTiles(
     let packedWater = packed | select(0u, 0x80000000u, allW);
     let quarter = sp.tile.z > 0.5;
     let wStep = select(4u, 1u, quarter);
-    if (curW) {
-      let _tOld = atomicAdd(&indirect[4], wStep);
-      let rOld = atomicAdd(&indirect[8], wStep);
-      waterTiles[select(rOld >> 2u, rOld, quarter)] = packedWater;
-    } else if (prevW != 0u) {
-      let cOld = atomicAdd(&indirect[12], wStep);
-      clearWaterTiles[select(cOld >> 2u, cOld, quarter)] = packed;
+    if (!wetOnly) {
+      if (curW) {
+        let _tOld = atomicAdd(&indirect[4], wStep);
+        let rOld = atomicAdd(&indirect[8], wStep);
+        waterTiles[select(rOld >> 2u, rOld, quarter)] = packedWater;
+      } else if (prevW != 0u) {
+        let cOld = atomicAdd(&indirect[12], wStep);
+        clearWaterTiles[select(cOld >> 2u, cOld, quarter)] = packed;
+      }
     }
 
     let prevWet = (prev >> 2u) & 1u;
@@ -237,6 +243,7 @@ struct ResolveParams {
 @group(0) @binding(4) var linSampler: sampler;
 @group(0) @binding(5) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(6) var waterSurface: texture_2d<f32>;
+@group(0) @binding(7) var nearestSampler: sampler;
 
 @group(1) @binding(0) var<storage, read> waterTiles: array<u32>;
 @group(1) @binding(1) var<storage, read> clearWaterTiles: array<u32>;
@@ -366,13 +373,17 @@ fn csResolveQuarter(
   let rawR = textureLoad(curTex, vec2<i32>(min(cqClamped.x + 1, curMax.x), cqClamped.y), 0);
   let rawU = textureLoad(curTex, vec2<i32>(cqClamped.x, max(cqClamped.y - 1, 0)), 0);
   let rawD = textureLoad(curTex, vec2<i32>(cqClamped.x, min(cqClamped.y + 1, curMax.y)), 0);
+  let hasL = rawL.r + rawL.g + rawL.b + rawL.a > 0.0;
+  let hasR = rawR.r + rawR.g + rawR.b + rawR.a > 0.0;
+  let hasU = rawU.r + rawU.g + rawU.b + rawU.a > 0.0;
+  let hasD = rawD.r + rawD.g + rawD.b + rawD.a > 0.0;
   if (!curHas) {
     var sum = vec4<f32>(0.0);
     var cnt = 0.0;
-    if (rawL.r + rawL.g + rawL.b + rawL.a > 0.0) { sum += rawL; cnt += 1.0; }
-    if (rawR.r + rawR.g + rawR.b + rawR.a > 0.0) { sum += rawR; cnt += 1.0; }
-    if (rawU.r + rawU.g + rawU.b + rawU.a > 0.0) { sum += rawU; cnt += 1.0; }
-    if (rawD.r + rawD.g + rawD.b + rawD.a > 0.0) { sum += rawD; cnt += 1.0; }
+    if (hasL) { sum += rawL; cnt += 1.0; }
+    if (hasR) { sum += rawR; cnt += 1.0; }
+    if (hasU) { sum += rawU; cnt += 1.0; }
+    if (hasD) { sum += rawD; cnt += 1.0; }
     if (cnt > 0.0) {
       cur = sum / cnt;
       curHas = true;
@@ -396,10 +407,10 @@ fn csResolveQuarter(
   let reflSz = vec2<f32>(f32(rp.width), f32(rp.height));
   let invRefl = vec2<f32>(1.0) / reflSz;
   if (doTemp) {
-    let nL = select(cur.rgb, rawL.rgb, rawL.r + rawL.g + rawL.b + rawL.a > 0.0);
-    let nR = select(cur.rgb, rawR.rgb, rawR.r + rawR.g + rawR.b + rawR.a > 0.0);
-    let nU = select(cur.rgb, rawU.rgb, rawU.r + rawU.g + rawU.b + rawU.a > 0.0);
-    let nD = select(cur.rgb, rawD.rgb, rawD.r + rawD.g + rawD.b + rawD.a > 0.0);
+    let nL = select(cur.rgb, rawL.rgb, hasL);
+    let nR = select(cur.rgb, rawR.rgb, hasR);
+    let nU = select(cur.rgb, rawU.rgb, hasU);
+    let nD = select(cur.rgb, rawD.rgb, hasD);
     boxMin = min(cur.rgb, min(min(nL, nR), min(nU, nD)));
     boxMax = max(cur.rgb, max(max(nL, nR), max(nU, nD)));
     let qUv = clamp((vec2<f32>(f32(bx), f32(by)) + vec2<f32>(1.0)) * invRefl, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -426,38 +437,62 @@ fn csResolveQuarter(
     let puv01 = uv01 - motion;
     let puv11 = uv11 - motion;
 
-    var w00 = true;
-    var w10 = true;
-    var w01 = true;
-    var w11 = true;
-    if (!allWater) {
+    if (allWater) {
+      if (all(puv00 >= vec2<f32>(0.0)) && all(puv11 <= vec2<f32>(1.0))) {
+        let prev00 = textureSampleLevel(prevTex, linSampler, puv00, 0.0);
+        let prev10 = textureSampleLevel(prevTex, linSampler, puv10, 0.0);
+        let prev01 = textureSampleLevel(prevTex, linSampler, puv01, 0.0);
+        let prev11 = textureSampleLevel(prevTex, linSampler, puv11, 0.0);
+        let o00 = vec4<f32>(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
+        let o10 = vec4<f32>(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
+        let o01 = vec4<f32>(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
+        let o11 = vec4<f32>(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
+        textureStore(dstTex, p00, o00);
+        textureStore(dstTex, p10, o10);
+        textureStore(dstTex, p01, o01);
+        textureStore(dstTex, p11, o11);
+        return;
+      }
+    } else {
+      var w00 = true;
+      var w10 = true;
+      var w01 = true;
+      var w11 = true;
       if (sameSize) {
-        w00 = textureLoad(waterSurface, p00, 0).a > 0.001;
-        w10 = textureLoad(waterSurface, p10, 0).a > 0.001;
-        w01 = textureLoad(waterSurface, p01, 0).a > 0.001;
-        w11 = textureLoad(waterSurface, p11, 0).a > 0.001;
+        let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) * invRefl;
+        let wsA = textureGather(3, waterSurface, nearestSampler, gUv);
+        w00 = wsA.w > 0.001;
+        w10 = wsA.z > 0.001;
+        w01 = wsA.x > 0.001;
+        w11 = wsA.y > 0.001;
       } else {
         w00 = textureLoad(waterSurface, clamp(vec2<i32>(uv00 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
         w10 = textureLoad(waterSurface, clamp(vec2<i32>(uv10 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
         w01 = textureLoad(waterSurface, clamp(vec2<i32>(uv01 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
         w11 = textureLoad(waterSurface, clamp(vec2<i32>(uv11 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
       }
-    }
-
-    if (all(min(min(puv00, puv10), min(puv01, puv11)) >= vec2<f32>(0.0)) && all(max(max(puv00, puv10), max(puv01, puv11)) <= vec2<f32>(1.0))) {
-      let prev00 = textureSampleLevel(prevTex, linSampler, puv00, 0.0);
-      let prev10 = textureSampleLevel(prevTex, linSampler, puv10, 0.0);
-      let prev01 = textureSampleLevel(prevTex, linSampler, puv01, 0.0);
-      let prev11 = textureSampleLevel(prevTex, linSampler, puv11, 0.0);
-      let o00 = vec4<f32>(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
-      let o10 = vec4<f32>(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
-      let o01 = vec4<f32>(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
-      let o11 = vec4<f32>(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
-      textureStore(dstTex, p00, select(vec4<f32>(0.0), o00, w00));
-      textureStore(dstTex, p10, select(vec4<f32>(0.0), o10, w10));
-      textureStore(dstTex, p01, select(vec4<f32>(0.0), o01, w01));
-      textureStore(dstTex, p11, select(vec4<f32>(0.0), o11, w11));
-      return;
+      if (!(w00 || w10 || w01 || w11)) {
+        textureStore(dstTex, p00, vec4<f32>(0.0));
+        textureStore(dstTex, p10, vec4<f32>(0.0));
+        textureStore(dstTex, p01, vec4<f32>(0.0));
+        textureStore(dstTex, p11, vec4<f32>(0.0));
+        return;
+      }
+      if (all(puv00 >= vec2<f32>(0.0)) && all(puv11 <= vec2<f32>(1.0))) {
+        let prev00 = textureSampleLevel(prevTex, linSampler, puv00, 0.0);
+        let prev10 = textureSampleLevel(prevTex, linSampler, puv10, 0.0);
+        let prev01 = textureSampleLevel(prevTex, linSampler, puv01, 0.0);
+        let prev11 = textureSampleLevel(prevTex, linSampler, puv11, 0.0);
+        let o00 = vec4<f32>(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
+        let o10 = vec4<f32>(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
+        let o01 = vec4<f32>(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
+        let o11 = vec4<f32>(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
+        textureStore(dstTex, p00, select(vec4<f32>(0.0), o00, w00));
+        textureStore(dstTex, p10, select(vec4<f32>(0.0), o10, w10));
+        textureStore(dstTex, p01, select(vec4<f32>(0.0), o01, w01));
+        textureStore(dstTex, p11, select(vec4<f32>(0.0), o11, w11));
+        return;
+      }
     }
   }
 
@@ -838,6 +873,7 @@ export interface SsrPrepareOptions {
   readonly resetHistory: boolean;
   readonly frameIndex: number;
   readonly enableWetOpaque: boolean;
+  readonly hasWaterSurface?: boolean;
 }
 
 /** Owns the Hi-Z pyramid, raw & temporally ping-ponged reflection targets, and compute pipelines. */
@@ -857,11 +893,15 @@ export class SsrEngine {
   readonly #classifyPipe: GPUComputePipeline;
   readonly #ssrLayout: GPUBindGroupLayout;
   readonly #tileReadLayout: GPUBindGroupLayout;
+  readonly #ssrMod: GPUShaderModule;
+  readonly #ssrPipeLayout: GPUPipelineLayout;
+  readonly #ssrSpecPipes = new Map<number, GPUComputePipeline>();
   readonly #waterPipe: GPUComputePipeline;
   readonly #waterQuarterPipe: GPUComputePipeline;
   readonly #waterCheckerPipe: GPUComputePipeline;
   readonly #clearWaterPipe: GPUComputePipeline;
   readonly #opaquePipe: GPUComputePipeline;
+  readonly #opaqueNoHizPipe: GPUComputePipeline;
   readonly #clearWetPipe: GPUComputePipeline;
   readonly #resolveLayout: GPUBindGroupLayout;
   readonly #resolvePipe: GPUComputePipeline;
@@ -943,6 +983,9 @@ export class SsrEngine {
   #runCheckerTrace = false;
   #runWetOpaque = false;
   #wetClassifyRan = false;
+  #waterActive = true;
+  #waterDirty = true;
+  #sameRes = false;
   #destroyed = false;
 
   constructor(device: GPUDevice) {
@@ -1093,6 +1136,7 @@ export class SsrEngine {
       });
 
       const ssrMod = device.createShaderModule({ label: 'reflections.ssr', code: SSR_WGSL });
+      this.#ssrMod = ssrMod;
       this.#ssrLayout = device.createBindGroupLayout({
         label: 'reflections.ssr',
         entries: [
@@ -1136,21 +1180,37 @@ export class SsrEngine {
         label: 'reflections.ssr',
         bindGroupLayouts: [this.#ssrLayout, this.#tileReadLayout],
       });
+      this.#ssrPipeLayout = ssrPipeLayout;
       this.#waterPipe = device.createComputePipeline({
         label: 'reflections.water',
         layout: ssrPipeLayout,
-        compute: { module: ssrMod, entryPoint: 'csWaterSsr' },
+        compute: {
+          module: ssrMod,
+          entryPoint: 'csWaterSsr',
+          constants: { SSR_SAME_RES: 1 },
+        },
       });
       this.#waterQuarterPipe = device.createComputePipeline({
         label: 'reflections.waterQuarter',
         layout: ssrPipeLayout,
-        compute: { module: ssrMod, entryPoint: 'csWaterSsrQuarter' },
+        compute: {
+          module: ssrMod,
+          entryPoint: 'csWaterSsrQuarter',
+          constants: { SSR_SAME_RES: 0 },
+        },
       });
       this.#waterCheckerPipe = device.createComputePipeline({
         label: 'reflections.waterChecker',
         layout: ssrPipeLayout,
-        compute: { module: ssrMod, entryPoint: 'csWaterSsrChecker' },
+        compute: {
+          module: ssrMod,
+          entryPoint: 'csWaterSsrChecker',
+          constants: { SSR_SAME_RES: 1 },
+        },
       });
+      this.#ssrSpecPipes.set(0 | 1, this.#waterPipe);
+      this.#ssrSpecPipes.set((1 << 3) | 0, this.#waterQuarterPipe);
+      this.#ssrSpecPipes.set((2 << 3) | 1, this.#waterCheckerPipe);
       this.#clearWaterPipe = device.createComputePipeline({
         label: 'reflections.clearWater',
         layout: ssrPipeLayout,
@@ -1159,8 +1219,12 @@ export class SsrEngine {
       this.#opaquePipe = device.createComputePipeline({
         label: 'reflections.wetOpaque',
         layout: ssrPipeLayout,
-        compute: { module: ssrMod, entryPoint: 'csWetOpaqueSsr' },
+        compute: {
+          module: ssrMod,
+          entryPoint: 'csWetOpaqueSsr',
+        },
       });
+      this.#opaqueNoHizPipe = this.#opaquePipe;
       this.#clearWetPipe = device.createComputePipeline({
         label: 'reflections.clearWet',
         layout: ssrPipeLayout,
@@ -1185,6 +1249,11 @@ export class SsrEngine {
             storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
           },
           { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          {
+            binding: 7,
+            visibility: GPUShaderStage.COMPUTE,
+            sampler: { type: 'non-filtering' },
+          },
         ],
       });
       const resolvePipeLayout = device.createPipelineLayout({
@@ -1278,8 +1347,44 @@ export class SsrEngine {
 
   resetHistory(): void {
     this.#historyValid = false;
+    this.#waterDirty = true;
     this.#wetDryStreak = 0;
     this.#wetGen++;
+  }
+
+  /**
+   * True on steady-state dry hero frames (`hasWaterSurface === false`, water already cleared,
+   * wet surface inactive on non-polling frames) where classify + compute + wetComposite can all
+   * be skipped cleanly with zero visual change.
+   */
+  canSkipDryFrame(
+    hasWaterSurface: boolean,
+    sceneWidth: number,
+    sceneHeight: number,
+    quality: Quality,
+    enableWetOpaque: boolean,
+    normalRoughnessView: GPUTextureView | null,
+    resetHistory: boolean,
+    frameIndex: number,
+  ): boolean {
+    if (this.#destroyed || hasWaterSurface || this.#waterDirty || resetHistory) return false;
+    const tier = ssrConfigForQuality(quality);
+    const runWet = tier.ssrOpaque && enableWetOpaque && normalRoughnessView !== null;
+    if (!runWet) return true;
+    const sceneW = Number.isFinite(sceneWidth) && sceneWidth >= 1 ? Math.floor(sceneWidth) : 1;
+    const sceneH = Number.isFinite(sceneHeight) && sceneHeight >= 1 ? Math.floor(sceneHeight) : 1;
+    if (
+      this.#sceneW !== sceneW ||
+      this.#sceneH !== sceneH ||
+      !this.#rawTex ||
+      !this.#prevWetEnabled ||
+      normalRoughnessView !== this.#boundNrView ||
+      this.#wetDryStreak < 2
+    ) {
+      return false;
+    }
+    const safeFrameIdx = Number.isFinite(frameIndex) ? Math.floor(frameIndex) : 0;
+    return (safeFrameIdx & 7) !== 0;
   }
 
   #drainRetired(): void {
@@ -1456,6 +1561,7 @@ export class SsrEngine {
     this.#hizW = hizW;
     this.#hizH = hizH;
     this.#historyValid = false;
+    this.#waterDirty = true;
     this.#wetDryStreak = 0;
     this.#wetGen++;
 
@@ -1539,6 +1645,13 @@ export class SsrEngine {
     const safeFrameIdx = Number.isFinite(opts.frameIndex) ? Math.floor(opts.frameIndex) : 0;
     const wetClassify = this.#runWetOpaque && (this.#wetDryStreak < 2 || (safeFrameIdx & 7) === 0);
     this.#wetClassifyRan = wetClassify;
+    const waterActive = opts.hasWaterSurface !== false;
+    this.#waterActive = waterActive;
+    if (waterActive) {
+      this.#waterDirty = true;
+    }
+    const wetOnlyClassify = !waterActive && !this.#waterDirty && wetClassify;
+    this.#sameRes = reflW === sceneW && reflH === sceneH;
 
     const p = this.#ssrParamsData;
     p[0] = reflW;
@@ -1564,11 +1677,11 @@ export class SsrEngine {
     p[20] = this.#hizW;
     p[21] = this.#hizH;
     p[22] = PROBE_MIPS - 1;
-    p[23] = this.#runHiZ ? 1 : 0;
+    p[23] = this.#runHiZ && (waterActive || this.#waterDirty) ? 1 : 0;
     p[24] = this.#tilesX;
     p[25] = this.#tilesY;
     p[26] = quarterTrace ? 1 : 0;
-    p[27] = wetClassify ? 1 : 0;
+    p[27] = wetOnlyClassify ? 2 : wetClassify ? 1 : 0;
     p[28] = this.#wetW;
     p[29] = this.#wetH;
     p[30] = 1 / this.#wetW;
@@ -1700,6 +1813,7 @@ export class SsrEngine {
             { binding: 4, resource: this.#linSampler },
             { binding: 5, resource: dst },
             { binding: 6, resource: opts.waterSurfaceView },
+            { binding: 7, resource: this.#nearestSampler },
           ],
         });
       this.#resolveBgs = [makeResolveBg(hv1, hv0, 0), makeResolveBg(hv0, hv1, 1)];
@@ -1776,43 +1890,73 @@ export class SsrEngine {
     pass.dispatchWorkgroups(this.#tilesX, this.#tilesY, 1);
   }
 
+  #getWaterPipe(mode: 0 | 1 | 2, sameRes: boolean): GPUComputePipeline {
+    const key = (mode << 3) | (sameRes ? 1 : 0);
+    let pipe = this.#ssrSpecPipes.get(key);
+    if (!pipe) {
+      const entryPoint =
+        mode === 2 ? 'csWaterSsrChecker' : mode === 1 ? 'csWaterSsrQuarter' : 'csWaterSsr';
+      const label =
+        mode === 2
+          ? 'reflections.waterChecker.spec'
+          : mode === 1
+            ? 'reflections.waterQuarter.spec'
+            : 'reflections.water.spec';
+      pipe = this.#device.createComputePipeline({
+        label,
+        layout: this.#ssrPipeLayout,
+        compute: {
+          module: this.#ssrMod,
+          entryPoint,
+          constants: {
+            SSR_SAME_RES: sameRes ? 1 : 0,
+          },
+        },
+      });
+      this.#ssrSpecPipes.set(key, pipe);
+    }
+    return pipe;
+  }
+
   /** Encodes indirect Hi-Z, active-tile water SSR, resolve and hero wet-opaque SSR (Pass 2). */
   encodeIntoPass(pass: GPUComputePassEncoder): void {
     if (this.#destroyed || !this.#waterBg || !this.#tileReadBg) return;
     const ind = this.#indirectBuf;
-    if (this.#runHiZ && this.#hizInitBg) {
-      pass.setPipeline(this.#hizInitPipe);
-      pass.setBindGroup(0, this.#hizInitBg);
-      pass.dispatchWorkgroupsIndirect(ind, 0);
-    }
+    const runWater = this.#waterActive || this.#waterDirty;
+    if (runWater) {
+      if (this.#runHiZ && this.#hizInitBg) {
+        pass.setPipeline(this.#hizInitPipe);
+        pass.setBindGroup(0, this.#hizInitBg);
+        pass.dispatchWorkgroupsIndirect(ind, 0);
+      }
 
-    pass.setPipeline(this.#clearWaterPipe);
-    pass.setBindGroup(0, this.#waterBg);
-    pass.setBindGroup(1, this.#tileReadBg);
-    pass.dispatchWorkgroupsIndirect(ind, 48);
-
-    pass.setPipeline(
-      this.#runCheckerTrace
-        ? this.#waterCheckerPipe
-        : this.#runQuarterTrace
-          ? this.#waterQuarterPipe
-          : this.#waterPipe,
-    );
-    pass.setBindGroup(0, this.#waterBg);
-    pass.setBindGroup(1, this.#tileReadBg);
-    pass.dispatchWorkgroupsIndirect(ind, 16);
-
-    if (this.#runResolve) {
-      const resolveBg = (this.#resolveBgs as [GPUBindGroup, GPUBindGroup])[this.#histIndex];
-      pass.setPipeline(this.#clearResolvePipe);
-      pass.setBindGroup(0, resolveBg);
+      pass.setPipeline(this.#clearWaterPipe);
+      pass.setBindGroup(0, this.#waterBg);
       pass.setBindGroup(1, this.#tileReadBg);
       pass.dispatchWorkgroupsIndirect(ind, 48);
 
-      pass.setPipeline(this.#runQuarterTrace ? this.#resolveQuarterPipe : this.#resolvePipe);
-      pass.setBindGroup(0, resolveBg);
+      const mode: 0 | 1 | 2 = this.#runCheckerTrace ? 2 : this.#runQuarterTrace ? 1 : 0;
+      const waterPipe = this.#getWaterPipe(mode, this.#sameRes);
+      pass.setPipeline(waterPipe);
+      pass.setBindGroup(0, this.#waterBg);
       pass.setBindGroup(1, this.#tileReadBg);
-      pass.dispatchWorkgroupsIndirect(ind, 32);
+      pass.dispatchWorkgroupsIndirect(ind, 16);
+
+      if (this.#runResolve) {
+        const resolveBg = (this.#resolveBgs as [GPUBindGroup, GPUBindGroup])[this.#histIndex];
+        pass.setPipeline(this.#clearResolvePipe);
+        pass.setBindGroup(0, resolveBg);
+        pass.setBindGroup(1, this.#tileReadBg);
+        pass.dispatchWorkgroupsIndirect(ind, 48);
+
+        pass.setPipeline(this.#runQuarterTrace ? this.#resolveQuarterPipe : this.#resolvePipe);
+        pass.setBindGroup(0, resolveBg);
+        pass.setBindGroup(1, this.#tileReadBg);
+        pass.dispatchWorkgroupsIndirect(ind, 32);
+      }
+      if (!this.#waterActive) {
+        this.#waterDirty = false;
+      }
     }
 
     if (this.#wetClassifyRan) {
@@ -1821,7 +1965,7 @@ export class SsrEngine {
       pass.setBindGroup(1, this.#tileReadBg);
       pass.dispatchWorkgroupsIndirect(ind, 80);
 
-      pass.setPipeline(this.#opaquePipe);
+      pass.setPipeline(this.#runHiZ ? this.#opaquePipe : this.#opaqueNoHizPipe);
       pass.setBindGroup(0, this.#opaqueBg);
       pass.setBindGroup(1, this.#tileReadBg);
       pass.dispatchWorkgroupsIndirect(ind, 64);
@@ -1980,6 +2124,7 @@ export class SsrEngine {
     this.#wetFlagStaging.destroy();
     this.#indirectBuf.destroy();
     this.#indirectInitBuf.destroy();
+    this.#ssrSpecPipes.clear();
     this.#compositePipes.clear();
     this.#compositeFullPipes.clear();
     this.#compAttachment.view = undefined as unknown as GPUTextureView;

@@ -27,6 +27,9 @@ struct SsrParams {
   wetSize: vec4<f32>,
 };
 
+// Pipeline-overridable compile-time constant for 1:1 scene/reflection resolution specialization.
+override SSR_SAME_RES: bool = false;
+
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> sp: SsrParams;
 @group(0) @binding(2) var sceneCopy: texture_2d<f32>;
@@ -322,9 +325,14 @@ fn evalWaterSsrSample(
 }
 
 fn evalWaterSsrPixel(reflPx: vec2<u32>, outPx: vec2<i32>) {
-  let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
-  let uv = (vec2<f32>(reflPx) + vec2<f32>(0.5)) * sp.reflSize.zw;
-  let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+  var scenePx: vec2<i32>;
+  if (SSR_SAME_RES) {
+    scenePx = vec2<i32>(reflPx);
+  } else {
+    let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
+    let uv = (vec2<f32>(reflPx) + vec2<f32>(0.5)) * sp.reflSize.zw;
+    scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+  }
   let ws = textureLoad(waterSurface, scenePx, 0);
   if (ws.a <= 0.001) {
     textureStore(rawOut, outPx, vec4<f32>(0.0));
@@ -390,15 +398,28 @@ fn traceQuarterWaterTexel(rawPx: vec2<u32>, outW: u32, outH: u32, allWater: bool
   let j = u32(sp.flags.w) & 3u;
   var picked = min(baseRefl + vec2<u32>(j & 1u, (j >> 1u) & 1u), maxRefl);
   let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
-  let uv = (vec2<f32>(picked) + vec2<f32>(0.5)) * sp.reflSize.zw;
-  var scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+  var scenePx: vec2<i32>;
+  if (SSR_SAME_RES) {
+    scenePx = vec2<i32>(picked);
+  } else {
+    let uv = (vec2<f32>(picked) + vec2<f32>(0.5)) * sp.reflSize.zw;
+    scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+  }
   var ws = textureLoad(waterSurface, scenePx, 0);
   if (!allWater && ws.a <= 0.001) {
     var found = false;
     for (var k = 0u; k < 4u; k++) {
+      if (k == j) {
+        continue;
+      }
       let cand = min(baseRefl + vec2<u32>(k & 1u, k >> 1u), maxRefl);
-      let cuv = (vec2<f32>(cand) + vec2<f32>(0.5)) * sp.reflSize.zw;
-      let cspx = clamp(vec2<i32>(cuv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+      var cspx: vec2<i32>;
+      if (SSR_SAME_RES) {
+        cspx = vec2<i32>(cand);
+      } else {
+        let cuv = (vec2<f32>(cand) + vec2<f32>(0.5)) * sp.reflSize.zw;
+        cspx = clamp(vec2<i32>(cuv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+      }
       let cws = textureLoad(waterSurface, cspx, 0);
       if (cws.a > 0.001) {
         picked = cand;
@@ -516,7 +537,7 @@ fn csWetOpaqueSsr(
     let nr = textureLoad(normalRoughness, scenePx, 0);
     let wetness = nr.a;
     let roughness = nr.b;
-    if (wetness <= 0.01 || roughness > sp.trace.z) {
+    if (wetness <= 0.01 || roughness > sp.trace.z || wetness * (1.0 - roughness * 0.75) <= 0.002) {
       textureStore(rawOut, outPx, vec4<f32>(0.0));
     } else {
       let sceneDepth = textureLoad(depthTex, scenePx, 0);
@@ -564,12 +585,14 @@ fn csWetOpaqueSsr(
             );
             if (hit.w > 0.5 && hit.z >= 0.999) {
               reflCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
-            } else if (hit.w > 0.5 && hit.z > 0.0) {
-              let probeCol = sampleProbe(reflDir, roughness);
-              let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
-              reflCol = mix(probeCol, hitCol, hit.z);
             } else {
-              reflCol = sampleProbe(reflDir, roughness);
+              let probeCol = sampleProbe(reflDir, roughness);
+              if (hit.w > 0.5 && hit.z > 0.0) {
+                let hitCol = max(textureSampleLevel(sceneCopy, linSampler, hit.xy, 0.0).rgb, vec3<f32>(0.0));
+                reflCol = mix(probeCol, hitCol, hit.z);
+              } else {
+                reflCol = probeCol;
+              }
             }
           }
           let col = reflCol * scale;

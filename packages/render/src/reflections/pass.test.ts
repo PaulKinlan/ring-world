@@ -1203,4 +1203,167 @@ describe('ReflectionsPass contract', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('skips dry-frame classify/SSR passes on steady high-quality dry scenes and polls wet-only every 8th frame (#736)', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+      VERTEX: 32,
+    });
+    vi.stubGlobal('GPUMapMode', { READ: 1 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+
+    try {
+      const pipelinesRun: string[] = [];
+      const pipeToLabel = new Map<object, string>();
+      const dryWetStaging = {
+        mapState: 'unmapped',
+        mapAsync: () => Promise.resolve(),
+        getMappedRange: () => new Uint32Array([0]).buffer,
+        unmap() {},
+        destroy() {},
+      };
+      let lastSsrParams: Float32Array | null = null;
+      const device = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: (desc: { label?: string }) => {
+          const p = {};
+          if (desc.label) pipeToLabel.set(p, desc.label);
+          return p;
+        },
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc?: { size?: { width?: number; height?: number } }) => ({
+          width: desc?.size?.width ?? 64,
+          height: desc?.size?.height ?? 64,
+          destroy() {},
+          createView: () => ({}),
+        }),
+        createBuffer: (desc?: { label?: string }) =>
+          desc?.label === 'reflections.wetFlag.staging' ? dryWetStaging : { destroy() {} },
+        queue: {
+          writeTexture() {},
+          writeBuffer(
+            _buf: unknown,
+            _off: number,
+            data: ArrayBuffer | ArrayBufferView,
+            byteOff = 0,
+            byteLen = 0,
+          ) {
+            if (byteLen === 128 && data instanceof ArrayBuffer) {
+              lastSsrParams = new Float32Array(data.slice(byteOff, byteOff + 128));
+            }
+          },
+          onSubmittedWorkDone: () => Promise.resolve(),
+        },
+      } as unknown as GPUDevice;
+
+      const ring = ringSpecFromSeed(9n, 'refl-dry-high', presets.great).spec;
+      const pass = new ReflectionsPass();
+      await pass.init(device, ring);
+      const fakeView = {} as GPUTextureView;
+      const fakeBuf = {} as GPUBuffer;
+      let computePasses = 0;
+      let renderPasses = 0;
+      const makeEnc = (): GPUCommandEncoder =>
+        ({
+          clearBuffer() {},
+          copyBufferToBuffer() {},
+          beginComputePass: () => {
+            computePasses++;
+            return {
+              setPipeline(p: object) {
+                pipelinesRun.push(pipeToLabel.get(p) ?? 'unknown');
+              },
+              setBindGroup() {},
+              dispatchWorkgroups() {},
+              dispatchWorkgroupsIndirect() {},
+              end() {},
+            };
+          },
+          beginRenderPass: () => {
+            renderPasses++;
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              setVertexBuffer() {},
+              drawIndirect() {},
+              end() {},
+            };
+          },
+        }) as unknown as GPUCommandEncoder;
+
+      const baseDry = {
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        waterDepthView: fakeView,
+        normalRoughnessView: fakeView,
+        motionView: fakeView,
+        colorViewForWetAdd: fakeView,
+        sceneWidth: 2560,
+        sceneHeight: 1440,
+        quality: 'high' as const,
+        camUM: 0,
+        camHM: 10,
+        waterHeightCamRelM: -10,
+        sunDir: [0, 0, 1] as const,
+        skyLight: 1,
+        warmth: 0.2,
+        hasWaterSurface: false,
+      };
+
+      // Frames 0..1 drain wetDryStreak < 2 and clean initial water state.
+      for (let f = 0; f < 2; f++) {
+        pass.encodeReflections({ ...baseDry, encoder: makeEnc(), frameIndex: f });
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      // Steady dry non-poll frames (3..7) must run 0 compute & 0 render passes.
+      const cpBefore = computePasses;
+      const rpBefore = renderPasses;
+      for (let f = 3; f <= 7; f++) {
+        pass.encodeReflections({ ...baseDry, encoder: makeEnc(), frameIndex: f });
+      }
+      expect(computePasses).toBe(cpBefore);
+      expect(renderPasses).toBe(rpBefore);
+
+      // Frame 8 ((f & 7) === 0) polls wet-only classify (`tile.w === 2`) and skips water pipelines!
+      pipelinesRun.length = 0;
+      pass.encodeReflections({ ...baseDry, encoder: makeEnc(), frameIndex: 8 });
+      expect(lastSsrParams?.[27]).toBe(2);
+      expect(pipelinesRun).not.toContain('reflections.clearWater');
+      expect(pipelinesRun).not.toContain('reflections.waterChecker');
+      expect(pipelinesRun).toContain('reflections.clearWet');
+      expect(pipelinesRun).toContain('reflections.wetOpaque');
+
+      // Re-entering water immediately runs full water classify + checker SSR (`tile.w <= 1`).
+      pipelinesRun.length = 0;
+      pass.encodeReflections({
+        ...baseDry,
+        hasWaterSurface: true,
+        encoder: makeEnc(),
+        frameIndex: 9,
+      });
+      expect(lastSsrParams?.[27]).not.toBe(2);
+      expect(pipelinesRun).toContain('reflections.waterChecker');
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
