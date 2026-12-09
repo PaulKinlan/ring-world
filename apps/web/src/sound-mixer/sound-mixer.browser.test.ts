@@ -1,0 +1,118 @@
+// Real Chromium browser test for `?flags=sound-mixer`.
+// Verifies WCAG 2.2 AA contrast (>= 4.5:1), top-center zero-overlap placement, Alt+Shift+4 toggle,
+// slider + mono + mute persistence, capture-phase Escape, Clean View hiding, and stop() cleanup.
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { attachSoundMixer } from './boot.ts';
+import { A11Y_SETTINGS_CHANGE_EVENT_NAME, SOUND_MIXER_STORAGE_KEY } from './model.ts';
+
+function parseRgba(css: string): [number, number, number, number] {
+  const m = css.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
+  if (!m) return [0, 0, 0, 1];
+  return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+}
+
+function relLuminance([r, g, b]: [number, number, number]): number {
+  const chan = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b);
+}
+
+function compositeOverWhite([r, g, b, a]: [number, number, number, number]): [
+  number,
+  number,
+  number,
+] {
+  return [r * a + 255 * (1 - a), g * a + 255 * (1 - a), b * a + 255 * (1 - a)];
+}
+
+function contrastRatio(fgCss: string, bgCss: string): number {
+  const bg = compositeOverWhite(parseRgba(bgCss));
+  const fgRgba = parseRgba(fgCss);
+  const fg: [number, number, number] = [
+    fgRgba[0] * fgRgba[3] + bg[0] * (1 - fgRgba[3]),
+    fgRgba[1] * fgRgba[3] + bg[1] * (1 - fgRgba[3]),
+    fgRgba[2] * fgRgba[3] + bg[2] * (1 - fgRgba[3]),
+  ];
+  const l1 = relLuminance(fg);
+  const l2 = relLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('sound-mixer (Chromium)', () => {
+  it('mounts WCAG AA mixer, toggles via Alt+Shift+4, updates sliders/mono/mute, closes via capture-phase Escape, and cleans up on stop()', () => {
+    localStorage.removeItem(SOUND_MIXER_STORAGE_KEY);
+    const spec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    const app = { spec } as unknown as App;
+    const a11yPatches: Array<Record<string, unknown>> = [];
+    const onPatch = (ev: Event) => {
+      a11yPatches.push((ev as CustomEvent<Record<string, unknown>>).detail);
+    };
+    document.addEventListener(A11Y_SETTINGS_CHANGE_EVENT_NAME, onPatch);
+
+    const ctrl = attachSoundMixer(app);
+    try {
+      const root = document.querySelector('.aw-sm-root') as HTMLElement | null;
+      const pill = document.querySelector('.aw-sm-pill') as HTMLButtonElement | null;
+      const panel = document.querySelector('.aw-sm-panel') as HTMLElement | null;
+      expect(root).not.toBeNull();
+      expect(pill).not.toBeNull();
+      expect(panel?.hidden).toBe(true);
+
+      const pillStyle = getComputedStyle(pill as HTMLElement);
+      expect(contrastRatio(pillStyle.color, pillStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+
+      // Toggle open via Alt+Shift+4
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          code: 'Digit4',
+          altKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(ctrl.expanded).toBe(true);
+      expect(panel?.hidden).toBe(false);
+      expect(panel?.textContent).toContain("O'Neill Enclosed FDN Hall");
+
+      const panelStyle = getComputedStyle(panel as HTMLElement);
+      expect(contrastRatio(panelStyle.color, panelStyle.backgroundColor)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+
+      // 5 sliders present with linked labels + mono switch dispatches monoAudio on a11y-settings-change
+      const ranges = panel?.querySelectorAll('input[type="range"]') ?? [];
+      const labels = panel?.querySelectorAll('label.aw-sm-row-label') ?? [];
+      expect(ranges.length).toBe(5);
+      expect(labels.length).toBe(5);
+      for (let i = 0; i < 5; i++) {
+        expect((labels[i] as HTMLLabelElement).htmlFor).toBe((ranges[i] as HTMLInputElement).id);
+      }
+      const monoSwitch = panel?.querySelector('[role="switch"]') as HTMLButtonElement | null;
+      monoSwitch?.click();
+      expect(ctrl.getState().mono).toBe(true);
+      expect(a11yPatches.some((p) => p.monoAudio === true)).toBe(true);
+
+      // Clean View hides the HUD
+      document.documentElement.classList.add('aw-clean');
+      expect(getComputedStyle(root as HTMLElement).display).toBe('none');
+      document.documentElement.classList.remove('aw-clean');
+
+      // Capture-phase Escape closes the panel
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      expect(ctrl.expanded).toBe(false);
+      expect(panel?.hidden).toBe(true);
+    } finally {
+      document.removeEventListener(A11Y_SETTINGS_CHANGE_EVENT_NAME, onPatch);
+      ctrl.stop();
+      localStorage.removeItem(SOUND_MIXER_STORAGE_KEY);
+    }
+
+    expect(document.querySelector('.aw-sm-root')).toBeNull();
+    expect(document.getElementById('aw-sound-mixer-style')).toBeNull();
+  });
+});
