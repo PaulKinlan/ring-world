@@ -105,7 +105,7 @@ export function emptyCraftAudioFrame(): CraftAudioFrame {
  * mounted vehicle or an active suit jet dash, with positive linear gain).
  */
 export function isCraftAudioActive(params: Readonly<CraftAudioParams>): boolean {
-  if (params.gain <= 0) return false;
+  if (!params || !Number.isFinite(params.gain) || params.gain <= 0) return false;
   if (params.tier === 'flycycle' || params.tier === 'ship') return params.mounted;
   if (params.tier === 'suit') return params.boostActive;
   return false;
@@ -120,7 +120,7 @@ export function computeCraftSlipstreamFactor(
   airDensity: number,
   tier: CraftTier,
 ): number {
-  if (tier === 'none') return 0;
+  if (!isCraftTier(tier) || tier === 'none') return 0;
   if (!Number.isFinite(airDensity) || airDensity <= 0) return 0;
   if (!Number.isFinite(speedMps) || speedMps <= CRAFT_SLIPSTREAM_MIN_SPEED_MPS) return 0;
 
@@ -146,19 +146,20 @@ export function sanitizeCraftAudioParams(
   input: Readonly<Partial<CraftAudioParams>>,
   out: CraftAudioParams,
 ): CraftAudioParams {
-  const tier: CraftTier = isCraftTier(input.tier) ? input.tier : DEFAULT_CRAFT_AUDIO_PARAMS.tier;
+  const src = input && typeof input === 'object' ? input : DEFAULT_CRAFT_AUDIO_PARAMS;
+  const tier: CraftTier = isCraftTier(src.tier) ? src.tier : DEFAULT_CRAFT_AUDIO_PARAMS.tier;
   out.tier = tier;
-  out.mounted = tier === 'flycycle' || tier === 'ship' ? Boolean(input.mounted) : false;
-  out.speedMps = clampFinite(input.speedMps, 0, 5_000, DEFAULT_CRAFT_AUDIO_PARAMS.speedMps);
-  out.altAglM = clampFinite(input.altAglM, 0, 100_000, DEFAULT_CRAFT_AUDIO_PARAMS.altAglM);
-  out.energy = clampFinite(input.energy, 0, 1, DEFAULT_CRAFT_AUDIO_PARAMS.energy);
-  out.boostActive = Boolean(input.boostActive ?? DEFAULT_CRAFT_AUDIO_PARAMS.boostActive);
-  out.overWater = Boolean(input.overWater ?? DEFAULT_CRAFT_AUDIO_PARAMS.overWater);
-  out.airDensity = clampFinite(input.airDensity, 0, 4, DEFAULT_CRAFT_AUDIO_PARAMS.airDensity);
-  out.rollRad = clampFinite(input.rollRad, -0.5, 0.5, DEFAULT_CRAFT_AUDIO_PARAMS.rollRad);
-  out.mono = Boolean(input.mono ?? DEFAULT_CRAFT_AUDIO_PARAMS.mono);
+  out.mounted = tier === 'flycycle' || tier === 'ship' ? Boolean(src.mounted) : false;
+  out.speedMps = clampFinite(src.speedMps, 0, 5_000, DEFAULT_CRAFT_AUDIO_PARAMS.speedMps);
+  out.altAglM = clampFinite(src.altAglM, 0, 100_000, DEFAULT_CRAFT_AUDIO_PARAMS.altAglM);
+  out.energy = clampFinite(src.energy, 0, 1, DEFAULT_CRAFT_AUDIO_PARAMS.energy);
+  out.boostActive = Boolean(src.boostActive ?? DEFAULT_CRAFT_AUDIO_PARAMS.boostActive);
+  out.overWater = Boolean(src.overWater ?? DEFAULT_CRAFT_AUDIO_PARAMS.overWater);
+  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_CRAFT_AUDIO_PARAMS.airDensity);
+  out.rollRad = clampFinite(src.rollRad, -0.5, 0.5, DEFAULT_CRAFT_AUDIO_PARAMS.rollRad);
+  out.mono = Boolean(src.mono ?? DEFAULT_CRAFT_AUDIO_PARAMS.mono);
   out.gain =
-    input.gain === undefined ? DEFAULT_CRAFT_AUDIO_PARAMS.gain : clampFinite(input.gain, 0, 1, 0);
+    src.gain === undefined ? DEFAULT_CRAFT_AUDIO_PARAMS.gain : clampFinite(src.gain, 0, 1, 0);
   return out;
 }
 
@@ -167,17 +168,19 @@ export function mergeCraftAudioParams(
   target: CraftAudioParams,
   patch: Readonly<Partial<CraftAudioParams>>,
 ): CraftAudioParams {
-  if (patch.tier !== undefined) target.tier = patch.tier;
-  if (patch.mounted !== undefined) target.mounted = patch.mounted;
-  if (patch.speedMps !== undefined) target.speedMps = patch.speedMps;
-  if (patch.altAglM !== undefined) target.altAglM = patch.altAglM;
-  if (patch.energy !== undefined) target.energy = patch.energy;
-  if (patch.boostActive !== undefined) target.boostActive = patch.boostActive;
-  if (patch.overWater !== undefined) target.overWater = patch.overWater;
-  if (patch.airDensity !== undefined) target.airDensity = patch.airDensity;
-  if (patch.rollRad !== undefined) target.rollRad = patch.rollRad;
-  if (patch.mono !== undefined) target.mono = patch.mono;
-  if (patch.gain !== undefined) target.gain = patch.gain;
+  if (patch && typeof patch === 'object') {
+    if (patch.tier !== undefined) target.tier = patch.tier;
+    if (patch.mounted !== undefined) target.mounted = patch.mounted;
+    if (patch.speedMps !== undefined) target.speedMps = patch.speedMps;
+    if (patch.altAglM !== undefined) target.altAglM = patch.altAglM;
+    if (patch.energy !== undefined) target.energy = patch.energy;
+    if (patch.boostActive !== undefined) target.boostActive = patch.boostActive;
+    if (patch.overWater !== undefined) target.overWater = patch.overWater;
+    if (patch.airDensity !== undefined) target.airDensity = patch.airDensity;
+    if (patch.rollRad !== undefined) target.rollRad = patch.rollRad;
+    if (patch.mono !== undefined) target.mono = patch.mono;
+    if (patch.gain !== undefined) target.gain = patch.gain;
+  }
   return sanitizeCraftAudioParams(target, target);
 }
 
@@ -187,15 +190,17 @@ export function craftAudioParamsFromTelemetry(
   out: CraftAudioParams,
   opts?: { readonly mono?: boolean; readonly gain?: number },
 ): CraftAudioParams {
-  out.tier = telemetry.tier;
-  out.mounted = telemetry.mounted;
-  out.speedMps = telemetry.speedMps;
-  out.altAglM = telemetry.altAglM;
-  out.energy = telemetry.energy;
-  out.boostActive = telemetry.boostActive;
-  out.overWater = telemetry.overWater;
-  out.airDensity = telemetry.airDensity;
-  out.rollRad = telemetry.rollRad;
+  if (telemetry && typeof telemetry === 'object') {
+    out.tier = telemetry.tier;
+    out.mounted = telemetry.mounted;
+    out.speedMps = telemetry.speedMps;
+    out.altAglM = telemetry.altAglM;
+    out.energy = telemetry.energy;
+    out.boostActive = telemetry.boostActive;
+    out.overWater = telemetry.overWater;
+    out.airDensity = telemetry.airDensity;
+    out.rollRad = telemetry.rollRad;
+  }
   if (opts?.mono !== undefined) out.mono = opts.mono;
   if (opts?.gain !== undefined) out.gain = opts.gain;
   return sanitizeCraftAudioParams(out, out);

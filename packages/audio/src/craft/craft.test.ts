@@ -15,6 +15,7 @@ import {
   emptyCraftAudioParams,
   sanitizeCraftAudioParams,
 } from '../index.ts';
+import { isCraftAudioActive, mergeCraftAudioParams } from './types.ts';
 
 const SR = 48_000;
 const BLOCK = 128;
@@ -642,5 +643,108 @@ describe('audio/craft — createCraftAudioController lazy user-gesture & teardow
     for (const r of resolvers) r();
     await ctrl.ready;
     expect(awnSpy).not.toHaveBeenCalled();
+  });
+
+  it('drops superseded pre-boot params after initialParams, isolates throwing context/gain seams, and guards unknown tier & nullish inputs (#2079)', async () => {
+    // Unknown tier in computeCraftSlipstreamFactor returns exact 0 (never falls through to suit).
+    expect(computeCraftSlipstreamFactor(50, 1, 'bogus' as unknown as 'suit')).toBe(0);
+    expect(isCraftAudioActive(null as unknown as CraftAudioParams)).toBe(false);
+    expect(
+      sanitizeCraftAudioParams(null as unknown as CraftAudioParams, emptyCraftAudioParams()).tier,
+    ).toBe('none');
+    expect(
+      mergeCraftAudioParams(emptyCraftAudioParams(), null as unknown as CraftAudioParams).tier,
+    ).toBe('none');
+    expect(
+      craftAudioParamsFromTelemetry(null as unknown as CraftTelemetry, emptyCraftAudioParams())
+        .tier,
+    ).toBe('none');
+
+    // Voice guards nullish left buffer and nullish params without throwing.
+    const voice = new CraftAudioVoice(48_000);
+    expect(() =>
+      voice.render(null as unknown as Float32Array, null, 128, null as unknown as CraftAudioParams),
+    ).not.toThrow();
+
+    // Throwing createContext factory does not crash unlock()/update().
+    const throwingCtrl = createCraftAudioController(undefined, {
+      createContext: () => {
+        throw new Error('blocked');
+      },
+    });
+    expect(() => throwingCtrl.unlock()).not.toThrow();
+    expect(() => throwingCtrl.update(null as unknown as Partial<CraftAudioParams>)).not.toThrow();
+    expect(() => throwingCtrl.updateTelemetry(null as unknown as CraftTelemetry)).not.toThrow();
+    throwingCtrl.dispose();
+
+    // Pre-boot updates while addModule is pending must not replay stale params over initialParams.
+    let resolveAddModule!: () => void;
+    const posted: unknown[] = [];
+    let capturedInitial: CraftAudioParams | undefined;
+    const original = globalThis.AudioWorkletNode;
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = class FakeNode {
+      port = {
+        postMessage: (m: unknown) => posted.push(m),
+        onmessage: null,
+        close: vi.fn(),
+      };
+      onprocessorerror: (() => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor(
+        _ctx: unknown,
+        _name: string,
+        opts: { processorOptions: { initialParams: CraftAudioParams } },
+      ) {
+        capturedInitial = opts.processorOptions.initialParams;
+      }
+    };
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    let failGainSet = false;
+    let gainVal = 0.5;
+    const readonlyGain = {
+      setTargetAtTime: () => {
+        throw new Error('unsupported');
+      },
+      get value() {
+        return gainVal;
+      },
+      set value(v: number) {
+        if (failGainSet) throw new Error('readonly');
+        gainVal = v;
+      },
+    };
+    const ctx = {
+      state: 'suspended',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      resume: () => undefined,
+      close: () => undefined,
+      createGain: () => ({ gain: readonlyGain, connect: vi.fn(), disconnect: vi.fn() }),
+      audioWorklet: {
+        addModule: () =>
+          new Promise<void>((resolve) => {
+            resolveAddModule = resolve;
+          }),
+      },
+    } as unknown as BaseAudioContext;
+
+    const ctrl = createCraftAudioController(undefined, { createContext: () => ctx });
+    ctrl.unlock();
+    ctrl.update({ tier: 'flycycle', mounted: true, speedMps: 40, airDensity: 1 });
+    ctrl.update({ tier: 'ship', mounted: true, speedMps: 300, boostActive: true, airDensity: 1 });
+    failGainSet = true;
+    expect(() => ctrl.setVolume(0.4)).not.toThrow();
+
+    resolveAddModule();
+    await ctrl.ready;
+    expect(capturedInitial?.tier).toBe('ship');
+    expect(capturedInitial?.boostActive).toBe(true);
+    expect(posted).toEqual([]);
+    expect(() => ctrl.dispose()).not.toThrow();
   });
 });
