@@ -94,7 +94,7 @@ export function plateEdgeAngle(phi: number, pOverR: number): number {
 export function squaresDuskDurationS(spec: RingSpec, plates: ShadowPlates): number {
   const periodS = safePositive(plates.periodS, 0);
   if (periodS <= 0) return 0;
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
   const pOverR = safeNonNeg(plates.plateRadiusM) / safeRadiusM(spec.radiusM);
   const sinA = dsin(alpha);
   const ratio = pOverR > 0 ? sinA / pOverR : Number.POSITIVE_INFINITY;
@@ -115,7 +115,7 @@ export function squaresLightIntoTs(
   timeS: number,
   out: LightSample,
 ): LightSample {
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
   const radiusM = safeRadiusM(spec.radiusM);
   const pOverR = safeNonNeg(plates.plateRadiusM) / radiusM;
   const halfLen = 0.5 * safeNonNeg(plates.angularLength);
@@ -164,14 +164,14 @@ export function squaresPackUniforms(
   timeS: number,
   out: Float32Array,
 ): void {
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
   const radiusM = safeRadiusM(spec.radiusM);
   const count = safePositive(plates.count, 1);
   const periodS = safePositive(plates.periodS, 0);
   const safePhase = safeFinite(plates.phase, 0);
   const safeTime = safeFinite(timeS, 0);
   // Reduce time phases modulo 1 / 2pi in float64 before writing float32 uniforms.
-  const dayS = periodS > 0 ? periodS / count : 0;
+  const dayS = periodS > 0 ? safeRatio(periodS, count, 0) : 0;
   const slotPhase0 =
     dayS > 0
       ? safeFract((count * safePhase) / TWO_PI + safeTime / dayS)
@@ -185,13 +185,13 @@ export function squaresPackUniforms(
   out[3] = NIGHT_SKY_FLOOR;
 
   // light[1]: primary squares parameters
-  out[4] = count;
+  out[4] = safeF32Ratio(count, 1, 1);
   out[5] = safeF32Ratio(safeNonNeg(plates.plateRadiusM), radiusM, 0);
-  out[6] = 0.5 * safeNonNeg(plates.angularLength);
+  out[6] = safeF32Ratio(0.5 * safeNonNeg(plates.angularLength), 1, 0);
   out[7] = slotPhase0;
 
   // light[2]: secondary / plate-ring helpers for the sky pass
-  out[8] = TWO_PI / count;
+  out[8] = safeF32Ratio(TWO_PI, count, 0);
   out[9] = Number.isFinite(plateRingAngle0) ? plateRingAngle0 : 0;
   out[10] = SQUARES_TWILIGHT_FACTOR * alpha;
   out[11] = 0;

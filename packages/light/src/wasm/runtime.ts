@@ -72,10 +72,55 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+function bindRuntimeViews(exports: LightKernelExports): LightWasmRuntime {
+  const { buffer } = exports.mem;
+  return {
+    exports,
+    f64: new Float64Array(buffer),
+    i32: new Int32Array(buffer),
+    sNormIn: new Float64Array(
+      buffer,
+      BATCH_BASE_BYTES + 0 * ARRAY_STRIDE_BYTES,
+      LIGHT_WASM_MAX_BATCH,
+    ),
+    uIn: new Float64Array(buffer, BATCH_BASE_BYTES + 1 * ARRAY_STRIDE_BYTES, LIGHT_WASM_MAX_BATCH),
+    outDirX: new Float64Array(
+      buffer,
+      BATCH_BASE_BYTES + 2 * ARRAY_STRIDE_BYTES,
+      LIGHT_WASM_MAX_BATCH,
+    ),
+    outDirY: new Float64Array(
+      buffer,
+      BATCH_BASE_BYTES + 3 * ARRAY_STRIDE_BYTES,
+      LIGHT_WASM_MAX_BATCH,
+    ),
+    outDirZ: new Float64Array(
+      buffer,
+      BATCH_BASE_BYTES + 4 * ARRAY_STRIDE_BYTES,
+      LIGHT_WASM_MAX_BATCH,
+    ),
+    outSunVis: new Float64Array(
+      buffer,
+      BATCH_BASE_BYTES + 5 * ARRAY_STRIDE_BYTES,
+      LIGHT_WASM_MAX_BATCH,
+    ),
+    outSkyLight: new Float64Array(
+      buffer,
+      BATCH_BASE_BYTES + 6 * ARRAY_STRIDE_BYTES,
+      LIGHT_WASM_MAX_BATCH,
+    ),
+  };
+}
+
 /** Returns the cached synchronous WASM runtime, or `null` when unavailable or disabled. */
 export function getLightWasmRuntime(): LightWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null && cachedRuntime.f64.buffer !== cachedRuntime.exports.mem.buffer) {
+      cachedRuntime = bindRuntimeViews(cachedRuntime.exports);
+    }
+    return cachedRuntime;
+  }
   if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
     cachedRuntime = null;
     return null;
@@ -84,47 +129,7 @@ export function getLightWasmRuntime(): LightWasmRuntime | null {
     const mod = new WebAssembly.Module(decodeBase64(LIGHT_KERNEL_WASM_B64));
     const inst = new WebAssembly.Instance(mod);
     const exports = inst.exports as unknown as LightKernelExports;
-    const { buffer } = exports.mem;
-    cachedRuntime = {
-      exports,
-      f64: new Float64Array(buffer),
-      i32: new Int32Array(buffer),
-      sNormIn: new Float64Array(
-        buffer,
-        BATCH_BASE_BYTES + 0 * ARRAY_STRIDE_BYTES,
-        LIGHT_WASM_MAX_BATCH,
-      ),
-      uIn: new Float64Array(
-        buffer,
-        BATCH_BASE_BYTES + 1 * ARRAY_STRIDE_BYTES,
-        LIGHT_WASM_MAX_BATCH,
-      ),
-      outDirX: new Float64Array(
-        buffer,
-        BATCH_BASE_BYTES + 2 * ARRAY_STRIDE_BYTES,
-        LIGHT_WASM_MAX_BATCH,
-      ),
-      outDirY: new Float64Array(
-        buffer,
-        BATCH_BASE_BYTES + 3 * ARRAY_STRIDE_BYTES,
-        LIGHT_WASM_MAX_BATCH,
-      ),
-      outDirZ: new Float64Array(
-        buffer,
-        BATCH_BASE_BYTES + 4 * ARRAY_STRIDE_BYTES,
-        LIGHT_WASM_MAX_BATCH,
-      ),
-      outSunVis: new Float64Array(
-        buffer,
-        BATCH_BASE_BYTES + 5 * ARRAY_STRIDE_BYTES,
-        LIGHT_WASM_MAX_BATCH,
-      ),
-      outSkyLight: new Float64Array(
-        buffer,
-        BATCH_BASE_BYTES + 6 * ARRAY_STRIDE_BYTES,
-        LIGHT_WASM_MAX_BATCH,
-      ),
-    };
+    cachedRuntime = bindRuntimeViews(exports);
   } catch {
     // Hosts disallowing synchronous Wasm compilation (e.g. Cloudflare Workers) fall back to TS.
     cachedRuntime = null;
@@ -143,15 +148,21 @@ export function setForceLightTsFallback(force: boolean): void {
 }
 
 function squaresParams(spec: RingSpec, timeS: number) {
-  if (spec.light.kind !== 'squares') return null;
+  if (spec?.light?.kind !== 'squares' || !spec.light.plates) return null;
   const plates = spec.light.plates;
   const radiusM = safeRadiusM(spec.radiusM);
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec.star?.angularRadiusRad ?? 0);
   const pOverR = safeNonNeg(plates.plateRadiusM) / radiusM;
   const halfLen = 0.5 * safeNonNeg(plates.angularLength);
   const count = safePositive(plates.count, 1);
   const slotAngle = TWO_PI / count;
-  if (Math.abs(slotAngle) > HALF_PI * 1e6 || Math.abs(halfLen) > 1e6) return null;
+  if (
+    !Number.isFinite(slotAngle) ||
+    Math.abs(slotAngle) > HALF_PI * 1e6 ||
+    Math.abs(halfLen) > 1e6
+  ) {
+    return null;
+  }
 
   const dayS =
     !Number.isFinite(plates.periodS) ||
@@ -178,6 +189,7 @@ export function evalSquaresLightWasmInto(
   outDir: [number, number, number],
   outSample: { sunVisible: number; skyLight: number },
 ): boolean {
+  if (!outDir || !outSample) return false;
   const rt = getLightWasmRuntime();
   if (!rt) return false;
   const params = squaresParams(spec, timeS);
@@ -188,16 +200,20 @@ export function evalSquaresLightWasmInto(
 
   rt.sNormIn[0] = safeFinite(sNorm, 0);
   rt.uIn[0] = safeU;
-  rt.exports.evalSquaresBatch(
-    1,
-    params.alpha,
-    params.radiusM,
-    params.pOverR,
-    params.halfLen,
-    params.count,
-    params.slotAngle,
-    params.slotPhase0,
-  );
+  try {
+    rt.exports.evalSquaresBatch(
+      1,
+      params.alpha,
+      params.radiusM,
+      params.pOverR,
+      params.halfLen,
+      params.count,
+      params.slotAngle,
+      params.slotPhase0,
+    );
+  } catch {
+    return false;
+  }
 
   outDir[0] = rt.outDirX[0] as number;
   outDir[1] = rt.outDirY[0] as number;
@@ -215,7 +231,9 @@ export function evalOrbitalLightWasmInto(
   outDir: [number, number, number],
   outSample: { sunVisible: number; skyLight: number },
 ): boolean {
-  if (spec.light.kind !== 'orbital') return false;
+  if (spec?.light?.kind !== 'orbital' || !spec.light.orbit || !outDir || !outSample) {
+    return false;
+  }
   const rt = getLightWasmRuntime();
   if (!rt) return false;
 
@@ -224,11 +242,15 @@ export function evalOrbitalLightWasmInto(
   const safeSNorm = safeFinite(sNorm, 0);
   if (Math.abs(tiltRad) >= 1e6 || Math.abs(safeSNorm) >= 1e6) return false;
 
-  const alpha = safeAlphaRad(spec.star.angularRadiusRad);
+  const alpha = safeAlphaRad(spec.star?.angularRadiusRad ?? 0);
   const spinPhaseRad = safeDayFrac(timeS, orbit.dayLengthS, orbit.phase) * TWO_PI;
 
   rt.sNormIn[0] = safeSNorm;
-  rt.exports.evalOrbitalBatch(1, alpha, tiltRad, spinPhaseRad);
+  try {
+    rt.exports.evalOrbitalBatch(1, alpha, tiltRad, spinPhaseRad);
+  } catch {
+    return false;
+  }
 
   outDir[0] = rt.outDirX[0] as number;
   outDir[1] = rt.outDirY[0] as number;
@@ -253,7 +275,11 @@ export function evalArtificialStateWasm(
   if (Math.abs(safeTimeS) > 1e9) return false;
 
   const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
-  rt.exports.evalArtificialState(seed32 | 0, safeTimeS, cond, repairedMask | 0);
+  try {
+    rt.exports.evalArtificialState(seed32 | 0, safeTimeS, cond, repairedMask | 0);
+  } catch {
+    return false;
+  }
 
   if (masksOut) {
     masksOut.deadMask = (rt.i32[12] as number) >>> 0;
@@ -277,7 +303,9 @@ export function evalArtificialLightWasmInto(
   outDir: [number, number, number],
   outSample: { sunVisible: number; skyLight: number },
 ): boolean {
-  if (spec.light.kind !== 'artificial') return false;
+  if (spec?.light?.kind !== 'artificial' || !spec.light.artificial || !outDir || !outSample) {
+    return false;
+  }
   const rt = getLightWasmRuntime();
   if (!rt) return false;
 
@@ -293,16 +321,20 @@ export function evalArtificialLightWasmInto(
 
   rt.sNormIn[0] = safeFinite(sNorm, 0);
   rt.uIn[0] = safeU;
-  rt.exports.evalArtificialBatch(
-    1,
-    seed32 | 0,
-    cond,
-    repairedMask | 0,
-    isTrackSun,
-    dayPhase,
-    safeTimeS,
-    radiusM,
-  );
+  try {
+    rt.exports.evalArtificialBatch(
+      1,
+      seed32 | 0,
+      cond,
+      repairedMask | 0,
+      isTrackSun,
+      dayPhase,
+      safeTimeS,
+      radiusM,
+    );
+  } catch {
+    return false;
+  }
 
   outDir[0] = rt.outDirX[0] as number;
   outDir[1] = rt.outDirY[0] as number;

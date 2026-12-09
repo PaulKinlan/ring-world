@@ -62,17 +62,22 @@ export function spectacleLabel(kind: SpectacleKind, lightKind: RingSpec['light']
       return 'Archlight';
     case 'artificial':
       return 'Nightfall';
+    default:
+      return 'Nightfall';
   }
 }
 
 function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
-  const safeAlpha = Number.isFinite(spec.star.angularRadiusRad)
-    ? Math.max(spec.star.angularRadiusRad, MIN_ALPHA_RAD)
+  if (!spec?.light) return 0;
+  const rawAlpha = spec.star?.angularRadiusRad;
+  const safeAlpha = Number.isFinite(rawAlpha)
+    ? Math.max(rawAlpha as number, MIN_ALPHA_RAD)
     : MIN_ALPHA_RAD;
   switch (spec.light.kind) {
     case 'squares': {
       const plates = spec.light.plates;
       if (
+        !plates ||
         !Number.isFinite(plates.count) ||
         !(plates.count > 0) ||
         !Number.isFinite(spec.radiusM) ||
@@ -80,11 +85,12 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
       ) {
         return 0;
       }
+      const slotAngle = TWO_PI / plates.count;
+      if (!Number.isFinite(slotAngle) || !(slotAngle > 0)) return 0;
       const pOverR = Number.isFinite(plates.plateRadiusM) ? plates.plateRadiusM / spec.radiusM : 0;
       const halfLen = Number.isFinite(plates.angularLength)
         ? Math.max(0, 0.5 * plates.angularLength)
         : 0;
-      const slotAngle = TWO_PI / plates.count;
       const ratio = pOverR > 0 ? dsin(safeAlpha) / pOverR : 1;
       const phiEdge =
         ratio < 1
@@ -99,7 +105,7 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
     }
     case 'orbital': {
       const orbit = spec.light.orbit;
-      const tiltRad = Number.isFinite(orbit.tiltRad) ? orbit.tiltRad : 0;
+      const tiltRad = orbit && Number.isFinite(orbit.tiltRad) ? orbit.tiltRad : 0;
       const cosTilt = Math.max(0, dcos(tiltRad));
       const angleForZ = (z: number): number =>
         cosTilt > 1e-9 ? dacos(clamp(-z / cosTilt, -1, 1)) : HALF_PI;
@@ -109,7 +115,7 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
       return unitFract(1 - angleForZ(-safeAlpha) / TWO_PI);
     }
     case 'artificial': {
-      const isAxis = spec.light.artificial.kind === 'axis-line';
+      const isAxis = spec.light.artificial?.kind === 'axis-line';
       const lo = isAxis ? AXIS_CYCLE_LO : TRACK_BEAM_LO;
       const hi = isAxis ? AXIS_CYCLE_HI : TRACK_BEAM_HI;
       const thetaLo = dacos(-lo);
@@ -118,6 +124,8 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
       if (kind === 'dusk') return unitFract(1 - thetaHi / TWO_PI);
       return unitFract(1 - thetaLo / TWO_PI);
     }
+    default:
+      return 0;
   }
 }
 
@@ -144,9 +152,10 @@ export function ringSpectacles(
   const safeLead = sanitizeLeadS(leadS);
   const rawDuration = duskDurationS(spec);
   const durationS = Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : 0;
+  const lightKind = spec?.light?.kind ?? 'artificial';
   return SPECTACLE_KINDS.map((kind) => ({
     kind,
-    label: spectacleLabel(kind, spec.light.kind),
+    label: spectacleLabel(kind, lightKind),
     dayFraction: spectacleDayFraction(spec, kind, safeLead),
     leadS: safeLead,
     durationS,
@@ -175,6 +184,7 @@ export function nextSpectacle(
   const curFrac = unitFract(rawCurFrac);
   const candidates = kind === undefined ? SPECTACLE_KINDS : [kind];
 
+  const lightKind = spec?.light?.kind ?? 'artificial';
   let best: SpectacleEvent | null = null;
   for (const candidate of candidates) {
     const targetFrac = spectacleDayFraction(spec, candidate, safeLead);
@@ -184,7 +194,7 @@ export function nextSpectacle(
     if (best === null || waitS < best.waitS) {
       best = {
         kind: candidate,
-        label: spectacleLabel(candidate, spec.light.kind),
+        label: spectacleLabel(candidate, lightKind),
         dayFraction: targetFrac,
         leadS: safeLead,
         durationS,

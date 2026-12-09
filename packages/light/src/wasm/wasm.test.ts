@@ -12,7 +12,13 @@ import { artificialFlickerInto, artificialSegmentMasksInto } from '../artificial
 import { createLightSample, lightAtInto, lightUniforms } from '../light.ts';
 import { lightAtBatchInto } from './batch.ts';
 import { LIGHT_KERNEL_WASM_B64 } from './bytes.ts';
-import { hasLightWasmRuntime, setForceLightTsFallback } from './runtime.ts';
+import {
+  evalArtificialLightWasmInto,
+  evalOrbitalLightWasmInto,
+  evalSquaresLightWasmInto,
+  hasLightWasmRuntime,
+  setForceLightTsFallback,
+} from './runtime.ts';
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
 const wasmPath = join(wasmDir, 'light-kernel.wasm');
@@ -253,5 +259,100 @@ describe('light WAT/WASM kernel (#1599)', () => {
     expect(mBatchSqWasm.normalisedMs).toBeLessThan(5.0);
     expect(mBatchArtWasm.normalisedMs).toBeLessThan(5.0);
     expect(mScalarArtWasm.normalisedMs).toBeLessThan(10.0);
+  });
+
+  it('guards batch count, buffer lengths, aliased forward overlaps, and nullish runtime inputs (#2108)', () => {
+    const great = ringSpecFromName('guard-great', presets.great).spec;
+    const absS = new Float64Array([
+      0,
+      great.circumferenceM * 0.25,
+      great.circumferenceM * 0.5,
+      great.circumferenceM * 0.75,
+    ]);
+    const uArr = new Float64Array([0, 10_000, -10_000, 25_000]);
+    const dx = new Float64Array(4);
+    const dy = new Float64Array(4);
+    const dz = new Float64Array(4);
+    const vis = new Float64Array(4);
+    const sky = new Float64Array(4);
+
+    // Non-positive or non-finite count returns cleanly without touching outputs.
+    dx.fill(9);
+    for (const ignored of [0, -3, Number.NaN, Number.POSITIVE_INFINITY]) {
+      lightAtBatchInto(great, absS, uArr, 100, dx, dy, dz, vis, sky, ignored);
+      expect(dx[0]).toBe(9);
+    }
+
+    // Fractional, unsafe, or out-of-bounds count (including 2^32 + 1 that |0 used to truncate) throws RangeError before mutating outputs.
+    for (const badCount of [1.5, Number.MAX_SAFE_INTEGER + 1, 2 ** 32 + 1, 5]) {
+      expect(() =>
+        lightAtBatchInto(great, absS, uArr, 100, dx, dy, dz, vis, sky, badCount),
+      ).toThrow(RangeError);
+    }
+    expect(dx[0]).toBe(9);
+
+    // Short output or nullish buffer throws RangeError before partial writes.
+    expect(() =>
+      lightAtBatchInto(great, absS, uArr, 100, dx, dy, dz, vis, new Float64Array(3), 4),
+    ).toThrow(RangeError);
+    expect(() =>
+      lightAtBatchInto(great, null as unknown as Float64Array, uArr, 100, dx, dy, dz, vis, sky, 4),
+    ).toThrow(RangeError);
+
+    // Forward-overlapping aliased input/output buffers match non-aliased reference bit-for-bit across both WASM and TS fallback.
+    const N = 2250; // > LIGHT_WASM_MAX_BATCH (2048) to test multi-chunk forward overlap
+    const refS = new Float64Array(N);
+    const refU = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      refS[i] = (i / N) * great.circumferenceM;
+      refU[i] = ((i % 41) - 20) * 5000;
+    }
+    const rdx = new Float64Array(N);
+    const rdy = new Float64Array(N);
+    const rdz = new Float64Array(N);
+    const rvis = new Float64Array(N);
+    const rsky = new Float64Array(N);
+    lightAtBatchInto(great, refS, refU, 1234.5, rdx, rdy, rdz, rvis, rsky, N);
+
+    for (const forceTs of [false, true]) {
+      setForceLightTsFallback(forceTs);
+      const shared = new Float64Array(N + 8);
+      const aliasedS = shared.subarray(0, N);
+      const aliasedOutX = shared.subarray(4, N + 4); // dstStart > srcStart && dstStart < srcEnd
+      aliasedS.set(refS);
+      const ady = new Float64Array(N);
+      const adz = new Float64Array(N);
+      const avis = new Float64Array(N);
+      const asky = new Float64Array(N);
+      lightAtBatchInto(great, aliasedS, refU, 1234.5, aliasedOutX, ady, adz, avis, asky, N);
+      for (let i = 0; i < N; i++) {
+        expectBitEqual(aliasedOutX[i] as number, rdx[i] as number, `alias(${forceTs})[${i}].x`);
+        expectBitEqual(avis[i] as number, rvis[i] as number, `alias(${forceTs})[${i}].vis`);
+        expectBitEqual(asky[i] as number, rsky[i] as number, `alias(${forceTs})[${i}].sky`);
+      }
+    }
+    setForceLightTsFallback(false);
+
+    // Nullish spec or unknown light.kind fills safe finite zenith defaults in batch path.
+    const unknownSpec = {
+      ...great,
+      light: { kind: 'mystery' } as unknown as RingSpec['light'],
+    };
+    for (const badSpec of [null as unknown as RingSpec, unknownSpec]) {
+      lightAtBatchInto(badSpec, absS, uArr, 100, dx, dy, dz, vis, sky, 4);
+      expect(Array.from(dx)).toEqual([0, 0, 0, 0]);
+      expect(Array.from(dy)).toEqual([0, 0, 0, 0]);
+      expect(Array.from(dz)).toEqual([1, 1, 1, 1]);
+      expect(Array.from(vis)).toEqual([1, 1, 1, 1]);
+      expect(Array.from(sky)).toEqual([1, 1, 1, 1]);
+    }
+
+    // WASM runtime single-sample bridges return false cleanly on nullish spec/out or subnormal plates.count.
+    const dir: [number, number, number] = [0, 0, 1];
+    const sample = { sunVisible: 1, skyLight: 1 };
+    expect(evalSquaresLightWasmInto(null as never, 0, 0, 0, dir, sample)).toBe(false);
+    expect(evalSquaresLightWasmInto(great, 0, 0, 0, null as never, sample)).toBe(false);
+    expect(evalOrbitalLightWasmInto(null as never, 0, 0, dir, sample)).toBe(false);
+    expect(evalArtificialLightWasmInto(0, null as never, 0, 0, 0, 0, dir, sample)).toBe(false);
   });
 });

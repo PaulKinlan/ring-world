@@ -2,7 +2,7 @@
 // Matches `packages/render/src/sky/artificial/artificial.wgsl.ts` cylinder intersection and
 // `packages/light/src/artificial/artificial.ts` 24-segment masks using `@arcward/detmath` only.
 import type { ArtificialLight, RingSpec } from '@arcward/core';
-import { clamp, datan2, dsqrt, fract } from '@arcward/detmath';
+import { clamp, datan2, dhypot, dsqrt, fract } from '@arcward/detmath';
 import { TWO_PI } from '../constants.ts';
 import {
   ARTIFICIAL_SEGMENTS,
@@ -76,14 +76,15 @@ export function artificialSegmentDiagnostic(
   sNorm: number,
   repairedMask = 0,
 ): ArtificialSegmentDiagnostic {
-  const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
+  const seed = typeof spec?.seed === 'bigint' ? spec.seed : 0n;
+  const cond = art && Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   const segIndex = Math.floor(unitFract(sNorm) * ARTIFICIAL_SEGMENTS) % ARTIFICIAL_SEGMENTS;
   const segBit = 1 << segIndex;
   const repaired = ((repairedMask >>> 0) & segBit) !== 0;
 
-  artificialSegmentMasksInto(spec.seed, cond, _inspectMasks, repairedMask);
-  artificialFlickerInto(spec.seed, safeTimeS, cond, _inspectFlicker, repairedMask);
+  artificialSegmentMasksInto(seed, cond, _inspectMasks, repairedMask);
+  artificialFlickerInto(seed, safeTimeS, cond, _inspectFlicker, repairedMask);
 
   let fault: ArtificialSegmentFault;
   let health: number;
@@ -123,10 +124,11 @@ export function inspectArtificialAxisRay(
   timeS: number,
   origin: { readonly sNorm: number; readonly uM: number; readonly hM: number },
   dir: readonly [number, number, number],
-  maxDistM = spec.radiusM * 2,
+  maxDistM = (spec?.radiusM ?? 0) * 2,
   hitToleranceOverR = DEFAULT_AXIS_HIT_TOLERANCE_OVER_R,
   repairedMask = 0,
 ): ArtificialAxisHit | null {
+  if (!spec || !art || !origin || !Array.isArray(dir) || dir.length < 3) return null;
   const R = spec.radiusM;
   if (!Number.isFinite(R) || !(R > 0)) return null;
   if (
@@ -143,30 +145,42 @@ export function inspectArtificialAxisRay(
   ) {
     return null;
   }
-  const dirLen = dsqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-  if (!(dirLen > 1e-12)) return null;
+  const maxDir = Math.max(Math.abs(dir[0]), Math.abs(dir[1]), Math.abs(dir[2]));
+  const dirLen =
+    maxDir > 1e100
+      ? dhypot(dir[0], dhypot(dir[1], dir[2]))
+      : dsqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  if (!Number.isFinite(dirLen) || !(dirLen > 1e-12)) return null;
   const invLen = 1 / dirLen;
   const dx = dir[0] * invLen;
   const dy = dir[1] * invLen;
   const dz = dir[2] * invLen;
   const rc = (R - origin.hM) / R;
   const uOverR = origin.uM / R;
+  if (!Number.isFinite(rc) || !Number.isFinite(uOverR)) return null;
   const a = dx * dx + dz * dz;
   const b = rc * dz;
-  if (b <= 0 || a <= 1e-12) return null;
+  if (!Number.isFinite(b) || b <= 0 || a <= 1e-12) return null;
 
   const qSpine = TRACK_SUN_RADIUS_OVER_R;
   const cSpine = rc * rc - qSpine * qSpine;
   const dSpine = b * b - a * cSpine;
-  if (dSpine <= 0) return null;
+  if (!Number.isFinite(dSpine) || dSpine <= 0) return null;
 
   const tNear = (b - dsqrt(dSpine)) / a;
-  if (!(tNear > 0)) return null;
+  if (!Number.isFinite(tNear) || !(tNear > 0)) return null;
   const distanceM = tNear * R;
-  if (!(distanceM <= maxDistM)) return null;
+  if (!Number.isFinite(distanceM) || !(distanceM <= maxDistM)) return null;
 
   const distTube = Math.abs(uOverR + tNear * dy);
-  if (!(distTube <= hitToleranceOverR)) return null;
+  const offAxisM = distTube * R;
+  if (
+    !Number.isFinite(distTube) ||
+    !Number.isFinite(offAxisM) ||
+    !(distTube <= hitToleranceOverR)
+  ) {
+    return null;
+  }
 
   const rpx = tNear * dx;
   const rpz = tNear * dz - rc;
@@ -177,7 +191,7 @@ export function inspectArtificialAxisRay(
   return {
     ...diag,
     distanceM,
-    offAxisM: distTube * R,
+    offAxisM,
     sNorm,
   };
 }

@@ -42,39 +42,51 @@ function normS(absS: number, circumferenceM: number): number {
 
 /** Length of one local day in seconds for any light scheme. */
 export function dayLengthS(spec: RingSpec): number {
-  switch (spec.light.kind) {
+  const light = spec?.light;
+  if (!light) return 0;
+  switch (light.kind) {
     case 'squares':
-      return squaresDayLengthS(spec.light.plates);
+      return squaresDayLengthS(light.plates);
     case 'orbital':
-      return orbitalDayLengthS(spec.light.orbit);
+      return orbitalDayLengthS(light.orbit);
     case 'artificial':
-      return artificialDayLengthS(spec.light.artificial);
+      return artificialDayLengthS(light.artificial);
+    default:
+      return 0;
   }
 }
 
 /** Local day fraction in [0, 1) at (absS, timeS): 0 = midnight, 0.5 = noon. */
 export function dayFractionAt(spec: RingSpec, absS: number, timeS: number): number {
+  const light = spec?.light;
+  if (!light) return 0;
   const sNorm = normS(absS, spec.circumferenceM);
-  switch (spec.light.kind) {
+  switch (light.kind) {
     case 'squares':
-      return squaresDayFractionAt(spec.light.plates, sNorm, timeS);
+      return squaresDayFractionAt(light.plates, sNorm, timeS);
     case 'orbital':
-      return orbitalDayFractionAt(spec.light.orbit, sNorm, timeS);
+      return orbitalDayFractionAt(light.orbit, sNorm, timeS);
     case 'artificial':
-      return artificialDayFractionAt(spec.light.artificial, sNorm, timeS);
+      return artificialDayFractionAt(light.artificial, sNorm, timeS);
+    default:
+      return 0;
   }
 }
 
 /** Time in [0, dayLengthS) that puts the local clock at `absS` to `fraction` (for `?t=`). */
 export function timeForDayFraction(spec: RingSpec, absS: number, fraction: number): number {
+  const light = spec?.light;
+  if (!light) return 0;
   const sNorm = normS(absS, spec.circumferenceM);
-  switch (spec.light.kind) {
+  switch (light.kind) {
     case 'squares':
-      return squaresTimeForDayFraction(spec.light.plates, sNorm, fraction);
+      return squaresTimeForDayFraction(light.plates, sNorm, fraction);
     case 'orbital':
-      return orbitalTimeForDayFraction(spec.light.orbit, sNorm, fraction);
+      return orbitalTimeForDayFraction(light.orbit, sNorm, fraction);
     case 'artificial':
-      return artificialTimeForDayFraction(spec.light.artificial, sNorm, fraction);
+      return artificialTimeForDayFraction(light.artificial, sNorm, fraction);
+    default:
+      return 0;
   }
 }
 
@@ -83,13 +95,17 @@ export function timeForDayFraction(spec: RingSpec, absS: number, fraction: numbe
  * dimming/beam fade for artificial) in seconds.
  */
 export function duskDurationS(spec: RingSpec): number {
-  switch (spec.light.kind) {
+  const light = spec?.light;
+  if (!light) return 0;
+  switch (light.kind) {
     case 'squares':
-      return squaresDuskDurationS(spec, spec.light.plates);
+      return squaresDuskDurationS(spec, light.plates);
     case 'orbital':
-      return orbitalDuskDurationS(spec, spec.light.orbit);
+      return orbitalDuskDurationS(spec, light.orbit);
     case 'artificial':
-      return artificialDuskDurationS(spec.light.artificial);
+      return artificialDuskDurationS(light.artificial);
+    default:
+      return 0;
   }
 }
 
@@ -105,14 +121,33 @@ export function lightAtInto(
   out: LightSample,
   repairedMask = 0,
 ): LightSample {
+  if (!out?.sunDirLocal) {
+    throw new RangeError('lightAtInto: out must be a valid LightSample');
+  }
+  const light = spec?.light;
+  if (!light) {
+    out.sunDirLocal[0] = 0;
+    out.sunDirLocal[1] = 0;
+    out.sunDirLocal[2] = 1;
+    out.sunVisible = 1;
+    out.skyLight = 1;
+    return out;
+  }
   const sNorm = normS(absS, spec.circumferenceM);
-  switch (spec.light.kind) {
+  switch (light.kind) {
     case 'squares':
-      return squaresLightInto(spec, spec.light.plates, sNorm, u, timeS, out);
+      return squaresLightInto(spec, light.plates, sNorm, u, timeS, out);
     case 'orbital':
-      return orbitalLightInto(spec, spec.light.orbit, sNorm, timeS, out);
+      return orbitalLightInto(spec, light.orbit, sNorm, timeS, out);
     case 'artificial':
-      return artificialLightInto(spec, spec.light.artificial, sNorm, u, timeS, out, repairedMask);
+      return artificialLightInto(spec, light.artificial, sNorm, u, timeS, out, repairedMask);
+    default:
+      out.sunDirLocal[0] = 0;
+      out.sunDirLocal[1] = 0;
+      out.sunDirLocal[2] = 1;
+      out.sunVisible = 1;
+      out.skyLight = 1;
+      return out;
   }
 }
 
@@ -141,18 +176,28 @@ export function lightUniforms(
   out: Float32Array,
   repairedMask = 0,
 ): void {
-  if (out.length < LIGHT_BLOCK_FLOATS) {
-    throw new RangeError(`out must have length >= ${LIGHT_BLOCK_FLOATS}, got ${out.length}`);
+  if (!out || out.length < LIGHT_BLOCK_FLOATS) {
+    throw new RangeError(
+      `out must have length >= ${LIGHT_BLOCK_FLOATS}, got ${out ? out.length : String(out)}`,
+    );
   }
-  switch (spec.light.kind) {
+  const light = spec?.light;
+  if (!light) {
+    out.fill(0, 0, LIGHT_BLOCK_FLOATS);
+    return;
+  }
+  switch (light.kind) {
     case 'squares':
-      squaresPackUniforms(spec, spec.light.plates, timeS, out);
+      squaresPackUniforms(spec, light.plates, timeS, out);
       return;
     case 'orbital':
-      orbitalPackUniforms(spec, spec.light.orbit, timeS, out);
+      orbitalPackUniforms(spec, light.orbit, timeS, out);
       return;
     case 'artificial':
-      artificialPackUniforms(spec, spec.light.artificial, timeS, out, repairedMask);
+      artificialPackUniforms(spec, light.artificial, timeS, out, repairedMask);
+      return;
+    default:
+      out.fill(0, 0, LIGHT_BLOCK_FLOATS);
       return;
   }
 }

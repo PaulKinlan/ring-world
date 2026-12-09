@@ -115,5 +115,26 @@ describe('artificial segment inspection (#264)', () => {
     expect(nanDiag.segmentIndex).toBe(0);
     expect(Number.isFinite(nanDiag.health)).toBe(true);
     expect(Number.isFinite(nanDiag.conditionPct)).toBe(true);
+
+    // Overflow-magnitude ray directions normalize via dhypot without collapsing to null (#2108).
+    const hugeDirHit = inspectArtificialAxisRay(spec, art, 0, origin, [0, 0, 1e200]);
+    expect(hugeDirHit).not.toBeNull();
+    expect(hugeDirHit?.segmentIndex).toBe(hit?.segmentIndex);
+    expect(hugeDirHit?.distanceM).toBeCloseTo(hit?.distanceM ?? 0, 6);
+    expect(inspectArtificialAxisRay(spec, art, 0, origin, [1e200, 0, 1e200])).not.toBeNull();
+
+    // Nullish spec/art/origin/dir and non-bigint seed fail cleanly (#2108).
+    expect(inspectArtificialAxisRay(null as never, art, 0, origin, [0, 0, 1])).toBeNull();
+    expect(inspectArtificialAxisRay(spec, null as never, 0, origin, [0, 0, 1])).toBeNull();
+    expect(inspectArtificialAxisRay(spec, art, 0, null as never, [0, 0, 1])).toBeNull();
+    expect(inspectArtificialAxisRay(spec, art, 0, origin, null as never)).toBeNull();
+
+    const nonBigIntSpec = { ...spec, seed: 12345 as unknown as bigint };
+    const diagNonBig = artificialSegmentDiagnostic(nonBigIntSpec, art, 100, 0.25);
+    expect(diagNonBig.segmentIndex).toBe(6);
+    expect(Number.isFinite(diagNonBig.health)).toBe(true);
+    const diagNull = artificialSegmentDiagnostic(null as never, null as never, 0, 0);
+    expect(diagNull.segmentIndex).toBe(0);
+    expect(diagNull.fault).toBe('dead');
   });
 });
