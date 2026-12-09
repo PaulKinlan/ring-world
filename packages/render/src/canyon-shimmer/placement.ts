@@ -1,6 +1,6 @@
 // Deterministic wrap-safe arid canyon / desert cell grid & zero-allocation instance packing
 // for Sunlit Badlands & Desert Red-Rock Thermal Heat-Haze Shimmer (`?flags=canyon-shimmer`,
-// unused order 326 = PASS_ORDER.clouds + 16, avoiding occupied 325). Generator-gated
+// unused order 327 = PASS_ORDER.clouds + 17, per #4440 avoiding occupied 325 & lagoon-turtles 326). Generator-gated
 // (`'arid-rich'` on `badlands-hoodoos-v1`/`mesa-buttes-v1`/`canyon-rift-v1`/`desert-dunes-v1`/
 // `salt-flats-v1`, strict 0-draw `'non-arid'` skip elsewhere), midday/afternoon solar heating
 // gate (`sunElevRad >= 0.22`), warm-frame 0-probe cell cache + dedicated 0-probe AGL cache
@@ -22,8 +22,8 @@ import { syntheticHeightAt } from '../terrain/synthetic.ts';
 /** Feature flag enabling badlands & desert thermal heat-haze shimmer (`?flags=canyon-shimmer`). */
 export const CANYON_SHIMMER_FLAG = 'canyon-shimmer';
 
-/** Unused post-cloud pass order (`326`, verified unused on `origin/main` after occupied `325`). */
-export const CANYON_SHIMMER_PASS_ORDER = PASS_ORDER.clouds + 16;
+/** Unused post-cloud pass order (`327`, verified unused on `origin/main` per `#4440`). */
+export const CANYON_SHIMMER_PASS_ORDER = PASS_ORDER.clouds + 17;
 
 export const CANYON_SHIMMER_CELL_M = 72;
 export const CANYON_SHIMMER_GRID_RADIUS = 8; // 17x17 cells => +-576 m range

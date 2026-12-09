@@ -1,5 +1,5 @@
 // Node unit & contract tests for Sunlit Badlands & Desert Red-Rock Thermal Heat-Haze Shimmer
-// (`?flags=canyon-shimmer`, unused order 326 = PASS_ORDER.clouds + 16).
+// (`?flags=canyon-shimmer`, unused order 327 = PASS_ORDER.clouds + 17).
 
 import type { FrameContext, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
@@ -181,16 +181,16 @@ function createFakeGpu() {
 }
 
 describe('canyon-shimmer pass & placement', () => {
-  it('exports auto-discovery flag, unused order 326, and valid f32/f16 WGSL invariants', () => {
+  it('exports auto-discovery flag, unused order 327, and valid f32/f16 WGSL invariants', () => {
     expect(flag).toBe(CANYON_SHIMMER_FLAG);
     expect(flag).toBe('canyon-shimmer');
-    expect(CANYON_SHIMMER_PASS_ORDER).toBe(326);
+    expect(CANYON_SHIMMER_PASS_ORDER).toBe(327);
     expect(CANYON_SHIMMER_UNIFORM_BYTES).toBe(64);
 
     const pass = createCanyonShimmerPass();
     expect(pass).toBeInstanceOf(CanyonShimmerPass);
     expect(pass.name).toBe('canyon-shimmer');
-    expect(pass.order).toBe(326);
+    expect(pass.order).toBe(327);
 
     const f32 = CANYON_SHIMMER_SHADER_WGSL;
     const f16 = CANYON_SHIMMER_SHADER_F16_WGSL;

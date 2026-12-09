@@ -1,5 +1,5 @@
 // Real Chromium WebGPU browser tests for Sunlit Badlands & Desert Red-Rock Thermal Heat-Haze Shimmer
-// (`?flags=canyon-shimmer`, unused order 326 = PASS_ORDER.clouds + 16). Verifies warm golden-ochre
+// (`?flags=canyon-shimmer`, unused order 327 = PASS_ORDER.clouds + 17). Verifies warm golden-ochre
 // convective shimmer radiance, live depth-attached `sharedColorPass` coalescing, warm 0-probe cell
 // & AGL cache hits, exact 0-px `reducedMotion` freeze, strict 0-draw skips (`non-arid`, `cool-sun`),
 // hardware reversed-Z occlusion, and 1080p high warm encode budget (`isSoftwareWebGpuAdapter`-guarded).
@@ -128,7 +128,7 @@ describe('canyon-shimmer WebGPU browser tests', () => {
     while (renderers.length > 0) renderers.pop()?.destroy();
   });
 
-  it('auto-discovers behind ?flags=canyon-shimmer at order 326', () => {
+  it('auto-discovers behind ?flags=canyon-shimmer at order 327', () => {
     const all = discoverPasses();
     const found = all.find((p) => p.module.flag === flag);
     expect(found).toBeDefined();

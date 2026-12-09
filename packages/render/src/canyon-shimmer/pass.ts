@@ -1,5 +1,5 @@
 // Auto-discovered Sunlit Badlands & Desert Red-Rock Thermal Heat-Haze Shimmer pass
-// (`?flags=canyon-shimmer`, unused order 326 = PASS_ORDER.clouds + 16). Uses hardware
+// (`?flags=canyon-shimmer`, unused order 327 = PASS_ORDER.clouds + 17). Uses hardware
 // reversed-Z depth testing (`depthCompare: 'greater-equal'`, `depthWriteEnabled: false`,
 // never sampling writable depth), coalesces into depth-attached `ctx.sharedColorPass` with
 // HiFi-TAA-safe `applySharedColorViewport`, enables `shader-f16` automatically with `f32`

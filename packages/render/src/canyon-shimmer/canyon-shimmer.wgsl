@@ -1,5 +1,5 @@
 // Sunlit Badlands & Desert Red-Rock Thermal Heat-Haze Shimmer (`?flags=canyon-shimmer`,
-// unused order 326 = PASS_ORDER.clouds + 16). Prepended by `pass.ts` with f16/f32 aliases
+// unused order 327 = PASS_ORDER.clouds + 17). Prepended by `pass.ts` with f16/f32 aliases
 // (`shf16`, `shvec2`, `shvec3`, `shvec4`), FRAME_UNIFORMS_WGSL, and CYLINDER_MATH_WGSL.
 //
 // Design invariants:

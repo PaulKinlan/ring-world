@@ -1,8 +1,8 @@
-# 2026-12-09 — Sunlit Badlands & Desert Red-Rock Thermal Heat-Haze Shimmer (`?flags=canyon-shimmer`, order `326`)
+# 2026-12-09 — Sunlit Badlands & Desert Red-Rock Thermal Heat-Haze Shimmer (`?flags=canyon-shimmer`, order `327`)
 
 - **Tool / Model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)
 - **Branch:** `antigravity/feat-render-canyon-shimmer`
-- **Note on `PASS_ORDER`:** Verified `origin/main` first; `325 = PASS_ORDER.clouds + 15` is occupied by `TERMINATOR_WEATHER_PASS_ORDER` / `ECOLOGY_PASS_ORDER`, so this pass uses verified-unused **`326 = PASS_ORDER.clouds + 16`**.
+- **Note on `PASS_ORDER`:** Verified `origin/main` first; `325 = PASS_ORDER.clouds + 15` is occupied by `TERMINATOR_WEATHER_PASS_ORDER` / `ECOLOGY_PASS_ORDER`, and `326` is assigned to `lagoon-turtles` (`#4440`), so this pass uses verified-unused **`327 = PASS_ORDER.clouds + 17`**.
 - **Owned files (`6` brand-new files; zero edits outside owned paths):**
   - `packages/render/src/canyon-shimmer/placement.ts`
   - `packages/render/src/canyon-shimmer/canyon-shimmer.wgsl`
@@ -13,7 +13,7 @@
 
 ## What Was Built
 
-1. **Auto-discovered arid badlands & desert thermal spectacle (`?flags=canyon-shimmer`, unused `order = PASS_ORDER.clouds + 16 = 326`):**
+1. **Auto-discovered arid badlands & desert thermal spectacle (`?flags=canyon-shimmer`, unused `order = PASS_ORDER.clouds + 17 = 327`):**
    - Renders warm rising convective thermal-shimmer veils & sun-drenched ochre canyon-floor radiance rising softly off baked sandstone mesas, hoodoos, canyon rims, dunes, and salt flats during midday/afternoon solar heating (`sunElevRad >= 0.22`).
 2. **Generator-gated wrap-safe concentric `72 m` grid (`placement.ts`):**
    - `'arid-rich'` on `badlands-hoodoos-v1`, `mesa-buttes-v1`, `canyon-rift-v1`, `desert-dunes-v1`, and `salt-flats-v1`; strict `0`-draw `'non-arid'` skip on all polar, lush, ocean, volcanic, and temperate generators.
