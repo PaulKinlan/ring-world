@@ -245,6 +245,18 @@ fn readSceneDistM(pixelPos: vec2<f32>, rd: vec3<f32>) -> f32 {
   return zView / max(dot(rd, wf.camForward.xyz), 1e-4);
 }
 
+// Exact reversed-Z scene depth test (`depthCompare: 'greater'`) against the bound `depthTex`
+// so WaterfallsPass runs depthless and coalesces directly into `ctx.sharedColorPass` (#1147).
+fn occludedBySceneDepth(pixelPos: vec2<f32>, fragDepth: f32) -> bool {
+  if (wf.tintAndDepth.w <= 0.5) {
+    return false;
+  }
+  let dims = vec2<i32>(textureDimensions(depthTex));
+  let px = clamp(vec2<i32>(pixelPos), vec2<i32>(0), max(vec2<i32>(0), dims - vec2<i32>(1)));
+  let rawD = textureLoad(depthTex, px, 0);
+  return fragDepth <= rawD;
+}
+
 // ============================================================================
 // 1. Waterfall Ribbons (`vsRibbon` / `fsRibbon`)
 // ============================================================================
@@ -354,6 +366,9 @@ fn vsRibbon(in: RibbonVIn, @builtin(instance_index) instIdx: u32) -> RibbonVOut 
 
 @fragment
 fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
+  if (occludedBySceneDepth(in.pos.xy, in.pos.z)) {
+    discard;
+  }
   let uNorm = in.uvInfo.x;
   let vNorm = in.uvInfo.y;
   let arcM = in.uvInfo.z;
@@ -650,6 +665,9 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
   let isRim = in.info.x > 0.5;
   let maxAlphaScale = opacity * select(1.0, wf.camUp.w, isRim);
   if (softRadial * maxAlphaScale <= 0.003) {
+    discard;
+  }
+  if (occludedBySceneDepth(in.pos.xy, in.pos.z)) {
     discard;
   }
   let ca = cos(in.info.y);
