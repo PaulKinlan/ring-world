@@ -617,10 +617,19 @@
                   )
                 )
                 (local.set $dsCenter (f64.sub (f64.mul (local.get $dt) (f64.const 64.0)) (local.get $camS)))
+                (local.set $dsCenter
+                  (f64.sub
+                    (local.get $dsCenter)
+                    (f64.mul
+                      (f64.trunc (f64.div (local.get $dsCenter) (local.get $circ)))
+                      (local.get $circ)
+                    )
+                  )
+                )
                 (if (f64.gt (local.get $dsCenter) (local.get $halfCirc))
                   (then (local.set $dsCenter (f64.sub (local.get $dsCenter) (local.get $circ))))
                   (else
-                    (if (f64.lt (local.get $dsCenter) (f64.neg (local.get $halfCirc)))
+                    (if (f64.le (local.get $dsCenter) (f64.neg (local.get $halfCirc)))
                       (then (local.set $dsCenter (f64.add (local.get $dsCenter) (local.get $circ))))
                     )
                   )

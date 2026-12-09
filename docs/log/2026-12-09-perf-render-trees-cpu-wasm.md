@@ -16,7 +16,7 @@ Audited all pure-TS CPU loops under `packages/render/src/trees/`:
 
 1. **`packages/render/src/trees/wasm/trees-kernel.wat`, `trees-kernel.wasm`, `bytes.ts`**
    - Added zero-import export `select_plant_tiles(cfg)` (`f64` coordinate wrapping preserving `53`-bit precision on great rings > `2^31` tiles, exact `NEAR_KEEP_RADIUS_M = 512` safety ring, horizontal frustum wedge dot products, non-trapping `f64.trunc` + `f64.floor`, and stable in-place index insertion sort).
-   - Compiled module size: **`3,395 B <= 4,096 B`** (`node packages/render/src/trees/wasm/build.ts --check` passed).
+   - Compiled module size: **`3,409 B <= 4,096 B`** (`node packages/render/src/trees/wasm/build.ts --check` passed).
 2. **`packages/render/src/trees/wasm.ts`**
    - Replaced `atob` / `Buffer.from` base64 decoding with a pure-JS `B64_LUT` decoder.
    - Added `selectPlantTilesWasm` runner wiring into `select_plant_tiles`, updating cached `SelectedPlantTile` slots (reusing `keyStr` when `(ts, tu)` match) and returning `-1` cleanly whenever WASM is disabled, unavailable, or `capNeed > 16_384`.
@@ -33,7 +33,7 @@ Audited all pure-TS CPU loops under `packages/render/src/trees/`:
 - Isolated Vite SSR microbenchmark (`3000 m` high-quality disc, `481` selected tiles):
   - `selectPlantTilesTs`: `0.2423 ms`
   - `selectPlantTilesInto` (WASM): `0.0417 ms` (**`5.81x` speedup**)
-- `node packages/render/src/trees/wasm/build.ts --check`: PASS (`3,395 B <= 4,096 B`, `0` imports).
+- `node packages/render/src/trees/wasm/build.ts --check`: PASS (`3,409 B <= 4,096 B`, `0` imports).
 - `pnpm exec biome check --write ...`: PASS (`Checked 5 files`, `0` warnings).
 - `pnpm --filter @arcward/render typecheck`: PASS (`tsc --noEmit -p tsconfig.json`).
 - `pnpm --filter @arcward/render exec vitest run src/trees --project node`: PASS (`7/7` files, `47/47` tests; `[render-trees-wasm] packPlantTile(4096): norm=0.0756 ms; interleaveTreeVertices(4096): norm=0.0258 ms; selectPlantTilesInto(3000m): norm=0.0693 ms`).
