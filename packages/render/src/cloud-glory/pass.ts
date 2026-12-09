@@ -7,11 +7,10 @@
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import cloudGloryWgsl from './cloud-glory.wgsl?raw';
 import {
   CLOUD_GLORY_FLAG,
@@ -30,6 +29,19 @@ const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 
+/** 12-triangle tangent-plane dodecagon fan around the anti-solar cone (36 vertices, 0 vertex buffers). */
+export const CLOUD_GLORY_VERTEX_COUNT = 36;
+
+const F16_PRELUDE = 'enable f16;\nalias cg_f = f16;\nalias cg_v3 = vec3<f16>;\n';
+const F32_PRELUDE = 'alias cg_f = f32;\nalias cg_v3 = vec3<f32>;\n';
+
+/** Hardware Early-Z read-only depth stencil (`1e-6 < sceneDepth` <=> `sceneDepth > 1e-6` in reversed-Z). */
+const EARLY_Z_READ_ONLY_DEPTH_STENCIL: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'less',
+};
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -38,9 +50,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   }
 }
 
+/** Builds the `CloudGloryPass` WGSL source with conditional `shader-f16` or pure-`f32` fallback. */
+export function buildCloudGloryShaderWgsl(useF16: boolean): string {
+  return `${useF16 ? F16_PRELUDE : F32_PRELUDE}${cloudGloryWgsl}`;
+}
+
 export const flag = CLOUD_GLORY_FLAG;
 export { CLOUD_GLORY_PASS_ORDER };
-export const CLOUD_GLORY_SHADER_WGSL = cloudGloryWgsl;
+export const CLOUD_GLORY_SHADER_WGSL = buildCloudGloryShaderWgsl(false);
 
 export interface CloudGloryPassOptions {
   readonly reducedMotion?: boolean;
@@ -59,6 +76,7 @@ export class CloudGloryPass implements RenderPass {
   #bindGroup: GPUBindGroup | null = null;
   #boundDepthView: GPUTextureView | null = null;
   #ring: RingSpec | null = null;
+  #usesF16 = false;
 
   #active = true;
   #reducedMotion: boolean;
@@ -103,6 +121,10 @@ export class CloudGloryPass implements RenderPass {
     return this.#reducedMotion;
   }
 
+  get usesF16(): boolean {
+    return this.#usesF16;
+  }
+
   setActive(active: boolean): void {
     this.#active = Boolean(active);
   }
@@ -120,9 +142,10 @@ export class CloudGloryPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const useF16 = device.features?.has('shader-f16') === true;
     const module = device.createShaderModule({
-      label: 'cloud-glory',
-      code: CLOUD_GLORY_SHADER_WGSL,
+      label: useF16 ? 'cloud-glory-f16' : 'cloud-glory-f32',
+      code: buildCloudGloryShaderWgsl(useF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'cloud-glory',
@@ -139,32 +162,46 @@ export class CloudGloryPass implements RenderPass {
         },
       ],
     });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const targets: GPUColorTargetState[] = [
+      {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      },
+    ];
+    const depthlessDesc: GPURenderPipelineDescriptor = {
       label: 'cloud-glory',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs', targets },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    };
+    const roDepthDesc: GPURenderPipelineDescriptor = {
+      label: 'cloud-glory (ro-depth early-z)',
+      layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
+        constants: { CG_EARLY_Z: 1 },
+        targets,
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: EARLY_Z_READ_ONLY_DEPTH_STENCIL,
     };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const createPipe = (desc: GPURenderPipelineDescriptor) =>
+      typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
+
+    const depthless = await createPipe(depthlessDesc);
+    if (this.#initToken !== token) return;
+    const readOnlyDepth = await createPipe(roDepthDesc);
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
@@ -182,8 +219,9 @@ export class CloudGloryPass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthless;
+    this.#readOnlyDepthPipeline = readOnlyDepth;
+    this.#usesF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -268,10 +306,10 @@ export class CloudGloryPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, w, h, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3);
+      shared.encoder.draw(CLOUD_GLORY_VERTEX_COUNT);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
       this.lastStrength = packed.strength;
@@ -283,9 +321,10 @@ export class CloudGloryPass implements RenderPass {
     try {
       this.#color.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3);
+      rp.draw(CLOUD_GLORY_VERTEX_COUNT);
     } finally {
       try {
         rp?.end();
@@ -310,6 +349,7 @@ export class CloudGloryPass implements RenderPass {
     this.#boundDepthView = null;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usesF16 = false;
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastStrength = 0;

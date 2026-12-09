@@ -5,7 +5,12 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import createCloudGloryPass, { CLOUD_GLORY_PASS_ORDER, type CloudGloryPass, flag } from './pass.ts';
+import createCloudGloryPass, {
+  buildCloudGloryShaderWgsl,
+  CLOUD_GLORY_PASS_ORDER,
+  type CloudGloryPass,
+  flag,
+} from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -55,8 +60,8 @@ function maxByteDiff(a: Uint8Array, b: Uint8Array): number {
   return diff;
 }
 
-/** Populates reversed-Z depth = 0.25 (lower cloud deck / terrain mist surface below craft). */
-function lowerSurfaceDepthPass(): RenderPass {
+/** Populates reversed-Z depth = `depthVal` (0.0 for empty sky, 0.25 for lower cloud deck / terrain). */
+function lowerSurfaceDepthPass(depthVal = 0.25): RenderPass {
   return {
     name: 'test-lower-surface-depth',
     order: 200,
@@ -67,10 +72,28 @@ function lowerSurfaceDepthPass(): RenderPass {
         colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: {
           view: ctx.depthView,
-          depthClearValue: 0.25,
+          depthClearValue: depthVal,
           depthLoadOp: 'clear',
           depthStoreOp: 'store',
         },
+      });
+      rp.end();
+    },
+    destroy() {},
+  };
+}
+
+/** Opens a readOnlyDepth color pass at order 340 so Renderer coalesces CloudGloryPass (344) via Early-Z. */
+function roDepthHostPass(): RenderPass {
+  return {
+    name: 'test-ro-depth-host',
+    order: 340,
+    async init() {},
+    setRing() {},
+    encode(ctx) {
+      const rp = ctx.encoder.beginRenderPass({
+        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
       });
       rp.end();
     },
@@ -226,16 +249,71 @@ describe('CloudGloryPass (WebGPU, ?flags=cloud-glory)', () => {
     });
     renderers.push(r1080);
     r1080.setRing(ring);
-    await r1080.start();
+    const gpu1080 = await r1080.start();
     const budget = await measureBudget(() => r1080.frame(), {
       rounds: 8,
       warmups: 2,
       pauseMs: 5,
     });
     console.info(
-      `[cloud-glory 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, strength=${perfPass.lastStrength.toFixed(2)}`,
+      `[cloud-glory 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.usesF16}, strength=${perfPass.lastStrength.toFixed(2)}`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
     expect(budget.normalisedMs).toBeLessThan(50);
+
+    // 7. Pure-f32 fallback WGSL compiles cleanly with 0 errors, and coalesced readOnlyDepth
+    //    hardware Early-Z (CG_EARLY_Z = 1, depthCompare = 'less') emits 0 RGB on empty sky
+    //    while rendering full concentric glory over lower surfaces.
+    const f32Mod = gpu1080.device.createShaderModule({
+      label: 'cloud-glory-f32-check',
+      code: buildCloudGloryShaderWgsl(false),
+    });
+    const f32Info = await f32Mod.getCompilationInfo();
+    expect(f32Info.messages.filter((m: GPUCompilationMessage) => m.type === 'error')).toEqual([]);
+
+    const roSkyPass = createCloudGloryPass() as CloudGloryPass;
+    roSkyPass.setDebugOverride({ sunDir, sunVisible: 1 });
+    const rRoSky = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-sky-depth', module: { default: () => lowerSurfaceDepthPass(0.0) } },
+        { id: 'test-ro-host', module: { default: () => roDepthHostPass() } },
+        { id: 'cloud-glory', module: { default: () => roSkyPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rRoSky);
+    rRoSky.setRing(ring);
+    await rRoSky.start();
+    const roSkyFrame = await captureFrame(rRoSky);
+    expect(roSkyPass.lastDrawCalls).toBe(1);
+    expect(roSkyPass.lastCoalesced).toBe(true);
+    expect(sumRgb(roSkyFrame.rgba)).toBe(0);
+
+    const roGroundPass = createCloudGloryPass() as CloudGloryPass;
+    roGroundPass.setDebugOverride({ sunDir, sunVisible: 1 });
+    const rRoGround = new Renderer({
+      size: { width: 256, height: 144 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-lower-surface-depth', module: { default: () => lowerSurfaceDepthPass(0.25) } },
+        { id: 'test-ro-host', module: { default: () => roDepthHostPass() } },
+        { id: 'cloud-glory', module: { default: () => roGroundPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rRoGround);
+    rRoGround.setRing(ring);
+    await rRoGround.start();
+    const roGroundFrame = await captureFrame(rRoGround);
+    expect(roGroundPass.lastDrawCalls).toBe(1);
+    expect(roGroundPass.lastCoalesced).toBe(true);
+    expect(
+      sampleRegionRgb(roGroundFrame.rgba, 256, 144, 0.48, 0.48, 0.52, 0.52).mean,
+    ).toBeGreaterThan(40);
+    expect(sampleRegionRgb(roGroundFrame.rgba, 256, 144, 0.0, 0.0, 0.1, 0.1).total).toBe(0);
   });
 });

@@ -1,7 +1,12 @@
 // Aviation anti-solar cloud glory & concentric 1st/2nd-order Mie diffraction corona shader
-// (`?flags=cloud-glory`, order 344). Strictly reversed-Z depth-gated (`sceneDepth > 1e-6`) so it
-// shimmers exclusively over lower mist, cloud tops, or sunlit terrain and never paints open sky.
-// Pure algebraic rings, zero screen-space derivatives, zero extra textures.
+// (`?flags=cloud-glory`, order 344). Strictly reversed-Z depth-gated (`sceneDepth > 1e-6`) via
+// hardware Early-Z (`CG_EARLY_Z`, `depthCompare: 'less'`) in coalesced `readOnlyDepth` passes or
+// `textureLoad(depthTex)` in depthless/standalone passes so open sky emits exact 0 radiance.
+// Draws a tight 3D tangent-plane 12-gon around the anti-solar cone (eliminating >90% of off-cone
+// pixels) with conditional `shader-f16` (pure-`f32` fallback), vectorized `exp2` Gaussians,
+// zero extra textures, and zero screen-space gradient ops.
+
+override CG_EARLY_Z: bool = false;
 
 struct CloudGloryUniforms {
   // xyz: camera forward unit vector, w: tan(fovY / 2)
@@ -21,89 +26,117 @@ struct CloudGloryUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) ray: vec3<f32>,
+  @location(1) @interpolate(flat) drift: vec2<f32>,
 };
 
 const CG_RAD_TO_DEG: f32 = 57.29577951308232;
-// cos(12.6 deg) ~ 0.9759: broad early-out skipping >95% of pixels outside the glory cone.
-const CG_OUTER_COS_MIN: f32 = 0.9755;
+const CG_TWO_PI: f32 = 6.283185307179586;
+// Circumscribed tangent-plane 12-gon around 12.58 deg cone (cos = 0.9760; >0.43 deg margin past
+// active outerEnv cutoff at 12.15 deg): rPoly = (sqrt(1 - 0.9760^2) / 0.9760) / cos(pi / 12).
+const CG_POLY_R: f32 = 0.2309595;
+const CG_POLY_STEP: f32 = 0.52359878;
+// outerEnv <= 0.002 at thetaDeg = 12.148 deg => len2 = 1 / cos^2(12.148 deg) = 1.04632; padded to 1.0470.
+const CG_OUTER_LEN2_MAX: f32 = 1.0470;
+// Reversed-Z depth gate matching `sceneDepth > 1e-6` under `depthCompare: 'less'`.
+const CG_DEPTH_Z: f32 = 1e-6;
+
+// Pre-folded Gaussian constants k = sqrt(0.5 * log2(e)) / sigma so exp(-0.5 * ((t - c) / s)^2) == exp2(-((t - c) * k)^2).
+const CG_KA: cg_f = cg_f(0.62912726);
+const CG_AUR_W: cg_v3 = cg_v3(cg_f(0.24), cg_f(0.2304), cg_f(0.2112));
+const CG_C1: cg_v3 = cg_v3(cg_f(4.65), cg_f(3.70), cg_f(2.85));
+const CG_K1: cg_v3 = cg_v3(cg_f(0.96513841), cg_f(1.08887410), cg_f(1.24900265));
+const CG_W1: cg_v3 = cg_v3(cg_f(0.253), cg_f(0.2112), cg_f(0.2464));
+const CG_C2: cg_v3 = cg_v3(cg_f(9.35), cg_f(8.25), cg_f(7.25));
+const CG_K2: cg_v3 = cg_v3(cg_f(0.80887791), cg_f(0.88471021), cg_f(0.96513841));
+const CG_W2: cg_v3 = cg_v3(cg_f(0.1026), cg_f(0.0893), cg_f(0.0988));
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
-  let x = select(-1.0, 3.0, vid == 1u);
-  let y = select(-1.0, 3.0, vid == 2u);
-  var out: VOut;
-  out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.ndc = vec2<f32>(x, y);
-  return out;
-}
+  let antiSun = cg.antiSunAndStrength.xyz;
+  let refUp = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(antiSun.z) > 0.92);
+  let rawT1 = cross(refUp, antiSun);
+  let t1 = rawT1 * inverseSqrt(max(dot(rawT1, rawT1), 1e-12));
+  let t2 = cross(antiSun, t1);
 
-fn cgGauss(thetaDeg: f32, centerDeg: f32, sigmaDeg: f32) -> f32 {
-  let d = (thetaDeg - centerDeg) / sigmaDeg;
-  return exp(-0.5 * d * d);
+  let tri = vid / 3u;
+  let corner = vid % 3u;
+  var ray = antiSun;
+  if (corner > 0u) {
+    let idx = tri + select(0u, 1u, corner == 2u);
+    let ang = f32(idx) * CG_POLY_STEP;
+    ray = antiSun + (t1 * cos(ang) + t2 * sin(ang)) * CG_POLY_R;
+  }
+
+  let cz = dot(ray, cg.camForward.xyz);
+  let cx = dot(ray, cg.camRight.xyz) / max(cg.camRight.w * cg.camForward.w, 1e-6);
+  let cy = dot(ray, cg.camUp.xyz) / max(cg.camForward.w, 1e-6);
+
+  let dRaw = cg.camUp.w * 0.22;
+  let d1 = dRaw - floor(dRaw / CG_TWO_PI) * CG_TWO_PI;
+  let d2Raw = dRaw * 0.75;
+  let d2 = d2Raw - floor(d2Raw / CG_TWO_PI) * CG_TWO_PI;
+
+  var out: VOut;
+  out.pos = vec4<f32>(cx, cy, CG_DEPTH_Z * cz, cz);
+  out.ray = ray;
+  out.drift = vec2<f32>(d1, d2);
+  return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  // Strictly reversed-Z depth-gated: open empty sky (depth <= 1e-6) emits exact 0 radiance.
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (sceneDepth <= 1e-6) {
-    return vec4<f32>(0.0);
+  // Strictly reversed-Z depth-gated: when not hardware Early-Z culled, open empty sky
+  // (depth <= 1e-6) emits exact 0 radiance.
+  if (!CG_EARLY_Z) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (sceneDepth <= 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
-  let tanHalf = cg.camForward.w;
-  let aspect = cg.camRight.w;
-  let rawDir = cg.camForward.xyz
-    + cg.camRight.xyz * (in.ndc.x * aspect * tanHalf)
-    + cg.camUp.xyz * (in.ndc.y * tanHalf);
-  let len2 = dot(rawDir, rawDir);
-  if (len2 <= 1e-8) {
+  // Every polygon vertex lies on the tangent plane dot(ray, antiSun) == 1, so perspective-correct
+  // interpolation preserves dot(in.ray, antiSun) == 1 and cosAnti == inverseSqrt(dot(in.ray, in.ray)).
+  let len2 = dot(in.ray, in.ray);
+  if (len2 > CG_OUTER_LEN2_MAX) {
     return vec4<f32>(0.0);
   }
-  let rd = rawDir * inverseSqrt(len2);
-
-  let antiSun = cg.antiSunAndStrength.xyz;
-  let cosAnti = clamp(dot(rd, antiSun), -1.0, 1.0);
-  if (cosAnti < CG_OUTER_COS_MIN) {
-    return vec4<f32>(0.0);
-  }
+  let invLen = inverseSqrt(max(len2, 1.0));
 
   // Exact small-angle algebraic arc distance in degrees (accurate to <0.2% across 0..12.6 deg).
-  let thetaDeg = sqrt(max(2.0 * (1.0 - cosAnti), 0.0)) * CG_RAD_TO_DEG;
-  let outerEnv = 1.0 - smoothstep(10.2, 12.2, thetaDeg);
-  if (outerEnv <= 0.002) {
+  let thetaDegF = sqrt(max(2.0 * (1.0 - invLen), 0.0)) * CG_RAD_TO_DEG;
+  let outerEnv = cg_f(1.0 - smoothstep(10.2, 12.2, thetaDegF));
+  if (outerEnv <= cg_f(0.002)) {
     return vec4<f32>(0.0);
   }
 
+  let thetaH = cg_f(thetaDegF);
+
   // 1. 0-degree bright central aureole (Mie backscatter / Heiligenschein core).
-  let aureole = cgGauss(thetaDeg, 0.0, 1.35);
-  let aureoleRgb = vec3<f32>(1.00, 0.96, 0.88) * (aureole * 0.24);
+  let da = thetaH * CG_KA;
+  let aureoleRgb = CG_AUR_W * exp2(-(da * da));
 
   // 2. 1st-order Mie diffraction glory (~2.5..5.5 deg, concentric inner-blue -> green -> outer-red).
-  let r1 = cgGauss(thetaDeg, 4.65, 0.88);
-  let g1 = cgGauss(thetaDeg, 3.70, 0.78);
-  let b1 = cgGauss(thetaDeg, 2.85, 0.68);
-  let order1Rgb = vec3<f32>(r1 * 1.15, g1 * 0.96, b1 * 1.12) * 0.22;
+  let d1 = (cg_v3(thetaH) - CG_C1) * CG_K1;
+  let order1Rgb = exp2(-(d1 * d1)) * CG_W1;
 
   // 3. Softer 2nd-order diffraction ring (~7.0..10.2 deg, concentric inner-blue -> green -> outer-red).
-  let r2 = cgGauss(thetaDeg, 9.35, 1.05);
-  let g2 = cgGauss(thetaDeg, 8.25, 0.96);
-  let b2 = cgGauss(thetaDeg, 7.25, 0.88);
-  let order2Rgb = vec3<f32>(r2 * 1.08, g2 * 0.94, b2 * 1.04) * 0.095;
+  let d2 = (cg_v3(thetaH) - CG_C2) * CG_K2;
+  let order2Rgb = exp2(-(d2 * d2)) * CG_W2;
 
   // Gentle mist-shimmer modulation (frozen cleanly to 0 drift when reducedMotion freezes timeS = 0).
-  let drift = cg.camUp.w * 0.22;
-  let shimmer = 0.88 + 0.07 * sin(rd.x * 19.0 + rd.y * 13.0 + drift)
-    + 0.05 * cos(rd.y * 23.0 - rd.x * 17.0 - drift * 0.75);
+  let rdH = cg_v3(in.ray * invLen);
+  let shimmer = cg_f(0.88)
+    + cg_f(0.07) * sin(rdH.x * cg_f(19.0) + rdH.y * cg_f(13.0) + cg_f(in.drift.x))
+    + cg_f(0.05) * cos(rdH.y * cg_f(23.0) - rdH.x * cg_f(17.0) - cg_f(in.drift.y));
 
-  let rawRgb = (aureoleRgb + order1Rgb + order2Rgb)
-    * cg.sunTint.rgb
-    * (cg.antiSunAndStrength.w * outerEnv * shimmer);
-  let capped = min(rawRgb, vec3<f32>(cg.sunTint.w));
-  return vec4<f32>(capped, 0.0);
+  let gain = cg_f(cg.antiSunAndStrength.w) * outerEnv * shimmer;
+  let rawRgb = (aureoleRgb + order1Rgb + order2Rgb) * cg_v3(cg.sunTint.rgb) * gain;
+  let capped = min(rawRgb, cg_v3(cg_f(cg.sunTint.w)));
+  return vec4<f32>(vec3<f32>(capped), 0.0);
 }
