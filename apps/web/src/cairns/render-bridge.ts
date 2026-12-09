@@ -75,24 +75,42 @@ export interface SignalCairnsSender {
 const takesSignalCairns = (pass: RenderPass): pass is RenderPass & SignalCairnsPassTaker =>
   typeof (pass as Partial<SignalCairnsPassTaker>).setCairns === 'function';
 
+function zeroNorm(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
 function clampFinite(value: unknown, lo: number, hi: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.max(lo, Math.min(hi, value));
+  return zeroNorm(Math.max(lo, Math.min(hi, value)));
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | '' {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
+  try {
+    return ringKey(spec);
+  } catch {
+    return '';
+  }
 }
 
 /**
  * Validates and sanitizes a single incoming `SignalCairnRenderInput` payload across the
- * MessagePort boundary so NaNs, infinities, invalid kinds, or malformed positions are dropped.
+ * MessagePort boundary so NaNs, infinities, arrays, invalid kinds, or malformed positions are dropped.
  */
 export function sanitizeSignalCairnItem(raw: unknown): SignalCairnRenderInput | null {
-  if (typeof raw !== 'object' || raw === null) return null;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  if (rec.kind !== 'cairn' && rec.kind !== 'beacon') return null;
+  const kind = Object.hasOwn(rec, 'kind') ? rec.kind : undefined;
+  if (kind !== 'cairn' && kind !== 'beacon') return null;
 
-  const posRaw = rec.pos as Partial<RingPos> | null | undefined;
+  const posRaw = (Object.hasOwn(rec, 'pos') ? rec.pos : undefined) as
+    | Partial<RingPos>
+    | null
+    | undefined;
   if (
     !posRaw ||
     typeof posRaw !== 'object' ||
+    Array.isArray(posRaw) ||
     typeof posRaw.ts0 !== 'number' ||
     typeof posRaw.s !== 'number' ||
     typeof posRaw.u !== 'number' ||
@@ -105,14 +123,20 @@ export function sanitizeSignalCairnItem(raw: unknown): SignalCairnRenderInput | 
     return null;
   }
 
-  const id = typeof rec.id === 'string' && rec.id.length > 0 ? rec.id.slice(0, 64) : undefined;
+  const rawId = Object.hasOwn(rec, 'id') ? rec.id : undefined;
+  const id = typeof rawId === 'string' && rawId.length > 0 ? rawId.slice(0, 64) : undefined;
   return {
     ...(id !== undefined ? { id } : {}),
-    kind: rec.kind,
-    pos: { ts0: posRaw.ts0, s: posRaw.s, u: posRaw.u, h: posRaw.h },
-    charge: clampFinite(rec.charge, 0, 1, 1),
-    scale: clampFinite(rec.scale, 0.5, 2.5, 1),
-    patina: clampFinite(rec.patina, 0, 1, 0.5),
+    kind,
+    pos: {
+      ts0: zeroNorm(posRaw.ts0),
+      s: zeroNorm(posRaw.s),
+      u: zeroNorm(posRaw.u),
+      h: zeroNorm(posRaw.h),
+    },
+    charge: clampFinite(Object.hasOwn(rec, 'charge') ? rec.charge : undefined, 0, 1, 1),
+    scale: clampFinite(Object.hasOwn(rec, 'scale') ? rec.scale : undefined, 0.5, 2.5, 1),
+    patina: clampFinite(Object.hasOwn(rec, 'patina') ? rec.patina : undefined, 0, 1, 0.5),
   };
 }
 
@@ -129,13 +153,16 @@ export function sanitizeSignalCairnItems(raw: unknown): SignalCairnRenderInput[]
 
 /** Type guard for the private pre/post-init signal-cairns MessagePort handoff message. */
 export function isSignalCairnsPortMessage(value: unknown): value is SignalCairnsPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
-  if (rec.__arcwardSignalCairnsPort !== true) return false;
-  const port = rec.port;
+  if (!Object.hasOwn(rec, '__arcwardSignalCairnsPort') || rec.__arcwardSignalCairnsPort !== true) {
+    return false;
+  }
+  const port = Object.hasOwn(rec, 'port') ? rec.port : undefined;
   return (
     typeof port === 'object' &&
     port !== null &&
+    !Array.isArray(port) &&
     typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
@@ -243,7 +270,7 @@ export function attachSignalCairnsRenderBridge(
 
   const onPortMessage = (ev: MessageEvent): void => {
     const data = ev.data as Partial<SignalCairnsPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
     if (data.type === 'clear') {
       if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
         latestBatch = null;
@@ -287,8 +314,13 @@ export function attachSignalCairnsRenderBridge(
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore torn-down ports.
+      }
       try {
         activePort.close();
       } catch {
@@ -296,8 +328,12 @@ export function attachSignalCairnsRenderBridge(
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      activePort = null;
+    }
   };
 
   scope.addEventListener('message', (ev: MessageEvent) => {
@@ -310,7 +346,14 @@ export function attachSignalCairnsRenderBridge(
       baseHooks.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
+      if (!nextKey) {
+        activeRingKey = null;
+        latestBatch = null;
+        pushToTakers([], true, latestReducedMotion);
+        baseHooks.onRing?.(spec);
+        return;
+      }
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -319,9 +362,14 @@ export function attachSignalCairnsRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesSignalCairns);
-      replayActive();
+      const nextKey = safeRingKey(ring);
+      activeRingKey = nextKey || null;
+      takers = Array.isArray(passes) ? passes.filter(takesSignalCairns) : [];
+      if (!nextKey) {
+        pushToTakers([], true, latestReducedMotion);
+      } else {
+        replayActive();
+      }
       baseHooks.onPasses?.(passes, ring);
     },
   };

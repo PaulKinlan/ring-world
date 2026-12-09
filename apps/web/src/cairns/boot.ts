@@ -76,11 +76,21 @@ export interface AttachSignalCairnsOptions extends CairnStoreOptions {
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(1, value));
+  const clamped = Math.max(0, Math.min(1, value));
+  return clamped === 0 ? 0 : clamped;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate individual cleanup/listener throws during teardown.
+  }
+}
+
+function isEditableTarget(target: EventTarget | null | undefined): boolean {
+  const el = target as HTMLElement | null | undefined;
   if (!el) return false;
   if (el.isContentEditable) return true;
   const tag = el.tagName;
@@ -93,19 +103,37 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 /**
- * Returns true when `KeyB` must be ignored because a modal dialog is open, an editable input
- * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
+ * Returns true when `KeyB` must be ignored because IME composition is active, a modal dialog is
+ * open, an editable input has focus (including Shadow DOM targets), modifier/repeat keys are held,
+ * or clean-view mode (`.aw-clean`) is active.
  */
 export function shouldIgnoreCairnHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return true;
-  if (doc.querySelector('dialog[open]') !== null) return true;
+  const rawTarget =
+    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? undefined) : undefined;
   if (
-    doc.documentElement.classList.contains('aw-clean') ||
-    doc.querySelector('.aw-ui.aw-clean') !== null
+    isEditableTarget(rawTarget) ||
+    isEditableTarget(e.target) ||
+    isEditableTarget(doc?.activeElement)
   ) {
     return true;
+  }
+  try {
+    if (
+      doc.querySelector('dialog[open]') !== null ||
+      doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
+    ) {
+      return true;
+    }
+    if (
+      doc.documentElement?.classList?.contains('aw-clean') ||
+      doc.querySelector('.aw-ui.aw-clean') !== null
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
   }
   return false;
 }
@@ -530,7 +558,7 @@ export function attachSignalCairns(
   const onAction = (evt: Event): void => {
     if (stopped || !activeSpec || !log) return;
     const detail = (evt as CustomEvent<SignalCairnsActionDetail | undefined>).detail;
-    if (!detail) return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
 
     switch (detail.type) {
       case 'place': {
@@ -670,6 +698,10 @@ export function attachSignalCairns(
     const detail = (
       ev as CustomEvent<{ readonly preferences?: { readonly reducedMotion?: boolean } } | undefined>
     ).detail;
+    if (detail && (typeof detail !== 'object' || Array.isArray(detail))) {
+      syncReducedMotion();
+      return;
+    }
     const pref = detail?.preferences?.reducedMotion;
     if (typeof pref === 'boolean') {
       let mediaReduced = false;
@@ -733,28 +765,38 @@ export function attachSignalCairns(
       if (stopped) return;
       stopped = true;
       loadGen++;
-      offView?.();
-      offRingChange?.();
-      motionQuery?.removeEventListener('change', onMotionQueryChange);
-      motionQuery = null;
-      doc?.removeEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction);
-      doc?.removeEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady);
-      doc?.removeEventListener(A11Y_SETTINGS_EVENT, onA11ySettings);
-      win?.removeEventListener('keydown', onKeyDown);
+      safeCall(offView);
+      safeCall(offRingChange);
+      if (motionQuery) {
+        const mq = motionQuery;
+        motionQuery = null;
+        safeCall(() => mq.removeEventListener('change', onMotionQueryChange));
+      }
+      safeCall(() => doc?.removeEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction));
+      safeCall(() => doc?.removeEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady));
+      safeCall(() => doc?.removeEventListener(A11Y_SETTINGS_EVENT, onA11ySettings));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown));
       groundCache.clear();
       if (renderSender) {
-        renderSender.clear(activeRingKey || undefined);
-        if (ownsSender) renderSender.close();
+        safeCall(() => renderSender.clear(activeRingKey || undefined));
+        if (ownsSender) safeCall(() => renderSender.close());
       }
-      doc?.dispatchEvent(
-        new CustomEvent<SignalCairnsPanelDetail>(SIGNAL_CAIRNS_EVENT, {
-          detail: { active: false, readView: null },
-        }),
+      safeCall(() =>
+        doc?.dispatchEvent(
+          new CustomEvent<SignalCairnsPanelDetail>(SIGNAL_CAIRNS_EVENT, {
+            detail: { active: false, readView: null },
+          }),
+        ),
       );
       if (ownsStore) {
-        void store.flush().finally(() => store.dispose());
+        void store
+          .flush()
+          .catch(() => {})
+          .finally(() => {
+            safeCall(() => store.dispose());
+          });
       } else {
-        void store.flush();
+        void store.flush().catch(() => {});
       }
     },
   };

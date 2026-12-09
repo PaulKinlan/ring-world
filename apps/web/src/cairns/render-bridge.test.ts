@@ -204,4 +204,62 @@ describe('apps/web/cairns/render-bridge', () => {
     sender.close();
     ch.port2.close();
   });
+
+  it('rejects array payloads, normalizes -0, dedupes bindPort, and isolates malformed onRing/onPasses', async () => {
+    const ch = new MessageChannel();
+    const arrayHandoff: unknown = [];
+    (
+      arrayHandoff as { __arcwardSignalCairnsPort?: boolean; port?: MessagePort }
+    ).__arcwardSignalCairnsPort = true;
+    (arrayHandoff as { port?: MessagePort }).port = ch.port2;
+    expect(isSignalCairnsPortMessage(arrayHandoff)).toBe(false);
+
+    const fakePosArr: unknown = [0, 1, 2, 3];
+    expect(sanitizeSignalCairnItems([{ kind: 'cairn', pos: fakePosArr }, []])).toEqual([]);
+
+    const negZeroItems = sanitizeSignalCairnItems([
+      {
+        kind: 'beacon',
+        pos: { ts0: -0, s: -0, u: -0, h: -0 },
+        charge: -0,
+        scale: 1,
+        patina: -0,
+      },
+    ]);
+    expect(negZeroItems).toHaveLength(1);
+    expect(Object.is(negZeroItems[0]?.pos.ts0, 0)).toBe(true);
+    expect(Object.is(negZeroItems[0]?.pos.s, 0)).toBe(true);
+    expect(Object.is(negZeroItems[0]?.pos.u, 0)).toBe(true);
+    expect(Object.is(negZeroItems[0]?.pos.h, 0)).toBe(true);
+    expect(Object.is(negZeroItems[0]?.charge, 0)).toBe(true);
+    expect(Object.is(negZeroItems[0]?.patina, 0)).toBe(true);
+
+    const scope = new EventTarget();
+    const hooks = attachSignalCairnsRenderBridge(scope as unknown as WorkerScope, {});
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const pass = makeFakePass();
+    hooks.onPasses?.([pass], spec);
+
+    const addListenerSpy = vi.spyOn(ch.port2, 'addEventListener');
+    const portMsg = { __arcwardSignalCairnsPort: true, port: ch.port2 };
+    scope.dispatchEvent(new MessageEvent('message', { data: portMsg }));
+    scope.dispatchEvent(new MessageEvent('message', { data: portMsg }));
+    expect(addListenerSpy).toHaveBeenCalledTimes(1);
+
+    // Array payloads posted to the port are ignored cleanly.
+    const arrPayload: unknown = [];
+    (arrPayload as { type?: string; ringKey?: string; items?: unknown[] }).type = 'setCairns';
+    (arrPayload as { ringKey?: string }).ringKey = ringKey(spec);
+    (arrPayload as { items?: unknown[] }).items = [makeItem('arr-sneak')];
+    ch.port1.postMessage(arrPayload);
+    await flushPort();
+    expect(pass.batches.at(-1)).toEqual([]);
+
+    // Non-array passes & invalid ring objects do not throw and clear active takers.
+    expect(() => hooks.onPasses?.(null as unknown as readonly RenderPass[], spec)).not.toThrow();
+    expect(() => hooks.onRing?.(null as unknown as typeof spec)).not.toThrow();
+
+    ch.port1.close();
+    ch.port2.close();
+  });
 });
