@@ -407,7 +407,7 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       expect(litPipes.some((p) => p.label === 'trees mesh fade equal')).toBe(false);
 
       // Lit vs() must not pay for previous-frame wind or carry prevCamRelPos/prevWindDelta varyings;
-      // prepass fragment shaders must consume vertex-hoisted in.prevClip (zero per-fragment mat4x4).
+      // prepass fragment shaders consume vertex-hoisted prevUvNum (zero per-fragment mat4x4 or division when w<=0).
       for (const wgsl of [TREE_MESH_SHADER_WGSL, TREE_IMPOSTOR_SHADER_WGSL]) {
         const litVsSection = wgsl.slice(wgsl.indexOf('fn vs('), wgsl.indexOf('fn vsPrepass('));
         expect(litVsSection).not.toContain('prevFrameWind');
@@ -417,11 +417,15 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
           ? wgsl.indexOf('fn buildTreeMeshPrepass(')
           : wgsl.indexOf('fn fsPrepass(');
         const prepassFsSection = wgsl.slice(prepassFsIdx);
-        expect(prepassFsSection).toContain('let prevClip = in.prevClip;');
+        expect(prepassFsSection).toContain('if (in.prevUvNum.z > 1e-6)');
         expect(prepassFsSection).not.toContain('frame.prevViewProj *');
         expect(wgsl).toContain('if (invLinZ > (1.0 / 240.0))');
-        expect(wgsl).toContain('if (sunVis > 1e-5)');
+        expect(wgsl).toContain('if (sunVis <= 1e-5)');
+        expect(wgsl).toContain('if (isLeaf <= 0.0)');
+        expect(wgsl).toContain('fn treeSincSafe(');
       }
+      expect(TREE_IMPOSTOR_SHADER_WGSL).toContain('@interpolate(flat) farOct: vec2<f32>');
+      expect(TREE_MESH_SHADER_WGSL).toContain('visibleAux');
     } finally {
       vi.unstubAllGlobals();
     }

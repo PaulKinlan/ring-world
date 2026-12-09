@@ -128,6 +128,10 @@ const DRAW_BUCKET_BYTES = 32; // ids: vec4<u32>, dims: vec4<f32>
 const VISIBLE_TREE_BYTES = 32; // 2 x vec4<f32>
 const MAX_VISIBLE_MESH = 32_768;
 const MAX_VISIBLE_IMPOSTOR = 131_072;
+const MESH_AUX_STRIDE_VEC4 = 2;
+const IMP_AUX_STRIDE_VEC4 = 1;
+const VISIBLE_AUX_BYTES =
+  (MAX_VISIBLE_MESH * MESH_AUX_STRIDE_VEC4 + MAX_VISIBLE_IMPOSTOR * IMP_AUX_STRIDE_VEC4) * 16;
 const TREE_PARAMS_BYTES = 32;
 const WIND_PERIOD_S = 1024;
 const PERIODIC_ANCHOR_M = 4096;
@@ -178,22 +182,27 @@ const TREE_LIGHT_SURFACE_RET_ANCHOR =
   '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter);';
 const TREE_LIGHT_SURFACE_RET_HOOKED =
   '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter, viewDir, distM, camRelPos, screenUv, 1.0 / max(distM, 1e-4));';
-const TREE_LIGHT_RET_ANCHOR = [
-  '  let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2);',
-  '  return shadedAlbedo * hemi + direct;',
-].join('\n');
+const TREE_LIGHT_RET_ANCHOR =
+  '  return shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2)));';
 const TREE_LIGHT_RET_HOOKED = [
   '  var ao = 1.0;',
   '  // AmbientPass fades GTAO smoothly to 1.0 by 220 m linear depth; skip the 4-tap bilateral fetch past 240 m.',
   '  if (invLinZ > (1.0 / 240.0)) {',
   '    ao = ambientAt(screenUv, 1.0, distM);',
   '  }',
-  '  var sh = 1.0;',
-  '  if (sunVis > 1e-5) {',
-  '    sh = shadowAt(camRelPos, N);',
+  '  let ambLit = shadedAlbedo * hemi * ao;',
+  '  if (sunVis <= 1e-5) {',
+  '    return ambLit;',
+  '  }',
+  '  let sh = shadowAt(camRelPos, N);',
+  '  if (sh <= 0.0) {',
+  '    return ambLit;',
   '  }',
   '  let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2) * sh;',
-  '  let baseLit = shadedAlbedo * hemi * ao + direct;',
+  '  let baseLit = ambLit + direct;',
+  '  if (isLeaf <= 0.0) {',
+  '    return baseLit;',
+  '  }',
   '  let thickness = mix(1.0, 0.35, isLeaf);',
   '  return shadeFoliage(baseLit, shadedAlbedo, N, viewDir, L, sunCol * sunVis, thickness, sh);',
 ].join('\n');
@@ -201,10 +210,10 @@ const TREE_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
 const TREE_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  windOrigin: vec4<f32>,';
 const TREE_POS_ANCHOR = '  @builtin(position) clipPos: vec4<f32>,';
 const TREE_POS_INVARIANT = '  @invariant @builtin(position) clipPos: vec4<f32>,';
-const TREE_MESH_VOUT_ANCHOR = '  @location(2) shadeData: vec3<f32>,';
+const TREE_MESH_VOUT_ANCHOR = '  @location(4) @interpolate(flat) fadeCode: f32,';
 const TREE_MESH_VOUT_HOOKED = [
-  '  @location(2) shadeData: vec3<f32>,',
   '  @location(3) camRelPos: vec3<f32>,',
+  '  @location(4) @interpolate(flat) fadeCode: f32,',
 ].join('\n');
 const TREE_MESH_WIND_ANCHOR = [
   '  let ds = inst.posScale.x + ls;',
@@ -212,8 +221,11 @@ const TREE_MESH_WIND_ANCHOR = [
   '  let h = inst.posScale.z + lh;',
 ].join('\n');
 const TREE_MESH_WIND_HOOKED = [
-  '  let windPos = vec3<f32>(treeParams.windOrigin.x + inst.posScale.x, treeParams.windOrigin.y + inst.posScale.y, inst.posScale.z);',
-  '  let sharedWind = windOffset(windPos, 1.0 - sway, phase, frame.wind);',
+  '  var sharedWind = vec3<f32>(0.0);',
+  '  if (sway > 0.0) {',
+  '    let hw = aux1.xy;',
+  '    sharedWind = vec3<f32>(hw * sway, -min(dot(hw, hw) * (sway * sway) * 0.28, 0.35 * sway));',
+  '  }',
   '  let ds = inst.posScale.x + ls + sharedWind.x;',
   '  let du = inst.posScale.y + lu + sharedWind.y;',
   '  let h = inst.posScale.z + lh + sharedWind.z;',
@@ -224,13 +236,13 @@ const TREE_MESH_OUT_HOOKED = [
   '  out.camRelPos = camRelPos;',
 ].join('\n');
 const TREE_MESH_CALL_ANCHOR =
-  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z), 1.0);';
+  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);';
 const TREE_MESH_CALL_HOOKED = [
   '  let distSq = dot(in.camRelPos, in.camRelPos);',
   '  let invDist = inverseSqrt(max(distSq, 1e-8));',
-  '  let distM = distSq * invDist;',
+  '  let distM = select(240.0, distSq * invDist, in.clipPos.w > (1.0 / 240.0));',
   '  let viewDir = -in.camRelPos * invDist;',
-  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.y, in.shadeData.z, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w), 1.0);',
+  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w), 1.0);',
 ].join('\n');
 const TREE_IMP_VOUT_ANCHOR = '  @location(3) @interpolate(flat) lightParams: vec2<f32>,';
 const TREE_IMP_VOUT_HOOKED = [
@@ -266,7 +278,7 @@ const TREE_MESH_PREPASS_WGSL = /* wgsl */ `
 struct TreeMeshPrepassVOut {
   @invariant @builtin(position) clipPos: vec4<f32>,
   @location(0) worldNormal: vec3<f32>,
-  @location(1) prevClip: vec4<f32>,
+  @location(1) prevUvNum: vec3<f32>,
   // x: signed fadeCode (flat per instance), y: isLeaf
   @location(2) prepassMeta: vec2<f32>,
 };
@@ -292,7 +304,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
     if (prevWindStr > 0.0) {
       let pAmp = prevWindStr * max(0.4, scale * (bucket.dims.x * 0.06));
       let pBend = sway * sqrt(sway);
-      let pPrimary = sin(prevWindT * 1.15 + phase) * (0.28 * pAmp * pBend);
+      let pPrimary = g.aux0.w * pBend;
       let pSecondary = cos(prevWindT * 1.87 + phase * 1.7 + g.lh * 0.22) * (0.13 * pAmp * sway * sway);
       var pFlutter = 0.0;
       if ((bucket.ids.x & 64u) == 0u && in.attrs.x > 0.0) {
@@ -302,16 +314,12 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
       prevLs += pPrimary * 0.84 - pSecondary * 0.54 + pFlutter;
       prevLu += pPrimary * 0.54 + pSecondary * 0.84 - pFlutter * 0.6;
     }
-    var dtWind = treeParams.wind.x - prevWindT;
-    if (dtWind < -512.0) { dtWind += 1024.0; } else if (dtWind > 512.0) { dtWind -= 1024.0; }
-    let prevFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - dtWind);
-    let windPos = vec3<f32>(
-      treeParams.windOrigin.x + inst.posScale.x,
-      treeParams.windOrigin.y + inst.posScale.y,
-      inst.posScale.z,
+    let phw = g.aux1.zw;
+    let prevSharedWind = vec3<f32>(
+      phw * sway,
+      -min(dot(phw, phw) * (sway * sway) * 0.28, 0.35 * sway),
     );
-    let prevSharedWind = windOffset(windPos, 1.0 - sway, phase, prevFrameWind);
-    prevCamRelPos = cylinderCamRelPos(
+    prevCamRelPos = treeCylinderCamRelPos(
       inst.posScale.x + prevLs + prevSharedWind.x,
       inst.posScale.y + prevLu + prevSharedWind.y,
       inst.posScale.z + g.lh + prevSharedWind.z,
@@ -319,10 +327,15 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
       frame.ring.x,
     );
   }
+  let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
   var out: TreeMeshPrepassVOut;
   out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
   out.worldNormal = g.worldNormal;
-  out.prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  out.prevUvNum = vec3<f32>(
+    prevClip.x * 0.5 + prevClip.w * 0.5,
+    prevClip.w * 0.5 - prevClip.y * 0.5,
+    prevClip.w,
+  );
   out.prepassMeta = vec2<f32>(g.inst.yawTintFadePhase.z, clamp(in.attrs.x, 0.0, 1.0));
   return out;
 }
@@ -332,12 +345,9 @@ fn buildTreeMeshPrepass(in: TreeMeshPrepassVOut) -> TreePrepassOut {
   let roughness = mix(0.88, 0.72, in.prepassMeta.y);
   let curUv =
     in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = in.prevClip;
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
+  if (in.prevUvNum.z > 1e-6) {
+    motionUv = curUv - (in.prevUvNum.xy / in.prevUvNum.z);
   }
   // Flag byte 3 = opaque/foliage vegetation.
   var out: TreePrepassOut;
@@ -360,17 +370,18 @@ fn fsPrepassFade(in: TreeMeshPrepassVOut) -> TreePrepassOut {
 }
 `;
 
-// Matches impostor-draw.wgsl (#409): omits `@builtin(frag_depth)` so Early-Z stays active
-// and `#impostorEqualPipeline` matches the invariant quad clip depth written here.
+// Matches impostor-draw.wgsl (#409): omits \`@builtin(frag_depth)\` so Early-Z stays active
+// and \`#impostorEqualPipeline\` matches the invariant quad clip depth written here.
 const TREE_IMP_PREPASS_WGSL = /* wgsl */ `
 struct TreeImpPrepassVOut {
   @invariant @builtin(position) clipPos: vec4<f32>,
   @location(0) quadUv: vec2<f32>,
-  @location(1) prevClip: vec4<f32>,
+  @location(1) prevUvNum: vec3<f32>,
   // x: cos(yaw), y: sin(yaw), z: sin(theta), w: cos(theta)
   @location(2) @interpolate(flat) rotTrig: vec4<f32>,
-  // x: azimuthIndex (0..7), y: elevT (0..1), z: signed fadeCode, w: distM
+  // x: azimuthIndex * invAzimuths, y: elevT (0..1), z: signed fadeCode, w: distM
   @location(3) @interpolate(flat) impMeta: vec4<f32>,
+  @location(4) @interpolate(flat) farOct: vec2<f32>,
 };
 
 struct TreeImpPrepassOut {
@@ -414,12 +425,18 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
       g.worldRight * (prevSwayOffset - g.windMeta.z) + (prevWorldSharedWind - g.worldSharedWind);
     prevCamRelPos = g.camRelPos + prevWindDelta;
   }
+  let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
   var out: TreeImpPrepassVOut;
   out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
   out.quadUv = g.quadUv;
-  out.prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  out.prevUvNum = vec3<f32>(
+    prevClip.x * 0.5 + prevClip.w * 0.5,
+    prevClip.w * 0.5 - prevClip.y * 0.5,
+    prevClip.w,
+  );
   out.rotTrig = g.rotTrig;
   out.impMeta = vec4<f32>(g.atlasMeta.x, g.atlasMeta.y, g.atlasMeta.z, g.distM);
+  out.farOct = octEncode(vec3<f32>(-g.rotTrig.z, 0.0, g.rotTrig.w));
   return out;
 }
 
@@ -431,52 +448,48 @@ fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
   let elevT = in.impMeta.y;
   var elevRow = 0.0;
   if (elevT >= 1.0) {
-    elevRow = 1.0;
+    elevRow = IMPOSTOR_INV_ELEVATIONS;
   } else if (elevT > 0.0) {
     let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
-    elevRow = select(0.0, 1.0, elevNoise < elevT);
+    elevRow = select(0.0, IMPOSTOR_INV_ELEVATIONS, elevNoise < elevT);
   }
   let inset = clamp(in.quadUv, vec2<f32>(TILE_UV_MIN), vec2<f32>(TILE_UV_MAX));
   let atlasUv = vec2<f32>(
-    (in.impMeta.x + inset.x) * IMPOSTOR_INV_AZIMUTHS,
-    (elevRow + inset.y) * IMPOSTOR_INV_ELEVATIONS,
+    fma(inset.x, IMPOSTOR_INV_AZIMUTHS, in.impMeta.x),
+    fma(inset.y, IMPOSTOR_INV_ELEVATIONS, elevRow),
   );
   let layer = i32(bucket.ids.z);
   let albedoSample = textureSampleLevel(albedoAtlas, linearSampler, atlasUv, layer, 0.0);
   if (albedoSample.a < 0.45) {
     discard;
   }
-  let sinTheta = in.rotTrig.z;
-  let cosTheta = in.rotTrig.w;
-  var worldN: vec3<f32>;
+  var encN = in.farOct;
   // Beyond 240 m (past GTAO 220 m and contact-shadow 40 m fades; foliage roughness 0.76 never
-  // triggers wet SSR), skip the normalDepthAtlas fetch and write the cylinder-aligned canopy up normal.
-  if (in.impMeta.w > 240.0) {
-    worldN = vec3<f32>(-sinTheta, 0.0, cosTheta);
-  } else {
+  // triggers wet SSR), skip the normalDepthAtlas fetch and use the precomputed flat canopy up normal.
+  if (in.impMeta.w <= 240.0) {
     let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
     let nLocal = ndSample.rgb * 2.0 - 1.0;
     let cy = in.rotTrig.x;
     let sy = in.rotTrig.y;
+    let sinTheta = in.rotTrig.z;
+    let cosTheta = in.rotTrig.w;
     let nTanX = nLocal.x * cy - nLocal.y * sy;
     let nTanY = nLocal.x * sy + nLocal.y * cy;
-    worldN = normalize(vec3<f32>(
+    let worldN = normalize(vec3<f32>(
       nTanX * cosTheta - nLocal.z * sinTheta,
       nTanY,
       nTanX * sinTheta + nLocal.z * cosTheta,
     ));
+    encN = octEncode(worldN);
   }
-  let curJitUv = in.clipPos.xy * frame.internalSize.zw;
-  let curUv = curJitUv - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = in.prevClip;
+  let curUv =
+    in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
+  if (in.prevUvNum.z > 1e-6) {
+    motionUv = curUv - (in.prevUvNum.xy / in.prevUvNum.z);
   }
   var out: TreeImpPrepassOut;
-  out.normalRoughness = vec4<f32>(octEncode(worldN), 0.76, 3.0 / 255.0);
+  out.normalRoughness = vec4<f32>(encN, 0.76, 3.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
@@ -602,7 +615,12 @@ export function buildTreeImpostorShaderWgsl(): string {
 }
 
 /** Compiled shader source exports so browser smoke tests can inspect them directly. */
-export const TREE_CULL_SHADER_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, cullWgsl);
+export const TREE_CULL_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  CYLINDER_MATH_WGSL,
+  windWgsl,
+  cullWgsl,
+);
 export const TREE_MESH_SHADER_WGSL = buildTreeMeshShaderWgsl();
 export const TREE_IMPOSTOR_SHADER_WGSL = buildTreeImpostorShaderWgsl();
 
@@ -768,6 +786,7 @@ export class TreePass implements RenderPass {
   #indirectArgsBuffer: GPUBuffer | null = null;
   #impostorIndexBuffer: GPUBuffer | null = null;
   #visibleInstancesBuffer: GPUBuffer | null = null;
+  #visibleAuxBuffer: GPUBuffer | null = null;
   #speciesPaletteBuffer: GPUBuffer | null = null;
   #treeParamsBuffer: GPUBuffer | null = null;
   #bucketUniformBuffer: GPUBuffer | null = null;
@@ -1053,6 +1072,11 @@ export class TreePass implements RenderPass {
         size: (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES,
         usage: GPUBufferUsage.STORAGE,
       });
+      this.#visibleAuxBuffer = device.createBuffer({
+        label: 'trees visible aux',
+        size: VISIBLE_AUX_BYTES,
+        usage: GPUBufferUsage.STORAGE,
+      });
       this.#treeParamsBuffer = device.createBuffer({
         label: 'trees params',
         size: TREE_PARAMS_BYTES,
@@ -1083,6 +1107,8 @@ export class TreePass implements RenderPass {
           { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
           { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
           { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         ],
       });
       this.#bucketBgl = device.createBindGroupLayout({
@@ -1117,6 +1143,7 @@ export class TreePass implements RenderPass {
           { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
           { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
           { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
       this.#impostorBgl = device.createBindGroupLayout({
@@ -1141,6 +1168,7 @@ export class TreePass implements RenderPass {
             texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
           { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 7, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
 
@@ -2029,6 +2057,8 @@ export class TreePass implements RenderPass {
     this.#impostorIndexBuffer = null;
     this.#visibleInstancesBuffer?.destroy();
     this.#visibleInstancesBuffer = null;
+    this.#visibleAuxBuffer?.destroy();
+    this.#visibleAuxBuffer = null;
     this.#speciesPaletteBuffer?.destroy();
     this.#speciesPaletteBuffer = null;
     this.#treeParamsBuffer?.destroy();
@@ -2176,7 +2206,7 @@ export class TreePass implements RenderPass {
       vf[vo + 8] = s.heightM;
       vf[vo + 9] = s.radiusM;
       vf[vo + 10] = halfExtent;
-      vf[vo + 11] = 0;
+      vf[vo + 11] = halfExtent;
       this.#variantHeightsM[v] = s.heightM;
 
       for (let group = 0; group < BUCKET_GROUPS; group++) {
@@ -2338,7 +2368,9 @@ export class TreePass implements RenderPass {
       this.#packedPoolBuffer &&
       this.#countersBuffer &&
       this.#indirectArgsBuffer &&
-      this.#visibleInstancesBuffer
+      this.#visibleInstancesBuffer &&
+      this.#treeParamsBuffer &&
+      this.#visibleAuxBuffer
     ) {
       this.#cullBindGroup = device.createBindGroup({
         label: 'trees cull',
@@ -2353,6 +2385,8 @@ export class TreePass implements RenderPass {
           { binding: 6, resource: { buffer: this.#countersBuffer } },
           { binding: 7, resource: { buffer: this.#indirectArgsBuffer } },
           { binding: 8, resource: { buffer: this.#visibleInstancesBuffer } },
+          { binding: 9, resource: { buffer: this.#treeParamsBuffer } },
+          { binding: 10, resource: { buffer: this.#visibleAuxBuffer } },
         ],
       });
     }
@@ -2363,7 +2397,8 @@ export class TreePass implements RenderPass {
       this.#treeParamsBuffer &&
       this.#speciesPaletteBuffer &&
       this.#countersBuffer &&
-      this.#visibleInstancesBuffer
+      this.#visibleInstancesBuffer &&
+      this.#visibleAuxBuffer
     ) {
       this.#meshBindGroup = device.createBindGroup({
         label: 'trees mesh',
@@ -2374,6 +2409,7 @@ export class TreePass implements RenderPass {
           { binding: 2, resource: { buffer: this.#speciesPaletteBuffer } },
           { binding: 3, resource: { buffer: this.#countersBuffer } },
           { binding: 4, resource: { buffer: this.#visibleInstancesBuffer } },
+          { binding: 5, resource: { buffer: this.#visibleAuxBuffer } },
         ],
       });
     }
@@ -2384,7 +2420,8 @@ export class TreePass implements RenderPass {
       this.#treeParamsBuffer &&
       this.#countersBuffer &&
       this.#visibleInstancesBuffer &&
-      this.#sampler
+      this.#sampler &&
+      this.#visibleAuxBuffer
     ) {
       this.#impostorBindGroup = device.createBindGroup({
         label: 'trees impostor',
@@ -2397,6 +2434,7 @@ export class TreePass implements RenderPass {
           { binding: 4, resource: impostors.albedoView },
           { binding: 5, resource: impostors.normalDepthView },
           { binding: 6, resource: this.#sampler },
+          { binding: 7, resource: { buffer: this.#visibleAuxBuffer } },
         ],
       });
     }
@@ -2410,7 +2448,8 @@ export class TreePass implements RenderPass {
     const poolBytes = this.#poolCapacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES;
     const meshBytes = this.#meshes?.byteLength ?? 0;
     const impBytes = this.#impostors?.byteLength ?? 0;
-    const scratchBytes = (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES;
+    const scratchBytes =
+      (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES + VISIBLE_AUX_BYTES;
     obs.gauge(memMetric('trees'), poolBytes + meshBytes + impBytes + scratchBytes);
   }
 }

@@ -23,13 +23,35 @@ fn shadeTreeVertexAlbedo(
   let rNorm = clamp(sqrt(rSq) / safeR, 0.0, 1.0);
   let upN = clamp(modelNormalY, -1.0, 1.0);
 
-  // Subtle deterministic per-lobe leafA/leafB variation (+/- 0.16) around the tree's instance tint.
+  if (isLeaf >= 1.0) {
+    // Subtle deterministic per-lobe leafA/leafB variation (+/- 0.16) around the tree's instance tint.
+    let lobeWave = sin(modelPos.x * 1.35 + modelPos.y * 0.95 - modelPos.z * 1.15) *
+      cos(modelPos.z * 1.25 - modelPos.x * 0.85 + modelPos.y * 0.65);
+    let leafCol = mix(leafA, leafB, clamp(instTint + lobeWave * 0.16, 0.0, 1.0));
+    // Canopy internal self-AO & sunlit outer crown-tip gradient (~0.64x interior -> ~1.12x tips).
+    let crownExposure = clamp(
+      0.36 * hNorm + 0.34 * rNorm + 0.30 * (0.5 + 0.5 * upN),
+      0.0,
+      1.0,
+    );
+    return clamp(leafCol * mix(0.64, 1.12, crownExposure), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  if (isLeaf <= 0.0) {
+    // Trunk & limb depth: root-collar occlusion (< 0.14 hNorm -> ~0.72x), soft under-canopy shade
+    // (0.45..0.85 hNorm), and azimuth-modulated vertical bark furrow contrast (0.88..1.08x).
+    let rootCollar = mix(0.72, 1.0, smoothstep(0.0, 0.14, hNorm));
+    let underCanopy = 1.0 - 0.18 * smoothstep(0.45, 0.85, hNorm) * (1.0 - 0.5 * rNorm);
+    let hasAngle = rSq > 1e-8;
+    let angle = select(0.0, atan2(modelPos.z, select(1.0, modelPos.x, hasAngle)), hasAngle);
+    let furrow = sin(angle * 7.0 + modelPos.y * 0.45) * 0.65 +
+      cos(angle * 13.0 - modelPos.y * 0.9) * 0.35;
+    let barkShade = rootCollar * underCanopy * (0.98 + 0.10 * furrow);
+    return clamp(bark * barkShade, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+
   let lobeWave = sin(modelPos.x * 1.35 + modelPos.y * 0.95 - modelPos.z * 1.15) *
     cos(modelPos.z * 1.25 - modelPos.x * 0.85 + modelPos.y * 0.65);
-  let leafMix = clamp(instTint + lobeWave * 0.16, 0.0, 1.0);
-  let leafCol = mix(leafA, leafB, leafMix);
-
-  // Canopy internal self-AO & sunlit outer crown-tip gradient (~0.64x interior -> ~1.12x tips).
+  let leafCol = mix(leafA, leafB, clamp(instTint + lobeWave * 0.16, 0.0, 1.0));
   let crownExposure = clamp(
     0.36 * hNorm + 0.34 * rNorm + 0.30 * (0.5 + 0.5 * upN),
     0.0,
@@ -37,16 +59,13 @@ fn shadeTreeVertexAlbedo(
   );
   let leafShade = mix(0.64, 1.12, crownExposure);
 
-  // Trunk & limb depth: root-collar occlusion (< 0.14 hNorm -> ~0.72x), soft under-canopy shade
-  // (0.45..0.85 hNorm), and azimuth-modulated vertical bark furrow contrast (0.88..1.08x).
   let rootCollar = mix(0.72, 1.0, smoothstep(0.0, 0.14, hNorm));
   let underCanopy = 1.0 - 0.18 * smoothstep(0.45, 0.85, hNorm) * (1.0 - 0.5 * rNorm);
   let hasAngle = rSq > 1e-8;
   let angle = select(0.0, atan2(modelPos.z, select(1.0, modelPos.x, hasAngle)), hasAngle);
   let furrow = sin(angle * 7.0 + modelPos.y * 0.45) * 0.65 +
     cos(angle * 13.0 - modelPos.y * 0.9) * 0.35;
-  let barkFurrow = 0.98 + 0.10 * furrow;
-  let barkShade = rootCollar * underCanopy * barkFurrow;
+  let barkShade = rootCollar * underCanopy * (0.98 + 0.10 * furrow);
 
   let baseCol = mix(bark, leafCol, isLeaf);
   let shadeFactor = mix(barkShade, leafShade, isLeaf);
@@ -55,6 +74,33 @@ fn shadeTreeVertexAlbedo(
 `;
 
 export const TREE_LIGHTING_WGSL = /* wgsl */ `${TREE_SURFACE_VARIATION_WGSL}
+// Extended-range 4th-order Taylor sinc (< 5.2e-11 error for |x| < 0.08) avoids hardware sin()
+// across orbital and great rings while matching CYLINDER_MATH_WGSL bit-identically.
+fn treeSincSafe(x: f32) -> f32 {
+  let ax = abs(x);
+  if (ax < 0.08) {
+    let x2 = x * x;
+    return 1.0 - x2 * (1.0 / 6.0 - x2 / 120.0);
+  }
+  return sin(x) / x;
+}
+
+fn treeCylinderCamRelPos(ds: f32, du: f32, h: f32, camH: f32, radiusM: f32) -> vec3<f32> {
+  let R = max(1000.0, radiusM);
+  let theta = ds / R;
+  let halfTheta = 0.5 * theta;
+  let s1 = treeSincSafe(theta);
+  let s2 = treeSincSafe(halfTheta);
+  let sinTheta = theta * s1;
+  let sinHalf = halfTheta * s2;
+  let twoSinHalfSq = 2.0 * sinHalf * sinHalf;
+  return vec3<f32>(
+    ds * s1 - h * sinTheta,
+    du,
+    (h - camH) + ds * (s2 * sinHalf) - h * twoSinHalfSq,
+  );
+}
+
 // Interleaved Gradient Noise (Jimenez 2014) in [0, 1).
 fn treeDitherNoise(fragXY: vec2<f32>) -> f32 {
   let magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);
@@ -103,8 +149,7 @@ fn shadeTreeLit(
   let groundFill = vec3<f32>(0.04, 0.035, 0.03) * (0.15 + 0.85 * sunVis);
   let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
 
-  let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2);
-  return shadedAlbedo * hemi + direct;
+  return shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2)));
 }
 
 fn shadeTreeSurface(

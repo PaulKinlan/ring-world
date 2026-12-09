@@ -431,7 +431,7 @@ describe('TreePass (WebGPU)', () => {
     const tier = await getWebGpuTier();
     if (!tier.available) return t.skip();
     const tierSize = rendererSizeForTier(tier.software);
-    expect(TREE_MESH_SHADER_WGSL).toContain('treeParams.windOrigin.x + inst.posScale.x');
+    expect(TREE_CULL_SHADER_WGSL).toContain('treeParams.windOrigin.x + ev.ds');
     expect(TREE_IMPOSTOR_SHADER_WGSL).toContain('treeParams.windOrigin.x + ds');
 
     const ring: RingSpec = { ...debugRing(), ringClass: 'orbital', widthM: 100_000 };
@@ -811,6 +811,8 @@ describe('TreePass (WebGPU)', () => {
         { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       ],
     });
     const layout = gpu.device.createPipelineLayout({ bindGroupLayouts: [bgl] });
@@ -955,6 +957,14 @@ describe('TreePass (WebGPU)', () => {
       size: 128 * 32,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
+    const treeParamsBuf = gpu.device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const visibleAuxBuf = gpu.device.createBuffer({
+      size: (65536 + 128) * 16,
+      usage: GPUBufferUsage.STORAGE,
+    });
     const countersRead = gpu.device.createBuffer({
       size: countersInit.byteLength,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
@@ -973,6 +983,8 @@ describe('TreePass (WebGPU)', () => {
       countersBuf.destroy();
       indirectBuf.destroy();
       visibleBuf.destroy();
+      treeParamsBuf.destroy();
+      visibleAuxBuf.destroy();
       countersRead.destroy();
       visibleRead.destroy();
     });
@@ -989,6 +1001,8 @@ describe('TreePass (WebGPU)', () => {
         { binding: 6, resource: { buffer: countersBuf } },
         { binding: 7, resource: { buffer: indirectBuf } },
         { binding: 8, resource: { buffer: visibleBuf } },
+        { binding: 9, resource: { buffer: treeParamsBuf } },
+        { binding: 10, resource: { buffer: visibleAuxBuf } },
       ],
     });
 
