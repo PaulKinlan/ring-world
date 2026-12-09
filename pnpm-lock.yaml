@@ -56,6 +56,15 @@ importers:
       '@arcward/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@arcward/ringspec':
+        specifier: workspace:*
+        version: link:../../packages/ringspec
+      '@arcward/sim':
+        specifier: workspace:*
+        version: link:../../packages/sim
+      '@arcward/worldgen':
+        specifier: workspace:*
+        version: link:../../packages/worldgen
     devDependencies:
       '@arcward/perfkit':
         specifier: workspace:*
