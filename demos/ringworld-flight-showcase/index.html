@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arcward · Ringworld &amp; No Man’s Sky Flight Showcase Launcher</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    background: #080d16;
+    color: #f1f5f9;
+  }
+  .showcase-shell {
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 3rem;
+    display: grid;
+    gap: 1rem;
+  }
+  .showcase-panel {
+    border: 1px solid #2d3e58;
+    border-radius: 12px;
+    background: #0f172a;
+    padding: 1rem 1.2rem;
+    display: grid;
+    gap: 0.75rem;
+  }
+  .showcase-title {
+    margin: 0;
+    font-size: 1.4rem;
+    color: #7dd3fc;
+  }
+  .showcase-sub {
+    margin: 0;
+    color: #cbd5e1;
+    font-size: 0.94rem;
+  }
+  .showcase-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .showcase-label {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #cbd5e1;
+    margin-right: 0.25rem;
+  }
+  .showcase-btn,
+  .showcase-chip {
+    appearance: none;
+    border: 1px solid #475569;
+    border-radius: 8px;
+    background: #1e293b;
+    color: #f8fafc;
+    font: inherit;
+    font-size: 0.85rem;
+    font-weight: 600;
+    padding: 0.42rem 0.78rem;
+    cursor: pointer;
+  }
+  .showcase-btn:hover,
+  .showcase-chip:hover {
+    background: #334155;
+    border-color: #7dd3fc;
+  }
+  .showcase-btn[aria-pressed='true'],
+  .showcase-chip[aria-pressed='true'] {
+    background: #0369a1;
+    color: #f8fafc;
+    border-color: #7dd3fc;
+  }
+  .showcase-btn:focus-visible,
+  .showcase-chip:focus-visible,
+  .showcase-launch:focus-visible {
+    outline: 2px solid #7dd3fc;
+    outline-offset: 2px;
+  }
+  .showcase-status {
+    margin: 0;
+    font-size: 0.85rem;
+    color: #e2e8f0;
+  }
+  .showcase-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+    gap: 0.9rem;
+  }
+  .showcase-card {
+    border: 1px solid #2d3e58;
+    border-radius: 12px;
+    background: #0f172a;
+    padding: 1rem 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+  .showcase-card-top {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+  }
+  .showcase-category {
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #bae6fd;
+    margin-right: auto;
+  }
+  .showcase-badge {
+    font-size: 0.74rem;
+    padding: 0.14rem 0.48rem;
+    border-radius: 999px;
+    border: 1px solid #334155;
+    background: #172338;
+    color: #e2e8f0;
+  }
+  .showcase-card-title {
+    margin: 0.15rem 0 0;
+    font-size: 1.08rem;
+    color: #f8fafc;
+  }
+  .showcase-card-summary {
+    margin: 0;
+    font-size: 0.88rem;
+    color: #cbd5e1;
+  }
+  .showcase-hotkeys {
+    margin: 0;
+    font-size: 0.79rem;
+    color: #93c5fd;
+  }
+  .showcase-url {
+    display: block;
+    margin-top: auto;
+    padding: 0.48rem 0.62rem;
+    border-radius: 7px;
+    border: 1px solid #334155;
+    background: #070b12;
+    color: #bae6fd;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+    word-break: break-all;
+  }
+  .showcase-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-top: 0.25rem;
+  }
+  .showcase-launch {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    border-radius: 8px;
+    border: 1px solid #7dd3fc;
+    background: #0369a1;
+    color: #f8fafc;
+    font-size: 0.85rem;
+    font-weight: 700;
+    padding: 0.42rem 0.88rem;
+  }
+  .showcase-launch:hover {
+    background: #075985;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .showcase-btn,
+    .showcase-chip,
+    .showcase-launch {
+      transition: none;
+      animation: none;
+    }
+  }
+  @media (forced-colors: active) {
+    .showcase-shell,
+    .showcase-panel,
+    .showcase-card,
+    .showcase-badge,
+    .showcase-url {
+      forced-color-adjust: auto;
+      background: Canvas;
+      color: CanvasText;
+      border-color: CanvasText;
+    }
+    .showcase-btn,
+    .showcase-chip {
+      background: ButtonFace;
+      color: ButtonText;
+      border-color: ButtonText;
+    }
+    .showcase-btn[aria-pressed='true'],
+    .showcase-chip[aria-pressed='true'] {
+      background: Highlight;
+      color: HighlightText;
+      border-color: Highlight;
+    }
+    .showcase-launch {
+      background: ButtonFace;
+      color: LinkText;
+      border-color: LinkText;
+    }
+    .showcase-btn:focus-visible,
+    .showcase-chip:focus-visible,
+    .showcase-launch:focus-visible {
+      outline: 2px solid Highlight;
+    }
+  }
+</style>
+</head>
+<body>
+<main id="app" class="showcase-shell"></main>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>
