@@ -166,4 +166,21 @@ describe('fly camera', () => {
     expect(Number.isFinite(w.view.pos.h)).toBe(true);
     expect(w.view.pos.h).toBe(1e308);
   });
+
+  it('guards non-finite view.pos components without partial mutation and wraps extreme ts0', () => {
+    const w = flyWorld(10, 5);
+    const c = { x: 0, y: 0 };
+    w.view.pos.ts0 = Number.NaN;
+    stepWorld(w, [fly], input({ moveY: 1, moveX: 1, buttons: INPUT_BUTTONS.jump }), c);
+    expect(Number.isNaN(w.view.pos.ts0)).toBe(true);
+    expect(w.view.pos.s).toBe(5);
+    expect(w.view.pos.u).toBe(0);
+    expect(w.view.pos.h).toBe(10);
+
+    const wExtreme = flyWorld(1e305, 10);
+    stepWorld(wExtreme, [fly], input({ moveY: 1 }), c);
+    expect(Number.isFinite(wExtreme.view.pos.ts0)).toBe(true);
+    expect(wExtreme.view.pos.s).toBeGreaterThanOrEqual(0);
+    expect(wExtreme.view.pos.s).toBeLessThan(64);
+  });
 });

@@ -152,9 +152,11 @@ function applyDigOpInternal(
   if (
     !op ||
     typeof op !== 'object' ||
+    Array.isArray(op) ||
     !isValidBrushKind(op.kind) ||
     !op.centre ||
-    typeof op.centre !== 'object'
+    typeof op.centre !== 'object' ||
+    Array.isArray(op.centre)
   ) {
     return { ...empty, reason: 'invalid-op' };
   }
@@ -173,11 +175,23 @@ function applyDigOpInternal(
     return { ...empty, reason: 'invalid-op' };
   }
 
+  const viewPos = world.view?.pos;
+  if (
+    !viewPos ||
+    typeof viewPos !== 'object' ||
+    !Number.isFinite(viewPos.ts0) ||
+    !Number.isFinite(viewPos.s) ||
+    !Number.isFinite(viewPos.u) ||
+    !Number.isFinite(viewPos.h)
+  ) {
+    return { ...empty, reason: 'out-of-reach' };
+  }
+
   const baseMaxReachM = resolveMaxReachM(opts.maxReachM);
   const maxReachM = baseMaxReachM + anchorReachMarginM;
-  const ds = deltaPosS(world.view.pos, centre, ctx.spec.circumferenceM);
-  const du = centre.u - world.view.pos.u;
-  const dh = centre.h - world.view.pos.h;
+  const ds = deltaPosS(viewPos, centre, ctx.spec.circumferenceM);
+  const du = centre.u - viewPos.u;
+  const dh = centre.h - viewPos.h;
   const distM = Math.hypot(ds, du, dh);
   if (!Number.isFinite(distM) || distM > maxReachM + 1e-6) {
     return { ...empty, reason: 'out-of-reach' };
@@ -188,6 +202,7 @@ function applyDigOpInternal(
     MIN_DIG_STRENGTH,
     Math.min(MAX_DIG_STRENGTH, op.strength ?? rt.tool.strength),
   );
+  const clonedCentre = { ts0: centre.ts0, s: centre.s, u: centre.u, h: centre.h };
 
   let safeOp: VolumeBrushOp;
   if (op.kind === 'fill') {
@@ -196,7 +211,7 @@ function applyDigOpInternal(
     }
     safeOp = {
       kind: 'fill',
-      centre,
+      centre: clonedCentre,
       radiusM: clampedRadius,
       strength: clampedStrength,
       material: sanitizeFillMaterial(ctx, op.material),
@@ -204,7 +219,7 @@ function applyDigOpInternal(
   } else if (op.kind === 'flatten') {
     safeOp = {
       kind: 'flatten',
-      centre,
+      centre: clonedCentre,
       radiusM: clampedRadius,
       strength: clampedStrength,
       targetHM: op.targetHM,
@@ -212,7 +227,7 @@ function applyDigOpInternal(
   } else {
     safeOp = {
       kind: op.kind,
-      centre,
+      centre: clonedCentre,
       radiusM: clampedRadius,
       strength: clampedStrength,
     };

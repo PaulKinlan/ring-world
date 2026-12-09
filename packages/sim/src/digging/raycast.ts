@@ -72,14 +72,18 @@ export function digRaycastView(
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
   maxReachM = MAX_DIG_REACH_M,
 ): DigRayHit {
-  const C = ctx.spec.circumferenceM;
-  const halfW = ctx.spec.widthM * 0.5;
+  const C = ctx?.spec?.circumferenceM ?? Number.NaN;
+  const W = ctx?.spec?.widthM ?? Number.NaN;
+  const halfW = W * 0.5;
   const validRing = Number.isFinite(C) && C > 0 && Number.isFinite(halfW) && halfW > 0;
+  const pos = view?.pos;
   const validPos =
-    Number.isFinite(view.pos.ts0) &&
-    Number.isFinite(view.pos.s) &&
-    Number.isFinite(view.pos.u) &&
-    Number.isFinite(view.pos.h);
+    !!pos &&
+    typeof pos === 'object' &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h);
   if (
     !validRing ||
     !validPos ||
@@ -92,10 +96,10 @@ export function digRaycastView(
       validRing && validPos
         ? normalisePos(
             {
-              ts0: view.pos.ts0,
-              s: view.pos.s,
-              u: Math.min(halfW, Math.max(-halfW, view.pos.u)),
-              h: view.pos.h,
+              ts0: pos.ts0,
+              s: pos.s,
+              u: Math.min(halfW, Math.max(-halfW, pos.u)),
+              h: pos.h,
             },
             C,
           )
@@ -137,7 +141,15 @@ export function digRaycastView(
       ? raycastVolume(ctx, store, startPos, dir, segLen)
       : raycastGround(ctx, startPos, dir, segLen);
 
-  if (!rawHit.hit || Math.abs(rawHit.pos.u) > halfW + 1e-6) {
+  if (
+    !rawHit.hit ||
+    !rawHit.pos ||
+    !Number.isFinite(rawHit.pos.ts0) ||
+    !Number.isFinite(rawHit.pos.s) ||
+    !Number.isFinite(rawHit.pos.u) ||
+    !Number.isFinite(rawHit.pos.h) ||
+    Math.abs(rawHit.pos.u) > halfW + 1e-6
+  ) {
     return miss(reachM);
   }
 

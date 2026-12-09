@@ -24,10 +24,12 @@ import {
   DigEditLog,
   exportDigSnapshot,
   replayEdits,
+  stageDigSnapshot,
 } from './edit-log.ts';
 import { digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
 import {
   DIGGING_FLAG,
+  type DigBrushPatch,
   diggingEnabled,
   drainDirtyChunks,
   getActiveDigVolume,
@@ -956,5 +958,70 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
         1,
       ),
     ).toThrow(RangeError);
+  });
+
+  it('isolates returned DigEditLog entries, guards oversized/array snapshots & replay inputs, and tolerates null patches', () => {
+    const ring = smallRing();
+    const { ctx, pos } = drySpot(ring);
+    const log = new DigEditLog(4);
+    const store = createVolumeStore(ctx);
+
+    const applied = log.applyEdit(
+      ctx,
+      store,
+      { kind: 'dig', centre: pos, radiusM: 2, strength: 1 },
+      5,
+    );
+    expect(applied.entry).not.toBeNull();
+    if (applied.entry) {
+      applied.entry.op.centre.s = 9999;
+      (applied.entry.touched as { cs: number; cu: number; ch: number }[]).push({
+        cs: 99,
+        cu: 99,
+        ch: 99,
+      });
+    }
+    const entriesView = log.entries;
+    expect(entriesView).toHaveLength(1);
+    expect(entriesView[0]?.op.centre.s).toBe(pos.s);
+    if (entriesView[0]) {
+      entriesView[0].op.centre.u = 9999;
+    }
+    expect(log.entries[0]?.op.centre.u).toBe(pos.u);
+
+    const replayed = replayEdits(ctx, log.entries);
+    expect(replayed.editedChunkCount).toBe(store.editedChunkCount);
+    const undone = log.undoLastEdit(store);
+    expect(undone?.entry.op.centre.u).toBe(pos.u);
+
+    expect(() => stageDigSnapshot(ctx, [])).toThrow(RangeError);
+    expect(() => stageDigSnapshot(ctx, { version: 1, chunks: new Array(70_000) })).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      replayEdits(ctx, [{ op: null } as unknown as DigEditLog['entries'][number]]),
+    ).toThrow(RangeError);
+
+    const world = makeDigWorld(ring, true);
+    expect(() => setDigBrush(world, null as unknown as DigBrushPatch)).not.toThrow();
+    expect(
+      recordDirtyChunks(getDiggingState(world), ctx, [
+        null as unknown as { cs: number; cu: number; ch: number },
+      ]),
+    ).toEqual([]);
+    const arrOpOutcome = applyDigOp(
+      world,
+      [] as unknown as { kind: 'dig'; centre: RingPos; radiusM: number },
+    );
+    expect(arrOpOutcome.applied).toBe(false);
+    expect(arrOpOutcome.reason).toBe('invalid-op');
+    world.view.pos.ts0 = Number.NaN;
+    const nanViewOutcome = applyDigOp(
+      world,
+      { kind: 'dig', centre: pos, radiusM: 2, strength: 1 },
+      { ignoreCadence: true },
+    );
+    expect(nanViewOutcome.applied).toBe(false);
+    expect(nanViewOutcome.reason).toBe('out-of-reach');
   });
 });

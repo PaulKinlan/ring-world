@@ -25,6 +25,10 @@ export const MAX_WAYPOINTS = 16;
 export const ATLAS_SYNC_INTERVAL_TICKS = TICK_HZ;
 /** Maximum vertical separation between player feet and feature elevation to count as arriving (m). */
 export const MAX_ARRIVAL_ALTITUDE_M = 25;
+/** Defensive bounds on deserialised atlas snapshots to prevent OOM on corrupt/hostile payloads. */
+const MAX_SNAPSHOT_ENTRIES = 65_536;
+const MAX_SNAPSHOT_WAYPOINTS = 1024;
+const MAX_SNAPSHOT_VISITED_SECTORS = 65_536;
 
 export interface WaypointIdCounter {
   next: number;
@@ -66,6 +70,8 @@ function cloneWaypoint(wp: Waypoint): Waypoint {
 function isValidRef(ref: FeatureRef | undefined): ref is FeatureRef {
   return (
     !!ref &&
+    typeof ref === 'object' &&
+    !Array.isArray(ref) &&
     Number.isSafeInteger(ref.i) &&
     Number.isSafeInteger(ref.j) &&
     Number.isSafeInteger(ref.id)
@@ -75,6 +81,8 @@ function isValidRef(ref: FeatureRef | undefined): ref is FeatureRef {
 export function isValidPos(pos: RingPos | undefined): pos is RingPos {
   return (
     !!pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -83,7 +91,7 @@ export function isValidPos(pos: RingPos | undefined): pos is RingPos {
 }
 
 export function isFeatureKind(kind: string): kind is FeatureKind {
-  return Object.hasOwn(FEATURE_KIND_IDS, kind);
+  return typeof kind === 'string' && Object.hasOwn(FEATURE_KIND_IDS, kind);
 }
 
 function sanitizeNameSeed(seed: unknown): number {
@@ -100,6 +108,16 @@ export function withinArrivalHeight(
   footH: number,
   feature: Pick<Feature, 'pos' | 'sizeM'>,
 ): boolean {
+  if (
+    !Number.isFinite(footH) ||
+    !feature ||
+    typeof feature !== 'object' ||
+    !isValidPos(feature.pos) ||
+    !Number.isFinite(feature.sizeM) ||
+    feature.sizeM < 0
+  ) {
+    return false;
+  }
   const maxVertM = Math.min(MAX_ARRIVAL_ALTITUDE_M, Math.max(8, feature.sizeM));
   return Math.abs(footH - feature.pos.h) <= maxVertM;
 }
@@ -159,6 +177,16 @@ export class RingAtlas {
     how: 'arrived' | 'surveyed',
     atMs: number,
   ): DiscoveryOutcome {
+    if (
+      !isValidRef(ref) ||
+      !feature ||
+      typeof feature !== 'object' ||
+      !isValidPos(feature.pos) ||
+      !isFeatureKind(feature.kind) ||
+      (how !== 'arrived' && how !== 'surveyed')
+    ) {
+      throw new RangeError('invalid atlas discovery');
+    }
     const key = featureRefKey(ref);
     const safeAtMs = Number.isFinite(atMs) ? atMs : 0;
     const existing = this.#entries.get(key);
@@ -214,7 +242,7 @@ export class RingAtlas {
       this.#forceSync = true;
       return true;
     }
-    if (!snapshot || typeof snapshot !== 'object') {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
       return false;
     }
     if (snapshot.ringKey !== this.ringKey) {
@@ -225,11 +253,32 @@ export class RingAtlas {
       });
       return false;
     }
-    this.#entries.clear();
     const rawEntries = Array.isArray(snapshot.entries) ? snapshot.entries : [];
+    const rawWaypoints = Array.isArray(snapshot.waypoints) ? snapshot.waypoints : [];
+    if (
+      rawEntries.length > MAX_SNAPSHOT_ENTRIES ||
+      rawWaypoints.length > MAX_SNAPSHOT_WAYPOINTS ||
+      (Array.isArray(snapshot.visitedSectors) &&
+        snapshot.visitedSectors.length > MAX_SNAPSHOT_VISITED_SECTORS)
+    ) {
+      obs.event('atlas.loadIgnored', {
+        reason: 'oversizedSnapshot',
+        ringKey: this.ringKey,
+      });
+      return false;
+    }
+
+    this.#entries.clear();
     for (let i = 0; i < rawEntries.length; i++) {
       const raw = rawEntries[i];
-      if (!raw || !isValidRef(raw.ref) || !isValidPos(raw.pos) || !isFeatureKind(raw.kind)) {
+      if (
+        !raw ||
+        typeof raw !== 'object' ||
+        Array.isArray(raw) ||
+        !isValidRef(raw.ref) ||
+        !isValidPos(raw.pos) ||
+        !isFeatureKind(raw.kind)
+      ) {
         continue;
       }
       const how = raw.how === 'arrived' ? 'arrived' : raw.how === 'surveyed' ? 'surveyed' : null;
@@ -249,12 +298,13 @@ export class RingAtlas {
     }
 
     this.#waypoints.length = 0;
-    const rawWaypoints = Array.isArray(snapshot.waypoints) ? snapshot.waypoints : [];
     const dedupedWaypoints = new Map<number, Waypoint>();
     for (let i = 0; i < rawWaypoints.length; i++) {
       const wp = rawWaypoints[i];
       if (
         !wp ||
+        typeof wp !== 'object' ||
+        Array.isArray(wp) ||
         !Number.isSafeInteger(wp.id) ||
         wp.id < 1 ||
         wp.id >= Number.MAX_SAFE_INTEGER ||
@@ -263,7 +313,7 @@ export class RingAtlas {
         continue;
       }
       if (wp.id >= this.#waypointIds.next) {
-        this.#waypointIds.next = wp.id + 1;
+        this.#waypointIds.next = Math.min(Number.MAX_SAFE_INTEGER, wp.id + 1);
       }
       dedupedWaypoints.delete(wp.id);
       const label = sanitizeLabel(wp.label);
@@ -366,6 +416,12 @@ export class RingAtlas {
 
   /** Returns a snapshot when forced (`loadAtlas`) or dirty past the 1-second tick throttle. */
   takePendingSnapshot(tick: number): AtlasSnapshot | null {
+    if (!Number.isFinite(tick)) {
+      if (!this.#forceSync) return null;
+      this.#forceSync = false;
+      this.#dirty = false;
+      return this.snapshot();
+    }
     if (
       !this.#forceSync &&
       (!this.#dirty || tick - this.#lastSyncTick < ATLAS_SYNC_INTERVAL_TICKS)

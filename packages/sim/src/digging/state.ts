@@ -165,6 +165,9 @@ const VALID_KINDS = new Set<DigBrushKind>(['dig', 'fill', 'flatten', 'smooth']);
 /** Updates the active brush tool with safe clamping and foundation-fill blocking. */
 export function setDigBrush(world: World, patch: DigBrushPatch): DigBrushTool {
   const rt = getDiggingState(world);
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ...rt.tool };
+  }
   if (patch.kind !== undefined && VALID_KINDS.has(patch.kind)) {
     rt.tool.kind = patch.kind;
   }
@@ -252,7 +255,7 @@ export function recordDirtyChunks(
   includeGhostNeighbours = true,
 ): VolumeChunkKey[] {
   const nCs = ctx.tilesAround0 * CHUNKS_PER_TILE0;
-  if (!Number.isFinite(nCs) || nCs <= 0) return [];
+  if (!Number.isFinite(nCs) || nCs <= 0 || !Array.isArray(touched)) return [];
   const added: VolumeChunkKey[] = [];
   const push = (cs: number, cu: number, ch: number): void => {
     const key: VolumeChunkKey = { cs: floorMod(cs, nCs), cu, ch };
@@ -264,6 +267,15 @@ export function recordDirtyChunks(
   };
   for (let i = 0; i < touched.length; i++) {
     const k = touched[i] as VolumeChunkKey;
+    if (
+      !k ||
+      typeof k !== 'object' ||
+      !Number.isSafeInteger(k.cs) ||
+      !Number.isSafeInteger(k.cu) ||
+      !Number.isSafeInteger(k.ch)
+    ) {
+      continue;
+    }
     push(k.cs, k.cu, k.ch);
     if (includeGhostNeighbours) {
       push(k.cs - 1, k.cu, k.ch);

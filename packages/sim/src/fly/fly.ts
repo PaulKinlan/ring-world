@@ -14,21 +14,24 @@ export const NOTCHES_PER_DECADE = 4;
 export const RUN_FACTOR = 10;
 
 export function flySpeed(fly: FlyState): number {
-  const log10 = Number.isFinite(fly.speedLog10)
-    ? Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, fly.speedLog10))
+  const raw = fly && typeof fly === 'object' ? fly.speedLog10 : Number.NaN;
+  const log10 = Number.isFinite(raw)
+    ? Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, raw))
     : MIN_SPEED_LOG10;
   return 10 ** log10;
 }
 
 /** Sets fly speed on the log10 m/s scale directly, clamped to [MIN_SPEED_LOG10, MAX_SPEED_LOG10]. */
 export function setFlySpeed(fly: FlyState, speedLog10: number): void {
-  if (!Number.isFinite(speedLog10)) return;
+  if (!fly || typeof fly !== 'object' || !Number.isFinite(speedLog10)) return;
   fly.speedLog10 = Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, speedLog10));
 }
 
 /** Positive wheel (rolled away from the player) flies faster. */
 export function applyWheel(fly: FlyState, wheelDeltaPx: number): void {
-  if (!Number.isFinite(wheelDeltaPx) || wheelDeltaPx === 0) return;
+  if (!fly || typeof fly !== 'object' || !Number.isFinite(wheelDeltaPx) || wheelDeltaPx === 0) {
+    return;
+  }
   const base = Number.isFinite(fly.speedLog10)
     ? Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, fly.speedLog10))
     : MIN_SPEED_LOG10;
@@ -53,12 +56,23 @@ export function flyStep(
   dtS: number,
 ): void {
   if (
+    !view ||
+    typeof view !== 'object' ||
+    !view.pos ||
+    typeof view.pos !== 'object' ||
+    !fly ||
+    typeof fly !== 'object' ||
+    !input?.cur ||
     !Number.isFinite(dtS) ||
     !(dtS > 0) ||
     !Number.isFinite(circumferenceM) ||
     !(circumferenceM > 0) ||
     !Number.isFinite(view.yaw) ||
-    !Number.isFinite(view.pitch)
+    !Number.isFinite(view.pitch) ||
+    !Number.isFinite(view.pos.ts0) ||
+    !Number.isFinite(view.pos.s) ||
+    !Number.isFinite(view.pos.u) ||
+    !Number.isFinite(view.pos.h)
   ) {
     return;
   }

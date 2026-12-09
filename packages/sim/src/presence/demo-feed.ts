@@ -42,8 +42,12 @@ export interface DemoPresenceFeedOptions {
 
 const DEMO_ACTIVITIES: readonly PresenceActivity[] = ['walking', 'gliding', 'camped'];
 
+function isUnsafeSectorKey(sector: string): boolean {
+  return sector === '__proto__' || sector === 'constructor' || sector === 'prototype';
+}
+
 function isFinitePos(pos: unknown): pos is RingPos {
-  if (!pos || typeof pos !== 'object') return false;
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
   const p = pos as Partial<RingPos>;
   return (
     typeof p.ts0 === 'number' &&
@@ -57,11 +61,35 @@ function isFinitePos(pos: unknown): pos is RingPos {
   );
 }
 
+function cloneHeartbeat(hb: PresenceHeartbeat): PresenceHeartbeat {
+  return {
+    sector: hb.sector,
+    sNorm: hb.sNorm,
+    uNorm: hb.uNorm,
+    activity: hb.activity,
+    updatedSimS: hb.updatedSimS,
+    ...(hb.count !== undefined ? { count: hb.count } : {}),
+    ...(hb.exactPos
+      ? {
+          exactPos: {
+            ts0: hb.exactPos.ts0,
+            s: hb.exactPos.s,
+            u: hb.exactPos.u,
+            h: hb.exactPos.h,
+          },
+        }
+      : {}),
+  };
+}
+
 function buildDemoHeartbeats(
   spec: RingSpec,
   ringKey: RingKey,
   simTimeS: number,
 ): PresenceHeartbeat[] {
+  if (!spec || typeof spec !== 'object' || typeof ringKey !== 'string') {
+    return [];
+  }
   const C = spec.circumferenceM;
   const W = spec.widthM;
   if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) {
@@ -142,12 +170,13 @@ export function createDemoPresenceFeed(
   ringKey: RingKey,
   opts: DemoPresenceFeedOptions = {},
 ): PresenceFeed {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const baseSimTimeS =
-    opts.initialSimTimeS !== undefined && Number.isFinite(opts.initialSimTimeS)
-      ? opts.initialSimTimeS
+    safeOpts.initialSimTimeS !== undefined && Number.isFinite(safeOpts.initialSimTimeS)
+      ? safeOpts.initialSimTimeS
       : 0;
-  let visibility: PresenceVisibility = isValidPresenceVisibility(opts.initialVisibility)
-    ? opts.initialVisibility
+  let visibility: PresenceVisibility = isValidPresenceVisibility(safeOpts.initialVisibility)
+    ? safeOpts.initialVisibility
     : DEFAULT_PRESENCE_VISIBILITY;
 
   const baseHeartbeats = buildDemoHeartbeats(spec, ringKey, baseSimTimeS);
@@ -156,10 +185,11 @@ export function createDemoPresenceFeed(
   const listeners = new Set<(heartbeats: readonly PresenceHeartbeat[]) => void>();
 
   const snapshot = (): readonly PresenceHeartbeat[] => {
-    if (visibility === 'stealth' || localHeartbeat === null) {
-      return baseHeartbeats;
+    const out = baseHeartbeats.map(cloneHeartbeat);
+    if (visibility !== 'stealth' && localHeartbeat !== null) {
+      out.push(cloneHeartbeat(localHeartbeat));
     }
-    return [...baseHeartbeats, localHeartbeat];
+    return out;
   };
 
   const notify = (): void => {
@@ -173,7 +203,7 @@ export function createDemoPresenceFeed(
 
   return {
     subscribe(onUpdate) {
-      if (disposed) return () => {};
+      if (disposed || typeof onUpdate !== 'function') return () => {};
       listeners.add(onUpdate);
       onUpdate(snapshot());
       return () => {
@@ -198,10 +228,19 @@ export function createDemoPresenceFeed(
     },
 
     publishHeartbeat(hb) {
-      if (disposed || visibility === 'stealth' || !hb || typeof hb !== 'object') return false;
+      if (
+        disposed ||
+        visibility === 'stealth' ||
+        !hb ||
+        typeof hb !== 'object' ||
+        Array.isArray(hb)
+      ) {
+        return false;
+      }
       if (
         typeof hb.sector !== 'string' ||
         hb.sector.trim().length === 0 ||
+        isUnsafeSectorKey(hb.sector) ||
         !isValidPresenceActivity(hb.activity) ||
         !Number.isFinite(hb.sNorm) ||
         !Number.isFinite(hb.uNorm) ||
@@ -219,10 +258,12 @@ export function createDemoPresenceFeed(
               h: hb.exactPos.h,
             }
           : undefined;
+      const cleanS = floorMod(hb.sNorm, 1);
+      const cleanU = Math.min(1, Math.max(-1, hb.uNorm));
       localHeartbeat = {
         sector: hb.sector,
-        sNorm: floorMod(hb.sNorm, 1),
-        uNorm: Math.min(1, Math.max(-1, hb.uNorm)),
+        sNorm: cleanS === 0 ? 0 : cleanS,
+        uNorm: cleanU === 0 ? 0 : cleanU,
         activity: hb.activity,
         updatedSimS: hb.updatedSimS,
         count: 1,

@@ -23,11 +23,18 @@ import { createFlatGround, EYE_HEIGHT_M } from '../player/capsule.ts';
 import { getPlayerState, placePlayer, setPlayerGround } from '../player/system.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { type SimWorkerHandle, startSimWorker } from '../worker.ts';
-import { ATLAS_SYNC_INTERVAL_TICKS, MAX_WAYPOINTS, RingAtlas, SIM_ATLAS_FLAG } from './atlas.ts';
+import {
+  ATLAS_SYNC_INTERVAL_TICKS,
+  MAX_WAYPOINTS,
+  RingAtlas,
+  SIM_ATLAS_FLAG,
+  withinArrivalHeight,
+} from './atlas.ts';
 import { snapFeatureOnRay } from './snap.ts';
 import {
   attachSurveyFeature,
   type FeatureSource,
+  featureRefFor,
   getWorldAtlas,
   handleClearWaypoint,
   handleLoadAtlas,
@@ -855,5 +862,85 @@ describe('sim-atlas worker message wiring', () => {
     setRing(world, badRing, { ts0: 0, s: 0, u: 0, h: 10 + EYE_HEIGHT_M }, [0, 0]);
     expect(() => stepAtlas(world)).not.toThrow();
     expect(getWorldAtlas(world)?.sectorsVisited).toBe(0);
+  });
+
+  it('guards array/oversized snapshots, NaN throttle ticks, invalid discovery/snap inputs, and ts0=1e305 wrap', () => {
+    const ring = makeRing(53n);
+    const key = ringKey(ring);
+    const atlas = new RingAtlas(key);
+    const peak = makeFeature({ id: 3, pos: { ts0: 2, s: 10, u: 0, h: 10 }, sizeM: 20 });
+    const ref = { i: 0, j: 0, id: peak.id };
+    atlas.recordDiscovery(ref, peak, 'surveyed', 100);
+
+    // Reject array / oversized snapshots without clearing existing entries.
+    expect(atlas.loadSnapshot([] as unknown as AtlasSnapshot)).toBe(false);
+    expect(
+      atlas.loadSnapshot({
+        ringKey: key,
+        entries: new Array(70_000) as unknown as AtlasSnapshot['entries'],
+        waypoints: [],
+        sectorsVisited: 0,
+      }),
+    ).toBe(false);
+    expect(atlas.entryCount).toBe(1);
+
+    // Array elements in entries/waypoints are ignored safely.
+    expect(
+      atlas.loadSnapshot({
+        ringKey: key,
+        entries: [[] as unknown as AtlasSnapshot['entries'][number]],
+        waypoints: [[] as unknown as AtlasSnapshot['waypoints'][number]],
+        sectorsVisited: 0,
+      }),
+    ).toBe(true);
+    expect(atlas.entryCount).toBe(0);
+    expect(atlas.waypointCount).toBe(0);
+
+    // Clear initial forceSync, then verify NaN tick does not poison lastSyncTick.
+    expect(atlas.takePendingSnapshot(0)).not.toBeNull();
+    atlas.recordDiscovery(ref, peak, 'arrived', 200);
+    expect(atlas.takePendingSnapshot(Number.NaN)).toBeNull();
+    const afterCooldown = atlas.takePendingSnapshot(ATLAS_SYNC_INTERVAL_TICKS);
+    expect(afterCooldown).not.toBeNull();
+    atlas.setWaypoint({ ts0: 1, s: 0, u: 0, h: 10 }, 'throttled');
+    expect(atlas.takePendingSnapshot(ATLAS_SYNC_INTERVAL_TICKS + 10)).toBeNull();
+    expect(atlas.takePendingSnapshot(ATLAS_SYNC_INTERVAL_TICKS * 2)).not.toBeNull();
+
+    // Direct recordDiscovery / withinArrivalHeight / snapFeatureOnRay validation.
+    expect(() =>
+      atlas.recordDiscovery({ i: Number.NaN, j: 0, id: 1 }, peak, 'arrived', 100),
+    ).toThrow(RangeError);
+    expect(withinArrivalHeight(Number.NaN, peak)).toBe(false);
+    expect(withinArrivalHeight(10, { ...peak, sizeM: Number.NaN })).toBe(false);
+    expect(
+      snapFeatureOnRay(
+        ring,
+        { ts0: 2, s: 0, u: 0, h: 10 },
+        [1, 0, 0],
+        [null as unknown as Feature, peak],
+      )?.id,
+    ).toBe(peak.id);
+
+    // Extreme ts0 (1e305) wraps sector coordinates without absS Infinity -> NaN overflow.
+    const extremeFeature = makeFeature({
+      id: 99,
+      pos: { ts0: 1e305, s: 12, u: 0, h: 20 },
+      sizeM: 25,
+    });
+    const extremeRef = featureRefFor(ring, extremeFeature);
+    expect(Number.isSafeInteger(extremeRef.i)).toBe(true);
+    expect(Number.isSafeInteger(extremeRef.j)).toBe(true);
+
+    const world = createWorld([SIM_ATLAS_FLAG]);
+    const ground = createFlatGround(ring.circumferenceM, 20);
+    setRing(world, ring, { ts0: 1e305, s: 12, u: 0, h: 20 + EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(world, ground);
+    placePlayer(world, ground, { ts0: 1e305, s: 12, u: 0, h: 20 }, [0, 0]);
+    expect(() => stepAtlas(world)).not.toThrow();
+    expect(getWorldAtlas(world)?.sectorsVisited).toBe(1);
+    const snap = getWorldAtlas(world)?.snapshot();
+    expect(snap).toBeDefined();
+    expect(snap?.visitedSectors).toHaveLength(1);
+    expect(() => handleLoadAtlas(world, snap ?? null)).not.toThrow();
   });
 });

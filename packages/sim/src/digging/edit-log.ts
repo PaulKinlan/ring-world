@@ -19,6 +19,7 @@ import {
 export const DIG_SNAPSHOT_VERSION = 1;
 /** Default bounded undo history depth. */
 export const DEFAULT_MAX_EDIT_HISTORY = 128;
+const MAX_DIG_SNAPSHOT_CHUNKS = 65_536;
 
 const CHUNK_EXTENT_M = VOLUME_CHUNK_VOXELS * VOLUME_VOXEL_M;
 const CHUNKS_PER_TILE0 = 64 / CHUNK_EXTENT_M;
@@ -52,6 +53,16 @@ interface StoredEditRecord {
 }
 
 function cloneOp(op: VolumeBrushOp): VolumeBrushOp {
+  if (
+    !op ||
+    typeof op !== 'object' ||
+    Array.isArray(op) ||
+    !op.centre ||
+    typeof op.centre !== 'object' ||
+    Array.isArray(op.centre)
+  ) {
+    throw new RangeError('invalid dig brush op');
+  }
   const centre = {
     ts0: op.centre.ts0,
     s: op.centre.s,
@@ -96,6 +107,22 @@ function cloneOp(op: VolumeBrushOp): VolumeBrushOp {
   }
 }
 
+function cloneEntry(entry: DigEditEntry): DigEditEntry {
+  const touched: VolumeChunkKey[] = new Array(entry.touched.length);
+  for (let i = 0; i < entry.touched.length; i++) {
+    const k = entry.touched[i] as VolumeChunkKey;
+    touched[i] = { cs: k.cs, cu: k.cu, ch: k.ch };
+  }
+  return {
+    seq: entry.seq,
+    tick: entry.tick,
+    op: cloneOp(entry.op),
+    touched,
+    hitFoundation: entry.hitFoundation,
+    clampedVoxels: entry.clampedVoxels,
+  };
+}
+
 function captureAffectedBefore(
   ctx: RingContext,
   store: VolumeStore,
@@ -104,6 +131,11 @@ function captureAffectedBefore(
   const before = new Map<string, { key: VolumeChunkKey; bytes: ArrayBuffer | null }>();
   if (
     store.editedChunkCount === 0 ||
+    !ctx?.spec ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
     !Number.isFinite(op.centre.ts0) ||
     !Number.isFinite(op.centre.s) ||
     !Number.isFinite(op.centre.u) ||
@@ -187,7 +219,7 @@ export class DigEditLog {
   }
 
   get entries(): readonly DigEditEntry[] {
-    return this.#records.map((r) => r.entry);
+    return this.#records.map((r) => cloneEntry(r.entry));
   }
 
   clear(): void {
@@ -205,6 +237,9 @@ export class DigEditLog {
     op: VolumeBrushOp,
     tick: number,
   ): { readonly entry: DigEditEntry | null; readonly result: VolumeEditResult } {
+    if (this.#nextSeq >= Number.MAX_SAFE_INTEGER) {
+      throw new RangeError('dig edit sequence overflow');
+    }
     const snappedOp = cloneOp(op);
     const candidateBefore = captureAffectedBefore(ctx, store, snappedOp);
     const result = store.applyBrush(snappedOp);
@@ -224,9 +259,10 @@ export class DigEditLog {
       before.set(ks, prev ?? { key: copy, bytes: null });
     }
 
+    const safeTick = Number.isFinite(tick) ? tick : 0;
     const entry: DigEditEntry = {
       seq: this.#nextSeq++,
-      tick,
+      tick: safeTick,
       op: snappedOp,
       touched: touchedCopy,
       hitFoundation: result.hitFoundation,
@@ -238,7 +274,7 @@ export class DigEditLog {
       this.#records.shift();
     }
 
-    return { entry, result };
+    return { entry: cloneEntry(entry), result };
   }
 
   /**
@@ -259,16 +295,35 @@ export class DigEditLog {
       touched.push({ cs: key.cs, cu: key.cu, ch: key.ch });
     }
     touched.sort((a, b) => a.cs - b.cs || a.cu - b.cu || a.ch - b.ch);
-    return { entry: rec.entry, touched };
+    return { entry: cloneEntry(rec.entry), touched };
   }
 }
 
 /** Replays a sequence of recorded `DigEditEntry`s deterministically into a fresh `VolumeStore`. */
 export function replayEdits(ctx: RingContext, entries: readonly DigEditEntry[]): VolumeStore {
+  if (!ctx?.spec || !Array.isArray(entries)) {
+    throw new RangeError('invalid dig replay inputs');
+  }
   const store = createVolumeStore(ctx);
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i] as DigEditEntry;
-    store.applyBrush(e.op);
+    if (!e || typeof e !== 'object' || Array.isArray(e)) {
+      throw new RangeError(`invalid dig edit entry at index ${i}`);
+    }
+    const op = cloneOp(e.op);
+    if (
+      !Number.isFinite(op.centre.ts0) ||
+      !Number.isFinite(op.centre.s) ||
+      !Number.isFinite(op.centre.u) ||
+      !Number.isFinite(op.centre.h) ||
+      !Number.isFinite(op.radiusM) ||
+      !(op.radiusM > 0) ||
+      (op.strength !== undefined && !Number.isFinite(op.strength)) ||
+      (op.kind === 'flatten' && !Number.isFinite(op.targetHM))
+    ) {
+      throw new RangeError(`invalid dig edit op at index ${i}`);
+    }
+    store.applyBrush(op);
   }
   return store;
 }
@@ -288,7 +343,7 @@ export function exportDigSnapshot(store: VolumeStore): DigSnapshot {
  * Throws `RangeError` on invalid or tampered snapshots.
  */
 export function stageDigSnapshot(ctx: RingContext, snapshot: unknown): VolumeStore {
-  if (typeof snapshot !== 'object' || snapshot === null) {
+  if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot)) {
     throw new RangeError('invalid dig snapshot: expected object');
   }
   const snap = snapshot as Partial<DigSnapshot>;
@@ -297,6 +352,11 @@ export function stageDigSnapshot(ctx: RingContext, snapshot: unknown): VolumeSto
   }
   if (!Array.isArray(snap.chunks)) {
     throw new RangeError('invalid dig snapshot: chunks must be an array');
+  }
+  if (snap.chunks.length > MAX_DIG_SNAPSHOT_CHUNKS) {
+    throw new RangeError(
+      `oversized dig snapshot: ${snap.chunks.length} chunks exceeds limit (${MAX_DIG_SNAPSHOT_CHUNKS})`,
+    );
   }
 
   // Stage into a fresh VolumeStore first so malformed buffers never corrupt live state.

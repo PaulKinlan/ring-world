@@ -32,6 +32,17 @@ export function snapFeatureOnRay(
   hitDistM?: number,
   snapRad = SURVEY_SNAP_RAD,
 ): Feature | null {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    !origin ||
+    typeof origin !== 'object' ||
+    !dir ||
+    !Array.isArray(candidates) ||
+    candidates.length === 0
+  ) {
+    return null;
+  }
   const dirLen = Math.hypot(dir[0], dir[1], dir[2]);
   const C = spec.circumferenceM;
   if (
@@ -44,8 +55,7 @@ export function snapFeatureOnRay(
     !Number.isFinite(origin.ts0) ||
     !Number.isFinite(origin.s) ||
     !Number.isFinite(origin.u) ||
-    !Number.isFinite(origin.h) ||
-    candidates.length === 0
+    !Number.isFinite(origin.h)
   ) {
     return null;
   }
@@ -63,6 +73,14 @@ export function snapFeatureOnRay(
   for (let i = 0; i < candidates.length; i++) {
     const f = candidates[i] as Feature;
     if (
+      !f ||
+      typeof f !== 'object' ||
+      Array.isArray(f) ||
+      typeof f.id !== 'number' ||
+      !Number.isSafeInteger(f.id) ||
+      !f.pos ||
+      typeof f.pos !== 'object' ||
+      Array.isArray(f.pos) ||
       !Number.isFinite(f.score) ||
       !Number.isFinite(f.pos.ts0) ||
       !Number.isFinite(f.pos.s) ||

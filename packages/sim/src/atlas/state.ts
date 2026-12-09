@@ -2,7 +2,6 @@
 import { SECTOR_I_LIMIT, SECTOR_J_LIMIT } from '@arcward/address';
 import {
   type AtlasSnapshot,
-  absS,
   deltaPosS,
   type Feature,
   type FeatureRef,
@@ -120,9 +119,19 @@ export function ringKeyForSpec(spec: RingSpec): RingKey {
   return `fixture:${spec.name}:${spec.circumferenceM}:${spec.widthM}`;
 }
 
+function wrappedAbsS(pos: RingPos, circumferenceM: number): number {
+  const tiles = circumferenceM / TILE_BASE_M;
+  const wrappedTs0 = floorMod(pos.ts0, tiles);
+  return floorMod(wrappedTs0 * TILE_BASE_M + pos.s, circumferenceM);
+}
+
 /** Canonical `(i, j, id)` ref for a notable feature on `spec`. */
 export function featureRefFor(spec: RingSpec, feature: Pick<Feature, 'id' | 'pos'>): FeatureRef {
-  const { i, j } = sectorCoordsAt(spec, absS(feature.pos), feature.pos.u);
+  const C = spec?.circumferenceM;
+  if (!Number.isFinite(C) || !(C > 0) || !feature || !isValidPos(feature.pos)) {
+    return { i: 0, j: 0, id: Number.isSafeInteger(feature?.id) ? feature.id : 0 };
+  }
+  const { i, j } = sectorCoordsAt(spec, wrappedAbsS(feature.pos, C), feature.pos.u);
   return { i, j, id: feature.id };
 }
 
@@ -216,17 +225,18 @@ function collectSurveyCandidates(
   hitPos: RingPos,
   hitDistM: number,
 ): Feature[] {
-  const C = ring.circumferenceM;
+  const C = ring?.circumferenceM;
   if (!isValidPos(origin) || !isValidPos(hitPos) || !Number.isFinite(C) || !(C > 0)) return [];
-  const dsTotal = deltaPosS(origin, hitPos, C);
-  const duTotal = hitPos.u - origin.u;
-  const dhTotal = hitPos.h - origin.h;
+  const safeOrigin = normalisePos(origin, C);
+  const safeHit = normalisePos(hitPos, C);
+  const dsTotal = deltaPosS(safeOrigin, safeHit, C);
+  const duTotal = safeHit.u - safeOrigin.u;
+  const dhTotal = safeHit.h - safeOrigin.h;
   const horizDist = Math.hypot(dsTotal, duTotal);
   const safeHitDist = Math.max(0, Number.isFinite(hitDistM) ? hitDistM : horizDist);
   if (!(horizDist > 0)) {
-    return source
-      .featuresNear(ring, hitPos, surveySnapQueryRadiusM(safeHitDist))
-      .filter(isUsableFeature);
+    const near = source.featuresNear(ring, safeHit, surveySnapQueryRadiusM(safeHitDist));
+    return Array.isArray(near) ? near.filter(isUsableFeature) : [];
   }
 
   const horizLimit = Math.min(horizDist, GROUND_SURVEY_MAX_M);
@@ -234,6 +244,7 @@ function collectSurveyCandidates(
   const out: Feature[] = [];
   const addDisc = (pos: RingPos, radiusM: number): void => {
     const batch = source.featuresNear(ring, pos, radiusM);
+    if (!Array.isArray(batch)) return;
     for (let i = 0; i < batch.length; i++) {
       const f = batch[i];
       if (!isUsableFeature(f)) continue;
@@ -252,20 +263,20 @@ function collectSurveyCandidates(
     const radiusM = surveySnapQueryRadiusM(slantDist);
     const samplePos = normalisePos(
       {
-        ts0: origin.ts0,
-        s: origin.s + dsTotal * frac,
-        u: origin.u + duTotal * frac,
-        h: origin.h + dhTotal * frac,
+        ts0: safeOrigin.ts0,
+        s: safeOrigin.s + dsTotal * frac,
+        u: safeOrigin.u + duTotal * frac,
+        h: safeOrigin.h + dhTotal * frac,
       },
       C,
     );
     addDisc(samplePos, radiusM);
     lastQueried = t;
-    t += radiusM * 1.2;
+    t += Math.max(1, radiusM * 1.2);
   }
 
   if (lastQueried < horizDist) {
-    addDisc(hitPos, surveySnapQueryRadiusM(safeHitDist));
+    addDisc(safeHit, surveySnapQueryRadiusM(safeHitDist));
   }
   return out;
 }
@@ -279,8 +290,17 @@ export function handleLoadAtlas(
   const rt = runtime(world);
   const atlas = activeAtlas(rt, world.ring);
   let standingKey: string | null = null;
-  if (isStandingOnGround(world) && isValidPos(world.view.pos)) {
-    const { i, j } = sectorCoordsAt(world.ring, absS(world.view.pos), world.view.pos.u);
+  if (
+    isStandingOnGround(world) &&
+    isValidPos(world.view.pos) &&
+    Number.isFinite(world.ring.circumferenceM) &&
+    world.ring.circumferenceM > 0
+  ) {
+    const { i, j } = sectorCoordsAt(
+      world.ring,
+      wrappedAbsS(world.view.pos, world.ring.circumferenceM),
+      world.view.pos.u,
+    );
     if (Number.isSafeInteger(i) && Number.isSafeInteger(j)) {
       standingKey = sectorKey(i, j);
     }
@@ -378,7 +398,7 @@ export function stepAtlas(world: World): void {
 
   if (isStandingOnGround(world)) {
     const halfW = W * 0.5;
-    const along = floorMod(absS(pos), C);
+    const along = wrappedAbsS(pos, C);
     const u = Math.min(Math.max(pos.u, -halfW), halfW);
     const i = Math.min(Math.floor(along / rt.sectorSize), rt.alongCount - 1);
     const j = Math.min(Math.max(Math.floor(u / rt.sectorSize + 0.5), -rt.maxAbsJ), rt.maxAbsJ);
@@ -393,10 +413,12 @@ export function stepAtlas(world: World): void {
   if (cellChanged) {
     const nearby = activeSource(rt).featuresNear(ring, pos, ATLAS_QUERY_RADIUS_M);
     rt.cellFeatures.length = 0;
-    for (let k = 0; k < nearby.length; k++) {
-      const feature = nearby[k];
-      if (!isUsableFeature(feature)) continue;
-      rt.cellFeatures.push({ feature, ref: featureRefFor(ring, feature) });
+    if (Array.isArray(nearby)) {
+      for (let k = 0; k < nearby.length; k++) {
+        const feature = nearby[k];
+        if (!isUsableFeature(feature)) continue;
+        rt.cellFeatures.push({ feature, ref: featureRefFor(ring, feature) });
+      }
     }
     rt.cellS = cellS;
     rt.cellU = cellU;
