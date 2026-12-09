@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · Worldgen Workbenches</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1016;
+        --panel: #141b25;
+        --panel-hover: #1a2433;
+        --border: #334663;
+        --border-hover: #7cc4ff;
+        --text: #eef4fc;
+        --muted: #b9c9e0;
+        --accent: #93e5ff;
+        --tag-bg: #163047;
+        --tag-ink: #cbeeff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background:
+          radial-gradient(ellipse 100% 60% at 50% -10%, #172742 0%, transparent 65%),
+          var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        line-height: 1.45;
+      }
+      main {
+        max-width: 68rem;
+        margin: 0 auto;
+        padding: 2.25rem 1.25rem 3rem;
+      }
+      header {
+        margin-bottom: 2rem;
+        padding-bottom: 1.25rem;
+        border-bottom: 1px solid var(--border);
+      }
+      h1 {
+        margin: 0 0 0.4rem;
+        font-size: 1.65rem;
+        letter-spacing: -0.01em;
+      }
+      .lead {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.96rem;
+      }
+      section {
+        margin-top: 1.85rem;
+      }
+      h2 {
+        margin: 0 0 0.85rem;
+        font-size: 0.86rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
+        gap: 0.85rem;
+      }
+      a.card {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 0.6rem;
+        padding: 1rem 1.05rem;
+        border-radius: 0.7rem;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        text-decoration: none;
+        transition: border-color 120ms ease, background-color 120ms ease, transform 120ms ease;
+      }
+      a.card:hover,
+      a.card:focus-visible {
+        border-color: var(--border-hover);
+        background: var(--panel-hover);
+        transform: translateY(-1px);
+        outline: 2px solid var(--border-hover);
+        outline-offset: 2px;
+      }
+      .card-top {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+      .card-title {
+        font-size: 1.02rem;
+        font-weight: 700;
+        color: var(--text);
+      }
+      .tag {
+        flex-shrink: 0;
+        padding: 0.14rem 0.48rem;
+        border-radius: 999px;
+        background: var(--tag-bg);
+        color: var(--tag-ink);
+        font-size: 0.72rem;
+        font-weight: 600;
+      }
+      .card-desc {
+        margin: 0;
+        font-size: 0.86rem;
+        color: var(--muted);
+      }
+      .card-path {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.76rem;
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Arcward · Worldgen Workbenches</h1>
+        <p class="lead">
+          Standalone deterministic inspection tools for ring heightfields, flora lineages, synoptic
+          climate, herds, subterranean caverns, transit lattices, and Builders inscriptions.
+        </p>
+      </header>
+
+      <section aria-labelledby="sec-terrain">
+        <h2 id="sec-terrain">M1 Terrain, Landmarks &amp; Flora</h2>
+        <div class="grid">
+          <a class="card" href="./terrain.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Terrain Workbench</span>
+                <span class="tag">Heightfield</span>
+              </div>
+              <p class="card-desc">
+                Inspect ring topography, continental plates, river carving, soil moisture, and tile
+                evaluation budgets across ring presets.
+              </p>
+            </div>
+            <span class="card-path">./terrain.html</span>
+          </a>
+
+          <a class="card" href="./features.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Notable Features</span>
+                <span class="tag">Landmarks</span>
+              </div>
+              <p class="card-desc">
+                Scan major peaks, canyons, coastlines, and vista landing candidates along any ring
+                seed and sector stencil.
+              </p>
+            </div>
+            <span class="card-path">./features.html</span>
+          </a>
+
+          <a class="card" href="./tree.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Tree Shapes</span>
+                <span class="tag">Morphology</span>
+              </div>
+              <p class="card-desc">
+                Preview procedural botanical branch geometry, crown silhouettes, and bark/foliage
+                species palettes.
+              </p>
+            </div>
+            <span class="card-path">./tree.html</span>
+          </a>
+
+          <a class="card" href="./tree-of-life.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Tree of Life</span>
+                <span class="tag">Lineage</span>
+              </div>
+              <p class="card-desc">
+                Explore deterministic phylogenetic trees, provincial specialist species, and biome
+                assemblage fits per ring.
+              </p>
+            </div>
+            <span class="card-path">./tree-of-life.html</span>
+          </a>
+        </div>
+      </section>
+
+      <section aria-labelledby="sec-living">
+        <h2 id="sec-living">M3 Living Ring — Climate, Ecology &amp; Fauna</h2>
+        <div class="grid">
+          <a class="card" href="./ecology.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Whole-Ring Ecology</span>
+                <span class="tag">Biosphere</span>
+              </div>
+              <p class="card-desc">
+                Step 1024x32 macro-ecology succession columns, water balance, flora density, and
+                consumer carrying capacity.
+              </p>
+            </div>
+            <span class="card-path">./ecology.html</span>
+          </a>
+
+          <a class="card" href="./weather.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Synoptic Weather</span>
+                <span class="tag">Atmosphere</span>
+              </div>
+              <p class="card-desc">
+                Inspect time-varying storms, rainfall bands, terminator winds, and frost zones over
+                local ring day cycles.
+              </p>
+            </div>
+            <span class="card-path">./weather.html</span>
+          </a>
+
+          <a class="card" href="./fauna.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Procedural Fauna</span>
+                <span class="tag">Herds</span>
+              </div>
+              <p class="card-desc">
+                Generate per-tile wildlife species distributions, glider flocks, grazer herds, and
+                slope placement grids.
+              </p>
+            </div>
+            <span class="card-path">./fauna.html</span>
+          </a>
+        </div>
+      </section>
+
+      <section aria-labelledby="sec-sub">
+        <h2 id="sec-sub">M3–M4 Caverns, Transit &amp; Builders Lore</h2>
+        <div class="grid">
+          <a class="card" href="./caves.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Caves &amp; Starwells</span>
+                <span class="tag">Sub-Floor</span>
+              </div>
+              <p class="card-desc">
+                Slice 3D cave SDF passages, undercroft rooms, flooded shafts, and rim skylight
+                columns across terrain presets.
+              </p>
+            </div>
+            <span class="card-path">./caves.html</span>
+          </a>
+
+          <a class="card" href="./transit.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Ring Transit Lattice</span>
+                <span class="tag">Fast Travel</span>
+              </div>
+              <p class="card-desc">
+                Examine deterministic surface hubs, buried tubes, rim express rails, and degraded
+                relay hops across a ring.
+              </p>
+            </div>
+            <span class="card-path">./transit.html</span>
+          </a>
+
+          <a class="card" href="./lore.html">
+            <div>
+              <div class="card-top">
+                <span class="card-title">Lore &amp; Glyph Script</span>
+                <span class="tag">Cipher</span>
+              </div>
+              <p class="card-desc">
+                Decode Builders semantic steles, style families, engraved monuments, and billion-year
+                chronicle records.
+              </p>
+            </div>
+            <span class="card-path">./lore.html</span>
+          </a>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
