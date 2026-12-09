@@ -99,7 +99,7 @@ interface OverviewKernelRuntime {
   readonly styleOffB: Float64Array;
   readonly outHeights: Float32Array;
   readonly outAlbedo: Uint8Array;
-  lastRingKey: string;
+  lastRingKey: string | null;
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -171,7 +171,7 @@ function getRuntime(): OverviewKernelRuntime | null {
       styleOffB: new Float64Array(buffer, 24576, MAX_PROVINCE_STYLES * MAX_MATERIAL_SLOTS),
       outHeights: new Float32Array(buffer, 98304, CHUNK_TEXELS),
       outAlbedo: new Uint8Array(buffer, 114688, CHUNK_TEXELS * 4),
-      lastRingKey: '',
+      lastRingKey: null,
     };
     return runtime;
   } catch {
@@ -199,6 +199,8 @@ function ensureRingTables(rt: OverviewKernelRuntime, ctx: RingContext): boolean 
     return false;
   }
   if (rt.lastRingKey === ctx.ringKey) return true;
+  // Clear before mutating shared linear-memory tables so a mid-loop abort never aliases the old key.
+  rt.lastRingKey = null;
 
   for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
     rt.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
@@ -241,6 +243,28 @@ export function fillOverviewBandWasm(
   outHeights: Float32Array,
   outAlbedo: Uint8Array,
 ): boolean {
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    !Number.isSafeInteger(r0) ||
+    !Number.isSafeInteger(r1) ||
+    width <= 0 ||
+    height <= 0 ||
+    r0 < 0 ||
+    r0 > r1 ||
+    r1 > height
+  ) {
+    return false;
+  }
+  const bandTexels = (r1 - r0) * width;
+  if (
+    !Number.isSafeInteger(bandTexels) ||
+    outHeights.length < bandTexels ||
+    outAlbedo.length < bandTexels * 4
+  ) {
+    return false;
+  }
+  if (r0 === r1) return true;
   const rt = getRuntime();
   if (rt === null || !ensureRingTables(rt, ctx)) return false;
 
@@ -274,30 +298,34 @@ export function fillOverviewBandWasm(
 
     for (let xStart = 0; xStart < width; xStart += CHUNK_TEXELS) {
       const chunkLen = Math.min(CHUNK_TEXELS, width - xStart);
-      fn(
-        xStart,
-        chunkLen,
-        width,
-        builderPeriodS,
-        builderSeaOffset,
-        rowBuilderScratch.yB,
-        rowBuilderScratch.bands,
-        rimScale,
-        rimSlope,
-        snowLineM,
-        yP,
-        provincePeriodS,
-        provinceSeed,
-        styleCount,
-        waterLevelM,
-        foundationBandM,
-        ids.water,
-        ids.sand,
-        ids.grass,
-        ids.rock,
-        ids.snow,
-        ids.foundation,
-      );
+      try {
+        fn(
+          xStart,
+          chunkLen,
+          width,
+          builderPeriodS,
+          builderSeaOffset,
+          rowBuilderScratch.yB,
+          rowBuilderScratch.bands,
+          rimScale,
+          rimSlope,
+          snowLineM,
+          yP,
+          provincePeriodS,
+          provinceSeed,
+          styleCount,
+          waterLevelM,
+          foundationBandM,
+          ids.water,
+          ids.sand,
+          ids.grass,
+          ids.rock,
+          ids.snow,
+          ids.foundation,
+        );
+      } catch {
+        return false;
+      }
       const dst = rowBase + xStart;
       outHeights.set(outH.subarray(0, chunkLen), dst);
       outAlbedo.set(outA.subarray(0, chunkLen * 4), dst * 4);
