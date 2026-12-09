@@ -44,15 +44,54 @@ export function discoverPanels(): Panel[] {
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 }
 
+const TYPING_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+const NON_TYPING_INPUTS = new Set(['range', 'button', 'checkbox', 'radio', 'submit', 'reset']);
+
+interface ElementLike {
+  isContentEditable?: unknown;
+  tagName?: unknown;
+  type?: unknown;
+  hidden?: unknown;
+  disabled?: unknown;
+  blur?: unknown;
+  getAttribute?(name: string): unknown;
+  closest?(selector: string): Element | null;
+}
+
+function eventTarget(e: Event): EventTarget | null {
+  if (typeof e.composedPath === 'function') {
+    const path = e.composedPath();
+    if (Array.isArray(path) && path.length > 0) return path[0] ?? e.target ?? null;
+  }
+  return e.target ?? null;
+}
+
+function safeRun(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Cleanup hooks isolate teardown failures so remaining listeners/elements release.
+  }
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
-  const t = target as HTMLElement | null;
-  if (!t) return false;
-  if (t.isContentEditable) return true;
-  const tag = t.tagName;
+  if (!target || typeof target !== 'object') return false;
+  const t = target as ElementLike;
+  if (t.isContentEditable === true) return true;
+  const tag = typeof t.tagName === 'string' ? t.tagName.toUpperCase() : '';
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
-    const type = (t as HTMLInputElement).type;
-    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+    const type = typeof t.type === 'string' ? t.type.toLowerCase() : '';
+    return !NON_TYPING_INPUTS.has(type);
+  }
+  if (typeof t.getAttribute === 'function') {
+    const ce = t.getAttribute('contenteditable');
+    if (typeof ce === 'string') {
+      const norm = ce.trim().toLowerCase();
+      if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+    }
+    const role = t.getAttribute('role');
+    if (typeof role === 'string' && TYPING_ROLES.has(role.trim().toLowerCase())) return true;
   }
   return false;
 }
@@ -101,8 +140,15 @@ export interface MountOptions {
 
 /** Mounts the overlay into `root` (normally a full-window element over the canvas). */
 export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | null): UiHandle {
-  const safeOptions = options ?? {};
+  if (!root || typeof root !== 'object') {
+    throw new TypeError('mountUi: root element is required');
+  }
+  const safeOptions =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const doc = root.ownerDocument;
+  if (!doc || typeof doc.createElement !== 'function') {
+    throw new TypeError('mountUi: ownerDocument with createElement is required');
+  }
   const updateHist = obs.hist(UI_UPDATE_METRIC);
   const initialDatasetLuminance = parseDatasetLuminance(
     doc.documentElement?.dataset?.[SCENE_LUMINANCE_DATASET_KEY],
@@ -207,7 +253,10 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   });
 
   const mounted: Mounted[] = [];
-  const panels = (safeOptions.panels ?? discoverPanels()).filter((p) => api.dev || !p.devOnly);
+  const rawPanels = Array.isArray(safeOptions.panels) ? safeOptions.panels : discoverPanels();
+  const panels = rawPanels.filter(
+    (p) => p && typeof p.mount === 'function' && (api.dev || !p.devOnly),
+  );
   for (const panel of panels) {
     const el = doc.createElement('section');
     el.className = `aw-panel aw-p-${panel.id}`;
@@ -221,6 +270,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       el,
       toast,
       invalidate: () => {
+        if (destroyed) return;
         m.dirty = true;
         schedule();
       },
@@ -385,17 +435,28 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   // must press the button, not jump, and a click must not take the pointer lock. Key-ups
   // still pass, so a key held before focus moved is released. Backquote, H and panel hotkeys
   // are handled here, since they no longer reach the document; Escape blurs back to the world.
-  const hasOpenDialog = (selector = 'dialog[open]'): boolean =>
-    typeof doc.querySelector === 'function' && doc.querySelector(selector) != null;
+  const hasOpenDialog = (includeSheet = true): boolean => {
+    if (typeof doc.querySelector !== 'function') return false;
+    try {
+      return includeSheet
+        ? doc.querySelector('dialog[open]') != null ||
+            doc.querySelector('[aria-modal="true"]:not([hidden])') != null
+        : doc.querySelector('dialog[open]:not(.aw-sheet)') != null ||
+            doc.querySelector('[aria-modal="true"]:not([hidden]):not(.aw-sheet)') != null;
+    } catch {
+      return false;
+    }
+  };
 
   const stop = (e: Event) => e.stopPropagation();
   const onOverlayKey = (e: KeyboardEvent) => {
-    if (e.code === 'Escape' && !e.defaultPrevented) {
+    if (destroyed) return;
+    if (e.code === 'Escape' && !e.defaultPrevented && !e.isComposing) {
       const active = doc.activeElement;
       if (
         active instanceof HTMLElement &&
         host.contains(active) &&
-        !active.closest('dialog[open]') &&
+        !active.closest('dialog[open], [aria-modal="true"]:not([hidden])') &&
         !hasOpenDialog()
       ) {
         active.blur();
@@ -422,8 +483,24 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     searchHasFlag(doc.defaultView?.location?.search ?? '', 'shader-debug');
 
   const onKey = (e: KeyboardEvent) => {
-    if (destroyed || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (isTypingTarget(e.target) || isTypingTarget(doc.activeElement)) return;
+    if (
+      destroyed ||
+      e.isComposing ||
+      e.defaultPrevented ||
+      e.repeat ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey
+    ) {
+      return;
+    }
+    if (
+      isTypingTarget(eventTarget(e)) ||
+      isTypingTarget(e.target) ||
+      isTypingTarget(doc.activeElement)
+    ) {
+      return;
+    }
     if (e.code === 'Backquote') {
       if (e.shiftKey || hasOpenDialog()) return;
       toggleHud();
@@ -432,7 +509,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       toggleCleanView();
     } else if (!e.shiftKey) {
       const panelId = PANEL_HOTKEYS[e.code];
-      if (panelId && !hasOpenDialog('dialog[open]:not(.aw-sheet)') && focusPanel(panelId)) {
+      if (panelId && !hasOpenDialog(false) && focusPanel(panelId)) {
         e.preventDefault();
         return;
       }
@@ -467,8 +544,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     }
   };
   const onSceneLuminance = (e: Event) => {
+    if (destroyed || !e || typeof e !== 'object') return;
     const detail = (e as CustomEvent<unknown>).detail;
-    if (detail === undefined) {
+    if (detail === undefined || detail === null) {
       update({ sceneLuminance: undefined });
     } else if (typeof detail === 'number' && Number.isFinite(detail)) {
       update({ sceneLuminance: detail });
@@ -509,12 +587,12 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       toastTimer = undefined;
       clearTimeout(lockHintTimer);
       lockHintTimer = undefined;
-      doc.removeEventListener('keydown', onKey);
-      doc.removeEventListener('pointerlockchange', syncLock);
-      doc.removeEventListener(SCENE_LUMINANCE_EVENT, onSceneLuminance);
-      host.removeEventListener('keydown', onOverlayKey);
+      safeRun(() => doc.removeEventListener('keydown', onKey));
+      safeRun(() => doc.removeEventListener('pointerlockchange', syncLock));
+      safeRun(() => doc.removeEventListener(SCENE_LUMINANCE_EVENT, onSceneLuminance));
+      safeRun(() => host.removeEventListener('keydown', onOverlayKey));
       for (const type of ['pointerdown', 'mousedown', 'wheel', 'contextmenu'] as const) {
-        host.removeEventListener(type, stop);
+        safeRun(() => host.removeEventListener(type, stop));
       }
       for (const m of mounted) {
         try {
@@ -523,7 +601,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
           obs.error(err, { where: 'ui.panel.destroy', panel: m.panel.id });
         }
       }
-      host.remove();
+      safeRun(() => host.remove());
     },
   };
 }

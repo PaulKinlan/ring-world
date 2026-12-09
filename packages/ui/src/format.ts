@@ -18,12 +18,14 @@ function addCommas(s: string): string {
 
 /** Integer grouped with thousands separators (avoids eager Intl ICU init on startup). */
 function groupInt(v: number): string {
-  if (Number.isFinite(v) && Math.abs(v) < 1e15) {
-    const r = Math.round(v);
-    return addCommas(String(r === 0 ? 0 : r));
+  if (!Number.isFinite(v)) return '—';
+  const rounded = Math.round(v) + 0;
+  if (Math.abs(rounded) < 1e15) {
+    return addCommas(String(rounded === 0 ? 0 : rounded));
   }
   groupLazy ??= new Intl.NumberFormat('en', { maximumFractionDigits: 0 });
-  return groupLazy.format(Math.round(v));
+  const formatted = groupLazy.format(rounded);
+  return formatted === '-0' ? '0' : formatted;
 }
 
 /**
@@ -33,11 +35,13 @@ function groupInt(v: number): string {
  * eager ICU initialization at module load.
  */
 function sig(v: number): string {
-  if (v === 0) return Object.is(v, -0) ? '-0' : '0';
+  if (!Number.isFinite(v)) return '—';
+  if (v === 0) return '0';
   const abs = Math.abs(v);
-  if (!Number.isFinite(v) || abs < 1e-4 || abs >= 1e15) {
+  if (abs < 1e-4 || abs >= 1e15) {
     sig3Lazy ??= new Intl.NumberFormat('en', { maximumSignificantDigits: 3 });
-    return sig3Lazy.format(v);
+    const formatted = sig3Lazy.format(v);
+    return formatted === '-0' ? '0' : formatted;
   }
   const neg = v < 0 ? '-' : '';
   const raw = String(abs);
@@ -88,32 +92,36 @@ function sig(v: number): string {
 /** A length in metres with sensible units: m, km, million km. */
 export function formatLength(m: number): string {
   if (!Number.isFinite(m)) return '—';
-  const a = Math.abs(m);
-  if (a < 1000) return `${sig(m)} m`;
-  if (a < 1e9) return `${sig(m / 1000)} km`;
-  return `${sig(m / 1e9)} million km`;
+  const val = m === 0 ? 0 : m;
+  const a = Math.abs(val);
+  if (a < 1000) return `${sig(val)} m`;
+  if (a < 1e9) return `${sig(val / 1000)} km`;
+  return `${sig(val / 1e9)} million km`;
 }
 
 /** A duration in seconds: 45 s, 90 min, 30 h, 12 days. */
 export function formatDuration(s: number): string {
   if (!Number.isFinite(s)) return '—';
-  const a = Math.abs(s);
-  if (a < 120) return `${sig(s)} s`;
-  if (a < 2 * 3600) return `${sig(s / 60)} min`;
-  if (a < 3 * 86400) return `${sig(s / 3600)} h`;
-  return `${sig(s / 86400)} days`;
+  const val = s === 0 ? 0 : s;
+  const a = Math.abs(val);
+  if (a < 120) return `${sig(val)} s`;
+  if (a < 2 * 3600) return `${sig(val / 60)} min`;
+  if (a < 3 * 86400) return `${sig(val / 3600)} h`;
+  return `${sig(val / 86400)} days`;
 }
 
 /** Gravity in g, two decimals at most. */
 export function formatGravity(g: number): string {
   if (!Number.isFinite(g)) return '—';
-  return `${Number(g.toFixed(2))} g`;
+  if (Math.abs(g) >= 1e15) return `${sig(g)} g`;
+  const rounded = Number(g.toFixed(2)) + 0;
+  return `${rounded === 0 ? 0 : rounded} g`;
 }
 
 /** A time scale: ×1, ×250, ×100,000; 0 (or non-finite / negative) is "paused". */
 export function formatScale(x: number): string {
   if (!Number.isFinite(x) || x <= 0) return 'paused';
-  return `×${x < 10 ? Number(x.toFixed(1)) : groupInt(x)}`;
+  return `×${x < 10 ? Number(x.toFixed(1)) + 0 : groupInt(x)}`;
 }
 
 /** Fraction of the local day as a 24-hour clock, e.g. 0.5 → "12:00". */
@@ -129,8 +137,11 @@ export function formatDayClock(fraction: number): string {
 /** Milliseconds with one or two decimals. */
 export function formatMs(ms: number): string {
   if (!Number.isFinite(ms)) return '—';
-  const safe = Object.is(ms, -0) ? 0 : ms;
-  return `${Math.abs(safe) < 10 ? safe.toFixed(2) : safe.toFixed(1)} ms`;
+  const val = ms === 0 ? 0 : ms;
+  const a = Math.abs(val);
+  if (a >= 1e9) return `${sig(val)} ms`;
+  const fixed = a < 10 ? val.toFixed(2) : val.toFixed(1);
+  return `${fixed === '-0.00' || fixed === '-0.0' ? fixed.slice(1) : fixed} ms`;
 }
 
 /** Bytes as MB or GB. */
@@ -138,6 +149,7 @@ export function formatBytes(b: number): string {
   if (!Number.isFinite(b)) return '—';
   const clamped = Math.max(0, b);
   if (clamped < 1e9) return `${(clamped / 1e6).toFixed(clamped < 1e7 ? 1 : 0)} MB`;
+  if (clamped >= 1e21) return `${sig(clamped / 1e9)} GB`;
   return `${(clamped / 1e9).toFixed(2)} GB`;
 }
 

@@ -18,12 +18,13 @@ export const SCENE_LUMINANCE_DATASET_KEY = 'awSceneLuminance';
  * contrast-floored panel scrim alpha in `[0.76, 0.88]` quantized to `0.01` steps.
  */
 export function scrimAlphaForLuminance(sceneLuminance?: number): number {
-  if (sceneLuminance === undefined || !Number.isFinite(sceneLuminance)) {
+  if (typeof sceneLuminance !== 'number' || !Number.isFinite(sceneLuminance)) {
     return SCRIM_ALPHA_DEFAULT;
   }
   const t = Math.min(1, Math.max(0, sceneLuminance));
   const raw = SCRIM_ALPHA_MIN + (SCRIM_ALPHA_MAX - SCRIM_ALPHA_MIN) * t;
-  return Math.round(raw * 100) / 100;
+  const quantized = Math.round(raw * 100) / 100;
+  return Math.min(SCRIM_ALPHA_MAX, Math.max(SCRIM_ALPHA_MIN, quantized));
 }
 
 /** Formats the quantized scrim alpha CSS value string for `--aw-bg-alpha`. */
@@ -35,5 +36,6 @@ export function formatScrimAlpha(sceneLuminance?: number): string {
 export function parseDatasetLuminance(raw: string | undefined): number | undefined {
   if (typeof raw !== 'string' || raw.trim() === '') return undefined;
   const n = Number(raw);
-  return Number.isFinite(n) ? n : undefined;
+  if (!Number.isFinite(n)) return undefined;
+  return n === 0 ? 0 : n;
 }

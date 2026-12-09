@@ -20,12 +20,12 @@ export interface Box {
 }
 
 function safePositiveDim(v: number): number {
-  return Number.isFinite(v) && v > 0 ? v : 0;
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
 }
 
 function isFiniteBox(b: Box | null | undefined): b is Box {
+  if (!b || typeof b !== 'object') return false;
   return (
-    b != null &&
     Number.isFinite(b.left) &&
     Number.isFinite(b.top) &&
     Number.isFinite(b.right) &&
@@ -66,7 +66,7 @@ export function inThumbZone(box: Box, width: number, height: number): boolean {
 
 /** True when the viewport is taller than it is wide. */
 export function isPortrait(win: Window): boolean {
-  if (!win) return false;
+  if (!win || typeof win !== 'object') return false;
   const w = win.innerWidth;
   const h = win.innerHeight;
   if (!Number.isFinite(w) || !Number.isFinite(h)) return false;
@@ -78,7 +78,7 @@ export function isPortrait(win: Window): boolean {
  * short side of the viewport is under 500 CSS px. Tablets and laptops keep the M1 layout.
  */
 export function phoneLayoutApplies(win: Window): boolean {
-  if (!win) return false;
+  if (!win || typeof win !== 'object') return false;
   let coarse = false;
   try {
     coarse = win.matchMedia?.('(pointer: coarse)')?.matches === true;

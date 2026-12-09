@@ -83,5 +83,7 @@ describe('mobile-layout geometry & viewport guards', () => {
         matchMedia: () => ({ matches: true }) as MediaQueryList,
       } as unknown as Window),
     ).toBe(false);
+    expect(isPortrait('bad' as unknown as Window)).toBe(false);
+    expect(phoneLayoutApplies('bad' as unknown as Window)).toBe(false);
   });
 });
