@@ -1,0 +1,192 @@
+// Auto-discovered M4-C Modular Building sim system (`order: 234`, strictly dormant
+// unless `?flags=building` or `setBuildingEnabled(world, true)`).
+import type { Ground, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { ringKeyForSpec } from '../atlas/state.ts';
+import type { System, World } from '../core/types.ts';
+import { getPlayerGround } from '../player/system.ts';
+import { createBuildingInstanceBuffer, RingBuildingLog } from './log.ts';
+import {
+  BUILDING_FLAG,
+  BUILDING_MAX_PARTS,
+  BUILDING_SHELTER_RADIUS_M,
+  type BuildingPartInstanceBuffer,
+  type BuildingPlaceOutcome,
+  type BuildingPlaceRequest,
+  type BuildingSnapshot,
+  type BuildingStateSnapshot,
+} from './types.ts';
+
+interface BuildingRuntime {
+  readonly log: RingBuildingLog;
+  readonly parts: BuildingPartInstanceBuffer;
+  readonly state: BuildingStateSnapshot;
+  enabledOverride: boolean | undefined;
+  customGround: Ground | null;
+  lastRing: RingSpec | null;
+  lastPatinaSyncTick: number;
+}
+
+const runtimes = new WeakMap<World, BuildingRuntime>();
+
+function getOrCreateRuntime(world: World): BuildingRuntime {
+  let rt = runtimes.get(world);
+  if (!rt) {
+    const log = new RingBuildingLog();
+    const parts = createBuildingInstanceBuffer(BUILDING_MAX_PARTS);
+    const active = world.flags.has(BUILDING_FLAG);
+    rt = {
+      log,
+      parts,
+      enabledOverride: undefined,
+      customGround: null,
+      lastRing: world.ring,
+      lastPatinaSyncTick: -1,
+      state: {
+        active,
+        ringKey: world.ring ? ringKeyForSpec(world.ring) : 'unknown',
+        count: 0,
+        enclosedShelter: {
+          sheltered: false,
+          shelterCenter: null,
+          radiusM: BUILDING_SHELTER_RADIUS_M,
+          wallCount: 0,
+          roofCount: 0,
+        },
+        parts,
+      },
+    };
+    runtimes.set(world, rt);
+  }
+  return rt;
+}
+
+/** True when opt-in modular building is active on `world`. */
+export function buildingEnabled(world: World): boolean {
+  const rt = runtimes.get(world);
+  if (rt && rt.enabledOverride !== undefined) return rt.enabledOverride;
+  return world.flags.has(BUILDING_FLAG);
+}
+
+/** Programmatically overrides building enablement on `world`. */
+export function setBuildingEnabled(world: World, enabled: boolean | undefined): void {
+  const rt = getOrCreateRuntime(world);
+  rt.enabledOverride = enabled;
+  rt.state.active = buildingEnabled(world);
+}
+
+/** Attaches a custom terrain `Ground` (primarily for unit tests). */
+export function setBuildingGround(world: World, ground: Ground | null): void {
+  getOrCreateRuntime(world).customGround = ground;
+}
+
+/** Returns the mutable `RingBuildingLog` for `world`. */
+export function getBuildingLog(world: World): RingBuildingLog {
+  return getOrCreateRuntime(world).log;
+}
+
+/** Returns the preallocated SoA `BuildingPartInstanceBuffer` consumed by `render-building`. */
+export function getBuildingInstanceBuffer(world: World): BuildingPartInstanceBuffer {
+  return getOrCreateRuntime(world).parts;
+}
+
+/** Returns the full zero-allocation `BuildingStateSnapshot` for `world`. */
+export function getBuildingState(world: World): BuildingStateSnapshot {
+  const rt = getOrCreateRuntime(world);
+  rt.state.active = buildingEnabled(world);
+  if (world.ring && rt.lastRing !== world.ring) {
+    rt.lastRing = world.ring;
+    rt.state.ringKey = ringKeyForSpec(world.ring);
+    rt.log.dirty = true;
+  }
+  if (rt.log.dirty && world.ring) {
+    rt.log.syncToBuffer(rt.parts, world.tick, world.ring.circumferenceM, rt.state.enclosedShelter);
+    rt.state.count = rt.parts.count;
+  }
+  return rt.state;
+}
+
+/** Places a snapped structural part on `world` with slope, reach, support & overlap checks. */
+export function placeWorldBuildingPart(
+  world: World,
+  req: BuildingPlaceRequest,
+): BuildingPlaceOutcome {
+  const rt = getOrCreateRuntime(world);
+  if (!buildingEnabled(world) || !world.ring) {
+    return { placed: false, reason: 'inactive' };
+  }
+  const ground = rt.customGround ?? getPlayerGround(world, world.ring);
+  const res = rt.log.place(req, world.ring, world.view.pos, ground, world.tick);
+  if (res.placed) {
+    rt.log.syncToBuffer(rt.parts, world.tick, world.ring.circumferenceM, rt.state.enclosedShelter);
+    rt.state.count = rt.parts.count;
+    obs.event('building.place', { kind: req.kind, count: rt.state.count });
+  }
+  return res;
+}
+
+/** Removes an existing placed part by ID and refreshes shelter evaluation. */
+export function removeWorldBuildingPart(world: World, partId: number): boolean {
+  const rt = getOrCreateRuntime(world);
+  if (!buildingEnabled(world)) return false;
+  const ok = rt.log.remove(partId);
+  if (ok && world.ring) {
+    rt.log.syncToBuffer(rt.parts, world.tick, world.ring.circumferenceM, rt.state.enclosedShelter);
+    rt.state.count = rt.parts.count;
+    obs.event('building.remove', { partId, count: rt.state.count });
+  }
+  return ok;
+}
+
+export function exportWorldBuildingSnapshot(world: World): BuildingSnapshot {
+  return getOrCreateRuntime(world).log.exportSnapshot();
+}
+
+export function importWorldBuildingSnapshot(world: World, raw: unknown): boolean {
+  const rt = getOrCreateRuntime(world);
+  if (!world.ring) return false;
+  const ok = rt.log.importSnapshot(raw, world.ring.circumferenceM);
+  if (ok) {
+    rt.log.syncToBuffer(rt.parts, world.tick, world.ring.circumferenceM, rt.state.enclosedShelter);
+    rt.state.count = rt.parts.count;
+  }
+  return ok;
+}
+
+/** Auto-discovered modular building system (`order: 234`). Zero allocations per tick. */
+export const system: System = {
+  name: 'building',
+  order: 234,
+  tick(world: World): void {
+    const rt = runtimes.get(world);
+    const enabled =
+      rt && rt.enabledOverride !== undefined ? rt.enabledOverride : world.flags.has(BUILDING_FLAG);
+    if (!enabled) {
+      if (rt) rt.state.active = false;
+      return;
+    }
+
+    const activeRt = rt ?? getOrCreateRuntime(world);
+    activeRt.state.active = true;
+    const ring = world.ring;
+    if (!ring) return;
+
+    if (activeRt.lastRing !== ring) {
+      activeRt.lastRing = ring;
+      activeRt.state.ringKey = ringKeyForSpec(ring);
+      activeRt.log.dirty = true;
+    }
+
+    // Re-sync SoA instance buffer on placement mutations or once per 600 ticks for patina drift.
+    if (activeRt.log.dirty || world.tick - activeRt.lastPatinaSyncTick >= 600) {
+      activeRt.log.syncToBuffer(
+        activeRt.parts,
+        world.tick,
+        ring.circumferenceM,
+        activeRt.state.enclosedShelter,
+      );
+      activeRt.state.count = activeRt.parts.count;
+      activeRt.lastPatinaSyncTick = world.tick;
+    }
+  },
+};
