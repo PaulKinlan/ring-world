@@ -2,7 +2,7 @@
 // Starts hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
 // per-frame work until activated via `FLAG_HUB_EVENT`. Zero `style.ts` edits.
 import { h, setAttr, setText } from '../../dom.ts';
-import type { Panel, PanelInstance } from '../../types.ts';
+import type { Panel, PanelInstance, UiApi } from '../../types.ts';
 import {
   applyPresetToFlags,
   FLAG_HUB_APPLY_EVENT,
@@ -330,30 +330,94 @@ a.aw-flaghub-wb:focus-visible {
   line-height: 1.3;
   color: #d1def0;
 }
+.aw-ui button.aw-flaghub-open:focus-visible,
+.aw-ui button.aw-flaghub-close:focus-visible,
+.aw-ui button.aw-flaghub-clear:focus-visible,
+.aw-ui button.aw-flaghub-keep:focus-visible,
+.aw-ui button.aw-flaghub-preset:focus-visible,
+.aw-ui button.aw-flaghub-chip:focus-visible,
+button.aw-flaghub-open:focus-visible,
+button.aw-flaghub-close:focus-visible,
+button.aw-flaghub-clear:focus-visible,
+button.aw-flaghub-keep:focus-visible,
+button.aw-flaghub-preset:focus-visible,
+button.aw-flaghub-chip:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
 @media (forced-colors: active) {
+  dialog.aw-flaghub-dialog {
+    border: 2px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
   .aw-ui button.aw-flaghub-open,
   .aw-ui button.aw-flaghub-close,
   .aw-ui button.aw-flaghub-clear,
   .aw-ui button.aw-flaghub-keep,
   .aw-ui button.aw-flaghub-preset,
   .aw-ui button.aw-flaghub-chip,
-  .aw-ui a.aw-flaghub-wb,
-  dialog.aw-flaghub-dialog {
+  button.aw-flaghub-open,
+  button.aw-flaghub-close,
+  button.aw-flaghub-clear,
+  button.aw-flaghub-keep,
+  button.aw-flaghub-preset,
+  button.aw-flaghub-chip {
+    forced-color-adjust: auto;
     border: 2px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-ui a.aw-flaghub-wb,
+  a.aw-flaghub-wb {
+    forced-color-adjust: auto;
+    border: 2px solid LinkText;
     background: Canvas;
-    color: CanvasText;
+    color: LinkText;
   }
   .aw-ui button.aw-flaghub-preset[aria-pressed="true"],
   .aw-ui button.aw-flaghub-chip[aria-pressed="true"],
-  .aw-ui button.aw-flaghub-keep[aria-pressed="true"] {
+  .aw-ui button.aw-flaghub-keep[aria-pressed="true"],
+  button.aw-flaghub-preset[aria-pressed="true"],
+  button.aw-flaghub-chip[aria-pressed="true"],
+  button.aw-flaghub-keep[aria-pressed="true"] {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
+  .aw-ui button.aw-flaghub-open:focus-visible,
+  .aw-ui button.aw-flaghub-close:focus-visible,
+  .aw-ui button.aw-flaghub-clear:focus-visible,
+  .aw-ui button.aw-flaghub-keep:focus-visible,
+  .aw-ui button.aw-flaghub-preset:focus-visible,
+  .aw-ui button.aw-flaghub-chip:focus-visible,
+  .aw-ui a.aw-flaghub-wb:focus-visible,
+  button.aw-flaghub-open:focus-visible,
+  button.aw-flaghub-close:focus-visible,
+  button.aw-flaghub-clear:focus-visible,
+  button.aw-flaghub-keep:focus-visible,
+  button.aw-flaghub-preset:focus-visible,
+  button.aw-flaghub-chip:focus-visible,
+  a.aw-flaghub-wb:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-panel.aw-p-flag-hub,
+  .aw-panel.aw-p-flag-hub *,
+  dialog.aw-flaghub-dialog,
+  dialog.aw-flaghub-dialog * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 `;
 
-export interface FlagHubPanelOptions extends FlagHubPanelDetail {
+export interface FlagHubPanelOptions
+  extends FlagHubPanelDetail,
+    Partial<Pick<UiApi, 'exitPointerLock' | 'releaseGameInput'>> {
   readonly onApply?: (detail: FlagHubApplyDetail) => void;
 }
 
@@ -364,18 +428,27 @@ export interface FlagHubPanelHandle {
   destroy(): void;
 }
 
-function injectStyleOnce(): void {
-  if (typeof document === 'undefined' || !document.head) return;
-  if (document.getElementById(STYLE_ID)) return;
-  const style = document.createElement('style');
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  document.head.appendChild(style);
+  host.appendChild(style);
 }
 
-function removeStyle(): void {
-  if (typeof document === 'undefined') return;
-  document.getElementById(STYLE_ID)?.remove();
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  if (prev <= 1) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(STYLE_ID)?.remove();
+  } else {
+    styleUsersByDoc.set(doc, prev - 1);
+  }
 }
 
 export function mountFlagHubPanel(
@@ -393,7 +466,9 @@ export function mountFlagHubPanel(
   let note = init.note;
   let urlPreview = init.urlPreview;
   let built = false;
+  let styleAcquired = false;
   let destroyed = false;
+  let returnFocusEl: HTMLElement | null = null;
 
   let openBtn: HTMLButtonElement | null = null;
   let dialog: HTMLDialogElement | null = null;
@@ -432,17 +507,64 @@ export function mountFlagHubPanel(
     doc.dispatchEvent(new CustomEvent<FlagHubApplyDetail>(FLAG_HUB_APPLY_EVENT, { detail }));
   }
 
-  function openDialog(): void {
-    if (!dialog) return;
-    isOpen = true;
+  function canFocus(el: HTMLElement | null): el is HTMLElement {
+    return Boolean(
+      el?.isConnected && typeof el.focus === 'function' && (!root.hidden || !root.contains(el)),
+    );
+  }
+
+  function restoreFocus(): void {
+    const target = returnFocusEl;
+    returnFocusEl = null;
+    if (destroyed) return;
+    if (canFocus(target)) {
+      try {
+        target.focus();
+        return;
+      } catch {
+        // Fall back to openBtn below.
+      }
+    }
+    if (canFocus(openBtn)) {
+      try {
+        openBtn.focus();
+      } catch {
+        // Ignore focus errors in synthetic DOM environments.
+      }
+    }
+  }
+
+  function releaseControlsForDialog(): void {
     try {
-      if (typeof document !== 'undefined' && document.pointerLockElement) {
-        document.exitPointerLock?.();
+      if (initial.exitPointerLock) {
+        initial.exitPointerLock();
+      } else if (doc.pointerLockElement) {
+        doc.exitPointerLock?.();
       }
     } catch {
       // ignore pointer lock exit failures
     }
-    if (!dialog.open) {
+    try {
+      initial.releaseGameInput?.();
+    } catch {
+      // ignore input release failures
+    }
+  }
+
+  function openDialog(): void {
+    if (!dialog) return;
+    isOpen = true;
+    const alreadyOpen = dialog.open || dialog.hasAttribute('open');
+    if (!alreadyOpen) {
+      const active = doc.activeElement;
+      returnFocusEl =
+        active &&
+        typeof (active as HTMLElement).focus === 'function' &&
+        active !== doc.body &&
+        active !== doc.documentElement
+          ? (active as HTMLElement)
+          : openBtn;
+      releaseControlsForDialog();
       if (typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -456,9 +578,10 @@ export function mountFlagHubPanel(
     if (openBtn) setAttr(openBtn, 'aria-expanded', 'true');
   }
 
-  function closeDialog(): void {
+  function closeDialog(shouldRestoreFocus = true): void {
     isOpen = false;
-    if (dialog) {
+    const wasOpen = Boolean(dialog && (dialog.open || dialog.hasAttribute('open')));
+    if (dialog && wasOpen) {
       if (typeof dialog.close === 'function' && dialog.open) {
         dialog.close();
       } else {
@@ -466,6 +589,11 @@ export function mountFlagHubPanel(
       }
     }
     if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+    if (wasOpen && shouldRestoreFocus) {
+      restoreFocus();
+    } else if (!shouldRestoreFocus) {
+      returnFocusEl = null;
+    }
   }
 
   function rebuildSections(): void {
@@ -567,7 +695,10 @@ export function mountFlagHubPanel(
   function ensureBuilt(): void {
     if (built) return;
     built = true;
-    injectStyleOnce();
+    if (!styleAcquired) {
+      styleAcquired = true;
+      acquireStyle(doc);
+    }
 
     const titleId = 'aw-flaghub-title';
     openBtn = h('button', {
@@ -678,6 +809,9 @@ export function mountFlagHubPanel(
     dialog.addEventListener('close', () => {
       isOpen = false;
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+      if (!destroyed && returnFocusEl !== null) {
+        restoreFocus();
+      }
     });
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) closeDialog();
@@ -691,7 +825,7 @@ export function mountFlagHubPanel(
     if (destroyed) return;
     if (!visible) {
       root.hidden = true;
-      if (isOpen) closeDialog();
+      if (isOpen || dialog?.open || dialog?.hasAttribute('open')) closeDialog();
       return;
     }
 
@@ -812,10 +946,13 @@ export function mountFlagHubPanel(
       if (destroyed) return;
       destroyed = true;
       doc.removeEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
-      closeDialog();
+      closeDialog(false);
       root.hidden = true;
       root.textContent = '';
-      removeStyle();
+      if (styleAcquired) {
+        styleAcquired = false;
+        releaseStyle(doc);
+      }
     },
   };
 }
@@ -826,7 +963,10 @@ const flagHubPanel: Panel = {
   order: 78,
   mount(ctx): PanelInstance {
     ctx.el.hidden = true;
-    const handle = mountFlagHubPanel(ctx.el);
+    const handle = mountFlagHubPanel(ctx.el, {
+      exitPointerLock: ctx.api.exitPointerLock,
+      releaseGameInput: ctx.api.releaseGameInput,
+    });
     return {
       render() {
         // Driven on demand by FLAG_HUB_EVENT; 0 per-frame work when dormant or idle.
