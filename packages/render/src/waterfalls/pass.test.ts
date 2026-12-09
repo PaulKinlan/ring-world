@@ -1,8 +1,9 @@
 // Lifecycle, re-init/mid-init cancellation, partial-throw cleanup, and non-finite guards (#746).
+import type { FrameContext } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cullWaterfallsInto, evaluateWaterfallVisibility, type VisibleWaterfall } from './cull.ts';
-import { buildWaterfallPreset } from './features.ts';
+import { buildWaterfallPreset, WATERFALL_RAPIDS_TUNING } from './features.ts';
 import {
   fillMistBillboardsInto,
   fillMistVolumesInto,
@@ -22,6 +23,7 @@ interface FakeBuffer {
 function makeFakeDevice(
   opts: {
     failBufferAt?: number;
+    failPipelineAt?: number;
     pipelineDeferreds?: Array<{ resolve: (p: GPURenderPipeline) => void }>;
   } = {},
 ) {
@@ -51,6 +53,9 @@ function makeFakeDevice(
     }),
     createRenderPipelineAsync: vi.fn(() => {
       const idx = pipelineIndex++;
+      if (opts.failPipelineAt !== undefined && idx + 1 === opts.failPipelineAt) {
+        return Promise.reject(new Error(`simulated pipeline failure #${idx + 1}`));
+      }
       if (opts.pipelineDeferreds) {
         return new Promise<GPURenderPipeline>((resolve) => {
           opts.pipelineDeferreds?.push({ resolve });
@@ -211,5 +216,98 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(() => buildRibbonMesh(300, 100, 200)).toThrow(RangeError);
     expect(ribbonLipOverlapM(Number.NaN, Number.POSITIVE_INFINITY)).toBe(2.5);
     expect(ribbonPlungeSinkM(Number.NaN)).toBe(0.6);
+  });
+
+  it('cleans up device state on pipeline rejection and sanitizes non-finite timeS/ring/widthM in encode (#950)', async () => {
+    const failFake = makeFakeDevice({ failPipelineAt: 2 });
+    const failedPass = createWaterfallsPass();
+    await expect(failedPass.init(failFake.device, ring)).rejects.toThrow(
+      /simulated pipeline failure #2/,
+    );
+    expect(failFake.buffers.length).toBe(0);
+
+    const preset = buildWaterfallPreset('cataract-300m', ring);
+    const feat = preset.features[0];
+    if (!feat) throw new Error('missing preset feature');
+
+    const fake = makeFakeDevice();
+    const pass = createWaterfallsPass({
+      initialFeatures: [feat],
+      rapidsTuning: {
+        ...WATERFALL_RAPIDS_TUNING,
+        foamBrightness: Number.NaN,
+        foamGain: Number.NaN,
+      },
+    });
+    await pass.init(fake.device, ring);
+
+    const beginRenderPass = vi.fn(() => ({
+      setBindGroup: vi.fn(),
+      setPipeline: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+      end: vi.fn(),
+    }));
+    const badRing = {
+      ...ring,
+      gravityG: Number.NaN,
+      atmosphere: {
+        ...ring.atmosphere,
+        density: Number.NaN,
+        tintRGB: [Number.NaN, 0.5, Number.POSITIVE_INFINITY] as [number, number, number],
+      },
+      star: {
+        ...ring.star,
+        colorRGB: [Number.NaN, 1, Number.NaN] as [number, number, number],
+      },
+    };
+    const ctx = {
+      device: fake.device,
+      encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      ring: badRing,
+      quality: 'high' as const,
+      width: 1280,
+      height: 720,
+      timeS: Number.NaN,
+      view: {
+        ts0: feat.ts0,
+        s: feat.s - 300,
+        u: feat.u,
+        h: feat.lipH - feat.dropM * 0.5,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.0,
+        timeS: 0,
+      },
+      origin: { absS: feat.ts0 * 64 + feat.s - 300, u: feat.u, h: 0 },
+    } as unknown as FrameContext;
+
+    pass.encode(ctx);
+    expect(pass.stats.drawnRibbons).toBe(1);
+    expect(beginRenderPass).toHaveBeenCalledTimes(1);
+
+    const writeCalls = (fake.device.queue.writeBuffer as ReturnType<typeof vi.fn>).mock.calls;
+    // Skip first 6 mesh writes during init(); inspect per-frame uniform & instance buffer writes.
+    for (const call of writeCalls.slice(6)) {
+      const buf = call[2] as ArrayBuffer;
+      const offset = call[3] as number;
+      const bytes = call[4] as number;
+      const view = new Float32Array(buf, offset, bytes / 4);
+      for (let i = 0; i < view.length; i++) {
+        expect(Number.isFinite(view[i])).toBe(true);
+      }
+    }
+
+    // Non-positive widthM/radiusM must reset drawn stats and skip drawing.
+    pass.encode({ ...ctx, ring: { ...ring, widthM: 0 } });
+    expect(pass.stats.drawnRibbons).toBe(0);
+    expect(pass.stats.drawnVolumes).toBe(0);
+    expect(pass.stats.drawnBillboards).toBe(0);
+
+    pass.destroy();
   });
 });
