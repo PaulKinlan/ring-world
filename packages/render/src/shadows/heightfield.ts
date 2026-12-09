@@ -178,6 +178,7 @@ export class HeightfieldPart implements ShadowPart {
   #marchPipeline: GPUComputePipeline | null = null;
   #marchBind: GPUBindGroup | null = null;
   #paramBuffer: GPUBuffer | null = null;
+  readonly #marchPassDesc: GPUComputePassDescriptor = { label: 'hf march' };
   #maxPipeline: GPUComputePipeline | null = null;
   #maxBind: GPUBindGroup | null = null;
   #maxHBuffer: GPUBuffer | null = null;
@@ -565,6 +566,8 @@ export class HeightfieldPart implements ShadowPart {
     this.#sourceGeneration = -1;
     this.#device = null;
     this.#job = -1;
+    this.#copySrc.texture = undefined as unknown as GPUTexture;
+    this.#copyDst.texture = undefined as unknown as GPUTexture;
     for (const l of this.#levels) l.valid = false;
   }
 
@@ -651,16 +654,22 @@ export class HeightfieldPart implements ShadowPart {
     // can overwrite an evicted layer.
     const blitEncoder = device.createCommandEncoder({ label: 'hf blit' });
     const pass = blitEncoder.beginRenderPass(this.#blitPass as GPURenderPassDescriptor);
-    pass.setPipeline(this.#blitPipeline as GPURenderPipeline);
-    pass.setBindGroup(0, this.#blitBind);
-    pass.setVertexBuffer(0, buffer);
-    pass.draw(4, n);
-    pass.end();
+    try {
+      pass.setPipeline(this.#blitPipeline as GPURenderPipeline);
+      pass.setBindGroup(0, this.#blitBind);
+      pass.setVertexBuffer(0, buffer);
+      pass.draw(4, n);
+    } finally {
+      pass.end();
+    }
     const maxPass = blitEncoder.beginComputePass({ label: 'hf max reduce' });
-    maxPass.setPipeline(this.#maxPipeline as GPUComputePipeline);
-    maxPass.setBindGroup(0, this.#maxBind);
-    maxPass.dispatchWorkgroups(1);
-    maxPass.end();
+    try {
+      maxPass.setPipeline(this.#maxPipeline as GPUComputePipeline);
+      maxPass.setBindGroup(0, this.#maxBind);
+      maxPass.dispatchWorkgroups(1);
+    } finally {
+      maxPass.end();
+    }
     blitEncoder.copyBufferToBuffer(
       this.#newMaxHBuffer as GPUBuffer,
       0,
@@ -711,27 +720,35 @@ export class HeightfieldPart implements ShadowPart {
       p.byteOffset,
       p.byteLength,
     );
-    const pass = ctx.encoder.beginComputePass();
-    pass.setPipeline(this.#marchPipeline as GPUComputePipeline);
-    pass.setBindGroup(0, this.#marchBind);
-    pass.dispatchWorkgroups(HF_TEXELS / 8, HF_ROWS_PER_FRAME / 8);
-    pass.end();
+    const pass = ctx.encoder.beginComputePass(this.#marchPassDesc);
+    try {
+      pass.setPipeline(this.#marchPipeline as GPUComputePipeline);
+      pass.setBindGroup(0, this.#marchBind);
+      pass.dispatchWorkgroups(HF_TEXELS / 8, HF_ROWS_PER_FRAME / 8);
+    } finally {
+      pass.end();
+    }
     this.#jobRow += HF_ROWS_PER_FRAME;
     if (this.#jobRow < HF_TEXELS) return;
 
     // Done: the finished heights and shadow replace the live ones for this level.
     const src = this.#copySrc;
     const dst = this.#copyDst;
-    (dst.origin as GPUOrigin3DDict).z = job;
-    src.texture = this.#newHeights as GPUTexture;
-    dst.texture = this.#heights as GPUTexture;
-    ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
-    src.texture = this.#newShadow as GPUTexture;
-    dst.texture = this.#shadows as GPUTexture;
-    ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
-    src.texture = this.#newFarShadow as GPUTexture;
-    dst.texture = this.#farShadows as GPUTexture;
-    ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
+    try {
+      (dst.origin as GPUOrigin3DDict).z = job;
+      src.texture = this.#newHeights as GPUTexture;
+      dst.texture = this.#heights as GPUTexture;
+      ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
+      src.texture = this.#newShadow as GPUTexture;
+      dst.texture = this.#shadows as GPUTexture;
+      ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
+      src.texture = this.#newFarShadow as GPUTexture;
+      dst.texture = this.#farShadows as GPUTexture;
+      ctx.encoder.copyTextureToTexture(src, dst, this.#copySize);
+    } finally {
+      src.texture = undefined as unknown as GPUTexture;
+      dst.texture = undefined as unknown as GPUTexture;
+    }
     ctx.encoder.copyBufferToBuffer(
       this.#newMaxHBuffer as GPUBuffer,
       0,

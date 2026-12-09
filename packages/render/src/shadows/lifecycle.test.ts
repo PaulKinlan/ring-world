@@ -5,6 +5,7 @@ import { HifiTargets } from '../frame/hifi-targets.ts';
 import { TextureOutput } from '../frame/output.ts';
 import { SceneTargets } from '../frame/targets.ts';
 import { CascadeShadowPart } from './cascade-part.ts';
+import { registerShadowCaster, unregisterShadowCaster } from './casters.ts';
 import { ContactShadowPass } from './contact.ts';
 import { CONTACT_SHADOWS_PASS_ORDER, ContactShadowsRenderPass } from './contact-pass.ts';
 import { HeightfieldPart } from './heightfield.ts';
@@ -550,5 +551,141 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     expect(oomPass.resources).toBeNull();
     expect(oom.textures.every((t) => t.destroyed)).toBe(true);
     expect(oom.buffers.every((b) => b.destroyed)).toBe(true);
+  });
+
+  it('defers CascadeShadowPart map retirement across quality toggles and closes passes on throw (#1277)', () => {
+    const { device, textures } = createFakeDevice();
+    const resources = ShadowResources.acquire(device);
+    const part = new CascadeShadowPart();
+    part.init(device, smallRing, resources);
+
+    const makeCtx = (quality: 'high' | 'low', encoder: GPUCommandEncoder) =>
+      ({
+        device,
+        encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: 1.7 },
+        ring: smallRing,
+        timeS: 0,
+        quality,
+        width: 1280,
+        height: 720,
+      }) as unknown as Parameters<CascadeShadowPart['encode']>[0];
+
+    const enc = createFakeEncoder();
+    // 1. Frame 1 ('high'): allocates first cascade texture array.
+    part.encode(makeCtx('high', enc), resources);
+    const highTex = part.texture as unknown as TrackedTex | null;
+    expect(highTex).not.toBeNull();
+    expect(highTex?.destroyed).toBe(false);
+
+    // 2. Frame 2 ('low'): replaces cascade map; highTex stays alive through this encoder submit.
+    part.encode(makeCtx('low', enc), resources);
+    const lowTex = part.texture as unknown as TrackedTex | null;
+    expect(lowTex).not.toBeNull();
+    expect(lowTex).not.toBe(highTex);
+    expect(highTex?.destroyed).toBe(false);
+
+    // 3. Frame 3 ('low'): shifts highTex from #retireNow -> #retirePrev (still alive for 1 more frame).
+    part.encode(makeCtx('low', enc), resources);
+    expect(highTex?.destroyed).toBe(false);
+
+    // 4. Frame 4 ('high'): flushes highTex and defers lowTex.
+    part.encode(makeCtx('high', enc), resources);
+    const highTex2 = part.texture as unknown as TrackedTex | null;
+    expect(highTex?.destroyed).toBe(true);
+    expect(lowTex?.destroyed).toBe(false);
+    expect(highTex2).not.toBe(lowTex);
+
+    // 5. Throwing inside beginRenderPass's setBindGroup still calls pass.end().
+    let ended = 0;
+    const throwingEncoder = {
+      ...createFakeEncoder(),
+      beginRenderPass() {
+        return {
+          setPipeline() {},
+          setBindGroup() {
+            throw new Error('simulated cascade bind failure');
+          },
+          end() {
+            ended++;
+          },
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+    const dummyCaster = {
+      name: 'dummy-throw-test',
+      drawShadow() {},
+    };
+    const starUp = new CascadeShadowPart({
+      star(_ctx, out) {
+        out.x = 0;
+        out.y = 0;
+        out.z = 1;
+        out.visible = 1;
+        out.angularRadius = 0.01;
+        return out;
+      },
+    });
+    starUp.init(device, smallRing, resources);
+    registerShadowCaster(device, dummyCaster);
+    try {
+      expect(() => starUp.encode(makeCtx('high', throwingEncoder), resources)).toThrow(
+        /simulated cascade bind failure/,
+      );
+      expect(ended).toBe(1);
+    } finally {
+      unregisterShadowCaster(device, dummyCaster);
+      starUp.destroy();
+    }
+
+    // 6. destroy() reclaims active and retired cascade maps immediately.
+    part.destroy();
+    expect(lowTex?.destroyed).toBe(true);
+    expect(highTex2?.destroyed).toBe(true);
+    resources.release();
+    expect(textures.every((t) => t.destroyed)).toBe(true);
+  });
+
+  it('closes ContactShadowPass and HeightfieldPart passes unconditionally on throw (#1277)', () => {
+    const { device } = createFakeDevice();
+    const resources = ShadowResources.acquire(device);
+    const contact = new ContactShadowPass(device);
+
+    let computeEnded = 0;
+    const throwingComputeEnc = {
+      beginComputePass() {
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {
+            throw new Error('simulated contact dispatch failure');
+          },
+          end() {
+            computeEnded++;
+          },
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    expect(() =>
+      contact.encode(
+        throwingComputeEnc,
+        resources,
+        {} as GPUBuffer,
+        {} as GPUTextureView,
+        128,
+        72,
+        'high',
+        {} as GPUTextureView,
+      ),
+    ).toThrow(/simulated contact dispatch failure/);
+    expect(computeEnded).toBe(1);
+
+    contact.destroy();
+    resources.release();
   });
 });
