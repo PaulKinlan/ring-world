@@ -16,6 +16,7 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { packWaterCausticsWasm } from './wasm/runtime.ts';
 
 export const WATER_CAUSTICS_FLAG = 'water-caustics';
 export const WATER_CAUSTICS_PASS_ORDER = PASS_ORDER.water + 3; // 283: after water (280), before coastal-surf (284) & reef-shoals (285)
@@ -476,58 +477,82 @@ export function packWaterCausticsInto(
     scratch.cachedCellU === cellU;
 
   let probes = 0;
-  if (!cacheHit) {
-    probes = rebuildShallowCache(
-      scratch,
-      ring as RingSpec,
-      wrappedCamS,
-      camU,
-      cellS,
-      cellU,
-      activeSampler,
-    );
-  }
-
-  resultOut.cacheHit = cacheHit;
-  resultOut.probes = probes;
-
-  const patchCount = scratch.patchCount;
-  if (patchCount <= 0) {
-    resultOut.reason = 'no-shallows';
-    return resultOut;
-  }
-
-  // Pack camera-relative patch instances into scratch.instances.
-  const inst = scratch.instances;
-  const patches = scratch.patches;
   let visible = 0;
-  for (let i = 0; i < patchCount; i++) {
-    const p = patches[i];
-    if (!p || p.clarity <= 0.01) continue;
-    const ds = wrapDeltaS(wrappedCamS, p.worldS, circ);
-    const du = p.worldU - camU;
-    const dist = Math.hypot(ds, du);
-    const distFade =
-      1 - smoothstep(WATER_CAUSTICS_MAX_RANGE_M * 0.68, WATER_CAUSTICS_MAX_RANGE_M, dist);
-    if (distFade <= 0.01) continue;
 
-    const base = visible * WATER_CAUSTICS_INSTANCE_FLOATS;
-    // vec4[0]: cam-rel ds, du, worldPatchH, patchRadiusM
-    inst[base + 0] = ds;
-    inst[base + 1] = du;
-    inst[base + 2] = p.patchH;
-    inst[base + 3] = p.radiusM;
-    // vec4[1]: wrapped world phaseS, phaseU, waterDepthM (positive), combined opacityWeight
-    inst[base + 4] = p.phaseS;
-    inst[base + 5] = p.phaseU;
-    inst[base + 6] = Math.max(0.3, -p.bedH);
-    inst[base + 7] = p.clarity * distFade;
-    visible++;
-  }
+  const wasmOut = packWaterCausticsWasm(
+    scratch,
+    ring as RingSpec,
+    wrappedCamS,
+    camU,
+    cellS,
+    cellU,
+    bands,
+    cacheHit,
+    activeSampler,
+  );
 
-  if (visible <= 0) {
-    resultOut.reason = 'no-shallows';
-    return resultOut;
+  if (wasmOut !== null) {
+    probes = wasmOut.probes;
+    visible = wasmOut.visible;
+    resultOut.cacheHit = cacheHit;
+    resultOut.probes = probes;
+    if (visible <= 0) {
+      resultOut.reason = 'no-shallows';
+      return resultOut;
+    }
+  } else {
+    if (!cacheHit) {
+      probes = rebuildShallowCache(
+        scratch,
+        ring as RingSpec,
+        wrappedCamS,
+        camU,
+        cellS,
+        cellU,
+        activeSampler,
+      );
+    }
+
+    resultOut.cacheHit = cacheHit;
+    resultOut.probes = probes;
+
+    const patchCount = scratch.patchCount;
+    if (patchCount <= 0) {
+      resultOut.reason = 'no-shallows';
+      return resultOut;
+    }
+
+    // Pack camera-relative patch instances into scratch.instances.
+    const inst = scratch.instances;
+    const patches = scratch.patches;
+    for (let i = 0; i < patchCount; i++) {
+      const p = patches[i];
+      if (!p || p.clarity <= 0.01) continue;
+      const ds = wrapDeltaS(wrappedCamS, p.worldS, circ);
+      const du = p.worldU - camU;
+      const dist = Math.hypot(ds, du);
+      const distFade =
+        1 - smoothstep(WATER_CAUSTICS_MAX_RANGE_M * 0.68, WATER_CAUSTICS_MAX_RANGE_M, dist);
+      if (distFade <= 0.01) continue;
+
+      const base = visible * WATER_CAUSTICS_INSTANCE_FLOATS;
+      // vec4[0]: cam-rel ds, du, worldPatchH, patchRadiusM
+      inst[base + 0] = ds;
+      inst[base + 1] = du;
+      inst[base + 2] = p.patchH;
+      inst[base + 3] = p.radiusM;
+      // vec4[1]: wrapped world phaseS, phaseU, waterDepthM (positive), combined opacityWeight
+      inst[base + 4] = p.phaseS;
+      inst[base + 5] = p.phaseU;
+      inst[base + 6] = Math.max(0.3, -p.bedH);
+      inst[base + 7] = p.clarity * distFade;
+      visible++;
+    }
+
+    if (visible <= 0) {
+      resultOut.reason = 'no-shallows';
+      return resultOut;
+    }
   }
 
   const sunR = clamp(override?.sunColor?.[0] ?? ring.star?.colorRGB?.[0] ?? 1.0, 0.25, 1.5);
