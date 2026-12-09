@@ -71,14 +71,19 @@ function emptyMutableAnchor(): MutableAnchor {
 }
 
 function writeAnchorInto(src: CrashReplayAnchor, dst: MutableAnchor): void {
+  if (!src || typeof src !== 'object' || !src.spec) {
+    throw new TypeError('InputRingBuffer.reset requires a valid CrashReplayAnchor with spec');
+  }
+  const spawn = src.spawn;
+  const look = src.look;
   dst.valid = true;
   dst.spec = src.spec;
-  dst.ts0 = Number.isFinite(src.spawn.ts0) ? src.spawn.ts0 : 0;
-  dst.s = Number.isFinite(src.spawn.s) ? src.spawn.s : 0;
-  dst.u = Number.isFinite(src.spawn.u) ? src.spawn.u : 0;
-  dst.h = Number.isFinite(src.spawn.h) ? src.spawn.h : 0;
-  dst.yaw = Number.isFinite(src.look[0]) ? src.look[0] : 0;
-  dst.pitch = Number.isFinite(src.look[1]) ? src.look[1] : 0;
+  dst.ts0 = spawn && Number.isFinite(spawn.ts0) ? spawn.ts0 : 0;
+  dst.s = spawn && Number.isFinite(spawn.s) ? spawn.s : 0;
+  dst.u = spawn && Number.isFinite(spawn.u) ? spawn.u : 0;
+  dst.h = spawn && Number.isFinite(spawn.h) ? spawn.h : 0;
+  dst.yaw = look && Number.isFinite(look[0]) ? look[0] : 0;
+  dst.pitch = look && Number.isFinite(look[1]) ? look[1] : 0;
   dst.timeS = Number.isFinite(src.timeS) ? src.timeS : 0;
   dst.timeScale = src.timeScale !== undefined && Number.isFinite(src.timeScale) ? src.timeScale : 1;
   dst.mode = src.mode === 'fly' ? 'fly' : 'walk';
@@ -192,11 +197,11 @@ export function captureCrashReplayAnchor(
   consumed: Readonly<LookConsumed>,
   logicalTick = 0,
 ): CrashReplayAnchor {
-  if (!world.ring) {
+  if (!world?.ring) {
     throw new Error('cannot capture crash replay anchor before world.ring is set');
   }
-  const cx = Number.isFinite(consumed.x) ? consumed.x : 0;
-  const cy = Number.isFinite(consumed.y) ? consumed.y : 0;
+  const cx = consumed && Number.isFinite(consumed.x) ? consumed.x : 0;
+  const cy = consumed && Number.isFinite(consumed.y) ? consumed.y : 0;
   return {
     v: CRASH_REPLAY_FORMAT_VERSION,
     spec: world.ring,
@@ -334,6 +339,7 @@ export class InputRingBuffer {
     dWheel: number,
     dtOrMarkers?: number | CrashReplayTickMarkers,
   ): void {
+    if (!world || !input) return;
     const idx = this.#writeIdx;
 
     if (!this.#hasPrevCounters) {
@@ -393,7 +399,7 @@ export class InputRingBuffer {
       if (Number.isFinite(f32Dt) && f32Dt > 0 && Math.abs(dtOrMarkers - TICK_S) > DT_DEFAULT_EPS) {
         dtVal = f32Dt;
       }
-    } else if (dtOrMarkers !== undefined) {
+    } else if (dtOrMarkers != null && typeof dtOrMarkers === 'object') {
       const dt = dtOrMarkers.dtS;
       if (dt !== undefined) {
         const f32Dt = Math.fround(dt);
@@ -421,7 +427,7 @@ export class InputRingBuffer {
     if (this.#count < this.capacity) this.#count++;
     this.#totalTicks++;
 
-    if (this.#totalTicks % this.#epochInterval === 0 && world.ring !== null) {
+    if (this.#totalTicks % this.#epochInterval === 0 && world.ring != null) {
       const slot = this.#epochs[this.#epochWrite] as MutableAnchor;
       copyWorldToMutableAnchor(world, world.ring, this.#baseAnchor.tick + this.#totalTicks, slot);
       this.#epochWrite = this.#epochWrite + 1 === this.#epochs.length ? 0 : this.#epochWrite + 1;

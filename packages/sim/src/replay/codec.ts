@@ -319,11 +319,19 @@ function decodeBase64Url(str: string): Uint8Array {
   return out;
 }
 
+function safeFinite(v: number | undefined, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function safeStr(v: unknown): string {
+  return typeof v === 'string' ? v : '';
+}
+
 function writeRingSpec(w: ByteWriter, spec: RingSpec): void {
-  w.str(spec.gen);
-  w.str(spec.name);
-  w.u64(spec.seed);
-  w.str(spec.ringClass);
+  w.str(safeStr(spec.gen));
+  w.str(safeStr(spec.name));
+  w.u64(typeof spec.seed === 'bigint' ? spec.seed : 0n);
+  w.str(safeStr(spec.ringClass));
   w.f64(spec.radiusM);
   w.f64(spec.widthM);
   w.f64(spec.circumferenceM);
@@ -331,39 +339,45 @@ function writeRingSpec(w: ByteWriter, spec: RingSpec): void {
   w.f64(spec.spinMps);
   w.f64(spec.rotationS);
 
-  w.str(spec.star.starClass);
-  w.f64(spec.star.luminositySun);
-  w.f64(spec.star.colorRGB[0]);
-  w.f64(spec.star.colorRGB[1]);
-  w.f64(spec.star.colorRGB[2]);
-  w.f64(spec.star.angularRadiusRad);
+  const star = spec.star;
+  const starRgb = star?.colorRGB;
+  w.str(safeStr(star?.starClass));
+  w.f64(star?.luminositySun ?? 0);
+  w.f64(starRgb?.[0] ?? 1);
+  w.f64(starRgb?.[1] ?? 1);
+  w.f64(starRgb?.[2] ?? 1);
+  w.f64(star?.angularRadiusRad ?? 0);
 
-  if (spec.light.kind === 'squares') {
+  const light = spec.light;
+  if (light?.kind === 'squares' && light.plates) {
     w.u8(0);
-    w.f64(spec.light.plates.count);
-    w.f64(spec.light.plates.plateRadiusM);
-    w.f64(spec.light.plates.angularLength);
-    w.f64(spec.light.plates.periodS);
-    w.f64(spec.light.plates.phase);
-  } else if (spec.light.kind === 'orbital') {
+    w.f64(light.plates.count);
+    w.f64(light.plates.plateRadiusM);
+    w.f64(light.plates.angularLength);
+    w.f64(light.plates.periodS);
+    w.f64(light.plates.phase);
+  } else if (light?.kind === 'orbital' && light.orbit) {
     w.u8(1);
-    w.f64(spec.light.orbit.tiltRad);
-    w.f64(spec.light.orbit.dayLengthS);
-    w.f64(spec.light.orbit.phase);
+    w.f64(light.orbit.tiltRad);
+    w.f64(light.orbit.dayLengthS);
+    w.f64(light.orbit.phase);
   } else {
+    const art = light?.kind === 'artificial' ? light.artificial : undefined;
     w.u8(2);
-    w.u8(spec.light.artificial.kind === 'track-sun' ? 1 : 0);
-    w.f64(spec.light.artificial.dayLengthS);
-    w.f64(spec.light.artificial.phase);
-    w.f64(spec.light.artificial.condition);
+    w.u8(art?.kind === 'track-sun' ? 1 : 0);
+    w.f64(art?.dayLengthS ?? 0);
+    w.f64(art?.phase ?? 0);
+    w.f64(art?.condition ?? 0);
   }
 
+  const atm = spec.atmosphere;
+  const atmRgb = atm?.tintRGB;
   w.f64(spec.oceanFraction);
-  w.f64(spec.atmosphere.density);
-  w.f64(spec.atmosphere.tintRGB[0]);
-  w.f64(spec.atmosphere.tintRGB[1]);
-  w.f64(spec.atmosphere.tintRGB[2]);
-  w.f64(spec.atmosphere.haze);
+  w.f64(atm?.density ?? 0);
+  w.f64(atmRgb?.[0] ?? 0);
+  w.f64(atmRgb?.[1] ?? 0);
+  w.f64(atmRgb?.[2] ?? 0);
+  w.f64(atm?.haze ?? 0);
 
   const condIdx = CONDITIONS.indexOf(spec.condition);
   w.u8(Math.max(condIdx, 0));
@@ -478,20 +492,26 @@ function writeAnchor(w: ByteWriter, anchor: CrashReplayAnchor, tickOffset: numbe
 
   writeRingSpec(w, anchor.spec);
 
-  w.f64(anchor.spawn.ts0);
-  w.f64(anchor.spawn.s);
-  w.f64(anchor.spawn.u);
-  w.f64(anchor.spawn.h);
-  w.f64(anchor.look[0]);
-  w.f64(anchor.look[1]);
-  w.f64(anchor.timeS);
-  w.f64(anchor.timeScale ?? 1);
-  w.f64(anchor.flySpeed);
-  w.u32((anchor.tick + tickOffset) >>> 0);
-  w.u32((anchor.worldTick + tickOffset) >>> 0);
-  w.f64(anchor.consumedX);
-  w.f64(anchor.consumedY);
-  w.u16((anchor.initialButtons ?? 0) & 0xffff);
+  const spawn = anchor.spawn;
+  const look = anchor.look;
+  w.f64(safeFinite(spawn?.ts0));
+  w.f64(safeFinite(spawn?.s));
+  w.f64(safeFinite(spawn?.u));
+  w.f64(safeFinite(spawn?.h));
+  w.f64(safeFinite(look?.[0]));
+  w.f64(safeFinite(look?.[1]));
+  w.f64(safeFinite(anchor.timeS));
+  w.f64(safeFinite(anchor.timeScale, 1));
+  w.f64(safeFinite(anchor.flySpeed, 1));
+  w.u32((safeFinite(anchor.tick) + tickOffset) >>> 0);
+  w.u32((safeFinite(anchor.worldTick) + tickOffset) >>> 0);
+  w.f64(safeFinite(anchor.consumedX));
+  w.f64(safeFinite(anchor.consumedY));
+  w.u16(
+    anchor.initialButtons !== undefined && Number.isFinite(anchor.initialButtons)
+      ? (anchor.initialButtons >>> 0) & 0xffff
+      : 0,
+  );
 }
 
 function readAnchor(r: ByteReader): CrashReplayAnchor {
@@ -553,12 +573,25 @@ function clampI32Codec(v: number): number {
   return Math.trunc(v) | 0;
 }
 
+const EMPTY_TICK: CrashReplayTick = {
+  buttons: 0,
+  moveX: 0,
+  moveY: 0,
+  dLookX: 0,
+  dLookY: 0,
+  dWheel: 0,
+  dJumpPresses: 0,
+  dFlyTogglePresses: 0,
+  dSurveyPresses: 0,
+};
+
 function isSteadyRepeat(
-  t: CrashReplayTick,
+  raw: CrashReplayTick | null | undefined,
   prevButtons: number,
   prevMoveX: number,
   prevMoveY: number,
 ): boolean {
+  const t = raw && typeof raw === 'object' ? raw : EMPTY_TICK;
   const buttons = Number.isFinite(t.buttons) ? (t.buttons >>> 0) & 0xffff : 0;
   const moveX = Math.max(-128, Math.min(127, Number.isFinite(t.moveX) ? Math.trunc(t.moveX) : 0));
   const moveY = Math.max(-128, Math.min(127, Number.isFinite(t.moveY) ? Math.trunc(t.moveY) : 0));
@@ -593,7 +626,8 @@ function encodeTickStream(
 
   let i = startIdx;
   while (i < ticks.length) {
-    const t = ticks[i] as CrashReplayTick;
+    const raw = ticks[i] as CrashReplayTick | null | undefined;
+    const t = raw && typeof raw === 'object' ? raw : EMPTY_TICK;
     if (isSteadyRepeat(t, prevButtons, prevMoveX, prevMoveY)) {
       let run = 1;
       while (
@@ -799,7 +833,14 @@ function decodeTickStream(r: ByteReader, initialButtons: number): CrashReplayTic
 
 /** Pure TypeScript reference implementation of `encodeCrashReplay` (also `workerd` fallback). */
 export function encodeCrashReplayTs(trace: CrashReplayTrace): string {
-  const initialButtons = trace.anchor.initialButtons ?? 0;
+  if (!trace || typeof trace !== 'object' || !trace.anchor || !trace.anchor.spec) {
+    throw new TypeError('encodeCrashReplay requires a valid CrashReplayTrace with anchor.spec');
+  }
+  const ticks = Array.isArray(trace.ticks) ? trace.ticks : [];
+  const initialButtons =
+    trace.anchor.initialButtons !== undefined && Number.isFinite(trace.anchor.initialButtons)
+      ? (trace.anchor.initialButtons >>> 0) & 0xffff
+      : 0;
   const probeAnchor = new ByteWriter(384);
   writeAnchor(probeAnchor, trace.anchor, 0);
   const anchorBytesLen = probeAnchor.length;
@@ -811,13 +852,13 @@ export function encodeCrashReplayTs(trace: CrashReplayTrace): string {
   const tickBudget = MAX_RAW_BYTES - anchorBytesLen;
 
   let startIdx = 0;
-  let tickBytes = encodeTickStream(trace.ticks, 0, initialButtons);
+  let tickBytes = encodeTickStream(ticks, 0, initialButtons);
   if (tickBytes.length > tickBudget) {
     let lo = 1;
-    let hi = trace.ticks.length;
+    let hi = ticks.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      const cand = encodeTickStream(trace.ticks, mid, initialButtons);
+      const cand = encodeTickStream(ticks, mid, initialButtons);
       if (cand.length <= tickBudget) {
         hi = mid;
       } else {
@@ -825,7 +866,7 @@ export function encodeCrashReplayTs(trace: CrashReplayTrace): string {
       }
     }
     startIdx = lo;
-    tickBytes = encodeTickStream(trace.ticks, startIdx, initialButtons);
+    tickBytes = encodeTickStream(ticks, startIdx, initialButtons);
   }
 
   const out = new ByteWriter(anchorBytesLen + tickBytes.length);
@@ -842,7 +883,14 @@ export function encodeCrashReplayTs(trace: CrashReplayTrace): string {
  * Uses the synchronous zero-import WASM kernel when available and falls back cleanly to pure TS.
  */
 export function encodeCrashReplay(trace: CrashReplayTrace): string {
-  const initialButtons = trace.anchor.initialButtons ?? 0;
+  if (!trace || typeof trace !== 'object' || !trace.anchor || !trace.anchor.spec) {
+    throw new TypeError('encodeCrashReplay requires a valid CrashReplayTrace with anchor.spec');
+  }
+  const ticks = Array.isArray(trace.ticks) ? trace.ticks : [];
+  const initialButtons =
+    trace.anchor.initialButtons !== undefined && Number.isFinite(trace.anchor.initialButtons)
+      ? (trace.anchor.initialButtons >>> 0) & 0xffff
+      : 0;
   const probeAnchor = new ByteWriter(384);
   writeAnchor(probeAnchor, trace.anchor, 0);
   const anchorBytesLen = probeAnchor.length;
@@ -852,14 +900,19 @@ export function encodeCrashReplay(trace: CrashReplayTrace): string {
     );
   }
   const tickBudget = MAX_RAW_BYTES - anchorBytesLen;
-  const wasmEncoded = tryEncodeCrashReplayWasm(
-    probeAnchor.finish(),
-    trace.anchor.tick,
-    trace.anchor.worldTick,
-    initialButtons,
-    trace.ticks,
-    tickBudget,
-  );
+  let wasmEncoded: string | null = null;
+  try {
+    wasmEncoded = tryEncodeCrashReplayWasm(
+      probeAnchor.finish(),
+      safeFinite(trace.anchor.tick),
+      safeFinite(trace.anchor.worldTick),
+      initialButtons,
+      ticks,
+      tickBudget,
+    );
+  } catch {
+    wasmEncoded = null;
+  }
   if (wasmEncoded !== null) return wasmEncoded;
   return encodeCrashReplayTs(trace);
 }
