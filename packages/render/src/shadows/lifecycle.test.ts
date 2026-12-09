@@ -20,9 +20,11 @@ const g = globalThis as unknown as {
 };
 if (!g.GPUBufferUsage) {
   g.GPUBufferUsage = {
+    COPY_SRC: 0x0004,
+    COPY_DST: 0x0008,
     VERTEX: 0x0020,
     UNIFORM: 0x0040,
-    COPY_DST: 0x0008,
+    STORAGE: 0x0080,
   };
 }
 if (!g.GPUTextureUsage) {
@@ -184,7 +186,7 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     const firstTex = textures.slice(texBefore);
     const firstBuf = buffers.slice(bufBefore);
     expect(firstTex).toHaveLength(6);
-    expect(firstBuf).toHaveLength(2);
+    expect(firstBuf).toHaveLength(4);
     expect(firstTex.every((t) => !t.destroyed)).toBe(true);
     expect(firstBuf.every((b) => !b.destroyed)).toBe(true);
 
