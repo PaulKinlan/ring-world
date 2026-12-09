@@ -21,7 +21,6 @@ import {
   createTransitRidePackResult,
   TRANSIT_RIDE_FLAG,
   TRANSIT_RIDE_PASS_ORDER,
-  TRANSIT_RIDE_UNIFORM_BYTES,
   TRANSIT_RIDE_UNIFORM_FLOATS,
   type TransitRideInput,
 } from './types.ts';
@@ -34,11 +33,43 @@ export const TRANSIT_RIDE_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${transitRideBo
 
 export { TRANSIT_RIDE_PASS_ORDER };
 
+const PASS_UNIFORM_FLOATS = 36;
+const PASS_UNIFORM_BYTES = PASS_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+const SPEC_COUNT = 16;
+
+const TRANSIT_RIDE_COLOR_TARGETS: GPUColorTargetState[] = [
+  {
+    format: SCENE_COLOR_FORMAT,
+    blend: {
+      color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    },
+  },
+];
+
+const SPEC_CONSTANTS: readonly Record<string, number>[] = Array.from(
+  { length: SPEC_COUNT },
+  (_, key) => ({
+    TR_USE_SPEC: 1,
+    TR_IS_RIM: (key & 1) !== 0 ? 1 : 0,
+    TR_HAS_STREAKS: (key & 2) !== 0 ? 1 : 0,
+    TR_HAS_RIM_HALO: (key & 4) !== 0 ? 1 : 0,
+    TR_HAS_FLICKER: (key & 8) !== 0 ? 1 : 0,
+  }),
+);
+
+function pickRenderExtent(raw: number | undefined, fallback: number): number {
+  if (raw !== undefined && Number.isFinite(raw) && raw >= 1) return Math.floor(raw);
+  return Number.isFinite(fallback) && fallback >= 1 ? Math.floor(fallback) : 0;
+}
+
 export class TransitRidePass implements RenderPass {
   readonly name = 'transit-ride';
   readonly order = TRANSIT_RIDE_PASS_ORDER;
 
   #device: GPUDevice | null = null;
+  #module: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
@@ -49,10 +80,15 @@ export class TransitRidePass implements RenderPass {
   #ring: RingSpec | null = null;
   #initGen = 0;
 
+  readonly #specDepthless: Array<GPURenderPipeline | null> = new Array(SPEC_COUNT).fill(null);
+  readonly #specReadOnlyDepth: Array<GPURenderPipeline | null> = new Array(SPEC_COUNT).fill(null);
+  readonly #specPending = new Uint8Array(SPEC_COUNT);
+
   #telemetry: TransitRideInput | null = null;
   #reducedMotion = false;
 
-  readonly #uniforms = new Float32Array(TRANSIT_RIDE_UNIFORM_FLOATS);
+  readonly #uniforms = new Float32Array(PASS_UNIFORM_FLOATS);
+  readonly #uniformsView = this.#uniforms.subarray(0, TRANSIT_RIDE_UNIFORM_FLOATS);
   readonly #packResult = createTransitRidePackResult();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -110,15 +146,7 @@ export class TransitRidePass implements RenderPass {
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
+        targets: TRANSIT_RIDE_COLOR_TARGETS,
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     };
@@ -127,13 +155,13 @@ export class TransitRidePass implements RenderPass {
       pipelineDesc,
       () => gen !== this.#initGen,
     );
-    if (!pipes) return;
+    if (!pipes || gen !== this.#initGen) return;
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
       paramsBuffer = device.createBuffer({
         label: 'transit-ride-uniforms',
-        size: TRANSIT_RIDE_UNIFORM_BYTES,
+        size: PASS_UNIFORM_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
     } catch (err) {
@@ -143,10 +171,40 @@ export class TransitRidePass implements RenderPass {
     }
 
     this.#device = device;
+    this.#module = module;
+    this.#pipelineLayout = pipelineLayout;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+  }
+
+  #warmSpecialized(device: GPUDevice, key: number, gen: number): void {
+    const module = this.#module;
+    const pipelineLayout = this.#pipelineLayout;
+    if (!module || !pipelineLayout || typeof device.createRenderPipelineAsync !== 'function') {
+      return;
+    }
+    this.#specPending[key] = 1;
+    const desc: GPURenderPipelineDescriptor = {
+      label: 'transit-ride',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: SPEC_CONSTANTS[key],
+        targets: TRANSIT_RIDE_COLOR_TARGETS,
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    };
+    createSharedColorPipelines(device, desc, () => gen !== this.#initGen)
+      .then((pipes) => {
+        if (!pipes || gen !== this.#initGen) return;
+        this.#specDepthless[key] = pipes.depthless;
+        this.#specReadOnlyDepth[key] = pipes.readOnlyDepth;
+      })
+      .catch(() => {});
   }
 
   setRing(ring: RingSpec): void {
@@ -164,8 +222,14 @@ export class TransitRidePass implements RenderPass {
     const paramsBuffer = this.#paramsBuffer;
     if (!device || !pipeline || !paramsBuffer || !this.#ring) return;
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const targets = hifiCtx.targets;
+    const rw = pickRenderExtent(targets?.internalWidth, ctx.width);
+    const rh = pickRenderExtent(targets?.internalHeight, ctx.height);
+    if (rw <= 0 || rh <= 0) return;
+
     const packed = computeTransitRideUniformsInto(
-      this.#uniforms,
+      this.#uniformsView,
       this.#telemetry,
       ctx.timeS,
       this.#reducedMotion,
@@ -173,7 +237,38 @@ export class TransitRidePass implements RenderPass {
     );
     if (!packed.shouldDraw) return;
 
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+    const u = this.#uniforms;
+    const speedNorm = u[0] ?? 0;
+    const isRim = (u[1] ?? 0) > 0.5;
+    const sunVis = u[8] ?? 0;
+    const streakScale = (u[9] ?? 0) > 0.5 ? 0.35 : 1.0;
+    const trR = u[12] ?? 0;
+    const trG = u[13] ?? 0;
+    const trB = u[14] ?? 0;
+    const flickerAlpha = u[6] ?? 0;
+    const bandFactor = flickerAlpha * (0.5 + 0.5 * Math.cos(u[5] ?? 0));
+    u[20] = (0.18 + (0.92 - 0.18) * sunVis) * bandFactor;
+    u[21] = (0.28 + (0.86 - 0.28) * sunVis) * bandFactor;
+    u[22] = (0.52 + (0.72 - 0.52) * sunVis) * bandFactor;
+    u[23] = 0;
+    const invW = 1 / rw;
+    const invH = 1 / rh;
+    u[24] = invW;
+    u[25] = invH;
+    u[26] = rw * invH;
+    u[27] = 0;
+    const rimTubeGain = (u[15] ?? 0) * speedNorm * 0.35;
+    u[28] = trR * rimTubeGain;
+    u[29] = trG * rimTubeGain;
+    u[30] = trB * rimTubeGain;
+    u[31] = 0;
+    const streakGain = speedNorm * streakScale;
+    u[32] = trR * streakGain;
+    u[33] = trG * streakGain;
+    u[34] = trB * streakGain;
+    u[35] = 0;
+
+    device.queue.writeBuffer(paramsBuffer, 0, u);
 
     if (
       !this.#bindGroup ||
@@ -195,10 +290,24 @@ export class TransitRidePass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const specKey =
+      (isRim ? 1 : 0) |
+      (speedNorm > 0.01 && streakScale > 0.01 ? 2 : 0) |
+      (isRim && (u[19] ?? 0) > 0.002 ? 4 : 0) |
+      (flickerAlpha > 0.002 ? 8 : 0);
+    let depthless = this.#specDepthless[specKey] ?? null;
+    let readOnlyDepth: GPURenderPipeline | null = this.#specReadOnlyDepth[specKey] ?? null;
+    if (!depthless) {
+      if (!this.#specPending[specKey]) {
+        this.#warmSpecialized(device, specKey, this.#initGen);
+      }
+      depthless = pipeline;
+      readOnlyDepth = this.#readOnlyDepthPipeline;
+    }
+
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, depthless, readOnlyDepth);
     if (shared && sharedPipe) {
-      const targets = (ctx as HifiFrameContext).targets;
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -220,7 +329,7 @@ export class TransitRidePass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(depthless);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
     } finally {
@@ -241,8 +350,13 @@ export class TransitRidePass implements RenderPass {
       this.#paramsBuffer?.destroy();
     } catch {}
     this.#paramsBuffer = null;
+    this.#module = null;
+    this.#pipelineLayout = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#specDepthless.fill(null);
+    this.#specReadOnlyDepth.fill(null);
+    this.#specPending.fill(0);
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
