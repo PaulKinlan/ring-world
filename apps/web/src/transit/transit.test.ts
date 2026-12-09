@@ -1,0 +1,386 @@
+import type { MainToSim, RingPos, RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { getTransitLayout, ringContext, stationsNear } from '@arcward/worldgen';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import {
+  attachTransitBoot,
+  shouldIgnoreTransitHotkey,
+  TRANSIT_HOTKEY_CODE,
+  type TransitRenderBridgePayload,
+} from './boot.ts';
+import {
+  clampShadowFlickerHz,
+  computeEffectiveGravityG,
+  sampleCompressedRidePose,
+  TRANSIT_RIDE_ACTION_EVENT,
+  TRANSIT_RIDE_EVENT,
+  TRANSIT_RIDE_READY_EVENT,
+  type TransitRideActionDetail,
+  type TransitRidePanelDetail,
+  WCAG_MAX_SHADOW_FLICKER_HZ,
+} from './contract.ts';
+
+class FakeEventTarget extends EventTarget {}
+
+function createFakeDoc(
+  opts: {
+    cleanRoot?: boolean;
+    cleanUi?: boolean;
+    openDialog?: boolean;
+    ownTransitDialog?: boolean;
+    activeTag?: string;
+  } = {},
+): Document {
+  const target = new FakeEventTarget();
+  const doc = {
+    addEventListener: target.addEventListener.bind(target),
+    removeEventListener: target.removeEventListener.bind(target),
+    dispatchEvent: target.dispatchEvent.bind(target),
+    activeElement: opts.activeTag ? { tagName: opts.activeTag } : null,
+    documentElement: {
+      classList: { contains: (cls: string) => cls === 'aw-clean' && Boolean(opts.cleanRoot) },
+    },
+    querySelector: (selector: string) => {
+      if (selector === '.aw-ui.aw-clean') return opts.cleanUi ? {} : null;
+      if (selector === 'dialog[open]') return opts.openDialog ? {} : null;
+      if (selector === 'dialog.aw-transit-dialog[open]') {
+        return opts.ownTransitDialog ? {} : null;
+      }
+      return null;
+    },
+  };
+  return doc as unknown as Document;
+}
+
+function createFakeWin(reducedMotion = false): Window {
+  const target = new FakeEventTarget();
+  const timers = new Set<ReturnType<typeof setInterval>>();
+  return {
+    addEventListener: target.addEventListener.bind(target),
+    removeEventListener: target.removeEventListener.bind(target),
+    dispatchEvent: target.dispatchEvent.bind(target),
+    matchMedia: (q: string) => ({
+      matches: reducedMotion && q.includes('prefers-reduced-motion'),
+    }),
+    setInterval: (fn: () => void, ms: number) => {
+      const id = setInterval(fn, ms);
+      timers.add(id);
+      return id;
+    },
+    clearInterval: (id: ReturnType<typeof setInterval>) => {
+      timers.delete(id);
+      clearInterval(id);
+    },
+  } as unknown as Window;
+}
+
+function fakeKeyEvent(overrides: Record<string, unknown> = {}): KeyboardEvent {
+  return {
+    code: TRANSIT_HOTKEY_CODE,
+    repeat: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    defaultPrevented: false,
+    target: null,
+    preventDefault: () => {},
+    ...overrides,
+  } as unknown as KeyboardEvent;
+}
+
+interface MockAppHarness {
+  readonly app: App;
+  readonly sentSim: MainToSim[];
+  setPos(pos: RingPos): void;
+  triggerRingChange(nextSpec: RingSpec): void;
+}
+
+function createMockApp(initialSpec: RingSpec, initialPos: RingPos): MockAppHarness {
+  let activePos = initialPos;
+  const sentSim: MainToSim[] = [];
+  const ringListeners = new Set<(next: AppRingUpdate) => void>();
+
+  const app = {
+    spec: initialSpec,
+    flags: ['transit'],
+    sim: {
+      send(msg: MainToSim) {
+        sentSim.push(msg);
+      },
+    },
+    exitPointerLock: () => {},
+    readLiveView: () => ({ tick: 1, pos: activePos, look: [0, 0] as const }),
+    readCurrentView: () => ({
+      pos: activePos,
+      look: [0, 0] as const,
+      timeS: 0,
+      mode: 'walk' as const,
+    }),
+    onRingChange: (listener: (next: AppRingUpdate) => void) => {
+      ringListeners.add(listener);
+      return () => ringListeners.delete(listener);
+    },
+  } as unknown as App;
+
+  return {
+    app,
+    sentSim,
+    setPos(pos: RingPos) {
+      activePos = pos;
+    },
+    triggerRingChange(nextSpec: RingSpec) {
+      const update: AppRingUpdate = {
+        spec: nextSpec,
+        address: { name: nextSpec.name } as unknown as AppRingUpdate['address'],
+        spawn: { ts0: 0, s: 0, u: 0, h: 12 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+        fromClass: initialSpec.ringClass,
+        toClass: nextSpec.ringClass,
+        keepView: false,
+      };
+      for (const l of ringListeners) l(update);
+    },
+  };
+}
+
+describe('transit/contract + keyboard guards (#1355)', () => {
+  it('clamps shadow flicker strictly below 3 Hz WCAG threshold and zeroes under reduced motion', () => {
+    expect(WCAG_MAX_SHADOW_FLICKER_HZ).toBe(2.5);
+    expect(clampShadowFlickerHz(14, false)).toBe(2.5);
+    expect(clampShadowFlickerHz(1.2, false)).toBe(1.2);
+    expect(clampShadowFlickerHz(2.0, true)).toBe(0);
+    expect(clampShadowFlickerHz(Number.NaN, false)).toBe(0);
+  });
+
+  it('models tube ~1g gravity vs anti-spinward rim-express weightlessness', () => {
+    const tubeG = computeEffectiveGravityG(1.0, false, 'spinward', 0.5);
+    expect(tubeG).toBeGreaterThanOrEqual(0.75);
+    const rimAntiSpinG = computeEffectiveGravityG(1.0, true, 'antispin', 0.5);
+    expect(rimAntiSpinG).toBe(0);
+  });
+
+  it('guards KeyZ hotkey against editable controls, modifiers, clean-view, and foreign modals', () => {
+    expect(shouldIgnoreTransitHotkey(fakeKeyEvent(), createFakeDoc())).toBe(false);
+    expect(
+      shouldIgnoreTransitHotkey(
+        fakeKeyEvent(),
+        createFakeDoc({ openDialog: true, ownTransitDialog: true }),
+      ),
+    ).toBe(false);
+
+    expect(shouldIgnoreTransitHotkey(fakeKeyEvent({ code: 'KeyT' }), createFakeDoc())).toBe(true);
+    expect(shouldIgnoreTransitHotkey(fakeKeyEvent({ repeat: true }), createFakeDoc())).toBe(true);
+    expect(shouldIgnoreTransitHotkey(fakeKeyEvent({ ctrlKey: true }), createFakeDoc())).toBe(true);
+    expect(shouldIgnoreTransitHotkey(fakeKeyEvent({ shiftKey: true }), createFakeDoc())).toBe(true);
+    expect(shouldIgnoreTransitHotkey(fakeKeyEvent(), createFakeDoc({ activeTag: 'INPUT' }))).toBe(
+      true,
+    );
+    expect(
+      shouldIgnoreTransitHotkey(
+        fakeKeyEvent({ target: { isContentEditable: true } }),
+        createFakeDoc(),
+      ),
+    ).toBe(true);
+    expect(shouldIgnoreTransitHotkey(fakeKeyEvent(), createFakeDoc({ cleanRoot: true }))).toBe(
+      true,
+    );
+    expect(shouldIgnoreTransitHotkey(fakeKeyEvent(), createFakeDoc({ cleanUi: true }))).toBe(true);
+    expect(
+      shouldIgnoreTransitHotkey(
+        fakeKeyEvent(),
+        createFakeDoc({ openDialog: true, ownTransitDialog: false }),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe('transit/boot end-to-end controller (#1355)', () => {
+  it('discovers stations by strict proximity, replays on ready, and toggles selector via KeyZ', () => {
+    const spec = ringSpecFromName('amber-arc').spec;
+    const ctx = ringContext(spec);
+    const layout = getTransitLayout(ctx);
+    const searchRadiusM = Math.hypot(layout.cellSpanS * 1.5, ctx.halfWidthM + 1000);
+    const nearby = stationsNear(ctx, { ts0: 0, s: 0, u: 0, h: 12 }, searchRadiusM);
+    const first = nearby[0];
+    if (!first) throw new Error('expected nearby transit stations on amber-arc');
+    expect(nearby.length).toBeGreaterThan(1);
+    const farAwayPos: RingPos = {
+      ts0: first.surfacePos.ts0 + 20,
+      s: 0,
+      u: 1000,
+      h: first.surfacePos.h + 50,
+    };
+
+    const doc = createFakeDoc();
+    const win = createFakeWin(false);
+    const events: TransitRidePanelDetail[] = [];
+    doc.addEventListener(TRANSIT_RIDE_EVENT, (ev) => {
+      events.push((ev as CustomEvent<TransitRidePanelDetail>).detail);
+    });
+
+    const harness = createMockApp(spec, farAwayPos);
+    const boot = attachTransitBoot(harness.app, {
+      doc,
+      win,
+      intervalMs: 0,
+      strictProximityOnly: true,
+    });
+
+    // Strict proximity away from hubs unlocks zero stations initially.
+    const initial = boot.getSnapshot();
+    expect(initial.active).toBe(true);
+    expect((initial.stations ?? []).some((s) => s.unlocked)).toBe(false);
+
+    // Move right beside the first station -> proximity unlocks it cleanly.
+    const targetPos = first.kind === 'buried-undercroft' ? first.vaultPos : first.surfacePos;
+    harness.setPos(targetPos);
+    boot.tick(0.1);
+    expect(boot.getSnapshot().stations?.some((s) => s.id === first.id && s.unlocked)).toBe(true);
+
+    // Panel late-mount READY replay + KeyZ toggle.
+    const countBeforeReady = events.length;
+    doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_READY_EVENT));
+    expect(events.length).toBe(countBeforeReady + 1);
+
+    const pressKeyZ = () => {
+      const ev = new Event('keydown', { cancelable: true });
+      Object.assign(ev, {
+        code: TRANSIT_HOTKEY_CODE,
+        repeat: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+      });
+      win.dispatchEvent(ev);
+    };
+
+    pressKeyZ();
+    expect(boot.getSnapshot().openDialog).toBe(true);
+    pressKeyZ();
+    expect(boot.getSnapshot().openDialog).toBe(false);
+
+    boot.stop();
+    expect(boot.getSnapshot().active).toBe(false);
+  });
+
+  it('repairs degraded/broken routes, runs compressed ride telemetry & teleport, respects reduced motion, and clears on ring switch', () => {
+    const wreckedSpec = { ...ringSpecFromName('amber-arc').spec, condition: 'wrecked' as const };
+    const ctx = ringContext(wreckedSpec);
+    const layout = getTransitLayout(ctx);
+    const searchRadiusM = Math.hypot(layout.cellSpanS * 1.5, ctx.halfWidthM + 1000);
+    const nearby = stationsNear(ctx, { ts0: 0, s: 0, u: 0, h: 12 }, searchRadiusM);
+    const origin = nearby[0];
+    const dest = nearby[1];
+    if (!origin || !dest) throw new Error('expected origin and destination transit stations');
+    expect(nearby.length).toBeGreaterThanOrEqual(2);
+
+    const doc = createFakeDoc();
+    const win = createFakeWin(true);
+    const renderPayloads: (TransitRenderBridgePayload | null)[] = [];
+    const harness = createMockApp(wreckedSpec, origin.surfacePos);
+
+    const boot = attachTransitBoot(harness.app, {
+      doc,
+      win,
+      intervalMs: 0,
+      onRenderTelemetry: (p) => renderPayloads.push(p),
+    });
+
+    const snap0 = boot.getSnapshot();
+    const preview0 = snap0.routePreview;
+    expect(preview0).toBeDefined();
+
+    // Select `dest` explicitly and repair if needed before boarding.
+    doc.dispatchEvent(
+      new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
+        detail: { action: 'select-station', stationId: dest.id },
+      }),
+    );
+    const previewSelected = boot.getSnapshot().routePreview;
+    expect(previewSelected?.toId).toBe(dest.id);
+
+    if (previewSelected && previewSelected.brokenHops > 0) {
+      doc.dispatchEvent(
+        new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
+          detail: {
+            action: 'repair-segment',
+            fromId: previewSelected.fromId,
+            toId: previewSelected.toId,
+          },
+        }),
+      );
+      expect(boot.getSnapshot().routePreview?.brokenHops).toBe(0);
+    }
+
+    const fromId = boot.getSnapshot().currentStationId ?? origin.id;
+    doc.dispatchEvent(
+      new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
+        detail: {
+          action: 'board-route',
+          fromId,
+          toId: dest.id,
+          direction: previewSelected?.direction ?? 'spinward',
+        },
+      }),
+    );
+
+    const ridingSnap = boot.getSnapshot();
+    expect(ridingSnap.ride).toBeTruthy();
+    expect(ridingSnap.ride?.shadowFlickerHz).toBe(0); // prefers-reduced-motion active!
+    expect(renderPayloads.some((p) => p?.phase === 'riding' && p.flickerHz === 0)).toBe(true);
+
+    // Advance compressed ride cleanly to arrival in 1 s substeps.
+    for (let i = 0; i < 30 && boot.getSnapshot().ride !== null; i++) {
+      boot.tick(1.0);
+    }
+    expect(boot.getSnapshot().ride).toBeNull();
+    expect(boot.getSnapshot().currentStationId).toBe(dest.id);
+    expect(renderPayloads.at(-1)).toBeNull();
+    expect(harness.sentSim.some((m) => m.type === 'teleport')).toBe(true);
+
+    // Verify smooth endpoint sampling accuracy.
+    const startSample = sampleCompressedRidePose(wreckedSpec, origin, dest, 0, false);
+    const endSample = sampleCompressedRidePose(wreckedSpec, origin, dest, 1, false);
+    expect(startSample.pos.h).toBeCloseTo(origin.surfacePos.h + 1.7, 3);
+    expect(endSample.pos.h).toBeCloseTo(dest.surfacePos.h + 1.7, 3);
+
+    // Trigger ring change -> aborts ride cleanly & switches ring context.
+    doc.dispatchEvent(
+      new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
+        detail: { action: 'select-station', stationId: origin.id },
+      }),
+    );
+    harness.triggerRingChange(ringSpecFromName('birch-hollow').spec);
+    expect(boot.getSnapshot().active).toBe(true);
+    expect(boot.getSnapshot().ride).toBeNull();
+
+    boot.stop();
+  });
+
+  it('stays cleanly within CPU polling budget via measureBudget', async () => {
+    const spec = ringSpecFromName('amber-arc').spec;
+    const harness = createMockApp(spec, { ts0: 0, s: 0, u: 0, h: 12 });
+    const doc = createFakeDoc();
+    const win = createFakeWin(false);
+    const boot = attachTransitBoot(harness.app, { doc, win, intervalMs: 0 });
+
+    // Real CPU budget <= 0.15 ms per poll; 10x CI ceiling = 1.5 ms per Rule 9.
+    const measured = await measureBudget(
+      () => {
+        boot.tick(0.05);
+      },
+      { rounds: 8, warmups: 2 },
+    );
+    console.info(
+      `transit-boot-poll: raw=${measured.ms.toFixed(4)} ms norm=${measured.normalisedMs.toFixed(4)} ms factor=${measured.runnerFactor.toFixed(2)}`,
+    );
+    expect(measured.normalisedMs).toBeLessThan(0.15 * 10);
+    boot.stop();
+  });
+});
