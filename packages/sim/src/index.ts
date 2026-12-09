@@ -348,6 +348,26 @@ export {
   type EcologySimOptions,
 } from './ecology/types.ts';
 export {
+  faunaEnabled,
+  getFaunaState,
+  setFaunaEcologyProvider,
+  setFaunaGroundProvider,
+  stepFauna,
+  triggerFaunaScatter,
+} from './fauna/state.ts';
+export {
+  type ActiveHerdBuffer,
+  FAUNA_ACTIVE_RADIUS_M,
+  FAUNA_BEHAVIOR_ID,
+  FAUNA_DESPAWN_RADIUS_M,
+  FAUNA_MAX_ACTIVE_HERDS,
+  FAUNA_MAX_CREATURES,
+  type FaunaBehaviorState,
+  type FaunaCreatureBuffer,
+  type FaunaStateSnapshot,
+  SIM_FAUNA_FLAG,
+} from './fauna/types.ts';
+export {
   flySpeed,
   MAX_SPEED_LOG10,
   MIN_SPEED_LOG10,

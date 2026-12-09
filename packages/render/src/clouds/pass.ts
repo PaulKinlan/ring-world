@@ -260,10 +260,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let fullW = i32(cu.sizes.x);
   let fullH = i32(cu.sizes.y);
-  let x0 = min((i32(gid.x) * fullW) / i32(qW), fullW - 1);
-  let x1 = min(((i32(gid.x) + 1) * fullW - 1) / i32(qW), fullW - 1);
-  let y0 = min((i32(gid.y) * fullH) / i32(qH), fullH - 1);
-  let y1 = min(((i32(gid.y) + 1) * fullH - 1) / i32(qH), fullH - 1);
+  let depthMax = max(vec2<i32>(textureDimensions(depthTex)) - vec2<i32>(1), vec2<i32>(0));
+  let x0 = clamp((i32(gid.x) * fullW) / i32(qW), 0, depthMax.x);
+  let x1 = clamp(((i32(gid.x) + 1) * fullW - 1) / i32(qW), 0, depthMax.x);
+  let y0 = clamp((i32(gid.y) * fullH) / i32(qH), 0, depthMax.y);
+  let y1 = clamp(((i32(gid.y) + 1) * fullH - 1) / i32(qH), 0, depthMax.y);
 
   // Reversed Z: smallest depth across the quarter-res block is the farthest surface, so sky
   // gaps beside near foreground silhouettes still receive valid marched clouds.
@@ -885,7 +886,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
-  let depth = textureLoad(depthTex, vec2<i32>(in.pos.xy), 0);
+  let depthMax = max(vec2<i32>(textureDimensions(depthTex)) - vec2<i32>(1), vec2<i32>(0));
+  let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthMax);
+  let depth = textureLoad(depthTex, depthPx, 0);
   if (depth <= 0.0) {
     // Single hardware bilinear depth check reuses lin already in register on interior sky (~98%).
     let bd = textureSampleLevel(cloudDepthTex, clampSampler, uv, 0.0);
@@ -1149,6 +1152,10 @@ export class CloudsPass implements FrameHookPass {
   #preparedDetailOffsetV = 0;
   readonly #colorAttachment: GPURenderPassColorAttachment;
   readonly #compPassDesc: GPURenderPassDescriptor;
+  readonly #retireTexPrev: GPUTexture[] = [];
+  readonly #retireTexNow: GPUTexture[] = [];
+  readonly #retireBufPrev: GPUBuffer[] = [];
+  readonly #retireBufNow: GPUBuffer[] = [];
 
   constructor(opts: CloudsPassOptions = {}) {
     this.#opts = opts;
@@ -1507,15 +1514,61 @@ export class CloudsPass implements FrameHookPass {
     this.resetHistory();
   }
 
-  #destroyTargets(): void {
-    this.#rawColor?.destroy();
-    this.#rawDepth?.destroy();
-    this.#histColor?.[0].destroy();
-    this.#histColor?.[1].destroy();
-    this.#histDepth?.[0].destroy();
-    this.#histDepth?.[1].destroy();
-    this.#tileFlagsBuf?.destroy();
-    this.#tileCoordsBuf?.destroy();
+  #flushRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) {
+      this.#retireTexPrev[i]?.destroy();
+    }
+    this.#retireTexPrev.length = 0;
+    for (let i = 0; i < this.#retireTexNow.length; i++) {
+      const tex = this.#retireTexNow[i];
+      if (tex) this.#retireTexPrev.push(tex);
+    }
+    this.#retireTexNow.length = 0;
+
+    for (let i = 0; i < this.#retireBufPrev.length; i++) {
+      this.#retireBufPrev[i]?.destroy();
+    }
+    this.#retireBufPrev.length = 0;
+    for (let i = 0; i < this.#retireBufNow.length; i++) {
+      const buf = this.#retireBufNow[i];
+      if (buf) this.#retireBufPrev.push(buf);
+    }
+    this.#retireBufNow.length = 0;
+  }
+
+  #drainRetired(): void {
+    for (let i = 0; i < this.#retireTexPrev.length; i++) this.#retireTexPrev[i]?.destroy();
+    this.#retireTexPrev.length = 0;
+    for (let i = 0; i < this.#retireTexNow.length; i++) this.#retireTexNow[i]?.destroy();
+    this.#retireTexNow.length = 0;
+    for (let i = 0; i < this.#retireBufPrev.length; i++) this.#retireBufPrev[i]?.destroy();
+    this.#retireBufPrev.length = 0;
+    for (let i = 0; i < this.#retireBufNow.length; i++) this.#retireBufNow[i]?.destroy();
+    this.#retireBufNow.length = 0;
+  }
+
+  #destroyTargets(defer = false): void {
+    if (defer) {
+      if (this.#rawColor) this.#retireTexNow.push(this.#rawColor);
+      if (this.#rawDepth) this.#retireTexNow.push(this.#rawDepth);
+      if (this.#histColor) {
+        this.#retireTexNow.push(this.#histColor[0], this.#histColor[1]);
+      }
+      if (this.#histDepth) {
+        this.#retireTexNow.push(this.#histDepth[0], this.#histDepth[1]);
+      }
+      if (this.#tileFlagsBuf) this.#retireBufNow.push(this.#tileFlagsBuf);
+      if (this.#tileCoordsBuf) this.#retireBufNow.push(this.#tileCoordsBuf);
+    } else {
+      this.#rawColor?.destroy();
+      this.#rawDepth?.destroy();
+      this.#histColor?.[0].destroy();
+      this.#histColor?.[1].destroy();
+      this.#histDepth?.[0].destroy();
+      this.#histDepth?.[1].destroy();
+      this.#tileFlagsBuf?.destroy();
+      this.#tileCoordsBuf?.destroy();
+    }
     this.#rawColor = null;
     this.#rawDepth = null;
     this.#rawColorView = null;
@@ -1604,7 +1657,7 @@ export class CloudsPass implements FrameHookPass {
       throw err;
     }
 
-    this.#destroyTargets();
+    this.#destroyTargets(true);
     this.#fullW = width;
     this.#fullH = height;
     this.#qW = qW;
@@ -2106,6 +2159,7 @@ export class CloudsPass implements FrameHookPass {
     this.#lastPriorShadowCpuMs = priorCpuMs;
     this.#preparedShadowSeq = -1;
     this.#preparedShadowCpuMs = 0;
+    this.#flushRetired();
 
     const active = preRun
       ? this.#preparedActive
@@ -2114,7 +2168,7 @@ export class CloudsPass implements FrameHookPass {
       this.stats.active = false;
       this.stats.usingHifiAtmosphere = false;
       if (this.#rawColor) {
-        this.#destroyTargets();
+        this.#destroyTargets(false);
         this.stats.quarterWidth = 0;
         this.stats.quarterHeight = 0;
       }
@@ -2142,9 +2196,11 @@ export class CloudsPass implements FrameHookPass {
     const detailOffsetU = this.#preparedDetailOffsetU;
     const detailOffsetV = this.#preparedDetailOffsetV;
 
-    // 3. Allocate quarter-res march & ping-pong history targets on resize / scale change.
-    const safeWidth = Number.isFinite(ctx.width) && ctx.width >= 1 ? Math.floor(ctx.width) : 1;
-    const safeHeight = Number.isFinite(ctx.height) && ctx.height >= 1 ? Math.floor(ctx.height) : 1;
+    // 3. Allocate quarter-res march & ping-pong history targets on resize / TAA dynres change.
+    const rawW = ctx.targets?.internalWidth ?? ctx.width;
+    const rawH = ctx.targets?.internalHeight ?? ctx.height;
+    const safeWidth = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 1;
+    const safeHeight = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 1;
     this.#ensureTargets(device, safeWidth, safeHeight, tier.cloudScale);
     this.#ensureBindGroups(device, ctx.frameUniforms, ctx.depthView, shadow.view as GPUTextureView);
 
@@ -2334,12 +2390,15 @@ export class CloudsPass implements FrameHookPass {
       if (!useShared) {
         this.#colorAttachment.view = ctx.colorView;
       }
-      const compPass = useShared ? shared.encoder : ctx.encoder.beginRenderPass(this.#compPassDesc);
+      let compPass: GPURenderPassEncoder | null = null;
       try {
-        if (useShared) {
+        compPass = useShared ? shared.encoder : ctx.encoder.beginRenderPass(this.#compPassDesc);
+        if (useShared && typeof compPass.setViewport === 'function') {
           compPass.setViewport(0, 0, this.#fullW, this.#fullH, 0, 1);
         }
-        compPass.setScissorRect(0, 0, this.#fullW, scissorH);
+        if (typeof compPass.setScissorRect === 'function') {
+          compPass.setScissorRect(0, 0, this.#fullW, scissorH);
+        }
         compPass.setPipeline(compPipe);
         compPass.setBindGroup(0, (this.#compBgs as [GPUBindGroup, GPUBindGroup])[writeIdx]);
         if (useSparse === 1) {
@@ -2351,9 +2410,12 @@ export class CloudsPass implements FrameHookPass {
         }
       } finally {
         if (useShared) {
-          compPass.setScissorRect(0, 0, this.#fullW, this.#fullH);
+          if (compPass && typeof compPass.setScissorRect === 'function') {
+            compPass.setScissorRect(0, 0, this.#fullW, this.#fullH);
+          }
         } else {
-          compPass.end();
+          compPass?.end();
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
         }
       }
     }
@@ -2363,7 +2425,8 @@ export class CloudsPass implements FrameHookPass {
 
   destroy(): void {
     this.#initGen++;
-    this.#destroyTargets();
+    this.#destroyTargets(false);
+    this.#drainRetired();
     if (this.#shadows) {
       this.#shadows.setCloudShadow(null);
       this.#shadows.release();

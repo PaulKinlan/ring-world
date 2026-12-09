@@ -342,6 +342,11 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
 
+      const bottomRight =
+        typeof document.querySelector === 'function'
+          ? document.querySelector<HTMLElement>('.aw-area.aw-bottom-right')
+          : null;
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.dataset.flag = 'quick-jump';
@@ -349,10 +354,9 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       btn.setAttribute('aria-pressed', 'false');
       btn.setAttribute('aria-label', 'Toggle point-and-click quick-jump targeting (shortcut T)');
       btn.style.cssText = [
-        'position:fixed',
-        'right:16px',
-        'bottom:58px',
-        'z-index:20',
+        ...(bottomRight
+          ? ['pointer-events:auto', 'flex:0 0 auto', 'align-self:flex-end']
+          : ['position:fixed', 'right:16px', 'bottom:58px', 'z-index:20']),
         'padding:8px 12px',
         'border-radius:999px',
         'border:1px solid rgba(255,200,114,0.45)',
@@ -369,10 +373,12 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       const ov = document.createElement('div');
       ov.dataset.flag = 'quick-jump-overlay';
       ov.hidden = true;
+      // Keep targeting overlay strictly below `.aw-ui` (z-index: 10) when the toggle button is
+      // hosted inside `.aw-area.aw-bottom-right` so `Cancel jump (Esc)` remains clickable (#1337).
       ov.style.cssText = [
         'position:fixed',
         'inset:0',
-        'z-index:15',
+        `z-index:${bottomRight ? 9 : 15}`,
         'display:none',
         'cursor:crosshair',
         'pointer-events:auto',
@@ -428,7 +434,17 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       ].join(';');
 
       ov.append(ret, bdg);
-      document.body.append(ov, vEl, btn);
+      document.body.append(ov, vEl);
+      if (bottomRight) {
+        const privacy = bottomRight.querySelector('[data-panel="telemetry-notice"]');
+        if (privacy) {
+          bottomRight.insertBefore(btn, privacy);
+        } else {
+          bottomRight.append(btn);
+        }
+      } else {
+        document.body.append(btn);
+      }
       toggleBtn = btn;
       overlay = ov;
       reticle = ret;
