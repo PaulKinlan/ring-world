@@ -1,0 +1,220 @@
+// Main-thread loader and handle for the procedural modal wind-chime AudioWorklet (`#194`).
+import { obs } from '@arcward/obs';
+import { nextUnderrunDelta, safeTeardownWorklet } from '../lifecycle.ts';
+import { clampFinite } from '../soundscape/dsp.ts';
+import { UNDERRUN_POLL_MS } from '../start.ts';
+import {
+  type ChimeParams,
+  emptyChimeParams,
+  mergeChimeParams,
+  sanitizeChimeParams,
+} from './params.ts';
+import {
+  CHIME_PROCESSOR,
+  type ChimeIn,
+  type ChimeOut,
+  type ChimeWorkletOptions,
+  type ChimeWorkletStats,
+} from './protocol.ts';
+import { type ChimeViews, createChimeBuffer, writeChimeParams } from './shared.ts';
+import chimesUrl from './worklet.ts?worker&url';
+
+export interface StartChimeOptions {
+  /** Master output volume, linear. Default `0.7`. */
+  volume?: number;
+  /** Initial wind-chime parameters. */
+  initialParams?: Readonly<Partial<ChimeParams>>;
+  /** Force the `postMessage` parameter channel even when cross-origin isolated (for tests). */
+  forceCopyParams?: boolean;
+}
+
+export interface ChimeAudioStats extends ChimeWorkletStats {
+  /** Underrun events observed since start, or `null` when unsupported by host browser. */
+  underruns: number | null;
+}
+
+export interface ChimeAudioHandle {
+  readonly ready: Promise<void>;
+  readonly output: GainNode;
+  readonly underruns: number | null;
+  setVolume(v: number): void;
+  setParams(patch: Readonly<Partial<ChimeParams>>): void;
+  stats(): Promise<ChimeAudioStats>;
+  stop(): void;
+}
+
+interface PlaybackStats {
+  underrunEvents: number;
+}
+
+function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
+  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
+  return s && typeof s.underrunEvents === 'number' ? s : null;
+}
+
+/**
+ * Starts the procedural modal wind-chime AudioWorklet on `ctx`, streaming `ChimeParams`
+ * over a lock-free `SharedArrayBuffer` seqlock with `postMessage` fallback.
+ */
+export function startChimeAudio(
+  ctx: BaseAudioContext,
+  opts: StartChimeOptions = {},
+): ChimeAudioHandle {
+  const output = ctx.createGain();
+  output.gain.value = opts.volume === undefined ? 0.7 : clampFinite(opts.volume, 0, 2, 0);
+  output.connect(ctx.destination);
+
+  const currentParams = sanitizeChimeParams(opts.initialParams ?? {}, emptyChimeParams());
+  const sharedAlloc = opts.forceCopyParams ? null : createChimeBuffer();
+  const sharedParamsBuf = sharedAlloc?.shared ? (sharedAlloc.buffer as SharedArrayBuffer) : null;
+  const sharedParamsViews: ChimeViews | null =
+    sharedParamsBuf && sharedAlloc ? sharedAlloc.views : null;
+  if (sharedParamsViews) writeChimeParams(sharedParamsViews, currentParams);
+
+  let node: AudioWorkletNode | null = null;
+  let outputConnected = true;
+  let stopped = false;
+  let failed = false;
+  let nextId = 1;
+  const waiting = new Map<
+    number,
+    { resolve: (s: ChimeWorkletStats) => void; reject: (e: Error) => void }
+  >();
+  const rejectWaiting = (reason: string) => {
+    for (const w of waiting.values()) w.reject(new Error(reason));
+    waiting.clear();
+  };
+  const pending: ChimeIn[] = [];
+  const send = (m: ChimeIn) => {
+    if (node) node.port.postMessage(m);
+    else pending.push(m);
+  };
+
+  const pStats = playbackStats(ctx);
+  let underruns: number | null = pStats ? 0 : null;
+  const baseUnderruns = pStats?.underrunEvents ?? 0;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const pollUnderruns = () => {
+    if (!pStats) return;
+    const { total, delta } = nextUnderrunDelta(
+      pStats.underrunEvents,
+      baseUnderruns,
+      underruns ?? 0,
+    );
+    if (delta > 0) {
+      obs.count('audio.underruns', delta);
+      obs.event('audio.underrun', { events: delta, total, source: 'chimes' });
+    }
+    underruns = total;
+  };
+
+  const teardown = (sendStop: boolean) => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    pending.length = 0;
+    const current = node;
+    node = null;
+    const wasConnected = outputConnected;
+    outputConnected = false;
+    safeTeardownWorklet(current, output, wasConnected, sendStop);
+  };
+
+  const ready = (async () => {
+    await ctx.audioWorklet.addModule(chimesUrl);
+    if (stopped || failed) return;
+    const processorOptions: ChimeWorkletOptions = {
+      paramsBuffer: sharedParamsBuf,
+      initialParams: { ...currentParams },
+    };
+    const workletNode = new AudioWorkletNode(ctx, CHIME_PROCESSOR, {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      processorOptions,
+    });
+    if (stopped || failed) {
+      safeTeardownWorklet(workletNode, output, false, true);
+      return;
+    }
+    node = workletNode;
+    workletNode.port.onmessage = (ev: MessageEvent<ChimeOut>) => {
+      const m = ev.data;
+      const w = waiting.get(m.id);
+      if (!w) return;
+      waiting.delete(m.id);
+      w.resolve(m);
+    };
+    workletNode.onprocessorerror = () => {
+      if (failed || stopped) return;
+      failed = true;
+      teardown(true);
+      obs.error(new Error('chimes audio processor error'));
+      rejectWaiting('audio processor error');
+    };
+    for (const m of pending) workletNode.port.postMessage(m);
+    pending.length = 0;
+    workletNode.connect(output);
+    if (pStats) {
+      timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
+    }
+    obs.event('audio.chimes.start', {
+      sharedParams: sharedParamsBuf !== null,
+      sampleRate: ctx.sampleRate,
+      underrunsMeasured: pStats !== null,
+    });
+  })();
+  ready.catch((err: unknown) => {
+    if (!failed && !stopped) {
+      failed = true;
+      teardown(false);
+      obs.error(err, { where: 'audio.chimes.start' });
+      rejectWaiting('chimes audio failed to start');
+    }
+  });
+
+  return {
+    ready,
+    output,
+    get underruns() {
+      return underruns;
+    },
+    setVolume(v: number) {
+      if (stopped || failed) return;
+      const safe = clampFinite(v, 0, 2, 0);
+      output.gain.setTargetAtTime(safe, ctx.currentTime, 0.05);
+    },
+    setParams(patch: Readonly<Partial<ChimeParams>>) {
+      if (stopped || failed) return;
+      mergeChimeParams(currentParams, patch);
+      if (sharedParamsViews) {
+        writeChimeParams(sharedParamsViews, currentParams);
+      } else {
+        send({ type: 'params', params: { ...currentParams } });
+      }
+    },
+    stats() {
+      if (stopped || failed) return Promise.reject(new Error('audio is not running'));
+      const id = nextId++;
+      return new Promise<ChimeAudioStats>((resolve, reject) => {
+        waiting.set(id, {
+          resolve: (s) => {
+            pollUnderruns();
+            resolve({ ...s, underruns });
+          },
+          reject,
+        });
+        send({ type: 'stats', id });
+      });
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      pollUnderruns();
+      rejectWaiting('audio stopped');
+      teardown(true);
+      obs.event('audio.chimes.stop', { underruns });
+    },
+  };
+}
