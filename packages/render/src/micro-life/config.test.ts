@@ -74,6 +74,10 @@ describe('micro-life deterministic config (#192 PR 2)', () => {
     expect(particleCountForQuality('high')).toBe(MICRO_LIFE_HIGH_COUNT);
     expect(MICRO_LIFE_LOW_COUNT).toBeLessThan(MICRO_LIFE_HIGH_COUNT);
     expect(MICRO_LIFE_MAX_PULSE_HZ).toBeLessThanOrEqual(0.6);
+    // Compact eye-level torus volume keeps walking-height local density high (>= 0.04/m^3 on high).
+    const boxVolM3 = MICRO_LIFE_BOX_XY_M * MICRO_LIFE_BOX_XY_M * MICRO_LIFE_BOX_Z_M;
+    expect(boxVolM3).toBeLessThanOrEqual(10_000);
+    expect(MICRO_LIFE_HIGH_COUNT / boxVolM3).toBeGreaterThanOrEqual(0.04);
 
     const buf = new Float32Array(MICRO_LIFE_UNIFORM_FLOATS);
     packMicroLifeUniforms(
