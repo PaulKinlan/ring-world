@@ -27,7 +27,9 @@ export const PAD = {
 } as const;
 
 export function padCode(button: number): string {
-  return PAD_CODES[button] ?? `Pad${button}`;
+  return Number.isInteger(button) && button >= 0 && button < PAD_CODES.length
+    ? (PAD_CODES[button] as string)
+    : `Pad${button}`;
 }
 
 export interface GamepadOptions {
@@ -54,6 +56,7 @@ export function shapeStick(
   exponent: number,
   out: { x: number; y: number },
 ): void {
+  if (!out || typeof out !== 'object') return;
   if (
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||

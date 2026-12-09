@@ -1422,4 +1422,80 @@ describe('gamepad', () => {
     expect(read().surveyPresses).toBe(1);
     key('keyup', 'KeyE');
   });
+
+  it('guards prototype setVirtualAction keys, non-function listeners, throwing subscribers/onPublish, non-thenable lock, and nullish buffer/opts', () => {
+    expect(() =>
+      startInput(target, null as unknown as ArrayBuffer, { bindings: defaultBindings }),
+    ).toThrow(TypeError);
+
+    // Prototype keys on VIRTUAL_CODES must be ignored cleanly.
+    expect(() => handle.setVirtualAction('toString' as never, true)).not.toThrow();
+    expect(() => handle.setVirtualAction('constructor' as never, false)).not.toThrow();
+    expect(read().buttons).toBe(0);
+
+    // Non-function listeners must be ignored cleanly without crashing later transitions.
+    const unsubBadLook = handle.onLookingChange(null as unknown as (looking: boolean) => void);
+    const unsubBadStick = handle.onTouchStick('not-a-fn' as never);
+    expect(() => unsubBadLook()).not.toThrow();
+    expect(() => unsubBadStick()).not.toThrow();
+
+    // Non-thenable requestPointerLock return values must not throw.
+    const lockSpy = vi
+      .spyOn(target, 'requestPointerLock')
+      .mockReturnValue(42 as unknown as Promise<void>);
+    try {
+      expect(() => handle.requestPointerLock()).not.toThrow();
+    } finally {
+      lockSpy.mockRestore();
+    }
+
+    // Throwing onPublish and throwing looking/stick subscribers must not abort releaseAll() or stop().
+    handle.stop();
+    let throwPublish = true;
+    const seenLooking: boolean[] = [];
+    handle = startInput(target, buffer, {
+      bindings: defaultBindings,
+      lockOnClick: false,
+      lookRequiresLock: false,
+      gamepad: false,
+      onPublish: () => {
+        if (throwPublish) throw new Error('publish boom');
+      },
+    });
+    handle.onLookingChange(() => {
+      throw new Error('looking boom');
+    });
+    handle.onLookingChange((v) => seenLooking.push(v));
+    handle.onTouchStick(() => {
+      throw new Error('stick boom');
+    });
+
+    // Trigger drag-to-look so looking transitions true -> false during stop().
+    target.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        pointerId: 7,
+        pointerType: 'mouse',
+        isPrimary: true,
+        button: 0,
+        clientX: 10,
+        clientY: 10,
+        bubbles: true,
+      }),
+    );
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerId: 7,
+        pointerType: 'mouse',
+        clientX: 40,
+        clientY: 10,
+        bubbles: true,
+      }),
+    );
+    expect(seenLooking).toEqual([true]);
+
+    // stop() completes cleanly despite throwing onPublish and throwing listeners.
+    expect(() => handle.stop()).not.toThrow();
+    expect(seenLooking).toEqual([true, false]);
+    throwPublish = false;
+  });
 });

@@ -53,8 +53,22 @@ describe('shapeStick', () => {
 });
 
 describe('padCode', () => {
-  it('names standard buttons Pad<n>', () => {
+  it('names standard buttons Pad<n> and ignores prototype keys on PAD_CODES', () => {
     expect(padCode(0)).toBe('Pad0');
     expect(padCode(16)).toBe('Pad16');
+    expect(padCode(-1)).toBe('Pad-1');
+    expect(padCode('toString' as unknown as number)).toBe('PadtoString');
+    expect(padCode('constructor' as unknown as number)).toBe('Padconstructor');
+  });
+});
+
+describe('shapeStick nullish out guard', () => {
+  it('returns cleanly when out is nullish', () => {
+    expect(() =>
+      shapeStick(0.5, 0.5, 0.15, 1, null as unknown as { x: number; y: number }),
+    ).not.toThrow();
+    expect(() =>
+      shapeStick(0.5, 0.5, 0.15, 1, undefined as unknown as { x: number; y: number }),
+    ).not.toThrow();
   });
 });

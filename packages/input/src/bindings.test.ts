@@ -67,4 +67,25 @@ describe('bindings', () => {
     expect(m.has('')).toBe(false);
     expect(m.get('Space')).toEqual([ACTIONS.indexOf('jump')]);
   });
+
+  it('guards nullish bindings, non-array iterable strings, and inherited prototype keys', () => {
+    const nullMap = compileBindings(null as unknown as typeof defaultBindings);
+    expect(nullMap.get(VIRTUAL_CODES.jump)).toEqual([ACTIONS.indexOf('jump')]);
+    expect(nullMap.has('KeyW')).toBe(false);
+
+    // Passing a string instead of a string[] must not iterate individual characters ('S','p','a','c','e').
+    const strMap = compileBindings({
+      ...defaultBindings,
+      jump: 'Space' as unknown as readonly string[],
+    });
+    expect(strMap.has('S')).toBe(false);
+    expect(strMap.has('Space')).toBe(false);
+    expect(strMap.get(VIRTUAL_CODES.jump)).toEqual([ACTIONS.indexOf('jump')]);
+
+    // Prototype-inherited binding properties are ignored.
+    const proto = { jump: ['KeyZ'] };
+    const inherited = Object.create(proto) as typeof defaultBindings;
+    const inhMap = compileBindings(inherited);
+    expect(inhMap.has('KeyZ')).toBe(false);
+  });
 });

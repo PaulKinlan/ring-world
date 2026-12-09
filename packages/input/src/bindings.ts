@@ -121,9 +121,14 @@ export function mouseCode(button: number): string {
  */
 export function compileBindings(b: Bindings): Map<string, number[]> {
   const out = new Map<string, number[]>();
+  const source = b && typeof b === 'object' ? b : null;
   ACTIONS.forEach((action, i) => {
-    const virtual = (VIRTUAL_CODES as Partial<Record<Action, string>>)[action];
-    const codes = virtual ? [...(b[action] ?? []), virtual] : (b[action] ?? []);
+    const rawBound = source && Object.hasOwn(source, action) ? source[action] : undefined;
+    const bound = Array.isArray(rawBound) ? rawBound : [];
+    const virtual = Object.hasOwn(VIRTUAL_CODES, action)
+      ? VIRTUAL_CODES[action as VirtualAction]
+      : undefined;
+    const codes = virtual ? [...bound, virtual] : bound;
     for (const code of codes) {
       if (typeof code !== 'string' || code.length === 0) continue;
       const list = out.get(code);

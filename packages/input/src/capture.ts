@@ -162,24 +162,28 @@ export function startInput(
   buffer: SharedArrayBuffer | ArrayBuffer,
   opts: InputOptions,
 ): InputHandle {
+  if (!buffer || typeof buffer.byteLength !== 'number') {
+    throw new TypeError('input buffer must be an ArrayBuffer or SharedArrayBuffer');
+  }
   if (buffer.byteLength < INPUT_SNAPSHOT_BYTES) {
     throw new RangeError(
       `input buffer needs ${INPUT_SNAPSHOT_BYTES} bytes, got ${buffer.byteLength}`,
     );
   }
+  const safeOpts: Partial<InputOptions> = opts && typeof opts === 'object' ? opts : {};
   const views = snapshotViews(buffer);
   const state: InputState = emptyInputState();
-  const onPublish = opts.onPublish;
-  const lockOnClick = opts.lockOnClick ?? true;
-  const lookRequiresLock = opts.lookRequiresLock ?? true;
-  const dragOpt = opts.dragLook === false ? null : (opts.dragLook ?? {});
+  const onPublish = typeof safeOpts.onPublish === 'function' ? safeOpts.onPublish : undefined;
+  const lockOnClick = safeOpts.lockOnClick ?? true;
+  const lookRequiresLock = safeOpts.lookRequiresLock ?? true;
+  const dragOpt = safeOpts.dragLook === false ? null : (safeOpts.dragLook ?? {});
   const dragLookEnabled = dragOpt !== null && (dragOpt.enabled ?? true);
   const dragThresholdPx = nonNegFiniteOr(dragOpt?.thresholdPx, 4);
   const dragSensitivity = nonNegFiniteOr(dragOpt?.sensitivity, 1);
   const doc = target.ownerDocument;
   const win = doc.defaultView ?? window;
 
-  let map = compileBindings(opts.bindings);
+  let map = compileBindings(safeOpts.bindings as Bindings);
   /** Codes currently down. A code counts once however many times keydown repeats. */
   const held = new Set<string>();
   /** How many held codes drive each action. */
@@ -196,7 +200,7 @@ export function startInput(
   let dragLastY = 0;
   let dragging = false;
 
-  const pad = opts.gamepad === false ? null : (opts.gamepad ?? {});
+  const pad = safeOpts.gamepad === false ? null : (safeOpts.gamepad ?? {});
   const deadZone = deadZoneOr(pad?.deadZone, 0.15);
   const lookSpeed = nonNegFiniteOr(pad?.lookSpeed, 1200);
   const lookCurve = positiveFiniteOr(pad?.lookCurve, 2);
@@ -221,7 +225,7 @@ export function startInput(
   let stopped = false;
 
   // Touch: one move thumb (left half) and one look thumb (right half), tracked by pointerId.
-  const touch = opts.touch === false ? null : (opts.touch ?? {});
+  const touch = safeOpts.touch === false ? null : (safeOpts.touch ?? {});
   const touchOn = touch !== null && (touch.enabled ?? true);
   const stickRadius =
     touch?.stickRadiusPx !== undefined && Number.isFinite(touch.stickRadiusPx)
@@ -252,12 +256,13 @@ export function startInput(
   const lookingListeners = new Set<(looking: boolean) => void>();
 
   // Keyboard look: integrated on animation frames only while a look key is held.
-  const keyLookSpeed = nonNegFiniteOr(opts.keyLookSpeed, 900);
+  const keyLookSpeed = nonNegFiniteOr(safeOpts.keyLookSpeed, 900);
   let keyLookRaf = 0;
   let keyLookLastMs = -1;
 
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
-  const hasOpenDialog = (): boolean => doc.querySelector('dialog[open]') !== null;
+  const hasOpenDialog = (): boolean =>
+    typeof doc.querySelector === 'function' && doc.querySelector('dialog[open]') !== null;
 
   function isLookingNow(): boolean {
     return locked || dragging || rightId !== -1;
@@ -267,11 +272,23 @@ export function startInput(
     const now = isLookingNow();
     if (now === lookingNow) return;
     lookingNow = now;
-    for (const fn of lookingListeners) fn(now);
+    for (const fn of [...lookingListeners]) {
+      try {
+        fn(now);
+      } catch {
+        // Isolate subscriber faults so state transitions and stop() always complete.
+      }
+    }
   }
 
   function emitStick(): void {
-    for (const fn of stickListeners) fn(stick);
+    for (const fn of [...stickListeners]) {
+      try {
+        fn(stick);
+      } catch {
+        // Isolate subscriber faults so releaseAll() and pointer teardown always complete.
+      }
+    }
   }
 
   const anyKeyLook = (): boolean =>
@@ -323,7 +340,13 @@ export function startInput(
     );
     state.timeMs = Number.isFinite(timeMs) ? timeMs : performance.now();
     writeInput(views, state);
-    onPublish?.();
+    if (onPublish) {
+      try {
+        onPublish();
+      } catch {
+        // Isolate publish callback throws so input capture and stop() never wedge.
+      }
+    }
   }
 
   function exitLock(): void {
@@ -894,20 +917,25 @@ export function startInput(
     if (stopped || hasOpenDialog() || typeof target.requestPointerLock !== 'function') return;
     // unadjustedMovement gives raw mouse input (no OS acceleration) where supported (26).
     // Some platforms reject it; fall back to a plain lock, unless stopped or blocked meanwhile.
-    let p: Promise<void> | undefined;
+    let p: unknown;
     try {
-      p = target.requestPointerLock({ unadjustedMovement: true }) as Promise<void> | undefined;
+      p = target.requestPointerLock({ unadjustedMovement: true });
     } catch {
       p = Promise.reject();
     }
-    p?.then(dropIfBlocked, () => {
-      if (stopped || hasOpenDialog()) return;
-      try {
-        (target.requestPointerLock() as Promise<void> | undefined)?.then(dropIfBlocked, () => {});
-      } catch {
-        // Refused: drag-to-look keeps working.
-      }
-    });
+    if (p && typeof (p as PromiseLike<void>).then === 'function') {
+      (p as PromiseLike<void>).then(dropIfBlocked, () => {
+        if (stopped || hasOpenDialog()) return;
+        try {
+          const fallback = target.requestPointerLock() as unknown;
+          if (fallback && typeof (fallback as PromiseLike<void>).then === 'function') {
+            (fallback as PromiseLike<void>).then(dropIfBlocked, () => {});
+          }
+        } catch {
+          // Refused: drag-to-look keeps working.
+        }
+      });
+    }
   }
 
   // pointerrawupdate fires for every hardware report, before coalescing into pointermove,
@@ -969,7 +997,7 @@ export function startInput(
       }
     },
     setVirtualAction(action: VirtualAction, isDown: boolean, timeMs = performance.now()): void {
-      if (stopped) return;
+      if (stopped || typeof action !== 'string' || !Object.hasOwn(VIRTUAL_CODES, action)) return;
       const code = VIRTUAL_CODES[action];
       if (!code) return;
       if (isDown) press(code, timeMs);
@@ -977,14 +1005,14 @@ export function startInput(
     },
     isLooking: isLookingNow,
     onLookingChange(listener) {
-      if (stopped) return () => {};
+      if (stopped || typeof listener !== 'function') return () => {};
       lookingListeners.add(listener);
       return () => {
         lookingListeners.delete(listener);
       };
     },
     onTouchStick(listener) {
-      if (stopped) return () => {};
+      if (stopped || typeof listener !== 'function') return () => {};
       stickListeners.add(listener);
       return () => {
         stickListeners.delete(listener);
@@ -1002,34 +1030,43 @@ export function startInput(
     stop(): void {
       if (stopped) return;
       stopped = true;
-      win.removeEventListener('keydown', onKeyDown);
-      win.removeEventListener('keyup', onKeyUp);
+      const safe = (fn: () => void): void => {
+        try {
+          fn();
+        } catch {
+          // Isolate teardown faults so every listener and state slot cleans up.
+        }
+      };
+      safe(() => win.removeEventListener('keydown', onKeyDown));
+      safe(() => win.removeEventListener('keyup', onKeyUp));
       if (dragLookEnabled) {
-        target.removeEventListener('pointerdown', onDragDown);
-        win.removeEventListener('pointermove', onDragMove);
-        win.removeEventListener('pointerup', onDragUp);
-        win.removeEventListener('pointercancel', onDragCancel);
-        target.removeEventListener('lostpointercapture', onLostCapture);
+        safe(() => target.removeEventListener('pointerdown', onDragDown));
+        safe(() => win.removeEventListener('pointermove', onDragMove));
+        safe(() => win.removeEventListener('pointerup', onDragUp));
+        safe(() => win.removeEventListener('pointercancel', onDragCancel));
+        safe(() => target.removeEventListener('lostpointercapture', onLostCapture));
       }
       if (touchOn) {
-        target.removeEventListener('pointerdown', onTouchDown);
-        win.removeEventListener('pointermove', onTouchMove);
-        win.removeEventListener('pointerup', onTouchEnd);
-        win.removeEventListener('pointercancel', onTouchEnd);
-        target.removeEventListener('lostpointercapture', onTouchEnd);
-        target.style.touchAction = prevTouchAction;
+        safe(() => target.removeEventListener('pointerdown', onTouchDown));
+        safe(() => win.removeEventListener('pointermove', onTouchMove));
+        safe(() => win.removeEventListener('pointerup', onTouchEnd));
+        safe(() => win.removeEventListener('pointercancel', onTouchEnd));
+        safe(() => target.removeEventListener('lostpointercapture', onTouchEnd));
+        safe(() => {
+          target.style.touchAction = prevTouchAction;
+        });
       }
-      target.removeEventListener('mousedown', onMouseDown);
-      win.removeEventListener('mouseup', onMouseUp);
-      target.removeEventListener(moveEvent, onMove as EventListener);
-      target.removeEventListener('wheel', onWheel);
-      target.removeEventListener('contextmenu', onContextMenu);
-      doc.removeEventListener('pointerlockchange', onLockChange);
-      win.removeEventListener('blur', onBlur);
-      doc.removeEventListener('visibilitychange', onVisibility);
-      win.removeEventListener('gamepadconnected', onPadChange);
-      win.removeEventListener('gamepaddisconnected', onPadChange);
-      if (rafId !== 0) win.cancelAnimationFrame(rafId);
+      safe(() => target.removeEventListener('mousedown', onMouseDown));
+      safe(() => win.removeEventListener('mouseup', onMouseUp));
+      safe(() => target.removeEventListener(moveEvent, onMove as EventListener));
+      safe(() => target.removeEventListener('wheel', onWheel));
+      safe(() => target.removeEventListener('contextmenu', onContextMenu));
+      safe(() => doc.removeEventListener('pointerlockchange', onLockChange));
+      safe(() => win.removeEventListener('blur', onBlur));
+      safe(() => doc.removeEventListener('visibilitychange', onVisibility));
+      safe(() => win.removeEventListener('gamepadconnected', onPadChange));
+      safe(() => win.removeEventListener('gamepaddisconnected', onPadChange));
+      if (rafId !== 0) safe(() => win.cancelAnimationFrame(rafId));
       rafId = 0;
       if (doc.pointerLockElement === target) exitLock();
       locked = false;
