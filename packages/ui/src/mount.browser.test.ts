@@ -35,6 +35,7 @@ describe('mountUi', () => {
         'reticle',
         'ring-picker',
         'share',
+        'survey-callouts',
         'survey-readout',
         'telemetry-notice',
         'time',
