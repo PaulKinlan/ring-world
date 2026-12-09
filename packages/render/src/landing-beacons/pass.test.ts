@@ -92,10 +92,14 @@ describe('LandingBeaconsPass (?flags=landing-beacons)', () => {
 
       const drawCalls: number[] = [];
       const endSpy = vi.fn();
+      const setViewportSpy = vi.fn();
+      const setScissorSpy = vi.fn();
       const baseCtx = {
         device,
         encoder: {
           beginRenderPass: () => ({
+            setViewport: setViewportSpy,
+            setScissorRect: setScissorSpy,
             setPipeline: vi.fn(),
             setBindGroup: vi.fn(),
             draw: (_v: number, inst: number) => drawCalls.push(inst),
@@ -112,6 +116,14 @@ describe('LandingBeaconsPass (?flags=landing-beacons)', () => {
         view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0, fovRad: 1.1, mode: 'fly' },
       } as unknown as FrameContext;
 
+      pass.setBeacons([{ pos: { ts0: 0, s: 90, u: 0, h: 15 }, state: 'locked' }]);
+      pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+      expect(pass.lastSkipReason).toBe('uninitialized');
+      pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      expect(pass.lastSkipReason).toBe('uninitialized');
+      expect(writeBuffer).not.toHaveBeenCalled();
+      pass.setBeacons([]);
+
       pass.encode(baseCtx);
       expect(pass.lastSkipReason).toBe('empty');
       expect(writeBuffer).not.toHaveBeenCalled();
@@ -126,6 +138,8 @@ describe('LandingBeaconsPass (?flags=landing-beacons)', () => {
       expect(pass.lastSkipReason).toBe('ok');
       expect(pass.lastInstanceCount).toBe(1);
       expect(drawCalls).toEqual([2]); // ring + vertical pillar
+      expect(setViewportSpy).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+      expect(setScissorSpy).toHaveBeenCalledWith(0, 0, 1280, 720);
       expect(endSpy).toHaveBeenCalledTimes(1);
 
       const sharedDraw = vi.fn();

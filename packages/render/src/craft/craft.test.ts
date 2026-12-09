@@ -952,6 +952,64 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
         externalModelReplaced: false,
       });
       guardPass.destroy();
+
+      // 9. Standalone fallback applies HiFi-TAA dynamic resolution viewport/scissor and skips cleanly on missing frameUniforms/colorView.
+      const standalonePass = new CraftPass();
+      await standalonePass.init(device, ring);
+      standalonePass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 50,
+          altAglM: 120,
+          airDensity: 1,
+        }),
+      );
+      const standaloneSetViewport = vi.fn();
+      const standaloneSetScissorRect = vi.fn();
+      const standaloneEncoder = {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: standaloneSetViewport,
+          setScissorRect: standaloneSetScissorRect,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+      standalonePass.encode(
+        makeCtx(2.032, {
+          encoder: standaloneEncoder,
+          sharedColorPass: undefined,
+          targets: {
+            internalWidth: 960,
+            internalHeight: 540,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            views: {},
+          } as unknown as HifiFrameContext['targets'],
+        }),
+      );
+      expect(standaloneSetViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+      expect(standaloneSetScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+      expect(standalonePass.stats.coalesced).toBe(false);
+      expect(standalonePass.stats.drawnFrameVerts).toBe(24);
+
+      standalonePass.encode(
+        makeCtx(2.048, {
+          encoder: standaloneEncoder,
+          sharedColorPass: undefined,
+          colorView: undefined as unknown as GPUTextureView,
+        }),
+      );
+      expect(standalonePass.stats.drawnFrameVerts).toBe(0);
+      standalonePass.encode(
+        makeCtx(2.064, {
+          frameUniforms: undefined as unknown as GPUBuffer,
+        }),
+      );
+      expect(standalonePass.stats.drawnFrameVerts).toBe(0);
+      standalonePass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }
