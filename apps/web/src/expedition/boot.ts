@@ -145,14 +145,13 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
   style.id = 'aw-expedition-style';
   style.textContent = [
     '.aw-expedition-panel {',
-    '  position: fixed; right: 16px; bottom: 88px; z-index: 23;',
-    '  min-width: 248px; max-width: 304px; padding: 10px 12px;',
+    '  position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 23;',
+    '  width: min(304px, calc(100vw - 2rem)); box-sizing: border-box; padding: 10px 12px;',
     '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.3);',
-    '  background: rgba(11,15,24,0.86); color: #e2e8f0;',
+    '  background: rgba(11,15,24,0.88); color: #e2e8f0;',
     '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
     '  pointer-events: auto; user-select: none;',
     '}',
-    '.aw-expedition-panel.aw-expedition-hosted { position: static; flex: 0 0 auto; z-index: auto; }',
     '.aw-expedition-panel[hidden], .aw-clean .aw-expedition-panel, body:has(.aw-ui.aw-clean) .aw-expedition-panel { display: none !important; }',
     '.aw-exp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }',
     '.aw-exp-title { font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #38bdf8; }',
@@ -228,7 +227,6 @@ export function attachExpeditionLoop(
   let sandboxBtn: HTMLButtonElement | null = null;
   let collapseBtn: HTMLButtonElement | null = null;
   const tierBtns = new Map<TraversalHighlightId, { btn: HTMLButtonElement; sub: HTMLElement }>();
-  let mountObserver: MutationObserver | null = null;
 
   let offView: (() => void) | undefined;
   let offSurvey: (() => void) | undefined;
@@ -444,38 +442,7 @@ export function attachExpeditionLoop(
 
     bodyEl.append(hintEl, stats, tiers);
     panel.append(head, summaryEl, bar, bodyEl);
-
-    const attachToArea = (): boolean => {
-      const area = doc.querySelector?.('.aw-area.aw-bottom-right');
-      if (!area) return false;
-      panel.classList.add('aw-expedition-hosted');
-      const notice = area.querySelector?.('[data-panel="telemetry-notice"]') ?? null;
-      if (notice && typeof area.insertBefore === 'function') {
-        area.insertBefore(panel, notice);
-      } else {
-        area.append(panel);
-      }
-      return true;
-    };
-
-    if (!attachToArea()) {
-      doc.body.append(panel);
-      if (typeof MutationObserver !== 'undefined') {
-        const obsDom = new MutationObserver(() => {
-          if (stopped || !rootEl) {
-            obsDom.disconnect();
-            mountObserver = null;
-            return;
-          }
-          if (attachToArea()) {
-            obsDom.disconnect();
-            mountObserver = null;
-          }
-        });
-        obsDom.observe(doc.body, { childList: true, subtree: true });
-        mountObserver = obsDom;
-      }
-    }
+    doc.body.append(panel);
     rootEl = panel;
     renderDom();
   }
@@ -630,8 +597,6 @@ export function attachExpeditionLoop(
       doc?.removeEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
       doc?.removeEventListener(RING_THERMALS_EVENT, onThermalsEvent);
       win?.removeEventListener('keydown', onKeyDown);
-      mountObserver?.disconnect();
-      mountObserver = null;
       rootEl?.remove();
       rootEl = null;
       bodyEl = null;
