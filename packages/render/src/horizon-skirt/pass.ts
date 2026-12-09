@@ -256,6 +256,9 @@ export class OverviewSkirtPass implements FrameHookPass {
   uploadOverview(data: OverviewData): void {
     const device = this.#device;
     if (!device || this.#destroyed) return;
+    const band = prepareOverviewBand(data, device.limits.maxTextureDimension2D);
+    if (band.rowCount <= 0) return;
+
     if (this.#ringKey !== null && this.#ringKey !== data.ringKey) {
       this.#hasCompleteOverview = false;
       this.#preparedFrameSeq = -1;
@@ -264,8 +267,6 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#rowReady?.fill(0);
     }
     this.#ringKey = data.ringKey;
-    const band = prepareOverviewBand(data, device.limits.maxTextureDimension2D);
-    if (band.rowCount <= 0) return;
 
     const resized =
       !this.#albedoTex ||
@@ -294,8 +295,16 @@ export class OverviewSkirtPass implements FrameHookPass {
         nextAlbedoView = nextAlbedoTex.createView();
         nextHeightsView = nextHeightsTex.createView();
       } catch (err) {
-        nextHeightsTex?.destroy();
-        nextAlbedoTex.destroy();
+        try {
+          nextHeightsTex?.destroy();
+        } catch {
+          // Ignore secondary cleanup error during resize failure.
+        }
+        try {
+          nextAlbedoTex.destroy();
+        } catch {
+          // Ignore secondary cleanup error during resize failure.
+        }
         throw err;
       }
       const prevAlbedo = this.#albedoTex;
@@ -315,8 +324,16 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#overviewMaxMip = mipCount - 1;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
-      prevAlbedo?.destroy();
-      prevHeights?.destroy();
+      try {
+        prevAlbedo?.destroy();
+      } catch {
+        // Ignore lost-device destroy errors on superseded textures.
+      }
+      try {
+        prevHeights?.destroy();
+      } catch {
+        // Ignore lost-device destroy errors on superseded textures.
+      }
     }
 
     const albedoTex = this.#albedoTex;
@@ -331,14 +348,13 @@ export class OverviewSkirtPass implements FrameHookPass {
       { bytesPerRow: band.width * 4, rowsPerImage: band.rowCount },
       { width: band.width, height: band.rowCount },
     );
-    shadow.set(band.albedo, band.rowStart * band.width * 4);
-
     device.queue.writeTexture(
       { texture: heightsTex, origin: { x: 0, y: band.rowStart } },
       band.heightsF16 as Uint16Array<ArrayBuffer>,
       { bytesPerRow: band.width * 2, rowsPerImage: band.rowCount },
       { width: band.width, height: band.rowCount },
     );
+    shadow.set(band.albedo, band.rowStart * band.width * 4);
 
     const rowEnd = Math.min(band.height, band.rowStart + band.rowCount);
     for (let y = band.rowStart; y < rowEnd; y++) {
@@ -349,7 +365,6 @@ export class OverviewSkirtPass implements FrameHookPass {
     }
     if (this.#uploadedRows < band.height) return;
 
-    this.#hasCompleteOverview = true;
     const mips = buildAlbedoMipLevels(shadow, band.width, band.height);
     for (let i = 0; i < mips.length; i++) {
       const m = mips[i];
@@ -361,6 +376,7 @@ export class OverviewSkirtPass implements FrameHookPass {
         { width: m.width, height: m.height },
       );
     }
+    this.#hasCompleteOverview = true;
   }
 
   /**
@@ -479,8 +495,20 @@ export class OverviewSkirtPass implements FrameHookPass {
     // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
     const shared = hifiCtx.sharedColorPass;
     if (useEqual && shared?.hasDepth) {
-      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
-      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      const rawW =
+        hifiCtx.targets &&
+        Number.isFinite(hifiCtx.targets.internalWidth) &&
+        hifiCtx.targets.internalWidth >= 1
+          ? hifiCtx.targets.internalWidth
+          : ctx.width;
+      const rawH =
+        hifiCtx.targets &&
+        Number.isFinite(hifiCtx.targets.internalHeight) &&
+        hifiCtx.targets.internalHeight >= 1
+          ? hifiCtx.targets.internalHeight
+          : ctx.height;
+      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
         if (typeof shared.encoder.setViewport === 'function') {
           shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
@@ -495,24 +523,28 @@ export class OverviewSkirtPass implements FrameHookPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
     const desc = useEqual ? this.#passDescEqual : this.#passDesc;
-    if (useEqual) {
-      this.#depthReadOnly.view = ctx.depthView;
-    } else {
-      this.#depthAttachment.view = ctx.depthView;
-    }
-    const pass = ctx.encoder.beginRenderPass(desc);
+    let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#colorAttachment.view = ctx.colorView;
+      if (useEqual) {
+        this.#depthReadOnly.view = ctx.depthView;
+      } else {
+        this.#depthAttachment.view = ctx.depthView;
+      }
+      pass = ctx.encoder.beginRenderPass(desc);
       pass.setPipeline(activePipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(SKIRT_VERTEX_COUNT);
     } finally {
-      pass.end();
-      const none = undefined as unknown as GPUTextureView;
-      this.#colorAttachment.view = none;
-      this.#depthAttachment.view = none;
-      this.#depthReadOnly.view = none;
+      try {
+        pass?.end();
+      } finally {
+        const none = undefined as unknown as GPUTextureView;
+        this.#colorAttachment.view = none;
+        this.#depthAttachment.view = none;
+        this.#depthReadOnly.view = none;
+      }
     }
   }
 
@@ -526,9 +558,9 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#overviewWidth = 0;
     this.#overviewHeight = 0;
     this.#overviewMaxMip = 0;
-    this.#uniformBuffer?.destroy();
-    this.#albedoTex?.destroy();
-    this.#heightsTex?.destroy();
+    const uniformBuffer = this.#uniformBuffer;
+    const albedoTex = this.#albedoTex;
+    const heightsTex = this.#heightsTex;
     this.#uniformBuffer = null;
     this.#albedoTex = null;
     this.#heightsTex = null;
@@ -548,6 +580,21 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#layout = null;
     this.#sampler = null;
     this.#device = null;
+    try {
+      uniformBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors during teardown.
+    }
+    try {
+      albedoTex?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors during teardown.
+    }
+    try {
+      heightsTex?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors during teardown.
+    }
   }
 }
 
