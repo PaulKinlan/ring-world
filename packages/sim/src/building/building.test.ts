@@ -9,12 +9,14 @@ import {
   BUILDING_FLAG,
   BUILDING_GRID_M,
   BUILDING_PART_KIND_ID,
+  BUILDING_PART_SPECS,
   BUILDING_STEP_H_M,
   buildingEnabled,
   system as buildingSystem,
   exportWorldBuildingSnapshot,
   getBuildingInstanceBuffer,
   getBuildingLog,
+  getBuildingPartSpec,
   getBuildingState,
   importWorldBuildingSnapshot,
   placeWorldBuildingPart,
@@ -531,5 +533,128 @@ describe('sim/building (#1370)', () => {
         0,
       ),
     ).toThrow(RangeError);
+  });
+
+  it('guards prototype-key catalog lookups, frozen specs, overflowing coords, atomic snapshots, and out-of-band imports', () => {
+    expect(Object.isFrozen(BUILDING_PART_SPECS)).toBe(true);
+    expect(Object.isFrozen(getBuildingPartSpec('stone-wall'))).toBe(true);
+    for (const bad of ['__proto__', 'constructor', 'toString', 'not-a-part']) {
+      expect(() => getBuildingPartSpec(bad as never)).toThrow(RangeError);
+    }
+
+    // snapBuildingGridPos returns zeroed finite RingPos instead of propagating NaN/overflow.
+    const nanSnap = snapBuildingGridPos({ ts0: 1e308, s: 0, u: Number.NaN, h: 0 }, 1000);
+    expect(nanSnap).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+    const outSnap = { ts0: 99, s: 99, u: 99, h: 99 };
+    expect(snapBuildingGridPos({ ts0: Number.NaN, s: 0, u: 0, h: 0 }, 1000, outSnap)).toBe(outSnap);
+    expect(outSnap).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+
+    const spec = makeRing();
+    const w = createWorld([BUILDING_FLAG]);
+    setRing(w, spec, { ts0: 0, s: 0, u: 0, h: 1.8 }, [0, 0]);
+    setBuildingGround(w, createFlatGround(spec.circumferenceM, 0));
+
+    // Null req and huge >1e15 coords reject safely.
+    expect(placeWorldBuildingPart(w, null as never)).toEqual({
+      placed: false,
+      reason: 'invalid-part',
+    });
+    expect(
+      placeWorldBuildingPart(w, {
+        kind: 'stone-wall',
+        pos: { ts0: 1e20, s: 0, u: 0, h: 0 },
+      }),
+    ).toEqual({ placed: false, reason: 'invalid-pos' });
+
+    // Place one valid part, then verify atomic snapshot rejection & out-of-band filtering.
+    expect(
+      placeWorldBuildingPart(w, {
+        kind: 'stone-wall',
+        pos: { ts0: 0, s: 2, u: 0, h: 0 },
+      }).placed,
+    ).toBe(true);
+    expect(importWorldBuildingSnapshot(w, [])).toBe(false);
+    expect(importWorldBuildingSnapshot(w, { v: 1, nextId: 2, parts: 'bad' })).toBe(false);
+    expect(getBuildingLog(w).parts).toHaveLength(1);
+
+    // Out-of-bounds u parts are dropped cleanly during importWorldBuildingSnapshot.
+    expect(
+      importWorldBuildingSnapshot(w, {
+        v: 1,
+        nextId: 5,
+        parts: [
+          {
+            id: 1,
+            kind: 'stone-wall',
+            pos: { ts0: 0, s: 2, u: spec.widthM * 0.5 + 100, h: 0 },
+            yawRad: 0,
+            scaleX: 1,
+            scaleY: 1,
+            scaleZ: 1,
+            patina: 0,
+            seed: 1,
+            createdTick: 0,
+          },
+          {
+            id: 2,
+            kind: 'timber-beam',
+            pos: { ts0: 0, s: 4, u: 0, h: 0 },
+            yawRad: 0,
+            scaleX: 1,
+            scaleY: 1,
+            scaleZ: 1,
+            patina: 0,
+            seed: 2,
+            createdTick: 0,
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(getBuildingLog(w).parts.map((p) => p.pos.s)).toEqual([4]);
+
+    // evaluateEnclosedShelterInto skips manually corrupted parts with prototype kind without throwing.
+    const shelterOut = {
+      sheltered: false,
+      shelterCenter: null,
+      radiusM: 8,
+      wallCount: 0,
+      roofCount: 0,
+    };
+    evaluateEnclosedShelterInto(
+      [
+        {
+          id: 99,
+          kind: 'shelter-beacon',
+          kindId: 4,
+          pos: { ts0: 0, s: 0, u: 0, h: 0 },
+          yawRad: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+          enclosed: false,
+          patina: 0,
+          seed: 1,
+          createdTick: 0,
+        },
+        {
+          id: 100,
+          kind: 'constructor' as never,
+          kindId: 99,
+          pos: { ts0: 0, s: 2, u: 0, h: 0 },
+          yawRad: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+          enclosed: false,
+          patina: 0,
+          seed: 2,
+          createdTick: 0,
+        },
+      ],
+      spec.circumferenceM,
+      null,
+      shelterOut,
+    );
+    expect(shelterOut.sheltered).toBe(false);
   });
 });

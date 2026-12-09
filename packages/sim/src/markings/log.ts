@@ -49,18 +49,24 @@ export interface MarkingValidationContext {
   readonly spawnAnchor: RingPos | null;
 }
 
+const MAX_SAFE_RING_COORD = 1e15;
+
 function isFinitePos(pos: unknown): pos is RingPos {
   if (!pos || typeof pos !== 'object') return false;
   const p = pos as Partial<RingPos>;
   return (
     typeof p.ts0 === 'number' &&
     Number.isFinite(p.ts0) &&
+    Math.abs(p.ts0) <= MAX_SAFE_RING_COORD &&
     typeof p.s === 'number' &&
     Number.isFinite(p.s) &&
+    Math.abs(p.s) <= MAX_SAFE_RING_COORD &&
     typeof p.u === 'number' &&
     Number.isFinite(p.u) &&
+    Math.abs(p.u) <= MAX_SAFE_RING_COORD &&
     typeof p.h === 'number' &&
-    Number.isFinite(p.h)
+    Number.isFinite(p.h) &&
+    Math.abs(p.h) <= MAX_SAFE_RING_COORD
   );
 }
 
@@ -131,7 +137,8 @@ function sanitizeAuthor(author: unknown): string {
 
 /** Deterministic 2 km region cell key for density-cap enforcement (aligned to 22-multiplayer.md). */
 export function markingCellKey(pos: RingPos, circumferenceM: number): string {
-  const norm = normalisePos(pos, circumferenceM);
+  const norm = safeNormPos(pos, circumferenceM);
+  if (!norm) return '0:0';
   const cellS = Math.floor(absS(norm) / MARKING_CELL_SIZE_M);
   const cellU = Math.floor(norm.u / MARKING_CELL_SIZE_M);
   return `${cellS}:${cellU}`;
@@ -173,6 +180,9 @@ export function validateMarkingPlacement(
   req: StampMarkingRequest,
   ctx: MarkingValidationContext,
 ): MarkingRejectReason | null {
+  if (!req || typeof req !== 'object' || !ctx || !ctx.spec || typeof ctx.spec !== 'object') {
+    return 'invalid-stamp';
+  }
   if (!isValidStampId(req.stampId)) return 'invalid-stamp';
   if (!isValidPigmentId(req.pigment)) return 'invalid-pigment';
   if (!isFinitePos(req.pos)) return 'invalid-pos';
@@ -190,10 +200,19 @@ export function validateMarkingPlacement(
 
   const C = ctx.spec.circumferenceM;
   const halfW = ctx.spec.widthM * 0.5;
-  if (!(C > 0) || !Number.isFinite(C) || !(halfW > 0) || !Number.isFinite(halfW)) {
+  const radiusR = ctx.spec.radiusM;
+  if (
+    !(C > 0) ||
+    !Number.isFinite(C) ||
+    !(halfW > 0) ||
+    !Number.isFinite(halfW) ||
+    !(radiusR > 0) ||
+    !Number.isFinite(radiusR)
+  ) {
     return 'out-of-bounds';
   }
   if (Math.abs(req.pos.u) > halfW) return 'out-of-bounds';
+  if (!safeNormPos(req.pos, C)) return 'invalid-pos';
 
   if (isFinitePos(ctx.playerPos)) {
     const reach = distance3M(ctx.playerPos, req.pos, C);
@@ -327,8 +346,11 @@ export class RingMarkingLog {
     if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
       throw new RangeError('world-markings: non-positive or non-finite circumferenceM');
     }
-    if (typeof explicitId === 'string' && explicitId.length > 64) {
-      throw new RangeError('world-markings: explicitId exceeds 64 characters');
+    if (
+      explicitId !== undefined &&
+      (typeof explicitId !== 'string' || explicitId.trim().length === 0 || explicitId.length > 64)
+    ) {
+      throw new RangeError('world-markings: invalid explicitId');
     }
     const frame = validateOrthonormalFrame(normal, tangent);
     if (!frame) throw new RangeError('world-markings: non-orthonormal surface frame');
@@ -342,7 +364,7 @@ export class RingMarkingLog {
     const safeSimS = Number.isFinite(simTimeS) ? simTimeS : 0;
     const safeAuthor = sanitizeAuthor(author);
     const seq = this.#allocSeq();
-    const id = typeof explicitId === 'string' && explicitId.length > 0 ? explicitId : `m-${seq}`;
+    const id = explicitId !== undefined ? explicitId : `m-${seq}`;
     const cellKey = markingCellKey(normPos, circumferenceM);
 
     const prevCell = this.#recordCells.get(id);
@@ -481,7 +503,7 @@ export class RingMarkingLog {
    * over-cap snapshots return `false` without mutating any live state.
    */
   importSnapshot(raw: unknown, circumferenceM: number, halfWidthM?: number): boolean {
-    if (!raw || typeof raw !== 'object') return false;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return false;
     if (halfWidthM !== undefined && (!Number.isFinite(halfWidthM) || !(halfWidthM > 0))) {
       return false;
@@ -504,7 +526,9 @@ export class RingMarkingLog {
     for (let i = 0; i < snap.markings.length; i++) {
       const item = snap.markings[i] as Partial<WorldMarkingRecord> | undefined;
       if (!item || typeof item !== 'object') return false;
-      if (typeof item.id !== 'string' || item.id.length === 0 || item.id.length > 64) return false;
+      if (typeof item.id !== 'string' || item.id.trim().length === 0 || item.id.length > 64) {
+        return false;
+      }
       if (nextRecords.has(item.id)) return false;
       if (!isFinitePos(item.pos)) return false;
       if (
@@ -570,11 +594,18 @@ export class RingMarkingLog {
         return false;
       }
       if (typeof op.simTimeS !== 'number' || !Number.isFinite(op.simTimeS)) return false;
-      if (typeof op.id !== 'string' || op.id.length === 0 || op.id.length > 64) return false;
+      if (typeof op.id !== 'string' || op.id.trim().length === 0 || op.id.length > 64) return false;
       if (op.seq > maxSeq) maxSeq = op.seq;
 
       if (op.kind === 'stamp') {
         if (!isFinitePos(op.pos)) return false;
+        if (
+          halfWidthM !== undefined &&
+          Number.isFinite(halfWidthM) &&
+          Math.abs(op.pos.u) > halfWidthM
+        ) {
+          return false;
+        }
         const normPos = safeNormPos(op.pos, circumferenceM);
         if (!normPos) return false;
         const frame = validateOrthonormalFrame(op.normal, op.tangent);
@@ -632,14 +663,14 @@ export function replayMarkingOps(
   circumferenceM: number,
 ): RingMarkingLog {
   const log = new RingMarkingLog(ringKey);
-  if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return log;
+  if (!Array.isArray(ops) || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return log;
 
   const valid: WorldMarkingOp[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
     if (!op || typeof op !== 'object') continue;
     if (!isValidSeq(op.seq)) continue;
-    if (typeof op.id !== 'string' || op.id.length === 0 || op.id.length > 64) continue;
+    if (typeof op.id !== 'string' || op.id.trim().length === 0 || op.id.length > 64) continue;
     if (op.kind !== 'stamp' && op.kind !== 'erase') continue;
     valid.push(op);
   }

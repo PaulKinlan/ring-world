@@ -15,6 +15,7 @@ import { digRaycastView } from '../digging/raycast.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { MAX_MARKING_REACH_M, type MarkingSurfaceSample, type Vec3 } from './types.ts';
 
+const MAX_SAFE_RING_COORD = 1e15;
 const GRAD_EPS_M = 0.15;
 const SHELTER_PROBES_M = [2, 4, 8, 12, 18, 24] as const;
 const sampleScratch: VolumeSample = { densityM: 0, material: 0 };
@@ -131,14 +132,22 @@ export function sampleMarkingSurface(
   });
 
   if (
+    !ctx?.spec ||
+    !view?.pos ||
     !Number.isFinite(ctx.spec.circumferenceM) ||
     ctx.spec.circumferenceM <= 0 ||
     !Number.isFinite(ctx.spec.widthM) ||
     ctx.spec.widthM <= 0 ||
+    !Number.isFinite(ctx.spec.radiusM) ||
+    ctx.spec.radiusM <= 0 ||
     !Number.isFinite(view.pos.ts0) ||
+    Math.abs(view.pos.ts0) > MAX_SAFE_RING_COORD ||
     !Number.isFinite(view.pos.s) ||
+    Math.abs(view.pos.s) > MAX_SAFE_RING_COORD ||
     !Number.isFinite(view.pos.u) ||
+    Math.abs(view.pos.u) > MAX_SAFE_RING_COORD ||
     !Number.isFinite(view.pos.h) ||
+    Math.abs(view.pos.h) > MAX_SAFE_RING_COORD ||
     !Number.isFinite(view.yaw) ||
     !Number.isFinite(view.pitch) ||
     !Number.isFinite(maxReachM) ||

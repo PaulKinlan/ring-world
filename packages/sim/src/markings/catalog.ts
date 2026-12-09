@@ -225,10 +225,20 @@ export const MARKING_PIGMENT_SPECS: Readonly<Record<MarkingPigmentId, MarkingPig
 };
 
 const STAMP_MAP = new Map<string, MarkingStampMeta>(
-  MARKING_STAMPS.map((id) => [id, MARKING_STAMP_META[id]]),
+  MARKING_STAMPS.map((id) => [id, Object.freeze({ ...MARKING_STAMP_META[id] })]),
 );
 const PIGMENT_MAP = new Map<string, MarkingPigmentSpec>(
-  MARKING_PIGMENTS.map((id) => [id, MARKING_PIGMENT_SPECS[id]]),
+  MARKING_PIGMENTS.map((id) => {
+    const spec = MARKING_PIGMENT_SPECS[id];
+    return [
+      id,
+      Object.freeze({
+        ...spec,
+        linearRgb: Object.freeze([...spec.linearRgb]) as readonly [number, number, number],
+        emissiveRgb: Object.freeze([...spec.emissiveRgb]) as readonly [number, number, number],
+      }),
+    ];
+  }),
 );
 
 /** True iff `raw` is a closed vocabulary `MarkingStampId` (prototype-pollution safe). */
@@ -241,12 +251,16 @@ export function isValidPigmentId(raw: unknown): raw is MarkingPigmentId {
   return typeof raw === 'string' && PIGMENT_MAP.has(raw);
 }
 
-/** Returns immutable catalog metadata for a validated stamp id. */
+/** Returns immutable catalog metadata for a validated stamp id (throws on unknown/prototype keys). */
 export function stampMeta(id: MarkingStampId): MarkingStampMeta {
-  return MARKING_STAMP_META[id];
+  const meta = typeof id === 'string' ? STAMP_MAP.get(id) : undefined;
+  if (!meta) throw new RangeError(`world-markings: unknown stamp id ${String(id)}`);
+  return meta;
 }
 
-/** Returns immutable mineral pigment properties for a validated pigment id. */
+/** Returns immutable mineral pigment properties for a validated pigment id (throws on unknown/prototype keys). */
 export function pigmentSpec(id: MarkingPigmentId): MarkingPigmentSpec {
-  return MARKING_PIGMENT_SPECS[id];
+  const spec = typeof id === 'string' ? PIGMENT_MAP.get(id) : undefined;
+  if (!spec) throw new RangeError(`world-markings: unknown pigment id ${String(id)}`);
+  return spec;
 }

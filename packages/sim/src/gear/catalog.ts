@@ -88,11 +88,28 @@ export const SUIT_GEAR_CATALOG: readonly SuitGearSpec[] = [
   },
 ];
 
+function freezeLensSpec(spec: SurveyLensSpec): SurveyLensSpec {
+  return Object.freeze({
+    ...spec,
+    costs: Object.freeze(spec.costs.map((c) => Object.freeze({ ...c }))),
+  });
+}
+
+function freezeSuitSpec(spec: SuitGearSpec): SuitGearSpec {
+  return Object.freeze({
+    ...spec,
+    costs: Object.freeze(spec.costs.map((c) => Object.freeze({ ...c }))),
+  });
+}
+
+const FROZEN_LENS_SPECS = SURVEY_LENS_CATALOG.map(freezeLensSpec);
+const FROZEN_SUIT_SPECS = SUIT_GEAR_CATALOG.map(freezeSuitSpec);
+
 const LENS_BY_ID = new Map<SurveyLensId, SurveyLensSpec>(
-  SURVEY_LENS_CATALOG.map((spec) => [spec.id, spec]),
+  FROZEN_LENS_SPECS.map((spec) => [spec.id, spec]),
 );
 const SUIT_BY_TIER = new Map<SuitGearTier, SuitGearSpec>(
-  SUIT_GEAR_CATALOG.map((spec) => [spec.tier, spec]),
+  FROZEN_SUIT_SPECS.map((spec) => [spec.tier, spec]),
 );
 
 export function getSurveyLensSpec(id: SurveyLensId): SurveyLensSpec | undefined {
@@ -105,7 +122,9 @@ export function getSuitGearSpec(tier: SuitGearTier): SuitGearSpec | undefined {
 
 /** Computes effective ground survey range (metres) with the equipped lens multiplier applied. */
 export function computeGearSurveyRangeM(spec: RingSpec, lensId: SurveyLensId): number {
-  const baseRange = groundSurveyRangeM(spec);
+  if (!spec || typeof spec !== 'object') return 0;
+  const rawBase = groundSurveyRangeM(spec);
+  const baseRange = Number.isFinite(rawBase) && rawBase > 0 ? rawBase : 0;
   const lens = getSurveyLensSpec(lensId);
   if (!lens) return baseRange;
   return Math.min(lens.maxSurveyCapM, Math.round(baseRange * lens.surveyRangeFactor));
