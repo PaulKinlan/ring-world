@@ -236,17 +236,57 @@ describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
     pass.encode(baseCtx as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
     expect(pass.lastSkipReason).toBe('vacuum');
 
-    // Zero viewport -> skip
+    // Zero & NaN viewport -> skip
     pass.setRing(ring);
     pass.encode({ ...baseCtx, width: 0 } as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
     expect(pass.lastSkipReason).toBe('zero-viewport');
+    pass.encode({
+      ...baseCtx,
+      width: Number.NaN,
+    } as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('zero-viewport');
 
-    // Coalesced draw sets internal viewport and restores full viewport in finally.
+    // Coalesced draw sets internal viewport and does NOT restore ctx.width/ctx.height over internalWidth.
     pass.encode(baseCtx as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastSkipReason).toBe('ok');
     expect(pass.lastInstanceCount).toBe(2);
-    expect(sharedCmds).toEqual(['vp:96', 'pipe', 'bg', 'draw', 'vp:128']);
+    expect(sharedCmds).toEqual(['vp:96', 'pipe', 'bg', 'draw']);
+
+    // Read-only depth sharedColorPass also coalesces using the read-only depth pipeline.
+    sharedCmds.length = 0;
+    pass.encode({
+      ...baseCtx,
+      targets: { depth: depthTex, internalWidth: Number.NaN, internalHeight: 0 },
+      sharedColorPass: { encoder: sharedRp, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(sharedCmds).toEqual(['vp:128', 'pipe', 'bg', 'draw']);
+
+    // Writable depth sharedColorPass cannot coalesce and falls back to standalone beginRenderPass.
+    let standaloneBegins = 0;
+    let standaloneEnds = 0;
+    pass.encode({
+      ...baseCtx,
+      encoder: {
+        beginRenderPass: vi.fn(() => {
+          standaloneBegins++;
+          return {
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: vi.fn(),
+            end: vi.fn(() => {
+              standaloneEnds++;
+            }),
+          };
+        }),
+      } as unknown as GPUCommandEncoder,
+      sharedColorPass: { encoder: sharedRp, hasDepth: true, hasReadOnlyDepth: false },
+    } as unknown as Parameters<StarwellBeamsPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(standaloneBegins).toBe(1);
+    expect(standaloneEnds).toBe(1);
 
     // Idempotent destroy cleans up live buffers without throwing.
     pass.destroy();

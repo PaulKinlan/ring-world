@@ -297,7 +297,12 @@ export class StarwellBeamsPass implements RenderPass {
       return;
     }
 
-    if (ctx.width <= 0 || ctx.height <= 0) {
+    if (
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width <= 0 ||
+      ctx.height <= 0
+    ) {
       this.lastSkipReason = 'zero-viewport';
       return;
     }
@@ -342,34 +347,31 @@ export class StarwellBeamsPass implements RenderPass {
     device.queue.writeBuffer(storageBuffer, 0, this.#storageScratch, 0, instanceCount * 8);
 
     const hifiCtx = ctx as HifiFrameContext;
-    const drawW = hifiCtx.targets?.internalWidth ?? ctx.width;
-    const drawH = hifiCtx.targets?.internalHeight ?? ctx.height;
     const shared = hifiCtx.sharedColorPass;
 
-    // Coalesce into sharedColorPass only when depthStencilAttachment is absent (reading depthTex).
-    if (shared && !shared.hasDepth) {
-      const pipeline = resolveSharedColorPipeline(
-        shared,
-        this.#pipeline,
-        this.#readOnlyDepthPipeline,
+    // Coalesce into sharedColorPass when depthless or read-only depth (`depthWriteEnabled: false`);
+    // writable depth returns `null` from `resolveSharedColorPipeline`.
+    const sharedPipeline = resolveSharedColorPipeline(
+      shared,
+      this.#pipeline,
+      this.#readOnlyDepthPipeline,
+    );
+    if (shared && sharedPipeline) {
+      const rp = shared.encoder;
+      this.lastCoalesced = true;
+      this.lastInstanceCount = instanceCount;
+      this.lastSkipReason = 'ok';
+      applySharedColorViewport(
+        rp,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
       );
-      if (pipeline) {
-        const rp = shared.encoder;
-        this.lastCoalesced = true;
-        this.lastInstanceCount = instanceCount;
-        this.lastSkipReason = 'ok';
-        applySharedColorViewport(rp, drawW, drawH);
-        try {
-          rp.setPipeline(pipeline);
-          rp.setBindGroup(0, bindGroup);
-          rp.draw(4, instanceCount, 0, 0);
-        } finally {
-          if (drawW !== ctx.width || drawH !== ctx.height) {
-            applySharedColorViewport(rp, ctx.width, ctx.height);
-          }
-        }
-        return;
-      }
+      rp.setPipeline(sharedPipeline);
+      rp.setBindGroup(0, bindGroup);
+      rp.draw(4, instanceCount, 0, 0);
+      return;
     }
 
     let rp: GPURenderPassEncoder | null = null;

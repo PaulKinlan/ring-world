@@ -195,6 +195,10 @@ describe('StarwellBeamsPass GPU (WebGPU Metal 3)', () => {
       },
       { rounds: 3, warmups: 1, pauseMs: 5 },
     );
+    // real budget: <= 5.0 ms frame-capture render target cost; 10x shared-CI ceiling = 50 ms.
+    console.info(
+      `[starwell-beams] measureBudget normalisedMs=${frameBudget.normalisedMs.toFixed(3)} ms`,
+    );
     expect(frameBudget.normalisedMs).toBeLessThan(50);
   });
 });
