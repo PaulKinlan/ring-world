@@ -6,6 +6,7 @@ import type { App } from '../app.ts';
 import { attachNextOverlook, pickNextOverlookIndex } from '../overlooks/boot.ts';
 import { buildRing } from '../world.ts';
 import {
+  applyStartView,
   collectOverlooks,
   collectOverlooksForRing,
   findStartPlaceOnMain,
@@ -600,5 +601,59 @@ describe('pickNextOverlookIndex and attachNextOverlook (#296)', () => {
     detach();
     expect(ringListeners.size).toBe(0);
     vi.unstubAllGlobals();
+  });
+
+  it('guards degenerate RingSpec, non-finite/extreme ts0 coordinates, and overflow-safe minSeparationM', () => {
+    const { spec } = smallRing();
+    const ground = flatSweep(() => 10);
+
+    // Degenerate dimensions & NaN origin return safe results instead of throwing fromabsS RangeError.
+    expect(
+      collectOverlooks(
+        { ...spec, radiusM: 0, circumferenceM: -1 },
+        ground,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        0,
+      ),
+    ).toEqual([]);
+    expect(
+      collectOverlooks(spec, ground, { ts0: Number.NaN, s: 0, u: 0, h: 0 }, Number.NaN),
+    ).toEqual([]);
+
+    const badOpen = openStart(
+      { ...spec, circumferenceM: 0 },
+      ground,
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      0,
+    );
+    expect(Number.isFinite(badOpen.pos.ts0)).toBe(true);
+
+    // Large ts0 wraps modulo ring circumference cleanly without Infinity overflow.
+    const wrapped = collectOverlooks(
+      spec,
+      ground,
+      { ts0: 1e305, s: 12, u: 0, h: 0 },
+      Number.NaN,
+      () => 10,
+      { count: 2, minSeparationM: 1e200, maxSquares: 2 },
+    );
+    expect(wrapped.length).toBe(1);
+    expect(Number.isFinite(wrapped[0]?.pos.ts0)).toBe(true);
+
+    const sanitized = applyStartView(
+      {
+        look: [0, 0],
+        pos: { ts0: 1, s: 2, u: 3, h: 4 },
+      },
+      {
+        pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+        look: [Number.NaN, Number.POSITIVE_INFINITY],
+        horizonRad: 0,
+      },
+      false,
+    );
+    expect(sanitized.pos).toEqual({ ts0: 1, s: 2, u: 3, h: 0 });
+    expect(Number.isFinite(sanitized.look[0])).toBe(true);
+    expect(Number.isFinite(sanitized.look[1])).toBe(true);
   });
 });

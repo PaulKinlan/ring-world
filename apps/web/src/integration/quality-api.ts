@@ -10,8 +10,16 @@ export function qualityUiApi(
 ): QualityApi {
   return {
     getQualityInfo: () => app.backingSize,
-    subscribeQuality: (fn) => app.onQualityChange(fn),
+    subscribeQuality: (fn) => {
+      if (typeof fn !== 'function' || typeof app.onQualityChange !== 'function') return () => {};
+      try {
+        return app.onQualityChange(fn) ?? (() => {});
+      } catch {
+        return () => {};
+      }
+    },
     setQuality: (quality) => {
+      if (quality !== 'low' && quality !== 'high') return;
       app.setQuality(quality);
     },
   };

@@ -11,7 +11,16 @@
 // ranks candidate directions best-first, and verifies against full carved `Ground` only
 // until the nearest open walkable candidate passes. In browsers `findStartPlace` runs that
 // search inside `src/workers/start-view.ts`; `findStartPlaceOnMain` is the sliced fallback.
-import { absS, deltaPosS, fromAbsS, type Ground, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  fromAbsS,
+  type Ground,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { resolvePlacement } from '@arcward/sim';
 import { baseHeightAt, groundFor, ringContext } from '@arcward/worldgen';
@@ -298,17 +307,51 @@ function compareOverlookCandidates(a: ProbeCandidate, b: ProbeCandidate): number
   return a.probeScore - b.probeScore || a.probeHorizon - b.probeHorizon || a.order - b.order;
 }
 
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos != null &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function isValidRingDimensions(spec: RingSpec | null | undefined): spec is RingSpec {
+  return (
+    spec != null &&
+    Number.isFinite(spec.radiusM) &&
+    spec.radiusM > 0 &&
+    Number.isFinite(spec.widthM) &&
+    spec.widthM > 0 &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+  );
+}
+
+function safeWrappedAbsS(pos: RingPos, circumferenceM: number): number {
+  const raw = absS(pos);
+  if (Number.isFinite(raw) && Math.abs(pos.ts0) <= 1e12) return raw;
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || !(tiles > 0)) return 0;
+  const wrappedTiles = floorMod(pos.ts0, tiles);
+  const s = wrappedTiles * TILE_BASE_M + pos.s;
+  return Number.isFinite(s) ? floorMod(s, circumferenceM) : 0;
+}
+
 function isSeparated(
   picked: readonly StartView[],
   pos: RingPos,
   circumferenceM: number,
   minSepSq: number,
 ): boolean {
-  if (minSepSq <= 0) return true;
+  if (minSepSq <= 0 || Number.isNaN(minSepSq)) return true;
   for (const existing of picked) {
     const ds = deltaPosS(existing.pos, pos, circumferenceM);
     const du = existing.pos.u - pos.u;
-    if (ds * ds + du * du < minSepSq) return false;
+    if (Number.isFinite(ds) && Number.isFinite(du) && ds * ds + du * du < minSepSq) {
+      return false;
+    }
   }
   return true;
 }
@@ -345,15 +388,20 @@ export function* openStartSteps(
   waterLevelM: number,
   probeHeight?: HeightSample,
 ): Generator<void, StartView, void> {
+  const fallbackFrom = isFinitePos(from) ? from : { ts0: 0, s: 0, u: 0, h: 0 };
+  if (!isValidRingDimensions(spec) || !isFinitePos(from)) {
+    return { pos: fallbackFrom, look: [0, START_PITCH_RAD], horizonRad: 0 };
+  }
   const c = spec.circumferenceM;
   const halfW = spec.widthM / 2;
-  const s0 = absS(from);
+  const safeWaterM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
+  const s0 = safeWrappedAbsS(from, c);
   const { groundAt, probeAt } = makeSamplers(spec, ground, probeHeight);
   const standsExactly = (s: number, u: number) => {
     const placed = resolvePlacement(ground, fromAbsS(s, c, u, 0), {
       circumferenceM: c,
       widthM: spec.widthM,
-      waterLevelM,
+      waterLevelM: safeWaterM,
     });
     return placed.exact && placed.mode === 'walk';
   };
@@ -381,7 +429,7 @@ export function* openStartSteps(
       yield;
       verified++;
       const h = groundAt(cand.s, cand.u);
-      if (h <= waterLevelM + 1) continue;
+      if (h <= safeWaterM + 1) continue;
       if (exceedsSlope(groundAt, cand.s, cand.u, h)) continue;
       const limit = found.best?.score ?? Number.POSITIVE_INFINITY;
       const horizon = scanHorizon(
@@ -431,7 +479,7 @@ export function* openStartSteps(
           s,
           u,
           halfW,
-          waterLevelM,
+          safeWaterM,
         );
         if (!probed) continue;
         const { h, cell } = probed;
@@ -515,6 +563,9 @@ export function* collectOverlooksSteps(
   probeHeight?: HeightSample,
   opts: CollectOverlooksOptions = {},
 ): Generator<void, StartView[], void> {
+  if (!isValidRingDimensions(spec) || !isFinitePos(from)) {
+    return [];
+  }
   if (opts.count !== undefined && (!Number.isFinite(opts.count) || opts.count <= 0)) {
     return [];
   }
@@ -543,13 +594,14 @@ export function* collectOverlooksSteps(
 
   const c = spec.circumferenceM;
   const halfW = spec.widthM / 2;
-  const s0 = absS(from);
+  const safeWaterM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
+  const s0 = safeWrappedAbsS(from, c);
   const { groundAt, probeAt } = makeSamplers(spec, ground, probeHeight);
   const standsExactly = (s: number, u: number) => {
     const placed = resolvePlacement(ground, fromAbsS(s, c, u, 0), {
       circumferenceM: c,
       widthM: spec.widthM,
-      waterLevelM,
+      waterLevelM: safeWaterM,
     });
     return placed.exact && placed.mode === 'walk';
   };
@@ -591,7 +643,7 @@ export function* collectOverlooksSteps(
           s,
           u,
           halfW,
-          waterLevelM,
+          safeWaterM,
         );
         if (!probed) continue;
         const { h, cell } = probed;
@@ -660,7 +712,7 @@ export function* collectOverlooksSteps(
         if (!isSeparated(picked, probePos, c, minSepSq)) continue;
         yield;
         const h = groundAt(cand.s, cand.u);
-        if (h <= waterLevelM + 1) continue;
+        if (h <= safeWaterM + 1) continue;
         if (probeHeight && exceedsSlope(groundAt, cand.s, cand.u, h)) continue;
         const horizon = probeHeight
           ? scanHorizon(
@@ -722,7 +774,7 @@ export function* collectOverlooksSteps(
         yield;
         verified++;
         const h = groundAt(cand.s, cand.u);
-        if (h <= waterLevelM + 1) continue;
+        if (h <= safeWaterM + 1) continue;
         if (exceedsSlope(groundAt, cand.s, cand.u, h)) continue;
         const limit =
           picked.length > 0 ? OPEN_SCORE_LIMIT : (bestBlocked?.score ?? Number.POSITIVE_INFINITY);
@@ -866,8 +918,14 @@ export function openStartForRing(spec: RingSpec, from: RingPos): StartView {
 
 /** Build the resolved `Place` from a `StartView`, keeping the URL's explicit `look=` if supplied. */
 export function applyStartView(place: Place, view: StartView, linkHasLook: boolean): Place {
-  const out: Place = { ...place, pos: { ...view.pos, h: 0 } };
-  if (!linkHasLook) out.look = view.look;
+  const safePos = isFinitePos(view?.pos) ? { ...view.pos, h: 0 } : { ...place.pos, h: 0 };
+  const out: Place = { ...place, pos: safePos };
+  if (!linkHasLook) {
+    const yaw = Array.isArray(view?.look) && Number.isFinite(view.look[0]) ? view.look[0] : 0;
+    const pitch =
+      Array.isArray(view?.look) && Number.isFinite(view.look[1]) ? view.look[1] : START_PITCH_RAD;
+    out.look = [yaw, pitch];
+  }
   return out;
 }
 
@@ -884,6 +942,7 @@ export function yieldToPage(): Promise<void> {
     const ch = new MessageChannel();
     ch.port1.onmessage = () => {
       ch.port1.close();
+      ch.port2.close();
       resolve();
     };
     ch.port2.postMessage(0);

@@ -57,7 +57,7 @@ function clamp01(v: number): number {
 
 /** Formats metres concisely for inspection readouts. */
 export function formatDistanceM(distanceM: number): string {
-  if (!Number.isFinite(distanceM)) return 'sky (inf)';
+  if (!Number.isFinite(distanceM) || distanceM < 0) return 'sky (inf)';
   if (distanceM < 10) return `${distanceM.toFixed(2)} m`;
   if (distanceM < 1000) return `${distanceM.toFixed(1)} m`;
   return `${(distanceM / 1000).toFixed(2)} km`;
@@ -103,16 +103,70 @@ export function buildGpuBudgetRows(
   samples: ReadonlyMap<string, { readonly p50: number; readonly p95: number }>,
   budgetMs: number = FRAME_BUDGET_MS.gpu,
 ): GpuBudgetSample[] {
+  const safeBudget = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : FRAME_BUDGET_MS.gpu;
   const seen = new Set<string>(CORE_GPU_PASSES);
   const extras = [...samples.keys()].filter((p) => !seen.has(p)).sort();
   const order = [...CORE_GPU_PASSES, ...extras];
   return order.map((pass) => {
     const s = samples.get(pass);
-    if (!s) return { pass, p50: 0, p95: 0, status: 'pending' };
-    const ratio = budgetMs > 0 ? s.p95 / budgetMs : 0;
+    if (!s || !Number.isFinite(s.p50) || !Number.isFinite(s.p95) || s.p95 < 0) {
+      return { pass, p50: 0, p95: 0, status: 'pending' };
+    }
+    const ratio = safeBudget > 0 ? s.p95 / safeBudget : 0;
     const status = ratio > 1 ? 'over' : ratio > 0.8 ? 'warn' : 'ok';
     return { pass, p50: s.p50, p95: s.p95, status };
   });
+}
+
+type ShaderDebugDocLike = {
+  readonly activeElement?: Element | null;
+  readonly documentElement?: { readonly classList?: { contains(token: string): boolean } } | null;
+  readonly querySelector?: (selector: string) => Element | null;
+};
+
+function isEditableOrModalBlocked(
+  e: Pick<
+    KeyboardEvent,
+    'key' | 'defaultPrevented' | 'repeat' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'target'
+  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  doc?: ShaderDebugDocLike,
+): boolean {
+  if (
+    e.defaultPrevented ||
+    e.repeat ||
+    e.isComposing ||
+    e.metaKey ||
+    e.ctrlKey ||
+    e.altKey ||
+    e.shiftKey
+  ) {
+    return true;
+  }
+  const d = doc ?? (typeof document !== 'undefined' ? document : undefined);
+  if (hasOpenModalDialog(d as Pick<Document, 'querySelector'> | undefined)) return true;
+  if (
+    typeof d?.querySelector === 'function' &&
+    d.querySelector('[aria-modal="true"]:not([hidden])') !== null
+  ) {
+    return true;
+  }
+  const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+  return (
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composed) ||
+    isEditableKeyTarget(d?.activeElement ?? null)
+  );
+}
+
+/** True when a keyboard shortcut should not mutate `?flags=shader-debug`. */
+export function shouldIgnoreShaderDebugKey(
+  e: Pick<
+    KeyboardEvent,
+    'key' | 'defaultPrevented' | 'repeat' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'target'
+  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  doc?: ShaderDebugDocLike,
+): boolean {
+  return isEditableOrModalBlocked(e, doc);
 }
 
 function normalizedFromClient(
@@ -142,7 +196,11 @@ function stopCanvasPointerCapture(el: HTMLElement): void {
 export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => void {
   const { app, canvas } = opts;
   const parent = opts.parent ?? document.body;
-  const hoverThrottleMs = Math.max(16, opts.hoverThrottleMs ?? 80);
+  const rawThrottle = opts.hoverThrottleMs;
+  const hoverThrottleMs =
+    typeof rawThrottle === 'number' && Number.isFinite(rawThrottle)
+      ? Math.max(16, rawThrottle)
+      : 80;
 
   let mode: ShaderDebugMode = 'split';
   let splitX = 0.5;
@@ -213,6 +271,7 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   };
 
   const applyMode = (nextMode: ShaderDebugMode) => {
+    if (stopped) return;
     syncModeUi(nextMode);
     app.render?.send({
       v: PROTOCOL_VERSION,
@@ -263,6 +322,7 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   const splitPct = document.createElement('span');
   splitPct.textContent = '50%';
   splitInput.addEventListener('input', () => {
+    if (stopped) return;
     const pct = Number(splitInput.value);
     splitX = clamp01(pct / 100);
     splitPct.textContent = `${Math.round(splitX * 100)}%`;
@@ -361,28 +421,41 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   probeLayer.append(reticle);
 
   const sendProbe = (normX: number, normY: number, force = false) => {
+    if (stopped) return;
     const now = performance.now();
     if (!force && now - lastProbeSentMs < hoverThrottleMs) return;
     lastProbeSentMs = now;
+    const safeNormX = clamp01(normX);
+    const safeNormY = clamp01(normY);
     const rect = canvas?.getBoundingClientRect();
     if (rect && rect.width > 0 && rect.height > 0) {
-      reticle.style.left = `${(rect.left + normX * rect.width).toFixed(1)}px`;
-      reticle.style.top = `${(rect.top + normY * rect.height).toFixed(1)}px`;
+      reticle.style.left = `${(rect.left + safeNormX * rect.width).toFixed(1)}px`;
+      reticle.style.top = `${(rect.top + safeNormY * rect.height).toFixed(1)}px`;
     } else {
-      reticle.style.left = `${(normX * 100).toFixed(3)}%`;
-      reticle.style.top = `${(normY * 100).toFixed(3)}%`;
+      reticle.style.left = `${(safeNormX * 100).toFixed(3)}%`;
+      reticle.style.top = `${(safeNormY * 100).toFixed(3)}%`;
     }
     reticle.hidden = false;
-    app.render?.send({ v: PROTOCOL_VERSION, type: 'probeShaderDebug', normX, normY });
+    app.render?.send({
+      v: PROTOCOL_VERSION,
+      type: 'probeShaderDebug',
+      normX: safeNormX,
+      normY: safeNormY,
+    });
   };
 
   const setProbing = (next: boolean) => {
+    if (stopped) return;
     probing = next;
     probeBtn.setAttribute('aria-pressed', probing ? 'true' : 'false');
     styleBtn(probeBtn, probing);
     probeLayer.hidden = !probing;
     if (probing) {
-      app.exitPointerLock();
+      try {
+        app.exitPointerLock?.();
+      } catch {
+        // Ignore unavailable pointer-lock exit in non-locked hosts.
+      }
       sendProbe(0.5, 0.5, true);
     }
   };
@@ -390,23 +463,36 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   probeBtn.addEventListener('click', () => setProbing(!probing));
   centerBtn.addEventListener('click', () => sendProbe(0.5, 0.5, true));
 
+  const isOverlayBlocked = (): boolean => {
+    if (hasOpenModalDialog()) return true;
+    return (
+      typeof document !== 'undefined' &&
+      typeof document.querySelector === 'function' &&
+      document.querySelector('[aria-modal="true"]:not([hidden])') !== null
+    );
+  };
+
   probeLayer.addEventListener('pointerdown', (e) => {
+    if (stopped || !probing) return;
+    if (isOverlayBlocked()) {
+      setProbing(false);
+      return;
+    }
     e.stopPropagation();
     const { normX, normY } = normalizedFromClient(e.clientX, e.clientY, canvas);
     sendProbe(normX, normY, true);
   });
   probeLayer.addEventListener('pointermove', (e) => {
-    if (!probing) return;
+    if (stopped || !probing) return;
     const { normX, normY } = normalizedFromClient(e.clientX, e.clientY, canvas);
     sendProbe(normX, normY, false);
   });
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-    if (hasOpenModalDialog() || isEditableKeyTarget(e.target)) {
-      return;
-    }
+    if (stopped || shouldIgnoreShaderDebugKey(e)) return;
     if (e.key === 'Escape' && probing) {
+      e.preventDefault();
+      e.stopPropagation();
       setProbing(false);
       return;
     }
@@ -416,10 +502,12 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
     else if (e.key === '4') applyMode('distance');
     else if (e.key === 'p' || e.key === 'P') setProbing(!probing);
   };
-  window.addEventListener('keydown', onKeyDown);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', onKeyDown);
+  }
 
   const offProbe = app.render?.on('shaderDebugProbe', (msg) => {
-    if (stopped) return;
+    if (stopped || !msg) return;
     const fmt = formatProbeReadout(msg);
     valPx.textContent = fmt.pixel;
     valDepth.textContent = fmt.depth;
@@ -431,18 +519,21 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   const sink: Sink = {
     name: 'shader-debug-gpu-budgets',
     write(records: readonly ObsRecord[]) {
+      if (stopped) return;
       let dirty = false;
       for (const r of records) {
         if (r.k !== 'hist') continue;
+        if (!Number.isFinite(r.p50) || !Number.isFinite(r.p95) || r.p95 < 0) continue;
         const cls = classifyMetric('hist', r.n, r.th);
         if (cls?.group !== 'gpuPass') continue;
+        if (!gpuSamples.has(cls.pass) && gpuSamples.size >= 64) continue;
         gpuSamples.set(cls.pass, { p50: r.p50, p95: r.p95 });
         dirty = true;
       }
       if (dirty && !stopped) renderBudgets();
     },
   };
-  app.hub.addSink(sink);
+  app.hub?.addSink?.(sink);
 
   syncModeUi('split');
   panel.append(topRow, splitRow, probeBox, budgetStrip);
@@ -450,10 +541,25 @@ export function mountShaderDebugOverlay(opts: ShaderDebugOverlayOptions): () => 
   parent.append(root);
 
   return () => {
+    if (stopped) return;
     stopped = true;
-    window.removeEventListener('keydown', onKeyDown);
-    offProbe?.();
-    app.hub.removeSink(sink);
-    root.remove();
+    probing = false;
+    for (const cleanup of [
+      () => {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('keydown', onKeyDown);
+        }
+      },
+      () => offProbe?.(),
+      () => app.hub?.removeSink?.(sink),
+      () => gpuSamples.clear(),
+      () => root.remove(),
+    ]) {
+      try {
+        cleanup();
+      } catch {
+        // Ensure full teardown even if a listener/sink/DOM node throws.
+      }
+    }
   };
 }

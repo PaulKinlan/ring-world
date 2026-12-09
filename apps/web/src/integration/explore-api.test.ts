@@ -199,4 +199,63 @@ describe('createExploreBinding', () => {
     expect(sim.listenerCount('discovery')).toBe(0);
     expect(sim.listenerCount('view')).toBe(0);
   });
+
+  it('rejects non-finite sim views/waypoints, guards degenerate specs, and completes disposal if an unsubscriber throws', () => {
+    const { sim, sent } = fakeSim();
+    const out = emptyViewState();
+    let live: LiveViewPose | null = null;
+
+    const binding = createExploreBinding(
+      { flags: [EXPLORE_FLAG], sim: sim as never, readLiveView: () => live },
+      { ...spec, circumferenceM: -1, widthM: Number.NaN },
+    );
+    expect(binding.ring.circumferenceM).toBe(0);
+    expect(binding.ring.totalSectors).toBe(0);
+    expect(totalRingSectors({ ...spec, circumferenceM: 0 })).toBe(0);
+
+    // Poisoned view messages and non-finite waypoints/clear ids must be ignored safely.
+    sim.emit({
+      v: PROTOCOL_VERSION,
+      type: 'view',
+      pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+      look: [0, 0],
+      timeS: 0,
+      mode: 'walk',
+    });
+    expect(binding.api.readViewSnapshot?.(out)).toBe(false);
+
+    live = {
+      tick: 5,
+      pos: { ts0: 0, s: 10, u: 0, h: 1 },
+      look: [Number.POSITIVE_INFINITY, 0],
+    };
+    expect(binding.api.readViewSnapshot?.(out)).toBe(false);
+
+    binding.api.setWaypoint?.({
+      pos: { ts0: 0, s: Number.NaN, u: 0, h: 0 },
+      label: 'Bad',
+    });
+    binding.api.clearWaypoint?.(Number.NaN);
+    expect(sent).toHaveLength(0);
+
+    // Throwing offAtlas must not prevent offDiscovery/offView from unsubscribing.
+    const throwSim = {
+      on: (type: string) => {
+        if (type === 'atlas') {
+          return () => {
+            throw new Error('offAtlas failed');
+          };
+        }
+        return () => {};
+      },
+      send: vi.fn(),
+    };
+    const safeDisposeBinding = createExploreBinding(
+      { flags: [EXPLORE_FLAG], sim: throwSim as never, readLiveView: () => null },
+      spec,
+    );
+    expect(() => safeDisposeBinding.dispose()).not.toThrow();
+    expect(safeDisposeBinding.api.readViewSnapshot?.(out)).toBe(false);
+    binding.dispose();
+  });
 });

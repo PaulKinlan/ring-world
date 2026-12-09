@@ -41,5 +41,19 @@ describe('qualityUiApi (#300)', () => {
     api.setQuality?.('high');
     expect(seen).toHaveLength(1);
     expect(api.getQualityInfo?.()).toEqual({ quality: 'high', width: 1920, height: 1080, dpr: 2 });
+
+    // Invalid quality values are ignored, and throwing onQualityChange returns safe noop unsubscriber.
+    api.setQuality?.('ultra' as unknown as 'low');
+    expect(setQuality).toHaveBeenCalledTimes(2);
+    const brokenApi = qualityUiApi({
+      backingSize: current,
+      setQuality,
+      onQualityChange: () => {
+        throw new Error('subscribe failed');
+      },
+    });
+    const safeUnsub = brokenApi.subscribeQuality?.(() => {});
+    expect(safeUnsub).toBeTypeOf('function');
+    expect(() => safeUnsub?.()).not.toThrow();
   });
 });
