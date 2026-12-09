@@ -5,7 +5,7 @@ import {
 } from '@arcward/audio';
 import type { RingSpec } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { App, LiveViewPose } from '../app.ts';
+import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import { buildRing } from '../world.ts';
 import flag, { computeSoundscapeSnapshotParams } from './audio-soundscape.ts';
 
@@ -185,5 +185,50 @@ describe('audio-soundscape flag math and lifecycle', () => {
 
     dispose?.();
     expect(contexts[0]?.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets cue hysteresis and unsubscribes cleanly on app.onRingChange (#940)', async () => {
+    await Promise.all([import('@arcward/audio'), import('@arcward/light'), import('@arcward/ui')]);
+    vi.useFakeTimers();
+    const { docEvents } = fakeEnv();
+    const specA = fakeSpec({ widthM: 40_000 });
+    const specB = fakeSpec({ widthM: 40_000 });
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+    const app = {
+      spec: specA,
+      sim: { on: () => () => {} },
+      readLiveView: (): LiveViewPose => ({
+        tick: 1,
+        pos: { ts0: 0, s: 0, u: 19_500, h: 10 },
+        look: [0, 0],
+      }),
+      onRingChange(fn: (next: AppRingUpdate) => void) {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    const dispose = flag.apply?.(app);
+    expect(ringListeners.size).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(150);
+    const rimBefore = docEvents.filter(
+      (ev) => (ev.detail as { kind?: string } | undefined)?.kind === 'rim-shear',
+    ).length;
+    expect(rimBefore).toBe(1);
+
+    // Hot-swap ring -> tracker resets immediately so the new ring's cues emit without waiting for old cooldown.
+    (app as { spec: RingSpec }).spec = specB;
+    for (const fn of ringListeners) {
+      fn({ spec: specB, timeS: 0 } as unknown as AppRingUpdate);
+    }
+    await vi.advanceTimersByTimeAsync(150);
+    const rimAfter = docEvents.filter(
+      (ev) => (ev.detail as { kind?: string } | undefined)?.kind === 'rim-shear',
+    ).length;
+    expect(rimAfter).toBe(2);
+
+    dispose?.();
+    expect(ringListeners.size).toBe(0);
   });
 });

@@ -81,8 +81,9 @@ export class TptSvf {
   set(cutoffHz: number, q: number, sampleRate: number): void {
     const sr = safeSampleRate(sampleRate);
     const maxFc = sr * 0.45;
-    const fc = cutoffHz < 20 ? 20 : Math.min(cutoffHz, maxFc);
-    const safeQ = Math.max(q, 0.5);
+    const minFc = Math.min(20, maxFc);
+    const fc = clampFinite(cutoffHz, minFc, maxFc, Math.min(1000, maxFc));
+    const safeQ = clampFinite(q, 0.5, 40, Math.SQRT1_2);
     const g = Math.tan((Math.PI * fc) / sr);
     const a1 = 1 / (1 + g * (g + 1 / safeQ));
     this.a1 = a1;
@@ -92,7 +93,8 @@ export class TptSvf {
 
   /** Evaluates bandpass output for one input sample (allocation-free). */
   stepBand(input: number): number {
-    const v3 = input - this.ic2;
+    const x = Number.isFinite(input) ? input : 0;
+    const v3 = x - this.ic2;
     const v1 = this.a1 * this.ic1 + this.a2 * v3;
     const v2 = this.ic2 + this.a2 * this.ic1 + this.a3 * v3;
     this.ic1 = 2 * v1 - this.ic1;
@@ -102,7 +104,8 @@ export class TptSvf {
 
   /** Evaluates lowpass output for one input sample (allocation-free). */
   stepLow(input: number): number {
-    const v3 = input - this.ic2;
+    const x = Number.isFinite(input) ? input : 0;
+    const v3 = x - this.ic2;
     const v1 = this.a1 * this.ic1 + this.a2 * v3;
     const v2 = this.ic2 + this.a2 * this.ic1 + this.a3 * v3;
     this.ic1 = 2 * v1 - this.ic1;

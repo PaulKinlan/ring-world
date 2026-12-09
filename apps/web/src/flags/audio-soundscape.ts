@@ -164,6 +164,17 @@ const flag: FeatureFlag = {
       repairedMask = m.repairedMask >>> 0;
     });
 
+    const offRing = app.onRingChange?.((next) => {
+      if (disposed) return;
+      hasPrev = false;
+      lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
+      hasSimTime = true;
+      repairedMask = 0;
+      cachedSpec = undefined;
+      cachedCtx = null;
+      if (audioMod) cueTracker = audioMod.createSoundscapeCueTracker();
+    });
+
     const syncFromPose = () => {
       if (disposed || !audioMod || !lightMod || !lightScratch || !cueTracker || !cueScratch) {
         return;
@@ -366,8 +377,11 @@ const flag: FeatureFlag = {
         clearInterval(timer);
         timer = undefined;
       }
+      offRing?.();
       offView?.();
       offRepairs?.();
+      cachedSpec = undefined;
+      cachedCtx = null;
       removeListeners();
       releaseAudio();
     };
