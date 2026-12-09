@@ -12,6 +12,11 @@ import {
   wrapTs,
 } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
+import {
+  CELL_WASM_BATCH_CAP,
+  FRAME_WASM_BATCH_CAP,
+  getGroundcoverCellWasmRuntime,
+} from './wasm/runtime.ts';
 
 /** World-anchored cell spacing in metres (`0.5 m` per cell -> `40,000 cells/ha`). */
 export const CELL_SIZE_M = 0.5;
@@ -375,7 +380,10 @@ export function evalCellSample(params: {
   const relU = params.relCellU ?? 0;
   const worldS = params.tableOriginDs + (relS + jx) * CELL_SIZE_M;
   const worldU = params.tableOriginDu + (relU + jy) * CELL_SIZE_M;
-  const distM = Math.hypot(worldS - params.camDs, worldU - params.camDu);
+  const dx = worldS - params.camDs;
+  const dy = worldU - params.camDu;
+  const distSq = dx * dx + dy * dy;
+  const distM = Number.isFinite(distSq) ? Math.sqrt(distSq) : Math.hypot(dx, dy);
   const fade = computeFadeFactor(distM, params.maxRangeM);
 
   const maxSlopeTan = Math.tan((params.slopeMaxDeg * Math.PI) / 180);
@@ -411,6 +419,69 @@ function normAngleSigned(a: number): number {
   if (x > Math.PI) x -= Math.PI * 2;
   if (x <= -Math.PI) x += Math.PI * 2;
   return x;
+}
+
+interface SectorBoundsScratch {
+  minOffsetS: number;
+  maxOffsetS: number;
+  minOffsetU: number;
+  maxOffsetU: number;
+  coneCos: number;
+}
+
+const sectorScratch: SectorBoundsScratch = {
+  minOffsetS: 0,
+  maxOffsetS: 0,
+  minOffsetU: 0,
+  maxOffsetU: 0,
+  coneCos: -1,
+};
+
+function computeFrustumSectorBounds(
+  yaw: number,
+  pitch: number,
+  fovRad: number,
+  aspect: number,
+  maxRangeM: number,
+  out: SectorBoundsScratch,
+): void {
+  const halfAz = frustumAzimuthHalfAngle(pitch, fovRad, aspect);
+  let minOffsetS = -maxRangeM;
+  let maxOffsetS = maxRangeM;
+  let minOffsetU = -maxRangeM;
+  let maxOffsetU = maxRangeM;
+  let coneCos = -1;
+
+  if (halfAz < Math.PI * 0.5) {
+    coneCos = Math.cos(halfAz);
+    const aMin = yaw - halfAz;
+    const aMax = yaw + halfAz;
+    const c1 = Math.cos(aMin) * maxRangeM;
+    const s1 = Math.sin(aMin) * maxRangeM;
+    const c2 = Math.cos(aMax) * maxRangeM;
+    const s2 = Math.sin(aMax) * maxRangeM;
+
+    minOffsetS = Math.min(0, c1, c2);
+    maxOffsetS = Math.max(0, c1, c2);
+    minOffsetU = Math.min(0, s1, s2);
+    maxOffsetU = Math.max(0, s1, s2);
+
+    if (Math.abs(normAngleSigned(yaw - 0)) <= halfAz) maxOffsetS = maxRangeM;
+    if (Math.abs(normAngleSigned(yaw - Math.PI)) <= halfAz) minOffsetS = -maxRangeM;
+    if (Math.abs(normAngleSigned(yaw - Math.PI * 0.5)) <= halfAz) maxOffsetU = maxRangeM;
+    if (Math.abs(normAngleSigned(yaw + Math.PI * 0.5)) <= halfAz) minOffsetU = -maxRangeM;
+
+    minOffsetS = Math.max(-maxRangeM, minOffsetS - CONE_MARGIN_M);
+    maxOffsetS = Math.min(maxRangeM, maxOffsetS + CONE_MARGIN_M);
+    minOffsetU = Math.max(-maxRangeM, minOffsetU - CONE_MARGIN_M);
+    maxOffsetU = Math.min(maxRangeM, maxOffsetU + CONE_MARGIN_M);
+  }
+
+  out.minOffsetS = minOffsetS;
+  out.maxOffsetS = maxOffsetS;
+  out.minOffsetU = minOffsetU;
+  out.maxOffsetU = maxOffsetU;
+  out.coneCos = coneCos;
 }
 
 /**
@@ -483,44 +554,26 @@ export function computeGridFrameInto(
 
   // Horizontal AABB in metres around the sector of ground the pitched frustum can see inside
   // `maxRangeM`, grown by the cone margin; the whole circle when it can see every direction.
-  const halfAz = frustumAzimuthHalfAngle(pitch, fovRad, aspect);
-  let minOffsetS = -maxRangeM;
-  let maxOffsetS = maxRangeM;
-  let minOffsetU = -maxRangeM;
-  let maxOffsetU = maxRangeM;
-  let coneCos = -1;
-
-  if (halfAz < Math.PI * 0.5) {
-    coneCos = Math.cos(halfAz);
-    const aMin = yaw - halfAz;
-    const aMax = yaw + halfAz;
-    const c1 = Math.cos(aMin) * maxRangeM;
-    const s1 = Math.sin(aMin) * maxRangeM;
-    const c2 = Math.cos(aMax) * maxRangeM;
-    const s2 = Math.sin(aMax) * maxRangeM;
-
-    minOffsetS = Math.min(0, c1, c2);
-    maxOffsetS = Math.max(0, c1, c2);
-    minOffsetU = Math.min(0, s1, s2);
-    maxOffsetU = Math.max(0, s1, s2);
-
-    if (Math.abs(normAngleSigned(yaw - 0)) <= halfAz) maxOffsetS = maxRangeM;
-    if (Math.abs(normAngleSigned(yaw - Math.PI)) <= halfAz) minOffsetS = -maxRangeM;
-    if (Math.abs(normAngleSigned(yaw - Math.PI * 0.5)) <= halfAz) maxOffsetU = maxRangeM;
-    if (Math.abs(normAngleSigned(yaw + Math.PI * 0.5)) <= halfAz) minOffsetU = -maxRangeM;
-
-    minOffsetS = Math.max(-maxRangeM, minOffsetS - CONE_MARGIN_M);
-    maxOffsetS = Math.min(maxRangeM, maxOffsetS + CONE_MARGIN_M);
-    minOffsetU = Math.max(-maxRangeM, minOffsetU - CONE_MARGIN_M);
-    maxOffsetU = Math.min(maxRangeM, maxOffsetU + CONE_MARGIN_M);
-  }
+  computeFrustumSectorBounds(yaw, pitch, fovRad, aspect, maxRangeM, sectorScratch);
 
   // Clamp strictly inside the TILE_WINDOW_SIDE^2 level-0 tile table so lookup is always in bounds.
   const maxTableCell = TILE_WINDOW_SIDE * CELLS_PER_TILE_EDGE; // 640
-  const minRelCellS = Math.max(0, Math.floor(camRelCellS + minOffsetS / CELL_SIZE_M) - 1);
-  const maxRelCellS = Math.min(maxTableCell, Math.ceil(camRelCellS + maxOffsetS / CELL_SIZE_M) + 1);
-  const minRelCellU = Math.max(0, Math.floor(camRelCellU + minOffsetU / CELL_SIZE_M) - 1);
-  const maxRelCellU = Math.min(maxTableCell, Math.ceil(camRelCellU + maxOffsetU / CELL_SIZE_M) + 1);
+  const minRelCellS = Math.max(
+    0,
+    Math.floor(camRelCellS + sectorScratch.minOffsetS / CELL_SIZE_M) - 1,
+  );
+  const maxRelCellS = Math.min(
+    maxTableCell,
+    Math.ceil(camRelCellS + sectorScratch.maxOffsetS / CELL_SIZE_M) + 1,
+  );
+  const minRelCellU = Math.max(
+    0,
+    Math.floor(camRelCellU + sectorScratch.minOffsetU / CELL_SIZE_M) - 1,
+  );
+  const maxRelCellU = Math.min(
+    maxTableCell,
+    Math.ceil(camRelCellU + sectorScratch.maxOffsetU / CELL_SIZE_M) + 1,
+  );
 
   const cols = Math.max(0, maxRelCellS - minRelCellS);
   const rows = Math.max(0, maxRelCellU - minRelCellU);
@@ -541,6 +594,527 @@ export function computeGridFrameInto(
   out.cols = cols;
   out.rows = rows;
   out.instanceCount = cols * rows;
-  out.coneCos = coneCos;
+  out.coneCos = sectorScratch.coneCos;
   return out;
+}
+
+/** Batch 2D integer cell hashing using `cell-kernel.wasm` with transparent pure-TS fallback. */
+export function hashCell2DBatchInto(
+  csArr: Float64Array | Int32Array | readonly number[],
+  cuArr: Float64Array | Int32Array | readonly number[],
+  salt: number,
+  count: number,
+  out: Uint32Array,
+  wrapCoords = false,
+): Uint32Array {
+  const safeCount = Math.max(0, Math.min(count, csArr.length, cuArr.length, out.length));
+  const rt = safeCount > 0 ? getGroundcoverCellWasmRuntime() : null;
+  if (rt !== null) {
+    const wrapFlag = wrapCoords ? 1 : 0;
+    const salt32 = salt >>> 0;
+    for (let base = 0; base < safeCount; base += CELL_WASM_BATCH_CAP) {
+      const n = Math.min(CELL_WASM_BATCH_CAP, safeCount - base);
+      for (let i = 0; i < n; i++) {
+        rt.inCs[i] = csArr[base + i] ?? 0;
+        rt.inCu[i] = cuArr[base + i] ?? 0;
+      }
+      rt.exports.hashBatch(n, salt32, wrapFlag);
+      out.set(rt.outHashU32.subarray(0, n), base);
+    }
+    return out;
+  }
+
+  for (let i = 0; i < safeCount; i++) {
+    const rawCs = csArr[i] ?? 0;
+    const rawCu = cuArr[i] ?? 0;
+    const cs = wrapCoords ? floorMod(rawCs, CELL_WRAP_COUNT) : rawCs;
+    const cu = wrapCoords ? floorMod(rawCu, CELL_WRAP_U_COUNT) : rawCu;
+    out[i] = hashCell2D(cs, cu, salt);
+  }
+  return out;
+}
+
+/** Batch view-cone culling using `cell-kernel.wasm` with transparent pure-TS fallback. */
+export function outsideViewConeBatchInto(
+  toSArr: Float64Array,
+  toUArr: Float64Array,
+  count: number,
+  fwdS: number,
+  fwdU: number,
+  coneCos: number,
+  out: Uint8Array,
+): Uint8Array {
+  const safeCount = Math.max(0, Math.min(count, toSArr.length, toUArr.length, out.length));
+  const rt = safeCount > 0 ? getGroundcoverCellWasmRuntime() : null;
+  if (rt !== null) {
+    for (let base = 0; base < safeCount; base += CELL_WASM_BATCH_CAP) {
+      const n = Math.min(CELL_WASM_BATCH_CAP, safeCount - base);
+      rt.inCs.set(toSArr.subarray(base, base + n));
+      rt.inCu.set(toUArr.subarray(base, base + n));
+      rt.exports.coneBatch(n, fwdS, fwdU, coneCos);
+      out.set(rt.outVisible.subarray(0, n), base);
+    }
+    return out;
+  }
+
+  for (let i = 0; i < safeCount; i++) {
+    out[i] = outsideViewCone(toSArr[i] ?? 0, toUArr[i] ?? 0, fwdS, fwdU, coneCos) ? 1 : 0;
+  }
+  return out;
+}
+
+/**
+ * Batch world-anchored clump noise, effective density, spawn draw, and outer-25% fade
+ * via `cell-kernel.wasm` (`0`-ULP identical pure-TS fallback when WASM is unavailable).
+ */
+export function evalClumpDensityFadeBatchInto(
+  csArr: Float64Array,
+  cuArr: Float64Array,
+  distMArr: Float64Array,
+  count: number,
+  densityPerHa: number,
+  clumping: number,
+  maxRangeM: number,
+  outClump: Float64Array,
+  outEffDensity: Float64Array,
+  outSpawnDraw: Float64Array,
+  outFade: Float64Array,
+): void {
+  const safeCount = Math.max(
+    0,
+    Math.min(
+      count,
+      csArr.length,
+      cuArr.length,
+      distMArr.length,
+      outClump.length,
+      outEffDensity.length,
+      outSpawnDraw.length,
+      outFade.length,
+    ),
+  );
+  const rt = safeCount > 0 ? getGroundcoverCellWasmRuntime() : null;
+  if (rt !== null) {
+    for (let base = 0; base < safeCount; base += CELL_WASM_BATCH_CAP) {
+      const n = Math.min(CELL_WASM_BATCH_CAP, safeCount - base);
+      rt.inCs.set(csArr.subarray(base, base + n));
+      rt.inCu.set(cuArr.subarray(base, base + n));
+      rt.inRelS.set(distMArr.subarray(base, base + n));
+      rt.exports.patchBatch(n, densityPerHa, clumping, maxRangeM);
+      outClump.set(rt.outClump.subarray(0, n), base);
+      outEffDensity.set(rt.outEffDens.subarray(0, n), base);
+      outSpawnDraw.set(rt.outSpawnDraw.subarray(0, n), base);
+      outFade.set(rt.outFade.subarray(0, n), base);
+    }
+    return;
+  }
+
+  for (let i = 0; i < safeCount; i++) {
+    const cs = floorMod(csArr[i] ?? 0, CELL_WRAP_COUNT);
+    const cu = floorMod(cuArr[i] ?? 0, CELL_WRAP_U_COUNT);
+    const clump = cellClumpNoise(cs, cu);
+    outClump[i] = clump;
+    outEffDensity[i] = effectiveCellDensity(densityPerHa, clumping, clump);
+    outSpawnDraw[i] = hashToUnit(hashCell2D(cs, cu, 37));
+    outFade[i] = computeFadeFactor(distMArr[i] ?? 0, maxRangeM);
+  }
+}
+
+export interface EvalCellSampleBatchInput {
+  readonly count: number;
+  readonly wrapCellS: Float64Array;
+  readonly cellU: Float64Array;
+  readonly relCellS?: Float64Array;
+  readonly relCellU?: Float64Array;
+  readonly tableWrapCellS?: number;
+  readonly slopeTan: Float64Array;
+  readonly heightM: Float64Array;
+  readonly materialAllowed: Uint8Array;
+  readonly camDs: number;
+  readonly camDu: number;
+  readonly tableOriginDs: number;
+  readonly tableOriginDu: number;
+  readonly maxRangeM: number;
+  readonly densityPerHa: number;
+  readonly clumping: number;
+  readonly slopeMaxDeg: number;
+  readonly altitudeMinM: number;
+  readonly altitudeMaxM: number;
+}
+
+export interface EvalCellSampleBatchOut {
+  readonly cellS: Int32Array;
+  readonly cellU: Int32Array;
+  readonly jitterS: Float64Array;
+  readonly jitterU: Float64Array;
+  readonly worldS: Float64Array;
+  readonly worldU: Float64Array;
+  readonly spawnDraw: Float64Array;
+  readonly effectiveDensity: Float64Array;
+  readonly clumpWeight: Float64Array;
+  readonly heightU: Float64Array;
+  readonly angleRad: Float64Array;
+  readonly tintU: Float64Array;
+  readonly speciesPickU: Float64Array;
+  readonly fade: Float64Array;
+  readonly visible: Uint8Array;
+}
+
+/**
+ * Evaluates a batch of `count` ground-cover cell samples in `cell-kernel.wasm` chunks of 2,048
+ * with `0`-ULP pure-TS fallback when WASM is unavailable or coordinates exceed `1e140`.
+ */
+export function evalCellSampleBatchInto(
+  input: EvalCellSampleBatchInput,
+  out: EvalCellSampleBatchOut,
+): void {
+  const safeCount = Math.max(0, Math.min(input.count, input.wrapCellS.length, input.cellU.length));
+  if (safeCount === 0) return;
+
+  const hasRelS = input.relCellS !== undefined ? 1 : 0;
+  const hasRelU = input.relCellU !== undefined ? 1 : 0;
+  const tableWrapS = input.tableWrapCellS ?? 0;
+  const useTableWrapS = input.tableWrapCellS !== undefined;
+  const maxSlopeTan = Math.tan((input.slopeMaxDeg * Math.PI) / 180);
+
+  const canUseWasm =
+    Math.abs(input.camDs) < 1e140 &&
+    Math.abs(input.camDu) < 1e140 &&
+    Math.abs(input.tableOriginDs) < 1e140 &&
+    Math.abs(input.tableOriginDu) < 1e140;
+
+  const rt = canUseWasm ? getGroundcoverCellWasmRuntime() : null;
+  if (rt !== null) {
+    const effectiveHasRelS = hasRelS || !useTableWrapS ? 1 : 0;
+    if (!hasRelS && !useTableWrapS) rt.inRelS.fill(0);
+    rt.params[0] = tableWrapS;
+    rt.params[1] = input.camDs;
+    rt.params[2] = input.camDu;
+    rt.params[3] = input.tableOriginDs;
+    rt.params[4] = input.tableOriginDu;
+    rt.params[5] = input.maxRangeM;
+    rt.params[6] = input.densityPerHa;
+    rt.params[7] = input.clumping;
+    rt.params[8] = maxSlopeTan;
+    rt.params[9] = input.altitudeMinM;
+    rt.params[10] = input.altitudeMaxM;
+
+    for (let base = 0; base < safeCount; base += CELL_WASM_BATCH_CAP) {
+      const n = Math.min(CELL_WASM_BATCH_CAP, safeCount - base);
+      rt.inCs.set(input.wrapCellS.subarray(base, base + n));
+      rt.inCu.set(input.cellU.subarray(base, base + n));
+      if (input.relCellS) rt.inRelS.set(input.relCellS.subarray(base, base + n));
+      if (input.relCellU) rt.inRelU.set(input.relCellU.subarray(base, base + n));
+      rt.inSlopeTan.set(input.slopeTan.subarray(base, base + n));
+      rt.inHeightM.set(input.heightM.subarray(base, base + n));
+      rt.inMatAllowed.set(input.materialAllowed.subarray(base, base + n));
+
+      rt.exports.cellBatch(n, effectiveHasRelS, hasRelU);
+
+      out.cellS.set(rt.outCellS.subarray(0, n), base);
+      out.cellU.set(rt.outCellU.subarray(0, n), base);
+      out.jitterS.set(rt.outJitterS.subarray(0, n), base);
+      out.jitterU.set(rt.outJitterU.subarray(0, n), base);
+      out.worldS.set(rt.outWorldS.subarray(0, n), base);
+      out.worldU.set(rt.outWorldU.subarray(0, n), base);
+      out.spawnDraw.set(rt.outSpawnDraw.subarray(0, n), base);
+      out.effectiveDensity.set(rt.outEffDens.subarray(0, n), base);
+      out.clumpWeight.set(rt.outClump.subarray(0, n), base);
+      out.heightU.set(rt.outHeightU.subarray(0, n), base);
+      out.angleRad.set(rt.outAngle.subarray(0, n), base);
+      out.tintU.set(rt.outTintU.subarray(0, n), base);
+      out.speciesPickU.set(rt.outSpeciesU.subarray(0, n), base);
+      out.fade.set(rt.outFade.subarray(0, n), base);
+      out.visible.set(rt.outVisible.subarray(0, n), base);
+    }
+    return;
+  }
+
+  for (let i = 0; i < safeCount; i++) {
+    const cs = floorMod(input.wrapCellS[i] ?? 0, CELL_WRAP_COUNT);
+    const cu = floorMod(input.cellU[i] ?? 0, CELL_WRAP_U_COUNT);
+    const jx = hashToUnit(hashCell2D(cs, cu, 11));
+    const jy = hashToUnit(hashCell2D(cs, cu, 23));
+    const spawnDraw = hashToUnit(hashCell2D(cs, cu, 37));
+    const heightU = hashToUnit(hashCell2D(cs, cu, 53));
+    const angleRad = hashToUnit(hashCell2D(cs, cu, 67)) * Math.PI * 2;
+    const tintU = hashToUnit(hashCell2D(cs, cu, 83));
+    const speciesPickU = hashToUnit(hashCell2D(cs, cu, 97));
+    const clump = cellClumpNoise(cs, cu);
+    const effDensity = effectiveCellDensity(input.densityPerHa, input.clumping, clump);
+    const relS = input.relCellS ? (input.relCellS[i] ?? 0) : cs - (input.tableWrapCellS ?? cs);
+    const relU = input.relCellU ? (input.relCellU[i] ?? 0) : 0;
+    const worldS = input.tableOriginDs + (relS + jx) * CELL_SIZE_M;
+    const worldU = input.tableOriginDu + (relU + jy) * CELL_SIZE_M;
+    const dx = worldS - input.camDs;
+    const dy = worldU - input.camDu;
+    const distSq = dx * dx + dy * dy;
+    const distM = Number.isFinite(distSq) ? Math.sqrt(distSq) : Math.hypot(dx, dy);
+    const fade = computeFadeFactor(distM, input.maxRangeM);
+    const slopeTan = input.slopeTan[i] ?? 0;
+    const heightM = input.heightM[i] ?? 0;
+    const matAllowed = (input.materialAllowed[i] ?? 0) !== 0;
+    const habitatOk =
+      matAllowed &&
+      slopeTan <= maxSlopeTan &&
+      heightM >= input.altitudeMinM &&
+      heightM <= input.altitudeMaxM;
+
+    out.cellS[i] = cs | 0;
+    out.cellU[i] = cu | 0;
+    out.jitterS[i] = jx;
+    out.jitterU[i] = jy;
+    out.worldS[i] = worldS;
+    out.worldU[i] = worldU;
+    out.spawnDraw[i] = spawnDraw;
+    out.effectiveDensity[i] = effDensity;
+    out.clumpWeight[i] = clump;
+    out.heightU[i] = heightU;
+    out.angleRad[i] = angleRad;
+    out.tintU[i] = tintU;
+    out.speciesPickU[i] = speciesPickU;
+    out.fade[i] = fade;
+    out.visible[i] = habitatOk && fade > 0 && spawnDraw < effDensity ? 1 : 0;
+  }
+}
+
+export interface GridFrameBatchInput {
+  readonly count: number;
+  readonly camTs0: Float64Array;
+  readonly camS: Float64Array;
+  readonly camU: Float64Array;
+  readonly originAbsS: Float64Array;
+  readonly originU: Float64Array;
+  readonly circumferenceM: Float64Array;
+  readonly yaw: Float64Array;
+  readonly pitch: Float64Array;
+  readonly fovRad: Float64Array;
+  readonly aspect: Float64Array;
+  readonly quality: readonly Quality[];
+  readonly speedMps: Float64Array;
+  readonly enabledOverride: Uint8Array;
+}
+
+export interface GridFrameBatchOut {
+  readonly enabled: Uint8Array;
+  readonly maxRangeM: Float64Array;
+  readonly fadeStartM: Float64Array;
+  readonly tableTileTs0: Float64Array;
+  readonly tableTileTu: Float64Array;
+  readonly tableOriginDs: Float64Array;
+  readonly tableOriginDu: Float64Array;
+  readonly tableWrapCellS: Float64Array;
+  readonly tableWrapCellU: Float64Array;
+  readonly camDs: Float64Array;
+  readonly camDu: Float64Array;
+  readonly minRelCellS: Float64Array;
+  readonly maxRelCellS: Float64Array;
+  readonly minRelCellU: Float64Array;
+  readonly maxRelCellU: Float64Array;
+  readonly cols: Float64Array;
+  readonly rows: Float64Array;
+  readonly instanceCount: Float64Array;
+  readonly coneCos: Float64Array;
+}
+
+const batchScalarGrid = createGridFrame();
+
+/**
+ * Batch camera-anchored ring/grid framing using `cell-kernel.wasm` in chunks of 512 frames,
+ * with `0`-ULP pure-TS fallback when WASM is unavailable or extreme synthetic coordinates overflow.
+ */
+export function computeGridFrameBatchInto(
+  input: GridFrameBatchInput,
+  out: GridFrameBatchOut,
+): void {
+  const safeCount = Math.max(0, input.count);
+  if (safeCount === 0) return;
+
+  const rt = getGroundcoverCellWasmRuntime();
+  if (rt !== null) {
+    for (let base = 0; base < safeCount; base += FRAME_WASM_BATCH_CAP) {
+      const n = Math.min(FRAME_WASM_BATCH_CAP, safeCount - base);
+      for (let i = 0; i < n; i++) {
+        const idx = base + i;
+        const quality = input.quality[idx] ?? 'low';
+        const maxRangeM = GROUNDCOVER_RANGE_M[quality];
+        out.maxRangeM[idx] = maxRangeM;
+        out.fadeStartM[idx] = maxRangeM * FADE_START_FRACTION;
+
+        const cTs0 = input.camTs0[idx] ?? 0;
+        const cS = input.camS[idx] ?? 0;
+        const cU = input.camU[idx] ?? 0;
+        const oAbsS = input.originAbsS[idx] ?? 0;
+        const oU = input.originU[idx] ?? 0;
+        const circM = input.circumferenceM[idx] ?? 0;
+        const yaw = input.yaw[idx] ?? 0;
+        const pitch = input.pitch[idx] ?? 0;
+        const fovRad = input.fovRad[idx] ?? 0;
+        const aspect = input.aspect[idx] ?? 0;
+        const speedMps = input.speedMps[idx] ?? 0;
+        const enabledOverride = (input.enabledOverride[idx] ?? 0) !== 0;
+
+        const valid =
+          enabledOverride &&
+          Number.isFinite(speedMps) &&
+          speedMps <= MAX_GROUNDCOVER_SPEED_MPS &&
+          Number.isFinite(cTs0) &&
+          Number.isFinite(cS) &&
+          Number.isFinite(cU) &&
+          Number.isFinite(oAbsS) &&
+          Number.isFinite(oU) &&
+          Number.isFinite(circM) &&
+          circM > 0 &&
+          Number.isFinite(yaw) &&
+          Number.isFinite(pitch) &&
+          Number.isFinite(fovRad) &&
+          Number.isFinite(aspect) &&
+          Math.abs(cTs0) < 1e14 &&
+          Math.abs(oAbsS) < 1e20;
+
+        if (!valid) {
+          rt.fInValid[i] = 0;
+          continue;
+        }
+
+        computeFrustumSectorBounds(yaw, pitch, fovRad, aspect, maxRangeM, sectorScratch);
+        rt.fInValid[i] = 1;
+        rt.fInCamTs0[i] = cTs0;
+        rt.fInCamS[i] = cS;
+        rt.fInCamU[i] = cU;
+        rt.fInOrigAbsS[i] = oAbsS;
+        rt.fInOrigU[i] = oU;
+        rt.fInCircM[i] = circM;
+        rt.fInMinOffS[i] = sectorScratch.minOffsetS;
+        rt.fInMaxOffS[i] = sectorScratch.maxOffsetS;
+        rt.fInMinOffU[i] = sectorScratch.minOffsetU;
+        rt.fInMaxOffU[i] = sectorScratch.maxOffsetU;
+        out.coneCos[idx] = sectorScratch.coneCos;
+      }
+
+      rt.exports.frameBatch(n);
+
+      for (let i = 0; i < n; i++) {
+        const idx = base + i;
+        if (rt.fInValid[i] === 0) {
+          // Check whether invalid input or extreme numeric fallback (>1e14 / 1e20).
+          const cTs0 = input.camTs0[idx] ?? 0;
+          const oAbsS = input.originAbsS[idx] ?? 0;
+          if (Math.abs(cTs0) >= 1e14 || Math.abs(oAbsS) >= 1e20) {
+            batchScalarGrid.coneCos = out.coneCos[idx] ?? -1;
+            computeGridFrameInto(
+              { ts0: cTs0, s: input.camS[idx] ?? 0, u: input.camU[idx] ?? 0, h: 0 },
+              { absS: oAbsS, u: input.originU[idx] ?? 0 },
+              input.circumferenceM[idx] ?? 0,
+              input.yaw[idx] ?? 0,
+              input.pitch[idx] ?? 0,
+              input.fovRad[idx] ?? 0,
+              input.aspect[idx] ?? 0,
+              input.quality[idx] ?? 'low',
+              input.speedMps[idx] ?? 0,
+              (input.enabledOverride[idx] ?? 0) !== 0,
+              batchScalarGrid,
+            );
+            out.enabled[idx] = batchScalarGrid.enabled ? 1 : 0;
+            out.cols[idx] = batchScalarGrid.cols;
+            out.rows[idx] = batchScalarGrid.rows;
+            out.instanceCount[idx] = batchScalarGrid.instanceCount;
+            if (batchScalarGrid.enabled) {
+              out.tableTileTs0[idx] = batchScalarGrid.tableTileTs0;
+              out.tableTileTu[idx] = batchScalarGrid.tableTileTu;
+              out.tableOriginDs[idx] = batchScalarGrid.tableOriginDs;
+              out.tableOriginDu[idx] = batchScalarGrid.tableOriginDu;
+              out.tableWrapCellS[idx] = batchScalarGrid.tableWrapCellS;
+              out.tableWrapCellU[idx] = batchScalarGrid.tableWrapCellU;
+              out.camDs[idx] = batchScalarGrid.camDs;
+              out.camDu[idx] = batchScalarGrid.camDu;
+              out.minRelCellS[idx] = batchScalarGrid.minRelCellS;
+              out.maxRelCellS[idx] = batchScalarGrid.maxRelCellS;
+              out.minRelCellU[idx] = batchScalarGrid.minRelCellU;
+              out.maxRelCellU[idx] = batchScalarGrid.maxRelCellU;
+              out.coneCos[idx] = batchScalarGrid.coneCos;
+            }
+          } else {
+            out.enabled[idx] = 0;
+            out.cols[idx] = 0;
+            out.rows[idx] = 0;
+            out.instanceCount[idx] = 0;
+          }
+          continue;
+        }
+        out.enabled[idx] = rt.fOutEnabled[i] ?? 0;
+        out.cols[idx] = rt.fOutCols[i] ?? 0;
+        out.rows[idx] = rt.fOutRows[i] ?? 0;
+        out.instanceCount[idx] = rt.fOutInstances[i] ?? 0;
+        out.tableTileTs0[idx] = rt.fOutTileTs0[i] ?? 0;
+        out.tableTileTu[idx] = rt.fOutTileTu[i] ?? 0;
+        out.tableOriginDs[idx] = rt.fOutOrigDs[i] ?? 0;
+        out.tableOriginDu[idx] = rt.fOutOrigDu[i] ?? 0;
+        out.tableWrapCellS[idx] = rt.fOutWrapCellS[i] ?? 0;
+        out.tableWrapCellU[idx] = rt.fOutWrapCellU[i] ?? 0;
+        out.camDs[idx] = rt.fOutCamDs[i] ?? 0;
+        out.camDu[idx] = rt.fOutCamDu[i] ?? 0;
+        out.minRelCellS[idx] = rt.fOutMinCs[i] ?? 0;
+        out.maxRelCellS[idx] = rt.fOutMaxCs[i] ?? 0;
+        out.minRelCellU[idx] = rt.fOutMinCu[i] ?? 0;
+        out.maxRelCellU[idx] = rt.fOutMaxCu[i] ?? 0;
+      }
+    }
+    return;
+  }
+
+  for (let i = 0; i < safeCount; i++) {
+    batchScalarGrid.enabled = false;
+    batchScalarGrid.cols = 0;
+    batchScalarGrid.rows = 0;
+    batchScalarGrid.instanceCount = 0;
+    computeGridFrameInto(
+      { ts0: input.camTs0[i] ?? 0, s: input.camS[i] ?? 0, u: input.camU[i] ?? 0, h: 0 },
+      { absS: input.originAbsS[i] ?? 0, u: input.originU[i] ?? 0 },
+      input.circumferenceM[i] ?? 0,
+      input.yaw[i] ?? 0,
+      input.pitch[i] ?? 0,
+      input.fovRad[i] ?? 0,
+      input.aspect[i] ?? 0,
+      input.quality[i] ?? 'low',
+      input.speedMps[i] ?? 0,
+      (input.enabledOverride[i] ?? 0) !== 0,
+      batchScalarGrid,
+    );
+    out.enabled[i] = batchScalarGrid.enabled ? 1 : 0;
+    out.maxRangeM[i] = batchScalarGrid.maxRangeM;
+    out.fadeStartM[i] = batchScalarGrid.fadeStartM;
+    out.cols[i] = batchScalarGrid.cols;
+    out.rows[i] = batchScalarGrid.rows;
+    out.instanceCount[i] = batchScalarGrid.instanceCount;
+    if (
+      batchScalarGrid.enabled ||
+      ((input.enabledOverride[i] ?? 0) !== 0 &&
+        (input.speedMps[i] ?? 0) <= MAX_GROUNDCOVER_SPEED_MPS &&
+        (input.circumferenceM[i] ?? 0) > 0 &&
+        Number.isFinite(input.camTs0[i]) &&
+        Number.isFinite(input.camS[i]) &&
+        Number.isFinite(input.camU[i]) &&
+        Number.isFinite(input.originAbsS[i]) &&
+        Number.isFinite(input.originU[i]) &&
+        Number.isFinite(input.yaw[i]) &&
+        Number.isFinite(input.pitch[i]) &&
+        Number.isFinite(input.fovRad[i]) &&
+        Number.isFinite(input.aspect[i]))
+    ) {
+      out.tableTileTs0[i] = batchScalarGrid.tableTileTs0;
+      out.tableTileTu[i] = batchScalarGrid.tableTileTu;
+      out.tableOriginDs[i] = batchScalarGrid.tableOriginDs;
+      out.tableOriginDu[i] = batchScalarGrid.tableOriginDu;
+      out.tableWrapCellS[i] = batchScalarGrid.tableWrapCellS;
+      out.tableWrapCellU[i] = batchScalarGrid.tableWrapCellU;
+      out.camDs[i] = batchScalarGrid.camDs;
+      out.camDu[i] = batchScalarGrid.camDu;
+      out.minRelCellS[i] = batchScalarGrid.minRelCellS;
+      out.maxRelCellS[i] = batchScalarGrid.maxRelCellS;
+      out.minRelCellU[i] = batchScalarGrid.minRelCellU;
+      out.maxRelCellU[i] = batchScalarGrid.maxRelCellU;
+      out.coneCos[i] = batchScalarGrid.coneCos;
+    }
+  }
 }
