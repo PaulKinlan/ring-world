@@ -23,6 +23,7 @@ import {
   baseHeightAtAbs,
   collectBlockWaterfalls,
   computeNameSeed,
+  evalStencilHeightsInto,
   evalVistaEye17,
   makeNormPos,
   probeAdjacentWaterM,
@@ -34,6 +35,7 @@ import {
   snapToStandableNear,
   type WaterfallCandidate,
 } from './probe.ts';
+import { fillSectorBaseHeightsWasm } from './wasm/runtime.ts';
 
 export interface SectorBounds {
   readonly i: number;
@@ -68,6 +70,7 @@ interface RefinedCandidate {
 const TARGET_LATTICE_SAMPLES = 1500;
 const MAX_SECTOR_FEATURES = 24;
 const SECTOR_CACHE_LIMIT = 64;
+const sectorStencilScratch = new Float64Array(8);
 
 // Per-RingContext cache storing immutable SectorFeatures (never reads neighbouring sectors).
 const sectorFeatureCache = new WeakMap<RingContext, Map<string, SectorFeatures>>();
@@ -179,12 +182,20 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
     ys[iy] = clamp(uStart + (iy + 0.5) * stepU, -ctx.halfWidthM + rimPad, ctx.halfWidthM - rimPad);
   }
 
-  for (let iy = 0; iy < ny; iy++) {
-    const u = ys[iy] as number;
-    const rowOff = iy * nx;
-    for (let ix = 0; ix < nx; ix++) {
-      const nPos = makeNormPos(ctx, xs[ix] as number, u, 0);
-      heights[rowOff + ix] = evalBaseHeightNormalised(ctx, nPos.ts0, nPos.s, nPos.u, coarseOctaves);
+  if (!fillSectorBaseHeightsWasm(ctx, xs, ys, nx, ny, coarseOctaves, heights)) {
+    for (let iy = 0; iy < ny; iy++) {
+      const u = ys[iy] as number;
+      const rowOff = iy * nx;
+      for (let ix = 0; ix < nx; ix++) {
+        const nPos = makeNormPos(ctx, xs[ix] as number, u, 0);
+        heights[rowOff + ix] = evalBaseHeightNormalised(
+          ctx,
+          nPos.ts0,
+          nPos.s,
+          nPos.u,
+          coarseOctaves,
+        );
+      }
     }
   }
 
@@ -297,43 +308,80 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
 
       // Shore: coastal headland, cliff, or beach bordering submerged seabed on the coarse grid.
       if (h0 > ctx.waterLevelM - 8 && minNeigh <= ctx.waterLevelM) {
+        const wl = ctx.waterLevelM;
+        const xE = xs[ix + 1] as number;
+        const xW = xs[ix - 1] as number;
+        const yN = ys[iy + 1] as number;
+        const yS = ys[iy - 1] as number;
         let wetCount = 0;
         let wetH = Number.POSITIVE_INFINITY;
         let wetS = absS;
         let wetU = u;
-        const neighH = [hE, hW, hN, hS, hNE, hNW, hSE, hSW];
-        const neighS = [
-          xs[ix + 1] as number,
-          xs[ix - 1] as number,
-          absS,
-          absS,
-          xs[ix + 1] as number,
-          xs[ix - 1] as number,
-          xs[ix + 1] as number,
-          xs[ix - 1] as number,
-        ];
-        const neighU = [
-          u,
-          u,
-          ys[iy + 1] as number,
-          ys[iy - 1] as number,
-          ys[iy + 1] as number,
-          ys[iy + 1] as number,
-          ys[iy - 1] as number,
-          ys[iy - 1] as number,
-        ];
-        for (let ni = 0; ni < 8; ni++) {
-          const nh = neighH[ni] as number;
-          if (nh <= ctx.waterLevelM) {
-            wetCount++;
-            if (nh < wetH) {
-              wetH = nh;
-              wetS = neighS[ni] as number;
-              wetU = neighU[ni] as number;
-            }
+        if (hE <= wl) {
+          wetCount++;
+          if (hE < wetH) {
+            wetH = hE;
+            wetS = xE;
+            wetU = u;
           }
         }
-        const headlandRelief = Math.min(220, Math.max(0, h0 - ctx.waterLevelM));
+        if (hW <= wl) {
+          wetCount++;
+          if (hW < wetH) {
+            wetH = hW;
+            wetS = xW;
+            wetU = u;
+          }
+        }
+        if (hN <= wl) {
+          wetCount++;
+          if (hN < wetH) {
+            wetH = hN;
+            wetS = absS;
+            wetU = yN;
+          }
+        }
+        if (hS <= wl) {
+          wetCount++;
+          if (hS < wetH) {
+            wetH = hS;
+            wetS = absS;
+            wetU = yS;
+          }
+        }
+        if (hNE <= wl) {
+          wetCount++;
+          if (hNE < wetH) {
+            wetH = hNE;
+            wetS = xE;
+            wetU = yN;
+          }
+        }
+        if (hNW <= wl) {
+          wetCount++;
+          if (hNW < wetH) {
+            wetH = hNW;
+            wetS = xW;
+            wetU = yN;
+          }
+        }
+        if (hSE <= wl) {
+          wetCount++;
+          if (hSE < wetH) {
+            wetH = hSE;
+            wetS = xE;
+            wetU = yS;
+          }
+        }
+        if (hSW <= wl) {
+          wetCount++;
+          if (hSW < wetH) {
+            wetH = hSW;
+            wetS = xW;
+            wetU = yS;
+          }
+        }
+        const headlandRelief = Math.min(220, Math.max(0, h0 - wl));
         const shoreMetric =
           wetCount * 18 + headlandRelief * 0.65 + Math.max(0, h0 - minNeigh) * 0.25;
         insertDiverse(
@@ -452,14 +500,15 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
 
     const ps = probe.absS;
     const pu = probe.pos.u;
-    const hE = baseHeightAtAbs(ctx, ps + refineSpan, pu, refineOctaves);
-    const hW = baseHeightAtAbs(ctx, ps - refineSpan, pu, refineOctaves);
-    const hN = baseHeightAtAbs(ctx, ps, pu + refineSpan, refineOctaves);
-    const hS = baseHeightAtAbs(ctx, ps, pu - refineSpan, refineOctaves);
-    const hNE = baseHeightAtAbs(ctx, ps + refineSpan, pu + refineSpan, refineOctaves);
-    const hNW = baseHeightAtAbs(ctx, ps - refineSpan, pu + refineSpan, refineOctaves);
-    const hSE = baseHeightAtAbs(ctx, ps + refineSpan, pu - refineSpan, refineOctaves);
-    const hSW = baseHeightAtAbs(ctx, ps - refineSpan, pu - refineSpan, refineOctaves);
+    evalStencilHeightsInto(ctx, ps, pu, refineSpan, refineOctaves, sectorStencilScratch);
+    const hE = sectorStencilScratch[0] as number;
+    const hW = sectorStencilScratch[1] as number;
+    const hN = sectorStencilScratch[2] as number;
+    const hS = sectorStencilScratch[3] as number;
+    const hNE = sectorStencilScratch[4] as number;
+    const hNW = sectorStencilScratch[5] as number;
+    const hSE = sectorStencilScratch[6] as number;
+    const hSW = sectorStencilScratch[7] as number;
 
     const analysis = analyseStencil(
       ctx,
