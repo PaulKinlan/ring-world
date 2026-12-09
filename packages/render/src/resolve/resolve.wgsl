@@ -206,25 +206,14 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let wr = w3.x * w12.y;
   let wu = w12.x * w0.y;
   let wd = w12.x * w3.y;
-  var sum = centre.rgb * wc;
-  var wsum = wc;
-  // Symmetric 4.5% outer-lobe cutoff skips weak cubic taps while preserving subpixel 0.6x sharpness.
-  if (abs(wl) >= 0.045) {
-    sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc0.x, tc12.y), 0.0).rgb * wl;
-    wsum += wl;
-  }
-  if (abs(wr) >= 0.045) {
-    sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc3.x, tc12.y), 0.0).rgb * wr;
-    wsum += wr;
-  }
-  if (abs(wu) >= 0.045) {
-    sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc0.y), 0.0).rgb * wu;
-    wsum += wu;
-  }
-  if (abs(wd) >= 0.045) {
-    sum += textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb * wd;
-    wsum += wd;
-  }
+  // Issue all four outer-lobe bilinear fetches unconditionally so Metal 3 pipelines the
+  // entire burst without branch-mask serialization stalls, matching reproject.ts cubicWeights.
+  let cL = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc0.x, tc12.y), 0.0).rgb;
+  let cR = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc3.x, tc12.y), 0.0).rgb;
+  let cU = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc0.y), 0.0).rgb;
+  let cD = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb;
+  let sum = centre.rgb * wc + cL * wl + cR * wr + cU * wu + cD * wd;
+  let wsum = wc + wl + wr + wu + wd;
   return vec4<f32>(sum / max(wsum, 1e-5), centre.a);
 }
 

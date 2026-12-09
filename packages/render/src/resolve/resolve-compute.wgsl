@@ -1,11 +1,11 @@
 // Zero-barrier compute fast path for temporal resolve (order 800), appended after
-// resolve.wgsl by pass.ts. Uses 8x4 (single SIMD32) workgroups with zero workgroup
-// shared memory, zero workgroupBarrier() stalls, and a checkerboard 7-tap ('+' cross +
-// 2 alternating diagonal corners) L1 neighborhood to stay under Metal 3 register/texture pressure.
+// resolve.wgsl by pass.ts. Uses 16x4 (2 SIMD32) workgroups with zero workgroup shared
+// memory, zero workgroupBarrier() stalls, and a checkerboard 7-tap ('+' cross + 2
+// alternating diagonal corners) L1 neighborhood to stay under Metal 3 register/texture pressure.
 
 @group(0) @binding(7) var historyOut: texture_storage_2d<rgba16float, write>;
 
-@compute @workgroup_size(8, 4, 1)
+@compute @workgroup_size(16, 4, 1)
 fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let storageDim = vec2<i32>(textureDimensions(historyOut));
   let outDim = min(
@@ -77,16 +77,18 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let centre = toWorkFast(rawC, expNow, expInvKnee);
-  let cL = toWorkFast(rawL, expNow, expInvKnee);
-  let cR = toWorkFast(rawR, expNow, expInvKnee);
-  let cU = toWorkFast(rawU, expNow, expInvKnee);
-  let cD = toWorkFast(rawD, expNow, expInvKnee);
-  let d0 = toWorkFast(rawD0, expNow, expInvKnee);
-  let d1 = toWorkFast(rawD1, expNow, expInvKnee);
-  let m1 = (centre + cL + cR + cU + cD + d0 + d1) * (9.0 / 7.0);
-  let m2 = (centre * centre + cL * cL + cR * cR + cU * cU + cD * cD + d0 * d0 + d1 * d1) * (9.0 / 7.0);
-  let lo = min(min(centre, min(d0, d1)), min(min(cL, cR), min(cU, cD)));
-  let hi = max(max(centre, max(d0, d1)), max(max(cL, cR), max(cU, cD)));
+  var sum1 = centre;
+  var sum2 = centre * centre;
+  var lo = centre;
+  var hi = centre;
+  { let c = toWorkFast(rawL, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawR, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawU, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawD, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawD0, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawD1, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  let m1 = sum1 * (9.0 / 7.0);
+  let m2 = sum2 * (9.0 / 7.0);
   var inFront = true;
   if (!hasMotion) {
     let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;
@@ -118,7 +120,7 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   textureStore(historyOut, outCoord, resolved);
 }
 
-@compute @workgroup_size(8, 4, 1)
+@compute @workgroup_size(16, 4, 1)
 fn csUpscale(@builtin(global_invocation_id) gid: vec3<u32>) {
   let storageDim = vec2<i32>(textureDimensions(historyOut));
   let outDim = min(

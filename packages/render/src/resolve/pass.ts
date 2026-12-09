@@ -51,7 +51,7 @@ const RESOLVE_COMPUTE_MOTION_WGSL = `${RESOLVE_WGSL}\n${resolveComputeBodyWgsl.r
 
 /** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
 const PARAM_FLOATS = 12;
-const WG_SIZE_X = 8;
+const WG_SIZE_X = 16;
 const WG_SIZE_Y = 4;
 const TEX_STORAGE_BINDING = 0x08;
 
