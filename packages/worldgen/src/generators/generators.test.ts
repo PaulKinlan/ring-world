@@ -1,4 +1,4 @@
-import { TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
+import { BUDGETS, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -109,7 +109,7 @@ describe('pluggable WorldGenerator registry & oneill-habitat-v1 (#2219)', () => 
       expect(hit.pos.h).toBeCloseTo(gh, 1);
     }
 
-    // Rule-9 performance check: real pure-TS L0 tile budget 15 ms -> 10x CI cap 150 ms.
+    // Rule-9 performance check: real L0 tile budget BUDGETS.tileGenMs (4 ms) -> 10x CI cap 40 ms (#2587).
     const spec = ringSpecFromName('island-three-perf', cylinderPresets.islandThree).spec;
     const ctx = ringContext(spec);
     const m = await measureBudget(
@@ -119,8 +119,8 @@ describe('pluggable WorldGenerator registry & oneill-habitat-v1 (#2219)', () => 
       { rounds: 3, warmups: 1 },
     );
     console.log(
-      `oneill-habitat-v1 L0 tile: ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget 15 ms)`,
+      `oneill-habitat-v1 L0 tile: ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget ${BUDGETS.tileGenMs} ms)`,
     );
-    expect(m.normalisedMs).toBeLessThan(150);
+    expect(m.normalisedMs).toBeLessThan(BUDGETS.tileGenMs * 10);
   });
 });
