@@ -42,6 +42,19 @@ describe('deltaAlong', () => {
     }
     expect(deltaAlong(TILES - 1, 63, 0, 1, GREAT)).toBeCloseTo(2, 9);
   });
+
+  it('handles extreme tile/offset spans and tiny circumference without NaN (#2043)', () => {
+    const dExtremeTs = deltaAlong(-1e308, 0, 1e308, 0, GREAT);
+    expect(Number.isFinite(dExtremeTs)).toBe(true);
+    expect(Math.abs(dExtremeTs)).toBeLessThanOrEqual(GREAT / 2);
+
+    const dExtremeS = deltaAlong(0, -1e308, 0, 1e308, GREAT);
+    expect(Number.isFinite(dExtremeS)).toBe(true);
+    expect(Math.abs(dExtremeS)).toBeLessThanOrEqual(GREAT / 2);
+
+    // Subnormal circumference where circumferenceM / TILE_BASE_M underflows to 0.
+    expect(deltaAlong(0, 0, 1, 0, 1e-320)).toBe(0);
+  });
 });
 
 describe('interpolateView', () => {
@@ -151,6 +164,21 @@ describe('interpolateView', () => {
     expect(out.u).toBe(1e308);
     expect(out.h).toBe(1e308);
   });
+
+  it('avoids 1-ULP drift on stationary u/h and guards overflowing yaw (#2043)', () => {
+    const stationary = snap({ prevU: 0.3, u: 0.3, prevH: 0.7, h: 0.7, yaw: 1e308 });
+    const out = emptyViewState();
+    for (const alpha of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      interpolateView(stationary, input, false, alpha, GREAT, out);
+      expect(out.u).toBe(0.3);
+      expect(out.h).toBe(0.7);
+    }
+    const hugeLook = { ...emptyInputState(), lookAccumX: 1e308, lookAccumY: 0 };
+    const overflowYaw = snap({ yaw: 1e308, lookConsumedX: -1e308 });
+    interpolateView(overflowYaw, hugeLook, true, 0.5, GREAT, out);
+    expect(Number.isFinite(out.yaw)).toBe(true);
+    expect(out.yaw).toBeGreaterThanOrEqual(0);
+  });
 });
 
 describe('tickAlpha', () => {
@@ -203,6 +231,14 @@ describe('updateOrigin', () => {
     expect(updateOrigin(o, finiteCam, GREAT, to)).toBe(true);
     expect([o.ts0, o.s, o.u, o.h]).toEqual([10, 4, 25, 12]);
     expect([...to]).toEqual([0, 0, 0]);
+
+    // Corrupted ts0/s/epoch also forces rebase rather than returning ds=0 (#2043).
+    o.ts0 = Number.NaN;
+    o.s = Number.POSITIVE_INFINITY;
+    o.epoch = Number.NaN;
+    expect(updateOrigin(o, finiteCam, GREAT, to)).toBe(true);
+    expect([o.ts0, o.s, o.u, o.h, o.epoch]).toEqual([10, 4, 25, 12, 1]);
+    expect([...to]).toEqual([0, 0, 0]);
   });
 });
 
@@ -214,5 +250,17 @@ describe('ringFraction', () => {
     expect(f).toBeLessThan(1);
     // 1 mm short of the seam: within a float64 step (1.1e-16) of the true fraction.
     expect(Math.abs(1 - f - 0.001 / GREAT)).toBeLessThan(2.3e-16);
+  });
+
+  it('stays finite in [0, 1) for extreme tile indices and tiny negative offsets (#2043)', () => {
+    const fExtreme = ringFraction(1e308, 12.5, GREAT);
+    expect(Number.isFinite(fExtreme)).toBe(true);
+    expect(fExtreme).toBeGreaterThanOrEqual(0);
+    expect(fExtreme).toBeLessThan(1);
+
+    // IEEE 754: (-1e-20) - Math.floor(-1e-20) === 1.0 unless clamped into [0, 1).
+    const fNegTiny = ringFraction(0, -1e-20, 1);
+    expect(fNegTiny).toBeGreaterThanOrEqual(0);
+    expect(fNegTiny).toBeLessThan(1);
   });
 });

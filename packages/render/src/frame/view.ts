@@ -51,13 +51,42 @@ export function deltaAlong(
     return 0;
   }
   const tiles = circumferenceM / TILE_BASE_M;
-  let dt = (bts0 - ats0) % tiles;
-  if (dt > tiles / 2) dt -= tiles;
-  else if (dt < -tiles / 2) dt += tiles;
-  let d = (dt * TILE_BASE_M + (bs - as)) % circumferenceM;
-  if (d > circumferenceM / 2) d -= circumferenceM;
-  else if (d <= -circumferenceM / 2) d += circumferenceM;
-  return d;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const halfTiles = tiles / 2;
+  const rawDt = bts0 - ats0;
+  let dt = Number.isFinite(rawDt) ? rawDt % tiles : ((bts0 % tiles) - (ats0 % tiles)) % tiles;
+  if (!Number.isFinite(dt)) {
+    let a = ats0 % tiles;
+    if (a > halfTiles) a -= tiles;
+    else if (a < -halfTiles) a += tiles;
+    let b = bts0 % tiles;
+    if (b > halfTiles) b -= tiles;
+    else if (b < -halfTiles) b += tiles;
+    dt = b - a;
+  }
+  if (dt > halfTiles) dt -= tiles;
+  else if (dt < -halfTiles) dt += tiles;
+  const halfCirc = circumferenceM / 2;
+  const rawD = dt * TILE_BASE_M + (bs - as);
+  let d: number;
+  if (Number.isFinite(rawD)) {
+    d = rawD % circumferenceM;
+  } else {
+    let b = bs % circumferenceM;
+    if (b > halfCirc) b -= circumferenceM;
+    else if (b <= -halfCirc) b += circumferenceM;
+    let a = as % circumferenceM;
+    if (a > halfCirc) a -= circumferenceM;
+    else if (a <= -halfCirc) a += circumferenceM;
+    const ds = b - a;
+    const tileTerm = dt * TILE_BASE_M;
+    d = Number.isFinite(tileTerm) ? (tileTerm % circumferenceM) + ds : ds;
+    if (!Number.isFinite(d)) return 0;
+    d %= circumferenceM;
+  }
+  if (d > halfCirc) d -= circumferenceM;
+  else if (d <= -halfCirc) d += circumferenceM;
+  return Number.isFinite(d) ? d : 0;
 }
 
 /** Interpolation factor between the previous and current tick, 0..1. */
@@ -94,13 +123,19 @@ export function interpolateView(
   let ts0 = prevTs0;
   let s = prevS;
   if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
+    const tiles = circumferenceM / TILE_BASE_M;
     const d = deltaAlong(prevTs0, prevS, curTs0, curS, circumferenceM);
     // Position: start from the previous tick and move alpha of the way along the ring.
-    s = prevS + d * a;
+    s = a === 0 ? prevS : prevS + d * a;
+    if (!Number.isFinite(s)) s = curS;
     const carry = Math.floor(s / TILE_BASE_M);
-    if (carry !== 0) {
-      ts0 = floorMod(ts0 + carry, circumferenceM / TILE_BASE_M);
+    if (carry !== 0 && Number.isFinite(carry) && Number.isFinite(tiles) && tiles > 0) {
+      const nextTs0 = ts0 + carry;
+      ts0 = Number.isFinite(nextTs0)
+        ? floorMod(nextTs0, tiles)
+        : floorMod(floorMod(ts0, tiles) + floorMod(carry, tiles), tiles);
       s -= carry * TILE_BASE_M;
+      if (!Number.isFinite(s)) s = 0;
     }
   }
   const curU = Number.isFinite(snap.u) ? snap.u : 0;
@@ -111,8 +146,8 @@ export function interpolateView(
   out.timeS = snap.timeS;
   out.ts0 = ts0;
   out.s = s;
-  out.u = a === 0 ? prevU : a === 1 ? curU : prevU * (1 - a) + curU * a;
-  out.h = a === 0 ? prevH : a === 1 ? curH : prevH * (1 - a) + curH * a;
+  out.u = prevU === curU ? curU : a === 0 ? prevU : a === 1 ? curU : prevU * (1 - a) + curU * a;
+  out.h = prevH === curH ? curH : a === 0 ? prevH : a === 1 ? curH : prevH * (1 - a) + curH * a;
   out.prevTs0 = snap.prevTs0;
   out.prevS = snap.prevS;
   out.prevU = snap.prevU;
@@ -132,7 +167,7 @@ export function interpolateView(
     if (Number.isFinite(dx)) yaw += dx * LOOK_RAD_PER_PX;
     if (Number.isFinite(dy)) pitch -= dy * LOOK_RAD_PER_PX;
   }
-  out.yaw = floorMod(yaw, 2 * Math.PI);
+  out.yaw = Number.isFinite(yaw) ? floorMod(yaw, 2 * Math.PI) : 0;
   out.pitch = Math.min(LOOK_PITCH_LIMIT_RAD, Math.max(-LOOK_PITCH_LIMIT_RAD, pitch));
   return out;
 }
@@ -161,16 +196,28 @@ export function updateOrigin(
     toCamera[2] = 0;
     return false;
   }
-  let ds = deltaAlong(origin.ts0, origin.s, cam.ts0, cam.s, circumferenceM);
+  const originCorrupt =
+    !Number.isFinite(origin.ts0) ||
+    !Number.isFinite(origin.s) ||
+    !Number.isFinite(origin.u) ||
+    !Number.isFinite(origin.h);
+  let ds = originCorrupt
+    ? Number.NaN
+    : deltaAlong(origin.ts0, origin.s, cam.ts0, cam.s, circumferenceM);
   let du = cam.u - origin.u;
   let dh = cam.h - origin.h;
   let moved = false;
-  if (!(Math.abs(ds) <= REBASE_M) || !(Math.abs(du) <= REBASE_M) || !(Math.abs(dh) <= REBASE_M)) {
+  if (
+    originCorrupt ||
+    !(Math.abs(ds) <= REBASE_M) ||
+    !(Math.abs(du) <= REBASE_M) ||
+    !(Math.abs(dh) <= REBASE_M)
+  ) {
     origin.ts0 = cam.ts0;
     origin.s = cam.s;
     origin.u = cam.u;
     origin.h = cam.h;
-    origin.epoch++;
+    origin.epoch = Number.isFinite(origin.epoch) ? origin.epoch + 1 : 1;
     ds = 0;
     du = 0;
     dh = 0;
@@ -192,6 +239,21 @@ export function ringFraction(ts0: number, s: number, circumferenceM: number): nu
   ) {
     return 0;
   }
-  const f = (ts0 * TILE_BASE_M) / circumferenceM + s / circumferenceM;
-  return f - Math.floor(f);
+  const tiles = circumferenceM / TILE_BASE_M;
+  const tileTerm = ts0 * TILE_BASE_M;
+  const tsFrac = Number.isFinite(tileTerm)
+    ? tileTerm / circumferenceM
+    : Number.isFinite(tiles) && tiles > 0
+      ? (ts0 % tiles) / tiles
+      : 0;
+  const sFrac = s / circumferenceM;
+  let f = tsFrac + sFrac;
+  if (!Number.isFinite(f)) {
+    f =
+      (Number.isFinite(tsFrac) ? tsFrac - Math.floor(tsFrac) : 0) +
+      (Number.isFinite(sFrac) ? sFrac - Math.floor(sFrac) : 0);
+  }
+  if (!Number.isFinite(f)) return 0;
+  const frac = f - Math.floor(f);
+  return frac >= 1 || frac < 0 || !Number.isFinite(frac) ? 0 : frac;
 }

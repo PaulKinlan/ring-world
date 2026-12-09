@@ -68,4 +68,39 @@ describe('one-shot frame capture helpers (#251)', () => {
     expect(() => unpackReadbackRows(new Uint8Array(260), 2, 2, 256, false)).toThrow(RangeError);
     expect(() => unpackReadbackRows(new Uint8Array(260), 2, 2, 256, true)).toThrow(RangeError);
   });
+
+  it('guards fractional/extreme capture limits and unsafe readback sizes (#2043)', () => {
+    // Fractional maxDim must never round above maxDim.
+    expect(computeCaptureDimensions(1000, 1000, 2, 100.6, 4096)).toEqual({
+      width: 100,
+      height: 100,
+    });
+    // Huge finite base dimensions must not underflow limit / longest to 0 -> 1x1.
+    expect(computeCaptureDimensions(1e308, 1e308, 2, 4096, 4096)).toEqual({
+      width: 4096,
+      height: 4096,
+    });
+    expect(computeCaptureDimensions(1e308, 5e307, 1, 4096, 4096)).toEqual({
+      width: 4096,
+      height: 2048,
+    });
+
+    // Overflowing row strides and non-Uint8Array buffers throw RangeError.
+    expect(() => alignedBytesPerRow(Number.MAX_SAFE_INTEGER)).toThrow(RangeError);
+    expect(() => unpackReadbackRows(null as unknown as Uint8Array, 2, 2, 256, false)).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      unpackReadbackRows(
+        new Uint8Array(512),
+        Number.MAX_SAFE_INTEGER,
+        1,
+        Number.MAX_SAFE_INTEGER,
+        false,
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      unpackReadbackRows(new Uint8Array(512), 1_000_000_000, 1_000_000_000, 4_000_000_000, false),
+    ).toThrow(RangeError);
+  });
 });
