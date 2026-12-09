@@ -11,6 +11,9 @@ export class IndexedHeap<T extends HeapItem> {
 
   /** `less(a, b)` is true when `a` must come out before `b`. */
   constructor(less: (a: T, b: T) => boolean) {
+    if (typeof less !== 'function') {
+      throw new RangeError('IndexedHeap: comparator must be a function');
+    }
     this.#less = less;
   }
 
@@ -23,6 +26,9 @@ export class IndexedHeap<T extends HeapItem> {
   }
 
   push(item: T): void {
+    if (!item || typeof item !== 'object') {
+      throw new RangeError('IndexedHeap.push: item must be an object');
+    }
     if (this.has(item)) {
       this.update(item);
       return;
@@ -46,7 +52,9 @@ export class IndexedHeap<T extends HeapItem> {
   }
 
   has(item: T): boolean {
-    return this.#items[item.heapIndex] === item;
+    if (!item || typeof item !== 'object') return false;
+    const i = item.heapIndex;
+    return Number.isInteger(i) && i >= 0 && i < this.#items.length && this.#items[i] === item;
   }
 
   remove(item: T): boolean {
@@ -66,35 +74,41 @@ export class IndexedHeap<T extends HeapItem> {
   #up(i: number): void {
     const items = this.#items;
     const item = items[i] as T;
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      const parent = items[p] as T;
-      if (!this.#less(item, parent)) break;
-      items[i] = parent;
-      parent.heapIndex = i;
-      i = p;
+    try {
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        const parent = items[p] as T;
+        if (!this.#less(item, parent)) break;
+        items[i] = parent;
+        parent.heapIndex = i;
+        i = p;
+      }
+    } finally {
+      items[i] = item;
+      item.heapIndex = i;
     }
-    items[i] = item;
-    item.heapIndex = i;
   }
 
   #down(i: number): void {
     const items = this.#items;
     const n = items.length;
     const item = items[i] as T;
-    for (;;) {
-      const l = 2 * i + 1;
-      if (l >= n) break;
-      const r = l + 1;
-      let c = l;
-      if (r < n && this.#less(items[r] as T, items[l] as T)) c = r;
-      const child = items[c] as T;
-      if (!this.#less(child, item)) break;
-      items[i] = child;
-      child.heapIndex = i;
-      i = c;
+    try {
+      for (;;) {
+        const l = 2 * i + 1;
+        if (l >= n) break;
+        const r = l + 1;
+        let c = l;
+        if (r < n && this.#less(items[r] as T, items[l] as T)) c = r;
+        const child = items[c] as T;
+        if (!this.#less(child, item)) break;
+        items[i] = child;
+        child.heapIndex = i;
+        i = c;
+      }
+    } finally {
+      items[i] = item;
+      item.heapIndex = i;
     }
-    items[i] = item;
-    item.heapIndex = i;
   }
 }

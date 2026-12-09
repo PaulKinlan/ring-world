@@ -11,9 +11,33 @@ export interface PortLike {
 
 /** Listens for messages and returns a function that stops listening. */
 export function listen(port: PortLike, fn: (ev: MessageEvent) => void): () => void {
+  if (!port || typeof port.addEventListener !== 'function') {
+    throw new RangeError('listen: invalid port');
+  }
+  if (typeof fn !== 'function') {
+    throw new RangeError('listen: listener must be a function');
+  }
   port.addEventListener('message', fn);
-  port.start?.();
-  return () => port.removeEventListener?.('message', fn);
+  try {
+    port.start?.();
+  } catch (err) {
+    try {
+      port.removeEventListener?.('message', fn);
+    } catch {
+      // Ignore rollback errors and rethrow the original start() failure.
+    }
+    throw err;
+  }
+  let closed = false;
+  return () => {
+    if (closed) return;
+    closed = true;
+    try {
+      port.removeEventListener?.('message', fn);
+    } catch {
+      // Best-effort teardown on already-closed ports.
+    }
+  };
 }
 
 /** Thrown into a request() promise when its timeout passes. */
@@ -32,5 +56,16 @@ export class RemoteError extends Error {
 }
 
 export function errorText(e: unknown): string {
-  return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+  if (e instanceof Error) {
+    try {
+      return `${e.name}: ${e.message}`;
+    } catch {
+      return 'Error';
+    }
+  }
+  try {
+    return String(e);
+  } catch {
+    return '[unprintable error]';
+  }
 }
