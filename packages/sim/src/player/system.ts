@@ -7,7 +7,7 @@ import { groundFor } from '@arcward/worldgen';
 import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
 import { copyPos, DEFAULT_FOV_RAD, setMode, teleport } from '../core/world.ts';
-import { isCraftControllingView } from '../craft/control.ts';
+import { isCraftControllingView, isGliderControllingView } from '../craft/control.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
 import { dryWaterState, getWaterState, sharedRingContext } from '../water/state.ts';
 import {
@@ -325,15 +325,20 @@ export const system: System = {
 
     const rt = getOrCreateRuntime(world, ring);
 
-    // Pause walking while in fly mode, while craft owns the view, or while a scripted path plays.
-    if (world.path || view.mode !== 'walk' || isCraftControllingView(world)) {
+    // Pause walking while in fly mode, while craft or glider owns the view, or while a scripted path plays.
+    if (
+      world.path ||
+      view.mode !== 'walk' ||
+      isCraftControllingView(world) ||
+      isGliderControllingView(world)
+    ) {
       if (rt.lastMode === 'walk') {
         rt.capsule.velS = 0;
         rt.capsule.velU = 0;
         rt.capsule.velH = 0;
         rt.capsule.grounded = false;
         resetTraversalFeelMotion(rt.feel);
-        if (isTraversalFeelEnabled(world) && (world.path || isCraftControllingView(world))) {
+        if (isTraversalFeelEnabled(world) && world.path) {
           view.fovRad = DEFAULT_FOV_RAD;
         }
       }
