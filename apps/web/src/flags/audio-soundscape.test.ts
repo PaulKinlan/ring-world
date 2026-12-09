@@ -632,4 +632,115 @@ describe('audio-soundscape flag math and lifecycle', () => {
     dispose?.();
     expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
   });
+
+  it('wires Builders Hall hallResonance into computeSoundscapeSnapshotParams, soundscape worklet params, and builders-hall captions (#1750)', async () => {
+    const spec = fakeSpec({ oceanFraction: 0 });
+    const snapActive = computeSoundscapeSnapshotParams(
+      {
+        spec,
+        pos: { ts0: 0, s: 10, u: 0, h: 10 },
+        yawRad: 0,
+        speedMps: 0,
+        airThicknessM: 30_000,
+        light: { sunVisible: 1, skyLight: 1 },
+        hallResonance: 0.85,
+      },
+      mathFns,
+    );
+    expect(snapActive.hallResonance).toBeCloseTo(0.85, 5);
+
+    // Vacuum / above-atmosphere heights clamp hallResonance strictly to 0.
+    const vacuumSpec = { ...spec, atmosphere: { ...spec.atmosphere, density: 0 } };
+    expect(
+      computeSoundscapeSnapshotParams(
+        {
+          spec: vacuumSpec,
+          pos: { ts0: 0, s: 10, u: 0, h: 10 },
+          yawRad: 0,
+          speedMps: 0,
+          airThicknessM: 30_000,
+          light: { sunVisible: 1, skyLight: 1 },
+          hallResonance: 0.9,
+        },
+        mathFns,
+      ).hallResonance,
+    ).toBe(0);
+    expect(
+      computeSoundscapeSnapshotParams(
+        {
+          spec,
+          pos: { ts0: 0, s: 10, u: 0, h: 35_000 },
+          yawRad: 0,
+          speedMps: 0,
+          airThicknessM: 30_000,
+          light: { sunVisible: 1, skyLight: 1 },
+          hallResonance: 0.9,
+        },
+        mathFns,
+      ).hallResonance,
+    ).toBe(0);
+
+    // End-to-end flag poll emits hallResonance cleanly onto soundscape worklet params near an undercroft vault.
+    vi.useFakeTimers();
+    const worldgen = await import('@arcward/worldgen');
+    const rctx = worldgen.ringContext(spec);
+    const layout = worldgen.getTransitLayout(rctx);
+    const searchRadiusM = Math.hypot(layout.cellSpanS * 1.5, rctx.halfWidthM + 1000);
+    const stations = worldgen.stationsNear(rctx, { ts0: 0, s: 0, u: 0, h: 10 }, searchRadiusM);
+    const targetStation = stations.find((st) => st.kind === 'buried-undercroft') ?? stations[0];
+    if (!targetStation) throw new Error('expected at least one transit hall station on test ring');
+    const targetPos =
+      targetStation.kind === 'buried-undercroft'
+        ? targetStation.vaultPos
+        : targetStation.surfacePos;
+
+    const { win, docEvents, nodes } = fakeEnv();
+    const app = fakeApp(spec, () => ({
+      tick: 1,
+      pos: targetPos,
+      look: [0, 0],
+    }));
+
+    const dispose = flag.apply?.(app);
+    await vi.advanceTimersByTimeAsync(100);
+    win.dispatch('pointerdown');
+    await vi.advanceTimersByTimeAsync(150);
+
+    const audioMod = await import('@arcward/audio');
+    const soundscapeNode = nodes.find((n) => n.name === 'arcward-soundscape');
+    expect(soundscapeNode).toBeDefined();
+    const procOpts = (
+      soundscapeNode?.options as
+        | { processorOptions?: { paramsBuffer?: SharedArrayBuffer | null } }
+        | undefined
+    )?.processorOptions;
+    let observedHall = 0;
+    if (procOpts?.paramsBuffer) {
+      const parsed = audioMod.emptySoundscapeParams();
+      audioMod.readSoundscapeParams(audioMod.soundscapeViews(procOpts.paramsBuffer), parsed);
+      observedHall = parsed.hallResonance;
+    } else {
+      const sentHallValues =
+        soundscapeNode?.port.postMessage.mock.calls
+          .map(
+            (c) =>
+              (c[0] as { type?: string; params?: { hallResonance?: number } })?.params
+                ?.hallResonance,
+          )
+          .filter((v): v is number => typeof v === 'number') ?? [];
+      observedHall = Math.max(0, ...sentHallValues);
+    }
+    expect(observedHall).toBeGreaterThan(0.5);
+
+    const hallCaption = docEvents.find(
+      (e) => (e.detail as { kind?: string } | undefined)?.kind === 'builders-hall',
+    );
+    expect(hallCaption?.detail).toMatchObject({
+      kind: 'builders-hall',
+      label: "Builders' hall resonance",
+      direction: 'center',
+    });
+
+    dispose?.();
+  });
 });
