@@ -2,6 +2,8 @@
 export interface Env {
   ASSETS: Fetcher;
   OBS_DB: D1Database;
+  /** Optional dedicated D1 database for `/_/w/` shared-world ops; falls back to `OBS_DB`. */
+  WORLD_DB?: D1Database;
   OBS_AE?: AnalyticsEngineDataset;
   /** `enforce` sends COOP/COEP; `report-only` sends their -Report-Only forms. */
   ISOLATION_MODE: 'enforce' | 'report-only';
