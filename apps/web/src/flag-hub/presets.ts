@@ -10,6 +10,7 @@ import {
   type FlagHubPreset,
   normalizeFlagHubDetail,
 } from '@arcward/ui';
+import { allFlags, type FeatureFlag } from '../skeleton/flags.ts';
 
 export type FlagHubControlItem = NonNullable<FlagHubDetail['controls']>[number];
 
@@ -98,7 +99,32 @@ const EXTRA_WEB_CONTROLS: readonly FlagHubControlItem[] = [
   },
 ];
 
-function buildWebEntries(): readonly FlagHubEntry[] {
+function formatFlagLabel(id: string): string {
+  return id
+    .split('-')
+    .filter((part) => part.length > 0)
+    .map((part) => `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`)
+    .join(' ');
+}
+
+function safeAllFlags(): readonly Pick<FeatureFlag, 'name' | 'turnsOn'>[] {
+  try {
+    const found = allFlags();
+    return Array.isArray(found) ? found : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Builds the web Flag Hub catalog by preserving all curated entries first and
+ * auto-synthesizing fallback entries for any additional flags registered under
+ * `apps/web/src/flags/*.ts` (upholding `docs/design/09-parallel-development.md`
+ * so parallel feature-flag PRs never collide on a central registry).
+ */
+export function buildWebEntries(
+  registeredFlags: readonly Pick<FeatureFlag, 'name' | 'turnsOn'>[] = safeAllFlags(),
+): readonly FlagHubEntry[] {
   const out: FlagHubEntry[] = FLAG_HUB_CATALOG.map((entry) => {
     const nextDesc = ENTRY_DESCRIPTION_OVERRIDES[entry.id];
     return nextDesc ? { ...entry, description: nextDesc } : entry;
@@ -111,6 +137,25 @@ function buildWebEntries(): readonly FlagHubEntry[] {
       description: 'Interactive Milestone Flag Explorer & curated preset switcher (Shift+F).',
     });
   }
+  const seen = new Set(out.map((e) => e.id));
+  const extras: FlagHubEntry[] = [];
+  if (Array.isArray(registeredFlags)) {
+    for (const flag of registeredFlags) {
+      if (!flag || typeof flag !== 'object' || typeof flag.name !== 'string') continue;
+      const id = flag.name.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const turnsOn = typeof flag.turnsOn === 'string' ? flag.turnsOn.trim() : '';
+      extras.push({
+        id,
+        label: formatFlagLabel(id) || id,
+        milestone: 'other',
+        description: turnsOn.length > 0 ? turnsOn : `Experimental feature flag (${id}).`,
+      });
+    }
+  }
+  extras.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const extra of extras) out.push(extra);
   return out;
 }
 

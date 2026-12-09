@@ -14,7 +14,12 @@ import flagHubFlag, { FLAG_HUB_FLAG } from '../flags/flag-hub.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachFlagHub } from './boot.ts';
-import { WEB_FLAG_HUB_CONTROLS, WEB_FLAG_HUB_ENTRIES, WEB_FLAG_HUB_PRESETS } from './presets.ts';
+import {
+  buildWebEntries,
+  WEB_FLAG_HUB_CONTROLS,
+  WEB_FLAG_HUB_ENTRIES,
+  WEB_FLAG_HUB_PRESETS,
+} from './presets.ts';
 import { FLAG_HUB_EVENT, type FlagHubDetail } from './types.ts';
 
 function makeStubDocAndWin(search = '?flags=flag-hub,fauna') {
@@ -222,5 +227,54 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       expect(controlFlags.has(m26Flag), `missing control guide for ${m26Flag}`).toBe(true);
       expect(tonight?.flags, `missing ${m26Flag} in tonight-showcase`).toContain(m26Flag);
     }
+  });
+
+  it('auto-synthesizes Flag Hub entries for newly discovered flags without requiring central registry edits', () => {
+    const entries = buildWebEntries([
+      { name: 'thermal-plumes', turnsOn: 'WebGPU spiral thermal updraft columns & HUD' },
+      { name: 'rim-aurora', turnsOn: 'WebGPU magnetosphere rimwall aurora curtains & HUD' },
+      { name: 'arch-sunbeams', turnsOn: '  ' },
+      { name: 'sky-patrol', turnsOn: 'Soaring thermal fauna sky patrol' },
+      // Curated flag and duplicate/malformed entries must never overwrite or throw.
+      { name: 'digging', turnsOn: 'Should not override curated digging entry' },
+      { name: 'sky-patrol', turnsOn: 'Duplicate should be ignored' },
+      { name: '   ', turnsOn: 'Blank name ignored' },
+      null as unknown as { name: string; turnsOn: string },
+    ]);
+
+    const byId = new Map(entries.map((e) => [e.id, e]));
+    expect(byId.get('thermal-plumes')).toEqual({
+      id: 'thermal-plumes',
+      label: 'Thermal Plumes',
+      milestone: 'other',
+      description: 'WebGPU spiral thermal updraft columns & HUD',
+    });
+    expect(byId.get('rim-aurora')).toEqual({
+      id: 'rim-aurora',
+      label: 'Rim Aurora',
+      milestone: 'other',
+      description: 'WebGPU magnetosphere rimwall aurora curtains & HUD',
+    });
+    expect(byId.get('arch-sunbeams')).toEqual({
+      id: 'arch-sunbeams',
+      label: 'Arch Sunbeams',
+      milestone: 'other',
+      description: 'Experimental feature flag (arch-sunbeams).',
+    });
+    expect(byId.get('sky-patrol')).toEqual({
+      id: 'sky-patrol',
+      label: 'Sky Patrol',
+      milestone: 'other',
+      description: 'Soaring thermal fauna sky patrol',
+    });
+
+    // Curated entry override remains untouched.
+    expect(byId.get('digging')?.description).toContain('Q carve/apply');
+
+    // Newly synthesized entries are appended deterministically in sorted id order.
+    const synthesizedIds = entries
+      .filter((e) => ['arch-sunbeams', 'rim-aurora', 'sky-patrol', 'thermal-plumes'].includes(e.id))
+      .map((e) => e.id);
+    expect(synthesizedIds).toEqual(['arch-sunbeams', 'rim-aurora', 'sky-patrol', 'thermal-plumes']);
   });
 });
