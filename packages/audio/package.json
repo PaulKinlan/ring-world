@@ -21,5 +21,8 @@
     "@arcward/transport": "workspace:*",
     "@arcward/obs": "workspace:*",
     "@arcward/testkit": "workspace:*"
+  },
+  "devDependencies": {
+    "@arcward/perfkit": "workspace:*"
   }
 }
