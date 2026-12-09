@@ -5,6 +5,7 @@ import {
   floorMod,
   type GenJob,
   type GenResult,
+  isMessage,
   type RingKey,
   type TileKey,
   tileKeyString,
@@ -195,4 +196,35 @@ export class CraftPrefetchController {
 
     return dispatched;
   }
+}
+
+export interface CraftLookaheadMessageScope {
+  addEventListener(type: 'message', listener: (ev: MessageEvent) => void): void;
+  removeEventListener?(type: 'message', listener: (ev: MessageEvent) => void): void;
+}
+
+export interface CraftLookaheadTelemetryTarget {
+  setCraftLookaheadTelemetry(telemetry: CraftTelemetry | null): void;
+}
+
+/**
+ * Listens on the render-worker `scope` for `setCraftState` / `setRing` protocol messages and
+ * updates `worldgenHooks` velocity-predictive craft focus (`#1101`, `?flags=craft`).
+ */
+export function attachCraftLookaheadRenderBridge(
+  scope: CraftLookaheadMessageScope,
+  target: CraftLookaheadTelemetryTarget,
+): () => void {
+  const onMessage = (ev: MessageEvent): void => {
+    if (!isMessage(ev.data)) return;
+    if (ev.data.type === 'setCraftState') {
+      target.setCraftLookaheadTelemetry(ev.data);
+    } else if (ev.data.type === 'setRing') {
+      target.setCraftLookaheadTelemetry(null);
+    }
+  };
+  scope.addEventListener('message', onMessage);
+  return () => {
+    scope.removeEventListener?.('message', onMessage);
+  };
 }

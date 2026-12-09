@@ -18,6 +18,8 @@
 //   under a per-slice time budget (`INLAND_WATER_SLICE_BUDGET_MS`), and only bands intersecting
 //   the dirty row bounds are re-uploaded at most every `INLAND_WATER_FLUSH_MS`.
 import {
+  CRAFT_FLAG,
+  type CraftTelemetry,
   type GenBroadcast,
   type GenJob,
   type GenResult,
@@ -45,6 +47,12 @@ import {
   splitOverviewRows,
   unpackNetwork,
 } from '@arcward/worldgen';
+import {
+  CraftPrefetchController,
+  type CraftPrefetchRequest,
+  type CraftPrefetchStats,
+  computePredictiveFocusS,
+} from '../craft/lookahead.ts';
 import {
   createOverviewPlantsTinter,
   type OverviewPlantsTinter,
@@ -327,6 +335,14 @@ export interface WorldgenLink extends RenderWorkerHooks {
   readonly overviewPlantsEnabled: boolean;
   /** Toggle `?flags=overview-plants` biosphere tinting on or off and refresh uploaded bands. */
   setOverviewPlantsEnabled(enabled: boolean): void;
+  /** Whether `?flags=craft` velocity-predictive focus & corridor prefetch is active (#1101). */
+  readonly craftLookaheadEnabled: boolean;
+  /** Counters for worker-side craft forward-corridor prefetch (`#1101`). */
+  readonly craftPrefetchStats: CraftPrefetchStats;
+  /** Updates latest craft telemetry from render worker `setCraftState` messages (`#1101`). */
+  setCraftLookaheadTelemetry(telemetry: CraftTelemetry | null): void;
+  /** Synchronizes desired craft forward-corridor tile prefetch requests against the pool (`#1101`). */
+  syncCraftPrefetch(requests: readonly CraftPrefetchRequest[]): number;
 }
 
 export interface WorldgenLinkOptions {
@@ -338,7 +354,18 @@ export interface WorldgenLinkOptions {
   overviewPlants?: boolean;
   /** For tests: inject a custom `OverviewPlantsTinter` factory. */
   createOverviewPlantsTinter?: () => OverviewPlantsTinter;
+  /** Start with `?flags=craft` look-ahead enabled (or enable via `init.flags`). */
+  craftLookahead?: boolean;
+  /** Optional dynamic craft telemetry accessor (`#1101`). */
+  getCraftTelemetry?: () => CraftTelemetry | null;
 }
+
+const ZERO_CRAFT_PREFETCH_STATS: CraftPrefetchStats = {
+  submitted: 0,
+  completed: 0,
+  cancelled: 0,
+  inFlight: 0,
+};
 
 export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const makePool =
@@ -346,10 +373,14 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     ((ports) =>
       new JobPool<GenJob, GenResult>(ports, { maxInFlightPerWorker: MAX_IN_FLIGHT_PER_WORKER }));
   const getFocusS = opts.getFocusS;
+  const getCraftTelemetry = opts.getCraftTelemetry;
   const makeOverviewPlantsTinter = opts.createOverviewPlantsTinter ?? createOverviewPlantsTinter;
   let overviewPlantsEnabled = Boolean(opts.overviewPlants);
   let overviewPlantsTinter: OverviewPlantsTinter | null = null;
   const tintedOverviewBands = new WeakMap<OverviewData, OverviewData>();
+  let craftEnabled = Boolean(opts.craftLookahead);
+  let craftTelemetry: CraftTelemetry | null = null;
+  let craftPrefetch: CraftPrefetchController | null = null;
   let pool: GenPool | null = null;
   let workers = 0;
   let spec: RingSpec | null = null;
@@ -539,10 +570,17 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     }
   };
 
+  const resolveFocusS = (targetSpec: RingSpec): number => {
+    const rawFocusS = getFocusS ? getFocusS() : 0;
+    const baseS = Number.isFinite(rawFocusS) ? rawFocusS : 0;
+    if (!craftEnabled) return baseS;
+    const telemetry = craftTelemetry ?? getCraftTelemetry?.() ?? null;
+    return computePredictiveFocusS(baseS, telemetry, targetSpec.circumferenceM, craftEnabled);
+  };
+
   const syncWaterfallsFocus = (): void => {
     if (!pool || !spec || !key || waterfallsTakers.length === 0) return;
-    const rawFocusS = getFocusS ? getFocusS() : 0;
-    const focusS = Number.isFinite(rawFocusS) ? rawFocusS : 0;
+    const focusS = resolveFocusS(spec);
     const startCol = overviewStartColumn(spec, focusS);
     if (startCol === waterfallsFocusCol) return;
     waterfallsFocusCol = startCol;
@@ -664,7 +702,11 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
 
   const syncTileHooks = (): void => {
     const target = pool;
-    const needed = !bootTerrainEmitted || waterTakers.length > 0 || waterfallsTakers.length > 0;
+    const needed =
+      !bootTerrainEmitted ||
+      waterTakers.length > 0 ||
+      waterfallsTakers.length > 0 ||
+      (craftEnabled && craftPrefetch !== null);
     if (!target || !needed) {
       detachTileHooks();
       return;
@@ -686,7 +728,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       const handle = origSubmit.call(target, job, priority);
       if (
         job.kind === 'genTile' &&
-        (!bootTerrainEmitted || waterTakers.length > 0 || waterfallsTakers.length > 0)
+        (!bootTerrainEmitted ||
+          waterTakers.length > 0 ||
+          waterfallsTakers.length > 0 ||
+          (craftEnabled && craftPrefetch !== null))
       ) {
         const level = job.key.level;
         handle.result.then(
@@ -694,13 +739,22 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
             if (res.kind !== 'tile') return;
             if (!bootTerrainEmitted) {
               bootTerrainEmitted = true;
-              if (waterTakers.length === 0 && waterfallsTakers.length === 0) detachTileHooks();
+              if (
+                waterTakers.length === 0 &&
+                waterfallsTakers.length === 0 &&
+                (!craftEnabled || craftPrefetch === null)
+              ) {
+                detachTileHooks();
+              }
               const nowMs = performance.now();
               obs.event('boot.terrain_ready_ms', {
                 ms: Math.round(nowMs),
                 sinceInitMs: Math.round(nowMs - bootInitMs),
                 level,
               });
+            }
+            if (craftEnabled && res.data) {
+              craftPrefetch?.markResident(res.data.ringKey, res.data.key);
             }
             if (waterfallsTakers.length > 0) syncWaterfallsFocus();
             const tile = res.data;
@@ -932,8 +986,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       inlandComplete = true;
       return;
     }
-    const rawFocusS = getFocusS ? getFocusS() : 0;
-    const focusS = Number.isFinite(rawFocusS) ? rawFocusS : 0;
+    const focusS = resolveFocusS(s);
     inland = cached?.inland ?? createOverviewInlandWaterForSpec(s, width, height);
     inlandComplete = false;
     inlandSpec = s;
@@ -1053,6 +1106,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const setRing = (s: RingSpec): void => {
     spec = s;
     key = ringKey(s);
+    craftTelemetry = null;
+    craftPrefetch?.reset(pool);
     clearWaterTracking();
     stopWaterfalls(true);
     if (!pool) return;
@@ -1085,6 +1140,31 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     get overviewPlantsEnabled() {
       return overviewPlantsEnabled;
     },
+    get craftLookaheadEnabled() {
+      return craftEnabled;
+    },
+    get craftPrefetchStats() {
+      return craftPrefetch ? craftPrefetch.stats : ZERO_CRAFT_PREFETCH_STATS;
+    },
+    setCraftLookaheadTelemetry(telemetry: CraftTelemetry | null) {
+      craftTelemetry = telemetry;
+      if (!craftEnabled || !telemetry || telemetry.tier === 'none') {
+        craftPrefetch?.reset(pool);
+        return;
+      }
+      if (waterfallsTakers.length > 0 && spec && pool) {
+        syncWaterfallsFocus();
+      }
+    },
+    syncCraftPrefetch(requests: readonly CraftPrefetchRequest[]) {
+      if (!craftEnabled || !pool || !key) {
+        craftPrefetch?.reset(pool);
+        return 0;
+      }
+      craftPrefetch ??= new CraftPrefetchController();
+      syncTileHooks();
+      return craftPrefetch.sync(pool, key, requests, true);
+    },
     setOverviewPlantsEnabled(enabled: boolean) {
       const next = Boolean(enabled);
       if (next === overviewPlantsEnabled) return;
@@ -1101,7 +1181,15 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       }
     },
     onInit(init: RenderInit) {
+      craftEnabled =
+        Boolean(opts.craftLookahead) ||
+        (Array.isArray(init.flags) && init.flags.includes(CRAFT_FLAG));
+      if (!craftEnabled) {
+        craftTelemetry = null;
+        craftPrefetch?.reset(pool);
+      }
       if (init.worldgen.length === 0) return;
+      craftPrefetch?.reset(pool);
       cancelOverview();
       stopWaterfalls(false);
       requested = null;
