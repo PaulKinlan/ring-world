@@ -17,8 +17,8 @@ import { groundAndWaterAt } from '../terrain/layers.ts';
 import { createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
   analyseStencil,
-  baseHeightAtAbs,
   computeNameSeed,
+  evalStencilHeightsInto,
   evalVistaEye17,
   findCellWaterfall,
   makeNormPos,
@@ -61,6 +61,7 @@ interface WalkCache {
 const walkCaches = new WeakMap<RingContext, WalkCache>();
 const walkWaterScratch = emptyWaterInfo();
 const walkCarveSet = createCarveSet();
+const walkStencilScratch = new Float64Array(8);
 
 function getWalkCache(ctx: RingContext): WalkCache {
   let entry = walkCaches.get(ctx);
@@ -238,14 +239,15 @@ function getWalkCellFeature(
 
   const ps = probe.absS;
   const pu = probe.pos.u;
-  const hE = baseHeightAtAbs(ctx, ps + WALK_SPAN_M, pu, WALK_OCTAVES);
-  const hW = baseHeightAtAbs(ctx, ps - WALK_SPAN_M, pu, WALK_OCTAVES);
-  const hN = baseHeightAtAbs(ctx, ps, pu + WALK_SPAN_M, WALK_OCTAVES);
-  const hS = baseHeightAtAbs(ctx, ps, pu - WALK_SPAN_M, WALK_OCTAVES);
-  const hNE = baseHeightAtAbs(ctx, ps + WALK_SPAN_M, pu + WALK_SPAN_M, WALK_OCTAVES);
-  const hNW = baseHeightAtAbs(ctx, ps - WALK_SPAN_M, pu + WALK_SPAN_M, WALK_OCTAVES);
-  const hSE = baseHeightAtAbs(ctx, ps + WALK_SPAN_M, pu - WALK_SPAN_M, WALK_OCTAVES);
-  const hSW = baseHeightAtAbs(ctx, ps - WALK_SPAN_M, pu - WALK_SPAN_M, WALK_OCTAVES);
+  evalStencilHeightsInto(ctx, ps, pu, WALK_SPAN_M, WALK_OCTAVES, walkStencilScratch);
+  const hE = walkStencilScratch[0] as number;
+  const hW = walkStencilScratch[1] as number;
+  const hN = walkStencilScratch[2] as number;
+  const hS = walkStencilScratch[3] as number;
+  const hNE = walkStencilScratch[4] as number;
+  const hNW = walkStencilScratch[5] as number;
+  const hSE = walkStencilScratch[6] as number;
+  const hSW = walkStencilScratch[7] as number;
 
   const analysis = analyseStencil(
     ctx,

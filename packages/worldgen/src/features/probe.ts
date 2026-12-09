@@ -25,6 +25,12 @@ import {
 import { type ProvinceCarve, SEG_DRY } from '../water/carve/prepare.ts';
 import { emptyWaterInfo, type WaterInfo } from '../water/carve/valley.ts';
 import { WATERFALL_DROP_M, WATERFALL_SLOPE } from '../water/network/features.ts';
+import {
+  evalBaseHeightAbsWasm,
+  evalStencil8Wasm,
+  evalVistaEye17Wasm,
+  snapFindBaseCandidateWasm,
+} from './wasm/runtime.ts';
 
 export const EYE_HEIGHT_M = 1.7;
 export const WALK_CELL_M = 256;
@@ -41,6 +47,7 @@ const MAX_U_MARGIN_M = 2.0;
 // Module-level transient scratch buffers overwritten before every single read (zero leak across calls).
 const scratchWater: WaterInfo = emptyWaterInfo();
 const scratchBlend = createProvinceBlend();
+const snapCoordsScratch = new Float64Array(2);
 
 const DIR8_COS = [1, Math.SQRT1_2, 0, -Math.SQRT1_2, -1, -Math.SQRT1_2, 0, Math.SQRT1_2];
 const DIR8_SIN = [0, Math.SQRT1_2, 1, Math.SQRT1_2, 0, -Math.SQRT1_2, -1, -Math.SQRT1_2];
@@ -116,8 +123,8 @@ export function heightAtAbs(ctx: RingContext, absS: number, u: number): number {
   return heightAt(ctx, n.ts0, n.s, n.u);
 }
 
-/** Fast coarse base-terrain sample at continuous `(absS, u)`, clamped inside ring width. */
-export function baseHeightAtAbs(
+/** Pure-TS coarse base-terrain sample at continuous `(absS, u)`, clamped inside ring width. */
+export function baseHeightAtAbsTs(
   ctx: RingContext,
   absS: number,
   u: number,
@@ -138,6 +145,41 @@ export function baseHeightAtAbs(
   }
   const uClamped = clamp(u, -ctx.halfWidthM, ctx.halfWidthM);
   return evalBaseHeightNormalised(ctx, ts0, s, uClamped, octaveEnd);
+}
+
+/** Fast coarse base-terrain sample at continuous `(absS, u)`, clamped inside ring width. */
+export function baseHeightAtAbs(
+  ctx: RingContext,
+  absS: number,
+  u: number,
+  octaveEnd: number,
+): number {
+  const wasmVal = evalBaseHeightAbsWasm(ctx, absS, u, octaveEnd);
+  if (wasmVal !== null) return wasmVal;
+  return baseHeightAtAbsTs(ctx, absS, u, octaveEnd);
+}
+
+/**
+ * Sample 8-neighbour stencil `(hE, hW, hN, hS, hNE, hNW, hSE, hSW)` around `(ps, pu)` at `spanM`,
+ * using the synchronous WAT/WASM probe kernel when available and pure TS fallback otherwise.
+ */
+export function evalStencilHeightsInto(
+  ctx: RingContext,
+  ps: number,
+  pu: number,
+  spanM: number,
+  octaveEnd: number,
+  outHeights: Float64Array,
+): void {
+  if (evalStencil8Wasm(ctx, ps, pu, spanM, octaveEnd, outHeights)) return;
+  outHeights[0] = baseHeightAtAbsTs(ctx, ps + spanM, pu, octaveEnd);
+  outHeights[1] = baseHeightAtAbsTs(ctx, ps - spanM, pu, octaveEnd);
+  outHeights[2] = baseHeightAtAbsTs(ctx, ps, pu + spanM, octaveEnd);
+  outHeights[3] = baseHeightAtAbsTs(ctx, ps, pu - spanM, octaveEnd);
+  outHeights[4] = baseHeightAtAbsTs(ctx, ps + spanM, pu + spanM, octaveEnd);
+  outHeights[5] = baseHeightAtAbsTs(ctx, ps - spanM, pu + spanM, octaveEnd);
+  outHeights[6] = baseHeightAtAbsTs(ctx, ps + spanM, pu - spanM, octaveEnd);
+  outHeights[7] = baseHeightAtAbsTs(ctx, ps - spanM, pu - spanM, octaveEnd);
 }
 
 export interface StandableProbe {
@@ -204,11 +246,9 @@ export function probeStandableAbs(
 }
 
 /**
- * Compute what an eye at `h + 1.7 m` sees of both far ground and the overhead climbing arch.
- * Returns a `[0, 1]` score: exposed high overlooks and sweeping clear horizons score high;
- * enclosed pits and walled gullies score near 0.
+ * Pure-TS vista calculation matching `evalVistaEye17` bit-for-bit.
  */
-export function evalVistaEye17(
+export function evalVistaEye17Ts(
   ctx: RingContext,
   absS: number,
   u: number,
@@ -237,7 +277,7 @@ export function evalVistaEye17(
       const d = dists[k] as number;
       const su = u + cu * d;
       if (su < -ctx.halfWidthM || su > ctx.halfWidthM) continue;
-      const sh = baseHeightAtAbs(ctx, absS + cs * d, su, octaveEnd);
+      const sh = baseHeightAtAbsTs(ctx, absS + cs * d, su, octaveEnd);
       const archLift = d * d * (cs * cs) * inv2R;
       const tanAngle = (sh + archLift - eyeH) / d;
       if (tanAngle > maxSlopeAngle) maxSlopeAngle = tanAngle;
@@ -260,6 +300,23 @@ export function evalVistaEye17(
   const horizonOpen = openDirs * invCount;
   const groundSweep = clamp(farDropScore * invCount * 0.75, 0, 1);
   return clamp(0.45 * horizonOpen + 0.35 * groundSweep + 0.2 * archClear, 0, 1);
+}
+
+/**
+ * Compute what an eye at `h + 1.7 m` sees of both far ground and the overhead climbing arch.
+ * Returns a `[0, 1]` score: exposed high overlooks and sweeping clear horizons score high;
+ * enclosed pits and walled gullies score near 0.
+ */
+export function evalVistaEye17(
+  ctx: RingContext,
+  absS: number,
+  u: number,
+  h0: number,
+  detailed: boolean,
+): number {
+  const wasmVista = evalVistaEye17Wasm(ctx, absS, u, h0, detailed);
+  if (wasmVista !== null) return wasmVista;
+  return evalVistaEye17Ts(ctx, absS, u, h0, detailed);
 }
 
 export interface StencilAnalysis {
@@ -390,20 +447,20 @@ export function computeNameSeed(baseSeed: number, ax: number, ay: number, kindId
 }
 
 function isBaseWalkableAbs(ctx: RingContext, absS: number, u: number): boolean {
-  const h = baseHeightAtAbs(ctx, absS, u, TERRAIN_OCTAVES);
+  const h = baseHeightAtAbsTs(ctx, absS, u, TERRAIN_OCTAVES);
   if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return false;
-  const hPS = baseHeightAtAbs(ctx, absS + SLOPE_EPS_M, u, TERRAIN_OCTAVES);
-  const hMS = baseHeightAtAbs(ctx, absS - SLOPE_EPS_M, u, TERRAIN_OCTAVES);
+  const hPS = baseHeightAtAbsTs(ctx, absS + SLOPE_EPS_M, u, TERRAIN_OCTAVES);
+  const hMS = baseHeightAtAbsTs(ctx, absS - SLOPE_EPS_M, u, TERRAIN_OCTAVES);
   const dhds = (hPS - hMS) * INV_TWO_SLOPE_EPS;
   if (dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) return false;
-  const hPU = baseHeightAtAbs(ctx, absS, u + SLOPE_EPS_M, TERRAIN_OCTAVES);
-  const hMU = baseHeightAtAbs(ctx, absS, u - SLOPE_EPS_M, TERRAIN_OCTAVES);
+  const hPU = baseHeightAtAbsTs(ctx, absS, u + SLOPE_EPS_M, TERRAIN_OCTAVES);
+  const hMU = baseHeightAtAbsTs(ctx, absS, u - SLOPE_EPS_M, TERRAIN_OCTAVES);
   const dhdu = (hPU - hMU) * INV_TWO_SLOPE_EPS;
   return dhds * dhds + dhdu * dhdu <= MAX_STANDABLE_SLOPE * MAX_STANDABLE_SLOPE;
 }
 
-/** Deterministic local nudge on base terrain first (zero water-network cost) before full-detail standable confirmation. */
-export function snapToStandableNear(
+/** Pure-TS local nudge helper matching `snapToStandableNear` bit-for-bit. */
+export function snapToStandableNearTs(
   ctx: RingContext,
   absS: number,
   u: number,
@@ -453,6 +510,71 @@ export function snapToStandableNear(
     }
   }
   return null;
+}
+
+/** Deterministic local nudge on base terrain first (zero water-network cost) before full-detail standable confirmation. */
+export function snapToStandableNear(
+  ctx: RingContext,
+  absS: number,
+  u: number,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+  radiusM: number,
+): StandableProbe | null {
+  if (
+    !Number.isFinite(absS) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(sMin) ||
+    !Number.isFinite(sMax) ||
+    !Number.isFinite(uMin) ||
+    !Number.isFinite(uMax) ||
+    !Number.isFinite(radiusM) ||
+    radiusM < 0 ||
+    sMax < sMin ||
+    uMax < uMin
+  ) {
+    return null;
+  }
+  const sPad = Math.min(0.5, (sMax - sMin) * 0.5);
+  const uPad = Math.min(0.5, (uMax - uMin) * 0.5);
+  const sLo = sMin + sPad;
+  const sHi = sMax - sPad;
+  const uLo = uMin + uPad;
+  const uHi = uMax - uPad;
+  const sSafe = clamp(absS, sLo, sHi);
+  const uSafe = clamp(u, uLo, uHi);
+
+  let k = 0;
+  let usedWasm = false;
+  while (k <= 24) {
+    const foundK = snapFindBaseCandidateWasm(
+      ctx,
+      k,
+      sSafe,
+      uSafe,
+      sLo,
+      sHi,
+      uLo,
+      uHi,
+      radiusM,
+      snapCoordsScratch,
+    );
+    if (foundK === null) break;
+    usedWasm = true;
+    if (foundK < 0) return null;
+    const hit = probeStandableAbs(
+      ctx,
+      snapCoordsScratch[0] as number,
+      snapCoordsScratch[1] as number,
+    );
+    if (hit) return hit;
+    k = foundK + 1;
+  }
+  if (usedWasm) return null;
+
+  return snapToStandableNearTs(ctx, absS, u, sMin, sMax, uMin, uMax, radiusM);
 }
 
 export interface WaterfallCandidate {
