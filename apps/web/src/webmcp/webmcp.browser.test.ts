@@ -94,6 +94,23 @@ describe('webmcp v2 (Chromium)', () => {
       expect(pill).not.toBeNull();
       const cs = getComputedStyle(pill as HTMLElement);
       expect(contrastRatio(cs.color, cs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      expect(cs.top).toBe('60px');
+
+      // Yields below `.aw-oneill-pill` and `.aw-first-light` (`60px -> 108px -> 60px`)
+      const oneillStub = document.createElement('div');
+      oneillStub.className = 'aw-oneill-pill';
+      document.body.appendChild(oneillStub);
+      expect(getComputedStyle(pill as HTMLElement).top).toBe('108px');
+      oneillStub.hidden = true;
+      expect(getComputedStyle(pill as HTMLElement).top).toBe('60px');
+      oneillStub.remove();
+
+      const firstLightStub = document.createElement('div');
+      firstLightStub.className = 'aw-first-light';
+      document.body.appendChild(firstLightStub);
+      expect(getComputedStyle(pill as HTMLElement).top).toBe('108px');
+      firstLightStub.remove();
+      expect(getComputedStyle(pill as HTMLElement).top).toBe('60px');
 
       const obsRes = await ctrl.invoke('arcward_observe_surroundings');
       expect(obsRes.isError).toBeUndefined();
