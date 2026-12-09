@@ -58,12 +58,36 @@ const FALLBACK_RING: RingSpec = {
   condition: 1,
 } as unknown as RingSpec;
 
+const DEFAULT_POS: RingPos = { ts0: 0, s: 0, u: 0, h: 2 };
+
+function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos != null &&
+    typeof pos === 'object' &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+function sanitizePos(pos: RingPos | null | undefined): RingPos {
+  return isFinitePos(pos) ? pos : DEFAULT_POS;
+}
+
+function sanitizeLook(look: readonly [number, number] | null | undefined): [number, number] {
+  if (Array.isArray(look) && Number.isFinite(look[0]) && Number.isFinite(look[1])) {
+    return [look[0], look[1]];
+  }
+  return [0, 0];
+}
+
 function readPose(app: App): RingPos {
   const live = app.readLiveView?.();
-  if (live) return live.pos;
+  if (isFinitePos(live?.pos)) return live.pos;
   const current = app.readCurrentView?.();
-  if (current) return current.pos;
-  return { ts0: 0, s: 0, u: 0, h: 2 };
+  if (isFinitePos(current?.pos)) return current.pos;
+  return DEFAULT_POS;
 }
 
 export interface GearBridgeOptions {
@@ -130,35 +154,66 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
 
   let stopped = false;
   let open = opts.initialOpen ?? false;
+  let ringDirty = false;
+  let hydrateGen = 0;
+
+  function readSyncSaved(key: string): GearSnapshot | null {
+    try {
+      return storage.read(key);
+    } catch {
+      return null;
+    }
+  }
 
   function hydrateForRing(spec: RingSpec): void {
     ringKey = gearRingKey(spec);
-    const saved = storage.read(ringKey);
+    ringDirty = false;
+    const gen = ++hydrateGen;
+    const saved = readSyncSaved(ringKey);
     if (saved) {
       importGearSnapshot(world, saved);
-    } else if (seedStarter) {
+      return;
+    }
+    if (seedStarter) {
       seedStarterPack(world);
+    }
+    if (storage.readAsync) {
+      const requestedRing = ringKey;
+      let req: Promise<GearSnapshot | null>;
+      try {
+        req = storage.readAsync(requestedRing);
+      } catch {
+        return;
+      }
+      void req.then(
+        (asyncSaved) => {
+          if (
+            stopped ||
+            gen !== hydrateGen ||
+            requestedRing !== ringKey ||
+            ringDirty ||
+            !asyncSaved
+          ) {
+            return;
+          }
+          importGearSnapshot(world, asyncSaved);
+          refresh();
+        },
+        () => {
+          // Ignore OPFS hydration errors cleanly.
+        },
+      );
     }
   }
 
   hydrateForRing(activeSpec);
 
-  if (storage.readAsync && !storage.read(ringKey)) {
-    const requestedRing = ringKey;
-    void storage.readAsync(requestedRing).then(
-      (asyncSaved) => {
-        if (stopped || requestedRing !== ringKey || !asyncSaved) return;
-        importGearSnapshot(world, asyncSaved);
-        refresh();
-      },
-      () => {
-        // Ignore OPFS hydration errors cleanly.
-      },
-    );
-  }
-
   function persistNow(): void {
-    storage.write(ringKey, exportGearSnapshot(world));
+    try {
+      storage.write(ringKey, exportGearSnapshot(world));
+    } catch {
+      // Ignore storage persistence errors so gameplay and teardown stay intact.
+    }
   }
 
   function buildDetail(): GearHudDetail {
@@ -177,6 +232,9 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
 
   function handleAction(actionDetail: GearActionDetail): GearOperationResult {
     if (stopped) return { ok: false, reason: 'inactive' };
+    if (!actionDetail || typeof actionDetail !== 'object') {
+      return { ok: false, reason: 'unknown-id' };
+    }
     let res: GearOperationResult = { ok: false, reason: 'unknown-id' };
 
     switch (actionDetail.action) {
@@ -208,7 +266,11 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
         }
         break;
       case 'repair-light-relay':
-        if (typeof actionDetail.lightRelayIndex === 'number') {
+        if (
+          typeof actionDetail.lightRelayIndex === 'number' &&
+          Number.isInteger(actionDetail.lightRelayIndex) &&
+          actionDetail.lightRelayIndex >= 0
+        ) {
           res = repairArtificialLightRelay(world, actionDetail.lightRelayIndex);
         }
         break;
@@ -216,6 +278,7 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
 
     obs.event('web.gear.action', { action: actionDetail.action, ok: res.ok, reason: res.reason });
     if (res.ok) {
+      ringDirty = true;
       persistNow();
       refresh();
     }
@@ -245,10 +308,10 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
   win?.addEventListener('keydown', onKeyDown as EventListener);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next?.spec) return;
     persistNow();
     activeSpec = next.spec;
-    setRing(world, next.spec, next.spawn, next.look);
+    setRing(world, next.spec, sanitizePos(next.spawn), sanitizeLook(next.look));
     setGearEnabled(world, true);
     hydrateForRing(next.spec);
     refresh();
@@ -279,12 +342,35 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
       if (stopped) return;
       persistNow();
       stopped = true;
-      setGearEnabled(world, false);
-      offRing?.();
-      doc?.removeEventListener(GEAR_READY_EVENT, onReady as EventListener);
-      doc?.removeEventListener(GEAR_ACTION_EVENT, onAction as EventListener);
-      win?.removeEventListener('keydown', onKeyDown as EventListener);
-      if (doc) emitHudEvent(doc, buildDetail());
+      hydrateGen++;
+      try {
+        setGearEnabled(world, false);
+      } catch {
+        // Ignore teardown errors so listeners are still detached.
+      }
+      try {
+        offRing?.();
+      } catch {
+        // Ignore teardown errors so listeners are still detached.
+      }
+      try {
+        doc?.removeEventListener(GEAR_READY_EVENT, onReady as EventListener);
+        doc?.removeEventListener(GEAR_ACTION_EVENT, onAction as EventListener);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        win?.removeEventListener('keydown', onKeyDown as EventListener);
+      } catch {
+        // Ignore teardown errors.
+      }
+      if (doc) {
+        try {
+          emitHudEvent(doc, buildDetail());
+        } catch {
+          // Ignore teardown dispatch errors.
+        }
+      }
     },
   };
 }
