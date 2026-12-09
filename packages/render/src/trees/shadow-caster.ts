@@ -34,6 +34,7 @@ const SHADOW_TILE_STRIDE_BYTES = SHADOW_TILE_STRIDE_FLOATS * 4;
 const MAX_SHADOW_CHUNKS = MAX_SHADOW_TILES * (MAX_INSTANCES_PER_TILE / WORKGROUP_SIZE);
 const SHADOW_BUCKET_COUNT = MAX_CASCADES * MAX_TREE_VARIANTS; // 256
 const SHADOW_COUNTERS_U32S = SHADOW_BUCKET_COUNT * 3; // counts, cursors, bases
+const SHADOW_CHUNK_MASK_U32S = MAX_SHADOW_CHUNKS * 2; // 64-lane visibility bitmask per chunk
 const SHADOW_ARG_STRIDE_BYTES = 20; // 5 x u32 DrawIndexedIndirectArgs
 const SHADOW_INDIRECT_BYTES = SHADOW_BUCKET_COUNT * SHADOW_ARG_STRIDE_BYTES; // 5120
 const SHADOW_CONFIG_BYTES = 160; // 10 x vec4 (sunAndReach + 4 spheres + countsAndCaps + limits + cascadeCaps + minBoundR + windParams)
@@ -233,7 +234,7 @@ export class TreeShadowCaster implements ShadowCaster {
       );
       this.#countersBuffer = makeBuf(
         'trees shadow counters',
-        SHADOW_COUNTERS_U32S * 4,
+        (SHADOW_COUNTERS_U32S + SHADOW_CHUNK_MASK_U32S) * 4,
         GPUBufferUsage.STORAGE,
       );
       this.#indirectBuffer = makeBuf(

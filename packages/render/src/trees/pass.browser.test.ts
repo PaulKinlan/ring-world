@@ -613,6 +613,381 @@ describe('TreePass (WebGPU)', () => {
     }
   }, 60_000);
 
+  it('computes parallel csShadowPrefix per-cascade caps, global maxVisible, and LOD1 fallback args', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+
+    const module = gpu.device.createShaderModule({
+      label: 'trees-shadow-prefix-test',
+      code: TREE_SHADOW_CULL_SHADER_WGSL,
+    });
+    const pipeline = await gpu.device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: { module, entryPoint: 'csShadowPrefix' },
+    });
+
+    const maxVis = 135;
+    const cascadeCaps = [70, 50, 40, 0] as const;
+    const cfgBufData = new ArrayBuffer(160);
+    const cfgU32 = new Uint32Array(cfgBufData);
+    cfgU32[20] = 64;
+    cfgU32[22] = maxVis;
+    cfgU32[23] = 3; // cascades 0..2 active
+    cfgU32[28] = cascadeCaps[0];
+    cfgU32[29] = cascadeCaps[1];
+    cfgU32[30] = cascadeCaps[2];
+    cfgU32[31] = cascadeCaps[3];
+    const cfgBuf = gpu.device.createBuffer({
+      size: cfgBufData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(cfgBuf, 0, cfgBufData);
+
+    const varData = new Uint32Array(64 * 12);
+    for (let v = 0; v < 64; v++) {
+      const o = v * 12;
+      varData[o + 2] = 500 + v * 4;
+      varData[o + 4] = v * 10;
+      varData[o + 5] = 200 + v; // lod0
+      varData[o + 6] = v * 10 + 5;
+      varData[o + 7] = v % 3 === 0 ? 0 : 80 + v; // test lod0 fallback when lod1 == 0
+    }
+    const variantsBuf = gpu.device.createBuffer({
+      size: varData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(variantsBuf, 0, varData);
+
+    const countersInit = new Uint32Array(768);
+    countersInit[0] = 30;
+    countersInit[5] = 55; // cascade 0 total = 85 -> capped by cascadeCaps[0] = 70 (base+0=0, granted=30; base+5=30, granted=40)
+    countersInit[64 + 1] = 20;
+    countersInit[64 + 9] = 40; // cascade 1 total = 60 -> capped by cascadeCaps[1] = 50 (running=120)
+    countersInit[128 + 2] = 10;
+    countersInit[128 + 3] = 15; // cascade 2 total = 25 -> capped by global maxVis = 135 (120+10+5=135)
+    countersInit[192 + 0] = 99; // cascade 3 inactive
+
+    const countersBuf = gpu.device.createBuffer({
+      size: countersInit.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
+    gpu.device.queue.writeBuffer(countersBuf, 0, countersInit);
+
+    const indirectBuf = gpu.device.createBuffer({
+      size: 256 * 5 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
+    gpu.device.queue.writeBuffer(indirectBuf, 0, new Uint32Array(256 * 5));
+    const countersRead = gpu.device.createBuffer({
+      size: countersInit.byteLength,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const indirectRead = gpu.device.createBuffer({
+      size: indirectBuf.size,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    cleanups.push(() => {
+      cfgBuf.destroy();
+      variantsBuf.destroy();
+      countersBuf.destroy();
+      indirectBuf.destroy();
+      countersRead.destroy();
+      indirectRead.destroy();
+    });
+
+    const bg = gpu.device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 1, resource: { buffer: cfgBuf } },
+        { binding: 2, resource: { buffer: variantsBuf } },
+        { binding: 6, resource: { buffer: countersBuf } },
+        { binding: 7, resource: { buffer: indirectBuf } },
+      ],
+    });
+
+    const enc = gpu.device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bg);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    enc.copyBufferToBuffer(countersBuf, 0, countersRead, 0, countersInit.byteLength);
+    enc.copyBufferToBuffer(indirectBuf, 0, indirectRead, 0, indirectBuf.size);
+    gpu.device.queue.submit([enc.finish()]);
+
+    await countersRead.mapAsync(GPUMapMode.READ);
+    await indirectRead.mapAsync(GPUMapMode.READ);
+    const countersOut = new Uint32Array(countersRead.getMappedRange()).slice();
+    const indirectOut = new Uint32Array(indirectRead.getMappedRange()).slice();
+    countersRead.unmap();
+    indirectRead.unmap();
+
+    let running = 0;
+    for (let c = 0; c < 3; c++) {
+      const cap = cascadeCaps[c] ?? 0;
+      let used = 0;
+      for (let v = 0; v < 64; v++) {
+        const b = c * 64 + v;
+        const raw = countersInit[b] ?? 0;
+        const availG = Math.max(0, maxVis - running);
+        const availC = Math.max(0, cap - used);
+        const granted = Math.min(raw, availG, availC);
+        expect(countersOut[b]).toBe(granted);
+        expect(countersOut[512 + b]).toBe(running);
+        running += granted;
+        used += granted;
+
+        const vo = v * 12;
+        const useLod1 = (varData[vo + 7] ?? 0) > 0;
+        const expCount = varData[vo + (useLod1 ? 7 : 5)] ?? 0;
+        const expFirst = varData[vo + (useLod1 ? 6 : 4)] ?? 0;
+        const ao = b * 5;
+        expect(indirectOut[ao + 0]).toBe(expCount);
+        expect(indirectOut[ao + 1]).toBe(expCount > 0 ? granted : 0);
+        expect(indirectOut[ao + 2]).toBe(expFirst);
+        expect(indirectOut[ao + 3]).toBe(varData[vo + 2]);
+      }
+    }
+    expect(running).toBe(135);
+    expect(countersOut[192]).toBe(99);
+    expect(indirectOut[192 * 5 + 1]).toBe(0);
+  }, 60_000);
+
+  it('writes 64-lane visibility masks in csCount and skips culled chunks/lanes in csScatter', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+
+    const module = gpu.device.createShaderModule({
+      label: 'trees-cull-mask-test',
+      code: TREE_CULL_SHADER_WGSL,
+    });
+    const bgl = gpu.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    const layout = gpu.device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+    const [clearP, countP, prefixP, scatterP] = await Promise.all([
+      gpu.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'csClear' } }),
+      gpu.device.createComputePipelineAsync({ layout, compute: { module, entryPoint: 'csCount' } }),
+      gpu.device.createComputePipelineAsync({
+        layout,
+        compute: { module, entryPoint: 'csPrefixSum' },
+      }),
+      gpu.device.createComputePipelineAsync({
+        layout,
+        compute: { module, entryPoint: 'csScatter' },
+      }),
+    ]);
+
+    const ring = debugRing();
+    const vp = mat4();
+    const invVp = mat4();
+    viewProjection(0, 0, 1.15, 16 / 9, vp);
+    invert(vp, invVp);
+    const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
+    writeFrameUniforms(
+      {
+        viewProj: vp,
+        invViewProj: invVp,
+        originToCamera: [0, 0, 0, 0],
+        ring: [ring.radiusM, ring.widthM, ring.rimWallHeightM, ring.gravityG],
+        cameraRing: [0, 0, 0, 0],
+        sunDir: [0, 0, 1, 1],
+        sunColor: [1, 1, 1, 0.005],
+        light: new Float32Array(16),
+        viewport: [128, 72, 1 / 128, 1 / 72],
+        time: [0, 0.5, 0, 1],
+      },
+      frameData,
+    );
+    const frameBuf = gpu.device.createBuffer({
+      size: frameData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(frameBuf, 0, frameData);
+
+    const cfgData = new ArrayBuffer(160);
+    const cfgF32 = new Float32Array(cfgData);
+    const cfgU32 = new Uint32Array(cfgData);
+    // Frustum: +s >= 15 m passes plane0; wide open on planes 1..4.
+    cfgF32[0] = 1;
+    cfgF32[3] = -15;
+    cfgF32[7] = 1e4;
+    cfgF32[11] = 1e4;
+    cfgF32[15] = 1e4;
+    cfgF32[19] = 1e4;
+    cfgF32[20] = 96;
+    cfgF32[21] = 120;
+    cfgF32[22] = 400;
+    cfgF32[23] = 500;
+    cfgF32[24] = 500;
+    cfgF32[25] = 900;
+    cfgF32[26] = 900;
+    cfgF32[27] = 1400;
+    cfgF32[28] = 1400;
+    cfgF32[29] = 2500;
+    cfgU32[32] = 1;
+    cfgU32[33] = 2; // 2 chunks
+    cfgU32[34] = 128;
+    cfgU32[35] = 128;
+    cfgU32[36] = 1;
+    const cfgBuf = gpu.device.createBuffer({
+      size: cfgData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(cfgBuf, 0, cfgData);
+
+    const varBufData = new ArrayBuffer(64 * 48);
+    const varU32 = new Uint32Array(varBufData);
+    const varF32 = new Float32Array(varBufData);
+    varU32[1] = 1;
+    varU32[5] = 30;
+    varF32[8] = 10;
+    varF32[9] = 3;
+    varF32[10] = 5;
+    const varBuf = gpu.device.createBuffer({
+      size: varBufData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(varBuf, 0, varBufData);
+
+    const tileBufData = new ArrayBuffer(2 * 32);
+    const tileF32 = new Float32Array(tileBufData);
+    const tileU32 = new Uint32Array(tileBufData);
+    tileF32[0] = -50;
+    tileU32[4] = 0;
+    tileU32[5] = 64;
+    tileU32[6] = 1; // tile 0: full band active
+    tileF32[8] = 50;
+    tileU32[12] = 1;
+    tileU32[13] = 64;
+    tileU32[14] = 0; // tile 1: zero tileMask -> tests stale chunk-mask zeroing
+    const tilesBuf = gpu.device.createBuffer({
+      size: tileBufData.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(tilesBuf, 0, tileBufData);
+
+    const chunksBuf = gpu.device.createBuffer({
+      size: 8,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(chunksBuf, 0, new Uint32Array([0, 1]));
+
+    const pool = new Uint32Array(2 * 4096 * 4);
+    const qScale = Math.round((1 / 16) * 65535) << 16;
+    const qLocalVisible = Math.round((100 / 256) * 65535);
+    for (let i = 0; i < 64; i++) {
+      const o = i * 4;
+      pool[o] = i % 2 === 0 ? qLocalVisible : 0; // ds = +50 vs -50
+      pool[o + 2] = qScale >>> 0;
+      pool[o + 3] = (i << 18) >>> 0;
+    }
+    const poolBuf = gpu.device.createBuffer({
+      size: pool.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    gpu.device.queue.writeBuffer(poolBuf, 0, pool);
+
+    // Pre-seed stale chunk mask bits for chunk 1 (indices 962..963) to ensure csCount resets them.
+    const countersInit = new Uint32Array(964);
+    countersInit[962] = 0xffffffff;
+    countersInit[963] = 0xffffffff;
+    const countersBuf = gpu.device.createBuffer({
+      size: countersInit.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
+    gpu.device.queue.writeBuffer(countersBuf, 0, countersInit);
+
+    const indirectBuf = gpu.device.createBuffer({
+      size: (256 * 5 + 64 * 4) * 4,
+      usage: GPUBufferUsage.STORAGE,
+    });
+    const visibleBuf = gpu.device.createBuffer({
+      size: 128 * 32,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const countersRead = gpu.device.createBuffer({
+      size: countersInit.byteLength,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const visibleRead = gpu.device.createBuffer({
+      size: 64 * 32,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    cleanups.push(() => {
+      frameBuf.destroy();
+      cfgBuf.destroy();
+      varBuf.destroy();
+      tilesBuf.destroy();
+      chunksBuf.destroy();
+      poolBuf.destroy();
+      countersBuf.destroy();
+      indirectBuf.destroy();
+      visibleBuf.destroy();
+      countersRead.destroy();
+      visibleRead.destroy();
+    });
+
+    const bg = gpu.device.createBindGroup({
+      layout: bgl,
+      entries: [
+        { binding: 0, resource: { buffer: frameBuf } },
+        { binding: 1, resource: { buffer: cfgBuf } },
+        { binding: 2, resource: { buffer: varBuf } },
+        { binding: 3, resource: { buffer: tilesBuf } },
+        { binding: 4, resource: { buffer: chunksBuf } },
+        { binding: 5, resource: { buffer: poolBuf } },
+        { binding: 6, resource: { buffer: countersBuf } },
+        { binding: 7, resource: { buffer: indirectBuf } },
+        { binding: 8, resource: { buffer: visibleBuf } },
+      ],
+    });
+
+    const enc = gpu.device.createCommandEncoder();
+    const cp = enc.beginComputePass();
+    cp.setBindGroup(0, bg);
+    cp.setPipeline(clearP);
+    cp.dispatchWorkgroups(5);
+    cp.setPipeline(countP);
+    cp.dispatchWorkgroups(2);
+    cp.setPipeline(prefixP);
+    cp.dispatchWorkgroups(1);
+    cp.setPipeline(scatterP);
+    cp.dispatchWorkgroups(2);
+    cp.end();
+    enc.copyBufferToBuffer(countersBuf, 0, countersRead, 0, countersInit.byteLength);
+    enc.copyBufferToBuffer(visibleBuf, 0, visibleRead, 0, 64 * 32);
+    gpu.device.queue.submit([enc.finish()]);
+
+    await countersRead.mapAsync(GPUMapMode.READ);
+    await visibleRead.mapAsync(GPUMapMode.READ);
+    const cOut = new Uint32Array(countersRead.getMappedRange()).slice();
+    const vOut = new Float32Array(visibleRead.getMappedRange()).slice();
+    countersRead.unmap();
+    visibleRead.unmap();
+
+    expect(cOut[0]).toBe(32);
+    expect(cOut[960]).toBe(0x55555555);
+    expect(cOut[961]).toBe(0x55555555);
+    expect(cOut[962]).toBe(0);
+    expect(cOut[963]).toBe(0);
+    for (let i = 0; i < 32; i++) {
+      expect(vOut[i * 8] ?? 0).toBeCloseTo(50, 1);
+    }
+  }, 60_000);
+
   it('registers with CascadeShadowPart and casts tree shadows onto sunlit ground (#1067)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const gpu = await createGpu();

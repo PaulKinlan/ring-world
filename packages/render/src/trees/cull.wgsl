@@ -330,8 +330,11 @@ fn csClear(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 
+const CHUNK_MASK_OFFSET: u32 = 960u;
+
 var<workgroup> localCounts: array<atomic<u32>, 320>;
-var<workgroup> wgAnyVisible: atomic<u32>;
+var<workgroup> wgLaneMasks: array<atomic<u32>, 2>;
+var<workgroup> wgScatterMask: array<u32, 2>;
 
 @compute @workgroup_size(64)
 fn csCount(
@@ -351,12 +354,15 @@ fn csCount(
   let hasSimple = (tileMask & 2u) != 0u;
   let hasImp = (tileMask & 4u) != 0u;
   if (!(hasFull || hasSimple || hasImp)) {
+    if (localId.x < 2u) {
+      atomicStore(&counters[CHUNK_MASK_OFFSET + wgId.x * 2u + localId.x], 0u);
+    }
     return;
   }
 
   let activeVars = min(cfg.countsAndCaps.x, MAX_VARIANTS);
-  if (localId.x == 0u) {
-    atomicStore(&wgAnyVisible, 0u);
+  if (localId.x < 2u) {
+    atomicStore(&wgLaneMasks[localId.x], 0u);
   }
   if (localId.x < activeVars) {
     if (hasFull) {
@@ -379,7 +385,7 @@ fn csCount(
     let ev = evaluatePacked(tile, raw, false);
     let m = ev.bucketMask;
     if (m != 0u) {
-      atomicStore(&wgAnyVisible, 1u);
+      atomicOr(&wgLaneMasks[localId.x >> 5u], 1u << (localId.x & 31u));
       if ((m & 1u) != 0u) { atomicAdd(&localCounts[ev.variantSlot], 1u); }
       if ((m & 2u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS + ev.variantSlot], 1u); }
       if ((m & 4u) != 0u) { atomicAdd(&localCounts[MAX_VARIANTS * 2u + ev.variantSlot], 1u); }
@@ -389,7 +395,13 @@ fn csCount(
   }
   workgroupBarrier();
 
-  if (atomicLoad(&wgAnyVisible) == 0u) {
+  if (localId.x < 2u) {
+    atomicStore(
+      &counters[CHUNK_MASK_OFFSET + wgId.x * 2u + localId.x],
+      atomicLoad(&wgLaneMasks[localId.x]),
+    );
+  }
+  if ((atomicLoad(&wgLaneMasks[0]) | atomicLoad(&wgLaneMasks[1])) == 0u) {
     return;
   }
   if (localId.x < activeVars) {
@@ -517,6 +529,16 @@ fn csScatter(
   @builtin(local_invocation_id) localId: vec3<u32>,
 ) {
   if (wgId.x >= cfg.countsAndCaps.y) {
+    return;
+  }
+  if (localId.x < 2u) {
+    wgScatterMask[localId.x] = atomicLoad(&counters[CHUNK_MASK_OFFSET + wgId.x * 2u + localId.x]);
+  }
+  workgroupBarrier();
+  if ((wgScatterMask[0] | wgScatterMask[1]) == 0u) {
+    return;
+  }
+  if ((wgScatterMask[localId.x >> 5u] & (1u << (localId.x & 31u))) == 0u) {
     return;
   }
   let packedChunk = chunks[wgId.x];
