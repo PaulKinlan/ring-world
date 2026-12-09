@@ -153,11 +153,25 @@ describe('startSoundscapeAudio teardown lifecycle', () => {
           waterLevel: 0,
           rimLevel: 0,
           caveLevel: 0,
+          waterfallLevel: 0,
+          foliageLevel: 0,
+          craftLevel: 0,
           sharedView: false,
           sharedParams: false,
         },
       } as MessageEvent);
     };
+
+    handle.setMotion(1200, 140);
+    expect(n.port.postMessage).toHaveBeenCalledWith({
+      type: 'motion',
+      heightM: 1200,
+      speedMps: 140,
+    });
+    handle.setMotion(Number.NaN, 50);
+    expect(n.port.postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'motion', heightM: Number.NaN }),
+    );
 
     const p1 = handle.stats();
     replyStats();

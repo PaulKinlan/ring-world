@@ -126,24 +126,24 @@ fn surfaceLayerWeights(
 ) -> vec4<f32> {
   let s = clamp(slope, 0.0, 1.0);
   let wetRaw = clamp(moisture, 0.0, 1.0);
-  let highRock = surfaceSmooth(550.0, 1400.0, heightM) * 0.22;
+  let highRock = smoothstep(550.0, 1400.0, heightM) * 0.22;
 
-  var cliff = surfaceSmooth(0.22, 0.48, s) + highRock * surfaceSmooth(0.08, 0.26, s);
-  var slopeW = surfaceSmooth(0.06, 0.26, s) * (1.0 - clamp(cliff, 0.0, 1.0) * 0.68);
-  var wet = wetRaw * (1.0 - surfaceSmooth(0.10, 0.30, s));
+  var cliff = smoothstep(0.22, 0.48, s) + highRock * smoothstep(0.08, 0.26, s);
+  var slopeW = smoothstep(0.06, 0.26, s) * (1.0 - clamp(cliff, 0.0, 1.0) * 0.68);
+  var wet = wetRaw * (1.0 - smoothstep(0.10, 0.30, s));
   var flatW = max(0.04, 1.0 - min(1.0, cliff * 0.92 + slopeW * 0.72 + wet * 0.85));
 
   if (materialId == 1u) {
-    flatW += 0.35 * (1.0 - surfaceSmooth(0.25, 0.50, s));
+    flatW += 0.35 * (1.0 - smoothstep(0.25, 0.50, s));
     wet *= 1.15;
   } else if (materialId == 2u) {
-    flatW += 0.50 * (1.0 - surfaceSmooth(0.22, 0.48, s));
+    flatW += 0.50 * (1.0 - smoothstep(0.22, 0.48, s));
   } else if (materialId == 3u) {
     cliff += 0.55;
     slopeW += 0.25;
     wet *= 0.35;
   } else if (materialId == 4u) {
-    flatW += 0.55 * (1.0 - surfaceSmooth(0.28, 0.55, s));
+    flatW += 0.55 * (1.0 - smoothstep(0.28, 0.55, s));
     wet *= 0.10;
   } else if (materialId == 5u) {
     cliff += 0.45;
@@ -234,7 +234,7 @@ fn surfaceHeightBlend(baseW: vec4<f32>, heights: vec4<f32>, contrast: f32) -> ve
 }
 
 fn surfaceSnowFactor(heightM: f32, slope: f32, materialId: u32, snowLineM: f32) -> f32 {
-  let flatBias = 1.0 - surfaceSmooth(0.28, 0.52, clamp(slope, 0.0, 1.0));
+  let flatBias = 1.0 - smoothstep(0.28, 0.52, clamp(slope, 0.0, 1.0));
   let altSnow = surfaceSmooth(snowLineM - 90.0, snowLineM + 140.0, heightM) * flatBias;
   return select(altSnow, max(altSnow, 0.85 * flatBias + 0.15), materialId == 4u);
 }
@@ -313,7 +313,7 @@ fn surfaceSamplePlanar(
     let mHr = textureSampleGrad(surfaceHrTex, surfaceSampler, mUv, layerIdx, mDx, mDy).rg;
     if (useFine) {
       // Taper fine detail continuously to 0 at fineFade == 0.005 so dropping the fine tap never pops.
-      let fineWeight = surfaceSmooth(0.005, 0.25, fineFade);
+      let fineWeight = smoothstep(0.005, 0.25, fineFade);
       nRg = mix(nRg, mN, mix(1.0, macroBlend * 0.72, fineWeight));
       hr = mix(hr, mHr, mix(1.0, macroBlend * 0.68, fineWeight));
     } else {
@@ -363,10 +363,9 @@ fn surfaceSampleLayer(
   let dx = posDx * invTile;
   let dy = posDy * invTile;
 
-  let tZ = surfaceSamplePlanar(lIdx, p.xy, dx.xy, dy.xy, fineFade, macroFade, macroBlend, meanH, meanR);
-  let nZ = vec3<f32>(tZ.normal.x + macroN.x, tZ.normal.y + macroN.y, abs(tZ.normal.z) * macroN.z);
-
   if (triFactor <= 0.004) {
+    let tZ = surfaceSamplePlanar(lIdx, p.xy, dx.xy, dy.xy, fineFade, macroFade, macroBlend, meanH, meanR);
+    let nZ = vec3<f32>(tZ.normal.x + macroN.x, tZ.normal.y + macroN.y, abs(tZ.normal.z) * macroN.z);
     var planarOut: SurfaceTap;
     planarOut.normal = surfaceSafeNormalize(nZ, macroN);
     planarOut.height = tZ.height;
@@ -374,19 +373,48 @@ fn surfaceSampleLayer(
     return planarOut;
   }
 
-  let tX = surfaceSamplePlanar(lIdx, p.yz, dx.yz, dy.yz, fineFade, macroFade, macroBlend, meanH, meanR);
-  let tY = surfaceSamplePlanar(lIdx, p.xz, dx.xz, dy.xz, fineFade, macroFade, macroBlend, meanH, meanR);
-  let nX = vec3<f32>(abs(tX.normal.z) * macroN.x, tX.normal.x + macroN.y, tX.normal.y + macroN.z);
-  let nY = vec3<f32>(tY.normal.x + macroN.x, abs(tY.normal.z) * macroN.y, tY.normal.y + macroN.z);
+  var nZ = macroN;
+  var hZ = meanH;
+  var rZ = meanR;
+  if (triFactor < 0.996 || triWeights.z > 0.004) {
+    let tZ = surfaceSamplePlanar(lIdx, p.xy, dx.xy, dy.xy, fineFade, macroFade, macroBlend, meanH, meanR);
+    nZ = vec3<f32>(tZ.normal.x + macroN.x, tZ.normal.y + macroN.y, abs(tZ.normal.z) * macroN.z);
+    hZ = tZ.height;
+    rZ = tZ.roughness;
+  }
+  var nX = macroN;
+  var hX = meanH;
+  var rX = meanR;
+  if (triWeights.x > 0.004) {
+    let tX = surfaceSamplePlanar(lIdx, p.yz, dx.yz, dy.yz, fineFade, macroFade, macroBlend, meanH, meanR);
+    nX = vec3<f32>(abs(tX.normal.z) * macroN.x, tX.normal.x + macroN.y, tX.normal.y + macroN.z);
+    hX = tX.height;
+    rX = tX.roughness;
+  }
+  var nY = macroN;
+  var hY = meanH;
+  var rY = meanR;
+  if (triWeights.y > 0.004) {
+    let tY = surfaceSamplePlanar(lIdx, p.xz, dx.xz, dy.xz, fineFade, macroFade, macroBlend, meanH, meanR);
+    nY = vec3<f32>(tY.normal.x + macroN.x, abs(tY.normal.z) * macroN.y, tY.normal.y + macroN.z);
+    hY = tY.height;
+    rY = tY.roughness;
+  }
 
   let triN = surfaceSafeNormalize(nX * triWeights.x + nY * triWeights.y + nZ * triWeights.z, macroN);
-  let triH = tX.height * triWeights.x + tY.height * triWeights.y + tZ.height * triWeights.z;
-  let triR = tX.roughness * triWeights.x + tY.roughness * triWeights.y + tZ.roughness * triWeights.z;
+  let triH = hX * triWeights.x + hY * triWeights.y + hZ * triWeights.z;
+  let triR = rX * triWeights.x + rY * triWeights.y + rZ * triWeights.z;
 
   var out: SurfaceTap;
+  if (triFactor >= 0.996) {
+    out.normal = triN;
+    out.height = triH;
+    out.roughness = triR;
+    return out;
+  }
   out.normal = surfaceSafeNormalize(mix(surfaceSafeNormalize(nZ, macroN), triN, triFactor), macroN);
-  out.height = mix(tZ.height, triH, triFactor);
-  out.roughness = mix(tZ.roughness, triR, triFactor);
+  out.height = mix(hZ, triH, triFactor);
+  out.roughness = mix(rZ, triR, triFactor);
   return out;
 }
 
@@ -424,7 +452,7 @@ fn evaluateTerrainSurfaceGrad(
   let d = max(distM, 0.0);
   let fineFade = 1.0 - surfaceSmooth(surfaceMat.distances.x, surfaceMat.distances.y, d);
   let macroFade = 1.0 - surfaceSmooth(surfaceMat.distances.z, surfaceMat.distances.w, d);
-  let macroBlend = surfaceSmooth(8.0, 42.0, d);
+  let macroBlend = smoothstep(8.0, 42.0, d);
   // Beyond the detail fade band settle strictly to base area weights and manifest means (no tiling).
   let detailVis = max(fineFade, macroFade * macroBlend * 0.55);
   let triFactor = surfaceTriplanarFactor(macroN.z, surfaceMat.flags.z, surfaceMat.flags.w);
@@ -502,17 +530,19 @@ fn evaluateTerrainSurfaceGrad(
       roughness = r0 * baseW.x + r1 * baseW.y + r2 * baseW.z + r3 * baseW.w;
       localN = macroN;
 
-      let rockExposure = clamp(baseW.z + baseW.y * 0.45 + 0.15 * surfaceSmooth(0.05, 0.25, slope), 0.0, 1.0);
-      let strataFade = 1.0 - surfaceSmooth(1800.0, 6000.0, d) * 0.45;
-      let strataMod = surfaceStrataTint(
-        detailPosM.xy,
-        detailPosM.z,
-        surfaceMat.strata.x * rockExposure * strataFade,
-        surfaceMat.strata.y,
-        surfaceMat.strataColorA.rgb,
-        surfaceMat.strataColorB.rgb,
-      );
-      albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
+      if (surfaceMat.strata.x > 0.0 && surfaceMat.strata.y > 0.0) {
+        let rockExposure = clamp(baseW.z + baseW.y * 0.45 + 0.15 * smoothstep(0.05, 0.25, slope), 0.0, 1.0);
+        let strataFade = 1.0 - smoothstep(1800.0, 6000.0, d) * 0.45;
+        let strataMod = surfaceStrataTint(
+          detailPosM.xy,
+          detailPosM.z,
+          surfaceMat.strata.x * rockExposure * strataFade,
+          surfaceMat.strata.y,
+          surfaceMat.strataColorA.rgb,
+          surfaceMat.strataColorB.rgb,
+        );
+        albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
+      }
     } else {
       let s0 = surfaceSampleLayer(surfaceMat.layerIds.x, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.x);
       let s1 = surfaceSampleLayer(surfaceMat.layerIds.y, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, sampleW.y);
@@ -555,17 +585,19 @@ fn evaluateTerrainSurfaceGrad(
       );
 
       // Sedimentary strata bands read strongest on exposed layered cliffs and gently across slopes.
-      let rockExposure = clamp(w.z + w.y * 0.45 + 0.15 * surfaceSmooth(0.05, 0.25, slope), 0.0, 1.0);
-      let strataFade = 1.0 - surfaceSmooth(1800.0, 6000.0, d) * 0.45;
-      let strataMod = surfaceStrataTint(
-        detailPosM.xy,
-        detailPosM.z,
-        surfaceMat.strata.x * rockExposure * strataFade,
-        surfaceMat.strata.y,
-        surfaceMat.strataColorA.rgb,
-        surfaceMat.strataColorB.rgb,
-      );
-      albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
+      if (surfaceMat.strata.x > 0.0 && surfaceMat.strata.y > 0.0) {
+        let rockExposure = clamp(w.z + w.y * 0.45 + 0.15 * smoothstep(0.05, 0.25, slope), 0.0, 1.0);
+        let strataFade = 1.0 - smoothstep(1800.0, 6000.0, d) * 0.45;
+        let strataMod = surfaceStrataTint(
+          detailPosM.xy,
+          detailPosM.z,
+          surfaceMat.strata.x * rockExposure * strataFade,
+          surfaceMat.strata.y,
+          surfaceMat.strataColorA.rgb,
+          surfaceMat.strataColorB.rgb,
+        );
+        albedo = clamp(albedo * strataMod, vec3<f32>(0.0), vec3<f32>(1.5));
+      }
     }
   }
 

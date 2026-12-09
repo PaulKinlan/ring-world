@@ -326,6 +326,151 @@ describe('computeCraftVisualUniformsInto pure visual math (#331)', () => {
       expect(Number.isFinite(instances[i])).toBe(true);
     }
   });
+
+  it('emits volumetric boost slipstream ribbons, orbital wake shimmer, and altitude/vacuum-gated ground-wash dust (#1104)', () => {
+    const uniforms = new Float32Array(CRAFT_UNIFORM_FLOATS);
+    const instances = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
+
+    // 1. Flycycle boosting at low altitude in atmosphere emits BOTH dust puffs (>0 alpha) and slipstream ribbons (<0 alpha).
+    const flyState = createCraftVisualState();
+    let res = { shouldDraw: false, trailCount: 0, frameVertCount: 0 };
+    for (let i = 0; i < 45; i++) {
+      res = computeCraftVisualUniformsInto(
+        flyState,
+        makeTelemetry({
+          tier: 'flycycle',
+          mounted: true,
+          speedMps: 65,
+          altAglM: 3.0,
+          airDensity: 1.0,
+          boostActive: true,
+          overWater: false,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(flyState.groundWashIntensity).toBeGreaterThan(0.5);
+    expect(flyState.slipstreamIntensity).toBeGreaterThan(0.7);
+    expect(flyState.orbitalWakeIntensity).toBe(0);
+    expect(uniforms[24]).toBeCloseTo(flyState.groundWashIntensity, 5);
+    expect(uniforms[25]).toBeCloseTo(flyState.slipstreamIntensity, 5);
+    let dustCount = 0;
+    let ribbonCount = 0;
+    for (let i = 0; i < res.trailCount; i++) {
+      const xNdc = instances[i * TRAIL_INSTANCE_FLOATS] ?? 0;
+      const alpha = instances[i * TRAIL_INSTANCE_FLOATS + 7] ?? 0;
+      if (alpha > 0) {
+        dustCount++;
+      } else if (alpha < 0) {
+        ribbonCount++;
+        // Ribbons stay strictly outside the central sightline.
+        expect(Math.abs(xNdc)).toBeGreaterThanOrEqual(0.72);
+      }
+    }
+    expect(dustCount).toBeGreaterThan(0);
+    expect(ribbonCount).toBeGreaterThan(0);
+
+    // 2. Low-altitude ship in atmosphere produces ground-wash dust; exact 0 dust in vacuum AND at high altitude.
+    const shipState = createCraftVisualState();
+    for (let i = 0; i < 45; i++) {
+      res = computeCraftVisualUniformsInto(
+        shipState,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 90,
+          altAglM: 8.0,
+          airDensity: 1.0,
+          boostActive: true,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(shipState.groundWashIntensity).toBeGreaterThan(0.6);
+
+    // Exact 0 ground-wash dust in vacuum (even at 2 m AGL with boost active!).
+    const vacShip = createCraftVisualState();
+    for (let i = 0; i < 45; i++) {
+      computeCraftVisualUniformsInto(
+        vacShip,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 90,
+          altAglM: 2.0,
+          airDensity: 0.0,
+          boostActive: true,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(vacShip.groundWashIntensity).toBe(0);
+    expect(uniforms[24]).toBe(0);
+    expect(vacShip.machGlow).toBe(0);
+
+    // High altitude (> 45 m AGL) in atmosphere: exact 0 ground-wash dust, orbital wake activates at orbital altitude.
+    const orbitalShip = createCraftVisualState();
+    for (let i = 0; i < 60; i++) {
+      computeCraftVisualUniformsInto(
+        orbitalShip,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 980,
+          altAglM: 40_000,
+          airDensity: 0.0,
+          boostActive: false,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(orbitalShip.groundWashIntensity).toBe(0);
+    expect(orbitalShip.machGlow).toBe(0);
+    expect(orbitalShip.orbitalWakeIntensity).toBeGreaterThan(0.9);
+    expect(uniforms[26]).toBeGreaterThan(0.9);
+
+    // 3. reducedMotion suppresses all fast slipstream ribbons and attenuates washAlphaScale.
+    const rmFly = createCraftVisualState();
+    for (let i = 0; i < 30; i++) {
+      res = computeCraftVisualUniformsInto(
+        rmFly,
+        makeTelemetry({
+          tier: 'flycycle',
+          mounted: true,
+          speedMps: 85,
+          altAglM: 2.0,
+          airDensity: 1.0,
+          boostActive: true,
+          reducedMotion: true,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(uniforms[31]).toBeCloseTo(0.35, 5);
+    for (let i = 0; i < res.trailCount; i++) {
+      expect(instances[i * TRAIL_INSTANCE_FLOATS + 7]).toBeGreaterThanOrEqual(0);
+    }
+  });
 });
 
 describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)', () => {
