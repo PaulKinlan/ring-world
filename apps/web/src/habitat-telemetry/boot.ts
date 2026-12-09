@@ -245,6 +245,7 @@ export function attachHabitatTelemetry(
   let expanded = false;
   let prevPos: RingPos | null = null;
   let prevTimeMs = Number.NaN;
+  let lastVel = { vs: 0, vu: 0, vh: 0 };
   let timer: ReturnType<typeof setInterval> | undefined;
 
   let rootEl: HTMLDivElement | null = null;
@@ -312,21 +313,30 @@ export function attachHabitatTelemetry(
     const live = app.readLiveView?.();
     const pos: RingPos = live?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
     const t = nowMs();
-    let vs = 0;
-    let vu = 0;
-    let vh = 0;
-    if (prevPos && Number.isFinite(prevTimeMs) && t > prevTimeMs) {
+    if (!prevPos || !Number.isFinite(prevTimeMs)) {
+      prevPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+      prevTimeMs = t;
+      lastVel = { vs: 0, vu: 0, vh: 0 };
+    } else {
       const dtS = (t - prevTimeMs) / 1_000;
       if (dtS >= 0.01 && dtS <= 5) {
         const C = app.spec?.circumferenceM ?? 262_144;
         const ds = C > 0 ? deltaPosS(prevPos, pos, C) : pos.s - prevPos.s;
-        vs = ds / dtS;
-        vu = (pos.u - prevPos.u) / dtS;
-        vh = (pos.h - prevPos.h) / dtS;
+        lastVel = {
+          vs: ds / dtS,
+          vu: (pos.u - prevPos.u) / dtS,
+          vh: (pos.h - prevPos.h) / dtS,
+        };
+        prevPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+        prevTimeMs = t;
+      } else if (dtS > 5 || dtS < 0) {
+        lastVel = { vs: 0, vu: 0, vh: 0 };
+        prevPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+        prevTimeMs = t;
       }
+      // For 0 <= dtS < 0.01 (e.g. 120 Hz frames or interval firing right after a view tick),
+      // keep prevPos/prevTimeMs anchored and reuse lastVel so speed never drops to 0.
     }
-    prevPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
-    prevTimeMs = t;
 
     let groundH: number | undefined;
     if (typeof opts.readGroundH === 'function') {
@@ -337,7 +347,7 @@ export function attachHabitatTelemetry(
       }
     }
 
-    latest = computeHabitatTelemetry(app.spec, pos, { vs, vu, vh }, groundH);
+    latest = computeHabitatTelemetry(app.spec, pos, lastVel, groundH);
     renderSnapshot(latest);
     dispatchDocEvent(doc, HABITAT_TELEMETRY_EVENT, { expanded, snapshot: latest });
     return latest;
@@ -486,6 +496,7 @@ export function attachHabitatTelemetry(
     if (stopped) return;
     prevPos = null;
     prevTimeMs = Number.NaN;
+    lastVel = { vs: 0, vu: 0, vh: 0 };
     sampleNow();
   });
 

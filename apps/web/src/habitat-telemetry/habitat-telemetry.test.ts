@@ -180,8 +180,55 @@ describe('apps/web/src/habitat-telemetry', () => {
     }
     const s3 = ctrl.getSnapshot();
     expect(s3.isCylinder).toBe(true);
+    expect(s3.speedMps).toBe(0);
     expect(s3.effectiveGravityG).toBeCloseTo(0.5, 2);
     expect(s3.stripBadge.label).toBe('Land Strip 1/3');
+
+    ctrl.stop();
+  });
+
+  it('preserves steady velocity across 120 Hz (8 ms) frames and sub-10 ms timer ticks without flickering to 0', () => {
+    let now = 10_000;
+    let s = 1_000;
+    let tick = 1;
+    const spec = makeCylinderSpec(6);
+    const app = {
+      spec,
+      readLiveView: () => ({
+        tick,
+        pos: { ts0: 0, s, u: 0, h: 0 },
+        look: [0, 0] as [number, number],
+      }),
+    } as unknown as App;
+
+    const ctrl = attachHabitatTelemetry(app, {
+      doc: null,
+      win: null,
+      sampleMs: 0,
+      nowMs: () => now,
+      mountHud: false,
+    });
+
+    // Advance at 30 m/s across 6 consecutive 120 Hz (8 ms) frames + a 2 ms timer tick
+    const speedSamples: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      now += 8;
+      s += 30 * 0.008;
+      tick += 1;
+      speedSamples.push(ctrl.sampleNow().speedMps);
+    }
+    // After the first >= 10 ms window closes (tick index 1 at +16 ms), speed stays ~30 m/s on every frame
+    for (let i = 1; i < speedSamples.length; i++) {
+      expect(speedSamples[i]).toBeCloseTo(30, 1);
+    }
+    // Spinward Coriolis weight shift is also live (v_s = +30 m/s > 0 -> g > 1.00 g at h = 0)
+    expect(ctrl.getSnapshot().effectiveGravityG).toBeGreaterThan(1.0);
+
+    // Sub-10 ms interval firing 2 ms later must reuse last velocity instead of flickering to 0
+    now += 2;
+    s += 30 * 0.002;
+    tick += 1;
+    expect(ctrl.sampleNow().speedMps).toBeCloseTo(30, 1);
 
     ctrl.stop();
   });
