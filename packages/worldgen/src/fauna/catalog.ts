@@ -27,9 +27,9 @@ const ACTIVITIES: readonly ActivityCycle[] = ['diurnal', 'crepuscular', 'nocturn
 
 function groundAlbedo(rgb: Rgb): Rgb {
   return [
-    clamp(rgb[0], MIN_FAUNA_ALBEDO, MAX_FAUNA_ALBEDO),
-    clamp(rgb[1], MIN_FAUNA_ALBEDO, MAX_FAUNA_ALBEDO),
-    clamp(rgb[2], MIN_FAUNA_ALBEDO, MAX_FAUNA_ALBEDO),
+    Number.isFinite(rgb[0]) ? clamp(rgb[0], MIN_FAUNA_ALBEDO, MAX_FAUNA_ALBEDO) : 0.25,
+    Number.isFinite(rgb[1]) ? clamp(rgb[1], MIN_FAUNA_ALBEDO, MAX_FAUNA_ALBEDO) : 0.25,
+    Number.isFinite(rgb[2]) ? clamp(rgb[2], MIN_FAUNA_ALBEDO, MAX_FAUNA_ALBEDO) : 0.25,
   ];
 }
 
@@ -123,8 +123,11 @@ function proportionsForPlan(
   cruiseSpeedMps: number;
   herdSize: readonly [number, number];
 } {
-  const spanBias = clamp(lerp(0.6, 1.4, rng.nextFloat()) * lerp(sizeMinM, sizeMaxM, 0.5), 0.3, 6.0);
-  const lengthScale = lerp(1, gravityScale, 0.35);
+  const safeMin = Number.isFinite(sizeMinM) && sizeMinM > 0 ? sizeMinM : 0.8;
+  const safeMax = Number.isFinite(sizeMaxM) && sizeMaxM > 0 ? sizeMaxM : 2.2;
+  const safeGrav = Number.isFinite(gravityScale) && gravityScale > 0 ? gravityScale : 1;
+  const spanBias = clamp(lerp(0.6, 1.4, rng.nextFloat()) * lerp(safeMin, safeMax, 0.5), 0.3, 6.0);
+  const lengthScale = lerp(1, safeGrav, 0.35);
 
   switch (bodyPlan) {
     case 'grazer': {
@@ -134,8 +137,8 @@ function proportionsForPlan(
       const maxC = clamp(minC + Math.round(rng.range(4, 14)), minC, 32);
       return {
         bodyLengthM: baseLen * lengthScale,
-        shoulderHeightM: baseShoulder * gravityScale,
-        cruiseSpeedMps: clamp(rng.range(2.2, 5.4) * lerp(0.85, 1.15, gravityScale), 1.5, 8.0),
+        shoulderHeightM: baseShoulder * safeGrav,
+        cruiseSpeedMps: clamp(rng.range(2.2, 5.4) * lerp(0.85, 1.15, safeGrav), 1.5, 8.0),
         herdSize: [minC, maxC],
       };
     }
@@ -146,7 +149,7 @@ function proportionsForPlan(
       const maxC = clamp(minC + Math.round(rng.range(6, 18)), minC, 42);
       return {
         bodyLengthM: baseLen * lengthScale,
-        shoulderHeightM: baseShoulder * gravityScale,
+        shoulderHeightM: baseShoulder * safeGrav,
         cruiseSpeedMps: clamp(rng.range(8.5, 17.5), 6.0, 24.0),
         herdSize: [minC, maxC],
       };
@@ -158,7 +161,7 @@ function proportionsForPlan(
       const maxC = clamp(minC + Math.round(rng.range(10, 28)), minC, 64);
       return {
         bodyLengthM: baseLen * lengthScale,
-        shoulderHeightM: baseShoulder * gravityScale,
+        shoulderHeightM: baseShoulder * safeGrav,
         cruiseSpeedMps: clamp(rng.range(2.4, 6.2), 1.5, 9.0),
         herdSize: [minC, maxC],
       };
@@ -170,19 +173,19 @@ function proportionsForPlan(
       const maxC = clamp(minC + Math.round(rng.range(2, 6)), minC, 12);
       return {
         bodyLengthM: baseLen * lengthScale,
-        shoulderHeightM: baseShoulder * gravityScale,
+        shoulderHeightM: baseShoulder * safeGrav,
         cruiseSpeedMps: clamp(rng.range(1.2, 3.2), 0.8, 5.0),
         herdSize: [minC, maxC],
       };
     }
-    case 'construct': {
+    default: {
       const baseLen = clamp(rng.range(1.3, 2.2), 1.0, 2.6);
       const baseShoulder = clamp(baseLen * rng.range(0.55, 0.78), 0.7, 1.9);
       const minC = 1;
       const maxC = Math.round(rng.range(2, 3));
       return {
         bodyLengthM: baseLen * lengthScale,
-        shoulderHeightM: baseShoulder * gravityScale,
+        shoulderHeightM: baseShoulder * safeGrav,
         cruiseSpeedMps: rng.range(2.0, 3.5),
         herdSize: [minC, maxC],
       };
@@ -224,8 +227,8 @@ function buildFaunaSpecies(
     baseRgb: groundAlbedo(baseRgb),
     accentRgb: groundAlbedo(accentRgb),
     activityCycle: pickActivity(duskResponse, bodyPlan, rng),
-    preferredTemp: clamp(preferredTemp, 0, 1),
-    preferredMoisture: clamp(preferredMoisture, 0, 1),
+    preferredTemp: Number.isFinite(preferredTemp) ? clamp(preferredTemp, 0, 1) : 0.5,
+    preferredMoisture: Number.isFinite(preferredMoisture) ? clamp(preferredMoisture, 0, 1) : 0.5,
     seasonPeak: rng.nextFloat(),
     ecologySpeciesId,
   };
@@ -254,7 +257,8 @@ function constructPalette(condition: Condition, rng: Pcg32): { base: Rgb; accent
 export function generateFaunaCatalog(spec: RingSpec, opts: FaunaCatalogOptions = {}): FaunaCatalog {
   const tree: TreeOfLife = generateTreeOfLife(spec, opts);
   const { biosphere } = tree;
-  const gravityScale = biosphere.heightScale;
+  const gravityScale =
+    Number.isFinite(biosphere.heightScale) && biosphere.heightScale > 0 ? biosphere.heightScale : 1;
 
   const list: FaunaSpecies[] = [];
   const hasPlan = new Set<FaunaBodyPlan>();
@@ -309,7 +313,10 @@ export function generateFaunaCatalog(spec: RingSpec, opts: FaunaCatalogOptions =
     if (hasPlan.has(plan)) continue;
     const seed = deriveSeed(biosphere.seed, 'fauna-clade', plan);
     const rng = new Pcg32(seed);
-    const templateLin = tree.lineages[p % tree.lineages.length] as Lineage;
+    const templateLin =
+      tree.lineages.length > 0 ? tree.lineages[p % tree.lineages.length] : undefined;
+    const fallbackBase: Rgb = [0.35, 0.32, 0.28];
+    const fallbackAccent: Rgb = [0.22, 0.38, 0.4];
     const surface: FaunaSurface =
       plan === 'glider'
         ? 'feather'
@@ -324,15 +331,15 @@ export function generateFaunaCatalog(spec: RingSpec, opts: FaunaCatalogOptions =
       buildFaunaSpecies(
         id,
         `fauna-${plan}-base`,
-        templateLin.index,
+        templateLin ? templateLin.index : 0,
         rng.nextU32(),
         plan,
         surface,
         limbCount,
         [0.8, 2.2],
         gravityScale,
-        templateLin.baseColour,
-        templateLin.accentColour,
+        templateLin ? templateLin.baseColour : fallbackBase,
+        templateLin ? templateLin.accentColour : fallbackAccent,
         biosphere.duskResponse,
         rng.range(0.25, 0.75),
         rng.range(0.25, 0.75),
