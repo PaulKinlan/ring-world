@@ -21,6 +21,54 @@ export const A11Y_CAPTION_SCALE_MIN = 0.85;
 export const A11Y_CAPTION_SCALE_MAX = 1.75;
 export const A11Y_SCALE_PRESETS = [0.75, 1, 1.25, 1.5, 2] as const;
 
+export type A11ySurveyAimAssist = 'off' | 'gentle' | 'wide';
+export type A11yOneHandedPreset = 'standard' | 'left-hand' | 'right-hand';
+
+export const A11Y_SURVEY_AIM_ASSIST_OPTIONS: readonly {
+  readonly id: A11ySurveyAimAssist;
+  readonly label: string;
+  readonly snapRadiusDeg: number;
+}[] = [
+  { id: 'off', label: 'Off', snapRadiusDeg: 0 },
+  { id: 'gentle', label: 'Gentle', snapRadiusDeg: 4 },
+  { id: 'wide', label: 'Wide', snapRadiusDeg: 9 },
+];
+
+export const A11Y_ONE_HANDED_PRESETS: readonly {
+  readonly id: A11yOneHandedPreset;
+  readonly label: string;
+  readonly hint: string;
+}[] = [
+  {
+    id: 'standard',
+    label: 'Standard',
+    hint: 'WASD move · Mouse look · Shift sprint · Click survey',
+  },
+  {
+    id: 'left-hand',
+    label: 'Left-Hand',
+    hint: 'WASD move · Q/E turn · R/F pitch · Shift sprint · G survey',
+  },
+  {
+    id: 'right-hand',
+    label: 'Right-Hand',
+    hint: 'IJKL / Arrows move · U/O turn · H/N pitch · RShift sprint · P survey',
+  },
+];
+
+const VALID_SURVEY_AIM_ASSIST: ReadonlySet<string> = new Set(
+  A11Y_SURVEY_AIM_ASSIST_OPTIONS.map((o) => o.id),
+);
+const VALID_ONE_HANDED_PRESETS: ReadonlySet<string> = new Set(
+  A11Y_ONE_HANDED_PRESETS.map((p) => p.id),
+);
+
+export function surveyAimAssistDeg(mode: A11ySurveyAimAssist | undefined): number {
+  if (mode === 'wide') return 9;
+  if (mode === 'gentle') return 4;
+  return 0;
+}
+
 export interface A11yPreferences {
   readonly uiScale: number;
   readonly highContrast: boolean;
@@ -31,6 +79,12 @@ export interface A11yPreferences {
   readonly ambienceGain: number;
   readonly effectsGain: number;
   readonly uiGain: number;
+  /** Motor accessibility (30-accessibility.md): toggle sprint & survey instead of holding. */
+  readonly holdToToggleInput?: boolean;
+  /** Motor accessibility (30-accessibility.md): survey pointer snap-assist radius. */
+  readonly surveyAimAssist?: A11ySurveyAimAssist;
+  /** Motor accessibility (30-accessibility.md): one-handed keyboard control preset. */
+  readonly oneHandedPreset?: A11yOneHandedPreset;
 }
 
 export interface A11ySettingsPanelDetail {
@@ -49,6 +103,9 @@ export const DEFAULT_A11Y_PREFERENCES: A11yPreferences = {
   ambienceGain: 1,
   effectsGain: 1,
   uiGain: 1,
+  holdToToggleInput: false,
+  surveyAimAssist: 'off',
+  oneHandedPreset: 'standard',
 };
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -100,6 +157,18 @@ export function normalizeA11yPreferences(raw: unknown): A11yPreferences {
         ? clampGain(r.effectsGain)
         : DEFAULT_A11Y_PREFERENCES.effectsGain,
     uiGain: typeof r.uiGain === 'number' ? clampGain(r.uiGain) : DEFAULT_A11Y_PREFERENCES.uiGain,
+    holdToToggleInput:
+      typeof r.holdToToggleInput === 'boolean'
+        ? r.holdToToggleInput
+        : DEFAULT_A11Y_PREFERENCES.holdToToggleInput,
+    surveyAimAssist:
+      typeof r.surveyAimAssist === 'string' && VALID_SURVEY_AIM_ASSIST.has(r.surveyAimAssist)
+        ? (r.surveyAimAssist as A11ySurveyAimAssist)
+        : DEFAULT_A11Y_PREFERENCES.surveyAimAssist,
+    oneHandedPreset:
+      typeof r.oneHandedPreset === 'string' && VALID_ONE_HANDED_PRESETS.has(r.oneHandedPreset)
+        ? (r.oneHandedPreset as A11yOneHandedPreset)
+        : DEFAULT_A11Y_PREFERENCES.oneHandedPreset,
   };
 }
 
@@ -172,5 +241,23 @@ export function applyA11yPreferencesToHost(
     uiRoot.setAttribute('data-aw-reduced-motion', 'true');
   } else {
     uiRoot.removeAttribute('data-aw-reduced-motion');
+  }
+
+  if (prefs.holdToToggleInput) {
+    uiRoot.setAttribute('data-aw-hold-toggle', 'true');
+  } else {
+    uiRoot.removeAttribute('data-aw-hold-toggle');
+  }
+
+  if (prefs.surveyAimAssist && prefs.surveyAimAssist !== 'off') {
+    uiRoot.setAttribute('data-aw-survey-assist', prefs.surveyAimAssist);
+  } else {
+    uiRoot.removeAttribute('data-aw-survey-assist');
+  }
+
+  if (prefs.oneHandedPreset && prefs.oneHandedPreset !== 'standard') {
+    uiRoot.setAttribute('data-aw-one-handed', prefs.oneHandedPreset);
+  } else {
+    uiRoot.removeAttribute('data-aw-one-handed');
   }
 }
