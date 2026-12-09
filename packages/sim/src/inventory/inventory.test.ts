@@ -176,4 +176,56 @@ describe('sim/inventory (#1349)', () => {
     );
     expect(perTickMs).toBeLessThan(BUDGET_INVENTORY_TICK_MS * 10);
   });
+
+  it('rejects non-positive/NaN drop counts without wiping stacks, resets pack/shelter across setRing, clears hudDetail.visible when disabled, and validates counts first (#1535)', () => {
+    const small = presets.small;
+    if (!small) throw new Error('Missing small ring preset');
+    const ringA = ringSpecFromName('inv-ring-a', { ...small, gravityG: 1 }).spec;
+    const ringB = ringSpecFromName('inv-ring-b', { ...small, gravityG: 1 }).spec;
+
+    const w = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(w, ringA, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+    expect(grantDugMaterial(w, 'soil', 5).granted).toBe(5);
+    expect(harvestNativeFlora(w, 'reed-fibre', 3).granted).toBe(3);
+    expect(salvageBuildersRuins(w, 'builder-alloy', 1).granted).toBe(1);
+    setInventorySheltered(w, true);
+
+    // 1. Explicit count <= 0 or NaN must be a safe no-op (never drop the whole stack).
+    expect(dropInventorySlot(w, 0, 0)).toBeNull();
+    expect(dropInventorySlot(w, 0, -2)).toBeNull();
+    expect(dropInventorySlot(w, 0, Number.NaN)).toBeNull();
+    expect(dropInventorySlot(w, 0, Number.POSITIVE_INFINITY)).toBeNull();
+    expect(getInventoryHudDetail(w).slots[0]?.count).toBe(5);
+    // Omitted count still drops the entire stack.
+    expect(dropInventorySlot(w, 0)).toEqual({ itemId: 'soil', count: 5 });
+
+    // 2. Non-finite / <= 0 counts return 'invalid-count' before kind mismatches.
+    expect(harvestNativeFlora(w, 'soil', Number.NaN).reason).toBe('invalid-count');
+    expect(harvestNativeFlora(w, 'soil', 0).reason).toBe('invalid-count');
+    expect(salvageBuildersRuins(w, 'soil', -3).reason).toBe('invalid-count');
+
+    // 3. Disabling flag clears both hudDetail.active AND hudDetail.visible on tick.
+    const detailRef = getInventoryHudDetail(w);
+    expect(detailRef.active).toBe(true);
+    expect(detailRef.visible).toBe(true);
+    (w.flags as Set<string>).delete(SIM_SURVIVAL_FLAG);
+    inventorySystem.tick(w, 1 / 60);
+    expect(detailRef.active).toBe(false);
+    expect(detailRef.visible).toBe(false);
+    (w.flags as Set<string>).add(SIM_SURVIVAL_FLAG);
+    inventorySystem.tick(w, 1 / 60);
+    expect(detailRef.active).toBe(true);
+    expect(detailRef.visible).toBe(true);
+
+    // 4. Switching rings via setRing resets pack slots, weight, counters, and sheltered state.
+    setRing(w, ringB, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+    const afterSwitch = getInventoryHudDetail(w);
+    expect(afterSwitch.usedSlots).toBe(0);
+    expect(afterSwitch.weightKg).toBe(0);
+    expect(afterSwitch.harvestedCount).toBe(0);
+    expect(afterSwitch.craftedCount).toBe(0);
+    expect(afterSwitch.salvagedCount).toBe(0);
+    expect(afterSwitch.sheltered).toBe(false);
+    expect(exportWorldInventorySnapshot(w).slots).toEqual([]);
+  });
 });
