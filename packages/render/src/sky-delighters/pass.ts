@@ -218,7 +218,11 @@ export class SkyDelightersPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#paramsBuffer = paramsBuffer;
     } catch (err) {
-      paramsBuffer?.destroy();
+      try {
+        paramsBuffer?.destroy();
+      } catch {
+        // Ignore lost-device cleanup error.
+      }
       if (this.#initToken === token) {
         this.destroy();
       }
@@ -601,11 +605,15 @@ export class SkyDelightersPass implements RenderPass {
       pass.draw(6, quadCount);
       this.lastDrawCalls = 1;
     } finally {
-      if (scissorApplied && pass) pass.setScissorRect(0, 0, fbW, fbH);
       if (ownPass) {
-        pass?.end();
-        this.#color.view = undefined as unknown as GPUTextureView;
-        this.#depth.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#color.view = undefined as unknown as GPUTextureView;
+          this.#depth.view = undefined as unknown as GPUTextureView;
+        }
+      } else if (scissorApplied && pass) {
+        pass.setScissorRect(0, 0, fbW, fbH);
       }
     }
   }
@@ -613,7 +621,11 @@ export class SkyDelightersPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
-    this.#paramsBuffer?.destroy();
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors so remaining handles still clear.
+    }
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
