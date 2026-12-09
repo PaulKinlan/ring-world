@@ -8,6 +8,7 @@ owns:
   - packages/render/src/weather/**
   - apps/web/src/flags/weather-precip.ts
   - apps/web/src/flags/weather-precip.test.ts
+  - tools/bench/gpu-checks/render-weather.ts
 depends_on: [worldgen-weather, render-core, light, m1-integration]
 critical_path: false
 size: M
