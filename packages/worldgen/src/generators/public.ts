@@ -1,4 +1,6 @@
 // Public exports for packages/worldgen/src/generators (#2219).
+export { archipelagoV1Generator } from './archipelago-v1.ts';
+export { canyonRiftV1Generator } from './canyon-rift-v1.ts';
 export {
   BAND_MULLION_HALF_PHASE,
   DEFAULT_BANDED_PAIRS,

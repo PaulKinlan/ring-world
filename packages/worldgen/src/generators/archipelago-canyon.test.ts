@@ -5,8 +5,30 @@ import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { archipelagoV1Generator } from './archipelago-v1.ts';
 import { canyonRiftV1Generator } from './canyon-rift-v1.ts';
+import { generatorForSpec, hasWorldGenerator, listWorldGenerators } from './registry.ts';
 
 describe('pluggable world generators: archipelago-v1 & canyon-rift-v1 (#2219)', () => {
+  it('registers all 5 built-in pluggable WorldGenerators and resolves archipelago-v1 & canyon-rift-v1', () => {
+    expect(hasWorldGenerator('archipelago-v1')).toBe(true);
+    expect(hasWorldGenerator('canyon-rift-v1')).toBe(true);
+    const ids = listWorldGenerators().map((g) => g.id);
+    expect(ids).toContain('ring-v1');
+    expect(ids).toContain('oneill-habitat-v1');
+    expect(ids).toContain('oneill-banded-v1');
+    expect(ids).toContain('archipelago-v1');
+    expect(ids).toContain('canyon-rift-v1');
+
+    const archSpec = ringSpecFromName('coral-reg', {
+      ...presets.small,
+      generator: 'archipelago-v1',
+    }).spec;
+    const canyonSpec = ringSpecFromName('canyon-reg', {
+      ...presets.small,
+      generator: 'canyon-rift-v1',
+    }).spec;
+    expect(generatorForSpec(archSpec)).toBe(archipelagoV1Generator);
+    expect(generatorForSpec(canyonSpec)).toBe(canyonRiftV1Generator);
+  });
   it('archipelago-v1 generates ~78% ocean, shallow turquoise shelves, deep basins, volcanic peaks, and exact s = 0 wrap', async () => {
     for (const preset of [presets.small, cylinderPresets.islandThree]) {
       const { spec } = ringSpecFromName('coral-chain-alpha', {
