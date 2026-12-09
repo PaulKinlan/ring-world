@@ -127,6 +127,9 @@ dialog.aw-uchart-dialog::backdrop {
 button.aw-uchart-sys-btn {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
+  align-items: stretch;
+  width: 100%;
   gap: 0.14rem;
   padding: 0.42rem 0.55rem;
   border-radius: 0.44em;

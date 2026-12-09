@@ -163,6 +163,44 @@ describe('ui/panels/universe-chart Chromium (#1393)', () => {
     uiRoot.classList.remove('aw-clean');
   });
 
+  it('does not vertically compress or clip .aw-uchart-sys-btn rows when list exceeds max-height (#1582)', () => {
+    const { host } = setup();
+    const manySystems = Array.from({ length: 8 }, (_, idx) => ({
+      id: `sys-${idx}`,
+      name: `System ${idx}`,
+      starClass: 'G2V',
+      ringClass: idx % 2 === 0 ? 'great' : 'small',
+      xNorm: (idx + 1) / 10,
+      yNorm: 0.5,
+      distanceLy: idx * 14.2,
+      gateLinked: idx < 4,
+      discovered: true,
+      address: `/r/sys-${idx}`,
+    }));
+    document.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_EVENT, {
+        detail: sampleChart({ openDialog: true, systems: manySystems }),
+      }),
+    );
+
+    const list = host.querySelector<HTMLElement>('.aw-uchart-systems');
+    const buttons = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('button.aw-uchart-sys-btn'),
+    );
+    expect(list).toBeTruthy();
+    expect(buttons).toHaveLength(8);
+    for (const btn of buttons) {
+      const meta = btn.querySelector<HTMLElement>('.aw-uchart-sys-meta');
+      expect(meta).toBeTruthy();
+      const btnRect = btn.getBoundingClientRect();
+      const metaRect = meta?.getBoundingClientRect();
+      expect(btnRect.height).toBeGreaterThanOrEqual(40);
+      expect(metaRect?.bottom ?? 0).toBeLessThanOrEqual(btnRect.bottom + 0.5);
+      expect(btn.scrollHeight).toBeLessThanOrEqual(btn.clientHeight + 1);
+    }
+    expect((list?.scrollHeight ?? 0) > (list?.clientHeight ?? 0)).toBe(true);
+  });
+
   it('meets < 0.01 ms dormant and < 0.15 ms active update budgets via measureBudget', async () => {
     const { host, handle } = setup();
     const N = 300;
