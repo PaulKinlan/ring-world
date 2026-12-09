@@ -19,6 +19,8 @@ export {
   discoverReferenceScenes,
   filterRunnableReferenceScenes,
   modeSettings,
+  resolveVisualConcurrency,
+  resolveVisualSettleMs,
   runVisualSuite,
   type VisualMode,
   type VisualRunOptions,
