@@ -1,0 +1,544 @@
+// Auto-discovered WebGPU pass for Resonance Echo-Stones (`?flags=echo-stones`, Refs #193).
+// Coalesces directly into `sharedColorPass` when writable depth is available (`!prepassRan`),
+// or falls back to a single depth+color load/store pass with zero per-frame heap allocations
+// and zero-draw fast skip when inactive or no stones are in range.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
+import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { ShadowResources } from '../shadows/resources.ts';
+import { shadowAtWgsl } from '../shadows/shadow-at.ts';
+import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
+import echoStonesBodyWgsl from './echo-stones.wgsl?raw';
+import {
+  buildEchoStoneMesh,
+  createEchoStonePackScratch,
+  ECHO_STONE_DRAW_DISTANCE_M,
+  ECHO_STONE_FADE_START_M,
+  ECHO_STONE_INSTANCE_BYTES,
+  ECHO_STONE_INSTANCE_FLOATS,
+  ECHO_STONE_VERTEX_BYTES,
+  ECHO_STONES_FLAG,
+  ECHO_STONES_PASS_ORDER,
+  type EchoStoneRenderItem,
+  MAX_VISIBLE_ECHO_STONES,
+  packVisibleEchoStonesInto,
+} from './types.ts';
+
+/** Feature flag gating Resonance Echo-Stones (`?flags=echo-stones`). */
+export const flag = ECHO_STONES_FLAG;
+
+/** Composed WGSL source verified by static WGSL lint & tests. */
+export const ECHO_STONES_SHADER_WGSL = composeWgsl(
+  FRAME_UNIFORMS_WGSL,
+  CYLINDER_MATH_WGSL,
+  shadowAtWgsl(1),
+  ambientSampleWgsl(2),
+  echoStonesBodyWgsl,
+);
+
+const ECHO_PARAMS_BYTES = 32;
+
+export interface EchoStonesPassStats {
+  lastVisibleCount: number;
+  lastDrawCalls: number;
+  lastCoalesced: boolean;
+  lastBindGroupRebuilds: number;
+}
+
+export class EchoStonesPass implements RenderPass {
+  readonly name = 'echo-stones';
+  readonly order = ECHO_STONES_PASS_ORDER;
+
+  readonly stats: EchoStonesPassStats = {
+    lastVisibleCount: 0,
+    lastDrawCalls: 0,
+    lastCoalesced: false,
+    lastBindGroupRebuilds: 0,
+  };
+
+  #initToken = 0;
+  #destroyed = false;
+  #device: GPUDevice | null = null;
+  #ring: RingSpec | null = null;
+  #monolithPipeline: GPURenderPipeline | null = null;
+  #ringPipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #vertexBuffer: GPUBuffer | null = null;
+  #indexBuffer: GPUBuffer | null = null;
+  #indexCount = 0;
+  #instanceBuffer: GPUBuffer | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+
+  #shadows: ShadowResources | null = null;
+  #ambient: AmbientResources | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+
+  #items: readonly EchoStoneRenderItem[] = [];
+  #reducedMotion = false;
+  #drawDistanceM = ECHO_STONE_DRAW_DISTANCE_M;
+
+  readonly #scratch = createEchoStonePackScratch(MAX_VISIBLE_ECHO_STONES);
+  readonly #paramsData = new Float32Array(8);
+  readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthLoadOp: 'load',
+    depthStoreOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'echo-stones',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
+
+  /** Replaces the active Echo-Stone list for the current ring cleanly. */
+  setEchoStones(items: readonly EchoStoneRenderItem[] | null): void {
+    this.#items = items ?? [];
+  }
+
+  /** Returns the currently active Echo-Stone list. */
+  getEchoStones(): readonly EchoStoneRenderItem[] {
+    return this.#items;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` static pulse freezing. */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = reduced;
+  }
+
+  /** Overrides maximum draw distance (metres, clamped >= 40 m). */
+  setDrawDistance(distM: number): void {
+    if (Number.isFinite(distM)) {
+      this.#drawDistanceM = Math.max(40, Math.min(400, distM));
+    }
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    const token = ++this.#initToken;
+    this.#destroyed = false;
+    this.#ring = ring;
+
+    let vertexBuffer: GPUBuffer | null = null;
+    let indexBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    let paramsBuffer: GPUBuffer | null = null;
+    let shadows: ShadowResources | null = null;
+    let ambient: AmbientResources | null = null;
+
+    try {
+      shadows = ShadowResources.acquire(device);
+      ambient = AmbientResources.acquire(device);
+      const mod = device.createShaderModule({
+        label: 'echo-stones',
+        code: ECHO_STONES_SHADER_WGSL,
+      });
+
+      const layout = device.createBindGroupLayout({
+        label: 'echo-stones',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+
+      const pipeLayout = device.createPipelineLayout({
+        label: 'echo-stones',
+        bindGroupLayouts: [layout, shadows.layout, ambient.layout],
+      });
+
+      const makePipe = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
+
+      const [monolithPipeline, ringPipeline] = await Promise.all([
+        makePipe({
+          label: 'echo-stones-monolith',
+          layout: pipeLayout,
+          vertex: {
+            module: mod,
+            entryPoint: 'vsMonolith',
+            buffers: [
+              {
+                arrayStride: ECHO_STONE_VERTEX_BYTES,
+                attributes: [
+                  { shaderLocation: 0, offset: 0, format: 'float32x4' },
+                  { shaderLocation: 1, offset: 16, format: 'float32x4' },
+                ],
+              },
+            ],
+          },
+          fragment: {
+            module: mod,
+            entryPoint: 'fsMonolith',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: {
+            topology: 'triangle-list',
+            frontFace: 'cw',
+            cullMode: 'back',
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        }),
+        makePipe({
+          label: 'echo-stones-pulse-ring',
+          layout: pipeLayout,
+          vertex: {
+            module: mod,
+            entryPoint: 'vsPulseRing',
+          },
+          fragment: {
+            module: mod,
+            entryPoint: 'fsPulseRing',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          primitive: {
+            topology: 'triangle-strip',
+            cullMode: 'none',
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater',
+          },
+        }),
+      ]);
+
+      if (this.#initToken !== token || this.#destroyed) {
+        shadows.release();
+        ambient.release();
+        return;
+      }
+
+      const mesh = buildEchoStoneMesh();
+      const vBytes = Math.ceil(mesh.vertices.byteLength / 4) * 4;
+      const iBytes = Math.ceil(mesh.indices.byteLength / 4) * 4;
+
+      vertexBuffer = device.createBuffer({
+        label: 'echo-stones-vertices',
+        size: vBytes,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(
+        vertexBuffer,
+        0,
+        mesh.vertices.buffer,
+        mesh.vertices.byteOffset,
+        mesh.vertices.byteLength,
+      );
+
+      indexBuffer = device.createBuffer({
+        label: 'echo-stones-indices',
+        size: iBytes,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(
+        indexBuffer,
+        0,
+        mesh.indices.buffer,
+        mesh.indices.byteOffset,
+        mesh.indices.byteLength,
+      );
+
+      instanceBuffer = device.createBuffer({
+        label: 'echo-stones-instances',
+        size: MAX_VISIBLE_ECHO_STONES * ECHO_STONE_INSTANCE_BYTES,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+
+      paramsBuffer = device.createBuffer({
+        label: 'echo-stones-params',
+        size: ECHO_PARAMS_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+
+      if (this.#initToken !== token || this.#destroyed) {
+        vertexBuffer.destroy();
+        indexBuffer.destroy();
+        instanceBuffer.destroy();
+        paramsBuffer.destroy();
+        shadows.release();
+        ambient.release();
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#monolithPipeline = monolithPipeline;
+      this.#ringPipeline = ringPipeline;
+      this.#vertexBuffer = vertexBuffer;
+      this.#indexBuffer = indexBuffer;
+      this.#indexCount = mesh.indexCount;
+      this.#instanceBuffer = instanceBuffer;
+      this.#paramsBuffer = paramsBuffer;
+      this.#shadows = shadows;
+      this.#ambient = ambient;
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+    } catch (err) {
+      try {
+        vertexBuffer?.destroy();
+      } catch {}
+      try {
+        indexBuffer?.destroy();
+      } catch {}
+      try {
+        instanceBuffer?.destroy();
+      } catch {}
+      try {
+        paramsBuffer?.destroy();
+      } catch {}
+      shadows?.release();
+      ambient?.release();
+      throw err;
+    }
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+  }
+
+  #ensureBindGroup(
+    device: GPUDevice,
+    layout: GPUBindGroupLayout,
+    frameUniforms: GPUBuffer,
+  ): GPUBindGroup | null {
+    if (!this.#paramsBuffer || !this.#instanceBuffer) return null;
+    if (this.#bindGroup && this.#boundFrameUniforms === frameUniforms) {
+      return this.#bindGroup;
+    }
+    this.#bindGroup = device.createBindGroup({
+      label: 'echo-stones',
+      layout,
+      entries: [
+        { binding: 0, resource: { buffer: frameUniforms } },
+        { binding: 1, resource: { buffer: this.#paramsBuffer } },
+        { binding: 2, resource: { buffer: this.#instanceBuffer } },
+      ],
+    });
+    this.#boundFrameUniforms = frameUniforms;
+    this.stats.lastBindGroupRebuilds++;
+    return this.#bindGroup;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+
+    if (
+      this.#destroyed ||
+      !this.#device ||
+      !this.#monolithPipeline ||
+      !this.#ringPipeline ||
+      !this.#layout ||
+      !this.#vertexBuffer ||
+      !this.#indexBuffer ||
+      !this.#instanceBuffer ||
+      !this.#paramsBuffer ||
+      !this.#shadows ||
+      !this.#ambient ||
+      !this.#ring ||
+      this.#items.length === 0 ||
+      this.#indexCount <= 0
+    ) {
+      return;
+    }
+
+    if (
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width < 1 ||
+      ctx.height < 1
+    ) {
+      return;
+    }
+
+    this.#camPos.ts0 = ctx.view.ts0;
+    this.#camPos.s = ctx.view.s;
+    this.#camPos.u = ctx.view.u;
+    this.#camPos.h = ctx.view.h;
+
+    const visible = packVisibleEchoStonesInto(
+      this.#items,
+      this.#camPos,
+      this.#ring.circumferenceM,
+      this.#scratch.instanceData,
+      this.#scratch.selIdx,
+      this.#scratch.selDistSq,
+      this.#drawDistanceM,
+      MAX_VISIBLE_ECHO_STONES,
+    );
+    if (visible <= 0) return;
+
+    const bg = this.#ensureBindGroup(this.#device, this.#layout, ctx.frameUniforms);
+    if (!bg) return;
+
+    this.#device.queue.writeBuffer(
+      this.#instanceBuffer,
+      0,
+      this.#scratch.instanceData.buffer,
+      this.#scratch.instanceData.byteOffset,
+      visible * ECHO_STONE_INSTANCE_FLOATS * 4,
+    );
+
+    const fadeStart = Math.min(ECHO_STONE_FADE_START_M, this.#drawDistanceM * 0.85);
+    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const motionScale = this.#reducedMotion ? 0 : 1;
+
+    this.#paramsData[0] = this.#drawDistanceM;
+    this.#paramsData[1] = fadeStart;
+    this.#paramsData[2] = safeTimeS;
+    this.#paramsData[3] = motionScale;
+    this.#paramsData[4] = visible;
+    this.#paramsData[5] = 0;
+    this.#paramsData[6] = 0;
+    this.#paramsData[7] = 0;
+    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+
+    this.#shadows.flush();
+
+    const hifi = ctx as HifiFrameContext;
+    const shared =
+      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      if (shared) {
+        pass = shared.encoder;
+        this.stats.lastCoalesced = true;
+        const rawW =
+          hifi.targets &&
+          Number.isFinite(hifi.targets.internalWidth) &&
+          hifi.targets.internalWidth >= 1
+            ? hifi.targets.internalWidth
+            : ctx.width;
+        const rawH =
+          hifi.targets &&
+          Number.isFinite(hifi.targets.internalHeight) &&
+          hifi.targets.internalHeight >= 1
+            ? hifi.targets.internalHeight
+            : ctx.height;
+        const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
+        const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
+        if (fbW > 0 && fbH > 0) {
+          if (typeof pass.setViewport === 'function') {
+            pass.setViewport(0, 0, fbW, fbH, 0, 1);
+          }
+          if (typeof pass.setScissorRect === 'function') {
+            pass.setScissorRect(0, 0, fbW, fbH);
+          }
+        }
+      } else {
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      }
+
+      pass.setBindGroup(0, bg);
+      pass.setBindGroup(1, this.#shadows.bindGroup);
+      pass.setBindGroup(2, this.#ambient.bindGroup);
+
+      pass.setPipeline(this.#monolithPipeline);
+      pass.setVertexBuffer(0, this.#vertexBuffer);
+      pass.setIndexBuffer(this.#indexBuffer, 'uint16');
+      pass.drawIndexed(this.#indexCount, visible, 0, 0, 0);
+
+      pass.setPipeline(this.#ringPipeline);
+      pass.draw(4, visible, 0, 0);
+    } finally {
+      if (!shared) {
+        pass?.end();
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
+    }
+
+    this.stats.lastVisibleCount = visible;
+    this.stats.lastDrawCalls = 2;
+  }
+
+  destroy(): void {
+    this.#initToken++;
+    this.#destroyed = true;
+    try {
+      this.#vertexBuffer?.destroy();
+    } catch {}
+    try {
+      this.#indexBuffer?.destroy();
+    } catch {}
+    try {
+      this.#instanceBuffer?.destroy();
+    } catch {}
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {}
+    try {
+      this.#shadows?.release();
+    } catch {}
+    try {
+      this.#ambient?.release();
+    } catch {}
+    this.#vertexBuffer = null;
+    this.#indexBuffer = null;
+    this.#indexCount = 0;
+    this.#instanceBuffer = null;
+    this.#paramsBuffer = null;
+    this.#shadows = null;
+    this.#ambient = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#monolithPipeline = null;
+    this.#ringPipeline = null;
+    this.#layout = null;
+    this.#device = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+  }
+}
+
+export function createEchoStonesPass(): EchoStonesPass {
+  return new EchoStonesPass();
+}
+
+const factory: RenderPassFactory = () => new EchoStonesPass();
+export default factory;

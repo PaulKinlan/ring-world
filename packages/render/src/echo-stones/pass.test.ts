@@ -1,0 +1,443 @@
+import { PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { ShadowResources } from '../shadows/resources.ts';
+import echoStonesBodyWgsl from './echo-stones.wgsl?raw';
+import { createEchoStonesPass, ECHO_STONES_SHADER_WGSL, flag } from './pass.ts';
+import {
+  buildEchoStoneMesh,
+  createEchoStonePackScratch,
+  ECHO_CADENCES,
+  ECHO_STONE_INSTANCE_FLOATS,
+  ECHO_STONE_VERTEX_FLOATS,
+  ECHO_STONES_FLAG,
+  ECHO_STONES_PASS_ORDER,
+  ECHO_TIMBRES,
+  type EchoStoneRenderItem,
+  MAX_VISIBLE_ECHO_STONES,
+  packVisibleEchoStonesInto,
+} from './types.ts';
+
+beforeAll(() => {
+  const g = globalThis as Record<string, unknown>;
+  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+  g.GPUBufferUsage ??= {
+    MAP_READ: 1,
+    COPY_SRC: 4,
+    COPY_DST: 8,
+    UNIFORM: 64,
+    STORAGE: 128,
+    VERTEX: 32,
+    INDEX: 16,
+  };
+  g.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 };
+});
+
+function fakeRing(circumferenceM = 1_000_000): RingSpec {
+  return {
+    seed: 193n,
+    circumferenceM,
+    radiusM: circumferenceM / (2 * Math.PI),
+    widthM: 100_000,
+    rimWallHeightM: 20_000,
+  } as unknown as RingSpec;
+}
+
+function fakeView(overrides: Partial<ViewState> = {}): ViewState {
+  return {
+    ts0: 0,
+    s: 0,
+    u: 0,
+    h: 2,
+    yaw: 0,
+    pitch: 0,
+    fovRad: 1.1,
+    timeS: 12.5,
+    ...overrides,
+  } as ViewState;
+}
+
+interface FakeDeviceOpts {
+  failOnLabel?: string;
+  throwOnDraw?: boolean;
+  deferPipeline?: () => Promise<unknown>;
+}
+
+function makeFakeDevice(opts: FakeDeviceOpts = {}) {
+  let buffersCreated = 0;
+  let echoBuffersCreated = 0;
+  let writeBufferCalls = 0;
+  let beginPassCalls = 0;
+  let endPassCalls = 0;
+  let drawIndexedCalls = 0;
+  let drawCalls = 0;
+  let lastViewport: number[] | null = null;
+  const destroyedLabels: string[] = [];
+  const writtenBuffers = new Map<unknown, Float32Array>();
+
+  const device = {
+    queue: {
+      writeBuffer: (buf: unknown, _offset: number, data: ArrayBufferLike | ArrayBufferView) => {
+        writeBufferCalls++;
+        if (data instanceof Float32Array) {
+          writtenBuffers.set(buf, new Float32Array(data));
+        }
+      },
+      writeTexture: () => {},
+    },
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createSampler: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: () => ({}),
+    createRenderPipelineAsync: async () => (opts.deferPipeline ? await opts.deferPipeline() : {}),
+    createBuffer: (desc: GPUBufferDescriptor) => {
+      buffersCreated++;
+      const label = desc.label ?? `buf-${buffersCreated}`;
+      if (label.startsWith('echo-stones-')) echoBuffersCreated++;
+      if (opts.failOnLabel && label === opts.failOnLabel) {
+        throw new Error(`oom on ${label}`);
+      }
+      return {
+        label,
+        destroyed: false,
+        destroy() {
+          destroyedLabels.push(label);
+        },
+      };
+    },
+    createTexture: (desc: GPUTextureDescriptor) => ({
+      label: desc.label ?? 'tex',
+      createView: () => ({}),
+      destroy() {},
+    }),
+  } as unknown as GPUDevice;
+
+  const makePassMock = () => ({
+    setPipeline: vi.fn(),
+    setBindGroup: vi.fn(),
+    setVertexBuffer: vi.fn(),
+    setIndexBuffer: vi.fn(),
+    setViewport: (x: number, y: number, w: number, h: number, minD: number, maxD: number) => {
+      lastViewport = [x, y, w, h, minD, maxD];
+    },
+    setScissorRect: vi.fn(),
+    drawIndexed: () => {
+      drawIndexedCalls++;
+      if (opts.throwOnDraw) throw new Error('simulated draw error');
+    },
+    draw: () => {
+      drawCalls++;
+    },
+    end: () => {
+      endPassCalls++;
+    },
+  });
+
+  let capturedDesc: GPURenderPassDescriptor | null = null;
+  const makeCtx = (extra: Partial<HifiFrameContext> = {}): HifiFrameContext => {
+    const colorView = { id: 'color' } as unknown as GPUTextureView;
+    const depthView = { id: 'depth' } as unknown as GPUTextureView;
+    const encoder = {
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        beginPassCalls++;
+        capturedDesc = desc;
+        return makePassMock();
+      },
+    } as unknown as GPUCommandEncoder;
+
+    return {
+      device,
+      encoder,
+      frameUniforms: { id: 'frame' } as unknown as GPUBuffer,
+      colorView,
+      depthView,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      timeS: 12.5,
+      view: fakeView(),
+      ...extra,
+    } as unknown as HifiFrameContext;
+  };
+
+  return {
+    device,
+    makePassMock,
+    makeCtx,
+    metrics: () => ({
+      buffersCreated,
+      echoBuffersCreated,
+      writeBufferCalls,
+      beginPassCalls,
+      endPassCalls,
+      drawIndexedCalls,
+      drawCalls,
+      lastViewport,
+      destroyedLabels,
+      capturedDesc,
+      writtenBuffers,
+    }),
+  };
+}
+
+describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
+  it('auto-discovers strictly behind ?flags=echo-stones between groundcover and sceneCopy', () => {
+    const all = discoverPasses();
+    const entry = all.find((p) => p.id === 'echo-stones');
+    expect(entry).toBeDefined();
+    expect(entry?.module.flag).toBe(ECHO_STONES_FLAG);
+    expect(flag).toBe('echo-stones');
+    expect(ECHO_STONES_PASS_ORDER).toBe(PASS_ORDER.groundcover + 8);
+    expect(ECHO_STONES_PASS_ORDER).toBeGreaterThan(PASS_ORDER.groundcover);
+    expect(ECHO_STONES_PASS_ORDER).toBeLessThan(PASS_ORDER.sceneCopy);
+    expect(enabledPasses(all, new Set()).some((p) => p.id === 'echo-stones')).toBe(false);
+    expect(enabledPasses(all, new Set(['echo-stones'])).some((p) => p.id === 'echo-stones')).toBe(
+      true,
+    );
+  });
+
+  it('builds a valid outward CW-wound monolith mesh within Float32/Uint16 bounds', () => {
+    const mesh = buildEchoStoneMesh();
+    const vertexCount = mesh.vertices.length / ECHO_STONE_VERTEX_FLOATS;
+    expect(vertexCount).toBeGreaterThan(24);
+    expect(mesh.indexCount).toBe(mesh.indices.length);
+    expect(mesh.indexCount % 3).toBe(0);
+    for (let i = 0; i < mesh.vertices.length; i++) {
+      expect(Number.isFinite(mesh.vertices[i])).toBe(true);
+    }
+    for (let i = 0; i < mesh.indices.length; i++) {
+      expect(mesh.indices[i]).toBeGreaterThanOrEqual(0);
+      expect(mesh.indices[i]).toBeLessThan(vertexCount);
+    }
+    for (let v = 0; v < vertexCount; v++) {
+      const b = v * ECHO_STONE_VERTEX_FLOATS;
+      const nx = mesh.vertices[b + 4] ?? 0;
+      const ny = mesh.vertices[b + 5] ?? 0;
+      const nz = mesh.vertices[b + 6] ?? 0;
+      expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 5);
+    }
+  });
+
+  it('wraps across ring seam via deltaPosS, caps MAX_VISIBLE_ECHO_STONES, and guards bad inputs', () => {
+    const circ = 1_000_000;
+    const scratch = createEchoStonePackScratch(MAX_VISIBLE_ECHO_STONES);
+    const items: EchoStoneRenderItem[] = [];
+    for (let i = 0; i < 60; i++) {
+      items.push({
+        pos: { ts0: 0, s: 10 + i * 2.5, u: 0, h: 1.5 },
+        timbre: ECHO_TIMBRES[i % ECHO_TIMBRES.length] ?? 'crystal',
+        cadence: ECHO_CADENCES[i % ECHO_CADENCES.length] ?? 'beacon',
+        patina: i * 0.02,
+        activation: 0.4,
+      });
+    }
+    // Near negative wrap across s = 0 seam: distance 15 m behind camera at s = 5.
+    const wrapTile = Math.floor(999_990 / TILE_BASE_M);
+    items.push({
+      pos: { ts0: wrapTile, s: 999_990 - wrapTile * TILE_BASE_M, u: 3, h: 1.5 },
+      timbre: 'brass',
+      cadence: 'welcome',
+      patina: Number.NaN,
+      activation: 2.5,
+      scale: 0.1,
+    });
+    // Out-of-range and non-finite entries must be skipped safely.
+    items.push({
+      pos: { ts0: 0, s: 900, u: 0, h: 1 },
+      timbre: 'basalt',
+      cadence: 'warning',
+    });
+    items.push({
+      pos: { ts0: 0, s: Number.NaN, u: 0, h: 1 },
+      timbre: 'reed',
+      cadence: 'wonder',
+    });
+
+    const cam: { ts0: number; s: number; u: number; h: number } = { ts0: 0, s: 5, u: 0, h: 1.5 };
+    const n = packVisibleEchoStonesInto(
+      items,
+      cam,
+      circ,
+      scratch.instanceData,
+      scratch.selIdx,
+      scratch.selDistSq,
+      160,
+      MAX_VISIBLE_ECHO_STONES,
+    );
+    expect(n).toBe(MAX_VISIBLE_ECHO_STONES);
+
+    let foundWrapped = false;
+    for (let k = 0; k < n; k++) {
+      const base = k * ECHO_STONE_INSTANCE_FLOATS;
+      const ds = scratch.instanceData[base] ?? 0;
+      const du = scratch.instanceData[base + 1] ?? 0;
+      const scale = scratch.instanceData[base + 3] ?? 0;
+      const patina = scratch.instanceData[base + 7] ?? -1;
+      const act = scratch.instanceData[base + 15] ?? -1;
+      if (Math.abs(ds + 15) < 0.01 && Math.abs(du - 3) < 0.01) {
+        foundWrapped = true;
+        expect(scale).toBeCloseTo(0.5, 5);
+        expect(patina).toBe(0);
+        expect(act).toBe(1);
+      }
+    }
+    expect(foundWrapped).toBe(true);
+    expect(
+      packVisibleEchoStonesInto(
+        items,
+        { ts0: 0, s: 0, u: 0, h: Number.NaN },
+        circ,
+        scratch.instanceData,
+        scratch.selIdx,
+        scratch.selDistSq,
+      ),
+    ).toBe(0);
+  });
+
+  it('fast-skips with zero writes and zero render passes when empty or out of range', async () => {
+    const fake = makeFakeDevice();
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, fakeRing());
+    const writesAfterInit = fake.metrics().writeBufferCalls;
+
+    // 1. Empty stone list: zero GPU work.
+    pass.encode(fake.makeCtx());
+    expect(pass.stats.lastVisibleCount).toBe(0);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(fake.metrics().writeBufferCalls).toBe(writesAfterInit);
+    expect(fake.metrics().beginPassCalls).toBe(0);
+
+    // 2. Stones all beyond draw distance: zero GPU work.
+    pass.setEchoStones([
+      {
+        pos: { ts0: 0, s: 600, u: 0, h: 0 },
+        timbre: 'crystal',
+        cadence: 'beacon',
+      },
+    ]);
+    pass.encode(fake.makeCtx());
+    expect(pass.stats.lastVisibleCount).toBe(0);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(fake.metrics().writeBufferCalls).toBe(writesAfterInit);
+    expect(fake.metrics().beginPassCalls).toBe(0);
+
+    pass.destroy();
+  });
+
+  it('coalesces into writable sharedColorPass and falls back cleanly with try/finally cleanup', async () => {
+    const fake = makeFakeDevice();
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, fakeRing());
+    pass.setEchoStones([
+      {
+        pos: { ts0: 0, s: 12, u: -2, h: 1 },
+        timbre: 'crystal',
+        cadence: 'beacon',
+        activation: 0.9,
+      },
+    ]);
+
+    // 1. Writable depth sharedColorPass (!prepassRan): coalesces without beginRenderPass.
+    const sharedEnc = fake.makePassMock();
+    pass.encode(
+      fake.makeCtx({
+        prepassRan: false,
+        sharedColorPass: { encoder: sharedEnc as unknown as GPURenderPassEncoder, hasDepth: true },
+        targets: { internalWidth: 960, internalHeight: 540 } as never,
+      }),
+    );
+    expect(pass.stats.lastVisibleCount).toBe(1);
+    expect(pass.stats.lastDrawCalls).toBe(2);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(fake.metrics().beginPassCalls).toBe(0);
+    expect(fake.metrics().drawIndexedCalls).toBe(1);
+    expect(fake.metrics().drawCalls).toBe(1);
+    expect(fake.metrics().lastViewport).toEqual([0, 0, 960, 540, 0, 1]);
+
+    // 2. When prepassRan is true (depthReadOnly shared pass), falls back to standalone depth+color load/store.
+    pass.setReducedMotion(true);
+    pass.encode(
+      fake.makeCtx({
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEnc as unknown as GPURenderPassEncoder, hasDepth: true },
+      }),
+    );
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.lastDrawCalls).toBe(2);
+    expect(fake.metrics().beginPassCalls).toBe(1);
+    expect(fake.metrics().endPassCalls).toBe(1);
+    const paramsArr = Array.from(fake.metrics().writtenBuffers.values()).find(
+      (v) => v.length === 8,
+    );
+    expect(paramsArr?.[3]).toBe(0);
+    const desc = fake.metrics().capturedDesc;
+    const cAtt = Array.isArray(desc?.colorAttachments) ? desc.colorAttachments[0] : null;
+    expect(cAtt?.view).toBeUndefined();
+    expect(desc?.depthStencilAttachment?.view).toBeUndefined();
+
+    pass.destroy();
+  });
+
+  it('closes standalone pass and clears views in finally even when drawing throws', async () => {
+    const fake = makeFakeDevice({ throwOnDraw: true });
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, fakeRing());
+    pass.setEchoStones([
+      {
+        pos: { ts0: 0, s: 10, u: 0, h: 0 },
+        timbre: 'brass',
+        cadence: 'wonder',
+      },
+    ]);
+    expect(() => pass.encode(fake.makeCtx())).toThrow('simulated draw error');
+    expect(fake.metrics().beginPassCalls).toBe(1);
+    expect(fake.metrics().endPassCalls).toBe(1);
+    const desc = fake.metrics().capturedDesc;
+    const cAtt = Array.isArray(desc?.colorAttachments) ? desc.colorAttachments[0] : null;
+    expect(cAtt?.view).toBeUndefined();
+    expect(desc?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
+  });
+
+  it('cleans up partial buffers/resources on OOM and cancels stale init() via #initToken', async () => {
+    const oomFake = makeFakeDevice({ failOnLabel: 'echo-stones-instances' });
+    const oomPass = createEchoStonesPass();
+    const shadowsHold = ShadowResources.acquire(oomFake.device);
+    await expect(oomPass.init(oomFake.device, fakeRing())).rejects.toThrow(
+      'oom on echo-stones-instances',
+    );
+    expect(oomFake.metrics().destroyedLabels).toEqual([
+      'echo-stones-vertices',
+      'echo-stones-indices',
+      'ambient sample params',
+    ]);
+    expect(shadowsHold.destroyed).toBe(false);
+    shadowsHold.release();
+
+    const resolvers: Array<(v: unknown) => void> = [];
+    const staleFake = makeFakeDevice({
+      deferPipeline: () =>
+        new Promise((res) => {
+          resolvers.push(res);
+        }),
+    });
+    const stalePass = createEchoStonesPass();
+    const initPromise = stalePass.init(staleFake.device, fakeRing());
+    stalePass.destroy();
+    for (const resolve of resolvers) resolve({});
+    await initPromise;
+    expect(staleFake.metrics().echoBuffersCreated).toBe(0);
+  });
+
+  it('avoids pow(0) and unguarded normalize(0) UB in composed echo-stones WGSL', () => {
+    expect(echoStonesBodyWgsl).not.toMatch(/\bnormalize\s*\(/);
+    expect(echoStonesBodyWgsl).toContain('pow(ndoth, specPow)');
+    expect(echoStonesBodyWgsl).toContain('max(dot(N, H), 1e-4)');
+    expect(ECHO_STONES_SHADER_WGSL).toContain('cylinderCamRelPos');
+    expect(ECHO_STONES_SHADER_WGSL).toContain('shadowAt');
+    expect(ECHO_STONES_SHADER_WGSL).toContain('ambientAt');
+  });
+});
