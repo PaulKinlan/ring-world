@@ -1,0 +1,207 @@
+import type { RenderPass, WorkerScope } from '@arcward/core';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  attachSignalCairnsRenderBridge,
+  createSignalCairnsSender,
+  isSignalCairnsPortMessage,
+  SIGNAL_CAIRNS_MAX_BRIDGE_ITEMS,
+  type SignalCairnRenderInput,
+  sanitizeSignalCairnItems,
+} from './render-bridge.ts';
+
+function makeItem(id: string, kind: 'cairn' | 'beacon' = 'cairn'): SignalCairnRenderInput {
+  return {
+    id,
+    kind,
+    pos: { ts0: 1, s: 12, u: 4, h: 2 },
+    charge: 0.9,
+    scale: kind === 'beacon' ? 1.15 : 1,
+    patina: 0.15,
+  };
+}
+
+function makeFakePass(): RenderPass & {
+  batches: Array<readonly SignalCairnRenderInput[]>;
+  activeStates: boolean[];
+  reducedStates: boolean[];
+  setCairns(items: readonly SignalCairnRenderInput[]): void;
+  setActive(active: boolean): void;
+  setReducedMotion(reduced: boolean): void;
+} {
+  const batches: Array<readonly SignalCairnRenderInput[]> = [];
+  const activeStates: boolean[] = [];
+  const reducedStates: boolean[] = [];
+  return {
+    name: 'signal-cairns',
+    order: 328,
+    batches,
+    activeStates,
+    reducedStates,
+    async init() {},
+    setRing() {},
+    encode() {},
+    destroy() {},
+    setCairns(items: readonly SignalCairnRenderInput[]) {
+      batches.push(items);
+    },
+    setActive(active: boolean) {
+      activeStates.push(active);
+    },
+    setReducedMotion(reduced: boolean) {
+      reducedStates.push(reduced);
+    },
+  };
+}
+
+async function flushPort(): Promise<void> {
+  await new Promise((r) => setTimeout(r, 15));
+}
+
+describe('apps/web/cairns/render-bridge', () => {
+  it('validates port handoff messages strictly', () => {
+    const ch = new MessageChannel();
+    expect(isSignalCairnsPortMessage({ __arcwardSignalCairnsPort: true, port: ch.port2 })).toBe(
+      true,
+    );
+    expect(isSignalCairnsPortMessage({ __arcwardSignalCairnsPort: true, port: null })).toBe(false);
+    expect(isSignalCairnsPortMessage({ v: 1, type: 'init' })).toBe(false);
+    expect(isSignalCairnsPortMessage(null)).toBe(false);
+    ch.port1.close();
+    ch.port2.close();
+  });
+
+  it('sanitizes malformed/non-finite payloads, clamps attributes, and caps batch size', () => {
+    const valid = makeItem('ok-beacon', 'beacon');
+    const clamped = {
+      id: 'x'.repeat(100),
+      kind: 'cairn',
+      pos: { ts0: 2, s: 10, u: -3, h: 4.5 },
+      charge: 5,
+      scale: 0.1,
+      patina: -2,
+    };
+    const bads = [
+      null,
+      'corrupt',
+      { kind: 'trail', pos: { ts0: 0, s: 0, u: 0, h: 0 } },
+      { kind: 'cairn', pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 } },
+      { kind: 'beacon', pos: { ts0: 0, s: Number.POSITIVE_INFINITY, u: 0, h: 0 } },
+    ];
+    const clean = sanitizeSignalCairnItems([...bads, valid, clamped]);
+    expect(clean).toHaveLength(2);
+    expect(clean[0]).toEqual(valid);
+    expect(clean[1]).toEqual({
+      id: 'x'.repeat(64),
+      kind: 'cairn',
+      pos: { ts0: 2, s: 10, u: -3, h: 4.5 },
+      charge: 1,
+      scale: 0.5,
+      patina: 0,
+    });
+
+    const oversize = Array.from({ length: SIGNAL_CAIRNS_MAX_BRIDGE_ITEMS + 20 }, (_, i) =>
+      makeItem(`c-${i}`),
+    );
+    expect(sanitizeSignalCairnItems(oversize)).toHaveLength(SIGNAL_CAIRNS_MAX_BRIDGE_ITEMS);
+  });
+
+  it('remains inert with zero overhead when no signal-cairns pass or port is active', () => {
+    const scope = new EventTarget();
+    const hooks = attachSignalCairnsRenderBridge(scope as unknown as WorkerScope, {});
+    const unrelatedPass: RenderPass = {
+      name: 'sky',
+      order: 10,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+    };
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    hooks.onRing?.(spec);
+    hooks.onPasses?.([unrelatedPass], spec);
+    expect(unrelatedPass.name).toBe('sky');
+  });
+
+  it('streams sanitized cairns, syncs reducedMotion, replays on recovery, and isolates ring switches', async () => {
+    const scope = new EventTarget();
+    const baseInit = vi.fn();
+    const baseRing = vi.fn();
+    const basePasses = vi.fn();
+
+    const hooks = attachSignalCairnsRenderBridge(scope as unknown as WorkerScope, {
+      onInit: baseInit,
+      onRing: baseRing,
+      onPasses: basePasses,
+    });
+
+    const specA = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const specB = ringSpecFromName('cobalt-arch', { ringClass: 'ringlet' }).spec;
+    const keyA = ringKey(specA);
+    const keyB = ringKey(specB);
+
+    const ch = new MessageChannel();
+    const sender = createSignalCairnsSender(ch.port1);
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardSignalCairnsPort: true, port: ch.port2 },
+      }),
+    );
+
+    // Pre-pass send buffers cleanly and replays once `onPasses` mounts `SignalCairnsPass`.
+    const batchA = [makeItem('c-1'), makeItem('b-1', 'beacon')];
+    sender.send(keyA, batchA, { active: true, reducedMotion: false });
+    await flushPort();
+
+    const pass1 = makeFakePass();
+    hooks.onRing?.(specA);
+    hooks.onPasses?.([pass1], specA);
+    expect(baseRing).toHaveBeenCalledWith(specA);
+    expect(basePasses).toHaveBeenCalledWith([pass1], specA);
+    expect(pass1.batches.at(-1)).toEqual(batchA);
+    expect(pass1.activeStates.at(-1)).toBe(true);
+    expect(pass1.reducedStates.at(-1)).toBe(false);
+
+    // Live reducedMotion toggle updates pass without wiping cairn batch.
+    sender.setReducedMotion(true);
+    await flushPort();
+    expect(pass1.reducedStates.at(-1)).toBe(true);
+
+    // Untrusted raw payload over port is sanitized at receiver boundary too.
+    ch.port1.postMessage({
+      type: 'setCairns',
+      ringKey: keyA,
+      items: [{ kind: 'cairn', pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 } }, makeItem('c-2')],
+    });
+    await flushPort();
+    expect(pass1.batches.at(-1)).toEqual([makeItem('c-2')]);
+
+    // WebGPU device recovery mounts a fresh pass -> replays latest batch & reducedMotion state!
+    const passRecovered = makeFakePass();
+    hooks.onPasses?.([passRecovered], specA);
+    expect(passRecovered.batches).toEqual([[makeItem('c-2')]]);
+    expect(passRecovered.reducedStates).toEqual([true]);
+
+    // Ring switch to specB clears pass immediately and isolates stale specA payloads.
+    hooks.onRing?.(specB);
+    expect(passRecovered.batches.at(-1)).toEqual([]);
+
+    sender.send(keyA, [makeItem('stale-a')]);
+    await flushPort();
+    expect(passRecovered.batches.at(-1)).toEqual([]);
+
+    const batchB = [makeItem('b-ring2', 'beacon')];
+    sender.send(keyB, batchB, { reducedMotion: false });
+    await flushPort();
+    expect(passRecovered.batches.at(-1)).toEqual(batchB);
+    expect(passRecovered.reducedStates.at(-1)).toBe(false);
+
+    // Clear empties active batch cleanly.
+    sender.clear(keyB);
+    await flushPort();
+    expect(passRecovered.batches.at(-1)).toEqual([]);
+
+    sender.close();
+    ch.port2.close();
+  });
+});

@@ -5,8 +5,11 @@ import {
   CAIRN_AUTHOR_LOCAL,
   CAIRN_AUTO_RECHARGE_MIN_AGE_S,
   CAIRN_RECHARGE_RADIUS_M,
+  type CairnRecord,
   type CairnRejectReason,
+  computeCairnPatina,
   DEFAULT_FOV_RAD,
+  EYE_HEIGHT_M,
   formatCairnPhrase,
   MAX_BEACONS_PER_RING,
   MAX_TRAIL_CAIRNS_PER_RING,
@@ -15,6 +18,7 @@ import {
   validateCairnPlacement,
 } from '@arcward/sim';
 import {
+  A11Y_SETTINGS_EVENT,
   MAX_VISIBLE_CAIRN_MARKERS,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
@@ -24,8 +28,15 @@ import {
   type SignalCairnsStatusMessage,
   type UiCairnItem,
 } from '@arcward/ui';
+import { heightAt, type RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { buildCairnPermalink, parseCairnPermalinkParam } from './permalink.ts';
+import {
+  createSignalCairnsSender,
+  type SignalCairnRenderInput,
+  type SignalCairnsSender,
+} from './render-bridge.ts';
 import { type CairnStore, type CairnStoreOptions, createCairnStore } from './store.ts';
 
 export interface SignalCairnsController {
@@ -39,7 +50,16 @@ export interface SignalCairnsController {
   stop(): void;
 }
 
+/** Minimum sim-time delta (s) before refreshing stone weathering over the render port. */
+const RENDER_WEATHERING_RESYNC_S = 300;
+
 export interface AttachSignalCairnsOptions extends CairnStoreOptions {
+  /** Dedicated MessagePort connected to `apps/web/src/workers/render.ts`. */
+  readonly renderPort?: MessagePort | null;
+  /** Injectable render sender (tests). */
+  readonly renderSender?: SignalCairnsSender | null;
+  /** Optional ground height sampler override (tests). */
+  readonly getGroundHeightM?: (spec: RingSpec, pos: RingPos) => number;
   /** Override document for tests. Default `globalThis.document`. */
   readonly doc?: Document;
   /** Override window for `keydown` listener. Default `globalThis.window`. */
@@ -52,6 +72,11 @@ export interface AttachSignalCairnsOptions extends CairnStoreOptions {
   readonly store?: CairnStore;
   /** Optional explicit initial spawn anchor (defaults to first observed view pose). */
   readonly initialSpawnAnchor?: RingPos | null;
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -128,6 +153,9 @@ export function attachSignalCairns(
   const win = opts.win ?? globalThis.window;
   const ownsStore = opts.store === undefined;
   const store = opts.store ?? createCairnStore(opts);
+  const ownsSender = opts.renderSender === undefined && opts.renderPort != null;
+  const renderSender: SignalCairnsSender | null =
+    opts.renderSender ?? (opts.renderPort ? createSignalCairnsSender(opts.renderPort) : null);
 
   const search =
     opts.search ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.search : '');
@@ -142,6 +170,9 @@ export function attachSignalCairns(
   let activeSpec: RingSpec | undefined = app.spec;
   let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
   let log: RingCairnLog | null = activeSpec ? new RingCairnLog(activeRingKey) : null;
+  let cachedCtxSpec: RingSpec | undefined;
+  let cachedCtx: RingContext | null = null;
+  const groundCache = new Map<string, number>();
   let spawnAnchor: RingPos | null = opts.initialSpawnAnchor ?? null;
   let lastViewPos: RingPos | null = null;
   let lastViewLook: [number, number] = [0, 0];
@@ -150,6 +181,85 @@ export function attachSignalCairns(
   let lastTrailTick = -100_000;
   let lastBeaconTick = -100_000;
   let lastStatus: SignalCairnsStatusMessage | null = null;
+  let lastRenderSyncSimS = Number.NEGATIVE_INFINITY;
+
+  const readReducedMotion = (): boolean => {
+    try {
+      if (doc?.documentElement?.dataset?.awReducedMotion === 'true') return true;
+      return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    } catch {
+      return false;
+    }
+  };
+  let reducedMotion = readReducedMotion();
+
+  const getCtx = (spec: RingSpec): RingContext | null => {
+    if (cachedCtxSpec === spec) return cachedCtx;
+    cachedCtxSpec = spec;
+    try {
+      cachedCtx = sharedMainRingContext(spec);
+    } catch {
+      cachedCtx = null;
+    }
+    return cachedCtx;
+  };
+
+  const resolveRenderGroundH = (spec: RingSpec, rk: string, rec: CairnRecord): number => {
+    const cacheKey = `${rk}:${rec.id}`;
+    const hit = groundCache.get(cacheKey);
+    if (hit !== undefined) return hit;
+
+    let groundH = Number.NaN;
+    try {
+      if (opts.getGroundHeightM) {
+        groundH = opts.getGroundHeightM(spec, rec.pos);
+      } else {
+        const ctx = getCtx(spec);
+        if (ctx) {
+          groundH = heightAt(ctx, rec.pos.ts0, rec.pos.s, rec.pos.u);
+        }
+      }
+    } catch {
+      groundH = Number.NaN;
+    }
+    if (!Number.isFinite(groundH)) {
+      groundH = Number.isFinite(rec.pos.h) ? rec.pos.h - EYE_HEIGHT_M : 0;
+    }
+    groundCache.set(cacheKey, groundH);
+    return groundH;
+  };
+
+  const syncRender = (force = false): void => {
+    if (stopped || !renderSender || !activeSpec || !activeRingKey || !log) return;
+    if (
+      !force &&
+      Number.isFinite(lastRenderSyncSimS) &&
+      Math.abs(lastSimTimeS - lastRenderSyncSimS) < RENDER_WEATHERING_RESYNC_S
+    ) {
+      return;
+    }
+    lastRenderSyncSimS = lastSimTimeS;
+    reducedMotion = readReducedMotion();
+    const items: SignalCairnRenderInput[] = [];
+    for (const rec of log.valuesUnsafe()) {
+      const patina = clamp01(computeCairnPatina(rec, lastSimTimeS));
+      const kind = rec.kind === 'beacon' ? 'beacon' : 'cairn';
+      items.push({
+        id: rec.id,
+        kind,
+        pos: {
+          ts0: rec.pos.ts0,
+          s: rec.pos.s,
+          u: rec.pos.u,
+          h: resolveRenderGroundH(activeSpec, activeRingKey, rec),
+        },
+        charge: Math.max(0.25, clamp01(1 - patina * 0.75)),
+        scale: kind === 'beacon' ? 1.15 : 1.0,
+        patina,
+      });
+    }
+    renderSender.send(activeRingKey, items, { active: true, reducedMotion });
+  };
 
   const currentPose = (): RingPos | null => {
     const live = app.readLiveView();
@@ -290,9 +400,13 @@ export function attachSignalCairns(
     activeSpec = spec;
     activeRingKey = ringKey(spec);
     log = new RingCairnLog(activeRingKey);
+    cachedCtxSpec = undefined;
+    cachedCtx = null;
+    groundCache.clear();
     lastTrailTick = -100_000;
     lastBeaconTick = -100_000;
     lastStatus = null;
+    lastRenderSyncSimS = Number.NEGATIVE_INFINITY;
     publish();
 
     const snap = await store.load(activeRingKey, spec.circumferenceM);
@@ -301,6 +415,7 @@ export function attachSignalCairns(
       log.importSnapshot(snap, spec.circumferenceM);
     }
     publish();
+    syncRender(true);
   };
 
   const rechargeNearby = (pos: RingPos, simTimeS: number): void => {
@@ -318,6 +433,7 @@ export function attachSignalCairns(
     if (recharged) {
       store.save(log.exportSnapshot());
       publish();
+      syncRender(true);
     }
   };
 
@@ -343,10 +459,17 @@ export function attachSignalCairns(
       lastSimTick = Math.max(lastSimTick, Math.floor(m.timeS * TICK_HZ));
     }
     rechargeNearby(m.pos, lastSimTimeS);
+    if (renderSender && log && log.count > 0) {
+      syncRender(false);
+    }
   });
 
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped) return;
+    const prevKey = activeRingKey;
+    if (prevKey) {
+      renderSender?.clear(prevKey);
+    }
     void store.flush();
     arrivalPreview = null;
     spawnAnchor = { ...next.spawn };
@@ -423,11 +546,13 @@ export function attachSignalCairns(
           nonce: ++statusNonce,
         };
         publish();
+        syncRender(true);
         return;
       }
       case 'remove': {
         const removed = log.applyRemove(detail.id, lastSimTimeS, CAIRN_AUTHOR_LOCAL);
         if (!removed) return;
+        groundCache.delete(`${activeRingKey}:${detail.id}`);
         store.save(log.exportSnapshot());
         lastStatus = {
           kind: 'info',
@@ -435,6 +560,7 @@ export function attachSignalCairns(
           nonce: ++statusNonce,
         };
         publish();
+        syncRender(true);
         return;
       }
       case 'track': {
@@ -471,8 +597,53 @@ export function attachSignalCairns(
     publish();
   };
 
+  const syncReducedMotion = (): void => {
+    if (stopped || !renderSender) return;
+    const next = readReducedMotion();
+    if (next === reducedMotion) return;
+    reducedMotion = next;
+    renderSender.setReducedMotion(reducedMotion);
+  };
+
+  let motionQuery: MediaQueryList | null = null;
+  const onMotionQueryChange = (): void => {
+    syncReducedMotion();
+  };
+  try {
+    const mq = win?.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (mq && typeof mq.addEventListener === 'function') {
+      motionQuery = mq;
+      mq.addEventListener('change', onMotionQueryChange);
+    }
+  } catch {
+    motionQuery = null;
+  }
+
+  const onA11ySettings = (ev: Event): void => {
+    const detail = (
+      ev as CustomEvent<{ readonly preferences?: { readonly reducedMotion?: boolean } } | undefined>
+    ).detail;
+    const pref = detail?.preferences?.reducedMotion;
+    if (typeof pref === 'boolean') {
+      let mediaReduced = false;
+      try {
+        mediaReduced = Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+      } catch {
+        mediaReduced = false;
+      }
+      const next = pref || mediaReduced;
+      if (!stopped && renderSender && next !== reducedMotion) {
+        reducedMotion = next;
+        renderSender.setReducedMotion(reducedMotion);
+      }
+      return;
+    }
+    syncReducedMotion();
+  };
+
   doc?.addEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction);
   doc?.addEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady);
+  doc?.addEventListener(A11Y_SETTINGS_EVENT, onA11ySettings);
   win?.addEventListener('keydown', onKeyDown);
 
   const initialView = app.readCurrentView?.();
@@ -511,9 +682,17 @@ export function attachSignalCairns(
       loadGen++;
       offView?.();
       offRingChange?.();
+      motionQuery?.removeEventListener('change', onMotionQueryChange);
+      motionQuery = null;
       doc?.removeEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction);
       doc?.removeEventListener(SIGNAL_CAIRNS_READY_EVENT, onReady);
+      doc?.removeEventListener(A11Y_SETTINGS_EVENT, onA11ySettings);
       win?.removeEventListener('keydown', onKeyDown);
+      groundCache.clear();
+      if (renderSender) {
+        renderSender.clear(activeRingKey || undefined);
+        if (ownsSender) renderSender.close();
+      }
       doc?.dispatchEvent(
         new CustomEvent<SignalCairnsPanelDetail>(SIGNAL_CAIRNS_EVENT, {
           detail: { active: false, readView: null },
