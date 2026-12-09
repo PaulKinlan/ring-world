@@ -294,4 +294,44 @@ describe('weather/hud synoptic barometer bridge (#1660, #1827)', () => {
     // Real budget <= 0.50 ms/poll; Rule-9 10x CI limit = 5.0 ms.
     expect(perPollMs).toBeLessThan(5.0);
   });
+
+  it('guards stub docs lacking querySelector, throwing matchMedia, non-finite intervalMs, and isolated stop()', () => {
+    const { app } = makeFakeApp('amber-reach');
+    const dispatched: Array<{ type: string; detail: unknown }> = [];
+    // Minimal stub document without querySelector must NOT evaluate as Clean View!
+    const stubDocNoQs = {
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent(ev: { type: string; detail?: unknown }) {
+        dispatched.push({ type: ev.type, detail: ev.detail });
+        return true;
+      },
+    } as unknown as Document;
+    const throwingWin = {
+      matchMedia() {
+        throw new Error('matchMedia unavailable');
+      },
+    } as unknown as Window;
+    const origOffRing = app.onRingChange;
+    (app as { onRingChange?: unknown }).onRingChange = (fn: (next: AppRingUpdate) => void) => {
+      origOffRing?.(fn);
+      return () => {
+        throw new Error('offRing boom');
+      };
+    };
+
+    const ctrl = attachSynopticWeatherHud(app, {
+      doc: stubDocNoQs,
+      win: throwingWin,
+      intervalMs: Number.POSITIVE_INFINITY,
+    });
+    expect(ctrl.visible).toBe(true);
+    expect(ctrl.reducedMotion).toBe(false);
+    expect(ctrl.getLatest()?.visible).toBe(true);
+
+    // Throwing offRing must not block deactivation event dispatch in stop().
+    expect(() => ctrl.stop()).not.toThrow();
+    const last = dispatched.at(-1)?.detail as WeatherHudDetail | undefined;
+    expect(last?.active).toBe(false);
+  });
 });

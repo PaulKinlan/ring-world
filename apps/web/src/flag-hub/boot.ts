@@ -36,45 +36,94 @@ export interface AttachFlagHubOptions {
   readonly navigate?: (url: string) => void;
 }
 
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown, navigation, and telemetry callbacks so one error never skips cleanup.
+  }
+}
+
 /** Guards `Shift+F` against unshifted `KeyF` (Fly mode), modifiers, inputs, dialogs, and `.aw-clean`. */
 export function shouldIgnoreFlagHubHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyF') return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
   if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
-  ) {
-    return true;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('.aw-ui.aw-clean') != null ||
+        doc.querySelector('.aw-ui[hidden]') != null
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
   }
   return false;
 }
 
 function emitEvent(doc: Pick<Document, 'dispatchEvent'>, type: string, detail: unknown): void {
-  if (typeof CustomEvent === 'function') {
-    doc.dispatchEvent(new CustomEvent(type, { detail }));
-  } else {
-    doc.dispatchEvent({ type, detail } as unknown as Event);
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(type, { detail }));
+    } else {
+      doc.dispatchEvent({ type, detail } as unknown as Event);
+    }
+  } catch {
+    // Isolate DOM listener throws from controller state transitions and teardown.
   }
+}
+
+function sanitizeCatalog(
+  raw: readonly FlagCatalogEntry[] | undefined,
+): readonly FlagCatalogEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FlagCatalogEntry[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (
+      entry &&
+      typeof entry === 'object' &&
+      typeof entry.name === 'string' &&
+      typeof entry.task === 'string' &&
+      typeof entry.turnsOn === 'string'
+    ) {
+      out.push(entry);
+    }
+  }
+  return out;
 }
 
 /** Attaches the `?flags=flag-hub` runtime bridge cleanly to `app`. */
 export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHubController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  let catalog: readonly FlagCatalogEntry[] = opts.availableFlags ?? [];
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  let catalog: readonly FlagCatalogEntry[] = sanitizeCatalog(safeOpts.availableFlags);
 
   let stopped = false;
   let open = false;
 
-  if (!opts.availableFlags) {
+  if (safeOpts.availableFlags === undefined) {
     void import('../skeleton/flags.ts').then(
       ({ allFlags }) => {
         if (stopped) return;
-        catalog = allFlags().map((f) => ({ name: f.name, task: f.task, turnsOn: f.turnsOn }));
-        refresh();
+        try {
+          const loaded = allFlags();
+          if (Array.isArray(loaded)) {
+            catalog = loaded.map((f) => ({ name: f.name, task: f.task, turnsOn: f.turnsOn }));
+          }
+          refresh();
+        } catch {
+          // Catalog load failure safely leaves empty list fallback.
+        }
       },
       () => {
         // Catalog load failure safely leaves empty list fallback.
@@ -83,8 +132,16 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   }
 
   function currentActiveFlags(): string[] {
-    const fromSearch = win?.location?.search ? Array.from(parseFlags(win.location.search)) : [];
-    const fromApp = Array.isArray(app.flags) ? app.flags : [];
+    let fromSearch: string[] = [];
+    const search = win?.location?.search;
+    if (typeof search === 'string' && search.length > 0) {
+      try {
+        fromSearch = Array.from(parseFlags(search));
+      } catch {
+        fromSearch = [];
+      }
+    }
+    const fromApp = app && Array.isArray(app.flags) ? app.flags : [];
     return sanitizeFlagList([...fromSearch, ...fromApp]);
   }
 
@@ -125,7 +182,8 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   }
 
   function applyFlags(rawFlags: readonly string[], keepHub = true): string {
-    const next = keepHub ? [...rawFlags, FLAG_HUB_FLAG] : [...rawFlags];
+    const sanitized = sanitizeFlagList(rawFlags);
+    const next = keepHub ? [...sanitized, FLAG_HUB_FLAG] : sanitized;
     const url = buildFlagHubUrl(
       app,
       next,
@@ -137,23 +195,23 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
           }
         : undefined,
     );
-    obs.event('flag-hub.apply', { count: sanitizeFlagList(next).length });
-    if (opts.navigate) {
-      opts.navigate(url);
+    safeCall(() => obs.event('flag-hub.apply', { count: sanitizeFlagList(next).length }));
+    if (typeof safeOpts.navigate === 'function') {
+      safeCall(() => safeOpts.navigate?.(url));
     } else if (
       win?.location &&
       'assign' in win.location &&
       typeof win.location.assign === 'function'
     ) {
-      win.location.assign(url);
+      safeCall(() => win.location.assign(url));
     }
     return url;
   }
 
   function setOpen(next: boolean): void {
     if (stopped) return;
-    open = next;
-    if (next) obs.event('flag-hub.open', {});
+    open = Boolean(next);
+    if (open) safeCall(() => obs.event('flag-hub.open', {}));
     refresh();
   }
 
@@ -162,9 +220,9 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   };
 
   const onApply = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || !ev) return;
     const detail = (ev as CustomEvent<FlagHubApplyDetail>).detail;
-    if (!detail || !Array.isArray(detail.flags)) return;
+    if (!detail || typeof detail !== 'object' || !Array.isArray(detail.flags)) return;
     applyFlags(detail.flags, detail.keepHub ?? true);
   };
 
@@ -178,7 +236,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   doc?.addEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener);
   win?.addEventListener('keydown', onKeyDown as EventListener);
 
-  const offRing = app.onRingChange?.(() => {
+  const offRing = app?.onRingChange?.(() => {
     if (!stopped) refresh();
   });
 
@@ -195,10 +253,10 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
       if (stopped) return;
       stopped = true;
       open = false;
-      offRing?.();
-      doc?.removeEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener);
-      doc?.removeEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener);
-      win?.removeEventListener('keydown', onKeyDown as EventListener);
+      safeCall(offRing);
+      safeCall(() => doc?.removeEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener));
+      safeCall(() => doc?.removeEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
       if (doc) {
         emitEvent(doc, FLAG_HUB_EVENT, {
           active: false,

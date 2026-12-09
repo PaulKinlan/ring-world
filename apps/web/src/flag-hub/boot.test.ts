@@ -345,4 +345,61 @@ describe('flag-hub/boot (#1413)', () => {
     // Real budget: 0.05 ms/call (Rule 9: CI limit is 10x).
     expect(perCallMs).toBeLessThan(0.5);
   });
+
+  it('guards stub docs, .aw-ui[hidden], non-iterable applyFlags, throwing navigate, and isolated stop()', () => {
+    const keyEv = {
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: true,
+      code: 'KeyF',
+      target: null,
+    } as unknown as KeyboardEvent;
+
+    // Stub document without querySelector must NOT disable Shift+F.
+    const stubDocNoQs = { activeElement: null } as unknown as Document;
+    expect(shouldIgnoreFlagHubHotkey(keyEv, stubDocNoQs)).toBe(false);
+    expect(shouldIgnoreFlagHubHotkey(null as unknown as KeyboardEvent, stubDocNoQs)).toBe(true);
+    expect(shouldIgnoreFlagHubHotkey(keyEv, null as unknown as Document)).toBe(true);
+
+    const hiddenUiDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
+    } as unknown as Document;
+    expect(shouldIgnoreFlagHubHotkey(keyEv, hiddenUiDoc)).toBe(true);
+
+    const env = makeStubEnv(false);
+    const { app } = makeFakeApp('amber-reach');
+    const origOffRing = app.onRingChange;
+    (app as { onRingChange?: unknown }).onRingChange = (fn: (next: AppRingUpdate) => void) => {
+      origOffRing?.(fn);
+      return () => {
+        throw new Error('offRing boom');
+      };
+    };
+
+    const ctrl = attachFlagHub(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      availableFlags: [
+        null as unknown as { name: string; task: string; turnsOn: string },
+        { name: 'fauna', task: 'sim-fauna', turnsOn: 'Creatures' },
+      ],
+      navigate: () => {
+        throw new Error('nav blocked');
+      },
+    });
+
+    // Non-iterable rawFlags and throwing navigate() still produce a valid URL without throwing.
+    const url = ctrl.applyFlags(null as unknown as readonly string[], true);
+    expect(url).toContain('flags=flag-hub');
+
+    // Throwing offRing must not prevent listener cleanup or deactivation dispatch in stop().
+    expect(() => ctrl.stop()).not.toThrow();
+    const stoppedDetail = [...env.events].reverse().find((e) => e.type === FLAG_HUB_EVENT)
+      ?.detail as FlagHubDetail;
+    expect(stoppedDetail.active).toBe(false);
+  });
 });

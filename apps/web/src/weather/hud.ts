@@ -31,6 +31,8 @@ import { sharedMainRingContext } from '../shared-ring-context.ts';
 
 /** Default synoptic HUD sampling interval (1 Hz). */
 export const SYNOPTIC_WEATHER_POLL_MS = 1_000;
+const MIN_SYNOPTIC_POLL_MS = 16;
+const MAX_SYNOPTIC_POLL_MS = 60_000;
 const LOOKAHEAD_S = 300;
 const FALLBACK_POS: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
@@ -73,12 +75,43 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
+function sanitizeIntervalMs(raw: number | undefined): number {
+  if (raw === 0) return 0;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return SYNOPTIC_WEATHER_POLL_MS;
+  return Math.min(MAX_SYNOPTIC_POLL_MS, Math.max(MIN_SYNOPTIC_POLL_MS, raw));
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown and optional telemetry callbacks so one failure never skips cleanup.
+  }
+}
+
+function safeRingContext(spec: RingSpec | undefined): RingContext | null {
+  if (!spec || typeof spec !== 'object') return null;
+  try {
+    return sharedMainRingContext(spec);
+  } catch {
+    return null;
+  }
+}
+
 function isCleanView(doc: Document | undefined): boolean {
   if (!doc) return false;
-  return Boolean(
-    doc.documentElement?.classList?.contains('aw-clean') ||
-      doc.querySelector?.('.aw-ui.aw-clean') !== null,
-  );
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      return (
+        doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-ui[hidden]') != null
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function airThicknessForSpec(spec: RingSpec): number {
@@ -244,10 +277,14 @@ export function buildSynopticWeatherDetail(
 }
 
 function emitWeatherHudEvent(doc: Pick<Document, 'dispatchEvent'>, detail: WeatherHudDetail): void {
-  if (typeof CustomEvent === 'function') {
-    doc.dispatchEvent(new CustomEvent<WeatherHudDetail>(WEATHER_PRECIP_HUD_EVENT, { detail }));
-  } else {
-    doc.dispatchEvent({ type: WEATHER_PRECIP_HUD_EVENT, detail } as unknown as Event);
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent<WeatherHudDetail>(WEATHER_PRECIP_HUD_EVENT, { detail }));
+    } else {
+      doc.dispatchEvent({ type: WEATHER_PRECIP_HUD_EVENT, detail } as unknown as Event);
+    }
+  } catch {
+    // Isolate DOM listener throws from controller state transitions and teardown.
   }
 }
 
@@ -256,26 +293,31 @@ export function attachSynopticWeatherHud(
   app: App,
   opts: AttachSynopticWeatherHudOptions = {},
 ): SynopticWeatherHudController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const intervalMs = opts.intervalMs ?? SYNOPTIC_WEATHER_POLL_MS;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const intervalMs = sanitizeIntervalMs(safeOpts.intervalMs);
 
-  const reducedQuery =
-    opts.reducedMotion === undefined && typeof win?.matchMedia === 'function'
-      ? win.matchMedia('(prefers-reduced-motion: reduce)')
-      : null;
+  let reducedQuery: MediaQueryList | null = null;
+  if (safeOpts.reducedMotion === undefined && typeof win?.matchMedia === 'function') {
+    try {
+      reducedQuery = win.matchMedia('(prefers-reduced-motion: reduce)');
+    } catch {
+      reducedQuery = null;
+    }
+  }
 
   let stopped = false;
-  let visible = opts.initialVisible ?? true;
-  let muted = opts.initialMuted ?? false;
+  let visible = safeOpts.initialVisible ?? true;
+  let muted = safeOpts.initialMuted ?? false;
   let activeSpec: RingSpec | undefined = app.spec;
-  let ctx: RingContext | null = activeSpec ? sharedMainRingContext(activeSpec) : null;
+  let ctx: RingContext | null = safeRingContext(activeSpec);
   let latestDetail: NormalizedWeatherHudDetail | null = null;
 
   const nowScratch = createWeatherSample();
   const aheadScratch = createWeatherSample();
 
-  const isReducedMotion = (): boolean => opts.reducedMotion ?? reducedQuery?.matches ?? false;
+  const isReducedMotion = (): boolean => safeOpts.reducedMotion ?? reducedQuery?.matches ?? false;
 
   const emitSnapshot = (detail: NormalizedWeatherHudDetail): void => {
     latestDetail = detail;
@@ -286,19 +328,30 @@ export function attachSynopticWeatherHud(
     if (stopped) return null;
     if (activeSpec !== app.spec) {
       activeSpec = app.spec;
-      ctx = activeSpec ? sharedMainRingContext(activeSpec) : null;
+      ctx = safeRingContext(activeSpec);
       latestDetail = null;
     }
     if (!ctx || !activeSpec) return null;
 
-    const curView = app.readCurrentView?.() ?? null;
-    const liveView = curView ? null : app.readLiveView?.();
+    let curView: ReturnType<NonNullable<App['readCurrentView']>> | null = null;
+    let liveView: ReturnType<NonNullable<App['readLiveView']>> | null = null;
+    try {
+      curView = app.readCurrentView?.() ?? null;
+      liveView = curView ? null : (app.readLiveView?.() ?? null);
+    } catch {
+      curView = null;
+      liveView = null;
+    }
     const rawPos = curView?.pos ?? liveView?.pos ?? null;
     const pos = isFinitePos(rawPos) ? rawPos : FALLBACK_POS;
     const timeS = curView && Number.isFinite(curView.timeS) ? curView.timeS : 0;
 
-    weatherInto(ctx, pos, timeS, nowScratch);
-    weatherInto(ctx, pos, timeS + LOOKAHEAD_S, aheadScratch);
+    try {
+      weatherInto(ctx, pos, timeS, nowScratch);
+      weatherInto(ctx, pos, timeS + LOOKAHEAD_S, aheadScratch);
+    } catch {
+      return null;
+    }
 
     const detail = buildSynopticWeatherDetail(activeSpec, pos, nowScratch, aheadScratch, {
       active: true,
@@ -329,22 +382,24 @@ export function attachSynopticWeatherHud(
   };
 
   const onAction = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || !ev) return;
     const raw = (ev as CustomEvent<Partial<WeatherHudActionDetail> | undefined>).detail;
     if (!raw || typeof raw !== 'object') return;
     if (raw.action === 'scan-front') {
       const snap = sampleNow();
       if (snap) {
-        obs.event('web.weather-hud.scan', {
-          phase: snap.frontPhase,
-          pressureHpa: Math.round(snap.pressureHpa),
-        });
+        safeCall(() =>
+          obs.event('web.weather-hud.scan', {
+            phase: snap.frontPhase,
+            pressureHpa: Math.round(snap.pressureHpa),
+          }),
+        );
       }
       return;
     }
     if (raw.action === 'toggle-mute') {
       muted = typeof raw.muted === 'boolean' ? raw.muted : !muted;
-      obs.event('web.weather-hud.mute', { muted });
+      safeCall(() => obs.event('web.weather-hud.mute', { muted }));
       replayOrSample();
     }
   };
@@ -373,9 +428,9 @@ export function attachSynopticWeatherHud(
   reducedQuery?.addEventListener?.('change', onReducedMotionChange);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next || typeof next !== 'object') return;
     activeSpec = next.spec;
-    ctx = sharedMainRingContext(next.spec);
+    ctx = safeRingContext(next.spec);
     latestDetail = null;
     sampleNow();
   });
@@ -421,13 +476,17 @@ export function attachSynopticWeatherHud(
       if (stopped) return;
       stopped = true;
       visible = false;
-      if (timer !== null) clearInterval(timer);
-      offRing?.();
-      cleanObserver?.disconnect();
+      if (timer !== null) safeCall(() => clearInterval(timer));
+      safeCall(offRing);
+      safeCall(() => cleanObserver?.disconnect());
       cleanObserver = null;
-      reducedQuery?.removeEventListener?.('change', onReducedMotionChange);
-      doc?.removeEventListener(WEATHER_PRECIP_HUD_READY_EVENT, onReady as EventListener);
-      doc?.removeEventListener(WEATHER_PRECIP_HUD_ACTION_EVENT, onAction as EventListener);
+      safeCall(() => reducedQuery?.removeEventListener?.('change', onReducedMotionChange));
+      safeCall(() =>
+        doc?.removeEventListener(WEATHER_PRECIP_HUD_READY_EVENT, onReady as EventListener),
+      );
+      safeCall(() =>
+        doc?.removeEventListener(WEATHER_PRECIP_HUD_ACTION_EVENT, onAction as EventListener),
+      );
       latestDetail = null;
       ctx = null;
       activeSpec = undefined;
