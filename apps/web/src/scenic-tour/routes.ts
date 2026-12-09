@@ -349,7 +349,198 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
     ],
   },
+  'desert-dunes-v1': {
+    generatorId: 'desert-dunes-v1',
+    title: 'Desert Dunes & Oasis Flyover',
+    stops: [
+      {
+        label: 'Barchan Dune Crest',
+        subtitle: 'Low wind-sculpted glide over sweeping golden barchan slip-faces',
+        aglM: 32,
+      },
+      {
+        label: 'Sandstone Yardang Mesas',
+        subtitle: 'Skimming stratified wind-carved sandstone ridges and erg corridors',
+        aglM: 58,
+      },
+      {
+        label: 'Emerald Oasis Basin',
+        subtitle: 'Dropping across sunken palm-fringed oasis pools in the desert sea',
+        aglM: 38,
+      },
+      {
+        label: 'Golden Erg Arch Vista',
+        subtitle: 'Framing sunbaked sand-seas beneath the gleaming Ringworld arch',
+        aglM: 165,
+      },
+      {
+        label: 'Desert Sea Horizon Cruise',
+        subtitle: '600 m AGL panoramic sweep over star-dune ergs and distant yardangs',
+        aglM: 600,
+      },
+    ],
+  },
+  'glacial-icecap-v1': {
+    generatorId: 'glacial-icecap-v1',
+    title: 'Glacial Icecap & Nunataks Tour',
+    stops: [
+      {
+        label: 'Calving Ice-Shelf Bay',
+        subtitle: 'Low glide above fractured sea-ice bays and turquoise glacial water',
+        aglM: 34,
+      },
+      {
+        label: 'Granite Nunatak Shoulder',
+        subtitle: 'Cresting broad-shouldered dark granite peaks piercing the ice dome',
+        aglM: 70,
+      },
+      {
+        label: 'Meltwater Outlet Gorge',
+        subtitle: 'Tracing deeply carved glacial outlet valleys down to the coast',
+        aglM: 56,
+      },
+      {
+        label: 'Polar Dome Arch Vista',
+        subtitle: 'Framing bright polar snow-sastrugi beneath the sunlit overhead arch',
+        aglM: 185,
+      },
+      {
+        label: 'Ice Sheet Horizon Cruise',
+        subtitle: '700 m AGL cruise across polar ice domes, nunataks, and outlet bays',
+        aglM: 700,
+      },
+    ],
+  },
+  'karst-towers-v1': {
+    generatorId: 'karst-towers-v1',
+    title: 'Karst Towers & Emerald Rivers Tour',
+    stops: [
+      {
+        label: 'Emerald River Bend',
+        subtitle: 'Low winding glide above jade karst rivers and pale gravel bars',
+        aglM: 32,
+      },
+      {
+        label: 'Limestone Karst Spires',
+        subtitle: 'Weaving past mossy-crowned limestone towers and sheer pale cliffs',
+        aglM: 64,
+      },
+      {
+        label: 'Misty Doline Sinkhole',
+        subtitle: 'Sweeping across sunken emerald sinkhole pools and valley meadows',
+        aglM: 48,
+      },
+      {
+        label: 'Pinnacle Mist Arch Vista',
+        subtitle: 'Framing layered karst silhouettes against the overhead sky arch',
+        aglM: 170,
+      },
+      {
+        label: 'Karst Cathedral Horizon Cruise',
+        subtitle: '620 m AGL panorama over Guilin-style spire clusters and river valleys',
+        aglM: 620,
+      },
+    ],
+  },
+  'braided-delta-v1': {
+    generatorId: 'braided-delta-v1',
+    title: 'Braided River Delta Sweep',
+    stops: [
+      {
+        label: 'Sunlit Sandbar Shoals',
+        subtitle: 'Low glide over translucent turquoise shallows and golden sandbars',
+        aglM: 26,
+      },
+      {
+        label: 'Braided Channel Weave',
+        subtitle: 'Tracing interlacing alluvial waterways around teardrop green islands',
+        aglM: 44,
+      },
+      {
+        label: 'Oxbow Lagoon Overlook',
+        subtitle: 'Skimming quiet curved backwater lagoons tucked into fertile floodplains',
+        aglM: 42,
+      },
+      {
+        label: 'Alluvial Plain Arch Vista',
+        subtitle: 'Viewing gleaming braided river webs beneath the illuminated arch',
+        aglM: 145,
+      },
+      {
+        label: 'Delta Estuary Horizon Cruise',
+        subtitle: '540 m AGL sweep across braided channels, shoals, and outer valley bluffs',
+        aglM: 540,
+      },
+    ],
+  },
+  'oneill-habitat-v1': {
+    generatorId: 'oneill-habitat-v1',
+    title: "O'Neill Continuous Habitat Flythrough",
+    stops: [
+      {
+        label: 'Land-Strip Valley Glide',
+        subtitle: 'Curving interior valley beneath the rotating cylinder sky',
+        aglM: 24,
+      },
+      {
+        label: 'Curved Valley Panorama',
+        subtitle: 'Continuous green cylinder bowl curving seamlessly overhead',
+        aglM: 95,
+      },
+      {
+        label: 'High Zero-G Axis Panorama',
+        subtitle: 'Weightless drift near the spin axis overlooking the inverted sky-valley',
+        aglM: 600,
+      },
+      {
+        label: 'End-Cap Basin Approach',
+        subtitle: 'Framing the terraced hemispherical end-cap wall and axial docking hub',
+        aglM: 220,
+      },
+      {
+        label: 'Opposite Cylinder Ridge',
+        subtitle: 'Full-habitat sweep across curving valleys, interior clouds, and end-caps',
+        aglM: 420,
+      },
+    ],
+  },
+  'oneill-banded-v1': {
+    generatorId: 'oneill-banded-v1',
+    title: "O'Neill Island Three 3+3 Banded Flythrough",
+    stops: [
+      {
+        label: 'Land Strip Overlook',
+        subtitle: 'Centered above Land Strip 1 beneath rotating clouds and inverted hills',
+        aglM: 26,
+      },
+      {
+        label: 'Aerial Window & 45° Mirror Vista',
+        subtitle: 'Skimming a 60° glazed star-window facing the 45° external solar mirrors',
+        aglM: 95,
+      },
+      {
+        label: 'High Zero-G Axis Panorama',
+        subtitle: 'Weightless spin-axis vista framing all 3 alternating land and glass bands',
+        aglM: 600,
+      },
+      {
+        label: 'End-Cap Basin Approach',
+        subtitle: 'Framing the terraced hemispherical end-cap dome and axial hub',
+        aglM: 220,
+      },
+      {
+        label: 'Opposite Land Strip Ridge',
+        subtitle: 'Banking cleanly onto the opposite habitable land strip across the cylinder',
+        aglM: 380,
+      },
+    ],
+  },
 };
+
+/** Returns all curated generator IDs with dedicated Scenic Tour v3 itineraries. */
+export const SCENIC_TOUR_CURATED_GENERATORS: readonly string[] = Object.freeze(
+  Object.keys(GENERATOR_TOUR_PROFILES),
+);
 
 /** Resolves a tailored scenic tour profile for any pluggable world generator ID (with graceful fallback). */
 export function getScenicGeneratorProfile(generatorId?: string): ScenicGeneratorTourProfile {
@@ -385,30 +576,33 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
   const stripCount = rawBands >= 2 ? (rawBands % 2 === 0 ? rawBands : rawBands * 2) : 0;
   const bandPairs = stripCount / 2;
 
-  // Stop 1: Land-Strip Valley Glide (centered in Land Strip 0 when banded).
+  // Stop 1: Land-Strip Overlook (centered safely in Land Strip 1 when banded).
   const landStripS = bandPairs > 0 ? C / (4 * bandPairs) : origin.ts0 * 64 + origin.s;
   const valleyBase = normalisePos({ ts0: 0, s: landStripS, u: 0, h: 0 }, C);
-  const valleyH = clampCylinderH(Math.max(0, safeGroundH(ground, valleyBase)) + 24, R);
+  const valleyH = clampCylinderH(Math.max(0, safeGroundH(ground, valleyBase)) + 26, R);
   const stop1: ScenicTourStop = {
     id: 'valley-floor',
-    label: 'Land-Strip Valley Glide',
-    subtitle: 'Curving interior valley beneath the rotating cylinder sky',
+    label: bandPairs > 0 ? 'Land Strip Overlook' : 'Land-Strip Valley Glide',
+    subtitle:
+      bandPairs > 0
+        ? `Centered above Land Strip 1/${bandPairs} beneath rotating clouds and inverted hills`
+        : 'Curving interior valley beneath the rotating cylinder sky',
     pos: { ...valleyBase, h: valleyH },
     look: [Math.PI * 0.5, 0.08],
     dwellS: 4.5,
     transitS: 7.0,
   };
 
-  // Stop 2: Window-Strip Solar Mirror Overlook (Option B) or Curved Valley Panorama (Option A).
-  const windowS = bandPairs > 0 ? (C * 0.48) / bandPairs : landStripS + C * 0.12;
+  // Stop 2: Aerial Glass-Window & 45° Mirror Vista (Option B) or Curved Valley Panorama (Option A).
+  const windowS = bandPairs > 0 ? (C * 0.54) / bandPairs : landStripS + C * 0.12;
   const windowBase = normalisePos({ ts0: 0, s: windowS, u: clampU(halfW * 0.12, spec), h: 0 }, C);
   const windowH = clampCylinderH(Math.max(0, safeGroundH(ground, windowBase)) + 95, R);
   const stop2: ScenicTourStop = {
     id: bandPairs > 0 ? 'window-mirror-vista' : 'inner-cylinder-arch',
-    label: bandPairs > 0 ? 'Window Strip & 45° Mirror' : 'Curved Valley Panorama',
+    label: bandPairs > 0 ? 'Aerial Window & 45° Mirror Vista' : 'Curved Valley Panorama',
     subtitle:
       bandPairs > 0
-        ? 'Skimming a 60° glazed star-window facing the 45° external solar mirrors'
+        ? `Skimming a 60° glazed star-window facing the 45° external solar mirrors (${bandPairs}L+${bandPairs}W)`
         : 'Continuous green cylinder bowl curving seamlessly overhead',
     pos: { ...windowBase, h: windowH },
     look: [bandPairs > 0 ? 0.35 : Math.PI * 0.5, 0.22],
@@ -416,20 +610,23 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
     transitS: 8.0,
   };
 
-  // Stop 3: Zero-G Axial Core Drift (h = 0.82 * R, strictly <= 0.86 * R).
+  // Stop 3: High Zero-G Axis Panorama (h = 0.82 * R, strictly <= 0.86 * R).
   const axialH = clampCylinderH(R * CYLINDER_AXIAL_CORE_H_FRAC, R);
   const axialBase = normalisePos({ ts0: 0, s: landStripS + C * 0.04, u: 0, h: axialH }, C);
   const stop3: ScenicTourStop = {
     id: 'axial-microgravity',
-    label: 'Zero-G Axial Core Drift',
-    subtitle: 'Weightless drift near the spin axis overlooking the inverted sky-valley',
+    label: 'High Zero-G Axis Panorama',
+    subtitle:
+      bandPairs > 0
+        ? `Weightless spin-axis vista framing all ${bandPairs} alternating land and glass bands`
+        : 'Weightless drift near the spin axis overlooking the inverted sky-valley',
     pos: axialBase,
     look: [Math.PI * 0.5, -0.06],
     dwellS: 5.0,
     transitS: 8.5,
   };
 
-  // Stop 4: End-Cap Dome Approach (strictly within |u| <= 0.42 * W).
+  // Stop 4: End-Cap Basin Approach (strictly within |u| <= 0.42 * W).
   const capU = clampU(spec.widthM * CYLINDER_MAX_U_FRAC, spec);
   const capBase = normalisePos({ ts0: 0, s: landStripS, u: capU, h: 0 }, C);
   const capH = clampCylinderH(
@@ -438,7 +635,7 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
   );
   const stop4: ScenicTourStop = {
     id: 'endcap-approach',
-    label: 'End-Cap Dome Approach',
+    label: 'End-Cap Basin Approach',
     subtitle: 'Framing the terraced hemispherical end-cap wall and axial docking hub',
     pos: { ...capBase, h: capH },
     look: [Math.PI * 0.5, 0.04],
@@ -446,14 +643,22 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
     transitS: 8.0,
   };
 
-  // Stop 5: Panoramic Cylinder Sweep.
+  // Stop 5: Opposite Land Strip Ridge (lands squarely on opposite land-strip center on Option B!).
   const sweepU = clampU(-spec.widthM * 0.18, spec);
-  const sweepBase = normalisePos({ ts0: 0, s: landStripS + C * 0.16, u: sweepU, h: 0 }, C);
-  const sweepH = clampCylinderH(Math.max(140, Math.min(R * 0.42, 900)), R);
+  const oppStripIdx = bandPairs > 0 ? Math.max(1, Math.floor(bandPairs / 2)) % bandPairs : 0;
+  const oppStripS = bandPairs > 0 ? ((oppStripIdx + 0.25) / bandPairs) * C : landStripS + C * 0.5;
+  const sweepBase = normalisePos({ ts0: 0, s: oppStripS, u: sweepU, h: 0 }, C);
+  const sweepH = clampCylinderH(
+    Math.max(140, Math.min(R * 0.42, Math.max(0, safeGroundH(ground, sweepBase)) + 260)),
+    R,
+  );
   const stop5: ScenicTourStop = {
     id: 'cylinder-sweep',
-    label: 'Panoramic Cylinder Sweep',
-    subtitle: 'Full-habitat sweep across land bands, interior clouds, and end-caps',
+    label: bandPairs > 0 ? 'Opposite Land Strip Ridge' : 'Panoramic Cylinder Sweep',
+    subtitle:
+      bandPairs > 0
+        ? `Banking onto Land Strip ${oppStripIdx + 1}/${bandPairs} overlooking the inverted habitat arch`
+        : 'Full-habitat sweep across land bands, interior clouds, and end-caps',
     pos: { ...sweepBase, h: sweepH },
     look: [-0.45, -0.14],
     dwellS: 5.0,
@@ -472,8 +677,9 @@ function buildOneillRoute(spec: RingSpec, origin: RingPos, ground: Ground): Scen
     kind,
     generatorId,
     title:
-      (kind === 'oneill-banded' ? "O'Neill Banded Habitat Tour" : "O'Neill Habitat Tour") +
-      genSuffix,
+      (kind === 'oneill-banded'
+        ? `O'Neill ${bandPairs}+${bandPairs} Banded Flythrough`
+        : "O'Neill Habitat Tour") + genSuffix,
     stops: [stop1, stop2, stop3, stop4, stop5],
   };
 }

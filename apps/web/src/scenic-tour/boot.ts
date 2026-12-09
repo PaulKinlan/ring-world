@@ -8,7 +8,10 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   createScenicTourDirector,
+  SCENIC_TOUR_PACE_LABELS,
+  SCENIC_TOUR_PACES,
   type ScenicTourDirector,
+  type ScenicTourPace,
   type ScenicTourPauseReason,
   type ScenicTourPose,
   type ScenicTourSnapshot,
@@ -36,9 +39,11 @@ const styleRefCounts = new WeakMap<Document, number>();
 export interface ScenicTourController {
   readonly open: boolean;
   readonly playing: boolean;
+  readonly pace: ScenicTourPace;
   readonly isSharedWorld: boolean;
   readonly route: ScenicTourRoute | null;
   setOpen(next: boolean): void;
+  setPace(pace: ScenicTourPace): void;
   play(): boolean;
   pause(reason?: ScenicTourPauseReason): void;
   togglePlay(): boolean;
@@ -58,6 +63,7 @@ export interface AttachScenicTourOptions {
   readonly autoStartLoop?: boolean;
   readonly initialOpen?: boolean;
   readonly reducedMotion?: boolean;
+  readonly pace?: ScenicTourPace;
   readonly route?: ScenicTourRoute;
 }
 
@@ -219,9 +225,44 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
   text-align: center;
   max-width: min(460px, calc(100vw - 28px));
 }
+.aw-st-pace {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid rgba(140, 185, 240, 0.28);
+  background: rgba(8, 14, 24, 0.72);
+}
+.aw-st-pace-btn {
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #dbeafe;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.aw-st-pace-btn:hover {
+  background: rgba(28, 46, 78, 0.9);
+  color: #ffffff;
+}
+.aw-st-pace-btn[aria-pressed="true"] {
+  background: rgba(14, 116, 144, 0.88);
+  border-color: #7ee7ff;
+  color: #ffffff;
+}
+.aw-st-pace-btn:focus-visible {
+  outline: 2px solid #7ee7ff;
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-st-btn,
-  .aw-st-pill {
+  .aw-st-pill,
+  .aw-st-pace-btn {
     transition: none;
   }
 }
@@ -229,10 +270,18 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
   .aw-st-bar,
   .aw-st-pill,
   .aw-st-btn,
+  .aw-st-pace,
+  .aw-st-pace-btn,
   .aw-st-sub {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
+  }
+  .aw-st-btn[aria-pressed="true"],
+  .aw-st-pace-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 `;
@@ -280,6 +329,7 @@ export function attachScenicTour(
     route && activeSpec
       ? createScenicTourDirector(route, activeSpec, {
           reducedMotion: readReducedMotion(win, opts.reducedMotion),
+          pace: opts.pace,
         })
       : null;
 
@@ -311,6 +361,7 @@ export function attachScenicTour(
         detail: {
           open,
           playing: snap?.playing ?? false,
+          pace: snap?.pace ?? 'scenic',
           stopIndex: snap?.stopIndex ?? 0,
           stopCount: snap?.stopCount ?? 0,
           label: snap?.currentStop.label ?? '',
@@ -331,6 +382,7 @@ export function attachScenicTour(
   let closeBtn: HTMLButtonElement | null = null;
   let labelEl: HTMLSpanElement | null = null;
   let subEl: HTMLParagraphElement | null = null;
+  const paceButtons = new Map<ScenicTourPace, HTMLButtonElement>();
 
   function isInsideTourUi(target: EventTarget | null): boolean {
     if (!root || !target || typeof target !== 'object') return false;
@@ -369,17 +421,22 @@ export function attachScenicTour(
         ? `Stop ${snap.stopIndex + 1}/${snap.stopCount} · ${snap.currentStop.label}`
         : 'Scenic Tour';
     }
+    const activePace = snap?.pace ?? 'scenic';
+    for (const [paceId, btn] of paceButtons) {
+      btn.setAttribute('aria-pressed', paceId === activePace ? 'true' : 'false');
+    }
     if (subEl) {
       subEl.hidden = !open || !snap;
       if (snap) {
+        const paceLabel = SCENIC_TOUR_PACE_LABELS[snap.pace];
         if (sharedWorld) {
           subEl.textContent = `${snap.currentStop.subtitle} · Read-only preview on /w/ shared world (AG3)`;
         } else if (snap.pauseReason === 'player-takeover') {
           subEl.textContent = `${snap.currentStop.subtitle} · Paused for manual control`;
         } else if (snap.reducedMotion && snap.playing) {
-          subEl.textContent = `${snap.currentStop.subtitle} · Reduced-motion calm viewpoint mode`;
+          subEl.textContent = `${snap.currentStop.subtitle} · ${paceLabel} pace · Reduced-motion calm viewpoint mode`;
         } else {
-          subEl.textContent = snap.currentStop.subtitle;
+          subEl.textContent = `${snap.currentStop.subtitle} · ${paceLabel} pace`;
         }
       }
     }
@@ -414,11 +471,24 @@ export function attachScenicTour(
     nextBtn.setAttribute('aria-label', 'Next scenic stop');
     nextBtn.addEventListener('click', () => controller.next());
 
+    const paceGroup = doc.createElement('div');
+    paceGroup.className = 'aw-st-pace';
+    paceGroup.setAttribute('role', 'group');
+    paceGroup.setAttribute('aria-label', 'Tour pace');
+    for (const paceId of SCENIC_TOUR_PACES) {
+      const pBtn = createButton(doc, SCENIC_TOUR_PACE_LABELS[paceId], 'aw-st-pace-btn');
+      pBtn.dataset.pace = paceId;
+      pBtn.setAttribute('aria-pressed', paceId === (opts.pace ?? 'scenic') ? 'true' : 'false');
+      pBtn.addEventListener('click', () => controller.setPace(paceId));
+      paceButtons.set(paceId, pBtn);
+      paceGroup.appendChild(pBtn);
+    }
+
     closeBtn = createButton(doc, 'Hide', 'aw-st-btn');
     closeBtn.setAttribute('aria-label', 'Hide Scenic Tour bar');
     closeBtn.addEventListener('click', () => controller.setOpen(false));
 
-    bar.append(prevBtn, playBtn, labelEl, nextBtn, closeBtn);
+    bar.append(prevBtn, playBtn, labelEl, nextBtn, paceGroup, closeBtn);
 
     pill = createButton(doc, 'Scenic Tour · Alt+Shift+U', 'aw-st-pill');
     pill.addEventListener('click', () => controller.setOpen(true));
@@ -503,6 +573,9 @@ export function attachScenicTour(
     get playing(): boolean {
       return director?.snapshot().playing ?? false;
     },
+    get pace(): ScenicTourPace {
+      return director?.snapshot().pace ?? 'scenic';
+    },
     get isSharedWorld(): boolean {
       return sharedWorld;
     },
@@ -518,6 +591,13 @@ export function attachScenicTour(
       } else if (open) {
         app.exitPointerLock?.();
       }
+      renderHud();
+      dispatchStatus();
+    },
+
+    setPace(nextPace: ScenicTourPace): void {
+      if (stopped || !director) return;
+      director.setPace(nextPace);
       renderHud();
       dispatchStatus();
     },
@@ -609,6 +689,7 @@ export function attachScenicTour(
       win?.removeEventListener('wheel', onPointerTakeover, true);
       mql?.removeEventListener?.('change', onMotionChange);
       unsubRing?.();
+      paceButtons.clear();
       root?.remove();
       root = null;
       if (doc) releaseStyles(doc);
