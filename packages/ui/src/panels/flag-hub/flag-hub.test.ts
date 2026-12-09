@@ -5,17 +5,19 @@ import {
   FLAG_HUB_FLAG,
   FLAG_HUB_MILESTONES,
   FLAG_HUB_PRESETS,
+  FLAG_HUB_WORKBENCHES,
   formatFlagsQuery,
   matchingPresetId,
   normalizeFlagHubDetail,
   normalizeFlagList,
   normalizeFlagToken,
   parseFlagsQuery,
+  sanitizeWorkbenchHref,
   toggleFlagInList,
 } from './types.ts';
 
 describe('ui-flag-hub types & flag list helpers', () => {
-  it('covers all 5 required milestones and preset bundles cleanly', () => {
+  it('covers all 5 required milestones, newly shipped M2-M6 flags, and preset bundles cleanly', () => {
     const coreMilestones = FLAG_HUB_MILESTONES.filter((m) => m.id !== 'other');
     expect(coreMilestones.map((m) => m.id)).toEqual([
       'm2-craft-audio',
@@ -26,13 +28,62 @@ describe('ui-flag-hub types & flag list helpers', () => {
     ]);
     for (const m of coreMilestones) {
       const entries = FLAG_HUB_CATALOG.filter((e) => e.milestone === m.id);
-      expect(entries.length).toBeGreaterThanOrEqual(3);
+      expect(entries.length).toBeGreaterThanOrEqual(8);
+    }
+    const ids = FLAG_HUB_CATALOG.map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).not.toContain(FLAG_HUB_FLAG);
+    for (const required of [
+      'gear',
+      'audio-stings',
+      'audio-ambience',
+      'caves-lighting',
+      'underground-caves',
+      'signal-cairns',
+      'echo-stones',
+      'world-markings',
+      'weather-precip',
+      'terminator-weather',
+      'overview-plants',
+      'shader-debug',
+      'system-space',
+      'a11y-settings',
+      'ui-survey-callouts',
+      'mobile-shell',
+    ]) {
+      expect(ids).toContain(required);
     }
     expect(FLAG_HUB_PRESETS.map((p) => p.label)).toEqual([
       'Living Ring',
       'Chord Flight',
       'Survival + Building',
+      'Full Field Showcase',
       'System Space',
+    ]);
+  });
+
+  it('sanitizes interactive workbench quick-links safely', () => {
+    expect(FLAG_HUB_WORKBENCHES.length).toBeGreaterThanOrEqual(8);
+    for (const wb of FLAG_HUB_WORKBENCHES) {
+      expect(sanitizeWorkbenchHref(wb.href)).toBe(wb.href);
+    }
+    expect(sanitizeWorkbenchHref('/wb/')).toBe('/wb/');
+    expect(sanitizeWorkbenchHref('/wb/ui/m3-m6.html')).toBe('/wb/ui/m3-m6.html');
+    expect(sanitizeWorkbenchHref('/wb/../package.json')).toBe('');
+    expect(sanitizeWorkbenchHref('//evil.example/wb/')).toBe('');
+    expect(sanitizeWorkbenchHref('javascript:alert(1)')).toBe('');
+    expect(sanitizeWorkbenchHref('https://example.com/wb/')).toBe('');
+    expect(sanitizeWorkbenchHref('/other/page.html')).toBe('');
+
+    const normalized = normalizeFlagHubDetail({
+      visible: true,
+      workbenches: [
+        { id: 'bad', label: 'Bad', pkg: 'evil', summary: 'x', href: 'javascript:alert(1)' },
+        { id: 'custom-wb', label: 'Custom WB', pkg: 'ui', summary: 'Safe', href: '/wb/ui/' },
+      ],
+    });
+    expect(normalized.workbenches).toEqual([
+      { id: 'custom-wb', label: 'Custom WB', pkg: 'ui', summary: 'Safe', href: '/wb/ui/' },
     ]);
   });
 

@@ -9,6 +9,7 @@ import {
   FLAG_HUB_MILESTONES,
   FLAG_HUB_PRESETS,
   FLAG_HUB_READY_EVENT,
+  FLAG_HUB_WORKBENCHES,
   type FlagHubApplyDetail,
 } from './types.ts';
 
@@ -110,11 +111,21 @@ describe('ui/panels/flag-hub Chromium', () => {
 
     const presetButtons = [...host.querySelectorAll<HTMLButtonElement>('button.aw-flaghub-preset')];
     expect(presetButtons).toHaveLength(FLAG_HUB_PRESETS.length);
-    for (const btn of [
+    const workbenchLinks = [...host.querySelectorAll<HTMLAnchorElement>('a.aw-flaghub-wb')];
+    expect(workbenchLinks).toHaveLength(FLAG_HUB_WORKBENCHES.length);
+    expect(
+      host.querySelector<HTMLAnchorElement>('a[data-flaghub-wb="ui-m3-m6"]')?.getAttribute('href'),
+    ).toBe('/wb/ui/m3-m6.html');
+    expect(host.querySelector('button[data-flaghub-flag="gear"]')).toBeTruthy();
+    expect(host.querySelector('button[data-flaghub-flag="audio-stings"]')).toBeTruthy();
+    expect(host.querySelector('button[data-flaghub-flag="caves-lighting"]')).toBeTruthy();
+    expect(host.querySelector('button[data-flaghub-flag="system-space"]')).toBeTruthy();
+    for (const el of [
       ...presetButtons,
       ...host.querySelectorAll<HTMLButtonElement>('button.aw-flaghub-chip'),
+      ...workbenchLinks,
     ]) {
-      const st = getComputedStyle(btn);
+      const st = getComputedStyle(el);
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
     }
 
@@ -180,9 +191,9 @@ describe('ui/panels/flag-hub Chromium', () => {
           activeFlags: ['flag-hub', 'fauna'],
           availableFlags: [
             {
-              name: 'world-markings',
-              task: 'ui-markings',
-              turnsOn: 'Surface markings',
+              name: 'runtime-experimental-demo',
+              task: 'ui-demo',
+              turnsOn: 'Runtime experimental surface',
               active: false,
             },
           ],
@@ -195,7 +206,9 @@ describe('ui/panels/flag-hub Chromium', () => {
     expect(host.querySelector('[data-flaghub-query]')?.textContent).toBe(
       '/r/amber-reach?flags=flag-hub,fauna',
     );
-    expect(host.querySelector('button[data-flaghub-flag="world-markings"]')).toBeTruthy();
+    expect(
+      host.querySelector('button[data-flaghub-flag="runtime-experimental-demo"]'),
+    ).toBeTruthy();
 
     document.dispatchEvent(
       new CustomEvent(FLAG_HUB_EVENT, {
@@ -205,9 +218,9 @@ describe('ui/panels/flag-hub Chromium', () => {
           activeFlags: ['flag-hub', 'fauna'],
           availableFlags: [
             {
-              name: 'world-markings',
-              task: 'ui-markings',
-              turnsOn: 'Surface markings',
+              name: 'runtime-experimental-demo',
+              task: 'ui-demo',
+              turnsOn: 'Runtime experimental surface',
               active: false,
             },
           ],

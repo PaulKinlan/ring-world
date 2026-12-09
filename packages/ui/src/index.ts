@@ -165,6 +165,7 @@ export {
   FLAG_HUB_MILESTONES,
   FLAG_HUB_PRESETS,
   FLAG_HUB_READY_EVENT,
+  FLAG_HUB_WORKBENCHES,
   type FlagHubApplyDetail,
   type FlagHubApplySource,
   type FlagHubDetail,
@@ -174,6 +175,7 @@ export {
   type FlagHubMilestoneMeta,
   type FlagHubPanelDetail,
   type FlagHubPreset,
+  type FlagHubWorkbench,
   formatFlagsQuery,
   matchingPresetId,
   mergeEntriesWithAvailable,
@@ -182,6 +184,7 @@ export {
   normalizeFlagList,
   normalizeFlagToken,
   parseFlagsQuery,
+  sanitizeWorkbenchHref,
   toggleFlagInList,
 } from './panels/flag-hub/types.ts';
 export {
