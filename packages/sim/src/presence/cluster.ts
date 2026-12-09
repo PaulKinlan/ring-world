@@ -13,10 +13,13 @@ import {
   type PresenceHeartbeat,
   REGIONAL_FILTER_MAX_M,
 } from './types.ts';
+import { batchOffsetsAndChordsWasm, projectAndPartitionGroupsWasm } from './wasm/index.ts';
 
 const TWO_PI = Math.PI * 2;
 const FLAG_OVERHEAD_ARCH = 1;
 const FLAG_HAS_RALLY = 2;
+const FLAG_EXACT_POS = 4;
+const WASM_CLUSTER_THRESHOLD = 512;
 
 function isFinitePos(pos: RingPos): boolean {
   return (
@@ -142,6 +145,7 @@ let htMask = htCap - 1;
 let htKeys: string[] = new Array<string>(htCap).fill('');
 let htVals = new Int32Array(htCap);
 let activeGroupCount = 0;
+let activeHasExactPos = false;
 
 function ensureScratch(needed: number): void {
   if (needed > scratchCap) {
@@ -179,6 +183,7 @@ function ensureScratch(needed: number): void {
 function resetScratch(): void {
   const count = activeGroupCount;
   activeGroupCount = 0;
+  activeHasExactPos = false;
   const keys = htKeys;
   const used = htUsed;
   const sectors = gSector;
@@ -466,6 +471,7 @@ function aggregateHeartbeats(
     const uNorm = Math.min(1, Math.max(-1, rawUNorm));
     const isRally = actKind === 3;
     const exactPos = isRally && hb.exactPos && isFinitePos(hb.exactPos) ? hb.exactPos : null;
+    if (exactPos !== null) activeHasExactPos = true;
 
     let slot = hashSector(sector) & mask;
     let existingIdx = -1;
@@ -581,41 +587,86 @@ function runClusteringCore(
   let nearCount = 0;
   let archCount = 0;
 
-  for (let idx = 0; idx < groupCount; idx++) {
-    let phiRad: number;
-    let du: number;
-    const exactPos = exacts[idx];
-    if (exactPos !== null && exactPos !== undefined) {
-      const ds = deltaPosS(viewerPos, exactPos, C);
-      phiRad = wrapPhiRad(ds * invC);
-      du = exactPos.u - viewerU;
-    } else {
-      let dSNorm = (sNorms[idx] as number) - viewerSNorm;
-      if (dSNorm <= -0.5) dSNorm += 1;
-      else if (dSNorm > 0.5) dSNorm -= 1;
-      phiRad = dSNorm * TWO_PI;
-      if (phiRad <= -Math.PI) phiRad += TWO_PI;
-      du = (uNorms[idx] as number) * halfW - viewerU;
+  let usedWasmProj = false;
+  if (groupCount >= WASM_CLUSTER_THRESHOLD) {
+    if (activeHasExactPos) {
+      for (let idx = 0; idx < groupCount; idx++) {
+        const exactPos = exacts[idx];
+        if (exactPos !== null && exactPos !== undefined) {
+          const ds = deltaPosS(viewerPos, exactPos, C);
+          phis[idx] = wrapPhiRad(ds * invC);
+          chords[idx] = exactPos.u - viewerU;
+          flags[idx] = (flags[idx] as number) | FLAG_EXACT_POS;
+        }
+      }
     }
-
-    const absPhi = phiRad >= 0 ? phiRad : -phiRad;
-    const arcChordM = twoR * Math.sin(absPhi * 0.5);
-    const chordDistanceM = fastHypot(arcChordM, du);
-    if (!Number.isFinite(chordDistanceM)) continue;
-
-    phis[idx] = phiRad;
-    chords[idx] = chordDistanceM;
-    const isOverheadArch = absPhi >= archMinPhiRad;
-    if (isOverheadArch) {
-      flags[idx] = (flags[idx] as number) | FLAG_OVERHEAD_ARCH;
+    const proj = projectAndPartitionGroupsWasm(
+      groupCount,
+      twoR,
+      halfW,
+      viewerSNorm,
+      viewerU,
+      archMinPhiRad,
+      regionalMaxM,
+      onlyArch,
+      onlyRegional,
+      sNorms,
+      uNorms,
+      flags,
+      phis,
+      chords,
+      archArr,
+      combArr,
+      activeHasExactPos,
+    );
+    if (proj.usedWasm) {
+      archCount = proj.archCount;
+      nearCount = proj.nearCount;
+      usedWasmProj = true;
+    } else if (activeHasExactPos) {
+      for (let idx = 0; idx < groupCount; idx++) {
+        flags[idx] = (flags[idx] as number) & ~FLAG_EXACT_POS;
+      }
     }
+  }
 
-    if (onlyArch && !isOverheadArch) continue;
-    if (onlyRegional && chordDistanceM > regionalMaxM) continue;
-    if (isOverheadArch) {
-      archArr[archCount++] = idx;
-    } else {
-      combArr[nearCount++] = idx;
+  if (!usedWasmProj) {
+    for (let idx = 0; idx < groupCount; idx++) {
+      let phiRad: number;
+      let du: number;
+      const exactPos = exacts[idx];
+      if (exactPos !== null && exactPos !== undefined) {
+        const ds = deltaPosS(viewerPos, exactPos, C);
+        phiRad = wrapPhiRad(ds * invC);
+        du = exactPos.u - viewerU;
+      } else {
+        let dSNorm = (sNorms[idx] as number) - viewerSNorm;
+        if (dSNorm <= -0.5) dSNorm += 1;
+        else if (dSNorm > 0.5) dSNorm -= 1;
+        phiRad = dSNorm * TWO_PI;
+        if (phiRad <= -Math.PI) phiRad += TWO_PI;
+        du = (uNorms[idx] as number) * halfW - viewerU;
+      }
+
+      const absPhi = phiRad >= 0 ? phiRad : -phiRad;
+      const arcChordM = twoR * Math.sin(absPhi * 0.5);
+      const chordDistanceM = fastHypot(arcChordM, du);
+      if (!Number.isFinite(chordDistanceM)) continue;
+
+      phis[idx] = phiRad;
+      chords[idx] = chordDistanceM;
+      const isOverheadArch = absPhi >= archMinPhiRad;
+      if (isOverheadArch) {
+        flags[idx] = (flags[idx] as number) | FLAG_OVERHEAD_ARCH;
+      }
+
+      if (onlyArch && !isOverheadArch) continue;
+      if (onlyRegional && chordDistanceM > regionalMaxM) continue;
+      if (isOverheadArch) {
+        archArr[archCount++] = idx;
+      } else {
+        combArr[nearCount++] = idx;
+      }
     }
   }
 
@@ -672,6 +723,47 @@ function runClusteringCore(
     });
   }
   return out;
+}
+
+/**
+ * Batch-evaluates ring angular offsets (`phiRad in (-pi, pi]`) and 3D chord distances for `n`
+ * normalised `(sNorm, uNorm)` targets around `viewerPos` via synchronous WAT/WASM or TS fallback.
+ */
+export function batchAngularOffsetsAndChords(
+  spec: Pick<RingSpec, 'radiusM' | 'circumferenceM' | 'widthM'>,
+  viewerPos: RingPos,
+  sNorms: Float64Array,
+  uNorms: Float64Array,
+  n: number,
+  outPhiRad: Float64Array,
+  outChordM: Float64Array,
+): boolean {
+  const C = spec.circumferenceM;
+  const W = spec.widthM;
+  if (
+    !Number.isFinite(C) ||
+    C <= 0 ||
+    !Number.isFinite(W) ||
+    W <= 0 ||
+    !isFinitePos(viewerPos) ||
+    n <= 0
+  ) {
+    return false;
+  }
+  const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / TWO_PI;
+  const tiles = C / TILE_BASE_M;
+  const viewerSNorm = floorMod((viewerPos.ts0 + viewerPos.s / TILE_BASE_M) / tiles, 1);
+  return batchOffsetsAndChordsWasm(
+    n,
+    2 * R,
+    W * 0.5,
+    viewerSNorm,
+    viewerPos.u,
+    sNorms,
+    uNorms,
+    outPhiRad,
+    outChordM,
+  );
 }
 
 /**

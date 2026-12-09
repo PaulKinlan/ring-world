@@ -188,19 +188,24 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let V = normalize(-in.camRelPos);
-  var N = normalize(in.nrm);
+  let vLen2 = dot(in.camRelPos, in.camRelPos);
+  let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * inverseSqrt(max(vLen2, 1e-8)), vLen2 > 1e-8);
+  let nLen2 = dot(in.nrm, in.nrm);
+  var N = select(vec3<f32>(0.0, 0.0, 1.0), in.nrm * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
   // Two-sided foliage normal orientation without ever flipping N.z underground.
   let nDotV = dot(N, V);
   if (nDotV < 0.0) {
-    N = normalize(N - 1.4 * nDotV * V);
+    let flipped = N - 1.4 * nDotV * V;
+    let fLen2 = dot(flipped, flipped);
+    N = select(vec3<f32>(0.0, 0.0, 1.0), flipped * inverseSqrt(max(fLen2, 1e-8)), fLen2 > 1e-8);
   }
   if (N.z < 0.28) {
     N.z = 0.28;
     N = normalize(N);
   }
 
-  let L = normalize(frame.sunDir.xyz);
+  let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+  let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   let sunCol = frame.sunColor.rgb;
   let lv = in.shading.x;
@@ -214,13 +219,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var spec = vec3<f32>(0.0);
   var translucent = vec3<f32>(0.0);
   if (sunVis > 1e-4 && lv > 1e-4) {
-    let H = normalize(L + V);
-    let ndoth = max(dot(N, H), 0.0);
-    let h2 = ndoth * ndoth;
-    let h4 = h2 * h2;
-    let h8 = h4 * h4;
-    let h16 = h8 * h8;
-    spec = sunCol * (h16 * 0.06 * sunVis * lv);
+    let hv = L + V;
+    let hvLen2 = dot(hv, hv);
+    if (hvLen2 > 1e-8) {
+      let H = hv * inverseSqrt(hvLen2);
+      let ndoth = max(dot(N, H), 0.0);
+      let h2 = ndoth * ndoth;
+      let h4 = h2 * h2;
+      let h8 = h4 * h4;
+      let h16 = h8 * h8;
+      spec = sunCol * (h16 * 0.06 * sunVis * lv);
+    }
 
     let backDot = max(dot(-V, L), 0.0);
     if (backDot > 1e-4) {

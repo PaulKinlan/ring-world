@@ -12,6 +12,8 @@ const MIN_RT60_S = 0.35;
 const MAX_RT60_S = 2.4;
 const SLAPBACK_MIN_RT60_S = 0.22;
 const SLAPBACK_MAX_RT60_S = 0.52;
+const HALL_MIN_RT60_S = 3.2;
+const HALL_MAX_RT60_S = 5.2;
 
 function gcd(a: number, b: number): number {
   let x = a;
@@ -81,9 +83,11 @@ export class CaveReverb {
   #g2 = 0;
   #g3 = 0;
   #damp = 0.35;
+  #metallic = 0;
   #wet = 0;
   #lastCaveDepth = Number.NaN;
   #lastSlapback = Number.NaN;
+  #lastMetallic = Number.NaN;
   #tailActive = false;
   readonly #smoothRate: number;
 
@@ -118,7 +122,7 @@ export class CaveReverb {
 
     this.#pool = new Float32Array(d0 + d1 + d2 + d3);
     this.memoryBytes = this.#pool.byteLength;
-    this.#updateDecayTargets(0.5, 0);
+    this.#updateDecayTargets(0.5, 0, 0);
   }
 
   /** True while wet mix or delay tail energy is active and must continue draining. */
@@ -126,23 +130,30 @@ export class CaveReverb {
     return this.#wet > 1e-6 || this.#tailActive;
   }
 
-  #updateDecayTargets(caveDepth: number, slapback = 0): void {
+  #updateDecayTargets(caveDepth: number, slapback = 0, metallic = 0): void {
     const d = clamp01(caveDepth);
     const s = clamp01(slapback);
-    if (d === this.#lastCaveDepth && s === this.#lastSlapback) return;
+    const m = clamp01(metallic);
+    if (d === this.#lastCaveDepth && s === this.#lastSlapback && m === this.#lastMetallic) return;
     this.#lastCaveDepth = d;
     this.#lastSlapback = s;
+    this.#lastMetallic = m;
     const caveRt60 = MIN_RT60_S + (MAX_RT60_S - MIN_RT60_S) * d;
     const slapRt60 = SLAPBACK_MIN_RT60_S + (SLAPBACK_MAX_RT60_S - SLAPBACK_MIN_RT60_S) * d;
-    const rt60 = caveRt60 + (slapRt60 - caveRt60) * s;
-    this.#g0 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[0]) / rt60));
-    this.#g1 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[1]) / rt60));
-    this.#g2 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[2]) / rt60));
-    this.#g3 = Math.min(0.992, 10 ** ((-3 * this.#delaySec[3]) / rt60));
-    // Open-air canyon slapback preserves brighter rock reflections than deep damp caves.
+    const hallRt60 = HALL_MIN_RT60_S + (HALL_MAX_RT60_S - HALL_MIN_RT60_S) * d;
+    const baseRt60 = caveRt60 + (slapRt60 - caveRt60) * s;
+    const rt60 = baseRt60 + (hallRt60 - baseRt60) * m;
+    this.#g0 = Math.min(0.996, 10 ** ((-3 * this.#delaySec[0]) / rt60));
+    this.#g1 = Math.min(0.996, 10 ** ((-3 * this.#delaySec[1]) / rt60));
+    this.#g2 = Math.min(0.996, 10 ** ((-3 * this.#delaySec[2]) / rt60));
+    this.#g3 = Math.min(0.996, 10 ** ((-3 * this.#delaySec[3]) / rt60));
+    // Open-air canyon slapback is brighter than damp caves; builders' halls preserve bright metallic reflections.
     const caveDamp = 0.24 + 0.34 * d;
     const slapDamp = 0.58 + 0.16 * (1 - d);
-    this.#damp = caveDamp + (slapDamp - caveDamp) * s;
+    const hallDamp = 0.84 + 0.12 * d;
+    const baseDamp = caveDamp + (slapDamp - caveDamp) * s;
+    this.#damp = baseDamp + (hallDamp - baseDamp) * m;
+    this.#metallic = m;
   }
 
   /** Clears all FDN buffers and filter states cleanly without reallocating. */
@@ -162,9 +173,9 @@ export class CaveReverb {
     this.outR = 0;
   }
 
-  /** Updates cached RT60/damping coefficients once per block when `caveDepth` or `slapback` changes. */
-  prepareBlock(caveDepth: number, slapback = 0): void {
-    this.#updateDecayTargets(caveDepth, slapback);
+  /** Updates cached RT60/damping coefficients once per block when space parameters change. */
+  prepareBlock(caveDepth: number, slapback = 0, metallic = 0): void {
+    this.#updateDecayTargets(caveDepth, slapback, metallic);
   }
 
   /** Processes one stereo frame, storing the wet+dry result in `this.outL` and `this.outR`. */
@@ -175,8 +186,9 @@ export class CaveReverb {
     caveDepth: number,
     mono: boolean,
     slapback = 0,
+    metallic = 0,
   ): void {
-    this.#updateDecayTargets(caveDepth, slapback);
+    this.#updateDecayTargets(caveDepth, slapback, metallic);
     const targetWet = clamp01(wetMix);
     if (targetWet <= 1e-6 && this.#wet <= 1e-6) {
       if (this.#tailActive) this.reset();
@@ -246,14 +258,15 @@ export class CaveReverb {
     this.#tailActive =
       wet > 1e-6 || this.#lp0 !== 0 || this.#lp1 !== 0 || this.#lp2 !== 0 || this.#lp3 !== 0;
     const dryGain = 1 - 0.35 * wet;
+    const shimmer = this.#metallic > 0 ? 0.14 * this.#metallic * (r0 - r1 + r2 - r3) : 0;
     if (mono) {
-      const wetMono = (r0 + r1 + r2 + r3) * (0.5 * Math.SQRT1_2);
+      const wetMono = (r0 + r1 + r2 + r3) * (0.5 * Math.SQRT1_2) + shimmer * 0.5;
       const out = flushDenormal(Math.tanh(monoIn * dryGain + wetMono * wet));
       this.outL = out;
       this.outR = out;
     } else {
-      const wetL = (r0 + r2) * 0.5;
-      const wetR = (r1 + r3) * 0.5;
+      const wetL = (r0 + r2) * 0.5 + shimmer;
+      const wetR = (r1 + r3) * 0.5 - shimmer;
       this.outL = flushDenormal(Math.tanh(safeL * dryGain + wetL * wet));
       this.outR = flushDenormal(Math.tanh(safeR * dryGain + wetR * wet));
     }
@@ -268,12 +281,13 @@ export class CaveReverb {
     caveDepth: number,
     mono: boolean,
     slapback = 0,
+    metallic = 0,
   ): void {
     if (!Number.isFinite(n) || n <= 0) return;
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 
-    this.#updateDecayTargets(caveDepth, slapback);
+    this.#updateDecayTargets(caveDepth, slapback, metallic);
     const targetWet = clamp01(wetMix);
 
     // Fast bypass when completely dry and delay energy has settled below denormal floor.

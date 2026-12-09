@@ -8,6 +8,7 @@ import { absS, type LightSample, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import {
   claimDiscoveryMoment,
   createEarnedMomentTracker,
@@ -19,6 +20,8 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 export const AUDIO_STING_CAPTION_EVENT = 'arcward:audio-sting-caption';
 
 const POLL_MS = 500;
+const STING_UI_BASE_GAIN = 0.7;
+const STING_MUSIC_BASE_GAIN = 0.65;
 
 function clamp01(x: number): number {
   if (!(x > 0)) return 0;
@@ -54,6 +57,13 @@ const flag: FeatureFlag = {
     let cachedWorldCtx: RingContext | null = null;
     let tracker = createEarnedMomentTracker();
 
+    const a11ySub = subscribeAudioA11yPreferences((prefs) => {
+      if (disposed || !player) return;
+      player.setUiGain(STING_UI_BASE_GAIN * prefs.uiGain);
+      player.setMusicGain(STING_MUSIC_BASE_GAIN * prefs.effectsGain);
+      player.setMono(prefs.monoAudio);
+    });
+
     const removeListeners = () => {
       window.removeEventListener('pointerdown', onGesture);
       window.removeEventListener('keydown', onGesture);
@@ -64,14 +74,22 @@ const flag: FeatureFlag = {
       document.dispatchEvent(
         new CustomEvent<StingCaptionEvent>(AUDIO_STING_CAPTION_EVENT, { detail: ev }),
       );
+      document.dispatchEvent(
+        new CustomEvent(AUDIO_CAPTIONS_CUE_EVENT, {
+          detail: {
+            kind: `sting-${ev.kind}`,
+            label: ev.label,
+            direction: 'center',
+            pan: 0,
+            intensity: ev.category === 'music' ? 0.85 : 0.55,
+            tsMs: performance.now(),
+          },
+        }),
+      );
     };
 
     const triggerMoment = (kind: StingKind) => {
       if (disposed) return;
-      if (player) {
-        player.play(kind);
-        return;
-      }
       if (!audioMod) {
         void lazyModules
           .then(() => {
@@ -80,9 +98,10 @@ const flag: FeatureFlag = {
           .catch(() => {});
         return;
       }
-      // Keep WCAG captions active even before user gesture unlocks Web Audio playback.
+      // Keep WCAG captions active regardless of gesture unlock or muted channel gain.
       const caption = audioMod.formatStingCaption(kind);
       if (caption) emitCaption(caption);
+      player?.play(kind);
     };
 
     const releaseAudio = () => {
@@ -224,9 +243,14 @@ const flag: FeatureFlag = {
             releaseAudio();
             return;
           }
+          const a11y = a11ySub.get();
           player = audioMod.createStingPlayer(audioCtx, {
             seed: app.spec?.seed ?? 0x9e37_79b9,
-            onCaption: emitCaption,
+            initialParams: {
+              uiGain: STING_UI_BASE_GAIN * a11y.uiGain,
+              musicGain: STING_MUSIC_BASE_GAIN * a11y.effectsGain,
+              mono: a11y.monoAudio,
+            },
           });
         })
         .catch((err: unknown) => {
@@ -250,6 +274,7 @@ const flag: FeatureFlag = {
       offRepairs?.();
       cachedSpec = undefined;
       cachedWorldCtx = null;
+      a11ySub.stop();
       removeListeners();
       releaseAudio();
     };

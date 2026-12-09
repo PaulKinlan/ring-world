@@ -313,15 +313,46 @@ button.aw-inv-drop:disabled {
   font-size: 0.75em;
   color: #cbd7ea;
 }
-@media (forced-colors: active) {
+@media (prefers-reduced-motion: reduce) {
+  dialog.aw-inv-dialog,
+  .aw-inv-weight-fill,
   .aw-ui button.aw-inv-open,
-  .aw-ui button.aw-inv-tab[aria-pressed="true"],
-  .aw-ui button.aw-inv-slot[aria-pressed="true"],
+  .aw-ui button.aw-inv-close,
+  .aw-ui button.aw-inv-tab,
+  .aw-ui button.aw-inv-slot,
   .aw-ui button.aw-inv-use,
   .aw-ui button.aw-inv-craft,
+  .aw-ui button.aw-inv-drop,
+  .aw-ui button.aw-inv-overflow {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
   dialog.aw-inv-dialog {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-inv-open,
+  .aw-ui button.aw-inv-close,
+  .aw-ui button.aw-inv-tab,
+  .aw-ui button.aw-inv-slot,
+  .aw-ui button.aw-inv-use,
+  .aw-ui button.aw-inv-craft,
+  .aw-ui button.aw-inv-drop,
+  .aw-ui button.aw-inv-overflow {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-inv-tab[aria-pressed="true"],
+  .aw-ui button.aw-inv-slot[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
 }
 `;
@@ -342,11 +373,19 @@ export interface InventoryPanelHandle extends PanelInstance {
   readonly applySnapshot: (detail: InventoryHudDetail) => void;
 }
 
+export interface InventoryMountOptions {
+  readonly exitPointerLock?: () => void;
+  readonly releaseGameInput?: () => void;
+}
+
 /**
  * Mount the dormant Wave M5-B Field Pack & Crafting panel inside `host`.
  * Starts hidden with zero DOM nodes until activated via `INVENTORY_HUD_EVENT`.
  */
-export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
+export function mountInventoryPanel(
+  host: HTMLElement,
+  opts?: InventoryMountOptions,
+): InventoryPanelHandle {
   const doc = host.ownerDocument;
   host.hidden = true;
   host.replaceChildren();
@@ -397,6 +436,11 @@ export function mountInventoryPanel(host: HTMLElement): InventoryPanelHandle {
     if (!dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
+      if (opts?.exitPointerLock) opts.exitPointerLock();
+      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+        doc.exitPointerLock();
+      }
+      opts?.releaseGameInput?.();
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -748,8 +792,8 @@ const panel: Panel = {
   id: 'inventory',
   area: 'bottom-left',
   order: 67,
-  mount({ el }) {
-    return mountInventoryPanel(el);
+  mount({ el, api }) {
+    return mountInventoryPanel(el, api);
   },
 };
 

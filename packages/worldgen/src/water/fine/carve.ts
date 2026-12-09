@@ -46,6 +46,7 @@ import {
   type SubLattice,
   subDivForCellM,
 } from './sublattice.ts';
+import { buildCarveBucketsAndLakeNearWasm } from './wasm/index.ts';
 
 const VALLEY_BASE_M = 40;
 const VALLEY_PER_WIDTH = 6;
@@ -104,7 +105,17 @@ function clampCrossingEndpoint(
 }
 
 /** Build a `ProvinceCarve` block from one leaf `SubLattice`. Pure and deterministic. */
+/** Build fine `ProvinceCarve` channels, halo buckets, and lakes from `sub` using WASM with TS fallback. */
 export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCarve {
+  return prepareSubLatticeImpl(ctx, sub, true);
+}
+
+/** Pure-TypeScript reference implementation for `prepareSubLattice` (`workerd` fallback & tests). */
+export function prepareSubLatticeTs(ctx: RingContext, sub: SubLattice): ProvinceCarve {
+  return prepareSubLatticeImpl(ctx, sub, false);
+}
+
+function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boolean): ProvinceCarve {
   const { nx, ny, cellM } = sub;
   const n = nx * ny;
   const blockSalt = hash2(
@@ -358,60 +369,102 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
   const flags = count === 0 ? EMPTY_U8 : new Uint8Array(count);
   for (let i = 0; i < count; i++) flags[i] = (segs[i] as number[])[16] as number;
 
+  // Lakes index prepared ahead of spatial bucketing so Wasm computes buckets & lakeNear in one pass.
+  const lakeIndex = new Uint16Array(n).fill(0xffff);
+  for (let c = 0; c < n; c++) {
+    if (((sub.flags[c] as number) & CELL_LAKE) !== 0) lakeIndex[c] = sub.lakeIndex[c] as number;
+  }
+
   // CSR bucket grid with a 1-cell halo (`[-1..nx] x [-1..ny]`) so channel segments crossing
   // leaf edges, diagonal corners or province borders remain queryable in adjacent blocks.
+  const wasmBuckets = useWasm
+    ? buildCarveBucketsAndLakeNearWasm(
+        nx,
+        ny,
+        count,
+        FINE_BUCKET_PAD,
+        cellM,
+        ax,
+        ay,
+        bx,
+        by,
+        reach,
+        lakeIndex,
+      )
+    : null;
+
   const bnx = nx + 2 * FINE_BUCKET_PAD;
   const bny = ny + 2 * FINE_BUCKET_PAD;
   const bn = bnx * bny;
   let bucketStart: Int32Array;
   let bucketItems: Int32Array;
-  if (count === 0) {
-    bucketStart = new Int32Array(bn + 1);
-    bucketItems = EMPTY_I32;
+  let lakeNear: Uint8Array;
+  if (wasmBuckets) {
+    bucketStart = wasmBuckets.bucketStart;
+    bucketItems = wasmBuckets.bucketItems;
+    lakeNear = wasmBuckets.lakeNear;
   } else {
-    const counts = new Int32Array(bn + 1);
-    const rg = [0, 0, 0, 0];
-    const cellRange = (i: number): void => {
-      const r = reach[i] as number;
-      const x0 = Math.min(ax[i] as number, bx[i] as number) - r;
-      const x1 = Math.max(ax[i] as number, bx[i] as number) + r;
-      const y0 = Math.min(ay[i] as number, by[i] as number) - r;
-      const y1 = Math.max(ay[i] as number, by[i] as number) + r;
-      rg[0] = Math.max(-FINE_BUCKET_PAD, Math.floor(x0 / cellM));
-      rg[1] = Math.min(nx - 1 + FINE_BUCKET_PAD, Math.floor(x1 / cellM));
-      rg[2] = Math.max(-FINE_BUCKET_PAD, Math.floor(y0 / cellM));
-      rg[3] = Math.min(ny - 1 + FINE_BUCKET_PAD, Math.floor(y1 / cellM));
-    };
-    for (let i = 0; i < count; i++) {
-      cellRange(i);
-      for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
-        for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
-          const at = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD) + 1;
-          counts[at] = (counts[at] as number) + 1;
+    if (count === 0) {
+      bucketStart = new Int32Array(bn + 1);
+      bucketItems = EMPTY_I32;
+    } else {
+      const counts = new Int32Array(bn + 1);
+      const rg = [0, 0, 0, 0];
+      const cellRange = (i: number): void => {
+        const r = reach[i] as number;
+        const x0 = Math.min(ax[i] as number, bx[i] as number) - r;
+        const x1 = Math.max(ax[i] as number, bx[i] as number) + r;
+        const y0 = Math.min(ay[i] as number, by[i] as number) - r;
+        const y1 = Math.max(ay[i] as number, by[i] as number) + r;
+        rg[0] = Math.max(-FINE_BUCKET_PAD, Math.floor(x0 / cellM));
+        rg[1] = Math.min(nx - 1 + FINE_BUCKET_PAD, Math.floor(x1 / cellM));
+        rg[2] = Math.max(-FINE_BUCKET_PAD, Math.floor(y0 / cellM));
+        rg[3] = Math.min(ny - 1 + FINE_BUCKET_PAD, Math.floor(y1 / cellM));
+      };
+      for (let i = 0; i < count; i++) {
+        cellRange(i);
+        for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
+          for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
+            const at = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD) + 1;
+            counts[at] = (counts[at] as number) + 1;
+          }
+        }
+      }
+      for (let k = 0; k < bn; k++)
+        counts[k + 1] = (counts[k + 1] as number) + (counts[k] as number);
+      bucketStart = counts.slice();
+      const fill = counts.slice();
+      bucketItems = new Int32Array(counts[bn] as number);
+      for (let i = 0; i < count; i++) {
+        cellRange(i);
+        for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
+          for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
+            const cell = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD);
+            bucketItems[fill[cell] as number] = i;
+            fill[cell] = (fill[cell] as number) + 1;
+          }
         }
       }
     }
-    for (let k = 0; k < bn; k++) counts[k + 1] = (counts[k + 1] as number) + (counts[k] as number);
-    bucketStart = counts.slice();
-    const fill = counts.slice();
-    bucketItems = new Int32Array(counts[bn] as number);
-    for (let i = 0; i < count; i++) {
-      cellRange(i);
-      for (let j = rg[2] as number; j <= (rg[3] as number); j++) {
-        for (let k = rg[0] as number; k <= (rg[1] as number); k++) {
-          const cell = (j + FINE_BUCKET_PAD) * bnx + (k + FINE_BUCKET_PAD);
-          bucketItems[fill[cell] as number] = i;
-          fill[cell] = (fill[cell] as number) + 1;
+    lakeNear = new Uint8Array(n);
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        let any = false;
+        for (let dj = 0; dj <= 1 && !any; dj++) {
+          for (let di = 0; di <= 1; di++) {
+            const ii = i + di;
+            const jj = j + dj;
+            if (ii < nx && jj < ny && lakeIndex[jj * nx + ii] !== 0xffff) {
+              any = true;
+              break;
+            }
+          }
         }
+        lakeNear[j * nx + i] = any ? 1 : 0;
       }
     }
   }
 
-  // Lakes.
-  const lakeIndex = new Uint16Array(n).fill(0xffff);
-  for (let c = 0; c < n; c++) {
-    if (((sub.flags[c] as number) & CELL_LAKE) !== 0) lakeIndex[c] = sub.lakeIndex[c] as number;
-  }
   const nl = sub.lakes.length;
   const lakeLevel = new Float64Array(nl);
   const lakeDepth = new Float64Array(nl);
@@ -422,23 +475,6 @@ export function prepareSubLattice(ctx: RingContext, sub: SubLattice): ProvinceCa
     lakeLevel[k] = l.levelM;
     lakeDepth[k] = Math.min(LAKE_MAX_CARVE_M, Math.max(LAKE_MIN_CARVE_M, l.maxDepthM));
     lakeDry[k] = (l.flags & LAKE_EPHEMERAL) !== 0 ? 1 : 0;
-  }
-  const lakeNear = new Uint8Array(n);
-  for (let j = 0; j < ny; j++) {
-    for (let i = 0; i < nx; i++) {
-      let any = false;
-      for (let dj = 0; dj <= 1 && !any; dj++) {
-        for (let di = 0; di <= 1; di++) {
-          const ii = i + di;
-          const jj = j + dj;
-          if (ii < nx && jj < ny && lakeIndex[jj * nx + ii] !== 0xffff) {
-            any = true;
-            break;
-          }
-        }
-      }
-      lakeNear[j * nx + i] = any ? 1 : 0;
-    }
   }
 
   // Gullies follow each land sub-cell's flow direction.

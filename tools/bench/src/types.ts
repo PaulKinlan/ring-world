@@ -139,6 +139,8 @@ export interface GpuCheckShot {
   address: string;
   /** Quality level (default `'high'`). */
   quality?: BenchQuality;
+  /** Optional feature flags enabled for this shot via `?flags=`. */
+  readonly flags?: readonly string[];
   /** Viewport size in CSS pixels (default 1920x1080). */
   viewport?: { width: number; height: number };
   /** Extra settle time after `firstFrame` before capture, ms (default 1000). */

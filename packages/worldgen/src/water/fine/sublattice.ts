@@ -57,6 +57,11 @@ import {
   type WaterNetwork,
 } from '../network/tree.ts';
 import { fillWaterBaseGridWasm } from '../wasm/runtime.ts';
+import {
+  applySubNoiseAndSeaWasm,
+  floodSubLatticeWasm,
+  propagateLevelsAndFlowWasm,
+} from './wasm/index.ts';
 
 /** Maximum cell size of a walkable-scale fine lattice, metres (design 35: 1–4 km). */
 export const MAX_FINE_CELL_M = 4096;
@@ -639,37 +644,66 @@ function buildSubLatticeImpl(
     }
   }
 
+  const tie = new Uint32Array(n);
+  let noiseAndTieReady = false;
   const wasmOk =
     inCount > 0 &&
     useWasm &&
     fillWaterBaseGridWasm(ctx, originS, originU, cellM, nx, ny, octaves, flags, ground);
   if (wasmOk) {
     const c = ctx.spec.circumferenceM;
+    const routePeriod = Math.max(1, Math.round(c / (ROUTE_NOISE_CELLS * cellM)));
+    const routeStep = c / routePeriod;
+    const routeAmp = Math.min(300, 0.003 * cellM);
     const routeSeed = netSeed ^ 0x5a5a;
     const colSw = new Float64Array(nx);
-    const colGi = new Float64Array(nx);
+    const colGi = new Int32Array(nx);
     for (let i = 0; i < nx; i++) {
       const sw = floorMod(originS + (i + 0.5) * cellM, c);
       colSw[i] = sw;
       colGi[i] = Math.floor(sw / 512) | 0;
     }
-    for (let j = 0; j < ny; j++) {
-      const u0 = originU + j * cellM;
-      if (u0 + cellM <= -half || u0 >= half) continue;
-      const uC = u0 + 0.5 * cellM;
-      const uSample = uC < -half ? -half : Math.min(uC, half);
-      const gj = Math.floor(uSample / 512) | 0;
-      const rowOff = j * nx;
-      for (let i = 0; i < nx; i++) {
-        const idx = rowOff + i;
-        const h =
-          (ground[idx] as number) +
-          (toUnit(hash2(netSeed, colGi[i] as number, gj)) - 0.5) * 0.5 +
-          subRouteNoise(ctx, colSw[i] as number, uSample, cellM, routeSeed);
-        ground[idx] = h;
-        if (h <= SEA_LEVEL_M) {
-          flags[idx] = CELL_IN | CELL_SEA;
-          seaCount++;
+    const wasmSea = applySubNoiseAndSeaWasm({
+      nx,
+      ny,
+      netSeed,
+      subSeed,
+      parentCell: cellIdx,
+      halfWidthM: half,
+      cellM,
+      routeStep,
+      routeAmp,
+      routePeriod,
+      seaLevelM: SEA_LEVEL_M,
+      originU,
+      colSw,
+      colGi,
+      flags,
+      ground,
+      tie,
+    });
+    if (wasmSea >= 0) {
+      seaCount += wasmSea;
+      noiseAndTieReady = true;
+    } else {
+      for (let j = 0; j < ny; j++) {
+        const u0 = originU + j * cellM;
+        if (u0 + cellM <= -half || u0 >= half) continue;
+        const uC = u0 + 0.5 * cellM;
+        const uSample = uC < -half ? -half : Math.min(uC, half);
+        const gj = Math.floor(uSample / 512) | 0;
+        const rowOff = j * nx;
+        for (let i = 0; i < nx; i++) {
+          const idx = rowOff + i;
+          const h =
+            (ground[idx] as number) +
+            (toUnit(hash2(netSeed, colGi[i] as number, gj)) - 0.5) * 0.5 +
+            subRouteNoise(ctx, colSw[i] as number, uSample, cellM, routeSeed);
+          ground[idx] = h;
+          if (h <= SEA_LEVEL_M) {
+            flags[idx] = CELL_IN | CELL_SEA;
+            seaCount++;
+          }
         }
       }
     }
@@ -768,18 +802,19 @@ function buildSubLatticeImpl(
   }
 
   // 3. Priority flood from outlets: outflow crossing, sea cells, and parent coarse-lake water.
-  const tie = new Uint32Array(n);
-  for (let idx = 0; idx < n; idx++) tie[idx] = hash2(subSeed ^ 0x7469_6521, idx, cellIdx);
-  const heap = new SubHeap(n, tie);
+  if (!noiseAndTieReady) {
+    for (let idx = 0; idx < n; idx++) tie[idx] = hash2(subSeed ^ 0x7469_6521, idx, cellIdx);
+  }
   const visited = new Uint8Array(n);
   const outCell = outCrossing ? outCrossing.cell : -1;
+  const initIds: number[] = [];
 
   if (outCrossing && outCell >= 0) {
     flags[outCell] = CELL_IN | CELL_OUTLET;
     level[outCell] = outCrossing.heightM;
     down[outCell] = DOWN_OUTFLOW;
     visited[outCell] = 1;
-    heap.push(outCrossing.heightM, outCell);
+    initIds.push(outCell);
   }
 
   // Coarse lake cells preserve a flat lake surface at `parentLakeH` across adjacent lake cells
@@ -802,7 +837,7 @@ function buildSubLatticeImpl(
         level[idx] = parentLakeH;
         flags[idx] = ((flags[idx] as number) & ~CELL_SEA) | CELL_LAKE | CELL_OUTLET;
         lakeRaw[idx] = plId;
-        heap.push(parentLakeH, idx);
+        initIds.push(idx);
       }
     }
   }
@@ -814,59 +849,87 @@ function buildSubLatticeImpl(
     level[idx] = SEA_LEVEL_M;
     flags[idx] = (flags[idx] as number) | CELL_OUTLET;
     visited[idx] = 1;
-    heap.push(SEA_LEVEL_M, idx);
+    initIds.push(idx);
   }
 
-  const flood = (): void => {
-    while (heap.size > 0) {
-      const p = heap.pop();
-      order[orderLength++] = p;
-      const pi = p % nx;
-      const pj = (p - pi) / nx;
-      const lp = level[p] as number;
-      for (let d = 0; d < 8; d++) {
-        const i = pi + (DOWN_DI[d] as number);
-        const j = pj + (DOWN_DJ[d] as number);
-        if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
-        const k = j * nx + i;
-        if (visited[k] || ((flags[k] as number) & CELL_IN) === 0) continue;
-        visited[k] = 1;
-        down[k] = (d + 4) & 7;
-        const gk = ground[k] as number;
-        if (gk < lp) {
-          level[k] = lp;
-          let lake = lakeRaw[p] as number;
-          if (lake < 0 || parentLakeIds.has(lake)) {
-            lake = lakeOutlet.length;
-            lakeOutlet.push(p);
-          }
-          lakeRaw[k] = lake;
-        } else {
-          level[k] = gk;
-        }
-        heap.push(level[k] as number, k);
-      }
-    }
-  };
-  flood();
-
-  // Closed basins (when parent cell itself was a closed terminal outlet).
   const terminal = !hasSea && !hasParentLake && outCell < 0;
-  const basins: { start: number; end: number; seed: number }[] = [];
-  for (;;) {
-    let seed = -1;
-    for (let idx = 0; idx < n; idx++) {
-      if (visited[idx] || ((flags[idx] as number) & CELL_IN) === 0) continue;
-      if (seed < 0 || (ground[idx] as number) < (ground[seed] as number)) seed = idx;
-    }
-    if (seed < 0) break;
-    visited[seed] = 1;
-    level[seed] = ground[seed] as number;
-    flags[seed] = (flags[seed] as number) | CELL_OUTLET;
-    const start = orderLength;
-    heap.push(level[seed] as number, seed);
+  let basins: { start: number; end: number; seed: number }[] = [];
+
+  const floodRes = useWasm
+    ? floodSubLatticeWasm(
+        nx,
+        ny,
+        hasParentLake,
+        initIds,
+        lakeOutlet.length,
+        flags,
+        down,
+        ground,
+        level,
+        lakeRaw,
+        visited,
+        tie,
+        order,
+        lakeOutlet,
+      )
+    : null;
+
+  if (floodRes) {
+    orderLength = floodRes.orderLength;
+    basins = floodRes.basins;
+  } else {
+    const heap = new SubHeap(n, tie);
+    for (const id of initIds) heap.push(level[id] as number, id);
+
+    const flood = (): void => {
+      while (heap.size > 0) {
+        const p = heap.pop();
+        order[orderLength++] = p;
+        const pi = p % nx;
+        const pj = (p - pi) / nx;
+        const lp = level[p] as number;
+        for (let d = 0; d < 8; d++) {
+          const i = pi + (DOWN_DI[d] as number);
+          const j = pj + (DOWN_DJ[d] as number);
+          if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
+          const k = j * nx + i;
+          if (visited[k] || ((flags[k] as number) & CELL_IN) === 0) continue;
+          visited[k] = 1;
+          down[k] = (d + 4) & 7;
+          const gk = ground[k] as number;
+          if (gk < lp) {
+            level[k] = lp;
+            let lake = lakeRaw[p] as number;
+            if (lake < 0 || parentLakeIds.has(lake)) {
+              lake = lakeOutlet.length;
+              lakeOutlet.push(p);
+            }
+            lakeRaw[k] = lake;
+          } else {
+            level[k] = gk;
+          }
+          heap.push(level[k] as number, k);
+        }
+      }
+    };
     flood();
-    basins.push({ start, end: orderLength, seed });
+
+    // Closed basins (when parent cell itself was a closed terminal outlet).
+    for (;;) {
+      let seed = -1;
+      for (let idx = 0; idx < n; idx++) {
+        if (visited[idx] || ((flags[idx] as number) & CELL_IN) === 0) continue;
+        if (seed < 0 || (ground[idx] as number) < (ground[seed] as number)) seed = idx;
+      }
+      if (seed < 0) break;
+      visited[seed] = 1;
+      level[seed] = ground[seed] as number;
+      flags[seed] = (flags[seed] as number) | CELL_OUTLET;
+      const start = orderLength;
+      heap.push(level[seed] as number, seed);
+      flood();
+      basins.push({ start, end: orderLength, seed });
+    }
   }
 
   // 4. Cap downstream of every inflow crossing so levels never exceed the arriving river.
@@ -903,20 +966,9 @@ function buildSubLatticeImpl(
     if (x.dir === 0 && x.cell >= 0) cap(x.cell, x.heightM);
   }
 
-  // Enforce float32 monotonicity topologically so float32 rounding never creates an uphill hair.
+  // Enforce float32 monotonicity topologically so float32 rounding never creates an uphill hair,
+  // and accumulate upstream local runoff + inflow crossings downstream.
   const level32 = new Float32Array(n);
-  for (let idx = 0; idx < n; idx++) level32[idx] = Math.fround(level[idx] as number);
-  for (let k = orderLength - 1; k >= 0; k--) {
-    const c = order[k] as number;
-    const d = downIndex(downRef, c);
-    if (d < 0) continue;
-    if ((level32[d] as number) > (level32[c] as number)) {
-      level32[d] = level32[c] as number;
-    }
-  }
-  for (let idx = 0; idx < n; idx++) level[idx] = level32[idx] as number;
-
-  // 5. Discharge accumulation (local runoff + inflow crossings -> saturated -> matched at outflow).
   const runoff = (parent.rainMm * 0.001 * cellM * cellM * RUNOFF_FRACTION) / SECONDS_PER_YEAR;
   for (let idx = 0; idx < n; idx++) {
     if (((flags[idx] as number) & CELL_IN) !== 0) {
@@ -932,14 +984,36 @@ function buildSubLatticeImpl(
       qPerennial[x.cell] = (qPerennial[x.cell] as number) + x.perennialM3s;
     }
   }
-  for (let k = orderLength - 1; k >= 0; k--) {
-    const c = order[k] as number;
-    const d = downIndex(downRef, c);
-    if (d < 0) continue;
-    q[d] = (q[d] as number) + (q[c] as number);
-    qExt[d] = (qExt[d] as number) + (qExt[c] as number);
-    qPerennial[d] = (qPerennial[d] as number) + (qPerennial[c] as number);
-    area[d] = (area[d] as number) + (area[c] as number);
+  const propOk =
+    useWasm &&
+    propagateLevelsAndFlowWasm(
+      nx,
+      ny,
+      orderLength,
+      down,
+      order,
+      level,
+      level32,
+      q,
+      qExt,
+      qPerennial,
+      area,
+    );
+  if (!propOk) {
+    for (let idx = 0; idx < n; idx++) level32[idx] = Math.fround(level[idx] as number);
+    for (let k = orderLength - 1; k >= 0; k--) {
+      const c = order[k] as number;
+      const d = downIndex(downRef, c);
+      if (d < 0) continue;
+      if ((level32[d] as number) > (level32[c] as number)) {
+        level32[d] = level32[c] as number;
+      }
+      q[d] = (q[d] as number) + (q[c] as number);
+      qExt[d] = (qExt[d] as number) + (qExt[c] as number);
+      qPerennial[d] = (qPerennial[d] as number) + (qPerennial[c] as number);
+      area[d] = (area[d] as number) + (area[c] as number);
+    }
+    for (let idx = 0; idx < n; idx++) level[idx] = level32[idx] as number;
   }
   for (let idx = 0; idx < n; idx++) {
     const raw = q[idx] as number;
