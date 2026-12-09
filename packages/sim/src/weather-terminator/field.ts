@@ -82,9 +82,18 @@ function seedToU32(seed: RingSpec['seed']): number {
   return 0x811c9dc5;
 }
 
+function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
+  if (!light) return false;
+  if (light.kind === 'squares') return light.plates != null;
+  if (light.kind === 'orbital') return light.orbit != null;
+  if (light.kind === 'artificial') return light.artificial != null;
+  return false;
+}
+
 function lightPeriodS(spec: RingSpec): number {
-  if (spec.light?.kind === 'squares') {
-    const p = spec.light.plates?.periodS;
+  if (!hasValidLightConfig(spec.light)) return 0;
+  if (spec.light.kind === 'squares') {
+    const p = spec.light.plates.periodS;
     if (typeof p === 'number' && Number.isFinite(p) && p > 0) return p;
   }
   try {
@@ -151,8 +160,7 @@ export function evaluateTerminatorMicroclimateInto(
 
   if (
     !isValidRingGeom(spec) ||
-    !spec.light ||
-    typeof spec.light !== 'object' ||
+    !hasValidLightConfig(spec.light) ||
     !Number.isFinite(absS) ||
     !Number.isFinite(u) ||
     !Number.isFinite(heightM) ||

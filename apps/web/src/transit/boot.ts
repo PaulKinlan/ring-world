@@ -142,6 +142,7 @@ interface ActiveRideState {
   readonly to: TransitStation;
   readonly direction: UiTransitDirection;
   readonly isRimExpress: boolean;
+  readonly preRideMode: 'walk' | 'fly';
   readonly totalDurationS: number;
   readonly visualSpeedMps: number;
   elapsedS: number;
@@ -177,19 +178,32 @@ function isReducedMotionPreferred(win: Pick<Window, 'matchMedia'> | undefined): 
  * unrelated modal `<dialog open>` (while allowing `KeyZ` to toggle closed the transit dialog itself).
  */
 export function shouldIgnoreTransitHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (!e || !doc) return true;
+  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
   if (e.code !== TRANSIT_HOTKEY_CODE) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composedFirst) ||
+    isEditableKeyTarget(doc.activeElement)
   ) {
     return true;
   }
-  if (hasOpenModalDialog(doc)) {
-    const ownDialogOpen = doc.querySelector?.('dialog.aw-transit-dialog[open]') !== null;
-    if (!ownDialogOpen) return true;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  let ariaModalOpen = false;
+  let ownDialogOpen = false;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+      ariaModalOpen = doc.querySelector('[aria-modal="true"]:not([hidden])') !== null;
+      ownDialogOpen = doc.querySelector('dialog.aw-transit-dialog[open]') !== null;
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
+  }
+  if ((hasOpenModalDialog(doc) || ariaModalOpen) && !ownDialogOpen) {
+    return true;
   }
   return false;
 }
@@ -270,17 +284,29 @@ export function attachTransitBoot(
   };
 
   const readPlayerPos = (): RingPos => {
-    const live = app.readLiveView?.();
-    if (live && isFinitePos(live.pos)) return live.pos;
-    const current = app.readCurrentView?.();
-    if (current && isFinitePos(current.pos)) return current.pos;
+    try {
+      const live = app.readLiveView?.();
+      if (live && isFinitePos(live.pos)) return live.pos;
+    } catch {
+      // Ignore transient view-read errors.
+    }
+    try {
+      const current = app.readCurrentView?.();
+      if (current && isFinitePos(current.pos)) return current.pos;
+    } catch {
+      // Ignore transient view-read errors.
+    }
     return { ts0: 0, s: 0, u: 0, h: 12 };
   };
 
   const dispatchPanel = (detail: TransitRidePanelDetail): void => {
     lastSnapshot = detail;
     if (typeof CustomEvent === 'function') {
-      doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_EVENT, { detail }));
+      try {
+        doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_EVENT, { detail }));
+      } catch {
+        // Isolate DOM listener throws from transit state transitions.
+      }
     }
   };
 
@@ -298,9 +324,18 @@ export function attachTransitBoot(
   });
 
   const emitRenderTelemetry = (payload: TransitRenderBridgePayload | null): void => {
-    opts.onRenderTelemetry?.(payload);
+    try {
+      opts.onRenderTelemetry?.(payload);
+    } catch {
+      // Isolate telemetry observer errors.
+    }
     if (!renderSender || !activeSpec) return;
-    const rk = ringKey(activeSpec);
+    let rk: string;
+    try {
+      rk = ringKey(activeSpec);
+    } catch {
+      return;
+    }
     if (!payload) {
       renderSender.clear(rk);
     } else {
@@ -643,7 +678,9 @@ export function attachTransitBoot(
   };
 
   const handleAction = (detail: TransitRideActionDetail | null | undefined): void => {
-    if (stopped || !activeSpec || !detail || typeof detail !== 'object') return;
+    if (stopped || !activeSpec || !detail || typeof detail !== 'object' || Array.isArray(detail)) {
+      return;
+    }
     const c = getCtx(activeSpec);
 
     switch (detail.action) {
@@ -660,7 +697,7 @@ export function attachTransitBoot(
         break;
       }
       case 'select-station': {
-        if (detail.stationId) {
+        if (typeof detail.stationId === 'string' && detail.stationId.length > 0) {
           selectedStationId = detail.stationId;
           statusMessage = undefined;
           refreshAndPublish(false);
@@ -668,6 +705,7 @@ export function attachTransitBoot(
         break;
       }
       case 'repair-segment': {
+        if (typeof detail.fromId !== 'string' || typeof detail.toId !== 'string') break;
         const route = findTransitRoute(c, detail.fromId, detail.toId, { allowBroken: true });
         if (!route) break;
         let repaired = 0;
@@ -694,7 +732,7 @@ export function attachTransitBoot(
         break;
       }
       case 'board-route': {
-        if (ride) break;
+        if (ride || typeof detail.fromId !== 'string' || typeof detail.toId !== 'string') break;
         flushProgressiveTrunkScan(activeSpec);
         const fromSt =
           stationById(c, detail.fromId) ?? cachedNearby.find((s) => s.id === detail.fromId);
@@ -719,8 +757,9 @@ export function attachTransitBoot(
           break;
         }
 
-        const totalDurationS = normalizeCompressedRideS(route);
+        const totalDurationS = Math.max(1, normalizeCompressedRideS(route));
         const isRimExpress = fromSt.kind === 'rim-terminal' || toSt.kind === 'rim-terminal';
+        const preRideMode = app.readCurrentView?.()?.mode === 'fly' ? 'fly' : 'walk';
         const direction =
           detail.direction ??
           computeTransitDirection(activeSpec, fromSt.surfacePos, toSt.surfacePos);
@@ -731,6 +770,7 @@ export function attachTransitBoot(
           to: toSt,
           direction,
           isRimExpress,
+          preRideMode,
           totalDurationS,
           visualSpeedMps: route.distanceM / totalDurationS,
           elapsedS: 0,
@@ -778,6 +818,7 @@ export function attachTransitBoot(
   };
 
   const onAction = (ev: Event): void => {
+    if (stopped || !ev || typeof ev !== 'object') return;
     const custom = ev as CustomEvent<TransitRideActionDetail>;
     handleAction(custom.detail);
   };
@@ -831,11 +872,18 @@ export function attachTransitBoot(
   const removeRingChange = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
     progressiveGen++;
+    const interruptedRide = ride;
+    ride = null;
+    emitRenderTelemetry(null);
+    if (interruptedRide) {
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: interruptedRide.preRideMode });
+    }
     activeSpec = next.spec;
     ctx = null;
-    ride = null;
     lastScanPos = null;
     cachedNearby = [];
+    cachedUiStations = [];
+    stationListDirty = true;
     discoveredIds.clear();
     discoveredStations.clear();
     repairedKeys.clear();
@@ -844,8 +892,12 @@ export function attachTransitBoot(
     openDialog = false;
     statusMessage = undefined;
     emitRenderTelemetry(null);
-    audioBridge.onRingSwap(next.spec);
-    startProgressiveTrunkScan(next.spec, readPlayerPos());
+    if (!activeSpec) {
+      dispatchPanel({ active: false, openDialog: false });
+      return;
+    }
+    audioBridge.onRingSwap(activeSpec);
+    startProgressiveTrunkScan(activeSpec, readPlayerPos());
     refreshAndPublish(true);
   });
 
@@ -853,16 +905,23 @@ export function attachTransitBoot(
   startProgressiveTrunkScan(activeSpec, readPlayerPos());
   refreshAndPublish(true);
 
-  const intervalMs = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
+  const rawInterval = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
+  const intervalMs =
+    rawInterval === 0
+      ? 0
+      : Number.isFinite(rawInterval) && rawInterval > 0
+        ? Math.min(2_147_483_647, Math.max(16, rawInterval))
+        : TRANSIT_RIDE_STEP_MS;
   const nowFn = opts.nowMs ?? (() => Date.now());
-  let lastWallMs = nowFn();
+  const initialNow = nowFn();
+  let lastWallMs = Number.isFinite(initialNow) ? initialNow : 0;
   let idleAccumMs = 0;
   const timerId =
     intervalMs > 0 && win
       ? win.setInterval(() => {
           const now = nowFn();
-          const dtMs = Math.max(1, now - lastWallMs);
-          lastWallMs = now;
+          const dtMs = Number.isFinite(now) ? Math.max(1, now - lastWallMs) : intervalMs;
+          if (Number.isFinite(now)) lastWallMs = now;
           if (ride) {
             idleAccumMs = 0;
             tick(dtMs / 1000);
@@ -887,16 +946,54 @@ export function attachTransitBoot(
       progressiveQueue = [];
       progressiveTrunkPending = false;
       if (timerId !== undefined && win) {
-        win.clearInterval(timerId);
+        try {
+          win.clearInterval(timerId);
+        } catch {
+          // Isolate teardown errors.
+        }
       }
-      removeRingChange?.();
-      doc.removeEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
-      doc.removeEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
-      win?.removeEventListener('keydown', onKeyDown, true);
+      try {
+        removeRingChange?.();
+      } catch {
+        // Isolate teardown errors.
+      }
+      try {
+        doc.removeEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
+        doc.removeEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
+        win?.removeEventListener('keydown', onKeyDown, true);
+      } catch {
+        // Isolate teardown errors.
+      }
+      const interruptedRide = ride;
       ride = null;
+      if (interruptedRide) {
+        try {
+          app.sim?.send({
+            v: PROTOCOL_VERSION,
+            type: 'setMode',
+            mode: interruptedRide.preRideMode,
+          });
+        } catch {
+          // Isolate teardown errors.
+        }
+      }
       emitRenderTelemetry(null);
-      audioBridge.stop();
-      renderSender?.close();
+      try {
+        audioBridge.stop();
+      } catch {
+        // Isolate teardown errors.
+      }
+      try {
+        renderSender?.close();
+      } catch {
+        // Isolate teardown errors.
+      }
+      discoveredIds.clear();
+      discoveredStations.clear();
+      repairedKeys.clear();
+      cachedNearby = [];
+      cachedUiStations = [];
+      ctx = null;
       dispatchPanel({ active: false, openDialog: false });
     },
   };

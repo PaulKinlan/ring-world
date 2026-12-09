@@ -5,10 +5,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { deflateSync } from 'node:zlib';
 import {
   BC4_EXACT,
   BC4_HR_RDO,
   BC4_NORMAL_RDO,
+  type Bc4RdoOptions,
   decodeBc4Block,
   decodeBc5Mip,
   encodeBc4Block,
@@ -22,6 +24,7 @@ import {
   KHR_DF_MODEL_BC5,
   KTX_SS_NONE,
   KTX_SS_ZLIB,
+  KTX_SS_ZSTANDARD,
   parseKtx2,
   VK_FORMAT_BC5_UNORM_BLOCK,
   writeKtx2,
@@ -134,6 +137,52 @@ describe('BC4/BC5 codec and mipmap generation', () => {
     const sMips = generateScalarMipChain(s.height, 32);
     assert.equal(sMips.length, 6);
     assert.equal(sMips[sMips.length - 1]?.width, 1);
+  });
+
+  it('guards invalid dims, offsets, buffer sizes, NaN options, and non-finite normals in bc5.ts', () => {
+    assert.equal(reconstructNormalZByte(Number.NaN, 128), 255);
+    assert.equal(reconstructNormalZByte(128, Number.POSITIVE_INFINITY), 255);
+
+    const blk16 = new Uint8Array(16).fill(120);
+    const out8 = new Uint8Array(8);
+    assert.throws(() => encodeBc4Block(new Uint8Array(8), out8, 0, BC4_EXACT), /px16 needs >= 16/);
+    assert.throws(() => encodeBc4Block(blk16, out8, -1, BC4_EXACT), /out of bounds/);
+    assert.throws(() => encodeBc4Block(blk16, out8, 4, BC4_EXACT), /out of bounds/);
+    assert.throws(() => decodeBc4Block(out8, 1, new Uint8Array(16)), /out of bounds/);
+    assert.throws(() => decodeBc4Block(out8, 0, new Uint8Array(8)), /dst needs >= 16/);
+
+    // Nullish or NaN/negative RDO options sanitize safely instead of producing NaN bytes or SSE.
+    const nanOpts: Bc4RdoOptions = {
+      flatEps: Number.NaN,
+      endStep: Number.NaN,
+      binRmse: -5,
+      quadRmse: Number.NaN,
+      pixBinRmse: Number.POSITIVE_INFINITY,
+      fullEndStep: 0,
+    };
+    const grad = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) grad[i] = i * 16;
+    const sse1 = encodeBc4Block(grad, out8, 0, nanOpts);
+    const sse2 = encodeBc4Block(grad, out8, 0, null as unknown as Bc4RdoOptions);
+    assert.ok(Number.isFinite(sse1) && sse1 >= 0);
+    assert.ok(Number.isFinite(sse2) && sse2 >= 0);
+
+    const p4 = new Uint8Array(16);
+    assert.throws(() => encodeBc5Mip(p4, p4, 0, 4, BC4_EXACT), /invalid dimensions/);
+    assert.throws(() => encodeBc5Mip(p4, p4, -4, 4, BC4_EXACT), /invalid dimensions/);
+    assert.throws(() => encodeBc5Mip(p4, p4, 1.5, 4, BC4_EXACT), /invalid dimensions/);
+    assert.throws(() => encodeBc5Mip(p4, p4, Number.NaN, 4, BC4_EXACT), /invalid dimensions/);
+    assert.throws(() => encodeBc5Mip(new Uint8Array(8), p4, 4, 4, BC4_EXACT), /planes need >= 16/);
+    assert.throws(() => decodeBc5Mip(new Uint8Array(8), 4, 4), /buffer needs >= 16/);
+    assert.throws(() => decodeBc5Mip(new Uint8Array(16), 0, 4), /invalid dimensions/);
+
+    assert.throws(() => generateScalarMipChain(p4, 0), /power of two/);
+    assert.throws(() => generateScalarMipChain(p4, 3), /power of two/);
+    assert.throws(() => generateScalarMipChain(p4, 4.5), /power of two/);
+    assert.throws(() => generateScalarMipChain(p4, 2 ** 31), /power of two/);
+    assert.throws(() => generateScalarMipChain(new Uint8Array(4), 4), /base needs >= 16/);
+    assert.throws(() => generateNormalMipChain(p4, p4, 3), /power of two/);
+    assert.throws(() => generateNormalMipChain(new Uint8Array(4), p4, 4), /planes need >= 16/);
   });
 });
 
@@ -295,6 +344,134 @@ describe('KTX 2.0 and RGB8 PNG containers', () => {
     zeroPng.set(restAfterIhdr, 8 + zeroIhdr.byteLength);
     assert.throws(() => verifyPng(zeroPng), /invalid IHDR dimensions/);
   });
+
+  it('guards KTX2 writer/parser overlaps, __proto__ KVD pollution, ZLIB zip bombs, and PNG chunk ordering', () => {
+    const s = makeSyntheticSurface(16);
+    const mip = encodeBc5Mip(s.height, s.height, 16, 16, BC4_EXACT).bytes;
+
+    // writeKtx2 option/bounds/scheme/metadata validation.
+    assert.throws(() => writeKtx2(null as unknown as Parameters<typeof writeKtx2>[0]), /options/);
+    assert.throws(
+      () =>
+        writeKtx2({
+          width: 0x1_0000_0000,
+          height: 16,
+          vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
+          levels: [mip],
+        }),
+      /invalid width/,
+    );
+    assert.throws(
+      () =>
+        writeKtx2({
+          width: 16,
+          height: 16,
+          vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
+          levels: [mip],
+          supercompression: KTX_SS_ZSTANDARD as unknown as typeof KTX_SS_ZLIB,
+        }),
+      /unsupported supercompression/,
+    );
+    assert.throws(
+      () =>
+        writeKtx2({
+          width: 16,
+          height: 16,
+          vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
+          levels: [mip],
+          metadata: { 'bad\0key': 'v' },
+        }),
+      /NUL bytes/,
+    );
+    assert.throws(
+      () =>
+        writeKtx2({
+          width: 16,
+          height: 16,
+          vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
+          levels: [mip],
+          metadata: { ok: 'bad\0val' },
+        }),
+      /NUL bytes/,
+    );
+
+    // parseKtx2: non-Uint8Array, DFD/KVD/level overlapping level index, __proto__ KVD safety, zip-bomb cap.
+    assert.throws(() => parseKtx2(null as unknown as Uint8Array), /expected Uint8Array/);
+
+    const withProto = writeKtx2({
+      width: 16,
+      height: 16,
+      vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
+      levels: [mip],
+      supercompression: KTX_SS_NONE,
+      metadata: Object.defineProperty({}, '__proto__', {
+        value: 'polluted',
+        enumerable: true,
+        configurable: true,
+      }) as Record<string, string>,
+    });
+    const parsedProto = parseKtx2(withProto);
+    assert.equal(Object.getPrototypeOf(parsedProto.metadata), Object.prototype);
+    assert.equal(Object.hasOwn(parsedProto.metadata, '__proto__'), true);
+    assert.equal(
+      Object.getOwnPropertyDescriptor(parsedProto.metadata, '__proto__')?.value,
+      'polluted',
+    );
+
+    const dfdInIndex = new Uint8Array(withProto);
+    new DataView(dfdInIndex.buffer).setUint32(48, 84, true);
+    assert.throws(() => parseKtx2(dfdInIndex), /DFD out of bounds/);
+
+    const kvdInIndex = new Uint8Array(withProto);
+    new DataView(kvdInIndex.buffer).setUint32(56, 84, true);
+    assert.throws(() => parseKtx2(kvdInIndex), /KVD overlaps level index/);
+
+    const levelInIndex = new Uint8Array(withProto);
+    new DataView(levelInIndex.buffer).setBigUint64(80, 84n, true);
+    assert.throws(() => parseKtx2(levelInIndex), /level 0 out of bounds/);
+
+    // Craft a ZLIB zip-bomb KTX2 where compressed 256 KiB of zeros claims uncompressedByteLength = 64.
+    const bigZeroCompressed = new Uint8Array(deflateSync(new Uint8Array(256 * 1024), { level: 9 }));
+    const bombBase = writeKtx2({
+      width: 16,
+      height: 16,
+      vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
+      levels: [bigZeroCompressed],
+      supercompression: KTX_SS_NONE,
+    });
+    const bombView = new DataView(bombBase.buffer, bombBase.byteOffset, bombBase.byteLength);
+    bombView.setUint32(44, KTX_SS_ZLIB, true);
+    bombView.setBigUint64(80 + 16, 64n, true);
+    assert.throws(() => parseKtx2(bombBase));
+
+    // PNG spec structural checks: > 2^31-1 dims, non-Uint8Array, chunk order, duplicate IHDR, trailing bytes, non-empty IEND.
+    assert.throws(() => writeRgbPng(null as unknown as Uint8Array, 1, 1), /expected Uint8Array/);
+    assert.throws(() => writeRgbPng(new Uint8Array(0), 0x8000_0000, 1), /invalid dimensions/);
+    assert.throws(() => verifyPng(null as unknown as Uint8Array), /expected Uint8Array/);
+
+    const validPng = writeRgbPng(new Uint8Array(4 * 4 * 3), 4, 4);
+    const trailing = new Uint8Array(validPng.byteLength + 4);
+    trailing.set(validPng, 0);
+    assert.throws(() => verifyPng(trailing), /trailing 4 bytes after IEND/);
+
+    // Swap chunks so IDAT precedes IHDR.
+    const sig = validPng.subarray(0, 8);
+    const ihdrChunk = validPng.subarray(8, 8 + 25);
+    const restChunks = validPng.subarray(8 + 25);
+    const idatFirst = new Uint8Array(validPng.byteLength);
+    idatFirst.set(sig, 0);
+    idatFirst.set(restChunks, 8);
+    idatFirst.set(ihdrChunk, 8 + restChunks.byteLength);
+    assert.throws(() => verifyPng(idatFirst), /first chunk must be IHDR/);
+
+    // Duplicate IHDR chunk.
+    const dupIhdr = new Uint8Array(validPng.byteLength + ihdrChunk.byteLength);
+    dupIhdr.set(sig, 0);
+    dupIhdr.set(ihdrChunk, 8);
+    dupIhdr.set(ihdrChunk, 8 + ihdrChunk.byteLength);
+    dupIhdr.set(restChunks, 8 + ihdrChunk.byteLength * 2);
+    assert.throws(() => verifyPng(dupIhdr), /duplicate IHDR/);
+  });
 });
 
 describe('Deterministic end-to-end surface packing', () => {
@@ -337,6 +514,102 @@ describe('Deterministic end-to-end surface packing', () => {
       writeFileSync(join(acgDir, acgEntry.source.normalFile), 'tampered');
       writeFileSync(join(acgDir, acgEntry.source.roughnessFile), 'tampered');
       assert.throws(() => verifyCachedSourceInputs(tmp, acgEntry), /SHA-256 mismatch/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('guards packSurfacePlanes fractional/short inputs and verifyPackedLibrary traversal/corrupt files', () => {
+    assert.deepEqual(computeChannelStats(null as unknown as Uint8Array), { mean: 0, std: 0 });
+
+    const valid = makeSyntheticSurface(16);
+    // 8.5 & 7.5 === 0 in 32-bit JS bitwise ops; must be rejected by Number.isSafeInteger.
+    assert.throws(
+      () => packSurfacePlanes('float-size', { ...valid, size: 8.5 }),
+      /power of two >= 8/,
+    );
+    assert.throws(
+      () => packSurfacePlanes('huge-pow2', { ...valid, size: 2 ** 32 }),
+      /power of two >= 8/,
+    );
+    assert.throws(() => packSurfacePlanes('bad\0id', valid), /NUL bytes/);
+    assert.throws(
+      () => packSurfacePlanes('short-plane', { ...valid, height: new Uint8Array(10) }),
+      /height plane needs >= 256/,
+    );
+
+    // verifyPackedLibrary: corrupt JSON, path traversal, and corrupt binary payloads report structured errors.
+    assert.ok(verifyPackedLibrary('').length > 0);
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-surface-verify-'));
+    try {
+      writeFileSync(join(tmp, 'manifest.json'), '{not-json');
+      const jsonErrs = verifyPackedLibrary(tmp);
+      assert.ok(jsonErrs.some((e) => /Invalid manifest JSON/.test(e)));
+
+      writeFileSync(join(tmp, 'outside.ktx2'), 'secret');
+      const fakeDir = join(tmp, 'sub');
+      mkdirSync(fakeDir, { recursive: true });
+      const badKtx = new Uint8Array([1, 2, 3, 4]);
+      const badPng = new Uint8Array([9, 8, 7, 6]);
+      writeFileSync(join(fakeDir, 'bad.ktx2'), badKtx);
+      writeFileSync(join(fakeDir, 'bad.png'), badPng);
+      const fakeManifest = {
+        version: 1,
+        surfaces: [
+          {
+            id: SURFACE_CATALOG[0]?.id ?? 'rock-layered',
+            licence: 'CC0-1.0',
+            tiers: {
+              '1k': {
+                bc: {
+                  normal: {
+                    path: '../outside.ktx2',
+                    width: 16,
+                    height: 16,
+                    mipCount: 1,
+                    bytes: 6,
+                    sha256: sha256Hex(new Uint8Array(Buffer.from('secret'))),
+                  },
+                  hr: {
+                    path: 'bad.ktx2',
+                    width: 16,
+                    height: 16,
+                    mipCount: 1,
+                    bytes: badKtx.byteLength,
+                    sha256: sha256Hex(badKtx),
+                  },
+                },
+                fallback: {
+                  normal: {
+                    path: 'bad.png',
+                    width: 16,
+                    height: 16,
+                    mipCount: 1,
+                    bytes: badPng.byteLength,
+                    sha256: sha256Hex(badPng),
+                  },
+                  hr: {
+                    path: '/etc/passwd',
+                    width: 16,
+                    height: 16,
+                    mipCount: 1,
+                    bytes: 0,
+                    sha256: '',
+                  },
+                },
+              },
+            },
+          },
+        ],
+      };
+      writeFileSync(join(fakeDir, 'manifest.json'), JSON.stringify(fakeManifest));
+      const errs = verifyPackedLibrary(fakeDir);
+      assert.ok(errs.some((e) => /unsafe or invalid path.*1k\.bc\.normal/.test(e)));
+      assert.ok(errs.some((e) => /unsafe or invalid path.*1k\.fallback\.hr/.test(e)));
+      assert.ok(errs.some((e) => /invalid KTX2/.test(e)));
+      assert.ok(errs.some((e) => /invalid PNG/.test(e)));
+      assert.ok(errs.some((e) => /missing manifest ref 2k\.bc\.normal/.test(e)));
+      assert.ok(errs.some((e) => /missing totals/.test(e)));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

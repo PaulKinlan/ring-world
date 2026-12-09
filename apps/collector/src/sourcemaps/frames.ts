@@ -22,6 +22,7 @@ const V8_ASYNC_PREFIX = /^async\s+/;
 
 /** Extracts the asset pathname from a frame file string, or `null` if unusable. */
 export function framePathname(file: string): string | null {
+  if (typeof file !== 'string') return null;
   const trimmed = file.trim();
   if (!trimmed) return null;
   if (trimmed.startsWith('/')) {
@@ -92,6 +93,7 @@ function parseSpiderMonkeyFrame(
 
 /** Parses one stack trace line into a generated frame, or `null` for header/non-frame lines. */
 export function parseStackFrame(rawLine: string): ParsedFrame | null {
+  if (typeof rawLine !== 'string') return null;
   const trimmed = rawLine.trim();
   if (!trimmed || trimmed.length > MAX_FRAME_LINE_LENGTH) return null;
   const parsed = parseV8Frame(trimmed) ?? parseSpiderMonkeyFrame(trimmed);
@@ -116,8 +118,11 @@ export function formatResolvedFrame(
   column: number,
   fn?: string,
 ): string {
-  const cleanFn = fn?.trim();
+  const cleanSource = typeof source === 'string' ? source : '<unknown>';
+  const cleanLine = Number.isFinite(line) ? Math.max(0, Math.trunc(line)) : 0;
+  const cleanColumn = Number.isFinite(column) ? Math.max(0, Math.trunc(column)) : 0;
+  const cleanFn = typeof fn === 'string' ? fn.trim() : '';
   return cleanFn
-    ? `    at ${cleanFn} (${source}:${line}:${column})`
-    : `    at ${source}:${line}:${column}`;
+    ? `    at ${cleanFn} (${cleanSource}:${cleanLine}:${cleanColumn})`
+    : `    at ${cleanSource}:${cleanLine}:${cleanColumn}`;
 }

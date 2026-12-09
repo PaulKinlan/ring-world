@@ -158,13 +158,15 @@ export function createEchoStonePlayer(
   ctx?: BaseAudioContext | null,
   opts: CreateEchoStonePlayerOptions = {},
 ): EchoStonePlayer {
-  const nowFn = opts.nowMs ?? defaultNowMs;
-  const createCtxFn = opts.createContext ?? defaultCreateContext;
-  const disableWorklet = Boolean(opts.disableWorklet);
+  const safeOpts: CreateEchoStonePlayerOptions = opts && typeof opts === 'object' ? opts : {};
+  const nowFn = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : defaultNowMs;
+  const createCtxFn =
+    typeof safeOpts.createContext === 'function' ? safeOpts.createContext : defaultCreateContext;
+  const disableWorklet = Boolean(safeOpts.disableWorklet);
 
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
-  let masterVolume = opts.volume === undefined ? 0.85 : clampFinite(opts.volume, 0, 2, 0);
+  let masterVolume = safeOpts.volume === undefined ? 0.85 : clampFinite(safeOpts.volume, 0, 2, 0);
 
   let output: GainNode | null = null;
   let outputConnected = false;
@@ -186,8 +188,15 @@ export function createEchoStonePlayer(
   const duckAttackRate = (1 - ECHO_DUCK_GAIN) / ECHO_DUCK_ATTACK_S;
   const duckReleaseRate = (1 - ECHO_DUCK_GAIN) / ECHO_DUCK_RELEASE_S;
 
-  let lastClockMs = nowFn();
-  if (!Number.isFinite(lastClockMs)) lastClockMs = 0;
+  const safeNowMs = (fallback: number): number => {
+    try {
+      const raw = nowFn();
+      return Number.isFinite(raw) ? raw : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  let lastClockMs = safeNowMs(0);
   let playing = false;
   let playElapsedS = 0;
   let duckGain = 1;
@@ -200,8 +209,7 @@ export function createEchoStonePlayer(
   };
 
   const advanceClock = (): void => {
-    const rawNow = nowFn();
-    const safeNow = Number.isFinite(rawNow) ? rawNow : lastClockMs;
+    const safeNow = safeNowMs(lastClockMs);
     const dtS = clampFinite((safeNow - lastClockMs) / 1000, 0, 10, 0);
     lastClockMs = safeNow;
 
@@ -381,14 +389,17 @@ export function createEchoStonePlayer(
         obs.error(new Error('echo-stones audio processor error'));
       };
 
-      for (const m of pending) {
+      const queued = pending.splice(0, pending.length);
+      for (const m of queued) {
+        // `processorOptions.initialParams` already carries the latest `spatial` state; skip
+        // superseded pre-boot `params` messages so older spatial updates never revert it.
+        if (m.type === 'params') continue;
         try {
           workletNode.port.postMessage(m);
         } catch {
           // Ignore detached port errors during startup flush.
         }
       }
-      pending.length = 0;
       workletNode.connect(out);
       obs.event('audio.echo_stones.start', {
         sampleRate: c.sampleRate,
@@ -468,10 +479,14 @@ export function createEchoStonePlayer(
   const ensureContextOnGesture = (): BaseAudioContext | null => {
     if (disposed) return null;
     if (!audioCtx) {
-      const created = createCtxFn();
-      if (created) {
-        audioCtx = created;
-        ownsContext = true;
+      try {
+        const created = createCtxFn();
+        if (created) {
+          audioCtx = created;
+          ownsContext = true;
+        }
+      } catch {
+        return null;
       }
     }
     if (!audioCtx) return null;
@@ -479,7 +494,7 @@ export function createEchoStonePlayer(
     const resumable = audioCtx as { resume?: () => Promise<void> };
     if (audioCtx.state === 'suspended' && typeof resumable.resume === 'function') {
       try {
-        void resumable.resume().catch(() => {
+        void Promise.resolve(resumable.resume()).catch(() => {
           // Ignore autoplay/gesture rejection cleanly.
         });
       } catch {
@@ -545,6 +560,9 @@ export function createEchoStonePlayer(
           patina: safePatina,
         });
       } else {
+        // Clear any stale pre-boot fadeStop/params queued before this cold-start trigger so a
+        // prior `stop()` during `addModule()` cannot kill this newly requested playback.
+        pending.length = 0;
         // Deliver cold-start trigger synchronously via processorOptions so OfflineAudioContext
         // and live AudioContext begin cleanly from sample 0 without MessagePort startup lag.
         pendingInitialTrigger = {
@@ -609,8 +627,10 @@ export function createEchoStonePlayer(
           direction: 'center',
         };
       }
-      if (patch.distanceM !== undefined) hasSpatialUpdate = true;
-      mergeEchoStoneParams(spatial, patch);
+      if (patch && typeof patch === 'object') {
+        if (patch.distanceM !== undefined) hasSpatialUpdate = true;
+        mergeEchoStoneParams(spatial, patch);
+      }
       const frame = buildFrame();
 
       // If a caller-provided AudioContext is already running (post-gesture) and a nearby stone
@@ -670,7 +690,7 @@ export function createEchoStonePlayer(
         const closable = audioCtx as { close?: () => Promise<void> };
         if (typeof closable.close === 'function') {
           try {
-            void closable.close().catch(() => {
+            void Promise.resolve(closable.close()).catch(() => {
               // Ignore close rejections on already-closed contexts.
             });
           } catch {

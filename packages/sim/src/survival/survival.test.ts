@@ -498,4 +498,51 @@ describe('sim/survival (#1329)', () => {
     survivalSystem.tick(wBadRing, 1 / 60);
     expect(Number.isFinite(getSurvivalState(wBadRing).ambientTempC)).toBe(true);
   });
+
+  it('guards nullish state/inputs/tuning, zero hypoxiaDensityThreshold, and extreme landingSpeedMps overflow', () => {
+    expect(computeAlertLevel(null as unknown as ReturnType<typeof createSurvivalState>)).toBe(
+      'critical',
+    );
+    const s = createSurvivalState(true);
+    expect(() =>
+      stepSurvivalState(
+        null as unknown as typeof s,
+        null as unknown as Parameters<typeof stepSurvivalState>[1],
+        1,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      stepSurvivalState(s, null as unknown as Parameters<typeof stepSurvivalState>[1], 1),
+    ).not.toThrow();
+
+    // Zero hypoxiaDensityThreshold must not divide by zero to NaN air.
+    const zeroHypoTuning = { ...DEFAULT_SURVIVAL_TUNING, hypoxiaDensityThreshold: 0 };
+    stepSurvivalState(
+      s,
+      {
+        altitudeM: 5000,
+        exerting: false,
+        inWater: false,
+        inFreshwater: false,
+        sheltered: false,
+        pressurized: false,
+        airDensity: 0,
+        sunVisible: 1,
+        biomeHeatC: 0,
+        precipCooling: 0,
+        windMps: 0,
+        stalledPlate: false,
+        breachProximity: 0,
+        landingSpeedMps: 1e308,
+        fallDampingFactor: 2,
+        crouchDrink: false,
+      },
+      1,
+      zeroHypoTuning,
+    );
+    expect(Number.isFinite(s.air)).toBe(true);
+    expect(Number.isFinite(s.lastFallSpeedMps)).toBe(true);
+    expect(Number.isFinite(s.lastFallDamage)).toBe(true);
+    expect(Number.isFinite(s.health)).toBe(true);
+  });
 });

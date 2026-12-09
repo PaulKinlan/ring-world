@@ -54,6 +54,7 @@ export function encodeSector(i: number, j: number): string {
 
 /** Sector name to grid index, or null if it is not a valid name (bad syllables, out of range, or a failed check). */
 export function decodeSector(name: string): [number, number] | null {
+  if (typeof name !== 'string') return null;
   const parts = name.trim().toLowerCase().split('-');
   if (parts.length !== 2) return null;
   const i = wordToNumber(parts[0] ?? '', MAX_I_SYLLABLES);

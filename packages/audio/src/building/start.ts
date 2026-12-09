@@ -19,6 +19,7 @@ import {
   type BuildingPartAudioKind,
   emptyBuildingAudioParams,
   formatBuildingCue,
+  isBuildingPartAudioKind,
   mergeBuildingAudioParams,
   sanitizeBuildingAudioParams,
 } from './types.ts';
@@ -98,9 +99,28 @@ export function startBuildingAudio(
     waiting.clear();
   };
   const pending: BuildingAudioIn[] = [];
-  const send = (m: BuildingAudioIn) => {
-    if (node) node.port.postMessage(m);
-    else if (isActive) pending.push(m);
+  let pendingParamsIndex = -1;
+  const send = (m: BuildingAudioIn): boolean => {
+    if (node) {
+      try {
+        node.port.postMessage(m);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (!isActive) return false;
+    if (m.type === 'params') {
+      if (pendingParamsIndex >= 0) {
+        pending[pendingParamsIndex] = m;
+      } else {
+        pendingParamsIndex = pending.length;
+        pending.push(m);
+      }
+      return true;
+    }
+    pending.push(m);
+    return true;
   };
 
   const pStats = playbackStats(ctx);
@@ -138,6 +158,7 @@ export function startBuildingAudio(
       timer = undefined;
     }
     pending.length = 0;
+    pendingParamsIndex = -1;
     const current = node;
     node = null;
     const currentOut = output;
@@ -191,8 +212,21 @@ export function startBuildingAudio(
         obs.error(new Error('building audio processor error'));
         rejectWaiting('audio processor error');
       };
-      for (const m of pending) workletNode.port.postMessage(m);
-      pending.length = 0;
+      const queued = pending.splice(0);
+      pendingParamsIndex = -1;
+      for (const m of queued) {
+        try {
+          workletNode.port.postMessage(m);
+        } catch {
+          if (m.type === 'stats') {
+            const w = waiting.get(m.id);
+            if (w) {
+              waiting.delete(m.id);
+              w.reject(new Error('building audio port closed'));
+            }
+          }
+        }
+      }
       workletNode.connect(outNode);
       if (pStats) {
         baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
@@ -221,16 +255,22 @@ export function startBuildingAudio(
     enclosed: boolean,
     gain: number,
   ) => {
-    if (stopped || failed) return;
-    if (!isActive) {
+    if (stopped || failed || !isBuildingPartAudioKind(kind)) return;
+    const wasActive = isActive;
+    if (!wasActive) {
       isActive = true;
       void ensureBooted();
       applyOutputGain(targetVolume, 0.02);
+      if (node !== null) send({ type: 'params', params: { ...currentParams } });
     }
     const clampedPan = clampFinite(pan, -1, 1, 0);
     const clampedGain = clampFinite(gain, 0.05, 1.25, 0.85);
     send({ type: 'trigger', kind, action, pan: clampedPan, gain: clampedGain });
-    opts.onCue?.(formatBuildingCue(kind, action, clampedPan, enclosed));
+    try {
+      opts.onCue?.(formatBuildingCue(kind, action, clampedPan, enclosed));
+    } catch {
+      // Isolate user/UI caption callback errors from audio triggering.
+    }
   };
 
   return {
@@ -248,10 +288,12 @@ export function startBuildingAudio(
     },
     setActive(active: boolean) {
       if (stopped || failed) return;
+      const wasActive = isActive;
       isActive = Boolean(active);
       if (isActive) {
         void ensureBooted();
         applyOutputGain(targetVolume, 0.02);
+        if (!wasActive && node !== null) send({ type: 'params', params: { ...currentParams } });
       } else {
         applyOutputGain(0, 0.02);
       }
@@ -287,7 +329,10 @@ export function startBuildingAudio(
           },
           reject,
         });
-        send({ type: 'stats', id });
+        if (!send({ type: 'stats', id })) {
+          waiting.delete(id);
+          reject(new Error('building audio port closed'));
+        }
       });
     },
     stop() {

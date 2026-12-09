@@ -192,7 +192,7 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
   let bedM = sb.y;
   let depthM = surfaceM - bedM;
   let cov = metaSample.r;
-  let kindId = u32(round(metaSample.g * 255.0));
+  let kindId = u32(max(round(metaSample.g * 255.0), 0.0));
   // Collapse far-dry non-apron vertices (kind == 0) immediately before Gerstner/cylinder math.
   // Keep 1-ring shoreline bank aprons (cov == 0, kind > 0) even on steep cliffs/fjords where
   // depthM < -12 m so shoreline triangles never collapse into rectangular stair-steps (#1049).
@@ -385,7 +385,7 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   if (distM > 55.0) {
     let macroFade = smoothstep(55.0, 150.0, distM);
     let macroSwell = evaluateMacroSwell(worldCoord, effFlow, timeS, distM);
-    let kindScale = waveKindScaleW(u32(round(in.worldCoordInfo.w)));
+    let kindScale = waveKindScaleW(u32(max(round(in.worldCoordInfo.w), 0.0)));
     let depthMask = 0.25 + 0.75 * smoothstep(0.0, 4.0, max(in.flowDepthCov.z, 0.0));
     let farCalm = 1.0 - 0.35 * smoothstep(2200.0, 4800.0, distM);
     let macroAmp = in.camRelAndAct.w * (0.08 + 0.20 * kindScale) * depthMask * macroFade * farCalm;
@@ -434,7 +434,7 @@ fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
     let tB = textureSampleLevel(rippleTex, rippleSampler, uvB, mipB);
     let gB = (tB.gb * 255.0 - 128.0) * (1.0 / 63.0);
     let grB = vec2<f32>(gB.x + gB.y, -gB.x + gB.y) * 0.70710678;
-    let kindScale = waveKindScaleW(u32(round(in.worldCoordInfo.w)));
+    let kindScale = waveKindScaleW(u32(max(round(in.worldCoordInfo.w), 0.0)));
     let macroAmp = in.camRelAndAct.w * (0.08 + 0.16 * kindScale) * macroFade;
     nXY -= grB * macroAmp;
   }
@@ -458,8 +458,10 @@ fn fsPrepass(in: VOut) -> WaterPrepassOut {
   }
   let camRelPos = in.camRelAndAct.xyz;
   let farDistSq = dot(camRelPos.xy, camRelPos.xy);
-  if (water.tuning.x <= 0.0 || farDistSq > water.tuning.x * water.tuning.x) {
-    let farAlpha = 1.0 - smoothstep(water.tuning.x, water.tuning.y, sqrt(farDistSq));
+  let farStart = max(water.tuning.x, 0.0);
+  let farEnd = max(water.tuning.y, farStart + 1.0);
+  if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
+    let farAlpha = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
     if (farAlpha <= 0.01) {
       discard;
     }
@@ -485,12 +487,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   let camRelPos = in.camRelAndAct.xyz;
   let farDistSq = dot(camRelPos.xy, camRelPos.xy);
-  let farStart = water.tuning.x;
-  let farEnd = water.tuning.y;
+  let farStart = max(water.tuning.x, 0.0);
+  let farEnd = max(water.tuning.y, farStart + 1.0);
   if (farDistSq >= farEnd * farEnd) {
     discard;
   }
   let depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    discard;
+  }
   let depthPx = clamp(
     vec2<i32>(in.pos.xy),
     vec2<i32>(0),
@@ -501,7 +506,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     discard;
   }
   var farFade = 1.0;
-  if (farStart <= 0.0 || farDistSq > farStart * farStart) {
+  if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
     farFade = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
     if (farFade <= 0.005) {
       discard;
@@ -593,7 +598,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let dropMask = in.foamInfo.y;
   let crestMask = in.foamInfo.z;
   let rapidsBoost = in.foamInfo.w;
-  let kindIdFs = u32(round(in.worldCoordInfo.w));
+  let kindIdFs = u32(max(round(in.worldCoordInfo.w), 0.0));
   // Scale open-sea surf band gently with viewing distance so distant island coasts keep readable
   // broken white surf lace without ringing calm inland lakes or narrow river banks (#1049).
   let shoreMaxDepth = select(
@@ -661,9 +666,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       if (hLen2 > 1e-8) {
         let H = hv * inverseSqrt(hLen2);
         let ndoth = max(dot(N, H), 0.0);
+        let specLo = min(baseRough, 0.24);
         let specRough = clamp(
           baseRough + 0.065 * smoothstep(90.0, 2400.0, distM) * in.camRelAndAct.w,
-          baseRough,
+          specLo,
           0.24,
         );
         let alpha = max(0.008, specRough * specRough);

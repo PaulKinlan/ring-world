@@ -47,9 +47,14 @@ describe('touchUiApi', () => {
     off?.();
   });
 
-  it('is safe before input has started', () => {
-    const api = touchUiApi({ flags: [TOUCH_FLAG], input: undefined }, doc);
+  it('is safe before input has started and when pointerLockElement is undefined', () => {
+    const api = touchUiApi({ flags: [TOUCH_FLAG], input: undefined }, {} as unknown as Document);
+    expect(api.isAiming?.()).toBe(false);
     expect(() => api.setVirtualAction?.('jump', true)).not.toThrow();
+    expect(() =>
+      api.setVirtualAction?.(123 as unknown as 'jump', 'yes' as unknown as boolean),
+    ).not.toThrow();
     expect(api.subscribeAiming?.(() => {})).toBeTypeOf('function');
+    expect(api.subscribeTouchStick?.(() => {})).toBeTypeOf('function');
   });
 });

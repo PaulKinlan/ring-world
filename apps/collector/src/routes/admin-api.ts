@@ -58,10 +58,20 @@ const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_
 
 /** `15m`, `24h`, `7d`, epoch ms, or an ISO time, to epoch ms. */
 export function parseTime(text: string, now: number): number {
+  if (typeof text !== 'string') {
+    throw new BadRequest(
+      `expected 30s, 10m, 2h, 1d, epoch ms or an ISO time, got "${String(text)}"`,
+    );
+  }
   const trimmed = text.trim();
   const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(trimmed);
   if (m) {
-    const delta = Number(m[1]) * (UNITS[m[2] as string] ?? 0);
+    if (!Number.isFinite(now)) {
+      throw new BadRequest(`time out of range: "${text}"`);
+    }
+    const unitKey = m[2] as string;
+    const unitMs = Object.hasOwn(UNITS, unitKey) ? (UNITS[unitKey] ?? 0) : 0;
+    const delta = Number(m[1]) * unitMs;
     const t = now - delta;
     if (!Number.isFinite(delta) || !Number.isFinite(t)) {
       throw new BadRequest(`time out of range: "${text}"`);
@@ -103,13 +113,14 @@ function num(name: string, text: string | null): number | undefined {
 }
 
 export function parseQuery(params: URLSearchParams, now: number): Query {
-  const str = (k: string) => params.get(k) || undefined;
-  const db = params.get('db') ?? 'prod';
+  const safeParams = params ?? new URLSearchParams();
+  const str = (k: string) => safeParams.get(k) || undefined;
+  const db = safeParams.get('db') ?? 'prod';
   if (db !== 'prod' && db !== 'preview') throw new BadRequest('db: prod or preview');
   const since = str('since');
   const before = str('before');
-  const limit = Math.floor(num('limit', params.get('limit')) ?? DEFAULT_LIMIT);
-  const rawOffset = Math.floor(num('offset', params.get('offset')) ?? 0);
+  const limit = Math.floor(num('limit', safeParams.get('limit')) ?? DEFAULT_LIMIT);
+  const rawOffset = Math.floor(num('offset', safeParams.get('offset')) ?? 0);
   if (!Number.isSafeInteger(rawOffset)) {
     throw new BadRequest('offset: out of range');
   }
@@ -125,8 +136,8 @@ export function parseQuery(params: URLSearchParams, now: number): Query {
     thread: str('thread'),
     build: str('build'),
     q: str('q'),
-    budget: num('budget', params.get('budget')) ?? DEFAULT_BUDGET_MS,
-    minDur: num('min_dur', params.get('min_dur')),
+    budget: num('budget', safeParams.get('budget')) ?? DEFAULT_BUDGET_MS,
+    minDur: num('min_dur', safeParams.get('min_dur')),
   };
 }
 
@@ -439,7 +450,11 @@ async function slow(db: D1Database, q: Query) {
   }
   const loafW = where(q, 'received_at', {}, [
     ["name = 'loaf'"],
-    ["json_valid(data_json) AND json_extract(data_json, '$.ms') > ?", q.budget],
+    [
+      "json_valid(data_json) AND typeof(json_extract(data_json, '$.ms')) IN ('integer', 'real')" +
+        " AND json_extract(data_json, '$.ms') > ? AND json_extract(data_json, '$.ms') < 9e999",
+      q.budget,
+    ],
   ]);
   for (const e of await all<{
     id: string;
@@ -449,9 +464,13 @@ async function slow(db: D1Database, q: Query) {
     t: number;
     data_json: string;
   }>(db, `SELECT * FROM events${loafW.sql} ORDER BY t DESC LIMIT ?`, [...loafW.params, q.limit])) {
-    const d = (parseJson(e.data_json) ?? {}) as { ms?: unknown; start?: unknown };
-    const ms = typeof d.ms === 'number' ? d.ms : 0;
-    const hasStart = typeof d.start === 'number';
+    const parsed = parseJson(e.data_json);
+    const d =
+      typeof parsed === 'object' && parsed !== null
+        ? (parsed as { ms?: unknown; start?: unknown })
+        : {};
+    const ms = typeof d.ms === 'number' && Number.isFinite(d.ms) ? d.ms : 0;
+    const hasStart = typeof d.start === 'number' && Number.isFinite(d.start);
     const t0 = hasStart ? (d.start as number) : e.t - ms;
     frames.push({
       id: e.id,
@@ -594,13 +613,12 @@ async function sessions(db: D1Database, q: Query, now: number) {
           before.key !== undefined &&
           (s.session as string) < before.key),
     )
-    .sort((a, b) =>
-      b.last_seen !== a.last_seen
-        ? b.last_seen - a.last_seen
-        : (b.session as string) < (a.session as string)
-          ? -1
-          : 1,
-    )
+    .sort((a, b) => {
+      if (b.last_seen !== a.last_seen) return b.last_seen - a.last_seen;
+      const bs = String(b.session ?? '');
+      const as = String(a.session ?? '');
+      return bs < as ? -1 : bs > as ? 1 : 0;
+    })
     .slice(0, q.limit);
   return { ...page(q, rows, 'last_seen', 'session'), since };
 }
@@ -639,13 +657,14 @@ async function sessionDetail(db: D1Database, q: Query, id: string, params: URLSe
     if (r.length > limit) truncated.push(n);
     out[n] = r.slice(0, limit);
   });
+  const nextOffset = q.offset + limit;
   return {
     db: q.db,
     session: id,
     offset: q.offset,
     limit,
     truncated,
-    next: truncated.length ? { offset: q.offset + limit } : null,
+    next: truncated.length && Number.isSafeInteger(nextOffset) ? { offset: nextOffset } : null,
     events: (out.events ?? []).map(({ data_json, ...r }) => ({ ...r, data: parseJson(data_json) })),
     spans: out.spans,
     hists: out.hists,

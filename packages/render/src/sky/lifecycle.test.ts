@@ -6,6 +6,7 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { OverviewSkirtPass } from '../horizon-skirt/pass.ts';
 import { SkyDelightersPass } from '../sky-delighters/pass.ts';
+import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { createSkyPass } from './pass.ts';
 import skyWgsl from './sky.wgsl?raw';
 
@@ -499,5 +500,124 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
 
     pass.destroy();
+  });
+
+  it('guards WGSL vacuum smoothstep/shift>=32/atan2(0,0), supports sync pipeline fallback, rejects prototype condition keys, and isolates destroy()/pass.end() throws (#1932)', async () => {
+    const ring = debugRing();
+
+    // 1. WGSL invariants: non-eager vacuum rim-wall airOverR > 1e-12 branch, smoothstep edge guards,
+    //    clamped overview max mip, non-eager skySafeAtan2/skyArtSafeAtan2, and shift >= 32u guard.
+    expect(skyWgsl).toContain('if (airOverR > 1e-12)');
+    expect(skyWgsl).toContain('let safeAlpha = max(alpha, 1e-5);');
+    expect(skyWgsl).toContain('let safeTwHalf = max(twilightHalf, 1e-5);');
+    expect(skyWgsl).toContain('let safeTwHi = max(twilightHi, twilightLo + 1e-5);');
+    expect(skyWgsl).toContain('max(sky.overview.z, 0.0)');
+    expect(skyWgsl).toContain('fn skySafeAtan2(y: f32, x: f32) -> f32');
+    expect(skyWgsl).toContain('atan2(y, select(1.0, x, ok))');
+    expect(skyWgsl).toContain('skySafeAtan2(cOff.y, cOff.x)');
+    expect(SKY_ARTIFICIAL_WGSL).toContain('if (idx >= 32u)');
+    expect(SKY_ARTIFICIAL_WGSL).toContain('u32(round(max(segCountF, 1.0)))');
+    expect(SKY_ARTIFICIAL_WGSL).toContain('u32(max(floor(scaled), 0.0)) % segCount');
+    expect(SKY_ARTIFICIAL_WGSL).toContain('fn skyArtSafeAtan2(y: f32, x: f32) -> f32');
+    expect(SKY_ARTIFICIAL_WGSL).toContain('atan2(y, select(1.0, x, ok))');
+
+    // 2. Sync createRenderPipeline fallback (no createRenderPipelineAsync), prototype condition key ('toString'),
+    //    isolated destroy() throws across retired + active resources, and view clearing when pass.end() throws.
+    const destroyed: string[] = [];
+    const writtenUniforms: Float32Array[] = [];
+    let syncPipelines = 0;
+    const g = globalThis as Record<string, unknown>;
+    g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage ??= { COPY_DST: 8, UNIFORM: 64 };
+    g.GPUTextureUsage ??= { COPY_DST: 2, TEXTURE_BINDING: 4 };
+
+    const syncDevice = {
+      limits: { maxTextureDimension2D: 8192 },
+      createBuffer: (desc: GPUBufferDescriptor) => ({
+        label: desc.label ?? 'buf',
+        destroy() {
+          destroyed.push(desc.label ?? 'buf');
+          throw new Error('paramsBuffer destroy failed');
+        },
+      }),
+      createTexture: (desc: GPUTextureDescriptor) => ({
+        label: desc.label ?? 'tex',
+        createView: () => ({}) as GPUTextureView,
+        destroy() {
+          destroyed.push(desc.label ?? 'tex');
+          if (desc.label === 'sky overview albedo') {
+            throw new Error('albedo destroy failed');
+          }
+        },
+      }),
+      createSampler: () => ({}) as GPUSampler,
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipeline: () => {
+        syncPipelines += 1;
+        return {} as GPURenderPipeline;
+      },
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer(
+          _buf: GPUBuffer,
+          _off: number,
+          src: ArrayBufferLike,
+          byteOff = 0,
+          byteLen?: number,
+        ) {
+          writtenUniforms.push(new Float32Array(src, byteOff, (byteLen ?? 304) / 4).slice());
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createSkyPass();
+    await pass.init(syncDevice, ring);
+    expect(syncPipelines).toBeGreaterThanOrEqual(1);
+
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const protoRing = { ...ring, condition: 'toString' as unknown as RingSpec['condition'] };
+    const endThrowCtx = {
+      device: syncDevice,
+      encoder: {
+        beginRenderPass(desc: GPURenderPassDescriptor) {
+          capturedDesc = desc;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            end() {
+              throw new Error('sky pass.end() boom');
+            },
+          };
+        },
+      } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: { tag: 'c' } as unknown as GPUTextureView,
+      depthView: { tag: 'd' } as unknown as GPUTextureView,
+      width: 1280,
+      height: 720,
+      quality: 'high' as const,
+      timeS: 0,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+      view: emptyViewState(),
+      ring: protoRing,
+    } as unknown as FrameContext;
+
+    expect(() => pass.encode(endThrowCtx)).toThrow(/sky pass\.end\(\) boom/);
+    expect(writtenUniforms[0]?.[19]).toBe(1);
+    expect(Number.isFinite(writtenUniforms[0]?.[19])).toBe(true);
+    expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Even when paramsBuffer.destroy() and albedoTex.destroy() throw, heightsTex must still be destroyed.
+    expect(() => pass.destroy()).not.toThrow();
+    expect(destroyed).toContain('sky uniforms');
+    expect(destroyed).toContain('sky overview albedo');
+    expect(destroyed).toContain('sky overview heights');
   });
 });

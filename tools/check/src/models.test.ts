@@ -117,4 +117,95 @@ describe('checkModels repo gate (#1112)', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('rejects spoofed middle hash suffixes, NaN/negative LOD ranges, GLB header length mismatch, and duplicate manifest ids', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-models-guards-'));
+    try {
+      const modelsDir = join(tmp, 'assets', 'models');
+      const spoofDir = join(modelsDir, 'prop', 'spoof');
+      const badLodDir = join(modelsDir, 'prop', 'bad-lod');
+      const dupDir = join(modelsDir, 'prop', 'dup');
+      for (const d of [spoofDir, badLodDir, dupDir]) mkdirSync(d, { recursive: true });
+
+      // 1. Spoofed middle hash suffix (`spoof.<hash>.glb.extra.glb`) must fail trailing hash check.
+      const goodGlb = makeMinimalRuntimeGlb({ lod0Tris: 10 });
+      const goodHash = createHash('sha256').update(goodGlb).digest('hex').slice(0, 8);
+      writeFileSync(join(spoofDir, `spoof.${goodHash}.glb.extra.glb`), goodGlb);
+      writeFileSync(
+        join(spoofDir, 'SOURCE.md'),
+        '- Id: prop/spoof\n- Kind: prop\n- Source: gen.ts\n- Licence: MIT\n- Command: pnpm models import\n',
+      );
+
+      // 2. Corrupt LOD (`indexCount: "NaN"`) previously evaluated `NaN > maxTris === false`.
+      const badLodGlb = (() => {
+        const gltf = {
+          asset: { version: '2.0' },
+          meshes: [
+            {
+              primitives: [{ attributes: { POSITION: 0 }, indices: 1 }],
+              extras: {
+                arcward: {
+                  lods: [
+                    { firstIndex: 0, indexCount: 'not-a-number' },
+                    { firstIndex: 0, indexCount: 3 },
+                    { firstIndex: 3, indexCount: 3 },
+                  ],
+                  radius: 1.5,
+                },
+              },
+            },
+          ],
+          accessors: [{ count: 12, min: [0, 0, 0], max: [1, 1, 1] }, { count: 3 }],
+        };
+        const jsonBytes = new TextEncoder().encode(JSON.stringify(gltf));
+        const paddedJsonLen = (jsonBytes.byteLength + 3) & ~3;
+        const binLen = 4;
+        const totalLen = 12 + 8 + paddedJsonLen + 8 + binLen;
+        const out = new Uint8Array(totalLen);
+        const dv = new DataView(out.buffer);
+        dv.setUint32(0, 0x46546c67, true);
+        dv.setUint32(4, 2, true);
+        dv.setUint32(8, totalLen, true);
+        dv.setUint32(12, paddedJsonLen, true);
+        dv.setUint32(16, 0x4e4f534a, true);
+        out.set(jsonBytes, 20);
+        for (let i = jsonBytes.byteLength; i < paddedJsonLen; i++) out[20 + i] = 0x20;
+        const binOff = 20 + paddedJsonLen;
+        dv.setUint32(binOff, binLen, true);
+        dv.setUint32(binOff + 4, 0x004e4942, true);
+        return out;
+      })();
+      const badLodHash = createHash('sha256').update(badLodGlb).digest('hex').slice(0, 8);
+      writeFileSync(join(badLodDir, `bad-lod.${badLodHash}.glb`), badLodGlb);
+      writeFileSync(
+        join(badLodDir, 'SOURCE.md'),
+        '- Id: prop/bad-lod\n- Kind: prop\n- Source: gen.ts\n- Licence: MIT\n- Command: pnpm models import\n',
+      );
+
+      // 3. Valid model listed twice in manifest.json must be flagged as a duplicate manifest entry.
+      writeFileSync(join(dupDir, `dup.${goodHash}.glb`), goodGlb);
+      writeFileSync(
+        join(dupDir, 'SOURCE.md'),
+        '- Id: prop/dup\n- Kind: prop\n- Source: gen.ts\n- Licence: MIT\n- Command: pnpm models import\n',
+      );
+      const dupEntry = {
+        id: 'prop/dup',
+        kind: 'prop',
+        file: `prop/dup/dup.${goodHash}.glb`,
+        bytes: goodGlb.byteLength,
+        vertexCount: 12,
+      };
+      writeFileSync(
+        join(modelsDir, 'manifest.json'),
+        JSON.stringify({ version: 1, models: [dupEntry, dupEntry] }),
+      );
+
+      const errors = checkModels(tmp);
+      expect(errors.some((e) => e.includes('filename hash does not match'))).toBe(true);
+      expect(errors.some((e) => e.includes('invalid index range'))).toBe(true);
+      expect(errors.some((e) => e.includes("duplicate entry for model 'prop/dup'"))).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

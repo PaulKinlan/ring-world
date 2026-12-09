@@ -40,9 +40,10 @@ export function sampleLightMirror(
   uNorm: number,
   out: LightSample = { sunDirLocal: [0, 0, 1], sunVisible: 1, skyLight: 1 },
 ): LightSample {
-  if (light.length < LIGHT_BLOCK_FLOATS) {
+  if (!light || light.length < LIGHT_BLOCK_FLOATS) {
     throw new RangeError(`light buffer must have at least ${LIGHT_BLOCK_FLOATS} floats`);
   }
+  const target = out ?? { sunDirLocal: [0, 0, 1], sunVisible: 1, skyLight: 1 };
   const sn = f32(sNorm);
   const un = f32(uNorm);
 
@@ -83,12 +84,12 @@ export function sampleLightMirror(
 
     const uOverR = f32(un * halfWidthOverR);
     const invLen = f32(1 / f32(dsqrt(f32(1 + f32(uOverR * uOverR)))));
-    out.sunDirLocal[0] = 0;
-    out.sunDirLocal[1] = f32(-uOverR * invLen) + 0;
-    out.sunDirLocal[2] = invLen;
-    out.sunVisible = sunVisible;
-    out.skyLight = skyLight;
-    return out;
+    target.sunDirLocal[0] = 0;
+    target.sunDirLocal[1] = f32(-uOverR * invLen) + 0;
+    target.sunDirLocal[2] = invLen;
+    target.sunVisible = sunVisible;
+    target.skyLight = skyLight;
+    return target;
   }
 
   // Scheme B: orbital (kind == 1)
@@ -108,14 +109,14 @@ export function sampleLightMirror(
     const tw = smoothstep32(twilightLo, twilightHi, sz);
     const skyLight = f32(nightFloor + f32(f32(1 - nightFloor) * tw));
 
-    out.sunDirLocal[0] = sx;
-    out.sunDirLocal[1] = sy;
-    out.sunDirLocal[2] = sz;
-    out.sunVisible = sunVisible;
-    out.skyLight = skyLight;
-    return out;
+    target.sunDirLocal[0] = sx;
+    target.sunDirLocal[1] = sy;
+    target.sunDirLocal[2] = sz;
+    target.sunVisible = sunVisible;
+    target.skyLight = skyLight;
+    return target;
   }
 
   // Scheme C: artificial light (kind == 2, axis-line and track-sun)
-  return sampleArtificialLightMirror(light, sNorm, uNorm, out);
+  return sampleArtificialLightMirror(light, sNorm, uNorm, target);
 }

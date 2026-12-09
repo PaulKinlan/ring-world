@@ -173,7 +173,11 @@ export function startWeatherAudio(
     workletNode.port.onmessage = (ev: MessageEvent<WeatherOut>) => {
       const m = ev.data;
       if (m.type === 'thunderArrive') {
-        opts.onThunderArrive?.(formatThunderCaption(m.distanceM, m.pan, m.intensity));
+        try {
+          opts.onThunderArrive?.(formatThunderCaption(m.distanceM, m.pan, m.intensity));
+        } catch {
+          // Isolate UI caption listener errors so worklet messages continue cleanly.
+        }
         return;
       }
       const w = waiting.get(m.id);
@@ -188,8 +192,20 @@ export function startWeatherAudio(
       obs.error(new Error('weather audio processor error'));
       rejectWaiting('audio processor error');
     };
-    for (const m of pending) workletNode.port.postMessage(m);
-    pending.length = 0;
+    const queued = pending.splice(0, pending.length);
+    for (const m of queued) {
+      try {
+        workletNode.port.postMessage(m);
+      } catch {
+        if (m.type === 'stats') {
+          const w = waiting.get(m.id);
+          if (w) {
+            waiting.delete(m.id);
+            w.reject(new Error('weather audio port closed'));
+          }
+        }
+      }
+    }
     workletNode.connect(output);
     if (pStats) {
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
@@ -222,7 +238,11 @@ export function startWeatherAudio(
       try {
         output.gain.setTargetAtTime(clamped, t, 0.05);
       } catch {
-        output.gain.value = clamped;
+        try {
+          output.gain.value = clamped;
+        } catch {
+          // Ignore InvalidStateError if the AudioContext closed concurrently.
+        }
       }
     },
     setParams(patch: Readonly<Partial<WeatherParams>>) {

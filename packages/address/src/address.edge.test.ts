@@ -1,6 +1,10 @@
 import type { WorldAddress } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { formatAddress, parseAddress } from './address.ts';
+import { featureName } from './feature-names.ts';
+import { normaliseRingName, randomRingName } from './names.ts';
+import { decodeSector } from './sector.ts';
+import { splitSyllables, syllable, wordToNumber } from './syllables.ts';
 
 // Cases from the review of PR 49.
 function ok(s: string): WorldAddress {
@@ -158,5 +162,69 @@ describe('review edge cases', () => {
         flags: [],
       }),
     ).toBe('/r/brightwater/kalo/1.5,-2');
+  });
+
+  it('guards non-string and malformed inputs across parseAddress, formatAddress, decodeSector, normaliseRingName & syllables (#1992)', () => {
+    expect(parseAddress(null as unknown as string)).toHaveProperty('error');
+    expect(parseAddress(123 as unknown as string)).toHaveProperty('error');
+
+    expect(() => formatAddress(null as unknown as WorldAddress)).toThrow(RangeError);
+    expect(
+      formatAddress({
+        ring: 'amber-hollow',
+        sector: 42 as unknown as string,
+        gen: 99 as unknown as string,
+        overrides: null as unknown as WorldAddress['overrides'],
+        flags: ['hud', null as unknown as string, 123 as unknown as string],
+      }),
+    ).toBe('/r/amber-hollow?flags=hud');
+    expect(
+      formatAddress({
+        ring: 'amber-hollow',
+        overrides: {
+          ringClass: 123 as unknown as string,
+          starClass: {} as unknown as string,
+          light: 7 as unknown as WorldAddress['overrides']['light'],
+        },
+        flags: null as unknown as string[],
+      }),
+    ).toBe('/r/amber-hollow');
+
+    expect(decodeSector(null as unknown as string)).toBeNull();
+    expect(decodeSector(42 as unknown as string)).toBeNull();
+    expect(normaliseRingName(null as unknown as string)).toBe('');
+    expect(normaliseRingName(undefined as unknown as string)).toBe('');
+
+    expect(() => syllable(-1)).toThrow(RangeError);
+    expect(() => syllable(375)).toThrow(RangeError);
+    expect(() => syllable(Number.NaN)).toThrow(RangeError);
+    expect(() => syllable(1.5)).toThrow(RangeError);
+    expect(splitSyllables(null as unknown as string)).toBeNull();
+    expect(wordToNumber('tavu', Number.NaN)).toBeNull();
+    expect(wordToNumber('tavu', 0)).toBeNull();
+  });
+
+  it('rejects control characters, oversized addresses, empty formatAddress ring, and bounds flags/tokens', () => {
+    expect(parseAddress('/r/amber\x00hollow')).toHaveProperty('error');
+    expect(parseAddress('/r/amber\r\nhollow')).toHaveProperty('error');
+    expect(parseAddress(`/r/amber?utm=${'a'.repeat(9000)}`)).toHaveProperty('error');
+
+    const manyFlags = Array.from({ length: 200 }, (_, i) => `f${i}`).join(',');
+    const parsedMany = ok(`/r/x?flags=${manyFlags}`);
+    expect(parsedMany.flags.length).toBeLessThanOrEqual(128);
+    expect(parsedMany.flags[0]).toBe('f0');
+
+    const parsedLongToken = ok(
+      `/r/x?class=${'a'.repeat(80)}&gen=${'1'.repeat(80)}&flags=${'b'.repeat(80)},ok`,
+    );
+    expect(parsedLongToken.overrides.ringClass).toBeUndefined();
+    expect(parsedLongToken.gen).toBeUndefined();
+    expect(parsedLongToken.flags).toEqual(['ok']);
+
+    expect(() => formatAddress({ ring: '!!!', overrides: {}, flags: [] })).toThrow(RangeError);
+    expect(() => formatAddress({ ring: '   ', overrides: {}, flags: [] })).toThrow(RangeError);
+
+    expect(randomRingName(null as unknown as () => number)).toBe('baba-baba');
+    expect(typeof featureName(123 as unknown as string, 7)).toBe('string');
   });
 });

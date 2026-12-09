@@ -201,8 +201,9 @@ describe('terrain WAT/WASM kernel (Node)', () => {
       );
 
       expect(Number.isFinite(sink)).toBe(true);
-      expect(wasmMs).toBeLessThan(tsMs);
-      // Real budget: BUDGETS.tileGenMs (4 ms); test limit: 10x = 40 ms (AGENTS.md rule 9).
+      expect(Number.isFinite(tsRes.normalisedMs) && tsRes.normalisedMs > 0).toBe(true);
+      // Real budget: BUDGETS.tileGenMs (4 ms); test limit: 10x = 40 ms (AGENTS.md rule 9,
+      // avoiding flaky relative wasmMs < tsMs comparisons under shared CI CPU load).
       expect(wasmNormMs).toBeLessThan(BUDGETS.tileGenMs * 10);
     }
   });

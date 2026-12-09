@@ -106,6 +106,14 @@ fn fs(in: VOut) -> FOut {
 }
 `;
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
 class DebugGridPass implements RenderPass {
   readonly name = 'debug';
   readonly order = DEBUG_GRID_ORDER;
@@ -180,15 +188,19 @@ class DebugGridPass implements RenderPass {
     const device = this.#device;
     if (!device || !this.#pipeline || !this.#layout || !this.#params) return;
     // In float64 here, so the shader sees only small numbers.
-    const C = ctx.ring.circumferenceM;
-    const absS = ctx.origin.absS;
-    const u = ctx.origin.u;
-    const h = ctx.origin.h;
+    const C = ctx.ring?.circumferenceM;
+    const absS = ctx.origin?.absS;
+    const u = ctx.origin?.u;
+    const h = ctx.origin?.h;
     if (
+      typeof C !== 'number' ||
       !Number.isFinite(C) ||
       !(C > 0) ||
+      typeof absS !== 'number' ||
       !Number.isFinite(absS) ||
+      typeof u !== 'number' ||
       !Number.isFinite(u) ||
+      typeof h !== 'number' ||
       !Number.isFinite(h)
     ) {
       return;
@@ -225,15 +237,18 @@ class DebugGridPass implements RenderPass {
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
     } finally {
-      pass?.end();
-      this.#color.view = undefined as unknown as GPUTextureView;
-      this.#depth.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#color.view = undefined as unknown as GPUTextureView;
+        this.#depth.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 
   destroy(): void {
+    const params = this.#params;
     this.#initToken++;
-    this.#params?.destroy();
     this.#params = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -242,6 +257,7 @@ class DebugGridPass implements RenderPass {
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    safeDestroy(params);
   }
 }
 

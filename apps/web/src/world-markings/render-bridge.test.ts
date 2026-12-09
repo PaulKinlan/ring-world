@@ -129,4 +129,71 @@ describe('apps/web/world-markings/render-bridge', () => {
     sender.close();
     ch.port2.close();
   });
+
+  it('ignores duplicate bindPort of the same MessagePort and malformed RingSpec in hooks', async () => {
+    const scope = new EventTarget();
+    const baseRing = vi.fn();
+    const basePasses = vi.fn();
+    const hooks = attachWorldMarkingsRenderBridge(scope as unknown as WorkerScope, {
+      onRing: baseRing,
+      onPasses: basePasses,
+    });
+
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    const ch = new MessageChannel();
+    const sender = createWorldMarkingsSender(ch.port1);
+
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardWorldMarkingsPort: true, port: ch.port2 },
+      }),
+    );
+    // Re-posting the same port must not attach a second listener.
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardWorldMarkingsPort: true, port: ch.port2 },
+      }),
+    );
+
+    const pass = makeFakePass();
+    hooks.onRing?.(spec);
+    hooks.onPasses?.([pass], spec);
+    pass.batches.length = 0;
+
+    sender.send(key, [makeItem('only-once')]);
+    await flushPort();
+    expect(pass.batches).toHaveLength(1);
+
+    // Malformed spec in onRing/onPasses must not throw and must still invoke base hooks.
+    const badSpec = null as unknown as typeof spec;
+    expect(() => hooks.onRing?.(badSpec)).not.toThrow();
+    expect(() => hooks.onPasses?.([pass], badSpec)).not.toThrow();
+    expect(baseRing).toHaveBeenCalledWith(badSpec);
+    expect(basePasses).toHaveBeenCalledWith([pass], badSpec);
+
+    sender.close();
+    ch.port2.close();
+  });
+
+  it('rejects array payloads cleanly in isWorldMarkingsPortMessage and message handler', async () => {
+    expect(isWorldMarkingsPortMessage([])).toBe(false);
+    const scope = new EventTarget();
+    const hooks = attachWorldMarkingsRenderBridge(scope as unknown as WorkerScope);
+    const ch = new MessageChannel();
+    const pass = makeFakePass();
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    hooks.onPasses?.([pass], spec);
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardWorldMarkingsPort: true, port: ch.port2 },
+      }),
+    );
+    pass.batches.length = 0;
+    ch.port1.postMessage([]);
+    await flushPort();
+    expect(pass.batches).toEqual([]);
+    ch.port1.close();
+    ch.port2.close();
+  });
 });

@@ -38,6 +38,19 @@ export interface RenderWorkerHooks {
   onPasses?: (passes: readonly RenderPass[], ring: RingSpec) => void;
 }
 
+const MAX_EARLY_MESSAGES = 64;
+
+function isCoalescableEarly(m: MainToRender): boolean {
+  return (
+    m.type === 'resize' ||
+    m.type === 'setRing' ||
+    m.type === 'setQuality' ||
+    m.type === 'setShaderDebug' ||
+    m.type === 'setArtificialRepairs' ||
+    m.type === 'setCraftState'
+  );
+}
+
 /** Wires a worker scope to a Renderer. Call once, in the render worker's entry file. */
 export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks = {}): RenderWorker {
   let renderer: Renderer | null = null;
@@ -54,25 +67,64 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   // Messages that arrive while the device is still being created are applied after it.
   const early: MainToRender[] = [];
 
+  const enqueueEarly = (msg: MainToRender): void => {
+    if (isCoalescableEarly(msg)) {
+      for (let i = early.length - 1; i >= 0; i--) {
+        const prev = early[i];
+        if (!prev) continue;
+        if (
+          prev.type === msg.type ||
+          (msg.type === 'setRing' && prev.type === 'setArtificialRepairs')
+        ) {
+          early.splice(i, 1);
+        }
+      }
+    } else if (early.length >= MAX_EARLY_MESSAGES) {
+      early.shift();
+    }
+    early.push(msg);
+  };
+
+  const safeDestroyRenderer = (target: Renderer | null): void => {
+    if (!target) return;
+    try {
+      target.destroy();
+    } catch {
+      // Ignore destroy errors on lost or half-initialised GPU devices during teardown.
+    }
+  };
+
   const detachMessageListener = (): void => {
     const removable = scope as WorkerScope & {
       removeEventListener?: WorkerScope['addEventListener'];
     };
-    removable.removeEventListener?.('message', onMessage);
+    try {
+      removable.removeEventListener?.('message', onMessage);
+    } catch {
+      // Scope may already be closing.
+    }
   };
 
   const releaseInitResources = (): void => {
     early.length = 0;
-    stopViewListen?.();
+    const stopListen = stopViewListen;
     stopViewListen = null;
-    input = null;
-    if (snapshotPort) {
+    if (stopListen) {
       try {
-        snapshotPort.close();
+        stopListen();
+      } catch {
+        // Ignore teardown errors on detached ports.
+      }
+    }
+    input = null;
+    const port = snapshotPort;
+    snapshotPort = null;
+    if (port) {
+      try {
+        port.close();
       } catch {
         // Ignore close errors on stubbed or already-closed ports.
       }
-      snapshotPort = null;
     }
   };
 
@@ -99,11 +151,15 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     if (pendingFrameId === null) return;
     const id = pendingFrameId;
     pendingFrameId = null;
-    if (pendingUsedTimeout) {
-      clearTimeout(id);
-    } else {
-      const cancellable = scope as WorkerScope & { cancelAnimationFrame?: (h: number) => void };
-      cancellable.cancelAnimationFrame?.(id);
+    try {
+      if (pendingUsedTimeout) {
+        clearTimeout(id);
+      } else {
+        const cancellable = scope as WorkerScope & { cancelAnimationFrame?: (h: number) => void };
+        cancellable.cancelAnimationFrame?.(id);
+      }
+    } catch {
+      // Ignore timer/RAF cancellation errors during teardown.
     }
   };
 
@@ -113,90 +169,119 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
 
   const tick = (t: number): void => {
     pendingFrameId = null;
-    if (stopped || !renderer) return;
+    const r = renderer;
+    if (stopped || !r) return;
+    const now = Number.isFinite(t) ? t : performance.now();
     interval ??= new FrameIntervalMeter(obs.hist(FRAME_INTERVAL_METRIC));
-    interval.frame(t);
+    interval.frame(now);
     try {
-      renderer.frame(t);
+      r.frame(now);
     } catch (e) {
       obs.error(e, { kind: 'render.frame' });
     }
-    if (!firstSent && renderer.firstFrameMs >= 0) {
+    if (stopped || renderer !== r) return;
+    if (!firstSent && Number.isFinite(r.firstFrameMs) && r.firstFrameMs >= 0) {
       firstSent = true;
-      post({ v: PROTOCOL_VERSION, type: 'firstFrame', ms: Math.round(renderer.firstFrameMs) });
+      post({ v: PROTOCOL_VERSION, type: 'firstFrame', ms: Math.round(r.firstFrameMs) });
     }
-    scheduleFrame(tick);
+    if (!stopped) scheduleFrame(tick);
   };
 
   const apply = (m: MainToRender): void => {
     const r = renderer;
     if (stopped || !r) return;
-    switch (m.type) {
-      case 'resize':
-        r.resize(m.width, m.height, m.dpr);
-        break;
-      case 'setRing':
-        r.uniforms.artificialRepairs = 0;
-        r.setRing(m.spec);
-        break;
-      case 'setArtificialRepairs':
-        r.uniforms.artificialRepairs = m.repairedMask >>> 0;
-        break;
-      case 'setQuality':
-        r.setQuality(m.quality);
-        break;
-      case 'captureFrame':
-        void r
-          .captureOneShot({
-            ...(m.scale !== undefined ? { scale: m.scale } : {}),
-            ...(m.maxDim !== undefined ? { maxDim: m.maxDim } : {}),
-          })
-          .then(
-            ({ width, height, rgba }) => {
-              if (stopped) return;
-              const buf = rgba.buffer;
-              post(
-                { v: PROTOCOL_VERSION, type: 'capturedFrame', id: m.id, width, height, rgba: buf },
-                [buf],
-              );
+    try {
+      switch (m.type) {
+        case 'resize':
+          r.resize(m.width, m.height, m.dpr);
+          break;
+        case 'setRing':
+          r.uniforms.artificialRepairs = 0;
+          r.setRing(m.spec);
+          break;
+        case 'setArtificialRepairs':
+          r.uniforms.artificialRepairs = m.repairedMask >>> 0;
+          break;
+        case 'setQuality':
+          r.setQuality(m.quality);
+          break;
+        case 'captureFrame':
+          void r
+            .captureOneShot({
+              ...(m.scale !== undefined ? { scale: m.scale } : {}),
+              ...(m.maxDim !== undefined ? { maxDim: m.maxDim } : {}),
+            })
+            .then(
+              ({ width, height, rgba }) => {
+                if (stopped) return;
+                const buf =
+                  rgba.byteOffset === 0 && rgba.byteLength === rgba.buffer.byteLength
+                    ? rgba.buffer
+                    : rgba.slice().buffer;
+                post(
+                  {
+                    v: PROTOCOL_VERSION,
+                    type: 'capturedFrame',
+                    id: m.id,
+                    width,
+                    height,
+                    rgba: buf,
+                  },
+                  [buf],
+                );
+              },
+              (err: unknown) => {
+                if (stopped) return;
+                const error = err instanceof Error ? err.message : String(err);
+                post({
+                  v: PROTOCOL_VERSION,
+                  type: 'capturedFrame',
+                  id: m.id,
+                  width: 0,
+                  height: 0,
+                  rgba: null,
+                  error,
+                });
+              },
+            );
+          break;
+        case 'setShaderDebug':
+          r.setShaderDebug(m.mode, m.splitX);
+          break;
+        case 'setCraftState':
+          r.setCraftState(m);
+          break;
+        case 'probeShaderDebug':
+          void r.probeShaderDebug(m.normX, m.normY).then(
+            (probe) => {
+              if (!probe || stopped) return;
+              post({ v: PROTOCOL_VERSION, type: 'shaderDebugProbe', ...probe });
             },
-            (err: unknown) => {
-              if (stopped) return;
-              const error = err instanceof Error ? err.message : String(err);
-              post({
-                v: PROTOCOL_VERSION,
-                type: 'capturedFrame',
-                id: m.id,
-                width: 0,
-                height: 0,
-                rgba: null,
-                error,
-              });
+            () => {
+              // Ignore probe readback errors on lost/destroyed devices.
             },
           );
-        break;
-      case 'setShaderDebug':
-        r.setShaderDebug(m.mode, m.splitX);
-        break;
-      case 'setCraftState':
-        r.setCraftState(m);
-        break;
-      case 'probeShaderDebug':
-        void r.probeShaderDebug(m.normX, m.normY).then(
-          (probe) => {
-            if (!probe || stopped) return;
-            post({ v: PROTOCOL_VERSION, type: 'shaderDebugProbe', ...probe });
-          },
-          () => {
-            // Ignore probe readback errors on lost/destroyed devices.
-          },
-        );
-        break;
-      case 'snapshot':
-        if (m.name === 'input') input?.receive(m);
-        break;
-      case 'init':
-        break;
+          break;
+        case 'snapshot':
+          if (m.name === 'input') input?.receive(m);
+          break;
+        case 'init':
+          break;
+      }
+    } catch (e) {
+      obs.error(e, { kind: 'render.message', type: m.type });
+      if (m.type === 'captureFrame' && !stopped) {
+        const error = e instanceof Error ? e.message : String(e);
+        post({
+          v: PROTOCOL_VERSION,
+          type: 'capturedFrame',
+          id: m.id,
+          width: 0,
+          height: 0,
+          rgba: null,
+          error,
+        });
+      }
     }
   };
 
@@ -240,14 +325,14 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       r.uniforms.lightFill = skyLightFill;
       const gpu = await r.start();
       if (stopped) {
-        r.destroy();
+        safeDestroyRenderer(r);
         releaseInitResources();
         return;
       }
       renderer = r;
       post({ v: PROTOCOL_VERSION, type: 'ready', adapter: gpu.info, features: gpu.features });
     } catch (e) {
-      r?.destroy();
+      safeDestroyRenderer(r);
       if (stopped) {
         releaseInitResources();
         return;
@@ -260,7 +345,10 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
       return;
     }
-    for (const e of early.splice(0)) apply(e);
+    for (const e of early.splice(0)) {
+      if (stopped) break;
+      apply(e);
+    }
     if (!stopped && !running) {
       running = true;
       scheduleFrame(tick);
@@ -285,13 +373,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       void init(msg);
     } else if (renderer) apply(msg);
     else if (msg.type === 'snapshot') input?.receive(msg);
-    else {
-      if (msg.type === 'setCraftState') {
-        const prev = early.findIndex((e) => e.type === 'setCraftState');
-        if (prev >= 0) early.splice(prev, 1);
-      }
-      early.push(msg);
-    }
+    else enqueueEarly(msg);
   };
   scope.addEventListener('message', onMessage);
 
@@ -303,15 +385,20 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     stop() {
       if (stopped) return;
       stopped = true;
+      const r = renderer;
+      renderer = null;
       cancelScheduledFrame();
       detachMessageListener();
       releaseInitResources();
-      renderer?.destroy();
-      renderer = null;
+      safeDestroyRenderer(r);
     },
   };
 }
 
 function asShared(b: SharedArrayBuffer | null): SharedArrayBuffer | null {
-  return b && typeof SharedArrayBuffer === 'function' && b instanceof SharedArrayBuffer ? b : null;
+  if (!b || typeof SharedArrayBuffer !== 'function') return null;
+  return b instanceof SharedArrayBuffer ||
+    Object.prototype.toString.call(b) === '[object SharedArrayBuffer]'
+    ? b
+    : null;
 }

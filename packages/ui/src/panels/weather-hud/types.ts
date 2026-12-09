@@ -75,16 +75,17 @@ const VALID_PHASES = new Set<string>(['clear', 'approaching', 'squall', 'clearin
 const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+  const clamped = Math.max(lo, Math.min(hi, v));
+  return clamped === 0 ? 0 : clamped;
 }
 
 function finiteOr(v: unknown, fallback: number): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  return typeof v === 'number' && Number.isFinite(v) ? (v === 0 ? 0 : v) : fallback;
 }
 
 /** Validates and clamps an untrusted `WEATHER_PRECIP_HUD_EVENT` payload cleanly. */
 export function normalizeWeatherHudDetail(raw: unknown): NormalizedWeatherHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const active = Boolean(r.active);
   const visible = r.visible === undefined ? true : Boolean(r.visible);
@@ -99,7 +100,8 @@ export function normalizeWeatherHudDetail(raw: unknown): NormalizedWeatherHudDet
   const precipRate = isVacuum ? 0 : clamp(finiteOr(r.precipRate, 0), 0, 1);
   const windSpeedMps = isVacuum ? 0 : clamp(finiteOr(r.windSpeedMps, 0), 0, 120);
   const rawDeg = finiteOr(r.windDirDeg, 0) % 360;
-  const windDirDeg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
+  const normDeg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
+  const windDirDeg = normDeg === 0 ? 0 : normDeg;
   const cloudCover = isVacuum ? 0 : clamp(finiteOr(r.cloudCover, 0), 0, 1);
   const visibilityM = isVacuum ? 50_000 : clamp(finiteOr(r.visibilityM, 20_000), 10, 50_000);
   const stormCellDistM = isVacuum ? 100_000 : clamp(finiteOr(r.stormCellDistM, 50_000), 0, 100_000);
@@ -164,20 +166,25 @@ export function normalizeWeatherHudDetail(raw: unknown): NormalizedWeatherHudDet
 
 /** Derives categorical severity (`calm | watch | warning`) respecting vacuum rings. */
 export function deriveStormSeverity(d: NormalizedWeatherHudDetail): StormSeverity {
-  if (d.frontPhase === 'vacuum' || d.airDensity <= 0.005) return 'calm';
+  if (!d || typeof d !== 'object') return 'calm';
+  const airDensity = clamp(finiteOr(d.airDensity, 1.2), 0, 10);
+  if (d.frontPhase === 'vacuum' || airDensity <= 0.005) return 'calm';
+  const distM = clamp(finiteOr(d.stormCellDistM, 50_000), 0, 100_000);
+  const precipRate = clamp(finiteOr(d.precipRate, 0), 0, 1);
+  const windMps = clamp(finiteOr(d.windSpeedMps, 0), 0, 120);
   if (
     d.frontPhase === 'squall' ||
-    d.stormCellDistM <= STORM_WARNING_DIST_M ||
-    d.precipRate >= 0.65 ||
-    d.windSpeedMps >= 22
+    distM <= STORM_WARNING_DIST_M ||
+    precipRate >= 0.65 ||
+    windMps >= 22
   ) {
     return 'warning';
   }
   if (
     d.frontPhase === 'approaching' ||
-    d.stormCellDistM <= STORM_WATCH_DIST_M ||
-    d.precipRate >= 0.2 ||
-    d.windSpeedMps >= 12
+    distM <= STORM_WATCH_DIST_M ||
+    precipRate >= 0.2 ||
+    windMps >= 12
   ) {
     return 'watch';
   }
@@ -186,37 +193,46 @@ export function deriveStormSeverity(d: NormalizedWeatherHudDetail): StormSeverit
 
 /** Maps hPa pressure into `[0, 1]` meter ratio over `[950, 1040] hPa`. */
 export function pressureFraction(pressureHpa: number, airDensity: number): number {
-  if (airDensity <= 0.005) return 0;
-  return clamp((pressureHpa - BAROMETER_MIN_HPA) / (BAROMETER_MAX_HPA - BAROMETER_MIN_HPA), 0, 1);
+  const safeAir = clamp(finiteOr(airDensity, 1.2), 0, 10);
+  if (safeAir <= 0.005) return 0;
+  const safePress = clamp(finiteOr(pressureHpa, 1013.2), 880, 1060);
+  return clamp((safePress - BAROMETER_MIN_HPA) / (BAROMETER_MAX_HPA - BAROMETER_MIN_HPA), 0, 1);
 }
 
 /** Formats barometer reading with trend arrow (`1002 hPa ↓`). */
 export function formatPressureReadout(d: NormalizedWeatherHudDetail): string {
-  if (d.airDensity <= 0.005) return 'Vacuum · 0 hPa';
-  const arrow = d.pressureTrend === 'falling' ? '↓' : d.pressureTrend === 'rising' ? '↑' : '→';
-  return `${Math.round(d.pressureHpa)} hPa ${arrow}`;
+  const safeAir = clamp(finiteOr(d?.airDensity, 1.2), 0, 10);
+  if (safeAir <= 0.005) return 'Vacuum · 0 hPa';
+  const safePress = clamp(finiteOr(d?.pressureHpa, 1013.2), 880, 1060);
+  const arrow = d?.pressureTrend === 'falling' ? '↓' : d?.pressureTrend === 'rising' ? '↑' : '→';
+  return `${Math.round(safePress) || 0} hPa ${arrow}`;
 }
 
 /** Formats wind compass cardinal & speed (`14 m/s SW`). */
 export function formatWindReadout(d: NormalizedWeatherHudDetail): string {
-  if (d.airDensity <= 0.005) return '0 m/s · Airless';
-  const idx = Math.round(d.windDirDeg / 45) % 8;
+  const safeAir = clamp(finiteOr(d?.airDensity, 1.2), 0, 10);
+  if (safeAir <= 0.005) return '0 m/s · Airless';
+  const rawDeg = finiteOr(d?.windDirDeg, 0) % 360;
+  const deg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
+  const idx = Math.round(deg / 45) % 8;
   const dir = CARDINALS[idx] ?? 'N';
-  return `${d.windSpeedMps.toFixed(0)} m/s ${dir}`;
+  const wind = Math.round(clamp(finiteOr(d?.windSpeedMps, 0), 0, 120)) || 0;
+  return `${wind} m/s ${dir}`;
 }
 
 /** Formats nearest storm-front proximity & visibility (`Front 6.2 km · Vis 1.8 km`). */
 export function formatStormProximity(d: NormalizedWeatherHudDetail): string {
-  if (d.airDensity <= 0.005) return 'Airless ring envelope';
-  const distKm = (d.stormCellDistM / 1000).toFixed(1);
-  const visStr =
-    d.visibilityM < 1000
-      ? `${Math.round(d.visibilityM)} m`
-      : `${(d.visibilityM / 1000).toFixed(1)} km`;
-  if (d.stormCellDistM <= STORM_WATCH_DIST_M) {
+  const safeAir = clamp(finiteOr(d?.airDensity, 1.2), 0, 10);
+  if (safeAir <= 0.005) return 'Airless ring envelope';
+  const distM = clamp(finiteOr(d?.stormCellDistM, 50_000), 0, 100_000);
+  const visM = clamp(finiteOr(d?.visibilityM, 20_000), 10, 50_000);
+  const cloudCover = clamp(finiteOr(d?.cloudCover, 0), 0, 1);
+  const distKm = (distM / 1000).toFixed(1);
+  const visStr = visM < 1000 ? `${Math.round(visM)} m` : `${(visM / 1000).toFixed(1)} km`;
+  if (distM <= STORM_WATCH_DIST_M) {
     return `Storm ${distKm} km · Vis ${visStr}`;
   }
-  return `Clear ${Math.round(d.cloudCover * 100)}% cloud · Vis ${visStr}`;
+  return `Clear ${Math.round(cloudCover * 100)}% cloud · Vis ${visStr}`;
 }
 
 /** Formats concise synoptic forecast pill badge & summary line. */

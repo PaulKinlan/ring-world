@@ -230,6 +230,9 @@ export function stepTerminatorWeather(world: World): void {
     } else {
       setFallbackClimate();
     }
+    if (!Number.isFinite(rt.climate.wetness)) rt.climate.wetness = 0.45;
+    if (!Number.isFinite(rt.climate.tempC)) rt.climate.tempC = 14;
+    if (!Number.isFinite(rt.climate.rainMm)) rt.climate.rainMm = 0;
     copyPos(pos, rt.climateOrigin);
     rt.hasClimate = true;
   }

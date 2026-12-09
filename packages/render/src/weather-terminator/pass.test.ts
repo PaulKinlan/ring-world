@@ -30,6 +30,10 @@ describe('TerminatorWeatherPass WGSL & lifecycle (#1278)', () => {
     expect(bodyWgsl).toContain('1.0 - smoothstep(14.0, 110.0, dist)');
     expect(bodyWgsl).not.toContain('smoothstep(110.0, 14.0');
     expect(bodyWgsl).not.toContain('pow(');
+    expect(bodyWgsl).toContain('twHashFinal');
+    expect(bodyWgsl).toContain('if (mistScale > 1e-5 && dist > 2.0)');
+    expect(bodyWgsl).toContain('if (phaseSign < 0.0 && gustLevel > 1e-4)');
+    expect(bodyWgsl).toContain('if (sparkleHash > 0.92)');
   });
 
   it('cancels stale async init without leaking buffers, sizes coalesced viewport to internal dims, and closes standalone pass in try/finally', async () => {

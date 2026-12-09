@@ -71,21 +71,60 @@ interface CachedRingBio {
   readonly sampleScratch: OverviewPlantSample;
 }
 
+function isValidOverviewBand(
+  band: Readonly<OverviewData> | null | undefined,
+): band is OverviewData {
+  return (
+    band !== null &&
+    band !== undefined &&
+    typeof band === 'object' &&
+    typeof band.ringKey === 'string' &&
+    Number.isSafeInteger(band.width) &&
+    band.width >= 1 &&
+    Number.isSafeInteger(band.height) &&
+    band.height >= 1 &&
+    Array.isArray(band.rows) &&
+    band.rows.length >= 2 &&
+    Number.isSafeInteger(band.rows[0]) &&
+    Number.isSafeInteger(band.rows[1]) &&
+    band.albedo instanceof Uint8Array &&
+    band.heights instanceof Float32Array
+  );
+}
+
 function canReuseTarget(
   base: Readonly<OverviewData>,
   target: OverviewData | undefined,
 ): target is OverviewData {
   return (
     target !== undefined &&
+    target !== null &&
     target !== base &&
+    target.albedo instanceof Uint8Array &&
+    target.heights instanceof Float32Array &&
+    Array.isArray(target.rows) &&
+    target.rows.length >= 2 &&
     target.albedo !== base.albedo &&
     target.ringKey === base.ringKey &&
     target.width === base.width &&
     target.height === base.height &&
     target.rows[0] === base.rows[0] &&
     target.rows[1] === base.rows[1] &&
-    target.albedo.length === base.albedo.length
+    target.albedo.length === base.albedo.length &&
+    target.heights.length === base.heights.length
   );
+}
+
+function sanitizePositiveInt(v: number | undefined, fallback: number, min = 1): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  const n = Math.floor(v);
+  return n >= min ? n : fallback;
+}
+
+function sanitizeNonNegInt(v: number | undefined, fallback: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  const n = Math.floor(v);
+  return n >= 0 ? n : fallback;
 }
 
 /**
@@ -95,13 +134,14 @@ function canReuseTarget(
 export function createOverviewPlantsTinter(
   opts: OverviewPlantsTinterOptions = {},
 ): OverviewPlantsTinter {
-  const maxCells = opts.maxCells ?? OVERVIEW_PLANTS_ECOLOGY_MAX_CELLS;
-  const warmupSteps = opts.warmupSteps ?? OVERVIEW_PLANTS_WARMUP_STEPS;
-  const maxRings = opts.maxRings ?? OVERVIEW_PLANTS_CACHE_MAX_RINGS;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const maxCells = sanitizePositiveInt(safeOpts.maxCells, OVERVIEW_PLANTS_ECOLOGY_MAX_CELLS, 1);
+  const warmupSteps = sanitizeNonNegInt(safeOpts.warmupSteps, OVERVIEW_PLANTS_WARMUP_STEPS);
+  const maxRings = sanitizeNonNegInt(safeOpts.maxRings, OVERVIEW_PLANTS_CACHE_MAX_RINGS);
   const cache = new Map<RingKey, CachedRingBio>();
 
   const getOrBuild = (spec: RingSpec, key: RingKey): CachedRingBio => {
-    const hit = cache.get(key);
+    const hit = maxRings > 0 ? cache.get(key) : undefined;
     if (hit) {
       cache.delete(key);
       cache.set(key, hit);
@@ -119,17 +159,23 @@ export function createOverviewPlantsTinter(
       densityScratch: new Float32Array(grid.layout.speciesCount),
       sampleScratch: createOverviewPlantSample(),
     };
-    cache.set(key, entry);
-    while (cache.size > maxRings) {
-      const oldest = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
+    if (maxRings > 0) {
+      cache.set(key, entry);
+      while (cache.size > maxRings) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
+      }
     }
-    obs.event('worldgen.overview-plants.prep', {
-      ms: Math.round(performance.now() - t0),
-      cells: grid.layout.cellCount,
-      species: grid.layout.speciesCount,
-    });
+    try {
+      obs.event('worldgen.overview-plants.prep', {
+        ms: Math.round(performance.now() - t0),
+        cells: grid.layout.cellCount,
+        species: grid.layout.speciesCount,
+      });
+    } catch {
+      // Never let telemetry errors break biosphere tinting.
+    }
     return entry;
   };
 
@@ -140,11 +186,24 @@ export function createOverviewPlantsTinter(
       target?: OverviewData,
       dirtyRows?: readonly [number, number],
     ): OverviewPlantsTintResult {
-      const key = ringKey(spec);
+      if (!spec || !isValidOverviewBand(base)) {
+        return { band: base as OverviewData, changed: false };
+      }
+      let key: RingKey;
+      try {
+        key = ringKey(spec);
+      } catch {
+        return { band: base as OverviewData, changed: false };
+      }
       if (base.ringKey !== key) {
         return { band: base as OverviewData, changed: false };
       }
-      const entry = getOrBuild(spec, key);
+      let entry: CachedRingBio;
+      try {
+        entry = getOrBuild(spec, key);
+      } catch {
+        return { band: base as OverviewData, changed: false };
+      }
       const reused = canReuseTarget(base, target);
       const out: OverviewData = reused
         ? target
@@ -156,26 +215,37 @@ export function createOverviewPlantsTinter(
             albedo: base.albedo.slice(),
             heights: base.heights,
           };
+      const validDirtyRows =
+        Array.isArray(dirtyRows) &&
+        dirtyRows.length >= 2 &&
+        Number.isFinite(dirtyRows[0]) &&
+        Number.isFinite(dirtyRows[1])
+          ? dirtyRows
+          : undefined;
       // Only restrict to `dirtyRows` when updating an already-tinted target band; freshly
       // allocated targets must tint all rows so untouched rows are never left bare.
-      const changed = applyOverviewPlants(
-        base,
-        out,
-        entry.grid,
-        entry.palette,
-        entry.waterLevelM,
-        reused && dirtyRows
-          ? {
-              dirtyRows,
-              densityScratch: entry.densityScratch,
-              sampleScratch: entry.sampleScratch,
-            }
-          : {
-              densityScratch: entry.densityScratch,
-              sampleScratch: entry.sampleScratch,
-            },
-      );
-      return { band: out, changed };
+      try {
+        const changed = applyOverviewPlants(
+          base,
+          out,
+          entry.grid,
+          entry.palette,
+          entry.waterLevelM,
+          reused && validDirtyRows
+            ? {
+                dirtyRows: validDirtyRows,
+                densityScratch: entry.densityScratch,
+                sampleScratch: entry.sampleScratch,
+              }
+            : {
+                densityScratch: entry.densityScratch,
+                sampleScratch: entry.sampleScratch,
+              },
+        );
+        return { band: out, changed };
+      } catch {
+        return { band: base as OverviewData, changed: false };
+      }
     },
     clear(): void {
       cache.clear();
@@ -201,12 +271,31 @@ export function attachOverviewPlantsRenderBridge(
   scope: OverviewPlantsMessageScope,
   target: OverviewPlantsToggleTarget,
 ): () => void {
+  if (
+    !scope ||
+    typeof scope.addEventListener !== 'function' ||
+    !target ||
+    typeof target.setOverviewPlantsEnabled !== 'function'
+  ) {
+    return () => {};
+  }
   const onMessage = (ev: MessageEvent): void => {
-    if (!isOverviewPlantsControlMessage(ev.data)) return;
-    target.setOverviewPlantsEnabled(ev.data.enabled);
+    if (!isOverviewPlantsControlMessage(ev?.data)) return;
+    try {
+      target.setOverviewPlantsEnabled(ev.data.enabled);
+    } catch {
+      // Isolate target toggle errors from the worker message loop.
+    }
   };
   scope.addEventListener('message', onMessage);
+  let detached = false;
   return () => {
-    scope.removeEventListener?.('message', onMessage);
+    if (detached) return;
+    detached = true;
+    try {
+      scope.removeEventListener?.('message', onMessage);
+    } catch {
+      // Ignore listener teardown errors.
+    }
   };
 }

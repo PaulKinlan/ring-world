@@ -176,6 +176,13 @@ button.aw-wh-btn[aria-pressed="true"] {
     color: ButtonText;
     border: 2px solid ButtonText;
   }
+  .aw-ui button.aw-wh-btn[aria-pressed="true"],
+  button.aw-wh-btn[aria-pressed="true"] {
+    background: Highlight;
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
   .aw-ui button.aw-wh-btn:focus-visible,
   button.aw-wh-btn:focus-visible {
     outline: 2px solid Highlight;
@@ -264,8 +271,11 @@ const panel: Panel = {
         'Alerts On',
       ) as HTMLButtonElement;
 
-      scanBtn.addEventListener('click', () => emitAction('scan-front'));
+      scanBtn.addEventListener('click', () => {
+        if (!destroyed) emitAction('scan-front');
+      });
       muteBtn.addEventListener('click', () => {
+        if (destroyed) return;
         muted = !muted;
         if (muteBtn) {
           setAttr(muteBtn, 'aria-pressed', muted ? 'true' : 'false');
@@ -295,7 +305,8 @@ const panel: Panel = {
       const severity = deriveStormSeverity(detail);
       const pressStr = formatPressureReadout(detail);
       const windStr = formatWindReadout(detail);
-      const tempStr = `${Math.round(detail.tempC)}°C`;
+      const tempNum = Math.round(detail.tempC) || 0;
+      const tempStr = `${tempNum}°C`;
       const proxStr = formatStormProximity(detail);
       const ratio = pressureFraction(detail.pressureHpa, detail.airDensity);
 
@@ -336,7 +347,7 @@ const panel: Panel = {
     };
 
     const onWeatherEvent = (ev: Event): void => {
-      if (destroyed) return;
+      if (destroyed || !ev || typeof ev !== 'object') return;
       const custom = ev as CustomEvent<unknown>;
       const detail = normalizeWeatherHudDetail(custom.detail);
       if (!detail) return;
@@ -352,8 +363,11 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        built = false;
         doc.removeEventListener(WEATHER_PRECIP_HUD_EVENT, onWeatherEvent);
         styleEl?.remove();
+        el.replaceChildren();
+        el.hidden = true;
         styleEl = null;
         forecastEl = null;
         pressEl = null;

@@ -76,13 +76,26 @@ function validateBlendAndPalette(
   densityScratch: Float32Array | undefined,
   caller: string,
 ): void {
+  if (!grid?.layout || !(grid.current instanceof Uint16Array)) {
+    throw new RangeError(`${caller}: grid must be a valid EcologyGrid`);
+  }
+  if (
+    !palette ||
+    !(palette.mask instanceof Uint8Array) ||
+    !(palette.r instanceof Float32Array) ||
+    !(palette.g instanceof Float32Array) ||
+    !(palette.b instanceof Float32Array) ||
+    !(palette.canopyGain instanceof Float32Array)
+  ) {
+    throw new RangeError(`${caller}: palette must be a valid OverviewPlantPalette`);
+  }
   const { cols, rows, speciesCount } = grid.layout;
   if (!Number.isSafeInteger(cols) || cols < 1 || !Number.isSafeInteger(rows) || rows < 1) {
     throw new RangeError(`${caller}: grid layout (${cols}x${rows}) must be positive safe integers`);
   }
-  if (!Number.isSafeInteger(speciesCount) || speciesCount < 0) {
+  if (!Number.isSafeInteger(speciesCount) || speciesCount < 0 || speciesCount > 0xffff) {
     throw new RangeError(
-      `${caller}: grid speciesCount (${speciesCount}) must be a non-negative safe integer`,
+      `${caller}: grid speciesCount (${speciesCount}) must be a safe integer in [0, 65535]`,
     );
   }
   const requiredEntries = cols * rows * speciesCount;
@@ -225,6 +238,12 @@ export function sampleOverviewPlantColorInto(
   out: OverviewPlantSample,
   opts?: Readonly<OverviewPlantBlendOptions>,
 ): OverviewPlantSample {
+  if (!out || typeof out !== 'object') {
+    throw new RangeError('sampleOverviewPlantColorInto: out must be an OverviewPlantSample');
+  }
+  if (!(densityScratch instanceof Float32Array)) {
+    throw new RangeError('sampleOverviewPlantColorInto: densityScratch must be a Float32Array');
+  }
   const maxBlend = opts?.maxBlend ?? OVERVIEW_PLANT_MAX_BLEND;
   const halfSat = opts?.halfSat ?? OVERVIEW_PLANT_HALF_SAT;
   validateBlendAndPalette(
@@ -333,6 +352,23 @@ function applyOverviewPlantsCore(
   opts: Readonly<ApplyOverviewPlantsOptions> | undefined,
   allowWasm: boolean,
 ): boolean {
+  if (
+    !base ||
+    !Array.isArray(base.rows) ||
+    base.rows.length < 2 ||
+    !(base.albedo instanceof Uint8Array) ||
+    !(base.heights instanceof Float32Array)
+  ) {
+    throw new RangeError('applyOverviewPlants: base must be a valid OverviewData');
+  }
+  if (
+    !target ||
+    !Array.isArray(target.rows) ||
+    target.rows.length < 2 ||
+    !(target.albedo instanceof Uint8Array)
+  ) {
+    throw new RangeError('applyOverviewPlants: target must be a valid OverviewData');
+  }
   const width = base.width;
   const height = base.height;
   if (!Number.isSafeInteger(width) || width < 1) {
@@ -627,7 +663,7 @@ function applyOverviewPlantsCore(
 
             const totalWeight = (strip[o0] as number) * oneMinusTx + (strip[o1] as number) * tx;
 
-            if (totalWeight > 0) {
+            if (Number.isFinite(totalWeight) && totalWeight > 0) {
               const shoreFactor =
                 heightAboveWaterM >= OVERVIEW_PLANT_SHORE_HEIGHT_M
                   ? 1
@@ -635,9 +671,11 @@ function applyOverviewPlantsCore(
                     (1 - OVERVIEW_PLANT_SHORE_MIN) *
                       smoothstep(0, OVERVIEW_PLANT_SHORE_HEIGHT_M, heightAboveWaterM);
               const effectiveBiomass = totalWeight * altFactor * shoreFactor;
-              const rawCov = maxBlend * (effectiveBiomass / (effectiveBiomass + halfSat));
+              const rawCov = !Number.isFinite(effectiveBiomass)
+                ? maxBlend
+                : maxBlend * (effectiveBiomass / (effectiveBiomass + halfSat));
               const cov = rawCov < 0 ? 0 : Math.min(rawCov, maxBlend);
-              if (cov > 0) {
+              if (Number.isFinite(cov) && cov > 0) {
                 const invWeight = 1 / totalWeight;
                 const srRaw =
                   ((strip[o0 + 1] as number) * oneMinusTx + (strip[o1 + 1] as number) * tx) *
@@ -648,9 +686,9 @@ function applyOverviewPlantsCore(
                 const sbRaw =
                   ((strip[o0 + 3] as number) * oneMinusTx + (strip[o1 + 3] as number) * tx) *
                   invWeight;
-                const sr = srRaw < 0 ? 0 : Math.min(srRaw, 1);
-                const sg = sgRaw < 0 ? 0 : Math.min(sgRaw, 1);
-                const sb = sbRaw < 0 ? 0 : Math.min(sbRaw, 1);
+                const sr = !Number.isFinite(srRaw) || srRaw < 0 ? 0 : Math.min(srRaw, 1);
+                const sg = !Number.isFinite(sgRaw) || sgRaw < 0 ? 0 : Math.min(sgRaw, 1);
+                const sb = !Number.isFinite(sbRaw) || sbRaw < 0 ? 0 : Math.min(sbRaw, 1);
                 nR = blendChannelByte(bR, sr, cov);
                 nG = blendChannelByte(bG, sg, cov);
                 nB = blendChannelByte(bB, sb, cov);

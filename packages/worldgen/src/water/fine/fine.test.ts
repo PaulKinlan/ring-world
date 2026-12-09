@@ -972,6 +972,68 @@ describe('end-to-end waterAt, generateTile & determinism on large rings', () => 
     // Large bi exceeding MAX_SAFE_INTEGER / stride falls back cleanly without collision.
     expect(fineBlockCacheKey(70_000_000_000, 0)).not.toBe(fineBlockCacheKey(70_000_000_001, 0));
   });
+
+  it('guards non-finite cell sizes, extreme ts0/sw overflow, OOB crossings, and nullish inputs', () => {
+    // subDivForCellM must return 1 (not 16) on non-finite or non-positive inputs.
+    expect(subDivForCellM(Number.NaN)).toBe(1);
+    expect(subDivForCellM(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(subDivForCellM(Number.NEGATIVE_INFINITY)).toBe(1);
+    expect(subDivForCellM(0)).toBe(1);
+    expect(subDivForCellM(-4096)).toBe(1);
+
+    // Nullish context guards on query and builder entrypoints.
+    expect(needsFineLattice(null as never)).toBe(false);
+    expect(fineSubLatticeAt(null as never, 0, 0, 0)).toBeNull();
+    expect(fineCarveBlockAt(null as never, 0, 0)).toBeNull();
+    expect(resolveCoarseCell(null as never, 0, 0)).toBeNull();
+    expect(cellIndexAt(null as never, null as never, 0, 0)).toBe(-1);
+    expect(() => fineLeafCellM(null as never)).toThrow(RangeError);
+    expect(() => fineNestingDepth(null as never)).toThrow(RangeError);
+    expect(() => fineBlockEdgeM(null as never)).toThrow(RangeError);
+    expect(() => prepareSubLattice(null as never, null as never)).toThrow(RangeError);
+    const emptyOut: ProvinceCarve[] = [];
+    gatherFineCarves(null as never, 0, 100, -100, 100, emptyOut);
+    expect(emptyOut).toHaveLength(0);
+
+    // Extreme finite ts0 (ts0 * TILE_BASE_M = Infinity) wraps modulo tilesAround0 cleanly.
+    const oCtx = getCtx('orbital');
+    const hugeTs0 = 1e307;
+    expect(Number.isFinite(hugeTs0)).toBe(true);
+    expect(Number.isFinite(hugeTs0 * TILE_BASE_M)).toBe(false);
+    const wrappedSub = fineSubLatticeAt(oCtx, hugeTs0, 1000, 0);
+    const expectedSub = fineSubLatticeAt(oCtx, floorMod(hugeTs0, oCtx.tilesAround0), 1000, 0);
+    expect(wrappedSub).not.toBeNull();
+    expect(wrappedSub?.originS).toBe(expectedSub?.originS);
+    const baseSub = fineSubLatticeAt(oCtx, 0, 1000, 0);
+
+    // Extreme finite sw in resolveCoarseCell wraps cleanly instead of NaN.
+    const resolvedExtreme = resolveCoarseCell(oCtx, 1e308, 0);
+    expect(resolvedExtreme).not.toBeNull();
+
+    // OOB crossing cell indices (>= nx * ny) in prepareSubLattice must be ignored cleanly.
+    expect(baseSub).not.toBeNull();
+    const oobSub = {
+      ...(baseSub as NonNullable<typeof baseSub>),
+      crossings: [
+        ...(baseSub as NonNullable<typeof baseSub>).crossings,
+        {
+          sM: 1000,
+          uM: 0,
+          heightM: 10,
+          dischargeM3s: 50,
+          perennialM3s: 50,
+          ephemeral: false,
+          dir: 0 as const,
+          cell: 999_999,
+          provinceBorder: true,
+          tag: 'oob-inflow',
+        },
+      ],
+    };
+    const carvedOob = prepareSubLattice(oCtx, oobSub);
+    const carvedBase = prepareSubLattice(oCtx, baseSub as NonNullable<typeof baseSub>);
+    expect(carvedOob.count).toBe(carvedBase.count);
+  });
 });
 
 describe('budget', () => {

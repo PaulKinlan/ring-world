@@ -61,13 +61,29 @@ export function evaluateEarnedMoment(
   tracker: EarnedMomentTracker,
   sample: EarnedMomentSample,
 ): 'dawn' | 'arch-reveal' | null {
-  const now = Number.isFinite(sample.nowMs) ? sample.nowMs : tracker.lastSampleMs;
+  if (
+    !tracker ||
+    typeof tracker !== 'object' ||
+    Array.isArray(tracker) ||
+    !sample ||
+    typeof sample !== 'object' ||
+    Array.isArray(sample)
+  ) {
+    return null;
+  }
+  const rawNow = Number.isFinite(sample.nowMs) ? sample.nowMs : tracker.lastSampleMs;
+  const now = rawNow === 0 ? 0 : rawNow;
   const dtMs =
     tracker.hasLastSample && now > tracker.lastSampleMs
       ? Math.min(now - tracker.lastSampleMs, 5_000)
       : 0;
   tracker.lastSampleMs = now;
   tracker.hasLastSample = true;
+
+  // Rebase dawn cooldown if the wall clock ever jumps backward so stings never lock out.
+  if (Number.isFinite(tracker.lastDawnMs) && now < tracker.lastDawnMs) {
+    tracker.lastDawnMs = now - DAWN_COOLDOWN_MS;
+  }
 
   const daylight = Number.isFinite(sample.daylight) ? sample.daylight : 1;
   const aglM = Number.isFinite(sample.aglM) ? sample.aglM : 0;
@@ -108,7 +124,11 @@ export function evaluateEarnedMoment(
  * do not stack overlapping harmonic blooms.
  */
 export function claimDiscoveryMoment(tracker: EarnedMomentTracker, nowMs: number): boolean {
-  const now = Number.isFinite(nowMs) ? nowMs : 0;
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker)) return false;
+  const now = Number.isFinite(nowMs) ? (nowMs === 0 ? 0 : nowMs) : 0;
+  if (Number.isFinite(tracker.lastDiscoveryMs) && now < tracker.lastDiscoveryMs) {
+    tracker.lastDiscoveryMs = now - DISCOVERY_COOLDOWN_MS;
+  }
   if (now - tracker.lastDiscoveryMs < DISCOVERY_COOLDOWN_MS) return false;
   tracker.lastDiscoveryMs = now;
   return true;
