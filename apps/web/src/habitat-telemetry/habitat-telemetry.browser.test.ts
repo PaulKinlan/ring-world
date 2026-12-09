@@ -2,6 +2,27 @@ import type { RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
 import { attachHabitatTelemetry } from './boot.ts';
+import { HABITAT_WEATHER_EVENT } from './model.ts';
+
+function parseRgb(color: string): [number, number, number] {
+  const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (lin[0] ?? 0) + 0.7152 * (lin[1] ?? 0) + 0.0722 * (lin[2] ?? 0);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(parseRgb(fg));
+  const l2 = relativeLuminance(parseRgb(bg));
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
 
 function makeCylinderApp(): App {
   const live: LiveViewPose = {
@@ -17,6 +38,7 @@ function makeCylinderApp(): App {
       ringClass: 'bishop',
       ends: 'caps',
       bands: 6,
+      generator: 'oneill-banded-v1',
       radiusM: 3_200,
       widthM: 32_000,
       circumferenceM: 20_480,
@@ -44,9 +66,15 @@ function makeCylinderApp(): App {
 }
 
 describe('habitat-telemetry HUD (browser)', () => {
-  it('mounts zero-overlap pill & expandable telemetry strip, toggles via Alt+Shift+Y & capture Escape, shows microgravity meter, and cleans up', () => {
+  it('mounts zero-overlap pill & expandable telemetry strip, renders v2 generator/strip/solar/weather rows, copies Markdown card with WCAG AA contrast, and cleans up', async () => {
+    const copied: string[] = [];
     const ctrl = attachHabitatTelemetry(makeCylinderApp(), {
       sampleMs: 0,
+      readDayFraction: () => 0.75,
+      copyText: (text) => {
+        copied.push(text);
+        return true;
+      },
     });
 
     const root = document.querySelector<HTMLElement>('[data-panel="habitat-telemetry"]');
@@ -71,6 +99,51 @@ describe('habitat-telemetry HUD (browser)', () => {
     );
     expect(ctrl.expanded).toBe(true);
     expect(strip?.hidden).toBe(false);
+
+    // v2 Generator, Option B Strip Sensor, Solar Clock & live Weather Telemetry
+    const genBadge = strip?.querySelector<HTMLElement>('[data-ht-badge="generator"]');
+    const stripBadge = strip?.querySelector<HTMLElement>('[data-ht-badge="strip"]');
+    const solarVal = strip?.querySelector<HTMLElement>('[data-ht-val="solar"]');
+    const weatherVal = strip?.querySelector<HTMLElement>('[data-ht-val="weather"]');
+    expect(genBadge?.textContent).toContain('oneill-banded-v1');
+    expect(genBadge?.textContent).toContain("O'Neill Option B (3L+3W)");
+    expect(stripBadge?.hidden).toBe(false);
+    expect(stripBadge?.textContent).toBe('Window Strip 1/3');
+    expect(solarVal?.textContent).toBe('18:00 LT · Twilight');
+    expect(weatherVal?.textContent).toContain('Standby');
+
+    // Dispatch live arcward:weather event on window -> updates weather row immediately
+    window.dispatchEvent(
+      new CustomEvent(HABITAT_WEATHER_EVENT, {
+        detail: {
+          precipKind: 'rain',
+          precipRate: 0.65,
+          windSpeedMps: 12.4,
+          severity: 'advisory',
+        },
+      }),
+    );
+    expect(weatherVal?.textContent).toBe('Rain · 12.4 m/s · Advisory');
+
+    // WCAG 2.2 AA contrast (>= 4.5:1) on pill, Option B badge, and Copy Physics Card button
+    const copyBtn = strip?.querySelector<HTMLButtonElement>('button[data-action="copy-card"]');
+    expect(copyBtn).toBeTruthy();
+    for (const el of [pill, genBadge, stripBadge, copyBtn]) {
+      if (el) {
+        const st = getComputedStyle(el);
+        expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    // 1-click Copy Physics Card copies Markdown summary and announces via aria-live="polite"
+    copyBtn?.click();
+    await Promise.resolve();
+    expect(copied.length).toBe(1);
+    expect(copied[0]).toContain('island-three');
+    expect(copied[0]).toContain('`oneill-banded-v1`');
+    expect(copied[0]).toContain('18:00 LT (Twilight)');
+    expect(copied[0]).toContain('Rain · 12.4 m/s · Advisory');
+    expect(strip?.querySelector('.aw-ht-status')?.textContent).toContain('Copied physics card');
 
     // Capture-phase Escape collapses strip cleanly
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));

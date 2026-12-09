@@ -2,14 +2,21 @@ import type { RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import flag, { HABITAT_TELEMETRY_FLAG } from '../flags/habitat-telemetry.ts';
-import { attachHabitatTelemetry } from './boot.ts';
+import { attachHabitatTelemetry, HABITAT_TELEMETRY_CSS } from './boot.ts';
 import {
+  buildAstrophysicsMarkdownCard,
   classifyMicrogravityZone,
+  computeCoriolisShiftG,
   computeEffectiveGravityG,
   computeHabitatTelemetry,
   computeLevel5Region,
+  computeSolarClock,
   cylinderBandPairs,
+  extractHabitatWeather,
   formatDistanceM,
+  HABITAT_WEATHER_EVENT,
+  resolveGeneratorId,
+  resolveHabitatModeLabel,
   resolveStripBadge,
   shouldToggleHabitatTelemetry,
 } from './model.ts';
@@ -269,5 +276,139 @@ describe('apps/web/src/habitat-telemetry', () => {
         { querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? ({} as Element) : null) },
       ),
     ).toBe(false);
+  });
+
+  it('computes generator & habitat badges, Coriolis Δg, tAt() solar clock, live arcward:weather subscription, Markdown physics card & #5106 CSS compliance', () => {
+    const cyl = { ...makeCylinderSpec(6), generator: 'oneill-banded-v1' } as RingSpec;
+    const solid = { ...makeCylinderSpec(1), generator: 'alpine-fjord-v1' } as RingSpec;
+    const open = makeOpenRingSpec();
+
+    expect(resolveGeneratorId(cyl)).toBe('oneill-banded-v1');
+    expect(resolveGeneratorId(open)).toBe('ring-v1');
+    expect(resolveHabitatModeLabel(cyl)).toBe("O'Neill Option B (3L+3W)");
+    expect(resolveHabitatModeLabel(solid)).toBe("O'Neill Option A (Solid)");
+    expect(resolveHabitatModeLabel(open)).toBe('Open Ring (orbital)');
+
+    expect(computeCoriolisShiftG(cyl, 0)).toBe(0);
+    expect(computeCoriolisShiftG(cyl, 50)).toBeGreaterThan(0.5);
+    expect(computeCoriolisShiftG(cyl, -50)).toBeLessThan(-0.5);
+
+    expect(computeSolarClock(0.25)).toEqual({
+      dayFraction: 0.25,
+      localTimeLabel: '06:00 LT',
+      phase: 'Dawn',
+    });
+    expect(computeSolarClock(0.5)).toEqual({
+      dayFraction: 0.5,
+      localTimeLabel: '12:00 LT',
+      phase: 'Day',
+    });
+    expect(computeSolarClock(0.77)).toMatchObject({ phase: 'Twilight' });
+    expect(computeSolarClock(0.05)).toMatchObject({ localTimeLabel: '01:12 LT', phase: 'Night' });
+
+    const stormWeather = extractHabitatWeather({
+      precipKind: 'rain',
+      precipRate: 0.72,
+      windSpeedMps: 14.5,
+      severity: 'storm',
+      stormCellDistM: 4_500,
+    });
+    expect(stormWeather?.summaryLabel).toBe('Rain · 14.5 m/s · Storm');
+    expect(extractHabitatWeather(null)).toBeNull();
+    expect(extractHabitatWeather({})).toBeNull();
+
+    // Live window arcward:weather subscription + real app.readCurrentView().timeS -> tAt() + Markdown card + stop() cleanup
+    const winListeners = new Map<string, Set<(ev: Event) => void>>();
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+    const mockWin = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+    const mockDoc = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Document;
+
+    const app = {
+      spec: cyl,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 4_500, u: 2_000, h: 1_600 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 4_500, u: 2_000, h: 1_600 },
+        look: [0, 0] as [number, number],
+        timeS: 43_200,
+      }),
+    } as unknown as App;
+
+    const ctrl = attachHabitatTelemetry(app, {
+      win: mockWin,
+      doc: mockDoc,
+      sampleMs: 0,
+      mountHud: false,
+    });
+
+    const initial = ctrl.getSnapshot();
+    expect(initial.generatorId).toBe('oneill-banded-v1');
+    expect(initial.habitatModeLabel).toBe("O'Neill Option B (3L+3W)");
+    expect(initial.solarClock.localTimeLabel).toMatch(/^\d{2}:\d{2} LT$/);
+    expect(initial.weather).toBeNull();
+
+    // Dispatch arcward:weather on window and verify live snapshot + Markdown card update
+    for (const fn of winListeners.get(HABITAT_WEATHER_EVENT) ?? []) {
+      fn({
+        type: HABITAT_WEATHER_EVENT,
+        detail: {
+          precipKind: 'rain',
+          precipRate: 0.72,
+          windSpeedMps: 14.5,
+          severity: 'storm',
+        },
+      } as unknown as Event);
+    }
+    const updated = ctrl.getSnapshot();
+    expect(updated.weather?.summaryLabel).toBe('Rain · 14.5 m/s · Storm');
+
+    const card = ctrl.getPhysicsCardMarkdown();
+    expect(card).toBe(buildAstrophysicsMarkdownCard(updated));
+    expect(card).toContain('island-three');
+    expect(card).toContain('`oneill-banded-v1`');
+    expect(card).toContain('R = 3.20 km');
+    expect(card).toContain('C = 20.5 km');
+    expect(card).toContain('g(h) = 0.50 g');
+    expect(card).toContain('Coriolis Δg =');
+    expect(card).toContain('Window Strip 1/3');
+    expect(card).toContain('Rain · 14.5 m/s · Storm');
+
+    // #5106 CSS compliance
+    expect(HABITAT_TELEMETRY_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
+    expect(HABITAT_TELEMETRY_CSS).toContain('body:has(.aw-ui.aw-clean)');
+    expect(HABITAT_TELEMETRY_CSS).toContain('prefers-reduced-motion: reduce');
+    expect(HABITAT_TELEMETRY_CSS).toContain('forced-colors: active');
+
+    // stop() detaches both window and document arcward:weather listeners
+    ctrl.stop();
+    expect(winListeners.get(HABITAT_WEATHER_EVENT)?.size ?? 0).toBe(0);
+    expect(docListeners.get(HABITAT_WEATHER_EVENT)?.size ?? 0).toBe(0);
   });
 });
