@@ -217,13 +217,14 @@ describe('SkyRidersPass (WebGPU, ?flags=sky-riders)', () => {
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('uninhabitable');
 
-    // 2. Habitable ring -> 1 single coalesced instanced draw call rendering visible flycycles.
+    // 2. Habitable ring -> coalesced instanced draw(s) (Early-Z opaque + optional dither tail).
     r.setRing(ring);
     view.set({ timeS: 0.0 }, true);
     const shotT0 = (await captureFrame(r)).rgba;
     expect(pass.stats.lastVisibleCount).toBeGreaterThanOrEqual(3);
     expect(pass.stats.lastPatrolCount).toBeGreaterThanOrEqual(1);
-    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
+    expect(pass.stats.lastDrawCalls).toBeLessThanOrEqual(2);
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(diffPixels(bareShot, shotT0, 4)).toBeGreaterThan(25);
 

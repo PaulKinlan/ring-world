@@ -1,8 +1,9 @@
-// Auto-discovered Niven Ringworld Cat-Folk Sky-Riders flycycle patrols pass
+// Auto-discovered open-ring feline Sky-Riders flycycle patrols pass
 // (`?flags=sky-riders`, order 236). Coalesces directly into `ctx.sharedColorPass` when writable
 // depth is attached (`shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true`),
-// fast-skips with 0 draws on airless/wrecked worlds or when disabled, runs in 1 single instanced
-// draw call (`shader-f16` + `f32` fallback), and allocates zero heap objects per frame in `encode()`.
+// fast-skips with 0 draws on airless/wrecked worlds or when disabled, partitions opaque (`distFade >= 0.995`)
+// craft into the zero-`discard` hardware Early-Z entry point (`fsSkyRiderOpaque`) and outer-20% fading
+// craft into `fsSkyRider` (`shader-f16` + `f32` fallback), and allocates zero heap objects in `encode()`.
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -68,6 +69,37 @@ export function buildSkyRidersShaderWgsl(useF16 = false): string {
 export const SKY_RIDERS_SHADER_WGSL = buildSkyRidersShaderWgsl(false);
 
 const SR_PARAMS_BYTES = 16;
+const SR_OPAQUE_FADE_THRESHOLD = 0.995;
+const SR_DIST_FADE_OFFSET = 7; // orientFade.w inside 16-float SkyRiderInstance
+
+function partitionOpaqueSkyRidersInPlace(instances: Float32Array, count: number): number {
+  let left = 0;
+  let right = count - 1;
+  while (left <= right) {
+    if (
+      (instances[left * SKY_RIDER_INSTANCE_FLOATS + SR_DIST_FADE_OFFSET] ?? 0) >=
+      SR_OPAQUE_FADE_THRESHOLD
+    ) {
+      left++;
+    } else if (
+      (instances[right * SKY_RIDER_INSTANCE_FLOATS + SR_DIST_FADE_OFFSET] ?? 0) <
+      SR_OPAQUE_FADE_THRESHOLD
+    ) {
+      right--;
+    } else {
+      const lo = left * SKY_RIDER_INSTANCE_FLOATS;
+      const ro = right * SKY_RIDER_INSTANCE_FLOATS;
+      for (let k = 0; k < SKY_RIDER_INSTANCE_FLOATS; k++) {
+        const tmp = instances[lo + k] ?? 0;
+        instances[lo + k] = instances[ro + k] ?? 0;
+        instances[ro + k] = tmp;
+      }
+      left++;
+      right--;
+    }
+  }
+  return left;
+}
 
 export class SkyRidersPass implements RenderPass {
   readonly name = 'sky-riders';
@@ -86,7 +118,8 @@ export class SkyRidersPass implements RenderPass {
   #destroyed = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
-  #pipeline: GPURenderPipeline | null = null;
+  #opaquePipeline: GPURenderPipeline | null = null;
+  #ditherPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -204,8 +237,11 @@ export class SkyRidersPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'sky-riders',
+      const makePipelineDesc = (
+        label: string,
+        entryPoint: 'fsSkyRiderOpaque' | 'fsSkyRider',
+      ): GPURenderPipelineDescriptor => ({
+        label,
         layout: pipelineLayout,
         vertex: {
           module,
@@ -222,7 +258,7 @@ export class SkyRidersPass implements RenderPass {
         },
         fragment: {
           module,
-          entryPoint: 'fsSkyRider',
+          entryPoint,
           targets: [{ format: SCENE_COLOR_FORMAT }],
         },
         depthStencil: {
@@ -235,12 +271,23 @@ export class SkyRidersPass implements RenderPass {
           cullMode: 'back',
           frontFace: 'cw',
         },
-      };
+      });
 
-      const pipeline =
+      const opaqueDesc = makePipelineDesc('sky-riders-opaque', 'fsSkyRiderOpaque');
+      const opaquePipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+          ? await device.createRenderPipelineAsync(opaqueDesc)
+          : device.createRenderPipeline(opaqueDesc);
+
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
+
+      const ditherDesc = makePipelineDesc('sky-riders', 'fsSkyRider');
+      const ditherPipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(ditherDesc)
+          : device.createRenderPipeline(ditherDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -281,7 +328,8 @@ export class SkyRidersPass implements RenderPass {
       }
 
       this.#device = device;
-      this.#pipeline = pipeline;
+      this.#opaquePipeline = opaquePipeline;
+      this.#ditherPipeline = ditherPipeline;
       this.#layout = layout;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
@@ -320,17 +368,30 @@ export class SkyRidersPass implements RenderPass {
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    const coalesced = Boolean(
+      shared?.encoder &&
+        shared.hasDepth &&
+        shared.hasReadOnlyDepth !== true &&
+        hifiCtx?.prepassRan !== true,
+    );
+
     if (
       this.#destroyed ||
       !this.#device ||
-      !this.#pipeline ||
+      !this.#opaquePipeline ||
+      !this.#ditherPipeline ||
       !this.#layout ||
       !this.#vertexBuffer ||
       !this.#indexBuffer ||
       this.#indexCount <= 0 ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!coalesced && (!ctx.colorView || !ctx.depthView || !ctx.encoder))
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
@@ -393,6 +454,11 @@ export class SkyRidersPass implements RenderPass {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
+    // Partition opaque craft (distFade >= 0.995) ahead of outer-20% dithered craft in-place
+    // so opaque craft execute on the zero-`discard` hardware Early-Z pipeline (`fsSkyRiderOpaque`).
+    const opaqueCount = partitionOpaqueSkyRidersInPlace(this.#scratch.instances, visible);
+    const ditherCount = visible - opaqueCount;
+
     this.#device.queue.writeBuffer(
       this.#instanceBuffer,
       0,
@@ -415,19 +481,15 @@ export class SkyRidersPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(
-      shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true,
-    );
     let pass: GPURenderPassEncoder | null = null;
+    let drawCalls = 0;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
         applySharedColorViewport(
           pass,
-          hifiCtx.targets?.internalWidth,
-          hifiCtx.targets?.internalHeight,
+          hifiCtx?.targets?.internalWidth,
+          hifiCtx?.targets?.internalHeight,
           ctx.width,
           ctx.height,
         );
@@ -435,13 +497,28 @@ export class SkyRidersPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx?.targets?.internalWidth,
+          hifiCtx?.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
-      pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setVertexBuffer(0, this.#vertexBuffer);
       pass.setIndexBuffer(this.#indexBuffer, 'uint32');
-      pass.drawIndexed(this.#indexCount, visible, 0, 0, 0);
+      if (opaqueCount > 0) {
+        pass.setPipeline(this.#opaquePipeline);
+        pass.drawIndexed(this.#indexCount, opaqueCount, 0, 0, 0);
+        drawCalls++;
+      }
+      if (ditherCount > 0) {
+        pass.setPipeline(this.#ditherPipeline);
+        pass.drawIndexed(this.#indexCount, ditherCount, 0, 0, opaqueCount);
+        drawCalls++;
+      }
     } finally {
       if (!coalesced) {
         try {
@@ -455,7 +532,7 @@ export class SkyRidersPass implements RenderPass {
 
     this.stats.lastVisibleCount = visible;
     this.stats.lastPatrolCount = this.#packResult.patrolCount;
-    this.stats.lastDrawCalls = 1;
+    this.stats.lastDrawCalls = drawCalls;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
   }
@@ -464,7 +541,8 @@ export class SkyRidersPass implements RenderPass {
     this.#initToken++;
     this.#destroyed = true;
     this.#device = null;
-    this.#pipeline = null;
+    this.#opaquePipeline = null;
+    this.#ditherPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

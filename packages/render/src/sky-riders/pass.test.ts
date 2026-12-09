@@ -51,20 +51,35 @@ function cylinderRing(): RingSpec {
 }
 
 function makeFakeDevice(opts?: { hasF16?: boolean; throwOnBufferIndex?: number }) {
-  const draws: Array<{ indexCount: number; instanceCount: number }> = [];
+  const draws: Array<{ indexCount: number; instanceCount: number; firstInstance: number }> = [];
+  const viewports: Array<[number, number, number, number, number, number]> = [];
+  const scissors: Array<[number, number, number, number]> = [];
+  const pipelines: string[] = [];
   let beginPassCount = 0;
   let createdBuffers = 0;
   let destroyedBuffers = 0;
 
   const makePassEncoder = () => ({
-    setPipeline() {},
+    setPipeline(p: { label?: string }) {
+      pipelines.push(p?.label ?? '');
+    },
     setBindGroup() {},
     setVertexBuffer() {},
     setIndexBuffer() {},
-    setViewport() {},
-    setScissorRect() {},
-    drawIndexed(indexCount: number, instanceCount: number) {
-      draws.push({ indexCount, instanceCount });
+    setViewport(x: number, y: number, w: number, h: number, minD: number, maxD: number) {
+      viewports.push([x, y, w, h, minD, maxD]);
+    },
+    setScissorRect(x: number, y: number, w: number, h: number) {
+      scissors.push([x, y, w, h]);
+    },
+    drawIndexed(
+      indexCount: number,
+      instanceCount: number,
+      _firstIndex = 0,
+      _baseVertex = 0,
+      firstInstance = 0,
+    ) {
+      draws.push({ indexCount, instanceCount, firstInstance });
     },
     end() {},
   });
@@ -74,8 +89,10 @@ function makeFakeDevice(opts?: { hasF16?: boolean; throwOnBufferIndex?: number }
     createShaderModule: () => ({}),
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
-    createRenderPipeline: () => ({}),
-    createRenderPipelineAsync: async () => ({}),
+    createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ label: desc?.label }),
+    createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => ({
+      label: desc?.label,
+    }),
     createBuffer: (desc: GPUBufferDescriptor) => {
       createdBuffers++;
       if (opts?.throwOnBufferIndex !== undefined && createdBuffers === opts.throwOnBufferIndex) {
@@ -103,6 +120,9 @@ function makeFakeDevice(opts?: { hasF16?: boolean; throwOnBufferIndex?: number }
     device,
     encoder,
     draws,
+    viewports,
+    scissors,
+    pipelines,
     makePassEncoder,
     get beginPassCount() {
       return beginPassCount;
@@ -305,7 +325,16 @@ describe('SkyRidersPass (Node)', () => {
     expect(f16Wgsl).toContain('alias sr_f16 = f16;');
     expect(f32Wgsl).not.toMatch(/scaleM\s*\*\s*distFade/);
     expect(f32Wgsl).toContain('srIgnDither(in.clipPos.xy) > distFade');
+    expect(f32Wgsl).toContain('fn fsSkyRiderOpaque(');
+    expect(f32Wgsl).toContain('fn fsSkyRider(');
     expect(f32Wgsl).toContain('motionScale');
+
+    // Hardware Early-Z opaque entry point must have zero `discard;` in its AST.
+    const opaqueStart = f32Wgsl.indexOf('fn fsSkyRiderOpaque(');
+    const ditherStart = f32Wgsl.indexOf('fn fsSkyRider(');
+    expect(opaqueStart).toBeGreaterThan(0);
+    expect(ditherStart).toBeGreaterThan(opaqueStart);
+    expect(f32Wgsl.slice(opaqueStart, ditherStart)).not.toMatch(/\bdiscard\b/);
 
     const bodyStart = f32Wgsl.indexOf('fn srIgnDither');
     expect(bodyStart).toBeGreaterThan(0);
@@ -379,24 +408,45 @@ describe('SkyRidersPass (Node)', () => {
         prepassRan: false,
       };
 
-      // Coalesces into writable sharedColorPass (1 draw, 0 beginRenderPass).
+      // Coalesces into writable sharedColorPass (1..2 partitioned Early-Z/dither draws, 0 beginRenderPass).
       pass.encode(hifiCtx);
       expect(pass.stats.lastVisibleCount).toBeGreaterThanOrEqual(3);
       expect(pass.stats.lastPatrolCount).toBeGreaterThanOrEqual(1);
-      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
+      expect(pass.stats.lastDrawCalls).toBeLessThanOrEqual(2);
       expect(pass.stats.lastCoalesced).toBe(true);
       expect(fake.beginPassCount).toBe(0);
       expect(pass.stats.lastBindGroupRebuilds).toBe(1);
+      const coalescedInstances = fake.draws.reduce((sum, d) => sum + d.instanceCount, 0);
+      expect(coalescedInstances).toBe(pass.stats.lastVisibleCount);
 
-      // Refuses read-only sharedColorPass (falls back to standalone pass).
+      // Opaque-range craft (distFade >= 0.995) dispatch on the zero-discard Early-Z pipeline (`sky-riders-opaque`).
+      fake.pipelines.length = 0;
+      pass.setDrawDistanceM(3_500);
+      pass.encode(hifiCtx);
+      expect(pass.stats.lastVisibleCount).toBeGreaterThanOrEqual(3);
+      expect(fake.pipelines).toContain('sky-riders-opaque');
+      pass.setDrawDistanceM(SKY_RIDERS_DEFAULT_DRAW_DIST_M);
+
+      // Refuses read-only sharedColorPass (falls back to standalone pass with 5-arg HiFi viewport).
+      fake.viewports.length = 0;
+      fake.scissors.length = 0;
       const roCtx: HifiFrameContext = {
         ...hifiCtx,
+        targets: { internalWidth: 640, internalHeight: 360 } as HifiFrameContext['targets'],
         sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
       };
       pass.encode(roCtx);
       expect(pass.stats.lastCoalesced).toBe(false);
       expect(fake.beginPassCount).toBe(1);
       expect(pass.stats.lastBindGroupRebuilds).toBe(1);
+      expect(fake.viewports).toContainEqual([0, 0, 640, 360, 0, 1]);
+      expect(fake.scissors).toContainEqual([0, 0, 640, 360]);
+
+      // Missing frameUniforms -> strict 0-draw skip.
+      pass.encode({ ...hifiCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(pass.stats.lastSkippedReason).toBe('empty');
 
       // Airless ring -> strict 0-draw fast-skip.
       pass.setRing({ ...ring, atmosphere: { ...ring.atmosphere, density: 0.0 } });

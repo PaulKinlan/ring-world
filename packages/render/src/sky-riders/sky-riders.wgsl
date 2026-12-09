@@ -1,16 +1,17 @@
-// Instanced Niven Ringworld cat-folk sky-riders on swept-wing luminescent ring-flycycles
+// Instanced open-ring feline sky-riders on swept-wing luminescent ring-flycycles
 // with trailing plasma slipstream chevrons (`?flags=sky-riders`, order 236).
 // Prepended by `pass.ts` with f16/f32 type aliases (`sr_f16`, `sr_v2..sr_v4`), FRAME_UNIFORMS_WGSL,
 // and CYLINDER_MATH_WGSL.
 //
 // Design invariants:
-// - Single instanced draw call coalesced into `sharedColorPass` when depth is writable
-//   (reversed-Z `depthCompare: 'greater'`, `depthWriteEnabled: true`, outward CW winding
-//   `frontFace: 'cw', cullMode: 'back'`).
+// - Coalesced into `sharedColorPass` when depth is writable (reversed-Z `depthCompare: 'greater'`,
+//   `depthWriteEnabled: true`, outward CW winding `frontFace: 'cw', cullMode: 'back'`).
+// - Dual fragment entry points in one module: `fsSkyRiderOpaque` (zero `discard;` in AST,
+//   unlocking hardware Early-Z for opaque craft `distFade >= 0.995`) and `fsSkyRider` (IGN
+//   screen-door dither fade in the outer 20% range `distFade < 0.995`).
 // - Procedural slipstream cloak flutter & pulsing plasma wake chevrons strictly scaled by
 //   `motionScale` (`0.0` under `reducedMotion` -> exact 0-px freeze).
-// - Zero scale shrinking across 2.4 km range (smooth IGN screen-door dither fade in outer 20%);
-//   zero `pow()`, zero `dpdx`/`dpdy`/`fwidth`, zero barriers.
+// - Zero scale shrinking across 2.4 km range; zero `pow()`, zero `dpdx`/`dpdy`/`fwidth`, zero barriers.
 
 struct SkyRidersParams {
   // x: animTimeS (wrapped [0, 1024)), y: motionScale (0 when reducedMotion, 1 otherwise),
@@ -56,7 +57,7 @@ fn srIgnDither(fragXY: vec2<f32>) -> f32 {
 }
 
 fn srCloakColor(slot: f32) -> vec3<f32> {
-  // 4 distinct Niven patrol-clan cloak banners (crimson, royal indigo, saffron-gold, sunlit ivory).
+  // 4 distinct patrol-clan cloak banners (crimson, royal indigo, saffron-gold, sunlit ivory).
   let c0 = vec3<f32>(0.58, 0.11, 0.12);
   let c1 = vec3<f32>(0.14, 0.18, 0.48);
   let c2 = vec3<f32>(0.64, 0.44, 0.12);
@@ -143,7 +144,7 @@ fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldDu = craft.posScale.y + lu;
   let worldH = craft.posScale.z + rz;
 
-  // Curved ringworld / O'Neill cylinder tangent transform (CYLINDER_MATH_WGSL).
+  // Curved open-ring / O'Neill cylinder tangent transform (CYLINDER_MATH_WGSL).
   let invR = 1.0 / max(1000.0, frame.ring.x);
   let theta = worldDs * invR;
   let halfTheta = 0.5 * theta;
@@ -193,7 +194,7 @@ fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     albedo = srCloakColor(craft.glowCloak.w);
     metallic = 0.08;
   } else if (matBand > 0.3) {
-    // Warm Niven feline ochre-bronze fur (rider torso, muzzle, pointed upright ears).
+    // Warm feline ochre-bronze fur (rider torso, muzzle, pointed upright ears).
     albedo = vec3<f32>(0.56, 0.33, 0.15);
     metallic = 0.12;
   } else if (matBand > 0.14) {
@@ -210,15 +211,7 @@ fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   return out;
 }
 
-@fragment
-fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
-  let distFade = f32(in.normFade.w);
-  if (distFade < 0.995) {
-    if (srIgnDither(in.clipPos.xy) > distFade) {
-      discard;
-    }
-  }
-
+fn srShadeSurface(in: VOut) -> vec4<f32> {
   let rawN = vec3<f32>(in.normFade.xyz);
   let nLenSq = dot(rawN, rawN);
   let N = select(
@@ -274,4 +267,22 @@ fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
   let nightBoost = mix(1.45, 1.0, sunVis);
   let color = albedo * hemi * (1.0 - 0.5 * eMask) + direct + emissive * nightBoost;
   return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+}
+
+// Hardware Early-Z opaque entry point (zero `discard;` in AST for craft with distFade >= 0.995).
+@fragment
+fn fsSkyRiderOpaque(in: VOut) -> @location(0) vec4<f32> {
+  return srShadeSurface(in);
+}
+
+// Dithered fade entry point for outer-20% range craft (distFade < 0.995).
+@fragment
+fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
+  let distFade = f32(in.normFade.w);
+  if (distFade < 0.995) {
+    if (srIgnDither(in.clipPos.xy) > distFade) {
+      discard;
+    }
+  }
+  return srShadeSurface(in);
 }
