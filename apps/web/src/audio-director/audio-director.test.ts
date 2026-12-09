@@ -194,12 +194,16 @@ describe('apps/web/src/audio-director', () => {
     expect(ctrl.music.profile.modeName).toBe('open-fifth');
     expect(ctrl.music.profile.dissolveTailS).toBeGreaterThan(prevTail);
 
-    // Weather event modulates windIntensity & storm ducking
-    docTarget.emit('arcward:weather', { windSpeedMps: 18, severity: 'storm' });
+    // Weather event modulates windIntensity & StormSeverity ('warning' | 'watch' | 'calm') ducking
+    docTarget.emit('arcward:weather', { windSpeedMps: 18, severity: 'warning' });
     expect(ctrl.music.params.windIntensity).toBeCloseTo(0.75, 2);
     expect(ctrl.music.params.duck).toBeCloseTo(0.35, 2);
 
-    docTarget.emit('arcward:weather', { windSpeedMps: 6, severity: 'clear' });
+    docTarget.emit('arcward:weather', { windSpeedMps: 12, severity: 'watch' });
+    expect(ctrl.music.params.windIntensity).toBeCloseTo(0.5, 2);
+    expect(ctrl.music.params.duck).toBeCloseTo(0.2, 2);
+
+    docTarget.emit('arcward:weather', { windSpeedMps: 6, severity: 'calm' });
     expect(ctrl.music.params.windIntensity).toBeCloseTo(0.25, 2);
     expect(ctrl.music.params.duck).toBe(0);
 

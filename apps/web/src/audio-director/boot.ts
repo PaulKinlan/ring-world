@@ -349,7 +349,12 @@ export function attachAudioDirector(
       }
     }
     if (typeof detail.severity === 'string') {
-      const nextDuck = detail.severity === 'storm' ? 0.35 : detail.severity === 'gale' ? 0.2 : 0;
+      const nextDuck =
+        detail.severity === 'warning' || detail.severity === 'storm'
+          ? 0.35
+          : detail.severity === 'watch' || detail.severity === 'gale'
+            ? 0.2
+            : 0;
       if (nextDuck !== stormDuck) {
         stormDuck = nextDuck;
         changed = true;
