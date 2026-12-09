@@ -261,6 +261,23 @@ describe('bench visual unit helpers', () => {
         ),
       ).toContain('ref-high-day');
 
+      // On SwiftShader CI running against hardware-captured M1.5 software PNGs, non-core M1.5 views
+      // are skipped to avoid cross-driver clouds/foliage/water drift while core views still run.
+      const ciLogs: string[] = [];
+      const ciFiltered = filterRunnableReferenceScenes(discovered, {
+        updateBaselines: false,
+        baselinesDir,
+        mode: 'software',
+        probeIsSoftware: true,
+        baselineIsSoftware: false,
+        log: (m) => ciLogs.push(m),
+      });
+      expect(ciFiltered.map((s) => s.id)).toEqual(
+        expect.arrayContaining([...CORE_REFERENCE_VIEW_IDS]),
+      );
+      expect(ciFiltered.some((s) => s.id === 'ref-high-day')).toBe(false);
+      expect(ciLogs.some((m) => m.includes('cross-driver'))).toBe(true);
+
       // buildShotUrl forwards scene feature flags cleanly.
       const flagged = discovered.find((s) => s.id === 'ref-high-day');
       if (!flagged) throw new Error('expected ref-high-day');
