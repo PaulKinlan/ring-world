@@ -2,6 +2,7 @@
 export { alpineFjordV1Generator } from './alpine-fjord-v1.ts';
 export { archipelagoV1Generator } from './archipelago-v1.ts';
 export { canyonRiftV1Generator } from './canyon-rift-v1.ts';
+export { coralAtollV1Generator } from './coral-atoll-v1.ts';
 export {
   BAND_MULLION_HALF_PHASE,
   DEFAULT_BANDED_PAIRS,
@@ -25,3 +26,4 @@ export {
 export { ringV1Generator } from './ring-v1.ts';
 export { terracedGardenV1Generator } from './terraced-garden-v1.ts';
 export type { WorldGenerator } from './types.ts';
+export { volcanicCalderaV1Generator } from './volcanic-caldera-v1.ts';
