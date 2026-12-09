@@ -1,5 +1,5 @@
-// Deterministic placement for No Man's Sky-inspired Sequential Pulsed Starship Runway
-// Approach Strobes & Guided Pad Lead-In Chevrons (`?flags=dock-strobes`, order 394).
+// Deterministic placement for Arcward Sequential Pulsed Starship Runway
+// Approach Strobes & Guided Pad Lead-In Chevrons (`?flags=dock-strobes`, order 424).
 // Places sequenced holographic approach glidepath chevron lanes onto flat habitable plains
 // & orbital outposts (wrap-safe across s = 0 / C, strict O'Neill Option B window-strip
 // exclusion via `windowBandPairCount`, full salted 32-bit `mixHashU32` PRNG, and zero
@@ -13,10 +13,10 @@ import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 export const DOCK_STROBES_FLAG = 'dock-strobes';
 
 /**
- * Pass order: `PASS_ORDER.clouds + 84 = 394` (after `flycycle-ribbons` 393, strictly
+ * Pass order: `PASS_ORDER.clouds + 114 = 424` (after `flycycle-ribbons` 423, strictly
  * before `PASS_ORDER.resolve` 800, zero slot collisions).
  */
-export const DOCK_STROBES_PASS_ORDER = PASS_ORDER.clouds + 84; // 394
+export const DOCK_STROBES_PASS_ORDER = PASS_ORDER.clouds + 114; // 424
 
 /** Sector lattice cell size (metres) aligned cleanly with habitable starport sectors. */
 export const DOCK_STROBES_CELL_M = 760;
@@ -187,7 +187,7 @@ interface StrobePalette {
   readonly rgb: readonly [number, number, number];
 }
 
-// Crisp No Man's Sky starport runway holo-strobe palettes (linear RGB, bounded <= 1.38).
+// Crisp Arcward starport runway holo-strobe palettes (linear RGB, bounded <= 1.38).
 const STROBE_PALETTES: readonly StrobePalette[] = [
   // Orbital Cyan Approach
   { rgb: [0.22, 0.96, 1.36] },

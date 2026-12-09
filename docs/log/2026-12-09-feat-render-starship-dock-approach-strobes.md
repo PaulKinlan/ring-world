@@ -2,11 +2,11 @@
 
 - **Agent:** `render-terrain` (`[antigravity gemini-flash-next]`)
 - **Branch:** `antigravity/feat-render-starship-dock-approach-strobes`
-- **Flag & Order:** `?flags=dock-strobes`, `PASS_ORDER.clouds + 84 = 394` (`packages/render/src/dock-strobes/*`)
+- **Flag & Order:** `?flags=dock-strobes`, `PASS_ORDER.clouds + 114 = 424` (`packages/render/src/dock-strobes/*`)
 
 ## What Was Built
 
-Implemented the standalone M1.5 No Man's Sky-inspired **Sequential Pulsed Starship Runway Approach Strobes & Guided Pad Lead-In Chevrons** pass:
+Implemented the standalone M1.5 Arcward **Sequential Pulsed Starship Runway Approach Strobes & Guided Pad Lead-In Chevrons** pass:
 
 1. **`packages/render/src/dock-strobes/placement.ts`:**
    - Deterministic `760 m` habitable sector placement (`DOCK_STROBES_MAX_LANES = 28`) aligned with starport landing plains and orbital outposts (`syntheticHeightRaw` dry terrain verification, wrap-safe `floorMod`/`deltaAlong` across `s = 0 / C`, strict Option B window-strip exclusion across threshold pad, mid-glidepath, and outer entry gate via `isOneillWindowStrip`).

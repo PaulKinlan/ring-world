@@ -23,14 +23,14 @@ import {
 } from './placement.ts';
 
 describe('DockStrobesPass (Node unit, ?flags=dock-strobes)', () => {
-  it('auto-discovers behind ?flags=dock-strobes at unused order 394 (PASS_ORDER.clouds + 84)', () => {
+  it('auto-discovers behind ?flags=dock-strobes at unused order 424 (PASS_ORDER.clouds + 114)', () => {
     const all = discoverPasses();
     const entry = all.find((p) => p.id === 'dock-strobes');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
     expect(DOCK_STROBES_FLAG).toBe('dock-strobes');
-    expect(DOCK_STROBES_PASS_ORDER).toBe(PASS_ORDER.clouds + 84);
-    expect(DOCK_STROBES_PASS_ORDER).toBe(394);
+    expect(DOCK_STROBES_PASS_ORDER).toBe(PASS_ORDER.clouds + 114);
+    expect(DOCK_STROBES_PASS_ORDER).toBe(424);
     expect(DOCK_STROBES_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
     expect(DOCK_STROBES_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'dock-strobes')).toBe(false);

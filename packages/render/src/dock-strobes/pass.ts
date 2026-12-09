@@ -1,5 +1,5 @@
-// Auto-discovered No Man's Sky-inspired Sequential Pulsed Starship Runway Approach Strobes
-// & Guided Pad Lead-In Chevrons pass (`?flags=dock-strobes`, order 394 = PASS_ORDER.clouds + 84).
+// Auto-discovered Arcward Sequential Pulsed Starship Runway Approach Strobes
+// & Guided Pad Lead-In Chevrons pass (`?flags=dock-strobes`, order 424 = PASS_ORDER.clouds + 114).
 // Coalesces into depth-attached `ctx.sharedColorPass` and standalone fallback via
 // `applySharedColorViewport`, uses conditional `shader-f16` with pure-`f32` fallback, keeps all
 // trig & phase in `f32` VS with bounded varyings, allocates 0 heap objects and calls 0

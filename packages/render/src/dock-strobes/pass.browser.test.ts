@@ -193,7 +193,7 @@ describe('DockStrobesPass GPU render & performance (WebGPU)', () => {
     expect(
       enabledPasses(all, new Set([DOCK_STROBES_FLAG])).some((p) => p.id === 'dock-strobes'),
     ).toBe(true);
-    expect(DOCK_STROBES_PASS_ORDER).toBe(PASS_ORDER.clouds + 84);
+    expect(DOCK_STROBES_PASS_ORDER).toBe(PASS_ORDER.clouds + 114);
 
     const ring = { ...debugRing(), seed: 481516n };
     const camAim = aimCameraAtNearestLane(ring, 26);

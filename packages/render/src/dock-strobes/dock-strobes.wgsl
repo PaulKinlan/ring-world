@@ -1,5 +1,5 @@
-// No Man's Sky-inspired Sequential Pulsed Starship Runway Approach Strobes & Guided Pad
-// Lead-In Chevrons (`?flags=dock-strobes`, order 394).
+// Arcward Sequential Pulsed Starship Runway Approach Strobes & Guided Pad
+// Lead-In Chevrons (`?flags=dock-strobes`, order 424).
 // All trig & glidepath sequential wave phase run strictly in pure `f32` inside `@vertex`;
 // `@fragment` uses only bounded [0, 1] / [-1, 1] scalars (`f16` when supported, pure `f32`
 // fallback) with no power intrinsics, zero derivatives, and zero barriers.
