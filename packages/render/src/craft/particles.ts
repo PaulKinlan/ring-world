@@ -327,22 +327,24 @@ export function computeCraftVisualUniformsInto(
         const side = (i & 1) === 0 ? -1 : 1;
         const seed = slotHash(i, 11);
         const lane = slotHash(i, 29);
-        const life = (state.phaseS * (0.95 + seed * 0.65) + seed) % 1;
+        const life = (state.phaseS * (1.0 + seed * 0.68) + seed) % 1;
         const fade = Math.sin(life * Math.PI) * dustStrength;
         if (fade <= 0.005) continue;
-        // Stream outward from twin lower-rim cowl edges, strictly inside bottom <= 14% of viewport.
-        const xNdc = side * (0.18 + life * 0.78 + lane * 0.08);
-        const yNdc = -0.96 + (0.04 + life * 0.15 + lane * 0.035) * (1 - 0.25 * life);
-        const halfW = (0.025 + life * 0.045) / safeAspect;
-        const halfH = 0.012 + life * 0.022;
+        // Swept velocity-aligned spray/dust ribbons fanning outward from beneath the cowl flanks,
+        // strictly inside bottom <= 13% of viewport (yNdc <= -0.74).
+        const xNdc = side * (0.24 + life * 0.72 + lane * 0.06);
+        const yNdc = -0.97 + (0.03 + life * 0.14 + lane * 0.035) * (1 - 0.18 * life);
+        const halfW = (0.04 + life * 0.062) / safeAspect;
+        const halfH = (ow > 0.5 ? 0.008 : 0.012) + life * 0.014;
+        const sparkle = ow > 0.5 ? 0.96 + 0.3 * lane : 0.88 + 0.24 * lane;
         const o = trailCount * TRAIL_INSTANCE_FLOATS;
         outInstances[o] = xNdc;
         outInstances[o + 1] = yNdc;
         outInstances[o + 2] = halfW;
         outInstances[o + 3] = halfH;
-        outInstances[o + 4] = skimR * (0.9 + 0.25 * lane);
-        outInstances[o + 5] = skimG * (0.9 + 0.25 * lane);
-        outInstances[o + 6] = skimB * (0.9 + 0.25 * lane);
+        outInstances[o + 4] = skimR * sparkle;
+        outInstances[o + 5] = skimG * sparkle;
+        outInstances[o + 6] = skimB * sparkle;
         outInstances[o + 7] = clamp(fade * (ow > 0.5 ? 0.56 : 0.46) * washAlphaScale, 0, 0.75);
         trailCount++;
       }
@@ -357,11 +359,11 @@ export function computeCraftVisualUniformsInto(
         const life = (state.phaseS * (1.35 + seed * 0.75) + seed) % 1;
         const fade = Math.sin(life * Math.PI) * slipstreamIntensity;
         if (fade <= 0.005) continue;
-        // Strictly inside outer perimeter (|xNdc| >= 0.74 -> outside 20%..80% center sightline).
-        const xNdc = side * (0.76 + life * 0.24);
-        const yNdc = -0.88 + lane * 1.48;
-        const halfW = (0.06 + life * 0.085) / safeAspect;
-        const halfH = 0.005 + seed * 0.0045;
+        // Strictly inside outer perimeter (|xNdc| >= 0.76, halfW <= 0.085 -> outside 20%..80% center sightline).
+        const xNdc = side * (0.76 + life * 0.22);
+        const yNdc = -0.86 + lane * 1.46;
+        const halfW = Math.min(0.085, (0.045 + life * 0.05) / safeAspect);
+        const halfH = 0.0045 + seed * 0.004;
         const o = trailCount * TRAIL_INSTANCE_FLOATS;
         outInstances[o] = xNdc;
         outInstances[o + 1] = yNdc;
@@ -376,30 +378,31 @@ export function computeCraftVisualUniformsInto(
       }
     }
   } else if (tier === 'ship' && !reducedMotion) {
-    // 1. Volumetric boost / high-speed peripheral slipstream ribbons.
+    // 1. Perspective-radial volumetric boost / high-speed peripheral slipstream ribbons.
     if (slipstreamIntensity > 0.01) {
       const count = Math.min(maxTrails, isHero ? 36 : 18);
+      const pulseMix = 1 - effectiveAir;
       for (let i = 0; i < count && trailCount < maxTrails; i++) {
         const side = (i & 1) === 0 ? -1 : 1;
         const seed = slotHash(i, 41);
         const lane = slotHash(i, 59);
-        const life = (state.phaseS * (1.25 + seed * 0.8) + seed) % 1;
+        const life = (state.phaseS * (1.3 + seed * 0.8) + seed) % 1;
         const fade = Math.sin(life * Math.PI) * slipstreamIntensity;
         if (fade <= 0.005) continue;
-        // Peripheral volumetric ribbons strictly confined to outer edges (clear central sightline).
-        const xNdc = side * (0.74 + life * 0.28);
-        const yNdc = -0.76 + lane * 1.48;
-        const halfW = (0.065 + life * 0.085) / safeAspect;
-        const halfH = 0.005 + seed * 0.0045;
+        // Strictly confined to outer left/right bands (|xNdc| >= 0.76, halfW <= 0.085 -> outside center sightline).
+        const xNdc = side * (0.76 + life * 0.22);
+        const yNdc = -0.68 + lane * 1.46;
+        const halfW = Math.min(0.085, (0.045 + life * 0.05) / safeAspect);
+        const halfH = 0.0038 + seed * 0.0034;
         const o = trailCount * TRAIL_INSTANCE_FLOATS;
         outInstances[o] = xNdc;
         outInstances[o + 1] = yNdc;
         outInstances[o + 2] = halfW;
         outInstances[o + 3] = halfH;
-        outInstances[o + 4] = accentR * 1.4;
-        outInstances[o + 5] = accentG * 1.35;
-        outInstances[o + 6] = accentB * 1.45;
-        outInstances[o + 7] = -clamp(fade * 0.46, 0, 0.58);
+        outInstances[o + 4] = accentR * (1.38 - 0.16 * pulseMix) + 0.24 * pulseMix;
+        outInstances[o + 5] = accentG * 1.34 + 0.2 * pulseMix;
+        outInstances[o + 6] = accentB * (1.42 + 0.3 * pulseMix);
+        outInstances[o + 7] = -clamp(fade * (0.44 + 0.12 * pulseMix), 0, 0.58);
         trailCount++;
       }
     }
@@ -439,17 +442,17 @@ export function computeCraftVisualUniformsInto(
       const life = (state.phaseS * (0.95 + seed * 0.55) + seed) % 1;
       const fade = Math.sin(life * Math.PI) * state.boostRamp;
       if (fade <= 0.005) continue;
-      // Peripheral boost slipstream wisps (<= 10% bottom rim).
-      const xNdc = side * (0.56 + lane * 0.4);
+      // Peripheral boost slipstream wisps (strictly outside central sightline, <= 10% bottom rim).
+      const xNdc = side * (0.64 + lane * 0.32);
       const yNdc = -0.96 + life * 0.14;
-      const halfW = (0.036 + life * 0.045) / safeAspect;
+      const halfW = Math.min(0.06, (0.032 + life * 0.04) / safeAspect);
       const halfH = 0.0055 + seed * 0.005;
       const o = trailCount * TRAIL_INSTANCE_FLOATS;
       outInstances[o] = xNdc;
       outInstances[o + 1] = yNdc;
       outInstances[o + 2] = halfW;
       outInstances[o + 3] = halfH;
-      outInstances[o + 4] = accentR * 1.25;
+      outInstances[o + 4] = accentR * 1.3;
       outInstances[o + 5] = accentG * 1.15;
       outInstances[o + 6] = accentB * 0.95;
       outInstances[o + 7] = -clamp(fade * 0.36, 0, 0.45);
@@ -488,6 +491,7 @@ export function computeCraftVisualUniformsInto(
 
   // Pack 8 x vec4<f32> uniform block (128 bytes).
   const speedNorm = clamp(state.speedMps / 900, 0, 1.5);
+
   outUniforms[0] = state.tierId;
   outUniforms[1] = state.mountedBlend;
   outUniforms[2] = state.boostRamp;

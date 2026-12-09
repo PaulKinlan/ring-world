@@ -159,6 +159,60 @@ describe('computeCraftVisualUniformsInto pure visual math (#331)', () => {
     }
     expect(uniforms[5]).toBeLessThan(1e-4); // airDensity
     expect(uniforms[6]).toBe(0); // machGlow === 0 in vacuum
+    expect(uniforms[24]).toBe(0); // groundWashIntensity === 0 in vacuum
+
+    // Vacuum boost activates slipstream + orbitalWake while keeping machGlow & groundWash at exact 0.
+    let vacBoostRes = { shouldDraw: false, trailCount: 0, frameVertCount: 0 };
+    for (let i = 0; i < 60; i++) {
+      vacBoostRes = computeCraftVisualUniformsInto(
+        state,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 1800,
+          airDensity: 0.0,
+          altAglM: 90_000,
+          boostActive: true,
+        }),
+        1 / 60,
+        16 / 9,
+        'high',
+        uniforms,
+        instances,
+      );
+    }
+    expect(uniforms[6]).toBe(0); // machGlow stays exact 0 in vacuum
+    expect(uniforms[24]).toBe(0); // groundWashIntensity stays exact 0 in vacuum
+    expect(uniforms[25]).toBeGreaterThan(0.5); // slipstreamIntensity active during vacuum boost
+    expect(uniforms[26]).toBeGreaterThan(0.8); // orbitalWakeIntensity active in vacuum
+    expect(vacBoostRes.trailCount).toBeGreaterThan(0);
+    // Every ship radial streak stays strictly outside the central 60% horizontal sightline (|xNdc| > 0.65),
+    // including on narrow portrait mobile viewports (aspect < 1).
+    for (const aspect of [16 / 9, 390 / 844]) {
+      const checkRes = computeCraftVisualUniformsInto(
+        state,
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 1800,
+          airDensity: 0.0,
+          altAglM: 90_000,
+          boostActive: true,
+        }),
+        1 / 60,
+        aspect,
+        'high',
+        uniforms,
+        instances,
+      );
+      expect(checkRes.trailCount).toBeGreaterThan(0);
+      for (let i = 0; i < checkRes.trailCount; i++) {
+        const o = i * TRAIL_INSTANCE_FLOATS;
+        const xNdc = Math.abs(instances[o] ?? 0);
+        const halfLen = instances[o + 2] ?? 0;
+        expect(xNdc - halfLen).toBeGreaterThan(0.65);
+      }
+    }
   });
 
   it('switches flycycle low-altitude skim wake tint between dusty ochre and aerated cyan-white water spray', () => {
