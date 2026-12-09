@@ -270,6 +270,26 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(sharedCalls.filter((c) => c === 'draw')).toHaveLength(2);
     expect(sharedCalls).not.toContain('end');
 
+    // 1b. Under 2x TAA dynres (1440x900 output / 720x450 internal) -> viewport/scissor use internal targets (#1354).
+    sharedCalls.length = 0;
+    const dynresCtx = makeCtx({
+      frameSeq: 17,
+      prepassRan: true,
+      targets: {
+        internalWidth: 720,
+        internalHeight: 450,
+        outputWidth: 1440,
+        outputHeight: 900,
+        views: {},
+      } as unknown as HifiFrameContext['targets'],
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+    });
+    pass.preparePrepass(dynresCtx);
+    pass.encode(dynresCtx);
+    expect(openedDescs).toHaveLength(0);
+    expect(sharedCalls[0]).toBe('vp:0,0,720,450');
+    expect(sharedCalls[1]).toBe('sc:0,0,720,450');
+
     // 2. Without preparePrepass (`reused === false`), compute scatter ran on `ctx.encoder`,
     //    so encode must open a standalone depthReadOnly pass even if sharedColorPass was set.
     pass.encode(

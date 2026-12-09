@@ -52,6 +52,28 @@ export {
   type AudioCaptionDirection,
 } from './panels/audio-captions/captions.ts';
 export {
+  type BuildingPanelHandle,
+  mountBuildingPanel,
+} from './panels/building/panel.ts';
+export {
+  BUILDING_ACTION_EVENT,
+  BUILDING_FLAG,
+  BUILDING_GRID_M,
+  BUILDING_HUD_EVENT,
+  BUILDING_MAX_PARTS,
+  BUILDING_PART_KINDS,
+  BUILDING_PART_META,
+  BUILDING_READY_EVENT,
+  BUILDING_STEP_H_M,
+  type BuildingActionDetail,
+  type BuildingEnclosedSummary,
+  type BuildingHudDetail,
+  type BuildingPartKind,
+  type BuildingPartMeta,
+  normalizeBuildingHudDetail,
+  normalizeBuildingYawDeg,
+} from './panels/building/types.ts';
+export {
   MAX_VISIBLE_CAIRN_MARKERS,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
@@ -129,6 +151,28 @@ export {
   type UiJournalFieldTag,
   type UiJournalSummary,
 } from './panels/field-journal/types.ts';
+export {
+  type InventoryPanelHandle,
+  mountInventoryPanel,
+} from './panels/inventory/panel.ts';
+export {
+  formatLoadBadge,
+  formatWeightKg,
+  INVENTORY_ACTION_EVENT,
+  INVENTORY_FLAG,
+  INVENTORY_HUD_EVENT,
+  INVENTORY_READY_EVENT,
+  type InventoryActionDetail,
+  type InventoryActionKind,
+  type InventoryHudDetail,
+  type InventoryItemKind,
+  type InventoryRecipeInput,
+  type InventoryRecipeStatus,
+  type InventorySlot,
+  normalizeInventoryHudDetail,
+  UI_INVENTORY_KIND_LABELS,
+  UI_INVENTORY_KINDS,
+} from './panels/inventory/types.ts';
 export {
   MAX_PRESENCE_MARKERS,
   SKY_ARCH_BEACONS_ACTION_EVENT,
@@ -243,6 +287,25 @@ export {
   type UiTransitStationKind,
   WCAG_MAX_SHADOW_FLICKER_HZ,
 } from './panels/transit-ride/types.ts';
+export {
+  mountUniverseChartPanel,
+  type UniverseChartPanelHandle,
+} from './panels/universe-chart/panel.ts';
+export { renderUniverseChartSvg } from './panels/universe-chart/svg.ts';
+export {
+  formatDistanceLy,
+  formatStarRangeAu,
+  normalizeUniverseChartDetail,
+  SYSTEM_SPACE_FLAG,
+  UI_UNIVERSE_MODE_LABELS,
+  UNIVERSE_CHART_ACTION_EVENT,
+  UNIVERSE_CHART_EVENT,
+  UNIVERSE_CHART_READY_EVENT,
+  type UniverseChartActionDetail,
+  type UniverseChartPanelDetail,
+  type UniverseFlightMode,
+  type UniverseSystemEntry,
+} from './panels/universe-chart/types.ts';
 export {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,
