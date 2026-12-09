@@ -1,0 +1,360 @@
+// Procedural airborne boost gates pass (`?flags=craft-boost-gates`, docs/tasks/feat-craft-boost-gates.md).
+// Auto-discovered by `packages/render/src/frame/passes.ts` (`src/*/pass.ts`). Coalesces cleanly
+// into `ctx.sharedColorPass` when present, fast-skips at 0 GPU work when empty/dormant,
+// and guards async `#initToken` races and `try/finally` pass encoder cleanup.
+import {
+  absS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import {
+  applySharedColorViewport,
+  createSharedColorPipelines,
+  type HifiFrameContext,
+  resolveSharedColorPipeline,
+} from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import {
+  BOOST_GATES_HEADER_VEC4S,
+  BOOST_GATES_ITEM_VEC4S,
+  BOOST_GATES_UNIFORM_BYTES,
+  BOOST_GATES_UNIFORM_FLOATS,
+  type BoostGatePackScratch,
+  type BoostGateRenderInput,
+  CRAFT_BOOST_GATES_FLAG,
+  CRAFT_BOOST_GATES_PASS_ORDER,
+  createBoostGatePackScratch,
+  type PackedBoostGatesResult,
+  packBoostGatesInto,
+} from './courses.ts';
+import gatesBodyWgsl from './gates.wgsl?raw';
+
+/** Feature flag gating boost-gate rendering (`?flags=craft-boost-gates`). */
+export const flag = CRAFT_BOOST_GATES_FLAG;
+
+export { CRAFT_BOOST_GATES_PASS_ORDER };
+
+/** Composed WGSL source exported for inspection & shader compilation verification. */
+export const CRAFT_BOOST_GATES_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${gatesBodyWgsl}`;
+
+export type CraftBoostGatesSkipReason =
+  | 'ok'
+  | 'uninitialized'
+  | 'inactive'
+  | 'empty'
+  | 'none-in-range'
+  | 'zero-viewport';
+
+export class CraftBoostGatesPass implements RenderPass {
+  readonly name = 'craft-boost-gates';
+  readonly order = CRAFT_BOOST_GATES_PASS_ORDER;
+
+  #initToken = 0;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #ring: RingSpec | null = null;
+
+  #active = true;
+  #reducedMotion = false;
+  #gates: readonly BoostGateRenderInput[] = [];
+
+  // Pre-allocated CPU scratch (zero per-frame heap allocations).
+  readonly #uniforms = new Float32Array(BOOST_GATES_UNIFORM_FLOATS);
+  readonly #scratch: BoostGatePackScratch = createBoostGatePackScratch();
+  readonly #packResult: PackedBoostGatesResult = { instanceCount: 0 };
+  readonly #lightSample = createLightSample();
+  readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #passDesc: GPURenderPassDescriptor;
+
+  lastInstanceCount = 0;
+  lastCoalesced = false;
+  lastActive = false;
+  lastSkipReason: CraftBoostGatesSkipReason = 'uninitialized';
+
+  constructor() {
+    this.#passDesc = {
+      label: 'craft-boost-gates',
+      colorAttachments: [this.#colorAttachment],
+    };
+  }
+
+  get active(): boolean {
+    return this.#active;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or mutes boost-gate rendering with zero GPU work when disabled. */
+  setActive(active: boolean): void {
+    this.#active = Boolean(active);
+  }
+
+  /** Switches chevron pulse animation to static glow under `prefers-reduced-motion`. */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Replaces the active valley course gate list (`[]` fast-skips at zero GPU cost). */
+  setBoostGates(gates: readonly BoostGateRenderInput[]): void {
+    this.#gates = Array.isArray(gates) ? gates : [];
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
+    if (!device || typeof device !== 'object') {
+      throw new TypeError('CraftBoostGatesPass.init requires a GPUDevice');
+    }
+    const token = ++this.#initToken;
+    this.#ring = ring;
+
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const module = device.createShaderModule({
+        label: 'craft-boost-gates',
+        code: CRAFT_BOOST_GATES_SHADER_WGSL,
+      });
+      const layout = device.createBindGroupLayout({
+        label: 'craft-boost-gates',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'craft-boost-gates',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      };
+
+      const pipes = await createSharedColorPipelines(
+        device,
+        pipelineDesc,
+        () => this.#initToken !== token,
+      );
+      if (!pipes || this.#initToken !== token) return;
+
+      paramsBuffer = device.createBuffer({
+        label: 'craft-boost-gates-uniforms',
+        size: BOOST_GATES_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#paramsBuffer = paramsBuffer;
+      this.#pipeline = pipes.depthless;
+      this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    } catch (err) {
+      try {
+        paramsBuffer?.destroy();
+      } catch {
+        // Ignore lost-device destroy errors during OOM/cancel cleanup.
+      }
+      this.destroy();
+      throw err;
+    }
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.lastInstanceCount = 0;
+    this.lastCoalesced = false;
+    this.lastActive = false;
+
+    if (!ctx || typeof ctx !== 'object') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const ring = this.#ring;
+    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.encoder || !ctx.view) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    if (!this.#active) {
+      this.lastSkipReason = 'inactive';
+      return;
+    }
+
+    if (this.#gates.length === 0) {
+      this.lastSkipReason = 'empty';
+      return;
+    }
+
+    const targets = (ctx as HifiFrameContext).targets;
+    const rawW =
+      targets && Number.isFinite(targets.internalWidth) ? targets.internalWidth : ctx.width;
+    const rawH =
+      targets && Number.isFinite(targets.internalHeight) ? targets.internalHeight : ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+    if (w <= 0 || h <= 0) {
+      this.lastSkipReason = 'zero-viewport';
+      return;
+    }
+
+    const rawAbsS = absS(ctx.view);
+    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
+    const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
+    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+
+    this.#camPos.ts0 = Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0;
+    this.#camPos.s = Number.isFinite(ctx.view.s) ? ctx.view.s : 0;
+    this.#camPos.u = rawU;
+    this.#camPos.h = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+
+    const light = lightAtInto(ring, camAbsS, camUClamped, safeTimeS, this.#lightSample);
+    const packed = packBoostGatesInto(
+      this.#uniforms,
+      this.#scratch,
+      ring,
+      this.#camPos,
+      ctx.view.yaw,
+      ctx.view.pitch,
+      safeTimeS,
+      light.sunDirLocal,
+      light.skyLight,
+      this.#reducedMotion,
+      this.#gates,
+      this.#packResult,
+    );
+
+    if (packed.instanceCount === 0) {
+      this.lastSkipReason = 'none-in-range';
+      return;
+    }
+
+    const uploadFloats =
+      (BOOST_GATES_HEADER_VEC4S + packed.instanceCount * BOOST_GATES_ITEM_VEC4S) * 4;
+    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadFloats);
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView
+    ) {
+      const layout = this.#layout;
+      if (!layout) return;
+      this.#bindGroup = device.createBindGroup({
+        label: 'craft-boost-gates',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+    }
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, w, h);
+      shared.encoder.setPipeline(sharedPipe);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(4, packed.instanceCount);
+      this.lastInstanceCount = packed.instanceCount;
+      this.lastCoalesced = true;
+      this.lastActive = true;
+      this.lastSkipReason = 'ok';
+      return;
+    }
+
+    if (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    let rp: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(4, packed.instanceCount);
+    } finally {
+      rp?.end();
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    }
+    this.lastInstanceCount = packed.instanceCount;
+    this.lastActive = true;
+    this.lastSkipReason = 'ok';
+  }
+
+  destroy(): void {
+    this.#initToken++;
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors.
+    }
+    this.#paramsBuffer = null;
+    this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#device = null;
+    this.lastInstanceCount = 0;
+    this.lastCoalesced = false;
+    this.lastActive = false;
+    this.lastSkipReason = 'uninitialized';
+  }
+}
+
+const createCraftBoostGatesPass: RenderPassFactory = () => new CraftBoostGatesPass();
+export default createCraftBoostGatesPass;
