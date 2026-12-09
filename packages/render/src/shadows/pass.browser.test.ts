@@ -650,7 +650,47 @@ fn main() {
       prepassRan: false,
     });
 
+    // 4. ShadowsPass live high -> low -> high quality toggle in the same CommandEncoder after
+    //    an earlier pass bound ShadowResources.bindGroup must not destroy the cascade map mid-submit (#1277).
+    const shadowsPass = new ShadowsPass();
+    await shadowsPass.init(device, ring);
+    for (const q of ['high', 'low', 'high', 'low'] as const) {
+      const enc = device.createCommandEncoder();
+      const pre = enc.beginComputePass();
+      pre.setPipeline(evalPipe);
+      pre.setBindGroup(0, evalIoBg);
+      pre.setBindGroup(1, resources.bindGroup);
+      pre.dispatchWorkgroups(1);
+      pre.end();
+
+      shadowsPass.encode({
+        device,
+        encoder: enc,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: depthTex.createView(),
+        frameUniforms: fBuf,
+        view: emptyViewState(),
+        origin: { absS: 0, u: 0, h: camH },
+        ring,
+        timeS: 0,
+        quality: q,
+        width: W,
+        height: H,
+      });
+
+      const post = enc.beginComputePass();
+      post.setPipeline(evalPipe);
+      post.setBindGroup(0, evalIoBg);
+      post.setBindGroup(1, resources.bindGroup);
+      post.dispatchWorkgroups(1);
+      post.end();
+
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+    }
+
     cleanups.push(() => {
+      shadowsPass.destroy();
       contactPass.destroy();
       smallDepth.destroy();
       smallNr.destroy();
