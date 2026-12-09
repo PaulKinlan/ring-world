@@ -54,4 +54,11 @@ describe('seed32', () => {
     const v = seed32(root);
     expect(Number.isInteger(v) && v >= 0 && v < 2 ** 32).toBe(true);
   });
+
+  it('rejects non-string names and non-bigint seeds with RangeError (#2053)', () => {
+    expect(() => seedFromName(null as unknown as string)).toThrow(RangeError);
+    expect(() => seedFromName(undefined as unknown as string)).toThrow(RangeError);
+    expect(() => deriveSeed(123 as unknown as bigint, 'a')).toThrow(RangeError);
+    expect(() => seed32(null as unknown as bigint)).toThrow(RangeError);
+  });
 });
