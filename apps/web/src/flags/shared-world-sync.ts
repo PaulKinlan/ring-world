@@ -1,0 +1,43 @@
+// ?flags=shared-world-sync (docs/design/22-multiplayer.md Phase-1):
+// Syncs shared `/w/<ring>` Signal Cairns, Echo-Stones, World Markings, and Craft Ghosts
+// against the collector's `/_/w/:ringKey/{region,ops}` endpoints using exact Level-5
+// (2,048 m) region keys, idempotent `clientOpId` retries, and `hideAgents` filtering.
+// Stays 100% silent (zero network requests) on `/r/` untouched worlds.
+import type { SharedWorldSyncController } from '../shared-world/boot.ts';
+import { SHARED_WORLD_SYNC_FLAG } from '../shared-world/types.ts';
+import type { FeatureFlag } from '../skeleton/flags.ts';
+
+export { SHARED_WORLD_SYNC_FLAG };
+
+const flag: FeatureFlag = {
+  name: SHARED_WORLD_SYNC_FLAG,
+  task: 'multiplayer-phase1-sync',
+  turnsOn:
+    'Phase-1 shared-world async sync (/w/<ring>) for Cairns, Echo-Stones, World Markings, and Craft Ghosts with hideAgents toggle (silent on /r/)',
+  apply(app) {
+    if (!app.spec) return undefined;
+
+    let stopped = false;
+    let controller: SharedWorldSyncController | undefined;
+
+    void import('../shared-world/boot.ts').then(
+      ({ attachSharedWorldSync }) => {
+        if (stopped) return;
+        controller = attachSharedWorldSync(app);
+      },
+      () => {
+        // Optional feature flag: dynamic load failure never blocks the game.
+      },
+    );
+
+    return () => {
+      stopped = true;
+      if (controller) {
+        controller.stop();
+        controller = undefined;
+      }
+    };
+  },
+};
+
+export default flag;
