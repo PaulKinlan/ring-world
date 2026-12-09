@@ -23,4 +23,5 @@ export * from './panels/thermals/public.ts';
 export * from './panels/transit-ride/public.ts';
 export * from './panels/universe-chart/public.ts';
 export * from './panels/weather-hud/public.ts';
+export * from './panels/world-lab/public.ts';
 export * from './panels/world-markings/public.ts';
