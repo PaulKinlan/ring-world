@@ -7,6 +7,16 @@
 // depth 1, infinity to 0. Clear depth to 0 and compare with 'greater'.
 //
 // All functions write into arrays the caller owns and allocate nothing.
+// Hot scalar and chunked batch paths execute in the zero-import WebAssembly kernel
+// (`./wasm/camera-kernel.wat`) with transparent pure-TS fallback.
+import {
+  getCameraKernel,
+  isWithinTrigFastRange,
+  MAX_BATCH_MAT4,
+  MAX_BATCH_VEC4,
+  readMat4From,
+  writeMat4To,
+} from './wasm/runtime.ts';
 
 /** Near plane, metres. With reversed Z in float32 this can be small without z-fighting far away. */
 export const NEAR_M = 0.05;
@@ -18,11 +28,8 @@ export function mat4(): Mat4 {
   return new Float64Array(16);
 }
 
-/**
- * View-projection for a camera at the origin looking along yaw and pitch.
- * yaw 0 looks along +s and turns toward +u (to the right) as it grows; pitch up is positive.
- */
-export function viewProjection(
+/** Pure-TS implementation of {@link viewProjection} used as fallback and differential reference. */
+export function viewProjectionTs(
   yaw: number,
   pitch: number,
   fovY: number,
@@ -78,8 +85,28 @@ export function viewProjection(
   return out;
 }
 
-/** General 4x4 inverse. Returns false (leaving `out` as it was) if `m` is singular. */
-export function invert(m: Mat4, out: Mat4): boolean {
+/**
+ * View-projection for a camera at the origin looking along yaw and pitch.
+ * yaw 0 looks along +s and turns toward +u (to the right) as it grows; pitch up is positive.
+ */
+export function viewProjection(
+  yaw: number,
+  pitch: number,
+  fovY: number,
+  aspect: number,
+  out: Mat4,
+): Mat4 {
+  const kernel = getCameraKernel();
+  if (kernel !== null && isWithinTrigFastRange(yaw) && isWithinTrigFastRange(pitch)) {
+    kernel.exports.view_projection(yaw, pitch, fovY, aspect, NEAR_M);
+    readMat4From(kernel.scalarOutF64, out);
+    return out;
+  }
+  return viewProjectionTs(yaw, pitch, fovY, aspect, out);
+}
+
+/** Pure-TS implementation of {@link invert} used as fallback and differential reference. */
+export function invertTs(m: Mat4, out: Mat4): boolean {
   const a00 = m[0] ?? 0;
   const a01 = m[1] ?? 0;
   const a02 = m[2] ?? 0;
@@ -167,8 +194,20 @@ export function invert(m: Mat4, out: Mat4): boolean {
   return true;
 }
 
-/** out = m * (x, y, z, w). For tests and CPU-side picking. */
-export function transform(
+/** General 4x4 inverse. Returns false (leaving `out` as it was) if `m` is singular. */
+export function invert(m: Mat4, out: Mat4): boolean {
+  const kernel = getCameraKernel();
+  if (kernel !== null) {
+    writeMat4To(kernel.scalarInF64, m);
+    if (kernel.exports.invert_mat4() === 0) return false;
+    readMat4From(kernel.scalarOutF64, out);
+    return true;
+  }
+  return invertTs(m, out);
+}
+
+/** Pure-TS implementation of {@link transform} used as fallback and differential reference. */
+export function transformTs(
   m: Mat4,
   x: number,
   y: number,
@@ -182,11 +221,31 @@ export function transform(
   return out;
 }
 
-/**
- * Applies sub-pixel NDC jitter `(jx, jy)` to a column-major projection matrix so
- * `clip.xy += jitter.xy * clip.w`. Safe when `out === src`. Allocates nothing.
- */
-export function applyJitter(src: Mat4, jx: number, jy: number, out: Mat4): Mat4 {
+/** out = m * (x, y, z, w). For tests and CPU-side picking. */
+export function transform(
+  m: Mat4,
+  x: number,
+  y: number,
+  z: number,
+  w: number,
+  out: Float64Array,
+): Float64Array {
+  const kernel = getCameraKernel();
+  if (kernel !== null) {
+    writeMat4To(kernel.scalarInF64, m);
+    kernel.exports.transform_vec4(x, y, z, w);
+    const v = kernel.scalarVecOutF64;
+    out[0] = v[0] ?? 0;
+    out[1] = v[1] ?? 0;
+    out[2] = v[2] ?? 0;
+    out[3] = v[3] ?? 0;
+    return out;
+  }
+  return transformTs(m, x, y, z, w, out);
+}
+
+/** Pure-TS implementation of {@link applyJitter} used as fallback and differential reference. */
+export function applyJitterTs(src: Mat4, jx: number, jy: number, out: Mat4): Mat4 {
   const safeJx = Number.isFinite(jx) ? jx : 0;
   const safeJy = Number.isFinite(jy) ? jy : 0;
   for (let c = 0; c < 16; c += 4) {
@@ -199,6 +258,21 @@ export function applyJitter(src: Mat4, jx: number, jy: number, out: Mat4): Mat4 
   return out;
 }
 
+/**
+ * Applies sub-pixel NDC jitter `(jx, jy)` to a column-major projection matrix so
+ * `clip.xy += jitter.xy * clip.w`. Safe when `out === src`. Allocates nothing.
+ */
+export function applyJitter(src: Mat4, jx: number, jy: number, out: Mat4): Mat4 {
+  const kernel = getCameraKernel();
+  if (kernel !== null) {
+    writeMat4To(kernel.scalarInF64, src);
+    kernel.exports.apply_jitter(jx, jy);
+    readMat4From(kernel.scalarOutF64, out);
+    return out;
+  }
+  return applyJitterTs(src, jx, jy, out);
+}
+
 function sincSafe64(x: number): number {
   if (!Number.isFinite(x)) return 0;
   const ax = Math.abs(x);
@@ -209,16 +283,8 @@ function sincSafe64(x: number): number {
   return Math.sin(x) / x;
 }
 
-/**
- * Maps a point relative to this frame's cylindrical tangent camera frame into last frame's
- * unjittered clip space in float64 without catastrophic cancellation across small to great rings:
- *   x_prev = x_cur * cos(dT) - z_cur * sin(dT) + (dx * sinc(dT) - curH * sin(dT))
- *   y_prev = y_cur + dy
- *   z_prev = x_cur * sin(dT) + z_cur * cos(dT) + dz + dx * sinc(dT/2) * sin(dT/2) - 2 * curH * sin^2(dT/2)
- * where `dT = dx / ringRadiusM` (reduces to pure Cartesian translation when `ringRadiusM` is
- * non-finite). Safe when `out === prevUnjitteredVP`. Allocates nothing.
- */
-export function buildPrevViewProj(
+/** Pure-TS implementation of {@link buildPrevViewProj} used as fallback and differential reference. */
+export function buildPrevViewProjTs(
   prevUnjitteredVP: Mat4,
   dx: number,
   dy: number,
@@ -263,4 +329,312 @@ export function buildPrevViewProj(
     out[12 + r] = m0 * tx + m1 * safeDy + m2 * tz + m3;
   }
   return out;
+}
+
+function isWithinPrevViewProjFastRange(dx: number, ringRadiusM: number): boolean {
+  if (!Number.isFinite(dx) || dx === 0 || !Number.isFinite(ringRadiusM) || ringRadiusM <= 0) {
+    return true;
+  }
+  const dTheta = dx / ringRadiusM;
+  return isWithinTrigFastRange(dTheta);
+}
+
+/**
+ * Maps a point relative to this frame's cylindrical tangent camera frame into last frame's
+ * unjittered clip space in float64 without catastrophic cancellation across small to great rings:
+ *   x_prev = x_cur * cos(dT) - z_cur * sin(dT) + (dx * sinc(dT) - curH * sin(dT))
+ *   y_prev = y_cur + dy
+ *   z_prev = x_cur * sin(dT) + z_cur * cos(dT) + dz + dx * sinc(dT/2) * sin(dT/2) - 2 * curH * sin^2(dT/2)
+ * where `dT = dx / ringRadiusM` (reduces to pure Cartesian translation when `ringRadiusM` is
+ * non-finite). Safe when `out === prevUnjitteredVP`. Allocates nothing.
+ */
+export function buildPrevViewProj(
+  prevUnjitteredVP: Mat4,
+  dx: number,
+  dy: number,
+  dz: number,
+  out: Mat4,
+  ringRadiusM: number = Number.POSITIVE_INFINITY,
+  curH = 0,
+): Mat4 {
+  const kernel = getCameraKernel();
+  if (kernel !== null && isWithinPrevViewProjFastRange(dx, ringRadiusM)) {
+    writeMat4To(kernel.scalarInF64, prevUnjitteredVP);
+    kernel.exports.build_prev_view_proj(dx, dy, dz, ringRadiusM, curH);
+    readMat4From(kernel.scalarOutF64, out);
+    return out;
+  }
+  return buildPrevViewProjTs(prevUnjitteredVP, dx, dy, dz, out, ringRadiusM, curH);
+}
+
+/**
+ * Batch {@link viewProjection}: builds `count` matrices into tightly packed `outMatrices` (`16 * count` f64s).
+ * Runs chunked in WASM (`MAX_BATCH_MAT4 = 256` per call) with automatic pure-TS fallback.
+ */
+export function viewProjectionBatch(
+  yaws: Float64Array,
+  pitches: Float64Array,
+  fovYs: Float64Array,
+  aspects: Float64Array,
+  outMatrices: Float64Array,
+  count = Math.min(
+    yaws.length,
+    pitches.length,
+    fovYs.length,
+    aspects.length,
+    (outMatrices.length / 16) | 0,
+  ),
+): Float64Array {
+  const n = Math.max(0, count | 0);
+  const kernel = getCameraKernel();
+  if (kernel !== null && n > 0) {
+    const args = kernel.batchArgsF64;
+    const dst = kernel.batchDstF64;
+    for (let base = 0; base < n; base += MAX_BATCH_MAT4) {
+      const chunk = Math.min(MAX_BATCH_MAT4, n - base);
+      for (let i = 0; i < chunk; i++) {
+        const idx = base + i;
+        const aOff = i * 4;
+        args[aOff] = yaws[idx] ?? 0;
+        args[aOff + 1] = pitches[idx] ?? 0;
+        args[aOff + 2] = fovYs[idx] ?? 0;
+        args[aOff + 3] = aspects[idx] ?? 0;
+      }
+      kernel.exports.view_projection_batch(chunk, NEAR_M);
+      outMatrices.set(dst.subarray(0, chunk * 16), base * 16);
+      for (let i = 0; i < chunk; i++) {
+        const idx = base + i;
+        const y = yaws[idx] ?? 0;
+        const p = pitches[idx] ?? 0;
+        if (!isWithinTrigFastRange(y) || !isWithinTrigFastRange(p)) {
+          viewProjectionTs(
+            y,
+            p,
+            fovYs[idx] ?? 0,
+            aspects[idx] ?? 0,
+            outMatrices.subarray(idx * 16, (idx + 1) * 16),
+          );
+        }
+      }
+    }
+    return outMatrices;
+  }
+  for (let i = 0; i < n; i++) {
+    viewProjectionTs(
+      yaws[i] ?? 0,
+      pitches[i] ?? 0,
+      fovYs[i] ?? 0,
+      aspects[i] ?? 0,
+      outMatrices.subarray(i * 16, (i + 1) * 16),
+    );
+  }
+  return outMatrices;
+}
+
+/**
+ * Batch {@link invert}: inverts `count` packed matrices (`srcMatrices` -> `outMatrices`),
+ * recording `[0|1]` per-matrix status into optional `outOk` and returning total invertible count.
+ * Leaves `outMatrices` slice untouched for any singular matrix. Safe when `outMatrices === srcMatrices`.
+ */
+export function invertBatch(
+  srcMatrices: Float64Array,
+  outMatrices: Float64Array,
+  outOk?: Uint8Array,
+  count = Math.min((srcMatrices.length / 16) | 0, (outMatrices.length / 16) | 0),
+): number {
+  const n = Math.max(0, count | 0);
+  let invertible = 0;
+  const kernel = getCameraKernel();
+  if (kernel !== null && n > 0) {
+    const src = kernel.batchSrcF64;
+    const dst = kernel.batchDstF64;
+    const flags = kernel.batchFlagsI32;
+    for (let base = 0; base < n; base += MAX_BATCH_MAT4) {
+      const chunk = Math.min(MAX_BATCH_MAT4, n - base);
+      const floats = chunk * 16;
+      src.set(srcMatrices.subarray(base * 16, base * 16 + floats));
+      const chunkInv = kernel.exports.invert_mat4_batch(chunk);
+      invertible += chunkInv;
+      if (chunkInv === chunk) {
+        outMatrices.set(dst.subarray(0, floats), base * 16);
+        if (outOk) outOk.fill(1, base, base + chunk);
+        continue;
+      }
+      for (let i = 0; i < chunk; i++) {
+        const ok = flags[i] ?? 0;
+        if (outOk) outOk[base + i] = ok;
+        if (ok !== 0) {
+          outMatrices.set(dst.subarray(i * 16, i * 16 + 16), (base + i) * 16);
+        }
+      }
+    }
+    return invertible;
+  }
+  for (let i = 0; i < n; i++) {
+    const mOff = i * 16;
+    const ok = invertTs(
+      srcMatrices.subarray(mOff, mOff + 16),
+      outMatrices.subarray(mOff, mOff + 16),
+    );
+    if (outOk) outOk[i] = ok ? 1 : 0;
+    if (ok) invertible++;
+  }
+  return invertible;
+}
+
+/**
+ * Batch {@link transform}: transforms `count` packed `vec4` entries (`xyzw`) by `m` into `outXyzw`.
+ * Safe when `outXyzw === xyzw`. Allocates nothing in WASM fast path beyond chunk slices.
+ */
+export function transformBatch(
+  m: Mat4,
+  xyzw: Float64Array,
+  outXyzw: Float64Array,
+  count = Math.min((xyzw.length / 4) | 0, (outXyzw.length / 4) | 0),
+): Float64Array {
+  const n = Math.max(0, count | 0);
+  const kernel = getCameraKernel();
+  if (kernel !== null && n > 0) {
+    writeMat4To(kernel.scalarInF64, m);
+    const src = kernel.batchSrcF64;
+    const dst = kernel.batchDstF64;
+    for (let base = 0; base < n; base += MAX_BATCH_VEC4) {
+      const chunk = Math.min(MAX_BATCH_VEC4, n - base);
+      const floats = chunk * 4;
+      src.set(xyzw.subarray(base * 4, base * 4 + floats));
+      kernel.exports.transform_batch(chunk);
+      outXyzw.set(dst.subarray(0, floats), base * 4);
+    }
+    return outXyzw;
+  }
+  const m0 = m[0] ?? 0;
+  const m1 = m[1] ?? 0;
+  const m2 = m[2] ?? 0;
+  const m3 = m[3] ?? 0;
+  const m4 = m[4] ?? 0;
+  const m5 = m[5] ?? 0;
+  const m6 = m[6] ?? 0;
+  const m7 = m[7] ?? 0;
+  const m8 = m[8] ?? 0;
+  const m9 = m[9] ?? 0;
+  const m10 = m[10] ?? 0;
+  const m11 = m[11] ?? 0;
+  const m12 = m[12] ?? 0;
+  const m13 = m[13] ?? 0;
+  const m14 = m[14] ?? 0;
+  const m15 = m[15] ?? 0;
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    const x = xyzw[o] ?? 0;
+    const y = xyzw[o + 1] ?? 0;
+    const z = xyzw[o + 2] ?? 0;
+    const w = xyzw[o + 3] ?? 0;
+    outXyzw[o] = m0 * x + m4 * y + m8 * z + m12 * w;
+    outXyzw[o + 1] = m1 * x + m5 * y + m9 * z + m13 * w;
+    outXyzw[o + 2] = m2 * x + m6 * y + m10 * z + m14 * w;
+    outXyzw[o + 3] = m3 * x + m7 * y + m11 * z + m15 * w;
+  }
+  return outXyzw;
+}
+
+/**
+ * Batch {@link applyJitter}: applies NDC jitter `(jx, jy)` across `count` packed matrices.
+ * Safe when `outMatrices === srcMatrices`.
+ */
+export function applyJitterBatch(
+  srcMatrices: Float64Array,
+  jx: number,
+  jy: number,
+  outMatrices: Float64Array,
+  count = Math.min((srcMatrices.length / 16) | 0, (outMatrices.length / 16) | 0),
+): Float64Array {
+  const n = Math.max(0, count | 0);
+  const kernel = getCameraKernel();
+  if (kernel !== null && n > 0) {
+    const src = kernel.batchSrcF64;
+    const dst = kernel.batchDstF64;
+    for (let base = 0; base < n; base += MAX_BATCH_MAT4) {
+      const chunk = Math.min(MAX_BATCH_MAT4, n - base);
+      const floats = chunk * 16;
+      src.set(srcMatrices.subarray(base * 16, base * 16 + floats));
+      kernel.exports.apply_jitter_batch(chunk, jx, jy);
+      outMatrices.set(dst.subarray(0, floats), base * 16);
+    }
+    return outMatrices;
+  }
+  for (let i = 0; i < n; i++) {
+    const mOff = i * 16;
+    applyJitterTs(
+      srcMatrices.subarray(mOff, mOff + 16),
+      jx,
+      jy,
+      outMatrices.subarray(mOff, mOff + 16),
+    );
+  }
+  return outMatrices;
+}
+
+/**
+ * Batch {@link buildPrevViewProj}: reprojects `count` packed previous matrices using `5`-float64
+ * arg tuples `[dx, dy, dz, ringRadiusM, curH]` in `deltasAndRings`. Safe when `outMatrices === srcMatrices`.
+ */
+export function buildPrevViewProjBatch(
+  srcMatrices: Float64Array,
+  deltasAndRings: Float64Array,
+  outMatrices: Float64Array,
+  count = Math.min(
+    (srcMatrices.length / 16) | 0,
+    (deltasAndRings.length / 5) | 0,
+    (outMatrices.length / 16) | 0,
+  ),
+): Float64Array {
+  const n = Math.max(0, count | 0);
+  const kernel = getCameraKernel();
+  if (kernel !== null && n > 0) {
+    const src = kernel.batchSrcF64;
+    const args = kernel.batchArgsF64;
+    const dst = kernel.batchDstF64;
+    for (let base = 0; base < n; base += MAX_BATCH_MAT4) {
+      const chunk = Math.min(MAX_BATCH_MAT4, n - base);
+      const mFloats = chunk * 16;
+      const aFloats = chunk * 5;
+      src.set(srcMatrices.subarray(base * 16, base * 16 + mFloats));
+      args.set(deltasAndRings.subarray(base * 5, base * 5 + aFloats));
+      kernel.exports.build_prev_view_proj_batch(chunk);
+      outMatrices.set(dst.subarray(0, mFloats), base * 16);
+      for (let i = 0; i < chunk; i++) {
+        const idx = base + i;
+        const aOff = idx * 5;
+        const dx = deltasAndRings[aOff] ?? 0;
+        const ringRadiusM = deltasAndRings[aOff + 3] ?? Number.POSITIVE_INFINITY;
+        if (!isWithinPrevViewProjFastRange(dx, ringRadiusM)) {
+          const mOff = idx * 16;
+          buildPrevViewProjTs(
+            srcMatrices.subarray(mOff, mOff + 16),
+            dx,
+            deltasAndRings[aOff + 1] ?? 0,
+            deltasAndRings[aOff + 2] ?? 0,
+            outMatrices.subarray(mOff, mOff + 16),
+            ringRadiusM,
+            deltasAndRings[aOff + 4] ?? 0,
+          );
+        }
+      }
+    }
+    return outMatrices;
+  }
+  for (let i = 0; i < n; i++) {
+    const mOff = i * 16;
+    const aOff = i * 5;
+    buildPrevViewProjTs(
+      srcMatrices.subarray(mOff, mOff + 16),
+      deltasAndRings[aOff] ?? 0,
+      deltasAndRings[aOff + 1] ?? 0,
+      deltasAndRings[aOff + 2] ?? 0,
+      outMatrices.subarray(mOff, mOff + 16),
+      deltasAndRings[aOff + 3] ?? Number.POSITIVE_INFINITY,
+      deltasAndRings[aOff + 4] ?? 0,
+    );
+  }
+  return outMatrices;
 }
