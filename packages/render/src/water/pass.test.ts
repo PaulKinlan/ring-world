@@ -1396,6 +1396,9 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       expect(syncDescs[1]?.fragment?.constants).toEqual({
         W_CAN_FLY: 1,
         W_HAS_MICRO: 1,
+        W_HAS_ONEILL_PREPASS: 1,
+        W_HAS_FAR_PREPASS: 1,
+        W_PREPASS_DISCARD: 1,
       });
 
       pass.setUnderwaterDepth(0);
@@ -1484,7 +1487,13 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       } as unknown as GPURenderPassEncoder;
       pass.prepass(flyCtx, prePassEnc);
       expect(syncDescs.length).toBe(6);
-      expect(syncDescs[5]?.fragment?.constants).toEqual({ W_CAN_FLY: 1, W_HAS_MICRO: 0 });
+      expect(syncDescs[5]?.fragment?.constants).toEqual({
+        W_CAN_FLY: 1,
+        W_HAS_MICRO: 0,
+        W_HAS_ONEILL_PREPASS: 0,
+        W_HAS_FAR_PREPASS: 0,
+        W_PREPASS_DISCARD: 1,
+      });
       pass.encode(flyCtx);
       expect(syncDescs.length).toBe(7);
       expect(syncDescs[6]?.fragment?.constants).toEqual({

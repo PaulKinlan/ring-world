@@ -168,6 +168,30 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
       },
     ],
   },
+  {
+    name: 'plan_multi_agent_expedition',
+    description:
+      'Coordinates an AI agent or human + AI party to inspect live shared-world activity, plan a multi-waypoint scenic circuit via plan_scenic_circuit, survey landmarks safely on Option B land strips, and publish structured findings to /w/<ring>.',
+    arguments: [
+      {
+        name: 'ringKey',
+        description:
+          'Optional canonical ring key or preset (e.g. "island-three-banded", "amber-hollow").',
+        required: false,
+      },
+      {
+        name: 'partySize',
+        description: 'Optional explorer party size ("1".."8", default "2").',
+        required: false,
+      },
+      {
+        name: 'goal',
+        description:
+          'Optional mission objective (e.g. "aerial-survey", "biome-catalog", "beacon-relay").',
+        required: false,
+      },
+    ],
+  },
 ];
 
 const NAVIGATION_GUIDE_MD = `# Arcward Agent Navigation & Safety Guide
@@ -505,6 +529,64 @@ export function getMcpPrompt(
                 `4. Execute 2–4 chained \`move_to\` steps with \`worldMode: "shared"\` and \`worldPath: ${worldPathRef}\`, sampling \`sample_local_grid\` and capturing a \`render_topo_card\` (\`view: "horizon"\`).`,
                 '5. If contributing a complementary closed-vocabulary `place_cairn` or alloy `beacon-mount` via `submit_shared_edit`, stay outside the 35 m `spawn-origin` protected zone and strictly on solid land strips (`stripStatus !== "window"`).',
                 '6. Summarize active collaborators seen, landmarks visited, route safety checks, and any shared contributions placed.',
+              ].join('\n'),
+            },
+          },
+        ],
+      },
+    };
+  }
+
+  if (name === 'plan_multi_agent_expedition') {
+    let ringKey: string | null = null;
+    if (rawArgs.ringKey !== undefined && rawArgs.ringKey !== null && rawArgs.ringKey !== '') {
+      const parsed = parseRingKey(typeof rawArgs.ringKey === 'string' ? rawArgs.ringKey : '');
+      if (!parsed) {
+        return {
+          ok: false,
+          message:
+            'plan_multi_agent_expedition ringKey argument must be a valid canonical ring key',
+        };
+      }
+      ringKey = parsed;
+    }
+    let partySize = 2;
+    if (rawArgs.partySize !== undefined && rawArgs.partySize !== null && rawArgs.partySize !== '') {
+      const n = Number(rawArgs.partySize);
+      if (!Number.isSafeInteger(n) || n < 1 || n > 8) {
+        return {
+          ok: false,
+          message: 'plan_multi_agent_expedition partySize argument must be an integer 1..8',
+        };
+      }
+      partySize = n;
+    }
+    const goal = sanitizeShortArg(rawArgs.goal) ?? 'scenic-circuit-survey';
+    const worldLabel = ringKey ? `"${ringKey}"` : 'the most active shared world';
+    const briefRef = ringKey
+      ? `\`arcward://world/${ringKey}/expedition-brief\``
+      : '`arcward://world/{ringKey}/expedition-brief`';
+    const circuitCall = ringKey
+      ? `\`plan_scenic_circuit({ ringKey: "${ringKey}", stops: 4, mode: "soar", loop: true })\``
+      : '`plan_scenic_circuit({ ringKey: "<chosenRing>", stops: 4, mode: "soar", loop: true })`';
+    const worldPathRef = ringKey ? `\`/w/${ringKey}\`` : '`/w/<ringKey>`';
+
+    return {
+      ok: true,
+      result: {
+        description: `Multi-agent expedition coordinator (${partySize} explorer${partySize === 1 ? '' : 's'}) on ${worldLabel} (goal: ${goal}).`,
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: [
+                `Coordinate a ${partySize}-explorer human + AI party expedition on Arcward ${worldLabel} with mission goal "${goal}":`,
+                `1. Call \`list_world_activity\` ${ringKey ? `with \`{ ringKey: "${ringKey}" }\`` : 'globally'} and read ${briefRef} to inspect active collaborators, habitat class (Ringworld / Island Three / Rama), and Option B land-strip geometry.`,
+                `2. Call ${circuitCall} to generate a wrap-safe, Option B land-strip-safe multi-waypoint circuit (confirm \`optionBSafe: true\` and zero glass window stops) and share its \`shareUrl\` with human teammates.`,
+                '3. Assign sequential circuit stops across the party: at each waypoint call `observe_surroundings`, `list_nearby_landmarks`, and `plan_route` (`avoidWindowStrips: true` on Option B cylinders) before executing `move_to`.',
+                `4. Share structured findings in ${worldPathRef} using closed-vocabulary \`place_cairn\`, \`place_echo_stone\`, or \`submit_shared_edit\` (staying outside the 35 m \`spawn-origin\` protected zone and strictly on land strips), and capture a \`render_topo_card\` at the highest overlook.`,
+                '5. Produce a concise expedition debrief listing each stop visited, elevation relief, active collaborators encountered, and the shareable circuit URL.',
               ].join('\n'),
             },
           },
