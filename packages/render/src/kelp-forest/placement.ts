@@ -99,6 +99,16 @@ function hashU32(a: number, b: number, c: number): number {
   return h >>> 0;
 }
 
+function mixHashU32(h: number, salt: number): number {
+  let x = (h ^ (salt >>> 0)) >>> 0;
+  x ^= x >>> 16;
+  x = Math.imul(x, 0x7feb352d) >>> 0;
+  x ^= x >>> 15;
+  x = Math.imul(x, 0x846ca68b) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+
 function hashUnit(h: number): number {
   return (h & 0x00ffffff) * (1 / 16_777_216);
 }
@@ -292,8 +302,8 @@ export function packKelpForestInto(
           const h1 = hashU32(seed ^ 0x1f83d9ab, cS * 19 + 7, cU * 37 + 11);
           const h2 = hashU32(seed ^ 0x9b05688c, cS * 29 + 5, cU * 17 + 13);
 
-          const jitterS = (0.12 + 0.76 * hashUnit(h0 >>> 8)) * cellS;
-          const jitterU = (0.12 + 0.76 * hashUnit(h0 >>> 16)) * cellU;
+          const jitterS = (0.12 + 0.76 * hashUnit(mixHashU32(h0, 0x9e3779b1))) * cellS;
+          const jitterU = (0.12 + 0.76 * hashUnit(mixHashU32(h0, 0x85ebca77))) * cellU;
           const worldAbsS = floorMod(cS * cellS + jitterS, circM);
           const worldU = cU * cellU + jitterU;
 
@@ -320,14 +330,14 @@ export function packKelpForestInto(
           // Fronds rise toward -0.25 m beneath water surface (deeper beds peak slightly lower).
           slot.topZ = Math.min(
             KELP_FOREST_CANOPY_Z_M,
-            KELP_FOREST_CANOPY_Z_M - hashUnit(h1 >>> 8) * 0.45,
+            KELP_FOREST_CANOPY_Z_M - hashUnit(mixHashU32(h1, 0xc2b2ae3d)) * 0.45,
           );
           slot.canopyRadiusM = canopyRadiusM;
-          slot.frondHalfWidthM = 1.1 + hashUnit(h1 >>> 16) * 1.3;
+          slot.frondHalfWidthM = 1.1 + hashUnit(mixHashU32(h1, 0x27d4eb2f)) * 1.3;
           slot.yawRad = hashUnit(h2) * Math.PI * 2;
-          slot.phase01 = hashUnit(h2 >>> 8);
-          slot.swayAmpM = 0.8 + hashUnit(h2 >>> 16) * 1.4;
-          slot.amberTint = hashUnit(h0 >>> 4);
+          slot.phase01 = hashUnit(mixHashU32(h2, 0x165667b1));
+          slot.swayAmpM = 0.8 + hashUnit(mixHashU32(h2, 0x94d049bb)) * 1.4;
+          slot.amberTint = hashUnit(mixHashU32(h0, 0xbf58476d));
           count++;
         }
       }
