@@ -14,6 +14,7 @@ import {
   tileEdgeM,
   tileKeyAt,
   tilesAround,
+  wrapAbsS,
   wrapTs,
 } from './coords.ts';
 
@@ -172,5 +173,64 @@ describe('positions along the ring', () => {
     expect(() => tilesAround(0, 0)).toThrow(RangeError);
     expect(() => tilesAround(0, -CIRC_QUANTUM_M)).toThrow(RangeError);
     expect(() => tilesAround(0, Number.NaN)).toThrow(RangeError);
+  });
+
+  it('rejects non-positive/non-finite modulus & circumferenceM, rejects invalid parentKey/childKeys levels, and sanitizes non-finite coords (#928)', () => {
+    const C = PRESETS.small;
+    // Invalid modulus / circumference throws RangeError consistently with tilesAround().
+    expect(() => floorMod(5, 0)).toThrow(RangeError);
+    expect(() => floorMod(5, -4)).toThrow(RangeError);
+    expect(() => floorMod(5, Number.NaN)).toThrow(RangeError);
+    expect(() => wrapAbsS(10, 0)).toThrow(RangeError);
+    expect(() => wrapAbsS(10, -C)).toThrow(RangeError);
+    expect(() => wrapAbsS(10, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+    expect(() => fromAbsS(10, 0)).toThrow(RangeError);
+    expect(() => normalisePos({ ts0: 0, s: 1, u: 0, h: 0 }, 0)).toThrow(RangeError);
+    expect(() => normalisePos({ ts0: 0, s: 1, u: 0, h: 0 }, Number.NaN)).toThrow(RangeError);
+    expect(() => deltaS(0, 10, 0)).toThrow(RangeError);
+    expect(() => deltaPosS({ ts0: 0, s: 0, u: 0, h: 0 }, { ts0: 0, s: 1, u: 0, h: 0 }, -1)).toThrow(
+      RangeError,
+    );
+
+    // Invalid levels in parentKey / childKeys throw RangeError before overflowing TILE_LEVELS.
+    expect(() => parentKey({ level: -1, ts: 0, tu: 0 })).toThrow(RangeError);
+    expect(() => parentKey({ level: TILE_LEVELS - 1, ts: 0, tu: 0 })).toThrow(RangeError);
+    expect(() => parentKey({ level: 1.5, ts: 0, tu: 0 })).toThrow(RangeError);
+    expect(() => childKeys({ level: 0, ts: 0, tu: 0 })).toThrow(RangeError);
+    expect(() => childKeys({ level: TILE_LEVELS, ts: 0, tu: 0 })).toThrow(RangeError);
+    expect(() => childKeys({ level: 1.5, ts: 0, tu: 0 })).toThrow(RangeError);
+
+    // Non-finite coordinate inputs sanitize cleanly without emitting NaN or -0.
+    expect(floorMod(Number.NaN, 10)).toBe(0);
+    expect(floorMod(Number.POSITIVE_INFINITY, 10)).toBe(0);
+    expect(wrapAbsS(Number.NaN, C)).toBe(0);
+    expect(fromAbsS(Number.NaN, C, Number.NaN, Number.POSITIVE_INFINITY)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(normalisePos({ ts0: Number.NaN, s: 5, u: Number.NaN, h: 1 }, C)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 1,
+    });
+    expect(normalisePos({ ts0: 1, s: 2, u: Number.NEGATIVE_INFINITY, h: 0 }, C)).toEqual({
+      ts0: 1,
+      s: 2,
+      u: 0,
+      h: 0,
+    });
+    expect(deltaS(Number.NaN, 10, C)).toBe(0);
+    expect(deltaS(10, Number.POSITIVE_INFINITY, C)).toBe(0);
+    expect(deltaPosS({ ts0: Number.NaN, s: 0, u: 0, h: 0 }, { ts0: 1, s: 0, u: 0, h: 0 }, C)).toBe(
+      0,
+    );
+    expect(tileKeyAt({ ts0: Number.NaN, s: 0, u: Number.NaN, h: 0 }, 0, C)).toEqual({
+      level: 0,
+      ts: 0,
+      tu: 0,
+    });
   });
 });
