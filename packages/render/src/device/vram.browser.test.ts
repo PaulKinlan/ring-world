@@ -70,6 +70,10 @@ describe('VramTracker & VramGovernor (WebGPU resilience)', () => {
     const vram = tracker as unknown as VramTracker;
     const dev = gpuDevice as unknown as GPUDevice;
     expect(vramTrackerFor(dev)).toBe(vram);
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (adapter?.features.has('shader-f16')) {
+      expect(dev.features.has('shader-f16')).toBe(true);
+    }
 
     await captureFrame(r);
     const baseline = vram.snapshot();

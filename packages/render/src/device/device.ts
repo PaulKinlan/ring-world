@@ -41,7 +41,18 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   if (adapter.features?.has('texture-compression-bc')) {
     requiredFeatures.push('texture-compression-bc');
   }
-  const device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
+  const hasShaderF16 = Boolean(adapter.features?.has('shader-f16'));
+  if (hasShaderF16) {
+    requiredFeatures.push('shader-f16');
+  }
+  let device: GPUDevice | null | undefined;
+  try {
+    device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
+  } catch (err) {
+    if (!hasShaderF16) throw err;
+    const baseFeatures = requiredFeatures.filter((f) => f !== 'shader-f16');
+    device = await adapter.requestDevice({ requiredFeatures: baseFeatures, label: 'arcward' });
+  }
   if (!device) throw new NoWebGpuError('no WebGPU device');
   try {
     const a = adapter.info;
