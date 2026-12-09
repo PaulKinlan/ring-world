@@ -621,4 +621,249 @@ describe('PostPass contract and hook ordering', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('whitelists setDials/setExposureConfig keys, handles nullish ring/hooks/prototype quality, and isolates throwing destroy()', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, STORAGE_BINDING: 8 });
+    try {
+      const destroyed: string[] = [];
+      const device = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc?: { label?: string }) => ({
+          createView: () => ({}),
+          destroy() {
+            destroyed.push(desc?.label ?? 'tex');
+            throw new Error('lost device tex destroy');
+          },
+        }),
+        createBuffer: (desc?: { label?: string }) => ({
+          destroy() {
+            destroyed.push(desc?.label ?? 'buf');
+            throw new Error('lost device buf destroy');
+          },
+        }),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+
+      const pass = createPostPass();
+      await pass.init(device, skyPresetById('tuned').spec);
+
+      // Unknown / prototype keys must not pollute dials or exposure config.
+      pass.setDials(null as never);
+      pass.setDials(JSON.parse('{"__proto__":{"polluted":1},"bogus":99,"bloom":0.5}'));
+      expect((pass.dials as unknown as Record<string, unknown>).bogus).toBeUndefined();
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+      expect(pass.dials.bloom).toBe(0.5);
+
+      pass.setExposureConfig(null as never);
+      pass.setExposureConfig(JSON.parse('{"__proto__":{"polluted2":1},"bogus":99,"keyValue":0.4}'));
+      expect(({} as Record<string, unknown>).polluted2).toBeUndefined();
+
+      expect(() => pass.setRing(null as never)).not.toThrow();
+      expect(() =>
+        runPostToneMapHooks(
+          null as never,
+          [null as never],
+          {} as GPUCommandEncoder,
+          {} as GPUTextureView,
+          {} as GPUTexture,
+        ),
+      ).not.toThrow();
+
+      // Prototype quality key must not throw during encodePost.
+      const enc = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          dispatchWorkgroupsIndirect() {},
+          end() {},
+        }),
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder;
+      expect(
+        pass.encodePost({
+          encoder: enc,
+          frameUniforms: {} as GPUBuffer,
+          sourceView: {} as GPUTextureView,
+          sourceWidth: 64,
+          sourceHeight: 32,
+          outputView: {} as GPUTextureView,
+          outputTexture: { width: 64, height: 32 } as unknown as GPUTexture,
+          outputFormat: 'rgba8unorm',
+          quality: 'constructor' as never,
+          frameIndex: 0,
+        }),
+      ).toBe(true);
+
+      // Throwing buffer/texture destroy() must still tear down every stage (exposure, bloom, tonemap).
+      expect(() => pass.destroy()).not.toThrow();
+      expect(destroyed).toContain('post.exposure.params');
+      expect(destroyed).toContain('post.exposure.state');
+      expect(destroyed).toContain('post.bloom.gate.base');
+      expect(destroyed).toContain('post.tonemap.params');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('orders manual-exposure tonemap behind sceneTex/bloomTex via VERTEX visibility and toggles autoExposure cleanly (#5060)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, STORAGE_BINDING: 8 });
+    try {
+      const bindLayouts: Array<{ label?: string; entries: GPUBindGroupLayoutEntry[] }> = [];
+      let computePasses = 0;
+      let renderPasses = 0;
+      let dispatchCount = 0;
+      const tonemapParamWrites: Float32Array[] = [];
+
+      const device = {
+        createSampler: () => ({}),
+        createBindGroupLayout: (desc: { label?: string; entries: GPUBindGroupLayoutEntry[] }) => {
+          bindLayouts.push(desc);
+          return {};
+        },
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: () => ({
+          createView: () => ({}),
+          destroy() {},
+        }),
+        createBuffer: (desc?: { label?: string }) => ({
+          label: desc?.label ?? '',
+          destroy() {},
+        }),
+        queue: {
+          writeBuffer(
+            buf: { label?: string },
+            _off: number,
+            src: ArrayBufferView | ArrayBuffer,
+            byteOff = 0,
+            size?: number,
+          ) {
+            if (buf.label === 'post.tonemap.params') {
+              const view =
+                src instanceof ArrayBuffer
+                  ? new Float32Array(
+                      src.slice(byteOff, size !== undefined ? byteOff + size : undefined),
+                    )
+                  : new Float32Array(
+                      src.buffer.slice(
+                        src.byteOffset + byteOff,
+                        src.byteOffset + byteOff + (size ?? src.byteLength),
+                      ),
+                    );
+              tonemapParamWrites.push(view);
+            }
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = createPostPass();
+      await pass.init(device, skyPresetById('tuned').spec);
+
+      const tonemapLayout = bindLayouts.find((l) => l.label === 'post.tonemap');
+      expect(tonemapLayout).toBeDefined();
+      const b2 = tonemapLayout?.entries.find((e) => e.binding === 2);
+      const b3 = tonemapLayout?.entries.find((e) => e.binding === 3);
+      expect(b2?.visibility).toBe(1 | 2); // VERTEX | FRAGMENT for #5060 fence
+      expect(b3?.visibility).toBe(1 | 2); // VERTEX | FRAGMENT for bloom fence
+
+      const enc = {
+        beginComputePass: () => {
+          computePasses++;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {
+              dispatchCount++;
+            },
+            dispatchWorkgroupsIndirect() {
+              dispatchCount++;
+            },
+            end() {},
+          };
+        },
+        beginRenderPass: () => {
+          renderPasses++;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            end() {},
+          };
+        },
+      } as unknown as GPUCommandEncoder;
+
+      const frameOpts = {
+        encoder: enc,
+        frameUniforms: {} as GPUBuffer,
+        sourceView: {} as GPUTextureView,
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        outputView: {} as GPUTextureView,
+        outputTexture: { width: 1920, height: 1080 } as unknown as GPUTexture,
+        outputFormat: 'bgra8unorm' as GPUTextureFormat,
+        quality: 'high' as const,
+        frameIndex: 0,
+        dtS: 0.016,
+      };
+
+      // 1. autoExposure: false, bloom: 0 -> skips compute pass cleanly, params[3] = 0
+      pass.setDials({ autoExposure: false, bloom: 0 });
+      expect(pass.encodePost(frameOpts)).toBe(true);
+      expect(computePasses).toBe(0);
+      expect(renderPasses).toBe(1);
+      expect(tonemapParamWrites.at(-1)?.[3]).toBe(0);
+
+      // 2. autoExposure: false, bloom: 1 -> runs bloom compute only, params[3] = 0
+      pass.setDials({ autoExposure: false, bloom: 1 });
+      expect(pass.encodePost({ ...frameOpts, frameIndex: 1 })).toBe(true);
+      expect(computePasses).toBe(1);
+      expect(renderPasses).toBe(2);
+      expect(tonemapParamWrites.at(-1)?.[3]).toBe(0);
+      const dispatchesBloomOnly = dispatchCount;
+      expect(dispatchesBloomOnly).toBe(3); // csGateBloom + quarter-res csDownFirst + csDown
+
+      // 3. autoExposure: true, bloom: 1 -> restores exposure histogram + reduce + bloom cleanly
+      pass.setDials({ autoExposure: true, bloom: 1 });
+      expect(pass.encodePost({ ...frameOpts, frameIndex: 2 })).toBe(true);
+      expect(computePasses).toBe(2);
+      expect(renderPasses).toBe(3);
+      expect(tonemapParamWrites.at(-1)?.[3]).toBe(1);
+      expect(dispatchCount - dispatchesBloomOnly).toBe(5); // histogram + reduce + 3 bloom dispatches
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -261,18 +261,24 @@ describe('render/water/tiles WAT/WASM accelerator', () => {
       { level: 0, ts: 0, tu: 0 },
       'river-bend',
     );
-    const packResult = await measureBudget(() => {
-      const packed = packWaterTileData(tile);
-      return packed?.wetCount ?? 0;
-    });
+    const packResult = await measureBudget(
+      () => {
+        const packed = packWaterTileData(tile);
+        return packed?.wetCount ?? 0;
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     // Real target <= 0.50 ms; Rule-9 CI ceiling 10x = 5.0 ms.
     expect(packResult.normalisedMs).toBeLessThan(5.0);
 
     const { device, mips } = createMockGpuDevice();
-    const rippleResult = await measureBudget(() => {
-      mips.length = 0;
-      createWaterRippleTexture(device);
-    });
+    const rippleResult = await measureBudget(
+      () => {
+        mips.length = 0;
+        createWaterRippleTexture(device);
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
     // Real target <= 10.0 ms; Rule-9 CI ceiling 10x = 100.0 ms.
     expect(rippleResult.normalisedMs).toBeLessThan(100.0);
 

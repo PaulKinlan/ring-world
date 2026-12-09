@@ -22,7 +22,7 @@ import {
   sharedRingContext,
   waterEnabled,
 } from '../water/state.ts';
-import { collectThermalColumns, evaluateThermalField } from './field.ts';
+import { collectThermalColumns, evaluateThermalField, isWithinDist2D } from './field.ts';
 import { stepThermalGlide } from './glide.ts';
 import {
   getOrCreateThermalRuntime,
@@ -49,10 +49,22 @@ const scratchSamplePos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchPrevWrap: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchEyeWrap: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
-function safeGroundHeight(ground: Ground, pos: Readonly<RingPos>): number {
-  if (!isFiniteRingPos(pos)) return 0;
-  const h = ground.heightAt(pos.ts0, pos.s, pos.u);
-  return Number.isFinite(h) ? h : 0;
+function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Isolate telemetry errors from deterministic sim ticks.
+  }
+}
+
+function safeGroundHeight(ground: Ground | null | undefined, pos: Readonly<RingPos>): number {
+  if (!ground || typeof ground.heightAt !== 'function' || !isFiniteRingPos(pos)) return 0;
+  try {
+    const h = ground.heightAt(pos.ts0, pos.s, pos.u);
+    return Number.isFinite(h) ? h : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function posChangedExternally(
@@ -90,33 +102,43 @@ function posChangedExternally(
 }
 
 function touchedDeepWater(pos: Readonly<RingPos>, water: Water | null): boolean {
-  if (!water || !isFiniteRingPos(pos)) return false;
-  const sample = water.waterAt(pos.ts0, pos.s, pos.u);
-  return (
-    isSurfaceWater(sample.kind) &&
-    Number.isFinite(sample.depthM) &&
-    sample.depthM > SWIM_DEPTH_M &&
-    Number.isFinite(sample.surfaceM) &&
-    pos.h <= sample.surfaceM + 0.1
-  );
+  if (!water || typeof water.waterAt !== 'function' || !isFiniteRingPos(pos)) return false;
+  try {
+    const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+    return (
+      sample != null &&
+      isSurfaceWater(sample.kind) &&
+      Number.isFinite(sample.depthM) &&
+      sample.depthM > SWIM_DEPTH_M &&
+      Number.isFinite(sample.surfaceM) &&
+      pos.h <= sample.surfaceM + 0.1
+    );
+  } catch {
+    return false;
+  }
 }
 
 function plungedIntoDeepWater(pos: Readonly<RingPos>, velH: number, water: Water | null): boolean {
-  if (!water || velH > 0 || !isFiniteRingPos(pos)) return false;
-  const sample = water.waterAt(pos.ts0, pos.s, pos.u);
-  return (
-    isSurfaceWater(sample.kind) &&
-    Number.isFinite(sample.depthM) &&
-    sample.depthM > SWIM_DEPTH_M &&
-    Number.isFinite(sample.surfaceM) &&
-    pos.h <= sample.surfaceM - DEEP_WATER_HANDOFF_DEPTH_M
-  );
+  if (!water || typeof water.waterAt !== 'function' || velH > 0 || !isFiniteRingPos(pos)) {
+    return false;
+  }
+  try {
+    const sample = water.waterAt(pos.ts0, pos.s, pos.u);
+    return (
+      sample != null &&
+      isSurfaceWater(sample.kind) &&
+      Number.isFinite(sample.depthM) &&
+      sample.depthM > SWIM_DEPTH_M &&
+      Number.isFinite(sample.surfaceM) &&
+      pos.h <= sample.surfaceM - DEEP_WATER_HANDOFF_DEPTH_M
+    );
+  } catch {
+    return false;
+  }
 }
 
 function endGlide(rt: ThermalRuntime, reason: 'yield' | 'teleport' | 'touchdown' | 'water'): void {
-  if (rt.glider.active) {
-    obs.event('thermals.glide.end', { reason });
-  }
+  const wasActive = rt.glider.active;
   rt.glider.active = false;
   rt.glider.velS = 0;
   rt.glider.velU = 0;
@@ -126,6 +148,9 @@ function endGlide(rt: ThermalRuntime, reason: 'yield' | 'teleport' | 'touchdown'
   rt.glider.discontinuity = true;
   rt.wasAirborne = false;
   rt.hasLastEye = false;
+  if (wasActive) {
+    safeObsEvent('thermals.glide.end', { reason });
+  }
 }
 
 function maybeRefreshColumns(
@@ -142,16 +167,29 @@ function maybeRefreshColumns(
     const ds = deltaPosS(rt.columnOrigin, pos, C);
     const du = pos.u - rt.columnOrigin.u;
     const threshold = DEFAULT_THERMAL_TUNING.spireRefreshDistM;
-    if (!(ds * ds + du * du <= threshold * threshold)) {
+    if (!isWithinDist2D(ds, du, threshold)) {
       needRefresh = true;
     }
   }
   if (!needRefresh) return;
 
-  const ctx = rt.customFeatureSource ? null : isFullRingSpec(ring) ? sharedRingContext(ring) : null;
-  const customFeatures = rt.customFeatureSource
-    ? rt.customFeatureSource(pos, DEFAULT_THERMAL_TUNING.spireQueryRadiusM)
-    : null;
+  let ctx: ReturnType<typeof sharedRingContext> | null = null;
+  if (!rt.customFeatureSource && isFullRingSpec(ring)) {
+    try {
+      ctx = sharedRingContext(ring);
+    } catch {
+      ctx = null;
+    }
+  }
+  let customFeatures: ReturnType<NonNullable<ThermalRuntime['customFeatureSource']>> | null = null;
+  if (rt.customFeatureSource) {
+    try {
+      const queried = rt.customFeatureSource(pos, DEFAULT_THERMAL_TUNING.spireQueryRadiusM);
+      customFeatures = Array.isArray(queried) ? queried : null;
+    } catch {
+      customFeatures = null;
+    }
+  }
   collectThermalColumns(
     ring,
     ctx,
@@ -202,9 +240,10 @@ export const system: System = {
   name: 'thermals',
   order: 125,
   tick(world, dtS) {
-    if (!world.flags.has(RING_THERMALS_FLAG) || !world.ring) {
+    if (!world || typeof world !== 'object') return;
+    if (!world.flags?.has(RING_THERMALS_FLAG) || !world.ring || !world.view?.pos) {
       const existing = peekThermalRuntime(world);
-      if (existing) resetRuntimeState(existing, world.ring);
+      if (existing) resetRuntimeState(existing, world.ring ?? null);
       return;
     }
 
@@ -261,13 +300,14 @@ export const system: System = {
 
     maybeRefreshColumns(rt, world, scratchSamplePos, ringChanged);
     const groundH = safeGroundHeight(ground, scratchSamplePos);
-    const aglM = Math.max(0, scratchSamplePos.h - groundH);
+    const rawAgl = scratchSamplePos.h - groundH;
+    const aglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
 
     evaluateThermalField(
       ring,
       scratchSamplePos,
       aglM,
-      world.clock.timeS,
+      world.clock?.timeS ?? 0,
       rt.columns,
       repairedMask,
       rt.sample,
@@ -275,11 +315,11 @@ export const system: System = {
     rt.hasSample = true;
 
     if (rt.sample.dominantSource !== 'none' && rt.sample.dominantSource !== rt.lastDominantSource) {
-      obs.event('thermals.source.enter', { source: rt.sample.dominantSource });
+      safeObsEvent('thermals.source.enter', { source: rt.sample.dominantSource });
     }
     rt.lastDominantSource = rt.sample.dominantSource;
 
-    if (yieldToOther || !validDt) {
+    if (yieldToOther || !validDt || !input?.cur) {
       rt.wasAirborne = false;
       rt.hasLastEye = false;
       rt.lastRing = ring;
@@ -305,9 +345,9 @@ export const system: System = {
         endGlide(rt, 'water');
       } else if (!rt.glider.active) {
         const reason = touchedDeepWater(rt.glider.pos, water) ? 'water' : 'touchdown';
-        obs.event('thermals.glide.end', { reason });
         rt.wasAirborne = false;
         rt.hasLastEye = false;
+        safeObsEvent('thermals.glide.end', { reason });
       }
 
       view.pos.ts0 = rt.glider.pos.ts0;
@@ -376,11 +416,11 @@ export const system: System = {
       rt.hasLastEye = rt.glider.active;
       rt.lastRing = ring;
 
-      obs.event('thermals.glide.start', { source: rt.sample.dominantSource });
+      safeObsEvent('thermals.glide.start', { source: rt.sample.dominantSource });
       if (!rt.glider.active) {
         const reason = touchedDeepWater(rt.glider.pos, water) ? 'water' : 'touchdown';
-        obs.event('thermals.glide.end', { reason });
         rt.wasAirborne = false;
+        safeObsEvent('thermals.glide.end', { reason });
       }
       return;
     }

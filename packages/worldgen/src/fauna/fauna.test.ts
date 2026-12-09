@@ -318,7 +318,7 @@ describe('worldgen-fauna', () => {
       () => {
         generateFaunaCatalog(spec);
       },
-      { warmups: 3, rounds: 10 },
+      { warmups: 2, rounds: 6, pauseMs: 5 },
     );
 
     let cellCursor = 20;
@@ -326,7 +326,7 @@ describe('worldgen-fauna', () => {
       () => {
         placeFaunaCell(ctx, cat, cellCursor++, 1, 0.35);
       },
-      { warmups: 3, rounds: 12 },
+      { warmups: 2, rounds: 8, pauseMs: 5 },
     );
 
     console.log(

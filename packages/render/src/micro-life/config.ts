@@ -74,6 +74,17 @@ export function particleCountForQuality(quality: Quality): number {
   return quality === 'low' ? MICRO_LIFE_LOW_COUNT : MICRO_LIFE_HIGH_COUNT;
 }
 
+function wrapUnit(value: number, period: number): number {
+  if (!Number.isFinite(value)) return 0;
+  let frac = (value / period) % 1;
+  if (frac < 0) frac += 1;
+  return frac >= 1 || frac === 0 ? 0 : frac;
+}
+
+function safeNonNegChannel(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback;
+}
+
 /**
  * Computes float64-wrapped camera offsets in `[0, 1)` for the seamless torus volume around the
  * viewer so GPU positions remain sub-millimetre stable even at 10^9 m along a Great Ring.
@@ -84,12 +95,9 @@ export function computeCameraWrapInto(
   h: number,
   out: CameraWrap,
 ): CameraWrap {
-  const sf = Number.isFinite(absS) ? (absS / MICRO_LIFE_BOX_XY_M) % 1 : 0;
-  const uf = Number.isFinite(u) ? (u / MICRO_LIFE_BOX_XY_M) % 1 : 0;
-  const hf = Number.isFinite(h) ? (h / MICRO_LIFE_BOX_Z_M) % 1 : 0;
-  out.sFrac = sf < 0 ? sf + 1 : sf;
-  out.uFrac = uf < 0 ? uf + 1 : uf;
-  out.hFrac = hf < 0 ? hf + 1 : hf;
+  out.sFrac = wrapUnit(absS, MICRO_LIFE_BOX_XY_M);
+  out.uFrac = wrapUnit(u, MICRO_LIFE_BOX_XY_M);
+  out.hFrac = wrapUnit(h, MICRO_LIFE_BOX_Z_M);
   return out;
 }
 
@@ -106,8 +114,12 @@ export function computeMicroLifeBlendInto(
   out: MicroLifeBlend,
   altitudeM = 0,
 ): MicroLifeBlend {
-  const atmos = ring.atmosphere.density;
-  if (!Number.isFinite(atmos) || atmos < MICRO_LIFE_MIN_ATMOS_DENSITY) {
+  const atmos = ring?.atmosphere?.density;
+  if (
+    typeof atmos !== 'number' ||
+    !Number.isFinite(atmos) ||
+    atmos < MICRO_LIFE_MIN_ATMOS_DENSITY
+  ) {
     out.pollenGain = 0;
     out.fireflyGain = 0;
     out.debrisGain = 0;
@@ -145,8 +157,9 @@ export function computeMicroLifeBlendInto(
   const debris = clamp01((0.48 + 0.52 * gust) * (0.3 + 0.7 * light)) * airScale;
 
   // Cool crystalline diamond-dust bias on dimmer / cooler stars (physical luminosity only).
-  const lum = ring.star.luminositySun;
-  const coolTint = Number.isFinite(lum) ? 1 - smoothstep(0.35, 0.95, lum) : 0;
+  const lum = ring?.star?.luminositySun;
+  const coolTint =
+    typeof lum === 'number' && Number.isFinite(lum) ? 1 - smoothstep(0.35, 0.95, lum) : 0;
 
   out.pollenGain = pollen;
   out.fireflyGain = firefly;
@@ -179,15 +192,16 @@ export function packMicroLifeUniforms(
   const sp = Math.sin(safePitch);
 
   // vec4 0: camWrap (sFrac, uFrac, hFrac, timeS)
-  out[0] = Number.isFinite(wrap.sFrac) ? wrap.sFrac : 0;
-  out[1] = Number.isFinite(wrap.uFrac) ? wrap.uFrac : 0;
-  out[2] = Number.isFinite(wrap.hFrac) ? wrap.hFrac : 0;
+  out[0] = Number.isFinite(wrap?.sFrac) ? wrap.sFrac : 0;
+  out[1] = Number.isFinite(wrap?.uFrac) ? wrap.uFrac : 0;
+  out[2] = Number.isFinite(wrap?.hFrac) ? wrap.hFrac : 0;
   out[3] = safeTimeS;
 
   // vec4 1: box (boxXY, boxZ, seedFloat, maxPulseHz)
   out[4] = MICRO_LIFE_BOX_XY_M;
   out[5] = MICRO_LIFE_BOX_Z_M;
-  out[6] = (seedU32 & 0x00ff_ffff) / 16_777_216;
+  const safeSeedU32 = Number.isFinite(seedU32) ? seedU32 >>> 0 : 1;
+  out[6] = (safeSeedU32 & 0x00ff_ffff) / 16_777_216;
   out[7] = MICRO_LIFE_MAX_PULSE_HZ;
 
   // vec4 2: camRight (-sin yaw, cos yaw, 0, 0)
@@ -209,20 +223,20 @@ export function packMicroLifeUniforms(
   out[19] = 0;
 
   // vec4 5: gains (pollenGain, fireflyGain, debrisGain, coolTint)
-  out[20] = clamp01(blend.pollenGain);
-  out[21] = clamp01(blend.fireflyGain);
-  out[22] = clamp01(blend.debrisGain);
-  out[23] = clamp01(blend.coolTint);
+  out[20] = clamp01(blend?.pollenGain);
+  out[21] = clamp01(blend?.fireflyGain);
+  out[22] = clamp01(blend?.debrisGain);
+  out[23] = clamp01(blend?.coolTint);
 
   // vec4 6: starTint (r, g, b, 0)
-  out[24] = Number.isFinite(starRGB[0]) ? starRGB[0] : 1;
-  out[25] = Number.isFinite(starRGB[1]) ? starRGB[1] : 1;
-  out[26] = Number.isFinite(starRGB[2]) ? starRGB[2] : 1;
+  out[24] = safeNonNegChannel(starRGB?.[0], 1);
+  out[25] = safeNonNegChannel(starRGB?.[1], 1);
+  out[26] = safeNonNegChannel(starRGB?.[2], 1);
   out[27] = 0;
 
   // vec4 7: sunDirLocal (x, y, z, 0)
-  out[28] = Number.isFinite(sunDir[0]) ? sunDir[0] : 0;
-  out[29] = Number.isFinite(sunDir[1]) ? sunDir[1] : 0;
-  out[30] = Number.isFinite(sunDir[2]) ? sunDir[2] : 1;
+  out[28] = Number.isFinite(sunDir?.[0]) ? sunDir[0] : 0;
+  out[29] = Number.isFinite(sunDir?.[1]) ? sunDir[1] : 0;
+  out[30] = Number.isFinite(sunDir?.[2]) ? sunDir[2] : 1;
   out[31] = 0;
 }
