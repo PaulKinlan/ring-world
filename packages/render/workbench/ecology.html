@@ -124,32 +124,54 @@
       };
       syncCanvas(null);
 
-      const handle = await mountEcologyWorkbench({
-        canvas,
-        statsEl,
-        quality: params.get('quality') === 'high' ? 'high' : 'low',
-        controls: {
-          presetSel: document.getElementById('sel-preset'),
-          timeSel: document.getElementById('sel-time'),
-          stressInput: document.getElementById('rng-stress'),
-          bloomInput: document.getElementById('rng-bloom'),
-          altitudeInput: document.getElementById('rng-altitude'),
-          activeBtn: document.getElementById('btn-active'),
-          reducedBtn: document.getElementById('btn-reduced'),
-          qualityBtn: document.getElementById('btn-quality'),
-        },
-      });
-      syncCanvas(handle.renderer);
-      const onResize = () => syncCanvas(handle.renderer);
-      window.addEventListener('resize', onResize);
-      window.addEventListener(
-        'pagehide',
-        () => {
+      let pageClosed = false;
+      let handle = null;
+      let onResize = null;
+      const cleanup = () => {
+        pageClosed = true;
+        if (onResize) {
           window.removeEventListener('resize', onResize);
-          handle.destroy();
-        },
-        { once: true },
-      );
+          onResize = null;
+        }
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+      const showFatal = (err) => {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      };
+
+      try {
+        handle = await mountEcologyWorkbench({
+          canvas,
+          statsEl,
+          quality: params.get('quality') === 'high' ? 'high' : 'low',
+          controls: {
+            presetSel: document.getElementById('sel-preset'),
+            timeSel: document.getElementById('sel-time'),
+            stressInput: document.getElementById('rng-stress'),
+            bloomInput: document.getElementById('rng-bloom'),
+            altitudeInput: document.getElementById('rng-altitude'),
+            activeBtn: document.getElementById('btn-active'),
+            reducedBtn: document.getElementById('btn-reduced'),
+            qualityBtn: document.getElementById('btn-quality'),
+          },
+        });
+      } catch (err) {
+        showFatal(err);
+      }
+
+      if (pageClosed) {
+        cleanup();
+      } else if (handle) {
+        if (handle.fatal) showFatal(handle.fatal);
+        syncCanvas(handle.renderer);
+        onResize = () => syncCanvas(handle.renderer);
+        window.addEventListener('resize', onResize);
+      }
     </script>
   </body>
 </html>

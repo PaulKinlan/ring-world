@@ -124,24 +124,40 @@
       statsEl.hidden = !showHud;
       hudEl.hidden = !showHud;
 
-      const handle = await mountTransitRideWorkbench({
-        canvas,
-        statsEl,
-        querySearch: location.search,
-        controls: {
-          presetSelect: document.getElementById('sel-preset'),
-          directionSelect: document.getElementById('sel-dir'),
-          rimExpressCheckbox: document.getElementById('chk-rim'),
-          progressInput: document.getElementById('rng-progress'),
-          speedInput: document.getElementById('rng-speed'),
-          flickerHzInput: document.getElementById('rng-flicker'),
-          lightSelect: document.getElementById('sel-light'),
-          timeFracInput: document.getElementById('rng-time'),
-          qualitySelect: document.getElementById('sel-quality'),
-          reducedMotionBtn: document.getElementById('btn-reduced'),
-        },
+      let pageClosed = false;
+      let handle = null;
+      const cleanup = () => {
+        pageClosed = true;
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
       });
-      window.addEventListener('pagehide', () => handle.destroy(), { once: true });
+
+      try {
+        handle = await mountTransitRideWorkbench({
+          canvas,
+          statsEl,
+          querySearch: location.search,
+          controls: {
+            presetSelect: document.getElementById('sel-preset'),
+            directionSelect: document.getElementById('sel-dir'),
+            rimExpressCheckbox: document.getElementById('chk-rim'),
+            progressInput: document.getElementById('rng-progress'),
+            speedInput: document.getElementById('rng-speed'),
+            flickerHzInput: document.getElementById('rng-flicker'),
+            lightSelect: document.getElementById('sel-light'),
+            timeFracInput: document.getElementById('rng-time'),
+            qualitySelect: document.getElementById('sel-quality'),
+            reducedMotionBtn: document.getElementById('btn-reduced'),
+          },
+        });
+        if (pageClosed) cleanup();
+      } catch (err) {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      }
     </script>
   </body>
 </html>

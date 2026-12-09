@@ -95,6 +95,14 @@ describe('@arcward/render workbench gallery index', () => {
       expect(pageHtml).toContain(moduleRel);
       expect(existsSync(resolve(WORKBENCH_DIR, moduleRel))).toBe(true);
       expect(pageHtml).toContain("params.get('hud') !== '0'");
+      expect(pageHtml).toContain("'pagehide'");
+      expect(pageHtml).toContain("'pageshow'");
+      expect(pageHtml).toContain('e.persisted');
+      expect(pageHtml).toContain('statsEl.textContent');
+      const pagehideIdx = pageHtml.indexOf("'pagehide'");
+      const mountCallIdx = pageHtml.search(/mount[A-Za-z]+Workbench\(/);
+      expect(pagehideIdx).toBeGreaterThan(-1);
+      expect(pagehideIdx).toBeLessThan(mountCallIdx);
       for (const idMatch of pageHtml.matchAll(/document\.getElementById\('([^']+)'\)/g)) {
         const elId = idMatch[1];
         expect(pageHtml).toContain(`id="${elId}"`);

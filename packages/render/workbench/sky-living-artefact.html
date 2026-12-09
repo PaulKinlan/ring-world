@@ -116,33 +116,55 @@
       };
       syncCanvas(null);
 
-      const qOpts = parseSkyLivingArtefactWorkbenchQuery(location.search);
-      const handle = mountSkyLivingArtefactWorkbench({
-        ...qOpts,
-        canvas,
-        bindings: {
-          pointerTarget: canvas,
-          keyboardTarget: window,
-          presetSelect: document.getElementById('sel-preset'),
-          conditionSelect: document.getElementById('sel-condition'),
-          focusSelect: document.getElementById('sel-focus'),
-          aimButton: document.getElementById('btn-aim'),
-          qualityButton: document.getElementById('btn-quality'),
-          playButton: document.getElementById('btn-play'),
-          statsEl,
-        },
-      });
-      syncCanvas(handle.renderer);
-      const onResize = () => syncCanvas(handle.renderer);
-      window.addEventListener('resize', onResize);
-      window.addEventListener(
-        'pagehide',
-        () => {
+      let pageClosed = false;
+      let handle = null;
+      let onResize = null;
+      const cleanup = () => {
+        pageClosed = true;
+        if (onResize) {
           window.removeEventListener('resize', onResize);
-          handle.destroy();
-        },
-        { once: true },
-      );
+          onResize = null;
+        }
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+      const showFatal = (err) => {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      };
+
+      try {
+        const qOpts = parseSkyLivingArtefactWorkbenchQuery(location.search);
+        handle = mountSkyLivingArtefactWorkbench({
+          ...qOpts,
+          canvas,
+          bindings: {
+            pointerTarget: canvas,
+            keyboardTarget: window,
+            presetSelect: document.getElementById('sel-preset'),
+            conditionSelect: document.getElementById('sel-condition'),
+            focusSelect: document.getElementById('sel-focus'),
+            aimButton: document.getElementById('btn-aim'),
+            qualityButton: document.getElementById('btn-quality'),
+            playButton: document.getElementById('btn-play'),
+            statsEl,
+          },
+        });
+        handle.ready?.catch(showFatal);
+      } catch (err) {
+        showFatal(err);
+      }
+
+      if (pageClosed) {
+        cleanup();
+      } else if (handle) {
+        syncCanvas(handle.renderer);
+        onResize = () => syncCanvas(handle.renderer);
+        window.addEventListener('resize', onResize);
+      }
     </script>
   </body>
 </html>

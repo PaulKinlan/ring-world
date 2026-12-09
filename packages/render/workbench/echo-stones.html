@@ -125,74 +125,96 @@
       };
       syncCanvas(null);
 
-      const handle = await mountEchoStonesWorkbench({
-        canvas,
-        statsEl,
-        search: location.search,
-      });
-      syncCanvas(handle.renderer);
-
-      const presetSel = document.getElementById('sel-preset');
-      const timbreSel = document.getElementById('sel-timbre');
-      const cadenceSel = document.getElementById('sel-cadence');
-      const actInput = document.getElementById('rng-activation');
-      const playBtn = document.getElementById('btn-play');
-      const reducedBtn = document.getElementById('btn-reduced');
-      const qualityBtn = document.getElementById('btn-quality');
-
-      const syncUi = () => {
-        const s = handle.controller.snapshot();
-        presetSel.value = s.preset;
-        timbreSel.value = s.timbreFilter;
-        cadenceSel.value = s.cadenceOverride ?? '';
-        playBtn.textContent = s.playing ? 'Playing' : 'Paused';
-        reducedBtn.textContent = `Reduced motion: ${s.reducedMotion ? 'on' : 'off'}`;
-        qualityBtn.textContent = `Quality: ${s.quality}`;
-        handle.controller.updateStatsText();
-      };
-      syncUi();
-
-      presetSel.addEventListener('change', () => {
-        handle.controller.setPreset(presetSel.value);
-        syncUi();
-      });
-      timbreSel.addEventListener('change', () => {
-        handle.controller.setTimbreFilter(timbreSel.value);
-        syncUi();
-      });
-      cadenceSel.addEventListener('change', () => {
-        handle.controller.setCadenceOverride(cadenceSel.value || null);
-        syncUi();
-      });
-      actInput.addEventListener('input', () => {
-        handle.controller.setActivation(Number(actInput.value));
-        syncUi();
-      });
-      playBtn.addEventListener('click', () => {
-        handle.controller.setPlaying(!handle.controller.snapshot().playing);
-        syncUi();
-      });
-      reducedBtn.addEventListener('click', () => {
-        handle.controller.setReducedMotion(!handle.controller.snapshot().reducedMotion);
-        syncUi();
-      });
-      qualityBtn.addEventListener('click', () => {
-        const next = handle.controller.snapshot().quality === 'low' ? 'high' : 'low';
-        handle.controller.setQuality(next);
-        handle.renderer.setQuality(next);
-        syncUi();
-      });
-
-      const onResize = () => syncCanvas(handle.renderer);
-      window.addEventListener('resize', onResize);
-      window.addEventListener(
-        'pagehide',
-        () => {
+      let pageClosed = false;
+      let handle = null;
+      let onResize = null;
+      const cleanup = () => {
+        pageClosed = true;
+        if (onResize) {
           window.removeEventListener('resize', onResize);
-          handle.destroy();
-        },
-        { once: true },
-      );
+          onResize = null;
+        }
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+      const showFatal = (err) => {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      };
+
+      try {
+        handle = await mountEchoStonesWorkbench({
+          canvas,
+          statsEl,
+          search: location.search,
+        });
+      } catch (err) {
+        showFatal(err);
+      }
+
+      if (pageClosed) {
+        cleanup();
+      } else if (handle) {
+        syncCanvas(handle.renderer);
+
+        const presetSel = document.getElementById('sel-preset');
+        const timbreSel = document.getElementById('sel-timbre');
+        const cadenceSel = document.getElementById('sel-cadence');
+        const actInput = document.getElementById('rng-activation');
+        const playBtn = document.getElementById('btn-play');
+        const reducedBtn = document.getElementById('btn-reduced');
+        const qualityBtn = document.getElementById('btn-quality');
+
+        const syncUi = () => {
+          const s = handle.controller.snapshot();
+          presetSel.value = s.preset;
+          timbreSel.value = s.timbreFilter;
+          cadenceSel.value = s.cadenceOverride ?? '';
+          actInput.value = String(s.activation);
+          playBtn.textContent = s.playing ? 'Playing' : 'Paused';
+          reducedBtn.textContent = `Reduced motion: ${s.reducedMotion ? 'on' : 'off'}`;
+          qualityBtn.textContent = `Quality: ${s.quality}`;
+          handle.controller.updateStatsText();
+        };
+        syncUi();
+
+        presetSel.addEventListener('change', () => {
+          handle.controller.setPreset(presetSel.value);
+          syncUi();
+        });
+        timbreSel.addEventListener('change', () => {
+          handle.controller.setTimbreFilter(timbreSel.value);
+          syncUi();
+        });
+        cadenceSel.addEventListener('change', () => {
+          handle.controller.setCadenceOverride(cadenceSel.value || null);
+          syncUi();
+        });
+        actInput.addEventListener('input', () => {
+          handle.controller.setActivation(Number(actInput.value));
+          syncUi();
+        });
+        playBtn.addEventListener('click', () => {
+          handle.controller.setPlaying(!handle.controller.snapshot().playing);
+          syncUi();
+        });
+        reducedBtn.addEventListener('click', () => {
+          handle.controller.setReducedMotion(!handle.controller.snapshot().reducedMotion);
+          syncUi();
+        });
+        qualityBtn.addEventListener('click', () => {
+          const next = handle.controller.snapshot().quality === 'low' ? 'high' : 'low';
+          handle.controller.setQuality(next);
+          handle.renderer.setQuality(next);
+          syncUi();
+        });
+
+        onResize = () => syncCanvas(handle.renderer);
+        window.addEventListener('resize', onResize);
+      }
     </script>
   </body>
 </html>

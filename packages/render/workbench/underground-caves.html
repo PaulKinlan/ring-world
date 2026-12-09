@@ -117,22 +117,38 @@
       statsEl.hidden = !showHud;
       hudEl.hidden = !showHud;
 
-      const handle = await mountUndergroundCavesWorkbench({
-        canvas,
-        statsEl,
-        querySearch: location.search,
-        controls: {
-          presetSelect: document.getElementById('sel-preset'),
-          depthInput: document.getElementById('rng-depth'),
-          enclosureInput: document.getElementById('rng-enc'),
-          atmosInput: document.getElementById('rng-atmos'),
-          lightSelect: document.getElementById('sel-light'),
-          timeFracInput: document.getElementById('rng-time'),
-          qualitySelect: document.getElementById('sel-quality'),
-          reducedMotionBtn: document.getElementById('btn-reduced'),
-        },
+      let pageClosed = false;
+      let handle = null;
+      const cleanup = () => {
+        pageClosed = true;
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
       });
-      window.addEventListener('pagehide', () => handle.destroy(), { once: true });
+
+      try {
+        handle = await mountUndergroundCavesWorkbench({
+          canvas,
+          statsEl,
+          querySearch: location.search,
+          controls: {
+            presetSelect: document.getElementById('sel-preset'),
+            depthInput: document.getElementById('rng-depth'),
+            enclosureInput: document.getElementById('rng-enc'),
+            atmosInput: document.getElementById('rng-atmos'),
+            lightSelect: document.getElementById('sel-light'),
+            timeFracInput: document.getElementById('rng-time'),
+            qualitySelect: document.getElementById('sel-quality'),
+            reducedMotionBtn: document.getElementById('btn-reduced'),
+          },
+        });
+        if (pageClosed) cleanup();
+      } catch (err) {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      }
     </script>
   </body>
 </html>
