@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>ui workbench: M3–M6 interactive panel showcase (incl. Gear)</title>
+    <title>ui workbench: M3–M6 interactive panel showcase (12 panels)</title>
     <style>
       html,
       body {
@@ -14,9 +14,14 @@
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         overflow: hidden;
       }
+      body {
+        display: flex;
+        flex-direction: column;
+      }
       #game {
-        position: absolute;
+        position: fixed;
         inset: 0;
+        z-index: 0;
         background:
           radial-gradient(ellipse 140% 40% at 50% 112%, #2f4a2a 0 40%, transparent 41%),
           linear-gradient(#0b1a3d 0%, #2f5d9a 45%, #9cc0de 70%, #e8d7b4 82%, #5a6b3c 83%, #34452a 100%);
@@ -40,12 +45,14 @@
         border-top: 4px solid rgb(255 255 255 / 0.9);
       }
       #ui {
-        position: absolute;
-        inset: 3.35rem 0 0;
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+        z-index: 10;
       }
       #m3-m6-bar {
-        position: fixed;
-        inset: 0 0 auto;
+        position: relative;
+        flex: 0 0 auto;
         z-index: 40;
         display: flex;
         flex-wrap: wrap;
