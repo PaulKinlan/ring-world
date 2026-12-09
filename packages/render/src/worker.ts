@@ -48,10 +48,33 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   let running = false;
   let firstSent = false;
   let stopped = false;
+  let failed = false;
   let pendingFrameId: number | null = null;
   let pendingUsedTimeout = false;
   // Messages that arrive while the device is still being created are applied after it.
   const early: MainToRender[] = [];
+
+  const detachMessageListener = (): void => {
+    const removable = scope as WorkerScope & {
+      removeEventListener?: WorkerScope['addEventListener'];
+    };
+    removable.removeEventListener?.('message', onMessage);
+  };
+
+  const releaseInitResources = (): void => {
+    early.length = 0;
+    stopViewListen?.();
+    stopViewListen = null;
+    input = null;
+    if (snapshotPort) {
+      try {
+        snapshotPort.close();
+      } catch {
+        // Ignore close errors on stubbed or already-closed ports.
+      }
+      snapshotPort = null;
+    }
+  };
 
   const post = (m: RenderToMain, transfer?: TransferItem[]): void => {
     if (stopped) return;
@@ -178,50 +201,60 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   };
 
   const init = async (m: RenderInit): Promise<void> => {
-    initObs({ thread: 'render', port: m.obs, dev: import.meta.env.DEV });
-    installWorkerErrorHooks(scope);
+    let r: Renderer | null = null;
     try {
-      hooks.onInit?.(m);
-    } catch (e) {
-      obs.error(e, { kind: 'render.onInit' });
-    }
-    const flags = new Set(m.flags);
-    const view = new SnapshotReader(asShared(m.snapshots.view), {
-      name: 'view',
-      bytes: VIEW_SNAPSHOT_BYTES,
-    });
-    snapshotPort = m.snapshotPort;
-    stopViewListen = view.listen(m.snapshotPort);
-    input = new SnapshotReader(asShared(m.snapshots.input), {
-      name: 'input',
-      bytes: INPUT_SNAPSHOT_BYTES,
-    });
-    const r = new Renderer({
-      canvas: m.canvas,
-      flags,
-      quality: m.quality,
-      view,
-      input,
-      onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
-      ...(hooks.onPasses ? { onPasses: hooks.onPasses } : {}),
-    });
-    // The game's light: star, shadow squares, orbit or artificial light from @arcward/light,
-    // as in the sky and atmosphere workbenches. Without it every pass saw a fixed overhead
-    // star, so terrain stayed in full daylight at night.
-    r.uniforms.lightFill = skyLightFill;
-    try {
+      snapshotPort = m.snapshotPort ?? null;
+      initObs({ thread: 'render', port: m.obs, dev: import.meta.env.DEV });
+      installWorkerErrorHooks(scope);
+      try {
+        hooks.onInit?.(m);
+      } catch (e) {
+        obs.error(e, { kind: 'render.onInit' });
+      }
+      if (stopped) {
+        releaseInitResources();
+        return;
+      }
+      const flags = new Set(m.flags);
+      const view = new SnapshotReader(asShared(m.snapshots.view), {
+        name: 'view',
+        bytes: VIEW_SNAPSHOT_BYTES,
+      });
+      stopViewListen = view.listen(m.snapshotPort);
+      input = new SnapshotReader(asShared(m.snapshots.input), {
+        name: 'input',
+        bytes: INPUT_SNAPSHOT_BYTES,
+      });
+      r = new Renderer({
+        canvas: m.canvas,
+        flags,
+        quality: m.quality,
+        view,
+        input,
+        onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
+        ...(hooks.onPasses ? { onPasses: hooks.onPasses } : {}),
+      });
+      // The game's light: star, shadow squares, orbit or artificial light from @arcward/light,
+      // as in the sky and atmosphere workbenches. Without it every pass saw a fixed overhead
+      // star, so terrain stayed in full daylight at night.
+      r.uniforms.lightFill = skyLightFill;
       const gpu = await r.start();
       if (stopped) {
         r.destroy();
+        releaseInitResources();
         return;
       }
       renderer = r;
       post({ v: PROTOCOL_VERSION, type: 'ready', adapter: gpu.info, features: gpu.features });
     } catch (e) {
+      r?.destroy();
       if (stopped) {
-        r.destroy();
+        releaseInitResources();
         return;
       }
+      failed = true;
+      detachMessageListener();
+      releaseInitResources();
       const reason = e instanceof Error ? e.message : String(e);
       obs.error(e, { kind: 'render.fatal' });
       post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
@@ -235,7 +268,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   };
 
   const onMessage = (ev: MessageEvent): void => {
-    if (stopped) return;
+    if (stopped || failed) return;
     const m = ev.data as unknown;
     if (!isMessage(m)) return;
     const msg = m as MainToRender;
@@ -271,21 +304,8 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       if (stopped) return;
       stopped = true;
       cancelScheduledFrame();
-      const removable = scope as WorkerScope & {
-        removeEventListener?: WorkerScope['addEventListener'];
-      };
-      removable.removeEventListener?.('message', onMessage);
-      early.length = 0;
-      stopViewListen?.();
-      stopViewListen = null;
-      if (snapshotPort) {
-        try {
-          snapshotPort.close();
-        } catch {
-          // Ignore close errors on stubbed or already-closed ports.
-        }
-        snapshotPort = null;
-      }
+      detachMessageListener();
+      releaseInitResources();
       renderer?.destroy();
       renderer = null;
     },
