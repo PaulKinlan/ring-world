@@ -15,6 +15,7 @@ export * from './echo-stones/public.ts';
 export * from './fauna/public.ts';
 export * from './footsteps/public.ts';
 export * from './habitat-acoustics/public.ts';
+export * from './maneuver-audio/public.ts';
 export * from './music/public.ts';
 export * from './soundscape/public.ts';
 export * from './stings/public.ts';
