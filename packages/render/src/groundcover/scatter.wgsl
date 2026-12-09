@@ -297,7 +297,7 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   if (isNearField) {
     microDraw = hashToUnit(hashCell2D(cs, cu, 701u));
     pollenDraw = hashToUnit(hashCell2D(cs, cu, 743u));
-    canMicroPre = microDraw < MICRO_CLUMP_MAX_CELL_PROB || pollenDraw < 0.009;
+    canMicroPre = microDraw < MICRO_CLUMP_MAX_CELL_PROB || pollenDraw < 0.006;
   }
   let maxP = params.worldParams.z;
   let maxAmpBound = bitcast<f32>(params.matMeta.y);
@@ -407,13 +407,13 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
 
     var shorePebbleProb: f32 = 0.0;
     var mossyStoneProb: f32 = 0.0;
-    let forestFloorMask = smoothstep(0.38, 0.72, localCluster) * (1.0 - smoothstep(0.45, 0.65, slopeTan));
+    let forestFloorMask = smoothstep(0.48, 0.78, localCluster) * (1.0 - smoothstep(0.45, 0.65, slopeTan));
     if (nearFieldFade > 0.02) {
       if (isSandMat && hAboveWater <= 3.2 && slopeTan < 0.45) {
         let shoreBand = smoothstep(0.03, 0.22, hAboveWater) * (1.0 - smoothstep(1.8, 3.2, hAboveWater));
         shorePebbleProb = 0.056 * shoreBand * (0.45 + 0.55 * rockCluster) * nearFieldFade;
       } else if (isGrassMat && hAboveWater > 1.8 && slopeTan < 0.65) {
-        mossyStoneProb = 0.020 * forestFloorMask * nearFieldFade;
+        mossyStoneProb = 0.011 * forestFloorMask * nearFieldFade;
       }
     }
 
@@ -635,7 +635,7 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   // 2. Fallen forest-floor botanical litter, fallen leaves & damp moss tufts (< 25 m).
   if (isGrassMat && slopeTan < 0.65 && hAboveWater > 2.0) {
     let litterPatch = cellClumpNoise(cs - 251, cu + 409);
-    let litterProb = (0.020 + 0.068 * smoothstep(0.32, 0.78, litterPatch)) * (1.0 - smoothstep(0.45, 0.65, slopeTan));
+    let litterProb = (0.012 + 0.046 * smoothstep(0.40, 0.78, litterPatch)) * (1.0 - smoothstep(0.45, 0.65, slopeTan));
     if (microDraw < litterProb) {
       let litterH = mix(0.032, 0.085, mHeightU) * nearFieldFade * fade;
       if (litterH >= 0.012 && !sphereOutsideView(toRoot, groundH, dh, 0.8 + 2.0 * litterH)) {
@@ -668,7 +668,7 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   // 3. Subtle floating sunlit pollen & spore flecks in warm daylight (< 22 m).
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
   if (
-    pollenDraw < 0.0085 &&
+    pollenDraw < 0.0055 &&
     sunVis > 0.15 &&
     frame.sunDir.z > 0.08 &&
     dist3d > 1.2 &&
