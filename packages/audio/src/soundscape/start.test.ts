@@ -279,4 +279,21 @@ describe('startSoundscapeAudio teardown lifecycle', () => {
     await expect(handle.stats()).rejects.toThrow('soundscape audio port closed');
     handle.stop();
   });
+
+  it('guards nullish opts, nullish setParams patch, and nullish port.onmessage data', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const { ctx } = makeMockCtx();
+    const handle = startSoundscapeAudio(
+      ctx,
+      null,
+      null as unknown as Parameters<typeof startSoundscapeAudio>[2],
+    );
+    await handle.ready;
+    expect(() => handle.setParams(null as unknown as Record<string, never>)).not.toThrow();
+    expect(() =>
+      mock.created[0]?.port.onmessage?.({ data: null } as unknown as MessageEvent),
+    ).not.toThrow();
+    handle.stop();
+  });
 });

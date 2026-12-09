@@ -89,75 +89,65 @@ export function emptySoundscapeParams(): SoundscapeParams {
 
 /** Clamps every field of `input` into `out`, converting non-finite values to safe defaults. */
 export function sanitizeSoundscapeParams(
-  input: Readonly<Partial<SoundscapeParams>>,
+  input: Readonly<Partial<SoundscapeParams>> | null | undefined,
   out: SoundscapeParams,
 ): SoundscapeParams {
-  out.shelter = clampFinite(input.shelter, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.shelter);
+  const src: Readonly<Partial<SoundscapeParams>> =
+    input !== null && typeof input === 'object' ? input : DEFAULT_SOUNDSCAPE_PARAMS;
+  out.shelter = clampFinite(src.shelter, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.shelter);
   out.waterProximity = clampFinite(
-    input.waterProximity,
+    src.waterProximity,
     0,
     1,
     DEFAULT_SOUNDSCAPE_PARAMS.waterProximity,
   );
-  out.waterFlow = clampFinite(input.waterFlow, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterFlow);
-  out.waterPan = clampFinite(input.waterPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterPan);
-  out.airDensity = clampFinite(input.airDensity, 0, 4, DEFAULT_SOUNDSCAPE_PARAMS.airDensity);
+  out.waterFlow = clampFinite(src.waterFlow, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterFlow);
+  out.waterPan = clampFinite(src.waterPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterPan);
+  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_SOUNDSCAPE_PARAMS.airDensity);
   out.airThicknessM = clampFinite(
-    input.airThicknessM,
+    src.airThicknessM,
     0,
     1e7,
     DEFAULT_SOUNDSCAPE_PARAMS.airThicknessM,
   );
-  out.submerged = clampFinite(input.submerged, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.submerged);
-  out.windGain = clampFinite(input.windGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.windGain);
-  out.waterGain = clampFinite(input.waterGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.waterGain);
-  out.mono = Boolean(input.mono ?? DEFAULT_SOUNDSCAPE_PARAMS.mono);
+  out.submerged = clampFinite(src.submerged, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.submerged);
+  out.windGain = clampFinite(src.windGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.windGain);
+  out.waterGain = clampFinite(src.waterGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.waterGain);
+  out.mono = Boolean(src.mono ?? DEFAULT_SOUNDSCAPE_PARAMS.mono);
 
-  out.rimProximity = clampFinite(input.rimProximity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimProximity);
-  out.rimPan = clampFinite(input.rimPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimPan);
-  out.highAltitude = clampFinite(input.highAltitude, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.highAltitude);
-  out.enclosure = clampFinite(input.enclosure, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.enclosure);
-  out.caveDepth = clampFinite(input.caveDepth, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.caveDepth);
-  out.dripActivity = clampFinite(input.dripActivity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.dripActivity);
-  out.daylight = clampFinite(input.daylight, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.daylight);
-  out.rimGain = clampFinite(input.rimGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.rimGain);
-  out.caveGain = clampFinite(input.caveGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.caveGain);
-  out.foliageRustle = clampFinite(
-    input.foliageRustle,
-    0,
-    1,
-    DEFAULT_SOUNDSCAPE_PARAMS.foliageRustle,
-  );
-  out.biomeChorus = clampFinite(input.biomeChorus, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.biomeChorus);
+  out.rimProximity = clampFinite(src.rimProximity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimProximity);
+  out.rimPan = clampFinite(src.rimPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimPan);
+  out.highAltitude = clampFinite(src.highAltitude, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.highAltitude);
+  out.enclosure = clampFinite(src.enclosure, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.enclosure);
+  out.caveDepth = clampFinite(src.caveDepth, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.caveDepth);
+  out.dripActivity = clampFinite(src.dripActivity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.dripActivity);
+  out.daylight = clampFinite(src.daylight, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.daylight);
+  out.rimGain = clampFinite(src.rimGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.rimGain);
+  out.caveGain = clampFinite(src.caveGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.caveGain);
+  out.foliageRustle = clampFinite(src.foliageRustle, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.foliageRustle);
+  out.biomeChorus = clampFinite(src.biomeChorus, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.biomeChorus);
   out.waterfallProximity = clampFinite(
-    input.waterfallProximity,
+    src.waterfallProximity,
     0,
     1,
     DEFAULT_SOUNDSCAPE_PARAMS.waterfallProximity,
   );
-  out.waterfallPan = clampFinite(input.waterfallPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterfallPan);
-  out.cliffEcho = clampFinite(input.cliffEcho, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.cliffEcho);
-  out.craftAirspeed = clampFinite(
-    input.craftAirspeed,
-    0,
-    1,
-    DEFAULT_SOUNDSCAPE_PARAMS.craftAirspeed,
-  );
-  out.biomeGain = clampFinite(input.biomeGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.biomeGain);
-  out.hallResonance = clampFinite(
-    input.hallResonance,
-    0,
-    1,
-    DEFAULT_SOUNDSCAPE_PARAMS.hallResonance,
-  );
+  out.waterfallPan = clampFinite(src.waterfallPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterfallPan);
+  out.cliffEcho = clampFinite(src.cliffEcho, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.cliffEcho);
+  out.craftAirspeed = clampFinite(src.craftAirspeed, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.craftAirspeed);
+  out.biomeGain = clampFinite(src.biomeGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.biomeGain);
+  out.hallResonance = clampFinite(src.hallResonance, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.hallResonance);
   return out;
 }
 
 /** Applies a partial `patch` into `target` and sanitizes all fields in place. */
 export function mergeSoundscapeParams(
   target: SoundscapeParams,
-  patch: Readonly<Partial<SoundscapeParams>>,
+  patch: Readonly<Partial<SoundscapeParams>> | null | undefined,
 ): SoundscapeParams {
+  if (patch === null || typeof patch !== 'object') {
+    return sanitizeSoundscapeParams(target, target);
+  }
   if (patch.shelter !== undefined) target.shelter = patch.shelter;
   if (patch.waterProximity !== undefined) target.waterProximity = patch.waterProximity;
   if (patch.waterFlow !== undefined) target.waterFlow = patch.waterFlow;

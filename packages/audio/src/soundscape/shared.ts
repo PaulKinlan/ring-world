@@ -37,6 +37,11 @@ export function createSoundscapeBuffer(): {
 
 /** Creates reusable typed-array views over `buffer` once during setup. */
 export function soundscapeViews(buffer: ArrayBufferLike): SoundscapeViews {
+  if (!buffer || typeof buffer.byteLength !== 'number') {
+    throw new RangeError(
+      `Soundscape buffer too small: invalid buffer < ${SOUNDSCAPE_SNAPSHOT_BYTES}`,
+    );
+  }
   if (buffer.byteLength < FLOAT_BASE * 4 + FLOAT_COUNT * 4) {
     throw new RangeError(
       `Soundscape buffer too small: ${buffer.byteLength} < ${SOUNDSCAPE_SNAPSHOT_BYTES}`,
@@ -122,11 +127,13 @@ export function readSoundscapeParams(
   out: SoundscapeParams,
   maxTries = 32,
 ): boolean {
+  if (!views || !out || !Number.isFinite(maxTries) || maxTries <= 0) return false;
+  const tries = Math.floor(maxTries);
   const shared = isSharedViews(views);
   const i32 = views.i32;
   const f32 = views.f32;
 
-  for (let i = 0; i < maxTries; i++) {
+  for (let i = 0; i < tries; i++) {
     const before = shared ? Atomics.load(i32, SEQ_INDEX) : (i32[SEQ_INDEX] ?? 0);
     if (before === 0 || (before & 1) !== 0) continue;
 

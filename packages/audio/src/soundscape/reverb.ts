@@ -283,7 +283,7 @@ export class CaveReverb {
     slapback = 0,
     metallic = 0,
   ): void {
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (!left || !Number.isFinite(n) || n <= 0) return;
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 

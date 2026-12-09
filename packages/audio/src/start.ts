@@ -72,8 +72,9 @@ export function startAudio(
   view: SharedArrayBuffer | null,
   opts: StartAudioOptions = {},
 ): AudioHandle {
+  const safeOpts: StartAudioOptions = opts ?? {};
   const output = ctx.createGain();
-  output.gain.value = sanitizeVolume(opts.volume, 0.6);
+  output.gain.value = sanitizeVolume(safeOpts.volume, 0.6);
   output.connect(ctx.destination);
 
   let node: AudioWorkletNode | null = null;
@@ -150,7 +151,7 @@ export function startAudio(
     if (stopped || failed) return;
     const options: WindOptions = {
       view,
-      fixedStrength: sanitizeStrength(opts.fixedStrength, FIXED_STRENGTH),
+      fixedStrength: sanitizeStrength(safeOpts.fixedStrength, FIXED_STRENGTH),
     };
     const workletNode = new AudioWorkletNode(ctx, WIND_PROCESSOR, {
       numberOfInputs: 0,
@@ -164,7 +165,8 @@ export function startAudio(
     }
     node = workletNode;
     workletNode.port.onmessage = (ev: MessageEvent<WindOut>) => {
-      const m = ev.data;
+      const m = ev?.data;
+      if (!m) return;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);

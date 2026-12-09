@@ -262,4 +262,24 @@ describe('SoundscapeVoice', () => {
     expect(Math.sqrt(sumSq / (96 * BLOCK))).toBeGreaterThan(0.02);
     expect(maxDiff).toBeLessThan(1e-6);
   });
+
+  it('initializes cave enclosure shelter without a block-0 wind jump and guards nullish left/params', () => {
+    const open = { ...emptySoundscapeParams(), waterGain: 0, enclosure: 0, caveGain: 0 };
+    const cave = { ...open, enclosure: 1 };
+    const vOpen = new SoundscapeVoice(RATE, 31, open, 400, 20);
+    const vCave = new SoundscapeVoice(RATE, 31, cave, 400, 20);
+
+    // Constructor should initialize AmbienceVoice with enclosure shelter so block 0 has no wind spike.
+    expect(vCave.windLevel).toBeLessThan(vOpen.windLevel * 0.6);
+
+    // Nullish left buffer and nullish params must not throw.
+    expect(() =>
+      vCave.render(null as unknown as Float32Array, null, BLOCK, 0, 0, cave),
+    ).not.toThrow();
+    const l = new Float32Array(BLOCK);
+    expect(() =>
+      vCave.render(l, null, BLOCK, 0, 0, null as unknown as SoundscapeParams),
+    ).not.toThrow();
+    expect(Number.isFinite(l[0] ?? Number.NaN)).toBe(true);
+  });
 });

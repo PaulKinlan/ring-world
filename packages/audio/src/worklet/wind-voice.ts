@@ -11,7 +11,7 @@ const Q = 0.9;
 const DENORMAL_FLOOR = 1e-20;
 
 function flushDenormal(x: number): number {
-  return x > DENORMAL_FLOOR || x < -DENORMAL_FLOOR ? x : 0;
+  return Number.isFinite(x) && (x > DENORMAL_FLOOR || x < -DENORMAL_FLOOR) ? x : 0;
 }
 
 function clampStrength(x: number, fallback: number): number {
@@ -59,10 +59,11 @@ export class WindVoice {
 
   /** Gust multiplier at a time: two slow, unrelated cycles, deeper when the wind is strong. */
   gust(timeS: number, strength: number): number {
+    const t = Number.isFinite(timeS) ? timeS : 0;
+    const s = clampStrength(strength, 0);
     const w =
-      0.6 * Math.sin(2 * Math.PI * 0.13 * timeS) +
-      0.4 * Math.sin(2 * Math.PI * 0.071 * timeS + 1.3);
-    return 1 + (0.15 + 0.3 * strength) * w;
+      0.6 * Math.sin(2 * Math.PI * 0.13 * t) + 0.4 * Math.sin(2 * Math.PI * 0.071 * t + 1.3);
+    return 1 + (0.15 + 0.3 * s) * w;
   }
 
   /**
@@ -70,7 +71,7 @@ export class WindVoice {
    * toward, in [0, 1].
    */
   render(left: Float32Array, right: Float32Array | null, n: number, target: number): void {
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (!left || !Number.isFinite(n) || n <= 0) return;
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
     // Filter coefficients once per block, from the strength at the block's middle.
@@ -97,7 +98,7 @@ export class WindVoice {
       let v2 = L.ic2 + a2 * L.ic1 + a3 * v3;
       L.ic1 = 2 * v1 - L.ic1;
       L.ic2 = 2 * v2 - L.ic2;
-      left[i] = v2 * amp;
+      left[i] = flushDenormal(v2 * amp);
       if (right) {
         v0 = R.noise();
         v3 = v0 - R.ic2;
@@ -105,7 +106,7 @@ export class WindVoice {
         v2 = R.ic2 + a2 * R.ic1 + a3 * v3;
         R.ic1 = 2 * v1 - R.ic1;
         R.ic2 = 2 * v2 - R.ic2;
-        right[i] = v2 * amp;
+        right[i] = flushDenormal(v2 * amp);
       }
     }
     L.ic1 = flushDenormal(L.ic1);

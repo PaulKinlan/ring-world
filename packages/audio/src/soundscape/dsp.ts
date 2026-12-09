@@ -29,7 +29,7 @@ export function safeSampleRate(sampleRate: number): number {
 
 /** Zeros subnormal/denormal magnitudes to prevent FPU slowdowns in feedback delay loops and filters. */
 export function flushDenormal(x: number): number {
-  return x > DENORMAL_FLOOR || x < -DENORMAL_FLOOR ? x : 0;
+  return Number.isFinite(x) && (x > DENORMAL_FLOOR || x < -DENORMAL_FLOOR) ? x : 0;
 }
 
 /** Computes constant-power stereo panning gains `(left, right)` into `out[offset, offset + 1]`. */

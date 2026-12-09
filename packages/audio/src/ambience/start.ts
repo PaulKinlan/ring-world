@@ -76,23 +76,24 @@ export function startAmbienceAudio(
   view: SharedArrayBuffer | null,
   opts: StartAmbienceOptions = {},
 ): AmbienceAudioHandle {
+  const safeOpts: StartAmbienceOptions = opts ?? {};
   const output = ctx.createGain();
   output.gain.value =
-    opts.volume === undefined
+    safeOpts.volume === undefined
       ? 0.6
-      : Number.isFinite(opts.volume)
-        ? Math.min(2, Math.max(0, opts.volume))
+      : Number.isFinite(safeOpts.volume)
+        ? Math.min(2, Math.max(0, safeOpts.volume))
         : 0;
   output.connect(ctx.destination);
 
-  const currentParams = sanitizeAmbienceParams(opts.initialParams ?? {}, emptyAmbienceParams());
-  const sharedAlloc = opts.forceCopyParams ? null : createAmbienceBuffer();
+  const currentParams = sanitizeAmbienceParams(safeOpts.initialParams ?? {}, emptyAmbienceParams());
+  const sharedAlloc = safeOpts.forceCopyParams ? null : createAmbienceBuffer();
   const sharedParamsBuf = sharedAlloc?.shared ? (sharedAlloc.buffer as SharedArrayBuffer) : null;
   const sharedParamsViews: AmbienceViews | null =
     sharedParamsBuf && sharedAlloc ? sharedAlloc.views : null;
   if (sharedParamsViews) writeAmbienceParams(sharedParamsViews, currentParams);
 
-  const seed = ringSeedToAudioSeed(opts.seed ?? 0x9e37_79b9);
+  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x9e37_79b9);
 
   let node: AudioWorkletNode | null = null;
   let outputConnected = true;
@@ -166,7 +167,7 @@ export function startAmbienceAudio(
       paramsBuffer: sharedParamsBuf,
       initialParams: { ...currentParams },
       seed,
-      fixedStrength: sanitizeStrength(opts.fixedStrength, FIXED_STRENGTH),
+      fixedStrength: sanitizeStrength(safeOpts.fixedStrength, FIXED_STRENGTH),
     };
     const workletNode = new AudioWorkletNode(ctx, AMBIENCE_PROCESSOR, {
       numberOfInputs: 0,
@@ -180,7 +181,8 @@ export function startAmbienceAudio(
     }
     node = workletNode;
     workletNode.port.onmessage = (ev: MessageEvent<AmbienceOut>) => {
-      const m = ev.data;
+      const m = ev?.data;
+      if (!m) return;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);
@@ -193,8 +195,20 @@ export function startAmbienceAudio(
       obs.error(new Error('ambience processor failed'));
       rejectWaiting('ambience processor failed');
     };
-    for (const m of pending) workletNode.port.postMessage(m);
-    pending.length = 0;
+    const queued = pending.splice(0, pending.length);
+    for (const m of queued) {
+      try {
+        workletNode.port.postMessage(m);
+      } catch {
+        if (m.type === 'stats') {
+          const w = waiting.get(m.id);
+          if (w) {
+            waiting.delete(m.id);
+            w.reject(new Error('stats postMessage failed'));
+          }
+        }
+      }
+    }
     workletNode.connect(output);
     if (pStats) {
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;

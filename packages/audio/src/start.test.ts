@@ -310,4 +310,16 @@ describe('audio loader lifecycle teardown & sanitization (#820)', () => {
     await expect(handle.stats()).rejects.toThrow('audio port closed');
     handle.stop();
   });
+
+  it('guards nullish startAudio opts and nullish port.onmessage data', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const { ctx } = makeMockCtx();
+    const handle = startAudio(ctx, null, null as unknown as Parameters<typeof startAudio>[2]);
+    await handle.ready;
+    expect(() =>
+      mock.created[0]?.port.onmessage?.({ data: null } as unknown as MessageEvent),
+    ).not.toThrow();
+    handle.stop();
+  });
 });

@@ -42,7 +42,9 @@ const O = VIEW_OFFSETS;
  * as it was, if the writer kept interrupting.
  */
 export function readMotion(v: MotionViews, out: Motion, maxTries = 32): boolean {
-  for (let i = 0; i < maxTries; i++) {
+  if (!v || !out || !Number.isFinite(maxTries) || maxTries <= 0) return false;
+  const tries = Math.floor(maxTries);
+  for (let i = 0; i < tries; i++) {
     const before = Atomics.load(v.i32, SEQ_INDEX);
     if (before & 1) continue;
     const ts0 = v.f64[O.ts0 / 8] ?? 0;

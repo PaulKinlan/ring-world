@@ -81,29 +81,26 @@ function clamp01(value: number): number {
 
 /** Clamps every field of `input` into `out`, mapping non-finite numbers to safe defaults. */
 export function sanitizeAmbienceParams(
-  input: Readonly<Partial<AmbienceParams>>,
+  input: Readonly<Partial<AmbienceParams>> | null | undefined,
   out: AmbienceParams,
 ): AmbienceParams {
-  out.shelter = clampFinite(input.shelter, 0, 1, DEFAULT_AMBIENCE_PARAMS.shelter);
+  const src: Readonly<Partial<AmbienceParams>> =
+    input !== null && typeof input === 'object' ? input : DEFAULT_AMBIENCE_PARAMS;
+  out.shelter = clampFinite(src.shelter, 0, 1, DEFAULT_AMBIENCE_PARAMS.shelter);
   out.waterProximity = clampFinite(
-    input.waterProximity,
+    src.waterProximity,
     0,
     1,
     DEFAULT_AMBIENCE_PARAMS.waterProximity,
   );
-  out.waterFlow = clampFinite(input.waterFlow, 0, 1, DEFAULT_AMBIENCE_PARAMS.waterFlow);
-  out.waterPan = clampFinite(input.waterPan, -1, 1, DEFAULT_AMBIENCE_PARAMS.waterPan);
-  out.airDensity = clampFinite(input.airDensity, 0, 4, DEFAULT_AMBIENCE_PARAMS.airDensity);
-  out.airThicknessM = clampFinite(
-    input.airThicknessM,
-    0,
-    1e7,
-    DEFAULT_AMBIENCE_PARAMS.airThicknessM,
-  );
-  out.submerged = clampFinite(input.submerged, 0, 1, DEFAULT_AMBIENCE_PARAMS.submerged);
-  out.windGain = clampFinite(input.windGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.windGain);
-  out.waterGain = clampFinite(input.waterGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.waterGain);
-  out.mono = Boolean(input.mono ?? DEFAULT_AMBIENCE_PARAMS.mono);
+  out.waterFlow = clampFinite(src.waterFlow, 0, 1, DEFAULT_AMBIENCE_PARAMS.waterFlow);
+  out.waterPan = clampFinite(src.waterPan, -1, 1, DEFAULT_AMBIENCE_PARAMS.waterPan);
+  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_AMBIENCE_PARAMS.airDensity);
+  out.airThicknessM = clampFinite(src.airThicknessM, 0, 1e7, DEFAULT_AMBIENCE_PARAMS.airThicknessM);
+  out.submerged = clampFinite(src.submerged, 0, 1, DEFAULT_AMBIENCE_PARAMS.submerged);
+  out.windGain = clampFinite(src.windGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.windGain);
+  out.waterGain = clampFinite(src.waterGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.waterGain);
+  out.mono = Boolean(src.mono ?? DEFAULT_AMBIENCE_PARAMS.mono);
   return out;
 }
 
@@ -113,8 +110,11 @@ export function sanitizeAmbienceParams(
  */
 export function mergeAmbienceParams(
   target: AmbienceParams,
-  patch: Readonly<Partial<AmbienceParams>>,
+  patch: Readonly<Partial<AmbienceParams>> | null | undefined,
 ): AmbienceParams {
+  if (patch === null || typeof patch !== 'object') {
+    return sanitizeAmbienceParams(target, target);
+  }
   if (patch.shelter !== undefined) target.shelter = patch.shelter;
   if (patch.waterProximity !== undefined) target.waterProximity = patch.waterProximity;
   if (patch.waterFlow !== undefined) target.waterFlow = patch.waterFlow;
@@ -212,30 +212,27 @@ const QUARTER_PI = Math.PI * 0.25;
 export function computeAmbienceTargets(
   heightM: number,
   speedMps: number,
-  params: Readonly<AmbienceParams>,
+  params: Readonly<AmbienceParams> | null | undefined,
   out: AmbienceTargets,
   windStrengthOverride = -1,
 ): void {
-  const shelter = clampFinite(params.shelter, 0, 1, DEFAULT_AMBIENCE_PARAMS.shelter);
-  const waterProx = clampFinite(
-    params.waterProximity,
-    0,
-    1,
-    DEFAULT_AMBIENCE_PARAMS.waterProximity,
-  );
-  const waterFlow = clampFinite(params.waterFlow, 0, 1, DEFAULT_AMBIENCE_PARAMS.waterFlow);
-  const waterPan = clampFinite(params.waterPan, -1, 1, DEFAULT_AMBIENCE_PARAMS.waterPan);
-  const airDensity = clampFinite(params.airDensity, 0, 4, DEFAULT_AMBIENCE_PARAMS.airDensity);
+  const src: Readonly<Partial<AmbienceParams>> =
+    params !== null && typeof params === 'object' ? params : DEFAULT_AMBIENCE_PARAMS;
+  const shelter = clampFinite(src.shelter, 0, 1, DEFAULT_AMBIENCE_PARAMS.shelter);
+  const waterProx = clampFinite(src.waterProximity, 0, 1, DEFAULT_AMBIENCE_PARAMS.waterProximity);
+  const waterFlow = clampFinite(src.waterFlow, 0, 1, DEFAULT_AMBIENCE_PARAMS.waterFlow);
+  const waterPan = clampFinite(src.waterPan, -1, 1, DEFAULT_AMBIENCE_PARAMS.waterPan);
+  const airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_AMBIENCE_PARAMS.airDensity);
   const airThicknessM = clampFinite(
-    params.airThicknessM,
+    src.airThicknessM,
     0,
     1e7,
     DEFAULT_AMBIENCE_PARAMS.airThicknessM,
   );
-  const submerged = clampFinite(params.submerged, 0, 1, DEFAULT_AMBIENCE_PARAMS.submerged);
-  const windTrim = clampFinite(params.windGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.windGain);
-  const waterTrim = clampFinite(params.waterGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.waterGain);
-  const mono = Boolean(params.mono);
+  const submerged = clampFinite(src.submerged, 0, 1, DEFAULT_AMBIENCE_PARAMS.submerged);
+  const windTrim = clampFinite(src.windGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.windGain);
+  const waterTrim = clampFinite(src.waterGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.waterGain);
+  const mono = Boolean(src.mono);
 
   const hasOverride = Number.isFinite(windStrengthOverride) && windStrengthOverride >= 0;
   const exposure = hasOverride ? clamp01(windStrengthOverride) : windStrength(heightM, speedMps);

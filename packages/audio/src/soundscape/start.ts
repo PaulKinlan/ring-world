@@ -78,18 +78,22 @@ export function startSoundscapeAudio(
   view: SharedArrayBuffer | null,
   opts: StartSoundscapeOptions = {},
 ): SoundscapeAudioHandle {
+  const safeOpts: StartSoundscapeOptions = opts ?? {};
   const output = ctx.createGain();
-  output.gain.value = opts.volume === undefined ? 0.6 : clampFinite(opts.volume, 0, 2, 0);
+  output.gain.value = safeOpts.volume === undefined ? 0.6 : clampFinite(safeOpts.volume, 0, 2, 0);
   output.connect(ctx.destination);
 
-  const currentParams = sanitizeSoundscapeParams(opts.initialParams ?? {}, emptySoundscapeParams());
-  const sharedAlloc = opts.forceCopyParams ? null : createSoundscapeBuffer();
+  const currentParams = sanitizeSoundscapeParams(
+    safeOpts.initialParams ?? {},
+    emptySoundscapeParams(),
+  );
+  const sharedAlloc = safeOpts.forceCopyParams ? null : createSoundscapeBuffer();
   const sharedParamsBuf = sharedAlloc?.shared ? (sharedAlloc.buffer as SharedArrayBuffer) : null;
   const sharedParamsViews: SoundscapeViews | null =
     sharedParamsBuf && sharedAlloc ? sharedAlloc.views : null;
   if (sharedParamsViews) writeSoundscapeParams(sharedParamsViews, currentParams);
 
-  const seed = ringSeedToAudioSeed(opts.seed ?? 0x9e37_79b9);
+  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x9e37_79b9);
 
   let node: AudioWorkletNode | null = null;
   let outputConnected = true;
@@ -186,12 +190,12 @@ export function startSoundscapeAudio(
       paramsBuffer: sharedParamsBuf,
       initialParams: { ...currentParams },
       seed,
-      fixedStrength: clampFinite(opts.fixedStrength, 0, 1, FIXED_STRENGTH),
-      ...(opts.initialHeightM !== undefined && Number.isFinite(opts.initialHeightM)
-        ? { initialHeightM: opts.initialHeightM }
+      fixedStrength: clampFinite(safeOpts.fixedStrength, 0, 1, FIXED_STRENGTH),
+      ...(safeOpts.initialHeightM !== undefined && Number.isFinite(safeOpts.initialHeightM)
+        ? { initialHeightM: safeOpts.initialHeightM }
         : {}),
-      ...(opts.initialSpeedMps !== undefined && Number.isFinite(opts.initialSpeedMps)
-        ? { initialSpeedMps: Math.max(0, opts.initialSpeedMps) }
+      ...(safeOpts.initialSpeedMps !== undefined && Number.isFinite(safeOpts.initialSpeedMps)
+        ? { initialSpeedMps: Math.max(0, safeOpts.initialSpeedMps) }
         : {}),
     };
     const workletNode = new AudioWorkletNode(ctx, SOUNDSCAPE_PROCESSOR, {
@@ -206,7 +210,8 @@ export function startSoundscapeAudio(
     }
     node = workletNode;
     workletNode.port.onmessage = (ev: MessageEvent<SoundscapeOut>) => {
-      const m = ev.data;
+      const m = ev?.data;
+      if (!m) return;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);

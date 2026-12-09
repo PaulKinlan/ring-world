@@ -19,7 +19,7 @@ const TWO_PI = Math.PI * 2;
 const DENORMAL_FLOOR = 1e-20;
 
 function flushDenormal(x: number): number {
-  return x > DENORMAL_FLOOR || x < -DENORMAL_FLOOR ? x : 0;
+  return Number.isFinite(x) && (x > DENORMAL_FLOOR || x < -DENORMAL_FLOOR) ? x : 0;
 }
 
 class NoiseGen {
@@ -171,7 +171,7 @@ export class AmbienceVoice {
     params: Readonly<AmbienceParams>,
     windStrengthOverride = -1,
   ): void {
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (!left || !Number.isFinite(n) || n <= 0) return;
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
 
@@ -381,15 +381,15 @@ export class AmbienceVoice {
 
         if (mono) {
           // Constant-power mono collapse for uncorrelated stereo noise channels.
-          const sum = Math.tanh((filtL + filtR) * Math.SQRT1_2);
+          const sum = flushDenormal(Math.tanh((filtL + filtR) * Math.SQRT1_2));
           left[i] = sum;
           right[i] = sum;
         } else {
-          left[i] = Math.tanh(filtL);
-          right[i] = Math.tanh(filtR);
+          left[i] = flushDenormal(Math.tanh(filtL));
+          right[i] = flushDenormal(Math.tanh(filtR));
         }
       } else {
-        left[i] = Math.tanh(filtL);
+        left[i] = flushDenormal(Math.tanh(filtL));
       }
     }
 
