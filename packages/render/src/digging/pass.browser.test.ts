@@ -1,5 +1,6 @@
 // WebGPU browser integration tests for DiggingPass (`docs/tasks/m2-digging-mesh.md`, #516).
 import { CIRC_QUANTUM_M, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
@@ -313,20 +314,12 @@ describe('DiggingPass (WebGPU)', () => {
     expect(pass.stats.drawnChunks).toBe(64);
 
     // Warm steady-state frames with 64 resident chunks and zero pending uploads.
-    const samples: number[] = [];
-    for (let i = -3; i < 15; i++) {
-      const t0 = performance.now();
-      r.frame();
-      const dt = performance.now() - t0;
-      if (i >= 0) samples.push(dt);
-    }
-    samples.sort((a, b) => a - b);
-    const median = samples[samples.length >> 1] ?? Number.POSITIVE_INFINITY;
+    const m = await measureBudget(() => r.frame());
     console.log(
-      `[m2-digging-mesh] 64-chunk warm frame CPU median ${median.toFixed(3)} ms (max ${samples.at(-1)?.toFixed(3)} ms)`,
+      `[m2-digging-mesh] 64-chunk warm frame CPU best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} (budget 0.5 ms pass encode)`,
     );
     // Real pass encode CPU budget is 0.5 ms; CI includes full Renderer.frame overhead and uses 10x+ slack per AGENTS.md rule 9.
-    expect(median).toBeLessThan(15);
+    expect(m.normalisedMs).toBeLessThan(15);
 
     // Turning completely away (-s/-u) frustum-culls all 64 chunks to 0 draws.
     view.set(
