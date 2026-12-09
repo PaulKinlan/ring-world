@@ -4,6 +4,10 @@
 
 const TP_TWO_PI: f32 = 6.283185307179586;
 
+// Set to true on read-only-depth sharedColorPass pipelines where HW depthCompare('greater-equal')
+// already performs the reversed-Z occlusion test in Early-Z without per-pixel depthTex loads.
+override TP_HW_DEPTH: bool = false;
+
 struct ThermalPlumeUniforms {
   // x: active plume count, y: timeS, z: reducedMotion (0 or 1), w: maxPulseHz (<= 0.35 Hz)
   info: vec4<f32>,
@@ -215,14 +219,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (in.pos.z < sceneDepth) {
-    return vec4<f32>(0.0);
+  if (!TP_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (in.pos.z < sceneDepth) {
+      return vec4<f32>(0.0);
+    }
   }
 
   // Soft wispy multi-filament streamline profile with delicate sunlit pollen/vapor core.

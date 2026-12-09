@@ -417,4 +417,138 @@ describe('ThermalPlumesPass (Node unit)', () => {
     expect(pass.lastInstanceCount).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
   });
+
+  it('compiles TP_HW_DEPTH greater-equal readOnlyDepth pipeline, sets 5-arg dynres viewport on coalesced + standalone, and cleans views on throw', async () => {
+    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('override TP_HW_DEPTH: bool = false');
+    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('if (!TP_HW_DEPTH)');
+
+    const ring = debugRing();
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    const pipes: GPURenderPipeline[] = [];
+    const calls: string[] = [];
+    let throwInEnd = false;
+    let lastStandaloneDesc: GPURenderPassDescriptor | undefined;
+
+    const device = {
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: { writeBuffer: () => {} },
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        pipeDescs.push(desc);
+        const p = { tag: desc.label } as unknown as GPURenderPipeline;
+        pipes.push(p);
+        return p;
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createThermalPlumesPass() as ThermalPlumesPass;
+    await pass.init(device, ring);
+    expect(pipeDescs).toHaveLength(2);
+    expect(pipeDescs[0]?.fragment?.constants).toEqual({ TP_HW_DEPTH: 0 });
+    expect(pipeDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipeDescs[1]?.fragment?.constants).toEqual({ TP_HW_DEPTH: 1 });
+    expect(pipeDescs[1]?.depthStencil).toMatchObject({
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+
+    const noonS = timeForDayFraction(ring, 0, 0.5);
+    // 1. Coalesced readOnlyDepth uses targets.internalWidth/Height and readOnlyDepth pipeline even without standalone colorView/encoder.
+    const roEnc = {
+      setViewport(x: number, y: number, w: number, h: number, minD: number, maxD: number) {
+        calls.push(`ro:vp:${x},${y},${w},${h},${minD},${maxD}`);
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        calls.push(`ro:sc:${x},${y},${w},${h}`);
+      },
+      setPipeline(p: GPURenderPipeline) {
+        calls.push(`ro:pipe:${(p as unknown as { tag: string }).tag}`);
+      },
+      setBindGroup() {},
+      draw(vc: number, ic: number) {
+        calls.push(`ro:draw:${vc},${ic}`);
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    pass.encode({
+      device,
+      ring,
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      view: { ts0: 0, s: 0, u: 0, h: 120, yaw: 0, pitch: -0.05, fovRad: 1.15 },
+      timeS: noonS,
+      width: 1920,
+      height: 1080,
+      targets: { internalWidth: 960, internalHeight: 540, outputWidth: 1920, outputHeight: 1080 },
+      sharedColorPass: { encoder: roEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as Parameters<ThermalPlumesPass['encode']>[0]);
+
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastCoalesced).toBe(true);
+    expect(calls).toEqual([
+      'ro:vp:0,0,960,540,0,1',
+      'ro:sc:0,0,960,540',
+      'ro:pipe:thermal-plumes (ro-depth)',
+      `ro:draw:4,${pass.lastInstanceCount}`,
+    ]);
+
+    // 2. Standalone fallback applies 5-arg internal viewport/scissor and clears #colorAttachment.view even if rp.end() throws.
+    calls.length = 0;
+    const stdEncoder = {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        lastStandaloneDesc = desc;
+        return {
+          setViewport(x: number, y: number, w: number, h: number, minD: number, maxD: number) {
+            calls.push(`std:vp:${x},${y},${w},${h},${minD},${maxD}`);
+          },
+          setScissorRect(x: number, y: number, w: number, h: number) {
+            calls.push(`std:sc:${x},${y},${w},${h}`);
+          },
+          setPipeline(p: GPURenderPipeline) {
+            calls.push(`std:pipe:${(p as unknown as { tag: string }).tag}`);
+          },
+          setBindGroup() {},
+          draw(vc: number, ic: number) {
+            calls.push(`std:draw:${vc},${ic}`);
+          },
+          end() {
+            calls.push('std:end');
+            if (throwInEnd) throw new Error('end fail');
+          },
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    throwInEnd = true;
+    expect(() =>
+      pass.encode({
+        device,
+        ring,
+        frameUniforms: {} as GPUBuffer,
+        depthView: {} as GPUTextureView,
+        colorView: { tag: 'color' } as unknown as GPUTextureView,
+        encoder: stdEncoder,
+        view: { ts0: 0, s: 0, u: 0, h: 120, yaw: 0, pitch: -0.05, fovRad: 1.15 },
+        timeS: noonS,
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 640, internalHeight: 360, outputWidth: 1280, outputHeight: 720 },
+      } as unknown as Parameters<ThermalPlumesPass['encode']>[0]),
+    ).toThrow(/end fail/);
+
+    expect(calls).toEqual([
+      'std:vp:0,0,640,360,0,1',
+      'std:sc:0,0,640,360',
+      'std:pipe:thermal-plumes',
+      `std:draw:4,${8 * THERMAL_RIBBONS_PER_PLUME}`,
+      'std:end',
+    ]);
+    expect(pass.lastInstanceCount).toBe(0);
+    const colorAtt = Array.from(lastStandaloneDesc?.colorAttachments ?? [])[0];
+    expect(colorAtt?.view).toBeUndefined();
+    pass.destroy();
+  });
 });
