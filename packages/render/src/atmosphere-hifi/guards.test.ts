@@ -5,11 +5,15 @@ import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core'
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import applyWgsl from './apply.wgsl?raw';
-import { AtmosphereHifiApplyPass } from './apply-pass.ts';
+import {
+  AtmosphereHifiApplyPass,
+  buildHifiApplyShaderWgsl,
+  HIFI_APPLY_SHADER_WGSL,
+} from './apply-pass.ts';
 import commonWgsl from './common.wgsl?raw';
 import froxelWgsl from './froxel.wgsl?raw';
 import hifiSkyWgsl from './hifi-sky.wgsl?raw';
-import { HifiSkyPass } from './hifi-sky-pass.ts';
+import { buildHifiSkyShaderWgsl, HIFI_SKY_SHADER_WGSL, HifiSkyPass } from './hifi-sky-pass.ts';
 import { HIFI_MS_SHADER_WGSL, HIFI_SKYVIEW_SHADER_WGSL } from './lut-shaders.ts';
 import { AtmosphereHifiPass } from './pass.ts';
 import { DeferredTextureRetirer } from './retire.ts';
@@ -327,5 +331,102 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     // Hero high tier uses 32x16 froxels -> ceil(32/4)=8, ceil(16/4)=4 workgroups.
     expect(dispatches.at(-1)).toEqual([8, 4, 1]);
     pass.destroy();
+  });
+
+  it('enables shader-f16 aliases conditionally with f32 fallback and specializes HSKY_IS_CAPPED (#736)', async () => {
+    const applyF32 = buildHifiApplyShaderWgsl(false);
+    const applyF16 = buildHifiApplyShaderWgsl(true);
+    expect(HIFI_APPLY_SHADER_WGSL).toBe(applyF32);
+    expect(applyF32).toContain('alias ff16 = f32;');
+    expect(applyF32).not.toContain('enable f16;');
+    expect(applyF16).toContain('enable f16;');
+    expect(applyF16).toContain('alias ff16 = f16;');
+
+    const skyF32 = buildHifiSkyShaderWgsl(false);
+    const skyF16 = buildHifiSkyShaderWgsl(true);
+    expect(HIFI_SKY_SHADER_WGSL).toBe(skyF32);
+    expect(skyF32).toContain('alias ff16 = f32;');
+    expect(skyF32).toContain('override HSKY_IS_CAPPED: u32 = 2u;');
+    expect(skyF32).not.toContain('enable f16;');
+    expect(skyF16).toContain('enable f16;');
+    expect(skyF16).toContain('alias ff16 = f16;');
+    // Neither body may contain literal `h` suffixes because the same WGSL compiles in f32 fallback.
+    expect(applyWgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    expect(hifiSkyWgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+
+    stubWebGpuGlobals();
+    const g = globalThis as Record<string, unknown>;
+    g.GPUBufferUsage = {
+      ...(g.GPUBufferUsage as Record<string, number>),
+      VERTEX: 32,
+      INDEX: 16,
+      COPY_DST: 8,
+      UNIFORM: 64,
+    };
+    g.GPUTextureUsage = {
+      ...(g.GPUTextureUsage as Record<string, number>),
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      RENDER_ATTACHMENT: 16,
+    };
+
+    const runInitCheck = async (hasF16: boolean, capped: boolean) => {
+      const shaderCodes: Record<string, string> = {};
+      const skyConsts: Array<Record<string, number>> = [];
+      const device = {
+        features: { has: (f: string) => f === 'shader-f16' && hasF16 },
+        limits: { maxTextureDimension2D: 4096 },
+        createBuffer: ({ label }: { label?: string }) => ({ label, destroy() {} }),
+        createTexture: ({ label }: { label?: string }) => ({
+          label,
+          createView: () => ({}),
+          destroy() {},
+        }),
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createBindGroup: () => ({}),
+        createShaderModule: ({ label, code }: { label?: string; code: string }) => {
+          if (label) shaderCodes[label] = code;
+          return { label };
+        },
+        createRenderPipelineAsync: async (desc: {
+          label?: string;
+          fragment?: { constants?: Record<string, number> };
+        }) => {
+          if (desc.label?.startsWith('hifi-sky ') && desc.fragment?.constants) {
+            skyConsts.push(desc.fragment.constants);
+          }
+          return { label: desc.label };
+        },
+        queue: { writeBuffer() {}, writeTexture() {} },
+      } as unknown as GPUDevice;
+
+      const ring: RingSpec = {
+        ...debugRing(),
+        ends: capped ? 'caps' : 'rim',
+      };
+      const apply = new AtmosphereHifiApplyPass();
+      const sky = new HifiSkyPass();
+      await apply.init(device, ring);
+      await sky.init(device, ring);
+      apply.destroy();
+      sky.destroy();
+      return { shaderCodes, skyConsts };
+    };
+
+    const withF16 = await runInitCheck(true, true);
+    expect(withF16.shaderCodes['atmo-hifi apply']).toContain('enable f16;');
+    expect(withF16.shaderCodes['hifi-sky']).toContain('enable f16;');
+    expect(withF16.skyConsts).toHaveLength(4);
+    expect(withF16.skyConsts.every((c) => c.HSKY_IS_CAPPED === 1)).toBe(true);
+
+    const withoutF16 = await runInitCheck(false, false);
+    expect(withoutF16.shaderCodes['atmo-hifi apply']).toContain('alias ff16 = f32;');
+    expect(withoutF16.shaderCodes['atmo-hifi apply']).not.toContain('enable f16;');
+    expect(withoutF16.shaderCodes['hifi-sky']).toContain('alias ff16 = f32;');
+    expect(withoutF16.shaderCodes['hifi-sky']).not.toContain('enable f16;');
+    expect(withoutF16.skyConsts).toHaveLength(4);
+    expect(withoutF16.skyConsts.every((c) => c.HSKY_IS_CAPPED === 0)).toBe(true);
   });
 });
