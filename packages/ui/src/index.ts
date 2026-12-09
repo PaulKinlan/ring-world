@@ -18,6 +18,7 @@ export * from './panels/gear/public.ts';
 export * from './panels/inventory/public.ts';
 export * from './panels/presence/public.ts';
 export * from './panels/script-decoder/public.ts';
+export * from './panels/starship-hud/public.ts';
 export * from './panels/survey-callouts/public.ts';
 export * from './panels/survival/public.ts';
 export * from './panels/thermals/public.ts';
