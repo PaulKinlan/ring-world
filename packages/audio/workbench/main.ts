@@ -38,8 +38,14 @@ import {
   startBuildingAudio,
   startFootstepAudio,
   startSoundscapeAudio,
+  startTransitAudio,
   startWeatherAudio,
   type ThunderArrivalEvent,
+  type TransitAudioCueEvent,
+  type TransitAudioCueKind,
+  type TransitAudioHandle,
+  type TransitAudioParams,
+  type TransitStationAudioKind,
   type WeatherAudioHandle,
   type WeatherParams,
   windStrength,
@@ -101,6 +107,14 @@ const sysCabin = $<HTMLInputElement>('sys-cabin');
 const sysLaunch = $<HTMLInputElement>('sys-launch');
 const sysSpeed = $<HTMLInputElement>('sys-speed');
 const sysPlasma = $<HTMLInputElement>('sys-plasma');
+const trnActive = $<HTMLInputElement>('trn-active');
+const trnRiding = $<HTMLInputElement>('trn-riding');
+const trnStation = $<HTMLSelectElement>('trn-station');
+const trnSpeed = $<HTMLInputElement>('trn-speed');
+const trnViaduct = $<HTMLInputElement>('trn-viaduct');
+const trnTunnel = $<HTMLInputElement>('trn-tunnel');
+const trnRim = $<HTMLInputElement>('trn-rim');
+const trnPan = $<HTMLInputElement>('trn-pan');
 const statsEl = $<HTMLPreElement>('stats');
 
 const { shared, buffer } = createSnapshotBuffer(VIEW_SNAPSHOT_BYTES);
@@ -112,6 +126,7 @@ let lastThunder: ThunderArrivalEvent | null = null;
 let lastStingCaption: StingCaptionEvent | null = null;
 let lastFaunaCue: FaunaCueEvent | null = null;
 let lastBuildingCue: BuildingAudioCueEvent | null = null;
+let lastTransitCue: TransitAudioCueEvent | null = null;
 let lastSystemSpaceCue: SystemSpaceCueEvent | null = null;
 let stepFoot: -1 | 1 = -1;
 let ctx: AudioContext | null = null;
@@ -123,6 +138,7 @@ let weather: WeatherAudioHandle | null = null;
 let stings: StingPlayer | null = null;
 let fauna: FaunaAudioController | null = null;
 let building: BuildingAudioHandle | null = null;
+let transit: TransitAudioHandle | null = null;
 let systemSpace: SystemSpaceAudioController | null = null;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let transitionSeq = 0;
@@ -215,6 +231,20 @@ function readBuildingSliders(): BuildingAudioParams {
   };
 }
 
+function readTransitSliders(): TransitAudioParams {
+  return {
+    active: trnActive.checked,
+    riding: trnRiding.checked,
+    speedNormalized: Number(trnSpeed.value),
+    viaductExposure: Number(trnViaduct.value),
+    tunnelMix: Number(trnTunnel.value),
+    rimExpress: Number(trnRim.value),
+    directionPan: Number(trnPan.value),
+    airDensity: Number(dens.value),
+    mono: mono.checked,
+  };
+}
+
 function readSystemSpaceSliders(): SystemSpaceAudioParams {
   const phase = sysPhase.value as SystemSpaceAudioPhase;
   return {
@@ -287,6 +317,12 @@ function write(): void {
   $<HTMLOutputElement>('bld-wind-out').value = bldParams.windStrength.toFixed(2);
   $<HTMLOutputElement>('bld-enclosure-out').value = bldParams.shelterEnclosure.toFixed(2);
   $<HTMLOutputElement>('bld-beacon-out').value = bldParams.beaconWarmth.toFixed(2);
+  const trnParams = readTransitSliders();
+  $<HTMLOutputElement>('trn-speed-out').value = trnParams.speedNormalized.toFixed(2);
+  $<HTMLOutputElement>('trn-viaduct-out').value = trnParams.viaductExposure.toFixed(2);
+  $<HTMLOutputElement>('trn-tunnel-out').value = trnParams.tunnelMix.toFixed(2);
+  $<HTMLOutputElement>('trn-rim-out').value = trnParams.rimExpress.toFixed(2);
+  $<HTMLOutputElement>('trn-pan-out').value = trnParams.directionPan.toFixed(2);
   const sysParams = readSystemSpaceSliders();
   $<HTMLOutputElement>('sys-cabin-out').value = sysParams.cabinLevel.toFixed(2);
   $<HTMLOutputElement>('sys-launch-out').value = sysParams.launchDrive.toFixed(2);
@@ -326,6 +362,10 @@ function write(): void {
     building.setActive(bldActive.checked);
     building.setParams(bldParams);
   }
+  if (transit) {
+    transit.setActive(trnActive.checked);
+    transit.setParams(trnParams);
+  }
   if (systemSpace) {
     systemSpace.setSeed(seedVal);
     systemSpace.update(sysParams, nowMs);
@@ -355,6 +395,8 @@ function teardownActive(): Promise<void> {
   fauna = null;
   const prevBuilding = building;
   building = null;
+  const prevTransit = transit;
+  transit = null;
   const prevSystemSpace = systemSpace;
   systemSpace = null;
   const closing = ctx;
@@ -367,6 +409,7 @@ function teardownActive(): Promise<void> {
   prevStings?.dispose();
   prevFauna?.dispose();
   prevBuilding?.stop();
+  prevTransit?.stop();
   prevSystemSpace?.dispose();
   if (closing) {
     pendingClose = pendingClose.then(() => closing.close().catch(() => {}));
@@ -474,6 +517,23 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
     }
   });
 
+  const activeTransit = startTransitAudio(localCtx, {
+    volume,
+    seed: Number(stingSeed.value) || 0,
+    active: trnActive.checked,
+    initialParams: readTransitSliders(),
+    onCue: (cue) => {
+      lastTransitCue = cue;
+    },
+  });
+  transit = activeTransit;
+  void activeTransit.ready.catch(() => {
+    if (transit === activeTransit) {
+      transit = null;
+      activeTransit.stop();
+    }
+  });
+
   const activeSystemSpace = createSystemSpaceAudioController(localCtx, {
     volume,
     seed: Number(stingSeed.value) || 0,
@@ -497,6 +557,7 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
       activeStings.dispose();
       activeFauna.dispose();
       activeBuilding.stop();
+      activeTransit.stop();
       activeSystemSpace.dispose();
       pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     }
@@ -510,6 +571,7 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
     activeStings.dispose();
     activeFauna.dispose();
     activeBuilding.stop();
+    activeTransit.stop();
     activeSystemSpace.dispose();
     pendingClose = pendingClose.then(() => localCtx.close().catch(() => {}));
     return;
@@ -531,6 +593,7 @@ async function launchMode(mode: 'wind' | 'ambience' | 'soundscape'): Promise<voi
             lastStingCaption,
             lastFaunaCue,
             lastBuildingCue,
+            lastTransitCue,
             lastSystemSpaceCue,
           },
           null,
@@ -587,6 +650,11 @@ for (const el of [
   bldWind,
   bldEnclosure,
   bldBeacon,
+  trnSpeed,
+  trnViaduct,
+  trnTunnel,
+  trnRim,
+  trnPan,
   sysCabin,
   sysLaunch,
   sysSpeed,
@@ -594,7 +662,16 @@ for (const el of [
 ]) {
   el.oninput = write;
 }
-for (const toggle of [mono, bldActive, sysActive, sysPressurized, sysPhase]) {
+for (const toggle of [
+  mono,
+  bldActive,
+  trnActive,
+  trnRiding,
+  trnStation,
+  sysActive,
+  sysPressurized,
+  sysPhase,
+]) {
   toggle.onchange = write;
 }
 vol.oninput = () => {
@@ -607,6 +684,7 @@ vol.oninput = () => {
   weather?.setVolume(level);
   fauna?.setVolume(level);
   building?.setVolume(level);
+  transit?.setVolume(level);
   systemSpace?.setVolume(level);
 };
 write();
@@ -663,6 +741,7 @@ function renderStatsSnapshot(tag: string): void {
       lastStingCaption,
       lastFaunaCue,
       lastBuildingCue,
+      lastTransitCue,
       lastSystemSpaceCue,
     },
     null,
@@ -705,6 +784,25 @@ function ensureStandaloneControllers(): void {
       if (building === activeBuilding) {
         building = null;
         activeBuilding.stop();
+      }
+    });
+  }
+
+  if (!transit && ctx) {
+    const activeTransit = startTransitAudio(ctx, {
+      volume: Number(vol.value),
+      seed: Number(stingSeed.value) || 0,
+      active: trnActive.checked,
+      initialParams: readTransitSliders(),
+      onCue: (cue) => {
+        lastTransitCue = cue;
+      },
+    });
+    transit = activeTransit;
+    void activeTransit.ready.catch(() => {
+      if (transit === activeTransit) {
+        transit = null;
+        activeTransit.stop();
       }
     });
   }
@@ -779,6 +877,49 @@ function triggerSystemSpaceEvent(kind: SystemSpaceAudioEventKind, pan: number): 
   systemSpace?.triggerEvent(kind, pan, 0.95, performance.now());
   renderStatsSnapshot(`system-space:${kind}`);
 }
+
+function triggerTransitCue(kind: TransitAudioCueKind, pan = Number(trnPan.value)): void {
+  trnActive.checked = true;
+  ensureStandaloneControllers();
+  const stationKind = trnStation.value as TransitStationAudioKind;
+  transit?.setActive(true);
+  transit?.setParams(readTransitSliders());
+  transit?.triggerCue(kind, pan, 0.9, stationKind);
+  renderStatsSnapshot(`transit:${kind}`);
+}
+
+$<HTMLButtonElement>('trn-depart').onclick = () => {
+  trnRiding.checked = true;
+  trnSpeed.value = '0.55';
+  triggerTransitCue('departure-chime');
+};
+$<HTMLButtonElement>('trn-arrive').onclick = () => {
+  trnRiding.checked = false;
+  trnSpeed.value = '0.15';
+  triggerTransitCue('arrival-chime');
+};
+$<HTMLButtonElement>('trn-tunnel-cue').onclick = () => {
+  trnRiding.checked = true;
+  trnStation.value = 'undercroft-vault';
+  trnTunnel.value = '0.85';
+  trnViaduct.value = '0.05';
+  triggerTransitCue('tunnel-entry');
+};
+$<HTMLButtonElement>('trn-express').onclick = () => {
+  trnActive.checked = true;
+  trnRiding.checked = true;
+  trnStation.value = 'rim-wall-terminal';
+  trnSpeed.value = '0.95';
+  trnRim.value = '0.90';
+  trnViaduct.value = '0.75';
+  trnTunnel.value = '0.15';
+  trnPan.value = '0.45';
+  ensureStandaloneControllers();
+  write();
+  transit?.triggerCue('rim-express', 0.45, 0.9, 'rim-wall-terminal');
+  renderStatsSnapshot('transit:rim-express');
+};
+$<HTMLButtonElement>('trn-beacon').onclick = () => triggerTransitCue('station-beacon');
 
 $<HTMLButtonElement>('sys-rim-launch').onclick = () => {
   sysPhase.value = 'launching';

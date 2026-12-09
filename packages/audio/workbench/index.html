@@ -215,6 +215,38 @@
       <button id="bld-sanctuary" type="button">Preset: Enclosed shelter</button>
     </fieldset>
     <fieldset>
+      <legend>M4-A Transit (?flags=transit, #1598)</legend>
+      <label><input id="trn-active" type="checkbox" /> Active transit acoustics</label>
+      <label><input id="trn-riding" type="checkbox" /> Riding maglev capsule</label>
+      <label>Station kind:
+        <select id="trn-station">
+          <option value="surface-halt">surface-halt</option>
+          <option value="undercroft-vault">undercroft-vault</option>
+          <option value="rim-wall-terminal">rim-wall-terminal</option>
+        </select>
+      </label>
+      <label>Maglev speed: <output id="trn-speed-out">0.00</output>
+        <input id="trn-speed" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Viaduct crosswind: <output id="trn-viaduct-out">0.00</output>
+        <input id="trn-viaduct" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Tunnel reverb mix: <output id="trn-tunnel-out">0.00</output>
+        <input id="trn-tunnel" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Rim Express shimmer: <output id="trn-rim-out">0.00</output>
+        <input id="trn-rim" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+      <label>Direction pan (- anti-spin / + spin): <output id="trn-pan-out">0.00</output>
+        <input id="trn-pan" type="range" min="-1" max="1" step="0.05" value="0" />
+      </label>
+      <button id="trn-depart" type="button">Departure chime</button>
+      <button id="trn-arrive" type="button">Arrival chime</button>
+      <button id="trn-tunnel-cue" type="button">Tunnel entry</button>
+      <button id="trn-express" type="button">Preset: Rim Express</button>
+      <button id="trn-beacon" type="button">Station beacon</button>
+    </fieldset>
+    <fieldset>
       <legend>M6 System-Space (?flags=system-space, #1441)</legend>
       <label><input id="sys-active" type="checkbox" /> Active system-space controller</label>
       <label>Phase:
