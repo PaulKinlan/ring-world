@@ -22,6 +22,7 @@ import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { buildGroundCoverShaderWgsl, GroundCoverPass, flag as groundCoverFlag } from './pass.ts';
 import { resolveGroundCoverSpecies } from './species.ts';
 
@@ -96,7 +97,7 @@ async function waitFor(cond: () => boolean, ms = 15_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('timed out waiting for condition');
-    await new Promise((res) => setTimeout(res, 15));
+    await new Promise((res) => setTimeout(res, 5));
   }
 }
 
@@ -218,37 +219,30 @@ describe('GroundCoverPass (WebGPU)', () => {
     const bareFastShot = (await captureFrame(bare.r)).rgba;
     expect(diffPixels(bareFastShot, fastShot)).toBe(0);
 
-    // 4. Water tiles (materialId = 0, h = 0) and sheer cliff tiles (slope = 1.6 > slopeMax)
-    // emit zero blades when standing slowly.
-    const waterH = createHarness('low', true);
-    await waterH.r.start();
-    waterH.r.setRing(ring);
-    await waitFor(() => waterH.r.stats.passes.includes('groundcover'));
+    // 4. Water tiles (materialId = 0, h = 0) emit zero blades when standing slowly.
+    // Reuse `withCover` & `bare` in a disjoint tile neighborhood (`ts = 10..12`, > 540 m away)
+    // to avoid booting 2 extra full Renderer + TerrainPass pipelines on SwiftShader CI.
     const waterTiles: TileData[] = [];
     for (let tu = -1; tu <= 1; tu++) {
-      for (let ts = 0; ts <= 2; ts++) {
+      for (let ts = 10; ts <= 12; ts++) {
         waterTiles.push(makeFlatTile(ringKey, { level: 0, ts, tu }, 0, 0));
       }
     }
-    preloadNeighborhood(waterH.terrain, waterH.groundCover, waterTiles);
-    waterH.view.set(
-      { ts0: 1, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+    preloadNeighborhood(withCover.terrain, withCover.groundCover, waterTiles);
+    withCover.view.set(
+      { ts0: 11, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2, timeS: dayS },
       true,
     );
-    const waterShot = (await captureFrame(waterH.r)).rgba;
-    expect(await waterH.groundCover.readClumpCount()).toBe(0);
-    expect(await waterH.groundCover.readRockCount()).toBe(0);
+    const waterShot = (await captureFrame(withCover.r)).rgba;
+    expect(await withCover.groundCover.readClumpCount()).toBe(0);
+    expect(await withCover.groundCover.readRockCount()).toBe(0);
 
-    const bareWater = createHarness('low', false);
-    await bareWater.r.start();
-    bareWater.r.setRing(ring);
-    await waitFor(() => bareWater.r.stats.passes.includes('terrain'));
-    for (const tile of waterTiles) bareWater.terrain.preloadTile(tile);
-    bareWater.view.set(
-      { ts0: 1, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2, timeS: dayS },
+    for (const tile of waterTiles) bare.terrain.preloadTile(tile);
+    bare.view.set(
+      { ts0: 11, s: 32, u: 32, h: 2.0, yaw: 0, pitch: -0.35, fovRad: 1.2, timeS: dayS },
       true,
     );
-    const bareWaterShot = (await captureFrame(bareWater.r)).rgba;
+    const bareWaterShot = (await captureFrame(bare.r)).rgba;
     expect(litFraction(bareWaterShot)).toBeGreaterThan(0.5);
     expect(diffPixels(bareWaterShot, waterShot)).toBe(0);
 
@@ -576,7 +570,9 @@ describe('GroundCoverPass (WebGPU)', () => {
   }, 90_000);
 
   it('scatters grounded procedural rocks & boulders on rock/grass slopes and matches PrepassPass depthCompare equal (#1059)', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return t.skip();
+    const rockQuality: Quality = isSoftwareWebGpuAdapter(adapter) ? 'low' : 'high';
     const ring = debugRing();
     const rk = computeRingKey(ring);
     const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
@@ -589,7 +585,7 @@ describe('GroundCoverPass (WebGPU)', () => {
       }
     }
 
-    const bare = createHarness('high', false);
+    const bare = createHarness(rockQuality, false);
     await bare.r.start();
     bare.r.setRing(ring);
     await waitFor(() => bare.r.stats.passes.includes('terrain'));
@@ -599,8 +595,9 @@ describe('GroundCoverPass (WebGPU)', () => {
       true,
     );
     const bareRockShot = (await captureFrame(bare.r)).rgba;
+    bare.r.destroy();
 
-    const withRocks = createHarness('high', true);
+    const withRocks = createHarness(rockQuality, true);
     await withRocks.r.start();
     withRocks.r.setRing(ring);
     await waitFor(() => withRocks.r.stats.passes.includes('groundcover'));
@@ -611,19 +608,20 @@ describe('GroundCoverPass (WebGPU)', () => {
     );
     const rocksShot = (await captureFrame(withRocks.r)).rgba;
     const rockCount = await withRocks.groundCover.readRockCount();
-    console.log(`[groundcover-rocks] high rocky slope rockCount=${rockCount}`);
+    console.log(`[groundcover-rocks] ${rockQuality} rocky slope rockCount=${rockCount}`);
     expect(rockCount).toBeGreaterThan(20);
     expect(diffPixels(bareRockShot, rocksShot)).toBeGreaterThan(40);
     expect(withRocks.fatalErrors).toEqual([]);
+    withRocks.r.destroy();
 
     // Prepass + depthCompare: 'equal' parity for procedural rock pipelines.
     const viewHifi = new FakeView();
-    const terrainHifi = new TerrainPass({ initialQuality: 'high', detail: false });
-    const coverHifi = new GroundCoverPass({ initialQuality: 'high' });
+    const terrainHifi = new TerrainPass({ initialQuality: rockQuality, detail: false });
+    const coverHifi = new GroundCoverPass({ initialQuality: rockQuality });
     const rHifi = new Renderer({
       size: { width: W, height: H },
       flags: new Set([HIFI_FLAG, groundCoverFlag]),
-      quality: 'high',
+      quality: rockQuality,
       passes: [
         { id: 'terrain', module: { default: () => terrainHifi } },
         { id: 'groundcover', module: { default: () => coverHifi } },

@@ -12,6 +12,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
 import { generateProceduralInscriptions } from './batch.ts';
 import createInscriptionPass, { flag, type InscriptionPass } from './pass.ts';
 import { INSCRIPTIONS_FLAG } from './types.ts';
@@ -248,10 +249,14 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
         generateProceduralInscriptions(ring, { ts0: 0, s: 100, u: 0, h: 2.5 }, 64, 90),
       );
 
-      for (const tier of [
-        { label: 'laptop', width: 1920, height: 1080 },
-        { label: 'hero', width: 2560, height: 1440 },
-      ] as const) {
+      const adapterTier = tierForAdapter(adapter);
+      const tsWarmupFrames = adapterTier.software ? 1 : 8;
+      const tiers = [
+        { label: 'laptop', ...adapterTier.laptop },
+        { label: 'hero', ...adapterTier.hero },
+      ] as const;
+
+      for (const tier of tiers) {
         const colorTex = device.createTexture({
           size: [tier.width, tier.height],
           format: SCENE_COLOR_FORMAT,
@@ -267,89 +272,94 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
 
         try {
           const samplesMs: number[] = [];
-          const cpuBudget = await measureBudget(async () => {
-            for (let f = 0; f < 24; f++) {
-              const viewState = emptyViewState();
-              viewState.s = 100;
-              viewState.h = 2.5;
-              viewState.fovRad = 1.1;
-              viewState.timeS = f * (1 / 60);
-              const data = uniformWriter.write({
-                view: viewState,
-                ring,
-                toCamera,
-                width: tier.width,
-                height: tier.height,
-                frameIndex: f,
-                exposure: 1,
-              });
-              device.queue.writeBuffer(
-                frameUniforms,
-                0,
-                data.buffer,
-                data.byteOffset,
-                FRAME_UNIFORMS_BYTES,
-              );
+          const cpuBudget = await measureBudget(
+            async () => {
+              for (let f = 0; f < tier.frames; f++) {
+                const viewState = emptyViewState();
+                viewState.s = 100;
+                viewState.h = 2.5;
+                viewState.fovRad = 1.1;
+                viewState.timeS = f * (1 / 60);
+                const data = uniformWriter.write({
+                  view: viewState,
+                  ring,
+                  toCamera,
+                  width: tier.width,
+                  height: tier.height,
+                  frameIndex: f,
+                  exposure: 1,
+                });
+                device.queue.writeBuffer(
+                  frameUniforms,
+                  0,
+                  data.buffer,
+                  data.byteOffset,
+                  FRAME_UNIFORMS_BYTES,
+                );
 
-              const encoder = device.createCommandEncoder();
-              const baseCtx: HifiFrameContext = {
-                device,
-                encoder,
-                colorView,
-                depthView,
-                frameUniforms,
-                view: viewState,
-                origin: { absS: 100, u: 0, h: 0 },
-                ring,
-                timeS: viewState.timeS,
-                dtS: 1 / 60,
-                quality: tier.label === 'laptop' ? 'low' : 'high',
-                width: tier.width,
-                height: tier.height,
-              };
-              wall.encode(baseCtx);
+                const encoder = device.createCommandEncoder();
+                const baseCtx: HifiFrameContext = {
+                  device,
+                  encoder,
+                  colorView,
+                  depthView,
+                  frameUniforms,
+                  view: viewState,
+                  origin: { absS: 100, u: 0, h: 0 },
+                  ring,
+                  timeS: viewState.timeS,
+                  dtS: 1 / 60,
+                  quality: tier.label === 'laptop' ? 'low' : 'high',
+                  width: tier.width,
+                  height: tier.height,
+                };
+                wall.encode(baseCtx);
 
-              let injectedTs = false;
-              const timedEncoder = new Proxy(encoder, {
-                get(target, prop) {
-                  if (prop === 'beginRenderPass') {
-                    return (desc: GPURenderPassDescriptor) => {
-                      if (querySet && !injectedTs) {
-                        injectedTs = true;
-                        return target.beginRenderPass({
-                          ...desc,
-                          timestampWrites: {
-                            querySet,
-                            beginningOfPassWriteIndex: 0,
-                            endOfPassWriteIndex: 1,
-                          },
-                        });
-                      }
-                      return target.beginRenderPass(desc);
-                    };
-                  }
-                  const v: unknown = Reflect.get(target, prop, target);
-                  return typeof v === 'function' ? v.bind(target) : v;
-                },
-              });
+                let injectedTs = false;
+                const timedEncoder = new Proxy(encoder, {
+                  get(target, prop) {
+                    if (prop === 'beginRenderPass') {
+                      return (desc: GPURenderPassDescriptor) => {
+                        if (querySet && !injectedTs) {
+                          injectedTs = true;
+                          return target.beginRenderPass({
+                            ...desc,
+                            timestampWrites: {
+                              querySet,
+                              beginningOfPassWriteIndex: 0,
+                              endOfPassWriteIndex: 1,
+                            },
+                          });
+                        }
+                        return target.beginRenderPass(desc);
+                      };
+                    }
+                    const v: unknown = Reflect.get(target, prop, target);
+                    return typeof v === 'function' ? v.bind(target) : v;
+                  },
+                });
 
-              pass.encode({ ...baseCtx, encoder: timedEncoder });
+                pass.encode({ ...baseCtx, encoder: timedEncoder });
 
-              if (querySet && resolveBuf && readBuf && injectedTs && f >= 8) {
-                encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
-                encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
-                device.queue.submit([encoder.finish()]);
-                await readBuf.mapAsync(GPUMapMode.READ);
-                const ts = new BigUint64Array(readBuf.getMappedRange());
-                const dtNs =
-                  ts[1] !== undefined && ts[0] !== undefined && ts[1] >= ts[0] ? ts[1] - ts[0] : 0n;
-                readBuf.unmap();
-                samplesMs.push(Number(dtNs) / 1e6);
-              } else {
-                device.queue.submit([encoder.finish()]);
+                if (querySet && resolveBuf && readBuf && injectedTs && f >= tsWarmupFrames) {
+                  encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
+                  encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
+                  device.queue.submit([encoder.finish()]);
+                  await readBuf.mapAsync(GPUMapMode.READ);
+                  const ts = new BigUint64Array(readBuf.getMappedRange());
+                  const dtNs =
+                    ts[1] !== undefined && ts[0] !== undefined && ts[1] >= ts[0]
+                      ? ts[1] - ts[0]
+                      : 0n;
+                  readBuf.unmap();
+                  samplesMs.push(Number(dtNs) / 1e6);
+                } else {
+                  device.queue.submit([encoder.finish()]);
+                }
               }
-            }
-          });
+            },
+            { warmups: adapterTier.software ? 0 : 1, rounds: adapterTier.software ? 1 : 3 },
+          );
 
           await device.queue.onSubmittedWorkDone();
           if (samplesMs.length > 0) {
@@ -358,7 +368,7 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
             const p95 =
               samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
             console.log(
-              `[render-inscriptions #1347] gpu.inscriptions ${tier.label} (${tier.width}x${tier.height}, drawn=${pass.stats.lastVisibleCount}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (cpu/frame=${(cpuBudget.normalisedMs / 24).toFixed(4)} ms)`,
+              `[render-inscriptions #1347] gpu.inscriptions ${tier.label} (${tier.width}x${tier.height}, drawn=${pass.stats.lastVisibleCount}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (cpu/frame=${(cpuBudget.normalisedMs / tier.frames).toFixed(4)} ms)`,
             );
           }
           expect(pass.stats.lastVisibleCount).toBe(64);
