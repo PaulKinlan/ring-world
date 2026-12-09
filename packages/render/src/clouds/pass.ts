@@ -54,6 +54,7 @@ import {
   type CloudLayer,
   cloudHorizonRange,
   cloudShadowMatrix,
+  fitCloudLayerToRadius,
   STAND_IN_LAYER,
   shellConstantM,
 } from './model.ts';
@@ -2026,10 +2027,11 @@ export class CloudsPass implements FrameHookPass {
     return out;
   }
 
-  #sanitizedLayer(): CloudLayer {
+  #sanitizedLayer(ring: RingSpec): CloudLayer {
     const out = this.#layerScratch;
-    out.baseM = Number.isFinite(this.layer.baseM) ? this.layer.baseM : STAND_IN_LAYER.baseM;
-    out.topM = Number.isFinite(this.layer.topM) ? this.layer.topM : STAND_IN_LAYER.topM;
+    const rawBaseM = Number.isFinite(this.layer.baseM) ? this.layer.baseM : STAND_IN_LAYER.baseM;
+    const rawTopM = Number.isFinite(this.layer.topM) ? this.layer.topM : STAND_IN_LAYER.topM;
+    fitCloudLayerToRadius(rawBaseM, rawTopM, ring.radiusM, out);
     out.coverage = Number.isFinite(this.layer.coverage)
       ? Math.min(Math.max(this.layer.coverage, 0), 1)
       : 0;
@@ -2038,7 +2040,7 @@ export class CloudsPass implements FrameHookPass {
   }
 
   #isCloudActive(ring: RingSpec): boolean {
-    const layer = this.#sanitizedLayer();
+    const layer = this.#sanitizedLayer(ring);
     return (
       this.enabled &&
       Number.isFinite(ring.radiusM) &&
@@ -2168,7 +2170,7 @@ export class CloudsPass implements FrameHookPass {
     ring: RingSpec,
   ): boolean {
     const level = QUALITY_LEVEL_OF[ctx.quality];
-    const layer = this.#sanitizedLayer();
+    const layer = this.#sanitizedLayer(ring);
     const active =
       this.enabled &&
       Number.isFinite(ring.radiusM) &&
@@ -2306,7 +2308,7 @@ export class CloudsPass implements FrameHookPass {
 
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const tier = QUALITY_TIERS[level];
-    const layer = this.#sanitizedLayer();
+    const layer = this.#sanitizedLayer(ring);
     const baseM = layer.baseM;
     const topM = layer.topM;
     const coverage = layer.coverage;

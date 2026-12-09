@@ -17,6 +17,8 @@ export const CLOUD_FLY_ALT_START_M = 20;
 export const CLOUD_FLY_ALT_FULL_M = 1_500;
 /** Extended flying cloud march distance on Small/Great rings (metres, > 2x eye-level). */
 export const CLOUD_FLY_MAX_DISTANCE_M = 150_000;
+/** Maximum fraction of cylinder radius that the cloud top may occupy inside compact habitats. */
+export const CLOUD_CYLINDER_MAX_TOP_FRAC = 0.5;
 /** Quantization step for expanded 2D weather window so smooth climbs avoid per-frame re-bakes. */
 export const CLOUD_WEATHER_EXTENT_STEP_M = 32_000;
 /** Powder term: `1 - exp(-density * sigma * CLOUD_POWDER_M)`. */
@@ -522,6 +524,38 @@ export function cloudHorizonRange(
     weatherExtentM,
     flyFactor,
   };
+}
+
+/**
+ * Scales a cloud layer's `baseM`/`topM` proportionally into `out` when `ringRadiusM` is small
+ * enough that the layer would exceed `CLOUD_CYLINDER_MAX_TOP_FRAC * ringRadiusM` (for example on
+ * O'Neill Island Three, `R = 3,200 m`, where the default `1,500–4,000 m` Ringworld cloud deck
+ * otherwise extends past the central spin axis and turns the axial interior into solid fog).
+ * Open rings (`R >= 200 km`) and Rama (`R = 8 km`, `0.5 * R = 4,000 m`) remain bit-exact unchanged.
+ */
+export function fitCloudLayerToRadius(
+  baseM: number,
+  topM: number,
+  ringRadiusM: number,
+  out: Pick<CloudLayer, 'baseM' | 'topM'>,
+): void {
+  if (
+    Number.isFinite(ringRadiusM) &&
+    ringRadiusM > 0 &&
+    Number.isFinite(baseM) &&
+    Number.isFinite(topM) &&
+    topM > baseM
+  ) {
+    const maxTopM = ringRadiusM * CLOUD_CYLINDER_MAX_TOP_FRAC;
+    if (topM > maxTopM) {
+      const scale = maxTopM / topM;
+      out.baseM = baseM * scale;
+      out.topM = maxTopM;
+      return;
+    }
+  }
+  out.baseM = baseM;
+  out.topM = topM;
 }
 
 /**
