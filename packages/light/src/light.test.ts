@@ -606,5 +606,23 @@ describe('preset metrics and performance', () => {
         expect(Array.from(buf).every(Number.isFinite)).toBe(true);
       }
     }
+
+    // Large |u| / small positive radiusM must never collapse sunDirLocal or leak Infinity uniforms (#945).
+    const extremeSq: RingSpec = {
+      ...sqBase,
+      radiusM: 1,
+      light: {
+        kind: 'squares',
+        plates: { ...sqBase.light.plates, plateRadiusM: 1e308, periodS: 1e308, count: 0.1 },
+      },
+    };
+    expect(Number.isFinite(dayLengthS(extremeSq))).toBe(true);
+    expect(Number.isFinite(duskDurationS(extremeSq))).toBe(true);
+    lightAtInto(extremeSq, 0, 1e200, 0, out);
+    expect(out.sunDirLocal.every(Number.isFinite)).toBe(true);
+    expect(Math.hypot(...out.sunDirLocal)).toBeCloseTo(1, 9);
+    expect(out.sunDirLocal[1]).toBeCloseTo(-1, 9);
+    lightUniforms({ ...extremeSq, radiusM: 1e-200 }, 0, buf);
+    expect(Array.from(buf).every(Number.isFinite)).toBe(true);
   });
 });
