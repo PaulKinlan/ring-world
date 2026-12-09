@@ -4,6 +4,7 @@
 // Rule for this file: `render` allocates nothing and calls nothing that might. It runs on
 // the audio thread every 128 frames (docs/design/14).
 import { windCutoffHz, windGain } from '../wind-params.ts';
+import { getWindWasmRuntime, WIND_WASM_MAX_CHUNK } from './wasm/index.ts';
 
 /** How fast the sound follows a change of strength: time constant, seconds. */
 export const STRENGTH_SMOOTH_S = 0.4;
@@ -88,6 +89,54 @@ export class WindVoice {
     const gust = this.gust(this.frames / this.sampleRate, mid);
     const L = this.#l;
     const R = this.#r;
+    const rt = getWindWasmRuntime();
+    if (
+      rt !== null &&
+      Number.isFinite(a1) &&
+      Number.isFinite(a2) &&
+      Number.isFinite(a3) &&
+      Number.isFinite(gust)
+    ) {
+      rt.u32[0] = L.rng;
+      rt.u32[1] = R.rng;
+      rt.f64[0] = L.ic1;
+      rt.f64[1] = L.ic2;
+      rt.f64[2] = R.ic1;
+      rt.f64[3] = R.ic2;
+      rt.f64[4] = st;
+      const stereo = right ? 1 : 0;
+      if (count === 128) {
+        rt.exports.renderWind(128, stereo, safeTarget, k, a1, a2, a3, gust);
+        left.set(rt.outL128);
+        if (right) right.set(rt.outR128);
+      } else if (count <= WIND_WASM_MAX_CHUNK) {
+        rt.exports.renderWind(count, stereo, safeTarget, k, a1, a2, a3, gust);
+        for (let i = 0; i < count; i++) {
+          left[i] = rt.outL[i] as number;
+          if (right) right[i] = rt.outR[i] as number;
+        }
+      } else {
+        let offset = 0;
+        while (offset < count) {
+          const chunk = Math.min(WIND_WASM_MAX_CHUNK, count - offset);
+          rt.exports.renderWind(chunk, stereo, safeTarget, k, a1, a2, a3, gust);
+          for (let i = 0; i < chunk; i++) {
+            left[offset + i] = rt.outL[i] as number;
+            if (right) right[offset + i] = rt.outR[i] as number;
+          }
+          offset += chunk;
+        }
+      }
+      L.rng = (rt.u32[0] ?? L.rng) >>> 0;
+      R.rng = (rt.u32[1] ?? R.rng) >>> 0;
+      L.ic1 = rt.f64[0] ?? 0;
+      L.ic2 = rt.f64[1] ?? 0;
+      R.ic1 = rt.f64[2] ?? 0;
+      R.ic2 = rt.f64[3] ?? 0;
+      this.strength = rt.f64[4] ?? st;
+      this.frames += count;
+      return;
+    }
     for (let i = 0; i < count; i++) {
       st += (safeTarget - st) * k;
       const amp = windGain(st) * gust;
