@@ -1,16 +1,32 @@
 // CLI entry point for `pnpm models import ...` and `pnpm models check` (#1112).
 import { resolve } from 'node:path';
-import { checkModelsDir, importModel, isModelKind, type ModelPipelineOps } from './manifest.ts';
+import {
+  checkModelsDir,
+  DEFAULT_MODEL_PIPELINE_OPS,
+  importModel,
+  isModelKind,
+  type ModelPipelineOps,
+} from './manifest.ts';
 
 export interface ParsedCliArgs {
   subcommand: 'import' | 'check' | 'help';
   sourcePath?: string;
+  exportName?: string;
+  generatorArgs?: (string | number)[];
   id?: string;
   kind?: string;
   licence?: string;
   materials?: string[];
   modelsDir?: string;
   write?: boolean;
+}
+
+function coerceGeneratorArg(raw: string): string | number {
+  if (/^-?\d+$/.test(raw)) {
+    const n = Number(raw);
+    if (Number.isSafeInteger(n)) return n;
+  }
+  return raw;
 }
 
 export function parseModelsCliArgs(argv: readonly string[]): ParsedCliArgs {
@@ -31,6 +47,13 @@ export function parseModelsCliArgs(argv: readonly string[]): ParsedCliArgs {
       out.kind = argv[++i];
     } else if (arg === '--licence' || arg === '--license') {
       out.licence = argv[++i];
+    } else if (arg === '--export') {
+      out.exportName = argv[++i];
+    } else if (arg === '--arg') {
+      const val = argv[++i];
+      if (val === undefined) throw new Error('--arg requires a value');
+      out.generatorArgs ??= [];
+      out.generatorArgs.push(coerceGeneratorArg(val));
     } else if (arg === '--materials') {
       const raw = argv[++i] ?? '';
       out.materials = raw
@@ -55,7 +78,7 @@ export function parseModelsCliArgs(argv: readonly string[]): ParsedCliArgs {
 export async function runModelsCli(
   argv: readonly string[],
   repoRoot: string,
-  ops: ModelPipelineOps,
+  ops: ModelPipelineOps = DEFAULT_MODEL_PIPELINE_OPS,
 ): Promise<{ code: number; stdout: string[]; stderr: string[] }> {
   const stdout: string[] = [];
   const stderr: string[] = [];
@@ -70,7 +93,7 @@ export async function runModelsCli(
   if (parsed.subcommand === 'help') {
     stdout.push(
       'Usage:',
-      '  pnpm models import <generator.ts | source.glb> --id <kind/name> --kind <prop|ruin|station|craft> --licence <licence> [--materials a,b]',
+      '  pnpm models import <generator.ts | source.glb> --id <kind/name> --kind <prop|ruin|station|craft> --licence <licence> [--materials a,b] [--export fn] [--arg val]',
       '  pnpm models check [--dir <path>] [--write]',
     );
     return { code: 0, stdout, stderr };
@@ -113,6 +136,8 @@ export async function runModelsCli(
   try {
     const res = await importModel({
       sourcePath: parsed.sourcePath,
+      exportName: parsed.exportName,
+      generatorArgs: parsed.generatorArgs,
       id: parsed.id,
       kind: parsed.kind,
       licence: parsed.licence,
@@ -130,4 +155,12 @@ export async function runModelsCli(
     stderr.push(err instanceof Error ? err.message : String(err));
     return { code: 1, stdout, stderr };
   }
+}
+
+if (import.meta.main) {
+  const repoRoot = resolve(import.meta.dirname, '../../..');
+  const res = await runModelsCli(process.argv.slice(2), repoRoot);
+  for (const line of res.stdout) console.log(line);
+  for (const line of res.stderr) console.error(line);
+  if (res.code !== 0) process.exit(res.code);
 }

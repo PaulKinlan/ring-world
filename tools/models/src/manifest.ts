@@ -1,7 +1,5 @@
 // Manifest builder, validator, and model importer for `pnpm models import` and `pnpm models check`
 // (task tools-model-import-cli, #1112).
-// Once upstream #1089 (contract-models), #1129 (tools-model-glb), and #1130 (tools-model-lod) land
-// on main, the local mirror types below swap directly to `@arcward/core`, `./glb/*`, and `./lod/*`.
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -14,76 +12,23 @@ import {
 } from 'node:fs';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-export type ModelId = string;
-export type ModelKind = 'prop' | 'ruin' | 'station' | 'craft';
-
-export interface SourceMesh {
-  positions: Float32Array;
-  normals: Float32Array;
-  uvs: Float32Array;
-  materialIds: Uint8Array;
-  indices: Uint32Array;
-}
-
-export interface ModelBounds {
-  min: readonly [number, number, number];
-  max: readonly [number, number, number];
-  radius: number;
-}
-
-export interface ModelLodRange {
-  firstIndex: number;
-  indexCount: number;
-}
-
-export interface ModelLod extends ModelLodRange {
-  maxDistanceM: number;
-}
-
-export interface DecodedModel {
-  positions: Float32Array;
-  normalsOct: Int16Array;
-  uvs: Uint16Array;
-  masks: Uint8Array;
-  indices: Uint32Array | Uint16Array;
-  lods: readonly ModelLodRange[];
-  boundsM: ModelBounds;
-}
-
-export const MODEL_MANIFEST_VERSION = 1;
-export const MODEL_LOD_COUNT = 3;
-export const MODEL_MASK_BYTES = 4;
-
-export interface ModelEntry {
-  id: ModelId;
-  kind: ModelKind;
-  file: string;
-  bytes: number;
-  vertexCount: number;
-  lods: readonly ModelLod[];
-  boundsM: ModelBounds;
-  materials: readonly string[];
-}
-
-export interface ModelManifest {
-  version: typeof MODEL_MANIFEST_VERSION;
-  models: readonly ModelEntry[];
-}
-
-export interface ModelLimits {
-  maxTrianglesPerLod: readonly [number, number, number];
-  maxMaterials: number;
-  maxFileBytes: number;
-}
-
-const MIB = 1024 * 1024;
-export const MODEL_LIMITS: Readonly<Record<ModelKind, ModelLimits>> = {
-  prop: { maxTrianglesPerLod: [4000, 1000, 250], maxMaterials: 8, maxFileBytes: MIB },
-  ruin: { maxTrianglesPerLod: [12000, 3000, 600], maxMaterials: 8, maxFileBytes: MIB },
-  station: { maxTrianglesPerLod: [20000, 5000, 1000], maxMaterials: 8, maxFileBytes: MIB },
-  craft: { maxTrianglesPerLod: [15000, 4000, 800], maxMaterials: 8, maxFileBytes: MIB },
-};
+import {
+  type DecodedModel,
+  MODEL_LIMITS,
+  MODEL_LOD_COUNT,
+  MODEL_MANIFEST_VERSION,
+  MODEL_MASK_BYTES,
+  type ModelEntry,
+  type ModelId,
+  type ModelKind,
+  type ModelLod,
+  type ModelLodRange,
+  type ModelManifest,
+  type SourceMesh,
+} from '@arcward/core';
+import { decodeModelGlb, encodeModelGlb } from './glb/glb.ts';
+import { bakeMasks } from './glb/masks.ts';
+import { buildLods } from './lod/index.ts';
 
 /** Default per-kind LOD switch distances (metres), finest first. */
 export const DEFAULT_LOD_DISTANCES_M: Readonly<
@@ -109,9 +54,21 @@ export interface ModelPipelineOps {
   buildLods: (mesh: SourceMesh, kind: ModelKind) => [SourceMesh, SourceMesh, SourceMesh];
 }
 
+/** Real runtime model pipeline wired to `tools-model-glb` and `tools-model-lod`. */
+export const DEFAULT_MODEL_PIPELINE_OPS: ModelPipelineOps = {
+  encodeModelGlb,
+  decodeModelGlb,
+  bakeMasks,
+  buildLods,
+};
+
 export interface ImportModelOptions {
   /** Path to a generator `.ts`/`.mjs` module or existing `.glb` file. */
   sourcePath: string;
+  /** Optional named export to call on a generator module (e.g. `buildRuinPiece`). */
+  exportName?: string;
+  /** Optional positional arguments forwarded to the generator function (e.g. `['wall', 1]`). */
+  generatorArgs?: readonly (string | number)[];
   /** Stable model id, e.g. `craft/flycycle` or `ruin/tower-0`. */
   id: ModelId;
   kind: ModelKind;
@@ -124,7 +81,7 @@ export interface ImportModelOptions {
   command: string;
   /** Repo root used to store clean relative source paths in `SOURCE.md`. */
   repoRoot?: string;
-  ops: ModelPipelineOps;
+  ops?: ModelPipelineOps;
 }
 
 export interface ImportModelResult {
@@ -230,11 +187,26 @@ function isSourceMesh(v: unknown): v is SourceMesh {
 /** Loads a SourceMesh from a TypeScript/ESM generator module. */
 export async function loadGeneratorMesh(
   generatorPath: string,
+  opts: { exportName?: string; args?: readonly (string | number)[] } = {},
 ): Promise<{ mesh: SourceMesh; materials?: readonly string[] }> {
   const mod = (await import(pathToFileURL(resolve(generatorPath)).href)) as Record<string, unknown>;
-  let raw: unknown = mod.default ?? mod.generate ?? mod.build ?? mod.mesh;
+  let raw: unknown;
+  if (opts.exportName) {
+    if (!(opts.exportName in mod)) {
+      throw new Error(`${generatorPath}: export '${opts.exportName}' not found`);
+    }
+    raw = mod[opts.exportName];
+  } else {
+    raw = mod.default ?? mod.generate ?? mod.build ?? mod.mesh;
+    if (raw === undefined) {
+      const builderKey = Object.keys(mod).find(
+        (k) => /^build[A-Z]/.test(k) && typeof mod[k] === 'function',
+      );
+      if (builderKey) raw = mod[builderKey];
+    }
+  }
   if (typeof raw === 'function') {
-    raw = await (raw as () => unknown)();
+    raw = await (raw as (...fnArgs: readonly (string | number)[]) => unknown)(...(opts.args ?? []));
   }
   if (isSourceMesh(raw)) {
     return { mesh: raw };
@@ -367,12 +339,13 @@ export async function importModel(opts: ImportModelOptions): Promise<ImportModel
     throw new Error(`missing --licence for '${opts.id}' (AGENTS.md Rule 5)`);
   }
 
+  const ops = opts.ops ?? DEFAULT_MODEL_PIPELINE_OPS;
   let bytes: Uint8Array;
   let materials = opts.materials ? [...opts.materials] : undefined;
 
   if (opts.sourcePath.endsWith('.glb')) {
     bytes = new Uint8Array(readFileSync(resolve(opts.sourcePath)));
-    const decoded = opts.ops.decodeModelGlb(bytes);
+    const decoded = ops.decodeModelGlb(bytes);
     materials = materials && materials.length > 0 ? materials : ['default'];
     const errs = validateDecodedAgainstLimits(
       decoded,
@@ -383,7 +356,10 @@ export async function importModel(opts: ImportModelOptions): Promise<ImportModel
     );
     if (errs.length > 0) throw new Error(errs.join('\n'));
   } else {
-    const loaded = await loadGeneratorMesh(opts.sourcePath);
+    const loaded = await loadGeneratorMesh(opts.sourcePath, {
+      exportName: opts.exportName,
+      args: opts.generatorArgs,
+    });
     materials =
       materials && materials.length > 0
         ? materials
@@ -391,11 +367,12 @@ export async function importModel(opts: ImportModelOptions): Promise<ImportModel
           ? [...loaded.materials]
           : ['default'];
     validateMaterialCount(loaded.mesh.materialIds, materials, opts.kind, opts.id);
-    const lods = opts.ops.buildLods(loaded.mesh, opts.kind);
+    const lods = ops.buildLods(loaded.mesh, opts.kind);
     const { combined, ranges } = packSharedLods(lods);
-    const masks = opts.ops.bakeMasks(combined);
-    bytes = opts.ops.encodeModelGlb(combined, masks, { lods: ranges });
-    const decoded = opts.ops.decodeModelGlb(bytes);
+    // Bake AO & edge wear on LOD 0's manifold topology before concatenating LOD 1/2 indices.
+    const masks = ops.bakeMasks(lods[0]);
+    bytes = ops.encodeModelGlb(combined, masks, { lods: ranges });
+    const decoded = ops.decodeModelGlb(bytes);
     const errs = validateDecodedAgainstLimits(
       decoded,
       bytes.byteLength,
@@ -439,7 +416,7 @@ export async function importModel(opts: ImportModelOptions): Promise<ImportModel
     }),
   );
 
-  const built = buildManifestFromDir(opts.modelsDir, opts.ops.decodeModelGlb);
+  const built = buildManifestFromDir(opts.modelsDir, ops.decodeModelGlb);
   if (built.errors.length > 0) {
     throw new Error(built.errors.join('\n'));
   }
@@ -473,7 +450,7 @@ function walkGlbDirs(rootDir: string, curDir: string, out: string[]): void {
 /** Rebuilds the ModelManifest deterministically from all model folders under `modelsDir`. */
 export function buildManifestFromDir(
   modelsDir: string,
-  decodeModelGlb: (bytes: Uint8Array) => DecodedModel,
+  decodeFn: (bytes: Uint8Array) => DecodedModel = decodeModelGlb,
 ): CheckModelsResult {
   const dirs: string[] = [];
   walkGlbDirs(modelsDir, modelsDir, dirs);
@@ -518,7 +495,7 @@ export function buildManifestFromDir(
 
     let decoded: DecodedModel;
     try {
-      decoded = decodeModelGlb(bytes);
+      decoded = decodeFn(bytes);
     } catch (err) {
       errors.push(
         `${relFile}: failed to decode runtime GLB: ${err instanceof Error ? err.message : String(err)}`,
@@ -570,10 +547,10 @@ export function buildManifestFromDir(
  */
 export function checkModelsDir(
   modelsDir: string,
-  decodeModelGlb: (bytes: Uint8Array) => DecodedModel,
+  decodeFn: (bytes: Uint8Array) => DecodedModel = decodeModelGlb,
   opts: { write?: boolean } = {},
 ): CheckModelsResult {
-  const rebuilt = buildManifestFromDir(modelsDir, decodeModelGlb);
+  const rebuilt = buildManifestFromDir(modelsDir, decodeFn);
   const errors = [...rebuilt.errors];
   const manifestPath = join(modelsDir, 'manifest.json');
   const expectedJson = `${JSON.stringify(rebuilt.manifest, null, 2)}\n`;
