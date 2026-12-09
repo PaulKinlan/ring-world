@@ -73,6 +73,20 @@ export {
   totalSpeciesMass,
 } from './ecology/index.ts';
 export {
+  type ActivityCycle,
+  FAUNA_CELL_CAP,
+  FAUNA_CELL_SIZE_M,
+  FAUNA_FLAG,
+  type FaunaBodyPlan,
+  type FaunaCatalog,
+  type FaunaCatalogOptions,
+  type FaunaSpecies,
+  type FaunaSurface,
+  generateFaunaCatalog,
+  type HerdTile,
+  placeFaunaCell,
+} from './fauna/index.ts';
+export {
   featuresNear,
   type SectorBounds,
   sectorBoundsFor,
@@ -118,6 +132,30 @@ export {
   type TreeOfLife,
   type TreeOfLifeOptions,
 } from './life/tree-of-life/index.ts';
+export {
+  type AffectedRingSystem,
+  BUILDER_STYLE_FAMILIES,
+  type BuilderGlyph,
+  type BuilderStyleFamily,
+  type DecodedInscription,
+  type DecodedToken,
+  decodeInscription,
+  type GenerateSiteInscriptionOptions,
+  type GlyphStroke,
+  type GlyphSymmetry,
+  generateCultureGlyphs,
+  generateRingHistory,
+  generateSiteInscription,
+  type HistoryEvent,
+  type HistoryEventKind,
+  LORE_CONCEPT_IDS,
+  type LoreBearing,
+  type LoreConceptId,
+  type LoreLandmarkKind,
+  RING_LORE_FLAG,
+  type RingHistory,
+  type SiteInscription,
+} from './lore/index.ts';
 export {
   addNetworkToOverview,
   addPackedNetworkToOverview,
@@ -170,9 +208,33 @@ export {
 } from './terrain/layers.ts';
 export { type RaycastHit, raycastGround } from './terrain/raycast.ts';
 export { generateTile } from './terrain/tile.ts';
+export {
+  findTransitRoute,
+  getTransitLayout,
+  minRimTerminalHeightM,
+  stationById,
+  stationsNear,
+  TRANSIT_FLAG,
+  type TransitHop,
+  type TransitRoute,
+  type TransitRouteOptions,
+  type TransitSegmentState,
+  type TransitStation,
+  type TransitStationKind,
+} from './transit/index.ts';
 export * from './volume/index.ts';
 export { createWater } from './water/index.ts';
 export { unpackNetwork } from './water/network/pack.ts';
+export {
+  createWeatherSample,
+  type PrecipKind,
+  sampleWeatherBand,
+  WEATHER_FLAG,
+  type WeatherLightHint,
+  type WeatherSample,
+  weatherAt,
+  weatherInto,
+} from './weather/index.ts';
 export {
   discoverJobHandlers,
   type JobModule,
