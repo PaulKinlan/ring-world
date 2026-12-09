@@ -1,9 +1,12 @@
 // Pure composition geometry, lighting presets, aspect-ratio letterbox math, postcard Canvas2D
-// composer, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (v2, #3698).
-import type { RingSpec } from '@arcward/core';
+// composer, O'Neill Option B strip metadata, shot-card export, and collision-free `Alt+Shift+9`
+// hotkey guards for `?flags=photo-studio` (v3, #4028).
+import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
+
+export type PhotoStudioHabitatClass = 'Ringworld' | 'Island Three' | 'Rama';
 
 export const PHOTO_STUDIO_FLAG = 'photo-studio';
 export const PHOTO_STUDIO_HOTKEY = 'Alt+Shift+9';
@@ -252,11 +255,17 @@ export function computeLetterboxCrop(
 
 export interface PostcardStampMeta {
   readonly worldName: string;
+  readonly ringKey: string;
   readonly habitatPreset: string;
+  readonly habitatClass: PhotoStudioHabitatClass;
+  readonly generatorId: string;
   readonly generatorLabel: string;
+  readonly stripLabel: string | null;
   readonly altitudeLabel: string;
   readonly gravityLabel: string | null;
   readonly localTimeLabel: string;
+  readonly posS: number;
+  readonly posU: number;
   readonly captionLine: string;
   readonly filename: string;
 }
@@ -269,9 +278,78 @@ const KNOWN_GENERATOR_LABELS: Record<string, string> = {
   'terraced-garden-v1': 'Terraced Garden',
   'volcanic-caldera-v1': 'Volcanic Caldera',
   'coral-atoll-v1': 'Coral Atoll',
+  'desert-dunes-v1': 'Desert Dunes',
+  'glacial-icecap-v1': 'Glacial Icecap',
+  'karst-towers-v1': 'Karst Towers',
+  'braided-delta-v1': 'Braided Delta',
+  'mesa-buttes-v1': 'Mesa Buttes',
+  'basalt-columns-v1': 'Basalt Columns',
+  'oneill-habitat-v1': "O'Neill Habitat",
+  'oneill-banded-v1': "O'Neill Banded 3+3",
   'oneill-valley-v1': "O'Neill Valley",
   'rama-sea-v1': 'Rama Sea',
 };
+
+/**
+ * Resolves O'Neill Option B band-pair count normalizing both even (`bands: 6`) and odd (`bands: 3`)
+ * specs to `3` pairs (`6` alternating `3L+3W` strips); returns `0` for Open Rings & Option A.
+ */
+export function resolvePhotoStudioBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
+    const rounded = Math.round(raw);
+    return Math.min(12, rounded % 2 === 0 ? rounded / 2 : rounded);
+  }
+  if (spec.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/** Classifies habitat geometry cleanly as `'Ringworld'`, `'Island Three'`, or `'Rama'`. */
+export function resolvePhotoStudioHabitatClass(
+  spec:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'radiusM' | 'circumferenceM'>
+    | null
+    | undefined,
+): PhotoStudioHabitatClass {
+  if (spec?.ends !== 'caps') return 'Ringworld';
+  const gen = (spec.generator ?? '').trim().toLowerCase();
+  const radiusM = Number.isFinite(spec.radiusM) ? spec.radiusM : 0;
+  const circM = Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0;
+  const bandPairs = resolvePhotoStudioBandPairs(spec);
+  if (bandPairs === 0 && (gen === 'rama-sea-v1' || radiusM >= 6_000 || circM >= 38_000)) {
+    return 'Rama';
+  }
+  return 'Island Three';
+}
+
+/** Resolves live O'Neill strip label (`Land Strip k/N`, `Window Strip k/N`, `Continuous Land`, or `null` on Open Ring). */
+export function resolvePhotoStudioStripLabel(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: RingPos | null | undefined,
+): string | null {
+  if (spec?.ends !== 'caps') return null;
+  const pairs = resolvePhotoStudioBandPairs(spec);
+  if (pairs === 0) return 'Continuous Land';
+  const totalBands = pairs * 2;
+  const circ =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
+  const safePos: RingPos = {
+    ts0: Number.isFinite(pos?.ts0) ? (pos?.ts0 ?? 0) : 0,
+    s: Number.isFinite(pos?.s) ? (pos?.s ?? 0) : 0,
+    u: Number.isFinite(pos?.u) ? (pos?.u ?? 0) : 0,
+    h: Number.isFinite(pos?.h) ? (pos?.h ?? 0) : 0,
+  };
+  const rawS = absS(safePos);
+  const sAbs = Number.isFinite(rawS) ? rawS : 0;
+  const rawMod = floorMod(sAbs, circ);
+  const frac = Number.isFinite(rawMod) && rawMod >= 0 && rawMod < circ ? rawMod / circ : 0;
+  const idx = Math.floor(frac * totalBands) % totalBands;
+  const num = Math.floor(idx / 2) + 1;
+  return idx % 2 === 0 ? `Land Strip ${num}/${pairs}` : `Window Strip ${num}/${pairs}`;
+}
 
 export function formatGeneratorLabel(raw: string | undefined): string {
   const clean = (raw ?? '').trim().toLowerCase();
@@ -330,8 +408,9 @@ function slugify(raw: string): string {
 export function describeHabitatPreset(spec: RingSpec | undefined): string {
   if (!spec) return 'Open Ringworld';
   if (spec.ends === 'caps') {
-    const bands = typeof spec.bands === 'number' ? spec.bands : 1;
-    return bands >= 2 ? "O'Neill Cylinder · 3+3 Windows" : "O'Neill Cylinder · Continuous";
+    const pairs = resolvePhotoStudioBandPairs(spec);
+    if (pairs > 0) return `O'Neill Cylinder · ${pairs}+${pairs} Windows`;
+    return "O'Neill Cylinder · Continuous";
   }
   return 'Open Ringworld';
 }
@@ -347,23 +426,43 @@ export function formatAltitudeLabel(altitudeM: number | undefined): string {
   return `${rounded} m AGL`;
 }
 
-/** Extracts clean postcard stamp metadata from the live `App` pose, generator, O'Neill `g(h)` & local solar time. */
+/** Extracts clean postcard stamp metadata from the live `App` pose, generator, O'Neill strip & `g(h)` & local solar time. */
 export function buildPostcardStamp(
   app: App | undefined,
   aspect: PhotoStudioAspect,
   fallbackDayFraction?: number,
 ): PostcardStampMeta {
-  const worldName = formatWorldName(app?.address?.ring);
+  const ringKey = (app?.address?.ring ?? app?.spec?.name ?? 'arcward').trim() || 'arcward';
+  const worldName = formatWorldName(app?.address?.ring ?? app?.spec?.name);
   const habitatPreset = describeHabitatPreset(app?.spec);
-  const generatorLabel = formatGeneratorLabel(app?.spec?.generator ?? app?.address?.gen);
+  const habitatClass = resolvePhotoStudioHabitatClass(app?.spec);
+  const rawGen = (app?.spec?.generator ?? app?.address?.gen ?? '').trim();
+  const generatorId = rawGen || 'ring-v1';
+  const generatorLabel = formatGeneratorLabel(generatorId);
   let altitudeM = 0;
+  let posS = 0;
+  let posU = 0;
+  let livePos: RingPos | undefined;
   let dayFraction: number | undefined = fallbackDayFraction;
   try {
     const live = app?.readLiveView?.();
     const cur = app?.readCurrentView?.();
     const pos = live?.pos ?? cur?.pos;
-    if (typeof pos?.h === 'number' && Number.isFinite(pos.h)) {
-      altitudeM = pos.h;
+    if (pos) {
+      livePos = pos;
+      if (typeof pos.h === 'number' && Number.isFinite(pos.h)) {
+        altitudeM = pos.h;
+      }
+      if (typeof pos.u === 'number' && Number.isFinite(pos.u)) {
+        posU = pos.u;
+      }
+      const rawAbs = absS({
+        ts0: Number.isFinite(pos.ts0) ? pos.ts0 : 0,
+        s: Number.isFinite(pos.s) ? pos.s : 0,
+        u: posU,
+        h: altitudeM,
+      });
+      if (Number.isFinite(rawAbs)) posS = rawAbs;
     }
     if (app?.spec && pos && typeof cur?.timeS === 'number' && Number.isFinite(cur.timeS)) {
       if (fallbackDayFraction === undefined || cur.timeS !== 0) {
@@ -376,23 +475,59 @@ export function buildPostcardStamp(
   } catch {
     // Fall back safely when view reader is unavailable.
   }
+  const stripLabel = resolvePhotoStudioStripLabel(app?.spec, livePos);
   const altitudeLabel = formatAltitudeLabel(altitudeM);
   const gravityLabel = formatOneillGravityLabel(app?.spec, altitudeM);
   const localTimeLabel = formatLocalSolarTime(dayFraction);
   const altAndG = gravityLabel ? `${altitudeLabel} · ${gravityLabel}` : altitudeLabel;
-  const captionLine = `${habitatPreset} · ${generatorLabel} · ${altAndG} · ${localTimeLabel}`;
+  const habitatPart =
+    stripLabel && resolvePhotoStudioBandPairs(app?.spec) > 0
+      ? `${habitatPreset} · ${stripLabel}`
+      : habitatPreset;
+  const captionLine = `${habitatPart} · ${generatorLabel} · ${altAndG} · ${localTimeLabel}`;
   const aspectSlug = PHOTO_STUDIO_ASPECTS.find((a) => a.id === aspect)?.slug ?? 'full';
   const filename = `arcward-${slugify(worldName)}-${aspectSlug}.png`;
   return {
     worldName,
+    ringKey,
     habitatPreset,
+    habitatClass,
+    generatorId,
     generatorLabel,
+    stripLabel,
     altitudeLabel,
     gravityLabel,
     localTimeLabel,
+    posS,
+    posU,
     captionLine,
     filename,
   };
+}
+
+export interface ShotMetadataCardInput {
+  readonly stamp: PostcardStampMeta;
+  readonly aspect: PhotoStudioAspect;
+  readonly lighting: PhotoStudioLightingId | null;
+  readonly deepLinkUrl: string;
+}
+
+/** Formats a shareable Shot Metadata & Link card for 1-click clipboard export. */
+export function formatShotMetadataCard(input: ShotMetadataCardInput): string {
+  const { stamp, aspect, lighting, deepLinkUrl } = input;
+  const aspectLabel = PHOTO_STUDIO_ASPECTS.find((a) => a.id === aspect)?.label ?? aspect;
+  const lightingLabel = lighting
+    ? (PHOTO_STUDIO_LIGHTING_PRESETS.find((l) => l.id === lighting)?.label ?? lighting)
+    : 'Live Solar';
+  const stripPart = stamp.stripLabel ? ` · ${stamp.stripLabel}` : '';
+  const gravPart = stamp.gravityLabel ? ` · ${stamp.gravityLabel}` : '';
+  return [
+    `Arcward Shot Card — ${stamp.worldName} (${stamp.ringKey})`,
+    `World: ${stamp.generatorId} (${stamp.generatorLabel}) · ${stamp.habitatClass}${stripPart}`,
+    `Pose: s=${Math.round(stamp.posS)} m, u=${Math.round(stamp.posU)} m · ${stamp.altitudeLabel}${gravPart} · ${stamp.localTimeLabel}`,
+    `Frame: ${aspectLabel} · Lighting: ${lightingLabel}`,
+    `Link: ${deepLinkUrl}`,
+  ].join('\n');
 }
 
 export interface ComposeStudioPostcardInput {

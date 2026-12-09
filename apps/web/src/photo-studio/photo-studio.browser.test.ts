@@ -1,4 +1,4 @@
-// Real Chromium DOM, SVG guides, Canvas2D PNG export & WCAG 2.2 AA tests for `?flags=photo-studio` (v2, #3698).
+// Real Chromium DOM, SVG guides, Canvas2D PNG export, shot-card copy & WCAG 2.2 AA tests for `?flags=photo-studio` (v3, #4028).
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
@@ -102,12 +102,21 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
   it('renders SVG guides, letterbox framing, WCAG 2.2 AA contrast, clean PNG export excluding guides, capture-phase Escape & teardown', async () => {
     const app = makeFakeApp();
     const exports: PhotoStudioExportResult[] = [];
+    const copiedCards: string[] = [];
+    let stageHiddenDuringCapture = false;
 
     activeCtrl = attachPhotoStudio(app, {
       doc: document,
       win: window,
-      captureFrame: async () => makeTestSourceFrame(640, 360),
+      captureFrame: async () => {
+        stageHiddenDuringCapture =
+          document.querySelector<HTMLElement>('.aw-ps-stage')?.hidden === true;
+        return makeTestSourceFrame(640, 360);
+      },
       onExport: (res) => exports.push(res),
+      copyText: async (text) => {
+        copiedCards.push(text);
+      },
     });
 
     const dock = document.querySelector<HTMLElement>('.aw-ps-dock');
@@ -119,10 +128,14 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     expect(panel?.hidden).toBe(true);
     expect(stage?.hidden).toBe(true);
 
-    // Open studio dock via click.
+    // Open studio dock via click; verify guide row semantic role="group".
     trigger?.click();
     expect(activeCtrl.state.open).toBe(true);
     expect(panel?.hidden).toBe(false);
+    const guideGroup = panel?.querySelector<HTMLElement>(
+      '[role="group"][aria-label="Composition guide"]',
+    );
+    expect(guideGroup).not.toBeNull();
 
     // Toggle Rule-of-Thirds, Golden Spiral & Horizon Crosshair guides (pointer-events: none + explicit SVG display="none").
     const thirdsEl = document.querySelector<SVGSVGElement>('[data-guide-svg="thirds"]');
@@ -167,9 +180,11 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     expect(stampSwitch?.getAttribute('aria-checked')).toBe('false');
     expect(activeCtrl.state.stampEnabled).toBe(false);
 
-    // Switch to 21:9 Cinema and export default unstamped PNG -> exact 21:9 dimensions & ZERO guide pixels!
+    // Switch to 21:9 Cinema and export default unstamped PNG -> exact 21:9 dimensions, auto-hidden stage during capture & ZERO guide pixels!
     document.querySelector<HTMLButtonElement>('button[data-aspect="21:9"]')?.click();
     const unstamped = await activeCtrl.capturePostcard();
+    expect(stageHiddenDuringCapture).toBe(true);
+    expect(stage?.hidden).toBe(false);
     expect(unstamped).not.toBeNull();
     expect(unstamped?.width).toBe(640);
     expect(unstamped?.height).toBe(Math.round(640 / (21 / 9)));
@@ -193,16 +208,37 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     expect(stamped?.width).toBe(360);
     expect(stamped?.height).toBe(360);
     expect(stamped?.stamp.habitatPreset).toBe("O'Neill Cylinder · 3+3 Windows");
+    expect(stamped?.stamp.habitatClass).toBe('Island Three');
+    expect(stamped?.stamp.stripLabel).toBe('Land Strip 1/3');
     expect(stamped?.stamp.generatorLabel).toBe('Alpine Fjord');
     expect(stamped?.stamp.altitudeLabel).toBe('320 m AGL');
     expect(stamped?.stamp.gravityLabel).toMatch(/^\d+\.\d{2} g$/);
     expect(stamped?.stamp.localTimeLabel).toBe('18:50 LT');
+    expect(stamped?.stamp.captionLine).toContain('Land Strip 1/3');
     expect(stamped?.stamp.captionLine).toContain('Alpine Fjord');
     const stampedCtx = stamped?.canvas.getContext('2d');
     const stampCornerPx = stampedCtx?.getImageData(24, 360 - 24, 1, 1).data;
     // Stamp dark ribbon reduces blue channel significantly below pure sky #336699 (0x99 = 153).
     expect(stampCornerPx?.[2] ?? 255).toBeLessThan(80);
     expect(exports.length).toBe(2);
+
+    // 1-click Copy Shot Metadata & Link button writes full card + updates aria-live="polite" status.
+    const copyBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-shot-card"]',
+    );
+    expect(copyBtn?.textContent).toBe('Copy Shot Metadata & Link');
+    copyBtn?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(copiedCards.length).toBe(1);
+    expect(copiedCards[0]).toContain('Arcward Shot Card — Amber Hollow (amber-hollow)');
+    expect(copiedCards[0]).toContain(
+      'alpine-fjord-v1 (Alpine Fjord) · Island Three · Land Strip 1/3',
+    );
+    expect(copiedCards[0]).toContain('Frame: 1:1 Square · Lighting: Twilight');
+    expect(copiedCards[0]).toContain('/r/amber-hollow');
+    const statusEl = document.querySelector<HTMLElement>('.aw-ps-status');
+    expect(statusEl?.getAttribute('aria-live')).toBe('polite');
+    expect(statusEl?.textContent).toBe('Copied shot metadata & shareable link to clipboard.');
 
     // WCAG 2.2 AA contrast >= 4.5:1 over pure white sky backdrop.
     if (trigger && panel) {
@@ -221,6 +257,17 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
       if (primary) {
         const pCs = getComputedStyle(primary);
         expect(contrastRatio(pCs.color, pCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+
+      const secondary = panel.querySelector<HTMLElement>('.aw-ps-secondary');
+      if (secondary) {
+        const sCs = getComputedStyle(secondary);
+        expect(contrastRatio(sCs.color, sCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+
+      if (stampSwitch) {
+        const swCs = getComputedStyle(stampSwitch);
+        expect(contrastRatio(swCs.color, swCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
       }
     }
 
