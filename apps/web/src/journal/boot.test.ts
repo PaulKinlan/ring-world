@@ -1,0 +1,249 @@
+import type { RingPos, RingSpec } from '@arcward/core';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { FieldJournalLog, type FieldJournalSnapshot } from '@arcward/sim';
+import { FIELD_JOURNAL_EVENT, type FieldJournalPanelDetail } from '@arcward/ui';
+import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { attachFieldJournal, shouldIgnoreJournalHotkey } from './boot.ts';
+import type { FieldJournalStore } from './store.ts';
+
+function makeFakeDoc() {
+  const listeners = new Map<string, Set<(ev: Event) => void>>();
+  const dispatched: FieldJournalPanelDetail[] = [];
+  let activeElement: unknown = null;
+  const doc = {
+    get activeElement() {
+      return activeElement;
+    },
+    set activeElement(v: unknown) {
+      activeElement = v;
+    },
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev: Event) {
+      if (ev.type === FIELD_JOURNAL_EVENT) {
+        dispatched.push((ev as CustomEvent<FieldJournalPanelDetail>).detail);
+      }
+      for (const fn of [...(listeners.get(ev.type) ?? [])]) fn(ev);
+      return true;
+    },
+    querySelector() {
+      return null;
+    },
+    dispatched,
+  };
+  return doc;
+}
+
+function makeFakeApp(spec: RingSpec) {
+  const simHandlers = new Map<string, Set<(msg: unknown) => void>>();
+  const ringHandlers = new Set<(next: unknown) => void>();
+  let liveView: { pos: RingPos; look: readonly [number, number] } | null = null;
+
+  const app = {
+    spec,
+    address: { ring: spec.name, overrides: {}, flags: ['field-journal'] },
+    readLiveView() {
+      return liveView;
+    },
+    readCurrentView() {
+      return liveView;
+    },
+    sim: {
+      on(type: string, fn: (msg: unknown) => void) {
+        let set = simHandlers.get(type);
+        if (!set) {
+          set = new Set();
+          simHandlers.set(type, set);
+        }
+        set.add(fn);
+        return () => {
+          set?.delete(fn);
+        };
+      },
+      send() {},
+    },
+    onRingChange(fn: (next: unknown) => void) {
+      ringHandlers.add(fn);
+      return () => {
+        throw new Error('ring change disposer failed');
+      };
+    },
+    emitSim(type: string, msg: unknown) {
+      for (const fn of [...(simHandlers.get(type) ?? [])]) fn(msg);
+    },
+    emitRingChange(next: unknown) {
+      for (const fn of [...ringHandlers]) fn(next);
+    },
+    setLiveView(v: { pos: RingPos; look: readonly [number, number] } | null) {
+      liveView = v;
+    },
+  };
+  return app;
+}
+
+describe('apps/web/src/journal/boot hardening (#1939)', () => {
+  it('replays pre-load travelDistanceM & entries on snapshot import without duplicating on null load, and handles sim-time rewind & non-finite poses', async () => {
+    const spec = ringSpecFromName('amber-reach', presets.small).spec;
+    const rk = new FieldJournalLog('tmp' as never, spec.circumferenceM);
+    expect(rk.summary().totalEntries).toBe(0);
+
+    // Pre-seed persisted snapshot with 1 entry and 100 m travel distance.
+    let resolveLoad!: (snap: FieldJournalSnapshot | null) => void;
+    const loadP = new Promise<FieldJournalSnapshot | null>((r) => {
+      resolveLoad = r;
+    });
+    const scheduledSaves: Array<{ ringKey: string; snap: FieldJournalSnapshot | null }> = [];
+    let loadedRingKey = '';
+
+    const fakeStore: FieldJournalStore = {
+      backend: 'memory',
+      load(key) {
+        loadedRingKey = key;
+        return loadP;
+      },
+      async save() {
+        return true;
+      },
+      scheduleSave(key, getSnapshot) {
+        scheduledSaves.push({ ringKey: key, snap: getSnapshot() });
+      },
+      async flush() {},
+      dispose() {},
+    };
+
+    const doc = makeFakeDoc();
+    const app = makeFakeApp(spec);
+    const ctrl = attachFieldJournal(app as unknown as App, {
+      doc: doc as unknown as Document,
+      store: fakeStore,
+      provinceIdAt: () => 7,
+    });
+
+    // Move 40 m while hydration is still in flight.
+    app.emitSim('view', {
+      pos: { ts0: 0, s: 0, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 10,
+    });
+    app.emitSim('view', {
+      pos: { ts0: 0, s: 40, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 12,
+    });
+
+    // Non-finite view/discovery messages must be ignored cleanly without poisoning state.
+    app.emitSim('view', {
+      pos: { ts0: Number.NaN, s: 0, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 14,
+    });
+    app.emitSim('discovery', {
+      entry: { pos: { ts0: 0, s: Number.POSITIVE_INFINITY, u: 0, h: 10 } },
+    });
+
+    // Resolve persisted snapshot (100 m travel + 1 entry).
+    const persisted = new FieldJournalLog(loadedRingKey as never, spec.circumferenceM);
+    persisted.addTravelDistanceM(100);
+    persisted.recordEntry({
+      kind: 'postcard',
+      pos: { ts0: 1, s: 5, u: 0, h: 12 },
+      tags: ['vista'],
+      glyph: null,
+      pinned: false,
+      simTimeS: 5,
+    });
+    resolveLoad(persisted.exportSnapshot());
+    await new Promise((r) => setTimeout(r, 15));
+
+    const latest = doc.dispatched[doc.dispatched.length - 1];
+    expect(latest?.summary?.distanceTraveledM).toBeCloseTo(140, 3);
+    expect(latest?.summary?.totalEntries).toBeGreaterThanOrEqual(2);
+    expect(scheduledSaves.length).toBeGreaterThanOrEqual(1);
+
+    // Backward sim-time rewind must NOT suppress subsequent survey logging.
+    app.setLiveView({ pos: { ts0: 0, s: 40, u: 0, h: 10 }, look: [0, 0] });
+    app.emitSim('survey', { kind: 'ground', distanceM: 50, water: false, artificial: false });
+    const countAfterFirst = doc.dispatched[doc.dispatched.length - 1]?.summary?.totalEntries ?? 0;
+    app.emitSim('view', {
+      pos: { ts0: 0, s: 40, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 2,
+    });
+    app.emitSim('survey', { kind: 'ground', distanceM: 50, water: false, artificial: false });
+    const countAfterRewind = doc.dispatched[doc.dispatched.length - 1]?.summary?.totalEntries ?? 0;
+    expect(countAfterRewind).toBe(countAfterFirst + 1);
+
+    // Malformed onRingChange without spec must not throw.
+    expect(() => app.emitRingChange({})).not.toThrow();
+
+    // Throwing disposer in stop() must not prevent final { active: false } dispatch.
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(doc.dispatched[doc.dispatched.length - 1]?.active).toBe(false);
+  });
+
+  it('recovers cleanly when store.load() rejects and ignores KeyJ when doc.activeElement is editable (#1939)', async () => {
+    const spec = ringSpecFromName('amber-reach', presets.small).spec;
+    const doc = makeFakeDoc();
+    doc.activeElement = { tagName: 'INPUT', type: 'text', isContentEditable: false };
+    expect(
+      shouldIgnoreJournalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+        },
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    const savedKeys: string[] = [];
+    const rejectingStore: FieldJournalStore = {
+      backend: 'memory',
+      async load() {
+        throw new Error('storage read failed');
+      },
+      async save() {
+        return true;
+      },
+      scheduleSave(k) {
+        savedKeys.push(k);
+      },
+      async flush() {},
+      dispose() {},
+    };
+
+    const app = makeFakeApp(spec);
+    const ctrl = attachFieldJournal(app as unknown as App, {
+      doc: doc as unknown as Document,
+      store: rejectingStore,
+      provinceIdAt: () => -1,
+    });
+
+    // After rejected load() (no snapshot imported), hydrating clears without duplicating pre-load entries.
+    app.setLiveView({ pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] });
+    app.emitSim('survey', { kind: 'ground', distanceM: 25, water: false, artificial: false });
+    await new Promise((r) => setTimeout(r, 15));
+    const afterLoad = doc.dispatched[doc.dispatched.length - 1];
+    expect(afterLoad?.summary?.totalEntries).toBe(1);
+
+    app.emitSim('view', { pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0], timeS: 1 });
+    app.emitSim('view', { pos: { ts0: 0, s: 30, u: 0, h: 10 }, look: [0, 0], timeS: 2 });
+    expect(savedKeys.length).toBeGreaterThanOrEqual(1);
+
+    ctrl.stop();
+  });
+});
