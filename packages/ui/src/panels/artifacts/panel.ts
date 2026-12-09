@@ -670,17 +670,20 @@ const panel: Panel = {
 
     const closeComposer = (): void => {
       if (!dialogEl) return;
+      if (!dialogEl.open && !dialogEl.hasAttribute('open')) {
+        dialogEl.removeAttribute('aria-modal');
+        returnFocusTo = null;
+        return;
+      }
       dialogEl.removeAttribute('aria-modal');
-      if (dialogEl.open) {
-        if (typeof dialogEl.close === 'function') {
-          try {
-            dialogEl.close();
-          } catch {
-            dialogEl.removeAttribute('open');
-          }
-        } else {
+      if (dialogEl.open && typeof dialogEl.close === 'function') {
+        try {
+          dialogEl.close();
+        } catch {
           dialogEl.removeAttribute('open');
         }
+      } else {
+        dialogEl.removeAttribute('open');
       }
       const back = returnFocusTo;
       returnFocusTo = null;
@@ -1185,6 +1188,7 @@ const panel: Panel = {
       ) as HTMLDialogElement;
       dialogEl.addEventListener('close', () => {
         dialogEl?.removeAttribute('aria-modal');
+        returnFocusTo = null;
       });
       dialogEl.addEventListener('cancel', (e) => {
         e.preventDefault();

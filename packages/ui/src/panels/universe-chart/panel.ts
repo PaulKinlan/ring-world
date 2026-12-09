@@ -332,21 +332,24 @@ export function mountUniverseChartPanel(
 
   function closeDialog(): void {
     if (!dialog) return;
-    if (dialog.open || dialog.hasAttribute('open')) {
-      if (typeof dialog.close === 'function' && dialog.open) {
-        try {
-          dialog.close();
-        } catch {
-          dialog.removeAttribute('open');
-        }
-      } else {
+    if (!dialog.open && !dialog.hasAttribute('open')) {
+      dialog.removeAttribute('aria-modal');
+      returnFocusEl = null;
+      return;
+    }
+    if (typeof dialog.close === 'function' && dialog.open) {
+      try {
+        dialog.close();
+      } catch {
         dialog.removeAttribute('open');
       }
+    } else {
+      dialog.removeAttribute('open');
     }
     dialog.removeAttribute('aria-modal');
     const target = returnFocusEl;
     returnFocusEl = null;
-    if (target?.isConnected && typeof target.focus === 'function') {
+    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
       target.focus();
     }
   }

@@ -609,6 +609,11 @@ const panel: Panel = {
 
     const closeComposer = (): void => {
       if (!dialogEl) return;
+      if (!dialogEl.open && !dialogEl.hasAttribute('open')) {
+        dialogEl.removeAttribute('aria-modal');
+        returnFocusTo = null;
+        return;
+      }
       if (dialogEl.open && typeof dialogEl.close === 'function') {
         try {
           dialogEl.close();

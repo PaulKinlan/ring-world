@@ -504,18 +504,21 @@ export function mountTransitRidePanel(
 
   function closeDialog(): void {
     if (!dialog) return;
-    if (dialog.open) {
-      if (typeof dialog.close === 'function') {
-        try {
-          dialog.close();
-        } catch {
-          dialog.removeAttribute('open');
-        }
-      } else {
+    if (!dialog.open && !dialog.hasAttribute('open')) {
+      dialog.removeAttribute('aria-modal');
+      returnFocusEl = null;
+      return;
+    }
+    if (dialog.open && typeof dialog.close === 'function') {
+      try {
+        dialog.close();
+      } catch {
         dialog.removeAttribute('open');
       }
-      emitAction({ action: 'close-selector' });
+    } else {
+      dialog.removeAttribute('open');
     }
+    emitAction({ action: 'close-selector' });
     dialog.removeAttribute('aria-modal');
     const target = returnFocusEl;
     returnFocusEl = null;
@@ -971,7 +974,7 @@ export function mountTransitRidePanel(
     },
     destroy() {
       if (destroyed) return;
-      const wasOpen = Boolean(dialog?.open);
+      const wasOpen = Boolean(dialog?.open || dialog?.hasAttribute('open'));
       destroyed = true;
       built = false;
       lastDetail = null;
