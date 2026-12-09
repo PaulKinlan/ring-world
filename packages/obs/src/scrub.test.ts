@@ -95,6 +95,30 @@ describe('scrubContextAddress (exact shareable world links)', () => {
     const seg = scrubbed.split('/')[2] as string;
     expect(decodeURIComponent(seg)).toBe(ring);
   });
+
+  it('scrubs URL userinfo, protocol-relative hosts, nested ? secrets, long stack lines, surrogate splits, and non-strings', () => {
+    expect(scrubText(null as never)).toBe('');
+    expect(scrubUrl(undefined as never)).toBe('');
+    expect(scrubContextAddress(123 as never)).toBe('');
+    expect(scrubStack(false as never)).toBe('');
+
+    // Malformed URL that fails new URL() drops user:secret@host credentials before fallback scrubbing.
+    expect(scrubUrl('http://alice:supersecret@[bad/path?token=1')).toBe('http://[bad/path?<q>');
+    expect(
+      scrubContextAddress('//alice:secret@arcward.app/r/my-ring/kalo?t=0.5?secret=9&look=1,2'),
+    ).toBe('/r/my-ring/kalo?t=0.5?<q>&look=1,2');
+
+    // Truncating scrubText at 500 chars backs off 1 UTF-16 unit to avoid leaving a lone high surrogate.
+    const msg = `${'a'.repeat(499)}🪐trailing`;
+    const truncated = scrubText(msg);
+    expect(truncated.endsWith('…')).toBe(true);
+    const lastCode = truncated.charCodeAt(truncated.length - 2);
+    expect(lastCode < 0xd800 || lastCode > 0xdbff).toBe(true);
+
+    // Oversized stack frame lines are bounded safely.
+    const hugeLine = `at fn (https://a.test/assets/app.js:1:2) ${'x'.repeat(2000)}`;
+    expect(scrubStack(hugeLine).length).toBeLessThan(520);
+  });
 });
 
 describe('telemetry switch', () => {

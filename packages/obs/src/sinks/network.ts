@@ -102,6 +102,15 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   let draining = false;
   let closed = false;
 
+  function safeNow(): number {
+    try {
+      const t = now();
+      return Number.isFinite(t) ? t : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   function post(body: string): Promise<void> {
     let req: Promise<Response>;
     try {
@@ -117,15 +126,23 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     }
     return req.then(
       (res) => {
-        if (res.ok) {
+        if (res?.ok) {
           stats.sent++;
           return;
         }
         stats.failed++;
-        if (res.status === 429 || res.status === 503) {
-          const after = Number(res.headers.get('retry-after'));
-          const ms = after > 0 ? Math.min(after * 1000, MAX_BACKOFF_MS) : NETWORK_BACKOFF_MS;
-          backoffUntil = now() + ms;
+        if (res && (res.status === 429 || res.status === 503)) {
+          let after = Number.NaN;
+          try {
+            after = Number(res.headers?.get?.('retry-after'));
+          } catch {
+            after = Number.NaN;
+          }
+          const ms =
+            Number.isFinite(after) && after > 0
+              ? Math.min(after * 1000, MAX_BACKOFF_MS)
+              : NETWORK_BACKOFF_MS;
+          backoffUntil = safeNow() + ms;
           draining = false;
         }
       },
@@ -154,7 +171,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
         continue;
       }
       for (let i = 0; i < r.consumed; i++) {
-        if (g.records[i]?.k !== 'error') g.nonErrors--;
+        if (g.records[i]?.k !== 'error' && g.nonErrors > 0) g.nonErrors--;
       }
       g.records.splice(0, r.consumed);
       held -= r.consumed;
@@ -168,7 +185,11 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
 
   function pump(): void {
     if (closed || inFlight || !draining) return;
-    if (now() < backoffUntil) {
+    const tNow = safeNow();
+    if (backoffUntil - tNow > MAX_BACKOFF_MS) {
+      backoffUntil = tNow + MAX_BACKOFF_MS;
+    }
+    if (tNow < backoffUntil) {
       draining = false;
       return;
     }
@@ -241,22 +262,32 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       while (inFlight) await inFlight;
     },
     write(records, ctx) {
-      if (closed) return;
+      if (closed || !Array.isArray(records) || records.length === 0) return;
       let g = groups[groups.length - 1];
       if (!g || g.ctx !== ctx) {
         g = { ctx, records: [], nonErrors: 0 };
         groups.push(g);
       }
       let hasError = false;
+      let added = 0;
       for (const r of records) {
+        if (!r || typeof r !== 'object') continue;
         g.records.push(r);
+        added++;
         if (r.k === 'error') hasError = true;
         else g.nonErrors++;
       }
-      held += records.length;
+      if (added === 0) {
+        if (g.records.length === 0) groups.pop();
+        return;
+      }
+      held += added;
       if (held > NETWORK_BUFFER_MAX) trim();
       if (hasError && errorTimer === undefined) {
-        errorTimer = setTimeout(() => send(false), ERROR_FLUSH_MS);
+        errorTimer = setTimeout(() => {
+          if (!closed) send(false);
+        }, ERROR_FLUSH_MS);
+        (errorTimer as { unref?: () => void }).unref?.();
       }
     },
     flush(final) {

@@ -95,7 +95,8 @@ function recordTime(r: ObsRecord): number {
  * are removed.
  */
 function safeContext(ctx: ObsContext): ObsContext {
-  return { ...ctx, address: scrubContextAddress(ctx.address) };
+  const addr = typeof ctx?.address === 'string' ? scrubContextAddress(ctx.address) : '';
+  return { ...ctx, address: addr };
 }
 
 export function startHub(opts: HubOptions): Hub {
@@ -118,6 +119,7 @@ export function startHub(opts: HubOptions): Hub {
   const history: Array<{ from: number; ctx: ObsContext }> = [{ from: 0, ctx }];
 
   function ctxAt(t: number): ObsContext {
+    if (!Number.isFinite(t)) return history[history.length - 1]?.ctx ?? ctx;
     for (let i = history.length - 1; i > 0; i--) {
       const h = history[i];
       if (h && t >= h.from) return h.ctx;
@@ -176,10 +178,19 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   function receive(incoming: ObsRecord[]): void {
-    if (closed) return;
-    const records = prepareRecords(incoming);
+    if (closed || !Array.isArray(incoming) || incoming.length === 0) return;
+    const filtered = incoming.every((r) => r != null && typeof r === 'object')
+      ? incoming
+      : incoming.filter((r): r is ObsRecord => r != null && typeof r === 'object');
+    if (filtered.length === 0) return;
+    const records = prepareRecords(filtered);
     const latest = history[history.length - 1]?.from ?? 0;
-    if (records.every((r) => recordTime(r) >= latest)) {
+    if (
+      records.every((r) => {
+        const rt = recordTime(r);
+        return !Number.isFinite(rt) || rt >= latest;
+      })
+    ) {
       write(records, ctx);
       return;
     }
@@ -199,11 +210,11 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   function addPort(port: MessagePort): void {
-    if (stopped) return;
+    if (stopped || !port) return;
     port.onmessage = (ev: MessageEvent) => {
       if (stopped) return;
-      const m = ev.data;
-      if (isMessage(m) && m.type === 'obs') receive(m.records);
+      const m = ev?.data;
+      if (isMessage(m) && m.type === 'obs' && Array.isArray(m.records)) receive(m.records);
     };
     ports.push(port);
   }
@@ -258,14 +269,17 @@ export function startHub(opts: HubOptions): Hub {
       return ctx;
     },
     setContext(partial) {
-      if (stopped) return;
+      if (stopped || !partial || typeof partial !== 'object') return;
       flushAll();
       ctx = safeContext({ ...ctx, ...partial });
-      history.push({ from: nowEpoch(), ctx });
+      const prevFrom = history[history.length - 1]?.from ?? 0;
+      const rawEpoch = nowEpoch();
+      const from = Number.isFinite(rawEpoch) ? Math.max(prevFrom, rawEpoch) : prevFrom;
+      history.push({ from, ctx });
       if (history.length > CONTEXT_HISTORY) history.shift();
     },
     addSink(sink) {
-      if (stopped) return;
+      if (stopped || !sink || sinks.includes(sink)) return;
       sinks.push(sink);
     },
     removeSink(sink) {
@@ -282,7 +296,13 @@ export function startHub(opts: HubOptions): Hub {
       if (stopped) return;
       stopped = true;
       crashReplayProvider = null;
-      for (const p of ports) p.onmessage = null;
+      for (const p of ports) {
+        try {
+          p.onmessage = null;
+        } catch {
+          // Ignore neutered/closed port assignment errors during shutdown.
+        }
+      }
       ports.length = 0;
       for (const s of stops) {
         try {

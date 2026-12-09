@@ -405,4 +405,39 @@ describe('network sink', () => {
     sink.flush?.(true);
     expect(sink.stats.sent).toBe(2);
   });
+
+  it('guards headerless 429 mocks, backward clock jumps during backoff, and empty/malformed writes', async () => {
+    let t = 1_000_000;
+    let status = 429;
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      now: () => t,
+      fetch: async () =>
+        ({
+          ok: status >= 200 && status < 300,
+          status,
+        }) as unknown as Response,
+    });
+    sink.write([], ctxA);
+    sink.write([null as never, undefined as never], ctxA);
+    expect(sink.stats.dropped).toBe(0);
+
+    sink.write([ev('one')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.failed).toBe(1);
+
+    // Even if clock jumps far backward (t=0 << tNow_old=1_000_000), backoffUntil re-clamps to <= MAX_BACKOFF_MS.
+    t = 0;
+    sink.write([ev('two')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.sent).toBe(0);
+
+    t = 5 * 60_000 + 1;
+    status = 204;
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.sent).toBe(1);
+  });
 });
