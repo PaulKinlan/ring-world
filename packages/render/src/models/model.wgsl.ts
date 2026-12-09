@@ -20,11 +20,13 @@ import { ambientSampleWgsl } from '../ambient/resources.ts';
 import { SHADOW_CASTER_WGSL } from '../shadows/casters.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import { modelMaterialWgsl } from './material/index.ts';
 
 /** Bind groups of the lit and prepass pipelines. */
 export const MODEL_GROUP = 0;
 export const MODEL_SHADOW_GROUP = 1;
 export const MODEL_AMBIENT_GROUP = 2;
+export const MODEL_MATERIAL_GROUP = 3;
 /** Group of the model bindings in the shadow caster pipelines (group 0 is the cascade). */
 export const MODEL_CASTER_GROUP = 1;
 
@@ -323,7 +325,9 @@ fn fsShadowFade(in: ModelCasterOut) {
 `;
 
 /** The lit and prepass module: entry points vs, fs, fsFade, fsPrepass, fsPrepassFade. */
-export function buildModelShaderWgsl(surface: string = MODEL_SURFACE_WGSL): string {
+export function buildModelShaderWgsl(
+  surface: string = modelMaterialWgsl(MODEL_MATERIAL_GROUP),
+): string {
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     bindingsWgsl(MODEL_GROUP),
