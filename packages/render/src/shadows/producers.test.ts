@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ContactShadowPass } from './contact.ts';
 import contactBodyWgsl from './contact.wgsl?raw';
 import { ShadowResources } from './resources.ts';
+import shadowSampleWgsl from './shadow-sample.wgsl?raw';
 
 const g = globalThis as unknown as {
   GPUBufferUsage?: Record<string, number>;
@@ -160,5 +161,124 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
       maxErr = Math.max(maxErr, Math.abs(uRef - uOpt), Math.abs(vRef - vOpt));
     }
     expect(maxErr).toBeLessThan(1e-5);
+  });
+
+  it('pins convex bothInBounds fast path and octUnnormContact back-facing early exit in contact.wgsl', () => {
+    expect(contactBodyWgsl).toContain('let s1 = s0 + sd;');
+    expect(contactBodyWgsl).toContain('let bothInBounds =');
+    expect(contactBodyWgsl).toContain('fn octUnnormContact(e: vec2<f32>) -> vec3<f32>');
+    expect(contactBodyWgsl).toContain('if (len2 > 1e-8 && dot(rawN, frame.sunDir.xyz) <= 0.0)');
+
+    // Convexity check: when s0 and s1 have positive w inside (0, w)^2, all t in [0.02, 1] stay in (0, 1)^2.
+    let seed = 137;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let k = 0; k < 2000; k++) {
+      const w0 = 0.2 + rnd() * 20;
+      const w1 = 0.2 + rnd() * 20;
+      const x0 = (0.01 + rnd() * 0.98) * w0;
+      const y0 = (0.01 + rnd() * 0.98) * w0;
+      const x1 = (0.01 + rnd() * 0.98) * w1;
+      const y1 = (0.01 + rnd() * 0.98) * w1;
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const dw = w1 - w0;
+      for (let i = 0; i < 12; i++) {
+        const t = Math.min(Math.max((i + 0.5) / 12, 0.02), 1);
+        const cw = w0 + dw * t;
+        const u = (x0 + dx * t) / cw;
+        const v = (y0 + dy * t) / cw;
+        expect(cw).toBeGreaterThan(1e-5);
+        expect(u).toBeGreaterThan(0);
+        expect(u).toBeLessThan(1);
+        expect(v).toBeGreaterThan(0);
+        expect(v).toBeLessThan(1);
+      }
+    }
+  });
+
+  it('pins loop-free 4x textureGatherCompare 3x3 PCF and constant-cascade dispatch in shadow-sample.wgsl', () => {
+    const fnBody = (name: string): string => {
+      const start = shadowSampleWgsl.indexOf(`fn ${name}(`);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const next = shadowSampleWgsl.indexOf('\nfn ', start + 1);
+      return shadowSampleWgsl.slice(start, next < 0 ? undefined : next);
+    };
+    const sampleFn = fnBody('shadowCascadeSample');
+    expect(sampleFn).not.toMatch(/\bfor\s*\(/);
+    const gathers = [...sampleFn.matchAll(/textureGatherCompare\(/g)];
+    expect(gathers).toHaveLength(4);
+
+    const cascAt = fnBody('shadowCascadesAt');
+    expect(cascAt).toContain('shadowCascadeOne(worldPos, normal, 0)');
+    expect(cascAt).toContain('shadowCascadeOne(worldPos, normal, 1)');
+    expect(cascAt).toContain('shadowCascadeOne(worldPos, normal, 2)');
+    expect(cascAt).toContain('shadowCascadeOne(worldPos, normal, 3)');
+
+    // Exact equivalence between 9 bilinear taps and 4 gather quads weighted [1-f, 1, 1, f].
+    const N = 16;
+    const grid = Array.from({ length: N }, (_, y) =>
+      Array.from({ length: N }, (_, x) => ((x * 7 + y * 13) % 5 === 0 ? 0 : 1)),
+    );
+    const texAt = (ix: number, iy: number): number =>
+      grid[Math.min(Math.max(iy, 0), N - 1)]?.[Math.min(Math.max(ix, 0), N - 1)] ?? 1;
+    const sampleBilinear = (u: number, v: number): number => {
+      const px = u * N - 0.5;
+      const py = v * N - 0.5;
+      const x0 = Math.floor(px);
+      const y0 = Math.floor(py);
+      const fx = px - x0;
+      const fy = py - y0;
+      const a = texAt(x0, y0) * (1 - fx) + texAt(x0 + 1, y0) * fx;
+      const b = texAt(x0, y0 + 1) * (1 - fx) + texAt(x0 + 1, y0 + 1) * fx;
+      return a * (1 - fy) + b * fy;
+    };
+
+    const texel = 1 / N;
+    let maxErr = 0;
+    for (let sy = 20; sy < 140; sy += 3) {
+      for (let sx = 20; sx < 140; sx += 3) {
+        const u = sx / 160;
+        const v = sy / 160;
+        let refSum = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            refSum += sampleBilinear(u + dx * texel, v + dy * texel);
+          }
+        }
+        const ref = refSum / 9;
+
+        const stx = u * N - 0.5;
+        const sty = v * N - 0.5;
+        const bx = Math.floor(stx);
+        const by = Math.floor(sty);
+        const fx = stx - bx;
+        const fy = sty - by;
+        const wx0 = 1 - fx;
+        const wy0 = 1 - fy;
+        const r0 =
+          texAt(bx - 1, by - 1) * wx0 +
+          texAt(bx, by - 1) +
+          texAt(bx + 1, by - 1) +
+          texAt(bx + 2, by - 1) * fx;
+        const r1 =
+          texAt(bx - 1, by) * wx0 + texAt(bx, by) + texAt(bx + 1, by) + texAt(bx + 2, by) * fx;
+        const r2 =
+          texAt(bx - 1, by + 1) * wx0 +
+          texAt(bx, by + 1) +
+          texAt(bx + 1, by + 1) +
+          texAt(bx + 2, by + 1) * fx;
+        const r3 =
+          texAt(bx - 1, by + 2) * wx0 +
+          texAt(bx, by + 2) +
+          texAt(bx + 1, by + 2) +
+          texAt(bx + 2, by + 2) * fx;
+        const gather = (r0 * wy0 + r1 + r2 + r3 * fy) / 9;
+        maxErr = Math.max(maxErr, Math.abs(ref - gather));
+      }
+    }
+    expect(maxErr).toBeLessThan(1e-12);
   });
 });

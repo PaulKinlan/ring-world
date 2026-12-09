@@ -62,7 +62,7 @@ fn shadowRingOffset(worldPos: vec3<f32>) -> vec2<f32> {
 fn shadowHfSampleLevel(ringPosZ: f32, d: vec2<f32>, level: i32) -> f32 {
   let texels = max(1.0, shadowU.hfInfo.y);
   // Texel k stands for the point (k - texels / 2) texels from the centre.
-  let uv = (d * 0.5 * texels + 0.5 * texels + 0.5) / texels;
+  let uv = d * 0.5 + (0.5 + 0.5 / texels);
   let s = textureSampleLevel(shadowHf, shadowLinear, uv, level, 0.0);
   // s.r holds ground visibility; s.g and s.b hold the umbra and penumbra height ceilings (m).
   let span = max(s.b - s.g, 0.05);
@@ -127,18 +127,28 @@ fn shadowHeightfieldAt(worldPos: vec3<f32>) -> f32 {
   return clamp(acc.x, 0.0, 1.0);
 }
 
-// One cascade, filtered over 3 x 3 texels. `clip` is the point in that cascade's clip space.
+// One cascade, filtered over 3 x 3 texels via 4x hardware textureGatherCompare with exact
+// [1-f, 1, 1, f] separable weights over the 4x4 texel support. `clip` is in cascade clip space.
 fn shadowCascadeSample(clip: vec3<f32>, cascade: i32) -> f32 {
   let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
+  let texels = shadowU.cascadeInfo.y;
   let texel = shadowU.cascadeInfo.z;
-  var lit = 0.0;
-  for (var y = -1; y <= 1; y++) {
-    for (var x = -1; x <= 1; x++) {
-      let at = uv + vec2<f32>(f32(x), f32(y)) * texel;
-      lit += textureSampleCompareLevel(shadowCascadeMap, shadowCompare, at, cascade, clip.z);
-    }
-  }
-  return lit / 9.0;
+  let st = uv * texels - 0.5;
+  let base = floor(st);
+  let f = st - base;
+  let uv0 = base * texel;
+  let step2 = 2.0 * texel;
+  let g00 = textureGatherCompare(shadowCascadeMap, shadowCompare, uv0, cascade, clip.z);
+  let g10 = textureGatherCompare(shadowCascadeMap, shadowCompare, uv0 + vec2<f32>(step2, 0.0), cascade, clip.z);
+  let g01 = textureGatherCompare(shadowCascadeMap, shadowCompare, uv0 + vec2<f32>(0.0, step2), cascade, clip.z);
+  let g11 = textureGatherCompare(shadowCascadeMap, shadowCompare, uv0 + vec2<f32>(step2, step2), cascade, clip.z);
+  let wx0 = 1.0 - f.x;
+  let wy0 = 1.0 - f.y;
+  let r0 = g00.w * wx0 + g00.z + g10.w + g10.z * f.x;
+  let r1 = g00.x * wx0 + g00.y + g10.x + g10.y * f.x;
+  let r2 = g01.w * wx0 + g01.z + g11.w + g11.z * f.x;
+  let r3 = g01.x * wx0 + g01.y + g11.x + g11.y * f.x;
+  return (r0 * wy0 + r1 + r2 + r3 * f.y) * (1.0 / 9.0);
 }
 
 // One cascade at a point: filtered depth compare, with the point pushed off its surface
@@ -194,7 +204,16 @@ fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
     return 1.0;
   }
   let end = shadowU.cascadeFar[i];
-  let v = shadowCascadeOne(worldPos, normal, i);
+  var v = 1.0;
+  if (i == 0) {
+    v = shadowCascadeOne(worldPos, normal, 0);
+  } else if (i == 1) {
+    v = shadowCascadeOne(worldPos, normal, 1);
+  } else if (i == 2) {
+    v = shadowCascadeOne(worldPos, normal, 2);
+  } else {
+    v = shadowCascadeOne(worldPos, normal, 3);
+  }
   if (i == count - 1) {
     let fadeSpan = shadowU.cascadeInfo.w;
     let fade = select(0.0, smoothstep(end - max(fadeSpan, 1e-4), end, dist), fadeSpan > 1e-4);
@@ -202,7 +221,14 @@ fn shadowCascadesAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
   }
   let blendFrom = end * (1.0 - SHADOW_CASCADE_BLEND);
   if (dist > blendFrom) {
-    let next = shadowCascadeOne(worldPos, normal, i + 1);
+    var next = 1.0;
+    if (i == 0) {
+      next = shadowCascadeOne(worldPos, normal, 1);
+    } else if (i == 1) {
+      next = shadowCascadeOne(worldPos, normal, 2);
+    } else {
+      next = shadowCascadeOne(worldPos, normal, 3);
+    }
     return mix(v, next, clamp((dist - blendFrom) / max(end - blendFrom, 1e-5), 0.0, 1.0));
   }
   return v;
