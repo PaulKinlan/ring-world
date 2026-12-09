@@ -278,7 +278,11 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
   const onPageHide = (): void => {
     void flush();
   };
-  eventTarget?.addEventListener('pagehide', onPageHide);
+  try {
+    eventTarget?.addEventListener('pagehide', onPageHide);
+  } catch {
+    // Ignore restricted EventTarget registrations cleanly.
+  }
 
   return {
     async load(ringKey: RingKey): Promise<AtlasSnapshot | null> {
@@ -322,14 +326,28 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
     },
 
     save(snapshot: AtlasSnapshot): void {
-      if (unavailable || disposed || !snapshot || typeof snapshot !== 'object') return;
-      if (typeof snapshot.ringKey !== 'string' || snapshot.ringKey.length === 0) return;
+      if (
+        unavailable ||
+        disposed ||
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        Array.isArray(snapshot)
+      ) {
+        return;
+      }
+      if (
+        typeof snapshot.ringKey !== 'string' ||
+        snapshot.ringKey.length === 0 ||
+        snapshot.ringKey.length > 256
+      ) {
+        return;
+      }
       pending.set(snapshot.ringKey, snapshot);
       if (openDb === null && openPromise === null) void ensureOpen();
       if (timer === undefined) {
         timer = setTimeout(() => {
           timer = undefined;
-          void flush();
+          if (!disposed) void flush();
         }, debounceMs);
       }
     },

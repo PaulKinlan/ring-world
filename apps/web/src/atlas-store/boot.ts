@@ -32,7 +32,10 @@ export interface AttachAtlasStoreOptions extends AtlasStoreOptions {
 
 function channelAtlasLink(sim: Channel<SimToMain, MainToSim>): AtlasSimLink {
   return {
-    onAtlas: (listener) => sim.on('atlas', (msg) => listener(msg.snapshot)),
+    onAtlas: (listener) =>
+      sim.on('atlas', (msg) => {
+        if (msg && typeof msg === 'object' && msg.snapshot) listener(msg.snapshot);
+      }),
     sendLoadAtlas: (snapshot) => sim.send({ v: 1, type: 'loadAtlas', snapshot }),
   };
 }
