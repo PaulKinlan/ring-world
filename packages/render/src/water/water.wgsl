@@ -79,15 +79,16 @@ struct VIn {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) camRelPos: vec3<f32>,
-  @location(1) worldCoord: vec2<f32>,
+  // xyz: camRelPos, w: precomputed ripple detail activity (0..1)
+  @location(0) camRelAndAct: vec4<f32>,
+  // xy: worldCoord (m), z: precomputed flow speed (m/s), w: kindId
+  @location(1) worldCoordInfo: vec4<f32>,
   // xy: flow (m/s), z: signed depth (surfaceM - bedM), w: wet coverage (0..1)
   @location(2) flowDepthCov: vec4<f32>,
-  // x: slopeNorm (0..1), y: kindId, z: waveCrest, w: rapidsBoost
-  @location(3) surfaceInfo: vec4<f32>,
-  @location(4) waveNormal: vec3<f32>,
-  // xy: cosTheta, sinTheta for cylinder normal rotation; zw: unused
-  @location(5) cyl: vec2<f32>,
+  // Pre-rotated world-space macro wave normal in camera-relative frame
+  @location(3) worldNormal: vec3<f32>,
+  // Precomputed vertex foam drivers: (speedMask, dropMask, crestMask, rapidsBoost)
+  @location(4) foamInfo: vec4<f32>,
 };
 
 fn sincSafeW(x: f32) -> f32 {
@@ -249,32 +250,39 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     (finalH - camH) + ds * (s2 * sinHalf) - 2.0 * finalH * (sinHalf * sinHalf),
   );
 
+  let speed = length(flow);
+  let detailKindScale = waveKindScaleW(kindId);
+  let activity = max(water.scatterAndWave.w * (0.35 + 0.65 * detailKindScale), clamp(speed * 0.38, 0.0, 1.0));
+  let worldN = normalize(vec3<f32>(
+    waveN.x * cosTheta - waveN.z * sinTheta,
+    waveN.y,
+    waveN.x * sinTheta + waveN.z * cosTheta,
+  ));
+  let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
+  let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, metaSample.b * 0.35);
+  let crestMask = smoothstep(0.55, 1.0, crest);
+
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.camRelPos = camRelPos;
-  out.worldCoord = worldCoord;
+  out.camRelAndAct = vec4<f32>(camRelPos, activity);
+  out.worldCoordInfo = vec4<f32>(worldCoord, speed, f32(kindId));
   out.flowDepthCov = vec4<f32>(flow, depthM, cov);
-  out.surfaceInfo = vec4<f32>(metaSample.b, f32(kindId), crest, metaSample.a);
-  out.waveNormal = waveN;
-  out.cyl = vec2<f32>(cosTheta, sinTheta);
+  out.worldNormal = worldN;
+  out.foamInfo = vec4<f32>(speedMask, dropMask, crestMask, metaSample.a);
   return out;
 }
 
 fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   // Returns (normal.x, normal.y, normal.z, foamNoise01) in camera-relative local frame.
-  let cosT = in.cyl.x;
-  let sinT = in.cyl.y;
-  let distFade = 1.0 - smoothstep(32.0, 180.0, distM);
+  let distFade = 1.0 - smoothstep(28.0, 110.0, distM);
   if (distFade <= 0.001) {
-    let wn = in.waveNormal;
-    let farN = normalize(vec3<f32>(wn.x * cosT - wn.z * sinT, wn.y, wn.x * sinT + wn.z * cosT));
-    return vec4<f32>(farN, 0.5);
+    return vec4<f32>(normalize(in.worldNormal), 0.5);
   }
   let flow = in.flowDepthCov.xy;
-  let speed = length(flow);
+  let speed = in.worldCoordInfo.z;
+  let worldCoord = in.worldCoordInfo.xy;
   let timeS = water.emissiveAndTime.w;
   let isHero = water.tuning.z > 0.5;
-  let waveScale = water.scatterAndWave.w;
   let windVel = frame.wind.xy * 0.12 + vec2<f32>(0.22, 0.14);
   let effFlow = select(windVel, flow, speed > 0.05);
   let cycleS = max(0.5, water.flowAndDepth.x);
@@ -285,7 +293,7 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
   // Two-phase flow-map crossfading prevents UV shear on flowing rivers; uniform wind drift
   // over calm lakes/seas scrolls cleanly with a single ripple pair (-60% ripple texture fetches).
   if (isHero && distM < 75.0 && speed > 0.05) {
-    let jitter = textureSampleLevel(rippleTex, rippleSampler, in.worldCoord * (1.0 / 512.0), mip).a * 0.35;
+    let jitter = textureSampleLevel(rippleTex, rippleSampler, worldCoord * (1.0 / 512.0), mip).a * 0.35;
     let t = timeS / cycleS + jitter;
     let p0 = fract(t);
     let p1 = fract(t + 0.5);
@@ -293,26 +301,19 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
     let w1 = 1.0 - w0;
     let d0 = (p0 - 0.5) * strengthM;
     let d1 = (p1 - 0.5) * strengthM;
-    let s0 = rippleFieldGradMip(in.worldCoord - effFlow * d0, mip);
-    let s1 = rippleFieldGradMip(in.worldCoord - effFlow * d1, mip);
+    let s0 = rippleFieldGradMip(worldCoord - effFlow * d0, mip);
+    let s1 = rippleFieldGradMip(worldCoord - effFlow * d1, mip);
     rSample = s0 * w0 + s1 * w1;
   } else {
     let offset = effFlow * (timeS * 0.28);
-    rSample = rippleFieldGradMip(in.worldCoord - offset, mip);
+    rSample = rippleFieldGradMip(worldCoord - offset, mip);
   }
 
-  let detailKindScale = waveKindScaleW(u32(round(in.surfaceInfo.y)));
-  let activity = max(waveScale * (0.35 + 0.65 * detailKindScale), clamp(speed * 0.38, 0.0, 1.0));
-  let bumpAmp = activity * 0.24 * distFade;
-  let localN = normalize(vec3<f32>(
-    in.waveNormal.x - rSample.y * bumpAmp,
-    in.waveNormal.y - rSample.z * bumpAmp,
-    max(0.15, in.waveNormal.z),
-  ));
+  let bumpAmp = in.camRelAndAct.w * 0.24 * distFade;
   let worldN = normalize(vec3<f32>(
-    localN.x * cosT - localN.z * sinT,
-    localN.y,
-    localN.x * sinT + localN.z * cosT,
+    in.worldNormal.x - rSample.y * bumpAmp,
+    in.worldNormal.y - rSample.z * bumpAmp,
+    in.worldNormal.z,
   ));
   return vec4<f32>(worldN, rSample.x);
 }
@@ -322,30 +323,21 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32) -> vec4<f32> {
 // interpolated Gerstner macro normal suffices; within 90 m a single-phase ripple gradient
 // matches the animated flow direction without two-phase periodicNoiseW + double ripple fetches.
 fn evaluatePrepassWaterNormal(in: VOut, distSq: f32) -> vec3<f32> {
-  let cosT = in.cyl.x;
-  let sinT = in.cyl.y;
   if (distSq >= 8100.0) {
-    let wn = in.waveNormal;
-    return normalize(vec3<f32>(wn.x * cosT - wn.z * sinT, wn.y, wn.x * sinT + wn.z * cosT));
+    return normalize(in.worldNormal);
   }
   let distFade = 1.0 - smoothstep(24.0, 90.0, sqrt(distSq));
   let flow = in.flowDepthCov.xy;
-  let speed = length(flow);
+  let speed = in.worldCoordInfo.z;
   let timeS = water.emissiveAndTime.w;
-  let waveScale = water.scatterAndWave.w;
   let windVel = frame.wind.xy * 0.12 + vec2<f32>(0.22, 0.14);
   let effFlow = select(windVel, flow, speed > 0.05);
-  let rSample = rippleFieldGrad(in.worldCoord - effFlow * (timeS * 0.28));
-  let detailKindScale = waveKindScaleW(u32(round(in.surfaceInfo.y)));
-  let activity = max(waveScale * (0.35 + 0.65 * detailKindScale), clamp(speed * 0.38, 0.0, 1.0));
-  let bumpAmp = activity * 0.24 * distFade;
-  let lx = in.waveNormal.x - rSample.y * bumpAmp;
-  let ly = in.waveNormal.y - rSample.z * bumpAmp;
-  let lz = max(0.15, in.waveNormal.z);
+  let rSample = rippleFieldGrad(in.worldCoordInfo.xy - effFlow * (timeS * 0.28));
+  let bumpAmp = in.camRelAndAct.w * 0.24 * distFade;
   return normalize(vec3<f32>(
-    lx * cosT - lz * sinT,
-    ly,
-    lx * sinT + lz * cosT,
+    in.worldNormal.x - rSample.y * bumpAmp,
+    in.worldNormal.y - rSample.z * bumpAmp,
+    in.worldNormal.z,
   ));
 }
 
@@ -363,15 +355,16 @@ fn fsPrepass(in: VOut) -> WaterPrepassOut {
   if (in.flowDepthCov.w <= 0.02 || in.flowDepthCov.z <= 0.0) {
     discard;
   }
-  let farDistSq = dot(in.camRelPos.xy, in.camRelPos.xy);
+  let camRelPos = in.camRelAndAct.xyz;
+  let farDistSq = dot(camRelPos.xy, camRelPos.xy);
   if (water.tuning.x <= 0.0 || farDistSq > water.tuning.x * water.tuning.x) {
     let farAlpha = 1.0 - smoothstep(water.tuning.x, water.tuning.y, sqrt(farDistSq));
     if (farAlpha <= 0.01) {
       discard;
     }
   }
-  let worldN = evaluatePrepassWaterNormal(in, dot(in.camRelPos, in.camRelPos));
-  let kindByte = max(1.0, round(in.surfaceInfo.y));
+  let worldN = evaluatePrepassWaterNormal(in, dot(camRelPos, camRelPos));
+  let kindByte = max(1.0, round(in.worldCoordInfo.w));
   var out: WaterPrepassOut;
   out.waterDepth = in.pos.z;
   out.waterSurface = vec4<f32>(
@@ -389,7 +382,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (cov <= 0.01 || depthM <= 0.0) {
     discard;
   }
-  let farDistSq = dot(in.camRelPos.xy, in.camRelPos.xy);
+  let camRelPos = in.camRelAndAct.xyz;
+  let farDistSq = dot(camRelPos.xy, camRelPos.xy);
   let farStart = water.tuning.x;
   let farEnd = water.tuning.y;
   if (farDistSq >= farEnd * farEnd) {
@@ -406,14 +400,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       discard;
     }
   }
-  let distM = length(in.camRelPos);
+  let distSq = farDistSq + camRelPos.z * camRelPos.z;
+  let invDistM = inverseSqrt(max(distSq, 1e-8));
+  let distM = distSq * invDistM;
 
   let isHero = water.tuning.z > 0.5;
   let hasSceneCopy = water.tuning.w > 0.5;
   let detail = evaluateSurfaceDetail(in, distM);
   let N = detail.xyz;
   let foamNoise = detail.w;
-  let V = -in.camRelPos / max(distM, 1e-4);
+  let V = -camRelPos * invDistM;
   let ndotv = clamp(dot(N, V), 0.001, 1.0);
   let R = reflect(-V, N);
 
@@ -456,22 +452,30 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Foam from shore shallows, downstream speed, steep surface drop, and wave crests.
-  let speed = length(in.flowDepthCov.xy);
-  let slope = in.surfaceInfo.x * 0.35;
-  let rapidsBoost = in.surfaceInfo.w;
+  let speedMask = in.foamInfo.x;
+  let dropMask = in.foamInfo.y;
+  let crestMask = in.foamInfo.z;
+  let rapidsBoost = in.foamInfo.w;
   var foam: f32 = 0.0;
-  if (depthM < 0.72 || speed > water.rapids.y || rapidsBoost > 0.001 || slope > water.rapids.x || in.surfaceInfo.z > 0.55) {
+  if (depthM < 0.72) {
     let shoreBand = 1.0 - smoothstep(0.04, 0.72, depthM);
     let shorePulse = 0.08 * sin(water.emissiveAndTime.w * 2.2 - depthM * 7.0);
-    let shoreFoam = shoreBand * smoothstep(0.24, 0.72, foamNoise + shoreBand * 0.46 + shorePulse);
-    let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
-    let baseRapids = speedMask * smoothstep(0.32, 0.78, foamNoise + speedMask * 0.35);
-    let boostRapids = rapidsBoost * smoothstep(0.18, 0.68, foamNoise + rapidsBoost * 0.5);
-    let rapidsFoam = clamp((baseRapids + boostRapids) * water.rapids.z, 0.0, 1.0);
-    let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, slope);
-    let dropFoam = clamp(dropMask * smoothstep(0.2, 0.65, foamNoise + dropMask * 0.45) * water.rapids.z, 0.0, 1.0);
-    let crestFoam = smoothstep(0.55, 1.0, in.surfaceInfo.z) * smoothstep(0.35, 0.8, foamNoise) * 0.75;
-    foam = clamp(max(max(shoreFoam, rapidsFoam), max(dropFoam, crestFoam)), 0.0, 1.0);
+    foam = shoreBand * smoothstep(0.24, 0.72, foamNoise + shoreBand * 0.46 + shorePulse);
+  }
+  if (speedMask > 0.001 || rapidsBoost > 0.001 || dropMask > 0.001 || crestMask > 0.001) {
+    var dynamicFoam: f32 = 0.0;
+    if (speedMask > 0.001 || rapidsBoost > 0.001) {
+      let baseRapids = speedMask * smoothstep(0.32, 0.78, foamNoise + speedMask * 0.35);
+      let boostRapids = rapidsBoost * smoothstep(0.18, 0.68, foamNoise + rapidsBoost * 0.5);
+      dynamicFoam = max(dynamicFoam, (baseRapids + boostRapids) * water.rapids.z);
+    }
+    if (dropMask > 0.001) {
+      dynamicFoam = max(dynamicFoam, dropMask * smoothstep(0.2, 0.65, foamNoise + dropMask * 0.45) * water.rapids.z);
+    }
+    if (crestMask > 0.001) {
+      dynamicFoam = max(dynamicFoam, crestMask * smoothstep(0.35, 0.8, foamNoise) * 0.75);
+    }
+    foam = clamp(max(foam, dynamicFoam), 0.0, 1.0);
   }
 
   let oneMinusV = 1.0 - ndotv;
@@ -505,8 +509,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     surfaceCol = mix(underCol, reflCol, fresnel) + spec;
   }
   let foamLit = foamRgb * (sunCol * (ndotl * sunVis * 1.35) + skyAmbient * 1.8) * water.rapids.w;
-  let glowDepth = 0.45 + 0.55 * (1.0 - exp(-depthM * 1.2)) + foam * 0.4;
-  let color = mix(surfaceCol, foamLit, foam) + emissive * glowDepth;
+  var color = mix(surfaceCol, foamLit, foam);
+  if (dot(emissive, emissive) > 1e-8) {
+    let glowDepth = 0.45 + 0.55 * (1.0 - exp(-depthM * 1.2)) + foam * 0.4;
+    color += emissive * glowDepth;
+  }
 
   let baseEdgeWidth = select(0.28, 0.08, isHero && hasSceneCopy);
   let edgeWidth = max(baseEdgeWidth, distM * 0.0018);
