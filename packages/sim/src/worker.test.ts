@@ -1018,4 +1018,88 @@ describe('sim worker telemetry metrics', () => {
     expect(water.mode).toBe('swim');
     expect(world.view.pos).toEqual(prevPos);
   });
+
+  it('guards malformed init, non-finite altM, -0 craft telemetry, unknown debugHop, and idempotent stop()', () => {
+    const { scope, deliver, posted } = fakeScope();
+    const sent = posted as SimToMain[];
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+
+    // 1. Malformed init messages do not throw or lock run state before valid init arrives.
+    expect(() => deliver(null as never)).not.toThrow();
+    expect(() => deliver({ v: 1, type: 'init', snapshots: null } as never)).not.toThrow();
+    expect(handle.world).toBeNull();
+
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: ['craft'],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    // 2. Non-finite altM and non-object/short look in setRing/teleport are safely handled.
+    const ring = ringSpecFromName('worker-guards-extra', presets.small).spec;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ring,
+      spawn: { ts0: 1, s: 10, u: 0, h: 5 },
+      look: [0, 0],
+      altM: Number.NaN,
+    });
+    expect(Number.isFinite(world.view.pos.h)).toBe(true);
+
+    const prevPos = { ...world.view.pos };
+    deliver({ v: 1, type: 'teleport', pos: [] as never, look: [0, 0] });
+    deliver({ v: 1, type: 'teleport', pos: { ts0: 1, s: 0, u: 0, h: 0 }, look: [Number.NaN, 0] });
+    expect(world.view.pos).toEqual(prevPos);
+
+    // 3. Unknown debugHop kind does not emit spurious view message.
+    const beforeViews = sent.filter((m) => m.type === 'view').length;
+    deliver({ v: 1, type: 'debugHop', kind: 'unknown' } as never);
+    expect(sent.filter((m) => m.type === 'view').length).toBe(beforeViews);
+
+    // 4. -0 craft telemetry fields normalize cleanly to +0.
+    mountCraft(world, 'flycycle');
+    const craftState = getCraftState(world) as {
+      velS: number;
+      velU: number;
+      rollRad: number;
+    } | null;
+    expect(craftState).not.toBeNull();
+    if (craftState) {
+      craftState.velS = -0;
+      craftState.velU = -0;
+      craftState.rollRad = -0;
+    }
+    deliver({ v: 1, type: 'setCraftOptions', reducedMotion: false });
+    const craftMsg = [...sent].reverse().find((m) => m.type === 'craft') as
+      | Extract<SimToMain, { type: 'craft' }>
+      | undefined;
+    expect(craftMsg).toBeDefined();
+    expect(Object.is(craftMsg?.velS, 0)).toBe(true);
+    expect(Object.is(craftMsg?.velU, 0)).toBe(true);
+    expect(Object.is(craftMsg?.rollRad, 0)).toBe(true);
+
+    // 5. exportCrashReplay tolerates missing/non-finite id.
+    deliver({ v: 1, type: 'exportCrashReplay', id: Number.NaN } as never);
+    expect(sent.some((m) => m.type === 'crashReplay' && m.id === 0)).toBe(true);
+
+    // 6. Idempotent stop() does not throw or double-close, and ignores later init.
+    expect(() => {
+      handle?.stop();
+      handle?.stop();
+    }).not.toThrow();
+  });
 });

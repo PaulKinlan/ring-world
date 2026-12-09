@@ -819,4 +819,111 @@ describe('sim/presence/demo-feed', () => {
 
     feed.dispose();
   });
+
+  it('clones demo-feed snapshots, rejects prototype keys, and keeps extreme/WASM exactPos parity safe', () => {
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
+    const rk = ringKey(spec);
+    const feed = createDemoPresenceFeed(spec, rk, {
+      initialSimTimeS: 100,
+      initialVisibility: 'public',
+    });
+
+    let snapA: readonly PresenceHeartbeat[] = [];
+    let snapB: readonly PresenceHeartbeat[] = [];
+    const unsubA = feed.subscribe((hbs) => {
+      snapA = hbs;
+    });
+    (snapA as PresenceHeartbeat[]).push({
+      sector: 'mutated',
+      sNorm: 0.5,
+      uNorm: 0,
+      activity: 'walking',
+      updatedSimS: 100,
+    });
+    if (snapA[0]) {
+      (snapA[0] as { sNorm: number }).sNorm = 0.9999;
+    }
+    const unsubB = feed.subscribe((hbs) => {
+      snapB = hbs;
+    });
+    expect(snapB.some((h) => h.sector === 'mutated')).toBe(false);
+    expect(snapB[0]?.sNorm).not.toBe(0.9999);
+
+    expect(
+      feed.publishHeartbeat({
+        sector: '__proto__',
+        sNorm: -0,
+        uNorm: -0,
+        activity: 'walking',
+        updatedSimS: 100,
+      }),
+    ).toBe(false);
+    expect(
+      feed.publishHeartbeat({
+        sector: 'sec-zero',
+        sNorm: -0,
+        uNorm: -0,
+        activity: 'walking',
+        updatedSimS: 100,
+      }),
+    ).toBe(true);
+    const zeroHb = snapB.find((h) => h.sector === 'sec-zero');
+    expect(Object.is(zeroHb?.sNorm, 0)).toBe(true);
+    expect(Object.is(zeroHb?.uNorm, 0)).toBe(true);
+    unsubA();
+    unsubB();
+    feed.dispose();
+
+    // Opposite extreme ts0 (-1e308 vs +1e308) and huge radiusM (1e308) remain finite.
+    const polar = angularOffsetAndChordM(
+      { ...spec, radiusM: 1e308 },
+      { ts0: -1e308, s: 0, u: 0, h: 0 },
+      { ts0: 1e308, s: 0, u: 10, h: 0 },
+    );
+    expect(Number.isFinite(polar.phiRad)).toBe(true);
+    expect(Number.isFinite(polar.chordDistanceM)).toBe(true);
+
+    expect(
+      clusterPresenceBeacons(
+        spec,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        new Array(1_000_001) as unknown as PresenceHeartbeat[],
+        { simTimeS: 100 },
+      ),
+    ).toEqual([]);
+    expect(
+      clusterPresenceBeacons(
+        spec,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        null as unknown as PresenceHeartbeat[],
+        {
+          simTimeS: 100,
+        },
+      ),
+    ).toEqual([]);
+
+    // WASM batch (>= 512 groups): array items skipped and infinite exactPos du skipped identically to TS.
+    const wasmBatch: PresenceHeartbeat[] = Array.from({ length: 520 }, (_, i) => ({
+      sector: `w-${i}`,
+      sNorm: i / 520,
+      uNorm: 0,
+      activity: 'walking',
+      updatedSimS: 100,
+    }));
+    wasmBatch.push([] as unknown as PresenceHeartbeat, {
+      sector: 'inf-exact',
+      sNorm: 0.001,
+      uNorm: 0,
+      activity: 'rally',
+      updatedSimS: 100,
+      exactPos: { ts0: 0, s: 100, u: 1e308, h: 0 },
+    });
+    const out = clusterPresenceBeacons(spec, { ts0: 0, s: 0, u: -1e308, h: 0 }, wasmBatch, {
+      simTimeS: 100,
+      maxClusters: 600,
+    });
+    expect(out.some((c) => c.sector === 'inf-exact')).toBe(false);
+    expect(out.length).toBeGreaterThanOrEqual(1);
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+  });
 });

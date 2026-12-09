@@ -41,6 +41,10 @@ export function sinMinusX(x: number): number {
   return Math.sin(x) - x;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /** Zero-allocation in-place tile-carrying `s` offset across `s = 0` on any ring circumference. */
 export function offsetPosSInPlace(
   base: Readonly<RingPos>,
@@ -50,6 +54,25 @@ export function offsetPosSInPlace(
   circumferenceM: number,
   out: RingPos,
 ): RingPos {
+  if (!isPlainObject(out)) {
+    return out;
+  }
+  if (
+    !isPlainObject(base) ||
+    !Number.isFinite(base.ts0) ||
+    !Number.isFinite(base.s) ||
+    !Number.isFinite(deltaSM) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h) ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0)
+  ) {
+    out.ts0 = 0;
+    out.s = 0;
+    out.u = 0;
+    out.h = 0;
+    return out;
+  }
   const tilesAround = circumferenceM / TILE_BASE_M;
   const rawS = base.s + deltaSM;
   const carry = Math.floor(rawS / TILE_BASE_M);
@@ -61,8 +84,8 @@ export function offsetPosSInPlace(
       ts0 = floorMod(ts0 + 1, tilesAround);
     }
   }
-  out.ts0 = ts0 === 0 ? 0 : ts0;
-  out.s = s === 0 ? 0 : s;
+  out.ts0 = !Number.isFinite(ts0) || ts0 === 0 ? 0 : ts0;
+  out.s = !Number.isFinite(s) || s === 0 ? 0 : s;
   out.u = u === 0 ? 0 : u;
   out.h = h === 0 ? 0 : h;
   return out;
@@ -71,7 +94,7 @@ export function offsetPosSInPlace(
 /** Returns true when every coordinate of `pos` is finite. */
 export function isFiniteRingPos(pos: Readonly<RingPos> | null | undefined): pos is RingPos {
   return (
-    pos != null &&
+    isPlainObject(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -81,7 +104,7 @@ export function isFiniteRingPos(pos: Readonly<RingPos> | null | undefined): pos 
 
 /** Returns true when `ring` carries valid finite geometry large enough to clear the spin axis. */
 export function isValidChordRing(ring: RingSpec | null | undefined): ring is RingSpec {
-  if (!ring) return false;
+  if (!isPlainObject(ring)) return false;
   if (!Number.isFinite(ring.radiusM) || ring.radiusM <= MIN_AXIS_CLEARANCE_M) return false;
   if (!Number.isFinite(ring.circumferenceM) || ring.circumferenceM <= 0) return false;
   if (!Number.isFinite(ring.widthM) || ring.widthM <= 0) return false;
@@ -95,6 +118,7 @@ export function isValidChordRing(ring: RingSpec | null | undefined): ring is Rin
  * scaling naturally with spin speed on orbital (`135 km/s`) and great (`1,225 km/s`) rings.
  */
 export function maxChordSpeedMps(ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'>): number {
+  if (!isPlainObject(ring)) return CHORD_MIN_SPEED_CAP_MPS;
   const omega = ringOmegaRadS(ring);
   const vSpin = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? omega * ring.radiusM : 0;
   return Math.max(CHORD_MIN_SPEED_CAP_MPS, CHORD_SPIN_SPEED_CAP_FACTOR * vSpin);
@@ -102,8 +126,10 @@ export function maxChordSpeedMps(ring: Pick<RingSpec, 'radiusM' | 'gravityG' | '
 
 /** Allocates a reusable 32-element `ChordArcSample` scratch buffer for zero-alloc previews. */
 export function createChordArcSamples(count = CHORD_ARC_SAMPLES): ChordArcSample[] {
-  const samples: ChordArcSample[] = new Array(count);
-  for (let i = 0; i < count; i++) {
+  const safeCount =
+    Number.isInteger(count) && count >= 0 ? Math.min(count, 1024) : CHORD_ARC_SAMPLES;
+  const samples: ChordArcSample[] = new Array(safeCount);
+  for (let i = 0; i < safeCount; i++) {
     samples[i] = {
       tNorm: 0,
       timeS: 0,
@@ -155,6 +181,29 @@ export function solveBallisticChord(
   flightTimeS: number,
   out: BallisticLaunchVel,
 ): BallisticLaunchVel {
+  if (!isPlainObject(out)) return out;
+  if (
+    !Number.isFinite(R) ||
+    R <= 0 ||
+    !Number.isFinite(omega) ||
+    omega < 0 ||
+    !Number.isFinite(deltaSM) ||
+    !Number.isFinite(deltaUM) ||
+    !Number.isFinite(h0) ||
+    !Number.isFinite(h1) ||
+    !Number.isFinite(flightTimeS) ||
+    flightTimeS <= 0
+  ) {
+    out.velS = 0;
+    out.velU = 0;
+    out.velH = 0;
+    out.phi = 0;
+    out.dx = 0;
+    out.dy = 0;
+    out.rMin = 0;
+    out.apexAltM = 0;
+    return out;
+  }
   const r0 = R - h0;
   const r1 = R - h1;
   const phi = deltaSM / R + omega * flightTimeS;
@@ -278,11 +327,19 @@ export function planChordHop(
   target: Readonly<RingPos>,
   opts?: ChordPlanOptions,
 ): ChordHopPlan {
-  const samples: ChordArcSample[] =
-    opts?.samplesOut && opts.samplesOut.length === CHORD_ARC_SAMPLES
-      ? opts.samplesOut
-      : createChordArcSamples(CHORD_ARC_SAMPLES);
-  const plan: ChordHopPlan = opts?.out ?? createChordHopPlan(samples);
+  const safeOpts = isPlainObject(opts) ? (opts as ChordPlanOptions) : undefined;
+  const rawSamplesOut = safeOpts?.samplesOut;
+  const validSamplesOut =
+    Array.isArray(rawSamplesOut) &&
+    rawSamplesOut.length === CHORD_ARC_SAMPLES &&
+    rawSamplesOut.every((s) => isPlainObject(s) && isPlainObject(s.pos));
+  const samples: ChordArcSample[] = validSamplesOut
+    ? rawSamplesOut
+    : createChordArcSamples(CHORD_ARC_SAMPLES);
+  const rawOut = safeOpts?.out;
+  const validOut =
+    isPlainObject(rawOut) && isPlainObject(rawOut.launchPos) && isPlainObject(rawOut.targetPos);
+  const plan: ChordHopPlan = validOut ? rawOut : createChordHopPlan(samples);
   plan.samples = samples;
 
   if (!isValidChordRing(ring)) {
@@ -315,13 +372,13 @@ export function planChordHop(
   if (start.h >= axisCeilingM || target.h >= axisCeilingM) {
     return clearInvalidPlan(plan, samples, 'axis-clearance', maxSafeAltM);
   }
-  if (opts?.releaseAltM !== undefined) {
-    if (!Number.isFinite(opts.releaseAltM) || opts.releaseAltM >= axisCeilingM) {
+  if (safeOpts?.releaseAltM !== undefined) {
+    if (!Number.isFinite(safeOpts.releaseAltM) || safeOpts.releaseAltM >= axisCeilingM) {
       return clearInvalidPlan(plan, samples, 'axis-clearance', maxSafeAltM);
     }
   }
-  if (opts?.flightTimeS !== undefined) {
-    if (!Number.isFinite(opts.flightTimeS) || opts.flightTimeS <= 0) {
+  if (safeOpts?.flightTimeS !== undefined) {
+    if (!Number.isFinite(safeOpts.flightTimeS) || safeOpts.flightTimeS <= 0) {
       return clearInvalidPlan(plan, samples, 'invalid-pos', 0);
     }
   }
@@ -344,7 +401,9 @@ export function planChordHop(
   wrapPos(plan.targetPos, C);
 
   const h0 =
-    opts?.releaseAltM !== undefined ? opts.releaseAltM : Math.max(plan.launchPos.h, airTopM);
+    safeOpts?.releaseAltM !== undefined
+      ? safeOpts.releaseAltM
+      : Math.max(plan.launchPos.h, airTopM);
   const h1 = Math.max(plan.targetPos.h, airTopM);
   if (h0 >= axisCeilingM || h1 >= axisCeilingM) {
     return clearInvalidPlan(plan, samples, 'axis-clearance', maxSafeAltM);
@@ -360,9 +419,12 @@ export function planChordHop(
 
   const omega = ringOmegaRadS(ring);
   let flightTimeS =
-    opts?.flightTimeS !== undefined
-      ? opts.flightTimeS
+    safeOpts?.flightTimeS !== undefined
+      ? safeOpts.flightTimeS
       : chooseDefaultFlightTimeS(ring, omega, deltaSM, deltaUM, h0, horizDistM);
+  if (!Number.isFinite(flightTimeS) || flightTimeS <= 0) {
+    return clearInvalidPlan(plan, samples, 'invalid-pos', 0);
+  }
 
   const kernel = getChordWasmKernel();
   if (kernel && CHORD_ARC_SAMPLES === 32) {
@@ -383,14 +445,36 @@ export function planChordHop(
     f[13] = plan.targetPos.s;
     f[14] = plan.targetPos.u;
     f[15] = flightTimeS;
-    f[16] = opts?.flightTimeS === undefined ? 1 : 0;
+    f[16] = safeOpts?.flightTimeS === undefined ? 1 : 0;
     f[17] = C / TILE_BASE_M;
 
     if (kernel.planChord() === 0) {
-      return clearInvalidPlan(plan, samples, 'axis-clearance', f[39] as number);
+      const clamped = Number.isFinite(f[39] as number)
+        ? Math.min(Math.max(0, f[39] as number), maxSafeAltM)
+        : 0;
+      return clearInvalidPlan(plan, samples, 'axis-clearance', clamped);
     }
 
     const finalTimeS = f[40] as number;
+    const launchVelS = f[32] as number;
+    const launchVelU = f[33] as number;
+    const launchVelH = f[34] as number;
+    const rawApex = f[39] as number;
+    const rawPeakSpeed = f[41] as number;
+    const minG = f[42] as number;
+    if (
+      !Number.isFinite(finalTimeS) ||
+      finalTimeS <= 0 ||
+      !Number.isFinite(launchVelS) ||
+      !Number.isFinite(launchVelU) ||
+      !Number.isFinite(launchVelH) ||
+      !Number.isFinite(rawApex) ||
+      !Number.isFinite(rawPeakSpeed) ||
+      !Number.isFinite(minG)
+    ) {
+      return clearInvalidPlan(plan, samples, 'axis-clearance', maxSafeAltM);
+    }
+
     const invLast = 1 / (CHORD_ARC_SAMPLES - 1);
     for (let i = 0; i < CHORD_ARC_SAMPLES; i++) {
       const s = samples[i];
@@ -413,13 +497,12 @@ export function planChordHop(
     plan.rejectReason = undefined;
     plan.deltaS_m = deltaSM === 0 ? 0 : deltaSM;
     plan.deltaU_m = deltaUM === 0 ? 0 : deltaUM;
-    plan.apexAltM = Math.min(f[39] as number, maxSafeAltM);
+    plan.apexAltM = Math.min(rawApex, maxSafeAltM);
     plan.flightTimeS = finalTimeS;
-    plan.launchVelS = f[32] as number;
-    plan.launchVelU = f[33] as number;
-    plan.launchVelH = f[34] as number;
-    plan.peakMachApprox = (f[41] as number) / CHORD_SPEED_OF_SOUND_MPS;
-    const minG = f[42] as number;
+    plan.launchVelS = launchVelS;
+    plan.launchVelU = launchVelU;
+    plan.launchVelH = launchVelH;
+    plan.peakMachApprox = rawPeakSpeed / CHORD_SPEED_OF_SOUND_MPS;
     plan.minEffectiveG = minG === 0 ? 0 : minG;
     return plan;
   }
@@ -428,7 +511,11 @@ export function planChordHop(
 
   // If an auto-selected chord happens to graze the spin axis dead-zone, nudge flight time
   // away from odd multiples of pi so the ring's rotation carries the chord clear of the axis.
-  if (scratchLaunch.rMin <= MIN_AXIS_CLEARANCE_M && opts?.flightTimeS === undefined && omega > 0) {
+  if (
+    scratchLaunch.rMin <= MIN_AXIS_CLEARANCE_M &&
+    safeOpts?.flightTimeS === undefined &&
+    omega > 0
+  ) {
     const r0 = R - h0;
     const nudgeS = Math.max(flightTimeS * 0.15, (4 * MIN_AXIS_CLEARANCE_M) / (omega * r0));
     const candidateT = flightTimeS + nudgeS;
@@ -441,14 +528,16 @@ export function planChordHop(
   if (
     !Number.isFinite(scratchLaunch.rMin) ||
     scratchLaunch.rMin <= MIN_AXIS_CLEARANCE_M ||
-    scratchLaunch.apexAltM >= axisCeilingM
+    !Number.isFinite(scratchLaunch.apexAltM) ||
+    scratchLaunch.apexAltM >= axisCeilingM ||
+    !Number.isFinite(scratchLaunch.velS) ||
+    !Number.isFinite(scratchLaunch.velU) ||
+    !Number.isFinite(scratchLaunch.velH)
   ) {
-    return clearInvalidPlan(
-      plan,
-      samples,
-      'axis-clearance',
-      Math.min(Math.max(0, scratchLaunch.apexAltM), maxSafeAltM),
-    );
+    const clamped = Number.isFinite(scratchLaunch.apexAltM)
+      ? Math.min(Math.max(0, scratchLaunch.apexAltM), maxSafeAltM)
+      : 0;
+    return clearInvalidPlan(plan, samples, 'axis-clearance', clamped);
   }
 
   const r0 = R - h0;

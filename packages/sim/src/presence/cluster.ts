@@ -21,6 +21,26 @@ const FLAG_HAS_RALLY = 2;
 const FLAG_EXACT_POS = 4;
 const WASM_CLUSTER_THRESHOLD = 512;
 const MAX_HEARTBEAT_COUNT = Number.MAX_SAFE_INTEGER;
+const MAX_PRESENCE_INPUT = 1_000_000;
+
+function safeDeltaPosS(a: RingPos, b: RingPos, circumferenceM: number): number {
+  if (Number.isFinite(b.ts0 - a.ts0)) {
+    return deltaPosS(a, b, circumferenceM);
+  }
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return Number.NaN;
+  const wa: RingPos = { ts0: floorMod(a.ts0, tiles), s: a.s, u: a.u, h: a.h };
+  const wb: RingPos = { ts0: floorMod(b.ts0, tiles), s: b.s, u: b.u, h: b.h };
+  return deltaPosS(wa, wb, circumferenceM);
+}
+
+function resolveTwoR(spec: Pick<RingSpec, 'radiusM'>, circumferenceM: number): number {
+  const R =
+    Number.isFinite(spec.radiusM) && spec.radiusM > 0 && Number.isFinite(spec.radiusM * 2)
+      ? spec.radiusM
+      : circumferenceM / TWO_PI;
+  return 2 * R;
+}
 
 function computeViewerSNorm(viewerPos: RingPos, tiles: number): number {
   const modTs0 = floorMod(viewerPos.ts0, tiles);
@@ -30,12 +50,18 @@ function computeViewerSNorm(viewerPos: RingPos, tiles: number): number {
   return Number.isFinite(sNorm) ? sNorm : 0;
 }
 
-function isFinitePos(pos: RingPos): boolean {
+function isFinitePos(pos: unknown): pos is RingPos {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
+  const p = pos as Partial<RingPos>;
   return (
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
+    typeof p.ts0 === 'number' &&
+    Number.isFinite(p.ts0) &&
+    typeof p.s === 'number' &&
+    Number.isFinite(p.s) &&
+    typeof p.u === 'number' &&
+    Number.isFinite(p.u) &&
+    typeof p.h === 'number' &&
+    Number.isFinite(p.h)
   );
 }
 
@@ -77,6 +103,9 @@ export function ringPosFromNorm(
   uNorm: number,
   hM = 0,
 ): RingPos {
+  if (!spec || typeof spec !== 'object') {
+    return { ts0: 0, s: 0, u: 0, h: 0 };
+  }
   const C = spec.circumferenceM;
   const W = spec.widthM;
   if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) {
@@ -113,14 +142,20 @@ export function angularOffsetAndChordM(
   viewerPos: RingPos,
   targetPos: RingPos,
 ): { readonly phiRad: number; readonly chordDistanceM: number } {
+  if (!spec || typeof spec !== 'object') {
+    return { phiRad: 0, chordDistanceM: Number.NaN };
+  }
   const C = spec.circumferenceM;
   if (!Number.isFinite(C) || C <= 0 || !isFinitePos(viewerPos) || !isFinitePos(targetPos)) {
     return { phiRad: 0, chordDistanceM: Number.NaN };
   }
-  const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / TWO_PI;
-  const ds = deltaPosS(viewerPos, targetPos, C);
+  const twoR = resolveTwoR(spec, C);
+  const ds = safeDeltaPosS(viewerPos, targetPos, C);
+  if (!Number.isFinite(twoR) || !Number.isFinite(ds)) {
+    return { phiRad: 0, chordDistanceM: Number.NaN };
+  }
   const phiRad = wrapPhiRad((ds / C) * TWO_PI);
-  const arcChordM = 2 * R * Math.sin(Math.abs(phiRad) * 0.5);
+  const arcChordM = twoR * Math.sin(Math.abs(phiRad) * 0.5);
   const du = targetPos.u - viewerPos.u;
   return {
     phiRad,
@@ -461,7 +496,7 @@ function aggregateHeartbeats(
 
   for (let i = 0; i < hbLen; i++) {
     const hb = heartbeats[i];
-    if (!hb) continue;
+    if (!hb || typeof hb !== 'object' || Array.isArray(hb)) continue;
     const sector = hb.sector;
     if (typeof sector !== 'string' || sector.length === 0) continue;
 
@@ -636,11 +671,16 @@ function runClusteringCore(
       for (let idx = 0; idx < groupCount; idx++) {
         const exactPos = exacts[idx];
         if (exactPos !== null && exactPos !== undefined) {
-          const ds = deltaPosS(viewerPos, exactPos, C);
+          const ds = safeDeltaPosS(viewerPos, exactPos, C);
           const du = exactPos.u - viewerU;
           if (Number.isFinite(ds) && Number.isFinite(du)) {
             phis[idx] = wrapPhiRad(ds * invC);
             chords[idx] = du;
+            flags[idx] = (flags[idx] as number) | FLAG_EXACT_POS;
+          } else {
+            // Preserve TS parity: mark exactPos override as NaN so WASM skips invalid/infinite coords.
+            phis[idx] = 0;
+            chords[idx] = Number.NaN;
             flags[idx] = (flags[idx] as number) | FLAG_EXACT_POS;
           }
         }
@@ -682,7 +722,7 @@ function runClusteringCore(
       let du: number;
       const exactPos = exacts[idx];
       if (exactPos !== null && exactPos !== undefined) {
-        const ds = deltaPosS(viewerPos, exactPos, C);
+        const ds = safeDeltaPosS(viewerPos, exactPos, C);
         if (!Number.isFinite(ds)) continue;
         phiRad = wrapPhiRad(ds * invC);
         du = exactPos.u - viewerU;
@@ -785,6 +825,9 @@ export function batchAngularOffsetsAndChords(
   outPhiRad: Float64Array,
   outChordM: Float64Array,
 ): boolean {
+  if (!spec || typeof spec !== 'object' || !sNorms || !uNorms || !outPhiRad || !outChordM) {
+    return false;
+  }
   const C = spec.circumferenceM;
   const W = spec.widthM;
   if (
@@ -802,12 +845,13 @@ export function batchAngularOffsetsAndChords(
   ) {
     return false;
   }
-  const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / TWO_PI;
+  const twoR = resolveTwoR(spec, C);
+  if (!Number.isFinite(twoR) || twoR <= 0) return false;
   const tiles = C / TILE_BASE_M;
   const viewerSNorm = computeViewerSNorm(viewerPos, tiles);
   return batchOffsetsAndChordsWasm(
     n,
-    2 * R,
+    twoR,
     W * 0.5,
     viewerSNorm,
     viewerPos.u,
@@ -828,6 +872,15 @@ export function clusterPresenceBeacons(
   heartbeats: readonly PresenceHeartbeat[],
   options: ClusterPresenceOptions,
 ): PresenceCluster[] {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    !options ||
+    typeof options !== 'object' ||
+    !Array.isArray(heartbeats)
+  ) {
+    return [];
+  }
   const C = spec.circumferenceM;
   const W = spec.widthM;
   const simTimeS = options.simTimeS;
@@ -848,7 +901,7 @@ export function clusterPresenceBeacons(
       ? Math.max(0, Math.floor(options.maxClusters))
       : MAX_PRESENCE_CLUSTERS;
   const hbLen = heartbeats.length;
-  if (maxClusters === 0 || hbLen === 0) return [];
+  if (maxClusters === 0 || hbLen === 0 || hbLen > MAX_PRESENCE_INPUT) return [];
 
   const staleTtlS =
     options.staleTtlS !== undefined && Number.isFinite(options.staleTtlS)
@@ -867,8 +920,8 @@ export function clusterPresenceBeacons(
       ? Math.max(0, options.regionalMaxM)
       : REGIONAL_FILTER_MAX_M;
 
-  const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / TWO_PI;
-  const twoR = 2 * R;
+  const twoR = resolveTwoR(spec, C);
+  if (!Number.isFinite(twoR) || twoR <= 0) return [];
   const halfW = W * 0.5;
   const tiles = C / TILE_BASE_M;
   const viewerSNorm = computeViewerSNorm(viewerPos, tiles);

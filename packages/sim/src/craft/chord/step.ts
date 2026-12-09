@@ -10,6 +10,7 @@ import { MIN_AXIS_CLEARANCE_M, RIM_MARGIN_M } from '../tuning.ts';
 import type { CraftAccel, CraftControls, CraftState } from '../types.ts';
 import {
   type BallisticLaunchVel,
+  isFiniteRingPos,
   isValidChordRing,
   offsetPosSInPlace,
   solveBallisticChord,
@@ -45,6 +46,24 @@ const scratchSolve: BallisticLaunchVel = {
   apexAltM: 0,
 };
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidChordPlan(plan: ChordHopPlan | null | undefined): plan is ChordHopPlan {
+  return (
+    isPlainObject(plan) &&
+    plan.valid === true &&
+    Number.isFinite(plan.flightTimeS) &&
+    plan.flightTimeS > 0 &&
+    isFiniteRingPos(plan.launchPos) &&
+    isFiniteRingPos(plan.targetPos) &&
+    Number.isFinite(plan.launchVelS) &&
+    Number.isFinite(plan.launchVelU) &&
+    Number.isFinite(plan.launchVelH)
+  );
+}
+
 function finiteOr(v: number, fallback: number): number {
   return Number.isFinite(v) ? v : fallback;
 }
@@ -53,10 +72,14 @@ function copyChordState(src: Readonly<ChordDriveState>, dst: ChordDriveState): C
   if (src === dst) return dst;
   dst.phase = src.phase;
   dst.plan = src.plan;
-  dst.pos.ts0 = src.pos.ts0;
-  dst.pos.s = src.pos.s;
-  dst.pos.u = src.pos.u;
-  dst.pos.h = src.pos.h;
+  if (!isPlainObject(dst.pos)) {
+    dst.pos = { ts0: 0, s: 0, u: 0, h: 0 };
+  }
+  const srcPos = isPlainObject(src.pos) ? src.pos : undefined;
+  dst.pos.ts0 = srcPos ? srcPos.ts0 : 0;
+  dst.pos.s = srcPos ? srcPos.s : 0;
+  dst.pos.u = srcPos ? srcPos.u : 0;
+  dst.pos.h = srcPos ? srcPos.h : 0;
   dst.velS = src.velS;
   dst.velU = src.velU;
   dst.velH = src.velH;
@@ -90,10 +113,16 @@ function copyChordState(src: Readonly<ChordDriveState>, dst: ChordDriveState): C
 }
 
 function cloneChordState(src: Readonly<ChordDriveState>): ChordDriveState {
+  const srcPos = isPlainObject(src.pos) ? src.pos : undefined;
   return {
     phase: src.phase,
     plan: src.plan,
-    pos: { ts0: src.pos.ts0, s: src.pos.s, u: src.pos.u, h: src.pos.h },
+    pos: {
+      ts0: srcPos ? srcPos.ts0 : 0,
+      s: srcPos ? srcPos.s : 0,
+      u: srcPos ? srcPos.u : 0,
+      h: srcPos ? srcPos.h : 0,
+    },
     velS: src.velS,
     velU: src.velU,
     velH: src.velH,
@@ -127,6 +156,9 @@ function cloneChordState(src: Readonly<ChordDriveState>): ChordDriveState {
 }
 
 function sanitiseChordState(state: ChordDriveState, circumferenceM: number): void {
+  if (!isPlainObject(state.pos)) {
+    state.pos = { ts0: 0, s: 0, u: 0, h: 0 };
+  }
   sanitisePos(state.pos);
   state.velS = finiteOr(state.velS, 0);
   state.velU = finiteOr(state.velU, 0);
@@ -157,7 +189,7 @@ function computeFlareTiming(coastTotalS: number): { coastStopS: number; flareDur
 }
 
 function resolveGroundH(pos: Readonly<RingPos>, fallbackH: number, ground?: Ground | null): number {
-  if (ground) {
+  if (ground && typeof ground.heightAt === 'function') {
     const sampled = ground.heightAt(pos.ts0, pos.s, pos.u);
     if (Number.isFinite(sampled)) return sampled;
   }
@@ -205,7 +237,9 @@ export function createChordDriveState(
   targetGroundH = 0,
 ): ChordDriveState {
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 64;
-  const p: RingPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+  const p: RingPos = isPlainObject(pos)
+    ? { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }
+    : { ts0: 0, s: 0, u: 0, h: 0 };
   sanitisePos(p);
   wrapPos(p, safeC);
   const safeGround = finiteOr(targetGroundH, 0);
@@ -255,12 +289,15 @@ export function engageChordDrive(
   ring: RingSpec,
   state: ChordDriveState,
   plan: ChordHopPlan,
-  targetGroundH = plan.targetPos.h,
+  targetGroundH = plan?.targetPos?.h ?? 0,
 ): ChordDriveState {
-  if (!isValidChordRing(ring) || !plan?.valid) {
+  if (!isPlainObject(state)) {
+    return createChordDriveState({ ts0: 0, s: 0, u: 0, h: 0 }, 64, 0);
+  }
+  if (!isValidChordRing(ring) || !isValidChordPlan(plan)) {
     obs.event('chord-drive.engage', {
       valid: false,
-      reason: plan?.rejectReason ?? 'invalid-ring',
+      reason: isPlainObject(plan) && plan.rejectReason ? plan.rejectReason : 'invalid-ring',
     });
     state.phase = 'idle';
     state.plan = null;
@@ -325,7 +362,10 @@ export function abortChordDrive(
   state: Readonly<ChordDriveState>,
   out?: ChordDriveState,
 ): ChordDriveState {
-  const dst = out ? copyChordState(state, out) : cloneChordState(state);
+  if (!isPlainObject(state)) {
+    return isPlainObject(out) ? out : createChordDriveState({ ts0: 0, s: 0, u: 0, h: 0 }, 64, 0);
+  }
+  const dst = isPlainObject(out) ? copyChordState(state, out) : cloneChordState(state);
   const prevPhase = dst.phase;
   if (
     prevPhase === 'pulse-climb' ||
@@ -350,23 +390,25 @@ export function applyChordDriveToCraft(
   craft: CraftState,
   ring: RingSpec,
 ): CraftState {
+  if (!isPlainObject(craft) || !isPlainObject(craft.pos)) return craft;
+  const chordPos = isPlainObject(chord) && isPlainObject(chord.pos) ? chord.pos : undefined;
   craft.tier = 'ship';
   craft.mounted = true;
   craft.grounded = false;
-  craft.pos.ts0 = finiteOr(chord.pos.ts0, 0);
-  craft.pos.s = finiteOr(chord.pos.s, 0);
-  craft.pos.u = finiteOr(chord.pos.u, 0);
-  craft.pos.h = finiteOr(chord.pos.h, 0);
+  craft.pos.ts0 = chordPos ? finiteOr(chordPos.ts0, 0) : 0;
+  craft.pos.s = chordPos ? finiteOr(chordPos.s, 0) : 0;
+  craft.pos.u = chordPos ? finiteOr(chordPos.u, 0) : 0;
+  craft.pos.h = chordPos ? finiteOr(chordPos.h, 0) : 0;
   if (isValidChordRing(ring)) {
     wrapPos(craft.pos, ring.circumferenceM);
   }
-  craft.velS = finiteOr(chord.velS, 0);
-  craft.velU = finiteOr(chord.velU, 0);
-  craft.velH = finiteOr(chord.velH, 0);
+  craft.velS = isPlainObject(chord) ? finiteOr(chord.velS, 0) : 0;
+  craft.velU = isPlainObject(chord) ? finiteOr(chord.velU, 0) : 0;
+  craft.velH = isPlainObject(chord) ? finiteOr(chord.velH, 0) : 0;
   craft.rollRad = 0;
-  craft.altAglM = Math.max(0, finiteOr(chord.altAglM, 0));
-  craft.airDensity = Math.max(0, finiteOr(chord.airDensity, 0));
-  craft.effectiveG = Math.max(0, finiteOr(chord.effectiveG, 1));
+  craft.altAglM = isPlainObject(chord) ? Math.max(0, finiteOr(chord.altAglM, 0)) : 0;
+  craft.airDensity = isPlainObject(chord) ? Math.max(0, finiteOr(chord.airDensity, 0)) : 0;
+  craft.effectiveG = isPlainObject(chord) ? Math.max(0, finiteOr(chord.effectiveG, 1)) : 1;
   craft.discontinuity = false;
   return craft;
 }
@@ -542,12 +584,12 @@ function stepBallisticCoast(
       f[12] = dst.velU;
       f[13] = dst.velH;
       kernel.stepCoast(steps);
-      dst.pos.ts0 = f[7] as number;
-      dst.pos.s = f[8] as number;
-      dst.pos.u = f[9] as number;
-      dst.pos.h = f[10] as number;
-      dst.velS = f[11] as number;
-      dst.velH = f[13] as number;
+      dst.pos.ts0 = finiteOr(f[7] as number, dst.pos.ts0);
+      dst.pos.s = finiteOr(f[8] as number, dst.pos.s);
+      dst.pos.u = finiteOr(f[9] as number, dst.pos.u);
+      dst.pos.h = finiteOr(f[10] as number, dst.pos.h);
+      dst.velS = finiteOr(f[11] as number, dst.velS);
+      dst.velH = finiteOr(f[13] as number, dst.velH);
     } else {
       const halfDt = 0.5 * hDt;
 
@@ -688,7 +730,10 @@ export function stepChordDrive(
   out?: ChordDriveState,
   ground?: Ground | null,
 ): ChordDriveState {
-  const dst = out ? copyChordState(state, out) : cloneChordState(state);
+  if (!isPlainObject(state)) {
+    return isPlainObject(out) ? out : createChordDriveState({ ts0: 0, s: 0, u: 0, h: 0 }, 64, 0);
+  }
+  const dst = isPlainObject(out) ? copyChordState(state, out) : cloneChordState(state);
 
   if (!isValidChordRing(ring)) {
     sanitiseChordState(dst, 64);
@@ -711,7 +756,7 @@ export function stepChordDrive(
     return dst;
   }
 
-  if (!isActive || !dst.plan?.valid) {
+  if (!isActive || !isValidChordPlan(dst.plan)) {
     dst.etaS = 0;
     updateChordTelemetry(dst, ring, omega, ground);
     return dst;

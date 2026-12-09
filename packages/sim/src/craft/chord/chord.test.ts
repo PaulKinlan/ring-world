@@ -10,7 +10,10 @@ import type { CraftControls } from '../types.ts';
 import {
   createChordArcSamples,
   createChordHopPlan,
+  isFiniteRingPos,
+  isValidChordRing,
   maxChordSpeedMps,
+  offsetPosSInPlace,
   planChordHop,
 } from './solver.ts';
 import {
@@ -26,6 +29,7 @@ import {
   CHORD_REENTRY_HANDOFF_AGL_M,
   type ChordDriveState,
 } from './types.ts';
+import { setChordWasmDisabledForTest } from './wasm/index.ts';
 
 function idleControls(): CraftControls {
   return {
@@ -467,5 +471,70 @@ describe('sim-suborbital-chord-drive — rotating-frame ballistic chord solver &
 
     // Sanity check gravity reference matches STANDARD_GRAVITY_MPS2.
     expect(STANDARD_GRAVITY_MPS2).toBeCloseTo(9.80665, 5);
+  });
+
+  it('guards nullish/array inputs, tiny-dt velocity overflow parity, and corrupt plans in solver & step', () => {
+    const ring = makePresetSpec('great');
+    const C = ring.circumferenceM;
+    const airTopM = craftAirThicknessM(ring);
+    const start = fromAbsS(C - 10_000, C, 0, airTopM);
+    const target = fromAbsS(10_000, C, 0, 100);
+
+    // 1. Array / nullish inputs to solver helpers stay safe and non-throwing.
+    expect(isValidChordRing([] as unknown as RingSpec)).toBe(false);
+    expect(isFiniteRingPos([] as unknown as RingPos)).toBe(false);
+    expect(createChordArcSamples(-5)).toHaveLength(CHORD_ARC_SAMPLES);
+
+    const outPos: RingPos = { ts0: 1, s: 2, u: 3, h: 4 };
+    offsetPosSInPlace(null as unknown as RingPos, 10, 0, 0, C, outPos);
+    expect(outPos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+
+    const invPlan = planChordHop(ring, start, target, {
+      out: [] as never,
+      samplesOut: [] as never,
+      flightTimeS: Number.NaN,
+    });
+    expect(invPlan.valid).toBe(false);
+    expect(invPlan.rejectReason).toBe('invalid-pos');
+
+    // 2. Tiny flightTimeS overflowing velocities fails cleanly across both WASM and TS paths.
+    setChordWasmDisabledForTest(false);
+    const tinyWasm = planChordHop(ring, start, target, { flightTimeS: 1e-308 });
+    setChordWasmDisabledForTest(true);
+    const tinyTs = planChordHop(ring, start, target, { flightTimeS: 1e-308 });
+    setChordWasmDisabledForTest(false);
+    expect(tinyWasm.valid).toBe(false);
+    expect(tinyTs.valid).toBe(false);
+    expect(tinyWasm.rejectReason).toBe('axis-clearance');
+    expect(tinyTs.rejectReason).toBe('axis-clearance');
+
+    // 3. Step helpers handle nullish state/pos/ground and corrupt plan without throwing or propagating NaN.
+    const fromNull = createChordDriveState(null as unknown as RingPos, 0);
+    expect(fromNull.phase).toBe('idle');
+    expect(fromNull.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+
+    const corruptPlan = {
+      ...planChordHop(ring, start, target),
+      valid: true,
+      flightTimeS: Number.NaN,
+    };
+    engageChordDrive(ring, fromNull, corruptPlan);
+    expect(fromNull.phase).toBe('idle');
+    expect(fromNull.plan).toBeNull();
+
+    const validPlan = planChordHop(ring, start, target);
+    const active = createChordDriveState(start, C, 100);
+    engageChordDrive(ring, active, validPlan, 100);
+    expect(active.phase).not.toBe('idle');
+
+    const ctrl = idleControls();
+    expect(() =>
+      stepChordDrive(ring, null as unknown as typeof active, ctrl, 1 / 60),
+    ).not.toThrow();
+    stepChordDrive(ring, active, ctrl, 1 / 60, active, {} as never);
+    expect(Number.isFinite(active.altAglM)).toBe(true);
+
+    expect(() => abortChordDrive(null as unknown as typeof active)).not.toThrow();
+    expect(() => applyChordDriveToCraft(null as never, null as never, ring)).not.toThrow();
   });
 });

@@ -170,6 +170,15 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     channel.send({ v: 1, type: 'crashReplay', id, encoded, byteLength: encoded.length });
   }
 
+  function finiteZero(v: number, fallback: number): number {
+    const n = Number.isFinite(v) ? v : fallback;
+    return n === 0 ? 0 : n;
+  }
+
+  function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+
   function emitCraftTelemetry(r: Running, rt: CraftRuntime): void {
     const st = rt.state;
     r.craftLastTier = st.tier;
@@ -180,18 +189,18 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     const payload: CraftTelemetry = {
       tier: st.tier,
       mounted: st.mounted,
-      speedMps: Number.isFinite(rawSpeed) ? rawSpeed : 0,
-      velS: Number.isFinite(st.velS) ? st.velS : 0,
-      velU: Number.isFinite(st.velU) ? st.velU : 0,
-      velH: Number.isFinite(st.velH) ? st.velH : 0,
-      altAglM: Number.isFinite(st.altAglM) ? st.altAglM : 0,
-      energy: Number.isFinite(st.energy) ? st.energy : 0,
+      speedMps: finiteZero(rawSpeed, 0),
+      velS: finiteZero(st.velS, 0),
+      velU: finiteZero(st.velU, 0),
+      velH: finiteZero(st.velH, 0),
+      altAglM: finiteZero(st.altAglM, 0),
+      energy: finiteZero(st.energy, 0),
       boostActive: st.boostActive,
       overWater: st.overWater,
       grounded: st.grounded,
-      airDensity: Number.isFinite(st.airDensity) ? st.airDensity : 0,
-      effectiveG: Number.isFinite(st.effectiveG) ? st.effectiveG : 1,
-      rollRad: Number.isFinite(st.rollRad) ? st.rollRad : 0,
+      airDensity: finiteZero(st.airDensity, 0),
+      effectiveG: finiteZero(st.effectiveG, 1),
+      rollRad: finiteZero(st.rollRad, 0),
       reducedMotion: rt.reducedMotion,
     };
     channel.send({ v: 1, type: 'craft', ...payload });
@@ -285,8 +294,11 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     r.timer = setTimeout(pump, r.loop.msUntilNext());
   }
 
+  let channelClosed = false;
+
   function init(msg: SimInit): void {
-    if (run) return;
+    if (run || channelClosed) return;
+    if (!isPlainObject(msg) || !isPlainObject(msg.snapshots) || !msg.snapshots.input) return;
     initObs({ thread: 'sim', port: msg.obs, dev: import.meta.env.DEV });
     installWorkerErrorHooks(scope);
     const { snapshots } = msg;
@@ -300,9 +312,10 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
           name: 'view',
           ports: [msg.snapshotPort],
         });
-    const replayEnabled = msg.flags.includes(CRASH_REPLAY_FLAG);
+    const flags = Array.isArray(msg.flags) ? msg.flags : [];
+    const replayEnabled = flags.includes(CRASH_REPLAY_FLAG);
     run = {
-      world: createWorld(msg.flags),
+      world: createWorld(flags),
       systems: discoverSystems(),
       input,
       view,
@@ -322,12 +335,22 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
 
   channel.on('init', init);
   channel.on('snapshot', (m) => {
-    if (m.name === 'input') run?.input.receive(m);
+    if (isPlainObject(m) && m.name === 'input') run?.input.receive(m);
   });
   channel.on('setRing', (m) => {
-    if (!run || !m.spec || !m.spawn || !Array.isArray(m.look)) return;
+    if (
+      !run ||
+      !isPlainObject(m) ||
+      !isPlainObject(m.spec) ||
+      !isPlainObject(m.spawn) ||
+      !Array.isArray(m.look) ||
+      m.look.length < 2
+    ) {
+      return;
+    }
+    const altM = m.altM !== undefined && Number.isFinite(m.altM) ? m.altM : undefined;
     const prevRepairs = getArtificialRepairedMask(run.world);
-    setRing(run.world, m.spec, m.spawn, m.look, m.altM);
+    setRing(run.world, m.spec, m.spawn, m.look, altM);
     const nextRepairs = getArtificialRepairedMask(run.world);
     if (prevRepairs !== nextRepairs) {
       channel.send({ v: 1, type: 'artificialRepairs', repairedMask: nextRepairs });
@@ -337,38 +360,49 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     if (!run.world.flags.has('fly') && isFullRingSpec(m.spec)) {
       // Allow a ring-width coastal search when landing without an explicit alt= so fresh
       // arrivals over a wide sea still land on dry walkable ground (fresh-start-on-the-ground).
-      const searchM = Math.max(512, m.spec.widthM * 0.48);
+      const searchM =
+        Number.isFinite(m.spec.widthM) && m.spec.widthM > 0
+          ? Math.max(512, m.spec.widthM * 0.48)
+          : 512;
       placePlayer(
         run.world,
         defaultGroundForRing(m.spec),
         m.spawn,
         m.look,
-        m.altM === undefined
-          ? { maxSearchRadiusM: searchM }
-          : { altM: m.altM, maxSearchRadiusM: searchM },
+        altM === undefined ? { maxSearchRadiusM: searchM } : { altM, maxSearchRadiusM: searchM },
       );
     }
     resetReplayAnchor(run);
   });
   channel.on('setTimeScale', (m) => {
-    if (!run) return;
+    if (!run || !isPlainObject(m)) return;
     setTimeScale(run.world.clock, m.x);
     resetReplayAnchor(run);
   });
   channel.on('setTime', (m) => {
-    if (!run) return;
+    if (!run || !isPlainObject(m)) return;
     setTime(run.world.clock, m.timeS);
     resetReplayAnchor(run);
   });
   channel.on('teleport', (m) => {
-    if (!run || !m.pos || !Array.isArray(m.look)) return;
+    if (
+      !run ||
+      !isPlainObject(m) ||
+      !isPlainObject(m.pos) ||
+      !Array.isArray(m.look) ||
+      m.look.length < 2 ||
+      !Number.isFinite(m.look[0]) ||
+      !Number.isFinite(m.look[1])
+    ) {
+      return;
+    }
     teleport(run.world, m.pos, m.look);
     resetReplayAnchor(run);
   });
   function applyDebugHop(r: Running, hop: DebugHop): void {
     const { world } = r;
     const ring = world.ring;
-    if (!ring) return;
+    if (!ring || !isPlainObject(hop)) return;
     const cur = world.view.pos;
     const look: readonly [number, number] = [world.view.yaw, world.view.pitch];
     switch (hop.kind) {
@@ -387,7 +421,16 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
         const ds = hop.ds ?? 0;
         const du = hop.du ?? 0;
         const dh = hop.dh ?? 0;
-        if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) return;
+        if (
+          !Number.isFinite(cur.ts0) ||
+          !Number.isFinite(cur.s) ||
+          !Number.isFinite(cur.u) ||
+          !Number.isFinite(ds) ||
+          !Number.isFinite(du) ||
+          !Number.isFinite(dh)
+        ) {
+          return;
+        }
         const nextS = cur.s + ds;
         const nextU = cur.u + du;
         const nextH = cur.h + dh;
@@ -398,23 +441,32 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
         break;
       }
       case 'altitude':
-        if (!Number.isFinite(hop.altM)) return;
+        if (
+          !Number.isFinite(cur.ts0) ||
+          !Number.isFinite(cur.s) ||
+          !Number.isFinite(cur.u) ||
+          !Number.isFinite(hop.altM)
+        ) {
+          return;
+        }
         setMode(world, 'fly');
         dryWaterState(getWaterState(world));
         teleport(world, { ts0: cur.ts0, s: cur.s, u: cur.u, h: hop.altM }, look);
         break;
+      default:
+        return;
     }
     writeViewSnapshot(r);
     sendView(world);
   }
 
   channel.on('setMode', (m) => {
-    if (!run || (m.mode !== 'walk' && m.mode !== 'fly')) return;
+    if (!run || !isPlainObject(m) || (m.mode !== 'walk' && m.mode !== 'fly')) return;
     setMode(run.world, m.mode);
     resetReplayAnchor(run);
   });
   channel.on('setFlySpeed', (m) => {
-    if (!run || !Number.isFinite(m.speedLog10)) return;
+    if (!run || !isPlainObject(m) || !Number.isFinite(m.speedLog10)) return;
     // Consume any wheel/speed-key accumulator already published before this preset message so
     // the next tick does not apply an earlier delta on top of the explicit preset (#432).
     if (run.input.read(readInput, scratchInput)) copyInput(scratchInput, inputState);
@@ -430,35 +482,36 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     resetReplayAnchor(run);
   });
   channel.on('followPath', (m) => {
-    if (!run || !Array.isArray(m.keyframes)) return;
+    if (!run || !isPlainObject(m) || !Array.isArray(m.keyframes)) return;
     startPath(run.world, m.keyframes);
     resetReplayAnchor(run);
   });
   channel.on('loadAtlas', (m) => {
-    if (!run) return;
+    if (!run || !isPlainObject(m)) return;
     const snapshot = handleLoadAtlas(run.world, m.snapshot);
     if (snapshot) channel.send({ v: 1, type: 'atlas', snapshot });
   });
   channel.on('setWaypoint', (m) => {
-    if (run) handleSetWaypoint(run.world, m.pos, m.label, m.feature);
+    if (run && isPlainObject(m)) handleSetWaypoint(run.world, m.pos, m.label, m.feature);
   });
   channel.on('clearWaypoint', (m) => {
-    if (run) handleClearWaypoint(run.world, m.id);
+    if (run && isPlainObject(m)) handleClearWaypoint(run.world, m.id);
   });
   channel.on('repairArtificialSegment', (m) => {
-    if (run?.world.ring?.light?.kind !== 'artificial') return;
+    if (!isPlainObject(m) || run?.world.ring?.light?.kind !== 'artificial') return;
     const { mask, changed } = repairArtificialSegment(run.world, m.segmentIndex);
     if (changed) channel.send({ v: 1, type: 'artificialRepairs', repairedMask: mask });
   });
   channel.on('exportCrashReplay', (m) => {
+    const id = isPlainObject(m) && Number.isFinite(m.id) ? m.id : 0;
     if (!run) {
-      channel.send({ v: 1, type: 'crashReplay', id: m.id, encoded: '', byteLength: 0 });
+      channel.send({ v: 1, type: 'crashReplay', id, encoded: '', byteLength: 0 });
       return;
     }
-    emitReplaySnapshot(run, m.id);
+    emitReplaySnapshot(run, id);
   });
   channel.on('setCraftTier', (m) => {
-    if (!run?.world.flags.has(CRAFT_FLAG) || !isCraftTier(m.tier)) return;
+    if (!run?.world.flags.has(CRAFT_FLAG) || !isPlainObject(m) || !isCraftTier(m.tier)) return;
     setCraftTier(run.world, m.tier);
     writeViewSnapshot(run);
     sendView(run.world);
@@ -467,7 +520,7 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     resetReplayAnchor(run);
   });
   channel.on('setCraftOptions', (m) => {
-    if (!run?.world.flags.has(CRAFT_FLAG)) return;
+    if (!run?.world.flags.has(CRAFT_FLAG) || !isPlainObject(m)) return;
     if (typeof m.reducedMotion === 'boolean') {
       setCraftReducedMotion(run.world, m.reducedMotion);
     }
@@ -483,8 +536,12 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       if (run) {
         run.stopped = true;
         clearTimeout(run.timer);
+        run.timer = undefined;
       }
-      channel.close();
+      if (!channelClosed) {
+        channelClosed = true;
+        channel.close();
+      }
     },
   };
 }

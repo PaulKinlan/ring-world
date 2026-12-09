@@ -65,4 +65,22 @@ describe('clock', () => {
     expect(Number.isFinite(c.timeS)).toBe(true);
     expect(c.timeS).toBe(1e308);
   });
+
+  it('handles non-object clock, +/-Infinity bounds, and -0 scale safely', () => {
+    expect(() =>
+      setTimeScale(null as unknown as { timeS: number; scale: number }, 2),
+    ).not.toThrow();
+    expect(() => setTime(null as unknown as { timeS: number; scale: number }, 10)).not.toThrow();
+    expect(() =>
+      advanceClock(null as unknown as { timeS: number; scale: number }, 1),
+    ).not.toThrow();
+
+    const c = { timeS: 42, scale: 1 };
+    setTimeScale(c, Number.POSITIVE_INFINITY);
+    expect(c.scale).toBe(1);
+    setTimeScale(c, -0);
+    expect(Object.is(c.scale, 0)).toBe(true);
+    setTime(c, Number.NEGATIVE_INFINITY);
+    expect(c.timeS).toBe(42);
+  });
 });
