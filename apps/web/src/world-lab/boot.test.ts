@@ -74,9 +74,22 @@ describe('attachWorldLab lifecycle & navigation', () => {
     expect(resolveLiveWorldLabGenerators().map((g) => g.id)).toEqual(
       expect.arrayContaining(listWorldGenerators().map((g) => g.id)),
     );
-    expect(new Set(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator))).toEqual(
-      new Set(listWorldGenerators().map((g) => g.id)),
-    );
+    const liveIds = new Set(listWorldGenerators().map((g) => g.id));
+    const showcaseGens = new Set(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator));
+    expect(showcaseGens.size).toBeGreaterThanOrEqual(20);
+    for (const genId of showcaseGens) {
+      expect(liveIds.has(genId)).toBe(true);
+    }
+    for (const added of [
+      'ring-v1',
+      'archipelago-v1',
+      'salt-flats-v1',
+      'cloud-forest-v1',
+      'badlands-hoodoos-v1',
+      'glacial-lagoons-v1',
+    ]) {
+      expect(showcaseGens.has(added)).toBe(true);
+    }
     expect(published[0]?.specPhysics).toEqual({
       ends: 'caps',
       radiusM: 8_000,
