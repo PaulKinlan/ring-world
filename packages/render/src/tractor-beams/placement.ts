@@ -1,6 +1,6 @@
 // Deterministic wrap-safe landing-pad placement for No Man's Sky Starship Landing-Pad
-// Holographic Tractor-Beams & Docking Guidance Rings (`?flags=tractor-beams`, order 369 =
-// PASS_ORDER.clouds + 59). Supports warm-frame 0-probe terrain caching, Option B window-strip
+// Holographic Tractor-Beams & Docking Guidance Rings (`?flags=tractor-beams`, order 381 =
+// PASS_ORDER.clouds + 71). Supports warm-frame 0-probe terrain caching, Option B window-strip
 // exclusion via `windowBandPairCount`, full 32-bit salted PRNG (`mixHashU32`), and 0 heap
 // allocations per frame.
 import {
@@ -17,8 +17,8 @@ import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 /** Feature flag gating starship landing-pad tractor beams & docking rings. */
 export const TRACTOR_BEAMS_FLAG = 'tractor-beams';
 
-/** Pass order: unused slot `PASS_ORDER.clouds + 59 = 369` (< `PASS_ORDER.resolve` 800). */
-export const TRACTOR_BEAMS_PASS_ORDER = PASS_ORDER.clouds + 59; // 369
+/** Pass order: unused slot `PASS_ORDER.clouds + 71 = 381` (< `PASS_ORDER.resolve` 800). */
+export const TRACTOR_BEAMS_PASS_ORDER = PASS_ORDER.clouds + 71; // 381
 
 /** Wrap-safe pad cell spacing (metres). */
 export const TRACTOR_BEAMS_CELL_M = 768;

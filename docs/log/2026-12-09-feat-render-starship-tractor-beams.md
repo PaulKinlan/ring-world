@@ -4,7 +4,7 @@ Tool/model: `[antigravity gemini-flash-next]`
 
 ## What was done
 
-Implemented `TractorBeamsPass` (`?flags=tractor-beams`, order `369 = PASS_ORDER.clouds + 59`) under `packages/render/src/tractor-beams/`:
+Implemented `TractorBeamsPass` (`?flags=tractor-beams`, order `381 = PASS_ORDER.clouds + 71`) under `packages/render/src/tractor-beams/`:
 
 1. **`placement.ts`:**
    - Wrap-safe grid search across dry terrain (`groundH >= 1.0 m`) with warm `TractorBeamsCellCache` (`0` probes on warm frames), O'Neill Option B glass window exclusion via `windowBandPairCount`, full 32-bit salted `mixHashU32` PRNG (`0` shift collapse), and fast-skips (`inactive`, `wrecked`, `underground`, `zero-viewport`, `no-beams`).

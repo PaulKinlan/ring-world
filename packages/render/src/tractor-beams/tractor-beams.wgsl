@@ -1,5 +1,5 @@
 // No Man's Sky Starship Landing-Pad Holographic Tractor-Beams & Docking Guidance Rings
-// (`?flags=tractor-beams`, order 369 = PASS_ORDER.clouds + 59).
+// (`?flags=tractor-beams`, order 381 = PASS_ORDER.clouds + 71).
 // All phase & trig math evaluated in f32 inside `@vertex`; only bounded [-1, 1] / [0, 1] scalars
 // pass into `@fragment` (`f16` when supported, `f32` fallback). Zero power calls, derivatives,
 // or synchronization primitives.

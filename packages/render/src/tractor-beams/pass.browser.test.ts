@@ -70,7 +70,7 @@ describe('TractorBeamsPass (WebGPU, ?flags=tractor-beams)', () => {
     const all = discoverPasses();
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'tractor-beams')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'tractor-beams')).toBe(true);
-    expect(TRACTOR_BEAMS_PASS_ORDER).toBe(PASS_ORDER.clouds + 59);
+    expect(TRACTOR_BEAMS_PASS_ORDER).toBe(PASS_ORDER.clouds + 71);
 
     const ring = { ...debugRing(), seed: 369421n };
     const wreckedRing = { ...ring, condition: 'wrecked' as const };
