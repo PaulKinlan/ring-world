@@ -216,8 +216,8 @@ function getTileExports(): { fractal: NoiseFractalExports; tile: NoiseTileExport
 }
 
 function getViews(exports: NoiseFractalExports): ScratchViews {
-  if (cachedViews === null) {
-    const { buffer } = exports.mem;
+  const { buffer } = exports.mem;
+  if (cachedViews === null || cachedViews.x.buffer !== buffer) {
     cachedViews = {
       x: new Float64Array(buffer, PTR_X, BATCH_CHUNK),
       y: new Float64Array(buffer, PTR_Y, BATCH_CHUNK),
@@ -225,6 +225,13 @@ function getViews(exports: NoiseFractalExports): ScratchViews {
     };
   }
   return cachedViews;
+}
+
+const TWO_64 = 0x1_0000_0000 * 0x1_0000_0000;
+
+function canRunPeriodsInWasm(o: Octaves, octaveEnd: number): boolean {
+  const maxScale = octaveEnd > 0 ? (1 << (octaveEnd - 1)) >>> 0 : 1;
+  return o.firstPeriodX * maxScale < TWO_64 && o.firstPeriodY * maxScale < TWO_64;
 }
 
 /** Returns `true` when the hand-written WAT/WASM fractal & tile kernels are active. */
@@ -253,22 +260,26 @@ export function fbm2Wasm(
   octaveEnd = o.octaves,
 ): number {
   validateOctaves(o, octaveStart, octaveEnd);
-  const exports = getFractalExports();
+  const exports = canRunPeriodsInWasm(o, octaveEnd) ? getFractalExports() : null;
   if (exports === null) {
     return fbm2(seed32, x, y, o, octaveStart, octaveEnd);
   }
-  return exports.eval_fractal(
-    seed32 | 0,
-    x,
-    y,
-    o.octaves,
-    o.gain,
-    o.firstPeriodX,
-    o.firstPeriodY,
-    octaveStart,
-    octaveEnd,
-    0,
-  );
+  try {
+    return exports.eval_fractal(
+      seed32 | 0,
+      x,
+      y,
+      o.octaves,
+      o.gain,
+      o.firstPeriodX,
+      o.firstPeriodY,
+      octaveStart,
+      octaveEnd,
+      0,
+    );
+  } catch {
+    return fbm2(seed32, x, y, o, octaveStart, octaveEnd);
+  }
 }
 
 /**
@@ -284,39 +295,46 @@ export function ridged2Wasm(
   octaveEnd = o.octaves,
 ): number {
   validateOctaves(o, octaveStart, octaveEnd);
-  const exports = getFractalExports();
+  const exports = canRunPeriodsInWasm(o, octaveEnd) ? getFractalExports() : null;
   if (exports === null) {
     return ridged2(seed32, x, y, o, octaveStart, octaveEnd);
   }
-  return exports.eval_fractal(
-    seed32 | 0,
-    x,
-    y,
-    o.octaves,
-    o.gain,
-    o.firstPeriodX,
-    o.firstPeriodY,
-    octaveStart,
-    octaveEnd,
-    1,
-  );
+  try {
+    return exports.eval_fractal(
+      seed32 | 0,
+      x,
+      y,
+      o.octaves,
+      o.gain,
+      o.firstPeriodX,
+      o.firstPeriodY,
+      octaveStart,
+      octaveEnd,
+      1,
+    );
+  } catch {
+    return ridged2(seed32, x, y, o, octaveStart, octaveEnd);
+  }
 }
 
-function validateTileArgs(width: number, height: number, out: Float64Array): number {
-  if (!Number.isInteger(width) || width < 0) {
+function validateTileArgs(width: number, height: number, out?: Float64Array): number {
+  if (!Number.isSafeInteger(width) || width < 0) {
     throw new RangeError(`invalid tile width ${width} (must be integer >= 0)`);
   }
-  if (!Number.isInteger(height) || height < 0) {
+  if (!Number.isSafeInteger(height) || height < 0) {
     throw new RangeError(`invalid tile height ${height} (must be integer >= 0)`);
   }
   const total = width * height;
-  if (out.length < total) {
+  if (!Number.isSafeInteger(total)) {
+    throw new RangeError(`tile size ${width}x${height} exceeds safe integer limit`);
+  }
+  if (out !== undefined && out.length < total) {
     throw new RangeError(`output buffer length ${out.length} < tile size ${total}`);
   }
   return total;
 }
 
-function fillTileCore(
+function fillTileTs(
   ridged: boolean,
   seed32: number,
   x0: number,
@@ -330,56 +348,61 @@ function fillTileCore(
   octaveStart: number,
   octaveEnd: number,
 ): Float64Array {
+  const fn = ridged ? ridged2 : fbm2;
+  let idx = 0;
+  for (let iy = 0; iy < height; iy++) {
+    const y = y0 + iy * dy;
+    for (let ix = 0; ix < width; ix++) {
+      out[idx++] = fn(seed32, x0 + ix * dx, y, o, octaveStart, octaveEnd);
+    }
+  }
+  return out;
+}
+
+function fillTileCore(
+  ridged: boolean,
+  seed32: number,
+  x0: number,
+  y0: number,
+  dx: number,
+  dy: number,
+  width: number,
+  height: number,
+  o: Octaves,
+  outArg: Float64Array | undefined,
+  octaveStart: number,
+  octaveEnd: number,
+): Float64Array {
   validateOctaves(o, octaveStart, octaveEnd);
-  const total = validateTileArgs(width, height, out);
+  const total = validateTileArgs(width, height, outArg);
+  const out = outArg ?? new Float64Array(total);
   if (total === 0) return out;
 
-  const rt = getTileExports();
+  const rt = canRunPeriodsInWasm(o, octaveEnd) ? getTileExports() : null;
   if (rt === null) {
-    const fn = ridged ? ridged2 : fbm2;
-    let idx = 0;
-    for (let iy = 0; iy < height; iy++) {
-      const y = y0 + iy * dy;
-      for (let ix = 0; ix < width; ix++) {
-        out[idx++] = fn(seed32, x0 + ix * dx, y, o, octaveStart, octaveEnd);
-      }
-    }
-    return out;
+    return fillTileTs(
+      ridged,
+      seed32,
+      x0,
+      y0,
+      dx,
+      dy,
+      width,
+      height,
+      o,
+      out,
+      octaveStart,
+      octaveEnd,
+    );
   }
 
   const views = getViews(rt.fractal);
   const ridgedFlag = ridged ? 1 : 0;
   const seed = seed32 | 0;
 
-  // Single WASM call fast path: covers all standard tiles up to 256x256 within 8,192 samples (incl. 65x65).
-  if (width <= TILE_STRIP_MAX && height <= TILE_STRIP_MAX && total <= TILE_OUT_CAP) {
-    rt.tile.fill_tile(
-      seed,
-      x0,
-      y0,
-      dx,
-      dy,
-      0,
-      0,
-      width,
-      height,
-      o.octaves,
-      o.gain,
-      o.firstPeriodX,
-      o.firstPeriodY,
-      octaveStart,
-      octaveEnd,
-      PTR_OUT,
-      ridgedFlag,
-    );
-    out.set(views.out.subarray(0, total), 0);
-    return out;
-  }
-
-  if (width <= TILE_STRIP_MAX) {
-    const rowsPerChunk = Math.min(TILE_STRIP_MAX, Math.floor(TILE_OUT_CAP / width));
-    for (let row = 0; row < height; row += rowsPerChunk) {
-      const h = Math.min(rowsPerChunk, height - row);
+  try {
+    // Single WASM call fast path: covers all standard tiles up to 256x256 within 8,192 samples (incl. 65x65).
+    if (width <= TILE_STRIP_MAX && height <= TILE_STRIP_MAX && total <= TILE_OUT_CAP) {
       rt.tile.fill_tile(
         seed,
         x0,
@@ -387,9 +410,9 @@ function fillTileCore(
         dx,
         dy,
         0,
-        row,
+        0,
         width,
-        h,
+        height,
         o.octaves,
         o.gain,
         o.firstPeriodX,
@@ -399,42 +422,85 @@ function fillTileCore(
         PTR_OUT,
         ridgedFlag,
       );
-      out.set(views.out.subarray(0, h * width), row * width);
+      out.set(views.out.subarray(0, total), 0);
+      return out;
     }
-    return out;
-  }
 
-  // Wide tiles (width > 256): sweep 256-column blocks preserving exact coordinates and row coherence.
-  const rowsPerChunk = Math.min(TILE_STRIP_MAX, Math.floor(TILE_OUT_CAP / TILE_STRIP_MAX));
-  for (let row = 0; row < height; row += rowsPerChunk) {
-    const h = Math.min(rowsPerChunk, height - row);
-    for (let col = 0; col < width; col += TILE_STRIP_MAX) {
-      const w = Math.min(TILE_STRIP_MAX, width - col);
-      rt.tile.fill_tile(
-        seed,
-        x0,
-        y0,
-        dx,
-        dy,
-        col,
-        row,
-        w,
-        h,
-        o.octaves,
-        o.gain,
-        o.firstPeriodX,
-        o.firstPeriodY,
-        octaveStart,
-        octaveEnd,
-        PTR_OUT,
-        ridgedFlag,
-      );
-      for (let iy = 0; iy < h; iy++) {
-        out.set(views.out.subarray(iy * w, (iy + 1) * w), (row + iy) * width + col);
+    if (width <= TILE_STRIP_MAX) {
+      const rowsPerChunk = Math.min(TILE_STRIP_MAX, Math.floor(TILE_OUT_CAP / width));
+      for (let row = 0; row < height; row += rowsPerChunk) {
+        const h = Math.min(rowsPerChunk, height - row);
+        rt.tile.fill_tile(
+          seed,
+          x0,
+          y0,
+          dx,
+          dy,
+          0,
+          row,
+          width,
+          h,
+          o.octaves,
+          o.gain,
+          o.firstPeriodX,
+          o.firstPeriodY,
+          octaveStart,
+          octaveEnd,
+          PTR_OUT,
+          ridgedFlag,
+        );
+        out.set(views.out.subarray(0, h * width), row * width);
+      }
+      return out;
+    }
+
+    // Wide tiles (width > 256): sweep 256-column blocks preserving exact coordinates and row coherence.
+    const rowsPerChunk = Math.min(TILE_STRIP_MAX, Math.floor(TILE_OUT_CAP / TILE_STRIP_MAX));
+    for (let row = 0; row < height; row += rowsPerChunk) {
+      const h = Math.min(rowsPerChunk, height - row);
+      for (let col = 0; col < width; col += TILE_STRIP_MAX) {
+        const w = Math.min(TILE_STRIP_MAX, width - col);
+        rt.tile.fill_tile(
+          seed,
+          x0,
+          y0,
+          dx,
+          dy,
+          col,
+          row,
+          w,
+          h,
+          o.octaves,
+          o.gain,
+          o.firstPeriodX,
+          o.firstPeriodY,
+          octaveStart,
+          octaveEnd,
+          PTR_OUT,
+          ridgedFlag,
+        );
+        for (let iy = 0; iy < h; iy++) {
+          out.set(views.out.subarray(iy * w, (iy + 1) * w), (row + iy) * width + col);
+        }
       }
     }
+    return out;
+  } catch {
+    return fillTileTs(
+      ridged,
+      seed32,
+      x0,
+      y0,
+      dx,
+      dy,
+      width,
+      height,
+      o,
+      out,
+      octaveStart,
+      octaveEnd,
+    );
   }
-  return out;
 }
 
 /**
@@ -451,7 +517,7 @@ export function fbm2Tile(
   width: number,
   height: number,
   o: Octaves,
-  out: Float64Array = new Float64Array(width * height),
+  out?: Float64Array,
   octaveStart = 0,
   octaveEnd = o.octaves,
 ): Float64Array {
@@ -471,22 +537,22 @@ export function ridged2Tile(
   width: number,
   height: number,
   o: Octaves,
-  out: Float64Array = new Float64Array(width * height),
+  out?: Float64Array,
   octaveStart = 0,
   octaveEnd = o.octaves,
 ): Float64Array {
   return fillTileCore(true, seed32, x0, y0, dx, dy, width, height, o, out, octaveStart, octaveEnd);
 }
 
-function overlapsForward(src: Float64Array, dst: Float64Array): boolean {
-  if (src.buffer !== dst.buffer || src.length <= BATCH_CHUNK) return false;
+function overlapsForward(src: Float64Array, dst: Float64Array, chunkSize: number): boolean {
+  if (src.buffer !== dst.buffer || src.length <= chunkSize) return false;
   const srcStart = src.byteOffset;
   const srcEnd = srcStart + src.byteLength;
   const dstStart = dst.byteOffset;
   return dstStart > srcStart && dstStart < srcEnd;
 }
 
-function evalBatchCore(
+function evalBatchTs(
   ridged: boolean,
   seed32: number,
   xs: Float64Array,
@@ -496,54 +562,73 @@ function evalBatchCore(
   octaveStart: number,
   octaveEnd: number,
 ): Float64Array {
+  const fn = ridged ? ridged2 : fbm2;
+  const safeX = overlapsForward(xs, out, 1) ? new Float64Array(xs) : xs;
+  const safeY = overlapsForward(ys, out, 1) ? new Float64Array(ys) : ys;
+  const nTotal = xs.length;
+  for (let i = 0; i < nTotal; i++) {
+    out[i] = fn(seed32, safeX[i] as number, safeY[i] as number, o, octaveStart, octaveEnd);
+  }
+  return out;
+}
+
+function evalBatchCore(
+  ridged: boolean,
+  seed32: number,
+  xs: Float64Array,
+  ys: Float64Array,
+  o: Octaves,
+  outArg: Float64Array | undefined,
+  octaveStart: number,
+  octaveEnd: number,
+): Float64Array {
   validateOctaves(o, octaveStart, octaveEnd);
   if (xs.length !== ys.length) {
     throw new RangeError(`input buffer lengths differ (${xs.length} !== ${ys.length})`);
   }
-  if (out.length < xs.length) {
-    throw new RangeError(`output buffer length ${out.length} < input length ${xs.length}`);
-  }
   const nTotal = xs.length;
+  if (outArg !== undefined && outArg.length < nTotal) {
+    throw new RangeError(`output buffer length ${outArg.length} < input length ${nTotal}`);
+  }
+  const out = outArg ?? new Float64Array(nTotal);
   if (nTotal === 0) return out;
 
-  const exports = getFractalExports();
+  const exports = canRunPeriodsInWasm(o, octaveEnd) ? getFractalExports() : null;
   if (exports === null) {
-    const fn = ridged ? ridged2 : fbm2;
-    const safeX = overlapsForward(xs, out) ? new Float64Array(xs) : xs;
-    const safeY = overlapsForward(ys, out) ? new Float64Array(ys) : ys;
-    for (let i = 0; i < nTotal; i++) {
-      out[i] = fn(seed32, safeX[i] as number, safeY[i] as number, o, octaveStart, octaveEnd);
-    }
-    return out;
+    return evalBatchTs(ridged, seed32, xs, ys, o, out, octaveStart, octaveEnd);
   }
 
   const views = getViews(exports);
   const ridgedFlag = ridged ? 1 : 0;
   const seed = seed32 | 0;
-  const safeX = overlapsForward(xs, out) ? new Float64Array(xs) : xs;
-  const safeY = overlapsForward(ys, out) ? new Float64Array(ys) : ys;
+  const safeX = overlapsForward(xs, out, BATCH_CHUNK) ? new Float64Array(xs) : xs;
+  const safeY = overlapsForward(ys, out, BATCH_CHUNK) ? new Float64Array(ys) : ys;
 
-  for (let offset = 0; offset < nTotal; offset += BATCH_CHUNK) {
-    const n = Math.min(BATCH_CHUNK, nTotal - offset);
-    views.x.set(safeX.subarray(offset, offset + n));
-    views.y.set(safeY.subarray(offset, offset + n));
-    exports.eval_batch(
-      seed,
-      PTR_X,
-      PTR_Y,
-      PTR_OUT,
-      n,
-      o.octaves,
-      o.gain,
-      o.firstPeriodX,
-      o.firstPeriodY,
-      octaveStart,
-      octaveEnd,
-      ridgedFlag,
-    );
-    out.set(views.out.subarray(0, n), offset);
+  try {
+    for (let offset = 0; offset < nTotal; offset += BATCH_CHUNK) {
+      const n = Math.min(BATCH_CHUNK, nTotal - offset);
+      views.x.set(safeX.subarray(offset, offset + n));
+      views.y.set(safeY.subarray(offset, offset + n));
+      exports.eval_batch(
+        seed,
+        PTR_X,
+        PTR_Y,
+        PTR_OUT,
+        n,
+        o.octaves,
+        o.gain,
+        o.firstPeriodX,
+        o.firstPeriodY,
+        octaveStart,
+        octaveEnd,
+        ridgedFlag,
+      );
+      out.set(views.out.subarray(0, n), offset);
+    }
+    return out;
+  } catch {
+    return evalBatchTs(ridged, seed32, safeX, safeY, o, out, octaveStart, octaveEnd);
   }
-  return out;
 }
 
 /**
@@ -555,7 +640,7 @@ export function fbm2Batch(
   xs: Float64Array,
   ys: Float64Array,
   o: Octaves,
-  out: Float64Array = new Float64Array(xs.length),
+  out?: Float64Array,
   octaveStart = 0,
   octaveEnd = o.octaves,
 ): Float64Array {
@@ -571,7 +656,7 @@ export function ridged2Batch(
   xs: Float64Array,
   ys: Float64Array,
   o: Octaves,
-  out: Float64Array = new Float64Array(xs.length),
+  out?: Float64Array,
   octaveStart = 0,
   octaveEnd = o.octaves,
 ): Float64Array {

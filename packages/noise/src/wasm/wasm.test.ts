@@ -395,4 +395,70 @@ describe('noise WebAssembly modules (node)', () => {
     expect(wasmFbm.normalisedMs).toBeLessThan(tsFbm.normalisedMs);
     expect(wasmRidged.normalisedMs).toBeLessThan(tsRidged.normalisedMs);
   });
+
+  it('prevents TS-fallback forward-aliasing corruption on small batches, validates tile bounds before allocation, and falls back on >=2^64 periods (#1899)', () => {
+    const seed = 0x1357_9bdf;
+    const n = 64;
+
+    // 1. Forward-shifted overlapping buffer (length <= 4096) in TS fallback must match non-overlapping reference bit-for-bit.
+    const refX = new Float64Array(n);
+    const refY = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      refX[i] = i * 0.37 - 4.2;
+      refY[i] = i * 0.19 + 1.5;
+    }
+    const expectedFbm = new Float64Array(n);
+    const expectedRidged = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      expectedFbm[i] = fbm2(seed, refX[i] as number, refY[i] as number, O_RING);
+      expectedRidged[i] = ridged2(seed, refX[i] as number, refY[i] as number, O_RING);
+    }
+
+    try {
+      setNoiseWasmFallbackForTest(true);
+      const sharedBufX = new Float64Array(n + 2);
+      sharedBufX.set(refX, 0);
+      const aliasedX = sharedBufX.subarray(0, n);
+      const aliasedOutX = sharedBufX.subarray(1, n + 1);
+      fbm2Batch(seed, aliasedX, refY, O_RING, aliasedOutX);
+      expect(Array.from(aliasedOutX)).toEqual(Array.from(expectedFbm));
+
+      const sharedBufY = new Float64Array(n + 2);
+      sharedBufY.set(refY, 0);
+      const aliasedY = sharedBufY.subarray(0, n);
+      const aliasedOutY = sharedBufY.subarray(2, n + 2);
+      ridged2Batch(seed, refX, aliasedY, O_RING, aliasedOutY);
+      expect(Array.from(aliasedOutY)).toEqual(Array.from(expectedRidged));
+    } finally {
+      setNoiseWasmFallbackForTest(false);
+    }
+
+    // 2. fbm2Tile / ridged2Tile throw structured RangeError before attempting allocation on negative or overflow sizes.
+    expect(() => fbm2Tile(seed, 0, 0, 1, 1, -1, 4, O_RING)).toThrow(/invalid tile width -1/);
+    expect(() => ridged2Tile(seed, 0, 0, 1, 1, 4, -2, O_RING)).toThrow(/invalid tile height -2/);
+    expect(() => fbm2Tile(seed, 0, 0, 1, 1, 1e9, 1e9, O_RING)).toThrow(/exceeds safe integer/);
+
+    // 3. Large integer period (>= 2^64) with |x| >= 2^52 falls back cleanly to TS instead of trapping i64.trunc_f64_u.
+    const hugePeriod: Octaves = {
+      octaves: 2,
+      lacunarity: 2,
+      gain: 0.5,
+      firstPeriodX: 1e20,
+      firstPeriodY: 0,
+    };
+    const bigX = 1e17;
+    expect(fbm2Wasm(seed, bigX, 1.25, hugePeriod)).toBe(fbm2(seed, bigX, 1.25, hugePeriod));
+    expect(ridged2Wasm(seed, bigX, 1.25, hugePeriod)).toBe(ridged2(seed, bigX, 1.25, hugePeriod));
+    const batchOut = fbm2Batch(
+      seed,
+      new Float64Array([bigX, -bigX]),
+      new Float64Array([1.25, -2.5]),
+      hugePeriod,
+    );
+    expect(batchOut[0]).toBe(fbm2(seed, bigX, 1.25, hugePeriod));
+    expect(batchOut[1]).toBe(fbm2(seed, -bigX, -2.5, hugePeriod));
+    const tileOut = fbm2Tile(seed, bigX, 1.25, 1, 1, 2, 1, hugePeriod);
+    expect(tileOut[0]).toBe(fbm2(seed, bigX, 1.25, hugePeriod));
+    expect(tileOut[1]).toBe(fbm2(seed, bigX + 1, 1.25, hugePeriod));
+  });
 });
