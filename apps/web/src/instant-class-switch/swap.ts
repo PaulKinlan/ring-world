@@ -24,7 +24,9 @@ const FLAT_GROUND: GroundSampler = { heightAt: () => 0 };
 let worldgenModulePromise: Promise<typeof import('@arcward/worldgen')> | undefined;
 
 async function defaultGetGround(spec: RingSpec): Promise<GroundSampler> {
-  if (typeof spec.seed !== 'bigint' || typeof spec.ringClass !== 'string') return FLAT_GROUND;
+  if (!spec || typeof spec.seed !== 'bigint' || typeof spec.ringClass !== 'string') {
+    return FLAT_GROUND;
+  }
   let cached = groundCache.get(spec);
   if (!cached) {
     if (!worldgenModulePromise) {
@@ -34,11 +36,35 @@ async function defaultGetGround(spec: RingSpec): Promise<GroundSampler> {
       });
       worldgenModulePromise = pending;
     }
-    const { groundFor, ringContext } = await worldgenModulePromise;
-    cached = groundFor(ringContext(spec));
-    groundCache.set(spec, cached);
+    try {
+      const { groundFor, ringContext } = await worldgenModulePromise;
+      cached = groundFor(ringContext(spec));
+      groundCache.set(spec, cached);
+    } catch {
+      return FLAT_GROUND;
+    }
   }
   return cached;
+}
+
+function sampleGroundSeaLevel(
+  sampler: GroundSampler | null | undefined,
+  ts0: number,
+  s: number,
+  u: number,
+): number {
+  if (!sampler || typeof sampler.heightAt !== 'function') return 0;
+  try {
+    const h = sampler.heightAt(
+      Number.isFinite(ts0) ? ts0 : 0,
+      Number.isFinite(s) ? s : 0,
+      Number.isFinite(u) ? u : 0,
+    );
+    // Clamp submerged seabed samples to sea level (0 m) so fly clearance stays above water.
+    return Number.isFinite(h) ? Math.max(0, h) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** Creates a serialized hot-swap controller bound to `app`. */
@@ -46,22 +72,32 @@ export function createSwapController(
   app: App,
   opts: CreateSwapControllerOptions = {},
 ): SwapController {
-  const getGround = opts.getGround ?? defaultGetGround;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const getGround =
+    typeof safeOpts.getGround === 'function' ? safeOpts.getGround : defaultGetGround;
   let stopped = false;
   let queue: Promise<void> = Promise.resolve();
 
+  const resolveGround = async (spec: RingSpec): Promise<GroundSampler> => {
+    try {
+      return (await getGround(spec)) ?? FLAT_GROUND;
+    } catch {
+      return FLAT_GROUND;
+    }
+  };
+
   const runSwap = async (ringClass: RingClass, preserveView: boolean): Promise<void> => {
-    if (stopped) return;
+    if (stopped || !app || typeof ringClass !== 'string' || ringClass.length === 0) return;
     const oldSpec = app.spec;
     const currentView = app.readCurrentView?.();
-    if (!oldSpec || !currentView || !app.updateRing) return;
+    const currentAddress = app.address;
+    if (!oldSpec || !currentView || !currentAddress || !app.updateRing) return;
     if (oldSpec.ringClass === ringClass) return;
 
-    const currentAddress = app.address;
-    const classAtmosphere = app.flags.includes(CLASS_ATMOSPHERE_FLAG);
+    const classAtmosphere = Array.isArray(app.flags) && app.flags.includes(CLASS_ATMOSPHERE_FLAG);
     const { spec: newSpec, corrected } = buildRing(
       currentAddress.ring,
-      { ...currentAddress.overrides, ringClass },
+      { ...(currentAddress.overrides ?? {}), ringClass },
       classAtmosphere ? { classAtmosphere: true } : undefined,
     );
 
@@ -71,14 +107,13 @@ export function createSwapController(
     let oldGroundH = 0;
     let newGroundH = 0;
     if (currentView.mode === 'fly' && preserveView) {
-      const [oldGround, newGround] = await Promise.all([getGround(oldSpec), getGround(newSpec)]);
+      const [oldGround, newGround] = await Promise.all([
+        resolveGround(oldSpec),
+        resolveGround(newSpec),
+      ]);
       if (stopped) return;
-      // Clamp submerged seabed samples to sea level (0 m) so fly clearance stays above water.
-      const clampToSeaLevel = (h: number): number => (Number.isFinite(h) ? Math.max(0, h) : 0);
-      oldGroundH = clampToSeaLevel(oldGround.heightAt(pos.ts0, pos.s, pos.u));
-      newGroundH = clampToSeaLevel(
-        newGround.heightAt(targetSpawn.ts0, targetSpawn.s, targetSpawn.u),
-      );
+      oldGroundH = sampleGroundSeaLevel(oldGround, pos?.ts0, pos?.s, pos?.u);
+      newGroundH = sampleGroundSeaLevel(newGround, targetSpawn.ts0, targetSpawn.s, targetSpawn.u);
     }
 
     // Re-read the active spec in case boot/other updates ran; only proceed if unchanged from oldSpec.
@@ -120,7 +155,8 @@ export function createSwapController(
 
   return {
     swap(ringClass, swapOpts) {
-      const next = queue.then(() => runSwap(ringClass, swapOpts.preserveView));
+      const preserveView = Boolean(swapOpts?.preserveView);
+      const next = queue.then(() => runSwap(ringClass, preserveView));
       // Keep future swaps runnable even if one swap rejects unexpectedly.
       queue = next.catch(() => {});
       return next;

@@ -1,11 +1,11 @@
 // Pure coordinate, elevation, day-phase, and URL transforms for in-place ring class switching (#179).
 import {
-  absS,
   floorMod,
   fromAbsS,
   type RingOverrides,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
   type WorldAddress,
 } from '@arcward/core';
 import { addressFromView, tAt, timeForT } from '../world.ts';
@@ -39,25 +39,29 @@ function finiteOr(v: number, fallback: number): number {
  */
 export function projectRingSpawn(oldSpec: RingSpec, newSpec: RingSpec, pos: RingPos): RingPos {
   const oldCircumference =
-    Number.isFinite(oldSpec.circumferenceM) && oldSpec.circumferenceM > 0
+    oldSpec && Number.isFinite(oldSpec.circumferenceM) && oldSpec.circumferenceM > 0
       ? oldSpec.circumferenceM
       : 1;
   const newCircumference =
-    Number.isFinite(newSpec.circumferenceM) && newSpec.circumferenceM > 0
+    newSpec && Number.isFinite(newSpec.circumferenceM) && newSpec.circumferenceM > 0
       ? newSpec.circumferenceM
       : 1;
   const rawPos: RingPos = {
-    ts0: finiteOr(pos.ts0, 0),
-    s: finiteOr(pos.s, 0),
-    u: finiteOr(pos.u, 0),
-    h: finiteOr(pos.h, 0),
+    ts0: finiteOr(pos?.ts0, 0),
+    s: finiteOr(pos?.s, 0),
+    u: finiteOr(pos?.u, 0),
+    h: finiteOr(pos?.h, 0),
   };
-  const oldAbsS = absS(rawPos);
-  const arcFraction = Number.isFinite(oldAbsS)
-    ? floorMod(oldAbsS, oldCircumference) / oldCircumference
-    : 0;
+  const tilesAround = oldCircumference / TILE_BASE_M;
+  let oldAbsS = 0;
+  if (Number.isFinite(tilesAround) && tilesAround > 0) {
+    const wrappedTs0 = floorMod(rawPos.ts0, tilesAround);
+    const wrappedS = floorMod(rawPos.s, oldCircumference);
+    oldAbsS = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, oldCircumference);
+  }
+  const arcFraction = Number.isFinite(oldAbsS) ? oldAbsS / oldCircumference : 0;
   const newAbsS = arcFraction * newCircumference;
-  const maxU = Math.max(0, finiteOr(newSpec.widthM, 0) * 0.48);
+  const maxU = Math.max(0, finiteOr(newSpec?.widthM, 0) * 0.48);
   const clampedU = Math.min(maxU, Math.max(-maxU, rawPos.u));
   return fromAbsS(newAbsS, newCircumference, clampedU, 0);
 }
@@ -69,18 +73,31 @@ export function projectRingSpawn(oldSpec: RingSpec, newSpec: RingSpec, pos: Ring
 export function computeHotSwapTransform(input: HotSwapTransformInput): HotSwapTransformResult {
   const { oldSpec, newSpec, pos, look, mode } = input;
   const rawPos: RingPos = {
-    ts0: finiteOr(pos.ts0, 0),
-    s: finiteOr(pos.s, 0),
-    u: finiteOr(pos.u, 0),
-    h: finiteOr(pos.h, 0),
+    ts0: finiteOr(pos?.ts0, 0),
+    s: finiteOr(pos?.s, 0),
+    u: finiteOr(pos?.u, 0),
+    h: finiteOr(pos?.h, 0),
   };
   const spawn = projectRingSpawn(oldSpec, newSpec, rawPos);
 
-  const safeLook: [number, number] = [finiteOr(look[0], 0), finiteOr(look[1], 0)];
+  const safeLook: [number, number] = [
+    finiteOr(Array.isArray(look) ? look[0] : Number.NaN, 0),
+    finiteOr(Array.isArray(look) ? look[1] : Number.NaN, 0),
+  ];
   const safeTimeS = finiteOr(input.lastTimeS, 0);
-  const rawFraction = tAt(oldSpec, rawPos, safeTimeS);
+  let rawFraction = 0;
+  try {
+    rawFraction = tAt(oldSpec, rawPos, safeTimeS);
+  } catch {
+    rawFraction = 0;
+  }
   const dayFraction = Number.isFinite(rawFraction) ? floorMod(rawFraction, 1) : 0;
-  const rawNewTimeS = timeForT(newSpec, spawn, dayFraction);
+  let rawNewTimeS = 0;
+  try {
+    rawNewTimeS = timeForT(newSpec, spawn, dayFraction);
+  } catch {
+    rawNewTimeS = 0;
+  }
   const timeS = Number.isFinite(rawNewTimeS) ? rawNewTimeS : 0;
 
   if (mode === 'fly') {
@@ -135,20 +152,28 @@ export interface KeptQueryParams {
 }
 
 /** Appends preserved query flags (`telemetry`, `q`, `tour=1`) and `hash` to a formatted ring URL. */
-export function appendKeptQueryExtras(url: string, kept: KeptQueryParams): string {
+export function appendKeptQueryExtras(url: string, kept: KeptQueryParams = {}): string {
+  const safeUrl = typeof url === 'string' ? url : '';
+  const safeKept = kept && typeof kept === 'object' ? kept : {};
   const extras: string[] = [];
-  if (kept.telemetry === 'off' || kept.telemetry === 'on') {
-    extras.push(`telemetry=${kept.telemetry}`);
+  if (safeKept.telemetry === 'off' || safeKept.telemetry === 'on') {
+    extras.push(`telemetry=${safeKept.telemetry}`);
   }
-  if (kept.quality === 'low' || kept.quality === 'high') {
-    extras.push(`q=${kept.quality}`);
+  if (safeKept.quality === 'low' || safeKept.quality === 'high') {
+    extras.push(`q=${safeKept.quality}`);
   }
-  if (kept.tour) {
+  if (safeKept.tour) {
     extras.push('tour=1');
   }
+  const hashIdx = safeUrl.indexOf('#');
+  const base = hashIdx >= 0 ? safeUrl.slice(0, hashIdx) : safeUrl;
+  const existingHash = hashIdx >= 0 ? safeUrl.slice(hashIdx) : '';
   const withExtras =
-    extras.length > 0 ? `${url}${url.includes('?') ? '&' : '?'}${extras.join('&')}` : url;
-  return `${withExtras}${kept.hash ?? ''}`;
+    extras.length > 0 ? `${base}${base.includes('?') ? '&' : '?'}${extras.join('&')}` : base;
+  const rawHash =
+    typeof safeKept.hash === 'string' && safeKept.hash.length > 0 ? safeKept.hash : existingHash;
+  const normalizedHash = rawHash.length > 0 && !rawHash.startsWith('#') ? `#${rawHash}` : rawHash;
+  return `${withExtras}${normalizedHash}`;
 }
 
 /**

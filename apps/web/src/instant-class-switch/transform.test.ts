@@ -2,7 +2,13 @@ import { formatAddress } from '@arcward/address';
 import { absS, floorMod, type RingClass } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { buildRing, tAt, timeForT } from '../world.ts';
-import { buildHotSwapAddress, computeHotSwapTransform, formatHotSwapUrl } from './transform.ts';
+import {
+  appendKeptQueryExtras,
+  buildHotSwapAddress,
+  computeHotSwapTransform,
+  formatHotSwapUrl,
+  projectRingSpawn,
+} from './transform.ts';
 
 const ALL_CLASSES: readonly RingClass[] = ['great', 'orbital', 'tuned', 'small', 'bishop'];
 
@@ -232,5 +238,58 @@ describe('instant-class-switch transform (#179)', () => {
     expect(Number.isFinite(res.altM)).toBe(true);
     expect(Number.isFinite(res.timeS)).toBe(true);
     expect(res.look).toEqual([0, 0]);
+  });
+
+  it('wraps huge finite pos.ts0 without overflow/precision loss, guards nullish inputs & inserts query before hash (#2013)', () => {
+    const { spec: small } = buildRing('brightwater', { ringClass: 'small' });
+    const { spec: bishop } = buildRing('brightwater', { ringClass: 'bishop' });
+    const tiles = small.circumferenceM / 64;
+
+    // Exact multi-wrap safe integer where ts0 * 64 exceeds MAX_SAFE_INTEGER must match base projection.
+    const basePos = { ts0: 123, s: 17.5, u: 20, h: 100 };
+    const baseline = projectRingSpawn(small, bishop, basePos);
+    const largeTurns = Math.floor(Number.MAX_SAFE_INTEGER / (tiles * 2));
+    const hugeTs0 = basePos.ts0 + largeTurns * tiles;
+    expect(Number.isSafeInteger(hugeTs0)).toBe(true);
+    expect(hugeTs0 * 64).toBeGreaterThan(Number.MAX_SAFE_INTEGER);
+    expect(projectRingSpawn(small, bishop, { ...basePos, ts0: hugeTs0 })).toEqual(baseline);
+
+    // Extreme finite 1e308 ts0 never overflows into Infinity -> 0 fallback when remainder is non-zero.
+    const extremeSpawn = projectRingSpawn(small, bishop, { ...basePos, ts0: 1e308 });
+    expect(Number.isFinite(extremeSpawn.ts0)).toBe(true);
+    expect(Number.isFinite(extremeSpawn.s)).toBe(true);
+    const expectedWrapped = projectRingSpawn(small, bishop, {
+      ...basePos,
+      ts0: floorMod(1e308, tiles),
+    });
+    expect(extremeSpawn).toEqual(expectedWrapped);
+
+    // Nullish look / pos / specs degrade cleanly without throwing.
+    const nullRes = computeHotSwapTransform({
+      oldSpec: small,
+      newSpec: bishop,
+      pos: null as unknown as typeof basePos,
+      look: null as unknown as [number, number],
+      lastTimeS: 0,
+      mode: 'walk',
+      oldGroundH: 0,
+      newGroundH: 0,
+    });
+    expect(nullRes.look).toEqual([0, 0]);
+    expect(Number.isFinite(nullRes.spawn.ts0)).toBe(true);
+
+    // appendKeptQueryExtras inserts extras before any existing #fragment and normalizes hash.
+    expect(appendKeptQueryExtras('/r/brightwater#old', { quality: 'low', tour: true })).toBe(
+      '/r/brightwater?q=low&tour=1#old',
+    );
+    expect(
+      appendKeptQueryExtras('/r/brightwater?class=small#old', {
+        telemetry: 'off',
+        hash: 'view',
+      }),
+    ).toBe('/r/brightwater?class=small&telemetry=off#view');
+    expect(appendKeptQueryExtras('/r/brightwater', null as unknown as Record<string, never>)).toBe(
+      '/r/brightwater',
+    );
   });
 });

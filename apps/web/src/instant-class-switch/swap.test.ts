@@ -226,4 +226,53 @@ describe('instant-class-switch controller & flag (#179)', () => {
     expect(nanHarness.updates[0]?.mode).toBe('fly');
     expect(nanHarness.updates[0]?.altM).toBeCloseTo(150, 2);
   });
+
+  it('degrades cleanly to 0 m sea level when getGround rejects or heightAt throws, and guards nullish inputs (#2013)', async () => {
+    const h1 = fakeAppHarness('great');
+    const ctrlReject = createSwapController(h1.app, {
+      getGround: async () => {
+        throw new Error('terrain load failed');
+      },
+    });
+    await ctrlReject.swap('tuned', { preserveView: true });
+    expect(h1.updates).toHaveLength(1);
+    expect(h1.updates[0]?.toClass).toBe('tuned');
+    expect(h1.updates[0]?.altM).toBe(350);
+
+    const h2 = fakeAppHarness('great');
+    const seenCoords: Array<[number, number, number]> = [];
+    const cur2 = h2.app.readCurrentView?.();
+    if (!cur2) throw new Error('expected view');
+    h2.setView({
+      ...cur2,
+      pos: { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: Number.NaN, h: 220 },
+    });
+    const ctrlThrow = createSwapController(h2.app, {
+      getGround: async (spec) => ({
+        heightAt: (ts0, s, u) => {
+          seenCoords.push([ts0, s, u]);
+          if (spec.ringClass === 'bishop') throw new Error('sampler blew up');
+          return 40;
+        },
+      }),
+    });
+    await ctrlThrow.swap('bishop', { preserveView: true });
+    expect(h2.updates).toHaveLength(1);
+    // oldGroundH = 40, newGroundH falls back to 0 -> clearance = 220 - 40 = 180.
+    expect(h2.updates[0]?.altM).toBe(180);
+    // Non-finite pos coords were sanitized before reaching oldGround.heightAt().
+    expect(seenCoords[0]).toEqual([0, 0, 0]);
+
+    // Nullish opts / swapOpts / empty ringClass never throw.
+    const h3 = fakeAppHarness('great');
+    const ctrlNull = createSwapController(
+      h3.app,
+      null as unknown as Parameters<typeof createSwapController>[1],
+    );
+    await ctrlNull.swap('' as unknown as 'small', null as unknown as { preserveView: boolean });
+    expect(h3.updates).toHaveLength(0);
+    await ctrlNull.swap('small', null as unknown as { preserveView: boolean });
+    expect(h3.updates).toHaveLength(1);
+    expect(h3.updates[0]?.keepView).toBe(false);
+  });
 });
