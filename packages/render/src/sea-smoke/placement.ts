@@ -105,10 +105,29 @@ export interface PackSeaSmokeOptions {
 }
 
 export interface PackSeaSmokeResult {
-  readonly skipReason: SeaSmokeSkipReason;
-  readonly visibleCount: number;
-  readonly cacheHit: boolean;
-  readonly probesThisFrame: number;
+  skipReason: SeaSmokeSkipReason;
+  visibleCount: number;
+  cacheHit: boolean;
+  probesThisFrame: number;
+}
+
+export interface SeaSmokeSyncStats {
+  cacheHit: boolean;
+  probes: number;
+}
+
+function writeSeaSmokeResult(
+  out: PackSeaSmokeResult,
+  skipReason: SeaSmokeSkipReason,
+  visibleCount: number,
+  cacheHit: boolean,
+  probesThisFrame: number,
+): PackSeaSmokeResult {
+  out.skipReason = skipReason;
+  out.visibleCount = visibleCount;
+  out.cacheHit = cacheHit;
+  out.probesThisFrame = probesThisFrame;
+  return out;
 }
 
 interface CachedSeaSmokeAnchor {
@@ -234,6 +253,13 @@ export class SeaSmokeCellCache {
   #gridRadius = 0;
   #spawnChance = 0;
   readonly anchors: CachedSeaSmokeAnchor[] = [];
+  readonly syncStats: SeaSmokeSyncStats = { cacheHit: false, probes: 0 };
+  readonly result: PackSeaSmokeResult = {
+    skipReason: 'uninitialized',
+    visibleCount: 0,
+    cacheHit: false,
+    probesThisFrame: 0,
+  };
 
   clear(): void {
     this.#ringRef = null;
@@ -251,7 +277,7 @@ export class SeaSmokeCellCache {
     cellSizeM: number,
     gridRadius: number,
     spawnChance: number,
-  ): { cacheHit: boolean; probes: number } {
+  ): SeaSmokeSyncStats {
     if (
       this.#ringRef === ring &&
       this.#samplerRef === sampler &&
@@ -261,7 +287,9 @@ export class SeaSmokeCellCache {
       this.#gridRadius === gridRadius &&
       this.#spawnChance === spawnChance
     ) {
-      return { cacheHit: true, probes: 0 };
+      this.syncStats.cacheHit = true;
+      this.syncStats.probes = 0;
+      return this.syncStats;
     }
 
     this.#ringRef = ring;
@@ -275,7 +303,9 @@ export class SeaSmokeCellCache {
 
     const biomeMode = seaSmokeBiomeMode(ring);
     if (biomeMode === 'non-polar') {
-      return { cacheHit: false, probes: 0 };
+      this.syncStats.cacheHit = false;
+      this.syncStats.probes = 0;
+      return this.syncStats;
     }
 
     const effectiveSpawn = biomeMode === 'polar-rich' ? spawnChance : spawnChance * 0.48;
@@ -361,7 +391,9 @@ export class SeaSmokeCellCache {
       }
     }
 
-    return { cacheHit: false, probes };
+    this.syncStats.cacheHit = false;
+    this.syncStats.probes = probes;
+    return this.syncStats;
   }
 }
 
@@ -382,7 +414,7 @@ export function packSeaSmokeInto(
 ): PackSeaSmokeResult {
   const skip = seaSmokeSkipReason(ring, camAltM, active);
   if (skip !== 'ok' || !ring) {
-    return { skipReason: skip, visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+    return writeSeaSmokeResult(cache.result, skip, 0, false, 0);
   }
 
   const cellSizeM = Math.max(16, options?.cellSizeM ?? SEA_SMOKE_CELL_SIZE_M);
@@ -444,18 +476,8 @@ export function packSeaSmokeInto(
   }
 
   if (visible === 0) {
-    return {
-      skipReason: 'no-fjord-water',
-      visibleCount: 0,
-      cacheHit: syncRes.cacheHit,
-      probesThisFrame: syncRes.probes,
-    };
+    return writeSeaSmokeResult(cache.result, 'no-fjord-water', 0, syncRes.cacheHit, syncRes.probes);
   }
 
-  return {
-    skipReason: 'ok',
-    visibleCount: visible,
-    cacheHit: syncRes.cacheHit,
-    probesThisFrame: syncRes.probes,
-  };
+  return writeSeaSmokeResult(cache.result, 'ok', visible, syncRes.cacheHit, syncRes.probes);
 }
