@@ -64,7 +64,7 @@ export class Hist {
         // The top bucket is open-ended: it reaches up to the largest sample.
         const hi = i === HIST_BUCKETS - 1 ? Math.max(bucketLow(i + 1), this.max) : bucketLow(i + 1);
         const v = i === 0 ? hi * frac : lo * (hi / lo) ** frac;
-        return Math.min(v, this.max);
+        return Number.isFinite(v) ? Math.min(v, this.max) : this.max;
       }
       seen += c;
     }

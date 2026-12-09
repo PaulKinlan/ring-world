@@ -187,7 +187,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
         continue;
       }
       for (let i = 0; i < r.consumed; i++) {
-        if (g.records[i]?.k !== 'error') g.nonErrors--;
+        if (g.records[i]?.k !== 'error' && g.nonErrors > 0) g.nonErrors--;
       }
       g.records.splice(0, r.consumed);
       held -= r.consumed;
@@ -289,12 +289,19 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
         groups.push(g);
       }
       let hasError = false;
+      let added = 0;
       for (const r of records) {
+        if (!r || typeof r !== 'object') continue;
         g.records.push(r);
+        added++;
         if (r.k === 'error') hasError = true;
         else g.nonErrors++;
       }
-      held += records.length;
+      if (added === 0) {
+        if (g.records.length === 0) groups.pop();
+        return;
+      }
+      held += added;
       if (held > NETWORK_BUFFER_MAX) trim();
       if (hasError && errorTimer === undefined) {
         errorTimer = setTimeout(() => {

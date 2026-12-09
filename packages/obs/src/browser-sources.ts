@@ -30,25 +30,37 @@ export function observeReports(): Stop {
     } catch {
       // Ignore reporting observer teardown errors.
     }
-    ro.disconnect();
+    try {
+      ro.disconnect();
+    } catch {
+      // Ignore reporting observer disconnect errors.
+    }
   };
 }
 
 /** The useful, privacy-safe fields of a report body (docs/design/32: the page URL goes). */
 export function reportData(r: Report): Record<string, unknown> {
+  if (!r || typeof r !== 'object') return {};
   const body = (r.body as unknown as Record<string, unknown> | null) ?? {};
   const d: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(
-    typeof (body as { toJSON?: () => unknown }).toJSON === 'function'
-      ? ((body as { toJSON: () => Record<string, unknown> }).toJSON() ?? {})
-      : body,
-  )) {
+  let rawEntries: [string, unknown][] = [];
+  try {
+    const obj =
+      typeof (body as { toJSON?: () => unknown }).toJSON === 'function'
+        ? ((body as { toJSON: () => Record<string, unknown> }).toJSON() ?? {})
+        : body;
+    if (obj && typeof obj === 'object') rawEntries = Object.entries(obj);
+  } catch {
+    return d;
+  }
+  for (const [k, v] of rawEntries) {
     if (v === null || v === undefined) continue;
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     if (k === 'sourceFile' || k === 'blockedURL' || k === 'documentURL' || k === 'url') {
       d[k] = scrubUrl(String(v));
     } else if (typeof v === 'string') {
       d[k] = scrubText(v);
-    } else if (typeof v === 'number' || typeof v === 'boolean') {
+    } else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean') {
       d[k] = v;
     }
   }
@@ -93,15 +105,20 @@ export function observePerformance(): Stop {
       blockingDuration?: number;
       scripts?: Array<{ sourceURL?: string; invoker?: string; duration: number }>;
     };
-    const top = [...(l.scripts ?? [])].sort((a, b) => b.duration - a.duration).slice(0, 3);
+    const top = Array.isArray(l.scripts)
+      ? [...l.scripts].sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0)).slice(0, 3)
+      : [];
+    const epochStart = performance.timeOrigin + e.startTime;
     obs.event('loaf', {
-      start: Math.round(performance.timeOrigin + e.startTime),
-      ms: Math.round(e.duration),
-      blockingMs: Math.round(l.blockingDuration ?? 0),
+      start: Number.isFinite(epochStart) ? Math.round(epochStart) : 0,
+      ms: Number.isFinite(e.duration) ? Math.round(e.duration) : 0,
+      blockingMs: Number.isFinite(l.blockingDuration)
+        ? Math.round(l.blockingDuration as number)
+        : 0,
       scripts: top.map((s) => ({
         src: scrubUrl(s.sourceURL ?? ''),
         invoker: scrubText(s.invoker ?? ''),
-        ms: Math.round(s.duration),
+        ms: Number.isFinite(s.duration) ? Math.round(s.duration) : 0,
       })),
     });
   });
@@ -115,20 +132,30 @@ export function observePerformance(): Stop {
   );
   watch('resource', (e) => {
     resource.add(e.duration);
-    obs.count('resource.bytes', (e as PerformanceResourceTiming).transferSize ?? 0);
+    const bytes = (e as PerformanceResourceTiming).transferSize;
+    if (typeof bytes === 'number' && Number.isFinite(bytes)) obs.count('resource.bytes', bytes);
   });
   watch('navigation', (e) => {
     const n = e as PerformanceNavigationTiming;
     obs.event('navigation', {
       type: n.type,
-      ttfbMs: Math.round(n.responseStart),
-      dclMs: Math.round(n.domContentLoadedEventEnd),
-      loadMs: Math.round(n.loadEventEnd),
-      bytes: n.transferSize,
+      ttfbMs: Number.isFinite(n.responseStart) ? Math.round(n.responseStart) : 0,
+      dclMs: Number.isFinite(n.domContentLoadedEventEnd)
+        ? Math.round(n.domContentLoadedEventEnd)
+        : 0,
+      loadMs: Number.isFinite(n.loadEventEnd) ? Math.round(n.loadEventEnd) : 0,
+      bytes:
+        typeof n.transferSize === 'number' && Number.isFinite(n.transferSize) ? n.transferSize : 0,
     });
   });
   return () => {
-    for (const po of observers) po.disconnect();
+    for (const po of observers) {
+      try {
+        po.disconnect();
+      } catch {
+        // Ignore disconnecting individual observers so siblings never leak.
+      }
+    }
   };
 }
 

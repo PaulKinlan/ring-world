@@ -2,7 +2,7 @@ import type { ObsContext, ObsRecord } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { parseBatch } from './batch.ts';
 import { gpuErrorScope, watchDevice } from './gpu.ts';
-import { NETWORK_BUFFER_MAX, networkSink } from './sinks/network.ts';
+import { NETWORK_BACKOFF_MS, NETWORK_BUFFER_MAX, networkSink } from './sinks/network.ts';
 
 const ctxA: ObsContext = {
   build: 'b',
@@ -405,6 +405,41 @@ describe('network sink', () => {
     sink.write([ev('beacon-ok')], ctxA);
     sink.flush?.(true);
     expect(sink.stats.sent).toBe(2);
+  });
+
+  it('guards headerless 429 mocks with the default backoff, and empty/malformed writes', async () => {
+    let t = 1_000_000;
+    let status = 429;
+    const sink = networkSink({
+      endpoint: '/_/obs',
+      now: () => t,
+      fetch: async () =>
+        ({
+          ok: status >= 200 && status < 300,
+          status,
+        }) as unknown as Response,
+    });
+    sink.write([], ctxA);
+    sink.write([null as never, undefined as never], ctxA);
+    expect(sink.stats.dropped).toBe(0);
+
+    sink.write([ev('one')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.failed).toBe(1);
+
+    // A 429 with no headers object falls back to NETWORK_BACKOFF_MS instead of wedging.
+    t = 1_000_000 + NETWORK_BACKOFF_MS - 1;
+    status = 204;
+    sink.write([ev('two')], ctxA);
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.sent).toBe(0);
+
+    t = 1_000_000 + NETWORK_BACKOFF_MS + 1;
+    sink.flush?.(false);
+    await sink.idle();
+    expect(sink.stats.sent).toBe(1);
   });
 
   it('recovers from malformed fetch responses, throwing clocks, backward clock backoff jumps, empty writes, and partial GPUDevice mocks (#1988)', async () => {

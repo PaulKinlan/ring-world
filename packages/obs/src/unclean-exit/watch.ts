@@ -21,7 +21,12 @@ export interface UncleanExitMemory {
 }
 
 const MAX_REPLAY_CHARS = 3584;
+const MAX_MEMORY_KEYS = 32;
 const REPLAY_BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+function isSafeMetricKey(k: string): boolean {
+  return k.length > 0 && k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
+}
 
 function sanitizeReplay(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -111,10 +116,12 @@ export function parseMarker(raw: string): UncleanExitMarker | undefined {
   } catch {
     return undefined;
   }
-  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
   const obj = parsed as Record<string, unknown>;
   if (obj.v !== 1) return undefined;
-  if (typeof obj.session !== 'string' || obj.session.length === 0) return undefined;
+  if (typeof obj.session !== 'string' || obj.session.length === 0 || obj.session.length > 256) {
+    return undefined;
+  }
   if (typeof obj.address !== 'string') return undefined;
   if (typeof obj.at !== 'number' || !Number.isFinite(obj.at)) return undefined;
 
@@ -122,10 +129,14 @@ export function parseMarker(raw: string): UncleanExitMarker | undefined {
   if (typeof obj.memory === 'object' && obj.memory !== null && !Array.isArray(obj.memory)) {
     const clean: UncleanExitMemory = {};
     let hasAny = false;
+    let count = 0;
     for (const [k, v] of Object.entries(obj.memory as Record<string, unknown>)) {
+      if (count >= MAX_MEMORY_KEYS) break;
+      if (!isSafeMetricKey(k)) continue;
       if (typeof v === 'number' && Number.isFinite(v)) {
         clean[k] = v;
         hasAny = true;
+        count++;
       }
     }
     if (hasAny) memory = clean;
@@ -262,7 +273,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
     ? Math.min(MAX_TIMER_MS, Math.max(rawStale, intervalMs * 2))
     : Math.min(MAX_TIMER_MS, intervalMs * 3);
   const now = opts.now ?? nowEpoch;
-  const tabId = opts.tabId ?? makeTabId();
+  const tabId = typeof opts.tabId === 'string' && opts.tabId.length > 0 ? opts.tabId : makeTabId();
   const myKey = `${MARKER_PREFIX}${tabId}`;
   const attachCrashReplay = opts.attachCrashReplay === true;
   const getCrashReplay = attachCrashReplay ? opts.getCrashReplay : undefined;
@@ -354,6 +365,7 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
   function startTimer(): void {
     if (timer !== undefined) return;
     timer = setInterval(() => writeMarker(false), intervalMs);
+    (timer as { unref?: () => void }).unref?.();
   }
 
   function stopTimer(): void {
@@ -378,7 +390,9 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
       safeRemove(storage as Storage, key);
       return;
     }
-    const age = now() - marker.at;
+    const tNow = now();
+    if (!Number.isFinite(tNow)) return;
+    const age = tNow - marker.at;
     if (age >= staleMs) {
       safeRemove(storage as Storage, key);
       emitUncleanExit(marker, attachCrashReplay);
@@ -386,10 +400,12 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
     }
     // Fresh marker without Web Locks: wait until it would become stale, then re-check whether
     // a live sibling tab kept advancing its heartbeat.
-    const waitMs = Math.max(staleMs - Math.max(age, 0), intervalMs);
+    const waitMs = Math.min(MAX_TIMER_MS, Math.max(staleMs - Math.max(age, 0), intervalMs));
     const id = setTimeout(() => {
       pendingRechecks.delete(id);
       if (stopped) return;
+      const tLatest = now();
+      if (!Number.isFinite(tLatest)) return;
       const latestRaw = safeGet(storage as Storage, key);
       if (latestRaw === null) return;
       const latest = parseMarker(latestRaw);
@@ -397,11 +413,12 @@ export function watchUncleanExit(hub: Hub, opts: UncleanExitOptions = {}): () =>
         safeRemove(storage as Storage, key);
         return;
       }
-      if (now() - latest.at >= staleMs) {
+      if (tLatest - latest.at >= staleMs) {
         safeRemove(storage as Storage, key);
         emitUncleanExit(latest, attachCrashReplay);
       }
     }, waitMs);
+    (id as { unref?: () => void }).unref?.();
     pendingRechecks.add(id);
   }
 

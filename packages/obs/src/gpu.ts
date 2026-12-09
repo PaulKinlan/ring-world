@@ -43,11 +43,20 @@ function report(e: GPUError | null, label: string, scope: string): void {
 
 /** Reports every uncaptured error and the device's loss. Call once per device. */
 export function watchDevice(device: GPUDevice): void {
+  if (!device) return;
   if (typeof device.addEventListener === 'function') {
     device.addEventListener('uncapturederror', (ev) => {
       const e = (ev as GPUUncapturedErrorEvent)?.error;
-      const message = e?.message ?? 'unknown error';
-      const type = e?.constructor?.name ?? 'GPUError';
+      let message = 'unknown error';
+      let type = 'GPUError';
+      try {
+        if (typeof e?.message === 'string' && e.message.length > 0) message = e.message;
+        if (typeof e?.constructor?.name === 'string' && e.constructor.name.length > 0) {
+          type = e.constructor.name;
+        }
+      } catch {
+        // Ignore throwing getters on synthetic error events.
+      }
       obs.error(`GPU uncaptured: ${message}`, { kind: 'gpu.uncaptured', type });
     });
   }
@@ -57,7 +66,7 @@ export function watchDevice(device: GPUDevice): void {
         // `destroyed` is our own doing; anything else is a crash worth knowing about.
         if (info?.reason === 'destroyed') obs.event('gpu.destroyed');
         else {
-          obs.error(`GPU device lost: ${info?.message ?? 'unknown'}`, {
+          obs.error(`GPU device lost: ${info?.message ?? 'unknown reason'}`, {
             kind: 'gpu.lost',
             reason: info?.reason ?? 'unknown',
           });

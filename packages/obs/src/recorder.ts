@@ -42,6 +42,8 @@ let frameNo = 0;
 let sampled = true;
 let timer: ReturnType<typeof setInterval> | undefined;
 let lastHistFlush = 0;
+let flushDepth = 0;
+const MAX_FLUSH_DEPTH = 4;
 
 /** Distinct span names kept before overflowing to `obs.other` (fits Uint16Array indices). */
 export const MAX_SPAN_NAMES = 0xffff;
@@ -110,7 +112,11 @@ export function initObs(opts: ObsInitOptions): void {
   sampleEvery = Number.isFinite(rawSampleEvery) ? Math.max(1, Math.floor(rawSampleEvery)) : 60;
   frameNo = 0;
   sampled = true;
-  lastHistFlush = perf.now();
+  // stopObs() from inside a deliver callback leaves the outer flush's `finally` to take
+  // the depth below zero; start every recorder from a clean depth.
+  flushDepth = 0;
+  const initNow = perf.now();
+  lastHistFlush = Number.isFinite(initNow) ? initNow : 0;
   refreshActive();
   if (timer !== undefined) clearInterval(timer);
   timer = setInterval(flushObs, FLUSH_MS);
@@ -144,6 +150,7 @@ export function stopObs(): void {
   names.length = 0;
   nameIds.clear();
   pending = [];
+  flushDepth = 0;
   hists.clear();
   counts.clear();
   gauges.clear();
@@ -159,34 +166,44 @@ function push(r: ObsRecord): void {
 
 /** Sends everything buffered now. Called on a timer, after errors, and on page hide. */
 export function flushObs(): void {
-  if (!active) return;
-  const t = nowEpoch();
-  const out = pending;
-  pending = [];
-  for (let i = 0; i < spanLen; i++) {
-    out.push({
-      k: 'span',
-      n: names[spanName[i] ?? 0] ?? '?',
-      th: thread,
-      t0: origin + (spanT0[i] ?? 0),
-      d: spanD[i] ?? 0,
-    });
+  if (!active || flushDepth >= MAX_FLUSH_DEPTH) return;
+  flushDepth++;
+  try {
+    const t = nowEpoch();
+    const out = pending;
+    pending = [];
+    for (let i = 0; i < spanLen; i++) {
+      out.push({
+        k: 'span',
+        n: names[spanName[i] ?? 0] ?? '?',
+        th: thread,
+        t0: origin + (spanT0[i] ?? 0),
+        d: spanD[i] ?? 0,
+      });
+    }
+    spanLen = 0;
+    if (spansDropped > 0) {
+      counts.set('obs.dropped', (counts.get('obs.dropped') ?? 0) + spansDropped);
+      spansDropped = 0;
+    }
+    for (const [n, v] of counts) out.push({ k: 'count', n, th: thread, t, v });
+    counts.clear();
+    for (const [n, v] of gauges) out.push({ k: 'count', n, th: thread, t, v });
+    gauges.clear();
+    const histNow = perf.now();
+    if (Number.isFinite(histNow)) {
+      if (histNow < lastHistFlush) lastHistFlush = histNow;
+      if (histNow - lastHistFlush >= HIST_FLUSH_MS) flushHists(out, t);
+    }
+    if (out.length > 0) deliver(out);
+  } finally {
+    flushDepth--;
   }
-  spanLen = 0;
-  if (spansDropped > 0) {
-    counts.set('obs.dropped', (counts.get('obs.dropped') ?? 0) + spansDropped);
-    spansDropped = 0;
-  }
-  for (const [n, v] of counts) out.push({ k: 'count', n, th: thread, t, v });
-  counts.clear();
-  for (const [n, v] of gauges) out.push({ k: 'count', n, th: thread, t, v });
-  gauges.clear();
-  if (perf.now() - lastHistFlush >= HIST_FLUSH_MS) flushHists(out, t);
-  if (out.length > 0) deliver(out);
 }
 
 function flushHists(out: ObsRecord[], t: number): void {
-  lastHistFlush = perf.now();
+  const nowMs = perf.now();
+  lastHistFlush = Number.isFinite(nowMs) ? nowMs : lastHistFlush;
   for (const h of hists.values()) {
     if (h.count === 0) continue;
     out.push({ k: 'hist', n: h.name, th: thread, t, ...h.summary() });
@@ -205,7 +222,11 @@ export function flushAll(): void {
 
 function deliver(records: ObsRecord[]): void {
   if (local) {
-    local(records);
+    try {
+      local(records);
+    } catch {
+      // Telemetry callbacks must never throw back into callers or global error handlers.
+    }
   } else if (port) {
     const msg: ObsPortMessage = { v: 1, type: 'obs', records };
     try {
@@ -231,6 +252,14 @@ function deliver(records: ObsRecord[]): void {
   }
 }
 
+function safeToString(v: unknown): string {
+  try {
+    return String(v);
+  } catch {
+    return '[unprintable]';
+  }
+}
+
 /** Turns anything thrown into an error record, scrubbed per docs/design/32. */
 export function errorRecord(
   err: unknown,
@@ -241,15 +270,33 @@ export function errorRecord(
   let msg: string;
   let stack: string | undefined;
   if (err instanceof Error) {
-    msg = `${err.name}: ${err.message}`;
-    stack = err.stack;
+    let errName = 'Error';
+    let errMsg = '';
+    try {
+      errName = typeof err.name === 'string' && err.name ? err.name : 'Error';
+    } catch {
+      errName = 'Error';
+    }
+    try {
+      errMsg = typeof err.message === 'string' ? err.message : safeToString(err.message);
+    } catch {
+      errMsg = '[unprintable]';
+    }
+    msg = `${errName}: ${errMsg}`;
+    try {
+      stack = typeof err.stack === 'string' ? err.stack : undefined;
+    } catch {
+      stack = undefined;
+    }
   } else if (typeof err === 'string') {
     msg = err;
   } else {
     try {
-      msg = JSON.stringify(err) ?? String(err);
+      msg =
+        JSON.stringify(err, (_k, x) => (typeof x === 'bigint' ? x.toString() : x)) ??
+        safeToString(err);
     } catch {
-      msg = String(err);
+      msg = safeToString(err);
     }
   }
   const r: ObsRecord = { k: 'error', th, t: nowEpoch(), msg: scrubText(msg) };
@@ -291,8 +338,9 @@ export const obs = {
     const gen = ((slotGen[slot] ?? 0) + 1) & GEN_MASK;
     slotGen[slot] = gen;
     slotBusy[slot] = 1;
-    openName[slot] = nameId(name);
-    openT0[slot] = perf.now();
+    openName[slot] = nameId(typeof name === 'string' ? name : safeToString(name));
+    const nowMs = perf.now();
+    openT0[slot] = Number.isFinite(nowMs) ? nowMs : 0;
     return (gen << SLOT_BITS) | slot;
   },
 
@@ -365,7 +413,11 @@ export const obs = {
       console.error(`[obs:${thread}]`, err, data ?? '');
       return;
     }
-    pending.push(errorRecord(err, data, thread, src));
+    if (pending.length < RECORD_CAPACITY * 2) {
+      pending.push(errorRecord(err, data, thread, src));
+    } else {
+      spansDropped++;
+    }
     flushObs();
   },
 };

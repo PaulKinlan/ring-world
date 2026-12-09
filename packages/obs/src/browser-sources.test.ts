@@ -1,6 +1,6 @@
 import type { ObsRecord } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { observeMemory, observePerformance } from './browser-sources.ts';
+import { observeMemory, observePerformance, reportData } from './browser-sources.ts';
 import { attachLocal, flushObs, initObs, stopObs } from './recorder.ts';
 
 type PerfCallback = (list: { getEntries(): PerformanceEntry[] }) => void;
@@ -147,5 +147,47 @@ describe('observePerformance loaf events', () => {
       else perf.measureUserAgentSpecificMemory = savedMeasure;
       vi.useRealTimers();
     }
+  });
+
+  it('filters prototype keys & non-finite numbers in reportData and disconnects sibling observers if one throws', () => {
+    const clean = reportData({
+      type: 'deprecation',
+      url: 'https://arcward.app/assets/x.js',
+      body: {
+        toJSON: () =>
+          Object.assign(Object.create(null), {
+            ['__proto__']: 'evil',
+            constructor: 'evil',
+            id: 'dep-1',
+            lineNumber: Number.NaN,
+            columnNumber: 12,
+            sourceFile: 'https://user:secret@arcward.app/app.js?token=abc',
+          }),
+      },
+    } as unknown as Report);
+    expect(Object.hasOwn(clean, '__proto__')).toBe(false);
+    expect(Object.hasOwn(clean, 'constructor')).toBe(false);
+    expect(clean.lineNumber).toBeUndefined();
+    expect(clean).toEqual({
+      id: 'dep-1',
+      columnNumber: 12,
+      sourceFile: '/app.js',
+    });
+
+    let disconnected = 0;
+    let count = 0;
+    class MixedPO {
+      static supportedEntryTypes = ['longtask', 'resource'];
+      #idx = count++;
+      observe() {}
+      disconnect() {
+        disconnected++;
+        if (this.#idx === 0) throw new Error('first disconnect failed');
+      }
+    }
+    vi.stubGlobal('PerformanceObserver', MixedPO);
+    const stop = observePerformance();
+    expect(() => stop()).not.toThrow();
+    expect(disconnected).toBe(2);
   });
 });

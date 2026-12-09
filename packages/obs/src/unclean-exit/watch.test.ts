@@ -572,4 +572,42 @@ describe('watchUncleanExit (unit)', () => {
     await p1;
     expect(released).toEqual([0, 1]);
   });
+
+  it('filters prototype/excess memory keys in parseMarker and ignores NaN now() in checkWithoutLocks', () => {
+    expect(parseMarker('[]')).toBeUndefined();
+    expect(
+      parseMarker(JSON.stringify({ v: 1, session: 's'.repeat(300), address: 'seed:01', at: 1000 })),
+    ).toBeUndefined();
+
+    const parsed = parseMarker(
+      '{"v":1,"session":"s1","address":"seed:01","at":1000,"memory":{"__proto__":99,"constructor":1,"prototype":2,"jsHeapUsedBytes":512}}',
+    );
+    expect(parsed?.memory).toEqual({ jsHeapUsedBytes: 512 });
+    expect(Object.hasOwn(parsed?.memory ?? {}, '__proto__')).toBe(false);
+
+    // checkWithoutLocks ignores NaN clock without scheduling setTimeout(..., NaN)
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const storage = memoryStorage();
+      storage.setItem(
+        `${MARKER_PREFIX}other-tab`,
+        JSON.stringify({ v: 1, session: 's-other', address: 'seed:01', at: 1000 }),
+      );
+      const { hub } = makeHub('nan-check');
+      activeHub = hub;
+      setTimeoutSpy.mockClear();
+      stops.push(
+        watchUncleanExit(hub, {
+          storage,
+          target: new EventTarget(),
+          locks: null,
+          now: () => Number.NaN,
+          tabId: 'cur-tab',
+        }),
+      );
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
 });

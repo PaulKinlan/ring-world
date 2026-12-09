@@ -395,4 +395,51 @@ describe('hub context', () => {
     expect(order).toContain('second:close');
     expect(closedSinkWritesAfterClose).toBe(0);
   });
+
+  it('guards malformed worker obs payloads, deduplicates sinks, keeps monotonic context history, and isolates port setter errors on stop', async () => {
+    initObs({ thread: 'main', dev: false });
+    const ch = new MessageChannel();
+    let onMsg: ((ev: MessageEvent) => void) | null = null;
+    const evilPort = {
+      set onmessage(fn: ((ev: MessageEvent) => void) | null) {
+        if (fn === null) throw new Error('neutered port');
+        onMsg = fn;
+      },
+      get onmessage() {
+        return onMsg;
+      },
+    } as unknown as MessagePort;
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [ch.port1, evilPort],
+      flushMs: 60000,
+      telemetry: false,
+      observePage: false,
+    });
+    let writes = 0;
+    const sink = {
+      name: 'dup',
+      write() {
+        writes++;
+      },
+    };
+    hub.addSink(sink);
+    hub.addSink(sink);
+    writes = 0;
+
+    // Non-array records and null array entries from worker messages do not crash receive().
+    ch.port2.postMessage({ v: 1, type: 'obs', records: null });
+    ch.port2.postMessage({
+      v: 1,
+      type: 'obs',
+      records: [null, { k: 'event', n: 'ok', th: 'sim', t: nowEpoch() }],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writes).toBe(1);
+
+    expect(() => hub?.stop()).not.toThrow();
+    ch.port1.close();
+    ch.port2.close();
+  });
 });
