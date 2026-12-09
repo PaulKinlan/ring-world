@@ -111,8 +111,8 @@ export function interpolateView(
   out.timeS = snap.timeS;
   out.ts0 = ts0;
   out.s = s;
-  out.u = prevU + (curU - prevU) * a;
-  out.h = prevH + (curH - prevH) * a;
+  out.u = a === 0 ? prevU : a === 1 ? curU : prevU * (1 - a) + curU * a;
+  out.h = a === 0 ? prevH : a === 1 ? curH : prevH * (1 - a) + curH * a;
   out.prevTs0 = snap.prevTs0;
   out.prevS = snap.prevS;
   out.prevU = snap.prevU;
@@ -165,7 +165,7 @@ export function updateOrigin(
   let du = cam.u - origin.u;
   let dh = cam.h - origin.h;
   let moved = false;
-  if (Math.abs(ds) > REBASE_M || Math.abs(du) > REBASE_M || Math.abs(dh) > REBASE_M) {
+  if (!(Math.abs(ds) <= REBASE_M) || !(Math.abs(du) <= REBASE_M) || !(Math.abs(dh) <= REBASE_M)) {
     origin.ts0 = cam.ts0;
     origin.s = cam.s;
     origin.u = cam.u;

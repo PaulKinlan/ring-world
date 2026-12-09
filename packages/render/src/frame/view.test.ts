@@ -136,6 +136,20 @@ describe('interpolateView', () => {
       Number.isFinite(out.u),
       Number.isFinite(out.h),
     ]).toEqual([true, true, true, true]);
+
+    // Opposing finite extremes must not overflow `(cur - prev) * alpha` to Infinity * 0 = NaN (#736).
+    const extremeSnap = snap({ prevU: -1e308, u: 1e308, prevH: -1e308, h: 1e308 });
+    for (const alpha of [0, 0.5, 1]) {
+      interpolateView(extremeSnap, input, false, alpha, GREAT, out);
+      expect(Number.isFinite(out.u)).toBe(true);
+      expect(Number.isFinite(out.h)).toBe(true);
+    }
+    interpolateView(extremeSnap, input, false, 0, GREAT, out);
+    expect(out.u).toBe(-1e308);
+    expect(out.h).toBe(-1e308);
+    interpolateView(extremeSnap, input, false, 1, GREAT, out);
+    expect(out.u).toBe(1e308);
+    expect(out.h).toBe(1e308);
   });
 });
 
@@ -182,6 +196,13 @@ describe('updateOrigin', () => {
     expect(updateOrigin(o, snap({ ts0: 100, s: 0, u: 0, h: 0 }), 0, to)).toBe(false);
     expect([...to]).toEqual([0, 0, 0]);
     expect([o.ts0, o.s, o.epoch]).toEqual([7, 12, 0]);
+
+    // A previously corrupted non-finite origin recovers by rebasing cleanly onto a finite camera.
+    o.u = Number.NaN;
+    const finiteCam = snap({ ts0: 10, s: 4, u: 25, h: 12 });
+    expect(updateOrigin(o, finiteCam, GREAT, to)).toBe(true);
+    expect([o.ts0, o.s, o.u, o.h]).toEqual([10, 4, 25, 12]);
+    expect([...to]).toEqual([0, 0, 0]);
   });
 });
 

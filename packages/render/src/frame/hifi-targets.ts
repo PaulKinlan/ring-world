@@ -17,6 +17,8 @@ import type { HifiFrameTargets } from './hifi-hooks.ts';
 import { SCENE_DEPTH_FORMAT } from './targets.ts';
 
 interface SingleSlot {
+  readonly label: string;
+  readonly usage: GPUTextureUsageFlags;
   width: number;
   height: number;
   texture: GPUTexture | null;
@@ -24,6 +26,9 @@ interface SingleSlot {
 }
 
 interface DoubleSlot {
+  readonly label0: string;
+  readonly label1: string;
+  readonly usage: GPUTextureUsageFlags;
   width: number;
   height: number;
   textures: [GPUTexture | null, GPUTexture | null];
@@ -146,15 +151,33 @@ export class HifiTargets {
   readonly frame: HifiFrameTargets;
   readonly #singles: Partial<Record<RenderTargetName, SingleSlot>> = {};
   readonly #doubles: Partial<Record<RenderTargetName, DoubleSlot>> = {};
-  readonly #depthCopy: SingleSlot = { width: 0, height: 0, texture: null, view: null };
+  readonly #depthCopy: SingleSlot = {
+    label: 'hifi.depthCopy',
+    usage: TEX_TEXTURE_BINDING | TEX_COPY_DST,
+    width: 0,
+    height: 0,
+    texture: null,
+    view: null,
+  };
   readonly #extents: Partial<Record<RenderTargetName, { width: number; height: number }>> = {};
   #depthCopyRequested = false;
+  #cachedDevice: TextureCreator | null = null;
+  #cachedQuality: QualityLevel | null = null;
+  #cachedIw = 0;
+  #cachedIh = 0;
+  #cachedOw = 0;
+  #cachedOh = 0;
+  #cachedDepthCopy = false;
 
   constructor() {
     for (const name of RENDER_TARGET_NAMES) {
       const spec = RENDER_TARGETS[name];
+      const usage = targetUsageForSpec(spec);
       if (spec.count === 2) {
         this.#doubles[name] = {
+          label0: `hifi.${name}.0`,
+          label1: `hifi.${name}.1`,
+          usage,
           width: 0,
           height: 0,
           textures: [null, null],
@@ -162,7 +185,14 @@ export class HifiTargets {
           readIndex: 0,
         };
       } else {
-        this.#singles[name] = { width: 0, height: 0, texture: null, view: null };
+        this.#singles[name] = {
+          label: `hifi.${name}`,
+          usage,
+          width: 0,
+          height: 0,
+          texture: null,
+          view: null,
+        };
       }
       this.#extents[name] = { width: 0, height: 0 };
     }
@@ -201,6 +231,33 @@ export class HifiTargets {
     outputWidth: number,
     outputHeight: number,
   ): number {
+    const iw = Number.isFinite(internalWidth) && internalWidth >= 1 ? Math.floor(internalWidth) : 1;
+    const ih =
+      Number.isFinite(internalHeight) && internalHeight >= 1 ? Math.floor(internalHeight) : 1;
+    const ow = Number.isFinite(outputWidth) && outputWidth >= 1 ? Math.floor(outputWidth) : 1;
+    const oh = Number.isFinite(outputHeight) && outputHeight >= 1 ? Math.floor(outputHeight) : 1;
+
+    // O(1) steady-state fast path (zero loops, zero string allocations, #736).
+    if (
+      this.#cachedDevice === device &&
+      this.#cachedQuality === quality &&
+      this.#cachedIw === iw &&
+      this.#cachedIh === ih &&
+      this.#cachedOw === ow &&
+      this.#cachedOh === oh &&
+      (!this.#depthCopyRequested || this.#cachedDepthCopy)
+    ) {
+      // Preserve Renderer.frame()'s contract where standalone ?flags=taa hides `views.motion`
+      // for the current frame and relies on `ensure()` to restore it next frame.
+      const motion = this.#singles.motion;
+      if (motion?.view) this.frame.views.motion = motion.view;
+      return 0;
+    }
+
+    // Invalidate cache before allocations so a mid-ensure OOM never leaves stale cache state.
+    this.#cachedQuality = null;
+    this.#cachedDepthCopy = false;
+
     let created = 0;
     const views = this.frame.views;
     const textures = this.frame.textures;
@@ -245,8 +302,8 @@ export class HifiTargets {
         continue;
       }
 
-      const bw = spec.basis === 'output' ? outputWidth : internalWidth;
-      const bh = spec.basis === 'output' ? outputHeight : internalHeight;
+      const bw = spec.basis === 'output' ? ow : iw;
+      const bh = spec.basis === 'output' ? oh : ih;
       const w = renderTargetExtent(bw, scale);
       const h = renderTargetExtent(bh, scale);
 
@@ -260,26 +317,25 @@ export class HifiTargets {
           slot.width !== w ||
           slot.height !== h
         ) {
-          const usage = targetUsageForSpec(spec);
           let t0: GPUTexture | null = null;
           let t1: GPUTexture | null = null;
           let v0: GPUTextureView;
           let v1: GPUTextureView;
           try {
             t0 = device.createTexture({
-              label: `hifi.${name}.0`,
+              label: slot.label0,
               size: { width: w, height: h },
               format: spec.format,
-              usage,
+              usage: slot.usage,
             });
             t1 = device.createTexture({
-              label: `hifi.${name}.1`,
+              label: slot.label1,
               size: { width: w, height: h },
               format: spec.format,
-              usage,
+              usage: slot.usage,
             });
-            v0 = t0.createView({ label: `hifi.${name}.0` });
-            v1 = t1.createView({ label: `hifi.${name}.1` });
+            v0 = t0.createView({ label: slot.label0 });
+            v1 = t1.createView({ label: slot.label1 });
           } catch (err) {
             t0?.destroy();
             t1?.destroy();
@@ -301,15 +357,7 @@ export class HifiTargets {
         this.#syncDouble(name, slot);
       } else {
         const slot = this.#singles[name] as SingleSlot;
-        created += ensureSingleSlot(
-          device,
-          slot,
-          `hifi.${name}`,
-          w,
-          h,
-          spec.format,
-          targetUsageForSpec(spec),
-        );
+        created += ensureSingleSlot(device, slot, slot.label, w, h, spec.format, slot.usage);
         ext.width = w;
         ext.height = h;
         views[name] = slot.view as GPUTextureView;
@@ -317,23 +365,9 @@ export class HifiTargets {
       }
     }
 
-    const iw = Number.isFinite(internalWidth) && internalWidth >= 1 ? Math.floor(internalWidth) : 1;
-    const ih =
-      Number.isFinite(internalHeight) && internalHeight >= 1 ? Math.floor(internalHeight) : 1;
-    const ow = Number.isFinite(outputWidth) && outputWidth >= 1 ? Math.floor(outputWidth) : 1;
-    const oh = Number.isFinite(outputHeight) && outputHeight >= 1 ? Math.floor(outputHeight) : 1;
-
     if (this.#depthCopyRequested) {
       const ds = this.#depthCopy;
-      created += ensureSingleSlot(
-        device,
-        ds,
-        'hifi.depthCopy',
-        iw,
-        ih,
-        SCENE_DEPTH_FORMAT,
-        TEX_TEXTURE_BINDING | TEX_COPY_DST,
-      );
+      created += ensureSingleSlot(device, ds, ds.label, iw, ih, SCENE_DEPTH_FORMAT, ds.usage);
       this.frame.depthCopy = ds.view as GPUTextureView;
       this.frame.depthCopyTexture = ds.texture as GPUTexture;
     }
@@ -342,6 +376,13 @@ export class HifiTargets {
     this.frame.internalHeight = ih;
     this.frame.outputWidth = ow;
     this.frame.outputHeight = oh;
+    this.#cachedDevice = device;
+    this.#cachedQuality = quality;
+    this.#cachedIw = iw;
+    this.#cachedIh = ih;
+    this.#cachedOw = ow;
+    this.#cachedOh = oh;
+    this.#cachedDepthCopy = this.#depthCopyRequested;
     return created;
   }
 
@@ -381,6 +422,13 @@ export class HifiTargets {
 
   /** Destroys all owned GPU textures and clears cached views. */
   destroy(): void {
+    this.#cachedDevice = null;
+    this.#cachedQuality = null;
+    this.#cachedIw = 0;
+    this.#cachedIh = 0;
+    this.#cachedOw = 0;
+    this.#cachedOh = 0;
+    this.#cachedDepthCopy = false;
     for (const name of RENDER_TARGET_NAMES) {
       const single = this.#singles[name];
       if (single) {

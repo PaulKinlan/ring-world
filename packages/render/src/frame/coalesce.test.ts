@@ -62,8 +62,32 @@ function makeMockEncoder() {
       events.push(`beginCP:${desc?.label ?? 'cp'}`);
       return { end() {} } as unknown as GPUComputePassEncoder;
     },
+    copyBufferToBuffer(...args: unknown[]) {
+      events.push(`copyB2B:${args.length}`);
+    },
+    copyBufferToTexture() {
+      events.push('copyB2T');
+    },
+    copyTextureToBuffer() {
+      events.push('copyT2B');
+    },
     copyTextureToTexture() {
       events.push('copyT2T');
+    },
+    clearBuffer(...args: unknown[]) {
+      events.push(`clearBuffer:${args.length}`);
+    },
+    resolveQuerySet() {
+      events.push('resolveQuerySet');
+    },
+    pushDebugGroup(label: string) {
+      events.push(`encPush:${label}`);
+    },
+    popDebugGroup() {
+      events.push('encPop');
+    },
+    insertDebugMarker(label: string) {
+      events.push(`encMark:${label}`);
     },
     finish() {
       events.push('finish');
@@ -254,5 +278,70 @@ describe('ColorPassCoalescer (#736)', () => {
       'beginRP:balanced-dg:4',
       'endRP:4',
     ]);
+  });
+
+  it('forwards all direct GPUCommandEncoder methods, label accessors, and flushes deferred pass before copies/queries (#736)', () => {
+    const { encoder, events } = makeMockEncoder();
+    const coalescer = new ColorPassCoalescer();
+    const wrapped = coalescer.begin(encoder, colorView, depthView);
+    expect(wrapped.label).toBe('mock-enc');
+    wrapped.label = 'updated-enc';
+    expect(encoder.label).toBe('updated-enc');
+
+    coalescer.setEligible(true);
+    const rp = wrapped.beginRenderPass({
+      label: 'sky',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    rp.end();
+
+    const buf = {} as GPUBuffer;
+    const qs = {} as GPUQuerySet;
+    wrapped.copyBufferToBuffer(buf, 0, buf, 16, 64);
+    wrapped.copyBufferToBuffer(buf, buf, 32);
+    wrapped.copyBufferToBuffer(buf, buf);
+    wrapped.copyBufferToTexture(
+      { buffer: buf },
+      { texture: {} as GPUTexture },
+      { width: 1, height: 1 },
+    );
+    wrapped.copyTextureToBuffer(
+      { texture: {} as GPUTexture },
+      { buffer: buf },
+      { width: 1, height: 1 },
+    );
+    wrapped.copyTextureToTexture(
+      { texture: {} as GPUTexture },
+      { texture: {} as GPUTexture },
+      { width: 1, height: 1 },
+    );
+    wrapped.clearBuffer(buf);
+    wrapped.clearBuffer(buf, 8, 16);
+    wrapped.resolveQuerySet(qs, 0, 2, buf, 0);
+    wrapped.pushDebugGroup('g');
+    wrapped.insertDebugMarker('m');
+    wrapped.popDebugGroup();
+    wrapped.finish();
+
+    expect(events).toEqual([
+      'beginRP:sky:1',
+      'endRP:1',
+      'copyB2B:5',
+      'copyB2B:3',
+      'copyB2B:2',
+      'copyB2T',
+      'copyT2B',
+      'copyT2T',
+      'clearBuffer:1',
+      'clearBuffer:3',
+      'resolveQuerySet',
+      'encPush:g',
+      'encMark:m',
+      'encPop',
+      'finish',
+    ]);
+
+    coalescer.abandon();
+    expect(() => wrapped.beginComputePass()).toThrow(/outside an active frame/);
   });
 });

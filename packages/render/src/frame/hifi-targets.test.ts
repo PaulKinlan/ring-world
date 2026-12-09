@@ -115,9 +115,22 @@ describe('HifiTargets', () => {
     expect(targets.frame.historyWrite).toBeDefined();
     expect(targets.frame.historyWrite).not.toBe(targets.frame.views.history);
 
-    // Repeating with the same extents allocates zero new textures.
+    // Repeating with the same extents allocates zero new textures and restores cleared motion views.
+    const motionView = targets.frame.views.motion;
+    targets.frame.views.motion = undefined;
     expect(targets.ensure(device, 'hero', 1920, 1080, 2560, 1440)).toBe(0);
+    expect(targets.frame.views.motion).toBe(motionView);
     expect(records.length).toBe(9);
+
+    // Non-finite or sub-1 dimensions sanitize to 1x1 before computing target extents.
+    expect(
+      targets.ensure(device, 'laptop', Number.NaN, 0, -5, Number.POSITIVE_INFINITY),
+    ).toBeGreaterThan(0);
+    expect(targets.frame.internalWidth).toBe(1);
+    expect(targets.frame.internalHeight).toBe(1);
+    expect(targets.frame.outputWidth).toBe(1);
+    expect(targets.frame.outputHeight).toBe(1);
+    expect(targets.extentOf('history')).toEqual({ width: 1, height: 1 });
   });
 
   it('omits scale-0 targets on laptop and destroys them when stepping down from hero', () => {
