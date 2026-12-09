@@ -14,15 +14,20 @@ import {
   type GenResult,
   parentKey,
   type RingKey,
+  type RingPos,
   type RingSpec,
+  TILE_BASE_M,
   TILE_LEVELS,
   type TileData,
   type TileKey,
+  tileEdgeM,
   tileKeyString,
   tilesMetric,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { CancelledError } from '@arcward/transport';
+import { type CraftLookaheadVector, velocityBiasedTilePriority } from '../craft/lookahead.ts';
+import { deltaAlong } from '../frame/view.ts';
 import { TILE_UPLOAD_BYTES, type TileLayerPool, type TileSlot, UploadBudget } from './cache.ts';
 import type { SelectedTile } from './select.ts';
 
@@ -50,6 +55,37 @@ export interface TileStreamerOptions {
   store?: TileStore;
   /** Maximum simultaneous queued + in-flight requests to avoid flooding workers on fast turns. */
   maxOutstanding?: number;
+}
+
+/**
+ * Optional craft velocity-predictive bias passed by `TerrainPass` when `?flags=craft` is active
+ * (`#1101`). Omitted or `lookahead.active === false` preserves exact default radial streaming.
+ */
+export interface CraftTileBiasContext {
+  readonly lookahead: Readonly<CraftLookaheadVector>;
+  readonly viewPos: Pick<RingPos, 'ts0' | 's' | 'u'>;
+}
+
+function applyCraftTileBias(
+  basePriority: number,
+  key: TileKey,
+  craftBias: CraftTileBiasContext | null | undefined,
+  ring: RingSpec,
+): number {
+  if (!craftBias?.lookahead.active) return basePriority;
+  const scale0 = 1 << key.level;
+  const edgeM = tileEdgeM(key.level);
+  const centerTs0 = key.ts * scale0 + (scale0 >> 1);
+  const centerS = key.level === 0 ? TILE_BASE_M * 0.5 : 0;
+  const dS = deltaAlong(
+    craftBias.viewPos.ts0,
+    craftBias.viewPos.s,
+    centerTs0,
+    centerS,
+    ring.circumferenceM,
+  );
+  const dU = (key.tu + 0.5) * edgeM - craftBias.viewPos.u;
+  return velocityBiasedTilePriority(basePriority, dS, dU, craftBias.lookahead);
 }
 
 export interface ResolvedDrawTile {
@@ -243,7 +279,7 @@ export class TileStreamer {
   update(
     selected: readonly SelectedTile[],
     cache: TileLayerPool,
-    _ring: RingSpec,
+    ring: RingSpec,
     ringKey: RingKey,
     frame: number,
     nowMs: number,
@@ -252,6 +288,7 @@ export class TileStreamer {
     selectedCount: number = selected.length,
     prefetch?: readonly SelectedTile[],
     prefetchCount: number = prefetch?.length ?? 0,
+    craftBias?: CraftTileBiasContext | null,
   ): readonly ResolvedDrawTile[] {
     if (this.#ringKey !== ringKey) {
       this.reset();
@@ -317,7 +354,12 @@ export class TileStreamer {
         missingFallbackLayer.set(keyStr, ancestor.layer);
         fallbackDeps.set(ancestor.layer, (fallbackDeps.get(ancestor.layer) ?? 0) + 1);
       }
-      const prio = tileRequestPriority(sel.distanceM, sel.screenPx, sel.viewDot);
+      const prio = applyCraftTileBias(
+        tileRequestPriority(sel.distanceM, sel.screenPx, sel.viewDot),
+        sel.key,
+        craftBias,
+        ring,
+      );
       this.#recordWanted(sel.key, keyStr, prio, true, false, false);
 
       // If NO ancestor is resident yet, also request the coarse root with hole-filling
@@ -365,9 +407,10 @@ export class TileStreamer {
           }
           continue;
         }
+        const pfBase = tileRequestPriority(pf.distanceM, pf.screenPx, pf.viewDot);
         const pfPrio = isSurroundRoot
-          ? SURROUND_ROOT_PRIORITY_BASE + tileRequestPriority(pf.distanceM, pf.screenPx, pf.viewDot)
-          : PREFETCH_PRIORITY_BASE + tileRequestPriority(pf.distanceM, pf.screenPx, pf.viewDot);
+          ? SURROUND_ROOT_PRIORITY_BASE + pfBase
+          : PREFETCH_PRIORITY_BASE + applyCraftTileBias(pfBase, pf.key, craftBias, ring);
         this.#recordWanted(pf.key, pfStr, pfPrio, false, false, !isSurroundRoot);
       }
     }

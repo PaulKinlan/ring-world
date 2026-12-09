@@ -198,6 +198,9 @@ export class BloomPyramid {
   readonly #passDesc: GPUComputePassDescriptor = { label: 'post.bloom' };
   readonly #scratch = new Float32Array(BLOOM_PARAMS_FLOATS);
   #slots: MipSlot[] = [];
+  // 2-slot deferred GPU retirement queue for replaced/released mip targets (#1265).
+  #retireSlotsPrev: MipSlot[] = [];
+  #retireSlotsNow: MipSlot[] = [];
   #sourceWidth = 0;
   #sourceHeight = 0;
   #quarterMode = false;
@@ -332,7 +335,7 @@ export class BloomPyramid {
     ) {
       return false;
     }
-    this.#releaseSlots();
+    this.#releaseSlots(true);
 
     const { sizes, quarterMode } = computePyramidSizes(w, h, this.#levels, maxQuarterLevels);
     this.#quarterMode = quarterMode;
@@ -523,6 +526,7 @@ export class BloomPyramid {
       this.#activeGateBindGroup = null;
       return sourceView;
     }
+    this.#flushRetiredSlots();
     this.ensure(width, height, maxQuarterLevels);
     const safeFirefly = Number.isFinite(fireflyStrength)
       ? Math.max(0, fireflyStrength)
@@ -621,23 +625,48 @@ export class BloomPyramid {
   ): GPUTextureView {
     const outView = this.prepare(sourceView, width, height, fireflyStrength, radius);
     const pass = encoder.beginComputePass(this.#passDesc);
-    this.encodeIntoPass(pass);
-    pass.end();
+    try {
+      this.encodeIntoPass(pass);
+    } finally {
+      pass.end();
+    }
     return outView;
   }
 
-  /** Releases mip textures and per-level uniform buffers while bloom is idle. */
+  /** Defers mip texture and uniform buffer destruction while bloom is idle (#1265). */
   releaseTargets(): void {
+    this.#flushRetiredSlots();
     if (this.#slots.length === 0) return;
-    this.#releaseSlots();
+    this.#releaseSlots(true);
   }
 
-  #releaseSlots(): void {
-    for (const slot of this.#slots) {
+  #destroySlotList(list: MipSlot[]): void {
+    for (let i = 0; i < list.length; i++) {
+      const slot = list[i] as MipSlot;
       slot.downTexture.destroy();
       slot.upTexture?.destroy();
       slot.downUniform.destroy();
       slot.upUniform?.destroy();
+    }
+    list.length = 0;
+  }
+
+  #flushRetiredSlots(): void {
+    this.#destroySlotList(this.#retireSlotsPrev);
+    if (this.#retireSlotsNow.length > 0) {
+      const tmp = this.#retireSlotsPrev;
+      this.#retireSlotsPrev = this.#retireSlotsNow;
+      this.#retireSlotsNow = tmp;
+    }
+  }
+
+  #releaseSlots(defer: boolean): void {
+    if (defer) {
+      for (let i = 0; i < this.#slots.length; i++) {
+        this.#retireSlotsNow.push(this.#slots[i] as MipSlot);
+      }
+    } else {
+      this.#destroySlotList(this.#slots);
     }
     this.#slots = [];
     this.#sourceWidth = 0;
@@ -653,7 +682,9 @@ export class BloomPyramid {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
-    this.#releaseSlots();
+    this.#releaseSlots(false);
+    this.#destroySlotList(this.#retireSlotsPrev);
+    this.#destroySlotList(this.#retireSlotsNow);
     this.#gateBaseBuf.destroy();
     this.#indirectBuf.destroy();
     this.#gateBindGroups = new WeakMap();
