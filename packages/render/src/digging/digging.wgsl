@@ -2,8 +2,9 @@
 // Composed in `pass.ts` after `FRAME_UNIFORMS_WGSL`, `CYLINDER_MATH_WGSL`, `OCTAHEDRAL_WGSL`,
 // `ambient-at.wgsl`, and `shadow-at.wgsl`.
 // Uses chunk-local float32 positions anchored to float64 camera-relative origins (`deltaPosS`)
-// bent onto the inner cylinder via `cylinderCamRelPos`, triplanar micro-detail so vertical
-// shaft walls and overhangs never stretch, and a smooth dark low-roughness look for exposed
+// bent onto the inner cylinder via `cylinderCamRelPos`, periodic multi-octave analytic-gradient
+// triplanar rock/strata micro-normal relief so vertical shaft walls and overhangs never stretch
+// or show periodic sine plaid, and fwidth-anti-aliased machined bevelled panels for exposed
 // unbreakable foundation substrate (`DIG_FOUNDATION_FLAG = 0x80u`).
 
 struct ChunkInstance {
@@ -24,17 +25,40 @@ struct VIn {
 };
 
 struct VOut {
-  @builtin(position) pos: vec4<f32>,
+  @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
   @location(1) worldNormal: vec3<f32>,
   @location(2) localNormal: vec3<f32>,
   @location(3) triCoord: vec3<f32>,
   @location(4) albedoRough: vec4<f32>,
   @location(5) foundationWeight: f32,
+  @location(6) relS: f32,
 };
 
-@vertex
-fn vs(in: VIn, @builtin(instance_index) instanceIndex: u32) -> VOut {
+struct PrepassVOut {
+  @invariant @builtin(position) pos: vec4<f32>,
+  @location(0) worldNormal: vec3<f32>,
+  @location(1) localNormal: vec3<f32>,
+  @location(2) triCoord: vec3<f32>,
+  @location(3) prevClip: vec4<f32>,
+  @location(4) baseRough: f32,
+  @location(5) foundationWeight: f32,
+};
+
+struct DigVertBase {
+  clipPos: vec4<f32>,
+  camRelPos: vec3<f32>,
+  worldNormal: vec3<f32>,
+  localNormal: vec3<f32>,
+  triCoord: vec3<f32>,
+  albedoRough: vec4<f32>,
+  foundationWeight: f32,
+  relS: f32,
+};
+
+// Shared vertex position & normal helper guarantees bit-exact @invariant clip depth
+// between `vsPrepass` (depthCompare: greater) and `vs` (depthCompare: equal).
+fn computeDigVert(in: VIn, instanceIndex: u32) -> DigVertBase {
   let inst = chunks[instanceIndex];
   let ds = inst.relOrigin.x + in.localPos.x;
   let du = inst.relOrigin.y + in.localPos.y;
@@ -52,95 +76,345 @@ fn vs(in: VIn, @builtin(instance_index) instanceIndex: u32) -> VOut {
   let matId = min(matByte & 0x7fu, 15u);
   let isFoundation = select(0.0, 1.0, (matByte & 0x80u) != 0u);
 
+  var base: DigVertBase;
+  base.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
+  base.camRelPos = camRelPos;
+  base.worldNormal = worldN;
+  base.localNormal = localN;
+  base.triCoord = inst.worldMod.xyz + in.localPos;
+  base.albedoRough = palette[matId];
+  base.foundationWeight = isFoundation;
+  base.relS = ds;
+  return base;
+}
+
+@vertex
+fn vs(in: VIn, @builtin(instance_index) instanceIndex: u32) -> VOut {
+  let b = computeDigVert(in, instanceIndex);
   var out: VOut;
-  out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.camRelPos = camRelPos;
-  out.worldNormal = worldN;
-  out.localNormal = localN;
-  out.triCoord = inst.worldMod.xyz + in.localPos;
-  out.albedoRough = palette[matId];
-  out.foundationWeight = isFoundation;
+  out.pos = b.clipPos;
+  out.camRelPos = b.camRelPos;
+  out.worldNormal = b.worldNormal;
+  out.localNormal = b.localNormal;
+  out.triCoord = b.triCoord;
+  out.albedoRough = b.albedoRough;
+  out.foundationWeight = b.foundationWeight;
+  out.relS = b.relS;
   return out;
 }
 
-// Fast branchless parabolic sine approximation in [-1, 1] (zero hardware trig instructions).
-fn fastSin(x: f32) -> f32 {
-  let u = fract(x * 0.15915494) * 2.0 - 1.0;
-  return 4.0 * u * (1.0 - abs(u));
+@vertex
+fn vsPrepass(in: VIn, @builtin(instance_index) instanceIndex: u32) -> PrepassVOut {
+  let b = computeDigVert(in, instanceIndex);
+  var out: PrepassVOut;
+  out.pos = b.clipPos;
+  out.worldNormal = b.worldNormal;
+  out.localNormal = b.localNormal;
+  out.triCoord = b.triCoord;
+  out.prevClip = frame.prevViewProj * vec4<f32>(b.camRelPos, 1.0);
+  out.baseRough = b.albedoRough.a;
+  out.foundationWeight = b.foundationWeight;
+  return out;
 }
 
-fn digPlaneGrain(p: vec2<f32>) -> f32 {
-  let a = fastSin(p.x * 1.73 + p.y * 1.19);
-  let b = fastSin(p.x * 2.87 - p.y * 3.41 + a * 0.85 + 1.5707963);
-  return 0.5 + 0.28 * a + 0.22 * b;
+// Fast 64-periodic 1D hash & C2 quintic value noise returning (value in [0,1], dValue/dx).
+fn digHash11(i: f32) -> f32 {
+  let w = i - floor(i * (1.0 / 64.0)) * 64.0;
+  var p = fract(w * 0.1031);
+  p *= p + 33.33;
+  p *= p + p;
+  return fract(p);
 }
 
-fn digTriplanarGrain(coord: vec3<f32>, localN: vec3<f32>) -> f32 {
-  let w2 = localN * localN;
-  let w = w2 / max(w2.x + w2.y + w2.z, 1e-5);
+fn digNoise1Grad(x: f32) -> vec2<f32> {
+  let i = floor(x);
+  let f = fract(x);
+  let u = f * f * (3.0 - 2.0 * f);
+  let du = 6.0 * f * (1.0 - f);
+  let a = digHash11(i);
+  let b = digHash11(i + 1.0);
+  return vec2<f32>(a + (b - a) * u, (b - a) * du);
+}
+
+// Fast 64-periodic integer hash for seamless 256 m great-ring triplanar coordinates.
+fn digHash21(i: vec2<f32>) -> f32 {
+  let w = i - floor(i * (1.0 / 64.0)) * 64.0;
+  var p3 = fract(vec3<f32>(w.x, w.y, w.x) * 0.1031);
+  p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+// C1 cubic 2D value noise returning (value in [0,1], dValue/dx, dValue/dy) in one pass.
+fn digNoise2Grad(p: vec2<f32>) -> vec3<f32> {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
+  let du = 6.0 * f * (vec2<f32>(1.0) - f);
+
+  let a = digHash21(i);
+  let b = digHash21(i + vec2<f32>(1.0, 0.0));
+  let c = digHash21(i + vec2<f32>(0.0, 1.0));
+  let d = digHash21(i + vec2<f32>(1.0, 1.0));
+
+  let k1 = b - a;
+  let k2 = c - a;
+  let k3 = a - b - c + d;
+  return vec3<f32>(
+    a + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+    du.x * (k1 + k3 * u.y),
+    du.y * (k2 + k3 * u.x),
+  );
+}
+
+// 2-octave organic plane noise + analytic gradient; integer-scaled Pythagorean rotation
+// ensures exact 64-periodicity across the 256 m worldMod wrap seam.
+fn digPlaneBase(p: vec2<f32>, oct1Fade: f32) -> vec3<f32> {
+  // Octave 0 (2 m organic variation, scale 0.5 -> 256 * 0.5 = 128 = 2 * 64)
+  let n0 = digNoise2Grad(p * 0.5);
+  var val = n0.x * 0.58;
+  var grad = n0.yz * (0.58 * 0.5);
+  // Octave 1 (Pythagorean 53.1 deg rotation, scale 1.25 -> exact 64-period over 256 m)
+  if (oct1Fade > 0.01) {
+    let p1 = vec2<f32>(p.x * 0.75 - p.y, p.x + p.y * 0.75);
+    let n1 = digNoise2Grad(p1);
+    let w1 = 0.42 * oct1Fade;
+    val += mix(0.21, n1.x * 0.42, oct1Fade);
+    grad += vec2<f32>(n1.y * 0.75 + n1.z, -n1.y + n1.z * 0.75) * w1;
+  } else {
+    val += 0.21;
+  }
+  return vec3<f32>(val, grad.x, grad.y);
+}
+
+struct DigSurfaceDetail {
+  grain: f32,
+  cavityAo: f32,
+  strataWarmth: f32,
+  localGrad: vec3<f32>,
+};
+
+fn digTriplanarDetail(
+  coord: vec3<f32>,
+  localN: vec3<f32>,
+  oct1Fade: f32,
+  microFade: f32,
+) -> DigSurfaceDetail {
+  // Tight pow-4 triplanar weights skip negligible axes on 80%+ of pixels while staying C1-smooth.
+  let n2 = localN * localN;
+  let w4 = n2 * n2;
+  let w = w4 / max(w4.x + w4.y + w4.z, 1e-5);
   var grain = 0.0;
-  if (w.x > 0.02) {
-    grain += digPlaneGrain(coord.yz) * w.x;
+  var grad = vec3<f32>(0.0);
+
+  if (w.x > 0.03) {
+    let sx = digPlaneBase(coord.yz, oct1Fade);
+    grain += sx.x * w.x;
+    grad += vec3<f32>(0.0, sx.y, sx.z) * w.x;
   }
-  if (w.y > 0.02) {
-    grain += digPlaneGrain(coord.xz) * w.y;
+  if (w.y > 0.03) {
+    let sy = digPlaneBase(coord.xz, oct1Fade);
+    grain += sy.x * w.y;
+    grad += vec3<f32>(sy.y, 0.0, sy.z) * w.y;
   }
-  if (w.z > 0.02) {
-    grain += digPlaneGrain(coord.xy) * w.z;
+  if (w.z > 0.03) {
+    let sz = digPlaneBase(coord.xy, oct1Fade);
+    grain += sz.x * w.z;
+    grad += vec3<f32>(sz.y, sz.z, 0.0) * w.z;
   }
-  if (w.z < 0.98) {
-    let strata = fastSin(coord.z * 2.9 + grain * 2.1) * 0.5 + 0.5;
-    return mix(grain, grain * 0.56 + strata * 0.44, 1.0 - w.z);
+
+  // Close-up micro-grain octave evaluated on the single dominant triplanar plane (sharper & 3x faster),
+  // smoothly attenuated across 45-degree creases by `domWeight`.
+  if (microFade > 0.01) {
+    let domW = max(w.z, max(w.x, w.y));
+    let mFade = microFade * smoothstep(0.45, 0.75, domW);
+    if (mFade > 0.01) {
+      var domP: vec2<f32>;
+      if (w.z >= w.x && w.z >= w.y) {
+        domP = coord.xy;
+      } else if (w.x >= w.y) {
+        domP = coord.yz;
+      } else {
+        domP = coord.xz;
+      }
+      let p2 = vec2<f32>(domP.x * 3.0 + domP.y * 1.5, -domP.x * 1.5 + domP.y * 3.0);
+      let n2g = digNoise2Grad(p2);
+      let mg = vec2<f32>(n2g.y * 3.0 - n2g.z * 1.5, n2g.y * 1.5 + n2g.z * 3.0) * (0.14 * mFade);
+      grain = mix(grain, grain * 0.86 + n2g.x * 0.14, mFade);
+      if (w.z >= w.x && w.z >= w.y) {
+        grad += vec3<f32>(mg.x, mg.y, 0.0);
+      } else if (w.x >= w.y) {
+        grad += vec3<f32>(0.0, mg.x, mg.y);
+      } else {
+        grad += vec3<f32>(mg.x, 0.0, mg.y);
+      }
+    }
   }
-  return grain;
+
+  var cavityAo = mix(0.84, 1.04, clamp(grain * 1.15, 0.0, 1.0));
+  var strataWarmth = 0.0;
+
+  // Steep sculpted walls & overhangs: 1D periodic sedimentary rock strata shelves & crevices.
+  let wallMask = clamp(1.0 - n2.z, 0.0, 1.0);
+  if (wallMask > 0.04) {
+    let strataZ = coord.z * 2.0 + (grain - 0.5) * 1.45;
+    let sBand = digNoise1Grad(strataZ);
+    var strataVal = sBand.x * 0.68 + 0.16;
+    var dStrataDz = sBand.y * 0.68 * 2.0;
+    if (microFade > 0.01) {
+      let sFine = digNoise1Grad(strataZ * 3.0 + 7.5);
+      strataVal = sBand.x * 0.68 + mix(0.16, sFine.x * 0.32, microFade);
+      dStrataDz += sFine.y * (0.96 * 2.0 * microFade);
+    }
+
+    // Emphasise recessed bedding joints between rock layers.
+    let joint = smoothstep(0.24, 0.48, strataVal);
+    grain = mix(grain, grain * 0.54 + strataVal * 0.46, wallMask * 0.85);
+    cavityAo = mix(cavityAo, cavityAo * mix(0.68, 1.06, joint), wallMask);
+    strataWarmth = (strataVal - 0.5) * wallMask;
+    grad.z += dStrataDz * (0.28 * wallMask);
+  }
+
+  var out: DigSurfaceDetail;
+  out.grain = clamp(grain, 0.0, 1.0);
+  out.cavityAo = clamp(cavityAo, 0.58, 1.06);
+  out.strataWarmth = strataWarmth;
+  out.localGrad = grad;
+  return out;
 }
 
-fn digSurfaceRoughness(in: VOut) -> f32 {
-  let foundationMask = smoothstep(0.35, 0.65, in.foundationWeight);
+struct FoundationSample {
+  albedo: vec3<f32>,
+  roughness: f32,
+  f0: f32,
+  localGrad: vec3<f32>,
+};
+
+// Machined dark-alloy Ringworld structural foundation datum (`design 10`) with crisp
+// fwidth-anti-aliased 4 m structural plate grooves, 1 m inspection seams, and bevel normals.
+fn digFoundationDetail(coord: vec3<f32>, fwXY: vec2<f32>, microFade: f32) -> FoundationSample {
+  let c4 = fract(coord.xy * 0.25) - vec2<f32>(0.5);
+  let a4 = abs(c4);
+  let fw4 = max(fwXY.x, fwXY.y) * 0.25;
+  let edgeDist4 = max(a4.x, a4.y);
+  let grooveW4 = max(0.012, fw4 * 1.4);
+  let groove4 = smoothstep(0.492 - grooveW4, 0.498 + fw4 * 0.4, edgeDist4);
+  let bevel4 = smoothstep(0.468 - grooveW4, 0.490, edgeDist4) * (1.0 - groove4);
+
+  // Subtle 1 m sub-panel inspection seams.
+  let c1 = fract(coord.xy) - vec2<f32>(0.5);
+  let a1 = abs(c1);
+  let fw1 = max(fwXY.x, fwXY.y);
+  let edgeDist1 = max(a1.x, a1.y);
+  let groove1 = smoothstep(0.492 - max(0.008, fw1 * 1.2), 0.499 + fw1 * 0.3, edgeDist1) * 0.45 * microFade;
+
+  // Brushed dark-scrith alloy micro-grain.
+  let brush = select(0.5, digNoise2Grad(vec2<f32>(coord.x * 4.0, coord.y * 0.5)).x, microFade > 0.01);
+  let plateTint = mix(vec3<f32>(0.034, 0.041, 0.054), vec3<f32>(0.050, 0.060, 0.076), brush);
+  let grooveCol = vec3<f32>(0.014, 0.018, 0.024);
+  let bevelCol = vec3<f32>(0.074, 0.088, 0.110);
+
+  let grooveMask = clamp(max(groove4, groove1), 0.0, 1.0);
+  var albedo = mix(plateTint, bevelCol, bevel4 * 0.65);
+  albedo = mix(albedo, grooveCol, grooveMask);
+
+  // Analytic bevel normal tilt across recessed structural seams.
+  let dominantX = a4.x >= a4.y;
+  let bx = select(0.0, sign(c4.x) * bevel4 * 0.42, dominantX);
+  let by = select(sign(c4.y) * bevel4 * 0.42, 0.0, dominantX);
+
+  var out: FoundationSample;
+  out.albedo = albedo;
+  out.roughness = mix(mix(0.28, 0.22, bevel4), 0.46, grooveMask);
+  out.f0 = mix(0.075, 0.035, grooveMask);
+  out.localGrad = vec3<f32>(bx, by, 0.0);
+  return out;
+}
+
+fn digSurfaceRoughness(baseRough: f32, foundationWeight: f32, triCoord: vec3<f32>, localN: vec3<f32>) -> f32 {
+  let foundationMask = smoothstep(0.35, 0.65, foundationWeight);
   if (foundationMask >= 0.999) {
-    return 0.30;
+    return 0.28;
   }
-  let grain = digTriplanarGrain(in.triCoord, in.localNormal);
-  let terrainRough = clamp(in.albedoRough.a + (grain - 0.5) * 0.14, 0.32, 0.98);
-  return mix(terrainRough, 0.30, foundationMask);
+  let n2 = localN * localN;
+  var domP: vec2<f32>;
+  if (n2.z >= n2.x && n2.z >= n2.y) {
+    domP = triCoord.xy;
+  } else if (n2.x >= n2.y) {
+    domP = triCoord.yz;
+  } else {
+    domP = triCoord.xz;
+  }
+  let g = digNoise2Grad(domP * 0.5).x;
+  let terrainRough = clamp(baseRough + (0.5 - g) * 0.16, 0.34, 0.98);
+  return mix(terrainRough, 0.28, foundationMask);
 }
 
 fn shadeDigFragment(in: VOut) -> vec3<f32> {
-  let N = normalize(in.worldNormal);
+  // Compute derivatives strictly in uniform control flow before any material branch.
+  let fwXY = max(fwidth(in.triCoord.xy), vec2<f32>(1e-4));
+
+  let baseWorldN = normalize(in.worldNormal);
+  let baseLocalN = normalize(in.localNormal);
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-10));
   let distM = distSq * invDist;
   let L = frame.sunDir.xyz;
 
-  // Dark, smooth unbreakable structural foundation datum (design 10): skip rock grain / panel
-  // math on pure pixels to avoid wasted triplanar work in exposed craters.
+  let microFade = 1.0 - smoothstep(14.0, 44.0, distM);
+  let oct1Fade = 1.0 - smoothstep(24.0, 68.0, distM);
+  let reliefFade = 1.0 - smoothstep(28.0, 110.0, distM);
   let foundationMask = smoothstep(0.35, 0.65, in.foundationWeight);
+
   var albedo: vec3<f32>;
   var roughness: f32;
   var f0: f32;
+  var cavityAo: f32 = 1.0;
+  var localGrad = vec3<f32>(0.0);
+
   if (foundationMask >= 0.999) {
-    let seamCell = abs(fract(in.triCoord.xy * 0.25) - 0.5);
-    let panelEdge = smoothstep(0.455, 0.495, max(seamCell.x, seamCell.y));
-    albedo = mix(vec3<f32>(0.042, 0.050, 0.064), vec3<f32>(0.088, 0.104, 0.128), panelEdge);
-    roughness = 0.30;
-    f0 = 0.065;
+    let fnd = digFoundationDetail(in.triCoord, fwXY, microFade);
+    albedo = fnd.albedo;
+    roughness = fnd.roughness;
+    f0 = fnd.f0;
+    localGrad = fnd.localGrad;
   } else {
-    let grain = digTriplanarGrain(in.triCoord, in.localNormal);
-    let terrainAlbedo = in.albedoRough.rgb * (0.82 + grain * 0.30);
-    let terrainRough = clamp(in.albedoRough.a + (grain - 0.5) * 0.12, 0.32, 0.98);
+    let det = digTriplanarDetail(in.triCoord, baseLocalN, oct1Fade, microFade);
+    let wallFactor = clamp(1.0 - baseLocalN.z * baseLocalN.z, 0.0, 1.0);
+    // Warm-cool sedimentary mineral shift on sculpted rock walls; organic mottling on top turf.
+    let mineralShift = vec3<f32>(
+      1.0 + det.strataWarmth * 0.14,
+      1.0 + det.strataWarmth * 0.04,
+      1.0 - det.strataWarmth * 0.12,
+    );
+    let contrast = mix(0.24, 0.42, wallFactor);
+    let terrainAlbedo = in.albedoRough.rgb * (1.0 - contrast * 0.5 + det.grain * contrast) * mineralShift;
+    let terrainRough = clamp(in.albedoRough.a + (0.5 - det.grain) * 0.18, 0.34, 0.98);
+    let bumpScale = mix(0.26, 0.62, wallFactor) * reliefFade;
+
     if (foundationMask > 0.001) {
-      let seamCell = abs(fract(in.triCoord.xy * 0.25) - 0.5);
-      let panelEdge = smoothstep(0.455, 0.495, max(seamCell.x, seamCell.y));
-      let foundationAlbedo = mix(vec3<f32>(0.042, 0.050, 0.064), vec3<f32>(0.088, 0.104, 0.128), panelEdge);
-      albedo = mix(terrainAlbedo, foundationAlbedo, foundationMask);
-      roughness = mix(terrainRough, 0.30, foundationMask);
-      f0 = mix(0.025, 0.065, foundationMask);
+      let fnd = digFoundationDetail(in.triCoord, fwXY, microFade);
+      albedo = mix(terrainAlbedo, fnd.albedo, foundationMask);
+      roughness = mix(terrainRough, fnd.roughness, foundationMask);
+      f0 = mix(0.028, fnd.f0, foundationMask);
+      cavityAo = mix(det.cavityAo, 1.0, foundationMask);
+      localGrad = mix(det.localGrad * bumpScale, fnd.localGrad, foundationMask);
     } else {
       albedo = terrainAlbedo;
       roughness = terrainRough;
-      f0 = 0.025;
+      f0 = 0.028;
+      cavityAo = det.cavityAo;
+      localGrad = det.localGrad * bumpScale;
     }
   }
+
+  // Project procedural gradient onto tangent plane and rotate into world frame.
+  let tangGrad = localGrad - baseLocalN * dot(localGrad, baseLocalN);
+  let pertLocalN = normalize(baseLocalN - tangGrad);
+  let N = select(
+    baseWorldN,
+    normalize(cylinderRotateNormal(pertLocalN, in.relS, frame.ring.x)),
+    dot(tangGrad, tangGrad) > 1e-8,
+  );
 
   let ndl = max(dot(N, L), 0.0);
   let sunRad = frame.sunColor.rgb * frame.sunDir.w;
@@ -151,21 +425,24 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
     let Hlen2 = dot(Hsum, Hsum);
     let H = select(N, Hsum * inverseSqrt(max(Hlen2, 1e-12)), Hlen2 > 1e-10);
     let ndh = max(dot(N, H), 0.0);
-    let shininess = mix(48.0, 4.0, roughness * roughness);
+    let shininess = mix(64.0, 4.0, roughness * roughness);
     let specDenom = shininess - shininess * ndh + 1.0;
     let specLobe = ndh / (specDenom * specDenom);
     let specNorm = (shininess + 2.0) * (1.0 / 25.132741);
-    let shadow = shadowAt(in.camRelPos, N);
+    let shadow = shadowAt(in.camRelPos, baseWorldN);
     direct = (albedo * ndl + vec3<f32>(f0 * specLobe * specNorm)) * sunRad * shadow;
   }
 
   let upFactor = N.z * 0.5 + 0.5;
   let skyFill = vec3<f32>(0.16, 0.22, 0.32);
-  let groundBounce = vec3<f32>(0.055, 0.052, 0.048);
+  let groundBounce = vec3<f32>(0.052, 0.049, 0.045);
   let hemi = mix(groundBounce, skyFill, upFactor) * (0.35 + 0.65 * frame.sunDir.w);
 
-  let screenUv = in.pos.xy * frame.internalSize.zw;
-  let ao = ambientAt(screenUv, 1.0, distM);
+  var ao = cavityAo;
+  if (distM < 240.0) {
+    let screenUv = in.pos.xy * frame.internalSize.zw;
+    ao *= ambientAt(screenUv, 1.0, distM);
+  }
 
   return albedo * hemi * ao + direct;
 }
@@ -195,17 +472,16 @@ struct PrepassOut {
 };
 
 @fragment
-fn fsPrepass(in: VOut) -> PrepassOut {
+fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   let N = normalize(in.worldNormal);
-  let roughness = digSurfaceRoughness(in);
+  let roughness = digSurfaceRoughness(in.baseRough, in.foundationWeight, in.triCoord, in.localNormal);
 
-  // Unjittered static motion vector matching `packages/render/src/terrain/pass.ts`.
+  // Unjittered static motion vector using vertex-hoisted `prevClip` (matches `terrain.wgsl`).
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (prevClip.w > 1e-6) {
-    let prevNdc = prevClip.xy / prevClip.w;
+  if (in.prevClip.w > 1e-6) {
+    let prevNdc = in.prevClip.xy / in.prevClip.w;
     let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
     motionUv = curUv - prevUv;
   }
