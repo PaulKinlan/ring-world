@@ -16,8 +16,18 @@ fn windWrapPeriod(v: f32, period: f32, invPeriod: f32) -> f32 {
   return select(0.0, w, w >= 0.0 && w < period);
 }
 
-fn windHash2(ix: u32, iy: u32, salt: u32) -> f32 {
-  var h = (ix * 0x27d4eb2du) ^ (iy * 0x165667b1u) ^ salt;
+fn windWrapPeriod2(v: vec2<f32>, period: f32, invPeriod: f32) -> vec2<f32> {
+  let w = v - floor(v * invPeriod) * period;
+  return select(vec2<f32>(0.0), w, (w >= vec2<f32>(0.0)) & (w < vec2<f32>(period)));
+}
+
+fn windWrapPeriod4(v: vec4<f32>, period: f32, invPeriod: f32) -> vec4<f32> {
+  let w = v - floor(v * invPeriod) * period;
+  return select(vec4<f32>(0.0), w, (w >= vec4<f32>(0.0)) & (w < vec4<f32>(period)));
+}
+
+fn windHash2Mixed(mixed: u32) -> f32 {
+  var h = mixed;
   h ^= h >> 15u;
   h *= 0x85ebca6bu;
   h ^= h >> 13u;
@@ -26,27 +36,29 @@ fn windHash2(ix: u32, iy: u32, salt: u32) -> f32 {
   return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
+fn windHash2(ix: u32, iy: u32, salt: u32) -> f32 {
+  return windHash2Mixed((ix * 0x27d4eb2du) ^ (iy * 0x165667b1u) ^ salt);
+}
+
 // C2-continuous periodic 2D value noise on a power-of-two lattice cell grid, output in [0, 1].
 fn windNoisePeriodic(coord: vec2<f32>, cellPeriod: f32, invPeriod: f32, mask: u32, salt: u32) -> f32 {
-  let wx = windWrapPeriod(coord.x, cellPeriod, invPeriod);
-  let wy = windWrapPeriod(coord.y, cellPeriod, invPeriod);
-  let fx = floor(wx);
-  let fy = floor(wy);
-  let tx = wx - fx;
-  let ty = wy - fy;
-  let ux = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0);
-  let uy = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0);
-  let x0 = u32(fx) & mask;
-  let y0 = u32(fy) & mask;
-  let x1 = (x0 + 1u) & mask;
-  let y1 = (y0 + 1u) & mask;
-  let n00 = windHash2(x0, y0, salt);
-  let n10 = windHash2(x1, y0, salt);
-  let n01 = windHash2(x0, y1, salt);
-  let n11 = windHash2(x1, y1, salt);
-  let a = n00 + ux * (n10 - n00);
-  let b = n01 + ux * (n11 - n01);
-  return a + uy * (b - a);
+  let w = windWrapPeriod2(coord, cellPeriod, invPeriod);
+  let f = floor(w);
+  let t = w - f;
+  let u = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+  let i0 = vec2<u32>(f) & vec2<u32>(mask);
+  let i1 = (i0 + vec2<u32>(1u)) & vec2<u32>(mask);
+  let xm0 = i0.x * 0x27d4eb2du;
+  let xm1 = i1.x * 0x27d4eb2du;
+  let ym0 = (i0.y * 0x165667b1u) ^ salt;
+  let ym1 = (i1.y * 0x165667b1u) ^ salt;
+  let n00 = windHash2Mixed(xm0 ^ ym0);
+  let n10 = windHash2Mixed(xm1 ^ ym0);
+  let n01 = windHash2Mixed(xm0 ^ ym1);
+  let n11 = windHash2Mixed(xm1 ^ ym1);
+  let a = n00 + u.x * (n10 - n00);
+  let b = n01 + u.x * (n11 - n01);
+  return a + u.y * (b - a);
 }
 
 // Evaluates the shared travelling wind field at world tangent coordinates `worldSU` (m).
@@ -59,25 +71,24 @@ fn windAt(worldSU: vec2<f32>, wind: vec4<f32>) -> vec3<f32> {
   if (speed2 < 1e-8 && gustStrength <= 0.0) {
     return vec3<f32>(0.0);
   }
-  let speed = sqrt(speed2);
+  let invSpeed = inverseSqrt(max(speed2, 1e-8));
+  let speed = speed2 * invSpeed;
   // Keep a deterministic drift axis when only ambient gust turbulence is active.
-  let dir = select(vec2<f32>(0.8574929, 0.51449576), baseVel / max(speed, 1e-4), speed >= 1e-4);
+  let dir = select(vec2<f32>(0.8574929, 0.51449576), baseVel * invSpeed, speed >= 1e-4);
   let perp = vec2<f32>(-dir.y, dir.x);
   let t = wind.w;
 
   // Advect two coherent gust octaves downwind (64 m macro fronts + 32 m rolling streaks).
-  let advSpeed = max(speed * 1.25, 1.5 * gustStrength);
-  let shiftMacro = vec2<f32>(
-    windWrapPeriod(dir.x * advSpeed * t, WIND_PERIOD_M, INV_WIND_PERIOD_M),
-    windWrapPeriod(dir.y * advSpeed * t, WIND_PERIOD_M, INV_WIND_PERIOD_M),
-  );
-  let shiftDetail = vec2<f32>(
-    windWrapPeriod((dir.x * 1.65 - perp.x * 0.25) * advSpeed * t, WIND_PERIOD_M, INV_WIND_PERIOD_M),
-    windWrapPeriod((dir.y * 1.65 - perp.y * 0.25) * advSpeed * t, WIND_PERIOD_M, INV_WIND_PERIOD_M),
+  let advDist = max(speed * 1.25, 1.5 * gustStrength) * t;
+  let detailDir = dir * 1.65 - perp * 0.25;
+  let shifts = windWrapPeriod4(
+    vec4<f32>(dir, detailDir) * advDist,
+    WIND_PERIOD_M,
+    INV_WIND_PERIOD_M,
   );
 
-  let pMacro = (worldSU - shiftMacro) * (1.0 / 64.0);
-  let pDetail = (worldSU - shiftDetail) * (1.0 / 32.0);
+  let pMacro = (worldSU - shifts.xy) * (1.0 / 64.0);
+  let pDetail = (worldSU - shifts.zw) * (1.0 / 32.0);
   let nMacro = windNoisePeriodic(pMacro, 16.0, 1.0 / 16.0, 15u, 0x574e4431u);
   let nDetail = windNoisePeriodic(pDetail, 32.0, 1.0 / 32.0, 31u, 0x574e4432u);
   let nCross = windNoisePeriodic(pDetail + vec2<f32>(5.3, 11.7), 32.0, 1.0 / 32.0, 31u, 0x574e4433u);
@@ -110,21 +121,21 @@ fn windOffsetFromSample(
     return vec3<f32>(0.0);
   }
 
-  let speed = sqrt(velMag2);
-  let dir = select(vec2<f32>(0.8574929, 0.51449576), vel / max(speed, 1e-4), speed >= 1e-4);
+  let invSpeed = inverseSqrt(max(velMag2, 1e-8));
+  let speed = velMag2 * invSpeed;
+  let dir = select(vec2<f32>(0.8574929, 0.51449576), vel * invSpeed, speed >= 1e-4);
   let perp = vec2<f32>(-dir.y, dir.x);
   let t = wind.w;
 
   // Use the spatially uniform base wind speed for frequency terms so phase gradients stay bounded
   // even at large `windTime`; local gust variations enter via bounded phase offset and amplitude.
   let meanSpeed = min(length(wind.xy), 18.0);
-  let ws = windWrapPeriod(worldPos.x, WIND_PERIOD_M, INV_WIND_PERIOD_M);
-  let wu = windWrapPeriod(worldPos.y, WIND_PERIOD_M, INV_WIND_PERIOD_M);
-  let spatialWave = ws * 0.24543693 + wu * 0.14726216; // exact integer cycles over 1024 m (40, 24)
-  let baseFreq = 1.35 + 0.14 * meanSpeed;
-  let crossFreq = 2.15 + 0.11 * meanSpeed;
-  let swayPhase = windWrapPeriod(t * baseFreq, WIND_TAU, 1.0 / WIND_TAU) + spatialWave + phase + gust * 1.6 + worldPos.z * 0.18;
-  let crossPhase = windWrapPeriod(t * crossFreq, WIND_TAU, 1.0 / WIND_TAU) - spatialWave * 0.75 + phase * 1.37 + gust * 2.2;
+  let wsu = windWrapPeriod2(worldPos.xy, WIND_PERIOD_M, INV_WIND_PERIOD_M);
+  let spatialWave = wsu.x * 0.24543693 + wsu.y * 0.14726216; // exact integer cycles over 1024 m (40, 24)
+  let freqs = vec2<f32>(1.35 + 0.14 * meanSpeed, 2.15 + 0.11 * meanSpeed);
+  let wrappedT = windWrapPeriod2(t * freqs, WIND_TAU, 1.0 / WIND_TAU);
+  let swayPhase = wrappedT.x + spatialWave + phase + gust * 1.6 + worldPos.z * 0.18;
+  let crossPhase = wrappedT.y - spatialWave * 0.75 + phase * 1.37 + gust * 2.2;
 
   let leanAmp = min(speed * 0.055, 1.15);
   let oscAmp = (0.045 + 0.028 * min(speed, 14.0)) * (0.35 + 0.65 * gust);
@@ -132,7 +143,7 @@ fn windOffsetFromSample(
   let lateral = cos(crossPhase) * (oscAmp * 0.45) * flex;
   let horiz = dir * along + perp * lateral;
   // Gentle arc-length vertical dip prevents obvious stretching on strong gusts.
-  let hDrop = -min(dot(horiz, horiz) * 0.28, 0.35 * flex);
+  let hDrop = -min((along * along + lateral * lateral) * 0.28, 0.35 * flex);
   return vec3<f32>(horiz.x, horiz.y, hDrop);
 }
 
@@ -174,9 +185,14 @@ fn windTreeDisplacement(
   let fFreq = 4.1 + 0.35 * meanSpeed;
   let localArg = phase * 2.7 + localPos.x * 1.9 + localPos.y * 2.3 + localPos.z * 1.3;
   // Wrap each channel independently modulo TAU so non-integer frequency ratios never jump at 2pi.
-  let fAngleX = windWrapPeriod(t * fFreq, WIND_TAU, 1.0 / WIND_TAU) + localArg;
-  let fAngleY = windWrapPeriod(t * (fFreq * 1.13), WIND_TAU, 1.0 / WIND_TAU) + localArg * 1.13 + 0.7;
-  let fAngleZ = windWrapPeriod(t * (fFreq * 0.79), WIND_TAU, 1.0 / WIND_TAU) + localArg * 0.79;
+  let fAngleBase = windWrapPeriod4(
+    vec4<f32>(t * fFreq, t * (fFreq * 1.13), t * (fFreq * 0.79), 0.0),
+    WIND_TAU,
+    1.0 / WIND_TAU,
+  );
+  let fAngleX = fAngleBase.x + localArg;
+  let fAngleY = fAngleBase.y + localArg * 1.13 + 0.7;
+  let fAngleZ = fAngleBase.z + localArg * 0.79;
   let fAmp = (0.018 + 0.052 * wSample.z + 0.004 * min(speed, 16.0)) * sway * leafMask;
   let flutter = vec3<f32>(sin(fAngleX) * fAmp, cos(fAngleY) * fAmp * 0.8, sin(fAngleZ) * fAmp * 0.35);
   return baseDisp + flutter;
