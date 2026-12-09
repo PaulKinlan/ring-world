@@ -190,9 +190,6 @@ body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap
 body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show) .aw-sh-root {
   bottom: 198px;
 }
-.aw-sh-root {
-  transition: bottom 140ms ease;
-}
 
 /* Compact left-rail Flight Tools pill: sits 10 px below flight-autopilot (top: 374px; ~38px tall). */
 .aw-rf-dock {
@@ -397,7 +394,6 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .aw-sh-root,
   .aw-rf-pill,
   .aw-rf-btn,
   .aw-rf-tool-toggle {
