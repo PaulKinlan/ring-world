@@ -389,7 +389,10 @@ export class OceanSpoutsPass implements RenderPass {
     const sunB = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
 
     const sunLen = Math.hypot(sunX, sunY, sunZ) || 1;
-    const p0 = Math.fround(this.#reducedMotion ? OCEAN_SPOUTS_FROZEN_TIME_S : safeTimeS % 4096);
+    // Exact 200 * (10*PI / 2.1) s period preserves f32 phase precision with zero trig seam at wrap.
+    const trigPeriodS = (200 * 10 * Math.PI) / 2.1;
+    const wrappedTimeS = ((safeTimeS % trigPeriodS) + trigPeriodS) % trigPeriodS;
+    const p0 = Math.fround(this.#reducedMotion ? OCEAN_SPOUTS_FROZEN_TIME_S : wrappedTimeS);
     const p1 = this.#reducedMotion ? 0 : 1;
     const p2 = Math.fround(daylight);
     const p3 = 0;

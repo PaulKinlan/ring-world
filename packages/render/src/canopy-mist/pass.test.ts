@@ -84,22 +84,62 @@ describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
     expect(res.cacheHit).toBe(true);
     expect(res.probes).toBe(0);
 
+    let minJitterUFrac = 1;
+    let maxJitterUFrac = 0;
+    let minRiseH = 1e9;
+    let maxRiseH = -1e9;
+    let minBaseAlt = 1e9;
+    let maxBaseAlt = -1e9;
+    let minDensity = 1e9;
+    let maxDensity = -1e9;
+    let minPhase01 = 1;
+    let maxPhase01 = 0;
+    let minCurlFreq = 1e9;
+    let maxCurlFreq = -1e9;
+
     for (let i = 0; i < nCold; i++) {
       const o = i * CANOPY_MIST_INSTANCE_FLOATS;
+      const relU = outA[o + 1] ?? 0;
+      const jUFrac = (((relU % 144) + 144) % 144) / 144;
+      minJitterUFrac = Math.min(minJitterUFrac, jUFrac);
+      maxJitterUFrac = Math.max(maxJitterUFrac, jUFrac);
       const baseAltM = outA[o + 2] ?? 0;
       const riseHeightM = outA[o + 3] ?? 0;
+      const density = outA[o + 7] ?? 0;
+      const phase01 = outA[o + 8] ?? 0;
+      const curlFreq = outA[o + 9] ?? 0;
+      minBaseAlt = Math.min(minBaseAlt, baseAltM);
+      maxBaseAlt = Math.max(maxBaseAlt, baseAltM);
+      minRiseH = Math.min(minRiseH, riseHeightM);
+      maxRiseH = Math.max(maxRiseH, riseHeightM);
+      minDensity = Math.min(minDensity, density);
+      maxDensity = Math.max(maxDensity, density);
+      minPhase01 = Math.min(minPhase01, phase01);
+      maxPhase01 = Math.max(maxPhase01, phase01);
+      minCurlFreq = Math.min(minCurlFreq, curlFreq);
+      maxCurlFreq = Math.max(maxCurlFreq, curlFreq);
       expect(baseAltM).toBeGreaterThanOrEqual(85 + 6);
       expect(baseAltM).toBeLessThanOrEqual(85 + 20);
       expect(riseHeightM).toBeGreaterThanOrEqual(16);
       expect(riseHeightM).toBeLessThanOrEqual(38);
     }
+    // Verify full 24-bit PRNG spread (prevents 256x >>> 16 collapse to 1/256th range).
+    expect(maxJitterUFrac - minJitterUFrac).toBeGreaterThan(0.4);
+    expect(maxBaseAlt - minBaseAlt).toBeGreaterThan(8.0);
+    expect(maxRiseH - minRiseH).toBeGreaterThan(14.0);
+    expect(maxDensity - minDensity).toBeGreaterThan(0.25);
+    expect(maxPhase01 - minPhase01).toBeGreaterThan(0.6);
+    expect(maxCurlFreq - minCurlFreq).toBeGreaterThan(1.3);
 
-    // Warm-frame pack CPU budget < 0.05 ms real (10 ms generous shared-CI cap).
+    // Warm-frame pack CPU budget < 0.05 ms real (Rule-9 10x shared-CI cap = 0.5 ms).
     const m = await measureBudget(
       () => packCanopyMistInto(ring, viewWarm, forestValley, cache, outB, res),
       { rounds: 20, warmups: 5, pauseMs: 2 },
     );
-    expect(m.normalisedMs).toBeLessThan(10);
+    console.log(
+      `[canopy-mist] CPU warm pack: ms=${m.ms.toFixed(4)} normalised=${m.normalisedMs.toFixed(4)} (factor=${m.runnerFactor.toFixed(2)})`,
+    );
+    expect(m.normalisedMs).toBeLessThan(0.5);
   });
 
   it('strictly excludes O’Neill Option B glass window strips across all 12 circumference sectors', () => {
