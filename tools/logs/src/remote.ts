@@ -1,6 +1,7 @@
 // `pnpm logs --remote`: the same commands, read from the admin API of the deployed
 // Worker (apps/collector/src/routes/admin-api.ts) instead of a local database. The API
 // returns rows in the shapes of queries.ts, so the same formatters print them.
+import { formatActivityReport, parseActivityReport } from './activity.ts';
 import { ArgError, type LogsArgs } from './args.ts';
 import { formatErrors, formatEvents, formatFrames, formatReports, formatSlow } from './format.ts';
 import {
@@ -92,6 +93,13 @@ export function remoteUrl(a: LogsArgs): string {
     if (a.preview) p.set('db', 'preview');
     const qs = p.toString();
     return `${base}/admin/api/world/summary${qs ? `?${qs}` : ''}`;
+  }
+  if (a.command === 'activity') {
+    const p = new URLSearchParams({ limit: String(a.limit) });
+    if (a.preview) p.set('db', 'preview');
+    if (a.ring) p.set('ring', a.ring);
+    if (a.author) p.set('author', a.author);
+    return `${base}/admin/api/activity?${p}`;
   }
   const p = new URLSearchParams({ limit: String(a.limit) });
   if (a.preview) p.set('db', 'preview');
@@ -238,6 +246,13 @@ export async function runRemote(
         throw new RemoteError(`${safeUrl}: unexpected world summary payload`);
       }
       return a.json ? JSON.stringify(summary) : formatWorldSummary(summary);
+    }
+    case 'activity': {
+      const report = parseActivityReport(body);
+      if (!report) {
+        throw new RemoteError(`${safeUrl}: unexpected activity payload`);
+      }
+      return a.json ? JSON.stringify(report) : formatActivityReport(report);
     }
     default:
       throw new ArgError('--remote needs a command');
