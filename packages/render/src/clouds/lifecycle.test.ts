@@ -4,7 +4,13 @@ import { emptyViewState, type FrameContext } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext, HifiFrameTargets } from '../frame/hifi-hooks.ts';
 import { skyPresetById } from '../sky/presets.ts';
-import { CLOUD_COMPOSITE_WGSL, CLOUD_MARCH_WGSL, CloudsPass } from './pass.ts';
+import { CloudNoise } from './noise.ts';
+import {
+  CLOUD_COMPOSITE_WGSL,
+  CLOUD_MARCH_WGSL,
+  CLOUD_REPROJECT_WGSL,
+  CloudsPass,
+} from './pass.ts';
 
 const RING = skyPresetById('tuned').spec;
 
@@ -343,5 +349,64 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     expect(att?.view).toBeUndefined();
 
     pass.destroy();
+  });
+
+  it('guards eager-select divisors, singular clip1.w/normalize, and maxIdx in cloud WGSL and closes noise bake passes via try/finally (#1542)', async () => {
+    expect(CLOUD_MARCH_WGSL).toContain('dAcc / max(wAcc, 1e-4)');
+    expect(CLOUD_MARCH_WGSL).toContain('if (abs(clip1.w) <= 1e-6)');
+    expect(CLOUD_REPROJECT_WGSL).toContain('if (abs(clip1.w) <= 1e-6)');
+    expect(CLOUD_REPROJECT_WGSL).toContain('inverseSqrt(max(dirLen2, 1e-12))');
+    expect(CLOUD_REPROJECT_WGSL).not.toContain('normalize(clip1.xyz / clip1.w)');
+    expect(CLOUD_REPROJECT_WGSL).toContain('max(vec2<i32>(qW - 1, qH - 1), vec2<i32>(0))');
+    expect(CLOUD_COMPOSITE_WGSL).toContain('if (abs(in.clip1.w) <= 1e-6)');
+    expect(CLOUD_COMPOSITE_WGSL).toContain('dz / max(denom, 1e-12)');
+    expect(CLOUD_COMPOSITE_WGSL).toContain(
+      'max(vec2<i32>(i32(cu.sizes.z) - 1, i32(cu.sizes.w) - 1), vec2<i32>(0))',
+    );
+
+    let shapeEnds = 0;
+    let detailEnds = 0;
+    const destroyedTex: string[] = [];
+    const device = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createComputePipeline: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createTexture: (desc: GPUTextureDescriptor) => ({
+        label: desc.label ?? '',
+        createView: () => ({}),
+        destroy() {
+          destroyedTex.push(desc.label ?? '');
+        },
+      }),
+      createCommandEncoder: () => ({
+        beginComputePass: (desc?: GPUComputePassDescriptor) => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {
+            if (desc?.label === 'clouds bake detail pass') {
+              throw new Error('simulated detail bake failure');
+            }
+          },
+          end() {
+            if (desc?.label === 'clouds bake shape pass') shapeEnds++;
+            if (desc?.label === 'clouds bake detail pass') detailEnds++;
+          },
+        }),
+        finish: () => ({}),
+      }),
+      queue: {
+        writeBuffer() {},
+        submit() {},
+      },
+    } as unknown as GPUDevice;
+
+    expect(() => new CloudNoise(device)).toThrow('simulated detail bake failure');
+    expect(shapeEnds).toBe(1);
+    expect(detailEnds).toBe(1);
+    expect(destroyedTex).toEqual(expect.arrayContaining(['clouds shape 3d', 'clouds detail 3d']));
   });
 });

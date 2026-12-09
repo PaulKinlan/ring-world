@@ -175,6 +175,9 @@ fn unjitteredNearRay(uv: vec2<f32>) -> vec3<f32> {
   // at ndc + frame.jitter.xy recovers the exact unjittered camera-relative ray for uv.
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
   let clip1 = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  if (abs(clip1.w) <= 1e-6) {
+    return vec3<f32>(0.0, 0.0, 1.0);
+  }
   return clip1.xyz / clip1.w;
 }
 
@@ -554,7 +557,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  let reprojDistM = select(0.5 * (t0 + t1), dAcc / wAcc, wAcc > 1e-4);
+  let reprojDistM = select(0.5 * (t0 + t1), dAcc / max(wAcc, 1e-4), wAcc > 1e-4);
   var outL = L;
   if (T < 0.9999) {
     // Exact insertion of (L, T) at reprojDistM into an already-hazed background colour buffer:
@@ -618,7 +621,19 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32) -> vec4<f32> {
   let uv = (vec2<f32>(coord) + vec2<f32>(0.5)) * cu.invSizes.zw;
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
   let clip1 = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
-  let dir = normalize(clip1.xyz / clip1.w);
+  if (abs(clip1.w) <= 1e-6) {
+    textureStore(outColor, coord, rawC);
+    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
+    return rawC;
+  }
+  let rawDir = clip1.xyz / clip1.w;
+  let dirLen2 = dot(rawDir, rawDir);
+  if (dirLen2 <= 1e-12) {
+    textureStore(outColor, coord, rawC);
+    textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
+    return rawC;
+  }
+  let dir = rawDir * inverseSqrt(max(dirLen2, 1e-12));
   let reprojM = rawD.y * 1000.0;
   let marchEndNowM = rawD.x * 1000.0;
 
@@ -646,7 +661,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32) -> vec4<f32> {
   let fCoord = prevUv * cu.sizes.zw - vec2<f32>(0.5);
   let base = vec2<i32>(floor(fCoord));
   let frac = fract(fCoord);
-  let maxIdx = vec2<i32>(qW - 1, qH - 1);
+  let maxIdx = max(vec2<i32>(qW - 1, qH - 1), vec2<i32>(0));
 
   let c00 = clamp(base, vec2<i32>(0), maxIdx);
   let c10 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0), maxIdx);
@@ -902,6 +917,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   var tLimit = CLOUD_MAX_DISTANCE_M;
   if (depth > 0.0) {
+    if (abs(in.clip1.w) <= 1e-6) {
+      return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     let ray = in.clip1.xyz / in.clip1.w;
     if (cu.controls.w > 0.0 && ray.z <= 0.0) {
       return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -918,7 +936,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let invTwoR = cu.atmosTint.w;
     if (h0 < cu.layer.x) {
       let denom = 2.0 * dx * dx * invTwoR;
-      let tPeak = select(tLimit, min(tLimit, dz / denom), denom > 1e-12);
+      let tPeak = select(tLimit, min(tLimit, dz / max(denom, 1e-12)), denom > 1e-12);
       let hMax = h0 + dz * tPeak - (dx * tPeak) * (dx * tPeak) * invTwoR;
       if (hMax <= cu.layer.x) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -934,7 +952,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Compact 4-tap depth-aware bilateral upsample for silhouette edges and far terrain behind clouds.
   let qCoord = uv * cu.sizes.zw - vec2<f32>(0.5);
   let qBase = vec2<i32>(floor(qCoord));
-  let maxIdx = vec2<i32>(i32(cu.sizes.z) - 1, i32(cu.sizes.w) - 1);
+  let maxIdx = max(vec2<i32>(i32(cu.sizes.z) - 1, i32(cu.sizes.w) - 1), vec2<i32>(0));
   let frac = fract(qCoord);
   let invTol = 1.0 / max(0.08 * tLimit, 40.0);
   var acc = vec4<f32>(0.0);
