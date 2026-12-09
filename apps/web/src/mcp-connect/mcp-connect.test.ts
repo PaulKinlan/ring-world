@@ -4,6 +4,7 @@ import type { App } from '../app.ts';
 import mcpConnectFlag, { MCP_CONNECT_FLAG } from '../flags/mcp-connect.ts';
 import { attachMcpConnect, MCP_CONNECT_CSS } from './boot.ts';
 import {
+  buildExpeditionBriefUri,
   buildExplorerPrompt,
   buildMcpExplorerCliSnippets,
   buildMcpServerConfigJson,
@@ -82,7 +83,7 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(prompt).toContain('observe_surroundings');
   });
 
-  it('detects navigator.modelContext availability, active webmcp flag, shared /w/ path, and lists all 13 WebMCP v4 + 15 Remote MCP v5 tools + 4 resources + 4 prompts', () => {
+  it('detects navigator.modelContext availability, active webmcp flag, shared /w/ path, and lists all 15 WebMCP v5 + 16 Remote MCP v6 tools + 5 resources + 4 prompts', () => {
     const available = detectWebMcpStatus(
       { modelContext: { registerTool: () => {} } },
       ['webmcp', 'mcp-connect'],
@@ -92,7 +93,7 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(available.flagEnabled).toBe(true);
     expect(available.inSharedWorld).toBe(true);
     expect(available.tools).toEqual(WEBMCP_TOOL_NAMES);
-    expect(WEBMCP_TOOL_NAMES.length).toBe(13);
+    expect(WEBMCP_TOOL_NAMES.length).toBe(15);
     expect(available.tools).toContain('arcward_observe_surroundings');
     expect(available.tools).toContain('arcward_capture_view');
     expect(available.tools).toContain('arcward_list_world_generators');
@@ -101,8 +102,10 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(available.tools).toContain('arcward_preview_world_generator');
     expect(available.tools).toContain('arcward_get_world_catalog');
     expect(available.tools).toContain('arcward_navigate_habitat');
+    expect(available.tools).toContain('arcward_compare_generators');
+    expect(available.tools).toContain('arcward_get_expedition_brief');
 
-    expect(REMOTE_MCP_TOOL_NAMES.length).toBe(15);
+    expect(REMOTE_MCP_TOOL_NAMES.length).toBe(16);
     expect(REMOTE_MCP_TOOL_NAMES).toContain('observe_surroundings');
     expect(REMOTE_MCP_TOOL_NAMES).toContain('plan_route');
     expect(REMOTE_MCP_TOOL_NAMES).toContain('list_world_generators');
@@ -110,13 +113,18 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(REMOTE_MCP_TOOL_NAMES).toContain('preview_world_generator');
     expect(REMOTE_MCP_TOOL_NAMES).toContain('get_habitat_profile');
     expect(REMOTE_MCP_TOOL_NAMES).toContain('list_world_activity');
+    expect(REMOTE_MCP_TOOL_NAMES).toContain('compare_world_generators');
 
     expect(MCP_RESOURCE_DIRECTORY.map((r) => r.uri)).toEqual([
       'arcward://generators',
       'arcward://guide/navigation',
       'arcward://world/{ringKey}/profile',
       'arcward://world/{ringKey}/activity',
+      'arcward://world/{ringKey}/expedition-brief',
     ]);
+    expect(buildExpeditionBriefUri('Island-Three-Banded!')).toBe(
+      'arcward://world/island-three-banded/expedition-brief',
+    );
     expect(MCP_PROMPT_DIRECTORY.map((p) => p.name)).toEqual([
       'explore-ringworld',
       'survey-oneill-cylinder',
@@ -143,6 +151,8 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
       'compare-generators',
       'resources-read',
       'prompts-get',
+      'brief',
+      'compare-live',
     ]);
     expect(openRing[0]?.command).toBe(
       'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring amberreach --agent explorer --steps 6 --leave-beacon',
@@ -162,6 +172,12 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(openRing[4]?.command).toBe(
       'node tools/mcp-explorer/src/cli.ts prompts --url https://arcward.app/mcp --get explore-ringworld --ring amberreach --goal overlook',
     );
+    expect(openRing[5]?.command).toBe(
+      'node tools/mcp-explorer/src/cli.ts brief --url https://arcward.app/mcp --ring amberreach',
+    );
+    expect(openRing[6]?.command).toBe(
+      'node tools/mcp-explorer/src/cli.ts compare-live --url https://arcward.app/mcp --ring amberreach',
+    );
 
     const oneillBanded = buildMcpExplorerCliSnippets({
       origin: 'https://preview.arcward.app',
@@ -180,6 +196,12 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     );
     expect(oneillBanded[4]?.command).toBe(
       'node tools/mcp-explorer/src/cli.ts prompts --url https://preview.arcward.app/mcp --get survey-oneill-cylinder --ring island-three --bands 6',
+    );
+    expect(oneillBanded[5]?.command).toBe(
+      'node tools/mcp-explorer/src/cli.ts brief --url https://preview.arcward.app/mcp --ring island-three',
+    );
+    expect(oneillBanded[6]?.command).toBe(
+      'node tools/mcp-explorer/src/cli.ts compare-live --url https://preview.arcward.app/mcp --ring island-three --ends caps --bands 6',
     );
 
     const oneillSolid = buildMcpExplorerCliSnippets({
@@ -292,9 +314,11 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     expect(handle.getSharedWorldUrl()).toContain('/w/kalo?');
     expect(handle.getExplorerPrompt()).toContain('s = 50 m, u = 10 m');
     const snippets = handle.getCliSnippets();
-    expect(snippets.length).toBe(5);
+    expect(snippets.length).toBe(7);
     expect(snippets[0]?.command).toContain('--ring kalo');
     expect(snippets[1]?.id).toBe('habitat-profile');
+    expect(snippets[5]?.id).toBe('brief');
+    expect(snippets[6]?.id).toBe('compare-live');
     expect(snippets[2]?.id).toBe('compare-generators');
     expect(snippets[3]?.id).toBe('resources-read');
     expect(snippets[4]?.id).toBe('prompts-get');
