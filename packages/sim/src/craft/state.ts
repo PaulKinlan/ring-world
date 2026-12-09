@@ -40,8 +40,22 @@ const runtimes = new WeakMap<World, CraftRuntime>();
 const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
 const FALLBACK_FLAT_GROUND = createFlatGround(64, 0);
 
-function hasValidRingDims(ring: RingSpec): boolean {
+function isWorldObject(world: World | null | undefined): world is World {
+  return world != null && typeof world === 'object';
+}
+
+function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Isolate telemetry errors from deterministic craft state transitions.
+  }
+}
+
+function hasValidRingDims(ring: RingSpec | null | undefined): boolean {
   return (
+    ring != null &&
+    typeof ring === 'object' &&
     Number.isFinite(ring.circumferenceM) &&
     ring.circumferenceM > 0 &&
     Number.isFinite(ring.widthM) &&
@@ -50,6 +64,7 @@ function hasValidRingDims(ring: RingSpec): boolean {
 }
 
 export function peekCraftRuntime(world: World): CraftRuntime | undefined {
+  if (!isWorldObject(world)) return undefined;
   return runtimes.get(world);
 }
 
@@ -57,16 +72,17 @@ export function getOrCreateCraftRuntime(world: World): CraftRuntime {
   let rt = runtimes.get(world);
   if (!rt) {
     const C = world.ring?.circumferenceM ?? 64;
+    const vp = world.view?.pos;
     const footPos: RingPos = {
-      ts0: world.view.pos.ts0,
-      s: world.view.pos.s,
-      u: world.view.pos.u,
-      h: world.view.pos.h - EYE_HEIGHT_M,
+      ts0: vp?.ts0 ?? 0,
+      s: vp?.s ?? 0,
+      u: vp?.u ?? 0,
+      h: (vp?.h ?? EYE_HEIGHT_M) - EYE_HEIGHT_M,
     };
     rt = {
       state: createCraftState(footPos, C, 'none'),
       customGround: null,
-      lastRing: world.ring,
+      lastRing: world.ring ?? null,
       lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
       hasLastEye: false,
       wasAirborne: false,
@@ -92,17 +108,20 @@ export function resolveCraftWater(world: World, ring: RingSpec): Water | null {
 
 /** Returns the live craft state for `world`, or `null` when craft has never been activated. */
 export function getCraftState(world: World): Readonly<CraftState> | null {
+  if (!isWorldObject(world)) return null;
   return runtimes.get(world)?.state ?? null;
 }
 
 /** True when `world` currently has a mounted craft (`'flycycle'` or `'ship'`). */
 export function isCraftMounted(world: World): boolean {
+  if (!isWorldObject(world)) return false;
   return runtimes.get(world)?.state.mounted ?? false;
 }
 
 /** Attaches a test/host `Ground` override for craft queries (`null` falls back to `getPlayerGround`). */
 export function setCraftGround(world: World, ground: Ground | null): void {
-  getOrCreateCraftRuntime(world).customGround = ground;
+  if (!isWorldObject(world)) return;
+  getOrCreateCraftRuntime(world).customGround = ground ?? null;
 }
 
 function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier): void {
@@ -112,7 +131,8 @@ function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier):
   const water = resolveCraftWater(world, ring);
   const sup = sampleCraftSupport(rt.state.pos, ground, water);
   rt.state.overWater = sup.overWater;
-  rt.state.altAglM = Math.max(0, rt.state.pos.h - sup.supportH);
+  const rawAgl = rt.state.pos.h - sup.supportH;
+  rt.state.altAglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
   rt.state.airDensity = airDensityAt(ring, rt.state.pos.h);
   const omega = ringOmegaRadS(ring);
   const rot = rotatingFrameAccel(
@@ -135,7 +155,7 @@ function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier):
 export function mountCraft(world: World, tier: MountedCraftTier): void {
   // Only the two mounted tiers have mount tuning; anything else (a corrupted string, a
   // prototype key) would read undefined parameters and write NaN into the view.
-  if (tier !== 'flycycle' && tier !== 'ship') return;
+  if (!isWorldObject(world) || (tier !== 'flycycle' && tier !== 'ship')) return;
   const rt = getOrCreateCraftRuntime(world);
   const prevTier = rt.state.tier;
   const wasMounted = rt.state.mounted;
@@ -150,10 +170,11 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
     ring && Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
       ? ring.circumferenceM
       : 64;
-  rt.state.pos.ts0 = world.view.pos.ts0;
-  rt.state.pos.s = world.view.pos.s;
-  rt.state.pos.u = world.view.pos.u;
-  rt.state.pos.h = world.view.pos.h - prevEyeOffset;
+  const vp = world.view?.pos;
+  rt.state.pos.ts0 = vp?.ts0 ?? 0;
+  rt.state.pos.s = vp?.s ?? 0;
+  rt.state.pos.u = vp?.u ?? 0;
+  rt.state.pos.h = (vp?.h ?? prevEyeOffset) - prevEyeOffset;
   sanitisePos(rt.state.pos);
   wrapPos(rt.state.pos, C);
   if (ring) {
@@ -199,26 +220,31 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
   setCraftControllingView(world, true);
 
   // Sync camera eye cleanly to the craft eye datum.
-  world.view.pos.ts0 = rt.state.pos.ts0;
-  world.view.pos.s = rt.state.pos.s;
-  world.view.pos.u = rt.state.pos.u;
-  world.view.pos.h = rt.state.pos.h + params.eyeOffsetM;
-  copyPos(world.view.pos, world.view.prev);
-  copyPos(world.view.pos, rt.lastEyePos);
-  rt.hasLastEye = true;
+  if (world.view?.pos) {
+    world.view.pos.ts0 = rt.state.pos.ts0;
+    world.view.pos.s = rt.state.pos.s;
+    world.view.pos.u = rt.state.pos.u;
+    world.view.pos.h = rt.state.pos.h + params.eyeOffsetM;
+    if (world.view.prev) copyPos(world.view.pos, world.view.prev);
+    copyPos(world.view.pos, rt.lastEyePos);
+    rt.hasLastEye = true;
+  } else {
+    rt.hasLastEye = false;
+  }
 
   refreshMountTelemetry(rt, world, tier);
 
   if (prevTier !== tier) {
-    obs.event('craft.tier', { from: prevTier, to: tier });
+    safeObsEvent('craft.tier', { from: prevTier, to: tier });
   }
   if (!wasMounted || prevTier !== tier) {
-    obs.event('craft.mount', { tier });
+    safeObsEvent('craft.mount', { tier });
   }
 }
 
 /** Dismounts any mounted craft and restores player eye height cleanly above support. */
 export function dismountCraft(world: World): void {
+  if (!isWorldObject(world)) return;
   const rt = runtimes.get(world);
   if (!rt?.state.mounted) return;
   const prevTier = rt.state.tier;
@@ -253,22 +279,25 @@ export function dismountCraft(world: World): void {
   resetCraftAux(rt.state);
   setCraftControllingView(world, false);
 
-  world.view.pos.ts0 = rt.state.pos.ts0;
-  world.view.pos.s = rt.state.pos.s;
-  world.view.pos.u = rt.state.pos.u;
-  world.view.pos.h = footH + EYE_HEIGHT_M;
-  copyPos(world.view.pos, world.view.prev);
+  if (world.view?.pos) {
+    world.view.pos.ts0 = rt.state.pos.ts0;
+    world.view.pos.s = rt.state.pos.s;
+    world.view.pos.u = rt.state.pos.u;
+    world.view.pos.h = footH + EYE_HEIGHT_M;
+    if (world.view.prev) copyPos(world.view.pos, world.view.prev);
+  }
 
-  obs.event('craft.dismount', { tier: prevTier });
+  safeObsEvent('craft.dismount', { tier: prevTier });
 }
 
 /** Switches the player's craft tier, mounting/dismounting and emitting lifecycle obs events. */
 export function setCraftTier(world: World, tier: CraftTier): void {
-  if (!isCraftTier(tier)) return;
+  if (!isWorldObject(world) || !isCraftTier(tier)) return;
   if (tier === 'flycycle' || tier === 'ship') {
     mountCraft(world, tier);
     return;
   }
+  if (tier !== 'none' && tier !== 'suit') return;
   const rt = getOrCreateCraftRuntime(world);
   const prevTier = rt.state.tier;
   if (rt.state.mounted) {
@@ -285,17 +314,19 @@ export function setCraftTier(world: World, tier: CraftTier): void {
   setCraftControllingView(world, false);
   if (prevTier !== tier) {
     rt.state.discontinuity = true;
-    obs.event('craft.tier', { from: prevTier, to: tier });
+    safeObsEvent('craft.tier', { from: prevTier, to: tier });
   }
 }
 
 /** Updates per-world comfort banking roll attenuation (`reducedMotion`) for personal craft. */
 export function setCraftReducedMotion(world: World, reducedMotion: boolean): void {
+  if (!isWorldObject(world)) return;
   const rt = getOrCreateCraftRuntime(world);
   rt.reducedMotion = Boolean(reducedMotion);
 }
 
 /** Returns whether craft comfort banking roll attenuation (`reducedMotion`) is active for `world`. */
 export function getCraftReducedMotion(world: World): boolean {
+  if (!isWorldObject(world)) return false;
   return runtimes.get(world)?.reducedMotion ?? false;
 }

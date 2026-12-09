@@ -4,7 +4,7 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { createFlatGround, createHeightFieldGround } from '../player/capsule.ts';
 import { craftAirThicknessM, ringOmegaRadS } from './physics.ts';
-import { createCraftState, resetCraftAux, stepCraft } from './step.ts';
+import { createCraftState, resetCraftAux, stepCraft, stepCraftTrajectory } from './step.ts';
 import {
   DEFAULT_CRAFT_TUNING,
   MAX_COMFORT_ROLL_RAD,
@@ -516,5 +516,57 @@ describe('stepCraft — ballistic conservation, seam wrap, hover, ship, and perf
     const r1 = R - pulse.pos.h;
     const L1 = r1 * (omega * r1 + pulse.velS);
     expect(Math.abs(L1 - L0) / Math.max(1, Math.abs(L0))).toBeLessThan(1e-4);
+  });
+
+  it('guards nullish state/pos/controls/tuning and throwing ground/water providers in stepCraft', () => {
+    const spec = ringSpecFromName('craft-null-guards', presets.small).spec;
+    const st = createCraftState(
+      null as unknown as Parameters<typeof createCraftState>[0],
+      spec.circumferenceM,
+      'suit',
+    );
+    const throwingGround = {
+      heightAt: () => {
+        throw new Error('height boom');
+      },
+      sweepCapsule: () => {
+        throw new Error('sweep boom');
+      },
+    };
+    const throwingWater = {
+      waterAt: () => {
+        throw new Error('water boom');
+      },
+    };
+    expect(() =>
+      stepCraft(
+        st,
+        spec,
+        throwingGround,
+        throwingWater,
+        null as unknown as Parameters<typeof stepCraft>[4],
+        DT,
+      ),
+    ).not.toThrow();
+    expect(Number.isFinite(st.pos.h)).toBe(true);
+    expect(() =>
+      stepCraft(
+        null as unknown as Parameters<typeof stepCraft>[0],
+        null as unknown as Parameters<typeof stepCraft>[1],
+        null,
+        null,
+        controls(),
+        DT,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      stepCraftTrajectory(
+        null as unknown as Parameters<typeof stepCraftTrajectory>[0],
+        null as unknown as Parameters<typeof stepCraftTrajectory>[1],
+        controls(),
+        DT,
+        10,
+      ),
+    ).not.toThrow();
   });
 });
