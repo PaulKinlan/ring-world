@@ -17,6 +17,7 @@ import {
   SEA_LEVEL_M,
 } from '../../context/ring-context.ts';
 import { evalRimHeight } from '../../terrain/layers.ts';
+import { nearestCellWasm, neighboursOfWasm, onlyPairNearestWasm } from './wasm/index.ts';
 
 const climateScratch = createClimateSample();
 
@@ -83,12 +84,8 @@ export function siteY(ctx: RingContext, cx: number, cy: number): number {
 /** Result slots of `nearestCell` (module scratch; read straight after the call). */
 export const nearest = { cx: 0, cy: 0, d2: 0 };
 
-/**
- * The grid cell whose site is nearest `(x, y)` in province units (`x` unwrapped), searching
- * the 3x3 cells around it in the same order and with the same strict comparison as
- * `sampleProvinceInto`, which is exact for this grid (see `PROVINCE_BLEND_WIDTH`).
- */
-export function nearestCell(ctx: RingContext, x: number, y: number): void {
+/** Pure-TS reference path for `nearestCell` (parity testing and `workerd` fallback). */
+export function nearestCellTs(ctx: RingContext, x: number, y: number): void {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
   let best = Number.POSITIVE_INFINITY;
@@ -111,6 +108,16 @@ export function nearestCell(ctx: RingContext, x: number, y: number): void {
   nearest.cx = bx;
   nearest.cy = by;
   nearest.d2 = best;
+}
+
+/**
+ * The grid cell whose site is nearest `(x, y)` in province units (`x` unwrapped), searching
+ * the 3x3 cells around it in the same order and with the same strict comparison as
+ * `sampleProvinceInto`, which is exact for this grid (see `PROVINCE_BLEND_WIDTH`).
+ */
+export function nearestCell(ctx: RingContext, x: number, y: number): void {
+  if (nearestCellWasm(ctx.provinceSeed, ctx.provincePeriodS, x, y, nearest)) return;
+  nearestCellTs(ctx, x, y);
 }
 
 /** The province id at a place on the ring (`ts0`, `s` in the tile, `u` across). */
@@ -223,12 +230,8 @@ export function lowerThan(ctx: RingContext, a: number, b: number): boolean {
   return ha < hb || (ha === hb && a < b);
 }
 
-/**
- * True when no site other than those of cells (ax, ay) and (bx, by) is strictly nearer the
- * point (x, y) than site A is. On the bisector of A and B this means the point lies on
- * their shared border.
- */
-export function onlyPairNearest(
+/** Pure-TS reference path for `onlyPairNearest` (parity testing and `workerd` fallback). */
+export function onlyPairNearestTs(
   ctx: RingContext,
   x: number,
   y: number,
@@ -256,6 +259,25 @@ export function onlyPairNearest(
 }
 
 /**
+ * True when no site other than those of cells (ax, ay) and (bx, by) is strictly nearer the
+ * point (x, y) than site A is. On the bisector of A and B this means the point lies on
+ * their shared border.
+ */
+export function onlyPairNearest(
+  ctx: RingContext,
+  x: number,
+  y: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): boolean {
+  const res = onlyPairNearestWasm(ctx.provinceSeed, ctx.provincePeriodS, x, y, ax, ay, bx, by);
+  if (res !== null) return res;
+  return onlyPairNearestTs(ctx, x, y, ax, ay, bx, by);
+}
+
+/**
  * Whether provinces (ax, ay) and (bx, by) share a border, tested at the midpoint of their
  * sites (a Gabriel edge): no third site may be strictly nearer the midpoint. Symmetric when
  * called with the pair in canonical order.
@@ -266,10 +288,13 @@ export function gabrielEdge(
   ay: number,
   bx: number,
   by: number,
+  useWasm = true,
 ): boolean {
   const mx = (siteX(ctx, ax, ay) + siteX(ctx, bx, by)) * 0.5;
   const my = (siteY(ctx, ax, ay) + siteY(ctx, bx, by)) * 0.5;
-  return onlyPairNearest(ctx, mx, my, ax, ay, bx, by);
+  return useWasm
+    ? onlyPairNearest(ctx, mx, my, ax, ay, bx, by)
+    : onlyPairNearestTs(ctx, mx, my, ax, ay, bx, by);
 }
 
 /**
@@ -294,15 +319,15 @@ export function canonicalPair(
 }
 
 /** Whether two provinces share a border (symmetric). */
-export function areNeighbours(ctx: RingContext, idA: number, idB: number): boolean {
+export function areNeighbours(ctx: RingContext, idA: number, idB: number, useWasm = true): boolean {
   if (idA === idB) return false;
   const c = canonicalPair(ctx, idA, idB);
   if (Math.abs(c.bx - c.ax) > 2 || Math.abs(c.by - c.ay) > 2) return false;
-  return gabrielEdge(ctx, c.ax, c.ay, c.bx, c.by);
+  return gabrielEdge(ctx, c.ax, c.ay, c.bx, c.by, useWasm);
 }
 
-/** Neighbouring province ids of `id`, sorted ascending. */
-export function neighboursOf(ctx: RingContext, id: number): number[] {
+/** Pure-TS reference path for `neighboursOf` (parity testing and `workerd` fallback). */
+export function neighboursOfTs(ctx: RingContext, id: number): number[] {
   const { cellS, cellU } = provinceCellOf(ctx, id);
   const out: number[] = [];
   for (let dy = -2; dy <= 2; dy++) {
@@ -312,11 +337,19 @@ export function neighboursOf(ctx: RingContext, id: number): number[] {
       if (dx === 0 && dy === 0) continue;
       const nid = idOfCell(ctx, cellS + dx, cy);
       if (nid === id || out.includes(nid)) continue;
-      if (areNeighbours(ctx, id, nid)) out.push(nid);
+      if (areNeighbours(ctx, id, nid, false)) out.push(nid);
     }
   }
   out.sort((a, b) => a - b);
   return out;
+}
+
+/** Neighbouring province ids of `id`, sorted ascending. */
+export function neighboursOf(ctx: RingContext, id: number): number[] {
+  const { cellS, cellU } = provinceCellOf(ctx, id);
+  const wasmOut = neighboursOfWasm(ctx.provinceSeed, ctx.provincePeriodS, cellS, cellU);
+  if (wasmOut !== null) return wasmOut;
+  return neighboursOfTs(ctx, id);
 }
 
 /**
