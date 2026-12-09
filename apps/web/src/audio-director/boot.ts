@@ -15,9 +15,15 @@ import {
   type MusicBloomKind,
   type MusicCaptionEvent,
   type StartHabitatAcousticsOptions,
+  type StartTraversalAudioOptions,
   startHabitatAcoustics,
+  startTraversalAudio,
+  type TraversalAudioHandle,
+  type TraversalAudioParams,
+  type TraversalMode,
+  type TraversalSurface,
 } from '@arcward/audio';
-import { absS, type LightSample, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, type LightSample, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
@@ -40,13 +46,16 @@ import {
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
   AUDIO_DIRECTOR_POLL_MS,
   AUDIO_DIRECTOR_STATUS_EVENT,
+  AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN,
   type AudioDirectorController,
   type AudioDirectorStatus,
   acousticCueToCaptionDetail,
   clamp01,
+  classifyTraversalMode,
   createEclipseTracker,
   deriveHabitatBiomeMix,
   detectEclipseTransition,
+  resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
   ringSpecToMusicSeed,
   shouldToggleAudioDirectorMute,
@@ -107,6 +116,14 @@ export interface AttachAudioDirectorOptions {
         destination: AudioNode | null,
         options: StartHabitatAcousticsOptions,
       ) => HabitatAcousticsHandle)
+    | null;
+  /** Optional injected `startTraversalAudio` factory (defaults to `@arcward/audio` `startTraversalAudio`). */
+  readonly startTraversal?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartTraversalAudioOptions,
+      ) => TraversalAudioHandle)
     | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
@@ -206,6 +223,17 @@ export function attachAudioDirector(
   let habitatProfile: HabitatAcousticProfile = habitatProfileFromRing(
     ringSpecToHabitatRing(app.spec),
   );
+  let traversalHandle: TraversalAudioHandle | null = null;
+  let traversalActive = false;
+  let traversalMode: TraversalMode = 'walk';
+  let traversalSurface: TraversalSurface = 'grass';
+  let traversalGrounded = true;
+  let traversalSpeedMps = 0;
+  let traversalVerticalMps = 0;
+  let traversalBankRad = 0;
+  let prevViewPos: RingPos | null = null;
+  let prevViewYawRad: number | null = null;
+  let prevViewTimeMs: number | null = null;
 
   let lastTimeS = (() => {
     const cur = app.readCurrentView?.();
@@ -377,6 +405,108 @@ export function attachAudioDirector(
     }
   };
 
+  const syncTraversalParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !traversalHandle) return;
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN * prefs.effectsGain * mix.duckFactors.footsteps;
+    const airDensity =
+      typeof app.spec?.atmosphere?.density === 'number' &&
+      Number.isFinite(app.spec.atmosphere.density)
+        ? app.spec.atmosphere.density
+        : 1;
+    const totalSpeedMps =
+      traversalMode === 'fly' || traversalMode === 'glider' || !traversalGrounded
+        ? Math.hypot(traversalSpeedMps, traversalVerticalMps)
+        : traversalSpeedMps;
+    const patch: Partial<TraversalAudioParams> = {
+      airDensity,
+      mode: traversalMode,
+      surface: traversalSurface,
+      grounded: traversalGrounded,
+      speedMps: totalSpeedMps,
+      verticalSpeedMps: traversalVerticalMps,
+      bankRad: traversalBankRad,
+      gain: effectiveGain,
+      reducedMotion,
+      mono: mix.mono,
+    };
+    try {
+      traversalHandle.setParams(patch);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureTraversalStarted = (): void => {
+    if (disposed || traversalHandle || opts.startTraversal === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startTraversal === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startTraversal ?? startTraversalAudio;
+    const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
+    const prefs = a11ySub.get();
+    const mix = director.getMixState();
+    const airDensity =
+      typeof app.spec?.atmosphere?.density === 'number' &&
+      Number.isFinite(app.spec.atmosphere.density)
+        ? app.spec.atmosphere.density
+        : 1;
+    try {
+      const created = factory(ctx, dest, {
+        initialParams: {
+          airDensity,
+          mode: traversalMode,
+          surface: traversalSurface,
+          grounded: traversalGrounded,
+          speedMps: traversalSpeedMps,
+          verticalSpeedMps: traversalVerticalMps,
+          bankRad: traversalBankRad,
+          gain: mix.muted
+            ? 0
+            : AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN * prefs.effectsGain * mix.duckFactors.footsteps,
+          reducedMotion,
+          mono: mix.mono,
+        },
+      });
+      traversalHandle = created;
+      traversalActive = true;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (traversalHandle === created) {
+            traversalActive = true;
+            syncTraversalParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (traversalHandle === created) {
+            traversalHandle = null;
+            traversalActive = false;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      traversalHandle = null;
+      traversalActive = false;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -393,6 +523,7 @@ export function attachAudioDirector(
       duck: stormDuck,
     });
     syncHabitatParams(prefs);
+    syncTraversalParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -416,6 +547,14 @@ export function attachAudioDirector(
         aglM: lastAglM,
         stormIntensity,
         reducedMotion,
+      },
+      traversal: {
+        active: traversalActive && !disposed,
+        mode: traversalMode,
+        surface: traversalSurface,
+        grounded: traversalGrounded,
+        speedMps: traversalSpeedMps,
+        verticalSpeedMps: traversalVerticalMps,
       },
     };
   };
@@ -453,6 +592,7 @@ export function attachAudioDirector(
     void director.resume();
     music.unlock();
     ensureHabitatStarted();
+    ensureTraversalStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -541,6 +681,7 @@ export function attachAudioDirector(
     if (typeof detail.reducedMotion === 'boolean' && detail.reducedMotion !== reducedMotion) {
       reducedMotion = detail.reducedMotion;
       syncHabitatParams();
+      syncTraversalParams();
       emitStatus();
     }
   };
@@ -558,6 +699,7 @@ export function attachAudioDirector(
     if (next !== reducedMotion) {
       reducedMotion = next;
       syncHabitatParams();
+      syncTraversalParams();
       emitStatus();
     }
   };
@@ -596,10 +738,116 @@ export function attachAudioDirector(
     }
     if (m.pos && Number.isFinite(m.pos.h)) {
       lastHeightM = m.pos.h;
-      const nextAgl = Math.max(0, m.pos.h - lastGroundH);
+      const now = nowMs();
+      const simMode: 'walk' | 'fly' = m.mode === 'fly' ? 'fly' : 'walk';
+
+      const refreshGroundH = (): void => {
+        if (simMode === 'fly' || !worldgenMod || !app.spec) return;
+        if (cachedSpec !== app.spec) {
+          cachedSpec = app.spec;
+          try {
+            cachedWorldCtx = worldgenMod.ringContext(app.spec);
+          } catch {
+            cachedWorldCtx = null;
+          }
+        }
+        if (cachedWorldCtx) {
+          try {
+            const h = worldgenMod.heightAt(cachedWorldCtx, m.pos.ts0, m.pos.s, m.pos.u);
+            if (Number.isFinite(h)) lastGroundH = h;
+          } catch {
+            // Keep previous groundH on height query error.
+          }
+        }
+      };
+
+      const computeAgl = () => Math.max(0, m.pos.h - lastGroundH);
+      let nextAgl = computeAgl();
       if (Math.abs(nextAgl - lastAglM) >= 2) {
         lastAglM = nextAgl;
         syncHabitatParams();
+      }
+
+      // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
+      // EYE_HEIGHT_M is 1.65 m; 2.15 m allows +0.50 m of slope/step jitter while staying below jump apex.
+      if (prevViewPos !== null && prevViewTimeMs !== null) {
+        const dtS = (now - prevViewTimeMs) / 1000;
+        if (dtS >= 0.015 && dtS <= 2.0) {
+          refreshGroundH();
+          nextAgl = computeAgl();
+          const grounded = simMode !== 'fly' && nextAgl <= 2.15;
+          const surface = resolveTraversalSurfaceForPose(app.spec, m.pos, lastGroundH, nextAgl);
+          const circ = app.spec?.circumferenceM ?? 0;
+          const ds =
+            circ > 0
+              ? deltaPosS(prevViewPos, m.pos, circ)
+              : (m.pos.ts0 - prevViewPos.ts0) * 64 + (m.pos.s - prevViewPos.s);
+          const du = m.pos.u - prevViewPos.u;
+          const dh = m.pos.h - prevViewPos.h;
+          const horizDist = Math.hypot(ds, du);
+          // Treat instant jumps > 500 m as teleports (never spike speed or landing thuds).
+          if (horizDist <= 500 && Math.abs(dh) <= 500) {
+            traversalSpeedMps = horizDist / dtS;
+            traversalVerticalMps = dh / dtS;
+            const curYaw =
+              Array.isArray(m.look) && Number.isFinite(m.look[0]) ? m.look[0] : listenerYawRad;
+            if (prevViewYawRad !== null) {
+              const dYaw = Math.atan2(
+                Math.sin(curYaw - prevViewYawRad),
+                Math.cos(curYaw - prevViewYawRad),
+              );
+              traversalBankRad = Math.max(-1.1, Math.min(1.1, (dYaw / dtS) * 0.35));
+            }
+            traversalGrounded = grounded;
+            traversalSurface = surface;
+            traversalMode = classifyTraversalMode(
+              simMode,
+              grounded,
+              traversalSpeedMps,
+              traversalVerticalMps,
+            );
+            syncTraversalParams();
+            if (traversalHandle) {
+              try {
+                traversalHandle.advanceCadence({
+                  dtS,
+                  horizontalSpeedMps: traversalSpeedMps,
+                  verticalSpeedMps: traversalVerticalMps,
+                  grounded,
+                  surface,
+                });
+              } catch {
+                // Isolate cadence/worklet port errors.
+              }
+            }
+          } else {
+            traversalSpeedMps = 0;
+            traversalVerticalMps = 0;
+            traversalBankRad = 0;
+          }
+          prevViewPos = m.pos;
+          prevViewYawRad = listenerYawRad;
+          prevViewTimeMs = now;
+        } else if (dtS > 2.0) {
+          traversalSpeedMps = 0;
+          traversalVerticalMps = 0;
+          traversalBankRad = 0;
+          prevViewPos = m.pos;
+          prevViewYawRad = listenerYawRad;
+          prevViewTimeMs = now;
+        }
+      } else {
+        refreshGroundH();
+        nextAgl = computeAgl();
+        const grounded = simMode !== 'fly' && nextAgl <= 2.15;
+        const surface = resolveTraversalSurfaceForPose(app.spec, m.pos, lastGroundH, nextAgl);
+        traversalGrounded = grounded;
+        traversalSurface = surface;
+        traversalMode = classifyTraversalMode(simMode, grounded, 0, 0);
+        prevViewPos = m.pos;
+        prevViewYawRad = listenerYawRad;
+        prevViewTimeMs = now;
+        syncTraversalParams();
       }
     }
   });
@@ -632,6 +880,20 @@ export function attachAudioDirector(
     repairedMask = 0;
     cachedSpec = undefined;
     cachedWorldCtx = null;
+    prevViewPos = null;
+    prevViewYawRad = null;
+    prevViewTimeMs = null;
+    traversalSpeedMps = 0;
+    traversalVerticalMps = 0;
+    traversalBankRad = 0;
+    if (traversalHandle) {
+      try {
+        traversalHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncTraversalParams();
+    }
     if (next.spec) {
       const nextProfile = music.setRing(ringSpecToMusicSeed(next.spec));
       const habitatRing = ringSpecToHabitatRing(next.spec);
@@ -768,6 +1030,9 @@ export function attachAudioDirector(
     get habitat(): HabitatAcousticsHandle | null {
       return disposed ? null : habitatHandle;
     },
+    get traversal(): TraversalAudioHandle | null {
+      return disposed ? null : traversalHandle;
+    },
     get muted(): boolean {
       return director.getMixState().muted;
     },
@@ -805,6 +1070,12 @@ export function attachAudioDirector(
         const toStop = habitatHandle;
         habitatHandle = null;
         habitatActive = false;
+        safeCall(() => toStop.stop());
+      }
+      if (traversalHandle) {
+        const toStop = traversalHandle;
+        traversalHandle = null;
+        traversalActive = false;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;
