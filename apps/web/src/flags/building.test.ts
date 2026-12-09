@@ -47,4 +47,33 @@ describe('flags/building (#1382)', () => {
     cleanup?.();
     cleanup?.();
   });
+
+  it('transfers dedicated MessagePort to the render worker during configure() and cleans up on dispose', () => {
+    const sent: Array<{ kind: string; msg: unknown; transfer?: Transferable[] }> = [];
+    const boot: { workers?: (kind: 'render' | 'sim', index?: number) => Worker } = {
+      workers: (kind: 'render' | 'sim') =>
+        ({
+          postMessage(msg: unknown, transfer?: Transferable[]) {
+            sent.push({ kind, msg, transfer });
+          },
+        }) as unknown as Worker,
+    };
+
+    const cleanupConfigure = buildingFlag.configure?.(
+      boot as unknown as Parameters<NonNullable<typeof buildingFlag.configure>>[0],
+    );
+    expect(typeof cleanupConfigure).toBe('function');
+
+    boot.workers?.('sim', 0);
+    expect(sent).toHaveLength(0);
+
+    boot.workers?.('render', 0);
+    expect(sent).toHaveLength(1);
+    const msg = sent[0]?.msg as { __arcwardBuildingRenderPort?: boolean; port?: MessagePort };
+    expect(msg.__arcwardBuildingRenderPort).toBe(true);
+    expect(sent[0]?.transfer?.[0] === msg.port).toBe(true);
+
+    cleanupConfigure?.();
+    msg.port?.close?.();
+  });
 });

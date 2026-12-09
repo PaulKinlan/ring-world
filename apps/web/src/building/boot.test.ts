@@ -544,4 +544,55 @@ describe('building/boot (#1382)', () => {
     // Real budget: 0.25 ms/call (Rule 9: CI limit is 10x).
     expect(perCallMs).toBeLessThan(2.5);
   });
+
+  it('streams placed shelter batches from attachBuildingBridge over renderPort into attachBuildingRenderBridge and clears on stop()', async () => {
+    const { app } = makeFakeApp('amber-reach');
+    const env = makeStubEnv();
+    const channel = new MessageChannel();
+    const { attachBuildingRenderBridge } = await import('./render-bridge.ts');
+    const scopeListeners = new Set<(ev: MessageEvent) => void>();
+    const hooks = attachBuildingRenderBridge({
+      addEventListener: ((_t: string, fn: (ev: MessageEvent) => void) => {
+        scopeListeners.add(fn);
+      }) as Parameters<typeof attachBuildingRenderBridge>[0]['addEventListener'],
+    });
+    for (const fn of scopeListeners) {
+      fn({ data: { __arcwardBuildingRenderPort: true, port: channel.port2 } } as MessageEvent);
+    }
+
+    const received: Array<{ count: number } | null> = [];
+    hooks.onPasses?.(
+      [
+        {
+          name: 'building',
+          order: 212,
+          init: async () => {},
+          encode: () => {},
+          destroy: () => {},
+          setBuildingBatch(b: { count: number } | null) {
+            received.push(b ? { count: b.count } : null);
+          },
+        } as unknown as Parameters<NonNullable<typeof hooks.onPasses>>[0][number],
+      ],
+      app.spec as NonNullable<typeof app.spec>,
+    );
+
+    const ctrl = attachBuildingBridge(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      enableAudio: false,
+      storage: null,
+      renderPort: channel.port1,
+    });
+
+    ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0);
+    ctrl.placePartAt('roof-slate', { ts0: 0, s: 12, u: 0, h: 12 }, 90);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received.at(-1)?.count).toBe(2);
+
+    ctrl.stop();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received.at(-1)).toBeNull();
+    channel.port2.close();
+  });
 });
