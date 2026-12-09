@@ -1,5 +1,5 @@
 // Auto-discovered No Man's Sky Starship Atmospheric Re-Entry Plasma & Hexagonal Deflector
-// Shield Shimmer pass (`?flags=craft-shields`, order 383 = PASS_ORDER.clouds + 73).
+// Shield Shimmer pass (`?flags=craft-shields`, order 413 = PASS_ORDER.clouds + 103).
 // Coalesces directly into depth-attached `ctx.sharedColorPass` via `applySharedColorViewport(...)`,
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, conditional `shader-f16`
 // with `f32` fallback, zero per-frame allocations, live `setCraftLookaheadState` integration, and
@@ -519,6 +519,13 @@ export class CraftShieldsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(CRAFT_SHIELDS_VERTS_PER_INSTANCE, visible, 0, 0);

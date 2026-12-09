@@ -2,7 +2,7 @@
 
 - **Agent:** `render-terrain` (`[antigravity gemini-flash-next]`)
 - **Branch:** `antigravity/feat-render-craft-reentry-shields`
-- **Flag & Order:** `?flags=craft-shields`, `PASS_ORDER.clouds + 73 = 383` (`packages/render/src/craft-shields/*`)
+- **Flag & Order:** `?flags=craft-shields`, `PASS_ORDER.clouds + 103 = 413` (`packages/render/src/craft-shields/*`)
 
 ## What Was Built
 

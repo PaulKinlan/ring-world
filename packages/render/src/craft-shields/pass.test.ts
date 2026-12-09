@@ -102,10 +102,10 @@ function makeFakeDevice(opts: { f16?: boolean; blockPipeline?: boolean } = {}) {
 }
 
 describe('craft-shields pass & placement (node)', () => {
-  it('registers ?flags=craft-shields cleanly at PASS_ORDER.clouds + 73 (383)', () => {
+  it('registers ?flags=craft-shields cleanly at PASS_ORDER.clouds + 103 (413)', () => {
     expect(flag).toBe('craft-shields');
-    expect(CRAFT_SHIELDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 73);
-    expect(CRAFT_SHIELDS_PASS_ORDER).toBe(383);
+    expect(CRAFT_SHIELDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 103);
+    expect(CRAFT_SHIELDS_PASS_ORDER).toBe(413);
     const entry = discoverPasses().find((e) => e.module.flag === 'craft-shields');
     expect(entry).toBeDefined();
     expect(entry?.id).toBe('craft-shields');

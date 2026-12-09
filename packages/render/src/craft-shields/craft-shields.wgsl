@@ -1,5 +1,5 @@
 // No Man's Sky Starship Atmospheric Re-Entry Plasma & Hexagonal Deflector Shield Shimmer
-// (`?flags=craft-shields`, order 383).
+// (`?flags=craft-shields`, order 413).
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw call (`draw(576, visible)`: 12 axial stations x 8 azimuth facets x 6 verts),
 // premultiplied alpha blending, depthWriteEnabled: false, reversed-Z depthCompare: 'greater-equal',

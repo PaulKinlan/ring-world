@@ -1,5 +1,5 @@
 // Deterministic wrap-safe placement for No Man's Sky Starship Atmospheric Re-Entry Plasma
-// & Hexagonal Deflector Shield Shimmer (`?flags=craft-shields`, order 383 = PASS_ORDER.clouds + 73).
+// & Hexagonal Deflector Shield Shimmer (`?flags=craft-shields`, order 413 = PASS_ORDER.clouds + 103).
 // Populates atmospheric boost-dive patrol starship & flycycle re-entry shells plus reactive
 // mounted player craft bow-shock canopy dome, with Option B glass window exclusion via
 // `windowBandPairCount`, full 32-bit salted `mixHashU32` PRNG, and zero per-frame allocations.
@@ -17,10 +17,10 @@ import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../s
 export const CRAFT_SHIELDS_FLAG = 'craft-shields';
 
 /**
- * Pass order: unused slot `PASS_ORDER.clouds + 73 = 383` (cleanly disjoint from `380..382`
+ * Pass order: unused slot `PASS_ORDER.clouds + 103 = 413` (cleanly disjoint from `411..412`
  * and strictly before `PASS_ORDER.resolve` 800).
  */
-export const CRAFT_SHIELDS_PASS_ORDER = PASS_ORDER.clouds + 73; // 383
+export const CRAFT_SHIELDS_PASS_ORDER = PASS_ORDER.clouds + 103; // 413
 
 /** Nominal aerial patrol corridor grid spacing (metres) on open rings. */
 export const CRAFT_SHIELDS_CELL_M = 1664;
