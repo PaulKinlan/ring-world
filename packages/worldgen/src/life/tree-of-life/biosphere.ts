@@ -71,37 +71,57 @@ export function gravityHeightScale(gravityG: number): number {
 
 /** Rotates a linear RGB triple deterministically around the neutral grey axis `(1, 1, 1)`. */
 export function rotateLinearHue(rgb: Rgb, angleRad: number, minV = 0.02, maxV = 0.96): Rgb {
-  const c = dcos(angleRad);
-  const s = dsin(angleRad);
+  const lo = finiteOr(minV, 0.02);
+  const hi = Math.max(lo, finiteOr(maxV, 0.96));
+  const safeAngle = finiteOr(angleRad, 0);
+  const c = dcos(safeAngle);
+  const s = dsin(safeAngle);
   const k = INV_SQRT3;
-  const [r, g, b] = rgb;
+  const r = finiteOr(rgb?.[0] ?? 0, 0);
+  const g = finiteOr(rgb?.[1] ?? 0, 0);
+  const b = finiteOr(rgb?.[2] ?? 0, 0);
   const dot = (r + g + b) * k;
   const oneMinusC = 1 - c;
   const cx = k * (b - g);
   const cy = k * (r - b);
   const cz = k * (g - r);
   return [
-    clamp(r * c + cx * s + k * dot * oneMinusC, minV, maxV),
-    clamp(g * c + cy * s + k * dot * oneMinusC, minV, maxV),
-    clamp(b * c + cz * s + k * dot * oneMinusC, minV, maxV),
+    clamp(r * c + cx * s + k * dot * oneMinusC, lo, hi),
+    clamp(g * c + cy * s + k * dot * oneMinusC, lo, hi),
+    clamp(b * c + cz * s + k * dot * oneMinusC, lo, hi),
   ];
 }
 
 /** Perturbs each linear RGB channel uniformly within `[-spread, +spread]` and clamps safely. */
 export function jitterRgb(base: Rgb, rng: Pcg32, spread: number, minV = 0.02, maxV = 0.96): Rgb {
+  const lo = finiteOr(minV, 0.02);
+  const hi = Math.max(lo, finiteOr(maxV, 0.96));
+  const s = Number.isFinite(spread) ? Math.abs(spread) : 0;
+  const r = finiteOr(base?.[0] ?? 0, 0);
+  const g = finiteOr(base?.[1] ?? 0, 0);
+  const b = finiteOr(base?.[2] ?? 0, 0);
   return [
-    clamp(base[0] + rng.range(-spread, spread), minV, maxV),
-    clamp(base[1] + rng.range(-spread, spread), minV, maxV),
-    clamp(base[2] + rng.range(-spread, spread), minV, maxV),
+    clamp(r + rng.range(-s, s), lo, hi),
+    clamp(g + rng.range(-s, s), lo, hi),
+    clamp(b + rng.range(-s, s), lo, hi),
   ];
 }
 
 /** Linearly mixes two linear RGB colours using deterministic `lerp`. */
 export function mixRgb(a: Rgb, b: Rgb, t: number, minV = 0.02, maxV = 0.96): Rgb {
+  const lo = finiteOr(minV, 0.02);
+  const hi = Math.max(lo, finiteOr(maxV, 0.96));
+  const tt = finiteOr(t, 0);
+  const ar = finiteOr(a?.[0] ?? 0, 0);
+  const ag = finiteOr(a?.[1] ?? 0, 0);
+  const ab = finiteOr(a?.[2] ?? 0, 0);
+  const br = finiteOr(b?.[0] ?? 0, 0);
+  const bg = finiteOr(b?.[1] ?? 0, 0);
+  const bb = finiteOr(b?.[2] ?? 0, 0);
   return [
-    clamp(lerp(a[0], b[0], t), minV, maxV),
-    clamp(lerp(a[1], b[1], t), minV, maxV),
-    clamp(lerp(a[2], b[2], t), minV, maxV),
+    clamp(lerp(ar, br, tt), lo, hi),
+    clamp(lerp(ag, bg, tt), lo, hi),
+    clamp(lerp(ab, bb, tt), lo, hi),
   ];
 }
 
@@ -119,41 +139,49 @@ function conditionProfile(condition: Condition): {
       return { baseDepth: 4, diversityFactor: 0.65, dominanceSkew: 0.85 };
     case 'wrecked':
       return { baseDepth: 2, diversityFactor: 0.4, dominanceSkew: 0.72 };
+    default:
+      return { baseDepth: 4, diversityFactor: 1.0, dominanceSkew: 0.34 };
   }
 }
 
 function lightProfile(light: LightScheme): { duskResponse: DuskResponse; dayLengthS: number } {
+  if (!light || typeof light !== 'object') {
+    return { duskResponse: 'gradual', dayLengthS: 86_400 };
+  }
   switch (light.kind) {
     case 'squares': {
+      const plates = light.plates;
       const period =
-        Number.isFinite(light.plates.periodS) && light.plates.periodS > 0
-          ? light.plates.periodS
-          : 86_400;
-      const count =
-        Number.isFinite(light.plates.count) && light.plates.count >= 1 ? light.plates.count : 1;
+        plates && Number.isFinite(plates.periodS) && plates.periodS > 0 ? plates.periodS : 86_400;
+      const count = plates && Number.isFinite(plates.count) && plates.count >= 1 ? plates.count : 1;
       return {
         duskResponse: 'sharp',
         dayLengthS: period / count,
       };
     }
-    case 'orbital':
+    case 'orbital': {
+      const orbit = light.orbit;
       return {
         duskResponse: 'gradual',
         dayLengthS:
-          Number.isFinite(light.orbit.dayLengthS) && light.orbit.dayLengthS > 0
-            ? light.orbit.dayLengthS
-            : 86_400,
-      };
-    case 'artificial': {
-      const cond = finiteOr(light.artificial.condition, 0.5);
-      return {
-        duskResponse: cond < 0.7 ? 'erratic' : 'gradual',
-        dayLengthS:
-          Number.isFinite(light.artificial.dayLengthS) && light.artificial.dayLengthS > 0
-            ? light.artificial.dayLengthS
+          orbit && Number.isFinite(orbit.dayLengthS) && orbit.dayLengthS > 0
+            ? orbit.dayLengthS
             : 86_400,
       };
     }
+    case 'artificial': {
+      const artificial = light.artificial;
+      const cond = finiteOr(artificial?.condition ?? 0.5, 0.5);
+      return {
+        duskResponse: cond < 0.7 ? 'erratic' : 'gradual',
+        dayLengthS:
+          artificial && Number.isFinite(artificial.dayLengthS) && artificial.dayLengthS > 0
+            ? artificial.dayLengthS
+            : 86_400,
+      };
+    }
+    default:
+      return { duskResponse: 'gradual', dayLengthS: 86_400 };
   }
 }
 
@@ -162,14 +190,14 @@ function starPigmentBaseline(
   strangeness: number,
   rng: Pcg32,
 ): { primaryLeafRgb: Rgb; secondaryLeafRgb: Rgb; barkBaseRgb: Rgb } {
-  const sr = finiteOr(star.colorRGB[0], 1);
-  const sg = finiteOr(star.colorRGB[1], 0.88);
-  const sb = finiteOr(star.colorRGB[2], 0.83);
+  const sr = finiteOr(star?.colorRGB?.[0] ?? 1, 1);
+  const sg = finiteOr(star?.colorRGB?.[1] ?? 0.88, 0.88);
+  const sb = finiteOr(star?.colorRGB?.[2] ?? 0.83, 0.83);
   const peak = Math.max(sr, sg, sb, 1e-4);
   const redness = clamp((sr - sb) / peak, -0.4, 1.0);
   const coolShift = smoothstep(0.25, 0.82, redness);
   const blueShift = smoothstep(0.08, -0.25, redness);
-  const lumFactor = smoothstep(0.01, 0.95, Math.max(0, finiteOr(star.luminositySun, 1)));
+  const lumFactor = smoothstep(0.01, 0.95, Math.max(0, finiteOr(star?.luminositySun ?? 1, 1)));
 
   // Familiar yellow-star chlorophyll baseline, shifting continuously toward bright teal under
   // hotter blue-white light and dark high-absorption plum/violet under dim red light.
@@ -217,12 +245,19 @@ function starPigmentBaseline(
 
 /** Derives the ring's deterministic biosphere parameters strictly from `spec` (and optional override). */
 export function generateBiosphere(spec: RingSpec, opts: TreeOfLifeOptions = {}): Biosphere {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('generateBiosphere: spec must be an object');
+  }
+  if (typeof spec.seed !== 'bigint') {
+    throw new RangeError(`generateBiosphere: spec.seed must be a bigint, got ${typeof spec.seed}`);
+  }
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   const key = ringKey(spec);
   const bioSeed = deriveSeed(spec.seed, 'biosphere');
   const rng = new Pcg32(bioSeed);
   const rawStrangeness =
-    opts.strangenessOverride !== undefined
-      ? opts.strangenessOverride
+    safeOpts.strangenessOverride !== undefined
+      ? safeOpts.strangenessOverride
       : new Pcg32(deriveSeed(spec.seed, 'biosphere:strangeness')).nextFloat();
   if (!Number.isFinite(rawStrangeness)) {
     throw new RangeError(`generateBiosphere: strangeness must be finite, got ${rawStrangeness}`);
