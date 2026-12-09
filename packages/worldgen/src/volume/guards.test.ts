@@ -6,12 +6,14 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
+import { sampleDensityAt, sampleVolumeInto } from './field.ts';
 import {
   createVolumeStore,
   encodeVolumeChunk,
   groundWithVolume,
   raycastVolume,
   VOLUME_CHUNK_CELL_COUNT,
+  type VolumeSample,
 } from './index.ts';
 
 describe('volume guards & long-sweep bounds (#656)', () => {
@@ -181,6 +183,74 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     console.log(
       `sweepCapsule extreme displacement + probe cap: best ${m.ms.toFixed(2)} ms, ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)}`,
     );
+    expect(m.normalisedMs).toBeLessThan(1000);
+  });
+
+  it('keeps sampleDensityAt bit-exact with sampleVolumeInto and bounds diagonal edited sweeps (#1085)', async () => {
+    const ctx = ringContext(ringSpecFromName('amber-hollow', presets.bishop).spec);
+    const store = createVolumeStore(ctx);
+    const h0 = heightAt(ctx, 0, 8, 0);
+    const hSeam = heightAt(ctx, 0, 0, 0);
+
+    // Floating fill, dug pit, and seam-straddling fill to cover every blend/clamp branch.
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 8, u: 0, h: h0 + 20 },
+      radiusM: 2.5,
+      material: ctx.materialIds.rock,
+    });
+    store.applyBrush({
+      kind: 'dig',
+      centre: { ts0: 0, s: 12, u: 0, h: h0 - 1 },
+      radiusM: 4,
+    });
+    store.applyBrush({
+      kind: 'fill',
+      centre: { ts0: 0, s: 0, u: 0, h: hSeam + 15 },
+      radiusM: 2,
+      material: ctx.materialIds.sand,
+    });
+
+    const out: VolumeSample = { densityM: 0, material: 0 };
+    const probes: readonly [number, number, number, number][] = [
+      [0, 8.25, 0.3, h0 + 20], // inside floating fill
+      [0, 8.25, 0.3, h0 + 22.1], // floating fill surface blend
+      [0, 8.25, 0.3, h0 + 40], // open air above edited column
+      [0, 12.4, -0.2, h0 - 1.5], // inside dug pit cavity
+      [0, 12.4, -0.2, h0 - 5.2], // pit floor blend
+      [0, 12.4, -0.2, h0 - 200], // deep underground / foundation clamp
+      [ctx.tilesAround0 - 1, 63.6, 0.1, hSeam + 15.2], // ts0 = 0 seam wrap edited
+      [0, 0.25, -0.1, hSeam + 14.5], // ts0 = 0 seam wrap edited (+s side)
+      [0, 50.5, 40.5, h0 + 10], // untouched column far from edits
+      [0, 50.5, 40.5, h0 - 3], // untouched ground
+    ];
+    for (const [ts0, s, u, h] of probes) {
+      const full = sampleVolumeInto(ctx, store, ts0, s, u, h, out).densityM;
+      const fast = sampleDensityAt(ctx, store, ts0, s, u, h);
+      const fastKnown = sampleDensityAt(ctx, store, ts0, s, u, h, heightAt(ctx, ts0, s, u));
+      expect(fast).toBe(full);
+      expect(fastKnown).toBe(full);
+    }
+
+    // Diagonal sweep changing (curTs0, curS, curU) every step across edited columns stays deterministic and well under 100 ms.
+    const g = groundWithVolume(ctx, store);
+    const diagFrom: RingPos = { ts0: 0, s: 8, u: 0, h: h0 + 25 };
+    const diagTo: RingPos = { ts0: 150, s: 8, u: 10_000, h: h0 + 1e7 };
+    const r1 = g.sweepCapsule(diagFrom, diagTo, 0.35, 1e9);
+    const r2 = g.sweepCapsule(diagFrom, diagTo, 0.35, 1e9);
+    expect(r2).toEqual(r1);
+    expect(Number.isFinite(r1.pos.h)).toBe(true);
+
+    const m = await measureBudget(
+      () => {
+        g.sweepCapsule(diagFrom, diagTo, 0.35, 1e9);
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    console.log(
+      `sweepCapsule diagonal extreme displacement: best ${m.ms.toFixed(2)} ms, ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)}`,
+    );
+    // Real budget: < 100 ms; CI allows 10x per AGENTS.md rule 9.
     expect(m.normalisedMs).toBeLessThan(1000);
   });
 });

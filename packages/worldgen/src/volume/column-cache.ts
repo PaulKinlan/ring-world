@@ -22,7 +22,15 @@ const LAST_LOCAL = VOLUME_CHUNK_VOXELS - 1;
 const originScratch: [number, number] = [0, 0];
 const carveSet = createCarveSet();
 const waterInfo = emptyWaterInfo();
-const ringCaches = new WeakMap<RingContext, Map<string, VolumeColumnSlice>>();
+
+interface RingColumnCache {
+  readonly map: Map<string, VolumeColumnSlice>;
+  lastCs: number;
+  lastCu: number;
+  lastSlice: VolumeColumnSlice | undefined;
+}
+
+const ringCaches = new WeakMap<RingContext, RingColumnCache>();
 
 /** Immutable base terrain column data for one wrapped `(cs, cu)` 16 × 16 m volume stack. */
 export interface VolumeColumnSlice {
@@ -48,22 +56,34 @@ export function peekColumnSlice(
   cs: number,
   cu: number,
 ): VolumeColumnSlice | undefined {
-  return ringCaches.get(ctx)?.get(columnKeyId(cs, cu));
+  const cache = ringCaches.get(ctx);
+  if (cache === undefined) return undefined;
+  if (cache.lastSlice !== undefined && cache.lastCs === cs && cache.lastCu === cu) {
+    return cache.lastSlice;
+  }
+  return cache.map.get(columnKeyId(cs, cu));
 }
 
 /** Returns the cached `16 × 16` carved ground/water column for wrapped `(cs, cu)`. */
 export function getColumnSlice(ctx: RingContext, cs: number, cu: number): VolumeColumnSlice {
-  let map = ringCaches.get(ctx);
-  if (map === undefined) {
-    map = new Map();
-    ringCaches.set(ctx, map);
+  let cache = ringCaches.get(ctx);
+  if (cache === undefined) {
+    cache = { map: new Map(), lastCs: 0, lastCu: 0, lastSlice: undefined };
+    ringCaches.set(ctx, cache);
   }
+  if (cache.lastSlice !== undefined && cache.lastCs === cs && cache.lastCu === cu) {
+    return cache.lastSlice;
+  }
+  const map = cache.map;
   const key = columnKeyId(cs, cu);
   const hit = map.get(key);
   if (hit !== undefined) {
     // Refresh insertion order for LRU eviction.
     map.delete(key);
     map.set(key, hit);
+    cache.lastCs = cs;
+    cache.lastCu = cu;
+    cache.lastSlice = hit;
     return hit;
   }
 
@@ -106,6 +126,9 @@ export function getColumnSlice(ctx: RingContext, cs: number, cu: number): Volume
     const oldest = map.keys().next().value;
     if (oldest !== undefined) map.delete(oldest);
   }
+  cache.lastCs = cs;
+  cache.lastCu = cu;
+  cache.lastSlice = slice;
   return slice;
 }
 

@@ -4,7 +4,7 @@
 import { deltaPosS, floorMod, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
 import { type RaycastHit, raycastGround } from '../terrain/raycast.ts';
-import { sampleVolumeInto } from './field.ts';
+import { sampleDensityAt, sampleVolumeInto } from './field.ts';
 import {
   chunkOriginS,
   VOLUME_BAND_M,
@@ -181,16 +181,9 @@ export function raycastVolume(
 
     let t = ivStart;
     let curPos = posAt(nStart, ds, du, dh, t, tilesAround);
-    let dPrev = sampleVolumeInto(
-      ctx,
-      store,
-      curPos.ts0,
-      curPos.s,
-      curPos.u,
-      curPos.h,
-      sampleScratch,
-    ).densityM;
+    let dPrev = sampleDensityAt(ctx, store, curPos.ts0, curPos.s, curPos.u, curPos.h);
     if (dPrev >= 0) {
+      sampleVolumeInto(ctx, store, curPos.ts0, curPos.s, curPos.u, curPos.h, sampleScratch);
       return { hit: true, pos: curPos, distM: t, material: sampleScratch.material };
     }
 
@@ -202,15 +195,7 @@ export function raycastVolume(
       const dt = Math.max(MIN_MARCH_STEP_M, Math.min(MAX_EDIT_MARCH_STEP_M, airDist * 0.45));
       const tNext = Math.min(ivEnd, t + dt);
       const nextPos = posAt(nStart, ds, du, dh, tNext, tilesAround);
-      const dNext = sampleVolumeInto(
-        ctx,
-        store,
-        nextPos.ts0,
-        nextPos.s,
-        nextPos.u,
-        nextPos.h,
-        sampleScratch,
-      ).densityM;
+      const dNext = sampleDensityAt(ctx, store, nextPos.ts0, nextPos.s, nextPos.u, nextPos.h);
       if (dNext >= -HIT_EPS_M) {
         tPrev = t;
         t = tNext;
@@ -229,7 +214,7 @@ export function raycastVolume(
       for (let i = 0; i < BISECT_ITERS; i++) {
         const mid = (lo + hi) * 0.5;
         const mp = posAt(nStart, ds, du, dh, mid, tilesAround);
-        if (sampleVolumeInto(ctx, store, mp.ts0, mp.s, mp.u, mp.h, sampleScratch).densityM >= 0) {
+        if (sampleDensityAt(ctx, store, mp.ts0, mp.s, mp.u, mp.h) >= 0) {
           hi = mid;
         } else {
           lo = mid;

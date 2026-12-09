@@ -144,7 +144,17 @@ export function subsurfaceMaterialAt(
   surfaceMat?: MaterialId,
 ): MaterialId {
   const g = groundH ?? heightAt(ctx, ts0, s, u);
-  const f = foundationH ?? baseFoundationHeightAt(ctx, ts0, s, u, g);
+  // Since `baseFoundationHeightAt` is always <= `g`, and <= `g - FOUNDATION_SEA_COVER_MIN_M` (3 m)
+  // whenever `ctx.foundationBandM <= 0 || g > ctx.foundationBandM`, heights strictly above the
+  // foundation shell margin cannot classify as `foundation` and skip foundation noise completely.
+  if (
+    foundationH === undefined &&
+    (h > g + FOUNDATION_SHELL_MARGIN_M ||
+      (h >= g - SURFACE_SKIN_DEPTH_M && (ctx.foundationBandM <= 0 || g > ctx.foundationBandM)))
+  ) {
+    return solidSurfaceMaterial(ctx, surfaceMat ?? materialAt(ctx, ts0, s, u));
+  }
+  const f = foundationH ?? baseFoundationHeightAt(ctx, ts0, s, u, g, surfaceMat);
   if (h <= f + FOUNDATION_SHELL_MARGIN_M) return ctx.materialIds.foundation;
   if (h >= g - SURFACE_SKIN_DEPTH_M) {
     return solidSurfaceMaterial(ctx, surfaceMat ?? materialAt(ctx, ts0, s, u));
