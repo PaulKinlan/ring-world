@@ -194,7 +194,7 @@ function buildShotUrl(baseUrl: string, shot: GpuCheckShot, extraFlags?: readonly
   u.searchParams.set('address', shot.address);
   u.searchParams.set('quality', shot.quality ?? 'high');
   if (shot.settleMs !== undefined) u.searchParams.set('settleMs', String(shot.settleMs));
-  const flags = mergeFlags(undefined, extraFlags);
+  const flags = mergeFlags(shot.flags, extraFlags);
   if (flags.length > 0) u.searchParams.set('flags', flags.join(','));
   return u.toString();
 }

@@ -91,5 +91,9 @@ describe('scene and gpu-check discovery', () => {
       expect(shot.quality).toBe('high');
       expect(shot.viewport).toEqual({ width: 1920, height: 1080 });
     }
+    const cloudShot = shots.find((s) => s.name === 'ref-high-day');
+    expect(cloudShot?.flags).toContain('render-clouds');
+    const digShot = shots.find((s) => s.name === 'ref-into-the-ground');
+    expect(digShot?.flags).toContain('digging');
   });
 });

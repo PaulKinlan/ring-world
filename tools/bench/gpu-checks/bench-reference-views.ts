@@ -16,6 +16,7 @@ const gpuCheck: GpuCheckSpec = {
     name: scene.id,
     address: scene.address,
     quality: 'high',
+    ...(scene.flags ? { flags: scene.flags } : {}),
     viewport: { width: 1920, height: 1080 },
     settleMs: 3000,
     caption: scene.description,
