@@ -189,7 +189,7 @@ function makeFakeWin() {
     dispatchKey(overrides: Record<string, unknown> = {}) {
       let prevented = false;
       const ev = {
-        code: 'KeyR',
+        code: 'KeyH',
         shiftKey: true,
         ctrlKey: false,
         metaKey: false,
@@ -197,7 +197,7 @@ function makeFakeWin() {
         repeat: false,
         defaultPrevented: false,
         isComposing: false,
-        keyCode: 82,
+        keyCode: 72,
         target: null,
         composedPath: () => [],
         preventDefault() {
@@ -237,7 +237,7 @@ function makeFakeApp() {
 }
 
 describe('craft-boost-gates boot (#5106 guards & lazy flag)', () => {
-  it('mounts #5106 toast with Shift+R, enforces Clean View/modal/editable/IME guards, and cleans up on stop()', () => {
+  it('mounts #5106 toast with Shift+H, enforces Clean View/modal/editable/IME guards, and cleans up on stop()', () => {
     const dom = createFakeDom();
     const fakeWin = makeFakeWin();
     const { app } = makeFakeApp();
@@ -261,7 +261,7 @@ describe('craft-boost-gates boot (#5106 guards & lazy flag)', () => {
     expect(dom.body.children.length).toBe(1);
     const toast = dom.body.children[0];
     const btn = toast?.children[1];
-    expect(btn?.textContent).toBe('New Course (Shift+R)');
+    expect(btn?.textContent).toBe('New Course (Shift+H)');
 
     const css = dom.styles[0]?.textContent ?? '';
     expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-cbg-toast');
@@ -272,17 +272,18 @@ describe('craft-boost-gates boot (#5106 guards & lazy flag)', () => {
     expect(css).not.toContain('!important');
 
     const initialSeed = ctrl.session?.courseId;
-    // Shift+G must NOT trigger (reserved for ?flags=gear).
+    // Shift+G (gear) and Shift+R (craft-ghost) must NOT trigger.
     expect(fakeWin.dispatchKey({ code: 'KeyG', shiftKey: true })).toBe(false);
+    expect(fakeWin.dispatchKey({ code: 'KeyR', shiftKey: true })).toBe(false);
     expect(ctrl.session?.courseId).toBe(initialSeed);
 
-    // .aw-ui.aw-clean suppresses Shift+R.
+    // .aw-ui.aw-clean suppresses Shift+H.
     dom.setUiClean(true);
-    expect(fakeWin.dispatchKey({ code: 'KeyR', shiftKey: true })).toBe(false);
+    expect(fakeWin.dispatchKey({ code: 'KeyH', shiftKey: true })).toBe(false);
     expect(ctrl.session?.courseId).toBe(initialSeed);
     dom.setUiClean(false);
 
-    // [aria-modal="true"]:not([hidden]), dialog[open], IME composition, and Shadow DOM inputs suppress Shift+R.
+    // [aria-modal="true"]:not([hidden]), dialog[open], IME composition, and Shadow DOM inputs suppress Shift+H.
     dom.setAriaModalOpen(true);
     expect(fakeWin.dispatchKey()).toBe(false);
     dom.setAriaModalOpen(false);
@@ -297,7 +298,7 @@ describe('craft-boost-gates boot (#5106 guards & lazy flag)', () => {
       shouldIgnoreBoostGateKeyEvent(
         {
           isComposing: false,
-          keyCode: 82,
+          keyCode: 72,
           target: {},
           composedPath: () => [shadowInput],
         } as unknown as KeyboardEvent,
@@ -307,7 +308,7 @@ describe('craft-boost-gates boot (#5106 guards & lazy flag)', () => {
     ).toBe(true);
     expect(ctrl.session?.courseId).toBe(initialSeed);
 
-    // Clean Shift+R respawns a new course and pushes updated gates to render bridge.
+    // Clean Shift+H respawns a new course and pushes updated gates to render bridge.
     send.mockClear();
     expect(fakeWin.dispatchKey()).toBe(true);
     expect(ctrl.session?.courseId).not.toBe(initialSeed);

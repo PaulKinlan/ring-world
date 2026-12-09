@@ -157,7 +157,7 @@ export function attachCraftBoostGates(
   const resetBtn = doc.createElement('button');
   resetBtn.type = 'button';
   resetBtn.className = 'aw-cbg-btn';
-  resetBtn.textContent = 'New Course (Shift+R)';
+  resetBtn.textContent = 'New Course (Shift+H)';
   host.appendChild(statusSpan);
   host.appendChild(resetBtn);
   doc.body?.appendChild(host);
@@ -214,7 +214,7 @@ export function attachCraftBoostGates(
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped || e.defaultPrevented || e.repeat) return;
-    if (e.code !== 'KeyR' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code !== 'KeyH' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
     if (
       doc.documentElement?.classList?.contains('aw-clean') ||
       doc.querySelector?.('.aw-ui.aw-clean') != null
