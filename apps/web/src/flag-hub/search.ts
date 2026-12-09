@@ -89,6 +89,35 @@ dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
     transition: none;
   }
 }
+@media (forced-colors: active) {
+  dialog.aw-flaghub-dialog .aw-flaghub-search,
+  dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  dialog.aw-flaghub-dialog .aw-flaghub-search-input {
+    background: Field;
+    color: FieldText;
+    border-color: FieldText;
+  }
+  dialog.aw-flaghub-dialog .aw-flaghub-search-input::placeholder {
+    color: GrayText;
+  }
+  dialog.aw-flaghub-dialog .aw-flaghub-search-count {
+    color: CanvasText;
+  }
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  dialog.aw-flaghub-dialog .aw-flaghub-search-input:focus-visible,
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:focus-visible {
+    outline: 2px solid Highlight;
+    border-color: Highlight;
+  }
+}
 `;
 
 /** Pure case-insensitive substring filter matching flag id, label, milestone category, and description. */
@@ -246,15 +275,28 @@ export function attachFlagHubSearchEnhancer(
   };
 
   const onInputKeyDown = (ev: KeyboardEvent) => {
-    if (ev.code === 'Escape' && query.trim().length > 0) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      setQuery('');
+    const isEsc = ev.code === 'Escape' || ev.key === 'Escape';
+    if (isEsc) {
+      if (
+        ev.defaultPrevented ||
+        ev.repeat ||
+        ev.isComposing ||
+        ev.keyCode === 229 ||
+        ev.altKey ||
+        ev.ctrlKey ||
+        ev.metaKey ||
+        ev.shiftKey
+      ) {
+        return;
+      }
+      if (query.trim().length > 0) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setQuery('');
+      }
       return;
     }
-    if (ev.code !== 'Escape') {
-      ev.stopPropagation();
-    }
+    ev.stopPropagation();
   };
 
   const detachDom = (): void => {

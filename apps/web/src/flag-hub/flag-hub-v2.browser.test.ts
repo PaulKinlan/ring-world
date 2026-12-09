@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { attachFlagHub, type FlagHubController } from './boot.ts';
-import { FLAG_HUB_SEARCH_STYLE_ID } from './search.ts';
+import { FLAG_HUB_SEARCH_CSS, FLAG_HUB_SEARCH_STYLE_ID } from './search.ts';
 import { FLAG_HUB_FLAG } from './types.ts';
 
 function parseRgb(raw: string): [number, number, number, number] {
@@ -24,7 +24,7 @@ function relativeLuminance(r: number, g: number, b: number): number {
     const s = v / 255;
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   });
-  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.722 * (ch[2] ?? 0);
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
 }
 
 function contrastRatio(fgRaw: string, bgRaw: string): number {
@@ -183,6 +183,86 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     // Pressing Escape with empty search closes Flag Hub cleanly.
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
     expect(activeCtrl.open).toBe(false);
+
+    // Regression (#2808): closing the <dialog> via mouse/close() syncs open=false and NEVER swallows Escape.
+    activeCtrl.setOpen(true);
+    expect(dialog?.open).toBe(true);
+    dialog?.close();
+    expect(activeCtrl.open).toBe(false);
+    const escAfterMouseClose = new KeyboardEvent('keydown', { code: 'Escape', cancelable: true });
+    window.dispatchEvent(escAfterMouseClose);
+    expect(escAfterMouseClose.defaultPrevented).toBe(false);
+
+    // Regression (#2808): IME (isComposing / keyCode 229), repeat, modifiers, aria-modal, and Clean View
+    // do not swallow Escape or clear the search input prematurely.
+    activeCtrl.setOpen(true);
+    if (searchInput) {
+      searchInput.value = 'minimap';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const imeEsc = new KeyboardEvent('keydown', {
+      code: 'Escape',
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    searchInput?.dispatchEvent(imeEsc);
+    expect(imeEsc.defaultPrevented).toBe(false);
+    expect(searchInput?.value).toBe('minimap');
+
+    const ime229 = new KeyboardEvent('keydown', {
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(ime229, 'keyCode', { value: 229 });
+    searchInput?.dispatchEvent(ime229);
+    expect(ime229.defaultPrevented).toBe(false);
+    expect(searchInput?.value).toBe('minimap');
+
+    const ctrlEsc = new KeyboardEvent('keydown', {
+      code: 'Escape',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlEsc);
+    expect(ctrlEsc.defaultPrevented).toBe(false);
+    expect(activeCtrl.open).toBe(true);
+
+    const repeatEsc = new KeyboardEvent('keydown', {
+      code: 'Escape',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(repeatEsc);
+    expect(repeatEsc.defaultPrevented).toBe(false);
+    expect(activeCtrl.open).toBe(true);
+
+    // Higher aria-modal dialog blocks Flag Hub capture Escape.
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(ariaModal);
+    const modalEsc = new KeyboardEvent('keydown', { code: 'Escape', cancelable: true });
+    window.dispatchEvent(modalEsc);
+    expect(modalEsc.defaultPrevented).toBe(false);
+    expect(activeCtrl.open).toBe(true);
+    ariaModal.remove();
+
+    // Clean View blocks capture Escape.
+    document.documentElement.classList.add('aw-clean');
+    const cleanEsc = new KeyboardEvent('keydown', { code: 'Escape', cancelable: true });
+    window.dispatchEvent(cleanEsc);
+    expect(cleanEsc.defaultPrevented).toBe(false);
+    document.documentElement.classList.remove('aw-clean');
+
+    // Verify @media (forced-colors: active) uses system colors with 0 hex/rgba literals inside block.
+    const fcMatch = FLAG_HUB_SEARCH_CSS.match(
+      /@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*)\}\s*$/,
+    );
+    expect(fcMatch).not.toBeNull();
+    expect(fcMatch?.[1] ?? '').not.toMatch(/#[0-9a-f]{3,8}|rgba?\(/i);
 
     // Full idempotent stop() cleans up search bar & ref-counted style cleanly.
     activeCtrl.stop();

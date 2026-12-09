@@ -14,12 +14,32 @@ import {
   type SunPillarsSkipReason,
 } from './types.ts';
 
+export interface MutableSunPillarsPackResult {
+  active: boolean;
+  reason: SunPillarsSkipReason;
+  sunElevRad: number;
+  pillarWeight: number;
+  czaWeight: number;
+  subsunWeight: number;
+}
+
 export interface SunPillarsScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: MutableSunPillarsPackResult;
 }
 
 export function createSunPillarsScratch(): SunPillarsScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      sunElevRad: 0,
+      pillarWeight: 0,
+      czaWeight: 0,
+      subsunWeight: 0,
+    },
+  };
 }
 
 export interface SunPillarsPackResult {
@@ -29,6 +49,24 @@ export interface SunPillarsPackResult {
   readonly pillarWeight: number;
   readonly czaWeight: number;
   readonly subsunWeight: number;
+}
+
+function writeResult(
+  dst: MutableSunPillarsPackResult,
+  active: boolean,
+  reason: SunPillarsSkipReason,
+  sunElevRad: number,
+  pillarWeight: number,
+  czaWeight: number,
+  subsunWeight: number,
+): SunPillarsPackResult {
+  dst.active = active;
+  dst.reason = reason;
+  dst.sunElevRad = sunElevRad;
+  dst.pillarWeight = pillarWeight;
+  dst.czaWeight = czaWeight;
+  dst.subsunWeight = subsunWeight;
+  return dst;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -67,46 +105,19 @@ export function packSunPillarsInto(
   scratch: SunPillarsScratch,
   out: Float32Array,
 ): SunPillarsPackResult {
+  const dst = scratch.result;
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      sunElevRad: 0,
-      pillarWeight: 0,
-      czaWeight: 0,
-      subsunWeight: 0,
-    };
+    return writeResult(dst, false, 'uninitialized', 0, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      sunElevRad: 0,
-      pillarWeight: 0,
-      czaWeight: 0,
-      subsunWeight: 0,
-    };
+    return writeResult(dst, false, 'wrecked', 0, 0, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= SUN_PILLARS_VACUUM_DENSITY) {
-    return {
-      active: false,
-      reason: 'vacuum',
-      sunElevRad: 0,
-      pillarWeight: 0,
-      czaWeight: 0,
-      subsunWeight: 0,
-    };
+    return writeResult(dst, false, 'vacuum', 0, 0, 0, 0);
   }
   if (isCappedCylinder(ring) && windowBandPairCount(ring) <= 0) {
-    return {
-      active: false,
-      reason: 'cylinder-enclosed',
-      sunElevRad: 0,
-      pillarWeight: 0,
-      czaWeight: 0,
-      subsunWeight: 0,
-    };
+    return writeResult(dst, false, 'cylinder-enclosed', 0, 0, 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -123,24 +134,10 @@ export function packSunPillarsInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      sunElevRad: 0,
-      pillarWeight: 0,
-      czaWeight: 0,
-      subsunWeight: 0,
-    };
+    return writeResult(dst, false, 'invalid-view', 0, 0, 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      sunElevRad: 0,
-      pillarWeight: 0,
-      czaWeight: 0,
-      subsunWeight: 0,
-    };
+    return writeResult(dst, false, 'zero-viewport', 0, 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -161,24 +158,10 @@ export function packSunPillarsInto(
       : computedSunElev;
 
   if (sunElevRad < SUN_PILLARS_MIN_SUN_ELEV_RAD) {
-    return {
-      active: false,
-      reason: 'night',
-      sunElevRad,
-      pillarWeight: 0,
-      czaWeight: 0,
-      subsunWeight: 0,
-    };
+    return writeResult(dst, false, 'night', sunElevRad, 0, 0, 0);
   }
   if (sunElevRad > SUN_PILLARS_MAX_SUN_ELEV_RAD) {
-    return {
-      active: false,
-      reason: 'high-noon',
-      sunElevRad,
-      pillarWeight: 0,
-      czaWeight: 0,
-      subsunWeight: 0,
-    };
+    return writeResult(dst, false, 'high-noon', sunElevRad, 0, 0, 0);
   }
 
   const airFactor = clamp01((density - SUN_PILLARS_VACUUM_DENSITY) / 0.85);
@@ -209,14 +192,7 @@ export function packSunPillarsInto(
   const subsunWeight = clamp01(rawSubsun * envGain);
 
   if (pillarWeight <= 1e-4 && czaWeight <= 1e-4 && subsunWeight <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
-      sunElevRad,
-      pillarWeight: 0,
-      czaWeight: 0,
-      subsunWeight: 0,
-    };
+    return writeResult(dst, false, 'disabled', sunElevRad, 0, 0, 0);
   }
 
   // Solar horizontal unit vector.
@@ -301,12 +277,5 @@ export function packSunPillarsInto(
     out[27] = reducedMotion ? 1 : 0;
   }
 
-  return {
-    active: true,
-    reason: 'active',
-    sunElevRad,
-    pillarWeight,
-    czaWeight,
-    subsunWeight,
-  };
+  return writeResult(dst, true, 'active', sunElevRad, pillarWeight, czaWeight, subsunWeight);
 }
