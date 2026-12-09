@@ -15,7 +15,7 @@ import {
 } from './index.ts';
 
 describe('volume guards & long-sweep bounds (#656)', () => {
-  it('completes a long multi-kilometre sweepCapsule across great ring without scanning unbounded chunks', () => {
+  it('completes a long multi-kilometre sweepCapsule across great ring without scanning unbounded chunks', async () => {
     const ctx = ringContext(ringSpecFromName('amber-hollow', presets.great).spec);
     const store = createVolumeStore(ctx);
     const h0 = heightAt(ctx, 0, 8, 0);
@@ -36,17 +36,27 @@ describe('volume guards & long-sweep bounds (#656)', () => {
     // Sweep 500,000 km along s far away from the edited chunk (would scan 31M+ chunk cells without short-circuit).
     const from: RingPos = { ts0: 100_000, s: 0, u: 50_000, h: 4_000 };
     const to: RingPos = { ts0: 7_900_000, s: 0, u: 50_000, h: 4_000 };
-    const t0 = performance.now();
     const res = g.sweepCapsule(from, to, 0.35, 1.8);
-    const elapsedMs = performance.now() - t0;
-    console.log(`sweepCapsule 500,000 km short-circuit: ${elapsedMs.toFixed(2)} ms`);
     expect(Number.isFinite(res.pos.ts0)).toBe(true);
     expect(Number.isFinite(res.pos.s)).toBe(true);
     expect(listSpy).toHaveBeenCalledTimes(1);
     expect(colSpy).not.toHaveBeenCalled();
     expect(recSpy).not.toHaveBeenCalled();
+    listSpy.mockRestore();
+    colSpy.mockRestore();
+    recSpy.mockRestore();
+
+    const m = await measureBudget(
+      () => {
+        g.sweepCapsule(from, to, 0.35, 1.8);
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    console.log(
+      `sweepCapsule 500,000 km short-circuit: ${m.ms.toFixed(2)} ms (${m.normalisedMs.toFixed(2)} ms norm, runner ${m.runnerFactor.toFixed(2)})`,
+    );
     // Real budget: 1000 ms for a 500,000 km sweep; shared CI allows 10x per AGENTS.md rule 9.
-    expect(elapsedMs).toBeLessThan(10_000);
+    expect(m.normalisedMs).toBeLessThan(10_000);
   });
 
   it('detects an edited chunk across the ts0 = 0 seam during a long wrapped sweep', () => {

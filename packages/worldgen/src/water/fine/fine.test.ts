@@ -8,6 +8,7 @@ import {
   TILE_QUADS,
   WATER_KIND_IDS,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext } from '../../context/ring-context.ts';
@@ -945,7 +946,7 @@ describe('end-to-end waterAt, generateTile & determinism on large rings', () => 
 
 describe('budget', () => {
   // Real budget: BUDGETS.waterNetworkMs (50 ms); fails only at 10x (AGENTS.md rule 9).
-  it('refines coarse cells down to 2 km well inside BUDGETS.waterNetworkMs on orbital, tuned and great', () => {
+  it('refines coarse cells down to 2 km well inside BUDGETS.waterNetworkMs on orbital, tuned and great', async () => {
     for (const preset of LARGE_PRESETS) {
       const ctx = getCtx(preset);
       const ts0 = Math.floor(ctx.tilesAround0 * 0.42);
@@ -958,37 +959,46 @@ describe('budget', () => {
       expect(cells.length).toBeGreaterThan(0);
 
       clearFineLatticeCache(ctx);
-      const t0 = performance.now();
-      for (const { from } of cells) {
-        let cur: LatticeGrid = root;
-        let idx = from;
-        while (cur.cellM > MAX_FINE_CELL_M) {
-          const sub = buildSubLattice(ctx, cur, idx);
-          cur = sub;
-          const out = sub.crossings.find((x) => x.dir === 1);
-          idx = out && out.cell >= 0 ? out.cell : Math.floor((sub.nx * sub.ny) / 2);
-        }
-      }
-      const perLeafMs = (performance.now() - t0) / cells.length;
+      const leafM = await measureBudget(
+        () => {
+          for (const { from } of cells) {
+            let cur: LatticeGrid = root;
+            let idx = from;
+            while (cur.cellM > MAX_FINE_CELL_M) {
+              const sub = buildSubLattice(ctx, cur, idx);
+              cur = sub;
+              const out = sub.crossings.find((x) => x.dir === 1);
+              idx = out && out.cell >= 0 ? out.cell : Math.floor((sub.nx * sub.ny) / 2);
+            }
+          }
+        },
+        { rounds: 3, warmups: 1 },
+      );
+      const perLeafMs = leafM.ms / cells.length;
+      const perLeafNormMs = leafM.normalisedMs / cells.length;
 
       const sAbs = floorMod(ts0 * TILE_BASE_M, ctx.spec.circumferenceM);
       fineCarveBlockAt(ctx, sAbs, u);
       const lookups = 5000;
-      const t1 = performance.now();
       let sink = 0;
-      for (let i = 0; i < lookups; i++) {
-        const b = fineCarveBlockAt(ctx, sAbs + (i & 63), u);
-        if (b) sink += b.count;
-      }
-      const lookupUs = ((performance.now() - t1) * 1000) / lookups;
+      const lookupM = await measureBudget(
+        () => {
+          for (let i = 0; i < lookups; i++) {
+            const b = fineCarveBlockAt(ctx, sAbs + (i & 63), u);
+            if (b) sink += b.count;
+          }
+        },
+        { rounds: 3, warmups: 1, pauseMs: 0 },
+      );
+      const lookupUs = (lookupM.ms * 1000) / lookups;
       expect(sink).toBeGreaterThanOrEqual(0);
 
       console.log(
         `fine water lattice ${preset} (depth ${fineNestingDepth(ctx)}, leaf ${fineLeafCellM(ctx)} m): ` +
-          `${perLeafMs.toFixed(2)} ms/leaf (budget ${BUDGETS.waterNetworkMs} ms), ` +
+          `${perLeafMs.toFixed(2)} ms/leaf (${perLeafNormMs.toFixed(2)} ms norm, runner ${leafM.runnerFactor.toFixed(2)}, budget ${BUDGETS.waterNetworkMs} ms), ` +
           `cached lookup ${lookupUs.toFixed(3)} us`,
       );
-      expect(perLeafMs).toBeLessThan(10 * BUDGETS.waterNetworkMs);
+      expect(perLeafNormMs).toBeLessThan(10 * BUDGETS.waterNetworkMs);
     }
   }, 60_000);
 
@@ -1005,28 +1015,24 @@ describe('budget', () => {
       const prov = provinceIdAt(ctx, Math.floor(centerS / TILE_BASE_M), 0, 0);
       expect(prov).toBeGreaterThanOrEqual(0);
 
-      const tCold0 = performance.now();
+      const tCold0 = Date.now();
       const coldTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
-      const coldMs = performance.now() - tCold0;
+      const coldMs = Date.now() - tCold0;
 
-      // One untimed warm pass settles V8 JIT/GC from cold sub-lattice allocation, then sample
-      // across brief macrotask yields so one CI runner preemption stall never hits every run.
-      let warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
-      let warmMs = Number.POSITIVE_INFINITY;
-      for (let r = 0; r < 6; r++) {
-        await new Promise((resolve) => setTimeout(resolve, 15));
-        const tWarm0 = performance.now();
-        warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
-        const dt = performance.now() - tWarm0;
-        if (dt < warmMs) warmMs = dt;
-      }
+      let warmTile = coldTile;
+      const warmM = await measureBudget(
+        () => {
+          warmTile = generateTile(ctx, { level: 12, ts: 0, tu: 0 });
+        },
+        { rounds: 5, warmups: 1 },
+      );
 
       expect(warmTile.heights).toEqual(coldTile.heights);
       console.log(
-        `L12 tile ${preset}: cold=${coldMs.toFixed(2)} ms (incl. depth-0 + fine prep), warm=${warmMs.toFixed(2)} ms (budget ${BUDGETS.tileGenMs} ms)`,
+        `L12 tile ${preset}: cold=${coldMs.toFixed(2)} ms (incl. depth-0 + fine prep), warm=${warmM.ms.toFixed(2)} ms (${warmM.normalisedMs.toFixed(2)} ms norm, runner ${warmM.runnerFactor.toFixed(2)}, budget ${BUDGETS.tileGenMs} ms)`,
       );
       // Real budget: BUDGETS.tileGenMs (4 ms); test limit 10x = 40 ms on warm tile (AGENTS.md rule 9).
-      expect(warmMs).toBeLessThan(10 * BUDGETS.tileGenMs);
+      expect(warmM.normalisedMs).toBeLessThan(10 * BUDGETS.tileGenMs);
     }
   }, 60_000);
 });

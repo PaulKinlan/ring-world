@@ -8,6 +8,7 @@ import {
   type MainToGen,
   PROTOCOL_VERSION,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { JobPool } from '@arcward/transport';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -116,23 +117,27 @@ describe('worldgen overview worker & budget (Chromium)', () => {
 
       // Measure full default overview split into 8 row bands across 4 workers.
       const bands = splitOverviewRows(height, 8);
-      const t0 = performance.now();
-      const results = await Promise.all(
-        bands.map(
-          (rows, idx) =>
-            pool.submit({ kind: 'genOverview', ringKey: ctx.ringKey, width, height, rows }, idx)
-              .result,
-        ),
+      let results: GenResult[] = [];
+      const poolM = await measureBudget(
+        async () => {
+          results = await Promise.all(
+            bands.map(
+              (rows, idx) =>
+                pool.submit({ kind: 'genOverview', ringKey: ctx.ringKey, width, height, rows }, idx)
+                  .result,
+            ),
+          );
+        },
+        { rounds: 3, warmups: 0 },
       );
-      const poolMs = performance.now() - t0;
 
       // Also measure single-threaded generateOverview in Chromium for comparison.
-      const t1 = performance.now();
+      const t1 = Date.now();
       const single = generateOverview(ctx, width, height);
-      const singleMs = performance.now() - t1;
+      const singleMs = Date.now() - t1;
 
       console.log(
-        `[chromium-overview] ${presetName} (${width}x${height}): pool(4w) = ${poolMs.toFixed(1)} ms, single = ${singleMs.toFixed(1)} ms (budget ${BUDGETS.overviewMs} ms)`,
+        `[chromium-overview] ${presetName} (${width}x${height}): pool(4w) = ${poolM.ms.toFixed(1)} ms (${poolM.normalisedMs.toFixed(1)} ms norm, runner ${poolM.runnerFactor.toFixed(2)}), single = ${singleMs.toFixed(1)} ms (budget ${BUDGETS.overviewMs} ms)`,
       );
 
       let totalHeights = 0;
@@ -143,7 +148,7 @@ describe('worldgen overview worker & budget (Chromium)', () => {
       expect(totalHeights).toBe(width * height);
       expect(single.heights).toHaveLength(width * height);
       // Real budget: BUDGETS.overviewMs (300 ms); test limit: 10x = 3000 ms (AGENTS.md rule 9).
-      expect(poolMs).toBeLessThan(BUDGETS.overviewMs * 10);
+      expect(poolM.normalisedMs).toBeLessThan(BUDGETS.overviewMs * 10);
     }
   });
 });

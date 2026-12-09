@@ -10,6 +10,7 @@ import {
   TILE_BASE_M,
   tilesAround,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName, sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
@@ -23,18 +24,6 @@ import { probeStandableAbs, snapToStandableNear } from './probe.ts';
 
 const PRESET_NAMES = ['small', 'tuned', 'orbital', 'bishop', 'great'] as const;
 const MAX_WALKABLE_SLOPE = Math.tan(Math.PI / 4); // 1.0 (45 deg)
-
-async function bestOf(runs: number, fn: () => number, pauseMs = 50): Promise<number> {
-  let best = Number.POSITIVE_INFINITY;
-  for (let r = 0; r < runs; r++) {
-    if (r > 0 && pauseMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, pauseMs));
-    }
-    const v = fn();
-    if (v < best) best = v;
-  }
-  return best;
-}
 
 function centralSlopeAt(ctx: ReturnType<typeof ringContext>, pos: RingPos, epsM = 0.5): number {
   const hPS = heightAt(ctx, pos.ts0, pos.s + epsM, pos.u);
@@ -470,9 +459,10 @@ describe('notable features (worldgen)', () => {
       const targetI = dryAnchor ? Math.floor((dryAnchor.ts0 * TILE_BASE_M + dryAnchor.s) / S) : 1;
       const targetJ = dryAnchor ? Math.round(dryAnchor.u / S) : 0;
 
-      // Measure uncached sectorFeatures across spaced rounds after warming lazy province drainage
-      // (matching `terrain/perf.browser.test.ts` and AGENTS.md rule 9 against 2-core CI contention).
-      const warmBestMs = await bestOf(4, () => {
+      // Measure uncached sectorFeatures across spaced rounds after warming lazy province drainage.
+      const rounds = 3;
+      const warmups = 1;
+      const wCtxs = Array.from({ length: rounds + warmups }, () => {
         const ctx = ringContext(spec);
         const bounds = sectorBoundsOf(spec, targetI, targetJ);
         for (let iy = 0; iy < 4; iy++) {
@@ -483,21 +473,26 @@ describe('notable features (worldgen)', () => {
             heightAt(ctx, nTs0, absS - nTs0 * TILE_BASE_M, u);
           }
         }
-        const t0 = performance.now();
-        sectorFeatures(ctx, targetI, targetJ);
-        return performance.now() - t0;
+        return ctx;
       });
+      let runIdx = 0;
+      const warmM = await measureBudget(
+        () => {
+          sectorFeatures(wCtxs[runIdx++] as ReturnType<typeof ringContext>, targetI, targetJ);
+        },
+        { rounds, warmups },
+      );
 
       const coldCtx = ringContext(spec);
-      const tc0 = performance.now();
+      const tc0 = Date.now();
       sectorFeatures(coldCtx, targetI, targetJ);
-      const coldMs = performance.now() - tc0;
+      const coldMs = Date.now() - tc0;
 
       console.log(
-        `[features-perf] sectorFeatures (${presetName} sec(${targetI},${targetJ})): warmWater=${warmBestMs.toFixed(2)} ms, coldWater=${coldMs.toFixed(2)} ms (budget ${BUDGETS.sectorFeaturesMs} ms)`,
+        `[features-perf] sectorFeatures (${presetName} sec(${targetI},${targetJ})): warmWater=${warmM.ms.toFixed(2)} ms (${warmM.normalisedMs.toFixed(2)} ms norm, runner ${warmM.runnerFactor.toFixed(2)}), coldWater=${coldMs.toFixed(2)} ms (budget ${BUDGETS.sectorFeaturesMs} ms)`,
       );
       // Real budget: 30 ms (`BUDGETS.sectorFeaturesMs`); test guard 10x = 300 ms (AGENTS.md rule 9).
-      expect(warmBestMs).toBeLessThan(BUDGETS.sectorFeaturesMs * 10);
+      expect(warmM.normalisedMs).toBeLessThan(BUDGETS.sectorFeaturesMs * 10);
     }
 
     // Lookup budget: warm walking lookup speed across dry points.
@@ -508,21 +503,24 @@ describe('notable features (worldgen)', () => {
     for (const pt of dryPts) featuresNear(ctx, pt, 250);
 
     const iters = 2000;
-    const bestUs = await bestOf(4, () => {
-      let sink = 0;
-      const t0 = performance.now();
-      for (let i = 0; i < iters; i++) {
-        const res = featuresNear(ctx, dryPts[i % dryPts.length] as RingPos, 250);
-        sink += res.length;
-      }
-      const us = ((performance.now() - t0) * 1000) / iters;
-      return sink >= 0 ? us : Number.POSITIVE_INFINITY;
-    });
+    let sink = 0;
+    const lookupM = await measureBudget(
+      () => {
+        for (let i = 0; i < iters; i++) {
+          const res = featuresNear(ctx, dryPts[i % dryPts.length] as RingPos, 250);
+          sink += res.length;
+        }
+      },
+      { rounds: 4, warmups: 1 },
+    );
+    const bestUs = (lookupM.ms * 1000) / iters;
+    const normUs = (lookupM.normalisedMs * 1000) / iters;
+    expect(sink).toBeGreaterThanOrEqual(0);
     console.log(
-      `[features-perf] featuresNear warm: ${bestUs.toFixed(3)} us (budget ${BUDGETS.featureLookupUs} us)`,
+      `[features-perf] featuresNear warm: ${bestUs.toFixed(3)} us (${normUs.toFixed(3)} us norm, runner ${lookupM.runnerFactor.toFixed(2)}, budget ${BUDGETS.featureLookupUs} us)`,
     );
     // Real budget: 20 us (`BUDGETS.featureLookupUs`); test guard 10x = 200 us (AGENTS.md rule 9).
-    expect(bestUs).toBeLessThan(BUDGETS.featureLookupUs * 10);
+    expect(normUs).toBeLessThan(BUDGETS.featureLookupUs * 10);
   });
 
   it('rejects non-finite featuresNear inputs, normalises -0 sector indices, and handles exact sector u boundaries', () => {

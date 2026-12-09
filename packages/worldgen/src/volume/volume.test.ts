@@ -1,6 +1,7 @@
 // Comprehensive deterministic unit & provisional-budget tests for M2 sparse editable terrain volumes
 // (docs/tasks/m2-digging-volume.md).
 import { normalisePos, type RingPos, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
@@ -633,7 +634,7 @@ describe('m2-digging-volume', () => {
     }
   });
 
-  it('meets provisional performance budgets within 10x CI headroom', () => {
+  it('meets provisional performance budgets within 10x CI headroom', async () => {
     const ctx = ringContext(makeSpec(presets.bishop));
     const store = createVolumeStore(ctx);
     const pt = findDryPoint(ctx);
@@ -646,76 +647,90 @@ describe('m2-digging-volume', () => {
     }
 
     const nQuery = 500;
-    const tBase0 = performance.now();
     let hSink = 0;
-    for (let i = 0; i < nQuery; i++) {
-      hSink += heightAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5));
-    }
-    const baseHeightUs = ((performance.now() - tBase0) * 1000) / nQuery;
-    const tBaseMat0 = performance.now();
-    for (let i = 0; i < nQuery; i++) {
-      hSink +=
-        heightAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5)) +
-        materialAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5));
-    }
-    const baseHeightMatUs = ((performance.now() - tBaseMat0) * 1000) / nQuery;
-    const tVol0 = performance.now();
-    for (let i = 0; i < nQuery; i++) {
-      hSink += sampleVolumeInto(
-        ctx,
-        store,
-        pt.ts0,
-        pt.s + (i & 31),
-        pt.u + (i >> 5),
-        pt.h + 1,
-        out,
-      ).densityM;
-    }
-    const untouchedVolUs = ((performance.now() - tVol0) * 1000) / nQuery;
+    const baseHeightM = await measureBudget(
+      () => {
+        for (let i = 0; i < nQuery; i++) {
+          hSink += heightAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5));
+        }
+      },
+      { rounds: 3, warmups: 1, pauseMs: 0 },
+    );
+    const baseHeightUs = (baseHeightM.ms * 1000) / nQuery;
+    const baseHeightMatM = await measureBudget(
+      () => {
+        for (let i = 0; i < nQuery; i++) {
+          hSink +=
+            heightAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5)) +
+            materialAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5));
+        }
+      },
+      { rounds: 3, warmups: 1, pauseMs: 0 },
+    );
+    const baseHeightMatUs = (baseHeightMatM.ms * 1000) / nQuery;
+    const untouchedVolM = await measureBudget(
+      () => {
+        for (let i = 0; i < nQuery; i++) {
+          hSink += sampleVolumeInto(
+            ctx,
+            store,
+            pt.ts0,
+            pt.s + (i & 31),
+            pt.u + (i >> 5),
+            pt.h + 1,
+            out,
+          ).densityM;
+        }
+      },
+      { rounds: 3, warmups: 1, pauseMs: 0 },
+    );
+    const untouchedVolUs = (untouchedVolM.ms * 1000) / nQuery;
     const untouchedOverheadUs = untouchedVolUs - baseHeightMatUs;
     expect(Number.isFinite(hSink)).toBe(true);
 
-    const tF0 = performance.now();
-    for (let i = 0; i < nQuery; i++) {
-      foundationHeightAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5));
-    }
-    const foundUs = ((performance.now() - tF0) * 1000) / nQuery;
+    const foundM = await measureBudget(
+      () => {
+        for (let i = 0; i < nQuery; i++) {
+          hSink += foundationHeightAt(ctx, pt.ts0, pt.s + (i & 31), pt.u + (i >> 5));
+        }
+      },
+      { rounds: 3, warmups: 1, pauseMs: 0 },
+    );
+    const foundUs = (foundM.ms * 1000) / nQuery;
 
     const digS = pt.s + 30;
     const digU = pt.u + 30;
     const digH = heightAt(ctx, pt.ts0, digS, digU);
-    const brushSamples: number[] = [];
-    for (let i = 0; i < 7; i++) {
-      const s0 = performance.now();
-      store.applyBrush({
-        kind: 'dig',
-        centre: { ts0: pt.ts0, s: digS + (i & 1) * 0.5, u: digU, h: digH - i * 0.25 },
-        radiusM: 4,
-      });
-      brushSamples.push(performance.now() - s0);
-    }
-    brushSamples.sort((a, b) => a - b);
-    const brushMs = brushSamples[Math.floor(brushSamples.length / 2)] ?? 0;
+    let brushIdx = 0;
+    const brushM = await measureBudget(
+      () => {
+        const i = brushIdx++;
+        store.applyBrush({
+          kind: 'dig',
+          centre: { ts0: pt.ts0, s: digS + (i & 1) * 0.5, u: digU, h: digH - i * 0.25 },
+          radiusM: 4,
+        });
+      },
+      { rounds: 5, warmups: 1 },
+    );
 
     const key = chunkKeyAt(ctx, pt.ts0, digS, digU, digH);
-    const tCold0 = performance.now();
+    const tCold0 = Date.now();
     const buf = fillPaddedChunk(ctx, store, key);
-    const fillColdMs = performance.now() - tCold0;
-    const fillSamples: number[] = [];
-    for (let i = 0; i < 9; i++) {
-      const s0 = performance.now();
-      fillPaddedChunk(ctx, store, key, buf);
-      fillSamples.push(performance.now() - s0);
-    }
-    fillSamples.sort((a, b) => a - b);
-    const fillMs = fillSamples[Math.floor(fillSamples.length / 2)] ?? 0;
+    const fillColdMs = Date.now() - tCold0;
+    const fillM = await measureBudget(
+      () => {
+        fillPaddedChunk(ctx, store, key, buf);
+      },
+      { rounds: 5, warmups: 1 },
+    );
 
     console.log(
-      `[m2-digging-volume] untouchedSample=${untouchedVolUs.toFixed(2)} us vs heightAt=${baseHeightUs.toFixed(2)} us / heightAt+materialAt=${baseHeightMatUs.toFixed(2)} us (dispatchOverhead=${untouchedOverheadUs.toFixed(2)} us, target <= 0.5 us), foundationHeightAt=${foundUs.toFixed(2)} us (budget 2 us), applyBrush(r=4)=${brushMs.toFixed(3)} ms (budget 2 ms), fillPaddedChunk(18^3)=${fillMs.toFixed(3)} ms warm / ${fillColdMs.toFixed(3)} ms cold-apron (budget 1.5 ms), chunks=${store.editedChunkCount}, bytes=${store.byteLength}`,
+      `[m2-digging-volume] untouchedSample=${untouchedVolUs.toFixed(2)} us vs heightAt=${baseHeightUs.toFixed(2)} us / heightAt+materialAt=${baseHeightMatUs.toFixed(2)} us (dispatchOverhead=${untouchedOverheadUs.toFixed(2)} us, target <= 0.5 us), foundationHeightAt=${foundUs.toFixed(2)} us (budget 2 us), applyBrush(r=4)=${brushM.ms.toFixed(3)} ms (${brushM.normalisedMs.toFixed(3)} ms norm, runner ${brushM.runnerFactor.toFixed(2)}, budget 2 ms), fillPaddedChunk(18^3)=${fillM.ms.toFixed(3)} ms (${fillM.normalisedMs.toFixed(3)} ms norm, runner ${fillM.runnerFactor.toFixed(2)}) warm / ${fillColdMs.toFixed(3)} ms cold-apron (budget 1.5 ms), chunks=${store.editedChunkCount}, bytes=${store.byteLength}`,
     );
     expect(store.editedChunkCount).toBeGreaterThan(0);
     // Real budgets: foundationHeightAt <= 2 us, applyBrush <= 2 ms, fillPaddedChunk <= 1.5 ms (fail at 10x in CI, higher for cold water carving inside foundationHeightAt).
-    expect(brushMs).toBeLessThan(20);
-    expect(fillMs).toBeLessThan(15);
+    expect(brushM.normalisedMs).toBeLessThan(20);
+    expect(fillM.normalisedMs).toBeLessThan(15);
   });
 });

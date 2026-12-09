@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
@@ -198,56 +199,49 @@ describe('climate fields', () => {
     expect(out).toEqual(climateAt(ctx, 0.1, 0.2));
   });
 
-  async function bestOf(runs: number, fn: (run: number) => number, pauseMs = 100): Promise<number> {
-    let best = Number.POSITIVE_INFINITY;
-    for (let r = 0; r < runs; r++) {
-      if (r > 0 && pauseMs > 0) await new Promise((resolve) => setTimeout(resolve, pauseMs));
-      const v = fn(r);
-      if (v < best) best = v;
-    }
-    return best;
-  }
-
   it('builds the grid quickly (budget 20 ms per ring; fails only at 10x)', async () => {
-    // Warm up the JIT across small, bishop (windSign -1), and great (1024-wide rim path),
-    // then take the best of six spaced fresh builds per preset: CI runners share CPU across
-    // concurrent packages, so unspaced retries land inside a single burst.
+    // Warm up the JIT across small, bishop (windSign -1), and great (1024-wide rim path).
     ringClimate(ctxFor('climate-perf-warm-small', presets.small));
     ringClimate(ctxFor('climate-perf-warm-bishop', presets.bishop));
     ringClimate(ctxFor('climate-perf-warm-great', presets.great));
-    const runs = 6;
+    const rounds = 5;
+    const warmups = 1;
     for (const [name, overrides] of Object.entries(presets)) {
-      const ctxs = Array.from({ length: runs }, (_, r) =>
+      const ctxs = Array.from({ length: rounds + warmups }, (_, r) =>
         ctxFor(`climate-perf-${name}-${r}`, overrides),
       );
+      let runIdx = 0;
       let size = '';
-      const best = await bestOf(
-        runs,
-        (r) => {
-          const ctx = ctxs[r] as ReturnType<typeof ringContext>;
-          const t0 = performance.now();
+      const m = await measureBudget(
+        () => {
+          const ctx = ctxs[runIdx++] as ReturnType<typeof ringContext>;
           const g = ringClimate(ctx);
-          const elapsed = performance.now() - t0;
           size = `${g.ns} x ${g.nu}`;
-          return elapsed;
         },
-        150,
+        { rounds, warmups },
       );
-      console.log(`climate grid ${name}: ${best.toFixed(2)} ms (${size})`);
-      expect(best).toBeLessThan(200);
+      console.log(
+        `climate grid ${name}: ${m.ms.toFixed(2)} ms (${m.normalisedMs.toFixed(2)} ms norm, runner ${m.runnerFactor.toFixed(2)}, ${size})`,
+      );
+      expect(m.normalisedMs).toBeLessThan(200);
     }
     const ctx = ctxFor('climate-perf-sample');
     ringClimate(ctx);
     const out = createClimateSample();
     const n = 100_000;
-    const ns = await bestOf(3, () => {
-      const t0 = performance.now();
-      for (let k = 0; k < n; k++) climateInto(ctx, k / n, ((k * 7) % 200) / 100 - 1, out);
-      return ((performance.now() - t0) * 1e6) / n;
-    });
+    const sampleM = await measureBudget(
+      () => {
+        for (let k = 0; k < n; k++) climateInto(ctx, k / n, ((k * 7) % 200) / 100 - 1, out);
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    const ns = (sampleM.ms * 1e6) / n;
+    const normNs = (sampleM.normalisedMs * 1e6) / n;
     // Real budget 1 µs a sample.
-    console.log(`climateInto: ${ns.toFixed(0)} ns a sample`);
-    expect(ns).toBeLessThan(10_000);
+    console.log(
+      `climateInto: ${ns.toFixed(0)} ns a sample (${normNs.toFixed(0)} ns norm, runner ${sampleM.runnerFactor.toFixed(2)})`,
+    );
+    expect(normNs).toBeLessThan(10_000);
   });
 
   it('guards empty marchAcross, non-positive/non-finite step lengths, and non-finite climateInto args (#911)', () => {
