@@ -3,7 +3,7 @@ import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { JobPool, type PortLike } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
 import type { RingContext } from './context/ring-context.ts';
-import { startWorldgenWorker, type WorldgenJobHandler } from './worker.ts';
+import { registerJobHandlers, startWorldgenWorker, type WorldgenJobHandler } from './worker.ts';
 
 function makeFakeScope() {
   const listeners = new Map<string, Set<(ev: unknown) => void>>();
@@ -164,5 +164,129 @@ describe('startWorldgenWorker lifecycle, LRU ring cache, and payload guards (#67
     jobsChannel.port2.close();
     obsChannel.port1.close();
     obsChannel.port2.close();
+  });
+
+  it('isolates malformed setRing/init messages, rolls back failed init listeners, and hardens stop() teardown (#1816)', async () => {
+    // 1. registerJobHandlers rejects empty/whitespace-only handler kinds.
+    expect(() =>
+      registerJobHandlers({
+        './bad/job.ts': {
+          jobHandler: {
+            kind: '   ',
+            handle: () => ({ result: {} as GenResult }),
+          } as unknown as WorldgenJobHandler<GenJob, GenResult>,
+        },
+      }),
+    ).toThrow(/does not export/);
+
+    const scope = makeFakeScope();
+    const jobsChannel = new MessageChannel();
+    const obsChannel = new MessageChannel();
+    const obsRecords: unknown[] = [];
+    obsChannel.port1.addEventListener('message', (ev) => {
+      obsRecords.push(ev.data);
+    });
+    obsChannel.port1.start();
+
+    const specA = ringSpecFromName('worker-guard-a', presets.small).spec;
+    const badSpec = { ...specA, circumferenceM: 0 };
+    const handlers = new Map<string, WorldgenJobHandler<GenJob, GenResult>>();
+    handlers.set('ping', {
+      kind: 'ping',
+      handle(ctx: RingContext) {
+        return { result: { ok: ctx.ringKey } as unknown as GenResult };
+      },
+    } as unknown as WorldgenJobHandler<GenJob, GenResult>);
+
+    const handle = startWorldgenWorker(scope as unknown as WorkerScope, handlers);
+
+    // 2. Malformed init (null jobs or negative index) is ignored without attaching listeners or wedging init.
+    scope.dispatch('message', {
+      data: { v: PROTOCOL_VERSION, type: 'init', index: 0, jobs: null, obs: obsChannel.port2 },
+    });
+    scope.dispatch('message', {
+      data: {
+        v: PROTOCOL_VERSION,
+        type: 'init',
+        index: -1,
+        jobs: jobsChannel.port2,
+        obs: obsChannel.port2,
+      },
+    });
+    expect(scope.listenerCount('error')).toBe(0);
+    expect(scope.listenerCount('unhandledrejection')).toBe(0);
+
+    // 3. Throwing jobs.addEventListener rolls back listeners & initialised flag so a valid init still succeeds.
+    const badPort = {
+      postMessage() {},
+      addEventListener() {
+        throw new Error('broken port');
+      },
+    };
+    scope.dispatch('message', {
+      data: { v: PROTOCOL_VERSION, type: 'init', index: 0, jobs: badPort, obs: obsChannel.port2 },
+    });
+    expect(scope.listenerCount('error')).toBe(0);
+    expect(scope.listenerCount('unhandledrejection')).toBe(0);
+
+    // Valid init now succeeds cleanly.
+    scope.dispatch('message', {
+      data: {
+        v: PROTOCOL_VERSION,
+        type: 'init',
+        index: 0,
+        jobs: jobsChannel.port2,
+        obs: obsChannel.port2,
+      },
+    });
+    expect(scope.listenerCount('error')).toBe(1);
+    expect(scope.listenerCount('unhandledrejection')).toBe(1);
+
+    // 4. Malformed setRing reports via obsPort and preserves the prior valid RingContext.
+    const pool = new JobPool<GenJob, GenResult>([jobsChannel.port1 as unknown as PortLike], {
+      maxInFlightPerWorker: 2,
+    });
+    type BroadcastMsg = Parameters<typeof pool.broadcast>[0];
+    pool.broadcast({
+      v: PROTOCOL_VERSION,
+      type: 'setRing',
+      spec: specA,
+    } as unknown as BroadcastMsg);
+    pool.broadcast({
+      v: PROTOCOL_VERSION,
+      type: 'setRing',
+      spec: badSpec,
+    } as unknown as BroadcastMsg);
+
+    const res = (await pool.submit(
+      { kind: 'ping', ringKey: ringKey(specA) } as unknown as GenJob,
+      0,
+    ).result) as unknown as { ok: string };
+    expect(res.ok).toBe(ringKey(specA));
+    expect(handle.context?.ringKey).toBe(ringKey(specA));
+    // Wait a microtask/tick for obsChannel delivery.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(obsRecords.length).toBeGreaterThanOrEqual(2);
+
+    // 5. stop() still removes listeners, clears context, and closes obsPort even if port teardown throws.
+    let obsClosed = false;
+    const origObsClose = obsChannel.port2.close.bind(obsChannel.port2);
+    obsChannel.port2.close = () => {
+      obsClosed = true;
+      origObsClose();
+    };
+    jobsChannel.port2.removeEventListener = () => {
+      throw new Error('detached jobs port');
+    };
+    expect(() => handle.stop()).not.toThrow();
+    expect(scope.listenerCount('error')).toBe(0);
+    expect(scope.listenerCount('unhandledrejection')).toBe(0);
+    expect(handle.context).toBeNull();
+    expect(obsClosed).toBe(true);
+
+    pool.close();
+    jobsChannel.port1.close();
+    jobsChannel.port2.close();
+    obsChannel.port1.close();
   });
 });

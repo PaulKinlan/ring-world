@@ -48,7 +48,12 @@ export function registerJobHandlers(
   for (const file of Object.keys(modules).sort()) {
     const mod = modules[file];
     const handler = mod?.jobHandler ?? mod?.default;
-    if (!handler || typeof handler.kind !== 'string' || typeof handler.handle !== 'function') {
+    if (
+      !handler ||
+      typeof handler.kind !== 'string' ||
+      handler.kind.trim().length === 0 ||
+      typeof handler.handle !== 'function'
+    ) {
       throw new Error(`${file} does not export \`jobHandler\` (or default) with kind and handle`);
     }
     if (registry.has(handler.kind)) {
@@ -78,6 +83,21 @@ function epochMs(): number {
   return Math.round(performance.timeOrigin + performance.now());
 }
 
+function isPortLike(v: unknown): v is PortLike {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    typeof (v as PortLike).postMessage === 'function' &&
+    (typeof (v as PortLike).addEventListener === 'function' || 'onmessage' in v)
+  );
+}
+
+function isPostablePort(v: unknown): v is MessagePort {
+  return (
+    typeof v === 'object' && v !== null && typeof (v as MessagePort).postMessage === 'function'
+  );
+}
+
 /**
  * Start a worldgen worker on `scope`. Waits for main's `init` (`MainToGen`), then serves
  * `GenJob`s over `init.jobs` with `@arcward/transport`'s `serveJobs` and handles `setRing`
@@ -97,7 +117,26 @@ export function startWorldgenWorker(
   let obsPort: MessagePort | null = null;
   let threadId: ThreadId = 'gen0';
   let initialised = false;
+  let stopped = false;
   let listenersAttached = false;
+
+  const detachErrorListeners = (): void => {
+    if (!listenersAttached) return;
+    listenersAttached = false;
+    const removableScope = scope as WorkerScope & {
+      removeEventListener?: WorkerScope['addEventListener'];
+    };
+    try {
+      removableScope.removeEventListener?.('error', onError);
+    } catch {
+      // Ignore scope listener cleanup errors during teardown.
+    }
+    try {
+      removableScope.removeEventListener?.('unhandledrejection', onRejection);
+    } catch {
+      // Ignore scope listener cleanup errors during teardown.
+    }
+  };
 
   const postError = (msg: string, stack?: string, src?: string): void => {
     if (!obsPort) return;
@@ -132,7 +171,15 @@ export function startWorldgenWorker(
   };
 
   const setRing = (spec: Parameters<typeof ringContext>[0]): void => {
-    const ctx = ringContext(spec);
+    if (stopped) return;
+    let ctx: RingContext;
+    try {
+      ctx = ringContext(spec);
+    } catch (err) {
+      const e = err instanceof Error ? err : new Error(String(err));
+      postError(`worldgen worker failed setRing: ${e.message}`, e.stack);
+      return;
+    }
     current = ctx;
     // Refresh recency order even when reselecting an already-cached ring so
     // switching A -> B -> A -> C evicts B rather than A (LRU).
@@ -147,43 +194,54 @@ export function startWorldgenWorker(
   };
 
   const handleInit = (msg: MainToGen): void => {
-    if (initialised) return;
+    if (initialised || stopped) return;
+    if (!isPortLike(msg.jobs) || !Number.isInteger(msg.index) || msg.index < 0) return;
+    const nextObs = isPostablePort(msg.obs) ? msg.obs : null;
     initialised = true;
     threadId = `gen${msg.index}`;
-    obsPort = msg.obs;
-    scope.addEventListener('error', onError);
-    scope.addEventListener('unhandledrejection', onRejection);
-    listenersAttached = true;
+    obsPort = nextObs;
+    try {
+      scope.addEventListener('error', onError);
+      scope.addEventListener('unhandledrejection', onRejection);
+      listenersAttached = true;
 
-    stopJobs = serveJobs<GenJob, GenResult>(
-      msg.jobs,
-      (job) => {
-        if (
-          !job ||
-          typeof job !== 'object' ||
-          typeof job.kind !== 'string' ||
-          typeof job.ringKey !== 'string'
-        ) {
-          throw new Error('worldgen worker received malformed job payload');
-        }
-        const handler = handlers.get(job.kind);
-        if (!handler) {
-          throw new Error(`worldgen worker has no handler for job kind "${job.kind}"`);
-        }
-        const ctx = contexts.get(job.ringKey);
-        if (!ctx) {
-          throw new Error(`worldgen worker has no RingContext for ringKey "${job.ringKey}"`);
-        }
-        return handler.handle(ctx, job);
-      },
-      {
-        onMessage(m) {
-          if (isMessage(m) && m.type === 'setRing' && m.spec && typeof m.spec === 'object') {
-            setRing(m.spec);
+      stopJobs = serveJobs<GenJob, GenResult>(
+        msg.jobs,
+        (job) => {
+          if (
+            !job ||
+            typeof job !== 'object' ||
+            typeof job.kind !== 'string' ||
+            typeof job.ringKey !== 'string'
+          ) {
+            throw new Error('worldgen worker received malformed job payload');
           }
+          const handler = handlers.get(job.kind);
+          if (!handler) {
+            throw new Error(`worldgen worker has no handler for job kind "${job.kind}"`);
+          }
+          const ctx = contexts.get(job.ringKey);
+          if (!ctx) {
+            throw new Error(`worldgen worker has no RingContext for ringKey "${job.ringKey}"`);
+          }
+          return handler.handle(ctx, job);
         },
-      },
-    );
+        {
+          onMessage(m) {
+            if (isMessage(m) && m.type === 'setRing' && m.spec && typeof m.spec === 'object') {
+              setRing(m.spec);
+            }
+          },
+        },
+      );
+    } catch (err) {
+      detachErrorListeners();
+      initialised = false;
+      stopJobs = null;
+      const e = err instanceof Error ? err : new Error(String(err));
+      postError(`worldgen worker init failed: ${e.message}`, e.stack);
+      obsPort = null;
+    }
   };
 
   const unlistenScope = listen(scope as unknown as PortLike, (ev) => {
@@ -199,27 +257,33 @@ export function startWorldgenWorker(
       return current;
     },
     stop() {
-      stopJobs?.();
+      stopped = true;
+      const stopJ = stopJobs;
       stopJobs = null;
-      unlistenScope();
-      if (listenersAttached) {
-        const removableScope = scope as WorkerScope & {
-          removeEventListener?: WorkerScope['addEventListener'];
-        };
-        removableScope.removeEventListener?.('error', onError);
-        removableScope.removeEventListener?.('unhandledrejection', onRejection);
-        listenersAttached = false;
+      if (stopJ) {
+        try {
+          stopJ();
+        } catch {
+          // Ignore teardown errors on detached or stubbed job ports.
+        }
       }
+      try {
+        unlistenScope();
+      } catch {
+        // Ignore scope unlisten errors during shutdown.
+      }
+      detachErrorListeners();
       contexts.clear();
       ringOrder.length = 0;
       current = null;
       if (obsPort) {
+        const port = obsPort;
+        obsPort = null;
         try {
-          obsPort.close();
+          port.close();
         } catch {
           // Ignore close errors on stubbed or already-closed ports.
         }
-        obsPort = null;
       }
     },
   };
