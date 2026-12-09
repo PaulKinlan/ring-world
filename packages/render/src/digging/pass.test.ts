@@ -4,6 +4,7 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { buildDiggingShaderWgsl, DiggingPass } from './pass.ts';
 import type { DigChunkMesh } from './types.ts';
+import { DIG_FOUNDATION_FLAG } from './types.ts';
 
 function fakeMesh(minS = 0, maxS = 16, minU = 0, maxU = 16, minH = 0, maxH = 8): DigChunkMesh {
   return {
@@ -679,6 +680,221 @@ describe('DiggingPass lifecycle and option guards', () => {
       const wgsl = buildDiggingShaderWgsl();
       expect(wgsl).toContain('var brush = 0.5;');
       expect(wgsl).not.toContain('let brush = select(0.5, digNoise2Grad(');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
+  it('buildDiggingShaderWgsl emits conservative overrides and gates enable f16 on useF16', () => {
+    const f32Wgsl = buildDiggingShaderWgsl();
+    expect(buildDiggingShaderWgsl(false)).toBe(f32Wgsl);
+    expect(f32Wgsl).toContain('alias hf = f32;');
+    expect(f32Wgsl).toContain('override DIG_HAS_FOUNDATION: bool = true;');
+    expect(f32Wgsl).toContain('override DIG_HAS_ROCK: bool = true;');
+    expect(f32Wgsl).toContain('override DIG_DETAIL_TIER: u32 = 2u;');
+    expect(f32Wgsl).toContain('override DIG_LARGE_RING: bool = false;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).not.toContain('alias hf = f16;');
+
+    const f16Wgsl = buildDiggingShaderWgsl(true);
+    expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Wgsl).toContain('alias hf = f16;');
+    expect(f16Wgsl).not.toContain('alias hf = f32;');
+    expect(f16Wgsl).toContain('fn digHash24(');
+    expect(f16Wgsl).toContain(') -> vec4<f32>');
+    expect(f16Wgsl).toContain('var brush = 0.5;');
+    expect(f16Wgsl).toContain('sunLen2 > 1e-8');
+    expect(f16Wgsl).toContain('pertRawLen2 > 1e-8');
+  });
+
+  it('detects shader-f16, compiles lazy async specializations once, falls back cleanly, and cancels stale async compiles on destroy', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      COPY_DST: 0x08,
+    });
+    try {
+      const shaderCodes: string[] = [];
+      const syncLabels: string[] = [];
+      const asyncCalls: Array<{
+        label: string;
+        vertexConstants?: Record<string, number>;
+        fragmentConstants?: Record<string, number>;
+        resolve: (pipeline: GPURenderPipeline) => void;
+      }> = [];
+      const setPipelineLog: string[] = [];
+      let deferAsync = false;
+
+      const makeMockDevice = (withF16: boolean) =>
+        ({
+          features: new Set(withF16 ? ['shader-f16'] : []),
+          createBuffer: () => ({ destroy: vi.fn() }),
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createBindGroup: () => ({}),
+          createShaderModule: (desc: { code: string }) => {
+            shaderCodes.push(desc.code);
+            return {};
+          },
+          createRenderPipeline: (desc: { label?: string }) => {
+            const label = desc.label ?? 'sync';
+            syncLabels.push(label);
+            return { label } as unknown as GPURenderPipeline;
+          },
+          createRenderPipelineAsync: (desc: {
+            label?: string;
+            vertex?: { constants?: Record<string, number> };
+            fragment?: { constants?: Record<string, number> };
+          }) => {
+            const label = desc.label ?? 'async';
+            if (!deferAsync) {
+              // Initial 5 default pipelines resolve immediately.
+              return Promise.resolve({ label } as unknown as GPURenderPipeline);
+            }
+            return new Promise<GPURenderPipeline>((resolve) => {
+              asyncCalls.push({
+                label,
+                vertexConstants: desc.vertex?.constants,
+                fragmentConstants: desc.fragment?.constants,
+                resolve,
+              });
+            });
+          },
+          queue: { writeBuffer: vi.fn() },
+        }) as unknown as GPUDevice;
+
+      const pass = new DiggingPass();
+      const ring: RingSpec = {
+        ...debugRing(),
+        radiusM: 1_000_000,
+        circumferenceM: 2 * Math.PI * 1_000_000,
+      };
+      // First verify non-f16 fallback omits enable f16;.
+      await pass.init(makeMockDevice(false), ring);
+      expect(shaderCodes[0]).not.toContain('enable f16;');
+
+      // Re-init with shader-f16 enabled; init compiles default pipelines, then defer lazy specs.
+      await pass.init(makeMockDevice(true), ring);
+      expect(shaderCodes[1]?.startsWith('enable f16;\n')).toBe(true);
+      deferAsync = true;
+
+      const rockMesh = fakeMesh(0, 16, 0, 16, 0, 8);
+      rockMesh.materials.fill(2);
+      pass.enqueueChunk('rock-0', { ts0: 0, s: 20, u: 0, h: 0 }, rockMesh);
+
+      const makeEncoder = () => {
+        const passEnc = {
+          setPipeline: (p: { label?: string }) => {
+            setPipelineLog.push(p.label ?? 'unknown');
+          },
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(),
+          end: vi.fn(),
+        };
+        return {
+          encoder: {
+            beginRenderPass: vi.fn(() => passEnc),
+          } as unknown as GPUCommandEncoder,
+          passEnc: passEnc as unknown as GPURenderPassEncoder,
+        };
+      };
+
+      const makeCtx = (camS: number, seq: number, prepassRan = false): HifiFrameContext => {
+        const { encoder } = makeEncoder();
+        return {
+          encoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1920,
+          height: 1080,
+          quality: 'high',
+          timeS: 0,
+          dtS: 1 / 60,
+          frameIndex: seq,
+          frameSeq: seq,
+          prepassRan,
+          origin: { absS: camS, ts0: 0, s: camS, u: 0, h: 0 },
+          view: { ts0: 0, s: camS, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.15, timeS: 0 },
+          ring,
+        } as unknown as HifiFrameContext;
+      };
+
+      // Frame 1 close rock-only large ring: uses fallback digging-lit-greater while queuing async spec.
+      pass.encode(makeCtx(0, 1, false));
+      expect(setPipelineLog.at(-1)).toBe('digging-lit-greater');
+      expect(asyncCalls).toHaveLength(1);
+      expect(asyncCalls[0]?.label).toBe('digging-lit-greater-s26');
+      expect(asyncCalls[0]?.vertexConstants).toEqual({ DIG_LARGE_RING: 1 });
+      expect(asyncCalls[0]?.fragmentConstants).toEqual({
+        DIG_HAS_FOUNDATION: 0,
+        DIG_HAS_ROCK: 1,
+        DIG_DETAIL_TIER: 2,
+      });
+
+      // Frame 2 while still pending must not duplicate async compile.
+      pass.encode(makeCtx(0, 2, false));
+      expect(asyncCalls).toHaveLength(1);
+      expect(setPipelineLog.at(-1)).toBe('digging-lit-greater');
+
+      // Resolve async pipeline and verify Frame 3 switches to specialized pipeline.
+      asyncCalls[0]?.resolve({ label: asyncCalls[0].label } as unknown as GPURenderPipeline);
+      await Promise.resolve();
+      pass.encode(makeCtx(0, 3, false));
+      expect(setPipelineLog.at(-1)).toBe('digging-lit-greater-s26');
+
+      // Far camera >= 68 m selects DIG_DETAIL_TIER: 0 -> key = 0 | 2 | (0 << 2) | 16 = 18.
+      pass.encode(makeCtx(-120, 4, false));
+      expect(asyncCalls).toHaveLength(2);
+      expect(asyncCalls[1]?.label).toBe('digging-lit-greater-s18');
+      expect(asyncCalls[1]?.fragmentConstants).toEqual({
+        DIG_HAS_FOUNDATION: 0,
+        DIG_HAS_ROCK: 1,
+        DIG_DETAIL_TIER: 0,
+      });
+
+      // Shared prepass (frameSeq 5) compiles digging-prepass-s6 (no DIG_DETAIL_TIER) and lit-equal-s26.
+      const preCtx = makeCtx(0, 5, true);
+      const { passEnc } = makeEncoder();
+      pass.prepass(preCtx, passEnc);
+      pass.encode(preCtx);
+      expect(asyncCalls).toHaveLength(4);
+      expect(asyncCalls[2]?.label).toBe('digging-prepass-s6');
+      expect(asyncCalls[2]?.fragmentConstants).toEqual({
+        DIG_HAS_FOUNDATION: 0,
+        DIG_HAS_ROCK: 1,
+      });
+      expect(asyncCalls[3]?.label).toBe('digging-lit-equal-s26');
+
+      // Upload a foundation-only chunk (after clearing rock chunk) -> DIG_HAS_FOUNDATION=1, DIG_HAS_ROCK=0.
+      pass.clearChunks();
+      const foundMesh = fakeMesh(0, 16, 0, 16, 0, 8);
+      foundMesh.materials.fill(DIG_FOUNDATION_FLAG | 5);
+      pass.enqueueChunk('found-0', { ts0: 0, s: 20, u: 0, h: 0 }, foundMesh);
+      pass.encode(makeCtx(0, 6, false));
+      expect(asyncCalls).toHaveLength(5);
+      expect(asyncCalls[4]?.fragmentConstants).toEqual({
+        DIG_HAS_FOUNDATION: 1,
+        DIG_HAS_ROCK: 0,
+        DIG_DETAIL_TIER: 2,
+      });
+
+      // Resolving pending async pipeline after destroy() must be ignored cleanly.
+      const pendingAfterDestroy = asyncCalls[4];
+      expect(pendingAfterDestroy).toBeDefined();
+      pass.destroy();
+      expect(() => {
+        pendingAfterDestroy?.resolve({
+          label: pendingAfterDestroy.label,
+        } as unknown as GPURenderPipeline);
+      }).not.toThrow();
     } finally {
       vi.unstubAllGlobals();
     }

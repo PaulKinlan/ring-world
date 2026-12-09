@@ -31,6 +31,7 @@ import { DigMesherScratch, meshDensityChunk } from './surface-nets.ts';
 import {
   type DensityChunkView,
   DIG_FLAG,
+  DIG_FOUNDATION_FLAG,
   DIG_MAX_UPLOADS_PER_FRAME,
   DIG_UPLOAD_SLICE_MS,
   DIG_VERTEX_STRIDE_BYTES,
@@ -92,6 +93,8 @@ interface ResidentMeta {
   readonly modS: number;
   readonly modU: number;
   readonly modH: number;
+  readonly hasFoundation: boolean;
+  readonly hasRock: boolean;
 }
 
 interface DrawEntry {
@@ -100,16 +103,62 @@ interface DrawEntry {
   distSq: number;
 }
 
+const LIT_SPEC_COUNT = 32;
+const PREPASS_SPEC_COUNT = 8;
+// Matches WGSL override defaults: DIG_HAS_FOUNDATION=true, DIG_HAS_ROCK=true, DIG_DETAIL_TIER=2, DIG_LARGE_RING=false.
+const DEFAULT_LIT_SPEC_KEY = 1 | 2 | (2 << 2);
+const DEFAULT_PREPASS_SPEC_KEY = 1 | 2;
+
+function encodeLitSpecKey(
+  hasFoundation: boolean,
+  hasRock: boolean,
+  detailTier: number,
+  largeRing: boolean,
+): number {
+  return (
+    (hasFoundation ? 1 : 0) | (hasRock ? 2 : 0) | ((detailTier & 3) << 2) | (largeRing ? 16 : 0)
+  );
+}
+
+function encodePrepassSpecKey(
+  hasFoundation: boolean,
+  hasRock: boolean,
+  largeRing: boolean,
+): number {
+  return (hasFoundation ? 1 : 0) | (hasRock ? 2 : 0) | (largeRing ? 4 : 0);
+}
+
+function classifyChunkMaterials(materials: Uint8Array): {
+  hasFoundation: boolean;
+  hasRock: boolean;
+} {
+  let hasFoundation = false;
+  let hasRock = false;
+  for (let i = 0; i < materials.length; i++) {
+    const m = materials[i];
+    if (m === undefined) continue;
+    if ((m & DIG_FOUNDATION_FLAG) !== 0) {
+      hasFoundation = true;
+    } else {
+      hasRock = true;
+    }
+    if (hasFoundation && hasRock) break;
+  }
+  return { hasFoundation, hasRock };
+}
+
 /** Builds the complete WGSL module combining frame uniforms, cylinder curvature, octahedral encoding and M1.5 hooks. */
-export function buildDiggingShaderWgsl(): string {
-  return [
+export function buildDiggingShaderWgsl(useF16 = false): string {
+  const mainWgsl = useF16 ? diggingWgsl.replace('alias hf = f32;', 'alias hf = f16;') : diggingWgsl;
+  const body = [
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientAtWgsl,
     shadowAtWgsl,
-    diggingWgsl,
+    mainWgsl,
   ].join('\n');
+  return useF16 ? `enable f16;\n${body}` : body;
 }
 
 function buildMaterialPalette(): Float32Array<ArrayBuffer> {
@@ -139,7 +188,7 @@ function wrapTriplanar(v: number): number {
   return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
-function cloneOrigin(origin: RingPos): ResidentMeta {
+function cloneOrigin(origin: RingPos): Omit<ResidentMeta, 'hasFoundation' | 'hasRock'> {
   const tileMod =
     Number.isInteger(origin.ts0) && TILE_BASE_M % TRIPLANAR_WRAP_M === 0
       ? 0
@@ -202,6 +251,11 @@ export class DiggingPass implements FrameHookPass {
   #paletteBuffer: GPUBuffer | null = null;
   #instanceBuffer: GPUBuffer | null = null;
   #bgl: GPUBindGroupLayout | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
+  #module: GPUShaderModule | null = null;
+  #vertexBuffers: GPUVertexBufferLayout[] | null = null;
+  #primitive: GPUPrimitiveState | null = null;
+  #supportsAsyncPipeline = false;
   #bindGroup: GPUBindGroup | null = null;
   #cachedFrameUniforms: GPUBuffer | null = null;
   #litGreaterPipeline: GPURenderPipeline | null = null;
@@ -209,6 +263,14 @@ export class DiggingPass implements FrameHookPass {
   #debugGreaterPipeline: GPURenderPipeline | null = null;
   #debugEqualPipeline: GPURenderPipeline | null = null;
   #prepassPipeline: GPURenderPipeline | null = null;
+  readonly #litGreaterSpecs: (GPURenderPipeline | null)[] = new Array(LIT_SPEC_COUNT).fill(null);
+  readonly #litEqualSpecs: (GPURenderPipeline | null)[] = new Array(LIT_SPEC_COUNT).fill(null);
+  readonly #prepassSpecs: (GPURenderPipeline | null)[] = new Array(PREPASS_SPEC_COUNT).fill(null);
+  readonly #litGreaterPending = new Uint8Array(LIT_SPEC_COUNT);
+  readonly #litEqualPending = new Uint8Array(LIT_SPEC_COUNT);
+  readonly #prepassPending = new Uint8Array(PREPASS_SPEC_COUNT);
+  #activeSpecKey = DEFAULT_LIT_SPEC_KEY;
+  #activePrepassKey = DEFAULT_PREPASS_SPEC_KEY;
 
   readonly #instanceData: Float32Array<ArrayBuffer>;
   readonly #remeshHist = obs.hist('digging.remesh.ms');
@@ -350,6 +412,11 @@ export class DiggingPass implements FrameHookPass {
     this.#paletteBuffer = null;
     this.#instanceBuffer = null;
     this.#bgl = null;
+    this.#pipelineLayout = null;
+    this.#module = null;
+    this.#vertexBuffers = null;
+    this.#primitive = null;
+    this.#supportsAsyncPipeline = false;
     this.#bindGroup = null;
     this.#cachedFrameUniforms = null;
     this.#litGreaterPipeline = null;
@@ -357,6 +424,14 @@ export class DiggingPass implements FrameHookPass {
     this.#debugGreaterPipeline = null;
     this.#debugEqualPipeline = null;
     this.#prepassPipeline = null;
+    this.#litGreaterSpecs.fill(null);
+    this.#litEqualSpecs.fill(null);
+    this.#prepassSpecs.fill(null);
+    this.#litGreaterPending.fill(0);
+    this.#litEqualPending.fill(0);
+    this.#prepassPending.fill(0);
+    this.#activeSpecKey = DEFAULT_LIT_SPEC_KEY;
+    this.#activePrepassKey = DEFAULT_PREPASS_SPEC_KEY;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthWriteAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthEqualAttachment.view = undefined as unknown as GPUTextureView;
@@ -390,9 +465,11 @@ export class DiggingPass implements FrameHookPass {
         label: 'digging-layout',
         bindGroupLayouts: [bgl],
       });
+      const useF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const module = device.createShaderModule({
         label: 'digging-shader',
-        code: buildDiggingShaderWgsl(),
+        code: buildDiggingShaderWgsl(useF16),
       });
       const vertexBuffers: GPUVertexBufferLayout[] = [
         {
@@ -518,11 +595,21 @@ export class DiggingPass implements FrameHookPass {
       this.#paletteBuffer = paletteBuffer;
       this.#instanceBuffer = instanceBuffer;
       this.#bgl = bgl;
+      this.#pipelineLayout = layout;
+      this.#module = module;
+      this.#vertexBuffers = vertexBuffers;
+      this.#primitive = primitive;
+      this.#supportsAsyncPipeline = typeof device.createRenderPipelineAsync === 'function';
       this.#litGreaterPipeline = litGreaterPipeline;
       this.#litEqualPipeline = litEqualPipeline;
       this.#debugGreaterPipeline = debugGreaterPipeline;
       this.#debugEqualPipeline = debugEqualPipeline;
       this.#prepassPipeline = prepassPipeline;
+      this.#litGreaterSpecs[DEFAULT_LIT_SPEC_KEY] = litGreaterPipeline;
+      this.#litEqualSpecs[DEFAULT_LIT_SPEC_KEY] = litEqualPipeline;
+      this.#prepassSpecs[DEFAULT_PREPASS_SPEC_KEY] = prepassPipeline;
+      this.#activeSpecKey = DEFAULT_LIT_SPEC_KEY;
+      this.#activePrepassKey = DEFAULT_PREPASS_SPEC_KEY;
       this.#cachedFrameUniforms = null;
       this.#bindGroup = null;
       this.#preparedEncoder = null;
@@ -626,7 +713,8 @@ export class DiggingPass implements FrameHookPass {
         this.#resident.delete(key);
       } else {
         const base = cloneOrigin(entry.origin);
-        this.#resident.set(key, { ...base, key });
+        const { hasFoundation, hasRock } = classifyChunkMaterials(mesh.materials);
+        this.#resident.set(key, { ...base, key, hasFoundation, hasRock });
       }
       this.#lastFrameUploads += 1;
       this.#totalUploads += 1;
@@ -706,6 +794,10 @@ export class DiggingPass implements FrameHookPass {
     const safeR =
       Number.isFinite(ctx.ring.radiusM) && ctx.ring.radiusM > 1000 ? ctx.ring.radiusM : 1000;
     let instanceIndex = 0;
+    let anyFoundation = false;
+    let anyRock = false;
+    let minDrawDist = Number.POSITIVE_INFINITY;
+    let maxDrawS = 0;
 
     for (const meta of this.#resident.values()) {
       if (instanceIndex >= this.#maxChunks) break;
@@ -721,25 +813,27 @@ export class DiggingPass implements FrameHookPass {
       const distSq = ds * ds + du * du + dh * dh;
       if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(distSq)) continue;
 
-      if (cullActive) {
-        const b = slot.bounds;
-        if (
-          Number.isFinite(b.minS) &&
-          Number.isFinite(b.maxS) &&
-          Number.isFinite(b.minU) &&
-          Number.isFinite(b.maxU) &&
-          Number.isFinite(b.minH) &&
-          Number.isFinite(b.maxH)
-        ) {
-          const hs = 0.5 * (b.maxS - b.minS);
-          const hu = 0.5 * (b.maxU - b.minU);
-          const hh = 0.5 * (b.maxH - b.minH);
-          if (hs >= 0 && hu >= 0 && hh >= 0) {
-            const cs = ds + 0.5 * (b.minS + b.maxS);
-            const cu = du + 0.5 * (b.minU + b.maxU);
-            const ch = dh + 0.5 * (b.minH + b.maxH);
-            const curvPad = Math.min(16, (cs * cs) / (2 * safeR));
-            const r = Math.hypot(hs, hu, hh) + curvPad + 1.0;
+      let minDistM = 0;
+      let maxS = Math.abs(ds) + 32;
+      const b = slot.bounds;
+      if (
+        Number.isFinite(b.minS) &&
+        Number.isFinite(b.maxS) &&
+        Number.isFinite(b.minU) &&
+        Number.isFinite(b.maxU) &&
+        Number.isFinite(b.minH) &&
+        Number.isFinite(b.maxH)
+      ) {
+        const hs = 0.5 * (b.maxS - b.minS);
+        const hu = 0.5 * (b.maxU - b.minU);
+        const hh = 0.5 * (b.maxH - b.minH);
+        if (hs >= 0 && hu >= 0 && hh >= 0) {
+          const cs = ds + 0.5 * (b.minS + b.maxS);
+          const cu = du + 0.5 * (b.minU + b.maxU);
+          const ch = dh + 0.5 * (b.minH + b.maxH);
+          const curvPad = Math.min(16, (cs * cs) / (2 * safeR));
+          const r = Math.hypot(hs, hu, hh) + curvPad + 1.0;
+          if (cullActive) {
             const z = cs * fx + cu * fy + ch * fz;
             if (z + r < NEAR_M) continue;
             const x = cs * rx + cu * ry;
@@ -747,8 +841,22 @@ export class DiggingPass implements FrameHookPass {
             const y = cs * ux + cu * uy + ch * uz;
             if (Math.abs(y) * f - z > r * invNormY) continue;
           }
+          const boundMaxS = Math.abs(cs) + hs;
+          const distSag = Math.min(safeR * 0.5, (boundMaxS * boundMaxS) / (2 * safeR));
+          const exactMinR = Math.hypot(hs, hu, hh) + distSag + 1.0;
+          const centerDist = Math.hypot(cs, cu, ch);
+          minDistM = centerDist > exactMinR ? centerDist - exactMinR : 0;
+          maxS = boundMaxS;
         }
+      } else if (cullActive) {
+        // Unbounded fallback skips distance-based detail downgrade below.
+        minDistM = 0;
       }
+      if (meta.hasFoundation) anyFoundation = true;
+      if (meta.hasRock) anyRock = true;
+      if (minDistM < minDrawDist) minDrawDist = minDistM;
+      if (maxS > maxDrawS) maxDrawS = maxS;
+
       const o = instanceIndex * INSTANCE_FLOATS;
       this.#instanceData[o] = ds;
       this.#instanceData[o + 1] = du;
@@ -787,6 +895,12 @@ export class DiggingPass implements FrameHookPass {
 
     this.#drawCount = instanceIndex;
     if (instanceIndex > 0) {
+      const hasFoundation = anyFoundation;
+      const hasRock = anyRock || !anyFoundation;
+      const detailTier = minDrawDist >= 68 ? 0 : minDrawDist >= 44 ? 1 : 2;
+      const largeRing = safeR >= 50_000 && maxDrawS < safeR * 0.05;
+      this.#activeSpecKey = encodeLitSpecKey(hasFoundation, hasRock, detailTier, largeRing);
+      this.#activePrepassKey = encodePrepassSpecKey(hasFoundation, hasRock, largeRing);
       device.queue.writeBuffer(
         instanceBuffer,
         0,
@@ -813,14 +927,144 @@ export class DiggingPass implements FrameHookPass {
     }
   }
 
+  #selectPrepassPipeline(): GPURenderPipeline | null {
+    const key = this.#activePrepassKey;
+    const cached = this.#prepassSpecs[key];
+    if (cached) return cached;
+    const fallback = this.#prepassPipeline;
+    if (
+      !this.#prepassPending[key] &&
+      this.#supportsAsyncPipeline &&
+      this.#device &&
+      this.#module &&
+      this.#pipelineLayout &&
+      this.#vertexBuffers &&
+      this.#primitive
+    ) {
+      this.#prepassPending[key] = 1;
+      const hasFoundation = (key & 1) !== 0 ? 1 : 0;
+      const hasRock = (key & 2) !== 0 ? 1 : 0;
+      const largeRing = (key & 4) !== 0 ? 1 : 0;
+      const token = this.#initToken;
+      void this.#device
+        .createRenderPipelineAsync({
+          label: `digging-prepass-s${key}`,
+          layout: this.#pipelineLayout,
+          vertex: {
+            module: this.#module,
+            entryPoint: 'vsPrepass',
+            buffers: this.#vertexBuffers,
+            constants: { DIG_LARGE_RING: largeRing },
+          },
+          fragment: {
+            module: this.#module,
+            entryPoint: 'fsPrepass',
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+            constants: {
+              DIG_HAS_FOUNDATION: hasFoundation,
+              DIG_HAS_ROCK: hasRock,
+            },
+          },
+          primitive: this.#primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        })
+        .then(
+          (pipeline) => {
+            if (!this.#destroyed && this.#initToken === token) {
+              this.#prepassSpecs[key] = pipeline;
+            }
+          },
+          () => {
+            // Retain pending mark for this init generation so a rejected specialization does not retry every frame.
+          },
+        );
+    }
+    return fallback;
+  }
+
+  #selectLitPipeline(useEqual: boolean): GPURenderPipeline | null {
+    if (this.#debugSeamOverlay) {
+      return useEqual ? this.#debugEqualPipeline : this.#debugGreaterPipeline;
+    }
+    const key = this.#activeSpecKey;
+    const specs = useEqual ? this.#litEqualSpecs : this.#litGreaterSpecs;
+    const cached = specs[key];
+    if (cached) return cached;
+    const fallback = useEqual ? this.#litEqualPipeline : this.#litGreaterPipeline;
+    const pending = useEqual ? this.#litEqualPending : this.#litGreaterPending;
+    if (
+      !pending[key] &&
+      this.#supportsAsyncPipeline &&
+      this.#device &&
+      this.#module &&
+      this.#pipelineLayout &&
+      this.#vertexBuffers &&
+      this.#primitive
+    ) {
+      pending[key] = 1;
+      const hasFoundation = (key & 1) !== 0 ? 1 : 0;
+      const hasRock = (key & 2) !== 0 ? 1 : 0;
+      const detailTier = (key >> 2) & 3;
+      const largeRing = (key & 16) !== 0 ? 1 : 0;
+      const token = this.#initToken;
+      void this.#device
+        .createRenderPipelineAsync({
+          label: useEqual ? `digging-lit-equal-s${key}` : `digging-lit-greater-s${key}`,
+          layout: this.#pipelineLayout,
+          vertex: {
+            module: this.#module,
+            entryPoint: 'vs',
+            buffers: this.#vertexBuffers,
+            constants: { DIG_LARGE_RING: largeRing },
+          },
+          fragment: {
+            module: this.#module,
+            entryPoint: 'fs',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+            constants: {
+              DIG_HAS_FOUNDATION: hasFoundation,
+              DIG_HAS_ROCK: hasRock,
+              DIG_DETAIL_TIER: detailTier,
+            },
+          },
+          primitive: this.#primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: !useEqual,
+            depthCompare: useEqual ? 'equal' : 'greater',
+          },
+        })
+        .then(
+          (pipeline) => {
+            if (!this.#destroyed && this.#initToken === token) {
+              specs[key] = pipeline;
+            }
+          },
+          () => {
+            // Retain pending mark for this init generation so a rejected specialization does not retry every frame.
+          },
+        );
+    }
+    return fallback;
+  }
+
   prepass(baseCtx: FrameContext, pass: GPURenderPassEncoder): void {
     if (this.#destroyed || !this.#prepassPipeline) return;
     const ctx = baseCtx as HifiFrameContext;
     this.#prepareFrame(ctx);
     if (this.#drawCount === 0) return;
+    const pipeline = this.#selectPrepassPipeline();
+    if (!pipeline) return;
     const bg = this.#ensureBindGroup(ctx.frameUniforms);
     if (!bg) return;
-    this.#recordDraws(pass, this.#prepassPipeline, bg);
+    this.#recordDraws(pass, pipeline, bg);
   }
 
   encode(baseCtx: FrameContext): void {
@@ -829,13 +1073,7 @@ export class DiggingPass implements FrameHookPass {
     this.#prepareFrame(ctx);
     if (this.#drawCount === 0) return;
     const useEqual = ctx.prepassRan === true;
-    const pipeline = this.#debugSeamOverlay
-      ? useEqual
-        ? this.#debugEqualPipeline
-        : this.#debugGreaterPipeline
-      : useEqual
-        ? this.#litEqualPipeline
-        : this.#litGreaterPipeline;
+    const pipeline = this.#selectLitPipeline(useEqual);
     if (!pipeline) return;
     const bg = this.#ensureBindGroup(ctx.frameUniforms);
     if (!bg) return;
