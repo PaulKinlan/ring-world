@@ -132,8 +132,9 @@ export function parseSourceMd(
   text: string,
   label: string,
 ): { meta?: ParsedSourceMd; errors: string[] } {
+  const safeText = typeof text === 'string' ? text : '';
   const fields = new Map<string, string>();
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of safeText.split(/\r?\n/)) {
     const m = /^\s*(?:[-*]\s*)?([A-Za-z][A-Za-z0-9 _-]*)\s*:\s*(.*)$/.exec(line);
     if (m?.[1]) {
       fields.set(m[1].trim().toLowerCase(), (m[2] ?? '').trim());
@@ -343,7 +344,7 @@ export async function importModel(opts: ImportModelOptions): Promise<ImportModel
   let bytes: Uint8Array;
   let materials = opts.materials ? [...opts.materials] : undefined;
 
-  if (opts.sourcePath.endsWith('.glb')) {
+  if (opts.sourcePath.toLowerCase().endsWith('.glb')) {
     bytes = new Uint8Array(readFileSync(resolve(opts.sourcePath)));
     const decoded = ops.decodeModelGlb(bytes);
     materials = materials && materials.length > 0 ? materials : ['default'];
@@ -489,7 +490,7 @@ export function buildManifestFromDir(
     const relFile = relative(modelsDir, glbPath).split(sep).join('/');
     const bytes = new Uint8Array(readFileSync(glbPath));
     const hash8 = sha256Prefix8(bytes);
-    if (!glbName.includes(`.${hash8}.glb`)) {
+    if (!glbName.endsWith(`.${hash8}.glb`)) {
       errors.push(`${relFile}: filename hash does not match SHA-256 prefix '${hash8}'`);
     }
 

@@ -38,30 +38,34 @@ export function parseModelsCliArgs(argv: readonly string[]): ParsedCliArgs {
     throw new Error(`unknown subcommand '${sub}' (expected 'import' or 'check')`);
   }
 
+  const nextVal = (flag: string, idx: number): string => {
+    const val = argv[idx];
+    if (val === undefined) throw new Error(`${flag} requires a value`);
+    return val;
+  };
   const out: ParsedCliArgs = { subcommand: sub };
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i] ?? '';
     if (arg === '--id') {
-      out.id = argv[++i];
+      out.id = nextVal(arg, ++i);
     } else if (arg === '--kind') {
-      out.kind = argv[++i];
+      out.kind = nextVal(arg, ++i);
     } else if (arg === '--licence' || arg === '--license') {
-      out.licence = argv[++i];
+      out.licence = nextVal(arg, ++i);
     } else if (arg === '--export') {
-      out.exportName = argv[++i];
+      out.exportName = nextVal(arg, ++i);
     } else if (arg === '--arg') {
-      const val = argv[++i];
-      if (val === undefined) throw new Error('--arg requires a value');
+      const val = nextVal(arg, ++i);
       out.generatorArgs ??= [];
       out.generatorArgs.push(coerceGeneratorArg(val));
     } else if (arg === '--materials') {
-      const raw = argv[++i] ?? '';
+      const raw = nextVal(arg, ++i);
       out.materials = raw
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
     } else if (arg === '--dir' || arg === '--out') {
-      out.modelsDir = argv[++i];
+      out.modelsDir = nextVal(arg, ++i);
     } else if (arg === '--write') {
       out.write = true;
     } else if (arg.startsWith('-')) {
