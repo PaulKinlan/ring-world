@@ -11,6 +11,7 @@ import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import { createFlatGround, createHeightFieldGround, EYE_HEIGHT_M } from '../player/capsule.ts';
 import { getPlayerState, setPlayerGround } from '../player/system.ts';
 import { getWaterState, setWorldWater } from '../water/state.ts';
+import { isCraftControllingView } from './control.ts';
 import {
   dismountCraft,
   getCraftReducedMotion,
@@ -21,6 +22,7 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './state.ts';
+import { createCraftState, stepCraft } from './step.ts';
 import { system as craftSystem } from './system.ts';
 import { DEFAULT_CRAFT_TUNING, MAX_COMFORT_ROLL_RAD, REDUCED_MOTION_ROLL_SCALE } from './tuning.ts';
 import { CRAFT_FLAG } from './types.ts';
@@ -673,5 +675,94 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
     mountCraft(w, 'flycycle');
     expect(getCraftState(w)?.tier).toBe('flycycle');
     expect(getCraftState(w)?.velS).toBeCloseTo(DEFAULT_CRAFT_TUNING.flycycle.cruiseSpeedMps, 4);
+  });
+
+  it('resets craft runtime on flag-disable or ring-clear, guards degenerate RingSpec, and clamps extreme velocity overflow (#1771)', () => {
+    const { spec } = ringSpecFromName('craft-reset-guards', presets.small);
+    const ground = createFlatGround(spec.circumferenceM, 0);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+
+    // 1. Mid-flight mounted craft clears boost/roll/view-control on flag-disable and re-syncs cleanly on ring->null->ring.
+    const w = createWorld([CRAFT_FLAG]);
+    setRing(w, spec, { ts0: 2, s: 10, u: 0, h: 40 }, [0, 0]);
+    setPlayerGround(w, ground);
+    setCraftGround(w, ground);
+    mountCraft(w, 'flycycle');
+    for (let t = 0; t < 20; t++) {
+      stepWorld(
+        w,
+        systems,
+        input({ moveY: 1, moveX: 0.5, buttons: INPUT_BUTTONS.run, lookAccumX: (t + 1) * 10 }),
+        consumed,
+      );
+    }
+    expect(getCraftState(w)?.boostActive).toBe(true);
+    expect(Math.abs(getCraftState(w)?.rollRad ?? 0)).toBeGreaterThan(0);
+    expect(isCraftControllingView(w)).toBe(true);
+
+    // Disable ?flags=craft: clears transient boost/roll/view-control immediately.
+    (w.flags as Set<string>).delete(CRAFT_FLAG);
+    craftSystem.tick(w, 1 / 60);
+    expect(isCraftControllingView(w)).toBe(false);
+    expect(getCraftState(w)?.boostActive).toBe(false);
+    expect(getCraftState(w)?.rollRad).toBe(0);
+
+    // Re-enable flag with ring === null, then re-attach same spec: forces fresh ring sync & zeroes velocity.
+    (w.flags as Set<string>).add(CRAFT_FLAG);
+    w.ring = null;
+    craftSystem.tick(w, 1 / 60);
+    expect(isCraftControllingView(w)).toBe(false);
+
+    setRing(w, spec, { ts0: 4, s: 12, u: 0, h: 20 }, [0, 0]);
+    stepWorld(w, systems, input(), consumed);
+    expect(getCraftState(w)?.discontinuity).toBe(true);
+    expect(w.view.pos.ts0).toBe(4);
+    expect(Math.abs(getCraftState(w)?.velS ?? 999)).toBeLessThan(1);
+
+    // 2. Degenerate full RingSpec (circumferenceM = 0 or widthM = 0) never throws or NaN-poisons view.pos.
+    const badRing = { ...spec, circumferenceM: 0, widthM: 0 };
+    const wBad = createWorld([CRAFT_FLAG]);
+    wBad.ring = badRing;
+    wBad.view.pos = { ts0: 0, s: 5, u: 0, h: 10 };
+    expect(() => mountCraft(wBad, 'flycycle')).not.toThrow();
+    expect(() => craftSystem.tick(wBad, 1 / 60)).not.toThrow();
+    expect(isCraftControllingView(wBad)).toBe(false);
+    expect(Number.isFinite(wBad.view.pos.s)).toBe(true);
+    expect(() => dismountCraft(wBad)).not.toThrow();
+    expect(Number.isFinite(wBad.view.pos.h)).toBe(true);
+
+    // 3. Corrupted extreme velocity (1e200) clamps safely without overflowing vTheta^2 to Infinity/NaN.
+    for (const tier of ['suit', 'flycycle', 'ship'] as const) {
+      const st = createCraftState({ ts0: 1, s: 10, u: 0, h: 50 }, spec.circumferenceM, tier);
+      st.velS = 1e200;
+      st.velU = -1e200;
+      st.velH = 1e200;
+      stepCraft(
+        st,
+        spec,
+        ground,
+        null,
+        {
+          forward: 1,
+          strafe: 0,
+          ascend: false,
+          descend: false,
+          boost: false,
+          boostPressed: false,
+          yaw: 0,
+          pitch: 0,
+          reducedMotion: false,
+        },
+        1 / 60,
+      );
+      expect(Number.isFinite(st.pos.ts0)).toBe(true);
+      expect(Number.isFinite(st.pos.s)).toBe(true);
+      expect(Number.isFinite(st.pos.u)).toBe(true);
+      expect(Number.isFinite(st.pos.h)).toBe(true);
+      expect(Number.isFinite(st.velS)).toBe(true);
+      expect(Number.isFinite(st.velU)).toBe(true);
+      expect(Number.isFinite(st.velH)).toBe(true);
+    }
   });
 });

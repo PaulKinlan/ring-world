@@ -133,9 +133,18 @@ export function createCraftState(
   return state;
 }
 
+const MAX_CRAFT_VEL_MPS = 1e7;
+
 function clampFinite(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return 0;
   return Math.min(hi, Math.max(lo, v));
+}
+
+function clampVel(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  if (v > MAX_CRAFT_VEL_MPS) return MAX_CRAFT_VEL_MPS;
+  if (v < -MAX_CRAFT_VEL_MPS) return -MAX_CRAFT_VEL_MPS;
+  return v;
 }
 
 interface SupportSample {
@@ -226,6 +235,10 @@ function enforceEnvelopes(
   maxU: number,
   maxSpeedMps: number,
 ): void {
+  sanitisePos(pos);
+  state.velS = clampVel(state.velS);
+  state.velU = clampVel(state.velU);
+  state.velH = clampVel(state.velH);
   const minH = supportH + minClearanceM;
   if (pos.h < minH) {
     pos.h = minH;
@@ -286,9 +299,9 @@ function updateTelemetry(
 
 function sanitiseState(state: CraftState, circumferenceM: number): void {
   sanitisePos(state.pos);
-  if (!Number.isFinite(state.velS)) state.velS = 0;
-  if (!Number.isFinite(state.velU)) state.velU = 0;
-  if (!Number.isFinite(state.velH)) state.velH = 0;
+  state.velS = clampVel(state.velS);
+  state.velU = clampVel(state.velU);
+  state.velH = clampVel(state.velH);
   if (!Number.isFinite(state.rollRad)) state.rollRad = 0;
   if (!Number.isFinite(state.energy)) state.energy = 1;
   else state.energy = Math.min(1, Math.max(0, state.energy));
@@ -383,8 +396,8 @@ export function stepCraft(
 
     if (!state.grounded) {
       const rot = rotatingFrameAccel(R, omega, state.pos.h, state.velS, state.velH, scratchRot);
-      const nextVelS = state.velS + rot.aS * dtS;
-      const nextVelH = state.velH + rot.aH * dtS;
+      const nextVelS = clampVel(state.velS + rot.aS * dtS);
+      const nextVelH = clampVel(state.velH + rot.aH * dtS);
       const avgVelS = 0.5 * (state.velS + nextVelS);
       const avgVelH = 0.5 * (state.velH + nextVelH);
       const rEff = Math.max(MIN_AXIS_CLEARANCE_M, R - state.pos.h);
@@ -403,6 +416,7 @@ export function stepCraft(
       scratchSweepTo.s = state.pos.s + dsDatum;
       scratchSweepTo.u = state.pos.u + du;
       scratchSweepTo.h = state.pos.h + dh;
+      sanitisePos(scratchSweepTo, state.pos.h);
       wrapPos(scratchSweepTo, C);
 
       if (ground) {
@@ -706,13 +720,14 @@ export function stepCraft(
 
     // Midpoint estimate at t + 0.5 * hDt.
     const halfDt = 0.5 * hDt;
-    const midVS = vS0 + scratchA1.aS * halfDt;
-    const midVU = vU0 + scratchA1.aU * halfDt;
-    const midVH = vH0 + scratchA1.aH * halfDt;
+    const midVS = clampVel(vS0 + scratchA1.aS * halfDt);
+    const midVU = clampVel(vU0 + scratchA1.aU * halfDt);
+    const midVH = clampVel(vH0 + scratchA1.aH * halfDt);
     scratchMidPos.ts0 = state.pos.ts0;
     scratchMidPos.s = state.pos.s + (R / rEff1) * vS0 * halfDt;
     scratchMidPos.u = state.pos.u + vU0 * halfDt;
     scratchMidPos.h = Math.min(maxH, h0 + vH0 * halfDt);
+    sanitisePos(scratchMidPos, h0);
     wrapPos(scratchMidPos, C);
 
     const midSupH = isFlycycle
@@ -724,11 +739,12 @@ export function stepCraft(
     state.pos.s += (R / rEffMid) * midVS * hDt;
     state.pos.u += midVU * hDt;
     state.pos.h += midVH * hDt;
+    sanitisePos(state.pos, h0);
     wrapPos(state.pos, C);
 
-    state.velS = vS0 + scratchA2.aS * hDt;
-    state.velU = vU0 + scratchA2.aU * hDt;
-    state.velH = vH0 + scratchA2.aH * hDt;
+    state.velS = clampVel(vS0 + scratchA2.aS * hDt);
+    state.velU = clampVel(vU0 + scratchA2.aU * hDt);
+    state.velH = clampVel(vH0 + scratchA2.aH * hDt);
 
     const endSup = sampleCraftSupport(state.pos, ground, water, scratchSupport);
     enforceEnvelopes(

@@ -11,16 +11,15 @@ import { copyPos } from '../core/world.ts';
 import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerState } from '../player/system.ts';
 import { SWIM_DEPTH_M } from '../water/controller.ts';
-import {
-  activeWater,
-  dryWaterState,
-  getWaterState,
-  isSurfaceWater,
-  waterEnabled,
-} from '../water/state.ts';
+import { dryWaterState, getWaterState, isSurfaceWater, waterEnabled } from '../water/state.ts';
 import { setCraftControllingView } from './control.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
-import { type CraftRuntime, peekCraftRuntime, resolveCraftGround } from './state.ts';
+import {
+  type CraftRuntime,
+  peekCraftRuntime,
+  resolveCraftGround,
+  resolveCraftWater,
+} from './state.ts';
 import { isFinitePos, resetCraftAux, sampleCraftSupport, sanitisePos, stepCraft } from './step.ts';
 import { DEFAULT_CRAFT_TUNING } from './tuning.ts';
 import { CRAFT_FLAG, type CraftAccel, type CraftControls } from './types.ts';
@@ -109,13 +108,27 @@ function resetOnPause(rt: CraftRuntime, world: World): void {
   setCraftControllingView(world, rt.state.mounted);
 }
 
+function resetOnDisabledOrCleared(rt: CraftRuntime, world: World): void {
+  rt.state.boostActive = false;
+  rt.state.rollRad = 0;
+  rt.state.discontinuity = false;
+  rt.hasLastEye = false;
+  rt.wasAirborne = false;
+  rt.suitDashActive = false;
+  rt.prevBoostActive = false;
+  rt.lastRing = null;
+  setCraftControllingView(world, false);
+}
+
 /** Personal craft, flycycle hover, and suit boost system (`order: 120`). */
 export const system: System = {
   name: 'craft',
   order: 120,
   tick(world, dtS) {
     if (!world.flags.has(CRAFT_FLAG) || !world.ring) {
-      setCraftControllingView(world, false);
+      const existing = peekCraftRuntime(world);
+      if (existing) resetOnDisabledOrCleared(existing, world);
+      else setCraftControllingView(world, false);
       return;
     }
     const rt = peekCraftRuntime(world);
@@ -146,8 +159,12 @@ export const system: System = {
     }
 
     const C = ring.circumferenceM;
+    if (!Number.isFinite(C) || !(C > 0)) {
+      resetOnDisabledOrCleared(rt, world);
+      return;
+    }
     const ground = resolveCraftGround(rt, world, ring);
-    const water = waterEnabled(world) ? activeWater(world) : null;
+    const water = resolveCraftWater(world, ring);
     const cur = input.cur;
 
     // --- Tier 1: Suit mid-air jet dash ---
