@@ -342,4 +342,136 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('guards WGSL glyphCount shift & smoothstep bounds, NaN/Infinity basis & prototype keys, and throwing pass.end() view cleanup (#1806)', async () => {
+    // 1. WGSL clamps glyphCount <= 4 so (cellIdx * 5u) <= 15u (< 32u) and guards smoothstep low < high.
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain(
+      'let glyphCount = clamp(floor(d.glyphMeta.x + 0.5), 1.0, 4.0);',
+    );
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('let fadeStart = max(passParams.info.z, 0.0);');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain(
+      'let drawDist = max(passParams.info.w, fadeStart + 1.0);',
+    );
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('smoothstep(fadeStart, drawDist, camDist)');
+
+    // 2. Non-finite circumference/maxDistM returns 0; NaN/Infinity normal/tangent & prototype concepts stay finite orthonormal.
+    const ring = debugRing();
+    const cam = { ts0: 0, s: 0, u: 0, h: 0 };
+    const scratch = createInscriptionPackScratch(4);
+    expect(
+      packVisibleInscriptionsInto(
+        [{ siteId: 'a', pos: { ts0: 0, s: 5, u: 0, h: 0 }, concepts: ['station'] }],
+        cam,
+        Number.POSITIVE_INFINITY,
+        new Set(),
+        scratch,
+        1,
+      ),
+    ).toBe(0);
+    expect(
+      packVisibleInscriptionsInto(
+        [{ siteId: 'a', pos: { ts0: 0, s: 5, u: 0, h: 0 }, concepts: ['station'] }],
+        cam,
+        ring.circumferenceM,
+        new Set(),
+        scratch,
+        1,
+        Number.POSITIVE_INFINITY,
+      ),
+    ).toBe(0);
+
+    const packed = packVisibleInscriptionsInto(
+      [
+        {
+          siteId: 'bad-basis-and-proto',
+          pos: { ts0: 0, s: 5, u: 0, h: 0 },
+          concepts: ['toString' as unknown as 'station', 'station'],
+          normal: [Number.NaN, Number.POSITIVE_INFINITY, 0],
+          tangent: [Number.POSITIVE_INFINITY, Number.NaN, 0],
+        },
+      ],
+      cam,
+      ring.circumferenceM,
+      new Set(),
+      scratch,
+      Number.NaN,
+    );
+    expect(packed).toBe(1);
+    for (let i = 0; i < INSCRIPTION_INSTANCE_FLOATS; i++) {
+      expect(Number.isFinite(scratch.instanceData[i])).toBe(true);
+    }
+    const tx = scratch.instanceData[4] ?? 0;
+    const ty = scratch.instanceData[5] ?? 0;
+    const tz = scratch.instanceData[6] ?? 0;
+    const bx = scratch.instanceData[8] ?? 0;
+    const by = scratch.instanceData[9] ?? 0;
+    const bz = scratch.instanceData[10] ?? 0;
+    const nx = scratch.instanceData[12] ?? 0;
+    const ny = scratch.instanceData[13] ?? 0;
+    const nz = scratch.instanceData[14] ?? 0;
+    expect(Math.hypot(tx, ty, tz)).toBeCloseTo(1, 5);
+    expect(Math.hypot(bx, by, bz)).toBeCloseTo(1, 5);
+    expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 5);
+    expect(Math.abs(tx * nx + ty * ny + tz * nz)).toBeLessThan(1e-5);
+    expect(scratch.instanceData[19]).toBe(0); // NaN motionScale sanitized to 0
+
+    // 3. Throwing pass.end() still clears #colorAttachment.view.
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', { STORAGE: 128, UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    try {
+      const device = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () => Promise.resolve({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {}, writeTexture: () => {} },
+      } as unknown as GPUDevice;
+      const pass = createInscriptionPass() as InscriptionPass;
+      await pass.init(device, ring);
+      pass.setInscriptions([
+        { siteId: 'p', pos: { ts0: 0, s: 5, u: 0, h: 0 }, concepts: ['station'] },
+      ]);
+      let capturedDesc: GPURenderPassDescriptor | null = null;
+      expect(() =>
+        pass.encode({
+          device,
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              capturedDesc = desc;
+              return {
+                setPipeline: () => {},
+                setBindGroup: () => {},
+                draw: () => {},
+                end: () => {
+                  throw new Error('end failed');
+                },
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: { id: 'c' } as unknown as GPUTextureView,
+          depthView: { id: 'd' } as unknown as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: { ...emptyViewState(), s: 0, u: 0, h: 0 },
+          origin: { absS: 0, u: 0, h: 0 },
+          ring,
+          width: 1280,
+          height: 720,
+          timeS: 1,
+          quality: 'high',
+        }),
+      ).toThrow('end failed');
+      const att = [
+        ...((capturedDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      expect(att?.view).toBeUndefined();
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
