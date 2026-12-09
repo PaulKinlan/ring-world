@@ -8,6 +8,7 @@ import {
   parseWorldLabSelectionFromHref,
   WORLD_LAB_DEFAULT_GENERATORS,
   WORLD_LAB_PRESETS,
+  WORLD_LAB_SHOWCASE_CARDS,
 } from './types.ts';
 
 describe('world-lab URL builder, parser, and a11y CSS', () => {
@@ -69,7 +70,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       generator: 'ring-v1',
     });
 
-    // Island Three Banded (3+3 windows) round-trip + all 4 presets & 7 generators with categories
+    // Island Three Banded (3+3 windows) round-trip + all 4 presets, 7 showcase cards & 9 generators with categories
     expect(WORLD_LAB_PRESETS.map((p) => p.id)).toEqual([
       'open-ring',
       'island-three',
@@ -84,6 +85,8 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'canyon-rift-v1',
       'alpine-fjord-v1',
       'terraced-garden-v1',
+      'volcanic-caldera-v1',
+      'coral-atoll-v1',
     ]);
     expect(WORLD_LAB_DEFAULT_GENERATORS.map((g) => g.category)).toEqual([
       'Classic',
@@ -93,7 +96,12 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'Biomes',
       'Biomes',
       'Biomes',
+      'Biomes',
+      'Biomes',
     ]);
+    expect(WORLD_LAB_SHOWCASE_CARDS).toHaveLength(7);
+    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('volcanic-caldera-v1');
+    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('coral-atoll-v1');
 
     // Launch with Living Explore appends `living-explore` alongside `world-lab` & `oneill-cylinder`
     const livingBandedUrl = buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab', {

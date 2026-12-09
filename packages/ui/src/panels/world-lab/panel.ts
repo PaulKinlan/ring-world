@@ -15,6 +15,7 @@ import {
   WORLD_LAB_EVENT,
   WORLD_LAB_PRESETS,
   WORLD_LAB_READY_EVENT,
+  WORLD_LAB_SHOWCASE_CARDS,
   type WorldLabApplyDetail,
   type WorldLabBands,
   type WorldLabGeneratorOption,
@@ -113,6 +114,37 @@ dialog.aw-worldlab-dialog::backdrop {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
   gap: 0.45rem;
+}
+.aw-worldlab-showcases {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.38rem;
+}
+.aw-ui button.aw-worldlab-showcase,
+button.aw-worldlab-showcase {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 32px;
+  padding: 0.28rem 0.62rem;
+  border-radius: 999px;
+  border: 1px solid #486285;
+  background: #141c2c;
+  color: #f4f7fc;
+  font-size: 0.8em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-worldlab-showcase[aria-pressed="true"],
+button.aw-worldlab-showcase[aria-pressed="true"] {
+  background: #1e2a42;
+  border-color: #ffc872;
+  box-shadow: inset 0 0 0 1px #ffc872;
+}
+.aw-worldlab-showcase-tag {
+  font-size: 0.82em;
+  font-weight: 700;
+  color: #ffe0a8;
 }
 .aw-ui button.aw-worldlab-card,
 button.aw-worldlab-card {
@@ -366,35 +398,13 @@ button.aw-worldlab-primary {
   }
   .aw-ui button.aw-worldlab-card[aria-pressed="true"],
   .aw-ui button.aw-worldlab-band[aria-pressed="true"],
+  .aw-ui button.aw-worldlab-showcase[aria-pressed="true"],
   .aw-ui button.aw-worldlab-primary {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
-  .aw-worldlab-gen-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  margin-bottom: 0.38rem;
-}
-.aw-worldlab-gen-head .aw-worldlab-label {
-  margin: 0;
-}
-.aw-worldlab-cat-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.14rem 0.5rem;
-  border-radius: 999px;
-  border: 1px solid #486285;
-  background: #1a2a42;
-  color: #b8dcff;
-  font-size: 0.72em;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.aw-worldlab-select {
+  .aw-worldlab-select {
     background: Field;
     color: FieldText;
     border: 1px solid FieldText;
@@ -505,6 +515,7 @@ const panel: Panel = {
     let dialog: HTMLDialogElement | null = null;
     let closeBtn: HTMLButtonElement | null = null;
     let presetButtons: Map<WorldLabPresetId, HTMLButtonElement> = new Map();
+    let showcaseButtons: Map<string, HTMLButtonElement> = new Map();
     let bandButtons: Map<WorldLabBands, HTMLButtonElement> = new Map();
     let bandNoteEl: HTMLParagraphElement | null = null;
     let physicsSectionEl: HTMLDivElement | null = null;
@@ -565,6 +576,16 @@ const panel: Panel = {
     const syncControls = () => {
       for (const [id, btn] of presetButtons) {
         setAttr(btn, 'aria-pressed', String(selection.preset === id));
+      }
+      for (const card of WORLD_LAB_SHOWCASE_CARDS) {
+        const btn = showcaseButtons.get(card.id);
+        if (!btn) continue;
+        const matched =
+          selection.preset === card.preset &&
+          selection.ends === card.ends &&
+          selection.bands === card.bands &&
+          selection.generator === card.generator;
+        setAttr(btn, 'aria-pressed', String(matched));
       }
       const isCaps = selection.ends === 'caps';
       for (const [b, btn] of bandButtons) {
@@ -710,6 +731,40 @@ const panel: Panel = {
       closeBtn.addEventListener('click', () => {
         if (!destroyed) closeDialog();
       });
+
+      showcaseButtons = new Map();
+      const showcaseRow = h('div', {
+        class: 'aw-worldlab-showcases',
+        role: 'group',
+        'aria-label': '1-click showcase worlds',
+      });
+      for (const card of WORLD_LAB_SHOWCASE_CARDS) {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-worldlab-showcase',
+            'data-showcase': card.id,
+            'aria-pressed': 'false',
+          },
+          h('span', {}, card.label),
+          h('span', { class: 'aw-worldlab-showcase-tag' }, card.tag),
+        ) as HTMLButtonElement;
+        btn.addEventListener('click', () => {
+          if (destroyed) return;
+          selection = {
+            preset: card.preset,
+            ends: card.ends,
+            bands: card.bands,
+            generator: card.generator,
+            livingExplore: selection.livingExplore !== false,
+          };
+          populateGeneratorOptions();
+          syncControls();
+        });
+        showcaseButtons.set(card.id, btn);
+        showcaseRow.append(btn);
+      }
 
       presetButtons = new Map();
       const presetGrid = h('div', {
@@ -942,7 +997,13 @@ const panel: Panel = {
         h(
           'p',
           { class: 'aw-worldlab-sub' },
-          'Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and 7 pluggable worldgen profiles.',
+          'Switch between Open Ringworlds, Island Three, Rama O’Neill cylinders, and 9 pluggable worldgen profiles.',
+        ),
+        h(
+          'div',
+          { class: 'aw-worldlab-section' },
+          h('span', { class: 'aw-worldlab-label' }, '1-Click Showcase Presets'),
+          showcaseRow,
         ),
         h(
           'div',

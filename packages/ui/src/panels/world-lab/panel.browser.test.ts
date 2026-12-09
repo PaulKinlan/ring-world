@@ -151,7 +151,7 @@ describe('world-lab panel', () => {
     expect(band6Btn.disabled).toBe(true);
     expect(physicsSection.hidden).toBe(true);
 
-    // All 7 pluggable world generators are selectable in the grouped <select> with style badges.
+    // All 9 pluggable world generators are selectable in the grouped <select> with style badges.
     const genOptions = [
       ...dialog.querySelectorAll<HTMLOptionElement>('.aw-worldlab-select option'),
     ].map((o) => o.value);
@@ -163,19 +163,38 @@ describe('world-lab panel', () => {
       'canyon-rift-v1',
       'alpine-fjord-v1',
       'terraced-garden-v1',
+      'volcanic-caldera-v1',
+      'coral-atoll-v1',
     ]);
     const optGroupLabels = [
       ...dialog.querySelectorAll<HTMLOptGroupElement>('.aw-worldlab-select optgroup'),
     ].map((g) => g.label);
     expect(optGroupLabels).toEqual(['Classic', "O'Neill Habitat", 'Biomes']);
 
-    // Selecting alpine-fjord-v1 updates category badge to Biomes.
+    // 1-Click Showcase Presets pre-fill generator/geometry/bands cleanly with WCAG 2.2 AA contrast.
+    const atollShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="emerald-coral-atolls"]',
+    ) as HTMLButtonElement;
+    expect(atollShowcase).not.toBeNull();
+    const scCs = getComputedStyle(atollShowcase);
+    expect(contrastRatio(scCs.color, scCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    atollShowcase.click();
+    expect(atollShowcase.getAttribute('aria-pressed')).toBe('true');
     const genSelect = dialog.querySelector<HTMLSelectElement>(
       '.aw-worldlab-select',
     ) as HTMLSelectElement;
     const catBadge = dialog.querySelector<HTMLElement>('.aw-worldlab-cat-badge') as HTMLElement;
-    genSelect.value = 'alpine-fjord-v1';
-    genSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(genSelect.value).toBe('coral-atoll-v1');
+    expect(catBadge.textContent).toBe('Biomes');
+
+    // Selecting volcanic-caldera-v1 via showcase updates generator & keeps Biomes badge.
+    const calderaShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="volcanic-calderas"]',
+    ) as HTMLButtonElement;
+    calderaShowcase.click();
+    expect(calderaShowcase.getAttribute('aria-pressed')).toBe('true');
+    expect(atollShowcase.getAttribute('aria-pressed')).toBe('false');
+    expect(genSelect.value).toBe('volcanic-caldera-v1');
     expect(catBadge.textContent).toBe('Biomes');
     expect(
       contrastRatio(getComputedStyle(catBadge).color, getComputedStyle(catBadge).backgroundColor),

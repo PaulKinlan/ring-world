@@ -207,6 +207,100 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     recommendedEnds: 'rim',
     recommendedBands: 1,
   },
+  {
+    id: 'volcanic-caldera-v1',
+    label: 'Volcanic Caldera (volcanic-caldera-v1)',
+    description:
+      'Collapsed obsidian caldera rings, turquoise crater lakes & geothermal valley shelves.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'coral-atoll-v1',
+    label: 'Coral Atoll (coral-atoll-v1)',
+    description:
+      'Sunlit shallow emerald lagoons, barrier reef necklaces & deep cobalt outer trenches.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+];
+
+export interface WorldLabShowcaseCard {
+  readonly id: string;
+  readonly label: string;
+  readonly tag: string;
+  readonly preset: WorldLabPresetId;
+  readonly ends: WorldLabEnds;
+  readonly bands: WorldLabBands;
+  readonly generator: string;
+}
+
+export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
+  {
+    id: 'island-three-banded',
+    label: 'Island Three 3+3 Banded',
+    tag: "O'Neill",
+    preset: 'island-three-banded',
+    ends: 'caps',
+    bands: 6,
+    generator: 'oneill-banded-v1',
+  },
+  {
+    id: 'rama-interior',
+    label: 'Rama Interior',
+    tag: "O'Neill",
+    preset: 'rama',
+    ends: 'caps',
+    bands: 1,
+    generator: 'oneill-habitat-v1',
+  },
+  {
+    id: 'emerald-coral-atolls',
+    label: 'Emerald Coral Atolls',
+    tag: 'Biomes',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'coral-atoll-v1',
+  },
+  {
+    id: 'glaciated-fjords',
+    label: 'Glaciated Fjords',
+    tag: 'Biomes',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'alpine-fjord-v1',
+  },
+  {
+    id: 'red-rock-canyons',
+    label: 'Red-Rock Canyons',
+    tag: 'Biomes',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'canyon-rift-v1',
+  },
+  {
+    id: 'volcanic-calderas',
+    label: 'Volcanic Calderas',
+    tag: 'Biomes',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'volcanic-caldera-v1',
+  },
+  {
+    id: 'terraced-canals',
+    label: 'Terraced Canals',
+    tag: 'Biomes',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'terraced-garden-v1',
+  },
 ];
 
 const PRESET_MAP = new Map<WorldLabPresetId, WorldLabPreset>(
