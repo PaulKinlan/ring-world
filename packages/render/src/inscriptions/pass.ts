@@ -199,8 +199,9 @@ export class InscriptionPass implements RenderPass {
         primitive: {
           topology: 'triangle-list',
           frontFace: 'ccw',
-          // `batch.ts` builds right-handed `bitangent = cross(normal, tangent)` (+1 det),
-          // so culling front faces keeps the OBB's back faces for early-Z `less-equal`.
+          // `batch.ts` builds `bitangent = cross(normal, tangent)` (det +1, the opposite handedness
+          // to world-markings), which flips the cube winding: `cullMode: 'back'` drops the OBB's
+          // near faces and keeps its far faces, which pass reversed-Z `less-equal` behind the surface.
           cullMode: 'back',
         },
         depthStencil: {
