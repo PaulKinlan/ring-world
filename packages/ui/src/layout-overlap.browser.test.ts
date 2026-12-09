@@ -27,7 +27,7 @@ describe('HUD layout non-overlap invariants (#936)', () => {
 
     // Open Perf HUD and populate many GPU passes + render phases so content exceeds 720px height.
     ui.toggleHud(true);
-    const now = performance.now();
+    const now = Date.now();
     ui.sink.write(
       [
         'gpu.sky',
