@@ -13,7 +13,7 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { h, setText } from '../../dom.ts';
-import type { Panel, UiRing } from '../../types.ts';
+import type { Panel, UiApi, UiRing } from '../../types.ts';
 import {
   isEditableTarget,
   isExploreEnabled,
@@ -43,7 +43,9 @@ function ringHistoryKey(ring: UiRing): string {
   return `${ring.name}\0${ring.ringClass}\0${ring.radiusM}\0${ring.circumferenceM ?? ''}`;
 }
 
-const CSS = `
+export const SURVEY_READOUT_STYLE_ID = 'aw-survey-readout-style';
+
+export const SURVEY_READOUT_CSS = `
 .aw-p-survey-readout .aw-survey-feature {
   display: flex;
   flex-direction: column;
@@ -186,17 +188,95 @@ const CSS = `
     display: none;
   }
 }
+.aw-p-survey-readout button:focus-visible,
+.aw-p-survey-readout input:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-survey-readout,
+  .aw-p-survey-readout * {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
 @media (forced-colors: active) {
+  .aw-p-survey-readout button {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-p-survey-readout input.aw-survey-link {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid ButtonText;
+  }
   .aw-p-survey-readout .aw-survey-new {
     background: Highlight;
     color: HighlightText;
     border: 1px solid HighlightText;
   }
+  .aw-p-survey-readout .aw-survey-pin-row {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
   .aw-p-survey-readout .aw-survey-pin-btn[aria-pressed='true'] {
-    border-color: Highlight;
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-p-survey-readout button:focus-visible,
+  .aw-p-survey-readout input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(SURVEY_READOUT_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = SURVEY_READOUT_STYLE_ID;
+  style.textContent = SURVEY_READOUT_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(SURVEY_READOUT_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
+function releaseControlsForOverlay(api: UiApi, doc: Document): void {
+  try {
+    if (api.exitPointerLock) {
+      api.exitPointerLock();
+    } else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+      doc.exitPointerLock();
+    }
+  } catch {
+    // ignore pointer lock exit failures
+  }
+  try {
+    api.releaseGameInput?.();
+  } catch {
+    // ignore game input release failures
+  }
+}
 
 const panel: Panel = {
   id: 'survey-readout',
@@ -207,7 +287,6 @@ const panel: Panel = {
     const win = doc.defaultView;
     const viewScratch = emptyViewState();
 
-    const styleEl = h('style', {}, CSS);
     const heading = h('h2', {}, 'Survey');
     heading.style.margin = '0';
     const markKbd = h('kbd', { 'aria-hidden': 'true' }, 'M');
@@ -224,7 +303,9 @@ const panel: Panel = {
       markKbd,
     );
     const clearBtn = h('button', { type: 'button', 'aria-label': 'Clear survey readout' }, 'Clear');
-    clearBtn.addEventListener('click', () => set({ survey: null }));
+    clearBtn.addEventListener('click', () => {
+      if (!destroyed) set({ survey: null });
+    });
 
     const featKind = h('span', { class: 'aw-survey-feature-kind' });
     const featNew = h('span', { class: 'aw-survey-new', hidden: true }, 'New');
@@ -289,11 +370,12 @@ const panel: Panel = {
       hidden: true,
     });
     copyField.addEventListener('blur', () => {
-      copyField.hidden = true;
+      if (!destroyed) copyField.hidden = true;
     });
     copyField.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
+      if (destroyed || e.key !== 'Escape') return;
       e.preventDefault();
+      e.stopPropagation();
       copyField.hidden = true;
       copyBtn.focus();
     });
@@ -341,6 +423,7 @@ const panel: Panel = {
           distEl,
         );
         btn.addEventListener('click', () => {
+          if (destroyed) return;
           compareIndex = idx;
           renderHistory();
         });
@@ -362,7 +445,6 @@ const panel: Panel = {
     const body = h(
       'div',
       { class: 'aw-body' },
-      styleEl,
       headerRow,
       featBlock,
       title,
@@ -389,6 +471,7 @@ const panel: Panel = {
     let currentPointUrl: string | null = null;
     let pins: SurveyPin[] = [];
     let compareIndex = 1;
+    let styleAcquired = false;
     let destroyed = false;
 
     const renderHistory = () => {
@@ -484,6 +567,7 @@ const panel: Panel = {
         copyField.hidden = true;
       } catch {
         if (destroyed || currentPointUrl !== url) return;
+        releaseControlsForOverlay(api, doc);
         copyField.value = url;
         copyField.hidden = false;
         copyField.focus();
@@ -620,7 +704,11 @@ const panel: Panel = {
         }
 
         const resolvedPos = resolveHitPos(survey);
-        const origin = api.origin ?? win?.location.origin ?? location.origin;
+        const origin =
+          api.origin ??
+          win?.location.origin ??
+          globalThis.location?.origin ??
+          'https://arcward.invalid';
         const nextPointUrl = buildSurveyPointUrl(
           origin,
           capturedAddress ?? state.address,
@@ -651,6 +739,10 @@ const panel: Panel = {
         lastPointUrl = nextPointUrl;
         currentPointUrl = nextPointUrl;
 
+        if (!styleAcquired) {
+          styleAcquired = true;
+          acquireStyle(doc);
+        }
         if (!body.isConnected) el.append(body);
 
         const f = formatSurveyReadout(explore ? survey : { ...survey, feature: undefined });
@@ -736,9 +828,14 @@ const panel: Panel = {
         setText(live, f.announcement);
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         doc.removeEventListener('keydown', onKeyDown, true);
         padWatch?.destroy();
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },

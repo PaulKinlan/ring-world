@@ -5,7 +5,7 @@
 // beacon card with Explore-mode Jump to Sector, and a WCAG 2.2 AA privacy/filter popover.
 import { emptyViewState } from '@arcward/core';
 import { h, setAttr, setText } from '../../dom.ts';
-import type { Panel } from '../../types.ts';
+import type { Panel, UiApi } from '../../types.ts';
 import { type ProjectedMarker, projectRingPosInto } from '../waypoints/project.ts';
 import {
   formatActivityLabel,
@@ -23,7 +23,9 @@ import {
   type UiPresenceVisibility,
 } from './types.ts';
 
-const CSS = `
+export const PRESENCE_STYLE_ID = 'aw-presence-style';
+
+export const PRESENCE_CSS = `
 .aw-panel.aw-p-presence {
   position: relative;
   align-self: flex-start;
@@ -225,37 +227,102 @@ html.aw-clean .aw-presence-layer {
   color: var(--aw-text);
 }
 .aw-ui button.aw-presence-jump[hidden] { display: none; }
+.aw-ui button.aw-presence-toggle:focus-visible,
+.aw-ui button.aw-presence-chip:focus-visible,
+.aw-ui button.aw-presence-jump:focus-visible,
+.aw-presence-card button:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
+  .aw-p-presence,
+  .aw-p-presence *,
+  .aw-presence-layer,
+  .aw-presence-layer *,
   .aw-presence-glint,
   .aw-presence-beacon {
     animation: none !important;
     transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
 @media (forced-colors: active) {
   .aw-presence-popover,
   .aw-presence-card {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border-color: Highlight;
+    border: 2px solid Highlight;
   }
+  .aw-ui button.aw-presence-toggle,
   .aw-ui button.aw-presence-chip,
-  .aw-ui button.aw-presence-jump {
+  .aw-ui button.aw-presence-jump,
+  .aw-presence-card button {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
-    border-color: ButtonText;
+    border: 1px solid ButtonText;
   }
   .aw-ui button.aw-presence-chip[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
-    border-color: Highlight;
+    border: 2px solid Highlight;
   }
   .aw-presence-glint {
     background: Highlight;
     box-shadow: none;
   }
+  .aw-ui button.aw-presence-toggle:focus-visible,
+  .aw-ui button.aw-presence-chip:focus-visible,
+  .aw-ui button.aw-presence-jump:focus-visible,
+  .aw-presence-card button:focus-visible,
+  .aw-ui button.aw-presence-beacon:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(PRESENCE_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = PRESENCE_STYLE_ID;
+  style.textContent = PRESENCE_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(PRESENCE_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
+function releaseControlsForOverlay(api: UiApi, doc: Document): void {
+  try {
+    if (api.exitPointerLock) {
+      api.exitPointerLock();
+    } else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+      doc.exitPointerLock();
+    }
+  } catch {
+    // ignore pointer lock exit failures
+  }
+  try {
+    api.releaseGameInput?.();
+  } catch {
+    // ignore game input release failures
+  }
+}
 
 interface BeaconSlot {
   button: HTMLButtonElement;
@@ -305,9 +372,25 @@ const panel: Panel = {
     let totalExplorers = 0;
     let selectedId: string | null = null;
     let mountedDom = false;
+    let styleAcquired = false;
     let destroyed = false;
+    let suppressFocusSelect = false;
     let rafId = 0;
+    let returnCardFocusEl: HTMLElement | null = null;
     let bridgeReadView: ((out: ReturnType<typeof emptyViewState>) => boolean) | undefined;
+
+    const canFocus = (node: HTMLElement | null): node is HTMLElement =>
+      Boolean(node?.isConnected && typeof node.focus === 'function' && !node.hidden);
+
+    const focusBeaconReturnTarget = (target: HTMLElement | null) => {
+      if (!canFocus(target)) return;
+      suppressFocusSelect = true;
+      try {
+        target.focus();
+      } finally {
+        suppressFocusSelect = false;
+      }
+    };
 
     const readActiveView = (): boolean => {
       if (api.readViewSnapshot?.(viewScratch)) return true;
@@ -518,9 +601,12 @@ const panel: Panel = {
     const ensureDom = (): void => {
       if (mountedDom) return;
       mountedDom = true;
+      if (!styleAcquired) {
+        styleAcquired = true;
+        acquireStyle(doc);
+      }
 
       const frag = doc.createDocumentFragment();
-      frag.append(h('style', {}, CSS));
 
       // 1. Subtle constellation projection layer: mount directly on `.aw-ui` (outside `.aw-panel`'s
       // `backdrop-filter` containing block) so `position: fixed; inset: 0` spans the full viewport.
@@ -552,14 +638,20 @@ const panel: Panel = {
           lastRally: 'false',
           lastAria: '',
         };
-        const selectSlot = () => {
-          if (!slot.beaconId) return;
+        const selectSlot = (releaseControls = false) => {
+          if (destroyed || !slot.beaconId) return;
+          if (releaseControls) {
+            returnCardFocusEl = button;
+            releaseControlsForOverlay(api, doc);
+          }
           selectedId = slot.beaconId;
           renderCard();
         };
-        button.addEventListener('click', selectSlot);
-        button.addEventListener('focus', selectSlot);
-        button.addEventListener('mouseenter', selectSlot);
+        button.addEventListener('click', () => selectSlot(true));
+        button.addEventListener('focus', () => {
+          if (!suppressFocusSelect) selectSlot(false);
+        });
+        button.addEventListener('mouseenter', () => selectSlot(false));
         slots.push(slot);
         layerEl.append(button);
       }
@@ -580,7 +672,9 @@ const panel: Panel = {
         countEl,
       );
       toggleBtn.addEventListener('click', () => {
+        if (destroyed) return;
         popoverOpen = !popoverOpen;
+        if (popoverOpen) releaseControlsForOverlay(api, doc);
         syncControls();
       });
 
@@ -663,21 +757,33 @@ const panel: Panel = {
       // 3. Compact hover/focus/click beacon card
       cardTitleEl = h('p', { class: 'aw-presence-card-title' });
       cardMetaEl = h('p', { class: 'aw-presence-card-meta' });
+      const closeCardWithRestore = () => {
+        if (destroyed) return;
+        const focusWasInside = cardEl?.contains(doc.activeElement) ?? false;
+        selectedId = null;
+        renderCard();
+        if (focusWasInside) {
+          const target = canFocus(returnCardFocusEl) ? returnCardFocusEl : toggleBtn;
+          returnCardFocusEl = null;
+          focusBeaconReturnTarget(target);
+        } else {
+          returnCardFocusEl = null;
+        }
+      };
+
       const closeCardBtn = h(
         'button',
         { type: 'button', 'aria-label': 'Close beacon card' },
         'Close',
       );
-      closeCardBtn.addEventListener('click', () => {
-        selectedId = null;
-        renderCard();
-      });
+      closeCardBtn.addEventListener('click', closeCardWithRestore);
       jumpBtn = h(
         'button',
         { type: 'button', class: 'aw-presence-jump', 'data-action': 'jump', hidden: true },
         'Jump to Sector',
       );
       jumpBtn.addEventListener('click', () => {
+        if (destroyed) return;
         const item = findSelected();
         if (!item?.canJump) return;
         dispatchAction({
@@ -710,7 +816,7 @@ const panel: Panel = {
         const focusWasInside = popoverEl?.contains(doc.activeElement) ?? false;
         popoverOpen = false;
         syncControls();
-        if (focusWasInside) toggleBtn?.focus();
+        if (focusWasInside && canFocus(toggleBtn)) toggleBtn.focus();
         e.preventDefault();
         return;
       }
@@ -718,7 +824,11 @@ const panel: Panel = {
         const focusWasInside = cardEl?.contains(doc.activeElement) ?? false;
         selectedId = null;
         renderCard();
-        if (focusWasInside) toggleBtn?.focus();
+        if (focusWasInside) {
+          const target = canFocus(returnCardFocusEl) ? returnCardFocusEl : toggleBtn;
+          returnCardFocusEl = null;
+          focusBeaconReturnTarget(target);
+        }
         e.preventDefault();
       }
     };
@@ -775,8 +885,10 @@ const panel: Panel = {
         projectAll();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         active = false;
+        returnCardFocusEl = null;
         bridgeReadView = undefined;
         stopLoop();
         doc.removeEventListener(SKY_ARCH_BEACONS_EVENT, onPresenceEvent);
@@ -784,6 +896,10 @@ const panel: Panel = {
         doc.removeEventListener('keydown', onKeyDown);
         layerEl?.remove();
         layerEl = null;
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },

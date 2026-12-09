@@ -14,9 +14,100 @@ import {
   phoneLayoutApplies,
   TOP_CENTRE_PANEL_IDS,
 } from '../../mobile-layout.ts';
-import type { Panel } from '../../types.ts';
+import type { Panel, UiApi } from '../../types.ts';
 
 export const MOBILE_MENU_PANEL_ID = 'mobile-menu';
+export const MOBILE_MENU_STYLE_ID = 'aw-mobile-menu-style';
+
+export const MOBILE_MENU_CSS = `${PHONE_CSS}
+.aw-ui.aw-phone .aw-menu-btn:focus-visible,
+.aw-ui.aw-phone .aw-sheet-close:focus-visible,
+.aw-ui.aw-phone .aw-sheet button:focus-visible,
+.aw-ui.aw-phone .aw-sheet select:focus-visible,
+.aw-ui.aw-phone .aw-sheet input:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-ui.aw-phone .aw-sheet,
+  .aw-ui.aw-phone .aw-sheet *,
+  .aw-ui.aw-phone .aw-menu-btn {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (forced-colors: active) {
+  .aw-ui.aw-phone .aw-sheet {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 2px solid CanvasText;
+  }
+  .aw-ui.aw-phone .aw-menu-btn,
+  .aw-ui.aw-phone .aw-sheet-close,
+  .aw-ui.aw-phone .aw-p-quality button {
+    forced-color-adjust: auto;
+    border: 2px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-ui.aw-phone .aw-p-quality button[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-ui.aw-phone .aw-menu-btn:focus-visible,
+  .aw-ui.aw-phone .aw-sheet-close:focus-visible,
+  .aw-ui.aw-phone .aw-sheet button:focus-visible,
+  .aw-ui.aw-phone .aw-sheet select:focus-visible,
+  .aw-ui.aw-phone .aw-sheet input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+`;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(MOBILE_MENU_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = MOBILE_MENU_STYLE_ID;
+  style.textContent = MOBILE_MENU_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(MOBILE_MENU_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
+function releaseControlsForDialog(api: UiApi, doc: Document): void {
+  try {
+    if (api.exitPointerLock) {
+      api.exitPointerLock();
+    } else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+      doc.exitPointerLock();
+    }
+  } catch {
+    // ignore pointer lock exit failures
+  }
+  try {
+    api.releaseGameInput?.();
+  } catch {
+    // ignore game input release failures
+  }
+}
 
 /** Moved panel elements and the placeholders that mark where they came from. */
 interface Moved {
@@ -57,8 +148,9 @@ const panel: Panel = {
     const host = el.closest<HTMLElement>('.aw-ui');
     if (!host) return {};
 
-    const style = h('style', {}, PHONE_CSS);
-    host.append(style);
+    let destroyed = false;
+    let styleAcquired = true;
+    acquireStyle(doc);
 
     // The Menu button.
     const sheetId = uid('menu');
@@ -161,14 +253,26 @@ const panel: Panel = {
 
     let isOpen = false;
     let deactivating = false;
+    let returnFocusEl: HTMLElement | null = null;
+    const canFocus = (node: HTMLElement | null): node is HTMLElement =>
+      Boolean(node?.isConnected && typeof node.focus === 'function' && !host.hidden);
+
     const openSheet = () => {
-      if (!sheet.isConnected || sheet.open) return;
-      // Hand input to the sheet: release held keys, stick, look finger and virtual buttons
-      // via the host app's InputHandle.releaseAll() and overlay touch controls before the
-      // modal dialog covers the canvas.
-      api.releaseGameInput?.();
+      if (destroyed || !sheet.isConnected || sheet.open) return;
+      const activeEl = doc.activeElement as HTMLElement | null;
+      returnFocusEl =
+        activeEl && typeof activeEl.focus === 'function' && activeEl !== doc.body
+          ? activeEl
+          : button;
+      // Hand input to the sheet: exit pointer lock and release held keys, stick, look finger
+      // and virtual buttons before the modal dialog covers the canvas.
+      releaseControlsForDialog(api, doc);
       syncQuality();
-      sheet.showModal();
+      if (typeof sheet.showModal === 'function') {
+        sheet.showModal();
+      } else {
+        setAttr(sheet, 'open', '');
+      }
       isOpen = true;
       setAttr(button, 'aria-expanded', 'true');
       dot.hidden = true;
@@ -179,12 +283,17 @@ const panel: Panel = {
       isOpen = false;
       setAttr(button, 'aria-expanded', 'false');
       syncDot();
-      if (!deactivating && active && button.isConnected) {
-        button.focus();
+      const target = canFocus(returnFocusEl) ? returnFocusEl : button;
+      returnFocusEl = null;
+      if (!destroyed && !deactivating && active && canFocus(target)) {
+        target.focus();
       }
     };
     const closeSheet = () => {
-      if (sheet.open) sheet.close();
+      if (sheet.open) {
+        if (typeof sheet.close === 'function') sheet.close();
+        else sheet.removeAttribute('open');
+      }
       onClosed();
     };
     button.addEventListener('click', openSheet);
@@ -286,11 +395,17 @@ const panel: Panel = {
         sync();
       },
       destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        returnFocusEl = null;
         win.removeEventListener('resize', sync);
         coarse?.removeEventListener?.('change', sync);
         doc.removeEventListener('keydown', onHotkey, { capture: true });
         if (active) deactivate();
-        style.remove();
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },
