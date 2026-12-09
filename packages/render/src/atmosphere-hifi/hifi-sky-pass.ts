@@ -587,8 +587,7 @@ export class HifiSkyPass implements RenderPass {
     for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
 
     const rawStarMode = selectHifiSkyStarMode(starCover);
-    const starMode: 0 | 1 | 2 =
-      windowBandPairCount(ring) > 0 && rawStarMode === 0 ? 1 : rawStarMode;
+    const starMode: 0 | 1 | 2 = windowBandPairCount(ring) > 0 ? 2 : rawStarMode;
     const pipeline = this.#getPipeline(device, lKind, starMode, insideAir);
     if (!pipeline) return;
 

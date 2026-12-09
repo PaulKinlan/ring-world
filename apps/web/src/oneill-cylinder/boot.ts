@@ -129,6 +129,7 @@ function buildSelectionSpec(base: RingSpec, sel: CylinderSelection): RingSpec {
 }
 
 function axialCameraPose(sel: CylinderSelection): {
+  readonly sFrac?: number;
   readonly u: number;
   readonly h: number;
   readonly look: readonly [number, number];
@@ -137,7 +138,10 @@ function axialCameraPose(sel: CylinderSelection): {
     return { u: 0, h: 4_800, look: [Math.PI / 2, 0.06] };
   }
   if (sel === 'island-three-banded') {
-    return { u: 0, h: 1_900, look: [0.68, 0.24] };
+    // Center in Land Strip 0 (sNorm = 1/12) looking down the +u axis slightly upward so the
+    // +W/2 end-cap, flanking deep-space window strips, 45° solar mirrors, and overhead land
+    // strips all frame symmetrically.
+    return { sFrac: 1 / 12, u: -2_000, h: 1_400, look: [Math.PI / 2, 0.14] };
   }
   return { u: 0, h: 2_200, look: [Math.PI / 2, 0.06] };
 }
@@ -186,8 +190,14 @@ export function attachOneillCylinder(
       next === 'open' && currentView !== null
         ? { ...currentView.pos }
         : {
-            ts0: currentView?.pos.ts0 ?? 0,
-            s: currentView?.pos.s ?? 0,
+            ts0:
+              pose.sFrac !== undefined
+                ? Math.floor((spec.circumferenceM * pose.sFrac) / 256)
+                : (currentView?.pos.ts0 ?? 0),
+            s:
+              pose.sFrac !== undefined
+                ? (spec.circumferenceM * pose.sFrac) % 256
+                : (currentView?.pos.s ?? 0),
             u: pose.u,
             h: pose.h,
           };

@@ -355,7 +355,7 @@ export function intersectExternalSolarMirror(
   const uPanel = along / mirrorLen;
   if (uPanel < 0 || uPanel > 1) return null;
 
-  const halfWidth = Math.max(Math.sin(Math.PI / (2 * pairs)), 0.08);
+  const halfWidth = Math.max(Math.tan(Math.PI / (2 * pairs)), 0.12) * (1 + 0.55 * uPanel);
   const across = dX * winTangX + dZ * winTangZ;
   const vPanel = across / halfWidth;
   if (Math.abs(vPanel) > 1) return null;
@@ -513,8 +513,8 @@ fn evalOneillWindowBand(
   let dEdge0 = min(phase, 1.0 - phase);
   let dEdgeMid = abs(phase - 0.5);
   let borderDist = min(dEdge0, dEdgeMid);
-  let borderRib = 1.0 - smoothstep(0.012, 0.012 + dp, borderDist);
-  let ribCol = vec3<f32>(0.24, 0.27, 0.31) * (starCol * (0.28 + 0.72 * skyLight) + vec3<f32>(0.015, 0.018, 0.024));
+  let borderRib = 1.0 - smoothstep(0.015, 0.015 + dp, borderDist);
+  let ribCol = vec3<f32>(0.34, 0.38, 0.44) * (starCol * (0.38 + 0.62 * skyLight) + vec3<f32>(0.04, 0.05, 0.065));
 
   if (phase < 0.5) {
     // Land strip: subtle warm reflected bounce from the opposite 45-degree solar mirror + border collar.
@@ -555,7 +555,7 @@ fn evalOneillWindowBand(
       let tAlong = vec3<f32>(winOutX * invSqrt2, -invSqrt2, winOutZ * invSqrt2);
       let mirrorLen = max(2.0 * halfWOverR, 1e-4);
       let uPanel = dot(dPt, tAlong) / mirrorLen;
-      let halfW = max(sin(3.14159265 / (2.0 * bandPairs)), 0.08);
+      let halfW = max(tan(3.14159265 / (2.0 * bandPairs)), 0.12) * (1.0 + 0.55 * max(uPanel, 0.0));
       let vPanel = dot(dPt, vec3<f32>(winTangX, 0.0, winTangZ)) / halfW;
       let mAA = clamp(tMirror * pixAng * 0.65, 0.004, 0.06);
       let inU = smoothstep(0.0, mAA, uPanel) * (1.0 - smoothstep(1.0 - mAA, 1.0, uPanel));
@@ -564,12 +564,12 @@ fn evalOneillWindowBand(
       if (mirrorCov > 0.001) {
         let seamU = 1.0 - smoothstep(0.012, 0.012 + mAA * 2.0, abs(fract(uPanel * 10.0) - 0.5));
         let seamV = 1.0 - smoothstep(0.015, 0.015 + mAA * 2.0, abs(fract((vPanel * 0.5 + 0.5) * 4.0) - 0.5));
-        let panelGrid = max(seamU, seamV) * 0.35;
-        let mirrorSpec = clamp(0.45 + 0.55 * (-denom), 0.3, 1.0);
-        let dayBoost = 0.22 + 0.78 * clamp(skyLight, 0.0, 1.0);
-        let metalTint = mix(vec3<f32>(0.88, 0.91, 0.96), starCol, 0.55);
-        mirrorCol = metalTint * (1.35 * mirrorSpec * dayBoost * (1.0 - panelGrid)) +
-          vec3<f32>(0.10, 0.12, 0.15) * panelGrid;
+        let panelGrid = max(seamU, seamV) * 0.42;
+        let mirrorSpec = clamp(0.50 + 0.50 * (-denom), 0.35, 1.0);
+        let dayBoost = 0.28 + 0.72 * clamp(skyLight, 0.0, 1.0);
+        let metalTint = mix(vec3<f32>(0.94, 0.96, 1.0), starCol, 0.52);
+        mirrorCol = metalTint * (2.15 * mirrorSpec * dayBoost * (1.0 - panelGrid)) +
+          vec3<f32>(0.12, 0.15, 0.20) * panelGrid;
       }
     }
   }

@@ -251,12 +251,13 @@ fn hskyStarfieldVisible(
   pixAng: f32,
   starWeight: f32,
   skyLuma: f32,
+  windowOpen: bool,
 ) -> vec3<f32> {
   if (HSKY_STAR_MODE == 0u) {
     return vec3<f32>(0.0);
   }
-  let skyCover = sky.hifi.w;
-  let lo1 = skyLuma * 0.10;
+  let skyCover = select(sky.hifi.w, min(sky.hifi.w, 0.12), windowOpen);
+  let lo1 = select(skyLuma * 0.10, skyLuma * 0.015, windowOpen);
   if (skyCover >= 0.85 || starWeight <= lo1) {
     return vec3<f32>(0.0);
   }
@@ -869,7 +870,8 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
   );
   if (HSKY_STAR_MODE != 0u && surfaceCov < 0.999) {
     let skyLuma = select(0.0, dot(sv.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), hasNear);
-    col += hskyStarfieldVisible(dir, pixAng, starFade * sv.a, skyLuma) * (1.0 - surfaceCov);
+    let windowOpen = isCapped && bandPairs >= 0.5 && hitRing && !hitWall;
+    col += hskyStarfieldVisible(dir, pixAng, starFade * sv.a, skyLuma, windowOpen) * (1.0 - surfaceCov);
   }
 
   let starRes = hskyEvalStar(dir, tEnd, surfaceCov, hitWall, wallCov, hitRing, bandCov, pixAng, col);
